@@ -38,24 +38,31 @@ fn dial_connection(config Config) !&net.TcpConn {
 				last_error = 'TCP connect failed (${connect_code})'
 				continue
 			}
-			remaining := deadline - time.now()
-			if remaining <= 0 {
-				conn.close() or {}
-				return ConnectionError{ message: 'connect timeout' }
-			}
 			if !select_fd_is_supported(socket.handle) {
 				conn.close() or {}
 				last_error = 'socket handle ${socket.handle} cannot be used with select'
 				continue
 			}
-			mut set := C.fd_set{}
-			C.FD_ZERO(&set)
-			C.FD_SET(socket.handle, &set)
-			timeout := C.timeval{
-				tv_sec:  u64(remaining / time.second)
-				tv_usec: u64((remaining % time.second).microseconds())
+			// A signal can interrupt select. Rebuild its arguments against the original deadline.
+			mut ready := 0
+			for {
+				remaining := deadline - time.now()
+				if remaining <= 0 {
+					conn.close() or {}
+					return ConnectionError{ message: 'connect timeout' }
+				}
+				mut set := C.fd_set{}
+				C.FD_ZERO(&set)
+				C.FD_SET(socket.handle, &set)
+				timeout := C.timeval{
+					tv_sec:  u64(remaining / time.second)
+					tv_usec: u64((remaining % time.second).microseconds())
+				}
+				ready = C.select(socket.handle + 1, nil, &set, nil, &timeout)
+				if ready >= 0 || net.error_code() != net.error_eintr {
+					break
+				}
 			}
-			ready := C.select(socket.handle + 1, nil, &set, nil, &timeout)
 			mut code := i32(0)
 			mut length := u32(sizeof(code))
 			if ready <= 0 || C.getsockopt(socket.handle, C.SOL_SOCKET, C.SO_ERROR, &code, &length) != 0 || code != 0 {

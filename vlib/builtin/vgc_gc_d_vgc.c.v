@@ -23,33 +23,45 @@ fn C.vgc_fake_frame_range(fake_stack voidptr, address uint, begin &uint, end &ui
 // Translated from Go's gcStart() in mgc.go.
 // Flow: sweep termination (STW) -> mark (parallel) -> mark termination (STW) -> sweep (concurrent)
 fn vgc_gc_start() {
+	// Above 1, the caller is a signal handler that interrupted this thread inside vgc. The thread
+	// can hold a lock that a collection waits for.
+	if unsafe { vgc_heap.caches[C.vgc_get_cache_idx()].in_vgc } > 1 {
+		return
+	}
 	// Only one GC at a time
 	mut expected := vgc_phase_off
 	if !C.vgc_atomic_cas_u32(&vgc_heap.gc_phase, &expected, vgc_phase_mark) {
 		return
 	}
+	// The helpers have to run before the threads of the program are stopped, because the system
+	// takes locks to start a thread, which a stopped thread could hold. And they have to run before
+	// cache_lock is taken: an exiting thread can wait for that with such a lock held.
+	vgc_start_mark_workers()
 	// Threads cannot register or exit while their stacks are scanned.
 	C.vgc_mutex_lock(&vgc_heap.cache_lock)
 	// The collection runs below a frame that holds this thread's callee-saved registers, so
 	// that pointers the callers only kept in registers are seen by the stack scan.
+	skipped := vgc_heap.gc_skipped
 	C.vgc_call_with_registers_spilled(vgc_gc_run, unsafe { nil })
-	C.vgc_mutex_unlock(&vgc_heap.cache_lock)
+	report := skipped == 0 && vgc_heap.gc_skipped == 1
+	C.vgc_end_collection(&vgc_heap.cache_lock, &vgc_heap.gc_phase)
+	if report {
+		// Only now: a stopped thread could hold the lock of stderr.
+		C.fputs(c'vgc: skipped a collection, because a thread did not stop within a second (reported once)\n',
+			C.stderr)
+	}
 }
 
 // vgc_collect runs a full collection now (gc_collect()), unless the collector is disabled.
-// When another thread is collecting already, it waits for that collection instead.
+// When another thread is collecting already, it waits for that collection instead. In a signal
+// handler that interrupted vgc, it does nothing.
 fn vgc_collect() {
 	if C.vgc_atomic_load_u32(&vgc_heap.gc_enabled) == 0 {
 		return
 	}
-	vgc_ensure_registered()
-	if C.vgc_atomic_load_u32(&vgc_heap.gc_stop_flag) != 0 {
-		vgc_safepoint()
-	}
+	idx := vgc_enter()
 	vgc_gc_start()
-	if C.vgc_atomic_load_u32(&vgc_heap.gc_stop_flag) != 0 {
-		vgc_safepoint()
-	}
+	vgc_leave(idx)
 }
 
 // vgc_enable turns the automatic and the explicit collections on or off (gc_enable() and
@@ -67,7 +79,7 @@ fn vgc_is_enabled() bool {
 // before allocating or entering another safepoint.
 fn vgc_lock_settings() {
 	mut round := 0
-	for C.vgc_mutex_trylock(&vgc_heap.cache_lock) == 0 {
+	for C.vgc_try_lock_caches(&vgc_heap.cache_lock) == 0 {
 		if C.vgc_atomic_load_u32(&vgc_heap.gc_stop_flag) != 0 {
 			vgc_safepoint()
 			round = 0
@@ -87,7 +99,7 @@ fn vgc_set_percent(percent int) {
 	vgc_lock_settings()
 	vgc_heap.gc_percent = percent
 	vgc_publish_trigger(C.vgc_atomic_load_u64(&vgc_heap.heap_marked))
-	C.vgc_mutex_unlock(&vgc_heap.cache_lock)
+	C.vgc_unlock_caches(&vgc_heap.cache_lock)
 }
 
 // vgc_set_min_heap pins the effective floor just like an explicit VGC_MIN_HEAP.
@@ -97,43 +109,114 @@ fn vgc_set_min_heap(min_heap u64) {
 	vgc_heap.gc_floor = min_heap
 	vgc_heap.gc_floor_pinned = true
 	vgc_publish_trigger(C.vgc_atomic_load_u64(&vgc_heap.heap_marked))
-	C.vgc_mutex_unlock(&vgc_heap.cache_lock)
+	C.vgc_unlock_caches(&vgc_heap.cache_lock)
 }
 
-// vgc_stop_wait_ns bounds the wait for the other threads to stop. A thread that is blocked
-// (in a join, a lock or a system call) does not reach a safepoint, and the collection
-// proceeds without it after this time. The previous wait, 1M spins, took about 1-2.5 ms.
-const vgc_stop_wait_ns = u64(1_000_000)
+// vgc_stop_limit_ns bounds the wait for the other threads to stop. The system stops a thread
+// within microseconds, also one that is blocked. It takes longer for a thread that keeps the stop
+// signal blocked, that runs on a stack that vgc does not know, that the system does not interrupt
+// (in some disk accesses), or that a debugger holds.
+const vgc_stop_limit_ns = u64(1_000_000_000)
+// vgc_stop_retry_ns is the time after which a thread that did not stop is asked again.
+const vgc_stop_retry_ns = u64(5_000_000)
 
-// vgc_wait_for_stops waits until every other registered thread acknowledged the stop request
-// `epoch` at a safepoint, or until vgc_stop_wait_ns passed. The caller holds cache_lock, so no
-// thread registers or exits meanwhile.
-fn vgc_wait_for_stops(self_idx int, epoch u32) {
+// vgc_must_stop reports whether the collector still waits for the thread with cache index i.
+fn vgc_must_stop(i int, self_idx int, epoch u32) bool {
+	return i != self_idx && unsafe { vgc_heap.caches[i].registered }
+		&& C.vgc_atomic_load_u32(&vgc_heap.caches[i].stop_epoch) != epoch
+}
+
+// vgc_request_stop asks the system to stop the thread with cache index i. Where that is a signal,
+// or when the thread is inside vgc, the thread stops by itself soon and acknowledges `epoch`.
+fn vgc_request_stop(i int, epoch u32) {
+	mut cache := unsafe { &vgc_heap.caches[i] }
+	mut sp := uint(0)
+	stack_lo := if cache.stack_base < cache.stack_end { cache.stack_base } else { cache.stack_end }
+	stack_hi := if cache.stack_base < cache.stack_end { cache.stack_end } else { cache.stack_base }
+	state := C.vgc_suspend_thread(cache.thread_id, &cache.in_vgc, stack_lo, stack_hi, &sp)
+	if state > 0 {
+		cache.suspended = true
+		vgc_set_stack_range(i, sp)
+		C.vgc_atomic_store_u32(&cache.stop_epoch, epoch)
+	} else if state < 0 {
+		// The thread is gone, and vgc was not told. Its stack must not be read.
+		vgc_release_slot(i)
+	}
+}
+
+// vgc_stop_threads stops every other registered thread, and reports whether it could. The caller
+// holds cache_lock, so no thread registers or exits meanwhile, and has set gc_stop_flag, so a
+// thread also stops when it leaves vgc.
+fn vgc_stop_threads(self_idx int, epoch u32) bool {
+	for i in 0 .. vgc_heap.ncaches {
+		if vgc_must_stop(i, self_idx, epoch) {
+			if C.vgc_stop_available() == 0 {
+				return false
+			}
+			vgc_request_stop(i, epoch)
+		}
+	}
 	mut deadline := u64(0)
+	mut retry := u64(0)
 	mut round := 0
 	for i in 0 .. vgc_heap.ncaches {
-		if i == self_idx || !unsafe { vgc_heap.caches[i].registered } {
-			continue
-		}
-		for C.vgc_atomic_load_u32(&vgc_heap.caches[i].stop_epoch) != epoch {
+		for vgc_must_stop(i, self_idx, epoch) {
 			round++
 			if round >= 16 {
 				// Read the clock only once spinning did not suffice.
 				now := C.vgc_now_ns()
 				if deadline == 0 {
-					deadline = now + vgc_stop_wait_ns
+					deadline = now + vgc_stop_limit_ns
+					retry = now + vgc_stop_retry_ns
 				} else if now >= deadline {
-					return
+					return false
+				} else if now >= retry {
+					retry = now + vgc_stop_retry_ns
+					vgc_request_stop(i, epoch)
 				}
 			}
 			C.vgc_backoff(round)
 		}
 	}
+	return true
+}
+
+// vgc_resume_threads lets every thread run on. It returns once the threads that stopped by themselves
+// have seen it, or after vgc_stop_limit_ns: they sleep between their looks at the flag, and a
+// collection that started before a thread looked again would keep that thread stopped.
+fn vgc_resume_threads() {
+	C.vgc_atomic_store_u32(&vgc_heap.gc_stop_flag, 0)
+	for i in 0 .. vgc_heap.ncaches {
+		mut cache := unsafe { &vgc_heap.caches[i] }
+		if cache.suspended {
+			cache.suspended = false
+			C.vgc_resume_thread(cache.thread_id)
+		}
+	}
+	mut deadline := u64(0)
+	mut round := 0
+	for C.vgc_atomic_load_u32(&vgc_heap.gc_waiting) != 0 {
+		round++
+		if round >= 16 {
+			now := C.vgc_now_ns()
+			if deadline == 0 {
+				deadline = now + vgc_stop_limit_ns
+			} else if now >= deadline {
+				break
+			}
+		}
+		C.vgc_backoff(round)
+	}
+	C.vgc_end_stop()
 }
 
 // vgc_gc_run collects. This thread's stack is scanned from regs, where its registers are saved,
 // upwards: the frames below are the collector's, and they hold copies of the stack and arena
 // bounds, which can be the address of an object.
+// While the other threads are stopped, one of them can hold any lock of the C library or of the
+// system's loader. Nothing here may allocate from the C heap, start a thread or print until
+// vgc_resume_threads. The locks of vgc itself are free: a thread is never stopped inside vgc
+// except at a safepoint.
 fn vgc_gc_run(_ voidptr, regs voidptr) {
 	// Phase timers, filled and printed only with -d vgc_phase_stats.
 	mut t := [5]u64{}
@@ -142,15 +225,24 @@ fn vgc_gc_run(_ voidptr, regs voidptr) {
 	vgc_sweep_finish()
 
 	// Stop the world for root scanning
-	// Set stop flag - threads will stop at next safepoint (allocation)
 	self_idx := C.vgc_get_cache_idx()
 	mut epoch := C.vgc_atomic_load_u32(&vgc_heap.gc_stop_epoch) + 1
 	if epoch == 0 {
 		epoch = 1
 	}
+	C.vgc_begin_stop()
 	C.vgc_atomic_store_u32(&vgc_heap.gc_stop_epoch, epoch)
 	C.vgc_atomic_store_u32(&vgc_heap.gc_stop_flag, 1)
-	vgc_wait_for_stops(self_idx, epoch)
+	if !vgc_stop_threads(self_idx, epoch) {
+		// The objects that the running thread uses are not known: free nothing.
+		vgc_heap.gc_skipped++
+		vgc_resume_threads()
+		vgc_finish_mark_workers(2)
+		// Let the heap grow before the next attempt, which can take as long.
+		live := vgc_heap_live()
+		C.vgc_atomic_store_u64(&vgc_heap.next_gc, live + live / 2 + 64 * 1024 * 1024)
+		return
+	}
 
 	$if vgc_phase_stats ? {
 		t[0] = C.vgc_now_ns()
@@ -172,7 +264,7 @@ fn vgc_gc_run(_ voidptr, regs voidptr) {
 	vgc_mark_roots()
 
 	// Parallel mark: drain the work queue
-	vgc_parallel_mark()
+	vgc_finish_mark_workers(1)
 
 	// === Phase 3: Mark Termination (brief STW) ===
 	C.vgc_atomic_store_u32(&vgc_heap.gc_phase, vgc_phase_mark_term)
@@ -216,8 +308,7 @@ fn vgc_gc_run(_ voidptr, regs voidptr) {
 	// Resume the threads only now. Nothing marks the objects that they allocate, so they
 	// must not allocate before the sweep is done, and the sweep must not change a span
 	// while a thread allocates from it.
-	C.vgc_atomic_store_u32(&vgc_heap.gc_stop_flag, 0)
-	C.vgc_atomic_store_u32(&vgc_heap.gc_phase, vgc_phase_off)
+	vgc_resume_threads()
 
 	$if vgc_phase_stats ? {
 		// This thread still holds cache_lock, so an allocation here (string interpolation makes
@@ -277,6 +368,11 @@ fn vgc_clear_mark_bits() {
 fn vgc_mark_roots() {
 	vgc_mark_data_segments()
 	C.v_vgc_mark_global_arrays()
+	// No thread is inside vgc_root_alloc or vgc_root_free, so the list is whole.
+	for block := vgc_heap.roots; block != unsafe { nil }; block = block.next {
+		start := uint(block) + sizeof(VGC_RootBlock)
+		vgc_scan_range(start, start + block.size)
+	}
 	// Scan each registered thread's stack
 	for i in 0 .. vgc_heap.ncaches {
 		cache := unsafe { &vgc_heap.caches[i] }
@@ -299,11 +395,22 @@ fn vgc_mark_roots() {
 				}
 			}
 		}
+		if cache.suspended {
+			// A thread that stopped by itself has its registers on its stack.
+			C.vgc_scan_thread_registers(cache.thread_id, vgc_scan_registers, cache)
+		}
 		// The thread keeps packing small objects into its tiny block.
 		if cache.tiny != 0 {
 			vgc_shade(cache.tiny)
 		}
 	}
+}
+
+// vgc_scan_registers scans [lo, hi), the registers of the suspended thread with the cache `arg`.
+@[markused]
+fn vgc_scan_registers(lo voidptr, hi voidptr, arg voidptr) {
+	cache := unsafe { &VGC_Cache(arg) }
+	vgc_scan_stack_range(uint(lo), uint(hi), cache.stack_lo, cache.stack_hi, cache.fake_stack)
 }
 
 // vgc_mark_data_segments scans the writable segments of the executable: every global and
@@ -313,14 +420,12 @@ fn vgc_mark_roots() {
 // and the spans that the caches allocate from, but no pointer that the program holds. The only
 // objects that they keep alive are the tiny blocks, which vgc_mark_roots marks itself.
 fn vgc_mark_data_segments() {
-	mut lo := [16]uint{}
-	mut hi := [16]uint{}
-	n := C.vgc_data_ranges(&lo[0], &hi[0], 16)
 	skip_lo := [uint(&vgc_heap), uint(&vgc_arena_lo), uint(&vgc_arena_hi)]!
 	skip_hi := [uint(&vgc_heap) + sizeof(VGC_Heap), uint(&vgc_arena_lo) + sizeof(uint),
 		uint(&vgc_arena_hi) + sizeof(uint)]!
-	for i in 0 .. n {
-		vgc_scan_range_skipping(lo[i], hi[i], &skip_lo[0], &skip_hi[0], skip_lo.len)
+	for i in 0 .. vgc_heap.ndata {
+		vgc_scan_range_skipping(vgc_heap.data_lo[i], vgc_heap.data_hi[i], &skip_lo[0], &skip_hi[0],
+			skip_lo.len)
 	}
 }
 
@@ -445,11 +550,23 @@ fn vgc_shade(addr uint) {
 	}
 }
 
-// vgc_mark_worker drains shared mark work until the main thread signals
-// that it has drained its own queue and the queue is empty. Mark bits are
-// set atomically; only the shared work queue needs work_lock.
+// vgc_mark_worker waits for the order of vgc_finish_mark_workers, then drains
+// shared mark work until the main thread signals that it has drained its own
+// queue and the queue is empty. Mark bits are set atomically; only the shared
+// work queue needs work_lock.
 fn vgc_mark_worker() {
+	C.vgc_atomic_add_u32(&vgc_heap.gc_workers_up, 1)
 	mut round := 0
+	for C.vgc_atomic_load_u32(&vgc_heap.gc_worker_go) == 0 {
+		round++
+		C.vgc_backoff(round)
+	}
+	if C.vgc_atomic_load_u32(&vgc_heap.gc_worker_go) == 2 {
+		// The collection was given up.
+		C.vgc_atomic_add_u32(&vgc_heap.gc_workers_done, 1)
+		return
+	}
+	round = 0
 	for {
 		obj_addr := vgc_work_get()
 		if obj_addr == 0 {
@@ -469,12 +586,13 @@ fn vgc_mark_worker() {
 	C.vgc_atomic_add_u32(&vgc_heap.gc_workers_done, 1)
 }
 
-// vgc_parallel_mark starts helper workers when built with
+// vgc_start_mark_workers starts helper workers when built with
 // -d vgc_parallel_mark. The default stays single-threaded: helper threads
 // contend on the shared work queue, which is only a win for large
 // pointer-rich heaps. vgc_greentea also stays single-threaded, since its
 // span queue is not yet protected by work_lock.
-fn vgc_parallel_mark() {
+// It returns when they run. They wait for vgc_finish_mark_workers.
+fn vgc_start_mark_workers() {
 	mut nworkers := 1
 	$if vgc_parallel_mark ? {
 		$if !vgc_greentea ? {
@@ -486,22 +604,34 @@ fn vgc_parallel_mark() {
 			}
 		}
 	}
-	vgc_heap.gc_nworkers = nworkers
+	C.vgc_atomic_store_u32(&vgc_heap.gc_workers_up, 0)
+	C.vgc_atomic_store_u32(&vgc_heap.gc_worker_go, 0)
 	C.vgc_atomic_store_u32(&vgc_heap.gc_workers_done, 0)
 	C.vgc_atomic_store_u32(&vgc_heap.gc_mark_done, 0)
-	if nworkers > 1 {
-		for _ in 1 .. nworkers {
-			C.vgc_start_thread(vgc_mark_worker)
-		}
+	mut started := 0
+	for _ in 1 .. nworkers {
+		started += C.vgc_start_thread(vgc_mark_worker)
 	}
-	vgc_drain_mark_work()
+	vgc_heap.gc_nworkers = started + 1
+	mut round := 0
+	for C.vgc_atomic_load_u32(&vgc_heap.gc_workers_up) < u32(started) {
+		round++
+		C.vgc_backoff(round)
+	}
+}
+
+// vgc_finish_mark_workers tells the helper workers to mark until the queue stays empty (order = 1)
+// or to quit (order = 2), and waits for them.
+fn vgc_finish_mark_workers(order u32) {
+	C.vgc_atomic_store_u32(&vgc_heap.gc_worker_go, order)
+	if order == 1 {
+		vgc_drain_mark_work()
+	}
 	C.vgc_atomic_store_u32(&vgc_heap.gc_mark_done, 1)
-	if nworkers > 1 {
-		mut round := 0
-		for C.vgc_atomic_load_u32(&vgc_heap.gc_workers_done) < u32(nworkers - 1) {
-			round++
-			C.vgc_backoff(round)
-		}
+	mut round := 0
+	for C.vgc_atomic_load_u32(&vgc_heap.gc_workers_done) < u32(vgc_heap.gc_nworkers - 1) {
+		round++
+		C.vgc_backoff(round)
 	}
 }
 
