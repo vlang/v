@@ -1072,6 +1072,54 @@ fn (mut g Gen) rotate_loops(mut order []int) {
 // is replaced with.
 const arm64_join_copy_max = 4
 
+// A phi copy immediately before a jump can decide the test at the join.
+// Keep the copy itself since either successor can still read the value.
+fn (g &Gen) constant_phi_target(from int, join int) ?int {
+	ids := g.m.blocks[join].instrs
+	if ids.len !in [1, 2] { return none }
+	src := g.m.blocks[from].instrs
+	if src.len < 2 { return none }
+	last := g.m.values[src[src.len - 2]]
+	if last.kind != .instruction { return none }
+	assign := g.m.instrs[last.index]
+	if assign.op != .assign || assign.operands.len != 2 { return none }
+	dst := assign.operands[0]
+	value := g.m.values[assign.operands[1]]
+	if value.kind != .constant || value.name !in ['0', '1', '-1']
+		|| g.m.values[dst].kind != .phi_result || value.typ != g.m.values[dst].typ
+		|| g.m.type_store.types[value.typ].kind != .int_t {
+		return none
+	}
+	end := g.m.values[ids.last()]
+	if end.kind != .instruction { return none }
+	br := g.m.instrs[end.index]
+	if br.op != .br || br.operands.len != 3 { return none }
+	mut take := value.name != '0'
+	if ids.len == 1 {
+		if br.operands[0] != dst { return none }
+	} else {
+		// Only skip a comparison whose result lives exclusively in the flags.
+		home := g.value_home_reg(ids[0])
+		if br.operands[0] != ids[0] || home < flags_home_base || home >= folded_address_home {
+			return none
+		}
+		cmp := g.m.instrs[g.m.values[ids[0]].index]
+		if cmp.operands.len != 2 || cmp.operands[0] != dst || !g.is_zero_const(cmp.operands[1]) {
+			return none
+		}
+		take = match cmp.op {
+			.eq { !take }
+			.ne { take }
+			.lt, .ge {
+				if g.m.type_store.types[value.typ].width != 64 { return none }
+				(value.name == '-1') == (cmp.op == .lt)
+			}
+			else { return none }
+		}
+	}
+	return int(br.operands[if take { 1 } else { 2 }])
+}
+
 // can_copy_jump_target reports whether a jump to `header` can be replaced by a
 // copy of its code: a rotated loop test of at most 12 instructions, or
 // another block of at most `arm64_join_copy_max`, ending in a conditional
@@ -2789,7 +2837,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 			target_blk := int(instr.operands[0])
 			g.emit_phi_edge_copies(instr.block, target_blk)
 			if target_blk != g.fallthrough_block {
-				if g.can_copy_jump_target(target_blk) {
+				if dest := g.constant_phi_target(instr.block, target_blk) {
+					if dest != g.fallthrough_block {
+						g.emit_branch_to_block(dest)
+					}
+				} else if g.can_copy_jump_target(target_blk) {
 					// Enter a rotated loop through a copy of its test, as LLVM
 					// guards a rotated loop, and copy a small join that only
 					// branches (LLVM's tail duplication): branch on instead
