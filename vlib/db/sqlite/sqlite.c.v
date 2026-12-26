@@ -90,15 +90,6 @@ struct SQLError {
 	MessageError
 }
 
-//
-@[heap]
-pub struct DB {
-pub mut:
-	is_open bool
-mut:
-	conn &C.sqlite3 = nil
-}
-
 // str returns a text representation of the DB
 pub fn (db &DB) str() string {
 	return 'sqlite.DB{ conn: ' + ptr_str(db.conn) + ' }'
@@ -206,7 +197,8 @@ fn C.sqlite3_changes(&C.sqlite3) i32
 
 fn C.sqlite3_get_autocommit(&C.sqlite3) i32
 
-// connect Opens the connection with a database.
+// connect opens a database. In ownership mode, the returned DB closes at scope exit.
+// Call close explicitly to handle a busy connection before leaving the scope.
 pub fn connect(path string) !DB {
 	db := &C.sqlite3(nil)
 	path_cstr := sqlite_cstring(path)
@@ -312,13 +304,17 @@ pub fn (db &DB) to_bytes() ![]u8 {
 	return out
 }
 
-// close Closes the DB.
+// close closes the database. Closing a successfully closed handle again is a no-op.
 // TODO: For all functions, determine whether the connection is
 // closed first, and determine what to do if it is
 pub fn (mut db DB) close() ! {
+	if isnil(db.conn) {
+		return
+	}
 	code := C.sqlite3_close(db.conn)
 	if code == 0 {
 		db.is_open = false
+		db.conn = unsafe { nil }
 	} else {
 		return &SQLError{
 			msg:  unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db.conn))) }
