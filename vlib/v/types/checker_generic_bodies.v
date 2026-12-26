@@ -1221,6 +1221,63 @@ fn (tc &TypeChecker) diagnostic_depends_on_type_params(id flat.NodeId, fn_idx in
 	return depends
 }
 
+// defer_open_collection_errors postpones only checks that require the concrete
+// collection type. Other errors in the same statement still belong to the template.
+fn (mut tc TypeChecker) defer_open_collection_errors(fn_node flat.Node, first int) {
+	if tc.fn_context.generic_params.len == 0 {
+		return
+	}
+	mut params := map[u32]bool{}
+	for param in tc.fn_context.generic_params {
+		params[param] = true
+	}
+	dependent := tc.type_param_dependent_names(fn_node, params)
+	mut kept := first
+	for i in first .. tc.errors.len {
+		err := tc.errors[i]
+		if !tc.open_collection_error(err, dependent, params) {
+			tc.errors[kept] = err
+			kept++
+		}
+	}
+	tc.errors.trim(kept)
+}
+
+fn (tc &TypeChecker) open_collection_error(err TypeError, names map[string]bool, params map[u32]bool) bool {
+	if !tc.valid_node_id(err.node) {
+		return false
+	}
+	if err.kind == .cannot_index && err.msg.starts_with('non-integer index `')
+		&& err.msg.ends_with('(array type `unknown`)') {
+		index := tc.checked_node(tc.direct_parent_id(err.node)) or { return false }
+		return index.kind == .index && index.children_count == 2
+			&& tc.subtree_depends_on_type_params(tc.a.child(index, 0), names, params)
+	}
+	name := tc.a.node(err.node).value
+	if err.kind != .unknown_ident || name !in ['it', 'a', 'b'] {
+		return false
+	}
+	// The implicit iterator or comparator names exist only inside the argument
+	// of an array method whose receiver depends on a type parameter.
+	mut current := err.node
+	for _ in 0 .. 128 {
+		parent := tc.direct_parent_id(current)
+		node := tc.checked_node(parent) or { return false }
+		if node.kind in [.fn_decl, .fn_literal, .lambda_expr] {
+			break
+		}
+		if node.kind == .call && node.children_count > 1 && current != tc.a.child(node, 0) {
+			dsl := tc.unresolved_array_dsl_call_name(*node)
+			if dsl != '' && (name != 'it') == is_array_sort_dsl_call_name(dsl) {
+				callee := tc.a.child_node(node, 0)
+				return tc.subtree_depends_on_type_params(tc.a.child(callee, 0), names, params)
+			}
+		}
+		current = parent
+	}
+	return false
+}
+
 // enclosing_body_statement returns the statement of the body of the function
 // `fn_idx`, or of a block in it, that holds `id`.
 fn (tc &TypeChecker) enclosing_body_statement(id flat.NodeId, fn_idx int) ?flat.NodeId {

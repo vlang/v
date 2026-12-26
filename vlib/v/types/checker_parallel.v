@@ -3807,6 +3807,7 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 			|| tc.is_container_layout_error(err.msg)
 			|| tc.is_container_type_error(err.msg)
 			|| is_concrete_ownership_error(err)
+			|| is_concrete_index_type_error(err)
 			|| is_concrete_index_move_error(err) {
 			kept << err
 		} else if is_unsafe_call_diagnostic(err)
@@ -3959,6 +3960,18 @@ fn (tc &TypeChecker) is_concrete_ordering_error(err TypeError, fn_idx int) bool 
 fn is_concrete_ownership_error(err TypeError) bool {
 	return err.msg.contains('requires ownership destruction but has no `clone()` method')
 		&& !err.msg.contains('`voidptr`')
+}
+
+// is_concrete_index_type_error keeps the index diagnostic deferred while the
+// generic receiver could still have been a map.
+fn is_concrete_index_type_error(err TypeError) bool {
+	if err.kind != .cannot_index || err.msg.contains('`voidptr`') || err.msg.contains('`unknown`') {
+		return false
+	}
+	return err.msg.starts_with('invalid key: expected `')
+		|| err.msg.ends_with(' does not support indexing')
+		|| err.msg.starts_with('non-integer string index `')
+		|| (err.msg.starts_with('non-integer index `') && err.msg.contains('(array type `['))
 }
 
 // is_concrete_index_move_error reports whether `err` is a use of a collection
