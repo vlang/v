@@ -224,6 +224,35 @@ pub fn open_bytes_with_limits(data []u8, limits Limits) !&Zip {
 	return z
 }
 
+// append_bytes opens an archive already held in memory for appending,
+// applying the default `Limits` to what it reads. Existing entries are
+// validated and copied into the archive being built, which to_bytes then
+// returns; no file is read or written. The input bytes are not copied, so
+// they must not be mutated while the archive is open.
+pub fn append_bytes(data []u8, level CompressionLevel) !&Zip {
+	return append_bytes_with_limits(data, level, Limits{})
+}
+
+// append_bytes_with_limits opens an archive in memory for appending like
+// `append_bytes`, applying `limits` to what it reads.
+pub fn append_bytes_with_limits(data []u8, level CompressionLevel, limits Limits) !&Zip {
+	mut z := &Zip{
+		mode:       .append
+		level:      level
+		limits:     limits
+		data:       data
+		memory:     true
+		out_memory: true
+		file_size:  u64(data.len)
+	}
+	z.parse() or { return parse_error(err) }
+	z.retain_existing() or {
+		z.discard_output()
+		return parse_error(err)
+	}
+	return z
+}
+
 // open_random_reader opens an archive for reading from a random-access source
 // of `size` bytes, such as an os.File, a memory-mapped file or a network range
 // reader, applying the default `Limits`. Only the central directory is read
