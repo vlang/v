@@ -1915,6 +1915,13 @@ fn (tc &TypeChecker) ownership_decl_body_borrows_parameter(declaration flat.Node
 		if !tc.ownership_param_does_not_escape(body, parameter, param_type, body_walk) {
 			return false
 		}
+		// The statements after a block that always returns never run (see
+		// ownership_collect_returns).
+		body_node := tc.a.node(body)
+		if body_node.kind == .block && body_node.children_count > 0
+			&& tc.a.child_node(body_node, body_node.children_count - 1).kind == .return_stmt {
+			break
+		}
 	}
 	return has_body
 }
