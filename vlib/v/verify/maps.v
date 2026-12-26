@@ -246,7 +246,9 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 			&& element_type_name(values.type_name) != 'string') {
 			g.unseen_effect(node, true, mut state)!
 		} else if !active && writes == g.memory_writes && !g.numbers_overload(.eq) {
-			if matched := g.array_search(node, owner, needle, values, 'contains') { return matched }
+			if matched := g.array_search(node, owner, operands[0], needle, values, 'contains', state) {
+				return matched
+			}
 		}
 		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
@@ -377,6 +379,12 @@ fn (mut g Generator) link_array_cell(search ArraySearch, array string, index str
 		g.definitions << '(assert (=> (bvult ${index} ${search.length}) (bvule ${index} ${position})))'
 		return
 	}
+	// The first cell's own first occurrence can only be zero. For NaN
+	// the position is unused, so choosing zero is also valid.
+	if index == g.zero_term(.integer) {
+		g.definitions << '(assert (= ${position} ${index}))'
+		return
+	}
 	equal := search.element.search_equal('(select ${array} ${position})', cell)
 	match_cell := '(and (bvule ${position} ${index}) ${equal})'
 	// A NaN cell cannot witness a match, even for a search for itself.
@@ -435,6 +443,36 @@ fn (mut g Generator) array_search_function(values Value, last bool) ArraySearch 
 	return search
 }
 
+fn (mut g Generator) float_search_key(node &flat.Node, owner &flat.Node, id flat.NodeId, needle Value, element Scalar, state State) ?Value {
+	if needle.unknown_literal { return none }
+	if needle.typ.is_integer() {
+		return g.integer_as_float(needle, element)
+	}
+	if !needle.typ.is_float() { return none }
+	key := g.coerce(node, needle, element, false) or { return none }
+	if needle.typ != .float64 || element != .float32 {
+		return key
+	}
+	// A decimal literal takes the element type, including under unary minus.
+	mut literal := g.a.node(id)
+	for literal.kind == .paren || (literal.kind == .prefix && literal.op in [.plus, .minus]) {
+		literal = g.a.child_node(literal, 0)
+	}
+	if literal.kind == .float_literal { return key }
+	// A simple f64 local or cast stays wide. Other expressions may be
+	// materialized in an f32 temporary during array search lowering.
+	arg := g.a.node(id)
+	local := arg.kind == .ident && arg.value in state.bindings
+	cast := arg.kind == .cast_expr && arg.value_text() == 'f64' && arg.children_count == 1
+		&& g.a.child_node(arg, 0).kind in [.ident, .float_literal, .int_literal]
+	if owner.kind != .ident || (!local && !cast) { return none }
+	// An f64 outside the f32 value set cannot match any element. Use NaN
+	// as the search key in that case, since IEEE equality always rejects it.
+	wide := g.coerce(node, key, .float64, true) or { return none }
+	exact := '(fp.eq ${needle.term} ${wide.term})'
+	return g.define('(ite ${exact} ${key.term} (_ NaN 8 24))', .float32)
+}
+
 // All searches agree on presence. A successful last_index must also point
 // to the key and cannot precede the first match.
 fn (mut g Generator) symbolic_array_search(node &flat.Node, key string, values Value, method string) Value {
@@ -460,11 +498,9 @@ fn (mut g Generator) symbolic_array_search(node &flat.Node, key string, values V
 
 // Expand short searches. A branch can select a shorter array, so only cells
 // below the current length participate in the search.
-fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle Value, values Value, method string) ?Value {
+fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle_id flat.NodeId, needle Value, values Value, method string, state State) ?Value {
 	if needle.promoted || needle.term == '' { return none }
-	if values.element_type.is_float() {
-		if needle.typ != values.element_type { return none }
-	} else if !values.element_type.is_scalar() || !needle.typ.is_scalar() {
+	if !values.element_type.is_float() && (!values.element_type.is_scalar() || !needle.typ.is_scalar()) {
 		return none
 	}
 	bound := g.sequence_bound(values)
@@ -472,8 +508,11 @@ fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle Valu
 		if method == 'contains' { return Value{ typ: .boolean, term: 'false' } }
 		return g.define('(bvnot (_ bv0 ${g.word_bits}))', .integer)
 	}
-	// Use only conversions that preserve the value being compared.
-	key := g.coerce(node, needle, values.element_type, true) or { return none }
+	key := if values.element_type.is_float() {
+		g.float_search_key(node, owner, needle_id, needle, values.element_type, state)?
+	} else {
+		g.coerce(node, needle, values.element_type, true) or { return none }
+	}
 	if bound < 0 || bound > max_copied_elements {
 		return g.symbolic_array_search(node, key.term, values, method)
 	}

@@ -865,11 +865,20 @@ interact through side effects, it keeps the length and leaves the values unknown
 For integer, Boolean and floating-point arrays, the verifier checks `x in values`,
 `x !in values` and `values.contains(x)`. It tracks the first match with `values.index(x)`
 and the last with `values.last_index(x)`. Both methods return `-1` when the value is absent.
-For floating-point searches, use the same precision for `x` and the array elements.
+The search requires side-effect-free operands and built-in equality. Integer array
+searches require a value-preserving conversion.
+
+When searching a floating-point array, integer values and decimal literals convert to
+the element precision. An `f32` search value widens exactly for an `f64` array. For a
+named `f32` array, a plain `f64` variable can match only if its value is representable
+as `f32`. For example, if `a := [f32(0.1)]` and `x := 0.1`, then `a.contains(0.1)` is
+true and `a.contains(x)` is false. More complex expressions can use temporaries of
+different precisions, so the verifier may leave their search results unknown.
 Both signs of zero match each other. A NaN matches nothing, including another NaN.
-The search requires side-effect-free operands and built-in equality without a narrowing
-conversion. With a known upper bound of at most 16 elements, the verifier compares each
-element. If branches select arrays of different lengths, only the selected elements count.
+
+With a known upper bound of at most 16 elements, the verifier compares each element.
+It retains small exact lengths across appends. If branches select arrays of different
+lengths, only the selected elements count.
 Membership directly in a literal such as `x in [1, 2, 3]` is checked separately.
 
 For larger arrays and runtime lengths, a successful search requires an in-bounds index

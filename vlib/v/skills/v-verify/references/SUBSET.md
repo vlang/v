@@ -72,8 +72,10 @@ For floating-point array literals, an `f32` element makes decimal literals round
 to `f32` on storage. An explicit `f64` element takes precedence.
 Guard `a.first()` and `a.last()` with a nonempty check. On integer arrays the
 verifier reads the same elements as `a[0]` and `a[a.len - 1]`, respectively.
-For integer, Boolean and floating-point arrays, use side-effect-free operands of
-matching types and built-in equality with `in` and `!in`. Both signs of zero match.
+For integer, Boolean and floating-point arrays, use side-effect-free operands and
+built-in equality with `in` and `!in`. When searching a named `f32` array, decimal
+literals and integers round to `f32`. A plain `f64` variable keeps its precision.
+Both signs of zero match.
 A NaN never matches, so rule out NaN before asserting that a value read from a
 floating-point array occurs in it. For arrays bounded by 16 elements the
 verifier compares each element. With larger arrays or runtime lengths, a checked
@@ -176,6 +178,15 @@ pub fn check_float_search(a []f64, x f64) {
 	if a.len > 0 && a[0] == a[0] {
 		assert a[0] in a
 	}
+}
+
+pub fn check_search_precision() {
+	a := [f32(0.1), 16777216.0]
+	x := 0.1
+	assert a.contains(0.1)
+	assert x !in a
+	assert a.index(16777217) == 1
+	assert a.last_index(f32(x)) == 0
 }
 
 pub fn check_search(a []int, x int) {

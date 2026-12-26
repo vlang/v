@@ -912,6 +912,125 @@ pub fn changed() {
 	}
 }
 
+fn test_float_array_search_conversions() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn narrow() {
+	a := [f32(0.1), -0.1, 16777216.0, 0.1, 0]
+	assert 0.1 in a
+	assert a.contains(-0.1)
+	assert a.index(0.1) == 0
+	assert a.last_index(0.1) == 3
+	assert a.index(16777217.0) == 2
+	assert a.contains(16777217)
+	assert a.index(0) == 4
+	assert -0.0 in a
+	x := 0.1
+	assert x !in a
+	assert !a.contains(x)
+	assert a.index(x) == -1
+	assert a.last_index(x) == -1
+	assert a.index(f64(0.1)) == -1
+}
+pub fn wide(x f32) {
+	a := [0.1, f64(x), 0.25]
+	assert a.index(f32(0.25)) >= 0
+	assert a.last_index(f32(0.25)) == 2
+	assert a.contains(x) == (x == x)
+	if x == f32(0.1) { assert a.index(x) == 1 }
+}
+pub fn symbolic(a []f32, x f64, n int) {
+	assert a.contains(0.1) == (f32(0.1) in a)
+	assert a.index(16777217) == a.index(f32(16777216))
+	assert a.last_index(n) == a.last_index(f32(n))
+	if x != f64(f32(x)) {
+		assert x !in a
+		assert a.index(x) == -1
+		assert a.last_index(x) == -1
+	} else {
+		assert a.contains(x) == a.contains(f32(x))
+		assert a.index(x) == a.index(f32(x))
+		assert a.last_index(x) == a.last_index(f32(x))
+	}
+}
+pub fn dynamic(a []f64, x f32) {
+	assert (x in a) == a.contains(f64(x))
+	assert a.index(x) == a.index(f64(x))
+	assert a.last_index(x) == a.last_index(f64(x))
+}
+pub fn repeated() {
+	mut a := [f32(0.1),0.25]
+	a << f32(0.1)
+	x := f64(f32(0.1))
+	assert a.index(x) == 0
+	assert a.last_index(x) == 2
+	a[0] = 0.5
+	assert a.index(x) == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('search_conversions.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 32
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_float_array_search_conversion_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn literal() {
+	a := [f32(0.1)]
+	assert 0.1 !in a
+}
+pub fn named() {
+	a := [f32(0.1)]
+	x := 0.1
+	assert a.contains(x)
+}
+pub fn widened() {
+	a := [0.1]
+	assert a.index(f32(0.1)) == 0
+}
+pub fn rounded() {
+	a := [f32(16777216)]
+	assert a.last_index(16777217) == -1
+}
+pub fn missing(a []f32, x f64) {
+	_ = a[a.index(x)]
+}
+pub fn nan(x f32) {
+	a := [f64(x)]
+	assert x in a
+}
+pub fn complex() {
+	a := [f32(0.1)]
+	x := 0.1
+	assert a.index((x)) == -1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('search_conversions.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name == 'missing' {
+					'element index is in bounds:'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}: ${result.detail}'
+			}
+		}
+		failures.sort()
+		assert failures == ['complex', 'literal', 'missing', 'named', 'nan', 'rounded', 'widened']
+	}
+}
+
 fn test_float_array_searches() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn local() {

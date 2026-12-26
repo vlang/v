@@ -869,7 +869,15 @@ fn (mut g Generator) store_element(name string, array Value, index string, term 
 fn (mut g Generator) grown_length(node &flat.Node, left string, right string, text bool, mut state State) string {
 	// Both lengths are nonnegative signed ints. Their sum fits in an unsigned
 	// word. The string allocator also needs one byte for its trailing zero.
-	length := g.define('(bvadd ${left} ${right})', .integer).term
+	// Preserve small exact lengths so searches can still inspect every cell
+	// after an append and a subsequent write.
+	a := if text { -1 } else { constant_length(left) }
+	b := if a < 0 { -1 } else { constant_length(right) }
+	length := if b >= 0 && a + b <= max_copied_elements {
+		'(_ bv${a + b} ${g.word_bits})'
+	} else {
+		g.define('(bvadd ${left} ${right})', .integer).term
+	}
 	limit := g.maximum(.integer) - if text { u64(1) } else { u64(0) }
 	g.safety(node, 'sequence length is in range', '(bvule ${length} (_ bv${limit} ${g.word_bits}))', mut state)
 	return length
