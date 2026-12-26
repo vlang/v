@@ -18118,6 +18118,34 @@ fn (mut b Builder) build_typed_call_arg(id flat.NodeId, param_type TypeID, allow
 	}
 	value := b.build_expr(id)
 	value_type := b.value_type(value)
+	if value_type != param_type {
+		owner := if b.is_pointer_type(value_type) { b.deref_type(value) } else { value_type }
+		target := if b.is_pointer_type(param_type) {
+			b.m.type_store.types[param_type].elem_type
+		} else {
+			param_type
+		}
+		if owner != target && b.is_struct_type(target) && owner in b.struct_embeds {
+			if path := b.embedded_arg_path(owner, target, []TypeID{}) {
+				mut address := value
+				if !b.is_pointer_type(value_type) {
+					address = b.emit0(.alloca, b.m.type_store.get_ptr(owner))
+					b.emit2(.store, b.void_type, value, address)
+				}
+				for field in path {
+					address = b.get_field_ptr(address, field)
+					if b.is_pointer_type(b.deref_type(address)) {
+						address = b.emit1(.load, b.deref_type(address), address)
+					}
+				}
+				return if b.is_pointer_type(param_type) {
+					address
+				} else {
+					b.emit1(.load, target, address)
+				}
+			}
+		}
+	}
 	if b.is_sum_type_id(param_type) && value_type != param_type {
 		mut target_name := b.ssa_type_names[param_type] or { '' }
 		if target_name.len == 0 {
@@ -21183,6 +21211,29 @@ fn (b &Builder) canonical_sum_field_name(sum_type TypeID, requested string) stri
 		}
 	}
 	return requested
+}
+
+// Match only actual embeds, even if an ordinary field has the target type.
+fn (b &Builder) embedded_arg_path(owner TypeID, target TypeID, seen []TypeID) ?[]string {
+	if owner in seen || owner !in b.struct_embeds { return none }
+	typ := b.m.type_store.types[owner]
+	mut visited := seen.clone()
+	visited << owner
+	for index in b.struct_embeds[owner] {
+		field := typ.fields[index]
+		child := if b.is_pointer_type(field) {
+			b.m.type_store.types[field].elem_type
+		} else {
+			field
+		}
+		if child == target { return [typ.field_names[index]] }
+		if nested := b.embedded_arg_path(child, target, visited) {
+			mut path := [typ.field_names[index]]
+			path << nested
+			return path
+		}
+	}
+	return none
 }
 
 // embedded_field_path retains each embed so pointer fields are loaded before their members.
