@@ -431,6 +431,38 @@ from a struct literal is still tracked as an owner and moves when passed by valu
 `Drop` enables destruction with a custom `drop()` method.
 Declared types with these names still follow the usual interface checks.
 
+### MustConsume
+
+`MustConsume` is another marker for a struct's `implements` list in ownership mode, like
+`Owned`: it makes the type owning even when its fields are copyable. A still-owned value of
+such a type must not be dropped implicitly when it leaves scope or is overwritten. It has to be consumed first,
+by moving it into another owner, returning it, or passing it to a function or by-value
+method, such as its `drop()` method. A struct cannot use both `Copy` and `MustConsume`.
+
+```v okfmt
+struct Handle implements MustConsume {
+	value string
+}
+
+fn (handle Handle) consume() {
+	println(handle.value)
+}
+
+fn main() {
+	handle := Handle{ value: 'example' }
+	handle.consume()
+}
+```
+
+A value that is only conditionally consumed is still owned on the path where it was not,
+so it is reported as well. The check applies to declared locals and to by-value
+parameters, including value receivers, that the callee owns: a parameter whose type has
+destructor work at function exit, such as an explicit `drop()` method or a field that
+requires one. `mut`, `&` and `shared` parameters alias storage that belongs to the caller
+or to the enclosing function, so they are not checked, and neither is a parameter of a
+type that the callee would not destroy. A `drop()` method's own receiver is not checked
+either, since that method consumes the value by destroying it.
+
 ### Explicit lifetimes
 
 Ownership mode also supports explicit named lifetimes with `'name`. The compiler recognizes
