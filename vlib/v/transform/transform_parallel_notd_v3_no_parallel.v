@@ -1616,14 +1616,14 @@ mut:
 @[heap]
 struct MonomorphClaimState {
 mut:
-	mu          &sync.Mutex = unsafe { nil }
-	cond        &sync.Cond  = unsafe { nil }
-	claimed     GenericFnSpecBoolMap
+	mu             &sync.Mutex = unsafe { nil }
+	cond           &sync.Cond  = unsafe { nil }
+	claimed        GenericFnSpecBoolMap
 	type_instances u64
-	limit_reached bool
-	queues      [][]PendingGenericFnSpec
-	queue_costs []i64
-	remaining   int
+	limit_reached  bool
+	queues         [][]PendingGenericFnSpec
+	queue_costs    []i64
+	remaining      int
 }
 
 fn monomorph_scan_thread(arg voidptr) voidptr {
@@ -3796,6 +3796,21 @@ fn shared_region_view_without_parents(a &flat.FlatAst, nstart int, nend int, cst
 	return view
 }
 
+// handed_back_items_in_source_order returns the items of each chunk after the
+// first `lowered[ci]`, which its fixed region had no room for, sorted by
+// fn_idx. The chunks are not contiguous ranges of the source, so the sort makes
+// the serial pass after the join lower them in the order a one-job build does.
+fn handed_back_items_in_source_order(chunks [][]FnWorkItem, lowered []int) []FnWorkItem {
+	mut items := []FnWorkItem{}
+	for ci, chunk in chunks {
+		if lowered[ci] < chunk.len {
+			items << chunk[lowered[ci]..]
+		}
+	}
+	items.sort(a.fn_idx < b.fn_idx)
+	return items
+}
+
 // run_parallel_transform_shared is the clone-free variant of the parallel
 // transform: all threads (master included) work directly on the master arrays.
 // Fn subtrees are disjoint node ranges, transform only rewrites nodes inside
@@ -4025,16 +4040,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	}
 	// The functions a fixed region had no room for are lowered after the join,
 	// against the growable arrays.
-	mut handed_back := false
-	for ci in 0 .. chunk_count {
-		if args[ci].lowered < chunks[ci].len {
-			t.handed_back_items << chunks[ci][args[ci].lowered..]
-			handed_back = true
-		}
-	}
-	if handed_back {
-		t.handed_back_items.sort(a.fn_idx < b.fn_idx)
-	}
+	t.handed_back_items << handed_back_items_in_source_order(chunks, args.map(it.lowered))
 	if t.retain_worker_results && t.worker_scope != unsafe { nil } {
 		mut master_base_nodes := t.scoped_owned_base_node_ids()
 		for write in t.deferred_base_writes {
