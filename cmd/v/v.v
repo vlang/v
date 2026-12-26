@@ -13,6 +13,7 @@ import v.util
 
 const v_version = '0.5.3'
 const external_commands = [
+	'agent_ir',
 	'api',
 	'ast',
 	'attest',
