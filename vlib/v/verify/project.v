@@ -1275,6 +1275,7 @@ fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
 		description:   'preconditions are satisfiable'
 		condition:     path
 		logic:         logic
+		literal_ranks: g.known_literal_ranks()
 		definitions:   g.known_definitions()
 		smtlib:        '\n(assert ${path})\n(check-sat)\n'
 		inputs:        g.known_inputs()

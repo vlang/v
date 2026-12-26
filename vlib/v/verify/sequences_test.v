@@ -170,6 +170,82 @@ pub fn prefix(s string, i int) {
 	}
 }
 
+fn test_string_order_chains_include_exact_comparisons() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn chain(a string, b string) {
+	if a < b && b <= 'abc' { assert a < 'abc' }
+	if a == b && b < 'abc' { assert a < 'abc' }
+	if a >= 'abc' && 'a\\x62c' > b { assert b < a }
+}
+pub fn between(a string, b string) bool
+	requires 'amz' >= a && b >= 'anz'
+	ensures result
+{
+	return b > a
+}
+pub fn room(a string, b string) bool
+	requires 'abc' < a && a < b && b < 'adc'
+{
+	return true
+}
+pub fn selected(a string, b string, flag bool) {
+	key := if flag { 'abc' } else { 'adc' }
+	if a < key && key <= b { assert a < b }
+}
+pub fn deferred(a string, b string) {
+	defer { if a <= 'amz' && 'anz' <= b { assert a < b } }
+	if b >= 'a\\x80z' && a <= 'a\\x7fz' { assert b > a }
+}
+pub fn inserted(a string, b string, c string) {
+	if b == 'azz' && a == 'aaz' {
+		assert a < b
+		if c == 'amz' {
+			assert a < c
+			assert c < b
+		}
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('mixed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 9
+		assert program.obligations.filter(it.kind == .precondition_satisfiable).len == 2
+		assert program.obligations.any(it.description.starts_with('postcondition'))
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_mixed_string_order_rejects_cycles_and_preserves_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn overlap(a string, b string) {
+	if a < 'adc' && 'abc' < b { assert a < b }
+}
+pub fn equal(a string, b string) {
+	if a <= 'abc' && 'abc' <= b { assert a < b }
+}
+pub fn reversed(a string, b string) {
+	if b == 'azz' && a == 'aaz' { assert b < a }
+}
+pub fn cycle(a string, b string) bool
+	requires a < b && b <= 'abc' && 'abc' <= a
+{
+	return true
+}"
+	for bits in [32, 64] {
+		program := generate_partial('mixed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 4
+		assert program.obligations.filter(it.kind == .precondition_satisfiable).len == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
 fn test_repeated_string_order_preserves_the_comparison_budget() ! {
 	config := sequence_solver() or { return }
 	repeated := '\t_ = a < b\n'.repeat(max_text_observations + 1)

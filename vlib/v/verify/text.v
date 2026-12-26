@@ -145,6 +145,11 @@ fn (mut g Generator) string_order(node &flat.Node, op flat.Op, left Value, right
 			}
 			less = g.define('(ite ${differs} (bvult ${x} ${y}) ${less})', .boolean).term
 		}
+		if (a.fixed_length < 0 || b.fixed_length < 0)
+			&& g.mixed_comparisons < max_text_observations {
+			g.mixed_comparisons++
+			g.link_text_order(a, b, less)
+		}
 	}
 	return g.order_result(node, op, less)
 }
@@ -193,26 +198,18 @@ fn (mut g Generator) symbolic_string_order(node &flat.Node, op flat.Op, a Value,
 	g.definitions << '(assert (and (${predicate} ${first}) (${predicate} ${last})))'
 	equal := g.path_and(end_a, end_b)
 	less := g.define('(and (not ${end_b}) (or ${end_a} (bvult ${x} ${y})))', .boolean).term
-	g.link_text_order(a, b, equal, less)
+	g.link_text_classes(a, b, equal)
+	g.link_text_order(a, b, less)
 	result := g.order_result(node, op, less)
 	g.record_text_comparison(a, b, result.term, equal, predicate, less)
 	return result
 }
 
-// A shared rank function makes order transitive without comparing every
-// pair of comparisons. Class numbers themselves have no lexical order.
-fn (mut g Generator) link_text_order(a Value, b Value, equal string, less string) {
-	word := g.sort(.integer)
-	declaration := '(declare-fun text_rank (${word}) ${word})'
-	// Only the active definitions survive a speculative loop or defer translation.
-	if declaration !in g.definitions {
-		g.definitions << declaration
-	}
+// Link the strict comparison before negation, including for <= and >=.
+fn (mut g Generator) link_text_order(a Value, b Value, less string) {
 	left := g.text_class(a)
 	right := g.text_class(b)
-	g.definitions << '(assert (= ${equal} (= ${left} ${right})))'
-	g.definitions << '(assert (= ${equal} (= (text_rank ${left}) (text_rank ${right}))))'
-	g.definitions << '(assert (= ${less} (bvult (text_rank ${left}) (text_rank ${right}))))'
+	g.definitions << '(assert (= ${less} (bvult ${left} ${right})))'
 }
 
 // A read can be on a different branch from the comparison. Require agreement
@@ -294,15 +291,33 @@ struct TextClass {
 	slot   int
 }
 
-// Even on 32-bit targets a word can name every class of the bounded
-// symbolic and mixed comparisons. Distinct literal bytes have distinct
-// classes. A symbolic value can join any of them or match no literal.
+// Class names stay stable when a later comparison introduces a new literal.
+// Each query uses the ranks of the literals known at that point, ordered by
+// decoded bytes. Cache the definitions across goals until the next insertion.
+fn (mut g Generator) known_literal_ranks() string {
+	if g.literal_classes.len == 0 { return '' }
+	if g.literal_ranks != '' { return g.literal_ranks }
+	mut literals := g.literal_classes.keys()
+	literals.sort()
+	// At most two operands for each symbolic or mixed comparison. Leave
+	// space for all of them before, between or after any literal ranks.
+	stride := 4 * max_text_observations + 1
+	mut ranks := []string{cap: literals.len}
+	for i, bytes in literals {
+		rank := (i + 1) * stride
+		ranks << '(define-fun lit${g.literal_classes[bytes]} () ${g.sort(.integer)} (_ bv${rank} ${g.word_bits}))'
+	}
+	g.literal_ranks = ranks.join('\n') + '\n'
+	return g.literal_ranks
+}
+
 fn (mut g Generator) text_class(value Value) string {
 	if bytes := g.text_literals[value.term] {
 		if bytes !in g.literal_classes {
 			g.literal_classes[bytes] = g.literal_classes.len
+			g.literal_ranks = ''
 		}
-		return '(_ bv${g.literal_classes[bytes]} ${g.word_bits})'
+		return 'lit${g.literal_classes[bytes]}'
 	}
 	key := '${value.term} ${value.length}'
 	if known := g.text_classes[key] {
