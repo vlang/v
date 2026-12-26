@@ -180,7 +180,7 @@ fn test_interface_equality_helpers_preserve_values_and_cycles() {
 	assert run.output.trim_space() == 'ok', run.output
 }
 
-const struct_eq_vexe = @VEXE
+const struct_eq_dir = os.join_path(os.vtmp_dir(), 'struct_eq_helper_codegen_${tempname.unique_token()}')
 
 const struct_eq_source = "module main
 
@@ -288,10 +288,23 @@ fn main() {
 }
 "
 
-fn struct_eq_paths() (string, string, string) {
-	dir := os.join_path(os.vtmp_dir(), 'struct_eq_helper_codegen_${os.getpid()}')
-	os.mkdir_all(dir) or { panic(err) }
-	return os.join_path(dir, 'main.v'), os.join_path(dir, 'main.c'), os.join_path(dir, 'main')
+fn testsuite_end() {
+	os.rmdir_all(struct_eq_dir) or {}
+}
+
+// Either equality test can run first or alone. Keep the C from the executable build for both.
+fn struct_eq_binary() !string {
+	bin := os.join_path(struct_eq_dir, 'main' + $if windows { '.exe' } $else { '' })
+	if os.is_file(bin) {
+		return bin
+	}
+	os.mkdir_all(struct_eq_dir)!
+	src := os.join_path(struct_eq_dir, 'main.v')
+	os.write_file(src, struct_eq_source)!
+	compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', bin, src])
+	assert compile.exit_code == 0, compile.output
+	assert os.is_file(bin), compile.output
+	return bin
 }
 
 // struct_eq_c_function returns the body of a generated helper, skipping its prototype.
@@ -310,11 +323,8 @@ fn struct_eq_c_function(source string, name string) string {
 }
 
 fn test_struct_equality_compares_nested_aggregates_through_helpers() {
-	src, c_file, _ := struct_eq_paths()
-	os.write_file(src, struct_eq_source) or { panic(err) }
-	compile := os.exec([struct_eq_vexe, '-nocache', '-o', c_file, src])
-	assert compile.exit_code == 0, compile.output
-	c := os.read_file(c_file) or { panic(err) }
+	bin := struct_eq_binary()!
+	c := os.read_file(bin + '.c')!
 	tree := struct_eq_c_function(c, '__v_struct_eq_Tree__v_program')
 	branch := struct_eq_c_function(c, '__v_struct_eq_Branch__v_program')
 	leaf := struct_eq_c_function(c, '__v_struct_eq_Leaf__v_program')
@@ -337,10 +347,7 @@ fn test_struct_equality_compares_nested_aggregates_through_helpers() {
 }
 
 fn test_struct_equality_through_helpers_keeps_deep_semantics() {
-	src, _, bin := struct_eq_paths()
-	os.write_file(src, struct_eq_source) or { panic(err) }
-	compile := os.exec([struct_eq_vexe, '-nocache', '-o', bin, src])
-	assert compile.exit_code == 0, compile.output
+	bin := struct_eq_binary()!
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output
 	// Different `right` pointers to equal leaves compare equal by value.
