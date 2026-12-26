@@ -39,6 +39,7 @@ fn (mut tc TypeChecker) mutable_alias_has_fresh_map_storage(id flat.NodeId) bool
 	for stack.len > 0 {
 		current_id := stack.pop()
 		current := tc.a.node(current_id)
+		mut first_child := 0
 		match current.kind {
 			.fn_decl, .lambda_expr, .comptime_for, .goto_stmt {
 				return false
@@ -95,7 +96,11 @@ fn (mut tc TypeChecker) mutable_alias_has_fresh_map_storage(id flat.NodeId) bool
 					callee := tc.a.child_node(current, 0)
 					if callee.kind == .selector && callee.children_count > 0
 						&& tc.expr_key(tc.a.child(callee, 0)) == node.value {
-						return false
+						if !tc.map_method_preserves_storage(current_id, callee.value) {
+							return false
+						}
+						// Skip the verified selector, but still scan all arguments.
+						first_child = 1
 					}
 				}
 				for i in 1 .. current.children_count {
@@ -108,11 +113,24 @@ fn (mut tc TypeChecker) mutable_alias_has_fresh_map_storage(id flat.NodeId) bool
 			}
 			else {}
 		}
-		for i in 0 .. current.children_count {
+		for i in first_child .. current.children_count {
 			stack << tc.a.child(current, i)
 		}
 	}
 	return declarations == 1
+}
+
+// Builtin map operations cannot rebind a clone to borrowed storage. Resolve
+// the call because a method on the map or its alias may have the same name.
+fn (mut tc TypeChecker) map_method_preserves_storage(id flat.NodeId, method string) bool {
+	if method == 'clone' {
+		return tc.is_builtin_map_clone_call(id)
+	}
+	if method !in ['delete', 'clear', 'reserve', 'keys', 'values'] {
+		return false
+	}
+	info := tc.resolve_call_info(id, *tc.a.node(id)) or { return false }
+	return info.has_receiver && info.name == 'map.${method}' && tc.fn_type_modules[info.name] == 'builtin'
 }
 
 // call_may_rebind_mut_map_arg reports whether the function called by `call_id` may
