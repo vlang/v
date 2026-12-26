@@ -2899,8 +2899,32 @@ fn (mut t Transformer) lower_array_search(base_id NodeId, needle_id NodeId, base
 	then_block := t.make_block_skip_scope_drops([t.make_assign(result, value)])
 	loop_body << t.make_if_with_skip_ownership_drops(found, then_block, t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, src)
+	needle_temp := t.autofree_membership_needle_temp(needle_id, needle, name, elem_type)
+	if needle_temp.len > 0 {
+		prefix << t.make_call_stmt('drop_owned', [t.make_ident(needle_temp)])
+	}
 	t.pending_stmts << prefix
 	return t.make_ident(result_name)
+}
+
+// autofree_membership_needle_temp returns the generated temporary holding a fresh
+// needle for `contains`/`index`/`in`, which the lowered loop only compares and
+// therefore must release when it finishes.
+fn (t &Transformer) autofree_membership_needle_temp(source_id NodeId, needle NodeId, name string, elem_type_id u32) string {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.cur_fn_value_semantics {
+		return ''
+	}
+	if !t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type_id)) {
+		return ''
+	}
+	if !t.tc.ownership_fresh_argument(source_id, t.autofree_generic_return_spec(source_id, false)) {
+		return ''
+	}
+	temp := t.a.node(needle)
+	if temp.kind != .ident || !temp.value.starts_with('__${name}_needle_') {
+		return ''
+	}
+	return temp.value
 }
 
 // stable_array_expr_for_membership

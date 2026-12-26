@@ -22691,8 +22691,9 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 			if tc.ownership != unsafe { nil } && tc.ownership.fresh_string_prescan_fn != '' {
 				return tc.ownership_prescan_fresh_string_branch_call(node)
 			}
-			return tc.ownership_type_is_string(tc.resolve_type(clean_id))
-				&& tc.ownership_expr_creates_owned_value(clean_id)
+			if !tc.ownership_type_is_string(tc.resolve_type(clean_id)) { return false }
+			return tc.ownership_fn_returns_fresh_string(tc.ownership_call_name(clean_id))
+				|| tc.ownership_expr_creates_owned_value(clean_id)
 		}
 		else { return false }
 	}

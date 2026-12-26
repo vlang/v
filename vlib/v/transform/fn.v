@@ -16527,6 +16527,13 @@ fn (mut t Transformer) receiver_base_for_resolved_method_value(base_id NodeId, m
 	}
 	method := method_name.all_after_last('.')
 	method_iface_id := t.resolve_interface_type_name(method_receiver_id)
+	// `err.free()` on a smartcast IError invokes the interface dispatcher, which
+	// takes the IError header itself, not the narrowed concrete payload.
+	if method == 'free'
+		&& (method_receiver_id == transform_identity_ierror
+			|| method_receiver_id == transform_identity_builtin_ierror) {
+		return t.make_plain_expr_for_smartcast(base_id)
+	}
 
 	key := t.expr_key(base_id)
 	// Resolve later views only when the preceding receiver type did not match.

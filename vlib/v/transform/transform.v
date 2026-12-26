@@ -25050,7 +25050,11 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
 			for i in 1 .. node.children_count {
 				arg_id := t.child(node, i)
 				arg := t.node_value(arg_id)
-				na := if i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
+				na := if arg.kind == .field_init && i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
+					value := t.transform_expr(t.child(arg, 0))
+					temp := t.materialize_autofree_call_arg(value, autofree_arg_types[i], mut autofree_arg_drops)
+					t.copy_node_with_children(arg, [temp])
+				} else if i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
 					t.materialize_autofree_projection_borrow(arg_id, mut autofree_arg_drops) or {
 						t.materialize_autofree_partial_struct_arg(arg_id, autofree_arg_types[i], mut autofree_arg_drops) or {
 							shallow := t.tc.ownership_call_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
