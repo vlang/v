@@ -713,6 +713,11 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		first := g.ra_block_first[bi]
 		ids := g.m.blocks[func.blocks[bi]].instrs
 		home := g.copy_home(iv.value, ids, iv.start - first, iv.end - first) or { continue }
+		if (home == indirect_arg_home || (home == folded_copy_home
+			&& g.m.instrs[g.m.values[ids[iv.end - first]].index].op == .ret))
+			&& g.m.type_size(g.m.values[iv.value].typ) == 16 {
+			g.fold_pair_address(iv, home == indirect_arg_home)
+		}
 		if home == indirect_arg_home {
 			src := g.m.instrs[g.m.values[iv.value].index].operands[0]
 			sv := g.m.values[src]
@@ -1273,8 +1278,53 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 	return if local { local_copy_home } else { indirect_arg_home }
 }
 
+fn (g &Gen) single_pointer_def(id int, use_pos int) ?ssa.Instruction {
+	index := g.regalloc_interval_index(id)
+	if index < 0 || g.ra_list[index].uses != 1 || g.ra_list[index].crosses
+		|| g.ra_list[index].start != use_pos - 1 || g.m.values[id].kind != .instruction {
+		return none
+	}
+	instr := g.m.instrs[g.m.values[id].index]
+	if g.m.type_store.types[instr.typ].kind != .ptr_t { return none }
+	return instr
+}
+
+// A single-use field or array address feeding a forwarded pair can use
+// LDP's signed, scaled offset. Keep the base live until the actual load.
+fn (mut g Gen) fold_pair_address(iv LiveInterval, outgoing bool) {
+	src := g.m.instrs[g.m.values[iv.value].index].operands[0]
+	mut addr := g.single_pointer_def(src, iv.start) or { return }
+	// Array indexing may cast a byte pointer to the element pointer type.
+	mut ptr := src
+	if addr.op == .bitcast && addr.operands.len == 1 {
+		ptr = addr.operands[0]
+		addr = g.single_pointer_def(ptr, iv.start - 1) or { return }
+	}
+	if addr.op !in [.get_element_ptr, .add] || addr.operands.len != 2 { return }
+	field := g.m.values[addr.operands[1]]
+	if field.kind != .constant || g.is_float_type(field.typ) { return }
+	offset := parse_arm64_int(field.name)
+	if offset < -512 || offset >= 512 || offset % 8 != 0 { return }
+	base := addr.operands[0]
+	value := g.m.values[base]
+	if value.kind == .argument {
+		// Earlier argument moves can overwrite an incoming register.
+		if outgoing && (value.index < 0 || value.index >= g.param_uses.len
+			|| !g.param_uses[value.index].needs_slot) {
+			return
+		}
+	} else if value.kind != .global && !(value.kind == .instruction && g.m.instrs[value.index].op == .alloca) {
+		bi := g.regalloc_interval_index(base)
+		if bi < 0 || !g.regalloc_scalar(base) { return }
+		// copy_home already ruled out clobbers before the consumer.
+		g.ra_list[bi].end = arm64_max_int(g.ra_list[bi].end, iv.end)
+	}
+	if ptr != src { g.regalloc_assign_home(ptr, folded_address_home, 0) }
+	g.regalloc_assign_home(src, folded_address_home, 0)
+}
+
 // can_fold_address requires a scaled unsigned offset and a scalar access.
-// Aggregate copies still need a materialized pointer.
+// Forwarded pairs are handled separately once the copy is resolved.
 fn (g &Gen) can_fold_address(id int, consumer ssa.Instruction) bool {
 	value := g.m.values[id]
 	if value.kind != .instruction {

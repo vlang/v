@@ -3936,12 +3936,11 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 					if g.value_home_reg(arg_id) == indirect_arg_home {
 						// The allocator kept the original address live through call setup.
 						src := g.m.instrs[arg_val.index].operands[0]
-						base := Reg(g.load_val(src, 9))
 						if arg_reg + 2 <= 8 {
-							g.emit32(asm_ldp_offset(Reg(arg_reg), Reg(arg_reg + 1), base, 0))
+							g.emit_pair_load(src, arg_reg)
 							arg_reg += 2
 						} else {
-							g.emit32(asm_ldp_offset(Reg(8), Reg(9), base, 0))
+							g.emit_pair_load(src, 8)
 							if stack_off < 512 {
 								g.emit32(asm_stp_offset(Reg(8), Reg(9), sp, i32(stack_off / 8)))
 							} else {
@@ -4429,12 +4428,7 @@ fn (mut g Gen) emit_direct_copy(id int, next int) {
 	size := g.m.type_size(value.typ)
 	// A complete two-word load can target the ABI result registers directly.
 	if returning && size == 16 {
-		if off := g.copy_slot(src) {
-			g.emit_load_argument_words(off, 0, 2)
-		} else {
-			from := g.load_val(src, 9)
-			g.emit32(asm_ldp_offset(Reg(0), Reg(1), Reg(from), 0))
-		}
+		g.emit_pair_load(src, 0)
 		g.emit_function_return()
 		return
 	}
@@ -5524,16 +5518,27 @@ fn (mut g Gen) emit_load_string_regs_from_fp(off int, data_reg int, len_reg int,
 	}
 }
 
+fn (g &Gen) address_parts(ptr int) (int, int) {
+	if g.value_home_reg(ptr) != folded_address_home { return ptr, 0 }
+	mut addr := g.m.instrs[g.m.values[ptr].index]
+	if addr.op == .bitcast { addr = g.m.instrs[g.m.values[addr.operands[0]].index] }
+	return int(addr.operands[0]), int(parse_arm64_int(g.m.values[addr.operands[1]].name))
+}
+
+fn (mut g Gen) emit_pair_load(ptr int, dst int) {
+	base, bytes := g.address_parts(ptr)
+	if off := g.copy_slot(base) {
+		g.emit_load_argument_words(off + bytes, dst, 2)
+		return
+	}
+	from := g.load_val(base, 9)
+	g.emit32(asm_ldp_offset(Reg(dst), Reg(dst + 1), Reg(from), i32(bytes / 8)))
+}
+
 // memory_address returns the base register and the offset in units of
 // the access width. A stack slot can often be addressed directly from SP.
 fn (mut g Gen) memory_address(ptr int, size int) (int, int) {
-	mut base := ptr
-	mut bytes := 0
-	if g.value_home_reg(ptr) == folded_address_home {
-		addr := g.m.instrs[g.m.values[ptr].index]
-		base = int(addr.operands[0])
-		bytes = int(parse_arm64_int(g.m.values[addr.operands[1]].name))
-	}
+	base, bytes := g.address_parts(ptr)
 	if size in [1, 2, 4, 8] {
 		if slot := g.alloca_slot(base) {
 			from_fp := slot + bytes
