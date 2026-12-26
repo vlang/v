@@ -2508,6 +2508,10 @@ fn (tc &TypeChecker) ownership_index_projection_is_copy(id flat.NodeId) bool {
 				return node.children_count == 2
 					&& !tc.ownership_type_reaches_reference(tc.resolve_type(tc.a.child(node, 0)), mut seen)
 			}
+			.in_expr {
+				// A scalar comparison cannot retain the element's storage.
+				return ownership_scalar_cannot_retain_storage(tc.resolve_type(id))
+			}
 			.infix {
 				// An append stores the element in the array, so its element type is the
 				// destination. An append itself has no value type.
