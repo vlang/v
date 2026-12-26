@@ -18156,8 +18156,10 @@ fn (g &FlatGen) const_ident_c_name(name string) string {
 	} else {
 		'${mod}.${name}'
 	}
-	if qualified in g.tc.fn_ret_types {
+	if qualified in g.tc.fn_ret_types || (g.tc.autofree_mode && qualified.starts_with('main.')
+		&& qualified.all_after('main.') in g.tc.fn_ret_types) {
 		// V distinguishes value and call lookup; C needs distinct storage symbols.
+		// In -autofree mode main's functions can be keyed by their bare name.
 		return '_const_${g.cname(qualified)}'
 	}
 	if name.contains('.') {
