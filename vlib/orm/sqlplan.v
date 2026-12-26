@@ -199,8 +199,10 @@ pub mut:
 	limit    int = -1
 	offset   int = -1
 	distinct bool
-	ctes     []SqlCTE
-	set_ops  []SqlSetOp
+	// count_rows wraps this query in SELECT count(*) when rendered.
+	count_rows bool
+	ctes       []SqlCTE
+	set_ops    []SqlSetOp
 }
 
 // new_sql_query creates an empty SELECT plan with sensible defaults.
