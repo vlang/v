@@ -13701,9 +13701,22 @@ fn (mut g FlatGen) param_types_for_uncached(name string, fallback string) []type
 		if exact_decl_types.len > 0 {
 			return exact_decl_types
 		}
-		dotted_name := name.replace('__', '.')
+		// Static type methods carry `__static__` in their C spelling. Decode it
+		// back to the source marker before probing declarations, so a static
+		// method such as `Conn.open` cannot fall through to a same-named short
+		// declaration like `C.open`.
+		is_static_method_name := name.contains('__static__')
+		dotted_name := if is_static_method_name {
+			name.replace('__static__', '@static@').replace('__', '.')
+		} else {
+			name.replace('__', '.')
+		}
 		dotted_decl_types := g.param_types_from_decl(dotted_name, dotted_name)
-		for candidate in [dotted_name, dotted_name.all_after_last('.')] {
+		mut dotted_candidates := [dotted_name]
+		if !is_static_method_name {
+			dotted_candidates << dotted_name.all_after_last('.')
+		}
+		for candidate in dotted_candidates {
 			if params := g.tc.fn_param_types[candidate] {
 				return g.merge_decl_pointer_param_abi(params, dotted_decl_types)
 			}
@@ -13727,7 +13740,7 @@ fn (mut g FlatGen) param_types_for_uncached(name string, fallback string) []type
 	if decl_types.len > 0 {
 		return decl_types
 	}
-	if name.contains('__') {
+	if name.contains('__') && !name.contains('__static__') {
 		short_name := name.all_after_last('__')
 		if params := g.param_types_by_short[short_name] {
 			return g.merge_decl_pointer_param_abi(params, decl_types)

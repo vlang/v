@@ -16641,7 +16641,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		custom_drop_lvalue := t.tc.autofree_enabled()
 			&& node.kind in [.selector_assign, .index_assign]
 			&& t.autofree_index_has_custom_drop(lhs_type) && !pointer_sum_replacement
-		custom_drop_field := custom_drop_lvalue && node.kind == .selector_assign
+		custom_drop_field := custom_drop_lvalue
 			&& t.autofree_field_assign_drops_previous(id, lhs_id, lhs_type)
 		autofree_aggregate_lvalue := custom_drop_lvalue && !custom_drop_field
 		if !t.cur_fn_manualfree && !autofree_aggregate_lvalue
