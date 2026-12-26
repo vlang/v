@@ -9793,7 +9793,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			} else {
 				false
 			}
-			if !checked {
+			if !checked && tc.type_query_may_check_nodes() {
 				tc.check_node(base_id)
 				tc.receiver_checked_by_resolve[int(base_id)] = true
 			}
@@ -19122,6 +19122,14 @@ fn is_fn_type_id(type_id u32) bool {
 	return shape.has(.function_compact) || shape.has(.function_spaced)
 }
 
+// type_query_may_check_nodes reports whether a type query may call check_node. After semantic
+// checking, the parameters and the local variables of the function are not in scope, so a type
+// query of the transform must not check a node again. A storage observer may call it, because it
+// checks nothing: it only records that the node needs a check.
+fn (tc &TypeChecker) type_query_may_check_nodes() bool {
+	return !tc.resolution_type_mode || !isnil(tc.storage_query_probe)
+}
+
 // array_map_return_elem_type supports array map return elem type handling for TypeChecker.
 fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
 	if node.children_count < 2 {
@@ -19151,7 +19159,7 @@ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
 	// Otherwise chained/nested `.map()` expressions retain a provisional
 	// `[]unknown` type and poison generic inference at their call site. Lambda
 	// bodies are checked separately with their own parameter scope.
-	if arg.kind !in [.lambda_expr, .fn_literal] {
+	if arg.kind !in [.lambda_expr, .fn_literal] && tc.type_query_may_check_nodes() {
 		// This only finds the element type; the argument is checked again with the call,
 		// so its scopes mustn't take ownership drop slots here as well.
 		$if ownership ? {
