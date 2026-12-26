@@ -24792,7 +24792,8 @@ fn (mut t Transformer) keep_selected_receiver_alias(snapshot NodeId, selected st
 }
 
 @[direct_array_access]
-fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
+fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) NodeId {
+	node := t.autofree_group_trailing_fields(id, source_node)
 	if node.value == '__v_compile_warn' || node.value == '__v_compile_notice' {
 		return t.make_empty()
 	}
