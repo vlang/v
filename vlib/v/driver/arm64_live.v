@@ -37,3 +37,13 @@ fn arm64_live_host(refs string, files []string, compiler string, options []strin
 	source.writeln($embed_file('arm64_live.c').to_string())
 	return source.str()
 }
+
+// The watcher owns the temporary output directory. Only stop between
+// stages, after workers have finished using the current stage's data.
+fn arm64_live_cancelled(output string) bool {
+	if !os.is_dir(output + '.cancel') {
+		return false
+	}
+	eprintln('[live] cancelled obsolete build')
+	return true
+}

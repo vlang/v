@@ -818,13 +818,25 @@ fn tick(mut s State) {
 		compiler := native_fixture.compiler_path('arm64', @VEXE, native_test_compiler)
 		wrapper := os.join_path(root, 'compiler')
 		next := os.join_path(root, 'next')
+		early := os.join_path(root, 'early')
 		os.cp(compiler, wrapper)!
 		os.chmod(wrapper, 0o700)!
 		result := os.exec(['env', 'VFLAGS=', wrapper, '-gc', 'none', '-enable-globals', '-b', 'arm64',
 			'-live', '-cc', 'clang', '-o', output, root])
 		assert result.exit_code == 0, result.output
 		os.rm(wrapper)!
+		// Hold the compiler at startup until the watcher notices the edit.
+		// The output path immediately precedes the project path in live_args.
 		os.write_file(wrapper, '#!/bin/sh\nset -e\n' +
+			'if test -f ${os.quoted_path(early)}; then mv ${os.quoted_path(early)} ${os.quoted_path(path)}\n' +
+			r'for arg do output=$previous; previous=$arg; done
+i=0
+while ! test -d "$output.cancel" && test "$i" -lt 100; do
+    sleep 0.05
+    i=$((i+1))
+done
+fi
+' +
 			'VEXE=${os.quoted_path(compiler)} ${os.quoted_path(compiler)} "\$@"\n' +
 			'if test -f ${os.quoted_path(next)}; then mv ${os.quoted_path(next)} ${os.quoted_path(path)}; fi\n')!
 		os.chmod(wrapper, 0o700)!
@@ -836,13 +848,17 @@ fn tick(mut s State) {
 			process.wait()
 			process.close()
 		}
-		for expected in ['before', 'sources unchanged', 'rebuild failed', 'after', 'again'] {
+		for expected in ['before', 'sources unchanged', 'rebuild failed', 'after', 'again', 'latest'] {
 			match expected {
 				'before' {}
 				'sources unchanged' {
 					publish_native_live_edit(path, source, os.file_last_mod_unix(path))!
 				}
 				'rebuild failed' { os.write_file(path, 'module main\nfn broken(\n')! }
+				'latest' {
+					os.write_file(early, source.replace('before', expected).replace('return 1', 'return 0'))!
+					os.write_file(path, source.replace('before', 'obsolete'))!
+				}
 				'after' {
 					os.write_file(next, source.replace('before', expected).replace('return 1', 'return 0'))!
 					os.write_file(path, source.replace('before', 'superseded'))!
@@ -858,6 +874,10 @@ fn tick(mut s State) {
 			}
 			contents := os.read_file(log) or { '' }
 			assert contents.contains(expected), contents
+			if expected == 'latest' {
+				assert contents.contains('[live] cancelled obsolete build'), contents
+				assert contents.count('[live] installed') == 3, contents
+			}
 			if expected == 'sources unchanged' {
 				assert !contents.contains('[live] rebuilding'), contents
 			}

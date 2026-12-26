@@ -16560,6 +16560,9 @@ pub fn run(args []string) {
 			return
 		}
 	}
+	if arm64_patch && arm64_live_cancelled(bin_file) {
+		return
+	}
 	// The stages from here on rewrite the tree.
 	a.drop_directive_scan_index()
 	if (verbose || show_timings) && !silent && !c_to_stdout && use_implicit_tcc_semantics {
@@ -17996,6 +17999,9 @@ pub fn run(args []string) {
 				eprintln('  [ttime] mu tf prepare      ${prepared_transform.timing_summary()}')
 			}
 		}
+		if arm64_patch && arm64_live_cancelled(bin_file) {
+			return
+		}
 		b.step('markused')
 		b.metric('reachable symbols', used_fns.len, 'symbols')
 		// Returning the blocks kept beyond the limit takes a couple of milliseconds
@@ -18801,6 +18807,9 @@ pub fn run(args []string) {
 	} else {
 		b.step('finalize')
 	}
+	if arm64_patch && arm64_live_cancelled(bin_file) {
+		return
+	}
 	mut cg_pre_sw := time.new_stopwatch()
 	// Optimizer fallbacks are notes for -stats / -v; they never affect codegen.
 	// They are copied to plain data here because v.ssa is only imported when the
@@ -19253,6 +19262,9 @@ pub fn run(args []string) {
 			}, arm64_c_side_info)
 			b.step('arm64 C probes')
 		}
+		if arm64_patch && arm64_live_cancelled(bin_file) {
+			return
+		}
 		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
 			eprintln(msg)
 			exit(1)
@@ -19312,6 +19324,9 @@ pub fn run(args []string) {
 			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
 			native_optimizer_ran = is_prod
 
+			if arm64_patch && arm64_live_cancelled(bin_file) {
+				return
+			}
 			mut g := arm64.Gen.new(m)
 			if prefs.show_regalloc_stats {
 				g.enable_regalloc_stats(verbose)

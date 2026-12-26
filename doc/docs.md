@@ -14513,7 +14513,8 @@ For a game or another event-driven application, build the project directory with
 The running program watches the original V files in the main module. Changing file
 contents starts a background build of the project. Saving identical contents skips
 the build unless the last attempt failed. If you save again during compilation, the
-watcher discards that build and compiles the latest edits after saves settle.
+watcher asks the compiler to stop at the next stage boundary. It discards the
+superseded build and compiles the latest edits after saves settle.
 No `@[live]` annotation or explicit polling
 call is needed. The system linker is required for the initial build.
 

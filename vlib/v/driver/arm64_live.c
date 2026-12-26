@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <sys/event.h>
 #include <spawn.h>
 #include <errno.h>
 #include <libkern/OSCacheControl.h>
@@ -128,6 +129,34 @@ fail:
     return 0;
 }
 
+// Wake immediately on compiler exit. While it runs, a later save can
+// ask it to stop at a stage boundary without interrupting cache writes.
+static int wait_for_build(pid_t pid, const char *path, int *status) {
+    int pending = 0;
+    char cancel[160];
+    int queue = kqueue();
+    if (queue >= 0) {
+        struct kevent event;
+        EV_SET(&event, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+        if (kevent(queue, &event, 1, NULL, 0, NULL) == 0) {
+            const struct timespec timeout = {0, 200000000};
+            while (kevent(queue, NULL, 0, &event, 1, &timeout) == 0) {
+                if (!changed()) continue;
+                pending = 1;
+                snprintf(cancel, sizeof cancel, "%s.cancel", path);
+                mkdir(cancel, 0700);
+                break;
+            }
+        }
+        close(queue);
+    }
+    pid_t done;
+    do { done = waitpid(pid, status, 0); } while (done < 0 && errno == EINTR);
+    if (pending) rmdir(cancel);
+    if (done != pid) *status = -1;
+    return pending || changed();
+}
+
 static void *watch_sources(void *unused) {
     (void)unused;
     int pending = 0;
@@ -156,12 +185,8 @@ static void *watch_sources(void *unused) {
         int status, ok = 0;
         fprintf(stderr, "[live] rebuilding\n");
         if (!posix_spawn(&pid, live_args[0], NULL, NULL, live_args, *_NSGetEnviron())) {
-            pid_t done;
-            do { done = waitpid(pid, &status, 0); } while (done < 0 && errno == EINTR);
-            // changed() consumes the timestamps. Schedule another build even
-            // when the superseded compiler invocation failed.
-            pending = changed();
-            if (!pending && done == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+            pending = wait_for_build(pid, path, &status);
+            if (!pending && status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
                 FILE *f = fopen(path, "rb");
                 if (f) { ok = install(f); fclose(f); }
             }
