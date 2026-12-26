@@ -948,3 +948,35 @@ fi
 		}
 	}
 }
+
+fn test_native_live_detects_edit_between_build_and_launch() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_live_launch_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		path := os.join_path(root, 'main.c.v')
+		output := os.join_path(root, 'app')
+		source := r'module main
+fn C.usleep(us u32) int
+fn ready() bool { return false }
+fn main() {
+    for _ in 0 .. 1200 {
+        if ready() {
+            println("updated")
+            return
+        }
+        C.usleep(50000)
+    }
+    exit(1)
+}
+'
+		os.write_file(path, source)!
+		built := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-b', 'arm64', '-live', '-cc',
+			'clang', '-o', output, root])
+		assert built.exit_code == 0, built.output
+		os.write_file(path, source.replace('return false', 'return true'))!
+		result := os.exec([output])
+		assert result.exit_code == 0, result.output
+		assert result.output.contains('updated'), result.output
+	}
+}

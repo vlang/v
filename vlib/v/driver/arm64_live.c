@@ -59,7 +59,9 @@ static int changed(void) {
         struct stat *old = &stamps[i];
         if (now.st_ino != old->st_ino || now.st_size != old->st_size ||
             now.st_mtimespec.tv_sec != old->st_mtimespec.tv_sec ||
-            now.st_mtimespec.tv_nsec != old->st_mtimespec.tv_nsec) {
+            now.st_mtimespec.tv_nsec != old->st_mtimespec.tv_nsec ||
+            now.st_ctimespec.tv_sec != old->st_ctimespec.tv_sec ||
+            now.st_ctimespec.tv_nsec != old->st_ctimespec.tv_nsec) {
             *old = now;
             touched[i] = 1;
             dirty = 1;
@@ -234,7 +236,10 @@ static int wait_for_build(pid_t pid, const char *path, int *status) {
 
 static void *watch_sources(void *unused) {
     (void)unused;
-    int pending = 0;
+    // Compare against the build before waiting for the first save. Reading
+    // the files on this thread keeps startup independent of project size.
+    memset(touched, 1, sizeof touched);
+    int pending = content_changed();
     int installed = 1;
     for (;;) {
         if (!pending) {
@@ -302,8 +307,6 @@ __attribute__((constructor)) static void start_live(void) {
         original[i] = v_arm64_live_text + live_offsets[i];
     remember(original);
     changed();
-    // Files may have changed before launch. Validate them on the first edit.
-    memset(touched, 1, sizeof touched);
     pthread_t thread;
     if (pthread_create(&thread, NULL, watch_sources, NULL)) {
         fprintf(stderr, "[live] watcher creation failed\n");
