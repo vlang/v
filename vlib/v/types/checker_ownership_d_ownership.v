@@ -22685,7 +22685,14 @@ fn (tc &TypeChecker) ownership_builtin_fresh_copy_call(node flat.Node, fn_name s
 	if callee.kind != .selector || callee.children_count == 0 {
 		return false
 	}
-	type_name := resolve_type_name_for_method(tc.resolve_type(tc.a.child(callee, 0)))
+	receiver := tc.resolve_type(tc.a.child(callee, 0))
+	// The compiler builds the text of an array or a map in a new string.
+	// A program's own `str` method can return a string that it keeps.
+	if tc.autofree_mode && fn_name == 'str' && (receiver is Array || receiver is ArrayFixed || receiver is Map) {
+		method := tc.concrete_method_signature_key(receiver.source_type_id(), 'str') or { return true }
+		return tc.ownership_fn_declared_in_builtin(method)
+	}
+	type_name := resolve_type_name_for_method(receiver)
 	return type_name != 0
 		&& tc.ownership_builtin_fresh_copy_call_name('${flat.source_type_name(type_name)}.${fn_name}')
 }
