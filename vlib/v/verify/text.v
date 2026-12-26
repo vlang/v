@@ -94,17 +94,17 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 		}
 	}
 	result := g.define(if op == .eq { equal } else { negate(equal) }, .boolean)
-	if symbolic {
-		// Report the comparison result, not the solver's internal byte index.
+	// Keep the result in counterexamples even when slice bounds let us
+	// unroll a comparison between two computed strings.
+	if symbolic || (left.term !in g.text_literals && right.term !in g.text_literals) {
 		g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: 'bool' }
-		if predicate != '' && g.text_comparisons.len < max_text_observations {
-			g.link_text_classes(left, right, equal)
-			g.record_text_comparison(left, right, result.term, equal, predicate, '')
-		}
-	} else if (left.fixed_length < 0 || right.fixed_length < 0)
-		&& g.mixed_comparisons < max_text_observations {
-		// The unrolled comparison already checks every byte. Link its exact
-		// result to symbolic comparisons without consuming their read budget.
+	}
+	if symbolic && predicate != '' && g.text_comparisons.len < max_text_observations {
+		g.link_text_classes(left, right, equal)
+		g.record_text_comparison(left, right, result.term, equal, predicate, '')
+	} else if !symbolic && g.mixed_comparisons < max_text_observations {
+		// Even two fixed-length slices can be part of a symbolic chain.
+		// Link the exact result without consuming the byte read budget.
 		g.mixed_comparisons++
 		g.link_text_classes(left, right, equal)
 	}
@@ -145,8 +145,7 @@ fn (mut g Generator) string_order(node &flat.Node, op flat.Op, left Value, right
 			}
 			less = g.define('(ite ${differs} (bvult ${x} ${y}) ${less})', .boolean).term
 		}
-		if (a.fixed_length < 0 || b.fixed_length < 0)
-			&& g.mixed_comparisons < max_text_observations {
+		if g.mixed_comparisons < max_text_observations {
 			g.mixed_comparisons++
 			g.link_text_order(a, b, less)
 		}

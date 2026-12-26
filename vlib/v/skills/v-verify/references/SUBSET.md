@@ -56,8 +56,9 @@ the compiler check use the standard C backend, and FastC, the native backends
 and alternative modes that change semantics are outside it.
 
 String slices check that their bounds are in order and within the string, and
-read the same bytes. The verifier can prove string equality for symbolic lengths
-by checking whether any in-bounds byte can differ. A mismatch at a checked index
+read the same bytes. With known bounds, the verifier can compare all bytes of
+a slice up to 256 bytes long. The verifier can prove string equality for symbolic
+lengths by checking whether any in-bounds byte can differ. A mismatch at a checked index
 can prove that two strings differ. The verifier also follows chains of string
 equalities that include string literals. With a literal of at most 256 bytes,
 string ordering compares unsigned bytes and puts a shorter prefix first.
@@ -80,6 +81,9 @@ pub fn check_slice(s string) {
 }
 
 pub fn check_byte(a string, b string, i int) {
+	if a.len >= 5 && b.len >= 5 && a[2] != b[2] {
+		assert a[1..5] != b[1..5]
+	}
 	if i >= 0 && i < a.len && i < b.len && a[i] != b[i] {
 		assert a != b
 	}

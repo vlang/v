@@ -781,10 +781,11 @@ Equality and ordering chains can include literals. For example, `a == b && b == 
 proves `a == 'abc'`, and `a <= 'abc' && 'adc' <= b` proves `a < b`. The verifier orders
 literals by their decoded bytes, so `'abc'` and `'a\x62c'` have the same value.
 
-Per function, the verifier links up to 256 comparisons between a string of unknown
-length and one of known length up to 256 bytes. Equality and ordering share this limit.
-Further comparisons still check every byte, but the verifier may miss a connection to
-another comparison.
+Per function, the verifier links up to 256 exact byte comparisons to symbolic chains,
+including comparisons between two fixed-length slices. Equality and ordering share this
+limit. Comparisons between two ordinary literals do not count toward it. Further exact
+comparisons still check every byte, but the verifier may miss a connection to another
+comparison.
 
 The verifier also checks positions read from either string. For example, if `a[i] != b[i]`
 then `a != b`, and if `a == b` then `a[i] == b[i]` at any checked index. To bound the work,
@@ -795,8 +796,14 @@ interior byte, inequality can remain unproved.
 An `if` expression can choose between strings. A symbolic byte lookup can expand up to 256
 concatenations and conditional choices, counting reused parts each time.
 A string slice such as `s[1..3]`, `s[..n]` or `s[i..]` checks that its bounds are not
-negative, in order and at most the length, and reads the same bytes. `s#[i..j]` of a string or
-an array has no checks; its result is at most as long as `s`.
+negative, in order and at most the length, and reads the same bytes. The verifier keeps
+the slice length when both bounds are known. An omitted lower bound is zero. An omitted
+upper bound uses the source length when known. For example, if both strings have at least
+five bytes and `a[2] != b[2]`, the verifier can prove `a[1..5] != b[1..5]` by comparing
+all four bytes. The same 256-byte limit applies to exact slice comparisons.
+
+A slice written as `s#[i..j]` of a string or an array has no checks. Its result is at most
+as long as `s`.
 
 The branches of an `if`, `match` or `or` that gives a value can run statements and calls, and the
 value can be a number, a string, a struct or an opaque value. A `match` over an enum without `else`
