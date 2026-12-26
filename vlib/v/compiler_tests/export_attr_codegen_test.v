@@ -222,6 +222,60 @@ fn check_export_return_types(c_code string) {
 	assert !c_code.contains('fn_ptr:'), c_code
 }
 
+fn test_export_declared_as_c_fn_in_another_module_keeps_the_c_abi() {
+	root := export_attr_fixture_dir('c_decl_in_other_module')
+	defer { os.rmdir_all(root) or {} }
+	export_attr_write_project(root, {
+		'v.mod':         "Module { name: 'proj' }\n"
+		'other/other.v': "module other
+
+@[export: 'other_add']
+pub fn add(a i64, b u8, n int) int {
+	return int(a) + int(b) + n
+}
+
+@[export: 'other_len']
+pub fn len(s &char, n int) int {
+	return unsafe { cstring_to_vstring(s) }.len + n
+}
+
+pub type Count = int
+
+@[export: 'other_count']
+pub fn count(n Count, f fn (i64) i64) i64 {
+	return f(i64(n))
+}
+"
+		'main.v':        "module main
+
+import other
+
+fn C.other_add(a i64, b u8, n int) int
+fn C.other_len(const_s &char, n int) int
+fn C.other_count(n int, f fn (i64) i64) i64
+
+fn double(n i64) i64 {
+	return n * 2
+}
+
+fn main() {
+	println(C.other_add(1, 2, -4))
+	println(other.add(1, 2, -4))
+	println(C.other_len(c'abc', -5))
+	println(C.other_count(-21, double))
+}
+"
+	})
+	for flags in [[]string{}, ['-no-parallel']] {
+		mut args := [@VEXE]
+		args << flags
+		args << ['run', root]
+		run := os.exec(args)
+		assert run.exit_code == 0, '${flags}: ${run.output}'
+		assert run.output.trim_space().split_into_lines() == ['-1', '-1', '-2', '-42'], '${flags}: ${run.output}'
+	}
+}
+
 fn test_natural_name_export_links_from_c_object_file() {
 	$if windows {
 		return
