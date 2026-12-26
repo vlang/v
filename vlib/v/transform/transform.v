@@ -25053,8 +25053,13 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) No
 				new_recv := if autofree_arg_types.len > 0 && autofree_arg_types[0] != 0 {
 					changed = true
 					t.materialize_autofree_projection_borrow(recv_id, mut autofree_arg_drops) or {
-						// An array literal of borrowed elements owns only its storage.
-						if t.tc.ownership_call_literal_borrows_elements(recv_id, t.tc.resolve_type(recv_id)) {
+						if partial := t.materialize_autofree_partial_struct_arg(recv_id,
+							autofree_arg_types[0], mut autofree_arg_drops)
+						{
+							// A struct literal with some borrowed fields owns only its new fields.
+							partial
+						} else if t.tc.ownership_call_literal_borrows_elements(recv_id, t.tc.resolve_type(recv_id)) {
+							// An array literal of borrowed elements owns only its storage.
 							t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(recv_id),
 								autofree_arg_types[0], true, mut autofree_arg_drops)
 						} else {

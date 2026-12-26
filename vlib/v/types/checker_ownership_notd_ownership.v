@@ -328,6 +328,11 @@ pub fn (mut tc TypeChecker) ownership_call_borrows_literal_fields(_ flat.NodeId,
 	return false
 }
 
+// ownership_method_returns_receiver requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_method_returns_receiver(_ string) bool {
+	return false
+}
+
 // ownership_struct_literal_fresh_fields requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_struct_literal_fresh_fields(_ flat.NodeId) []string {
 	return []string{}

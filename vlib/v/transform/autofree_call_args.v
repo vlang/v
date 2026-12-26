@@ -249,7 +249,12 @@ fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name st
 			&& !t.tc.ownership_call_literal_borrows_elements(receiver, receiver_type)
 			&& !(receiver_node.kind in [.struct_init, .assoc]
 				&& t.tc.ownership_independent_literal(receiver, receiver_type.source_type_id()))
-			&& t.autofree_temporary_projection_root(receiver) == none)
+			&& t.autofree_temporary_projection_root(receiver) == none
+			// A by-value struct literal can borrow some fields while owning the others.
+			&& (clean_param is types.Pointer || t.tc.ownership_method_returns_receiver(name)
+				|| t.tc.ownership_call_result_source_args(receiver).len > 0
+				|| (t.tc.ownership_struct_literal_fresh_fields(receiver).len == 0
+					&& t.tc.ownership_struct_literal_shallow_fields(receiver).len == 0)))
 		|| (!(receiver_type is types.String && t.autofree_builtin_split(name))
 			&& !(types.unalias_type(receiver_type) is types.Array && t.autofree_builtin_join(name))
 			&& !t.temporary_parameter_borrows(id, name, 0, param_type)
