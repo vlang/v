@@ -25088,7 +25088,12 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) No
 					// (e.g. `items[next()].read(match ... { mutate(mut items)! } ...)`) cannot
 					// then change the observed receiver value.
 					selected := t.direct_receiver_method(id, recv_id, recv_fn.value_text())
-					r := if t.method_receiver_is_reference(id, recv_id, recv_fn.value_text()) {
+					// The builtin array.delete mutates its receiver header even when
+					// the call has no resolved V method. Preserve that lvalue when
+					// an argument needs to be evaluated in a separate statement.
+					array_delete := recv_fn.value_text() == 'delete'
+						&& is_array_type(t.trim_pointer_type(t.lvalue_type(recv_id)))
+					r := if array_delete || t.method_receiver_is_reference(id, recv_id, recv_fn.value_text()) {
 						if stabilized := t.stabilize_original_lvalue_receiver(recv_id) {
 							stabilized
 						} else {
