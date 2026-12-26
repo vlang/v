@@ -56,6 +56,29 @@ helper returns. Neither cancellation nor normal scope completion forcibly stops 
 once, including on early and error return paths. Dropping the group or calling `cancel()`
 does not join its tasks. Spawning after `wait()` starts or calling it twice returns an error.
 
+## parallel_for
+
+`sync.parallel_for(start, end, f, workers: n)` calls `f(i)` once for every index in
+`[start, end)`. The range is split into `min(workers, end - start)` contiguous chunks that
+run on separate threads; the calling thread runs the first chunk. Chunk boundaries are
+static and deterministic, and no work item is allocated per index or chunk. `workers: 0`,
+or omitting it, uses `runtime.nr_jobs()`, which honours `VJOBS` and otherwise uses the
+number of logical CPUs. The callback may run concurrently, so it must only write data
+private to each index or synchronize the accesses itself. With one worker the call is
+exactly a sequential loop on the calling thread, and an empty range calls nothing.
+
+```v
+import sync
+
+mut values := []i64{len: 1000}
+mut values_ref := &values
+sync.parallel_for(0, 1000, fn [mut values_ref] (i int) {
+	unsafe {
+		values_ref[i] = i64(i) * i64(i)
+	}
+}, workers: 4)
+```
+
 ## Barrier
 
 `new_barrier(n)` creates a reusable rendezvous for a positive, fixed number of
