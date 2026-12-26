@@ -782,7 +782,7 @@ fn test_native_live_directory_reloads_saved_callback_and_preserves_state() {
 		defer { os.rmdir_all(root) or {} }
 		output := os.join_path(root, 'app')
 		log := os.join_path(root, 'log')
-		path := os.join_path(root, 'tick.v')
+		path := os.join_path(root, 'tick.c.v')
 		os.write_file(os.join_path(root, 'main.c.v'), r'module main
 fn C.usleep(us u32) int
 fn C.fflush(f voidptr) int
@@ -797,6 +797,8 @@ fn main() {
 }
 ')!
 		source := r'module main
+fn C.getpgrp() int
+fn C.getpgid(pid int) int
 __global count int
 struct State {
 mut:
@@ -805,6 +807,7 @@ mut:
 fn step() int { return 1 }
 fn (mut s State) advance() { s.frames += step() }
 fn tick(mut s State) {
+    C.getpgrp()
     s.advance()
     count++
     if s.frames > 1 && count > 1 {
@@ -848,23 +851,30 @@ fi
 			process.wait()
 			process.close()
 		}
-		for expected in ['before', 'sources unchanged', 'rebuild failed', 'after', 'again', 'latest'] {
+		// Drop the only call to getpgrp. Other imports (including fflush)
+		// must retain the host's slots. A new getpgid import still fails.
+		edited := source.replace('    C.getpgrp()\n', '')
+		for expected in ['before', 'sources unchanged', 'rebuild failed', 'after',
+			'incompatible program layout or imports', 'again', 'latest'] {
 			match expected {
 				'before' {}
 				'sources unchanged' {
 					publish_native_live_edit(path, source, os.file_last_mod_unix(path))!
 				}
 				'rebuild failed' { os.write_file(path, 'module main\nfn broken(\n')! }
+				'incompatible program layout or imports' {
+					os.write_file(path, source.replace('C.getpgrp()\n    s.advance()', 'C.getpgid(0)\n    s.advance()'))!
+				}
 				'latest' {
-					os.write_file(early, source.replace('before', expected).replace('return 1', 'return 0'))!
+					os.write_file(early, edited.replace('before', expected).replace('return 1', 'return 0'))!
 					os.write_file(path, source.replace('before', 'obsolete'))!
 				}
 				'after' {
-					os.write_file(next, source.replace('before', expected).replace('return 1', 'return 0'))!
+					os.write_file(next, edited.replace('before', expected).replace('return 1', 'return 0'))!
 					os.write_file(path, source.replace('before', 'superseded'))!
 				}
 				else {
-					os.write_file(path, source.replace('before', expected).replace('return 1',
+					os.write_file(path, edited.replace('before', expected).replace('return 1',
 						'return 0'))!
 				}
 			}
@@ -891,7 +901,7 @@ fi
 		// fresh output so earlier callback invocations cannot satisfy either wait.
 		for suffix in ['', '\n// unchanged code\n'] {
 			start := os.read_file(log)!.len
-			os.write_file(path, source.replace('before', 'after').replace('return 1', 'return 0') + suffix)!
+			os.write_file(path, edited.replace('before', 'after').replace('return 1', 'return 0') + suffix)!
 			mut recent := ''
 			for _ in 0 .. 1200 {
 				recent = os.read_file(log)![start..]
@@ -912,7 +922,7 @@ fi
 			edit := if expected == 'before' {
 				source
 			} else {
-				source.replace('before', expected).replace('return 1', 'return 0')
+				edited.replace('before', expected).replace('return 1', 'return 0')
 			}
 			os.write_file(path, edit)!
 			mut recent := ''

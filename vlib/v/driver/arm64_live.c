@@ -228,6 +228,15 @@ static void *watch_sources(void *unused) {
         if (!mkdtemp(dir)) { perror("[live] mkdtemp"); continue; }
         char path[128];
         snprintf(path, sizeof path, "%s/image", dir);
+        // Only names cross the process boundary. The actual addresses stay
+        // in the host and the ABI digest checks the complete ordered list.
+        char imports[128];
+        snprintf(imports, sizeof imports, "%s/image.imports", dir);
+        FILE *manifest = fopen(imports, "wb");
+        if (manifest) {
+            size_t written = fwrite(live_imports, 1, sizeof live_imports - 1, manifest);
+            if (fclose(manifest) || written != sizeof live_imports - 1) unlink(imports);
+        }
         live_args[sizeof live_args / sizeof *live_args - 3] = path;
         pid_t pid;
         int status, ok = 0;
@@ -239,6 +248,7 @@ static void *watch_sources(void *unused) {
                 if (f) { ok = install(f); fclose(f); }
             }
         }
+        unlink(imports);
         unlink(path);
         rmdir(dir);
         if (pending) {

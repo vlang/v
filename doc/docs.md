@@ -14519,7 +14519,9 @@ No `@[live]` annotation or explicit polling
 call is needed. The system linker is required for the initial build.
 
 The runtime installs native code without `dlopen`. Methods can call helpers, use
-strings, and access existing globals. Active calls finish in the old code. Subsequent
+strings, and access existing globals. You can remove calls to native functions and
+restore them later. Calling a native symbol absent from the original executable
+requires a restart. Active calls finish in the old code. Subsequent
 calls, including callbacks saved before the edit, use the new function entries.
 For example, edit the body of a frame callback to change the next frames. Editing
 a loop inside a call that never returns will not replace that active call.

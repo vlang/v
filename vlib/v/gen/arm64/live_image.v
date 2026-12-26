@@ -107,6 +107,13 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 		s := g.macho.symbols[r.sym_idx]
 		if s.sect in [0, 3] || s.name in force_external_syms { used[s.name] = true }
 	}
+	// Keep unused host slots so removing the last call to a native helper
+	// cannot shift later imports. Additional names still change the ABI.
+	if patch {
+		for name in g.live_host_imports {
+			used[name] = true
+		}
+	}
 	mut names := used.keys()
 	names.sort()
 	mut imports := map[string]int{}
@@ -135,6 +142,12 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 		refs.writeln('static const unsigned live_offsets[] = {')
 		for offset in g.live_entries { refs.writeln('${offset},') }
 		refs.writeln('};')
+		refs.writeln('static const char live_imports[] =')
+		for name in names {
+			escaped := name.replace('\\', '\\\\').replace('"', '\\"')
+			refs.writeln('"${escaped}\\n"')
+		}
+		refs.writeln('"";')
 		refs.writeln('static void *const live_refs[] = {')
 		for i in 0 .. imports.len { refs.writeln('&v_ref_${i},') }
 		refs.writeln('};')

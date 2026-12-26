@@ -89,6 +89,8 @@ mut:
 pub mut:
 	// Emit dispatch entries for macOS ARM64 live builds.
 	live_image bool
+	// The running host fixes the order of import veneers for every patch.
+	live_host_imports []string
 	// prune_unused emits only the functions reachable from main and exports
 	// (freestanding objects register helpers the program may never call).
 	prune_unused bool
