@@ -7141,6 +7141,9 @@ fn (mut t Transformer) merge_worker(w &Transformer, items []FnWorkItem, base_nod
 	for idx in w.clone_base_write_log {
 		i := int(idx)
 		if i < 0 || i >= base_nodes { continue }
+		if i < w.tc.resolved_call_set.len && !w.tc.resolved_call_set[i] {
+			t.clear_resolved_call(NodeId(i))
+		}
 		n := w.a.nodes[i]
 		if n.children_start >= base_children {
 			t.set_node(i, n.with_shifted_children(child_shift))

@@ -3501,7 +3501,8 @@ fn (mut t Transformer) run_parallel_transform(items []FnWorkItem, base_nodes int
 		t.used_fns_helper_snapshot = unsafe { &helper_used_fns }
 	}
 	for ci, wast in worker_asts {
-		wtc := t.tc.fork_for_parallel_transform(wast)
+		mut wtc := t.tc.fork_for_parallel_transform(wast)
+		wtc.detach_resolved_calls()
 		mut ww := t.fork_worker(wast, wtc)
 		ww.clone_base_nodes = base_nodes
 		transform_workers << voidptr(ww)

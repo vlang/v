@@ -2337,6 +2337,15 @@ pub fn (tc &TypeChecker) fork_for_parallel_transform(ast &flat.FlatAst) &TypeChe
 	return forked
 }
 
+// detach_resolved_calls gives a transform fork its own copy of the checker's resolved
+// calls. A worker with a private copy of the AST rewrites calls to generic functions in
+// that copy and clears the entries of the rewritten nodes: in a table shared with the
+// other workers, that would take the entry from a node that they have not rewritten.
+pub fn (mut tc TypeChecker) detach_resolved_calls() {
+	tc.resolved_calls = tc.resolved_calls.clone()
+	tc.resolved_call_set = tc.resolved_call_set.clone()
+}
+
 // ensure_private_transform_signatures detaches the signature tables before a
 // transform worker writes them. The worker's private maps are merged while its
 // disposable arena is still alive.
