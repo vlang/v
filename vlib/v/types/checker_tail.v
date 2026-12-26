@@ -9850,11 +9850,17 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					return tc.call_info(static_name, false)
 				}
 				if fn_node.value == 'zero' {
-					// `resolve_enum_name` also finds an enum imported with `import mod { Enum }`.
+					// `resolve_enum_name` also finds an enum imported with `import mod { Enum }`,
+					// and the enum of an alias. The zero value of an alias has the alias type.
 					if enum_id := tc.resolve_enum_name(base_node.source_value_id()) {
 						if enum_id in tc.flag_enums {
+							qbase := tc.qualify_type_name(base_node.source_value_id())
 							return CallInfo{
-								return_type:  tc.declared_enum_type(enum_id)
+								return_type:  if qbase != enum_id && tc.alias_target_type_text(qbase) != none {
+									tc.parse_type(qbase)
+								} else {
+									tc.declared_enum_type(enum_id)
+								}
 								params_known: true
 							}
 						}

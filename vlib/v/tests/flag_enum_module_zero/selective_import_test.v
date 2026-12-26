@@ -1,6 +1,10 @@
-import perms { Access, Perm }
+import perms { Access, Level, Perm }
 
 type AccessAlias = Access
+
+fn (a AccessAlias) describe() string {
+	return 'alias ${a.is_empty()}'
+}
 
 const no_access = Access.zero()
 
@@ -20,9 +24,14 @@ fn test_flag_enum_zero_through_a_selective_import() {
 }
 
 fn test_flag_enum_zero_through_an_alias() {
-	assert AccessAlias.zero().is_empty()
+	z := AccessAlias.zero()
+	assert z.is_empty()
+	assert typeof(z).name == 'AccessAlias'
+	assert z.describe() == 'alias true'
+	assert AccessAlias.zero().describe() == 'alias true'
 }
 
 fn test_a_static_zero_of_the_module_is_still_called() {
+	assert Level.zero() == Level.high
 	assert Perm.parse('rw') == Perm.read | Perm.write
 }
