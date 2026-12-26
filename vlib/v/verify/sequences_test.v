@@ -112,6 +112,64 @@ pub fn edges(a string, b string) {
 	}
 }
 
+fn test_symbolic_string_equality_is_an_equivalence_relation() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn repeat(a string, b string) {
+	defer { if a == b { assert b == a } }
+	if a != b { assert b != a }
+	assert (a == b) != (b != a)
+}
+pub fn chain(a string, b string, c string, d string) {
+	same := d == a
+	if a == b && b == c && c == d { assert same }
+	if a == b && c != b { assert a != c }
+}
+pub fn impossible(a string, b string, c string) bool
+	requires a == b && b == c && a != c
+{
+	return true
+}'
+	for bits in [32, 64] {
+		program := generate_partial('classes.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 5
+		assert program.obligations.filter(it.kind == .precondition_satisfiable).len == 1
+		for goal in program.obligations {
+			assert goal.query().contains('(set-logic QF_AUFBV)')
+			result := check(goal, config)!
+			expected := if goal.kind == .precondition_satisfiable {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert result.status == expected, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_symbolic_string_inequality_is_not_transitive() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn separate(a string, b string, c string) {
+	if a != b && b != c { assert a != c }
+}
+pub fn changed(a string, b string, c string) {
+	mut x := a
+	if x == b {
+		x = c
+		assert x == b
+	}
+}'
+	for bits in [32, 64] {
+		program := generate_partial('classes.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 2
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
 fn test_string_equality_at_observed_indices_in_either_order() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn check(a string, b string, i int) {

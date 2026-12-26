@@ -247,6 +247,7 @@ mut:
 	long_literals    map[string]string
 	text_reads       []TextRead
 	text_comparisons []TextComparison
+	text_classes     map[string]TextClass
 	text_links       map[string]int
 	// Every statement and call starts a new epoch: memory that the proof does
 	// not model can only change between epochs. Snapshots of unmodeled arrays

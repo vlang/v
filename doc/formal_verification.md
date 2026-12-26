@@ -759,6 +759,10 @@ the solver can disprove equality by finding a length difference or any in-bounds
 differs. This lets it prove, for example, that `s[..] == s`. Different lengths or different
 first or last bytes also establish inequality.
 
+Repeated comparisons of the same symbolic string values agree even when the operands
+are reversed. Equality is transitive, so `a == b && b == c` proves `a == c`. Two strings
+that both differ from a third can still be equal to each other.
+
 The verifier also checks positions read from either string. For example, if `a[i] != b[i]`
 then `a != b`, and if `a == b` then `a[i] == b[i]` at any checked index. To bound the work,
 the verifier tracks up to 256 byte reads, 256 symbolic string comparisons and 256 links
