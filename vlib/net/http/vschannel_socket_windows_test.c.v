@@ -8,13 +8,14 @@ import time
 // Child processes must not inherit the sockets that SChannel clients open: while a child that has
 // a copy is running, the server never sees the end of a connection that the client closed.
 
-// The header wraps the two calls that make a socket and counts the sockets that a child process
+// The header wraps the three calls that make a socket and counts the sockets that a child process
 // could inherit at the moment they are made. It comes before every other include, vschannel.c's
 // among them.
 #preinclude "@VEXEROOT/vlib/net/http/testdata/vschannel_socket_windows_hooks.h"
 
 fn C.GetHandleInformation(hObject voidptr, lpdwFlags voidptr) bool
 fn C.v_schannel_test_inheritable_socket_count() int
+fn C.WSASocketA(af i32, typ i32, protocol i32, lpProtocolInfo voidptr, g u32, dwFlags u32) uint
 
 struct ClientSockets {
 	sockets     int  // how many handles of this process have the client's local port
@@ -162,4 +163,9 @@ fn test_the_hook_counts_a_socket_that_is_made_inheritable() ! {
 	assert without_the_flag > 0
 	net.close(without_the_flag)!
 	assert C.v_schannel_test_inheritable_socket_count() == inheritable + 2
+	ansi_without_the_flag := int(C.WSASocketA(i32(net.AddrFamily.ip), i32(net.SocketType.tcp),
+		0, 0, 0, u32(C.WSA_FLAG_OVERLAPPED)))
+	assert ansi_without_the_flag > 0
+	net.close(ansi_without_the_flag)!
+	assert C.v_schannel_test_inheritable_socket_count() == inheritable + 3
 }
