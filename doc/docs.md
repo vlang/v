@@ -11951,10 +11951,13 @@ The native backends also check the buffer arguments of well-known C calls:
 `read`, `pread`, `write`, `pwrite`, `recv`, `recvfrom`, `send`, `sendto`,
 `fread`, `fwrite`, `fgets`, `getcwd` and `readlink`.
 
-Indirect calls panic on the native backends when the target cannot be a function:
-a null or very low address, a V allocation, a V global, or an address inside the
-body of a V function. Every other target is accepted, including closures, C
-functions and functions found at run time with `dl.sym`.
+Indirect calls on the native backends must target an executable segment of a
+loaded module or a closure thunk page, and not a null or very low address, a V
+allocation, a V global, or the interior of a V function body. This accepts
+closures, C functions and functions found at run time with `dl.sym`, while
+rejecting unmapped addresses, data segments and other non-executable memory.
+Checked builds track up to 1024 closure pages. Registering another page beyond
+that limit stops the program with a diagnostic.
 
 The checks are best effort: C libraries stay unchecked and a pointer read back
 from memory has lost its origin.
