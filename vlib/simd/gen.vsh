@@ -355,6 +355,25 @@ fn (mut g Gen) vector(e Elem, n int) {
 	g.l('\t\tfor i in 0 .. ${n} {\n\t\t\tr.values[i] = src[offset + i]\n\t\t}')
 	g.l('\t}')
 	g.l('\treturn r\n}\n')
+	align := n * e.bits / 8
+	g.l('// load_${low}_aligned_at loads ${n} values starting at src[offset].')
+	g.l('// src[offset] must be aligned to ${align} bytes, the alignment of ${t}, so the C')
+	g.l('// backend can use an aligned load.')
+	g.l('// It panics if offset is negative, fewer than ${n} values follow it, or the address')
+	g.l('// is not aligned.')
+	g.l('@[direct_array_access]')
+	g.l('pub fn load_${low}_aligned_at(src []${s}, offset int) ${t} {')
+	g.l("\tif offset < 0 || offset > src.len - ${n} {\n\t\trange_panic('simd.load_${low}_aligned_at', offset, src.len)\n\t}")
+	g.l('\tmut r := ${t}{}')
+	g.l("\t\$if @BACKEND == 'c' {")
+	g.l('\t\tif u64(&src[offset]) % ${align} != 0 {')
+	g.l("\t\t\tpanic('simd.load_${low}_aligned_at: address is not aligned to ${align} bytes')")
+	g.l('\t\t}')
+	g.l('\t\tnative_load_aligned_${s}(&src[offset], &r.values[0], ${n})')
+	g.l('\t} $else {')
+	g.l('\t\tfor i in 0 .. ${n} {\n\t\t\tr.values[i] = src[offset + i]\n\t\t}')
+	g.l('\t}')
+	g.l('\treturn r\n}\n')
 	g.l('// select_${low} returns the lanes of a where mask is set and the lanes of b')
 	g.l('// where it is clear.')
 	g.l('@[direct_array_access]')
@@ -390,6 +409,23 @@ fn (mut g Gen) vector(e Elem, n int) {
 	g.l('pub fn (v ${t}) store_at(mut dst []${s}, offset int) {')
 	g.l("\tif offset < 0 || offset > dst.len - ${n} {\n\t\trange_panic('simd.${t}.store_at', offset, dst.len)\n\t}")
 	g.store_copy('offset', '${n}', s)
+	g.l('}\n')
+	g.l('// store_aligned_at writes all ${n} lanes to dst, starting at dst[offset].')
+	g.l('// dst[offset] must be aligned to ${align} bytes, the alignment of ${t}, so the C')
+	g.l('// backend can use an aligned store.')
+	g.l('// It panics if offset is negative, fewer than ${n} elements follow it, or the')
+	g.l('// address is not aligned.')
+	g.l('@[direct_array_access]')
+	g.l('pub fn (v ${t}) store_aligned_at(mut dst []${s}, offset int) {')
+	g.l("\tif offset < 0 || offset > dst.len - ${n} {\n\t\trange_panic('simd.${t}.store_aligned_at', offset, dst.len)\n\t}")
+	g.l("\t\$if @BACKEND == 'c' {")
+	g.l('\t\tif u64(unsafe { &dst[offset] }) % ${align} != 0 {')
+	g.l("\t\t\tpanic('simd.${t}.store_aligned_at: address is not aligned to ${align} bytes')")
+	g.l('\t\t}')
+	g.l('\t\tnative_store_aligned_${s}(unsafe { &dst[offset] }, &v.values[0], ${n})')
+	g.l('\t} $else {')
+	g.l('\t\tfor i in 0 .. ${n} {\n\t\t\tdst[offset + i] = v.values[i]\n\t\t}')
+	g.l('\t}')
 	g.l('}\n')
 
 	// Arithmetic.
@@ -516,6 +552,18 @@ fn (mut g Gen) vector(e Elem, n int) {
 		g.l('// It does not promise fused rounding.')
 		g.l('pub fn (v ${t}) mul_add(multiplier ${t}, addend ${t}) ${t} {')
 		g.l('\treturn v * multiplier + addend\n}\n')
+		g.l('// fma returns v * multiplier + addend for each lane with a single rounding.')
+		g.l('// Unlike mul_add, the result is always the fused value, even on targets without')
+		g.l('// a fused multiply-add instruction.')
+		g.l('@[direct_array_access]')
+		fused := if s == 'f32' {
+			'scalar_fma_f32(v.values[i], multiplier.values[i], addend.values[i])'
+		} else {
+			'math.fma(v.values[i], multiplier.values[i], addend.values[i])'
+		}
+		g.l('pub fn (v ${t}) fma(multiplier ${t}, addend ${t}) ${t} {')
+		g.native(t, 'native_fma_${s}(&v.values[0], &multiplier.values[0], &addend.values[0], &r.values[0], ${n})',
+			n, ['r.values[i] = ${fused}'])
 	}
 
 	// Comparisons.
@@ -644,6 +692,7 @@ enum Shape {
 	pick  // (a, b) -> out, picking b where the condition holds
 	sel   // (mask, a, b) -> out
 	shift // (a, count) -> out
+	fma   // (a, b, c) -> out, with one rounding
 	sqrt  // hand-written
 }
 
@@ -659,11 +708,17 @@ fn c_ops(e Elem) []COp {
 	mut ops := []COp{}
 	if e.kind == .float {
 		absmask := if e.bits == 32 { '0x7fffffffu' } else { '0x7fffffffffffffffull' }
+		fused := if e.bits == 32 {
+			'fmaf(a[i], b[i], c[i])'
+		} else {
+			'fma(a[i], b[i], c[i])'
+		}
 		ops << [
 			COp{'add', .bin, 'E', 'vx + vy', 'a[i] + b[i]'},
 			COp{'sub', .bin, 'E', 'vx - vy', 'a[i] - b[i]'},
 			COp{'mul', .bin, 'E', 'vx * vy', 'a[i] * b[i]'},
 			COp{'div', .bin, 'E', 'vx / vy', 'a[i] / b[i]'},
+			COp{'fma', .fma, 'E', '', fused},
 			COp{'neg', .un, 'E', '-vx', '-a[i]'},
 			COp{'abs', .un, 'U', 'vx & ${absmask}', ''},
 			COp{'min', .pick, 'E', '(vy < vx) | (vx != vx)', '(b[i] < a[i] || a[i] != a[i]) ? b[i] : a[i]'},
@@ -709,6 +764,7 @@ fn c_params(e Elem, op COp) string {
 		.cmp { 'const ${t} *a, const ${t} *b, ${e.mctype()} *out, int n' }
 		.sel { 'const ${e.mctype()} *m, const ${t} *a, const ${t} *b, ${t} *out, int n' }
 		.shift { 'const ${t} *a, unsigned count, ${t} *out, int n' }
+		.fma { 'const ${t} *a, const ${t} *b, const ${t} *c, ${t} *out, int n' }
 	}
 }
 
@@ -731,6 +787,9 @@ fn v_params(e Elem, op COp) (string, string) {
 		.shift {
 			'const_a &${s}, count u32, out &${s}, n int', 'a, count, out, n'
 		}
+		.fma {
+			'const_a &${s}, const_b &${s}, const_c &${s}, out &${s}, n int', 'a, b, c, out, n'
+		}
 	}
 }
 
@@ -750,6 +809,7 @@ fn gen_bindings() string {
 			g.l('fn native_${op.name}_${e.name}(${wparams}) {')
 			g.l('\tC.v_simd_${op.name}_${e.name}(${args})\n}\n')
 		}
+		g.aligned_bindings(e)
 	}
 	g.l('fn C.v_simd_mask_bitmask_i8(const_m &i8, n int) u64\n')
 	g.l('fn native_mask_bitmask_i8(m &i8, n int) u64 {')
@@ -762,6 +822,18 @@ fn gen_bindings() string {
 		g.l('\treturn C.v_simd_mask_${name}_i8(m, n)${result}\n}\n')
 	}
 	return g.str()
+}
+
+// aligned_bindings emits the load and store wrappers that tell the C compiler
+// the buffer address is aligned to the C vector type.
+fn (mut g Gen) aligned_bindings(e Elem) {
+	s := e.name
+	g.l('fn C.v_simd_load_aligned_${s}(const_a &${s}, out &${s}, n int)\n')
+	g.l('fn native_load_aligned_${s}(a &${s}, out &${s}, n int) {')
+	g.l('\tC.v_simd_load_aligned_${s}(a, out, n)\n}\n')
+	g.l('fn C.v_simd_store_aligned_${s}(out &${s}, const_a &${s}, n int)\n')
+	g.l('fn native_store_aligned_${s}(out &${s}, a &${s}, n int) {')
+	g.l('\tC.v_simd_store_aligned_${s}(out, a, n)\n}\n')
 }
 
 // ---------------------------------------------------------------------------
@@ -955,6 +1027,11 @@ fn gen_header() string {
 				continue
 			}
 			g.l('static inline void v_simd_${op.name}_${e.name}(${c_params(e, op)}) {')
+			if op.shape == .fma {
+				g.l('\tfor (int i = 0; i < n; i++) out[i] = ${op.scalar};')
+				g.l('}\n')
+				continue
+			}
 			g.l('#if defined(V_SIMD_VECTOR_EXT)')
 			g.l('\tswitch (n) {')
 			for n in e.lanes() {
@@ -976,7 +1053,7 @@ fn gen_header() string {
 						.cmp { 'V_SIMD_CMP_AT(${vt}, ${mt}, ${expr}, ${off})' }
 						.pick { 'V_SIMD_PICK_AT(${vt}, ${ut}, ${expr}, ${off})' }
 						.sel { 'V_SIMD_SEL_AT(${ut}, ${mt}, ${off})' }
-						.sqrt { '' }
+						.fma, .sqrt { '' }
 					}
 				}
 				if width_bits == 256 {
@@ -1013,9 +1090,36 @@ fn gen_header() string {
 				g.l('\tfor (int i = 0; i < n; i++) out[i] = ${op.scalar};\n}\n')
 			}
 		}
+		g.aligned_helpers(e)
 	}
 	g.l('#endif')
 	return g.str()
+}
+
+// aligned_helpers emits aligned load and store functions. Every case asserts
+// the alignment of the C vector type with __builtin_assume_aligned, so the
+// compiler can emit aligned moves; the scalar path is a plain memcpy.
+fn (mut g Gen) aligned_helpers(e Elem) {
+	s := e.name
+	t := e.ctype
+	g.l('static inline void v_simd_load_aligned_${s}(const ${t} *a, ${t} *out, int n) {')
+	g.l('#if defined(V_SIMD_VECTOR_EXT)')
+	g.l('\tswitch (n) {')
+	for n in e.lanes() {
+		vt := ctypes_name(s, n)
+		g.l('\tcase ${n}: { ${vt} vx; memcpy(&vx, __builtin_assume_aligned(a, sizeof vx), sizeof vx); memcpy(out, &vx, sizeof vx); return; }')
+	}
+	g.l('\tdefault: break;\n\t}\n#endif')
+	g.l('\tmemcpy(out, a, (size_t)n * sizeof *a);\n}\n')
+	g.l('static inline void v_simd_store_aligned_${s}(${t} *out, const ${t} *a, int n) {')
+	g.l('#if defined(V_SIMD_VECTOR_EXT)')
+	g.l('\tswitch (n) {')
+	for n in e.lanes() {
+		vt := ctypes_name(s, n)
+		g.l('\tcase ${n}: { ${vt} vx; memcpy(&vx, a, sizeof vx); memcpy(__builtin_assume_aligned(out, sizeof vx), &vx, sizeof vx); return; }')
+	}
+	g.l('\tdefault: break;\n\t}\n#endif')
+	g.l('\tmemcpy(out, a, (size_t)n * sizeof *a);\n}\n')
 }
 
 // ---------------------------------------------------------------------------
@@ -1041,6 +1145,12 @@ fn bools(n int, seed int) []bool {
 
 fn check_mask(label string, got []bool, want []bool) {
 	assert got == want, label
+}
+
+// aligned_offset returns the first element index at or after addr that is a
+// multiple of align, for a slice whose elements start at addr.
+fn aligned_offset(addr u64, align int, elem_size int) int {
+	return int((u64(align) - addr % u64(align)) % u64(align)) / elem_size
 }
 '
 
@@ -1096,6 +1206,21 @@ fn (mut g Gen) test_helpers(e Elem) {
 		g.l("\tfor i in 0 .. got.len {\n\t\tassert same_${s}(got[i], want[i]), '\${label}: lane \${i}: got \${got[i]}, want \${want[i]}'\n\t}\n}\n")
 	} else {
 		g.l('fn check_${s}(label string, got []${s}, want []${s}) {\n\tassert got == want, label\n}\n')
+	}
+	if isf {
+		// Values in [-2, 2) keep every f32 product and sum exact in f64, so the
+		// f32 reference needs no rounding analysis; f64 uses math.fma.
+		g.l('fn narrow_${s}(seed u64) []${s} {\n\tmut r := []${s}{}\n\tmut st := seed')
+		g.l('\tfor r.len < 48 {\n\t\tst = st * 6364136223846793005 + 1442695040888963407')
+		if e.bits == 32 {
+			g.l('\t\tr << f32(f64(st >> 40) / 16777216.0 - 0.5) * 4\n\t}\n\treturn r\n}\n')
+			g.l('fn ref_fma_${s}(a []${s}, b []${s}, c []${s}) []${s} {\n\tmut r := []${s}{len: a.len}')
+			g.l('\tfor i in 0 .. a.len {\n\t\tr[i] = f32(f64(a[i]) * f64(b[i]) + f64(c[i]))\n\t}\n\treturn r\n}\n')
+		} else {
+			g.l('\t\tr << (f64(st >> 11) / 9007199254740992.0 - 0.5) * 4\n\t}\n\treturn r\n}\n')
+			g.l('fn ref_fma_${s}(a []${s}, b []${s}, c []${s}) []${s} {\n\tmut r := []${s}{len: a.len}')
+			g.l('\tfor i in 0 .. a.len {\n\t\tr[i] = math.fma(a[i], b[i], c[i])\n\t}\n\treturn r\n}\n')
+		}
 	}
 	// Binary references, computed independently of the implementation.
 	g.l('fn ref2_${s}(op string, a []${s}, b []${s}) []${s} {\n\tmut r := []${s}{len: a.len}')
@@ -1182,6 +1307,20 @@ fn (mut g Gen) vector_test(e Elem, n int) {
 	} else {
 		g.l('\tnz := b.map(if it == 0 { ${s}(3) } else { it })')
 	}
+	g.l('\tmut abuf := a.clone()')
+	g.l('\tabuf << []${s}{len: ${n * e.bits / 8}}')
+	g.l('\taoff := aligned_offset(unsafe { u64(&abuf[0]) }, ${n * e.bits / 8}, int(sizeof(${s})))')
+	g.l('\tva2 := simd.load_${low}_aligned_at(abuf, aoff)')
+	g.l("\tcheck_${s}('${t} load_aligned_at', va2${arr}, abuf[aoff..aoff + ${n}])")
+	g.l('\tmut adst := []${s}{len: ${n * 2}}')
+	g.l('\tdoff := aligned_offset(unsafe { u64(&adst[0]) }, ${n * e.bits / 8}, int(sizeof(${s})))')
+	g.l('\tva2.store_aligned_at(mut adst, doff)')
+	g.l("\tcheck_${s}('${t} store_aligned_at', adst[doff..doff + ${n}], abuf[aoff..aoff + ${n}])")
+	if isf {
+		g.l('\twx := narrow_${s}(${n * 3 + 1})')
+		g.l('\twy := narrow_${s}(${n * 3 + 2})')
+		g.l('\twz := narrow_${s}(${n * 3 + 3})')
+	}
 	g.l('\tfor off := 0; off + ${n} <= a.len; off += 3 {')
 	g.l('\t\tx := a[off..off + ${n}]\n\t\ty := b[off..off + ${n}]\n\t\tz := nz[off..off + ${n}]')
 	g.l('\t\tva := simd.load_${low}_at(a, off)\n\t\tvb := simd.load_${low}_at(b, off)\n\t\tvz := simd.load_${low}_at(nz, off)')
@@ -1201,6 +1340,9 @@ fn (mut g Gen) vector_test(e Elem, n int) {
 	if isf {
 		unary << 'sqrt'
 		g.l("\t\tcheck_${s}('${t} mul_add', va.mul_add(vb, vz)${arr}, ref2_${s}('add', ref2_${s}('mul', x, y), z))")
+		g.l('\t\tws := off % (wx.len - ${n - 1})')
+		g.l('\t\tvx2 := simd.load_${low}_at(wx, ws)\n\t\tvy2 := simd.load_${low}_at(wy, ws)\n\t\tvz2 := simd.load_${low}_at(wz, ws)')
+		g.l("\t\tcheck_${s}('${t} fma', vx2.fma(vy2, vz2)${arr}, ref_fma_${s}(wx[ws..ws + ${n}], wy[ws..ws + ${n}], wz[ws..ws + ${n}]))")
 	} else {
 		unary << 'not'
 		for op in ['and', 'or', 'xor'] {
