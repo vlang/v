@@ -3,6 +3,8 @@
 `yaml` provides a pure-V YAML reader and writer for common configuration files.
 It supports nested mappings, sequences, flow-style collections, block scalars,
 tree access through `yaml.Any`, and generic struct encode/decode.
+Literal blocks (`|`) preserve whitespace beyond the content indentation, even on
+lines containing only whitespace.
 The parser reads one document, with optional `---` and `...` markers.
 It rejects additional documents, content after `...`, undefined aliases, and
 duplicate keys within a mapping.

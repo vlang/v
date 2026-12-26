@@ -343,6 +343,18 @@ folded: >
 	assert doc.value('folded').string() == 'hello world\n\nnext paragraph\n'
 }
 
+fn test_literal_block_preserves_spaces_after_indentation() ! {
+	doc := parse_text('a: |\n  x\n     \n  y\n \n  \n  z\nb: ok')!
+	assert doc.value('a').string() == 'x\n   \ny\n\n\nz\n'
+	assert doc.value('b').string() == 'ok'
+}
+
+fn test_literal_block_chomping_preserves_whitespace_content() ! {
+	doc := parse_text('a: |-\n  x\n   \n\nb: |+\n  y\n  \t \n\nc: ok')!
+	assert doc.value('a').string() == 'x\n '
+	assert doc.value('b').string() == 'y\n\t \n\n'
+}
+
 fn test_parse_rejects_tabs_in_indentation() {
 	if _ := parse_text('a:\n\tb: 1\n') {
 		assert false, 'tabs in indentation should error'
