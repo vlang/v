@@ -48,6 +48,9 @@ pub mut:
 	user_defines        []string
 	compile_values      map[string]string
 	backend             string = 'c'
+	// backend_source is the directory named by `-backend-source`: an
+	// in-process backend module compiled into this compiler.
+	backend_source string
 	// fastc_native_bridge selects separate native ownership for executable output.
 	fastc_native_bridge bool
 	// ownership_mode marks an explicit `-ownership` user build, as opposed to a
@@ -422,9 +425,9 @@ pub fn option_may_consume_value(option string) bool {
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
 		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std',
 		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
-		'-b', '-backend', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
-		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
-		'--memory-limit', '-orm-schema']
+		'-b', '-backend', '-compile-backend', '--compile-backend', '-backend-source', '-path',
+		'-bare-builtin-dir', '-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info',
+		'-memory-limit', '--memory-limit', '-orm-schema']
 }
 
 fn two_digits(value int) string {

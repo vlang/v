@@ -187,6 +187,9 @@ fn main() {
 		run_external_tool(runner_args, prefix_end, 'wasm')
 		return
 	}
+	if inprocess_backend_compiler_is_required(compiler_args) {
+		launch_inprocess_backend(args)
+	}
 	args = with_project_backend(args)
 	if full_compiler_is_required(compiler_args_before_program(args)) {
 		launch_full_compiler(args)
