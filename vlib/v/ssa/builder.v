@@ -1393,7 +1393,7 @@ fn (b &Builder) interface_dispatch_id(interface_type TypeID, source_type_id u32)
 	return b.interface_concrete_type_id(source_type_id)
 }
 
-fn (mut b Builder) interface_init_concrete_type(node flat.Node, interface_type TypeID, preserve_function_tag bool) ?int {
+fn (mut b Builder) interface_init_concrete_type(node flat.Node, interface_type TypeID, preserve_explicit_tag bool) ?int {
 	for index in 0 .. node.children_count {
 		field := b.a.child_node(&node, index)
 		if field.value != '_object' || field.children_count == 0 {
@@ -1401,9 +1401,10 @@ fn (mut b Builder) interface_init_concrete_type(node flat.Node, interface_type T
 		}
 		object_expr_id := b.a.child(field, 0)
 		if name_id := b.interface_object_concrete_type_name(object_expr_id) {
-			// Function boxes already carry the transformer's canonical dispatch tag.
-			// The object cast may use a different spelling of the function signature.
-			if preserve_function_tag && b.is_function_type_name(name_id) {
+			// Map specializations share one SSA header and function signatures
+			// can have different spellings. Keep the transformer's dispatch tag.
+			if preserve_explicit_tag && (flat.source_type_shape(name_id).has(.map_type)
+				|| b.is_function_type_name(name_id)) {
 				return none
 			}
 			return b.interface_dispatch_id(interface_type, name_id)
