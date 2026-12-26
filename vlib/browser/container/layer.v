@@ -1,0 +1,135 @@
+module container
+
+import archive.tar
+import browser.fs
+import compress.gzip
+import os
+
+// LayerExtractOptions bounds OCI layer extraction.
+pub struct LayerExtractOptions {
+pub:
+	max_total_size u64 = 256 * 1024 * 1024
+	max_entries    int = 10000
+}
+
+// LayerReader applies a tar layer to a MemoryFileSystem and understands OCI
+// whiteout entries.
+struct LayerReader {
+mut:
+	vfs          &fs.MemoryFileSystem = unsafe { nil }
+	current_path string
+	current_data []u8
+	total_size   u64
+	entries      int
+	max_size     u64
+	max_entries  int
+	err          string
+}
+
+fn (mut r LayerReader) dir_block(mut read tar.Read, _ u64) {
+	if r.err != '' {
+		read.stop_early = true
+		return
+	}
+	path := fs.clean_path(read.get_path())
+	if path == '' {
+		return
+	}
+	r.vfs.mkdir_all(path) or {
+		r.err = err.msg()
+		read.stop_early = true
+	}
+}
+
+fn (mut r LayerReader) file_block(mut read tar.Read, _ u64) {
+	if r.err != '' {
+		read.stop_early = true
+		return
+	}
+	r.entries++
+	if r.entries > r.max_entries {
+		r.err = 'container: layer has more than ${r.max_entries} entries'
+		read.stop_early = true
+		return
+	}
+	path := fs.clean_path(read.get_path())
+	if path == '' {
+		return
+	}
+	name := path.all_after_last('/')
+	dir := path.all_before_last('/')
+	if name == '.wh..wh..opq' {
+		r.vfs.remove_dir_all(dir) or {}
+		return
+	}
+	if name.starts_with('.wh.') {
+		target := if dir == '' { name[4..] } else { '${dir}/${name[4..]}' }
+		r.vfs.remove(target) or {}
+		return
+	}
+	r.current_path = path
+	r.current_data = []u8{}
+}
+
+fn (mut r LayerReader) data_block(mut read tar.Read, data []u8, pending int) {
+	if r.err != '' {
+		read.stop_early = true
+		return
+	}
+	if r.current_path == '' {
+		return
+	}
+	r.total_size += u64(data.len)
+	if r.total_size > r.max_size {
+		r.err = 'container: layer exceeds ${r.max_size} bytes'
+		read.stop_early = true
+		return
+	}
+	r.current_data << data
+	if pending == 0 {
+		r.vfs.write(r.current_path, r.current_data) or {
+			r.err = err.msg()
+			read.stop_early = true
+			return
+		}
+		r.current_path = ''
+		r.current_data = []u8{}
+	}
+}
+
+fn (mut r LayerReader) other_block(mut read tar.Read, _ string) {
+	// Links, devices, and FIFOs are intentionally skipped. A browser VFS has
+	// no privilege model for them.
+	_ = read
+}
+
+// extract_oci_rootfs applies every layer of an OCI image to an in-memory VFS.
+// Layers are applied in manifest order; gzip and raw tar layers are supported.
+pub fn extract_oci_rootfs(layout OciLayout, options LayerExtractOptions) !&fs.MemoryFileSystem {
+	mut vfs := fs.new_memory()
+	for layer in layout.manifest.layers {
+		blob := os.read_bytes(blob_path(layout.root, layer.digest))!
+		blocks := if blob.len >= 2 && blob[0] == 0x1f && blob[1] == 0x8b {
+			gzip.decompress(blob)!
+		} else {
+			blob
+		}
+		mut reader := &LayerReader{
+			vfs:         vfs
+			max_size:    options.max_total_size
+			max_entries: options.max_entries
+		}
+		mut untar := tar.new_untar(reader)
+		_ = untar.read_all_blocks(blocks)!
+		if reader.err != '' {
+			return error(reader.err)
+		}
+	}
+	return vfs
+}
+
+// extract_oci_layout reads an OCI layout from disk and extracts its rootfs.
+pub fn extract_oci_layout(root string, options LayerExtractOptions) !&fs.MemoryFileSystem {
+	layout := read_oci_layout(root)!
+	return extract_oci_rootfs(layout, options)
+}
