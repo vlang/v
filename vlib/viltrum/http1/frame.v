@@ -286,8 +286,6 @@ fn oversized_head(buf []u8, max int) IError {
 }
 
 // parse_content_length accepts 1*DIGIT only (RFC 9112 section 6.3): no sign or list.
-// A value past what an int holds stops growing there, so it is refused with 413 like
-// any other length over the limit rather than taken for a malformed one.
 @[direct_array_access]
 fn parse_content_length(b []u8) ?i64 {
 	if b.len == 0 {
