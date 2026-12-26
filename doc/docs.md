@@ -14515,7 +14515,9 @@ the watcher checks for edits saved between compilation and launch. Those edits
 and later changes start a background build of the project. Saving identical contents skips
 the build unless the last attempt failed. If you save again during compilation, the
 watcher asks the compiler to stop at the next stage boundary. It discards the
-superseded build and compiles the latest edits after saves settle.
+superseded build and compiles the latest edits after saves settle. If an editor
+temporarily removes a watched file, the game keeps running the last working code
+and the watcher waits until all watched files are readable again.
 No `@[live]` annotation or explicit polling
 call is needed. The system linker is required for the initial build.
 

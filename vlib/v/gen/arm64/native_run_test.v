@@ -932,6 +932,15 @@ fi
 			} else {
 				edited.replace('before', expected).replace('return 1', 'return 0')
 			}
+			// An editor can remove the old file before publishing its replacement.
+			os.rm(path)!
+			for _ in 0 .. 100 {
+				if os.read_file(log)![start..].contains('[live] waiting for readable sources') {
+					break
+				}
+				time.sleep(50 * time.millisecond)
+			}
+			assert os.read_file(log)![start..].contains('[live] waiting for readable sources')
 			os.write_file(path, edit)!
 			mut recent := ''
 			for _ in 0 .. 200 {

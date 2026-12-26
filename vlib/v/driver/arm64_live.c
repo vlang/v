@@ -22,12 +22,11 @@ static struct stat stamps[LIVE_FILES];
 static unsigned char touched[LIVE_FILES];
 
 // Hash only files whose metadata changed since the last attempt.
-// An unreadable source must never suppress a rebuild.
+// Return -1 while a save is incomplete. Keep the file marked for retry.
 static int content_changed(void) {
     int dirty = 0;
     for (size_t i = 0; i < LIVE_FILES; ++i) {
         if (!touched[i]) continue;
-        touched[i] = 0;
         FILE *f = fopen(live_files[i], "rb");
         struct source_digest next = {0};
         if (f) {
@@ -41,7 +40,9 @@ static int content_changed(void) {
             if (!ferror(f)) next.valid = CC_SHA256_Final(next.bytes, &ctx);
             fclose(f);
         }
-        if (!next.valid || !sources[i].valid ||
+        if (!next.valid) return -1;
+        touched[i] = 0;
+        if (!sources[i].valid ||
             memcmp(next.bytes, sources[i].bytes, sizeof next.bytes)) dirty = 1;
         sources[i] = next;
     }
@@ -239,7 +240,7 @@ static void *watch_sources(void *unused) {
     // Compare against the build before waiting for the first save. Reading
     // the files on this thread keeps startup independent of project size.
     memset(touched, 1, sizeof touched);
-    int pending = content_changed();
+    int pending = content_changed() != 0;
     int installed = 1;
     for (;;) {
         if (!pending) {
@@ -250,7 +251,16 @@ static void *watch_sources(void *unused) {
         do { usleep(100000); } while (changed());
         // During compilation timestamps alone invalidate the result. The
         // compiler might have seen a transient edit that was later undone.
-        if (!content_changed() && installed && !pending) {
+        int dirty = content_changed();
+        if (dirty < 0) {
+            if (pending >= 0) fprintf(stderr, "[live] waiting for readable sources\n");
+            // Earlier files may already have new digests. Check the complete
+            // version once every file is available, even after a partial scan.
+            pending = -1;
+            usleep(250000);
+            continue;
+        }
+        if (!dirty && installed && !pending) {
             fprintf(stderr, "[live] sources unchanged, skipping build\n");
             continue;
         }
