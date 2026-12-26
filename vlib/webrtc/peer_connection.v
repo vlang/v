@@ -426,8 +426,10 @@ pub fn (mut pc PeerConnection) begin_connecting() {
 // starting gathering or bring-up.
 fn (mut pc PeerConnection) apply_local_description(description SessionDescription) ! {
 	pc.mu.lock()
-	if pc.closed {
+	defer {
 		pc.mu.unlock()
+	}
+	if pc.closed {
 		return PeerError{
 			reason: .closed
 			detail: 'the connection is closed'
@@ -436,7 +438,6 @@ fn (mut pc PeerConnection) apply_local_description(description SessionDescriptio
 	match description.typ {
 		.offer {
 			if pc.signaling != .stable {
-				pc.mu.unlock()
 				return PeerError{
 					reason: .wrong_state
 					detail: 'a local offer needs the stable state, not ${pc.signaling}'
@@ -447,7 +448,6 @@ fn (mut pc PeerConnection) apply_local_description(description SessionDescriptio
 		}
 		.answer {
 			if pc.signaling != .have_remote_offer {
-				pc.mu.unlock()
 				return PeerError{
 					reason: .wrong_state
 					detail: 'a local answer needs a remote offer, not ${pc.signaling}'
@@ -458,78 +458,13 @@ fn (mut pc PeerConnection) apply_local_description(description SessionDescriptio
 	}
 
 	pc.local_sdp = description.sdp
-	pc.mu.unlock()
 }
 
-// set_remote_description applies the peer's offer or answer.
+// set_remote_description applies the peer's offer or answer. A description that
+// is refused leaves the connection as it was.
 pub fn (mut pc PeerConnection) set_remote_description(description SessionDescription) ! {
 	remote := parse_remote_description(description.sdp)!
-
-	pc.mu.lock()
-	if pc.closed {
-		pc.mu.unlock()
-		return PeerError{
-			reason: .closed
-			detail: 'the connection is closed'
-		}
-	}
-
-	match description.typ {
-		.offer {
-			if pc.signaling != .stable {
-				pc.mu.unlock()
-				return PeerError{
-					reason: .wrong_state
-					detail: 'a remote offer needs the stable state, not ${pc.signaling}'
-				}
-			}
-			pc.is_offerer = false
-			pc.signaling = .have_remote_offer
-			pc.answer_sections(remote)!
-			// RFC 5763: the answerer chooses, and choosing active means it
-			// starts the handshake, which saves a round trip.
-			offered := remote.setup or { sdp.Setup.actpass }
-			pc.role = if offered.answer() == .active { dtls.Role.client } else { dtls.Role.server }
-		}
-		.answer {
-			if pc.signaling != .have_local_offer {
-				pc.mu.unlock()
-				return PeerError{
-					reason: .wrong_state
-					detail: 'a remote answer needs a local offer, not ${pc.signaling}'
-				}
-			}
-			pc.signaling = .stable
-			pc.apply_answer(remote)!
-			answered := remote.setup or {
-				pc.mu.unlock()
-				return PeerError{
-					reason: .bad_description
-					detail: 'the answer carries no setup role'
-				}
-			}
-
-			if answered == .actpass {
-				// An answer may not leave the roles undetermined; both ends
-				// would then wait for the other to start the handshake.
-				pc.mu.unlock()
-				return PeerError{
-					reason: .bad_description
-					detail: 'the answer says actpass, which leaves the DTLS roles undetermined'
-				}
-			}
-			// The answerer named its own role, so ours is the opposite.
-			pc.role = if answered == .active { dtls.Role.server } else { dtls.Role.client }
-		}
-	}
-
-	pc.remote = remote
-	pc.remote_sdp = description.sdp
-	candidates := remote.candidates.clone()
-	mut agent := pc.agent
-	ufrag := remote.ice_ufrag
-	pwd := remote.ice_pwd
-	pc.mu.unlock()
+	mut agent := pc.apply_remote_description(description, remote)!
 
 	if agent == unsafe { nil } {
 		pc.mu.lock()
@@ -539,7 +474,7 @@ pub fn (mut pc PeerConnection) set_remote_description(description SessionDescrip
 		}
 		pc.mu.unlock()
 	}
-	agent.set_remote_credentials(ufrag, pwd) or {
+	agent.set_remote_credentials(remote.ice_ufrag, remote.ice_pwd) or {
 		return PeerError{
 			reason: .bad_description
 			detail: 'the peer ICE credentials were refused: ${err.msg()}'
@@ -547,7 +482,7 @@ pub fn (mut pc PeerConnection) set_remote_description(description SessionDescrip
 	}
 	// Candidates carried in the description itself, for a peer that does not
 	// trickle.
-	for line in candidates {
+	for line in remote.candidates {
 		agent.add_remote_candidate_string(line) or {
 			pc.log.debug('ignoring a candidate we cannot use: ${err.msg()}')
 		}
@@ -557,9 +492,87 @@ pub fn (mut pc PeerConnection) set_remote_description(description SessionDescrip
 	return
 }
 
-// answer_sections mirrors the offered sections into our own list, keeping only
+// apply_remote_description validates and records description, then returns the ICE
+// agent, which is nil if none exists yet. Nothing is changed before every check
+// has passed.
+fn (mut pc PeerConnection) apply_remote_description(description SessionDescription, remote RemoteDescription) !&ice.Agent {
+	pc.mu.lock()
+	defer {
+		pc.mu.unlock()
+	}
+	if pc.closed {
+		return PeerError{
+			reason: .closed
+			detail: 'the connection is closed'
+		}
+	}
+
+	mut sections := []Section{}
+	mut role := dtls.Role.client
+	match description.typ {
+		.offer {
+			if pc.signaling != .stable {
+				return PeerError{
+					reason: .wrong_state
+					detail: 'a remote offer needs the stable state, not ${pc.signaling}'
+				}
+			}
+			sections = pc.answer_sections(remote)
+			// RFC 5763: the answerer chooses and choosing active means it
+			// starts the handshake, which saves a round trip.
+			offered := remote.setup or { sdp.Setup.actpass }
+			role = if offered.answer() == .active { dtls.Role.client } else { dtls.Role.server }
+		}
+		.answer {
+			if pc.signaling != .have_local_offer {
+				return PeerError{
+					reason: .wrong_state
+					detail: 'a remote answer needs a local offer, not ${pc.signaling}'
+				}
+			}
+			sections = pc.apply_answer(remote)!
+			answered := remote.setup or {
+				return PeerError{
+					reason: .bad_description
+					detail: 'the answer carries no setup role'
+				}
+			}
+
+			if answered == .actpass {
+				// An answer may not leave the roles undetermined; both ends
+				// would then wait for the other to start the handshake.
+				return PeerError{
+					reason: .bad_description
+					detail: 'the answer says actpass, which leaves the DTLS roles undetermined'
+				}
+			}
+			// The answerer named its own role, so ours is the opposite.
+			role = if answered == .active { dtls.Role.server } else { dtls.Role.client }
+		}
+	}
+	ice.validate_credentials(remote.ice_ufrag, remote.ice_pwd) or {
+		return PeerError{
+			reason: .bad_description
+			detail: 'the peer ICE credentials were refused: ${err.msg()}'
+		}
+	}
+
+	pc.is_offerer = description.typ == .answer
+	pc.signaling = if description.typ == .offer {
+		SignalingState.have_remote_offer
+	} else {
+		SignalingState.stable
+	}
+	pc.role = role
+	pc.sections = sections
+	pc.remote = remote
+	pc.remote_sdp = description.sdp
+	return pc.agent
+}
+
+// answer_sections returns the sections that answer the offered ones, keeping only
 // what we can carry. The caller must hold the mutex.
-fn (mut pc PeerConnection) answer_sections(remote RemoteDescription) ! {
+fn (pc &PeerConnection) answer_sections(remote RemoteDescription) []Section {
 	// The answer must have the same sections, in the same order, as the offer.
 	// A section we cannot use is rejected with a zero port rather than left
 	// out, so the two lists stay index-aligned.
@@ -610,30 +623,32 @@ fn (mut pc PeerConnection) answer_sections(remote RemoteDescription) ! {
 		}
 	}
 
-	pc.sections = answered
+	return answered
 }
 
-// apply_answer narrows our offered sections to what the peer accepted. The
-// caller must hold the mutex.
-fn (mut pc PeerConnection) apply_answer(remote RemoteDescription) ! {
+// apply_answer returns our offered sections narrowed to what the peer accepted.
+// The caller must hold the mutex.
+fn (pc &PeerConnection) apply_answer(remote RemoteDescription) ![]Section {
 	if remote.sections.len != pc.sections.len {
 		return PeerError{
 			reason: .bad_description
 			detail: 'the answer has ${remote.sections.len} sections, the offer had ${pc.sections.len}'
 		}
 	}
+	mut sections := pc.sections.clone()
 	for index, answered in remote.sections {
 		if answered.rejected {
-			pc.sections[index].rejected = true
+			sections[index].rejected = true
 			continue
 		}
-		if pc.sections[index].kind == .application {
+		if sections[index].kind == .application {
 			continue
 		}
-		pc.sections[index].codecs = intersect_codecs(answered.codecs, pc.sections[index].codecs)
+		sections[index].codecs = intersect_codecs(answered.codecs, sections[index].codecs)
 		// The answerer's direction is what it will do; ours is the mirror.
-		pc.sections[index].direction = answered.direction.reverse()
+		sections[index].direction = answered.direction.reverse()
 	}
+	return sections
 }
 
 // add_ice_candidate applies a candidate the peer trickled.
