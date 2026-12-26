@@ -10948,12 +10948,31 @@ fn (mut tc TypeChecker) ownership_add_fn_return_descendant(fn_name string, slot_
 			return
 		}
 	}
+	mut resolved_type_id := type_name_id
+	// A missing or string-defaulted leaf type must not make a caller destroy a map
+	// or array field with string__free. Recover the declared field type from the
+	// function's return type when it is known.
+	if resolved_type_id == 0 || resolved_type_id == flat.source_type_string {
+		if ret := tc.fn_ret_types[fn_name] {
+			mut base := ret
+			if ret is types.MultiReturn && slot_idx < ret.types.len {
+				base = ret.types[slot_idx]
+			}
+			if leaf := tc.ownership_autofree_storage_type(base, suffix) {
+				resolved_type_id = leaf.source_type_id()
+			}
+		}
+	}
 	st.own_summary_maps(ownership_summary_fn_return_descs)
 	mut descs := st.ownership_fn_return_descs[fn_name] or { []OwnershipReturnDescendant{} }
 	descs << OwnershipReturnDescendant{
 		slot_idx:  slot_idx
 		suffix:    suffix
-		type_name: if type_name_id != 0 { type_name_id } else { flat.source_type_string }
+		type_name: if resolved_type_id != 0 {
+			resolved_type_id
+		} else {
+			flat.source_type_string
+		}
 	}
 	st.ownership_fn_return_descs[fn_name] = descs
 	st.log_summary_list_key(ownership_summary_fn_return_descs, fn_name)
@@ -15990,6 +16009,14 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 	}
 	tc.ownership_check_reassign(lhs_name, assign_id)
 	tc.ownership_check_must_consume_replacement(lhs_name, rhs_id)
+	// A fresh string from an interpolation or concatenation belongs to the local,
+	// so a later append or copy can transfer/move that single owner cleanly.
+	if tc.a.node(lhs_id).kind == .ident && unalias_type(assignment_type) is String
+		&& tc.a.node(tc.ownership_unwrap_expr(rhs_id)).kind != .string_literal
+		&& tc.ownership_expr_is_fresh_string(rhs_id) {
+		tc.ownership_mark_owned(lhs_name, assignment_type, assign_id)
+		return
+	}
 	tc.ownership_assign_to_name(lhs_id, lhs_name, rhs_id, assignment_type, lhs_type, assign_id)
 	tc.ownership_note_autofree_unsafe_alias(lhs_id, lhs_name, rhs_id)
 	tc.ownership_note_borrowed_local(lhs_name, rhs_id)
@@ -16598,7 +16625,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	// allocates; a local holding it owns that buffer and drops it at scope end.
 	// A literal is safe to return as a fresh value, but its static storage
 	// needs no cleanup. rhs_node already looks through parentheses.
-	if tc.autofree_mode && rhs_node.kind != .string_literal && tc.a.node(lhs_id).kind == .ident
+	if rhs_node.kind != .string_literal && tc.a.node(lhs_id).kind == .ident
 		&& unalias_type(lhs_type) is String && (tc.ownership_expr_is_fresh_string(rhs_id)
 		|| tc.ownership_owns_option_string_call(rhs_id, tc.a.node(lhs_id).value)) {
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)

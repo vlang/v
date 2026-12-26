@@ -75,9 +75,46 @@ fn scalar_assignment_does_not_store_param_storage() {
 	assert total == 2
 }
 
+struct Config {
+	env map[string]string
+}
+
+fn read_env(n int) map[string]string {
+	return {
+		'home': 'a${n}'
+	}
+}
+
+fn load_config(n int) Config {
+	return Config{ env: read_env(n) }
+}
+
+fn fresh_string_copy_survives_reassignment() {
+	n := 1
+	mut name := 'x${n}'
+	other := name
+	name = 'z'
+	assert other == 'x1'
+	mut lines := []string{}
+	mut line := ''
+	for i in 0 .. 3 {
+		line = 'x${i}'
+		lines << line
+	}
+	assert lines == ['x0', 'x1', 'x2']
+}
+
+fn map_field_drop_uses_map_type() {
+	config := load_config(1)
+	env := config.env
+	assert env['home'] == 'a1'
+}
+
 fn test_ownership_loan_reads_and_cgen_regressions() {
 	loan_reads_end_at_last_use()
 	dsl_names_do_not_read_moved_locals()
 	defer_body_uses_declaration_type()
 	scalar_assignment_does_not_store_param_storage()
+	fresh_string_copy_survives_reassignment()
+	map_field_drop_uses_map_type()
 }
