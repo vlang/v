@@ -9533,7 +9533,11 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		tc.register_synth_type(id, tc.const_types[key] or { builtin_void_type })
 		return
 	}
-	qname := if qname_id == name_id { name } else { flat.source_type_name(qname_id) }
+	qname := if qname_id == name_id {
+		tc.qualify_const_name(name)
+	} else {
+		flat.source_type_name(qname_id)
+	}
 	if typ := tc.const_types[qname] {
 		if tc.bare_const_key_is_visible(qname) {
 			tc.register_synth_type(id, typ)
@@ -9823,7 +9827,7 @@ fn (tc &TypeChecker) bare_name_is_const_owned_over_global(name string) bool {
 		|| name !in tc.global_names {
 		return false
 	}
-	if tc.qualify_name(name) !in tc.const_types {
+	if tc.qualify_const_name(name) !in tc.const_types {
 		return false
 	}
 	// A local/param (function scope, parent != nil) out-ranks both; the global is root-scope.
@@ -10363,7 +10367,7 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
 	if base.kind == .selector && base.children_count > 0 {
 		if inner := tc.child_of_kind(base, 0, .ident) {
 			if tc.ident_resolves_to_value(inner.value) || inner.value in tc.const_types
-				|| tc.qualify_name(inner.value) in tc.const_types {
+				|| tc.qualify_const_name(inner.value) in tc.const_types {
 				return none
 			}
 			mod_name := tc.resolve_import_alias(inner.value) or { inner.value }
@@ -19693,6 +19697,7 @@ fn (tc &TypeChecker) type_from_simple_expr_id(expr_id u32) ?Type {
 		if typ := tc.file_scope.lookup_id(flat.source_type_id(qname)) { return typ }
 		if typ := tc.const_types[qname] { return typ }
 	}
+	if typ := tc.const_types[tc.qualify_const_name(clean)] { return typ }
 	if typ := tc.const_types[clean] { return typ }
 	return none
 }
@@ -20825,7 +20830,11 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			if key := tc.shadowed_builtin_const_key(name) {
 				return tc.const_types[key] or { builtin_void_type }
 			}
-			qname := if qname_id == name_id { name } else { flat.source_type_name(qname_id) }
+			qname := if qname_id == name_id {
+				tc.qualify_const_name(name)
+			} else {
+				flat.source_type_name(qname_id)
+			}
 			if typ := tc.const_types[qname] {
 				if tc.bare_const_key_is_visible(qname) {
 					return typ

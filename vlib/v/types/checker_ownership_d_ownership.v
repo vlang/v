@@ -25920,7 +25920,7 @@ fn (tc &TypeChecker) ownership_ident_names_const(name string) bool {
 	if name in tc.const_types {
 		return true
 	}
-	qname := tc.qualify_name(name)
+	qname := tc.qualify_const_name(name)
 	return qname != name && qname in tc.const_types
 }
 

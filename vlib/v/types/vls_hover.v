@@ -1291,7 +1291,7 @@ fn (tc &TypeChecker) vls_const_type(name string) ?Type {
 	if name.contains('.') {
 		return tc.const_types[name] or { return none }
 	}
-	return tc.const_types[tc.qualify_name(name)] or { tc.const_types[name] or { return none } }
+	return tc.const_types[tc.qualify_const_name(name)] or { tc.const_types[name] or { return none } }
 }
 
 fn (tc &TypeChecker) vls_is_global(name string) bool {
