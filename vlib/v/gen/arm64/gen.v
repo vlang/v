@@ -662,9 +662,8 @@ fn (mut g Gen) gen_func(func_idx int) {
 				ptr_type := g.m.type_store.types[val.typ]
 				elem_size := g.m.type_size(ptr_type.elem_type)
 				alignment := g.m.type_align(ptr_type.elem_type)
-				if blk_id == func.blocks[0] && instr.operands.len == 0 && elem_size > 0
-					&& vi + 1 < blk.instrs.len {
-					if off := g.initial_param_slot(&func, val_id, blk.instrs[vi + 1], ptr_type.elem_type, alignment) {
+				if instr.operands.len == 0 && elem_size > 0 && vi + 1 < blk.instrs.len {
+					if off := g.initial_local_slot(&func, blk_id, vi, ptr_type.elem_type, alignment) {
 						g.set_alloca_slot(val_id, off, (elem_size + 7) & ~7, alignment)
 						continue
 					}
@@ -1588,8 +1587,11 @@ fn (mut g Gen) gen_product_pair(lo int, hi int) bool {
 	return true
 }
 
-// Share a parameter spill with a fresh local when no write can affect another use.
-fn (g &Gen) initial_param_slot(f &ssa.Function, local int, next int, typ ssa.TypeID, alignment int) ?int {
+// Share an existing spill when the local cannot modify its source.
+fn (g &Gen) initial_local_slot(f &ssa.Function, block ssa.BlockID, i int, typ ssa.TypeID, alignment int) ?int {
+	ids := g.m.blocks[block].instrs
+	local := ids[i]
+	next := ids[i + 1]
 	val := g.m.values[next]
 	if val.kind != .instruction {
 		return none
@@ -1599,17 +1601,25 @@ fn (g &Gen) initial_param_slot(f &ssa.Function, local int, next int, typ ssa.Typ
 		return none
 	}
 	id := store.operands[0]
-	arg := g.m.values[id]
-	if arg.kind != .argument || arg.typ != typ || arg.index < 0 || arg.index >= g.param_uses.len
-		|| arg.index >= f.params.len || f.params[arg.index] != id {
-		return none
-	}
-	if g.param_uses[arg.index].count != 1 && (!g.descriptor_args || g.descriptor_words(typ) == 0
-		|| !g.read_only_descriptor(f, id, local, next)) {
-		return none
-	}
+	src := g.m.values[id]
+	if src.typ != typ || store.atomic_ord != .not_atomic { return none }
 	off := g.stack_slot(id) or { return none }
 	if alignment > 16 || (alignment > 1 && off % alignment != 0) {
+		return none
+	}
+	// Count operands, including a duplicate key passed as the fallback.
+	index := g.regalloc_interval_index(local)
+	if index >= 0 && g.ra_list[index].folded_home == lookup_key_home && g.ra_list[index].uses == 2
+		&& g.value_home_reg(id) == 0
+		&& (src.kind == .argument || (src.kind == .instruction && g.descriptor_words(typ) == 3)) {
+		return off
+	}
+	if block != f.blocks[0] || src.kind != .argument || src.index < 0 || src.index >= g.param_uses.len
+		|| src.index >= f.params.len || f.params[src.index] != id {
+		return none
+	}
+	if g.param_uses[src.index].count != 1 && (!g.descriptor_args || g.descriptor_words(typ) == 0
+		|| !g.read_only_descriptor(f, id, local, next)) {
 		return none
 	}
 	return off

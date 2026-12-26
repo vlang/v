@@ -1175,3 +1175,59 @@ fn test_rotate_loops_finds_first_latch_after_outer_rotation() {
 	g.rotate_loops(mut order)
 	assert order == [entry, body, first, inner, second, back, outer, exit].map(int(it))
 }
+
+fn test_lookup_key_reuses_spill_only_for_a_borrowed_key() {
+	for scenario in ['parameter', 'result', 'scalar', 'write', 'fallback', 'escape'] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		bytes := m.type_store.get_ptr(m.type_store.get_int(8))
+		str := m.type_store.register(ssa.Type{
+			kind:        .struct_t
+			fields:      [bytes, word, word]
+			field_names: ['str', 'len', 'is_lit']
+		})
+		typ := if scenario == 'scalar' { word } else { str }
+		ptr := m.type_store.get_ptr(typ)
+		f := m.new_function('query', word)
+		entry := m.add_block(f, 'entry')
+		body := m.add_block(f, 'lookup')
+		table := m.add_value(.argument, bytes, 'table', 0)
+		m.func_add_param(f, table)
+		param := m.add_value(.argument, typ, 'key', 1)
+		m.func_add_param(f, param)
+		m.add_instr(.jmp, entry, ssa.TypeID(0), [ssa.ValueID(body)])
+		key := if scenario == 'result' {
+			make_key := m.add_value(.func_ref, ssa.TypeID(0), 'make_key', -1)
+			m.add_instr(.call, body, typ, [make_key])
+		} else {
+			param
+		}
+		local := m.add_instr(.alloca, body, ptr, [])
+		m.add_instr(.store, body, ssa.TypeID(0), [key, local])
+		name := match scenario {
+			'write' { 'map__set' }
+			'fallback' { 'map__get' }
+			else { 'map__exists' }
+		}
+		callee := m.add_value(.func_ref, ssa.TypeID(0), name, -1)
+		mut args := [callee, table, local]
+		if scenario == 'fallback' { args << local }
+		if scenario == 'write' { args << table }
+		m.add_instr(.call, body, word, args)
+		if scenario == 'escape' {
+			sink := m.add_value(.func_ref, ssa.TypeID(0), 'sink', -1)
+			m.add_instr(.call, body, ssa.TypeID(0), [sink, local])
+		}
+		// Keep the original value live across the lookup.
+		consume := m.add_value(.func_ref, ssa.TypeID(0), 'consume', -1)
+		result := m.add_instr(.call, body, word, [consume, key])
+		m.add_instr(.ret, body, ssa.TypeID(0), [result])
+		m.release_codegen_analysis_metadata()
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		assert g.alloca_slot(local) != none, scenario
+		assert g.stack_slot(key) != none, scenario
+		shared := g.alloca_slot(local)? == g.stack_slot(key)?
+		assert shared == (scenario in ['parameter', 'result', 'scalar']), scenario
+	}
+}

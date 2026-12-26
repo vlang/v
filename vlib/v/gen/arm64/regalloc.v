@@ -60,6 +60,9 @@ const return_buffer_home = 56
 // An adjacent arithmetic instruction or comparison extends this operand.
 const extended_operand_home = 57
 
+// A local whose address may be replaced by the key's existing spill.
+const lookup_key_home = 58
+
 // A float value's home is d8-d15, recorded above the integer register numbers.
 const float_home_base = 64
 
@@ -485,6 +488,22 @@ fn (mut g Gen) regalloc_mark_crossing(index int) {
 	}
 }
 
+// A lookup borrows its key only for the duration of the call. Only the
+// key qualifies since map__get may return the fallback pointer.
+fn (g &Gen) lookup_key_local(ids []ssa.ValueID, i int) bool {
+	if i + 2 >= ids.len { return false }
+	local := ids[i]
+	v := g.m.values[ids[i + 2]]
+	if v.kind != .instruction { return false }
+	call := g.m.instrs[v.index]
+	if call.op != .call || call.operands.len < 3 || call.operands[2] != local {
+		return false
+	}
+	ref := g.m.values[call.operands[0]]
+	return ref.kind == .func_ref && ref.name in ['map__get', 'map__get_check', 'map__get_key_check',
+		'map__exists', 'v_map_find']
+}
+
 // regalloc_function assigns registers for one function and returns how many
 // callee-saved pairs its prologue must save. The per-value and per-block tables
 // are arrays reused across functions: this runs once per function of the
@@ -583,6 +602,12 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
 				g.regalloc_add_interval(val_id, pos)
 				g.ra_list[g.ra_list.len - 1].folded_home = folded_copy_home
+			} else if instr.op == .alloca && instr.operands.len == 0
+				&& g.lookup_key_local(g.m.blocks[blk_id].instrs, vi) {
+				// SSA use lists are released before emission. Count references during
+				// the normal operand scan without allocating a register for the address.
+				g.regalloc_add_interval(val_id, pos)
+				g.ra_list[g.ra_list.len - 1].folded_home = lookup_key_home
 			} else if g.regalloc_eligible(val_id, instr) {
 				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
 				g.regalloc_add_interval(val_id, pos)
@@ -1305,6 +1330,7 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			continue
 		}
 		g.ra_list[index].uses++
+		if g.ra_list[index].folded_home == lookup_key_home { continue }
 		address_use := (instr.op == .load && i == 0) || (instr.op == .store && i == 1
 			&& instr.operands[0] != operand_id)
 		if address_use && !incoming_live { g.ra_list[index].after_clobber = true }
