@@ -2205,6 +2205,12 @@ fn (mut tc TypeChecker) returned_reference_param_borrows(info CallInfo, idx int)
 fn (mut tc TypeChecker) returned_receiver_call_local_storage(id flat.NodeId, source OwnershipCallResultSource, suffix string, value_type ?Type, ancestors []flat.NodeId, local_sources map[string]flat.NodeId) ?string {
 	$if ownership ? {
 		arg := source.arg_id
+		if source.boxed_borrow && source.source_is_prefix {
+			return tc.returned_boxed_payload_local_storage(source)
+		}
+		if source.boxed_borrow && tc.returned_receiver_call_source_borrows_storage(id, arg) {
+			return tc.returned_receiver_local_storage_source(arg, source.source_suffix, ancestors, local_sources)
+		}
 		if tc.returned_receiver_call_source_materializes_storage(id, arg) {
 			return tc.returned_receiver_local_storage_in_value(arg, ancestors, local_sources)
 		}
@@ -2374,7 +2380,7 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_in_value(id flat.NodeId,
 						projected_type := tc.returned_receiver_projection_type(typ, borrow.borrower[node.value.len..]) or {
 							return tc.returned_receiver_local_storage_name(name) or { continue }
 						}
-						if projected_type is Pointer {
+						if borrow.boxed_borrow || projected_type is Pointer {
 							return tc.returned_receiver_local_storage_name(name) or { continue }
 						}
 					}
@@ -22329,4 +22335,15 @@ fn (mut tc TypeChecker) pop_array_dsl_scope(active bool) {
 	if active {
 		tc.pop_scope()
 	}
+}
+
+fn (mut tc TypeChecker) returned_boxed_payload_local_storage(source OwnershipCallResultSource) ?string {
+	$if ownership ? {
+		for name in tc.ownership_boxed_payload_borrow_sources(source.arg_id, source.source_suffix, 0) {
+			if local := tc.returned_receiver_local_storage_name(name) {
+				return local
+			}
+		}
+	}
+	return none
 }

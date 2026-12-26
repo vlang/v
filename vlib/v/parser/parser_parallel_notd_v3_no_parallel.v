@@ -1788,7 +1788,7 @@ fn parse_merge_copy_thread(arg voidptr) voidptr {
 		// which the thread releases when the pool stops after C generation, while the
 		// tree still names the payload.
 		if node.generic_params().len > 0 || node.enum_backing_type_id() != 0
-			|| node.debugger_value_type_ids().len > 0 || node.has_lowered_type_metadata()
+			|| node.debugger_value_type_ids().len > 0 || node.has_lowered_type_metadata() || node.has_lifetime_syntax()
 			|| (node.kind == .type_decl && node.integer_range() != '') {
 			all_hit = false
 		}
