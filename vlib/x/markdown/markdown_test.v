@@ -1022,3 +1022,29 @@ fn test_gfm_extension_reaches_the_parser_through_extend() {
 fn collector_visit_always_true(_ &Node) bool {
 	return true
 }
+
+fn test_html_renderer_clears_footnote_state_between_documents() {
+	mut r := HTMLRenderer{
+		opts: Options{ footnotes: true }
+	}
+	first := render('First[^a]\n\n[^a]: first note', mut r)
+	assert first.contains('<li id="fn-a">first note')
+	second := render('Second[^b]\n\n[^b]: second note', mut r)
+	assert second.contains('<sup><a href="#fn-b" id="fnref-b">1</a></sup>')
+	assert second.contains('<li id="fn-b">second note')
+	assert !second.contains('fn-a')
+	assert !second.contains('first note')
+}
+
+fn test_plaintext_renderer_clears_footnote_state_between_documents() {
+	mut md := Markdown.new(Options{ footnotes: true })
+	mut r := PlainTextRenderer{
+		opts: md.opts
+	}
+	first := r.render(md.parse('First[^a]\n\n[^a]: first note'))
+	assert first.contains('[1] first note')
+	second := r.render(md.parse('Second[^b]\n\n[^b]: second note'))
+	assert second.contains('[1] second note')
+	assert !second.contains('[1] first note')
+	assert !second.contains('first note')
+}

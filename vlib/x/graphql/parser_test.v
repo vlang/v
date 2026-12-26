@@ -317,3 +317,45 @@ fn test_numbers_at_end_of_input() ! {
 		assert end.kind == .eof
 	}
 }
+
+fn test_leading_whitespace_counts_all_indent_chars() {
+	assert leading_whitespace('') == 0
+	assert leading_whitespace('abc') == 0
+	assert leading_whitespace('    abc') == 4
+	assert leading_whitespace(' \t  abc') == 4
+}
+
+fn test_dedent_block_string_lines_removes_common_indent() {
+	assert dedent_block_string_lines(['', '    a', '      b']) == ['a', '  b']
+}
+
+fn test_print_block_string_splits_on_actual_line_endings() ! {
+	for ending in ['\n', '\r\n', '\r'] {
+		assert print_block_string('a${ending}b', BlockStringOptions{})? == '"""\na${ending}b\n"""'
+	}
+	assert print_block_string('  \r\n  b', BlockStringOptions{ minimize: true })? == '"""\n  \r\n  b"""'
+}
+
+fn test_print_block_string_handles_empty_value() ! {
+	assert print_block_string('', BlockStringOptions{})? == '""""""'
+	assert print_block_string('', BlockStringOptions{ minimize: true })? == '""""""'
+}
+
+fn test_get_location_with_lf_crlf_and_cr() ! {
+	source := Source{ body: 'abc\ndef' }
+	assert get_location(source, 0)! == SourceLocation{ line: 1, column: 1 }
+	assert get_location(source, 3)! == SourceLocation{ line: 1, column: 4 }
+	assert get_location(source, 4)! == SourceLocation{ line: 2, column: 1 }
+	assert get_location(source, 7)! == SourceLocation{ line: 2, column: 4 }
+
+	crlf := Source{ body: 'abc\r\ndef' }
+	assert get_location(crlf, 3)! == SourceLocation{ line: 1, column: 4 }
+	assert get_location(crlf, 4)! == SourceLocation{ line: 2, column: 1 }
+	assert get_location(crlf, 5)! == SourceLocation{ line: 2, column: 1 }
+
+	cr := Source{ body: 'abc\rdef' }
+	assert get_location(cr, 4)! == SourceLocation{ line: 2, column: 1 }
+
+	multi := Source{ body: 'a\nb\nc' }
+	assert get_location(multi, 4)! == SourceLocation{ line: 3, column: 1 }
+}

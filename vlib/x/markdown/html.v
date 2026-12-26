@@ -35,6 +35,8 @@ pub fn render(src string, mut r HTMLRenderer) string {
 // render renders the document node to an HTML string.
 pub fn (mut r HTMLRenderer) render(doc &Node) string {
 	r.sb = strings.new_builder(1024)
+	r.fn_order = []string{}
+	r.fn_nodes = map[string]&Node{}
 	// Pre-collect footnote definitions if extension is enabled.
 	if r.opts.footnotes {
 		for child in doc.children {
