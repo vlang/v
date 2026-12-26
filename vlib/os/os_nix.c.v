@@ -354,6 +354,13 @@ pub fn hostname() !string {
 		}
 		return name
 	}
+	$if vlibc ? {
+		name := uname().nodename
+		if name.len == 0 {
+			return error('os.hostname: uname did not report a node name')
+		}
+		return name
+	}
 	mut hstnme := ''
 	size := 256
 	buf := unsafe { &char(malloc_noscan(size)) }
