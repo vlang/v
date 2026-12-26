@@ -104,6 +104,7 @@ fn test_encode_append_reuses_capacity_and_grows_without_corrupting_prefix() {
 type SortedStringMap = map[string]int
 type SortedIntegerKey = int
 type SortedStringKey = string
+type LargeSortedStringKey = string
 
 enum SortedEnumKey {
 	zebra
@@ -205,6 +206,59 @@ fn test_encode_map_sorts_before_escaping_keys() {
 		'b': 1
 		'a': 2
 	}, prettify: true, legacy_layout: true) == '{\n\t"a":\t2,\n\t"b":\t1\n}'
+}
+
+fn test_encode_map_sorts_large_maps_and_option_values() {
+	mut string_values := map[string]int{}
+	mut alias_values := map[LargeSortedStringKey]int{}
+	mut option_values := map[int]?int{}
+	for i in 0 .. 128 {
+		string_values['k${128 - i:03}'] = i
+		option_values[i * 3] = if i % 2 == 0 { ?int(none) } else { ?int(i) }
+	}
+	for i in 0 .. 64 {
+		alias_values[LargeSortedStringKey('${63 - i:03}')] = i
+	}
+	mut expected_string := '{'
+	mut string_names := string_values.keys()
+	string_names.sort()
+	for i, name in string_names {
+		if i > 0 {
+			expected_string += ','
+		}
+		expected_string += '"${name}":${string_values[name]}'
+	}
+	expected_string += '}'
+	mut expected_alias := '{'
+	for i in 0 .. 64 {
+		if i > 0 {
+			expected_alias += ','
+		}
+		expected_alias += '"${i:03}":${63 - i}'
+	}
+	expected_alias += '}'
+	mut expected_option := '{'
+	mut option_names := []string{cap: option_values.len}
+	for key in option_values.keys() {
+		option_names << '${key}'
+	}
+	option_names.sort()
+	for i, name in option_names {
+		if i > 0 {
+			expected_option += ','
+		}
+		if value := option_values[name.int()] {
+			expected_option += '"${name}":${value}'
+		} else {
+			expected_option += '"${name}":null'
+		}
+	}
+	expected_option += '}'
+	for _ in 0 .. 3 {
+		assert encode(string_values) == expected_string
+		assert encode(alias_values) == expected_alias
+		assert encode(option_values) == expected_option
+	}
 }
 
 fn test_encode_map_preserves_owned_keys_after_reuse() {
