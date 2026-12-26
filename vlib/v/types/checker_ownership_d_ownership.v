@@ -6065,6 +6065,18 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		if tc.ownership_prescan_return_carries_no_string(expr_id) {
 			return nested_return, true, nested_wraps
 		}
+		// A direct global string read is copied at the return. Only report the
+		// call as owning storage when every return of the function is fresh.
+		if tc.autofree_mode && !tc.ownership_state().prescan_fn_is_manualfree
+			&& tc.global_names.len > 0 && tc.ownership_type_returns_string(tc.parse_type(fn_node.typ)) {
+			value_id := tc.ownership_unwrap_expr(operand)
+			value := tc.a.node(value_id)
+			if value.kind == .ident && tc.ownership_prescan_reads_global(value_id, value.value)
+				&& !tc.ownership_fn_declares_local(fn_node, value.value)
+				&& tc.resolve_type(value_id) is String {
+				return true, true, true
+			}
+		}
 		// A returned string constant is cloned for the caller (see
 		// ownership_expr_reads_const_storage), so the caller owns the result. An `unsafe`
 		// block around it returns the constant itself.
@@ -26294,6 +26306,17 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 			// Casting an interface view to another interface only relabels the shared
 			// heap box: there is no owner to copy or move.
 			return false
+		}
+	}
+	// A global retains its string until the next assignment. A return or
+	// aggregate that takes ownership must receive its own buffer. A local
+	// shadowing a global still follows the usual move rules.
+	if tc.autofree_mode && tc.global_names.len > 0 && !is_slice
+		&& (node.kind == .ident || is_field || is_index)
+		&& !tc.ownership_cur_fn_is_manualfree() && tc.resolve_type(clean_id) is String {
+		root, _ := tc.ownership_projection_root_path(clean_id)
+		if tc.ident_is_global_binding(root) {
+			return true
 		}
 	}
 	is_const_read := tc.ownership_expr_reads_const_storage(clean_id)
