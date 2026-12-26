@@ -57,9 +57,18 @@ pub fn (_str string) to_wide(param ToWideConfig) &u16 {
 @[manualfree; unsafe]
 pub fn string_from_wide(_wstr &u16) string {
 	$if windows {
-		unsafe {
-			wstr_len := C.wcslen(_wstr)
-			return string_from_wide2(_wstr, int(wstr_len))
+		$if freestanding {
+			// No CRT strlen for wide strings in a bare build.
+			mut i := 0
+			for unsafe { _wstr[i] } != 0 {
+				i++
+			}
+			return unsafe { string_from_wide2(_wstr, i) }
+		} $else {
+			unsafe {
+				wstr_len := C.wcslen(_wstr)
+				return string_from_wide2(_wstr, int(wstr_len))
+			}
 		}
 	} $else {
 		mut i := 0

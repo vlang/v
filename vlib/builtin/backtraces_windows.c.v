@@ -1,7 +1,9 @@
 module builtin
 
 // dbghelp.h is already included in cheaders.v
-#flag windows -l dbghelp
+$if !freestanding {
+	#flag windows -l dbghelp
+}
 
 // SymbolInfo is used by print_backtrace_skipping_top_frames_msvc.
 pub struct SymbolInfo {

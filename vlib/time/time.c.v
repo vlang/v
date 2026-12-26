@@ -108,9 +108,14 @@ pub fn unix_now() i64 {
 	$if vlibc ?&& !i386 {
 		return vlibc_now_realtime_ns() / 1_000_000_000
 	}
-	$if freestanding && (linux || (macos && amd64)) && !native {
-		sec, _ := bare_realtime_parts()
-		return sec
+	$if freestanding && (windows || ((linux || (macos && amd64)) && !native)) {
+		$if windows {
+			sec, _, code := bf_realtime_now()
+			return if code == 0 { sec } else { 0 }
+		} $else {
+			sec, _ := bare_realtime_parts()
+			return sec
+		}
 	} $else {
 		return i64(C.time(0))
 	}
@@ -123,9 +128,14 @@ pub fn ticks() i64 {
 	$if vlibc ?&& !i386 {
 		return vlibc_now_realtime_ns() / 1_000_000
 	}
-	$if freestanding && (linux || (macos && amd64)) && !native {
-		sec, nanos := bare_realtime_parts()
-		return sec * 1000 + i64(nanos / 1_000_000)
+	$if freestanding && (windows || ((linux || (macos && amd64)) && !native)) {
+		$if windows {
+			nanos, _ := bf_monotonic_now()
+			return i64(nanos / 1_000_000)
+		} $else {
+			sec, nanos := bare_realtime_parts()
+			return sec * 1000 + i64(nanos / 1_000_000)
+		}
 	} $else $if windows {
 		return i64(C.v_time_ticks_ms())
 	} $else {

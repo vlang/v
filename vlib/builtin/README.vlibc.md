@@ -122,7 +122,11 @@ preserves the initialized prefix but does not promise to preserve extra alignmen
 ## Without `-d vlibc`
 
 Plain `-freestanding` Linux builds (amd64 and arm64) get their runtime from
-`builtin/linux_bare` on the C backend. Non-C backends (`-b amd64`, `-b arm64`, the SSA
+`builtin/linux_bare` on the C backend, and Windows amd64 builds from
+`builtin/windows_bare`: kernel32 is the OS ABI there (allocator over
+`VirtualAlloc`, PEB-derived argv, Win32 environment lookup, `WriteConsoleW`/`WriteFile`
+output) and the C backend emits the PE entry `v_windows_entry`. Non-C backends
+(`-b amd64`, `-b arm64`, the SSA
 pipeline) skip that directory, because the driver adds it only for `backend == 'c'`;
 there, `builtin/freestanding_d_freestanding.c.v` supplies the same surface under
 `$if freestanding && native && linux`: the `bare_*` print/input/panic/backtrace hooks,

@@ -22698,12 +22698,13 @@ fn (mut g FlatGen) headerless_execinfo_declarations() {
 fn (g &FlatGen) uses_bare_threads() bool {
 	return 'freestanding' in g.compile_defines && 'v_bare_no_startup' !in g.compile_defines
 		&& ((g.target.os == 'linux' && g.target.arch in ['amd64', 'arm64'])
-			|| (g.target.os in ['macos', 'darwin'] && g.target.arch == 'amd64'))
+			|| (g.target.os in ['macos', 'darwin'] && g.target.arch == 'amd64')
+			|| g.target.os == 'windows')
 }
 
 fn (g &FlatGen) unsupported_freestanding_threads() bool {
 	return 'freestanding' in g.compile_defines
-		&& g.target.os !in ['macos', 'darwin', 'vinix']
+		&& g.target.os !in ['macos', 'darwin', 'vinix', 'windows']
 		&& !(g.target.os == 'linux' && g.target.arch in ['amd64', 'arm64'])
 }
 
@@ -27438,12 +27439,14 @@ fn (g &FlatGen) is_builtin_autostr_addr_state(name string) bool {
 // Its scheduler owns per-CPU/per-thread state explicitly, so emitting STT_TLS
 // globals would require a PT_TLS segment and thread-pointer setup that do not
 // exist during early boot. Supported freestanding user-space runtimes initialize
-// real C TLS before main: Linux's bare _start and macOS's loader do that.
+// per-thread state before its first use. Windows bare builds use Win32 slots,
+// since MinGW's emulated TLS requires the CRT.
 fn (g &FlatGen) global_is_thread_local(name string) bool {
 	if g.target.os == 'vinix' {
 		return false
 	}
 	if 'freestanding' in g.compile_defines
+		&& g.target.os != 'windows'
 		&& (g.target.os !in ['linux', 'macos', 'darwin'] || g.target.arch !in ['amd64', 'arm64']) {
 		return false
 	}
@@ -27515,7 +27518,11 @@ fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot_initialized(cname string
 	if g.is_shared && g.target.os == 'windows' {
 		g.tinyc_windows_thread_local_slots << cname
 	}
-	g.writeln('#if defined(__TINYC__) && defined(_WIN32)')
+	if g.target.os == 'windows' && 'freestanding' in g.compile_defines {
+		g.writeln('#if defined(_WIN32)')
+	} else {
+		g.writeln('#if defined(__TINYC__) && defined(_WIN32)')
+	}
 	// TinyCC's bundled import library does not expose the Fls* symbols. Resolve
 	// them at runtime so Windows can still release each slot at thread exit.
 	g.writeln('typedef DWORD (WINAPI *${cname}_fls_alloc_fn)(void (WINAPI *)(void*));')
@@ -27797,7 +27804,7 @@ fn (mut g FlatGen) global_c_static_initializer_text(id flat.NodeId, typ types.Ty
 fn (mut g FlatGen) emit_thread_local_storage(cname string, ct string, dims string, initializer string, prefix string) {
 	mut initialize := ''
 	if initializer != '' && initializer !in ['0', '{0}'] {
-		g.writeln('#if defined(__TINYC__)')
+		g.writeln('#if defined(__TINYC__) || (defined(_WIN32) && defined(CUSTOM_DEFINE_freestanding))')
 		g.writeln('static const ${ct} ${cname}_initial_value${dims} = ${initializer};')
 		g.writeln('#endif')
 		initialize = 'if (p) memcpy(p, &${cname}_initial_value, sizeof(${cname}_initial_value)); '

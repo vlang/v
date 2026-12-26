@@ -2373,9 +2373,9 @@ fn acquire_native_object_cache_lock(manifest_path string) (filelock.FileLock, bo
 // helpers. Native objects must not acquire stack-protector/libc dependencies.
 fn v_freestanding_c_compile_flags(target_os string, target_arch string, is_tcc bool) []string {
 	mut flags := ['-ffreestanding', '-fno-stack-protector']
-	if target_os == 'linux' && !is_tcc {
+	if (target_os == 'linux' || target_os == 'windows') && !is_tcc {
 		flags << ['-ffunction-sections', '-fdata-sections']
-		if target_arch == 'arm64' {
+		if target_os == 'linux' && target_arch == 'arm64' {
 			// Outlined atomics can pull in libgcc's libc-dependent LSE probe.
 			flags << '-mno-outline-atomics'
 		}
@@ -5560,8 +5560,26 @@ fn v_fastc_default_linker_flags(target_os string, uses_threads bool) []string {
 	return flags
 }
 
-fn v_windows_executable_linker_flags(target_os string, c_compiler string, is_shared bool, is_o bool, subsystem pref.Subsystem, windows_gui_app bool) []string {
+fn v_windows_executable_linker_flags(target_os string, c_compiler string, is_shared bool, is_o bool, subsystem pref.Subsystem, windows_gui_app bool, is_freestanding bool) []string {
 	if target_os == 'windows' && c_compiler != 'msvc' && !is_shared && !is_o {
+		if is_freestanding {
+			// A bare program brings its own PE entry point (v_windows_entry) and
+			// no CRT startup, so `-municode` would reference a wmainCRTStartup
+			// that is not linked. The subsystem only selects the PE header kind;
+			// the same entry runs for both.
+			subsystem_flag := match subsystem {
+				.windows { '-Wl,--subsystem,windows' }
+				.console { '-Wl,--subsystem,console' }
+				.auto {
+					if windows_gui_app {
+						'-Wl,--subsystem,windows'
+					} else {
+						'-Wl,--subsystem,console'
+					}
+				}
+			}
+			return [subsystem_flag, '-Wl,--stack=33554432']
+		}
 		mut flags := ['-municode']
 		match subsystem {
 			.console {
@@ -6010,7 +6028,7 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	if options.pic_flag.len > 0 {
 		before_inputs << options.pic_flag
 	}
-	before_inputs << v_windows_executable_linker_flags(options.target_os, options.c_compiler, options.is_shared, options.is_o, options.subsystem, options.windows_gui_app)
+	before_inputs << v_windows_executable_linker_flags(options.target_os, options.c_compiler, options.is_shared, options.is_o, options.subsystem, options.windows_gui_app, options.is_freestanding)
 	if options.c_compiler == 'msvc' {
 		before_inputs << v_msvc_link_flags(options.target_os, options.is_shared, options.is_o,
 			options.subsystem, options.windows_gui_app)
@@ -6103,7 +6121,20 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 				if options.static_link || options.target_os != 'linux' {
 					after_inputs << '-static'
 				}
-				if options.target_os == 'linux' && !options.is_tcc {
+				if options.target_os == 'windows' {
+					if options.is_freestanding {
+						// The PE entry is V's own (see startup.v).
+						entry := if options.target_arch == 'x86' {
+							'_v_windows_entry'
+						} else {
+							'v_windows_entry'
+						}
+						after_inputs << '-Wl,-e,${entry}'
+					}
+					// Drop unused hosted helpers. v_freestanding_compiler_runtime
+					// already selects the target's libgcc or compiler-rt archive.
+					after_inputs << '-Wl,--gc-sections'
+				} else if options.target_os == 'linux' && !options.is_tcc {
 					// Unused hosted helpers must not introduce libc dependencies.
 					after_inputs << '-Wl,--gc-sections'
 				}
@@ -10311,6 +10342,7 @@ struct V3BundledTccProbeOptions {
 	host_target         pref.Target
 	target              pref.Target
 	bundled_tcc         string
+	is_freestanding     bool
 	prefer_platform_cc  bool // Source-built precise Boehm needs the platform compiler by default.
 }
 
@@ -10579,7 +10611,9 @@ fn v_platform_c_compiler_command(host_os string) string {
 // `-prod` asks for, and the bare `cc` is whichever compiler comes first on PATH, so
 // neither is a sound default here. A cross-architecture build is left as it was.
 fn v_windows_prod_needs_default_c_compiler(options V3BundledTccProbeOptions) bool {
-	return options.is_prod && !options.c_compiler_explicit && options.backend == 'c'
+	// Bare PE startup and linker options require the GNU-compatible toolchain.
+	return options.is_prod && !options.is_freestanding && !options.c_compiler_explicit
+		&& options.backend == 'c'
 		&& !options.c_only && !options.dump_c_flags && options.host_os == 'windows'
 		&& options.target.os == 'windows' && options.target.arch == options.host_target.arch
 }
@@ -14947,6 +14981,7 @@ pub fn run(args []string) {
 		host_target:         host_target
 		target:              target
 		bundled_tcc:         bundled_tcc
+		is_freestanding:     bare_needs_platform_cc
 		prefer_platform_cc:  v_gc_prefers_platform_cc(user_defines) || bare_needs_platform_cc
 	})
 	if bare_needs_platform_cc && backend == 'c'
@@ -15852,16 +15887,7 @@ pub fn run(args []string) {
 				'android', 'termux' { 'linux_bare' }
 				'solaris' { 'solaris_bare' }
 				'vinix' { 'linux_bare' }
-				'windows' {
-					// There is no windows_bare runtime yet; silently linking
-					// the linux tables on a windows target would be wrong, so
-					// state it and stop. A future windows runtime would follow
-					// Zig's std/os/windows shape (PE entry, PEB argv/envp,
-					// ntdll calls, RtlAllocateHeap allocator, TLS directory).
-					eprintln('v: -freestanding is not supported for a windows target yet')
-					eprintln('(no vlib/builtin/windows_bare runtime exists; see vlib/builtin/README.vlibc.md)')
-					exit(1)
-				}
+				'windows' { 'windows_bare' }
 				else { 'linux_bare' }
 			}
 			dir := os.join_path(builtin_dir, candidate)
@@ -21034,7 +21060,7 @@ pub fn run(args []string) {
 			if wrapv_flag.len > 0 {
 				tcc_args << wrapv_flag
 			}
-			tcc_args << v_windows_executable_linker_flags(prefs.normalized_target_os(), 'tinyc', is_shared, is_o, prefs.subsystem, windows_gui_entry_point)
+			tcc_args << v_windows_executable_linker_flags(prefs.normalized_target_os(), 'tinyc', is_shared, is_o, prefs.subsystem, windows_gui_entry_point, 'freestanding' in prefs.user_defines)
 			tcc_args << tcc_cached_main_flags(resolved_c_flags)
 			if tcc_dylib {
 				tcc_args << v_tcc_dylib_sdk_flags(cache_state.manager.dir, native_closure.inputs['__v_c_flags__'])

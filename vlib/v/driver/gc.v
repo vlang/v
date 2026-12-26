@@ -35,6 +35,7 @@ fn v_bare_needs_platform_cc(defines []string, target pref.Target, backend string
 			'linux',
 			'macos',
 			'darwin',
+			'windows',
 		]))
 }
 
