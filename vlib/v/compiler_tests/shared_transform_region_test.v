@@ -79,7 +79,7 @@ fn write_region_main(mut src strings.Builder, count int) {
 
 // generate_region_c compiles `source` with `flags`, `jobs` jobs and every shared append region at
 // `percent`% of its size ('' for the normal size), and returns the generated C and how many functions
-// the deferred pass lowered, from the `-v` timing line `deferred expansion ... (items: N)`. VFLAGS is
+// the workers handed back, from the `-v` timing line `handed back ... (items: N)`. VFLAGS is
 // cleared, so that flags of the caller's (such as `-no-parallel`) do not change the build.
 fn generate_region_c(source string, flags []string, jobs string, percent string) (string, int) {
 	out := os.join_path(os.dir(source), '${os.file_name(source)}_${jobs}_${percent}.c')
@@ -91,18 +91,18 @@ fn generate_region_c(source string, flags []string, jobs string, percent string)
 		'V3_TEST_SHARED_REGION_PERCENT': percent
 	})
 	assert result.exit_code == 0, 'regions at ${percent}%: ${result.output}'
-	line := result.output.split_into_lines().filter(it.contains('deferred expansion'))
-	assert line.len == 1, 'regions at ${percent}%: no deferred expansion line in ${result.output}'
+	line := result.output.split_into_lines().filter(it.contains('] handed back'))
+	assert line.len == 1, 'regions at ${percent}%: no handed back line in ${result.output}'
 	// Only a transform with several workers prints this line.
 	assert result.output.contains('prep param types') == (jobs != '1'), '${source}: ${jobs} jobs: was not parallel, or was with one job'
-	deferred := line[0].all_after('(items: ').all_before(')').int()
-	return os.read_file(out) or { panic(err) }, deferred
+	handed_back := line[0].all_after('(items: ').all_before(')').int()
+	return os.read_file(out) or { panic(err) }, handed_back
 }
 
 // test_functions_that_do_not_fit_their_region_are_lowered_after_the_join verifies that a shared
-// transform whose append regions are too small for its functions hands them to the deferred pass,
-// which then lowers more functions than with regions of the normal size, and that the generated C
-// is the same as from a one-job build, which lowers every function in source order on one thread.
+// transform whose append regions are too small for its functions hands them back, more of them than
+// with regions of the normal size, and that the generated C is the same as from a one-job build, which
+// lowers every function in source order on one thread.
 fn test_functions_that_do_not_fit_their_region_are_lowered_after_the_join() {
 	root := os.join_path(os.vtmp_dir(), 'v_shared_region_${tempname.unique_token()}')
 	os.mkdir(root)!
@@ -116,23 +116,23 @@ fn test_functions_that_do_not_fit_their_region_are_lowered_after_the_join() {
 }
 
 // check_shrunk_regions builds `source` with one job, and with four at the normal region size and at
-// each of `percents`, and requires the same C from all of them, and more functions lowered by the
-// deferred pass at each shrunk size than at the normal one. It builds with `-building-v`, because only
-// a build of the compiler uses the shared append regions.
+// each of `percents`, and requires the same C from all of them, and more functions handed back at each
+// shrunk size than at the normal one. It builds with `-building-v`, because only a build of the compiler
+// uses the shared append regions.
 fn check_shrunk_regions(source string, percents []string) {
 	serial, _ := generate_region_c(source, compiler_build, '1', '')
-	normal, baseline_deferred := generate_region_c(source, compiler_build, '4', '')
+	normal, baseline := generate_region_c(source, compiler_build, '4', '')
 	assert normal == serial, '${source}: the normal-size shared transform changed the generated C'
 	for percent in percents {
-		got, deferred := generate_region_c(source, compiler_build, '4', percent)
+		got, handed_back := generate_region_c(source, compiler_build, '4', percent)
 		assert got == serial, '${source}: regions at ${percent}% changed the generated C'
-		assert deferred > baseline_deferred, '${source}: regions at ${percent}%: ${deferred} deferred, ${baseline_deferred} at the normal size'
+		assert handed_back > baseline, '${source}: regions at ${percent}%: ${handed_back} handed back, ${baseline} at the normal size'
 	}
 	// A knob value that is not one or two digits leaves the regions at their normal size.
 	for value in ['150', '5x'] {
-		got, deferred := generate_region_c(source, compiler_build, '4', value)
+		got, handed_back := generate_region_c(source, compiler_build, '4', value)
 		assert got == serial, '${source}: knob value ${value} changed the generated C'
-		assert deferred == baseline_deferred, '${source}: knob value ${value}: ${deferred} deferred, ${baseline_deferred} at the normal size'
+		assert handed_back == baseline, '${source}: knob value ${value}: ${handed_back} handed back, ${baseline} at the normal size'
 	}
 }
 
@@ -214,6 +214,20 @@ fn test_workers_release_memory_before_they_finish() {
 	generate_region_c(source, ['-memory-limit', '1200'], '4', '')
 }
 
+// test_functions_with_a_struct_literal_are_lowered_by_the_workers verifies that a function that can
+// expand a lot is not kept for one thread after the workers, which would hold the scratch memory of all
+// of them: that takes 5.0 GB for this program. On the workers it takes less than 1 GB.
+fn test_functions_with_a_struct_literal_are_lowered_by_the_workers() {
+	root := os.join_path(os.vtmp_dir(), 'v_shared_region_struct_literal_${tempname.unique_token()}')
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'literals.v')
+	impls := []string{len: 29, init: 'Impl${index + 1}'}.join(', ')
+	write_expansion_source(source, 30, 1, 400, '\tlit := Impl0{ v: 1 }\n\tmut t := lit.v\n' +
+		'\tt += match s {\n\t\t${impls} { s.v }\n\t\telse { 0 }\n\t}\n'.repeat(4) + '\treturn t')
+	generate_region_c(source, ['-memory-limit', '1200'], '4', '')
+}
+
 // test_the_tree_grows_to_its_predicted_size verifies that a worker does not grow its copy of the
 // tree step by step, which would keep every smaller copy of it in the arena. This program takes
 // about 850 MB, and 1250 MB when the workers grow their trees by doubling.
@@ -229,7 +243,7 @@ fn test_the_tree_grows_to_its_predicted_size() {
 }
 
 // test_a_program_does_not_use_the_shared_regions verifies that the size of the shared append regions
-// does not matter to a program other than the compiler: at 0% no more functions are deferred.
+// does not matter to a program other than the compiler: no function is handed back, even at 0%.
 fn test_a_program_does_not_use_the_shared_regions() {
 	root := os.join_path(os.vtmp_dir(), 'v_shared_region_program_${tempname.unique_token()}')
 	os.mkdir(root)!
@@ -238,5 +252,6 @@ fn test_a_program_does_not_use_the_shared_regions() {
 	write_region_source(source)
 	_, normal := generate_region_c(source, [], '4', '')
 	_, shrunk := generate_region_c(source, [], '4', '0')
-	assert shrunk == normal
+	assert normal == 0
+	assert shrunk == 0
 }

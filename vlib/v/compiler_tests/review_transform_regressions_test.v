@@ -12292,7 +12292,7 @@ fn main() {
 	assert out == '7\n4\n1'
 }
 
-fn test_parallel_transform_defers_const_map_expansions() {
+fn test_parallel_transform_lowers_const_map_expansions() {
 	$if windows {
 		return
 	}
@@ -12364,7 +12364,7 @@ fn main() {
 	assert out == '511\ntrue\ntrue\nconditional 299\nmatch 299'
 }
 
-fn test_parallel_transform_defers_external_const_collection_clone_expansion() {
+fn test_parallel_transform_lowers_external_const_collection_clone_expansion() {
 	$if windows {
 		return
 	}

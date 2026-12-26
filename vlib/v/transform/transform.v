@@ -719,8 +719,8 @@ mut:
 	stringify_depth_cap                int = max_stringify_nesting_depth
 	struct_autostr_recurse_types       map[u32]bool
 	str_expansion_memo                 map[u64]int
-	deferred_expansion_items           []FnWorkItem
-	deferred_expansion_count           int
+	handed_back_items                  []FnWorkItem
+	handed_back_count                  int
 	// The node whose type spellings a generic spec scan reads, or -1, and whether
 	// one of them named a generic parameter in scope there (see
 	// generic_args_name_scan_scope_params).
@@ -805,19 +805,17 @@ mut:
 	// such writes stayed in the discarded clone) or deferred until after join
 	// (master, defer_oor_writes — matching the old path where the master's
 	// writes landed on the shared AST).
-	base_write_intercept      bool
-	defer_oor_writes          bool
-	shared_base_nodes         int = -1
-	shared_base_children      int = -1
-	item_range_lo             int = -1
-	item_range_hi             int = -1
-	item_escape_scan_known    bool
-	item_escape_scan_needed   bool
-	memo_node_types           bool
-	memo_expansion_node_types bool
-	node_type_memo            &NodeTypeMemo = unsafe { nil }
-	expansion_node_type_memo  &NodeTypeMemo = unsafe { nil }
-	deferred_base_writes      []DeferredBaseWrite
+	base_write_intercept    bool
+	defer_oor_writes        bool
+	shared_base_nodes       int = -1
+	shared_base_children    int = -1
+	item_range_lo           int = -1
+	item_range_hi           int = -1
+	item_escape_scan_known  bool
+	item_escape_scan_needed bool
+	memo_node_types         bool
+	node_type_memo          &NodeTypeMemo = unsafe { nil }
+	deferred_base_writes    []DeferredBaseWrite
 	// Prealloc self-host builds put helper-thread scratch allocations in
 	// disposable arenas. The worker's surviving AST strings are cloned by the
 	// master before that arena is released.
@@ -2171,7 +2169,7 @@ fn transform_with_used_opt_config_scoped_workers_checked_impl(mut a flat.FlatAst
 fn configure_transformer(mut t Transformer, want_parallel bool, skip_generics bool, scope_parallel_workers bool, building_v bool, retain_worker_results bool, stage_scope voidptr) {
 	t.skip_generics = skip_generics
 	t.building_v = building_v
-	t.memo_node_types = t.memo_expansion_node_types
+	t.memo_node_types = os.getenv('V3_NO_NODE_TYPE_MEMO') == ''
 	t.fast_escape_precheck = building_v && os.getenv('V3_NO_ESCAPE_PRECHECK') == ''
 	t.ordinary_escape_precheck = !building_v && os.getenv('V3_NO_ESCAPE_PRECHECK') == ''
 	t.inplace_child_rewrites = building_v && os.getenv('V3_NO_INPLACE_TRANSFORM_CHILDREN') == ''
@@ -2369,9 +2367,7 @@ fn reserve_parallel_transform_ast_with_cache_mode(mut a flat.FlatAst, skip_gener
 	// headroom between workers. In other programs the output of the cloned workers is
 	// appended into it.
 	// Generic lowering needs more headroom than self-host transform because worker
-	// regions cannot grow while their disposable arenas are active. The shared path
-	// admits at most half of this pool's estimated growth, leaving the other half for
-	// uneven per-chunk expansion without retaining a 3x/4x slab for large programs.
+	// regions cannot grow while their disposable arenas are active.
 	// Per-chunk cost-proportional slices amplify local growth outliers, so the
 	// capacities still stay well above the observed whole-program growth.
 	nodes_factor_num, nodes_factor_den := if skip_generics {
@@ -3146,7 +3142,6 @@ fn new_transformer_view(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[str
 	return Transformer{
 		a:                             a
 		tc:                            unsafe { tc }
-		memo_expansion_node_types:     os.getenv('V3_NO_NODE_TYPE_MEMO') == ''
 		no_checked_numeric_infix:      os.getenv('V3_NO_CHECKED_NUMERIC_INFIX') != ''
 		has_spawn_expr:                tc.threads_condition_value()
 		used_fns:                      used_fns.clone()
@@ -5438,16 +5433,14 @@ fn (mut t Transformer) append_transformed_top_level_stmts(mut out []NodeId, mut 
 // the file/module context active at its declaration and a rough cost estimate
 // (subtree node count) used to balance work across parallel workers.
 struct FnWorkItem {
-	fn_idx                    int
-	range_lo                  int // first node id of this fn's subtree (fn subtree = [range_lo, fn_idx])
-	file                      string
-	module                    string
-	cost                      int
-	rank                      i64
-	map_expansion_estimate    int
-	interp_expansion_estimate int
-	escape_scan_known         bool
-	escape_scan_needed        bool
+	fn_idx             int
+	range_lo           int // first node id of this fn's subtree (fn subtree = [range_lo, fn_idx])
+	file               string
+	module             string
+	cost               int
+	rank               i64
+	escape_scan_known  bool
+	escape_scan_needed bool
 }
 
 // DeferredBaseWrite is an in-place base-node write recorded by the master
@@ -5509,7 +5502,6 @@ fn (mut t Transformer) transform_all_dispatch(want_parallel bool) bool {
 				pure_items := t.transform_serial_then_collect_pure(literal_decls)
 				t.prepare_parallel_call_param_types()
 				t.transform_scoped_helper_batches(pure_items, scoped_transform_batches, true)
-				t.transform_deferred_expansion_items()
 				if !has_entry_main {
 					t.transform_top_level_user_stmts()
 				}
@@ -5542,11 +5534,10 @@ fn (mut t Transformer) transform_all_dispatch(want_parallel bool) bool {
 	was_parallel := t.run_parallel_transform(pure_items, base_nodes, base_children)
 	t.timing_profile('  [ttime] parallel run       ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	ttsw.restart()
-	// Functions held back from the workers (oversized auto-str or const-map
-	// expansion) or handed back by a worker whose region had no room left for
-	// them are lowered now, against the growable arena.
-	t.transform_deferred_expansion_items()
-	t.timing_profile('  [ttime] deferred expansion ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms (items: ${t.deferred_expansion_count})')
+	// Functions handed back by a worker whose region had no room left for them
+	// are lowered now, against the growable arena.
+	t.transform_handed_back_items()
+	t.timing_profile('  [ttime] handed back        ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms (items: ${t.handed_back_count})')
 	ttsw.restart()
 	if !has_entry_main {
 		t.transform_top_level_user_stmts()
@@ -5649,14 +5640,7 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 	mut prev_tl_any := -1
 	mut const_ms := f64(0)
 	mut lit_ms := f64(0)
-	mut est_ms := f64(0)
 	sc_profile := !isnil(t.tc) && t.tc.verbose
-	// The per-function estimate timer runs for every closure-free function; keep
-	// it for explicit -d v_ttime builds.
-	mut est_profile := false
-	$if v_ttime ? {
-		est_profile = sc_profile
-	}
 	mut scsw := time.new_stopwatch()
 	for i in tl {
 		range_lo := prev_tl_any + 1
@@ -5721,63 +5705,15 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 				t.item_range_lo = old_range_lo
 				t.item_range_hi = old_range_hi
 			} else {
-				// A parallel build of the compiler needs no estimates. For other programs they balance the
-				// workers' loads and send a function that expands a lot to the serial pass after them.
-				if est_profile {
-					scsw.restart()
-				}
-				mut str_est := 0
-				mut str_needs_deferred_lowering := false
-				if t.skip_generics {
-					if t.building_v && t.parallel_enabled {
-						// The compiler's interpolated types are all bounded primitives and
-						// metadata names; none can trigger aggregate auto-str expansion.
-						str_est = 0
-					} else {
-						str_est, str_needs_deferred_lowering = t.fn_span_interp_estimate(range_lo, i)
-					}
-				}
-				map_est := if t.skip_generics && !t.building_v {
-					t.fn_span_map_expansion_estimate(range_lo, i)
-				} else {
-					0
-				}
-				// The node count of a dense `match` is less than what lowering its
-				// branches appends.
-				match_est := if t.skip_generics && !t.building_v {
-					t.fn_span_match_lowering_estimate(range_lo, i)
-				} else {
-					0
-				}
-				if est_profile {
-					est_ms += f64(scsw.elapsed().microseconds()) / 1000.0
-				}
-				if t.skip_generics
-					&& (str_needs_deferred_lowering || map_est > deferred_map_expansion_threshold) {
-					t.deferred_expansion_items << FnWorkItem{
-						fn_idx:             i
-						range_lo:           range_lo
-						file:               t.cur_file
-						module:             t.cur_module
-						cost:               cost
-						rank:               i64(cost) * 1_000_000_000 - i64(i)
-						escape_scan_known:  escape_scan_flags & 1 != 0
-						escape_scan_needed: escape_scan_flags & 2 != 0
-					}
-				} else {
-					adj_cost := cost + str_est + map_est + match_est
-					pure << FnWorkItem{
-						fn_idx:                    i
-						range_lo:                  range_lo
-						file:                      t.cur_file
-						module:                    t.cur_module
-						cost:                      adj_cost
-						rank:                      i64(adj_cost) * 1_000_000_000 - i64(i)
-						map_expansion_estimate:    map_est
-						interp_expansion_estimate: str_est
-						escape_scan_known:         escape_scan_flags & 1 != 0
-						escape_scan_needed:        escape_scan_flags & 2 != 0
-					}
+				pure << FnWorkItem{
+					fn_idx:             i
+					range_lo:           range_lo
+					file:               t.cur_file
+					module:             t.cur_module
+					cost:               cost
+					rank:               i64(cost) * 1_000_000_000 - i64(i)
+					escape_scan_known:  escape_scan_flags & 1 != 0
+					escape_scan_needed: escape_scan_flags & 2 != 0
 				}
 			}
 		} else if kind_id == 65 {
@@ -5808,7 +5744,7 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 	}
 	t.fn_scan_costs = []i32{}
 	t.fn_escape_scan_flags = []u8{}
-	t.timing_profile('  [ttime]   sc consts ${const_ms:.2f} ms, closures ${lit_ms:.2f} ms, expansion est ${est_ms:.2f} ms')
+	t.timing_profile('  [ttime]   sc consts ${const_ms:.2f} ms, closures ${lit_ms:.2f} ms')
 	return pure
 }
 
@@ -5944,16 +5880,14 @@ fn (t &Transformer) item_fits_region(it FnWorkItem) bool {
 		&& i64(t.a.children.len) + room <= i64(t.a.children.cap)
 }
 
-// transform_deferred_expansion_items lowers the functions held back from the
-// parallel workers: those whose auto-str or const-map expansion can be large, and,
-// in a build of the compiler, those a worker handed back because its region had no
-// room left for them. They run serially against the growable
-// master arena after the workers finish.
-fn (mut t Transformer) transform_deferred_expansion_items() {
-	t.deferred_expansion_count = t.deferred_expansion_items.len
-	if t.deferred_expansion_items.len == 0 { return }
-	items := t.deferred_expansion_items
-	t.deferred_expansion_items = []FnWorkItem{}
+// transform_handed_back_items lowers the functions that the workers of a compiler
+// build handed back because their regions had no room left for them. They run
+// serially against the growable master arena after the workers finish.
+fn (mut t Transformer) transform_handed_back_items() {
+	t.handed_back_count = t.handed_back_items.len
+	if t.handed_back_items.len == 0 { return }
+	items := t.handed_back_items
+	t.handed_back_items = []FnWorkItem{}
 	t.transform_pure_items_serial(items)
 }
 
@@ -6550,7 +6484,6 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		no_checked_numeric_infix:               t.no_checked_numeric_infix
 		building_v:                             t.building_v
 		memo_node_types:                        t.memo_node_types
-		memo_expansion_node_types:              t.memo_expansion_node_types
 		stringify_depth_cap:                    t.stringify_depth_cap
 		struct_autostr_recurse_types:           t.struct_autostr_recurse_types
 		has_spawn_expr:                         t.has_spawn_expr
@@ -7170,7 +7103,7 @@ fn (mut t Transformer) merge_worker(w &Transformer, items []FnWorkItem, base_nod
 	// Replay the call/fn-value resolutions the worker recorded for its
 	// transform-created nodes (Transformer.copy_cloned_resolution writes into the
 	// fork's private overlay; see fork_for_parallel_transform) into the master
-	// under the shifted node ids, so or/return lowering in the late pass and
+	// under the shifted node ids, so or/return lowering after the workers and
 	// cgen see them exactly as after a serial transform.
 	if !isnil(w.tc.fork_overlay) {
 		for idx, sym in w.tc.fork_overlay.resolved_calls {
