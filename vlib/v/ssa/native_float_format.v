@@ -17,6 +17,7 @@ fn (mut b Builder) register_native_float_format_helpers() {
 	for name, format in {
 		'v_f64_exp':     '%.*e'
 		'v_f64_general': '%.*g'
+		'v_f64_rounded': '%.*f'
 	} {
 		params := [b.f64_type, b.i32_type, b.i32_type]
 		id := b.register_synthetic_function(name, b.str_type, params)
@@ -105,8 +106,8 @@ fn (mut b Builder) generate_native_float_format_body(func_id int, format string)
 	b.block_instr1(.ret, allocate, b.void_type, result)
 }
 
-// Fixed interpolation follows strconv's decimal rounding, then truncates or pads
-// the shortest representation of the adjusted value rather than its binary digits.
+// Pad a shortest representation that fits. Otherwise round the original value,
+// moving exact ties away from zero as in the C backend.
 fn (mut b Builder) generate_native_float_fixed_body(func_id int) {
 	entry := b.m.add_block(func_id, 'float_fixed_entry')
 	value := b.func_add_argument(func_id, b.f64_type, 'value')
@@ -126,7 +127,7 @@ fn (mut b Builder) generate_native_float_fixed_body(func_id int) {
 	zero32 := b.m.get_or_add_const(b.i32_type, '0')
 	negative_precision := b.block_instr2(.lt, finite, b.i1_type, precision, zero32)
 	default_precision := b.m.add_block(func_id, 'float_fixed_default_precision')
-	mut prepare := b.m.add_block(func_id, 'float_fixed_prepare')
+	prepare := b.m.add_block(func_id, 'float_fixed_prepare')
 	b.block_instr3(.br, finite, b.void_type, negative_precision, ValueID(default_precision), ValueID(prepare))
 	six := b.m.get_or_add_const(b.i32_type, '6')
 	b.block_instr2(.store, default_precision, b.void_type, six, precision_slot)
@@ -158,28 +159,31 @@ fn (mut b Builder) generate_native_float_fixed_body(func_id int) {
 	round := b.m.add_block(func_id, 'float_fixed_round')
 	b.block_instr3(.br, prepare, b.void_type, fits, ValueID(done), ValueID(round))
 	b.block_instr1(.ret, done, b.void_type, exact)
-	prepare = round
-	max_precision := b.m.get_or_add_const(b.i32_type, '35')
-	below_max := b.block_instr2(.lt, prepare, b.i1_type, requested, max_precision)
-	clamped_ready, clamped := b.native_float_choice(func_id, prepare, b.i32_type, below_max,
-		requested, max_precision)
-	prepare = clamped_ready
-	float_precision := b.block_instr1(.sitofp, prepare, b.f64_type, clamped)
-	zero_float := b.m.get_or_add_const(b.f64_type, '0.0')
-	negative_power := b.block_instr2(.fsub, prepare, b.f64_type, zero_float, float_precision)
-	ten := b.m.get_or_add_const(b.f64_type, '10.0')
+	// Multiplication by the odd integer 5^p preserves half-integers in both
+	// directions. Scaling by 2^p therefore tests ties exactly, without forming
+	// the inexact product with 10^p. This path only runs when p is smaller than
+	// the fractional length of a shortest decimal, so the power fits in f64.
+	float_precision := b.block_instr1(.sitofp, round, b.f64_type, requested)
+	two := b.m.get_or_add_const(b.f64_type, '2.0')
 	pow_ref := b.m.add_value(.func_ref, b.f64_type, 'pow', b.fn_ids['pow'])
-	power := b.block_instr3(.call, prepare, b.f64_type, pow_ref, ten, negative_power)
+	scale := b.block_instr3(.call, round, b.f64_type, pow_ref, two, float_precision)
+	scaled := b.block_instr2(.fmul, round, b.f64_type, absolute, scale)
+	floor_ref := b.m.add_value(.func_ref, b.f64_type, 'floor', b.fn_ids['floor'])
+	whole := b.block_instr2(.call, round, b.f64_type, floor_ref, scaled)
+	fraction := b.block_instr2(.fsub, round, b.f64_type, scaled, whole)
 	half := b.m.get_or_add_const(b.f64_type, '0.5')
-	rounder := b.block_instr2(.fmul, prepare, b.f64_type, half, power)
-	adjusted := b.block_instr2(.fadd, prepare, b.f64_type, absolute, rounder)
-	chosen := b.block_instr2(.call, prepare, b.str_type, shortest_ref, adjusted)
-	result := b.m.add_instr(.call, prepare, b.str_type, [decimal_ref, chosen, requested, negative,
-		b.m.get_or_add_const(b.i1_type, '0')])
-	b.block_instr2(.store, prepare, b.void_type, chosen, chosen_slot)
-	rounded_data := b.block_instr1(.load, prepare, ptr_i8, data_field)
-	b.block_instr2(.call, prepare, b.void_type, free_ref, rounded_data)
-	b.block_instr1(.ret, prepare, b.void_type, result)
+	tie := b.block_instr2(.eq, round, b.i1_type, fraction, half)
+	// snprintf rounds ties to even. Move an exact tie one representable step
+	// away from zero, retaining the sign bit for negative values.
+	step := b.block_instr1(.zext, round, b.u64_type, tie)
+	adjusted := b.block_instr2(.add, round, b.u64_type, bits, step)
+	slot := b.block_instr0(.alloca, round, b.m.type_store.get_ptr(b.u64_type))
+	b.block_instr2(.store, round, b.void_type, adjusted, slot)
+	float_ptr := b.block_instr1(.bitcast, round, b.m.type_store.get_ptr(b.f64_type), slot)
+	chosen := b.block_instr1(.load, round, b.f64_type, float_ptr)
+	rounded_ref := b.m.add_value(.func_ref, b.str_type, 'v_f64_rounded', b.fn_ids['v_f64_rounded'])
+	result := b.block_instr4(.call, round, b.str_type, rounded_ref, chosen, requested, zero32)
+	b.block_instr1(.ret, round, b.void_type, result)
 }
 
 // generate_native_float_trimmed_body trims trailing mantissa zeros and preserves

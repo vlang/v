@@ -25866,8 +25866,7 @@ fn (g &FlatGen) uses_msvcrt_float_printf() bool {
 // of two or five in base-1e9 limbs; every finite double has at most 767 significant digits.
 const float_exact_digits_helper = '
 static inline int v_f64_exact_digits(double x, char* digits, int* exponent) {
-	union { double f; u64 u; } bits;
-	bits.f = x;
+	union { double f; u64 u; } bits = {x};
 	int biased = (int)((bits.u >> 52) & 0x7ff);
 	u64 mantissa = bits.u & 0x000fffffffffffffULL;
 	int binary = -1074;
