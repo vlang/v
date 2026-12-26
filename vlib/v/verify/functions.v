@@ -477,6 +477,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.long_literals.clear()
 	g.text_reads.clear()
 	g.text_comparisons.clear()
+	g.text_classes.clear()
 	g.text_links.clear()
 	g.constant_stack = []string{}
 	g.escaped = map[string]bool{}

@@ -87,7 +87,7 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 		// Report the comparison result, not the solver's internal byte index.
 		g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: 'bool' }
 		if predicate != '' {
-			g.record_text_comparison(left.term, right.term, result.term, equal, predicate)
+			g.record_text_comparison(left, right, result.term, equal, predicate)
 		}
 	}
 	return result
@@ -163,13 +163,42 @@ fn (mut g Generator) record_text_read(term string, index string, symbol string) 
 	g.text_reads << read
 }
 
-fn (mut g Generator) record_text_comparison(left string, right string, symbol string, equal string, predicate string) {
+struct TextClass {
+	symbol string
+	slot   int
+}
+
+// Each immutable string value has a symbolic equality class. Different terms
+// can share a class. A word can name every class of at most 2 * max_text_observations
+// operands, even on 32-bit targets.
+fn (mut g Generator) text_class(value Value) string {
+	key := '${value.term} ${value.length}'
+	if known := g.text_classes[key] {
+		// A speculative loop or defer translation may have lost this declaration.
+		if known.slot < g.definitions.len
+			&& g.definitions[known.slot].starts_with('(declare-fun ${known.symbol} ') {
+			return known.symbol
+		}
+	}
+	symbol := 'v${g.next_symbol}'
+	g.next_symbol++
+	g.text_classes[key] = TextClass{ symbol: symbol, slot: g.definitions.len }
+	g.definitions << '(declare-fun ${symbol} () ${g.sort(.integer)})'
+	return symbol
+}
+
+fn (mut g Generator) record_text_comparison(left Value, right Value, symbol string, equal string, predicate string) {
 	if g.text_comparisons.len >= max_text_observations { return }
+	// Keep independent mismatch positions, but require the resulting equalities
+	// to be symmetric and transitive, including when the source operator is !=.
+	left_class := g.text_class(left)
+	right_class := g.text_class(right)
+	g.definitions << '(assert (= ${equal} (= ${left_class} ${right_class})))'
 	comparison := TextComparison{
 		input:     g.inputs.len - 1
 		symbol:    symbol
-		left:      left
-		right:     right
+		left:      left.term
+		right:     right.term
 		equal:     equal
 		predicate: predicate
 	}
