@@ -700,7 +700,7 @@ fn (mut g FlatGen) gen_fixed_array_pointer_lvalue_arg(id flat.NodeId, expected t
 	if !has_param_type {
 		actual = g.body_resolve_type(id)
 	}
-	if actual is types.Pointer {
+	if unalias_type(actual) is types.Pointer {
 		return false
 	}
 	if actual_fixed := array_fixed_type(unalias_type(actual)) {

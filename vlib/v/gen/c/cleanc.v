@@ -16526,7 +16526,9 @@ fn c_fixed_array_typedef_sizeof_target(value string) ?string {
 fn c_fixed_array_typedef_sizeof_target_id(value_id u32) ?string {
 	syntax := flat.source_type_syntax(value_id)
 	if !syntax.c_fixed_typedef_valid() { return none }
-	return '${flat.source_type_name(syntax.c_fixed_typedef_element())}[${flat.source_type_name(syntax.c_fixed_typedef_length())}]'
+	len := flat.source_type_name(syntax.c_fixed_typedef_length())
+	if len.contains_any('*[]') { return none }
+	return '${flat.source_type_name(syntax.c_fixed_typedef_element())}[${len}]'
 }
 
 // sizeof_selector_target spells a `sizeof(a.b.c)` target in C. A step through a
@@ -27247,6 +27249,9 @@ fn type_reaches_fixed_array(typ types.Type) bool {
 }
 
 fn (g &FlatGen) fixed_array_type_has_unknown_struct(typ &types.Type) bool {
+	if typ is types.Void || typ is types.Unknown {
+		return true
+	}
 	if typ is types.Struct {
 		if typ.source_type_id() == cgen_thread_source_type || flat.source_type_query(typ.source_type_id()).has(.thread_suffix) {
 			return false
@@ -27257,7 +27262,15 @@ fn (g &FlatGen) fixed_array_type_has_unknown_struct(typ &types.Type) bool {
 		return g.fixed_array_type_has_unknown_struct(typ.elem_type)
 	}
 	if typ is types.Pointer {
-		// C can declare a pointer without a complete definition of its pointee.
+		// C can declare a pointer without a complete struct definition of its pointee,
+		// but cannot declare a pointer to an invalid `ArrayFixed` of `void` or unknown.
+		mut base := typ.base_type
+		for base is types.Pointer {
+			base = (base as types.Pointer).base_type
+		}
+		if base is types.ArrayFixed {
+			return g.fixed_array_type_has_unknown_struct(base)
+		}
 		return false
 	}
 	if typ is types.Alias {
@@ -27407,6 +27420,8 @@ fn (mut g FlatGen) emit_fixed_array_elem_deps(elem types.Type, needed map[string
 		g.emit_fixed_array_optional_elem_deps(elem, needed, mut emitted)
 	} else if elem is types.ResultType {
 		g.emit_fixed_array_optional_elem_deps(elem, needed, mut emitted)
+	} else if elem is types.Pointer {
+		g.emit_fixed_array_elem_deps(elem.base_type, needed, mut emitted)
 	} else if elem is types.Alias {
 		g.emit_fixed_array_elem_deps(elem.base_type, needed, mut emitted)
 	}

@@ -9661,7 +9661,9 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 				}
 				arg_id := g.a.child(node, i)
 				arg_node := g.a.nodes[int(arg_id)]
-				if i == 1 {
+				if arg_node.kind == .sizeof_expr {
+					g.gen_expr(arg_id)
+				} else if i == 1 {
 					arg_expr := g.expr_to_string(arg_id)
 					if raw_sizeof := raw_sizeof_arg_value(arg_expr) {
 						if alias_target := g.import_alias_sizeof_target_in_file(flat.source_type_id(raw_sizeof), g.node_source_file(&arg_node)) {
@@ -9674,8 +9676,6 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 					} else {
 						g.write(arg_expr)
 					}
-				} else if arg_node.kind == .sizeof_expr {
-					g.gen_expr(arg_id)
 				} else if raw_sizeof := raw_sizeof_arg_value(arg_node.value_text()) {
 					if raw_sizeof_needs_normalization(raw_sizeof) {
 						g.write('sizeof(${g.sizeof_target_in_file(flat.source_type_id(raw_sizeof), source_file)})')
@@ -17048,24 +17048,25 @@ fn (mut g FlatGen) gen_call_args_for_callee(fn_name string, node &flat.Node, sta
 			cgen_void_type
 		}
 		mut needs_addr := false
-		if arg_idx < typed_param_count && expected_param_type is types.Pointer
+		if arg_idx < typed_param_count && cgen_unalias_type(expected_param_type) is types.Pointer
 			&& !(arg_node.kind == .prefix && arg_node.op == .amp)
 			&& !g.arg_is_null_pointer_literal(arg_id, arg_node) {
 			arg_type := g.usable_expr_type(arg_id)
+			clean_arg_type := cgen_unalias_type(arg_type)
 			arg_is_shared_local := arg_node.kind == .ident
 				&& g.local_storage_is_shared(arg_node.value)
 			arg_param_is_shared :=
 				g.fn_param_is_shared_for_call(arg_idx, fn_name, callee_name, '', '')
-			arg_is_pointer_param := arg_node.kind == .ident && (g.current_param_type(arg_node.value) or {
+			arg_is_pointer_param := arg_node.kind == .ident && cgen_unalias_type(g.current_param_type(arg_node.value) or {
 				types.empty_type
 			}) is types.Pointer
-			arg_is_pointer_global := arg_node.kind == .ident && (g.global_type_for_ident(arg_node.value) or {
+			arg_is_pointer_global := arg_node.kind == .ident && cgen_unalias_type(g.global_type_for_ident(arg_node.value) or {
 				cgen_void_type
 			}) is types.Pointer
 			value_local_mut_receiver := arg_idx == 0 && (g.method_receiver_is_mut(fn_name)
 				|| g.method_receiver_is_mut(g.direct_call_name(fn_name))) && arg_node.kind == .ident
 				&& !g.local_storage_is_pointer(arg_node.value) && !arg_is_pointer_param
-				&& !arg_is_pointer_global && arg_type !is types.Pointer
+				&& !arg_is_pointer_global && clean_arg_type !is types.Pointer
 			value_local_mut_arg := arg_node.kind == .ident
 				&& !g.local_storage_is_pointer(arg_node.value) && !arg_is_pointer_param
 				&& !arg_is_pointer_global
@@ -17086,7 +17087,7 @@ fn (mut g FlatGen) gen_call_args_for_callee(fn_name string, node &flat.Node, sta
 			} else if arg_is_shared_local && !arg_param_is_shared
 				&& !g.c_string_pointer_arg(arg_node, expected_param_type) {
 				needs_addr = true
-			} else if (arg_type !is types.Pointer || value_local_mut_receiver || value_local_mut_arg
+			} else if (clean_arg_type !is types.Pointer || value_local_mut_receiver || value_local_mut_arg
 				|| explicit_mut_value) && !g.c_string_pointer_arg(arg_node, expected_param_type) {
 				needs_addr = !(arg_node.kind == .ident
 					&& (g.local_storage_is_pointer(arg_node.value) || arg_is_pointer_global))
