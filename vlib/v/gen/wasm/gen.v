@@ -29,13 +29,14 @@ pub enum WType {
 }
 
 struct FnInfo {
-	name    string
-	node_id flat.NodeId
-	module  string
-	file    string
-	params  []WType
-	ret     WType
-	index   int
+	name        string
+	node_id     flat.NodeId
+	module      string
+	decl_module string // the name in the module declaration, after import resolution
+	file        string
+	params      []WType
+	ret         WType
+	index       int
 }
 
 struct Frame {
@@ -524,7 +525,11 @@ fn (mut g Gen) collect_user_fns() []FnInfo {
 				} else {
 					''
 				}
-				if fi := g.fn_info(node, flat.NodeId(i), mod_key, cur_file) {
+				if info := g.fn_info(node, flat.NodeId(i), mod_key, cur_file) {
+					fi := FnInfo{
+						...info
+						decl_module: cur_module
+					}
 					key := qualified_fn_key(mod_key, node.value)
 					if key !in candidates {
 						candidates[key] = fi
@@ -3082,15 +3087,10 @@ fn export_fn_name(mod string, name string) string {
 }
 
 fn (g &Gen) explicit_export_fn_name(f FnInfo) ?string {
-	if f.module == '' || f.module == 'main' {
-		return g.a.export_fn_names[f.name] or { none }
-	}
-	for key in ['${f.module}.${f.name}', '${f.module.all_after_last('.')}.${f.name}'] {
-		if export_name := g.a.export_fn_names[key] {
-			return export_name
-		}
-	}
-	return none
+	// The exports are keyed by the names of the module declarations, not by the import
+	// paths. The last name of a path is not enough: with both `codec` and `first.codec`
+	// in the program, it gives `first.codec.f` the export of `codec.f`.
+	return g.a.export_fn_names[qualified_fn_key(f.decl_module, f.name)] or { none }
 }
 
 // unalias resolves a (possibly chained) numeric type alias to its base type so
