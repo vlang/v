@@ -743,15 +743,26 @@ fn (mut t Transformer) try_lower_map_index_expr(id NodeId, node Node) ?NodeId {
 	t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(key_id, key_type_source_id_9), t.map_key_storage_type(key_type_source_id_9))
 	cleanup_key := !isnil(t.tc) && t.map_key_expr_creates_owned_value(key_id, key_type_source_id_9)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(key_type_source_id_9))
+	address_taken := int(id) == t.map_address_node
 	if !isnil(t.tc) && (source_is_owned_temporary || t.tc.ownership_index_read_moves_value(id))
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(value_type)) {
-		result := t.lower_owned_map_index_move(map_id, map_expr, base_type, key_name, value_type)
+		result := t.lower_owned_map_index_move(map_id, map_expr, base_type, key_name, value_type,
+			address_taken)
 		if cleanup_key {
 			t.pending_stmts << t.make_call_stmt('drop_owned', [
 				t.make_ident(key_name),
 			])
 		}
 		return result
+	}
+	if address_taken && !source_is_owned_temporary {
+		entry := t.make_map_entry_address(map_expr, base_type, key_name, value_type, cleanup_key)
+		if cleanup_key {
+			t.pending_stmts << t.make_call_stmt('drop_owned', [
+				t.make_ident(key_name),
+			])
+		}
+		return entry
 	}
 	// The operand of `m[k].field++` writes to the entry, so a missing key inserts it.
 	value := t.make_map_lookup(map_expr, base_type, key_name, value_type,
@@ -767,7 +778,13 @@ fn (mut t Transformer) try_lower_map_index_expr(id NodeId, node Node) ?NodeId {
 	}
 	if cleanup_key || source_is_owned_temporary {
 		result_name := t.new_temp('map_index_value')
-		t.pending_stmts << t.make_decl_assign_typed(result_name, value, value_type)
+		if address_taken {
+			// The temporary map is destroyed below, so the address is that of a copy.
+			t.fn_entry_decls << t.make_staging_value_decl(result_name, value_type)
+			t.pending_stmts << t.make_named_assign(result_name, value)
+		} else {
+			t.pending_stmts << t.make_decl_assign_typed(result_name, value, value_type)
+		}
 		if cleanup_key {
 			t.pending_stmts << t.make_call_stmt('drop_owned', [
 				t.make_ident(key_name),
@@ -784,9 +801,41 @@ fn (mut t Transformer) try_lower_map_index_expr(id NodeId, node Node) ?NodeId {
 	return value
 }
 
+// make_map_entry_address lowers the `m[k]` of an address such as `&m[k]`. A present key
+// yields the stored entry. A missing key yields a default value that is set again by each
+// lookup and is not inserted. `unsafe { &m[k] }` is a block of its own in C, so the default
+// is declared at the start of the function: the address stays valid until it returns.
+fn (mut t Transformer) make_map_entry_address(map_expr NodeId, base_type_id u32, key_name string, value_type_id u32, cleanup_key bool) NodeId {
+	default_name := t.new_temp('map_default')
+	t.fn_entry_decls << t.make_staging_value_decl(default_name, value_type_id)
+	zero_value := t.zero_value_for_type(value_type_id)
+	// An owned key is dropped in the pending statements. Resolve the pointer
+	// before that drop, as for a regular lookup with an owned key.
+	if !cleanup_key && !is_map_type(t.clean_map_type(value_type_id))
+		&& (t.a.nodes[zero_value].kind !in [.struct_init, .block] || t.is_interface_type(value_type_id)) {
+		// For the value types that `make_map_lookup` reads with `map__get`, the lookup stays in
+		// the expression, so it runs after the operands to its left, as a plain `m[k]` does.
+		// Only the reset of the default comes first; nothing else can reach that value.
+		t.pending_stmts << t.make_named_assign(default_name, zero_value)
+		return t.make_map_get_expr(map_expr, base_type_id, key_name, default_name, value_type_id)
+	}
+	ptr_name := t.new_temp('map_value_ptr')
+	t.pending_stmts << t.make_decl_assign_typed(ptr_name, t.make_map_get_check_expr(map_expr,
+		base_type_id, key_name), flat.source_type_voidptr)
+	missing := t.make_infix(.eq, t.make_ident(ptr_name), t.a.add(.nil_literal))
+	use_default := t.make_block([
+		t.make_named_assign(default_name, zero_value),
+		t.make_named_assign(ptr_name, t.make_prefix(.amp, t.make_ident(default_name))),
+	])
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(missing, use_default, t.make_empty())
+	pointer_type := pointer_to(value_type_id)
+	return t.make_deref(t.make_cast(pointer_type, t.make_ident(ptr_name), pointer_type), value_type_id)
+}
+
 // lower_owned_map_index_move materializes an indexed value that ownership analysis
 // consumed, then clears the stored value so the map destructor cannot destroy it again.
-fn (mut t Transformer) lower_owned_map_index_move(source_id NodeId, map_expr NodeId, map_type_id u32, key_name string, value_type_id u32) NodeId {
+// With `address_taken`, the value is kept until the function returns.
+fn (mut t Transformer) lower_owned_map_index_move(source_id NodeId, map_expr NodeId, map_type_id u32, key_name string, value_type_id u32, address_taken bool) NodeId {
 	map_type_shape_4 := source_type_shape(map_type_id)
 	ptr_name := t.new_temp('owned_index_map_ptr')
 	result_name := t.new_temp('owned_index_map_value')
@@ -794,7 +843,12 @@ fn (mut t Transformer) lower_owned_map_index_move(source_id NodeId, map_expr Nod
 	t.pending_stmts << t.make_decl_assign_typed(ptr_name, ptr, flat.source_type_voidptr)
 	// A successful move replaces the result directly. Constructing its default
 	// first would lose any allocations made by nested map fields.
-	t.pending_stmts << t.make_staging_value_decl(result_name, value_type_id)
+	result_decl := t.make_staging_value_decl(result_name, value_type_id)
+	if address_taken {
+		t.fn_entry_decls << result_decl
+	} else {
+		t.pending_stmts << result_decl
+	}
 	clean_value_type := if t.is_fixed_array_type(value_type_id) {
 		fixed_array_canonical_type(value_type_id)
 	} else {

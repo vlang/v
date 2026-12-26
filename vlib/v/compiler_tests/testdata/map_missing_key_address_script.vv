@@ -1,0 +1,48 @@
+// Top-level statements form the program's main function, so the default value of a missing
+// key must stay valid until the program ends, as it does inside `fn main`.
+struct Entry {
+mut:
+	marker int
+	label  string
+}
+
+mut failures := []string{}
+mut ages := {
+	'bob': 30
+}
+first := unsafe { &ages['alice'] }
+second := unsafe { &ages['carol'] }
+unsafe {
+	*first = 11
+	*second = 22
+	if *first != 11 || *second != 22 {
+		failures << 'int: ${*first} ${*second}'
+	}
+}
+// A directive splits the top-level statements in two parts; each part gets its declarations.
+#include <stdio.h>
+
+mut entries := map[string]Entry{}
+entry := unsafe { &entries['missing'] }
+other := unsafe { &entries['absent'] }
+unsafe {
+	entry.marker = 42
+	entry.label = 'kept'
+	other.marker = 7
+	if entry.marker != 42 || entry.label != 'kept' || other.marker != 7 {
+		failures << 'struct: ${entry.marker} ${entry.label} ${other.marker}'
+	}
+}
+unsafe {
+	if *first != 11 || *second != 22 {
+		failures << 'int after the directive: ${*first} ${*second}'
+	}
+}
+if 'alice' in ages || 'missing' in entries {
+	failures << 'a missing key was added'
+}
+if failures.len == 0 {
+	println('ok')
+} else {
+	println(failures.join('\n'))
+}
