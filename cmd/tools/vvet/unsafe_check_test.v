@@ -107,7 +107,7 @@ fn test_unsafe_fix_preserves_expression_grouping() {
 }
 
 fn test_module_check_never_restores_a_stale_backup() {
-	dir := os.join_path(os.vtmp_dir(), 'vvet_module_backup_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'vvet_module_backup_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	path := os.join_path(dir, 'main.v')
