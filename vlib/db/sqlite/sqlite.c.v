@@ -561,7 +561,7 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 
 	if params is []string {
 		for i, param in params {
-			code = C.sqlite3_bind_text(stmt, i + 1, voidptr(param.str), param.len, 0)
+			code = C.sqlite3_bind_text(stmt, i + 1, voidptr(param.str), param.len, voidptr(-1))
 			if code != sqlite_ok {
 				return db.error_message(code, query)
 			}
@@ -592,7 +592,7 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 		for params_row in params {
 			// Param values to bind
 			for i, param in params_row {
-				code = C.sqlite3_bind_text(stmt, i + 1, voidptr(param.str), param.len, 0)
+				code = C.sqlite3_bind_text(stmt, i + 1, voidptr(param.str), param.len, voidptr(-1))
 				if code != sqlite_ok {
 					return db.error_message(code, query)
 				}

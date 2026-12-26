@@ -30,3 +30,14 @@ fn test_row_names_are_independent() {
 	mut prepared_rows := stmt.exec_param_many(['one', 'two'])!
 	check_independent_rows(mut prepared_rows)
 }
+
+fn test_bound_text_survives_until_step() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or { panic(err) }
+	}
+	db.exec('create table users (name text, city text)')!
+	db.exec_param2('insert into users values (?, ?)', 'Ann', 'Rotterdam')!
+	row := db.exec_one('select name, city from users')!
+	assert row.vals == ['Ann', 'Rotterdam']
+}
