@@ -1213,8 +1213,19 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 	source_is_owned_temporary := source_is_temporary && t.expr_is_owned_temporary(container_id)
 	direct_map_index_container := node.op == .amp && container_node.kind == .index
 	container_has_smartcast := t.expr_has_smartcast(container_id)
+	mut container_owner := flat.empty_node
+	mut container_owner_type := u32(0)
+	container_root := if source_is_owned_temporary {
+		t.autofree_loop_container_root(container_id) or { flat.empty_node }
+	} else {
+		flat.empty_node
+	}
 	mut container := if fixed_range_container >= 0 {
 		fixed_range_container
+	} else if container_root >= 0 {
+		container_owner_type = t.tc.resolve_type(container_root).source_type_id()
+		container_owner = t.stable_expr_for_reuse(container_root)
+		t.transform_expr(t.replace_autofree_projection_root(container_id, container_root, container_owner))
 	} else if t.is_range_index_expr(t.unwrap_parens(container_id)) {
 		// Capture the slice before the loop so the body cannot change its bounds.
 		slice := t.transform_expr(container_id)
@@ -1458,8 +1469,16 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 		new_body << elem_decls
 	}
 	new_body << transformed_body
-	cleanup_target := if optional_container >= 0 { optional_container } else { container }
-	cleanup_type := (if optional_container >= 0 {
+	cleanup_target := if container_owner >= 0 {
+		container_owner
+	} else if optional_container >= 0 {
+		optional_container
+	} else {
+		container
+	}
+	cleanup_type := (if container_owner >= 0 {
+		container_owner_type
+	} else if optional_container >= 0 {
 		raw_container_type
 	} else {
 		actual_iter_type

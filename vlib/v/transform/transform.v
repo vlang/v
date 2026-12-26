@@ -24551,11 +24551,14 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 			&& !t.translated_fixed_array_pointer_lvalue(infix_lhs_id, infix_rhs_id) {
 			new_lhs = t.snapshot_expr_for_reuse(new_lhs)
 		}
+		if node.op == .plus {
+			new_lhs = t.name_fresh_string_operand(infix_lhs_id, new_lhs)
+		}
 		mut lhs_pending := []NodeId{}
 		if t.pending_stmts.len > pending_start {
 			lhs_pending = t.take_pending_since(pending_start)
 		}
-		new_rhs := if rhs_is_value_branch {
+		mut new_rhs := if rhs_is_value_branch {
 			t.materialize_value_branch_operand(infix_rhs_id)
 		} else if lhs_is_value_branch && !t.is_stable_expr_for_reuse(infix_rhs_id)
 			&& !t.is_pure_constant_expr(infix_rhs_id) {
@@ -24571,6 +24574,9 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 			}
 		} else {
 			infix_rhs_id
+		}
+		if node.op == .plus {
+			new_rhs = t.name_fresh_string_operand(infix_rhs_id, new_rhs)
 		}
 		if lhs_pending.len > 0 {
 			rhs_pending := t.take_pending_since(pending_start)
@@ -25704,6 +25710,7 @@ fn (mut t Transformer) transform_index_expr(id NodeId, node Node) NodeId {
 	}
 	if !isnil(t.tc) && t.tc.autofree_mode {
 		if value := t.lower_autofree_temporary_projection(id) { return value }
+		if value := t.lower_autofree_string_slice(id, node) { return value }
 	}
 	index_smartcasts := t.smartcasts_for_expr(id)
 	if index_smartcasts.len > 0 {
@@ -25978,7 +25985,9 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 	mut hoisting := false
 	for i in 0 .. node.children_count {
 		fresh_or_value := t.string_interp_part_is_fresh_or_value(t.child(node, i))
+		part_call := t.autofree_string_call_name(t.unwrap_parens(t.child(node, i)))
 		mut part := t.transform_string_interp_part(t.child(node, i))
+		t.record_string_operand_call(part, part_call)
 		if node.children_count == 1 && t.string_interp_part_borrows_string(part)
 			&& (t.tc.autofree_enabled()
 			|| t.normalize_type_alias(t.node_type(t.child(node, i))) == flat.source_type_string)
