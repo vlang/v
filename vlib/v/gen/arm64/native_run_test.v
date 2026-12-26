@@ -823,6 +823,7 @@ fn tick(mut s State) {
 		next := os.join_path(root, 'next')
 		early := os.join_path(root, 'early')
 		resave := os.join_path(root, 'resave')
+		withhold := os.join_path(root, 'withhold')
 		os.cp(compiler, wrapper)!
 		os.chmod(wrapper, 0o700)!
 		result := os.exec(['env', 'VFLAGS=-enable-globals', 'VJOBS=2', wrapper, '-gc', 'none',
@@ -857,6 +858,7 @@ done
 fi
 ' +
 			'VEXE=${os.quoted_path(compiler)} ${os.quoted_path(compiler)} "\$@"\n' +
+			'if test -f ${os.quoted_path(withhold)}; then rm "\$output.key"; echo withheld; fi\n' +
 			'if test -f ${os.quoted_path(resave)}; then rm ${os.quoted_path(resave)}\n' +
 			r'i=0
 while test -d "$output.parsed" && test "$i" -lt 100; do
@@ -931,6 +933,30 @@ done
 			}
 			assert process.is_alive()
 		}
+		// Withhold the parsed key twice. The retry must request it without
+		// another save, then stop and keep the previous callback running.
+		offset := os.read_file(log)!.len
+		os.write_file(withhold, '')!
+		os.write_file(resave, '')!
+		os.write_file(path, edited.replace('before', 'unverified').replace('return 1', 'return 0'))!
+		mut attempts := ''
+		for _ in 0 .. 1200 {
+			attempts = os.read_file(log)![offset..]
+			if !process.is_alive() || attempts.contains('[live] installed')
+				|| attempts.count('[live] rebuilding') > 2
+				|| (attempts.contains('[live] rebuild failed')
+					&& attempts.all_after('[live] rebuild failed').contains('latest')) {
+				break
+			}
+			time.sleep(50 * time.millisecond)
+		}
+		os.rm(withhold)!
+		assert attempts.count('[live] rebuilding') == 2, attempts
+		assert attempts.count('withheld') == 2, attempts
+		assert attempts.count('[live] source verification failed, retrying') == 1, attempts
+		assert attempts.contains('[live] rebuild failed'), attempts
+		assert attempts.all_after('[live] rebuild failed').contains('latest'), attempts
+		assert !attempts.contains('unverified'), attempts
 		// Revisit a patch, then exercise both patched and original bodies with
 		// new source digests. Only count callbacks after each installation.
 		after := edited.replace('before', 'after').replace('return 1', 'return 0')

@@ -14515,7 +14515,9 @@ the watcher checks for edits saved between compilation and launch. Those edits
 and later changes start a background build of the project. Saving identical contents skips
 the build unless the last attempt failed. Repeated saves of identical contents
 do not delay a pending build. If those saves overlap parsing, the watcher checks the
-parsed source hashes from the compiler before installing the update.
+parsed source hashes from the compiler before installing the update. If verification
+fails, the watcher retries once. A second failure leaves the current code running
+until the next save.
 If you change the source during compilation, the watcher asks the compiler to stop
 at the next stage boundary. It discards the
 superseded build and compiles the latest edits after saves settle. If an editor

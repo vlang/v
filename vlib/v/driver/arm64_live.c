@@ -212,16 +212,16 @@ fail:
     return 0;
 }
 
+enum { retry_verification = 2 };
+
 // Wake immediately on compiler exit. While it runs, a later save can
 // ask it to stop at a stage boundary without interrupting cache writes.
-static int wait_for_build(pid_t pid, const char *path, int *status, int verify) {
+static int wait_for_build(pid_t pid, const char *path, int *status, const char *request, int verify) {
     int pending = 0;
     int parsed = 0;
-    char cancel[160], marker[160], request[160], key_path[160];
-    snprintf(request, sizeof request, "%s.verify", path);
+    char cancel[160], marker[160], key_path[160];
     snprintf(key_path, sizeof key_path, "%s.key", path);
     snprintf(marker, sizeof marker, "%s.parsed", path);
-    if (verify) mkdir(request, 0700);
     int queue = kqueue();
     if (queue >= 0) {
         struct kevent event;
@@ -261,17 +261,26 @@ static int wait_for_build(pid_t pid, const char *path, int *status, int verify) 
     if (pending) rmdir(cancel);
     if (done != pid) *status = -1;
     if (!parsed) rmdir(marker);
+    int confirmed = parsed;
     if (verify) {
         unsigned char actual[CC_SHA256_DIGEST_LENGTH], expected[CC_SHA256_DIGEST_LENGTH];
         FILE *f = fopen(key_path, "rb");
-        int matches = f && fread(actual, sizeof actual, 1, f) == 1 &&
+        confirmed = f && fread(actual, sizeof actual, 1, f) == 1 &&
                       source_key(expected) && !memcmp(actual, expected, sizeof actual);
         if (f) fclose(f);
         unlink(key_path);
-        rmdir(request);
-        if (!matches && *status != -1 && WIFEXITED(*status) && !WEXITSTATUS(*status)) return 1;
     }
-    return pending || (changed() && ((!parsed && !verify) || content_changed() != 0));
+    if (pending) return 1;
+    int saved = changed();
+    if (saved && content_changed() != 0) return 1;
+    // A late request can miss the compiler's check. Never publish an
+    // uncertain image, even if the source has since returned to its old bytes.
+    if (!confirmed && (saved || verify) && *status != -1 &&
+        WIFEXITED(*status) && WEXITSTATUS(*status) == 0) {
+        *status = -1;
+        return retry_verification;
+    }
+    return 0;
 }
 
 static void *watch_sources(void *unused) {
@@ -311,6 +320,7 @@ static void *watch_sources(void *unused) {
             fprintf(stderr, "[live] sources unchanged, skipping build\n");
             continue;
         }
+        int retrying = pending == retry_verification;
         pending = 0;
         if (restore_version()) {
             installed = 1;
@@ -332,21 +342,30 @@ static void *watch_sources(void *unused) {
             if (fclose(manifest) || written != sizeof live_imports - 1) unlink(imports);
         }
         live_args[sizeof live_args / sizeof *live_args - 3] = path;
+        char request[160];
+        snprintf(request, sizeof request, "%s.verify", path);
+        int verify = repeated || retrying;
+        if (verify) mkdir(request, 0700);
         pid_t pid;
         int status, ok = 0;
         fprintf(stderr, "[live] rebuilding\n");
         if (!posix_spawn(&pid, live_args[0], NULL, NULL, live_args, *_NSGetEnviron())) {
-            pending = wait_for_build(pid, path, &status, repeated);
+            pending = wait_for_build(pid, path, &status, request, verify);
+            // After a second mismatch keep running until the next save.
+            if (retrying && pending == retry_verification) pending = 0;
             if (!pending && status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
                 FILE *f = fopen(path, "rb");
                 if (f) { ok = install(f); fclose(f); }
             }
         }
+        rmdir(request);
         unlink(imports);
         unlink(path);
         rmdir(dir);
         if (pending) {
-            fprintf(stderr, "[live] sources changed during build, retrying\n");
+            fprintf(stderr, pending == retry_verification
+                    ? "[live] source verification failed, retrying\n"
+                    : "[live] sources changed during build, retrying\n");
             continue;
         }
         installed = ok;
