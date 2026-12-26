@@ -577,6 +577,10 @@ pub:
 	annotations   ToolAnnotations
 	icons         []Icon @[omitempty]
 	execution     ToolExecution
+pub mut:
+	// meta is the tool's `_meta` object as raw JSON. The MCP Apps extension
+	// puts its metadata under the `ui` member (see `Tool.attach_ui_meta`).
+	meta string @[json: '_meta'; omitempty; raw]
 }
 
 // Resource describes a concrete MCP resource exposed by the server.
@@ -590,6 +594,11 @@ pub:
 	size        ?int
 	icons       []Icon @[omitempty]
 	annotations Annotations
+pub mut:
+	// meta is the resource's `_meta` object as raw JSON. The MCP Apps
+	// extension puts its metadata under the `ui` member (see
+	// `Resource.attach_ui_meta`).
+	meta string @[json: '_meta'; omitempty; raw]
 }
 
 // ResourceTemplate describes a parameterized MCP resource URI template.
@@ -613,6 +622,9 @@ pub:
 	mime_type string @[json: mimeType; omitempty]
 	text      string @[omitempty]
 	blob      string @[omitempty]
+	// meta is the contents `_meta` object as raw JSON. A UI resource repeats
+	// its `_meta.ui` (CSP, permissions) here so the host can sandbox it.
+	meta string @[json: '_meta'; omitempty; raw]
 }
 
 // to_json encodes the contents with `text` or `blob` always present, as the
@@ -621,7 +633,8 @@ pub fn (c ResourceContents) to_json() string {
 	mime_type := if c.mime_type == '' { '' } else { ',"mimeType":${json.encode(c.mime_type)}' }
 	text := if c.text != '' || c.blob == '' { ',"text":${json.encode(c.text)}' } else { '' }
 	blob := if c.blob == '' { '' } else { ',"blob":${json.encode(c.blob)}' }
-	return '{"uri":${json.encode(c.uri)}${mime_type}${text}${blob}}'
+	meta := if c.meta.trim_space() == '' { '' } else { ',"_meta":${c.meta.trim_space()}' }
+	return '{"uri":${json.encode(c.uri)}${mime_type}${text}${blob}${meta}}'
 }
 
 // ReadResourceResult is returned by `resources/read`.
@@ -757,6 +770,8 @@ pub:
 	// Skills extension and lets clients call `resources/directory/read`.
 	// Disabled by default.
 	enable_directory_read bool
+	// enable_ui advertises the MCP Apps extension for tools with ui:// views.
+	enable_ui bool
 	// enable_tasks declares the Tasks extension (`tasks_extension`) on
 	// 2026-07-28, lets tool handlers run as tasks, and serves `tasks/get`,
 	// `tasks/update` and `tasks/cancel`. Disabled by default.
@@ -1123,6 +1138,7 @@ mut:
 	enable_logging        bool
 	enable_skills         bool
 	enable_directory_read bool
+	enable_ui             bool
 	enable_tasks          bool
 	task_ttl_ms           int
 	task_poll_interval_ms int
@@ -1178,6 +1194,7 @@ pub fn new_server(config ServerConfig) Server {
 		enable_logging:             config.enable_logging
 		enable_skills:              config.enable_skills
 		enable_directory_read:      config.enable_directory_read
+		enable_ui:                  config.enable_ui
 		enable_tasks:               config.enable_tasks
 		task_ttl_ms:                config.task_ttl_ms
 		task_poll_interval_ms:      config.task_poll_interval_ms
@@ -1244,6 +1261,7 @@ pub fn (mut s Server) add_tool(tool Tool, handler ToolHandler) ! {
 		annotations:   tool.annotations
 		icons:         tool.icons
 		execution:     tool.execution
+		meta:          tool.meta
 	}
 	s.tools[tool.name] = RegisteredTool{
 		tool:          normalized
@@ -2074,6 +2092,9 @@ fn encode_tool(tool Tool) string {
 	}
 	if tool.execution.task_support != '' {
 		fields << '"execution":{"taskSupport":${json.encode(tool.execution.task_support)}}'
+	}
+	if tool.meta.trim_space() != '' {
+		fields << '"_meta":${tool.meta.trim_space()}'
 	}
 	return '{${fields.join(',')}}'
 }
@@ -3587,9 +3608,8 @@ fn (s &Server) capabilities_json(version string) string {
 		parts << '"tools":{"listChanged":true}'
 	}
 	if s.resource_uris.len != 0 || s.resource_template_ids.len != 0 || s.enable_skills
-		|| s.skills.len != 0 {
-		// The Skills extension depends on the Resources primitive, so a server
-		// that declares it must also declare `resources`.
+		|| s.skills.len != 0 || s.enable_ui {
+		// Skills and MCP Apps both require resources.
 		parts << '"resources":{"listChanged":true,"subscribe":true}'
 	}
 	if s.prompt_names.len != 0 {
@@ -3601,8 +3621,7 @@ fn (s &Server) capabilities_json(version string) string {
 	if s.completions.len != 0 {
 		parts << '"completions":{}'
 	}
-	// `extensions` only exists in the 2026-07-28 capabilities schema, and the
-	// Skills and Tasks extensions are specified against that revision.
+	// Skills and Tasks target 2026-07-28. Apps also supports the legacy handshake.
 	mut extensions := []string{}
 	if s.enable_skills && version == protocol_version_2026_07_28 {
 		// Directory reads are a setting of the extension, so they are
@@ -3612,6 +3631,9 @@ fn (s &Server) capabilities_json(version string) string {
 	}
 	if s.enable_tasks && version == protocol_version_2026_07_28 {
 		extensions << '"${tasks_extension}":{}'
+	}
+	if s.enable_ui {
+		extensions << '"${ui_extension}":{}'
 	}
 	if extensions.len != 0 {
 		parts << '"extensions":{${extensions.join(',')}}'

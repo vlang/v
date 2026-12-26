@@ -50,6 +50,7 @@ carries no 2026-only fields, and vice versa.
 | CacheableResult `ttlMs` / `cacheScope`                           | ✅ 2026-07-28      |
 | `Mcp-Method` / `Mcp-Name` request headers                        | ✅ 2026-07-28      |
 | Streamed SSE responses, open `subscriptions/listen` over HTTP    | ✅ 2026-07-28      |
+| MCP Apps extension (`ui://` views, `_meta.ui` metadata)          | ✅ (extension)     |
 | Tasks extension (`tasks/get`, `tasks/update`, `tasks/cancel`)   | ✅ 2026-07-28      |
 | OAuth Authorization                                              | ⏳ deferred (`SHOULD`)     |
 | `x-mcp-header` tool parameters mirrored as `Mcp-Param-*` headers | ✅ 2026-07-28      |
@@ -356,6 +357,41 @@ fn read_skills(mut client mcp.Client) ! {
 	}
 }
 ```
+
+## MCP Apps extension
+
+Enable MCP Apps with `enable_ui: true` to advertise HTML views for tools.
+A host reads `_meta.ui.resourceUri` on the tool and fetches the corresponding
+`ui://` resource. The resource has MIME type `text/html;profile=mcp-app`.
+
+```v oksyntax
+import mcp
+
+mut server := mcp.new_server(name: 'apps-demo', version: '0.1.0', enable_ui: true)
+meta := mcp.UiResourceMeta{
+	prefers_border: true
+}
+server.add_ui_resource(mcp.Resource{
+	uri:  'ui://apps-demo/weather'
+	name: 'Weather dashboard'
+}, meta, fn [meta] (_ mcp.Context, uri string) !mcp.ReadResourceResult {
+	return mcp.ui_html_result(uri, '<!DOCTYPE html><html></html>', meta)
+})!
+mut tool := mcp.Tool{
+	name: 'get_weather'
+}
+tool.attach_ui_meta(mcp.new_ui_tool_meta('ui://apps-demo/weather'))
+server.add_tool(tool, fn (_ mcp.Context, _ string) !mcp.ToolResult {
+	return mcp.tool_text_result('sunny')
+})!
+```
+
+Pass the same `UiResourceMeta` to `add_ui_resource` and `ui_html_result` so
+the host can read the view's CSP and permissions in both `resources/list`
+and `resources/read`. Use `ctx.ui_capability()` to check the MIME types a
+host supports. The `ui_method_*` constants and `UiInitializeParams`,
+`UiInitializeResult`, and `UiHostContext` describe messages between the host
+and the view. See the [MCP Apps specification](https://github.com/modelcontextprotocol/ext-apps).
 
 ## Resource templates with handlers
 
