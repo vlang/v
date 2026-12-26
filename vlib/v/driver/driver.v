@@ -11973,8 +11973,9 @@ fn v_driver_option_requires_value(option string) bool {
 		'--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size', '-hot-fn', '-path',
 		'-cov', '-coverage', '-file-list', '-message-limit', '-printfn', '-generate-c-project',
 		'-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem', '-exclude',
-		'-dump-files', '-icon', '--icon', '-seticon', '--seticon', '-line-info', '-raw-vsh-tmp-prefix',
-		'-memory-limit', '--memory-limit', '-meta-limit', '-std', '-c-extensions', '-cxx-std']
+		'-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon', '-line-info',
+		'-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
+		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std']
 }
 
 // format_v_dumped_c_flags keeps value-taking flags on one line with their value, as V 0.5.2
@@ -12028,6 +12029,37 @@ fn write_v_dump_list(path string, flag string, list []string) {
 	}
 }
 
+// v_make_escape_path escapes the characters that make treats specially in a
+// target or prerequisite, so watched paths with spaces stay a single token.
+fn v_make_escape_path(path string) string {
+	return path.replace('$', '$$').replace('#', '\\#').replace(' ', '\\ ')
+}
+
+// v_dependency_map_target derives the make rule target from the primary input
+// file name rather than V's internal C object path.
+fn v_dependency_map_target(input_file string) string {
+	name := os.file_name(input_file)
+	stem := if name.contains('.') { name.all_before_last('.') } else { name }
+	if stem == '' {
+		return 'main.o'
+	}
+	return '${stem}.o'
+}
+
+// write_v_dependency_map writes a make-compatible dependency rule listing the
+// source closure recorded for this build.
+fn write_v_dependency_map(path string, target string, deps []string) {
+	mut prerequisites := []string{cap: deps.len}
+	for dep in deps {
+		prerequisites << v_make_escape_path(dep)
+	}
+	content := '${v_make_escape_path(target)}: ${prerequisites.join(' ')}\n'
+	os.write_file(path, content) or {
+		eprintln('cannot write the `-M` dependency map to `${path}`: ${err}')
+		exit(1)
+	}
+}
+
 fn v_driver_option_consumes_value(option string) bool {
 	return v_driver_option_requires_value(option)
 		|| option in ['-cflags', '-ldflags', '-dump-c-flags', '-dump-modules', '-dump-defines']
@@ -12054,8 +12086,8 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 				c_flag_values << value_position
 				flags << ['-cflags', '']
 			} else if i + 1 < args.len && arg in ['-d', '-define', '-gc', '-exclude', '-subsystem',
-				'-thread-stack-size', '-memory-limit', '--memory-limit', '-std', '-c-extensions',
-				'-cxx-std'] {
+				'-thread-stack-size', '-memory-limit', '--memory-limit', '-max-generic-instances',
+				'-std', '-c-extensions', '-cxx-std'] {
 				flags << [arg, args[i + 1]]
 			}
 			i += 2
@@ -12111,7 +12143,8 @@ fn v_live_rebuild_options(args []string, compiler string, module_search_paths []
 		if running && input_seen { break }
 		if v_driver_option_consumes_value(arg) {
 			if i + 1 < args.len && arg !in ['-o', '-output', '-cc', '-path', '-run-only', '-test-runner',
-				'-dump-c-flags', '-dump-files', '-dump-modules', '-dump-defines', '-generate-c-project'] {
+				'-dump-c-flags', '-dump-files', '-M', '-dump-modules', '-dump-defines',
+				'-generate-c-project'] {
 				options << [arg, args[i + 1]]
 			}
 			i += 2
@@ -12949,6 +12982,7 @@ pub fn run(args []string) {
 	mut building_v := false
 	mut ownership_mode := false
 	mut meta_limit := u64(1_000_000)
+	mut max_generic_instances := u64(4096)
 	mut verbose := false
 	mut partial_eval := false
 	mut show_timings := false
@@ -13016,6 +13050,7 @@ pub fn run(args []string) {
 	mut coverage_dir := v_environment_coverage_dir()
 	mut dump_c_flags := ''
 	mut dump_files := ''
+	mut dependency_map_file := ''
 	mut dump_modules := ''
 	mut dump_defines := ''
 	mut generate_c_project := ''
@@ -13293,6 +13328,14 @@ pub fn run(args []string) {
 				exit(1)
 			}
 			i += 2
+		} else if args[i] == '-max-generic-instances' {
+			value := args[i + 1]
+			max_generic_instances = strconv.parse_uint(value, 10, 64) or { 0 }
+			if max_generic_instances == 0 || !value.bytes().all(it >= `0` && it <= `9`) {
+				eprintln('`-max-generic-instances` requires a positive integer')
+				exit(1)
+			}
+			i += 2
 		} else if args[i] == '-ownership' || args[i] == '--ownership' {
 			// The ownership checker itself is compiled into v3 via `-d ownership`.
 			// The final mode also selects ownership-specific target branches and files.
@@ -13319,6 +13362,11 @@ pub fn run(args []string) {
 			i += 2
 		} else if args[i] == '-dump-files' && i + 1 < args.len {
 			dump_files = args[i + 1]
+			i += 2
+		} else if args[i] == '-M' && i + 1 < args.len {
+			// V's own dependency map flag; the C compiler's `-M` arrives through
+			// `-cflags` and is never parsed here.
+			dependency_map_file = args[i + 1]
 			i += 2
 		} else if args[i] == '-dump-c-flags' {
 			dump_c_flags = if i + 1 < args.len { args[i + 1] } else { '-' }
@@ -14521,6 +14569,7 @@ pub fn run(args []string) {
 	prefs.show_regalloc_stats = show_regalloc_stats
 	is_vsh_input := input_file.ends_with('.vsh') || raw_vsh_tmp_prefix != ''
 	prefs.meta_limit = meta_limit
+	prefs.max_generic_instances = max_generic_instances
 	prefs.check_overflow = check_overflow
 	prefs.orm_schema_file = orm_schema_file
 	if raw_vsh_tmp_prefix != '' {
@@ -15203,7 +15252,7 @@ pub fn run(args []string) {
 	cache_candidate_enabled := pref.c_std_version(prefs.c_std) !in [89, 90]
 		&& backend == 'c' && !c_only && !no_cache && !no_skip_unused && !is_prod
 		&& !no_builtin && !parallel_cc && !keep_c && !backend_explicit
-		&& !print_watched_files && dump_files == ''
+		&& !print_watched_files && dump_files == '' && dependency_map_file == ''
 		&& !minimal_literal_output && 'autofree' !in prefs.user_defines
 		&& (cache_with_tcc || effective_c_compiler in ['clang', 'gcc', 'mingw'])
 		&& target.os == host_target.os
@@ -15317,7 +15366,7 @@ pub fn run(args []string) {
 		&& v_compiler_runs_background_c_work() && explicit_output && !should_run
 		&& prefs.hot_fn.len == 0 && !c_only && !is_o && !is_shared && !is_test_command && !is_debug && !race
 		&& !is_v_test_file(input_file, backend, target)
-		&& !show_cc && !show_c_output && !keep_c && dump_files == ''
+		&& !show_cc && !show_c_output && !keep_c && dump_files == '' && dependency_map_file == ''
 		&& v_unchanged_build_cache_opted_in(os.args, os.getenv(v_internal_restart_env) == '1')
 	unchanged_build_c_compiler := if backend == 'arm64' {
 		arm64_c_compiler(c_compiler)
@@ -15905,7 +15954,7 @@ pub fn run(args []string) {
 	if warn_impure_v {
 		p.diagnostics << v_impure_v_diagnostics(a)
 	}
-	if print_v_files || print_watched_files || dump_files != '' {
+	if print_v_files || print_watched_files || dump_files != '' || dependency_map_file != '' {
 		mut watched := watched_v_source_paths(a, cache_state.module_sources)
 		if prefs.raw_vsh_file != '' {
 			// The script passed with `-raw-vsh-tmp-prefix` has no V extension.
@@ -15947,6 +15996,12 @@ pub fn run(args []string) {
 				eprintln('cannot write the `-dump-files` list to `${dump_files}`: ${err}')
 				exit(1)
 			}
+		}
+		if dependency_map_file != '' && !is_instance_check_child() {
+			// `-M <file>` emits a make-compatible dependency rule from the same
+			// watched source closure as `-dump-files`, for build systems.
+			write_v_dependency_map(dependency_map_file,
+				v_dependency_map_target(input_file), watched_with_resources)
 		}
 		if print_v_files || print_watched_files {
 			reported := if print_watched_files { watched_with_resources } else { watched_files }
@@ -16683,6 +16738,7 @@ pub fn run(args []string) {
 		b.step('meta')
 	}
 	mut pre_tc := types.TypeChecker.new(a)
+	pre_tc.max_generic_instances = prefs.max_generic_instances
 	mut pre_tc_file_ownership := DiagnosticFileOwnership{}
 	mut checker_notice_count := 0
 	mut checker_warning_count := 0

@@ -585,6 +585,11 @@ see also `v help build`.
       Write all used V file paths used by the program in `file.txt`, one module per line.
       If `file.txt` is `-`, write to stdout instead.
 
+   -M file.txt
+      Write a make-compatible dependency rule to `file.txt` from the same watched
+      source closure as `-dump-files`, with the primary input's stem as the target
+      (for example `main.o` for `main.v`) and spaces escaped for make.
+
    -dump-defines file.txt
       Write all system and user defines, that V knows about for the current program, one per line.
       If `file.txt` is `-`, write to stdout instead.
