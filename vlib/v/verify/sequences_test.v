@@ -79,6 +79,66 @@ fn test_immutable_literals_aliases_and_modular_reads_keep_contents() ! {
 	}
 }
 
+fn test_string_order_uses_unsigned_bytes_then_length() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn prefix(s string) {
+	assert s >= ''
+	assert s <= s
+	if s.len == 1 && s[0] == 97 { assert s < 'ab' }
+	if s.len > 1 && s[0] == 97 { assert 'a' < s }
+	if s.len > 0 && s[0] >= 128 { assert s > '\\x7f' }
+	if s == 'az' { assert s < 'ba' }
+}
+pub fn selected(flag bool, s string) {
+	key := if flag { 'ab' } else { 'ac' }
+	if s == 'ab' { assert s <= key }
+	assert (s < 'cat') == ('cat' > s)
+	assert (s <= 'cat' && s >= 'cat') == (s == 'cat')
+	assert 'a\\x00b' < 'a\\x00c'
+}
+pub fn low(s string) bool
+	requires s < 'dog'
+	ensures result
+{
+	return s <= 'dog'
+}"
+	for bits in [32, 64] {
+		program := generate_partial('order.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 10
+		assert program.obligations.any(it.description.starts_with('postcondition'))
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_order_counterexamples_and_contradictory_bounds() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn short(s string) {
+	if s.len == 1 { assert s < 'abc' }
+}
+pub fn strict(s string) {
+	if s == 'abc' { assert s > 'abc' }
+}
+pub fn impossible(s string) bool
+	requires s < 'abc' && s >= 'abc'
+{
+	return true
+}"
+	for bits in [32, 64] {
+		program := generate_partial('order.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 3
+		assert program.obligations.filter(it.kind == .precondition_satisfiable).len == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
 fn test_symbolic_string_comparisons() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn choose(c bool, x string, y string) {
