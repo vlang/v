@@ -2744,6 +2744,9 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 				}
 			}
 		}
+		if tc.ownership_param_c_noescape_call(id, node, parameter, param_type, walk) {
+			return true
+		}
 		if tc.ownership_param_strings_map_clone(id, node, callee, parameter, param_type)
 			|| tc.ownership_param_array_map_copies(id, node, callee, parameter, param_type, walk)
 			|| tc.ownership_param_fresh_array_method(node, callee, parameter, param_type, walk) {
@@ -2998,6 +3001,72 @@ fn (tc &TypeChecker) ownership_param_array_comparison_reads(node flat.Node, typ 
 	}
 	elem := *(typ as Array).elem_type
 	return elem is String || elem is Primitive || elem is Char || elem is Rune || elem is Enum
+}
+
+// ownership_param_c_noescape_call reports a call of a C function with `@[noescape]`
+// parameters, where the parameter is only passed as the buffer pointer (`.data` of an
+// array, `.str` of a string) to a noescape parameter, and does not escape through
+// the other arguments. The memory functions in builtin are handled like such C functions.
+fn (tc &TypeChecker) ownership_param_c_noescape_call(id flat.NodeId, node flat.Node, parameter string, param_type Type, walk OwnershipBorrowWalk) bool {
+	name := tc.resolved_call_name(id) or { return false }
+	mut copies := true
+	summary := if name in ['vmemcpy', 'vmemmove', 'vmemcmp', 'builtin.vmemcpy', 'builtin.vmemmove',
+		'builtin.vmemcmp'] && tc.ownership_fn_declared_in_builtin(name) {
+		copies = !name.ends_with('vmemcmp')
+		// The result of a copy is its destination.
+		[!copies, true, false]
+	} else {
+		// An external noescape function can still copy the buffer's contents.
+		tc.c_noescape_params[name] or { return false }
+	}
+	if node.children_count != summary.len + 1 {
+		return false
+	}
+	for i in 1 .. node.children_count {
+		arg := tc.a.child(node, i)
+		if summary[i - 1] && tc.ownership_param_buffer_pointer(arg, parameter, param_type, copies,
+			walk) {
+			continue
+		}
+		if !tc.ownership_param_does_not_escape(arg, parameter, param_type, walk) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_param_buffer_pointer reports the `.data` of an array or the `.str` of a
+// string that the parameter projects, also in a cast such as `&char(s.str)` or with an
+// offset such as `s.str + i`. With `copies`, the bytes of the buffer are copied, so its
+// elements must not own storage, which the copy would share.
+fn (tc &TypeChecker) ownership_param_buffer_pointer(id flat.NodeId, parameter string, param_type Type, copies bool, walk OwnershipBorrowWalk) bool {
+	mut cur := tc.ownership_unwrap_expr(id)
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind in [.cast_expr, .paren] && node.children_count == 1 {
+			cur = tc.ownership_unwrap_expr(tc.a.child(node, 0))
+			continue
+		}
+		if node.kind == .infix && node.op == .plus && node.children_count == 2
+			&& tc.ownership_param_does_not_escape(tc.a.child(node, 1), parameter, param_type, walk) {
+			cur = tc.ownership_unwrap_expr(tc.a.child(node, 0))
+			continue
+		}
+		break
+	}
+	if !tc.valid_node_id(cur) {
+		return false
+	}
+	node := tc.a.node(cur)
+	if node.kind != .selector || node.children_count != 1 || node.value !in ['data', 'str'] {
+		return false
+	}
+	base := unalias_type(tc.ownership_param_projection_type(tc.a.child(node, 0), parameter,
+		param_type) or { return false })
+	if copies && base is Array && !tc.ownership_param_value_has_nothing_to_free(*base.elem_type) {
+		return false
+	}
+	return (node.value == 'data' && base is Array) || (node.value == 'str' && base is String)
 }
 
 // ownership_scalar_cannot_retain_storage excludes scalars that can encode an address.
