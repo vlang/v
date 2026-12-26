@@ -361,16 +361,25 @@ pub fn v_realloc(b &u8, n int) &u8 {
 		return cu_realloc(b, n)
 	}
 	$if prealloc {
-		if !prealloc_heap_active() {
-			if b == unsafe { nil } {
-				return unsafe { malloc(n) }
+		if b == unsafe { nil } {
+			return unsafe { malloc(n) }
+		}
+		available := unsafe { prealloc_block_available(b) }
+		if available >= 0 {
+			if prealloc_heap_active() {
+				// The block belongs to a prealloc arena, so its old size is
+				// unknown here (unlike realloc_data) and the C allocator must never see
+				// it. Fail loudly instead of silent corruption; callers migrate to
+				// realloc_data.
+				panic('v_realloc cannot resize prealloc memory with unknown old size; use realloc_data')
 			}
-			// The old size is unknown here (unlike realloc_data). Copy at most the
-			// bytes up to the end of the prealloc block that holds `b`, so growing
-			// never reads past mapped memory; they include the whole old buffer.
+			// No prealloc heap scope is active, so the arena block cannot be resized
+			// in place and the C allocator must not see it. The old size is unknown
+			// here (unlike realloc_data): copy at most the bytes up to the end of the
+			// prealloc block that holds `b`, so growing never reads past mapped
+			// memory; they include the whole old buffer.
 			mut copy_len := n
-			available := unsafe { prealloc_block_available(b) }
-			if available >= 0 && available < copy_len {
+			if available < copy_len {
 				copy_len = available
 			}
 			new_ptr = unsafe { malloc(n) }
