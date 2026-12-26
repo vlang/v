@@ -763,6 +763,12 @@ Repeated comparisons of the same symbolic string values agree even when the oper
 are reversed. Equality is transitive, so `a == b && b == c` proves `a == c`. Two strings
 that both differ from a third can still be equal to each other.
 
+Equality chains can include literals. For example, `a == b && b == 'abc'` proves
+`a == 'abc'`. The verifier uses the decoded bytes, so `'abc'` and `'a\x62c'` have the
+same value. It links up to 256 comparisons between a string of unknown length and one
+of known length up to 256 bytes per function. Further comparisons still check every
+byte, but the verifier may miss a connection to another comparison.
+
 The verifier also checks positions read from either string. For example, if `a[i] != b[i]`
 then `a != b`, and if `a == b` then `a[i] == b[i]` at any checked index. To bound the work,
 the verifier tracks up to 256 byte reads, 256 symbolic string comparisons and 256 links
