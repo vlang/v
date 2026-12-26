@@ -1623,7 +1623,7 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(id flat.NodeId, allow_call
 		.call {
 			if node.children_count == 0 { return false }
 			name := tc.resolved_call_name(id) or { return false }
-			if name in ownership_new_array_string_methods
+			if (name == 'array.clone' || name in ownership_new_array_string_methods)
 				&& tc.ownership_fn_declared_in_builtin(name) {
 				return true
 			}
