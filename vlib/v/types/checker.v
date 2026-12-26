@@ -2271,6 +2271,9 @@ const overlay_range_enabled = os.getenv('V3_NO_OVERLAY_RANGE') == ''
 pub fn (tc &TypeChecker) fork_for_parallel_transform(ast &flat.FlatAst) &TypeChecker {
 	mut forked := tc.fork_program_view(ast, map[int][]SymbolId{})
 	forked.fork_expr_type_base = tc.expr_type_values.len
+	// Type queries in a worker open and close scopes in the ownership state, so each worker
+	// needs its own.
+	forked.inherit_ownership_codegen_metadata_from(tc)
 	// Most transform workers only read signatures. Share the immutable base and
 	// clone it lazily if a worker actually synthesizes a declaration; eagerly
 	// cloning all maps for every scoped batch dominates self-host memory.
