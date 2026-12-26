@@ -759,6 +759,13 @@ the solver can disprove equality by finding a length difference or any in-bounds
 differs. This lets it prove, for example, that `s[..] == s`. Different lengths or different
 first or last bytes also establish inequality.
 
+String ordering (`<`, `<=`, `>`, `>=`) compares unsigned bytes. The first differing byte
+decides the order. If one string is a prefix of the other, the shorter string sorts first.
+The verifier checks ordering exactly when either operand has a known length of at most
+256 bytes, when both are ordinary literals, or when both refer to the same byte sequence.
+Otherwise the result is unknown in a function body and the comparison is unsupported in
+contracts and constant initializers.
+
 Repeated comparisons of the same symbolic string values agree even when the operands
 are reversed. Equality is transitive, so `a == b && b == c` proves `a == c`. Two strings
 that both differ from a third can still be equal to each other.

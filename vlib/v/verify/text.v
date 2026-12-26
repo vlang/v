@@ -50,24 +50,36 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 		}
 		return g.text_value(node, body, length, known, left.text_parts + right.text_parts + 1)
 	}
-	if op in [.lt, .le, .gt, .ge] && !g.in_contract && g.constant_stack.len == 0 {
-		// The order of the bytes is not modeled.
-		return g.fresh_scalar(g.source_text(node), .boolean)
+	if op !in [.eq, .ne, .lt, .le, .gt, .ge] {
+		return g.failure(node, 'unsupported string operator')
 	}
-	if op !in [.eq, .ne] { return g.failure(node, 'unsupported string operator') }
 	// Compare decoded literals directly, without expanding stores in the solver.
 	if left.term in g.text_literals && right.term in g.text_literals {
-		same := g.text_literals[left.term] == g.text_literals[right.term]
-		return Value{ typ: .boolean, term: (same == (op == .eq)).str() }
+		a := g.text_literals[left.term]
+		b := g.text_literals[right.term]
+		result := match op {
+			.eq { a == b }
+			.ne { a != b }
+			.lt { a < b }
+			.le { a <= b }
+			.gt { a > b }
+			else { a >= b }
+		}
+		return Value{ typ: .boolean, term: result.str() }
 	}
-	// Compare only bytes inside both strings. A shared byte lookup needs
-	// only the length check, including for a copy of a symbolic string.
-	mut equal := '(= ${left.length} ${right.length})'
-	count := if left.fixed_length >= 0 && left.fixed_length <= max_text_parts {
+	// The shorter known length bounds the common prefix.
+	count := if left.fixed_length >= 0 && (right.fixed_length < 0
+		|| left.fixed_length < right.fixed_length) {
 		left.fixed_length
 	} else {
 		right.fixed_length
 	}
+	if op in [.lt, .le, .gt, .ge] {
+		return g.string_order(node, op, left, right, count)
+	}
+	// Compare only bytes inside both strings. A shared byte lookup needs
+	// only the length check, including for a copy of a symbolic string.
+	mut equal := '(= ${left.length} ${right.length})'
 	symbolic := count < 0 || count > max_text_parts
 	mut predicate := ''
 	if left.term != right.term {
@@ -95,6 +107,40 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 		g.mixed_comparisons++
 		g.link_text_classes(left, right, equal)
 	}
+	return result
+}
+
+// string_order mirrors string__lt. When the common prefix has no mismatch,
+// the shorter string sorts first. Build the test backwards so the earliest
+// differing pair of unsigned bytes wins, ignoring bytes past either end.
+fn (mut g Generator) string_order(node &flat.Node, op flat.Op, left Value, right Value, count int) !Value {
+	reverse := op in [.gt, .le]
+	a := if reverse { right } else { left }
+	b := if reverse { left } else { right }
+	mut less := '(bvult ${a.length} ${b.length})'
+	if a.term != b.term {
+		if count < 0 || count > max_text_parts {
+			if g.in_contract || g.constant_stack.len > 0 {
+				return g.failure(node, 'unsupported string operator')
+			}
+			return g.fresh_scalar(g.source_text(node), .boolean)
+		}
+		for i := count - 1; i >= 0; i-- {
+			index := '(_ bv${i} ${g.word_bits})'
+			x := a.element_at(index)
+			y := b.element_at(index)
+			mut differs := '(distinct ${x} ${y})'
+			if a.fixed_length < 0 {
+				differs = '(and (bvult ${index} ${a.length}) ${differs})'
+			}
+			if b.fixed_length < 0 {
+				differs = '(and (bvult ${index} ${b.length}) ${differs})'
+			}
+			less = g.define('(ite ${differs} (bvult ${x} ${y}) ${less})', .boolean).term
+		}
+	}
+	result := g.define(if op in [.le, .ge] { negate(less) } else { less }, .boolean)
+	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: 'bool' }
 	return result
 }
 

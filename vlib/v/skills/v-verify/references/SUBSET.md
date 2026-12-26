@@ -59,8 +59,10 @@ String slices check that their bounds are in order and within the string, and
 read the same bytes. The verifier can prove string equality for symbolic lengths
 by checking whether any in-bounds byte can differ. A mismatch at a checked index
 can prove that two strings differ. The verifier also follows chains of string
-equalities that include string literals. Array slices share their buffer, so the
-verifier tracks their length and leaves their elements unknown.
+equalities that include string literals. With a literal of at most 256 bytes,
+string ordering compares unsigned bytes and puts a shorter prefix first.
+Array slices share their buffer, so the verifier tracks their length and
+leaves their elements unknown.
 
 ```v shared
 module properties
@@ -87,6 +89,13 @@ pub fn check_chain(a string, b string, c string) {
 	}
 	if a == b && b == 'abc' {
 		assert a == 'abc'
+	}
+}
+
+pub fn check_order(s string) {
+	if s == 'ab' {
+		assert s < 'abc'
+		assert s > 'aa'
 	}
 }
 ```
