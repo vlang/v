@@ -17417,7 +17417,11 @@ fn (mut tc TypeChecker) ownership_mark_assoc_literal_fields_with_mode(lhs_name s
 		tc.ownership_mark_owned(lhs_name, init_type, pos)
 		marked = true
 	} else if base_name.len > 0 {
-		tc.ownership_reject_global_move(base_name, pos, lhs_name, false)
+		// A struct update through a pointer (`Conf{...p}`) only reads through the
+		// pointer; it does not move the pointer's borrowed target.
+		if !(tc.resolve_type(base_id) is types.Pointer) {
+			tc.ownership_reject_global_move(base_name, pos, lhs_name, false)
+		}
 		mut st := tc.ownership_state()
 		// Under -autofree the fields the literal doesn't set are copied from the
 		// variable, which is still used, and freed, by its owner.
@@ -17661,8 +17665,13 @@ fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.Node
 		return false
 	}
 	mut root_type := u32(0)
+	moved_to_update := root in st.moved_vars
+		&& ownership_assoc_base_owner_key(st.cur_fn, root) in st.moved_assoc_base_owners
 	if root in st.owned_vars {
 		root_type = st.owned_var_types.type_id(root) or { return false }
+	} else if moved_to_update {
+		// The update owns the inherited fields. A later stored read needs a copy.
+		root_type = st.moved_vars[root].type_name
 	} else {
 		// A local that borrows its value, such as `v` in `if v := opt`, leaves the field
 		// with the owner that frees it, so the field is copied too.
@@ -17689,7 +17698,8 @@ fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.Node
 	// So does the source that a guard binding borrows.
 	if _ := tc.ownership_drop_target_for_type_name(root_type) {
 	} else if unalias_type(tc.parse_type(root_type)) !is SumType
-		&& !((root in st.owned_vars || '${st.cur_fn}\x01${root}' in st.autofree_guard_sources)
+		&& !((root in st.owned_vars || moved_to_update
+			|| '${st.cur_fn}\x01${root}' in st.autofree_guard_sources)
 			&& tc.ownership_type_requires_destruction(tc.parse_type(root_type))) {
 		return false
 	}
@@ -22756,6 +22766,10 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(fn_name string) bool {
 pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(fn_name string) bool {
 	if tc.ownership == unsafe { nil } || fn_name == '' {
 		return false
+	}
+	if tc.autofree_mode && fn_name in ['IError.str', 'builtin.IError.str']
+		&& tc.ownership_fn_declared_in_builtin('IError.str') {
+		return true
 	}
 	name := tc.fn_ownership_names[fn_name] or { fn_name }
 	return tc.ownership.fresh_string_returns[name]
