@@ -11906,6 +11906,11 @@ so that the reason for using `unsafe` is as clear as possible. Generally any cod
 you think is memory-safe should not be inside an `unsafe` block, so the compiler
 can verify it.
 
+`v vet -u` reports `unsafe { ... }` blocks that the compiler accepts without `unsafe`:
+each candidate block is unwrapped and checked again, and only a check that adds no
+diagnostic counts as unnecessary. `v vet -u -fix` removes those blocks and reformats
+the file, keeping the result only if it still checks like the original.
+
 If you suspect your program does violate memory-safety, you have a head start on
 finding the cause: look at the `unsafe` blocks (and how they interact with
 surrounding code).
