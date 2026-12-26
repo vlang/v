@@ -9,6 +9,15 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr {
 		return none
 	}
+	// Reading the length of a freshly allocated interpolation only copies a scalar.
+	// A single borrowed string interpolation must not be freed here.
+	node := t.node_value(id)
+	if node.kind == .selector && node.value == 'len' && node.children_count == 1 {
+		base := t.unwrap_parens(t.first_child(node))
+		if t.node_value(base).kind == .string_interp && t.tc.ownership_string_interp_allocates(base) {
+			return base
+		}
+	}
 	root := t.tc.ownership_temporary_projection_root(id, t.autofree_generic_return_spec(id, true)) or { return none }
 	value := types.unalias_type(t.tc.resolve_type(id))
 	if t.tc.ownership_type_requires_destruction(value)
