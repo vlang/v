@@ -7413,14 +7413,14 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string_in(id flat.NodeId, wrappe
 						&& !(wrapped_ok && tc.ownership_return_type_carries_string(info.return_type)) {
 						return false
 					}
+					// In a match arm, this can be a call of the method of a variant.
+					if tc.autofree_mode && tc.ownership_prescan_receiver_is_sum_param(callee) {
+						tc.ownership_record_param_method_dependencies(cur)
+						return tc.ownership_prescan_fresh_string_branch_call(node)
+					}
 					st := tc.ownership_state()
 					if tc.ownership_fn_returns_fresh_string(info.name) || (info.name != ''
 						&& info.name == st.fresh_string_prescan_fn) {
-						// In a match arm, this can be a call of the method of a variant.
-						if tc.autofree_mode && tc.ownership_prescan_receiver_is_sum_param(callee) {
-							tc.ownership_record_param_method_dependencies(cur)
-							return tc.ownership_prescan_fresh_string_branch_call(node)
-						}
 						// A callback parameter hides the function with its name.
 						return callee.kind != .ident || st.fresh_string_prescan_fn == ''
 							|| callee.value in st.ownership_fn_value_vars
@@ -24234,7 +24234,7 @@ fn (tc &TypeChecker) ownership_prescan_fresh_string_branch_call(node flat.Node) 
 	if node.children_count == 0 { return false }
 	callee := tc.a.child_node(&node, 0)
 	if callee.kind == .selector {
-		methods := tc.ownership_prescan_param_method_names(callee)
+		methods := tc.ownership_prescan_param_method_names(tc.a.child(&node, 0))
 		return methods.len > 0 && methods.all(it == tc.ownership.fresh_string_prescan_fn
 			|| tc.ownership_fn_returns_fresh_string(it))
 	}
@@ -24254,17 +24254,24 @@ fn (tc &TypeChecker) ownership_prescan_fresh_string_branch_call(node flat.Node) 
 // ownership_prescan_param_method_names gives the methods that `p.method()` can call for a
 // parameter `p` of the function in the prescan. In a match arm, `p` can have the type of a
 // variant, which the prescan does not know. So a sum type gives the method of each variant and,
-// if it has one, its own. It gives nothing if one of these is not known.
-fn (tc &TypeChecker) ownership_prescan_param_method_names(callee &flat.Node) []string {
+// if it has one, its own. In an arm with type patterns, it gives only the methods for these
+// types. It gives nothing if one of the methods is not known.
+fn (tc &TypeChecker) ownership_prescan_param_method_names(callee_id flat.NodeId) []string {
+	if !tc.valid_node_id(callee_id) { return []string{} }
+	callee := tc.a.node(callee_id)
 	if callee.children_count != 1 { return []string{} }
 	receiver := tc.a.child_node(callee, 0)
 	if receiver.kind != .ident || receiver.value.len == 0 { return []string{} }
 	fn_node := tc.ownership.fresh_string_prescan_node
 	mut typ := Type(Unknown{})
+	mut can_change := false
 	for i in 0 .. fn_node.children_count {
 		child := tc.a.child_node(&fn_node, i)
 		if child.kind == .param {
-			if child.value == receiver.value { typ = unwrap_pointer(tc.parse_type(child.typ)) }
+			if child.value == receiver.value {
+				typ = unwrap_pointer(tc.parse_type(child.typ))
+				can_change = child.is_mut
+			}
 		} else if tc.ownership_node_redeclares_name(child, receiver.value) {
 			return []string{}
 		}
@@ -24276,8 +24283,17 @@ fn (tc &TypeChecker) ownership_prescan_param_method_names(callee &flat.Node) []s
 		return if own == '' { names } else { [own] }
 	}
 	if clean !is SumType { return names }
-	if own != '' { names << own }
-	variants := tc.sum_types.type_ids(clean.source_type_id()) or { return []string{} }
+	mut variants := tc.sum_types.type_ids(clean.source_type_id()) or { return []string{} }
+	mut calls_own := own != ''
+	// The sum type's own method can call this function, so it must not count where only the
+	// methods of the variants can be called.
+	if own != '' && !can_change {
+		if types := tc.ownership_prescan_arm_types(clean, callee_id, receiver.value) {
+			variants = types.clone()
+			calls_own = types.any(tc.ownership_prescan_method_key(tc.parse_type(it), callee.value) == '')
+		}
+	}
+	if calls_own { names << own }
 	for variant in variants {
 		variant_type := tc.parse_type(variant)
 		name := tc.ownership_prescan_method_key(variant_type, callee.value)
@@ -24288,6 +24304,48 @@ fn (tc &TypeChecker) ownership_prescan_param_method_names(callee &flat.Node) []s
 		}
 	}
 	return names
+}
+
+// ownership_prescan_arm_types gives the variants that the parameter `name` can have at a call, if
+// the call is in an arm of `match name` with type patterns.
+fn (tc &TypeChecker) ownership_prescan_arm_types(subject SumType, call_id flat.NodeId, name string) ?[]u32 {
+	fn_node := tc.ownership.fresh_string_prescan_node
+	for i in 0 .. fn_node.children_count {
+		found, branch_id := tc.ownership_innermost_match_arm(tc.a.child(&fn_node, i), call_id, name)
+		if !found { continue }
+		if !tc.valid_node_id(branch_id) { return none }
+		branch := tc.a.node(branch_id)
+		n_conds := branch.value.int()
+		if n_conds == 0 || branch.value == 'else' { return none }
+		mut types := []u32{cap: n_conds}
+		for c in 0 .. n_conds {
+			pattern := tc.match_type_pattern(tc.a.child_node(branch, c)) or { return none }
+			types << tc.sum_variant_type_for_pattern(subject.source_type_id(), pattern) or {
+				return none
+			}
+		}
+		return types
+	}
+	return none
+}
+
+// ownership_innermost_match_arm reports whether `target` is in the node `id`, and gives the
+// innermost arm of a `match name` in `id` that has it.
+fn (tc &TypeChecker) ownership_innermost_match_arm(id flat.NodeId, target flat.NodeId, name string) (bool, flat.NodeId) {
+	if id == target { return true, flat.empty_node }
+	if !tc.valid_node_id(id) { return false, flat.empty_node }
+	node := tc.a.node(id)
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(node, i)
+		found, branch_id := tc.ownership_innermost_match_arm(child_id, target, name)
+		if !found { continue }
+		if !tc.valid_node_id(branch_id) && i > 0 && node.kind == .match_stmt {
+			subject := tc.a.child_node(node, 0)
+			if subject.kind == .ident && subject.value == name { return true, child_id }
+		}
+		return true, branch_id
+	}
+	return false, flat.empty_node
 }
 
 fn (tc &TypeChecker) ownership_node_redeclares_name(node &flat.Node, name string) bool {
@@ -24385,7 +24443,7 @@ fn (mut tc TypeChecker) ownership_record_param_method_dependencies(id flat.NodeI
 	if node.kind == .call && node.children_count > 0 {
 		callee := tc.a.child_node(&node, 0)
 		if callee.kind == .selector {
-			for name in tc.ownership_prescan_param_method_names(callee) {
+			for name in tc.ownership_prescan_param_method_names(tc.a.child(&node, 0)) {
 				tc.ownership_record_return_dependency(name)
 			}
 		}
