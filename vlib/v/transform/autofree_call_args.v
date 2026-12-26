@@ -28,7 +28,43 @@ fn (mut t Transformer) autofree_call_cleanup_types(id flat.NodeId, call flat.Nod
 	} else {
 		t.call_param_offset_for_node(name, call, params)
 	}
+	if !variadic { t.mark_call_borrowed_fields(id, call, name, params, offset) }
 	return t.autofree_call_arg_types(id, call, name, params, offset, if variadic { 0 } else { -1 })
+}
+
+// mark_call_borrowed_fields records the arrays that a struct literal argument reads from locals, if
+// the callee only borrows the struct. Such a field can hold a slice, the same as an array argument.
+// A copy of the slice would have no owner that frees it.
+fn (mut t Transformer) mark_call_borrowed_fields(id NodeId, call Node, name string, params []types.Type, offset int) {
+	for i in 1 .. call.children_count {
+		arg := t.a.node(t.unwrap_parens(t.child(call, i)))
+		// The fields of a trailing `@[params]` struct are still separate arguments here.
+		param_index := if arg.kind == .field_init { params.len - 1 } else { i - 1 + offset }
+		if arg.kind !in [.field_init, .struct_init] || param_index < 0 || param_index >= params.len
+			|| types.unalias_type(params[param_index]) !is types.Struct
+			|| !t.temporary_parameter_borrows(id, name, param_index, params[param_index]) {
+			continue
+		}
+		if arg.kind == .field_init {
+			t.mark_call_borrowed_field(arg)
+			continue
+		}
+		for j in 0 .. arg.children_count {
+			field := t.a.child_node(arg, j)
+			if field.kind == .field_init { t.mark_call_borrowed_field(field) }
+		}
+	}
+}
+
+fn (mut t Transformer) mark_call_borrowed_field(field &Node) {
+	if field.children_count != 1 { return }
+	value := t.first_child(field)
+	if types.unalias_type(t.tc.resolve_type(value)) !is types.Array { return }
+	mut root := t.a.node(t.unwrap_parens(value))
+	if root.kind == .index && root.value == 'range' {
+		root = t.a.node(t.unwrap_parens(t.first_child(root)))
+	}
+	if root.kind == .ident { t.call_borrowed_fields[int(value)] = true }
 }
 
 // autofree_group_trailing_fields returns the call `f(a: x, b: y)` as `f(T{a: x, b: y})` if the

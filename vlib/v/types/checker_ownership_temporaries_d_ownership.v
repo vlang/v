@@ -2352,19 +2352,17 @@ fn (tc &TypeChecker) ownership_param_fresh_array_method(node flat.Node, callee f
 		&& tc.ownership_param_does_not_escape(mapped, parameter, param_type, next)
 }
 
-// ownership_param_for_in_reads_elements returns where the body of the loop
-// `for k, v in parameter` or `for v in parameter` starts, when the loop only reads the elements of the
-// array or map parameter, or the bytes of a string parameter: the body does not let a loop
-// variable escape.
+// ownership_param_for_in_reads_elements returns where the loop body starts when
+// iterating over a parameter or one of its fields. The body must not let any
+// array or map element or string byte escape.
 fn (tc &TypeChecker) ownership_param_for_in_reads_elements(node flat.Node, parameter string, param_type Type, walk OwnershipBorrowWalk) ?int {
 	if node.value != '3' || node.op == .amp || node.children_count < 3 {
 		return none
 	}
-	container := tc.a.child_node(node, 2)
-	if container.kind != .ident || container.value != parameter {
-		return none
-	}
-	clean := unalias_type(param_type)
+	container := tc.a.child(node, 2)
+	if tc.a.node(container).kind !in [.ident, .selector] { return none }
+	projection := tc.ownership_param_projection_type(container, parameter, param_type) or { return none }
+	clean := unalias_type(projection)
 	mut var_types := []Type{}
 	// `for v in parameter` has only the value variable, in the place of the key.
 	if tc.a.child_node(node, 1).kind == .empty {
@@ -2649,6 +2647,22 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 				// Any other key, such as `m[key.clone()]`, is checked as a value.
 				return tc.ownership_param_does_not_escape(key_id, parameter, param_type, walk.deeper())
 			}
+		}
+	}
+	// An index or a slice bound of another array or string, such as `counts[p.n]`, is only a number.
+	// An alias can have its own `[]` method, so it is not accepted.
+	if node.kind == .index && node.children_count > 1 {
+		base_id := tc.a.child(node, 0)
+		base := unwrap_pointer(tc.resolve_type(base_id))
+		if (base is Array || base is ArrayFixed || base is String)
+			&& !tc.ownership_expr_mentions_name(base_id, parameter) {
+			for i in 1 .. node.children_count {
+				if !tc.ownership_param_does_not_escape(tc.a.child(node, i), parameter, param_type,
+					walk.deeper()) {
+					return false
+				}
+			}
+			return true
 		}
 	}
 	// `&T{...}` puts a new struct on the heap. It keeps only what its fields
