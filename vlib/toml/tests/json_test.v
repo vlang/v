@@ -1,11 +1,8 @@
 import os
 import toml
 import toml.to
-import toml.ast
 
-const empty_toml_document = toml.Doc{
-	ast: &ast.Root(unsafe { nil })
-}
+const empty_toml_document = toml.Doc{}
 
 const toml_text_with_utf8_bom = os.read_file(os.real_path(os.join_path(os.dir(@FILE), 'testdata',
 
@@ -19,9 +16,6 @@ const toml_text_with_utf32_bom = os.read_file(os.real_path(os.join_path(os.dir(@
 
 fn test_toml_with_bom() {
 	toml_doc := toml.parse_text(toml_text_with_utf8_bom) or { panic(err) }
-	toml_json := to.json(toml_doc)
-	_ = toml_json
-
 	title := toml_doc.value('title')
 	assert title == toml.Any('TOML Example')
 	assert title as string == 'TOML Example'
@@ -35,6 +29,7 @@ fn test_toml_with_bom() {
 		panic('could not access "server" index in "database" variable')
 	}
 	assert db_serv as string == '192.168.1.1'
+	assert to.json(toml_doc).len > 0
 
 	// Re-cycle bad_toml_doc
 	mut bad_toml_doc := empty_toml_document

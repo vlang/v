@@ -699,13 +699,6 @@ pub:
 	parse_comments bool
 }
 
-// Doc is a representation of a TOML document.
-// A document can be constructed from a `string` buffer or from a file path
-pub struct Doc {
-pub:
-	ast &ast.Root = unsafe { nil }
-}
-
 // parse_file parses the TOML file in `path`.
 // Input nested deeper than 1024 array/inline-table levels errors.
 pub fn parse_file(path string) !Doc {
@@ -719,10 +712,7 @@ pub fn parse_file(path string) !Doc {
 		scanner: scanner.new_scanner(scanner_config)!
 	}
 	mut p := parser.new_parser(parser_config)
-	ast_ := p.parse()!
-	return Doc{
-		ast: ast_
-	}
+	return parsed_doc(p.parse()!)
 }
 
 // parse_text parses the TOML document provided in `text`.
@@ -738,10 +728,7 @@ pub fn parse_text(text string) !Doc {
 		scanner: scanner.new_scanner(scanner_config)!
 	}
 	mut p := parser.new_parser(parser_config)
-	ast_ := p.parse()!
-	return Doc{
-		ast: ast_
-	}
+	return parsed_doc(p.parse()!)
 }
 
 // parse_dotted_key converts `key` string to an array of strings.
@@ -804,7 +791,7 @@ fn parse_array_key(key string) (string, int) {
 }
 
 // decode decodes a TOML `string` into the target struct type `T`.
-pub fn (d Doc) decode[T]() !T {
+pub fn (d &Doc) decode[T]() !T {
 	$if T !is $struct {
 		return error('Doc.decode: expected struct, found ${T.name}')
 	}
@@ -814,13 +801,13 @@ pub fn (d Doc) decode[T]() !T {
 }
 
 // to_any converts the `Doc` to toml.Any type.
-pub fn (d Doc) to_any() Any {
+pub fn (d &Doc) to_any() Any {
 	return ast_to_any(d.ast.table)
 }
 
 // reflect returns `T` with `T.<field>`'s value set to the
 // value of any 1st level TOML key by the same name.
-pub fn (d Doc) reflect[T]() T {
+pub fn (d &Doc) reflect[T]() T {
 	return d.to_any().reflect[T]()
 }
 
@@ -829,7 +816,7 @@ pub fn (d Doc) reflect[T]() T {
 // Maps can be queried in "dotted" form e.g. `a.b.c`.
 // quoted keys are supported as `a."b.c"` or `a.'b.c'`.
 // Arrays can be queried with `a[0].b[1].[2]`.
-pub fn (d Doc) value(key string) Any {
+pub fn (d &Doc) value(key string) Any {
 	key_split := parse_dotted_key(key) or { return null }
 	return d.value_(d.ast.table, key_split)
 }
@@ -838,7 +825,7 @@ pub const null = Any(Null{})
 
 // value_opt queries a value from the TOML document. Returns an error if the
 // key is not valid or there is no value for the key.
-pub fn (d Doc) value_opt(key string) !Any {
+pub fn (d &Doc) value_opt(key string) !Any {
 	key_split := parse_dotted_key(key) or { return error('invalid dotted key') }
 	x := d.value_(d.ast.table, key_split)
 	if x is Null {
@@ -848,7 +835,7 @@ pub fn (d Doc) value_opt(key string) !Any {
 }
 
 // value_ returns the value found at `key` in the map `values` as `Any` type.
-fn (d Doc) value_(value ast.Value, key []string) Any {
+fn (d &Doc) value_(value ast.Value, key []string) Any {
 	if key.len == 0 {
 		return null
 	}
