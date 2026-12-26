@@ -701,16 +701,53 @@ fn (mut g Generator) rewritten_buffers(value Value) Value {
 	}
 }
 
-fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
-	// Numbered slots have no names for a postcondition to observe.
-	if node.children_count == 1 && g.return_bindings[0].name == '0' && g.ensures.len == 0
-		&& g.a.child_node(node, 0).kind in [.if_expr, .match_stmt, .comptime_if] {
-		g.expression(g.a.child(node, 0), mut state)!
-		g.check_return(node, Value{ typ: .void }, state)!
+// collect_return_arms follows only the result of each branch. A destructuring
+// assignment in a condition or earlier statement does not return from the function.
+fn (mut g Generator) collect_return_arms(id flat.NodeId) {
+	node := g.a.node(id)
+	if (node.kind == .block && node.value == 'comma_exprs')
+		|| (node.kind == .expr_stmt && node.children_count == 1 && g.a.child_node(node, 0).kind == .call) {
+		g.return_arms << id
 		return
 	}
-	mut bindings := g.entry_bindings.clone()
-	slots := g.return_bindings.map(it.name)
+	if node.children_count == 0 { return }
+	match node.kind {
+		.if_expr, .match_stmt {
+			for child in g.a.children_of(node)[1..] { g.collect_return_arms(child) }
+		}
+		.comptime_if {
+			for child in g.a.children_of(node) { g.collect_return_arms(child) }
+		}
+		.block, .match_branch { g.collect_return_arms(g.a.children_of(node).last()) }
+		else {}
+	}
+}
+
+fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
+	if node.children_count == 1
+		&& g.a.child_node(node, 0).kind in [.if_expr, .match_stmt, .comptime_if] {
+		id := g.a.child(node, 0)
+		// Numbered slots have no names for a postcondition to observe.
+		if g.return_bindings[0].name == '0' && g.ensures.len == 0 {
+			g.expression(id, mut state)!
+			g.check_return(node, Value{ typ: .void }, state)!
+			return
+		}
+		count := g.return_arms.len
+		defer { g.return_arms.trim(count) }
+		g.collect_return_arms(id)
+		g.expression(id, mut state)!
+		if state.path != 'false' {
+			// An enum cast can miss every arm of a match without an else.
+			// On any path left over, nothing is known about the returned slots.
+			mut unknown := []Value{}
+			for slot in g.return_bindings {
+				unknown << g.fresh_scalar('unmatched result ${slot.name}', slot.typ)
+			}
+			g.check_result_postconditions(node, unknown, state)!
+		}
+		return
+	}
 	if node.children_count == 1 && g.a.child_node(node, 0).kind == .call {
 		// Forward every slot of a multiple-return call.
 		mut outputs := []Value{}
@@ -722,30 +759,26 @@ fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
 			if outputs[i].typ != slot.typ {
 				return g.failure(node, 'forwarded call returns different slot types')
 			}
-			bindings[slot.name] = Binding{ value: outputs[i] }
 		}
-		after := g.run_defers(state)!
-		for name, binding in g.exit_parameters(after) {
-			if name !in slots { bindings[name] = binding }
-		}
-		mut post := State{ bindings: bindings, path: after.path }
-		g.check_postconditions(node, mut post)!
+		g.check_result_postconditions(node, outputs, state)!
 		return
 	}
-	if node.children_count != g.return_bindings.len {
+	// A comma block wraps each operand in an expression statement.
+	operands := if node.kind == .block {
+		g.a.children_of(node).map(g.a.child(g.a.node(it), 0))
+	} else {
+		g.a.children_of(node)
+	}
+	if operands.len != g.return_bindings.len {
 		return g.failure(node, 'multiple returns require one explicit expression per slot')
 	}
-	mut has_value_branch := false
-	for id in g.a.children_of(node) {
-		if g.contains_value_branch(id) { has_value_branch = true }
-	}
 	// V can run the statements of `if c { ...; x }` before the other results.
-	operands := g.a.children_of(node)
+	has_value_branch := operands.any(g.contains_value_branch(it))
 	active := operands.any(g.can_change(it))
 	mut marks := [g.order_mark(active, state)]
 	mut values := []Value{}
 	for i, slot in g.return_bindings {
-		value := g.expression(g.a.child(node, i), mut state)!
+		value := g.expression(operands[i], mut state)!
 		if active {
 			marks << g.order_mark(true, state)
 			restart_operand(marks, mut state)
@@ -759,6 +792,12 @@ fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
 		g.join_operands(operands, marks, mut state)
 		values = g.settle_operands(operands, values, marks, state)!
 	}
+	g.check_result_postconditions(node, values, state)!
+}
+
+fn (mut g Generator) check_result_postconditions(node &flat.Node, values []Value, state State) ! {
+	mut bindings := g.entry_bindings.clone()
+	slots := g.return_bindings.map(it.name)
 	for i, slot in g.return_bindings { bindings[slot.name] = Binding{ value: values[i] } }
 	// Capture every slot before running user defers.
 	after := g.run_defers(state)!

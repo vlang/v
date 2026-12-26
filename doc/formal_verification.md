@@ -113,10 +113,7 @@ pub fn minmax(a u32, b u32) (lo u32, hi u32)
 		lo <= hi
 		(lo == a && hi == b) || (lo == b && hi == a)
 {
-	if a > b {
-		return b, a
-	}
-	return a, b
+	return if a > b { b, a } else { a, b }
 }
 ```
 
@@ -129,8 +126,11 @@ binding names instead of the implicit `result` in these functions.
 The verifier supports explicit return expressions for each slot, forwarding a call with
 the same slots (`return minmax(a, b)`), and direct destructuring declarations such as
 `lo, hi := minmax(a, b)` or `_, hi := minmax(a, b)`, and assignments to existing locals such
-as `lo, hi = minmax(a, b)`. Named returns cannot yet take multiple values from a single
-branch expression.
+as `lo, hi = minmax(a, b)`. An `if` or `match` can supply the named results. Each arm can
+give comma-separated values or forward a call with matching slots. The verifier checks
+the postconditions under the condition for each arm. If an enum value matches no arm,
+the verifier checks the postconditions with an unknown value for each slot.
+
 `a, b := x, y` and `a, b = b, a` evaluate every value before storing any, as V does, for
 scalar, string and struct locals.
 

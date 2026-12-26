@@ -317,6 +317,86 @@ fn test_named_returns_verify_each_slot_and_destructured_call() ! {
 	assert results.any(it.status == .disproved && it.obligation.function_name == 'minmax')
 }
 
+fn test_named_returns_check_each_branch_and_forward_the_slots() ! {
+	config := contract_solver() or { return }
+	source := 'fn ordered(a u32, b u32) (lo u32, hi u32)
+		ensures lo <= hi
+		{ return if a > b { b, a } else { a, b } }
+	fn forward(a u32, b u32) (first u32, last u32)
+		ensures first <= last
+		{ return if a == b { a, b } else { ordered(a, b) } }
+	fn classify(n int, enabled bool) (value int, positive bool)
+		ensures positive == (value > 0)
+	{
+		return if enabled {
+			match n {
+				0 { n, false }
+				else { n, n > 0 }
+			}
+		} else {
+			_, _ := if n > 0 { 1, true } else { 0, false }
+			0, false
+		}
+	}'
+	for bits in [32, 64] {
+		results := solve_contract_program(source, bits, config)!
+		assert results.len == 7
+		assert results.all(it.status == .proved)
+		wrong := source.replace('0 { n, false }', '0 { n, true }')
+		checked := solve_contract_program(wrong, bits, config)!
+		assert checked.filter(it.status == .proved).len == 6
+		failures := checked.filter(it.status == .disproved)
+		assert failures.len == 1
+		assert failures[0].obligation.function_name == 'classify'
+		assert failures[0].detail.contains('n = 0')
+	}
+}
+
+fn test_named_branch_results_are_captured_before_defers() ! {
+	config := contract_solver() or { return }
+	results := solve_contract_program('fn capture(a int) (value int, positive bool)
+		ensures value == a
+		ensures positive == (value > 0)
+	{
+		mut n := a
+		defer {
+			assert n != 0
+			n = 0
+		}
+		return if n > 0 { n, true } else { n, false }
+	}', 64, config)!
+	assert results.len == 6
+	assert results.filter(it.status == .proved).len == 5
+	assert results.any(it.status == .disproved && it.obligation.description.contains('assert n != 0'))
+}
+
+fn test_named_match_checks_the_path_outside_the_enum() ! {
+	config := contract_solver() or { return }
+	source := 'enum Kind { first second }
+	fn classify(k Kind) (n int, first bool)
+		ensures first == (n == 1)
+	{
+		return match k {
+			.first { 1, true }
+			.second { 2, false }
+		}
+	}'
+	for pattern in ['.second', 'else'] {
+		program := generate_partial('enum_match.v', source.replace('.second', pattern), 64)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.functions == 1
+		mut statuses := []Status{}
+		for goal in program.obligations { statuses << check(goal, config)!.status }
+		assert statuses.filter(it == .proved).len == 2
+		if pattern == 'else' {
+			assert statuses.len == 2
+		} else {
+			assert statuses.len == 3
+			assert .disproved in statuses
+		}
+	}
+}
+
 fn test_named_returns_support_heterogeneous_scalar_slots() ! {
 	source := 'fn sign(a int) (value int, positive bool)
 	ensures value == a
