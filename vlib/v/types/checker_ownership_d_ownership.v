@@ -19140,7 +19140,7 @@ fn (mut tc TypeChecker) ownership_collect_branch_value(lhs_name string, expr_id 
 		// conditional does not own it. A failed copy must stay a borrow.
 		if tc.autofree_mode && node.kind == .ident && name !in tc.ownership_state().owned_vars
 			&& (tc.ownership_reads_visible_value_parameter(id)
-			|| tc.ownership_prescan_reads_global(id, name))
+				|| tc.ownership_prescan_reads_global(id, name))
 			&& tc.ownership_type_requires_destruction(source_type)
 			&& !tc.ownership_autofree_value_can_be_copied(id, source_type) {
 			return false
