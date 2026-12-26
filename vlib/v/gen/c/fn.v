@@ -6727,7 +6727,7 @@ fn (mut g FlatGen) write_export_wrapper_params(node flat.Node, module_name strin
 		} else {
 			declared[i].source_value_id()
 		}
-		mut value_type := unalias_type(param)
+		mut value_type := types.Type(*unalias_type(param))
 		if raw_type_id != 0 {
 			// The prototype comes from this declaration, `param` from the module's last one.
 			declared_type := g.tc.parse_resolution_type(raw_type_id)
