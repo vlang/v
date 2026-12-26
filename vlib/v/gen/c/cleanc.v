@@ -88,6 +88,10 @@ pub const posix_preamble_headers = ['dirent.h', 'dlfcn.h', 'fcntl.h', 'netdb.h',
 	'sys/types.h', 'sys/utsname.h', 'sys/un.h', 'sys/uio.h', 'sys/wait.h', 'termios.h', 'unistd.h',
 	'utime.h']
 
+// wasi_optional_headers are the headers of posix_preamble_headers that WASI
+// sysroots may not have. Preview 1 has none of them, preview 2 added netdb.h.
+const wasi_optional_headers = ['netdb.h', 'sys/wait.h', 'termios.h']
+
 // apple_preamble_headers are the Apple headers the generated C always includes.
 pub const apple_preamble_headers = ['mach/mach.h', 'mach/mach_vm.h', 'CommonCrypto/CommonDigest.h',
 	'mach/mach_time.h', 'mach-o/dyld.h']
@@ -22484,6 +22488,14 @@ fn (mut g FlatGen) system_libc_headers() {
 	g.tinyc_glibc_native_attributes()
 	for header in ['assert.h', 'ctype.h', 'errno.h', 'float.h', 'inttypes.h', 'limits.h', 'math.h',
 		'setjmp.h', 'signal.h', 'stdbool.h', 'stddef.h', 'stdint.h', 'time.h'] {
+		if header == 'setjmp.h' {
+			// wasi-libc rejects the header without wasm exception handling. The code
+			// that jumps, `recover()` and the test harness, includes it by itself.
+			g.writeln('#if !defined(__wasi__) || defined(__wasm_exception_handling__)')
+			g.writeln('#include <setjmp.h>')
+			g.writeln('#endif')
+			continue
+		}
 		g.writeln('#include <${header}>')
 	}
 	// Minimal cross sysroots may omit wchar.h. V3 does not require its declarations,
@@ -22536,11 +22548,19 @@ fn (mut g FlatGen) system_libc_headers() {
 	g.writeln('#endif')
 	g.writeln('#else')
 	for header in posix_preamble_headers {
+		if header in wasi_optional_headers {
+			g.writeln('#if !defined(__wasi__)')
+			g.writeln('#include <${header}>')
+			g.writeln('#elif __has_include(<${header}>)')
+			g.writeln('#include <${header}>')
+			g.writeln('#endif')
+			continue
+		}
 		g.writeln('#include <${header}>')
 	}
-	// The header is unavailable on iOS, Solaris, and Emscripten.
+	// The header is unavailable on iOS, Solaris, Emscripten, and WASI.
 	if g.target.os != 'ios' {
-		g.writeln('#if !defined(__sun) && !defined(__EMSCRIPTEN__)')
+		g.writeln('#if !defined(__sun) && !defined(__EMSCRIPTEN__) && !defined(__wasi__)')
 		g.writeln('#include <sys/ptrace.h>')
 		g.writeln('#endif')
 	}
@@ -25604,6 +25624,13 @@ fn (mut g FlatGen) libc_compat_decls() {
 		}
 		g.writeln('static inline u32 v_runtime_gettid(void) {')
 		g.writeln('\treturn (u32)syscall(SYS_gettid);')
+		g.writeln('}')
+		g.writeln('#elif defined(__wasi__)')
+		// WASI has no thread ids. The address of a thread-local is one: it stays
+		// the same for a thread, and no two running threads share it.
+		g.writeln('static inline u32 v_runtime_gettid(void) {')
+		g.writeln('\tstatic _Thread_local char id;')
+		g.writeln('\treturn (u32)(uintptr_t)&id;')
 		g.writeln('}')
 		g.writeln('#endif')
 		g.writeln('')
