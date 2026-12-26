@@ -5204,6 +5204,10 @@ Besides package metadata, `v.mod` also acts as a relative module anchor:
 V prepends the folder containing `v.mod` to the module lookup path, so
 files beside or below it can import sibling modules under the same tree.
 
+A checkout can be inside another checkout of the same project, like a git worktree.
+When both have the module that a file imports through the name of the project, such as
+`import mylib.greet`, the inner checkout uses its own.
+
 When two modules each have a child directory named `leaf`, a bare `import leaf`
 in either parent can resolve to its own child. A `leaf` module at the project
 root takes precedence. You can also import a particular child by its qualified

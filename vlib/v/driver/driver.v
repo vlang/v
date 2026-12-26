@@ -32173,6 +32173,11 @@ fn aliased_import_module_identity(prefs &pref.Preferences, import_path string, i
 		|| import_dir_real_path(requested_dir) == import_dir_real_path(import_dir) {
 		return none
 	}
+	// The checkout directory of a project does not have to carry its name.
+	project_root := nearest_vmod_root_for_file(import_dir)
+	if project_root.len > 0 && pref.is_project_module_dir(import_path, import_dir, project_root) {
+		return none
+	}
 	for file in module_dir_v_files(prefs, import_dir) {
 		module_name := declared_module_in_file(file)
 		if module_name.len > 0 {
@@ -32307,7 +32312,7 @@ fn resolve_ancestor_module_path(prefs &pref.Preferences, mod_name string, mod_pa
 			candidate := os.join_path_single(current, mod_path)
 			if module_path_has_v_sources(candidate, prefs)
 				&& !module_dir_belongs_to_other_project(candidate, importer_vmod_root, mod_name) {
-				return candidate
+				return own_checkout_module_dir(prefs, mod_name, candidate, importing_file)
 			}
 			// A `base_url` manifest moves the top module's submodules under its
 			// source folder, so `foo.bar` lives at `<level>/foo/src/bar`.
@@ -32315,7 +32320,7 @@ fn resolve_ancestor_module_path(prefs &pref.Preferences, mod_name string, mod_pa
 			if ancestor_redirected != '' {
 				if module_path_has_v_sources(ancestor_redirected, prefs)
 					&& !module_dir_belongs_to_other_project(ancestor_redirected, importer_vmod_root, mod_name) {
-					return ancestor_redirected
+					return own_checkout_module_dir(prefs, mod_name, ancestor_redirected, importing_file)
 				}
 			}
 		}
@@ -32333,6 +32338,13 @@ fn resolve_ancestor_module_path(prefs &pref.Preferences, mod_name string, mod_pa
 		current = parent
 	}
 	return ''
+}
+
+// own_checkout_module_dir prefers the importer's own checkout to an outer one that
+// contains it, when the module has sources to build there.
+fn own_checkout_module_dir(prefs &pref.Preferences, mod_name string, found string, importing_file string) string {
+	own_dir := pref.own_checkout_module_path(mod_name, found, os.dir(importing_file))
+	return if module_path_has_v_sources(own_dir, prefs) { own_dir } else { found }
 }
 
 // Whether a directory that happens to carry the module's name belongs to something
