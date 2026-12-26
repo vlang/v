@@ -277,6 +277,9 @@ pub fn (mut v Point) multi_scalar_mult(scalars []Scalar, points []Point) Point {
 	mut multiple := ProjectiveCached{}
 	mut tmp1 := ProjectiveP1{}
 	mut tmp2 := ProjectiveP2{}
+	// Start from the identity, whatever v held. The tables are built by now, so v may also be one of
+	// the points.
+	v.set(new_identity_point())
 	// Lookup-and-add the appropriate multiple of each input point
 	for k, _ in tables {
 		tables[k].select_into(mut multiple, digits[k][63])
