@@ -1459,14 +1459,16 @@ fn (g &Generator) type_runs_code(module_name string, text string, depth int) boo
 	return false
 }
 
-// is_plain_default reports whether a field default is a literal, a constant
-// or an enum member, which runs no code.
+// is_plain_default reports whether a field default runs no user code.
 fn (g &Generator) is_plain_default(id flat.NodeId) bool {
 	node := g.a.node(id)
 	return match node.kind {
 		.int_literal, .float_literal, .bool_literal, .char_literal, .enum_val, .nil_literal,
 		.ident {
 			true
+		}
+		.cast_expr, .infix {
+			g.numeric_field_default(id).is_float()
 		}
 		.string_literal {
 			true

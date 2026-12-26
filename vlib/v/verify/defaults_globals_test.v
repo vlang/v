@@ -132,3 +132,81 @@ fn test_default_and_append_audit_cases_are_not_proved() ! {
 		}
 	}
 }
+
+fn test_float_defaults_keep_precision_and_check_only_omitted_fields() ! {
+	config := defaults_config() or { return }
+	source := 'struct Scale {
+	diff f32 = 16777217.0 - 16777216.0
+	early f32 = f32(16777217.0) - f32(16777216.0)
+	wide f64 = f32(0.1)
+	neg f64 = -(0.25 + 0.5)
+	step f64 = 1.0 / 4.0
+	gain f64 = 2 * (0.25 + 0.5)
+}
+struct Wrapper { s Scale }
+fn values() {
+	s := Scale{}
+	assert s.diff == f32(1)
+	assert s.early == f32(0)
+	assert s.wide == f64(f32(0.1))
+	assert s.neg == -0.75
+	assert s.step == 0.25
+	assert s.gain == 1.5
+}
+fn preserved(mut a []int) {
+	if a.len == 0 { return }
+	prev := a[0]
+	w := Wrapper{}
+	assert w.s.diff == f32(1)
+	assert w.s.wide != 0.1
+	assert a[0] == prev
+}
+struct Fraction { x f64 = 1.0 / (0.25 - 0.25) }
+struct Nested { f Fraction }
+fn override() {
+	n := Nested{f: Fraction{x: 0.5}}
+	assert n.f.x == 0.5
+}
+fn omitted() f64 {
+	n := Nested{}
+	return n.f.x
+}
+fn rounding() {
+	s := Scale{step: 0.5}
+	assert s.wide == 0.1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('defaults.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 11
+		mut failures := []string{}
+		for goal in program.obligations {
+			if goal.description.starts_with('floating-point divisor is nonzero:') {
+				assert goal.function_name in ['values', 'preserved', 'omitted']
+			}
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}: ${result.detail}'
+			}
+		}
+		failures.sort()
+		assert failures == ['omitted', 'rounding']
+	}
+}
+
+fn test_float_default_with_a_call_keeps_unseen_effects() ! {
+	config := defaults_config() or { return }
+	program := generate_partial('calls.v', 'fn read() f64
+struct Computed { x f64 = f64(read()) + 0.25 }
+fn check(mut a []int) {
+	if a.len == 0 { return }
+	prev := a[0]
+	s := Computed{}
+	assert s.x == 0.0
+	assert a[0] == prev
+}', 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert defaults_statuses(program, 'check', config)! == [Status.disproved, .disproved]
+}

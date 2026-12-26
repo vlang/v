@@ -68,8 +68,10 @@ A checked slice of a fixed scalar array copies the selected elements. With
 side-effect-free bounds, the verifier tracks their values even after writes to the
 original array. For a dynamic array slice stored in a local, the verifier tracks
 its length and leaves its elements unknown.
-Struct fields store floating-point values at their declared precision. Use a numeric
-literal for a default. When searching a named `f32` array for an `f64` field, use
+Struct fields store floating-point values at their declared precision. Defaults can
+use numeric literals, float casts and arithmetic such as `1.0 / 4.0`. Cast operands to
+`f32` before subtraction to round them individually.
+When searching a named `f32` array for an `f64` field, use
 `f32(s.value)` if you want the field rounded before comparison.
 For floating-point array literals, an `f32` element makes decimal literals round
 to `f32` on storage. An explicit `f64` element takes precedence.
@@ -163,10 +165,16 @@ struct Measurement {
 mut:
 	narrow f32 = 0.1
 	value  f64
+	step   f64 = 1.0 / 4.0
+	diff   f32 = 16777217.0 - 16777216.0
+	early  f32 = f32(16777217.0) - f32(16777216.0)
 }
 
 pub fn check_float_fields() {
 	mut s := Measurement{ value: 0.1 }
+	assert s.step == 0.25
+	assert s.diff == f32(1)
+	assert s.early == f32(0)
 	saved := s
 	a := [s.narrow]
 	assert s.value !in a

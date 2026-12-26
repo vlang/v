@@ -238,29 +238,47 @@ fn (mut g Generator) zero_leaf(field StructField) string {
 		}
 		return term
 	}
-	if field.typ.is_float() {
-		g.uses_floats = true
-		if field.float_default != flat.empty_node {
-			return g.float_field_default(field) or { g.fresh_scalar('field default', field.typ).term }
-		}
-	}
+	if field.typ.is_float() { g.uses_floats = true }
 	if field.default_term != '' { return field.default_term }
 	return g.zero_term(field.typ)
 }
 
-// Only numeric literals, optionally negated, reach this point. Evaluate
-// them here because each function starts with an empty list of SMT definitions.
-fn (mut g Generator) float_field_default(field StructField) !string {
-	mut state := State{}
+// Evaluate only omitted defaults, on the path that constructs the struct.
+// This keeps division checks out of literals that override the field.
+fn (mut g Generator) float_field_default(field StructField, mut state State) !string {
 	value := g.expression(field.float_default, mut state)!
 	return g.coerce(g.a.node(field.float_default), value, field.typ, false)!.term
 }
 
-fn (g &Generator) numeric_field_default(id flat.NodeId) bool {
+// Recognize closed numeric expressions without calls or overloads. Integer
+// arithmetic and mixed float precisions can depend on the surrounding type.
+fn (g &Generator) numeric_field_default(id flat.NodeId) Scalar {
 	node := g.a.node(id)
-	return node.kind in [.int_literal, .float_literal]
-		|| (node.kind == .prefix && node.op == .minus && node.children_count == 1
-			&& g.a.child_node(node, 0).kind in [.int_literal, .float_literal])
+	match node.kind {
+		.int_literal { return .integer }
+		.float_literal { return .float64 }
+		.paren, .prefix {
+			if node.children_count == 1 && (node.kind == .paren || node.op == .minus) {
+				return g.numeric_field_default(g.a.child(node, 0))
+			}
+		}
+		.cast_expr {
+			if node.children_count == 1 && node.value_text() in ['f32', 'f64']
+				&& g.numeric_field_default(g.a.child(node, 0)) != .opaque {
+				return if node.value_text() == 'f32' { Scalar.float32 } else { Scalar.float64 }
+			}
+		}
+		.infix {
+			if node.children_count == 2 && node.op in [.plus, .minus, .mul, .div] {
+				left := g.numeric_field_default(g.a.child(node, 0))
+				right := g.numeric_field_default(g.a.child(node, 1))
+				if left.is_float() && (left == right || right == .integer) { return left }
+				if left == .integer && right.is_float() { return right }
+			}
+		}
+		else {}
+	}
+	return .opaque
 }
 
 fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
@@ -309,7 +327,7 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 			continue
 		}
 		if typ.is_float() && (field.children_count == 0
-			|| (field.children_count == 1 && g.numeric_field_default(g.a.child(field, 0)))) {
+			|| (field.children_count == 1 && g.numeric_field_default(g.a.child(field, 0)) != .opaque)) {
 			fields[field.value] = StructField{
 				typ:           typ
 				is_mut:        flags.contains('m')
@@ -512,17 +530,21 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	}
 	layout := g.structs[name]
 	mut fields := map[string]string{}
-	for leaf in g.record_leaves(name, '', 0) {
-		g.store_zero_leaf(mut fields, leaf)
-	}
-	// Omitted fields take their defaults, which can run code, also inside
-	// unmodeled field types. That code is unseen and can run before or after
-	// the explicit initializers. The modeled leaves of such fields only have
-	// literal defaults; the code creates their unmodeled parts.
 	mut explicit := map[string]bool{}
 	children := g.a.children_of(node)
 	names := g.initialized_fields(name, children)
 	for field_name in names { explicit[field_name] = true }
+	for leaf in g.record_leaves(name, '', 0) {
+		if leaf.field.float_default == flat.empty_node {
+			g.store_zero_leaf(mut fields, leaf)
+		} else if leaf.key.all_before('.') !in explicit {
+			fields[leaf.key] = g.float_field_default(leaf.field, mut state) or {
+				g.fresh_scalar('field default', leaf.field.typ).term
+			}
+		}
+	}
+	// Other omitted defaults can run unseen code before or after the
+	// explicit initializers, including inside nested structs.
 	runs_code := g.omitted_fields_run_code(name, explicit)
 	if runs_code { g.unseen_effect(node, true, mut state)! }
 	mut initialized := map[string]bool{}
