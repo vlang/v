@@ -8842,18 +8842,18 @@ fn (mut tc TypeChecker) ownership_prescan_owned_local_string_field(fn_name strin
 		return false
 	}
 	base_type := unalias_type(local_types[base.value] or { return false })
-	// A struct with its own `free()` keeps its fields, and `return p, p.name` gives the
-	// caller the field inside the struct, not a string of its own.
+	// A struct with its own `free()` keeps its fields.
 	if base_type !is Struct || tc.ownership_type_requires_drop(base_type)
 		|| tc.ownership_local_shares_fields(fn_name, base.value) {
 		return false
 	}
-	return_type := tc.fn_ret_types[fn_name] or { return false }
-	if tc.ownership_return_keeps_local(base.value, base_type.source_type_id(), ret, return_type) {
-		return false
-	}
 	field_type := tc.struct_field_type(base_type.source_type_id(), node.value) or { return false }
-	return unalias_type(field_type) is String
+	if unalias_type(field_type) !is String { return false }
+	return_type := tc.fn_ret_types[fn_name] or { return false }
+	// Body checking clones the string in `return p, p.name`. A caller checked
+	// by another worker must see that owned slot before the body is checked.
+	return !tc.ownership_return_keeps_local(base.value, base_type.source_type_id(), ret, return_type)
+		|| tc.ownership_return_repeats_local_field(ret, id, base.value, node.value)
 }
 
 // ownership_fn_body returns the declaration of `fn_name`, or its fn literal or lambda.
@@ -9115,10 +9115,14 @@ fn (mut tc TypeChecker) ownership_return_shares_local_field(base_name string, ex
 	if !tc.ownership_return_keeps_local(base_name, base_type.source_type_id(), *ret, tc.fn_context.return_type) {
 		return false
 	}
+	return tc.ownership_return_repeats_local_field(*ret, field_id, base_name, field_node.value)
+}
+
+fn (tc &TypeChecker) ownership_return_repeats_local_field(ret flat.Node, field_id flat.NodeId, base_name string, field string) bool {
 	for i in 0 .. ret.children_count {
-		slot_id := tc.a.child(ret, i)
-		if slot_id != expr_id
-			&& tc.ownership_expr_mentions_local_field(slot_id, base_name, field_node.value) {
+		slot_id := tc.a.child(&ret, i)
+		if tc.ownership_unwrap_expr(slot_id) != field_id
+			&& tc.ownership_expr_mentions_local_field(slot_id, base_name, field) {
 			return true
 		}
 	}
