@@ -101,6 +101,7 @@ const auto_complete_commands = [
 	'git-fmt-hook',
 	'ls',
 	'pbgen',
+	'profile',
 	'quest',
 	'retry',
 	'reduce',
