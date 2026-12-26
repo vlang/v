@@ -33,6 +33,7 @@ builtin.
 | Random inputs for a property | `quick.check` with a generator |
 | Only some files | `VTEST_ONLY='http' v test dir/` |
 | Only some functions | `VTEST_ONLY_FN='test_login' v test dir/` |
+| Only affected tests | `v test --changed[=base] dir/` |
 | Hide passing tests | `v -silent test dir/` |
 | Timings | `v -stats test dir/` |
 | Line coverage | `v -no-skip-unused -coverage vcov/ test dir/` then `v cover vcov/` |
@@ -170,6 +171,19 @@ selection as a failure, including when no filter is set:
 ```bash
 v run scripts/run-tests.vsh dir/ --file http --fn 'test_login*'
 ```
+
+To run only the tests a change can reach, use `--changed`:
+
+```bash
+v test --changed                     # changed since HEAD
+v test --changed=origin/master dir/   # changed since the merge base with a ref
+```
+
+The changed set comes from Git: the committed range, the index, the working tree
+and untracked files. A test file is kept when it changed itself or when the
+compiler parses a changed file for it (`v -print-v-files`), so the filter follows
+real imports. A test whose dependency cone cannot be computed is kept rather
+than skipped, and with nothing changed, nothing runs.
 
 It runs the compiler named by `VEXE` when that is set, and `v` from `PATH` otherwise.
 
