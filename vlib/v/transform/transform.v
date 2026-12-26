@@ -18091,7 +18091,14 @@ fn (mut t Transformer) try_lower_struct_compound_assign(id NodeId, node Node) ?[
 		t.pending_stmts << t.make_decl_assign_typed(rhs_tmp, rhs, lhs_type)
 		call_rhs = t.make_ident(rhs_tmp)
 	}
-	call := t.make_call_typed(method_name, [call_lhs, call_rhs], lhs_type)
+	mut call := t.make_call_typed(method_name, [call_lhs, call_rhs], lhs_type)
+	if t.autofree_compound_rhs_is_temporary(rhs_id, lhs_type, method_name) {
+		// Like `a + f()`, a new right operand is freed after the operator reads it.
+		mut drops := []NodeId{}
+		call_rhs = t.materialize_autofree_temporary(call_rhs, lhs_type, mut drops)
+		call = t.finish_autofree_call_args(t.make_call_typed(method_name, [call_lhs, call_rhs],
+			lhs_type), lhs_type, drops)
+	}
 	if lhs.kind == .ident && !isnil(t.tc) && t.tc.autofree_enabled()
 		&& !t.cur_fn_manualfree && !t.cur_fn_value_semantics && !node.skip_ownership_drops()
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_type))
@@ -18109,6 +18116,37 @@ fn (mut t Transformer) try_lower_struct_compound_assign(id NodeId, node Node) ?[
 		return result
 	}
 	return [t.make_assign(write_lhs, call)]
+}
+
+// autofree_compound_rhs_is_temporary reports whether the right operand of `a op= b` is a new
+// value that nothing else frees, and the struct operator only reads both of its operands
+// (see lower_autofree_struct_operator).
+fn (mut t Transformer) autofree_compound_rhs_is_temporary(rhs_id NodeId, lhs_type u32, method_name string) bool {
+	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree || t.cur_fn_value_semantics
+		|| t.in_spawn_expr {
+		return false
+	}
+	// `f()!` and `f() or { g() }` give a new value too, unlike `f() or { constant }`.
+	if !t.autofree_struct_operand_is_fresh(rhs_id)
+		&& !t.tc.ownership_fresh_argument(rhs_id, t.autofree_generic_return_spec(rhs_id, false)) {
+		return false
+	}
+	typ := t.tc.parse_type(lhs_type)
+	if types.unalias_type(typ) !is types.Struct || !t.tc.ownership_type_requires_destruction(typ)
+		|| t.tc.resolve_type(rhs_id).source_type_id() != typ.source_type_id() {
+		return false
+	}
+	params := t.tc.fn_param_types[method_name] or { return false }
+	if params.len != 2 {
+		return false
+	}
+	for i, param in params {
+		if param.source_type_id() != typ.source_type_id()
+			|| !t.tc.ownership_parameter_borrows_temporary(method_name, i, param, flat.empty_node) {
+			return false
+		}
+	}
+	return true
 }
 
 // transform_and_snapshot_sum_index_lvalue transforms an index/selector lvalue and snapshots
