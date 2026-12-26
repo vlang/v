@@ -321,8 +321,8 @@ mut:
 	loop_match_arms []flat.NodeId
 	// Expansion limits keyed by the selected length, independent of buffer writes.
 	sequence_bounds map[string]int
-	// Original bounds of the innermost checked string slice loop.
-	loop_slice StringSliceLoop
+	// Source and offset of the innermost checked slice loop.
+	loop_slice SliceLoop
 	// The operands captured by the innermost loop over a concatenation.
 	loop_join StringJoinLoop
 	// The array whose `.len` bounds the innermost range loop being expanded.

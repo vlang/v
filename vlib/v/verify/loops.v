@@ -187,10 +187,10 @@ struct StringJoinLoop {
 	right  Value
 }
 
-struct StringSliceLoop {
-	term          string
-	start         string
-	source_length string
+struct SliceLoop {
+	term   string
+	start  string
+	source Value
 }
 
 fn (mut g Generator) selected_iterable(id flat.NodeId, mut state State) !Value {
@@ -245,13 +245,7 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			g.iterate_array(node, key, value_id, value, body, mut state)!
 			return
 		}
-		if !body.any(g.may_write(it)) {
-			writes := g.memory_writes
-			start := g.checkpoint(state)
-			g.iterate_array(node, key, value_id, value, body, mut state)!
-			if g.memory_writes == writes { return }
-			g.restore(start, mut state)
-		}
+		if g.try_readonly_iteration(node, key, value_id, value, body, mut state)! { return }
 		// Each index is visited once. Unknown elements cover any writes
 		// through aliases without losing the selected length.
 		g.uses_arrays = true
@@ -331,31 +325,34 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			g.unmodeled_loop(node, key, value_id, owner_id, sliced, body, mut state)!
 			return
 		}
+		writes := g.memory_writes
 		offset, length, known := g.slice_range(owner, source, mut state)!
-		if source.typ == .text {
-			// A checked substring copies the bytes. Reassigning the source
-			// or changing a bound in the body cannot affect later iterations.
-			slice := g.string_slice_value(owner, source, offset, length, known)!
-			saved := g.loop_slice
-			g.loop_slice = StringSliceLoop{
-				term:          slice.term
-				start:         offset
-				source_length: source.length
-			}
-			defer { g.loop_slice = saved }
-			g.iterate_array(node, key, value_id, slice, body, mut state)!
-			return
+		if g.memory_writes != writes {
+			return g.failure(owner, 'a slice bound of a loop must not write memory')
 		}
-		// An array slice shares its buffer, so the body can change its elements.
 		g.uses_arrays = true
-		g.iterate_array(node, key, value_id, Value{
-			typ:          .array
-			element_type: source.element_type
-			type_name:    source.type_name
-			term:         g.fresh_array(source.element_type)
-			length:       length
-			fixed_length: -1
-		}, body, mut state)!
+		slice := if source.typ == .text {
+			g.string_slice_value(owner, source, offset, length, known)!
+		} else {
+			// A distinct term identifies this slice even in nested loops over
+			// the same source. The element read uses the captured offset.
+			Value{
+				...source
+				term:         g.fresh_array(source.element_type)
+				length:       length
+				fixed_length: known
+			}
+		}
+		saved := g.loop_slice
+		g.loop_slice = SliceLoop{ term: slice.term, start: offset, source: source }
+		defer { g.loop_slice = saved }
+		// Only a dynamic array shares its buffer. If the loop can write
+		// it, keep the index bounds but read from the fresh slice term.
+		if source.typ == .array && source.fixed_length < 0 {
+			if g.try_readonly_iteration(node, key, value_id, slice, body, mut state)! { return }
+			g.loop_slice = SliceLoop{ ...g.loop_slice, source: Value{ length: source.length } }
+		}
+		g.iterate_array(node, key, value_id, slice, body, mut state)!
 		return
 	}
 	evaluated := g.loop_array_value(owner_id, body, mut state)!
@@ -513,6 +510,18 @@ fn (mut g Generator) loop_array_value(owner_id flat.NodeId, body []flat.NodeId, 
 	}
 }
 
+// try_readonly_iteration uses the original elements only when the loop
+// cannot write to shared memory, including through implicit calls.
+fn (mut g Generator) try_readonly_iteration(node &flat.Node, key string, value_id flat.NodeId, value Value, body []flat.NodeId, mut state State) !bool {
+	if body.any(g.may_write(it)) { return false }
+	writes := g.memory_writes
+	start := g.checkpoint(state)
+	g.iterate_array(node, key, value_id, value, body, mut state)!
+	if g.memory_writes == writes { return true }
+	g.restore(start, mut state)
+	return false
+}
+
 // iterate_array expands a loop over the elements of `array`.
 fn (mut g Generator) iterate_array(node &flat.Node, key string, value_id flat.NodeId, array Value, body []flat.NodeId, mut state State) ! {
 	mut index_name := ''
@@ -639,12 +648,13 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 		right := g.loop_join.right.length
 		state.path = g.path_and(state.path, '(or (bvult ${index} ${left}) (bvult (bvsub ${index} ${left}) ${right}))')
 	}
-	if g.in_arbitrary && array.typ == .text && array.term == g.loop_slice.term {
+	is_slice := array.term != '' && array.term == g.loop_slice.term
+	if g.in_arbitrary && is_slice {
 		// The checked bounds give 0 <= start <= end <= source.len. On an
 		// active iteration i < end - start, so start + i is in the original
-		// string. Expose this consequence without another bit-vector subtraction.
+		// sequence. Expose this consequence without another bit-vector subtraction.
 		position := '(bvadd ${g.loop_slice.start} ${index})'
-		state.path = g.path_and(state.path, '(bvult ${position} ${g.loop_slice.source_length})')
+		state.path = g.path_and(state.path, '(bvult ${position} ${g.loop_slice.source.length})')
 	}
 	// Each iteration binds new values to the loop variables, which can root
 	// snapshot paths such as `x.buf`.
@@ -671,7 +681,12 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 		if current.length != array.length {
 			return g.failure(node, 'the iterated array can change its length in the loop')
 		}
-		state.bindings[element] = Binding{ value: g.read_element(node, current, index) }
+		value := if is_slice && g.loop_slice.source.typ == .array {
+			g.read_element(node, g.loop_slice.source, '(bvadd ${g.loop_slice.start} ${index})')
+		} else {
+			g.read_element(node, current, index)
+		}
+		state.bindings[element] = Binding{ value: value }
 	}
 	// Nested loops over other arrays name their own array.
 	g.loop_array_owner = ''
