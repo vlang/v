@@ -26,6 +26,30 @@ fn (mut b Builder) emit_checked_index(base ValueID, index ValueID, elem_size int
 	return b.coerce_int_value(checked, b.value_type(index))
 }
 
+// block_emit_checked_index validates `index` for `base[index]` in `block`, where
+// an element is `elem_size` bytes, against the checked allocator's live-range
+// registry, and returns the checked i64 index. Builder-generated runtime helpers
+// emit into a block directly while `b.cur_func` still names another function, so
+// ownership is taken from the block's parent to avoid instrumenting `cu_*`.
+fn (mut b Builder) block_emit_checked_index(block BlockID, base ValueID, index ValueID, elem_size ValueID) ValueID {
+	if !b.checked_unsafe || b.in_checked_unsafe_runtime_func(b.m.blocks[block].parent) {
+		return index
+	}
+	fn_id := b.fn_ids['cu_checked_index'] or { return index }
+	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
+	base_ptr := if b.value_type(base) == ptr_i8 {
+		base
+	} else {
+		b.block_instr1(.bitcast, block, ptr_i8, base)
+	}
+	mut index64 := index
+	if b.is_int_type(b.value_type(index)) {
+		index64 = b.coerce_numeric_value_in_block(index, b.i64_type, block)
+	}
+	fn_ref := b.m.add_value(.func_ref, b.i64_type, 'cu_checked_index', fn_id)
+	return b.block_instr4(.call, block, b.i64_type, fn_ref, base_ptr, index64, elem_size)
+}
+
 // emit_checked_deref validates that a full `elem_type` value at `ptr` lies in
 // the tracked allocation. It returns nothing and keeps `ptr` as the address.
 fn (mut b Builder) emit_checked_deref(ptr ValueID, elem_type TypeID) {
@@ -56,10 +80,16 @@ fn (mut b Builder) pointer_index_addr(base ValueID, base_typ TypeID, index Value
 // the checked allocator or registry. Their pointer accesses must stay plain:
 // the registry lock is not recursive, so instrumenting them would deadlock.
 fn (b &Builder) in_checked_unsafe_runtime() bool {
-	if b.cur_func < 0 || b.cur_func >= b.m.funcs.len {
+	return b.in_checked_unsafe_runtime_func(b.cur_func)
+}
+
+// in_checked_unsafe_runtime_func reports whether `func_id` belongs to the checked
+// allocator or registry.
+fn (b &Builder) in_checked_unsafe_runtime_func(func_id int) bool {
+	if func_id < 0 || func_id >= b.m.funcs.len {
 		return false
 	}
-	return b.m.funcs[b.cur_func].name.starts_with('cu_')
+	return b.m.funcs[func_id].name.starts_with('cu_')
 }
 
 // emit_c_buffer_check validates `size` bytes at `ptr` against the tracked

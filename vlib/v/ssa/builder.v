@@ -8537,7 +8537,9 @@ fn (mut b Builder) generate_array_get_body(func_id int) {
 	data := b.block_instr1(.load, entry, ptr_i8, data_ptr)
 	elem_size32 := b.block_load_native_int(entry, elem_size_ptr)
 	elem_size := b.block_instr1(.zext, entry, b.i64_type, elem_size32)
-	offset := b.block_instr2(.mul, entry, b.i64_type, idx, elem_size)
+	// `idx` may come from a torn header length: anchor it before scaling.
+	checked_idx := b.block_emit_checked_index(entry, data, idx, elem_size)
+	offset := b.block_instr2(.mul, entry, b.i64_type, checked_idx, elem_size)
 	result := b.block_instr2(.add, entry, ptr_i8, data, offset)
 	b.block_instr1(.ret, entry, b.void_type, result)
 }
@@ -8560,33 +8562,51 @@ fn (mut b Builder) generate_array_slice_body(func_id int) {
 	data := b.block_instr1(.load, entry, ptr_i8, data_ptr)
 	elem_size32 := b.block_load_native_int(entry, elem_size_ptr)
 	elem_size := b.block_instr1(.zext, entry, b.i64_type, elem_size32)
-	offset := b.block_instr2(.mul, entry, b.i64_type, start, elem_size)
-	slice_data := b.block_instr2(.add, entry, ptr_i8, data, offset)
-	slice_len := b.block_instr2(.sub, entry, b.i64_type, end, start)
+	mut body := entry
+	mut slice_start := start
+	if b.checked_unsafe && 'cu_checked_index' in b.fn_ids
+		&& !b.in_checked_unsafe_runtime_func(func_id) {
+		// The header length may be torn: anchor both ends of a non-empty view
+		// in the real allocation before deriving its data pointer.
+		check_block := b.m.add_block(func_id, 'array_slice_checked')
+		body = b.m.add_block(func_id, 'array_slice_body')
+		non_empty := b.block_instr2(.gt, entry, b.i1_type, end, start)
+		b.block_instr3(.br, entry, b.void_type, non_empty, ValueID(check_block), ValueID(body))
+		checked_start := b.block_emit_checked_index(check_block, data, start, elem_size)
+		last := b.block_instr2(.sub, check_block, b.i64_type, end,
+			b.m.get_or_add_const(b.i64_type, '1'))
+		b.block_emit_checked_index(check_block, data, last, elem_size)
+		b.block_instr1(.jmp, check_block, b.void_type, ValueID(body))
+		slice_start = b.m.add_instr(.phi, body, b.i64_type, [checked_start, ValueID(check_block),
+			start, ValueID(entry)])
+	}
+	offset := b.block_instr2(.mul, body, b.i64_type, slice_start, elem_size)
+	slice_data := b.block_instr2(.add, body, ptr_i8, data, offset)
+	slice_len := b.block_instr2(.sub, body, b.i64_type, end, start)
 	zero_i64 := b.m.get_or_add_const(b.i64_type, '0')
-	negative_len := b.block_instr2(.lt, entry, b.i1_type, slice_len, zero_i64)
-	safe_slice_len := b.block_instr3(.select, entry, b.i64_type, negative_len, zero_i64,
+	negative_len := b.block_instr2(.lt, body, b.i1_type, slice_len, zero_i64)
+	safe_slice_len := b.block_instr3(.select, body, b.i64_type, negative_len, zero_i64,
 		slice_len)
-	old_offset_ptr := b.block_struct_field_ptr(entry, alloca_arr, b.array_type, 1)
-	old_offset32 := b.block_load_native_int(entry, old_offset_ptr)
-	old_offset := b.block_instr1(.zext, entry, b.i64_type, old_offset32)
-	total_offset := b.block_instr2(.add, entry, b.i64_type, old_offset, offset)
-	flags_ptr := b.block_struct_field_ptr(entry, alloca_arr, b.array_type, 4)
-	flags := b.block_instr1(.load, entry, b.u32_type, flags_ptr)
-	storage_flags := b.block_instr2(.and_, entry, b.u32_type, flags,
+	old_offset_ptr := b.block_struct_field_ptr(body, alloca_arr, b.array_type, 1)
+	old_offset32 := b.block_load_native_int(body, old_offset_ptr)
+	old_offset := b.block_instr1(.zext, body, b.i64_type, old_offset32)
+	total_offset := b.block_instr2(.add, body, b.i64_type, old_offset, offset)
+	flags_ptr := b.block_struct_field_ptr(body, alloca_arr, b.array_type, 4)
+	flags := b.block_instr1(.load, body, b.u32_type, flags_ptr)
+	storage_flags := b.block_instr2(.and_, body, b.u32_type, flags,
 		b.m.get_or_add_const(b.u32_type, '48'))
-	slice_flags := b.block_instr2(.or_, entry, b.u32_type, storage_flags,
+	slice_flags := b.block_instr2(.or_, body, b.u32_type, storage_flags,
 		b.m.get_or_add_const(b.u32_type, '64'))
-	managed := b.block_instr2(.and_, entry, b.u32_type, flags,
+	managed := b.block_instr2(.and_, body, b.u32_type, flags,
 		b.m.get_or_add_const(b.u32_type, '16'))
-	is_managed := b.block_instr2(.ne, entry, b.i1_type, managed,
+	is_managed := b.block_instr2(.ne, body, b.i1_type, managed,
 		b.m.get_or_add_const(b.u32_type, '0'))
-	has_data := b.block_instr2(.ne, entry, b.i1_type, data,
+	has_data := b.block_instr2(.ne, body, b.i1_type, data,
 		b.m.get_or_add_const(ptr_i8, '0'))
-	mark_managed := b.block_instr2(.and_, entry, b.i1_type, is_managed, has_data)
+	mark_managed := b.block_instr2(.and_, body, b.i1_type, is_managed, has_data)
 	mark_shared := b.m.add_block(func_id, 'array_slice_mark_shared')
 	finish := b.m.add_block(func_id, 'array_slice_finish')
-	b.block_instr3(.br, entry, b.void_type, mark_managed, ValueID(mark_shared), ValueID(finish))
+	b.block_instr3(.br, body, b.void_type, mark_managed, ValueID(mark_shared), ValueID(finish))
 	base_data := b.block_instr2(.sub, mark_shared, ptr_i8, data, old_offset)
 	shared_ptr := b.block_instr2(.sub, mark_shared, ptr_i8, base_data,
 		b.m.get_or_add_const(b.i64_type, '8'))
@@ -18440,7 +18460,11 @@ fn (mut b Builder) build_array_pop_call(id flat.NodeId, base_id flat.NodeId) Val
 	len32 := b.block_load_native_int(b.cur_block, len_ptr)
 	len64 := b.emit1(.zext, b.i64_type, len32)
 	one := b.m.get_or_add_const(b.i64_type, '1')
-	index := b.emit2(.sub, b.i64_type, len64, one)
+	mut index := b.emit2(.sub, b.i64_type, len64, one)
+	// The header length may be torn: anchor `last()` at `data` before calling
+	// array_get, which the arm64 backend lowers inline without its SSA body.
+	data := b.load_struct_field_from_value(base, b.array_type, 'data')
+	index = b.emit_checked_index(data, index, b.m.type_size(elem_type))
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	fn_ref := b.m.add_value(.func_ref, ptr_i8, 'array_get', b.runtime_fn_id('array_get'))
 	elem_ptr := b.emit3(.call, ptr_i8, fn_ref, base, index)
@@ -18483,13 +18507,15 @@ fn (mut b Builder) build_array_pop_left_call(id flat.NodeId, base_id flat.NodeId
 fn (mut b Builder) build_array_first_last_call(id flat.NodeId, base_id flat.NodeId, method string) ValueID {
 	base := b.build_expr(base_id)
 	elem_type := b.array_method_elem_type(id, base_id)
-	index := if method == 'last' {
+	mut index := if method == 'last' {
 		len := b.load_struct_field_from_value(base, b.array_type, 'len')
 		one := b.m.get_or_add_const(b.i64_type, '1')
 		b.emit2(.sub, b.i64_type, len, one)
 	} else {
 		b.m.get_or_add_const(b.i64_type, '0')
 	}
+	data := b.load_struct_field_from_value(base, b.array_type, 'data')
+	index = b.emit_checked_index(data, index, b.m.type_size(elem_type))
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	fn_ref := b.m.add_value(.func_ref, ptr_i8, 'array_get', b.runtime_fn_id('array_get'))
 	elem_ptr := b.emit3(.call, ptr_i8, fn_ref, base, index)
