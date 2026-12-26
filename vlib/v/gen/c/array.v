@@ -1284,6 +1284,57 @@ fn (mut g FlatGen) gen_fixed_array_pointers_expr(base_id flat.NodeId, is_ptr boo
 	g.write('; Array ${res_name} = array_new(sizeof(voidptr), ${len_text}, ${len_text}); for (int ${idx_name} = 0; ${idx_name} < ${len_text}; ${idx_name}++) { ((voidptr*)${res_name}.data)[${idx_name}] = (voidptr)&((*${src_name})[${idx_name}]); } ${res_name}; })')
 }
 
+// A wait transfers the result to its caller. A statement must release both
+// single owned results and the fresh result array from an array wait.
+fn (g &FlatGen) discarded_thread_wait(node flat.Node) bool {
+	$if ownership ? {
+		if !g.tc.ownership_mode || node.children_count != 1 {
+			return false
+		}
+		selector := g.a.child_node(&node, 0)
+		if selector.kind != .selector || selector.value != 'wait' || selector.children_count != 1 {
+			return false
+		}
+		receiver := unalias_type(types.unwrap_pointer(g.tc.resolve_type(g.a.child(selector, 0))))
+		if receiver is types.Struct {
+			return flat.source_type_shape(receiver.source_type_id()).has(.thread_type)
+		}
+		if receiver is types.Array {
+			elem := unalias_type(receiver.elem_type)
+			return elem is types.Struct && flat.source_type_shape(elem.source_type_id()).has(.thread_type)
+		}
+	}
+	return false
+}
+
+fn (mut g FlatGen) gen_scoped_thread_array_wait_stmt(stmt_id flat.NodeId) bool {
+	mut id := stmt_id
+	mut call := g.a.node(id)
+	for call.kind in [.expr_stmt, .paren] && call.children_count == 1 {
+		id = g.a.child(call, 0)
+		call = g.a.node(id)
+	}
+	if call.kind != .call || call.children_count != 1 {
+		return false
+	}
+	selector := g.a.child_node(call, 0)
+	if selector.kind != .selector || selector.value != 'wait' || selector.children_count != 1 {
+		return false
+	}
+	receiver_id := g.a.child(selector, 0)
+	if !g.a.node(receiver_id).is_scoped_thread_array() {
+		return g.discarded_thread_wait(*call) && g.gen_autofree_discarded_owned_call(id, *call)
+	}
+	if !g.gen_autofree_discarded_owned_call(id, *call) {
+		g.gen_expr(id)
+		g.writeln(';')
+	}
+	g.write('array__free(&(')
+	g.gen_expr(receiver_id)
+	g.writeln('));')
+	return true
+}
+
 // gen_thread_array_wait emits a call to the (lazily generated) wait function for a
 // `[]thread T` receiver. The element type carries the thread's return type in its
 // name (`thread T`); a bare `thread` denotes a void payload.

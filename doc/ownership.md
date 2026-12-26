@@ -435,8 +435,8 @@ Declared types with these names still follow the usual interface checks.
 
 `MustConsume` is another marker for a struct's `implements` list in ownership mode, like
 `Owned`: it makes the type owning even when its fields are copyable. A still-owned value of
-such a type must not be dropped implicitly when it leaves scope or is overwritten. It has to be consumed first,
-by moving it into another owner, returning it, or passing it to a function or by-value
+such a type must not be dropped implicitly when it leaves scope or is overwritten. Consume it
+first by moving it into another owner, returning it, or passing it to a function or by-value
 method, such as its `drop()` method. A struct cannot use both `Copy` and `MustConsume`.
 
 ```v okfmt
@@ -519,6 +519,17 @@ In an expression such as `enabled && 'a b' in names`, the quoted text is a strin
 
 Single-quoted string literals (such as `'a'` and `'hello'`) and bitwise XOR (`^`)
 keep their existing spelling. The previous `^name` lifetime spelling is replaced.
+
+When an abstract interface method returns an interface or struct that names a lifetime declared
+by the interface, its result keeps the loans carried by the receiver. For example, a
+`Factory['a]` with a `create() Visitor['a]` method can return a visitor that borrows caller
+data carried by the factory. A forwarding function carries the same loans to its caller.
+A method result can also carry a loan from an argument that names the same lifetime.
+
+An interface box retains references held by its concrete value. Those loans follow the
+box through local bindings, field assignments, and forwarding calls, whether it was
+created by an explicit cast or an implicit interface conversion. The referenced storage
+must outlive the box, and its owner cannot replace the storage while the box uses it.
 
 Multiple immutable borrows are allowed:
 
@@ -650,7 +661,10 @@ They do not create locks or extend the lifetime of a borrow.
 The compiler checks the arguments, method receiver, closure captures and return value of a
 `spawn` call. It also checks channel sends, including `try_push`. These checks apply to concrete
 types even when one generic function forwards an argument to another. A channel requires Send
-for its element type.
+for its element type and for any error passed to `close`. A result `!T` can carry an
+arbitrary implementation of `IError`, so the checker rejects its transfer even when `T`
+is Send. A worker can return `?T` when its payload is Send. For detailed errors, return
+a concrete value whose fields are all Send.
 
 A plain mutable argument cannot be shared with a worker. Passing `shared` storage to a worker
 requires Send for its contents. An exclusive `lock` permits a single thread to access them.
@@ -660,7 +674,7 @@ read locks on shared maps. Use an explicit `lock` to read a Send-only value.
 The shared payload of `sync.arc.Arc[T]` and `sync.arc.Weak[T]` must be both Send and Sync.
 Atomic reference counting alone cannot protect the contents.
 
-V checks struct fields, sum variants, aliases, arrays, map keys and values, options, results
+V checks struct fields, sum variants, aliases, arrays, map keys and values, options
 and multiple return values recursively. Ordinary pointers, including those inside a struct,
 cannot establish safe cross-thread access. When sending an explicit `unsafe { &value }` or
 passing it to a worker, the author must ensure its lifetime and prevent conflicting accesses.
@@ -710,6 +724,151 @@ fn main() {
 	assert worker.wait() == 42
 }
 ```
+
+### Scoped workers
+
+A `sync.arc.Mutex[T]` grants exclusive ownership of the value during an update.
+Its clones can cross a thread boundary when `T` is Send. Pass an
+update function that receives `T` and returns a `MutexUpdate[T, R]` with the
+replacement value and result.
+`update_with` also moves a caller-provided value into the callback. Use
+`update_pair` to update two distinct mutexes while holding both locks.
+
+A worker can borrow a local immutable scalar when its handle is bound directly
+and the following statement is a lexical `defer` containing only that
+handle's `.wait()`. The defer joins on normal exit and on early return. Use
+the handle only in the defer. Access the borrowed scalar again after the scope
+has ended. The worker must read the scalar as a value. To pass it to a helper,
+bind the dereferenced scalar to a local variable and pass that copy.
+
+```v okfmt
+fn read_number(number &int) {
+	assert *number == 42
+}
+
+fn main() {
+	number := 42
+	{
+		worker := spawn read_number(&number)
+		defer { worker.wait() }
+	}
+	assert number == 42
+}
+```
+
+A worker can also take a struct literal by value with scalar references in named
+fields. Use a struct with default field destruction and initialize each
+reference with the address of a local immutable scalar. The worker can use
+its other transferable fields and read the borrowed fields as scalar values.
+Keep the literal at the spawn site so the checker can find each borrow's source.
+
+```v okfmt
+struct Job {
+	weight &int
+	count  int
+}
+
+fn run_job(job Job) int {
+	return *job.weight * job.count
+}
+
+fn main() {
+	weight := 3
+	worker := spawn run_job(Job{ weight: &weight, count: 7 })
+	defer { worker.wait() }
+}
+```
+
+Several scoped workers can borrow the same immutable scalar. Each worker has
+its own deferred wait. The caller regains access when all of those scopes end.
+
+For a dynamic number of scoped workers, bind an empty local thread array and
+immediately defer its `.wait()`. Append each `spawn` directly to that array.
+The workers can return void or a scalar. Declare borrowed scalars in the
+array's scope or an enclosing scope so the deferred join can still reach them.
+The array stays local to the scope, with appends and the deferred wait as its
+only uses. Ownership cleanup releases the handle array and any discarded
+results after the join.
+
+A scoped worker can also borrow a local `sync.arc.Atomic[T]` handle whose payload
+is scalar. It can call the atomic operations directly on that reference, including
+through a field of the inline worker struct. The handle's binding must outlive the
+join, and the worker cannot pass the reference to another function or store it.
+
+Scoped workers can borrow `sync.arc.Mutex[T]` when `T` is Send. Use `update` or `update_with`
+directly on the reference. For example, several workers can update a mutex protecting a
+statistics record, and the caller can read the record after the deferred join.
+
+Several scoped workers can also take `&state` when `state` is an immutable local
+struct containing scalar values and supported atomic or mutex handles. In the
+worker, copy scalar fields into locals and call the supported operations directly
+on the handle fields. The worker's join must run before the record goes out of
+scope. The checker keeps the record borrowed until the join.
+
+### Generic thread bounds and callbacks
+
+Import `sync.thread` to constrain generic parameters. A `thread.Transferable` value
+must be Send. A `thread.Shareable` value must also be Sync. The checker verifies each
+concrete type at the call site.
+
+Use `thread.new_mut_callback` to move state into a callback with a mutable `call`
+method. Use `thread.new_shared_callback` when the method takes a read-only
+borrow of the state. The shared callback can be cloned for multiple workers.
+
+Use `thread.new_scoped_mut_callback` to box a callback whose state contains those scoped borrows.
+Spawn `thread.invoke_scoped_mut_callback` to call and release the box in one operation.
+A custom worker can take the box by value, move it to a mutable local, and use
+`callback.call(arg)` repeatedly. It can also pass a mutable borrow to a checked helper.
+The checker follows source functions and methods on concrete parameters to verify these
+uses. The deferred wait keeps the borrowed data alive through the calls and cleanup.
+
+Pass the constructor inline or bind its result in the same block as the spawn. The caller
+can invoke or lend the callback to a checked helper before moving it into the worker.
+
+An immutable callback declaration immediately before a checked spawn lets multiple
+joined workers borrow the same atomic through named callbacks.
+The checker verifies every use of a borrowed field in the callback's `call` method and destructor.
+The constructor rejects `-autofree` because that mode preserves caller aliases when values move.
+
+Callback state may borrow a synchronized record through a reference field. In `call` and
+the destructor, copy scalar fields into locals and use the supported atomic and mutex
+operations directly on the record's handle fields. The record stays borrowed until the join.
+
+A concrete factory method may also return the callback. The method must directly return a
+fresh box built from an inline state initializer. Borrowed fields must come from reference
+fields of its receiver. The worker's join keeps that receiver alive and prevents its use
+while the callback runs.
+
+An interface method can promise this factory behavior by
+returning a `ScopedMutCallback` for a named lifetime of its receiver. The compiler checks
+every concrete implementation when it is used as that interface. Within a checked
+thread group, the method can create fresh callbacks from the same factory while
+earlier callbacks are still running. Other access to the factory waits for the join.
+
+Storing a factory as an interface field retains its borrows. The borrowed state
+must outlive the struct that holds the field, including when the field is reassigned.
+
+The method may take one transferable value by value and move it directly into one
+field of the callback. This lets the caller take a job from a separate pool before
+creating the visitor. The job moves with the callback and the borrow stays tied to
+the factory receiver.
+
+A factory interface may name a type parameter for that value. A generic walker can
+declare the parameter as `thread.Transferable` and use the same factory interface for
+different job types. Each concrete implementation still has to satisfy the factory contract.
+
+A mutable factory method can initialize owned visitor state with the builtin `pop()` on
+a mutable array field. The callback may borrow atomics, mutexes, or records containing
+those handles. The checker examines nested pool storage and rejects opaque fields and
+reachable atomics. For a callback that can access a borrowed mutex, the pool must
+also exclude reachable mutexes. Each call moves the popped element into the visitor.
+
+### Once cells
+
+`arc.new_once[T]()` creates an empty cell. `arc.new_once_with(value)` creates one that
+already owns a value. Clones share the same cell. `get()` returns `none` until initialization.
+`get_or_init(initialize)` runs the initializer once while holding the cell's mutex. Avoid
+calling the same cell from the initializer. A reference to the stored value borrows its owner.
 
 ### Shared ownership with `sync.arc`
 

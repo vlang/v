@@ -11306,6 +11306,15 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 				return true
 			}
 			if expected.base_type is Void || actual.base_type is Void {
+				$if ownership ? {
+					if tc.unsafe_depth == 0 && actual.base_type is Void {
+						if iface := cast_target_interface(expected.base_type) {
+							if tc.ownership_scoped_factory_interface(iface.name_id) {
+								return false
+							}
+						}
+					}
+				}
 				return true
 			}
 			expected_base := unalias_type(expected.base_type)
@@ -12954,6 +12963,12 @@ fn interface_implements_interface_guarded(tc &TypeChecker, actual_name_id u32, e
 	mut in_progress := visited.clone()
 	in_progress << guard_key
 	for method in tc.interface_method_names(expected) {
+		$if ownership ? {
+			if tc.ownership_scoped_factory_interface_method(expected, method)
+				&& !tc.ownership_scoped_factory_interface_method(actual, method) {
+				return false
+			}
+		}
 		actual_key := tc.interface_method_signature_key(actual, method) or {
 			'${flat.source_type_name(actual)}.${method}'
 		}
@@ -17073,6 +17088,12 @@ fn method_signature_compatible_for_interface_guarded(tc &TypeChecker, actual_key
 	if tc.is_declared_unsafe_fn(actual_key) && !tc.is_declared_unsafe_fn(expected_key) {
 		return false
 	}
+	$if ownership ? {
+		if tc.ownership_scoped_factory_interface_method(iface_name_id, expected_key.all_after_last('.'))
+			&& !tc.ownership_scoped_factory_conforms(actual_key, expected_key) {
+			return false
+		}
+	}
 	actual_params := tc.fn_param_types[actual_key] or { return false }
 	expected_params, expected_ret := tc.specialized_interface_method_signature(iface_name_id, expected_key)
 	return method_signature_matches(tc, actual_key, expected_key, actual_params, expected_params, expected_ret, visited)
@@ -17089,6 +17110,12 @@ fn method_call_info_signature_compatible_for_interface_guarded(tc &TypeChecker, 
 	for i in 1 .. actual.params.len {
 		if !method_param_signature_compatible_guarded(tc, actual.params[i], expected_params[i],
 			visited) {
+			return false
+		}
+	}
+	$if ownership ? {
+		if tc.ownership_scoped_factory_interface_method(iface_name_id, expected_key.all_after_last('.'))
+			&& !tc.ownership_scoped_factory_conforms(actual.name, expected_key) {
 			return false
 		}
 	}

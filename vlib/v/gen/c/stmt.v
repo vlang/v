@@ -7964,7 +7964,8 @@ fn (mut g FlatGen) gen_autofree_discard_decl_drop(lhs_id flat.NodeId, rhs_id fla
 }
 
 fn (mut g FlatGen) gen_autofree_discarded_owned_call(id flat.NodeId, node flat.Node) bool {
-	if !g.tc.autofree_mode || g.cur_fn_manualfree || node.kind != .call {
+	if node.kind != .call || g.cur_fn_manualfree
+		|| (!g.tc.autofree_mode && !g.discarded_thread_wait(node)) {
 		return false
 	}
 	if node.children_count > 0 {
@@ -7988,7 +7989,7 @@ fn (mut g FlatGen) gen_autofree_discarded_owned_call(id flat.NodeId, node flat.N
 		return false
 	}
 	name := g.resolved_call_name(id) or { '' }
-	if !g.tc.ownership_discarded_call_is_owned(id, name) {
+	if !g.discarded_thread_wait(node) && !g.tc.ownership_discarded_call_is_owned(id, name) {
 		return false
 	}
 	tmp := '__discarded_owned_${g.tmp_count}'
