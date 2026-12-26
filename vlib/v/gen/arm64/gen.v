@@ -998,6 +998,10 @@ fn (mut g Gen) block_emission_order(func &ssa.Function) []int {
 		// Follow an unplaced successor so jumps disappear and conditional
 		// branches need only one target. Restart at the first gap on a join.
 		left, right := g.regalloc_successors(blk_id)
+		// SSA predecessor lists have been released. Reuse the allocator's
+		// cleared block index to count edges until gen_blocks visits each block.
+		if left >= 0 { g.ra_block_index[left - g.block_offset_base]++ }
+		if right >= 0 { g.ra_block_index[right - g.block_offset_base]++ }
 		left_free := left >= 0 && left !in placed
 		right_free := right >= 0 && right !in placed
 		// Prefer the continuation of a conditional guard over its body.
@@ -1175,11 +1179,45 @@ fn (g &Gen) reaches_without(from int, to int, avoid int) bool {
 	return false
 }
 
+// A balanced match tests x < pivot, then x == pivot in the right leaf.
+// B.cond preserves NZCV. Both comparisons must feed only their branch,
+// and neither a join nor a jump bypassing a zero test can inherit flags.
+fn (g &Gen) can_reuse_pivot_flags(prev int, block int) bool {
+	ids := g.m.blocks[block].instrs
+	if ids.len != 2 || g.value_home_reg(ids[0]) != flags_home_base + int(cond_eq)
+		|| g.text_words.len == 0 || g.text_words.last() & 0xfffffff0 != asm_b_cond(0, 0) {
+		return false
+	}
+	before := g.m.blocks[prev].instrs
+	if before.len < 2 { return false }
+	test := before[before.len - 2]
+	br := g.m.instrs[g.m.values[before.last()].index]
+	if br.op != .br || br.operands[0] != test || br.operands[2] != block
+		|| g.value_home_reg(test) !in [flags_home_base + int(cond_lt), flags_home_base + int(cond_lo)] {
+		return false
+	}
+	cmp := g.m.instrs[g.m.values[test].index]
+	eq := g.m.instrs[g.m.values[ids[0]].index]
+	next := g.m.instrs[g.m.values[ids[1]].index]
+	return next.op == .br && next.operands[0] == ids[0] && eq.op == .eq
+		&& cmp.op in [.lt, .ult] && cmp.operands == eq.operands
+		&& g.m.values[cmp.operands[1]].kind == .constant && !g.is_zero_const(cmp.operands[1])
+		&& !g.is_float_type(g.m.values[cmp.operands[0]].typ)
+}
+
 fn (mut g Gen) gen_blocks(func &ssa.Function) {
 	order := g.block_emission_order(func)
 	for bi, blk_id in order {
 		g.set_block_offset(blk_id, g.text_offset())
 		g.fallthrough_block = order[bi + 1] or { -1 }
+		index := blk_id - g.block_offset_base
+		incoming := g.ra_block_index[index]
+		g.ra_block_index[index] = 0
+		if bi > 0 && incoming == 1
+			&& g.can_reuse_pivot_flags(order[bi - 1], blk_id) {
+			g.gen_instr(g.m.blocks[blk_id].instrs.last())
+			continue
+		}
 		g.gen_block_body(blk_id)
 	}
 }

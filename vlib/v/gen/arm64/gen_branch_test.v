@@ -219,3 +219,54 @@ fn test_constant_phi_copy_can_skip_a_join_test() {
 		assert g.constant_phi_target(known, join) == none
 	}
 }
+
+fn test_pivot_comparison_flags_only_reach_a_matching_fallthrough() {
+	for kind in ['signed', 'unsigned', 'different_pivot', 'different_input', 'shared', 'join',
+		'zero'] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		bit := m.type_store.get_int(1)
+		f := m.new_function('dispatch', word)
+		x := m.add_value(.argument, word, 'x', 0)
+		m.func_add_param(f, x)
+		y := m.add_value(.argument, word, 'y', 1)
+		m.func_add_param(f, y)
+		entry := m.add_block(f, 'split')
+		left := m.add_block(f, 'left')
+		leaf := m.add_block(f, 'leaf')
+		hit := m.add_block(f, 'hit')
+		miss := m.add_block(f, 'miss')
+		zero := m.get_or_add_const(word, '0')
+		one := m.get_or_add_const(word, '1')
+		pivot := if kind == 'zero' { zero } else { m.get_or_add_const(word, '17') }
+		op := if kind == 'unsigned' { ssa.OpCode.ult } else { ssa.OpCode.lt }
+		below := m.add_instr(op, entry, bit, [x, pivot])
+		m.add_instr(.br, entry, 0, [below, ssa.ValueID(left), ssa.ValueID(leaf)])
+		if kind == 'join' {
+			m.add_instr(.jmp, left, 0, [ssa.ValueID(leaf)])
+		} else {
+			m.add_instr(.ret, left, 0, [zero])
+		}
+		input := if kind == 'different_input' { y } else { x }
+		key := if kind == 'different_pivot' { one } else { pivot }
+		equal := m.add_instr(.eq, leaf, bit, [input, key])
+		m.add_instr(.br, leaf, 0, [equal, ssa.ValueID(hit), ssa.ValueID(miss)])
+		result := if kind == 'shared' { m.add_instr(.zext, hit, word, [equal]) } else { one }
+		m.add_instr(.ret, hit, 0, [result])
+		m.add_instr(.ret, miss, 0, [zero])
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		at := g.block_offset(leaf)? / 4
+		target := g.block_offset(hit)? / 4
+		if kind in ['signed', 'unsigned'] {
+			assert g.text_words[at - 2] == asm_cmp_imm(Reg(0), 17)
+			assert g.text_words[at] == asm_b_cond(cond_eq, i32(target - at))
+		} else if kind == 'zero' {
+			assert g.text_words[at] == asm_cbz(Reg(0), i32(target - at))
+		} else {
+			reg := if kind == 'different_input' { Reg(1) } else { Reg(0) }
+			imm := if kind == 'different_pivot' { u32(1) } else { u32(17) }
+			assert g.text_words[at] == asm_cmp_imm(reg, imm)
+		}
+	}
+}
