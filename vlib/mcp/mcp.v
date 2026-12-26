@@ -522,6 +522,13 @@ pub mut:
 	// 2026-07-28 MRTR result. It takes the raw params and returns the raw JSON
 	// of an ElicitResult.
 	elicitation_handler ?fn (string) string
+	// on_invalid_tool is told the name of each tool that a 2026-07-28 HTTP
+	// client drops from a `tools/list` result because of an invalid
+	// `x-mcp-header` annotation, and why. Without it, the client prints that
+	// warning to stderr, since the specification asks clients to log one; a
+	// hook that does nothing silences it. Like the other fields, it is read
+	// when the client is created.
+	on_invalid_tool ?fn (name string, reason string)
 }
 
 // max_mrtr_rounds bounds the automatic MRTR retry loop of a 2026-07-28 client.
@@ -670,8 +677,10 @@ pub fn (mut c Client) initialize_with[X](capabilities X, client_info Implementat
 // send_request sends a typed request and waits for its response. On the
 // 2026-07-28 protocol it answers MRTR input requests and retries, and falls
 // back to a mutually supported revision on UnsupportedProtocolVersionError.
-// Each retry is a new request with an id of its own, which the returned
-// response carries.
+// Over HTTP, a `tools/call` rejected with HeaderMismatch is retried once after
+// `tools/list` has refreshed the `x-mcp-header` annotations of the tool. Each
+// retry is a new request with an id of its own, which the returned response
+// carries.
 pub fn (mut c Client) send_request(request Request, opts RequestOptions) !Response {
 	if request.method == 'initialize' {
 		return error('mcp.Client.initialize must be used for the MCP handshake')
@@ -681,6 +690,7 @@ pub fn (mut c Client) send_request(request Request, opts RequestOptions) !Respon
 	mut current := request
 	mut round := 0
 	mut downgraded := false
+	mut relisted := false
 	for {
 		stateless := c.is_stateless_2026()
 		outgoing := if stateless { c.inject_stateless_meta(current) } else { current }
@@ -699,6 +709,16 @@ pub fn (mut c Client) send_request(request Request, opts RequestOptions) !Respon
 				c.ensure_initialized()!
 				current = c.renew_request(request, request.params)
 				continue
+			}
+			// The headers the call carried may come from an outdated schema,
+			// or from none at all.
+			if response.error.code == header_mismatch.code && request.method == 'tools/call'
+				&& !relisted {
+				relisted = true
+				if c.relist_tool(current, timeout) {
+					current = c.renew_request(current, current.params)
+					continue
+				}
 			}
 			return response
 		}
@@ -736,6 +756,67 @@ pub fn (mut c Client) request[P, R](method string, params P, opts RequestOptions
 	response := c.request_message(method, params, opts)!
 	result := response.decode_result[R]()!
 	return result
+}
+
+// max_relist_pages bounds the `tools/list` pages a client reads to find the
+// schema of a tool whose call was rejected with HeaderMismatch.
+const max_relist_pages = 32
+
+// relist_tool reads `tools/list` until it finds the tool that `call` names,
+// so that the HTTP transport mirrors its arguments into `Mcp-Param-*` headers
+// from the current schema. It reports whether the tool was found.
+fn (mut c Client) relist_tool(call Request, timeout time.Duration) bool {
+	if !c.is_stateless_http() {
+		return false
+	}
+	target := decode_optional_params[ToolCallTarget](call.params) or { return false }
+	c.forget_tool(target.name)
+	mut cursor := ''
+	for _ in 0 .. max_relist_pages {
+		params := if cursor == '' { '{}' } else { '{"cursor":${json.encode(cursor)}}' }
+		listing := c.inject_stateless_meta(Request{
+			id:     encode_id(c.next_request_id())
+			method: 'tools/list'
+			params: params
+		})
+		response := c.exchange(listing, timeout) or { return false }
+		if response.error.code != 0 {
+			return false
+		}
+		if c.knows_tool(target.name) {
+			return true
+		}
+		page := json.decode_standard[ListedToolsPage](response.result) or { return false }
+		if page.next_cursor == '' {
+			return false
+		}
+		cursor = page.next_cursor
+	}
+	return false
+}
+
+// is_stateless_http reports whether the client speaks 2026-07-28 over HTTP.
+fn (mut c Client) is_stateless_http() bool {
+	if mut c.transport is HttpTransport {
+		return c.transport.stateless_2026
+	}
+	return false
+}
+
+// forget_tool drops the recorded `x-mcp-header` annotations of a tool.
+fn (mut c Client) forget_tool(name string) {
+	if mut c.transport is HttpTransport {
+		c.transport.tool_headers.delete(name)
+	}
+}
+
+// knows_tool reports whether the HTTP transport holds the annotations of a
+// tool from a `tools/list` result.
+fn (mut c Client) knows_tool(name string) bool {
+	if mut c.transport is HttpTransport {
+		return name in c.transport.tool_headers
+	}
+	return false
 }
 
 // timeout_of returns the response timeout of a request; nonpositive means none.
@@ -1587,6 +1668,11 @@ mut:
 	// client for each request: zero keeps the net.http read timeout, and
 	// `time.infinite` waits forever.
 	timeout time.Duration
+	// tool_headers holds the `x-mcp-header` annotations of every valid tool
+	// that a 2026-07-28 `tools/list` returned, by tool name: a `tools/call`
+	// mirrors the arguments they designate into `Mcp-Param-*` headers.
+	tool_headers    map[string][]ParamHeader
+	on_invalid_tool ?fn (string, string)
 }
 
 fn new_http_transport(url string, config ClientConfig) !HttpTransport {
@@ -1606,9 +1692,10 @@ fn new_http_transport(url string, config ClientConfig) !HttpTransport {
 		stateless_2026 = true
 	}
 	return HttpTransport{
-		url:            url
-		header:         header
-		stateless_2026: stateless_2026
+		url:             url
+		header:          header
+		stateless_2026:  stateless_2026
+		on_invalid_tool: config.on_invalid_tool
 	}
 }
 
@@ -1622,11 +1709,15 @@ fn (mut transport HttpTransport) send(message string) ! {
 		// The 2026-07-28 headers mirror the body, so a mismatch is impossible
 		// by construction. The version comes from the `_meta` the client just
 		// injected rather than from a field that could drift.
-		header.set_custom(mcp_protocol_version_header, extract_stateless_meta(envelope.params).protocol_version) or {}
-		header.set_custom(mcp_method_header, method) or {}
+		header.set_custom(mcp_protocol_version_header, extract_stateless_meta(envelope.params).protocol_version)!
+		header.set_custom(mcp_method_header, method)!
 		name := request_target(envelope)
 		if name != '' {
-			header.set_custom(mcp_name_header, name) or {}
+			// A name that is not plain ASCII goes Base64-encoded.
+			header.set_custom(mcp_name_header, encode_header_value(name))!
+		}
+		if method == 'tools/call' {
+			transport.add_param_headers(mut header, envelope.params)!
 		}
 		if method == 'subscriptions/listen' {
 			// The stream stays open: read it on a thread of its own, and let
@@ -1691,8 +1782,83 @@ fn (mut transport HttpTransport) send(message string) ! {
 			www_authenticate: www_authenticate
 		}
 	}
-	messages := parse_http_response_messages(response)!
+	mut messages := parse_http_response_messages(response)!
+	if transport.stateless_2026 && method == 'tools/list' {
+		transport.screen_tools_list(mut messages, envelope.id)
+	}
 	transport.pending << messages
+}
+
+// add_param_headers mirrors the arguments of a `tools/call` that the
+// `x-mcp-header` annotations of the tool designate into `Mcp-Param-*`
+// headers, encoded when they are not plain ASCII. An argument that is absent
+// or null gets no header, and neither does a tool the client has not listed.
+// An integer outside ±(2^53 - 1) fails the call before it is sent: no header
+// may carry it, so the server could only reject it.
+fn (transport &HttpTransport) add_param_headers(mut header http.Header, params string) ! {
+	target := decode_optional_params[ToolCallTarget](params) or { return }
+	params_headers := transport.tool_headers[target.name] or { return }
+	if params_headers.len == 0 {
+		return
+	}
+	call_arguments := decode_tool_arguments(target.arguments) or { return }
+	for param in params_headers {
+		value := argument_at(call_arguments, param.path) or { continue }
+		if is_unsafe_integer(value) {
+			return error('mcp.Client: tools/call `${target.name}`: argument `${param.path.join('.')}` is outside the safe integer range of `${param.header()}`')
+		}
+		text := param_header_text(value) or { continue }
+		header.set_custom(param.header(), encode_header_value(text))!
+	}
+}
+
+// screen_tools_list drops from the `tools/list` result answering `request_id`
+// every tool whose `x-mcp-header` annotations are invalid, as a 2026-07-28
+// HTTP client must, and records the annotations of the others.
+fn (mut transport HttpTransport) screen_tools_list(mut messages []string, request_id string) {
+	for i, raw in messages {
+		envelope := decode_envelope(raw) or { continue }
+		if envelope.method.len != 0 || envelope.id != request_id || envelope.error.code != 0
+			|| envelope.result == '' {
+			continue
+		}
+		result := transport.screen_tools_result(envelope.result)
+		if result != envelope.result {
+			messages[i] = Response{
+				id:     envelope.id
+				result: result
+			}.encode()
+		}
+	}
+}
+
+// screen_tools_result returns a `tools/list` result without its invalid
+// tools, unchanged when all are valid.
+fn (mut transport HttpTransport) screen_tools_result(result string) string {
+	page := json.decode_standard[ListedToolsPage](result) or { return result }
+	elements := split_json_array(page.tools) or { return result }
+	mut kept := []string{cap: elements.len}
+	for element in elements {
+		tool := json.decode_standard[ListedTool](element) or {
+			kept << element
+			continue
+		}
+		transport.tool_headers[tool.name] = tool_param_headers(tool) or {
+			transport.tool_headers.delete(tool.name)
+			if warn := transport.on_invalid_tool {
+				warn(tool.name, err.msg())
+			} else {
+				eprintln('mcp: warning: dropped tool `${tool.name}` from tools/list: ${err.msg()}')
+			}
+			continue
+		}
+		kept << element
+	}
+	if kept.len == elements.len {
+		return result
+	}
+	body := json_object_body(result) or { return result }
+	return merge_params('{${without_top_level_member(body, 'tools')}}', '"tools":[${kept.join(',')}]')
 }
 
 // first_response_error returns the first JSON-RPC error among `messages`.

@@ -756,6 +756,9 @@ pub:
 struct RegisteredTool {
 	tool    Tool
 	handler ToolHandler = unsafe { nil }
+	// param_headers are the `x-mcp-header` annotations of the input schema,
+	// checked against the `Mcp-Param-*` headers of 2026-07-28 HTTP calls.
+	param_headers []ParamHeader
 }
 
 struct RegisteredResource {
@@ -1160,7 +1163,8 @@ fn check_cache_hints(ttl_ms int, scope string) ! {
 
 // add_tool registers a tool and its handler. It fails when the name is not a
 // valid tool name, when `input_schema` is set but is not a JSON object whose
-// `type` is `object`, or when `output_schema` is set but is not a JSON object.
+// `type` is `object` or carries an invalid `x-mcp-header` annotation, or when
+// `output_schema` is set but is not a JSON object.
 pub fn (mut s Server) add_tool(tool Tool, handler ToolHandler) ! {
 	validate_tool_name(tool.name)!
 	if tool.name in s.tools {
@@ -1168,6 +1172,9 @@ pub fn (mut s Server) add_tool(tool Tool, handler ToolHandler) ! {
 	}
 	input_schema := normalize_tool_input_schema(tool.input_schema)
 	validate_tool_schema(tool.name, 'input_schema', input_schema, true)!
+	param_headers := parse_param_headers(input_schema) or {
+		return error('mcp.Server.add_tool: tool `${tool.name}`: ${err.msg()}')
+	}
 	output_schema := tool.output_schema.trim_space()
 	if output_schema != '' {
 		validate_tool_schema(tool.name, 'output_schema', output_schema, false)!
@@ -1183,8 +1190,9 @@ pub fn (mut s Server) add_tool(tool Tool, handler ToolHandler) ! {
 		execution:     tool.execution
 	}
 	s.tools[tool.name] = RegisteredTool{
-		tool:    normalized
-		handler: handler
+		tool:          normalized
+		handler:       handler
+		param_headers: param_headers
 	}
 	s.tool_names << tool.name
 	s.broadcast_notification('notifications/tools/list_changed', empty_object.str())
@@ -5021,6 +5029,9 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 	if mismatch := validate_stateless_headers(req, envelope) {
 		return error_http_response(.bad_request, id, mismatch)
 	}
+	if mismatch := s.validate_param_headers(req, envelope) {
+		return error_http_response(.bad_request, id, mismatch)
+	}
 	listen := envelope.method == 'subscriptions/listen'
 	if listen && !accept.sse {
 		// A listen stream only exists as an SSE response.
@@ -5116,26 +5127,68 @@ fn method_target_field(method string) string {
 	}
 }
 
+// ToolCallTarget reads the tool a `tools/call` names and its raw arguments.
+struct ToolCallTarget {
+	name      string
+	arguments string @[raw]
+}
+
+// validate_param_headers checks the `Mcp-Param-*` headers of a 2026-07-28
+// `tools/call` against the arguments that the `x-mcp-header` annotations of
+// the tool designate. A call to an unknown tool is left to the dispatcher.
+fn (s &Server) validate_param_headers(req http.Request, envelope MessageEnvelope) ?ResponseError {
+	if envelope.method != 'tools/call' {
+		return none
+	}
+	target := decode_optional_params[ToolCallTarget](envelope.params) or { return none }
+	entry := s.tools[target.name] or { return none }
+	if entry.param_headers.len == 0 {
+		return none
+	}
+	// Arguments that are not an object are invalid params, which the
+	// dispatcher reports.
+	call_arguments := decode_tool_arguments(target.arguments) or { return none }
+	if call_arguments !is map[string]json.Any {
+		return none
+	}
+	for param in entry.param_headers {
+		if reason := param_header_mismatch(param, call_arguments, req.header.custom_values(param.header())) {
+			return header_mismatch_error(reason + '.')
+		}
+	}
+	return none
+}
+
 // validate_stateless_headers enforces the 2026-07-28 `Mcp-Method` / `Mcp-Name`
-// request headers against the JSON-RPC body.
+// request headers against the JSON-RPC body, after decoding a Base64-encoded
+// `Mcp-Name`.
 fn validate_stateless_headers(req http.Request, envelope MessageEnvelope) ?ResponseError {
-	method := (req.header.get_custom(mcp_method_header) or { '' }).trim_space()
+	method := (single_header_line(req.header, mcp_method_header) or {
+		return header_mismatch_error('${err.msg()}.')
+	}).trim_space()
 	if method == '' {
 		return header_mismatch_error('Missing the `${mcp_method_header}` header.')
 	}
 	if method != envelope.method {
 		return header_mismatch_error('`${mcp_method_header}` contradicts the request body.')
 	}
-	name := (req.header.get_custom(mcp_name_header) or { '' }).trim_space()
+	raw_name := trim_header_ows(single_header_line(req.header, mcp_name_header) or {
+		return header_mismatch_error('${err.msg()}.')
+	})
 	field := method_target_field(envelope.method)
 	if field == '' {
-		if name != '' {
+		if raw_name != '' {
 			return header_mismatch_error('`${mcp_name_header}` does not apply to `${envelope.method}`.')
 		}
 		return none
 	}
-	if name == '' {
+	if raw_name == '' {
 		return header_mismatch_error('`${mcp_name_header}` is required for `${envelope.method}`.')
+	}
+	// A name outside plain ASCII travels Base64-encoded: decode it before the
+	// comparison.
+	name := decode_header_value(raw_name) or {
+		return header_mismatch_error('`${mcp_name_header}` ${err.msg()}.')
 	}
 	target := decode_optional_params[NamedTargetParams](envelope.params) or {
 		NamedTargetParams{}
@@ -5145,4 +5198,16 @@ fn validate_stateless_headers(req http.Request, envelope MessageEnvelope) ?Respo
 		return header_mismatch_error('`${mcp_name_header}` contradicts the request body.')
 	}
 	return none
+}
+
+// single_header_line returns the value of the header `name`, empty when the
+// request lacks it. A header sent on several field lines is an error: RFC 9110
+// reads them as one comma-joined value, which an intermediary may route on
+// differently from the value the server compares with the body.
+fn single_header_line(header http.Header, name string) !string {
+	values := header.custom_values(name)
+	if values.len > 1 {
+		return error('`${name}` is sent more than once')
+	}
+	return if values.len == 1 { values[0] } else { '' }
 }

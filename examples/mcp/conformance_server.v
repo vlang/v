@@ -24,6 +24,9 @@ const empty_object_schema = '{"type":"object","properties":{}}'
 // server must hand over unchanged (SEP-1613, SEP-2106).
 const json_schema_2020_12 = '{"\$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","\$defs":{"address":{"\$anchor":"addressDef","type":"object","properties":{"street":{"type":"string"},"city":{"type":"string"}}}},"properties":{"name":{"type":"string"},"address":{"\$ref":"#/\$defs/address"},"contactMethod":{"type":"string","enum":["phone","email"]},"phone":{"type":"string"},"email":{"type":"string"}},"allOf":[{"anyOf":[{"required":["phone"]},{"required":["email"]}]}],"if":{"properties":{"contactMethod":{"const":"phone"}},"required":["contactMethod"]},"then":{"required":["phone"]},"else":{"required":["email"]},"additionalProperties":false}'
 
+// custom_headers_schema annotates parameters with `x-mcp-header` (SEP-2243).
+const custom_headers_schema = '{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"},"priority":{"type":"integer","x-mcp-header":"Priority"},"query":{"type":"string"}},"required":["region"]}'
+
 fn main() {
 	args := os.args[1..].filter(it != '--')
 	addr := if args.len > 0 { args[0] } else { '127.0.0.1:3000' }
@@ -120,6 +123,16 @@ fn register_tools(mut server mcp.Server) ! {
 		input_schema: json_schema_2020_12
 	}, fn (_ mcp.Context, arguments string) !mcp.ToolResult {
 		return mcp.tool_text_result('JSON Schema 2020-12 tool called with: ${arguments}')
+	})!
+	// Over 2026-07-28 HTTP, `region` and `priority` travel in the
+	// `Mcp-Param-Region` and `Mcp-Param-Priority` headers too, which the
+	// server checks against the arguments (SEP-2243).
+	server.add_tool(mcp.Tool{
+		name:         'test_custom_headers'
+		description:  'Tool whose parameters are mirrored into Mcp-Param headers'
+		input_schema: custom_headers_schema
+	}, fn (_ mcp.Context, arguments string) !mcp.ToolResult {
+		return mcp.tool_text_result('Custom headers tool called with: ${arguments}')
 	})!
 }
 
