@@ -1,5 +1,6 @@
 module driver
 
+import crypto.sha256
 import os
 import strings
 
@@ -13,6 +14,17 @@ fn arm64_live_host(refs string, files []string, compiler string, options []strin
 	source.writeln('static const char *const live_files[] = {')
 	for file in files {
 		source.writeln(arm64_live_quote(os.real_path(file)) + ',')
+	}
+	source.writeln('};')
+	// Use the build's sources as the baseline. Files can change between
+	// linking and launch, and reading them in the constructor delays startup.
+	source.writeln('static struct source_digest { unsigned char bytes[32]; int valid; } sources[] = {')
+	for file in files {
+		data := os.read_bytes(file) or {
+			source.writeln('{{0}, 0},')
+			continue
+		}
+		source.writeln('{{' + sha256.sum256(data).map(it.str()).join(',') + '}, 1},')
 	}
 	source.writeln('};')
 	source.writeln('static char *live_args[] = {')

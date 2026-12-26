@@ -836,9 +836,12 @@ fn tick(mut s State) {
 			process.wait()
 			process.close()
 		}
-		for expected in ['before', 'rebuild failed', 'after', 'again'] {
+		for expected in ['before', 'sources unchanged', 'rebuild failed', 'after', 'again'] {
 			match expected {
 				'before' {}
+				'sources unchanged' {
+					publish_native_live_edit(path, source, os.file_last_mod_unix(path))!
+				}
 				'rebuild failed' { os.write_file(path, 'module main\nfn broken(\n')! }
 				'after' {
 					os.write_file(next, source.replace('before', expected).replace('return 1', 'return 0'))!
@@ -855,6 +858,9 @@ fn tick(mut s State) {
 			}
 			contents := os.read_file(log) or { '' }
 			assert contents.contains(expected), contents
+			if expected == 'sources unchanged' {
+				assert !contents.contains('[live] rebuilding'), contents
+			}
 			if expected == 'after' {
 				assert contents.contains('[live] sources changed during build'), contents
 				assert contents.count('[live] installed') == 1, contents

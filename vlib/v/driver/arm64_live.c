@@ -13,10 +13,39 @@
 #include <errno.h>
 #include <libkern/OSCacheControl.h>
 #include <crt_externs.h>
+#include <CommonCrypto/CommonDigest.h>
 
 _Atomic(void **) v_arm64_live_table;
 #define LIVE_FILES (sizeof live_files / sizeof *live_files)
 static struct stat stamps[LIVE_FILES];
+static unsigned char touched[LIVE_FILES];
+
+// Hash only files whose metadata changed since the last attempt.
+// An unreadable source must never suppress a rebuild.
+static int content_changed(void) {
+    int dirty = 0;
+    for (size_t i = 0; i < LIVE_FILES; ++i) {
+        if (!touched[i]) continue;
+        touched[i] = 0;
+        FILE *f = fopen(live_files[i], "rb");
+        struct source_digest next = {0};
+        if (f) {
+            CC_SHA256_CTX ctx;
+            CC_SHA256_Init(&ctx);
+            unsigned char buf[16384];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof buf, f))) {
+                CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
+            }
+            if (!ferror(f)) next.valid = CC_SHA256_Final(next.bytes, &ctx);
+            fclose(f);
+        }
+        if (!next.valid || !sources[i].valid ||
+            memcmp(next.bytes, sources[i].bytes, sizeof next.bytes)) dirty = 1;
+        sources[i] = next;
+    }
+    return dirty;
+}
 
 static int changed(void) {
     int dirty = 0;
@@ -28,6 +57,7 @@ static int changed(void) {
             now.st_mtimespec.tv_sec != old->st_mtimespec.tv_sec ||
             now.st_mtimespec.tv_nsec != old->st_mtimespec.tv_nsec) {
             *old = now;
+            touched[i] = 1;
             dirty = 1;
         }
     }
@@ -101,6 +131,7 @@ fail:
 static void *watch_sources(void *unused) {
     (void)unused;
     int pending = 0;
+    int installed = 1;
     for (;;) {
         if (!pending) {
             usleep(250000);
@@ -108,6 +139,13 @@ static void *watch_sources(void *unused) {
         }
         // Wait for a quiet interval across multi-file saves.
         do { usleep(100000); } while (changed());
+        // During compilation timestamps alone invalidate the result. The
+        // compiler might have seen a transient edit that was later undone.
+        if (!content_changed() && installed && !pending) {
+            fprintf(stderr, "[live] sources unchanged, skipping build\n");
+            continue;
+        }
+        installed = 0;
         pending = 0;
         char dir[] = "/tmp/v_arm64_live.XXXXXX";
         if (!mkdtemp(dir)) { perror("[live] mkdtemp"); continue; }
@@ -134,6 +172,7 @@ static void *watch_sources(void *unused) {
             fprintf(stderr, "[live] sources changed during build, retrying\n");
             continue;
         }
+        installed = ok;
         if (ok == 2) fprintf(stderr, "[live] installed cached image\n");
         else fprintf(stderr, ok ? "[live] installed\n" : "[live] rebuild failed, keeping previous code\n");
     }
@@ -142,6 +181,7 @@ static void *watch_sources(void *unused) {
 
 __attribute__((constructor)) static void start_live(void) {
     changed();
+    memset(touched, 0, sizeof touched);
     pthread_t thread;
     if (pthread_create(&thread, NULL, watch_sources, NULL)) {
         fprintf(stderr, "[live] watcher creation failed\n");
