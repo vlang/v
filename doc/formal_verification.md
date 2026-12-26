@@ -876,8 +876,14 @@ true and `a.contains(x)` is false. V stores a parenthesized variable, a negated
 variable or the result of `+`, `-`, `*` or `/` in an `f32` temporary before the search.
 Thus `a.contains((x))` and `a.contains(x + 0.0)` are both true. The conversion happens
 after evaluating the expression. Prefer `a.contains(f32(x))` to make the conversion
-explicit, since `v fmt` can remove parentheses. The verifier may leave expressions unknown
-when it cannot determine the precision of the comparison.
+explicit, since `v fmt` can remove parentheses.
+
+The subscript can also affect precision. With the same `a`, let `b := [0.1, 0.1]`
+and `i := 0`. V compares `b[i]` directly as an `f64`, so `a.index(b[i])` returns `-1`.
+For `a.index(b[i + 1])`, V stores the element in an `f32` temporary and finds it at
+index zero. An explicit `f64(b[i + 1])` keeps the full precision. The verifier checks
+the source index bounds in each case. It may leave search results unknown when it
+cannot determine the comparison precision.
 Both signs of zero match each other. A NaN matches nothing, including another NaN.
 
 With a known upper bound of at most 16 elements, the verifier compares each element.

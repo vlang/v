@@ -77,6 +77,8 @@ built-in equality with `in` and `!in`. When searching a named `f32` array, decim
 literals and integers round to `f32`. A plain `f64` variable keeps its precision.
 V rounds a negated variable and the result of basic arithmetic to `f32` before
 searching that array. Use `f32(x)` to request rounding explicitly.
+For an `f64` array `b` and a local integer `i`, searching for `b[i]` keeps full precision.
+Searching for `b[i + 1]` rounds the element to `f32`. Use `f64(b[i + 1])` to keep it wide.
 Both signs of zero match.
 A NaN never matches, so rule out NaN before asserting that a value read from a
 floating-point array occurs in it. For arrays bounded by 16 elements the
@@ -191,6 +193,11 @@ pub fn check_search_precision() {
 	assert -x !in a
 	assert a.index(16777217) == 1
 	assert a.last_index(f32(x)) == 0
+	b := [0.1, 0.1]
+	i := 0
+	assert b[i] !in a
+	assert a.index(b[i + 1]) == 0
+	assert a.index(f64(b[i + 1])) == -1
 }
 
 pub fn check_search(a []int, x int) {

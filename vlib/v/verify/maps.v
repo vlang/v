@@ -454,6 +454,7 @@ fn (g &Generator) builtin_search_number(id flat.NodeId, state State) bool {
 	node := g.a.node(id)
 	return match node.kind {
 		.ident, .int_literal, .float_literal { g.is_known_number(id, state) }
+		.index { g.float_search_index(node, state) }
 		.cast_expr {
 			node.value_text() in ['f32', 'f64'] && node.children_count == 1
 				&& g.builtin_search_number(g.a.child(node, 0), state)
@@ -465,6 +466,21 @@ fn (g &Generator) builtin_search_number(id flat.NodeId, state State) bool {
 		}
 		else { false }
 	}
+}
+
+// Limit indexed search keys to named arrays and subscripts whose lowering
+// is known. Check the subscript for calls and overloaded arithmetic too.
+fn (g &Generator) float_search_index(node &flat.Node, state State) bool {
+	if node.kind != .index || node.children_count != 2 || node.op != .none || node.value != '' {
+		return false
+	}
+	base := g.a.child_node(node, 0)
+	if base.kind != .ident { return false }
+	binding := state.bindings[base.value] or { return false }
+	index := g.a.child(node, 1)
+	return binding.value.typ == .array && binding.value.element_type.is_float()
+		&& g.a.node(index).kind in [.ident, .int_literal, .paren, .infix]
+		&& g.builtin_search_number(index, state)
 }
 
 fn (mut g Generator) float_search_key(node &flat.Node, owner &flat.Node, id flat.NodeId, needle Value, element Scalar, state State) ?Value {
@@ -490,12 +506,22 @@ fn (mut g Generator) float_search_key(node &flat.Node, owner &flat.Node, id flat
 	if inner.kind == .infix && inner.op in [.plus, .minus, .mul, .div] {
 		return key
 	}
-	local := inner.kind == .ident && inner.value in state.bindings
-	cast := inner.kind == .cast_expr && inner.value_text() == 'f64' && inner.children_count == 1
-		&& g.a.child_node(inner, 0).kind in [.ident, .float_literal, .int_literal]
-	if !local && !cast { return none }
+	if g.float_search_index(inner, state) {
+		// is_stable_expr_for_reuse leaves b[i] inline, but a computed
+		// subscript makes V store the whole read in an f32 temporary.
+		if g.a.child_node(inner, 1).kind in [.paren, .infix] {
+			return key
+		}
+	} else if inner.kind == .cast_expr && inner.value_text() == 'f64' && inner.children_count == 1 {
+		arg := g.a.child_node(inner, 0)
+		if arg.kind !in [.ident, .float_literal, .int_literal] && !g.float_search_index(arg, state) {
+			return none
+		}
+	} else if inner.kind != .ident || inner.value !in state.bindings {
+		return none
+	}
 	if wrapped { return key }
-	// A simple f64 local or cast stays wide.
+	// A direct read or an explicit f64 cast stays wide.
 	// An f64 outside the f32 value set cannot match any element. Use NaN
 	// as the search key in that case, since IEEE equality always rejects it.
 	wide := g.coerce(node, key, .float64, true) or { return none }

@@ -948,6 +948,32 @@ pub fn narrow() {
 	assert a.index(big - small) == -1
 	assert a.index(big - 1) == 2
 }
+pub fn indexed() {
+	a := [f32(0.1), -0.1, 0.1, 0.25]
+	mut b := [0.1, 0.1]
+	c := [0.1, 0.1]!
+	i := 0
+	assert b[0] !in a
+	assert a.index(b[i]) == -1
+	assert a.last_index(c[i]) == -1
+	assert a.index(b[i + 1]) == 0
+	assert c[i + 1] in a
+	assert a.last_index(b[(i)]) == 2
+	assert a.index(-b[i]) == 1
+	assert a.index(f64(b[i + 1])) == -1
+	assert a.contains(b[i] + 0.0)
+	b[0] = 0.25
+	assert a.index(b[0]) == 3
+}
+pub fn indexed_symbolic(a []f32, b []f64, i int) {
+	if i < 0 || i >= b.len { return }
+	x := b[i]
+	assert (b[i] in a) == a.contains(x)
+	assert a.index(b[i]) == a.index(x)
+	assert a.last_index(b[i]) == a.last_index(x)
+	assert a.index((b[i])) == a.index(f32(x))
+	assert a.index(b[i + 0]) == a.index(f32(x))
+}
 pub fn wide(x f32) {
 	a := [0.1, f64(x), 0.25]
 	assert a.index(f32(0.25)) >= 0
@@ -991,7 +1017,7 @@ pub fn repeated() {
 	for bits in [32, 64] {
 		program := generate_partial('search_conversions.v', source, bits)!
 		assert program.skipped.len == 0, program.skipped.str()
-		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 47
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 62
 		for goal in program.obligations {
 			result := check(goal, config)!
 			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
@@ -1020,6 +1046,20 @@ pub fn rounded() {
 }
 pub fn missing(a []f32, x f64) {
 	_ = a[a.index(x)]
+}
+pub fn unchecked(a []f32, b []f64, i int) {
+	_ = a.index(b[i])
+}
+pub fn direct() {
+	a := [f32(0.1)]
+	b := [0.1]
+	assert a.contains(b[0])
+}
+pub fn computed() {
+	a := [f32(0.1)]
+	b := [0.1]
+	i := 0
+	assert a.index(b[i + 0]) == -1
 }
 pub fn nan(x f32) {
 	a := [f64(x)]
@@ -1057,7 +1097,7 @@ pub fn mutation() {
 		for goal in program.obligations {
 			result := check(goal, config)!
 			if result.status == .disproved {
-				expected := if goal.function_name == 'missing' {
+				expected := if goal.function_name in ['missing', 'unchecked'] {
 					'element index is in bounds:'
 				} else if goal.function_name == 'division' {
 					'floating-point divisor is nonzero:'
@@ -1071,8 +1111,8 @@ pub fn mutation() {
 			}
 		}
 		failures.sort()
-		assert failures == ['complex', 'division', 'literal', 'missing', 'mutation', 'named', 'nan',
-			'precision', 'rounded', 'widened']
+		assert failures == ['complex', 'computed', 'direct', 'division', 'literal', 'missing',
+			'mutation', 'named', 'nan', 'precision', 'rounded', 'unchecked', 'widened']
 	}
 }
 
