@@ -41,8 +41,19 @@ fn test_a_copy_from_a_temporary_map_is_declared_where_it_is_read() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
-	os.cp(os.join_path(@VMODROOT, 'vlib/v/compiler_tests/testdata/map_lookup_default.vv'),
-		source)!
+	// Read a scalar from a map returned by value. A lookup on a map parameter
+	// does not need a copy and would leave the assertion below unexercised.
+	os.write_file(source, "fn numbers() map[string]int {
+	return {
+		'present': 7
+	}
+}
+
+fn main() {
+	value := unsafe { numbers()['present'] }
+	assert value == 7
+}
+")!
 	c_file := os.join_path(root, 'main.c')
 	build := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-autofree', '-o', c_file,
 		source])
