@@ -70,6 +70,7 @@ fn test_loops_that_may_not_end_keep_their_exit_goal() ! {
 		'fn f(n int) { mut i := 0 mut m := n for i < m { i++ m++ } }',
 		'fn f(n int) { mut x := n for x > 0 { x /= 10 } }',
 		'fn f(mut a []int) { for i in 0 .. a.len { a << i } }',
+		"fn f() { mut s := 'a' for _ in s { s += 'x' } }",
 	] {
 		assert expansion_goals(source)!.len == 1, source
 	}

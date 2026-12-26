@@ -301,11 +301,7 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 		return
 	}
 	binding := state.bindings[owner.value] or { Binding{} }
-	// A string iterates over its bytes.
-	// V reads a mutable array again on every iteration, which the current
-	// binding models; its length must not change in the body.
-	if owner.kind != .ident || owner.children_count != 0
-		|| (binding.is_mut && binding.value.typ != .array) || binding.value.typ !in [
+	if owner.kind != .ident || owner.children_count != 0 || binding.value.typ !in [
 		.array,
 		.text,
 	] {
@@ -313,10 +309,16 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 		return
 	}
 	array := binding.value
-	// Each iteration reads the array's current contents: a call in the body
-	// can write its buffer, as V reads the element on every iteration.
+	// Read each element from the current binding. A write to an array or
+	// reassignment of a string can change the contents without resizing it.
 	saved_owner := g.loop_array_owner
-	g.loop_array_owner = owner.value
+	// An empty string only validates the unreachable body. Its assignments
+	// cannot resize the loop or consume the remaining expansion budget.
+	g.loop_array_owner = if array.typ == .text && array.fixed_length == 0 {
+		''
+	} else {
+		owner.value
+	}
 	defer { g.loop_array_owner = saved_owner }
 	start := g.checkpoint(state)
 	g.iterate_array(node, key, value_id, array, body, mut state) or {
@@ -324,6 +326,10 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 		// V reads the length and the elements again before every iteration.
 		g.restore(start, mut state)
 		g.loop_array_owner = ''
+		if array.typ == .text {
+			g.snapshot_iterations(node, key, value_id, owner_id, body, mut state)!
+			return
+		}
 		g.unmodeled_loop(node, key, value_id, owner_id, array, body, mut state)!
 	}
 }
@@ -699,9 +705,19 @@ fn (mut g Generator) dynamic_iterations(node &flat.Node, key string, body []flat
 	}
 }
 
-// snapshot_iterations expands `for x in s.items` over an unmodeled array
-// field whose loop body can write memory. Like V, every iteration reads the
-// field's length and the current element again.
+// A mutable string can be rebound between iterations. Use the same value
+// for the length test and the byte read, just as for an array field.
+fn (mut g Generator) iteration_sequence(id flat.NodeId, state State) ?Value {
+	owner := g.a.node(id)
+	if owner.kind == .ident {
+		binding := state.bindings[owner.value] or { return none }
+		if binding.value.typ != .text { return none }
+		return binding.value
+	}
+	return g.snapshot(id, state)
+}
+
+// snapshot_iterations reads the current string or array field on every step.
 fn (mut g Generator) snapshot_iterations(node &flat.Node, key string, value_id flat.NodeId, owner_id flat.NodeId, body []flat.NodeId, mut state State) ! {
 	mut index_name := ''
 	mut element_name := key
@@ -733,7 +749,7 @@ fn (mut g Generator) snapshot_iterations(node &flat.Node, key string, value_id f
 	for _ in 0 .. steps {
 		// A new epoch makes every read of the field a new snapshot.
 		g.memory_epoch++
-		current := g.snapshot(owner_id, state) or {
+		current := g.iteration_sequence(owner_id, state) or {
 			return g.failure(owner, 'array iteration requires an immutable array binding')
 		}
 		guard := g.define('(bvslt ${index} ${current.length})', .boolean).term
@@ -752,7 +768,7 @@ fn (mut g Generator) snapshot_iterations(node &flat.Node, key string, value_id f
 		index = g.define('(bvadd ${index} (_ bv1 ${g.word_bits}))', .integer).term
 	}
 	g.memory_epoch++
-	last := g.snapshot(owner_id, state) or {
+	last := g.iteration_sequence(owner_id, state) or {
 		return g.failure(owner, 'array iteration requires an immutable array binding')
 	}
 	next_guard := g.define('(bvslt ${index} ${last.length})', .boolean).term
