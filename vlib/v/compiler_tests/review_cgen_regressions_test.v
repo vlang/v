@@ -737,3 +737,51 @@ fn make_holder() Holder {
 	assert diagnostics.any(it.contains('return_value.v:') && it.contains('cannot use `&a.Foo` as type `b.Foo` in return argument')), 'return_value: ' + result.output
 	assert diagnostics.any(it.contains('field_value.v:') && it.contains('cannot assign to field `item`: expected `b.Foo`, not `&a.Foo`')), 'field_value: ' + result.output
 }
+
+fn test_nested_import_alias_field_does_not_collide_with_sibling_module() {
+	output := review_cgen_run_good_project('nested_import_alias_field_collision', {
+		'v.mod':   'Module { name: "nested_import_alias_field_collision" }\n'
+		'a/b/b.v': 'module b
+
+pub struct Face {
+pub:
+	val int
+}
+'
+		'b/b.v':   'module b
+
+pub struct Face {
+pub:
+	other string
+}
+'
+		'a/a.v':   'module a
+
+import a.b
+
+pub struct Holder {
+pub:
+	face &b.Face = unsafe { nil }
+}
+
+pub fn read_val(h Holder) int {
+	return if h.face != unsafe { nil } { h.face.val } else { 0 }
+}
+'
+		'main.v':  'module main
+
+import a
+import a.b as ab
+import b
+
+fn main() {
+	other := b.Face{ other: "unused" }
+	face := ab.Face{ val: 66 }
+	holder := a.Holder{ face: &face }
+	_ = other
+	println(a.read_val(holder))
+}
+'
+	}, '')
+	assert output == '66', output
+}

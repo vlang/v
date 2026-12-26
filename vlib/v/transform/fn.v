@@ -16240,7 +16240,10 @@ fn (t &Transformer) raw_selector_field_type(id NodeId) ?u32 {
 			source_type_id('main')
 		}
 		cur_module := if t.cur_module.len > 0 { t.cur_module } else { 'main' }
-		if owner_module != source_type_id(cur_module) { return canonical_id }
+		if owner_module != source_type_id(cur_module)
+			|| source_type_syntax(t.trim_pointer_type(canonical_id)).unqualified() == source_type_syntax(t.trim_pointer_type(raw_type_id)).unqualified() {
+			return canonical_id
+		}
 	}
 	return raw_type_id
 }
