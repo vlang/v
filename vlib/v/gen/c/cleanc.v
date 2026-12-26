@@ -18211,6 +18211,13 @@ fn (mut g FlatGen) fixed_array_len_raw(raw_len string, fallback int) string {
 	if v := g.tc.const_int_value(raw_len, []string{}) {
 		return v.str()
 	}
+	// A type spelling inside sizeof is V syntax, not C: translate it before the
+	// digit-leading shortcut below hands the raw text to the C compiler.
+	if raw_len.contains('sizeof') {
+		if expr := g.fixed_array_len_c_expr(raw_len) {
+			return expr
+		}
+	}
 	clean_len := raw_len.replace('_', '')
 	if clean_len.len > 0 && clean_len[0] >= `0` && clean_len[0] <= `9` {
 		return clean_len
@@ -18239,6 +18246,17 @@ fn (mut g FlatGen) fixed_array_len_c_expr(raw_len string) ?string {
 	mut i := 0
 	for i < clean.len {
 		ch := clean[i]
+		// Keep separators out of C numeric literals without removing underscores
+		// from constant and type names in the same expression.
+		if ch >= `0` && ch <= `9` {
+			for i < clean.len && fixed_array_len_ident_char(clean[i]) {
+				if clean[i] != `_` {
+					out.write_u8(clean[i])
+				}
+				i++
+			}
+			continue
+		}
 		if fixed_array_len_ident_start(ch) {
 			start := i
 			i++
