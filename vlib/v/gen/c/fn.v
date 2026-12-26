@@ -8097,7 +8097,11 @@ fn (mut g FlatGen) gen_deferred_stmts(body_id flat.NodeId) {
 	exit_scope := g.tc.cur_scope
 	g.tc.cur_scope = g.deferred_err_scope(body_id)
 	for i in 0 .. body.children_count {
-		g.gen_node(g.a.child(&body, i))
+		stmt := g.a.child(&body, i)
+		if g.gen_scoped_thread_array_wait_stmt(stmt) {
+			continue
+		}
+		g.gen_node(stmt)
 	}
 	g.tc.cur_scope = exit_scope
 }

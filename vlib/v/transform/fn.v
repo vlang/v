@@ -12504,7 +12504,14 @@ fn (mut t Transformer) lower_runtime_channel_close(base_id NodeId, node Node, pt
 	mut err_values := []NodeId{}
 	if node.children_count > 1 {
 		for i in 1 .. node.children_count {
-			err_values << t.child(node, i)
+			arg := t.child(node, i)
+			// The typed IError array still needs explicit boxing for concrete errors.
+			arg_type := t.normalize_type_alias(t.node_type(arg))
+			err_values << if arg_type in [transform_identity_ierror, transform_identity_builtin_ierror] {
+				arg
+			} else {
+				t.make_cast(transform_identity_ierror, arg, transform_identity_ierror)
+			}
 		}
 	}
 	errs := if err_values.len > 0 {

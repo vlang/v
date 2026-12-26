@@ -12444,6 +12444,11 @@ fn (t &Transformer) escape_aggregate_address_sources(id NodeId, amp_sources map[
 		return []string{}
 	}
 	node := t.a.node(id)
+	// A checked worker joins before this scalar leaves its scope. Its address
+	// does not escape through this argument, even in an inline struct literal.
+	if node.kind == .prefix && node.op == .amp && (node.flags & flat.node_flag_scoped_scalar_borrow) != 0 {
+		return []string{}
+	}
 	if t.escape_scalar_unwrap_consumes_source(id) {
 		// The success value cannot retain the Result's address arguments. The fallback
 		// is independent: it can encode a local address as an integer.

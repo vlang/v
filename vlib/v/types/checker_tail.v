@@ -1413,6 +1413,14 @@ fn (tc &TypeChecker) lvalue_has_write_locked_shared_path(id flat.NodeId) bool {
 }
 
 fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
+	$if ownership ? {
+		// Assigning to a borrowed reference rebinds it; only its container is written.
+		target := tc.a.node(tc.unwrap_paren_expr_id(id))
+		if target.kind != .ident && target.children_count > 0
+			&& tc.ownership_reject_readonly_borrow_write(tc.a.child(target, 0)) {
+			return
+		}
+	}
 	if tc.check_locked_shared_base_lvalue_mutation(id) || tc.shared_array_autolock_lvalue(id) || tc.lvalue_has_write_locked_shared_path(id) {
 		return
 	}
@@ -1971,8 +1979,8 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 				&& child.value in tc.ownership_state().owned_vars {
 				// A direct return of &local can promote local to the heap.
 				for ancestor in visited {
-					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal,
-						.array_init, .map_init] {
+					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal, .array_init,
+						.map_init] {
 						return tc.returned_receiver_local_storage_name(child.value)
 					}
 				}
@@ -15431,6 +15439,12 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			&& fn_node.value in ['clear', 'delete', 'move', 'reserve', 'try_put']
 			&& (info.name.len == 0 || info.name.starts_with('map.'))
 		mutating_receiver := tc.mut_receiver_methods[info.name] || builtin_map_mutating_receiver
+		$if ownership ? {
+			if (mutating_receiver || tc.call_param_is_mut(info, 0))
+				&& tc.ownership_reject_readonly_borrow_write(recv_id) {
+				return
+			}
+		}
 		if mutating_receiver {
 			tc.check_locked_shared_mut_receiver_mutation(recv_id)
 		}
@@ -15638,6 +15652,11 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				tc.ownership_check_node_with_aggregate_consumption_mode(check_arg_id, tc.ownership_should_defer_call_arg_aggregate_consumption(node, info, i), .call_arg)
 			} $else {
 				tc.check_node(check_arg_id)
+			}
+		}
+		$if ownership ? {
+			if info.name == 'chan.close' && tc.ownership_checks_threads() {
+				tc.ownership_check_channel_close_error(check_arg_id)
 			}
 		}
 		multi_arg_type := if !info.is_variadic {
@@ -15900,6 +15919,14 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				|| (info.name.len == 0
 					&& tc.call_value_param_is_mut(&node, param_idx, id))
 		}
+		$if ownership ? {
+			if param_is_mut && tc.ownership_reject_readonly_borrow_write(arg_id) {
+				if has_dsl_scope {
+					tc.pop_scope()
+				}
+				continue
+			}
+		}
 		if param_is_mut && mut_arg_node.is_mut {
 			tc.check_locked_shared_base_lvalue_mutation(arg_id)
 		}
@@ -16142,6 +16169,13 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		mut compatible_interface_value_arg := false
 		mut mutable_interface_impl_arg := false
 		if expected_interface := cast_target_interface(clean_expected_for_interface) {
+			$if ownership ? {
+				if tc.unsafe_depth == 0 && fn_param_is_voidptr_type(actual)
+					&& tc.ownership_scoped_factory_interface(expected_interface.name_id) {
+					tc.record_error(.thread_safety, 'cannot use a raw pointer as a scoped callback factory', arg_id)
+					continue
+				}
+			}
 			allow_mut_receiver := param_is_mut && mut_arg_node.is_mut
 			// A raw pointer is an explicit escape hatch for interface reference
 			// parameters; it does not describe a concrete interface implementer.

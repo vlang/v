@@ -9961,3 +9961,2879 @@ fn main() {
 		assert invalid.output.contains('cannot store `wrapper.factory` because it borrows `inner`'), invalid.output
 	}
 }
+
+fn test_ownership_scoped_atomic_workers_join_before_releasing_borrows() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_worker_atomic', r'
+import sync.arc
+
+struct Job {
+	counter &arc.Atomic[int]
+	delta int
+}
+
+fn add(counter &arc.Atomic[int]) {
+	counter.add(1)
+}
+
+fn add_job(job Job) {
+	job.counter.add(job.delta)
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	{
+		mut workers := []thread{}
+		defer { workers.wait() }
+		for _ in 0 .. 2 {
+			workers << spawn add(&counter)
+			workers << spawn add_job(Job{counter: &counter, delta: 2})
+		}
+	}
+	assert counter.load() == 6
+}
+')
+	assert result.exit_code == 0, result.output
+}
+
+fn test_ownership_scoped_atomic_workers_reject_unverified_pointer_use() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_worker_atomic_escape', r'
+import sync.arc
+
+fn helper(counter &arc.Atomic[int]) {
+	counter.add(1)
+}
+
+fn work(counter &arc.Atomic[int]) {
+	helper(counter)
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	handle := spawn work(&counter)
+	defer { handle.wait() }
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot prove that the scoped thread borrow is used without escaping'), result.output
+}
+
+fn test_ownership_scoped_atomic_workers_reject_detached_or_shorter_lived_borrows() {
+	v3_bin := ownership_compiler
+	for body in ['counter := arc.new_atomic(0); spawn work(&counter)',
+		'mut handles := []thread{}; defer { handles.wait() }; for _ in 0 .. 2 { counter := arc.new_atomic(0); handles << spawn work(&counter) }'] {
+		result := run_ownership_check(v3_bin, 'scoped_worker_atomic_lifetime', '
+import sync.arc
+
+fn work(counter &arc.Atomic[int]) {
+	counter.add(1)
+}
+
+fn main() {
+	${body}
+}
+')
+		assert result.exit_code != 0, result.output
+		reason := if body.starts_with('counter') {
+			'spawn argument requires Sync'
+		} else {
+			'outlives borrowed atomic `counter`'
+		}
+		assert result.output.contains(reason), result.output
+	}
+}
+
+const scoped_mutex_worker_source = '
+import sync.arc
+
+struct Stats {
+	count int
+}
+
+fn increment(stats Stats) arc.MutexUpdate[Stats, int] {
+	return arc.MutexUpdate[Stats, int]{ value: Stats{count: stats.count + 1}, result: stats.count }
+}
+
+fn add(stats Stats, delta int) arc.MutexUpdate[Stats, int] {
+	return arc.MutexUpdate[Stats, int]{ value: Stats{count: stats.count + delta}, result: stats.count }
+}
+
+fn work(stats &arc.Mutex[Stats]) {
+	stats.update(increment)
+}
+'
+
+fn test_ownership_scoped_mutex_workers_join_before_releasing_borrows() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_worker_mutex', scoped_mutex_worker_source + '
+struct Job {
+	stats &arc.Mutex[Stats]
+	delta int
+}
+
+fn run_job(job Job) {
+	job.stats.update_with[int, int](job.delta, add)
+}
+
+fn main() {
+	stats := arc.new_mutex(Stats{})
+	{
+		mut handles := []thread{}
+		defer { handles.wait() }
+		for _ in 0 .. 2 {
+			handles << spawn work(&stats)
+			handles << spawn run_job(Job{stats: &stats, delta: 2})
+		}
+	}
+	assert stats.update(increment) == 6
+}
+')
+	assert result.exit_code == 0, result.output
+}
+
+const scoped_record_worker_source = scoped_mutex_worker_source + '
+struct WorkerState {
+	counter arc.Atomic[int]
+	stats   arc.Mutex[Stats]
+	delta   int
+}
+
+fn new_state() WorkerState {
+	return WorkerState{counter: arc.new_atomic(0), stats: arc.new_mutex(Stats{}), delta: 2}
+}
+
+fn run_worker(state &WorkerState) {
+	delta := state.delta
+	state.counter.add(delta)
+	state.stats.update_with[int, int](delta, add)
+}
+'
+
+fn test_ownership_scoped_workers_borrow_a_record_of_synchronized_handles() {
+	v3_bin := ownership_compiler
+	name := 'scoped_worker_record'
+	result := run_ownership_check_with_flags(v3_bin, name, scoped_record_worker_source + r'
+fn main() {
+	state := new_state()
+	{
+		mut handles := []thread{}
+		defer { handles.wait() }
+		for _ in 0 .. 3 {
+			handles << spawn run_worker(&state)
+		}
+	}
+	{
+		handle := spawn run_worker(&state)
+		defer { handle.wait() }
+	}
+	assert state.counter.load() == 8
+	assert state.stats.update(increment) == 8
+}
+', ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_scoped_worker_record_requires_a_join_within_its_lifetime() {
+	v3_bin := ownership_compiler
+	for body in [
+		'state := new_state(); handle := spawn run_worker(&state); handle.wait()',
+		'mut handles := []thread{}; defer { handles.wait() }; { state := new_state(); handles << spawn run_worker(&state) }',
+	] {
+		result := run_ownership_check(v3_bin, 'scoped_worker_record_lifetime',
+			scoped_record_worker_source + '\nfn main() { ${body} }\n')
+		assert result.exit_code != 0, result.output
+		message := if body.starts_with('state') {
+			'spawn argument requires Sync'
+		} else {
+			'outlives borrowed record `state`'
+		}
+		assert result.output.contains(message), result.output
+	}
+}
+
+fn test_ownership_scoped_worker_record_disallows_borrowed_field_addresses() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_worker_record_field_address',
+		scoped_record_worker_source + r'
+fn read_delta(delta &int) int {
+	return *delta
+}
+
+fn read_state(state &WorkerState) int {
+	return read_delta(&state.delta)
+}
+
+fn main() {
+	state := new_state()
+	handle := spawn read_state(&state)
+	defer { handle.wait() }
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot prove that the scoped thread borrow is used without escaping'), result.output
+}
+
+fn test_ownership_scoped_mutex_workers_reject_unverified_pointer_use() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_worker_mutex_escape', scoped_mutex_worker_source + '
+fn forward(stats &arc.Mutex[Stats]) {
+	work(stats)
+}
+
+fn main() {
+	stats := arc.new_mutex(Stats{})
+	handle := spawn forward(&stats)
+	defer { handle.wait() }
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot prove that the scoped thread borrow is used without escaping'), result.output
+}
+
+fn test_ownership_scoped_mutex_workers_reject_invalid_lifetimes() {
+	v3_bin := ownership_compiler
+	for body, diagnostic in {
+		'stats := arc.new_mutex(Stats{}); spawn work(&stats)':                                                                                     'spawn argument requires Sync'
+		'mut handles := []thread{}; defer { handles.wait() }; for _ in 0 .. 2 { stats := arc.new_mutex(Stats{}); handles << spawn work(&stats) }': 'outlives borrowed mutex `stats`'
+	} {
+		result := run_ownership_check(v3_bin, 'scoped_worker_mutex_lifetime', scoped_mutex_worker_source + '
+fn main() {
+	${body}
+}
+')
+		assert result.exit_code != 0, result.output
+		assert result.output.contains(diagnostic), result.output
+	}
+}
+
+fn test_ownership_scoped_mutex_workers_require_transferable_payloads() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_worker_mutex_payload', r'
+import sync.arc
+
+struct BorrowedStats {
+	count &int
+}
+
+fn read(value BorrowedStats) arc.MutexUpdate[BorrowedStats, int] {
+	return arc.MutexUpdate[BorrowedStats, int]{ value: value, result: *value.count }
+}
+
+fn work(stats &arc.Mutex[BorrowedStats]) {
+	stats.update(read)
+}
+
+fn main() {
+	count := 0
+	stats := arc.new_mutex(BorrowedStats{count: &count})
+	handle := spawn work(&stats)
+	defer { handle.wait() }
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('spawn argument requires Sync'), result.output
+}
+
+fn test_ownership_scoped_thread_joins_before_leaving_scope() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'scoped_thread_join', r'
+fn read_value(value &int, results chan int) {
+	results <- *value
+}
+
+fn launch(results chan int, early bool) {
+	value := 42
+	{
+		worker := spawn read_value(&value, results)
+		defer { worker.wait() }
+		if early {
+			return
+		}
+	}
+	assert value == 42
+}
+
+fn main() {
+	results := chan int{cap: 2}
+	launch(results, true)
+	launch(results, false)
+	assert <-results == 42
+	assert <-results == 42
+	for i in 1 .. 3 {
+		value := i
+		worker := spawn read_value(&value, results)
+		defer { worker.wait() }
+		if i == 1 {
+			continue
+		}
+		break
+	}
+	assert <-results == 1
+	assert <-results == 2
+}
+')
+	assert res.exit_code == 0, res.output
+}
+
+fn test_ownership_scoped_thread_reserves_storage_until_join() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'scoped_thread_access', r'
+fn read_value(value &int) int {
+	return *value
+}
+
+fn main() {
+	value := 42
+	worker := spawn read_value(&value)
+	defer { worker.wait() }
+	println(value)
+	worker.wait()
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('cannot use `value` until scoped thread `worker` has joined'), res.output
+	assert res.output.contains('cannot use scoped thread handle `worker` outside its deferred wait'), res.output
+}
+
+fn test_ownership_scoped_thread_cannot_return_or_capture_the_handle() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'scoped_thread_handle_escape', r'
+fn read_value(value &int) int {
+	return *value
+}
+
+fn launch() thread int {
+	value := 42
+	worker := spawn read_value(&value)
+	defer { worker.wait() }
+	callback := fn [worker] () { worker.wait() }
+	callback()
+	return worker
+}
+
+fn main() {
+	_ := launch()
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.count('cannot use scoped thread handle `worker` outside its deferred wait') == 2, res.output
+}
+
+fn test_ownership_scoped_thread_requires_an_unconditional_lexical_join() {
+	v3_bin := ownership_compiler
+	for cleanup in ['defer(fn) { worker.wait() }', 'if flag { defer { worker.wait() } }'] {
+		res := run_ownership_check(v3_bin, 'scoped_thread_invalid_join', '
+fn read_value(value &int) int {
+	return *value
+}
+
+fn launch(flag bool) {
+	value := 42
+	worker := spawn read_value(&value)
+	${cleanup}
+}
+
+fn main() {
+	launch(true)
+}
+')
+		assert res.exit_code != 0, res.output
+		assert res.output.contains('spawn argument requires Sync'), res.output
+	}
+}
+
+fn test_ownership_scoped_thread_reserves_method_receiver() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'scoped_thread_receiver', r'
+type Number = int
+
+fn (number &Number) read() int {
+	return int(*number)
+}
+
+fn main() {
+	value := Number(42)
+	worker := spawn (&value).read()
+	defer { worker.wait() }
+	assert value == Number(42)
+	worker.wait()
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('cannot use `value` until scoped thread `worker` has joined'), res.output
+	assert res.output.contains('cannot use scoped thread handle `worker` outside its deferred wait'), res.output
+}
+
+fn test_ownership_scoped_thread_accepts_repeated_arguments_to_one_worker() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'scoped_thread_repeated_arguments', r'
+fn sum(left &int, right &int, results chan int) {
+	results <- *left + *right
+}
+
+fn main() {
+	value := 21
+	results := chan int{cap: 1}
+	{
+		worker := spawn sum(&value, &value, results)
+		defer { worker.wait() }
+	}
+	assert <-results == 42
+}
+')
+	assert res.exit_code == 0, res.output
+}
+
+fn test_ownership_scoped_worker_cannot_retain_borrowed_addresses() {
+	v3_bin := ownership_compiler
+	for statement in ['escaped = value', 'escaped = &(*value)', 'retain(value)', 'retain(*value)',
+		'_ := fn [value] () int { return *value }', 'saved = (|| *value + 1)'] {
+		result := run_ownership_check_with_flags(v3_bin, 'scoped_ref_escape', '
+__global escaped &int
+__global saved fn () int
+
+fn retain(value &int) {
+	escaped = value
+}
+
+fn worker(value &int) {
+	${statement}
+}
+
+fn main() {
+	value := 42
+	handle := spawn worker(&value)
+	defer { handle.wait() }
+}
+', ['-ownership', '-enable-globals'])
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('scoped thread borrow is read without escaping'), result.output
+	}
+}
+
+fn test_ownership_scoped_worker_can_pass_a_scalar_copy() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_copy', r'
+fn double(value int) int {
+	return value * 2
+}
+
+fn worker(value &int, results chan int) {
+	copy := *value
+	results <- double(copy)
+}
+
+fn main() {
+	results := chan int{cap: 1}
+	value := 21
+	{
+		handle := spawn worker(&value, results)
+		defer { handle.wait() }
+	}
+	assert <-results == value * 2
+}
+')
+	assert result.exit_code == 0, result.output
+}
+
+fn test_ownership_scoped_worker_borrows_scalar_fields_of_its_argument() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_struct_fields', r'
+struct Job {
+	value &int
+	extra &int
+	increment int
+}
+
+fn worker(job Job, results chan int) {
+	results <- *job.value + *job.extra + job.increment
+}
+
+fn main() {
+	value := 20
+	extra := 21
+	results := chan int{cap: 1}
+	{
+		handle := spawn worker(Job{value: &value, extra: &extra, increment: 1}, results)
+		defer { handle.wait() }
+	}
+	assert <-results == value + extra + 1
+}
+')
+	assert result.exit_code == 0, result.output
+}
+
+fn test_ownership_scoped_worker_captured_fields_cannot_escape() {
+	v3_bin := ownership_compiler
+	for statement in ['escaped = job.value', 'retain(job)', 'job.retain_it()'] {
+		result := run_ownership_check_with_flags(v3_bin, 'scoped_struct_escape', '
+__global escaped &int
+
+struct Job {
+	value &int
+}
+
+fn retain(job Job) {
+	escaped = job.value
+}
+
+fn (job Job) retain_it() {
+	escaped = job.value
+}
+
+fn worker(job Job) {
+	${statement}
+}
+
+fn main() {
+	value := 42
+	handle := spawn worker(Job{value: &value})
+	defer { handle.wait() }
+}
+', ['-ownership', '-enable-globals'])
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('scoped thread borrow is read without escaping'), result.output
+	}
+}
+
+fn test_ownership_scoped_worker_struct_loans_protect_caller_storage() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_struct_loan', r'
+struct Job {
+	value &int
+}
+fn worker(job Job) {
+	assert *job.value == 42
+}
+
+fn main() {
+	value := 42
+	handle := spawn worker(Job{value: &value})
+	defer { handle.wait() }
+	assert value == 42
+	handle.wait()
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot use `value` until scoped thread `handle` has joined'), result.output
+	assert result.output.contains('cannot use scoped thread handle `handle` outside its deferred wait'), result.output
+}
+
+fn test_ownership_scoped_worker_rejects_custom_destructors_for_captured_fields() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check_with_flags(v3_bin, 'scoped_struct_drop', r'
+__global escaped &int
+
+struct Job implements Drop {
+	value &int
+}
+
+fn (mut job Job) drop() {
+	escaped = job.value
+}
+
+fn worker(job Job) {
+	assert *job.value == 42
+}
+
+fn main() {
+	value := 42
+	handle := spawn worker(Job{value: &value})
+	defer { handle.wait() }
+}
+', ['-ownership', '-enable-globals'])
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('spawn argument requires Send: Job.value'), result.output
+}
+
+fn test_ownership_scoped_worker_infers_generic_captured_fields() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_generic_fields', r'
+struct Job[T] {
+	value &T
+}
+
+fn run_job[T](job Job[T], results chan T) {
+	results <- *job.value
+}
+
+fn main() {
+	value := 42
+	results := chan int{cap: 1}
+	{
+		worker := spawn run_job(Job[int]{value: &value}, results)
+		defer { worker.wait() }
+	}
+	assert <-results == value
+}
+')
+	assert result.exit_code == 0, result.output
+}
+
+fn test_ownership_scoped_workers_share_an_immutable_scalar() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_shared_scalar', r'
+struct Job {
+	weight &int
+	number int
+}
+
+fn multiply(job Job, start chan bool, out chan int) {
+	_ = <-start
+	out <- *job.weight * job.number
+}
+
+fn read(weight &int, start chan bool, out chan int) {
+	_ = <-start
+	out <- *weight
+}
+
+fn main() {
+	weight := 7
+	start := chan bool{cap: 2}
+	out := chan int{cap: 2}
+	{
+		first := spawn multiply(Job{weight: &weight, number: 2}, start, out)
+		defer { first.wait() }
+		second := spawn read(&weight, start, out)
+		defer { second.wait() }
+		start <- true
+		start <- true
+	}
+	assert <-out + <-out == 21
+	assert weight == 7
+}
+')
+	assert result.exit_code == 0, result.output
+}
+
+fn test_ownership_scoped_shared_scalar_rejects_ordinary_aliases() {
+	v3_bin := ownership_compiler
+	for stmt in ['_ := &weight', 'third := spawn read(&weight); third.wait()',
+		'third := spawn read(forward(&weight)); defer { third.wait() }'] {
+		result := run_ownership_check(v3_bin, 'scoped_shared_bad_alias', '
+fn read(weight &int) int {
+	return *weight
+}
+
+fn forward(weight &int) &int {
+	return weight
+}
+
+fn main() {
+	weight := 7
+	first := spawn read(&weight)
+	defer { first.wait() }
+	{
+		second := spawn read(&weight)
+		defer { second.wait() }
+	}
+	${stmt}
+}
+')
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot use `weight` until scoped thread `first` has joined'), result.output
+	}
+}
+
+fn test_ownership_scoped_thread_array_joins_all_borrowers() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_thread_array', r'
+struct Job {
+	weight &int
+	factor int
+}
+
+fn work(job Job, ready chan bool, results chan int) bool {
+	_ = <-ready
+	results <- *job.weight * job.factor
+	return true
+}
+
+fn main() {
+	weight := 7
+	ready := chan bool{cap: 3}
+	results := chan int{cap: 3}
+	{
+		mut workers := []thread bool{}
+		defer { workers.wait() }
+		for factor in 1 .. 4 {
+			workers << spawn work(Job{weight: &weight, factor: factor}, ready, results)
+		}
+		for _ in 0 .. 3 {
+			ready <- true
+		}
+	}
+	assert <-results + <-results + <-results == 42
+	assert weight == 7
+}
+')
+	assert result.exit_code == 0, result.output
+}
+
+fn test_ownership_scoped_thread_array_keeps_caller_loans_across_branches() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_thread_array_caller_loan', r'
+fn work(weight &int) {
+	assert *weight == 7
+}
+
+fn run(launch bool) {
+	weight := 7
+	mut workers := []thread{}
+	defer { workers.wait() }
+	for i in 0 .. 2 {
+		if launch {
+			workers << spawn work(&weight)
+			if i == 0 {
+				continue
+			}
+			break
+		}
+	}
+	assert weight == 7
+}
+
+fn main() {
+	run(true)
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot use `weight` until scoped thread `workers` has joined'), result.output
+}
+
+fn test_ownership_scoped_thread_array_rejects_shorter_lived_storage() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_thread_array_local_escape', r'
+fn work(weight &int) {
+	assert *weight == 7
+}
+
+fn main() {
+	mut workers := []thread{}
+	defer { workers.wait() }
+	for factor in 0 .. 3 {
+		weight := factor + 7
+		workers << spawn work(&weight)
+	}
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('scoped thread group `workers` outlives borrowed scalar `weight`'), result.output
+}
+
+fn test_ownership_scoped_thread_array_rejects_extra_handle_uses() {
+	v3_bin := ownership_compiler
+	for statement in ['copy := workers; assert copy.len == 1', 'workers.wait()',
+		'defer(fn) { workers << spawn work(&weight) }'] {
+		result := run_ownership_check(v3_bin, 'scoped_thread_array_handle_escape', '
+fn work(weight &int) {
+	assert *weight == 7
+}
+
+fn main() {
+	weight := 7
+	{
+		mut workers := []thread{}
+		defer { workers.wait() }
+		workers << spawn work(&weight)
+		${statement}
+	}
+}
+')
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('spawn argument requires Sync'), result.output
+	}
+}
+
+fn test_ownership_deferred_thread_wait_drops_results_and_handles() {
+	v3_bin := ownership_compiler
+	name := 'deferred_thread_array_cleanup'
+	result := run_ownership_check_c_only(v3_bin, name, r'
+fn work() int {
+	return 7
+}
+
+fn run(early bool) {
+	mut handles := []thread int{}
+	defer { handles.wait() }
+	handles << spawn work()
+	if early {
+		return
+	}
+}
+
+fn main() {
+	run(true)
+	run(false)
+}
+')
+	assert result.exit_code == 0, result.output
+	path := os.join_path(ownership_work_dir, name, 'out.c')
+	generated := os.read_file(path)!
+	waits := generated.split('__v_thread_arr_wait_i64(handles);')
+	assert waits.len == 3
+	for tail in waits[1..] {
+		results_drop := tail.index('array__free(&(__discarded_owned_') or { -1 }
+		handles_drop := tail.index('array__free(&(handles));') or { -1 }
+		assert results_drop >= 0
+		assert handles_drop > results_drop
+	}
+}
+
+fn write_ownership_module_fixture(name string, main_code string, module_name string, module_code string) string {
+	tmp_dir := os.join_path(ownership_work_dir, name)
+	os.rmdir_all(tmp_dir) or {}
+	os.mkdir_all(tmp_dir) or { panic(err) }
+	module_dir := os.join_path(tmp_dir, module_name)
+	os.mkdir_all(module_dir) or { panic(err) }
+	src := os.join_path(tmp_dir, 'main.v')
+	mod_src := os.join_path(module_dir, '${module_name}.v')
+	os.write_file(src, main_code) or { panic(err) }
+	os.write_file(mod_src, module_code) or { panic(err) }
+	return tmp_dir
+}
+
+fn test_ownership_deferred_thread_wait_drops_handles_in_imported_method() {
+	v3_bin := ownership_compiler
+	tmp := write_ownership_module_fixture('method_deferred_wait', r'
+import worker
+
+fn main() {
+	work := worker.Worker{}
+	work.run(true)
+	work.run(false)
+}
+', 'worker', r'
+module worker
+
+pub struct Worker {}
+
+fn perform() {}
+
+pub fn (receiver Worker) run(early bool) {
+	mut handles := []thread{}
+	defer { handles.wait() }
+	handles << spawn perform()
+	if early {
+		return
+	}
+}
+')
+	src := os.join_path(tmp, 'main.v')
+	out := os.join_path(tmp, 'out.c')
+	for mode in ['-ownership', '-autofree'] {
+		result := os.exec([v3_bin, mode, '-b', 'c', '-o', out, src])
+		assert result.exit_code == 0, result.output
+		generated := os.read_file(out)!
+		waits := generated.split('__v_thread_arr_wait_void(handles);')
+		assert waits.len == 3
+		assert generated.count('array__free(&(handles));') == 2
+		for tail in waits[1..] {
+			assert tail.contains('array__free(&(handles));')
+		}
+	}
+}
+
+fn test_ownership_scoped_worker_releases_discarded_owned_result() {
+	name := 'scoped_thread_discard_result'
+	result := run_ownership_check_c_only(ownership_compiler, name, r'
+fn work(value &int) []int {
+	count := *value
+	return [count]
+}
+
+fn launch(early bool) {
+	scoped_count := 3
+	worker := spawn work(&scoped_count)
+	defer { worker.wait() }
+	if early {
+		return
+	}
+}
+
+fn main() {
+	launch(true)
+	launch(false)
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c'))!
+	assert !generated.contains('scoped_count = (i64*)(memdup(')
+	waits := generated.split(' = __v_thread_join(__twthread')
+	assert waits.len == 3
+	for tail in waits[1..] {
+		assert tail.contains('array__free(&(__discarded_owned_')
+	}
+}
+
+fn test_ownership_scoped_worker_keeps_repeated_scalar_borrows_on_stack() {
+	name := 'scoped_thread_scalar_stack'
+	result := run_ownership_check_c_only(ownership_compiler, name, r'
+struct Job {
+	value &int
+}
+
+fn read(job Job, again &int) {
+	assert *job.value == *again
+}
+
+fn main() {
+	mut workers := []thread{}
+	defer { workers.wait() }
+	scoped_weight := 42
+	workers << spawn read(Job{value: &scoped_weight}, &scoped_weight)
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c'))!
+	assert generated.contains('i64 scoped_weight = 42;')
+}
+
+fn test_ownership_scoped_worker_drops_single_result_exactly_once() {
+	name := 'scoped_thread_single_result_drop'
+	result := run_ownership_check(ownership_compiler, name, r'
+struct ResultItem implements Drop {
+	dropped chan int
+	count int
+}
+
+fn (mut item ResultItem) drop() {
+	item.dropped <- item.count
+}
+
+fn work(value &int, dropped chan int) ResultItem {
+	count := *value
+	return ResultItem{ dropped: dropped, count: count }
+}
+
+fn main() {
+	dropped := chan int{cap: 2}
+	{
+		value := 3
+		t := spawn work(&value, dropped)
+		defer { t.wait() }
+	}
+	mut count := 0
+	assert dropped.try_pop(mut count) == .success
+	assert count == 3
+	assert dropped.try_pop(mut count) == .not_ready
+}
+')
+	assert result.exit_code == 0, result.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_scoped_worker_keeps_other_address_uses() {
+	name := 'scoped_thread_separate_escape'
+	result := run_ownership_check_c_only(ownership_compiler, name, r'
+fn read(value &int) {
+	assert *value == 42
+}
+
+fn borrow_after() &int {
+	scoped_value := 42
+	{
+		task := spawn read(&scoped_value)
+		defer { task.wait() }
+	}
+	return &scoped_value
+}
+
+fn main() {
+	ptr := borrow_after()
+	assert *ptr == 42
+}
+')
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c'))!
+	assert generated.contains('scoped_value = (i64*)(memdup(')
+	assert generated.contains('return scoped_value;')
+}
+
+fn test_ownership_scoped_worker_array_joins_before_later_local_drops() {
+	result := run_ownership_check_c_only(ownership_compiler, 'scoped_worker_later_local', r'
+import sync.arc
+
+fn work(counter &arc.Atomic[int]) {
+	counter.add(1)
+}
+
+fn run(early bool) {
+	mut handles := []thread{}
+	defer { handles.wait() }
+	counter := arc.new_atomic(0)
+	handles << spawn work(&counter)
+	if early {
+		return
+	}
+}
+
+fn main() {
+	run(true)
+	run(false)
+}
+')
+	assert result.exit_code == 0, result.output
+	path := os.join_path(ownership_work_dir, 'scoped_worker_later_local', 'out.c')
+	generated := os.read_file(path)!
+	waits := generated.split('__v_thread_arr_wait_void(handles);')
+	assert waits.len == 3
+	for tail in waits[1..] {
+		free := tail.index('array__free(&(handles));') or { -1 }
+		drop := tail.index('arc__Atomic_int__drop(&(') or { -1 }
+		assert free >= 0
+		assert drop > free
+	}
+}
+
+fn test_ownership_checks_thread_capabilities_in_generic_bounds() {
+	v3_bin := ownership_compiler
+	good := run_ownership_check(v3_bin, 'thread_bounds_valid', r'
+import sync.thread
+import sync.arc
+import cell
+
+fn consume[T thread.Transferable](input T) T {
+	return input
+}
+
+fn share[T thread.Shareable](input T) arc.Arc[T] {
+	return arc.new(consume(input))
+}
+
+fn worker(value arc.Arc[string]) int {
+	return value.get().len
+}
+
+fn main() {
+	assert consume(7) == 7
+	_ = consume(cell.RefCell[int]{})
+	owner := share("hello".to_owned())
+	handle := spawn worker(owner)
+	assert handle.wait() == 5
+}
+')
+	assert good.exit_code == 0, good.output
+
+	bad := run_ownership_check(v3_bin, 'thread_bounds_invalid', r'
+import sync.thread as transport
+import cell
+
+struct Borrowed {
+	ptr &int
+}
+
+fn consume[T transport.Transferable](input T) T {
+	return input
+}
+
+fn share[T transport.Shareable](input T) T {
+	return input
+}
+
+fn main() {
+	number := 7
+	_ = consume(Borrowed{ptr: &number})
+	_ = share(cell.RefCell[int]{})
+	f := consume[Borrowed]
+	_ = f(Borrowed{ptr: &number})
+}
+')
+	assert bad.exit_code != 0, bad.output
+	assert bad.output.count('does not satisfy `transport.Transferable`: Borrowed.ptr contains &int') == 2, bad.output
+	assert bad.output.contains('does not satisfy `transport.Shareable`: cell.RefCell has unsynchronized borrow state'), bad.output
+
+	forward := run_ownership_check(v3_bin, 'thread_bounds_forward', r'
+import sync.thread
+
+fn share[T thread.Shareable](input T) T {
+	return input
+}
+
+fn forward[T thread.Transferable](input T) T {
+	return share(input)
+}
+
+fn main() {}
+')
+	assert forward.exit_code != 0, forward.output
+	assert forward.output.contains('needs `T` to satisfy `thread.Shareable`'), forward.output
+}
+
+const scoped_mut_callback_fixture = r'
+import sync.arc
+import sync.thread as transport
+
+struct ScopedVisitor implements Drop {
+	counter &arc.Atomic[int]
+}
+
+pub fn (mut visitor ScopedVisitor) call(delta int) int {
+	return visitor.counter.add(delta)
+}
+
+fn (mut visitor ScopedVisitor) drop() {
+	visitor.counter.add(1)
+}
+'
+
+fn test_ownership_scoped_mut_callback_joins_before_releasing_owned_state() {
+	v3_bin := ownership_compiler
+	name := 'scoped_mut_callback_join'
+	source := scoped_mut_callback_fixture + r'
+fn main() {
+	counter := arc.new_atomic(0)
+	{
+		callback := transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+			counter: &counter
+		})
+		handle := spawn transport.invoke_scoped_mut_callback(callback, 2)
+		defer { handle.wait() }
+	}
+	assert counter.load() == 3
+	{
+		mut handles := []thread int{}
+		defer { handles.wait() }
+		for _ in 0 .. 4 {
+			handles << spawn transport.invoke_scoped_mut_callback(
+				transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+					counter: &counter
+				}), 2)
+		}
+	}
+	assert counter.load() == 15
+}
+'
+	result := run_ownership_check_with_flags(v3_bin, name, source, ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+
+	autofree := run_ownership_check_with_flags(v3_bin, name, source, ['-ownership', '-autofree'])
+	assert autofree.exit_code != 0, autofree.output
+	assert autofree.output.contains('scoped mutable callbacks require ownership moves'), autofree.output
+}
+
+fn test_ownership_scoped_mut_callback_requires_the_join_to_bound_its_payload() {
+	v3_bin := ownership_compiler
+	call := 'transport.invoke_scoped_mut_callback(transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{counter: &counter}), 2)'
+	for body in [
+		'counter := arc.new_atomic(0); spawn ${call}',
+		'counter := arc.new_atomic(0); go ${call}',
+		'mut handles := []thread int{}; defer { handles.wait() }; for _ in 0 .. 2 { counter := arc.new_atomic(0); handles << spawn ${call} }',
+	] {
+		result := run_ownership_check(v3_bin, 'scoped_mut_callback_lifetime',
+			scoped_mut_callback_fixture + '\nfn main() { ${body} }\n')
+		assert result.exit_code != 0, result.output
+		reason := if body.starts_with('mut handles') {
+			'outlives borrowed atomic `counter`'
+		} else {
+			'scoped callbacks require a checked invocation with a deferred join'
+		}
+		assert result.output.contains(reason), result.output
+	}
+}
+
+fn test_ownership_scoped_mut_callbacks_reborrow_through_adjacent_bindings() {
+	v3_bin := ownership_compiler
+	name := 'scoped_mut_callback_named_reborrow'
+	source := scoped_mut_callback_fixture + r'
+fn main() {
+	counter := arc.new_atomic(0)
+	{
+		first := spawn transport.invoke_scoped_mut_callback(
+			transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+				counter: &counter
+			}), 2)
+		defer { first.wait() }
+		callback := (transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+			counter: &counter
+		}))
+		second := spawn transport.invoke_scoped_mut_callback((callback), 3)
+		defer { second.wait() }
+	}
+	assert counter.load() == 7
+	{
+		mut handles := []thread int{}
+		defer { handles.wait() }
+		handles << spawn transport.invoke_scoped_mut_callback(
+			transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+				counter: &counter
+			}), 2)
+		callback := transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+			counter: &counter
+		})
+		handles << spawn transport.invoke_scoped_mut_callback(callback, 3)
+	}
+	assert counter.load() == 14
+}
+'
+	result := run_ownership_check_with_flags(v3_bin, name, source, ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_scoped_mut_callback_named_reborrow_requires_adjacent_joined_use() {
+	v3_bin := ownership_compiler
+	for body in [
+		'second := spawn transport.invoke_scoped_mut_callback(callback, 3); second.wait()',
+		'println(0); second := spawn transport.invoke_scoped_mut_callback(callback, 3); defer { second.wait() }',
+		'_ = callback',
+	] {
+		result := run_ownership_check(v3_bin, 'scoped_mut_callback_named_reborrow_rejected',
+			scoped_mut_callback_fixture + r'
+fn main() {
+	counter := arc.new_atomic(0)
+	first := spawn transport.invoke_scoped_mut_callback(
+		transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{counter: &counter}), 2)
+	defer { first.wait() }
+	callback := transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{counter: &counter})
+' + body + '\n}\n')
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot use `counter` until scoped thread `first` has joined'), result.output
+	}
+}
+
+fn test_ownership_scoped_mut_callback_cannot_move_to_an_unchecked_worker() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_mut_callback_unchecked_worker',
+		scoped_mut_callback_fixture + "
+fn other_worker['scope](callback transport.ScopedMutCallback['scope, int, int]) int {
+	return transport.invoke_scoped_mut_callback(callback, 1)
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	handle := spawn other_worker(
+		transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+			counter: &counter
+		}))
+	defer { handle.wait() }
+}
+")
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('scoped callbacks require a checked invocation with a deferred join'), result.output
+}
+
+fn test_ownership_scoped_mut_callback_checks_the_call_and_destructor() {
+	v3_bin := ownership_compiler
+	for body in [
+		scoped_mut_callback_fixture.replace('return visitor.counter.add(delta)',
+			'return use_counter(visitor.counter, delta)'),
+		scoped_mut_callback_fixture.replace('visitor.counter.add(1)',
+			'use_counter(visitor.counter, 1)'),
+	] {
+		result := run_ownership_check(v3_bin, 'scoped_mut_callback_escape', body + r'
+fn use_counter(counter &arc.Atomic[int], delta int) int {
+	return counter.add(delta)
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	handle := spawn transport.invoke_scoped_mut_callback(
+		transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+			counter: &counter
+		}), 2)
+	defer { handle.wait() }
+}
+')
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('scoped callbacks require a checked invocation with a deferred join'), result.output
+	}
+}
+
+fn test_ownership_scoped_mut_callback_move_keeps_the_active_loan() {
+	v3_bin := ownership_compiler
+	for access in ['counter.load()', 'transport.invoke_scoped_mut_callback(callback, 3)'] {
+		source := scoped_mut_callback_fixture + "
+fn main() {
+	counter := arc.new_atomic(0)
+	callback := transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+		counter: &counter
+	})
+	handle := spawn transport.invoke_scoped_mut_callback(callback, 2)
+	defer { handle.wait() }
+	${access}
+}
+"
+		result := run_ownership_check(v3_bin, 'scoped_mut_callback_move', source)
+		assert result.exit_code != 0, result.output
+		reason := if access.starts_with('counter') {
+			'cannot use `counter` until scoped thread `handle` has joined'
+		} else {
+			'use of moved value: `callback`'
+		}
+		assert result.output.contains(reason), result.output
+	}
+}
+
+const scoped_callback_factory_fixture = scoped_mut_callback_fixture + "
+struct ConcreteVisitorFactory['scope] {
+	counter &'scope arc.Atomic[int]
+}
+
+fn (mut factory ConcreteVisitorFactory['scope]) create() transport.ScopedMutCallback['scope, int, int] {
+	return transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+		counter: factory.counter
+	})
+}
+"
+
+fn test_ownership_scoped_callback_factory_joins_and_drops_fresh_boxes() {
+	v3_bin := ownership_compiler
+	name := 'scoped_callback_factory_join'
+	source := scoped_callback_factory_fixture + "
+fn run['scope](mut factory ConcreteVisitorFactory['scope]) {
+	for _ in 0 .. 3 {
+		visitor := factory.create()
+		handle := spawn transport.invoke_scoped_mut_callback(visitor, 1)
+		defer { handle.wait() }
+	}
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	mut first := ConcreteVisitorFactory['scope]{counter: &counter}
+	run(mut first)
+	assert counter.load() == 6
+	{
+		mut second := ConcreteVisitorFactory['scope]{counter: &counter}
+		mut handles := []thread int{}
+		defer { handles.wait() }
+		handles << spawn transport.invoke_scoped_mut_callback(first.create(), 2)
+		visitor := second.create()
+		handles << spawn transport.invoke_scoped_mut_callback(visitor, 3)
+	}
+	assert counter.load() == 13
+}
+"
+	result := run_ownership_check_with_flags(v3_bin, name, source, ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_scoped_callback_factory_requires_a_visible_fresh_box_and_safe_methods() {
+	v3_bin := ownership_compiler
+	for fixture in [
+		scoped_callback_factory_fixture.replace('counter: factory.counter',
+			'counter: forward_counter(factory.counter)'),
+		scoped_callback_factory_fixture.replace('visitor.counter.add(1)',
+			'forward_counter(visitor.counter).add(1)'),
+	] {
+		source := fixture + "
+fn forward_counter(counter &arc.Atomic[int]) &arc.Atomic[int] {
+	return counter
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	mut factory := ConcreteVisitorFactory['scope]{counter: &counter}
+	handle := spawn transport.invoke_scoped_mut_callback(factory.create(), 1)
+	defer { handle.wait() }
+}
+"
+		result := run_ownership_check(v3_bin, 'scoped_callback_factory_unproven', source)
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('scoped callbacks require a checked invocation with a deferred join'), result.output
+	}
+}
+
+fn test_ownership_scoped_callback_factory_keeps_the_receiver_and_referent_live() {
+	v3_bin := ownership_compiler
+	for use in ['_ := factory.create()', 'drop_owned(counter)'] {
+		source := scoped_callback_factory_fixture + "
+fn main() {
+	counter := arc.new_atomic(0)
+	mut factory := ConcreteVisitorFactory['scope]{counter: &counter}
+	visitor := factory.create()
+	handle := spawn transport.invoke_scoped_mut_callback(visitor, 2)
+	defer { handle.wait() }
+	" + use + '\n}\n'
+		result := run_ownership_check(v3_bin, 'scoped_callback_factory_live', source)
+		assert result.exit_code != 0, result.output
+		reason := if use.starts_with('_') {
+			'cannot use `factory` until scoped thread `handle` has joined'
+		} else {
+			'because `counter` is borrowed by `factory.counter`'
+		}
+		assert result.output.contains(reason), result.output
+	}
+}
+
+fn test_ownership_scoped_callback_factory_group_cannot_outlive_the_receiver() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'scoped_callback_factory_group_scope',
+		scoped_callback_factory_fixture + "
+fn main() {
+	counter := arc.new_atomic(0)
+	mut handles := []thread int{}
+	defer { handles.wait() }
+	for _ in 0 .. 2 {
+		mut factory := ConcreteVisitorFactory['scope]{counter: &counter}
+		handles << spawn transport.invoke_scoped_mut_callback(factory.create(), 1)
+	}
+}
+")
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('outlives borrowed atomic `factory`'), result.output
+}
+
+const abstract_scoped_callback_factory_fixture = scoped_callback_factory_fixture + "
+interface VisitorFactory['scope] {
+mut:
+	create() transport.ScopedMutCallback['scope, int, int]
+}
+"
+
+fn test_ownership_abstract_scoped_callback_factory_reborrows_through_join() {
+	v3_bin := ownership_compiler
+	name := 'abstract_scoped_callback_factory_join'
+	source := abstract_scoped_callback_factory_fixture + "
+struct OtherVisitorFactory['scope] {
+	counter &'scope arc.Atomic[int]
+}
+
+fn (mut factory OtherVisitorFactory['scope]) create() transport.ScopedMutCallback['scope, int, int] {
+	return transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+		counter: factory.counter
+	})
+}
+
+fn run['scope](mut factory VisitorFactory['scope], count int) {
+	mut handles := []thread int{}
+	defer { handles.wait() }
+	for _ in 0 .. count {
+		visitor := factory.create()
+		handles << spawn transport.invoke_scoped_mut_callback(visitor, 1)
+	}
+	first := factory.create()
+	handles << spawn transport.invoke_scoped_mut_callback(first, 2)
+	handles << spawn transport.invoke_scoped_mut_callback(factory.create(), 3)
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	mut first := ConcreteVisitorFactory['scope]{counter: &counter}
+	mut second := OtherVisitorFactory['scope]{counter: &counter}
+	run(mut first, 4)
+	run(mut second, 2)
+	assert counter.load() == 26
+}
+"
+	result := run_ownership_check_with_flags(v3_bin, name, source, ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_abstract_scoped_callback_factory_rejects_unverified_implementations() {
+	v3_bin := ownership_compiler
+	bad := abstract_scoped_callback_factory_fixture.replace('visitor.counter.add(1)',
+		'forward_counter(visitor.counter).add(1)')
+	for convert in ['run(mut concrete)', 'mut erased := VisitorFactory(concrete); run(mut erased)'] {
+		source := bad + "
+fn forward_counter(counter &arc.Atomic[int]) &arc.Atomic[int] {
+	return counter
+}
+fn run['scope](mut factory VisitorFactory['scope]) {
+	handle := spawn transport.invoke_scoped_mut_callback(factory.create(), 1)
+	defer { handle.wait() }
+}
+fn main() {
+	counter := arc.new_atomic(0)
+	mut concrete := ConcreteVisitorFactory['scope]{counter: &counter}
+" + convert + '\n}\n'
+		result := run_ownership_check(v3_bin, 'abstract_scoped_callback_factory_bad_impl', source)
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot implement scoped callback factory method `create`'), result.output
+	}
+}
+
+fn test_ownership_abstract_scoped_callback_factory_requires_contract_through_erasure() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'abstract_scoped_callback_factory_unchecked_interface',
+		abstract_scoped_callback_factory_fixture + "
+interface PlainFactory {
+mut:
+	create() transport.ScopedMutCallback[int, int]
+}
+
+fn use_checked['scope](mut factory VisitorFactory['scope]) {
+	handle := spawn transport.invoke_scoped_mut_callback(factory.create(), 1)
+	defer { handle.wait() }
+}
+
+fn forward(mut factory PlainFactory) {
+	use_checked(mut factory)
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	mut factory := ConcreteVisitorFactory['scope]{counter: &counter}
+	forward(mut factory)
+}
+")
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot implement scoped callback factory method `create`'), result.output
+}
+
+fn test_ownership_abstract_scoped_callback_factory_reserves_other_receiver_access() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'abstract_scoped_callback_factory_receiver',
+		abstract_scoped_callback_factory_fixture + "
+fn run['scope](mut factory VisitorFactory['scope]) {
+	handle := spawn transport.invoke_scoped_mut_callback(factory.create(), 1)
+	defer { handle.wait() }
+	_ := &factory
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	mut factory := ConcreteVisitorFactory['scope]{counter: &counter}
+	run(mut factory)
+}
+")
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot use `factory` until scoped thread `handle` has joined'), result.output
+}
+
+fn test_ownership_abstract_scoped_callback_factory_conflicts_with_an_existing_alias() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'abstract_scoped_callback_factory_alias',
+		abstract_scoped_callback_factory_fixture + "
+fn run['scope](mut factory VisitorFactory['scope]) {
+	alias := &factory
+	handle := spawn transport.invoke_scoped_mut_callback(factory.create(), 1)
+	defer { handle.wait() }
+	_ = alias
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	mut factory := ConcreteVisitorFactory['scope]{counter: &counter}
+	run(mut factory)
+}
+")
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('previous borrow by `alias`'), result.output
+}
+
+fn test_ownership_abstract_scoped_callback_factory_rejects_raw_pointer_arguments() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'abstract_scoped_callback_factory_raw',
+		abstract_scoped_callback_factory_fixture + "
+fn need_factory['scope](_ &VisitorFactory['scope]) {}
+
+fn forward(ptr voidptr) {
+	need_factory(ptr)
+}
+
+fn main() {}
+")
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot use a raw pointer as a scoped callback factory'), result.output
+}
+
+const scoped_callback_worker_fixture = abstract_scoped_callback_factory_fixture + "
+fn visit_one['scope](mut visitor transport.ScopedMutCallback['scope, int, int], delta int) int {
+	return visitor.call(delta)
+}
+
+struct Walker {
+	delta int
+}
+
+fn (walker Walker) clone() Walker {
+	return Walker{delta: walker.delta}
+}
+
+fn (walker Walker) visit['scope](mut visitor transport.ScopedMutCallback['scope, int, int], delta int) int {
+	return visit_one(mut visitor, delta)
+}
+
+fn walk_worker['scope](walker Walker, visitor_in transport.ScopedMutCallback['scope, int, int], early bool) int {
+	if early {
+		return 0
+	}
+	mut visitor := visitor_in
+	mut result := 0
+	for _ in 0 .. 3 {
+		result = walker.visit(mut visitor, walker.delta)
+	}
+	return result
+}
+"
+
+fn test_ownership_scoped_callback_worker_calls_a_visitor_repeatedly() {
+	v3_bin := ownership_compiler
+	name := 'scoped_callback_worker_calls'
+	result := run_ownership_check_with_flags(v3_bin, name, scoped_callback_worker_fixture + "
+fn run['scope](mut factory VisitorFactory['scope], walker Walker) {
+	mut first := factory.create()
+	walker.visit(mut first, 1)
+	mut handles := []thread int{}
+	defer { handles.wait() }
+	handles << spawn walk_worker(walker.clone(), first, false)
+	for _ in 0 .. 2 {
+		visitor := factory.create()
+		handles << spawn walk_worker(walker.clone(), visitor, false)
+	}
+	handles << spawn walk_worker(walker.clone(), factory.create(), true)
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	mut factory := ConcreteVisitorFactory['scope]{counter: &counter}
+	run(mut factory, Walker{delta: 2})
+	assert counter.load() == 23
+}
+", ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_scoped_callback_worker_accepts_inline_boxes_in_a_group() {
+	v3_bin := ownership_compiler
+	name := 'scoped_callback_worker_inline'
+	result := run_ownership_check_with_flags(v3_bin, name, scoped_callback_worker_fixture + r'
+fn main() {
+	counter := arc.new_atomic(0)
+	{
+		mut handles := []thread int{}
+		defer { handles.wait() }
+		handles << spawn walk_worker(Walker{delta: 2},
+			transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+				counter: &counter
+			}), false)
+		handles << spawn walk_worker(Walker{delta: 3},
+			transport.new_scoped_mut_callback[int, int, ScopedVisitor](ScopedVisitor{
+				counter: &counter
+			}), false)
+	}
+	assert counter.load() == 17
+}
+', ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_scoped_callback_worker_rejects_an_unchecked_helper_or_cleanup() {
+	v3_bin := ownership_compiler
+	for fixture in [
+		scoped_callback_worker_fixture.replace('return visitor.call(delta)', '_ = &visitor; return visitor.call(delta)'),
+		scoped_callback_worker_fixture.replace("fn walk_worker['scope]", "@[manualfree]\nfn walk_worker['scope]"),
+	] {
+		result := run_ownership_check(v3_bin, 'scoped_callback_worker_escape', fixture + "
+fn run['scope](mut factory VisitorFactory['scope]) {
+	handle := spawn walk_worker(Walker{delta: 1}, factory.create(), false)
+	defer { handle.wait() }
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	mut factory := ConcreteVisitorFactory['scope]{counter: &counter}
+	run(mut factory)
+}
+")
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('scoped callbacks require a checked invocation with a deferred join'), result.output
+	}
+}
+
+fn test_ownership_scoped_callback_worker_requires_original_box_and_join() {
+	v3_bin := ownership_compiler
+	for schedule in [
+		'first = factory.create(); handle := spawn walk_worker(Walker{delta: 1}, first, false); defer { handle.wait() }',
+		'spawn walk_worker(Walker{delta: 1}, first, false)',
+	] {
+		result := run_ownership_check(v3_bin, 'scoped_callback_worker_move',
+			scoped_callback_worker_fixture + "
+fn run['scope](mut factory VisitorFactory['scope]) {
+	mut first := factory.create()
+" + schedule + '\n}\n' + "
+fn main() {
+	counter := arc.new_atomic(0)
+	mut factory := ConcreteVisitorFactory['scope]{counter: &counter}
+	run(mut factory)
+}
+")
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot move `first` because it borrows `factory`'), result.output
+	}
+}
+
+const scoped_factory_pool_fixture = "
+import sync.arc
+import sync.thread as transport
+
+struct PoolJob {
+	label string
+}
+
+struct PoolVisitor implements Drop {
+	counter &arc.Atomic[int]
+	job PoolJob
+}
+
+pub fn (mut visitor PoolVisitor) call(delta int) int {
+	return visitor.counter.add(delta + visitor.job.label.len)
+}
+
+fn (mut visitor PoolVisitor) drop() {
+	visitor.counter.add(1)
+}
+
+interface PoolFactory['scope] {
+mut:
+	create() transport.ScopedMutCallback['scope, int, int]
+}
+
+struct JobFactory['scope] {
+	counter &'scope arc.Atomic[int]
+mut:
+	jobs []PoolJob
+}
+
+fn (mut factory JobFactory['scope]) create() transport.ScopedMutCallback['scope, int, int] {
+	return transport.new_scoped_mut_callback[int, int, PoolVisitor](PoolVisitor{
+		counter: factory.counter
+		job: factory.jobs.pop()
+	})
+}
+
+fn visit_job['scope](visitor_in transport.ScopedMutCallback['scope, int, int]) {
+	mut visitor := visitor_in
+	for _ in 0 .. 2 {
+		visitor.call(1)
+	}
+}
+
+fn run['scope](mut factory PoolFactory['scope]) {
+	mut handles := []thread{}
+	defer { handles.wait() }
+	for _ in 0 .. 3 {
+		visitor := factory.create()
+		handles << spawn visit_job(visitor)
+	}
+}
+"
+
+fn test_ownership_scoped_factory_pool_moves_disjoint_owned_jobs() {
+	v3_bin := ownership_compiler
+	name := 'scoped_factory_pool_jobs'
+	result := run_ownership_check_with_flags(v3_bin, name, scoped_factory_pool_fixture + '
+fn main() {
+	counter := arc.new_atomic(0)
+	mut factory := JobFactory[\'scope]{
+		counter: &counter
+		jobs: [
+			PoolJob{label: "keep".clone()},
+			PoolJob{label: "xy".clone()},
+			PoolJob{label: "abc".clone()},
+			PoolJob{label: "d".clone()},
+		]
+	}
+	run(mut factory)
+	assert counter.load() == 21
+	assert factory.jobs.len == 1
+	assert factory.jobs[0].label == "keep"
+}
+', ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_scoped_factory_pool_rejects_overlapping_or_opaque_storage() {
+	v3_bin := ownership_compiler
+	for field in ['nested Nested', 'nested arc.Arc[Nested]', 'native voidptr'] {
+		fixture := scoped_factory_pool_fixture.replace('struct PoolJob {',
+			'struct Nested { value arc.Atomic[int] }\nstruct PoolJob {\n\t${field}')
+		result := run_ownership_check(v3_bin, 'scoped_factory_pool_overlap', fixture + "
+fn main() {
+	counter := arc.new_atomic(0)
+	mut factory := JobFactory['scope]{counter: &counter, jobs: []PoolJob{}}
+	run(mut factory)
+}
+")
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot implement scoped callback factory method `create`'), result.output
+	}
+}
+
+fn test_ownership_scoped_factory_pool_requires_builtin_pop_and_mutable_contract() {
+	v3_bin := ownership_compiler
+	for fixture in [
+		scoped_factory_pool_fixture + r'
+fn (mut jobs []PoolJob) pop() PoolJob {
+	return PoolJob{label: "replacement"}
+}
+',
+		scoped_factory_pool_fixture.replace("interface PoolFactory['scope] {\nmut:",
+			"interface PoolFactory['scope] {"),
+	] {
+		result := run_ownership_check(v3_bin, 'scoped_factory_pool_contract', fixture + "
+fn main() {
+	counter := arc.new_atomic(0)
+	mut factory := JobFactory['scope]{counter: &counter, jobs: []PoolJob{}}
+	run(mut factory)
+}
+")
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot implement scoped callback factory method `create`'), result.output
+	}
+}
+
+const scoped_callback_record_fixture = "
+import sync.arc
+import sync.thread as transport
+
+struct VisitorState {
+	count arc.Atomic[int]
+	stats arc.Mutex[int]
+	step int
+}
+
+struct RecordVisitor implements Drop {
+	state &VisitorState
+}
+
+fn add_stats(total int, amount int) arc.MutexUpdate[int, int] {
+	return arc.MutexUpdate[int, int]{value: total + amount, result: total + amount}
+}
+
+pub fn (mut visitor RecordVisitor) call(delta int) int {
+	step := visitor.state.step
+	visitor.state.stats.update_with(step * delta, add_stats)
+	return visitor.state.count.add(1)
+}
+
+fn (mut visitor RecordVisitor) drop() {
+	visitor.state.stats.update_with(1, add_stats)
+	visitor.state.count.add(1)
+}
+
+interface RecordFactory['scope] {
+mut:
+	create() transport.ScopedMutCallback['scope, int, int]
+}
+
+struct VisitorFactory['scope] {
+	state &'scope VisitorState
+}
+
+fn (mut factory VisitorFactory['scope]) create() transport.ScopedMutCallback['scope, int, int] {
+	return transport.new_scoped_mut_callback[int, int, RecordVisitor](RecordVisitor{
+		state: factory.state
+	})
+}
+
+fn visit_record['scope](callback transport.ScopedMutCallback['scope, int, int]) {
+	mut visitor := callback
+	visitor.call(1)
+	visitor.call(1)
+}
+
+fn run['scope](mut factory RecordFactory['scope]) {
+	mut handles := []thread{}
+	defer { handles.wait() }
+	for _ in 0 .. 3 {
+		handles << spawn visit_record(factory.create())
+	}
+}
+"
+
+fn test_ownership_scoped_callback_records_borrow_synchronized_state() {
+	v3_bin := ownership_compiler
+	name := 'scoped_callback_record'
+	result := run_ownership_check_with_flags(v3_bin, name, scoped_callback_record_fixture + "
+fn main() {
+	state := VisitorState{count: arc.new_atomic(0), stats: arc.new_mutex(0), step: 2}
+	{
+		mut factory := VisitorFactory['scope]{state: &state}
+		run(mut factory)
+	}
+	{
+		callback := transport.new_scoped_mut_callback[int, int, RecordVisitor](RecordVisitor{
+			state: &state
+		})
+		handle := spawn transport.invoke_scoped_mut_callback(callback, 1)
+		defer { handle.wait() }
+	}
+	assert state.count.load() == 11
+	assert state.stats.update_with(0, add_stats) == 18
+}
+", ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_scoped_callback_records_reject_escaping_state() {
+	v3_bin := ownership_compiler
+	for use, escape in {
+		'step := visitor.state.step':                    '_ = &visitor.state.step; step := visitor.state.step'
+		'return visitor.state.count.add(1)':             '_ = visitor.state; return visitor.state.count.add(1)'
+		'visitor.state.stats.update_with(1, add_stats)': '_ = &visitor.state.stats; visitor.state.stats.update_with(1, add_stats)'
+	} {
+		source := scoped_callback_record_fixture.replace(use, escape) + "
+fn main() {
+	state := VisitorState{count: arc.new_atomic(0), stats: arc.new_mutex(0), step: 2}
+	mut factory := VisitorFactory['scope]{state: &state}
+	run(mut factory)
+}
+"
+		result := run_ownership_check(v3_bin, 'scoped_callback_record_escape', source)
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot implement scoped callback factory method `create`'), result.output
+	}
+}
+
+const scoped_factory_record_pool_fixture = "
+import sync.arc
+import sync.thread as transport
+
+struct RecordPoolState {
+	calls arc.Atomic[int]
+	stats arc.Mutex[int]
+}
+
+struct RecordPoolJob {
+	label string
+}
+
+struct RecordPoolVisitor implements Drop {
+	state &RecordPoolState
+	job RecordPoolJob
+}
+
+fn add_record_pool_stats(total int, amount int) arc.MutexUpdate[int, int] {
+	return arc.MutexUpdate[int, int]{ value: total + amount, result: total + amount }
+}
+
+pub fn (mut visitor RecordPoolVisitor) call(delta int) int {
+	visitor.state.stats.update_with(delta + visitor.job.label.len, add_record_pool_stats)
+	return visitor.state.calls.add(1)
+}
+
+fn (mut visitor RecordPoolVisitor) drop() {
+	visitor.state.stats.update_with(1, add_record_pool_stats)
+	visitor.state.calls.add(1)
+}
+
+interface RecordPoolFactory['scope] {
+mut:
+	create() transport.ScopedMutCallback['scope, int, int]
+}
+
+struct RecordJobFactory['scope] {
+	state &'scope RecordPoolState
+mut:
+	jobs []RecordPoolJob
+}
+
+fn (mut factory RecordJobFactory['scope]) create() transport.ScopedMutCallback['scope, int, int] {
+	return transport.new_scoped_mut_callback[int, int, RecordPoolVisitor](RecordPoolVisitor{
+		state: factory.state
+		job: factory.jobs.pop()
+	})
+}
+
+fn run_record_pool['scope](mut factory RecordPoolFactory['scope]) {
+	mut handles := []thread int{}
+	defer { handles.wait() }
+	for _ in 0 .. 3 {
+		visitor := factory.create()
+		handles << spawn transport.invoke_scoped_mut_callback(visitor, 1)
+	}
+}
+"
+
+const scoped_factory_record_pool_program = scoped_factory_record_pool_fixture + '
+fn main() {
+	state := RecordPoolState{calls: arc.new_atomic(0), stats: arc.new_mutex(0)}
+	mut factory := RecordJobFactory[\'scope]{
+		state: &state
+		jobs: [
+			RecordPoolJob{label: "keep".clone()},
+			RecordPoolJob{label: "abc".clone()},
+			RecordPoolJob{label: "xy".clone()},
+			RecordPoolJob{label: "d".clone()},
+		]
+	}
+	run_record_pool(mut factory)
+	assert state.calls.load() == 6
+	assert state.stats.update_with(0, add_record_pool_stats) == 12
+	assert factory.jobs.len == 1
+	assert factory.jobs[0].label == "keep"
+}
+'
+
+fn test_ownership_scoped_factory_pool_borrows_synchronized_record() {
+	v3_bin := ownership_compiler
+	name := 'scoped_factory_synchronized_record_pool'
+	result := run_ownership_check_with_flags(v3_bin, name, scoped_factory_record_pool_program,
+		['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_scoped_factory_field_requires_its_state_to_outlive_the_wrapper() {
+	v3_bin := ownership_compiler
+	fixture := scoped_factory_record_pool_fixture + "
+struct Wrapper['scope] {
+mut:
+	factory RecordPoolFactory['scope]
+}
+
+fn main() {
+	outer := RecordPoolState{calls: arc.new_atomic(0), stats: arc.new_mutex(0)}
+	initial := RecordJobFactory['scope]{state: &outer}
+	mut wrapper := Wrapper['scope]{factory: initial}
+	mut count := 0
+	{
+		inner := RecordPoolState{calls: arc.new_atomic(0), stats: arc.new_mutex(0)}
+		replacement := RecordJobFactory['scope]{state: &STATE}
+		STORE
+	}
+}
+"
+	for assignment in ["wrapper = Wrapper['scope]{factory: replacement}",
+		'wrapper.factory = replacement', 'wrapper.factory, count = replacement, count + 1'] {
+		source := fixture.replace('STORE', assignment)
+		valid := run_ownership_check_c_only(v3_bin, 'scoped_factory_field_valid',
+			source.replace('&STATE', '&outer'))
+		assert valid.exit_code == 0, valid.output
+		invalid := run_ownership_check_c_only(v3_bin, 'scoped_factory_field_too_short',
+			source.replace('&STATE', '&inner'))
+		assert invalid.exit_code != 0, '${assignment}: ${invalid.output}'
+		assert invalid.output.contains('cannot store `wrapper.factory` because it borrows `inner`'), invalid.output
+	}
+}
+
+fn test_ownership_scoped_factory_record_pool_rejects_reachable_sync_handles() {
+	v3_bin := ownership_compiler
+	for field in ['other arc.Mutex[int]', 'other arc.Arc[NestedPoolState]', 'other []RecordPoolState'] {
+		source := scoped_factory_record_pool_fixture.replace('struct RecordPoolJob {',
+			'struct NestedPoolState { handle arc.Mutex[int] }\nstruct RecordPoolJob {\n\t${field}') + "
+fn main() {
+	state := RecordPoolState{calls: arc.new_atomic(0), stats: arc.new_mutex(0)}
+	mut factory := RecordJobFactory['scope]{state: &state, jobs: []RecordPoolJob{}}
+	run_record_pool(mut factory)
+}
+"
+		result := run_ownership_check(v3_bin, 'scoped_factory_synchronized_pool_overlap', source)
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot implement scoped callback factory method `create`'), result.output
+	}
+}
+
+const scoped_factory_owned_input_fixture = '
+import sync.arc
+import sync.thread as transport
+
+struct SearchJob {
+	label string
+}
+
+struct InputVisitor implements Drop {
+	counter &arc.Atomic[int]
+	job SearchJob
+}
+
+pub fn (mut visitor InputVisitor) call(delta int) int {
+	return visitor.counter.add(delta + visitor.job.label.len)
+}
+
+fn (mut visitor InputVisitor) drop() {
+	visitor.counter.add(1)
+}
+
+interface InputFactory[\'scope] {
+mut:
+	create(job SearchJob) transport.ScopedMutCallback[\'scope, int, int]
+}
+
+struct JobInputFactory[\'scope] {
+	counter &\'scope arc.Atomic[int]
+}
+
+fn (mut factory JobInputFactory[\'scope]) create(job SearchJob) transport.ScopedMutCallback[\'scope, int, int] {
+	return transport.new_scoped_mut_callback[int, int, InputVisitor](InputVisitor{
+		counter: factory.counter
+		job: job
+	})
+}
+
+fn run[\'scope](mut factory InputFactory[\'scope], mut jobs []SearchJob) {
+	mut handles := []thread int{}
+	defer { handles.wait() }
+	for _ in 0 .. 3 {
+		job := jobs.pop()
+		visitor := factory.create(job)
+		handles << spawn transport.invoke_scoped_mut_callback(visitor, 1)
+	}
+}
+
+fn main() {
+	counter := arc.new_atomic(0)
+	mut factory := JobInputFactory[\'scope]{counter: &counter}
+	mut jobs := [
+		SearchJob{label: "stay".clone()},
+		SearchJob{label: "a".clone()},
+		SearchJob{label: "bb".clone()},
+		SearchJob{label: "ccc".clone()},
+	]
+	run(mut factory, mut jobs)
+	assert counter.load() == 12
+	assert jobs.len == 1
+	assert jobs[0].label == "stay"
+}
+'
+
+fn test_ownership_scoped_factory_owned_input_moves_job_into_box() {
+	v3_bin := ownership_compiler
+	name := 'scoped_factory_owned_input'
+	result := run_ownership_check_with_flags(v3_bin, name, scoped_factory_owned_input_fixture,
+		['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_scoped_factory_owned_input_rejects_hidden_or_borrowed_inputs() {
+	v3_bin := ownership_compiler
+	diagnostics := [
+		'cannot implement scoped callback factory method `create`',
+		'spawn argument requires Send: scoped callbacks require a checked invocation with a deferred join',
+	]
+	for i, fixture in [
+		scoped_factory_owned_input_fixture.replace('job: job', 'job: forward_job(job)') + r'
+fn forward_job(job SearchJob) SearchJob {
+	return job
+}
+',
+		scoped_factory_owned_input_fixture.replace('create(job SearchJob)', 'create(job &SearchJob)')
+			.replace('job: job', 'job: *job').replace('factory.create(job)', 'factory.create(&job)'),
+	] {
+		result := run_ownership_check(v3_bin, 'scoped_factory_owned_input_rejected', fixture)
+		assert result.exit_code != 0, result.output
+		assert result.output.contains(diagnostics[i]), result.output
+	}
+}
+
+fn test_ownership_scoped_generic_factory_input_keeps_its_contract() {
+	v3_bin := ownership_compiler
+	name := 'scoped_factory_generic_input'
+	source := scoped_factory_owned_input_fixture.replace("interface InputFactory['scope]",
+		"interface InputFactory['scope, W]").replace_once('create(job SearchJob)', 'create(job W)')
+		.replace("fn run['scope](mut factory InputFactory['scope], mut jobs []SearchJob)",
+			"fn run['scope, W transport.Transferable](mut factory InputFactory['scope, W], mut jobs []W)")
+		.replace('run(mut factory, mut jobs)', 'run[SearchJob](mut factory, mut jobs)')
+	result := run_ownership_check_with_flags(v3_bin, name, source, ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+
+	borrowed := run_ownership_check(v3_bin, 'scoped_factory_generic_borrowed',
+		source.replace('W transport.Transferable]', 'W]')
+			.replace('create(job SearchJob)', 'create(job &SearchJob)')
+			.replace('job: job', 'job: *job')
+			.replace('SearchJob{label:', '&SearchJob{label:')
+			.replace('run[SearchJob]', 'run[&SearchJob]'))
+	assert borrowed.exit_code != 0, borrowed.output
+	assert borrowed.output.contains('scoped callback factory method `create`'), borrowed.output
+}
+
+fn test_ownership_checks_channel_close_error_payloads() {
+	v3_bin := ownership_compiler
+	borrowed := run_ownership_check(v3_bin, 'close_borrowed_error', r'
+struct BorrowedError {
+	data &int
+}
+
+fn (e BorrowedError) msg() string {
+	return e.data.str()
+}
+
+fn (_ BorrowedError) code() int {
+	return 1
+}
+
+fn main() {
+	value := 1
+	ch := chan int{cap: 1}
+	ch.close(BorrowedError{data: &value})
+}
+')
+	assert borrowed.exit_code != 0, borrowed.output
+	assert borrowed.output.contains('channel close error requires Send: BorrowedError.data contains &int'), borrowed.output
+	owned := run_ownership_check(v3_bin, 'close_owned_error', r'
+struct StatusError {
+	status int
+}
+
+fn (e StatusError) msg() string {
+	return e.status.str()
+}
+
+fn (e StatusError) code() int {
+	return e.status
+}
+
+fn main() {
+	ch := chan int{cap: 1}
+	ch.close(StatusError{status: 42})
+	assert (<-ch or { err.code() }) == 42
+	messages := chan int{cap: 1}
+	messages.close(error("failed"))
+	assert (<-messages or { err.msg().len }) == 6
+}
+')
+	assert owned.exit_code == 0, owned.output
+}
+
+fn test_ownership_keeps_receiver_field_loans_from_returned_references() {
+	v3_bin := ownership_compiler
+	borrow_generic_mut := run_ownership_check(v3_bin, 'borrow_generic_mut', "
+struct Value[T] {
+mut:
+	item T
+}
+fn (mut b 'a Value[T]) view['a]() &'a T {
+	return &b.item
+}
+fn escape() &int {
+	mut b := Value[int]{item: 7}
+	return b.view()
+}
+fn main() {
+	println(*escape())
+}
+")
+	assert borrow_generic_mut.exit_code != 0, borrow_generic_mut.output
+	assert borrow_generic_mut.output.contains('cannot return a reference to local storage `b`'), borrow_generic_mut.output
+
+	borrow_generic_read := run_ownership_check(v3_bin, 'borrow_generic_read', "
+struct Value[T] {
+mut:
+	item T
+}
+fn (b &'a Value[T]) view['a]() &'a T {
+	return &b.item
+}
+fn escape() &int {
+	b := Value[int]{item: 7}
+	return b.view()
+}
+fn main() {
+	println(*escape())
+}
+")
+	assert borrow_generic_read.exit_code != 0, borrow_generic_read.output
+	assert borrow_generic_read.output.contains('cannot return a reference to local storage `b`'), borrow_generic_read.output
+
+	borrow_moved_owner := run_ownership_check(v3_bin, 'borrow_moved_owner', '
+struct Value[T] implements Drop {
+mut:
+	item T
+}
+fn (mut b Value[T]) drop() {
+	drop_owned(b.item)
+}
+fn (mut b \'a Value[T]) view[\'a]() &\'a T {
+	return &b.item
+}
+fn consume(value Value[string]) {}
+fn main() {
+	mut b := Value[string]{item: "retained".to_owned()}
+	item := b.view()
+	consume(b)
+	println(*item)
+}
+')
+	assert borrow_moved_owner.exit_code != 0, borrow_moved_owner.output
+	assert borrow_moved_owner.output.contains('cannot move `b` because `b.item` is borrowed by `item`'), borrow_moved_owner.output
+
+	valid := run_ownership_check(v3_bin, 'borrow_sibling', '
+struct Value[T] implements Drop {
+mut:
+	item T
+	other int
+}
+fn (mut b Value[T]) drop() {
+	drop_owned(b.item)
+}
+fn (mut b \'a Value[T]) view[\'a]() &\'a T {
+	return &b.item
+}
+
+fn main() {
+	mut b := Value[string]{item: "retained".to_owned()}
+	item := b.view()
+	b.other = 2
+	assert *item == "retained"
+	assert b.other == 2
+}
+')
+	assert valid.exit_code == 0, valid.output
+}
+
+fn test_ownership_readonly_borrowed_field_can_be_rebound_but_not_written_through() {
+	v3_bin := ownership_compiler
+	rebind := run_ownership_check(v3_bin, 'readonly_borrow_field_rebind', r'
+struct Item {
+mut:
+	count int
+}
+
+struct PointerBox {
+mut:
+	value &Item
+}
+
+fn (mut box PointerBox) set_then_reset(value &Item, replacement &Item) {
+	box.value = value
+	box.value = replacement
+}
+
+fn main() {
+	mut first := Item{
+		count: 1
+	}
+	mut second := Item{
+		count: 2
+	}
+	mut box := PointerBox{
+		value: &first
+	}
+	box.set_then_reset(&second, &first)
+	assert box.value.count == 1
+}
+')
+	assert rebind.exit_code == 0, rebind.output
+	write := run_ownership_check(v3_bin, 'readonly_borrow_field_write', r'
+struct Item {
+mut:
+	count int
+}
+
+struct PointerBox {
+mut:
+	value &Item
+}
+
+fn (mut box PointerBox) write_through(value &Item) {
+	box.value = value
+	box.value.count = 2
+}
+
+fn main() {
+	mut first := Item{}
+	mut box := PointerBox{
+		value: &first
+	}
+	box.write_through(&first)
+}
+')
+	assert write.exit_code != 0
+	assert write.output.contains('main.v:14:2: error: cannot modify through an immutable borrow'), write.output
+}
+
+fn test_ownership_rebinding_a_copied_immutable_pointer_keeps_its_copies_valid() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'rebind_copied_immutable_pointer', r'
+struct State {
+mut:
+	ptr &u8 = unsafe { nil }
+}
+
+fn advance(p &u8) {
+	mut state := State{}
+	x := unsafe { p + 1 }
+	kept := x
+	state.ptr = x
+	unsafe {
+		x += 1
+	}
+	assert unsafe { kept + 1 == x }
+	assert *state.ptr == 2
+}
+
+fn main() {
+	bytes := [u8(1), 2, 3]
+	advance(bytes.data)
+}
+')
+	assert res.exit_code == 0, res.output
+}
+
+fn test_ownership_returned_pointer_field_shares_the_field_loans() {
+	v3_bin := ownership_compiler
+	module_code := '
+module holder
+
+pub struct Root {
+pub mut:
+	n int
+}
+
+pub struct Holder {
+mut:
+	tokens []string
+	inline Root
+pub mut:
+	root &Root = unsafe { nil }
+}
+
+pub fn new_holder() Holder {
+	return Holder{
+		root: &Root{
+			n: 1
+		}
+	}
+}
+
+pub fn (mut h Holder) get() &Root {
+	return h.root
+}
+
+pub fn (mut h Holder) inline_ref() &Root {
+	return &h.inline
+}
+'
+	accepted := run_ownership_check_with_module(v3_bin, 'returned_pointer_field_heap', r'
+module main
+
+import holder
+
+struct Doc {
+	root &holder.Root = unsafe { nil }
+}
+
+fn parse() Doc {
+	mut h := holder.new_holder()
+	root := h.get()
+	return Doc{
+		root: root
+	}
+}
+
+fn main() {
+	assert parse().root.n == 1
+}
+',
+		'holder', module_code)
+	assert accepted.exit_code == 0, accepted.output
+	for name, body in {
+		'returned_pointer_field_local':  'mut root := holder.Root{}
+	mut h := holder.Holder{
+		root: &root
+	}
+	r := h.get()
+	return r'
+		'returned_inline_field_address': 'mut h := holder.new_holder()
+	r := h.inline_ref()
+	return r'
+	} {
+		rejected := run_ownership_check_with_module(v3_bin, name, 'module main
+
+import holder
+
+fn escape() &holder.Root {
+	${body}
+}
+
+fn main() {
+	_ = escape()
+}
+',
+			'holder', module_code)
+		assert rejected.exit_code != 0, name
+		assert rejected.output.contains('cannot return a reference to local storage'), rejected.output
+	}
+}
+
+fn test_ownership_allows_mutation_of_a_map_in_a_moved_struct() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check_with_flags(v3_bin, 'move_struct_map', r'
+struct Cache {
+mut:
+	items map[string]string
+}
+
+fn insert(source Cache) Cache {
+	mut cache := source
+	cache.items["key"] = "value".to_owned()
+	return cache
+}
+
+fn main() {
+	cache := insert(Cache{})
+	assert cache.items["key"] == "value"
+}
+', ['-ownership', '-gc', 'none'])
+	assert res.exit_code == 0, res.output
+}
+
+fn test_ownership_moved_struct_does_not_make_borrowed_map_mutable() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'move_struct_borrowed_map', r'
+struct Inner {
+mut:
+	items map[string]string
+}
+
+struct Outer {
+mut:
+	own map[string]string
+	inner &Inner
+}
+
+fn update(source Outer) Outer {
+	mut cache := source
+	cache.inner.items["key"] = "changed".to_owned()
+	return cache
+}
+
+fn main() {
+	inner := Inner{}
+	box := update(Outer{inner: &inner})
+	println(box.inner.items.len)
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('`cache.inner.items` aliases mutable data from an immutable value'), res.output
+}
+
+fn test_ownership_rejects_unchecked_thread_error_payloads() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'thread_unchecked_error', r'
+fn work() !int {
+	return error("failed")
+}
+
+fn main() {
+	worker := spawn work()
+	_ := worker.wait() or { 0 }
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('spawn result requires Send: result error type does not guarantee thread-safe implementations'), res.output
+}
+
+fn test_ownership_thread_option_keeps_its_send_payload() {
+	res := run_ownership_check(ownership_compiler, 'thread_option', r'
+fn work(n int) ?int {
+	if n < 0 {
+		return none
+	}
+	return n
+}
+
+fn main() {
+	worker := spawn work(42)
+	n := worker.wait() or { -1 }
+	assert n == 42
+}
+')
+	assert res.exit_code == 0, res.output
+}
+
+fn test_ownership_checks_mutex_payload_transfers() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'thread_mutex_payload', r'
+import sync.arc
+
+struct Borrowed {
+	ptr &int
+}
+
+fn worker(value arc.Mutex[Borrowed]) {}
+
+fn main() {
+	value := 42
+	owned := arc.new_mutex(Borrowed{ptr: &value})
+	task := spawn worker(owned)
+	task.wait()
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('spawn argument requires Send: Borrowed.ptr contains &int'), res.output
+}
+
+fn test_ownership_distinguishes_moving_and_sharing_a_ref_cell() {
+	v3_bin := ownership_compiler
+	moved := run_ownership_check(v3_bin, 'thread_move_ref_cell', r'
+import cell
+
+fn worker(value cell.RefCell[int]) int {
+	return value.try_borrow() or { -1 }
+}
+
+fn main() {
+	handle := spawn worker(cell.RefCell[int]{})
+	assert handle.wait() == 0
+}
+')
+	assert moved.exit_code == 0, moved.output
+	shared_cell := run_ownership_check(v3_bin, 'thread_share_ref_cell', r'
+import cell
+import sync.arc
+
+struct Job {
+	local cell.RefCell[int]
+	shared_cell arc.Arc[cell.RefCell[int]]
+}
+
+fn worker(job Job) u64 {
+	return job.shared_cell.strong_count()
+}
+
+fn main() {
+	handle := spawn worker(Job{
+		local: cell.RefCell[int]{}
+		shared_cell: arc.new(cell.RefCell[int]{})
+	})
+	handle.wait()
+}
+')
+	assert shared_cell.exit_code != 0, shared_cell.output
+	assert shared_cell.output.contains('Job.shared_cell contains cell.RefCell has unsynchronized borrow state'), shared_cell.output
+}
+
+fn test_ownership_rejects_unchecked_lambda_captures_in_spawn() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'thread_lambda_capture', r'
+fn main() {
+	value := 42
+	ptr := &value
+	worker := spawn (|| *ptr)()
+	assert worker.wait() == 42
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('thread capture requires Send: &int'), res.output
+}
+
+fn test_ownership_spawn_checks_explicit_generic_method_receivers() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'thread_generic_method', r'
+struct Job {
+	value int
+}
+
+fn (job Job) run[T](choice T) int {
+	assert choice == choice
+	return job.value
+}
+
+fn main() {
+	job := Job{value: 7}
+	task := spawn job.run[int](1)
+	assert task.wait() == 7
+}
+')
+	assert res.exit_code == 0, res.output
+	borrowed := run_ownership_check(v3_bin, 'thread_generic_borrowed_receiver', r'
+struct Job {
+	value int
+}
+
+fn (job &Job) run[T](choice T) int {
+	assert choice == choice
+	return job.value
+}
+
+fn main() {
+	job := Job{value: 7}
+	task := spawn job.run[int](1)
+	assert task.wait() == 7
+}
+')
+	assert borrowed.exit_code != 0, borrowed.output
+	assert borrowed.output.contains('spawn receiver requires Sync: &Job'), borrowed.output
+}
+
+fn test_ownership_thread_transfer_checks_nested_types_and_channel_sends() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'nested_thread_references', r'
+struct Ref {
+	ptr &int
+}
+type Entry = Ref | int
+
+fn consume(entries []?Entry) {
+	assert entries.len >= 0
+}
+
+fn main() {
+	x := 42
+	entry := Ref{ptr: &x}
+	channel := chan Ref{cap: 1}
+	channel <- entry
+	channel.try_push(entry)
+	handle := spawn consume([?Entry(Entry(entry))])
+	handle.wait()
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.count('channel send requires Send: Ref.ptr contains &int') == 2, res.output
+	assert res.output.contains('spawn argument requires Send: Ref.ptr contains &int'), res.output
+}
+
+fn test_ownership_thread_transfers_check_generic_instances() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'generic_thread_arguments', r'
+fn worker[T](value T) {
+	assert value == value
+}
+
+fn launch[T](value T) {
+	task := spawn worker(value)
+	task.wait()
+}
+
+fn main() {
+	value := 42
+	launch(value)
+	launch(&value)
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('spawn argument requires Send: &int'), res.output
+}
+
+fn test_ownership_threads_check_detached_calls_results_and_captures() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'thread_results', r'
+fn consume(p &int) {
+	assert *p == 42
+}
+
+fn integer_pointer() &int {
+	return &int(unsafe { malloc(int(sizeof(int))) })
+}
+
+fn main() {
+	n := 42
+	go consume(&n)
+	worker := spawn integer_pointer()
+	worker.wait()
+	ptr := &n
+	capture := fn [ptr] () { assert *ptr == 42 }
+	task := spawn capture()
+	task.wait()
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('spawn argument requires Sync: &int'), res.output
+	assert res.output.contains('spawn result requires Send: &int'), res.output
+	assert res.output.contains('thread capture requires Send: &int'), res.output
+}
+
+fn test_ownership_threads_reject_raw_references() {
+	v3_bin := ownership_compiler
+	source := r'
+struct Counter {
+mut:
+	value int
+}
+
+fn increment(mut c Counter) {
+	c.value++
+}
+
+fn main() {
+	mut counter := &Counter{}
+	first := spawn increment(mut counter)
+	second := spawn increment(mut counter)
+	first.wait()
+	second.wait()
+}
+'
+	res := run_ownership_check(v3_bin, 'thread_references', source)
+	assert res.exit_code != 0, res.output
+	assert res.output.count('mutable spawn argument requires shared storage') == 2, res.output
+}
+
+fn test_ownership_threads_transfer_values_and_synchronized_handles() {
+	v3_bin := ownership_compiler
+	res := run_ownership_check(v3_bin, 'thread_values', r'
+import sync.arc
+
+struct Job {
+	names []string
+}
+
+fn worker(job Job, count chan int, state arc.Arc[int], shared sums []int) int {
+	lock sums {
+		sums[0] += *state.get()
+	}
+	count <- job.names.len
+	return job.names.len
+}
+
+fn main() {
+	count := chan int{cap: 1}
+	shared sums := [0]
+	state := arc.new(3)
+	handle := spawn worker(Job{names: ["first".clone()]}, count, state, shared sums)
+	assert handle.wait() == 1
+	assert <-count == 1
+}
+')
+	assert res.exit_code == 0, res.output
+}
+
+fn test_ownership_moved_struct_keeps_promoted_map_borrowed() {
+	res := run_ownership_check(ownership_compiler, 'moved_struct_promoted_map', r'
+struct Inner {
+mut:
+	items map[string]string
+}
+
+struct Outer {
+	&Inner
+mut:
+	own map[string]string
+}
+
+fn update(source Outer) Outer {
+	mut cache := source
+	cache.items["key"] = "changed".to_owned()
+	return cache
+}
+
+fn main() {
+	inner := Inner{}
+	box := update(Outer{Inner: &inner})
+	println(box.items.len)
+	assert inner.items.len == 0
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('`cache.items` aliases mutable data from an immutable value'), res.output
+}

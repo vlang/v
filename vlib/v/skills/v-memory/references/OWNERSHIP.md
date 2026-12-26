@@ -586,3 +586,7 @@ for its payload. Use `@[no_send]` or `@[no_sync]` to restrict a struct. The posi
 
 Sending `unsafe { &value }` through a channel still requires Send and Sync for the pointee.
 The same checks apply to an immutable local initialized with that expression.
+
+With `-ownership`, a worker may return `?T` for a Send payload. A `!T` result can carry
+an arbitrary error implementation, so use a concrete Send type to transfer error details.
+See the thread result cases in `vlib/v/compiler_tests/ownership/ownership_test.v`.

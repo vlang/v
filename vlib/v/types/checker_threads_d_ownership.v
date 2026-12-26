@@ -15,7 +15,15 @@ fn (tc &TypeChecker) ownership_checks_threads() bool {
 // while the outer Send traversal is still in progress.
 fn (tc &TypeChecker) ownership_thread_failure(typ Type, requirement ThreadRequirement, mut seen map[u64]bool) ?string {
 	match typ {
-		Alias, ResultType, OptionType {
+		ResultType {
+			if bad := tc.ownership_thread_failure(typ.base_type, requirement, mut seen) {
+				return bad
+			}
+			// A result can also carry any implementation of IError. Its
+			// success type alone cannot guarantee a transferable error.
+			return 'result error type does not guarantee thread-safe implementations'
+		}
+		Alias, OptionType {
 			return tc.ownership_thread_failure(typ.base_type, requirement, mut seen)
 		}
 		Array, ArrayFixed {
@@ -60,6 +68,36 @@ fn (tc &TypeChecker) ownership_thread_failure(typ Type, requirement ThreadRequir
 				return none
 			}
 			syntax := flat.source_type_syntax(name)
+			if syntax.application_valid() {
+				if tc.ownership_thread_library_type(name, 'sync/thread', [
+					'sync.thread.SharedCallback',
+					'thread.SharedCallback',
+				]) {
+					return none
+				}
+				if tc.ownership_thread_library_type(name, 'sync/thread', [
+					'sync.thread.MutCallback',
+					'thread.MutCallback',
+				]) {
+					if requirement == .sync {
+						return 'thread.MutCallback requires exclusive access to its state'
+					}
+					return none
+				}
+				if tc.ownership_is_scoped_callback(typ) {
+					return 'scoped callbacks require a checked invocation with a deferred join'
+				}
+				if requirement == .sync && tc.ownership_thread_library_payload(name, 'cell', ['cell.RefCell']) != none {
+					return 'cell.RefCell has unsynchronized borrow state'
+				}
+				// Mutex serializes access to T. Only T itself must be movable.
+				if payload := tc.ownership_thread_library_payload(name, 'sync/arc', [
+					'arc.Mutex',
+					'sync.arc.Mutex',
+				]) {
+					return tc.ownership_thread_failure(payload, .send, mut seen)
+				}
+			}
 			if syntax.application_valid() && tc.ownership_is_arc_wrapper(syntax.application_base()) {
 				for arg in syntax.application_args() {
 					payload := tc.parse_type(arg)
@@ -91,7 +129,7 @@ fn (tc &TypeChecker) ownership_thread_failure(typ Type, requirement ThreadRequir
 
 // A user-defined Arc must not inherit the standard library's guarantees.
 fn (tc &TypeChecker) ownership_is_arc_wrapper(base u32) bool {
-	if flat.source_type_name(base).all_after_last('.') !in ['Arc', 'Weak', 'Atomic'] {
+	if flat.source_type_name(base).all_after_last('.') !in ['Arc', 'Weak', 'Atomic', 'Once'] {
 		return false
 	}
 	idx := tc.first_type_declaration_ids[base] or { return false }
@@ -200,10 +238,21 @@ fn (mut tc TypeChecker) ownership_check_spawn(id flat.NodeId, call flat.Node) {
 	}
 	callee_id := tc.a.child(&call, 0)
 	callee := tc.a.node(callee_id)
-	info := tc.resolve_call_info(id, call) or { CallInfo{} }
+	declared := tc.resolve_call_info(id, call) or { CallInfo{} }
+	spawn_id := tc.direct_parent_id(id)
+	group := tc.ownership_scoped_thread_group(spawn_id)
+	join_site := tc.ownership_scoped_thread_join_site(spawn_id) or {
+		if entry := group { entry.wait_site } else { flat.empty_node }
+	}
+	error_count := tc.errors.len
+	info := if tc.valid_node_id(join_site) {
+		tc.specialized_plain_generic_call_info(call, declared)
+	} else {
+		declared
+	}
 	if info.has_receiver {
 		if receiver := tc.generic_method_call_receiver_id(call) {
-			tc.ownership_check_spawn_arg(receiver, info, 0, 'spawn receiver')
+			tc.ownership_check_spawn_arg(receiver, info, 0, 'spawn receiver', join_site, group)
 		}
 	} else if callee.kind in [.fn_literal, .lambda_expr, .paren, .call]
 		|| (callee.kind == .ident && tc.cur_scope.lookup_id(callee.name_id()) != none)
@@ -212,16 +261,23 @@ fn (mut tc TypeChecker) ownership_check_spawn(id flat.NodeId, call flat.Node) {
 	}
 	for i in 1 .. call.children_count {
 		arg := tc.call_arg_value(tc.a.child(&call, i))
-		tc.ownership_check_spawn_arg(arg, info, i - 1 + int(info.has_receiver), 'spawn argument')
+		tc.ownership_check_spawn_arg(arg, info, i - 1 + int(info.has_receiver), 'spawn argument', join_site, group)
 	}
 	tc.ownership_require_thread_type(id, tc.resolve_type(id), .send, 'spawn result')
+	if tc.errors.len == error_count {
+		if entry := group {
+			tc.ownership_record_scoped_thread_call(call, info, entry.name, entry.wait_site)
+		}
+	}
 }
 
-fn (mut tc TypeChecker) ownership_check_spawn_arg(id flat.NodeId, info CallInfo, idx int, context string) {
+fn (mut tc TypeChecker) ownership_check_spawn_arg(id flat.NodeId, info CallInfo, idx int, context string, join_site flat.NodeId, group ?ScopedThreadGroup) {
 	if call_param_is_shared(info, idx) || tc.expr_is_shared_arg(id) {
 		tc.ownership_require_thread_type(id, tc.resolve_type(id), .send, context)
 	} else if tc.a.node(id).is_mut || tc.call_param_is_mut(info, idx) {
 		tc.record_value_error(.thread_safety, 'mutable ${context} requires shared storage', id)
+	} else if tc.ownership_check_scoped_spawn_arg(id, info, idx, join_site, group) {
+		return
 	} else if idx < info.params.len && unalias_type(info.params[idx]) is Pointer {
 		tc.ownership_require_thread_type(id, info.params[idx], .sync, context)
 	} else {
@@ -611,4 +667,34 @@ fn (mut tc TypeChecker) ownership_release_captured_thread_handle(name string) {
 	key := '${st.cur_fn}\x01${name}'
 	st.thread_borrows.delete(key)
 	st.thread_handles.delete(key)
+}
+
+// A shared payload may be dropped on a different thread, so shared values
+// also have to support transfer.
+fn (tc &TypeChecker) ownership_thread_bound_failure(typ Type, bound ThreadCapability) ?string {
+	if bad := tc.ownership_thread_failure(typ, .send, mut map[u64]bool{}) {
+		return bad
+	}
+	if bound == .share {
+		return tc.ownership_thread_failure(typ, .sync, mut map[u64]bool{})
+	}
+	return none
+}
+
+fn (mut tc TypeChecker) ownership_check_channel_close_error(id flat.NodeId) {
+	clean_id := tc.ownership_unwrap_expr(id)
+	node := tc.a.node(clean_id)
+	if node.kind == .call && node.children_count > 0 {
+		callee := tc.a.child_node(node, 0)
+		if callee.kind == .ident && !tc.ident_resolves_to_value(callee.value)
+			&& tc.ownership_call_is_builtin_error_ctor(clean_id, tc.cur_module) {
+			return
+		}
+	}
+	if (node.kind != .ident || !tc.ident_resolves_to_value(node.value))
+		&& (tc.ownership_expr_reads_message_error_const(clean_id)
+			|| tc.ownership_expr_reads_error_sentinel(clean_id)) {
+		return
+	}
+	tc.ownership_require_thread_type(id, tc.resolve_type(id), .send, 'channel close error')
 }

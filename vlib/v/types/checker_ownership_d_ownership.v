@@ -56,11 +56,18 @@ struct MovedVar {
 }
 
 struct BorrowInfo {
-	borrower string
-	pos      flat.NodeId
-	is_mut   bool
-	// A loan inside an owned interface follows moves of its payload.
+	borrower     string
+	pos          flat.NodeId
+	is_mut       bool
+	read_only    bool
+	call_result  bool
 	boxed_borrow bool
+	// The receiver of the lexical defer that joins a borrow-carrying thread.
+	thread_join_site flat.NodeId = flat.NodeId(-1)
+	scoped_factory   bool
+	// The borrower copied an immutable reference. It shares the referent, so
+	// rebinding the copied variable does not invalidate it.
+	reference_copy bool
 }
 
 struct OwnershipBorrowConflict {
@@ -286,6 +293,7 @@ mut:
 	owned_var_types           flat.TypeTextBindings
 	moved_vars                map[string]MovedVar
 	borrowed_vars             map[string][]BorrowInfo
+	scoped_thread_loans_seen  bool
 	thread_borrows            map[string][]ThreadHandleBorrow
 	thread_handles            map[string]flat.NodeId
 	ownership_fns             map[string]bool
@@ -305,6 +313,8 @@ mut:
 	ownership_fn_params             map[string]bool
 	ownership_fn_returns_param      map[string][]int
 	interface_lifetime_returns      map[u32]map[string][]int
+	scoped_factory_contracts        map[string]bool
+	scoped_factory_implementations  map[string]bool
 	ownership_fn_array_headers      map[string][]int
 	ownership_fn_return_params      map[string][]OwnershipReturnParamSlot
 	ownership_fn_return_slots       map[string][]int
@@ -771,6 +781,8 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		ownership_fn_params:              src.ownership_fn_params
 		ownership_fn_returns_param:       src.ownership_fn_returns_param
 		interface_lifetime_returns:       src.interface_lifetime_returns
+		scoped_factory_contracts:         src.scoped_factory_contracts
+		scoped_factory_implementations:   src.scoped_factory_implementations
 		ownership_fn_array_headers:       src.ownership_fn_array_headers
 		ownership_fn_return_params:       src.ownership_fn_return_params
 		ownership_fn_return_slots:        src.ownership_fn_return_slots
@@ -2418,6 +2430,7 @@ fn (mut tc TypeChecker) ownership_live_drop_entry_in_scope(name string, declared
 	if name !in st.owned_vars || name in st.moved_vars {
 		return none
 	}
+	if tc.a.node(st.owned_vars[name]).is_scoped_thread_array() { return none }
 	type_name := st.owned_var_types.type_id(name) or { return none }
 	target := tc.ownership_owned_storage_drop_target(type_name, declared_local) or { return none }
 	return OwnershipDropEntry{
@@ -4615,6 +4628,7 @@ fn (mut tc TypeChecker) ownership_after_collect() {
 			}
 		}
 	}
+	tc.ownership_collect_scoped_factory_contracts()
 	fn_items := tc.ownership_fn_scan_items()
 	max_rounds := ownership_prescan_max_rounds(fn_items.len)
 	saved_resolve_memo := tc.body_resolve_memo
@@ -6354,7 +6368,7 @@ fn (mut tc TypeChecker) ownership_array_uses_only_append(node flat.Node, name st
 		value := tc.a.child(&node, 0)
 		return tc.ownership_prescan_array_is_empty(value)
 			|| (tc.ownership_array_uses_only_append(*tc.a.node(value), name, false, false, local_types)
-			&& tc.ownership_prescan_fresh_array_value(value, local_types))
+				&& tc.ownership_prescan_fresh_array_value(value, local_types))
 	}
 	if node.kind in [.ident, .param] && node.value == name {
 		return false
@@ -12794,6 +12808,9 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_captures(node flat.Node, fn
 
 fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_name string, pos flat.NodeId) []OwnershipCaptureBinding {
 	mut captures := []OwnershipCaptureBinding{}
+	if tc.ownership_reject_scoped_thread_access(name, pos) {
+		return captures
+	}
 	st := tc.ownership_state()
 	source_type := tc.resolve_type(pos)
 	owned_root := name in st.owned_vars || name in st.moved_vars
@@ -13658,6 +13675,7 @@ fn (mut tc TypeChecker) ownership_drop_entries_for_loop_base_scope(base Ownershi
 		if snapshot_pos != base_pos || name in snapshot.moved_vars {
 			continue
 		}
+		if tc.a.node(snapshot_pos).is_scoped_thread_array() { continue }
 		type_name := snapshot.owned_var_types.type_id(name) or { continue }
 		if target := tc.ownership_owned_storage_drop_target_for_type_name(type_name) {
 			entries << OwnershipDropEntry{
@@ -13691,6 +13709,7 @@ fn (mut tc TypeChecker) ownership_drop_entries_since_frame(base OwnershipFrame, 
 	candidates.sort(a.pos > b.pos)
 	mut entries := []OwnershipDropEntry{}
 	for candidate in candidates {
+		if tc.a.node(flat.NodeId(candidate.pos)).is_scoped_thread_array() { continue }
 		type_name := snapshot.owned_var_types.type_id(candidate.name) or { continue }
 		// Only a local declared in the body gets aggregate cleanup; see ownership_live_drop_entry_in_scope.
 		declared_local := ownership_frame_declares_name(snapshot, candidate.name)
@@ -14678,15 +14697,19 @@ fn (mut tc TypeChecker) ownership_merge_branch_borrows(group OwnershipBranchGrou
 	mut st := tc.ownership_state()
 	for branch in group.branches {
 		for name, borrows in branch.borrowed_vars {
-			if name !in group.base.owned_vars && name !in group.base.borrowed_vars && !tc.ownership_storage_participates(name) {
-				continue
-			}
+			tracked_source := name in group.base.owned_vars || name in group.base.borrowed_vars
+				|| tc.ownership_storage_participates(name)
 			mut merged := st.borrowed_vars[name] or { []BorrowInfo{} }
 			for borrow in borrows {
+				// Immutable pointer parameters can lend read-only access even
+				// when their referents are owned outside this function.
+				if !tracked_source && !borrow.read_only && !tc.valid_node_id(borrow.thread_join_site) {
+					continue
+				}
 				mut exists := false
 				for existing in merged {
 					if existing.borrower == borrow.borrower && existing.pos == borrow.pos
-						&& existing.is_mut == borrow.is_mut {
+						&& existing.is_mut == borrow.is_mut && existing.read_only == borrow.read_only {
 						exists = true
 						break
 					}
@@ -14900,7 +14923,7 @@ fn (mut tc TypeChecker) ownership_check_expr(id flat.NodeId) {
 		return
 	}
 	name := tc.ownership_expr_ident_name(id)
-	if name.len == 0 {
+	if name.len == 0 || tc.ownership_reject_scoped_thread_access(name, id) {
 		return
 	}
 	if moved := tc.ownership_moved_conflict(name) {
@@ -15006,6 +15029,10 @@ fn (mut tc TypeChecker) ownership_after_decl_assign(lhs_id flat.NodeId, rhs_id f
 		}
 	}
 	tc.ownership_assign_to_name(lhs_id, lhs_name, rhs_id, lhs_type, lhs_type, assign_id)
+	if tc.ownership_checks_threads() {
+		tc.ownership_mark_scoped_thread_array(lhs_id, assign_id, lhs_type)
+		tc.ownership_record_scoped_thread_borrows(lhs_name, rhs_id)
+	}
 	tc.ownership_note_autofree_unsafe_alias(lhs_id, lhs_name, rhs_id)
 	tc.ownership_note_borrowed_local(lhs_name, rhs_id)
 	tc.ownership_prepare_string_compound_binding(lhs_id, rhs_id, lhs_type, assign_id)
@@ -15257,7 +15284,9 @@ fn (tc &TypeChecker) ownership_multi_return_alias_sources(fn_name string, index 
 		}
 	}
 	for desc in tc.ownership.ownership_fn_return_param_descs[fn_name] {
-		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow { sources << desc }
+		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow {
+			sources << desc
+		}
 	}
 	return sources
 }
@@ -16354,7 +16383,11 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		st.owned_var_types.delete(lhs_name)
 		name := tc.ownership_borrowed_name(rhs_id)
 		if name.len > 0 {
-			tc.ownership_add_borrow(name, lhs_name, assign_id, false)
+			tc.ownership_add_borrow_info(name, BorrowInfo{
+				borrower:  lhs_name
+				pos:       assign_id
+				read_only: tc.ownership_expr_is_readonly_borrow(rhs_id)
+			})
 			if tc.ownership_map_copies_pointee(lhs_id, rhs_id) {
 				tc.ownership_release_borrow(name, lhs_name)
 			}
@@ -16387,6 +16420,21 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	}
 	if tc.ownership_mark_borrow_from_call_return(lhs_name, rhs_id, assign_id) {
 		return
+	}
+	if unalias_type(lhs_type) is Pointer {
+		clean_rhs_id := tc.ownership_unwrap_expr(rhs_id)
+		if source_id := tc.immutable_reference_source(clean_rhs_id, tc.resolve_type(clean_rhs_id)) {
+			source := tc.ownership_expr_ident_name(source_id)
+			if source != '' {
+				tc.ownership_add_borrow_info(source, BorrowInfo{
+					borrower:       lhs_name
+					pos:            assign_id
+					read_only:      true
+					reference_copy: true
+				})
+				return
+			}
+		}
 	}
 	if tc.ownership_method_value_clones_receiver(rhs_id) {
 		st.owned_vars.delete(lhs_name)
@@ -21256,7 +21304,12 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 				&& !call_param_is_shared(info, 0) && !tc.expr_is_shared_arg(recv_id) {
 				if info.params[0] is Pointer {
 					if recv_name.len > 0 && tc.ownership_storage_participates(recv_name) {
-						tc.ownership_add_borrow(recv_name, call_name, id, tc.ownership_call_param_is_mut(call_name, 0))
+						tc.ownership_add_borrow_info(recv_name, BorrowInfo{
+							borrower:       call_name
+							pos:            id
+							is_mut:         tc.ownership_call_param_is_mut(call_name, 0)
+							scoped_factory: tc.ownership_scoped_factory_interface_call(recv_id, info)
+						})
 						call_borrows << recv_name
 					}
 				} else if recv_requires_move {
@@ -21355,6 +21408,17 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 			}
 		}
 		if borrow_name.len > 0 && tc.ownership_storage_participates(borrow_name) {
+			// The spawn check installs a loan lasting until the deferred join.
+			// Do not create a second temporary borrow for a repeated worker.
+			if tc.ownership_state().scoped_thread_loans_seen && expected is Pointer
+				&& !tc.ownership_call_param_is_mut(call_name, borrow_param_idx) {
+				if source := tc.ownership_scoped_thread_source(arg_id, true) {
+					if source.source == borrow_name
+						&& tc.ownership_scoped_thread_reborrows_address(tc.ownership_unwrap_expr(arg_id)) {
+						continue
+					}
+				}
+			}
 			tc.ownership_add_borrow(borrow_name, call_name, id, tc.ownership_call_param_is_mut(call_name, borrow_param_idx))
 			call_borrows << borrow_name
 			continue
@@ -21392,7 +21456,8 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 		// rejection below (for example, passing `borrowed.value` when it is a
 		// `string`; passing `borrowed.tag` when it is an enum is a plain copy).
 		if _ := tc.ownership_borrowed_alias_source(arg_name, false) {
-			if tc.ownership_type_requires_destruction(tc.resolve_type(arg_id)) {
+			if tc.ownership_type_requires_destruction(tc.resolve_type(arg_id))
+				&& !tc.ownership_scoped_callback_move(arg_id, expected, info, type_param_idx) {
 				// A `mut`/reference argument reborrows the borrowed storage; it moves nothing.
 				if expected !is Pointer {
 					tc.ownership_reject_global_move(arg_name, arg_id, call_name, true)
@@ -23532,7 +23597,11 @@ fn (mut tc TypeChecker) ownership_clear_removed_array_element_after_method(array
 }
 
 fn (mut tc TypeChecker) ownership_mark_borrow_from_call_return(lhs_name string, rhs_id flat.NodeId, pos flat.NodeId) bool {
-	call_id := tc.ownership_unwrap_expr(rhs_id)
+	mut call_id := tc.ownership_unwrap_expr(rhs_id)
+	if tc.valid_node_id(call_id) && tc.a.node(call_id).kind == .or_expr
+		&& tc.a.node(call_id).children_count > 0 {
+		call_id = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(call_id), 0))
+	}
 	if !tc.valid_node_id(call_id) {
 		return false
 	}
@@ -23542,39 +23611,57 @@ fn (mut tc TypeChecker) ownership_mark_borrow_from_call_return(lhs_name string, 
 	}
 	info := tc.resolve_call_info(call_id, node) or { return false }
 	return_type := tc.resolve_type(call_id)
-	if info.return_type !is Pointer && return_type !is Pointer {
+	if !ownership_return_borrows_reference(info.return_type) && !ownership_return_borrows_reference(return_type) {
 		return false
 	}
 	call_name := if info.name.len > 0 { info.name } else { tc.ownership_call_name(call_id) }
-	mut return_param_idxs := (tc.ownership_state().ownership_fn_returns_param[call_name] or { []int{} }).clone()
-	for source in tc.ownership_interface_return_loans(info) {
-		if !source.boxed_borrow && source.param_idx !in return_param_idxs {
-			return_param_idxs << source.param_idx
-		}
-	}
-	mut borrowed := false
-	for param_idx in return_param_idxs {
-		arg_id := tc.ownership_call_arg_for_return_param_info(node, info, param_idx) or { continue }
-		if tc.ownership_call_returns_detached_array_header(call_name, param_idx, arg_id) {
+	st := tc.ownership_state()
+	mut marked := false
+	for source in tc.ownership_return_loan_sources(call_name, info) {
+		param_idx := source.param_idx
+		arg := tc.ownership_call_arg_for_return_param_source_info(node, info, param_idx,
+			source.source_suffix) or { continue }
+		if tc.ownership_call_returns_detached_array_header(call_name, param_idx, arg.arg_id) {
 			continue
 		}
-		if tc.ownership_mark_return_argument_loan(lhs_name, arg_id, '', pos, tc.ownership_call_param_is_mut(call_name, param_idx)) {
-			borrowed = true
+		mut borrower_source := tc.ownership_borrowed_name(arg.arg_id)
+		if borrower_source.len == 0 {
+			borrower_source = tc.ownership_expr_ident_name(arg.arg_id)
 		}
-	}
-	for projection in tc.ownership_state().ownership_fn_return_param_descs[call_name] {
-		if projection.target_suffix.len > 0 || projection.source_suffix.len == 0
-			|| tc.ownership_call_param_is_mut(call_name, projection.param_idx) {
+		if borrower_source.len == 0 {
 			continue
 		}
-		arg_id := tc.ownership_call_arg_for_return_param_info(node, info, projection.param_idx) or {
+		borrower_source += arg.source_suffix
+		if tc.ownership_return_source_is_pointer_field(arg.arg_id, arg.source_suffix) {
+			// The result copies a reference held in a field. It shares that field's
+			// loans; the receiver's own storage is not borrowed.
+			if tc.ownership_alias_storage(lhs_name, borrower_source, pos, true) {
+				marked = true
+			}
 			continue
 		}
-		if tc.ownership_mark_return_argument_loan(lhs_name, arg_id, projection.source_suffix, pos, false) {
-			borrowed = true
+		if !tc.ownership_storage_participates(borrower_source) {
+			continue
 		}
+		marked = true
+		if st.borrowed_vars[borrower_source].any(it.borrower == lhs_name && it.pos == pos) {
+			continue
+		}
+		is_mut := tc.ownership_call_param_is_mut(call_name, param_idx)
+		tc.ownership_add_borrow_info(borrower_source, BorrowInfo{
+			borrower:    lhs_name
+			pos:         pos
+			is_mut:      is_mut
+			read_only:   !is_mut
+			call_result: true
+		})
 	}
-	return borrowed
+	if marked {
+		mut state := tc.ownership_state()
+		state.owned_vars.delete(lhs_name)
+		state.owned_var_types.delete(lhs_name)
+	}
+	return marked
 }
 
 fn (mut tc TypeChecker) ownership_mark_return_argument_loan(lhs_name string, arg_id flat.NodeId, suffix string, pos flat.NodeId, is_mut bool) bool {
@@ -27892,7 +27979,7 @@ fn (mut tc TypeChecker) ownership_report_moved(name string, info MovedVar, id fl
 }
 
 fn (mut tc TypeChecker) ownership_check_reassign(name string, pos flat.NodeId) {
-	if conflict := tc.ownership_borrow_conflict(name, pos) {
+	if conflict := tc.ownership_borrow_conflict_for_access(name, pos, true) {
 		msg := if conflict.name == name {
 			'cannot assign to `${name}` because it is borrowed by `${conflict.borrow.borrower}`'
 		} else {
@@ -27903,10 +27990,14 @@ fn (mut tc TypeChecker) ownership_check_reassign(name string, pos flat.NodeId) {
 }
 
 fn (mut tc TypeChecker) ownership_borrow_conflict(name string, pos flat.NodeId) ?OwnershipBorrowConflict {
+	return tc.ownership_borrow_conflict_for_access(name, pos, false)
+}
+
+fn (mut tc TypeChecker) ownership_borrow_conflict_for_access(name string, pos flat.NodeId, reassign bool) ?OwnershipBorrowConflict {
 	st := tc.ownership_state()
 	if borrows := st.borrowed_vars[name] {
 		for borrow in borrows {
-			if !tc.ownership_loan_ends_before(borrow, borrows, pos) {
+			if !(reassign && borrow.reference_copy) && !tc.ownership_loan_ends_before(borrow, borrows, pos) {
 				return OwnershipBorrowConflict{
 					name:   name
 					borrow: borrow
@@ -28446,7 +28537,7 @@ fn (mut tc TypeChecker) ownership_add_borrow(var_name string, borrower string, p
 	tc.ownership_add_borrow_info(var_name, BorrowInfo{ borrower: borrower, pos: pos, is_mut: is_mut })
 }
 
-fn (mut tc TypeChecker) ownership_overlapping_borrow_conflict(var_name string, is_mut bool) ?OwnershipBorrowConflict {
+fn (mut tc TypeChecker) ownership_overlapping_borrow_conflict(var_name string, incoming BorrowInfo) ?OwnershipBorrowConflict {
 	st := tc.ownership_state()
 	for borrowed_name, borrows in st.borrowed_vars {
 		if borrowed_name == var_name || borrows.len == 0 {
@@ -28456,7 +28547,12 @@ fn (mut tc TypeChecker) ownership_overlapping_borrow_conflict(var_name string, i
 			continue
 		}
 		for borrow in borrows {
-			if is_mut || borrow.is_mut {
+			// A call returns one reference even when several places can supply it.
+			if incoming.call_result && borrow.call_result && incoming.borrower == borrow.borrower
+				&& incoming.pos == borrow.pos {
+				continue
+			}
+			if incoming.is_mut || borrow.is_mut {
 				return OwnershipBorrowConflict{
 					name:   borrowed_name
 					borrow: borrow
@@ -29132,7 +29228,7 @@ fn (tc &TypeChecker) ownership_standard_string_arg_is_borrowed(fn_name string, p
 		standard_module = 'regex'
 	} else if param_idx == 0 && fn_name == 'urllib.parse' {
 		standard_module = 'net/urllib'
-	} else if param_idx == 0 && fn_name == 'http.get' {
+	} else if param_idx == 0 && fn_name in ['http.get', 'net.http.get'] {
 		standard_module = 'net/http'
 	} else if fn_name in ['term.bold', 'term.dim', 'term.underline', 'term.reset', 'term.black',
 		'term.red', 'term.green', 'term.yellow', 'term.blue', 'term.magenta', 'term.cyan', 'term.white',
@@ -29294,7 +29390,7 @@ fn (mut tc TypeChecker) ownership_retain_interface_payload_loans(target string, 
 	if iface !is Interface {
 		return
 	}
-	{
+	if !tc.ownership_scoped_factory_interface(iface.name_id) {
 		id := tc.ownership_unwrap_expr(value)
 		node := tc.a.node(id)
 		payload := if node.kind == .cast_expr && node.children_count == 1
@@ -29323,6 +29419,7 @@ fn (mut tc TypeChecker) ownership_add_boxed_borrow(target string, source string,
 		borrower:       target
 		pos:            pos
 		boxed_borrow:   true
+		scoped_factory: tc.ownership_scoped_factory_result_borrow(source, pos)
 	})
 }
 
@@ -29533,9 +29630,9 @@ fn (tc &TypeChecker) ownership_boxed_source_outlives_binding(source string, targ
 }
 
 fn (mut tc TypeChecker) ownership_add_borrow_info(var_name string, info BorrowInfo) {
-	pos := info.pos
 	is_mut := info.is_mut
-	if conflict := tc.ownership_overlapping_borrow_conflict(var_name, is_mut) {
+	pos := info.pos
+	if conflict := tc.ownership_overlapping_borrow_conflict(var_name, info) {
 		if is_mut {
 			msg := if conflict.borrow.is_mut {
 				'cannot borrow `${var_name}` as mutable because `${conflict.name}` is already borrowed as mutable'
@@ -29550,19 +29647,32 @@ fn (mut tc TypeChecker) ownership_add_borrow_info(var_name string, info BorrowIn
 	}
 	mut st := tc.ownership_state()
 	if existing := st.borrowed_vars[var_name] {
-		if is_mut && existing.len > 0 {
-			borrow := existing[0]
-			msg := if borrow.is_mut {
-				'cannot borrow `${var_name}` as mutable more than once'
-			} else {
-				'cannot borrow `${var_name}` as mutable because it is also borrowed as immutable'
+		if is_mut {
+			scoped := tc.valid_node_id(info.thread_join_site)
+			for borrow in existing {
+				// Checked scoped workers only read the scalar. Their reservations
+				// continue to conflict with any ordinary alias of the same place.
+				if (scoped && tc.valid_node_id(borrow.thread_join_site)
+					&& info.scoped_factory == borrow.scoped_factory)
+					|| (info.scoped_factory && borrow.scoped_factory) {
+					continue
+				}
+				msg := if borrow.is_mut {
+					'cannot borrow `${var_name}` as mutable more than once'
+				} else {
+					'cannot borrow `${var_name}` as mutable because it is also borrowed as immutable'
+				}
+				tc.record_error(.assignment_mismatch, '${msg}; previous borrow by `${borrow.borrower}`', pos)
+				return
 			}
-			tc.record_error(.assignment_mismatch, '${msg}; previous borrow by `${borrow.borrower}`', pos)
-			return
 		}
 		if !is_mut {
 			for borrow in existing {
-				if borrow.is_mut {
+				if borrow.is_mut && !(info.scoped_factory && borrow.scoped_factory) {
+					if info.boxed_borrow && tc.valid_node_id(borrow.thread_join_site)
+						&& tc.ownership_scoped_callback_binding_reborrows(pos) {
+						continue
+					}
 					tc.record_error(.assignment_mismatch, 'cannot borrow `${var_name}` as immutable because it is borrowed as mutable by `${borrow.borrower}`', pos)
 					return
 				}
@@ -29640,4 +29750,126 @@ fn (tc &TypeChecker) ownership_boxed_source_is_returned(name string, pos flat.No
 		}
 	}
 	return true
+}
+
+fn (mut tc TypeChecker) ownership_return_loan_sources(call_name string, info CallInfo) []OwnershipReturnParamDescendant {
+	st := tc.ownership_state()
+	mut sources := []OwnershipReturnParamDescendant{}
+	for param_idx in st.ownership_fn_returns_param[call_name] {
+		sources << OwnershipReturnParamDescendant{ param_idx: param_idx }
+	}
+	for source in tc.ownership_interface_return_loans(info) {
+		if !source.boxed_borrow && source !in sources {
+			sources << source
+		}
+	}
+	for source in st.ownership_fn_return_param_descs[call_name] {
+		if source.slot_idx != 0 || source.target_suffix != '' || source.source_is_prefix {
+			continue
+		}
+		param := info.params[source.param_idx] or { continue }
+		if unalias_type(param) is Pointer || tc.ownership_call_param_is_mut(call_name, source.param_idx) {
+			sources << source
+		}
+	}
+	return sources
+}
+
+fn (mut tc TypeChecker) ownership_return_source_is_pointer_field(arg_id flat.NodeId, suffix string) bool {
+	if suffix.len == 0 || !suffix.starts_with('.') {
+		return false
+	}
+	root := unwrap_all_pointers(unalias_type(tc.resolve_type(arg_id)))
+	projected := tc.returned_receiver_projection_type_with_boundary(root, suffix, true) or {
+		return false
+	}
+	return projected is Pointer
+}
+
+fn ownership_return_borrows_reference(typ Type) bool {
+	clean := unalias_type(typ)
+	payload := contextual_payload_type(clean) or { clean }
+	return unalias_type(payload) is Pointer
+}
+
+fn (mut tc TypeChecker) ownership_reject_readonly_borrow_write(id flat.NodeId) bool {
+	if tc.autofree_mode || tc.unsafe_depth > 0 || tc.ownership_effects_disabled() {
+		return false
+	}
+	if !tc.ownership_expr_is_readonly_borrow(id) {
+		return false
+	}
+	tc.record_error(.assignment_mismatch, 'cannot modify through an immutable borrow', id)
+	return true
+}
+
+fn (mut tc TypeChecker) ownership_expr_is_readonly_borrow(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	node := tc.a.node(clean_id)
+	if node.children_count > 0 && (node.kind in [.selector, .index, .or_expr]
+		|| (node.kind == .prefix && node.op in [.amp, .mul])) {
+		if tc.ownership_expr_is_readonly_borrow(tc.a.child(node, 0)) {
+			return true
+		}
+	}
+	if node.kind == .call {
+		info := tc.resolve_call_info(clean_id, *node) or { return false }
+		if !ownership_return_borrows_reference(info.return_type)
+			&& !ownership_return_borrows_reference(tc.resolve_type(clean_id)) {
+			return false
+		}
+		call_name := if info.name.len > 0 { info.name } else { tc.ownership_call_name(clean_id) }
+		return tc.ownership_return_loan_sources(call_name, info).any(!tc.ownership_call_param_is_mut(call_name, it.param_idx))
+	}
+	name := tc.ownership_expr_ident_name(clean_id)
+	if name == '' {
+		return false
+	}
+	for _, borrows in tc.ownership_state().borrowed_vars {
+		if borrows.any(it.read_only && !it.boxed_borrow && it.borrower == name) {
+			return true
+		}
+	}
+	return false
+}
+
+// Moving a struct transfers its direct map fields. Pointer-backed projections
+// still require the legacy immutable-alias check.
+fn (tc &TypeChecker) ownership_map_field_has_moved_owner(id flat.NodeId) bool {
+	if !tc.ownership_mode || tc.autofree_mode || tc.ownership == unsafe { nil }
+		|| tc.ownership_effects_disabled() {
+		return false
+	}
+	field := tc.a.node(id)
+	if field.kind != .selector || field.children_count == 0
+		|| unalias_type(tc.resolve_type(id)) !is Map {
+		return false
+	}
+	receiver_id := tc.a.child(field, 0)
+	receiver := tc.a.node(receiver_id)
+	if receiver.kind != .ident {
+		return false
+	}
+	receiver_type := unalias_type(tc.resolve_type(receiver_id))
+	if receiver_type !is Struct {
+		return false
+	}
+	// A promoted selector may reach a map through an embedded reference.
+	// Only a map declared directly on the moved struct belongs to this owner.
+	fields := tc.struct_fields_for_type((receiver_type as Struct).name_id)
+	if !fields.any(!it.is_embed && it.name == field.value && unalias_type(it.typ) is Map) {
+		return false
+	}
+	binding := tc.ownership.owned_vars[receiver.value] or { return false }
+	decl_id := tc.direct_parent_id(binding)
+	decl := tc.a.node(decl_id)
+	if decl.kind != .decl_assign || decl.children_count != 2 || tc.a.child(decl, 0) != binding {
+		return false
+	}
+	source := tc.a.child_node(decl, 1)
+	if source.kind != .ident {
+		return false
+	}
+	moved := tc.ownership.moved_vars[source.value] or { return false }
+	return moved.move_pos == decl_id && moved.moved_to == receiver.value
 }
