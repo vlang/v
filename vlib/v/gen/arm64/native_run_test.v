@@ -824,7 +824,7 @@ fn tick(mut s State) {
 		early := os.join_path(root, 'early')
 		os.cp(compiler, wrapper)!
 		os.chmod(wrapper, 0o700)!
-		result := os.exec(['env', 'VFLAGS=', 'VJOBS=2', wrapper, '-gc', 'none', '-enable-globals',
+		result := os.exec(['env', 'VFLAGS=-enable-globals', 'VJOBS=2', wrapper, '-gc', 'none',
 			'-b', 'arm64', '-live', '-cc', 'clang', '-o', output, root])
 		assert result.exit_code == 0, result.output
 		os.rm(wrapper)!
@@ -832,7 +832,7 @@ fn tick(mut s State) {
 		// The output path immediately precedes the project path in live_args.
 		// The application runs with a different worker count. Its compiler
 		// must still inherit the original build's setting.
-		os.write_file(wrapper, '#!/bin/sh\nset -e\ntest "\$VJOBS" = 2\n' +
+		os.write_file(wrapper, '#!/bin/sh\nset -e\ntest "\$VJOBS" = 2\ntest -z "\$VFLAGS"\n' +
 			'if test -f ${os.quoted_path(early)}; then mv ${os.quoted_path(early)} ${os.quoted_path(path)}\n' +
 			r'for arg do output=$previous; previous=$arg; done
 i=0
@@ -847,7 +847,7 @@ fi
 		os.chmod(wrapper, 0o700)!
 		mut process := os.new_process('/bin/sh')
 		process.set_args(['-c',
-			'export VJOBS=1; exec ${os.quoted_path(output)} > ${os.quoted_path(log)} 2>&1'])
+			'export VJOBS=1 VFLAGS=-check; exec ${os.quoted_path(output)} > ${os.quoted_path(log)} 2>&1'])
 		process.run()
 		defer {
 			if process.is_alive() { process.signal_kill() }

@@ -39,7 +39,8 @@ fn arm64_live_host(a &flat.FlatAst, refs string, files []string, compiler string
 	source.writeln('static char *live_args[] = {')
 	// Worker count can change how field defaults are lowered. Match the
 	// original build when comparing bodies, even if the app sets VJOBS.
-	mut args := ['/usr/bin/env', 'V_ARM64_LIVE_IMAGE=1', 'VJOBS=${runtime.nr_jobs()}',
+	// The driver already merged build-time VFLAGS into options.
+	mut args := ['/usr/bin/env', 'VFLAGS=', 'V_ARM64_LIVE_IMAGE=1', 'VJOBS=${runtime.nr_jobs()}',
 		'VEXE=' + compiler, compiler]
 	args << options
 	args << ['-live', '-o', '']
