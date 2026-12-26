@@ -6,12 +6,16 @@ import v.ssa
 
 // prepare_live selects original bodies before code generation. Each patch
 // is relative to the executable, so edits from earlier saves are preserved
-// and a reverted function can return to its original body.
-pub fn (mut g Gen) prepare_live(manifest []string) {
+// and a reverted function can return to its original body. When all bodies
+// match, return a complete restore request so the driver can skip generation.
+pub fn (mut g Gen) prepare_live(manifest []string) []u8 {
+	mut restore := false
 	g.live_image = true
 	mut known := map[string]bool{}
 	for line in manifest {
-		if line == '@sparse1' {
+		if line == '@restore1' {
+			restore = true
+		} else if line == '@sparse1' {
 			g.live_sparse = true
 		} else if line.starts_with('@body1:') {
 			known[line[7..]] = true
@@ -19,7 +23,7 @@ pub fn (mut g Gen) prepare_live(manifest []string) {
 			g.live_host_imports << line
 		}
 	}
-	if known.len == 0 { return }
+	if known.len == 0 { return []u8{} }
 	mut entries := []LiveEntry{}
 	for fi, f in g.m.funcs {
 		if !f.is_c_extern && f.blocks.len > 0 {
@@ -29,12 +33,22 @@ pub fn (mut g Gen) prepare_live(manifest []string) {
 	entries.sort(a.name < b.name)
 	g.live_reuse = []bool{len: g.m.funcs.len}
 	mut abi := strings.new_builder(1024)
+	// Host imports already appear in the sorted order used by live_program.
+	if restore {
+		for name in g.live_host_imports { abi.writeln(name) }
+	}
 	mut types := g.live_layout(entries.map(it.fi), mut abi)
 	mut values := LiveValues{ ids: []int{len: g.m.values.len} }
 	for entry in entries {
 		key := g.live_body_key(entry.fi, mut types, mut values)
 		g.live_reuse[entry.fi] = key != '' && key in known
+		if !g.live_reuse[entry.fi] { restore = false }
 	}
+	if !restore || entries.len == 0 { return []u8{} }
+	// A zero image size requests the executable's original dispatch table.
+	mut image := []u8{len: 68}
+	copy(mut image, sha256.hexhash(abi.str()).bytes())
+	return image
 }
 
 @[inline]

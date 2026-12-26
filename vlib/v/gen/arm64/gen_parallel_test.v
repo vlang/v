@@ -242,7 +242,7 @@ fn test_live_patch_rebuilds_only_the_edited_function() {
 		pool.close()
 	}
 	mut patch := Gen.new(m)
-	patch.prepare_live(manifest)
+	assert patch.prepare_live(manifest).len == 0
 	patch.gen_parallel(pool)
 	_, image := patch.live_program(true)!
 	assert image[..64] == full[..64]
@@ -256,7 +256,12 @@ fn test_live_patch_rebuilds_only_the_edited_function() {
 	}
 	assert '_f41' !in patch.macho.sym_by_name
 	mut unchanged := Gen.new(parallel_test_module())
-	unchanged.prepare_live(manifest)
+	mut restored := Gen.new(parallel_test_module())
+	restore := restored.prepare_live(manifest)
+	assert restore.len == 68
+	assert restore[..64] == full[..64]
+	assert binary.little_endian_u32_at(restore, 64) == 0
+	assert unchanged.prepare_live(manifest.filter(it != '@restore1')).len == 0
 	unchanged.gen()
 	_, same := unchanged.live_program(true)!
 	assert same[..64] == full[..64]

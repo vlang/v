@@ -19358,7 +19358,11 @@ pub fn run(args []string) {
 			}
 			g.live_image = arm64_live
 			if arm64_patch {
-				g.prepare_live(os.read_lines(bin_file + '.imports') or { []string{} })
+				restore := g.prepare_live(os.read_lines(bin_file + '.imports') or { []string{} })
+				if restore.len > 0 {
+					os.write_file_array(bin_file, restore) or { panic(err) }
+					return
+				}
 			}
 			g.gen_parallel(a.worker_pool)
 			if arm64_live {

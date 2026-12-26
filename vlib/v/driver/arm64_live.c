@@ -126,6 +126,12 @@ static int install(FILE *f) {
         return 0;
     }
     if (fread(&size, 4, 1, f) != 1) return 0;
+    // A checked build with no changed bodies can also undo a prior patch.
+    if (size == 0) {
+        if (fgetc(f) != EOF || ferror(f)) return 0;
+        __atomic_store_n((void ***)&v_arm64_live_table, original, __ATOMIC_RELEASE);
+        return 2;
+    }
     const int sparse = size & 1;
     size &= ~1u;
     if (!size || size >= (1u<<27) || size % 16) return 0;

@@ -169,6 +169,7 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 		for offset in g.live_entries { refs.writeln('${offset},') }
 		refs.writeln('};')
 		refs.writeln('static const char live_imports[] =')
+		refs.writeln('"@restore1\\n"')
 		refs.writeln('"@sparse1\\n"')
 		for name in names {
 			escaped := name.replace('\\', '\\\\').replace('"', '\\"')

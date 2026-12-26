@@ -898,27 +898,30 @@ fi
 			}
 			assert process.is_alive()
 		}
-		// Undo the second edit, then save the same code again. Check only
-		// fresh output so earlier callback invocations cannot satisfy either wait.
-		for suffix in ['', '\n// unchanged code\n'] {
+		// Revisit a patch, then exercise both patched and original bodies with
+		// new source digests. Only count callbacks after each installation.
+		after := edited.replace('before', 'after').replace('return 1', 'return 0')
+		comment := '\n// unchanged code\n'
+		for body in [after, after + comment, source + comment] {
+			expected := if body == source + comment { 'before' } else { 'after' }
 			start := os.read_file(log)!.len
-			os.write_file(path, edited.replace('before', 'after').replace('return 1', 'return 0') + suffix)!
+			os.write_file(path, body)!
 			mut recent := ''
 			for _ in 0 .. 1200 {
 				recent = os.read_file(log)![start..]
-				if !process.is_alive() || recent.all_after('[live] installed').contains('after') && recent.contains('[live] installed') {
+				if !process.is_alive() || recent.all_after('[live] installed').contains(expected) && recent.contains('[live] installed') {
 					break
 				}
 				time.sleep(50 * time.millisecond)
 			}
 			assert recent.contains('[live] installed cached image'), recent
-			assert recent.all_after('[live] installed cached image').contains('after'), recent
+			assert recent.all_after('[live] installed cached image').contains(expected), recent
 			assert process.is_alive()
 		}
-		// With the compiler gone, undo to the host and redo a previously
-		// installed patch. A saved callback must dispatch to both versions.
+		// With the compiler gone, redo a previously installed patch and then
+		// undo to the host. The saved callback must dispatch to both versions.
 		os.rm(wrapper)!
-		for expected in ['before', 'again'] {
+		for expected in ['again', 'before'] {
 			start := os.read_file(log)!.len
 			edit := if expected == 'before' {
 				source
