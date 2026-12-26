@@ -150,7 +150,8 @@ fn (mut w BitWriter) grow(extra int) {
 		}
 		w.buf = next
 		w.cap = want
-		w.p = &u8(next.data)
+		// Under -autofree, the field can own a copy of the local buffer.
+		w.p = &u8(w.buf.data)
 	}
 }
 
