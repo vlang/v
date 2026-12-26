@@ -56,7 +56,8 @@ Struct fields can be scalars, strings, fixed scalar arrays and nested structs, w
 scalar defaults. Floating-point fields retain their declared `f32` or `f64` precision across
 initialization, copies and writes. The verifier evaluates floating-point defaults built from
 numeric literals, float casts and basic floating-point arithmetic when the field is omitted.
-Defaults that call functions leave the field opaque.
+An untyped decimal operand rounds to the precision of its `f32` peer, while an explicit
+`f64` operand widens the operation. Defaults that call functions leave the field opaque.
 Parameters, struct fields, results, option and result payloads, and array
 elements of other types are opaque: a function that only produces, stores or forwards them is
 still checked. Their `.len`, `nil` comparisons, map and array membership and scalar struct

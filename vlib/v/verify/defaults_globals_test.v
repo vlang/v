@@ -210,3 +210,68 @@ fn check(mut a []int) {
 	assert program.skipped.len == 0, program.skipped.str()
 	assert defaults_statuses(program, 'check', config)! == [Status.disproved, .disproved]
 }
+
+fn test_mixed_float_defaults_round_operands_before_arithmetic() ! {
+	config := defaults_config() or { return }
+	source := 'struct Mixed {
+	narrow f64 = f32(16777216) + 1.0
+	wide f64 = f64(1) + f32(16777216)
+	diff f32 = 16777217.0 - f32(16777216)
+	group f64 = f32(1) * (16777217.0 - 16777216.0)
+	nested f64 = (f32(16777216) + 1.0) - 16777217.0
+	fraction f64 = f32(1) / (f64(16777217) - f32(16777216))
+}
+struct Outer { m Mixed }
+fn locals() {
+	x := f32(16777216) + 1.0
+	y := f32(16777216) + f64(1)
+	assert x == f32(16777216)
+	assert y == 16777217.0
+}
+fn values(mut a []int) {
+	if a.len == 0 { return }
+	prev := a[0]
+	s := Outer{}
+	assert a[0] == prev
+	assert s.m.narrow == 16777216.0
+	assert s.m.wide == 16777217.0
+	assert s.m.diff == f32(0)
+	assert s.m.group == 1.0
+	assert s.m.nested == 0.0
+	assert s.m.fraction == 1.0
+}
+struct Tiny {
+	narrow f64 = f32(1) / 1.0e-50
+	wide f64 = f32(1) / f64(1.0e-50)
+}
+fn omitted() f64 {
+	s := Tiny{}
+	return s.narrow
+}
+fn override() {
+	s := Tiny{narrow: 0.5}
+	assert s.narrow == 0.5
+	assert s.wide > 1.0
+}
+fn wrong() {
+	s := Mixed{}
+	assert s.narrow == s.wide
+}'
+	for bits in [32, 64] {
+		program := generate_partial('mixed.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 12
+		assert program.obligations.filter(it.description.starts_with('floating-point divisor is nonzero:')).len == 5
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}: ${result.detail}'
+			}
+		}
+		failures.sort()
+		assert failures == ['omitted', 'wrong']
+	}
+}

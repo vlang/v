@@ -1468,7 +1468,7 @@ fn (g &Generator) is_plain_default(id flat.NodeId) bool {
 			true
 		}
 		.cast_expr, .infix {
-			g.numeric_field_default(id).is_float()
+			g.numeric_literal_type(id).is_float()
 		}
 		.string_literal {
 			true

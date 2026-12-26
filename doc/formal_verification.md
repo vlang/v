@@ -1767,7 +1767,12 @@ makes `f64(s.x) != s.y` true. Searching a named `f32` array for `s.y` compares t
 
 For floating-point field defaults, the verifier also accepts parentheses, negation,
 `f32` and `f64` casts and basic arithmetic on numeric literals. Each `+`, `-`, `*` or `/`
-needs a floating-point operand. Use the same precision for both floating-point operands.
+needs a floating-point operand. With an `f32` operand, a decimal literal or an untyped
+decimal expression rounds to `f32` before the operation. An explicit `f64` operand
+widens the operation instead. For example, `f32(16777216) + 1.0` gives `16777216`,
+while `f32(16777216) + f64(1)` gives `16777217` before storage.
+
+The field type determines the final rounding step.
 For example, `x f32 = 16777217.0 - 16777216.0` stores `1`. Casting both operands to
 `f32` before subtraction stores `0`. The verifier checks division by zero when the
 literal uses the default. An explicit initializer replaces that default, including

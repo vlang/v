@@ -250,28 +250,35 @@ fn (mut g Generator) float_field_default(field StructField, mut state State) !st
 	return g.coerce(g.a.node(field.float_default), value, field.typ, false)!.term
 }
 
-// Recognize closed numeric expressions without calls or overloads. Integer
-// arithmetic and mixed float precisions can depend on the surrounding type.
-fn (g &Generator) numeric_field_default(id flat.NodeId) Scalar {
+// Recognize closed numeric expressions without calls, overloads or integer-only arithmetic.
+fn (g &Generator) numeric_literal_type(id flat.NodeId) Scalar {
 	node := g.a.node(id)
 	match node.kind {
 		.int_literal { return .integer }
 		.float_literal { return .float64 }
 		.paren, .prefix {
 			if node.children_count == 1 && (node.kind == .paren || node.op == .minus) {
-				return g.numeric_field_default(g.a.child(node, 0))
+				return g.numeric_literal_type(g.a.child(node, 0))
 			}
 		}
 		.cast_expr {
 			if node.children_count == 1 && node.value_text() in ['f32', 'f64']
-				&& g.numeric_field_default(g.a.child(node, 0)) != .opaque {
+				&& g.numeric_literal_type(g.a.child(node, 0)) != .opaque {
 				return if node.value_text() == 'f32' { Scalar.float32 } else { Scalar.float64 }
 			}
 		}
 		.infix {
 			if node.children_count == 2 && node.op in [.plus, .minus, .mul, .div] {
-				left := g.numeric_field_default(g.a.child(node, 0))
-				right := g.numeric_field_default(g.a.child(node, 1))
+				left := g.numeric_literal_type(g.a.child(node, 0))
+				right := g.numeric_literal_type(g.a.child(node, 1))
+				if left.is_float() && right.is_float() && left != right {
+					wide := g.a.child(node, if left == .float64 { 0 } else { 1 })
+					return if g.untyped_float_operand(wide, 0) {
+						Scalar.float32
+					} else {
+						Scalar.float64
+					}
+				}
 				if left.is_float() && (left == right || right == .integer) { return left }
 				if left == .integer && right.is_float() { return right }
 			}
@@ -279,6 +286,16 @@ fn (g &Generator) numeric_field_default(id flat.NodeId) Scalar {
 		else {}
 	}
 	return .opaque
+}
+
+// The C backend rounds an untyped operand as a whole when paired with f32.
+// Within a recognized numeric expression, a cast makes the operand typed.
+// Match the depth limit of untyped_numeric_literal_info_in in the C backend.
+fn (g &Generator) untyped_float_operand(id flat.NodeId, depth int) bool {
+	if depth > 16 { return false }
+	node := g.a.node(id)
+	if node.kind == .cast_expr { return false }
+	return g.a.children_of(node).all(g.untyped_float_operand(it, depth + 1))
 }
 
 fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
@@ -327,7 +344,7 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 			continue
 		}
 		if typ.is_float() && (field.children_count == 0
-			|| (field.children_count == 1 && g.numeric_field_default(g.a.child(field, 0)) != .opaque)) {
+			|| (field.children_count == 1 && g.numeric_literal_type(g.a.child(field, 0)) != .opaque)) {
 			fields[field.value] = StructField{
 				typ:           typ
 				is_mut:        flags.contains('m')

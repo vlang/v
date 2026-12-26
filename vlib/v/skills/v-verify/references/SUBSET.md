@@ -70,7 +70,8 @@ original array. For a dynamic array slice stored in a local, the verifier tracks
 its length and leaves its elements unknown.
 Struct fields store floating-point values at their declared precision. Defaults can
 use numeric literals, float casts and arithmetic such as `1.0 / 4.0`. Cast operands to
-`f32` before subtraction to round them individually.
+`f32` before subtraction to round them individually. Adding a decimal literal to
+an `f32` uses `f32` precision. Cast the other operand to `f64` to add in `f64`.
 When searching a named `f32` array for an `f64` field, use
 `f32(s.value)` if you want the field rounded before comparison.
 For floating-point array literals, an `f32` element makes decimal literals round
@@ -168,6 +169,8 @@ mut:
 	step   f64 = 1.0 / 4.0
 	diff   f32 = 16777217.0 - 16777216.0
 	early  f32 = f32(16777217.0) - f32(16777216.0)
+	small  f64 = f32(16777216) + 1.0
+	large  f64 = f32(16777216) + f64(1)
 }
 
 pub fn check_float_fields() {
@@ -175,6 +178,8 @@ pub fn check_float_fields() {
 	assert s.step == 0.25
 	assert s.diff == f32(1)
 	assert s.early == f32(0)
+	assert s.small == 16777216.0
+	assert s.large == 16777217.0
 	saved := s
 	a := [s.narrow]
 	assert s.value !in a

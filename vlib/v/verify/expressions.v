@@ -312,6 +312,15 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				left = g.settle_operand(left_id, left, OperandGoals{start, start, middle}, g.effects_since(middle, state), state)!
 				right = g.settle_operand(right_id, right, OperandGoals{start, middle, last}, g.order_effects(start, middle), state)!
 			}
+			// A decimal expression takes the precision of its f32 peer. An
+			// explicit f64 instead widens the operation, even in an f32 field.
+			if left.typ.is_float() && right.typ.is_float() && left.typ != right.typ {
+				precision := g.numeric_literal_type(id)
+				if precision.is_float() {
+					left = g.coerce(node, left, precision, false)!
+					right = g.coerce(node, right, precision, false)!
+				}
+			}
 			result := g.binary(node, node.op, left, right, mut state)!
 			// Keep the operands after resolving evaluation order. A loop must
 			// not evaluate them a second time to recover the byte boundary.
