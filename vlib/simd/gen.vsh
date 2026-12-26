@@ -179,6 +179,7 @@ fn (mut g Gen) mask(bits int, n int) {
 	g.l('// Comparisons return it and the select functions consume it.')
 	g.l('pub struct ${t} {\nmut:\n\tvalues [${n}]${lt} // -1 for a set lane, 0 for a clear lane\n}\n')
 	g.l('// splat_${low} returns a ${t} with every lane set to value.')
+	g.l('@[inline]')
 	g.l('pub fn splat_${low}(value bool) ${t} {')
 	g.l('\tlane := if value { ${lt}(-1) } else { ${lt}(0) }')
 	g.l('\treturn ${t}{\n\t\tvalues: [${n}]${lt}{init: lane}\n\t}\n}\n')
@@ -315,13 +316,16 @@ fn (mut g Gen) vector(e Elem, n int) {
 		g.l('\treturn ${t}{\n\t\tvalues: [${params.join(', ')}]!\n\t}\n}\n')
 	}
 	g.l('// splat_${low} returns a ${t} with every lane set to value.')
+	g.l('@[inline]')
 	g.l('pub fn splat_${low}(value ${s}) ${t} {')
 	g.l('\treturn ${t}{\n\t\tvalues: [${n}]${s}{init: value}\n\t}\n}\n')
 	g.l('// from_array_${low} returns a ${t} holding values in lane order.')
+	g.l('@[inline]')
 	g.l('pub fn from_array_${low}(values [${n}]${s}) ${t} {')
 	g.l('\treturn ${t}{\n\t\tvalues: values\n\t}\n}\n')
 	g.l('// load_${low} loads ${n} values from the start of src.')
 	g.l('// It returns an error if src has fewer than ${n} values.')
+	g.l('@[inline]')
 	g.l('pub fn load_${low}(src []${s}) !${t} {')
 	g.l("\tif src.len < ${n} {\n\t\treturn error('simd.load_${low} needs at least ${n} values')\n\t}")
 	g.l('\treturn load_${low}_at(src, 0)\n}\n')
@@ -330,13 +334,27 @@ fn (mut g Gen) vector(e Elem, n int) {
 	g.l('@[direct_array_access]')
 	g.l('pub fn load_${low}_part(src []${s}) !${t} {')
 	g.l("\tif src.len > ${n} {\n\t\treturn error('simd.load_${low}_part accepts at most ${n} values')\n\t}")
-	g.l('\tmut r := ${t}{}\n\tfor i in 0 .. src.len {\n\t\tr.values[i] = src[i]\n\t}\n\treturn r\n}\n')
+	g.l('\tmut r := ${t}{}')
+	g.l("\t\$if @BACKEND == 'c' {")
+	g.l('\t\tif src.len > 0 {')
+	g.l('\t\t\tunsafe { C.memcpy(&r.values[0], src.data, src.len * int(sizeof(${s}))) }')
+	g.l('\t\t}')
+	g.l('\t} \$else {')
+	g.l('\t\tfor i in 0 .. src.len {\n\t\t\tr.values[i] = src[i]\n\t\t}')
+	g.l('\t}')
+	g.l('\treturn r\n}\n')
 	g.l('// load_${low}_at loads ${n} values starting at src[offset].')
 	g.l('// It panics if offset is negative or fewer than ${n} values follow it.')
-	g.l('@[direct_array_access]')
+	g.l('@[direct_array_access; inline]')
 	g.l('pub fn load_${low}_at(src []${s}, offset int) ${t} {')
 	g.l("\tif offset < 0 || offset > src.len - ${n} {\n\t\trange_panic('simd.load_${low}_at', offset, src.len)\n\t}")
-	g.l('\tmut r := ${t}{}\n\tfor i in 0 .. ${n} {\n\t\tr.values[i] = src[offset + i]\n\t}\n\treturn r\n}\n')
+	g.l('\tmut r := ${t}{}')
+	g.l("\t\$if @BACKEND == 'c' {")
+	g.l('\t\tunsafe { C.memcpy(&r.values[0], &${s}(src.data) + offset, ${n} * int(sizeof(${s}))) }')
+	g.l('\t} \$else {')
+	g.l('\t\tfor i in 0 .. ${n} {\n\t\t\tr.values[i] = src[offset + i]\n\t\t}')
+	g.l('\t}')
+	g.l('\treturn r\n}\n')
 	g.l('// select_${low} returns the lanes of a where mask is set and the lanes of b')
 	g.l('// where it is clear.')
 	g.l('@[direct_array_access]')
@@ -786,11 +804,16 @@ const header_preamble = '#ifndef VLIB_SIMD_SIMD_H
 #endif
 
 #if defined(V_SIMD_VECTOR_EXT)
-#define V_SIMD_BIN(VT, EXPR) { VT vx, vy, vr; memcpy(&vx, a, sizeof vx); memcpy(&vy, b, sizeof vy); vr = (EXPR); memcpy(out, &vr, sizeof vr); return; }
-#define V_SIMD_UN(VT, EXPR) { VT vx, vr; memcpy(&vx, a, sizeof vx); vr = (EXPR); memcpy(out, &vr, sizeof vr); return; }
-#define V_SIMD_CMP(VT, MT, EXPR) { VT vx, vy; MT vr; memcpy(&vx, a, sizeof vx); memcpy(&vy, b, sizeof vy); vr = (MT)(EXPR); memcpy(out, &vr, sizeof vr); return; }
-#define V_SIMD_PICK(VT, UT, EXPR) { VT vx, vy; UT vm, vr; memcpy(&vx, a, sizeof vx); memcpy(&vy, b, sizeof vy); vm = (UT)(EXPR); vr = (vm & (UT)vy) | (~vm & (UT)vx); memcpy(out, &vr, sizeof vr); return; }
-#define V_SIMD_SEL(UT, MT) { MT vm; UT vx, vy, vr; memcpy(&vm, m, sizeof vm); memcpy(&vx, a, sizeof vx); memcpy(&vy, b, sizeof vy); vr = ((UT)vm & vx) | (~(UT)vm & vy); memcpy(out, &vr, sizeof vr); return; }
+#define V_SIMD_BIN_AT(VT, EXPR, OFF) { VT vx, vy, vr; memcpy(&vx, a + (OFF), sizeof vx); memcpy(&vy, b + (OFF), sizeof vy); vr = (EXPR); memcpy(out + (OFF), &vr, sizeof vr); }
+#define V_SIMD_UN_AT(VT, EXPR, OFF) { VT vx, vr; memcpy(&vx, a + (OFF), sizeof vx); vr = (EXPR); memcpy(out + (OFF), &vr, sizeof vr); }
+#define V_SIMD_CMP_AT(VT, MT, EXPR, OFF) { VT vx, vy; MT vr; memcpy(&vx, a + (OFF), sizeof vx); memcpy(&vy, b + (OFF), sizeof vy); vr = (MT)(EXPR); memcpy(out + (OFF), &vr, sizeof vr); }
+#define V_SIMD_PICK_AT(VT, UT, EXPR, OFF) { VT vx, vy; UT vm, vr; memcpy(&vx, a + (OFF), sizeof vx); memcpy(&vy, b + (OFF), sizeof vy); vm = (UT)(EXPR); vr = (vm & (UT)vy) | (~vm & (UT)vx); memcpy(out + (OFF), &vr, sizeof vr); }
+#define V_SIMD_SEL_AT(UT, MT, OFF) { MT vm; UT vx, vy, vr; memcpy(&vm, m + (OFF), sizeof vm); memcpy(&vx, a + (OFF), sizeof vx); memcpy(&vy, b + (OFF), sizeof vy); vr = ((UT)vm & vx) | (~(UT)vm & vy); memcpy(out + (OFF), &vr, sizeof vr); }
+#define V_SIMD_BIN(VT, EXPR) { V_SIMD_BIN_AT(VT, EXPR, 0) return; }
+#define V_SIMD_UN(VT, EXPR) { V_SIMD_UN_AT(VT, EXPR, 0) return; }
+#define V_SIMD_CMP(VT, MT, EXPR) { V_SIMD_CMP_AT(VT, MT, EXPR, 0) return; }
+#define V_SIMD_PICK(VT, UT, EXPR) { V_SIMD_PICK_AT(VT, UT, EXPR, 0) return; }
+#define V_SIMD_SEL(UT, MT) { V_SIMD_SEL_AT(UT, MT, 0) return; }
 '
 
 const header_sqrt = '
@@ -935,25 +958,47 @@ fn gen_header() string {
 			g.l('#if defined(V_SIMD_VECTOR_EXT)')
 			g.l('\tswitch (n) {')
 			for n in e.lanes() {
-				et := ctypes_name(e.name, n)
-				ut := ctypes_name(e.uname(), n)
-				mt := ctypes_name(e.mname(), n)
-				vt := match op.vt {
-					'U' { ut }
-					'M' { mt }
-					else { et }
+				width_bits := n * e.bits
+				emit_case := fn [e, op] (cn int, off string) string {
+					et := ctypes_name(e.name, cn)
+					ut := ctypes_name(e.uname(), cn)
+					mt := ctypes_name(e.mname(), cn)
+					vt := match op.vt {
+						'U' { ut }
+						'M' { mt }
+						else { et }
+					}
+					expr := op.vec.replace('UET', e.uctype()).replace('ET', e.ctype).replace('VT',
+						vt).replace('UT', ut).replace('MT', mt)
+					return match op.shape {
+						.bin { 'V_SIMD_BIN_AT(${vt}, ${expr}, ${off})' }
+						.un, .shift { 'V_SIMD_UN_AT(${vt}, ${expr}, ${off})' }
+						.cmp { 'V_SIMD_CMP_AT(${vt}, ${mt}, ${expr}, ${off})' }
+						.pick { 'V_SIMD_PICK_AT(${vt}, ${ut}, ${expr}, ${off})' }
+						.sel { 'V_SIMD_SEL_AT(${ut}, ${mt}, ${off})' }
+						.sqrt { '' }
+					}
 				}
-				expr := op.vec.replace('UET', e.uctype()).replace('ET', e.ctype).replace('VT',
-					vt).replace('UT', ut).replace('MT', mt)
-				body := match op.shape {
-					.bin { 'V_SIMD_BIN(${vt}, ${expr})' }
-					.un, .shift { 'V_SIMD_UN(${vt}, ${expr})' }
-					.cmp { 'V_SIMD_CMP(${vt}, ${mt}, ${expr})' }
-					.pick { 'V_SIMD_PICK(${vt}, ${ut}, ${expr})' }
-					.sel { 'V_SIMD_SEL(${ut}, ${mt})' }
-					.sqrt { '' }
+				if width_bits == 256 {
+					n128 := 128 / e.bits
+					g.l('#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)')
+					g.l('\tcase ${n}: ${emit_case(n128, '0')} ${emit_case(n128, '${n128}')} return;')
+					g.l('#else')
+					g.l('\tcase ${n}: ${emit_case(n, '0')} return;')
+					g.l('#endif')
+				} else if width_bits == 512 {
+					n128 := 128 / e.bits
+					n256 := 256 / e.bits
+					g.l('#if defined(V_SIMD_HAS_SSE2) && !defined(__AVX2__)')
+					g.l('\tcase ${n}: for (int _si = 0; _si < ${n}; _si += ${n128}) { ${emit_case(n128, '_si')} } return;')
+					g.l('#elif defined(__AVX2__) && !defined(__AVX512F__)')
+					g.l('\tcase ${n}: ${emit_case(n256, '0')} ${emit_case(n256, '${n256}')} return;')
+					g.l('#else')
+					g.l('\tcase ${n}: ${emit_case(n, '0')} return;')
+					g.l('#endif')
+				} else {
+					g.l('\tcase ${n}: ${emit_case(n, '0')} return;')
 				}
-				g.l('\tcase ${n}: ${body}')
 			}
 			g.l('\tdefault: break;\n\t}\n#endif')
 			if e.kind == .float && op.name == 'abs' {
