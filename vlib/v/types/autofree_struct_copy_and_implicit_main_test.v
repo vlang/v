@@ -49,9 +49,10 @@ fn test_autofree_temporary_struct_copy_keeps_source_in_return_drop_snapshot() {
 		body := result.output.all_after('main__create(')
 		assert body.len < result.output.len, '${mode}: ${result.output}'
 		branch := body.all_after('if (with_data) {').all_before('\treturn ')
-		// The temporary field gets an independent copy instead of consuming `name`.
-		assert branch.contains('string__clone('), '${mode}: ${body}'
-		assert !branch.contains('.name = name}'), '${mode}: ${body}'
+		// Like the same literal as an argument, the temporary receiver borrows `name`, so
+		// nothing is copied and `name` is not consumed.
+		assert !branch.contains('string__clone('), '${mode}: ${body}'
+		assert branch.contains('.name = name}'), '${mode}: ${body}'
 		// `name` stays owned, so the return releases it even when the branch is skipped.
 		tail := body.all_after_last('if (with_data) {').all_before('\treturn ')
 		assert tail.contains('string__free(&((name).s));'), '${mode}: ${body}'

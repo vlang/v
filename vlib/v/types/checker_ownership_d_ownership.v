@@ -23732,6 +23732,12 @@ fn (tc &TypeChecker) ownership_branch_result_moves_named_storage(id flat.NodeId,
 	return false
 }
 
+// ownership_method_returns_receiver reports whether the method `name` can return its
+// receiver itself, so that a temporary receiver cannot lend its fields to the call.
+pub fn (tc &TypeChecker) ownership_method_returns_receiver(name string) bool {
+	return tc.ownership_call_returns_param(name, 0)
+}
+
 fn (tc &TypeChecker) ownership_call_returns_param(fn_name string, param_idx int) bool {
 	if fn_name == '' || param_idx < 0 || tc.ownership == unsafe { nil } {
 		return false
