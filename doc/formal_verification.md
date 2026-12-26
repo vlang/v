@@ -851,6 +851,12 @@ the verifier tracks its length and treats its elements as unknown. A loop that i
 slice directly can also track its elements. Allocation and capacity management are outside
 the proof.
 
+The built-in methods `a.first()` and `a.last()` require a nonempty array. The verifier
+checks this at each call on a modeled array. For tracked scalar elements, it reads
+`a[0]` or `a[a.len - 1]` from the current array. The same limits apply as for indexing.
+For example, the elements of a floating-point array literal are unknown, and each read
+from a string array gives a fresh string.
+
 For integer and Boolean arrays, the verifier checks `x in values`, `x !in values` and
 `values.contains(x)`. It also tracks the first match with `values.index(x)` and the last
 with `values.last_index(x)`. Both methods return `-1` when the value is absent.

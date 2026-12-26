@@ -68,6 +68,8 @@ A checked slice of a fixed scalar array copies the selected elements. With
 side-effect-free bounds, the verifier tracks their values even after writes to the
 original array. For a dynamic array slice stored in a local, the verifier tracks
 its length and leaves its elements unknown.
+Guard `a.first()` and `a.last()` with a nonempty check. On integer arrays the
+verifier reads the same elements as `a[0]` and `a[a.len - 1]`, respectively.
 For integer and Boolean arrays, use side-effect-free operands of matching types
 and built-in equality with `in` and `!in`. For arrays bounded by 16 elements the
 verifier compares each element. With larger arrays or runtime lengths, a checked
@@ -142,6 +144,14 @@ pub fn check_dynamic_membership(values []int, i int, x int) {
 	if x !in values {
 		assert values[i] != x
 	}
+}
+
+pub fn check_endpoints(a []int) {
+	if a.len == 0 {
+		return
+	}
+	assert a.first() == a[0]
+	assert a.last() == a[a.len - 1]
 }
 
 pub fn check_search(a []int, x int) {

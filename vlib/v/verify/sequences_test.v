@@ -721,6 +721,105 @@ pub fn cleared(x string) {
 	}
 }
 
+fn test_array_first_and_last() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn dynamic(a []int) {
+	if a.len == 0 { return }
+	assert a.first() == a[0]
+	assert a.last() == a[a.len - 1]
+	if a.len == 1 { assert a.first() == a.last() }
+	x := a.last()
+	assert a.last_index(x) == a.len - 1
+}
+pub fn local() {
+	mut a := [1, 2, 3]
+	assert a.first() == 1
+	assert a.last() == 3
+	a[0] = 5
+	a << 9
+	assert a.first() == 5
+	assert a.last() == 9
+}
+pub fn fixed(a [4]u8) {
+	assert a.first() == a[0]
+	assert a.last() == a[3]
+	part := a[1..3]
+	assert part.first() == a[1]
+	assert part.last() == a[2]
+}
+pub fn flags(a []bool) {
+	if a.len > 0 {
+		assert a.first() == a[0]
+		assert a.last() == a[a.len - 1]
+	}
+}
+pub fn guarded(a []int) {
+	if a.len > 0 && a.first() == 7 { assert a[0] == 7 }
+}
+pub fn floats(a []f64) {
+	if a.len == 0 { return }
+	if a[0] == 1.0 { assert a.first() == 1.0 }
+}
+type Numbers = []int
+fn (a Numbers) first() int { return 42 }
+pub fn override(a Numbers) { _ = a.first() }'
+	for bits in [32, 64] {
+		program := generate_partial('endpoints.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 16
+		assert !program.obligations.any(it.function_name == 'override')
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_array_first_and_last_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn unguarded(a []int) int { return a.first() }
+pub fn unguarded_last(a []bool) bool { return a.last() }
+pub fn empty() {
+	a := []u8{}
+	_ = a.first()
+}
+pub fn wrong() {
+	a := [1,2]
+	assert a.last() == 1
+}
+pub fn distinct(a []int) {
+	if a.len < 2 { return }
+	assert a.first() == a.last()
+}
+pub fn changed() {
+	mut a := [1,2]
+	x := a.last()
+	a << 3
+	assert a.last() == x
+}'
+	for bits in [32, 64] {
+		program := generate_partial('endpoints.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name in ['empty', 'unguarded', 'unguarded_last'] {
+					'array is not empty:'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['changed', 'distinct', 'empty', 'unguarded', 'unguarded_last', 'wrong']
+	}
+}
+
 fn test_array_search_methods() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn local(flag bool) {

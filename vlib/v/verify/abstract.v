@@ -1411,6 +1411,21 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 		if element != '' { return Value{ typ: .opaque, type_name: '[]${element}' } }
 	}
 	target := g.abstract_method_target(value, method)
+	if !named && node.children_count == 1 && value.typ == .array
+		&& target in ['array.first', 'array.last'] {
+		nonempty := '(bvugt ${value.length} ${g.zero_term(.integer)})'
+		g.safety(node, 'array is not empty', nonempty, mut state)
+		state.path = g.path_and(state.path, nonempty)
+		// Keep the abstract call for elements whose copy can run user code.
+		if value.element_type != .opaque || element_type_name(value.type_name) == 'string' {
+			index := if method == 'first' {
+				g.zero_term(.integer)
+			} else {
+				'(bvsub ${value.length} (_ bv1 ${g.word_bits}))'
+			}
+			return g.read_element(node, value, index)
+		}
+	}
 	if method == 'str' && node.children_count == 1 && value.typ == .array
 		&& value.alias_name == '' && builtin_elements(value.type_name)
 		&& g.hidden_method(value, 'str') == '' {
