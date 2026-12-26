@@ -19,6 +19,7 @@ const external_commands = [
 	'attest',
 	'audit',
 	'bin2v',
+	'browser',
 	'bug',
 	'bug-report',
 	'bug-report-send',
