@@ -215,7 +215,10 @@ fn slurp_file_in_builder(fp &C.FILE) !strings.Builder {
 	mut sb := strings.new_builder(buf_size)
 	for {
 		mut nbytes := fread(&buf[0], 1, buf_size, fp) or {
-			if err is Eof {
+			// Free the boxed error on EOF. Other errors pass to the caller.
+			at_end := err is Eof
+			if at_end {
+				unsafe { err.free() }
 				break
 			}
 			unsafe { sb.free() }
@@ -2041,7 +2044,7 @@ pub:
 // error_posix returns a POSIX error:
 // Code defaults to last error (from C.errno)
 // Message defaults to POSIX error message for the error code
-@[inline; manualfree]
+@[inline]
 pub fn error_posix(e SystemError) IError {
 	code := if e.code == error_code_not_set { C.errno } else { e.code }
 	message := if e.msg == '' { posix_get_error_msg(code) } else { e.msg }
