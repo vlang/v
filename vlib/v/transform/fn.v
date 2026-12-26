@@ -14419,11 +14419,21 @@ fn (mut t Transformer) try_lower_sum_type_name_method_call(node Node) ?NodeId {
 	}
 	base_id := t.first_child(fn_node)
 	mut base_type := t.node_or_lvalue_type(base_id)
-	clean_type := (if is_pointer_type(base_type) {
+	mut clean_type := (if is_pointer_type(base_type) {
 		raw_base(base_type)
 	} else {
 		base_type
 	})
+	if !isnil(t.tc) && t.tc.cur_file.len > 0 && !is_dotted_type(clean_type) {
+		if candidates := t.tc.file_selective_import_ids(t.tc.cur_file, clean_type) {
+			for candidate in candidates {
+				if !(t.tc.parse_type(candidate) is types.Unknown) {
+					clean_type = candidate
+					break
+				}
+			}
+		}
+	}
 	resolved_sum_source_id_3, variants_source_ids_3 := t.concrete_sum_name_and_variants(clean_type)
 
 	if variants_source_ids_3.len == 0 { return none }

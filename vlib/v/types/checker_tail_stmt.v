@@ -4635,6 +4635,41 @@ fn (mut tc TypeChecker) struct_init_private_type_id(typ Type, base Struct) ?u32 
 	return none
 }
 
+// A constructor may initialize a nocopy field directly. Only accept calls
+// whose entire body is a return of a fresh literal. An arbitrary call could
+// return an existing value, as could a dereference or a struct update.
+fn (mut tc TypeChecker) nocopy_fresh_initializer(id flat.NodeId) bool {
+	value_id := tc.unwrap_paren_expr_id(id)
+	value := tc.a.node(value_id)
+	if value.kind == .struct_init {
+		return true
+	}
+	if value.kind != .call || value.children_count == 0 {
+		return false
+	}
+	callee := tc.a.child_node(value, 0)
+	if callee.kind != .ident || tc.cur_scope.lookup_id(callee.name_id()) != none {
+		return false
+	}
+	info := tc.resolve_call_info(value_id, *value) or { return false }
+	decl_module := tc.fn_type_modules[info.name] or { tc.cur_module }
+	decl := tc.visible_mutation_fn_decl(info.name, decl_module) or { return false }
+	func := tc.a.node(flat.NodeId(decl.idx))
+	if func.kind != .fn_decl || func.children_count == 0 {
+		return false
+	}
+	for i in 0 .. func.children_count - 1 {
+		if tc.a.child_node(func, i).kind != .param {
+			return false
+		}
+	}
+	ret := tc.a.child_node(func, func.children_count - 1)
+	if ret.kind != .return_stmt || ret.children_count != 1 {
+		return false
+	}
+	return tc.a.node(tc.unwrap_paren_expr_id(tc.a.child(ret, 0))).kind == .struct_init
+}
+
 // check_struct_init validates check struct init state for types.
 fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 	if flat.source_type_syntax(node.source_value_id()).named_variant() && !tc.check_named_variant_init(id, node) {
@@ -5045,7 +5080,8 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 			} else {
 				builtin_void_type
 			}
-			if expected !is Pointer && tc.type_has_declaration_attribute(expected, 'nocopy') {
+			if expected !is Pointer && tc.type_has_declaration_attribute(expected, 'nocopy')
+				&& !tc.nocopy_fresh_initializer(value_id) {
 				tc.record_error_at(.assignment_mismatch, 'cannot copy @[nocopy] struct: use a reference instead', value_id, tc.a.node(value_id).pos)
 			}
 			// Like V1, a `@[heap]` struct may retain a pointer parameter in its fields.
