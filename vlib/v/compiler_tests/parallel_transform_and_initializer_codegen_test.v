@@ -427,3 +427,79 @@ fn test_building_v_parallel_transform_lowers_like_the_serial_one() {
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.trim_space().split_into_lines() == ['1 11 1', '2 21 2', '3 31 3', '6']
 }
+
+// Every worker rewrites the call to a generic function in its own copy of a field default.
+// The first one took the resolved name of the call from the others. They then found the
+// `signal` of libc, and gave its parameter types to the arguments.
+fn test_workers_share_a_field_default_that_calls_a_generic_function() {
+	root := os.join_path(os.vtmp_dir(), 'generic_call_in_field_default_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'sig'))!
+	os.mkdir_all(os.join_path(root, 'store'))!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'field_default' }\n")!
+	os.write_file(os.join_path(root, 'sig', 'sig.v'), 'module sig
+
+@[heap]
+pub struct Signal[T] {
+	val T
+}
+
+pub fn signal[T](v T) &Signal[T] {
+	return &Signal[T]{
+		val: v
+	}
+}
+
+pub fn (s &Signal[T]) get() T {
+	return s.val
+}
+')!
+	os.write_file(os.join_path(root, 'store', 'store.v'), 'module store
+
+pub struct Post {
+pub:
+	id int
+}
+
+pub fn posts() []Post {
+	return [Post{1}, Post{2}]
+}
+')!
+	os.write_file(os.join_path(root, 'lists.v'), 'module main
+
+import store
+import sig { Signal, signal }
+
+struct Lists {
+	posts &Signal[[]store.Post] = signal(store.posts())
+}
+')!
+	mut source := 'module main\n'
+	for i in 0 .. 8 {
+		source += '
+fn last_${i}() int {
+	lists := Lists{}
+	return lists.posts.get().last().id + ${i}
+}
+'
+	}
+	source += '
+fn main() {
+	println([${[]string{len: 8, init: 'last_${index}()'}.join(', ')}])
+}
+'
+	os.write_file(os.join_path(root, 'main.v'), source)!
+	program := os.join_path(root, 'main' + $if windows { '.exe' } $else { '' })
+	for jobs in ['1', '3', '6'] {
+		env := {
+			'VJOBS': jobs
+		}
+		built := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-o', program, root], '', env)
+		assert built.exit_code == 0, 'VJOBS=${jobs}: ${built.output}'
+		ran := cmdexec.run(program, [])
+		assert ran.exit_code == 0, 'VJOBS=${jobs}: ${ran.output}'
+		assert ran.output.trim_space() == '[2, 3, 4, 5, 6, 7, 8, 9]', 'VJOBS=${jobs}: ${ran.output}'
+	}
+}
