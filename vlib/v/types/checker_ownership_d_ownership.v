@@ -12374,6 +12374,10 @@ fn (mut tc TypeChecker) ownership_prescan_call_info(node flat.Node, local_types 
 				}
 			}
 			qname := tc.qualify_fn_name(fn_node.value)
+			if (qname in tc.fn_ret_types || fn_node.value in tc.fn_ret_types)
+				&& tc.ownership_callee_is_local(tc.a.child(&node, 0)) {
+				return none
+			}
 			if qname in tc.fn_ret_types {
 				info := tc.call_info(qname, false)
 				tc.ownership_record_return_dependency(info.name)
@@ -25310,6 +25314,15 @@ fn (tc &TypeChecker) ownership_call_receiver_id(node flat.Node) ?flat.NodeId {
 	return tc.a.child(fn_node, 0)
 }
 
+// ownership_callee_is_local reports the callee `fresh` of `fresh(u)` if it is a parameter, a loop
+// variable or another local. A declared function can have the same name, but its summary says
+// nothing about the result of this call.
+fn (tc &TypeChecker) ownership_callee_is_local(callee_id flat.NodeId) bool {
+	callee := tc.a.node(callee_id)
+	return callee.kind == .ident
+		&& tc.ownership_prescan_name_is_local(callee_id, callee.value) or { false }
+}
+
 fn (tc &TypeChecker) ownership_call_name(id flat.NodeId) string {
 	call_id := tc.ownership_unwrap_expr(id)
 	idx := int(call_id)
@@ -25331,6 +25344,8 @@ fn (tc &TypeChecker) ownership_call_name(id flat.NodeId) string {
 					return mapped
 				}
 			}
+			// The checker does not resolve a call of a function value.
+			if tc.ownership_callee_is_local(tc.a.child(&node, 0)) { return '' }
 			return fn_node.value
 		}
 		.selector {
