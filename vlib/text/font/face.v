@@ -138,9 +138,15 @@ fn cff2_of(sfnt &Sfnt) ?&Cff2 {
 	return &c
 }
 
-// new_face parses data as a font face.
+// new_face parses data as a font face. It rejects CFF1 outlines that the
+// rasterizer cannot read, including CID-keyed CFF fonts.
 pub fn new_face(data []u8) !&Face {
 	mut sfnt := parse_sfnt(data) or { return err }
+	// Follow the rasterizer's outline selection. Do not report a face with
+	// unreadable CFF outlines as drawable, since every glyph would be empty.
+	if sfnt.has(tag_cff) && !(sfnt.has(tag_glyf) && sfnt.has(tag_loca)) {
+		parse_cff_from_sfnt(sfnt) or { return err }
+	}
 	mut face := &Face{
 		sfnt: &sfnt
 	}
