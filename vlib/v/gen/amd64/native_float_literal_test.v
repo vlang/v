@@ -160,6 +160,31 @@ fn test_native_float_formatting_matches_c_rounding_and_shortest_decimal_expansio
 	}
 }
 
+fn test_native_building_v_specializes_math_abs() {
+	$if linux && amd64 {
+		path := os.join_path(os.vtmp_dir(), 'amd64_building_v_abs_${os.getpid()}.v')
+		output := path.all_before_last('.')
+		defer {
+			os.rm(path) or {}
+			os.rm(output) or {}
+		}
+		os.write_file(path, 'module main
+import math
+fn magnitude(x f64) f64 { return math.abs(x) }
+fn main() {
+    assert magnitude(-1.25) == 1.25
+    assert math.f64_bits(magnitude(-0.0)) == 0
+}
+')!
+		compiled := exec_native(['env', 'VFLAGS=', @VEXE, '-building-v', '-gc', 'none', '-nocache',
+			'-b', 'amd64', '-o', output, path])
+		assert compiled.exit_code == 0, compiled.output
+		assert !compiled.output.contains('unsupported node kind'), compiled.output
+		result := os.exec([output])
+		assert result.exit_code == 0, result.output
+	}
+}
+
 fn test_native_float_unary_minus_preserves_zero_sign_bits() {
 	$if linux && amd64 {
 		path := os.join_path(os.vtmp_dir(), 'amd64_negative_zero_${os.getpid()}.v')

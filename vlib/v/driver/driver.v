@@ -17423,7 +17423,9 @@ pub fn run(args []string) {
 			} else {
 				used_fns = markused.mark_used_without_generic_detection(a, markused_tc)
 			}
-			uses_generics = false
+			// The C self-build supplies concrete math helpers. AMD64 lowers their
+			// V bodies, so specialize calls such as math.abs before SSA sees them.
+			uses_generics = backend == 'amd64'
 		} else if library_body_frontiers && debug_literal_full_runtime {
 			used_fns, uses_generics = markused.mark_used_checking_library_bodies_full_runtime(a, mut pre_tc,
 				check_may_be_parallel)
@@ -17628,7 +17630,7 @@ pub fn run(args []string) {
 		}
 		// Markused distinguishes reachable generic calls/types from generic templates
 		// that merely came along with an imported module (notably sync and rand).
-		skip_transform_generics = building_v || !uses_generics
+		skip_transform_generics = (building_v && backend != 'amd64') || !uses_generics
 		if incremental_cache_hit {
 			skip_transform_generics = true
 		}
