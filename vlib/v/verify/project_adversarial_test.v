@@ -87,24 +87,33 @@ fn test_project_unchecked_imported_entry_blocks_its_module_and_reachable_callers
 }
 
 fn test_project_optional_ast_children_do_not_panic_or_certify_loops() ! {
-	// A C-style loop with an empty init is expanded; its exit is a separate
-	// goal, which cannot hold for arrays of any length.
-	expanded := generate_partial('optional_children.v', 'fn bounded(values []int) {
+	// An empty init must work with either translation. A unit step reaches
+	// the ninth element of a long array. An unknown step might never exit.
+	program := generate_partial('optional_children.v', 'fn counting(values []int) {
 		mut index := 0
-		for ; index < values.len; index++ { assert values[index] == values[index] }
+		for ; index < values.len; index++ {
+			assert values[index] == values[index]
+			assert index < 8
+		}
+	}
+	fn unknown_step(values []int, step int) {
+		mut index := 0
+		for ; index < values.len; index += step { assert values[index] == values[index] }
 	}', 64)!
-	assert expanded.skipped.len == 0
-	assert expanded.obligations.any(it.function_name == 'bounded'
-		&& it.description.starts_with('loop exits within'))
+	assert program.skipped.len == 0
+	exits := program.obligations.filter(it.description.starts_with('loop exits within'))
+	assert exits.len == 1 && exits[0].function_name == 'unknown_step'
+	ninth := program.obligations.filter(it.function_name == 'counting'
+		&& it.description.contains('assertion') && it.description.contains('index < 8'))
+	assert ninth.len == 1
 	if solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) {
 		config := SolverConfig{
 			kind:       .z3
 			executable: solver
 			timeout_ms: 5000
 		}
-		for goal in expanded.obligations.filter(it.description.starts_with('loop exits within')) {
-			assert check(goal, config)!.status != .proved
-		}
+		assert check(exits[0], config)!.status == .disproved
+		assert check(ninth[0], config)!.status == .disproved
 	}
 	// A bound that the body changes is read again on every iteration; the
 	// function is checked, and its false postcondition is not proved.
