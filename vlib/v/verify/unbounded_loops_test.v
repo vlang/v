@@ -190,6 +190,22 @@ fn f(a []int, b []int, n int, mut seen Seen) int {
 	}
 }
 
+fn test_loop_after_a_read_from_a_large_string_table() ! {
+	table := 'a' + 'b'.repeat(4095)
+	for byte, goals in {
+		97: 0
+		98: 1
+	} {
+		source := 'fn f(n int) {
+			text := "${table}"
+			if text[0] == u8(${byte}) {
+				for i in 0 .. n { assert i >= 0 }
+			}
+		}'
+		assert expansion_goals(source)!.len == goals
+	}
+}
+
 fn test_witness_arithmetic() {
 	small := Word{ width: 8, low: 200 }
 	assert small.is_negative()

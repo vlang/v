@@ -119,13 +119,14 @@ fn term_symbols(text string) []string {
 	return text.split_any(' ()').filter(it != '')
 }
 
-// split_terms gives the terms of a list, such as those between two parentheses.
+// split_terms gives the terms of a list. A closing parenthesis at depth zero
+// ends an argument list whose opening parenthesis the caller already consumed.
 fn split_terms(text string) []string {
 	mut parts := []string{}
 	mut depth := 0
 	mut start := -1
 	for i, c in text {
-		if c == ` ` && depth == 0 {
+		if c in [` `, `)`] && depth == 0 {
 			if start >= 0 { parts << text[start..i] }
 			start = -1
 			continue
@@ -145,6 +146,25 @@ fn (mut w Witness) parse(text string) int {
 	if !text.starts_with('(') || text.starts_with('(_ bv') {
 		w.nodes << TermNode{ op: text }
 		return w.nodes.len - 1
+	}
+	// Each byte of a literal adds a store around the preceding stores. Read
+	// their arguments from the inside out in one scan, without recursing
+	// through the entire table or copying every prefix.
+	if text.starts_with('(store (store ') {
+		prefix := '(store '
+		mut start := 0
+		for start + prefix.len <= text.len && text[start..start + prefix.len] == prefix {
+			start += prefix.len
+		}
+		parts := split_terms(text[start..])
+		mut array := w.parse(parts[0])
+		for i := 1; i < parts.len; i += 2 {
+			index := w.parse(parts[i])
+			value := w.parse(parts[i + 1])
+			w.nodes << TermNode{ op: 'store', children: [array, index, value] }
+			array = w.nodes.len - 1
+		}
+		return array
 	}
 	parts := split_terms(text[1..text.len - 1])
 	mut op := parts[0]
@@ -202,7 +222,7 @@ fn truth(condition bool) Word {
 	return Word{ low: u64(condition) }
 }
 
-fn word(width int, high u64, low u64) Word {
+fn masked_word(width int, high u64, low u64) Word {
 	if width >= 128 { return Word{ width: 128, high: high, low: low } }
 	if width > 64 {
 		return Word{ width: width, high: high & ((u64(1) << (width - 64)) - 1), low: low }
@@ -213,11 +233,11 @@ fn word(width int, high u64, low u64) Word {
 fn (a Word) add(b Word) Word {
 	low, carry := bits.add_64(a.low, b.low, 0)
 	high, _ := bits.add_64(a.high, b.high, carry)
-	return word(a.width, high, low)
+	return masked_word(a.width, high, low)
 }
 
 fn (a Word) negated() Word {
-	return word(a.width, ~a.high, ~a.low).add(Word{ width: a.width, low: 1 })
+	return masked_word(a.width, ~a.high, ~a.low).add(Word{ width: a.width, low: 1 })
 }
 
 fn (a Word) is_negative() bool {
@@ -238,7 +258,7 @@ fn (a Word) below(b Word, signed bool) bool {
 }
 
 fn (a Word) extended(width int, signed bool) Word {
-	if !signed || !a.is_negative() { return word(width, a.high, a.low) }
+	if !signed || !a.is_negative() { return masked_word(width, a.high, a.low) }
 	positive := a.negated()
 	return Word{ width: width, high: positive.high, low: positive.low }.negated()
 }
@@ -262,7 +282,7 @@ fn (mut w Witness) evaluate(index int) Word {
 		if node.op == 'false' { return truth(false) }
 		if node.op.starts_with('(_ bv') {
 			parts := split_terms(node.op[1..node.op.len - 1])
-			return word(parts[2].int(), 0, parts[1][2..].u64())
+			return masked_word(parts[2].int(), 0, parts[1][2..].u64())
 		}
 		body := w.body(node.op)
 		return if body < 0 { w.given(node.op) } else { w.value(body) }
@@ -292,6 +312,10 @@ fn (mut w Witness) evaluate(index int) Word {
 			} else {
 				w.value(children[2])
 			}
+		}
+		'store' {
+			// Only a select needs the contents. cell walks the stores iteratively.
+			return Word{}
 		}
 		'select' {
 			return w.element(children[0], w.value(children[1]))
@@ -326,16 +350,16 @@ fn (mut w Witness) evaluate(index int) Word {
 			return a.negated()
 		}
 		'bvnot' {
-			return word(a.width, ~a.high, ~a.low)
+			return masked_word(a.width, ~a.high, ~a.low)
 		}
 		'bvand' {
-			return word(a.width, a.high & b.high, a.low & b.low)
+			return masked_word(a.width, a.high & b.high, a.low & b.low)
 		}
 		'bvor' {
-			return word(a.width, a.high | b.high, a.low | b.low)
+			return masked_word(a.width, a.high | b.high, a.low | b.low)
 		}
 		'bvxor' {
-			return word(a.width, a.high ^ b.high, a.low ^ b.low)
+			return masked_word(a.width, a.high ^ b.high, a.low ^ b.low)
 		}
 		'zero_extend' {
 			return a.extended(a.width + node.first, false)
@@ -345,24 +369,24 @@ fn (mut w Witness) evaluate(index int) Word {
 		}
 		'extract' {
 			width := node.first - node.second + 1
-			if node.second == 0 { return word(width, a.high, a.low) }
-			if a.width <= 64 { return word(width, 0, a.low >> node.second) }
+			if node.second == 0 { return masked_word(width, a.high, a.low) }
+			if a.width <= 64 { return masked_word(width, 0, a.low >> node.second) }
 		}
 		'bvmul' {
-			if a.width <= 64 { return word(a.width, 0, a.low * b.low) }
+			if a.width <= 64 { return masked_word(a.width, 0, a.low * b.low) }
 			negative := a.is_negative() != b.is_negative()
 			x := if a.is_negative() { a.negated() } else { a }
 			y := if b.is_negative() { b.negated() } else { b }
 			if x.high == 0 && y.high == 0 {
 				high, low := bits.mul_64(x.low, y.low)
-				product := word(a.width, high, low)
+				product := masked_word(a.width, high, low)
 				return if negative { product.negated() } else { product }
 			}
 		}
 		'bvshl', 'bvlshr' {
 			if a.width <= 64 {
 				if b.low >= u64(a.width) { return Word{ width: a.width } }
-				return word(a.width, 0, if node.op == 'bvshl' {
+				return masked_word(a.width, 0, if node.op == 'bvshl' {
 					a.low << b.low
 				} else {
 					a.low >> b.low
@@ -371,7 +395,7 @@ fn (mut w Witness) evaluate(index int) Word {
 		}
 		'bvudiv', 'bvurem' {
 			if a.width <= 64 && b.low != 0 {
-				return word(a.width, 0, if node.op == 'bvudiv' {
+				return masked_word(a.width, 0, if node.op == 'bvudiv' {
 					a.low / b.low
 				} else {
 					a.low % b.low
@@ -383,10 +407,10 @@ fn (mut w Witness) evaluate(index int) Word {
 				x := if a.is_negative() { a.negated() } else { a }
 				y := if b.is_negative() { b.negated() } else { b }
 				if node.op == 'bvsrem' {
-					rest := word(a.width, 0, x.low % y.low)
+					rest := masked_word(a.width, 0, x.low % y.low)
 					return if a.is_negative() { rest.negated() } else { rest }
 				}
-				quotient := word(a.width, 0, x.low / y.low)
+				quotient := masked_word(a.width, 0, x.low / y.low)
 				return if a.is_negative() != b.is_negative() {
 					quotient.negated()
 				} else {
@@ -571,7 +595,7 @@ fn (mut w Witness) order(low int, high int, strict bool, signed bool) bool {
 		[u64(0), 64, witness_slack]
 	}
 	for distance in distances {
-		raised := a.add(word(a.width, 0, distance))
+		raised := a.add(masked_word(a.width, 0, distance))
 		if a.below(raised, signed) || distance == 0 {
 			if w.assign(high, raised) { return true }
 		}
@@ -622,14 +646,14 @@ fn (mut w Witness) assign(index int, wanted Word) bool {
 		}
 		'zero_extend', 'sign_extend' {
 			inner := w.value(children[0])
-			narrow := word(inner.width, wanted.high, wanted.low)
+			narrow := masked_word(inner.width, wanted.high, wanted.low)
 			return narrow.extended(wanted.width, node.op == 'sign_extend').equals(wanted)
 				&& w.assign(children[0], narrow)
 		}
 		'bvlshr' {
 			by := w.value(children[1]).low
 			if wanted.width > 64 || by >= u64(wanted.width) { return false }
-			moved := word(wanted.width, 0, wanted.low << by)
+			moved := masked_word(wanted.width, 0, wanted.low << by)
 			return moved.low >> by == wanted.low && w.assign(children[0], moved)
 		}
 		'bvmul', 'bvsdiv', 'bvudiv' {
@@ -639,10 +663,10 @@ fn (mut w Witness) assign(index int, wanted Word) bool {
 			}
 			if node.op == 'bvmul' {
 				return wanted.low % by.low == 0
-					&& w.assign(children[0], word(wanted.width, 0, wanted.low / by.low))
+					&& w.assign(children[0], masked_word(wanted.width, 0, wanted.low / by.low))
 			}
 			high, low := bits.mul_64(wanted.low, by.low)
-			product := word(wanted.width, 0, low)
+			product := masked_word(wanted.width, 0, low)
 			return high == 0 && product.low == low && !product.is_negative()
 				&& w.assign(children[0], product)
 		}

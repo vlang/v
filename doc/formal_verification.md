@@ -1379,11 +1379,11 @@ iterations evaluates the guard and runs the body on the paths where it holds. Pa
 a false guard or a `break` merge after the loop, and `continue` joins the next guard test. A
 separate goal, `loop exits within 8 iterations`, proves that the guard is false after the last
 expansion, so the expansion covers every execution. A loop that can run longer is checked for [one
-arbitrary iteration](#loops-beyond-the-expansion-budget) when it plainly ends: its condition
-compares a local with a bound that the loop does not write, and every iteration steps the local
-towards the bound by a literal, as in `for i < s.len && s[i] == x { i++ }`. Any other loop keeps
-the goal, which then fails. A C-style loop `for init; condition; post {}` is expanded the same
-way: `init` runs once in the loop's scope and `post` runs after the body and after every
+arbitrary iteration](#loops-beyond-the-expansion-budget) when its condition compares a local with
+a bound that the loop does not write and every iteration steps the local towards that bound by a
+literal, as in `for i < s.len && s[i] == x { i++ }`. Other expanded loops keep the exit goal.
+A C-style loop `for init; condition; post {}` follows the same rules. The `init` statement runs
+once in the loop's scope and `post` runs after the body and after every
 `continue`. A `for {}` without a condition is expanded when its body can leave through `break` or
 `return`; otherwise one arbitrary iteration is checked, and the code after the loop is never
 reached. A range `for i in low .. high` evaluates `low` once. Like V, it reads a bound `high` that
@@ -1416,9 +1416,10 @@ are unsupported. `x++` and `x--` on a mutable integer local check overflow like 
 
 ### Loops beyond the expansion budget
 
-A loop that does not fit into the 64 steps, a loop without a known bound, a loop with a symbolic
-number of iterations that contains another such loop, and a loop after one that used up the budget
-are translated by one arbitrary iteration. It starts in a state that stands for every iteration: a
+The verifier checks one arbitrary iteration when a range exceeds the 64 steps, when a symbolic
+loop contains another symbolic loop, or when an earlier loop used up the budget. It can also
+retry a loop this way if expanding its body exhausts the function's loop translation budget.
+This iteration starts in a state that stands for every iteration. A
 local, field, array content or length that an iteration can change has an unknown value there, and
 everything else keeps its value from before the loop. All goals of the body are checked in that
 state, and the code after the loop starts from it with a false guard, or from a `break`. An opaque
@@ -1446,10 +1447,11 @@ pub fn count_equal(a []int, b []int) int {
 
 `limit` does not change, so its value is known after the loops. `pairs` is unknown, apart from a
 lower bound: a signed local that a loop only increments, or only adds literals to, stays at or
-above its value before the loop, and one that it only decrements stays at or below it. A counter
-that starts at a constant and is increased at most once in an iteration, as `n` in
-`for x in a { if x > 0 { n++ } }`, has at most as many steps as the loop, so `n <= a.len` holds
-afterwards. Each such guess is a goal of its own, such as
+above its value before the loop, and one that it only decrements stays at or below it. For a
+counter that starts at a constant and increases by at most one per iteration, the verifier can
+also bound its increase by the number of iterations. For example, after
+`mut n := 0` and `for x in a { if x > 0 { n++ } }`, it can prove `n <= a.len`.
+Each such guess is a goal of its own, such as
 `the loop keeps x at or above its first value`. A claim that needs more, such as `pairs <= limit`,
 fails here; use a conditional loop with invariants to prove it. Like invariants, one arbitrary
 iteration proves partial correctness and makes no termination claim. Changing a map, channel or

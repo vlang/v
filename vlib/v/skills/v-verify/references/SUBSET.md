@@ -74,10 +74,11 @@ pub fn check_slice(s string) {
 
 ## Bounded loops
 
-The verifier expands immutable array loops and ranges with immutable `int` bounds,
-if their length is known to be small, as after `requires n <= 8`. Otherwise it
-checks one arbitrary iteration, as in `matching` below. Then a local that the loop
-changes is unknown after it, apart from a simple bound on a counter.
+The verifier expands loops over immutable arrays and ranges with immutable `int`
+bounds when their length is known to be small, as after `requires n <= 8`.
+When it finds inputs that exceed the expansion budget, it can check one arbitrary
+iteration, as in `matching` below. A local that the loop changes is then unknown
+after it, apart from simple bounds on counters.
 Here the first loop visits a fixed array. The second exits on its first iteration
 even when the upper bound is large.
 
