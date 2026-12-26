@@ -54,7 +54,8 @@ fn C.uname(name &C.utsname) i32
 @[noescape: 'target, link_name']
 fn C.symlink(target &char, link_name &char) i32
 
-fn C.readlink(&char, &char, uint) i32
+@[noescape: 'pathname']
+fn C.readlink(pathname &char, buf &char, bufsiz uint) i32
 
 @[noescape: 'origin, target']
 fn C.link(origin &char, target &char) i32

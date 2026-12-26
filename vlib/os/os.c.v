@@ -52,6 +52,7 @@ $if !gcboehm ?&& !vgc ?&& !prealloc {
 
 fn C.readdir(&C.DIR) &C.dirent
 
+@[noescape: 'pathname']
 fn C.readlink(pathname &char, buf &char, bufsiz uint) i32
 
 fn C.getline(voidptr, voidptr, voidptr) i32

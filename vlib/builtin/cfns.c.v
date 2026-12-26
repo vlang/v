@@ -721,6 +721,7 @@ fn C.sysconf(name i32) i32
 @[markused]
 fn C.abort()
 
+@[noescape: 'const_name']
 @[markused]
 fn C.getenv(const_name &char) &char
 

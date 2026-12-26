@@ -82,6 +82,8 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 	// another declaration; a program with neither needs no function table.
 	mut has_nonnull := false
 	mut has_returns_owned := false
+	// The parameters that each C declaration promises not to keep.
+	mut promises := map[int][]bool{}
 	for index, attributes in tc.declaration_attributes {
 		mut family := []string{}
 		for attribute in attributes {
@@ -186,6 +188,7 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 			if borrows.contains(true) {
 				name := if node.value.starts_with('C.') { node.value } else { 'C.${node.value}' }
 				tc.c_noescape_params[name] = borrows
+				promises[int(index)] = borrows
 			}
 		}
 	}
@@ -193,7 +196,7 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 		if lowered || tc.c_noescape_params.len == 0 {
 			return
 		}
-		if tc.drop_redeclared_c_noescape_params() {
+		if tc.drop_different_c_noescape_params(promises) {
 			return
 		}
 	}
@@ -201,6 +204,7 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 		tc:      &tc
 		lowered: lowered
 	}
+	mut declared := map[string][]bool{}
 	for index, node in tc.a.nodes {
 		if node.kind !in [.fn_decl, .c_fn_decl] {
 			continue
@@ -220,9 +224,8 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 			module: module_name
 			name:   name
 		}
-		// Different modules may declare the same C symbol with different contracts.
-		if !lowered && node.kind == .c_fn_decl && name in scan.functions {
-			tc.c_noescape_params.delete(name)
+		if !lowered && node.kind == .c_fn_decl {
+			tc.compare_c_noescape_promise(name, promises[index] or { []bool{} }, mut declared)
 		}
 		scan.functions[name] = decl
 		scan.functions['${module_name}\x01${node.value}'] = decl
@@ -260,13 +263,24 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 	}
 }
 
-// drop_redeclared_c_noescape_params applies the rule that a C symbol declared
-// more than once keeps no noescape summary, without the table of every
+// compare_c_noescape_promise drops the noescape summary of the C symbol `name` if this declaration
+// promises other parameters than the first one. Modules may declare the same C symbol, and its
+// contract holds only if each declaration makes the same promise.
+fn (mut tc TypeChecker) compare_c_noescape_promise(name string, promise []bool, mut declared map[string][]bool) {
+	if first := declared[name] {
+		if first != promise { tc.c_noescape_params.delete(name) }
+	} else {
+		declared[name] = promise
+	}
+}
+
+// drop_different_c_noescape_params applies compare_c_noescape_promise to each
+// C symbol that is declared more than once, without the table of every
 // function that a scan of call sites needs. Only the `C.` name of a foreign
 // declaration can collide with a C declaration, unless a V module is named `C`
 // or lives below one; the caller then builds the whole table (result false).
 @[direct_array_access]
-fn (mut tc TypeChecker) drop_redeclared_c_noescape_params() bool {
+fn (mut tc TypeChecker) drop_different_c_noescape_params(promises map[int][]bool) bool {
 	for _, module_name in tc.file_modules {
 		if module_name == 'C' || module_name.starts_with('C.') {
 			return false
@@ -277,7 +291,7 @@ fn (mut tc TypeChecker) drop_redeclared_c_noescape_params() bool {
 			return false
 		}
 	}
-	mut declared := map[string]bool{}
+	mut declared := map[string][]bool{}
 	for index in 0 .. tc.a.nodes.len {
 		node := &tc.a.nodes[index]
 		if node.kind != .c_fn_decl && (node.kind != .fn_decl || !node.value.starts_with('C.')) {
@@ -285,10 +299,7 @@ fn (mut tc TypeChecker) drop_redeclared_c_noescape_params() bool {
 		}
 		_ := tc.a.source_files[node.pos.id] or { continue }
 		name := if node.value.starts_with('C.') { node.value } else { 'C.${node.value}' }
-		if node.kind == .c_fn_decl && name in declared {
-			tc.c_noescape_params.delete(name)
-		}
-		declared[name] = true
+		tc.compare_c_noescape_promise(name, promises[index] or { []bool{} }, mut declared)
 	}
 	return true
 }

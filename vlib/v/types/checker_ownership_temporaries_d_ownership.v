@@ -1987,7 +1987,8 @@ fn (tc &TypeChecker) ownership_decl_body_borrows_parameter(declaration flat.Node
 
 // ownership_manualfree_param_only_read reports a `@[manualfree]` body that only reads the
 // string parameter: as a map key (`m[key]`, which a map copies when it stores a key), as the
-// receiver of the builtin `key.clone()`, in a comparison with another `string`, or for `key.len`.
+// receiver of the builtin `key.clone()`, in a comparison with another `string`, for `key.len`, or
+// as `key.str` in a call of a C function that has `@[noescape]` for that argument.
 // Any other use of the parameter can keep it, also an operator that an alias type defines.
 fn (tc &TypeChecker) ownership_manualfree_param_only_read(id flat.NodeId, parameter string) bool {
 	if !tc.valid_node_id(id) || !tc.ownership_expr_mentions_name(id, parameter) {
@@ -2012,6 +2013,19 @@ fn (tc &TypeChecker) ownership_manualfree_param_only_read(id flat.NodeId, parame
 			}
 		}
 		.call {
+			if name := tc.resolved_call_name(id) {
+				if noescape := tc.c_noescape_params[name] {
+					if noescape.len + 1 != node.children_count { return false }
+					for i in 1 .. node.children_count {
+						arg := tc.a.child(node, i)
+						if noescape[i - 1] && tc.ownership_param_buffer_pointer(arg, parameter, Type(String{}), false, OwnershipBorrowWalk{}) {
+							continue
+						}
+						if !tc.ownership_manualfree_param_only_read(arg, parameter) { return false }
+					}
+					return true
+				}
+			}
 			if node.children_count == 1 {
 				callee := tc.a.child_node(node, 0)
 				if callee.kind == .selector && callee.value == 'clone' && callee.children_count == 1 {
