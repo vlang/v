@@ -6107,6 +6107,14 @@ fn (mut e Eval) maybe_call_builtin(module_name string, fn_name string, args []Va
 					value: Value(e.display_string(args[0] or { void_value() })!)
 				}
 			}
+			'string__clone', 'string__clone_static' {
+				// Ownership transforms insert a clone around string reads; in the
+				// compile-time evaluator values are immutable, so return it as is.
+				return MaybeValue{
+					found: true
+					value: args[0] or { Value('') }
+				}
+			}
 			'panic' {
 				return IError(RuntimePanic{
 					message: e.display_string(args[0] or { Value('panic') })!
