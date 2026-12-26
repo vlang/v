@@ -757,9 +757,16 @@ visits the bytes of an immutable string. Equality and inequality are exact when 
 length is known and at most 256 or both operands are ordinary string literals. Otherwise,
 the solver can disprove equality by finding a length difference or any in-bounds byte that
 differs. This lets it prove, for example, that `s[..] == s`. Different lengths or different
-first or last bytes also establish inequality. A difference confined to interior bytes can leave
-inequality unproved. An `if` expression can choose between strings. A symbolic byte lookup can
-expand up to 256 concatenations and conditional choices, counting reused parts each time.
+first or last bytes also establish inequality.
+
+The verifier also checks positions read from either string. For example, if `a[i] != b[i]`
+then `a != b`, and if `a == b` then `a[i] == b[i]` at any checked index. To bound the work,
+the verifier tracks up to 256 byte reads, 256 symbolic string comparisons and 256 links
+between them per function. Beyond these limits, or when the program never reads a differing
+interior byte, inequality can remain unproved.
+
+An `if` expression can choose between strings. A symbolic byte lookup can expand up to 256
+concatenations and conditional choices, counting reused parts each time.
 A string slice such as `s[1..3]`, `s[..n]` or `s[i..]` checks that its bounds are not
 negative, in order and at most the length, and reads the same bytes. `s#[i..j]` of a string or
 an array has no checks; its result is at most as long as `s`.
