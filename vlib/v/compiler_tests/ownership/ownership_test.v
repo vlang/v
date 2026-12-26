@@ -9229,3 +9229,735 @@ fn main() {
 ', ['-ownership', '-gc', 'none'], 'use 2\nclose 2\nclose 0\nclose 3'},
 	])
 }
+
+fn run_ownership_check_c_only(v_bin string, name string, code string) os.Result {
+	return run_ownership_check_c_only_with_flags(v_bin, name, code, [])
+}
+
+const boxed_visitor_source = '
+@[heap]
+struct VisitorData {
+	text string
+}
+
+interface Visitor {
+	visit() int
+}
+
+struct BorrowedVisitor {
+	data &VisitorData
+}
+
+fn (visitor &BorrowedVisitor) visit() int {
+	return visitor.data.text.len
+}
+
+fn boxed(data &VisitorData) Visitor {
+	return Visitor(BorrowedVisitor{data: data})
+}
+
+fn forwarded(data &VisitorData) Visitor {
+	return boxed(data)
+}
+
+struct VisitorFactory {
+	data &VisitorData
+}
+
+fn (mut factory VisitorFactory) create() Visitor {
+	visitor := BorrowedVisitor{data: factory.data}
+	return Visitor(visitor)
+}
+
+fn (mut factory VisitorFactory) create_named() Visitor {
+	visitor := BorrowedVisitor{data: factory.data}
+	box := Visitor(visitor)
+	result := box
+	return result
+}
+'
+
+fn test_ownership_boxed_visitor_retains_local_storage() {
+	v3_bin := ownership_compiler
+	for build in ['return forwarded(&data)',
+		'mut factory := VisitorFactory{data: &data}; return factory.create()',
+		'mut factory := VisitorFactory{data: &data}; return factory.create_named()'] {
+		result := run_ownership_check(v3_bin, 'boxed_visitor_escape', boxed_visitor_source + "
+fn dangling() Visitor {
+	data := VisitorData{text: 'local'.clone()}
+	${build}
+}
+
+fn main() {
+	visitor := dangling()
+	assert visitor.visit() == 5
+}
+")
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot return a reference to local storage `data`'), result.output
+	}
+}
+
+fn test_ownership_boxed_visitor_retains_loan_through_a_move() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'boxed_visitor_mutation', boxed_visitor_source + "
+fn main() {
+	mut data := VisitorData{text: 'local'.clone()}
+	mut moved := Visitor(BorrowedVisitor{data: &data})
+	{
+		visitor := forwarded(&data)
+		moved = visitor
+	}
+	data = VisitorData{text: 'changed'.clone()}
+	assert moved.visit() == 7
+}
+")
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot assign to `data` because it is borrowed by `moved.data`'), result.output
+}
+
+fn test_ownership_boxed_visitor_accepts_storage_that_outlives_box() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'boxed_visitor_live_borrow', boxed_visitor_source + "
+fn main() {
+	mut data := VisitorData{text: 'local'.clone()}
+	{
+		visitor := forwarded(&data)
+		assert visitor.visit() == 5
+	}
+	data = VisitorData{text: 'changed'.clone()}
+	assert data.text == 'changed'
+}
+")
+	assert result.exit_code == 0, result.output
+}
+
+fn test_ownership_named_boxed_visitor_accepts_storage_that_outlives_box() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'named_boxed_visitor_live_borrow', boxed_visitor_source + r'
+fn main() {
+	data := VisitorData{text: "local".clone()}
+	mut factory := VisitorFactory{data: &data}
+	visitor := factory.create_named()
+	assert visitor.visit() == 5
+}
+')
+	assert result.exit_code == 0, result.output
+}
+
+const interface_reference_argument_source = "
+struct LoanValue {
+	text string
+}
+
+interface Borrower {
+	borrow['a](value &'a LoanValue) &'a LoanValue
+}
+
+struct PassThrough {}
+
+fn (_ PassThrough) borrow['a](value &'a LoanValue) &'a LoanValue {
+	return value
+}
+
+fn forward(borrower Borrower, value &LoanValue) &LoanValue {
+	return borrower.borrow(value)
+}
+"
+
+fn test_ownership_interface_reference_argument_cannot_escape() {
+	v3_bin := ownership_compiler
+	for expr in ['borrower.borrow(&value)', 'forward(borrower, &value)'] {
+		result := run_ownership_check(v3_bin, 'interface_reference_argument_escape',
+			interface_reference_argument_source + "
+fn escape(borrower Borrower) &LoanValue {
+	value := LoanValue{text: 'local'.clone()}
+	return ${expr}
+}
+
+fn main() {
+	value := escape(Borrower(PassThrough{}))
+	assert value.text == 'local'
+}
+")
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot return a reference to local storage `value`'), result.output
+	}
+}
+
+fn test_ownership_interface_reference_argument_through_embedded_and_generic_methods() {
+	v3_bin := ownership_compiler
+	embedded := interface_reference_argument_source.replace('interface Borrower {', 'interface BaseBorrower {').replace('struct PassThrough {}',
+		'interface Borrower {\n\tBaseBorrower\n}\n\nstruct PassThrough {}')
+	generic := interface_reference_argument_source.replace('interface Borrower {', 'interface Borrower[T] {').replace("borrow['a](value &'a LoanValue) &'a LoanValue\n",
+		"borrow['a](value &'a T) &'a T\n").replace('forward(borrower Borrower,',
+		'forward(borrower Borrower[LoanValue],')
+	for source in [embedded, generic] {
+		result := run_ownership_check(v3_bin, 'interface_reference_argument_signature', source + r'
+fn escape() &LoanValue {
+	value := LoanValue{text: "local".clone()}
+	return forward(PassThrough{}, &value)
+}
+
+fn main() {
+	value := escape()
+	assert value.text == "local"
+}
+')
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot return a reference to local storage `value`'), result.output
+	}
+}
+
+fn test_ownership_interface_reference_argument_stays_borrowed() {
+	v3_bin := ownership_compiler
+	for body in [
+		"view := borrower.borrow(&value); value = LoanValue{text: 'updated'.clone()}; assert view.text == 'local'",
+		"{ view := borrower.borrow(&value); assert view.text == 'local' }; value = LoanValue{text: 'updated'.clone()}; assert value.text == 'updated'",
+	] {
+		result := run_ownership_check(v3_bin, 'interface_reference_argument_live',
+			interface_reference_argument_source + "
+fn main() {
+	borrower := Borrower(PassThrough{})
+	mut value := LoanValue{text: 'local'.clone()}
+	${body}
+}
+")
+		if body.starts_with('view') {
+			assert result.exit_code != 0, result.output
+			assert result.output.contains('cannot assign to `value` because it is borrowed by `view`'), result.output
+		} else {
+			assert result.exit_code == 0, result.output
+		}
+	}
+}
+
+const interface_box_factory_source = r'
+@[heap]
+struct Resource {
+	text string
+}
+
+interface Visitor {
+	read() int
+}
+
+struct Reader {
+	resource &Resource
+}
+
+fn (v &Reader) read() int {
+	return v.resource.text.len
+}
+
+interface Factory {
+	create(resource &Resource) Visitor
+}
+
+struct Builder {}
+
+fn (_ Builder) create(resource &Resource) Visitor {
+	return Visitor(Reader{resource: resource})
+}
+
+fn forward(factory Factory, resource &Resource) Visitor {
+	return factory.create(resource)
+}
+'
+
+fn test_ownership_interface_box_from_dispatched_factory_cannot_escape() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'dispatched_box_escape', interface_box_factory_source + r'
+fn escape(factory Factory) Visitor {
+	resource := Resource{text: "local".clone()}
+	return forward(factory, &resource)
+}
+
+fn main() {
+	visitor := escape(Factory(Builder{}))
+	assert visitor.read() == 5
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot return a reference to local storage `resource`'), result.output
+}
+
+fn test_ownership_interface_box_from_dispatched_factory_retains_argument() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'dispatched_box_mutation', interface_box_factory_source + r'
+fn main() {
+	mut resource := Resource{text: "local".clone()}
+	factory := Factory(Builder{})
+	visitor := forward(factory, &resource)
+	resource = Resource{text: "updated".clone()}
+	assert visitor.read() == 5
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot assign to `resource` because it is borrowed by `visitor`'), result.output
+}
+
+fn test_ownership_interface_box_from_dispatched_factory_can_drop_before_argument() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'dispatched_box_live', interface_box_factory_source + r'
+fn main() {
+	mut resource := Resource{text: "local".clone()}
+	{
+		factory := Factory(Builder{})
+		visitor := forward(factory, &resource)
+		assert visitor.read() == 5
+	}
+	resource = Resource{text: "updated".clone()}
+	assert resource.text == "updated"
+}
+')
+	assert result.exit_code == 0, result.output
+}
+
+fn test_ownership_interface_box_from_dispatched_factory_moves_ownership() {
+	v3_bin := ownership_compiler
+	name := 'dispatched_box_move'
+	source := interface_box_factory_source.replace('struct Reader {', 'struct Reader implements Drop {')
+	result := run_ownership_check_with_flags(v3_bin, name, source + r'
+fn (mut reader Reader) drop() {
+	println(reader.resource.text)
+}
+
+fn main() {
+	mut resource := Resource{text: "first".clone()}
+	replacement := Resource{text: "second".clone()}
+	factory := Factory(Builder{})
+	mut visitor := forward(factory, &resource)
+	{
+		moved := visitor
+		visitor = forward(factory, &replacement)
+		assert moved.read() == 5
+	}
+	resource = Resource{text: "updated".clone()}
+	assert resource.text == "updated"
+	assert visitor.read() == 6
+}
+', ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+	assert run.output.split_into_lines() == ['first', 'second']
+}
+
+const generic_boxed_wrapper_source = r'
+@[heap]
+struct BoxData {
+	text string
+}
+
+interface BoxReader[R] {
+	read() R
+}
+
+struct BorrowingBoxReader implements Drop {
+	data &BoxData
+}
+
+fn (r &BorrowingBoxReader) read() int { return r.data.text.len }
+fn (mut r BorrowingBoxReader) drop() { println(r.data.text) }
+
+struct ReaderWrapper[R] implements Drop {
+mut:
+	reader BoxReader[R]
+}
+
+fn (mut wrapper ReaderWrapper[R]) drop() {
+	drop_owned(wrapper.reader)
+}
+
+fn wrap_reader[R, T](value T) ReaderWrapper[R] {
+	return ReaderWrapper[R]{reader: BoxReader[R](value)}
+}
+
+fn wrap_borrow(data &BoxData) ReaderWrapper[int] {
+	return wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: data})
+}
+'
+
+fn test_ownership_generic_boxed_wrapper_rejects_local_return() {
+	v3_bin := ownership_compiler
+	for build in [
+		'return wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: &data})',
+		'reader := BorrowingBoxReader{data: &data}; return wrap_reader[int, BorrowingBoxReader](reader)',
+		'return wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: if data.text.len == 5 { &data } else { &data }})',
+		'return wrap_borrow(&data)',
+	] {
+		result := run_ownership_check(v3_bin, 'generic_boxed_wrapper_return',
+			generic_boxed_wrapper_source + "
+fn invalid() ReaderWrapper[int] {
+	data := BoxData{text: 'local'.clone()}
+	${build}
+}
+fn main() { assert invalid().reader.read() == 5 }
+")
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot return a reference to local storage `data`'), result.output
+	}
+}
+
+fn test_ownership_generic_boxed_wrapper_retains_payload_loan() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'generic_boxed_wrapper_mutation', generic_boxed_wrapper_source + r'
+fn main() {
+	mut data := BoxData{text: "first".clone()}
+	result := wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: &data})
+	data = BoxData{text: "second".clone()}
+	assert result.reader.read() == 5
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot assign to `data` because it is borrowed by `result.reader`'), result.output
+}
+
+fn test_ownership_generic_boxed_wrapper_rejects_shorter_lived_source() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'generic_boxed_wrapper_scope', generic_boxed_wrapper_source + r'
+fn main() {
+	data := BoxData{text: "first".clone()}
+	mut result := wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: &data})
+	{
+		short := BoxData{text: "second".clone()}
+		result = wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: &short})
+	}
+	assert result.reader.read() == 5
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('because it borrows `short`, which does not outlive `result`'), result.output
+}
+
+fn test_ownership_direct_interface_box_keeps_its_payload_loan() {
+	v3_bin := ownership_compiler
+	for boxed in [
+		'reader',
+		'BoxReader[int](reader)',
+		'BorrowingBoxReader{data: &source}',
+		'BoxReader[int](BorrowingBoxReader{data: &source})',
+	] {
+		for assignment in [
+			'result = ReaderWrapper[int]{reader: ${boxed}}',
+			'result.reader = ${boxed}',
+			'result.reader, count = ${boxed}, 6',
+		] {
+			program := generic_boxed_wrapper_source + "
+fn main() {
+	data := BoxData{text: 'first'.clone()}
+	DESTINATION_SOURCE
+	mut result := wrap_borrow(&data)
+	mut count := 5
+	{
+		INNER_SOURCE
+		reader := BorrowingBoxReader{data: &source}
+		${assignment}
+	}
+	assert result.reader.read() == 6
+	assert count >= 5
+}
+"
+			binding := "source := BoxData{text: 'second'.clone()}"
+			valid := run_ownership_check_c_only(v3_bin, 'direct_interface_box_outlives',
+				program.replace('DESTINATION_SOURCE', binding).replace('INNER_SOURCE', ''))
+			assert valid.exit_code == 0, valid.output
+			invalid := run_ownership_check_c_only(v3_bin, 'direct_interface_box_short_borrow',
+				program.replace('DESTINATION_SOURCE', '').replace('INNER_SOURCE', binding))
+			assert invalid.exit_code != 0, invalid.output
+			assert invalid.output.contains('because it borrows `source`, which does not outlive `result`'), invalid.output
+		}
+	}
+}
+
+fn test_ownership_direct_interface_reference_still_passes_as_mut() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check_c_only(v3_bin, 'direct_interface_ref_mut', generic_boxed_wrapper_source + r'
+fn use_reader(mut reader BoxReader[int]) int {
+	return reader.read()
+}
+fn main() {
+	source := BoxData{text: "value".clone()}
+	reader := BorrowingBoxReader{data: &source}
+	mut boxed := BoxReader[int](&reader)
+	assert use_reader(mut boxed) == 5
+}
+')
+	assert result.exit_code == 0, result.output
+}
+
+fn test_ownership_generic_boxed_wrapper_moves_and_drops_payload() {
+	v3_bin := ownership_compiler
+	name := 'generic_boxed_wrapper_move'
+	result := run_ownership_check_with_flags(v3_bin, name, generic_boxed_wrapper_source + r'
+struct OwnedBoxReader { length int }
+fn (r &OwnedBoxReader) read() int { return r.length }
+
+fn owned_wrapper() ReaderWrapper[int] {
+	reader := OwnedBoxReader{length: 6}
+	return wrap_reader[int, OwnedBoxReader](reader)
+}
+
+fn main() {
+	mut data := BoxData{text: "first".clone()}
+	result := wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: &data})
+	{
+		moved := result
+		assert moved.reader.read() == 5
+	}
+	data = BoxData{text: "second".clone()}
+	wrapped := wrap_borrow(&data)
+	assert wrapped.reader.read() == 6
+	assert owned_wrapper().reader.read() == 6
+}
+', ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+	assert run.output.split_into_lines() == ['first', 'second'], run.output
+}
+
+const named_factory_lifetime_source = "
+@[heap]
+struct FactoryData {
+	text string
+}
+
+interface FactoryReader[R] {
+	read() R
+}
+
+struct BorrowingFactoryReader['a] implements Drop {
+	data &'a FactoryData
+}
+
+fn (r &BorrowingFactoryReader['a]) read() int { return r.data.text.len }
+fn (mut r BorrowingFactoryReader['a]) drop() {}
+
+struct FactoryResult['a, R] implements Drop {
+mut:
+	reader FactoryReader[R]
+}
+
+fn (mut result FactoryResult['a, R]) drop() {
+	drop_owned(result.reader)
+}
+
+interface LifetimeFactory['a] {
+mut:
+	create() FactoryResult['a, int]
+}
+
+struct BorrowingFactory['a] {
+	data &'a FactoryData
+}
+
+fn (mut factory BorrowingFactory['a]) create() FactoryResult['a, int] {
+	return FactoryResult['a, int]{
+		reader: FactoryReader[int](BorrowingFactoryReader['a]{data: factory.data})
+	}
+}
+
+fn through_lifetime_factory['a](mut factory LifetimeFactory['a]) FactoryResult['a, int] {
+	return factory.create()
+}
+"
+
+fn test_ownership_named_interface_result_rejects_returning_a_local_borrow() {
+	v3_bin := ownership_compiler
+	code := named_factory_lifetime_source + '
+fn invalid_lifetime[\'a]() FactoryResult[\'a, int] {
+	data := FactoryData{text: "local".clone()}
+	mut factory := BorrowingFactory[\'a]{data: &data}
+	return through_lifetime_factory(mut factory)
+}
+
+fn main() {
+	result := invalid_lifetime()
+	assert result.reader.read() == 5
+}
+'
+	embedded := code.replace('interface LifetimeFactory', "interface LifetimeFactory['a] {\n\tBaseFactory['a]\n}\n\ninterface BaseFactory")
+	for source in [code, embedded] {
+		result := run_ownership_check(v3_bin, 'named_interface_result_escape', source)
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot return a reference to local storage `data`'), result.output
+	}
+}
+
+fn test_ownership_named_interface_result_retains_method_argument() {
+	v3_bin := ownership_compiler
+	code := named_factory_lifetime_source + '
+interface ArgumentFactory {
+	build[\'a](data &\'a FactoryData) FactoryResult[\'a, int]
+}
+
+struct BorrowingArgumentFactory {}
+
+fn (_ &BorrowingArgumentFactory) build[\'a](data &\'a FactoryData) FactoryResult[\'a, int] {
+	return FactoryResult[\'a, int]{
+		reader: FactoryReader[int](BorrowingFactoryReader[\'a]{data: data})
+	}
+}
+
+fn invalid_argument[\'a](factory &ArgumentFactory) FactoryResult[\'a, int] {
+	data := FactoryData{text: "local".clone()}
+	return factory.build(&data)
+}
+
+fn main() {
+	factory := ArgumentFactory(BorrowingArgumentFactory{})
+	result := invalid_argument(&factory)
+	assert result.reader.read() == 5
+}
+'
+	embedded := code.replace('interface ArgumentFactory', 'interface ArgumentFactory {\n\tBaseArgument\n}\n\ninterface BaseArgument')
+	for source in [code, embedded] {
+		result := run_ownership_check(v3_bin, 'named_interface_argument_escape', source)
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('cannot return a reference to local storage `data`'), result.output
+	}
+}
+
+fn test_ownership_named_interface_result_keeps_the_referent_borrowed() {
+	v3_bin := ownership_compiler
+	result := run_ownership_check(v3_bin, 'named_interface_result_mutation', named_factory_lifetime_source + '
+fn main() {
+	mut data := FactoryData{text: "first".clone()}
+	standin := FactoryData{text: "second".clone()}
+	mut factory := BorrowingFactory[\'a]{data: &data}
+	result := through_lifetime_factory(mut factory)
+	factory = BorrowingFactory[\'a]{data: &standin}
+	data = FactoryData{text: "updated".clone()}
+	assert result.reader.read() == 5
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('cannot assign to `data` because it is borrowed by `result`'), result.output
+}
+
+fn test_ownership_named_interface_results_can_share_caller_storage() {
+	v3_bin := ownership_compiler
+	name := 'named_interface_result_live'
+	result := run_ownership_check_with_flags(v3_bin, name, named_factory_lifetime_source + '
+fn make_from_data[\'a](data &\'a FactoryData) FactoryResult[\'a, int] {
+	mut factory := BorrowingFactory[\'a]{data: data}
+	return through_lifetime_factory(mut factory)
+}
+
+fn read_twice[\'a](mut factory LifetimeFactory[\'a]) int {
+	first := factory.create()
+	second := factory.create()
+	return first.reader.read() + second.reader.read()
+}
+
+fn main() {
+	data := FactoryData{text: "caller".clone()}
+	mut factory := BorrowingFactory[\'a]{data: &data}
+	assert read_twice(mut factory) == 12
+	result := make_from_data(&data)
+	assert result.reader.read() == 6
+}
+', ['-ownership', '-gc', 'none'])
+	assert result.exit_code == 0, result.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	run := os.exec([out])
+	assert run.exit_code == 0, run.output
+}
+
+fn test_ownership_follow_boxed_reference_aliases_and_tuple_slots() {
+	v_bin := ownership_compiler
+	for constructor in ['Visitor(BorrowedVisitor{data: alias})', 'boxed(alias)'] {
+		program := boxed_visitor_source + '
+fn pair(data &VisitorData) (int, Visitor) {
+	alias := data
+	view := ${constructor}
+	return 1, view
+}
+
+fn main() {
+	mut data := VisitorData{text: "first".clone()}
+	{
+		n, result := pair(&data)
+		MUTATE
+		assert n + result.visit() == 6
+	}
+	REPLACE
+}'
+		change := 'data = VisitorData{text: "other".clone()}'
+		ok := run_ownership_check_c_only(v_bin, 'tuple_box_after',
+			program.replace('MUTATE', '').replace('REPLACE', change))
+		assert ok.exit_code == 0, ok.output
+		bad := run_ownership_check_c_only(v_bin, 'tuple_box_during',
+			program.replace('MUTATE', change).replace('REPLACE', ''))
+		assert bad.exit_code != 0, constructor
+		assert bad.output.contains('cannot assign to `data` because it is borrowed'), bad.output
+	}
+}
+
+fn test_ownership_boxed_reference_survives_other_aggregate_fields() {
+	v_bin := ownership_compiler
+	program := boxed_visitor_source + '
+struct Packet {
+	label string
+	view Visitor
+}
+
+fn packet(data &VisitorData) Packet {
+	alias := data
+	return Packet{
+		label: "first".clone()
+		view: Visitor(BorrowedVisitor{data: alias})
+	}
+}
+
+fn main() {
+	mut data := VisitorData{text: "first".clone()}
+	value := packet(&data)
+	MUTATE
+	assert value.view.visit() == value.label.len
+}'
+	ok := run_ownership_check_c_only(v_bin, 'packet_box_live', program.replace('MUTATE', ''))
+	assert ok.exit_code == 0, ok.output
+	bad := run_ownership_check_c_only(v_bin, 'packet_box_mutation',
+		program.replace('MUTATE', 'data = VisitorData{text: "other".clone()}'))
+	assert bad.exit_code != 0, bad.output
+	assert bad.output.contains('cannot assign to `data` because it is borrowed'), bad.output
+}
+
+fn test_ownership_factory_field_requires_its_state_to_outlive_the_wrapper() {
+	v_bin := ownership_compiler
+	fixture := named_factory_lifetime_source + '
+struct Wrapper[\'scope] {
+mut:
+	factory LifetimeFactory[\'scope]
+}
+
+fn main() {
+	outer := FactoryData{text: "outer".clone()}
+	initial := BorrowingFactory[\'scope]{data: &outer}
+	mut wrapper := Wrapper[\'scope]{factory: initial}
+	mut count := 0
+	{
+		inner := FactoryData{text: "inner".clone()}
+		replacement := BorrowingFactory[\'scope]{data: &STATE}
+		STORE
+	}
+	assert count >= 0
+}
+'
+	for assignment in ["wrapper = Wrapper['scope]{factory: replacement}",
+		'wrapper.factory = replacement', 'wrapper.factory, count = replacement, count + 1'] {
+		source := fixture.replace('STORE', assignment)
+		valid := run_ownership_check_c_only(v_bin, 'factory_field_valid',
+			source.replace('&STATE', '&outer'))
+		assert valid.exit_code == 0, valid.output
+		invalid := run_ownership_check_c_only(v_bin, 'factory_field_too_short',
+			source.replace('&STATE', '&inner'))
+		assert invalid.exit_code != 0, assignment
+		assert invalid.output.contains('cannot store `wrapper.factory` because it borrows `inner`'), invalid.output
+	}
+}

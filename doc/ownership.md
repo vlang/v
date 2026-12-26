@@ -435,8 +435,8 @@ Declared types with these names still follow the usual interface checks.
 
 `MustConsume` is another marker for a struct's `implements` list in ownership mode, like
 `Owned`: it makes the type owning even when its fields are copyable. A still-owned value of
-such a type must not be dropped implicitly when it leaves scope or is overwritten. It has to be consumed first,
-by moving it into another owner, returning it, or passing it to a function or by-value
+such a type must not be dropped implicitly when it leaves scope or is overwritten. Consume it
+first by moving it into another owner, returning it, or passing it to a function or by-value
 method, such as its `drop()` method. A struct cannot use both `Copy` and `MustConsume`.
 
 ```v okfmt
@@ -519,6 +519,17 @@ In an expression such as `enabled && 'a b' in names`, the quoted text is a strin
 
 Single-quoted string literals (such as `'a'` and `'hello'`) and bitwise XOR (`^`)
 keep their existing spelling. The previous `^name` lifetime spelling is replaced.
+
+When an abstract interface method returns an interface or struct that names a lifetime declared
+by the interface, its result keeps the loans carried by the receiver. For example, a
+`Factory['a]` with a `create() Visitor['a]` method can return a visitor that borrows caller
+data carried by the factory. A forwarding function carries the same loans to its caller.
+A method result can also carry a loan from an argument that names the same lifetime.
+
+An interface box retains references held by its concrete value. Those loans follow the
+box through local bindings, field assignments, and forwarding calls, whether it was
+created by an explicit cast or an implicit interface conversion. The referenced storage
+must outlive the box, and its owner cannot replace the storage while the box uses it.
 
 Multiple immutable borrows are allowed:
 
