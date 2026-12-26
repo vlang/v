@@ -650,7 +650,7 @@ fn find(n int) ?(Entry, string) {
 		name: 'x'.repeat(n)
 		cat:  'y'.repeat(n)
 	}
-	// Both slots share the storage of `e.cat`.
+	// The second slot gets a copy because the first retains the field.
 	return e, e.cat
 }
 
@@ -664,7 +664,24 @@ fn find_result(n int) !(Entry, int) {
 	}, n
 }
 
+fn reversed(n int) ?(string, Entry) {
+	if n < 0 {
+		return none
+	}
+	e := Entry{
+		name: 'x'.repeat(n)
+		cat:  'y'.repeat(n)
+	}
+	return (e.cat), e
+}
+
 fn guards() {
+	if c, e := reversed(2) {
+		assert c == 'yy' && e.name == 'xx'
+	}
+	if _, _ := reversed(5) {
+	}
+
 	if e, c := find(3) {
 		assert e.name == 'xxx'
 		assert c == 'yyy'

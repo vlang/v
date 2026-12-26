@@ -72,8 +72,28 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 	for i in 1 .. call.children_count {
 		param_index := i - 1 + offset
 		arg := t.child(call, i)
-		arg_type := t.tc.resolve_type(arg)
 		param_type := params[param_index]
+		field := t.a.node(arg)
+		if field.kind == .field_init {
+			// A single trailing named argument is folded into a struct literal later.
+			// Release its temporary only if the callee cannot retain the struct.
+			if t.cur_fn_value_semantics || field.children_count != 1
+				|| i != call.children_count - 1 || field.value.len == 0
+				|| !t.temporary_parameter_borrows(id, name, param_index, param_type) {
+				continue
+			}
+			struct_id := t.params_struct_type_name(t.semantic_type_name(param_type)) or { continue }
+			field_id := t.tc.struct_field_type_name(struct_id, field.value) or { continue }
+			value := t.a.child(field, 0)
+			if t.tc.resolve_type(value).source_type_id() == field_id
+				&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_id))
+				&& t.tc.ownership_fresh_argument(value, t.autofree_generic_return_spec(value, false))
+				&& t.tc.ownership_call_result_source_args(value).len == 0 {
+				result[i] = field_id
+			}
+			continue
+		}
+		arg_type := t.tc.resolve_type(arg)
 		// A value argument for a `&T` parameter is passed by its address.
 		value_type := if param_type is types.Pointer { *param_type.base_type } else { param_type }
 		if arg_type is types.Unknown || arg_type is types.Pointer
