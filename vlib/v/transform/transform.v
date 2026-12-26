@@ -194,7 +194,7 @@ struct InplaceChildRewrite {
 pub struct Transformer {
 mut:
 	// The names of the generated strings that hold the text of an array or a map.
-	generated_str_results         map[string]bool
+	generated_str_results map[string]bool
 	// The values of struct literal fields that a call only borrows.
 	call_borrowed_fields          map[int]bool
 	a                             &flat.FlatAst      = unsafe { nil }
@@ -356,8 +356,8 @@ mut:
 	// lookup inserts the default value for a missing key.
 	map_entry_lvalue_node int = -1
 	// The map index whose entry `&m[k]`, `&m[k].field` or `&m[k][i]` takes the address of.
-	map_address_node   int = -1
-	map_fallback_index int
+	map_address_node    int = -1
+	map_fallback_index  int
 	map_lookup_defaults map[string]MapLookupDefault // lookup results that can own a new default
 	// Declarations for the start of the current function body, and whether there is one:
 	// constant and global initializers have none.
@@ -24364,6 +24364,7 @@ fn (mut t Transformer) materialize_value_branch_operand_for_type(id NodeId, targ
 fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 	if !isnil(t.tc) && t.tc.autofree_mode {
 		if value := t.lower_autofree_projection_comparison(id, node) { return value }
+		if value := t.lower_autofree_string_plus_operands(id, node) { return value }
 		if value := t.lower_autofree_struct_operator(id, node) { return value }
 	}
 	if node.children_count < 2 { return id }
@@ -25164,7 +25165,17 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, source_node Node) No
 					t.materialize_autofree_projection_borrow(arg_id, mut autofree_arg_drops) or {
 						t.materialize_autofree_partial_struct_arg(arg_id, autofree_arg_types[i], mut autofree_arg_drops) or {
 							shallow := t.tc.ownership_call_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
-							t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
+							mut arg_value := t.transform_expr(arg_id)
+							mut range_base_drop := flat.empty_node
+							if range, drop := t.prepare_autofree_string_range_base(arg_id) {
+								arg_value = range
+								range_base_drop = drop
+							}
+							na := t.materialize_autofree_call_arg_with_cleanup(arg_value, autofree_arg_types[i], shallow, mut autofree_arg_drops)
+							if range_base_drop >= 0 {
+								autofree_arg_drops << range_base_drop
+							}
+							na
 						}
 					}
 				} else if arg.kind == .field_init {
@@ -25980,11 +25991,12 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 		fresh_or_value := t.string_interp_part_is_fresh_or_value(t.child(node, i))
 		mut part := t.transform_string_interp_part(t.child(node, i))
 		if node.children_count == 1 && t.string_interp_part_borrows_string(part)
-			&& (t.tc.autofree_enabled()
-			|| t.normalize_type_alias(t.node_type(t.child(node, i))) == flat.source_type_string)
+			&& !t.tc.autofree_enabled()
+			&& t.normalize_type_alias(t.node_type(t.child(node, i))) == flat.source_type_string
 			&& t.string_interp_result_is_stored(id) {
-			// `'${s}'` would lower to `s` itself, but the ownership checker treats an
-			// interpolation as a new string, so a stored copy must not share `s`'s buffer.
+			// Under -ownership the checker treats a stored interpolation as a new string.
+			// Under -autofree a single borrowed part lowers to the part itself, and the
+			// checker tracks that alias instead of giving the local a separate copy.
 			part = t.make_compiler_default_clone_value(part, flat.source_type_string, false)
 		}
 		mut part_stmts := []NodeId{}
@@ -31996,10 +32008,10 @@ enum MatchUse {
 }
 
 struct MatchTarget {
-	use_kind          MatchUse
-	name              string
-	typ               u32
-	source_return     NodeId
+	use_kind      MatchUse
+	name          string
+	typ           u32
+	source_return NodeId
 	// The type of a subject temporary that each branch frees before its body, or 0.
 	subject_drop      u32
 	extra_return_vals []NodeId

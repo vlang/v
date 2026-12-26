@@ -244,17 +244,19 @@ fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name st
 		|| receiver_type.source_type_id() != value_type.source_type_id()
 		|| !t.tc.ownership_type_requires_destruction(receiver_type)
 		|| t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(receiver_type.source_type_id())), selector.value)
-		|| (!t.tc.ownership_temporary_call_is_fresh(receiver, t.autofree_generic_return_spec(receiver, false))
-			&& !t.autofree_receiver_is_fresh(receiver)
-			&& !t.tc.ownership_call_literal_borrows_elements(receiver, receiver_type)
-			&& !(receiver_node.kind in [.struct_init, .assoc]
-				&& t.tc.ownership_independent_literal(receiver, receiver_type.source_type_id()))
-			&& t.autofree_temporary_projection_root(receiver) == none
+		|| (
+			!t.tc.ownership_temporary_call_is_fresh(receiver, t.autofree_generic_return_spec(receiver, false))
+				&& !t.autofree_receiver_is_fresh(receiver)
+				&& !t.tc.ownership_call_literal_borrows_elements(receiver, receiver_type)
+				&& !(receiver_node.kind in [.struct_init, .assoc]
+					&& t.tc.ownership_independent_literal(receiver, receiver_type.source_type_id()))
+				&& t.autofree_temporary_projection_root(receiver) == none && 
 			// A by-value struct literal can borrow some fields while owning the others.
-			&& (clean_param is types.Pointer || t.tc.ownership_method_returns_receiver(name)
+			(clean_param is types.Pointer || t.tc.ownership_method_returns_receiver(name)
 				|| t.tc.ownership_call_result_source_args(receiver).len > 0
 				|| (t.tc.ownership_struct_literal_fresh_fields(receiver).len == 0
-					&& t.tc.ownership_struct_literal_shallow_fields(receiver).len == 0)))
+					&& t.tc.ownership_struct_literal_shallow_fields(receiver).len == 0))
+		)
 		|| (!(receiver_type is types.String && t.autofree_builtin_split(name))
 			&& !(types.unalias_type(receiver_type) is types.Array && t.autofree_builtin_join(name))
 			&& !t.temporary_parameter_borrows(id, name, 0, param_type)
@@ -346,6 +348,31 @@ fn (mut t Transformer) temporary_parameter_borrows(id flat.NodeId, name string, 
 		return t.tc.ownership_reference_parameter_borrows_temporary(name, index, typ, template)
 	}
 	return t.tc.ownership_parameter_borrows_temporary(name, index, typ, template)
+}
+
+// prepare_autofree_string_range_base extracts a fresh call result that a string
+// slice reads from, so both the slice and its source are released after the call.
+// The returned drop must be emitted after the slice's own drop.
+fn (mut t Transformer) prepare_autofree_string_range_base(id NodeId) ?(NodeId, NodeId) {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree { return none }
+	clean := t.unwrap_parens(id)
+	node := t.node_value(clean)
+	if node.kind != .index || node.value != 'range' || node.op == .gated_index
+		|| node.children_count < 2 || !index_node_is_range(t.a, node)
+		|| t.tc.resolve_type(clean) !is types.String {
+		return none
+	}
+	base_id := t.a.child(&node, 0)
+	if !t.autofree_operand_is_fresh(base_id) { return none }
+	base_name := t.new_temp('autofree_range_base')
+	t.pending_stmts << t.make_decl_assign_typed(base_name, t.transform_expr(base_id),
+		flat.source_type_string)
+	base := t.make_ident_typed(base_name, flat.source_type_string)
+	mut children := [base]
+	for i in 1 .. node.children_count {
+		children << t.a.child(&node, i)
+	}
+	return t.copy_node_with_children(node, children), t.make_call_stmt('drop_owned', [base])
 }
 
 fn (mut t Transformer) materialize_autofree_call_arg(value NodeId, typ u32, mut drops []NodeId) NodeId {

@@ -131,6 +131,16 @@ fn (g &FlatGen) string_join_part_is_owned(id flat.NodeId) bool {
 			current = g.a.child(&node, 0)
 			continue
 		}
+		if node.kind == .or_expr && node.value in ['!', '?'] && node.children_count > 0 {
+			// `f()!` and `f()?` yield the call's own result on the successful path.
+			current = g.a.child(&node, 0)
+			continue
+		}
+		if node.kind == .index && node.value == 'range'
+			&& !isnil(g.tc) && g.tc.resolve_type(current) is types.String {
+			// A string slice calls string__substr, which allocates a new string.
+			return true
+		}
 		if node.kind == .string_interp || g.is_string_plus_call(node) {
 			return true
 		}

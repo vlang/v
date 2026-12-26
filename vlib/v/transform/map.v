@@ -1293,7 +1293,9 @@ fn (mut t Transformer) append_owned_map_lookup_key_drop(info MapIndexInfo, key_n
 // interpolation allocate independent string storage that map__set only borrows/clones.
 fn (t &Transformer) map_key_expr_creates_owned_value(id NodeId, key_type_name_id u32) bool {
 	if isnil(t.tc) { return false }
-	if t.tc.ownership_expr_creates_owned_value(id) { return true }
+	if t.tc.ownership_expr_creates_owned_value(id) || t.autofree_operand_is_fresh(id) {
+		return true
+	}
 	if t.trimmed_alias_type(key_type_name_id) != flat.source_type_string {
 		return false
 	}

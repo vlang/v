@@ -3229,6 +3229,15 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec Owners
 				if callee.kind == .selector && tc.ownership_builtin_fresh_copy_call(*node, callee.value) {
 					return true
 				}
+				// Transform workers can see a call before the master resolves it.
+				// An unshadowed written name with a fresh-string summary is proof.
+				if callee.kind == .ident && tc.resolve_type(source) is String
+					&& (tc.ownership == unsafe { nil }
+						|| callee.value !in tc.ownership.ownership_fn_value_vars)
+					&& (isnil(tc.cur_scope) || tc.cur_scope.lookup_id(callee.name_id()) == none)
+					&& tc.ownership_fn_returns_fresh_string(callee.value) {
+					return true
+				}
 				return tc.ownership_autofree_array_removal(source)
 			}
 			if unalias_type(tc.resolve_type(source)) is Struct {
@@ -3842,6 +3851,11 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId, 
 			}
 		}
 		if node.kind == .paren && node.children_count == 1 {
+			source = tc.a.child(node, 0)
+			continue
+		}
+		if node.kind == .or_expr && node.value in ['!', '?'] && node.children_count > 0 {
+			// `f()!.field`: the unwrapped result is the call's own value.
 			source = tc.a.child(node, 0)
 			continue
 		}
