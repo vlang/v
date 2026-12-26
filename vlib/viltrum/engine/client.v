@@ -43,9 +43,11 @@ mut:
 	interims    int // 1xx heads dropped for this request
 	waiter      Waiter
 	busy        bool
-	connecting  bool
+	connecting  bool // until the request can go out: TCP, and TLS over it
 	out_armed   bool
-	deadline_ms i64 // the reply's, while busy; the idle timeout's, while idle
+	tls         &PeerTls = unsafe { nil } // the TLS session with an https upstream, from TCP's connect to close
+	hs_queued   bool // a step of its handshake waits in Loop.hs
+	deadline_ms i64  // the reply's, while busy; the idle timeout's, while idle
 }
 
 fn new_peer(pool int) &Peer {

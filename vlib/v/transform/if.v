@@ -2575,11 +2575,10 @@ fn (t &Transformer) post_if_exit_smartcasts(id NodeId) []IsExprInfo {
 	if info := t.negated_is_expr_info(cond_id) {
 		if t.stmt_definitely_exits(then_id) { return [info] }
 	}
-	// Whether a branch exits only matters for a condition that can narrow: the
-	// two shape tests mirror the nodes extract_none_eq_exprs and collect_is_exprs
-	// read before anything else, so a condition they reject yields no smartcast.
-	if t.if_cond_is_eq_shape(cond_id) && t.stmt_definitely_exits(then_id) {
-		none_eq := t.extract_none_eq_exprs(cond_id)
+	// On fallthrough from an exiting guard every operand of || was false.
+	// Skip the exit analysis for conditions without a candidate comparison.
+	if t.if_cond_has_none_eq_shape(cond_id) && t.stmt_definitely_exits(then_id) {
+		none_eq := t.extract_else_branch_smartcasts(cond_id)
 		if none_eq.len > 0 { return none_eq }
 	}
 	if node.children_count >= 3 && t.if_cond_has_is_or_ne_shape(cond_id) {
@@ -2588,10 +2587,10 @@ fn (t &Transformer) post_if_exit_smartcasts(id NodeId) []IsExprInfo {
 	return []IsExprInfo{}
 }
 
-// if_cond_is_eq_shape reports whether a condition is an `==` comparison, in
-// parentheses or not: the only shape extract_none_eq_exprs reads further.
+// if_cond_has_none_eq_shape recognizes a comparison or an OR chain
+// that can contain a comparison with none, including parentheses.
 @[direct_array_access]
-fn (t &Transformer) if_cond_is_eq_shape(cond_id NodeId) bool {
+fn (t &Transformer) if_cond_has_none_eq_shape(cond_id NodeId) bool {
 	mut id := cond_id
 	for id >= 0 {
 		cond := &t.a.nodes[id]
@@ -2599,7 +2598,7 @@ fn (t &Transformer) if_cond_is_eq_shape(cond_id NodeId) bool {
 			id = t.a.children[cond.children_start]
 			continue
 		}
-		return cond.kind == .infix && cond.op == .eq && cond.children_count >= 2
+		return cond.kind == .infix && cond.op in [.eq, .logical_or] && cond.children_count >= 2
 	}
 	return false
 }
@@ -2928,12 +2927,11 @@ fn (t &Transformer) or_chain_smartcasts(cond_id NodeId, rhs_id NodeId) []IsExprI
 	if cond.kind == .infix && cond.op == .logical_or && cond.children_count >= 2 {
 		left, right := t.operands(cond)
 		mut contexts := t.or_chain_smartcasts(left, rhs_id)
-		if rhs_id >= 0 {
-			// A later operand can invalidate a narrowing from an earlier one.
-			for i := contexts.len - 1; i >= 0; i-- {
-				if t.or_operand_changes_subject(right, contexts[i].expr_name) {
-					contexts.delete(i)
-				}
+		// A later operand can invalidate an earlier narrowing, including
+		// when the resulting contexts are used after the whole condition.
+		for i := contexts.len - 1; i >= 0; i-- {
+			if t.or_operand_changes_subject(right, contexts[i].expr_name) {
+				contexts.delete(i)
 			}
 		}
 		contexts << t.or_chain_smartcasts(right, rhs_id)

@@ -7,6 +7,7 @@
 module driver
 
 import os
+import v.backend
 import v.cmdexec
 import v.pref
 
@@ -75,6 +76,12 @@ fn test_inprocess_backend_registry() {
 		assert generated.contains('V input functions: ${functions}'), generated
 	}
 
+	// The driver rewrites output_file to a C intermediate before dispatch.
+	// Validation must still see the original stdout request.
+	stdout := cmdexec.run(@VEXE, inprocess_backend_args(backend_dir, '-', hello, []))
+	assert stdout.exit_code != 0, stdout.output
+	assert stdout.output.contains('does not support writing to stdout'), stdout.output
+
 	// A target the backend does not support is refused before generation.
 	other_os := if pref.host_target().os == 'windows' { 'linux' } else { 'windows' }
 	unsupported := cmdexec.run(@VEXE, inprocess_backend_args(backend_dir, os.join_path(root,
@@ -90,4 +97,35 @@ fn test_inprocess_backend_registry() {
 	assert failed.exit_code == 1, failed.output
 	assert failed.output.contains('backend `demo` failed'), failed.output
 	assert failed.output.contains('V_DEMO_BACKEND_FAIL is set'), failed.output
+
+	// Compiler diagnostics must reach the caller even on a failed build.
+	cc_failed := cmdexec.run_in_merged_with_env(@VEXE, inprocess_backend_args(backend_dir,
+		os.join_path(root, 'cc_failed'), hello, []), '', {
+		'V_DEMO_BACKEND_FAIL': 'cc'
+	})
+	assert cc_failed.exit_code != 0, cc_failed.output
+	assert cc_failed.output.contains('demo_compiler_diagnostic'), cc_failed.output
+}
+
+fn test_inprocess_backend_version() {
+	check_backend_version('demo', backend.api_version)!
+	check_backend_version('demo', backend.api_version + 1) or {
+		assert err.msg().contains('backend `demo` implements API version')
+		return
+	}
+	assert false, 'accepted an incompatible backend'
+}
+
+fn test_inprocess_backend_tool_args() {
+	host := pref.host_target()
+	assert backend_tool_args(host, 'demo.s', 'demo.o')! == ['-c', 'demo.s', '-o', 'demo.o']
+	assert backend_tool_args(host, 'demo.c', 'demo.obj')! == ['-c', 'demo.c', '-o', 'demo.obj']
+	assert backend_tool_args(host, 'demo.o', 'demo')! == ['demo.o', '-o', 'demo']
+	arch := if host.arch == 'arm64' { 'amd64' } else { 'arm64' }
+	other := pref.target_from(host.os, arch)!
+	backend_tool_args(other, 'demo.c', 'demo') or {
+		assert err.msg().contains('cannot build for')
+		return
+	}
+	assert false, 'accepted a different target architecture'
 }

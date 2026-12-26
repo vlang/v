@@ -24,6 +24,18 @@ fn test_noalloc_contracts_in_build_and_check() {
 	defer { os.rmdir_all(root) or {} }
 	cases := [
 		NoallocCase{
+			name:     'atomic_compare_exchange'
+			accepted: true
+			isolated: true
+			source:   'import sync.stdatomic\n@[noalloc]\nfn handler(p &u64) bool { return stdatomic.compare_and_swap_u64(p, 0, 1) }\nfn main() { mut v := u64(0); assert handler(&v); assert v == 1 }\n'
+		}
+		NoallocCase{
+			name:     'untrusted_atomic_declaration'
+			accepted: false
+			isolated: true
+			source:   '@[noalloc]\nfn C.atomic_compare_exchange_strong_u64(voidptr, voidptr, u64) bool\n\n@[noalloc]\nfn handler(p &u64) bool {\n	mut current := u64(0)\n	return C.atomic_compare_exchange_strong_u64(p, &current, 1)\n}\n\nfn main() {}\n'
+		}
+		NoallocCase{
 			name:     'boolean_comparisons'
 			accepted: true
 			source:   '@[noalloc]\nfn handler(x int) bool { return (x > 3 && x < 9) || x == 0 }\nfn main() { assert handler(5) }\n'

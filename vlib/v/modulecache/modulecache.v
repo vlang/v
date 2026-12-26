@@ -587,70 +587,7 @@ struct SourceSignatureDetails {
 // declared_module_in_source returns the module that the source text `content`
 // declares, or an empty string when it declares none.
 pub fn declared_module_in_source(content string) string {
-	mut in_block_comment := false
-	mut in_attr := false
-	mut line_start := 0
-	for line_start < content.len {
-		// The lines that `split_into_lines` makes of the file, one at a time: the
-		// declaration is among the first of them, and the rest is never looked at.
-		mut line_end := line_start
-		for line_end < content.len && content[line_end] != `\n` && content[line_end] != `\r` {
-			line_end++
-		}
-		raw_line := content[line_start..line_end]
-		line_start = if line_end + 1 < content.len && content[line_end] == `\r`
-			&& content[line_end + 1] == `\n` {
-			line_end + 2
-		} else {
-			line_end + 1
-		}
-		mut line := raw_line.trim_space()
-		if in_block_comment {
-			if end := line.index('*/') {
-				line = line[end + 2..].trim_space()
-				in_block_comment = false
-			} else {
-				continue
-			}
-		}
-		if in_attr {
-			if line.contains(']') {
-				in_attr = false
-			}
-			continue
-		}
-		for line.starts_with('/*') {
-			if end := line.index('*/') {
-				line = line[end + 2..].trim_space()
-			} else {
-				in_block_comment = true
-				line = ''
-				break
-			}
-		}
-		if line.len == 0 || line.starts_with('//') {
-			continue
-		}
-		if line.starts_with('@[') || line.starts_with('[') {
-			if !line.contains(']') {
-				in_attr = true
-			}
-			continue
-		}
-		if line.starts_with('module ') {
-			mut module_name := line[7..]
-			if comment := module_name.index('//') {
-				module_name = module_name[..comment]
-			}
-			if comment := module_name.index('/*') {
-				module_name = module_name[..comment]
-			}
-			module_name = module_name.trim_space()
-			return module_name
-		}
-		return ''
-	}
-	return ''
+	return pref.declared_module_in_source(content)
 }
 
 fn source_signature_details(source_files []string, build_pseudo_values string, version_pseudo_values string) SourceSignatureDetails {

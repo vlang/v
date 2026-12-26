@@ -68,7 +68,6 @@ fn (mut q Quic) h3_open(mut c QuicConn) {
 	st.tx << u8(0x00) // stream type: control
 	st.tx << u8(0x04) // SETTINGS
 	st.tx << u8(0x00) // length 0
-	c.unsent += 3
 	c.ctl = st
 	q.enqueue(mut c, mut st)
 }
@@ -205,7 +204,9 @@ fn (mut q Quic) h3_request(mut c QuicConn, mut st QStream) {
 	w.h2out = x.out
 	file_fd := x.file_fd
 	x.file_fd = -1
-	q.h3_respond(mut c, mut st, file_fd, x.file_off, x.file_left)
+	mem := x.file_mem
+	x.file_mem = unsafe { nil }
+	q.h3_respond(mut c, mut st, file_fd, x.file_off, x.file_left, mem)
 	if w.h2out.cap > shrink_wbuf_above {
 		w.h2out = []u8{cap: write_buf_size} // cold: a large response
 	}
@@ -226,13 +227,13 @@ fn (mut q Quic) h3_error(mut c QuicConn, mut st QStream, status int, reason stri
 	x.begin(http1.view(w.h2req, 0, 0))
 	x.text(status, reason)
 	w.h2out = x.out
-	q.h3_respond(mut c, mut st, -1, 0, 0)
+	q.h3_respond(mut c, mut st, -1, 0, 0, unsafe { nil })
 }
 
 // h3_respond turns the HTTP/1.1 response in w.h2out into the stream's frames: the head
 // as a QPACK HEADERS frame, the body (and the file after it, when file_fd >= 0) as one
-// DATA frame, then the FIN.
-fn (mut q Quic) h3_respond(mut c QuicConn, mut st QStream, file_fd int, file_off i64, file_left i64) {
+// DATA frame, then the FIN. A body in the file cache (Ctx.file_mem) comes from mem.
+fn (mut q Quic) h3_respond(mut c QuicConn, mut st QStream, file_fd int, file_off i64, file_left i64, mem &u8) {
 	w := q.w
 	out := w.h2out
 	has_file := file_fd >= 0 && file_left > 0
@@ -255,8 +256,12 @@ fn (mut q Quic) h3_respond(mut c QuicConn, mut st QStream, file_fd int, file_off
 		return
 	}
 	blk, bn := q.h3_block(mut c, out, hend)
-	body := hend + 4
-	body_len := out.len - body
+	mut bp := unsafe { &u8(out.data) + hend + 4 }
+	mut body_len := out.len - hend - 4
+	if !isnil(mem) {
+		bp = unsafe { mem }
+		body_len = int(file_left)
+	}
 	q.take_buf(mut st, 1 + 8 + bn + 1 + 8 + body_len)
 	unsafe {
 		st.tx.len = 0
@@ -268,7 +273,7 @@ fn (mut q Quic) h3_respond(mut c QuicConn, mut st QStream, file_fd int, file_off
 	if total > 0 {
 		st.tx << u8(0x00)
 		h3_varint(mut st.tx, u64(total))
-		unsafe { st.tx.push_many(&u8(out.data) + body, body_len) }
+		unsafe { st.tx.push_many(bp, body_len) }
 	}
 	if has_file {
 		st.file_fd = file_fd
@@ -276,6 +281,9 @@ fn (mut q Quic) h3_respond(mut c QuicConn, mut st QStream, file_fd int, file_off
 		st.file_left = file_left
 	}
 	st.tx_fin = true
+	if c.unsent == 0 {
+		c.out_ns = q.now // the write timeout runs from here
+	}
 	c.unsent += i64(st.tx.len) + if has_file { file_left } else { 0 }
 	q.enqueue(mut c, mut st)
 }
@@ -462,7 +470,6 @@ fn (mut q Quic) h3_table(mut c QuicConn) bool {
 	st.tx_max = c.peer_uni
 	st.tx << u8(0x02) // stream type: QPACK encoder
 	http2.qpack_int(mut st.tx, 0x20, 5, int(tcap)) // Set Dynamic Table Capacity
-	c.unsent += i64(st.tx.len)
 	c.qenc = st
 	c.qp_cap = tcap
 	q.enqueue(mut c, mut st)
@@ -477,11 +484,9 @@ fn (mut q Quic) h3_insert(mut c QuicConn, name_idx int, name_len int, v &u8, vl 
 		return false
 	}
 	mut st := c.qenc
-	at := st.tx.len
 	http2.qpack_int(mut st.tx, 0xc0, 6, name_idx)
 	http2.qpack_int(mut st.tx, 0, 7, vl)
 	unsafe { st.tx.push_many(v, vl) }
-	c.unsent += i64(st.tx.len - at)
 	c.qp_used += size
 	c.qp_ins++
 	q.enqueue(mut c, mut st)

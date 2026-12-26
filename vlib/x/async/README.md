@@ -14,7 +14,7 @@ state must be synchronized explicitly, errors must not be lost silently,
 channels must not leave workers blocked without a consumer, and behavior must
 remain robust in `-prod`.
 
-The current API intentionally centers on five building blocks, plus small
+The current API intentionally centers on a few building blocks, plus small
 context and function-type helpers:
 
 - `Group`: run related jobs, wait for them, return the first error, and cancel
@@ -24,6 +24,9 @@ context and function-type helpers:
 - periodic jobs: run a blocking `every()` loop or a detached
   `PeriodicHandle` without overlapping iterations.
 - `with_timeout` / `with_timeout_context`: run one job with a bounded deadline.
+- task combinators: `race()`, `race_ok()`, `all()`, `par_map()`, and
+  `par_for_chunks_mut()` coordinate several concurrent tasks without
+  hand-written result channels.
 
 Ticker objects and server-specific helpers are not part of this API.
 `PeriodicHandle` is only an explicit `stop()` / `wait()` lifecycle handle for
@@ -439,6 +442,67 @@ parent context error path.
 The result channel used internally is buffered so the spawned job can finish and
 publish its result even if the caller has already returned on timeout.
 
+## Task Combinators
+
+`race()`, `race_ok()`, and `all()` run several value-returning tasks at once.
+Each task is a normal function that receives a context:
+
+```v ignore
+value := async.race[int](
+	fn (mut ctx context.Context) !int { return fetch_primary(mut ctx) },
+	fn (mut ctx context.Context) !int { return fetch_replica(mut ctx) },
+)!
+```
+
+- `race()` returns the first completed result, whether it is a value or an
+  error. It cancels the shared context and joins every task before returning.
+- `race_ok()` returns the first success. A task error does not cancel its
+  siblings; if every task fails, the first observed error is returned.
+- `all()` returns every result in submission order. The first error cancels
+  the shared context and is returned after every task has joined.
+
+`race()` and `race_ok()` reject an empty task list. `all()` succeeds with an
+empty result for it. Every combinator rejects nil task functions.
+
+Each combinator has a `_with_context` variant that derives cancellation from a
+parent context. When the parent is already canceled, these variants return the
+parent context error without starting any task.
+
+Cancellation stays cooperative, so a task that ignores `ctx.done()` still
+delays the return until it finishes naturally.
+
+`par_map()` applies a function to every item with bounded parallelism and
+returns the results in the original item order:
+
+```v ignore
+doubled := async.par_map[int, int](items, 4, fn (mut ctx context.Context, item int) !int {
+	return item * 2
+})!
+```
+
+`workers` caps how many calls run at the same time. The first error cancels the
+remaining calls, and `par_map()` joins every worker before returning.
+`par_map_with_context()` follows a parent context in the same way as the task
+combinators. An empty item list succeeds with an empty result, `workers` must
+be positive, and the function must not be nil.
+
+`par_for_chunks_mut()` splits a slice into non-overlapping mutable chunks and
+visits them concurrently:
+
+```v ignore
+async.par_for_chunks_mut[int](mut counters, 4, fn (mut chunk []int, start int) ! {
+	for i in 0 .. chunk.len {
+		chunk[i]++
+	}
+})!
+```
+
+At most `workers` chunks are visited at once, chunk lengths differ by at most
+one, and every element belongs to exactly one chunk. Chunks share the backing
+array, so mutations are visible in the original slice once the call returns.
+A chunk error does not stop the other chunks; the first observed error is
+returned after all workers join.
+
 ## Safety And Security Notes
 
 `x.async` is about control-flow safety, not sandboxing.
@@ -454,6 +518,11 @@ publish its result even if the caller has already returned on timeout.
 - `every()` is blocking and serial, so periodic iterations cannot overlap.
 - `PeriodicHandle.stop()` is cooperative, and `PeriodicHandle.wait()` is
   one-shot so detached periodic lifecycle ownership is explicit.
+- Task combinators join every child before returning and keep first-result,
+  first-success, and first-error policies explicit.
+- `par_for_chunks_mut()` uses an explicit unsafe slice view to hand disjoint
+  mutable chunks to workers; chunk bounds are computed by the module and never
+  overlap.
 - It uses `sync.Mutex` to protect mutable lifecycle/result state in `Group`,
   `Task[T]`, `Pool`, and `PeriodicHandle`.
 - It keeps `sync.WaitGroup.add()` and `sync.WaitGroup.wait()` separated by a
@@ -550,9 +619,11 @@ cancellation and timeout, periodic execution, detached periodic handle stop/wait
 lifecycle, periodic cancellation, non-overlapping periodic iterations,
 cooperative cancellation, timeout errors, parent cancellation, nil job rejection,
 parent deadline preservation, invalid intervals, zero/already-expired timeouts,
-stress cases, and jobs that ignore cancellation. Internal tests also verify that
-the derived `AsyncContext` closes `done()` and propagates parent
-cancellation.
+stress cases, and jobs that ignore cancellation. Task combinator tests cover
+first-result and first-success races, ordered results, bounded parallelism,
+disjoint chunk mutation, sibling cancellation, and child joining. Internal tests
+also verify that the derived `AsyncContext` closes `done()` and propagates
+parent cancellation.
 
 Module-oriented integration tests live in `vlib/x/async/tests/`. They are
 synthetic and local: no external service, fixed port, path dependency, or fragile

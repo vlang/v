@@ -231,6 +231,16 @@ libraries. A `clang` that builds for MinGW on Windows can pass the program to th
 only through `lld`: when it would link with MinGW's GNU `ld`, V adds `-fuse-ld=lld`, and when
 `clang` finds no `lld`, it links without `-flto`.
 
+`-no-lto` keeps the rest of `-prod` but leaves out the automatic `-flto` (and the automatic
+`-flto=thin` of a parallel self-host build on Apple Silicon). An explicit `-flto` from `-cflags`,
+`-ldflags` or `#flag` still applies, and the production optimization level stays. The default is
+unchanged. Plain `-prod` still uses link-time optimization.
+
+For MinGW Clang, the last LTO option on the C command line determines whether V
+checks for an LTO-capable linker. This includes explicit requests on builds where
+V omits automatic LTO. For example, `-cflags -flto -ldflags -fno-lto` disables LTO
+for the link, while `-no-lto -ldflags -flto` requests it.
+
 The stateless native helper used by `os` for file-descriptor polling supports module caching
 and parallel C compilation. Its dependencies are tracked through C compiler manifests;
 V does not inspect C headers to infer their ownership.
@@ -2519,6 +2529,25 @@ It's also possible to use an `or {}` block to handle missing keys:
 ```v
 mm := map[string]int{}
 val := mm['bad_key'] or { panic('key not found') }
+```
+
+Inside `unsafe`, `&m[key]` is the address of the stored entry. If the key is missing, it is the
+address of a default value that is not added to the map. That value is reset when the same
+expression runs again, and it is gone when the current function returns (or, in the initializer
+of a constant or global, when the initializer ends), so do not return the pointer or store it
+for later. Use `or { nil }` to get `nil` instead:
+
+```v
+mut ages := {
+	'bob': 30
+}
+unsafe {
+	bob := &ages['bob']
+	*bob = 31
+	missing := &ages['alice'] or { nil }
+	assert missing == nil
+}
+assert ages['bob'] == 31
 ```
 
 Modules can opt into stricter map indexing:
@@ -5199,6 +5228,10 @@ Besides package metadata, `v.mod` also acts as a relative module anchor:
 V prepends the folder containing `v.mod` to the module lookup path, so
 files beside or below it can import sibling modules under the same tree.
 
+A checkout can be inside another checkout of the same project, like a git worktree.
+When both have the module that a file imports through the name of the project, such as
+`import mylib.greet`, the inner checkout uses its own.
+
 When two modules each have a child directory named `leaf`, a bare `import leaf`
 in either parent can resolve to its own child. A `leaf` module at the project
 root takes precedence. You can also import a particular child by its qualified
@@ -7790,6 +7823,35 @@ To test an entire module, use `v test mymodule`. You can also use `v test .` to 
 everything inside your current folder (and subfolders). You can pass the `-stats`
 option to see more details about the individual tests run.
 
+To run only the tests a change can reach, pass `--changed`:
+
+```sh
+v test --changed              # changed since HEAD
+v test --changed=master dir/  # changed since the merge base with master
+```
+
+The changed set is what Git reports for the committed range, the index, the
+working tree and untracked files. A test file runs when it changed itself or when
+the compiler parses a changed file for it (`v -print-v-files`), so the filter
+follows real imports instead of a heuristic. A test whose dependency cone cannot
+be computed is kept. With nothing changed, nothing runs.
+
+To reuse a passing verdict, pass `--cache`.
+
+```sh
+v test --cache dir/           # default cache directory
+v test --cache=/tmp/vtests dir/
+v test --cache-refresh dir/   # discard matching entries and run again
+```
+
+The key includes the compiler path and version, flags, test source, imported V
+sources and the V file names in their directories. Any missing input or invalid
+record causes the test to run again. A successful run saves a verdict only if
+the inputs still match and the test ran successfully. The runner bypasses
+the verdict cache when resuming a session with `VTEST_RESUME_DIR` or listing
+units with `VTEST_LIST_UNITS`. For tests that read other files or external services,
+use `--cache-refresh` or change `VTEST_CACHE_SALT` when those inputs change.
+
 You can put additional test data, including .v source files in a folder, named
 `testdata`, right next to your _test.v files. V's test framework will *ignore*
 such folders, while scanning for tests to run. This is useful, if you want to
@@ -7869,6 +7931,33 @@ digits only. Missing, malformed or out-of-range values use the corresponding def
   allows no growth beyond the live size, subject to the minimum threshold.
 - `VGC_MIN_HEAP` sets the initial and minimum collection threshold in bytes, from 0 to
   18446744073709551615. The default is 268435456 (256 MiB). Set it to 0 to remove the minimum.
+  When the variable is not set at all, the threshold adapts to the live heap instead: it
+  starts at 4194304 (4 MiB), doubles toward the 256 MiB default as the live heap grows, and
+  halves back when the live heap shrinks, so a program with a small live heap does not wait
+  for a 256 MiB heap before its first collection.
+
+With `-gc vgc`, `gc_set_percent(percent)` and `gc_set_min_heap(bytes)` override these
+startup settings and recompute the collection threshold immediately. Percentages outside
+0 to 2147483647 are ignored. Setting the minimum pins it and stops adaptation, even
+when the minimum is zero. Both calls are safe across threads and have no effect with
+other collectors.
+
+A collection of `-gc vgc` stops all the threads that it knows, also blocked ones: those that the
+program starts, and others, like the ones of a C library, from their first allocation on. On Linux
+and the BSDs it uses a signal: `SIGPWR`, or `SIGXCPU` where that does not exist or is in use. When
+both are in use, it takes the highest free real-time signal. If no signal is available or the
+handler cannot be installed, a collection that needs to stop another thread frees nothing.
+A program must not handle or block the collector's signal. A V library built with `-gc vgc` can
+have its own collector, which takes the next free signal. System calls that a signal always
+interrupts, like `poll` and `epoll_wait`, can return with `EINTR`, as with the Boehm GC on Linux.
+macOS and Windows suspend the threads without a signal. When a thread does not stop within a
+second, the collection frees nothing, and the first time this happens the program prints a message.
+A thread that runs on a stack of its
+own, like a ucontext or a coroutine of a C library, does not stop there: while it waits on such a
+stack, each collection waits a second for it and then frees nothing, and it must not allocate there.
+A signal handler must not allocate either, as with `malloc` in C: when the signal arrives while its
+thread holds a lock of the heap, the program can hang. The result of a thread that is never joined
+stays in memory, as with the default GC. At most 16384 threads can use the heap at the same time.
 
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
 (~90-100%): the compiler inserts necessary free calls automatically during compilation.
@@ -11013,7 +11102,7 @@ their retained output does not depend on temporary object files. `-d no_incbin`
 selects it everywhere.
 
 `$embed_file` supports compression of the embedded file when compiling with `-prod`.
-Currently only one compression type is supported: `zlib`.
+The supported compression types are `zlib` and `gzip`.
 
 ```v ignore
 import os
@@ -11026,6 +11115,10 @@ fn main() {
 Note: compressing binary assets like png or zip files, usually will not gain you much,
 and in some cases may even take more space in the final executable, since they are
 already compressed.
+
+Compression is applied only when it makes the file smaller: an already compressed
+or tiny file is stored as it is. `EmbedFileData.compression()` reports what was
+stored (`'none'`, `'zlib'` or `'gzip'`).
 
 `$embed_file` returns
 [EmbedFileData](https://modules.vlang.io/v.embed_file.html#EmbedFileData)
@@ -11078,10 +11171,39 @@ As with `$embed_file`, a development build stores the absolute paths and reads
 the contents from disk on first use; `-prod` (and portable `-os cross` output)
 embeds the bytes. The list of files is fixed at build time in both: a file added
 to the directory needs a rebuild, while an edited file is re-read in development
-builds.
+builds. In a development build, `EmbeddedFS.live()` returns a view that rescans
+the source directory on every use with the same patterns and hidden-file rules,
+so added and removed files appear too; it is a no-op in builds that carry the
+payloads.
 
 `EmbeddedFS` implements the `io.fs` interfaces (`FS`, `ReadFileFS`, `ReadDirFS`,
 `StatFS` and `SubFS`), so every `io.fs` helper works with it.
+
+`io.fs` also has `dir(path)`, which adapts a host directory to the same
+interfaces, so one program can read a directory in development and an embedded
+tree in production. `http.file_server` serves either over HTTP, and a `veb` app
+can mount one with `handle_static_fs` or `mount_static_fs_at`:
+
+```v ignore
+import io.fs
+import net.http
+import v.embed_file
+
+const web = $embed_dir('web/dist')
+
+fn main() {
+	mut server := http.Server{
+		handler: http.file_server(web, http.FileServerOptions{
+			spa: true
+		})
+	}
+	server.listen_and_serve()
+}
+```
+
+`http.file_server` handles `index.html`, optional directory listings, SPA
+fallback, `ETag`/`If-None-Match`, `Cache-Control`, byte ranges and
+pre-compressed siblings (`foo.gz`, `foo.zst`, `foo.br`).
 
 #### `$tmpl` for embedding and parsing V template files
 

@@ -780,3 +780,73 @@ fn test_fuzz_query_round_trip() {
 		assert c.query_param('x')? == '1'
 	}
 }
+
+const form_seeds = [
+	'--b\r\nContent-Disposition: form-data; name="a"\r\n\r\none\r\n--b--\r\n',
+	'--b\r\nContent-Disposition: form-data; name="f"; filename="x.txt"\r\nContent-Type: text/plain\r\n\r\nfile\r\n\r\n--b \t\r\nContent-Disposition: form-data; name=c\r\n\r\n\r\n--b--',
+	'preamble\r\n--b\r\ncontent-disposition: FORM-DATA ; filename="" ;name = "a"\r\nX: y\r\n\r\n--b\r\r\n--b\r\n\r\nno name\r\n--b--\r\nepilogue',
+]
+
+const form_tokens = ['--b', '--b--', '\r\n--b\r\n', '\r\n', '\r', '\n', '--', '\r\n\r\n', '"',
+	';', '=', ' ', '\t', ':', 'name="a"', 'filename=', 'form-data',
+	'Content-Disposition: form-data; name="a"\r\n', '\x00', '/', '\\', '..', '\xff']
+
+// Random mutations over multipart/form-data bodies and their boundary. Invariants: no
+// panic; the walk ends; part data carries no delimiter; form_value and form_file
+// agree with the walk.
+fn test_fuzz_multipart() {
+	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
+	mut rng := wyrand.WyRandRNG{}
+	rng.seed([u32(0x5eed), 0x7])
+	mut c := Ctx.new()
+	mut found := 0
+	for _ in 0 .. iters {
+		mut body := form_seeds[seeded_draw(mut rng, form_seeds.len)].bytes()
+		for _ in 0 .. seeded_draw(mut rng, 5) {
+			if seeded_draw(mut rng, 2) == 0 {
+				tok := form_tokens[seeded_draw(mut rng, form_tokens.len)].bytes()
+				body.insert(seeded_draw(mut rng, body.len + 1), tok)
+			} else {
+				mutate(mut body, mut rng)
+			}
+		}
+		bnd := ['b', 'b', 'b', '"b"', '', '-', 'b ', 'x'.repeat(71)][seeded_draw(mut rng, 8)]
+		req :=
+			'POST / HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=${bnd}\r\n\r\n'.bytes()
+		mut h := Head{}
+		parse_head(req, req.len, mut h)!
+		c.head = h
+		c.begin(req)
+		c.set_body(body)
+		mut first := ?string(none)
+		mut file := ?string(none)
+		mut n := 0
+		mut it := c.form_parts()
+		for {
+			p := it.next() or { break }
+			n++
+			assert n <= body.len
+			// the data is a slice of this body, so it cannot carry the next delimiter
+			assert !p.data.bytestr().contains('\r\n--${it.bnd}'), body.bytestr()
+			if s := p.safe_filename() {
+				assert !s.contains_any('/\\\0') && s != '..'
+			}
+			if p.name == 'a' && !p.is_file() && first == none {
+				first = p.data.bytestr()
+			}
+			if p.name == 'f' && p.is_file() && file == none {
+				file = p.data.bytestr()
+			}
+		}
+		assert it.next() == none
+		v := c.form_value('a')
+		assert v or { '-' } == first or { '-' } && (v == none) == (first == none), body.bytestr()
+		f := c.form_file('f')
+		assert (f == none) == (file == none)
+		if f != none {
+			assert f.data.bytestr() == file or { '' }
+		}
+		found += n
+	}
+	assert found > iters / 4
+}

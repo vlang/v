@@ -174,8 +174,8 @@ compiler is never reused.
 The interface carries `v.backend.api_version`. Every backend declares the
 version it implements through `api_version()`, and the driver refuses one that
 differs from the compiler's, naming both versions. The contract is experimental:
-it can change until it is documented as stable. Adding `Context.ast` only added
-a field and changed no existing one, so it did not bump the version.
+it can change until it is documented as stable. This version also exposes
+`Context.ast` and `Context.user_files`.
 
 ## Limits
 
@@ -194,7 +194,9 @@ This first implementation is deliberately small:
   selected C compiler. The generated artifact must be self-contained; V's own
   runtime libraries and C flags are not applied to it. The C toolchain step
   supports gcc, clang and tcc; MSVC is refused because its command line
-  differs.
+  differs. Compilation and linking require the host OS, architecture and ABI. For other
+  targets request a matching raw artifact. C and assembly inputs can also be compiled
+  to host objects with `-o file.o` or `-o file.obj`.
 - There is no sandboxing beyond the explicit flag: the backend is compiler
   code.
 - A compiler built for one backend directory cannot switch to another at

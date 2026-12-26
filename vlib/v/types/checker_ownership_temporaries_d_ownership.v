@@ -2360,19 +2360,17 @@ fn (tc &TypeChecker) ownership_param_fresh_array_method(node flat.Node, callee f
 		&& tc.ownership_param_does_not_escape(mapped, parameter, param_type, next)
 }
 
-// ownership_param_for_in_reads_elements returns where the body of the loop
-// `for k, v in parameter` or `for v in parameter` starts, when the loop only reads the elements of the
-// array or map parameter, or the bytes of a string parameter: the body does not let a loop
-// variable escape.
+// ownership_param_for_in_reads_elements returns where the loop body starts when
+// iterating over a parameter or one of its fields. The body must not let any
+// array or map element or string byte escape.
 fn (tc &TypeChecker) ownership_param_for_in_reads_elements(node flat.Node, parameter string, param_type Type, walk OwnershipBorrowWalk) ?int {
 	if node.value != '3' || node.op == .amp || node.children_count < 3 {
 		return none
 	}
-	container := tc.a.child_node(node, 2)
-	if container.kind != .ident || container.value != parameter {
-		return none
-	}
-	clean := unalias_type(param_type)
+	container := tc.a.child(node, 2)
+	if tc.a.node(container).kind !in [.ident, .selector] { return none }
+	projection := tc.ownership_param_projection_type(container, parameter, param_type) or { return none }
+	clean := unalias_type(projection)
 	mut var_types := []Type{}
 	// `for v in parameter` has only the value variable, in the place of the key.
 	if tc.a.child_node(node, 1).kind == .empty {
@@ -2663,6 +2661,22 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			}
 		}
 	}
+	// An index or a slice bound of another array or string, such as `counts[p.n]`, is only a number.
+	// An alias can have its own `[]` method, so it is not accepted.
+	if node.kind == .index && node.children_count > 1 {
+		base_id := tc.a.child(node, 0)
+		base := unwrap_pointer(tc.resolve_type(base_id))
+		if (base is Array || base is ArrayFixed || base is String)
+			&& !tc.ownership_expr_mentions_name(base_id, parameter) {
+			for i in 1 .. node.children_count {
+				if !tc.ownership_param_does_not_escape(tc.a.child(node, i), parameter, param_type,
+					walk.deeper()) {
+					return false
+				}
+			}
+			return true
+		}
+	}
 	// `&T{...}` puts a new struct on the heap. It keeps only what its fields
 	// keep, as `T{...}` does.
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1
@@ -2743,6 +2757,9 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 					}
 				}
 			}
+		}
+		if tc.ownership_param_c_noescape_call(id, node, parameter, param_type, walk) {
+			return true
 		}
 		if tc.ownership_param_strings_map_clone(id, node, callee, parameter, param_type)
 			|| tc.ownership_param_array_map_copies(id, node, callee, parameter, param_type, walk)
@@ -2998,6 +3015,72 @@ fn (tc &TypeChecker) ownership_param_array_comparison_reads(node flat.Node, typ 
 	}
 	elem := *(typ as Array).elem_type
 	return elem is String || elem is Primitive || elem is Char || elem is Rune || elem is Enum
+}
+
+// ownership_param_c_noescape_call reports a call of a C function with `@[noescape]`
+// parameters, where the parameter is only passed as the buffer pointer (`.data` of an
+// array, `.str` of a string) to a noescape parameter, and does not escape through
+// the other arguments. The memory functions in builtin are handled like such C functions.
+fn (tc &TypeChecker) ownership_param_c_noescape_call(id flat.NodeId, node flat.Node, parameter string, param_type Type, walk OwnershipBorrowWalk) bool {
+	name := tc.resolved_call_name(id) or { return false }
+	mut copies := true
+	summary := if name in ['vmemcpy', 'vmemmove', 'vmemcmp', 'builtin.vmemcpy', 'builtin.vmemmove',
+		'builtin.vmemcmp'] && tc.ownership_fn_declared_in_builtin(name) {
+		copies = !name.ends_with('vmemcmp')
+		// The result of a copy is its destination.
+		[!copies, true, false]
+	} else {
+		// An external noescape function can still copy the buffer's contents.
+		tc.c_noescape_params[name] or { return false }
+	}
+	if node.children_count != summary.len + 1 {
+		return false
+	}
+	for i in 1 .. node.children_count {
+		arg := tc.a.child(node, i)
+		if summary[i - 1] && tc.ownership_param_buffer_pointer(arg, parameter, param_type, copies,
+			walk) {
+			continue
+		}
+		if !tc.ownership_param_does_not_escape(arg, parameter, param_type, walk) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_param_buffer_pointer reports the `.data` of an array or the `.str` of a
+// string that the parameter projects, also in a cast such as `&char(s.str)` or with an
+// offset such as `s.str + i`. With `copies`, the bytes of the buffer are copied, so its
+// elements must not own storage, which the copy would share.
+fn (tc &TypeChecker) ownership_param_buffer_pointer(id flat.NodeId, parameter string, param_type Type, copies bool, walk OwnershipBorrowWalk) bool {
+	mut cur := tc.ownership_unwrap_expr(id)
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind in [.cast_expr, .paren] && node.children_count == 1 {
+			cur = tc.ownership_unwrap_expr(tc.a.child(node, 0))
+			continue
+		}
+		if node.kind == .infix && node.op == .plus && node.children_count == 2
+			&& tc.ownership_param_does_not_escape(tc.a.child(node, 1), parameter, param_type, walk) {
+			cur = tc.ownership_unwrap_expr(tc.a.child(node, 0))
+			continue
+		}
+		break
+	}
+	if !tc.valid_node_id(cur) {
+		return false
+	}
+	node := tc.a.node(cur)
+	if node.kind != .selector || node.children_count != 1 || node.value !in ['data', 'str'] {
+		return false
+	}
+	base := unalias_type(tc.ownership_param_projection_type(tc.a.child(node, 0), parameter,
+		param_type) or { return false })
+	if copies && base is Array && !tc.ownership_param_value_has_nothing_to_free(*base.elem_type) {
+		return false
+	}
+	return (node.value == 'data' && base is Array) || (node.value == 'str' && base is String)
 }
 
 // ownership_scalar_cannot_retain_storage excludes scalars that can encode an address.
@@ -3686,6 +3769,7 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 		return match tc.a.node(message).kind {
 			.string_literal { true }
 			.string_interp { tc.ownership_string_interp_allocates(message) }
+			.ident { tc.ownership_local_error_message_is_fresh(message, path) }
 			else {
 				tc.ownership_fresh_argument(message, OwnershipTemporaryCallSpec{})
 					&& tc.ownership_call_result_source_args(message).len == 0
@@ -3693,6 +3777,46 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 		}
 	}
 	return tc.ownership_fresh_errors_call(value, path, mut memo)
+}
+
+// ownership_local_error_message_is_fresh reports whether the message in `return error(message)` is
+// a local variable that owns a new string, and that nothing else in the function keeps.
+fn (mut tc TypeChecker) ownership_local_error_message_is_fresh(message flat.NodeId, path []int) bool {
+	if path.len == 0 { return false }
+	name := tc.a.node(message).value
+	mut scope := flat.NodeId(path.last())
+	mut value := flat.empty_node
+	// Follow the blocks from the function down to the message.
+	for scope != message {
+		mut next := flat.empty_node
+		node := tc.a.node(scope)
+		for i in 0 .. node.children_count {
+			child := tc.a.child(node, i)
+			if !tc.valid_node_id(child) { continue }
+			if child == message || tc.ownership_node_contains(child, message, 0) {
+				next = child
+				continue
+			}
+			child_node := tc.a.node(child)
+			if child_node.kind == .param && child_node.value == name { return false }
+			if value == flat.empty_node && child_node.kind == .decl_assign
+				&& child_node.children_count == 2 {
+				local := tc.a.child_node(child_node, 0)
+				if local.kind == .ident && local.value == name && !local.is_mut {
+					value = tc.a.child(child_node, 1)
+					continue
+				}
+			}
+			if value != flat.empty_node
+				&& !tc.ownership_param_does_not_escape(child, name, Type(string_), OwnershipBorrowWalk{}) {
+				return false
+			}
+		}
+		if next == flat.empty_node { return false }
+		scope = next
+	}
+	return value != flat.empty_node && tc.ownership_value_has_independent_storage(value,
+		tc.resolve_type(message).source_type_id(), path.map(flat.NodeId(it)), 0)
 }
 
 // ownership_temporary_projection_root identifies an independent owner that can be

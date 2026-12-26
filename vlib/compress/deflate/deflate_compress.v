@@ -127,6 +127,7 @@ fn (mut w BitWriter) prepare_into(out []u8) {
 // reset_state drops the writer's view of its output buffer and clears the
 // bit accumulator. It is used after both handing an owned buffer over and
 // finishing a write into a caller buffer.
+@[manualfree]
 fn (mut w BitWriter) reset_state() {
 	w.buf = []u8{}
 	w.p = unsafe { nil }
@@ -238,8 +239,12 @@ fn (mut w BitWriter) flush() {
 }
 
 // output returns the bytes written, and hands the buffer over.
+@[manualfree]
 fn (mut w BitWriter) output() []u8 {
-	out := unsafe { w.buf[..w.n] }
+	// A slice is borrowed and array.free skips it. Transfer the owning array
+	// header and detach it from the writer before returning to the caller.
+	w.buf.trim(w.n)
+	out := unsafe { w.buf }
 	w.reset_state()
 	return out
 }

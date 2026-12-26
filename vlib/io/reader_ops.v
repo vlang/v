@@ -1,5 +1,7 @@
 module io
 
+import os
+
 // LimitedReader reads at most n further bytes from an underlying reader;
 // after that it reports Eof. It is the V-idiomatic equivalent of Go's
 // io.LimitedReader.
@@ -143,6 +145,74 @@ pub fn (mut r StringReader) reset(s string) {
 	r.pos = 0
 }
 
+// seek sets the read cursor relative to .start, .current or .end, returning
+// an error if the resulting position is negative or past the end of s.
+pub fn (mut r StringReader) seek(pos i64, mode os.SeekMode) ! {
+	base := match mode {
+		.start { i64(0) }
+		.current { i64(r.pos) }
+		.end { i64(r.s.len) }
+	}
+	if pos < -base || pos > i64(r.s.len) - base {
+		return error('io.StringReader: seek position out of range')
+	}
+	r.pos = int(base + pos)
+}
+
+// read_from reads up to buf.len bytes at absolute offset pos without moving
+// the sequential read cursor. It returns Eof at or past the end unless buf is empty.
+pub fn (r &StringReader) read_from(pos u64, mut buf []u8) !int {
+	if buf.len == 0 {
+		return 0
+	}
+	if pos >= u64(r.s.len) {
+		return Eof{}
+	}
+	available := r.s.len - int(pos)
+	n := if buf.len < available { buf.len } else { available }
+	for i in 0 .. n {
+		buf[i] = r.s[int(pos) + i]
+	}
+	return n
+}
+
+// peek returns a copy of up to n unread bytes without advancing the read
+// cursor, or an error when n is negative.
+pub fn (mut r StringReader) peek(n int) ![]u8 {
+	if n < 0 {
+		return error('io.StringReader: negative peek count')
+	}
+	remaining := r.s.len - r.pos
+	count := if n < remaining { n } else { remaining }
+	mut out := []u8{len: count}
+	for i in 0 .. count {
+		out[i] = r.s[r.pos + i]
+	}
+	return out
+}
+
+// read_byte consumes the next byte or returns Eof when exhausted.
+pub fn (mut r StringReader) read_byte() !u8 {
+	if r.pos >= r.s.len {
+		return Eof{}
+	}
+	c := r.s[r.pos]
+	r.pos++
+	return c
+}
+
+// bytes returns a copy of the unread bytes.
+pub fn (r StringReader) bytes() []u8 {
+	mut out := []u8{len: r.len()}
+	for i in 0 .. out.len {
+		out[i] = r.s[r.pos + i]
+	}
+	return out
+}
+
+// close is a no-op for an in-memory string reader.
+pub fn (mut r StringReader) close() {}
+
 // BytesReader reads a byte slice and reports Eof once it is exhausted
 // (Go's bytes.Reader, read-only direction). The slice is not copied, so it
 // must not be mutated while it is being read.
@@ -205,6 +275,49 @@ pub fn (mut r BytesReader) reset(data []u8) {
 	r.data = data
 	r.pos = 0
 }
+
+// seek sets the read cursor relative to .start, .current or .end, returning
+// an error if the resulting position is negative or past the end of data.
+pub fn (mut r BytesReader) seek(pos i64, mode os.SeekMode) ! {
+	base := match mode {
+		.start { i64(0) }
+		.current { i64(r.pos) }
+		.end { i64(r.data.len) }
+	}
+	if pos < -base || pos > i64(r.data.len) - base {
+		return error('io.BytesReader: seek position out of range')
+	}
+	r.pos = int(base + pos)
+}
+
+// peek returns a copy of up to n unread bytes without advancing the read
+// cursor, or an error when n is negative.
+pub fn (mut r BytesReader) peek(n int) ![]u8 {
+	if n < 0 {
+		return error('io.BytesReader: negative peek count')
+	}
+	remaining := r.data.len - r.pos
+	count := if n < remaining { n } else { remaining }
+	return r.data[r.pos..r.pos + count].clone()
+}
+
+// read_byte consumes the next byte or returns Eof when exhausted.
+pub fn (mut r BytesReader) read_byte() !u8 {
+	if r.pos >= r.data.len {
+		return Eof{}
+	}
+	c := r.data[r.pos]
+	r.pos++
+	return c
+}
+
+// bytes returns a copy of the unread bytes.
+pub fn (r BytesReader) bytes() []u8 {
+	return r.data[r.pos..].clone()
+}
+
+// close is a no-op for an in-memory byte reader.
+pub fn (mut r BytesReader) close() {}
 
 // SectionReader reads a fixed window of an underlying reader and then
 // reports Eof, without the RandomReader tracking of Go's io.SectionReader

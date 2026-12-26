@@ -186,6 +186,7 @@ fn (mut pc PeerConnection) connect_sctp() ! {
 		role:                  if role == .client { sctp.Role.client } else { sctp.Role.server }
 		max_message_size:      config.max_message_size
 		peer_max_message_size: remote.max_message_size
+		manual_release:        true
 		logger:                config.logger
 	) or {
 		return PeerError{

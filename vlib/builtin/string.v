@@ -1574,6 +1574,13 @@ pub fn (s string) substr(start int, _end int) string {
 			s.substr_panic(start, end)
 		}
 	}
+	$if checked_unsafe ? {
+		// The length may be torn: anchor the copied range in the allocation.
+		if end > start {
+			cu_checked_index(s.str, i64(start), 1)
+			cu_checked_index(s.str, i64(end - 1), 1)
+		}
+	}
 	len := end - start
 	if len == s.len {
 		return s.clone()
@@ -1602,6 +1609,13 @@ fn (s string) substr_borrowed(start int, _end int) string {
 	$if !no_bounds_checking {
 		if start > end || start > s.len || end > s.len || start < 0 || end < 0 {
 			s.substr_panic(start, end)
+		}
+	}
+	$if checked_unsafe ? {
+		// The length may be torn: anchor the borrowed view in the allocation.
+		if end > start {
+			cu_checked_index(s.str, i64(start), 1)
+			cu_checked_index(s.str, i64(end - 1), 1)
 		}
 	}
 	return string{
@@ -1643,6 +1657,13 @@ pub fn (s string) substr_with_check(start int, _end int) !string {
 	if start > end || start > s.len || end > s.len || start < 0 || end < 0 {
 		return error('substr(' + impl_i64_to_string(start) + ', ' + impl_i64_to_string(end) +
 			') out of bounds (len=' + impl_i64_to_string(s.len) + ')')
+	}
+	$if checked_unsafe ? {
+		// The length may be torn: anchor the copied range in the allocation.
+		if end > start {
+			cu_checked_index(s.str, i64(start), 1)
+			cu_checked_index(s.str, i64(end - 1), 1)
+		}
 	}
 	len := end - start
 	if len == s.len {

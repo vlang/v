@@ -10,8 +10,8 @@ pub:
 	// workers is the number of event loops; 0 means VILTRUM_WORKERS, else the CPUs
 	// in the process affinity mask.
 	workers int
-	// pin_workers keeps worker i on the i-th CPU of the affinity mask (Linux), when
-	// there are as many workers as CPUs there. VILTRUM_PIN=0 turns it off as well.
+	// pin_workers keeps worker i on the i-th CPU of the affinity mask (Linux) while it is
+	// busy, when there are as many workers as CPUs there. VILTRUM_PIN=0 turns it off as well.
 	pin_workers   bool = true
 	limits        http1.Limits
 	read_timeout  time.Duration = 30 * time.second // from a request's first byte to its last
@@ -27,7 +27,6 @@ pub:
 	stop           &Stop = unsafe { nil } // stop a server without signals (tests, embedding)
 	hub            &Hub  = unsafe { nil } // WebSocket publish and send from any thread (viltrum.App sets it)
 	upstreams      []UpstreamSpec // what Ctx.fetch can reach, by Upstream.id (viltrum.App sets it)
-	postgres       []PgSpec       // what Ctx.db_query can reach, by Statement.db (viltrum.App sets it)
 pub mut:
 	driver_factories []driver.DriverFactory // factories App.driver registers, one per worker at startup
 }
@@ -39,6 +38,10 @@ pub struct TlsOptions {
 pub:
 	cert_file string // certificate chain, leaf first
 	key_file  string // private key, unencrypted
+	// viltrum's own TLS 1.3 handshake (X25519, RSA-PSS) and AES-GCM records serve the
+	// sessions they can, mbedtls and kTLS the rest (Linux). Off: mbedtls shakes every
+	// hand and the kernel (kTLS) does the records.
+	own_stack bool
 }
 
 // Listener is one address to serve; with tls set it speaks HTTPS. With http2 set it

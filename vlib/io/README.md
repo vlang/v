@@ -93,7 +93,18 @@ bytes available. A failed `read_line` consumes the partial line without returnin
 newline delimiter and handles CRLF and a final line without a newline.
 Iteration ends with `none` at EOF or any read error. The iterator uses the original reader,
 which must remain valid until iteration finishes.
-`Seeker` describes `seek(position, os.SeekMode)!`; `os.File` implements it.
+`Seeker` describes `seek(position, os.SeekMode)!`. Files and in-memory readers implement it.
+
+## In-memory readers
+
+`StringReader` and `BytesReader` count positions in bytes. Use `seek` relative to
+`.start`, `.current` or `.end`. A seek outside the input fails and leaves the cursor
+unchanged. `peek(n)` copies up to the next n bytes and `bytes()` copies the unread
+suffix. Neither advances the cursor. `read_byte()` consumes a byte or returns `Eof`.
+
+`read_from(pos, mut buf)` reads at an absolute position without moving the cursor.
+An empty destination returns zero even at the end of the input. With a nonempty
+destination, an offset at or past the end returns `Eof`. Closing a reader is a no-op.
 
 ## Writing strings
 

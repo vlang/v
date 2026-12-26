@@ -148,6 +148,10 @@ differently on another machine, because most of that behaviour is an environment
 variable. `v help build-c` documents the C-backend flags — `-cc`, `-glibc`,
 `-musl` — when the C toolchain itself is the thing in question.
 
+To inspect a program rather than the compiler stages, run
+`v -profile run.txt run file.v`, then `v profile --filter main__ run.txt`.
+Compare matched runs with `v profile --base before.txt after.txt`.
+
 For compiler stage profiling, pass an option directly to the existing compiler:
 
 ```sh

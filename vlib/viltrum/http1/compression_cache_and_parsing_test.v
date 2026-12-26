@@ -3,6 +3,7 @@ module http1
 import compress.gzip as vgzip
 import os
 import strings
+import time
 
 struct CacheRequest {
 	rel string
@@ -13,14 +14,19 @@ fn cache_request(rel string, extra string) CacheRequest {
 	return CacheRequest{rel, 'GET /${rel} HTTP/1.1\r\nHost: x\r\n${extra}\r\n'}
 }
 
-// static_get parses the request afresh and borrows the response until the next request.
-fn static_get(mut c Ctx, dir string, req CacheRequest) string {
+// again readies c, which keeps its file cache, for the next request.
+fn again(mut c Ctx, req CacheRequest) {
 	buf := request_bytes(req.raw)
 	mut f := Frame{}
 	n := frame(buf, mut f, Limits{}) or { panic(err) }
 	c.out.clear()
 	parse_head(buf, f.head_end, mut c.head) or { panic(err) }
 	c.begin(view(buf, 0, n))
+}
+
+// static_get parses the request afresh and borrows the response until the next request.
+fn static_get(mut c Ctx, dir string, req CacheRequest) string {
+	again(mut c, req)
 	c.static_file(dir, req.rel, precompressed: true)
 	return str_view(c.out, 0, c.out.len)
 }
@@ -38,6 +44,38 @@ fn write_cache_file(path string, data string, stamp i64) {
 	os.utime(path, stamp, stamp) or { panic(err) }
 }
 
+// settle waits until a copy of what was just written may be kept (file_settle_ns).
+fn settle() {
+	time.sleep(30 * time.millisecond)
+}
+
+// A program that writes a file in place, in steps that leave its size and its times as they
+// were, never leaves a half-written copy behind: whatever is on disk is what goes out.
+fn test_writes_within_a_clock_tick() {
+	dir := cache_dir('tick')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	p := os.join_path(dir, 'a.txt')
+	mut c := Ctx.new()
+	c.send_date = false
+	c.out = []u8{cap: 4096}
+	for i in 0 .. 300 {
+		text := '${i:04}'
+		os.write_file(p, text) or { panic(err) }
+		assert static_get(mut c, dir, cache_request('a.txt', '')).ends_with(text)
+	}
+	mut info := C.viltrum_file_info{}
+	info.ctime = 1000
+	info.ctime_ns = 5
+	at := i64(1000) * 1_000_000_000 + 5
+	assert !settled(&info, at) && !settled(&info, at + file_settle_ns - 1)
+	assert !settled(&info, at - 3_600_000_000_000) // the clock was set back
+	assert settled(&info, at + file_settle_ns)
+	info.ctime_ns = 0 // as on a filesystem that keeps whole seconds
+	assert !settled(&info, at + 1_900_000_000) && settled(&info, at + 2_000_000_000)
+}
+
 // Cached copies follow the disk: a rewrite of the same size, a file replaced by
 // another with the same size and mtime, a deleted file, a replaced .br copy.
 fn test_cache_follows_the_disk() {
@@ -53,6 +91,7 @@ fn test_cache_follows_the_disk() {
 	initial := i64(1_700_000_000)
 	updated := initial + 2
 	write_cache_file(p, 'aaaa', initial)
+	settle()
 	mut c := Ctx.new()
 	c.send_date = false
 	c.out = []u8{cap: 4096}
@@ -63,6 +102,7 @@ fn test_cache_follows_the_disk() {
 		assert c.fcache.len == 1
 	}
 	write_cache_file(p, 'bbbb', updated)
+	settle()
 	assert static_get(mut c, dir, plain).ends_with('\r\n\r\nbbbb')
 	// another inode, with the old size and mtime
 	tmp := os.join_path(dir, 'a.tmp')
@@ -71,6 +111,7 @@ fn test_cache_follows_the_disk() {
 	assert static_get(mut c, dir, plain).ends_with('\r\n\r\ncccc')
 	// a .br copy, served from the cache and replaced like the file
 	write_cache_file(br, 'BR-1', initial)
+	settle()
 	assert static_get(mut c, dir, compressed).ends_with('\r\n\r\nBR-1')
 	assert static_get(mut c, dir, compressed).ends_with('\r\n\r\nBR-1')
 	write_cache_file(br, 'BR-2', updated)
@@ -79,6 +120,70 @@ fn test_cache_follows_the_disk() {
 	assert static_get(mut c, dir, compressed).ends_with('\r\n\r\ncccc')
 	os.rm(p) or { panic(err) }
 	assert static_get(mut c, dir, plain).starts_with('HTTP/1.1 404 ')
+}
+
+// Over HTTP/2 and HTTP/3 a cached body stays in the cache for the engine to frame
+// (file_mem, out holds the head), and follows the disk the same way.
+fn test_cached_body_is_left_for_h2_and_h3() {
+	dir := cache_dir('mem')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	p := os.join_path(dir, 'a.txt')
+	os.write_file(p, 'aaaa') or { panic(err) }
+	settle()
+	mut c := Ctx.new()
+	c.send_date = false
+	c.out = []u8{cap: 4096}
+	c.proto = 2
+	r := static_get(mut c, dir, cache_request('a.txt', ''))
+	$if windows {
+		assert r.ends_with('\r\n\r\naaaa') // nothing is cached
+		return
+	}
+	assert r.ends_with('\r\n\r\n') && unsafe { tos(c.file_mem, int(c.file_left)) } == 'aaaa'
+	assert static_get(mut c, dir, cache_request('a.txt', 'Range: bytes=1-2\r\n')).ends_with('\r\n\r\n')
+	assert unsafe { tos(c.file_mem, int(c.file_left)) } == 'aa'
+	os.write_file(p, 'bbbb') or { panic(err) }
+	settle()
+	assert static_get(mut c, dir, cache_request('a.txt', '')).ends_with('\r\n\r\n')
+	assert unsafe { tos(c.file_mem, int(c.file_left)) } == 'bbbb'
+	c.proto = 0
+	assert static_get(mut c, dir, cache_request('a.txt', '')).ends_with('\r\n\r\nbbbb') && isnil(c.file_mem)
+}
+
+// share_stats: what stat said, also that there is no such file, holds for the rest of the
+// turn, for a request over HTTP/2 with no middleware and for nobody else.
+fn test_stats_are_shared_within_a_turn() {
+	dir := cache_dir('turn')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut c := Ctx.new()
+	c.out = []u8{cap: 4096}
+	one := [Handler(fn (mut c Ctx) {})]
+	status := fn [dir] (mut c Ctx, proto u8, chain []Handler) int {
+		again(mut c, cache_request('a.txt', ''))
+		c.proto = proto
+		c.chain = chain
+		c.share_stats()
+		c.static_file(dir, 'a.txt', precompressed: true)
+		c.stat_share = false
+		return c.status
+	}
+	assert status(mut c, 2, one) == 404
+	os.write_file(os.join_path(dir, 'a.txt'), 'a') or { panic(err) }
+	assert status(mut c, 2, one) == 404
+	assert status(mut c, 0, one) == 200
+	assert status(mut c, 3, one) == 200
+	two := [one[0], one[0]]
+	assert status(mut c, 2, two) == 200
+	c.stat_turn++
+	assert status(mut c, 2, one) == 200
+	os.rm(os.join_path(dir, 'a.txt')) or { panic(err) }
+	c.stat_turn++
+	assert status(mut c, 2, one) == 404
+	assert c.stats.len == stat_slots
 }
 
 const budget_file_count = file_cache_max / file_inline_max + 3
@@ -95,6 +200,7 @@ fn test_cache_stays_within_its_budget() {
 	for i, req in requests {
 		os.write_file(os.join_path(dir, req.rel), contents[i % 10]) or { panic(err) }
 	}
+	settle()
 	mut c := Ctx.new()
 	c.send_date = false
 	c.out = []u8{cap: file_inline_max + 4096}
@@ -108,6 +214,48 @@ fn test_cache_stays_within_its_budget() {
 	$if !windows {
 		assert c.fcache.len == file_cache_max / file_inline_max
 	}
+}
+
+// Files past file_inline_max are kept for HTTP/2 only, and leave half of the budget to
+// the small ones.
+fn test_large_files_are_kept_for_h2() {
+	dir := cache_dir('large')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	n := file_cache_max / file_cache_big
+	for i in 0 .. n {
+		os.write_file(os.join_path(dir, '${i}.bin'), '${i % 10}'.repeat(file_cache_big)) or {
+			panic(err)
+		}
+	}
+	os.write_file(os.join_path(dir, 'over.bin'), 'x'.repeat(file_cache_big + 1)) or { panic(err) }
+	os.write_file(os.join_path(dir, 'small.txt'), 'small') or { panic(err) }
+	settle()
+	mut c := Ctx.new()
+	c.send_date = false
+	c.out = []u8{cap: 4096}
+	c.proto = 2
+	for name in ['over.bin', '0.bin', '0.bin', 'small.txt'] {
+		static_get(mut c, dir, cache_request(name, ''))
+		$if !windows {
+			assert isnil(c.file_mem) == (name == 'over.bin'), name
+			assert (c.file_fd >= 0) == (name == 'over.bin'), name
+		}
+		close_fd(c.file_fd)
+	}
+	// HTTP/1.1 has sendfile: it opens the file although there is a copy
+	c.proto = 0
+	static_get(mut c, dir, cache_request('0.bin', ''))
+	assert c.file_fd >= 0 && c.file_left == file_cache_big && isnil(c.file_mem)
+	close_fd(c.file_fd)
+	c.proto = 2
+	for i in 0 .. n {
+		static_get(mut c, dir, cache_request('${i}.bin', ''))
+		assert c.file_left == file_cache_big
+		close_fd(c.file_fd)
+	}
+	assert c.fcache_bytes <= file_cache_max / 2
 }
 
 struct RangeCase {
@@ -988,6 +1136,54 @@ fn test_cl_value_must_be_digits() {
 	]! {
 		assert parse_status(raw) == 400, raw
 	}
+}
+
+// frame_fast_n is frame_fast with the refusal in a slot: the same length, -1 or the
+// same status and reason, and no allocation on success through either.
+fn test_frame_fast_n_matches_frame_fast() {
+	cases := [
+		'GET / HTTP/1.1\r\nHost: x\r\n\r\n',
+		'GET / HTTP/1.1\r\nHost: x\r\n',
+		'GET / HTTP/1.1',
+		'POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nab',
+		chunked_req,
+		'GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n',
+		'GET  / HTTP/1.1\r\n\r\n',
+		'GET / HTTP/2.0\r\n\r\n',
+		'GET / HTTP/1.1\nHost: x\r\n\r\n',
+		'GET / HTTP/1.1\r\n Host: x\r\n\r\n',
+		'GET / HTTP/1.1\r\nHost: a b\r\n\r\n',
+		'POST / HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n',
+		'POST / HTTP/1.1\r\nContent-Length: 2000000\r\n\r\n',
+	]
+	for raw in cases {
+		b := request_bytes(raw)
+		mut f1 := Frame{}
+		mut h1 := Head{}
+		mut want := 'n=0'
+		if n := frame_fast(b, mut f1, mut h1, Limits{}) {
+			want = 'n=${n}'
+		} else {
+			want = '${err.code()} ${err.msg()}'
+		}
+		mut f2 := Frame{}
+		mut h2 := Head{}
+		mut rej := HttpError{}
+		n := frame_fast_n(b, mut f2, mut h2, Limits{}, mut rej)
+		got := if n == -2 { '${rej.status} ${rej.reason}' } else { 'n=${n}' }
+		assert got == want, raw
+	}
+	get := 'GET /plaintext HTTP/1.1\r\nHost: x\r\nAccept: */*\r\n\r\n'.bytes()
+	mut rej := HttpError{}
+	before := allocated_bytes()
+	for _ in 0 .. 10000 {
+		mut f := Frame{}
+		mut h := Head{}
+		_ = frame_fast_n(get, mut f, mut h, Limits{}, mut rej)
+		f.reset()
+		_ = frame_fast(get, mut f, mut h, Limits{}) or { -2 }
+	}
+	assert allocated_bytes() - before == 0
 }
 
 fn test_frame_fast_resumes_with_the_same_head() {

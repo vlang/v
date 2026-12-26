@@ -4611,6 +4611,9 @@ struct V3CCompilerFlagOptions {
 	pic_flag            string
 	is_prod             bool
 	no_prod_options     bool
+	// no_lto drops only the automatic LTO flags that -prod adds; an explicit
+	// -flto from the environment, #flag or -ldflags still applies.
+	no_lto bool
 	// c_opt_level is the explicit -O level ('0', '1', '2', '3', 's' or 'z'),
 	// or '' when the user passed none. It selects only the C optimization
 	// level; unlike -prod it changes nothing else about the build.
@@ -5791,6 +5794,34 @@ fn v_has_explicit_lto_flag(flags []string) bool {
 	return flags.any(it == '-flto' || it.starts_with('-flto=') || it == '-fno-lto')
 }
 
+// v_lto_flags_request_lto follows the C driver's last LTO option. An operand
+// like the argument of -Xlinker is not a compiler option.
+fn v_lto_flags_request_lto(flags []string) bool {
+	mut requested := false
+	mut i := 0
+	for i < flags.len {
+		flag := flags[i]
+		if c_flag_consumes_next_operand(flag) || flag in ['-x', '-Xclang', '-mllvm'] {
+			i += 2
+			continue
+		}
+		if flag == '-fno-lto' {
+			requested = false
+		} else if flag == '-flto' || flag.starts_with('-flto=') {
+			requested = true
+		}
+		i++
+	}
+	return requested
+}
+
+// Use the same order as compiler_args for both the probe and the final link.
+fn v_plan_links_lto(before_inputs []string, after_inputs []string) bool {
+	mut flags := before_inputs.clone()
+	flags << after_inputs
+	return v_lto_flags_request_lto(flags)
+}
+
 fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	omit_libc := options.no_system_libc || (options.is_freestanding && !options.freestanding_with_libc)
 	mut before_inputs := options.environment_c_flags.clone()
@@ -5805,6 +5836,13 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 		before_inputs << options.link_c_standard
 	}
 	optimization_flags := v_prod_c_optimization_flags(options.is_prod, options.no_prod_options, options.is_shared, options.parallel_cc, options.large_c_unit, options.limit_inlining, options.is_tcc, options.c_opt_level)
+	// -no-lto removes only the automatic -flto of -prod. An explicit -flto from
+	// -cflags, CFLAGS, #flag or -ldflags is not in this list and still applies.
+	automatic_flags := if options.no_lto {
+		optimization_flags.filter(it != '-flto')
+	} else {
+		optimization_flags
+	}
 	// Standalone objects must contain machine code for a later independent link.
 	// A freestanding `_start` calls `main` from a top-level asm block, which the
 	// LTO symbol table does not see, so gcc would drop `main` from the link.
@@ -5812,18 +5850,15 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	// clang 15 and older instrument struct copies as calls of the C library's `memcpy`,
 	// which link time optimization turns back into plain loads and stores, so the race
 	// detector would miss every race on a string, array or struct value.
-	lto := '-flto' in optimization_flags && !options.is_o && !omit_libc && !options.race
+	lto := '-flto' in automatic_flags && !options.is_o && !omit_libc && !options.race
 		&& options.lto_link != .without_lto
-	before_inputs << optimization_flags.filter(it != '-flto' || lto)
-	if lto && options.lto_link == .lld {
-		before_inputs << '-fuse-ld=lld'
-	}
+	before_inputs << automatic_flags.filter(it != '-flto' || lto)
 	// ThinLTO lets Clang inline hot compiler helpers across the generated C units.
 	// Honor explicit LTO flags from any of the compile or link flag sources.
 	if options.parallel_selfhost && options.parallel_cc && options.c_compiler == 'clang'
 		&& options.target_os == 'macos' && options.target_arch == 'arm64' && options.is_prod
-		&& !options.no_prod_options && !options.is_shared && !options.is_o && !omit_libc
-		&& !options.is_freestanding && !options.race
+		&& !options.no_prod_options && !options.no_lto && !options.is_shared && !options.is_o
+		&& !omit_libc && !options.is_freestanding && !options.race
 		&& !v_has_explicit_lto_flag(before_inputs)
 		&& !v_has_explicit_lto_flag(options.dependencies)
 		&& !v_has_explicit_lto_flag(options.link_ld_flags) {
@@ -5943,6 +5978,10 @@ fn v_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 		after_inputs << options.link_ld_flags
 		after_inputs << v_mingw_static_runtime_flags(options.target_os, options.c_compiler,
 			options.is_tcc, options.is_freestanding)
+		// Dependencies and linker flags can override the automatic -prod setting.
+		if options.lto_link == .lld && v_plan_links_lto(before_inputs, after_inputs) {
+			before_inputs << '-fuse-ld=lld'
+		}
 	}
 	return V3CCompilerFlagPlan{
 		before_inputs: before_inputs
@@ -12108,7 +12147,7 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 			i += 2
 			continue
 		}
-		if arg in ['-prod', '-no-prod-options', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
+		if arg in ['-prod', '-no-prod-options', '-no-lto', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
 			'--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated', '-O0',
 			'-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow', '-check-casts',
 			'-force-bounds-checking', '-checked-unsafe', '-static-analysis', '-static-analysis=no',
@@ -12968,6 +13007,7 @@ pub fn run(args []string) {
 	mut disable_explicit_mutability := false
 	mut is_prod := false
 	mut no_prod_options := false
+	mut no_lto := false
 	// c_opt_level is the explicit -O level (-O0/-O1/-O2/-O3/-Os/-Oz), or ''.
 	// Unlike -prod it selects only the C optimization level, without the rest
 	// of production mode. An explicit level overrides the -prod default.
@@ -13185,6 +13225,9 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-no-prod-options' {
 			no_prod_options = true
+			i++
+		} else if args[i] == '-no-lto' {
+			no_lto = true
 			i++
 		} else if args[i] in ['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'] {
 			// A second, different -O level refuses rather than silently
@@ -14868,7 +14911,7 @@ pub fn run(args []string) {
 		&& target.arch in ['amd64', 'arm64'])
 	requested_backend := backend
 	if prefs.backend_source != '' {
-		check_inprocess_backend_request(backend, backend_explicit, output_file)
+		check_inprocess_backend_request(backend, backend_explicit, bin_file)
 		// The backend consumes the flat AST the C generator would receive, so
 		// the rest of the front end runs as a C build. The backend itself runs
 		// after the front end, before code generation.
@@ -15330,6 +15373,7 @@ pub fn run(args []string) {
 		'target_arch=${prefs.normalized_target_arch()}',
 		'prod=${is_prod}',
 		'no_prod_options=${no_prod_options}',
+		'no_lto=${no_lto}',
 		'c_opt_level=${c_opt_level}',
 		'no_closures=${no_closures}',
 		'debug=${is_debug}',
@@ -15815,6 +15859,7 @@ pub fn run(args []string) {
 		}
 	}
 	// Count explicit -file-list inputs, but not compiler-provided preludes.
+	backend_user_file_count := user_files.len
 	if user_files.len == 0 && !parser_diagnostics_already_printed {
 		message := 'no V source files were found in directory `${input_file}` for this target'
 		severity := if effective_warns_are_errors { 'error:' } else { 'warning:' }
@@ -18459,12 +18504,9 @@ pub fn run(args []string) {
 		}
 	}
 	if prefs.backend_source != '' {
-		// The front end is done. Restore the requested name so Context.prefs
-		// describes the request, not the C front end the AST came through, then
-		// hand the backend the same flat AST the C generator would receive.
+		// Restore the requested backend name before passing the checked AST to it.
 		prefs.backend = requested_backend
-		run_path := run_inprocess_backend(prefs, requested_backend, bin_file, input_file, a,
-			user_files)
+		run_path := run_inprocess_backend(prefs, bin_file, input_file, a, user_files[..backend_user_file_count])
 		if should_run {
 			if run_path == '' {
 				eprintln('`-backend-source` did not produce an executable to run')
@@ -19862,6 +19904,7 @@ pub fn run(args []string) {
 			pic_flag:               pic_flag
 			is_prod:                is_prod
 			no_prod_options:        no_prod_options
+			no_lto:                 no_lto
 			c_opt_level:            c_opt_level
 			is_shared:              is_shared
 			parallel_cc:            parallel_cc
@@ -19886,7 +19929,8 @@ pub fn run(args []string) {
 		}
 		mut c_flag_plan := v_c_compiler_flag_plan(c_flag_options)
 		if effective_c_compiler == 'clang' && prefs.normalized_target_os() == 'windows'
-			&& !c_only && !output_cross_c && '-flto' in c_flag_plan.before_inputs {
+			&& !c_only && !output_cross_c && !is_o
+			&& v_plan_links_lto(c_flag_plan.before_inputs, c_flag_plan.after_inputs) {
 			// Only a clang that targets MinGW is probed, and only for a `-flto` link.
 			lto_link := v_windows_clang_lto_link(c_compiler, c_flag_options, cc_dir)
 			if lto_link != .default_linker {
@@ -32196,6 +32240,11 @@ fn aliased_import_module_identity(prefs &pref.Preferences, import_path string, i
 		|| import_dir_real_path(requested_dir) == import_dir_real_path(import_dir) {
 		return none
 	}
+	// The checkout directory of a project does not have to carry its name.
+	project_root := nearest_vmod_root_for_file(import_dir)
+	if project_root.len > 0 && pref.is_project_module_dir(import_path, import_dir, project_root) {
+		return none
+	}
 	for file in module_dir_v_files(prefs, import_dir) {
 		module_name := declared_module_in_file(file)
 		if module_name.len > 0 {
@@ -32330,7 +32379,7 @@ fn resolve_ancestor_module_path(prefs &pref.Preferences, mod_name string, mod_pa
 			candidate := os.join_path_single(current, mod_path)
 			if module_path_has_v_sources(candidate, prefs)
 				&& !module_dir_belongs_to_other_project(candidate, importer_vmod_root, mod_name) {
-				return candidate
+				return own_checkout_module_dir(prefs, mod_name, candidate, importing_file)
 			}
 			// A `base_url` manifest moves the top module's submodules under its
 			// source folder, so `foo.bar` lives at `<level>/foo/src/bar`.
@@ -32338,7 +32387,7 @@ fn resolve_ancestor_module_path(prefs &pref.Preferences, mod_name string, mod_pa
 			if ancestor_redirected != '' {
 				if module_path_has_v_sources(ancestor_redirected, prefs)
 					&& !module_dir_belongs_to_other_project(ancestor_redirected, importer_vmod_root, mod_name) {
-					return ancestor_redirected
+					return own_checkout_module_dir(prefs, mod_name, ancestor_redirected, importing_file)
 				}
 			}
 		}
@@ -32356,6 +32405,13 @@ fn resolve_ancestor_module_path(prefs &pref.Preferences, mod_name string, mod_pa
 		current = parent
 	}
 	return ''
+}
+
+// own_checkout_module_dir prefers the importer's own checkout to an outer one that
+// contains it, when the module has sources to build there.
+fn own_checkout_module_dir(prefs &pref.Preferences, mod_name string, found string, importing_file string) string {
+	own_dir := pref.own_checkout_module_path(mod_name, found, os.dir(importing_file))
+	return if module_path_has_v_sources(own_dir, prefs) { own_dir } else { found }
 }
 
 // Whether a directory that happens to carry the module's name belongs to something

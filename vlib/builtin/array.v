@@ -1153,6 +1153,10 @@ pub fn (a array) last() voidptr {
 	if a.len == 0 {
 		panic('array.last: array is empty')
 	}
+	$if checked_unsafe ? {
+		// The length may be torn: anchor the last element in the allocation.
+		cu_checked_index(a.data, i64(a.len - 1), i64(a.element_size))
+	}
 	unsafe {
 		return &u8(a.data) + u64(a.len - 1) * u64(a.element_size)
 	}
@@ -1283,6 +1287,14 @@ fn (a array) slice(start int, _end int) array {
 	}
 	// TODO: integrate reference counting
 	unsafe { a.mark_buffer_has_slices() }
+	$if checked_unsafe ? {
+		// The header length may be torn: anchor both ends of the new view in
+		// the real allocation before deriving its data pointer.
+		if end > start {
+			cu_checked_index(a.data, i64(start), i64(a.element_size))
+			cu_checked_index(a.data, i64(end - 1), i64(a.element_size))
+		}
+	}
 	offset := u64(start) * u64(a.element_size)
 	data := unsafe { &u8(a.data) + offset }
 	l := end - start
@@ -1348,6 +1360,14 @@ fn (a array) slice_ni(_start int, _end int) array {
 		return res
 	}
 
+	$if checked_unsafe ? {
+		// The header length may be torn: anchor both ends of the new view in
+		// the real allocation before deriving its data pointer.
+		if end > start {
+			cu_checked_index(a.data, i64(start), i64(a.element_size))
+			cu_checked_index(a.data, i64(end - 1), i64(a.element_size))
+		}
+	}
 	offset := u64(start) * u64(a.element_size)
 	data := unsafe { &u8(a.data) + offset }
 	l := end - start

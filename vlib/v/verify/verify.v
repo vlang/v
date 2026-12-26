@@ -377,6 +377,8 @@ mut:
 	loop_passes_left int
 	// Set while translating one arbitrary iteration of a loop.
 	in_arbitrary bool
+	// Set while translating a loop again whose expansion left no passes for the loops in it.
+	avoids_expansion bool
 	// Set while expanding a call that its signature can describe instead.
 	describes_calls bool
 	// Set for the next abstract call when its receiver, evaluated by the
@@ -753,7 +755,7 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 			}
 		}
 		.for_stmt {
-			g.invariant_loop(node, mut state)!
+			g.loop_within_budget(id, mut state)!
 		}
 		.comptime_for {
 			g.metadata_loop(node, mut state)!
@@ -765,7 +767,7 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 			g.inline_asm(node, mut state)!
 		}
 		.for_in_stmt {
-			g.range_loop(id, mut state)!
+			g.loop_within_budget(id, mut state)!
 		}
 		.block {
 			depth := g.unsafe_depth

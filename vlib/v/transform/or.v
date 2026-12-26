@@ -2392,6 +2392,11 @@ fn (t &Transformer) returns_fresh_errors(decl Node, node Node) bool {
 // field of `err` printed or put in an interpolation with other parts. Any other use
 // keeps the error alive, as before.
 fn (t &Transformer) or_body_drops_err(body_id flat.NodeId) bool {
+	return t.or_err_is_fresh(body_id) && t.or_err_reads_only(body_id, false)
+}
+
+// or_err_is_fresh reports whether the or block is the only owner of the error it handles.
+fn (t &Transformer) or_err_is_fresh(body_id flat.NodeId) bool {
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || !t.has_ierror_interface() {
 		return false
 	}
@@ -2409,7 +2414,85 @@ fn (t &Transformer) or_body_drops_err(body_id flat.NodeId) bool {
 		&& !t.tc.ownership_call_returns_fresh_errors(t.first_child(or_node)) {
 		return false
 	}
-	return t.or_err_reads_only(body_id, false)
+	return true
+}
+
+// A path-specific cleanup runs before any earlier defer, which could still
+// read err. A goto can also bypass the statement that registers a cleanup.
+fn (t &Transformer) or_has_defer_or_goto(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len { return false }
+	node := t.a.nodes[int(id)]
+	if node.kind in [.defer_stmt, .goto_stmt] { return true }
+	for i in 0 .. node.children_count {
+		if t.or_has_defer_or_goto(t.a.child(&node, i)) { return true }
+	}
+	return false
+}
+
+// mark_err_drops handles an or block that keeps `err` on some of its paths only, such as
+// `if err is Eof { break } return err`. It marks the statements that start the other paths.
+// The error is freed at the end of these paths.
+fn (mut t Transformer) mark_err_drops(body flat.Node) {
+	mut rest := int(body.children_count)
+	for rest > 0 && t.or_err_reads_only(t.a.child(&body, rest - 1), false) {
+		rest--
+	}
+	for i in 0 .. rest {
+		if !t.mark_err_drop_branches(t.a.child(&body, i)) { return }
+	}
+	if rest < body.children_count {
+		t.err_drop_stmts[int(t.a.child(&body, rest))] = true
+	}
+}
+
+// mark_err_drop_branches marks the branches of an `if` statement that leave the or block and
+// only read `err`. It returns false if `err` can be kept by something when the statement ends.
+fn (mut t Transformer) mark_err_drop_branches(id flat.NodeId) bool {
+	if t.or_err_reads_only(id, false) && !t.subtree_exits(id) { return true }
+	node := t.a.nodes[int(id)]
+	if node.kind == .expr_stmt && node.children_count == 1 {
+		return t.mark_err_drop_branches(t.a.child(&node, 0))
+	}
+	if node.kind != .if_expr || node.children_count < 2
+		|| !t.or_err_reads_only(t.a.child(&node, 0), false) {
+		return false
+	}
+	for i in 1 .. node.children_count {
+		branch_id := t.a.child(&node, i)
+		branch := t.a.nodes[int(branch_id)]
+		if branch.kind == .if_expr {
+			if !t.mark_err_drop_branches(branch_id) { return false }
+			continue
+		}
+		if branch.kind != .block || branch.children_count == 0 { return false }
+		exits := t.a.child_node(&branch, branch.children_count - 1).kind in [
+			.break_stmt,
+			.continue_stmt,
+			.return_stmt,
+		]
+		if t.or_err_reads_only(branch_id, false) {
+			if exits {
+				t.err_drop_stmts[int(t.a.child(&branch, 0))] = true
+			} else if t.subtree_exits(branch_id) {
+				return false
+			}
+		} else if !exits {
+			return false
+		}
+	}
+	return true
+}
+
+// subtree_exits reports a statement that can leave the block that contains it.
+fn (t &Transformer) subtree_exits(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len { return false }
+	node := t.a.nodes[int(id)]
+	if node.kind in [.break_stmt, .continue_stmt, .return_stmt, .goto_stmt] { return true }
+	if node.kind in [.fn_literal, .lambda_expr] { return false }
+	for i in 0 .. node.children_count {
+		if t.subtree_exits(t.a.child(&node, i)) { return true }
+	}
+	return false
 }
 
 fn (t &Transformer) or_err_reads_only(id flat.NodeId, printed bool) bool {
@@ -2745,10 +2828,16 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id NodeId, targ
 	t.append_implicit_err_decl(mut result, err_expr)
 	if drop_err {
 		result << t.make_err_drop_defer()
+	} else if err_expr >= 0 && t.or_err_is_fresh(body_id) && !t.or_has_defer_or_goto(body_id) {
+		t.mark_err_drops(body)
 	}
 	mut i := 0
 	for i < body.children_count {
 		child_id := t.child(body, i)
+		if t.err_drop_stmts[int(child_id)] {
+			t.err_drop_stmts.delete(int(child_id))
+			result << t.make_err_drop_defer()
+		}
 		child := t.node_value(child_id)
 		// Keep the label paired with its loop, as in transform_stmts, so the
 		// lowering emits the matching labelled break and continue targets.

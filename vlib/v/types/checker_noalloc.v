@@ -370,7 +370,7 @@ fn (s &NoAllocScan) noalloc_const_type(node flat.Node) ?u32 {
 fn (s &NoAllocScan) type_name(id flat.NodeId, parameters map[string]u32) u32 {
 	if typ := s.tc.expr_type(id) { return typ.source_type_id() }
 	node := s.tc.a.node(id)
-	if node.typ != 0 { return node.typ }
+	if node.typ != 0 && node.typ != flat.source_type_unknown { return node.typ }
 	if node.kind == .ident {
 		if typ := parameters[node.value] {
 			return if typ == 0 { flat.source_type_unknown } else { typ }
@@ -448,6 +448,44 @@ fn (s &NoAllocScan) terminal(id flat.NodeId, decl NoAllocFunction) bool {
 		}
 	}
 	return false
+}
+
+// Taking a field address through a pointer or indexing a dynamic array
+// borrows existing storage. The address of the array header is still local.
+fn (s &NoAllocScan) address_is_borrowed(id flat.NodeId, parameters map[string]u32, mutable_arrays map[string]bool) bool {
+	node := s.tc.a.node(s.tc.unwrap_paren_expr_id(id))
+	if node.kind == .ident {
+		return mutable_arrays[node.value]
+	}
+	if node.kind !in [.index, .selector] || node.children_count == 0 {
+		return false
+	}
+	base_id := s.tc.a.child(node, 0)
+	base := unalias_type(s.tc.parse_type(s.type_name(base_id, parameters)))
+	if base is Pointer || (node.kind == .index && base is Array) {
+		return true
+	}
+	return s.address_is_borrowed(base_id, parameters, mutable_arrays)
+}
+
+// The atomic compare-exchange primitives read and may update the expected
+// value during the call. They never retain its address. Restrict this to
+// declarations shipped with stdatomic so a matching user symbol cannot opt in.
+fn (s &NoAllocScan) atomic_borrows_expected(target NoAllocFunction) bool {
+	if target.name !in ['C.atomic_compare_exchange_strong_byte', 'C.atomic_compare_exchange_weak_byte',
+		'C.atomic_compare_exchange_strong_u16', 'C.atomic_compare_exchange_weak_u16',
+		'C.atomic_compare_exchange_strong_u32', 'C.atomic_compare_exchange_weak_u32',
+		'C.atomic_compare_exchange_strong_u64', 'C.atomic_compare_exchange_weak_u64',
+		'C.atomic_compare_exchange_strong_ptr', 'C.atomic_compare_exchange_weak_ptr'] {
+		return false
+	}
+	node := s.tc.a.node(target.id)
+	if node.kind != .c_fn_decl || s.tc.compiler_vroot == '' {
+		return false
+	}
+	file := s.tc.a.source_files[node.pos.id] or { return false }
+	return file.name.replace('\\', '/') == s.tc.compiler_vroot.replace('\\', '/').trim_right('/') +
+		'/vlib/sync/stdatomic/1.declarations.c.v'
 }
 
 fn (s &NoAllocScan) array_parameter(id flat.NodeId, mutable_arrays map[string]bool) bool {
@@ -661,6 +699,7 @@ fn (mut s NoAllocScan) walk(id flat.NodeId, decl NoAllocFunction, chain []string
 	node := s.tc.a.node(id)
 	mut reason := ''
 	mut buffer_growth := false
+	mut borrows_expected := false
 	match node.kind {
 		.string_interp { reason = 'string interpolation allocates' }
 		.map_init { reason = 'map initialization allocates' }
@@ -709,8 +748,7 @@ fn (mut s NoAllocScan) walk(id flat.NodeId, decl NoAllocFunction, chain []string
 				reason = 'channel receive cannot be proven nonallocating'
 			}
 			if node.op == .amp && node.children_count > 0 && !borrowed_address {
-				child := s.tc.a.child_node(node, 0)
-				if child.kind != .ident || !mutable_arrays[child.value] {
+				if !s.address_is_borrowed(s.tc.a.child(node, 0), parameters, mutable_arrays) {
 					reason = 'taking a local address may move storage to the heap'
 				}
 			}
@@ -956,6 +994,7 @@ fn (mut s NoAllocScan) walk(id flat.NodeId, decl NoAllocFunction, chain []string
 					}
 				}
 			} else if target := s.function(name, decl.module) {
+				borrows_expected = node.children_count == 4 && s.atomic_borrows_expected(target)
 				s.check_argument_storage(*node, target, chain, anchor, parameters)
 				mut next_chain := chain.clone()
 				next_chain << target.name
@@ -984,7 +1023,7 @@ fn (mut s NoAllocScan) walk(id flat.NodeId, decl NoAllocFunction, chain []string
 			// array_push copies its item before returning. Its synthesized address
 			// borrows the item; the original item expression is still traversed.
 			s.walk(s.tc.a.child(node, i), decl, chain, anchor, parameters, mutable_arrays, false,
-				s.lowered && buffer_growth && i > 1)
+				(s.lowered && buffer_growth && i > 1) || (borrows_expected && i == 2))
 		}
 	}
 }

@@ -18,21 +18,27 @@ fn test_cleanup() {
 '
 }
 
-fn binary_cleanup_compile(root string, args []string) os.Result {
-	old_vtmp := os.getenv_opt('VTMP')
-	os.setenv('VTMP', root, true)
-	defer {
-		if value := old_vtmp {
-			os.setenv('VTMP', value, true)
-		} else {
-			os.unsetenv('VTMP')
-		}
-	}
-	vexe := @VEXE
+fn binary_cleanup_flags() []string {
 	cc := $if windows { 'gcc' } $else { 'cc' }
-	mut flags := ['-no-retry-compilation', '-memory-limit', '10G', '-cc', cc]
+	return ['-no-retry-compilation', '-memory-limit', '10G', '-cc', cc]
+}
+
+// Only -stats changes how v test runs the fixture. Keep the other flags on the
+// fixture so these tests reuse the regular and -stats builds of the test runner.
+fn binary_cleanup_fixture(source string, debug bool) string {
+	mut flags := binary_cleanup_flags()
+	if debug {
+		flags << '-g'
+	}
+	return '// vtest vflags: ${flags.join(' ')}\n${source}'
+}
+
+fn binary_cleanup_compile(root string, args []string) os.Result {
+	mut flags := if 'test' in args { []string{} } else { binary_cleanup_flags() }
 	flags << args
-	return cmdexec.run_in(vexe, flags, root)
+	return cmdexec.run_in_merged_with_env(@VEXE, flags, root, {
+		'VTMP': root
+	})
 }
 
 fn test_implicit_test_binaries_are_removed_after_success_and_failure() {
@@ -130,7 +136,8 @@ fn test_directory_test_command_removes_implicit_binary() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	os.write_file(os.join_path(root, 'sample_test.v'), binary_cleanup_source('assert true'))!
+	fixture := binary_cleanup_fixture(binary_cleanup_source('assert true'), false)
+	os.write_file(os.join_path(root, 'sample_test.v'), fixture)!
 	result := binary_cleanup_compile(root, ['test', root])
 	assert result.exit_code == 0, result.output
 	binary := os.read_file(os.join_path(root, 'binary_path'))!.trim_space()
@@ -176,11 +183,10 @@ fn test_kept_test_sessions_remove_binaries_after_success_and_failure() {
 	}
 	source := os.join_path(root, 'sample_test.v')
 	marker := os.join_path(root, 'binary_path')
-	for flags in [[]string{}, ['-stats', '-g']] {
+	for stats in [false, true] {
+		args := if stats { ['-stats', 'test', source] } else { ['test', source] }
 		for body in ['assert true', 'assert false', 'panic("cleanup panic")', 'exit(23)'] {
-			os.write_file(source, binary_cleanup_source(body))!
-			mut args := flags.clone()
-			args << ['test', source]
+			os.write_file(source, binary_cleanup_fixture(binary_cleanup_source(body), stats))!
 			result := binary_cleanup_compile(root, args)
 			assert (result.exit_code == 0) == (body == 'assert true'), result.output
 			binary := os.read_file(marker)!.trim_space()
@@ -218,7 +224,7 @@ fn test_programs_that_tests_compile_into_vtmp_are_removed() {
 	for args in [['leaving_test.v'], ['run', 'leaving_test.v'], ['-stats', 'leaving_test.v'],
 		['test', 'leaving_test.v']] {
 		for body in ['assert true', 'assert false', 'exit(23)'] {
-			os.write_file(source, leaving_source(body))!
+			os.write_file(source, binary_cleanup_fixture(leaving_source(body), false))!
 			result := binary_cleanup_compile(root, args)
 			assert (result.exit_code == 0) == (body == 'assert true'), result.output
 			session := os.read_file(os.join_path(root, 'session_path'))!

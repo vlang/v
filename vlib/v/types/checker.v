@@ -2342,6 +2342,15 @@ pub fn (tc &TypeChecker) fork_for_parallel_transform(ast &flat.FlatAst) &TypeChe
 	return forked
 }
 
+// detach_resolved_calls gives a transform fork its own copy of the checker's resolved
+// calls. A worker with a private copy of the AST rewrites calls to generic functions in
+// that copy and clears the entries of the rewritten nodes: in a table shared with the
+// other workers, that would take the entry from a node that they have not rewritten.
+pub fn (mut tc TypeChecker) detach_resolved_calls() {
+	tc.resolved_calls = tc.resolved_calls.clone()
+	tc.resolved_call_set = tc.resolved_call_set.clone()
+}
+
 // ensure_private_transform_signatures detaches the signature tables before a
 // transform worker writes them. The worker's private maps are merged while its
 // disposable arena is still alive.
@@ -6907,7 +6916,7 @@ fn (tc &TypeChecker) const_type_for_name(name string) ?Type {
 // const keeps the bare key and the builtin const moves to `builtin.name`; builtin
 // code finds it through shadowed_builtin_const_key.
 fn (mut tc TypeChecker) const_decl_key(name string) string {
-	qname := tc.qualify_name(name)
+	qname := tc.qualify_const_name(name)
 	if qname != name || name.contains('.') {
 		return qname
 	}
@@ -6932,6 +6941,15 @@ fn (mut tc TypeChecker) const_decl_key(name string) string {
 		}
 	}
 	return name
+}
+
+// qualify_const_name qualifies the name of a const of the current module. qualify_name
+// keeps `u1` or `i5` bare, because they are types too, but a const can have such a name.
+fn (tc &TypeChecker) qualify_const_name(name string) string {
+	if flat.is_custom_integer_name(name) && tc.cur_module !in ['', 'main', 'builtin'] {
+		return '${tc.cur_module}.${name}'
+	}
+	return tc.qualify_name(name)
 }
 
 fn builtin_const_key(name string) string {
@@ -7006,7 +7024,7 @@ fn (tc &TypeChecker) const_key_for_name(name string) ?string {
 	if key := tc.shadowed_builtin_const_key(name) {
 		return key
 	}
-	qname := tc.qualify_name(name)
+	qname := tc.qualify_const_name(name)
 	if qname in tc.const_types && tc.bare_const_key_is_visible(qname) {
 		return qname
 	}
@@ -20594,7 +20612,7 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		}
 		if default_id := tc.first_child_id(field) {
 			default := tc.a.node(default_id)
-			if tc.type_has_declaration_attribute(field_type_raw, 'nocopy') {
+			if field_type_raw !is Pointer && tc.type_has_declaration_attribute(field_type_raw, 'nocopy') {
 				tc.record_error_at(.assignment_mismatch, 'cannot copy @[nocopy] struct: use a reference instead', default_id, default.pos)
 			}
 			if source_field_decl_is_mut(*field) && field_type is Map && default.kind == .ident

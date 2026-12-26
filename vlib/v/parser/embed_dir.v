@@ -13,6 +13,13 @@ mut:
 	compression_type string = 'none'
 }
 
+// EmbedLiveRule is one pattern a development build keeps, so that `EmbeddedFS.live`
+// can rescan the source tree with the same selection the build used.
+struct EmbedLiveRule {
+	prefix  string
+	pattern string
+}
+
 // embed_pattern_split splits a pattern into the literal directory prefix and
 // the wildcard remainder, both using `/` separators.
 fn embed_pattern_split(pattern string) (string, string) {
@@ -161,7 +168,7 @@ fn (mut p Parser) parse_embed_dir_expr(embed_start int, is_glob bool) flat.NodeI
 			p.next()
 			continue
 		}
-		if p.tok == .name && p.lit in ['none', 'zlib'] && p.peek() in [.comma, .rpar] {
+		if p.tok == .name && p.lit in ['none', 'zlib', 'gzip'] && p.peek() in [.comma, .rpar] {
 			options.compression_type = p.lit
 			p.next()
 			continue
@@ -215,7 +222,7 @@ fn (mut p Parser) embed_dir_node(embed_start int, dir string, options EmbedDirOp
 	}
 	files := util.embed_walk(abs_root, options.include_all).files
 	return p.embed_fs_node(embed_start, if display_root == '' { '.' } else { display_root },
-		abs_root, files, options)
+		abs_root, files, [EmbedLiveRule{ prefix: '.', pattern: '**' }], options)
 }
 
 // embed_files_node expands glob patterns into an EmbeddedFS rooted at their
@@ -279,17 +286,28 @@ fn (mut p Parser) embed_files_node(embed_start int, patterns []string, options E
 		}
 	}
 	files.sort()
+	mut rules := []EmbedLiveRule{cap: abs_prefixes.len}
+	for i, abs_prefix in abs_prefixes {
+		prefix := embed_relative_name(common_abs, abs_prefix)
+		rules << EmbedLiveRule{
+			prefix:  if prefix == '' { '.' } else { prefix }
+			pattern: remainders[i]
+		}
+	}
 	return p.embed_fs_node(embed_start, if display_root == '' { '.' } else { display_root },
-		common_abs, files, options)
+		common_abs, files, rules, options)
 }
 
-// embed_fs_node builds `EmbeddedFS{ root: ..., aroot: ..., files: [...] }`.
-fn (mut p Parser) embed_fs_node(embed_start int, root string, abs_root string, files []string, options EmbedDirOptions) flat.NodeId {
+// embed_fs_node builds `EmbeddedFS{ root: ..., aroot: ..., files: [...], ... }`.
+fn (mut p Parser) embed_fs_node(embed_start int, root string, abs_root string, files []string, rules []EmbedLiveRule, options EmbedDirOptions) flat.NodeId {
+	// An embedded payload is never re-read from disk, so the absolute root is
+	// only kept for development builds that reload from it.
+	needs_runtime_path := !p.embed_file_payload_is_embedded()
 	mut elements := []flat.NodeId{cap: files.len}
 	for file in files {
 		rel := embed_relative_name(abs_root, file)
 		elements << p.embed_file_entry_node(embed_start, file, rel, embed_source_path(root,
-			rel), options.compression_type)
+			rel), options.compression_type, needs_runtime_path)
 	}
 	files_array := p.a.add_node(flat.Node{
 		kind:           .array_literal
@@ -297,11 +315,38 @@ fn (mut p Parser) embed_fs_node(embed_start int, root string, abs_root string, f
 		children_count: flat.child_count(elements.len)
 		pos:            p.span_to(embed_start)
 	})
-	fields := [
+	mut fields := [
 		p.embed_file_field('root', p.add_val_id(5, root)),
-		p.embed_file_field('aroot', p.add_val_id(5, abs_root)),
+		p.embed_file_field('aroot', p.add_val_id(5, if needs_runtime_path { abs_root } else { '' })),
 		p.embed_file_field('files', files_array),
 	]
+	if needs_runtime_path {
+		// The live view rescans the source tree with the same selection the
+		// build used, so it has to carry that selection.
+		fields << p.embed_file_field('include_all', p.add_val_id(3, options.include_all.str()))
+		mut rule_nodes := []flat.NodeId{cap: rules.len}
+		for rule in rules {
+			rule_fields := [
+				p.embed_file_field('prefix', p.add_val_id(5, rule.prefix)),
+				p.embed_file_field('pattern', p.add_val_id(5, rule.pattern)),
+			]
+			rule_nodes << p.a.add_node(flat.Node{
+				kind:           .struct_init
+				source_value:   flat.source_type_id('embed_file.EmbedRule')
+				typ:            flat.source_type_id('embed_file.EmbedRule')
+				children_start: p.add_children(rule_fields)
+				children_count: flat.child_count(rule_fields.len)
+				pos:            p.span_to(embed_start)
+			})
+		}
+		rules_array := p.a.add_node(flat.Node{
+			kind:           .array_literal
+			children_start: p.add_children(rule_nodes)
+			children_count: flat.child_count(rule_nodes.len)
+			pos:            p.span_to(embed_start)
+		})
+		fields << p.embed_file_field('rules', rules_array)
+	}
 	return p.a.add_node(flat.Node{
 		kind:           .struct_init
 		source_value:   flat.source_type_id('embed_file.EmbeddedFS')
@@ -313,18 +358,19 @@ fn (mut p Parser) embed_fs_node(embed_start int, root string, abs_root string, f
 }
 
 // embed_file_entry_node builds one `EmbeddedFile{ name: ..., file: EmbedFileData{...} }`.
-fn (mut p Parser) embed_file_entry_node(embed_start int, abs_path string, rel_name string, source_path string, compression_type string) flat.NodeId {
+fn (mut p Parser) embed_file_entry_node(embed_start int, abs_path string, rel_name string, source_path string, compression_type string, needs_runtime_path bool) flat.NodeId {
 	size := int(os.file_size(abs_path))
+	mut hash := u64(0)
 	mut data_fields := [
 		p.embed_file_field('path', p.add_val_id(5, source_path)),
-		p.embed_file_field('apath', p.add_val_id(5, abs_path)),
+		p.embed_file_field('apath', p.add_val_id(5, if needs_runtime_path { abs_path } else { '' })),
 		p.embed_file_field('len', p.add_val_id(1, size.str())),
 	]
-	if payload := p.embed_file_uncompressed_data(abs_path, embed_start) {
-		data_fields << p.embed_file_field('uncompressed', p.embed_file_payload_cast(payload,
-			flat.source_type_id('&u8')))
+	if payload := p.embed_file_payload(abs_path, compression_type, embed_start) {
+		hash = payload.hash
+		data_fields << p.embed_payload_fields(payload)
 	}
-	if compression_type !in ['none', 'zlib'] {
+	if compression_type !in ['none', 'zlib', 'gzip'] {
 		data_fields << p.a.add_node(flat.Node{
 			kind:  .directive
 			value: 'embed_invalid_compression:${compression_type}'
@@ -339,10 +385,13 @@ fn (mut p Parser) embed_file_entry_node(embed_start int, abs_path string, rel_na
 		children_count: flat.child_count(data_fields.len)
 		pos:            p.span_to(embed_start)
 	})
-	entry_fields := [
+	mut entry_fields := [
 		p.embed_file_field('name', p.add_val_id(5, rel_name)),
 		p.embed_file_field('file', data),
 	]
+	if hash != 0 {
+		entry_fields << p.embed_file_field('hash', p.add_val_id(1, hash.str()))
+	}
 	return p.a.add_node(flat.Node{
 		kind:           .struct_init
 		source_value:   flat.source_type_id('embed_file.EmbeddedFile')

@@ -115,7 +115,7 @@ fn test_incremental_feasibility_and_advisory_suggestions() ! {
 	answer := session.check(changed.obligations[1])!
 	assert answer.status == .unknown && answer.suggestion == ''
 	assert answer.counterexample.len == 1
-	loop := followup_program('fn count(n int) { mut i := 0; for i < n { i++ } }', [])!
+	loop := followup_program('fn count(n int, by int) { mut i := 0; for i < n { i += by } }', [])!
 	assert loop.obligations.any(it.candidate == "assert i <= n, 'invariant'"), loop.skipped.str()
 	div := followup_program('fn div(x int) int { return 1 / x }', [])!
 	assert div.obligations.any(it.candidate == 'assert x != 0')

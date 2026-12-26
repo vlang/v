@@ -37,6 +37,31 @@ An empty prefix passes the request through unchanged. Removing the entire path l
 Matching uses a string prefix: use `/api/` when a directory boundary is required. The wrapper
 supports mutable handlers and leaves the caller's request unchanged.
 
+## Serving a filesystem
+
+`http.file_server(root, options)` returns a `Handler` that serves any `io.fs`
+filesystem. It answers GET and HEAD, and other methods with 405. It serves
+`index.html` for a directory (or a listing, when enabled), redirects a
+directory URL without its trailing slash, sets an `ETag` from the content and
+honours `If-None-Match` with 304.
+
+`FileServerOptions` controls the index name, SPA fallback (`spa`), directory
+listing, `Cache-Control: max-age`, MIME overrides, and pre-compressed siblings
+(`foo.gz`, `foo.zst`, `foo.br`) negotiated through `Accept-Encoding`. Single
+`bytes` ranges are supported.
+
+```v
+import io.fs
+import net.http
+
+handler := http.file_server(fs.dir('public'), http.FileServerOptions{
+	spa: true
+})
+server := http.Server{
+	handler: handler
+}
+```
+
 ## Status reason phrases
 
 `http.status_from_int(code).str()` returns the standard HTTP reason phrase, matching

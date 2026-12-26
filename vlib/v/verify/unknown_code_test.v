@@ -1204,7 +1204,7 @@ fn check(m map[string]Item, items []Item) {
 	assert n >= 0
 	assert n == 0
 }',
-		[]string{}, ['symbolic loop expansion', 'n >= 0', 'n == 0'])!
+		[]string{}, ['n >= 0', 'n == 0'])!
 	expect('struct Item { mut: n int }
 fn check(mut items []Item) {
 	if items.len == 0 { return }
@@ -2065,7 +2065,7 @@ fn check(xs []Sum) {
 	assert n == 1
 	assert r != 3
 }',
-		['n == 1'], ['symbolic loop expansion', 'r != 3'])!
+		['n == 1'], ['r != 3'])!
 }
 
 fn test_value_branches_change_arrays_and_run_defers() ! {

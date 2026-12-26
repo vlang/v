@@ -327,7 +327,7 @@ fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_
 			}
 		}
 	}
-	if g.gen_embed_file_uncompressed_field(value_id, struct_name_id, field_name) {
+	if g.gen_embed_file_payload_field(value_id, struct_name_id, field_name) {
 		return
 	}
 	if raw_source_id, module_name := g.shared_array_field_raw_type(struct_name_id, field_name) {
@@ -366,8 +366,9 @@ fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_
 	g.gen_struct_field_expr(value_id, expected)
 }
 
-fn (mut g FlatGen) gen_embed_file_uncompressed_field(value_id flat.NodeId, struct_name_id u32, field_name string) bool {
-	if field_name != 'uncompressed' || struct_name_id != cgen_embed_file_data_source_type {
+fn (mut g FlatGen) gen_embed_file_payload_field(value_id flat.NodeId, struct_name_id u32, field_name string) bool {
+	if field_name !in ['uncompressed', 'compressed']
+		|| struct_name_id != cgen_embed_file_data_source_type {
 		return false
 	}
 	mut data_id := value_id
@@ -6644,6 +6645,45 @@ fn (g &FlatGen) embedded_field_path_for_promoted_field_inner(type_name_id u32, f
 			return [field]
 		}
 		if nested := g.embedded_field_path_for_promoted_field_inner(embedded_type_name, field_name, c_owner_only) {
+			mut path := [field]
+			path << nested
+			return path
+		}
+	}
+	return none
+}
+
+// promoted_embedded_struct_path_for_selector resolves an embedded struct
+// accessed by its short name through any number of intermediate embeds
+// (including embeds from another module, whose C field name is qualified).
+fn (g &FlatGen) promoted_embedded_struct_path_for_selector(base_type types.Type, short_name string) ?[]types.StructField {
+	type_name := g.type_lookup_name(base_type)
+	if type_name == 0 {
+		return none
+	}
+	mut seen := map[u32]bool{}
+	return g.promoted_embedded_struct_path(type_name, short_name, mut seen)
+}
+
+fn (g &FlatGen) promoted_embedded_struct_path(type_name u32, short_name string, mut seen map[u32]bool) ?[]types.StructField {
+	if seen[type_name] {
+		return none
+	}
+	seen[type_name] = true
+	for field in g.struct_embedded_fields(type_name) {
+		embedded_type_name := g.embedded_field_type_name(field)
+		if embedded_type_name == 0 {
+			continue
+		}
+		short_id := flat.source_type_syntax(embedded_type_name).unqualified()
+		short_base := types.generic_base_type_id(short_id)
+		embedded_name := flat.source_type_name(embedded_type_name)
+		if short_name == embedded_name || short_name == flat.source_type_name(short_id)
+			|| short_name == flat.source_type_name(short_base)
+			|| g.cname(short_name) == g.cname(embedded_name) {
+			return [field]
+		}
+		if nested := g.promoted_embedded_struct_path(embedded_type_name, short_name, mut seen) {
 			mut path := [field]
 			path << nested
 			return path

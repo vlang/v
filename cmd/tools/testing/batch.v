@@ -1273,6 +1273,7 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 	for file in abs_files {
 		ts.benchmark_step()
 		tls_bench.step()
+		ts.record_verdict_pass(file)
 		ts.benchmark_ok()
 		tls_bench.ok()
 		if !hide_oks {

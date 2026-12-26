@@ -1,5 +1,6 @@
 module verify
 
+import strings
 import strconv
 import v.flat
 import v.pref
@@ -438,11 +439,15 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 	symbol := 'a${g.next_symbol}'
 	g.next_symbol++
 	g.definitions << '(declare-fun ${symbol}_base () ${g.array_sort(.unsigned8)})'
-	mut term := '${symbol}_base'
+	// Tables in the source can have many thousands of bytes, so the nested term is written
+	// in one go.
+	mut term := strings.new_builder(node.value.len * 40 + 32)
+	term.write_string('(store '.repeat(node.value.len))
+	term.write_string('${symbol}_base')
 	for index, byte in node.value.bytes() {
-		term = '(store ${term} (_ bv${index} ${g.word_bits}) (_ bv${byte} 8))'
+		term.write_string(' (_ bv${index} ${g.word_bits}) (_ bv${byte} 8))')
 	}
-	g.definitions << '(define-fun ${symbol} () ${g.array_sort(.unsigned8)} ${term})'
+	g.definitions << '(define-fun ${symbol} () ${g.array_sort(.unsigned8)} ${term.str()})'
 	return Value{
 		term:         symbol
 		typ:          .text

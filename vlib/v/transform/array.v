@@ -1948,6 +1948,7 @@ fn (mut t Transformer) clone_borrowed_storage_projection(source_id NodeId, value
 	if t.is_owned_array_storage_value(value) { return value }
 	cloned := t.clone_borrowed_projection(source_id, value, typ_id)
 	if cloned != value { return cloned }
+	if t.call_borrowed_fields[int(source_id)] { return value }
 	source := t.a.node(t.unwrap_parens(source_id))
 	if source.kind == .block && source.value == 'unsafe' {
 		// `mut alias := unsafe { values[..] }` explicitly keeps borrowing the source's
@@ -6457,7 +6458,10 @@ fn (mut t Transformer) lower_array_count_call(node Node, fn_node Node, base_type
 	loop_body << elem_decl
 	loop_body << predicate_pending
 	inc := t.make_assign_op(t.make_ident(result_name), t.make_int_literal(1), .plus_assign)
-	loop_body << t.make_if(predicate, t.make_block([inc]), t.make_empty())
+	// The checker did not see this `if`, so it must not take the drops of a source scope.
+	loop_body << t.make_if_with_skip_ownership_drops(predicate, t.make_block_skip_scope_drops([
+		inc,
+	]), t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, Node{
 		flags: flat.node_flag_skip_ownership_drops
 	})
@@ -6595,7 +6599,8 @@ fn (mut t Transformer) lower_string_bytes_any_all_call(node Node, bytes_call_id 
 	loop_body << t.make_decl_assign_typed(bound_name, elem_expr, flat.source_type_u8)
 	loop_body << predicate_pending
 	decided := if is_all { t.make_prefix(.not, t.make_paren(predicate)) } else { predicate }
-	loop_body << t.make_if(decided, t.make_block([
+	// The checker did not see this `if`, so it must not take the drops of a source scope.
+	loop_body << t.make_if_with_skip_ownership_drops(decided, t.make_block_skip_scope_drops([
 		t.make_assign(t.make_ident(result_name), t.make_bool_literal(!is_all)),
 		t.make_added_break(),
 	]), t.make_empty())

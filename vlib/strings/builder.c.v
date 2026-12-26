@@ -422,6 +422,19 @@ pub fn (mut b Builder) str() string {
 	return s
 }
 
+// str_and_free copies the accumulated bytes into a string and resets the builder
+// to zero capacity. An owning builder releases its backing storage. A borrowed
+// slice leaves its parent's storage intact.
+// Safety: when freeing owned storage, no other live views may refer to it.
+@[manualfree; unsafe]
+pub fn (mut b Builder) str_and_free() string {
+	s := if b.len == 0 { '' } else { b.bytestr() }
+	// The caller guarantees exclusive ownership of any buffer being released.
+	unsafe { b.free() }
+	b = new_builder(0)
+	return s
+}
+
 // ensure_cap ensures that the buffer has enough space for at least `n` bytes by growing the buffer if necessary.
 pub fn (mut b Builder) ensure_cap(n int) {
 	// Work through the underlying array pointer, instead of taking a pointer

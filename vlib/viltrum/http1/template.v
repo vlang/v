@@ -1,5 +1,7 @@
 module http1
 
+import math.bits
+
 // Rendering a Template (template_parse.v). Generated per data type at compile time,
 // as jsonenc is: fields are found by name with $for, and nothing is allocated; the
 // page goes straight into the buffer. Calls are written `_ = f()` for the reason
@@ -24,7 +26,7 @@ fn (t &Template) run[T](mut out []u8, from int, to int, val T) bool {
 	for i < to {
 		match t.ops[i].kind {
 			.text {
-				unsafe { out.push_many(t.text.str + t.ops[i].a, t.ops[i].n) }
+				_ = put_text(mut out, unsafe { t.text.str + t.ops[i].a }, t.ops[i].n)
 				i++
 			}
 			.var, .raw {
@@ -37,6 +39,13 @@ fn (t &Template) run[T](mut out []u8, from int, to int, val T) bool {
 			}
 		}
 	}
+	return true
+}
+
+// put_text is put with a result, for the call form this file needs (see the top).
+@[inline]
+fn put_text(mut out []u8, p &u8, n int) bool {
+	put(mut out, p, n)
 	return true
 }
 
@@ -133,28 +142,77 @@ fn put_value[V](mut out []u8, v V, esc bool) bool {
 	return true
 }
 
-// escape_html appends s with & < > " ' written as entities, the runs between them
-// copied whole.
+$if amd64 && !tinyc {
+	#include "@VMODROOT/http1/html.h"
+}
+
+fn C.viltrum_html16(d voidptr, s voidptr) u32
+
+// escape_html appends s with & < > " ' written as entities: 16 bytes a turn with SSE2,
+// copied and looked at in one go, then a byte at a time.
 @[direct_array_access]
 fn escape_html(mut out []u8, s string) bool {
-	mut run := 0
-	for k in 0 .. s.len {
-		e := html_esc[s[k]]
-		if e == 0 {
-			continue
-		}
-		r := html_entities[e]
-		unsafe {
-			out.push_many(s.str + run, k - run)
-			out.push_many(r.str, r.len)
-		}
-		run = k + 1
+	if out.flags.has(.is_slice) {
+		out = out.clone() // cold: what is behind a slice is not ours to write over
 	}
-	unsafe { out.push_many(s.str + run, s.len - run) }
+	mut i := 0
+	for i < s.len {
+		end := if s.len - i > esc_chunk { i + esc_chunk } else { s.len }
+		// an entity is at most five bytes, and whole words are written past the end
+		need := (end - i) * 5 + 16
+		if out.cap - out.len < need {
+			unsafe { out.grow_cap(out.cap + need) }
+		}
+		unsafe {
+			mut d := &u8(out.data) + out.len
+			$if amd64 && !tinyc {
+				for i + 16 <= end {
+					m := C.viltrum_html16(d, s.str + i)
+					if m == 0 {
+						i += 16
+						d += 16
+						continue
+					}
+					k := bits.trailing_zeros_32(m)
+					e := html_esc[s.str[i + k]]
+					C.memcpy(d + k, &html_words[e], 8)
+					d += k + html_lens[e]
+					i += k + 1
+				}
+			}
+			for i < end {
+				e := html_esc[s.str[i]]
+				if e == 0 {
+					*d = s.str[i]
+					d++
+				} else {
+					C.memcpy(d, &html_words[e], 8)
+					d += html_lens[e]
+				}
+				i++
+			}
+			out.len = int(d - &u8(out.data))
+		}
+	}
 	return true
 }
 
+const esc_chunk = 1024 // bytes of a string escaped behind one capacity check
+
 const html_entities = ['', '&amp;', '&lt;', '&gt;', '&#34;', '&#39;']!
+
+// html_words has the entities padded to eight bytes, written with one store.
+const html_words = make_html_words()
+
+const html_lens = [u8(0), 5, 4, 4, 5, 5]!
+
+fn make_html_words() [6]u64 {
+	mut t := [6]u64{}
+	for i, e in html_entities {
+		unsafe { C.memcpy(&t[i], e.str, e.len) }
+	}
+	return t
+}
 
 // html_esc maps a byte to its entity in html_entities, 0 for none.
 const html_esc = make_html_esc()

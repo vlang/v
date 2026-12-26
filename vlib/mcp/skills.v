@@ -784,6 +784,9 @@ fn encode_resource_meta(resource Resource) string {
 	if size := resource.size {
 		fields << '"size":${size}'
 	}
+	if resource.meta.trim_space() != '' {
+		fields << '"_meta":${resource.meta.trim_space()}'
+	}
 	return '{${fields.join(',')}}'
 }
 

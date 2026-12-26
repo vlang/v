@@ -38,11 +38,11 @@ fn check_inprocess_backend_request(name string, backend_explicit bool, output_fi
 // the program's checked flat AST. It returns the path of the executable it
 // produced, or '' when the request asked for a raw artifact (`.c`, `.o`, `.s`)
 // that cannot be run.
-fn run_inprocess_backend(prefs &pref.Preferences, name string, output_file string, input_file string, ast &flat.FlatAst, user_files []string) string {
+fn run_inprocess_backend(prefs &pref.Preferences, output_file string, input_file string, ast &flat.FlatAst, user_files []string) string {
 	output_path := inprocess_backend_output_path(prefs, output_file, input_file)
 	$if inprocess_backend ? {
 		return run_registered_backend(inprocess_backend_registry.registered_backends(), prefs,
-			name, output_path, ast, user_files)
+			output_path, ast, user_files)
 	} $else {
 		eprintln('this compiler was not built with `-backend-source` support')
 		eprintln('Run it through the `v` launcher, which builds a compiler for the requested backend.')
@@ -50,25 +50,31 @@ fn run_inprocess_backend(prefs &pref.Preferences, name string, output_file strin
 	}
 }
 
+fn check_backend_version(name string, version int) ! {
+	if version != backend.api_version {
+		return error('backend `${name}` implements API version ${version}, but this compiler provides v.backend API version ${backend.api_version}')
+	}
+}
+
 // run_registered_backend selects the requested backend from the registered
 // list, checks it against the request, and installs what it generates.
-fn run_registered_backend(registered []backend.Backend, prefs &pref.Preferences, name string, output_path string, ast &flat.FlatAst, user_files []string) string {
+fn run_registered_backend(registered []backend.Backend, prefs &pref.Preferences, output_path string, ast &flat.FlatAst, user_files []string) string {
 	mut selected := -1
 	for i, candidate in registered {
-		if candidate.name() == name {
+		if candidate.name() == prefs.backend {
 			selected = i
 			break
 		}
 	}
 	if selected < 0 {
 		available := registered.map(it.name())
-		eprintln('no in-process backend named `${name}` is registered; available: ${available.join(', ')}')
+		eprintln('no in-process backend named `${prefs.backend}` is registered; available: ${available.join(', ')}')
 		exit(1)
 	}
 	registered_backend := registered[selected]
-	declared_version := registered_backend.api_version()
-	if declared_version != backend.api_version {
-		eprintln('backend `${name}` implements API version ${declared_version}, but this compiler provides v.backend API version ${backend.api_version}')
+	name := registered_backend.name()
+	check_backend_version(name, registered_backend.api_version()) or {
+		eprintln(err.msg())
 		exit(1)
 	}
 	if !registered_backend.supports(prefs.target) {
@@ -142,7 +148,7 @@ fn handle_backend_artifact(prefs &pref.Preferences, artifact backend.Artifact, o
 		}
 	}
 	run_backend_c_toolchain(prefs, artifact, output_path)
-	if artifact.kind == .c_source && is_backend_object_output(output_path) {
+	if is_backend_object_output(output_path) {
 		return ''
 	}
 	return output_path
@@ -151,6 +157,19 @@ fn handle_backend_artifact(prefs &pref.Preferences, artifact backend.Artifact, o
 // is_backend_object_output reports whether the user asked for a raw object.
 fn is_backend_object_output(path string) bool {
 	return path.ends_with('.o') || path.ends_with('.obj')
+}
+
+// Raw artifacts bypass this step. Until the driver can select a cross
+// toolchain here, never silently compile or link for the host instead.
+fn backend_tool_args(target pref.Target, path string, output_path string) ![]string {
+	host := pref.host_target()
+	if target.os != host.os || target.arch != host.arch || target.abi != host.abi {
+		return error('the in-process backend C toolchain cannot build for `${target.os}/${target.arch}` on `${host.os}/${host.arch}`; request a raw artifact instead')
+	}
+	if is_backend_object_output(output_path) {
+		return ['-c', path, '-o', output_path]
+	}
+	return [path, '-o', output_path]
 }
 
 // run_backend_c_toolchain compiles or links an artifact with the selected C
@@ -162,18 +181,16 @@ fn run_backend_c_toolchain(prefs &pref.Preferences, artifact backend.Artifact, o
 		exit(1)
 	}
 	compiler := backend_c_compiler(prefs.ccompiler)
-	mut tool_args := []string{}
-	if artifact.kind == .c_source && is_backend_object_output(output_path) {
-		tool_args << ['-c', artifact.path, '-o', output_path]
-	} else {
-		tool_args << [artifact.path, '-o', output_path]
+	tool_args := backend_tool_args(prefs.target, artifact.path, output_path) or {
+		eprintln(err.msg())
+		exit(1)
 	}
 	if prefs.verbose {
 		eprintln('> ${compiler} ${tool_args.join(' ')}')
 	}
 	mut process := os.new_process(compiler)
 	process.set_args(tool_args)
-	process.set_redirect_stdio()
+	// Inherit stdout and stderr so diagnostics stream without filling a pipe.
 	process.wait()
 	code := process.code
 	process.close()

@@ -115,6 +115,25 @@ fn mcp_text_of(json_text string) string {
 	return ''
 }
 
+fn test_card_for_builds_a_valid_server_card() {
+	card := card_for('https://example.com/')!
+	card.validate() or { panic(err.msg()) }
+	assert card.remotes.len == 1
+	assert card.remotes[0].url == 'https://example.com/mcp'
+	assert card.remotes[0].supported_protocol_versions == [
+		mcp.protocol_version_2025_11_25,
+		mcp.protocol_version_2026_07_28,
+	]
+}
+
+fn test_card_for_rejects_invalid_public_urls() {
+	for url in ['https://', 'http://:80', 'https://someone@example.com', 'https://example.com/?k=v', 'https://example.com/#top'] {
+		if _ := card_for(url) {
+			assert false, url
+		}
+	}
+}
+
 fn test_server_config_honours_the_protocol_version() {
 	ws := probe_workspace()
 	assert server_config(ws, '').protocol_version == mcp.protocol_version
@@ -2786,6 +2805,28 @@ fn test_affected_tracks_deleted_modules_by_exact_directory() {
 	assert answer.contains('bar_test.v'), answer
 	bad := call_tool_on(ws, 'v_affected', '{"base":"unknown-commit"}')
 	assert bad.contains('Could not determine changes'), bad
+}
+
+// `changed` narrows a `v_test_run` to the tests a Git change can reach, the
+// same selection `v_affected` reports. two_test.v asserts false, so a run that
+// does not select it exits 0, while one that runs it exits 1.
+fn test_test_run_changed_runs_only_affected_tests() {
+	root := git_affected_root('test_changed')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	dir := os.join_path(root, 'changed')
+	os.mkdir_all(dir)!
+	one := os.join_path(dir, 'one_test.v')
+	os.write_file(one, 'module changed\n\nfn test_one() {\n\tassert true\n}\n')!
+	os.write_file(os.join_path(dir, 'two_test.v'),
+		'module changed\n\nfn test_two() {\n\tassert false\n}\n')!
+	git_commit_all(root)
+	os.write_file(one, 'module changed\n\nfn test_one() {\n\tassert true\n}\n// modified\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_test_run', '{"path": "changed", "changed": ""}')
+	flat := replace_all(answer, '\t', '')
+	assert field(flat, 'exit_code') == '0', answer
 }
 
 // verify_spec returns the catalogue entry for `v_verify`.
