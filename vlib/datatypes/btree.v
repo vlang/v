@@ -34,7 +34,12 @@ mut:
 }
 
 // new_btree creates an empty BTree.
+// With -gc none, ownership and autofree cannot reclaim the nodes, keys and values.
+// The compiler warns about this when creating the tree.
 pub fn new_btree[K, V]() &BTree[K, V] {
+	$if ownership ?&& !gcboehm ?&& !vgc ?&& !prealloc {
+		$compile_warn('datatypes.BTree and BTreeSet nodes, keys and values are not released automatically with -gc none')
+	}
 	return &BTree[K, V]{
 		root: &BTreeNode[K, V]{
 			leaf: true
@@ -173,6 +178,9 @@ mut:
 
 // new_btree_set creates an empty BTreeSet.
 pub fn new_btree_set[V]() &BTreeSet[V] {
+	$if ownership ?&& !gcboehm ?&& !vgc ?&& !prealloc {
+		$compile_warn('datatypes.BTree and BTreeSet nodes, keys and values are not released automatically with -gc none')
+	}
 	return &BTreeSet[V]{
 		tree: new_btree[V, bool]()
 	}
