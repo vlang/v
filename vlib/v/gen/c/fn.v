@@ -4809,7 +4809,8 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 			g.write('({${ctx_receiver_ct} ${receiver_tmp} = ')
 			g.gen_expr(base_id)
 			g.write('; ${ctx_receiver_ct} ${clone_tmp} = ${clone_fn_cname}((void*)&${receiver_tmp}); ')
-			g.write(g.ownership_drop_value_to_string(ctx_receiver_type, receiver_tmp))
+			// `receiver_tmp` is a shallow copy of the receiver value; dropping it
+			// would free the original's backing storage. The clone owns its own copy.
 			g.write('${clone_tmp};})')
 		}
 	} else if receiver_value_copy {
