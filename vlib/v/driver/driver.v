@@ -643,6 +643,7 @@ mut:
 	file_signatures               map[string]string
 	missing_candidates            map[string]bool
 	link_plan_signature           string
+	race_hook_source              string
 	retain_link_plan_signature    bool          = true
 	retain_link_plan_dependencies bool          = true
 	link_plan_pool                &workers.Pool = unsafe { nil }
@@ -889,7 +890,9 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	// plan adds no value, and preparing it costs a compiler-identity probe
 	// (subprocess) plus plan-file signatures on every build.
 	link_inputs := c_link_input_indices(flags)
-	if !link_inputs.any(c_flag_is_object_file(flags[it].trim_space()) || flags[it].trim_space().ends_with('.mm')) {
+	has_race_hook := stats.race_hook_source != ''
+		&& link_inputs.any(v_is_race_options_source(flags[it].trim_space(), stats.race_hook_source))
+	if !has_race_hook && !link_inputs.any(c_flag_is_object_file(flags[it].trim_space()) || flags[it].trim_space().ends_with('.mm')) {
 		mut passthrough := flags.clone()
 		if c_link_flags_use_cpp_language(passthrough) {
 			add_c_language_runtime_link_flags(mut passthrough, flags, 'c++', target)
@@ -920,7 +923,9 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	}
 	cache_dir := native_object_cache_dir()
 	ensure_native_object_cache_dir(cache_dir)!
-	can_use_plan := v_native_compiler_cacheable_in_root(c_compiler, stats.vroot)
+	// An old link plan could treat the race hook as an ordinary C source.
+	// Its isolated object remains cacheable with its own compile flags.
+	can_use_plan := !has_race_hook && v_native_compiler_cacheable_in_root(c_compiler, stats.vroot)
 		&& !v_c_link_plan_has_overrides(flags, false)
 		&& !v_c_link_plan_has_overrides(environment_c_flags, true)
 	mut plan_path := if can_use_plan {
@@ -1049,6 +1054,18 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 			}
 			append_c_link_object(mut prepared, object_path, active_language)
 			add_c_language_runtime_link_flags(mut prepared, flags, adjacent_language, target)
+		} else if has_race_hook && v_is_race_options_source(clean, stats.race_hook_source) {
+			// The options hook runs before TSan can handle instrumented calls.
+			stats.requests++
+			hook_plan := CObjectFlagPlan{
+				...compile_plan
+				common_flags: [...compile_plan.common_flags, '-fno-sanitize=thread', '-fno-lto',
+					'-DV_RACE_EARLY_INIT_OBJECT=1']
+			}
+			object_path := ensure_c_source_object(clean, 'c', &hook_plan, c_std, cxx_std, no_std,
+				pic_flag, target_args, target, c_compiler, use_platform_non_c_compiler,
+				uncached_dir, mut stats)!
+			append_c_link_object(mut prepared, object_path, active_language)
 		} else if !clean.starts_with('-') && clean.ends_with('.mm') {
 			stats.requests++
 			language := c_source_language(clean, active_language)
@@ -20096,6 +20113,10 @@ pub fn run(args []string) {
 				write_v_c_flags_dump(dump_c_flags, early_dumped_flags, cc_dir)
 			}
 			c_object_cache_stats.vroot = prefs.vroot
+			if race && !c_only && !is_o && generate_c_project.len == 0 {
+				c_object_cache_stats.race_hook_source = os.join_path(prefs.vroot, 'vlib', 'builtin',
+					'race_options.c')
+			}
 			c_object_cache_stats.retain_link_plan_signature = cache_state.manager.enabled
 			c_object_cache_stats.retain_link_plan_dependencies = unchanged_build_cache_enabled
 			assert_no_std_downgrade(prefs, c_compiler, no_std)
