@@ -122,9 +122,36 @@ pub fn (re &RE) get_group_list() []Re_group {
 * Matchers
 *
 ******************************************************************************/
+// literal_fastpath_ok reports whether the compiled program can be matched with
+// direct byte searches instead of the bytecode VM. Debug logging and flags that
+// alter byte matching still use the VM.
+@[inline]
+fn (re &RE) literal_fastpath_ok() bool {
+	return re.literal_only && re.debug == 0 && re.literal.len > 0
+		&& (re.flag & literal_flags_mask) == 0
+}
+
 // match_string Match the pattern with the in_txt string
 @[direct_array_access]
 pub fn (re &RE) match_string(in_txt string) (int, int) {
+	if re.literal_fastpath_ok() {
+		if in_txt.starts_with(re.literal) {
+			end := re.literal.len
+			ok, _ := re.check_anchors(in_txt, 0, end)
+			if ok {
+				return 0, end
+			}
+			return no_match_found, 0
+		}
+		// The VM reports how many bytes matched before the first mismatch as
+		// the end offset on failure, so keep that result identical here.
+		limit := if in_txt.len < re.literal.len { in_txt.len } else { re.literal.len }
+		mut k := 0
+		for k < limit && in_txt[k] == re.literal[k] {
+			k++
+		}
+		return no_match_found, k
+	}
 	unsafe {
 		start, mut end := re.match_base(in_txt.str, in_txt.len)
 		if end > in_txt.len {
@@ -144,6 +171,13 @@ pub fn (re &RE) match_string(in_txt string) (int, int) {
 
 // matches_string Checks if the pattern matches the in_txt string
 pub fn (re &RE) matches_string(in_txt string) bool {
+	if re.literal_fastpath_ok() {
+		if !in_txt.starts_with(re.literal) {
+			return false
+		}
+		ok, _ := re.check_anchors(in_txt, 0, re.literal.len)
+		return ok
+	}
 	start, _ := re.match_string(in_txt)
 	return start != no_match_found
 }
@@ -191,9 +225,31 @@ fn (mut re RE) find_imp(in_txt string) (int,int) {
 }
 */
 
+// find_literal searches a literal-only program starting at byte offset `from`,
+// checking the same anchors as the bytecode find loop.
+fn (mut re RE) find_literal(in_txt string, from int) (int, int) {
+	re.reset()
+	mut pos := in_txt.index_after_(re.literal, from)
+	for pos >= 0 {
+		end := pos + re.literal.len
+		ok, stop_scan := re.check_anchors(in_txt, pos, end)
+		if ok {
+			return pos, end
+		}
+		if stop_scan {
+			break
+		}
+		pos = in_txt.index_after_(re.literal, pos + 1)
+	}
+	return -1, -1
+}
+
 // find try to find the first match in the input string
 @[direct_array_access]
 pub fn (mut re RE) find(in_txt string) (int, int) {
+	if re.literal_fastpath_ok() {
+		return re.find_literal(in_txt, 0)
+	}
 	// old_flag := re.flag
 	// re.flag |= f_src  // enable search mode
 
@@ -238,6 +294,12 @@ pub fn (mut re RE) find(in_txt string) (int, int) {
 // find try to find the first match in the input string strarting from start index
 @[direct_array_access]
 pub fn (mut re RE) find_from(in_txt string, start int) (int, int) {
+	if start < 0 {
+		return -1, -1
+	}
+	if re.literal_fastpath_ok() {
+		return re.find_literal(in_txt, start)
+	}
 	old_flag := re.flag
 	// re.flag |= f_src // enable search mode
 
