@@ -147,6 +147,13 @@ fn (mut s Scanner) scan_all() {
 			}
 			continue
 		}
+		// skip `//` line comments up to the end of the line
+		if c == `/` && s.pos + 1 < s.text.len && s.text[s.pos + 1] == `/` {
+			for s.pos < s.text.len && s.text[s.pos] != `\n` {
+				s.pos++
+			}
+			continue
+		}
 		if is_name_alpha(c) {
 			name := s.create_ident()
 			if name == 'Module' {
