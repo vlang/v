@@ -20257,35 +20257,49 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			if storage_type := g.const_storage_type_from_node(g.a.nodes[int(base_id)]) {
 				base_type = storage_type
 			}
+			clean_base_type := map_str_clean_type(base_type)
 			if info := g.tc.index_overload_call_info(base_type, false) {
 				g.gen_index_overload_call(node, base_id, base_type, info)
 			} else if node.value == 'range' {
 				g.gen_slice_expr(node, base_id, base_type)
-			} else if base_type is types.Map {
-				c_key := g.map_key_temp_c_type(base_type.key_type)
-				c_val := g.value_c_type(base_type.value_type)
-				if unalias_type(base_type.value_type) is types.Map {
+			} else if clean_base_type is types.Map {
+				base_is_pointer := unalias_type(base_type) is types.Pointer
+				c_key := g.map_key_temp_c_type(clean_base_type.key_type)
+				c_val := g.value_c_type(clean_base_type.value_type)
+				if unalias_type(clean_base_type.value_type) is types.Map {
 					map_tmp := g.tmp_name()
 					value_tmp := g.tmp_name()
 					zero_tmp := g.tmp_name()
 					// Keep the allocating map default behind the missing-key branch.
-					g.write('(*({ map* ${map_tmp} = &((map[]){')
+					g.write('(*({ map* ${map_tmp} = ')
+					if !base_is_pointer {
+						g.write('&((map[]){')
+					}
 					g.gen_expr(base_id)
-					g.write('}[0]); void* ${value_tmp} = map__get_check(${map_tmp}, &(${c_key}[]){')
+					if !base_is_pointer {
+						g.write('}[0])')
+					}
+					g.write('; void* ${value_tmp} = map__get_check(${map_tmp}, &(${c_key}[]){')
 					g.gen_expr(g.a.child(node, 1))
 					g.write('}); ${c_val} ${zero_tmp}; if (!${value_tmp}) { ${zero_tmp} = ')
-					g.gen_default_value_for_type(base_type.value_type)
+					g.gen_default_value_for_type(clean_base_type.value_type)
 					g.write('; ${value_tmp} = &${zero_tmp}; } (${c_val}*)${value_tmp}; }))')
 					return
 				}
 				// The map expression may be a value-returning call. Put it in a compound
 				// literal so C can take a stable address for the duration of map__get.
-				g.write('(*(${c_val}*)map__get(&((map[]){')
+				g.write('(*(${c_val}*)map__get(')
+				if !base_is_pointer {
+					g.write('&((map[]){')
+				}
 				g.gen_expr(base_id)
-				g.write('}[0]), &(${c_key}[]){')
+				if !base_is_pointer {
+					g.write('}[0])')
+				}
+				g.write(', &(${c_key}[]){')
 				g.gen_expr(g.a.child(node, 1))
 				g.write('}, ')
-				g.gen_default_value_addr_for_type(base_type.value_type)
+				g.gen_default_value_addr_for_type(clean_base_type.value_type)
 				g.write('))')
 			} else if g.gen_index_operator_get_call(node) {
 				return
