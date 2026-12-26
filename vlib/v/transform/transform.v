@@ -24794,6 +24794,14 @@ fn (mut t Transformer) transform_call_expr(id NodeId, node Node) NodeId {
 	outer_writebacks := t.mut_optional_call_writebacks
 	t.mut_optional_call_writebacks = []NodeId{}
 	result := t.transform_call_expr_inner(id, node)
+	if !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree && result >= 0
+		&& (t.fn_value_call_return_type(node) != none || t.interface_method_call_decl(node) != none) {
+		ret_type := t.node_type(result)
+		if ret_type != 0 && t.tc.ownership_type_requires_destruction(t.tc.parse_type(ret_type))
+			&& t.fn_value_call_arg_may_alias_local(node, ret_type) {
+			return t.make_compiler_default_borrowed_clone_value(result, ret_type, true)
+		}
+	}
 	writebacks := t.mut_optional_call_writebacks
 	t.mut_optional_call_writebacks = outer_writebacks
 	if writebacks.len == 0 { return result }
