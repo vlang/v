@@ -105,14 +105,19 @@ fn test_freestanding_linux_fabs_c_abi_preserves_magnitude_bits() ! {
 	os.mkdir_all(work)!
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(@VEXEROOT, 'vlib', 'v', 'compiler_tests', 'testdata', 'freestanding_fabs', 'main.c.v')
-	for optimized in [false, true] {
-		binary := os.join_path(work, 'probe')
+	modes := [false, true]
+	binaries := modes.map(os.join_path(work, 'probe_${it}'))
+	mut jobs := []thread os.Result{}
+	for i, optimized in modes {
 		mut command := [@VEXE, '-no-retry-compilation', '-freestanding', '-gc', 'none', '-cc',
-			cc, '-o', binary, source]
+			cc, '-o', binaries[i]]
 		if optimized { command << '-prod' }
-		compiled := os.exec(command)
-		assert compiled.exit_code == 0, compiled.output
-		run := os.exec([binary])
+		command << source
+		jobs << spawn os.exec(command)
+	}
+	for i, compiled in jobs.wait() {
+		assert compiled.exit_code == 0, 'prod=${modes[i]}: ${compiled.output}'
+		run := os.exec([binaries[i]])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'freestanding Linux fabs C ABI passed'
 	}
@@ -126,40 +131,33 @@ fn test_freestanding_memory_primitives_and_generated_aligned_storage() ! {
 	os.mkdir_all(work)!
 	defer { os.rmdir_all(work) or {} }
 	source := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'freestanding_memory', 'main.c.v')
-	for role in ['plain', 'vlibc', 'prod', 'c23'] {
-		program := os.join_path(work, role)
+	roles := ['plain', 'vlibc', 'prod', 'c23']
+	binaries := roles.map(os.join_path(work, it))
+	mut jobs := []thread os.Result{}
+	for i, role in roles {
 		mut command := [@VEXE, '-no-retry-compilation', '-cc', 'clang', '-freestanding', '-o',
-			program]
+			binaries[i]]
 		if role in ['vlibc', 'prod'] { command << ['-d', 'vlibc'] }
 		if role == 'prod' { command << '-prod' }
 		// gnu2x is also accepted by Clang versions predating the gnu23 spelling.
 		if role == 'c23' { command << ['-cflags', '-std=gnu2x'] }
 		command << source
-		built := os.exec(command)
+		jobs << spawn os.exec(command)
+	}
+	for i, built in jobs.wait() {
+		role := roles[i]
 		assert built.exit_code == 0, '${role}: ${built.output}'
-		ran := os.exec([program])
+		ran := os.exec([binaries[i]])
 		assert ran.exit_code == 0, '${role}: ${ran.output}'
 		assert ran.output == 'freestanding memory passed\n', ran.output
+		if role == 'plain' {
+			// The allocation failure handler must exit without allocating another panic message.
+			oom := os.exec([binaries[i], 'oom'])
+			assert oom.exit_code == 1, oom.output
+			assert oom.output.contains('memory allocation failure'), oom.output
+			assert oom.output.count('memory allocation failure') == 1, oom.output
+		}
 	}
-}
-
-fn test_freestanding_allocation_failure_does_not_allocate_a_panic_message() ! {
-	$if !linux || (!amd64 && !arm64) {
-		return
-	}
-	work := os.join_path(os.vtmp_dir(), 'freestanding_oom_${os.getpid()}')
-	os.mkdir_all(work)!
-	defer { os.rmdir_all(work) or {} }
-	source := os.join_path(work, 'oom.v')
-	os.write_file(source, 'fn main() { unsafe { malloc(-1) } }')!
-	program := os.join_path(work, 'oom')
-	built := os.exec([@VEXE, '-no-retry-compilation', '-cc', 'clang', '-freestanding', '-o', program,
-		source])
-	assert built.exit_code == 0, built.output
-	ran := os.exec([program])
-	assert ran.exit_code == 1, ran.output
-	assert ran.output.contains('memory allocation failure'), ran.output
-	assert ran.output.count('memory allocation failure') == 1, ran.output
 }
 
 fn test_freestanding_real_path_matches_hosted_filesystem_resolution() ! {
