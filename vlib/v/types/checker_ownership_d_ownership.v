@@ -4216,13 +4216,13 @@ fn (mut tc TypeChecker) ownership_return_clones_borrowing_guard(name string, exp
 // or projects from, a value that an -autofree closure captured. The closure context keeps
 // owning its captures across calls, and the caller frees the result.
 fn (mut tc TypeChecker) ownership_return_clones_closure_capture(name string, expr_id flat.NodeId) bool {
-	if !tc.autofree_mode || name == '' {
+	if name == '' {
 		return false
 	}
 	mut st := tc.ownership_state()
 	root := name.all_before('.').all_before('[')
-	if '${st.cur_fn}\x01${root}' !in st.closure_captures || root in st.owned_vars
-		|| name in st.owned_vars {
+	if '${st.cur_fn}\x01${root}' !in st.closure_captures || name in st.owned_vars
+		|| (tc.autofree_mode && root in st.owned_vars) {
 		return false
 	}
 	id := tc.ownership_unwrap_expr(expr_id)
@@ -23822,6 +23822,10 @@ fn (mut tc TypeChecker) ownership_mark_index_move_read_in(id flat.NodeId, name s
 		if tc.autofree_mode && tc.ownership_autofree_clone_index_read(id) {
 			return
 		}
+		if tc.ownership_name_is_closure_capture(name)
+			&& tc.ownership_expr_is_borrowed_projection(id) {
+			return
+		}
 		tc.ownership_state().index_move_reads[int(id)] = true
 		if tc.autofree_mode {
 			mut seen := map[u32]bool{}
@@ -25356,6 +25360,11 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		return false
 	}
 	is_index := node.kind == .index && node.value != 'range' && node.children_count > 0
+	// A closure context keeps its captured containers across calls, so a value read
+	// from one cannot be moved out of its slot.
+	if is_index && tc.ownership_name_is_closure_capture(tc.ownership_expr_ident_name(clean_id)) {
+		return tc.ownership_type_requires_destruction(tc.ownership_projection_value_type(clean_id))
+	}
 	is_deref := node.kind == .prefix && node.op == .mul && node.children_count > 0
 	// In autofree a map keeps owning its slots, so a value read from one is a copy of
 	// storage that the map still destroys: it must be cloned or rejected, never released

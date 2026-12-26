@@ -7938,3 +7938,71 @@ fn main() {
 	assert ok.exit_code == 0, ok.output
 	assert ok.output.trim_space().split_into_lines() == ['step 2', 'step 1'], ok.output
 }
+
+// #36247: reading an element of a captured array or map in a closure must not
+// empty the closure context's container across calls.
+fn test_ownership_closure_capture_element_read() {
+	v3_bin := ownership_compiler
+	ok := run_ownership_check(v3_bin, 'closure_capture_element_read', "
+struct Item {
+	tags []int
+}
+
+fn count(a []int) int {
+	return a.len
+}
+
+fn array_read() {
+	rows := [[1, 2], [3]]
+	row := fn [rows] (i int) []int {
+		return rows[i]
+	}
+	assert row(0) == [1, 2]
+	assert row(0) == [1, 2]
+}
+
+fn map_read() {
+	m := {'a': [7, 8]}
+	get := fn [m] () []int {
+		return m['a']
+	}
+	assert get() == [7, 8]
+	assert get() == [7, 8]
+}
+
+fn struct_element_read() {
+	items := [Item{[4, 5]}]
+	item := fn [items] () Item {
+		return items[0]
+	}
+	assert item().tags == [4, 5]
+	assert item().tags == [4, 5]
+}
+
+fn local_and_call_read() {
+	rows := [[1, 2], [3]]
+	local := fn [rows] () []int {
+		t := rows[0]
+		return t
+	}
+	assert local() == [1, 2]
+	assert local() == [1, 2]
+	mut total := 0
+	for _ in 0 .. 2 {
+		total += count(local())
+	}
+	assert total == 4
+}
+
+fn main() {
+	array_read()
+	map_read()
+	struct_element_read()
+	local_and_call_read()
+}
+")
+	assert ok.exit_code == 0, ok.output
+	binary := os.join_path(ownership_work_dir, 'closure_capture_element_read', 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([binary])
+	assert run.exit_code == 0, run.output
+}
