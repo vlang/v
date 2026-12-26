@@ -294,6 +294,80 @@ pub fn cycle(a string, b string, c string) bool
 	}
 }
 
+fn test_string_slices_keep_known_lengths_for_comparisons() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn ordered(a string, b string) bool
+	requires a.len >= 5 && b.len >= 5 && a[1] == b[1] && a[2] < b[2]
+	ensures result
+{
+	return a[1..5] < b[1..5]
+}
+pub fn nested(a string, b string) {
+	if a.len >= 5 && b.len >= 5 && a[2] != b[2] {
+		x := a[..5]
+		y := b[..5]
+		assert x[1..] != y[1..]
+	}
+}
+pub fn chain(a string, b string, p string, q string) {
+	if a.len >= 4 && b.len >= 4 {
+		x := a[..4]
+		y := b[..4]
+		if p <= x && x < y && y <= q { assert p < q }
+		if p == x && x != y && y == q { assert p != q }
+		if p <= x && x < 'abaz' && 'abaz' <= q { assert p < q }
+	}
+}
+pub fn edges() {
+	assert 'xaabz'[1..] < 'xabaz'[1..]
+	assert 'aabz'[..] < 'abaz'[..]
+	assert 'abc'[2..2] == 'def'[..0]
+	assert 'abca'[..3] == 'abcb'[..3]
+}"
+	for bits in [32, 64] {
+		program := generate_partial('slices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 8
+		assert program.obligations.any(it.description.starts_with('postcondition'))
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_slice_comparisons_preserve_counterexamples_and_bounds() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn unchecked(a string) {
+	_ = a[..4]
+}
+pub fn earlier(a string, b string) {
+	if a.len >= 4 && b.len >= 4 && a[1] < b[1] {
+		assert a[..4] < b[..4]
+	}
+}
+pub fn dynamic(s string, i int) {
+	if s.len > 2 && i > 0 && i <= s.len { assert s[..i] == s[..] }
+}
+pub fn outside() {
+	assert 'abca'[..3] != 'abcb'[..3]
+}"
+	for bits in [32, 64] {
+		program := generate_partial('slices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.description.starts_with('assertion')
+			|| (it.function_name == 'unchecked' && it.description.starts_with('slice bounds are in range')))
+		assert goals.len == 4
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status == .disproved, '${goal.description}: ${result.detail}'
+			if goal.function_name == 'outside' {
+				assert result.detail.contains('= false (bool)'), result.detail
+			}
+		}
+	}
+}
+
 fn test_symbolic_string_comparisons() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn choose(c bool, x string, y string) {

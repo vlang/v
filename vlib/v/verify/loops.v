@@ -259,7 +259,7 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			g.unmodeled_loop(node, key, value_id, owner_id, sliced, body, mut state)!
 			return
 		}
-		_, length := g.slice_range(owner, source, mut state)!
+		_, length, _ := g.slice_range(owner, source, mut state)!
 		g.uses_arrays = true
 		g.iterate_array(node, key, value_id, Value{
 			typ:          .array
