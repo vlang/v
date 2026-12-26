@@ -26656,7 +26656,7 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 		}
 		return '${location}error: operator `${op}` is not supported by the V3 ${backend} backend'
 	}
-	if node.kind == .defer_result {
+	if node.kind == .defer_result && backend != 'arm64' {
 		location := if source_pos := a.source_position(node.pos) {
 			'${source_pos}: '
 		} else {
