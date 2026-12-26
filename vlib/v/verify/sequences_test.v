@@ -294,6 +294,104 @@ pub fn cycle(a string, b string, c string) bool
 	}
 }
 
+fn test_string_literal_and_slice_loop_bytes() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn shifted(s string) {
+	if s.len < 1 { return }
+	for i, c in s[1..] { assert c == s[i + 1] }
+}
+pub fn dynamic(s string, lo int, hi int) {
+	if lo < 0 || lo > hi || hi > s.len { return }
+	for i, c in s[lo..hi] { assert c == s[lo + i] }
+}
+pub fn nested(s string) {
+	if s.len < 5 { return }
+	for i, c in s[1..5][1..3] { assert c == s[i + 2] }
+}
+pub fn replace() {
+	mut s := 'abc'
+	mut sum := 0
+	for i, c in s[1..] {
+		sum += int(c)
+		if i == 0 { s = 'xyz' }
+	}
+	assert sum == 197
+}
+pub fn bytes() {
+	mut sum := 0
+	for i, c in 'aé' {
+		if i == 0 { continue }
+		sum += int(c)
+	}
+	assert sum == 364
+	for c in 'x\\x00ab'[1..] {
+		assert c == 0
+		break
+	}
+	for _ in '' { assert false }
+}"
+	for bits in [32, 64] {
+		program := generate_partial('string_loops.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['shifted', 'dynamic', 'nested', 'replace', 'bytes'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_string_loop_counterexamples_and_bounds() ! {
+	config := sequence_solver() or { return }
+	source := "pub fn offset(s string) {
+	if s.len < 3 { return }
+	for i, c in s[1..3] {
+		if i == 1 { assert c == s[1] }
+	}
+}
+pub fn unchecked(s string) {
+	for _ in s[..1] {}
+}
+pub fn past(s string, lo int, hi int) {
+	if lo < 0 || lo > hi || hi > s.len { return }
+	for i, _ in s[lo..hi] { _ = s[lo + i + 1] }
+}
+pub fn literal() {
+	for i, c in 'é' { if i == 1 { assert c == 195 } }
+}
+pub fn replaced() {
+	mut s := 'abc'
+	for i, c in s[1..3] {
+		s = 'xyz'
+		if i == 1 { assert c == s[i + 1] }
+	}
+}"
+	for bits in [32, 64] {
+		program := generate_partial('string_loops.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := match goal.function_name {
+					'unchecked' { 'slice bounds are in range' }
+					'past' { 'element index is in bounds' }
+					else { 'assertion:' }
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['literal', 'offset', 'past', 'replaced', 'unchecked']
+	}
+}
+
 fn test_string_slices_keep_known_lengths_for_comparisons() ! {
 	config := sequence_solver() or { return }
 	source := "pub fn ordered(a string, b string) bool

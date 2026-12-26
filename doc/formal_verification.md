@@ -753,8 +753,14 @@ or that has an array or map literal in a field, which V builds first.
 
 Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
 length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes, and `for c in s`
-visits the bytes of an immutable string. Equality and inequality are exact when one byte
-length is known and at most 256 or both operands are ordinary string literals. Otherwise,
+visits the bytes of an immutable string. A loop over a string literal also visits its
+UTF-8 bytes. A loop over a checked string slice captures its bytes before the first
+iteration. For example, the first byte in `for i, c in s[1..]` has index `i == 0` and
+value `s[1]` from before the loop. Reassigning the source or changing a bound in the
+loop body leaves the captured bytes unchanged.
+
+Equality and inequality are exact when one byte length is known and at most 256 or both
+operands are ordinary string literals. Otherwise,
 the solver can disprove equality by finding a length difference or any in-bounds byte that
 differs. This lets it prove, for example, that `s[..] == s`. Different lengths or different
 first or last bytes also establish inequality.
@@ -1081,9 +1087,10 @@ every iteration, also for a mutable array that the body writes or reassigns, as 
 [a, b]` loops over the literal, and `for x in f()` over a call result, which V evaluates once,
 also with `!` or an `or` block. An unmodeled local, constant or field of an array type is read the
 same way when the body cannot write memory. When the body can write memory, the elements of a call
-result are unknown, since its buffer can be shared. `for x in a[i..j]` loops over a slice, which V
-also evaluates once; its bounds are checked and must not write memory, its length is exact, and
-its elements are unknown. `for k, v in m` over an unmodeled map binds a key and a value of unknown
+result are unknown, since its buffer can be shared. V evaluates the slice in
+`for x in a[i..j]` once. The verifier checks its bounds, which must not write memory,
+and tracks its length. For an array slice the elements are unknown because the buffer
+can be shared. `for k, v in m` over an unmodeled map binds a key and a value of unknown
 contents in every iteration, for an unknown number of entries; when the body can write memory,
 every iteration reads that number again. `r == nil` for a reference is unknown.
 

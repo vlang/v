@@ -619,6 +619,12 @@ fn (mut w Witness) assign(index int, wanted Word) bool {
 		w.values[node.op] = wanted
 		return true
 	}
+	// A 32-bit slice length takes the low bits of a 64-bit difference.
+	// Try zero for the discarded bits and check the full condition as usual.
+	if node.op == 'extract' && node.second == 0 {
+		inner := w.value(children[0])
+		return w.assign(children[0], wanted.extended(inner.width, false))
+	}
 	match node.op {
 		'ite' {
 			return w.assign(if w.holds(children[0]) { children[1] } else { children[2] }, wanted)

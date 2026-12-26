@@ -701,6 +701,10 @@ fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
 	if value.typ == .array { return g.array_view(node, value, mut state) }
 	if value.typ != .text { return g.failure(node, 'slicing requires an array or a string') }
 	start, length, known := g.slice_range(node, value, mut state)!
+	return g.string_slice_value(node, value, start, length, known)
+}
+
+fn (mut g Generator) string_slice_value(node &flat.Node, value Value, start string, length string, known int) !Value {
 	if value.text_parts + 1 > max_text_parts {
 		// A long chain of slices keeps the length and forgets the bytes.
 		return g.text_of_length(length)
