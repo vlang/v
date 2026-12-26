@@ -1957,6 +1957,11 @@ pub fn (mut tc TypeChecker) check_semantics_opt(want_parallel bool) bool {
 	// A negative answer must not rescan the program in every disposable fork.
 	tc.comptime_methods_loop_exists()
 	tc.timing_profile('  [ttime]   ck preflights    ${f64(pfsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
+	$if ownership ? {
+		if tc.autofree_mode && tc.errors.len == error_count {
+			tc.ownership_settle_return_summaries(want_parallel && !checker_serial_only())
+		}
+	}
 	if !want_parallel || checker_serial_only() {
 		if tc.scope_parallel_check_workers {
 			tc.check_semantics_scoped_serial()
