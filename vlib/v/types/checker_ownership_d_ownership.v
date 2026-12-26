@@ -400,6 +400,14 @@ mut:
 	// sliced_array_frees has the callee of each `rows.free()` that drops the elements also when
 	// `rows` was sliced (see ownership_prepare_array_free).
 	sliced_array_frees map[int]bool
+	// moved_branch_results has the identifier that ends each branch whose scope keeps that
+	// local alive for the result (see ownership_scope_moves_result).
+	moved_branch_results map[int]bool
+	// conditional_result_moves and conditional_result_borrows are set while collecting a
+	// conditional: a branch gave it a local from moved_branch_results, or yields a value that
+	// belongs to something else (see ownership_conditional_result_is_mixed).
+	conditional_result_moves   bool
+	conditional_result_borrows bool
 	// append_element_move_sources records, per append RHS node, the source
 	// storage whose elements the append moved into the destination. Lowering
 	// empties that source so its cleanup cannot release the transferred elements.
@@ -2294,9 +2302,15 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 	index := st.drop_scope_counts[frame.cur_fn] or { 0 }
 	st.drop_scope_counts[frame.cur_fn] = index + 1
 	mut entries := []OwnershipDropEntry{}
+	moved_result := tc.ownership_scope_moves_result(frame.scope_id)
 	for i := frame.decl_order.len; i > 0; i-- {
 		name := frame.decl_order[i - 1]
 		if entry := tc.ownership_live_drop_entry_in_scope(name, true) {
+			if name == moved_result {
+				tail := tc.ownership_unwrap_expr(tc.branch_tail_expr_id(frame.scope_id))
+				st.moved_branch_results[int(tail)] = true
+				continue
+			}
 			entries << entry
 		} else if tc.autofree_mode && st.moved_assoc_base_owners.len > 0 {
 			if move := st.moved_vars[name] {
@@ -18569,6 +18583,10 @@ fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rh
 	mut moved_sources := []OwnershipConditionalMoveSource{}
 	prev_root := tc.ownership_state().conditional_result_root
 	tc.ownership_state().conditional_result_root = cond_id
+	prev_moves := tc.ownership_state().conditional_result_moves
+	prev_borrows := tc.ownership_state().conditional_result_borrows
+	tc.ownership_state().conditional_result_moves = false
+	tc.ownership_state().conditional_result_borrows = false
 	prev_copied := tc.ownership_state().copied_conditional_result
 	// `x := if c { a } else { b }; return x` returns a copy, as `x := a; return x` does.
 	tc.ownership_state().copied_conditional_result = tc.autofree_mode
@@ -18576,6 +18594,9 @@ fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rh
 		&& tc.ownership_type_requires_destruction(lhs_type)
 		&& tc.ownership_local_is_returned(flat.NodeId(tc.cur_fn_node_id), lhs_name)
 	mut marked := tc.ownership_collect_conditional_result(lhs_name, cond_id, lhs_type, pos, mut moved_sources)
+	mixed := tc.ownership_conditional_result_is_mixed()
+	tc.ownership_state().conditional_result_moves = prev_moves
+	tc.ownership_state().conditional_result_borrows = prev_borrows
 	tc.ownership_state().copied_conditional_result = prev_copied
 	tc.ownership_state().conditional_result_root = prev_root
 	for move in moved_sources {
@@ -18584,6 +18605,13 @@ fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rh
 		tc.ownership_move_var(move.source, target_name, pos, false, '', true)
 		tc.ownership_mark_owned(target_name, tc.ownership_type_for_var(move.source, lhs_type), pos)
 		marked = true
+	}
+	if mixed {
+		mut st := tc.ownership_state()
+		st.owned_vars.delete(lhs_name)
+		st.owned_var_types.delete(lhs_name)
+		tc.ownership_clear_descendant_state(lhs_name)
+		marked = false
 	}
 	if marked {
 		if tc.ownership_type_is_owned(lhs_type) || tc.ownership_type_requires_destruction(lhs_type) {
@@ -18946,7 +18974,28 @@ fn (mut tc TypeChecker) ownership_note_borrowed_interface_unwrap(source flat.Nod
 	tc.ownership_state().borrowed_projection_actions[int(id)] = .clone_value
 }
 
+// ownership_collect_expr_result marks `lhs_name` as the owner of the value that the branch tail
+// `expr_id` gives a conditional, and notes a branch whose value belongs to something else.
 fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id flat.NodeId, lhs_type Type, pos flat.NodeId, mut moved_sources []OwnershipConditionalMoveSource) bool {
+	marked := tc.ownership_collect_branch_value(lhs_name, expr_id, lhs_type, pos, mut moved_sources)
+	if !marked && !tc.ownership_branch_value_has_no_owner(expr_id, lhs_type) {
+		tc.ownership_state().conditional_result_borrows = true
+	}
+	return marked
+}
+
+// ownership_branch_value_has_no_owner reports whether the branch tail `expr_id` yields nothing
+// that another owner could free: a fresh literal, `none`, or no value at all.
+fn (tc &TypeChecker) ownership_branch_value_has_no_owner(expr_id flat.NodeId, lhs_type Type) bool {
+	id := tc.ownership_sum_wrapped_value(expr_id, lhs_type)
+	if !tc.valid_node_id(id) {
+		return true
+	}
+	return tc.a.node(id).kind in [.array_literal, .array_init, .map_init, .struct_init, .none_expr,
+		.return_stmt, .break_stmt, .continue_stmt] || tc.resolve_type(id) is Void
+}
+
+fn (mut tc TypeChecker) ownership_collect_branch_value(lhs_name string, expr_id flat.NodeId, lhs_type Type, pos flat.NodeId, mut moved_sources []OwnershipConditionalMoveSource) bool {
 	if !tc.valid_node_id(expr_id) {
 		return false
 	}
@@ -19070,6 +19119,13 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 			ownership_add_conditional_move_source(mut moved_sources, name, '')
 			return true
 		}
+		// The scope of the branch gave its local to the result (see
+		// ownership_scope_moves_result).
+		if tc.ownership_state().moved_branch_results[int(id)] {
+			tc.ownership_state().conditional_result_moves = true
+			tc.ownership_mark_owned(lhs_name, source_type, pos)
+			return true
+		}
 		// Under `-autofree` a branch that yields a parameter (or a field of a by-value
 		// parameter) or another name the function doesn't own gives the result its own
 		// copy, so dropping the result doesn't free the caller's value.
@@ -19079,6 +19135,15 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 			&& tc.ownership_autofree_clone_branch_name(expr_id, id, source_type) {
 			tc.ownership_mark_owned(lhs_name, source_type, pos)
 			return true
+		}
+		// A by-value argument or global can have a destructor even when the
+		// conditional does not own it. A failed copy must stay a borrow.
+		if tc.autofree_mode && node.kind == .ident && name !in tc.ownership_state().owned_vars
+			&& (tc.ownership_reads_visible_value_parameter(id)
+			|| tc.ownership_prescan_reads_global(id, name))
+			&& tc.ownership_type_requires_destruction(source_type)
+			&& !tc.ownership_autofree_value_can_be_copied(id, source_type) {
+			return false
 		}
 		if tc.ownership_store_clones_moved_local(lhs_name, expr_id, name, pos) {
 			return true
@@ -19217,6 +19282,36 @@ fn (mut tc TypeChecker) ownership_autofree_clone_branch_name(expr_id flat.NodeId
 	st.borrowed_projection_actions[int(expr_id)] = .clone_value
 	st.borrowed_projection_actions[int(id)] = .clone_value
 	return true
+}
+
+// ownership_scope_moves_result returns the local that the block or match branch `scope_id`
+// gives as its value, if the value cannot be cloned. The result then takes over the storage
+// of the local, so the scope must not drop it.
+fn (mut tc TypeChecker) ownership_scope_moves_result(scope_id flat.NodeId) string {
+	if !tc.autofree_mode || tc.ownership_cur_fn_is_manualfree()
+		|| tc.a.node(scope_id).kind !in [.block, .match_branch]
+		|| tc.direct_parent_kind(scope_id) !in [.if_expr, .match_stmt, .or_expr] {
+		return ''
+	}
+	tail := tc.ownership_unwrap_expr(tc.branch_tail_expr_id(scope_id))
+	if !tc.valid_node_id(tail) || tc.a.node(tail).kind != .ident {
+		return ''
+	}
+	typ := tc.resolve_type(tail)
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_autofree_value_can_be_copied(tail, typ) {
+		return ''
+	}
+	return tc.a.node(tail).value
+}
+
+// ownership_conditional_result_is_mixed reports whether the conditional that was just
+// collected yields the moved local of one branch and a borrowed value of another, such as a
+// parameter or a global. Its type has no clone, so the result cannot own both: it stays a
+// borrow, which leaks the moved local but never frees the storage of another owner.
+fn (tc &TypeChecker) ownership_conditional_result_is_mixed() bool {
+	st := tc.ownership
+	return st != unsafe { nil } && st.conditional_result_moves && st.conditional_result_borrows
 }
 
 // ownership_type_has_uncloned_drop reports whether a value of type `typ` holds a struct with
@@ -21168,8 +21263,25 @@ fn (mut tc TypeChecker) ownership_move_conditional_return_sources(fn_name string
 		&& tc.ownership_type_is_string(tc.resolve_type(cond_id))
 		&& (slot_idx in (st.ownership_fn_return_slots[fn_name] or { []int{} })
 			|| tc.ownership_fn_literal_node(fn_name) != none)
+	prev_moves := st.conditional_result_moves
+	prev_borrows := st.conditional_result_borrows
+	st.conditional_result_moves = false
+	st.conditional_result_borrows = false
 	mut marked := tc.ownership_collect_conditional_result(tmp_name, cond_id, tc.resolve_type(cond_id), pos, mut moved_sources)
+	mixed := tc.ownership_conditional_result_is_mixed()
+	st.conditional_result_moves = prev_moves
+	st.conditional_result_borrows = prev_borrows
 	st.copied_conditional_result = prev_copied
+	if mixed {
+		// The callers must not free a result that can be the storage of another owner.
+		for move in moved_sources {
+			tc.ownership_reject_global_move(move.source, pos, fn_name, true)
+			tc.ownership_move_var_result(move.source, fn_name, pos, true, fn_name, false)
+		}
+		tc.ownership_clear_temp_storage(tmp_name)
+		tc.ownership_flush_value_branch_moves()
+		return false
+	}
 	for move in moved_sources {
 		tc.ownership_reject_global_move(move.source, pos, fn_name, true)
 		if tc.ownership_move_var_result(move.source, fn_name, pos, true, fn_name, false) {
