@@ -822,6 +822,7 @@ fn tick(mut s State) {
 		wrapper := os.join_path(root, 'compiler')
 		next := os.join_path(root, 'next')
 		early := os.join_path(root, 'early')
+		resave := os.join_path(root, 'resave')
 		os.cp(compiler, wrapper)!
 		os.chmod(wrapper, 0o700)!
 		result := os.exec(['env', 'VFLAGS=-enable-globals', 'VJOBS=2', wrapper, '-gc', 'none',
@@ -830,6 +831,7 @@ fn tick(mut s State) {
 		assert result.exit_code == 0, result.output
 		os.rm(wrapper)!
 		// Hold the compiler at startup until the watcher notices the edit.
+		// For a repeat save, wait for the watcher to acknowledge the parse marker.
 		// The output path immediately precedes the project path in live_args.
 		// The reload compiler must keep the build directory and options
 		// even when the application starts elsewhere with different settings.
@@ -845,6 +847,15 @@ done
 fi
 ' +
 			'VEXE=${os.quoted_path(compiler)} ${os.quoted_path(compiler)} "\$@"\n' +
+			'if test -f ${os.quoted_path(resave)}; then rm ${os.quoted_path(resave)}\n' +
+			r'for arg do output=$previous; previous=$arg; done
+i=0
+while test -d "$output.parsed" && test "$i" -lt 100; do
+    sleep 0.05
+    i=$((i+1))
+done
+' +
+			'touch ${os.quoted_path(path)}\nfi\n' +
 			'if test -f ${os.quoted_path(next)}; then mv ${os.quoted_path(next)} ${os.quoted_path(path)}; fi\n')!
 		os.chmod(wrapper, 0o700)!
 		mut process := os.new_process('/bin/sh')
@@ -861,6 +872,10 @@ fi
 		edited := source.replace('    C.getpgrp()\n', '')
 		for expected in ['before', 'sources unchanged', 'rebuild failed', 'after',
 			'incompatible program layout or imports', 'again', 'latest'] {
+			start := (os.read_file(log) or { '' }).len
+			if expected == 'again' {
+				os.write_file(resave, '')!
+			}
 			match expected {
 				'before' {}
 				'sources unchanged' {
@@ -889,6 +904,10 @@ fi
 			}
 			contents := os.read_file(log) or { '' }
 			assert contents.contains(expected), contents
+			if expected == 'again' {
+				assert !os.exists(resave)
+				assert contents[start..].count('[live] rebuilding') == 1, contents
+			}
 			if expected == 'latest' {
 				assert contents.contains('[live] cancelled obsolete build'), contents
 				assert contents.count('[live] installed') == 3, contents

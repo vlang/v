@@ -216,7 +216,9 @@ fail:
 // ask it to stop at a stage boundary without interrupting cache writes.
 static int wait_for_build(pid_t pid, const char *path, int *status) {
     int pending = 0;
-    char cancel[160];
+    int parsed = 0;
+    char cancel[160], marker[160];
+    snprintf(marker, sizeof marker, "%s.parsed", path);
     int queue = kqueue();
     if (queue >= 0) {
         struct kevent event;
@@ -224,7 +226,17 @@ static int wait_for_build(pid_t pid, const char *path, int *status) {
         if (kevent(queue, &event, 1, NULL, 0, NULL) == 0) {
             const struct timespec timeout = {0, 200000000};
             while (kevent(queue, NULL, 0, &event, 1, &timeout) == 0) {
-                if (!changed()) continue;
+                // A transient edit during parsing could have been undone. Only
+                // trust matching bytes after a clean scan following parsing.
+                int ready = !parsed && access(marker, F_OK) == 0;
+                if (!changed()) {
+                    if (ready) {
+                        parsed = 1;
+                        rmdir(marker);
+                    }
+                    continue;
+                }
+                if (parsed && content_changed() == 0) continue;
                 pending = 1;
                 snprintf(cancel, sizeof cancel, "%s.cancel", path);
                 mkdir(cancel, 0700);
@@ -237,7 +249,8 @@ static int wait_for_build(pid_t pid, const char *path, int *status) {
     do { done = waitpid(pid, status, 0); } while (done < 0 && errno == EINTR);
     if (pending) rmdir(cancel);
     if (done != pid) *status = -1;
-    return pending || changed();
+    if (!parsed) rmdir(marker);
+    return pending || (changed() && (!parsed || content_changed() != 0));
 }
 
 static void *watch_sources(void *unused) {
@@ -254,8 +267,6 @@ static void *watch_sources(void *unused) {
         }
         // Wait for a quiet interval across multi-file saves.
         do { usleep(100000); } while (changed());
-        // During compilation timestamps alone invalidate the result. The
-        // compiler might have seen a transient edit that was later undone.
         int dirty = content_changed();
         if (dirty < 0) {
             if (pending >= 0) fprintf(stderr, "[live] waiting for readable sources\n");

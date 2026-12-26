@@ -16560,8 +16560,12 @@ pub fn run(args []string) {
 			return
 		}
 	}
-	if arm64_patch && arm64_live_cancelled(bin_file) {
-		return
+	if arm64_patch {
+		if arm64_live_cancelled(bin_file) {
+			return
+		}
+		// Without this marker the watcher conservatively retries on every save.
+		os.mkdir(bin_file + '.parsed') or {}
 	}
 	// The stages from here on rewrite the tree.
 	a.drop_directive_scan_index()
