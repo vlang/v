@@ -988,8 +988,36 @@ fn vgc_sweep_finish() {
 // Uses GOGC logic: trigger when heap grows to (1 + GOGC/100) * marked
 fn vgc_update_trigger() {
 	marked := C.vgc_atomic_load_u64(&vgc_heap.heap_marked)
-	goal := vgc_heap_goal(marked, vgc_heap.gc_percent, vgc_heap.gc_min_heap)
+	if !vgc_heap.gc_floor_pinned {
+		vgc_heap.gc_floor = vgc_adapt_floor(vgc_heap.gc_floor, marked, vgc_heap.gc_min_heap)
+	}
+	goal := vgc_heap_goal(marked, vgc_heap.gc_percent, vgc_heap.gc_floor)
 	C.vgc_atomic_store_u64(&vgc_heap.next_gc, goal)
+}
+
+// vgc_adapt_floor moves the effective minimum threshold `floor` after a collection
+// that marked `marked` bytes, following the live heap: it doubles (up to `cap`, the
+// configured minimum threshold) while the live heap grows into the floor, and halves
+// (down to vgc_floor_min, and never below four times the live heap) while the live
+// heap stays far below the floor. Between a quarter and a half of the floor it does
+// not move, so it cannot oscillate.
+fn vgc_adapt_floor(floor u64, marked u64, cap u64) u64 {
+	if marked >= floor / 2 {
+		doubled := if floor > max_u64 / 2 { max_u64 } else { floor * 2 }
+		return if doubled < cap { doubled } else { cap }
+	}
+	if marked <= floor / 4 {
+		// In this branch marked <= max_u64 / 4, so marked * 4 cannot overflow.
+		mut next := floor / 2
+		if marked * 4 > next {
+			next = marked * 4
+		}
+		if next < vgc_floor_min {
+			next = vgc_floor_min
+		}
+		return if next < floor { next } else { floor }
+	}
+	return floor
 }
 
 // vgc_heap_goal computes marked * (100 + percent) / 100 without overflowing.
