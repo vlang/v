@@ -702,6 +702,13 @@ fn (mut g Generator) rewritten_buffers(value Value) Value {
 }
 
 fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
+	// Numbered slots have no names for a postcondition to observe.
+	if node.children_count == 1 && g.return_bindings[0].name == '0' && g.ensures.len == 0
+		&& g.a.child_node(node, 0).kind in [.if_expr, .match_stmt, .comptime_if] {
+		g.expression(g.a.child(node, 0), mut state)!
+		g.check_return(node, Value{ typ: .void }, state)!
+		return
+	}
 	mut bindings := g.entry_bindings.clone()
 	slots := g.return_bindings.map(it.name)
 	if node.children_count == 1 && g.a.child_node(node, 0).kind == .call {

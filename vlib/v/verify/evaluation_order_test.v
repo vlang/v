@@ -95,6 +95,10 @@ const order_unsound = {
 	a << clear(mut a)
 	assert a.len == 4
 }'
+	'results of a branch':            'fn check(c bool) (int, int) {
+	mut a := [1]
+	return if c { a[0], clear(mut a) } else { 0, 0 }
+}'
 	'compound assignment':            'fn check() {
 	mut p := P{x: 0}
 	p.x &= bump(mut p)

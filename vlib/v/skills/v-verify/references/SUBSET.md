@@ -189,6 +189,24 @@ pub fn check_branches(limit int) {
 }
 ```
 
+An `if` or `match` can return several unnamed values. The verifier checks each
+expression under the condition for its branch.
+
+```v shared
+module properties
+
+pub fn divide(n u32, d u32) (u32, u32) {
+	return if d == 0 { 0, 0 } else { n / d, n % d }
+}
+
+pub fn describe(s string) (int, string) {
+	return match s {
+		'' { 0, 'empty' }
+		else { int(s[0]), 'first byte' }
+	}
+}
+```
+
 A jump can name an outer loop, and runs the `defer` blocks of the blocks that it leaves:
 
 ```v shared
