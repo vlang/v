@@ -24,6 +24,7 @@ import v.modulecache
 import v.parser
 import v.pref
 import v.scanner
+import v.target as target_spec
 import v.tempname
 import v.token as compiler_token
 import v.transform
@@ -3472,6 +3473,43 @@ fn v_target_arch_for_request(host pref.Target, target_os string, target_arch str
 	return target_arch
 }
 
+// v_target_spec_from_target describes a compiler target as a target manifest,
+// so `-dump-target` can print one without a manifest file.
+fn v_target_spec_from_target(t pref.Target) target_spec.TargetSpec {
+	pointer_bytes := t.pointer_bits / 8
+	return target_spec.TargetSpec{
+		schema:        1
+		name:          '${t.os}-${t.arch}'
+		os:            t.os
+		family:        t.os
+		arch:          t.arch
+		triple:        '${t.arch}-${t.os}'
+		data_model:    target_spec.DataModel{
+			pointer:     pointer_bytes
+			long:        if t.os == 'windows' { 4 } else { pointer_bytes }
+			int:         4
+			char_signed: v_host_char_signed()
+		}
+		endian:        t.endian
+		float_abi:     'hard'
+		libc:          'hosted'
+		threads:       true
+		object_format: t.object_format
+		entry:         'main'
+		backend:       'c'
+	}
+}
+
+// v_host_char_signed reports whether plain C char is signed on the host. It
+// only describes the host default printed by `-dump-target`; a manifest states
+// its own data model.
+fn v_host_char_signed() bool {
+	$if amd64 || x86 {
+		return true
+	}
+	return false
+}
+
 fn v_macos_linux_cross_compile(host pref.Target, target pref.Target, backend string, c_compiler string) bool {
 	return host.os == 'macos' && target.os == 'linux' && backend == 'c'
 		&& v_is_macos_linux_cross_compiler(c_compiler)
@@ -3622,6 +3660,39 @@ fn v3_give_back_c_build_dir(dir string) bool {
 	}
 	os.rename(v3_c_debug_dir_set_aside(dir), dir) or { return false }
 	return true
+}
+
+// v_run_external_backend hands the generated C file to the program of
+// `-b ext:<command>` and moves the artifact it produces to `output_file`.
+// The protocol arguments are separate argv entries, never a shell line. A
+// directory under os.vtmp_dir() holds the artifact until it is validated, so
+// a failed or empty output never reaches `output_file`.
+fn v_run_external_backend(command string, c_file string, c_compiler string, target pref.Target, output_file string, is_o bool, verbose bool) ! {
+	work_dir := os.join_path_single(os.vtmp_dir(), 'v_ext_backend_${os.getpid()}_${tempname.unique_token()}')
+	os.mkdir_all(work_dir)!
+	defer {
+		os.rmdir_all(work_dir) or {}
+	}
+	artifact := os.join_path_single(work_dir, os.file_name(output_file))
+	emit := if is_o { 'object' } else { 'exe' }
+	cmd_args := ['--c', c_file, '--cc', c_compiler, '--os', target.os, '--arch', target.arch, '--emit',
+		emit, '--out', artifact]
+	if verbose {
+		println('  > ${cmdexec.display(command, cmd_args)}')
+	}
+	result := cmdexec.run(command, cmd_args)
+	if result.exit_code != 0 {
+		details := result.output.trim_space()
+		return error('external backend `${command}` failed with exit code ${result.exit_code}${if details.len > 0 {
+			':\n' + details
+		} else {
+			''
+		}}')
+	}
+	if !os.is_file(artifact) || os.file_size(artifact) == 0 {
+		return error('external backend `${command}` exited successfully but did not write a non-empty artifact `${artifact}`')
+	}
+	os.mv(artifact, output_file)!
 }
 
 fn c_error_report_url(is_test bool) string {
@@ -6520,7 +6591,7 @@ fn v_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, use
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -b ext:<command>             external backend over the generated C; <command> is one executable path\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -target <file>              target manifest (JSON) selecting the platform\n' + '  -dump-target                print the resolved target specification and exit\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
@@ -6528,6 +6599,31 @@ fn normalize_backend_name(name string) string {
 		'js_browser', 'js_node' { 'js' }
 		'x64', 'x86_64', 'x86-64' { 'amd64' }
 		else { name }
+	}
+}
+
+struct V3BackendFlag {
+	backend             string
+	ext_backend_command string
+}
+
+// backend_flag_value resolves a `-b` value. `ext:<command>` selects the C
+// backend and records the command, which is the whole trimmed remainder and
+// names a single executable (never a shell command line). Any other value
+// clears the external command, so the last `-b` wins.
+fn backend_flag_value(value string) !V3BackendFlag {
+	if value.starts_with('ext:') {
+		command := value.all_after('ext:').trim_space()
+		if command == '' {
+			return error('the external backend command after `ext:` is empty; use `-b ext:<path>`')
+		}
+		return V3BackendFlag{
+			backend:             'c'
+			ext_backend_command: command
+		}
+	}
+	return V3BackendFlag{
+		backend: normalize_backend_name(value)
 	}
 }
 
@@ -12023,11 +12119,11 @@ fn parse_memory_limit(value string) !i64 {
 }
 
 fn v_driver_option_requires_value(option string) bool {
-	return option in ['-e', '-o', '-output', '-b', '-backend', '-os', '-arch', '-compile-backend',
-		'--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size', '-hot-fn', '-path',
-		'-cov', '-coverage', '-file-list', '-message-limit', '-printfn', '-generate-c-project',
-		'-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem', '-exclude',
-		'-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon', '-line-info',
+	return option in ['-e', '-o', '-output', '-b', '-backend', '-os', '-arch', '-target', '-platform',
+		'-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size',
+		'-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit', '-printfn',
+		'-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem',
+		'-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon', '-line-info',
 		'-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
 		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std']
 }
@@ -12937,6 +13033,19 @@ fn native_freestanding_uses_bare_dir(prefs &pref.Preferences) bool {
 		&& prefs.target.os in ['macos', 'darwin']
 }
 
+// explicit_input_paths returns the resolved paths of the sources the user
+// asked to compile. `-` (stdin) names no path and is skipped.
+fn explicit_input_paths(inputs []string) []string {
+	mut paths := []string{cap: inputs.len}
+	for input in inputs {
+		if input == '' || input == '-' {
+			continue
+		}
+		paths << os.real_path(input)
+	}
+	return paths
+}
+
 // run executes the V3 compiler driver with `args`.
 // run compiles the input selected by args using the requested backend and flags.
 pub fn run(args []string) {
@@ -12988,6 +13097,8 @@ pub fn run(args []string) {
 	mut output_file := ''
 	mut explicit_output := false
 	mut backend := 'c'
+	// ext_backend_command is the program of `-b ext:<command>`; backend stays 'c'.
+	mut ext_backend_command := ''
 	mut backend_explicit := false
 	mut backend_from_project := false
 	mut backend_source := ''
@@ -12996,6 +13107,8 @@ pub fn run(args []string) {
 	mut target_os_explicit := false
 	mut target_arch := pref.host_arch()
 	mut target_arch_explicit := false
+	mut target_spec_file := ''
+	mut dump_target := false
 	mut c_compiler := 'cc'
 	mut c_compiler_explicit := false
 	mut c_compiler_arg_index := -1
@@ -13113,6 +13226,7 @@ pub fn run(args []string) {
 	mut generate_c_project := ''
 	mut module_search_path_spec := ''
 	mut bare_builtin_dir := ''
+	mut platform_dir := ''
 	mut exclude_patterns := []string{}
 	mut file_list := []string{}
 	mut run_args := []string{}
@@ -13197,14 +13311,25 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-native' {
 			backend = 'native'
+			ext_backend_command = ''
 			backend_explicit = !backend_from_project
 			i++
 		} else if args[i] in ['-b', '-backend'] && i + 1 < args.len {
-			backend = normalize_backend_name(args[i + 1])
+			flag := backend_flag_value(args[i + 1]) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			backend = flag.backend
+			ext_backend_command = flag.ext_backend_command
 			backend_explicit = !backend_from_project
 			i += 2
 		} else if args[i].starts_with('-b=') || args[i].starts_with('-backend=') {
-			backend = normalize_backend_name(args[i].all_after('='))
+			flag := backend_flag_value(args[i].all_after('=')) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			backend = flag.backend
+			ext_backend_command = flag.ext_backend_command
 			backend_explicit = !backend_from_project
 			i++
 		} else if args[i] == '-cross' {
@@ -13444,6 +13569,10 @@ pub fn run(args []string) {
 				dump_defines = value
 			}
 			i += if i + 1 < args.len { 2 } else { 1 }
+		} else if args[i] == '-dump-target' {
+			// Must be matched before the `-d<define>` shorthand below.
+			dump_target = true
+			i++
 		} else if args[i] in ['-disable-explicit-mutability', '--disable-explicit-mutability'] {
 			disable_explicit_mutability = true
 			no_cache = true
@@ -13562,6 +13691,23 @@ pub fn run(args []string) {
 			bare_builtin_dir = args[i + 1]
 			// A custom bare implementation owns its process entry point; the C
 			// backend must not generate a second `_start` beside it.
+			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
+			i += 2
+		} else if args[i] == '-target' && i + 1 < args.len {
+			target_spec_file = args[i + 1]
+			i += 2
+		} else if args[i].starts_with('-target=') {
+			target_spec_file = args[i].all_after('=')
+			if target_spec_file == '' {
+				eprintln('option `-target` requires a manifest file')
+				exit(1)
+			}
+			i++
+		} else if args[i] == '-platform' && i + 1 < args.len {
+			platform_dir = args[i + 1]
+			// A platform module owns its process entry point, exactly like a
+			// custom bare directory; the C backend must not generate a second
+			// `_start` beside it.
 			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
 			i += 2
 		} else if args[i] == '-exclude' && i + 1 < args.len {
@@ -13878,6 +14024,91 @@ pub fn run(args []string) {
 			i++
 		}
 	}
+	// A target manifest is data: read and validate it before the target is
+	// resolved, so one platform reaches the whole driver.
+	mut target_manifest := target_spec.TargetSpec{}
+	if target_spec_file.len > 0 {
+		manifest_path := os.real_path(target_spec_file)
+		manifest_text := os.read_file(manifest_path) or {
+			eprintln('cannot read target manifest `${target_spec_file}`: ${err.msg()}')
+			exit(1)
+		}
+		target_manifest = target_spec.decode(manifest_text) or {
+			eprintln('invalid target manifest `${target_spec_file}`: ${err.msg()}')
+			exit(1)
+		}
+		manifest_problems := target_manifest.validate(os.dir(manifest_path))
+		if manifest_problems.len > 0 {
+			for problem in manifest_problems {
+				eprintln('invalid target manifest `${target_spec_file}`: ${problem}')
+			}
+			exit(1)
+		}
+	}
+	manifest_os := pref.normalized_os(target_manifest.os.trim_space().to_lower())
+	manifest_arch := pref.normalized_arch(target_manifest.arch.trim_space().to_lower())
+	if target_spec_file.len > 0 {
+		if target_os_explicit
+			&& pref.normalized_os(target_os.trim_space().to_lower()) != manifest_os {
+			eprintln('target manifest `${target_spec_file}` selects OS `${manifest_os}`, which conflicts with `-os ${target_os}`')
+			exit(1)
+		}
+		if target_arch_explicit
+			&& pref.normalized_arch(target_arch.trim_space().to_lower()) != manifest_arch {
+			eprintln('target manifest `${target_spec_file}` selects architecture `${manifest_arch}`, which conflicts with `-arch ${target_arch}`')
+			exit(1)
+		}
+	}
+	if dump_target {
+		host_spec := v_target_spec_from_target(pref.host_target())
+		mut resolved := host_spec
+		if target_spec_file.len > 0 {
+			resolved = target_manifest.with_defaults(host_spec)
+		}
+		if target_spec_file.len == 0 && target_os_explicit {
+			resolved.os = pref.normalized_os(target_os.trim_space().to_lower())
+			resolved.family = resolved.os
+		}
+		if target_spec_file.len == 0 && target_arch_explicit {
+			resolved.arch = pref.normalized_arch(target_arch.trim_space().to_lower())
+		}
+		if target_spec_file.len == 0 {
+			// Without a manifest the pair may still name a known target:
+			// describe it with the compiler's own knowledge.
+			if known := pref.target_from(resolved.os, resolved.arch) {
+				resolved = v_target_spec_from_target(known)
+			}
+		}
+		println(resolved.to_json())
+		exit(0)
+	}
+	if target_spec_file.len > 0 {
+		if manifest_target := pref.target_from(manifest_os, manifest_arch) {
+			target_os = manifest_target.os
+			target_arch = manifest_target.arch
+			// Host and backend defaults must not replace an explicit manifest pair.
+			target_os_explicit = true
+			target_arch_explicit = true
+		} else {
+			eprintln('v: target `${target_manifest.name}` (${manifest_os}/${manifest_arch}) is not known to this compiler')
+			eprintln('v: custom targets need the platform contract; see https://github.com/vlang/v/issues/35055')
+			exit(1)
+		}
+	}
+	// -platform is the general spelling of -bare-builtin-dir; the two name the
+	// same runtime directory, so accepting both would silently pick one.
+	if platform_dir.len > 0 && bare_builtin_dir.len > 0 {
+		eprintln('`-platform` and `-bare-builtin-dir` cannot be used together')
+		exit(1)
+	}
+	if platform_dir.len > 0 && 'freestanding' !in user_defines && 'syscalls' !in user_defines {
+		eprintln('`-platform` (or `-bare-builtin-dir`) must be used with `-freestanding` or `-syscalls`')
+		exit(1)
+	}
+	if platform_dir.len > 0 && !os.is_dir(platform_dir) {
+		eprintln('option `-platform` requires a directory, got `${platform_dir}`')
+		exit(1)
+	}
 	if backend == 'native' {
 		// Resolve after parsing so the last -arch applies in either flag order.
 		backend = pref.native_backend_for_arch(target_arch)
@@ -13885,6 +14116,20 @@ pub fn run(args []string) {
 			eprintln('native backend is not supported on ${target_arch}')
 			exit(1)
 		}
+	}
+	if ext_backend_command != '' {
+		if backend_source != '' {
+			eprintln('external backends cannot be combined with `-backend-source`')
+			exit(1)
+		}
+		if is_shared {
+			eprintln('external backends do not support shared libraries')
+			exit(1)
+		}
+		// The external backend replaces the C compile/link step. The module cache
+		// describes a C build that does not happen, and it can split the program
+		// into objects that the backend never links, so keep one complete C unit.
+		no_cache = true
 	}
 	if compiler_errors.json_output() {
 		// The details of a diagnostic are text, whatever `-color` asked for.
@@ -14645,6 +14890,8 @@ pub fn run(args []string) {
 	prefs.max_generic_instances = max_generic_instances
 	prefs.check_overflow = check_overflow
 	prefs.orm_schema_file = orm_schema_file
+	prefs.target_spec_file = target_spec_file
+	prefs.dump_target = dump_target
 	if raw_vsh_tmp_prefix != '' {
 		prefs.raw_vsh_file = os.real_path(input_file)
 	}
@@ -14659,6 +14906,7 @@ pub fn run(args []string) {
 		target.default_thread_stack_size()
 	}
 	prefs.backend = backend
+	prefs.ext_backend_command = ext_backend_command
 	prefs.vroot = if fastc_compiler_entry {
 		// A directly invoked host compiler may live outside the checkout (for example,
 		// a production benchmark binary in /tmp). The explicit compiler entry owns
@@ -15565,8 +15813,12 @@ pub fn run(args []string) {
 	if ('freestanding' in prefs.user_defines || 'syscalls' in prefs.user_defines
 		|| 'vlibc' in prefs.user_defines)
 		&& (prefs.backend == 'c' || native_freestanding_uses_bare_dir(prefs)) {
-		bare_dir := if bare_builtin_dir.len > 0 && 'freestanding' in prefs.user_defines {
-			bare_builtin_dir
+		// -platform is the general spelling of -bare-builtin-dir. The two are
+		// mutually exclusive (checked right after the argument loop).
+		custom_bare_dir := if platform_dir.len > 0 { platform_dir } else { bare_builtin_dir }
+		bare_dir := if platform_dir.len > 0
+			|| (bare_builtin_dir.len > 0 && 'freestanding' in prefs.user_defines) {
+			custom_bare_dir
 		} else {
 			// Per-OS freestanding runtime. Each OS has its own syscall ABI, so a
 			// dedicated bare directory is used when present; linux_bare is the
@@ -15611,7 +15863,17 @@ pub fn run(args []string) {
 		}
 		mut bare_files := prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(bare_dir,
 			builtin_defines, prefs.backend, prefs.target))
-		if 'freestanding' !in prefs.user_defines || 'v_bare_libc' in prefs.user_defines {
+		if platform_dir.len > 0 {
+			// A platform directory may also contain the program it supports;
+			// the program's explicit inputs are compiled once, not again as
+			// part of the runtime.
+			input_paths := explicit_input_paths([input_file, ...file_list, ...extra_test_inputs])
+			if input_paths.len > 0 {
+				bare_files = bare_files.filter(os.real_path(it) !in input_paths)
+			}
+		}
+		if platform_dir.len == 0
+			&& ('freestanding' !in prefs.user_defines || 'v_bare_libc' in prefs.user_defines) {
 			bare_files = bare_files.filter(syscalls_bare_file_names.contains(os.file_name(it))
 				|| ('vlibc' in prefs.user_defines && (os.file_name(it).ends_with('_d_vlibc.v')
 					|| os.file_name(it).ends_with('_d_vlibc.c.v')
@@ -20118,6 +20380,44 @@ pub fn run(args []string) {
 				retained_transform_prepare_scope))
 			retained_transform_scope = unsafe { nil }
 			retained_transform_prepare_scope = unsafe { nil }
+		}
+		if prefs.ext_backend_command != '' {
+			// The C backend is the IR: its complete translation unit goes to the
+			// external command, which owns the compile and link from here on.
+			v_run_external_backend(prefs.ext_backend_command, cc_src, c_compiler, prefs.target,
+				bin_file, is_o, verbose || show_cc) or {
+				eprintln(err.msg())
+				cleanup_c_build_dir(cc_dir)
+				exit(1)
+			}
+			if keep_c {
+				os.cp(cc_src, keep_c_output_file(bin_file)) or {
+					eprintln('failed to retain generated C output: ${err}')
+					cleanup_c_build_dir(cc_dir)
+					exit(1)
+				}
+			}
+			cleanup_c_build_dir(cc_dir)
+			b.step('external backend')
+			if should_run {
+				run_result := if test_files.len > 0 {
+					run_test_binary(bin_file, run_args)
+				} else {
+					run_binary(bin_file, run_args, remove_binary_after_run)
+				}
+				if run_result != 0 {
+					exit(run_result)
+				}
+				b.step('run')
+			} else if !skip_running && test_files.len > 0 && (!explicit_output || is_checker_fixture || show_test_stats) {
+				test_result := run_test_binary(bin_file, [])
+				if test_result != 0 {
+					exit(test_result)
+				}
+				b.step('test')
+			}
+			b.print_report()
+			return
 		}
 		mut tcc_link_has_incompatible_objects := false
 		if prefs.normalized_target_os() == 'macos' {

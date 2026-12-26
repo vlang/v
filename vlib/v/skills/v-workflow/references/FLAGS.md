@@ -99,6 +99,11 @@ v -b js main.v
 v -b wasm32 main.v
 ```
 
+`-b ext:<command>` keeps C code generation and replaces the final C
+compile/link with `<command>`, one executable path (not a shell line). The
+command gets `--c`, `--cc`, `--os`, `--arch`, `--emit` and `--out`. See
+`doc/backends.md` and [the driver test](../../../driver/external_backend_test.v).
+
 For a Windows C build with an explicit `-cc` and no `-arch`, V uses the compiler's
 MinGW target from `-dumpmachine` to select x86, amd64 or arm64. This also applies
 when writing C with `-o out.c`. An explicit `-arch` takes precedence, and `-cross`

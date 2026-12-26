@@ -50,6 +50,10 @@ pub mut:
 	backend             string = 'c'
 	// Directory of the explicitly selected in-process backend.
 	backend_source string
+	// ext_backend_command is the program of `-b ext:<command>`. The C backend
+	// still generates the C; the program replaces the final C compile/link step.
+	// It is one executable path, never a shell command line.
+	ext_backend_command string
 	// fastc_native_bridge selects separate native ownership for executable output.
 	fastc_native_bridge bool
 	// ownership_mode marks an explicit `-ownership` user build, as opposed to a
@@ -133,6 +137,10 @@ pub mut:
 	orm_schema_file string
 	// max_generic_instances caps distinct generic specializations in one compilation.
 	max_generic_instances u64 = 4096
+	// target_spec_file is the target manifest named by `-target`, if any.
+	target_spec_file string
+	// dump_target prints the resolved target specification and exits (`-dump-target`).
+	dump_target bool
 pub:
 	build_date      string
 	build_time      string
@@ -425,8 +433,8 @@ pub fn option_may_consume_value(option string) bool {
 		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std',
 		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
 		'-b', '-backend', '-compile-backend', '--compile-backend', '-backend-source', '-path',
-		'-bare-builtin-dir', '-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info',
-		'-memory-limit', '--memory-limit', '-orm-schema']
+		'-bare-builtin-dir', '-target', '-platform', '-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain',
+		'-line-info', '-memory-limit', '--memory-limit', '-orm-schema']
 }
 
 fn two_digits(value int) string {
