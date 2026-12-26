@@ -1070,9 +1070,17 @@ fn (mut p Parser) vsh_implicit_os_import(ids []flat.NodeId) ?flat.NodeId {
 fn (mut p Parser) collect_source_comments(file &token.File, source string) {
 	mut s := scanner.new_scanner(p.prefs, .scan_comments)
 	s.init(file, source)
+	mut attr_depth := 0
 	for {
 		tok := s.scan()
-		if tok == .comment {
+		if tok == .attribute || (tok == .lsbr && attr_depth > 0) {
+			attr_depth++
+		} else if tok == .rsbr && attr_depth > 0 {
+			attr_depth--
+		}
+		// Attribute array arguments retain their source, including comments.
+		// Collecting them again would print another copy above the declaration.
+		if tok == .comment && attr_depth < 2 {
 			p.a.comments << flat.Comment{
 				text: s.lit.replace('\r\n', '\n').trim_right('\r')
 				pos:  token.new_span(p.cur_file_id, s.pos, s.offset)
@@ -5238,13 +5246,56 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 						p.next()
 						p.check(.colon)
 					}
-					arg_kind := parsed_attribute_kind(p.tok)
-					mut arg := p.lit.trim_space()
-					if p.tok == .dot && p.peek() == .name {
-						p.next()
-						arg = '.' + p.lit
+					arg_kind := if p.tok == .lsbr {
+						0
+					} else {
+						parsed_attribute_kind(p.tok)
 					}
-					p.next()
+					mut arg := ''
+					if p.tok == .lsbr {
+						start := p.tok_pos
+						mut depth := 0
+						mut end := p.tok_end
+						for {
+							if p.tok == .eof {
+								break
+							}
+							if p.tok == .lsbr {
+								depth++
+							} else if p.tok == .rsbr {
+								depth--
+								end = p.tok_end
+								p.next()
+								if depth <= 0 {
+									break
+								}
+								continue
+							} else if p.tok in [.string, .char] {
+								// A string or rune literal is a single token, so brackets
+								// and quotes inside it (e.g. `[']'`) never open or close
+								// the array; skips and escapes are already resolved by
+								// the scanner, so consume it as one unit.
+								p.next()
+								continue
+							}
+							p.next()
+						}
+						arg = p.s.src[start..end].trim_space()
+						if track_call && !p.prefs.is_fmt && arg.contains('\n') {
+							// The checker sees only the text inside the brackets.
+							// Preserve the physical line's indentation for a first
+							// element written on the same line as the opening bracket.
+							indent := p.line_indent_for_pos(start)
+							arg = '[' + ' '.repeat(indent) + arg[1..].trim_left(' \t')
+						}
+					} else {
+						arg = p.lit.trim_space()
+						if p.tok == .dot && p.peek() == .name {
+							p.next()
+							arg = '.' + p.lit
+						}
+						p.next()
+					}
 					if preserve_call {
 						call_args << if arg_name == '' { arg } else { '${arg_name}: ${arg}' }
 						continue
@@ -6275,7 +6326,15 @@ fn (mut p Parser) parse_comptime_cond() string {
 	mut prev_tok_str := ''
 	mut prev_and_starts_type := false
 	for p.tok != .lcbr && p.tok != .eof {
-		raw_tok_str := p.comptime_cond_token_text()
+		mut raw_tok_str := p.comptime_cond_token_text()
+		// Keep a unary sign attached to its literal in the stored condition
+		// and in vfmt output. A binary minus remains a separate operator.
+		if p.tok == .minus && prev_tok_str in ['', '(', '[', ',', '&&', '||', '==', '!=', '<',
+			'>', '<=', '>=']
+			&& p.peek() == .number {
+			p.next()
+			raw_tok_str = '-' + p.lit
+		}
 		tok_str := if raw_tok_str.starts_with('@') && !p.prefs.is_fmt {
 			p.resolve_comptime_at_values_at(raw_tok_str, p.tok_pos)
 		} else {
@@ -6573,6 +6632,9 @@ fn (p &Parser) comptime_cond_token_text() string {
 	}
 	if tok == .ge {
 		return '>='
+	}
+	if tok == .minus {
+		return '-'
 	}
 	if tok == .left_shift {
 		return '<<'

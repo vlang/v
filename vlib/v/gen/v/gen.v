@@ -5828,38 +5828,26 @@ fn (mut g Gen) emit_attrs_except(id flat.NodeId, skip string) {
 
 fn formatter_attribute_groups(source string) []string {
 	mut groups := []string{}
+	mut files := token.FileSet.new()
+	mut file := files.add_file('<attribute groups>', source.len)
+	mut lexer := scanner.new_scanner(pref.new_preferences(), .skip_interpolation)
+	lexer.init(file, source)
 	mut start := -1
 	mut depth := 0
-	mut quote := u8(0)
-	mut escaped := false
-	for i := 0; i < source.len; i++ {
-		c := source[i]
-		if start < 0 {
-			if c == `[` {
-				start = if i > 0 && source[i - 1] == `@` { i - 1 } else { i }
-				depth = 1
-			}
-			continue
+	for {
+		kind := lexer.scan()
+		if kind == .eof {
+			break
 		}
-		if quote != 0 {
-			if escaped {
-				escaped = false
-			} else if c == `\\` {
-				escaped = true
-			} else if c == quote {
-				quote = 0
+		if kind in [.attribute, .lsbr] {
+			if depth == 0 {
+				start = lexer.pos
 			}
-			continue
-		}
-		if c == `'` || c == `"` {
-			quote = c
-		} else if c == `[` {
 			depth++
-		} else if c == `]` {
+		} else if kind == .rsbr && depth > 0 {
 			depth--
 			if depth == 0 {
-				groups << source[start..i + 1].trim_space()
-				start = -1
+				groups << source[start..lexer.offset]
 			}
 		}
 	}
@@ -5883,36 +5871,33 @@ fn formatter_attribute_parts(group string) []string {
 	mut start := 0
 	mut paren_depth := 0
 	mut bracket_depth := 0
-	mut quote := u8(0)
-	mut escaped := false
-	for i := 0; i < content.len; i++ {
-		c := content[i]
-		if quote != 0 {
-			if escaped {
-				escaped = false
-			} else if c == `\\` {
-				escaped = true
-			} else if c == quote {
-				quote = 0
-			}
-			continue
+	mut files := token.FileSet.new()
+	mut file := files.add_file('<attribute parts>', content.len)
+	mut lexer := scanner.new_scanner(pref.new_preferences(), .skip_interpolation)
+	lexer.init(file, content)
+	for {
+		kind := lexer.scan()
+		if kind == .eof {
+			break
 		}
-		if c == `'` || c == `"` {
-			quote = c
-		} else if c == `(` {
+		if kind == .lpar {
 			paren_depth++
-		} else if c == `)` {
+		} else if kind == .rpar {
 			paren_depth--
-		} else if c == `[` {
+		} else if kind in [.lsbr, .attribute] {
 			bracket_depth++
-		} else if c == `]` {
+		} else if kind == .rsbr {
 			bracket_depth--
-		} else if (c == `;` || c == `,`) && paren_depth == 0 && bracket_depth == 0 {
-			piece := content[start..i].trim_space()
+		} else if kind in [.semicolon, .comma] && paren_depth == 0 && bracket_depth == 0
+			&& lexer.pos >= start && lexer.pos < content.len && content[lexer.pos] in [
+			`;`,
+			`,`,
+		] {
+			piece := content[start..lexer.pos].trim_space()
 			if piece.len > 0 {
 				parts << piece
 			}
-			start = i + 1
+			start = lexer.offset
 		}
 	}
 	piece := content[start..].trim_space()
