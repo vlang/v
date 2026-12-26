@@ -403,6 +403,111 @@ the limit, and `lasso` holds the counterexample when the verdict is `violated`.
 `Lasso.stem` and `Lasso.cycle` are the action sequences before and inside the
 repeated cycle; `cycle` is empty when the counterexample is a terminal state.
 
+## Mutation gate
+
+A proof is only as strong as its property. `verify.breaks` injects faults into
+a model and checks that each mutant is *killed* — that `explore` finds a
+violation (an invariant failure or, with `Options.deadlock`, a deadlock). A
+survivor means the property is too weak, or the exploration bound is too small.
+
+```v
+import x.verify
+
+struct Slot {
+mut:
+	full   bool
+	writes int
+}
+
+enum Act {
+	put
+	take
+}
+
+fn slot_init() Slot {
+	return Slot{}
+}
+
+fn slot_actions(_ Slot) []Act {
+	return [.put, .take]
+}
+
+fn slot_step(s Slot, a Act) ?Slot {
+	mut n := s
+	match a {
+		.put {
+			if s.full {
+				return none
+			}
+			n.full = true
+			n.writes++
+		}
+		.take {
+			if !s.full {
+				return none
+			}
+			n.full = false
+			n.writes = 0
+		}
+	}
+	return n
+}
+
+fn slot_broken_step(s Slot, a Act) ?Slot {
+	mut n := s
+	match a {
+		.put {
+			n.full = true
+			n.writes++
+		}
+		.take {
+			if !s.full {
+				return none
+			}
+			n.full = false
+			n.writes = 0
+		}
+	}
+	return n
+}
+
+fn slot_key(s Slot) string {
+	return '${s.full},${s.writes}'
+}
+
+fn slot_check(s Slot) []string {
+	if s.full && s.writes > 1 {
+		return ['overwrote a full slot']
+	}
+	return []
+}
+
+fn main() {
+	base := verify.Model[Slot, Act]{
+		init:    slot_init
+		actions: slot_actions
+		step:    slot_step
+		key:     slot_key
+		check:   slot_check
+	}
+	assert verify.explore(base, verify.Options{}).verdict == .proved
+	mutants := [verify.mutate_step(base, 'allow overwrite', slot_broken_step)]
+	report := verify.breaks(mutants, verify.Options{})
+	assert report.all_killed
+	println(report.str())
+}
+```
+
+`mutate_step` keeps the base model's `init`, `actions`, `key` and `check`, and
+replaces only `step`. `BreakReport` records each mutant's `Kill` with its
+`Proof`, lists `survived` names, and offers `assert_all_killed()` for tests.
+
+`verify.breaks_liveness(mutants, property, options)` is the liveness counterpart:
+it runs `liveness` on each mutant and reports which ones are killed by a
+`.violated` fair counterexample (including a terminal state that never satisfies
+`eventually P`). `LiveBreakReport` mirrors `BreakReport` with `LivenessProof`
+values.
+
 ## Writing a model
 
 - `key` must return the same string for behaviorally equivalent states and
