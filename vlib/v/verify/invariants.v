@@ -24,8 +24,8 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 		g.c_style_loop(node, parts, mut state)!
 		return
 	}
-	if parts.len == 3 && node.value == '' && !g.contains_value_branch(parts[1]) {
-		// `for condition {}` waits.
+	if parts.len == 3 && node.value == '' {
+		// Even with an empty body, the condition can change state or propagate an error.
 		g.in_induction = saved
 		g.arbitrary_loop(node, ArbitraryLoop{
 			form:      .conditional

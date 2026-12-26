@@ -138,6 +138,34 @@ pub fn check_typed_range(n u32, mut items []Item) {
 }
 ```
 
+A loop can do all its work in the condition. The verifier checks one arbitrary
+iteration of this loop, including the fallible call, without proving termination.
+
+```v shared
+module properties
+
+struct Reader {
+mut:
+	left int
+}
+
+fn (mut r Reader) next() !bool {
+	if r.left < 0 {
+		return error('invalid count')
+	}
+	if r.left == 0 {
+		return false
+	}
+	r.left--
+	return true
+}
+
+pub fn drain(mut r Reader) ! {
+	for r.next()! {
+	}
+}
+```
+
 `break` and `continue` can end a branch that gives a value, and `match true`
 checks its conditions in order:
 
