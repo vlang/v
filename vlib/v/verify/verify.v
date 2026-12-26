@@ -243,6 +243,8 @@ mut:
 	// Terms of call results that can share memory with escaped locals.
 	escaped_terms map[string]bool
 	array_ranges  map[string]ArrayRange
+	// Decoded bytes of literal terms too long for pointwise comparisons.
+	long_literals map[string]string
 	// Every statement and call starts a new epoch: memory that the proof does
 	// not model can only change between epochs. Snapshots of unmodeled arrays
 	// are shared by all reads in one epoch.

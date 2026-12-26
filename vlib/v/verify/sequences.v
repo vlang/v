@@ -448,6 +448,9 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 		term.write_string(' (_ bv${index} ${g.word_bits}) (_ bv${byte} 8))')
 	}
 	g.definitions << '(define-fun ${symbol} () ${g.array_sort(.unsigned8)} ${term.str()})'
+	if node.value.len > max_text_parts {
+		g.long_literals[symbol] = node.value
+	}
 	return Value{
 		term:         symbol
 		typ:          .text

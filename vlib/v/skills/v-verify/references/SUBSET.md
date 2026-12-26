@@ -56,13 +56,15 @@ the compiler check use the standard C backend, and FastC, the native backends
 and alternative modes that change semantics are outside it.
 
 String slices check that their bounds are in order and within the string, and
-read the same bytes. Array slices share their buffer: the length is known, the
-elements are not.
+read the same bytes. The verifier can prove string equality for symbolic lengths
+by checking whether any in-bounds byte can differ. Array slices share their
+buffer, so the verifier tracks their length and leaves their elements unknown.
 
 ```v shared
 module properties
 
 pub fn check_slice(s string) {
+	assert s[..] == s
 	if s.len < 3 {
 		return
 	}

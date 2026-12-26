@@ -474,6 +474,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.uses_floats = false
 	g.uses_reals = false
 	g.constant_values = map[string]Value{}
+	g.long_literals.clear()
 	g.constant_stack = []string{}
 	g.escaped = map[string]bool{}
 	g.escaped_headers = map[string]bool{}

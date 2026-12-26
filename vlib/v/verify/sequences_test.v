@@ -79,6 +79,87 @@ fn test_immutable_literals_aliases_and_modular_reads_keep_contents() ! {
 	}
 }
 
+fn test_symbolic_string_comparisons() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn choose(c bool, x string, y string) {
+	alias := x
+	assert x == alias
+	assert !(alias != x)
+	n, s := if c { 1, x } else { 2, y }
+	assert n != 1 || s == x
+	assert n != 2 || s == y
+}
+pub fn split(s string, i int) {
+	if i < 0 || i > s.len || s.len > 4096 { return }
+	assert s[..i] + s[i..] == s
+}
+pub fn edges(a string, b string) {
+	if a.len != b.len { return }
+	if a.len == 0 {
+		assert a == b
+		return
+	}
+	if a[0] != b[0] { assert a != b }
+	if a[a.len - 1] != b[b.len - 1] { assert a != b }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('strings.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion')).len == 8
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, goal.description
+		}
+	}
+}
+
+fn test_long_string_literals_compare_decoded_bytes() ! {
+	config := sequence_solver() or { return }
+	part := 'a'.repeat(128)
+	source := "pub fn literals() {
+		a := '${part}a${part}'
+		b := '${part}\\x61${part}'
+		c := '${part}b${part}'
+		assert a == b
+		assert a != c
+		assert a == c
+	}"
+	program := generate_partial('strings.v', source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.len == 3
+	for i, goal in program.obligations {
+		expected := if i == 2 { Status.disproved } else { Status.proved }
+		assert check(goal, config)!.status == expected, goal.description
+	}
+}
+
+fn test_symbolic_string_comparisons_can_differ_at_independent_positions() ! {
+	config := sequence_solver() or { return }
+	// The second example needs distinct indices for the two mismatches.
+	source := "pub fn middle(a string, b string) {
+	if a.len == 3 && b.len == 3 && a[0] == b[0] && a[2] == b[2] {
+		assert a == b
+	}
+}
+pub fn independent() {
+	a := 'abcd'[..]
+	b := 'axcd'[..]
+	c := 'abyd'[..]
+	if a != b { assert a == c }
+}"
+	for bits in [32, 64] {
+		program := generate_partial('strings.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.description.starts_with('assertion'))
+		assert goals.len == 2
+		for goal in goals {
+			assert goal.query().contains('(set-logic QF_AUFBV)')
+			result := check(goal, config)!
+			assert result.status == .disproved, goal.description
+			assert result.detail.contains('= false (bool)'), result.detail
+		}
+	}
+}
+
 fn test_constant_tables_are_checked_without_assuming_unknown_contents() ! {
 	config := sequence_solver() or { return }
 	program := generate_partial('table.v', 'const table = [u8(10), 20, 30]!
