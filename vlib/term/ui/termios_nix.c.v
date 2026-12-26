@@ -351,86 +351,38 @@ fn (mut ctx Context) parse_events() {
 	}
 }
 
+// key_code_and_modifiers normalizes Ctrl-letter and Shift-letter key codes.
+fn key_code_and_modifiers(ch u8) (KeyCode, Modifiers) {
+	match ch {
+		// Do not treat tab or enter as Ctrl+i or Ctrl+j.
+		1...8, 11...26 { return unsafe { KeyCode(96 | ch) }, .ctrl }
+		65...90 { return unsafe { KeyCode(32 | ch) }, .shift }
+		else { return unsafe { KeyCode(ch) }, unsafe { Modifiers(0) } }
+	}
+}
+
 fn single_char(buf string) &Event {
 	ch := buf[0]
-
-	mut event := &Event{
-		typ:   .key_down
-		ascii: ch
-		code:  unsafe { KeyCode(ch) }
-		utf8:  ch.ascii_str()
+	code, modifiers := key_code_and_modifiers(ch)
+	return &Event{
+		typ:       .key_down
+		ascii:     ch
+		code:      code
+		modifiers: modifiers
+		utf8:      ch.ascii_str()
 	}
-
-	match ch {
-		// special handling for `ctrl + letter`
-		// TODO: Fix assoc in V and remove this workaround :/
-		// 1  ... 26 { event = Event{ ...event, code: KeyCode(96 | ch), modifiers: .ctrl  } }
-		// 65 ... 90 { event = Event{ ...event, code: KeyCode(32 | ch), modifiers: .shift } }
-		// The bit `or`s here are really just `+`'s, just written in this way for a tiny performance improvement
-		// don't treat tab, enter as ctrl+i, ctrl+j
-		1...8, 11...26 {
-			event = &Event{
-				typ:       event.typ
-				ascii:     event.ascii
-				utf8:      event.utf8
-				code:      unsafe { KeyCode(96 | ch) }
-				modifiers: .ctrl
-			}
-		}
-		65...90 {
-			event = &Event{
-				typ:       event.typ
-				ascii:     event.ascii
-				utf8:      event.utf8
-				code:      unsafe { KeyCode(32 | ch) }
-				modifiers: .shift
-			}
-		}
-		else {}
-	}
-
-	return event
 }
 
 fn multi_char(buf string) (&Event, int) {
 	ch := buf[0]
-
-	mut event := &Event{
-		typ:   .key_down
-		ascii: ch
-		code:  unsafe { KeyCode(ch) }
-		utf8:  buf
-	}
-
-	match ch {
-		// special handling for `ctrl + letter`
-		// TODO: Fix assoc in V and remove this workaround :/
-		// 1  ... 26 { event = Event{ ...event, code: KeyCode(96 | ch), modifiers: .ctrl  } }
-		// 65 ... 90 { event = Event{ ...event, code: KeyCode(32 | ch), modifiers: .shift } }
-		// The bit `or`s here are really just `+`'s, just written in this way for a tiny performance improvement
-		// don't treat tab, enter as ctrl+i, ctrl+j
-		1...8, 11...26 {
-			event = &Event{
-				typ:       event.typ
-				ascii:     event.ascii
-				utf8:      event.utf8
-				code:      unsafe { KeyCode(96 | ch) }
-				modifiers: .ctrl
-			}
-		}
-		65...90 {
-			event = &Event{
-				typ:       event.typ
-				ascii:     event.ascii
-				utf8:      event.utf8
-				code:      unsafe { KeyCode(32 | ch) }
-				modifiers: .shift
-			}
-		}
-		else {}
-	}
-
-	return event, buf.len
+	code, modifiers := key_code_and_modifiers(ch)
+	return &Event{
+		typ:       .key_down
+		ascii:     ch
+		code:      code
+		modifiers: modifiers
+		utf8:      buf
+	}, buf.len
 }
 
 // Gets an entire, independent escape sequence from the buffer
