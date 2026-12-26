@@ -6061,6 +6061,7 @@ fn promote_numeric_stringify_type(a u32, b u32) u32 {
 
 fn int_stringify_rank(typ u32) int {
 	return match typ {
+		transform_source_type_i128, transform_source_type_u128 { 128 }
 		flat.source_type_i8, flat.source_type_u8 { 8 }
 		flat.source_type_i16, flat.source_type_u16 { 16 }
 		flat.source_type_i32, flat.source_type_u32, flat.source_type_int, flat.source_type_rune {
@@ -6081,8 +6082,9 @@ fn (t &Transformer) is_numeric_stringify_type(typ_id u32) bool {
 	if typ_id in [flat.source_type_int, transform_identity_int_literal, flat.source_type_i8,
 		flat.source_type_i16, flat.source_type_i32, flat.source_type_i64, flat.source_type_isize,
 		flat.source_type_uint, flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
-		flat.source_type_u64, flat.source_type_f32, flat.source_type_f64,
-		transform_identity_float_literal, flat.source_type_rune] {
+		flat.source_type_u64, transform_source_type_i128, transform_source_type_u128,
+		flat.source_type_f32, flat.source_type_f64, transform_identity_float_literal,
+		flat.source_type_rune] {
 		return true
 	}
 	return typ_id in t.enum_types || flat.is_custom_integer_name(source_type_name(typ_id))
