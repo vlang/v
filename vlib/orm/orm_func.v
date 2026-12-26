@@ -1580,7 +1580,21 @@ pub fn (qb_ &QueryBuilder[T]) count() !int {
 	}
 	qb.prepare()!
 	count_config := qb.build_aggregate_config(.count, '')!
-	result := qb.conn.select(count_config, qb.data, qb.where)!
+	mut result := [][]Primitive{}
+	if plan := qb.plan {
+		count_plan := &SqlQuery{
+			...plan
+			count_rows: true
+		}
+		if qb.conn is PlanConnection {
+			mut pc := qb.conn as PlanConnection
+			result = pc.select_plan(count_config, count_plan)!
+		} else {
+			return error('orm: full-SQL plan requires a PlanConnection (connection does not support select_plan)')
+		}
+	} else {
+		result = qb.conn.select(count_config, qb.data, qb.where)!
+	}
 
 	if result.len == 0 || result[0].len == 0 {
 		return 0
