@@ -30,9 +30,16 @@ const salts = [
 	// vfmt on
 ]
 
-fn (b &BloomFilter[T]) free() {
+// free releases the filter and its bit table. With manual memory management,
+// call it exactly once on each pointer returned by new_bloom_filter_fast,
+// new_bloom_filter, union or intersection. No alias may be used afterwards.
+// Never call free on a copy of the filter.
+@[unsafe]
+pub fn (b &BloomFilter[T]) free() {
+	// Each constructor allocates the table separately from its heap wrapper.
 	unsafe {
 		b.table.free()
+		free(b)
 	}
 }
 
