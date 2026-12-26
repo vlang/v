@@ -13,6 +13,8 @@ mut:
 }
 
 // DoublyLinkedList[T] represents a generic doubly linked list of elements, each of type T.
+// With -gc none, ownership and autofree cannot reclaim the nodes and elements.
+// Inserting elements in this configuration is a compile-time error.
 pub struct DoublyLinkedList[T] {
 mut:
 	head &DoublyListNode[T] = unsafe { 0 }
@@ -53,6 +55,9 @@ pub fn (list &DoublyLinkedList[T]) last() !T {
 
 // push_back adds an element to the end of the linked list
 pub fn (mut list DoublyLinkedList[T]) push_back(item T) {
+	$if ownership ?&& !gcboehm ?&& !vgc ?&& !prealloc {
+		$compile_error('datatypes.DoublyLinkedList nodes and elements are not released automatically with -gc none')
+	}
 	mut created := &DoublyListNode[T]{
 		data: item
 	}
@@ -70,6 +75,9 @@ pub fn (mut list DoublyLinkedList[T]) push_back(item T) {
 
 // push_front adds an element to the beginning of the linked list
 pub fn (mut list DoublyLinkedList[T]) push_front(item T) {
+	$if ownership ?&& !gcboehm ?&& !vgc ?&& !prealloc {
+		$compile_error('datatypes.DoublyLinkedList nodes and elements are not released automatically with -gc none')
+	}
 	mut created := &DoublyListNode[T]{
 		data: item
 	}
@@ -87,6 +95,9 @@ pub fn (mut list DoublyLinkedList[T]) push_front(item T) {
 
 // push_many adds array of elements to the beginning of the linked list
 pub fn (mut list DoublyLinkedList[T]) push_many(elements []T, direction Direction) {
+	$if ownership ?&& !gcboehm ?&& !vgc ?&& !prealloc {
+		$compile_error('datatypes.DoublyLinkedList nodes and elements are not released automatically with -gc none')
+	}
 	match direction {
 		.front {
 			for i := elements.len - 1; i >= 0; i-- {
@@ -146,6 +157,9 @@ pub fn (mut list DoublyLinkedList[T]) pop_front() !T {
 
 // insert adds an element to the linked list at the given index
 pub fn (mut list DoublyLinkedList[T]) insert(idx int, item T) ! {
+	$if ownership ?&& !gcboehm ?&& !vgc ?&& !prealloc {
+		$compile_error('datatypes.DoublyLinkedList nodes and elements are not released automatically with -gc none')
+	}
 	if idx < 0 || idx > list.len {
 		return error('Index ${idx} out of bounds [0..${list.len}]')
 	} else if idx == 0 {
