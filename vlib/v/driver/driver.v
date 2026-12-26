@@ -19346,9 +19346,13 @@ pub fn run(args []string) {
 				for name, kind in probed {
 					kinds[name] = if kind == .macro { arm64.CFunctionKind.macro } else { .internal }
 				}
-				arm64_c_side_info.wrappers = g.c_function_wrappers(kinds)
-				if native_prealloc && m.c_extern_symbols['free'] == 'v_arm64_arena_free' {
-					arm64_c_side_info.wrappers += '\n' + $embed_file('arm64_prealloc.c').to_string()
+				if arm64_patch {
+					g.bind_live_wrappers(kinds)
+				} else {
+					arm64_c_side_info.wrappers = g.c_function_wrappers(kinds)
+					if native_prealloc && m.c_extern_symbols['free'] == 'v_arm64_arena_free' {
+						arm64_c_side_info.wrappers += '\n' + $embed_file('arm64_prealloc.c').to_string()
+					}
 				}
 				b.step('arm64 C functions')
 			}

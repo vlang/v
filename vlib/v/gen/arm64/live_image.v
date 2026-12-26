@@ -144,13 +144,24 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 	// use nearby pointer slots, even if mmap placed us beyond ADRP range.
 	base := (g.macho.text_data.len + g.macho.str_data.len + 15) & ~15
 	if base + imports.len * 16 >= 1 << 27 { return error('live image exceeds ARM64 branch range') }
-	mut code := g.macho.text_data.clone()
+	// Reserve the entire wire image once and relocate the text in place.
+	// The original Mach-O bytes remain available for subsequent builds.
+	header := 68 + 4 * g.live_entries.len
+	mut image := []u8{len: header, cap: header + base}
+	copy(mut image, digest.bytes())
+	binary.little_endian_put_u32_at(mut image, u32(base), 64)
+	for i, entry in g.live_entries {
+		binary.little_endian_put_u32_at(mut image, u32(entry), 68 + 4 * i)
+	}
+	image << g.macho.text_data
+	image << g.macho.str_data
+	for image.len < header + base { image << u8(0) }
 	for r in g.macho.relocs {
 		s := g.macho.symbols[r.sym_idx]
 		host := s.sect in [0, 3] || s.name in force_external_syms
 		target := if host { base + imports[s.name] * 16 } else { int(s.value) }
 		at := r.addr
-		mut word := binary.little_endian_u32(code[at..])
+		mut word := binary.little_endian_u32_at(image, header + at)
 		match r.type_ {
 			arm64_reloc_branch26 {
 				word = (word & 0xfc000000) | (u32((target - at) >> 2) & 0x03ffffff)
@@ -168,13 +179,7 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 			}
 			else { return error('unsupported live relocation ${r.type_}') }
 		}
-		binary.little_endian_put_u32(mut code[at..], word)
+		binary.little_endian_put_u32_at(mut image, word, header + at)
 	}
-	mut image := digest.bytes()
-	image << binary.little_endian_get_u32(u32(base))
-	for entry in g.live_entries { image << binary.little_endian_get_u32(u32(entry)) }
-	image << code
-	image << g.macho.str_data
-	for image.len < 68 + 4 * g.live_entries.len + base { image << u8(0) }
 	return '', image
 }

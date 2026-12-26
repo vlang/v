@@ -1,5 +1,6 @@
 module arm64
 
+import encoding.binary
 import v.ssa
 import v.workers
 
@@ -93,10 +94,15 @@ fn test_live_slots_follow_names_across_function_reordering() {
 			g.live_entries.map(it.str() + ',').join('\n') + '\n};'
 		assert host.contains(offsets)
 		hosts << host.replace(offsets, '')
+		_, image := g.live_program(true)!
+		header := 68 + 4 * g.live_entries.len
+		assert image.len == header + int(binary.little_endian_u32_at(image, 64))
 		for slot, name in ['alpha', 'beta'] {
 			assert g.m.funcs[g.live_functions[slot]].name == name
 			entry := g.live_entries[slot]
 			assert g.macho.text_data[entry - 12] == u8(0x11 + slot * 32)
+			assert binary.little_endian_u32_at(image, 68 + 4 * slot) == u32(entry)
+			assert binary.little_endian_u32_at(image, header + entry - 12) == 0xd2800011 | (u32(slot) << 5)
 		}
 	}
 	assert hosts[0] == hosts[1]
