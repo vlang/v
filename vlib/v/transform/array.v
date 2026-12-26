@@ -782,9 +782,11 @@ fn (mut t Transformer) transform_owned_array_literal_element_from_source(elem_id
 		&& t.string_interp_part_borrows_string(value) {
 		return t.make_compiler_default_clone_value(value, flat.source_type_string, false)
 	}
-	// An array literal owns its elements, while the source of a field read keeps
-	// its own storage even when it is an unsliced array header; clone eagerly.
-	if !isnil(t.tc) && t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type_id))
+	// A field or element projection read keeps its own storage even when it is an
+	// unsliced array header, while the array literal owns a copy of the element.
+	source_node := t.node_value(t.unwrap_parens(source_id))
+	if source_node.kind in [.selector, .index] && !isnil(t.tc)
+		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type_id))
 		&& !t.expr_is_owned_temporary(value) {
 		return t.make_compiler_default_borrowed_clone_value(value, elem_type_id, true)
 	}
@@ -1418,7 +1420,7 @@ fn (mut t Transformer) lower_append_operand(rhs_id NodeId, rhs_node Node, array_
 		} else {
 			t.transform_expr_for_type(rhs_id, elem_type)
 		}
-		return AppendOperand{ value: t.prepare_insert_element(rhs_id, rhs, elem_type), typ: typ }
+		return AppendOperand{ value: t.prepare_insert_element(rhs_id, rhs, elem_type, false), typ: typ }
 	}
 	if !converted {
 		// A propagating branch tail must be lowered in a value context.
@@ -1494,13 +1496,14 @@ fn (mut t Transformer) clear_moved_append_source(source_id NodeId, target_id Nod
 		t.zero_value_for_type(source_type))
 }
 
-fn (mut t Transformer) prepare_insert_element(source NodeId, expr NodeId, elem_type u32) NodeId {
+fn (mut t Transformer) prepare_insert_element(source NodeId, expr NodeId, elem_type u32, force_clone bool) NodeId {
 	value := t.coerce_transformed_expr_to_type(expr, source, elem_type)
 	// `s[a..b]` is a new string (substr allocates), so the array owns it.
 	if !isnil(t.tc) && t.tc.ownership_expr_is_owned_string_range(source) { return value }
 	cloned := t.clone_borrowed_array_append_value(source, value, elem_type)
 	if cloned != value { return cloned }
-	if !isnil(t.tc) && t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type))
+	if force_clone && !isnil(t.tc)
+		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type))
 		&& !t.expr_is_owned_temporary(value) {
 		// `insert`/`prepend` retain a copy of the element, not ownership of the
 		// source. A local, parameter or field still owns its storage even when it
@@ -2684,7 +2687,7 @@ fn (mut t Transformer) lower_array_insert_call(node Node, fn_node Node, base_typ
 	} else {
 		t.transform_expr_for_type(value_id, elem_type_id)
 	}
-	value = t.prepare_insert_element(value_id, value, elem_type_id)
+	value = t.prepare_insert_element(value_id, value, elem_type_id, true)
 	t.inplace_rewrite_holds--
 	value_name := t.new_temp(arr_val_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
