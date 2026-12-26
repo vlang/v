@@ -1412,7 +1412,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 	clone_base := (!is_pointer_type(base_type) || int(id) != t.self_update_assoc_node_id)
 		&& t.borrowed_projection_clone_required(base_id, t.trim_pointer_type(base_type))
 	cleanup_base := clone_base || (!isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
-		&& t.tc.ownership_assoc_base_moves_value(base_id))
+		&& (t.tc.ownership_assoc_base_moves_value(base_id) || t.assoc_base_is_new_value(base_id)))
 	// The assignment target itself is the base: its fields can be updated in
 	// place instead of copying the whole struct into a temporary.
 	inplace_target := if int(id) == t.inplace_assoc_node_id && t.inplace_assoc_target.len > 0
@@ -1443,10 +1443,12 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 				|| !t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_type)) {
 				continue
 			}
+			replaces_string := t.tc.parse_type(field_type) is types.String
 			mut retained := false
 			for j in 1 .. node.children_count {
 				replacement := t.a.child_node(node, j)
-				if is_field_init(replacement)
+				if is_field_init(replacement) && !(replaces_string
+					&& t.assoc_replacement_is_new_string(t.first_child(replacement)))
 					&& t.assoc_replacement_retains_field(t.first_child(replacement),
 						'${base_key}.${field.value}') {
 					retained = true
@@ -1586,6 +1588,38 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
 	return t.make_ident_typed(tmp_name, assoc_type)
+}
+
+// assoc_base_is_new_value is true for a base that is the result of a call, as in `...f()` and
+// `...f()!`, if the caller owns the result. Only the update has it, so it frees the fields that it
+// replaces.
+fn (mut t Transformer) assoc_base_is_new_value(id NodeId) bool {
+	if !t.valid_node_id(id) { return false }
+	node := t.node_value(id)
+	if (node.kind == .paren && node.children_count == 1)
+		|| (node.kind == .or_expr && node.value in ['!', '?'] && node.children_count > 0) {
+		return t.assoc_base_is_new_value(t.first_child(node))
+	}
+	return node.kind == .call
+		&& t.tc.ownership_temporary_call_is_fresh(id, t.autofree_generic_return_spec(id, false))
+		&& t.tc.ownership_call_result_source_args(id).len == 0
+}
+
+// assoc_replacement_is_new_string is true for a value that reads strings, but keeps none of them:
+// a concatenation, or a call whose result has no part of an argument.
+fn (mut t Transformer) assoc_replacement_is_new_string(id NodeId) bool {
+	if !t.valid_node_id(id) || !t.tc.autofree_enabled() || t.cur_fn_manualfree { return false }
+	node := t.node_value(id)
+	if (node.kind == .paren && node.children_count == 1)
+		|| (node.kind == .or_expr && node.value in ['!', '?'] && node.children_count > 0) {
+		return t.assoc_replacement_is_new_string(t.first_child(node))
+	}
+	if node.kind == .infix && node.op == .plus {
+		return t.tc.parse_type(t.node_type(id)) is types.String
+	}
+	return node.kind == .call
+		&& t.tc.ownership_temporary_call_is_fresh(id, t.autofree_generic_return_spec(id, false))
+		&& t.tc.ownership_call_result_source_args(id).len == 0
 }
 
 // assoc_replacement_retains_field keeps storage that a replacement can reuse, including

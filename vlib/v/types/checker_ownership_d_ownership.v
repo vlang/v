@@ -3550,9 +3550,12 @@ fn (mut tc TypeChecker) ownership_delayed_assoc_drops(name string, move MovedVar
 	if (check_alias || escapes.len > 0) && !tc.ownership_assoc_local_reads(flat.NodeId(tc.cur_fn_node_id), name, flat.NodeId(-1), moves[0].base_id) {
 		return
 	}
-	decls := st.projection_escapes.decl_ids[name] or { return }
-	if decls.len != 1 { return }
-	decl := decls[0]
+	// The variable of a loop has no declaration here, but its scope is one iteration.
+	decls := st.projection_escapes.decl_ids[name] or { []int{} }
+	if decls.len > 1 || (decls.len == 0 && (varies || !tc.ownership_name_is_loop_variable(name))) {
+		return
+	}
+	decl := if decls.len == 1 { decls[0] } else { -1 }
 	if varies {
 		// Lowering introduces the guard alongside a single local declaration.
 		parent := tc.direct_parent_id(flat.NodeId(decl))
@@ -3597,6 +3600,26 @@ fn (tc &TypeChecker) ownership_assoc_local_reads(id flat.NodeId, name string, de
 		}
 		if !tc.valid_node_id(parent) { return false }
 		p := tc.a.nodes[int(parent)]
+		// The variable of a loop gets its own copy of the element.
+		if p.kind == .for_in_stmt && (tc.a.child(&p, 0) == id || tc.a.child(&p, 1) == id) {
+			return true
+		}
+		// The length of a string or an array is a copy.
+		if child != id && tc.a.nodes[int(child)].value == 'len' {
+			owner := unalias_type(tc.expr_type(tc.a.child(&tc.a.nodes[int(child)], 0)) or {
+				return false
+			})
+			if owner is String || owner is Array { return p.kind != .prefix || p.op != .amp }
+		}
+		// A comparison, `in` and a map key only read a string. A map copies its keys.
+		if child != id && tc.expr_type(child) or { Type(Unknown{}) } is String
+			&& ((p.kind == .infix && p.op in [.eq, .ne, .lt, .gt, .le, .ge])
+				|| (p.kind == .in_expr && tc.a.child(&p, 0) == child)
+				|| (p.kind == .index && p.children_count == 2 && p.value != 'range'
+					&& tc.a.child(&p, 1) == child
+					&& unalias_type(tc.resolve_type(tc.a.child(&p, 0))) is Map)) {
+			return true
+		}
 		// A builtin string clone reads the old field but owns its own buffer, as
 		// does the clone of an array whose elements cannot hold an address.
 		// User-defined clone methods may keep a reference to the receiver.
@@ -24566,14 +24589,16 @@ fn (mut tc TypeChecker) ownership_note_moved_assoc_base(name string, base_id fla
 		// A projection saved before the update can still refer to replaced
 		// storage even if there are no further reads through the base name.
 		escapes := tc.ownership_target_escaped_paths(OwnershipDropTarget{ local_aggregate: true }, name, flat.NodeId(-1))
-		for path in escapes {
-			if path in ['', '&'] || path.trim_left('&.').all_before('.').all_before('[').trim_right('!') in replaced {
-				st.assoc_move_reads[int(base_id)] = if tc.ownership_assoc_fields_pass_strings(name, base_id, false) {
-					.after_calls
-				} else {
-					.delayed
-				}
-				break
+		escaped := escapes.filter(it in ['', '&']
+			|| (it.trim_left('&.').all_before('.').all_before('[').trim_right('!') in replaced
+				&& !tc.ownership_path_is_length(base_id, it)))
+		if escaped.len > 0 {
+			// Lowering checks whether the replacement itself retains an old field.
+			if tc.ownership_assoc_fields_pass_strings(name, base_id, false) {
+				st.assoc_move_reads[int(base_id)] = .after_calls
+			} else if escaped.any(it == '' || it.starts_with('&'))
+				|| !tc.ownership_assoc_only_escapes_inside(name, base_id, escaped) {
+				st.assoc_move_reads[int(base_id)] = .delayed
 			}
 		}
 	}
@@ -24583,6 +24608,57 @@ fn (mut tc TypeChecker) ownership_note_moved_assoc_base(name string, base_id fla
 		name:     name
 		base_id:  base_id
 	}
+}
+
+// ownership_path_is_length is true for the path of `name.field.len`, if the field is a string or
+// an array. The length is a copy, so it does not refer to the storage of the field.
+fn (tc &TypeChecker) ownership_path_is_length(base_id flat.NodeId, path string) bool {
+	parts := path.trim_left('.').split('.')
+	if path.starts_with('&') || parts.len != 2 || parts[1] != 'len' { return false }
+	owner := unalias_type(unwrap_pointer(tc.resolve_type(base_id)))
+	if owner !is Struct { return false }
+	field_type := unalias_type(tc.struct_field_type(owner.source_type_id(), parts[0]) or {
+		return false
+	})
+	return field_type is String || field_type is Array
+}
+
+// ownership_assoc_only_escapes_inside is true if all uses of `name` outside the struct update
+// with the base `base_id` only read it, and the `escaped` fields are strings.
+fn (tc &TypeChecker) ownership_assoc_only_escapes_inside(name string, base_id flat.NodeId, escaped []string) bool {
+	// A field with a destructor or a pointer keeps the later release.
+	base_type := unalias_type(unwrap_pointer(tc.resolve_type(base_id)))
+	for path in escaped {
+		field := path.trim_left('&.').all_before('.').all_before('[').trim_right('!')
+		field_type := unalias_type(tc.struct_field_type(base_type.source_type_id(), field) or {
+			return false
+		})
+		if field_type !is String { return false }
+	}
+	update := tc.direct_parent_id(base_id)
+	return tc.valid_node_id(update) && tc.a.node(update).kind == .assoc
+		&& tc.ownership_assoc_local_reads(flat.NodeId(tc.cur_fn_node_id), name, update, base_id)
+}
+
+// ownership_name_is_loop_variable is true if a `for in` loop of the current function declares
+// `name`.
+fn (tc &TypeChecker) ownership_name_is_loop_variable(name string) bool {
+	return tc.valid_node_id(flat.NodeId(tc.cur_fn_node_id))
+		&& tc.ownership_loop_declares_name(flat.NodeId(tc.cur_fn_node_id), name)
+}
+
+fn (tc &TypeChecker) ownership_loop_declares_name(id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	for i in 0 .. node.children_count {
+		child := tc.a.child(node, i)
+		if node.kind == .for_in_stmt && i < 2 && tc.valid_node_id(child)
+			&& tc.a.node(child).value == name {
+			return true
+		}
+		if tc.ownership_loop_declares_name(child, name) { return true }
+	}
+	return false
 }
 
 fn ownership_assoc_base_owner_key(fn_name string, name string) string {
