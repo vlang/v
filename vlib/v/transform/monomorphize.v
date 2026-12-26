@@ -3692,6 +3692,14 @@ fn (mut t Transformer) collect_generic_struct_specs(decls map[u32]GenericStructD
 	for _, target_id in t.tc.type_aliases.ids {
 		t.collect_generic_struct_spec_from_type(target_id, '', '', decls, mut specs)
 	}
+	for name, variants in t.tc.sum_types.ids {
+		if name in t.tc.sum_generic_params {
+			continue
+		}
+		for variant in variants {
+			t.collect_generic_struct_spec_from_type(variant, '', '', decls, mut specs)
+		}
+	}
 	t.collect_generic_struct_specs_range(decls, mut specs, 0, t.a.nodes.len)
 }
 
@@ -12508,51 +12516,38 @@ fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id Nod
 		t.normalized_node_type(container_id)
 	})
 	if iter_type == 0 || t.generic_arg_is_unresolved(iter_type) { return }
-	map_type := (if is_map_type(iter_type) {
+	container := if is_map_type(iter_type) {
 		iter_type
 	} else {
 		t.clean_map_type(iter_type)
-	})
-	has_index := val_id >= 0
-	if has_index {
-		if key_id >= 0 {
-			key := t.node_value(key_id)
-			mut key_type := flat.source_type_int
-			if is_map_type(map_type) {
-				key_type = t.map_key_type(map_type)
-			}
-			t.annotate(key_id, key_type)
-			t.set_var_type(key.value, key_type)
-		}
-		if val_id >= 0 {
-			value := t.node_value(val_id)
-			mut value_type := if is_map_type(map_type) {
-				t.map_value_type(map_type)
-			} else {
-				t.infer_for_in_elem_type(iter_type, node)
-			}
-			if node.op == .amp && value_type != 0 {
-				value_type = pointer_to(value_type)
-			}
-			if value_type != 0 {
-				t.annotate(val_id, value_type)
-				t.set_var_type(value.value, value_type)
-			}
-		}
-		return
 	}
-	if key_id >= 0 {
-		value := t.node_value(key_id)
-		value_type := if is_map_type(map_type) {
-			t.map_value_type(map_type)
+	indexed := val_id >= 0
+	if indexed && key_id >= 0 {
+		key := t.node_value(key_id)
+		key_type := if is_map_type(container) {
+			t.map_key_type(container)
 		} else {
-			t.infer_for_in_elem_type(iter_type, node)
+			flat.source_type_int
 		}
-		if value_type != 0 {
-			t.annotate(key_id, value_type)
-			t.set_var_type(value.value, value_type)
+		t.annotate(key_id, key_type)
+		t.set_var_type(key.value, key_type)
+	}
+	item_id := if indexed { val_id } else { key_id }
+	if item_id < 0 { return }
+	mut elem := if is_map_type(container) {
+		t.map_value_type(container)
+	} else {
+		t.infer_for_in_elem_type(iter_type, node)
+	}
+	if elem == 0 && container != iter_type {
+		elem = t.declared_for_in_elem_type(container_id, node) or {
+			t.infer_for_in_elem_type(container, node)
 		}
 	}
+	if elem == 0 { return }
+	if indexed && node.op == .amp { elem = pointer_to(elem) }
+	t.annotate(item_id, elem)
+	t.set_var_type(t.node_value(item_id).value, elem)
 }
 
 // generic_comptime_base_type is the concrete type that the identifier or the `typeof` marker
