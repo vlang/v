@@ -5580,7 +5580,8 @@ fn is_c_inline_asm_x86_port_io_instruction(instruction string) bool {
 
 // lower_c_inline_asm_intel_template keeps V's destination-first structured syntax as
 // written, since the block is wrapped in `.intel_syntax noprefix`. Only the operand
-// aliases become GNU placeholders.
+// aliases become GNU placeholders. Extension moves to a named destination
+// also need an explicit source width on older GNU assemblers.
 fn lower_c_inline_asm_intel_template(source string, aliases map[string]bool, is_extended bool) string {
 	line := source.trim_space()
 	if line.len == 0 || line.ends_with(':') {
@@ -5609,6 +5610,27 @@ fn lower_c_inline_asm_intel_template(source string, aliases map[string]bool, is_
 	mut lowered := []string{cap: operands.len}
 	for operand in operands {
 		lowered << lower_c_inline_asm_intel_operand(operand, aliases, is_extended)
+	}
+	// GNU as 2.34 can reject the suffix alone as ambiguous, or conflict with
+	// an explicit size. A checked named destination supplies its register width.
+	if operands.len == 2 && operands[1].starts_with('[') && operands[0] in aliases {
+		name := instruction.to_lower_ascii()
+		width := match name {
+			'movzbw', 'movzbl', 'movzbq', 'movsbw', 'movsbl', 'movsbq' { 'byte ptr ' }
+			'movzwl', 'movzwq', 'movswl', 'movswq' { 'word ptr ' }
+			'movslq' { 'dword ptr ' }
+			else { '' }
+		}
+		if width != '' {
+			instruction = if name == 'movslq' {
+				'movsxd'
+			} else if name.starts_with('movz') {
+				'movzx'
+			} else {
+				'movsx'
+			}
+			lowered[1] = width + lowered[1]
+		}
 	}
 	return line[..instruction_start] + instruction + ' ' + lowered.join(', ')
 }
