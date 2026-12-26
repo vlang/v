@@ -238,6 +238,7 @@ const auto_complete_flags = [
 	'-show-c-output',
 	'-show-callgraph',
 	'-show-depgraph',
+	'--changed',
 	'-run-only',
 	'-exclude',
 	'-test-runner',
