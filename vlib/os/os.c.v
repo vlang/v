@@ -110,7 +110,8 @@ fn write_file_direct(path string, text string) ! {
 
 fn C._wstat64(&u16, voidptr) u64
 
-fn C.chown(&char, i32, i32) i32
+@[noescape: 'path']
+fn C.chown(path &char, owner i32, group i32) i32
 
 fn C.ftruncate(i32, u64) i32
 
