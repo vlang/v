@@ -25282,6 +25282,13 @@ fn (t &Transformer) is_disabled_fn_name(name string) bool {
 // is_disabled_fn_call reports whether is disabled fn call applies in transform.
 fn (t &Transformer) is_disabled_fn_call(id NodeId, node Node) bool {
 	if t.a.disabled_fns.len == 0 { return false }
+	if node.children_count > 0 {
+		callee := t.first_child_node(node)
+		if callee.kind == .ident && t.var_type_index(callee.value_text()) >= 0 {
+			// A parameter or a local value, not the function that it shares the name with.
+			return false
+		}
+	}
 	return t.is_disabled_fn_name(t.call_name_for_node(id, node))
 }
 

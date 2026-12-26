@@ -31600,6 +31600,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 	end_import_dir_memo()
 	p.file_scan_hook = unsafe { nil }
 	p.discard_speculated_batch()
+	p.requalify_function_records()
 	if !cache_state.skip_import_resolutions {
 		cache_state.import_resolutions = V3ImportResolutions{
 			project_root: project_root
