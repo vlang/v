@@ -85,15 +85,16 @@ fn test_writes_to_c_globals() ! {
 }', 'assertion', config)! == [Status.proved, .disproved]
 }
 
-fn test_membership_in_arrays_is_unknown() ! {
+fn test_membership_preserves_scalar_facts_and_leaves_opaque_elements_unknown() ! {
 	config := updates_config() or { return }
 	assert goal_statuses('fn check(a []int, words []string, x int, s string) {
 	k := x
 	if x in a || s in words { return }
 	assert k == x
 	assert x !in a
+	assert s !in words
 }',
-		'assertion', config)! == [Status.proved, .disproved]
+		'assertion', config)! == [Status.proved, .proved, .disproved]
 }
 
 fn test_array_views() ! {

@@ -68,9 +68,11 @@ A checked slice of a fixed scalar array copies the selected elements. With
 side-effect-free bounds, the verifier tracks their values even after writes to the
 original array. For a dynamic array slice stored in a local, the verifier tracks
 its length and leaves its elements unknown.
-For integer and Boolean arrays with a known upper bound of at most 16 elements,
-the verifier can check `in` and `!in` against the current elements. Use side-effect-free
-operands of matching types and built-in equality.
+For integer and Boolean arrays, use side-effect-free operands of matching types
+and built-in equality with `in` and `!in`. For arrays bounded by 16 elements the
+verifier compares each element. With larger arrays or runtime lengths, a checked
+read can establish membership and a negative search can rule out a value at a
+later read of the unchanged array.
 
 ```v shared
 module properties
@@ -128,6 +130,16 @@ pub fn check_membership(flags [16]bool) {
 	values[1] = 5
 	assert 5 in values
 	assert 2 !in values
+}
+
+pub fn check_dynamic_membership(values []int, i int, x int) {
+	if i < 0 || i >= values.len {
+		return
+	}
+	assert values[i] in values
+	if x !in values {
+		assert values[i] != x
+	}
 }
 
 pub fn check_fixed_slice() {

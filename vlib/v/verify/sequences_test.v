@@ -721,6 +721,103 @@ pub fn cleared(x string) {
 	}
 }
 
+fn test_symbolic_array_membership() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn dynamic(a []int, i int, x int, y int) {
+	if i < 0 || i >= a.len { return }
+	assert a[i] in a
+	if x == y { assert (x in a) == (y in a) }
+}
+pub fn before(a []u8, i int, x u8) {
+	if x in a || i < 0 || i >= a.len { return }
+	assert a[i] != x
+}
+pub fn empty(a []bool, x bool) {
+	if a.len == 0 { assert x !in a }
+	if x in a { assert a.len > 0 }
+}
+pub fn singleton(a []int, x int) {
+	if a.len != 1 || x !in a { return }
+	assert a[0] == x
+}
+pub fn large(a [1000]i16, i int) {
+	if i < 0 || i >= a.len { return }
+	assert a[i] in a
+}
+pub fn writes(mut a []int, i int, x int) {
+	if i < 0 || i >= a.len || a.len > 1024 { return }
+	a[i] = x
+	assert x in a
+	a << 7
+	assert 7 in a
+	a << [8, 9]
+	assert 8 in a
+	assert 9 in a
+}
+pub fn filled(n int) {
+	if n <= 0 || n > 1000 { return }
+	a := []int{len: n, init: 7}
+	assert 7 in a
+	assert 9 !in a
+}
+pub fn iterated(a []int) {
+	for x in a { assert x in a }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('membership.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['dynamic', 'before', 'empty', 'singleton', 'large', 'writes', 'filled', 'iterated'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_symbolic_array_membership_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn absent(a []int, x int) { assert x in a }
+pub fn present(a []bool, x bool) { assert x !in a }
+pub fn bounds(a []u8, i int) { assert a[i] in a }
+pub fn changed(mut a []int, x int) {
+	if x !in a || a.len != 1 { return }
+	a[0] = 0
+	assert x in a
+}
+pub fn distinct(a []int, b []int, i int) {
+	if i < 0 || i >= a.len { return }
+	assert a[i] in b
+}
+pub fn other(a []int, x int) {
+	if x !in a || a.len < 2 { return }
+	assert a[0] == x
+}'
+	for bits in [32, 64] {
+		program := generate_partial('membership.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name == 'bounds' {
+					'element index is in bounds'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['absent', 'bounds', 'changed', 'distinct', 'other', 'present']
+	}
+}
+
 fn test_bounded_array_membership() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Pair { x int }

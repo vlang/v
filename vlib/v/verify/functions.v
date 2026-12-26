@@ -491,6 +491,8 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.jump_scopes = []JumpScope{}
 	g.array_ranges = map[string]ArrayRange{}
 	g.array_copies = map[string]ArrayCopy{}
+	g.array_searches.clear()
+	g.array_cells.clear()
 	g.sequence_bounds = map[string]int{}
 	g.snapshots = map[string]Value{}
 	g.read_scope = ''

@@ -243,9 +243,11 @@ mut:
 	calls_unseen         map[string]bool
 	escapes              map[string]bool
 	// Terms of call results that can share memory with escaped locals.
-	escaped_terms map[string]bool
-	array_ranges  map[string]ArrayRange
-	array_copies  map[string]ArrayCopy
+	escaped_terms  map[string]bool
+	array_ranges   map[string]ArrayRange
+	array_copies   map[string]ArrayCopy
+	array_searches map[string]ArraySearch
+	array_cells    []ArrayCell
 	// Literal terms keep their decoded bytes, even across different spellings.
 	text_literals     map[string]string
 	literal_classes   map[string]int
