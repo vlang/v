@@ -2175,6 +2175,7 @@ fn (mut tc TypeChecker) ownership_live_drop_entries_after_return_defers() []Owne
 		}
 	}
 	if defer_stmts.len == 0 {
+		tc.ownership_check_return_thread_borrows()
 		return tc.ownership_live_drop_entries()
 	}
 	frame := tc.ownership_snapshot_frame()
@@ -2185,6 +2186,8 @@ fn (mut tc TypeChecker) ownership_live_drop_entries_after_return_defers() []Owne
 		defer_node := tc.a.nodes[int(defer_id)]
 		tc.ownership_check_defer_body_at_exit(defer_id, defer_node)
 	}
+	// A defer can join the thread before the borrowed local goes out of scope.
+	tc.ownership_check_return_thread_borrows()
 	entries := tc.ownership_live_drop_entries()
 	tc.ownership_restore_frame(frame)
 	return entries

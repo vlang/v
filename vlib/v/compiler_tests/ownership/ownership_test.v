@@ -5094,6 +5094,99 @@ fn main() {
 	}
 }
 
+fn test_ownership_spawn_borrow_on_early_return() {
+	prelude := '
+fn read(s &string) int {
+	return s.len
+}
+'
+	cases := {
+		'thread_borrow_early_return':  r"
+fn work(n int) {
+	s := 'text ${n}'.to_owned()
+	t := spawn read(unsafe { &s })
+	if n == 1 {
+		return
+	}
+	println(t.wait())
+}
+
+fn main() {
+	work(1)
+}
+"
+		'thread_borrow_propagation':   r"
+fn check(n int) ! {
+	if n == 1 {
+		return error('stop')
+	}
+}
+
+fn work(n int) ! {
+	s := 'text ${n}'.to_owned()
+	t := spawn read(unsafe { &s })
+	check(n)!
+	println(t.wait())
+}
+
+fn main() {
+	work(1) or { println(err) }
+}
+"
+		'thread_borrow_waited_first':  r"
+fn work(n int) {
+	s := 'text ${n}'.to_owned()
+	t := spawn read(unsafe { &s })
+	println(t.wait())
+	if n == 1 {
+		return
+	}
+	println(n)
+}
+
+fn main() {
+	work(1)
+}
+"
+		'thread_borrow_return_wait':   r"
+fn work(n int) int {
+	s := 'text ${n}'.to_owned()
+	t := spawn read(unsafe { &s })
+	return t.wait()
+}
+
+fn main() {
+	println(work(1))
+}
+"
+		'thread_borrow_deferred_wait': r"
+fn work(n int) {
+	s := 'text ${n}'.to_owned()
+	t := spawn read(unsafe { &s })
+	defer {
+		println(t.wait())
+	}
+	if n == 1 {
+		return
+	}
+	println(n)
+}
+
+fn main() {
+	work(1)
+}
+"
+	}
+	for name, result in run_ownership_cases(ownership_compiler, prelude, cases) {
+		if name in ['thread_borrow_early_return', 'thread_borrow_propagation'] {
+			assert result.exit_code != 0, '${name}: expected rejection'
+			assert result.output.contains('thread handle `t` outlives borrowed local `s`; call `t.wait()` first'), '${name}: ${result.output}'
+		} else {
+			assert result.exit_code == 0, '${name}: ${result.output}'
+		}
+	}
+}
+
 fn test_ownership_unwaited_spawn_handle_is_rejected() {
 	prelude := '
 fn work() int {
