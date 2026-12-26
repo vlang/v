@@ -84,7 +84,7 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 	mut predicate := ''
 	if left.term != right.term {
 		if symbolic {
-			predicate = g.byte_agreement(left, right)
+			predicate = g.byte_agreement(left, right, left.length)
 			equal = g.path_and(equal, g.symbolic_bytes_equal(left.length, predicate))
 		} else {
 			for i in 0 .. count {
@@ -97,8 +97,9 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 	if symbolic {
 		// Report the comparison result, not the solver's internal byte index.
 		g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: 'bool' }
-		if predicate != '' {
-			g.record_text_comparison(left, right, result.term, equal, predicate)
+		if predicate != '' && g.text_comparisons.len < max_text_observations {
+			g.link_text_classes(left, right, equal)
+			g.record_text_comparison(left, right, result.term, equal, predicate, '')
 		}
 	} else if (left.fixed_length < 0 || right.fixed_length < 0)
 		&& g.mixed_comparisons < max_text_observations {
@@ -120,6 +121,12 @@ fn (mut g Generator) string_order(node &flat.Node, op flat.Op, left Value, right
 	mut less := '(bvult ${a.length} ${b.length})'
 	if a.term != b.term {
 		if count < 0 || count > max_text_parts {
+			if known := g.previous_text_order(a, b) {
+				return g.order_result(node, op, known)
+			}
+			if g.text_comparisons.len < max_text_observations {
+				return g.symbolic_string_order(node, op, a, b)
+			}
 			if g.in_contract || g.constant_stack.len > 0 {
 				return g.failure(node, 'unsupported string operator')
 			}
@@ -139,19 +146,82 @@ fn (mut g Generator) string_order(node &flat.Node, op flat.Op, left Value, right
 			less = g.define('(ite ${differs} (bvult ${x} ${y}) ${less})', .boolean).term
 		}
 	}
+	return g.order_result(node, op, less)
+}
+
+fn (mut g Generator) order_result(node &flat.Node, op flat.Op, less string) Value {
 	result := g.define(if op in [.le, .ge] { negate(less) } else { less }, .boolean)
 	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: 'bool' }
 	return result
 }
 
-// byte_agreement checks one position. A read can be on a different branch
-// from the comparison, so its index is not necessarily in bounds here.
-// The caller only requires agreement for strings of equal length.
-fn (mut g Generator) byte_agreement(left Value, right Value) string {
+// Reuse the common prefix for either orientation of unchanged operands.
+// A discarded translation's input slot can be reused with a new symbol.
+fn (g &Generator) previous_text_order(a Value, b Value) ?string {
+	for c in g.text_comparisons {
+		if c.less == '' || c.input >= g.inputs.len || g.inputs[c.input].symbol != c.symbol {
+			continue
+		}
+		if c.left == a.term && c.right == b.term && c.left_length == a.length
+			&& c.right_length == b.length {
+			return c.less
+		}
+		if c.left == b.term && c.right == a.term && c.left_length == b.length
+			&& c.right_length == a.length {
+			return '(not (or ${c.less} ${c.equal}))'
+		}
+	}
+	return none
+}
+
+// Choose a possible common prefix length. It must end at a string boundary
+// or a differing byte. Check the ends of the prefix and positions read by
+// the program. An unchecked earlier difference can leave the order unproved.
+fn (mut g Generator) symbolic_string_order(node &flat.Node, op flat.Op, a Value, b Value) Value {
+	prefix := 'v${g.next_symbol}'
+	g.next_symbol++
+	g.definitions << '(declare-fun ${prefix} () ${g.sort(.integer)})'
+	g.definitions << '(assert (and (bvule ${prefix} ${a.length}) (bvule ${prefix} ${b.length})))'
+	end_a := '(= ${prefix} ${a.length})'
+	end_b := '(= ${prefix} ${b.length})'
+	x := a.element_at(prefix)
+	y := b.element_at(prefix)
+	g.definitions << '(assert (or ${end_a} ${end_b} (distinct ${x} ${y})))'
+	predicate := g.byte_agreement(a, b, prefix)
+	first := g.zero_term(.integer)
+	last := '(bvsub ${prefix} (_ bv1 ${g.word_bits}))'
+	g.definitions << '(assert (and (${predicate} ${first}) (${predicate} ${last})))'
+	equal := g.path_and(end_a, end_b)
+	less := g.define('(and (not ${end_b}) (or ${end_a} (bvult ${x} ${y})))', .boolean).term
+	g.link_text_order(a, b, equal, less)
+	result := g.order_result(node, op, less)
+	g.record_text_comparison(a, b, result.term, equal, predicate, less)
+	return result
+}
+
+// A shared rank function makes order transitive without comparing every
+// pair of comparisons. Class numbers themselves have no lexical order.
+fn (mut g Generator) link_text_order(a Value, b Value, equal string, less string) {
+	word := g.sort(.integer)
+	declaration := '(declare-fun text_rank (${word}) ${word})'
+	// Only the active definitions survive a speculative loop or defer translation.
+	if declaration !in g.definitions {
+		g.definitions << declaration
+	}
+	left := g.text_class(a)
+	right := g.text_class(b)
+	g.definitions << '(assert (= ${equal} (= ${left} ${right})))'
+	g.definitions << '(assert (= ${equal} (= (text_rank ${left}) (text_rank ${right}))))'
+	g.definitions << '(assert (= ${less} (bvult (text_rank ${left}) (text_rank ${right}))))'
+}
+
+// A read can be on a different branch from the comparison. Require agreement
+// only inside the whole string for equality or the common prefix for ordering.
+fn (mut g Generator) byte_agreement(left Value, right Value, length string) string {
 	predicate := 't${g.next_symbol}'
 	g.next_symbol++
 	same := '(= ${left.element_at('i')} ${right.element_at('i')})'
-	g.definitions << '(define-fun ${predicate} ((i ${g.sort(.integer)})) Bool (=> (bvult i ${left.length}) ${same}))'
+	g.definitions << '(define-fun ${predicate} ((i ${g.sort(.integer)})) Bool (=> (bvult i ${length}) ${same}))'
 	return predicate
 }
 
@@ -178,12 +248,15 @@ struct TextRead {
 }
 
 struct TextComparison {
-	input     int
-	symbol    string
-	left      string
-	right     string
-	equal     string
-	predicate string
+	input        int
+	symbol       string
+	left         string
+	right        string
+	left_length  string
+	right_length string
+	equal        string
+	less         string
+	predicate    string
 }
 
 // Match by immutable string term, in either evaluation order. Speculative
@@ -197,7 +270,9 @@ fn (mut g Generator) link_text_read(read TextRead, comparison TextComparison) {
 		return
 	}
 	// Reading both sides at the same index needs only one constraint.
-	link := '(assert (=> ${comparison.equal} (${comparison.predicate} ${read.index})))'
+	// The ordering predicate is already guarded by the prefix length.
+	guard := if comparison.less == '' { comparison.equal } else { 'true' }
+	link := '(assert (=> ${guard} (${comparison.predicate} ${read.index})))'
 	if slot := g.text_links[link] {
 		if slot < g.definitions.len && g.definitions[slot] == link { return }
 	}
@@ -251,16 +326,17 @@ fn (mut g Generator) link_text_classes(left Value, right Value, equal string) {
 	g.definitions << '(assert (= ${equal} (= ${left_class} ${right_class})))'
 }
 
-fn (mut g Generator) record_text_comparison(left Value, right Value, symbol string, equal string, predicate string) {
-	if g.text_comparisons.len >= max_text_observations { return }
-	g.link_text_classes(left, right, equal)
+fn (mut g Generator) record_text_comparison(left Value, right Value, symbol string, equal string, predicate string, less string) {
 	comparison := TextComparison{
-		input:     g.inputs.len - 1
-		symbol:    symbol
-		left:      left.term
-		right:     right.term
-		equal:     equal
-		predicate: predicate
+		input:        g.inputs.len - 1
+		symbol:       symbol
+		left:         left.term
+		right:        right.term
+		left_length:  left.length
+		right_length: right.length
+		equal:        equal
+		less:         less
+		predicate:    predicate
 	}
 	for read in g.text_reads {
 		g.link_text_read(read, comparison)
