@@ -721,6 +721,119 @@ pub fn cleared(x string) {
 	}
 }
 
+fn test_array_search_methods() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn local(flag bool) {
+	mut a := [4, 7, 4, 9]
+	assert a.contains(4)
+	assert a.index(4) == 0
+	assert a.last_index(4) == 2
+	a[0] = 0
+	assert a.index(4) == 2
+	b := if flag { [4, 4, 8] } else { [4] }
+	assert b.last_index(4) == if flag { 1 } else { 0 }
+	assert b.index(8) == if flag { 2 } else { -1 }
+	empty := []int{}
+	assert !empty.contains(1)
+	assert empty.index(1) == -1
+	assert empty.last_index(1) == -1
+}
+pub fn dynamic(a []int, x int) {
+	i := a.index(x)
+	j := a.last_index(x)
+	assert a.contains(x) == (x in a)
+	assert (i >= 0) == a.contains(x)
+	assert (j >= 0) == (i >= 0)
+	assert i <= j
+	if i < 0 { return }
+	assert a[i] == x
+	assert a[j] == x
+}
+pub fn observed(a []bool, i int) {
+	if i < 0 || i >= a.len { return }
+	x := a[i]
+	assert a.index(x) >= 0
+	assert a.index(x) <= i
+	assert a.last_index(x) >= i
+}
+pub fn large(a [1000]u8, x u8) {
+	first := a.index(x)
+	last := a.last_index(x)
+	if a[222] == x {
+		assert first >= 0 && first <= 222
+		assert last >= 222
+	}
+}
+pub fn iterated(a []int) {
+	for i, v in a {
+		assert a.index(v) >= 0
+		assert a.index(v) <= i
+		assert a.last_index(v) >= i
+	}
+}
+pub fn appended(mut a []int, x int) {
+	if a.len > 1000 { return }
+	a << x
+	assert a.last_index(x) == a.len - 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('search.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 24
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_array_search_method_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := 'pub fn first() {
+	a := [7, 2, 7]
+	assert a.index(7) == 2
+}
+pub fn last() {
+	a := [7, 2, 7]
+	assert a.last_index(7) == 0
+}
+pub fn changed(mut a []int) {
+	if a.len != 1 { return }
+	a[0] = 5
+	i := a.index(5)
+	a[0] = 7
+	assert i == a.index(5)
+}
+pub fn duplicate(a []int, x int) {
+	if a.contains(x) { assert a.index(x) == a.last_index(x) }
+}
+pub fn missing(a []int, x int) {
+	_ = a[a.last_index(x)]
+}
+pub fn bounds(a []int, i int) { assert a.contains(a[i]) }'
+	for bits in [32, 64] {
+		program := generate_partial('search.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				expected := if goal.function_name in ['bounds', 'missing'] {
+					'element index is in bounds'
+				} else {
+					'assertion:'
+				}
+				assert goal.description.starts_with(expected), goal.description
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds', 'changed', 'duplicate', 'first', 'last', 'missing']
+	}
+}
+
 fn test_symbolic_array_membership() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn dynamic(a []int, i int, x int, y int) {

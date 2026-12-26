@@ -72,7 +72,9 @@ For integer and Boolean arrays, use side-effect-free operands of matching types
 and built-in equality with `in` and `!in`. For arrays bounded by 16 elements the
 verifier compares each element. With larger arrays or runtime lengths, a checked
 read can establish membership and a negative search can rule out a value at a
-later read of the unchanged array.
+later read of the unchanged array. For these arrays, `a.contains(x)` agrees with
+`x in a`. The methods `a.index(x)` and `a.last_index(x)` return the first and last
+matching indices, or `-1` if the value is absent.
 
 ```v shared
 module properties
@@ -140,6 +142,18 @@ pub fn check_dynamic_membership(values []int, i int, x int) {
 	if x !in values {
 		assert values[i] != x
 	}
+}
+
+pub fn check_search(a []int, x int) {
+	first := a.index(x)
+	last := a.last_index(x)
+	assert a.contains(x) == (x in a)
+	if !a.contains(x) {
+		assert first == -1 && last == -1
+		return
+	}
+	assert first >= 0 && first <= last && last < a.len
+	assert a[first] == x && a[last] == x
 }
 
 pub fn check_fixed_slice() {

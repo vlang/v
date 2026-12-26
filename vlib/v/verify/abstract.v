@@ -1430,7 +1430,7 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 	if value.alias_name == '' && node.children_count == 2 && method in ['contains', 'index',
 		'last_index']
 		&& target !in g.signatures && has_builtin_elements(value) {
-		return g.array_search_call(node, value, method, mut state)
+		return g.array_search_call(node, receiver_id, value, method, mut state)
 	}
 	if target !in g.signatures {
 		// `s.callback(x)` calls the function that a field holds.
@@ -1786,10 +1786,17 @@ fn has_builtin_elements(value Value) bool {
 
 // array_search_call translates `a.contains(x)`, `a.index(x)` and
 // `a.last_index(x)` for elements of a builtin type, whose comparison runs no
-// V code. The answer is unknown, but an index is -1 or inside the array.
-fn (mut g Generator) array_search_call(node &flat.Node, array Value, method string, mut state State) !Value {
+// V code. Keep the index bounds even when equality cannot be modeled.
+fn (mut g Generator) array_search_call(node &flat.Node, receiver flat.NodeId, array Value, method string, mut state State) !Value {
 	argument := g.a.child(node, 1)
-	if _ := g.opaque_operand(argument, state) {} else { g.expression(argument, mut state)! }
+	writes := g.memory_writes
+	needle := g.opaque_operand(argument, state) or { g.expression(argument, mut state)! }
+	if array.typ == .array && writes == g.memory_writes && !g.can_change(receiver)
+		&& !g.can_change(argument) && !g.numbers_overload(.eq) {
+		if result := g.array_search(node, g.a.node(receiver), needle, array, method) {
+			return result
+		}
+	}
 	if method == 'contains' { return g.fresh_scalar(g.source_text(node), .boolean) }
 	found := g.fresh_scalar(g.source_text(node), .integer)
 	minus_one := '(bvnot (_ bv0 ${g.word_bits}))'

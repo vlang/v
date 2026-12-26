@@ -246,7 +246,7 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 			&& element_type_name(values.type_name) != 'string') {
 			g.unseen_effect(node, true, mut state)!
 		} else if !active && writes == g.memory_writes && !g.numbers_overload(.eq) {
-			if matched := g.array_membership(node, needle, values) { return matched }
+			if matched := g.array_search(node, owner, needle, values, 'contains') { return matched }
 		}
 		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
@@ -323,12 +323,12 @@ fn (mut g Generator) merge_map(node &flat.Node, condition string, original Value
 	return Value{ ...original, entries: entries, length: length.term }
 }
 
-// A search function maps a value to a possible first occurrence in one
-// immutable SMT array. Equal keys share the same index. The function can
-// always choose the first match, or any index if there is no match.
+// Each immutable array term has a possible first occurrence for every key.
+// A last occurrence also depends on the logical length of the array.
 struct ArraySearch {
 	symbol string
 	slot   int
+	length string // empty for a forward search
 }
 
 struct ArrayCell {
@@ -339,22 +339,33 @@ struct ArrayCell {
 }
 
 // A loop or defer translation can discard declarations and reuse their slots.
-fn (g &Generator) live_array_search(array string) ?string {
-	search := g.array_searches[array] or { return none }
+fn (g &Generator) live_array_search(id string) ?ArraySearch {
+	search := g.array_searches[id] or { return none }
 	if search.slot >= g.definitions.len
 		|| !g.definitions[search.slot].starts_with('(declare-fun ${search.symbol} ') {
 		return none
 	}
-	return search.symbol
+	return search
 }
 
-// A known cell witnesses a match at or before its index. This holds even
-// outside the logical length of a branch, since SMT arrays are total and
-// the membership test separately checks the index against its own length.
-fn (mut g Generator) link_array_cell(search string, array string, index string) {
+// Measure from the end for last_index. With zero offsets the loop expansion
+// search can try a uniform array whose matches span the whole length.
+fn (search ArraySearch) position(key string, bits int) string {
+	offset := '(${search.symbol} ${key})'
+	if search.length == '' { return offset }
+	return '(bvsub (bvsub ${search.length} (_ bv1 ${bits})) ${offset})'
+}
+
+// An observed cell bounds the first match from above and the last from below.
+// Only indices inside the current length can constrain the last match.
+fn (mut g Generator) link_array_cell(search ArraySearch, array string, index string) {
 	cell := '(select ${array} ${index})'
-	first := '(${search} ${cell})'
-	g.definitions << '(assert (and (bvule ${first} ${index}) (= (select ${array} ${first}) ${cell})))'
+	position := search.position(cell, g.word_bits)
+	if search.length != '' {
+		g.definitions << '(assert (=> (bvult ${index} ${search.length}) (bvule ${index} ${position})))'
+		return
+	}
+	g.definitions << '(assert (and (bvule ${position} ${index}) (= (select ${array} ${position}) ${cell})))'
 }
 
 // Missing a cell before the first search only loses precision.
@@ -363,57 +374,88 @@ const max_array_cells = 256
 // Record immediately after defining the read or store. Its definition
 // identifies the index as live even after speculative loop translation.
 fn (mut g Generator) record_array_cell(array string, index string) {
+	slot := g.definitions.len - 1
 	if search := g.live_array_search(array) {
 		g.link_array_cell(search, array, index)
-	} else if g.array_cells.len < max_array_cells {
+		if last := g.live_array_search('last ${array}') {
+			g.link_array_cell(last, array, index)
+			return
+		}
+	}
+	// A later last_index also needs the cells seen after a forward search.
+	if g.array_cells.len < max_array_cells {
 		g.array_cells << ArrayCell{
 			array:      array
 			index:      index
-			slot:       g.definitions.len - 1
-			definition: g.definitions.last()
+			slot:       slot
+			definition: g.definitions[slot]
 		}
 	}
 }
 
-fn (mut g Generator) symbolic_array_membership(node &flat.Node, key string, values Value) Value {
-	search := g.live_array_search(values.term) or {
-		symbol := 'find${g.next_symbol}'
-		g.next_symbol++
-		g.array_searches[values.term] = ArraySearch{ symbol: symbol, slot: g.definitions.len }
-		g.definitions << '(declare-fun ${symbol} (${g.sort(values.element_type)}) ${g.sort(.integer)})'
-		// The first cell also covers nonempty arrays with a uniform initializer.
-		g.link_array_cell(symbol, values.term, g.zero_term(.integer))
-		for cell in g.array_cells {
-			if cell.array == values.term && cell.slot < g.definitions.len
-				&& g.definitions[cell.slot] == cell.definition {
-				g.link_array_cell(symbol, values.term, cell.index)
-			}
-		}
-		symbol
+fn (mut g Generator) array_search_function(values Value, last bool) ArraySearch {
+	id := if last { 'last ${values.term}' } else { values.term }
+	length := if last { values.length } else { '' }
+	if search := g.live_array_search(id) {
+		if search.length == length { return search }
 	}
-	index := '(${search} ${key})'
-	element := g.read_named_element('', values, index)
-	result := g.define('(and (bvult ${index} ${values.length}) (= ${element.term} ${key}))', .boolean)
-	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: 'bool' }
+	symbol := 'find${g.next_symbol}'
+	g.next_symbol++
+	search := ArraySearch{ symbol: symbol, slot: g.definitions.len, length: length }
+	g.array_searches[id] = search
+	g.definitions << '(declare-fun ${symbol} (${g.sort(values.element_type)}) ${g.sort(.integer)})'
+	// Include the corresponding end of a nonempty uniform array.
+	end := if last { '(bvsub ${length} (_ bv1 ${g.word_bits}))' } else { g.zero_term(.integer) }
+	g.link_array_cell(search, values.term, end)
+	for cell in g.array_cells {
+		if cell.array == values.term && cell.slot < g.definitions.len
+			&& g.definitions[cell.slot] == cell.definition {
+			g.link_array_cell(search, values.term, cell.index)
+		}
+	}
+	return search
+}
+
+// All searches agree on presence. A successful last_index must also point
+// to the key and cannot precede the first match.
+fn (mut g Generator) symbolic_array_search(node &flat.Node, key string, values Value, method string) Value {
+	first := g.array_search_function(values, false).position(key, g.word_bits)
+	element := g.read_named_element('', values, first)
+	found := g.define('(and (bvult ${first} ${values.length}) (= ${element.term} ${key}))', .boolean)
+	mut result := found
+	if method != 'contains' {
+		mut index := first
+		if method == 'last_index' {
+			index = g.array_search_function(values, true).position(key, g.word_bits)
+			last := g.read_named_element('', values, index)
+			valid := '(and (bvule ${first} ${index}) (bvult ${index} ${values.length}) (= ${last.term} ${key}))'
+			g.definitions << '(assert (=> ${found.term} ${valid}))'
+		}
+		result = g.define('(ite ${found.term} ${index} (bvnot (_ bv0 ${g.word_bits})))', .integer)
+	}
+	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: result.typ.name() }
 	return result
 }
 
-// array_membership expands a bounded search. A branch can select a shorter
-// array, so only cells below the current length participate in the search.
-fn (mut g Generator) array_membership(node &flat.Node, needle Value, values Value) ?Value {
+// Expand short searches. A branch can select a shorter array, so only cells
+// below the current length participate in the search.
+fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle Value, values Value, method string) ?Value {
 	if !values.element_type.is_scalar() || !needle.typ.is_scalar() || needle.promoted
 		|| needle.term == '' {
 		return none
 	}
 	bound := g.sequence_bound(values)
-	if bound == 0 { return Value{ typ: .boolean, term: 'false' } }
+	if bound == 0 {
+		if method == 'contains' { return Value{ typ: .boolean, term: 'false' } }
+		return g.define('(bvnot (_ bv0 ${g.word_bits}))', .integer)
+	}
 	// Use only conversions that preserve the value being compared.
 	key := g.coerce(node, needle, values.element_type, true) or { return none }
 	if bound < 0 || bound > max_copied_elements {
-		return g.symbolic_array_membership(node, key.term, values)
+		return g.symbolic_array_search(node, key.term, values, method)
 	}
 	exact := constant_length(values.length) == bound
-	name := g.source_text(g.a.child_node(node, 1))
+	name := g.source_text(owner)
 	mut matches := []string{cap: bound}
 	for i in 0 .. bound {
 		index := '(_ bv${i} ${g.word_bits})'
@@ -423,7 +465,16 @@ fn (mut g Generator) array_membership(node &flat.Node, needle Value, values Valu
 		equal := '(= ${element.term} ${key.term})'
 		matches << if exact { equal } else { '(and (bvult ${index} ${values.length}) ${equal})' }
 	}
-	return g.define('(or ${matches.join(' ')})', .boolean)
+	if method == 'contains' {
+		return g.define('(or ${matches.join(' ')})', .boolean)
+	}
+	// The outermost matching branch wins.
+	mut result := '(bvnot (_ bv0 ${g.word_bits}))'
+	for offset in 0 .. bound {
+		i := if method == 'index' { bound - 1 - offset } else { offset }
+		result = '(ite ${matches[i]} (_ bv${i} ${g.word_bits}) ${result})'
+	}
+	return g.define(result, .integer)
 }
 
 // literal_membership translates `x in [a, b, c]` as `x == a || x == b || x == c`.
