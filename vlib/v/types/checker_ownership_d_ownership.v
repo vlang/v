@@ -16700,8 +16700,12 @@ fn (mut tc TypeChecker) ownership_mark_array_append_expr(array_id flat.NodeId, e
 		return
 	}
 	tc.ownership_check_reassign(array_name, pos)
-	rhs_type := unwrap_pointer(tc.resolve_type(source_id))
-	elem_type := tc.ownership_array_append_elem_type(array_id, elem_id)
+	// Autofree owns the elements of an aliased source array too. Compare both
+	// sides without aliases so an array-valued element stays a single append.
+	rhs := unwrap_pointer(tc.resolve_type(source_id))
+	elem := tc.ownership_array_append_elem_type(array_id, elem_id)
+	rhs_type := if tc.autofree_mode { unalias_type(rhs) } else { rhs }
+	elem_type := if tc.autofree_mode { unalias_type(elem) } else { elem }
 	// `[]T << []T` appends many `T` values, while `[][]T << []T` appends one
 	// array value. Distinguish those cases before deciding whether to transfer
 	// the RHS array itself or its elements.
@@ -17234,10 +17238,14 @@ fn (tc &TypeChecker) ownership_autofree_is_string_local(id flat.NodeId) bool {
 // ownership_append_many_source_type returns the type of the right operand when `<<` appends
 // its elements rather than the array itself.
 fn (mut tc TypeChecker) ownership_append_many_source_type(array_id flat.NodeId, elem_id flat.NodeId) ?Type {
-	rhs_type := unwrap_pointer(tc.resolve_type(elem_id))
-	if rhs_type is Array
-		&& !semantic_types_equal(rhs_type, tc.ownership_array_append_elem_type(array_id, elem_id)) {
-		return rhs_type
+	rhs := unwrap_pointer(tc.resolve_type(elem_id))
+	rhs_type := if tc.autofree_mode { unalias_type(rhs) } else { rhs }
+	if rhs_type is Array {
+		elem := tc.ownership_array_append_elem_type(array_id, elem_id)
+		elem_type := if tc.autofree_mode { unalias_type(elem) } else { elem }
+		if !semantic_types_equal(rhs_type, elem_type) {
+			return rhs_type
+		}
 	}
 	return none
 }
