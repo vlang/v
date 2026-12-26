@@ -3244,11 +3244,7 @@ fn (t &Transformer) add_static_assoc_type_candidate(mut candidates []u32, name_i
 		}
 	}
 	if isnil(t.tc) { return }
-	if target_id := t.tc.type_aliases.type_id(name_id) {
-		if target_id !in candidates {
-			candidates << target_id
-		}
-	}
+	t.tc.add_static_alias_targets(mut candidates, name_id)
 }
 
 fn (t &Transformer) is_static_assoc_type_name(type_name_id u32) bool {
