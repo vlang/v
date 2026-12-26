@@ -3688,6 +3688,7 @@ fn cleanup_c_build_dir(dir string) {
 	}
 	watched := dir == v3_watched_c_debug_dir()
 	if !watched {
+		v3_release_c_build_dir(dir)
 		os.rmdir_all(dir) or {}
 		return
 	}
@@ -14766,6 +14767,9 @@ pub fn run(args []string) {
 		eprintln(err.msg())
 		exit(1)
 	}
+	if backend == 'c' && builds_executable && !c_only && !is_c_debug {
+		v3_cleanup_stale_c_build_dirs(bin_file)
+	}
 	binary_existed_before := os.exists(bin_file)
 	mut remove_binary_after_run := should_run && (fastc_test_file
 		|| (!explicit_output && !is_crun && !is_direct_vsh && !keep_c && !binary_existed_before))
@@ -19565,9 +19569,11 @@ pub fn run(args []string) {
 				}
 			}
 			// The output directory may not exist yet, and mkdir would fail on it.
-			v_mkdir_all_shared(cc_dir) or {
+			v3_create_c_build_dir(cc_dir, !keep_c_debug_dir && !cc_dir_moved) or {
 				eprintln('failed to create C build directory ${cc_dir}: ${err}')
-				cleanup_c_build_dir(cc_dir)
+				if keep_c_debug_dir {
+					cleanup_c_build_dir(cc_dir)
+				}
 				exit(1)
 			}
 			if keep_c_debug_dir {
@@ -20661,6 +20667,7 @@ pub fn run(args []string) {
 			} else {
 				generated_source := os.read_file(cache_plan_file) or {
 					eprintln('error reading cache-marked C source ${cache_plan_file}: ${err.msg()}')
+					cleanup_c_build_dir(cc_dir)
 					exit(1)
 				}
 				object_compile_signature := compile_signature
