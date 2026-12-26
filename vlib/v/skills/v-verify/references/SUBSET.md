@@ -126,7 +126,8 @@ When it finds inputs that exceed the expansion budget, it can check one arbitrar
 iteration, as in `matching` below. A local that the loop changes is then unknown
 after it, apart from simple bounds on counters.
 Here the first loop visits a fixed array. The second exits on its first iteration
-even when the upper bound is large.
+even when the upper bound is large. Loops over string literals and checked string
+slices visit bytes, with indices starting at zero.
 
 ```v shared
 module properties
@@ -141,6 +142,17 @@ pub fn check_loops(values [2]int, n int) {
 	for i in 0 .. n {
 		assert i == 0
 		break
+	}
+}
+
+pub fn check_string_loops(s string) {
+	for i, c in 'ab' {
+		assert c == 'ab'[i]
+	}
+	if s.len >= 4 {
+		for i, c in s[1..4] {
+			assert c == s[i + 1]
+		}
 	}
 }
 ```

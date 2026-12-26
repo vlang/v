@@ -174,6 +174,12 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 	}
 }
 
+struct StringSliceLoop {
+	term          string
+	start         string
+	source_length string
+}
+
 fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeId, owner_id flat.NodeId, body []flat.NodeId, mut state State) ! {
 	owner := g.a.node(owner_id)
 	// An unmodeled array such as `s.items` iterates over its snapshot while the
@@ -203,9 +209,10 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			return
 		}
 	}
-	// An array literal or a call result is evaluated once. A literal is a new
-	// array; a call result can share a buffer, so the body must not write.
-	if owner.kind == .array_literal || (owner.kind == .call && !body.any(g.may_write(it))) {
+	// A literal has its own contents. A call result can share a buffer,
+	// so only keep its elements if the body cannot write memory.
+	if owner.kind in [.array_literal, .string_literal]
+		|| (owner.kind == .call && !body.any(g.may_write(it))) {
 		array := g.expression(owner_id, mut state)!
 		if array.typ !in [.array, .text] {
 			g.unmodeled_loop(node, key, value_id, owner_id, array, body, mut state)!
@@ -238,9 +245,7 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 		}, body, mut state)!
 		return
 	}
-	// `for x in a[1..]` evaluates the slice once; it shares `a`'s buffer, which
-	// the body can change, and each element is read once, so unknown contents
-	// cover every order.
+	// V captures a slice once, before entering the loop.
 	if owner.kind == .index && owner.value == 'range' && owner.children_count in [2, 3]
 		&& owner.op == .none {
 		// V slices the array after evaluating the bounds, so a bound that can
@@ -259,7 +264,22 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			g.unmodeled_loop(node, key, value_id, owner_id, sliced, body, mut state)!
 			return
 		}
-		_, length, _ := g.slice_range(owner, source, mut state)!
+		offset, length, known := g.slice_range(owner, source, mut state)!
+		if source.typ == .text {
+			// A checked substring copies the bytes. Reassigning the source
+			// or changing a bound in the body cannot affect later iterations.
+			slice := g.string_slice_value(owner, source, offset, length, known)!
+			saved := g.loop_slice
+			g.loop_slice = StringSliceLoop{
+				term:          slice.term
+				start:         offset
+				source_length: source.length
+			}
+			defer { g.loop_slice = saved }
+			g.iterate_array(node, key, value_id, slice, body, mut state)!
+			return
+		}
+		// An array slice shares its buffer, so the body can change its elements.
 		g.uses_arrays = true
 		g.iterate_array(node, key, value_id, Value{
 			typ:          .array
@@ -533,6 +553,13 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 	g.loop_frames << g.loop_frame(node)
 	defer { g.loop_frames.delete_last() }
 	outer_names := state.bindings.keys()
+	if g.in_arbitrary && array.typ == .text && array.term == g.loop_slice.term {
+		// The checked bounds give 0 <= start <= end <= source.len. On an
+		// active iteration i < end - start, so start + i is in the original
+		// string. Expose this consequence without another bit-vector subtraction.
+		position := '(bvadd ${g.loop_slice.start} ${index})'
+		state.path = g.path_and(state.path, '(bvult ${position} ${g.loop_slice.source_length})')
+	}
 	// Each iteration binds new values to the loop variables, which can root
 	// snapshot paths such as `x.buf`.
 	g.memory_epoch++

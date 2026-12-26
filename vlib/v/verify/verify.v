@@ -317,6 +317,8 @@ mut:
 	snapshot_roots map[string]bool
 	// The array that the innermost `for x in array` loop iterates.
 	loop_array_owner string
+	// Original bounds of the innermost checked string slice loop.
+	loop_slice StringSliceLoop
 	// The array whose `.len` bounds the innermost range loop being expanded.
 	loop_bound_owner string
 	// The number of `unsafe` blocks around the current statement.
