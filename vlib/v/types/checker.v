@@ -17295,8 +17295,14 @@ fn (mut tc TypeChecker) check_struct_implements(node_id flat.NodeId, node flat.N
 		$if ownership ? {
 			// Ownership markers carry checker metadata without an interface declaration.
 			// A declared type with the same name still follows normal implements checking.
-			if !is_generic && flat.source_type_name(lookup_id) in ['Owned', 'Copy', 'Drop']
+			if !is_generic && flat.source_type_name(lookup_id) in ['Owned', 'Copy', 'Drop',
+				'MustConsume']
 				&& !tc.is_known_type_text(lookup_id) {
+				if lookup_id == ownership_source_must_consume && !tc.is_known_type_text(ownership_source_copy)
+					&& ownership_source_copy in struct_decl_implements_ids(node.typ) {
+					tc.record_error_at(.assignment_mismatch, 'a struct cannot implement both `Copy` and `MustConsume`',
+						node_id, diagnostic_pos)
+				}
 				continue
 			}
 		}

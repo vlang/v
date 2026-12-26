@@ -3122,6 +3122,339 @@ pub:
 	assert fail_qualified_marker.output.contains('use of moved value: `r`'), fail_qualified_marker.output
 }
 
+fn test_ownership_must_consume_marker() {
+	v_bin := ownership_compiler
+
+	ok_call := run_ownership_check(v_bin, 'must_consume_call', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn consume(handle Handle) {
+	println(handle.value)
+}
+
+fn main() {
+	handle := Handle{value: "hello".to_owned()}
+	consume(handle)
+}
+')
+	assert ok_call.exit_code == 0, ok_call.output
+	call_binary := os.join_path(ownership_work_dir, 'must_consume_call', 'out') + $if windows {
+		'.exe'
+	} $else {
+		''
+	}
+	call_run := os.exec([call_binary])
+	assert call_run.exit_code == 0, call_run.output
+	assert call_run.output.trim_space() == 'hello', call_run.output
+
+	ok_receiver := run_ownership_check(v_bin, 'must_consume_receiver', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn (handle Handle) consume() {
+	println(handle.value)
+}
+
+fn main() {
+	handle := Handle{value: "hello".to_owned()}
+	handle.consume()
+}
+')
+	assert ok_receiver.exit_code == 0, ok_receiver.output
+
+	ok_return := run_ownership_check(v_bin, 'must_consume_return', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn make() Handle {
+	handle := Handle{value: "hello".to_owned()}
+	return handle
+}
+
+fn consume(handle Handle) {
+	println(handle.value)
+}
+
+fn main() {
+	consume(make())
+}
+')
+	assert ok_return.exit_code == 0, ok_return.output
+
+	fail_dropped := run_ownership_check(v_bin, 'must_consume_dropped', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn main() {
+	handle := Handle{value: "hello".to_owned()}
+	println(handle.value)
+}
+')
+	assert fail_dropped.exit_code != 0
+	assert fail_dropped.output.contains('unconsumed value `handle` of type `Handle`; types implementing `MustConsume` must be consumed before they leave scope'), fail_dropped.output
+
+	fail_replace := run_ownership_check(v_bin, 'must_consume_replace', '
+struct Handle implements MustConsume {
+	value int
+}
+
+fn consume(handle Handle) {
+	println(handle.value)
+}
+
+fn main() {
+	mut handle := Handle{value: 1}
+	handle = Handle{value: 2}
+	consume(handle)
+}
+')
+	assert fail_replace.exit_code != 0
+	assert fail_replace.output.contains('unconsumed value `handle`'), fail_replace.output
+
+	ok_replace := run_ownership_check(v_bin, 'must_consume_replace_after_move', '
+struct Handle implements MustConsume {
+	value int
+}
+
+fn consume(handle Handle) {
+	println(handle.value)
+}
+
+fn main() {
+	mut handle := Handle{value: 1}
+	consume(handle)
+	handle = Handle{value: 2}
+	consume(handle)
+}
+')
+	assert ok_replace.exit_code == 0, ok_replace.output
+
+	fail_block := run_ownership_check(v_bin, 'must_consume_block', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn main() {
+	{
+		handle := Handle{value: "hello".to_owned()}
+		println(handle.value)
+	}
+	println("done")
+}
+')
+	assert fail_block.exit_code != 0
+	assert fail_block.output.contains('unconsumed value `handle`'), fail_block.output
+
+	fail_conditional := run_ownership_check(v_bin, 'must_consume_conditional', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn consume(handle Handle) {
+	println(handle.value)
+}
+
+fn run(cond bool) {
+	handle := Handle{value: "hello".to_owned()}
+	if cond {
+		consume(handle)
+	}
+}
+
+fn main() {
+	run(false)
+}
+')
+	assert fail_conditional.exit_code != 0
+	assert fail_conditional.output.contains('unconsumed value `handle`'), fail_conditional.output
+}
+
+fn test_ownership_must_consume_conflicts_with_copy() {
+	res := run_ownership_check(ownership_compiler, 'must_consume_copy_conflict', '
+struct Handle implements Copy, MustConsume {
+	id int
+}
+
+fn main() {
+	handle := Handle{id: 1}
+	println(handle.id)
+}
+')
+	assert res.exit_code != 0
+	assert res.output.contains('cannot implement both `Copy` and `MustConsume`'), res.output
+}
+
+fn test_ownership_must_consume_parameter() {
+	v_bin := ownership_compiler
+
+	ok_param := run_ownership_check(v_bin, 'must_consume_param_ok', '
+interface Drop {
+mut:
+	drop()
+}
+
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut resource Resource) drop() {
+	println(resource.id)
+}
+
+struct Handle implements MustConsume {
+	resource Resource
+}
+
+fn forward(handle Handle) Handle {
+	return handle
+}
+
+fn borrow(handle &Handle) {
+	println(handle.resource.id)
+}
+
+fn mborrow(mut handle Handle) {
+	println(handle.resource.id)
+}
+
+fn borrows_only() Handle {
+	mut handle := Handle{resource: Resource{id: 1}}
+	borrow(handle)
+	mborrow(mut handle)
+	return handle
+}
+
+fn main() {
+	_ := forward(forward(Handle{resource: Resource{id: 2}}))
+	_ := borrows_only()
+}
+')
+	assert ok_param.exit_code == 0, ok_param.output
+
+	fail_param := run_ownership_check(v_bin, 'must_consume_param_leak', '
+interface Drop {
+mut:
+	drop()
+}
+
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut resource Resource) drop() {
+	println(resource.id)
+}
+
+struct Handle implements MustConsume {
+	resource Resource
+}
+
+fn leak(handle Handle) {
+	println(handle.resource.id)
+}
+
+fn main() {
+	leak(Handle{resource: Resource{id: 3}})
+}
+')
+	assert fail_param.exit_code != 0
+	assert fail_param.output.contains('unconsumed value `handle` of type `Handle`; types implementing `MustConsume` must be consumed before they leave scope'), fail_param.output
+}
+
+fn test_ownership_must_consume_option_payload() {
+	v_bin := ownership_compiler
+
+	ok := run_ownership_check(v_bin, 'must_consume_option_payload_ok', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn consume(handle Handle) {
+	println(handle.value)
+}
+
+fn maybe(flag bool) ?Handle {
+	if flag {
+		return Handle{value: "hello".to_owned()}
+	}
+	return none
+}
+
+fn main() {
+	if handle := maybe(true) {
+		consume(handle)
+	}
+}
+')
+	assert ok.exit_code == 0, ok.output
+
+	fail := run_ownership_check(v_bin, 'must_consume_option_payload_dropped', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn maybe(flag bool) ?Handle {
+	if flag {
+		return Handle{value: "hello".to_owned()}
+	}
+	return none
+}
+
+fn main() {
+	if handle := maybe(true) {
+		println(handle.value)
+	}
+}
+')
+	assert fail.exit_code != 0
+	assert fail.output.contains('unconsumed value `handle`'), fail.output
+}
+
+fn test_ownership_must_consume_capture_is_rejected() {
+	v_bin := ownership_compiler
+
+	fail_capture := run_ownership_check(v_bin, 'must_consume_captured', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn main() {
+	handle := Handle{value: "hello".to_owned()}
+	printer := fn [handle] () {
+		println(handle.value)
+	}
+	printer()
+}
+')
+	assert fail_capture.exit_code != 0
+	assert fail_capture.output.contains('cannot capture `handle`'), fail_capture.output
+
+	ok := run_ownership_check(v_bin, 'must_consume_consumed_before_capture', '
+struct Handle implements MustConsume {
+	value string
+}
+
+fn consume(handle Handle) {
+	println(handle.value)
+}
+
+fn main() {
+	handle := Handle{value: "hello".to_owned()}
+	consume(handle)
+	printer := fn () {
+		println("done")
+	}
+	printer()
+}
+')
+	assert ok.exit_code == 0, ok.output
+}
+
 fn test_autofree_literal_only_program_keeps_ierror_destructors() {
 	v_bin := ownership_compiler
 	ok_multi := run_autofree_check(v_bin, 'literal_only_mixed_output', "
