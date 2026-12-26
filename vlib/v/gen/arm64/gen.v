@@ -69,6 +69,7 @@ mut:
 	block_offset_count      int
 	pending_jmps            []PendingJmp
 	long_branches           bool
+	wide_bit_tests          bool
 	collect_literals        bool
 	literal_uses            []LiteralUse
 	fn_offsets              map[string]int
@@ -883,24 +884,28 @@ fn (mut g Gen) gen_func(func_idx int) {
 		}
 	}
 
-	// Retry just the body with long branches and inline constants if the
-	// final layout cannot use short branches or PC-relative loads.
+	// Retry just the body when a branch or literal load cannot reach.
 	body_start := g.text_words.len
 	reloc_start := g.macho.relocs.len
 	g.long_branches = false
-	// Freestanding targets may not permit data reads from code pages.
-	g.collect_literals = !g.freestanding
-	g.literal_uses.clear()
-	g.gen_blocks(&func)
-	g.collect_literals = false
-	if !g.resolve_all_pending() || !g.emit_literal_pool() {
+	g.wide_bit_tests = false
+	for {
+		// Freestanding targets may not permit data reads from code pages.
+		g.collect_literals = !g.freestanding && !g.long_branches
+		g.literal_uses.clear()
+		g.gen_blocks(&func)
+		g.collect_literals = false
+		resolved := g.resolve_all_pending()
+		if g.long_branches || (resolved && g.emit_literal_pool()) { break }
+		// In a body that fits imm19, only TBZ/TBNZ can be out of range.
+		// Keep the original comparison and B.cond before resorting to
+		// inverted conditions and unconditional jumps throughout the function.
+		g.wide_bit_tests = !resolved && !g.wide_bit_tests && g.text_words.len - body_start < 1 << 18
+		g.long_branches = !g.wide_bit_tests
 		g.text_words.trim(body_start)
 		g.macho.relocs.trim(reloc_start)
 		g.pending_jmps.clear()
 		g.reset_block_offsets(&func)
-		g.long_branches = true
-		g.gen_blocks(&func)
-		g.resolve_all_pending()
 	}
 }
 
@@ -2748,11 +2753,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 						asm_cbnz(reg, skip)
 					}
 					if cmp == asm_cmp_imm_w(reg, 0) { g.text_words[last] &= 0x7fffffff }
-				} else if cond in [cond_eq, cond_ne] && reg != sp && cmp & 0xffc0fc1f == 0xf240001f {
+				} else if !g.wide_bit_tests && cond in [cond_eq, cond_ne] && reg != sp && cmp & 0xffc0fc1f == 0xf240001f {
 					// TST with N=1 and imms=0 rotates a single set bit right by immr.
 					bit := (64 - ((cmp >> 16) & 63)) & 63
 					g.text_words[last] = asm_test_bit(reg, bit, cond == cond_ne, skip)
-				} else if cond in [cond_lt, cond_ge] && reg != sp && cmp == asm_cmp_imm(reg, 0) {
+				} else if !g.wide_bit_tests && cond in [cond_lt, cond_ge] && reg != sp && cmp == asm_cmp_imm(reg, 0) {
 					// Signed comparisons with zero depend only on bit 63.
 					g.text_words[last] = asm_test_bit(reg, 63, cond == cond_lt, skip)
 				} else {
