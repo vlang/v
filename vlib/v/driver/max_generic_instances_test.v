@@ -66,8 +66,8 @@ fn test_max_generic_instances_across_workers() {
 			'V3_PARALLEL_MONOMORPHIZE': if jobs == '4' { '1' } else { '0' }
 			'V3_MONOMORPH_JOBS':        jobs
 		}
-		exact := cmdexec.run_in_merged_with_env(@VEXE, ['-max-generic-instances', '16', '-o',
-			output, source], '', env)
+		exact := cmdexec.run_in_merged_with_env(@VEXE, ['-max-generic-instances', '16', '-o', output,
+			source], '', env)
 		assert exact.exit_code == 0, '${jobs} jobs: ${exact.output}'
 		limited := cmdexec.run_in_merged_with_env(@VEXE, ['-max-generic-instances', '15', '-o',
 			output, source], '', env)
