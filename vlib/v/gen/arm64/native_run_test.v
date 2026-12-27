@@ -799,6 +799,8 @@ fn main() {
 		shadow_path := os.join_path(root, 'shadow.v')
 		shadow := r'module main
 fn (mut s State) cast_hero() {
+    amount := 7*8
+    if amount != 56 { println(amount) }
     if true {
         unused := 12*4*5
         //return
@@ -902,6 +904,40 @@ done
 		// Change only the method. Its caller must see the early return even
 		// when the saved callback and its frame state predate this edit.
 		hidden := shadow.replace('//return', 'return').replace('4*5', '4*21')
+		// Wait for the snapshot before changing any files. Each expression
+		// must reach code generation, including previously unseen operators.
+		for _ in 0 .. 1200 {
+			if (os.read_file(log) or { '' }).contains('[live] compiler ready') { break }
+			time.sleep(50 * time.millisecond)
+		}
+		assert os.read_file(log)!.contains('[live] compiler ready')
+		for i, body in [hidden, shadow.replace('12*4*5', '10+3*4'), shadow.replace('7*8', '23+5*9')] {
+			start := os.read_file(log)!.len
+			os.write_file(shadow_path, body)!
+			expected := ['shadow hidden', 'before', '\n68\n'][i]
+			marker := '[live] installed incremental image'
+			mut recent := ''
+			for _ in 0 .. 200 {
+				recent = os.read_file(log)![start..]
+				if !process.is_alive() || recent.contains('[live] rebuilding')
+					|| (recent.contains(marker) && recent.all_after(marker).contains(expected)) {
+					break
+				}
+				time.sleep(50 * time.millisecond)
+			}
+			assert recent.contains('[live] recompiled State.cast_hero'), recent
+			assert recent.contains('[live] rebuilt 1 of '), recent
+			assert recent.contains(marker) && recent.all_after(marker).contains(expected), recent
+			assert !recent.contains('[live] rebuilding'), recent
+		}
+		restore_start := os.read_file(log)!.len
+		os.write_file(shadow_path, shadow)!
+		for _ in 0 .. 200 {
+			if os.read_file(log)![restore_start..].contains('without rebuilding') { break }
+			time.sleep(50 * time.millisecond)
+		}
+		assert os.read_file(log)![restore_start..].contains('without rebuilding')
+		full_start := os.read_file(log)!.len
 		again := edited.replace('before', 'again').replace('return 1', 'return 0')
 		for expected in ['before', 'sources unchanged', 'rebuild failed', 'after',
 			'incompatible program layout or imports', 'again', 'latest'] {
@@ -946,7 +982,7 @@ done
 			}
 			if expected == 'latest' {
 				assert contents.contains('[live] cancelled obsolete build'), contents
-				assert contents.count('[live] installed') == 3, contents
+				assert contents[full_start..].count('[live] installed') == 3, contents
 			}
 			if expected == 'sources unchanged' {
 				assert !contents.contains('[live] rebuilding'), contents
@@ -954,7 +990,7 @@ done
 			if expected == 'after' {
 				assert contents.contains('[live] rebuilt '), contents
 				assert contents.contains('[live] sources changed during build'), contents
-				assert contents.count('[live] installed') == 1, contents
+				assert contents[full_start..].count('[live] installed') == 1, contents
 			}
 			assert process.is_alive()
 		}
@@ -1018,18 +1054,11 @@ done
 		// With the compiler gone, redo a previously installed patch and then
 		// undo to the host. The saved callback must dispatch to both versions.
 		os.rm(wrapper)!
-		for i, expected in ['again', 'shadow hidden', 'again', 'before'] {
-			// Change a different file while a patched callback is active.
-			target := if i in [1, 2] { shadow_path } else { path }
+		for expected in ['again', 'before'] {
 			start := os.read_file(log)!.len
-			edit := match i {
-				0 { again }
-				1 { hidden }
-				2 { shadow.replace('4*5', '4*101') }
-				else { source }
-			}
+			edit := if expected == 'again' { again } else { source }
 			// An editor can remove the old file before publishing its replacement.
-			os.rm(target)!
+			os.rm(path)!
 			for _ in 0 .. 100 {
 				if os.read_file(log)![start..].contains('[live] waiting for readable sources') {
 					break
@@ -1037,7 +1066,7 @@ done
 				time.sleep(50 * time.millisecond)
 			}
 			assert os.read_file(log)![start..].contains('[live] waiting for readable sources')
-			os.write_file(target, edit)!
+			os.write_file(path, edit)!
 			mut recent := ''
 			for _ in 0 .. 200 {
 				recent = os.read_file(log)![start..]
@@ -1052,7 +1081,7 @@ done
 			assert recent.all_after('without rebuilding').contains(expected), recent
 			assert process.is_alive()
 		}
-		// Five successful builds filled four patch slots. The first patch must
+		// Successful builds filled all four patch slots. The first patch must
 		// now need a compiler, even though the older host was just restored.
 		start := os.read_file(log)!.len
 		os.write_file(path, after)!

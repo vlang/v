@@ -256,14 +256,33 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 	return '', image
 }
 
-// live_void_slots returns host entries that can use a bare ARM64 return.
-pub fn (g &Gen) live_void_slots() map[string]int {
-	mut slots := map[string]int{}
-	for slot, fi in g.live_functions {
-		f := g.m.funcs[fi]
-		if f.typ == 0 && f.name != 'main' {
-			slots[f.name] = slot
-		}
+// live_function emits a sparse image from the newly lowered function.
+pub fn (g &Gen) live_function(fi int) ![]u8 {
+	mut patch := Gen.new(g.m)
+	patch.live_image = true
+	patch.live_sparse = true
+	patch.live_host_imports = g.live_host_imports
+	patch.live_reuse = g.live_reuse.clone()
+	patch.live_local = g.live_local
+	patch.gc_runtime = g.gc_runtime
+	patch.live_reuse[fi] = false
+	patch.gen_pre_pass()
+	patch.gen_func(fi)
+	patch.emit_live_references()
+	patch.materialize_text()
+	patch.gen_post_pass()
+	_, image := patch.live_program(true)!
+	return image
+}
+
+// prepare_live_session binds the host imports. The watcher verifies the entire
+// baseline source digest before requesting a single-function image.
+pub fn (mut g Gen) prepare_live_session(manifest []string) {
+	for line in manifest {
+		if !line.starts_with('@') { g.live_host_imports << line }
 	}
-	return slots
+	g.live_reuse = []bool{len: g.m.funcs.len}
+	for i, f in g.m.funcs {
+		g.live_reuse[i] = !f.is_c_extern && f.blocks.len > 0
+	}
 }

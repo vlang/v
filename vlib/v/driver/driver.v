@@ -19297,7 +19297,10 @@ pub fn run(args []string) {
 				&& 'prealloc' in prefs.user_defines && 'gcboehm' !in prefs.user_defines
 				&& 'freestanding' !in prefs.user_defines && !is_o && prefs.hot_fn.len == 0
 			// SSA + ARM64 native backend
+			warm := arm64_patch && !is_prod && os.is_dir(bin_file + '.worker')
+			mut session := if warm { &ssa.LiveSession{} } else { unsafe { &ssa.LiveSession(nil) } }
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
+				live_session:         session
 				literal_output:       trivial_literal_output
 				track_uses:           false // optimize() rebuilds them
 				thread_stack_size:    prefs.thread_stack_size
@@ -19363,7 +19366,13 @@ pub fn run(args []string) {
 			g.live_image = arm64_live
 			if arm64_patch {
 				arm64_live_verify_sources(a, user_files, bin_file)
-				restore := g.prepare_live(os.read_lines(bin_file + '.imports') or { []string{} })
+				manifest := os.read_lines(bin_file + '.imports') or { []string{} }
+				if warm {
+					g.prepare_live_session(manifest)
+					arm64_live_serve(mut session, mut g, user_files, bin_file)
+					return
+				}
+				restore := g.prepare_live(manifest)
 				if restore.len > 0 {
 					os.write_file_array(bin_file, restore) or { panic(err) }
 					return
@@ -19380,7 +19389,7 @@ pub fn run(args []string) {
 					return
 				}
 				options := v_live_rebuild_options(args, c_compiler, prefs.module_search_paths)
-				arm64_c_side_info.live_host = arm64_live_host(a, refs, user_files, prefs.vexe, options, input_file, g.live_void_slots())
+				arm64_c_side_info.live_host = arm64_live_host(a, refs, user_files, prefs.vexe, options, input_file)
 			}
 			b.step('arm64 gen')
 

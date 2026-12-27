@@ -7,6 +7,8 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <sys/event.h>
@@ -20,63 +22,6 @@ _Atomic(void **) v_arm64_live_table;
 #define LIVE_FILES (sizeof live_files / sizeof *live_files)
 static struct stat stamps[LIVE_FILES];
 static unsigned char touched[LIVE_FILES];
-
-// Keep exact digests for overlapping-save verification. History can also
-// recognize equivalent edits to an unused local in a compiler-checked block.
-static struct source_digest equivalent[LIVE_FILES];
-
-static int decimal(int c) { return c >= '0' && c <= '9'; }
-
-static void match_initializer(size_t file, FILE *f, const struct live_return_site *site, const unsigned char *digest) {
-    if (!*site->expr) return;
-    rewind(f);
-    CC_SHA256_CTX ctx, raw;
-    CC_SHA256_Init(&ctx);
-    unsigned char buf[16384];
-    for (size_t left = site->offset; left;) {
-        size_t n = left < sizeof buf ? left : sizeof buf;
-        if (fread(buf, 1, n, f) != n) return;
-        CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
-        left -= n;
-    }
-    raw = ctx;
-    CC_SHA256_Update(&ctx, site->expr, (CC_LONG)strlen(site->expr));
-    // Nine decimal digits in total bound every intermediate sum/product
-    // to a signed int. Preserve token boundaries and reject leading zeroes.
-    int digits = 0, c = fgetc(f);
-    for (const char *p = site->expr; *p;) {
-        if (decimal(*p)) {
-            if (!decimal(c)) return;
-            while (decimal(*p)) ++p;
-            int zero = c == '0';
-            do {
-                if (++digits > 9) return;
-                unsigned char byte = c;
-                CC_SHA256_Update(&raw, &byte, 1);
-                c = fgetc(f);
-                if (zero && decimal(c)) return;
-            } while (decimal(c));
-        } else {
-            if (*p != c) return;
-            CC_SHA256_Update(&raw, p++, 1);
-            c = fgetc(f);
-        }
-    }
-    if (ungetc(c, f) == EOF) return;
-    size_t n;
-    while ((n = fread(buf, 1, sizeof buf, f))) {
-        CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
-        CC_SHA256_Update(&raw, buf, (CC_LONG)n);
-    }
-    unsigned char exact[32], key[32];
-    CC_SHA256_Final(exact, &raw);
-    CC_SHA256_Final(key, &ctx);
-    if (ferror(f) || memcmp(exact, digest, 32)) return;
-    if (!memcmp(key, site->enabled, 32) || !memcmp(key, site->disabled, 32)) {
-        memcpy(equivalent[file].bytes, key, 32);
-        equivalent[file].valid = 1;
-    }
-}
 
 // Hash only files whose metadata changed since the last attempt.
 // Return -1 while a save is incomplete. Keep the file marked for retry.
@@ -95,12 +40,6 @@ static int content_changed(void) {
                 CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
             }
             if (!ferror(f)) next.valid = CC_SHA256_Final(next.bytes, &ctx);
-            if (next.valid) {
-                equivalent[i].valid = 0;
-                for (const struct live_return_site *site = live_returns; site->expr; ++site) {
-                    if (site->file == i) match_initializer(i, f, site, next.bytes);
-                }
-            }
             fclose(f);
         }
         if (!next.valid) return -1;
@@ -150,63 +89,33 @@ static struct live_version recent[1 + patch_history];
 static size_t cursor;
 static void *original[sizeof live_offsets / sizeof *live_offsets];
 
-static const unsigned char *history_digest(size_t i) {
-    return equivalent[i].valid ? equivalent[i].bytes : sources[i].bytes;
-}
-
-static int source_key(unsigned char *key, int history_key, const struct live_return_site *site) {
+static int source_key(unsigned char *key) {
     CC_SHA256_CTX ctx;
     CC_SHA256_Init(&ctx);
     for (size_t i = 0; i < LIVE_FILES; ++i) {
         if (!sources[i].valid) return 0;
-        const unsigned char *digest = history_key ? history_digest(i) : sources[i].bytes;
-        if (site && site->file == i) digest = site->enabled;
-        CC_SHA256_Update(&ctx, digest, sizeof sources[i].bytes);
+        CC_SHA256_Update(&ctx, sources[i].bytes, sizeof sources[i].bytes);
     }
     return CC_SHA256_Final(key, &ctx);
 }
 
 static void remember(struct live_version *version, void **entries) {
     unsigned char key[CC_SHA256_DIGEST_LENGTH];
-    if (!source_key(key, 1, NULL)) return;
+    if (!source_key(key)) return;
     memcpy(version->digest, key, sizeof key);
     version->entries = entries;
 }
 
-// All eligible entries return void. Leave argument registers and the stack alone.
-__attribute__((naked)) static void live_return(void) { __asm__("ret"); }
-
-static void **lookup_version(const struct live_return_site *site) {
-    unsigned char key[CC_SHA256_DIGEST_LENGTH];
-    if (!source_key(key, 1, site)) return NULL;
-    for (size_t i = 0; i < sizeof recent / sizeof *recent; ++i) {
-        if (recent[i].entries && !memcmp(recent[i].digest, key, sizeof key))
-            return recent[i].entries;
-    }
-    return NULL;
-}
-
 static int restore_version(void) {
-    void **entries = lookup_version(NULL);
-    // Substitute only the toggled file. All other files must match a
-    // successful generation, whose patches must survive the toggle.
-    for (struct live_return_site *site = live_returns; !entries && site->expr; ++site) {
-        if (memcmp(history_digest(site->file), site->disabled, 32)) continue;
-        void **parent = lookup_version(site);
-        if (!parent) continue;
-        if (site->parent != parent) {
-            void **table = malloc(sizeof original);
-            if (!table) return 0;
-            memcpy(table, parent, sizeof original);
-            table[site->slot] = (void *)live_return;
-            site->parent = parent;
-            site->table = table;
+    unsigned char key[CC_SHA256_DIGEST_LENGTH];
+    if (!source_key(key)) return 0;
+    for (size_t i = 0; i < sizeof recent / sizeof *recent; ++i) {
+        if (recent[i].entries && !memcmp(recent[i].digest, key, sizeof key)) {
+            __atomic_store_n((void ***)&v_arm64_live_table, recent[i].entries, __ATOMIC_RELEASE);
+            return 1;
         }
-        entries = site->table;
     }
-    if (!entries) return 0;
-    __atomic_store_n((void ***)&v_arm64_live_table, entries, __ATOMIC_RELEASE);
-    return 1;
+    return 0;
 }
 
 // Only the watcher traverses the history. Published tables and code are
@@ -359,7 +268,7 @@ static int wait_for_build(pid_t pid, const char *path, int *status, const char *
         unsigned char actual[CC_SHA256_DIGEST_LENGTH], expected[CC_SHA256_DIGEST_LENGTH];
         FILE *f = fopen(key_path, "rb");
         confirmed = f && fread(actual, sizeof actual, 1, f) == 1 &&
-                      source_key(expected, 0, NULL) && !memcmp(actual, expected, sizeof actual);
+                      source_key(expected) && !memcmp(actual, expected, sizeof actual);
         if (f) fclose(f);
         unlink(key_path);
     }
@@ -376,16 +285,108 @@ static int wait_for_build(pid_t pid, const char *path, int *status, const char *
     return 0;
 }
 
+// A socket on the worker's stdin carries file indices and 32-byte digests.
+// Closing the host ends the worker even if the game was killed mid-session.
+static struct source_digest baseline[LIVE_FILES];
+static char workdir[] = "/tmp/v_arm64_compiler.XXXXXX";
+static char image[128];
+static pid_t worker;
+static int channel = -1, initialized;
+
+static void stop_worker(void) {
+    if (channel >= 0) close(channel);
+    channel = -1;
+}
+
+static void start_worker(void) {
+    memcpy(baseline, sources, sizeof baseline);
+    if (!mkdtemp(workdir)) return;
+    snprintf(image, sizeof image, "%s/image", workdir);
+    char path[160];
+    snprintf(path, sizeof path, "%s.worker", image);
+    if (mkdir(path, 0700)) return;
+    snprintf(path, sizeof path, "%s.imports", image);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    size_t n = fwrite(live_imports, 1, sizeof live_imports - 1, f);
+    if (fclose(f) || n != sizeof live_imports - 1) return;
+    int pair[2], one = 1;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return;
+    channel = pair[0];
+    fcntl(channel, F_SETFD, FD_CLOEXEC);
+    setsockopt(channel, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    setsockopt(pair[1], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    struct timeval timeout = {1, 0};
+    setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, pair[1], STDIN_FILENO);
+    posix_spawn_file_actions_addclose(&actions, pair[1]);
+    live_args[sizeof live_args / sizeof *live_args - 3] = image;
+    if (posix_spawn(&worker, live_args[0], &actions, NULL, live_args, *_NSGetEnviron())) {
+        worker = 0;
+        stop_worker();
+    }
+    posix_spawn_file_actions_destroy(&actions);
+    close(pair[1]);
+}
+
+static int incremental(void) {
+    if (channel < 0) return 0;
+    unsigned char actual[32], expected[32];
+    if (!initialized) {
+        ssize_t n = recv(channel, actual, 32, MSG_PEEK | MSG_DONTWAIT);
+        if (n < 32) return 0;
+        if (recv(channel, actual, 32, MSG_WAITALL) != 32 ||
+            !recent[0].entries || memcmp(actual, recent[0].digest, 32)) {
+            stop_worker();
+            return 0;
+        }
+        initialized = 1;
+    }
+    size_t idx = LIVE_FILES;
+    for (size_t i = 0; i < LIVE_FILES; i++) {
+        if (!memcmp(sources[i].bytes, baseline[i].bytes, 32)) continue;
+        if (idx != LIVE_FILES) return 0;
+        idx = i;
+    }
+    if (idx == LIVE_FILES) return 0;
+    char line[32];
+    int len = snprintf(line, sizeof line, "%zu\n", idx);
+    if (send(channel, line, len, 0) != len || recv(channel, actual, 32, MSG_WAITALL) != 32) {
+        stop_worker();
+        return 0;
+    }
+    if (!source_key(expected) || memcmp(actual, expected, 32)) return 0;
+    // Keep touched flags for the next scan if an editor saved during codegen.
+    if (changed()) return -1;
+    FILE *f = fopen(image, "rb");
+    if (!f) return 0;
+    int ok = install(f);
+    fclose(f);
+    if (ok) {
+        remember(&recent[1 + cursor++ % patch_history],
+                 __atomic_load_n((void ***)&v_arm64_live_table, __ATOMIC_ACQUIRE));
+        fprintf(stderr, "[live] installed incremental image\n");
+    }
+    return ok;
+}
+
 static void *watch_sources(void *unused) {
     (void)unused;
+    start_worker();
     // Compare against the build before waiting for the first save. Reading
     // the files on this thread keeps startup independent of project size.
     memset(touched, 1, sizeof touched);
     int pending = content_changed() != 0;
     int installed = 1;
     for (;;) {
+        if (worker && waitpid(worker, NULL, WNOHANG) == worker) {
+            stop_worker();
+            worker = 0;
+        }
         if (!pending) {
-            usleep(50000);
+            usleep(16000);
             if (!changed()) continue;
         }
         // Wait for stable contents, even if an editor keeps replacing files.
@@ -398,6 +399,12 @@ static void *watch_sources(void *unused) {
             fprintf(stderr, "[live] installed cached image without rebuilding\n");
             continue;
         }
+        if (!pending && dirty > 0) {
+            int result = incremental();
+            if (result < 0) { pending = 1; continue; }
+            if (result) { installed = 1; continue; }
+        }
+        int rescan = pending != 0;
         while (dirty >= 0) {
             usleep(100000);
             if (!changed()) break;
@@ -406,6 +413,7 @@ static void *watch_sources(void *unused) {
                 repeated = 1;
                 break;
             }
+            rescan = 1;
             dirty = more;
         }
         if (dirty < 0) {
@@ -426,6 +434,11 @@ static void *watch_sources(void *unused) {
             installed = 1;
             fprintf(stderr, "[live] installed cached image without rebuilding\n");
             continue;
+        }
+        if (rescan) {
+            int result = incremental();
+            if (result < 0) { pending = 1; continue; }
+            if (result) { installed = 1; continue; }
         }
         installed = 0;
         char dir[] = "/tmp/v_arm64_live.XXXXXX";

@@ -267,6 +267,7 @@ struct IfGuardState {
 // reproduces the default whole-program build.
 pub struct BuildOptions {
 pub:
+	live_session           &LiveSession = unsafe { nil }
 	hot_fn                 string   // build only this function's body (hot reload)
 	skip_fn_bodies         bool     // register signatures only, mark them prototypes
 	skip_modules           []string // skip all functions declared in these modules
@@ -488,6 +489,10 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 	b.has_packed_arrays = 'v3_packed_copy' in b.fn_ids
 	if b.m.target.ptr_size == 8 { b.register_native_initializers() }
 	b.build_functions()
+	if !isnil(opts.live_session) {
+		mut session := opts.live_session
+		session.builder = &Builder{ ...b }
+	}
 	if b.m.target.ptr_size == 8 {
 		b.build_native_test_main(opts.test_files, opts.test_run_only)
 		b.build_native_initialization()

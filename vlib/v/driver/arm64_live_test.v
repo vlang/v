@@ -18,7 +18,7 @@ fn test_arm64_live_host_records_parsed_source_when_file_changes_during_build() {
 	p.release_source_storage()
 	defer { p.release_source_texts() }
 	os.write_file(path, before.replace('before', 'after'))!
-	host := arm64_live_host(p.a, '', [path], @VEXE, [], root, map[string]int{})
+	host := arm64_live_host(p.a, '', [path], @VEXE, [], root)
 	digest := sha256.sum256(before.bytes()).map(it.str()).join(',')
 	assert host.contains('{{' + digest + '}, 1},')
 	output := os.join_path(root, 'image')
@@ -29,28 +29,23 @@ fn test_arm64_live_host_records_parsed_source_when_file_changes_during_build() {
 	assert os.read_bytes(output + '.key')! == sha256.sum256(sha256.sum256(before.bytes()))
 }
 
-fn test_arm64_live_return_requires_an_unconditional_side_effect_free_prefix() {
-	for prefix in ['', 'if true {\n', 'if true {\n x := 12*4*5\n'] {
-		text := 'draw() {\n${prefix}  //return\n}\n'
-		offset := arm64_live_return_offset(text, 0, 'draw') or { -1 }
-		assert offset >= 0 && text[offset..].starts_with('//return')
+fn test_arm64_live_arithmetic_edit_requires_unchanged_context() {
+	source := 'module main\nfn draw() {\n if true {\n x := 12*4*5\n //return\n }\n}\n'
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_text('main.v', source)
+	mut decls := []int{}
+	for i, node in a.nodes {
+		if node.kind == .fn_decl { decls << i }
 	}
-	for prefix in ['draw() {\nlog()\n', 'draw() {\nif ready {\n', 'draw() {\nx := next()\n',
-		'draw() {\n/*\n', 'draw() int {\n', 'draw() {\ndefer { log() }\n'] {
-		assert arm64_live_return_offset(prefix + '//return\n}', 0, 'draw') == none
+	changed := source.replace('12*4*5', '8 + 3*7')
+	edit := arm64_live_edit(a, decls, source, changed) or { panic('expected an incremental edit') }
+	assert edit.expr == '8 + 3*7'
+	assert edit.return_block == -1
+	hidden := arm64_live_edit(a, decls, source, changed.replace('//return', 'return')) or { panic('expected an incremental edit') }
+	assert hidden.return_block >= 0
+	for expr in ['next()', '1 / 0', '012', '1+', '1.0', '1234567890', 'a*3', '12\n return'] {
+		assert arm64_live_edit(a, decls, source, source.replace('12*4*5', expr)) == none
 	}
-}
-
-fn test_arm64_live_initializer_requires_a_closed_unused_scope() {
-	for tail in ['}', 'draw(x)', 'x++'] {
-		text := 'draw() {\n if true {\n x := 12*4*5\n //return\n ${tail}\n}'
-		at := arm64_live_return_offset(text, 0, 'draw') or { panic('missing return') }
-		offset, expr := arm64_live_unused_initializer(text, 0, at)
-		if tail == '}' {
-			assert expr == '12*4*5'
-			assert text[offset..].starts_with(expr)
-		} else {
-			assert expr == ''
-		}
-	}
+	assert arm64_live_edit(a, decls, source, changed.replace('true', 'false')) == none
+	assert arm64_live_edit(a, decls, source, changed + 'fn extra() {}') == none
 }

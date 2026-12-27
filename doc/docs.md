@@ -14540,15 +14540,16 @@ even if the game changes directories. Keep that directory available.
 Reloads reuse compiler options supplied through `VFLAGS` at build time. Changing
 `VJOBS` or `VFLAGS` when launching the game does not change the reload compiler options.
 
-For a quick way to disable a drawing routine, put `//return` on its own line at
-the start of a void function or method before building. Uncommenting just that
-return can switch to a prebuilt return instruction. Restoring the comment brings
-the original code back. This also works inside a leading `if true {` block.
-Changes in other files can stay active if the watcher has a matching compiled version
-with the return commented out. Inside the block, a single unused local immediately
-before the comment can also change decimal values without a rebuild. Keep the same
-operators, spacing and parentheses, with at most nine digits total in the expression.
-Other edits can still require a full rebuild.
+On macOS ARM64, a non-production live build starts a compiler in the background.
+The compiler itself can be built with `-prod`. After `[live] compiler ready`, changing
+one local integer initializer in a main-module function can recompile just that body.
+The compiler parses the replacement expression and regenerates SSA and ARM64 code
+using the checked program in memory. This works even for an unused variable.
+The initializer must occupy a single line and use decimal integers with at most
+nine digits total, combined with `+`, `-` or `*`. A trailing `//return` on the
+next line at the end of a block in a void function can also be uncommented.
+The watcher verifies the entire source snapshot before installing the image.
+Other edits, including changes across files, can still require a full rebuild.
 
 Each full rebuild checks the project and regenerates its intermediate representation.
 The ARM64 backend reuses original function bodies when their intermediate code
