@@ -6,6 +6,9 @@ Main-module functions cannot be named `dump`, `sizeof`, `typeof`, or `isreftype`
 These names have builtin syntax, so the compiler reports a redefinition error at the function
 declaration. Methods, C declarations, and qualified functions in other modules can use these names.
 
+Multiple assignment rejects extra values on the right of `:=` or `=`.
+A single function call may return values for several variables.
+
 A constant needs a value or a declared type. A bare `const aa` is a parse error.
 
 A stray `)` at the start of a statement is a parse error.
