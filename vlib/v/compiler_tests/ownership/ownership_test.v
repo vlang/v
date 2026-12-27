@@ -84,18 +84,18 @@ fn run_autofree_program(v_bin string, name string, code string) os.Result {
 
 fn run_ownership_c_only_cases(cases []OwnershipModuleCase) []os.Result {
 	return parallel.amap(cases, fn (item OwnershipModuleCase) os.Result {
-		return run_ownership_check_c_only_with_flags(ownership_compiler, item.name, item.source, [])
+		return run_ownership_check_c_only(ownership_compiler, item.name, item.source)
 	}, workers: 3)
 }
 
-fn run_ownership_check_c_only_with_flags(v_bin string, name string, code string, flags []string) os.Result {
+fn run_ownership_check_c_only(v_bin string, name string, code string) os.Result {
 	tmp_dir := os.join_path(ownership_work_dir, name)
 	os.rmdir_all(tmp_dir) or {}
 	os.mkdir_all(tmp_dir) or { panic(err) }
 	src := os.join_path(tmp_dir, 'main.v')
 	out := os.join_path(tmp_dir, 'out.c')
 	os.write_file(src, code) or { panic(err) }
-	return os.exec([v_bin, '-ownership', ...flags, '-b', 'c', '-o', '${out}', '${src}'])
+	return os.exec([v_bin, '-ownership', '-b', 'c', '-o', '${out}', '${src}'])
 }
 
 fn run_autofree_check_c_only(v_bin string, name string, code string) os.Result {
@@ -8522,11 +8522,6 @@ fn main() {
 	assert split.exit_code == 0, split.output
 }
 
-struct MapIndexBuild {
-	binary os.Result
-	c_only os.Result
-}
-
 // A map index read in a generic function moves the value out of its entry, as
 // the same read in a concrete function does. Lowering a specialization must
 // clear the source slot, or replacing the entry frees storage that the moved
@@ -8551,24 +8546,17 @@ fn main() {
 }
 "
 	modes := [['-no-parallel'], []string{}]
-	builds := parallel.amap(modes, fn [v_bin, name, source] (mode []string) MapIndexBuild {
-		dir_name := '${name}_${mode.len}'
-		return MapIndexBuild{
-			binary: run_ownership_check_with_flags(v_bin, dir_name, source, [
-				'-ownership',
-				...mode,
-			])
-			c_only: run_ownership_check_c_only_with_flags(v_bin, '${dir_name}_c', source, mode)
-		}
+	builds := parallel.amap(modes, fn [v_bin, name, source] (mode []string) os.Result {
+		return run_ownership_check_with_flags(v_bin, '${name}_${mode.len}', source, [
+			'-ownership',
+			...mode,
+		])
 	}, workers: 2)
 	for i, mode in modes {
-		dir_name := '${name}_${mode.len}'
 		build := builds[i]
-		assert build.binary.exit_code == 0, build.binary.output
-		assert build.c_only.exit_code == 0, build.c_only.output
-		generated := os.read_file(os.join_path(ownership_work_dir, '${dir_name}_c', 'out.c')) or {
-			panic(err)
-		}
+		assert build.exit_code == 0, build.output
+		binary := os.join_path(ownership_work_dir, '${name}_${mode.len}', 'out')
+		generated := os.read_file(binary + '.c') or { panic(err) }
 		body := generated_fn_body(generated, 'void run_T_v_int(void) {')
 		mut cleared := 0
 		for line in body.split_into_lines() {
@@ -8581,7 +8569,7 @@ fn main() {
 		}
 		// One clear for each of the two moved-out reads.
 		assert cleared >= 2, body
-		run := os.exec([os.join_path(ownership_work_dir, dir_name, 'out')])
+		run := os.exec([binary])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == "{'k': [1, 2]}", run.output
 	}
@@ -9276,10 +9264,6 @@ fn main() {
 }
 ', ['-ownership', '-gc', 'none'], 'use 2\nclose 2\nclose 0\nclose 3'},
 	])
-}
-
-fn run_ownership_check_c_only(v_bin string, name string, code string) os.Result {
-	return run_ownership_check_c_only_with_flags(v_bin, name, code, [])
 }
 
 const boxed_visitor_source = '
