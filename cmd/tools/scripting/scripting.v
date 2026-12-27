@@ -114,9 +114,11 @@ pub fn mkdir_all(path string) ! {
 	}
 }
 
+// rmrf removes files, directory trees and symlinks, including dangling links.
+// Missing paths are ignored.
 pub fn rmrf(path string) {
 	verbose_trace_strong(modfn(@MOD, @FN), 'rm -rf ${path}')
-	if os.exists(path) {
+	if os.exists(path) || os.is_link(path) {
 		if os.is_dir(path) {
 			os.rmdir_all(path) or { panic(err) }
 		} else {
