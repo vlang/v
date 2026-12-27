@@ -428,8 +428,9 @@ pub fn uint128_new(lo u64, hi u64) Uint128 {
 }
 
 // uint128_from_dec_str parses a decimal Uint128.
-// The `_` character is allowed as a separator.
+// At least one decimal digit is required. Underscores are allowed as separators.
 pub fn uint128_from_dec_str(value string) !Uint128 {
+	mut saw_digit := false
 	mut res := uint128_zero
 	underscore := `_`
 
@@ -455,7 +456,11 @@ pub fn uint128_from_dec_str(value string) !Uint128 {
 			return error('invalid length')
 		}
 
+		saw_digit = true
 		res = r2
+	}
+	if !saw_digit {
+		return error('expected a decimal digit')
 	}
 	return res
 }

@@ -424,9 +424,10 @@ pub fn (u_ Uint256) str() string {
 }
 
 // uint256_from_dec_str creates a new `unsigned.Uint256` from the given string if possible
-// The `_` character is allowed as a separator.
+// At least one decimal digit is required. Underscores are allowed as separators.
 // It returns an error for a value that does not fit in 256 bits.
 pub fn uint256_from_dec_str(value string) !Uint256 {
+	mut saw_digit := false
 	mut res := uint256_zero
 	underscore := `_`
 
@@ -449,7 +450,11 @@ pub fn uint256_from_dec_str(value string) !Uint256 {
 		if carry != 0 {
 			return error('invalid length')
 		}
+		saw_digit = true
 		res = r2
+	}
+	if !saw_digit {
+		return error('expected a decimal digit')
 	}
 	return res
 }
