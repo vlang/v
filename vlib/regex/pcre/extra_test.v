@@ -183,3 +183,41 @@ fn test_long_greedy_single_rune_repeats() ! {
 	lazy := pcre.compile(r'.*?')!
 	assert lazy.find(text)?.text == ''
 }
+
+fn test_rejects_malformed_brace_quantifiers() {
+	for pattern in ['a{x}', 'a{}', 'a{2;3}', 'a{1,2,3}', 'a{,}', 'a{1,x}', 'a{1,-1}', 'a{+2}',
+		'a{1_2}'] {
+		if _ := pcre.compile(pattern) {
+			assert false, '${pattern} was accepted'
+		}
+	}
+	for pattern in ['a{0}', 'a{2}', 'a{,2}', 'a{2,}', 'a{2,3}?', r'a\{x\}'] {
+		pcre.compile(pattern) or { assert false, '${pattern}: ${err}' }
+	}
+}
+
+fn test_rejects_unsupported_group_syntax() {
+	for pattern in ['a(?=b)', '(?!b)', '(?<=b)', '(?<!b)', '(?<n>a)', '(?>a)', '(?#note)', '(?i',
+		'(?ix:a)'] {
+		if _ := pcre.compile(pattern) {
+			assert false, '${pattern} was accepted'
+		}
+	}
+	for pattern in ['(?i)a', '(?im:a)', '(?:abc)', '(?P<n>abc)'] {
+		pcre.compile(pattern) or { assert false, '${pattern}: ${err}' }
+	}
+}
+
+fn test_nul_in_pattern_is_a_literal() ! {
+	re := pcre.compile('abc\x00def')!
+	assert re.fullmatch('abc\x00def') != none
+	assert re.fullmatch('abc') == none
+}
+
+fn test_compile_rejects_invalid_pattern_encoding() {
+	for pattern in ['abc\x80', 'abc\xc3', 'abc\xc3z', '(a\x80)'] {
+		if _ := pcre.compile(pattern) {
+			assert false, 'accepted invalid UTF-8'
+		}
+	}
+}
