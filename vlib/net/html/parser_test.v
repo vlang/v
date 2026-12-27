@@ -108,7 +108,8 @@ fn test_split_parse() {
 	parser.split_parse('ad><t')
 	parser.split_parse('itle> Hum... ')
 	parser.split_parse('A Tit')
-	parser.split_parse('\nle</ti\ntle>')
+	parser.split_parse('\nle</ti')
+	parser.split_parse('tle>')
 	parser.split_parse('</\nhead><body>\t\t\t<h3>')
 	parser.split_parse('Nice Test!</h3>')
 	parser.split_parse('</bo\n\n\ndy></html>')
@@ -657,4 +658,48 @@ fn test_text_after_processing_instruction() {
 fn test_leading_text_after_processing_instruction() {
 	assert parse('<?pi?>hello').get_root().text() == 'hello'
 	assert parse('<?pi?>  <html></html>').get_root().name == 'html'
+}
+
+fn test_html_text_boundaries() {
+	input := '<body>a < b <i>c</i> <b>2</b><!-- x --!>y</body>'
+	for boundary in 0 .. input.len + 1 {
+		mut parser := Parser{}
+		parser.split_parse(input[..boundary])
+		parser.split_parse(input[boundary..])
+		root := parser.get_dom().get_root()
+		assert root.text() == 'a < b c 2y', boundary.str()
+		assert root.str() == '<body>a < b <i>c</i> <b>2</b>y</body>'
+	}
+	assert parse('<p>x<').get_root().text() == 'x<'
+}
+
+fn test_html_text_only_elements() {
+	for name in ['textarea', 'title', 'script', 'style'] {
+		input := '<body><${name}><b>x</b></${name.to_upper()} \t><i>end</i></body>'
+		mut parser := Parser{}
+		for ch in input {
+			parser.split_parse(ch.ascii_str())
+		}
+		doc := parser.get_dom()
+		assert doc.get_tags(name: 'b').len == 0
+		assert doc.get_tags(name: name)[0].content == '<b>x</b>'
+		assert doc.get_tags(name: 'i')[0].text() == 'end'
+	}
+}
+
+fn test_title_requires_a_matching_end_tag() {
+	doc := parse('<title> Hum... A Tit\nle</ti\ntle><b>x</b></title>')
+	assert doc.get_root().text() == ' Hum... A Tit\nle</ti\ntle><b>x</b>'
+	assert doc.get_tags(name: 'b').len == 0
+}
+
+fn test_plain_text_stream_ending_in_less_than() {
+	for input in ['x<', 'x< y', 'x<<'] {
+		for boundary in 0 .. input.len + 1 {
+			mut parser := Parser{}
+			parser.split_parse(input[..boundary])
+			parser.split_parse(input[boundary..])
+			assert parser.get_dom().get_root().text() == input
+		}
+	}
 }
