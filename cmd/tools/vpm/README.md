@@ -7,6 +7,8 @@ v install ui
 ```
 
 Trailing slashes on repository URLs do not change the inferred module name.
+In an HTTP or HTTPS repository URL, the `@` after a username belongs to the URL.
+Append a version after the repository path, as in `https://user@git.example.test/team/pkg@v1.2.3`.
 If installing a module would discard local Git work, VPM preserves that checkout,
 continues with the remaining modules and reports failure.
 
