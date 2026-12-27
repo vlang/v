@@ -622,6 +622,13 @@ fn test_enum_fields_values_backing_type_and_attrs() {
 	assert fields[1].children_count == 0
 }
 
+fn test_numeric_interface_member() {
+	diags := parse_unit_errors('interface Ii {\n 3\n}')
+	assert diags.len == 1
+	assert diags[0].message == 'invalid interface member name'
+	parse_unit_source('interface Ii { io.Reader\n read_bytes() [3]u8 }')
+}
+
 fn test_interface_methods() {
 	a := parse_unit_source('interface Bar {\n\tbaz() int\nmut:\n\tqux(s string) ?bool\n}')
 	fields := unit_nodes(a, .interface_field)
