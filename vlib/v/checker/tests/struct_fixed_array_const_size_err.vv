@@ -1,8 +1,9 @@
+const size2 = 2
 const size = 'abc'
 
 struct Aa {
 	x [size]int
-	y [2][size]int
+	y [size2][size]int
 }
 
 fn main() {

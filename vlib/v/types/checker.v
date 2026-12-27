@@ -20546,6 +20546,13 @@ fn attribute_kind_word(kind AttributeFieldKind) string {
 	}
 }
 
+fn (tc &TypeChecker) struct_array_bound_pos(pos token.Pos, name string) token.Pos {
+	text, start := tc.source_view(pos) or { return pos }
+	index := text.index('[${name}]') or { return pos }
+	offset := start + index + 1
+	return token.new_span(pos.id, offset, offset + name.len)
+}
+
 // check_struct_field_defaults validates check struct field defaults state for types.
 fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node flat.Node) {
 	node_name_id := node.source_value_id()
@@ -20577,7 +20584,7 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 				} else if bound.named_type() {
 					name := flat.source_type_name(bound_id)
 					if message := tc.fixed_array_bound_type_diagnostic(name, bound_id) {
-						tc.record_error_at(.assignment_mismatch, message, field_id, tc.source_part_pos(field.pos, '[', name))
+						tc.record_error_at(.assignment_mismatch, message, field_id, tc.struct_array_bound_pos(field.pos, name))
 						break
 					}
 				}
