@@ -116,12 +116,17 @@ fn parse_form_from_request(request http.Request) !(map[string]string, map[string
 		return map[string]string{}, map[string][]http.FileData{}
 	}
 	ct := request.header.get(.content_type) or { '' }.split(';').map(it.trim_left(' \t'))
-	if 'multipart/form-data' in ct {
-		boundaries := ct.filter(it.starts_with(boundary_start))
-		if boundaries.len != 1 {
-			return error('detected more that one form-data boundary')
+	media_type := ct[0].trim(' \t').to_lower()
+	if media_type == 'multipart/form-data' {
+		boundaries := ct[1..].filter(it.len >= boundary_start.len
+			&& it[..boundary_start.len].to_lower() == boundary_start)
+		if boundaries.len == 0 {
+			return error('missing form-data boundary')
 		}
-		boundary := boundaries[0].all_after(boundary_start)
+		if boundaries.len > 1 {
+			return error('detected more than one form-data boundary')
+		}
+		boundary := boundaries[0][boundary_start.len..]
 		if boundary.len > 0 && boundary[0] == `"` {
 			// quotes are send by our http.post_multipart_form/2:
 			return http.parse_multipart_form(request.data, boundary.trim('"'))
@@ -129,7 +134,7 @@ fn parse_form_from_request(request http.Request) !(map[string]string, map[string
 		// Firefox and other browsers, do not use quotes around the boundary:
 		return http.parse_multipart_form(request.data, boundary)
 	}
-	if ct[0].trim(' \t').to_lower() == json_media_type {
+	if media_type == json_media_type {
 		return parse_json_form(request.data)
 	}
 	return http.parse_form(request.data), map[string][]http.FileData{}
