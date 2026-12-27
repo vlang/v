@@ -132,7 +132,7 @@ pub fn parse_options(raw []string) !PbgenOptions {
 		return error('no .proto file given\n\n${usage()}')
 	}
 	if opts.module_name != '' && !is_v_module_name(opts.module_name) {
-		return error('`${opts.module_name}` cannot be a V module name: a module name must be a plain identifier and must not be a V keyword')
+		return error('`${opts.module_name}` cannot be a V module name: use a lowercase letter followed by lowercase letters, digits or underscores, and avoid V keywords')
 	}
 	return opts
 }
@@ -147,15 +147,17 @@ pub fn take_value(args []string, i int, flag string) string {
 	return args[next]
 }
 
-// is_v_module_name reports whether `name` could be a V module name. V's import
-// rules require the module to match its directory, and a name that is a keyword
-// or contains a path separator would produce a file that cannot be imported.
+// is_v_module_name reports whether pbgen accepts `name` for the `-m` option.
 pub fn is_v_module_name(name string) bool {
-	if name == '' || is_v_keyword(name) {
+	return is_module_identifier(name) && !is_v_keyword(name)
+}
+
+fn is_module_identifier(name string) bool {
+	if name == '' || !is_lower_ascii(name[0]) {
 		return false
 	}
 	for c in name {
-		if !(c == `_` || c.is_alnum()) {
+		if !(c == `_` || is_lower_ascii(c) || c.is_digit()) {
 			return false
 		}
 	}

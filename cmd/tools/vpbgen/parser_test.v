@@ -25,6 +25,15 @@ fn test_parse_kv_proto() {
 	assert f.services.len == 1
 }
 
+fn test_parse_rejects_implicit_proto2() {
+	schema := 'message M { repeated int32 ids = 1; }'
+	parse_text('old.proto', schema) or {
+		assert err.msg().contains('only proto3 is supported, expected `syntax = "proto3";`')
+		return
+	}
+	assert false, 'a schema without a syntax declaration defaults to proto2'
+}
+
 fn test_parse_message_fields() {
 	f := parse_file(fixture('kv.proto'))!
 	req := f.messages[0]

@@ -9,6 +9,10 @@ v pbgen -m kv -o kv/codec.v -grpc kv/service.v kv.proto
 v pbgen -check -m mypkg api/v1/*.proto
 ```
 
+Each schema must declare `syntax = "proto3";`. The module name must start with a lowercase
+letter and contain only lowercase ASCII letters, digits and underscores. Use `-m` to override
+an invalid name derived from the package or filename.
+
 Run `v help pbgen` for the options.
 
 ## Why generated code
@@ -25,6 +29,10 @@ and the generated file is the artefact a reader debugs when a payload does not
 arrive.
 
 ## What it generates
+
+Generated codecs preserve negative zero for float and double values. For implicit-presence
+fields and floating-point map values, the codec imports `math.bits` as `pb_bits`. Choose
+a different module name in that case.
 
 For each message: a struct, an `encode`, an `encode_with`, a `decode_<name>`, and
 a `decode_<name>_with` that takes `protobuf.DecodeOpts`. For each service, with
@@ -111,13 +119,14 @@ Anything the generator did not fully understand is refused rather than emitted. 
 codec that quietly disagreed with its producer would be worse than a failure, and
 nothing downstream would catch it.
 
-- proto2, and with it `required` and proto2 default values
+- proto2, including implicit proto2 schemas, `required` fields and proto2 default values
 - groups, the deprecated construct the spec kept for compatibility
 - `extend`
 - two fields on one number, a repeated field name, a field number outside
   1 to 536870911, or a field on a number or name reserved by the message
 - field numbers 19000 to 19999 inclusive, reserved for the protobuf implementation
 - `packed = true` on a field with no packed form
+- an enum value with a name or number reserved by its enum
 - an enum whose first value is not zero, or with two values on one number and no
   `option allow_alias = true`
 - names that are distinct in the schema but meet in V: two fields or two enum
