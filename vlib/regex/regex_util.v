@@ -37,46 +37,34 @@ pub fn regex_base(pattern string) (RE, int, int) {
 * Utilities
 *
 ******************************************************************************/
-// get_group_bounds_by_name get a group boundaries by its name
+// get_group_bounds_by_name returns the named group's bounds or (-1, -1) if unavailable.
 pub fn (re &RE) get_group_bounds_by_name(group_name string) (int, int) {
-	if group_name in re.group_map {
-		tmp_index := re.group_map[group_name] - 1
-		start := re.groups[tmp_index * 2]
-		end := re.groups[tmp_index * 2 + 1]
-		return start, end
+	if id := re.group_map[group_name] {
+		return re.get_group_bounds_by_id(id - 1)
 	}
 	return -1, -1
 }
 
-// get_group_by_name get a group string by its name
+// get_group_by_name returns the named group's text or an empty string if unavailable.
 pub fn (re &RE) get_group_by_name(in_txt string, group_name string) string {
-	if group_name in re.group_map {
-		tmp_index := re.group_map[group_name] - 1
-		start := re.groups[tmp_index * 2]
-		end := re.groups[tmp_index * 2 + 1]
-		if start >= 0 && end > start {
-			return in_txt[start..end]
-		}
+	if id := re.group_map[group_name] {
+		return re.get_group_by_id(in_txt, id - 1)
 	}
 	return ''
 }
 
-// get_group_by_id get a group string by its id
+// get_group_by_id returns the group's text or an empty string if unavailable.
 pub fn (re &RE) get_group_by_id(in_txt string, group_id int) string {
-	if group_id < (re.groups.len >> 1) {
-		index := group_id * 2
-		start := re.groups[index]
-		end := re.groups[index + 1]
-		if start >= 0 && end > start {
-			return in_txt[start..end]
-		}
+	start, end := re.get_group_bounds_by_id(group_id)
+	if start >= 0 && end > start {
+		return in_txt[start..end]
 	}
 	return ''
 }
 
-// get_group_bounds_by_id get a group boundaries by its id
+// get_group_bounds_by_id returns the group's bounds or (-1, -1) if unavailable.
 pub fn (re &RE) get_group_bounds_by_id(group_id int) (int, int) {
-	if group_id < re.group_count {
+	if group_id >= 0 && group_id < re.group_count && group_id < re.groups.len / 2 {
 		index := group_id * 2
 		return re.groups[index], re.groups[index + 1]
 	}
