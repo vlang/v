@@ -15,7 +15,7 @@ const no_auth = u8(0)
 
 const auth_user_password = u8(2)
 
-// socks5_dial create new instance of &net.TcpConn
+// socks5_dial connects via a SOCKS5 proxy. Each authentication field is limited to 255 bytes.
 pub fn socks5_dial(proxy_url string, host string, username string, password string) !&net.TcpConn {
 	mut con := net.dial_tcp(proxy_url)!
 	socks_conn_as_interface := handshake(mut con, host, username, password)!
@@ -79,6 +79,10 @@ fn read_exact(mut con net.Connection, mut buf []u8) ! {
 }
 
 fn handshake(mut con net.Connection, host string, username string, password string) !net.Connection {
+	if username.len > 255 || (username.len > 0 && password.len > 255) {
+		con.close() or {}
+		return error('SOCKS5 username and password must each fit in 255 bytes')
+	}
 	mut v := [socks_version5, 1]
 	if username.len > 0 {
 		v << auth_user_password
