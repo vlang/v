@@ -48,29 +48,6 @@ fn run_arm64_case(group string, source string, name string) string {
 	return run.output.trim_space()
 }
 
-// run_arm64_project builds a project of several modules (relative path ->
-// source) with `-b arm64` and returns what it prints.
-fn run_arm64_project(name string, files map[string]string) string {
-	root := os.join_path(os.vtmp_dir(), 'arm64_self_host_${name}_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'v.mod'), '') or { panic(err) }
-	for path, source in files {
-		full := os.join_path(root, path)
-		os.mkdir_all(os.dir(full)) or { panic(err) }
-		os.write_file(full, source) or { panic(err) }
-	}
-	output := os.join_path(root, 'main')
-	compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, root])
-	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run(output, []string{})
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
-}
-
 const arm64_json_source = 'import json2
 
 struct Item { name string }
@@ -215,10 +192,7 @@ fn main() {
 	}
 }
 
-// `x in names` over a constant array of strings compares every element.
-fn test_in_a_constant_string_array() {
-	$if macos && arm64 {
-		output := run_arm64('const_in', "const external_commands = [
+const arm64_array_source = "const external_commands = [
 	'ast',
 	'bin2v',
 	'bug',
@@ -298,15 +272,11 @@ fn check(s string) bool {
 	return s in external_commands
 }
 
-fn main() {
+fn const_in() {
 	println('\${check('')} \${check('ast')} \${check('as')} \${check('zzz')} \${check('vet')} \${external_commands.len}')
 }
-")
-		assert output == 'false true false false true 73', output
-	}
-}
 
-const arm64_array_source = "fn plain(x string) [3]string {
+fn plain(x string) [3]string {
 	return ['a', x, 'c']!
 }
 
@@ -444,6 +414,7 @@ fn large_frames() {
 
 fn main() {
 	match arguments()[1] {
+		'const_in' { const_in() }
 		'array_returns' { array_returns() }
 		'option_unwrap' { option_unwrap() }
 		'if_guard' { if_guard() }
@@ -456,6 +427,14 @@ fn main() {
 
 fn run_arm64_array_case(name string) string {
 	return run_arm64_case('arrays', arm64_array_source, name)
+}
+
+// `x in names` over a constant array of strings compares every element.
+fn test_in_a_constant_string_array() {
+	$if macos && arm64 {
+		output := run_arm64_array_case('const_in')
+		assert output == 'false true false false true 73', output
+	}
 }
 
 // Functions return fixed arrays and options of fixed arrays by value.
@@ -1021,18 +1000,8 @@ fn test_128_bit_operations_match_c() {
 	}
 }
 
-// A function type spelled in a module (`fn () !Elem`) is one code address: a
-// closure passed to such a parameter is not passed as the `!Elem` it returns.
-fn test_function_types_in_module_signatures() {
-	$if macos && arm64 {
-		output := run_arm64_project('module_fn_types', {
-			'main.v':        'import mymod
-
-fn main() {
-	mymod.run_all()!
-}
-'
-			'mymod/mymod.v': "module mymod
+const arm64_module_files = {
+	'mymod/mymod.v':   "module mymod
 
 pub struct Elem {
 pub:
@@ -1094,29 +1063,7 @@ pub fn run_all() ! {
 	println('\${n.count} \${n.last.id}')
 }
 "
-		})
-		assert output == '8 e4', output
-	}
-}
-
-// A literal of another module's struct gets the defaults its declaration spells,
-// positional ones too: `bg_color colmod.Color = colmod.Color{0, 0, 0, 0}` keeps
-// alpha 0 rather than Color's own default of 255.
-fn test_positional_field_defaults_across_modules() {
-	$if macos && arm64 {
-		output := run_arm64_project('module_positional_defaults', {
-			'main.v':          "import colmod
-import stymod
-
-fn main() {
-	s := stymod.Style{
-		size:  3
-		color: colmod.Color{1, 2, 3, 255}
-	}
-	println('\${s.bg_color.a} \${s.stroke.a} \${s.color.a} \${stymod.local().bg_color.a}')
-}
-"
-			'colmod/colmod.v': 'module colmod
+	'colmod/colmod.v': 'module colmod
 
 pub struct Color {
 pub:
@@ -1126,7 +1073,7 @@ pub:
 	a u8 = 255
 }
 '
-			'stymod/stymod.v': 'module stymod
+	'stymod/stymod.v': 'module stymod
 
 import colmod
 
@@ -1144,7 +1091,62 @@ pub fn local() Style {
 	}
 }
 '
-		})
+	'main.v':          "import mymod
+import colmod
+import stymod
+
+fn positional_defaults() {
+	s := stymod.Style{
+		size:  3
+		color: colmod.Color{1, 2, 3, 255}
+	}
+	println('\${s.bg_color.a} \${s.stroke.a} \${s.color.a} \${stymod.local().bg_color.a}')
+}
+
+fn main() {
+	match arguments()[1] {
+		'fn_types' { mymod.run_all()! }
+		'positional_defaults' { positional_defaults() }
+		else { panic('unknown module case') }
+	}
+}
+"
+}
+
+fn run_arm64_module_case(name string) string {
+	root := os.join_path(arm64_cases_root, 'modules')
+	output := os.join_path(root, 'main')
+	if !os.is_file(output) {
+		os.mkdir_all(root) or { panic(err) }
+		os.write_file(os.join_path(root, 'v.mod'), '') or { panic(err) }
+		for path, source in arm64_module_files {
+			full := os.join_path(root, path)
+			os.mkdir_all(os.dir(full)) or { panic(err) }
+			os.write_file(full, source) or { panic(err) }
+		}
+		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, root])
+		assert compiled.exit_code == 0, compiled.output
+	}
+	run := cmdexec.run(output, [name])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+// A function type spelled in a module (`fn () !Elem`) is one code address: a
+// closure passed to such a parameter is not passed as the `!Elem` it returns.
+fn test_function_types_in_module_signatures() {
+	$if macos && arm64 {
+		output := run_arm64_module_case('fn_types')
+		assert output == '8 e4', output
+	}
+}
+
+// A literal of another module's struct gets the defaults its declaration spells,
+// positional ones too: `bg_color colmod.Color = colmod.Color{0, 0, 0, 0}` keeps
+// alpha 0 rather than Color's own default of 255.
+fn test_positional_field_defaults_across_modules() {
+	$if macos && arm64 {
+		output := run_arm64_module_case('positional_defaults')
 		assert output == '0 0 255 0', output
 	}
 }
