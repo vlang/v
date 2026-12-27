@@ -107,6 +107,10 @@ and cannot be fully fixed unless your console implements the
 It can be reduced *drastically*, though, by using the rendering methods built in to the module,
 and by only painting frames when your app's content has actually changed.
 
+On Unix, startup checks whether the cursor moved during the synchronized update probe.
+If either cursor report is missing or incomplete, synchronized updates stay disabled
+and the probe skips cursor restoration.
+
 Q: Why does the module only emit `keydown` events, and not `keyup` like `sokol`/`gg`?
 A: `term.ui` emits `key_up` on Windows and on terminals that support the kitty keyboard
 protocol. Legacy terminal input still only provides `key_down`, so `key_up` is not
