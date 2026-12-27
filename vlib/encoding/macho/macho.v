@@ -130,7 +130,7 @@ pub mut:
 	id_dylib       string // LC_ID_DYLIB: the image's own install name
 	segments       []Segment
 	sections       []Section
-	dylibs         []string
+	dylibs         []string // dependencies, including lazy loads
 	code_signature DataRange
 	is_encrypted   bool
 }
@@ -221,7 +221,7 @@ fn (mut f File) parse_load_commands(ncmds u32, header_size int, sizeofcmds int) 
 				}
 				f.entry_offset = read_u64(f.data, pos + 8)!
 			}
-			0xc, 0x80000018, 0x8000001f, 0x80000023 {
+			0xc, 0x20, 0x80000018, 0x8000001f, 0x80000023 {
 				f.dylibs << f.dylib_name(pos, int(cmd_size))!
 			}
 			0xd {
