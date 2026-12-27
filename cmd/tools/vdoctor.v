@@ -57,10 +57,7 @@ fn (mut a App) collect_info() {
 		arch_details << cpu_details
 	}
 	if os_kind == 'windows' {
-		arch_details << a.cmd(
-			command: ['wmic', 'cpu', 'get', 'name', '/format:table']
-			line:    2
-		)
+		arch_details << a.windows_info('wmic', 'powershell.exe', 'cpu')
 	}
 
 	mut os_details := ''
@@ -93,13 +90,7 @@ fn (mut a App) collect_info() {
 		details << a.cmd(command: ['sw_vers', '-buildVersion'])
 		os_details = details.join(', ')
 	} else if os_kind == 'windows' {
-		wmic_info := a.cmd(
-			command: ['wmic', 'os', 'get', '*', '/format:value']
-			line:    -1
-		)
-		p := a.parse(wmic_info, '=')
-		mut caption, mut build_number, mut os_arch := p['caption'], p['buildnumber'], p['osarchitecture']
-		os_details = '${caption} ${build_number} ${os_arch}'
+		os_details = a.windows_info('wmic', 'powershell.exe', 'os')
 	} else {
 		ouname := os.uname()
 		os_details = '${ouname.release}, ${ouname.version}'
@@ -226,6 +217,25 @@ fn (app &App) parse(config string, sep string) map[string]string {
 		m[x[0].trim_space().to_lower()] = x[1].trim_space().trim('"')
 	}
 	return m
+}
+
+fn (mut a App) windows_info(wmic string, powershell string, kind string) string {
+	if kind == 'cpu' {
+		cpu := a.cmd(command: [wmic, 'cpu', 'get', 'name', '/format:table'], line: 2).trim_space()
+		if cpu != '' && cpu != 'N/A' && !cpu.starts_with('Error:') { return cpu }
+	} else {
+		info := a.cmd(command: [wmic, 'os', 'get', '*', '/format:value'], line: -1)
+		p := a.parse(info, '=')
+		if p['caption'] != '' {
+			return '${p['caption']} ${p['buildnumber']} ${p['osarchitecture']}'
+		}
+	}
+	query := if kind == 'cpu' {
+		'Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name'
+	} else {
+		'\$info = Get-CimInstance Win32_OperatingSystem; Write-Output (\$info.Caption + " " + \$info.BuildNumber + " " + \$info.OSArchitecture)'
+	}
+	return a.cmd(command: [powershell, '-NoProfile', '-NonInteractive', '-Command', query]).trim_space()
 }
 
 fn (mut a App) get_linux_os_name(os_release string) string {
