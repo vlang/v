@@ -192,12 +192,7 @@ fn install_modules(modules []Module, selected_server_url string, mut scope LockS
 		}
 
 		if !m.is_external {
-			increment_module_download_count(m.name, selected_server_url) or {
-				vpm_error('failed to increment the download count for `${m.name}`',
-					details: err.msg()
-				)
-				errors++
-			}
+			report_module_download(m.name, selected_server_url, true)
 		}
 		println('Installed `${m.name}` in ${m.install_path_fmted} .')
 		m.warn_on_normalized_name()

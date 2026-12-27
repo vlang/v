@@ -2,13 +2,29 @@ module main
 
 import os
 import rand
+import v.cmdexec
 import test_utils { cmd_ok_args }
 
 const shallow_root = os.join_path(os.vtmp_dir(), 'vpu_${rand.hex(12)}')
 const shallow_original_dir = os.getwd()
 const shallow_tool = os.executable()
 
+// An invalid port gives the counter a deterministic failure without a registry.
+const counter_server = 'http://127.0.0.1:invalid'
+
 fn testsuite_begin() {
+	if os.args.len > 1 && os.args[1] == 'counter-install' {
+		assert settings.server_urls == [counter_server]
+		mut scope := LockScope{}
+		installed := os.join_path(settings.vmodules_path, 'update_pkg')
+		install_modules([Module{
+			name:               'update_pkg'
+			tmp_path:           os.join_path(os.getwd(), 'staged')
+			install_path:       installed
+			install_path_fmted: installed
+		}], '', mut scope)
+		exit(0)
+	}
 	// Run the CLI in the child before changing its fixture environment.
 	if os.args.len > 1 && parse_vpm_command(os.args[1..]) != '' {
 		main()
@@ -199,4 +215,35 @@ fn test_shallow_tilde_manifest_pin_expands_home_before_resolving() {
 	$if !windows {
 		shallow_project_relative_pin('tildepin')!
 	}
+}
+
+fn counter_run(args []string) os.Result {
+	return cmdexec.run_in_merged_with_env(shallow_tool, [...args, '-v', '--server-url', counter_server], os.getwd(), {
+		'CI':               ''
+		'VPM_NO_INCREMENT': ''
+	})
+}
+
+fn test_download_counter_failure_does_not_fail_install() ! {
+	shallow_repo('counter_install')!
+	os.mkdir('staged')!
+	os.write_file('staged/v.mod', "Module { name: 'update_pkg' }\n")!
+	result := counter_run(['counter-install'])
+	assert result.output.contains('warning:') && result.output.contains('incr_downloads'), result.output
+	assert result.exit_code == 0, result.output
+	assert os.exists(os.join_path(os.getenv('VMODULES'), 'update_pkg', 'v.mod'))
+}
+
+fn test_download_counter_only_runs_after_checkout_changes() ! {
+	case := 'counter_update'
+	repo := shallow_repo(case)!
+	shallow_install(case, repo, '')
+	current := counter_run(['update', 'update_pkg'])
+	assert current.exit_code == 0, current.output
+	assert current.output.contains('Already up to date.'), current.output
+	assert !current.output.contains('incr_downloads'), current.output
+	shallow_commit(repo, 'next')!
+	changed := counter_run(['update', 'update_pkg'])
+	assert changed.exit_code == 0, changed.output
+	assert changed.output.contains('warning:') && changed.output.contains('incr_downloads'), changed.output
 }
