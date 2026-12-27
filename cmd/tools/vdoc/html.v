@@ -99,6 +99,13 @@ fn (vd &VDoc) copy_theme_assets(out Output, search_index string) {
 	if search_index != '' {
 		names << 'search_index.js'
 	}
+	// An inline export leaves the last generated external assets in place.
+	for line in previous.split_into_lines() {
+		key := line.all_before(' ')
+		if key !in names && (key in css_js_assets || key == 'search_index.js') {
+			current += line + '\n'
+		}
+	}
 	for name in names {
 		target := os.join_path(out.path, name)
 		if os.is_link(target) || (os.exists(target) && !os.is_file(target)) {

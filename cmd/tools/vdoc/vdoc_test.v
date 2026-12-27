@@ -181,6 +181,12 @@ fn test_single_module_output_file_keeps_its_name_and_parent() {
 	index := os.read_file(os.join_path(out, 'search_index.js'))!
 	assert index.contains('custom.html#run'), index
 	assert !os.exists(os.join_path(out, 'a.html'))
+	os.exec_opt([vdoc_exe, 'doc', '-inline-assets', '-o', page, src])!
+	theme := os.join_path(dir, 'theme')
+	os.cp_all(default_theme, theme, false)!
+	os.write_file(os.join_path(theme, 'doc.css'), '/* refreshed */')!
+	os.exec_opt([vdoc_exe, 'doc', '-theme-dir', theme, '-o', page, src])!
+	assert os.read_file(os.join_path(out, 'doc.css'))! == '/* refreshed */'
 	for name in ['search_index.js', 'favicon.ico', 'fonts/OFL.txt'] {
 		os.write_file(os.join_path(out, name), 'unrelated')!
 	}
