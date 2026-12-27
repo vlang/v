@@ -1,5 +1,9 @@
 module atomics
 
+// Contract: every public operation below is non-blocking and lock-free; it
+// never waits on a lock, channel, or another thread. Callers must pass a
+// properly aligned pointer to a value with a stable address.
+
 // Ordered word primitives for ARMv7 used by ordering.v.
 // Relaxed emits no barrier; other orderings use a full `dmb ish`.
 // 64-bit primitives use the documented C path in atomics.fallback.c.v.

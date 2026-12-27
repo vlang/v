@@ -22,6 +22,11 @@ fn limited_workers(max_workers int, ilen int) int {
 // run lets the user run an array of input with a user provided function in parallel.
 // It limits the number of worker threads to min(num_workers, num_cpu).
 // The function aborts if an error is encountered.
+// It blocks until every task finishes: sends on a bounded channel
+// (`cap: workers * 2`) and waits on `sync.WaitGroup.wait`, so sends may block
+// while all workers are busy. There is no timeout variant because completion
+// depends on caller-supplied worker work. Each input runs once, and workers
+// must synchronize any shared state they mutate.
 // Example: parallel.run([1, 2, 3, 4, 5], |i| println(i))
 pub fn run[T](input []T, worker fn (T), opt Params) {
 	if input.len == 0 {
@@ -69,6 +74,11 @@ struct Task[T, R] {
 // It limits the number of worker threads to max number of cpus.
 // The worker function can return a value. The returning array maintains the input order.
 // Any error handling should have happened within the worker function.
+// It blocks until every task finishes: sends on a bounded channel
+// (`cap: workers * 2`) and waits on `sync.WaitGroup.wait`. There is no timeout
+// variant because completion depends on caller-supplied worker work. Worker
+// results are written to disjoint indices of one shared slice inside `unsafe`;
+// workers must not otherwise mutate shared state without synchronization.
 // Example: squares := parallel.amap([1, 2, 3, 4, 5], |i| i * i); assert squares == [1, 4, 9, 16, 25]
 pub fn amap[T, R](input []T, worker fn (T) R, opt Params) []R {
 	if input.len == 0 {

@@ -11,6 +11,7 @@ pub enum Ordering {
 }
 
 // load atomically reads *ptr with the requested ordering.
+// Non-blocking and lock-free; ptr must be properly aligned and stable.
 // T must be i8, i16, i32, i64, u8, u16, u32, u64, int, uint, isize or usize.
 pub fn load[T](ptr &T, order Ordering) T {
 	$if T is i8 || T is u8 {
@@ -33,6 +34,7 @@ pub fn load[T](ptr &T, order Ordering) T {
 }
 
 // store atomically writes val to *ptr with the requested ordering.
+// Non-blocking and lock-free; ptr must be properly aligned and stable.
 // T must be i8, i16, i32, i64, u8, u16, u32, u64, int, uint, isize or usize.
 pub fn store[T](ptr &T, val T, order Ordering) {
 	$if T is i8 || T is u8 {
@@ -56,6 +58,7 @@ pub fn store[T](ptr &T, val T, order Ordering) {
 
 // cas atomically compares *ptr with old and stores new on equality.
 // It returns true when the store happened. Both orderings use order.
+// Non-blocking and lock-free; ptr must be properly aligned and stable.
 pub fn cas[T](ptr &T, old T, new T, order Ordering) bool {
 	$if T is i8 || T is u8 {
 		return narrow_cas_u8(&u8(ptr), u8(old), u8(new), order)
@@ -77,6 +80,7 @@ pub fn cas[T](ptr &T, old T, new T, order Ordering) bool {
 }
 
 // add atomically adds val to *ptr and returns the new value.
+// Non-blocking (CAS retry loop); ptr must be properly aligned and stable.
 pub fn add[T](ptr &T, val T, order Ordering) T {
 	for {
 		old := load(ptr, order)
@@ -88,6 +92,7 @@ pub fn add[T](ptr &T, val T, order Ordering) T {
 }
 
 // swap atomically stores val at *ptr and returns the previous value.
+// Non-blocking (CAS retry loop); ptr must be properly aligned and stable.
 pub fn swap[T](ptr &T, val T, order Ordering) T {
 	for {
 		old := load(ptr, order)
@@ -98,6 +103,7 @@ pub fn swap[T](ptr &T, val T, order Ordering) T {
 }
 
 // and atomically bitwise-ANDs *ptr with mask and returns the previous value.
+// Non-blocking (CAS retry loop); ptr must be properly aligned and stable.
 pub fn and[T](ptr &T, mask T, order Ordering) T {
 	for {
 		old := load(ptr, order)
@@ -109,6 +115,7 @@ pub fn and[T](ptr &T, mask T, order Ordering) T {
 }
 
 // or_ atomically bitwise-ORs *ptr with mask and returns the previous value.
+// Non-blocking (CAS retry loop); ptr must be properly aligned and stable.
 // The trailing underscore is required because `or` is a V keyword.
 pub fn or_[T](ptr &T, mask T, order Ordering) T {
 	for {

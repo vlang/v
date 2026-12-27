@@ -1,5 +1,9 @@
 module atomics
 
+// Contract: every public operation below is non-blocking and lock-free; it
+// never waits on a lock, channel, or another thread. Callers must pass a
+// properly aligned pointer to a value with a stable address.
+
 // Ordered 32/64-bit word primitives used by ordering.v.
 // AArch64 LL/SC (ldaxr/stlxr) is used instead of LSE so these run on every
 // ARMv8 CPU. .relaxed uses plain ldr/str/ldxr/stxr; acquire and release are

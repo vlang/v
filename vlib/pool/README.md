@@ -21,6 +21,16 @@ Connections can be acquired and returned while other threads read statistics or 
 configuration, including on Windows. Call `close()` after these threads finish to stop the
 pool's background maintenance thread.
 
+## Blocking contracts
+
+`get()` waits at most `config.get_timeout` for an idle connection or a wakeup, but creating a
+new connection can take longer because factory retries sleep with exponential backoff.
+`try_get()` is the non-blocking sibling: it checks idle connections without waiting for a
+connection to be returned or created, and shares `get()`'s validation and lease bookkeeping.
+`put()`, `close()`, `update_config()`, `signal_recovery_event()`, `send_eviction()`, and
+`stats()` block on internal mutexes or the bounded eviction channel; they have no timeout
+variants because returning a lease or shutting down must either complete or report an error.
+
 ## Basic Usage
 
 ### Creating a Pool

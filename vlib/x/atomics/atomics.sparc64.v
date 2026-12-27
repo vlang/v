@@ -1,5 +1,9 @@
 module atomics
 
+// Contract: every public operation below is non-blocking and lock-free; it
+// never waits on a lock, channel, or another thread. Callers must pass a
+// properly aligned pointer to a value with a stable address.
+
 // Ordered word primitives for SPARC64. Relaxed emits no barrier; other
 // orderings use `membar #Sync`. SPARC has branch delay slots, so every branch
 // that must not execute the next instruction carries an explicit `nop`.

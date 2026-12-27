@@ -1,5 +1,9 @@
 module atomics
 
+// Contract: every public operation below is non-blocking and lock-free; it
+// never waits on a lock, channel, or another thread. Callers must pass a
+// properly aligned pointer to a value with a stable address.
+
 // Native 32-bit word primitives for 32-bit PowerPC (C backend supports inline
 // asm for this target). Relaxed emits no barrier; other orderings use `sync`,
 // which is stronger than requested and always semantically valid.

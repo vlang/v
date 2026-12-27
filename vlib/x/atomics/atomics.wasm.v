@@ -1,5 +1,9 @@
 module atomics
 
+// Contract: every public operation below is non-blocking and lock-free; it
+// never waits on a lock, channel, or another thread. Callers must pass a
+// properly aligned pointer to a value with a stable address.
+
 $if wasm32 {
 	// wasm32 builds without shared memory are single-threaded, so plain accesses
 	// are atomic and the orderings have no effect. Threaded wasm (shared memory)

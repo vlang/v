@@ -77,7 +77,10 @@ mut:
 	creating_count   &stdatomic.AtomicVal[int] @[required] // Connections being created
 }
 
-// new_connection_pool creates a new connection pool
+// new_connection_pool creates a new connection pool, spawning the background
+// maintenance thread and blocking while the initial min_idle_conns are
+// created (including any factory retry backoff). There is no timeout variant
+// for construction; validate config before calling.
 pub fn new_connection_pool(conn_factory fn () !&ConnectionPoolable, config ConnectionPoolConfig) !&ConnectionPool {
 	// Validate configuration parameters
 	check_config(config)!
@@ -218,7 +221,11 @@ fn (mut p ConnectionPool) can_create() bool {
 		&& total_conns < max_conns
 }
 
-// get acquires a connection from the pool with timeout
+// get acquires a connection from the pool, waiting at most config.get_timeout
+// for an idle connection or a wakeup notification. Creation of a new
+// connection may take longer because create_conn_with_retry sleeps with
+// exponential backoff. It blocks on internal rwmutexes and channel sends;
+// use try_get for a non-blocking attempt on idle connections.
 pub fn (mut p ConnectionPool) get() !&ConnectionPoolable {
 	start_time := time.utc()
 	for {
@@ -332,8 +339,11 @@ pub fn (mut p ConnectionPool) get() !&ConnectionPoolable {
 	return error('Unreachable code')
 }
 
-// try_get attempts non-blocking connection acquisition
-fn (mut p ConnectionPool) try_get() ?&ConnectionPoolable {
+// try_get is the non-blocking sibling of get: it attempts to acquire an idle
+// connection without waiting on locks beyond the critical sections or on
+// channel capacity, returning none when no idle connection is immediately
+// usable. It shares get's idle-pool validation and lease bookkeeping.
+pub fn (mut p ConnectionPool) try_get() ?&ConnectionPoolable {
 	// Get relevant configuration parameters
 	p.config_mutex.rlock()
 	min_idle := p.config.min_idle_conns
@@ -352,8 +362,14 @@ fn (mut p ConnectionPool) try_get() ?&ConnectionPoolable {
 	}
 	defer {
 		p.idle_pool_mutex.unlock()
-		// Maintenance may need this mutex to drain the event queue.
-		p.eviction_ch <- priority
+		// Maintenance may need this mutex to drain the event queue; never block
+		// the non-blocking try_get path if the channel is full.
+		select {
+			p.eviction_ch <- priority {
+			}
+			else {
+			}
+		}
 	}
 
 	// Process idle connections
@@ -395,7 +411,9 @@ fn (mut p ConnectionPool) try_get() ?&ConnectionPoolable {
 	return none
 }
 
-// put returns a connection to the pool
+// put returns a connection to the pool. It blocks on the internal mutexes and
+// on the eviction notification channel; there is no timeout variant because
+// returning a lease must either succeed or close the connection.
 pub fn (mut p ConnectionPool) put(conn &ConnectionPoolable) ! {
 	mut conn_ptr := unsafe { conn }
 	// Handle closed pool case
@@ -448,7 +466,10 @@ pub fn (mut p ConnectionPool) put(conn &ConnectionPoolable) ! {
 	p.eviction_ch <- priority
 }
 
-// close shuts down the connection pool and cleans up resources
+// close shuts down the connection pool and cleans up resources. It blocks
+// until the background maintenance thread exits (via stop_ch and
+// cleanup_thread.wait) and while acquiring internal mutexes. It is not
+// idempotent under concurrent callers; serialize calls to close.
 pub fn (mut p ConnectionPool) close() {
 	if p.is_closed.load() {
 		return
@@ -697,7 +718,9 @@ fn check_config(config ConnectionPoolConfig) ! {
 	}
 }
 
-// update_config changes the connection pool configuration
+// update_config changes the connection pool configuration. It blocks until
+// config_mutex is acquired and until the eviction channel accepts the event;
+// there is no timeout variant.
 pub fn (mut p ConnectionPool) update_config(config ConnectionPoolConfig) ! {
 	// Validate configuration
 	check_config(config)!
@@ -715,12 +738,16 @@ pub fn (mut p ConnectionPool) update_config(config ConnectionPoolConfig) ! {
 	p.eviction_ch <- .high
 }
 
-// signal_recovery_event notifies the pool of recovery event
+// signal_recovery_event notifies the pool of a recovery event. It sends on
+// the bounded eviction channel (capacity 1000) and blocks while it is full;
+// there is no timeout variant.
 pub fn (mut p ConnectionPool) signal_recovery_event() {
 	p.eviction_ch <- .urgent
 }
 
-// send_eviction triggers a cleanup event
+// send_eviction triggers a cleanup event. It sends on the bounded eviction
+// channel (capacity 1000) and blocks while it is full; there is no timeout
+// variant.
 pub fn (mut p ConnectionPool) send_eviction(priority EvictionPriority) {
 	p.eviction_ch <- priority
 }
@@ -738,7 +765,9 @@ pub:
 	creating_count  int       // Connections being created
 }
 
-// stats retrieves current connection pool statistics
+// stats retrieves current connection pool statistics. It blocks while
+// acquiring idle_pool_mutex, all_conns_mutex and wait_queue_mutex in that
+// order; there is no try_ variant.
 pub fn (mut p ConnectionPool) stats() ConnectionPoolStats {
 	p.idle_pool_mutex.rlock()
 	p.all_conns_mutex.rlock()

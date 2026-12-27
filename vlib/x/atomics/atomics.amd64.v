@@ -1,5 +1,9 @@
 module atomics
 
+// Contract: every public operation below is non-blocking and lock-free; it
+// never waits on a lock, channel, or another thread. Callers must pass a
+// properly aligned pointer to a value with a stable address.
+
 // add_i32 atomically adds delta to the value at dest and returns the new value.
 // The operation is performed with sequential consistency.
 // Panics if dest is not 4-byte aligned.
