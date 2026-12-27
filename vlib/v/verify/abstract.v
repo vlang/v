@@ -2081,7 +2081,11 @@ fn (mut g Generator) inline_operator(function Function, op flat.Op, left Value, 
 fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, right Value, mut state State) !Value {
 	symbol := operator_symbol(op)
 	if symbol == '' { return g.failure(node, 'unsupported struct operator `${op}`') }
-	direct := if left.typ == .record && right.typ == .record && ((node.kind == .infix && node.op == op)
+	direct := if node.kind == .in_expr && op == .eq {
+		// Literal membership resolves equality on the underlying struct,
+		// even when the declared alias supplies its own operator.
+		'${left.record_name}.=='
+	} else if left.typ == .record && right.typ == .record && ((node.kind == .infix && node.op == op)
 		|| (node.kind == .assign && infix_operator(node.op) == op)) {
 		g.operator_targets[node.children_start]
 	} else {

@@ -419,3 +419,111 @@ fn mismatch() {
 		}
 	}
 }
+
+fn test_struct_membership_in_array_literals() ! {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return
+	}
+	config := SolverConfig{ kind: kind, executable: solver, timeout_ms: 5000 }
+	source := 'struct Point {
+	x int
+	y int
+}
+fn plain(a Point, b Point, c Point) {
+	assert a in [b, c, a]
+	assert (a !in [b, c]) == (a != b && a != c)
+	assert Point{1, 2} !in [Point{}, Point{2, 1}]
+}
+struct Key {
+	id int
+	tag int
+}
+type Code = Key
+struct Entry {
+	key Code
+	rev int
+}
+fn search(a Code, b Code, c Code) {
+	assert (a in [b, c]) == (a.id < b.id || a.id < c.id)
+	assert (a !in [b, c]) == (a.id >= b.id && a.id >= c.id)
+}
+fn nested(a Entry, b Entry) {
+	assert (a in [b]) == (a.key.id < b.key.id && a.rev == b.rev)
+}
+fn (a Key) == (b Key) bool { return a.id < b.id }
+fn (a Code) == (b Code) bool { return a.tag == b.tag }
+struct Token {
+	id int
+}
+fn (a Token) == (b Token) bool {
+	if b.id == 0 { panic("unreachable") }
+	return a.id == b.id
+}
+fn short_circuit() {
+	a := Token{1}
+	assert a in [a, Token{0}]
+	assert false
+}
+struct Sample {
+	x f64
+}
+fn signed_zero() {
+	assert Sample{-0.0} in [Sample{0.0}]
+}
+fn nan(a Sample) {
+	assert a in [a]
+}
+fn hoisted(a Point, n int) bool {
+	return a in [a, Point{5 / n, 0}]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('membership.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 12, program.obligations.len.str()
+		for goal in program.obligations {
+			// A later comparison can be skipped even when its argument
+			// is constructed before the first comparison.
+			expected := if goal.function_name == 'nan' || goal.description.contains('divisor is nonzero')
+				|| goal.description == 'assertion: assert false' {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert check(goal, config)!.status == expected, '${bits}: ${goal.function_name}: ${goal.description}'
+		}
+		for name in ['search', 'nested'] {
+			selected := generate_selected([SourceFile{
+				file:        'membership.v'
+				source:      source
+				module_name: 'main'
+			}], bits, only: name)!
+			assert selected.checked_names == ['Key.==', name], selected.checked_names.str()
+			assert selected.obligations.len == if name == 'search' { 2 } else { 1 }
+			for goal in selected.obligations {
+				assert check(goal, config)!.status == .proved, goal.description
+			}
+		}
+	}
+}
+
+fn test_struct_membership_does_not_discard_writes() ! {
+	source := 'struct Key {
+mut:
+	id int
+}
+fn bump(mut a Key) Key {
+	a.id = 2
+	return a
+}
+fn search() {
+	mut a := Key{1}
+	_ = a in [bump(mut a)]
+	assert a.id == 1
+}'
+	program := generate_partial('membership.v', source, 64)!
+	assert program.skipped.len == 1, program.skipped.str()
+	assert program.skipped[0].function_name == 'search'
+	assert program.skipped[0].reason.contains('effectful elements')
+}

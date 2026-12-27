@@ -606,14 +606,64 @@ fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle_id f
 	return g.define(result, .integer)
 }
 
+// Struct literals can have effectful defaults. Allow explicit construction
+// here and check for unseen writes during evaluation as well.
+fn (g &Generator) stable_record_operand(id flat.NodeId) bool {
+	node := g.a.node(id)
+	if node.kind in [.struct_init, .assoc, .field_init, .paren]
+		|| (node.kind == .postfix && node.op == .not && node.children_count == 1
+			&& g.a.child_node(node, 0).kind == .array_literal) {
+		return g.a.children_of(node).all(g.stable_record_operand(it))
+	}
+	return !g.can_change(id)
+}
+
+fn (mut g Generator) record_literal_membership(node &flat.Node, needle Value, mut state State) !Value {
+	entry := state.path
+	mut matched := 'false'
+	for id in g.a.children_of(g.a.child_node(node, 1)) {
+		if !g.stable_record_operand(id) {
+			return g.failure(node, 'struct membership with effectful elements is unsupported')
+		}
+		// Lowering can hoist struct temporaries ahead of the entire chain.
+		// Check every initializer on entry, even after a guaranteed match.
+		mut item := State{ bindings: state.bindings.clone(), path: entry }
+		writes := g.memory_writes
+		element := g.expression(id, mut item)!
+		if writes != g.memory_writes || element.typ != .record || element.record_name != needle.record_name
+			|| element.interface_name != '' {
+			return g.failure(node, 'expected a side-effect-free element of the same struct type')
+		}
+		// Only the comparison is guaranteed to short-circuit. Keep facts
+		// about this element conditional on reaching its comparison.
+		item.path = g.path_and(item.path, g.path_and(state.path, negate(matched)))
+		// A checked overload can contain a panic. Only unseen effects
+		// would make it unsafe to discard the temporary bindings.
+		effects := g.memory_effects
+		equal := g.binary(node, .eq, needle, element, mut item)!
+		if effects != g.memory_effects {
+			return g.failure(node, 'struct membership requires a side-effect-free comparison')
+		}
+		state.path = g.path_and(state.path, g.path_or(matched, item.path))
+		matched = g.path_or(matched, equal.term)
+	}
+	return Value{ typ: .boolean, term: matched }
+}
+
 // literal_membership translates `x in [a, b, c]` as `x == a || x == b || x == c`.
-// Like `||`, V stops at the first match, so an element is only evaluated when
-// no earlier one matched. An enum shorthand such as `.ok` takes `x`'s enum.
+// An enum shorthand such as `.ok` takes `x`'s enum.
 fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value {
 	needle_id := g.a.child(node, 0)
 	active := g.can_change(needle_id)
 	before := g.order_mark(active, state)
+	writes := g.memory_writes
 	needle := g.expression(needle_id, mut state)!
+	if needle.typ == .record {
+		if needle.interface_name != '' || writes != g.memory_writes || !g.stable_record_operand(needle_id) {
+			return g.failure(node, 'expected a side-effect-free struct value for membership')
+		}
+		return g.record_literal_membership(node, needle, mut state)
+	}
 	if active {
 		effects := g.effects_since(before, state)
 		for id in g.a.children_of(g.a.child_node(node, 1)) { g.check_order(id, effects, state)! }

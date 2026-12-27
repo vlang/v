@@ -102,17 +102,26 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		}
 		return ''
 	}
-	if node.kind in [.infix, .assign] && node.children_count == 2 && g.overloads.len > 0 {
-		op := if node.kind == .assign { infix_operator(node.op) } else { node.op }
+	membership := node.kind == .in_expr && node.children_count == 2
+		&& g.a.child_node(node, 1).kind == .array_literal && g.overloads['==']
+	if (membership || node.kind in [.infix, .assign]) && node.children_count == 2 && g.overloads.len > 0 {
+		op := if membership {
+			flat.Op.eq
+		} else if node.kind == .assign {
+			infix_operator(node.op)
+		} else {
+			node.op
+		}
 		symbol := operator_symbol(op)
 		left := g.collect_calls(g.a.child(node, 0), mut locals, mut calls, mut generic_calls)!
 		right := g.collect_calls(g.a.child(node, 1), mut locals, mut calls, mut generic_calls)!
-		// Match the declared operand types before losing alias names to their
-		// layouts. In particular, an alias need not inherit the struct's ==.
-		if left == '' || left != right || left.starts_with('&') || !g.overloads[symbol] {
+		// Direct comparisons use the declared types. Literal membership
+		// looks up equality on the underlying struct of the needle.
+		if left == '' || (!membership && left != right) || left.starts_with('&') || !g.overloads[symbol] {
 			return ''
 		}
-		target := '${left}.${symbol}'
+		owner := if membership { g.receiver_owner(left, '') } else { left }
+		target := '${owner}.${symbol}'
 		if symbol == '==' && target !in g.signatures {
 			// Implicit comparisons need the same checked bodies and effect
 			// summaries as direct calls, even when only the caller is selected.
@@ -126,8 +135,9 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			return ''
 		}
 		if target !in g.signatures || target in g.override_groups { return '' }
-		g.operator_targets[node.children_start] = target
 		if target !in calls { calls << target }
+		if membership { return '' }
+		g.operator_targets[node.children_start] = target
 		return g.result_receiver(g.functions[target])
 	}
 	if node.kind == .selector && node.children_count == 1 {
