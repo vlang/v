@@ -874,6 +874,39 @@ fn main() {
 }
 ```
 
+## Custom array copies
+
+A custom `reverse()` or `clone()` on a named struct array can return a
+different number of elements. Guard reads with the returned array's length.
+
+```v compile
+module main
+
+struct Entry {
+	id int
+}
+
+fn (items []Entry) reverse() []Entry {
+	return [Entry{9}]
+}
+
+fn (items []Entry) clone() []Entry {
+	return []Entry{}
+}
+
+fn main() {
+	items := [Entry{1}, Entry{2}]
+	part := items.reverse()
+	if part.len > 0 {
+		_ = part[0]
+	}
+	saved := items.clone()
+	if saved.len > 0 {
+		_ = saved.first()
+	}
+}
+```
+
 ## Struct aliases
 
 A plain struct alias keeps the original fields and defaults. When an alias

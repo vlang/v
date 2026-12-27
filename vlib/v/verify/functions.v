@@ -936,7 +936,9 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 			// Decide before evaluating the receiver. An override goes
 			// through ordinary dispatch and must evaluate it only once.
 			if callee.value == 'clone' && node.children_count == 1 && callee.children_count == 1
-				&& !g.alias_defines_method('clone') && !g.array_overrides_method('clone') {
+				&& (g.array_copy_override(g.a.child_node(callee, 0), 'clone', state) or {
+					unresolved_type
+				}) == '' {
 				receiver := g.a.child_node(callee, 0)
 				capture := local != '' && !receiver.is_mut
 				value := if capture {

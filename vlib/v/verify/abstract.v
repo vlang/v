@@ -1332,9 +1332,12 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		}
 		return g.unknown_call(node, mut state)
 	}
-	reverse := method == 'reverse' && !named && node.children_count == 1
-	overridden := reverse && (g.array_overrides_method(method) || g.alias_defines_method(method))
-	capture := reverse && !overridden && local != '' && !receiver.is_mut
+	copy_target := if method in ['clone', 'reverse'] && !named && node.children_count == 1 {
+		g.array_copy_override(receiver, method, state) or { unresolved_type }
+	} else {
+		''
+	}
+	capture := method == 'reverse' && copy_target == '' && local != '' && !receiver.is_mut
 	// Peek at a local receiver so a `mut` receiver is not evaluated twice.
 	mut peeked := true
 	mut value := if opaque := g.opaque_operand(receiver_id, state) {
@@ -1417,7 +1420,14 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		}
 		if element != '' { return Value{ typ: .opaque, type_name: '[]${element}' } }
 	}
-	target := g.abstract_method_target(value, method)
+	mut target := g.abstract_method_target(value, method)
+	if copy_target != '' && value.typ == .array && (value.alias_name == ''
+		|| g.alias_method(value.alias_name, method) == '') {
+		if copy_target == unresolved_type {
+			return g.unknown_method_call(node, receiver_id, value, method, start, mut state)
+		}
+		target = copy_target
+	}
 	if !named && node.children_count == 1 && value.typ == .array
 		&& target in ['array.first', 'array.last'] {
 		nonempty := '(bvugt ${value.length} ${g.zero_term(.integer)})'
@@ -1438,6 +1448,12 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		if value.element_type != .opaque || element_type_name(value.type_name) == 'string' {
 			return g.read_element(node, value, index)
 		}
+		// Without builtin signatures the element copy can still have effects,
+		// but first and last do not receive the address of the array header.
+		if target !in g.signatures && element_type_name(value.type_name) in g.structs
+			&& !g.array_overrides_method(method) && !g.alias_defines_method(method) {
+			return g.unknown_method_call(node, receiver_id, value, method, start, mut state)
+		}
 	}
 	if method == 'str' && node.children_count == 1 && value.typ == .array
 		&& value.alias_name == '' && builtin_elements(value.type_name)
@@ -1445,13 +1461,10 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		// The generated `str` of an array of builtin scalars runs no V code.
 		return g.fresh_text(g.source_text(node))
 	}
-	if value.typ == .array && (value.alias_name == '' || g.alias_method(value.alias_name, method) == '')
+	if value.typ == .array && copy_target == ''
+		&& (value.alias_name == '' || g.alias_method(value.alias_name, method) == '')
 		&& method in ['sort', 'sort_with_compare', 'reverse_in_place', 'sorted', 'sorted_with_compare',
 			'reverse'] {
-		if overridden {
-			// A user-defined reverse can even change the length.
-			return g.unknown_method_call(node, receiver_id, value, method, start, mut state)
-		}
 		if capture && value.fixed_length < 0 && value.element_type == .opaque && value.alias_name == '' {
 			records := if peeked {
 				g.local_records(receiver, state) or { RecordArray{} }
@@ -1538,6 +1551,17 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		if named { g.abstract_outputs_wanted = false }
 	}
 	if peeked {
+		if copy_target != '' && copy_target == target && value.type_name == '' {
+			// The call can change every element, but subsequent calls still
+			// dispatch on the same array type after the snapshot is gone.
+			signature := g.signatures[target]
+			typ := signature.parameters[0].typ.trim_left('&')
+			binding := state.bindings[receiver.value]
+			state.bindings[receiver.value] = Binding{
+				...binding
+				value: Value{ ...value, type_name: g.type_name_in(signature.module_name, typ) }
+			}
+		}
 		return g.abstract_call(node, target, argument_ids, mut state)
 	}
 	// The receiver was evaluated above; pass the remaining arguments only.
@@ -1825,6 +1849,43 @@ fn (g &Generator) is_interface_method(name string) bool {
 	return name.all_before_last('.') in g.interfaces
 		|| (g.signatures[name].decl != flat.empty_node
 			&& g.a.node(g.signatures[name].decl).kind == .interface_field)
+}
+
+// Resolve clone and reverse on a named dynamic array of structs. An empty
+// target denotes the builtin. If the layout does not identify the declared
+// element type, keep the call unknown rather than assuming a copy.
+fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state State) ?string {
+	if g.alias_defines_method(method) { return none }
+	if !g.array_overrides_method(method) { return '' }
+	if receiver.kind != .ident || receiver.children_count != 0 { return none }
+	binding := state.bindings[receiver.value] or { return none }
+	array := binding.value
+	if array.typ != .array || array.fixed_length >= 0 || array.alias_name != '' {
+		return none
+	}
+	mut element := element_type_name(array.type_name)
+	if element == '' {
+		records := g.local_records(receiver, state) or { return none }
+		element = records.items[0].record_name
+		// A literal only retains the layout of a struct alias.
+		for alias, _ in g.aliases {
+			if g.receiver_owner(alias, '') == element { return none }
+		}
+	}
+	if element !in g.structs || element in g.interfaces { return none }
+	mut target := ''
+	for name, signature in g.signatures {
+		if !name.ends_with('.${method}') || signature.parameters.len == 0 { continue }
+		typ := signature.parameters[0].typ.trim_left('&')
+		if !typ.starts_with('[]') { continue }
+		if signature.decl == flat.empty_node || typ.contains(unresolved_type) { return none }
+		owner := g.type_key_at(g.a.node(signature.decl), typ[2..])
+		if owner == unresolved_type { return none }
+		if owner != element { continue }
+		if target != '' { return none }
+		target = name
+	}
+	return target
 }
 
 // A literal loses the declared element alias. A user method on []T or
