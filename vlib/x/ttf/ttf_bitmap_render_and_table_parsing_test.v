@@ -423,6 +423,10 @@ fn test_quadratic_with_equal_endpoints_draws_one_pixel() {
 	bmp.quadratic(5, 1, 5, 1, 5, 1, u32(0x77))
 	assert inked_pixels(bmp) == 1
 	assert px(bmp, 5, 1) == 0x77
+	bmp.clear()
+	bmp.quadratic(5, 1, 5, 1, 4, 1, u32(0x66))
+	assert inked_pixels(bmp) == 1
+	assert px(bmp, 5, 1) == 0x66
 }
 
 // ---------------------------------------------------------------------
