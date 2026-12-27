@@ -18,6 +18,14 @@ fn test_case_insensitive_uppercase_range() {
 	assert m.text == 'abcXYZ'
 }
 
+fn test_reversed_char_class_range_is_rejected() {
+	for pattern in [r'[z-a]', r'[^z-a]', r'[9-0]'] {
+		if _ := pcre.compile(pattern) {
+			assert false, '${pattern} should be rejected'
+		}
+	}
+}
+
 // In multiline mode a failing `$` assertion backtracks instead of failing the
 // whole search, so `a$` can still match at the very end of the text.
 fn test_multiline_end_anchor_backtracks() {

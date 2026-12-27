@@ -117,6 +117,7 @@ pub fn (d Duration) str() string {
 }
 
 // debug returns a detailed breakdown of the Duration, as: 'Duration: - 50days, 4h, 3m, 7s, 541ms, 78us, 9ns'.
+// A zero duration is returned as 'Duration: 0s'.
 pub fn (d Duration) debug() string {
 	mut res := []string{}
 	mut x := i64(d)
@@ -141,6 +142,9 @@ pub fn (d Duration) debug() string {
 	}
 	if x > 0 {
 		res << x.str() + 'ns'
+	}
+	if res.len == 0 {
+		return 'Duration: 0s'
 	}
 	return 'Duration: ' + sign + res.join(', ')
 }

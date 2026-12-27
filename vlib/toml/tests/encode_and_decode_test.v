@@ -2,6 +2,7 @@ import math
 import toml
 import json2
 import toml.to
+import time
 
 struct WideIntegerValues {
 	unsigned        u64 = 11
@@ -1656,4 +1657,13 @@ fn test_array_table_depth_is_not_limited_to_two_components() {
 	assert entries.len == 1
 	value := entries[0].as_map()['value'] or { panic('missing value') }
 	assert value.int() == 7
+}
+
+struct TimeFieldStruct {
+	t time.Time
+}
+
+fn test_encode_struct_with_time_time_field() {
+	assert toml.encode(TimeFieldStruct{ t: time.unix(0) }) == 't = 1970-01-01T00:00:00Z'
+	assert toml.encode(TimeFieldStruct{ t: time.unix_nanosecond(1, 123_456_789) }) == 't = 1970-01-01T00:00:01.123456789Z'
 }

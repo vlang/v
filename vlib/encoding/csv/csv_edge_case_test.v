@@ -142,3 +142,9 @@ fn test_decode_skips_a_field_with_no_matching_column() {
 	assert rows[0].id == 7
 	assert rows[0].missing == ''
 }
+
+fn test_sequential_reader_skips_a_utf8_bom() {
+	mut reader := new_reader('\xEF\xBB\xBFid,name\n1,2\n')
+	assert reader.read()! == ['id', 'name']
+	assert reader.read()! == ['1', '2']
+}

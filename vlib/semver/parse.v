@@ -46,7 +46,8 @@ fn (ver RawVersion) is_valid() bool {
 		return false
 	}
 	return is_valid_number(ver.raw_ints[ver_major]) && is_valid_number(ver.raw_ints[ver_minor])
-		&& is_valid_number(ver.raw_ints[ver_patch]) && is_valid_string(ver.prerelease)
+		&& is_valid_number(ver.raw_ints[ver_patch]) && ver.raw_ints.all(fits_in_int(it))
+		&& is_valid_string(ver.prerelease)
 		&& is_valid_string(ver.metadata) && has_no_empty_identifier(ver.prerelease, ver.has_prerelease)
 		&& has_no_empty_identifier(ver.metadata, ver.has_metadata)
 		&& !ver.raw_ints.any(has_leading_zero(it))
@@ -59,7 +60,7 @@ fn (ver RawVersion) is_missing(typ int) bool {
 
 fn (raw_ver RawVersion) coerce() !Version {
 	ver := raw_ver.complete()
-	if !is_valid_number(ver.raw_ints[ver_major]) {
+	if !is_valid_number(ver.raw_ints[ver_major]) || !ver.raw_ints.all(fits_in_int(it)) {
 		return error('Invalid major version: ${ver.raw_ints}[ver_major]')
 	}
 	return ver.to_version()

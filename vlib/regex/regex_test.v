@@ -1161,6 +1161,18 @@ fn test_unterminated_char_class_is_a_syntax_error() {
 	}
 }
 
+const reversed_range_patterns = [r'[z-a]', r'[9-0]', r'[Z-A]', r'[^z-a]']!
+
+fn test_reversed_char_class_range_is_a_syntax_error() {
+	for pattern in reversed_range_patterns {
+		_, re_err, _ := regex.regex_base(pattern)
+		assert re_err == regex.err_syntax_error, 'pattern "${pattern}" gave ${re_err}'
+		if _ := regex.regex_opt(pattern) {
+			assert false, 'pattern "${pattern}" should be rejected'
+		}
+	}
+}
+
 const literal_hyphen_patterns = ['^[a-z-]+$', '^[a-z0-9-]+$', '^[a-z0-9_-]+$', '^[-a-z]+$', r'^[a-z\-]+$']!
 const literal_hyphen_matches = ['-', 'a-c', 'abc', '---']!
 const literal_hyphen_misses = ['', 'A', 'a+c']!

@@ -70,6 +70,10 @@ const invalid_versions_to_test = [
 	'1..2',
 	'1.2.',
 	'.1.2',
+	'2147483648.0.0',
+	'1.2147483648.0',
+	'1.0.2147483648',
+	'99999999999999999999.0.0',
 ]
 const invalid_ranges_to_test = [
 	'^a',
@@ -116,6 +120,24 @@ fn test_increment() {
 	assert version3_inc.major == 1
 	assert version3_inc.minor == 2
 	assert version3_inc.patch == 4
+
+	prerelease := semver.from('1.2.3-beta+build')!
+	assert prerelease.increment(.minor).str() == '1.3.0'
+	assert prerelease.increment(.major).str() == '2.0.0'
+	assert prerelease.increment(.patch).str() == '1.2.4'
+}
+
+fn test_oversized_version_numbers_are_rejected() {
+	for input in ['2147483648.0.0', '99999999999999999999.0.0'] {
+		assert !semver.is_valid(input), input
+		if _ := semver.from(input) {
+			assert false, '${input} should be rejected'
+		}
+		if _ := semver.coerce(input) {
+			assert false, '${input} should be rejected'
+		}
+	}
+	assert semver.is_valid('2147483647.0.0')
 }
 
 fn test_compare() {

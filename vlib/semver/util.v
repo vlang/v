@@ -33,7 +33,8 @@ fn increment_version(ver Version, typ Increment) Version {
 		}
 	}
 
-	return Version{major, minor, patch, ver.prerelease, ver.metadata}
+	// A new version drops the prerelease and build metadata of the old one.
+	return Version{major, minor, patch, '', ''}
 }
 
 // has_no_empty_identifier reports whether every dot-separated identifier of a
@@ -76,4 +77,17 @@ fn is_valid_number(input string) bool {
 // leading zero, which SemVer 2.0.0 (items 2 and 9) forbids, e.g. `01`.
 fn has_leading_zero(input string) bool {
 	return input.len > 1 && input[0] == `0` && is_valid_number(input)
+}
+
+// fits_in_int reports whether the decimal digit string input fits in a V int,
+// so parsing it does not silently saturate or wrap (e.g. `99999999999999999999`).
+fn fits_in_int(input string) bool {
+	trimmed := input.trim_left('0')
+	if trimmed.len < 10 {
+		return true
+	}
+	if trimmed.len > 10 {
+		return false
+	}
+	return trimmed <= '2147483647'
 }

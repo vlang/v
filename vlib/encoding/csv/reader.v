@@ -53,9 +53,11 @@ pub:
 
 // new_reader initializes a Reader with string data to parse and,
 // optionally, a custom delimiter. The final record may omit its line ending.
+// A leading UTF-8 BOM is ignored so the first field name is not polluted.
 pub fn new_reader(data string, config ReaderConfig) &Reader {
+	start := if data.starts_with('\xEF\xBB\xBF') { 3 } else { 0 }
 	return &Reader{
-		data:      data
+		data:      data[start..]
 		delimiter: config.delimiter
 		comment:   config.comment
 	}

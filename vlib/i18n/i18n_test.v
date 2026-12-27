@@ -251,6 +251,10 @@ fn test_formatter_currency_percent() {
 	assert en.currency(7.0, 'XXQ') == 'XXQ7.00', 'unknown code falls back'
 	assert en.percent(0.123) == '12.3%'
 	assert de.percent(0.123) == '12,3 %'
+	assert en.percent(0.0055) == '0.6%'
+	assert de.percent(0.0055) == '0,6 %'
+	assert en.percent(-0.0055) == '-0.6%'
+	assert en.percent(0.0054) == '0.5%'
 }
 
 fn test_formatter_date() {

@@ -441,6 +441,20 @@ fn test_nested_values_with_distinct_parent_delimiters_remain_valid() ! {
 const diagnostic_prefixes = ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n']!
 const diagnostic_tabs = ['\t'.repeat(7), '\t'.repeat(8), '\t'.repeat(16), '\t'.repeat(64)]!
 
+const unescaped_control_char_inputs = ['"a\tb"', '"a\nb"', '"a\rb"', '"a\x00b"', '"a\x1fb"']!
+
+fn test_decode_rejects_unescaped_control_characters_in_strings() {
+	for i, input in unescaped_control_char_inputs {
+		mut err_msg := ''
+		_ := decode[string](input) or {
+			err_msg = err.msg()
+			''
+		}
+		assert err_msg.contains('unescaped control character in string'), 'input ${i}: ${err_msg}'
+	}
+	assert decode[string]('"a\\tb"')! == 'a\tb'
+}
+
 fn test_tab_expansion_cannot_make_syntax_error_context_start_negative() {
 	for prefix in diagnostic_prefixes {
 		for tabs in diagnostic_tabs {
@@ -450,7 +464,7 @@ fn test_tab_expansion_cannot_make_syntax_error_context_start_negative() {
 			decoder.check_string() or {
 				rejected = true
 				if err is JsonDecodeError {
-					assert err.message == 'Syntax: EOF: string not closed'
+					assert err.message == 'Syntax: unescaped control character in string'
 					assert err.line == if prefix == '' { 1 } else { 2 }
 					assert !err.context.contains('previous line')
 				}

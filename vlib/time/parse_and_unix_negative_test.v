@@ -365,6 +365,18 @@ fn test_parse_iso8601_keeps_utc_offset() {
 	}
 }
 
+fn test_parse_iso8601_accepts_short_utc_offset() {
+	for input in ['2024-06-01T10:10:10+05', '2024-06-01T10:10:10.5+05'] {
+		t := time.parse_iso8601(input)!
+		assert t.hour == 10 && t.minute == 10 && t.second == 10, input
+		assert t.zone()!.offset == 5 * 3600, input
+		assert t.unix() == time.parse_rfc3339(input + ':00')!.unix(), input
+	}
+	west := time.parse_iso8601('2024-06-01T10:10:10-05')!
+	assert west.zone()!.offset == -5 * 3600
+	assert west.unix() == time.parse_rfc3339('2024-06-01T10:10:10-05:00')!.unix()
+}
+
 fn test_parse_rfc2616() {
 	mut r := time.parse_rfc2616('Wed, 06 Nov 2024 08:49:37 GMT')!
 	assert r.unix() == 1730882977
@@ -579,7 +591,7 @@ fn test_parse_rfc2822_rejects_invalid_dates() {
 }
 
 const invalid_iso8601_offsets = ['+24:00', '-24:00', '+00:60', '-00:60', '+23:60', '-23:60', '+99:99',
-	'-99:99', '+-1:00', '+01:-1']!
+	'-99:99', '+-1:00', '+01:-1', '+5', '-5', '+050', '+0500', '+05:0']!
 const offset_test_clocks = ['00:00:00', '00:00:00.123456']!
 
 fn test_parse_iso8601_rejects_out_of_range_offsets() {

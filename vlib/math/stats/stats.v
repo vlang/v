@@ -544,7 +544,7 @@ pub fn lag1_autocorrelation_mean[T](data []T, mean T) T {
 		return T(0)
 	}
 	mut q := T(0)
-	mut v := (data[0] * mean) - (data[0] * mean)
+	mut v := (data[0] - mean) * (data[0] - mean)
 	for i := 1; i < data.len; i++ {
 		delta0 := data[i - 1] - mean
 		delta1 := data[i] - mean

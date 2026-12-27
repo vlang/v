@@ -94,6 +94,10 @@ fn (mut checker Decoder) check_string() ! {
 
 	// check if the JSON string is a valid escape sequence
 	for checker.json[checker.checker_idx] != `"` {
+		// RFC 8259 section 7: unescaped control characters are forbidden in strings.
+		if checker.json[checker.checker_idx] < 0x20 {
+			return checker.checker_error('unescaped control character in string')
+		}
 		if checker.json[checker.checker_idx] == `\\` {
 			checker.string_has_escape = true
 			checker.increment('invalid escape sequence')!

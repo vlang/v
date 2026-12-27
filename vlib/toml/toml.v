@@ -8,6 +8,7 @@ import toml.input
 import toml.scanner
 import toml.parser
 import strconv
+import time
 
 // Null is used in sumtype checks as a "default" value when nothing else is possible.
 pub struct Null {
@@ -612,6 +613,17 @@ fn to_any[T](value T) Any {
 		return Any(value)
 	} $else $if T is bool {
 		return Any(value)
+	} $else $if T is time.Time {
+		// `time.Time` has private fields; encode it as a TOML RFC 3339 date-time.
+		// Omit the fractional part for whole seconds, and keep nanoseconds when present.
+		formatted := if value.nanosecond == 0 {
+			value.format_rfc3339()[..19] + 'Z'
+		} else if value.nanosecond % 1_000_000 == 0 {
+			value.format_rfc3339()
+		} else {
+			value.format_rfc3339_nano()
+		}
+		return Any(DateTime{formatted})
 	} $else $if T is f32 {
 		return Any(value)
 	} $else $if T is f64 {

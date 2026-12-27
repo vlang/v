@@ -80,7 +80,12 @@ pub fn (f &Formatter) number(x f64, decimals int) string {
 	if !math.is_finite(x) {
 		return x.str()
 	}
-	fixed := fixed_float(x, decimals)
+	return f.format_fixed(fixed_float(x, decimals), decimals)
+}
+
+// format_fixed adds locale grouping and the decimal separator to a fixed-point
+// decimal string with '.' as its decimal separator.
+fn (f &Formatter) format_fixed(fixed string, decimals int) string {
 	neg := fixed.starts_with('-')
 	body := if neg { fixed[1..] } else { fixed }
 	dot := body.index('.') or { -1 }
@@ -115,8 +120,14 @@ pub fn (f &Formatter) currency(x f64, code string) string {
 }
 
 // percent formats a ratio: 0.123 -> '12.3%' (en), '12,3 %' (de/fr).
+// The factor 100 is applied in the decimal domain so rounding at the
+// displayed precision is not skewed by binary float dust.
 pub fn (f &Formatter) percent(x f64) string {
-	amount := f.number(x * 100.0, 1)
+	amount := if !math.is_finite(x) {
+		x.str()
+	} else {
+		f.format_fixed(shifted_fixed_float(x, 1, 2), 1)
+	}
 	sep := if f.percent_space { ' ' } else { '' }
 	return amount + sep + '%'
 }
@@ -180,6 +191,14 @@ fn pad2(n int) string {
 // half away from zero in the decimal domain (no binary float dust), with a
 // '.' separator. decimals must be 0..9. NaN/Inf pass through as-is.
 fn fixed_float(x f64, decimals int) string {
+	return shifted_fixed_float(x, decimals, 0)
+}
+
+// shifted_fixed_float renders x * 10^exp_shift in decimal with exactly decimals
+// fractional digits, rounded half away from zero in the decimal domain.
+// Multiplying the decimal digits by a power of ten avoids binary float dust
+// from a floating-point multiplication (such as x * 100 for percentages).
+fn shifted_fixed_float(x f64, decimals int, exp_shift int) string {
 	if !math.is_finite(x) {
 		return x.str()
 	}
@@ -194,7 +213,7 @@ fn fixed_float(x f64, decimals int) string {
 	exponent_start := s.index('e') or { return s }
 	exponent := s[exponent_start + 1..].int()
 	digits := s[..exponent_start].replace('.', '')
-	decimal_position := exponent + 1
+	decimal_position := exponent + 1 + exp_shift
 	mut int_part := '0'
 	mut frac := ''
 	if decimal_position <= 0 {
