@@ -984,7 +984,8 @@ fn (tc &TypeChecker) ownership_returned_local_source(parent &flat.Node, index in
 				.infix, .array_literal, .array_init, .map_init, .string_literal, .none_expr] {
 				return init
 			}
-			if tc.ownership_or_expr_unwraps_call(init) {
+			if tc.ownership_or_expr_unwraps_call(init)
+				|| tc.ownership_expr_copies_array_element(init) {
 				return init
 			}
 		}
@@ -1055,6 +1056,10 @@ fn (tc &TypeChecker) ownership_independent_builtin_call(name string, typ u32) bo
 	// literal). The call resolves to `[]string.join`, or to `array.join`.
 	if name in ['array.join', '[]string.join'] {
 		return tc.ownership_fn_declared_in_builtin('[]string.join')
+	}
+	// `strings.Builder.str` copies the bytes too, and the builder keeps its buffer.
+	if name in ['Builder.str', 'strings.Builder.str'] {
+		return tc.ownership_fn_declared_in_stdlib_module(name, 'strings')
 	}
 	module_name := if name in ['string.clone', 'string.clone_static', 'string.repeat', 'string.+',
 		'string.plus', 'string_plus_many', 'string.to_upper', 'string.to_lower', 'string.to_upper_ascii',
@@ -1154,6 +1159,27 @@ fn (tc &TypeChecker) ownership_default_clone_calls_method(typ Type, mut seen map
 		// An interface or an error can hold a value with its own clone().
 		else { return true }
 	}
+}
+
+// ownership_expr_copies_array_element reports `parts[i]`, `parts.first()` or `parts.last()`, when
+// -autofree clones the element, so the array keeps its own.
+fn (tc &TypeChecker) ownership_expr_copies_array_element(id flat.NodeId) bool {
+	if !tc.autofree_mode || !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind == .index {
+		return node.value != 'range' && node.children_count == 2
+			&& unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(node, 0)))) is Array
+			&& tc.ownership_expr_is_borrowed_projection(id)
+	}
+	if node.kind != .call || node.children_count != 1 { return false }
+	callee := tc.a.child_node(node, 0)
+	if callee.kind != .selector || callee.children_count != 1 { return false }
+	receiver := tc.a.child(callee, 0)
+	if !tc.ownership_type_uses_builtin_array_method(tc.resolve_type(receiver), callee.value) {
+		return false
+	}
+	tc.ownership_cloned_array_accessor_elem_type(receiver, callee.value) or { return false }
+	return true
 }
 
 // ownership_result_payload_is_unknown reports whether `typ` is an option or result of an
@@ -1282,6 +1308,10 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	if !tc.ownership_type_requires_destruction(typ) { return true }
 	// typ is the payload of an option or result.
 	if node.kind in [.ident, .selector, .index] && tc.ownership_expr_is_borrowed_projection(id)
+		&& tc.ownership_copy_can_be_dropped(typ) && !tc.ownership_proof_is_in_generic_body(visiting) {
+		return true
+	}
+	if node.kind == .call && tc.ownership_expr_copies_array_element(id)
 		&& tc.ownership_copy_can_be_dropped(typ) && !tc.ownership_proof_is_in_generic_body(visiting) {
 		return true
 	}
