@@ -322,7 +322,7 @@ fn leading_spaces(s string) int {
 fn opens_quote(text string, pos int) bool {
 	before := prev_rune_or_space(text, pos)
 	after := rune_at_or_space(text, pos + 1)
-	return is_unicode_space(before) || (is_unicode_punct(before) && !is_unicode_space(after) && !is_unicode_punct(after))
+	return before in [`(`, `[`, `{`] || is_unicode_space(before) || (is_unicode_punct(before) && !is_unicode_space(after) && !is_unicode_punct(after))
 }
 
 // smart_punctuate applies typographic substitutions to s:
