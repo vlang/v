@@ -200,6 +200,7 @@ pub fn (mut vgit_context VGitContext) compile_oldv_if_needed() {
 	}
 	scripting.chdir(vgit_context.workdir)
 	clone_or_pull(vgit_context.v_repo_url, vgit_context.path_v)
+	validate_commit_in(vgit_context.path_v, vgit_context.commit_v)
 	clone_or_pull(vgit_context.vc_repo_url, vgit_context.path_vc)
 	scripting.chdir(vgit_context.path_v)
 	scripting.frun_args(['git', 'checkout', '--quiet', '${vgit_context.commit_v}']) or {
@@ -341,12 +342,8 @@ ${flag.space}to script it/run it in a restrictive vps/docker.
 		exit(1)
 	}
 	// Check the selected local source, never an unrelated caller checkout.
-	local_source := os.is_dir(context.v_repo_url)
-	default_source := context.v_repo_url in ['', 'https://github.com/vlang/v',
-		os.join_path(os.cache_dir(), 'oldv', 'v')]
-	if local_source || (default_source && os.exists(os.join_path(@VEXEROOT, '.git'))) {
-		repo := if local_source { context.v_repo_url } else { @VEXEROOT }
-		for commit in commits { validate_commit_in(repo, commit) }
+	if os.is_dir(context.v_repo_url) {
+		for commit in commits { validate_commit_in(context.v_repo_url, commit) }
 	}
 	return commits
 }
