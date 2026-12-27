@@ -88,9 +88,17 @@ fn (mut e Element) connect_descendants() {
 	}
 }
 
+fn (e &Element) copy_for_parent() Element {
+	mut result := Element{ ...e, attrs: e.attrs.clone(), children: []Element{cap: e.children.len} }
+	for child in e.children {
+		result.children << child.copy_for_parent()
+	}
+	return result
+}
+
 // add appends a child element and links its subtree for descendant selectors.
 pub fn (mut e Element) add(child Element) {
-	mut attached := child
+	mut attached := child.copy_for_parent()
 	attached.css_parent = e.selector_context()
 	attached.connect_descendants()
 	e.children << attached
