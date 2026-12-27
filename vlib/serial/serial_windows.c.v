@@ -56,6 +56,7 @@ fn C.SetCommState(h_file voidptr, lp_dcb voidptr) int
 fn C.SetCommTimeouts(h_file voidptr, lp_comm_timeouts voidptr) int
 
 fn C.FlushFileBuffers(h_file voidptr) bool
+fn C.PurgeComm(handle voidptr, flags u32) int
 
 fn C._get_osfhandle(fd int) voidptr
 
@@ -232,4 +233,11 @@ pub fn (mut p Port) set_timeout(d time.Duration) {
 pub fn (mut p Port) close() ! {
 	p.file.close()
 	p.handle = voidptr(-1)
+}
+
+// discard_input drops unread bytes queued by the serial driver without affecting output.
+pub fn (mut p Port) discard_input() ! {
+	if C.PurgeComm(p.handle, C.PURGE_RXCLEAR) == 0 {
+		return error('serial: cannot discard input (Windows error ${int(C.GetLastError())})')
+	}
 }
