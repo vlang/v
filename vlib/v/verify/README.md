@@ -27,7 +27,9 @@ rounds the result after the operation. For imported constants, the verifier
 resolves values in the declaring module and tracks the inferred type of the local
 separately from the precision of the arithmetic. For direct comparisons such as
 `x + tenth > 0.2` with an `f32` local and a named decimal constant, it also tracks
-whether the C backend widens the rounded sum before the comparison.
+whether the C backend widens the rounded sum before the comparison. A constant
+with the same name in a module imported unconditionally by `main` can keep the
+comparison in `f32` without changing the value of `tenth`.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,

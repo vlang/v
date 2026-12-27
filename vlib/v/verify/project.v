@@ -62,6 +62,10 @@ fn collect_imports(a &flat.FlatAst, id flat.NodeId, mut imports []flat.NodeId) {
 	for child in a.children_of(node) { collect_imports(a, child, mut imports) }
 }
 
+fn import_alias(node &flat.Node) string {
+	return if node.typ_text() != '' { node.typ_text() } else { node.value.all_after_last('.') }
+}
+
 // source_imports reads imports without evaluating compile-time expressions.
 pub fn source_imports(file string, source string) ![]SourceImport {
 	mut prefs := pref.new_preferences()
@@ -79,11 +83,7 @@ pub fn source_imports(file string, source string) ![]SourceImport {
 		for id in imports {
 			node := a.node(id)
 			if node.kind == .import_decl {
-				alias := if node.typ_text() != '' {
-					node.typ_text()
-				} else {
-					node.value.all_after_last('.')
-				}
+				alias := import_alias(node)
 				mut functions := []string{}
 				for candidate in a.nodes {
 					if candidate.kind != .call || candidate.children_count < 1 { continue }
@@ -227,6 +227,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	mut declaration_groups := map[string][]flat.NodeId{}
 	mut public_functions := map[string]bool{}
 	mut conditional_functions := map[string]bool{}
+	mut direct_main_imports := map[string]bool{}
 	mut constants := map[string]map[string]flat.NodeId{}
 	mut globals := map[string]map[string]flat.NodeId{}
 	mut skipped := []SkippedFunction{}
@@ -287,6 +288,11 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 		}
 		for child in a.children_of(file_node) {
 			node := a.node(child)
+			if node.kind == .import_decl && module_name == 'main' {
+				if imported := imports[file][import_alias(node)] {
+					direct_main_imports[imported] = true
+				}
+			}
 			if node.kind == .module_decl {
 				if selection.replay && !dependency_files[file] {
 					replay_modules[file] = node.value
@@ -377,6 +383,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	}
 	g.conditional_functions = conditional_functions.clone()
 	g.file_imports = imports.clone()
+	g.direct_main_imports = direct_main_imports
 	mut selected_names := map[string]map[string]string{}
 	for raw in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw))
@@ -390,11 +397,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 			for symbol_id in a.children_of(import_node) {
 				symbol := a.node(symbol_id).value_text()
 				if symbol == '' { continue }
-				alias := if import_node.typ_text() != '' {
-					import_node.typ_text()
-				} else {
-					import_node.value.all_after_last('.')
-				}
+				alias := import_alias(import_node)
 				if imported := imports[file_node.value][alias] {
 					target := qualified_function(imported, symbol)
 					previous := selected_names[file_node.value][symbol] or { target }

@@ -190,6 +190,10 @@ fn intermediate() {
 	x := f32(0.1)
 	assert x + decimal == 0.2
 }
+fn wrong_alias() {
+	x := f32(0.1)
+	assert x + alias_decimal == 0.2
+}
 fn computed() {
 	x := f32(0.1)
 	assert x == derived
@@ -199,7 +203,7 @@ fn computed() {
 	for bits in [32, 64] {
 		program := generate_sources(sources, bits)!
 		assert program.skipped.len == 0, program.skipped.str()
-		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 15
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 16
 		assert program.obligations.filter(it.description.starts_with('floating-point divisor is nonzero:')).len == 2
 		mut failures := []string{}
 		for goal in program.obligations {
@@ -211,7 +215,7 @@ fn computed() {
 			}
 		}
 		failures.sort()
-		assert failures == ['computed', 'intermediate', 'unsafe_divisor', 'wrong_narrow', 'wrong_wide']
+		assert failures == ['computed', 'unsafe_divisor', 'wrong_alias', 'wrong_narrow', 'wrong_wide']
 	}
 }
 
@@ -287,6 +291,82 @@ fn unordered(x f32) {
 		}
 		failures.sort()
 		assert failures == ['collision', 'early', 'rounded', 'unordered']
+	}
+}
+
+fn test_main_float_comparisons_use_only_unconditional_imports() ! {
+	config := pseudo_config() or { return }
+	for bits in [32, 64] {
+		for conditional in [false, true] {
+			source := if conditional {
+				r'module main
+$if extra ? {
+	import amounts as nums
+}
+fn use_import() {
+	$if extra ? { println(nums.tenth) }
+}'
+			} else {
+				'module main
+import amounts as nums
+fn use_import() { println(nums.tenth) }'
+			}
+			program := generate_sources([
+				SourceFile{
+					file:          'amounts/values.v'
+					module_name:   'amounts'
+					is_dependency: true
+					source:        'module amounts
+pub const tenth = f64(0.9)
+const signed = "other type"'
+				},
+				SourceFile{
+					file:        'imports.v'
+					module_name: 'main'
+					imports:     {
+						'nums': 'amounts'
+					}
+					source:      source
+				},
+				SourceFile{
+					file:        'main.v'
+					module_name: 'main'
+					source:      'module main
+const tenth = 0.1
+const signed = -0.1
+const unique = tenth
+fn narrow() {
+	x := f32(0.1)
+	assert x + tenth == 0.2
+}
+fn reverse() {
+	x := f32(0.1)
+	assert 0.2 == tenth + x
+}
+fn subtract() {
+	x := f32(0.1)
+	assert x - signed == 0.2
+}
+fn wide() {
+	x := f32(0.1)
+	assert x + tenth > 0.2
+}
+fn unaffected() {
+	x := f32(0.1)
+	assert x + unique > 0.2
+	assert x + tenth > f64(0.2)
+	assert x + tenth == f32(0.2)
+}'
+				},
+			], bits)!
+			assert program.skipped.len == 0, program.skipped.str()
+			expected := if conditional { Status.disproved } else { Status.proved }
+			for name in ['narrow', 'reverse', 'subtract'] {
+				assert pseudo_statuses(program, name, config)! == [expected], name
+			}
+			assert pseudo_statuses(program, 'wide', config)! == [.disproved]
+			assert pseudo_statuses(program, 'unaffected', config)! == [.proved, .proved, .proved]
+		}
 	}
 }
 
