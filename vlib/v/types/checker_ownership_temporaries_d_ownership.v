@@ -3175,7 +3175,12 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 		}
 		if node.kind == .or_expr && node.children_count > 1 {
 			fallback := tc.a.child(node, 1)
-			if node.value !in ['!', '?'] && !tc.stmt_definitely_returns(fallback)
+			// A `break` or `continue` fallback does not consume the value, so the
+			// call result is still a fresh temporary the caller must free (#37563).
+			fb_kind := tc.a.node(fallback).kind
+			fb_control := fb_kind == .break_stmt || fb_kind == .continue_stmt
+			if node.value !in ['!', '?'] && !fb_control
+				&& !tc.stmt_definitely_returns(fallback)
 				&& !tc.ownership_temporary_fallback_is_fresh(fallback) {
 				return false
 			}
