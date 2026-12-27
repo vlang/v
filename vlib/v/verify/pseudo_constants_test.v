@@ -215,6 +215,94 @@ fn computed() {
 	}
 }
 
+fn test_float_intermediate_precision_in_comparisons() ! {
+	config := pseudo_config() or { return }
+	sources := [
+		SourceFile{
+			file:          'amounts/amounts.v'
+			module_name:   'amounts'
+			is_dependency: true
+			source:        'module amounts
+pub const other = 0.1
+pub const shared_decimal = 0.1'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'amounts': 'amounts'
+			}
+			source:      'module main // The comment is not part of the module name.
+import amounts
+const tenth = 0.1
+const alias_tenth = tenth
+const narrow = f32(0.1)
+const fifth = 0.2
+const half = 0.5
+const shared_decimal = 0.1
+fn compare(x f32) {
+	if x != f32(0.1) { return }
+	assert x + tenth > 0.2
+	assert 0.2 < tenth + x
+	assert x + alias_tenth != fifth
+	assert -(x + tenth) < -0.2
+	assert x * tenth > 0.01
+	assert x / half > 0.2
+	assert x + (tenth * 1.0) > tenth + tenth
+	assert x + narrow == 0.2
+	assert x + amounts.other == 0.2
+	assert x + tenth == f32(0.2)
+	sum := x + tenth
+	assert sum == 0.2
+}
+fn early() {
+	x := f32(0.1)
+	assert x + tenth == f64(x) + 0.1
+}
+fn rounded() {
+	x := f32(0.1)
+	assert x + tenth == 0.2
+}
+fn collision() {
+	x := f32(0.1)
+	assert x + shared_decimal > 0.2
+}
+fn unordered(x f32) {
+	if x != x { assert x + tenth <= 0.2 }
+}'
+		},
+	]
+	for bits in [32, 64] {
+		program := generate_sources(sources, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 16
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}: ${result.detail}'
+			}
+		}
+		failures.sort()
+		assert failures == ['collision', 'early', 'rounded', 'unordered']
+	}
+}
+
+fn test_standalone_library_float_intermediate_uses_declared_module() ! {
+	config := pseudo_config() or { return }
+	program := generate_partial('amounts.v', '/* Library header */
+module amounts
+const tenth = 0.1
+pub fn compare() {
+	x := f32(0.1)
+	assert x + tenth == 0.2
+}', 64)!
+	assert program.skipped.len == 0
+	assert pseudo_statuses(program, 'compare', config)! == [.proved]
+}
+
 fn test_computed_float_constants_keep_precision_before_storage() ! {
 	config := pseudo_config() or { return }
 	for bits in [32, 64] {

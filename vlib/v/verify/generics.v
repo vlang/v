@@ -140,14 +140,16 @@ fn (mut g Generator) template_is_opaque(name string) bool {
 	return g.has_inferred_call(name)
 }
 
-// declared_module returns the module that a source file declares, which is
-// `main` for a module verified on its own. The module clause comes before any
-// declaration, after comments and attributes.
+// declared_module returns the source module name even when a standalone
+// library is assigned the verification identity main.
 fn (g &Generator) declared_module(file string) string {
-	for raw_line in (g.sources[file] or { return g.modules[file] }).split_into_lines() {
-		line := raw_line.trim_space()
-		if line == '' || line.starts_with('//') || line.starts_with('@[') { continue }
-		if line.starts_with('module ') { return line.all_after('module ').trim_space() }
+	for raw in g.a.file_node_ids {
+		root := g.a.node(flat.NodeId(raw))
+		if root.children_count == 0 || root.value != file { continue }
+		for id in g.a.children_of(root) {
+			node := g.a.node(id)
+			if node.kind == .module_decl { return node.value }
+		}
 		break
 	}
 	return g.modules[file]
