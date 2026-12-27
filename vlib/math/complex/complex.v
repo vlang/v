@@ -17,10 +17,10 @@ pub fn complex(real f64, imaginary f64) Complex {
 	return Complex{real, imaginary}
 }
 
-// To String method
+// str formats both components with six decimal places and preserves signed zeros.
 pub fn (c Complex) str() string {
 	mut out := '${c.re:.6f}'
-	out += if c.im >= 0 { '+${c.im:.6f}' } else { '${c.im:.6f}' }
+	out += if c.im >= 0 && !math.signbit(c.im) { '+${c.im:.6f}' } else { '${c.im:.6f}' }
 	out += 'i'
 	return out
 }

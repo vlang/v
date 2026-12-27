@@ -68,6 +68,10 @@ fn power_product_sum(a f64, b f64, c f64, d f64) f64 {
 
 // scaled_product_sum returns a*b + c*d as a significand and a binary exponent.
 fn scaled_product_sum(a f64, b f64, c f64, d f64) (f64, int) {
+	// Adding a positive roundoff residual to -0 would lose its sign.
+	if (a == 0 || b == 0) && (c == 0 || d == 0) {
+		return a * b + c * d, 0
+	}
 	// Normalize each product independently. Scaling the operands by a
 	// shared maximum would lose crossed huge*tiny products entirely.
 	fa, ea := math.frexp(a)

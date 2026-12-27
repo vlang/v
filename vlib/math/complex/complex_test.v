@@ -824,3 +824,15 @@ fn test_complex_division_extreme_magnitudes() {
 		assert math.abs(inv.im * x + 0.5) < 1e-14
 	}
 }
+
+fn test_complex_str_preserves_signed_imaginary_zero() {
+	assert cmplx.complex(1, -0.0).str() == '1.000000-0.000000i'
+	assert cmplx.complex(1, 0.0).str() == '1.000000+0.000000i'
+}
+
+fn test_scaled_division_preserves_negative_imaginary_zero() {
+	neg_zero := math.copysign(0.0, -1.0)
+	q := cmplx.complex(-math.max_f64, neg_zero) / cmplx.complex(2, neg_zero)
+	assert q.re == -math.max_f64 / 2
+	assert q.im == 0 && math.signbit(q.im)
+}
