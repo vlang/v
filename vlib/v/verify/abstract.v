@@ -2100,9 +2100,12 @@ fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, 
 	}
 	name := if direct != '' { direct } else { '${left.record_name}.${symbol}' }
 	signature := g.signatures[name] or {
-		if op in [.eq, .ne] && left.typ == .record && right.typ == .record
-			&& g.can_compare_fields(left.record_name, 0) {
-			return g.compare_fields(node, op, left, right)
+		if op in [.eq, .ne] && left.typ == .record && right.typ == .record {
+			if fields := g.comparison_fields(left.record_name, '', 0) {
+				if g.can_compare_fields(fields) {
+					return g.compare_fields(node, op, left, right, fields, mut state)
+				}
+			}
 		}
 		if op in [.eq, .ne] && !g.in_contract && g.constant_stack.len == 0 {
 			// V compares the fields, which can run their overloads.

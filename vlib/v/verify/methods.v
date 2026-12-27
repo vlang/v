@@ -113,6 +113,18 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			return ''
 		}
 		target := '${left}.${symbol}'
+		if symbol == '==' && target !in g.signatures {
+			// Implicit comparisons need the same checked bodies and effect
+			// summaries as direct calls, even when only the caller is selected.
+			if fields := g.comparison_fields(g.receiver_owner(left, ''), '', 0) {
+				for leaf in fields {
+					if leaf.field.typ != .record { continue }
+					nested := '${leaf.field.record_name}.=='
+					if nested in g.functions && nested !in calls { calls << nested }
+				}
+			}
+			return ''
+		}
 		if target !in g.signatures || target in g.override_groups { return '' }
 		g.operator_targets[node.children_start] = target
 		if target !in calls { calls << target }

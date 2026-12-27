@@ -1778,10 +1778,16 @@ Strings compare by length and contents. Fixed scalar arrays of up to 64 elements
 compare at each index. Floating-point fields and array elements follow IEEE equality,
 so signed zeros compare equal and a struct containing NaN can differ from itself.
 
-The verifier needs the full layout for this comparison. An opaque field, a longer
-array or a nested struct with a custom `==` can leave the result unknown. For an
-overload on the values being compared, see
-[struct operators](#enums-interpolation-and-struct-operators).
+In function bodies, built-in equality compares fields in declaration order and stops
+at the first mismatch. A nested struct can define its own `==`. The verifier checks
+that operator as a dependency and can expand it on the two field values. For example,
+if `Key.==` compares only `id`, two entries can be equal even when their keys differ
+in another field. If the field type is an alias of `Key`, the enclosing comparison
+uses the underlying struct's equality. Comparing the fields directly can instead
+use the alias's own [operator](#enums-interpolation-and-struct-operators).
+
+An opaque field, a longer array or a nested overload that cannot be expanded can
+leave the comparison unknown. Contracts support built-in field comparisons only.
 
 A plain struct alias such as `type Sample = Reading` uses the fields, defaults and
 invariant of `Reading`. The verifier follows alias chains across imports and checks

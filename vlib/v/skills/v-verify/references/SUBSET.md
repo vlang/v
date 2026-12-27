@@ -768,6 +768,44 @@ fn main() {
 }
 ```
 
+## Nested equality operators
+
+When comparing two `Entry` values, V resolves the `Code` field to its underlying
+struct and uses `Key.==`. Comparing `a.key` and `b.key` directly uses `Code.==`.
+The verifier checks both operators and the other field, `rev`.
+
+```v compile
+module main
+
+struct Key {
+	id  int
+	tag int
+}
+
+fn (a Key) == (b Key) bool {
+	return a.id == b.id
+}
+
+type Code = Key
+
+fn (a Code) == (b Code) bool {
+	return a.tag == b.tag
+}
+
+struct Entry {
+	key Code
+	rev int
+}
+
+fn main() {
+	a := Entry{Code{1, 2}, 0}
+	b := Entry{Code{1, 3}, 0}
+	assert a == b
+	assert a.key != b.key
+	assert a != Entry{ ...b, rev: 1 }
+}
+```
+
 ## Struct aliases
 
 A plain struct alias keeps the original fields and defaults. When an alias

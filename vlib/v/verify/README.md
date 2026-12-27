@@ -91,8 +91,10 @@ a repeated name is reported as `name@file:line`.
 Struct fields can be scalars, strings, fixed scalar arrays and nested structs, with literal
 scalar defaults. Plain struct aliases share the underlying fields, defaults and invariants.
 Built-in `==` and `!=` compare all modeled fields, including nested structs,
-strings and fixed scalar arrays of up to 64 elements. An opaque field or nested
-equality overload keeps the comparison conservative.
+strings and fixed scalar arrays of up to 64 elements. Comparisons stop at the
+first mismatch in declaration order. For a nested struct the verifier can expand
+the underlying struct's checked `==` on the two field values. Opaque fields and
+overloads with unknown effects keep the comparison conservative.
 Method lookup starts at the declared alias and follows the chain to the struct.
 For operands of the same declared struct or alias type, the verifier can expand
 direct operator overloads with value parameters. It checks the overload on its own
