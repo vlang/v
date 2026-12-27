@@ -4484,6 +4484,11 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				p.next()
 			}
 		}
+		if p.tok == .number {
+			p.record_diagnostic_span('invalid interface member name', p.tok_pos, p.tok_end)
+			p.next()
+			continue
+		}
 		method_start := p.span_start()
 		mut field_name := p.expect_name_or_keyword()
 		for p.tok == .dot {
