@@ -1,0 +1,13 @@
+interface Ii {
+	Ii
+}
+
+interface One {
+	Two
+}
+
+interface Two {
+	One
+}
+
+fn main() {}

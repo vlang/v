@@ -5595,9 +5595,12 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 						}
 						tc.interface_fields[iface_type_id] = fields
 					} else if f.value.len > 0 {
-						tc.interface_embeds.append_ids(iface_type_id, [
-							tc.qualify_type_name(f.source_value_id()),
-						])
+						embed_id := tc.qualify_type_name(f.source_value_id())
+						if embed_id == iface_type_id || tc.interface_embeds_interface(embed_id, iface_type_id, 0) {
+							tc.record_value_error(.unknown_type, 'invalid recursive interface embedding of `${f.value}`', a.child(node_ref, i))
+							continue
+						}
+						tc.interface_embeds.append_ids(iface_type_id, [embed_id])
 					}
 				}
 			}
