@@ -3209,6 +3209,10 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 		}
 		if !inline_access && p.tok == .key_mut && p.struct_access_is_modifier() {
 			p.next()
+			if p.tok == .key_mut && p.peek() == .colon {
+				p.record_diagnostic_span('duplicate `mut` in struct section', p.tok_pos, p.tok_end)
+				p.next()
+			}
 			if p.tok == .colon {
 				p.next()
 				sect_is_pub = false

@@ -789,6 +789,14 @@ fn test_stray_closing_brace_at_file_scope() {
 	assert diags[0].message == 'invalid expression: unexpected token `}`'
 }
 
+fn test_duplicate_mut_struct_section() {
+	diags := parse_unit_errors('struct Aa {\nmut mut:\n x int\n}')
+	assert diags.len == 1
+	assert diags[0].message == 'duplicate `mut` in struct section'
+	parse_unit_source('struct Aa { mut mut int }')
+	parse_unit_source('struct Aa { pub mut:\n x int }')
+}
+
 fn test_malformed_module_declarations() {
 	diags := parse_unit_errors('module foo.bar\nfn f() {}')
 	assert diags[0].message == '`module foo`, unexpected `.` after module name'
