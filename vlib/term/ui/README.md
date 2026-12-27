@@ -66,11 +66,12 @@ See the `/examples/term.ui/` folder for more usage examples.
 - `frame_rate int = 30` - the number of times per second that the `frame` callback will be fired.
     30fps is a nice balance between smoothness and performance,
     but you can increase or lower it as you wish.
-- `hide_cursor bool` - whether to hide the mouse cursor. Useful if you want to use your own.
+- `hide_cursor bool` - hide the terminal cursor while running. Windows cleanup restores it.
 - `capture_events bool` - sets the terminal into raw mode, which makes it intercept some
     escape codes such as `ctrl + c` and `ctrl + z`.
     Useful if you want to use those key combinations in your app.
 - `mouse_enabled bool` - enables terminal mouse tracking for `mouse_*` events.
+    On Windows, releasing the last pressed button sends `.mouse_up` without waiting for movement.
     On Unix, horizontal SGR wheel reports set `direction` to `.left` or `.right` on
     `.mouse_scroll` events.
     Leave this off unless your app actually handles mouse input, so the terminal can still use the
@@ -87,6 +88,9 @@ See the `/examples/term.ui/` folder for more usage examples.
 All of these fields may be omitted, in which case, the default value will be used.
 In the case of the various callbacks, they will not be fired if a handler has not been specified.
 
+
+On Unix, the default `SIGTSTP` handler restores the terminal and suspends the process.
+`SIGCONT` reapplies terminal settings without registering extra cleanup handlers.
 
 On Unix, `term.ui` recognizes the Home and End sequences sent by rxvt (`ESC [ 7 ~` and
 `ESC [ 8 ~`) and their variants with modifier parameters.

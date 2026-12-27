@@ -69,8 +69,10 @@ fn get_terminal_size() (u16, u16) {
 	return winsz.ws_row, winsz.ws_col
 }
 
-fn restore_terminal_state_signal(_ os.Signal) {
+fn suspend_terminal(_ os.Signal) {
 	restore_terminal_state()
+	// Catching SIGTSTP replaces its default stop action. SIGCONT resumes the UI.
+	C.raise(C.SIGSTOP)
 }
 
 fn restore_terminal_state() {
@@ -83,7 +85,7 @@ fn restore_terminal_state() {
 	os.flush()
 }
 
-fn (mut ctx Context) termios_setup() ! {
+fn (mut ctx Context) apply_terminal_mode() ! {
 	// store the current title, so restore_terminal_state can get it back
 	save_title()
 
@@ -149,15 +151,22 @@ fn (mut ctx Context) termios_setup() ! {
 		flush_stdout()
 	}
 	ctx.window_height, ctx.window_width = get_terminal_size()
+	os.flush()
+}
+
+fn (mut ctx Context) termios_setup() ! {
+	ctx.apply_terminal_mode()!
 
 	// Reset console on exit
 	at_exit(restore_terminal_state) or {}
-	os.signal_opt(.tstp, restore_terminal_state_signal) or {}
-	os.signal_opt(.cont, fn (_ os.Signal) {
+	// Native signal numbers can differ from os.Signal values on BSD.
+	suspend_sig := unsafe { os.Signal(C.SIGTSTP) }
+	resume_sig := unsafe { os.Signal(C.SIGCONT) }
+	os.signal_opt(suspend_sig, suspend_terminal) or {}
+	os.signal_opt(resume_sig, fn (_ os.Signal) {
 		mut c := ctx_ptr
 		if unsafe { c != 0 } {
-			c.termios_setup() or { panic(err) }
-			c.window_height, c.window_width = get_terminal_size()
+			c.apply_terminal_mode() or { panic(err) }
 			mut event := &Event{
 				typ:    .resized
 				width:  c.window_width
@@ -179,7 +188,7 @@ fn (mut ctx Context) termios_setup() ! {
 			}
 			restore_terminal_state()
 			// Stop-default signals would suspend instead of terminating if re-raised
-			// under SIG_DFL (and SIGCONT would re-enter termios_setup before `_exit`),
+			// under SIG_DFL (and SIGCONT would reapply terminal mode before `_exit`),
 			// so exit immediately with `128 + sig`. Use native C constants so BSD
 			// signal numbers match even where `os.Signal` uses Linux numbering.
 			if sig_num == i32(C.SIGTSTP) || sig_num == i32(C.SIGTTIN) || sig_num == i32(C.SIGTTOU) {
@@ -209,8 +218,6 @@ fn (mut ctx Context) termios_setup() ! {
 			c.event(event)
 		}
 	}) or {}
-
-	os.flush()
 }
 
 fn (mut ctx Context) check_sync_updates() {
