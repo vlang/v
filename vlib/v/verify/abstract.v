@@ -1291,16 +1291,16 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 
 // abstract_method_call resolves `receiver.method(...)` by the receiver's type and
 // translates it as an abstract call.
-fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, method string, restricted bool, named bool, mut state State) !Value {
+fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, local string, method string, restricted bool, named bool, mut state State) !Value {
 	outer := g.receiver_path
 	g.receiver_path = ''
 	defer { g.receiver_path = outer }
-	value := g.receiver_method_call(node, callee, method, restricted, named, mut state)!
+	value := g.receiver_method_call(node, callee, local, method, restricted, named, mut state)!
 	if g.receiver_path != '' { state.path = g.path_and(g.receiver_path, state.path) }
 	return value
 }
 
-fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, method string, restricted bool, named bool, mut state State) !Value {
+fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, local string, method string, restricted bool, named bool, mut state State) !Value {
 	if restricted || callee.children_count != 1 {
 		return g.failure(node, 'unsupported method receiver')
 	}
@@ -1332,6 +1332,9 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 		}
 		return g.unknown_call(node, mut state)
 	}
+	reverse := method == 'reverse' && !named && node.children_count == 1
+	overridden := reverse && (g.array_overrides_method(method) || g.alias_defines_method(method))
+	capture := reverse && !overridden && local != '' && !receiver.is_mut
 	// Peek at a local receiver so a `mut` receiver is not evaluated twice.
 	mut peeked := true
 	mut value := if opaque := g.opaque_operand(receiver_id, state) {
@@ -1347,7 +1350,11 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 		// `needs(n).add(10 / n)` can evaluate the argument first.
 		active := node.children_count > 1 && g.can_change(receiver_id)
 		before := g.order_mark(active, state)
-		evaluated := g.expression(receiver_id, mut state)!
+		evaluated := if capture {
+			g.array_copy_receiver(receiver_id, local, mut state)!
+		} else {
+			g.expression(receiver_id, mut state)!
+		}
 		if active {
 			effects := g.effects_since(before, state)
 			for argument in g.a.children_of(node)[1..] {
@@ -1441,6 +1448,23 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 	if value.typ == .array && (value.alias_name == '' || g.alias_method(value.alias_name, method) == '')
 		&& method in ['sort', 'sort_with_compare', 'reverse_in_place', 'sorted', 'sorted_with_compare',
 			'reverse'] {
+		if overridden {
+			// A user-defined reverse can even change the length.
+			return g.unknown_method_call(node, receiver_id, value, method, start, mut state)
+		}
+		if capture && value.fixed_length < 0 && value.element_type == .opaque && value.alias_name == '' {
+			records := if peeked {
+				g.local_records(receiver, state) or { RecordArray{} }
+			} else {
+				g.record_arrays['${local} ${value.term}'] or { RecordArray{} }
+			}
+			if records.items.len > 0 {
+				// V clones the typed array before reversing it in place.
+				term := g.fresh_array(.opaque)
+				g.record_arrays['${local} ${term}'] = records.reversed(g.word_bits)
+				return Value{ ...value, term: term }
+			}
+		}
 		return g.array_order_method(node, receiver, value, method, mut state)
 	}
 	if value.typ == .opaque && !named && container_kind(value.type_name) == 'array'

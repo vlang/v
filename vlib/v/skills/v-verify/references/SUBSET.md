@@ -783,6 +783,8 @@ An immutable local holding a slice of a fixed array keeps the copied fields.
 Search indices start at zero in the slice.
 Cloning a tracked dynamic array or a checked slice with the built-in
 `clone()` also preserves the fields and the relative search indices.
+With the built-in `reverse()`, fields and search indices follow the reversed
+order, including when the receiver is a checked slice.
 A spread copies the saved entries into the new array in order. An empty
 slice contributes no entries.
 
@@ -854,6 +856,13 @@ fn main() {
 	assert tail[0].rev == 1
 	assert tail.index(b) == 1
 	assert tail.last().key.tag == 3
+
+	reversed := items.reverse()
+	assert reversed.first().key.tag == 3
+	assert reversed.last().key.tag == 2
+	back := items[1..].reverse()
+	assert back.index(b) == 0
+	assert back.index(other) == 1
 
 	joined := [other, ...fixed, ...items[1..]]
 	assert joined.len == 5

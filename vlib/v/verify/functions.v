@@ -839,10 +839,10 @@ fn (mut g Generator) check_postconditions(return_node &flat.Node, mut post State
 // The type of an option value whose payload type is not recorded.
 const option_type_name = '?'
 
-fn (g &Generator) is_clone_call(node &flat.Node) bool {
+fn (g &Generator) is_array_copy_call(node &flat.Node) bool {
 	if node.kind != .call || node.children_count != 1 || node.is_mut { return false }
 	callee := g.a.child_node(node, 0)
-	return callee.kind == .selector && callee.value == 'clone' && callee.children_count == 1
+	return callee.kind == .selector && callee.value in ['clone', 'reverse'] && callee.children_count == 1
 }
 
 fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
@@ -850,7 +850,7 @@ fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 }
 
 // Pass the destination only to the outer call. Method resolution still
-// decides whether a call spelled clone() is the built-in array operation.
+// decides whether clone() or reverse() is the built-in array operation.
 fn (mut g Generator) call_into(node &flat.Node, local string, mut state State) !Value {
 	if !g.in_contract && node.children_count > 0
 		&& g.a.child_node(node, 0).value == '__v_isreftype' {
@@ -940,7 +940,7 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 				receiver := g.a.child_node(callee, 0)
 				capture := local != '' && !receiver.is_mut
 				value := if capture {
-					g.clone_receiver(g.a.child(callee, 0), local, mut state)!
+					g.array_copy_receiver(g.a.child(callee, 0), local, mut state)!
 				} else {
 					g.expression(g.a.child(callee, 0), mut state)!
 				}
@@ -969,12 +969,12 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 			if method := g.abstract_methods[int(callee_id)] {
 				if value := g.flag_enum_zero(node, state) { return value }
 				if !named {
-					return g.abstract_method_call(node, callee, method, worker, false, mut state)
+					return g.abstract_method_call(node, callee, local, method, worker, false, mut state)
 				}
 				g.abstract_outputs = []
 				g.named_wanted = wanted
 				defer { g.named_wanted = 0 }
-				g.abstract_method_call(node, callee, method, worker, true, mut state)!
+				g.abstract_method_call(node, callee, local, method, worker, true, mut state)!
 				outputs << g.abstract_outputs
 				return Value{
 					typ: .void
@@ -982,7 +982,7 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 			}
 			if value := g.flag_enum_zero(node, state) { return value }
 			if !named && !worker && callee.children_count == 1 {
-				return g.abstract_method_call(node, callee, callee.value, false, false, mut state)
+				return g.abstract_method_call(node, callee, local, callee.value, false, false, mut state)
 			}
 			return g.failure(node, 'unresolved method')
 		}

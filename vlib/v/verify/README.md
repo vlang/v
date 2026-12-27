@@ -110,6 +110,8 @@ the slice and return indices relative to its start.
 The built-in `clone()` preserves saved fields in a separate buffer for
 immutable locals and loop temporaries. This includes a checked dynamic
 slice cloned immediately, as in `part := items[lo..hi].clone()`.
+The built-in `reverse()` copies the same fields in reverse order. On a
+nonempty slice, the last selected element becomes the first in the copy.
 Array literals such as `[a, ...items, ...tail]` preserve the copied struct
 fields when the combined upper bound is at most 16. A spread of a checked
 slice uses its actual length to locate the following elements.
