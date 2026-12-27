@@ -1,0 +1,19 @@
+vlib/v/checker/tests/recursive_struct_fixed_array_err.vv:1:8: error: invalid recursive struct `Aa`
+    1 | struct Aa {
+      |        ~~
+    2 |     x [2]Aa
+    3 | }
+vlib/v/checker/tests/recursive_struct_fixed_array_err.vv:5:8: error: invalid recursive struct `Nested`
+    3 | }
+    4 |
+    5 | struct Nested {
+      |        ~~~~~~
+    6 |     x [2][3]Nested
+    7 | }
+vlib/v/checker/tests/recursive_struct_fixed_array_err.vv:13:8: error: invalid recursive struct `Second`
+   11 | }
+   12 |
+   13 | struct Second {
+      |        ~~~~~~
+   14 |     y First
+   15 | }
