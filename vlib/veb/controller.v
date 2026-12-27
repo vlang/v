@@ -100,6 +100,25 @@ fn matches_controller_path(path string, prefix string) bool {
 		|| path[prefix.len] == `/`)
 }
 
+// Only literal slashes can separate the segments of a mount.
+fn matches_controller_url(url &urllib.URL, prefix string) bool {
+	if !matches_controller_path(url.path, prefix) {
+		return false
+	}
+	if !url.raw_path.contains('%2F') && !url.raw_path.contains('%2f') {
+		return true
+	}
+	escaped := url.escaped_path()
+	mut offset := 0
+	for ch in prefix {
+		if ch == `/` && escaped[offset] != `/` {
+			return false
+		}
+		offset += if escaped[offset] == `%` { 3 } else { 1 }
+	}
+	return prefix.ends_with('/') || offset == escaped.len || escaped[offset] == `/`
+}
+
 fn check_duplicate_routes_in_controllers[T](global_app &T, routes map[string]Route) ![]&ControllerPath {
 	mut controllers_sorted := []&ControllerPath{}
 	$if T is ControllerInterface {
@@ -132,7 +151,7 @@ fn handle_controllers[X](controllers []&ControllerPath, ctx &Context, mut url ur
 		if controller.host != '' && host != controller.host {
 			continue
 		}
-		if matches_controller_path(url.path, controller.path) {
+		if matches_controller_url(url, controller.path) {
 			// pass route handling to the controller
 			return controller.handler(ctx, mut url, host)
 		}
