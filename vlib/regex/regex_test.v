@@ -2618,15 +2618,26 @@ fn test_a_failed_match_keeps_the_groups_it_filled() {
 
 // A fresh regex has no group storage at all: `groups` is allocated by the
 // first match.
-// NOTE: `get_group_bounds_by_id` only guards on `group_count`, not on
-// `groups.len`, so calling it before the first match indexes an empty array
-// and panics. `get_group_by_id` guards on the values and is safe.
 fn test_groups_are_allocated_by_the_first_match() {
 	mut re := regex.regex_opt(r'(a)(b)') or { panic(err) }
 	assert re.groups.len == 0
 	assert re.get_group_by_id('ab', 0) == ''
 	assert re.get_group_by_id('ab', 1) == ''
 	assert re.get_group_list() == []regex.Re_group{}
+}
+
+fn test_group_queries_before_match_and_with_negative_id() {
+	mut re := regex.regex_opt(r'(?P<n>\d+)')!
+	name_start, name_end := re.get_group_bounds_by_name('n')
+	assert name_start == -1 && name_end == -1
+	assert re.get_group_by_name('12', 'n') == ''
+	id_start, id_end := re.get_group_bounds_by_id(0)
+	assert id_start == -1 && id_end == -1
+	re.match_string('12')
+	assert re.get_group_by_name('12', 'n') == '12'
+	negative_start, negative_end := re.get_group_bounds_by_id(-1)
+	assert negative_start == -1 && negative_end == -1
+	assert re.get_group_by_id('12', -1) == ''
 }
 
 fn test_negation_group_blocks_a_matching_prefix() {

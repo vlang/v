@@ -474,6 +474,8 @@ for name in re.group_map.keys() {
 ```
 
 Groups that did not participate report bounds `(-1, -1)`, including after a search.
+Before the first match attempt, or for an unknown name or invalid ID, group queries return
+`(-1, -1)` for bounds and an empty string for text.
 An empty capturing group reports equal start and end bounds.
 
 ### Groups query functions
