@@ -106,3 +106,13 @@ fn test_c_error_string_preserves_v_internal_error_message() {
 	msg := 'error: the experimental V3 compiler hit an internal compiler error building this program during semantic checking (the stable V compiler built it successfully)'
 	assert c_error_string(msg) == msg
 }
+
+fn test_output_path_for_build_and_run() {
+	suffix := $if windows { '.exe' } $else { '' }
+	assert output_path('my project/main.v', '') == 'my project/main' + suffix
+	path := output_path('hello.v', 'other directory/my app')
+	assert path == 'other directory/my app' + suffix
+	assert output_path('hello.v', 'other.exe') == 'other.exe'
+	command := quoted_command('my source.v', path, '-o ' + os.quoted_path(path))
+	assert command.ends_with('&& ' + os.quoted_path(os.real_path(path)))
+}
