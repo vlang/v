@@ -194,7 +194,7 @@ struct InplaceChildRewrite {
 pub struct Transformer {
 mut:
 	// The names of the generated strings that hold the text of an array or a map.
-	generated_str_results         map[string]bool
+	generated_str_results map[string]bool
 	// The values of struct literal fields that a call only borrows.
 	call_borrowed_fields          map[int]bool
 	a                             &flat.FlatAst      = unsafe { nil }
@@ -356,8 +356,8 @@ mut:
 	// lookup inserts the default value for a missing key.
 	map_entry_lvalue_node int = -1
 	// The map index whose entry `&m[k]`, `&m[k].field` or `&m[k][i]` takes the address of.
-	map_address_node   int = -1
-	map_fallback_index int
+	map_address_node    int = -1
+	map_fallback_index  int
 	map_lookup_defaults map[string]MapLookupDefault // lookup results that can own a new default
 	// Declarations for the start of the current function body, and whether there is one:
 	// constant and global initializers have none.
@@ -25455,7 +25455,11 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 	if node.value_text().len > 0 {
 		clean_value_id := t.normalize_type_alias(node.source_value_id())
 		// After specialization T{...} can denote scalar or array values.
-		if node.children_count > 0 && (is_numeric_type_name(clean_value_id)
+		// Concrete numeric `int{n}` / `&int{n}` must keep struct-init semantics so
+		// address-of can heap-allocate the literal (regression #36425). Generic
+		// scalar/array inits still need lowering after specialization.
+		if node.children_count > 0 && ((is_numeric_type_name(clean_value_id)
+			&& node.flags & flat.node_flag_deferred_generic_init != 0)
 			|| is_array_type(clean_value_id) || t.is_fixed_array_type(clean_value_id)) {
 			mut values := []NodeId{cap: node.children_count}
 			for i in 0 .. node.children_count {
@@ -25981,7 +25985,7 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 		mut part := t.transform_string_interp_part(t.child(node, i))
 		if node.children_count == 1 && t.string_interp_part_borrows_string(part)
 			&& (t.tc.autofree_enabled()
-			|| t.normalize_type_alias(t.node_type(t.child(node, i))) == flat.source_type_string)
+				|| t.normalize_type_alias(t.node_type(t.child(node, i))) == flat.source_type_string)
 			&& t.string_interp_result_is_stored(id) {
 			// `'${s}'` would lower to `s` itself, but the ownership checker treats an
 			// interpolation as a new string, so a stored copy must not share `s`'s buffer.
@@ -31996,10 +32000,10 @@ enum MatchUse {
 }
 
 struct MatchTarget {
-	use_kind          MatchUse
-	name              string
-	typ               u32
-	source_return     NodeId
+	use_kind      MatchUse
+	name          string
+	typ           u32
+	source_return NodeId
 	// The type of a subject temporary that each branch frees before its body, or 0.
 	subject_drop      u32
 	extra_return_vals []NodeId
