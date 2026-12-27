@@ -42,8 +42,10 @@ fn (vd &VDoc) write_markdown_content(contents []doc.DocNode, mut cw strings.Buil
 	indent int, with_toc bool) {
 	for cn in contents {
 		if with_toc && cn.name != '' {
-			hw.writeln(' '.repeat(2 * indent) + '- [${slug(cn.name)}](#${cn.name})')
-			cw.writeln('## ${cn.name}')
+			heading := if cn.kind == .method { get_node_id(cn) } else { cn.name }
+			anchor := slug(heading).to_lower().replace('.', '')
+			hw.writeln(' '.repeat(2 * indent) + '- [${heading}](#${anchor})')
+			cw.writeln('## ${heading}')
 		}
 		if cn.content.len > 0 {
 			write_markdown_declaration(cn, mut cw)
@@ -72,7 +74,7 @@ fn (vd &VDoc) write_markdown_content(contents []doc.DocNode, mut cw strings.Buil
 				}
 				cw.writeln('```\n')
 			}
-			cw.writeln(r'[[Return to contents]](#Contents)')
+			cw.writeln(r'[[Return to contents]](#contents)')
 			cw.writeln('')
 		}
 		vd.write_markdown_content(cn.children, mut cw, mut hw, indent + 1, with_toc)

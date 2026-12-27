@@ -1,6 +1,7 @@
 module main
 
 import os
+import crypto.sha256
 import arrays
 import net.urllib
 import encoding.base64
@@ -60,42 +61,66 @@ fn (vd &VDoc) render_search_index(out Output) {
 }
 
 fn (mut vd VDoc) render_static_html(out Output) {
+	if !vd.cfg.inline_assets && !vd.cfg.html_no_assets && !vd.cfg.html_only_contents {
+		vd.copy_theme_assets(out)
+	}
 	vd.assets = {
-		'doc_css':       vd.get_resource(css_js_assets[0], out)
-		'normalize_css': vd.get_resource(css_js_assets[1], out)
-		'doc_js':        vd.get_resource(css_js_assets[2], out)
-		'dark_mode_js':  vd.get_resource(css_js_assets[3], out)
-		'light_icon':    vd.get_resource('light.svg', out)
-		'dark_icon':     vd.get_resource('dark.svg', out)
-		'menu_icon':     vd.get_resource('menu.svg', out)
-		'arrow_icon':    vd.get_resource('arrow.svg', out)
+		'doc_css':       vd.get_resource(css_js_assets[0])
+		'normalize_css': vd.get_resource(css_js_assets[1])
+		'doc_js':        vd.get_resource(css_js_assets[2])
+		'dark_mode_js':  vd.get_resource(css_js_assets[3])
+		'light_icon':    vd.get_resource('light.svg')
+		'dark_icon':     vd.get_resource('dark.svg')
+		'menu_icon':     vd.get_resource('menu.svg')
+		'arrow_icon':    vd.get_resource('arrow.svg')
 	}
 }
 
-fn (vd &VDoc) get_resource(name string, out Output) string {
-	cfg := vd.cfg
-	path := os.join_path(cfg.theme_dir, name)
-	mut res := os.read_file(path) or { panic('vdoc: could not read ${path}') }
-	/*
-	if minify {
-		if name.ends_with('.js') {
-			res = js_compress(res)
-		} else {
-			res = res.split_into_lines().map(it.trim_space()).join('')
-		}
-	}
-	*/
-	// TODO: Make SVG inline for now
-	if cfg.inline_assets || path.ends_with('.svg') {
-		return if name.ends_with('.css') { vd.embed_fonts(res) } else { res }
+// Only refresh files whose contents still match the last copy made by vdoc.
+// Output can be the source directory, where these names may belong to the user.
+fn (vd &VDoc) copy_theme_assets(out Output) {
+	manifest := os.join_path(out.path, '.vdoc-assets')
+	header := 'vdoc theme assets v1\n'
+	previous := if !os.is_link(manifest) && os.is_file(manifest) {
+		os.read_file(manifest) or { '' }
 	} else {
-		output_path := os.join_path(out.path, name)
-		if !os.exists(output_path) {
-			println('Copying ${res.len:8} bytes from `${path}` to `${output_path}` ...')
-			os.write_file(output_path, res) or { panic(err) }
+		''
+	}
+	can_record := !os.is_link(manifest) && (!os.exists(manifest) || previous.starts_with(header))
+	mut current := header
+	for name in css_js_assets {
+		target := os.join_path(out.path, name)
+		if os.is_link(target) || (os.exists(target) && !os.is_file(target)) {
+			continue
 		}
+		path := os.join_path(vd.cfg.theme_dir, name)
+		content := os.read_file(path) or { panic('vdoc: could not read ${path}') }
+		mut needs_copy := true
+		if os.exists(target) {
+			existing := os.read_file(target) or { continue }
+			if !can_record || !previous.contains('\n${name} ${sha256.hexhash(existing)}\n') {
+				continue
+			}
+			needs_copy = existing != content
+		}
+		if needs_copy {
+			println('Copying ${content.len:8} bytes from `${path}` to `${target}` ...')
+			os.write_file(target, content) or { panic(err) }
+		}
+		current += '${name} ${sha256.hexhash(content)}\n'
+	}
+	if can_record && current != previous {
+		os.write_file(manifest, current) or { panic(err) }
+	}
+}
+
+fn (vd &VDoc) get_resource(name string) string {
+	if !vd.cfg.inline_assets && !name.ends_with('.svg') {
 		return name
 	}
+	path := os.join_path(vd.cfg.theme_dir, name)
+	res := os.read_file(path) or { panic('vdoc: could not read ${path}') }
+	return if name.ends_with('.css') { vd.embed_fonts(res) } else { res }
 }
 
 // theme_fonts returns the names of the files in the optional `fonts` folder of the theme.
@@ -147,7 +172,7 @@ fn (mut vd VDoc) collect_search_index(out Output) {
 		}
 		vd.search_module_data << SearchModuleResult{
 			description: trim_doc_node_description(mod, comments)
-			link:        vd.get_file_name(mod, out)
+			link:        urllib.path_escape(vd.get_file_name(mod, out))
 		}
 		for _, dn in doc.contents {
 			vd.create_search_results(mod, dn, out)
@@ -183,7 +208,7 @@ fn (mut vd VDoc) create_search_results(mod string, dn doc.DocNode, out Output) {
 		}
 		description: dn_description
 		badge:       mod
-		link:        vd.get_file_name(mod, out) + '#' + get_node_id(dn)
+		link:        urllib.path_escape(vd.get_file_name(mod, out)) + '#' + get_node_id(dn)
 	}
 	for child in dn.children {
 		vd.create_search_results(mod, child, out)
@@ -508,7 +533,7 @@ fn get_repo_file_link(repo_url string, repo_branch string, file_name string) str
 	url.path = url.path.trim_right('/') + match url.host {
 		'github.com' { '/blob/${repo_branch}/${file_name}' }
 		'gitlab.com' { '/-/blob/${repo_branch}/${file_name}' }
-		'git.sir.ht' { '/tree/${repo_branch}/${file_name}' }
+		'git.sr.ht' { '/tree/${repo_branch}/item/${file_name}' }
 		else { '' }
 	}
 
