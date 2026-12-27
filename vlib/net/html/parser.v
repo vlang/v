@@ -234,6 +234,10 @@ pub fn (mut parser Parser) split_parse(data string) {
 					parser.lexical_attributes.current_tag.attributes[complete_lexeme.to_lower()] = ''
 				}
 				parser.lexical_attributes.pending_attribute = ''
+				if is_void_element(parser.lexical_attributes.current_tag.name) {
+					parser.lexical_attributes.current_tag.closed = true
+					parser.lexical_attributes.current_tag.close_type = .in_name
+				}
 				parser.lexical_attributes.open_tag = false
 				parser.lexical_attributes.lexeme_builder.go_back_to(0) // if tag name is code
 				if parser.lexical_attributes.current_tag.name in parser.lexical_attributes.code_tags {
@@ -282,6 +286,8 @@ pub fn (mut parser Parser) split_parse(data string) {
 				if parser.lexical_attributes.current_tag.name.len > 1
 					&& parser.lexical_attributes.current_tag.name[0] == 47
 					&& !blank_string(temp_string) {
+					parser.lexical_attributes.text_after_tag = true
+				} else if is_void_element(parser.lexical_attributes.current_tag.name) {
 					parser.lexical_attributes.text_after_tag = true
 				} else {
 					if parser.lexical_attributes.current_tag.name == '' {

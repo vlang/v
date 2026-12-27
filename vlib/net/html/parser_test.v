@@ -612,3 +612,15 @@ fn test_synthetic_text_nodes_cannot_become_dom_containers() {
 	assert dom.get_root().children.len == 300
 	assert dom.get_root().content == 'x'.repeat(300)
 }
+
+fn test_void_elements_do_not_consume_following_text() {
+	mut parser := Parser{}
+	parser.parse_html('<body><p>a<br>b</p><img src="x"> hi <b>y</b></body>')
+	dom := parser.get_dom()
+	p := dom.get_tags(name: 'p')[0]
+	assert p.text() == 'a\nb'
+	assert dom.get_root().str() == '<body><p>a<br>b</p><img src="x"> hi <b>y</b></body>'
+	images := dom.get_tags(name: 'img')
+	assert images.len == 1
+	assert images[0].children.len == 0
+}
