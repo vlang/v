@@ -43,3 +43,31 @@ fn test_where_dir_recurses_unless_combined_with_mod() {
 	combined := where_get('-dir', dir, '-mod', 'main')
 	assert combined.exit_code == 0 && !combined.output.contains('http.v'), combined.output
 }
+
+fn check_symbol(source string, line int, options ...string) {
+	os.write_file(os.join_path(project, 'sample.v'), source) or { panic(err) }
+	result := cmdexec.run_in_merged_with_env(tool, ['where', ...options, '-dir', project], project, {
+		'NO_COLOR': '1'
+	})
+	assert result.exit_code == 0, result.output
+	assert result.output.split_into_lines().len == 1 && result.output.contains('sample.v:${line}:'), '${options}: ${result.output}'
+}
+
+fn test_where_generic_declarations() {
+	check_symbol('fn largest[T](a T, b T) T {}', 1, 'fn', 'largest')
+	check_symbol('fn (s Store[T]) read() T {}', 1, 'method', 'Store.read')
+	check_symbol('fn (s Store) put[K, V](key K, value V) {}', 1, 'method', 'Store.put')
+}
+
+fn test_where_matches_whole_names() {
+	for kind in ['struct', 'interface', 'enum'] {
+		check_symbol('${kind} UserList {}\n${kind} User {}\n${kind} User_2 {}', 2, kind, 'User')
+	}
+	check_symbol('const filename = 1\nconst name = 2', 2, 'const', 'name')
+	check_symbol('filename := 1\nname := 2', 2, 'var', 'name')
+}
+
+fn test_where_filter_keeps_source_line_numbers() {
+	check_symbol('fn run() {}\npub fn run() {}', 2, 'fn', 'run', '-vis', 'pub')
+	check_symbol('count := 0\nmut count := 1', 2, 'var', 'count', '-mut', 'yes')
+}

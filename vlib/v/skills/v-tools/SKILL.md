@@ -21,6 +21,9 @@ v mod why MODULE        # which import chain pulls a module into the build
 `v where` finds declarations only, and searches vlib as well as the project;
 `-mod main` keeps it to the project. Where a symbol is used is answered by the
 `v_references` tool of the MCP server.
+Search for complete names, omitting type parameters for generic functions and methods.
+The `-vis` and `-mut` filters preserve source line numbers.
+
 Use `-mod net.http` for a nested module. `-dir` searches recursively on its own.
 With both `-dir` and `-mod`, only files directly in the selected folders are searched.
 The default search skips missing installed module directories.
