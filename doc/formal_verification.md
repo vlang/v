@@ -1911,8 +1911,20 @@ For example, replace `unit` in both declarations in `amounts` with `max_load_fac
 The builtin declaration uses a decimal literal, so the comparison and the
 inferred local `sum := x + amounts.copied` both use `f32`. The addition still
 uses `0.1` from `amounts`. A builtin integer literal instead gives an `f64`
-comparison and local. The verifier leaves the precision unresolved for
-conditional, duplicate or computed builtin declarations.
+comparison and local.
+
+The verifier also follows signs, parentheses and arithmetic on numeric literals.
+For example, suppose `amounts` declares `const offset = 0.1` and
+`pub const mixed = offset + 0.0`. With `const offset = -3` in the caller,
+`sum := x + amounts.mixed` stores an `f32`. With `const offset = u32(3)` or
+`const offset = 1 << 2`, the cast or shift makes V infer `f64`. In each case
+the arithmetic uses the value from `amounts`.
+
+Conditional and duplicate builtin declarations remain unresolved. If `main`
+shadows a builtin name that another module uses in a constant initializer,
+V can infer the builtin type for the alias. For example, storing a decimal in
+an inferred integer local can truncate it. The verifier leaves the value
+unknown when it cannot rule out this type mismatch.
 
 The verifier tracks both the precision of the arithmetic and the type of the
 local. A local can hold an `f32` result widened to `f64`, or an `f64` result rounded
