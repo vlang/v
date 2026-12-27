@@ -10,6 +10,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 // Pass storage precision only to the outer operation, through parentheses.
 // .void leaves the expression unstored and .opaque infers a local's type.
 fn (mut g Generator) expression_for_storage(id flat.NodeId, storage Scalar, mut state State) !Value {
+	return g.expression_with_storage(id, storage, false, mut state)
+}
+
+fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, capture bool, mut state State) !Value {
 	if int(id) < 0 || int(id) >= g.a.nodes.len {
 		return error('${g.file}: missing or invalid verification expression')
 	}
@@ -57,7 +61,7 @@ fn (mut g Generator) expression_for_storage(id flat.NodeId, storage Scalar, mut 
 			if node.children_count != 1 || node.value !in ['', '_likely_', '_unlikely_'] {
 				return g.failure(node, 'unsupported parenthesized expression')
 			}
-			return g.expression_for_storage(g.a.child(node, 0), storage, mut state)
+			return g.expression_with_storage(g.a.child(node, 0), storage, capture, mut state)
 		}
 		.prefix {
 			if node.children_count != 1 {
@@ -319,7 +323,7 @@ fn (mut g Generator) expression_for_storage(id flat.NodeId, storage Scalar, mut 
 				right = g.settle_operand(right_id, right, OperandGoals{start, middle, last}, g.order_effects(start, middle), state)!
 			}
 			if storage != .void && left.typ.is_float() && right.typ.is_float() && left.typ != right.typ {
-				return g.float_binary(node, node.op, left, right, storage, mut state)
+				return g.float_binary(node, node.op, left, right, storage, capture, mut state)
 			}
 			result := g.binary(node, node.op, left, right, mut state)!
 			// Keep the operands after resolving evaluation order. A loop must
@@ -898,7 +902,7 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 		}
 	}
 	if left.typ.is_float() || right.typ.is_float() {
-		return g.float_binary(node, op, left, right, .void, mut state)
+		return g.float_binary(node, op, left, right, .void, false, mut state)
 	}
 	if op in [.left_shift, .right_shift, .right_shift_unsigned] && left.typ == .opaque
 		&& !left.pointer && !g.in_contract && (right.typ.is_integer() || right.typ == .opaque) {

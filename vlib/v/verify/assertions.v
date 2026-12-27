@@ -53,7 +53,7 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	return g.binary(node, node.op, left, right, mut state)
 }
 
-// An imported alias can give an arithmetic expression a different inferred
+// A named constant can give an arithmetic expression a different inferred
 // type than its evaluation precision. C captures the outer arithmetic in
 // that type before an ordinary assert compares its operands.
 fn (mut g Generator) assertion_operand(id flat.NodeId, mut state State) !Value {
@@ -61,10 +61,9 @@ fn (mut g Generator) assertion_operand(id flat.NodeId, mut state State) !Value {
 	for node.kind == .paren && node.children_count == 1 {
 		node = g.a.child_node(node, 0)
 	}
-	if node.kind == .infix && node.op in [.plus, .minus, .mul, .div]
-		&& g.has_imported_float_operand(id, state) {
-		value := g.expression_for_storage(id, .opaque, mut state)!
-		if value.typ == .float32 {
+	if node.kind == .infix && node.op in [.plus, .minus, .mul, .div] {
+		value := g.expression_with_storage(id, .opaque, true, mut state)!
+		if value.typ == .float32 && g.has_imported_float_operand(id, state) {
 			return Value{ ...value, captured_f32: true }
 		}
 		return value
