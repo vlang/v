@@ -34,6 +34,16 @@ fn test_definition_colon_requires_whitespace() {
 	assert to_html('Term\n: description', definition_list: true).contains('<dl>')
 }
 
+fn test_text_content_keeps_unexpanded_blocks_and_image_breaks() {
+	mut md := Markdown.new(Options{})
+	doc := md.parse('# Title\n\nSome text')
+	assert doc.text_content() == 'TitleSome text'
+	mut defs := Markdown.new(Options{ definition_list: true })
+	assert defs.parse('Term\n: description').text_content() == 'Termdescription'
+	assert to_html('![red\ncar](car.png)').contains('alt="red car"')
+	assert to_html('![red  \ncar](car.png)').contains('alt="red car"')
+}
+
 fn test_to_html_heading() {
 	assert to_html('# Hello') == '<h1>Hello</h1>\n'
 	assert to_html('## World') == '<h2>World</h2>\n'
