@@ -85,10 +85,11 @@ fn main() {
 	assert fallible(4)! == 4
 }
 '
-	for run in [false, true] {
-		result := check_generic_return_source('valid_${run}', source, run)
-		assert result.exit_code == 0, result.output
-	}
+	check := spawn check_generic_return_source('valid_check', source, false)
+	ran := check_generic_return_source('valid_run', source, true)
+	checked := check.wait()
+	assert checked.exit_code == 0, checked.output
+	assert ran.exit_code == 0, ran.output
 }
 
 fn test_unused_generic_return_of_a_known_local() {
