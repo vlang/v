@@ -11,6 +11,7 @@ mut:
 	open_code           bool
 	open_string         int
 	open_comment        bool
+	open_cdata          bool
 	duplicate_attribute bool
 	pending_attribute   string
 	opened_code_type    string
@@ -212,6 +213,13 @@ pub fn (mut parser Parser) split_parse(data string) {
 					}
 				}
 			}
+		} else if parser.lexical_attributes.open_cdata {
+			if chr == `>` && parser.builder_str().ends_with(']]') {
+				parser.lexical_attributes.lexeme_builder.go_back(2)
+				parser.lexical_attributes.open_cdata = false
+			} else {
+				parser.lexical_attributes.lexeme_builder.write_u8(chr)
+			}
 		} else if parser.lexical_attributes.open_comment {
 			if chr == `>` && (parser.builder_str().ends_with('--') || parser.builder_str().ends_with('--!')) {
 				// parser.print_debug(parser.builder_str() + " >> " + parser.lexical_attributes.line_count.str())
@@ -306,7 +314,18 @@ pub fn (mut parser Parser) split_parse(data string) {
 				}
 				parser.lexical_attributes.lexeme_builder.go_back_to(0)
 			}
-			if parser.builder_str() == '!--' {
+			if parser.lexical_attributes.current_tag.name == '' && parser.builder_str() == '![CDATA[' {
+				parser.lexical_attributes.lexeme_builder.go_back_to(0)
+				parser.lexical_attributes.open_tag = false
+				parser.lexical_attributes.open_cdata = true
+				// Keep leading CDATA on its element just like ordinary leading text.
+				if parser.tags.len > 0 {
+					last := parser.tags.last()
+					if last.is_element_node && !last.closed && last.content == '' {
+						parser.lexical_attributes.current_tag = parser.tags.pop()
+					}
+				}
+			} else if parser.builder_str() == '!--' {
 				parser.lexical_attributes.open_comment = true
 			}
 		} else if chr == `<` {
