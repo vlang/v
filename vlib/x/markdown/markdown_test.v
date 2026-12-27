@@ -1132,3 +1132,10 @@ fn test_footnotes_can_refer_to_one_another() {
 	assert html.contains('href="#fnref-a-2"')
 	assert to_plaintext(src, footnotes: true).contains('[2] see [1]')
 }
+
+fn test_typographic_quotes_use_both_neighboring_runes() {
+	assert to_html('She said "Hello."', typographer: true).contains('She said “Hello.”')
+	assert to_html("voilà's", typographer: true).contains('voilà’s')
+	assert smart_punctuate('("hello!")') == '(“hello!”)'
+	assert smart_punctuate('你好 "世界"') == '你好 “世界”'
+}
