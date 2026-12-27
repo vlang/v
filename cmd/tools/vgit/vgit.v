@@ -18,12 +18,23 @@ pub fn check_v_commit_timestamp_before_self_rebuilding(v_timestamp u64) {
 	eprintln('##################################################################')
 }
 
-pub fn validate_commit_exists(commit string) {
-	if commit != '' {
-		return
+fn commit_exists(repo string, commit string) bool {
+	for candidate in [commit, 'refs/remotes/origin/' + commit] {
+		if scripting.exit_0_status_args(['git', '-C', repo, 'rev-parse', '--verify', '--quiet',
+			'--end-of-options', '${candidate}^{commit}']) {
+			return true
+		}
 	}
-	cmd := 'git cat-file -t "${commit}" ' // windows's cmd.exe does not support ' for quoting
-	if !scripting.exit_0_status_args(os.split_args(cmd) or { panic(err) }) {
+	return false
+}
+
+// validate_commit_exists checks an explicit revision in the current repository.
+pub fn validate_commit_exists(commit string) {
+	validate_commit_in('.', commit)
+}
+
+fn validate_commit_in(repo string, commit string) {
+	if commit != '' && !commit_exists(repo, commit) {
 		eprintln('Commit: "${commit}" does not exist in the current repository.')
 		exit(3)
 	}
@@ -47,8 +58,8 @@ pub fn tcc_make_command() string {
 	return os.find_abs_path_of_executable('gmake') or { 'make' }
 }
 
-fn get_current_folder_commit_hash() string {
-	vline := scripting.run_args(['git', 'rev-list', '-n1', '--timestamp', 'HEAD'])
+fn checkout_commit_hash(path string) string {
+	vline := scripting.run_args(['git', '-C', path, 'rev-list', '-n1', '--timestamp', 'HEAD'])
 	_, v_commithash := line_to_timestamp_and_commit(vline)
 	return v_commithash
 }
@@ -182,17 +193,19 @@ pub mut:
 	show_vccommit  bool   // show the V and VC commits, corresponding to the V commit-ish, that can be used to build V
 }
 
+// compile_oldv_if_needed reuses a cached checkout or bootstraps the requested compiler.
 pub fn (mut vgit_context VGitContext) compile_oldv_if_needed() {
 	vgit_context.vexename = if os.user_os() == 'windows' { 'v.exe' } else { 'v' }
 	vgit_context.vexepath = os.real_path(os.join_path_single(vgit_context.path_v, vgit_context.vexename))
 	if os.is_dir(vgit_context.path_v) && os.is_executable(vgit_context.vexepath)
 		&& !vgit_context.show_vccommit {
 		// already compiled, no need to compile that specific v executable again
-		vgit_context.commit_v__hash = get_current_folder_commit_hash()
+		vgit_context.commit_v__hash = checkout_commit_hash(vgit_context.path_v)
 		return
 	}
 	scripting.chdir(vgit_context.workdir)
 	clone_or_pull(vgit_context.v_repo_url, vgit_context.path_v)
+	validate_commit_in(vgit_context.path_v, vgit_context.commit_v)
 	clone_or_pull(vgit_context.vc_repo_url, vgit_context.path_vc)
 	scripting.chdir(vgit_context.path_v)
 	scripting.frun_args(['git', 'checkout', '--quiet', '${vgit_context.commit_v}']) or {
@@ -201,7 +214,7 @@ pub fn (mut vgit_context VGitContext) compile_oldv_if_needed() {
 	if os.is_dir(vgit_context.path_v) && os.exists(vgit_context.vexepath)
 		&& !vgit_context.show_vccommit {
 		// already compiled, so no need to compile v again
-		vgit_context.commit_v__hash = get_current_folder_commit_hash()
+		vgit_context.commit_v__hash = checkout_commit_hash(vgit_context.path_v)
 		return
 	}
 	v_commithash, vccommit_before, v_timestamp := prepare_vc_source(vgit_context.path_vc, vgit_context.path_v, 'HEAD')
@@ -260,11 +273,11 @@ pub fn (mut vgit_context VGitContext) compile_oldv_if_needed() {
 	if 'windows' == os.user_os() {
 		if vgit_context.commit_v__ts >= 1589793086 && vgit_context.cc.contains('gcc') {
 			// after 53ffee1 2020-05-18, gcc builds on windows do need `-municode`
-			c_flags += '-municode'
+			c_flags += ' -municode'
 		}
 		// after 2023-11-07, windows builds need linking to ws2_32:
 		if vgit_context.commit_v__ts >= 1699341818 && !vgit_context.cc.contains('msvc') {
-			c_flags += '-lws2_32'
+			c_flags += ' -lws2_32'
 		}
 		c_ldflags = vgit_context.cc_ldflags
 	} else {
@@ -304,6 +317,7 @@ pub mut:
 	verbose     bool   // should the tool be much more verbose
 }
 
+// add_common_tool_options parses shared checkout and revision arguments.
 pub fn add_common_tool_options(mut context VGitOptions, mut fp flag.FlagParser) []string {
 	context.workdir = os.real_path(fp.string('workdir', `w`, context.workdir, 'A writable base folder. Default: ${context.workdir}'))
 	context.v_repo_url = fp.string('vrepo', 0, context.v_repo_url, 'The url of the V repository. You can clone it locally too. See also --vcrepo below.')
@@ -332,8 +346,9 @@ ${flag.space}to script it/run it in a restrictive vps/docker.
 		eprintln('Error: ${err}')
 		exit(1)
 	}
-	for commit in commits {
-		validate_commit_exists(commit)
+	// Check the selected local source, never an unrelated caller checkout.
+	if os.is_dir(context.v_repo_url) {
+		for commit in commits { validate_commit_in(context.v_repo_url, commit) }
 	}
 	return commits
 }

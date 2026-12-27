@@ -76,3 +76,6 @@ For the text and ansi modes:
   -comments       Includes comments in the output.
 
 Note: set the environment variable `VDOC_SORT` to `false`, to avoid sorting the output.
+
+Pass .. to document the parent directory. Rules in .vdocignore apply within that
+directory tree. A star matches within a filename. Paths match whole components.

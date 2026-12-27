@@ -1,0 +1,6 @@
+fn main() {
+	println(string(`a`))
+	r := `界`
+	println(string(r))
+	println(?string(r))
+}

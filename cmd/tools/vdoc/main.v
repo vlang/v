@@ -225,7 +225,7 @@ fn parse_arguments(args []string) Config {
 
 	cfg.input_path = cfg.input_path.replace('\\', '/')
 	is_path := cfg.input_path.ends_with('.v') || cfg.input_path.split('/').len > 1
-		|| cfg.input_path == '.'
+		|| cfg.input_path in ['.', '..']
 	if cfg.input_path.trim_right('/') == 'vlib' {
 		cfg.is_vlib = true
 		cfg.is_multi = true

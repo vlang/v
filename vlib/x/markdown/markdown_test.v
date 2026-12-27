@@ -270,6 +270,20 @@ fn test_task_list_xhtml_checkbox_self_closing() {
 	assert html.contains('<input type="checkbox" disabled="" checked="" />')
 }
 
+fn test_definition_needs_white_space_after_the_colon() {
+	// See https://github.com/vlang/v/issues/37293
+	for line in [':smile: thanks', '::note', ':-)'] {
+		assert to_html('Good work\n${line}', definition_list: true) == '<p>Good work\n${line}</p>\n'
+	}
+	for definition in [': text', ':   text', ':\ttext'] {
+		assert to_html('term\n${definition}', definition_list: true) == '<dl>\n<dt>term</dt>\n<dd>text</dd>\n</dl>\n'
+	}
+	// A definition can be empty.
+	assert to_html('term\n:\n: two', definition_list: true) == '<dl>\n<dt>term</dt>\n<dd></dd>\n<dd>two</dd>\n</dl>\n'
+	// The rule also holds for the lines after the first definition.
+	assert !to_html('term\n: one\n:smile:', definition_list: true).contains('<dd>smile:</dd>')
+}
+
 fn test_footnote_definition_inside_list_item_is_preserved() {
 	src := '- item[^note]\n\n  [^note]: footnote in list\n\noutside[^note]'
 	html := to_html(src, footnotes: true)
@@ -1133,16 +1147,38 @@ fn test_footnotes_can_refer_to_one_another() {
 	assert to_plaintext(src, footnotes: true).contains('[2] see [1]')
 }
 
-fn test_definition_needs_white_space_after_the_colon() {
-	// See https://github.com/vlang/v/issues/37293
-	for line in [':smile: thanks', '::note', ':-)'] {
-		assert to_html('Good work\n${line}', definition_list: true) == '<p>Good work\n${line}</p>\n'
+fn test_auto_heading_ids_use_inline_text() {
+	mut md := Markdown.new(parser_opts: ParserOptions{ auto_heading_id: true })
+	src := '# See [docs](https://example.com)\n\n' +
+		'**Read** [more][ref] ![Alt](image.png) <i>Now</i> `x y` &amp; test\n===\n\n' +
+		'[ref]: /other'
+	doc := md.parse(src)
+	assert doc.children[0].id == 'see-docs'
+	assert doc.children[1].id == 'read-more-alt-now-x-y-test'
+	assert md.convert(src).contains('<h1 id="see-docs">See <a href="https://example.com">docs</a></h1>')
+}
+
+fn test_auto_heading_ids_preserve_unicode() {
+	mut md := Markdown.new(parser_opts: ParserOptions{ auto_heading_id: true })
+	assert md.convert('# Привет') == '<h1 id="привет">Привет</h1>\n'
+	assert md.convert('# Größe 中文 Δ ٣').contains('id="größe-中文-δ-٣"')
+	assert md.convert('# Cafe\u0301').contains('id="cafe\u0301"')
+}
+
+fn test_auto_heading_ids_are_unique_per_document() {
+	mut md := Markdown.new(parser_opts: ParserOptions{ auto_heading_id: true })
+	html := md.convert('# Example\n\n# Example\n\n# Example-2\n\n> example\n> ===\n\n- # Example')
+	assert html.count('id="example"') == 1
+	for n in 1 .. 5 {
+		assert html.count('id="example-${n}"') == 1
 	}
-	for definition in [': text', ':   text', ':\ttext'] {
-		assert to_html('term\n${definition}', definition_list: true) == '<dl>\n<dt>term</dt>\n<dd>text</dd>\n</dl>\n'
-	}
-	// A definition can be empty.
-	assert to_html('term\n:\n: two', definition_list: true) == '<dl>\n<dt>term</dt>\n<dd></dd>\n<dd>two</dd>\n</dl>\n'
-	// The rule also holds for the lines after the first definition.
-	assert !to_html('term\n: one\n:smile:', definition_list: true).contains('<dd>smile:</dd>')
+	assert md.convert('# Example') == '<h1 id="example">Example</h1>\n'
+	assert to_html('# Example') == '<h1>Example</h1>\n'
+}
+
+fn test_auto_heading_ids_include_undefined_footnote_text() {
+	mut md := Markdown.new(footnotes: true, parser_opts: ParserOptions{ auto_heading_id: true })
+	html := md.convert('# [^missing]\n\n# Title[^known]\n\n[^known]: Source')
+	assert html.contains('<h1 id="missing">[^missing]</h1>')
+	assert html.contains('<h1 id="title">Title<sup>')
 }

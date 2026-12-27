@@ -340,12 +340,16 @@ Loop exits preserve the source loans held at `break` or `continue`, including la
 Only paths that continue within the body reach a later replacement; replacements after the loop
 apply to its exited paths too.
 
+Use `r.str()` to convert a rune to a UTF-8 string. The checker rejects `string(r)`.
+
 Use `math.fmod` for floating-point remainders. The checker rejects floats with `%` and `%=`.
 
 Each array initializer field (`len`, `cap` and `init`) can appear at most once.
 Array initializer fields `len` and `cap` require integer expressions.
 
 In a two-variable `for` loop the names must differ. Both positions can use `_` to discard values.
+
+An option with a struct payload cannot be constructed from a number.
 
 Wrapping a value in an option does not convert between strings and numbers.
 Use `?int(text.int())` or `?string(number.str())`.

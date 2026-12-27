@@ -564,6 +564,31 @@ fn test_orm_table_gen_unique_default_length_and_comments() {
 	assert quoted_pg.contains('\nCOMMENT ON TABLE "users" IS \'the owner\'\'s accounts\';'), quoted_pg
 }
 
+fn test_orm_table_statements_keep_quoted_semicolons() {
+	table := new_table('notes', [
+		VAttribute{ name: 'comment', has_arg: true, arg: "owner's; notes", kind: .string },
+		VAttribute{ name: 'index', has_arg: true, arg: 'sep', kind: .string },
+	])
+	fields := [
+		TableField{
+			name:  'sep'
+			typ:   type_string
+			attrs: [
+				VAttribute{ name: 'default', has_arg: true, arg: "';'", kind: .string },
+				VAttribute{ name: 'comment', has_arg: true, arg: 'a;\nb', kind: .string },
+			]
+		},
+	]
+	statements := orm_table_statements(.pg, table, '"', true, 0, fields, sqlgen_test_sql_from_v, false)!
+	assert statements == [
+		'CREATE TABLE IF NOT EXISTS "notes" ("sep" TEXT DEFAULT \';\' NOT NULL);',
+		'COMMENT ON TABLE "notes" IS \'owner\'\'s; notes\';',
+		'COMMENT ON COLUMN "notes"."sep" IS \'a;\nb\';',
+		'CREATE INDEX IF NOT EXISTS "idx_notes" ON "notes" ("sep");',
+	]
+	assert orm_table_gen(.pg, table, '"', true, 0, fields, sqlgen_test_sql_from_v, false)! == statements.join('\n')
+}
+
 fn test_orm_table_gen_default_literals() {
 	fields := [
 		TableField{
