@@ -1535,14 +1535,20 @@ fn restore_metadata(path string, e ZipEntry) ! {
 }
 
 fn extraction_path(root string, name string) !string {
-	// ZIP names use '/', but also reject Windows separators and drive-qualified names.
+	// Treat both ZIP and Windows separators as path boundaries.
 	normalized := name.replace('\\', '/')
-	if normalized.starts_with('/') || normalized.contains(':') || normalized.contains_u8(0) {
+	if normalized.starts_with('/') || normalized.contains_u8(0) {
 		return error('szip: invalid extraction path')
+	}
+	$if windows {
+		if normalized.contains(':') {
+			return error('szip: invalid extraction path')
+		}
 	}
 	mut target := root
 	for part in normalized.trim_right('/').split('/') {
-		if part in ['', '.', '..'] {
+		// Ordinary colons are valid on POSIX, but a drive prefix is not portable.
+		if part in ['', '.', '..'] || (part.len >= 2 && part[0].is_letter() && part[1] == `:`) {
 			return error('szip: invalid extraction path')
 		}
 		target = os.join_path(target, part)

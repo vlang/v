@@ -90,6 +90,8 @@ leaves an existing file untouched.
 
 Opening an entry by name in read-only mode returns an error when that entry is missing.
 `extract_zip_to_dir` rejects paths outside the destination and paths containing symbolic links.
+On POSIX, names such as `12:30.txt` can contain colons. Drive-letter prefixes such
+as `C:` are rejected on every platform. Windows rejects all colons in entry names.
 Extraction and the `zip_files` and `zip_folder` helpers propagate filesystem errors.
 The entry API retains its non-failing `close()` signature; use the helpers (or `to_bytes()`
 for an archive built in memory) when write errors must be reported.
