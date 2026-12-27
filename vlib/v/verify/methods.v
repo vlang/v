@@ -314,12 +314,15 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		return g.result_receiver(g.functions[target])
 	}
 	// A method on []Alias can differ from one on []Struct even though
-	// the elements share a field layout. Save the names before lowering.
+	// the elements share a field layout. Only the first operand supplies
+	// the inferred element type. Visit every operand for nested calls.
 	literal := node.kind == .array_literal && node.children_count <= max_copied_elements
 		&& g.aliases.len > 0
-	for child in g.a.children_of(node) {
+	for i, child in g.a.children_of(node) {
 		owner := g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
-		if literal && owner != '' { g.literal_elements[int(child)] = owner }
+		if literal && i == 0 && node.typ == 0 && owner != '' {
+			g.literal_elements[int(child)] = owner
+		}
 	}
 	if node.kind in [.struct_init, .assoc] {
 		return g.record_receiver(node, node.value_text(), g.record_type(node, node.value_text()))

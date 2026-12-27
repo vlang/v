@@ -464,8 +464,8 @@ fn (records RecordArray) count_bound() int {
 
 fn (mut g Generator) join_record_spreads(parts []RecordArray) RecordArray {
 	if parts.len == 1 { return parts[0] }
-	// Empty slices also participate in type inference.
-	element := if parts.all(it.element == parts[0].element) { parts[0].element } else { '' }
+	// A leading spread determines the element type even when its slice is empty.
+	element := parts[0].element
 	mut items := []Value{}
 	mut length := ''
 	for part in parts {
@@ -493,7 +493,7 @@ fn (mut g Generator) join_record_spreads(parts []RecordArray) RecordArray {
 		length = g.define('(bvadd ${offset} ${count})', .integer).term
 	}
 	// Empty snapshots keep a source for unreachable checked reads.
-	if items.len == 0 { return RecordArray{ ...parts[0], element: element } }
+	if items.len == 0 { return parts[0] }
 	if length == '' { return RecordArray{ items: items, element: element } }
 	return RecordArray{ items: items, element: element, start: g.zero_term(.integer), length: length }
 }
@@ -566,6 +566,18 @@ fn (g &Generator) float_array_element(children []flat.NodeId, values []Value, st
 	return element
 }
 
+// A conditional can build a struct in either branch. The first operand
+// has already run, so check its effects before saving the other elements.
+fn (g &Generator) stable_record_elements(children []flat.NodeId, before OrderMark, state State) bool {
+	if g.a.node(children[0]).kind == .if_expr {
+		effects := g.effects_since(before, state)
+		if effects.memory || effects.changed.len > 0 { return false }
+	} else if !g.stable_record_operand(children[0], state) {
+		return false
+	}
+	return children[1..].all(g.stable_record_operand(it, state))
+}
+
 fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mut state State) !Value {
 	if node.children_count == 0 {
 		if fixed || g.in_contract || g.constant_stack.len > 0 {
@@ -588,6 +600,8 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mu
 		return g.unmodeled_array_literal(node, fixed, mut state)
 	}
 	writes := g.memory_writes
+	before := g.order_mark(local != '' && children.len <= max_copied_elements
+		&& g.a.node(children[0]).kind == .if_expr, state)
 	mut values := []Value{}
 	mut has_value_branch := false
 	for index, child in children {
@@ -605,23 +619,23 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mu
 			g.escape_value(value, state)
 			if local != '' && value.typ == .record && value.interface_name == '' && children.len <= max_copied_elements
 				&& !g.record_carries_pointers(value.record_name, 0)
-				&& children.all(g.stable_record_operand(it, state)) {
+				&& g.stable_record_elements(children, before, state) {
 				// Capture values at construction. Re-evaluating the source at
 				// search time could see later changes to its local variables.
 				values << value
 				for id in children[1..] {
 					values << g.forgotten_value(id, mut state)!
 				}
-				array := g.unmodeled_array_literal_from(node, fixed, []flat.NodeId{}, false, mut state)!
+				// An explicitly typed fixed literal can omit the postfix !.
+				array := g.unmodeled_array_literal_from(node, fixed || node.typ != 0, []flat.NodeId{}, false, mut state)!
 				if writes == g.memory_writes && values.all(it.typ == .record
 					&& it.interface_name == '' && it.record_name == value.record_name) {
-					first := g.literal_elements[int(children[0])]
 					g.record_arrays['${local} ${array.term}'] = RecordArray{
 						items:   values
-						element: if first != '' && children.all(g.literal_elements[int(it)] == first) {
-							first
+						element: if node.typ != 0 {
+							g.type_key_at(node, element_type_name(node.typ_text()))
 						} else {
-							''
+							g.literal_elements[int(children[0])]
 						}
 					}
 				}

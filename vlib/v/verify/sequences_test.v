@@ -1292,6 +1292,92 @@ fn wrong_field() {
 	}
 }
 
+fn test_mixed_struct_array_copies_use_the_first_operand_or_explicit_type() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+type Draft = Item
+fn (a []Draft) reverse() []Draft { return []Draft{} }
+fn (a []Draft) clone() []Draft { return [Draft{9}] }
+fn mixed(a Item, b Draft) {
+	items := [a, b]
+	back := items.reverse()
+	assert back[0].x == b.x
+	drafts := [b, a]
+	saved := drafts.clone()
+	if saved.len > 0 { _ = saved.first() }
+}
+fn spread() {
+	items := [Item{1}]
+	drafts := [Draft{2}]
+	joined := [...items, ...drafts]
+	back := joined.reverse()
+	assert back[0].x == 2
+	more := [Item{3}, ...drafts]
+	saved := more.clone()
+	assert saved.last().x == 2
+	empty_prefix := [...items[..0], Draft{3}, Draft{4}]
+	flipped := empty_prefix.reverse()
+	assert flipped[0].x == 4
+}
+fn fixed(lo int) {
+	items := [Item{1}, Draft{2}]!
+	if lo < 0 || lo >= items.len { return }
+	part := items[lo..]
+	back := part.reverse()
+	assert back.first().x == 2
+}
+fn typed(flag bool) {
+	items := [2]Item[if flag { Draft{1} } else { Draft{3} }, Item{2}]
+	part := items[..]
+	saved := part.clone()
+	assert saved[1].x == 2
+}
+fn empty() {
+	items := [Draft{1}, Item{2}]
+	part := items.reverse()
+	_ = part.last()
+}
+fn typed_empty(flag bool) {
+	items := [2]Draft[if flag { Item{1} } else { Item{3} }, Item{2}]
+	part := items[..]
+	back := part.reverse()
+	_ = back.first()
+}
+fn wrong_length() {
+	drafts := [Draft{1}]
+	items := [...drafts[..0], Item{2}, Item{3}]
+	part := items.clone()
+	assert part.len == 2
+}
+fn wrong_order() {
+	items := [Item{1}, Draft{2}]
+	back := items.reverse()
+	assert back[0].x == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('mixed_array_aliases.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['mixed', 'spread', 'fixed', 'typed'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assert')), name
+		}
+		for name in ['mixed', 'empty'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('array is not empty')), name
+		}
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved { failures << goal.function_name }
+		}
+		failures.sort()
+		assert failures == ['empty', 'typed_empty', 'wrong_length', 'wrong_order'], failures.str()
+	}
+}
+
 fn test_struct_array_alias_and_base_overrides_have_distinct_results() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
