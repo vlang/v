@@ -680,7 +680,7 @@ pub fn (mut p Parser) inline_table(mut tbl map[string]ast.Value) ! {
 			p.inline_table_value_separator()!
 			previous_token_was_value = false
 		} else if p.tok.kind == .comma {
-			// A comma only separated two key/value pairs
+			// A comma only separates two key/value pairs
 			return p.inline_table_token_error()
 		}
 
