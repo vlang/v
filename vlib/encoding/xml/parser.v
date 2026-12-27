@@ -90,7 +90,15 @@ fn parse_attributes_with_entities(attribute_contents string, entities map[string
 				return valueless_attribute_error(key, attribute_contents)
 			}
 		}
-		quote_index := position + equals + 1
+		mut quote_index := position + equals + 1
+		for quote_index < attribute_contents.len && attribute_contents[quote_index] in [
+			` `,
+			`\t`,
+			`\r`,
+			`\n`,
+		] {
+			quote_index++
+		}
 		if quote_index == attribute_contents.len {
 			return valueless_attribute_error(key, attribute_contents)
 		}
