@@ -547,7 +547,12 @@ fn (mut p Parser) collect_flow_continuation(initial string) !string {
 			p.idx++
 			continue
 		}
-		sb.write_u8(` `)
+		if bal.in_double || bal.in_single {
+			sb.write_u8(`\n`)
+			bal.escape = false
+		} else {
+			sb.write_u8(` `)
+		}
 		sb.write_string(trimmed)
 		bal.scan(trimmed)
 		p.idx++
@@ -929,13 +934,14 @@ fn parse_scalar(text string) !Any {
 // parse_quoted_string unquotes a YAML scalar wrapped in matching `"` or `'`
 // quotes. Single-quoted strings only undouble `''` to `'`. Double-quoted
 // strings honor the YAML 1.2 §5.7 escape set (`\b \f \n \r \t \" \\ \/
-// \uXXXX`); any other backslash sequence is rejected as malformed.
+// \xXX \uXXXX`), escaped spaces, tabs and line continuations.
 fn parse_quoted_string(src string) !string {
 	if src.len < 2 {
 		return error('yaml: invalid quoted string')
 	}
 	quote := src[0]
-	inner := fold_quoted_inner(src[1..src.len - 1])
+	body := src[1..src.len - 1]
+	inner := fold_quoted_inner(if quote == `"` { join_escaped_lines(body) } else { body })
 	if quote == `'` {
 		// Single-quoted strings only undouble `''`. When the body has no
 		// doubled quote, return the slice as-is — `inner` already shares the
@@ -965,7 +971,7 @@ fn parse_quoted_string(src string) !string {
 		}
 		esc := inner[i]
 		match esc {
-			`"`, `\\`, `/` {
+			`"`, `\\`, `/`, ` `, `\t` {
 				out << esc
 			}
 			`b` {
@@ -982,6 +988,13 @@ fn parse_quoted_string(src string) !string {
 			}
 			`t` {
 				out << `\t`
+			}
+			`x` {
+				if i + 2 >= inner.len || !inner[i + 1].is_hex_digit() || !inner[i + 2].is_hex_digit() {
+					return error('yaml: invalid hexadecimal escape')
+				}
+				out << rune(inner[i + 1..i + 3].parse_uint(16, 8)!).str().bytes()
+				i += 2
 			}
 			`u` {
 				if i + 4 >= inner.len {
@@ -1015,6 +1028,33 @@ fn parse_quoted_string(src string) !string {
 		i++
 	}
 	return out.bytestr()
+}
+
+// Remove escaped breaks before folding. Paired backslashes represent literal backslashes.
+fn join_escaped_lines(body string) string {
+	if !body.contains('\\\n') { return body }
+	mut out := strings.new_builder(body.len)
+	mut i := 0
+	for i < body.len {
+		if body[i] == `\\` && i + 1 < body.len {
+			if body[i + 1] == `\n` {
+				i += 2
+				for i < body.len && body[i] in [` `, `\t`] { i++ }
+				// A blank line after a continuation is a literal line break.
+				for i < body.len && body[i] == `\n` {
+					out.write_string('\\n')
+					i++
+					for i < body.len && body[i] in [` `, `\t`] { i++ }
+				}
+				continue
+			}
+			out.write_u8(body[i])
+			i++
+		}
+		out.write_u8(body[i])
+		i++
+	}
+	return out.str()
 }
 
 // fold_quoted_inner applies YAML 1.2 §7.3 line folding rules to the body of a

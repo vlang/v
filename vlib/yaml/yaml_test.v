@@ -1077,3 +1077,18 @@ fn test_block_scalar_indentation_and_folding() ! {
 	assert parse_text('a: >2\n   more indented\n  regular')!.value('a').string() == ' more indented\nregular\n'
 	assert parse_text('a: >\n  x\n\n    y\n    z\n\n  w')!.value('a').string() == 'x\n\n  y\n  z\n\nw\n'
 }
+
+fn test_double_quoted_yaml_escapes() ! {
+	assert parse_text('a: "x\\\n\n  y"')!.value('a').string() == 'x\ny'
+	assert parse_text('a: "x\\\n\n  \n  y"')!.value('a').string() == 'x\n\ny'
+	assert parse_text(r'a: "x\ y\x41\xE9"')!.value('a').string() == 'x yAé'
+	assert parse_text('a: "x\\\ty"')!.value('a').string() == 'x\ty'
+	assert parse_text('a: "x\\\n  y"')!.value('a').string() == 'xy'
+	assert parse_text('a: ["x\\\n  y"]')!.value('a[0]').string() == 'xy'
+	assert parse_text('a: "x\\\\\n  y"')!.value('a').string() == 'x\\ y'
+	for input in [r'"\x"', r'"\x0"', r'"\xG1"'] {
+		if _ := parse_text(input) {
+			assert false
+		}
+	}
+}
