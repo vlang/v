@@ -52,7 +52,7 @@ const usage_lines = [
 	'                   codec output.'
 	'  -check           Parse and resolve only, writing nothing. Use it to validate a'
 	'                   schema, including its imports, without producing files.'
-	'  -v               Report each declaration as it is resolved.'
+	'  -v               Report resolved declarations and written paths on stderr.'
 	'  -h, --help       Print this help.'
 	''
 	'Examples:'
@@ -60,7 +60,7 @@ const usage_lines = [
 	'  v pbgen -m kv -o kv/codec.v -grpc kv/service.v kv.proto'
 	'  v pbgen -check -m mypkg api/v1/*.proto'
 	''
-	'Only proto3 is supported. Groups, `extend`, and `required` are reported'
+	'An explicit `syntax = "proto3";` is required. Groups, `extend`, and `required` are reported'
 	'rather than accepted: a `required` field changes what a decoder must accept,'
 	'and quietly treating it as optional would hide that.'
 ]

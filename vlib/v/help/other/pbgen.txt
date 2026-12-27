@@ -27,7 +27,7 @@ Options:
                    codec output, which puts both halves in one file.
   -check           Parse and resolve only, writing nothing. Use it to validate a
                    schema, including its imports, without producing files.
-  -v               Report each declaration as it is resolved.
+  -v               Report resolved declarations and written paths on stderr.
   -h, --help       Print this help.
 
 Examples:
@@ -38,6 +38,6 @@ Examples:
 An existing output file is overwritten only when it carries the "Code generated
 by" header, so a mistyped -o cannot delete hand-written source.
 
-Only proto3 is supported. Groups, `extend`, and `required` are reported rather
+An explicit `syntax = "proto3";` is required. Groups, `extend`, and `required` are reported rather
 than accepted: a `required` field changes what a decoder must accept, and
 quietly treating it as optional would hide that.
