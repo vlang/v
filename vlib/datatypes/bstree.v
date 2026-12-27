@@ -45,15 +45,6 @@ fn new_none_node[T](init bool) &BSTreeNode[T] {
 	}
 }
 
-// bind to an actual instance of a node.
-fn (mut node BSTreeNode[T]) bind(mut to_bind BSTreeNode[T], _left bool) {
-	node.left = to_bind.left
-	node.right = to_bind.right
-	node.value = to_bind.value
-	node.is_init = to_bind.is_init
-	to_bind = *new_none_node[T](false)
-}
-
 // Pure Binary Seach Tree implementation
 //
 // Pure V implementation of the Binary Search Tree
@@ -116,44 +107,44 @@ fn (bst &BSTree[T]) contains_helper(node &BSTreeNode[T], value T) bool {
 	return true
 }
 
-// remove removes an element with `value` from the BST.
+// remove deletes a key while preserving the remaining subtrees. Missing keys return false.
 pub fn (mut bst BSTree[T]) remove(value T) bool {
 	if bst.is_empty() {
 		return false
 	}
-	return bst.remove_helper(mut bst.root, value, false)
+	return bst.remove_helper(mut bst.root, value)
 }
 
-fn (mut bst BSTree[T]) remove_helper(mut node BSTreeNode[T], value T, left bool) bool {
-	if !node.is_init {
-		return false
+fn (mut bst BSTree[T]) remove_helper(mut node BSTreeNode[T], value T) bool {
+	if node.value < value {
+		return node.right != 0 && node.right.is_init && bst.remove_helper(mut node.right, value)
 	}
-	if node.value == value {
-		if node.left != 0 && node.left.is_init {
-			// In order to remove the element we need to bring up as parent the max of the
-			// left sub-tree.
-			mut max_node := bst.get_max_from_right(node.left)
-			node.bind(mut max_node, true)
-		} else if node.right != 0 && node.right.is_init {
-			// Bring up the element with the minimum value in the right sub-tree.
-			mut min_node := bst.get_min_from_left(node.right)
-			node.bind(mut min_node, false)
-		} else {
-			mut parent := node.parent
-			if left {
-				parent.left = new_none_node[T](false)
-			} else {
-				parent.right = new_none_node[T](false)
-			}
-			node = *new_none_node[T](false)
-		}
+	if node.value > value {
+		return node.left != 0 && node.left.is_init && bst.remove_helper(mut node.left, value)
+	}
+	if node.value != value { return false }
+	has_left := node.left != 0 && node.left.is_init
+	has_right := node.right != 0 && node.right.is_init
+	if has_left && has_right {
+		// Only move the predecessor's value. Its left subtree stays in the left branch.
+		node.value = bst.get_max_from_right(node.left).value
+		return bst.remove_helper(mut node.left, node.value)
+	}
+	if !has_left && !has_right {
+		node = BSTreeNode[T]{}
 		return true
 	}
-
-	if node.value < value {
-		return bst.remove_helper(mut node.right, value, false)
+	child := if has_left { node.left } else { node.right }
+	node.value = child.value
+	node.left = child.left
+	node.right = child.right
+	if node.left != 0 {
+		node.left.parent = node
 	}
-	return bst.remove_helper(mut node.left, value, true)
+	if node.right != 0 {
+		node.right.parent = node
+	}
+	return true
 }
 
 // get_max_from_right returns the max element of the BST following the right branch.
@@ -180,9 +171,9 @@ fn (bst &BSTree[T]) get_min_from_left(node &BSTreeNode[T]) &BSTreeNode[T] {
 	return bst.get_min_from_left(left_node)
 }
 
-// is_empty checks if the BST is empty
+// is_empty reports whether the tree has any keys.
 pub fn (bst &BSTree[T]) is_empty() bool {
-	return bst.root == 0
+	return bst.root == 0 || !bst.root.is_init
 }
 
 // in_order_traversal traverses the BST in order, and returns the result as an array.
