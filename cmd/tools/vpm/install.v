@@ -266,7 +266,7 @@ fn (m Module) install(mut scope LockScope) InstallResult {
 	reason := local_git_changes_reason(m.install_path)
 	if reason != '' {
 		vpm_error('refusing to install `${m.name}`: `${m.install_path_fmted}` has local git work that would be lost (${reason}). Commit and push your changes, or remove the directory manually before retrying.')
-		exit(1)
+		return .failed
 	}
 	if m.is_installed {
 		mut is_locked_candidate := false
