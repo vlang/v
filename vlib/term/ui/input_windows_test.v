@@ -1,5 +1,17 @@
 module ui
 
+fn test_restore_screen_sequence_shows_cursor_only_when_hidden() {
+	for alternate in [false, true] {
+		screen := if alternate { '\x1b[2J\x1b[3J\x1b[?1049l' } else { '' }
+		assert restore_screen_sequence(&Config{ use_alternate_buffer: alternate }) == screen
+		hidden := &Config{
+			use_alternate_buffer: alternate
+			hide_cursor:          true
+		}
+		assert restore_screen_sequence(hidden) == screen + '\x1b[?25h'
+	}
+}
+
 fn key_event_with_char(c rune) C.KEY_EVENT_RECORD {
 	mut e := C.KEY_EVENT_RECORD{}
 	unsafe {
