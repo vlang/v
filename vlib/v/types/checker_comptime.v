@@ -10501,11 +10501,17 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 		}
 	}
 	for field_name in ['init', 'len', 'cap'] {
+		mut seen := false
 		for child_id in tc.a.children_of(&node) {
 			child := tc.a.nodes[int(child_id)]
 			if child.kind != .field_init || child.value != field_name {
 				continue
 			}
+			if seen {
+				tc.record_value_error(.duplicate_decl, 'duplicate array initializer field `${field_name}`', child_id)
+				continue
+			}
+			seen = true
 			if child.children_count == 0 {
 				tc.check_node(child_id)
 				continue

@@ -1,0 +1,19 @@
+vlib/v/checker/tests/array_init_duplicate_fields.vv:2:20: error: duplicate array initializer field `len`
+    1 | fn main() {
+    2 |     _ = []int{len: 2, len: 3}
+      |                       ~~~
+    3 |     _ = []int{cap: 4, len: 1, cap: 5}
+    4 |     _ = []int{len: 2, init: 1, init: 2}
+vlib/v/checker/tests/array_init_duplicate_fields.vv:3:28: error: duplicate array initializer field `cap`
+    1 | fn main() {
+    2 |     _ = []int{len: 2, len: 3}
+    3 |     _ = []int{cap: 4, len: 1, cap: 5}
+      |                               ~~~
+    4 |     _ = []int{len: 2, init: 1, init: 2}
+    5 | }
+vlib/v/checker/tests/array_init_duplicate_fields.vv:4:29: error: duplicate array initializer field `init`
+    2 |     _ = []int{len: 2, len: 3}
+    3 |     _ = []int{cap: 4, len: 1, cap: 5}
+    4 |     _ = []int{len: 2, init: 1, init: 2}
+      |                                ~~~~
+    5 | }
