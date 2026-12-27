@@ -22,6 +22,21 @@ fn orm_tool_dir() !string {
 	return dir
 }
 
+fn test_vorm_rejects_missing_sqlite_database() ! {
+	dir := orm_tool_dir()!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	db_path := os.join_path(dir, 'missing.db')
+	for command in ['dump', 'check'] {
+		result := os.exec([@VEXE, '-no-prod-options', 'orm', command, '--sqlite', db_path])
+		assert result.exit_code == 1, result.output
+		assert result.output.contains('missing.db'), result.output
+		assert result.output.contains('does not exist'), result.output
+		assert !os.exists(db_path)
+	}
+}
+
 fn test_vorm_dump_and_check() ! {
 	dir := orm_tool_dir()!
 	defer {
