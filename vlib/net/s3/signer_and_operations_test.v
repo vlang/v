@@ -332,6 +332,7 @@ fn test_endpoint_host_only_strips_scheme_and_path() {
 }
 
 fn test_guess_region_paths() {
+	assert guess_region('logs3.s3.dualstack.eu-west-1.amazonaws.com') == 'eu-west-1'
 	assert guess_region('https://s3.dualstack.eu-west-1.amazonaws.com') == 'eu-west-1'
 	assert guess_region('bucket.s3.dualstack.us-east-2.amazonaws.com') == 'us-east-2'
 	assert guess_region('') == 'us-east-1'
