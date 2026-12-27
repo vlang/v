@@ -121,26 +121,29 @@ fn test_windows_tinyc_leak_report_goes_to_stderr_or_to_the_chosen_file() ! {
 	compiled := cmdexec.run(@VEXE, ['-no-retry-compilation', '-cc', compiler, '-gc', 'boehm_leak',
 		'-o', program, source])
 	assert compiled.exit_code == 0, compiled.output
-	on_stderr := stderr_of(program)!
+	mut env := os.environ()
+	for key in env.keys() {
+		if key.to_upper() == 'GC_LOG_FILE' {
+			env.delete(key)
+		}
+	}
+	on_stderr := stderr_of(program, env)!
 	assert on_stderr.contains('leaked object'), on_stderr
 	assert os.ls(dir)!.filter(it.ends_with('.log')) == []
 	chosen := os.join_path(dir, 'chosen.log')
-	os.setenv('GC_LOG_FILE', chosen, true)
-	redirected := stderr_of(program) or {
-		os.unsetenv('GC_LOG_FILE')
-		return err
-	}
-	os.unsetenv('GC_LOG_FILE')
+	env['GC_LOG_FILE'] = chosen
+	redirected := stderr_of(program, env)!
 	assert !redirected.contains('leaked object'), redirected
 	assert os.read_file(chosen)!.contains('leaked object')
 }
 
-fn stderr_of(program string) !string {
+fn stderr_of(program string, env map[string]string) !string {
 	mut child := os.new_process(program)
+	child.set_environment(env)
 	child.set_redirect_stdio()
 	child.run()
-	child.wait()
 	text := child.stderr_slurp()
+	child.wait()
 	exit_code := child.code
 	child.close()
 	if exit_code != 0 {
