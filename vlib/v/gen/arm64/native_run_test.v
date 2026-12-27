@@ -796,6 +796,17 @@ fn main() {
     }
 }
 ')!
+		shadow_path := os.join_path(root, 'shadow.v')
+		shadow := r'module main
+fn (mut s State) cast_hero() {
+    if true {
+        unused := 12*4*5
+        //return
+    }
+    s.drawn = true
+}
+'
+		os.write_file(shadow_path, shadow)!
 		source := r'module main
 fn C.getpgrp() int
 fn C.getpgid(pid int) int
@@ -804,12 +815,6 @@ struct State {
 mut:
     frames int
     drawn bool
-}
-fn (mut s State) cast_hero() {
-    if true {
-        //return
-    }
-    s.drawn = true
 }
 fn step() int { return 1 }
 fn (mut s State) advance() { s.frames += step() }
@@ -896,7 +901,7 @@ done
 		edited := source.replace('    C.getpgrp()\n', '')
 		// Change only the method. Its caller must see the early return even
 		// when the saved callback and its frame state predate this edit.
-		hidden := source.replace('//return', 'return')
+		hidden := shadow.replace('//return', 'return').replace('4*5', '4*21')
 		again := edited.replace('before', 'again').replace('return 1', 'return 0')
 		for expected in ['before', 'sources unchanged', 'rebuild failed', 'after',
 			'incompatible program layout or imports', 'again', 'latest'] {
@@ -1013,15 +1018,18 @@ done
 		// With the compiler gone, redo a previously installed patch and then
 		// undo to the host. The saved callback must dispatch to both versions.
 		os.rm(wrapper)!
-		for expected in ['again', 'before', 'shadow hidden', 'before'] {
+		for i, expected in ['again', 'shadow hidden', 'again', 'before'] {
+			// Change a different file while a patched callback is active.
+			target := if i in [1, 2] { shadow_path } else { path }
 			start := os.read_file(log)!.len
-			edit := match expected {
-				'again' { again }
-				'shadow hidden' { hidden }
+			edit := match i {
+				0 { again }
+				1 { hidden }
+				2 { shadow.replace('4*5', '4*101') }
 				else { source }
 			}
 			// An editor can remove the old file before publishing its replacement.
-			os.rm(path)!
+			os.rm(target)!
 			for _ in 0 .. 100 {
 				if os.read_file(log)![start..].contains('[live] waiting for readable sources') {
 					break
@@ -1029,7 +1037,7 @@ done
 				time.sleep(50 * time.millisecond)
 			}
 			assert os.read_file(log)![start..].contains('[live] waiting for readable sources')
-			os.write_file(path, edit)!
+			os.write_file(target, edit)!
 			mut recent := ''
 			for _ in 0 .. 200 {
 				recent = os.read_file(log)![start..]

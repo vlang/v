@@ -46,7 +46,7 @@ fn arm64_live_host(a &flat.FlatAst, refs string, files []string, compiler string
 	// A save after parsing must not associate the newer bytes with the
 	// original executable in the watcher's undo history.
 	ids := arm64_live_source_ids(a)
-	mut baseline := []u8{cap: paths.len * 32}
+	mut baseline := [][]u8{cap: paths.len}
 	mut candidates := map[int]int{}
 	source.writeln('static struct source_digest { unsigned char bytes[32]; int valid; } sources[] = {')
 	for path in paths {
@@ -64,22 +64,21 @@ fn arm64_live_host(a &flat.FlatAst, refs string, files []string, compiler string
 		source.writeln('{{' + digest.map(it.str()).join(',') + '}, 1},')
 	}
 	source.writeln('};')
-	source.writeln('static struct { unsigned char key[32]; unsigned slot; void **table; } live_returns[] = {')
-	if candidates.len > 0 && baseline.len == paths.len * 32 {
+	source.writeln('static struct live_return_site { unsigned file, slot, offset; const char *expr; unsigned char enabled[32], disabled[32]; void **parent, **table; } live_returns[] = {')
+	if candidates.len > 0 && baseline.len == paths.len {
 		for node in a.nodes {
 			if node.kind != .fn_decl { continue }
 			index := candidates[node.pos.id] or { continue }
 			slot := slots[node.value_text()] or { continue }
 			text := a.source_texts[node.pos.id]
 			at := arm64_live_return_offset(text, node.pos.offset, node.value_text().all_after_last('.')) or { continue }
-			// Match the entire project, including unchanged bytes in this file.
-			mut key := baseline.clone()
-			digest := sha256.sum256((text[..at] + text[at + 2..]).bytes())
-			copy(mut key[index..index + 32], digest)
-			source.writeln('{{' + sha256.sum256(key).map(it.str()).join(',') + '}, ${slot}, 0},')
+			offset, expr := arm64_live_unused_initializer(text, node.pos.offset, at)
+			enabled := baseline[index].map(it.str()).join(',')
+			disabled := sha256.sum256((text[..at] + text[at + 2..]).bytes()).map(it.str()).join(',')
+			source.writeln('{${index}, ${slot}, ${offset}, ' + arm64_live_quote(expr) + ', {' + enabled + '}, {' + disabled + '}, 0, 0},')
 		}
 	}
-	source.writeln('{{0}, 0, 0}};')
+	source.writeln('{0}};')
 	source.writeln('static char *live_args[] = {')
 	// Worker count can change how field defaults are lowered. Match the
 	// original build when comparing bodies, even if the app sets VJOBS.
@@ -137,4 +136,21 @@ fn arm64_live_return_offset(text string, pos int, name string) ?int {
 		start += line.len + 1
 	}
 	return none
+}
+
+// Only a local in a closed, otherwise empty scope is known to be unused.
+// Keep the checked operators and parentheses fixed when matching new literals.
+fn arm64_live_unused_initializer(text string, pos int, at int) (int, string) {
+	lines := text[pos..at].split('\n')
+	if lines.len != 4 || lines[1].trim_space() != 'if true {'
+		|| text[at..].all_after('\n').all_before('\n').trim_space() != '}' {
+		return 0, ''
+	}
+	_, rhs := lines[2].split_once(':=') or { return 0, '' }
+	expr := rhs.trim_space()
+	if expr == '' || !expr.bytes().all(it.is_digit() || it in [` `, `\t`, `+`, `-`, `*`, `(`, `)`]) {
+		return 0, ''
+	}
+	column := lines[2].index(expr) or { return 0, '' }
+	return pos + lines[0].len + lines[1].len + 2 + column, expr
 }

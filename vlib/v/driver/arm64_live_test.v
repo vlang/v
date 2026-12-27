@@ -40,3 +40,17 @@ fn test_arm64_live_return_requires_an_unconditional_side_effect_free_prefix() {
 		assert arm64_live_return_offset(prefix + '//return\n}', 0, 'draw') == none
 	}
 }
+
+fn test_arm64_live_initializer_requires_a_closed_unused_scope() {
+	for tail in ['}', 'draw(x)', 'x++'] {
+		text := 'draw() {\n if true {\n x := 12*4*5\n //return\n ${tail}\n}'
+		at := arm64_live_return_offset(text, 0, 'draw') or { panic('missing return') }
+		offset, expr := arm64_live_unused_initializer(text, 0, at)
+		if tail == '}' {
+			assert expr == '12*4*5'
+			assert text[offset..].starts_with(expr)
+		} else {
+			assert expr == ''
+		}
+	}
+}

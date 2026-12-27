@@ -21,6 +21,63 @@ _Atomic(void **) v_arm64_live_table;
 static struct stat stamps[LIVE_FILES];
 static unsigned char touched[LIVE_FILES];
 
+// Keep exact digests for overlapping-save verification. History can also
+// recognize equivalent edits to an unused local in a compiler-checked block.
+static struct source_digest equivalent[LIVE_FILES];
+
+static int decimal(int c) { return c >= '0' && c <= '9'; }
+
+static void match_initializer(size_t file, FILE *f, const struct live_return_site *site, const unsigned char *digest) {
+    if (!*site->expr) return;
+    rewind(f);
+    CC_SHA256_CTX ctx, raw;
+    CC_SHA256_Init(&ctx);
+    unsigned char buf[16384];
+    for (size_t left = site->offset; left;) {
+        size_t n = left < sizeof buf ? left : sizeof buf;
+        if (fread(buf, 1, n, f) != n) return;
+        CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
+        left -= n;
+    }
+    raw = ctx;
+    CC_SHA256_Update(&ctx, site->expr, (CC_LONG)strlen(site->expr));
+    // Nine decimal digits in total bound every intermediate sum/product
+    // to a signed int. Preserve token boundaries and reject leading zeroes.
+    int digits = 0, c = fgetc(f);
+    for (const char *p = site->expr; *p;) {
+        if (decimal(*p)) {
+            if (!decimal(c)) return;
+            while (decimal(*p)) ++p;
+            int zero = c == '0';
+            do {
+                if (++digits > 9) return;
+                unsigned char byte = c;
+                CC_SHA256_Update(&raw, &byte, 1);
+                c = fgetc(f);
+                if (zero && decimal(c)) return;
+            } while (decimal(c));
+        } else {
+            if (*p != c) return;
+            CC_SHA256_Update(&raw, p++, 1);
+            c = fgetc(f);
+        }
+    }
+    if (ungetc(c, f) == EOF) return;
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f))) {
+        CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
+        CC_SHA256_Update(&raw, buf, (CC_LONG)n);
+    }
+    unsigned char exact[32], key[32];
+    CC_SHA256_Final(exact, &raw);
+    CC_SHA256_Final(key, &ctx);
+    if (ferror(f) || memcmp(exact, digest, 32)) return;
+    if (!memcmp(key, site->enabled, 32) || !memcmp(key, site->disabled, 32)) {
+        memcpy(equivalent[file].bytes, key, 32);
+        equivalent[file].valid = 1;
+    }
+}
+
 // Hash only files whose metadata changed since the last attempt.
 // Return -1 while a save is incomplete. Keep the file marked for retry.
 static int content_changed(void) {
@@ -38,6 +95,12 @@ static int content_changed(void) {
                 CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
             }
             if (!ferror(f)) next.valid = CC_SHA256_Final(next.bytes, &ctx);
+            if (next.valid) {
+                equivalent[i].valid = 0;
+                for (const struct live_return_site *site = live_returns; site->expr; ++site) {
+                    if (site->file == i) match_initializer(i, f, site, next.bytes);
+                }
+            }
             fclose(f);
         }
         if (!next.valid) return -1;
@@ -87,19 +150,25 @@ static struct live_version recent[1 + patch_history];
 static size_t cursor;
 static void *original[sizeof live_offsets / sizeof *live_offsets];
 
-static int source_key(unsigned char *key) {
+static const unsigned char *history_digest(size_t i) {
+    return equivalent[i].valid ? equivalent[i].bytes : sources[i].bytes;
+}
+
+static int source_key(unsigned char *key, int history_key, const struct live_return_site *site) {
     CC_SHA256_CTX ctx;
     CC_SHA256_Init(&ctx);
     for (size_t i = 0; i < LIVE_FILES; ++i) {
         if (!sources[i].valid) return 0;
-        CC_SHA256_Update(&ctx, sources[i].bytes, sizeof sources[i].bytes);
+        const unsigned char *digest = history_key ? history_digest(i) : sources[i].bytes;
+        if (site && site->file == i) digest = site->enabled;
+        CC_SHA256_Update(&ctx, digest, sizeof sources[i].bytes);
     }
     return CC_SHA256_Final(key, &ctx);
 }
 
 static void remember(struct live_version *version, void **entries) {
     unsigned char key[CC_SHA256_DIGEST_LENGTH];
-    if (!source_key(key)) return;
+    if (!source_key(key, 1, NULL)) return;
     memcpy(version->digest, key, sizeof key);
     version->entries = entries;
 }
@@ -107,28 +176,37 @@ static void remember(struct live_version *version, void **entries) {
 // All eligible entries return void. Leave argument registers and the stack alone.
 __attribute__((naked)) static void live_return(void) { __asm__("ret"); }
 
-static int restore_version(void) {
+static void **lookup_version(const struct live_return_site *site) {
     unsigned char key[CC_SHA256_DIGEST_LENGTH];
-    if (!source_key(key)) return 0;
+    if (!source_key(key, 1, site)) return NULL;
     for (size_t i = 0; i < sizeof recent / sizeof *recent; ++i) {
-        if (recent[i].entries && !memcmp(recent[i].digest, key, sizeof key)) {
-            __atomic_store_n((void ***)&v_arm64_live_table, recent[i].entries, __ATOMIC_RELEASE);
-            return 1;
-        }
+        if (recent[i].entries && !memcmp(recent[i].digest, key, sizeof key))
+            return recent[i].entries;
     }
-    for (size_t i = 0; i + 1 < sizeof live_returns / sizeof *live_returns; ++i) {
-        if (memcmp(live_returns[i].key, key, sizeof key)) continue;
-        if (!live_returns[i].table) {
+    return NULL;
+}
+
+static int restore_version(void) {
+    void **entries = lookup_version(NULL);
+    // Substitute only the toggled file. All other files must match a
+    // successful generation, whose patches must survive the toggle.
+    for (struct live_return_site *site = live_returns; !entries && site->expr; ++site) {
+        if (memcmp(history_digest(site->file), site->disabled, 32)) continue;
+        void **parent = lookup_version(site);
+        if (!parent) continue;
+        if (site->parent != parent) {
             void **table = malloc(sizeof original);
             if (!table) return 0;
-            memcpy(table, original, sizeof original);
-            table[live_returns[i].slot] = (void *)live_return;
-            live_returns[i].table = table;
+            memcpy(table, parent, sizeof original);
+            table[site->slot] = (void *)live_return;
+            site->parent = parent;
+            site->table = table;
         }
-        __atomic_store_n((void ***)&v_arm64_live_table, live_returns[i].table, __ATOMIC_RELEASE);
-        return 1;
+        entries = site->table;
     }
-    return 0;
+    if (!entries) return 0;
+    __atomic_store_n((void ***)&v_arm64_live_table, entries, __ATOMIC_RELEASE);
+    return 1;
 }
 
 // Only the watcher traverses the history. Published tables and code are
@@ -281,7 +359,7 @@ static int wait_for_build(pid_t pid, const char *path, int *status, const char *
         unsigned char actual[CC_SHA256_DIGEST_LENGTH], expected[CC_SHA256_DIGEST_LENGTH];
         FILE *f = fopen(key_path, "rb");
         confirmed = f && fread(actual, sizeof actual, 1, f) == 1 &&
-                      source_key(expected) && !memcmp(actual, expected, sizeof actual);
+                      source_key(expected, 0, NULL) && !memcmp(actual, expected, sizeof actual);
         if (f) fclose(f);
         unlink(key_path);
     }

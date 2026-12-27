@@ -14544,7 +14544,11 @@ For a quick way to disable a drawing routine, put `//return` on its own line at
 the start of a void function or method before building. Uncommenting just that
 return can switch to a prebuilt return instruction. Restoring the comment brings
 the original code back. This also works inside a leading `if true {` block.
-Other changes in the watched files can prevent this shortcut.
+Changes in other files can stay active if the watcher has a matching compiled version
+with the return commented out. Inside the block, a single unused local immediately
+before the comment can also change decimal values without a rebuild. Keep the same
+operators, spacing and parentheses, with at most nine digits total in the expression.
+Other edits can still require a full rebuild.
 
 Each full rebuild checks the project and regenerates its intermediate representation.
 The ARM64 backend reuses original function bodies when their intermediate code
