@@ -328,3 +328,16 @@ fn test_get_timeout_limits_creation_retries() {
 	conn := p.get()!
 	p.put(conn)!
 }
+
+fn test_expired_creation_deadline_skips_factory() {
+	mut created := []&ConnectionPoolable{}
+	factory := create_mock_factory(mut created, true, 0)
+	mut p := new_connection_pool(factory, min_idle_conns: 0)!
+	defer { p.close() }
+	if _ := p.create_conn_with_retry(time.utc().add(-time.second)) {
+		assert false
+	} else {
+		assert err.msg() == 'Connection acquisition timeout'
+	}
+	assert created.len == 0
+}
