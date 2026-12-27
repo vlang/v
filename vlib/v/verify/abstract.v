@@ -1355,6 +1355,11 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		before := g.order_mark(active, state)
 		evaluated := if capture {
 			g.array_copy_receiver(receiver_id, local, mut state)!
+		} else if copy_target != '' && copy_target != unresolved_type
+			&& g.is_spread_receiver(receiver) {
+			// A spread needs a temporary owner to retain its array shape.
+			// The custom method determines the result independently.
+			g.array_copy_receiver(receiver_id, '@receiver', mut state)!
 		} else {
 			g.expression(receiver_id, mut state)!
 		}
@@ -1851,22 +1856,38 @@ fn (g &Generator) is_interface_method(name string) bool {
 			&& g.a.node(g.signatures[name].decl).kind == .interface_field)
 }
 
-// A checked slice always dispatches on a dynamic array, even when its
-// source is fixed. Find the element type without evaluating any bounds.
-fn (g &Generator) array_copy_element(receiver &flat.Node, sliced bool, state State) ?string {
+fn (g &Generator) is_spread_receiver(receiver &flat.Node) bool {
+	if is_plain_slice(receiver) {
+		return g.is_spread_receiver(g.a.child_node(receiver, 0))
+	}
+	return receiver.kind == .array_literal && g.a.children_of(receiver).any(g.is_spread(it))
+}
+
+// Slices and spreads take the element type of their source, including
+// fixed arrays. Resolve it without evaluating the receiver or its bounds.
+fn (g &Generator) array_copy_element(receiver &flat.Node, allow_fixed bool, state State) ?string {
 	if is_plain_slice(receiver) {
 		return g.array_copy_element(g.a.child_node(receiver, 0), true, state)
 	}
-	if sliced && g.is_fixed_literal(receiver) {
+	if allow_fixed && g.is_fixed_literal(receiver) {
 		return g.record_literal_element(g.a.child_node(receiver, 0))
 	}
-	if sliced && receiver.kind == .array_literal && receiver.typ != 0 {
+	if receiver.kind == .array_init && (allow_fixed || receiver.typ_text().starts_with('[]')) {
+		return g.type_key_at(receiver, element_type_name(receiver.typ_text()))
+	}
+	if receiver.kind == .array_literal && (allow_fixed || receiver.typ == 0) {
+		if receiver.typ == 0 && receiver.children_count > 0 {
+			first := g.a.child(receiver, 0)
+			if g.is_spread(first) {
+				return g.array_copy_element(g.a.child_node(g.a.node(first), 0), true, state)
+			}
+		}
 		return g.record_literal_element(receiver)
 	}
 	if receiver.kind != .ident || receiver.children_count != 0 { return none }
 	binding := state.bindings[receiver.value] or { return none }
 	array := binding.value
-	if array.typ != .array || (!sliced && array.fixed_length >= 0) || array.alias_name != '' {
+	if array.typ != .array || (!allow_fixed && array.fixed_length >= 0) || array.alias_name != '' {
 		return none
 	}
 	mut element := element_type_name(array.type_name)
@@ -1910,8 +1931,7 @@ fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state 
 	return target
 }
 
-// A literal loses the declared element alias. A user method on []T or
-// [N]T can take precedence over the builtin method.
+// A user method on []T or [N]T can take precedence over the builtin method.
 fn (g &Generator) array_overrides_method(method string) bool {
 	for name, signature in g.signatures {
 		if name.ends_with('.${method}') && signature.parameters.len > 0

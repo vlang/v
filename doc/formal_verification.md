@@ -1830,7 +1830,7 @@ has the fields of `items[hi - 1]` at the time of the call. Searches and loops
 use the reversed order. A user-defined `reverse` can change the length or
 return different elements.
 
-For a named dynamic array of structs, the verifier can resolve a custom
+For a dynamic array of structs, the verifier can resolve a custom
 `clone()` or `reverse()` from the element type. It uses the declared result
 type. If the method returns a dynamic array, the result has its own unknown
 nonnegative length. A guard such as `if part.len > 0` justifies `part[0]`
@@ -1844,6 +1844,11 @@ while `[Draft{1}, Entry{2}]` has type `[]Draft`. A leading spread supplies
 the element type even when it contributes no elements. An explicit fixed
 array type takes precedence. Fixed array slices and built-in copies keep
 the element type. If the type is ambiguous, the call can remain unknown.
+
+The same rules apply to a call directly on a literal or its slice. For
+example, `[Entry{1}, Draft{2}].reverse()` uses the method on `[]Entry`,
+while `[...[]Draft{}, Entry{2}].clone()` uses the method on `[]Draft`.
+The empty spread determines the element type before any elements are copied.
 
 For an immutable local initialized with an array of structs, the verifier
 can use the element type even when it cannot save the fields. For example,

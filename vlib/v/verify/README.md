@@ -116,7 +116,9 @@ For a named array of structs with a known element type, a custom `clone()`
 or `reverse()` uses the declared result type. Guard reads with the result's
 own length. An override on an array of a struct alias applies to that exact
 element type. For inferred struct arrays, the first element or leading spread
-determines the type, even when the spread is empty.
+determines the type, even when the spread is empty. This also applies to
+`clone()` and `reverse()` called directly on literals and their slices.
+For example, `[...[]Draft{}, Entry{1}].clone()` uses the method on `[]Draft`.
 A slice of a fixed struct array uses the dynamic array's copy methods.
 For example, `items[..].reverse()` on a `[2]Draft` uses the method on
 `[]Draft`, including when the slice is followed by another slice.

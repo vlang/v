@@ -883,13 +883,17 @@ fn main() {
 
 ## Custom array copies
 
-A custom `reverse()` or `clone()` on a named struct array can return a
+A custom `reverse()` or `clone()` on a struct array can return a
 different number of elements. Guard reads with the returned array's length.
 An override on `[]Draft` applies to that alias. In a mixed literal, the first
 element sets the array type. A leading spread of `Entry` values selects the
 built-in methods here even if the spread is empty. An empty slice such
 as `entries[i..i]` still needs valid bounds. The verifier keeps the fields
 of the other elements even when `entries` is a parameter.
+
+Calling a copy method directly on a literal uses the same element type as
+saving the literal first. In `[...[]Draft{}, Entry{2}].clone()`, the empty
+spread selects the custom method on `[]Draft`.
 
 A fixed array slice has a dynamic array type. In the example below,
 `fixed[1..].reverse()` uses the built-in method on `[]Entry`, while
@@ -951,6 +955,13 @@ fn main() {
 	assert head.first().id == 1
 	append_entry(entries)
 	empty_slice(entries, 1)
+
+	direct := [Entry{1}, Draft{2}].reverse()
+	assert direct.first().id == 2
+	custom := [...[]Draft{}, Entry{2}].clone()
+	if custom.len > 0 {
+		_ = custom.first()
+	}
 
 	fixed := [Entry{1}, Draft{2}]!
 	tail := fixed[1..].reverse()

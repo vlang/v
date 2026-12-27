@@ -1931,6 +1931,76 @@ fn bounds() {
 	}
 }
 
+fn test_struct_array_literal_copy_dispatch() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+type Draft = Item
+fn (a []Draft) reverse() []Item { return []Item{} }
+fn (a []Draft) clone() []Item { return []Item{} }
+fn copies(a Item, b Draft) {
+	saved := [a, b].clone()
+	assert saved[1].x == b.x
+	back := [Item{1}, Draft{2}].reverse()
+	assert back.first().x == 2
+	tail := [Item{1}, Draft{2}][1..].clone()
+	assert tail.first().x == 2
+}
+fn spreads() {
+	a := [Item{1}, Item{2}]!
+	b := [...a, Draft{3}][1..].reverse()
+	assert b.last().x == 2
+	c := [...[]Item{}, Draft{4}].clone()
+	assert c.first().x == 4
+}
+fn initialized() {
+	a := []Item{len: 3}.reverse()
+	assert a.len == 3
+}
+fn custom() {
+	a := [Draft{1}, Item{2}].clone()
+	_ = a.first()
+}
+fn leading() {
+	a := [Draft{1}]
+	b := [...a[..0], Item{2}].reverse()
+	_ = b.last()
+}
+fn empty() {
+	a := []Draft{}.clone()
+	_ = a.first()
+}
+fn overflow(a []Draft) {
+	b := [...a, Item{2}].reverse()
+	_ = b.len
+}
+fn bounds() {
+	a := [Item{1}][..2].clone()
+	_ = a.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('literal_copy_methods.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['copies', 'spreads', 'initialized'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion')), name
+		}
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds slice bounds are in range', 'custom array is not empty',
+			'empty array is not empty', 'leading array is not empty',
+			'overflow sequence length is in range'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
