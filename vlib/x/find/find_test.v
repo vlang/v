@@ -443,3 +443,19 @@ fn test_ignore_class_stays_inside_a_path_segment() {
 	assert rules.ignored('acb', false)
 	assert !rules.ignored('a/b', false)
 }
+
+fn test_walk_preserves_literal_backslashes() ! {
+	$if windows {
+		return
+	}
+	root := temp_root('backslash')!
+	defer { os.rmdir(root) or {} }
+	dir := root + '/a\\b'
+	os.mkdir(dir)!
+	defer { os.rmdir(dir) or {} }
+	file := dir + '/c\\d.txt'
+	os.write_file(file, 'ok')!
+	defer { os.rm(file) or {} }
+	rules := parse_ignore('/a/b/')
+	assert collect_paths(root, rules: &rules)! == ['a\\b/c\\d.txt']
+}
