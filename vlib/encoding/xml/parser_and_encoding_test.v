@@ -1289,3 +1289,11 @@ fn test_predefined_entity_declarations_validate() ! {
 		assert false
 	}
 }
+
+fn test_first_entity_declaration_wins() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY x "first"><!ENTITY x "second">]><r a="&x;">&x;</r>')!
+	assert doc.root.attributes['a'] == 'first'
+	assert doc.root.children[0] as string == 'first'
+	validated := doc.validate()!
+	assert XMLDocument.from_string(validated.str())!.root == doc.root
+}
