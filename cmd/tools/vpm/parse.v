@@ -329,6 +329,11 @@ fn (mut m Module) get_installed() {
 	if m.url != '' && !m.existing_checkout_matches_source() {
 		return
 	}
+	if (m.vcs or { settings.vcs }) == .hg {
+		// The source matched hg paths default above. Git cannot inspect this checkout.
+		m.is_installed = m.url != '' && os.is_dir(os.join_path(m.install_path, '.hg'))
+		return
+	}
 	refs := os.exec(['git', 'ls-remote', '--refs', m.install_path])
 	if refs.exit_code != 0 {
 		return

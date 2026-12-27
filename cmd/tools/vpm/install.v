@@ -264,6 +264,13 @@ fn (m Module) install(mut scope LockScope) InstallResult {
 		return .failed
 	}
 	if m.is_installed {
+		if (m.vcs or { settings.vcs }) == .hg {
+			hg_reason := local_hg_changes_reason(m.install_path, m.tmp_path)
+			if hg_reason != '' {
+				vpm_error('refusing to install `${m.name}`: `${m.install_path_fmted}` has local Mercurial work that could be lost (${hg_reason}).')
+				return .failed
+			}
+		}
 		mut is_locked_candidate := false
 		if !m.is_resolution_update {
 			if entry := scope.locked_entry(m.requested, m.url) {
@@ -518,6 +525,29 @@ fn local_git_changes_reason(path string) string {
 		return 'unpushed local commits detected'
 	}
 	return ''
+}
+
+// Compare against the staged clone so the check needs no second network request.
+fn local_hg_changes_reason(path string, staged string) string {
+	status := os.exec_opt(['hg', '-R', path, 'status']) or {
+		return 'failed to run `hg status`: ${err.msg()}'
+	}
+	if status.output.trim_space() != '' {
+		return 'uncommitted changes detected'
+	}
+	// Secret changesets are excluded from outgoing even when they are local only.
+	secret := os.exec_opt(['hg', '-R', path, 'log', '-r', 'secret()', '--template', '{node}']) or {
+		return 'failed to check Mercurial phases: ${err.msg()}'
+	}
+	if secret.output.trim_space() != '' {
+		return 'unpushed local commits detected'
+	}
+	outgoing := os.exec(['hg', '-R', path, '--noninteractive', 'outgoing', '--quiet', staged])
+	return match outgoing.exit_code {
+		0 { 'unpushed local commits detected' }
+		1 { '' } // Mercurial reports no outgoing changesets with status 1.
+		else { 'failed to run `hg outgoing`: ${outgoing.output.trim_space()}' }
+	}
 }
 
 fn (m Module) remove() ! {

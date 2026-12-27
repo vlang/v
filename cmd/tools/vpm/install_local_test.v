@@ -1073,3 +1073,39 @@ fn file_url(path string) string {
 	}
 	return 'file://${normalized_path}'
 }
+
+fn test_reinstall_preserves_local_mercurial_work() ! {
+	hg := os.find_abs_path_of_executable('hg') or { return }
+	store := os.join_path(test_path, 'vmodules_hg')
+	test_utils.set_test_env(store)
+	source := os.join_path(test_path, 'hg_source')
+	cmd_ok_args(@LOCATION, [hg, 'init', source])
+	os.write_file(os.join_path(source, 'v.mod'), "Module { name: 'sample_hg' }\n")!
+	data := os.join_path(source, 'data')
+	os.write_file(data, 'one')!
+	cmd_ok_args(@LOCATION, [hg, '--cwd', source, 'add', 'v.mod', 'data'])
+	cmd_ok_args(@LOCATION, [hg, '-R', source, 'commit', '-u', 'V CI', '-m', 'initial'])
+	cmd_ok_args(@LOCATION, [local_vpm, 'install', '--hg', source])
+	installed := os.join_path(store, 'sample_hg')
+	file := os.join_path(installed, 'data')
+	assert os.read_file(file)! == 'one'
+
+	os.write_file(data, 'two')!
+	cmd_ok_args(@LOCATION, [hg, '-R', source, 'commit', '-u', 'V CI', '-m', 'second'])
+	reinstall := [local_vpm, 'install', '--hg', '--force', source]
+	cmd_ok_args(@LOCATION, reinstall)
+	assert os.read_file(file)! == 'two'
+
+	os.write_file(file, 'local')!
+	dirty := cmd_fail_args(@LOCATION, reinstall)
+	assert dirty.output.contains('uncommitted changes'), dirty.output
+	assert os.read_file(file)! == 'local'
+	cmd_ok_args(@LOCATION, [hg, '-R', installed, 'commit', '-u', 'V CI', '-m', 'unpublished'])
+	ahead := cmd_fail_args(@LOCATION, reinstall)
+	assert ahead.output.contains('unpushed local commits'), ahead.output
+	assert os.read_file(file)! == 'local'
+	cmd_ok_args(@LOCATION, [hg, '-R', installed, 'phase', '--force', '--secret', '-r', '.'])
+	secret := cmd_fail_args(@LOCATION, reinstall)
+	assert secret.output.contains('unpushed local commits'), secret.output
+	assert os.read_file(file)! == 'local'
+}

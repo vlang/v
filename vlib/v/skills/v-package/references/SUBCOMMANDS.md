@@ -13,6 +13,8 @@ project install records the resolved commits in `v.mod.lock`.
 Trailing slashes on repository URLs do not change the inferred module name.
 If installing a module would discard local Git work, VPM preserves that checkout,
 continues with the remaining modules and reports failure.
+`v install --hg` recognizes a clean Mercurial checkout from the same source.
+Even with `--force`, it refuses to replace uncommitted changes or unpublished commits.
 If the manifest is malformed, `v install` shows the parser error by default.
 For a parser error in a registered package, check the named package's `v.mod`
 and verify that the installed V version supports its fields before retrying.
