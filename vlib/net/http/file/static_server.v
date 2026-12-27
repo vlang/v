@@ -64,7 +64,8 @@ const no_such_file_doc = '<!DOCTYPE html><h1>no such file</h1>'
 fn (mut h StaticHttpHandler) handle(req http.Request) http.Response {
 	mut res := http.new_response(body: '')
 	sw := time.new_stopwatch()
-	mut url := urllib.query_unescape(req.url) or {
+	raw_path := req.url.all_before('?')
+	url := urllib.path_unescape(raw_path) or {
 		log.warn('bad request; url: ${req.url} ')
 		res.set_status(.bad_request)
 		res.body = '<!DOCTYPE html><h1>url decode fail</h1>'
@@ -74,7 +75,7 @@ fn (mut h StaticHttpHandler) handle(req http.Request) http.Response {
 	defer {
 		log.info('took: ${sw.elapsed().microseconds():6}µs, status: ${res.status_code}, size: ${res.body.len:9}, url: ${url}')
 	}
-	mut uri_path := url.all_after_first('/').all_before('?').trim_right('/')
+	uri_path := url.all_after_first('/').trim_right('/')
 	requested_file_path :=
 		os.norm_path(os.real_path(os.join_path_single(h.params.folder, uri_path)))
 	folder_prefix := h.params.folder.trim_right(os.path_separator) + os.path_separator
@@ -105,6 +106,13 @@ fn (mut h StaticHttpHandler) handle(req http.Request) http.Response {
 	mut body := ''
 	mut content_type := 'text/html; charset=utf-8'
 	if os.is_dir(requested_file_path) {
+		if !raw_path.ends_with('/') && (h.params.auto_index || os.is_file(index_file_path)) {
+			query := req.url[raw_path.len..]
+			location := '/' + raw_path.trim_left('/') + '/' + query
+			res.set_status(.moved_permanently)
+			res.header.add(.location, location)
+			return res
+		}
 		ipath := index_file_path
 		if h.params.auto_index {
 			if h.params.index_file == '' {
