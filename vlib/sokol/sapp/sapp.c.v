@@ -328,3 +328,51 @@ pub fn get_dropped_file_path(index int) string {
 		return cstring_to_vstring(C.sapp_get_dropped_file_path(index))
 	}
 }
+
+// set_present_on_demand enables or disables presenting only when requested.
+@[inline]
+pub fn set_present_on_demand(enabled bool) bool {
+	return C.sapp_set_present_on_demand(enabled)
+}
+
+// request_present marks the current frame for presentation when present_on_demand is enabled.
+@[inline]
+pub fn request_present() {
+	C.sapp_request_present()
+}
+
+// set_frame_deadline_cb registers an idle poll deadline callback on Linux.
+@[inline]
+pub fn set_frame_deadline_cb(cb FnFrameDeadline) {
+	C.sapp_set_frame_deadline_cb(cb)
+}
+
+// wake interrupts the active platform idle poll sleep from any thread.
+@[inline]
+pub fn wake() {
+	C.sapp_wake()
+}
+
+// is_wayland_active reports whether the active Linux window uses Wayland.
+@[inline]
+pub fn is_wayland_active() bool {
+	return C.sapp_is_wayland_active()
+}
+
+// wl_get_display returns the active wl_display pointer on Wayland, or nil otherwise.
+@[inline]
+pub fn wl_get_display() voidptr {
+	return voidptr(C.sapp_wl_get_display())
+}
+
+// wl_get_surface returns the active wl_surface pointer on Wayland, or nil otherwise.
+@[inline]
+pub fn wl_get_surface() voidptr {
+	return voidptr(C.sapp_wl_get_surface())
+}
+
+// set_ime_cursor_rect reports the active IME caret rectangle in logical window coordinates.
+@[inline]
+pub fn set_ime_cursor_rect(x f32, y f32, width f32, height f32) {
+	C.sapp_set_ime_cursor_rect(x, y, width, height)
+}

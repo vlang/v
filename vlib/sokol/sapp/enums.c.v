@@ -25,6 +25,7 @@ pub enum EventType {
 	quit_requested
 	clipboard_pasted
 	files_dropped
+	ime
 	num
 }
 

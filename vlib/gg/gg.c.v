@@ -100,6 +100,10 @@ pub mut:
 	window_height      int
 	framebuffer_width  int
 	framebuffer_height int
+	ime_kind           int
+	ime_text           string
+	ime_cursor         int
+	ime_length         int
 }
 
 pub struct Config {
@@ -524,8 +528,41 @@ fn (mut ctx Context) pace_frame() {
 }
 
 fn gg_event_fn(ce voidptr, user_data voidptr) {
-	// e := unsafe { &sapp.Event(ce) }
-	mut e := unsafe { &Event(ce) }
+	se := unsafe { &sapp.Event(ce) }
+	mut touches := [8]TouchPoint{}
+	for i in 0 .. 8 {
+		touches[i] = se.touches[i]
+	}
+	mut ev := Event{
+		frame_count:        se.frame_count
+		typ:                se.@type
+		key_code:           unsafe { KeyCode(int(se.key_code)) }
+		char_code:          se.char_code
+		key_repeat:         se.key_repeat
+		modifiers:          se.modifiers
+		mouse_button:       unsafe { MouseButton(int(se.mouse_button)) }
+		mouse_x:            se.mouse_x
+		mouse_y:            se.mouse_y
+		mouse_dx:           se.mouse_dx
+		mouse_dy:           se.mouse_dy
+		scroll_x:           se.scroll_x
+		scroll_y:           se.scroll_y
+		num_touches:        se.num_touches
+		touches:            touches
+		window_width:       se.window_width
+		window_height:      se.window_height
+		framebuffer_width:  se.framebuffer_width
+		framebuffer_height: se.framebuffer_height
+		ime_kind:           se.ime_kind
+		ime_text:           if se.ime_text != unsafe { nil } {
+			unsafe { cstring_to_vstring(se.ime_text) }
+		} else {
+			''
+		}
+		ime_cursor:         se.ime_cursor
+		ime_length:         se.ime_length
+	}
+	mut e := &ev
 	mut ctx := unsafe { &Context(user_data) }
 	if ctx.ui_mode {
 		ctx.refresh_ui()

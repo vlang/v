@@ -24,6 +24,7 @@ protocols := {
 	'tablet-unstable-v2':              '/unstable/tablet/tablet-unstable-v2.xml'
 	'pointer-constraints-unstable-v1': '/unstable/pointer-constraints/pointer-constraints-unstable-v1.xml'
 	'relative-pointer-unstable-v1':    '/unstable/relative-pointer/relative-pointer-unstable-v1.xml'
+	'text-input-unstable-v3':          '/unstable/text-input/text-input-unstable-v3.xml'
 	'xdg-decoration-unstable-v1':      '/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml'
 }
 

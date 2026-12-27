@@ -7,6 +7,9 @@ module sapp
 $if sokol_wayland ? {
 	const fallback_default_window_width = 640
 	const fallback_default_window_height = 480
+	const wl_ime_kind_preedit = 0
+	const wl_ime_kind_commit = 1
+	const wl_ime_kind_clear = 2
 
 	// XKB keysym constants
 	const xkb_key_space = u32(0x0020)
@@ -462,13 +465,17 @@ $if sokol_wayland ? {
 
 	// === Pointer listener callbacks ===
 
-	fn wl_pointer_handle_enter(data voidptr, pointer &C.wl_pointer, serial u32, surface &C.wl_surface, sx i32, sy i32) {
-		mut x := f32(C.wl_fixed_to_double(sx))
-		mut y := f32(C.wl_fixed_to_double(sy))
-		if g_sapp_state.wl.viewport != unsafe { nil } && g_sapp_state.wl.scale > 1.0 {
-			x *= g_sapp_state.wl.scale
-			y *= g_sapp_state.wl.scale
+	fn wl_scale_pointer_coord(coord f32) f32 {
+		if g_sapp_state.wl.scale > 0.0 && g_sapp_state.wl.scale != 1.0
+			&& (g_sapp_state.wl.viewport != unsafe { nil } || g_sapp_state.wl.output_scale > 1) {
+			return coord * g_sapp_state.wl.scale
 		}
+		return coord
+	}
+
+	fn wl_pointer_handle_enter(data voidptr, pointer &C.wl_pointer, serial u32, surface &C.wl_surface, sx i32, sy i32) {
+		x := wl_scale_pointer_coord(f32(C.wl_fixed_to_double(sx)))
+		y := wl_scale_pointer_coord(f32(C.wl_fixed_to_double(sy)))
 		g_sapp_state.mouse.x = x
 		g_sapp_state.mouse.y = y
 		g_sapp_state.wl.pointer_enter_serial = serial
@@ -485,12 +492,8 @@ $if sokol_wayland ? {
 	}
 
 	fn wl_pointer_handle_motion(data voidptr, pointer &C.wl_pointer, time u32, sx i32, sy i32) {
-		mut new_x := f32(C.wl_fixed_to_double(sx))
-		mut new_y := f32(C.wl_fixed_to_double(sy))
-		if g_sapp_state.wl.viewport != unsafe { nil } && g_sapp_state.wl.scale > 1.0 {
-			new_x *= g_sapp_state.wl.scale
-			new_y *= g_sapp_state.wl.scale
-		}
+		new_x := wl_scale_pointer_coord(f32(C.wl_fixed_to_double(sx)))
+		new_y := wl_scale_pointer_coord(f32(C.wl_fixed_to_double(sy)))
 		g_sapp_state.mouse.dx = new_x - g_sapp_state.mouse.x
 		g_sapp_state.mouse.dy = new_y - g_sapp_state.mouse.y
 		g_sapp_state.mouse.x = new_x
@@ -610,9 +613,324 @@ $if sokol_wayland ? {
 			C.wl_touch_destroy(g_sapp_state.wl.touch)
 			g_sapp_state.wl.touch = unsafe { nil }
 		}
+		wl_ensure_text_input()
 	}
 
 	fn wl_seat_handle_name(data voidptr, seat &C.wl_seat, name &char) {
+	}
+
+	// === Output, surface, and scale helpers ===
+
+	fn wl_effective_scale() f32 {
+		if !g_sapp_state.desc.high_dpi {
+			return 1.0
+		}
+		if g_sapp_state.wl.scale_numerator > 0 {
+			return f32(g_sapp_state.wl.scale_numerator) / 120.0
+		}
+		if g_sapp_state.wl.output_scale > 1 {
+			return f32(g_sapp_state.wl.output_scale)
+		}
+		return 1.0
+	}
+
+	fn wl_refresh_output_scale() {
+		mut best_entered := i32(0)
+		mut best_any := i32(1)
+		for out in g_sapp_state.wl.outputs {
+			if out.output != unsafe { nil } {
+				if out.scale > best_any {
+					best_any = out.scale
+				}
+				if out.entered && out.scale > best_entered {
+					best_entered = out.scale
+				}
+			}
+		}
+		g_sapp_state.wl.output_scale = if best_entered > 0 { best_entered } else { best_any }
+	}
+
+	fn wl_recompute_scale(emit_resize bool) {
+		prev_fb_w := g_sapp_state.wl.fb_width
+		prev_fb_h := g_sapp_state.wl.fb_height
+		scale := wl_effective_scale()
+		g_sapp_state.wl.scale = scale
+		g_sapp_state.dpi_scale = scale
+
+		if g_sapp_state.wl.width > 0 && g_sapp_state.wl.height > 0 {
+			g_sapp_state.wl.fb_width = int(f32(g_sapp_state.wl.width) * scale + 0.5)
+			g_sapp_state.wl.fb_height = int(f32(g_sapp_state.wl.height) * scale + 0.5)
+			if g_sapp_state.wl.fb_width < 1 {
+				g_sapp_state.wl.fb_width = 1
+			}
+			if g_sapp_state.wl.fb_height < 1 {
+				g_sapp_state.wl.fb_height = 1
+			}
+			g_sapp_state.window_width = g_sapp_state.wl.width
+			g_sapp_state.window_height = g_sapp_state.wl.height
+			g_sapp_state.framebuffer_width = g_sapp_state.wl.fb_width
+			g_sapp_state.framebuffer_height = g_sapp_state.wl.fb_height
+			if g_sapp_state.wl.egl_window != unsafe { nil } {
+				C.wl_egl_window_resize(g_sapp_state.wl.egl_window, g_sapp_state.wl.fb_width,
+					g_sapp_state.wl.fb_height, 0, 0)
+			}
+			if g_sapp_state.wl.viewport != unsafe { nil } {
+				C.wp_viewport_set_destination(g_sapp_state.wl.viewport, g_sapp_state.wl.width,
+					g_sapp_state.wl.height)
+			} else if g_sapp_state.wl.surface != unsafe { nil } {
+				mut buf_scale := i32(scale + 0.5)
+				if buf_scale < 1 {
+					buf_scale = 1
+				}
+				C.wl_surface_set_buffer_scale(g_sapp_state.wl.surface, buf_scale)
+			}
+		}
+		if emit_resize && !g_sapp_state.first_frame
+			&& (prev_fb_w != g_sapp_state.wl.fb_width || prev_fb_h != g_sapp_state.wl.fb_height) {
+			wl_app_event(.resized)
+		}
+	}
+
+	fn wl_output_handle_geometry(_data voidptr, _output &C.wl_output, _x i32, _y i32, _phys_w i32, _phys_h i32, _subpixel i32, _make &char, _model &char, _transform i32) {
+	}
+
+	fn wl_output_handle_mode(_data voidptr, _output &C.wl_output, _flags u32, _width i32, _height i32, _refresh i32) {
+	}
+
+	fn wl_output_handle_done(_data voidptr, _output &C.wl_output) {
+		wl_refresh_output_scale()
+		if g_sapp_state.wl.scale_numerator == 0 {
+			wl_recompute_scale(true)
+		}
+	}
+
+	fn wl_output_handle_scale(_data voidptr, output &C.wl_output, factor i32) {
+		for mut out in g_sapp_state.wl.outputs {
+			if out.output == output {
+				out.scale = if factor > 0 { factor } else { 1 }
+				break
+			}
+		}
+		wl_refresh_output_scale()
+		if g_sapp_state.wl.scale_numerator == 0 {
+			wl_recompute_scale(true)
+		}
+	}
+
+	fn wl_surface_handle_enter(_data voidptr, _surface &C.wl_surface, output &C.wl_output) {
+		for mut out in g_sapp_state.wl.outputs {
+			if out.output == output {
+				out.entered = true
+				break
+			}
+		}
+		wl_refresh_output_scale()
+		if g_sapp_state.wl.scale_numerator == 0 {
+			wl_recompute_scale(true)
+		}
+	}
+
+	fn wl_surface_handle_leave(_data voidptr, _surface &C.wl_surface, output &C.wl_output) {
+		for mut out in g_sapp_state.wl.outputs {
+			if out.output == output {
+				out.entered = false
+				break
+			}
+		}
+		wl_refresh_output_scale()
+		if g_sapp_state.wl.scale_numerator == 0 {
+			wl_recompute_scale(true)
+		}
+	}
+
+	// === Text input (IME) helpers ===
+
+	fn wl_ime_clear_pending() {
+		if g_sapp_state.wl.ime_pending_preedit != unsafe { nil } {
+			unsafe { C.free(g_sapp_state.wl.ime_pending_preedit) }
+			g_sapp_state.wl.ime_pending_preedit = unsafe { nil }
+		}
+		g_sapp_state.wl.ime_has_pending_preedit = false
+		g_sapp_state.wl.ime_pending_preedit_cursor_beg = 0
+		g_sapp_state.wl.ime_pending_preedit_cursor_end = 0
+		if g_sapp_state.wl.ime_pending_commit != unsafe { nil } {
+			unsafe { C.free(g_sapp_state.wl.ime_pending_commit) }
+			g_sapp_state.wl.ime_pending_commit = unsafe { nil }
+		}
+		g_sapp_state.wl.ime_has_pending_commit = false
+	}
+
+	fn wl_ime_emit(kind int, text &char, cursor int, length int) {
+		if g_sapp_state.desc.event_cb == unsafe { nil }
+			&& g_sapp_state.desc.event_userdata_cb == unsafe { nil } {
+			return
+		}
+		init_sapp_event(.ime)
+		g_sapp_state.event.ime_kind = kind
+		g_sapp_state.event.ime_text = text
+		g_sapp_state.event.ime_cursor = cursor
+		g_sapp_state.event.ime_length = length
+		call_sapp_event(&g_sapp_state.event)
+	}
+
+	fn wl_text_input_commit() {
+		if g_sapp_state.wl.text_input == unsafe { nil } {
+			return
+		}
+		C.zwp_text_input_v3_commit(g_sapp_state.wl.text_input)
+		g_sapp_state.wl.ime_commit_serial++
+	}
+
+	fn wl_text_input_apply_cursor_rect() {
+		if g_sapp_state.wl.text_input == unsafe { nil } || !g_sapp_state.wl.ime_has_cursor_rect {
+			return
+		}
+		mut x := g_sapp_state.wl.ime_cursor_x
+		mut y := g_sapp_state.wl.ime_cursor_y
+		mut w := g_sapp_state.wl.ime_cursor_w
+		mut h := g_sapp_state.wl.ime_cursor_h
+		if x < 0 {
+			x = 0
+		}
+		if y < 0 {
+			y = 0
+		}
+		if w < 1 {
+			w = 1
+		}
+		if h < 1 {
+			h = 1
+		}
+		C.zwp_text_input_v3_set_cursor_rectangle(g_sapp_state.wl.text_input, x, y, w, h)
+	}
+
+	fn wl_text_input_handle_enter(_data voidptr, text_input &C.zwp_text_input_v3, surface &C.wl_surface) {
+		if surface != g_sapp_state.wl.surface {
+			return
+		}
+		g_sapp_state.wl.ime_focused = true
+		C.zwp_text_input_v3_enable(text_input)
+		g_sapp_state.wl.ime_enabled = true
+		wl_text_input_apply_cursor_rect()
+		wl_text_input_commit()
+	}
+
+	fn wl_text_input_handle_leave(_data voidptr, text_input &C.zwp_text_input_v3, surface &C.wl_surface) {
+		if surface != unsafe { nil } && surface != g_sapp_state.wl.surface {
+			return
+		}
+		g_sapp_state.wl.ime_focused = false
+		g_sapp_state.wl.ime_enabled = false
+		wl_ime_clear_pending()
+		if g_sapp_state.wl.ime_active_preedit {
+			g_sapp_state.wl.ime_active_preedit = false
+			wl_ime_emit(wl_ime_kind_clear, c'', 0, 0)
+		}
+		C.zwp_text_input_v3_disable(text_input)
+		wl_text_input_commit()
+	}
+
+	fn wl_text_input_handle_preedit_string(_data voidptr, _text_input &C.zwp_text_input_v3, text &char, cursor_begin i32, cursor_end i32) {
+		if g_sapp_state.wl.ime_pending_preedit != unsafe { nil } {
+			unsafe { C.free(g_sapp_state.wl.ime_pending_preedit) }
+		}
+		src := if text != unsafe { nil } { text } else { c'' }
+		g_sapp_state.wl.ime_pending_preedit = unsafe { C.strdup(src) }
+		g_sapp_state.wl.ime_pending_preedit_cursor_beg = cursor_begin
+		g_sapp_state.wl.ime_pending_preedit_cursor_end = cursor_end
+		g_sapp_state.wl.ime_has_pending_preedit = true
+	}
+
+	fn wl_text_input_handle_commit_string(_data voidptr, _text_input &C.zwp_text_input_v3, text &char) {
+		if g_sapp_state.wl.ime_pending_commit != unsafe { nil } {
+			unsafe { C.free(g_sapp_state.wl.ime_pending_commit) }
+		}
+		src := if text != unsafe { nil } { text } else { c'' }
+		g_sapp_state.wl.ime_pending_commit = unsafe { C.strdup(src) }
+		g_sapp_state.wl.ime_has_pending_commit = true
+	}
+
+	fn wl_text_input_handle_delete_surrounding_text(_data voidptr, _text_input &C.zwp_text_input_v3, _before_length u32, _after_length u32) {
+	}
+
+	fn wl_text_input_handle_done(_data voidptr, _text_input &C.zwp_text_input_v3, serial u32) {
+		if g_sapp_state.wl.ime_has_pending_commit && g_sapp_state.wl.ime_pending_commit != unsafe { nil } {
+			commit_len := int(unsafe { C.strlen(g_sapp_state.wl.ime_pending_commit) })
+			if g_sapp_state.wl.ime_active_preedit && !g_sapp_state.wl.ime_has_pending_preedit {
+				g_sapp_state.wl.ime_active_preedit = false
+				wl_ime_emit(wl_ime_kind_clear, c'', 0, 0)
+			}
+			wl_ime_emit(wl_ime_kind_commit, g_sapp_state.wl.ime_pending_commit, 0, commit_len)
+		}
+		if g_sapp_state.wl.ime_has_pending_preedit {
+			preedit := if g_sapp_state.wl.ime_pending_preedit != unsafe { nil } {
+				g_sapp_state.wl.ime_pending_preedit
+			} else {
+				c''
+			}
+			preedit_len := int(unsafe { C.strlen(preedit) })
+			if preedit_len > 0 {
+				g_sapp_state.wl.ime_active_preedit = true
+				mut cursor := int(g_sapp_state.wl.ime_pending_preedit_cursor_beg)
+				mut sel_len := 0
+				if g_sapp_state.wl.ime_pending_preedit_cursor_beg >= 0
+					&& g_sapp_state.wl.ime_pending_preedit_cursor_end >= g_sapp_state.wl.ime_pending_preedit_cursor_beg {
+					sel_len = int(g_sapp_state.wl.ime_pending_preedit_cursor_end - g_sapp_state.wl.ime_pending_preedit_cursor_beg)
+				} else if cursor < 0 {
+					cursor = -1
+				}
+				wl_ime_emit(wl_ime_kind_preedit, preedit, cursor, sel_len)
+			} else if g_sapp_state.wl.ime_active_preedit {
+				g_sapp_state.wl.ime_active_preedit = false
+				wl_ime_emit(wl_ime_kind_clear, c'', 0, 0)
+			}
+		}
+		wl_ime_clear_pending()
+		if serial == g_sapp_state.wl.ime_commit_serial && g_sapp_state.wl.ime_focused
+			&& g_sapp_state.wl.ime_has_cursor_rect {
+			wl_text_input_apply_cursor_rect()
+			wl_text_input_commit()
+		}
+	}
+
+	fn wl_ensure_text_input() {
+		if g_sapp_state.wl.text_input == unsafe { nil }
+			&& g_sapp_state.wl.text_input_mgr != unsafe { nil }
+			&& g_sapp_state.wl.seat != unsafe { nil } {
+			g_sapp_state.wl.text_input = C.zwp_text_input_manager_v3_get_text_input(g_sapp_state.wl.text_input_mgr,
+				g_sapp_state.wl.seat)
+			if g_sapp_state.wl.text_input != unsafe { nil } {
+				C.zwp_text_input_v3_add_listener(g_sapp_state.wl.text_input,
+					voidptr(&wl_text_input_listener), unsafe { nil })
+			}
+		}
+	}
+
+	fn wl_set_ime_cursor_rect(x f32, y f32, width f32, height f32) {
+		if width > 0.0 && height > 0.0 {
+			g_sapp_state.wl.ime_has_cursor_rect = true
+			g_sapp_state.wl.ime_cursor_x = i32(x)
+			g_sapp_state.wl.ime_cursor_y = i32(y)
+			g_sapp_state.wl.ime_cursor_w = i32(width)
+			g_sapp_state.wl.ime_cursor_h = i32(height)
+			if g_sapp_state.wl.text_input != unsafe { nil } && g_sapp_state.wl.ime_focused {
+				if !g_sapp_state.wl.ime_enabled {
+					C.zwp_text_input_v3_enable(g_sapp_state.wl.text_input)
+					g_sapp_state.wl.ime_enabled = true
+				}
+				wl_text_input_apply_cursor_rect()
+				wl_text_input_commit()
+				if g_sapp_state.wl.display != unsafe { nil } {
+					C.wl_display_flush(g_sapp_state.wl.display)
+				}
+			}
+		} else {
+			g_sapp_state.wl.ime_has_cursor_rect = false
+			g_sapp_state.wl.ime_cursor_x = 0
+			g_sapp_state.wl.ime_cursor_y = 0
+			g_sapp_state.wl.ime_cursor_w = 0
+			g_sapp_state.wl.ime_cursor_h = 0
+		}
 	}
 
 	// === Registry listener callbacks ===
@@ -653,11 +971,45 @@ $if sokol_wayland ? {
 			} else if C.strcmp(iface, c'zxdg_decoration_manager_v1') == 0 {
 				g_sapp_state.wl.decoration_manager = &C.zxdg_decoration_manager_v1(C.wl_registry_bind(registry,
 					name, &C.zxdg_decoration_manager_v1_interface, 1))
+			} else if C.strcmp(iface, c'wl_output') == 0 {
+				bind_ver := if version < 2 { version } else { u32(2) }
+				out := &C.wl_output(C.wl_registry_bind(registry, name, &C.wl_output_interface,
+					bind_ver))
+				if out != unsafe { nil } {
+					for mut slot in g_sapp_state.wl.outputs {
+						if slot.output == unsafe { nil } {
+							slot.name = name
+							slot.output = out
+							slot.scale = 1
+							slot.entered = false
+							break
+						}
+					}
+					C.wl_output_add_listener(out, voidptr(&wl_output_listener), nil)
+				}
+			} else if C.strcmp(iface, c'zwp_text_input_manager_v3') == 0 {
+				g_sapp_state.wl.text_input_mgr = &C.zwp_text_input_manager_v3(C.wl_registry_bind(registry,
+					name, &C.zwp_text_input_manager_v3_interface, 1))
+				wl_ensure_text_input()
 			}
 		}
 	}
 
 	fn wl_registry_handle_global_remove(data voidptr, registry &C.wl_registry, name u32) {
+		for mut slot in g_sapp_state.wl.outputs {
+			if slot.output != unsafe { nil } && slot.name == name {
+				C.wl_output_destroy(slot.output)
+				slot.name = 0
+				slot.output = unsafe { nil }
+				slot.scale = 1
+				slot.entered = false
+				wl_refresh_output_scale()
+				if g_sapp_state.wl.scale_numerator == 0 {
+					wl_recompute_scale(true)
+				}
+				break
+			}
+		}
 	}
 
 	// === XDG surface / toplevel callbacks ===
@@ -691,32 +1043,8 @@ $if sokol_wayland ? {
 
 			g_sapp_state.wl.width = width
 			g_sapp_state.wl.height = height
+			wl_recompute_scale(false)
 
-			// Apply fractional scale if available and high_dpi is enabled
-			if g_sapp_state.wl.scale_numerator > 0 && g_sapp_state.desc.high_dpi {
-				g_sapp_state.wl.scale = f32(g_sapp_state.wl.scale_numerator) / 120.0
-				g_sapp_state.dpi_scale = if g_sapp_state.wl.viewport != unsafe { nil } {
-					f32(1.0)
-				} else {
-					g_sapp_state.wl.scale
-				}
-			}
-
-			g_sapp_state.wl.fb_width = int(f32(g_sapp_state.wl.width) * g_sapp_state.wl.scale)
-			g_sapp_state.wl.fb_height = int(f32(g_sapp_state.wl.height) * g_sapp_state.wl.scale)
-
-			g_sapp_state.window_width = width
-			g_sapp_state.window_height = height
-			g_sapp_state.framebuffer_width = g_sapp_state.wl.fb_width
-			g_sapp_state.framebuffer_height = g_sapp_state.wl.fb_height
-
-			if g_sapp_state.wl.egl_window != unsafe { nil } {
-				C.wl_egl_window_resize(g_sapp_state.wl.egl_window, g_sapp_state.wl.fb_width,
-					g_sapp_state.wl.fb_height, 0, 0)
-			}
-			if g_sapp_state.wl.viewport != unsafe { nil } {
-				C.wp_viewport_set_destination(g_sapp_state.wl.viewport, width, height)
-			}
 			if size_changed && !g_sapp_state.first_frame {
 				wl_app_event(.resized)
 			}
@@ -731,38 +1059,13 @@ $if sokol_wayland ? {
 
 	fn wl_fractional_scale_preferred_scale(data voidptr, fractional_scale &C.wp_fractional_scale_v1, scale u32) {
 		g_sapp_state.wl.scale_numerator = scale
-
-		if g_sapp_state.desc.high_dpi {
-			g_sapp_state.wl.scale = f32(scale) / 120.0
-			g_sapp_state.dpi_scale = if g_sapp_state.wl.viewport != unsafe { nil } {
-				f32(1.0)
-			} else {
-				g_sapp_state.wl.scale
-			}
-		} else {
-			g_sapp_state.wl.scale = 1.0
-			g_sapp_state.dpi_scale = 1.0
-		}
-
-		g_sapp_state.wl.fb_width = int(f32(g_sapp_state.wl.width) * g_sapp_state.wl.scale)
-		g_sapp_state.wl.fb_height = int(f32(g_sapp_state.wl.height) * g_sapp_state.wl.scale)
-		g_sapp_state.framebuffer_width = g_sapp_state.wl.fb_width
-		g_sapp_state.framebuffer_height = g_sapp_state.wl.fb_height
-
-		if g_sapp_state.wl.egl_window != unsafe { nil } {
-			C.wl_egl_window_resize(g_sapp_state.wl.egl_window, g_sapp_state.wl.fb_width,
-				g_sapp_state.wl.fb_height, 0, 0)
-		}
-		if g_sapp_state.wl.viewport != unsafe { nil } {
-			C.wp_viewport_set_destination(g_sapp_state.wl.viewport, g_sapp_state.wl.width,
-				g_sapp_state.wl.height)
-		}
+		wl_recompute_scale(true)
 	}
 
 	// === Data device callbacks (drag and drop) ===
 
 	fn wl_data_offer_offer(data voidptr, offer &C.wl_data_offer, mime_type &char) {
-		if C.strcmp(mime_type, c'text/uri-list') == 0 {
+		if unsafe { C.strcmp(mime_type, c'text/uri-list') } == 0 {
 			g_sapp_state.wl.data_offer = unsafe { offer }
 		}
 	}
@@ -844,7 +1147,7 @@ $if sokol_wayland ? {
 
 			mut line := C.strtok(&char(&buffer[0]), c'\r\n')
 			for line != unsafe { nil } && g_sapp_state.drop.num_files < g_sapp_state.drop.max_files {
-				if C.strlen(line) == 0 {
+				if unsafe { C.strlen(line) } == 0 {
 					line = C.strtok(unsafe { nil }, c'\r\n')
 					continue
 				}
@@ -948,6 +1251,27 @@ $if sokol_wayland ? {
 		voidptr(wl_fractional_scale_preferred_scale),
 	]!
 
+	const wl_output_listener = [
+		voidptr(wl_output_handle_geometry),
+		voidptr(wl_output_handle_mode),
+		voidptr(wl_output_handle_done),
+		voidptr(wl_output_handle_scale),
+	]!
+
+	const wl_surface_listener = [
+		voidptr(wl_surface_handle_enter),
+		voidptr(wl_surface_handle_leave),
+	]!
+
+	const wl_text_input_listener = [
+		voidptr(wl_text_input_handle_enter),
+		voidptr(wl_text_input_handle_leave),
+		voidptr(wl_text_input_handle_preedit_string),
+		voidptr(wl_text_input_handle_commit_string),
+		voidptr(wl_text_input_handle_delete_surrounding_text),
+		voidptr(wl_text_input_handle_done),
+	]!
+
 	const wl_data_offer_listener = [
 		voidptr(wl_data_offer_offer),
 		voidptr(wl_data_offer_source_actions),
@@ -996,18 +1320,52 @@ $if sokol_wayland ? {
 		}
 	}
 
+	fn wl_wake() {
+		wr := g_sapp_state.wl.wakeup_fd[1]
+		if wr >= 0 {
+			b := u8(1)
+			C.write(wr, &b, 1)
+		}
+	}
+
+	fn wl_init_wakeup_pipe() {
+		g_sapp_state.wl.wakeup_fd = [i32(-1), i32(-1)]!
+		if C.pipe(&g_sapp_state.wl.wakeup_fd[0]) == 0 {
+			for fd in g_sapp_state.wl.wakeup_fd {
+				flags := C.fcntl(fd, C.F_GETFL, voidptr(0))
+				if flags >= 0 {
+					C.fcntl(fd, C.F_SETFL, voidptr(uint(flags | C.O_NONBLOCK)))
+				}
+			}
+		} else {
+			g_sapp_state.wl.wakeup_fd = [i32(-1), i32(-1)]!
+		}
+	}
+
+	fn wl_close_wakeup_pipe() {
+		for i, fd in g_sapp_state.wl.wakeup_fd {
+			if fd >= 0 {
+				C.close(fd)
+				g_sapp_state.wl.wakeup_fd[i] = -1
+			}
+		}
+	}
+
 	pub fn wl_run(desc &Desc) {
 		sapp_init_state(desc)
 
-		// Initialize key repeat
+		// Initialize key repeat and wakeup pipe
 		g_sapp_state.wl.key_repeat_timer_fd = -1
 		g_sapp_state.wl.key_repeat_rate = 25
 		g_sapp_state.wl.key_repeat_delay = 600
+		g_sapp_state.wl.output_scale = 1
+		g_sapp_state.wl.wakeup_fd = [i32(-1), i32(-1)]!
 
 		// Connect to Wayland display
 		g_sapp_state.wl.display = C.wl_display_connect(unsafe { nil })
 		if g_sapp_state.wl.display == unsafe { nil } {
 			eprintln('sokol_app: failed to connect to Wayland display')
+			sapp_discard_state()
 			return
 		}
 
@@ -1020,11 +1378,16 @@ $if sokol_wayland ? {
 			|| g_sapp_state.wl.xdg_wm_base == unsafe { nil } {
 			eprintln('sokol_app: Wayland compositor or xdg_wm_base not available')
 			C.wl_display_disconnect(g_sapp_state.wl.display)
+			g_sapp_state.wl.display = unsafe { nil }
+			sapp_discard_state()
 			return
 		}
 
-		// Create surface
+		wl_init_wakeup_pipe()
+
+		// Create surface and listen for output scale changes
 		g_sapp_state.wl.surface = C.wl_compositor_create_surface(g_sapp_state.wl.compositor)
+		C.wl_surface_add_listener(g_sapp_state.wl.surface, voidptr(&wl_surface_listener), unsafe { nil })
 
 		// Initialize XKB
 		g_sapp_state.wl.xkb_context = C.xkb_context_new(xkb_context_no_flags)
@@ -1107,6 +1470,7 @@ $if sokol_wayland ? {
 		// Commit the surface to trigger initial configure
 		C.wl_surface_commit(g_sapp_state.wl.surface)
 		C.wl_display_roundtrip(g_sapp_state.wl.display)
+		wl_recompute_scale(false)
 
 		// Initialize EGL
 		sapp_egl_init_wayland()
@@ -1122,8 +1486,9 @@ $if sokol_wayland ? {
 		g_sapp_state.valid = true
 
 		// Main event loop
+		mut run_frame := true
 		for !g_sapp_state.quit_ordered {
-			C.wl_display_dispatch_pending(g_sapp_state.wl.display)
+			dispatched := C.wl_display_dispatch_pending(g_sapp_state.wl.display)
 
 			wl_handle_key_repeat()
 
@@ -1132,16 +1497,115 @@ $if sokol_wayland ? {
 				wl_app_event(.quit_requested)
 				if g_sapp_state.quit_requested {
 					g_sapp_state.quit_ordered = true
+					break
 				}
 			}
 
-			sapp_do_frame()
-
-			C.eglSwapBuffers(g_sapp_state.egl.display, g_sapp_state.egl.surface)
+			mut frame_start_ts := C.timespec{}
+			C.clock_gettime(clock_monotonic, &frame_start_ts)
+			if run_frame || !g_sapp_state.present_on_demand || g_sapp_state.present_requested
+				|| dispatched > 0 {
+				sapp_do_frame()
+				if !g_sapp_state.present_on_demand || g_sapp_state.present_requested {
+					C.eglSwapBuffers(g_sapp_state.egl.display, g_sapp_state.egl.surface)
+				}
+				g_sapp_state.present_requested = false
+			}
+			run_frame = false
 			C.wl_display_flush(g_sapp_state.wl.display)
+
+			if g_sapp_state.quit_ordered {
+				break
+			}
+			if g_sapp_state.quit_requested || g_sapp_state.present_requested {
+				run_frame = true
+				continue
+			}
+			if C.wl_display_prepare_read(g_sapp_state.wl.display) != 0 {
+				run_frame = true
+				continue
+			}
+			C.wl_display_flush(g_sapp_state.wl.display)
+
+			mut frame_end_ts := C.timespec{}
+			C.clock_gettime(clock_monotonic, &frame_end_ts)
+			elapsed_ms := (frame_end_ts.tv_sec - frame_start_ts.tv_sec) * 1000 +
+				(frame_end_ts.tv_nsec - frame_start_ts.tv_nsec) / 1000000
+			mut timeout_ms := i64(0)
+			if g_sapp_state.wl.frame_deadline_cb != unsafe { nil } {
+				s := g_sapp_state.wl.frame_deadline_cb()
+				if s < 0.0 {
+					timeout_ms = -1
+				} else {
+					timeout_ms = i64(s * 1000.0)
+					if timeout_ms < 0 {
+						timeout_ms = 0
+					}
+				}
+			} else if g_sapp_state.present_on_demand {
+				timeout_ms = -1
+			} else {
+				frame_ms := i64((1000.0 / 60.0) * f64(g_sapp_state.swap_interval))
+				timeout_ms = frame_ms - elapsed_ms
+				if timeout_ms < 0 {
+					timeout_ms = 0
+				}
+			}
+
+			mut fds := [3]C.pollfd{}
+			mut nfds := 0
+			fds[nfds].fd = C.wl_display_get_fd(g_sapp_state.wl.display)
+			fds[nfds].events = C.POLLIN
+			fds[nfds].revents = 0
+			wl_poll_idx := nfds
+			nfds++
+			mut wake_poll_idx := -1
+			if g_sapp_state.wl.wakeup_fd[0] >= 0 {
+				fds[nfds].fd = g_sapp_state.wl.wakeup_fd[0]
+				fds[nfds].events = C.POLLIN
+				fds[nfds].revents = 0
+				wake_poll_idx = nfds
+				nfds++
+			}
+			mut repeat_poll_idx := -1
+			if g_sapp_state.wl.key_repeat_timer_fd >= 0 && g_sapp_state.wl.key_repeat_keycode != 0 {
+				fds[nfds].fd = g_sapp_state.wl.key_repeat_timer_fd
+				fds[nfds].events = C.POLLIN
+				fds[nfds].revents = 0
+				repeat_poll_idx = nfds
+				nfds++
+			}
+
+			poll_rc := C.poll(&fds[0], u64(nfds), int(timeout_ms))
+			if poll_rc > 0 && (fds[wl_poll_idx].revents & (C.POLLERR | C.POLLHUP)) != 0 {
+				C.wl_display_cancel_read(g_sapp_state.wl.display)
+				g_sapp_state.quit_ordered = true
+				break
+			}
+			if poll_rc > 0 && (fds[wl_poll_idx].revents & C.POLLIN) != 0 {
+				C.wl_display_read_events(g_sapp_state.wl.display)
+				run_frame = true
+			} else {
+				C.wl_display_cancel_read(g_sapp_state.wl.display)
+			}
+			if wake_poll_idx >= 0 && (fds[wake_poll_idx].revents & C.POLLIN) != 0 {
+				run_frame = true
+			}
+			if repeat_poll_idx >= 0 && (fds[repeat_poll_idx].revents & C.POLLIN) != 0 {
+				run_frame = true
+			}
+			if poll_rc == 0 {
+				run_frame = true
+			}
+			if g_sapp_state.wl.wakeup_fd[0] >= 0 {
+				mut drain_buf := [256]u8{}
+				for C.read(g_sapp_state.wl.wakeup_fd[0], &drain_buf[0], uint(drain_buf.len)) > 0 {
+				}
+			}
 		}
 
 		sapp_call_cleanup()
+		wl_ime_clear_pending()
 
 		// Cleanup
 		sapp_egl_destroy()
@@ -1182,6 +1646,21 @@ $if sokol_wayland ? {
 		if g_sapp_state.wl.key_repeat_timer_fd >= 0 {
 			C.close(g_sapp_state.wl.key_repeat_timer_fd)
 			g_sapp_state.wl.key_repeat_timer_fd = -1
+		}
+		wl_close_wakeup_pipe()
+		if g_sapp_state.wl.text_input != unsafe { nil } {
+			C.zwp_text_input_v3_destroy(g_sapp_state.wl.text_input)
+			g_sapp_state.wl.text_input = unsafe { nil }
+		}
+		if g_sapp_state.wl.text_input_mgr != unsafe { nil } {
+			C.zwp_text_input_manager_v3_destroy(g_sapp_state.wl.text_input_mgr)
+			g_sapp_state.wl.text_input_mgr = unsafe { nil }
+		}
+		for mut slot in g_sapp_state.wl.outputs {
+			if slot.output != unsafe { nil } {
+				C.wl_output_destroy(slot.output)
+				slot.output = unsafe { nil }
+			}
 		}
 		if g_sapp_state.wl.locked_pointer != unsafe { nil } {
 			C.zwp_locked_pointer_v1_destroy(g_sapp_state.wl.locked_pointer)

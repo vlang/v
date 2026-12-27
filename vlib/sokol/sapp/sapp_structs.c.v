@@ -297,6 +297,10 @@ pub mut:
 	window_height      int                         // current window- and framebuffer height in pixels, always valid
 	framebuffer_width  int                         // = window_width * dpi_scale
 	framebuffer_height int                         // = window_height * dpi_scale
+	ime_kind           int                         // IME update kind: 0=preedit, 1=commit, 2=clear
+	ime_text           &char = unsafe { nil } // UTF-8 IME text payload (valid during event callback)
+	ime_cursor         int // byte cursor offset within IME preedit text
+	ime_length         int // byte length of IME preedit selection or committed text
 }
 
 pub type Event = C.sapp_event

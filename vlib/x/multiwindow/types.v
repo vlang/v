@@ -65,6 +65,7 @@ pub enum InputEventKind {
 	quit_requested
 	clipboard_pasted
 	files_dropped
+	ime
 }
 
 // QueuedEventKind identifies one of the four canonical delivery families.

@@ -166,3 +166,15 @@ fn C.sapp_android_get_native_activity() voidptr
 
 // V-specific: read RGBA pixels from the active backend framebuffer
 fn C.v_sapp_read_rgba_pixels(x int, y int, width int, height int, pixels charptr) int
+
+// On-demand presentation, idle polling, Wayland handle queries, and IME cursor hooks
+pub type FnFrameDeadline = fn () f64
+
+fn C.sapp_set_present_on_demand(enabled bool) bool
+fn C.sapp_request_present()
+fn C.sapp_set_frame_deadline_cb(cb FnFrameDeadline)
+fn C.sapp_wake()
+fn C.sapp_is_wayland_active() bool
+fn C.sapp_wl_get_display() voidptr
+fn C.sapp_wl_get_surface() voidptr
+fn C.sapp_set_ime_cursor_rect(x f32, y f32, width f32, height f32)

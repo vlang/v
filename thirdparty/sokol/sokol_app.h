@@ -1430,6 +1430,7 @@ typedef enum sapp_event_type {
   SAPP_EVENTTYPE_QUIT_REQUESTED,
   SAPP_EVENTTYPE_CLIPBOARD_PASTED,
   SAPP_EVENTTYPE_FILES_DROPPED,
+  SAPP_EVENTTYPE_IME,
   _SAPP_EVENTTYPE_NUM,
   _SAPP_EVENTTYPE_FORCE_U32 = 0x7FFFFFFF
 } sapp_event_type;
@@ -1676,6 +1677,10 @@ typedef struct sapp_event {
   int window_height;
   int framebuffer_width;  // = window_width * dpi_scale
   int framebuffer_height; // = window_height * dpi_scale
+  int ime_kind;
+  const char *ime_text;
+  int ime_cursor;
+  int ime_length;
 } sapp_event;
 
 /*
@@ -2500,6 +2505,12 @@ SOKOL_APP_API_DECL const void *sapp_x11_get_display(void);
 /* Android: get native activity handle */
 SOKOL_APP_API_DECL const void *sapp_android_get_native_activity(void);
 
+/* Wayland / IME helpers */
+SOKOL_APP_API_DECL bool sapp_is_wayland_active(void);
+SOKOL_APP_API_DECL const void *sapp_wl_get_display(void);
+SOKOL_APP_API_DECL const void *sapp_wl_get_surface(void);
+SOKOL_APP_API_DECL void sapp_set_ime_cursor_rect(float x, float y, float w, float h);
+
 #ifdef __cplusplus
 } /* extern "C" */
 
@@ -2846,6 +2857,8 @@ struct wp_fractional_scale_manager_v1;
 struct wp_fractional_scale_v1;
 struct zxdg_decoration_manager_v1;
 struct zxdg_toplevel_decoration_v1;
+struct zwp_text_input_manager_v3;
+struct zwp_text_input_v3;
 
 // interface forward declarations
 extern const struct wl_interface wl_compositor_interface;
@@ -2862,6 +2875,7 @@ extern const struct wl_interface wp_cursor_shape_manager_v1_interface;
 extern const struct wl_interface wp_fractional_scale_manager_v1_interface;
 extern const struct wl_interface wp_viewporter_interface;
 extern const struct wl_interface zxdg_decoration_manager_v1_interface;
+extern const struct wl_interface zwp_text_input_manager_v3_interface;
 #endif
 #if defined(_SAPP_EGL)
 #include <EGL/egl.h>
@@ -2871,6 +2885,7 @@ extern const struct wl_interface zxdg_decoration_manager_v1_interface;
 #include "fractional-scale-v1-client-protocol.h"
 #include "pointer-constraints-unstable-v1-client-protocol.h"
 #include "relative-pointer-unstable-v1-client-protocol.h"
+#include "text-input-unstable-v3-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
@@ -3602,6 +3617,13 @@ typedef struct {
 
 #if defined(_SAPP_WAYLAND)
 typedef struct {
+  uint32_t name;
+  struct wl_output *output;
+  int32_t scale;
+  bool entered;
+} _sapp_wl_output_t;
+
+typedef struct {
   // Core Wayland objects
   struct wl_display *display;
   struct wl_registry *registry;
@@ -3643,10 +3665,31 @@ typedef struct {
   struct wp_fractional_scale_manager_v1 *fractional_scale_manager;
   struct wp_fractional_scale_v1 *fractional_scale;
   uint32_t scale_numerator; // e.g., 120 for 1.2x scale
+  int32_t output_scale;
+  _sapp_wl_output_t outputs[8];
 
   // Viewporter (for fractional scaling)
   struct wp_viewporter *viewporter;
   struct wp_viewport *viewport;
+
+  // Text input (IME)
+  struct zwp_text_input_manager_v3 *text_input_manager;
+  struct zwp_text_input_v3 *text_input;
+  bool ime_focused;
+  bool ime_enabled;
+  bool ime_has_cursor_rect;
+  int32_t ime_cursor_x;
+  int32_t ime_cursor_y;
+  int32_t ime_cursor_w;
+  int32_t ime_cursor_h;
+  bool ime_active_preedit;
+  bool ime_has_pending_preedit;
+  char *ime_pending_preedit;
+  int32_t ime_pending_preedit_cursor_begin;
+  int32_t ime_pending_preedit_cursor_end;
+  bool ime_has_pending_commit;
+  char *ime_pending_commit;
+  uint32_t ime_commit_serial;
 
   // Decorations
   struct zxdg_decoration_manager_v1 *decoration_manager;
@@ -3688,6 +3731,10 @@ typedef struct {
   uint32_t key_repeat_delay;
   int key_repeat_timer_fd;
   xkb_keycode_t key_repeat_keycode;
+
+  // Idle wakeup pipe and frame deadline callback
+  int wakeup_fd[2];
+  double (*frame_deadline_cb)(void);
 } _sapp_wl_t;
 #endif // _SAPP_WAYLAND
 
@@ -15649,6 +15696,9 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
 #include "cursor-shape-v1-client-protocol.h"
 #include "cursor-shape-v1-protocol.c"
 
+#include "text-input-unstable-v3-client-protocol.h"
+#include "text-input-unstable-v3-protocol.c"
+
 // XDG Shell protocol stubs (simplified)
 // XDG shell protocol functions are now provided by xdg-shell-client-protocol.h
 
@@ -16194,7 +16244,8 @@ static void _sapp_wl_pointer_handle_enter(void *data,
   // Convert to framebuffer space to match rendering coordinates
   float x = wl_fixed_to_double(sx);
   float y = wl_fixed_to_double(sy);
-  if (_sapp.wl.viewport && _sapp.wl.scale > 1.0f) {
+  if (_sapp.wl.scale > 0.0f && _sapp.wl.scale != 1.0f &&
+      (_sapp.wl.viewport || _sapp.wl.output_scale > 1)) {
     x *= _sapp.wl.scale;
     y *= _sapp.wl.scale;
   }
@@ -16232,7 +16283,8 @@ static void _sapp_wl_pointer_handle_motion(void *data,
   // Convert to framebuffer space to match rendering coordinates
   float new_x = wl_fixed_to_double(sx);
   float new_y = wl_fixed_to_double(sy);
-  if (_sapp.wl.viewport && _sapp.wl.scale > 1.0f) {
+  if (_sapp.wl.scale > 0.0f && _sapp.wl.scale != 1.0f &&
+      (_sapp.wl.viewport || _sapp.wl.output_scale > 1)) {
     new_x *= _sapp.wl.scale;
     new_y *= _sapp.wl.scale;
   }
@@ -16363,6 +16415,373 @@ static void _sapp_wl_pointer_handle_axis_relative_direction(
   // Relative direction of scrolling
 }
 
+static float _sapp_wl_effective_scale(void) {
+  if (!_sapp.desc.high_dpi) {
+    return 1.0f;
+  }
+  if (_sapp.wl.scale_numerator > 0) {
+    return (float)_sapp.wl.scale_numerator / 120.0f;
+  }
+  if (_sapp.wl.output_scale > 1) {
+    return (float)_sapp.wl.output_scale;
+  }
+  return 1.0f;
+}
+
+static void _sapp_wl_refresh_output_scale(void) {
+  int32_t best_entered = 0;
+  int32_t best_any = 1;
+  for (int i = 0; i < 8; i++) {
+    if (_sapp.wl.outputs[i].output) {
+      if (_sapp.wl.outputs[i].scale > best_any) {
+        best_any = _sapp.wl.outputs[i].scale;
+      }
+      if (_sapp.wl.outputs[i].entered && _sapp.wl.outputs[i].scale > best_entered) {
+        best_entered = _sapp.wl.outputs[i].scale;
+      }
+    }
+  }
+  _sapp.wl.output_scale = (best_entered > 0) ? best_entered : best_any;
+}
+
+static void _sapp_wl_recompute_scale(bool emit_resize) {
+  const int prev_fb_w = _sapp.wl.fb_width;
+  const int prev_fb_h = _sapp.wl.fb_height;
+  const float scale = _sapp_wl_effective_scale();
+  _sapp.wl.scale = scale;
+  _sapp.dpi_scale = scale;
+
+  if (_sapp.wl.width > 0 && _sapp.wl.height > 0) {
+    _sapp.wl.fb_width = (int)(_sapp.wl.width * scale + 0.5f);
+    _sapp.wl.fb_height = (int)(_sapp.wl.height * scale + 0.5f);
+    if (_sapp.wl.fb_width < 1) {
+      _sapp.wl.fb_width = 1;
+    }
+    if (_sapp.wl.fb_height < 1) {
+      _sapp.wl.fb_height = 1;
+    }
+    _sapp.window_width = _sapp.wl.width;
+    _sapp.window_height = _sapp.wl.height;
+    _sapp.framebuffer_width = _sapp.wl.fb_width;
+    _sapp.framebuffer_height = _sapp.wl.fb_height;
+    if (_sapp.wl.egl_window) {
+      wl_egl_window_resize(_sapp.wl.egl_window, _sapp.wl.fb_width,
+                           _sapp.wl.fb_height, 0, 0);
+    }
+    if (_sapp.wl.viewport) {
+      wp_viewport_set_destination(_sapp.wl.viewport, _sapp.wl.width,
+                                  _sapp.wl.height);
+    } else if (_sapp.wl.surface) {
+      int32_t buf_scale = (int32_t)(scale + 0.5f);
+      if (buf_scale < 1) {
+        buf_scale = 1;
+      }
+      wl_surface_set_buffer_scale(_sapp.wl.surface, buf_scale);
+    }
+  }
+  if (emit_resize && !_sapp.first_frame &&
+      (prev_fb_w != _sapp.wl.fb_width || prev_fb_h != _sapp.wl.fb_height)) {
+    _sapp_wl_app_event(SAPP_EVENTTYPE_RESIZED);
+  }
+}
+
+static void _sapp_wl_output_handle_geometry(void *data, struct wl_output *output,
+                                            int32_t x, int32_t y, int32_t phys_w,
+                                            int32_t phys_h, int32_t subpixel,
+                                            const char *make, const char *model,
+                                            int32_t transform) {
+  (void)data;
+  (void)output;
+  (void)x;
+  (void)y;
+  (void)phys_w;
+  (void)phys_h;
+  (void)subpixel;
+  (void)make;
+  (void)model;
+  (void)transform;
+}
+
+static void _sapp_wl_output_handle_mode(void *data, struct wl_output *output,
+                                        uint32_t flags, int32_t width,
+                                        int32_t height, int32_t refresh) {
+  (void)data;
+  (void)output;
+  (void)flags;
+  (void)width;
+  (void)height;
+  (void)refresh;
+}
+
+static void _sapp_wl_output_handle_done(void *data, struct wl_output *output) {
+  (void)data;
+  (void)output;
+  _sapp_wl_refresh_output_scale();
+  if (_sapp.wl.scale_numerator == 0) {
+    _sapp_wl_recompute_scale(true);
+  }
+}
+
+static void _sapp_wl_output_handle_scale(void *data, struct wl_output *output,
+                                         int32_t factor) {
+  (void)data;
+  for (int i = 0; i < 8; i++) {
+    if (_sapp.wl.outputs[i].output == output) {
+      _sapp.wl.outputs[i].scale = (factor > 0) ? factor : 1;
+      break;
+    }
+  }
+  _sapp_wl_refresh_output_scale();
+  if (_sapp.wl.scale_numerator == 0) {
+    _sapp_wl_recompute_scale(true);
+  }
+}
+
+static const struct wl_output_listener _sapp_wl_output_listener = {
+    .geometry = _sapp_wl_output_handle_geometry,
+    .mode = _sapp_wl_output_handle_mode,
+    .done = _sapp_wl_output_handle_done,
+    .scale = _sapp_wl_output_handle_scale,
+};
+
+static void _sapp_wl_surface_handle_enter(void *data, struct wl_surface *surface,
+                                          struct wl_output *output) {
+  (void)data;
+  (void)surface;
+  for (int i = 0; i < 8; i++) {
+    if (_sapp.wl.outputs[i].output == output) {
+      _sapp.wl.outputs[i].entered = true;
+      break;
+    }
+  }
+  _sapp_wl_refresh_output_scale();
+  if (_sapp.wl.scale_numerator == 0) {
+    _sapp_wl_recompute_scale(true);
+  }
+}
+
+static void _sapp_wl_surface_handle_leave(void *data, struct wl_surface *surface,
+                                          struct wl_output *output) {
+  (void)data;
+  (void)surface;
+  for (int i = 0; i < 8; i++) {
+    if (_sapp.wl.outputs[i].output == output) {
+      _sapp.wl.outputs[i].entered = false;
+      break;
+    }
+  }
+  _sapp_wl_refresh_output_scale();
+  if (_sapp.wl.scale_numerator == 0) {
+    _sapp_wl_recompute_scale(true);
+  }
+}
+
+static const struct wl_surface_listener _sapp_wl_surface_listener = {
+    .enter = _sapp_wl_surface_handle_enter,
+    .leave = _sapp_wl_surface_handle_leave,
+};
+
+static void _sapp_wl_ime_clear_pending(void) {
+  if (_sapp.wl.ime_pending_preedit) {
+    free(_sapp.wl.ime_pending_preedit);
+    _sapp.wl.ime_pending_preedit = NULL;
+  }
+  _sapp.wl.ime_has_pending_preedit = false;
+  _sapp.wl.ime_pending_preedit_cursor_begin = 0;
+  _sapp.wl.ime_pending_preedit_cursor_end = 0;
+  if (_sapp.wl.ime_pending_commit) {
+    free(_sapp.wl.ime_pending_commit);
+    _sapp.wl.ime_pending_commit = NULL;
+  }
+  _sapp.wl.ime_has_pending_commit = false;
+}
+
+static void _sapp_wl_ime_emit(int kind, const char *text, int cursor, int length) {
+  if (!_sapp_events_enabled()) {
+    return;
+  }
+  _sapp_init_event(SAPP_EVENTTYPE_IME);
+  _sapp.event.ime_kind = kind;
+  _sapp.event.ime_text = text ? text : "";
+  _sapp.event.ime_cursor = cursor;
+  _sapp.event.ime_length = length;
+  _sapp_call_event(&_sapp.event);
+}
+
+static void _sapp_wl_text_input_commit(void) {
+  if (!_sapp.wl.text_input) {
+    return;
+  }
+  zwp_text_input_v3_commit(_sapp.wl.text_input);
+  _sapp.wl.ime_commit_serial++;
+}
+
+static void _sapp_wl_text_input_apply_cursor_rect(void) {
+  if (!_sapp.wl.text_input || !_sapp.wl.ime_has_cursor_rect) {
+    return;
+  }
+  int32_t x = _sapp.wl.ime_cursor_x;
+  int32_t y = _sapp.wl.ime_cursor_y;
+  int32_t w = _sapp.wl.ime_cursor_w;
+  int32_t h = _sapp.wl.ime_cursor_h;
+  if (x < 0) x = 0;
+  if (y < 0) y = 0;
+  if (w < 1) w = 1;
+  if (h < 1) h = 1;
+  zwp_text_input_v3_set_cursor_rectangle(_sapp.wl.text_input, x, y, w, h);
+}
+
+static void _sapp_wl_text_input_handle_enter(
+    void *data, struct zwp_text_input_v3 *text_input, struct wl_surface *surface) {
+  (void)data;
+  if (surface != _sapp.wl.surface) {
+    return;
+  }
+  _sapp.wl.ime_focused = true;
+  zwp_text_input_v3_enable(text_input);
+  _sapp.wl.ime_enabled = true;
+  _sapp_wl_text_input_apply_cursor_rect();
+  _sapp_wl_text_input_commit();
+}
+
+static void _sapp_wl_text_input_handle_leave(
+    void *data, struct zwp_text_input_v3 *text_input, struct wl_surface *surface) {
+  (void)data;
+  if (surface && surface != _sapp.wl.surface) {
+    return;
+  }
+  _sapp.wl.ime_focused = false;
+  _sapp.wl.ime_enabled = false;
+  _sapp_wl_ime_clear_pending();
+  if (_sapp.wl.ime_active_preedit) {
+    _sapp.wl.ime_active_preedit = false;
+    _sapp_wl_ime_emit(2, "", 0, 0);
+  }
+  zwp_text_input_v3_disable(text_input);
+  _sapp_wl_text_input_commit();
+}
+
+static void _sapp_wl_text_input_handle_preedit_string(
+    void *data, struct zwp_text_input_v3 *text_input, const char *text,
+    int32_t cursor_begin, int32_t cursor_end) {
+  (void)data;
+  (void)text_input;
+  if (_sapp.wl.ime_pending_preedit) {
+    free(_sapp.wl.ime_pending_preedit);
+  }
+  _sapp.wl.ime_pending_preedit = strdup(text ? text : "");
+  _sapp.wl.ime_pending_preedit_cursor_begin = cursor_begin;
+  _sapp.wl.ime_pending_preedit_cursor_end = cursor_end;
+  _sapp.wl.ime_has_pending_preedit = true;
+}
+
+static void _sapp_wl_text_input_handle_commit_string(
+    void *data, struct zwp_text_input_v3 *text_input, const char *text) {
+  (void)data;
+  (void)text_input;
+  if (_sapp.wl.ime_pending_commit) {
+    free(_sapp.wl.ime_pending_commit);
+  }
+  _sapp.wl.ime_pending_commit = strdup(text ? text : "");
+  _sapp.wl.ime_has_pending_commit = true;
+}
+
+static void _sapp_wl_text_input_handle_delete_surrounding_text(
+    void *data, struct zwp_text_input_v3 *text_input, uint32_t before_length,
+    uint32_t after_length) {
+  (void)data;
+  (void)text_input;
+  (void)before_length;
+  (void)after_length;
+}
+
+static void _sapp_wl_text_input_handle_done(
+    void *data, struct zwp_text_input_v3 *text_input, uint32_t serial) {
+  (void)data;
+  (void)text_input;
+  if (_sapp.wl.ime_has_pending_commit && _sapp.wl.ime_pending_commit) {
+    const int commit_len = (int)strlen(_sapp.wl.ime_pending_commit);
+    if (_sapp.wl.ime_active_preedit && !_sapp.wl.ime_has_pending_preedit) {
+      _sapp.wl.ime_active_preedit = false;
+      _sapp_wl_ime_emit(2, "", 0, 0);
+    }
+    _sapp_wl_ime_emit(1, _sapp.wl.ime_pending_commit, 0, commit_len);
+  }
+  if (_sapp.wl.ime_has_pending_preedit) {
+    const char *preedit = _sapp.wl.ime_pending_preedit ? _sapp.wl.ime_pending_preedit : "";
+    const int preedit_len = (int)strlen(preedit);
+    if (preedit_len > 0) {
+      _sapp.wl.ime_active_preedit = true;
+      int cursor = (int)_sapp.wl.ime_pending_preedit_cursor_begin;
+      int sel_len = 0;
+      if (_sapp.wl.ime_pending_preedit_cursor_begin >= 0 &&
+          _sapp.wl.ime_pending_preedit_cursor_end >= _sapp.wl.ime_pending_preedit_cursor_begin) {
+        sel_len = (int)(_sapp.wl.ime_pending_preedit_cursor_end -
+                        _sapp.wl.ime_pending_preedit_cursor_begin);
+      } else if (cursor < 0) {
+        cursor = -1;
+      }
+      _sapp_wl_ime_emit(0, preedit, cursor, sel_len);
+    } else if (_sapp.wl.ime_active_preedit) {
+      _sapp.wl.ime_active_preedit = false;
+      _sapp_wl_ime_emit(2, "", 0, 0);
+    }
+  }
+  _sapp_wl_ime_clear_pending();
+  if (serial == _sapp.wl.ime_commit_serial && _sapp.wl.ime_focused &&
+      _sapp.wl.ime_has_cursor_rect) {
+    _sapp_wl_text_input_apply_cursor_rect();
+    _sapp_wl_text_input_commit();
+  }
+}
+
+static const struct zwp_text_input_v3_listener _sapp_wl_text_input_listener = {
+    .enter = _sapp_wl_text_input_handle_enter,
+    .leave = _sapp_wl_text_input_handle_leave,
+    .preedit_string = _sapp_wl_text_input_handle_preedit_string,
+    .commit_string = _sapp_wl_text_input_handle_commit_string,
+    .delete_surrounding_text = _sapp_wl_text_input_handle_delete_surrounding_text,
+    .done = _sapp_wl_text_input_handle_done,
+};
+
+static void _sapp_wl_ensure_text_input(void) {
+  if (!_sapp.wl.text_input && _sapp.wl.text_input_manager && _sapp.wl.seat) {
+    _sapp.wl.text_input = zwp_text_input_manager_v3_get_text_input(
+        _sapp.wl.text_input_manager, _sapp.wl.seat);
+    if (_sapp.wl.text_input) {
+      zwp_text_input_v3_add_listener(_sapp.wl.text_input,
+                                     &_sapp_wl_text_input_listener, NULL);
+    }
+  }
+}
+
+static void _sapp_wl_set_ime_cursor_rect(float x, float y, float w, float h) {
+  if (w > 0.0f && h > 0.0f) {
+    _sapp.wl.ime_has_cursor_rect = true;
+    _sapp.wl.ime_cursor_x = (int32_t)x;
+    _sapp.wl.ime_cursor_y = (int32_t)y;
+    _sapp.wl.ime_cursor_w = (int32_t)w;
+    _sapp.wl.ime_cursor_h = (int32_t)h;
+    if (_sapp.wl.text_input && _sapp.wl.ime_focused) {
+      if (!_sapp.wl.ime_enabled) {
+        zwp_text_input_v3_enable(_sapp.wl.text_input);
+        _sapp.wl.ime_enabled = true;
+      }
+      _sapp_wl_text_input_apply_cursor_rect();
+      _sapp_wl_text_input_commit();
+      if (_sapp.wl.display) {
+        wl_display_flush(_sapp.wl.display);
+      }
+    }
+  } else {
+    _sapp.wl.ime_has_cursor_rect = false;
+    _sapp.wl.ime_cursor_x = 0;
+    _sapp.wl.ime_cursor_y = 0;
+    _sapp.wl.ime_cursor_w = 0;
+    _sapp.wl.ime_cursor_h = 0;
+  }
+}
+
 // Seat listener implementation
 static const struct wl_seat_listener _sapp_wl_seat_listener = {
     .capabilities = _sapp_wl_seat_handle_capabilities,
@@ -16436,6 +16855,7 @@ static void _sapp_wl_seat_handle_capabilities(void *data, struct wl_seat *seat,
     wl_touch_destroy(_sapp.wl.touch);
     _sapp.wl.touch = NULL;
   }
+  _sapp_wl_ensure_text_input();
 }
 
 static void _sapp_wl_seat_handle_name(void *data, struct wl_seat *seat,
@@ -16492,6 +16912,27 @@ _sapp_wl_registry_handle_global(void *data, struct wl_registry *registry,
     wl->decoration_manager =
         (struct zxdg_decoration_manager_v1 *)wl_registry_bind(
             registry, name, &zxdg_decoration_manager_v1_interface, 1);
+  } else if (strcmp(interface, "wl_output") == 0) {
+    uint32_t bind_ver = (version < 2) ? version : 2;
+    struct wl_output *out = (struct wl_output *)wl_registry_bind(
+        registry, name, &wl_output_interface, bind_ver);
+    if (out) {
+      for (int i = 0; i < 8; i++) {
+        if (!wl->outputs[i].output) {
+          wl->outputs[i].name = name;
+          wl->outputs[i].output = out;
+          wl->outputs[i].scale = 1;
+          wl->outputs[i].entered = false;
+          break;
+        }
+      }
+      wl_output_add_listener(out, &_sapp_wl_output_listener, NULL);
+    }
+  } else if (strcmp(interface, "zwp_text_input_manager_v3") == 0) {
+    wl->text_input_manager =
+        (struct zwp_text_input_manager_v3 *)wl_registry_bind(
+            registry, name, &zwp_text_input_manager_v3_interface, 1);
+    _sapp_wl_ensure_text_input();
   }
 }
 
@@ -16500,8 +16941,20 @@ _sapp_wl_registry_handle_global_remove(void *data, struct wl_registry *registry,
                                        uint32_t name) {
   (void)data;
   (void)registry;
-  (void)name;
-  // Handle removal if needed
+  for (int i = 0; i < 8; i++) {
+    if (_sapp.wl.outputs[i].output && _sapp.wl.outputs[i].name == name) {
+      wl_output_destroy(_sapp.wl.outputs[i].output);
+      _sapp.wl.outputs[i].name = 0;
+      _sapp.wl.outputs[i].output = NULL;
+      _sapp.wl.outputs[i].scale = 1;
+      _sapp.wl.outputs[i].entered = false;
+      _sapp_wl_refresh_output_scale();
+      if (_sapp.wl.scale_numerator == 0) {
+        _sapp_wl_recompute_scale(true);
+      }
+      break;
+    }
+  }
 }
 
 // Data offer listener for drag-and-drop
@@ -16760,33 +17213,7 @@ static void _sapp_wl_xdg_toplevel_configure(void *data,
 
     _sapp.wl.width = width;
     _sapp.wl.height = height;
-
-    // Apply fractional scale if available and high_dpi is enabled
-    if (_sapp.wl.scale_numerator > 0 && _sapp.desc.high_dpi) {
-      _sapp.wl.scale = (float)_sapp.wl.scale_numerator / 120.0f;
-      // When using viewport, report dpi_scale as 1.0 since we're rendering at
-      // scaled resolution
-      _sapp.dpi_scale = _sapp.wl.viewport ? 1.0f : _sapp.wl.scale;
-    }
-
-    _sapp.wl.fb_width = (int)(_sapp.wl.width * _sapp.wl.scale);
-    _sapp.wl.fb_height = (int)(_sapp.wl.height * _sapp.wl.scale);
-
-    // Update the public API values
-    _sapp.window_width = width;
-    _sapp.window_height = height;
-    _sapp.framebuffer_width = _sapp.wl.fb_width;
-    _sapp.framebuffer_height = _sapp.wl.fb_height;
-
-    if (_sapp.wl.egl_window) {
-      wl_egl_window_resize(_sapp.wl.egl_window, _sapp.wl.fb_width,
-                           _sapp.wl.fb_height, 0, 0);
-    }
-
-    // Update viewport destination when window size changes
-    if (_sapp.wl.viewport) {
-      wp_viewport_set_destination(_sapp.wl.viewport, width, height);
-    }
+    _sapp_wl_recompute_scale(false);
 
     // Emit resize event if size changed and not first frame
     if (size_changed && !_sapp.first_frame) {
@@ -16819,35 +17246,7 @@ static void _sapp_wl_fractional_scale_preferred_scale(
   (void)fractional_scale;
 
   _sapp.wl.scale_numerator = scale;
-
-  // Only apply fractional scale if high_dpi is enabled
-  if (_sapp.desc.high_dpi) {
-    _sapp.wl.scale = (float)scale / 120.0f;
-    // When using viewport, report dpi_scale as 1.0 since we're rendering at
-    // scaled resolution The scale is baked into the framebuffer dimensions
-    // already
-    _sapp.dpi_scale = _sapp.wl.viewport ? 1.0f : _sapp.wl.scale;
-  } else {
-    _sapp.wl.scale = 1.0f;
-    _sapp.dpi_scale = 1.0f;
-  }
-
-  // Recalculate framebuffer size
-  _sapp.wl.fb_width = (int)(_sapp.wl.width * _sapp.wl.scale);
-  _sapp.wl.fb_height = (int)(_sapp.wl.height * _sapp.wl.scale);
-  _sapp.framebuffer_width = _sapp.wl.fb_width;
-  _sapp.framebuffer_height = _sapp.wl.fb_height;
-
-  if (_sapp.wl.egl_window) {
-    wl_egl_window_resize(_sapp.wl.egl_window, _sapp.wl.fb_width,
-                         _sapp.wl.fb_height, 0, 0);
-  }
-
-  // Update viewport destination size when scale changes
-  if (_sapp.wl.viewport) {
-    wp_viewport_set_destination(_sapp.wl.viewport, _sapp.wl.width,
-                                _sapp.wl.height);
-  }
+  _sapp_wl_recompute_scale(true);
 }
 
 static const struct wp_fractional_scale_v1_listener
@@ -16871,10 +17270,14 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
 
   _sapp_init_state(desc);
 
-  // Initialize key repeat
+  // Initialize key repeat and idle wakeup pipe
   _sapp.wl.key_repeat_timer_fd = -1;
   _sapp.wl.key_repeat_rate = 25;
   _sapp.wl.key_repeat_delay = 600;
+  _sapp.wl.output_scale = 1;
+  _sapp.wl.wakeup_fd[0] = -1;
+  _sapp.wl.wakeup_fd[1] = -1;
+  _sapp.wl.frame_deadline_cb = 0;
 
   // Connect to Wayland display
   _sapp.wl.display = wl_display_connect(NULL);
@@ -16892,8 +17295,21 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
     _SAPP_PANIC(LINUX_WAYLAND_NO_REQUIRED_PROTOCOLS);
   }
 
-  // Create surface
+  if (pipe(_sapp.wl.wakeup_fd) == 0) {
+    for (int i = 0; i < 2; i++) {
+      int flags = fcntl(_sapp.wl.wakeup_fd[i], F_GETFL, 0);
+      if (flags >= 0) {
+        fcntl(_sapp.wl.wakeup_fd[i], F_SETFL, flags | O_NONBLOCK);
+      }
+    }
+  } else {
+    _sapp.wl.wakeup_fd[0] = -1;
+    _sapp.wl.wakeup_fd[1] = -1;
+  }
+
+  // Create surface and listen for output scale changes
   _sapp.wl.surface = wl_compositor_create_surface(_sapp.wl.compositor);
+  wl_surface_add_listener(_sapp.wl.surface, &_sapp_wl_surface_listener, NULL);
 
   // Initialize XKB
   _sapp.wl.xkb_context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -16987,6 +17403,7 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
   // Wait for the first configure event
   // The fractional scale event will be processed during the main event loop
   wl_display_roundtrip(_sapp.wl.display);
+  _sapp_wl_recompute_scale(false);
 
 // Initialize EGL
 #if defined(_SAPP_EGL)
@@ -17006,8 +17423,10 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
   // _sapp_frame() handles first-frame init via the _sapp.first_frame flag.
 
   // Main event loop
+  bool run_frame = true;
   while (!_sapp.quit_ordered) {
-    wl_display_dispatch_pending(_sapp.wl.display);
+    _sapp_timing_measure(&_sapp.timing);
+    const int dispatched = wl_display_dispatch_pending(_sapp.wl.display);
 
     // Handle key repeat
     _sapp_wl_handle_key_repeat();
@@ -17019,19 +17438,117 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
       /* if user code hasn't intervened, quit the app */
       if (_sapp.quit_requested) {
         _sapp.quit_ordered = true;
+        break;
       }
     }
 
-    _sapp_frame();
-
+    struct timespec frame_start_ts;
+    clock_gettime(_SAPP_CLOCK_MONOTONIC, &frame_start_ts);
+    if (run_frame || !_sapp.present_on_demand || _sapp.present_requested ||
+        dispatched > 0) {
+      _sapp_frame();
+      if (!_sapp.present_on_demand || _sapp.present_requested) {
 #if defined(_SAPP_EGL)
-    eglSwapBuffers(_sapp.egl.display, _sapp.egl.surface);
+        eglSwapBuffers(_sapp.egl.display, _sapp.egl.surface);
 #endif
-
+      }
+      _sapp.present_requested = false;
+    }
+    run_frame = false;
     wl_display_flush(_sapp.wl.display);
+
+    if (_sapp.quit_ordered) {
+      break;
+    }
+    if (_sapp.quit_requested || _sapp.present_requested) {
+      run_frame = true;
+      continue;
+    }
+
+    if (wl_display_prepare_read(_sapp.wl.display) != 0) {
+      run_frame = true;
+      continue;
+    }
+    wl_display_flush(_sapp.wl.display);
+
+    struct timespec frame_end_ts;
+    clock_gettime(_SAPP_CLOCK_MONOTONIC, &frame_end_ts);
+    const long elapsed_ms =
+        (frame_end_ts.tv_sec - frame_start_ts.tv_sec) * 1000L +
+        (frame_end_ts.tv_nsec - frame_start_ts.tv_nsec) / 1000000L;
+    long timeout_ms;
+    if (_sapp.wl.frame_deadline_cb) {
+      const double s = _sapp.wl.frame_deadline_cb();
+      if (s < 0.0) {
+        timeout_ms = -1;
+      } else {
+        timeout_ms = (long)(s * 1000.0);
+        if (timeout_ms < 0) {
+          timeout_ms = 0;
+        }
+      }
+    } else if (_sapp.present_on_demand) {
+      timeout_ms = -1;
+    } else {
+      const long frame_ms = (long)((1000.0 / 60.0) * _sapp.swap_interval);
+      timeout_ms = frame_ms - elapsed_ms;
+      if (timeout_ms < 0) {
+        timeout_ms = 0;
+      }
+    }
+
+    struct pollfd fds[3];
+    int nfds = 0;
+    fds[nfds].fd = wl_display_get_fd(_sapp.wl.display);
+    fds[nfds].events = POLLIN;
+    fds[nfds].revents = 0;
+    const int wl_poll_idx = nfds++;
+    int wake_poll_idx = -1;
+    if (_sapp.wl.wakeup_fd[0] >= 0) {
+      fds[nfds].fd = _sapp.wl.wakeup_fd[0];
+      fds[nfds].events = POLLIN;
+      fds[nfds].revents = 0;
+      wake_poll_idx = nfds++;
+    }
+    int repeat_poll_idx = -1;
+    if (_sapp.wl.key_repeat_timer_fd >= 0 && _sapp.wl.key_repeat_keycode != 0) {
+      fds[nfds].fd = _sapp.wl.key_repeat_timer_fd;
+      fds[nfds].events = POLLIN;
+      fds[nfds].revents = 0;
+      repeat_poll_idx = nfds++;
+    }
+
+    const int poll_rc = poll(fds, nfds, (int)timeout_ms);
+    if (poll_rc > 0 && (fds[wl_poll_idx].revents & (POLLERR | POLLHUP))) {
+      wl_display_cancel_read(_sapp.wl.display);
+      _sapp.quit_ordered = true;
+      break;
+    }
+    if (poll_rc > 0 && (fds[wl_poll_idx].revents & POLLIN)) {
+      wl_display_read_events(_sapp.wl.display);
+      run_frame = true;
+    } else {
+      wl_display_cancel_read(_sapp.wl.display);
+    }
+    if (wake_poll_idx >= 0 && (fds[wake_poll_idx].revents & POLLIN)) {
+      run_frame = true;
+    }
+    if (repeat_poll_idx >= 0 && (fds[repeat_poll_idx].revents & POLLIN)) {
+      run_frame = true;
+    }
+    if (poll_rc == 0) {
+      run_frame = true;
+    }
+    if (_sapp.wl.wakeup_fd[0] >= 0) {
+      char drain_buf[256];
+      while (read(_sapp.wl.wakeup_fd[0], drain_buf, sizeof(drain_buf)) > 0) {
+        // discard
+      }
+    }
   }
 
   _sapp_call_cleanup();
+  _sapp_wl_ime_clear_pending();
 
 // Cleanup
 #if defined(_SAPP_EGL)
@@ -17074,6 +17591,28 @@ _SOKOL_PRIVATE void _sapp_linux_run(const sapp_desc *desc) {
   if (_sapp.wl.key_repeat_timer_fd >= 0) {
     close(_sapp.wl.key_repeat_timer_fd);
     _sapp.wl.key_repeat_timer_fd = -1;
+  }
+  if (_sapp.wl.wakeup_fd[0] >= 0) {
+    close(_sapp.wl.wakeup_fd[0]);
+    _sapp.wl.wakeup_fd[0] = -1;
+  }
+  if (_sapp.wl.wakeup_fd[1] >= 0) {
+    close(_sapp.wl.wakeup_fd[1]);
+    _sapp.wl.wakeup_fd[1] = -1;
+  }
+  if (_sapp.wl.text_input) {
+    zwp_text_input_v3_destroy(_sapp.wl.text_input);
+    _sapp.wl.text_input = NULL;
+  }
+  if (_sapp.wl.text_input_manager) {
+    zwp_text_input_manager_v3_destroy(_sapp.wl.text_input_manager);
+    _sapp.wl.text_input_manager = NULL;
+  }
+  for (int i = 0; i < 8; i++) {
+    if (_sapp.wl.outputs[i].output) {
+      wl_output_destroy(_sapp.wl.outputs[i].output);
+      _sapp.wl.outputs[i].output = NULL;
+    }
   }
   if (_sapp.wl.locked_pointer) {
     zwp_locked_pointer_v1_destroy(_sapp.wl.locked_pointer);
@@ -17484,7 +18023,7 @@ SOKOL_API_IMPL void sapp_request_quit(void) { _sapp.quit_requested = true; }
 SOKOL_API_IMPL void sapp_cancel_quit(void) { _sapp.quit_requested = false; }
 
 SOKOL_API_IMPL bool sapp_set_present_on_demand(bool enabled) {
-#if ((defined(_SAPP_LINUX) && defined(_SAPP_X11)) || defined(_SAPP_WIN32)) && !defined(SOKOL_WGPU) && !defined(SOKOL_VULKAN)
+#if (defined(_SAPP_LINUX) || defined(_SAPP_WIN32)) && !defined(SOKOL_WGPU) && !defined(SOKOL_VULKAN)
   _sapp.present_on_demand = enabled;
   return true;
 #else
@@ -17495,13 +18034,21 @@ SOKOL_API_IMPL bool sapp_set_present_on_demand(bool enabled) {
 
 SOKOL_API_IMPL void sapp_request_present(void) { _sapp.present_requested = true; }
 
-/* X11 and Win32 only: deadline-based idle polling support. The callback runs
-   on the frame thread right before the loop sleeps, so it may read state
-   without taking application locks; its negative return means "sleep until a
-   platform event or a sapp_wake()". */
+/* Linux (Wayland and X11) and Win32: deadline-based idle polling support. The
+   callback runs on the frame thread right before the loop sleeps, so it may
+   read state without taking application locks; its negative return means
+   "sleep until a platform event or a sapp_wake()". */
 SOKOL_API_IMPL void sapp_set_frame_deadline_cb(double (*cb)(void)) {
-#if defined(_SAPP_LINUX) && defined(_SAPP_X11)
+#if defined(_SAPP_LINUX)
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    _sapp.wl.frame_deadline_cb = cb;
+    return;
+  }
+#endif
+#if defined(_SAPP_X11)
   _sapp.x11.frame_deadline_cb = cb;
+#endif
 #elif defined(_SAPP_WIN32)
   _sapp.win32.frame_deadline_cb = cb;
 #else
@@ -17510,8 +18057,18 @@ SOKOL_API_IMPL void sapp_set_frame_deadline_cb(double (*cb)(void)) {
 }
 
 SOKOL_API_IMPL void sapp_wake(void) {
-#if defined(_SAPP_LINUX) && defined(_SAPP_X11)
-  const int wr = _sapp.x11.wakeup_fd[1];
+#if defined(_SAPP_LINUX)
+  int wr = -1;
+#if defined(_SAPP_WAYLAND)
+  if (_sapp.wl.display) {
+    wr = _sapp.wl.wakeup_fd[1];
+  }
+#endif
+#if defined(_SAPP_X11)
+  if (wr < 0) {
+    wr = _sapp.x11.wakeup_fd[1];
+  }
+#endif
   if (wr >= 0) {
     const char b = 1;
     // Nonblocking write: a full pipe means the loop has as many pending wake
@@ -17528,6 +18085,41 @@ SOKOL_API_IMPL void sapp_wake(void) {
   ReleaseSRWLockExclusive(&_sapp_win32_wake_lock);
 #else
   (void)0;
+#endif
+}
+
+SOKOL_API_IMPL bool sapp_is_wayland_active(void) {
+#if defined(_SAPP_LINUX) && defined(_SAPP_WAYLAND)
+  return _sapp.wl.display != NULL;
+#else
+  return false;
+#endif
+}
+
+SOKOL_API_IMPL const void *sapp_wl_get_display(void) {
+#if defined(_SAPP_LINUX) && defined(_SAPP_WAYLAND)
+  return (const void *)_sapp.wl.display;
+#else
+  return NULL;
+#endif
+}
+
+SOKOL_API_IMPL const void *sapp_wl_get_surface(void) {
+#if defined(_SAPP_LINUX) && defined(_SAPP_WAYLAND)
+  return (const void *)_sapp.wl.surface;
+#else
+  return NULL;
+#endif
+}
+
+SOKOL_API_IMPL void sapp_set_ime_cursor_rect(float x, float y, float w, float h) {
+#if defined(_SAPP_LINUX) && defined(_SAPP_WAYLAND)
+  _sapp_wl_set_ime_cursor_rect(x, y, w, h);
+#else
+  (void)x;
+  (void)y;
+  (void)w;
+  (void)h;
 #endif
 }
 
