@@ -65,54 +65,51 @@ fn split_blocks(s string) []string {
 	return out
 }
 
-// selector_matches reports whether an element matches a simple selector.
+// selector_matches matches compound selectors from the subject up through distinct ancestors.
 pub fn selector_matches(e &Element, selector string) bool {
-	parts := selector.split(' ')
-	for part in parts {
-		p := part.trim_space()
-		if p == '' {
-			continue
-		}
-		if !single_selector_matches(e, p) {
-			return false
-		}
+	parts := selector.fields()
+	if parts.len == 0 || !single_selector_matches(e, parts.last()) { return false }
+	mut index := parts.len - 2
+	mut parent := e.css_parent
+	for index >= 0 {
+		ancestor := parent or { return false }
+		if single_selector_matches(ancestor, parts[index]) { index-- }
+		parent = ancestor.css_parent
 	}
 	return true
 }
 
 fn single_selector_matches(e &Element, s string) bool {
-	if s == '*' {
-		return true
-	}
-	if s.starts_with('#') {
-		return e.id() == s[1..]
-	}
-	if s.starts_with('.') {
-		needle := s[1..]
-		for c in e.classes() {
-			if c == needle {
-				return true
+	mut i := 0
+	for i < s.len {
+		start := i
+		i++
+		for i < s.len && s[i] !in [`.`, `#`] { i++ }
+		part := s[start..i]
+		match part[0] {
+			`#` {
+				if part.len == 1 || e.id() != part[1..] { return false }
+			}
+			`.` {
+				if part.len == 1 || part[1..] !in e.classes() { return false }
+			}
+			else {
+				if part != '*' && part != e.tag { return false }
 			}
 		}
-		return false
 	}
-	return e.tag == s
+	return true
 }
 
-// specificity returns the (id, class, type) specificity of a selector.
+// specificity returns the (id, class, type) specificity across all selector components.
 pub fn specificity(selector string) (int, int, int) {
 	mut ids := 0
 	mut classes := 0
 	mut types := 0
-	for token in selector.split(' ') {
-		t := token.trim_space()
-		if t.starts_with('#') {
-			ids++
-		} else if t.starts_with('.') {
-			classes++
-		} else if t != '' && t != '*' {
-			types++
-		}
+	for token in selector.fields() {
+		ids += token.count('#')
+		classes += token.count('.')
+		if token[0] !in [`*`, `#`, `.`] { types++ }
 	}
 	return ids, classes, types
 }
