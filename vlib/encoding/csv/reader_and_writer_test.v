@@ -1514,3 +1514,22 @@ fn test_encoding_csv_writer_field_line_endings() {
 	crlf_writer.write(['next', 'row'])!
 	assert crlf_writer.str() == '"a\r\nb\r\nc\rd\r\n",c\r\nnext,row\r\n'
 }
+
+fn test_rows_count_excludes_quoted_newlines_and_skipped_records() ! {
+	for ending in ['\n', '\r\n'] {
+		text := '\xEF\xBB\xBF# initial${ending}a,b${ending}# skip${ending}${ending}"x${ending}y",2${ending}'
+		for mapped in [true, false] {
+			mut r := csv_reader(
+				scr_buf:        text.str
+				scr_buf_len:    text.len
+				end_line_len:   ending.len
+				create_map_csv: mapped
+			)!
+			defer { r.dispose_csv_reader() }
+			assert r.rows_count()! == 2
+			if mapped {
+				assert r.csv_map.len == 2
+			}
+		}
+	}
+}

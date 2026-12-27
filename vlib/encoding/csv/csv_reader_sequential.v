@@ -202,7 +202,7 @@ enum SequentialReadingState as u16 {
 	newline
 }
 
-// get_next_row get the next row from the CSV file as a string array
+// get_next_row reads a record, preserving line breaks inside quoted fields.
 pub fn (mut cr SequentialReader) get_next_row() ![]string {
 	mut row_res := []string{}
 	// clear the cell buffer
@@ -289,8 +289,6 @@ pub fn (mut cr SequentialReader) get_next_row() ![]string {
 					cr.col_count++
 					i++
 					continue
-				} else if ch == cr.end_line {
-					return error('ERROR: quote not closed at row ${cr.row_count} after column ${cr.col_count}!')
 				} else { // normal char inside a quote inside a cell
 					cr.ch_buf << ch
 				}
@@ -310,6 +308,9 @@ pub fn (mut cr SequentialReader) get_next_row() ![]string {
 		}
 		cr.col_count++
 		i++
+	}
+	if state == .quote {
+		return error('ERROR: quote not closed at row ${cr.row_count} after column ${cr.col_count}!')
 	}
 	cr.start_index = i
 	return row_res

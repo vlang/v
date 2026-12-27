@@ -269,7 +269,7 @@ pub fn (mut cr RandomAccessReader) copy_configuration(src_cr RandomAccessReader)
 * Csv mapper, mapped reader
 *
 ******************************************************************************/
-// map_csv create an index of whole csv file to consent random access to every cell in the file
+// map_csv indexes cells, treating line breaks inside quoted fields as data.
 pub fn (mut cr RandomAccessReader) map_csv() ! {
 	mut count := 0
 	mut i := i64(0)
@@ -321,11 +321,7 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 					i1 += cr.separator_len
 				}
 				// capture end line
-				else if *p1 == cr.end_line {
-					if quote_flag {
-						error_col := cr.csv_map[cr.csv_map.len - 1].last() - cr.csv_map[cr.csv_map.len - 1].first()
-						return error('ERROR: quote not closed at row ${count} after column ${error_col}!')
-					}
+				else if !quote_flag && *p1 == cr.end_line {
 					count++
 
 					cr.csv_map[cr.csv_map.len - 1] << (i + i1) - (cr.end_line_len - 1)
@@ -364,6 +360,9 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 			i += read_bytes_count
 			// counter += i1
 		}
+	}
+	if quote_flag {
+		return error('ERROR: quote not closed at row ${count}!')
 	}
 	// remove last row if it is not a valid one
 	if cr.csv_map[cr.csv_map.len - 1].len < 2 {
@@ -576,8 +575,14 @@ pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
 * Utility function
 *
 ******************************************************************************/
-// rows_count count the rows in the csv between start_index and end_index
+// rows_count returns the mapped record count or scans for unquoted record endings.
 pub fn (mut cr RandomAccessReader) rows_count() !i64 {
+	if cr.create_map_csv || cr.csv_map.len > 0 {
+		return i64(cr.csv_map.len)
+	}
+	mut quoted := false
+	mut at_start := true
+	mut comment := false
 	mut count := i64(0)
 	mut i := i64(0)
 
@@ -592,8 +597,25 @@ pub fn (mut cr RandomAccessReader) rows_count() !i64 {
 			mut p1 := p
 			mut i1 := 0
 			for i1 < read_bytes_count {
-				if *p1 == cr.end_line {
-					count++
+				if cr.is_bom_present && i + i1 < 3 {
+					p1++
+					i1++
+					continue
+				}
+				if at_start && *p1 == cr.comment {
+					comment = true
+				}
+				if !comment && *p1 == cr.quote {
+					quoted = !quoted
+				}
+				if !quoted && *p1 == cr.end_line {
+					if !comment && !at_start {
+						count++
+					}
+					comment = false
+					at_start = true
+				} else if *p1 != `\r` || cr.end_line_len != 2 {
+					at_start = false
 				}
 				p1++
 				i1++
