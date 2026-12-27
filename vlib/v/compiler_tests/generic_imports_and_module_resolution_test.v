@@ -742,30 +742,91 @@ fn main() {
 // recorded as `bench.Thing` used to be alias-expanded a second time on its way
 // to C and landed on the same-named struct in `x.bench`.
 
-fn alias_shadow_build_and_run(name string, files map[string]string, input string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v_alias_shadow_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	for path, content in files {
-		full := os.join_path(root, path)
-		os.mkdir_all(os.dir(full)) or { panic(err) }
-		os.write_file(full, content) or { panic(err) }
+const alias_shadow_root = os.join_path(os.vtmp_dir(), 'v_alias_shadow_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(alias_shadow_root) or {}
+}
+
+// Build each project on first use, then run each case in its own process.
+fn alias_shadow_build_and_run(name string, files map[string]string, input string, args ...string) os.Result {
+	root := os.join_path(alias_shadow_root, name)
+	exe := os.join_path(root, 'prog' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(exe) {
+		for path, content in files {
+			full := os.join_path(root, path)
+			os.mkdir_all(os.dir(full)) or { panic(err) }
+			os.write_file(full, content) or { panic(err) }
+		}
+		path := os.join_path(root, input)
+		compile := os.exec([@VEXE, '-nocache', path, '-b', 'c', '-o', exe])
+		if compile.exit_code != 0 {
+			return compile
+		}
 	}
-	path := os.join_path(root, input)
-	exe := os.join_path(root, 'prog')
-	compile := os.exec([@VEXE, '-nocache', path, '-b', 'c', '-o', exe])
-	if compile.exit_code != 0 {
-		return compile
+	return os.exec([exe, ...args])
+}
+
+fn run_direct_alias_shadow_case(name string) os.Result {
+	return alias_shadow_build_and_run('direct', {
+		'bench/bench.v':   'module bench
+
+pub struct Thing {
+pub mut:
+	n int
+}
+
+pub type Alias = Thing
+
+pub fn start() Thing {
+	return Thing{n: 1}
+}
+
+pub fn start_ptr() &Thing {
+	return &Thing{n: 5}
+}
+
+pub fn start_alias() Alias {
+	return Alias(Thing{n: 23})
+}
+'
+		'x/bench/bench.v': 'module bench
+
+pub struct Thing {
+pub mut:
+	m int
+}
+
+pub type Alias = Thing
+'
+		'main.v':          "module main
+
+import x.bench
+import bench as jj
+
+fn main() {
+	match arguments()[1] {
+		'value' {
+			b := jj.start()
+			println(b.n)
+		}
+		'pointer' {
+			b := jj.start_ptr()
+			println(b.n)
+		}
+		'alias' {
+			b := jj.start_alias()
+			println(b.n)
+		}
+		else { panic('unknown shadowed import case') }
 	}
-	return os.exec([exe])
+}
+"
+	}, 'main.v', name)
 }
 
 fn test_a_shadowed_module_keeps_its_own_type() {
-	res := alias_shadow_build_and_run('short', {
-		'bench/bench.v':   'module bench\n\npub struct Thing {\npub mut:\n\tn int\n}\n\npub fn start() Thing {\n\treturn Thing{\n\t\tn: 1\n\t}\n}\n'
-		'x/bench/bench.v': 'module bench\n\npub struct Thing {\npub mut:\n\tm int\n}\n'
-		'main.v':          'module main\n\nimport x.bench\nimport bench as jj\n\nfn main() {\n\tb := jj.start()\n\tprintln(b.n)\n}\n'
-	}, 'main.v')
+	res := run_direct_alias_shadow_case('value')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '1', res.output
 }
@@ -775,11 +836,7 @@ fn test_a_shadowed_module_keeps_its_own_type() {
 // whole-wrapper lookup, neither of which is registered, and the pointer keeps
 // being rebased onto the shadowing module.
 fn test_a_shadowed_module_keeps_its_own_type_through_a_pointer() {
-	res := alias_shadow_build_and_run('ptr', {
-		'bench/bench.v':   'module bench\n\npub struct Thing {\npub mut:\n\tn int\n}\n\npub fn start() &Thing {\n\treturn &Thing{\n\t\tn: 5\n\t}\n}\n'
-		'x/bench/bench.v': 'module bench\n\npub struct Thing {\npub mut:\n\tm int\n}\n'
-		'main.v':          'module main\n\nimport x.bench\nimport bench as jj\n\nfn main() {\n\tb := jj.start()\n\tprintln(b.n)\n}\n'
-	}, 'main.v')
+	res := run_direct_alias_shadow_case('pointer')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '5', res.output
 }
@@ -798,11 +855,7 @@ fn test_a_transitive_shadowed_module_keeps_its_own_type() {
 }
 
 fn test_a_shadowed_module_keeps_its_declared_alias() {
-	res := alias_shadow_build_and_run('declared_alias', {
-		'bench/bench.v':   'module bench\n\npub struct Thing {\npub mut:\n\tn int\n}\n\npub type Alias = Thing\n\npub fn start() Alias {\n\treturn Alias(Thing{\n\t\tn: 23\n\t})\n}\n'
-		'x/bench/bench.v': 'module bench\n\npub struct Thing {\npub mut:\n\tm int\n}\n\npub type Alias = Thing\n'
-		'main.v':          'module main\n\nimport x.bench\nimport bench as jj\n\nfn main() {\n\tb := jj.start()\n\tprintln(b.n)\n}\n'
-	}, 'main.v')
+	res := run_direct_alias_shadow_case('alias')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '23', res.output
 }
