@@ -16,7 +16,9 @@ methods.
 Explicit scalar generic specializations are checked over all inputs, with a shared dependency
 for each declaration. Field-only interface parameters use symbolic fields. Calls through
 interface methods require a concrete immutable receiver. Floating-point queries use IEEE 754
-operators and report counterexamples with the original input bits.
+operators and report counterexamples with the original input bits. In arithmetic and
+comparisons with an `f32`, an untyped decimal expression rounds to `f32` while an `f64`
+variable widens the operation. Division checks account for rounding to zero.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,

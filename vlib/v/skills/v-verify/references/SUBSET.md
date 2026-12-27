@@ -72,6 +72,8 @@ Struct fields store floating-point values at their declared precision. Defaults 
 use numeric literals, float casts and arithmetic such as `1.0 / 4.0`. Cast operands to
 `f32` before subtraction to round them individually. Adding a decimal literal to
 an `f32` uses `f32` precision. Cast the other operand to `f64` to add in `f64`.
+In comparisons with an `f32`, a decimal literal rounds to `f32`. An `f64` variable
+keeps its precision in both comparisons and arithmetic.
 When searching a named `f32` array for an `f64` field, use
 `f32(s.value)` if you want the field rounded before comparison.
 For floating-point array literals, an `f32` element makes decimal literals round
@@ -187,6 +189,15 @@ pub fn check_float_fields() {
 	s.value = 0.25
 	assert s.value == 0.25
 	assert saved.value == 0.1
+}
+
+pub fn check_float_precision() {
+	x := f32(0.1)
+	y := 0.1
+	assert x == 0.1
+	assert x != y
+	assert x - 0.1 == f32(0)
+	assert x - y > 0.0
 }
 
 pub fn check_float_arrays() {
