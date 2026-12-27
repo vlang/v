@@ -56,7 +56,7 @@ fn read_probe_generate(input string, output string, flags []string) {
 		map[string]string{}
 	}
 	compiled := cmdexec.run_in_merged_with_env(compiler, ['-gc', 'none', '-os', 'linux', '-arch',
-		'amd64', '-no-skip-unused', ...flags, '-o', output, input], '', environment)
+		'amd64', ...flags, '-o', output, input], '', environment)
 	if compiled.exit_code != 0 {
 		os.rm(output) or {}
 	}

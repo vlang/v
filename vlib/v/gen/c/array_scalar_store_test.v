@@ -71,6 +71,7 @@ fn checked_compound_float(n int, alpha f64, x []f64, mut y []f64) {
 	}
 }
 
+@[markused]
 fn repeated_scalars(mut a []i64) {
 ${repeated}
 }
@@ -116,6 +117,7 @@ fn array_push(mut values []i64, value &i64) {
 	values[0] = *value + 1000
 }
 
+@[markused]
 pub fn check_callback() {
 	mut values := []i64{len: 1, cap: 4, init: 1}
 	value := i64(42)
@@ -125,6 +127,7 @@ pub fn check_callback() {
 		'scalar_library':  '
 module scalar_library
 
+@[markused]
 pub fn append(mut values []i64, value i64) {
 	values << value
 }
@@ -136,6 +139,7 @@ fn array_push[T](mut values []T, value &T) {
 	values[0] = *value
 }
 
+@[markused]
 pub fn check_generic_callback() {
 	mut values := []i64{len: 1, cap: 4, init: 1}
 	value := i64(42)
@@ -150,7 +154,6 @@ pub fn check_generic_callback() {
 		os.write_file(os.join_path(dir, 'probe.v'), source)!
 		imports << 'import ${name}'
 	}
-	// -no-skip-unused keeps the public probes in every module in the shared output.
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n${imports.join('\n')}\n')!
 	scalar_array_generate(root, output, ['-shared'])
 	return os.read_file(output)!
@@ -170,12 +173,14 @@ __global array_push = fn (mut values []i64, value &i64) {
 	values[0] = *value + 1000
 }
 
+@[markused]
 pub fn check() {
 	mut values := []i64{len: 1, cap: 4, init: 1}
 	value := i64(42)
 	array_push(mut values, &value)
 }
 
+@[markused]
 pub fn append(mut values []i64, value i64) {
 	values << value
 }
@@ -197,7 +202,7 @@ fn scalar_array_generate(input string, output string, flags []string) {
 		map[string]string{}
 	}
 	compiled := cmdexec.run_in_merged_with_env(compiler, ['-gc', 'none', '-os', 'linux', '-arch',
-		'amd64', '-no-skip-unused', ...flags, '-o', output, input], '', environment)
+		'amd64', ...flags, '-o', output, input], '', environment)
 	if compiled.exit_code != 0 {
 		os.rm(output) or {}
 	}
@@ -421,7 +426,7 @@ fn test_unchecked_scalar_store_without_builtins_has_its_helper() {
 	os.mkdir_all(scalar_array_root)!
 	input := os.join_path(scalar_array_root, 'no_builtin.v')
 	output := os.join_path(scalar_array_root, 'no_builtin.c')
-	os.write_file(input, 'pub fn store(mut a []int, index int, value int) { a[index] = value }\n')!
+	os.write_file(input, '@[markused]\npub fn store(mut a []int, index int, value int) { a[index] = value }\n')!
 	scalar_array_generate(input, output, ['-shared', '-no-builtin', '-d', 'no_bounds_checking'])
 	generated := os.read_file(output)!
 	assert scalar_array_body(generated, 'store').contains('__internal_symbol_scalar_store(')
