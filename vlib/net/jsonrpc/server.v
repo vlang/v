@@ -52,7 +52,11 @@ pub fn (mut s Server) respond() ! {
 		return err
 	}
 
-	req_str := rx.bytestr()
+	req_str := rx.bytestr().trim_left(' \t\r\n')
+	if req_str.len == 0 {
+		rw.write_error(response_error(error: parse_error))
+		return parse_error
+	}
 
 	mut req_batch := []Request{}
 	match req_str[0].ascii_str() {
