@@ -83,7 +83,24 @@ fn (mut p FlowParser) parse_array(mut owner Parser) !Any {
 			p.pos++
 			break
 		}
-		items << p.parse_value(mut owner)!
+		if p.src[p.pos] == `,` { return error('yaml: missing flow sequence entry') }
+		start := p.pos
+		item := p.parse_value(mut owner)!
+		end := p.pos
+		p.skip_space()
+		if p.pos < p.src.len && p.src[p.pos] == `:` {
+			if item is []Any || item is map[string]Any {
+				return error('yaml: expected a scalar key')
+			}
+			p.depth = increment_nesting_depth(p.depth)!
+			defer { p.depth-- }
+			key := if p.src[start] == `*` { item.string() } else { parse_key(p.src[start..end])! }
+			mut pair := map[string]Any{}
+			pair[key] = p.parse_mapping_value(mut owner)!
+			items << Any(pair)
+		} else {
+			items << item
+		}
 		p.skip_space()
 		if p.pos >= p.src.len {
 			return error('yaml: unterminated flow array')
@@ -101,6 +118,13 @@ fn (mut p FlowParser) parse_array(mut owner Parser) !Any {
 	return Any(items)
 }
 
+fn (mut p FlowParser) parse_mapping_value(mut owner Parser) !Any {
+	p.pos++
+	p.skip_space()
+	if p.pos < p.src.len && p.src[p.pos] in [`,`, `}`, `]`] { return null }
+	return p.parse_value(mut owner)
+}
+
 fn (mut p FlowParser) parse_object(mut owner Parser) !Any {
 	p.pos++
 	mut result := map[string]Any{}
@@ -113,16 +137,17 @@ fn (mut p FlowParser) parse_object(mut owner Parser) !Any {
 			p.pos++
 			break
 		}
-		key := p.parse_key()!
+		if p.src[p.pos] == `,` { return error('yaml: missing flow mapping entry') }
+		key := p.parse_key(mut owner)!
 		p.skip_space()
-		if p.pos >= p.src.len || p.src[p.pos] != `:` {
-			return error('yaml: expected `:` in flow object')
-		}
 		if key in result {
 			return error("yaml: duplicate mapping key '${key}' in flow mapping")
 		}
-		p.pos++
-		result[key] = p.parse_value(mut owner)!
+		if p.pos < p.src.len && p.src[p.pos] == `:` {
+			result[key] = p.parse_mapping_value(mut owner)!
+		} else {
+			result[key] = null
+		}
 		p.skip_space()
 		if p.pos >= p.src.len {
 			return error('yaml: unterminated flow object')
@@ -140,7 +165,23 @@ fn (mut p FlowParser) parse_object(mut owner Parser) !Any {
 	return Any(result)
 }
 
-fn (mut p FlowParser) parse_key() !string {
+fn (mut p FlowParser) parse_key(mut owner Parser) !string {
+	mut anchor := ''
+	for p.pos < p.src.len && p.src[p.pos] in [`&`, `!`] {
+		is_anchor := p.src[p.pos] == `&`
+		property := p.parse_reference()
+		if is_anchor { anchor = property }
+		p.skip_space()
+	}
+	if p.pos < p.src.len && p.src[p.pos] == `*` {
+		return owner.mapping_key(MappingEntry{ alias: p.parse_reference() })
+	}
+	key := p.read_key()!
+	owner.register_anchor(anchor, Any(key))
+	return key
+}
+
+fn (mut p FlowParser) read_key() !string {
 	p.skip_space()
 	if p.pos >= p.src.len {
 		return error('yaml: unexpected end of flow key')
@@ -151,7 +192,7 @@ fn (mut p FlowParser) parse_key() !string {
 	start := p.pos
 	for p.pos < p.src.len {
 		ch := p.src[p.pos]
-		if ch == `:` {
+		if ch in [`:`, `,`, `}`] || (ch == `#` && p.pos > start && p.src[p.pos - 1].is_space()) {
 			break
 		}
 		p.pos++
@@ -165,6 +206,16 @@ fn (mut p FlowParser) parse_plain_token() string {
 	mut brace_depth := 0
 	for p.pos < p.src.len {
 		ch := p.src[p.pos]
+		if bracket_depth == 0 && brace_depth == 0 {
+			if ch == `:` && (p.pos + 1 == p.src.len || p.src[p.pos + 1].is_space() || p.src[p.pos + 1] in [
+				`,`,
+				`]`,
+				`}`,
+			]) {
+				break
+			}
+			if ch == `#` && p.pos > start && p.src[p.pos - 1].is_space() { break }
+		}
 		if ch == `[` {
 			bracket_depth++
 		} else if ch == `]` {
@@ -188,8 +239,14 @@ fn (mut p FlowParser) parse_plain_token() string {
 }
 
 fn (mut p FlowParser) skip_space() {
-	for p.pos < p.src.len && p.src[p.pos].is_space() {
-		p.pos++
+	for p.pos < p.src.len {
+		if p.src[p.pos].is_space() {
+			p.pos++
+		} else if p.src[p.pos] == `#` && p.pos > 0 && p.src[p.pos - 1].is_space() {
+			for p.pos < p.src.len && p.src[p.pos] != `\n` { p.pos++ }
+		} else {
+			break
+		}
 	}
 }
 
