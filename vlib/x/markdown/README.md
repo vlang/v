@@ -38,7 +38,10 @@ with U+FFFD. URI autolinks allow empty scheme payloads and reject ASCII control 
 - **Footnotes**: `[^1]` references and `[^1]: footnote text` definitions
 - **Typographer**: smart punctuation (`--` → en-dash, `---` → em-dash,
   `...` → ellipsis, smart quotes based on surrounding Unicode characters)
-- **Auto-heading IDs**: automatic `id` attributes on headings from text content
+- **Auto-heading IDs**: `auto_heading_id` uses heading text, including link labels,
+  image descriptions and code, while omitting destinations and HTML tags. IDs keep
+  Unicode letters and digits. Duplicate IDs receive numeric suffixes such as
+  `example-1`, skipping IDs already used by headings in the same document.
 - **Definition lists**: Pandoc-style (requires extension)
 
 ## Quick Start

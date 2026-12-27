@@ -254,54 +254,37 @@ fn (mut app App) run(stmt string) bool {
 	}
 	app.log_stmt(stmt)
 	app.trace_stmt(stmt)
-	upper := stmt.trim_space().to_upper()
-	is_query := upper.starts_with('SELECT') || upper.starts_with('PRAGMA')
-		|| upper.starts_with('EXPLAIN') || upper.starts_with('WITH') || upper.starts_with('VALUES')
-
-	if app.eqp && is_query && !upper.starts_with('EXPLAIN') {
+	upper := skip_sql_comments(stmt).to_upper()
+	if app.eqp && (upper.starts_with('SELECT') || upper.starts_with('PRAGMA')
+		|| upper.starts_with('WITH') || upper.starts_with('VALUES')) {
 		app.run_explain(stmt)
 	}
-
 	t0 := time.now()
-
-	if is_query {
-		rows := app.db.exec(stmt) or {
-			eprintln('Error: ${err}')
-			if app.bail {
-				exit(1)
-			}
-			return false
+	columns, rows := app.db.exec_with_columns(stmt) or {
+		eprintln('Error: ${err}')
+		if app.bail {
+			exit(1)
 		}
-		elapsed := time.since(t0)
-		if rows.len == 0 {
-			app.finish_output()
-			if app.timer {
-				println('Run time: ${format_duration(elapsed)}')
-			}
-			return true
-		}
+		return false
+	}
+	elapsed := time.since(t0)
+	if columns.len > 0 {
 		app.last_rows = rows
-		app.write_out(format_opts(rows, app.make_format_opts()))
-		app.write_out('(${rows.len} row${if rows.len == 1 { '' } else { 's' }})')
+		if rows.len > 0 || app.mode == .json {
+			app.write_out(format_opts(rows, app.make_format_opts()))
+		}
+		if rows.len > 0 && app.mode != .json {
+			app.write_out('(${rows.len} row${if rows.len == 1 { '' } else { 's' }})')
+		}
 		app.finish_output()
 		if app.timer {
 			println('Run time: ${format_duration(elapsed)}')
 		}
 	} else {
-		code := app.db.exec_none(stmt)
-		if code != 101 && code != 100 {
-			// sqlite_done=101, sqlite_row=100; anything else is an error
-			eprintln('Error: exec failed (code ${code})')
-			if app.bail {
-				exit(1)
-			}
-			return false
-		}
-		elapsed := time.since(t0)
 		affected := app.db.get_affected_rows_count()
-		last_id := app.db.last_insert_rowid()
 		if upper.starts_with('INSERT') {
-			println('Inserted 1 row (rowid: ${last_id})')
+			rowid := if affected > 0 { ' (rowid: ${app.db.last_insert_rowid()})' } else { '' }
+			println('Inserted ${affected} row${if affected == 1 { '' } else { 's' }}${rowid}')
 		} else if upper.starts_with('UPDATE') || upper.starts_with('DELETE') {
 			println('${affected} row${if affected == 1 { '' } else { 's' }} affected')
 		} else {
@@ -1174,20 +1157,20 @@ fn format_duration(d time.Duration) string {
 	return '${ms}.${frac_str} ms'
 }
 
-fn has_sql(text string) bool {
+fn skip_sql_comments(text string) string {
 	mut rest := text.trim_space()
 	for rest != '' {
 		if rest.starts_with('--') {
-			if !rest.contains('\n') { return false }
+			if !rest.contains('\n') { return '' }
 			rest = rest.all_after('\n').trim_space()
 		} else if rest.starts_with('/*') {
-			if !rest[2..].contains('*/') { return false }
+			if !rest[2..].contains('*/') { return '' }
 			rest = rest[2..].all_after('*/').trim_space()
 		} else {
-			return true
+			return rest
 		}
 	}
-	return false
+	return ''
 }
 
 // Ask SQLite at potential boundaries so comments, strings and triggers follow its syntax.
@@ -1197,11 +1180,11 @@ fn split_statements(src string) []string {
 	for i, c in src {
 		if c != `;` || !sql_complete(src[start..i + 1]) { continue }
 		stmt := src[start..i].trim_space()
-		if has_sql(stmt) { stmts << stmt }
+		if skip_sql_comments(stmt) != '' { stmts << stmt }
 		start = i + 1
 	}
 	tail := src[start..].trim_space()
-	if has_sql(tail) { stmts << tail }
+	if skip_sql_comments(tail) != '' { stmts << tail }
 	return stmts
 }
 

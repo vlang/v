@@ -68,6 +68,10 @@ size := db.db_size()!
 Pass one statement per `exec` call. It rejects additional SQL before stepping the statement.
 Trailing comments and extra semicolons are allowed.
 
+`exec_with_columns` follows the same rules and returns both column names and rows.
+An empty query result retains its column names. Statements without result columns
+return two empty arrays.
+
 `exec`, `exec_map`, `q_string` and parameterized queries preserve embedded zero bytes in
 text and blob values. SQL NULL values are returned as empty strings.
 

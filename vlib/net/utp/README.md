@@ -108,7 +108,8 @@ the opposite direction's IDs.
 RTT and RTTVAR use BEP 29's smoothing factors and exclude retransmitted packets from RTT samples.
 The initial timeout is one second; measured timeouts have a 500 ms floor. Repeated timeouts
 double up to 60 seconds. Three duplicate ACKs, or three selectively acknowledged later packets,
-trigger fast retransmission. Loss halves the congestion window. A timeout resets it to 150 bytes
+trigger fast retransmission. Only STATE packets with an unchanged receive window count
+as duplicate ACKs. Loss halves the congestion window. A timeout resets it to 150 bytes
 and reduces new packet sizes to 150 bytes. Retransmissions retain their original sequence number
 and payload, since uTP sequence numbers count packets rather than bytes. Packet sizes grow again
 as the delay-controlled window recovers.
