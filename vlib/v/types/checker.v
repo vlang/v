@@ -24103,13 +24103,105 @@ fn (mut tc TypeChecker) check_comptime_static_children(node flat.Node, var_name 
 	}
 }
 
+// check_comptime_static_statements checks the statements of `node` from `start` on. A concrete
+// clone of a generic function has no lexical smartcasts, so a narrowing has to be tracked
+// here, as check_sequence does: `if v !is P { return }` begins one. Loops over variants
+// narrow by check_comptime_static_variant_guard alone.
+fn (mut tc TypeChecker) check_comptime_static_statements(node flat.Node, start int, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
+	if loop_kind == 'variants' {
+		for i in start .. node.children_count {
+			tc.check_comptime_static_body(tc.a.child(&node, i), var_name, loop_kind, field_cases, value_cases)
+		}
+		return
+	}
+	saved_smartcasts := clone_smartcasts(tc.smartcasts)
+	for i in start .. node.children_count {
+		id := tc.a.child(&node, i)
+		tc.check_comptime_static_body(id, var_name, loop_kind, field_cases, value_cases)
+		// A write ends one. check_node does that for a statement without the loop variable.
+		if tc.smartcasts.len > 0 && tc.comptime_subtree_references_var(id, var_name) {
+			tc.end_comptime_static_smartcasts(id)
+		}
+		previous := clone_smartcasts(tc.smartcasts)
+		tc.apply_post_statement_smartcasts(id)
+		tc.restore_comptime_variant_smartcasts(previous)
+	}
+	tc.smartcasts = saved_smartcasts
+}
+
+// restore_comptime_variant_smartcasts gives the values narrowed to the variable of an enclosing
+// loop over variants, as `if v !is variant { return }` does, what they were narrowed to in
+// `previous`: the variable names another type for each variant.
+fn (mut tc TypeChecker) restore_comptime_variant_smartcasts(previous map[string]Type) {
+	if tc.cur_comptime_variant_loop_vars.len == 0 {
+		return
+	}
+	for key in tc.smartcasts.keys() {
+		narrowed := tc.smartcasts[key] or { continue }
+		if !tc.cur_comptime_variant_loop_vars.any(type_names_comptime_variant_var(narrowed, it)) {
+			continue
+		}
+		if typ := previous[key] {
+			tc.smartcasts[key] = typ
+		} else {
+			tc.smartcasts.delete(key)
+		}
+	}
+}
+
+// end_comptime_static_smartcasts ends the narrowings that the statement `id` writes. The
+// statement names the loop variable, so its operands have no recorded types yet, and an
+// assignment that keeps its target narrowed is judged by the type of its value.
+fn (mut tc TypeChecker) end_comptime_static_smartcasts(id flat.NodeId) {
+	node := tc.a.node(id)
+	for key in tc.smartcasts.keys() {
+		narrowed := tc.smartcasts[key] or { continue }
+		if node.kind == .assign && node.op == .assign && node.children_count == 2
+			&& tc.expr_key(tc.a.child(node, 0)) == key {
+			value_id := tc.a.child(node, 1)
+			value_type := tc.resolve_type(value_id)
+			if !type_contains_unknown(value_type)
+				&& tc.assigned_value_keeps_narrowing(value_id, value_type, narrowed) {
+				continue
+			}
+		}
+		if tc.subtree_ends_narrowing(id, key, narrowed, true) {
+			tc.smartcasts.delete(key)
+		}
+	}
+}
+
+// check_comptime_static_if_branch checks the branch `i` of the `if` expression `node`, with
+// what its condition narrows.
+fn (mut tc TypeChecker) check_comptime_static_if_branch(node flat.Node, i int, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
+	branch_id := tc.a.child(&node, i)
+	condition_id := tc.a.child(&node, 0)
+	saved_mut_local_owners_shared := tc.fn_context.mut_local_owners_shared
+	saved_mut_local_owners := tc.share_mut_local_owners()
+	defer {
+		tc.fn_context.mut_local_owners = saved_mut_local_owners
+		tc.fn_context.mut_local_owners_shared = saved_mut_local_owners_shared
+	}
+	tc.enable_explicit_mut_smartcasts(condition_id)
+	smartcasts := if i == 1 {
+		tc.extract_smartcasts(condition_id)
+	} else {
+		tc.extract_else_branch_smartcasts(condition_id)
+	}
+	saved_smartcasts := clone_smartcasts(tc.smartcasts)
+	tc.apply_smartcasts(smartcasts)
+	tc.restore_comptime_variant_smartcasts(saved_smartcasts)
+	tc.check_comptime_static_body(branch_id, var_name, loop_kind, field_cases, value_cases)
+	tc.smartcasts = saved_smartcasts
+}
+
 fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
 	node := *(tc.checked_node(id) or { return })
 	if node.kind == .block {
 		// Locals registered while walking this block (declarations whose RHS
 		// references the loop var) must not leak past it.
 		tc.push_scope()
-		tc.check_comptime_static_children(node, var_name, loop_kind, field_cases, value_cases)
+		tc.check_comptime_static_statements(node, 0, var_name, loop_kind, field_cases, value_cases)
 		tc.pop_scope()
 		return
 	}
@@ -24141,6 +24233,9 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 					tc.check_comptime_static_variant_guard(tc.a.child(&node, i), var_name, field_cases, value_cases, smartcasts)
 					continue
 				}
+			} else if i in [1, 2] {
+				tc.check_comptime_static_if_branch(node, i, var_name, loop_kind, field_cases, value_cases)
+				continue
 			}
 			tc.check_comptime_static_body(tc.a.child(&node, i), var_name, loop_kind, field_cases, value_cases)
 		}
@@ -24200,7 +24295,19 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 	}
 	if node.kind == .for_stmt {
 		tc.push_scope()
-		tc.check_comptime_static_children(node, var_name, loop_kind, field_cases, value_cases)
+		if loop_kind == 'variants' || node.children_count < 3 {
+			tc.check_comptime_static_children(node, var_name, loop_kind, field_cases, value_cases)
+			tc.pop_scope()
+			return
+		}
+		for i in 0 .. 3 {
+			tc.check_comptime_static_body(tc.a.child(&node, i), var_name, loop_kind, field_cases, value_cases)
+		}
+		saved_smartcasts := clone_smartcasts(tc.smartcasts)
+		tc.apply_smartcasts(tc.extract_smartcasts(tc.a.child(&node, 1)))
+		tc.restore_comptime_variant_smartcasts(saved_smartcasts)
+		tc.check_comptime_static_statements(node, 3, var_name, loop_kind, field_cases, value_cases)
+		tc.smartcasts = saved_smartcasts
 		tc.pop_scope()
 		return
 	}
@@ -24257,16 +24364,14 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			tc.insert_loop_var(key_id, key_type)
 			tc.insert_loop_var(val_id, value_type)
 		}
-		for i in header .. node.children_count {
-			tc.check_comptime_static_body(tc.a.child(&node, i), var_name, loop_kind, field_cases, value_cases)
-		}
+		tc.check_comptime_static_statements(node, header, var_name, loop_kind, field_cases, value_cases)
 		tc.pop_scope()
 		return
 	}
 	if node.kind == .match_stmt {
 		mut subject_key := ''
 		mut subject_type := Type(Unknown{})
-		if loop_kind == 'variants' && node.children_count > 0 {
+		if node.children_count > 0 {
 			subject_id := tc.a.child(&node, 0)
 			subject_key = tc.expr_key(subject_id)
 			subject_type = unalias_and_unwrap_pointer_type(tc.resolve_type(subject_id))
@@ -24277,22 +24382,12 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			if body_start < 0 || body_start > branch.children_count {
 				continue
 			}
-			saved_smartcasts := if loop_kind == 'variants' {
-				clone_smartcasts(tc.smartcasts)
-			} else {
-				map[string]Type{}
-			}
-			if loop_kind == 'variants' {
-				tc.apply_match_branch_context_smartcasts(subject_key, subject_type, *branch)
-			}
+			saved_smartcasts := clone_smartcasts(tc.smartcasts)
+			tc.apply_match_branch_context_smartcasts(subject_key, subject_type, *branch)
 			tc.push_scope()
-			for j in body_start .. branch.children_count {
-				tc.check_comptime_static_body(tc.a.child(branch, j), var_name, loop_kind, field_cases, value_cases)
-			}
+			tc.check_comptime_static_statements(*branch, body_start, var_name, loop_kind, field_cases, value_cases)
 			tc.pop_scope()
-			if loop_kind == 'variants' {
-				tc.smartcasts = saved_smartcasts
-			}
+			tc.smartcasts = saved_smartcasts
 		}
 		return
 	}
@@ -24311,11 +24406,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			if branch.value == 'recv' && branch.children_count >= 2 {
 				tc.insert_loop_var(tc.a.child(branch, 0), unknown_type('select receive variable in static comptime body'))
 			}
-			if body_start <= branch.children_count {
-				for j in body_start .. branch.children_count {
-					tc.check_comptime_static_body(tc.a.child(branch, j), var_name, loop_kind, field_cases, value_cases)
-				}
-			}
+			tc.check_comptime_static_statements(*branch, body_start, var_name, loop_kind, field_cases, value_cases)
 			tc.pop_scope()
 		}
 		return
@@ -24723,13 +24814,13 @@ fn (mut tc TypeChecker) check_comptime_static_method_runtime_if(node flat.Node, 
 	}
 	tc.check_comptime_static_body(condition_id, var_name, loop_kind, field_cases, value_cases)
 	if then_cases.len > 0 {
-		tc.check_comptime_static_body(tc.a.child(&node, 1), var_name, loop_kind, field_cases, ComptimeStaticValueCases{
+		tc.check_comptime_static_if_branch(node, 1, var_name, loop_kind, field_cases, ComptimeStaticValueCases{
 			known: true
 			cases: then_cases
 		})
 	}
 	if else_cases.len > 0 && node.children_count > 2 {
-		tc.check_comptime_static_body(tc.a.child(&node, 2), var_name, loop_kind, field_cases, ComptimeStaticValueCases{
+		tc.check_comptime_static_if_branch(node, 2, var_name, loop_kind, field_cases, ComptimeStaticValueCases{
 			known: true
 			cases: else_cases
 		})
