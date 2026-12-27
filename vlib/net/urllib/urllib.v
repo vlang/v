@@ -966,6 +966,7 @@ pub fn (u &URL) parse(ref string) !URL {
 // URL instance, even if the returned URL is identical to either the
 // base or reference. If ref is an absolute URL, then resolve_reference
 // ignores base and returns a copy of ref.
+// A pathless relative reference retains the opaque part of the base URI.
 // Resolving dot segments preserves empty segments, including those next to the root.
 pub fn (u &URL) resolve_reference(ref &URL) !URL {
 	mut url := *ref
@@ -992,6 +993,10 @@ pub fn (u &URL) resolve_reference(ref &URL) !URL {
 		if ref.fragment == '' {
 			url.fragment = u.fragment
 		}
+	}
+	if ref.path == '' && u.opaque != '' {
+		url.opaque = u.opaque
+		return url
 	}
 	// The 'abs_path' or 'rel_path' cases.
 	url.host = u.host
