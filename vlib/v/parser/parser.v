@@ -19199,6 +19199,9 @@ fn (mut p Parser) parse_type_name_bytes() string {
 			p.next()
 			type_list << p.parse_type_name_bytes()
 		}
+		if p.tok !in [.rpar, .eof] {
+			p.record_diagnostic('expected `)` after parenthesized type', p.tok_pos)
+		}
 		p.check(.rpar)
 		// A single type in parentheses is a grouped type, not a one-element
 		// multi-return: `?([]u64)` means `?[]u64`. Keeping the parentheses in the

@@ -7,6 +7,8 @@ declaration. Methods, C declarations, and qualified functions in other modules c
 Parenthesized expressions may span lines, including a line break before the closing `)`.
 Line comments in a multiline condition preserve its grouping and any following `&&` or `||`.
 
+A missing closing `)` in a grouped type or multi-return type is a parse error.
+
 A struct initializer may put its opening `{` on the next line after the type name,
 including qualified names and generic types. An explicit `;` still ends the preceding statement.
 

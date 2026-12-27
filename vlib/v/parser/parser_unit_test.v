@@ -778,6 +778,15 @@ fn test_unclosed_construct_diagnostics() {
 	}
 }
 
+fn test_unclosed_parenthesized_field_type() {
+	for source in ['struct Aa { x (\n}', 'struct Aa { x (int }', 'struct Aa { x fn () (int, string }'] {
+		diags := parse_unit_errors(source)
+		assert diags.len == 1
+		assert diags[0].message == 'expected `)` after parenthesized type'
+	}
+	parse_unit_source('struct Aa { x ?([]u64)\n cb fn () (int, string) }')
+}
+
 fn test_unfinished_string_diagnostic() {
 	diags := parse_unit_errors("fn main() {\n\tx := 'unclosed }\n")
 	assert diags.any(it.message == 'unfinished string literal')
