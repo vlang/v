@@ -258,6 +258,14 @@ fn decode_entity_value(value string) !string {
 	return decoded.str()
 }
 
+fn (entity DTDEntity) replacement() !string {
+	value := decode_entity_value(entity.value)!
+	if entity.name in ['amp', 'lt'] && value.starts_with('&#') {
+		return decode_entity_value(value)
+	}
+	return value
+}
+
 fn parse_entity(contents string, max_value_size int) !(DTDEntity, string) {
 	// Only a closing delimiter outside the replacement text ends the declaration.
 	text := contents[entity_len..].trim_left(' \t\r\n')
@@ -1129,7 +1137,7 @@ fn xml_document_from_input(mut reader XMLInput) !XMLDocument {
 					entities = default_entities.clone()
 				}
 				declared[item.name] = true
-				entities[item.name] = decode_entity_value(item.value)!
+				entities[item.name] = item.replacement()!
 			}
 		}
 	}
