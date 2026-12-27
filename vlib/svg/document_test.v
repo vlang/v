@@ -112,3 +112,18 @@ fn test_compound_and_descendant_selectors() ! {
 	group.remove_attr('class')
 	assert !selector_matches(&group.children[0], '.blue rect')
 }
+
+fn test_reused_subtree_has_distinct_ancestors() {
+	mut left := elem('g')
+	mut right := elem('g')
+	left.set_attr('id', 'left')
+	right.set_attr('id', 'right')
+	mut group := elem('g')
+	group.add(elem('rect'))
+	left.add(group)
+	right.add(group)
+	assert selector_matches(&left.children[0].children[0], '#left rect')
+	assert !selector_matches(&left.children[0].children[0], '#right rect')
+	assert selector_matches(&right.children[0].children[0], '#right rect')
+	assert !selector_matches(&group.children[0], '#right rect')
+}
