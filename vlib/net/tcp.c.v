@@ -880,11 +880,11 @@ fn tcp_connect_ready(handle int, timeout time.Duration) !bool {
 		C.FD_ZERO(&failed)
 		C.FD_SET(handle, &writable)
 		C.FD_SET(handle, &failed)
-		timeout := C.timeval{
+		tv := C.timeval{
 			tv_sec:  u64(timeout / time.second)
 			tv_usec: u64(timeout % time.second / time.microsecond)
 		}
-		count := socket_error(C.select(0, nil, &writable, &failed, &timeout))!
+		count := socket_error(C.select(0, nil, &writable, &failed, &tv))!
 		return count > 0
 	} $else {
 		return select(handle, .write, timeout)
