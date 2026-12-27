@@ -1517,7 +1517,7 @@ fn test_encoding_csv_writer_field_line_endings() {
 
 fn test_rows_count_excludes_quoted_newlines_and_skipped_records() ! {
 	for ending in ['\n', '\r\n'] {
-		text := 'a,b${ending}# skip${ending}${ending}"x${ending}y",2${ending}'
+		text := '\xEF\xBB\xBF# initial${ending}a,b${ending}# skip${ending}${ending}"x${ending}y",2${ending}'
 		for mapped in [true, false] {
 			mut r := csv_reader(
 				scr_buf:        text.str
