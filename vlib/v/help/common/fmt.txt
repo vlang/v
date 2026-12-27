@@ -1,5 +1,8 @@
 Read source code from stdin, output formatted file to stdout.
 
+On stdin, -verify exits 1 and -c exits 2 if formatting would change the input.
+-l reports stdin when changes are needed and exits successfully.
+
 Usage:
   v fmt [options] path_to_source.v [path_to_other_source.v]
   v fmt [options] path/to/dir [path/to/other_dir]
