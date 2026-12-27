@@ -881,12 +881,12 @@ pub:
 	model_preferences ModelPreferences @[json: modelPreferences]
 	system_prompt     string           @[json: systemPrompt; omitempty]
 	max_tokens        int              @[json: maxTokens]
-	temperature       f64              @[omitempty]
-	stop_sequences    []string         @[json: stopSequences; omitempty]
-	metadata          string           @[omitempty; raw]
-	tools             []Tool           @[omitempty]
-	tool_choice       ToolChoice       @[json: toolChoice; omitempty]
-	include_context   string           @[json: includeContext; omitempty]
+	temperature       ?f64
+	stop_sequences    []string   @[json: stopSequences; omitempty]
+	metadata          string     @[omitempty; raw]
+	tools             []Tool     @[omitempty]
+	tool_choice       ToolChoice @[json: toolChoice; omitempty]
+	include_context   string     @[json: includeContext; omitempty]
 }
 
 // CreateMessageResult is the typed payload returned by the client.
@@ -1492,8 +1492,7 @@ fn encode_elicit_params(params ElicitParams) string {
 	if params.elicitation_id != '' {
 		fields << '"elicitationId":${json.encode(params.elicitation_id)}'
 	}
-	if params.requested_schema.properties.trim_space() != ''
-		|| params.requested_schema.required.len > 0 {
+	if params.mode != 'url' {
 		fields << '"requestedSchema":${encode_elicit_schema(params.requested_schema)}'
 	}
 	return '{${fields.join(',')}}'
@@ -1502,9 +1501,8 @@ fn encode_elicit_params(params ElicitParams) string {
 fn encode_elicit_schema(schema ElicitSchema) string {
 	type_value := if schema.type_.trim_space() == '' { 'object' } else { schema.type_ }
 	mut fields := ['"type":${json.encode(type_value)}']
-	if schema.properties.trim_space() != '' {
-		fields << '"properties":${schema.properties.trim_space()}'
-	}
+	properties := schema.properties.trim_space()
+	fields << '"properties":${if properties == '' { '{}' } else { properties }}'
 	if schema.required.len > 0 {
 		fields << '"required":[${schema.required.map(json.encode(it)).join(',')}]'
 	}
