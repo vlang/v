@@ -1509,6 +1509,13 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		// but first and last do not receive the address of the array header.
 		if target !in g.signatures && g.receiver_owner(element_type_name(value.type_name), '') in g.structs
 			&& (field_endpoint || (!g.array_overrides_method(method) && !g.alias_defines_method(method))) {
+			if field_endpoint && !g.in_contract && !g.declares_checked_types() {
+				// Copying an element can affect shared data, but does not
+				// pass the enclosing record to an unknown method.
+				g.escape_value(value, state)
+				g.unseen_effect(node, true, mut state)!
+				return g.read_element(node, value, index)
+			}
 			return g.unknown_method_call(node, receiver_id, value, method, start, mut state)
 		}
 	}

@@ -1115,21 +1115,7 @@ fn (mut g Generator) unmodeled_slice(node &flat.Node, value Value, mut state Sta
 	length := g.fresh_length('${g.source_text(node)}.len')
 	state.path = g.path_and(state.path, '(bvule ${length} ${value.length})')
 	if value.typ == .text { return g.text_of_length(length) }
-	if root := g.address_root(g.a.child(node, 0)) {
-		if binding := state.bindings[root] {
-			if binding.is_mut { g.share_local(node, root)! }
-			g.escaped[root] = true
-		}
-	}
-	g.shares_locals = true
-	term := g.fresh_array(value.element_type)
-	g.escaped_terms[term] = true
-	return Value{
-		...value
-		term:         term
-		length:       length
-		fixed_length: -1
-	}
+	return g.shared_array_slice(node, value, length, value.type_name, state)
 }
 
 // ArrayCopy describes the initial contents of a fixed array slice before
@@ -1212,10 +1198,19 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 			fixed_length: -1
 		}
 	}
+	return g.shared_array_slice(node, value, length, type_name, state)
+}
+
+fn (mut g Generator) shared_array_slice(node &flat.Node, value Value, length string, type_name string, state State) !Value {
 	if root := g.address_root(g.a.child(node, 0)) {
 		if binding := state.bindings[root] {
 			if binding.is_mut { g.share_local(node, root)! }
-			g.escaped[root] = true
+			// A dynamic field slice shares the elements without exposing the
+			// enclosing record or the field's array header. A fixed array can
+			// store its elements directly inside the record.
+			if binding.is_mut || binding.value.typ != .record || value.fixed_length >= 0 {
+				g.escaped[root] = true
+			}
 		}
 	}
 	g.shares_locals = true
