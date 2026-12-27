@@ -42,7 +42,7 @@ import os
 import rand
 import veb
 
-pub struct Context {
+pub struct UserContext {
 	veb.Context
 }
 
@@ -52,13 +52,13 @@ pub struct SomeData {
 	id string
 }
 
-fn (mut ctx Context) handle_ok[T](payload T) veb.Result {
+fn (mut ctx UserContext) handle_ok[T](payload T) veb.Result {
 	ctx.res.set_status(.ok)
 	return ctx.json(payload)
 }
 
 @["/some_data"; get]
-pub fn (mut app App) some_data(mut ctx Context) veb.Result {
+pub fn (mut app App) some_data(mut ctx UserContext) veb.Result {
 	return ctx.handle_ok(SomeData{ id: rand.hex(16) })
 }
 
@@ -70,36 +70,36 @@ pub struct ResponseData {
 }
 
 @["/some_data"; get]
-pub fn (mut app ResponseApp) some_data(mut ctx Context) veb.Result {
+pub fn (mut app ResponseApp) some_data(mut ctx UserContext) veb.Result {
 	return ctx.handle_ok(ResponseData{ id: rand.hex(16) })
 }
 
-fn main() {
+fn check_generic_context() {
 	// Compile the complete router while keeping the test run free of listeners.
 	if os.args.contains("--serve") {
 		mut app := App{}
-		veb.run[App, Context](mut app, 8080)
+		veb.run[App, UserContext](mut app, 8080)
 		return
 	}
 
-	mut ctx := Context{}
+	mut ctx := UserContext{}
 	ctx.res.set_status(.bad_request)
 	ctx.handle_ok(ResponseData{ id: "payload" })
 	assert ctx.res.status_code == 200
 	assert ctx.res.body == \'{"id":"payload"}\'
 	assert (ctx.res.header.get(.content_type) or { "" }) == "application/json"
 
-	mut explicit_ctx := Context{}
+	mut explicit_ctx := UserContext{}
 	explicit_ctx.handle_ok[ResponseData](ResponseData{ id: "explicit" })
 	assert explicit_ctx.res.status_code == 200
 	assert explicit_ctx.res.body == \'{"id":"explicit"}\'
 
-	mut text_ctx := Context{}
+	mut text_ctx := UserContext{}
 	text_ctx.handle_ok("hello")
 	assert text_ctx.res.status_code == 200
 	assert text_ctx.res.body == \'"hello"\'
 
-	mut route_ctx := Context{}
+	mut route_ctx := UserContext{}
 	mut app := ResponseApp{}
 	app.some_data(mut route_ctx)
 	assert route_ctx.res.status_code == 200
@@ -110,19 +110,8 @@ fn main() {
 '
 
 fn test_veb_generic_user_context_method_with_router_and_response() {
-	root := os.join_path(os.vtmp_dir(), 'veb_generic_context_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'veb_generic_context' }\n")!
-	os.write_file(source, veb_generic_context_source)!
-	program := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
-	compile := os.exec([@VEXE, '-nocache', '-o', program, source])
-	assert compile.exit_code == 0, compile.output
-	assert os.is_file(program), compile.output
-	result := os.exec([program])
+	program := veb_runtime_program()!
+	result := os.exec([program, '--context'])
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == 'ok', result.output
 }
@@ -148,12 +137,10 @@ fn main() {
 }
 '
 
-fn veb_run_at_project(name string, source string) !string {
-	root := os.join_path(os.vtmp_dir(), 'veb_run_at_${name}_${os.getpid()}')
+fn write_veb_run_at_project(root string, source string) ! {
 	os.mkdir_all(root)!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'veb_run_at_regression' }\n")!
 	os.write_file(os.join_path(root, 'main.v'), source)!
-	return root
 }
 
 fn test_veb_run_at_rejects_invalid_generic_arguments() {
@@ -162,8 +149,9 @@ fn test_veb_run_at_rejects_invalid_generic_arguments() {
 	veb.run_at[Program, Context, int](mut p, port: 8080)!
 	veb.run_at[int, Context](mut p, port: 8080)!'
 	source := veb_run_at_source.replace('veb.run_at(mut p, port: 8080)!', invalid_calls)
-	root := veb_run_at_project('invalid_generic_args', source)!
+	root := os.join_path(os.vtmp_dir(), 'veb_run_at_invalid_generic_args_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
+	write_veb_run_at_project(root, source)!
 	aliased_calls := invalid_calls.replace('veb.', 'web.')
 	os.write_file(os.join_path(root, 'aliased.v'), 'module main
 
@@ -214,10 +202,23 @@ fn check_body_only_type() {
 	}
 }
 
-fn test_veb_run_at_response_and_generic_inference() {
+const veb_runtime_root = os.join_path(os.vtmp_dir(), 'veb_runtime_${tempname.unique_token()}')
+
+// Share the veb build, but keep each app's context and router specializations distinct.
+fn veb_runtime_program() !string {
+	root := veb_runtime_root
+	program := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	if os.is_file(program) {
+		return program
+	}
+
 	source := veb_run_at_source.replace('import veb', 'import veb\nimport net.http\nimport os')
 		.replace('veb.run_at(mut p, port: 8080)!', '
-	// Compile the valid-port call with result propagation. The test runs without arguments.
+	if os.args.contains("--context") {
+		check_generic_context()
+		return
+	}
+	// Compile the valid-port call with result propagation without starting a listener.
 	if os.args.contains("--serve") {
 		veb.run_at[Program, Context](mut p, port: 8080)!
 		return
@@ -235,8 +236,8 @@ fn test_veb_run_at_response_and_generic_inference() {
 		return
 	}
 	panic("expected an invalid port error")')
-	root := veb_run_at_project('response', source)!
-	defer { os.rmdir_all(root) or {} }
+	write_veb_run_at_project(root, source)!
+	os.write_file(os.join_path(root, 'context.v'), veb_generic_context_source)!
 	os.write_file(os.join_path(root, 'inference.v'), 'module main
 
 import arrays
@@ -270,10 +271,14 @@ fn check_generic_inference() {
 	println("inference ok")
 }
 ')!
-	program := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
 	compile := os.exec([@VEXE, '-nocache', '-o', program, root])
 	assert compile.exit_code == 0, compile.output
 	assert os.is_file(program), compile.output
+	return program
+}
+
+fn test_veb_run_at_response_and_generic_inference() {
+	program := veb_runtime_program()!
 	result := os.exec([program])
 	assert result.exit_code == 0, result.output
 	assert result.output.split_into_lines() == ['inference ok', 'response ok'], result.output
@@ -732,6 +737,7 @@ fn main() {
 const aoc_compat_root = os.join_path(os.vtmp_dir(), 'v_aoc_compat_${tempname.unique_token()}')
 
 fn testsuite_end() {
+	os.rmdir_all(veb_runtime_root) or {}
 	os.rmdir_all(issue_28694_root) or {}
 	os.rmdir_all(aoc_compat_root) or {}
 }
