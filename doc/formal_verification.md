@@ -1907,9 +1907,15 @@ In `module main`, with `const tenth = 0.1` and `x := f32(0.1)`, the C backend ad
 `x + tenth` in `f32`, then widens the rounded sum for comparison with `0.2`. This
 makes `x + tenth > 0.2` true. With `sum := x + tenth`, the comparison `sum == 0.2`
 rounds the literal to `f32` and is also true. An imported decimal constant can keep
-the direct comparison in `f32`. The verifier stays conservative when names collide
-across modules or it cannot determine the precision of nested arithmetic.
-Use an explicit cast such as `x + tenth == f32(0.2)` to specify where to round.
+the direct comparison in `f32`.
+
+A matching constant name in another module can also affect this comparison.
+Suppose `main` imports `amounts`, which declares its own `tenth`. The C backend
+still reads the value from `main`, but now rounds the comparison literal to
+`f32`, so `x + tenth == 0.2` holds. The verifier tracks unconditional imports
+across files in `main`. It stays conservative when the only match comes from
+a conditional import or an unresolved declaration. Use an explicit cast such
+as `x + tenth == f32(0.2)` to specify the comparison precision.
 
 Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can fail for a
 floating-point parameter. Counterexamples include the input bit pattern. Division must exclude both

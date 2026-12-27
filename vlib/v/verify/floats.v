@@ -139,6 +139,23 @@ fn (g &Generator) qualified_float_initializer(id flat.NodeId, module_name string
 	}
 }
 
+// The checker's const_key_for_name filters main.name by its suffix before
+// qualification can strip main. A qualified constant in another module
+// supplies that suffix, letting the checker find the original main constant.
+fn (g &Generator) main_float_intermediate_precision(file string, name string) FloatPrecision {
+	if 'main' in g.file_imports[file] { return .unknown }
+	mut precision := FloatPrecision.wide
+	for owner, constants in g.module_constants {
+		if owner == 'main' { continue }
+		init := constants[name] or { continue }
+		precision = .unknown
+		if owner != 'builtin' && init != flat.empty_node && g.direct_main_imports[owner] {
+			return .narrow
+		}
+	}
+	return precision
+}
+
 // Resolve a named operand in its declaring module and follow plain aliases.
 fn (g &Generator) named_float_precision(node &flat.Node, state &State, depth int, intermediate bool) FloatPrecision {
 	file := g.node_source_file(node)
@@ -165,17 +182,11 @@ fn (g &Generator) named_float_precision(node &flat.Node, state &State, depth int
 		if intermediate {
 			if typ == .float32 { return .narrow }
 			if typ != .float64 || !g.untyped_float_operand(id, level) { return .unknown }
-			// After transform, main.tenth no longer resolves to the checker's
-			// bare key tenth. Other modules keep their qualified keys.
 			if module_name != 'main' || g.declared_module(file) != 'main' {
 				if name != node.value { return .unknown }
 				return .narrow
 			}
-			// A matching name in another module can change that lookup.
-			for owner, constants in g.module_constants {
-				if owner != module_name && node.value in constants { return .unknown }
-			}
-			return .wide
+			return g.main_float_intermediate_precision(file, node.value)
 		}
 		if value.kind == .cast_expr && value.value_text() == 'f64' { return .wide }
 		if typ == .opaque {
