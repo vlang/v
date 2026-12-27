@@ -108,7 +108,7 @@ pub:
 	minimize bool
 }
 
-// Print a block string in the indented block form by adding a leading and trailing blank line.
+// print_block_string prints a block string in the indented block form by adding a leading and trailing blank line.
 // However, if a block string starts with whitespace and is a single-line, adding a leading blank line would strip that whitespace.
 pub fn print_block_string(value string, options ?BlockStringOptions) ?string {
 	escaped_value := value.replace('"""', '\\"""')
@@ -117,11 +117,8 @@ pub fn print_block_string(value string, options ?BlockStringOptions) ?string {
 	// Expand a block string's raw value into independent lines.
 	is_single_line := lines.len == 1
 
-	// If common indentation is found we can fix some of those cases by adding leading new line
-	force_leading_new_line := lines.len > 1 && lines[0..].all(it.len == 0 || is_white_space(it[0]))
-	// lines[1..] |line| {
-	//     len(line) == 0 or is_white_space(line[0] as int)
-	// }
+	// Keep the first line in the indentation calculation when the rest are indented.
+	force_leading_new_line := lines.len > 1 && lines[1..].all(it.len == 0 || is_white_space(it[0]))
 
 	//     // Trailing triple quotes just look confusing but doesn't force trailing new line
 	has_trailing_triple_quotes := escaped_value.ends_with('\\"""')
