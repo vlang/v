@@ -7,15 +7,21 @@ fn test_freestanding_captured_functions_pool_lifetimes_and_context_cancel() ! {
 		os.mkdir_all(work)!
 		defer { os.rmdir_all(work) or {} }
 		source := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'freestanding_closures')
-		for role in ['debug', 'prod'] {
-			program := os.join_path(work, role)
+		roles := ['debug', 'prod']
+		programs := roles.map(os.join_path(work, it))
+		mut jobs := []thread os.Result{}
+		for i, role in roles {
 			mut command := [@VEXE, '-no-retry-compilation', '-freestanding', '-gc', 'none',
 				'-enable-globals']
 			if role == 'prod' { command << '-prod' }
-			command << ['-o', program, source]
-			compiled := os.exec(command)
+			command << ['-o', programs[i], source]
+			jobs << spawn os.exec(command)
+		}
+		// Finish both builds before running the time-sensitive probes one at a time.
+		for i, compiled in jobs.wait() {
+			role := roles[i]
 			assert compiled.exit_code == 0, '${role}: ${compiled.output}'
-			code, output := run_freestanding_closure_probe(program, [])
+			code, output := run_freestanding_closure_probe(programs[i], [])
 			assert code == 0, '${role}: ${output}'
 			assert output.trim_space() == 'freestanding captured closures passed', role
 		}
@@ -52,14 +58,18 @@ fn test_macos_immutable_closure_templates_link_from_multiple_c_translation_units
 		os.mkdir_all(work)!
 		defer { os.rmdir_all(work) or {} }
 		fixtures := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'freestanding_closures')
-		for optimization in ['-O0', '-O2'] {
-			program := os.join_path(work, 'tables')
-			compiled := os.exec(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', optimization,
+		optimizations := ['-O0', '-O2']
+		programs := optimizations.map(os.join_path(work, 'tables' + it))
+		mut jobs := []thread os.Result{}
+		for i, optimization in optimizations {
+			jobs << spawn os.exec(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', optimization,
 				'-I', os.join_path(@VEXEROOT, 'vlib', 'builtin', 'closure'),
 				os.join_path(fixtures, 'table_a.c'), os.join_path(fixtures, 'table_b.c'),
-				os.join_path(fixtures, 'tables_main.c'), '-o', program])
+				os.join_path(fixtures, 'tables_main.c'), '-o', programs[i]])
+		}
+		for i, compiled in jobs.wait() {
 			assert compiled.exit_code == 0, compiled.output
-			result := os.exec([program])
+			result := os.exec([programs[i]])
 			assert result.exit_code == 0, result.output
 			assert result.output.trim_space() == 'Mach closure tables from multiple translation units passed'
 		}
@@ -126,15 +136,16 @@ fn test_freestanding_library_captured_functions_from_foreign_host_threads() ! {
 		$if macos {
 			library = os.join_path(work, 'libclosures.dylib')
 		}
-		compiled := os.exec([@VEXE, '-no-retry-compilation', '-freestanding', '-gc', 'none', '-shared',
-			'-o', library, os.join_path(fixtures, 'library.v')])
-		assert compiled.exit_code == 0, compiled.output
+		library_job := spawn os.exec([@VEXE, '-no-retry-compilation', '-freestanding', '-gc', 'none',
+			'-shared', '-o', library, os.join_path(fixtures, 'library.v')])
 		host := os.join_path(work, 'host')
 		mut command := ['cc', '-pthread', '-o', host, os.join_path(fixtures, 'host.c')]
 		$if linux {
 			command << '-ldl'
 		}
 		linked := os.exec(command)
+		compiled := library_job.wait()
+		assert compiled.exit_code == 0, compiled.output
 		assert linked.exit_code == 0, linked.output
 		code, output := run_freestanding_closure_probe(host, [library])
 		assert code == 0, output
