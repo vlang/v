@@ -295,17 +295,28 @@ fn (records RecordArray) reversed(bits int) RecordArray {
 	}
 }
 
+fn is_plain_slice(node &flat.Node) bool {
+	return node.kind == .index && node.value == 'range' && node.op == .none
+		&& node.children_count in [2, 3] && !node.is_mut
+}
+
+fn (g &Generator) is_fixed_literal(node &flat.Node) bool {
+	return node.kind == .postfix && node.op == .not && node.children_count == 1
+		&& g.a.child_node(node, 0).kind == .array_literal
+}
+
 // A literal, checked slice or nested copy can record its fields directly
 // under the destination name. Evaluate the receiver and its bounds once.
 fn (mut g Generator) array_copy_receiver(id flat.NodeId, local string, mut state State) !Value {
 	node := g.a.node(id)
+	if node.is_mut { return g.expression(id, mut state) }
 	if node.kind == .array_literal { return g.array_literal(node, false, local, mut state) }
-	if node.kind == .index && node.value == 'range' && node.op == .none
-		&& node.children_count in [2, 3] {
-		if _ := g.local_records(g.a.child_node(node, 0), state) {
-			source := g.expression(g.a.child(node, 0), mut state)!
-			return g.array_view(node, source, local, true, mut state)
-		}
+	if g.is_fixed_literal(node) {
+		return g.array_literal(g.a.child_node(node, 0), true, local, mut state)
+	}
+	if is_plain_slice(node) {
+		source := g.array_copy_receiver(g.a.child(node, 0), local, mut state)!
+		return g.slice_from(node, source, local, true, mut state)
 	}
 	if g.is_array_copy_call(node) { return g.call_into(node, local, mut state) }
 	return g.expression(id, mut state)
@@ -437,16 +448,9 @@ fn (mut g Generator) spread_part(id flat.NodeId, spread bool, mut state State) !
 	}
 	if !node.is_mut && spread {
 		if records := g.local_records(node, state) { return records }
-		fixed := node.kind == .postfix && node.op == .not && node.children_count == 1
-			&& g.a.child_node(node, 0).kind == .array_literal
-		slice := node.kind == .index && node.value == 'range' && node.op == .none
-			&& node.children_count in [2, 3]
-		if fixed || slice || node.kind == .array_literal || g.is_array_copy_call(node) {
-			value := if fixed {
-				g.array_literal(g.a.child_node(node, 0), true, '@spread', mut state)!
-			} else {
-				g.array_copy_receiver(id, '@spread', mut state)!
-			}
+		if g.is_fixed_literal(node) || is_plain_slice(node) || node.kind == .array_literal
+			|| g.is_array_copy_call(node) {
+			value := g.array_copy_receiver(id, '@spread', mut state)!
 			return g.record_arrays['@spread ${value.term}'] or { g.spread_shape(value) }
 		}
 		if node.kind in [.ident, .array_init] {
@@ -1042,10 +1046,16 @@ fn (mut g Generator) string_slice(node &flat.Node, local string, mut state State
 		return g.failure(node, 'unsupported slice expression')
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
+	return g.slice_from(node, value, local, false, mut state)
+}
+
+fn (mut g Generator) slice_from(node &flat.Node, value Value, local string, copying bool, mut state State) !Value {
 	if (node.op != .none || value.typ == .opaque) && !g.in_contract && g.constant_stack.len == 0 {
 		return g.unmodeled_slice(node, value, mut state)
 	}
-	if value.typ == .array { return g.array_view(node, value, local, false, mut state) }
+	if value.typ == .array {
+		return g.array_view(node, value, local, copying && value.element_type == .opaque, mut state)
+	}
 	if value.typ != .text { return g.failure(node, 'slicing requires an array or a string') }
 	start, length, known, _ := g.slice_range(node, value, mut state)!
 	return g.string_slice_value(node, value, start, length, known)
@@ -1154,7 +1164,14 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 	stable := (value.fixed_length >= 0 || cloning) && writes == g.memory_writes
 		&& !g.a.children_of(node)[1..].any(g.may_write(it))
 	records := if stable && local != '' && value.element_type == .opaque {
-		g.local_records(g.a.child_node(node, 0), state) or { RecordArray{} }
+		// A temporary uses the destination name at each step of the copy.
+		// Always recheck a named source for escapes after evaluating the bounds.
+		source := g.a.child_node(node, 0)
+		if cloning && source.kind != .ident {
+			g.record_arrays['${local} ${value.term}'] or { RecordArray{} }
+		} else {
+			g.local_records(source, state) or { RecordArray{} }
+		}
 	} else {
 		RecordArray{}
 	}

@@ -1762,6 +1762,108 @@ fn reverse_value() {
 	}
 }
 
+fn test_struct_array_copies_through_nested_slices() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+fn nested(i int, j int) {
+	if i < 0 || i > 3 || j < 0 || j > 3 - i { return }
+	a := [Item{1}, Item{2}, Item{3}]
+	b := [Item{0}, ...a[i..][..j], Item{4}]
+	assert b[j+1].x == 4
+	if j > 0 { assert b[j].x == a[i+j-1].x }
+}
+fn copies(i int) {
+	if i < 0 || i > 2 { return }
+	a := [Item{1}, Item{2}, Item{3}, Item{4}]
+	b := a[i..][1..].reverse()
+	assert b.first().x == 4
+	assert b.last().x == a[i+1].x
+	c := a.reverse()[1..].clone()
+	assert c.first().x == 3
+}
+fn literals() {
+	a := [Item{1}, Item{2}, Item{3}][1..].reverse()
+	assert a.index(Item{2}) == 1
+	b := [Item{1}, Item{2}]![1..].clone()
+	assert b[0].x == 2
+	c := [...b, Item{3}][1..].clone()
+	assert c.first().x == 3
+}
+fn inner() {
+	a := [Item{1}, Item{2}]
+	b := a[3..][..0].clone()
+	_ = b.len
+}
+fn outer() {
+	a := [Item{1}, Item{2}]
+	b := [...a[1..][..2], Item{0}]
+	_ = b.len
+}
+fn empty() {
+	b := [Item{3}, Item{4}][1..][1..].reverse()
+	_ = b.first()
+}
+fn stale() {
+	mut a := [Item{1}, Item{2}]
+	a[1] = Item{3}
+	b := a[1..][..1].clone()
+	assert b[0].x == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('nested_slices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['nested', 'copies', 'literals'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion')), name
+		}
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['empty array is not empty', 'inner slice bounds are in range',
+			'outer slice bounds are in range', 'stale assertion'], failures.str()
+	}
+}
+
+fn test_nested_struct_slices_keep_copy_overrides() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+type Draft = Item
+fn (a []Draft) reverse() []Item { return []Item{} }
+fn builtin() {
+	a := [Item{1}, Item{2}]
+	b := a[1..][..1].reverse()
+	assert b.first().x == 2
+}
+fn custom() {
+	a := [Draft{1}, Draft{2}]
+	b := a[1..][..1].reverse()
+	_ = b.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('slice_override.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		assert failures == ['custom array is not empty'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
