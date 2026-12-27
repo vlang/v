@@ -208,7 +208,7 @@ fn early_leader_exit_keeps_deadline(merge_output bool, limit i64, last bool) boo
 		'leader-success',
 		marker,
 		'${limit + 2000}',
-	], '', merge_output, limit, map[string]string{}, false)
+	], '', merge_output, limit, map[string]string{}, false, '')
 	mut elapsed := sw.elapsed().milliseconds()
 	finished := time.ticks()
 	assert timed_out, result.output
