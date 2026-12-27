@@ -45,7 +45,8 @@ pub fn (mut bmp BitMap) draw_text_block(text string, block Text_block) {
 	// bmp.box(x, y, x + block.w, y + block.h, u32(0xFF00_0000))
 
 	// spaces data
-	mut space_cw, _ := bmp.tf.get_horizontal_metrics(u16(` `))
+	space_index := bmp.tf.map_code(32)
+	mut space_cw, _ := bmp.tf.get_horizontal_metrics(space_index)
 	space_cw = int(space_cw * bmp.scale)
 
 	old_space_cw := bmp.space_cw
