@@ -934,7 +934,7 @@ fn parse_scalar(text string) !Any {
 // parse_quoted_string unquotes a YAML scalar wrapped in matching `"` or `'`
 // quotes. Single-quoted strings only undouble `''` to `'`. Double-quoted
 // strings honor the YAML 1.2 §5.7 escape set (`\b \f \n \r \t \" \\ \/
-// \xXX \uXXXX`), escaped spaces, tabs and line continuations; any other backslash sequence is rejected as malformed.
+// \xXX \uXXXX`), escaped spaces, tabs and line continuations.
 fn parse_quoted_string(src string) !string {
 	if src.len < 2 {
 		return error('yaml: invalid quoted string')
@@ -1040,6 +1040,12 @@ fn join_escaped_lines(body string) string {
 			if body[i + 1] == `\n` {
 				i += 2
 				for i < body.len && body[i] in [` `, `\t`] { i++ }
+				// A blank line after a continuation is a literal line break.
+				for i < body.len && body[i] == `\n` {
+					out.write_string('\\n')
+					i++
+					for i < body.len && body[i] in [` `, `\t`] { i++ }
+				}
 				continue
 			}
 			out.write_u8(body[i])
