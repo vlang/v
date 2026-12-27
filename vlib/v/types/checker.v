@@ -18859,6 +18859,16 @@ fn (tc &TypeChecker) recursive_struct_lookup_name(name_id u32) u32 {
 	return if qualified_id in tc.structs { qualified_id } else { name_id }
 }
 
+// Fixed arrays store their elements inline, unlike dynamic arrays and pointers.
+@[inline]
+fn inline_field_base_type(t &Type) &Type {
+	mut current := t
+	for current is ArrayFixed {
+		current = unalias_type(current.elem_type)
+	}
+	return current
+}
+
 fn (tc &TypeChecker) struct_value_path_reaches(current_name_id u32, target_name_id u32, owner_decl int, mut seen map[u32]bool) bool {
 	current_id := tc.recursive_struct_lookup_name(current_name_id)
 	target_id := tc.recursive_struct_lookup_name(target_name_id)
@@ -18875,7 +18885,7 @@ fn (tc &TypeChecker) struct_value_path_reaches(current_name_id u32, target_name_
 		}
 	}
 	for field in tc.structs[current_id] or { []StructField{} } {
-		field_type := unalias_type(field.typ)
+		field_type := inline_field_base_type(unalias_type(field.typ))
 		if field_type is Struct
 			&& tc.struct_value_path_reaches(field_type.source_type_id(), target_id, owner_decl, mut seen) {
 			return true
@@ -20553,9 +20563,10 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		is_embed := source_field_decl_is_embed(field, field_type_id)
 		direct_recursive_default := !is_embed && field.children_count > 0 && field_type is Struct
 			&& flat.source_type_syntax(field_type.source_type_id()).unqualified() == node_short_id
-		if !recursive_struct_reported && field_type is Struct && !direct_recursive_default {
+		inline_type := inline_field_base_type(field_type)
+		if !recursive_struct_reported && inline_type is Struct && !direct_recursive_default {
 			mut seen := map[u32]bool{}
-			if tc.struct_value_path_reaches(field_type.source_type_id(), node_name_id, int(node_id), mut seen) {
+			if tc.struct_value_path_reaches(inline_type.source_type_id(), node_name_id, int(node_id), mut seen) {
 				pos := if is_embed {
 					tc.recursive_struct_declaration_pos(node)
 				} else {

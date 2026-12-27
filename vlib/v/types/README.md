@@ -340,6 +340,8 @@ Loop exits preserve the source loans held at `break` or `continue`, including la
 Only paths that continue within the body reach a later replacement; replacements after the loop
 apply to its exited paths too.
 
+A struct cannot contain itself by value, including through nested fixed arrays.
+
 A cast takes one value. Destructure multiple return values before casting an individual result.
 
 Use `r.str()` to convert a rune to a UTF-8 string. The checker rejects `string(r)`.
