@@ -473,3 +473,15 @@ fn test_unaligned_bitfield_to_bytes() {
 	b_from_bf := bf.bytes()
 	assert b_from_bf == expected
 }
+
+fn test_no_op_transforms_have_independent_storage() {
+	mut original := bitfield.new(8)
+	original.set_bit(2)
+	mut copies := [original.rotate(0), original.rotate(8), original.rotate(-8), original.shift_left(0),
+		original.shift_right(0), original.shift_left(-1), original.shift_right(-1)]
+	for mut copy in copies {
+		assert copy.get_bit(2) == 1
+		copy.set_bit(1)
+		assert original.get_bit(1) == 0
+	}
+}
