@@ -138,14 +138,14 @@ pub fn (c Credentials) host_only() string {
 }
 
 // extra_path returns the path component of `c.endpoint`, including any
-// leading '/'. Useful for proxies that mount S3 under a sub-path.
+// leading '/' but no trailing slashes. Useful for proxies that mount S3 under a sub-path.
 pub fn (c Credentials) extra_path() string {
 	mut ep := c.endpoint
 	if i := ep.index('://') {
 		ep = ep[i + 3..]
 	}
 	if j := ep.index('/') {
-		return ep[j..]
+		return ep[j..].trim_right('/')
 	}
 	return ''
 }
