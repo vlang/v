@@ -391,3 +391,70 @@ fn check() {
 	assert program.skipped.len == 0
 	assert pseudo_statuses(program, 'check', config)! == [.disproved]
 }
+
+fn test_imported_float_operands_and_local_storage_can_have_different_precision() ! {
+	config := pseudo_config() or { return }
+	sources := [
+		SourceFile{
+			file:          'amounts/numbers.v'
+			module_name:   'amounts'
+			is_dependency: true
+			source:        'module amounts
+const unitprice = 0.1
+pub const copy = unitprice
+pub const grouped = (unitprice)
+pub const adjusted = unitprice + 0.0
+const otherrate = f64(0.1)
+pub const typed = otherrate
+const missing = 0.1
+pub const total = missing + 0.0'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'amt': 'amounts'
+			}
+			source:      'import amounts as amt
+const unitprice = 5
+const otherrate = 0.1
+const direct = amt.copy
+fn check() {
+	x := f32(0.1)
+	widened := x + amt.copy
+	narrowed := x + amt.typed
+	grouped := amt.grouped + x
+	adjusted := x + amt.adjusted
+	saved := x + direct
+	total := x + amt.total
+	assert widened > 0.2
+	assert widened == f64(f32(0.2))
+	assert narrowed == f32(0.2)
+	assert narrowed != f64(x) + 0.1
+	assert 0.1 + f64(x) < narrowed
+	assert grouped == f64(x) + 0.1
+	assert adjusted == f32(0.2)
+	assert saved == f64(x) + 0.1
+	assert total == f64(x) + 0.1
+}
+fn wrong_widened() {
+	x := f32(0.1)
+	price := x + amt.copy
+	assert price == 0.2
+}
+fn wrong_narrowed() {
+	x := f32(0.1)
+	price := x + amt.typed
+	assert price == f64(x) + 0.1
+}'
+		},
+	]
+	for bits in [32, 64] {
+		program := generate_sources(sources, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		statuses := pseudo_statuses(program, 'check', config)!
+		assert statuses.len == 9 && statuses.all(it == .proved), statuses.str()
+		assert pseudo_statuses(program, 'wrong_widened', config)! == [.disproved]
+		assert pseudo_statuses(program, 'wrong_narrowed', config)! == [.disproved]
+	}
+}
