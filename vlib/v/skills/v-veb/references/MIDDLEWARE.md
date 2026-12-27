@@ -87,6 +87,19 @@ app.Middleware.use(veb.encode_auto[Context]())
 app.Middleware.use(veb.decode_gzip[Context]())
 ```
 
+The gzip decoder accepts `gzip` and `x-gzip` regardless of case.
+
+```v
+import compress.gzip
+import veb
+
+mut ctx := veb.Context{}
+ctx.req.header.set(.content_encoding, 'GZIP')
+ctx.req.data = gzip.compress('hello'.bytes())!.bytestr()
+assert veb.decode_gzip[veb.Context]().handler(mut ctx)
+assert ctx.req.data == 'hello'
+```
+
 `encode_auto` picks the encoding from the request, which is what a public API
 wants; `encode_gzip` is the one to name when you mean it.
 

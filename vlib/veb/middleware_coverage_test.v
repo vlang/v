@@ -1,5 +1,6 @@
 module veb
 
+import compress.gzip
 import net.http
 
 struct NestedMiddlewareContext {
@@ -128,6 +129,23 @@ fn test_encode_middlewares_skip_when_compression_is_disabled() {
 		assert !ctx.res.header.contains(.content_encoding)
 		assert !ctx.res.header.contains(.vary)
 	}
+}
+
+fn test_decode_gzip_recognizes_case_and_alias() {
+	middleware := decode_gzip[MiddlewareCoverageContext]()
+	compressed := gzip.compress('hi'.bytes())!.bytestr()
+	for encoding in ['gzip', 'GZIP', 'x-gzip', ' \tX-Gzip '] {
+		mut ctx := MiddlewareCoverageContext{}
+		ctx.req.header.set(.content_encoding, encoding)
+		ctx.req.data = compressed
+		assert middleware.handler(mut ctx)
+		assert ctx.req.data == 'hi', encoding
+	}
+	mut other := MiddlewareCoverageContext{}
+	other.req.header.set(.content_encoding, 'gzip, br')
+	other.req.data = 'unchanged'
+	assert middleware.handler(mut other)
+	assert other.req.data == 'unchanged'
 }
 
 fn test_decode_middlewares_reject_invalid_compressed_bodies() {
