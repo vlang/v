@@ -87,7 +87,7 @@ pub fn (am AssetManager) get_assets(asset_type AssetType) []Asset {
 	}
 }
 
-// add an asset to the asset manager
+// add registers an asset or replaces the same type and include name in place.
 pub fn (mut am AssetManager) add(asset_type AssetType, file_path string, include_name string) ! {
 	if asset_type == .all {
 		return error('cannot minify asset of type "all"')
@@ -102,17 +102,7 @@ pub fn (mut am AssetManager) add(asset_type AssetType, file_path string, include
 
 	if am.minify {
 		// minify and cache file if it was modified
-		output_path, is_cached := am.minify_and_cache(asset_type, real_path, last_modified_unix,
-			include_name)!
-
-		if is_cached == false && am.exists(asset_type, include_name) {
-			// file was not modified between the last call to `add`
-			// and the file was already in the asset manager, so we don't need to
-			// add it again
-			return
-		}
-
-		real_path = output_path
+		real_path = am.minify_and_cache(asset_type, file_path, last_modified_unix)!
 	}
 
 	asset := Asset{
@@ -123,13 +113,23 @@ pub fn (mut am AssetManager) add(asset_type AssetType, file_path string, include
 	}
 
 	match asset_type {
-		.css { am.css << asset }
-		.js { am.js << asset }
+		.css { add_asset(mut am.css, asset) }
+		.js { add_asset(mut am.js, asset) }
 		else {}
 	}
 }
 
-fn (mut am AssetManager) minify_and_cache(asset_type AssetType, file_path string, last_modified i64, include_name string) !(string, bool) {
+fn add_asset(mut items []Asset, asset Asset) {
+	for i, item in items {
+		if item.include_name == asset.include_name {
+			items[i] = asset
+			return
+		}
+	}
+	items << asset
+}
+
+fn (mut am AssetManager) minify_and_cache(asset_type AssetType, file_path string, last_modified i64) !string {
 	if asset_type == .all {
 		return error('cannot minify asset of type "all"')
 	}
@@ -148,7 +148,7 @@ fn (mut am AssetManager) minify_and_cache(asset_type AssetType, file_path string
 		// the output path already exists, this means that the file has
 		// been minifed and cached before and hasn't changed in the meantime
 		am.cached_file_names << output_file
-		return output_path, false
+		return output_path
 	} else {
 		// check if the file has been minified before, but is modified.
 		// if that's the case we remove the old cached file
@@ -171,7 +171,7 @@ fn (mut am AssetManager) minify_and_cache(asset_type AssetType, file_path string
 	os.write_file(output_path, minified)!
 
 	am.cached_file_names << output_file
-	return output_path, true
+	return output_path
 }
 
 fn (mut am AssetManager) get_cache_key(file_path string, last_modified i64) string {
@@ -350,9 +350,8 @@ fn js_before_line_comment(line string, in_block_start bool, in_template_start bo
 }
 
 // TODO: implement proper minification
-// minify_js joins non-empty trimmed lines without trailing whitespace.
-// Line comments are dropped before joining so they cannot comment out the
-// next line of code.
+// minify_js removes blank lines and line comments while preserving line breaks
+// for automatic semicolon insertion and whitespace inside template literals.
 @[manualfree]
 pub fn minify_js(js string) string {
 	mut lines := js.split('\n')
@@ -368,14 +367,22 @@ pub fn minify_js(js string) string {
 		code, still_in_block, still_in_template := js_before_line_comment(line, in_block_comment,
 			in_template)
 		in_block_comment = still_in_block
-		in_template = still_in_template
-		trimmed := code.trim_space()
-		if trimmed != '' {
+		trimmed := if in_template && still_in_template {
+			code
+		} else if in_template {
+			code.trim_space_right()
+		} else if still_in_template {
+			code.trim_space_left()
+		} else {
+			code.trim_space()
+		}
+		if in_template || trimmed != '' {
 			if sb.len > 0 {
-				sb.write_u8(` `)
+				sb.write_u8(`\n`)
 			}
 			sb.write_string(trimmed)
 		}
+		in_template = still_in_template
 	}
 
 	return sb.str()
