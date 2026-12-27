@@ -42,10 +42,49 @@ fn meta_build(fixture MetaFixture, flags []string, c_only bool) os.Result {
 	return cmdexec.run_with_timeout(@VEXE, args, 180_000)
 }
 
-fn meta_run(fixture MetaFixture, expected string) {
-	result := cmdexec.run_with_timeout(fixture.output, [], 30_000)
+fn meta_run(fixture MetaFixture, expected string, args ...string) {
+	result := cmdexec.run_with_timeout(fixture.output, args, 30_000)
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == expected, result.output
+}
+
+const meta_runtime_root = os.join_path(os.vtmp_dir(), 'meta_runtime_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(meta_runtime_root) or {}
+}
+
+// These standalone fixtures have distinct declarations and the same build flags.
+// Build on first use and run each entry point in its own process.
+fn meta_run_shared(name string, expected string) ! {
+	fixture := MetaFixture{
+		root:   meta_runtime_root
+		source: meta_runtime_root
+		output: os.join_path(meta_runtime_root, 'program' + $if windows { '.exe' } $else { '' })
+	}
+	if !os.is_file(fixture.output) {
+		os.mkdir_all(fixture.root)!
+		mut cases := []string{}
+		for id in ['numeric', 'bounds', 'generics', 'short_circuit', 'lexical_scope'] {
+			source := os.read_file(os.join_path(@DIR, 'testdata', 'meta', '${id}.vv'))!
+			os.write_file(os.join_path(fixture.root, '${id}.v'), source.replace_once('fn main()', 'fn run_${id}()'))!
+			cases << "\t\t'${id}' { run_${id}() }"
+		}
+		os.write_file(os.join_path(fixture.root, 'main.v'), "module main
+
+import os
+
+fn main() {
+	match os.args[1] {
+${cases.join('\n')}
+		else { panic('unknown meta fixture') }
+	}
+}
+")!
+		result := meta_build(fixture, ['-nocache'], false)
+		assert result.exit_code == 0, result.output
+	}
+	meta_run(fixture, expected, name)
 }
 
 fn meta_c_contains_function(source string, name string) bool {
@@ -107,33 +146,15 @@ fn test_meta_executes_functions_and_materializes_composite_values() {
 }
 
 fn test_meta_integer_and_float_semantics_match_runtime() {
-	fixture := new_meta_fixture('numeric')!
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	result := meta_build(fixture, ['-nocache'], false)
-	assert result.exit_code == 0, result.output
-	meta_run(fixture, 'meta numeric ok')
+	meta_run_shared('numeric', 'meta numeric ok')!
 }
 
 fn test_meta_results_are_available_to_array_and_enum_declarations() {
-	fixture := new_meta_fixture('bounds')!
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	result := meta_build(fixture, ['-nocache'], false)
-	assert result.exit_code == 0, result.output
-	meta_run(fixture, 'meta bounds ok')
+	meta_run_shared('bounds', 'meta bounds ok')!
 }
 
 fn test_meta_executes_generic_functions() {
-	fixture := new_meta_fixture('generics')!
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	result := meta_build(fixture, ['-nocache'], false)
-	assert result.exit_code == 0, result.output
-	meta_run(fixture, 'meta generics ok')
+	meta_run_shared('generics', 'meta generics ok')!
 }
 
 fn test_meta_preserves_runtime_library_generic_specializations() {
@@ -171,13 +192,7 @@ fn test_meta_does_not_execute_program_initialization() {
 }
 
 fn test_meta_constant_selection_preserves_short_circuit_evaluation() {
-	fixture := new_meta_fixture('short_circuit')!
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	result := meta_build(fixture, ['-nocache'], false)
-	assert result.exit_code == 0, result.output
-	meta_run(fixture, 'meta short circuit ok')
+	meta_run_shared('short_circuit', 'meta short circuit ok')!
 }
 
 fn test_meta_evaluates_comptime_attributes_by_default() {
@@ -229,13 +244,7 @@ fn test_meta_rejects_runtime_inputs_and_host_effects() {
 }
 
 fn test_meta_constant_lookup_respects_lexical_scope() {
-	fixture := new_meta_fixture('lexical_scope')!
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	result := meta_build(fixture, ['-nocache'], false)
-	assert result.exit_code == 0, result.output
-	meta_run(fixture, 'meta lexical scope ok')
+	meta_run_shared('lexical_scope', 'meta lexical scope ok')!
 }
 
 fn test_meta_evaluation_failures_are_source_diagnostics() {
