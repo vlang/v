@@ -10555,7 +10555,12 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 					}
 				}
 			}
-			expr_type := unalias_type(tc.resolve_type(expr_id))
+			raw_type := tc.resolve_type(expr_id)
+			expr_type := if field_name == 'init' {
+				unalias_type(raw_type)
+			} else {
+				unalias_type(tc.mut_param_expr_base(expr_id, raw_type) or { raw_type })
+			}
 			if field_name in ['len', 'cap'] && !expr_type.is_integer() && expr_type !is Unknown
 				&& expr_type !is OptionType && expr_type !is ResultType
 				&& !tc.type_contains_open_generic_placeholder(expr_type) {
