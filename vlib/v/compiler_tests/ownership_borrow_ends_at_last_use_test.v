@@ -2,7 +2,6 @@
 // lasts until the local's last use, not the end of its scope. The plain struct borrow was
 // already accepted before; the field and method reads, the mutable smartcast reference and
 // the borrower declared in a loop are what ownership_loan_ends_before now also accepts.
-import arrays.parallel
 import os
 
 const borrow_last_use_flags = ['-autofree -check', '-ownership -d ownership -check']
@@ -75,6 +74,10 @@ fn borrow_last_use_check(name string, code string) []os.Result {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, code) or { panic(err) }
+	return check_borrow_modes(source)
+}
+
+fn check_borrow_modes(source string) []os.Result {
 	mut jobs := []thread os.Result{}
 	for flags in borrow_last_use_flags {
 		jobs << spawn os.exec([@VEXE, '-nocache', ...flags.split(' '), source])
@@ -82,19 +85,37 @@ fn borrow_last_use_check(name string, code string) []os.Result {
 	return jobs.wait()
 }
 
-fn check_rejected_borrows(cases map[string]string, borrower string) {
-	names := cases.keys()
-	// Two fixtures at a time, each checked in both compiler modes.
-	results := parallel.amap(names, fn [cases] (name string) []os.Result {
-		body := cases[name]
-		return borrow_last_use_check(name, borrow_last_use_types +
-			'\nfn start(mut conn Conn) {\n${body}\n}\n')
-	}, workers: 2)
-	for i, outputs in results {
-		name := names[i]
-		for out in outputs {
-			assert out.exit_code != 0, '${name}: ${out.output}'
-			assert out.output.contains('because `conn` is borrowed by `${borrower}`'), '${name}: ${out.output}'
+fn check_rejected_borrows(cases map[string]string, borrower string) ! {
+	expected := 'because `conn` is borrowed by `${borrower}`'
+	// Custom flags can limit the number of diagnostics per compilation.
+	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
+		for name, body in cases {
+			code := borrow_last_use_types + '\nfn start(mut conn Conn) {\n${body}\n}\n'
+			for out in borrow_last_use_check(name, code) {
+				assert out.exit_code != 0, '${name}: ${out.output}'
+				assert out.output.contains(expected), '${name}: ${out.output}'
+			}
+		}
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'ownership_borrow_last_use_rejected_${borrower}_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	mut calls := []string{}
+	for name, body in cases {
+		file := os.join_path(root, 'borrow_${name}.v')
+		os.write_file(file, 'module main\n\nfn borrow_${name}(mut conn Conn) {\n${body}\n}\n')!
+		calls << '\tborrow_${name}(mut conn)'
+	}
+	os.write_file(os.join_path(root, 'main.v'), borrow_last_use_types +
+		'\nfn start(mut conn Conn) {\n${calls.join('\n')}\n}\n')!
+	for i, out in check_borrow_modes(root) {
+		flags := borrow_last_use_flags[i]
+		assert out.exit_code != 0, '${flags}: ${out.output}'
+		// Each case must report its own error, even though the borrower is shared.
+		errors := out.output.split_into_lines().filter(it.contains(expected))
+		for name, _ in cases {
+			assert errors.any(it.contains('borrow_${name}.v:')), '${flags} ${name}: ${out.output}'
 		}
 	}
 }
@@ -280,7 +301,7 @@ fn test_a_borrow_still_used_later_is_rejected() {
 		println(s.c.name)
 	}'
 	}
-	check_rejected_borrows(cases, 's.c')
+	check_rejected_borrows(cases, 's.c')!
 }
 
 fn test_a_mutable_borrow_ends_after_its_last_use() {
@@ -303,5 +324,5 @@ fn start(mut conn Conn) {
 		conn.in_work = true
 	}'
 	}
-	check_rejected_borrows(cases, 'p')
+	check_rejected_borrows(cases, 'p')!
 }
