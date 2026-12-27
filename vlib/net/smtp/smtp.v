@@ -72,6 +72,7 @@ pub mut:
 }
 
 // Mail stores the message headers and MIME payload sent by Client.send.
+// Top-level attachments are included alongside those of the text and HTML variants.
 // `to`, `cc`, and `bcc` are semicolon-separated mailbox lists. Client.send
 // uses all three lists as SMTP envelope recipients, writes non-empty `To` and
 // `Cc` headers, and omits `Bcc` from the message data.
@@ -973,13 +974,14 @@ struct MimePart {
 fn (cfg &Mail) mime_parts() ([]MimePart, []Attachment) {
 	if cfg.text.body != '' || cfg.html.body != '' {
 		mut parts := []MimePart{cap: 2}
-		mut attachments := []Attachment{cap: cfg.text.attachments.len + cfg.html.attachments.len}
+		mut attachments := []Attachment{cap: cfg.attachments.len + cfg.text.attachments.len + cfg.html.attachments.len}
 		if cfg.text.body != '' {
 			parts << MimePart{
 				body_type: .text
 				body:      cfg.text.body
 			}
 		}
+		attachments << cfg.attachments
 		attachments << cfg.text.attachments
 		if cfg.html.body != '' {
 			parts << MimePart{
