@@ -1786,6 +1786,12 @@ in another field. If the field type is an alias of `Key`, the enclosing comparis
 uses the underlying struct's equality. Comparing the fields directly can instead
 use the alias's own [operator](#enums-interpolation-and-struct-operators).
 
+For struct values, `x in [a, b]` compares `x` with `a` first and stops at the first
+match. `x !in [a, b]` negates the result. Both use the underlying struct's equality,
+including for aliases. V can construct a later struct before the first comparison,
+so the verifier checks each initializer for safety even after a guaranteed match.
+Use side-effect-free operands and an equality operator the verifier can expand.
+
 An opaque field, a longer array or a nested overload that cannot be expanded can
 leave the comparison unknown. Contracts support built-in field comparisons only.
 

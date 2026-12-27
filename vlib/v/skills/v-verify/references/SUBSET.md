@@ -772,7 +772,8 @@ fn main() {
 
 When comparing two `Entry` values, V resolves the `Code` field to its underlying
 struct and uses `Key.==`. Comparing `a.key` and `b.key` directly uses `Code.==`.
-The verifier checks both operators and the other field, `rev`.
+In `a.key in [b.key]`, V uses `Key.==` again. The verifier also checks `in` and
+`!in` on the complete entries, including the other field, `rev`.
 
 ```v compile
 module main
@@ -802,7 +803,10 @@ fn main() {
 	b := Entry{Code{1, 3}, 0}
 	assert a == b
 	assert a.key != b.key
+	assert a.key in [b.key]
+	assert a in [b]
 	assert a != Entry{ ...b, rev: 1 }
+	assert a !in [Entry{ ...b, rev: 1 }]
 }
 ```
 
