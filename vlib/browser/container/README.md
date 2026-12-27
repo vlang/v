@@ -9,6 +9,7 @@ Browser-side WASI container foundation.
   lower-layer files while preserving files added in the same layer, regardless of tar order.
   `LayerExtractOptions.max_total_size` counts file data bytes and `max_entries` counts
   file entries across the entire image. Overwriting a file still counts toward both limits.
+  Empty files are preserved and truncate any existing file at the same path.
 - `ContainerSpec` and `ContainerStatus` are the control-plane types.
 - `wasi_shim.js` provides WASI Preview 1 stdio, args, env, clock, random, and a small
   in-memory filesystem.
