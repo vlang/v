@@ -1859,6 +1859,12 @@ when the slice is empty. For symbolic bounds the verifier uses the source
 length as an upper bound. It keeps the fields when the combined upper bound
 is at most 16 and the operands have no unmodeled effects.
 
+A spread known to be empty counts as zero towards this limit. For example,
+`joined := [a, ...items[i..i], b]` keeps the fields of `a` and `b` even
+when `items` is a parameter with unknown contents. The verifier still
+checks that `0 <= i && i <= items.len`. A leading empty spread still
+determines the element type.
+
 For an immutable local, the verifier can still add up the lengths of
 struct arrays and checked slices when the sources are parameters or the
 result exceeds 16 elements. It checks that the sum fits in an `int`.

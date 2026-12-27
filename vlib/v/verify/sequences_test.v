@@ -1011,6 +1011,78 @@ fn initializer(n int) {
 	}
 }
 
+fn test_empty_struct_spreads_keep_the_other_fields_and_first_type() ! {
+	config := sequence_solver() or { return }
+	empties := '...empty, '.repeat(max_copied_elements + 1)
+	source := 'struct Item {
+	x int
+}
+type Draft = Item
+fn (a []Draft) reverse() []Draft { return []Draft{} }
+fn prefix(a []Item) {
+	items := [...a[..0], Draft{3}, Draft{4}]
+	back := items.reverse()
+	assert back[0].x == 4
+	assert back.last().x == 3
+}
+fn symbolic(a []Item, i int) {
+	if i < 0 || i > a.len { return }
+	items := [Item{1}, ...a[i..i], Item{2}]
+	assert items[1].x == 2
+	assert items.index(Item{1}) == 0
+}
+fn repeated() {
+	empty := []Item{}
+	items := [${empties}Item{7}]
+	assert items.first().x == 7
+}
+fn nested() {
+	empty := [...[]Item{}, ...[]Item{}]
+	assert empty.len == 0
+	items := [...empty, Draft{2}]
+	joined := [...items, Draft{3}]
+	back := joined.reverse()
+	assert back.last().x == 2
+}
+fn override(a []Draft) {
+	items := [...a[..0], Item{3}]
+	back := items.reverse()
+	_ = back.last()
+}
+fn all_empty() {
+	items := [...[]Item{}, ...[]Item{}]
+	_ = items.first()
+}
+fn bounds(a []Item, i int) {
+	items := [...a[i..i], Item{1}]
+	_ = items[0]
+}
+fn nonempty(a []Item) {
+	if a.len != 1 { return }
+	items := [...a[..1], Item{2}]
+	assert items[0].x == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('empty_spreads.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['prefix', 'symbolic', 'repeated', 'nested'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion')), name
+		}
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['all_empty array is not empty', 'bounds slice bound is not negative',
+			'bounds slice bounds are in range', 'nonempty assertion', 'override array is not empty'], failures.str()
+	}
+}
+
 fn test_struct_array_spreads_reject_unsafe_reads() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

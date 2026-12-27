@@ -552,7 +552,7 @@ fn (mut g Generator) spread_literal(node &flat.Node, fixed bool, local string, m
 	mut parts := []RecordArray{}
 	mut layout := ''
 	mut bound := 0
-	mut capture := operands.len <= max_copied_elements
+	mut capture := true
 	for i, id in operands {
 		if active { restart_operand(marks, mut state) }
 		if known {
@@ -565,7 +565,9 @@ fn (mut g Generator) spread_literal(node &flat.Node, fixed bool, local string, m
 			if i == 0 { layout = name }
 			known = name != '' && name == layout
 			bound += part.count_bound()
-			capture = capture && part.items.len > 0 && bound <= max_copied_elements
+			// An empty spread contributes its type but needs no saved fields.
+			capture = capture && bound <= max_copied_elements
+				&& (part.items.len > 0 || constant_length(part.length) == 0)
 			parts << part
 		} else {
 			g.hand_over(id, mut state)!
@@ -585,7 +587,10 @@ fn (mut g Generator) spread_literal(node &flat.Node, fixed bool, local string, m
 	term := g.fresh_array(.opaque)
 	length := if capture {
 		records := g.join_record_spreads(parts)
-		g.record_arrays['${local} ${term}'] = records
+		// Even unreachable checked reads need a source item to select from.
+		if records.items.len > 0 {
+			g.record_arrays['${local} ${term}'] = records
+		}
 		if records.start == '' {
 			'(_ bv${records.items.len} ${g.word_bits})'
 		} else {
@@ -1242,6 +1247,12 @@ fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) 
 	g.safety(node, 'slice bounds are in range', bounds, mut state)
 	state.path = g.path_and(state.path, bounds)
 	start := g.resize(low, .unsigned64, .integer)
+	// Preserve an exact zero for spreads, including a[i..i]. Compare the
+	// evaluated bounds only after checking both and their range.
+	if value.typ == .array && value.element_type == .opaque
+		&& (low == high || (known_low >= 0 && known_low == known_high)) {
+		return start, g.zero_term(.integer), 0, known_low
+	}
 	length := g.resize('(bvsub ${high} ${low})', .unsigned64, .integer)
 	known := if known_low >= 0 && known_high >= known_low { known_high - known_low } else { -1 }
 	return start, length, known, known_low
