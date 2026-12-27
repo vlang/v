@@ -168,6 +168,7 @@ pub fn (c Credentials) scheme() string {
 
 // guess_region derives the SigV4 region from an endpoint URL. Public so it
 // can be reused by the higher-level Client for log / inspect output.
+// AWS dualstack endpoints use the region following the dualstack label.
 pub fn guess_region(endpoint string) string {
 	if endpoint == '' {
 		return 'us-east-1'
@@ -176,10 +177,10 @@ pub fn guess_region(endpoint string) string {
 		return 'auto'
 	}
 	if amz_end := endpoint.index('.amazonaws.com') {
-		if s3_pos := endpoint.index('s3.') {
+		if s3_pos := endpoint[..amz_end].last_index('s3.') {
 			start := s3_pos + 3
 			if start < amz_end {
-				return endpoint[start..amz_end]
+				return endpoint[start..amz_end].trim_string_left('dualstack.')
 			}
 		}
 		// AWS global endpoint (`s3.amazonaws.com`) and legacy forms
