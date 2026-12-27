@@ -12,5 +12,9 @@ Interactive mode supports the usual dot commands: .tables, .schema,
 formatted as tables, csv, json, html, markdown and more, with .mode
 and .headers.
 
+Table, box and Markdown widths count display columns. Fixed widths
+clip whole grapheme clusters. Markdown cells escape backslashes and
+pipes and use <br> for embedded line breaks.
+
 The complete list of commands and settings is printed by
 `v sqlite --help`.
