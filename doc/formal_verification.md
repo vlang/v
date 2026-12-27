@@ -1890,10 +1890,18 @@ For arithmetic with a computed constant, the verifier tracks the precision of a
 direct assignment, return or cast. With the same `x` and `derived`, `sum := x + derived`
 adds in `f64` and rounds the result to `f32` on storage. This makes `sum == f32(0.2)`
 true. `f64(x + derived)` preserves the sum in `f64` and equals
-`f64(x) + 0.1`. The verifier follows same-module constant initializers to infer
-the local type. Inference through imported names and nested operations such as
-`x + tenth == 0.2` can remain conservative. Use an explicit cast to specify
-where to round.
+`f64(x) + 0.1`.
+
+For an imported constant, the verifier reads the value in its declaring module.
+When V infers the type of a local, it looks up bare names inside the initializer
+in the module declaring the local. This can affect rounding. For example, with
+`import math` and no local declaration of `pi`, V stores `f32(1) + math.pi_2` in
+an inferred `f64` local. The initializer of `math.pi_2` refers to `pi`.
+
+The verifier tracks both the precision of the arithmetic and the type of the
+local. A local can hold an `f32` result widened to `f64`, or an `f64` result rounded
+to `f32`. Shadowed names and nested operations such as `x + tenth == 0.2` can remain
+conservative. Use an explicit cast to specify where to round.
 
 Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can fail for a
 floating-point parameter. Counterexamples include the input bit pattern. Division must exclude both

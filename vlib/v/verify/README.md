@@ -23,7 +23,9 @@ aliases, including imported constants, and distinguishes explicit `f64` initiali
 Comparisons and divisor checks also account for computed constants such as
 `const derived = tenth + 0.0` that keep their `f64` precision on the C backend.
 For arithmetic with these constants, a direct assignment, return or cast to `f32`
-rounds the result after the operation.
+rounds the result after the operation. For imported constants, the verifier
+resolves values in the declaring module and tracks the inferred type of the local
+separately from the precision of the arithmetic.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,
