@@ -8204,8 +8204,8 @@ fn main() {
 // Read-only standard library helpers inspect their arguments instead of taking
 // ownership of them. Every case reuses the value after the call.
 fn test_ownership_read_only_stdlib_helpers_borrow_owned_arguments() {
-	cases := {
-		'print_arguments':     '
+	check_ownership_module_acceptances('stdlib_read_only_borrow', [
+		OwnershipModuleCase{'print_arguments', '
 fn main() {
 	value := "one".to_owned()
 	println(value)
@@ -8215,8 +8215,8 @@ fn main() {
 	eprint(value)
 	assert value.len == 3
 }
-'
-		'os_path_inspection':  '
+'},
+		OwnershipModuleCase{'os_path_inspection', '
 import os
 
 fn main() {
@@ -8225,8 +8225,8 @@ fn main() {
 	assert path.len > 0
 	assert directory == "./etc"
 }
-'
-		'os_filesystem_paths': '
+'},
+		OwnershipModuleCase{'os_filesystem_paths', '
 import os
 
 fn main() {
@@ -8244,8 +8244,8 @@ fn main() {
 	assert old.len > 0
 	assert target.len > 0
 }
-'
-		'toml_parsing':        '
+'},
+		OwnershipModuleCase{'toml_parsing', '
 import toml
 
 struct Item {
@@ -8261,8 +8261,8 @@ fn main() {
 	assert item.name == "one"
 	_ = doc
 }
-'
-		'yaml_codec':          '
+'},
+		OwnershipModuleCase{'yaml_codec', '
 import yaml
 
 struct Item {
@@ -8278,8 +8278,8 @@ fn main() {
 	assert item.name == "one"
 	assert encoded.len > 0
 }
-'
-		'xml_parsing':         '
+'},
+		OwnershipModuleCase{'xml_parsing', '
 import encoding.xml
 
 fn main() {
@@ -8293,8 +8293,8 @@ fn main() {
 	_ = doc
 	_ = unescaped
 }
-'
-		'regex_matching':      '
+'},
+		OwnershipModuleCase{'regex_matching', '
 import regex
 
 fn main() {
@@ -8306,8 +8306,8 @@ fn main() {
 	assert text.len == 3
 	assert found
 }
-'
-		'urllib_parsing':      '
+'},
+		OwnershipModuleCase{'urllib_parsing', '
 import net.urllib
 
 fn main() {
@@ -8316,8 +8316,8 @@ fn main() {
 	assert raw.len > 0
 	assert url.str().len > 0
 }
-'
-		'http_requests':       '
+'},
+		OwnershipModuleCase{'http_requests', '
 import net.http
 
 fn main() {
@@ -8325,8 +8325,8 @@ fn main() {
 	_ := http.get(url) or { http.Response{} }
 	assert url.len > 0
 }
-'
-		'term_formatting':     '
+'},
+		OwnershipModuleCase{'term_formatting', '
 import term
 
 fn main() {
@@ -8338,8 +8338,8 @@ fn main() {
 	assert styled.len >= text.len
 	assert formatted.len >= text.len
 }
-'
-		'compress_sources':    '
+'},
+		OwnershipModuleCase{'compress_sources', '
 import compress.gzip
 import compress.snappy
 
@@ -8355,8 +8355,8 @@ fn main() {
 	_ := snappy.decompress(snappy_compressed) or { panic(err) }
 	assert snappy_data.len == 3
 }
-'
-		'array_queries':       '
+'},
+		OwnershipModuleCase{'array_queries', '
 import arrays
 
 fn main() {
@@ -8373,8 +8373,8 @@ fn main() {
 	flattened := arrays.flatten([[1], [2]])
 	assert flattened == [1, 2]
 }
-'
-		'array_search':        '
+'},
+		OwnershipModuleCase{'array_search', '
 import arrays
 
 fn main() {
@@ -8385,8 +8385,8 @@ fn main() {
 	assert haystack.len == 3
 	assert found == 1
 }
-'
-		'string_helpers':      '
+'},
+		OwnershipModuleCase{'string_helpers', '
 import strings
 
 fn main() {
@@ -8407,17 +8407,8 @@ fn main() {
 	assert text.len == 2
 	assert distance == 1
 }
-'
-	}
-	mut programs := map[string]string{}
-	for name, code in cases {
-		programs['stdlib_read_only_borrow_${name}'] = code
-	}
-	results := run_ownership_cases(ownership_compiler, '', programs)
-	for name in cases.keys() {
-		result := results['stdlib_read_only_borrow_${name}']
-		assert result.exit_code == 0, '${name}: ${result.output}'
-	}
+'},
+	])
 }
 
 // Exercise replacement, bulk append and duplicate returns in strict ownership mode.
@@ -8436,61 +8427,67 @@ fn (mut c Conn) drop() {
 	println('close ${c.id}')
 }
 "
-	cases := {
-		'mut_param_replacement':       r"
+	// Share the build, but run each case in a fresh process to check its drop order.
+	build := run_ownership_check(v_bin, 'owned_collection_drops', 'import os\n' + prelude + r"
 fn reconnect(mut c Conn) {
 	c = Conn{2}
 }
 
-fn main() {
+fn mut_param_replacement() {
 	mut c := Conn{1}
 	reconnect(mut c)
 	println('use ${c.id}')
 }
-"
-		'mut_array_param_replacement': r"
+
 fn reset(mut conns []Conn) {
 	conns = [Conn{2}]
 }
 
-fn main() {
+fn mut_array_param_replacement() {
 	mut conns := [Conn{1}]
 	reset(mut conns)
 	println(conns.len)
 }
-"
-		'bulk_append_local_array':     r"
+
 fn fill(mut pool []Conn) {
 	batch := [Conn{1}, Conn{2}]
 	pool << batch
 }
 
-fn main() {
+fn bulk_append_local_array() {
 	mut pool := []Conn{}
 	fill(mut pool)
 	println('use ${pool[0].id}')
 }
-"
-		'interface_local_replacement': r"
-fn main() {
+
+fn interface_local_replacement() {
 	mut c := Closer(Conn{1})
 	c = Conn{2}
 	println('use ${c.id}')
 }
-"
+
+fn main() {
+	match os.args[1] {
+		'mut_param_replacement' { mut_param_replacement() }
+		'mut_array_param_replacement' { mut_array_param_replacement() }
+		'bulk_append_local_array' { bulk_append_local_array() }
+		'interface_local_replacement' { interface_local_replacement() }
+		else { panic('unknown fixture') }
 	}
+}
+")
+	assert build.exit_code == 0, build.output
+	exe := os.join_path(ownership_work_dir, 'owned_collection_drops', 'out') + $if windows { '.exe' } $else { '' }
 	expected := {
 		'mut_param_replacement':       'close 1\nuse 2\nclose 2'
 		'mut_array_param_replacement': 'close 1\n1\nclose 2'
 		'bulk_append_local_array':     'use 1\nclose 1\nclose 2'
 		'interface_local_replacement': 'close 1\nuse 2\nclose 2'
 	}
-	for name, code in cases {
-		result := run_ownership_check(v_bin, name, prelude + code)
-		assert result.exit_code == 0, '${name}: ${result.output}'
-		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	for name, output in expected {
+		run := os.exec([exe, name])
 		assert run.exit_code == 0, '${name}: ${run.output}'
-		assert run.output.trim_space().split_into_lines() == expected[name].split_into_lines(), '${name}: ${run.output}'
+		assert run.output.trim_space().split_into_lines() == output.split_into_lines(), '${name}: ${run.output}'
 	}
 	// Returning the same owned value twice must be rejected (#35948).
 	dup := run_ownership_check(v_bin, 'duplicate_owned_return', prelude + r"
