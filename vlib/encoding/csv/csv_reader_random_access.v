@@ -597,6 +597,11 @@ pub fn (mut cr RandomAccessReader) rows_count() !i64 {
 			mut p1 := p
 			mut i1 := 0
 			for i1 < read_bytes_count {
+				if cr.is_bom_present && i + i1 < 3 {
+					p1++
+					i1++
+					continue
+				}
 				if at_start && *p1 == cr.comment {
 					comment = true
 				}
