@@ -235,6 +235,7 @@ fn (mut cmd Command) parse_defaults() {
 }
 
 // parse parses command arguments and checks required flags along the selected command path.
+// Local flags shadow same-named globals. Required shadowed flags belong before the subcommand.
 pub fn (mut cmd Command) parse(args []string) {
 	cmd.parse_path(args, [])
 }
@@ -308,7 +309,6 @@ fn (mut cmd Command) parse_flags() {
 }
 
 fn (mut cmd Command) parse_commands(parent_required []string) {
-	global_flags := cmd.flags.filter(it.global)
 	cmd.check_help_flag()
 	cmd.check_version_flag()
 	cmd.check_man_flag()
@@ -317,12 +317,13 @@ fn (mut cmd Command) parse_commands(parent_required []string) {
 		for j in 0 .. cmd.commands.len {
 			mut command := cmd.commands[j]
 			if command.matches(arg) {
-				for flag in global_flags {
-					command.add_flag(flag)
-				}
 				mut required := parent_required.clone()
 				for flag in cmd.flags {
-					if !flag.global && flag.required && flag.value.len == 0 {
+					if flag.global && !command.flags.contains(flag.name) {
+						command.add_flag(flag)
+						continue
+					}
+					if flag.required && flag.value.len == 0 {
 						required << 'Flag `${flag.name}` is required by `${cmd.full_name()}`'
 					}
 				}
