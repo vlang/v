@@ -364,3 +364,7 @@ values before relying on SQL ordering or writing values above the old signed lim
 Table creation preserves semicolons inside quoted defaults and comments.
 Notification channel names are case-sensitive in `listen`, `unlisten` and `notify`.
 Closing a pooled connection with an open or failed transaction discards that connection.
+
+`commit()` returns an error if PostgreSQL rolls back an aborted transaction.
+`copy_expert` accepts end-of-file from a reader or file as normal input completion
+and checks the final server result for both COPY directions.
