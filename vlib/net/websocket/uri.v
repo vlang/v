@@ -1,5 +1,7 @@
 module websocket
 
+import net.urllib
+
 // Uri represents an Uri for websocket connections
 struct Uri {
 mut:
@@ -13,4 +15,9 @@ mut:
 // str returns the string representation of the Uri
 pub fn (u Uri) str() string {
 	return u.url
+}
+
+// authority formats the dial target and HTTP Host header, including IPv6 brackets.
+fn (u &Uri) authority() string {
+	return urllib.join_host_port(u.hostname, u.port)
 }

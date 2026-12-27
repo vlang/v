@@ -164,7 +164,7 @@ pub fn (mut ws Client) connect_with_dialer(dialer fn (string) !&net.TcpConn) ! {
 	ws.read_start = 0
 	ws.read_end = 0
 	ws.set_state(.connecting)
-	mut tcp := dialer('${ws.uri.hostname}:${ws.uri.port}')!
+	mut tcp := dialer(ws.uri.authority())!
 	ws.conn = ws.configure_socket(mut tcp)!
 	ws.handshake()!
 	ws.set_state(.open)
@@ -565,7 +565,7 @@ fn (mut ws Client) send_control_frame(code OPCode, frame_typ string, payload []u
 fn parse_uri(url string) !&Uri {
 	u := urllib.parse(url)!
 	request_uri := u.request_uri()
-	v := request_uri.split('?')
+	v := request_uri.split_nth('?', 2)
 	mut port := u.port()
 	uri := u.str()
 	if port == '' {
