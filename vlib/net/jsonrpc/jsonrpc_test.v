@@ -300,3 +300,68 @@ fn test_server_router_request_response() {
 	assert resp.error == method_not_found
 	assert resp.id == id
 }
+
+struct ChunkStream {
+mut:
+	input  []u8
+	output []u8
+	chunk  int
+}
+
+fn (mut s ChunkStream) read(mut buf []u8) !int {
+	n := if s.input.len < s.chunk { s.input.len } else { s.chunk }
+	count := copy(mut buf, s.input[..n])
+	s.input.delete_many(0, count)
+	return count
+}
+
+fn (mut s ChunkStream) write(buf []u8) !int {
+	s.output << buf
+	return buf.len
+}
+
+fn test_fragmented_and_coalesced_rpc_messages() ! {
+	item := KVItem{ key: 'k', value: 'a'.repeat(5000) + '"}][{' }
+	response := new_response(item, ResponseError{}, '1').encode()
+	mut client := new_client(
+		stream: &ChunkStream{ input: (response + '\n[' + response + ']').bytes(), chunk: 257 }
+	)
+	assert client.request('get', item, '1')!.decode_result[KVItem]()! == item
+	assert client.batch([new_request('get', item, '1')])![0].decode_result[KVItem]()! == item
+	request := new_request('get', item, '1').encode()
+	mut stream := &ChunkStream{ input: ('  ' + request + request).bytes(), chunk: 251 }
+	mut server := new_server(stream: stream, handler: handle_test)
+	for _ in 0 .. 2 {
+		server.respond()!
+		assert decode_response(stream.output.bytestr())!.decode_result[KVItem]()! == item
+		stream.output.clear()
+	}
+}
+
+fn test_framed_rpc_messages() ! {
+	item := KVItem{ key: 'k', value: 'text' }
+	response := new_response(item, ResponseError{}, '1').encode()
+	input := 'Content-Length: ${response.len}\r\n\r\n${response}Content-Length: ${response.len + 2}\r\n\r\n[${response}]'
+	for chunk in [1, 4096] {
+		mut client := new_client(stream: &ChunkStream{ input: input.bytes(), chunk: chunk })
+		assert client.request('get', item, '1')!.decode_result[KVItem]()! == item
+		assert client.batch([new_request('get', item, '1')])![0].decode_result[KVItem]()! == item
+	}
+}
+
+fn test_rejected_headers_do_not_repeat() ! {
+	item := KVItem{ key: 'k', value: 'v' }
+	request := '  ' + new_request('get', item, '1').encode()
+	input := 'Content-Length: no\r\n\r\nContent-Type: json\r\n\r\nContent-Length: ${request.len}\r\n\r\n${request}'
+	mut stream := &ChunkStream{ input: input.bytes(), chunk: 4096 }
+	mut server := new_server(stream: stream, handler: handle_test)
+	for reason in ['invalid', 'missing'] {
+		server.respond() or {
+			assert err.msg().contains(reason)
+			continue
+		}
+		assert false
+	}
+	server.respond()!
+	assert decode_response(stream.output.bytestr())!.decode_result[KVItem]()! == item
+}
