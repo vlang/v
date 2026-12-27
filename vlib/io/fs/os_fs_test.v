@@ -20,6 +20,9 @@ fn test_dir_fs_reads_lists_and_walks() {
 
 	filesystem := dir(root)
 	assert read_file(filesystem, 'a.txt')! == 'a'.bytes()
+	assert read_file_range(filesystem, 'a.txt', 0, 100)! == 'a'.bytes()
+	assert read_file_range(filesystem, 'a.txt', 1, 5)!.len == 0
+	assert read_file_range(filesystem, 'a.txt', 3, 2)!.len == 0
 	assert stat(filesystem, 'sub')!.is_dir()
 	assert read_dir(filesystem, '.')!.map(it.name()) == ['a.txt', 'sub']
 	assert read_file(sub(filesystem, 'sub')!, 'b.txt')! == 'bb'.bytes()
