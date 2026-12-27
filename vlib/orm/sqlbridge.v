@@ -205,20 +205,68 @@ fn primitive_int(p Primitive) int {
 	}
 }
 
+// Each parenthesized expression is a disjunction of AND groups.
+struct SqlFilterGroup {
+mut:
+	terms        []SqlExpr
+	alternatives []SqlExpr
+}
+
+fn filter_terms(terms []SqlExpr) SqlExpr {
+	if terms.len == 1 {
+		return terms[0]
+	}
+	return SqlExpr{ kind: .and, children: terms }
+}
+
+fn (mut group SqlFilterGroup) finish() SqlExpr {
+	last := filter_terms(group.terms)
+	if group.alternatives.len == 0 {
+		return last
+	}
+	group.alternatives << last
+	return SqlExpr{ kind: .or, children: group.alternatives }
+}
+
+// sql_expr_from_data converts legacy conditions to a plan with SQL operator precedence.
 pub fn sql_expr_from_data(d QueryData) SqlExpr {
-	mut root := SqlExpr{ kind: .and }
-	for i, field in d.fields {
-		op := if i < d.kinds.len { d.kinds[i] } else { .eq }
-		value := if i < d.data.len { d.data[i] } else { Primitive(Null{}) }
-		pred := if op in [.in, .not_in]! && value is []int {
-			sql_in_values(field, value)
-		} else {
-			sql_predicate(field, op, value)
+	mut starts := []int{len: d.fields.len}
+	mut ends := []int{len: d.fields.len}
+	for span in d.parentheses {
+		if span.len == 2 && span[0] >= 0 && span[0] < span[1] && span[1] < d.fields.len {
+			starts[span[0]]++
+			ends[span[1]]++
 		}
-		root.children << pred
 	}
-	if root.children.len == 1 {
-		return root.children[0]
+	mut parents := []SqlFilterGroup{}
+	mut group := SqlFilterGroup{}
+	mut data_idx := 0
+	for i, field in d.fields {
+		for _ in 0 .. starts[i] {
+			parents << group
+			group = SqlFilterGroup{}
+		}
+		op := if i < d.kinds.len { d.kinds[i] } else { .eq }
+		mut value := Primitive(Null{})
+		if !op.is_unary() && data_idx < d.data.len {
+			value = d.data[data_idx]
+			data_idx++
+		}
+		if op in [.in, .not_in]! && value is []int {
+			list := sql_in_values(field, value)
+			group.terms << if op == .not_in { sql_not(list) } else { list }
+		} else {
+			group.terms << sql_predicate(field, op, value)
+		}
+		for _ in 0 .. ends[i] {
+			child := group.finish()
+			group = parents.pop()
+			group.terms << child
+		}
+		if i + 1 < d.fields.len && i < d.is_and.len && !d.is_and[i] {
+			group.alternatives << filter_terms(group.terms)
+			group.terms = []
+		}
 	}
-	return root
+	return group.finish()
 }
