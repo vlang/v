@@ -2,47 +2,26 @@ module main
 
 import os
 
-const generic_sum_missing_field = 'struct FieldNumber {
+const generic_sum_invalid_fields = 'struct FieldNumber {
 	value int
 }
 struct FieldNegation {
 	inner int
 }
-type FieldExpr = FieldNegation | FieldNumber
+struct FieldText {
+	value string
+}
+type MissingExpr = FieldNegation | FieldNumber
+type MismatchedExpr = FieldNumber | FieldText
+type MethodExpr = FieldNegation | FieldNumber
 
 fn read_field[T](e T) int {
 	return e.value
 }
 
-fn main() {
-	println(read_field(FieldExpr(FieldNumber{3})))
-}
-'
-
-const generic_sum_mismatched_field = 'struct FieldNumber {
-	value int
-}
-struct FieldText {
-	value string
-}
-type FieldExpr = FieldNumber | FieldText
-
-fn read_field[T](e T) {
+fn print_field[T](e T) {
 	println(e.value)
 }
-
-fn main() {
-	read_field(FieldExpr(FieldNumber{3}))
-}
-'
-
-const generic_sum_method_field = 'struct FieldNumber {
-	value int
-}
-struct FieldNegation {
-	inner int
-}
-type FieldExpr = FieldNegation | FieldNumber
 
 struct FieldBox[T] {
 	item T
@@ -53,7 +32,9 @@ fn (box FieldBox[T]) read() int {
 }
 
 fn main() {
-	println(FieldBox[FieldExpr]{item: FieldNumber{3}}.read())
+	println(read_field(MissingExpr(FieldNumber{3})))
+	print_field(MismatchedExpr(FieldNumber{3}))
+	println(FieldBox[MethodExpr]{item: FieldNumber{3}}.read())
 }
 '
 
@@ -115,15 +96,12 @@ fn compile_generic_sum_field_modes(name string, source string, build_flags []str
 }
 
 fn test_generic_sum_fields_require_a_common_field() {
-	for name, source in {
-		'missing':    generic_sum_missing_field
-		'mismatched': generic_sum_mismatched_field
-		'method':     generic_sum_method_field
-	} {
-		for result in compile_generic_sum_field_modes(name, source, []string{}) {
-			assert result.exit_code != 0, result.output
-			assert result.output.contains('field `value` does not exist or have the same type in these sumtype `FieldExpr` variants:'), result.output
-			assert !result.output.contains('C compilation error'), result.output
+	for result in compile_generic_sum_field_modes('invalid', generic_sum_invalid_fields, []string{}) {
+		assert result.exit_code != 0, result.output
+		assert !result.output.contains('C compilation error'), result.output
+		// Each sum type identifies a separate generic field access in the diagnostics.
+		for name in ['MissingExpr', 'MismatchedExpr', 'MethodExpr'] {
+			assert result.output.contains('field `value` does not exist or have the same type in these sumtype `${name}` variants:'), result.output
 		}
 	}
 }
