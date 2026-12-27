@@ -9691,20 +9691,21 @@ fn main() {
 }
 
 fn test_ownership_direct_interface_box_keeps_its_payload_loan() {
-	v3_bin := ownership_compiler
-	for boxed in [
+	mut accepted := []string{}
+	mut calls := []string{}
+	mut rejected := []OwnershipModuleRejection{}
+	for i, boxed in [
 		'reader',
 		'BoxReader[int](reader)',
 		'BorrowingBoxReader{data: &source}',
 		'BoxReader[int](BorrowingBoxReader{data: &source})',
 	] {
-		for assignment in [
+		for j, assignment in [
 			'result = ReaderWrapper[int]{reader: ${boxed}}',
 			'result.reader = ${boxed}',
 			'result.reader, count = ${boxed}, 6',
 		] {
-			program := generic_boxed_wrapper_source + "
-fn main() {
+			body := "{
 	data := BoxData{text: 'first'.clone()}
 	DESTINATION_SOURCE
 	mut result := wrap_borrow(&data)
@@ -9719,15 +9720,25 @@ fn main() {
 }
 "
 			binding := "source := BoxData{text: 'second'.clone()}"
-			valid := run_ownership_check_c_only(v3_bin, 'direct_interface_box_outlives',
-				program.replace('DESTINATION_SOURCE', binding).replace('INNER_SOURCE', ''))
-			assert valid.exit_code == 0, valid.output
-			invalid := run_ownership_check_c_only(v3_bin, 'direct_interface_box_short_borrow',
-				program.replace('DESTINATION_SOURCE', '').replace('INNER_SOURCE', binding))
-			assert invalid.exit_code != 0, invalid.output
-			assert invalid.output.contains('because it borrows `source`, which does not outlive `result`'), invalid.output
+			name := 'direct_box_${i}_${j}'
+			outer := body.replace('DESTINATION_SOURCE', binding).replace('INNER_SOURCE', '')
+			inner := body.replace('DESTINATION_SOURCE', '').replace('INNER_SOURCE', binding)
+			accepted << 'fn ${name}() ${outer}'
+			calls << '\t${name}()'
+			rejected << OwnershipModuleRejection{
+				name:      name
+				source:    generic_boxed_wrapper_source + '\nfn main() ${inner}'
+				statement: assignment
+				expected:  'because it borrows `source`, which does not outlive `result`'
+			}
 		}
 	}
+	// Share the reader types, but keep each valid assignment in its own function.
+	program := generic_boxed_wrapper_source + '\n' + accepted.join('\n') +
+		'\nfn main() {\n${calls.join('\n')}\n}\n'
+	valid := run_ownership_check_c_only(ownership_compiler, 'direct_interface_box_outlives', program)
+	assert valid.exit_code == 0, valid.output
+	check_ownership_rejections('direct_interface_box_short_borrow', rejected)
 }
 
 fn test_ownership_direct_interface_reference_still_passes_as_mut() {
