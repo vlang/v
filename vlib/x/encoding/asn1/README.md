@@ -23,6 +23,10 @@ A present `Optional` encodes its underlying element. An absent one emits no byte
 `Sequence.into_sequence_of[T]()` preserves order and accepts empty sequences. It returns
 an error if any element has a different type.
 
+`Sequence.set_size` and `Set.set_size` limit later additions. Setting a limit below the
+current field count returns an error and preserves the previous limit.
+`SetOf.add_element` accepts repeated values of the declared type.
+
 `FieldOptions.install_default` requires `has_default` to be set. It returns success after
 installing a default value; replacing an existing default also requires `force` to be `true`.
 
