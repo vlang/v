@@ -55,6 +55,7 @@ pub fn open(path string, config PortConfig) !&Port
 pub fn (mut p Port) read(mut buf []u8) !int
 pub fn (mut p Port) write(buf []u8) !int
 pub fn (mut p Port) flush() !
+pub fn (mut p Port) discard_input() !
 pub fn (mut p Port) set_timeout(d time.Duration)
 pub fn (mut p Port) close() !
 ```
@@ -64,6 +65,8 @@ touching the device.
 
 `flush` waits until buffered output has been sent (`tcdrain` on POSIX,
 `FlushFileBuffers` on Windows).
+
+`discard_input` drops unread bytes already queued by the driver without affecting output.
 
 ## Platform notes
 
