@@ -26,7 +26,7 @@ pub fn file(name string, content string) File {
 // dir describes a directory named `name`.
 pub fn dir(name string) File {
 	return File{
-		name: name
+		name:   name
 		is_dir: true
 	}
 }
@@ -34,7 +34,8 @@ pub fn dir(name string) File {
 // check_fs verifies `filesystem` against `expected`. Every file must read back
 // its bytes, every entry must stat with the right kind and size, every parent
 // directory must list its immediate children, sub must keep the tree readable,
-// and walk_dir must visit every entry.
+// and walk_dir must visit each directory before its children in lexical sibling order.
+// The root directory `.` is implicit and may also be listed in `expected`.
 pub fn check_fs(filesystem fs.FS, expected []File) ! {
 	mut by_name := map[string]File{}
 	for entry in expected {
@@ -69,13 +70,12 @@ pub fn check_fs(filesystem fs.FS, expected []File) ! {
 		key := if parent == '' || parent == entry.name { '.' } else { parent }
 		children[key] << entry.name.all_after_last('/')
 	}
-	for parent, names in children {
+	for parent, mut names in children {
 		entries := fs.read_dir(filesystem, parent)!
 		listed := entries.map(it.name())
-		mut sorted := names.clone()
-		sorted.sort()
-		if listed != sorted {
-			return error('fstest: read_dir(`${parent}`) is ${listed}, expected ${sorted}')
+		names.sort()
+		if listed != names {
+			return error('fstest: read_dir(`${parent}`) is ${listed}, expected ${names}')
 		}
 	}
 	// A sub filesystem must keep the same files readable.
@@ -99,11 +99,18 @@ pub fn check_fs(filesystem fs.FS, expected []File) ! {
 		walked.paths << cpath
 		return .proceed
 	})!
-	mut expected_names := ['.']
-	for entry in expected {
-		expected_names << entry.name
+	// Sorting whole paths would put a-b before a/b. Walk the sorted siblings
+	// depth first, pushing them in reverse order for the stack.
+	mut expected_names := []string{}
+	mut pending := ['.']
+	for pending.len > 0 {
+		parent := pending.pop()
+		expected_names << parent
+		names := children[parent] or { continue }
+		for i := names.len - 1; i >= 0; i-- {
+			pending << if parent == '.' { names[i] } else { '${parent}/${names[i]}' }
+		}
 	}
-	expected_names.sort()
 	if walked.paths != expected_names {
 		return error('fstest: walk visited ${walked.paths}, expected ${expected_names}')
 	}
