@@ -200,3 +200,9 @@ fn test_print_block_string() {
 	assert print_bs(long, BlockStringOptions{}) == '"""\n${long}\n"""'
 	assert print_bs(long, BlockStringOptions{ minimize: true }) == '"""${long}"""'
 }
+
+fn test_block_string_indent_across_lines() {
+	assert is_printable_as_block_string('first\n  last')
+	assert is_printable_as_block_string('  first\nmiddle\n  last')
+	assert !is_printable_as_block_string('  two words\n  more words')
+}
