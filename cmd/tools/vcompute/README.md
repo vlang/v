@@ -62,3 +62,6 @@ Builds are cached under `<out>/.cache` keyed by the program declaration, source
 contents, shader-tool version and a cache format version. A cache hit is
 verified against the metadata's artifact hashes before it is trusted; a damaged
 entry is rebuilt. `--cache <dir>` moves the cache and `--no-cache` disables it.
+Slang cache entries also include the contents of dependencies reported by
+`slangc -depfile` for each target. A missing or unreadable dependency list
+disables cache reuse for that program.
