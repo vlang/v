@@ -340,6 +340,8 @@ Loop exits preserve the source loans held at `break` or `continue`, including la
 Only paths that continue within the body reach a later replacement; replacements after the loop
 apply to its exited paths too.
 
+Array initializer fields `len` and `cap` require integer expressions.
+
 In a two-variable `for` loop the names must differ. Both positions can use `_` to discard values.
 
 Comparing a plain variable such as an `int` or `string` with `none` is an error.
