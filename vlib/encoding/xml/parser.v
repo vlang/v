@@ -331,23 +331,24 @@ fn parse_element(contents string) !(DTDElement, string) {
 	}
 	definition_string := element_contents.all_after_first(name).trim_space().trim('"\'')
 
-	definition := if definition_string.starts_with('(') {
-		// We have a list of possible children
-
-		// Ensure that both ( and ) are present
-		if !definition_string.ends_with(')') {
-			return error('Element declaration not closed.')
-		}
-
-		definition_string.trim('()').split(',').map(it.trim_space())
-	} else {
-		// Invalid definition
+	if definition_string in ['ANY', 'EMPTY'] {
+		return DTDElement{ name: name, definition: [], keyword: definition_string }, contents[element_end + 1..]
+	}
+	if !definition_string.starts_with('(') {
 		return error('Invalid element definition: ${definition_string}')
 	}
-
-	// TODO: Add support for SYSTEM and PUBLIC entities
-
-	return DTDElement{name, definition}, contents[element_end + 1..]
+	mut end := definition_string.len
+	if definition_string[end - 1] in [`*`, `+`, `?`] {
+		end--
+	}
+	if end < 2 || definition_string[end - 1] != `)` {
+		return error('Element declaration not closed.')
+	}
+	return DTDElement{
+		name:       name
+		definition: definition_string[1..end - 1].split(',').map(it.trim_space())
+		occurrence: definition_string[end..]
+	}, contents[element_end + 1..]
 }
 
 fn parse_doctype_literal(contents string) !(string, string) {
@@ -396,6 +397,7 @@ fn parse_doctype(mut reader XMLInput) !DocumentType {
 	mut doctype_buffer := strings.new_builder(default_string_builder_cap)
 	mut local_buf := [u8(0)]
 	mut quote := u8(0)
+	mut in_comment := false
 	mut subset_depth := 0
 	mut subset_start := -1
 	mut subset_end := -1
@@ -406,7 +408,15 @@ fn parse_doctype(mut reader XMLInput) !DocumentType {
 			}
 			return err
 		}
-		if quote != 0 {
+		n := doctype_buffer.len
+		if in_comment {
+			if ch == `>` && doctype_buffer[n - 1] == `-` && doctype_buffer[n - 2] == `-` {
+				in_comment = false
+			}
+		} else if quote == 0 && subset_depth > 0 && ch == `-` && n >= 3
+			&& doctype_buffer[n - 3] == `<` && doctype_buffer[n - 2] == `!` && doctype_buffer[n - 1] == `-` {
+			in_comment = true
+		} else if quote != 0 {
 			if ch == quote {
 				quote = 0
 			}
@@ -466,7 +476,36 @@ fn parse_doctype(mut reader XMLInput) !DocumentType {
 	mut items := []DTDListItem{}
 	mut entity_count := 0
 	for list_contents.len > 0 {
-		if list_contents.starts_with('<!ENTITY') {
+		if list_contents.starts_with('<!--') {
+			end := list_contents.index_after('-->', 4) or { return error('Unclosed DTD comment.') }
+			list_contents = list_contents[end + 3..].trim_space()
+		} else if list_contents.len > 9 && ((list_contents.starts_with('<!ATTLIST') && list_contents[9] in [
+			` `,
+			`\t`,
+			`\r`,
+			`\n`,
+		]) || (list_contents.len > 10 && list_contents.starts_with('<!NOTATION') && list_contents[10] in [
+			` `,
+			`\t`,
+			`\r`,
+			`\n`,
+		])) {
+			// These declarations have no representation in the document model.
+			mut delimiter := u8(0)
+			mut end := -1
+			for i, b in list_contents {
+				if delimiter != 0 {
+					if b == delimiter { delimiter = 0 }
+				} else if b in [`"`, `'`] {
+					delimiter = b
+				} else if b == `>` {
+					end = i
+					break
+				}
+			}
+			if end < 0 { return error('Unclosed DTD declaration.') }
+			list_contents = list_contents[end + 1..].trim_space()
+		} else if list_contents.starts_with('<!ENTITY') {
 			entity_count++
 			if entity_count > reader.options.max_entity_count {
 				return error('XML DOCTYPE exceeds the maximum entity count of ${reader.options.max_entity_count}.')
