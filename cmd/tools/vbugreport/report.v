@@ -172,3 +172,52 @@ pub fn prepare_bug_report_delivery(report BugReport, file_path string) BugReport
 		local_report_body: bug_report_markdown(report)
 	}
 }
+
+// output_path returns the executable path for a bug report build, honoring an explicit -o.
+pub fn output_path(source string, output string) string {
+	path := if output == '' { source.all_before_last('.') } else { output }
+	$if windows {
+		if !path.to_lower().ends_with('.exe') { return path + '.exe' }
+	}
+	return path
+}
+
+pub struct Options {
+pub mut:
+	source        string
+	output        string
+	compiler_args []string
+	yes           bool
+	verbose       bool
+}
+
+// parse_options separates v bug switches from compiler arguments and their output path.
+pub fn parse_options(args []string) !Options {
+	mut opts := Options{}
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		i++
+		match arg {
+			'bug' { continue }
+			'-y' { opts.yes = true }
+			'-v' { opts.verbose = true }
+			'-o' {
+				if i == args.len || args[i] == '' { return error('missing path after -o') }
+				opts.output = args[i]
+				opts.compiler_args << [arg, args[i]]
+				i++
+			}
+			else {
+				if arg.ends_with('.v') || arg.ends_with('.vsh') || arg.ends_with('.vv') {
+					if opts.source != '' { return error('only one V file can be submitted') }
+					opts.source = arg
+				} else {
+					opts.compiler_args << arg
+				}
+			}
+		}
+	}
+	if opts.source == '' { return error('no v file listed to report') }
+	return opts
+}
