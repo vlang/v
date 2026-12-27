@@ -1297,3 +1297,11 @@ fn test_first_entity_declaration_wins() ! {
 	validated := doc.validate()!
 	assert XMLDocument.from_string(validated.str())!.root == doc.root
 }
+
+fn test_double_escaped_predefined_entities() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY amp "&#38;#38;"><!ENTITY lt "&#38;#60;">]><r a="&amp;&lt;">&lt;&amp;</r>')!
+	doc.validate()!
+	assert doc.root.attributes['a'] == '&<'
+	assert doc.root.children[0] as string == '<&'
+	assert XMLDocument.from_string(doc.str())!.root == doc.root
+}
