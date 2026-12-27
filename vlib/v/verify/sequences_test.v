@@ -934,6 +934,83 @@ fn slices(lo int, hi int) {
 	}
 }
 
+fn test_struct_spreads_keep_length_and_alias_without_saved_fields() ! {
+	config := sequence_solver() or { return }
+	tail := ', Item{1}'.repeat(max_copied_elements)
+	source := 'struct Item {
+	x int
+}
+type Draft = Item
+fn (a []Draft) reverse() []Draft { return []Draft{} }
+fn (a []Draft) clone() []Draft { return [Draft{9}] }
+fn slices(a []Item, lo int, hi int) {
+	if lo < 0 || hi < lo || hi > a.len { return }
+	items := [...a[lo..hi], ...a[..lo]]
+	assert items.len == hi
+	back := items.reverse()
+	if hi > 0 { _ = back[hi-1] }
+}
+fn guarded(a []Draft) {
+	items := [...a]
+	assert items.len == a.len
+	saved := items.clone()
+	if saved.len > 0 { _ = saved[0] }
+}
+fn large() {
+	a := [Item{0}${tail}]
+	items := [...a, Draft{2}]
+	back := items.reverse()
+	assert back.len == a.len + 1
+	_ = back[a.len]
+}
+fn combined() {
+	a := [Item{0}, Item{1}, Item{2}]
+	b := [...a, ...a, ...a]
+	items := [...b, ...b]
+	assert items.len == 18
+}
+fn empty() {
+	items := [...[]Draft{}, Item{1}]
+	assert items.len == 1
+	back := items.reverse()
+	_ = back.last()
+}
+fn overflow(a []Item) {
+	items := [...a, Item{1}]
+	_ = items.len
+}
+fn bounds(a []Item) {
+	items := [...a]
+	_ = items[a.len]
+}
+fn initializer(n int) {
+	a := [Item{0}${tail}]
+	items := [...a, Item{10/n}]
+	_ = items.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_lengths.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['slices', 'guarded', 'large'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('element index is in bounds')), name
+		}
+		assert program.obligations.any(it.function_name == 'combined'
+			&& it.description.starts_with('assertion'))
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds element index is in bounds', 'empty array is not empty',
+			'initializer division divisor is nonzero', 'overflow sequence length is in range'], failures.str()
+	}
+}
+
 fn test_struct_array_spreads_reject_unsafe_reads() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

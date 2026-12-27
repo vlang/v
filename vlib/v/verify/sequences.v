@@ -447,11 +447,49 @@ fn (mut g Generator) spread_part(id flat.NodeId, spread bool, mut state State) !
 			} else {
 				g.array_copy_receiver(id, '@spread', mut state)!
 			}
-			return g.record_arrays['@spread ${value.term}'] or { RecordArray{} }
+			return g.record_arrays['@spread ${value.term}'] or { g.spread_shape(value) }
+		}
+		if node.kind in [.ident, .array_init] {
+			value := g.forgotten_value(id, mut state)!
+			return g.spread_shape(value)
 		}
 	}
 	g.hand_over(id, mut state)!
 	return RecordArray{}
+}
+
+// A spread of a parameter or a large literal has a known length and
+// element type even when there is no snapshot of its fields.
+fn (g &Generator) spread_shape(value Value) RecordArray {
+	if value.typ != .array || value.element_type != .opaque || value.length == '' {
+		return RecordArray{}
+	}
+	element := element_type_name(value.type_name)
+	layout := g.receiver_owner(element, '')
+	if element.starts_with('&') || layout !in g.structs || layout in g.interfaces {
+		return RecordArray{}
+	}
+	return RecordArray{ element: element, length: value.length }
+}
+
+// Sum the lengths without expanding any of the source arrays. Only the
+// spread operands can contribute a symbolic number of elements.
+fn (mut g Generator) spread_length(node &flat.Node, parts []RecordArray, mut state State) string {
+	mut count := 0
+	mut length := ''
+	for part in parts {
+		if part.length == '' {
+			count += part.items.len
+		} else if length == '' {
+			length = part.length
+		} else {
+			length = g.grown_length(node, length, part.length, false, mut state)
+		}
+	}
+	fixed := '(_ bv${count} ${g.word_bits})'
+	if length == '' { return fixed }
+	if count == 0 { return length }
+	return g.grown_length(node, length, fixed, false, mut state)
 }
 
 // Keep at most max_copied_elements possible positions. A slice may have
@@ -510,39 +548,62 @@ fn (mut g Generator) spread_literal(node &flat.Node, fixed bool, local string, m
 	})
 	active := operands.len > 1 && operands.any(g.can_change(it))
 	mut marks := [g.order_mark(active, state)]
-	mut capture := local != '' && operands.len <= max_copied_elements
+	mut known := local != ''
 	mut parts := []RecordArray{}
+	mut layout := ''
 	mut bound := 0
+	mut capture := operands.len <= max_copied_elements
 	for i, id in operands {
 		if active { restart_operand(marks, mut state) }
-		if capture {
+		if known {
 			part := g.spread_part(id, g.is_spread(children[i]), mut state)!
+			name := if part.items.len > 0 {
+				part.items[0].record_name
+			} else {
+				g.receiver_owner(part.element, '')
+			}
+			if i == 0 { layout = name }
+			known = name != '' && name == layout
 			bound += part.count_bound()
-			capture = part.items.len > 0 && bound <= max_copied_elements
-				&& (parts.len == 0 || part.items[0].record_name == parts[0].items[0].record_name)
-			if capture { parts << part }
+			capture = capture && part.items.len > 0 && bound <= max_copied_elements
+			parts << part
 		} else {
 			g.hand_over(id, mut state)!
 		}
-		if active { marks << g.order_mark(true, state) }
+		if active {
+			// A write can change another operand's source length or slice bounds.
+			if known && g.effects_since(marks.last(), state).changed.len > 0 { known = false }
+			marks << g.order_mark(true, state)
+		}
 	}
 	if active {
 		g.join_operands(operands, marks, mut state)
 		g.check_operand_goals(operands, marks, state)!
 	}
-	if !capture { return Value{ typ: .opaque } }
-	records := g.join_record_spreads(parts)
+	if !known { return Value{ typ: .opaque } }
+	element := parts[0].element
 	term := g.fresh_array(.opaque)
-	g.record_arrays['${local} ${term}'] = records
-	return Value{
-		typ:          .array
-		element_type: .opaque
-		term:         term
-		length:       if records.start == '' {
+	length := if capture {
+		records := g.join_record_spreads(parts)
+		g.record_arrays['${local} ${term}'] = records
+		if records.start == '' {
 			'(_ bv${records.items.len} ${g.word_bits})'
 		} else {
 			records.length
 		}
+	} else {
+		g.spread_length(node, parts, mut state)
+	}
+	return Value{
+		typ:          .array
+		element_type: .opaque
+		type_name:    if !element.starts_with('&') && g.receiver_owner(element, '') == layout {
+			'[]${element}'
+		} else {
+			''
+		}
+		term:         term
+		length:       length
 		fixed_length: -1
 	}
 }

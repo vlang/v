@@ -882,7 +882,8 @@ An override on `[]Draft` applies to that alias. In a mixed literal, the first
 element sets the array type. A leading spread of `Entry` values selects the
 built-in methods here even if the spread is empty. When an initializer
 changes a local, the verifier can still prove the length of a built-in
-copy without relying on the field values.
+copy without relying on the field values. For a spread of a struct array
+parameter, bound the input length so that the total fits in an `int`.
 
 ```v compile
 module main
@@ -907,12 +908,24 @@ fn next_entry(mut entry Entry) Entry {
 	return entry
 }
 
+fn append_entry(entries []Entry) {
+	if entries.len > 1000 {
+		return
+	}
+	joined := [...entries, Draft{3}]
+	assert joined.len == entries.len + 1
+	back := joined.reverse()
+	assert back.len == joined.len
+	_ = back[entries.len]
+}
+
 fn main() {
 	entries := [Entry{1}, Draft{2}]
 	back := entries.reverse()
 	assert back[0].id == 2
 	cloned := entries.clone()
 	assert cloned.len == 2
+	append_entry(cloned)
 
 	joined := [...entries[..0], Draft{3}, Draft{4}]
 	flipped := joined.reverse()
