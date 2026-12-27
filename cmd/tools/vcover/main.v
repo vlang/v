@@ -219,25 +219,42 @@ fn (mut ctx Context) process_function_rows(mut reader csv.Reader, tfile string) 
 	}
 }
 
+fn (ctx &Context) show_hotspot_report(filters []string) {
+	mut hotspots := []CounterLine{}
+	for file, lines in ctx.lines_per_file {
+		if !ctx.should_include_file(file, filters) {
+			continue
+		}
+		for line, _ in lines {
+			hits := ctx.counters['${file}:${line}:']
+			if hits > 0 {
+				hotspots << CounterLine{ file: file, line: line, hits: hits }
+			}
+		}
+	}
+	hotspots.sort_with_compare(fn (a &CounterLine, b &CounterLine) int {
+		if a.hits != b.hits {
+			return if a.hits > b.hits { -1 } else { 1 }
+		}
+		if a.file != b.file {
+			return if a.file < b.file { -1 } else { 1 }
+		}
+		return a.line - b.line
+	})
+	for spot in hotspots {
+		path := if ctx.use_absolute_paths {
+			spot.file
+		} else {
+			spot.file.all_after_first('${ctx.working_folder}/')
+		}
+		println('${spot.hits:-8} ${path}:${spot.line}:')
+	}
+}
+
 fn (mut ctx Context) show_report() ! {
 	filters := ctx.filter.split(',').filter(it != '')
 	if ctx.show_hotspots {
-		mut locations := []string{cap: ctx.counters.len}
-		for location, _ in ctx.counters {
-			if !ctx.matches_filters(location, filters) {
-				continue
-			}
-			locations << location
-		}
-		locations.sort()
-		for location in locations {
-			hits := ctx.counters[location]
-			mut final_path := normalize_path(location)
-			if !ctx.use_absolute_paths {
-				final_path = location.all_after_first('${ctx.working_folder}/')
-			}
-			println('${hits:-8} ${final_path}')
-		}
+		ctx.show_hotspot_report(filters)
 	}
 	// `--uncovered` is a list, not a summary, so the per-file percentages that
 	// every other mode leads with are only printed when nothing asks for a list.
