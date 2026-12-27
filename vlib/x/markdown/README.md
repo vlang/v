@@ -232,6 +232,8 @@ html = markdown.to_html('- [x] done', markdown.Options{ task_list: true })
 
 ### Tables (GFM)
 
+Escape a pipe as `\|` to include it in a cell, even at the end of a row.
+
 ```v oksyntax
 import x.markdown
 

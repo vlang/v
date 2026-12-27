@@ -143,6 +143,20 @@ fn test_gfm_table_header_uses_th_cells() {
 	assert html.contains('<th>b</th>')
 }
 
+fn test_table_final_escaped_pipe_is_cell_content() {
+	src := 'x | y\n--- | ---\na | b \\|'
+	html := to_html(src, tables: true)
+	assert html.contains('<td>b |</td>')
+}
+
+fn test_table_trailing_pipe_escapes() {
+	assert split_table_cells(r'|a|b\|  ') == ['a', 'b|']
+	assert split_table_cells(r'a|b\||') == ['a', 'b|']
+	assert split_table_cells(r'a|b\\|') == ['a', r'b\\']
+	assert split_table_cells(r'a|b\\\|') == ['a', r'b\\|']
+	assert split_table_cells('|a||') == ['a', '']
+}
+
 fn test_emphasis_underscore_intraword_does_not_emphasize() {
 	assert to_html('foo_bar_baz') == '<p>foo_bar_baz</p>\n'
 	assert to_html('foo_bar_') == '<p>foo_bar_</p>\n'
