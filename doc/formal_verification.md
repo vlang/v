@@ -1900,8 +1900,16 @@ an inferred `f64` local. The initializer of `math.pi_2` refers to `pi`.
 
 The verifier tracks both the precision of the arithmetic and the type of the
 local. A local can hold an `f32` result widened to `f64`, or an `f64` result rounded
-to `f32`. Shadowed names and nested operations such as `x + tenth == 0.2` can remain
-conservative. Use an explicit cast to specify where to round.
+to `f32`.
+
+Comparing an expression directly can also differ from comparing a stored result.
+In `module main`, with `const tenth = 0.1` and `x := f32(0.1)`, the C backend adds
+`x + tenth` in `f32`, then widens the rounded sum for comparison with `0.2`. This
+makes `x + tenth > 0.2` true. With `sum := x + tenth`, the comparison `sum == 0.2`
+rounds the literal to `f32` and is also true. An imported decimal constant can keep
+the direct comparison in `f32`. The verifier stays conservative when names collide
+across modules or it cannot determine the precision of nested arithmetic.
+Use an explicit cast such as `x + tenth == f32(0.2)` to specify where to round.
 
 Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can fail for a
 floating-point parameter. Counterexamples include the input bit pattern. Division must exclude both

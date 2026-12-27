@@ -296,6 +296,24 @@ pub fn check_fixed_slice() {
 }
 ```
 
+In this standalone program, V adds in `f32` and widens the rounded sum for the
+first comparison. Cast the literal to `f32` or store the sum in a local to compare
+in `f32`.
+
+```v compile
+module main
+
+const tenth = 0.1
+
+fn main() {
+	x := f32(0.1)
+	assert x + tenth > 0.2
+	assert x + tenth == f32(0.2)
+	sum := x + tenth
+	assert sum == 0.2
+}
+```
+
 ## Bounded loops
 
 The verifier expands loops over immutable arrays and ranges with immutable `int`
