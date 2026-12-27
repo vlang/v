@@ -107,7 +107,7 @@ pub fn browse(kind string, options BrowseOptions) ![]DiscoveredService {
 		host := srv.srv_target() or { '' }
 		suffix := '.${kind_fqdn.to_lower()}'
 		instance := if instance_fqdn.ends_with(suffix) {
-			display_name[..display_name.len - suffix.len]
+			unescape_label(display_name[..display_name.len - suffix.len])
 		} else {
 			display_name.trim_right('.')
 		}
