@@ -6,6 +6,7 @@ module main
 import os
 import os.cmdline
 import rand
+import strings
 import term
 import time
 import v.help
@@ -528,8 +529,9 @@ struct AnchorLink {
 
 struct AnchorData {
 mut:
-	links   map[string][]AnchorLink
-	anchors map[string][]AnchorTarget
+	links            map[string][]AnchorLink
+	anchors          map[string][]AnchorTarget
+	heading_suffixes map[string]int
 }
 
 fn (mut ad AnchorData) add_links(line_number int, line string) {
@@ -554,7 +556,13 @@ fn (mut ad AnchorData) add_link_targets(line_number int, line string) {
 	if line.trim_space().starts_with('#') {
 		if headline_start_pos := line.index(' ') {
 			headline := line.substr(headline_start_pos + 1, line.len)
-			link := create_ref_link(headline.clone())
+			base := create_ref_link(headline.clone())
+			mut link := base.clone()
+			for (link in ad.heading_suffixes) {
+				ad.heading_suffixes[base]++
+				link = '${base}-${ad.heading_suffixes[base]}'
+			}
+			ad.heading_suffixes[link] = 0
 			if link !in ad.anchors {
 				ad.anchors[link] = []AnchorTarget{}
 			}
@@ -632,7 +640,28 @@ fn (mut f MDFile) check_link_target_match(ad AnchorData) {
 // https://github.com/aheissenberger/vlang-markdown-module/blob/master/test.md
 fn create_ref_link(s string) string {
 	mut result := ''
-	for c in s.trim_space() {
+	heading := s.trim_space()
+	mut label := false
+	mut in_code := false
+	mut skip_until := 0
+	for i, c in heading {
+		if i < skip_until {
+			continue
+		}
+		if c == `\`` {
+			in_code = !in_code
+		} else if !in_code && c == `[` {
+			label = true
+		} else if !in_code && label && c == `]` {
+			label = false
+			// Keep the link text but omit the destination, including balanced parentheses.
+			if i + 1 < heading.len && heading[i + 1] == `(` {
+				dest := strings.find_between_pair_u8(heading[i + 1..], `(`, `)`)
+				if dest.len > 0 {
+					skip_until = i + dest.len + 3
+				}
+			}
+		}
 		result += match c {
 			`a`...`z`, `0`...`9` {
 				c.ascii_str()

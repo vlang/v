@@ -76,3 +76,24 @@ pub fn on_windows() {}
 	}
 	assert page.contains('<p class="admonition-title">Title</p>')
 }
+
+fn test_check_md_heading_anchors() {
+	root := os.join_path(os.vtmp_dir(), 'doc_anchors_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'anchors.md')
+	os.write_file(path, '## Usage
+## Usage
+## Usage-1
+## Usage
+## See [the docs](https://vlang.io) and [more](guide_(v).md)
+## Literal `[x](y)`
+
+[a](#usage) [b](#usage-1) [c](#usage-1-1) [d](#usage-2)
+[e](#see-the-docs-and-more) [f](#literal-xy)
+')!
+	doc_workflow_run('check-md', path)
+	os.write_file(path, '## Usage\n## Usage\n\n[missing](#usage-2)\n')!
+	missing := doc_workflow_exec(['check-md', path])
+	assert missing.exit_code != 0 && missing.output.contains('no link target found'), missing.output
+}
