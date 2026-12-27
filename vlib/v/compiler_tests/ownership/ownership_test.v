@@ -6184,6 +6184,22 @@ fn run_ownership_cases(v_bin string, prelude string, cases map[string]string) ma
 	return by_name
 }
 
+fn check_interface_rejections(name string, cases []OwnershipModuleRejection) {
+	// Custom flags can limit diagnostics or change how a project is resolved.
+	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
+		results := parallel.amap(cases, fn (item OwnershipModuleRejection) os.Result {
+			return run_ownership_check(ownership_compiler, item.name, item.source)
+		}, workers: 4)
+		for i, item in cases {
+			result := results[i]
+			assert result.exit_code != 0, item.name
+			assert result.output.contains(item.expected), '${item.name}: ${result.output}'
+		}
+		return
+	}
+	check_ownership_module_rejections(name, cases)
+}
+
 fn test_interface_loop_view_binding_cannot_move_out() {
 	v_bin := ownership_compiler
 	// An interface loop binding is a shallow view of its container slot: moving it
@@ -6209,8 +6225,8 @@ fn (r &Res) name() string {
 	return r.s
 }
 '
-	// Start both programs that need linking before the rejection cases.
-	cases := {
+	// A local copied from a smartcast view can still be read.
+	readonly := {
 		'interface_loop_view_readonly':                 r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
@@ -6233,7 +6249,16 @@ fn main() {
 	}
 }
 '
-		'interface_loop_view_push':                     r'
+	}
+	for name, result in run_ownership_cases(v_bin, prelude, readonly) {
+		assert result.exit_code == 0, '${name}: ${result.output}'
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, '${name}: ${run.output}'
+		expected := if name == 'interface_loop_view_readonly' { '3' } else { 'aaa' }
+		assert run.output.trim_space() == expected, '${name}: ${run.output}'
+	}
+	check_interface_rejections('interface_loop_view_rejections', [
+		OwnershipModuleRejection{'interface_loop_view_push', prelude + r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -6242,8 +6267,8 @@ fn main() {
 	}
 	println(keep.len)
 }
-'
-		'interface_loop_view_copy_push':                r'
+', 'keep << v', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'interface_loop_view_copy_push', prelude + r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -6253,8 +6278,8 @@ fn main() {
 	}
 	println(keep.len)
 }
-'
-		'interface_map_loop_view_push':                 r'
+', 'keep << w', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'interface_map_loop_view_push', prelude + r'
 fn main() {
 	values := {
 		"k": Value(Res{s: "a".repeat(3)})
@@ -6265,8 +6290,8 @@ fn main() {
 	}
 	println(keep.len)
 }
-'
-		'interface_loop_view_smartcast_push':           r'
+', 'keep << v', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'interface_loop_view_smartcast_push', prelude + r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -6277,8 +6302,8 @@ fn main() {
 	}
 	println(keep.len)
 }
-'
-		'interface_loop_view_smartcast_rebox':          r'
+', 'keep << v', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'interface_loop_view_smartcast_rebox', prelude + r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -6289,8 +6314,8 @@ fn main() {
 	}
 	println(keep.len)
 }
-'
-		'interface_loop_view_map_set':                  r'
+', 'keep << Value(v)', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'interface_loop_view_map_set', prelude + r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut m := map[string]Value{}
@@ -6299,8 +6324,8 @@ fn main() {
 	}
 	println(m.len)
 }
-'
-		'interface_loop_view_smartcast_local_rebox':    r'
+', 'm["k"] = v', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'interface_loop_view_smartcast_local_rebox', prelude + r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -6312,8 +6337,8 @@ fn main() {
 	}
 	println(keep.len)
 }
-'
-		'interface_loop_view_smartcast_local_copy':     r'
+', 'keep << w', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'interface_loop_view_smartcast_local_copy', prelude + r'
 fn run() []Value {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut keep := []Value{}
@@ -6330,8 +6355,8 @@ fn main() {
 	k := run()
 	println(k[0].name())
 }
-'
-		'interface_loop_view_closure_capture':          r'
+', 'keep << w', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'interface_loop_view_closure_capture', prelude + r'
 fn pick() fn () string {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut f := fn () string {
@@ -6349,8 +6374,8 @@ fn main() {
 	f := pick()
 	println(f())
 }
-'
-		'interface_loop_view_closure_capture_local':    r'
+', 'f = fn [v] () string {', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'interface_loop_view_closure_capture_local', prelude + r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut fs := []fn () string{}
@@ -6361,8 +6386,8 @@ fn main() {
 	}
 	println(fs.len)
 }
-'
-		'interface_loop_view_smartcast_local_capture':  r'
+', 'fs << fn [v] () string {', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'interface_loop_view_smartcast_local_capture', prelude + r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut fs := []fn () string{}
@@ -6376,8 +6401,8 @@ fn main() {
 	}
 	println(fs.len)
 }
-'
-		'interface_loop_view_smartcast_local_map_set':  r'
+', 'fs << fn [w] () string {', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'interface_loop_view_smartcast_local_map_set', prelude + r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut m := map[string]Value{}
@@ -6389,15 +6414,16 @@ fn main() {
 	}
 	println(m.len)
 }
-'
-		'interface_loop_view_temp_array':               r'
+', 'm["k"] = w', 'cannot copy borrowed'},
+		// A temporary container has no name for its view bindings to borrow from.
+		OwnershipModuleRejection{'interface_loop_view_temp_array', prelude + r'
 fn main() {
 	for v in [Value(Res{s: "a".repeat(3)})] {
 		println(v.name())
 	}
 }
-'
-		'interface_loop_view_temp_map':                 r'
+', 'for v in [Value(Res{s: "a".repeat(3)})] {', 'cannot iterate over ownership-bearing array element'},
+		OwnershipModuleRejection{'interface_loop_view_temp_map', prelude + r'
 fn main() {
 	for _, v in {
 		"k": Value(Res{s: "a".repeat(3)})
@@ -6405,8 +6431,9 @@ fn main() {
 		println(v.name())
 	}
 }
-'
-		'interface_loop_view_smartcast_local_return':   r'
+', 'for _, v in {', 'cannot iterate over ownership-bearing map value'},
+		// Returning a local copied from a smartcast view escapes the container's storage.
+		OwnershipModuleRejection{'interface_loop_view_smartcast_local_return', prelude + r'
 fn run() ?Value {
 	values := [Value(Res{s: "a".repeat(3)})]
 	for v in values {
@@ -6422,34 +6449,11 @@ fn main() {
 	k := run() or { return }
 	println(k.name())
 }
-'
-	}
-	for name, result in run_ownership_cases(v_bin, prelude, cases) {
-		// A local copied from a smartcast view can still be read.
-		if name in ['interface_loop_view_readonly', 'interface_loop_view_smartcast_local_readonly'] {
-			assert result.exit_code == 0, '${name}: ${result.output}'
-			run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-			assert run.exit_code == 0, '${name}: ${run.output}'
-			expected := if name == 'interface_loop_view_readonly' { '3' } else { 'aaa' }
-			assert run.output.trim_space() == expected, '${name}: ${run.output}'
-			continue
-		}
-		expected := match name {
-			// A temporary container has no name for its view bindings to borrow from.
-			'interface_loop_view_temp_array', 'interface_loop_view_temp_map' {
-				'cannot iterate over ownership-bearing'
-			}
-			// Returning a local copied from a smartcast view escapes the container's storage.
-			'interface_loop_view_smartcast_local_return' { 'values' }
-			else { 'cannot copy borrowed' }
-		}
-		assert result.exit_code != 0, '${name}: ${result.output}'
-		assert result.output.contains(expected), '${name}: ${result.output}'
-	}
+', 'return w', 'cannot return a reference to local storage `values`'},
+	])
 }
 
 fn test_interface_deref_argument_cannot_be_retained_by_callee() {
-	v_bin := ownership_compiler
 	// A deref argument `*p` shares the pointee's interface box. A callee that can store
 	// its by-value parameter in caller-visible storage would keep that box after the
 	// pointee's owner dropped it.
@@ -6479,8 +6483,8 @@ mut:
 	v Value
 }
 '
-	cases := {
-		'interface_deref_arg_stored_in_mut_param':   r'
+	check_interface_rejections('interface_deref_arg_rejections', [
+		OwnershipModuleRejection{'interface_deref_arg_stored_in_mut_param', prelude + r'
 fn store(mut h Holder, v Value) {
 	h.v = v
 }
@@ -6497,8 +6501,8 @@ fn main() {
 	}
 	println(h.v.name())
 }
-'
-		'interface_deref_arg_appended_to_mut_array': r'
+', 'store(mut h, *src)', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'interface_deref_arg_appended_to_mut_array', prelude + r'
 fn keep(mut arr []Value, v Value) {
 	arr << v
 }
@@ -6512,12 +6516,8 @@ fn main() {
 	}
 	println(arr[0].name())
 }
-'
-	}
-	for name, result in run_ownership_cases(v_bin, prelude, cases) {
-		assert result.exit_code != 0, '${name}: ${result.output}'
-		assert result.output.contains('cannot copy borrowed'), '${name}: ${result.output}'
-	}
+', 'keep(mut arr, *p)', 'cannot copy borrowed'},
+	])
 }
 
 fn test_mut_guard_through_pointer_cannot_move_out() {
@@ -6554,8 +6554,8 @@ fn take(v Value) int {
 	return v.name().len
 }
 '
-	cases := {
-		'mut_guard_ptr_push':                  r'
+	check_interface_rejections('mut_guard_ptr_rejections', [
+		OwnershipModuleRejection{'mut_guard_ptr_push', prelude + r'
 fn run(b &Box) []Value {
 	mut keep := []Value{}
 	if mut v := b.v {
@@ -6569,8 +6569,9 @@ fn main() {
 	k := run(&bx)
 	println(k.len)
 }
-'
-		'mut_guard_ptr_copy':                  r'
+', 'keep << v', 'cannot copy borrowed'},
+		// `w := v` re-lends the mutable guard borrow, which conflicts with the guard itself.
+		OwnershipModuleRejection{'mut_guard_ptr_copy', prelude + r'
 fn run(b &Box) []Value {
 	mut keep := []Value{}
 	if mut v := b.v {
@@ -6584,8 +6585,8 @@ fn main() {
 	bx := Box{v: Value(Res{s: "a".repeat(3)})}
 	println(run(&bx).len)
 }
-'
-		'mut_guard_ptr_smartcast_local_copy':  r'
+', 'w := v', 'cannot borrow `b.v` as mutable more than once'},
+		OwnershipModuleRejection{'mut_guard_ptr_smartcast_local_copy', prelude + r'
 fn run(b &Box) []Value {
 	mut keep := []Value{}
 	if mut v := b.v {
@@ -6601,8 +6602,8 @@ fn main() {
 	bx := Box{v: Value(Res{s: "a".repeat(3)})}
 	println(run(&bx).len)
 }
-'
-		'mut_guard_ptr_smartcast_local_rebox': r'
+', 'keep << w', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'mut_guard_ptr_smartcast_local_rebox', prelude + r'
 fn run(b &Box) []Value {
 	mut keep := []Value{}
 	if mut v := b.v {
@@ -6618,8 +6619,8 @@ fn main() {
 	bx := Box{v: Value(Res{s: "a".repeat(3)})}
 	println(run(&bx).len)
 }
-'
-		'mut_guard_ptr_closure_capture':       r'
+', 'keep << w', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'mut_guard_ptr_closure_capture', prelude + r'
 fn pick(b &Box) fn () string {
 	mut f := fn () string {
 		return ""
@@ -6641,8 +6642,8 @@ fn main() {
 	f := work()
 	println(f())
 }
-'
-		'mut_guard_ptr_return':                r'
+', 'f = fn [v] () string {', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'mut_guard_ptr_return', prelude + r'
 fn run(b &Box) ?Value {
 	if mut v := b.v {
 		return v
@@ -6655,8 +6656,8 @@ fn main() {
 	k := run(&bx) or { return }
 	println(k.name())
 }
-'
-		'mut_guard_ptr_pass':                  r'
+', 'return v', 'cannot copy borrowed'},
+		OwnershipModuleRejection{'mut_guard_ptr_pass', prelude + r'
 fn run(b &Box) int {
 	if mut v := b.v {
 		return take(v)
@@ -6668,14 +6669,8 @@ fn main() {
 	bx := Box{v: Value(Res{s: "a".repeat(3)})}
 	println(run(&bx))
 }
-'
-	}
-	for name, result in run_ownership_cases(v_bin, prelude, cases) {
-		assert result.exit_code != 0, '${name}: ${result.output}'
-		// `w := v` re-lends the mutable guard borrow, which conflicts with the guard itself.
-		assert result.output.contains('cannot copy borrowed')
-			|| result.output.contains('cannot borrow `b.v` as mutable'), '${name}: ${result.output}'
-	}
+', 'return take(v)', 'cannot copy borrowed'},
+	])
 	readonly := prelude + r'
 fn run(b &Box) int {
 	if mut v := b.v {
