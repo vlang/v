@@ -98,7 +98,7 @@ pub fn ecolorize(cfn fn (string) string, s string) string {
 	return s
 }
 
-// strip_ansi removes any ANSI sequences in the `text`.
+// strip_ansi removes ANSI sequences, including CSI parameters and character set selections.
 pub fn strip_ansi(text string) string {
 	// This is a port of https://github.com/kilobyte/colorized-logs/blob/master/ansi2txt.c
 	// \e, [, 1, m, a, b, c, \e, [, 2, 2, m => abc
@@ -112,7 +112,7 @@ pub fn strip_ansi(text string) string {
 			if ch == `[` {
 				for {
 					ch = input.next()
-					if ch in [`;`, `?`] || (ch >= `0` && ch <= `9`) {
+					if ch >= 0x20 && ch <= 0x3f {
 						continue
 					}
 					break
@@ -128,8 +128,11 @@ pub fn strip_ansi(text string) string {
 						break
 					}
 				}
-			} else if ch == `%` {
-				ch = input.next()
+			} else {
+				// Character set selections may contain multiple intermediate bytes.
+				for ch >= 0x20 && ch <= 0x2f {
+					ch = input.next()
+				}
 			}
 		} else if ch != -1 {
 			output << u8(ch)
