@@ -3,6 +3,7 @@ net/html is an **HTML Parser** written in pure V.
 Text between inline tags retains its spaces. Inside `title` and `textarea`, markup stays text
 until the matching end tag. These end tags and those of `script` and `style` can include
 whitespace before `>`.
+CDATA sections contribute their contents as text, including embedded markup.
 
 ## Usage
 
