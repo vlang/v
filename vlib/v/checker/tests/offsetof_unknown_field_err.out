@@ -1,0 +1,6 @@
+vlib/v/checker/tests/offsetof_unknown_field_err.vv:6:25: error: type `Aa` has no field named `zz`
+    4 |
+    5 | fn main() {
+    6 |     println(__offsetof(Aa, zz))
+      |                            ~~
+    7 | }
