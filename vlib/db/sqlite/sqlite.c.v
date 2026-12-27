@@ -809,8 +809,12 @@ pub fn (db &DB) db_size() !i64 {
 	return pc[0].vals[0].i64() * ps[0].vals[0].i64()
 }
 
-// reset returns the connection to initial state for reuse
+// reset rolls back an active transaction before the connection is reused.
 pub fn (mut db DB) reset() ! {
+	if !db.is_open {
+		return error('sqlite: database is not open')
+	}
+	db.rollback()!
 }
 
 // validate checks if the connection is still usable
