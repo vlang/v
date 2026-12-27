@@ -44,3 +44,24 @@ These workloads only need a subset of the native dependencies a full V build use
 For instance, an ordinary build of the Fibonacci workload also compiles the process
 capture helper in `os`, which uses Darwin's `F_SETNOSIGPIPE`. The benchmark cannot
 establish compatibility or predict the time to rebuild V itself.
+
+## Rebuilding V with FTLC
+
+On Apple silicon with macOS and FTLC 0.4.26 on your PATH, try a separate compiler
+from the repository root.
+
+```sh
+./vnew self -cc ftlc -showcc -o v-ftlc
+./v-ftlc version
+./v-ftlc run examples/sudoku.v
+```
+
+Omitting `-o` replaces the invoking compiler after the new executable passes a version
+check. The new compiler still uses V's usual C compiler selection for your programs.
+
+The self-build generates a portable C bootstrap and compiles it with the Darwin
+adapters in `cmd/tools/ftlc`. It uses serial compiler passes, portable multiplication,
+and no native crash handler. The default is `-O0`. With `-prod`, FTLC uses `-O3`
+and omits the automatic FastC backend because FTLC cannot link the libtcc objects.
+This path is specific to `self`. A direct `-cc ftlc cmd/v` build still needs Darwin
+APIs and native objects that FTLC cannot supply.

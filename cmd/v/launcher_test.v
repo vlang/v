@@ -234,6 +234,15 @@ fn test_verify_launcher_keeps_solver_options_literal() {
 	]) == ['--solver', '/tmp/z3 solver', '--timeout-ms', '1234', 'file.v']
 }
 
+fn test_self_launcher_builds_ftlc_helper_with_host_compiler() {
+	for prefix in [['-cc', 'ftlc'], ['-cc', '/path/to/ftlc'], ['-cc=ftlc']] {
+		assert external_tool_compile_args('vself', prefix) == ['-g', '-gc', 'none']
+		assert external_tool_runtime_args('self', prefix, ['self']) == [...prefix, 'self']
+	}
+	assert external_tool_compile_args('vself', ['-cc', 'clang']) == ['-cc', 'clang', '-g', '-gc',
+		'none']
+}
+
 fn test_self_launcher_keeps_replacement_backend_options_out_of_helper_build() {
 	prefix := ['-b', 'fastc', '-os', 'linux', '-arch', 'arm64', '-silent']
 	assert external_tool_compile_args('vself', prefix) == ['-silent', '-g', '-gc', 'none']

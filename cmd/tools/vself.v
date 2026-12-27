@@ -1,6 +1,8 @@
 module main
 
 import os
+import time
+import v.cmdexec
 import v.pref
 import v.util.recompilation
 import v.util.vflags
@@ -54,7 +56,12 @@ fn main() {
 	arm64_self_build := self_backend == 'arm64'
 	amd64_self_build := self_backend in ['amd64', 'x64', 'x86_64', 'x86-64']
 	c_self_build := self_backend == 'c'
-	if c_self_build && '-prod' in effective_args && self_build_trains_fastc(effective_args) {
+	cc := self_build_c_compiler(effective_args)
+	ftlc_self_build := c_self_build && host_os == 'macos' && pref.host_arch() == 'arm64'
+		&& os.file_name(cc) == 'ftlc'
+	// FTLC cannot link the native libtcc objects needed by FastC.
+	if c_self_build && !ftlc_self_build && '-prod' in effective_args
+		&& self_build_trains_fastc(effective_args) {
 		// Include FastC in the primary compiler so production self-builds can train it for PGO.
 		args << ['-compile-backend', 'fastc']
 		effective_args = effective_self_build_args(args)
@@ -179,7 +186,13 @@ fn main() {
 				eprintln('PGO self-build failed; falling back to a regular self-build.')
 			}
 		}
-		if fastc_self_build || arm64_self_build || amd64_self_build {
+		if ftlc_self_build && '-generate-c-project' !in effective_args && final_binary != '-'
+			&& !final_binary.ends_with('.c') && !final_binary.ends_with('.o') {
+			compile_with_ftlc(cc, compile_args, effective_args, final_binary) or {
+				eprintln('FTLC self-build failed: ${err}')
+				exit(1)
+			}
+		} else if fastc_self_build || arm64_self_build || amd64_self_build {
 			// Native self-build failures must retain the backend diagnostic. Retrying
 			// through the portable C bootstrap cannot validate native self-hosting.
 			mut native_args := [vexe, ...compile_args, compilation_source]
@@ -208,11 +221,67 @@ fn main() {
 	println('V built successfully as executable "${vexe_name}".')
 }
 
+// FTLC cannot link foreign objects or use the Darwin SDK. The portable
+// bootstrap includes the native helpers and their declarations in one unit.
+fn compile_with_ftlc(cc string, args []string, effective []string, output string) ! {
+	compiler := os.find_abs_path_of_executable(cc) or { return error('cannot find ${cc}') }
+	if !os.is_executable(compiler) {
+		return error('cannot execute ${cc}')
+	}
+	dir := os.join_path(os.vtmp_dir(), 'vself_ftlc_${os.getpid()}_${time.sys_mono_now()}')
+	os.mkdir(dir, mode: 0o700)!
+	defer {
+		if '-keepc' !in effective {
+			os.rmdir_all(dir) or {}
+		}
+	}
+	snapshot := os.join_path(dir, 'vself.c')
+	mut generate := with_output_arg(args, snapshot)
+	generate << ['-cross', '-d', 'v_ftlc', '-d', 'v3_no_parallel']
+	run_args([vexe, ...generate, full_v_cli_source])!
+	adapter := os.join_path(vroot, 'cmd', 'tools', 'ftlc')
+	mut flags := ['-std=gnu11', '-fwrapv', '-Wno-incompatible-pointer-types', '-w']
+	flags << if '-prod' in effective { '-O3' } else { '-O0' }
+	if '-g' in effective || '-cg' in effective {
+		flags << '-g'
+	}
+	mut i := 0
+	for i < effective.len {
+		arg := effective[i]
+		if i + 1 < effective.len && (arg == '-cf' || pref.option_may_consume_value(arg)) {
+			if arg in ['-cf', '-cflags', '-ldflags'] {
+				flags << os.split_args(effective[i + 1])!
+			}
+			i++
+		}
+		i++
+	}
+	candidate := os.join_path(dir, 'compiler')
+	flags << ['-I${dir}', '-o', candidate, os.join_path(adapter, 'self.c'),
+		os.join_path(adapter, 'runtime.c')]
+	if '-showcc' in effective {
+		println('  > ${[compiler, ...flags].map(os.quoted_path(it)).join(' ')}')
+	}
+	run_args([compiler, ...flags])!
+	// Only publish an executable that can start. Never retry an explicit FTLC
+	// request through make, which could silently install a different compiler.
+	version := cmdexec.run_with_timeout(candidate, ['version'], 15000)
+	if version.exit_code != 0 || !version.output.starts_with('V ') {
+		return error('cannot start the new compiler: ${version.output}')
+	}
+	os.mv(candidate, output)!
+}
+
 fn self_build_output(args []string) string {
 	mut output := ''
 	mut i := 0
 	for i < args.len {
 		arg := args[i]
+		if arg.starts_with('-o=') || arg.starts_with('-output=') {
+			output = arg.all_after('=')
+			i++
+			continue
+		}
 		if arg in ['-o', '-output'] && i + 1 < args.len {
 			output = args[i + 1]
 			i += 2
@@ -626,13 +695,13 @@ fn with_output_arg(args []string, output string) []string {
 			skip_next = false
 			continue
 		}
-		if arg == '-o' {
+		if arg in ['-o', '-output'] {
 			if i + 1 < args.len {
 				skip_next = true
 			}
 			continue
 		}
-		if arg.starts_with('-o=') {
+		if arg.starts_with('-o=') || arg.starts_with('-output=') {
 			continue
 		}
 		res << arg

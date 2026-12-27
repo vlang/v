@@ -125,6 +125,9 @@ means a rebuild before anything else, or you test a stale binary:
 and the language server should be tested too. See `references/COMPILER-WORKFLOW.md`
 for the full list and what each one catches.
 
+On Apple silicon running macOS with FTLC installed, `./v self -cc ftlc -o v-ftlc`
+builds a separate V compiler. See [the FTLC experiment](../../../../bench/ftlc/README.md).
+
 ## Related Skills
 
 - **The language rules**: see [v-lang](../v-lang/SKILL.md) when the compiler

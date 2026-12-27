@@ -998,7 +998,7 @@ fn external_tool_compile_args(tool_name string, prefix_args []string) []string {
 		// Backend/target options describe formatting rules, the replacement
 		// compiler, or test programs. Build the helper for the host C backend.
 		_, native_args := split_tool_backend_args(compile_args)
-		compile_args = external_tool_args_without_target(native_args)
+		compile_args = external_tool_args_without_target(tool_name, native_args)
 	}
 	if tool_name == 'vfmt' {
 		// vfmt reads `-path` from VFLAGS itself, to find the modules a file imports.
@@ -1043,7 +1043,7 @@ fn external_tool_args_without_prod(args []string) []string {
 	return result
 }
 
-fn external_tool_args_without_target(args []string) []string {
+fn external_tool_args_without_target(tool_name string, args []string) []string {
 	mut result := []string{cap: args.len}
 	mut skip_target_value := false
 	mut value_follows := false
@@ -1056,6 +1056,17 @@ fn external_tool_args_without_target(args []string) []string {
 			result << arg
 			value_follows = false
 			continue
+		}
+		// FTLC needs the portable bootstrap prepared by vself. Build the
+		// helper itself with the host compiler, keeping -cc in its argv.
+		if tool_name == 'vself' {
+			if arg == '-cc' && i + 1 < args.len && os.file_name(args[i + 1]) == 'ftlc' {
+				skip_target_value = true
+				continue
+			}
+			if arg.starts_with('-cc=') && os.file_name(arg[4..]) == 'ftlc' {
+				continue
+			}
 		}
 		if arg in ['-os', '-arch'] {
 			skip_target_value = true
