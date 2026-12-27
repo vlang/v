@@ -788,6 +788,7 @@ fn (mut tf TTF_File) read_cmap_table() {
 	version := tf.get_u16() // must be 0
 	assert version == 0
 	number_sub_tables := tf.get_u16()
+	mut seen := map[u32]bool{}
 
 	// tables must be sorted by platform id and then platform specific
 	// encoding.
@@ -801,7 +802,8 @@ fn (mut tf TTF_File) read_cmap_table() {
 		platform_specific_id := tf.get_u16()
 		offset := tf.get_u32()
 		dprintln('CMap platform_id=${platform_id} specific_id=${platform_specific_id} offset=${offset}')
-		if platform_id == 3 && platform_specific_id <= 1 {
+		if (platform_id == 0 || (platform_id == 3 && platform_specific_id <= 1)) && offset !in seen {
+			seen[offset] = true
 			tf.read_cmap(table_offset + offset)
 		}
 	}
@@ -842,18 +844,17 @@ pub fn (mut tf TTF_File) map_code(char_code int) u16 {
 	if char_code < 0 || char_code > 0xffff {
 		return 0
 	}
-	mut index := 0
-	for i in 0 .. tf.cmaps.len {
+	// Retain the preference for later mappings, falling back when they lack this code.
+	for i := tf.cmaps.len - 1; i >= 0; i-- {
 		mut cmap := tf.cmaps[i]
-		if cmap.format == 0 {
-			// dprintln("format 0")
-			index = cmap.map_0(char_code)
-		} else if cmap.format == 4 {
-			// dprintln("format 4")
-			index = cmap.map_4(char_code, mut tf)
+		index := match cmap.format {
+			0 { cmap.map_0(char_code) }
+			4 { cmap.map_4(char_code, mut tf) }
+			else { 0 }
 		}
+		if index != 0 { return u16(index) }
 	}
-	return u16(index)
+	return 0
 }
 
 fn (mut tm TrueTypeCmap) init_0(mut tf TTF_File) {
@@ -935,6 +936,9 @@ fn (mut tm TrueTypeCmap) map_4(char_code int, mut tf TTF_File) int {
 						segment.start_code)
 					tf.pos = glyph_index_address
 					index = tf.get_u16()
+					if index != 0 {
+						index = (index + segment.id_delta) & 0xffff
+					}
 				}
 
 				tm.cache[char_code] = index
