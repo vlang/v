@@ -28,8 +28,9 @@ resolves values in the declaring module and tracks the inferred type of the loca
 separately from the precision of the arithmetic. For direct comparisons such as
 `x + tenth > 0.2` with an `f32` local and a named decimal constant, it also tracks
 whether the C backend widens the rounded sum before the comparison. A constant
-with the same name in a module imported unconditionally by `main` can keep the
-comparison in `f32` without changing the value of `tenth`.
+with the same name in a dependency can keep the comparison in `f32` without
+changing the value of `tenth`. The verifier follows both direct and transitive
+imports from `main` when each import along the path is unconditional.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,

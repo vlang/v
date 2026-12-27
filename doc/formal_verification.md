@@ -1912,10 +1912,11 @@ the direct comparison in `f32`.
 A matching constant name in another module can also affect this comparison.
 Suppose `main` imports `amounts`, which declares its own `tenth`. The C backend
 still reads the value from `main`, but now rounds the comparison literal to
-`f32`, so `x + tenth == 0.2` holds. The verifier tracks unconditional imports
-across files in `main`. It stays conservative when the only match comes from
-a conditional import or an unresolved declaration. Use an explicit cast such
-as `x + tenth == f32(0.2)` to specify the comparison precision.
+`f32`, so `x + tenth == 0.2` holds. The same rule applies if `main` imports
+`prices` and `prices` imports `amounts`. The verifier follows unconditional
+imports across files and modules. It stays conservative if every path to the
+matching constant includes a conditional import or the declaration is unresolved.
+Use an explicit cast such as `x + tenth == f32(0.2)` to specify the comparison precision.
 
 Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can fail for a
 floating-point parameter. Counterexamples include the input bit pattern. Division must exclude both

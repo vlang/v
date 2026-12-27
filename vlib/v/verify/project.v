@@ -66,6 +66,22 @@ fn import_alias(node &flat.Node) string {
 	return if node.typ_text() != '' { node.typ_text() } else { node.value.all_after_last('.') }
 }
 
+// Only a path of unconditional imports guarantees that the checker saw
+// the module's constants. Other paths can include inactive $if branches.
+fn unconditional_main_imports(direct map[string][]string) map[string]bool {
+	mut reached := map[string]bool{}
+	mut pending := ['main']
+	for pending.len > 0 {
+		owner := pending.pop()
+		for imported in direct[owner] {
+			if imported == 'main' || imported in reached { continue }
+			reached[imported] = true
+			pending << imported
+		}
+	}
+	return reached
+}
+
 // source_imports reads imports without evaluating compile-time expressions.
 pub fn source_imports(file string, source string) ![]SourceImport {
 	mut prefs := pref.new_preferences()
@@ -227,7 +243,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	mut declaration_groups := map[string][]flat.NodeId{}
 	mut public_functions := map[string]bool{}
 	mut conditional_functions := map[string]bool{}
-	mut direct_main_imports := map[string]bool{}
+	mut direct_imports := map[string][]string{}
 	mut constants := map[string]map[string]flat.NodeId{}
 	mut globals := map[string]map[string]flat.NodeId{}
 	mut skipped := []SkippedFunction{}
@@ -288,9 +304,9 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 		}
 		for child in a.children_of(file_node) {
 			node := a.node(child)
-			if node.kind == .import_decl && module_name == 'main' {
+			if node.kind == .import_decl {
 				if imported := imports[file][import_alias(node)] {
-					direct_main_imports[imported] = true
+					direct_imports[module_name] << imported
 				}
 			}
 			if node.kind == .module_decl {
@@ -383,7 +399,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	}
 	g.conditional_functions = conditional_functions.clone()
 	g.file_imports = imports.clone()
-	g.direct_main_imports = direct_main_imports
+	g.main_imports = unconditional_main_imports(direct_imports)
 	mut selected_names := map[string]map[string]string{}
 	for raw in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw))

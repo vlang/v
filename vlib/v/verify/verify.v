@@ -229,8 +229,8 @@ mut:
 	union_nodes       map[string]flat.NodeId
 	// Import aliases of each file, to qualify names such as `time.Time`.
 	file_imports map[string]map[string]string
-	// Resolved modules imported at top level by main, outside conditional branches.
-	direct_main_imports map[string]bool
+	// Modules reached from main by direct or transitive unconditional imports.
+	main_imports map[string]bool
 	// Locals whose memory an abstract call received, by address or buffer.
 	escaped         map[string]bool
 	escaped_headers map[string]bool

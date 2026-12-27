@@ -314,20 +314,20 @@ fn main() {
 }
 ```
 
-An import can affect the comparison precision. This example deliberately gives
-a local constant the same name as `math.pi`. V uses the local value for `pi`
-and compares in `f32`. The explicit `f64` cast keeps the last comparison wide.
+An indirect import can affect comparison precision. Here `math.vec` imports
+`math`, which also declares `pi`. V uses the local value for `pi` and compares
+in `f32`. The explicit `f64` cast keeps the last comparison wide.
 
 ```v compile
 module main
 
-import math
+import math.vec
 
 const pi = 0.1
 
 fn main() {
 	x := f32(0.1)
-	assert math.pi > 3.0
+	assert vec.vec_epsilon > 0.0
 	assert x + pi == 0.2
 	assert pi + x == 0.2
 	assert x + pi > f64(0.2)
