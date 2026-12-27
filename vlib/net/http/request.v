@@ -1690,12 +1690,6 @@ fn multipart_form_body(form map[string]string, files map[string][]FileData) (str
 	return sb.str(), rboundary
 }
 
-struct LineSegmentIndexes {
-mut:
-	start int
-	end   int
-}
-
 // parse_multipart_form parses an http request body, given a boundary string.
 // Quoted field names and filenames may contain semicolons and escaped quotes.
 // For more details about multipart forms, see:
@@ -1717,7 +1711,6 @@ pub fn parse_multipart_form(body string, boundary string) (map[string]string, ma
 	field_start += boundary.len
 	// Only CRLF `--` boundary ends a part; the bare boundary text may occur inside one.
 	delimiter := '\r\n--' + boundary
-	mut line_segments := []LineSegmentIndexes{cap: 100}
 	for {
 		if field_start > body.len - boundary.len {
 			break
@@ -1726,59 +1719,50 @@ pub fn parse_multipart_form(body string, boundary string) (map[string]string, ma
 		if delimiter_start == -1 {
 			break
 		}
-		field_end := delimiter_start + 4
-		line_segments.clear()
-		mut line_idx, mut line_start := 0, field_start
-		for cidx := field_start; cidx < field_end; cidx++ {
-			if line_idx >= 6 {
-				// no need to scan further
+		part_start := field_start
+		// the data of a part ends before the CRLF of the next delimiter
+		data_end := delimiter_start
+		field_start = delimiter_start + delimiter.len
+		// The headers of a part can come in any order, and all but Content-Disposition are
+		// optional. They start after the boundary line, and end with an empty line.
+		mut disposition_value := ''
+		// a part without a Content-Type is text/plain, see RFC 7578, section 4.4
+		mut content_type := 'text/plain'
+		mut data_start := -1
+		mut line_start := body.index_after_('\n', part_start) + 1
+		for line_start > 0 && line_start <= data_end {
+			line_end := body.index_after_('\n', line_start)
+			if line_end == -1 || line_end > data_end {
 				break
 			}
-			if body[cidx] == `\n` {
-				line_segments << LineSegmentIndexes{line_start, cidx}
-				line_start = cidx + 1
-				line_idx++
+			line := body[line_start..line_end]
+			line_start = line_end + 1
+			// the line that ends the headers should be empty, but accept one with only spaces
+			if line.trim_space() == '' {
+				data_start = line_start
+				break
+			}
+			colon := line.index_u8(`:`)
+			if colon == -1 {
+				continue
+			}
+			match line[..colon].trim_space().to_lower() {
+				'content-disposition' { disposition_value = line[colon + 1..] }
+				'content-type' { content_type = line[colon + 1..].trim_space() }
+				else {}
 			}
 		}
-		line_segments << LineSegmentIndexes{line_start, field_end}
-		field_start = field_end + boundary.len
-		if line_segments.len < 2 {
+		if data_start == -1 {
 			continue
 		}
-		line1 := body#[line_segments[1].start..line_segments[1].end]
-		line2 := if line_segments.len == 2 {
-			''
-		} else {
-			body#[line_segments[2].start..line_segments[2].end]
-		}
-		disposition := parse_disposition(line1.trim_space())
+		// when Content-Disposition is repeated, the last one wins
+		disposition := parse_disposition(disposition_value.trim_space())
 		// Grab everything between the double quotes
 		name := disposition['name'] or { continue }
+		data := body[data_start..data_end]
 		// Parse files
 		// TODO: handle `filename*`, see https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Disposition
 		if filename := disposition['filename'] {
-			// reject early broken content
-			if line_segments.len < 5 {
-				continue
-			}
-			// reject early non Content-Type headers
-			if !line2.to_lower().starts_with('content-type:') {
-				continue
-			}
-			content_type := line2.split_nth(':', 2)[1].trim_space()
-			// line1: Content-Disposition: form-data; name="upfile"; filename="photo123.jpg"
-			// line2: Content-Type: image/jpeg
-			// line3:
-			// line4: DATA
-			// ...
-			// lineX: --
-			data_end := field_end - 4 // each multipart field ends with \r\n--
-			if data_end < line_segments[4].start {
-				continue
-			}
-			data := body[line_segments[4].start..data_end]
-			// dump(data.limit(20).bytes())
-			// dump(data.len)
 			if name !in files {
 				files[name] = []FileData{}
 			}
@@ -1789,14 +1773,7 @@ pub fn parse_multipart_form(body string, boundary string) (map[string]string, ma
 			}
 			continue
 		}
-		if line_segments.len < 4 {
-			continue
-		}
-		data_end := field_end - 4
-		if data_end < line_segments[3].start {
-			continue
-		}
-		form[name] = body[line_segments[3].start..data_end]
+		form[name] = data
 	}
 	// dump(form)
 	return form, files
