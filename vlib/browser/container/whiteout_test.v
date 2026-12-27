@@ -28,6 +28,9 @@ fn test_oci_whiteouts_only_affect_lower_layers() ! {
 	check_whiteout(root, base, ['before', '.wh..wh..opq', 'after'], ['after', 'before'])!
 	check_whiteout(root, base, ['dir/new', 'dir/.wh..wh..opq'], ['dir/new', 'old'])!
 	check_whiteout(root, base, ['old', '.wh.old'], ['dir/old', 'old'])!
+	check_whiteout(root, base, ['.wh.dir'], ['old'])!
+	nested := write_whiteout_layer(root, 'nested', ['app/cache/a', 'app/cache/sub/b', 'app/cache2/c'])!
+	check_whiteout(root, nested, ['app/cache/new', 'app/.wh.cache'], ['app/cache/new', 'app/cache2/c'])!
 	replaced := write_whiteout_layer(root, 'replaced', ['dir', 'dir2'])!
 	check_whiteout(root, replaced, ['dir/.wh..wh..opq', 'dir/new'], ['dir/new', 'dir2'])!
 }

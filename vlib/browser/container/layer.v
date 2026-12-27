@@ -60,13 +60,7 @@ fn (mut r LayerReader) file_block(mut read tar.Read, _ u64) {
 	name := path.all_after_last('/')
 	prefix := path[..path.len - name.len]
 	if name == '.wh..wh..opq' {
-		// An opaque marker hides only lower layers, even when it follows new files.
-		dir := prefix.trim_right('/')
-		for entry in r.vfs.entries() {
-			if (entry.path == dir || entry.path.starts_with(prefix)) && entry.path !in r.written {
-				r.vfs.remove(entry.path) or {}
-			}
-		}
+		r.hide_lower_tree(prefix.trim_right('/'))
 		return
 	}
 	if name.starts_with('.wh.') {
@@ -74,8 +68,10 @@ fn (mut r LayerReader) file_block(mut read tar.Read, _ u64) {
 			return
 		}
 		target := prefix + name[4..]
-		if target !in r.written {
+		if target !in r.written && r.vfs.exists(target) {
 			r.vfs.remove(target) or {}
+		} else {
+			r.hide_lower_tree(target)
 		}
 		return
 	}
@@ -114,6 +110,17 @@ fn (mut r LayerReader) other_block(mut read tar.Read, _ string) {
 	// Links, devices, and FIFOs are intentionally skipped. A browser VFS has
 	// no privilege model for them.
 	_ = read
+}
+
+// Directories are implicit in the memory filesystem. Preserve same-layer writes
+// even when the whiteout appears after them in the tar stream.
+fn (mut r LayerReader) hide_lower_tree(target string) {
+	prefix := if target == '' { '' } else { target + '/' }
+	for entry in r.vfs.entries() {
+		if (entry.path == target || entry.path.starts_with(prefix)) && entry.path !in r.written {
+			r.vfs.remove(entry.path) or {}
+		}
+	}
 }
 
 // extract_oci_rootfs applies every layer of an OCI image to an in-memory VFS.
