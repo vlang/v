@@ -2,6 +2,7 @@ module main
 
 import db.sqlite
 import term
+import json2
 
 pub enum OutputMode {
 	table
@@ -74,29 +75,44 @@ fn resolve_names(names []string, ncols int) []string {
 	return generated
 }
 
+fn fit_cell(s string, width int) string {
+	if utf8_str_visible_length(s) <= width { return str_pad(s, width) }
+	mut used := 0
+	mut end := 0
+	for cluster in s.graphemes() {
+		used += utf8_str_visible_length(cluster)
+		if used > width { break }
+		end += cluster.len
+	}
+	return str_pad(s[..end], width)
+}
+
 fn str_pad(s string, w int) string {
-	if s.len >= w {
+	width := utf8_str_visible_length(s)
+	if width >= w {
 		return s
 	}
-	return s + ' '.repeat(w - s.len)
+	return s + ' '.repeat(w - width)
 }
 
 fn str_pad_left(s string, w int) string {
-	if s.len >= w {
+	width := utf8_str_visible_length(s)
+	if width >= w {
 		return s
 	}
-	return ' '.repeat(w - s.len) + s
+	return ' '.repeat(w - width) + s
 }
 
 fn compute_widths(rows []sqlite.Row, names []string, opts FormatOptions) []int {
 	ncols := names.len
-	mut auto_w := []int{len: ncols, init: names[index].len}
+	mut auto_w := []int{len: ncols, init: utf8_str_visible_length(names[index])}
 	for row in rows {
 		for i, val in row.vals {
 			if i < ncols {
 				v := null_disp(val, opts.nullvalue)
-				if v.len > auto_w[i] {
-					auto_w[i] = v.len
+				width := utf8_str_visible_length(v)
+				if width > auto_w[i] {
+					auto_w[i] = width
 				}
 			}
 		}
@@ -128,7 +144,7 @@ fn format_table_ex(rows []sqlite.Row, opts FormatOptions) string {
 		out += sep + '\n'
 		mut header := '|'
 		for i, col in names {
-			header += ' ' + term.bold(str_pad(col.limit(widths[i]), widths[i])) + ' |'
+			header += ' ' + term.bold(fit_cell(col, widths[i])) + ' |'
 		}
 		out += header + '\n'
 	}
@@ -140,7 +156,7 @@ fn format_table_ex(rows []sqlite.Row, opts FormatOptions) string {
 				break
 			}
 			v := null_disp(val, opts.nullvalue)
-			line += ' ' + str_pad(v.limit(widths[i]), widths[i]) + ' |'
+			line += ' ' + fit_cell(v, widths[i]) + ' |'
 		}
 		out += line + '\n'
 	}
@@ -179,8 +195,9 @@ fn format_line_ex(rows []sqlite.Row, opts FormatOptions) string {
 
 	mut max_len := 0
 	for col in names {
-		if col.len > max_len {
-			max_len = col.len
+		width := utf8_str_visible_length(col)
+		if width > max_len {
+			max_len = width
 		}
 	}
 
@@ -229,7 +246,7 @@ fn format_box_ex(rows []sqlite.Row, opts FormatOptions) string {
 	if opts.headers {
 		mut hdr := '│'
 		for i, col in names {
-			hdr += ' ' + term.bold(str_pad(col.limit(widths[i]), widths[i])) + ' │'
+			hdr += ' ' + term.bold(fit_cell(col, widths[i])) + ' │'
 		}
 		out += hdr + '\n' + mid + '\n'
 	}
@@ -240,7 +257,7 @@ fn format_box_ex(rows []sqlite.Row, opts FormatOptions) string {
 				break
 			}
 			v := null_disp(val, opts.nullvalue)
-			line += ' ' + str_pad(v.limit(widths[i]), widths[i]) + ' │'
+			line += ' ' + fit_cell(v, widths[i]) + ' │'
 		}
 		out += line + '\n'
 	}
@@ -249,6 +266,10 @@ fn format_box_ex(rows []sqlite.Row, opts FormatOptions) string {
 }
 
 // ---------- markdown ----------
+
+fn markdown_cell(value string) string {
+	return value.replace('\\', '\\\\').replace('|', '\\|').replace('\r\n', '\n').replace('\r', '\n').replace('\n', '<br>')
+}
 
 fn format_markdown_ex(rows []sqlite.Row, opts FormatOptions) string {
 	if rows.len == 0 {
@@ -267,7 +288,7 @@ fn format_markdown_ex(rows []sqlite.Row, opts FormatOptions) string {
 		mut hdr := '|'
 		mut sep_row := '|'
 		for i, col in names {
-			hdr += ' ' + str_pad(col.limit(widths[i]), widths[i]) + ' |'
+			hdr += ' ' + markdown_cell(fit_cell(col, widths[i])) + ' |'
 			sep_row += ' ' + '-'.repeat(widths[i]) + ' |'
 		}
 		lines << hdr
@@ -280,7 +301,7 @@ fn format_markdown_ex(rows []sqlite.Row, opts FormatOptions) string {
 				break
 			}
 			v := null_disp(val, opts.nullvalue)
-			line += ' ' + str_pad(v.limit(widths[i]), widths[i]) + ' |'
+			line += ' ' + markdown_cell(fit_cell(v, widths[i])) + ' |'
 		}
 		lines << line
 	}
@@ -303,25 +324,16 @@ fn format_json_ex(rows []sqlite.Row, _opts FormatOptions) string {
 			if i >= ncols {
 				break
 			}
-			key := '"${json_escape(names[i])}"'
+			key := json2.encode(names[i])
 			if val == '' {
 				fields << '${key}:null'
 			} else {
-				fields << '${key}:"${json_escape(val)}"'
+				fields << '${key}:${json2.encode(val)}'
 			}
 		}
 		items << '{${fields.join(',')}}'
 	}
 	return '[${items.join(',\n ')}]'
-}
-
-fn json_escape(s string) string {
-	return s
-		.replace('\\', '\\\\')
-		.replace('"', '\\"')
-		.replace('\n', '\\n')
-		.replace('\r', '\\r')
-		.replace('\t', '\\t')
 }
 
 // ---------- html ----------
