@@ -23104,6 +23104,9 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		ComptimeStaticValueCases{}
 	}
 	match parts[1] {
+		'methods' {
+			tc.check_comptime_members(body_id, parts[0], parts[1], 'FunctionData')
+		}
 		'fields' {
 			tc.check_comptime_members(body_id, parts[0], parts[1], 'FieldData')
 		}

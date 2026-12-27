@@ -606,8 +606,8 @@ fn (tc &TypeChecker) comptime_static_metadata_member_type(member string, loop_ki
 }
 
 fn comptime_metadata_has_member(loop_kind string, member string) bool {
-	// FieldData.str is a method, so it has no static field type.
-	return (loop_kind == 'fields' && member == 'str')
+	// The generated str method has no static field type.
+	return (loop_kind in ['fields', 'methods'] && member == 'str')
 		|| comptime_metadata_member_type_id(loop_kind, member) != 0
 }
 
