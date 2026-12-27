@@ -1274,3 +1274,9 @@ fn test_end_tag_xml_whitespace() ! {
 		assert parse_error(bad) != 'parsed without an error'
 	}
 }
+
+fn test_element_children_ignore_declaration_spacing() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!ELEMENT r ( a ,\t b )>]><r><a/><b/></r>')!
+	doc.validate()!
+	XMLDocument.from_string(doc.str())!.validate()!
+}
