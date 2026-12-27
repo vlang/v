@@ -814,11 +814,14 @@ fn (mut t Transformer) mark_call_provenance_argument_escapes(id NodeId, call Nod
 		// elsewhere (`q := &local`) may be stored where the scan cannot see it.
 		mut payload := argument
 		explicit := t.a.node(t.fixed_array_unwrap_arg(argument))
-		if explicit.kind == .prefix && explicit.op == .amp && explicit.children_count == 1
-			&& t.call_provenance_storage_borrow_operand(t.first_child(explicit), reference_backing_sources)
-			&& t.escape_call_storage_borrow(id, call).borrows(i)
-			&& t.address_taken_only_as_call_argument(t.first_child(explicit)) {
-			payload = t.first_child(explicit)
+		if explicit.kind == .prefix && explicit.op == .amp && explicit.children_count == 1 {
+			if root := t.escape_storage_borrow_root(t.first_child(explicit)) {
+				if !t.call_provenance_reference_iteration_operand(root, reference_backing_sources)
+					&& t.escape_call_storage_borrow(id, call).borrows(i)
+					&& t.address_taken_only_as_call_argument(root) {
+					payload = root
+				}
+			}
 		}
 		for source in t.escape_aggregate_address_sources(payload, amp_sources, ptr_aliases) {
 			t.escaping_amp_sources[source] = true

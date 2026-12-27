@@ -12599,14 +12599,15 @@ fn (t &Transformer) escape_aggregate_address_sources(id NodeId, amp_sources map[
 				// A borrowed address cannot be returned, but pointers held inside the
 				// addressed value may still be copied into the result.
 				mut payload_id := arg_id
-				if arg.kind == .prefix && arg.op == .amp && arg.children_count == 1
-					&& t.escape_storage_borrow_ident(t.first_child(arg)) {
-					if !storage_borrow_ready {
-						storage_borrow = t.escape_call_storage_borrow(id, *node)
-						storage_borrow_ready = true
-					}
-					if storage_borrow.borrows(i) {
-						payload_id = t.first_child(arg)
+				if arg.kind == .prefix && arg.op == .amp && arg.children_count == 1 {
+					if root := t.escape_storage_borrow_root(t.first_child(arg)) {
+						if !storage_borrow_ready {
+							storage_borrow = t.escape_call_storage_borrow(id, *node)
+							storage_borrow_ready = true
+						}
+						if storage_borrow.borrows(i) {
+							payload_id = root
+						}
 					}
 				}
 				if returning_pointer && arg.kind == .ident
