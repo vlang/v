@@ -1807,6 +1807,13 @@ For a checked slice like `items[lo..]`, the first iteration uses the element at
 the original `lo`. A fixed array slice copies its elements. The verifier treats
 elements of a dynamic slice as unknown if the body might write shared memory.
 
+For an immutable fixed array of up to 16 saved structs, the verifier also
+tracks a copy stored in a local such as `part := items[lo..hi]`. It checks the
+bounds and captures them when the slice is made. Indexing, endpoint reads,
+loops and searches use the copied values. Search results are relative to
+`part`, so a match at `items[lo]` gives index zero. An empty slice has no
+matches and still requires a nonempty check before an endpoint read.
+
 For a named array, `x in items`, `x !in items` and `items.contains(x)`
 compare each element with `x` on the right, even after a match. `items.index(x)`
 and `items.last_index(x)` stop comparing at the first match from the respective

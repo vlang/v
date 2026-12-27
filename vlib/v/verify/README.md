@@ -104,6 +104,9 @@ uses the saved elements for checked indexing, `first()` and `last()`, as well as
 element for every field. Loops over these arrays, inline literals and checked
 slices also track the struct fields. A loop that can write through an alias
 of a dynamic slice gets unknown elements.
+Saving a checked slice of a fixed struct array in an immutable local preserves
+the copied fields, even with symbolic bounds. Searches visit only elements of
+the slice and return indices relative to its start.
 Named arrays compare the element on the left. Membership checks every element,
 while index searches stop comparing at the first match in the search direction.
 Method lookup starts at the declared alias and follows the chain to the struct.

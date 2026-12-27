@@ -1601,9 +1601,15 @@ fn (g &Generator) selects_element(id flat.NodeId) bool {
 	}
 }
 
-// assign_element_field translates `t.nodes[i].left = x`. The elements of an array of
-// structs are not modeled, so only the index and the value have goals.
+// assign_element_field checks the index and value of `t.nodes[i].left = x`.
 fn (mut g Generator) assign_element_field(node &flat.Node, owner_id flat.NodeId, mut state State) ! {
+	// An unsafe write can target an immutable array. Forget its snapshot
+	// before evaluating the place, leaving independent fixed-array copies intact.
+	if g.record_arrays.len > 0 {
+		if root := g.address_root(owner_id) {
+			if _ := g.bound_records(root, state) { g.escape_local(root, state) }
+		}
+	}
 	active := node.children_count > 1 && g.can_change(g.a.child(node, 1))
 	if node.op != .assign {
 		g.unmodeled_update(node, mut state)!

@@ -609,15 +609,16 @@ fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle_id f
 	return g.define(result, .integer)
 }
 
-fn (g &Generator) searchable_records(owner &flat.Node, key flat.NodeId, state State) ?[]Value {
-	items := g.local_records(owner, state)?
+fn (g &Generator) searchable_records(owner &flat.Node, key flat.NodeId, state State) ?RecordArray {
+	records := g.local_records(owner, state)?
 	if !g.stable_record_operand(key) { return none }
-	return items
+	return records
 }
 
 // Named arrays compare the element on the left. Membership visits every
 // element, while index and last_index bypass comparisons after a match.
-fn (mut g Generator) search_records(node &flat.Node, items []Value, key flat.NodeId, method string, mut state State) !Value {
+fn (mut g Generator) search_records(node &flat.Node, records RecordArray, key flat.NodeId, method string, mut state State) !Value {
+	items := records.items
 	record := items[0].record_name
 	target := '${record}.=='
 	writes := g.memory_writes
@@ -646,19 +647,28 @@ fn (mut g Generator) search_records(node &flat.Node, items []Value, key flat.Nod
 	mut result := '(bvnot (_ bv0 ${g.word_bits}))'
 	for offset in 0 .. items.len {
 		i := if method == 'last_index' { items.len - 1 - offset } else { offset }
+		// For a symbolic slice, a source index below the start wraps to
+		// a large unsigned position. Compare only elements in the slice.
+		position := if records.start == '' {
+			'(_ bv${i} ${g.word_bits})'
+		} else {
+			'(bvsub (_ bv${i} ${g.word_bits}) ${records.start})'
+		}
+		inside := if records.start == '' { 'true' } else { '(bvult ${position} ${records.length})' }
+		active := if method == 'contains' { inside } else { g.path_and(inside, negate(matched)) }
 		before := state.path
-		if method != 'contains' { state.path = g.path_and(before, negate(matched)) }
+		state.path = g.path_and(before, active)
 		same := if overloaded {
 			g.inline_operator(g.functions[target], .eq, items[i], needle, mut state)!
 		} else {
 			g.compare_fields(node, .eq, items[i], needle, fields, mut state)!
 		}
+		state.path = g.path_or(g.path_and(before, negate(active)), state.path)
+		hit := g.path_and(active, same.term)
 		if method != 'contains' {
-			state.path = g.path_or(g.path_and(before, matched), state.path)
-			first := g.path_and(negate(matched), same.term)
-			result = g.define('(ite ${first} (_ bv${i} ${g.word_bits}) ${result})', .integer).term
+			result = g.define('(ite ${hit} ${position} ${result})', .integer).term
 		}
-		matched = g.path_or(matched, same.term)
+		matched = g.path_or(matched, hit)
 	}
 	if method == 'contains' { return Value{ typ: .boolean, term: matched } }
 	return Value{ typ: .integer, term: result }
