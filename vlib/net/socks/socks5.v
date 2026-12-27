@@ -58,7 +58,7 @@ pub fn new_socks5_dialer(base net.Dialer, proxy_address string, username string,
 	}
 }
 
-// dial initiates a new connection through the SOCKS5 proxy.
+// dial initiates a connection and closes the proxy socket if negotiation fails.
 pub fn (sd SOCKS5Dialer) dial(address string) !net.Connection {
 	mut conn := sd.dialer.dial(sd.proxy_address)!
 	return handshake(mut conn, address, sd.username, sd.password)!
@@ -71,7 +71,6 @@ fn read_exact(mut con net.Connection, mut buf []u8) ! {
 	for got < buf.len {
 		n := con.read(mut buf[got..])!
 		if n <= 0 {
-			con.close() or {}
 			return error('unexpected EOF from SOCKS5 proxy')
 		}
 		got += n
@@ -79,8 +78,14 @@ fn read_exact(mut con net.Connection, mut buf []u8) ! {
 }
 
 fn handshake(mut con net.Connection, host string, username string, password string) !net.Connection {
-	if username.len > 255 || (username.len > 0 && password.len > 255) {
+	return negotiate(mut con, host, username, password) or {
 		con.close() or {}
+		return err
+	}
+}
+
+fn negotiate(mut con net.Connection, host string, username string, password string) !net.Connection {
+	if username.len > 255 || (username.len > 0 && password.len > 255) {
 		return error('SOCKS5 username and password must each fit in 255 bytes')
 	}
 	mut v := [socks_version5, 1]
@@ -95,12 +100,10 @@ fn handshake(mut con net.Connection, host string, username string, password stri
 	read_exact(mut con, mut bf)!
 
 	if bf[0] != socks_version5 {
-		con.close()!
 		return error('unexpected protocol version ${bf[0]}')
 	}
 	if username.len == 0 {
 		if bf[1] != 0 {
-			con.close()!
 			return error(reply(bf[1]))
 		}
 	}
@@ -117,10 +120,8 @@ fn handshake(mut con net.Connection, host string, username string, password stri
 		read_exact(mut con, mut resp)!
 
 		if resp[0] != 1 {
-			con.close()!
 			return error('server does not support user/password version 1')
 		} else if resp[1] != 0 {
-			con.close()!
 			return error('user/password login failed')
 		}
 	}
@@ -128,14 +129,12 @@ fn handshake(mut con net.Connection, host string, username string, password stri
 	v = [socks_version5, 1, 0]
 
 	address, port := split_host_port(host) or {
-		con.close() or {}
 		return err
 	}
 
 	if is_ipv4_address(address) { // ipv4
 		v << addr_type_ipv4
 		ip := parse_ipv4(address) or {
-			con.close() or {}
 			return err
 		}
 		v << ip
@@ -159,7 +158,6 @@ fn handshake(mut con net.Connection, host string, username string, password stri
 	mut reply_hdr := []u8{len: 4}
 	read_exact(mut con, mut reply_hdr)!
 	if reply_hdr[1] != 0 {
-		con.close()!
 		return error(reply(reply_hdr[1]))
 	}
 	atyp := reply_hdr[3]
@@ -173,7 +171,6 @@ fn handshake(mut con net.Connection, host string, username string, password stri
 		read_exact(mut con, mut len_byte)!
 		addr_len = int(len_byte[0])
 	} else {
-		con.close()!
 		return error('unsupported address type ${atyp} in SOCKS5 reply')
 	}
 	mut bound_addr_and_port := []u8{len: addr_len + 2}
