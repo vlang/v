@@ -519,17 +519,32 @@ fn (qb_ &QueryBuilder[T]) v_sql_table_attrs(attrs []VAttribute) &QueryBuilder[T]
 	return qb
 }
 
-// where create a `where` clause, it will `AND` with previous `where` clause.
+// SQL gives AND higher precedence than OR. Group an operand only if an OR
+// between its fields is not already enclosed by parentheses.
+fn group_where_disjunction(mut where QueryData, first int, last int) {
+	for i in first .. last {
+		if !where.is_and[i] && !where.parentheses.any(it[0] <= i && i < it[1]) {
+			where.parentheses << [first, last]
+			return
+		}
+	}
+}
+
+// where combines the previous filter and the supplied condition with `AND`.
 // valid token in the `condition` include: `field's names`, `operator`, `(`, `)`, `?`, `AND`, `OR`, `||`, `&&`,
 // valid `operator` incldue: `=`, `!=`, `<>`, `>=`, `<=`, `>`, `<`, `LIKE`, `ILIKE`, `IS NULL`, `IS NOT NULL`, `IN`, `NOT IN`
 // example: `where('(a > ? AND b <= ?) OR (c <> ? AND (x = ? OR y = ?))', a, b, c, x, y)`
 pub fn (qb_ &QueryBuilder[T]) where(condition string, params ...Primitive) !&QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
-	if qb.where.fields.len > 0 {
-		// skip first field
-		qb.where.is_and << true // and
+	offset := qb.where.fields.len
+	if offset > 0 {
+		qb.where.is_and << true
 	}
 	qb.parse_conditions(condition, normalize_primitive_arguments(params))!
+	if offset > 0 && qb.where.fields.len > offset {
+		group_where_disjunction(mut qb.where, 0, offset - 1)
+		group_where_disjunction(mut qb.where, offset, qb.where.fields.len - 1)
+	}
 	qb.config.has_where = true
 	return qb
 }
