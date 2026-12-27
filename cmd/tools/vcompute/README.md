@@ -48,6 +48,8 @@ and end in `.slang` or `.wgsl`.
 - `.wgsl` sources are validated and translated with `naga`. WGSL declares its
   bindings and workgroup size explicitly, so they are read from the source.
   Reflection supports uniform and storage buffers, textures and samplers.
+  Array bindings retain the full element type in metadata. For example,
+  `array<array<f32, 4>, 8>` has element type `array<f32, 4>`.
   Specify group and binding indices and workgroup dimensions as decimal integer
   literals. The builder rejects unresolved constants in these attributes.
 
