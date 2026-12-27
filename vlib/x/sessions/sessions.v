@@ -143,13 +143,18 @@ pub fn (mut s Sessions[T]) destroy[X](mut ctx X) ! {
 	}
 }
 
-// logout destroys the data for the current session and removes the session id Cookie.
+// logout destroys the session and expires its cookie with the configured path and domain.
 pub fn (mut s Sessions[T]) logout[X](mut ctx X) ! {
 	s.destroy(mut ctx)!
 	ctx.set_cookie(http.Cookie{
-		name:    s.cookie_options.cookie_name
-		value:   ''
-		expires: time.unix(0)
+		name:      s.cookie_options.cookie_name
+		value:     ''
+		expires:   time.unix(0)
+		domain:    s.cookie_options.domain
+		path:      s.cookie_options.path
+		secure:    s.cookie_options.secure
+		http_only: s.cookie_options.http_only
+		same_site: s.cookie_options.same_site
 	})
 }
 
