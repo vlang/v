@@ -238,7 +238,7 @@ fn (mut p Parser) parse_node(indent int) !Any {
 		p.idx++
 		p.skip_trivia(false)
 		if p.idx >= p.lines.len || p.at_document_boundary(p.idx) || p.line_indent(p.idx)! < current_indent {
-			return p.register_anchor(d.anchor, null)
+			return p.register_anchor(d.anchor, if d.string_tag { Any('') } else { Any(null) })
 		}
 		if extract_decorators(p.current_content()!).anchor != '' {
 			return error('yaml: duplicate anchor property')
