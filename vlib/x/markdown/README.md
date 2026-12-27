@@ -245,6 +245,11 @@ html := markdown.to_html(src, markdown.Options{ tables: true })
 
 ### Footnotes
 
+With footnotes enabled, a definition can contain a single word or multiple blocks.
+Indent continuation lines by four spaces and keep any additional indentation for code.
+Undefined references remain literal and do not affect numbering. Repeated references
+share one number and have individual HTML backlinks.
+
 ```v oksyntax
 import x.markdown
 

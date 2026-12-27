@@ -274,9 +274,10 @@ fn test_footnote_definition_inside_list_item_is_preserved() {
 	src := '- item[^note]\n\n  [^note]: footnote in list\n\noutside[^note]'
 	html := to_html(src, footnotes: true)
 	assert html.contains('item<sup><a href="#fn-note" id="fnref-note">1</a></sup>')
-	assert html.contains('outside<sup><a href="#fn-note" id="fnref-note">1</a></sup>')
+	assert html.contains('outside<sup><a href="#fn-note" id="fnref-note-2">1</a></sup>')
 	assert html.contains('<li id="fn-note">footnote in list')
-	assert html.contains('<a href="#fnref-note">&#x21A9;</a></li>')
+	assert html.contains('<a href="#fnref-note">&#x21A9;</a>')
+	assert html.contains('<a href="#fnref-note-2">&#x21A9;</a></li>')
 }
 
 fn test_footnote_definition_inside_blockquote_is_preserved() {
@@ -1050,6 +1051,7 @@ fn test_html_renderer_clears_footnote_state_between_documents() {
 	assert second.contains('<sup><a href="#fn-b" id="fnref-b">1</a></sup>')
 	assert second.contains('<li id="fn-b">second note')
 	assert !second.contains('fn-a')
+	assert render('First[^a]\n\n[^a]: first note', mut r) == first
 	assert !second.contains('first note')
 }
 
@@ -1079,4 +1081,54 @@ fn test_strikethrough_ignores_code_and_escaped_tildes() {
 	assert to_html('~~use ``a`~~b`` here~~', strikethrough: true) == '<p><del>use <code>a`~~b</code> here</del></p>\n'
 	assert to_html(r'~~a\~~b~~', strikethrough: true) == '<p><del>a~~b</del></p>\n'
 	assert to_html('~~use `a~~b`', strikethrough: true) == '<p>~~use <code>a~~b</code></p>\n'
+}
+
+fn test_one_word_footnote_takes_precedence_over_link_reference() {
+	src := 'Text[^1]\n\n[^1]: Source'
+	assert to_html(src, footnotes: true).contains('<li id="fn-1">Source')
+	assert to_html(src).contains('<a href="Source">^1</a>')
+	assert to_plaintext(src, footnotes: true).contains('[1] Source')
+}
+
+fn test_undefined_footnotes_do_not_consume_numbers() {
+	src := 'A[^x] and B[^ok]\n\n[^ok]: note text here'
+	html := to_html(src, footnotes: true)
+	assert html.contains('A[^x] and B<sup><a href="#fn-ok" id="fnref-ok">1</a></sup>')
+	assert to_html('A[^x&y]', footnotes: true) == '<p>A[^x&amp;y]</p>\n'
+	assert to_plaintext(src, footnotes: true).contains('A[^x] and B[1]')
+}
+
+fn test_footnotes_preserve_block_structure() {
+	src := 'Text[^1]\n\n[^1]: First paragraph.\n\n    - a\n    - b\n\n    Second paragraph.\n\n        code\n'
+	html := to_html(src, footnotes: true)
+	assert html.contains('<p>First paragraph.</p>')
+	assert html.contains('<ul>\n<li>a</li>\n<li>b</li>\n</ul>')
+	assert html.contains('<p>Second paragraph.</p>')
+	assert html.contains('<pre><code>code\n</code></pre>')
+	text := to_plaintext(src, footnotes: true)
+	assert text.contains('- a\n- b')
+	assert text.contains('```\ncode\n```')
+}
+
+fn test_repeated_footnote_references_have_distinct_backlinks() {
+	html := to_html('A[^n] B[^n]\n\n[^n]: note text here', footnotes: true)
+	assert html.count('id="fnref-n"') == 1
+	assert html.contains('id="fnref-n-2">1</a>')
+	assert html.contains('href="#fnref-n"')
+	assert html.contains('href="#fnref-n-2"')
+}
+
+fn test_footnote_reference_ids_avoid_label_collisions() {
+	html := to_html('A[^n] B[^n] C[^n-2]\n\n[^n]: first note\n[^n-2]: second note', footnotes: true)
+	assert html.count('id="fnref-n-2"') == 1
+	assert html.count('id="fnref-n"') == 1
+	assert html.count('href="#fnref-') == 3
+}
+
+fn test_footnotes_can_refer_to_one_another() {
+	src := 'A[^a]\n\n[^a]: see [^b]\n[^b]: see [^a]'
+	html := to_html(src, footnotes: true)
+	assert html.count('<li id="fn-') == 2
+	assert html.contains('href="#fnref-a-2"')
+	assert to_plaintext(src, footnotes: true).contains('[2] see [1]')
 }

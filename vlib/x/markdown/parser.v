@@ -154,17 +154,15 @@ fn (mut p BlockParser) parse_blocks(mut parent Node, indent int) {
 			continue
 		}
 
+		// A one-word footnote is also a valid link reference definition.
+		if p.opts.footnotes && p.try_footnote_def(content, indent) {
+			continue
+		}
+
 		// --- link reference definition ---
 		// CommonMark allows 0-3 leading spaces after container indentation.
 		if sp <= 3 && p.try_link_ref_def(indent) {
 			continue
-		}
-
-		// --- footnote definition (if footnotes extension enabled) ---
-		if p.opts.footnotes {
-			if p.try_footnote_def(stripped, indent) {
-				continue
-			}
 		}
 
 		// --- list (bullet or ordered) ---
@@ -1601,21 +1599,25 @@ fn (mut p BlockParser) try_footnote_def(line string, indent int) bool {
 	content := line[end + 2..].trim_left(' \t')
 	mut fn_node := new_node(.footnote_def)
 	fn_node.fn_label = label
-	fn_node.literal = content
+	mut lines := [content]
 	p.pos++
 	// Collect continuation lines (indented by at least 4 spaces).
 	for p.pos < p.lines.len {
 		raw := expand_tabs(p.lines[p.pos])
 		stripped := trim_indent(raw, indent)
 		if is_blank(stripped) || leading_spaces(stripped) >= 4 {
-			fn_node.literal += '\n' + stripped.trim_left('    ')
+			lines << trim_indent(stripped, 4)
 			p.pos++
 		} else {
 			break
 		}
 	}
 	if label !in p.fn_defs {
+		fn_node.literal = lines.join('\n')
 		p.fn_defs[label] = fn_node
+		mut inner := p.nested_block_parser(lines)
+		inner.parse_blocks(mut fn_node, 0)
+		p.merge_nested_state(inner)
 	}
 	return true
 }
