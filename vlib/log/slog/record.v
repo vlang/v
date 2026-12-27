@@ -49,6 +49,5 @@ pub fn (r &Record) clone() Record {
 fn (r &Record) timestamp(local bool) time.Time {
 	stamp := if r.time.is_zero() { time.utc() } else { r.time }
 	if local { return stamp.local() }
-	if stamp.is_local { return time.unix_nanosecond(stamp.unix(), stamp.nanosecond) }
-	return stamp
+	return stamp.local_to_utc()
 }
