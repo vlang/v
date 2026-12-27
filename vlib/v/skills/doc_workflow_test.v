@@ -100,3 +100,60 @@ fn test_check_md_heading_anchors() {
 	missing := doc_workflow_exec(['check-md', path])
 	assert missing.exit_code != 0 && missing.output.contains('no link target found'), missing.output
 }
+
+fn check_md_fences(markdown string) string {
+	root := os.join_path(os.vtmp_dir(), 'doc_fences_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'fences.md')
+	os.write_file(path, markdown) or { panic(err) }
+	return doc_workflow_run('check-md', path)
+}
+
+fn test_check_md_fence_length() {
+	out := check_md_fences('````markdown
+```v
+assert false
+```
+[inside](#missing)
+````text
+[still inside](#missing)
+`````
+````v oksyntax
+assert true
+````
+')
+	assert out.contains('Ex.: 1 |') && out.contains('OKs: 1 |'), out
+}
+
+fn test_check_md_exact_fence_language() {
+	out := check_md_fences('```vue title=example
+<template/>
+```
+```vim
+set number
+```
+```v ignore
+...
+```
+')
+	assert out.contains('Ex.: 1 |'), out
+}
+
+fn test_check_md_only_counts_requested_format_checks() {
+	out := check_md_fences('```v badsyntax
+fn {
+```
+```v play
+x:=1
+```
+```v play-test
+x:=1
+```
+```v mod
+x:=1
+```
+')
+	assert out.contains('OKs: 1 |') && out.contains('Fmt errors: 0'), out
+	assert !out.contains('VAUTOFIX'), out
+}
