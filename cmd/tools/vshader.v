@@ -57,7 +57,12 @@ const shdc_urls = {
 	'osx_a64': 'https://github.com/floooh/sokol-tools-bin/raw/${shdc_full_hash}/bin/osx_arm64/sokol-shdc'
 }
 const shdc_version_file = os.join_path(cache_dir, 'sokol-shdc.version')
-const shdc_exe = os.join_path(cache_dir, 'sokol-shdc.exe')
+// Older Linux arm64 launchers cached the x64 binary under the generic name.
+const shdc_exe = os.join_path(cache_dir, $if linux && arm64 {
+	'sokol-shdc-arm64.exe'
+} $else {
+	'sokol-shdc.exe'
+})
 
 struct Options {
 	show_help    bool
