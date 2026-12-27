@@ -829,3 +829,16 @@ fn test_rejected_recipient_resets_transaction() ! {
 	}
 	server.wait()!
 }
+
+fn test_top_level_attachments_with_alternative_bodies() {
+	for html in ['', '<p>body</p>'] {
+		mail := Mail{
+			text:        Message{ body: 'body', attachments: [Attachment{ filename: 'text.txt', bytes: test_data_bytes }] }
+			html:        Message{ body: html }
+			attachments: [Attachment{ filename: 'outer.txt', bytes: test_attachment_bytes }]
+		}
+		message := mail.message_data()
+		assert message.count('filename="outer.txt"') == 1
+		assert message.count('filename="text.txt"') == 1
+	}
+}
