@@ -56,7 +56,18 @@ pub fn controller[A, X](path string, mut global_app A) !&ControllerPath {
 		path:              path
 		documented_routes: documented_routes
 		handler:           fn [mut global_app, path, routes, controllers_sorted] [A, X](ctx &Context, mut url urllib.URL, host string) &Context {
-			// transform the url
+			// Keep the escaped suffix aligned with the controller-relative path.
+			if url.raw_path != '' {
+				mut end := 0
+				for _ in 0 .. path.len {
+					if end >= url.raw_path.len { break }
+					end += if url.raw_path[end] == `%` { 3 } else { 1 }
+				}
+				if end <= url.raw_path.len {
+					suffix := url.raw_path[end..]
+					url.raw_path = if suffix.starts_with('/') { suffix } else { '/' + suffix }
+				}
+			}
 			url.path = url.path.all_after_first(path)
 			if url.path == '' {
 				// A controller on `/` leaves no remainder for the root path;

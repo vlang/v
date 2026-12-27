@@ -2,11 +2,10 @@ module veb
 
 import net.urllib
 
-// url_for builds the URL for one of the app's handlers from its method name
-// and the route parameters in the order the route declares them, so renaming
-// a handler or reordering its parameters breaks the call site at compile
-// time instead of shipping a 404. An unknown handler, or a parameter count
-// that does not fit the route, is `none` rather than a half-built path.
+// url_for builds a URL for a handler returning `veb.Result` or `!veb.Result`.
+// Pass the method name followed by the parameters in route order.
+// A slash inside a single parameter stays in that segment on HTTP and HTTPS routes.
+// An unknown handler or a mismatched parameter count returns `none`.
 //
 // ```v
 // @['/user/:id']
@@ -16,7 +15,7 @@ import net.urllib
 // ```
 pub fn url_for[A](handler string, params ...string) ?string {
 	$for method in A.methods {
-		$if method.return_type is Result {
+		$if method.return_type is Result || method.return_type is !Result {
 			if method.name == handler {
 				_, path, _ := parse_attrs(method.name, route_attrs_strings(method.attributes)) or { return none }
 				return fill_route_params(path, params)
