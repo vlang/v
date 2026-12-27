@@ -123,8 +123,8 @@ fn main() {
 		}
 		real_path := os.real_path(file_path)
 		lines := os.read_lines(real_path) or {
-			println('"${file_path}" does not exist')
-			res.warnings++
+			eprintln('Could not read "${file_path}": ${err}')
+			res.errors++
 			continue
 		}
 		all_mdfiles << MDFile{
@@ -405,7 +405,7 @@ struct CheckResultContext {
 fn (mut f MDFile) wcheck(actual int, limit int, ctx CheckResultContext, msg_template string) {
 	if actual > limit {
 		final := msg_template.replace('@', limit.str()) + ', actual: ' + actual.str()
-		wprintln(wline(ctx.path, ctx.line_number, ctx.line.len, final))
+		wprintln(wline(ctx.path, ctx.line_number, ctx.line.runes().len, final))
 		wprintln(ctx.line)
 		wprintln(ftext('-'.repeat(limit) + '^', term.gray))
 		f.warnings++
@@ -415,7 +415,7 @@ fn (mut f MDFile) wcheck(actual int, limit int, ctx CheckResultContext, msg_temp
 fn (mut f MDFile) echeck(actual int, limit int, ctx CheckResultContext, msg_template string) {
 	if actual > limit {
 		final := msg_template.replace('@', limit.str()) + ', actual: ' + actual.str()
-		eprintln(eline(ctx.path, ctx.line_number, ctx.line.len, final))
+		eprintln(eline(ctx.path, ctx.line_number, ctx.line.runes().len, final))
 		eprintln(ctx.line)
 		eprintln(ftext('-'.repeat(limit) + '^', term.gray))
 		f.errors++
@@ -429,17 +429,17 @@ fn (mut f MDFile) check() CheckResult {
 		if !f.skip_line_length_check {
 			ctx := CheckResultContext{f.path.clone(), j, line.clone()}
 			if f.state == .vexample {
-				f.wcheck(line.len, too_long_line_length_example, ctx, 'example lines must be less than @ characters')
+				f.wcheck(line.runes().len, too_long_line_length_example, ctx, 'example lines must be less than @ characters')
 			} else if f.state == .codeblock {
-				f.wcheck(line.len, too_long_line_length_codeblock, ctx, 'code lines must be less than @ characters')
+				f.wcheck(line.runes().len, too_long_line_length_codeblock, ctx, 'code lines must be less than @ characters')
 			} else if line.starts_with('|') {
-				f.wcheck(line.len, too_long_line_length_table, ctx, 'table lines must be less than @ characters')
+				f.wcheck(line.runes().len, too_long_line_length_table, ctx, 'table lines must be less than @ characters')
 			} else if line.contains('http') {
 				// vfmt off
-				f.wcheck(line.all_after('https').len, too_long_line_length_link, ctx,	'link lines must be less than @ characters')
+				f.wcheck(line.all_after('https').runes().len, too_long_line_length_link, ctx,	'link lines must be less than @ characters')
 				// vfmt on
 			} else {
-				f.echeck(line.len, too_long_line_length_other, ctx, 'must be less than @ characters')
+				f.echeck(line.runes().len, too_long_line_length_other, ctx, 'must be less than @ characters')
 			}
 		}
 		if f.state == .markdown {
@@ -1036,19 +1036,23 @@ fn (mut f MDFile) autofix_example(e &VCodeExample, vfile string) ! {
 		return error('could not autoformat the example')
 	}
 	formatted_content_lines := os.read_lines(vfile) or { return }
+	// Preserve untouched lines verbatim, including the final newline if present.
+	raw := os.read_file(f.path)!
+	lines := raw.split('\n')
+	cr := if lines[e.sline].ends_with('\r') { '\r' } else { '' }
 	mut new_lines := []string{}
-	new_lines << f.lines#[0..e.sline + 1]
-	new_lines << formatted_content_lines
-	new_lines << f.lines#[e.eline..]
-	f.update_examples(new_lines)!
+	new_lines << lines[..e.sline + 1]
+	for line in formatted_content_lines { new_lines << line + cr }
+	new_lines << lines[e.eline..]
+	f.update_examples(new_lines.join('\n'))!
 	os.rm(vfile) or {}
 	f.examples = f.examples.filter(it.sline >= e.sline)
 	return ExampleWasRewritten{}
 }
 
-fn (mut f MDFile) update_examples(new_lines []string) ! {
-	os.write_file(f.path, new_lines.clone().join('\n'))!
-	f.lines = new_lines
+fn (mut f MDFile) update_examples(contents string) ! {
+	os.write_file(f.path, contents)!
+	f.lines = contents.split_into_lines()
 	f.examples = []
 	f.current = VCodeExample{}
 	f.state = .markdown
