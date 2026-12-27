@@ -1234,3 +1234,32 @@ fn test_compound_components_have_independent_transforms_and_point_anchors() {
 	assert glyph.points.map(it.x) == [-8, -12, 5, 9, -10, -8]
 	assert glyph.points.map(it.y) == [1, 5, 8, 12, -1, 1]
 }
+
+fn test_unicode_cmap_fallback_and_glyph_array_delta() {
+	mut font := TTF_File{
+		tables: {
+			'cmap': Offset_Table{}
+		}
+		buf:    [u8(0), 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 12, 0, 0, 1, 6, 0, 0]
+	}
+	font.buf << []u8{len: 256}
+	font.buf[18 + 65] = 7
+	font.read_cmap_table()
+	assert font.map_code(65) == 7
+	font.buf = [u8(0), 0, 0, 0, 0, 4, 0, 0]
+	font.cmaps << TrueTypeCmap{
+		format:   4
+		segments: [Segment{ id_range_offset: 2, start_code: 65, end_code: 67, id_delta: 65535 }]
+	}
+	assert font.map_code(65) == 7
+	assert font.map_code(66) == 3
+	assert font.map_code(67) == 0
+}
+
+fn test_supplementary_character_does_not_alias_ascii() {
+	tf := font_for_layout_tests()
+	mut bmp := new_bmp(&tf, 200, 40)
+	missing, _ := bmp.get_bbox(' ')
+	width, _ := bmp.get_bbox(rune(0x10041).str())
+	assert width == missing
+}
