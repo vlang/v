@@ -29,12 +29,13 @@ const string_fixture_root = os.join_path(os.vtmp_dir(), 'string_fixtures_${tempn
 const string_fixture_modes = ['', '-prod', '-autofree', '-gc none']
 
 // Keep the slice fixture's original arguments, including the no-argument path
-// that checks evaluation order. Run the byte checks in a separate process.
+// that checks evaluation order. Run the byte and builder checks in separate processes.
 fn write_string_fixtures(root string) ! {
 	os.mkdir_all(root)!
 	for name, entry in {
 		'string_bytes_lowering':  'run_bytes'
 		'string_slice_consumers': 'run_slices'
+		'builder_interpolation':  'run_builder'
 	} {
 		source := os.read_file(os.join_path(@DIR, 'testdata', '${name}.vv'))!
 		os.write_file(os.join_path(root, '${name}.v'), source.replace_once('fn main()', 'fn ${entry}()'))!
@@ -44,6 +45,8 @@ fn write_string_fixtures(root string) ! {
 fn main() {
 	if os.args.len == 2 && os.args[1] == 'bytes' {
 		run_bytes()
+	} else if os.args.len == 2 && os.args[1] == 'builder' {
+		run_builder()
 	} else {
 		run_slices()
 	}
@@ -51,7 +54,7 @@ fn main() {
 ")!
 }
 
-// Tests run sequentially. Build and index the C on first use so either test can run alone.
+// Tests run sequentially. Build and index the C on first use so each test can run alone.
 fn build_string_fixtures() !&StringFixtures {
 	mut fixtures := string_fixtures
 	if fixtures.binaries.len > 0 {
@@ -178,39 +181,19 @@ fn test_immediate_string_slice_consumers() {
 }
 
 fn test_builder_interpolation_codegen_and_runtime() {
-	dir := os.join_path(os.vtmp_dir(), 'builder_interpolation_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	source := os.join_path(dir, 'main.v')
-	os.cp(os.join_path(@VMODROOT, 'vlib/v/compiler_tests/testdata/builder_interpolation.vv'), source)!
-	binary := os.join_path(dir, 'program')
-	mut commands := [[@VEXE, '-nocache', '-b', 'c', '-o', binary, 'run', source]]
-	for i, flags in [['-gc', 'none'], ['-prod'], ['-autofree']] {
-		mut args := [@VEXE, '-nocache']
-		args << flags
-		$if tinyc {
-			if '-prod' in flags {
-				// TinyCC rejects production builds; retain the production case with GCC.
-				args << ['-cc', 'gcc']
-			}
-		}
-		args << ['-o', os.join_path(dir, 'variant_${i}'), 'run', source]
-		commands << args
-	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
-	for i, result in results {
-		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
+	c := build_string_fixtures()!
+	for i, mode in string_fixture_modes {
+		result := os.exec([c.binaries[i], 'builder'])
+		assert result.exit_code == 0, '${mode}: ${result.output}'
 		assert result.output.trim_space() == 'ok', result.output
 	}
-	code := os.read_file(binary + '.c')!
-	line := code.all_after('void append_line(').all_after('void append_line(').all_before('\n}')
+	line := c.body('append_line')
 	assert line.contains('v_i64_buf('), line
 	assert line.contains('v_builder_parts_alias('), line
 	assert !line.contains('int__str('), line
-	assert code.contains('v_f64_exp_buf(')
-	assert code.contains('v_numeric_pad_buf(')
+	builder := c.body('run_builder')
+	assert builder.contains('v_f64_exp_buf(')
+	assert builder.contains('v_numeric_pad_buf(')
 }
 
 fn test_character_interpolation_with_static_width() {
