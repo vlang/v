@@ -222,11 +222,12 @@ pub mut:
 	family                  net.AddrFamily = .ip6
 	host                    string
 	port                    int
-	max_request_buffer_size int = 8192
-	max_request_body_size   int = default_max_request_body_size
-	timeout_in_seconds      int = 30
-	socket_fd               int = -1
-	poll_fd                 int = -1 // kqueue fd
+	max_request_buffer_size int  = 8192
+	max_request_body_size   int  = default_max_request_body_size
+	timeout_in_seconds      int  = 30
+	show_startup_message    bool = true
+	socket_fd               int  = -1
+	poll_fd                 int  = -1 // kqueue fd
 	user_data               voidptr
 	request_handler         fn (HttpRequest) !HttpResponse = unsafe { nil }
 	append_handler          AppendHandler                  = unsafe { nil }
@@ -263,6 +264,7 @@ pub fn new_server(config ServerConfig) !&Server {
 		max_request_buffer_size: config.max_request_buffer_size
 		max_request_body_size:   config.max_request_body_size
 		timeout_in_seconds:      config.timeout_in_seconds
+		show_startup_message:    config.show_startup_message
 		user_data:               config.user_data
 		request_handler:         config.handler
 		append_handler:          config.append_handler
@@ -963,7 +965,9 @@ pub fn (mut s Server) run() ! {
 	}
 
 	s.mark_running()
-	println('listening on http://${listen_host_display(s.host, s.family)}:${s.port}/')
+	if s.show_startup_message {
+		println('listening on http://${listen_host_display(s.host, s.family)}:${s.port}/')
+	}
 
 	for i in 0 .. bsd_thread_pool_size {
 		s.threads[i].wait()

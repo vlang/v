@@ -103,6 +103,8 @@ fn va_scope_abandon(arena voidptr) {
 	}
 }
 
+// run_at starts a server with the supplied parameters. Set `show_startup_message`
+// to false to suppress both the veb and fasthttp startup messages.
 pub fn run_at[A, X](mut global_app A, params RunParams) ! {
 	run_new[A, X](mut global_app, params)!
 }
@@ -152,6 +154,7 @@ pub fn run_new[A, X](mut global_app A, params RunParams) ! {
 		max_request_buffer_size: params.max_request_buffer_size
 		max_request_body_size:   params.max_request_body_size
 		timeout_in_seconds:      params.timeout_in_seconds
+		show_startup_message:    params.show_startup_message
 		user_data:               voidptr(request_params)
 	}) or {
 		eprintln('Failed to create server: ${err}')
@@ -159,8 +162,10 @@ pub fn run_new[A, X](mut global_app A, params RunParams) ! {
 	}
 	handle := server.handle()
 	maybe_init_server[A](mut global_app, new_server_with_lifecycle(handle))
-	println('[veb] Running multi-threaded app on ${server_protocol(params)}://${startup_host(params)}:${params.port}/')
-	flush_stdout()
+	if params.show_startup_message {
+		println('[veb] Running multi-threaded app on ${server_protocol(params)}://${startup_host(params)}:${params.port}/')
+		flush_stdout()
+	}
 	$if A is BeforeAcceptApp {
 		mut server_thread := spawn_fasthttp_server_run(mut server)
 		// Wait until the listener is bound before invoking before_accept_loop,
