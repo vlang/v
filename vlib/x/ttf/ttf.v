@@ -15,7 +15,7 @@ module ttf
 * - check for unicode > 0xFFFF if supported
 * - evaluate use a buffer for the points in the glyph
 **********************************************************************/
-import strings
+import encoding.utf16
 
 /******************************************************************************
 *
@@ -608,25 +608,9 @@ fn (mut tf TTF_File) get_string(length int) string {
 }
 
 fn (mut tf TTF_File) get_unicode_string(length int) string {
-	mut tmp_txt := strings.new_builder(length)
-	mut real_len := 0
-
-	for _ in 0 .. (length >> 1) {
-		c := tf.get_u16()
-		c_len := int(((u32(0xe5000000) >> ((c >> 3) & 0x1e)) & 3) + 1)
-		real_len += c_len
-		if c_len == 1 {
-			tmp_txt.write_u8(u8(c & 0xff))
-		} else {
-			tmp_txt.write_u8(u8((c >> 8) & 0xff))
-			tmp_txt.write_u8(u8(c & 0xff))
-		}
-		// dprintln("c: ${c:c}|${ u8(c &0xff) :c} c_len: ${c_len} str_len: ${real_len} in_len: ${length}")
-	}
-	tf.pos += u32(real_len)
-	res_txt := tmp_txt.str()
-	// dprintln("get_unicode_string: ${res_txt}")
-	return res_txt
+	start := tf.pos
+	tf.pos += u32(length)
+	return utf16.decode_be(tf.buf[start..tf.pos]) or { '' }
 }
 
 fn (mut tf TTF_File) get_date() u64 {
@@ -688,8 +672,10 @@ fn (mut tf TTF_File) read_offset_tables() {
 		dprintln('Table: [${tag}]')
 		// dprintln("${tf.tables[tag]}")
 
-		if tag != 'head' {
-			assert tf.calc_checksum(tf.tables[tag].offset, tf.tables[tag].length) == tf.tables[tag].checksum
+		$if debug_flag ? {
+			if tag != 'head' && tf.calc_checksum(tf.tables[tag].offset, tf.tables[tag].length) != tf.tables[tag].checksum {
+				dprintln('Checksum mismatch for ${tag}')
+			}
 		}
 		i++
 	}
@@ -737,8 +723,9 @@ fn (mut tf TTF_File) read_name_table() {
 	table_offset := tf.tables['name'].offset
 	tf.pos = tf.tables['name'].offset
 
-	format := tf.get_u16() // must be 0
-	assert format == 0
+	// Formats 0 and 1 share the same name records and string storage offset.
+	format := tf.get_u16()
+	if format > 1 { return }
 	count := tf.get_u16()
 	string_offset := tf.get_u16()
 
@@ -1061,16 +1048,19 @@ fn (mut tf TTF_File) read_kern_table() {
 	table_offset := tf.tables['kern'].offset
 	tf.pos = table_offset
 
-	version := tf.get_u16() // must be 0
-	assert version == 0 // must be 0
+	version := tf.get_u16()
+	// Apple version 1 uses a different table and subtable layout.
+	if version != 0 { return }
 	n_tables := tf.get_u16()
 
 	dprintln('Kern Table version: ${version} Kern nTables: ${n_tables}')
 
 	for _ in 0 .. n_tables {
+		start := tf.pos
 		st_version := tf.get_u16() // sub table version
 		length := tf.get_u16()
 		coverage := tf.get_u16()
+		if length < 6 { return }
 		format := coverage >> 8
 		cross := coverage & 4
 		vertical := (coverage & 0x1) == 0
@@ -1081,7 +1071,7 @@ fn (mut tf TTF_File) read_kern_table() {
 			tf.kern << kern
 		} else {
 			dprintln('Unknown format -- skip')
-			tf.pos = tf.pos + length
+			tf.pos = start + u32(length)
 		}
 	}
 }
