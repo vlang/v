@@ -60,9 +60,11 @@ $if !no_gc_threads ? {
 		// source: its amalgamation was generated with
 		// `--enable-thread-local-alloc=no` (see thirdparty/libgc/amalgamation.txt),
 		// so the flag turns TLA back on. The prebuilt
-		// `thirdparty/tcc/lib/libgc.a`/`.dylib` archives are already built with
-		// TLA. `-d no_gc_thread_local_alloc` keeps GC_THREADS but omits this flag
-		// and makes the compiler prefer the source-built bundled libgc path.
+		// `thirdparty/tcc/lib/libgc.a`/`.dylib` archives of Linux and macOS are
+		// already built with TLA; the Windows one, linked only with
+		// `-d dynamic_boehm`, is built without it. `-d no_gc_thread_local_alloc`
+		// keeps GC_THREADS but omits this flag and makes the compiler prefer the
+		// source-built bundled libgc path.
 		// See issues #27486, #27488 and #27553.
 		#flag -DTHREAD_LOCAL_ALLOC=1
 	}
