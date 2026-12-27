@@ -565,6 +565,14 @@ fn test_labeled_break_and_continue() {
 	assert has_break
 }
 
+fn test_bare_at_struct_field() {
+	for source in ['struct Aa {\n@:\n x int\n}', 'struct Aa { x, @ int }'] {
+		diags := parse_unit_errors(source)
+		assert diags[0].message == 'invalid field name'
+	}
+	parse_unit_source('struct Aa { @type int\n @[required] value int }')
+}
+
 fn test_struct_field_sections_and_embedding() {
 	a := parse_unit_source('struct Foo {\n\ta int\nmut:\n\tb string\npub mut:\n\tc bool\n__global:\n\td u8\n}\nstruct Bar {\n\tFoo\n\te f64 = 1.5\n}')
 	fields := unit_nodes(a, .field_decl)
