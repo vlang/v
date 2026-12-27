@@ -444,7 +444,7 @@ fn test_reserved_keys_kept_inside_groups() {
 fn test_handlers_use_record_time() ! {
 	mut json_out := &Capture{}
 	mut text_out := &Capture{}
-	record := Record{ time: time.unix(946684800), level: .info, msg: 'event' }
+	record := Record{ time: time.fixed_zone('UTC+05:30', 19_800).unix_to_local(946684800)!, level: .info, msg: 'event' }
 	opts := HandlerOptions{ time_format: .tf_ss }
 	j := new_json_handler(io.Writer(json_out), opts)
 	t := new_text_handler(io.Writer(text_out), opts)
