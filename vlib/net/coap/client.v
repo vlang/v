@@ -169,7 +169,7 @@ pub fn (mut c Client) request(method u8, path string, opts RequestOptions) !Mess
 	} else {
 		opts.block_size
 	}
-	szx := block_szx(block_size)
+	mut szx := block_szx(block_size)
 	msg_type := if opts.confirmable { MessageType.con } else { MessageType.non }
 	mut reply := Message{}
 	if opts.payload.len > 16 << szx {
@@ -204,11 +204,14 @@ pub fn (mut c Client) request(method u8, path string, opts RequestOptions) !Mess
 				if !ack.is_valid() {
 					return err_bad_block
 				}
-				if ack.num != num || !ack.more || ack.szx != szx {
+				if ack.num != num || !ack.more || ack.szx > szx {
 					return err_block_mismatch
 				}
 				offset = end
-				num++
+				// NUM counts blocks at the newly negotiated size.
+				szx = ack.szx
+				num = u32(offset / ack.size())
+				if num > 0xfffff { return err_bad_block }
 				continue
 			}
 			if resp.code == code_continue {

@@ -342,6 +342,10 @@ fn (mut s Server) process_blocks(request Message, addr net.Addr) Message {
 			out.set_option(uint_option(opt_size2, u32(reply.payload.len)))
 		}
 	}
+	// Acknowledge the completed upload only on this response, outside the Block2 cache.
+	if last := request.block(opt_block1) {
+		out.set_option(last.option(opt_block1))
+	}
 	return out
 }
 
