@@ -460,14 +460,13 @@ pub fn (mut p Parser) parse_map_field(comments []string) !Field {
 	// A map field carries no `packed`: it is a repeated Entry message, which has
 	// a length-delimited element and so has nothing to pack.
 	p.parse_field_options()!
-	p.expect(';')!
+	p.finish_field(mut f)!
 	return f
 }
 
 // parse_field reads `[label] Type name = number [options];`.
 //
-// `oneof_group` is non-empty for a member of a `oneof`, which proto3 spells
-// without a label.
+// Members of a `oneof` are represented as optional fields and reject explicit labels.
 pub fn (mut p Parser) parse_field(comments []string, oneof_group string) !Field {
 	pos := p.cur.pos
 	mut f := Field{
@@ -477,12 +476,11 @@ pub fn (mut p Parser) parse_field(comments []string, oneof_group string) !Field 
 	}
 	if oneof_group != '' {
 		f.label = .optional
-	} else {
-		f.label = .singular
-	}
-	// The three cardinality keywords are all optional context, and which one is
-	// present decides how the field is written.
-	if p.cur.text == 'repeated' {
+		if p.cur.text in ['repeated', 'optional', 'required'] {
+			p.fail('oneof `${oneof_group}` members cannot have the `${p.cur.text}` label')
+			p.advance()
+		}
+	} else if p.cur.text == 'repeated' {
 		f.label = .repeated
 		p.advance()
 	} else if p.cur.text == 'optional' {
@@ -493,6 +491,8 @@ pub fn (mut p Parser) parse_field(comments []string, oneof_group string) !Field 
 		// because `required` changes what a decoder must accept.
 		p.fail('`required` is proto2 and is not supported; use `optional`')
 		p.advance()
+	} else {
+		f.label = .singular
 	}
 	f.type_name = p.parse_type_name()!
 	if f.type_name == '' {
@@ -503,8 +503,18 @@ pub fn (mut p Parser) parse_field(comments []string, oneof_group string) !Field 
 	f.number = p.expect_number('a field number')!
 	f.kind = classify_type(f.type_name)
 	f.packed_option = p.parse_field_options()!
-	p.expect(';')!
+	p.finish_field(mut f)!
 	return f
+}
+
+// Collect comments starting on the semicolon's line before advancing to the
+// next token, which also collects the following declaration's leading comments.
+fn (mut p Parser) finish_field(mut f Field) ! {
+	if p.is_cur(';') {
+		p.scanner.skip_space(true)!
+		f.comments << p.scanner.take_comments()
+	}
+	p.expect(';')!
 }
 
 // parse_type_name reads a scalar keyword or a possibly-qualified type name. A

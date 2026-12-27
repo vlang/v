@@ -54,7 +54,7 @@ pub fn new_scanner(text string) &Scanner {
 
 // next returns the next token, skipping whitespace and both comment forms.
 pub fn (mut s Scanner) next() !Token {
-	s.skip_space()!
+	s.skip_space(false)!
 	s.start = s.pos
 	// The position is recorded before the token is consumed, so a diagnostic
 	// points at the token's first character rather than the one after it.
@@ -217,8 +217,9 @@ fn (mut s Scanner) scan_punct(here Pos) !Token {
 // Comments are collected rather than dropped: they become the doc comments on
 // the generated declarations, which is the difference between generated code
 // that explains itself and a wall of field names.
-fn (mut s Scanner) skip_space() ! {
-	for s.pos < s.text.len {
+fn (mut s Scanner) skip_space(same_line_only bool) ! {
+	start_line := s.line
+	for s.pos < s.text.len && (!same_line_only || s.line == start_line) {
 		b := s.text[s.pos]
 		if b == ` ` || b == `\t` || b == `\r` || b == `\n` {
 			s.advance()

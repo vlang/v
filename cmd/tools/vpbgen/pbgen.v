@@ -126,16 +126,16 @@ pub fn resolve_import_path(import_path string, from_file string) string {
 	return joined
 }
 
-// report prints what was resolved, for `-v`.
+// report writes the verbose diagnostic to stderr so stdout remains V source.
 fn report(res &ResolvedFile) {
-	println('pbgen: module `${res.module}`')
+	eprintln('pbgen: module `${res.module}`')
 	for en in res.enums {
-		println('  enum ${en.v_name} (${en.values.len} value(s))')
+		eprintln('  enum ${en.v_name} (${en.values.len} value(s))')
 	}
 	for m in res.messages {
-		println('  message ${m.v_name} (${m.fields.len} field(s))')
+		eprintln('  message ${m.v_name} (${m.fields.len} field(s))')
 		for f in m.fields {
-			println('    ${f.number} ${f.name} ${f.v_type} [${f.kind}]${if f.label == .repeated {
+			eprintln('    ${f.number} ${f.name} ${f.v_type} [${f.kind}]${if f.label == .repeated {
 				' repeated'
 			} else {
 				''
@@ -143,53 +143,42 @@ fn report(res &ResolvedFile) {
 		}
 	}
 	for s in res.services {
-		println('  service ${s.name} (${s.rpcs.len} method(s))')
+		eprintln('  service ${s.name} (${s.rpcs.len} method(s))')
 		for r in s.rpcs {
-			println('    ${r.name} ${r.request_type} -> ${r.response_type}')
+			eprintln('    ${r.name} ${r.request_type} -> ${r.response_type}')
 		}
 	}
 }
 
+// output_sources appends service declarations to the codec when they share
+// a destination, including stdout. Only a separate file needs another module header.
+fn output_sources(opts PbgenOptions, res &ResolvedFile) (string, string) {
+	codec := emit_codec(res)
+	if res.services.len == 0 {
+		return codec, ''
+	}
+	if opts.grpc_out != '' && opts.grpc_out != opts.codec_out {
+		return codec, emit_grpc(res)
+	}
+	return codec.trim_right('\n') + '\n\n' + emit_grpc_body(res).trim_right('\n') + '\n', ''
+}
+
 // write_outputs writes the codec and, if asked, the service declarations.
 fn write_outputs(opts PbgenOptions, res &ResolvedFile) ! {
-	codec := emit_codec(res)
+	codec, grpc_source := output_sources(opts, res)
 	if opts.codec_out == '' {
 		print(codec)
 	} else {
 		write_generated(opts.codec_out, codec)!
 		if opts.verbose {
-			println('pbgen: wrote ${opts.codec_out}')
+			eprintln('pbgen: wrote ${opts.codec_out}')
 		}
 	}
-	// The service output is only written when there is a service to describe and
-	// a place to put it, so a schema with no service does not leave an empty file
-	// behind.
-	if res.services.len == 0 {
-		return
-	}
-	grpc_source := emit_grpc(res)
-	// The service half defaults to the codec file, so the common case is one file
-	// holding both.
-	mut target := opts.grpc_out
-	if target == '' {
-		target = opts.codec_out
-	}
-	if target == '' {
-		// Both would go to stdout, and two files cannot share it. Appending is
-		// the only way to keep one invocation useful.
-		print(grpc_source)
-		return
-	}
-	if target == opts.codec_out && opts.codec_out != '' {
-		// One file holds both halves, which is the common case and what the
-		// gRPC example does. The service half is emitted without its own
-		// `module` line, since a file has exactly one.
-		write_generated(target, codec.trim_right('\n') + '\n\n' + emit_grpc_body(res))!
-	} else {
-		write_generated(target, grpc_source)!
-	}
-	if opts.verbose {
-		println('pbgen: wrote ${target}')
+	if grpc_source != '' {
+		write_generated(opts.grpc_out, grpc_source)!
+		if opts.verbose {
+			eprintln('pbgen: wrote ${opts.grpc_out}')
+		}
 	}
 }
 
