@@ -188,9 +188,10 @@ struct StringJoinLoop {
 }
 
 struct SliceLoop {
-	term   string
-	start  string
-	source Value
+	term    string
+	start   string
+	source  Value
+	records []Value
 }
 
 fn (mut g Generator) selected_iterable(id flat.NodeId, mut state State) !Value {
@@ -272,9 +273,17 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	}
 	// A literal has its own contents. A call result can share a buffer,
 	// so only keep its elements if the body cannot write memory.
-	if owner.kind in [.array_literal, .string_literal]
+	fixed := owner.kind == .postfix && owner.op == .not && owner.children_count == 1
+		&& g.a.child_node(owner, 0).kind == .array_literal
+	if fixed || owner.kind in [.array_literal, .string_literal]
 		|| (owner.kind == .call && !body.any(g.may_write(it))) {
-		array := g.expression(owner_id, mut state)!
+		array := if fixed {
+			g.array_literal(g.a.child_node(owner, 0), true, loop_literal_owner, mut state)!
+		} else if owner.kind == .array_literal {
+			g.array_literal(owner, false, loop_literal_owner, mut state)!
+		} else {
+			g.expression(owner_id, mut state)!
+		}
 		if array.typ !in [.array, .text] {
 			g.unmodeled_loop(node, key, value_id, owner_id, array, body, mut state)!
 			return
@@ -344,7 +353,12 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			}
 		}
 		saved := g.loop_slice
-		g.loop_slice = SliceLoop{ term: slice.term, start: offset, source: source }
+		g.loop_slice = SliceLoop{
+			term:    slice.term
+			start:   offset
+			source:  source
+			records: g.local_records(g.a.child_node(owner, 0), state) or { []Value{} }
+		}
 		defer { g.loop_slice = saved }
 		// Only a dynamic array shares its buffer. If the loop can write
 		// it, keep the index bounds but read from the fresh slice term.
@@ -522,6 +536,21 @@ fn (mut g Generator) try_readonly_iteration(node &flat.Node, key string, value_i
 	return false
 }
 
+// A literal temporary has no local name. Its fresh term distinguishes it
+// from literals of other loops, including nested ones.
+const loop_literal_owner = '@loop'
+
+fn (g &Generator) iteration_records(array Value, state State) ?[]Value {
+	if array.typ != .array || array.element_type != .opaque || g.record_arrays.len == 0 {
+		return none
+	}
+	if g.loop_array_owner != '' {
+		// A previous iteration could have exposed the buffer to a write.
+		return g.bound_records(g.loop_array_owner, state)
+	}
+	return g.record_arrays['${loop_literal_owner} ${array.term}'] or { none }
+}
+
 // iterate_array expands a loop over the elements of `array`.
 fn (mut g Generator) iterate_array(node &flat.Node, key string, value_id flat.NodeId, array Value, body []flat.NodeId, mut state State) ! {
 	mut index_name := ''
@@ -533,9 +562,12 @@ fn (mut g Generator) iterate_array(node &flat.Node, key string, value_id flat.No
 			return g.failure(node, 'array iteration bindings must be distinct')
 		}
 	}
-	if array.fixed_length >= 0 {
-		g.literal_iterations(node, index_name, element_name, array, body, 0,
-			i64(array.fixed_length), mut state)!
+	mut count := array.fixed_length
+	if count < 0 {
+		if items := g.iteration_records(array, state) { count = items.len }
+	}
+	if count >= 0 {
+		g.literal_iterations(node, index_name, element_name, array, body, 0, i64(count), mut state)!
 	} else {
 		g.symbolic_iterations(node, index_name, element_name, array, body,
 			Value{ typ: .integer, term: '(_ bv0 ${g.word_bits})' },
@@ -583,7 +615,12 @@ fn (mut g Generator) literal_iterations(node &flat.Node, key string, element str
 fn (mut g Generator) symbolic_iterations(node &flat.Node, key string, element string, array Value, body []flat.NodeId, low Value, high Value, mut state State) ! {
 	// A choice of short sequences need only expand up to the longest arm.
 	// The final guard still proves that the expansion covers every iteration.
-	bound := g.sequence_bound(array)
+	// A checked slice cannot visit more elements than its source.
+	bound := if array.term == g.loop_slice.term && g.loop_slice.records.len > 0 {
+		g.loop_slice.records.len
+	} else {
+		g.sequence_bound(array)
+	}
 	steps := if bound > 0 && bound < g.range_steps_left {
 		bound
 	} else {
@@ -682,7 +719,14 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 			return g.failure(node, 'the iterated array can change its length in the loop')
 		}
 		value := if is_slice && g.loop_slice.source.typ == .array {
-			g.read_element(node, g.loop_slice.source, '(bvadd ${g.loop_slice.start} ${index})')
+			position := '(bvadd ${g.loop_slice.start} ${index})'
+			if g.loop_slice.records.len > 0 {
+				g.indexed_record(g.loop_slice.records, position)
+			} else {
+				g.read_element(node, g.loop_slice.source, position)
+			}
+		} else if items := g.iteration_records(current, state) {
+			g.indexed_record(items, index)
 		} else {
 			g.read_element(node, current, index)
 		}

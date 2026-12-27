@@ -276,16 +276,18 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 // Only use snapshots of immutable local arrays whose storage has not escaped.
 // An opaque element write can preserve the length and buffer identity.
 fn (g &Generator) local_records(owner &flat.Node, state State) ?[]Value {
-	if g.record_arrays.len == 0 || owner.kind != .ident || owner.children_count != 0
-		|| g.escaped[owner.value] {
-		return none
-	}
-	binding := state.bindings[owner.value] or { return none }
+	if owner.kind != .ident || owner.children_count != 0 { return none }
+	return g.bound_records(owner.value, state)
+}
+
+fn (g &Generator) bound_records(name string, state State) ?[]Value {
+	if g.record_arrays.len == 0 || g.escaped[name] { return none }
+	binding := state.bindings[name] or { return none }
 	array := binding.value
 	if binding.is_mut || array.typ != .array || array.alias_name != '' || g.escaped_terms[array.term] {
 		return none
 	}
-	items := g.record_arrays['${owner.value} ${array.term}'] or { return none }
+	items := g.record_arrays['${name} ${array.term}'] or { return none }
 	if constant_length(array.length) != items.len { return none }
 	return items
 }

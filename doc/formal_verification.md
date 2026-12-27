@@ -1799,6 +1799,14 @@ the array is built. Changing a source variable later leaves the copy unchanged.
 when `i` is a function parameter. The built-in `items.first()` and `items.last()`
 check that the array is nonempty and return the corresponding saved values.
 
+In `for i, item in items`, the verifier binds `item` to the saved value at index
+`i`. It also tracks short struct literals directly in the loop header, such as
+`for item in [a, b]` and `for item in [a, b]!`. V builds the literal once, so
+assigning to `b` in the first iteration leaves the second element unchanged.
+For a checked slice like `items[lo..]`, the first iteration uses the element at
+the original `lo`. A fixed array slice copies its elements. The verifier treats
+elements of a dynamic slice as unknown if the body might write shared memory.
+
 For a named array, `x in items`, `x !in items` and `items.contains(x)`
 compare each element with `x` on the right, even after a match. `items.index(x)`
 and `items.last_index(x)` stop comparing at the first match from the respective
