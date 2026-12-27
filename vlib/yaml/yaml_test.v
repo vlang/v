@@ -1079,6 +1079,8 @@ fn test_block_scalar_indentation_and_folding() ! {
 }
 
 fn test_double_quoted_yaml_escapes() ! {
+	assert parse_text('a: "x\\\n\n  y"')!.value('a').string() == 'x\ny'
+	assert parse_text('a: "x\\\n\n  \n  y"')!.value('a').string() == 'x\n\ny'
 	assert parse_text(r'a: "x\ y\x41\xE9"')!.value('a').string() == 'x yAé'
 	assert parse_text('a: "x\\\ty"')!.value('a').string() == 'x\ty'
 	assert parse_text('a: "x\\\n  y"')!.value('a').string() == 'xy'
