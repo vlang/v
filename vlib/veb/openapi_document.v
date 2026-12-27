@@ -252,7 +252,8 @@ pub fn (mut doc OpenApiDocument) add_app[A, X](app &A) ! {
 					params << param
 				}
 			}
-			if path_index == 0 && method == .get {
+			uses_form := method in methods_with_form
+			if path_index == 0 && !uses_form {
 				for i, name in route.parameter_names {
 					params << map[string]json2.Any{
 						'name':     json2.Any(name)
@@ -291,7 +292,7 @@ pub fn (mut doc OpenApiDocument) add_app[A, X](app &A) ! {
 			if route.description != '' {
 				operation['description'] = route.description
 			}
-			if path_index == 0 && method == .post && route.parameter_names.len > 0 {
+			if path_index == 0 && uses_form && route.parameter_names.len > 0 {
 				mut properties := map[string]json2.Any{}
 				mut required := []json2.Any{}
 				for i, name in route.parameter_names {

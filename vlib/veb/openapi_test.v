@@ -108,6 +108,34 @@ fn test_openapi_handler_descriptions_follow_mounts_and_index_aliases() {
 	}
 }
 
+struct MethodInputsApp {}
+
+@['/rename'; put; patch; delete; head; options; trace]
+fn (app &MethodInputsApp) rename(mut ctx DescribedApiContext, name string) Result {
+	return ctx.text(name)
+}
+
+fn test_openapi_handler_parameters_follow_method_binding() {
+	app := &MethodInputsApp{}
+	mut doc := new_openapi()!
+	doc.add_app[MethodInputsApp, DescribedApiContext](app)!
+	for method in ['put', 'patch'] {
+		op := description_operation(doc, '/rename', method)
+		assert op['parameters']!.as_array().len == 0
+		content := op['requestBody']!.as_map()['content']!.as_map()
+		schema := content['application/json']!.as_map()['schema']!.as_map()
+		assert schema['properties']!.as_map()['name']!.as_map()['type']!.str() == 'string'
+	}
+	for method in ['delete', 'head', 'options', 'trace'] {
+		op := description_operation(doc, '/rename', method)
+		assert 'requestBody' !in op
+		params := op['parameters']!.as_array()
+		assert params.len == 1
+		assert params[0].as_map()['name']!.str() == 'name'
+		assert params[0].as_map()['in']!.str() == 'query'
+	}
+}
+
 fn test_openapi_explicit_description_overrides_one_operation() {
 	app := described_api()!
 	mut doc := new_openapi(title: 'Description overrides')!
