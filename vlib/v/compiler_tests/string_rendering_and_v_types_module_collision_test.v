@@ -241,21 +241,63 @@ fn test_escaped_it_interpolation_in_map_body_compiles() {
 	assert lines[4] == '5:L a B', run.output
 }
 
-fn cfor_render_project(name string, main_src string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: '${name}' }\n") or { panic(err) }
-	os.write_file(os.join_path(root, 'row.html'), '@{render(row)}') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), main_src) or { panic(err) }
-	bin := os.join_path(root, 'app')
-	// -nocache: both subtests build a project with an anonymous fn returned from get_render;
-	// sharing the module cache across them collides their `anon_fn` symbols in a cached object
-	// (a pre-existing cache quirk unrelated to capture collection).
-	compile := os.exec([@VEXE, os.join_path(root, 'main.v'), '-b', 'c', '-nocache', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-	run := os.exec([bin])
+const cfor_render_root = os.join_path(os.vtmp_dir(), 'v_cfor_render_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(cfor_render_root) or {}
+}
+
+const cfor_render_source = r"module main
+
+import os
+
+fn get_render() fn (string) string {
+	return fn (s string) string {
+		return 'R:' + s
+	}
+}
+
+fn build_single(row string) string {
+	mut result := ''
+	mut i := 0
+	for render := get_render(); i < 1; i++ {
+		result = ('[' + $tmpl('row.html') + ']').replace('\n', '')
+	}
+	return result
+}
+
+fn build_multi(row string) string {
+	mut result := ''
+	for i, render := 0, get_render(); i < 1; i++ {
+		result = ('[' + $tmpl('row.html') + ']').replace('\n', '')
+	}
+	return result
+}
+
+fn main() {
+	match os.args[1] {
+		'single' { println(build_single('abc')) }
+		'multi' { println(build_multi('abc')) }
+		else { panic('unknown capture case') }
+	}
+}
+"
+
+// Build on first use so either capture test can run independently.
+fn cfor_render_project(variant string) !string {
+	root := cfor_render_root
+	bin := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		os.mkdir(root)!
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'cfor_render' }")!
+		os.write_file(os.join_path(root, 'row.html'), '@{render(row)}')!
+		main_path := os.join_path(root, 'main.v')
+		os.write_file(main_path, cfor_render_source)!
+		compile := os.exec([@VEXE, main_path, '-b', 'c', '-nocache', '-o', bin])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains('C compilation failed'), compile.output
+	}
+	run := os.exec([bin, variant])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
 }
@@ -268,16 +310,14 @@ fn cfor_render_project(name string, main_src string) string {
 // misclassified as a top-level helper and the generated closure references an undefined
 // `render`.
 fn test_c_style_for_init_binding_is_captured() {
-	src := "module main\n\nfn get_render() fn (string) string {\n\treturn fn (s string) string {\n\t\treturn 'R:' + s\n\t}\n}\n\nfn build(row string) string {\n\tmut result := ''\n\tmut i := 0\n\tfor render := get_render(); i < 1; i++ {\n\t\tresult = ('[' + \$tmpl('row.html') + ']').replace('\\n', '')\n\t}\n\treturn result\n}\n\nfn main() {\n\tprintln(build('abc'))\n}\n"
-	out := cfor_render_project('tmpl_c_style_for_init_capture', src)
+	out := cfor_render_project('single')!
 	assert out == '[R:abc]'
 }
 
 // The same must hold for a multi-init C-style loop (`for i, render := 0, get_render(); ...`),
 // where each `:=` binding is in scope for the body.
 fn test_c_style_for_multi_init_binding_is_captured() {
-	src := "module main\n\nfn get_render() fn (string) string {\n\treturn fn (s string) string {\n\t\treturn 'R:' + s\n\t}\n}\n\nfn build(row string) string {\n\tmut result := ''\n\tfor i, render := 0, get_render(); i < 1; i++ {\n\t\tresult = ('[' + \$tmpl('row.html') + ']').replace('\\n', '')\n\t}\n\treturn result\n}\n\nfn main() {\n\tprintln(build('abc'))\n}\n"
-	out := cfor_render_project('tmpl_c_style_for_multi_init_capture', src)
+	out := cfor_render_project('multi')!
 	assert out == '[R:abc]'
 }
 
@@ -437,33 +477,29 @@ fn test_meta_formatted_strings_enforce_limits_before_allocating() {
 		'"\${value:999999999999999999999999999999999999}"',
 		'"\${amount:.16777217f}"',
 	]
-	mut roots := []string{}
-	mut commands := [][]string{}
-	for expression in expressions {
-		root, source := meta_string_fixture('limits', 'fn render() string {
+	// Keep one source file per expression so each limit error can be checked separately.
+	mut calls := []string{}
+	for i, _ in expressions {
+		calls << 'println(result_${i})'
+	}
+	root, _ := meta_string_fixture('limits', 'fn main() {\n${calls.join('\n')}\n}\n')!
+	defer { os.rmdir_all(root) or {} }
+	for i, expression in expressions {
+		os.write_file(os.join_path(root, 'limit_${i}.v'), 'fn render_${i}() string {
 	value := 1
 	text := "x"
 	amount := 1.0
 	return ${expression}
 }
-const result = $comptime(render())
-fn main() { println(result) }
+const result_${i} = $comptime(render_${i}())
 ')!
-		roots << root
-		commands << ['-o', os.join_path(root, 'program.c'), source]
 	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return cmdexec.run_with_timeout(@VEXE, args, 180_000)
-	}, workers: 4)
-	for root in roots {
-		os.rmdir_all(root)!
-	}
-	for i, result in results {
-		expression := expressions[i]
-		assert result.exit_code != 0, expression
-		assert !result.output.contains('timed out'), result.output
-		assert result.output.contains('16 MiB value limit'), result.output
-		assert result.output.contains('main.v:'), result.output
+	result := cmdexec.run_with_timeout(@VEXE, ['-o', os.join_path(root, 'program.c'), root], 180_000)
+	assert result.exit_code != 0, result.output
+	assert !result.output.contains('timed out'), result.output
+	errors := result.output.split_into_lines().filter(it.contains(': error: '))
+	for i, expression in expressions {
+		assert errors.any(it.contains('limit_${i}.v:') && it.contains('16 MiB value limit')), '${expression}: ${result.output}'
 	}
 }
 
