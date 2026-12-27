@@ -5,7 +5,7 @@ module graphql
 // This implements the GraphQL spec's BlockStringValue() static algorithm.
 fn dedent_block_string_lines(lines []string) []string {
 	mut common_indent := max_i64
-	mut first_non_empty_line := 0
+	mut first_non_empty_line := -1
 	mut last_non_empty_line := -1
 
 	for i := 0; i < lines.len; i++ {
@@ -16,7 +16,7 @@ fn dedent_block_string_lines(lines []string) []string {
 			continue // skip empty lines
 		}
 
-		if first_non_empty_line == 0 {
+		if first_non_empty_line == -1 {
 			first_non_empty_line = i
 		}
 
@@ -27,23 +27,21 @@ fn dedent_block_string_lines(lines []string) []string {
 		}
 	}
 
-	new_lines := lines.map(fn [lines, common_indent] (line string) string {
-		if lines.index(line) == 0 {
-			return line
+	if first_non_empty_line == -1 {
+		return []
+	}
+	mut result := []string{cap: last_non_empty_line - first_non_empty_line + 1}
+	for i in first_non_empty_line .. last_non_empty_line + 1 {
+		line := lines[i]
+		if i == 0 {
+			result << line
+		} else if common_indent >= line.len {
+			result << ''
 		} else {
-			// EDGE case: sometimes commonIndent can be greater than the bounds here. IN JS if you
-			// call string.slice(number_greater_than_list_len) it will return an empty string but
-			// not in Vlang (index out of bounds)
-			if common_indent >= line.len {
-				return ''
-			}
-			return line[common_indent..]
+			result << line[common_indent..]
 		}
-	})
-
-	// println(new_lines)
-
-	return new_lines[first_non_empty_line..last_non_empty_line + 1]
+	}
+	return result
 }
 
 // Helper function to find leading whitespace in a string.
