@@ -17,6 +17,7 @@ pub:
 struct LayerReader {
 mut:
 	vfs          &fs.MemoryFileSystem = unsafe { nil }
+	written      map[string]bool
 	current_path string
 	current_data []u8
 	total_size   u64
@@ -57,14 +58,25 @@ fn (mut r LayerReader) file_block(mut read tar.Read, _ u64) {
 		return
 	}
 	name := path.all_after_last('/')
-	dir := path.all_before_last('/')
+	prefix := path[..path.len - name.len]
 	if name == '.wh..wh..opq' {
-		r.vfs.remove_dir_all(dir) or {}
+		// An opaque marker hides only lower layers, even when it follows new files.
+		dir := prefix.trim_right('/')
+		for entry in r.vfs.entries() {
+			if (entry.path == dir || entry.path.starts_with(prefix)) && entry.path !in r.written {
+				r.vfs.remove(entry.path) or {}
+			}
+		}
 		return
 	}
 	if name.starts_with('.wh.') {
-		target := if dir == '' { name[4..] } else { '${dir}/${name[4..]}' }
-		r.vfs.remove(target) or {}
+		if name[4..] in ['', '.', '..'] {
+			return
+		}
+		target := prefix + name[4..]
+		if target !in r.written {
+			r.vfs.remove(target) or {}
+		}
 		return
 	}
 	r.current_path = path
@@ -92,6 +104,7 @@ fn (mut r LayerReader) data_block(mut read tar.Read, data []u8, pending int) {
 			read.stop_early = true
 			return
 		}
+		r.written[r.current_path] = true
 		r.current_path = ''
 		r.current_data = []u8{}
 	}
@@ -113,6 +126,7 @@ pub fn extract_oci_rootfs(layout OciLayout, options LayerExtractOptions) !&fs.Me
 		max_entries: options.max_entries
 	}
 	for layer in layout.manifest.layers {
+		reader.written.clear()
 		reader.current_path = ''
 		blob := os.read_bytes(blob_path(layout.root, layer.digest))!
 		blocks := if blob.len >= 2 && blob[0] == 0x1f && blob[1] == 0x8b {
