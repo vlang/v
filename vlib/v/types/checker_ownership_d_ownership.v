@@ -8687,6 +8687,30 @@ fn (tc &TypeChecker) ownership_autofree_returns_mixed_param_copy(fn_name string,
 		&& tc.ownership_fn_returns_param_or_update(fn_name, ret)
 }
 
+// ownership_autofree_returns_interface_param_copy reports `return p` of a by-value parameter in
+// a method that an interface can call. The caller of an interface method does not know which
+// method it gets, and it owns every result. So under -autofree the return copies `p`.
+fn (tc &TypeChecker) ownership_autofree_returns_interface_param_copy(fn_name string, param_idx int, id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || !fn_name.contains('.') || !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	clean := unalias_type(typ)
+	if clean !is Struct && clean !is Array && clean !is Map { return false }
+	if _ := tc.ownership_fn_literal_node(fn_name) { return false }
+	ret := unalias_type(unwrap_option_or_result(tc.fn_ret_types[fn_name] or { return false }))
+	if ret.source_type_id() != clean.source_type_id()
+		|| !tc.ownership_autofree_copies_parameter_storage(fn_name, param_idx, id, typ) {
+		return false
+	}
+	receiver := unwrap_pointer((tc.fn_param_types[fn_name] or { return false })[0] or { return false })
+	if receiver is Interface { return false }
+	method := fn_name.all_after_last('.')
+	for iface_id, _ in tc.interface_names {
+		if method in tc.interface_abstract_method_names(iface_id) { return true }
+	}
+	return false
+}
+
 // ownership_autofree_returns_mixed_param_copy_in_body is
 // ownership_autofree_returns_mixed_param_copy for a return in the body of the current
 // function.
@@ -8696,6 +8720,7 @@ fn (tc &TypeChecker) ownership_autofree_returns_mixed_param_copy_in_body(id flat
 	name := tc.a.node(tc.ownership_unwrap_expr(id)).value
 	param_idx := tc.ownership_param_index(fn_name, name) or { return false }
 	return tc.ownership_autofree_returns_mixed_param_copy(fn_name, param_idx, id, typ)
+		|| tc.ownership_autofree_returns_interface_param_copy(fn_name, param_idx, id, typ)
 }
 
 // OwnershipMixedReturn classifies the values that a named function returns.
@@ -10566,8 +10591,10 @@ fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, e
 				tc.ownership_add_fn_return_slot(fn_name, slot_idx)
 				return
 			}
-			if name == pname && tc.ownership_autofree_returns_mixed_param_copy(fn_name, pi,
-				expr_id, local_types[pname] or { Type(void_) }) {
+			if name == pname && (tc.ownership_autofree_returns_mixed_param_copy(fn_name, pi,
+				expr_id, local_types[pname] or { Type(void_) })
+				|| tc.ownership_autofree_returns_interface_param_copy(fn_name, pi, expr_id,
+					local_types[pname] or { Type(void_) })) {
 				tc.ownership_state().mark_fn_return_owned(fn_name)
 				tc.ownership_add_fn_return_slot(fn_name, slot_idx)
 				return
