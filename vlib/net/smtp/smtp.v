@@ -100,7 +100,7 @@ pub:
 	bytes    []u8
 }
 
-// new_client returns a new SMTP client and connects to it
+// new_client connects and sends EHLO again after a successful STARTTLS upgrade.
 pub fn new_client(config Config) !&Client {
 	mut c := &Client{
 		Config: config
@@ -321,6 +321,7 @@ fn (mut c Client) send_starttls() ! {
 	c.send_str('STARTTLS\r\n')!
 	c.expect_reply(.ready)!
 	c.connect_ssl()!
+	c.send_ehlo()!
 }
 
 @[inline]
