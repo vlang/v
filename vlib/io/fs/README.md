@@ -16,6 +16,7 @@ Current helpers:
 - `sub(filesystem FS, dir string) !FS`
 - `walk_dir(filesystem FS, root string, cb os.WalkDirFn) !`
 - `read_file_range(filesystem FS, name string, offset i64, len int) ![]u8`
+  Returns the available bytes when a range extends past the end of a file.
 - `dir(root string) FS`
 - `file_info_to_dir_entry(info FileInfo) DirEntry`
 
