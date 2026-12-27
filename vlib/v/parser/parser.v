@@ -13068,6 +13068,12 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 		}
 		// postfix `!` error propagation: expr!
 		if p.tok == .not {
+			left := p.a.node(lhs)
+			if left.kind == .postfix && left.op == .not && p.a.child_node(left, 0).kind == .array_literal {
+				p.record_diagnostic_span('unexpected `!` after fixed array literal', p.tok_pos, p.tok_end)
+				p.next()
+				continue
+			}
 			prop_start := p.span_start()
 			if p.defer_depth > 0 && !p.prefs.is_fmt {
 				p.record_diagnostic_span('error propagation not allowed inside `defer` blocks',

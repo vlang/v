@@ -39,6 +39,8 @@ cache-enabled builds retain disk reads so parsing and cache signatures use the e
 
 A number cannot name an interface member. Array lengths in method signatures can be numeric.
 
+A fixed array literal takes a single trailing `!`, as in `[1, 2]!`.
+
 Enum fields require names. To give a field a numeric value, write `one = 1`.
 
 Bare builtin compile-time flags, such as `$if windows`, retain their compile-time meaning
