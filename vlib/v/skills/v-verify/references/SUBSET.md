@@ -913,6 +913,38 @@ Below, `box.entries.reverse()` uses the built-in copy and
 A local struct literal can keep a checked slice's length. In `copy_tail`,
 the field and its built-in copy both have length `entries.len - i`.
 
+Nested array fields keep separate lengths. Passing the immutable `book`
+by value to `inspect` preserves both lengths.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+struct Book {
+	left  Page
+	right Page
+}
+
+fn inspect(book Book) {
+	_ = book.left.ids.len
+}
+
+fn main() {
+	book := Book{
+		left:  Page{ ids: [1, 2] }
+		right: Page{ ids: [3] }
+	}
+	inspect(book)
+	assert book.left.ids.len == 2
+	assert book.right.ids.len == 1
+	_ = book.left.ids[1]
+	_ = book.right.ids.last()
+}
+```
+
 An omitted dynamic array field starts empty unless the declaration sets
 a default. The verifier distinguishes length from capacity. An explicit
 empty array replaces a nonempty default. A spread of a two-element

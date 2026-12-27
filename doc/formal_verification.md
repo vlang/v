@@ -1862,8 +1862,14 @@ uses the declared return type of a known function or method, even when
 it cannot prove how many elements the call returns.
 
 When a local struct literal stores an array in a dynamic array field,
-the verifier can use the initializer's length until a call or write
-invalidates the field snapshot. For example, after checking
+the verifier tracks the initializer's length by field path. For example,
+`book.left.ids` and `book.right.ids` can have different lengths even
+when both inner structs have the same type. An immutable local can keep
+these lengths across calls that receive it by value. Passing its address
+can invalidate them. Shared elements can change even when the length stays
+the same.
+
+The initializer can also be a slice. After checking
 `0 <= i && i <= items.len`, the field in `box := Box{ items: items[i..] }`
 has length `items.len - i`. The elements can still be shared with `items`.
 

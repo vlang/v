@@ -73,6 +73,8 @@ fn (mut g Generator) address_of(node &flat.Node, mut state State) !Value {
 	if binding.value.typ != .record && !binding.value.typ.is_scalar() {
 		return g.failure(node, 'expected an integer, Boolean or struct reference target')
 	}
+	// A reference can outlive the statement that exposes the struct's headers.
+	if binding.array_lengths.len > 0 { g.escaped_headers[operand.value] = true }
 	return Value{ typ: .reference, target: operand.value }
 }
 
@@ -119,7 +121,7 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State, mut arra
 			return g.new_channel(expr)
 		}
 		if expr.kind == .struct_init && !expr.is_mut {
-			return g.struct_literal_with_lengths(expr, mut state, mut array_lengths)
+			return g.struct_literal_with_lengths(expr, '', false, mut state, mut array_lengths)
 		}
 		if expr.kind == .spawn_expr {
 			if !g.is_modeled_worker(expr, state) { return g.spawned_value(expr, mut state) }
