@@ -884,3 +884,45 @@ fn test_server_survives_unencodable_observe_reply() ! {
 	n, _ := socket.read(mut buf)!
 	assert decode(buf[..n])!.code == code_content
 }
+
+fn test_notification_first_block_and_retry_schedule() ! {
+	mut server := new_server('127.0.0.1:0', observe_handler, block_size: 32)!
+	defer { server.stop() }
+	server.set_observable('/temp')
+	mut socket := net.dial_udp(server.local_addr()!.str())!
+	defer { socket.close() or {} }
+	mut request := Message{
+		code:    code_get
+		token:   [u8(5)]
+		options: uri_path_options('/temp')
+	}
+	request.set_option(uint_option(opt_observe, 0))
+	peer := socket.sock.address()!
+	assert server.process(request, peer).code == code_content
+	payload := large_body()
+	assert server.notify('/temp', payload, none)! == 1
+	socket.set_read_deadline(time.now().add(time.second))
+	mut buf := []u8{len: 256}
+	n, _ := socket.read(mut buf)!
+	msg := decode(buf[..n])!
+	assert msg.payload == payload[..32]
+	block := msg.block(opt_block2) or { panic('expected Block2') }
+	assert block.num == 0 && block.size() == 32 && block.more
+	request.remove_option(opt_observe)
+	request.set_option(Block{ szx: block.szx, num: 1 }.option(opt_block2))
+	next := server.process(request, peer)
+	assert next.payload == payload[32..64]
+	assert next.option(opt_observe) == none
+	assert next.option(opt_etag) == msg.option(opt_etag)
+	for attempt in 0 .. 4 {
+		pending := server.notify_ids[msg.message_id] or { panic('missing retry') }
+		assert pending.retries == attempt
+		server.retry_notifications(pending.due)
+		assert server.notify_ids[msg.message_id].delay == 2 * pending.delay
+		count, _ := socket.read(mut buf)!
+		assert decode(buf[..count])! == msg
+	}
+	server.retry_notifications(server.notify_ids[msg.message_id].due)
+	assert server.notify_ids.len == 0
+	assert server.observer_count('/temp') == 0
+}
