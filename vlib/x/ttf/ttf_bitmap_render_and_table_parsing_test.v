@@ -1078,12 +1078,15 @@ fn test_get_ttf_widths_covers_the_mapped_range() {
 	assert min_code == 32
 	assert max_code == 190
 	assert widths.len == max_code - min_code + 1
+	last := tf.map_code(max_code)
+	advance, _ := tf.get_horizontal_metrics(last)
+	assert widths.last() == advance && advance > 0
 }
 
 fn test_get_ttf_widths_uses_the_space_advance_for_the_space() {
 	mut tf := font_for_glyph_tests()
 	widths, min_code, _ := tf.get_ttf_widths()
-	assert widths[32 - min_code] == 1196
+	assert widths[32 - min_code] == 893
 }
 
 fn test_get_ttf_widths_is_filled_for_every_letter() {
@@ -1322,4 +1325,25 @@ fn test_offset_table_tolerates_incorrect_checksum() {
 	font.buf[31] = 1
 	font.read_offset_tables()
 	assert font.tables['test'].offset == 28
+}
+
+fn test_widths_without_mapped_characters() {
+	mut tf := TTF_File{}
+	widths, first, last := tf.get_ttf_widths()
+	assert widths.len == 0 && first == 0 && last == 0
+}
+
+fn test_layout_and_render_use_mapped_metrics() {
+	tf := font_for_layout_tests()
+	mut bmp := new_bmp(&tf, 200, 40)
+	bmp.init_filler()
+	bmp.use_font_metrics = true
+	bmp.scale = 0.01
+	// Glyph indices 36 and 3 have advances 1701 and 893.
+	width, _ := bmp.get_bbox('A A')
+	drawn, _ := bmp.draw_text('A A')
+	assert width == 42
+	assert drawn == width
+	assert bmp.get_chars_bbox('A A').last() > 0
+	assert bmp.get_chars_bbox('A A')[2] == width
 }

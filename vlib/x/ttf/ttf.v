@@ -236,56 +236,24 @@ pub fn (mut tf TTF_File) read_glyph_dim(index u16) (int, int, int, int) {
 	return x_min, x_max, y_min, y_max
 }
 
-// get_ttf_widths returns all possible widths of the TTF.
+// get_ttf_widths returns advances for the inclusive mapped range below code point 300.
+// When no code point in that window is mapped, it returns an empty array and zero bounds.
 pub fn (mut tf TTF_File) get_ttf_widths() ([]int, int, int) {
-	mut space_cw, _ := tf.get_horizontal_metrics(u16(` `))
-	// div_space_cw := int((f32(space_cw) * 0.3))
-
-	// count := int(tf.glyph_count())
-	mut min_code := 0xFFFF + 1
+	mut min_code := 300
 	mut max_code := 0
 	for i in 0 .. 300 {
-		glyph_index := tf.map_code(i)
-		if glyph_index == 0 {
-			continue
-		}
-		// dprintln("${i} = glyph_index: ${glyph_index} ${i:c}")
-		if i > max_code {
-			max_code = i
-		}
-		if i < min_code {
-			min_code = i
-		}
+		if tf.map_code(i) == 0 { continue }
+		if i < min_code { min_code = i }
+		max_code = i
 	}
-	// dprintln("min_code: ${min_code} max_code: ${max_code}")
-	mut widths := []int{len: max_code - min_code + 1, init: 0}
-
-	for i in min_code .. max_code {
-		pos := i - min_code
-		glyph_index := tf.map_code(i)
-
-		if glyph_index == 0 || i == 32 {
-			widths[pos] = space_cw
-			continue
-		}
-
-		x_min, x_max, _, _ := tf.read_glyph_dim(glyph_index)
-		aw, lsb := tf.get_horizontal_metrics(u16(glyph_index))
-		w := x_max - x_min
-		rsb := aw - (lsb + w)
-
-		// pp1 := x_min - lsb
-		// pp2 := pp1 + aw
-
-		w1 := w + lsb + rsb
-
-		widths[pos] = int(w1 / tf.width_scale)
-		// if i >= int(`A`) && i <= int(`Z`) {
-		//	dprintln("${i:c}|${glyph_index} [${pos}] =>  width:${x_max-x_min} aw:${aw}|w1:${w1} lsb:${lsb} rsb:${rsb} pp1:${pp1} pp2:${pp2}")
-		//}
+	if min_code > max_code { return []int{}, 0, 0 }
+	space := tf.map_code(32)
+	mut widths := []int{cap: max_code - min_code + 1}
+	for i in min_code .. max_code + 1 {
+		index := tf.map_code(i)
+		advance, _ := tf.get_horizontal_metrics(if index == 0 { space } else { index })
+		widths << int(advance / tf.width_scale)
 	}
-
-	// dprintln("Widths: ${widths.len}")
 	return widths, min_code, max_code
 }
 
