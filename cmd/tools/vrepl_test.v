@@ -16,6 +16,7 @@ fn repl_shell(input string) string {
 	p.set_redirect_stdio_merged()
 	p.run()
 	p.stdin_write(input + '\nexit\n')
+	p.stdin_close()
 	output := p.stdout_slurp()
 	p.wait()
 	p.close()
@@ -46,4 +47,40 @@ fn test_shell_cd_invalid_arguments_keep_session_alive() {
 	assert output.contains('usage: !sh cd DIRECTORY'), output
 	assert output.contains('failed'), output
 	assert output.contains('continued'), output
+}
+
+fn test_input_preserves_literal_answer() {
+	answer := r"it's me C:\tmp\name $user ${1 + 2}"
+	output := repl_shell("name := os.input('name: ')\n" + answer + '\nname')
+	assert output.trim_space() == answer, output
+}
+
+fn test_input_preserves_expression_after_prompt() {
+	output := repl_shell("n := os.input('n: ').int()\n41\nn + 1")
+	assert output.trim_space() == '42', output
+}
+
+fn test_input_with_quoted_parenthesis_and_multiple_answers() {
+	output := repl_shell("println(os.input('first): ') + os.input('second: '))\na\nb")
+	assert output.trim_space() == 'ab', output
+}
+
+fn test_input_raw_prompt_with_trailing_backslash() {
+	output := repl_shell("name := os.input(r'C:\\')\nAlice\nname")
+	assert output.trim_space() == 'Alice', output
+}
+
+fn test_input_call_text_in_comments_does_not_consume_a_line() {
+	output := repl_shell("println('ok') // os.input('unused')\nprintln('next')")
+	assert output.split_into_lines() == ['ok', 'next'], output
+}
+
+fn test_input_call_text_in_block_comments_is_ignored() {
+	output := repl_shell("println('ok') /* os.input('unused') */\nprintln('next')")
+	assert output.split_into_lines() == ['ok', 'next'], output
+}
+
+fn test_input_after_nested_block_comment() {
+	output := repl_shell("println(/* outer /* inner */ os.input('unused') */ os.input('actual'))\nanswer")
+	assert output.trim_space() == 'answer', output
 }

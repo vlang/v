@@ -144,6 +144,7 @@ fn repl_help() {
 	|Ctrl-C, Ctrl-D, exit   Exits the REPL.
 	|clear                  Clears the screen.
 	|pin                    Pins the entered program to the top.
+	|os.input(prompt)       Read a literal answer, e.g. n := os.input("n: ").int()
 	|!sh COMMAND            Run a shell command.
 	|!sh cd DIRECTORY       Change the REPL directory. Quote paths with spaces.
 '.strip_margin())
@@ -605,8 +606,76 @@ fn parse_simple_assignment(line string) ?SnapshotAssignment {
 }
 
 fn repl_string_literal(s string) string {
-	escaped := s.replace_each(['\\', '\\\\', "'", "\\'", '\n', '\\n', '\r', '\\r', '\t', '\\t'])
+	escaped := s.replace_each(['\\', '\\\\', "'", "\\'", '\n', '\\n', '\r', '\\r', '\t', '\\t',
+		'$', r'\$'])
 	return "'${escaped}'"
+}
+
+// Replace complete os.input calls with literal answers before evaluating
+// the line. Scan the original text so an answer is never treated as a call.
+fn (mut r Repl) read_input_calls(line string) ?string {
+	mut result := ''
+	mut copied := 0
+	mut quote := u8(0)
+	mut raw := false
+	mut start := 0
+	mut depth := 0
+	mut comment_depth := 0
+	for i := 0; i < line.len; i++ {
+		ch := line[i]
+		if quote != 0 {
+			if !raw && ch == `\\` {
+				i++
+			} else if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == `/` && line[i..].starts_with('/*') {
+			comment_depth++
+			i++
+			continue
+		}
+		if comment_depth > 0 {
+			if ch == `*` && line[i..].starts_with('*/') {
+				comment_depth--
+				i++
+			}
+			continue
+		}
+		if ch in [`'`, `"`, `\``] {
+			raw = i > 0 && line[i - 1] == `r` && (i == 1 || !is_repl_ident_char(line[i - 2]))
+			quote = ch
+			continue
+		}
+		if ch == `/` && line[i..].starts_with('//') {
+			break
+		}
+		if depth == 0 {
+			if ch == `o` && (i == 0 || (!is_repl_ident_char(line[i - 1]) && line[i - 1] != `.`))
+				&& line[i..].starts_with('os.input(') {
+				start = i
+				i += 'os.input('.len - 1
+				depth = 1
+			}
+		} else if ch == `(` {
+			depth++
+		} else if ch == `)` {
+			depth--
+			if depth == 0 {
+				arg := line[start + 'os.input('.len..i].trim_space()
+				prompt := if arg.starts_with("r'") || arg.starts_with('r"') {
+					arg[2..arg.len - 1]
+				} else {
+					arg.trim('\'"')
+				}
+				answer := r.get_one_line(prompt)?
+				result += line[copied..start] + repl_string_literal(answer.trim_right('\r\n'))
+				copied = i + 1
+			}
+		}
+	}
+	return result + line[copied..]
 }
 
 const vrepl_i64_max = '9223372036854775807'
@@ -944,6 +1013,9 @@ fn run_repl(workdir string, vrepl_prefix string) int {
 		if r.line.starts_with('=') {
 			r.line = 'println(' + r.line[1..] + ')'
 		}
+		if r.line.contains('os.input(') {
+			r.line = r.read_input_calls(r.line) or { break }
+		}
 		if r.line.starts_with('print(') || r.line.starts_with('println(') {
 			// >>> println('hello')
 			source_code := r.current_source_code(false, false) + '\n${r.line}\n'
@@ -956,17 +1028,6 @@ fn run_repl(workdir string, vrepl_prefix string) int {
 					r.last_output = s.output.clone()
 					r.add_statement_line(r.line, r.line)
 				}
-			}
-		} else if r.line.contains('os.input(') {
-			// >>> s := os.input('name: ')
-			prompt_str := r.line.all_after('os.input(').all_before(')').trim('\'"')
-			line_t := r.get_one_line(prompt_str) or { break }.trim_right('\n')
-			trans_line := r.line.all_before('os.input(') + "'${line_t}'"
-			source_code := r.current_source_code(false, false) + '\n${trans_line}\n'
-			os.write_file(temp_file, source_code) or { panic(err) }
-			s := repl_run_vfile(temp_file) or { return 1 }
-			if s.exit_code == 0 {
-				r.add_statement_line(trans_line, trans_line)
 			}
 		} else {
 			func_call, fntype := r.function_call(r.line)
