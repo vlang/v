@@ -430,7 +430,7 @@ pub fn uint256_from_dec_str(value string) !Uint256 {
 	mut res := uint256_zero
 	underscore := `_`
 
-	for b_ in value {
+	for i, b_ in value {
 		b := b_ - `0`
 		if b > 9 {
 			// allow _ as a separator in decimal strings
@@ -438,7 +438,7 @@ pub fn uint256_from_dec_str(value string) !Uint256 {
 				continue
 			}
 
-			return error('invalid character "${b}"')
+			return error('invalid character "${value[i..].limit(4).runes()[0]}"')
 		}
 
 		hi, r := mul_256(res, uint256_from_64(10))
