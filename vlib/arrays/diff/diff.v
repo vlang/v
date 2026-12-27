@@ -172,35 +172,6 @@ fn (c DiffContext[T]) result(n int, m int) []DiffChange {
 	return res
 }
 
-// merge_changes merges neighboring changes smaller than the specified context_lines.
-// The changes must be ordered by ascending positions.
-@[direct_array_access]
-fn (mut c DiffContext[T]) merge_changes(context_lines int) {
-	if c.changes.len == 0 {
-		return
-	}
-
-	mut merged := []DiffChange{}
-	mut current := c.changes[0]
-
-	for i in 1 .. c.changes.len {
-		next := c.changes[i]
-		if next.a <= current.a + current.del + context_lines {
-			current = DiffChange{
-				a:   current.a
-				b:   current.b
-				del: next.a + next.del - current.a
-				ins: next.b + next.ins - current.b
-			}
-		} else {
-			merged << current
-			current = next
-		}
-	}
-	merged << current
-	c.changes = merged
-}
-
 @[params]
 pub struct DiffGenStrParam {
 pub mut:
@@ -209,46 +180,55 @@ pub mut:
 	block_header bool // output `@@ -3,4 +3,5 @@` or not
 }
 
-// generate_patch generate a diff string of two arrays.
-@[direct_array_access]
+// generate_patch renders unified diff hunks without changing the edit script.
 pub fn (mut c DiffContext[T]) generate_patch(param DiffGenStrParam) string {
-	mut sb := strings.new_builder(100)
-	defer { unsafe { sb.free() } }
-
-	mut unified := if param.unified < 0 { 0 } else { param.unified }
-
-	c.merge_changes(unified)
 	if c.changes.len == 0 {
 		return ''
 	}
-
-	mut prev_a_end := 0
-	mut prev_b_end := 0
-
-	for change in c.changes {
-		ctx_start_a := int_max(prev_a_end, change.a - unified)
-		ctx_end_a := change.a + change.del + unified
-		ctx_start_b := int_max(prev_b_end, change.b - unified)
-		ctx_end_b := change.b + change.ins + unified
-
+	mut sb := strings.new_builder(100)
+	defer { unsafe { sb.free() } }
+	unified := int_max(0, param.unified)
+	mut i := 0
+	for i < c.changes.len {
+		// Group changes whose context overlaps or touches, keeping the edits separate.
+		first := c.changes[i]
+		mut j := i + 1
+		for j < c.changes.len {
+			prev := c.changes[j - 1]
+			if c.changes[j].a - prev.a - prev.del > 2 * i64(unified) {
+				break
+			}
+			j++
+		}
+		last := c.changes[j - 1]
+		before := int_min(unified, first.a)
+		after := int_min(unified, c.b.len - last.b - last.ins)
+		start_a := first.a - before
+		start_b := first.b - before
+		end_a := last.a + last.del + after
+		end_b := last.b + last.ins + after
 		if param.block_header {
+			// Empty ranges start on the preceding line, including line zero.
+			line_a := if start_a == end_a { start_a } else { start_a + 1 }
+			line_b := if start_b == end_b { start_b } else { start_b + 1 }
 			if param.colorful {
 				sb.write_string('\033[36m')
 			}
-			sb.writeln('@@ -${ctx_start_a + 1},${ctx_end_a - ctx_start_a} +${ctx_start_b + 1},${ctx_end_b - ctx_start_b} @@')
+			sb.writeln('@@ -${line_a},${end_a - start_a} +${line_b},${end_b - start_b} @@')
 			if param.colorful {
 				sb.write_string('\033[0m')
 			}
 		}
-
-		c.write_context(mut sb, ctx_start_b, change.b, param)
-		c.write_change(mut sb, change, param)
-		c.write_context(mut sb, change.b + change.ins, ctx_end_b, param)
-
-		prev_a_end = ctx_end_a
-		prev_b_end = ctx_end_b
+		mut cursor := start_b
+		for i < j {
+			change := c.changes[i]
+			c.write_context(mut sb, cursor, change.b, param)
+			c.write_change(mut sb, change, param)
+			cursor = change.b + change.ins
+			i++
+		}
+		c.write_context(mut sb, cursor, end_b, param)
 	}
-
 	return sb.str()
 }
 
@@ -257,16 +237,12 @@ fn (c DiffContext[T]) write_context(mut sb strings.Builder,
 	start int, end int,
 	param DiffGenStrParam) {
 	for i in start .. end {
-		if i >= c.b.len {
-			break
-		}
-
 		line := c.b[i].str()
 
 		if param.colorful {
-			sb.writeln('\x1b[37m${line}\x1b[0m')
+			sb.writeln('\x1b[37m ${line}\x1b[0m')
 		} else {
-			sb.writeln(line)
+			sb.writeln(' ${line}')
 		}
 	}
 }

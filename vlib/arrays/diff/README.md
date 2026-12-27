@@ -8,6 +8,10 @@ inputs, `del` how many elements to delete and `ins` how many to insert.
 `generate_patch(DiffGenStrParam{colorful, unified, block_header, ...})` renders
 the changes as a unified diff string; `unified` is the number of context lines
 (3 by default) and `block_header` controls `@@ -3,4 +3,5 @@` style headers.
+Changes with overlapping or touching context share a hunk. Unchanged lines
+start with a space, including those between edits. Header counts include only
+available lines. Rendering leaves `changes` intact, so you can render the same
+diff again with a different context size.
 
 ```v
 import arrays.diff
