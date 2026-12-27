@@ -3,13 +3,16 @@
 This module is a thin wrapper around [stb_vorbis](https://github.com/nothings/stb/blob/master/stb_vorbis.c),
 which is a public domain Ogg Vorbis audio decoder, originally written by Sean Barrett.
 
+Both `decode_file` and `decode_memory` return an error if the decoder cannot allocate its
+output buffer. `decode_file` copies the path, so freeing the song leaves the caller's path intact.
+
 Example:
 ```v
 import encoding.vorbis
 
-x := vorbis.decode_file('coin.ogg')!
+mut x := vorbis.decode_file('coin.ogg')!
 dump(x)
-unsafe { x.free() }
+x.free()
 ```
 
 ... may produce something like this:
