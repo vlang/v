@@ -79,6 +79,7 @@ enum InstType as u8 {
 	class             // Match a character class (e.g., [a-z] or \d).
 	split             // Branch execution: target_x (primary), target_y (backtrack).
 	jmp               // Unconditional jump to target_x.
+	repeat_tail       // Extend a terminal greedy loop's saved match and repeat its atom.
 	save              // Save current string position into a capture group index.
 	assert_start      // Assert current position is start of string.
 	assert_end        // Assert current position is end of string.
@@ -406,6 +407,15 @@ fn (mut c Compiler) optimize() []Inst {
 			inst.target_x = idx_map[inst.target_x] or { inst.target_x }
 			inst.target_y = idx_map[inst.target_y] or { inst.target_y }
 		}
+	}
+	// A greedy single-rune loop immediately before .match never needs a shorter
+	// match. Its split saves one exit frame, and the atom leaves captures intact.
+	end := new_prog.len - 1
+	if end >= 3 && new_prog[end].typ == .match && new_prog[end - 1].typ == .jmp
+		&& new_prog[end - 1].target_x == end - 3 && new_prog[end - 2].typ in [.char, .any, .class]
+		&& new_prog[end - 3].typ == .split && new_prog[end - 3].target_x == end - 2
+		&& new_prog[end - 3].target_y == end {
+		new_prog[end - 1] = Inst{ typ: .repeat_tail, target_x: end - 2 }
 	}
 	return new_prog
 }
@@ -1277,6 +1287,11 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) !(Match, bool)
 					stack_ptr += frame_size
 					// Jump to primary target (convert index to pointer)
 					// FIX: Use pointer indexing instead of addition to avoid type mismatch
+					inst_ptr = &prog_start[inst_ptr.target_x]
+				}
+				.repeat_tail {
+					// The preceding split pushed [captures..., saved_sp, saved_pc].
+					stack_data[stack_ptr - 2] = sp
 					inst_ptr = &prog_start[inst_ptr.target_x]
 				}
 				.jmp {
