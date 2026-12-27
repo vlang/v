@@ -357,3 +357,64 @@ fn test_malformed_dimensions_do_not_overflow_decode_buffers() ! {
 	}
 	assert false, 'oversized dimensions must return a decode error'
 }
+
+fn test_plte_on_rgb_image_is_accepted() ! {
+	data := read_golden('plte_rgb_8', 'png')!
+	img := decode(data)!
+	assert img.width == 2 && img.height == 2
+	assert img.rgba[0..4] == [u8(255), 0, 0, 255]
+}
+
+fn test_single_color_palette() ! {
+	data := read_golden('palette1_8', 'png')!
+	img := decode(data)!
+	assert img.width == 2 && img.height == 2
+	assert img.rgba[0..4] == [u8(10), 20, 30, 255]
+}
+
+fn test_chrm_x_plus_y_equal_one() ! {
+	data := read_golden('chrm_sum1_rgb_8', 'png')!
+	img := decode(data)!
+	assert img.width == 2 && img.height == 1
+	assert img.rgba[0..4] == [u8(1), 2, 3, 255]
+}
+
+fn test_stored_block_after_compressed_block() ! {
+	data := read_golden('stored_after_compressed_rgb_8', 'png')!
+	img := decode(data)!
+	assert img.width == 2 && img.height == 2
+	assert img.rgba[0..4] == [u8(10), 20, 30, 255]
+	assert img.rgba[8..12] == [u8(70), 80, 90, 255]
+}
+
+fn test_apng_separate_default_image() ! {
+	data := read_golden('apng_separate_default', 'png')!
+	img := decode(data)!
+	// Static decode shows the default image (red).
+	assert img.width == 2 && img.height == 2
+	assert img.rgba[0..4] == [u8(255), 0, 0, 255]
+	anim := decode_animation(data)!
+	defer {
+		for frame in anim.frames {
+			unsafe { frame.image.rgba.free() }
+		}
+		unsafe { anim.frames.free() }
+	}
+	// The animation contains only the fdAT frame (blue).
+	assert anim.frames.len == 1, 'frames=${anim.frames.len}'
+	assert anim.frames[0].image.rgba[0..4] == [u8(0), 0, 255, 255]
+}
+
+fn test_apng_delay_denominator_zero() ! {
+	data := read_golden('apng_delay_den0', 'png')!
+	anim := decode_animation(data)!
+	defer {
+		for frame in anim.frames {
+			unsafe { frame.image.rgba.free() }
+		}
+		unsafe { anim.frames.free() }
+	}
+	assert anim.frames.len == 1
+	// delay_den 0 means delay_num is in hundredths of a second: 5 -> 50ms.
+	assert anim.frames[0].delay_ms == 50, 'delay=${anim.frames[0].delay_ms}'
+}

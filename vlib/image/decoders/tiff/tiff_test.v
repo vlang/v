@@ -284,3 +284,51 @@ fn test_dimensions_do_not_overflow_decode_buffers() ! {
 	}
 	assert false, 'oversized dimensions must return a decode error'
 }
+
+fn test_predictor_2_uncompressed() ! {
+	data := read_golden('predictor2_rgb_8_none', 'tif')!
+	got := decode(data)!
+	assert got.width == 3 && got.height == 1
+	assert got.rgba[0..12] == [u8(200), 100, 50, 255, 100, 50, 25, 255, 100, 50, 25, 255], '${got.rgba[0..12]}'
+}
+
+fn test_missing_bits_per_sample_defaults_to_one() ! {
+	data := read_golden('no_bps_bilevel_1_none', 'tif')!
+	got := decode(data)!
+	assert got.width == 8 && got.height == 1
+	assert got.rgba[0..4] == [u8(255), 255, 255, 255]
+	assert got.rgba[4..8] == [u8(0), 0, 0, 255]
+}
+
+fn test_packbits_subbyte_row_padding() ! {
+	data := read_golden('bilevel_1_packbits', 'tif')!
+	got := decode(data)!
+	assert got.width == 10 && got.height == 8, '${got.width}x${got.height}'
+	assert got.rgba[0..4] == [u8(255), 255, 255, 255]
+	assert got.rgba[4..8] == [u8(0), 0, 0, 255]
+}
+
+fn test_dummy_tags_of_signed_and_float_types() ! {
+	data := read_golden('dummy_tag_types', 'tif')!
+	got := decode(data)!
+	assert got.width == 2 && got.height == 1
+	assert got.rgba[0..8] == [u8(10), 20, 30, 255, 40, 50, 60, 255]
+}
+
+fn test_premultiplied_alpha_is_unmultiplied() ! {
+	data := read_golden('premul_alpha', 'tif')!
+	got := decode(data)!
+	assert got.width == 2 && got.height == 1
+	// (128,64,32) at alpha 128 -> straight (255,128,64).
+	assert got.rgba[0..4] == [u8(255), 128, 64, 128], '${got.rgba[0..4]}'
+	assert got.rgba[4..8] == [u8(10), 20, 30, 255]
+}
+
+fn test_signed_sample_format_is_an_error() ! {
+	data := read_golden('sampleformat_signed16', 'tif')!
+	decode(data) or {
+		assert err.msg().contains('SampleFormat'), err.msg()
+		return
+	}
+	assert false, 'SampleFormat 2 must return a decode error'
+}

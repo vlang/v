@@ -982,3 +982,16 @@ fn test_metadata_of_a_truncated_file_is_an_error() ! {
 	decode_metadata(data[..data.len / 2]) or { return }
 	return error('expected an error for a truncated file')
 }
+
+fn test_alpha_flag_without_alph_chunk_is_opaque() ! {
+	data := read_golden('alpha_flag_no_alph', 'webp')!
+	got := decode(data)!
+	assert got.width == 8 && got.height == 64, '${got.width}x${got.height}'
+	assert got.rgba[3] == 255
+}
+
+fn test_vp8x_reserved_bits_are_ignored() ! {
+	data := read_golden('reserved_vp8x', 'webp')!
+	got := decode(data)!
+	assert got.width == 8 && got.height == 64, '${got.width}x${got.height}'
+}

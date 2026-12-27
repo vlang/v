@@ -192,3 +192,94 @@ fn test_malformed_palette_index_out_of_range() ! {
 	d << u8(0x3b)
 	expect_fail('palette_index_out_of_range', d)!
 }
+
+// lzw_clear_per_pixel packs [clear, index, clear, index, ..., EOI] at
+// 3-bit width, LSB-first, framed as GIF sub-blocks.
+fn lzw_clear_per_pixel(indices []int) []u8 {
+	mut codes := [4]
+	for idx in indices {
+		codes << 4
+		codes << idx
+	}
+	codes << 5
+	mut out := []u8{}
+	mut acc := 0
+	mut nbits := 0
+	for code in codes {
+		acc |= code << nbits
+		nbits += 3
+		for nbits >= 8 {
+			out << u8(acc & 0xff)
+			acc >>= 8
+			nbits -= 8
+		}
+	}
+	if nbits > 0 {
+		out << u8(acc & 0xff)
+	}
+	// Frame as sub-blocks (max 255 bytes each).
+	mut framed := []u8{}
+	mut i := 0
+	for i < out.len {
+		mut end := i + 255
+		if end > out.len {
+			end = out.len
+		}
+		framed << u8(end - i)
+		for j in i .. end {
+			framed << out[j]
+		}
+		i = end
+	}
+	framed << u8(0)
+	return framed
+}
+
+fn gif_gce(packed int, transparent_index int) []u8 {
+	return [u8(0x21), u8(0xf9), u8(0x04), u8(packed), u8(0), u8(0), u8(transparent_index), u8(0)]
+}
+
+fn gif_image(left int, top int, w int, h int, indices []int) []u8 {
+	mut d := [u8(0x2c)]
+	d << le16(left)
+	d << le16(top)
+	d << le16(w)
+	d << le16(h)
+	d << u8(0x00)
+	d << u8(2) // min code size
+	for b in lzw_clear_per_pixel(indices) {
+		d << b
+	}
+	return d
+}
+
+fn test_disposed_background_uses_disposed_frames_background() ! {
+	// 2x1 canvas. GCT: 0=red (bg), 1=blue, 2=green, 3=black.
+	mut d := [u8(0x47), u8(0x49), u8(0x46), u8(0x38), u8(0x39), u8(0x61)]
+	d << le16(2)
+	d << le16(1)
+	d << u8(0x81) // GCT present, 4 entries
+	d << u8(0) // bg index 0 (red)
+	d << u8(0) // aspect
+	d << [u8(255), 0, 0, 0, 0, 255, 0, 255, 0, 0, 0, 0]
+	// Frame 0: blue, disposal=background, transparent index == bg index,
+	// so its background color is transparent.
+	d << gif_gce((2 << 4) | 1, 0)
+	d << gif_image(0, 0, 2, 1, [1, 1])
+	// Frame 1: green at x=0 only, no transparency.
+	d << gif_gce(0, 0)
+	d << gif_image(0, 0, 1, 1, [2])
+	d << u8(0x3b)
+	anim := decode_animation(d)!
+	defer {
+		for frame in anim.frames {
+			unsafe { frame.image.rgba.free() }
+		}
+		unsafe { anim.frames.free() }
+	}
+	assert anim.frames.len == 2
+	// The disposed area (x=1) must be cleared with frame 0's background
+	// (transparent), not frame 1's opaque red background.
+	assert anim.frames[1].image.rgba[4..8] == [u8(0), 0, 0, 0], '${anim.frames[1].image.rgba[4..8]}'
+	assert anim.frames[1].image.rgba[0..4] == [u8(0), 255, 0, 255]
+}

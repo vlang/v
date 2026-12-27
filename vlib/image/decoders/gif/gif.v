@@ -886,7 +886,10 @@ fn (mut d GifDecoder) coalesce() ![]common.Frame {
 		frame := &d.frames[fi]
 		if has_pending {
 			if pmethod == dispose_background {
-				fill_rect(mut canvas, width, prect, d.bg_rgba(frame))
+				// The area is cleared for the frame being disposed, so the
+				// background color must come from that frame, not the new
+				// one.
+				fill_rect(mut canvas, width, prect, d.bg_rgba(&d.frames[fi - 1]))
 			} else if pmethod == dispose_previous {
 				// Pass the whole buffer (no slice): a `snapbuf[0..n]`
 				// expression would clone. The rect bounds the read.
@@ -1065,7 +1068,10 @@ pub fn (mut p GifPlayer) step() ![]u8 {
 	}
 	if p.has_pending {
 		if p.pmethod == dispose_background {
-			fill_rect(mut p.canvas, p.width, p.prect, p.d.bg_rgba(&p.d.frames[p.index + 1]))
+			// The area is cleared for the frame being disposed (the last
+			// stepped one), so the background color must come from that
+			// frame, not the next one.
+			fill_rect(mut p.canvas, p.width, p.prect, p.d.bg_rgba(&p.d.frames[p.index]))
 		} else if p.pmethod == dispose_previous {
 			restore_rect(mut p.canvas, p.width, p.prect, p.snapbuf)
 		}

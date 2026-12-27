@@ -93,8 +93,37 @@ pub fn decode_animation(data []u8) !common.Animation {
 		'gif' {
 			return gif.decode_animation(data)
 		}
+		'png' {
+			return png.decode_animation(data)
+		}
+		'webp' {
+			wa := webp.decode_animation(data)!
+			mut frames := []common.Frame{len: wa.frames.len}
+			for i, f in wa.frames {
+				frames[i] = common.Frame{
+					image:    common.Image{ width: wa.width, height: wa.height, rgba: f.rgba }
+					delay_ms: f.duration_ms
+					disposal: if f.dispose_bg { 2 } else { 0 }
+				}
+			}
+			unsafe {
+				wa.frames.free()
+			}
+			return common.Animation{
+				frames:     frames
+				loop_count: wa.loop_count
+			}
+		}
 		else {
-			return error('decoder: no animation support for this format')
+			// Static fallback: a single frame from decode().
+			img := decode(data)!
+			return common.Animation{
+				frames: [common.Frame{
+					image:    img
+					delay_ms: 0
+					disposal: 0
+				}]
+			}
 		}
 	}
 }
