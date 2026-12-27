@@ -122,19 +122,7 @@ fn (mut ctx Context) termios_setup() ! {
 		tios.c_cc[C.VTIME] = 1
 		tios.c_cc[C.VMIN] = 0
 		termios.tcsetattr(C.STDIN_FILENO, C.TCSAFLUSH, mut tios)
-		// feature-test the SU spec
-		sx, sy := get_cursor_position()
-		print('${bsu}${esu}')
-		flush_stdout()
-		ex, ey := get_cursor_position()
-		if sx == ex && sy == ey {
-			// the terminal either ignored or handled the sequence properly, enable SU
-			ctx.enable_su = true
-		} else {
-			ctx.draw_line(sx, sy, ex, ey)
-			ctx.set_cursor_position(sx, sy)
-			ctx.flush()
-		}
+		ctx.check_sync_updates()
 		// feature-test rgb (truecolor) support
 		ctx.enable_rgb = supports_truecolor()
 	}
@@ -225,24 +213,55 @@ fn (mut ctx Context) termios_setup() ! {
 	os.flush()
 }
 
+fn (mut ctx Context) check_sync_updates() {
+	ctx.enable_su = false
+	sx, sy := get_cursor_position()
+	if sx < 0 {
+		return
+	}
+	print('${bsu}${esu}')
+	flush_stdout()
+	ex, ey := get_cursor_position()
+	if ex < 0 {
+		return
+	}
+	if sx == ex && sy == ey {
+		// The terminal either ignored or handled the sequence.
+		ctx.enable_su = true
+	} else {
+		ctx.draw_line(sx, sy, ex, ey)
+		ctx.set_cursor_position(sx, sy)
+		ctx.flush()
+	}
+}
+
+fn read_terminal_reply() string {
+	mut buf := [24]u8{}
+	n := int(C.read(C.STDIN_FILENO, &buf[0], sizeof(buf)))
+	if n <= 0 {
+		return ''
+	}
+	return buf[..n].bytestr()
+}
+
+// get_cursor_position converts the terminal's row and column to drawing coordinates (x, y).
 fn get_cursor_position() (int, int) {
 	print('\033[6n')
 	flush_stdout()
-	mut s := ''
-	unsafe {
-		buf := malloc_noscan(25)
-		len := C.read(C.STDIN_FILENO, buf, 24)
-		buf[len] = 0
-		s = tos(buf, len)
-	}
-	if s.len == 0 {
+	s := read_terminal_reply()
+	if s.len < 6 || !s.starts_with('\x1b[') || !s.ends_with('R') {
 		return -1, -1
 	}
-	a := s[2..].split(';')
-	if a.len != 2 {
+	parts := s[2..s.len - 1].split(';')
+	if parts.len != 2 {
 		return -1, -1
 	}
-	return a[0].int(), a[1].int()
+	row := parts[0].parse_uint(10, 16) or { return -1, -1 }
+	col := parts[1].parse_uint(10, 16) or { return -1, -1 }
+	if row == 0 || col == 0 {
+		return -1, -1
+	}
+	return int(col), int(row)
 }
 
 fn supports_truecolor() bool {
@@ -256,14 +275,7 @@ fn supports_truecolor() bool {
 	// andquery the current color
 	print('\x1bP\$qm\x1b\\')
 	flush_stdout()
-	mut s := ''
-	unsafe {
-		buf := malloc_noscan(25)
-		len := C.read(C.STDIN_FILENO, buf, 24)
-		buf[len] = 0
-		s = tos(buf, len)
-	}
-	return s.contains('1:2:3')
+	return read_terminal_reply().contains('1:2:3')
 }
 
 fn termios_reset() {

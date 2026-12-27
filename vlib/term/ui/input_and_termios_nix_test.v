@@ -20,7 +20,7 @@ fn test_terminal_capabilities_keep_xterm_defaults() {
 	assert caps.supports_window_title
 }
 
-fn test_get_cursor_position_reads_valid_row_column_data() ! {
+fn cursor_position_for_reply(reply string) !(int, int) {
 	unsafe {
 		original_stdin_fd := C.dup(C.STDIN_FILENO)
 		if original_stdin_fd == -1 {
@@ -32,8 +32,7 @@ fn test_get_cursor_position_reads_valid_row_column_data() ! {
 		}
 		mut pipe := os.pipe()!
 
-		fake_cursor_pos_data := '\033[45;70R'
-		written_bytes := pipe.write_string(fake_cursor_pos_data)!
+		written_bytes := pipe.write_string(reply)!
 		if written_bytes == -1 {
 			pipe.close()
 			return error('error writing into pipe: ${C.strerror(C.errno)}')
@@ -48,43 +47,25 @@ fn test_get_cursor_position_reads_valid_row_column_data() ! {
 
 		C.close(pipe.read_fd)
 
-		cursor_pos_x, cursor_pos_y := get_cursor_position()
-		assert cursor_pos_x == 45
-		assert cursor_pos_y == 70
+		return get_cursor_position()
 	}
 }
 
-fn test_get_cursor_position_reads_empty_position_data() ! {
-	unsafe {
-		original_stdin_fd := C.dup(C.STDIN_FILENO)
-		if original_stdin_fd == -1 {
-			return error('error duplicating stdin: ${C.strerror(C.errno)}')
-		}
-		defer {
-			C.dup2(original_stdin_fd, C.STDIN_FILENO)
-			C.close(original_stdin_fd)
-		}
-		mut pipe := os.pipe()!
+fn test_get_cursor_position_returns_column_then_row() ! {
+	x, y := cursor_position_for_reply('\x1b[45;70R')!
+	assert x == 70
+	assert y == 45
+	mut ctx := Context{}
+	ctx.set_cursor_position(x, y)
+	assert ctx.print_buf.bytestr() == '\x1b[45;70H'
+	first_x, first_y := cursor_position_for_reply('\x1b[1;1R')!
+	assert first_x == 1 && first_y == 1
+}
 
-		fake_cursor_pos_data := ''
-		written_bytes := pipe.write_string(fake_cursor_pos_data)!
-		if written_bytes == -1 {
-			pipe.close()
-			return error('error writing into pipe: ${C.strerror(C.errno)}')
-		}
-
-		C.close(pipe.write_fd)
-
-		if C.dup2(pipe.read_fd, C.STDIN_FILENO) == -1 {
-			C.close(pipe.read_fd)
-			return error('error redirecting stdin with dup2: ${C.strerror(C.errno)}')
-		}
-
-		C.close(pipe.read_fd)
-
-		cursor_pos_x, cursor_pos_y := get_cursor_position()
-		assert cursor_pos_x == -1
-		assert cursor_pos_y == -1
+fn test_get_cursor_position_rejects_incomplete_replies() ! {
+	for reply in ['', '\x1b[45;70', '\x1b[;2R', '\x1b[2;0R', 'a'] {
+		x, y := cursor_position_for_reply(reply)!
+		assert x == -1 && y == -1, reply
 	}
 }
 
