@@ -24055,10 +24055,10 @@ fn (mut tc TypeChecker) ownership_note_same_type_cast(id flat.NodeId) {
 	}
 }
 
-// ownership_is_same_type_cast reports whether `id` casts a variable, a field or an element to the
-// type that it already has, such as `string(p.name)`. With autofree, the result shares the storage
-// of the value, so the same rules apply as without the cast. The cast of a literal or a call is a
-// new value.
+// ownership_is_same_type_cast reports whether `id` casts a variable, a field, an element, or
+// an array, map or struct literal, to the type that it already has, such as `string(p.name)` or
+// `Names([name])`. With autofree, the result shares the storage of the value or of the parts of the
+// literal, so the same rules apply as without the cast. The cast of a call is a new value.
 fn (tc &TypeChecker) ownership_is_same_type_cast(id flat.NodeId) bool {
 	if !tc.autofree_mode || tc.ownership == unsafe { nil } {
 		return false
@@ -24075,7 +24075,8 @@ fn (tc &TypeChecker) ownership_is_same_type_cast(id flat.NodeId) bool {
 		&& tc.a.node(value).children_count > 0 {
 		value = tc.a.child(tc.a.node(value), 0)
 	}
-	if !tc.valid_node_id(value) || tc.a.node(value).kind !in [.ident, .selector, .index, .as_expr] {
+	if !tc.valid_node_id(value) || tc.a.node(value).kind !in [.ident, .selector, .index, .as_expr,
+		.array_literal, .map_init, .struct_init] {
 		return false
 	}
 	target := unalias_type(tc.parse_type(node.source_value_id()))
