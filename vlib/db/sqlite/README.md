@@ -65,6 +65,9 @@ size := db.db_size()!
 
 # Query results
 
+Pass one statement per `exec` call. It rejects additional SQL before stepping the statement.
+Trailing comments and extra semicolons are allowed.
+
 `exec`, `exec_map`, `q_string` and parameterized queries preserve embedded zero bytes in
 text and blob values. SQL NULL values are returned as empty strings.
 
