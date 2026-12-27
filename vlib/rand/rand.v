@@ -443,7 +443,7 @@ pub fn (mut rng PRNG) hex(len int) string {
 	return internal_string_from_set(mut rng, hex_chars, len)
 }
 
-// ascii returns a random string of the printable ASCII characters with length `len`.
+// ascii returns a random string of length `len` using visible ASCII characters (33–126).
 pub fn (mut rng PRNG) ascii(len int) string {
 	return internal_string_from_set(mut rng, ascii_chars, len)
 }
@@ -521,9 +521,12 @@ pub fn (mut rng PRNG) exponential(lambda f64) f64 {
 
 // shuffle randomly permutates the elements in `a`. The range for shuffling is
 // optional and the entire array is shuffled by default. Leave the end as 0 to
-// shuffle all elements until the end.
+// shuffle all elements until the end. An empty array needs no shuffling with default bounds.
 @[direct_array_access]
 pub fn (mut rng PRNG) shuffle[T](mut a []T, config_ config.ShuffleConfigStruct) ! {
+	if a.len == 0 && config_.start == 0 && config_.end == 0 {
+		return
+	}
 	config_.validate_for(a)!
 	new_end := if config_.end == 0 { a.len } else { config_.end }
 
@@ -742,7 +745,7 @@ pub fn read(mut buf []u8) {
 
 const english_letters = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
 const hex_chars = '0123456789abcdef'
-const ascii_chars = '!"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ\\^_`abcdefghijklmnopqrstuvwxyz{|}~'
+const ascii_chars = '!"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~'
 
 // os_random_u64_pair returns 128 random bits from the operating system. Unlike the
 // default generator, this source is safe to share between threads.
@@ -798,14 +801,14 @@ pub fn hex(len int) string {
 	return string_from_set(hex_chars, len)
 }
 
-// ascii returns a random string of the printable ASCII characters with length `len`.
+// ascii returns a random string of length `len` using visible ASCII characters (33–126).
 pub fn ascii(len int) string {
 	return string_from_set(ascii_chars, len)
 }
 
 // shuffle randomly permutates the elements in `a`.
 // The range for shuffling is optional and the entire array is shuffled by default.
-// Leave the end as 0 to shuffle all elements until the end.
+// Leave the end as 0 to shuffle all elements until the end. Default bounds allow an empty array.
 pub fn shuffle[T](mut a []T, config_ config.ShuffleConfigStruct) ! {
 	default_rng.shuffle[T](mut a, config_)!
 }
