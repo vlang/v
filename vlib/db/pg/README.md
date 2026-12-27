@@ -117,7 +117,8 @@ Navigate to `C:/Program Files/PostgreSQL/<version>/include`. There you will find
 - `pg_config.h`
 - `postgres_ext.h`
 
-Copy the header files into `@VEXEROOT/thirdparty/pg/libpq`. You can now compile programs using the `db.pg` module.
+Copy the header files into `@VEXEROOT/thirdparty/pg/libpq`.
+You can now compile programs using the `db.pg` module.
 
 ---
 
@@ -352,3 +353,14 @@ fn main() {
 - `consume_input()` - Read pending data from server (call before get_notification)
 - `get_notification()` - Returns the next pending notification, or none for no notifications.
 - `socket()` - Returns the connection's socket file descriptor for use with select/poll
+
+### ORM and connection behavior
+
+New ORM tables use `INT` for `u16`, `BIGINT` for `u32` and `NUMERIC(20,0)` for `u64`.
+This preserves positive values in comparisons and sorting. Existing tables are not
+migrated automatically. Widen old columns and convert previously wrapped negative
+values before relying on SQL ordering or writing values above the old signed limit.
+
+Table creation preserves semicolons inside quoted defaults and comments.
+Notification channel names are case-sensitive in `listen`, `unlisten` and `notify`.
+Closing a pooled connection with an open or failed transaction discards that connection.

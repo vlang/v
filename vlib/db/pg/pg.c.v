@@ -430,7 +430,7 @@ fn slot_expired(slot IdleSlot, max_lifetime time.Duration) bool {
 	return time.now() - slot.created_at > max_lifetime
 }
 
-// slot_bad reports whether the libpq handle in `slot` is no longer usable.
+// slot_bad reports whether the libpq handle in `slot` is unsafe to reuse.
 fn slot_bad(slot IdleSlot) bool {
 	if slot.bad {
 		return true
@@ -439,7 +439,9 @@ fn slot_bad(slot IdleSlot) bool {
 		return true
 	}
 	status := unsafe { ConnStatusType(C.PQstatus(slot.handle)) }
-	return status == .bad
+	// Closing a non-idle session rolls back any unfinished transaction before
+	// another borrower can inherit it, without running SQL under the pool lock.
+	return status == .bad || C.PQtransactionStatus(slot.handle) != C.PQTRANS_IDLE
 }
 
 // ensure_active errors if this wrapper has been detached from its handle.
@@ -1124,14 +1126,19 @@ pub fn (res Result) as_structs[T](mapper fn (Result, Row) !T) ![]T {
 	return typed
 }
 
-// listen registers the connection to receive notifications on the specified channel.
-// After calling this, use consume_input() and get_notification() to receive notifications.
-pub fn (mut c Conn) listen(channel string) ! {
-	c.ensure_active()!
+fn quoted_channel(channel string) !string {
 	if !channel.is_identifier() {
 		return error('channel name should be a valid identifier')
 	}
-	sql_stmt := 'LISTEN ${channel};'
+	return '"${channel}"'
+}
+
+// listen registers the connection to receive notifications on the case-sensitive channel.
+// After calling this, use consume_input() and get_notification() to receive notifications.
+pub fn (mut c Conn) listen(channel string) ! {
+	c.ensure_active()!
+	name := quoted_channel(channel)!
+	sql_stmt := 'LISTEN ${name};'
 	res := C.PQexec(c.conn, &char(sql_stmt.str))
 	defer {
 		C.PQclear(res)
@@ -1143,14 +1150,12 @@ pub fn (mut c Conn) listen(channel string) ! {
 	}
 }
 
-// unlisten unregisters the connection from receiving notifications on the specified channel.
+// unlisten unregisters the connection from the case-sensitive channel.
 // Use unlisten_all() to unregister from all channels.
 pub fn (mut c Conn) unlisten(channel string) ! {
 	c.ensure_active()!
-	if !channel.is_identifier() {
-		return error('channel name should be a valid identifier')
-	}
-	sql_stmt := 'UNLISTEN ${channel};'
+	name := quoted_channel(channel)!
+	sql_stmt := 'UNLISTEN ${name};'
 	res := C.PQexec(c.conn, &char(sql_stmt.str))
 	defer {
 		C.PQclear(res)
@@ -1190,19 +1195,17 @@ pub fn (mut c Conn) escape_literal(value string) !string {
 	return result
 }
 
-// notify sends a notification on the specified channel with an optional payload.
+// notify sends a notification on the case-sensitive channel with an optional payload.
 // All connections currently listening on that channel will receive the notification.
 pub fn (mut c Conn) notify(channel string, payload string) ! {
 	c.ensure_active()!
-	if !channel.is_identifier() {
-		return error('channel name should be a valid identifier')
-	}
+	name := quoted_channel(channel)!
 	mut sql_stmt := ''
 	if payload.len > 0 {
 		escaped := c.escape_literal(payload)!
-		sql_stmt = 'NOTIFY ${channel}, ${escaped};'
+		sql_stmt = 'NOTIFY ${name}, ${escaped};'
 	} else {
-		sql_stmt = 'NOTIFY ${channel};'
+		sql_stmt = 'NOTIFY ${name};'
 	}
 	res := C.PQexec(c.conn, &char(sql_stmt.str))
 	defer {

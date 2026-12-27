@@ -56,6 +56,30 @@ fn test_prepared() {
 	assert result.len == 1
 }
 
+fn test_pool_discards_unfinished_transactions() {
+	$if !network ? {
+		return
+	}
+	mut db := pg.connect(pg.Config{ user: 'postgres', password: '12345678', dbname: 'postgres' })!
+	defer {
+		db.close() or {}
+	}
+	db.set_max_open_conns(1)
+	for aborted in [false, true] {
+		mut c := db.conn()!
+		c.begin_on_conn()!
+		if aborted {
+			if _ := c.exec('SELECT 1 / 0') {
+				assert false, 'expected division by zero to abort the transaction'
+			}
+		}
+		c.close()!
+		assert db.stats().open_connections == 0
+		assert db.q_int('SELECT 1')! == 1
+		assert db.stats().idle == 1
+	}
+}
+
 fn test_transaction() {
 	$if !network ? {
 		eprintln('> Skipping test ${@FN}, since `-d network` is not passed.')
@@ -119,17 +143,17 @@ fn test_listen_notify() {
 	}
 
 	// Test listen
-	c.listen('test_channel')!
+	c.listen('Test_Channel')!
 
 	// Test notify with payload
-	c.notify('test_channel', 'hello world')!
+	c.notify('Test_Channel', 'hello world')!
 
 	// Consume input to process the notification
 	c.consume_input()!
 
 	// Get the notification
 	if notification := c.get_notification() {
-		assert notification.channel == 'test_channel'
+		assert notification.channel == 'Test_Channel'
 		assert notification.payload == 'hello world'
 		assert notification.pid > 0
 	} else {
@@ -137,11 +161,11 @@ fn test_listen_notify() {
 	}
 
 	// Test notify without payload
-	c.notify('test_channel', '')!
+	c.notify('Test_Channel', '')!
 	c.consume_input()!
 
 	if notification := c.get_notification() {
-		assert notification.channel == 'test_channel'
+		assert notification.channel == 'Test_Channel'
 		assert notification.payload == ''
 	} else {
 		assert false, 'Expected a notification but got none'
@@ -151,7 +175,10 @@ fn test_listen_notify() {
 	assert c.get_notification() == none
 
 	// Test unlisten
-	c.unlisten('test_channel')!
+	c.unlisten('Test_Channel')!
+	c.notify('Test_Channel', 'after unlisten')!
+	c.consume_input()!
+	assert c.get_notification() == none
 
 	// Test unlisten_all
 	c.listen('channel1')!
