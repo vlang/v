@@ -396,6 +396,38 @@ fn test_indented_list_item_is_not_nested() {
 	assert to_html('  - outer\n    - inner') == '<ul>\n<li>outer\n<ul>\n<li>inner</li>\n</ul>\n</li>\n</ul>\n'
 }
 
+fn test_block_quote_after_a_list_item_ends_the_list() {
+	// See https://github.com/vlang/v/issues/37286
+	assert to_html('- item\n> quote') == '<ul>\n<li>item</li>\n</ul>\n<blockquote>\n<p>quote</p>\n</blockquote>\n'
+	assert to_html('- a\n  - b\n> quote') == '<ul>\n<li>a\n<ul>\n<li>b</li>\n</ul>\n</li>\n</ul>\n<blockquote>\n<p>quote</p>\n</blockquote>\n'
+	// Indented to the content of the item, the quote belongs to the item.
+	assert to_html('- item\n  > quote') == '<ul>\n<li>item\n<blockquote>\n<p>quote</p>\n</blockquote>\n</li>\n</ul>\n'
+}
+
+fn test_code_fence_after_a_list_item_ends_the_list() {
+	// See https://github.com/vlang/v/issues/37287
+	for fence in ['```', '~~~'] {
+		assert to_html('- item\n${fence}\ncode\n${fence}\n\nafter') == '<ul>\n<li>item</li>\n</ul>\n<pre><code>code\n</code></pre>\n<p>after</p>\n'
+		assert to_html('- item\n  ${fence}\n  code\n  ${fence}') == '<ul>\n<li>item\n<pre><code>code\n</code></pre>\n</li>\n</ul>\n'
+	}
+}
+
+fn test_line_that_starts_with_inline_code_in_three_backticks_continues_a_paragraph() {
+	// The info string of a backtick fence cannot contain a backtick.
+	line := '```x``` y'
+	assert to_html('a\n${line}\nb') == '<p>a\n<code>x</code> y\nb</p>\n'
+	assert to_html('1. a\n${line}\nb\n2. c') == '<ol>\n<li>a\n<code>x</code> y\nb</li>\n<li>c</li>\n</ol>\n'
+	assert to_html('> a\n${line}\nb') == '<blockquote>\n<p>a\n<code>x</code> y\nb</p>\n</blockquote>\n'
+}
+
+fn test_hash_line_after_a_list_item_ends_the_list_only_if_it_is_a_heading() {
+	// `#word` is no heading, so it continues the paragraph of the item.
+	// See https://github.com/vlang/v/issues/37288
+	assert to_html('- see issue\n#123 for more') == '<ul>\n<li>see issue\n#123 for more</li>\n</ul>\n'
+	assert to_html('- item\n# title') == '<ul>\n<li>item</li>\n</ul>\n<h1>title</h1>\n'
+	assert to_html('- item\n # title') == '<ul>\n<li>item</li>\n</ul>\n<h1>title</h1>\n'
+}
+
 fn test_expand_tabs_preserves_interior_tabs() {
 	// leading tabs expand to the next tab stop; tabs elsewhere are literal
 	// content (notably inside code blocks) and must survive byte for byte.
