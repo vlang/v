@@ -265,7 +265,7 @@ pub fn decode_batch_response(raw string) ![]Response {
 // currently only for internal use
 fn try_encode[T](data T) string {
 	return $if data is string {
-		'"${data}"'
+		json.encode(data)
 	} $else $if data is bool {
 		data.str()
 	} $else $if data is int {
@@ -281,10 +281,7 @@ fn try_encode[T](data T) string {
 
 fn try_decode[T](s string) !T {
 	$if T is string {
-		if s.len >= 2 && s[0] == `"` && s[s.len - 1] == `"` {
-			return s[1..s.len - 1]
-		}
-		return error('Could not decode data=${s} into type string')
+		return json.decode[string](s) or { return error('Could not decode data=${s} into type string') }
 	} $else $if T is bool {
 		if s == 'true' {
 			return true

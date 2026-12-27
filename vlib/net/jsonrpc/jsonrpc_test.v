@@ -6,6 +6,19 @@ fn test_internal_error_code() {
 	assert internal_error.code() == -32603
 }
 
+fn test_string_params_and_results_are_escaped() {
+	id := 'str'
+	method := 'echo'
+	params := 'a"b\\c'
+	req := new_request(method, params, id)
+	dec_req := decode_request(req.encode())!
+	assert dec_req.decode_params[string]()! == params
+
+	resp := new_response(params, ResponseError{}, id)
+	dec_resp := decode_response(resp.encode())!
+	assert dec_resp.decode_result[string]()! == params
+}
+
 fn test_try_decode_encode() {
 	obj_data := {
 		'key': 'value'
