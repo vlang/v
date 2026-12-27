@@ -2657,3 +2657,55 @@ fn test_read_any_grows_buffer_and_stops_on_zero_read() {
 	assert res.len == data.len
 	assert res == data
 }
+
+fn test_cp_retries_short_writes_before_reading_again() {
+	mut src := new_bytes_reader('hello world'.bytes())
+	mut dst := MemWriter{ max_write: 3 }
+	cp(mut src, mut dst, buffer_size: 5)!
+	assert dst.data.bytestr() == 'hello world'
+}
+
+fn test_cp_rejects_stalled_writer() {
+	mut src := new_bytes_reader('abc'.bytes())
+	mut dst := CopyCountWriter{ count: 0 }
+	cp(mut src, mut dst) or {
+		assert err.msg().contains('write')
+		return
+	}
+	assert false, 'a zero-byte write must fail'
+}
+
+fn test_copy_accepts_file_eof() {
+	mut src := os.open(@FILE)!
+	defer { src.close() }
+	mut dst := MemWriter{}
+	expected := os.read_bytes(@FILE)!
+	n := copy(mut dst, mut src) or {
+		assert false, 'copy returned ${err} after ${dst.data.len} bytes'
+		return
+	}
+	assert n == expected.len
+	assert dst.data == expected
+}
+
+fn test_copy_n_reports_early_file_eof() {
+	mut src := os.open(@FILE)!
+	defer { src.close() }
+	mut dst := MemWriter{}
+	size := os.file_size(@FILE)
+	if _ := copy_n(mut dst, mut src, i64(size) + 1) {
+		assert false, 'the file is shorter than requested'
+	} else {
+		assert err.msg().contains('unexpected EOF')
+		assert dst.data.len == size
+	}
+}
+
+fn test_multi_reader_continues_after_file_eof() {
+	mut src := os.open(@FILE)!
+	defer { src.close() }
+	m := multi_reader([Reader(src), Reader(new_string_reader('tail'))])
+	data := read_all(reader: m)!
+	assert data.len == os.file_size(@FILE) + 4
+	assert data[data.len - 4..].bytestr() == 'tail'
+}
