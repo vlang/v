@@ -463,8 +463,9 @@ pub fn encode_auto[T]() MiddlewareOptions[T] {
 pub fn decode_gzip[T]() MiddlewareOptions[T] {
 	return MiddlewareOptions[T]{
 		handler: fn [T](mut ctx T) bool {
-			if encoding := ctx.req.header.get(.content_encoding) {
-				if encoding.trim(' \t').to_lower() in ['gzip', 'x-gzip'] {
+			encodings := ctx.req.header.values(.content_encoding)
+			if encodings.len == 1 {
+				if encodings[0].trim(' \t').to_lower() in ['gzip', 'x-gzip'] {
 					decompressed := gzip.decompress(ctx.req.data.bytes()) or {
 						ctx.request_error('invalid gzip encoding')
 						return false
