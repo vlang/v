@@ -1305,3 +1305,24 @@ fn test_double_escaped_predefined_entities() ! {
 	assert doc.root.children[0] as string == '<&'
 	assert XMLDocument.from_string(doc.str())!.root == doc.root
 }
+
+fn test_dtd_content_models() ! {
+	for model in ['ANY', '(a,b*)', '(a|b)+', '(#PCDATA|a|b)*', '(a?,b?)'] {
+		doc := XMLDocument.from_string('<!DOCTYPE r [<!ELEMENT r ${model}><!ELEMENT b EMPTY>]><r><a/><b/></r>')!
+		doc.validate()!
+		assert doc.str().contains(model.replace(',', ', '))
+		XMLDocument.from_string(doc.str())!.validate()!
+	}
+	for model in ['EMPTY', '(a|c)+', '(ANY)'] {
+		doc := XMLDocument.from_string('<!DOCTYPE r [<!ELEMENT r ${model}>]><r><b/></r>')!
+		if _ := doc.validate() {
+			assert false
+		}
+	}
+}
+
+fn test_dtd_skips_unmodeled_declarations() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!-- ] " --><!ATTLIST r id CDATA ">"><!NOTATION fmt SYSTEM "a>b"><!ENTITY e "ok">]><r id="1">&e;</r>')!
+	assert doc.root.attributes['id'] == '1'
+	assert doc.root.children[0] as string == 'ok'
+}
