@@ -61,12 +61,18 @@ pub fn (mut s Server) respond() ! {
 	req_str := rx.bytestr()
 
 	mut req_batch := []Request{}
+	mut is_batch := false
 	match req_str[0].ascii_str() {
 		'[' {
 			req_batch = decode_batch_request(req_str) or {
 				rw.write_error(response_error(error: parse_error))
 				return err
 			}
+			if req_batch.len == 0 {
+				rw.write_error(invalid_request)
+				return invalid_request
+			}
+			is_batch = true
 			rw.start_batch()
 		}
 		'{' {
@@ -84,6 +90,7 @@ pub fn (mut s Server) respond() ! {
 
 	for rq in req_batch {
 		rw.req_id = rq.id
+		rw.is_notification = rq.id.len == 0
 
 		intercept_request(s.interceptors.request, &rq) or {
 			rw.write_error(response_error(error: err))
@@ -93,7 +100,7 @@ pub fn (mut s Server) respond() ! {
 		s.handler(&rq, mut rw)
 	}
 
-	if req_batch.len > 1 {
+	if is_batch {
 		rw.close_batch()
 	}
 }
@@ -160,8 +167,9 @@ mut:
 	is_batch bool
 	server   &Server
 pub mut:
-	req_id string
-	writer io.ReaderWriter
+	req_id          string
+	is_notification bool
+	writer          io.ReaderWriter
 }
 
 fn (mut rw ResponseWriter) start_batch() {
@@ -171,6 +179,10 @@ fn (mut rw ResponseWriter) start_batch() {
 
 fn (mut rw ResponseWriter) close_batch() {
 	rw.is_batch = false
+	if rw.sb.len <= 1 {
+		rw.sb.go_back_to(0)
+		return
+	}
 	rw.sb.go_back(2)
 	rw.sb.write_string(']')
 	rw.close()
@@ -227,6 +239,10 @@ pub fn (mut rw ResponseWriter) write_error(err IError) {
 	}
 
 	intercept_response(rw.server.interceptors.response, final_resp)
+
+	if rw.is_notification {
+		return
+	}
 
 	rw.sb.write_string(final_resp.encode())
 	if rw.is_batch {
