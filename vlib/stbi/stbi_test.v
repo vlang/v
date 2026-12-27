@@ -47,6 +47,17 @@ fn test_stbi_read_write() {
 	os.rm(out_path) or {}
 }
 
+fn test_stbi_failed_resize_releases_output_buffer() {
+	fixture := os.join_path(vroot, 'vlib', 'stbi', 'testdata', 'failed_resize.v')
+	result := os.exec([@VEXE, '-d', 'trace_stbi_allocations', 'run', fixture])
+	assert result.exit_code == 0, result.output
+	allocation := '> stbi__callback_malloc: 16 => '
+	assert result.output.contains(allocation), result.output
+	address := result.output.all_after(allocation).all_before('\n').trim_space()
+	assert address != ''
+	assert result.output.count('> stbi__callback_free: ${address}') == 1, result.output
+}
+
 fn test_stbi_resize() {
 	println('Source path: ${logo_path}')
 	d_s := stbi.load(logo_path) or { panic(err) }
