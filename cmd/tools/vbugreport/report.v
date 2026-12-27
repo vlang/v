@@ -46,7 +46,20 @@ fn field_value_or_default(value string, default_value string) string {
 
 fn fenced_block(language string, value string) string {
 	content := field_value_or_default(value, 'N/A')
-	return '```' + language + '\n' + content + '\n```'
+	mut fence_len := 3
+	mut ticks := 0
+	for c in content {
+		if c == `\`` {
+			ticks++
+			if ticks >= fence_len {
+				fence_len = ticks + 1
+			}
+		} else {
+			ticks = 0
+		}
+	}
+	fence := '`'.repeat(fence_len)
+	return '${fence}${language}\n${content}\n${fence}'
 }
 
 fn quoted_command(file_path string, generated_file string, user_args string) string {

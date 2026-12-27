@@ -1,4 +1,5 @@
 Open a prefilled bug report on GitHub.
+Source and output blocks use longer Markdown fences when the text contains backticks.
 
 Usage:
   v bug [options] FILE
