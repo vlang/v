@@ -65,11 +65,8 @@ pub fn (doc XMLDocument) validate() !XMLDocument {
 						if name in entities {
 							continue
 						}
-						if name in default_entities {
-							value := decode_entity_value(item.value)!
-							if value != default_entities[name] && !(name in ['amp', 'lt'] && value.starts_with('&#') && decode_entity_value(value)! == default_entities[name]) {
-								return error('Invalid predefined entity definition for ${name}')
-							}
+						if name in default_entities && item.replacement()! != default_entities[name] {
+							return error('Invalid predefined entity definition for ${name}')
 						}
 						entities[name] = item.value
 						reverse_entities[item.value] = name
