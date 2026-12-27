@@ -776,6 +776,8 @@ In `a.key in [b.key]`, V uses `Key.==` again. The verifier also checks `in` and
 `!in` on the complete entries, including the other field, `rev`. For immutable
 local arrays like `items` and `fixed` below, it can also check `contains`, the
 first and last matching indices and the `-1` result for a missing entry.
+Indexing, `first()` and `last()` expose the stored fields, including `tag` even
+though `Key.==` ignores it.
 
 ```v compile
 module main
@@ -816,7 +818,11 @@ fn main() {
 	assert items.contains(b)
 	assert items.index(b) == 0
 	assert items.last_index(b) == 2
+	assert items[items.index(b)].key.tag == 2
+	assert items.last().key.tag == 3
 	fixed := [a, b]!
+	assert fixed.first().key.tag == 2
+	assert fixed[1].key.tag == 3
 	assert other !in fixed
 	assert fixed.index(other) == -1
 }

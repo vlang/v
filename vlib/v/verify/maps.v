@@ -609,20 +609,9 @@ fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle_id f
 	return g.define(result, .integer)
 }
 
-// Only use snapshots of immutable local arrays whose storage has not escaped.
-// An opaque element write can preserve the length and buffer identity.
 fn (g &Generator) searchable_records(owner &flat.Node, key flat.NodeId, state State) ?[]Value {
-	if g.record_arrays.len == 0 || owner.kind != .ident || owner.children_count != 0
-		|| g.escaped[owner.value] {
-		return none
-	}
-	binding := state.bindings[owner.value] or { return none }
-	array := binding.value
-	if binding.is_mut || array.typ != .array || array.alias_name != '' || g.escaped_terms[array.term] {
-		return none
-	}
-	items := g.record_arrays['${owner.value} ${array.term}'] or { return none }
-	if constant_length(array.length) != items.len || !g.stable_record_operand(key) { return none }
+	items := g.local_records(owner, state)?
+	if !g.stable_record_operand(key) { return none }
 	return items
 }
 

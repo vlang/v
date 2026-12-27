@@ -265,7 +265,42 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	} else {
 		value
 	}
+	// An index expression can expose the array, so look up the snapshot
+	// only after evaluating the index and checking its bounds.
+	if items := g.local_records(g.a.child_node(node, 0), state) {
+		return g.indexed_record(items, index_bits)
+	}
 	return g.read_element(node, current, index_bits)
+}
+
+// Only use snapshots of immutable local arrays whose storage has not escaped.
+// An opaque element write can preserve the length and buffer identity.
+fn (g &Generator) local_records(owner &flat.Node, state State) ?[]Value {
+	if g.record_arrays.len == 0 || owner.kind != .ident || owner.children_count != 0
+		|| g.escaped[owner.value] {
+		return none
+	}
+	binding := state.bindings[owner.value] or { return none }
+	array := binding.value
+	if binding.is_mut || array.typ != .array || array.alias_name != '' || g.escaped_terms[array.term] {
+		return none
+	}
+	items := g.record_arrays['${owner.value} ${array.term}'] or { return none }
+	if constant_length(array.length) != items.len { return none }
+	return items
+}
+
+// The checked index selects exactly one element. Use the same condition
+// for all fields, including nested records, strings and fixed arrays.
+fn (mut g Generator) indexed_record(items []Value, index string) Value {
+	position := constant_length(index)
+	if position >= 0 && position < items.len { return items[position] }
+	mut result := items[0]
+	for i in 1 .. items.len {
+		condition := '(= ${index} (_ bv${i} ${g.word_bits}))'
+		result = g.merge_record(condition, items[i], result)
+	}
+	return result
 }
 
 fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State) !string {
