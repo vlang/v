@@ -47,6 +47,19 @@ fn test_parse_dotted_key() {
 	}
 }
 
+fn test_quoted_brackets_are_part_of_the_key() ! {
+	doc := toml.parse_text('[t]\nlist = [1, 2]\n"list[0]" = 5\n"a.b[1]" = [7, 8]\n"it\'s[0]" = 9')!
+	assert doc.value('t.list[0]').int() == 1
+	assert doc.value('t."list[0]"').int() == 5
+	assert doc.value_opt("t.'a.b[1]'[0]")!.int() == 7
+	table := doc.value('t')
+	assert table.value("'list[0]'").int() == 5
+	assert table.value_opt('"a.b[1]"[1]')!.int() == 8
+	assert table.value('"it\'s[0]"').int() == 9
+	assert table.value('"list[1]"') is toml.Null
+	assert toml.parse_dotted_key('t."a.b[1]"[0]')! == ['t', 'a.b[1]', '[0]']
+}
+
 fn test_spaced_keys() {
 	str_value := 'V rocks!'
 
