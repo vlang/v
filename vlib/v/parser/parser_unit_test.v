@@ -872,6 +872,15 @@ fn test_unclosed_map_and_select_diagnostics() {
 	assert select_diags[0].message == 'unexpected eof, expecting `}`'
 }
 
+fn test_const_without_value_or_type() {
+	for source in ['const aa', 'const aa\nfn main() {}', 'const ( aa )'] {
+		diags := parse_unit_errors(source)
+		assert diags.len == 1
+		assert diags[0].message == 'expected a value or type for constant `aa`'
+	}
+	parse_unit_source('pub const aa int\npub const C.DestroyNotify int')
+}
+
 fn test_const_without_value_diagnostic() {
 	diags := parse_unit_errors('const x =')
 	assert diags[0].message == 'unexpected eof, expecting an expression'
