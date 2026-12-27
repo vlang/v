@@ -17,7 +17,8 @@ fn main() {
 }
 ```
 
-`detect_file(path) !Kind` reads a file and identifies it.
+`detect_file(path) !Kind` reads up to 32,774 leading bytes. For MZ files it can also read
+four bytes at the PE header offset.
 
 ## Detected formats
 

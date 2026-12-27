@@ -104,12 +104,8 @@ pub fn (k Kind) mime_type() string {
 // .unknown when no signature matches, including for data that is too short.
 pub fn detect(data []u8) Kind {
 	// PE is checked before a bare MZ so a DOS stub without a PE header stays unknown.
-	if has_at(data, 0, 'MZ'.bytes()) && data.len >= 64 {
-		pe_offset := int(u32(data[0x3c]) | u32(data[0x3d]) << 8 | u32(data[0x3e]) << 16 |
-			u32(data[0x3f]) << 24)
-		if has_at(data, pe_offset, 'PE\x00\x00'.bytes()) {
-			return .pe
-		}
+	if has_at(data, pe_header_offset(data), 'PE\x00\x00'.bytes()) {
+		return .pe
 	}
 	if has_at(data, 0, '\x7fELF'.bytes()) {
 		return .elf
@@ -196,9 +192,32 @@ pub fn detect(data []u8) Kind {
 	return .unknown
 }
 
-// detect_file reads `path` and identifies its format; see detect.
+fn pe_header_offset(data []u8) int {
+	if data.len < 64 || !has_at(data, 0, 'MZ'.bytes()) { return -1 }
+	return int(u32(data[0x3c]) | u32(data[0x3d]) << 8 | u32(data[0x3e]) << 16 | u32(data[0x3f]) << 24)
+}
+
+// detect_file identifies a file from its prefix and, for MZ files, the PE signature.
 pub fn detect_file(path string) !Kind {
-	return detect(os.read_bytes(path)!)
+	mut file := os.open(path)!
+	defer { file.close() }
+	// The last fixed signature is the ISO 9660 identifier at 0x8001.
+	mut buf := []u8{len: 0x8001 + 5}
+	n := file.read_bytes_into(0, mut buf) or {
+		if err is os.Eof { return .unknown }
+		return err
+	}
+	data := buf[..n]
+	offset := pe_header_offset(data)
+	if offset >= 0 && offset > n - 4 && n == buf.len {
+		mut signature := []u8{len: 4}
+		count := file.read_bytes_into(u64(offset), mut signature) or {
+			if err is os.Eof { return detect(data) }
+			return err
+		}
+		if count == 4 && signature == 'PE\x00\x00'.bytes() { return .pe }
+	}
+	return detect(data)
 }
 
 // has_at reports whether `needle` occurs in `data` at `offset`, without
