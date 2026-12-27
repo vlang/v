@@ -42,7 +42,7 @@ fn (mut r LayerReader) dir_block(mut read tar.Read, _ u64) {
 	}
 }
 
-fn (mut r LayerReader) file_block(mut read tar.Read, _ u64) {
+fn (mut r LayerReader) file_block(mut read tar.Read, size u64) {
 	if r.err != '' {
 		read.stop_early = true
 		return
@@ -81,6 +81,10 @@ fn (mut r LayerReader) file_block(mut read tar.Read, _ u64) {
 	}
 	r.current_path = path
 	r.current_data = []u8{}
+	// Empty tar entries have no data blocks.
+	if size == 0 {
+		r.finish_file(mut read)
+	}
 }
 
 fn (mut r LayerReader) data_block(mut read tar.Read, data []u8, pending int) {
@@ -99,15 +103,19 @@ fn (mut r LayerReader) data_block(mut read tar.Read, data []u8, pending int) {
 	}
 	r.current_data << data
 	if pending == 0 {
-		r.vfs.write(r.current_path, r.current_data) or {
-			r.err = err.msg()
-			read.stop_early = true
-			return
-		}
-		r.written[r.current_path] = true
-		r.current_path = ''
-		r.current_data = []u8{}
+		r.finish_file(mut read)
 	}
+}
+
+fn (mut r LayerReader) finish_file(mut read tar.Read) {
+	r.vfs.write(r.current_path, r.current_data) or {
+		r.err = err.msg()
+		read.stop_early = true
+		return
+	}
+	r.written[r.current_path] = true
+	r.current_path = ''
+	r.current_data = []u8{}
 }
 
 fn (mut r LayerReader) other_block(mut read tar.Read, _ string) {

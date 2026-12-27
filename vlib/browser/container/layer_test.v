@@ -1,5 +1,7 @@
 module container
 
+import archive.tar
+import bytes
 import os
 import time
 
@@ -49,4 +51,27 @@ fn test_extract_oci_limits_span_layers() ! {
 	} else {
 		assert err.msg().contains('215 bytes')
 	}
+}
+
+fn test_extract_oci_empty_files() ! {
+	root := os.join_path(os.temp_dir(), 'v_oci_empty_${os.getpid()}_${time.now().unix()}')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	write_layer_fixture(root)!
+	base := OciDescriptor{ digest: 'sha256:layer' }
+	mut buf := bytes.new_buffer()
+	mut writer := tar.new_writer(&buf, tar.WriterOptions{})
+	path := 'life/Animalia/Chordata/Mammalia/Carnivora_Feliformia/Felidae_Felinae/Felis/Felis catus.txt'
+	writer.add_file(path, []u8{})!
+	writer.add_file('app/__init__.py', []u8{})!
+	writer.add_file('app/.wh..wh..opq', []u8{})!
+	writer.close()!
+	upper := OciDescriptor{ digest: 'sha256:upper' }
+	os.write_file_array(blob_path(root, upper.digest), buf.bytes())!
+	layout := OciLayout{ root: root, manifest: OciManifest{ layers: [base, upper] } }
+	vfs := extract_oci_rootfs(layout, LayerExtractOptions{})!
+	assert vfs.read('app/__init__.py')!.len == 0
+	assert vfs.read(path)!.len == 0
+	assert !vfs.exists('app/.wh..wh..opq')
 }
