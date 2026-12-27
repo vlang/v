@@ -3093,6 +3093,13 @@ fn (mut p Parser) c_anon_param_starts_type() bool {
 	return false
 }
 
+fn (mut p Parser) struct_field_name() string {
+	if p.lit == '@' {
+		p.record_diagnostic_span('invalid field name', p.tok_pos, p.tok_end)
+	}
+	return p.expect_name_or_keyword()
+}
+
 fn (mut p Parser) struct_decl() flat.NodeId {
 	struct_start := p.tok_pos
 	is_pub := p.pending_decl_pub
@@ -3314,7 +3321,7 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 		// field: name type [= default] [@[attrs]]
 		if p.tok == .name || p.tok.is_keyword() {
 			field_start := p.span_start()
-			field_name := p.expect_name_or_keyword()
+			field_name := p.struct_field_name()
 			if p.tok == .dot {
 				if name.starts_with('C.') {
 					has_c_embed = true
@@ -3465,7 +3472,7 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 				for p.tok == .comma {
 					p.next()
 					name_starts << p.span_start()
-					names << p.expect_name_or_keyword()
+					names << p.struct_field_name()
 				}
 				field_type_id := p.parse_struct_field_type()
 				mut group_attrs := pending_attrs.clone()
