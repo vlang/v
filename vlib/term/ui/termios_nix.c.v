@@ -563,8 +563,10 @@ fn key_code_from_csi_final(final u8) KeyCode {
 @[inline]
 fn key_code_from_tilde_param(param string) KeyCode {
 	return match param {
+		'1', '7' { .home }
 		'2' { .insert }
 		'3' { .delete }
+		'4', '8' { .end }
 		'5' { .page_up }
 		'6' { .page_down }
 		'11' { .f1 }
@@ -729,8 +731,8 @@ fn escape_sequence(buf_ string) (&Event, int) {
 		'[D', 'OD' { code = .left }
 		'[5~', '[[5~' { code = .page_up }
 		'[6~', '[[6~' { code = .page_down }
-		'[F', 'OF', '[4~', '[[8~' { code = .end }
-		'[H', 'OH', '[1~', '[[7~' { code = .home }
+		'[F', 'OF', '[4~', '[8~', '[[8~' { code = .end }
+		'[H', 'OH', '[1~', '[7~', '[[7~' { code = .home }
 		'[2~' { code = .insert }
 		'[3~' { code = .delete }
 		'OP', '[11~' { code = .f1 }

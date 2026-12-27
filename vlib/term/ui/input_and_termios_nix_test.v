@@ -215,3 +215,19 @@ fn test_character_events_preserve_text_and_modifiers() {
 		}
 	}
 }
+
+fn test_escape_sequence_parses_tilde_home_and_end() {
+	for param in ['7', '8', '1', '4'] {
+		expected := if param in ['7', '1'] { KeyCode.home } else { KeyCode.end }
+		seq := '\x1b[${param}~'
+		event, len := escape_sequence(seq)
+		assert len == seq.len
+		assert event.code == expected
+		assert event.modifiers.is_empty()
+		modified := '\x1b[${param};5~'
+		ctrl, ctrl_len := escape_sequence(modified)
+		assert ctrl_len == modified.len
+		assert ctrl.code == expected
+		assert ctrl.modifiers == .ctrl
+	}
+}
