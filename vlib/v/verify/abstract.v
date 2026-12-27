@@ -1873,19 +1873,22 @@ fn (g &Generator) array_copy_element(receiver &flat.Node, allow_fixed bool, stat
 	if is_plain_slice(receiver) {
 		return g.array_copy_element(g.a.child_node(receiver, 0), true, state)
 	}
-	if g.is_array_copy_call(receiver) {
-		// A built-in copy keeps its element type. An override can return
-		// a different array, so resolve the next call at its declaration.
-		callee := g.a.child_node(receiver, 0)
-		if g.alias_defines_method(callee.value) { return none }
+	if receiver.kind == .call && receiver.children_count > 0 {
+		// Inspect only the declaration. Evaluating arguments here would
+		// repeat their effects when translating the receiver.
+		callee_id := g.a.child(receiver, 0)
+		callee := g.a.node(callee_id)
+		if callee.kind == .ident && callee.children_count == 0 && callee.value !in state.bindings {
+			return g.array_result_element(callee.value)
+		}
+		if target := g.method_targets[int(callee_id)] {
+			return g.array_result_element(target)
+		}
+		if !g.is_array_copy_call(receiver) || g.alias_defines_method(callee.value) { return none }
 		element := g.array_copy_element(g.a.child_node(callee, 0), false, state) or { return none }
 		target := g.array_copy_target(element, callee.value) or { return none }
 		if target == '' { return element }
-		signature := g.signatures[target]
-		if signature.ambiguous || signature.result_unknown || !signature.result.starts_with('[]') {
-			return none
-		}
-		return g.type_key_at(g.a.node(signature.decl), signature.result[2..])
+		return g.array_result_element(target)
 	}
 	if allow_fixed && g.is_fixed_literal(receiver) {
 		return g.record_literal_element(g.a.child_node(receiver, 0))
@@ -1924,6 +1927,17 @@ fn (g &Generator) array_copy_element(receiver &flat.Node, allow_fixed bool, stat
 		}
 	}
 	return element
+}
+
+fn (g &Generator) array_result_element(target string) ?string {
+	signature := g.signatures[target] or { return none }
+	if signature.decl == flat.empty_node || signature.ambiguous || signature.result_unknown
+		|| !signature.result.starts_with('[]') {
+		return none
+	}
+	decl := g.a.node(signature.decl)
+	if decl.generic_params().len > 0 { return none }
+	return g.type_key_at(decl, signature.result[2..])
 }
 
 // Resolve clone and reverse on dynamic arrays of structs. An empty target

@@ -1856,6 +1856,11 @@ type. If a custom `reverse()` on `[]Draft` returns `[]Entry`, the next call
 uses `clone()` on `[]Entry`. Check the final result's length before reading
 an element when a custom method can change the length.
 
+A call can also start the chain. If `drafts()` returns `[]Draft`,
+`drafts().clone()` uses the custom method on `[]Draft`. The verifier
+uses the declared return type of a known function or method, even when
+it cannot prove how many elements the call returns.
+
 For an immutable local initialized with an array of structs, the verifier
 can use the element type even when it cannot save the fields. For example,
 if an initializer changes a local or the array exceeds 16 elements, a
