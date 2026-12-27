@@ -2644,6 +2644,99 @@ fn unknown() {
 	}
 }
 
+fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	id int
+}
+struct Entries {
+	items []Item = [Item{1}, Item{2}]
+}
+struct Page {
+mut:
+	ids []int
+}
+struct Book {
+	page Entries
+}
+fn copies() {
+	b := Book{}
+	tail := b.page.items[1..].clone()
+	assert tail.len == 1
+	_ = tail.first()
+	_ = b.page.items.last()
+	back := b.page.items[..1].reverse()
+	assert back.len == 1
+	assert b.page.items.len == 2
+}
+fn inspect(p Page) { _ = p.ids.len }
+fn clipped(i int) {
+	p := Page{ids: [1,2,3]}
+	part := p.ids#[1..i]
+	assert part.len <= 3
+	inspect(p)
+	_ = p.ids[2]
+}
+fn suffix(ids []int, i int) {
+	if i < 0 || i >= ids.len { return }
+	p := Page{ids: ids}
+	part := p.ids[i..].clone()
+	assert part.len == ids.len - i
+	_ = part.first()
+	assert p.ids.len == ids.len
+	_ = p.ids[i]
+}
+fn empty() {
+	p := Page{}
+	part := p.ids[..].clone()
+	assert part.len == 0
+	_ = p.ids.last()
+}
+fn clear(mut p Page) { p.ids = []int{} }
+fn changed() {
+	mut p := Page{ids: [1,2]}
+	part := p.ids[1..].clone()
+	clear(mut p)
+	assert part.len == 1
+	_ = p.ids.first()
+}
+fn exposed() {
+	p := Page{ids: [1,2]}
+	mut ptr := unsafe { &p }
+	_ = p.ids[..].clone()
+	ptr.ids = []int{}
+	_ = p.ids.last()
+}
+fn touch(mut ids []int) { if ids.len > 0 { ids[0] = 7 } }
+fn shared() {
+	mut ids := [1,2]
+	p := Page{ids: ids}
+	old := p.ids[0]
+	part := p.ids[1..].clone()
+	touch(mut ids)
+	assert part.len == 1
+	assert p.ids.len == 2
+	assert p.ids[0] == old
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_slices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 11
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['changed array is not empty: p.ids.first()',
+			'empty array is not empty: p.ids.last()', 'exposed array is not empty: p.ids.last()',
+			'shared assertion: assert p.ids[0] == old'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

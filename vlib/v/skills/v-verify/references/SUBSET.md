@@ -915,7 +915,8 @@ the field and its built-in copy both have length `entries.len - i`.
 
 Nested array fields keep separate lengths. Passing the immutable `book`
 by value to `inspect` preserves both lengths. When `Book` omits a page,
-its `ids` use the default declared in `Page`.
+its `ids` use the default declared in `Page`. Cloning a slice preserves
+the original field's length, so the final `last()` is safe.
 
 ```v compile
 module main
@@ -948,6 +949,11 @@ fn main() {
 	assert partial.left.ids.len == 0
 	assert partial.right.ids.len == 3
 	_ = partial.right.ids[2]
+
+	tail := partial.right.ids[1..].clone()
+	assert tail.len == 2
+	assert partial.right.ids.len == 3
+	_ = partial.right.ids.last()
 }
 ```
 

@@ -1869,6 +1869,12 @@ these lengths across calls that receive it by value. Passing its address
 can invalidate them. Shared elements can change even when the length stays
 the same.
 
+Slicing a dynamic array field of an immutable local preserves the
+field's known length. For example, if `book.left.ids` has three elements,
+`tail := book.left.ids[1..].clone()` gives `tail` two elements and
+`book.left.ids.last()` remains safe. A slice can share elements with its
+source, so a write through another name can still change their values.
+
 The initializer can also be a slice. After checking
 `0 <= i && i <= items.len`, the field in `box := Box{ items: items[i..] }`
 has length `items.len - i`. The elements can still be shared with `items`.

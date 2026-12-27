@@ -141,6 +141,8 @@ An override on another array element type or on an alias of the array
 leaves these checks in place.
 For dynamic array fields, including nested fields, built-in copies use
 the field's current length. A custom copy has its own result length.
+Checked and clipped slices of a dynamic array field preserve the original
+field's known length on immutable locals. Shared elements can still change.
 For immutable locals, a known struct element type still selects the copy
 method when an initializer writes to a local or the literal exceeds 16
 elements. Built-in copies preserve the length even when fields are unknown.
