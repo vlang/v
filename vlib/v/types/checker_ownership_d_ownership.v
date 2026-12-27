@@ -6490,6 +6490,8 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 			|| tc.ownership_prescan_returns_value_param_field(fn_node, expr_id)
 			|| tc.ownership_prescan_method_of_call_result(expr_id, local_types)
 			|| (tc.autofree_mode && tc.ownership_fresh_string_conditional(expr_id))
+			|| (tc.autofree_mode
+				&& tc.ownership_prescan_conditional_makes_string(fn_node, expr_id, local_types, true))
 			|| (tc.autofree_mode && tc.ownership_returns_new_string_local(fn_node, expr_id, local_types)) {
 			// A returned call result that already owns its storage carries that
 			// ownership to the caller, who must release it. A literal needs none.
@@ -6883,30 +6885,101 @@ fn (tc &TypeChecker) ownership_string_wraps_fresh_local_buffer(fn_node flat.Node
 	return decls > 0
 }
 
+// ownership_prescan_conditional_makes_string reports an `if` or a `match` whose every branch
+// gives a literal or a new string. The prescan does not know the type that a branch gives a sum
+// type, an interface or an option, so there only a method of another type proves the callee.
+fn (mut tc TypeChecker) ownership_prescan_conditional_makes_string(fn_node flat.Node, id flat.NodeId, local_types map[string]Type, returned bool) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) { return false }
+	node := tc.a.node(clean_id)
+	mut branches := []flat.NodeId{}
+	match node.kind {
+		.if_expr {
+			if node.children_count < 3 { return false }
+			branches << tc.a.child(node, 1)
+			branches << tc.a.child(node, 2)
+		}
+		.match_stmt {
+			if node.children_count < 2 { return false }
+			for i in 1 .. node.children_count {
+				branches << tc.a.child(node, i)
+			}
+		}
+		else {
+			return false
+		}
+	}
+	for branch in branches {
+		tail_id := tc.ownership_unwrap_expr(tc.branch_tail_expr_id(branch))
+		if !tc.valid_node_id(tail_id) { return false }
+		if tc.ownership_prescan_conditional_makes_string(fn_node, tail_id, local_types, returned)
+			|| tc.ownership_fresh_string_branch(tail_id) {
+			continue
+		}
+		tail := tc.a.node(tail_id)
+		// `return if c { '0' } else { s }` gives the caller the string of the local `s`.
+		if returned && tail.kind == .ident
+			&& tc.ownership_returns_new_string_local(fn_node, tail_id, local_types) {
+			continue
+		}
+		if tail.kind == .call {
+			callee := tc.a.child_node(tail, 0)
+			if callee.kind == .selector {
+				info := tc.ownership_prescan_call_info(*tail, local_types) or { return false }
+				if info.params.len == 0 { return false }
+				receiver := unalias_type(unwrap_pointer(unalias_type(info.params[0])))
+				if receiver !is Struct && receiver !is String && receiver !is Primitive
+					&& receiver !is Enum {
+					return false
+				}
+			}
+			if tc.ownership_prescan_method_of_call_result(tail_id, local_types) { continue }
+		}
+		if !tc.ownership_prescan_expr_makes_string(fn_node, tail_id, local_types) { return false }
+	}
+	return true
+}
+
+// ownership_prescan_reads_string_local reports a call of a builtin method of the string local
+// `name` that only reads it: it gives a number or a `bool`, or copies the parts of the string.
+fn (tc &TypeChecker) ownership_prescan_reads_string_local(node flat.Node, name string) bool {
+	if node.children_count == 0 { return false }
+	callee := tc.a.child_node(&node, 0)
+	if callee.kind != .selector || callee.children_count != 1
+		|| !tc.ownership_expr_names_local(tc.a.child(callee, 0), name) {
+		return false
+	}
+	method := 'string.${callee.value}'
+	result := tc.fn_ret_types[method] or { return false }
+	return (result is Primitive || callee.value in ['split', 'clone', 'to_upper', 'to_lower', 'trim',
+		'trim_left', 'trim_right', 'trim_space'])
+		&& tc.ownership_fn_declared_in_builtin(method)
+}
+
 // ownership_returns_new_string_local reports whether `id` names a local that only ever holds
 // new strings, so the function returns new storage. Each value is a copy that -autofree makes
 // of a `string` parameter (`mut p := path`), a literal, or a string that its expression
 // allocates (`s = '${s} ${n}'`). The check of the body finds that too, when it moves the local
 // to the caller, but a caller can be checked first. Every other mention of the local must be
 // one that cannot keep it: see ownership_new_string_local_uses. A `@[manualfree]` body, and a
-// function literal inside one, makes no copy: its local is the caller's own string.
+// function literal inside one, makes no copy of a parameter: such a local is the caller's own
+// string.
 fn (mut tc TypeChecker) ownership_returns_new_string_local(fn_node flat.Node, id flat.NodeId, local_types map[string]Type) bool {
 	value := tc.ownership_unwrap_unsafe_value(id)
 	if !tc.valid_node_id(value) || tc.a.node(value).kind != .ident { return false }
 	// cur_fn_node_id is not set during the prescan.
 	decl_id := flat.NodeId(tc.ownership_state().return_prescan_decl)
-	if fn_node.skip_ownership_drops() || tc.a.node(decl_id).skip_ownership_drops()
-		|| tc.declaration_has_attribute(decl_id, 'manualfree')
-		|| tc.ownership_fn_keeps_value_semantics(fn_node) {
-		return false
-	}
+	if tc.ownership_fn_keeps_value_semantics(fn_node) { return false }
+	copies_params := !fn_node.skip_ownership_drops() && !tc.a.node(decl_id).skip_ownership_drops()
+		&& !tc.declaration_has_attribute(decl_id, 'manualfree')
 	name := tc.a.node(value).value
 	mut params := map[string]bool{}
 	for i in 0 .. fn_node.children_count {
 		child := tc.a.child_node(&fn_node, i)
 		if child.kind != .param { continue }
 		if child.value == name { return false }
-		if !child.is_mut && child.op != .amp && child.typ == flat.source_type_string {
+		if copies_params && !child.is_mut && child.op != .amp
+			&& child.typ == flat.source_type_string {
 			params[child.value] = true
 		}
 	}
@@ -6920,6 +6993,33 @@ fn (mut tc TypeChecker) ownership_returns_new_string_local(fn_node flat.Node, id
 		}
 	}
 	return decls == 1
+}
+
+// ownership_new_string_local_branch_uses is ownership_new_string_local_uses for a returned value. A
+// branch of a returned `if` or `match` can also give the local itself.
+fn (mut tc TypeChecker) ownership_new_string_local_branch_uses(fn_node flat.Node, id flat.NodeId, name string, params map[string]bool, local_types map[string]Type, mut decls int) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) { return true }
+	node := tc.a.node(clean_id)
+	if node.kind !in [.if_expr, .match_stmt, .match_branch, .block, .expr_stmt] {
+		return tc.ownership_new_string_local_uses(fn_node, clean_id, name, params, local_types, mut decls)
+	}
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(node, i)
+		gives_value := if node.kind in [.if_expr, .match_stmt] {
+			i > 0
+		} else {
+			i == node.children_count - 1
+		}
+		if gives_value && tc.ownership_expr_names_local(child_id, name) { continue }
+		ok := if gives_value {
+			tc.ownership_new_string_local_branch_uses(fn_node, child_id, name, params, local_types, mut decls)
+		} else {
+			tc.ownership_new_string_local_uses(fn_node, child_id, name, params, local_types, mut decls)
+		}
+		if !ok { return false }
+	}
+	return true
 }
 
 // ownership_new_string_local_uses checks every mention of `name` below `id`: its one
@@ -6978,9 +7078,21 @@ fn (mut tc TypeChecker) ownership_new_string_local_uses(fn_node flat.Node, id fl
 					return false
 				}
 				if rhs.kind == .ident { return params[rhs.value] }
-				return tc.ownership_prescan_expr_makes_string(fn_node, rhs_id, local_types)
+				return (tc.ownership_prescan_expr_makes_string(fn_node, rhs_id, local_types)
+					|| tc.ownership_prescan_conditional_makes_string(fn_node, rhs_id, local_types, false))
 					&& (rhs.kind == .call
 						|| tc.ownership_new_string_local_uses(fn_node, rhs_id, name, params, local_types, mut decls))
+			}
+		}
+		.call {
+			if tc.ownership_prescan_reads_string_local(*node, name) {
+				for i in 1 .. node.children_count {
+					if !tc.ownership_new_string_local_uses(fn_node, tc.a.child(node, i), name, params, local_types, mut
+						decls) {
+						return false
+					}
+				}
+				return true
 			}
 		}
 		.return_stmt {
@@ -6990,6 +7102,8 @@ fn (mut tc TypeChecker) ownership_new_string_local_uses(fn_node flat.Node, id fl
 					&& tc.a.node(value).value == name {
 					return true
 				}
+				return tc.ownership_new_string_local_branch_uses(fn_node, tc.a.child(node, 0), name, params, local_types, mut
+					decls)
 			}
 		}
 		else {}
@@ -11345,6 +11459,11 @@ fn (mut tc TypeChecker) ownership_prescan_assigned_type(rhs_id flat.NodeId, loca
 	// A struct is typed too, such as `name := t.coll.name()` on an alias field, so
 	// that a returned field of it (`return name.schema`) is known to be a string.
 	if info.return_type is String || unalias_type(info.return_type) is Struct {
+		return info.return_type
+	}
+	// An array of numbers, such as `octets := text.bytes()`, so that the string that
+	// `octets.hex()` returns is known to be new.
+	if info.return_type is Array && info.return_type.elem_type is Primitive {
 		return info.return_type
 	}
 	return typ
