@@ -527,9 +527,11 @@ fn main() {
 }
 "},
 	]
-	for i, result in run_ownership_c_only_cases(cases) {
-		assert result.exit_code == 0, '${cases[i].name}: ${result.output}'
-	}
+	root := os.join_path(ownership_work_dir, 'isolated_fn_literal_frames')
+	main_path := write_ownership_module_cases(root, cases)
+	result := os.exec([ownership_compiler, '-ownership', '-b', 'c', '-o', os.join_path(root, 'out.c'),
+		main_path])
+	assert result.exit_code == 0, result.output
 }
 
 // #34039: the upstream generic anon fn test must also build under -ownership.
@@ -1002,7 +1004,7 @@ fn main() {
 }
 
 fn test_ownership_copied_loan_still_checks_escapes() {
-	mut cases := map[string]string{}
+	mut cases := []OwnershipModuleRejection{}
 	for scenario, body in {
 		'array':   'refs := [t]'
 		'return':  'ref := preserve(t)'
@@ -1010,7 +1012,7 @@ fn test_ownership_copied_loan_still_checks_escapes() {
 	set(mut refs, t)'
 	} {
 		use := if scenario == 'return' { 'ref' } else { 'refs[0]' }
-		cases['copied_loan_${scenario}'] = "
+		cases << OwnershipModuleRejection{'copied_loan_${scenario}', "
 fn preserve(p &string) &string {
 	return p
 }
@@ -1028,12 +1030,9 @@ fn main() {
 	println(*${use})
 	println(other)
 }
-"
+", 'other := conn', 'cannot move `conn` because it is borrowed by `t`'}
 	}
-	for name, result in run_ownership_cases(ownership_compiler, '', cases) {
-		assert result.exit_code != 0, name
-		assert result.output.contains('cannot move `conn` because it is borrowed by `t`'), result.output
-	}
+	check_ownership_rejections('copied_loan_escapes', cases)
 }
 
 fn test_ownership_move_on_call_and_borrowed_call_ok() {
