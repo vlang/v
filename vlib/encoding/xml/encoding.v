@@ -115,7 +115,7 @@ fn write_pretty_dtd_list(mut builder strings.Builder, list []DTDListItem, indent
 				builder.write_string('<!ENTITY ')
 				builder.write_string(item.name)
 				builder.write_string(' "')
-				builder.write_string(item.value)
+				builder.write_string(item.value.replace('"', '&#34;'))
 				builder.write_string('">')
 			}
 			DTDElement {
