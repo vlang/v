@@ -674,3 +674,83 @@ fn test_storage_summary_rejects_wrapped_indirect_callees() {
 		assert t.escape_aggregate_address_sources(call, map[string][]string{}, map[string]string{}) == ['local'], kind.str()
 	}
 }
+
+fn test_fixed_array_element_storage_borrow() {
+	root := os.join_path(os.vtmp_dir(), 'element_borrow_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	main := os.join_path(root, 'main.v')
+	os.write_file(main, 'module main
+fn read_byte(p &u8) string {
+ b := unsafe { p[0] }
+ return if b == 0 { "zero" } else { "nonzero" }
+}
+fn copy_bytes(p &u8, n int) string {
+ mut out := unsafe { malloc_noscan(n + 1) }
+ unsafe {
+  vmemcpy(out, p, n)
+  out[n] = 0
+  return tos(out, n)
+ }
+}
+fn keep_byte(p &u8) &u8 { return unsafe { p } }
+@[noinline]
+fn read_local() string {
+ mut buf := [32768]u8{}
+ return read_byte(unsafe { &buf[0] })
+}
+@[noinline]
+fn copy_local() ?string {
+ mut buf := [32768]u8{}
+ buf[1] = 97
+ return copy_bytes(unsafe { &buf[1] }, 1)
+}
+@[noinline]
+fn retain_local() &u8 {
+ mut buf := [32768]u8{}
+ buf[1] = 98
+ return keep_byte(unsafe { &buf[1] })
+}
+fn main() {
+ assert read_local() == "zero"
+ s := copy_local() or { panic("missing") }
+ assert s == "a"
+ unsafe { s.free() }
+ p := retain_local()
+ assert unsafe { *p } == 98
+}
+')!
+	program := os.join_path(root, 'borrow')
+	run := os.exec([@VEXE, '-cc', @CCOMPILER, '-gc', 'none', '-nocache', '-b', 'c', '-o', program,
+		'run', main])
+	assert run.exit_code == 0, run.output
+	generated := os.read_file('${program}.c')!
+	for name in ['read_local', 'copy_local', 'retain_local'] {
+		body := call_storage_borrow_result_function_body(generated, name)
+		assert body.contains('memdup') == (name == 'retain_local'), '${name}: ${body}'
+	}
+}
+
+fn test_borrowed_fixed_element_preserves_array_payload_aliases() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	ptr := types.Type(types.Pointer{ base_type: types.Type(types.int_) })
+	fixed := types.Type(types.ArrayFixed{ elem_type: types.Type(types.int_), len: 2 })
+	storage_borrow_fixture(mut t, 'borrow', [ptr], [true])
+	buf := t.make_ident('buf')
+	tc.register_synth_type(buf, fixed)
+	element := t.make_index(buf, t.make_ident('i'), flat.source_type_int)
+	tc.register_synth_type(element, types.Type(types.int_))
+	address := t.make_prefix(.amp, element)
+	tc.register_synth_type(address, ptr)
+	call := t.make_call_typed('borrow', [address], flat.source_type_id('&int'))
+	tc.register_synth_type(call, ptr)
+	assert t.escape_aggregate_address_sources(call, {
+		'buf': ['encoded']
+	}, map[string]string{}) == ['encoded']
+	indirect := t.make_ident('indirect')
+	tc.register_synth_type(indirect, types.Type(types.Pointer{ base_type: fixed }))
+	index := t.make_index(indirect, t.make_ident('i'), flat.source_type_int)
+	assert t.escape_storage_borrow_root(index) == none
+}

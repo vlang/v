@@ -352,6 +352,12 @@ fn (mut t Transformer) prescan_fixed_array_borrow_body(c BorrowCandidate) Borrow
 
 fn (mut t Transformer) fixed_array_param_body_borrows(c BorrowCandidate, mut dependencies []BorrowParamRef) bool {
 	fn_node := t.a.node(NodeId(c.decl))
+	// Byte copies may return their destination, but never their source address.
+	if c.index == 1 && fn_node.value in ['vmemcpy', 'vmemmove'] {
+		if decl := t.call_param_types_decl_index[fn_node.value] {
+			if decl.idx == c.decl && decl.module == 'builtin' { return true }
+		}
+	}
 	t.begin_borrow_param_mentions(c, fn_node)
 	mut has_body := false
 	for j in 0 .. fn_node.children_count {
