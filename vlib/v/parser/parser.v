@@ -15019,10 +15019,14 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			if p.tok.is_keyword() {
 				p.record_diagnostic_span('invalid expression: unexpected keyword `${p.tok.str()}`',
 					p.tok_pos, p.tok_end)
-			} else if !p.is_translated && p.tok !in [.eof, .semicolon] {
+			} else if p.tok == .rcbr || p.tok == .comma {
+				p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`',
+					p.tok_pos, p.tok_end)
+			} else if !p.is_translated && p.diagnostics.len == 0
+				&& p.tok !in [.eof, .semicolon] {
 				// Closing delimiters, colons and operators never start an expression,
-				// e.g. `a := :`, `if ) {`, `[==]` or `a[1 +]`. Without this diagnostic
-				// the empty recovery node is emitted as `0` or silently dropped.
+				// e.g. `a := :`, `if ) {`, `[==]` or `a[1 +]`. Only report the first
+				// such error so recovery from an earlier diagnostic stays quiet.
 				p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`',
 					p.tok_pos, p.tok_end)
 			}
@@ -19223,16 +19227,12 @@ fn (mut p Parser) parse_type_name_bytes() string {
 		size_start := p.tok_pos
 		size_node := p.expr(.lowest)
 		size_end := p.tok_pos
-		has_rsbr := p.tok == .rsbr
-		if !has_rsbr {
+		if p.tok != .rsbr && p.diagnostics.len == 0 {
 			p.record_diagnostic('expected `]` to close array type', p.prev_tok_end)
 		}
 		p.check(.rsbr)
 		size_str := p.fixed_array_size_text(size_node, size_start, size_end)
 		elem := p.parse_type_name_bytes()
-		if has_rsbr && elem.len == 0 {
-			p.record_diagnostic('array element type is missing', p.tok_pos)
-		}
 		if packed := p.packed_array_type(size_str, elem, array_start) { return packed }
 		return '[${size_str}]' + elem
 	}

@@ -1,5 +1,22 @@
 module parser
 
+import v.flat
+import v.pref
+
+fn parse_recovery_errors(source string) []Diagnostic {
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('missing_operand_recovery_test.v', source)
+	assert p.diagnostics.len > 0, 'expected a diagnostic for: ${source}'
+	return p.diagnostics
+}
+
+fn parse_recovery_source(source string) &flat.FlatAst {
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('missing_operand_recovery_test.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	return a
+}
+
 // These cases cover the parser recovery cluster where a missing operand or
 // stray closing/operator token was previously swallowed as an empty expression
 // (and later emitted as `0` or invalid C).
@@ -26,7 +43,7 @@ fn test_missing_operand_and_stray_closer_diagnostics() {
 	expected_tokens := [')', ')', ')', ')', ')', ']', ')', ')', ')', '==', '==', ')', ']', '==',
 		'==', ':', ')']
 	for i, source in cases {
-		diags := parse_unit_errors(source)
+		diags := parse_recovery_errors(source)
 		message := 'invalid expression: unexpected token `${expected_tokens[i]}`'
 		assert diags.any(it.message == message), '${source}\n${diags.str()}'
 	}
@@ -52,7 +69,7 @@ fn test_type_and_parameter_recovery_diagnostics() {
 		'cannot use keyword `for` as a variable name',
 	]
 	for i, source in cases {
-		diags := parse_unit_errors(source)
+		diags := parse_recovery_errors(source)
 		assert diags.any(it.message == messages[i]), '${source}\n${diags.str()}'
 	}
 }
@@ -66,6 +83,6 @@ fn test_valid_nearby_syntax_still_parses() {
 		"fn main() {\n\ta := [1, 2]\n\tprintln(a[1], {'a': 2}, '\${a}')\n\tassert a[0] == 1\n\tif a.len == 2 {\n\t\tmatch a[0] {\n\t\t\t1 { println('one') }\n\t\t\telse { println('other') }\n\t\t}\n\t}\n}\n",
 	]
 	for source in sources {
-		_ := parse_unit_source(source)
+		_ := parse_recovery_source(source)
 	}
 }
