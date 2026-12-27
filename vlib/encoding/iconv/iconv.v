@@ -107,28 +107,28 @@ pub fn remove_utf_string_with_bom(src []u8, utf_type string) []u8 {
 	}
 	match encoding_name {
 		'UTF8', 'UTF-8' {
-			if clone.len > 3 {
+			if clone.len >= 3 {
 				if clone[0] == u8(0xEF) && clone[1] == u8(0xBB) && clone[2] == u8(0xBF) {
 					clone.delete_many(0, 3)
 				}
 			}
 		}
 		'UTF16LE', 'UTF-16LE' {
-			if clone.len > 2 {
+			if clone.len >= 2 {
 				if clone[0] == u8(0xFF) && clone[1] == u8(0xFE) {
 					clone.delete_many(0, 2)
 				}
 			}
 		}
 		'UTF16BE', 'UTF-16BE' {
-			if clone.len > 2 {
+			if clone.len >= 2 {
 				if clone[0] == u8(0xFE) && clone[1] == u8(0xFF) {
 					clone.delete_many(0, 2)
 				}
 			}
 		}
 		'UTF32LE', 'UTF-32LE' {
-			if clone.len > 4 {
+			if clone.len >= 4 {
 				if clone[0] == u8(0xFF) && clone[1] == u8(0xFE) && clone[2] == u8(0)
 					&& clone[3] == u8(0) {
 					clone.delete_many(0, 4)
@@ -136,7 +136,7 @@ pub fn remove_utf_string_with_bom(src []u8, utf_type string) []u8 {
 			}
 		}
 		'UTF32BE', 'UTF-32BE' {
-			if clone.len > 4 {
+			if clone.len >= 4 {
 				if clone[0] == u8(0) && clone[1] == u8(0) && clone[2] == u8(0xFE)
 					&& clone[3] == u8(0xFF) {
 					clone.delete_many(0, 4)
@@ -163,7 +163,7 @@ pub fn write_file_encoding(path string, text string, encoding string, bom bool) 
 
 // read_file_encoding reads the file in `path` with `encoding` and returns the contents
 pub fn read_file_encoding(path string, encoding string) !string {
-	encoding_bytes := os.read_file_array[u8](path)
+	encoding_bytes := os.read_bytes(path)!
 	encoding_without_bom_bytes := remove_utf_string_with_bom(encoding_bytes, encoding)
 	return encoding_to_vstring(encoding_without_bom_bytes, encoding)!
 }
