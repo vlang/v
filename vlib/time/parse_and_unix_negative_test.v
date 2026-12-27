@@ -462,6 +462,14 @@ fn test_parse_rejects_feb_29_in_non_leap_year() {
 	assert false, 'February 29th 2023 should not parse'
 }
 
+fn test_parse_rejects_feb_30_in_leap_year_with_correct_message() {
+	time.parse_format('2024-02-30', 'YYYY-MM-DD') or {
+		assert err.msg().contains('February has only 29 days in the given year')
+		return
+	}
+	assert false, 'February 30th 2024 should not parse'
+}
+
 fn test_parse_rejects_april_31() {
 	time.parse('2024-04-31 10:00:00') or {
 		assert err.msg().contains('day must be between 1 and 30')
