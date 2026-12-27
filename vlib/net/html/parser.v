@@ -15,7 +15,6 @@ mut:
 	pending_attribute   string
 	opened_code_type    string
 	line_count          int
-	outside_tag         bool
 	text_after_tag      bool
 	text_after_comment  bool
 	lexeme_builder      strings.Builder = strings.new_builder(100)
@@ -75,7 +74,6 @@ fn (mut parser Parser) init() {
 	parser.tags = []&Tag{}
 	parser.dom.close_tags['/!document'] = true
 	parser.lexical_attributes.current_tag = &Tag{}
-	parser.lexical_attributes.outside_tag = true
 	parser.initialized = true
 }
 
@@ -85,7 +83,6 @@ fn (mut parser Parser) reset_document() {
 		current_tag:    &Tag{}
 		lexeme_builder: strings.new_builder(100)
 		code_tags:      code_tags
-		outside_tag:    true
 	}
 	parser.initialized = false
 	parser.init()
@@ -153,7 +150,6 @@ fn (mut parser Parser) start_tag() {
 	parser.lexical_attributes.lexeme_builder.go_back_to(0)
 	parser.generate_tag()
 	parser.lexical_attributes.open_tag = true
-	parser.lexical_attributes.outside_tag = false
 
 	if parser.lexical_attributes.text_after_tag == true {
 		parser.tags << &Tag{
@@ -317,25 +313,6 @@ pub fn (mut parser Parser) split_parse(data string) {
 			parser.lexical_attributes.pending_lt = true
 		} else {
 			parser.lexical_attributes.lexeme_builder.write_u8(chr)
-		}
-	}
-
-	// If `data` has not tags but has only text.
-	if parser.lexical_attributes.outside_tag && !parser.lexical_attributes.pending_lt {
-		temp_string := parser.lexical_attributes.lexeme_builder.str()
-
-		if parser.tags.len == 0 && temp_string.len > 0 {
-			parser.tags << &Tag{
-				name:         'text'
-				content:      temp_string
-				is_text_node: true
-			}
-		} else if parser.tags.len == 1 {
-			mut tag := parser.tags.first()
-
-			if tag.is_text_node {
-				tag.content += temp_string
-			}
 		}
 	}
 }
