@@ -1,6 +1,7 @@
 module di
 
 import sync
+import time
 
 // test fixtures live in this file so `v test vlib/di/` stays hermetic
 
@@ -539,4 +540,29 @@ fn test_reject_mismatched_module_injection() {
 		return
 	}
 	assert false, 'named injection accepted a different type'
+}
+
+struct TestBox[T] {
+	value T
+}
+
+struct TestList[T] {
+	values []T
+}
+
+struct GenericConsumer {
+mut:
+	box  &TestBox[time.Time]   @[inject]
+	list ?&TestList[time.Time] @[inject]
+}
+
+fn test_qualified_generic_arguments_keep_the_outer_type() {
+	mut c := new_container()
+	c.register[TestBox[time.Time]](.singleton)!
+	c.register[TestList[time.Time]](.singleton)!
+	c.register[GenericConsumer](.singleton)!
+	consumer := c.resolve[GenericConsumer]()!
+	assert consumer.box == c.resolve[TestBox[time.Time]]()!
+	list := consumer.list or { panic('missing optional provider') }
+	assert list == c.resolve[TestList[time.Time]]()!
 }

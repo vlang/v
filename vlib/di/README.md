@@ -35,6 +35,10 @@ fn main() {
 }
 ```
 
+Generic providers use the full type name, including qualified arguments such as
+`Box[time.Time]`. Plain types keep their short tokens. Use explicit names for plain
+types with the same name from different modules.
+
 `@[inject]` resolves by field type name. `@[inject: 'token']`
 resolves by named token. `@[inject: optional]` and `?&T` tolerate
 missing providers (`?&T` becomes `none`, `optional` on `&T` is skipped).

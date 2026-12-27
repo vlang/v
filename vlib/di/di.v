@@ -68,7 +68,12 @@ pub fn new_container() &Container {
 
 // default_token returns the registration token for `T`.
 fn default_token[T]() string {
-	return typeof[T]().name.all_after_last('.')
+	return type_token(typeof[T]().name)
+}
+
+fn type_token(name string) string {
+	// Keep qualified arguments intact and preserve existing short tokens for plain types.
+	return if name.contains('[') { name } else { name.all_after_last('.') }
 }
 
 // type_name_of returns the readable name of a value, used to derive
@@ -437,7 +442,7 @@ pub fn (mut c Container) inject[T](mut instance T) ! {
 				mut token := injection.token
 				is_optional := token == 'optional'
 				if token == '' || is_optional {
-					token = expected.all_after_last('.')
+					token = type_token(expected)
 				}
 				if is_optional {
 					if _ := c.find_provider(token) {
@@ -454,7 +459,7 @@ pub fn (mut c Container) inject[T](mut instance T) ! {
 				expected := injected_type_name(type_name_of(instance.$(field.name)))!
 				mut token := injection.token
 				if token == '' || token == 'optional' {
-					token = expected.all_after_last('.')
+					token = type_token(expected)
 				}
 				if _ := c.find_provider(token) {
 					ptr := c.resolve_typed(token, expected)!
