@@ -75,6 +75,18 @@ fn test_reads_listing_and_info() ! {
 	assert info.contains('"size":11')
 }
 
+fn test_file_uri_authority() ! {
+	local := path_from_uri('file:///srv/a%20b.txt')!
+	assert path_from_uri('file://localhost/srv/a%20b.txt')! == local
+	assert path_from_uri('file://LOCALHOST/srv/a%20b.txt')! == local
+	assert path_from_uri('file:///localhost/srv/a.txt')! == os.join_path(os.path_separator, 'localhost', 'srv', 'a.txt')
+	for uri in ['file://remote/srv/a.txt', 'file://localhost.example/a', 'file://localhost'] {
+		if path := path_from_uri(uri) {
+			assert false, 'unexpected path ${path} for ${uri}'
+		}
+	}
+}
+
 fn test_binary_and_text_resources() ! {
 	root := os.real_path(os.join_path(@DIR, 'testdata', 'files'))
 	text_path := os.join_path(root, 'text.txt')
