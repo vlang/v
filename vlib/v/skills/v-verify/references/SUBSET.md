@@ -77,6 +77,8 @@ keeps its precision in both comparisons and arithmetic. A constant such as
 `const tenth = 0.1` rounds like the literal when compared with an `f32`.
 On the C backend, `const derived = tenth + 0.0` keeps the comparison in `f64`.
 Writing `tenth + 0.0` directly in the comparison rounds the sum to `f32`.
+With `x := f32(0.1)`, `sum := x + derived` rounds the sum to `f32` on storage.
+Use `f64(x + derived)` to retain the sum in `f64`.
 Use `const wide_tenth = f64(0.1)` to keep the comparison in `f64`.
 When searching a named `f32` array for an `f64` field, use
 `f32(s.value)` if you want the field rounded before comparison.
@@ -207,6 +209,10 @@ pub fn check_float_precision() {
 	assert x == tenth
 	assert x != wide_tenth
 	assert x != derived
+	sum := x + derived
+	assert sum == f32(0.2)
+	assert f64(x + derived) == f64(x) + 0.1
+	assert f64(sum) != f64(x + derived)
 	assert x == (tenth + 0.0)
 	assert x - 0.1 == f32(0)
 	assert x - y > 0.0

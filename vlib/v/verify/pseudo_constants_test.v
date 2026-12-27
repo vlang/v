@@ -290,3 +290,104 @@ fn unordered(x f32) {
 		}
 	}
 }
+
+fn test_computed_float_arithmetic_rounds_at_storage() ! {
+	config := pseudo_config() or { return }
+	source := 'const raw = 0.1
+const derived = raw + 0.0
+const wide = f64(raw)
+const typed = wide + 0.0
+const high = 16777217.0
+const large = high * 1.0
+const tiny = 1.0e-50
+const small = -tiny
+fn scale(x f32) f32
+	requires x == 0.0
+	ensures result == 0.0
+{
+	return x / small
+}
+fn add(x f32) f64
+	requires x == 0.1
+	ensures result == f64(x) + 0.1
+{
+	return x + derived
+}
+fn values() {
+	x := f32(0.1)
+	sum := x + derived
+	full := x + typed
+	diff := f32(16777216) - large
+	mut saved := f32(0)
+	saved = (derived + x)
+	product := x * derived
+	assert sum == f32(0.2)
+	assert saved == sum
+	assert full == f64(x) + 0.1
+	assert diff == f32(-1)
+	assert product == f32(f64(x) * 0.1)
+	assert f64(x + derived) == full
+	assert f32(x + derived) == sum
+	assert scale(0) == 0
+}
+fn wrong_sum() {
+	x := f32(0.1)
+	sum := x + derived
+	assert sum == f64(x) + 0.1
+}
+fn wrong_difference() {
+	diff := large - f32(16777216)
+	assert diff == 0.0
+}
+fn wrong_cast() {
+	x := f32(0.1)
+	assert f64(x + derived) == f64(f32(0.2))
+}'
+	for bits in [32, 64] {
+		program := generate_partial('stored.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 11
+		assert program.obligations.filter(it.description.starts_with('postcondition')).len == 2
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}: ${result.detail}'
+			}
+		}
+		failures.sort()
+		assert failures == ['wrong_cast', 'wrong_difference', 'wrong_sum']
+	}
+}
+
+fn test_imported_float_storage_does_not_assume_the_initializers_scope() ! {
+	config := pseudo_config() or { return }
+	program := generate_sources([
+		SourceFile{
+			file:          'amounts/numbers.v'
+			module_name:   'amounts'
+			is_dependency: true
+			source:        'module amounts
+const raw = 0.1
+pub const derived = raw + 0.0'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'amounts': 'amounts'
+			}
+			source:      'import amounts
+const raw = f64(0.1)
+fn check() {
+	x := f32(0.1)
+	sum := x + amounts.derived
+	assert sum == f32(0.2)
+}'
+		},
+	], 64)!
+	assert program.skipped.len == 0
+	assert pseudo_statuses(program, 'check', config)! == [.disproved]
+}

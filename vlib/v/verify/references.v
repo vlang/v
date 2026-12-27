@@ -121,8 +121,13 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 			}
 		}
 	}
-	value := if node.kind == .decl_assign {
+	value := if node.kind == .decl_assign && expr.kind == .sizeof_expr {
 		g.size_or_value(id, mut state)!
+	} else if node.kind == .decl_assign {
+		g.expression_for_storage(id, .opaque, mut state)!
+	} else if node.op == .assign {
+		target := state.bindings[g.a.child_node(node, 0).value].value.typ
+		g.expression_for_storage(id, if target.is_float() { target } else { Scalar.void }, mut state)!
 	} else {
 		g.expression(id, mut state)!
 	}

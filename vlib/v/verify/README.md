@@ -22,6 +22,8 @@ variable widens the operation. The verifier follows named decimal constants and 
 aliases, including imported constants, and distinguishes explicit `f64` initializers.
 Comparisons and divisor checks also account for computed constants such as
 `const derived = tenth + 0.0` that keep their `f64` precision on the C backend.
+For arithmetic with these constants, a direct assignment, return or cast to `f32`
+rounds the result after the operation.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,
