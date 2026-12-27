@@ -54,6 +54,7 @@ fn run_attempt(args []string, started time.StopWatch, timeout time.Duration) int
 			timed_out = true
 			break
 		}
+		retrytty.follow_stop(child.pid, terminal)
 		time.sleep(time.millisecond)
 	}
 	child.wait()

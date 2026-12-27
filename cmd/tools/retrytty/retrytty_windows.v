@@ -8,3 +8,7 @@ pub fn handoff(_ int) int {
 // restore is unnecessary on Windows.
 pub fn restore(_ int, _ int) {
 }
+
+// follow_stop is unnecessary on Windows.
+pub fn follow_stop(_ int, _ int) {
+}

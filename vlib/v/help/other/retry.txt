@@ -13,7 +13,10 @@ Options:
   -r, --retries <int>       Maximum number of attempts. Minimum: 1. Default: 10.
 
 The timeout covers all attempts and delays. On timeout, retry stops the
-running command and its process group or Windows job.
+running command and its process group or Windows job. In a Unix shell
+with job control, use Ctrl+Z to suspend the foreground command and
+retry together, then fg to resume them. The timeout keeps counting
+while the job is suspended.
 
 The compiled vretry tool can also be run directly with the same options and command:
     vretry -r 1 -- PROGRAM ARGUMENT
