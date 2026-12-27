@@ -423,6 +423,7 @@ const hidden = 0.8
 const count = 24
 const whole = 0.8
 const computed = 0.2 + 0.6
+const unresolved = hidden + 0.1
 const repeated = 0.8
 $if extra ? {
 	const conditional = 0.8
@@ -454,6 +455,8 @@ pub const counted = count
 pub const mixed = count + 0.0
 const computed = 0.1
 pub const expression = computed
+const unresolved = 0.1
+pub const indirect_sum = unresolved
 const repeated = 0.1
 pub const duplicate = repeated
 const conditional = 0.1
@@ -493,10 +496,13 @@ fn builtin_literals() {
 	assert mixed > f64(0.2)
 	assert narrow == 0.2
 	assert wide > 0.2
+	assert x + a.expression == 0.2
+	sum := x + a.expression
+	assert sum == 0.2
 }
 fn unavailable() {
 	x := f32(0.1)
-	assert x + a.expression == 0.2
+	assert x + a.indirect_sum == 0.2
 	assert x + a.duplicate == 0.2
 	assert x + a.optional == 0.2
 }
@@ -521,10 +527,99 @@ fn wrong_storage() {
 		statuses := pseudo_statuses(program, 'compare', config)!
 		assert statuses.len == 8 && statuses.all(it == .proved), statuses.str()
 		literals := pseudo_statuses(program, 'builtin_literals', config)!
-		assert literals.len == 7 && literals.all(it == .proved), literals.str()
+		assert literals.len == 9 && literals.all(it == .proved), literals.str()
 		unavailable := pseudo_statuses(program, 'unavailable', config)!
 		assert unavailable.len == 3 && unavailable.all(it == .disproved), unavailable.str()
 		for name in ['wrong_scope', 'wrong_builtin', 'wrong_storage'] {
+			assert pseudo_statuses(program, name, config)! == [.disproved], name
+		}
+	}
+}
+
+fn test_imported_float_alias_with_integer_and_typed_initializers() ! {
+	config := pseudo_config() or { return }
+	sources := [
+		SourceFile{
+			file:            'builtin/values.v'
+			module_name:     'builtin'
+			signatures_only: true
+			source:          'module builtin
+const mask = u32(255)
+const block_size = 64 * 1024
+const offset = -3
+const capacity = 1 << 4
+const scale = 0.8
+const shadowed = u32(23)'
+		},
+		SourceFile{
+			file:          'amounts/values.v'
+			module_name:   'amounts'
+			is_dependency: true
+			source:        'module amounts
+const mask = 0.1
+const block_size = 0.1
+const offset = 0.1
+const capacity = 0.1
+const shadowed = 0.1
+const scale = 3
+pub const factor = scale
+pub const copied = mask
+pub const product = block_size
+pub const signed_sum = offset + 0.0
+pub const typed_sum = mask + 0.0
+pub const shifted_sum = capacity + 0.0
+pub const collision = shadowed'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'a': 'amounts'
+			}
+			source:      'import amounts as a
+const shadowed = f64(0.3)
+const scale = f64(0.7)
+fn check() {
+	x := f32(0.1)
+	assert x + a.copied > 0.2
+	assert 0.2 < a.product + x
+	narrow := x + a.signed_sum
+	wide := x + a.typed_sum
+	shifted := x + a.shifted_sum
+	assert narrow == 0.2
+	assert wide > 0.2
+	assert shifted > 0.2
+}
+fn wrong_mixed() {
+	x := f32(0.1)
+	sum := x + a.signed_sum
+	assert sum > 0.2
+}
+fn wrong_comparison() {
+	x := f32(0.1)
+	assert x + a.collision > 0.2
+}
+fn wrong_storage() {
+	x := f32(0.1)
+	sum := x + a.collision
+	assert sum > 0.2
+}
+fn wrong_division() {
+	v := a.factor
+	assert v / 2 == 1
+}
+fn wrong_copy() {
+	v := a.collision
+	assert v > 0.0
+}'
+		},
+	]
+	for bits in [32, 64] {
+		program := generate_sources(sources, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		statuses := pseudo_statuses(program, 'check', config)!
+		assert statuses.len == 5 && statuses.all(it == .proved), statuses.str()
+		for name in ['wrong_mixed', 'wrong_comparison', 'wrong_storage', 'wrong_copy', 'wrong_division'] {
 			assert pseudo_statuses(program, name, config)! == [.disproved], name
 		}
 	}

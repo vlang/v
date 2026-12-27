@@ -34,9 +34,11 @@ imports from `main` when each import along the path is unconditional.
 For an imported alias such as `pub const copied = unit`, the verifier reads
 the value in the declaring module and looks up `unit` in the module containing
 the comparison to determine its precision. If the lookup reaches a builtin
-constant, a unique, unconditional decimal or integer literal in a signature-only
-file can determine the comparison and local storage precision. The verifier
-does not evaluate the builtin constant.
+constant, the verifier classifies literal arithmetic, casts and shifts from
+signature-only files without evaluating the builtin value. An integer literal
+can combine with a decimal to keep the inferred local in `f32`. Casts and shifts
+break that rule. When `main` shadows a builtin, another module's alias can
+inherit the builtin type. The verifier leaves ambiguous initializers opaque.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,
