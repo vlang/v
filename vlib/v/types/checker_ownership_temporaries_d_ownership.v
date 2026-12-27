@@ -2796,13 +2796,18 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 					return tc.ownership_fn_declared_in_builtin('string.clone')
 				}
 				// A clone of an array of scalars (or of structs that own nothing)
-				// copies all of its storage. The clone of other arrays can share
-				// the storage of the elements.
+				// copies all of its storage. A clone of an array of values that own
+				// storage, such as strings, also copies each element. Pointers in the
+				// elements can still share storage.
 				clean := unalias_type(typ)
 				if resolved_name == 'array.clone' && clean is Array {
+					mut seen := map[u32]bool{}
 					return (ownership_type_has_no_storage(*clean.elem_type)
 						|| (unalias_type(*clean.elem_type) is Struct
-							&& !tc.ownership_type_requires_destruction(*clean.elem_type)))
+							&& !tc.ownership_type_requires_destruction(*clean.elem_type))
+						|| (tc.ownership_type_requires_destruction(*clean.elem_type)
+							&& tc.ownership_default_clone_missing_method(*clean.elem_type) == none
+							&& tc.ownership_copy_has_independent_storage(*clean.elem_type, mut seen)))
 						&& tc.ownership_fn_declared_in_builtin('array.clone')
 				}
 			}
