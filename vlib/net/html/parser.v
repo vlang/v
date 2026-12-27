@@ -5,20 +5,20 @@ import strings
 
 struct LexicalAttributes {
 mut:
-	current_tag        &Tag = unsafe { nil }
-	open_tag           bool
-	open_code          bool
-	open_string        int
-	open_comment       bool
-	is_attribute       bool
-	pending_attribute  string
-	opened_code_type   string
-	line_count         int
-	outside_tag        bool
-	text_after_tag     bool
-	text_after_comment bool
-	lexeme_builder     strings.Builder = strings.new_builder(100)
-	code_tags          map[string]bool = {
+	current_tag         &Tag = unsafe { nil }
+	open_tag            bool
+	open_code           bool
+	open_string         int
+	open_comment        bool
+	duplicate_attribute bool
+	pending_attribute   string
+	opened_code_type    string
+	line_count          int
+	outside_tag         bool
+	text_after_tag      bool
+	text_after_comment  bool
+	lexeme_builder      strings.Builder = strings.new_builder(100)
+	code_tags           map[string]bool = {
 		'script': true
 		'style':  true
 	}
@@ -128,8 +128,20 @@ fn (mut parser Parser) generate_tag() {
 	parser.lexical_attributes.current_tag = &Tag{}
 }
 
+fn (mut parser Parser) begin_attribute(name string) {
+	parser.lexical_attributes.duplicate_attribute = name in parser.lexical_attributes.current_tag.attributes
+	if !parser.lexical_attributes.duplicate_attribute {
+		parser.lexical_attributes.current_tag.attributes[name] = ''
+	}
+}
+
 fn (mut parser Parser) set_attribute_value(value string) {
 	name := parser.lexical_attributes.current_tag.last_attribute
+	if parser.lexical_attributes.duplicate_attribute {
+		parser.lexical_attributes.current_tag.last_attribute = ''
+		parser.lexical_attributes.pending_attribute = ''
+		return
+	}
 	parser.lexical_attributes.current_tag.attributes[name] = value
 	if name == 'class' {
 		for class_name in value.split_any('\t\r\n \f') {
@@ -202,7 +214,7 @@ pub fn (mut parser Parser) split_parse(data string) {
 				if parser.lexical_attributes.current_tag.last_attribute != '' {
 					parser.set_attribute_value(temp_lexeme.substr(1, temp_lexeme.len - 1))
 				} else {
-					parser.lexical_attributes.current_tag.attributes[temp_lexeme.to_lower()] = ''
+					parser.begin_attribute(temp_lexeme.to_lower())
 					// parser.print_debug(temp_lexeme)
 				}
 				parser.lexical_attributes.lexeme_builder.go_back_to(0)
@@ -226,12 +238,12 @@ pub fn (mut parser Parser) split_parse(data string) {
 				}
 				*/
 				if parser.lexical_attributes.current_tag.name == '' {
-					parser.lexical_attributes.current_tag.name = complete_lexeme.to_lower()
+					parser.lexical_attributes.current_tag.name = complete_lexeme.trim_string_right('/').to_lower()
 					parser.lexical_attributes.current_tag.is_element_node = !complete_lexeme.starts_with('/')
 				} else if parser.lexical_attributes.current_tag.last_attribute != '' {
 					parser.set_attribute_value(complete_lexeme)
 				} else if complete_lexeme != '' && complete_lexeme != '/' {
-					parser.lexical_attributes.current_tag.attributes[complete_lexeme.to_lower()] = ''
+					parser.begin_attribute(complete_lexeme.to_lower())
 				}
 				parser.lexical_attributes.pending_attribute = ''
 				parser.lexical_attributes.open_tag = false
@@ -262,13 +274,13 @@ pub fn (mut parser Parser) split_parse(data string) {
 						parser.lexical_attributes.pending_attribute
 					}
 					if name != '' {
-						parser.lexical_attributes.current_tag.attributes[name] = ''
+						if complete_lexeme != '' { parser.begin_attribute(name) }
 						parser.lexical_attributes.current_tag.last_attribute = name
 					}
 					parser.lexical_attributes.pending_attribute = ''
 				} else if complete_lexeme != '' {
 					name := complete_lexeme.to_lower()
-					parser.lexical_attributes.current_tag.attributes[name] = ''
+					parser.begin_attribute(name)
 					parser.lexical_attributes.pending_attribute = name
 				}
 				parser.lexical_attributes.lexeme_builder.go_back_to(0)
