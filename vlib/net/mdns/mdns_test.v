@@ -90,7 +90,7 @@ fn test_browse_finds_service() ! {
 	})!
 	port := responder.port()
 	responder.add_service(Service{
-		instance:  'Unit-Test'
+		instance:  r'Unit.Test\desk'
 		kind:      '_test._tcp'
 		host:      'test-host'
 		port:      8080
@@ -110,7 +110,7 @@ fn test_browse_finds_service() ! {
 	})!
 	assert found.len == 1, '${found}'
 	service := found[0]
-	assert service.instance == 'Unit-Test'
+	assert service.instance == r'Unit.Test\desk'
 	assert service.kind == '_test._tcp'
 	assert service.host == 'test-host.local.'
 	assert service.port == 8080
@@ -153,4 +153,17 @@ fn test_service_cache_flush_only_on_unique_records() ! {
 	for record in records[1..] {
 		assert record.cls == (class_in | cache_flush_bit)
 	}
+}
+
+fn test_dotted_instance_is_one_label() ! {
+	instance := r'Printer.1\Office'
+	service := Service{ instance: instance, kind: '_printer._tcp', host: 'test', port: 80 }
+	records := service.records()!
+	packet := Message{ answers: records }.encode()!
+	decoded := decode(packet)!
+	data := decoded.answers[0].data
+	assert data[0] == instance.len
+	assert data[1..1 + instance.len].bytestr() == instance
+	assert decoded.answers[0].ptr_target()! == decoded.answers[1].name
+	assert decoded.answers[1].name == decoded.answers[2].name
 }
