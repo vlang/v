@@ -6685,6 +6685,10 @@ fn (mut tc TypeChecker) check_cast_to_string(id flat.NodeId, node flat.Node, chi
 	}
 	expr := tc.source_text_for_node(child_id)
 	clean_actual := unalias_type(actual)
+	if clean_actual is Rune {
+		tc.record_error_at(.assignment_mismatch, 'cannot cast `rune` to string, use `.str()` instead.', id, node.pos)
+		return true
+	}
 	if clean_actual is Primitive {
 		if clean_actual.props.has(.boolean) || clean_actual.props.has(.integer)
 			|| clean_actual.props.has(.float) {

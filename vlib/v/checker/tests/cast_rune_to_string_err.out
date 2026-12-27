@@ -1,0 +1,19 @@
+vlib/v/checker/tests/cast_rune_to_string_err.vv:2:10: error: cannot cast `rune` to string, use `.str()` instead.
+    1 | fn main() {
+    2 |     println(string(`a`))
+      |             ~~~~~~~~~~~
+    3 |     r := `界`
+    4 |     println(string(r))
+vlib/v/checker/tests/cast_rune_to_string_err.vv:4:10: error: cannot cast `rune` to string, use `.str()` instead.
+    2 |     println(string(`a`))
+    3 |     r := `界`
+    4 |     println(string(r))
+      |             ~~~~~~~~~
+    5 |     println(?string(r))
+    6 | }
+vlib/v/checker/tests/cast_rune_to_string_err.vv:5:10: error: cannot cast `rune` to string, use `.str()` instead.
+    3 |     r := `界`
+    4 |     println(string(r))
+    5 |     println(?string(r))
+      |             ~~~~~~~~~~
+    6 | }
