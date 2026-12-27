@@ -648,3 +648,8 @@ fn test_implicit_table_cell_and_row_closures() {
 	assert doc.get_tags(name: 'tr').map(it.text()) == ['12', '3']
 	assert doc.get_tags(name: 'td').map(it.text()) == ['1', '2', '3']
 }
+
+fn test_text_after_processing_instruction() {
+	doc := parse('<p>one<?pi?>two</p>')
+	assert doc.get_root().text() == 'onetwo'
+}
