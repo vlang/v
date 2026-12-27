@@ -642,17 +642,26 @@ fn create_ref_link(s string) string {
 	mut result := ''
 	heading := s.trim_space()
 	mut label := false
-	mut in_code := false
+	mut code_ticks := 0
 	mut skip_until := 0
 	for i, c in heading {
 		if i < skip_until {
 			continue
 		}
 		if c == `\`` {
-			in_code = !in_code
-		} else if !in_code && c == `[` {
+			skip_until = i + 1
+			for skip_until < heading.len && heading[skip_until] == `\`` {
+				skip_until++
+			}
+			ticks := skip_until - i
+			if code_ticks == 0 {
+				code_ticks = ticks
+			} else if code_ticks == ticks {
+				code_ticks = 0
+			}
+		} else if code_ticks == 0 && c == `[` {
 			label = true
-		} else if !in_code && label && c == `]` {
+		} else if code_ticks == 0 && label && c == `]` {
 			label = false
 			// Keep the link text but omit the destination, including balanced parentheses.
 			if i + 1 < heading.len && heading[i + 1] == `(` {

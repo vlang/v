@@ -88,9 +88,12 @@ fn test_check_md_heading_anchors() {
 ## Usage
 ## See [the docs](https://vlang.io) and [more](guide_(v).md)
 ## Literal `[x](y)`
+## Double ``[x](y)``
+## Mixed ``a`[x](y)`` [z](url)
 
 [a](#usage) [b](#usage-1) [c](#usage-1-1) [d](#usage-2)
 [e](#see-the-docs-and-more) [f](#literal-xy)
+[g](#double-xy) [h](#mixed-axy-z)
 ')!
 	doc_workflow_run('check-md', path)
 	os.write_file(path, '## Usage\n## Usage\n\n[missing](#usage-2)\n')!
