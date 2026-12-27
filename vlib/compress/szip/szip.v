@@ -688,7 +688,8 @@ pub fn (mut z Zip) open_entry_by_index(index int) ! {
 	z.current = index
 }
 
-// open_entry finds a name case-insensitively when reading, or appends a new writable entry.
+// open_entry prefers an exact name when reading, falling back to the first
+// case-insensitive match. In write or append mode it adds a new entry.
 pub fn (mut z Zip) open_entry(name string) ! {
 	z.current = -1
 	normalized := name.replace('\\', '/')
@@ -717,7 +718,14 @@ pub fn (mut z Zip) open_entry(name string) ! {
 		return
 	}
 	for i, e in z.entries {
-		if e.name.to_lower() == normalized.to_lower() {
+		if e.name == normalized {
+			z.current = i
+			return
+		}
+	}
+	lower := normalized.to_lower()
+	for i, e in z.entries {
+		if e.name.to_lower() == lower {
 			z.current = i
 			return
 		}
@@ -1397,7 +1405,8 @@ pub fn zip_files(path_to_file []string, path_to_export_zip string) ! {
 }
 
 // zip_folder archives a directory, keeping modification times and
-// permissions, optionally omitting empty folders.
+// permissions, optionally omitting empty folders. It rejects symbolic links
+// to directories encountered while listing the source tree.
 pub fn zip_folder(folder string, zip_file string, opt ZipFolderOptions) ! {
 	path := folder.trim_right(os.path_separator)
 	if !os.is_dir(path) {
@@ -1410,7 +1419,10 @@ pub fn zip_folder(folder string, zip_file string, opt ZipFolderOptions) ! {
 		for name in os.ls(current)! {
 			entry := os.join_path(current, name)
 			files << entry
-			if os.is_dir(entry) && !os.is_link(entry) {
+			if os.is_dir(entry) {
+				if os.is_link(entry) {
+					return error('szip: cannot archive directory link `${entry}`')
+				}
 				pending << entry
 			}
 		}
