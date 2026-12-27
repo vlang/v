@@ -1684,6 +1684,8 @@ pub mut:
 	smartcasts                    map[string]Type
 	enum_match_narrowings         map[string]EnumMatchNarrowing
 	ownership                     &OwnershipState = unsafe { nil }
+	// ownership_suppressed_checks is not in the ownership state: transform workers share that.
+	ownership_suppressed_checks   int
 	ownership_return_item_by_name map[string]int
 	ownership_return_edges        []u64
 	ownership_return_current_item int = -1

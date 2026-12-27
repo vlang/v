@@ -1747,7 +1747,7 @@ fn (mut tc TypeChecker) ownership_state() &OwnershipState {
 }
 
 fn (tc &TypeChecker) ownership_checks_suppressed() bool {
-	return tc.ownership != unsafe { nil }
+	return tc.ownership_suppressed_checks > 0 || tc.ownership != unsafe { nil }
 		&& (tc.ownership.suppressed_checks > 0 || tc.ownership.library_body_depth > 0)
 }
 
@@ -1860,15 +1860,28 @@ fn (tc &TypeChecker) ownership_effects_disabled() bool {
 		|| (tc.ownership != unsafe { nil } && !tc.ownership.path_active)
 }
 
+// ownership_query_call_info resolves a call for an ownership query. The transform stage also makes
+// these queries, after the check stage reported the errors. The parameters and locals of the
+// function are not in scope then, so a repeated check of an argument must not report them.
+fn (mut tc TypeChecker) ownership_query_call_info(id flat.NodeId, node flat.Node) ?CallInfo {
+	if tc.fn_context.node_id >= 0 { return tc.resolve_call_info(id, node) }
+	// The transform workers share the ownership state, so the check must not change it.
+	tc.ownership_begin_suppressed_checks()
+	info := tc.constraint_walk_call_info(id, node) or {
+		tc.ownership_end_suppressed_checks()
+		return none
+	}
+	tc.ownership_end_suppressed_checks()
+	return info
+}
+
 fn (mut tc TypeChecker) ownership_begin_suppressed_checks() {
-	mut st := tc.ownership_state()
-	st.suppressed_checks++
+	tc.ownership_suppressed_checks++
 }
 
 fn (mut tc TypeChecker) ownership_end_suppressed_checks() {
-	mut st := tc.ownership_state()
-	if st.suppressed_checks > 0 {
-		st.suppressed_checks--
+	if tc.ownership_suppressed_checks > 0 {
+		tc.ownership_suppressed_checks--
 	}
 }
 
@@ -17577,7 +17590,7 @@ fn (mut tc TypeChecker) ownership_autofree_detach_spawn_args(spawn_id flat.NodeI
 		|| tc.ownership_cur_fn_is_manualfree() || call.children_count == 0 {
 		return
 	}
-	info := tc.resolve_call_info(call_id, call) or { CallInfo{} }
+	info := tc.ownership_query_call_info(call_id, call) or { CallInfo{} }
 	discarded := tc.direct_parent_kind(spawn_id) in [.expr_stmt, .block, .fn_decl]
 	if info.has_receiver && info.params.len > 0 && unalias_type(info.params[0]) !is Pointer
 		&& !call_param_is_shared(info, 0) {
@@ -21211,7 +21224,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 		return
 	}
 	if tc.ownership != unsafe { nil } && tc.ownership.library_body_depth > 0 {
-		if tc.ownership.suppressed_checks == 0 {
+		if tc.ownership_suppressed_checks == 0 && tc.ownership.suppressed_checks == 0 {
 			tc.ownership_copy_library_call_args(id, node, info)
 		}
 		return
@@ -22821,7 +22834,7 @@ fn (mut tc TypeChecker) ownership_mark_return_param_descendants_from_call(lhs_na
 	if slot_idx == 0 && (unalias_type(sum_escape_success_type(result_type)) is Interface
 		|| (tc.ownership_state().interface_lifetime_returns.len > 0
 			&& tc.a.child_node(&node, 0).kind in [.selector, .index])) {
-		if info := tc.resolve_call_info(call_id, node) {
+		if info := tc.ownership_query_call_info(call_id, node) {
 			for source in tc.ownership_interface_return_loans(info) {
 				if !source.boxed_borrow {
 					continue
@@ -23189,7 +23202,7 @@ fn (mut tc TypeChecker) ownership_mark_return_projection_from_call(lhs_name stri
 fn (mut tc TypeChecker) ownership_mark_return_projection_from_call_suffix(lhs_name string, call_id flat.NodeId, projection_suffix string, pos flat.NodeId) bool {
 	call_node := tc.a.nodes[int(call_id)]
 	mut fn_name := tc.ownership_call_name(call_id)
-	if info := tc.resolve_call_info(call_id, call_node) {
+	if info := tc.ownership_query_call_info(call_id, call_node) {
 		if info.name.len > 0 {
 			fn_name = info.name
 		}
@@ -23540,7 +23553,7 @@ fn (mut tc TypeChecker) ownership_mark_borrow_from_call_return(lhs_name string, 
 	if node.kind != .call {
 		return false
 	}
-	info := tc.resolve_call_info(call_id, node) or { return false }
+	info := tc.ownership_query_call_info(call_id, node) or { return false }
 	return_type := tc.resolve_type(call_id)
 	if info.return_type !is Pointer && return_type !is Pointer {
 		return false
@@ -23656,7 +23669,7 @@ fn (mut tc TypeChecker) ownership_mark_from_return_param(lhs_name string, call_i
 }
 
 fn (mut tc TypeChecker) ownership_call_arg_for_return_param(call_id flat.NodeId, node flat.Node, param_idx int) ?flat.NodeId {
-	info := tc.resolve_call_info(call_id, node) or {
+	info := tc.ownership_query_call_info(call_id, node) or {
 		arg_child_idx := param_idx + 1
 		if arg_child_idx < node.children_count {
 			return tc.call_arg_value(tc.a.child(&node, arg_child_idx))
@@ -23667,7 +23680,7 @@ fn (mut tc TypeChecker) ownership_call_arg_for_return_param(call_id flat.NodeId,
 }
 
 fn (mut tc TypeChecker) ownership_call_arg_for_return_param_source(call_id flat.NodeId, node flat.Node, param_idx int, source_suffix string) ?OwnershipReturnParamArg {
-	info := tc.resolve_call_info(call_id, node) or {
+	info := tc.ownership_query_call_info(call_id, node) or {
 		arg_child_idx := param_idx + 1
 		if arg_child_idx < node.children_count {
 			return OwnershipReturnParamArg{
@@ -23879,7 +23892,7 @@ fn (mut tc TypeChecker) ownership_string_range_source_is_temporary(id flat.NodeI
 		fn_node := tc.a.child_node(node, 0)
 		if fn_node.kind == .selector && fn_node.value == 'substr_unsafe'
 			&& fn_node.children_count > 0 {
-			if info := tc.resolve_call_info(clean_id, *node) {
+			if info := tc.ownership_query_call_info(clean_id, *node) {
 				if info.name == 'string.substr_unsafe'
 					&& tc.ownership_fn_declared_in_builtin(info.name) {
 					return tc.ownership_string_range_source_is_temporary(tc.a.child(fn_node, 0))
@@ -24550,7 +24563,7 @@ pub fn (mut tc TypeChecker) ownership_call_result_source_args(id flat.NodeId) []
 	if node.kind != .call {
 		return []flat.NodeId{}
 	}
-	info := tc.resolve_call_info(call_id, node) or { return []flat.NodeId{} }
+	info := tc.ownership_query_call_info(call_id, node) or { return []flat.NodeId{} }
 	return tc.ownership_call_result_source_args_with_info(projection, node, info)
 }
 
@@ -24617,7 +24630,7 @@ pub fn (mut tc TypeChecker) ownership_call_result_sources(id flat.NodeId) []Owne
 	if node.kind != .call {
 		return []OwnershipCallResultSource{}
 	}
-	info := tc.resolve_call_info(call_id, node) or { return []OwnershipCallResultSource{} }
+	info := tc.ownership_query_call_info(call_id, node) or { return []OwnershipCallResultSource{} }
 	call_name := if info.name.len > 0 { info.name } else { tc.ownership_call_name(call_id) }
 	is_multi_return := tc.resolve_type(call_id) is MultiReturn
 	mut result := []OwnershipCallResultSource{}
@@ -26761,7 +26774,7 @@ fn (mut tc TypeChecker) ownership_string_view_source_id(id flat.NodeId, mut visi
 		if fn_node.kind == .selector && fn_node.value == 'substr_unsafe'
 			&& fn_node.children_count > 0
 			&& unalias_type(unwrap_all_pointers(tc.resolve_type(tc.a.child(fn_node, 0)))) is String {
-			if info := tc.resolve_call_info(clean_id, node) {
+			if info := tc.ownership_query_call_info(clean_id, node) {
 				if info.name == 'string.substr_unsafe'
 					&& tc.ownership_fn_declared_in_builtin(info.name) {
 					return clean_id
