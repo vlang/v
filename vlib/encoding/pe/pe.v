@@ -177,10 +177,11 @@ pub fn (f &File) directory(kind DirectoryKind) ?DataDirectory {
 }
 
 // section_for_rva returns the section that maps `rva`, if any.
+// A zero virtual size uses the section's raw size for the lookup.
 pub fn (f &File) section_for_rva(rva u32) ?Section {
 	for s in f.sections {
-		if u64(rva) >= u64(s.virtual_address)
-			&& u64(rva) < u64(s.virtual_address) + u64(s.virtual_size) {
+		size := if s.virtual_size == 0 { s.raw_size } else { s.virtual_size }
+		if u64(rva) >= u64(s.virtual_address) && u64(rva) < u64(s.virtual_address) + u64(size) {
 			return s
 		}
 	}

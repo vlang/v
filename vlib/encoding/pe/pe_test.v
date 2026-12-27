@@ -249,3 +249,16 @@ fn test_rejects_malformed_images() {
 	truncated_sections := minimal_pe(true)[..0x150]
 	assert parse_error(truncated_sections) == 'pe: section table exceeds the file'
 }
+
+fn test_section_with_zero_virtual_size_uses_raw_size() {
+	for is_64 in [false, true] {
+		mut data := minimal_pe(is_64)
+		second := pe_offset + 24 + int(read_u16(data, pe_offset + 20)!) + 40
+		set_u32(mut data, second + 8, 0)
+		f := parse_bytes(data)!
+		assert f.sections[1].virtual_size == 0
+		assert f.section_for_rva(0x1100)?.name == '.rdata'
+		assert f.rva_to_offset(0x117f)! == 0x47f
+		assert f.section_for_rva(0x1180) == none
+	}
+}
