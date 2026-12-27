@@ -592,6 +592,8 @@ struct HeaderPair {
 
 const block_header_pairs = [
 	HeaderPair{`0`, .file},
+	HeaderPair{0, .legacy_file},
+	HeaderPair{`x`, .extended},
 	HeaderPair{`1`, .hard_link},
 	HeaderPair{`2`, .sym_link},
 	HeaderPair{`3`, .char_dev},
@@ -614,9 +616,7 @@ fn test_block_header_from_round_trips_every_known_byte() {
 }
 
 fn test_block_header_from_rejects_unknown_bytes() {
-	// A NUL byte is what a data block carries at offset 156, which is why an
-	// unknown typeflag has to be tolerated.
-	for raw in [u8(0), `7`, `9`, `a`, `x`, `z`, 255]! {
+	for raw in [u8(`7`), `9`, `a`, `z`, 255]! {
 		mut failed := false
 		BlockHeader.from(raw) or { failed = true }
 		assert failed, 'BlockHeader.from(${raw}) should fail'
@@ -1008,10 +1008,8 @@ pub fn test_synthetic_archive_with_special_block_types() {
 }
 
 pub fn test_synthetic_archive_with_an_unknown_typeflag() {
-	// NOTE: an unknown typeflag leaves state at header, so the data block that
-	// follows is read as another header instead of as payload. Pinned as-is.
 	res := sb_read([
-		sb_header('weird', `x`, 7),
+		sb_header('weird', `Z`, 7),
 		sb_data('payload'),
 		sb_blank,
 		sb_blank,
@@ -1022,7 +1020,6 @@ pub fn test_synthetic_archive_with_an_unknown_typeflag() {
 	assert res.files.len == 0, 'files ${res.files.len}'
 	assert res.others == [
 		'block:1 special:unknown size:7',
-		'block:2 special:unknown size:0',
 		'block:3 special:blank_1 continue',
 		'block:4 special:blank_2 end_archive',
 	], 'others ${res.others}'
@@ -1131,4 +1128,43 @@ pub fn test_synthetic_archive_stops_early_on_request() {
 	assert reader.files.len == 1, 'files ${reader.files.len}'
 	assert reader.files['a.txt'] == u64(1)
 	assert 'b.txt' !in reader.files, 'reading must stop after the first file'
+}
+
+fn test_extended_tar_headers() ! {
+	path := 'a'.repeat(550)
+	pax := '560 path=${path}\n9 size=3\n'
+	prefix := 'p'.repeat(155)
+	res := sb_read([
+		sb_header('PaxHeader', `x`, u64(pax.len)),
+		sb_data(pax[..512]),
+		sb_data(pax[512..]),
+		sb_header('short', 0, 0),
+		sb_data('abc'),
+		sb_header('././@LongLink', `L`, u64(sb_long_name.len + 1)),
+		sb_data(sb_long_name),
+		sb_header('short', `5`, 0),
+		sb_header_with_prefix(prefix, 'f', `0`, 0),
+		sb_blank,
+		sb_blank,
+	])!
+	assert res.files[path] == 3
+	assert res.texts[path] == 'abc'
+	assert res.dirs == [sb_long_name]
+	assert '${prefix}/f' in res.files
+	assert res.result == .end_archive
+}
+
+fn test_base256_file_size() ! {
+	mut header := sb_header('large', `0`, 0)
+	for i in 124 .. 136 { header[i] = 0 }
+	header[124] = 0x80
+	header[131] = 2
+	header[132] = 0x40
+	sb_checksum(mut header)
+	mut reader := &SyntheticReader{}
+	mut untar := new_untar(reader)
+	untar.read_single_block(header)!
+	assert reader.files['large'] == u64(9) << 30
+	untar.read_single_block(sb_blank)!
+	assert untar.size == (u64(9) << 30) - 512
 }
