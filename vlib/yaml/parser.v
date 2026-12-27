@@ -476,8 +476,8 @@ fn (mut p Parser) register_anchor(anchor string, value Any) Any {
 
 // parse_block_scalar parses a `|` (literal) or `>` (folded) block, honoring
 // the optional chomp indicator from the header (`-` strip, `+` keep, default
-// clip). Indent indicators (`|2`) are tolerated but ignored — the block's
-// indentation is auto-detected from the first non-empty content line.
+// clip). An explicit indentation digit sets the offset from the parent.
+// Otherwise the first nonblank content line determines the indentation.
 fn (mut p Parser) parse_block_scalar(parent_indent int, header string) !string {
 	style, chomp, indicator := parse_block_header(header)!
 	mut min_indent := if indicator > 0 { parent_indent + indicator } else { -1 }
