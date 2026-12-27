@@ -721,3 +721,13 @@ fn test_cdata_across_chunks() {
 	assert parse('<svg><[CDATA[x>y]]></svg>').get_root().text() == '<[CDATA[x>y]]>'
 	assert parse('<script><![CDATA[x>y]]></script>').get_root().text() == '<![CDATA[x>y]]>'
 }
+
+fn test_cdata_serialization_preserves_markup_as_text() {
+	for input in ['<svg><![CDATA[<g/>]]></svg>', '<svg>a<![CDATA[<g/>]]>b</svg>'] {
+		root := parse(input).get_root()
+		assert root.str() == input
+		again := parse(root.str())
+		assert again.get_tags(name: 'g').len == 0
+		assert again.get_root().text() == root.text()
+	}
+}
