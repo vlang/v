@@ -129,6 +129,9 @@ fn (req &Request) do_request(req_headers string, mut ssl_conn ssl.SSLConn) !Resp
 	}
 	ssl_conn.set_write_timeout(req.write_timeout)
 	ssl_conn.write_string(req_headers) or { return err }
+	if req.body_stream != nil {
+		req.write_streamed_body(mut ssl_conn)!
+	}
 	mut content := strings.new_builder(4096)
 	response_info := req.receive_all_data_from_cb_in_builder(mut content, voidptr(ssl_conn),
 		read_from_ssl_connection_cb)!

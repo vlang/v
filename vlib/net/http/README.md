@@ -114,6 +114,27 @@ resp := http.fetch(
 HTTPS requests use HTTP/1.1 by default. Set `enable_http2: true` in
 `http.fetch` or a `http.Request` to opt in to HTTP/2 when the server supports it.
 
+Use `Request.do_with_body` to send a file or another `io.Reader` over HTTP/1.1 without
+buffering the whole request body. Pass the exact byte length for `Content-Length`, or `-1`
+to use chunked transfer encoding until EOF. The caller closes the reader. Streaming requests
+use a fresh connection and return redirect responses to the caller without replaying the body.
+Leave `Request.data`, `Content-Length`, `Transfer-Encoding`, and `Expect` unset for this method.
+
+```v
+import net.http
+import os
+
+path := 'backup.tar'
+mut file := os.open(path)!
+defer { file.close() }
+req := http.Request{
+	url:    'https://example.com/backups'
+	method: .put
+}
+response := req.do_with_body(mut file, i64(os.file_size(path)))!
+println(response.status_code)
+```
+
 Cookies given in `cookies` of `http.fetch`, or added with `Request.add_cookie`, are sent in
 one `Cookie` header as `name=value` pairs. A value goes through `sanitize_cookie_value`. A
 cookie whose name is empty or contains `;`, `=`, a space, a control character or a non-ASCII

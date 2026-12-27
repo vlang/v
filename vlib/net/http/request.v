@@ -64,6 +64,7 @@ mut:
 	cookies map[string]string
 	// ReverseProxy preserves the upstream representation and its encoding headers.
 	raw_response_body bool
+	body_stream       &RequestBodyStream = unsafe { nil }
 pub mut:
 	version    Version = .v1_1
 	method     Method  = .get
@@ -549,7 +550,7 @@ fn (req &Request) build_request_headers_opts(method Method, host_name string, po
 		sb.write_string(ua)
 		sb.write_string('\r\n')
 	}
-	if method != .trace && !header.contains(.content_length) {
+	if req.body_stream == nil && method != .trace && !header.contains(.content_length) {
 		// Write Content-Length: 0 even if there's no content, since some APIs
 		// stop working without this header.
 		sb.write_string('Content-Length: ')
@@ -609,6 +610,9 @@ fn (req &Request) http_do(host string, method Method, path string, data string, 
 	client.set_write_timeout(req.write_timeout)
 	// TODO: this really needs to be exposed somehow
 	client.write(s.bytes())!
+	if req.body_stream != nil {
+		req.write_streamed_body(mut client)!
+	}
 	$if trace_http_request ? {
 		eprint('> ')
 		eprint(s)

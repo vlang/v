@@ -86,11 +86,28 @@ fn (req &Request) vschannel_h1_on_open(ctx &C.TlsContext, method Method, host_na
 	if C.vschannel_write(ctx, &char(sdata.str), sdata.len) < 0 {
 		return vschannel_write_error(ctx)
 	}
+	if req.body_stream != nil {
+		// The writer borrows ctx only for this synchronous body write.
+		mut writer := VSchannelRequestWriter{ ctx: unsafe { ctx } }
+		req.write_streamed_body(mut writer)!
+	}
 	// Pass zero request bytes so the one-shot helper only reads the response and closes.
 	mut buff := unsafe { &char(malloc_noscan(C.vsc_init_resp_buff_size)) }
 	length := C.vschannel_request_on_open(ctx, sdata.str, 0, &buff, vschannel_realloc)
 	err_code := C.vschannel_last_error(ctx)
 	return req.vschannel_finish_response(&u8(buff), length, err_code)!
+}
+
+struct VSchannelRequestWriter {
+	ctx &C.TlsContext @[required]
+}
+
+fn (mut w VSchannelRequestWriter) write(data []u8) !int {
+	n := C.vschannel_write(w.ctx, &char(data.data), data.len)
+	if n < 0 {
+		return vschannel_write_error(w.ctx)
+	}
+	return n
 }
 
 // vschannel_finish_response turns the raw response buffer produced by the C
