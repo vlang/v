@@ -1110,10 +1110,15 @@ fn (mut t Transformer) lower_iterator_for_in(id NodeId, node Node, key_id NodeId
 	next_name := t.new_temp('iter_next')
 	// Route a value `match`/`if` iterator container through value lowering so a
 	// propagating arm tail is materialized as a value (no-op for non-branch containers).
+	is_owned_temporary := t.iterator_is_owned_temporary(container_id, iter_type_id)
 	iter_expr := t.transform_value_operand(container_id)
 	mut prefix := []NodeId{}
 	t.drain_pending(mut prefix)
 	prefix << t.make_decl_assign_typed(iter_name, iter_expr, iter_type_id)
+	mut cleanup := []NodeId{}
+	if is_owned_temporary {
+		cleanup = t.guard_loop_container_cleanup(t.make_ident(iter_name), mut prefix)
+	}
 	escaping_index := has_index && t.guard_value_needs_heap_storage(key.value, flat.source_type_int)
 	idx_name := if has_index && (key.value == '_' || escaping_index) {
 		t.new_temp(for_idx_temp_prefix)
@@ -1157,6 +1162,7 @@ fn (mut t Transformer) lower_iterator_for_in(id NodeId, node Node, key_id NodeId
 		t.make_empty()
 	}
 	prefix << t.make_for_stmt(init, t.make_bool_literal(true), post, loop_body, node)
+	prefix << cleanup
 	return prefix
 }
 
@@ -1468,18 +1474,9 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(cleanup_type))
 	cleanup_temporary := source_is_owned_temporary && container_needs_drop
 		&& !retained_fixed_backing
-	mut cleanup_guard_name := ''
+	mut cleanup := []NodeId{}
 	if cleanup_temporary {
-		cleanup_guard_name = t.new_temp('for_container_live')
-		prefix << t.make_decl_assign_typed(cleanup_guard_name, t.make_bool_literal(true), flat.source_type_bool)
-		deferred_drop := t.make_call_stmt('drop_owned', [
-			cleanup_target,
-		])
-		guarded_drop := t.make_if_with_skip_ownership_drops(t.make_ident(cleanup_guard_name), t.make_block([
-			deferred_drop,
-		]), t.make_empty())
-		defer_body := t.make_block([guarded_drop])
-		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
+		cleanup = t.guard_loop_container_cleanup(cleanup_target, mut prefix)
 	}
 	for_stmt := t.make_for_stmt(init, cond, post, new_body, node)
 	if optional_container >= 0 {
@@ -1490,11 +1487,38 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 	} else {
 		prefix << for_stmt
 	}
-	if cleanup_temporary {
-		prefix << t.make_call_stmt('drop_owned', [cleanup_target])
-		prefix << t.make_assign(t.make_ident(cleanup_guard_name), t.make_bool_literal(false))
-	}
+	prefix << cleanup
 	return prefix
+}
+
+// guard_loop_container_cleanup drops the temporary container `target` of a loop if a statement in
+// the loop leaves the function. It returns the statements that drop it after the loop.
+fn (mut t Transformer) guard_loop_container_cleanup(target NodeId, mut prefix []NodeId) []NodeId {
+	guard_name := t.new_temp('for_container_live')
+	prefix << t.make_decl_assign_typed(guard_name, t.make_bool_literal(true), flat.source_type_bool)
+	deferred_drop := t.make_call_stmt('drop_owned', [target])
+	guarded_drop := t.make_if_with_skip_ownership_drops(t.make_ident(guard_name), t.make_block([
+		deferred_drop,
+	]), t.make_empty())
+	defer_body := t.make_block([guarded_drop])
+	prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
+	return [
+		t.make_call_stmt('drop_owned', [target]),
+		t.make_assign(t.make_ident(guard_name), t.make_bool_literal(false)),
+	]
+}
+
+// iterator_is_owned_temporary reports whether only a loop owns its iterator `id`: a new value that
+// a call returns, or a literal that shares nothing with other values.
+fn (mut t Transformer) iterator_is_owned_temporary(id NodeId, iter_type_id u32) bool {
+	if isnil(t.tc) || !t.tc.autofree_mode || is_pointer_type(t.trimmed_type_id(iter_type_id))
+		|| !t.tc.ownership_type_requires_destruction(t.tc.parse_type(iter_type_id)) {
+		return false
+	}
+	if t.a.node(t.unwrap_parens(id)).kind == .struct_init {
+		return t.tc.ownership_independent_literal(id, iter_type_id)
+	}
+	return t.owned_temporary_call_id(id) != none && t.expr_is_owned_temporary(id)
 }
 
 fn (t &Transformer) for_in_container_is_interface_smartcast(container_id NodeId) bool {

@@ -14266,12 +14266,18 @@ fn (mut tc TypeChecker) ownership_bind_for_in_vars(key_id flat.NodeId, val_id fl
 	}
 	// A custom iterator transfers the payload of next() to the loop binding.
 	// Pointer results and views into a collection still borrow their storage.
-	if !tc.ownership_mode || tc.autofree_mode || clones_storage_binding
+	if (!tc.ownership_mode && !tc.autofree_mode) || clones_storage_binding
 		|| target_name in ['', '_'] {
 		return
 	}
 	if info := tc.iterator_for_in_next_call_info(clean) {
 		if elem_type := iterator_for_in_elem_type_from_next_return(info.return_type) {
+			// With autofree, next() can also return a view of the iterator, which stays the owner.
+			if tc.autofree_mode && !tc.ownership_fn_returns_fresh_owned(info.name)
+				&& !tc.ownership_state().fresh_string_returns[info.name]
+				&& !tc.ownership_fn_returns_copied_projection(info.name, elem_type) {
+				return
+			}
 			if unalias_type(elem_type) !is Pointer && tc.ownership_type_requires_destruction(elem_type)
 				&& tc.resolve_type(target_id) == elem_type {
 				tc.ownership_mark_owned_name(target_name, elem_type.source_type_id(), target_id)
@@ -24069,6 +24075,41 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(fn_name string) bool {
 		&& st.ownership_fn_returns_param[name].len == 0
 		&& st.ownership_fn_return_params[name].len == 0
 		&& st.ownership_fn_return_param_descs[name].len == 0
+}
+
+// ownership_fn_returns_copied_projection reports whether the function `fn_name` returns new values
+// or copies of a field or an element of its arguments, such as `return r.rows[r.idx]`. The
+// `return` makes the copy, so the caller owns the result. A field of `typ` without
+// cleanup, such as a pointer, can be shared.
+fn (tc &TypeChecker) ownership_fn_returns_copied_projection(fn_name string, typ Type) bool {
+	if !tc.autofree_mode || tc.ownership == unsafe { nil } || fn_name == '' {
+		return false
+	}
+	name := tc.fn_ownership_names[fn_name] or { fn_name }
+	st := tc.ownership
+	if name !in st.ownership_fns || st.unsafe_view_returns[name]
+		|| st.ownership_fn_returns_param[name].len > 0
+		|| st.ownership_fn_return_params[name].len > 0 {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	frees_pointers := tc.ownership_type_has_drop_without_clone(typ, mut seen)
+	for desc in st.ownership_fn_return_param_descs[name] {
+		// The cleanup of a value does not free what its pointers point to.
+		if desc.target_suffix != '' && !frees_pointers {
+			field_type := tc.returned_receiver_projection_type_with_boundary(typ, desc.target_suffix, true) or {
+				return false
+			}
+			if field_type is Pointer || !tc.ownership_type_requires_destruction(field_type) {
+				continue
+			}
+		}
+		if desc.slot_idx != 0 || desc.source_suffix == '' || desc.target_suffix != ''
+			|| desc.source_is_prefix || desc.boxed_borrow {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_fn_returns_fresh_string reports whether every return of the function `fn_name`
