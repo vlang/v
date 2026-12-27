@@ -8013,6 +8013,10 @@ fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen m
 	match clean {
 		// A copy of a function value shares only code, which no drop frees.
 		String, Primitive, Char, Rune, ISize, USize, Enum, FnType { return true }
+		// The copy of an option clones its value.
+		OptionType {
+			return tc.ownership_copy_has_independent_storage(clean.base_type, mut seen)
+		}
 		Array {
 			return tc.ownership_copy_has_independent_storage(clean.elem_type, mut seen)
 		}
@@ -8052,6 +8056,21 @@ fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen m
 				concrete := tc.parse_type(tc.concrete_sum_variant_name(name_id, variant))
 				if unalias_type(concrete) is Pointer
 					|| !tc.ownership_copy_has_independent_storage(concrete, mut seen) {
+					return false
+				}
+			}
+			return true
+		}
+		Interface {
+			// The copy of an error has its own copy of the value inside, whatever its type is.
+			name_id := clean.source_type_id()
+			if name_id !in [ownership_source_ierror, ownership_source_builtin_ierror] {
+				return false
+			}
+			if seen[name_id] { return true }
+			seen[name_id] = true
+			for impl in tc.ierror_impl_names() {
+				if !tc.ownership_copy_has_independent_storage(*tc.parse_type(impl), mut seen) {
 					return false
 				}
 			}

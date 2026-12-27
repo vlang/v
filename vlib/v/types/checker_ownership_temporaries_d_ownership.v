@@ -1082,9 +1082,10 @@ fn (tc &TypeChecker) ownership_independent_clone(id flat.NodeId, typ Type) bool 
 	mut seen := map[u32]bool{}
 	// A default clone never shares the buffer of the value that it copies. Only the
 	// storage that pointers in the value refer to can stay shared. A handwritten
-	// clone() gets a pointer into that buffer, which its result can keep.
+	// clone() with a reference receiver gets a pointer into that buffer, which its
+	// result can keep.
 	if tc.ownership.buffer_proof {
-		return !tc.ownership_default_clone_calls_method(typ, mut seen)
+		return !tc.ownership_default_clone_lends_value(typ, mut seen)
 	}
 	return tc.ownership_copy_has_independent_storage(typ, mut seen)
 }
@@ -1154,6 +1155,85 @@ fn (tc &TypeChecker) ownership_default_clone_calls_method(typ Type, mut seen map
 		// An interface or an error can hold a value with its own clone().
 		else { return true }
 	}
+}
+
+// ownership_default_clone_lends_value reports whether a clone of `typ` can call a handwritten
+// clone() method with a reference receiver, of `typ` itself or of a value inside it. Such a
+// method gets the address of the value. A by-value receiver is a copy, so its method does not.
+fn (tc &TypeChecker) ownership_default_clone_lends_value(typ Type, mut seen map[u32]bool) bool {
+	if typ is Alias && tc.ownership_type_has_clone_method(typ) {
+		return tc.ownership_clone_method_takes_reference(typ)
+	}
+	clean := unalias_type(typ)
+	match clean {
+		// A clone copies a pointer as it is.
+		String, Primitive, Char, Rune, ISize, USize, Enum, FnType, Pointer { return false }
+		OptionType, ResultType {
+			return tc.ownership_default_clone_lends_value(clean.base_type, mut seen)
+		}
+		Array, ArrayFixed {
+			return tc.ownership_default_clone_lends_value(clean.elem_type, mut seen)
+		}
+		Map {
+			return tc.ownership_default_clone_lends_value(clean.key_type, mut seen)
+				|| tc.ownership_default_clone_lends_value(clean.value_type, mut seen)
+		}
+		Struct {
+			name_id := clean.source_type_id()
+			if tc.type_text_has_generic_placeholder(name_id) { return true }
+			if tc.ownership_type_has_clone_method(clean) {
+				return tc.ownership_clone_method_takes_reference(clean)
+			}
+			if seen[name_id] { return false }
+			seen[name_id] = true
+			for field in tc.struct_fields_for_type(name_id) {
+				if tc.ownership_default_clone_lends_value(field.typ, mut seen) { return true }
+			}
+			return false
+		}
+		SumType {
+			name_id := clean.source_type_id()
+			if tc.ownership_type_has_clone_method(clean) {
+				return tc.ownership_clone_method_takes_reference(clean)
+			}
+			if seen[name_id] { return false }
+			seen[name_id] = true
+			for variant in tc.sum_types.type_ids(tc.sum_base_name(name_id)) or { return true } {
+				// The clone of a sum type also copies the value behind a pointer variant.
+				concrete := unwrap_pointer(tc.parse_type(tc.concrete_sum_variant_name(name_id, variant)))
+				if tc.ownership_default_clone_lends_value(concrete, mut seen) { return true }
+			}
+			return false
+		}
+		Interface {
+			name_id := clean.source_type_id()
+			if name_id !in [ownership_source_ierror, ownership_source_builtin_ierror] {
+				return true
+			}
+			if seen[name_id] { return false }
+			seen[name_id] = true
+			for impl in tc.ierror_impl_names() {
+				if tc.ownership_default_clone_lends_value(*tc.parse_type(impl), mut seen) {
+					return true
+				}
+			}
+			return false
+		}
+		else { return true }
+	}
+}
+
+// ownership_clone_method_takes_reference reports whether the handwritten clone() of `typ` can
+// have a reference receiver. A method that is not found here counts as one.
+fn (tc &TypeChecker) ownership_clone_method_takes_reference(typ Type) bool {
+	mut found := false
+	for name in receiver_method_name_candidates(typ, 'clone', tc.cur_module) {
+		if name !in tc.fn_ret_types { continue }
+		params := tc.fn_param_types[name] or { return true }
+		if params.len == 0 || unalias_type(params[0]) is Pointer { return true }
+		found = true
+	}
+	return !found
 }
 
 // ownership_result_payload_is_unknown reports whether `typ` is an option or result of an
