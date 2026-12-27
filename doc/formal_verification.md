@@ -1814,6 +1814,14 @@ loops and searches use the copied values. Search results are relative to
 `part`, so a match at `items[lo]` gives index zero. An empty slice has no
 matches and still requires a nonempty check before an endpoint read.
 
+For a tracked dynamic array of structs, `saved := items.clone()` keeps the
+fields in an independent buffer. The verifier also tracks clones of inline
+literals and checked slices such as `part := items[lo..hi].clone()`.
+A search in `part` returns an index relative to `lo`. A loop over
+`items.clone()` sees the copied values even if the body writes to `items`.
+This applies to the built-in method. A user-defined `clone` can return
+different elements.
+
 For a named array, `x in items`, `x !in items` and `items.contains(x)`
 compare each element with `x` on the right, even after a match. `items.index(x)`
 and `items.last_index(x)` stop comparing at the first match from the respective

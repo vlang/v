@@ -611,7 +611,7 @@ fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle_id f
 
 fn (g &Generator) searchable_records(owner &flat.Node, key flat.NodeId, state State) ?RecordArray {
 	records := g.local_records(owner, state)?
-	if !g.stable_record_operand(key) { return none }
+	if !g.stable_record_operand(key, state) { return none }
 	return records
 }
 
@@ -676,21 +676,21 @@ fn (mut g Generator) search_records(node &flat.Node, records RecordArray, key fl
 
 // Struct literals can have effectful defaults. Allow explicit construction
 // here and check for unseen writes during evaluation as well.
-fn (g &Generator) stable_record_operand(id flat.NodeId) bool {
+fn (g &Generator) stable_record_operand(id flat.NodeId, state State) bool {
 	node := g.a.node(id)
 	if node.kind in [.struct_init, .assoc, .field_init, .paren]
 		|| (node.kind == .postfix && node.op == .not && node.children_count == 1
 			&& g.a.child_node(node, 0).kind == .array_literal) {
-		return g.a.children_of(node).all(g.stable_record_operand(it))
+		return g.a.children_of(node).all(g.stable_record_operand(it, state))
 	}
-	return !g.can_change(id)
+	return !g.search_key_can_change(id, state)
 }
 
 fn (mut g Generator) record_literal_membership(node &flat.Node, needle Value, mut state State) !Value {
 	entry := state.path
 	mut matched := 'false'
 	for id in g.a.children_of(g.a.child_node(node, 1)) {
-		if !g.stable_record_operand(id) {
+		if !g.stable_record_operand(id, state) {
 			return g.failure(node, 'struct membership with effectful elements is unsupported')
 		}
 		// Lowering can hoist struct temporaries ahead of the entire chain.
@@ -727,7 +727,7 @@ fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value
 	writes := g.memory_writes
 	needle := g.expression(needle_id, mut state)!
 	if needle.typ == .record {
-		if needle.interface_name != '' || writes != g.memory_writes || !g.stable_record_operand(needle_id) {
+		if needle.interface_name != '' || writes != g.memory_writes || !g.stable_record_operand(needle_id, state) {
 			return g.failure(node, 'expected a side-effect-free struct value for membership')
 		}
 		return g.record_literal_membership(node, needle, mut state)

@@ -107,6 +107,9 @@ of a dynamic slice gets unknown elements.
 Saving a checked slice of a fixed struct array in an immutable local preserves
 the copied fields, even with symbolic bounds. Searches visit only elements of
 the slice and return indices relative to its start.
+The built-in `clone()` preserves saved fields in a separate buffer for
+immutable locals and loop temporaries. This includes a checked dynamic
+slice cloned immediately, as in `part := items[lo..hi].clone()`.
 Named arrays compare the element on the left. Membership checks every element,
 while index searches stop comparing at the first match in the search direction.
 Method lookup starts at the declared alias and follows the chain to the struct.

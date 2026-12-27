@@ -864,6 +864,144 @@ fn found(a Point, b Point, c Point) {
 	}
 }
 
+fn test_cloned_struct_arrays_keep_fields_and_slice_offsets() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+mut:
+	x int
+}
+struct Entry {
+	item Item
+	name string
+	data [2]int
+}
+struct Other { x int }
+fn (a Other) + (b Other) Other { return Other{b.x} }
+fn copies(a Entry, b Entry) {
+	items := [a, b, a]
+	part := items.clone()
+	assert part.first().item.x == a.item.x
+	assert part.last().name == a.name
+	assert part[1].data[1] == b.data[1]
+	assert part.index(a) == 0
+	assert part.last_index(a) == 2
+	assert b in part
+	for i, entry in part.clone() { assert entry.name == items[i].name }
+}
+fn nested(lo int, hi int, k int) {
+	items := [Item{1}, Item{2}, Item{3}, Item{4}]
+	if lo < 0 || hi <= lo || hi > items.len || k < 0 || k >= hi-lo { return }
+	view := items[lo..hi].clone()
+	part := view[k..].clone()
+	assert part.first().x == lo+k+1
+	assert part.last().x == hi
+	assert part.index(Item{lo+k+1}) == 0
+	assert part.last_index(Item{hi}) == part.len-1
+	assert items[lo] == view[0]
+	empty := items[1..1].clone()
+	assert Item{1} !in empty
+}
+fn independent() {
+	items := [Item{1}, Item{2}].clone()
+	part := items.clone().clone()
+	unsafe { items[1].x = 4 }
+	assert part[1].x == 2
+	mut sum := 0
+	for i, item in part.clone() {
+		if i == 0 { unsafe { part[1].x = 3 } }
+		sum += item.x
+	}
+	assert sum == 3
+}'
+	for bits in [32, 64] {
+		program := generate_partial('clones.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['copies', 'nested', 'independent'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_struct_array_clones_reject_unsafe_reads() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+mut:
+	x int
+}
+fn escaped() {
+	items := [Item{1}, Item{2}]
+	part := items.clone()
+	mut other := unsafe { part }
+	other[0].x = 3
+	assert part.first().x == 1
+}
+fn stale() {
+	items := [Item{1}, Item{2}]
+	unsafe { items[1].x = 4 }
+	part := items.clone()
+	assert part[1].x == 2
+}
+fn wrong() {
+	items := [Item{1}, Item{2}]
+	part := items.clone()
+	unsafe { items[1].x = 4 }
+	assert part[1].x == 4
+}
+fn bounds(i int) {
+	items := [Item{1}, Item{0}]
+	part := items[i..].clone()
+	_ = part.first()
+}
+fn zero() {
+	items := [Item{1}, Item{0}]
+	part := items.clone()
+	_ = 6 / part.last().x
+}'
+	for bits in [32, 64] {
+		program := generate_partial('clone_errors.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved { failures << goal.function_name }
+		}
+		failures.sort()
+		assert failures == ['bounds', 'bounds', 'bounds', 'escaped', 'stale', 'wrong', 'zero'], failures.str()
+	}
+}
+
+fn test_struct_array_clone_override_is_not_a_copy() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+fn (a []Item) clone() []Item { return [Item{9}] }
+fn length() {
+	items := [Item{1}, Item{2}]
+	part := items.clone()
+	assert part.len == 2
+}
+fn check() {
+	items := [Item{1}, Item{2}]
+	part := items.clone()
+	assert part[0].x == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('override.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.description.starts_with('assertion:'))
+		assert goals.len == 2
+		for goal in goals {
+			assert check(goal, config)!.status == .disproved, goal.description
+		}
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

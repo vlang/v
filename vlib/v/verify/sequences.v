@@ -281,6 +281,22 @@ struct RecordArray {
 	length string
 }
 
+// A literal, checked slice or nested clone can record its fields directly
+// under the destination name. Evaluate the receiver and its bounds once.
+fn (mut g Generator) clone_receiver(id flat.NodeId, local string, mut state State) !Value {
+	node := g.a.node(id)
+	if node.kind == .array_literal { return g.array_literal(node, false, local, mut state) }
+	if node.kind == .index && node.value == 'range' && node.op == .none
+		&& node.children_count in [2, 3] {
+		if _ := g.local_records(g.a.child_node(node, 0), state) {
+			source := g.expression(g.a.child(node, 0), mut state)!
+			return g.array_view(node, source, local, true, mut state)
+		}
+	}
+	if g.is_clone_call(node) { return g.call_into(node, local, mut state) }
+	return g.expression(id, mut state)
+}
+
 // Only use snapshots of immutable local arrays whose storage has not escaped.
 // An opaque element write can preserve the length and buffer identity.
 fn (g &Generator) local_records(owner &flat.Node, state State) ?RecordArray {
@@ -474,7 +490,7 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mu
 			g.escape_value(value, state)
 			if local != '' && value.typ == .record && value.interface_name == '' && children.len <= max_copied_elements
 				&& !g.record_carries_pointers(value.record_name, 0)
-				&& children.all(g.stable_record_operand(it)) {
+				&& children.all(g.stable_record_operand(it, state)) {
 				// Capture values at construction. Re-evaluating the source at
 				// search time could see later changes to its local variables.
 				values << value
@@ -818,7 +834,7 @@ fn (mut g Generator) string_slice(node &flat.Node, local string, mut state State
 	if (node.op != .none || value.typ == .opaque) && !g.in_contract && g.constant_stack.len == 0 {
 		return g.unmodeled_slice(node, value, mut state)
 	}
-	if value.typ == .array { return g.array_view(node, value, local, mut state) }
+	if value.typ == .array { return g.array_view(node, value, local, false, mut state) }
 	if value.typ != .text { return g.failure(node, 'slicing requires an array or a string') }
 	start, length, known, _ := g.slice_range(node, value, mut state)!
 	return g.string_slice_value(node, value, start, length, known)
@@ -911,14 +927,14 @@ fn (mut g Generator) constrain_copied_element(term string, index string) {
 }
 
 // array_view models a checked slice. Fixed arrays copy the selected elements.
-// Dynamic arrays share a buffer, so writes can invalidate every view.
-fn (mut g Generator) array_view(node &flat.Node, value Value, local string, mut state State) !Value {
+// A dynamic slice shares its buffer unless it is immediately cloned.
+fn (mut g Generator) array_view(node &flat.Node, value Value, local string, cloning bool, mut state State) !Value {
 	if g.in_contract || g.constant_stack.len > 0 {
 		return g.failure(node, 'array slices share their buffer and are not supported here')
 	}
 	writes := g.memory_writes
 	start, length, known, low := g.slice_range(node, value, mut state)!
-	stable := value.fixed_length >= 0 && writes == g.memory_writes
+	stable := (value.fixed_length >= 0 || cloning) && writes == g.memory_writes
 		&& !g.a.children_of(node)[1..].any(g.may_write(it))
 	records := if stable && local != '' && value.element_type == .opaque {
 		g.local_records(g.a.child_node(node, 0), state) or { RecordArray{} }
@@ -935,10 +951,12 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, mut 
 				start:  start
 				length: count
 			}
-		} else if known <= 0 {
+		} else if known <= 0 || records.start != '' {
+			// Slicing an earlier symbolic copy adds its captured offset.
+			offset := if records.start == '' { start } else { '(bvadd ${records.start} ${start})' }
 			g.record_arrays['${local} ${term}'] = RecordArray{
 				items:  records.items
-				start:  start
+				start:  offset
 				length: count
 			}
 		} else if low >= 0 && low <= records.items.len - known {

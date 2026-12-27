@@ -839,13 +839,25 @@ fn (mut g Generator) check_postconditions(return_node &flat.Node, mut post State
 // The type of an option value whose payload type is not recorded.
 const option_type_name = '?'
 
+fn (g &Generator) is_clone_call(node &flat.Node) bool {
+	if node.kind != .call || node.children_count != 1 || node.is_mut { return false }
+	callee := g.a.child_node(node, 0)
+	return callee.kind == .selector && callee.value == 'clone' && callee.children_count == 1
+}
+
 fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
+	return g.call_into(node, '', mut state)
+}
+
+// Pass the destination only to the outer call. Method resolution still
+// decides whether a call spelled clone() is the built-in array operation.
+fn (mut g Generator) call_into(node &flat.Node, local string, mut state State) !Value {
 	if !g.in_contract && node.children_count > 0
 		&& g.a.child_node(node, 0).value == '__v_isreftype' {
 		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
 	mut outputs := []Value{}
-	value := g.call_with_results(node, mut state, false, false, mut outputs)!
+	value := g.translate_call(node, local, mut state, false, false, mut outputs)!
 	if value.present != '' {
 		if g.in_contract || g.constant_stack.len > 0
 			|| value.typ in [.dictionary, .channel, .worker, .reference] || value.interface_name != '' {
@@ -859,6 +871,10 @@ fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 }
 
 fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named bool, worker bool, mut outputs []Value) !Value {
+	return g.translate_call(node, '', mut state, named, worker, mut outputs)
+}
+
+fn (mut g Generator) translate_call(node &flat.Node, local string, mut state State, named bool, worker bool, mut outputs []Value) !Value {
 	// The callee can write unmodeled memory, once the arguments were read, and an
 	// expanded body reuses names of the caller.
 	defer {
@@ -917,22 +933,36 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			}
 		}
 		target = g.method_targets[int(callee_id)] or {
-			if callee.value == 'clone' && node.children_count == 1 && callee.children_count == 1 {
-				value := g.expression(g.a.child(callee, 0), mut state)!
-				if value.typ == .array && value.fixed_length < 0 && !g.alias_defines_method('clone') {
-					// The clone has a buffer of its own: arrays with one term
-					// share their buffer.
-					return Value{
-						...value
-						term: g.array_term(value.element_type, value.term)
+			// Decide before evaluating the receiver. An override goes
+			// through ordinary dispatch and must evaluate it only once.
+			if callee.value == 'clone' && node.children_count == 1 && callee.children_count == 1
+				&& !g.alias_defines_method('clone') && !g.array_overrides_method('clone') {
+				receiver := g.a.child_node(callee, 0)
+				capture := local != '' && !receiver.is_mut
+				value := if capture {
+					g.clone_receiver(g.a.child(callee, 0), local, mut state)!
+				} else {
+					g.expression(g.a.child(callee, 0), mut state)!
+				}
+				if value.typ == .array && value.fixed_length < 0 {
+					// A named receiver and its clone have independent buffers.
+					// A temporary snapshot already belongs to the destination.
+					if capture && value.element_type == .opaque {
+						if records := g.local_records(receiver, state) {
+							term := g.array_term(value.element_type, value.term)
+							g.record_arrays['${local} ${term}'] = records
+							return Value{ ...value, term: term }
+						}
+						if '${local} ${value.term}' in g.record_arrays { return value }
 					}
+					return Value{ ...value, term: g.array_term(value.element_type, value.term) }
 				}
 				if value.typ == .opaque && container_kind(value.type_name) in ['array', 'map']
-					&& !value.pointer && !g.alias_defines_method('clone') {
+					&& !value.pointer {
 					return value
 				}
 				// A string clone has the same bytes in a new buffer.
-				if value.typ == .text && !g.alias_defines_method('clone') {
+				if value.typ == .text {
 					return value
 				}
 			}
