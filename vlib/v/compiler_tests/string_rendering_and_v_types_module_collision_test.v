@@ -3,26 +3,65 @@ import os
 import v.cmdexec
 import v.tempname
 
-struct StringFixtureC {
-	source  string
-	headers []string
+struct StringFixtures {
+mut:
+	binaries []string
+	source   string
+	headers  []string
 }
 
-fn (c StringFixtureC) body(name string) string {
+fn (c StringFixtures) body(name string) string {
 	marker := '${name}('
 	for line in c.headers {
 		if line.contains(marker) {
-			return c.source.all_after(line).all_before('\n}')
+			// Slice just this body, without copying the rest of the translation unit.
+			header := c.source.index(line) or { panic('missing header for ${name}') }
+			start := header + line.len
+			end := c.source.index_after('\n}', start) or { panic('unterminated function ${name}') }
+			return c.source[start..end]
 		}
 	}
 	panic('missing generated function ${name}')
 }
 
-fn build_string_fixtures(root string, source string, modes []string) !([]string, StringFixtureC) {
-	mut binaries := []string{cap: modes.len}
-	mut commands := [][]string{cap: modes.len}
+const string_fixtures = &StringFixtures{}
+const string_fixture_root = os.join_path(os.vtmp_dir(), 'string_fixtures_${tempname.unique_token()}')
+const string_fixture_modes = ['', '-prod', '-autofree', '-gc none']
+
+// Keep the slice fixture's original arguments, including the no-argument path
+// that checks evaluation order. Run the byte checks in a separate process.
+fn write_string_fixtures(root string) ! {
+	os.mkdir_all(root)!
+	for name, entry in {
+		'string_bytes_lowering':  'run_bytes'
+		'string_slice_consumers': 'run_slices'
+	} {
+		source := os.read_file(os.join_path(@DIR, 'testdata', '${name}.vv'))!
+		os.write_file(os.join_path(root, '${name}.v'), source.replace_once('fn main()', 'fn ${entry}()'))!
+	}
+	os.write_file(os.join_path(root, 'main.v'), "import os
+
+fn main() {
+	if os.args.len == 2 && os.args[1] == 'bytes' {
+		run_bytes()
+	} else {
+		run_slices()
+	}
+}
+")!
+}
+
+// Tests run sequentially. Build and index the C on first use so either test can run alone.
+fn build_string_fixtures() !&StringFixtures {
+	mut fixtures := string_fixtures
+	if fixtures.binaries.len > 0 {
+		return fixtures
+	}
+	root := string_fixture_root
+	mut binaries := []string{cap: string_fixture_modes.len}
+	mut commands := [][]string{cap: string_fixture_modes.len}
 	mut generated := ''
-	for i, mode in modes {
+	for i, mode in string_fixture_modes {
 		binary := os.join_path(root, 'program_${i}' + $if windows { '.exe' } $else { '' })
 		binaries << binary
 		compiler := if mode == '-prod' && @CCOMPILER in ['tinyc', 'tcc'] {
@@ -38,29 +77,26 @@ fn build_string_fixtures(root string, source string, modes []string) !([]string,
 		} else {
 			args << mode.split(' ')
 		}
-		args << ['-o', binary, source]
+		args << ['-o', binary, root]
 		commands << args
 	}
 	assert generated != '', 'missing default string fixture build'
+	write_string_fixtures(root)!
 	results := parallel.amap(commands, fn (args []string) os.Result {
 		return os.exec(args)
 	}, workers: 4)
 	for i, result in results {
-		assert result.exit_code == 0, '${modes[i]}: ${result.output}'
+		assert result.exit_code == 0, '${string_fixture_modes[i]}: ${result.output}'
 	}
 	c := os.read_file(generated)!
-	headers := c.split_into_lines().filter(it.len > 0 && !it[0].is_space() && it.ends_with(' {'))
-	return binaries, StringFixtureC{ source: c, headers: headers }
+	fixtures.headers = c.split_into_lines().filter(it.len > 0 && !it[0].is_space() && it.ends_with(' {'))
+	fixtures.source = c
+	fixtures.binaries = binaries
+	return fixtures
 }
 
 fn test_string_bytes_lowering_preserves_snapshots_and_effects() {
-	root := os.join_path(os.vtmp_dir(), 'string_bytes_lowering_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.cp(os.join_path(os.dir(@FILE), 'testdata', 'string_bytes_lowering.vv'), source)!
-	modes := ['', '-prod', '-autofree']
-	binaries, c := build_string_fixtures(root, source, modes)!
+	c := build_string_fixtures()!
 	for name in ['byte_sum', 'byte_find', 'byte_control', 'literal_loop', 'small_set', 'large_set',
 		'not_set', 'empty_set', 'contains_set', 'wide_small', 'wide_large'] {
 		body := c.body(name)
@@ -71,22 +107,16 @@ fn test_string_bytes_lowering_preserves_snapshots_and_effects() {
 		'local_alias_loop', 'unsafe_function_loop'] {
 		assert c.body(name).contains('string__bytes('), name
 	}
-	for i, mode in modes {
-		binary := binaries[i]
-		ran := os.exec([binary])
+	for i, mode in string_fixture_modes {
+		binary := c.binaries[i]
+		ran := os.exec([binary, 'bytes'])
 		assert ran.exit_code == 0, '${mode}: ${ran.output}'
 		assert ran.output.trim_space() == 'ok', ran.output
 	}
 }
 
 fn test_immediate_string_slice_consumers() {
-	root := os.join_path(os.vtmp_dir(), 'string_slice_consumers_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.cp(os.join_path(os.dir(@FILE), 'testdata', 'string_slice_consumers.vv'), source)!
-	modes := ['', '-prod', '-autofree', '-gc none']
-	binaries, c := build_string_fixtures(root, source, modes)!
+	c := build_string_fixtures()!
 	for name in ['slice_equal', 'slice_reversed', 'slice_unequal', 'slice_open', 'slice_empty',
 		'slice_unicode', 'emit_range', 'emit_open', 'copy_range', 'discarded_copy', 'ordered_equal',
 		'ordered_write', 'ordered_copy', 'guarded_equal', 'guarded_or', 'snapshot_header'] {
@@ -107,8 +137,8 @@ fn test_immediate_string_slice_consumers() {
 		'propagated_bound', 'custom_builder'] {
 		assert c.body(name).contains('string__substr('), name
 	}
-	for i, mode in modes {
-		binary := binaries[i]
+	for i, mode in string_fixture_modes {
+		binary := c.binaries[i]
 		run_args := if mode == '-autofree' { [binary, 'ownership'] } else { [binary] }
 		ran := os.exec(run_args)
 		assert ran.exit_code == 0 && ran.output.trim_space() == 'ok', '${mode}: ${ran.output}'
@@ -130,6 +160,11 @@ fn test_immediate_string_slice_consumers() {
 	}
 	$if !windows {
 		// Newly selected private consumers must also survive module-cache reuse.
+		root := os.join_path(os.vtmp_dir(), 'string_slice_consumers_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		source := os.join_path(root, 'main.v')
+		os.cp(os.join_path(@DIR, 'testdata', 'string_slice_consumers.vv'), source)!
 		compiler := if @CCOMPILER in ['tinyc', 'tcc'] { 'cc' } else { @CCOMPILER }
 		binary := os.join_path(root, 'cached')
 		for _ in 0 .. 2 {
@@ -244,6 +279,7 @@ fn test_escaped_it_interpolation_in_map_body_compiles() {
 const cfor_render_root = os.join_path(os.vtmp_dir(), 'v_cfor_render_${tempname.unique_token()}')
 
 fn testsuite_end() {
+	os.rmdir_all(string_fixture_root) or {}
 	os.rmdir_all(cfor_render_root) or {}
 }
 
