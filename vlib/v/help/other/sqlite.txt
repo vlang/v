@@ -33,3 +33,6 @@ Queries with leading comments and writes with RETURNING display their result row
 An empty result clears the previous rows for .export. JSON mode prints one array per
 query without a row count, including [] for an empty result. INSERT statements without
 RETURNING report the number of rows inserted.
+
+Result formatting distinguishes empty text from SQL NULL. JSON mode writes an empty
+string as "" and SQL NULL as null. INSERT mode writes them as '' and NULL.

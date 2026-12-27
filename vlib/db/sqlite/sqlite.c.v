@@ -99,6 +99,14 @@ pub struct Row {
 pub mut:
 	vals  []string
 	names []string
+mut:
+	nulls []bool @[skip]
+}
+
+// is_null reports whether the result column at `index` was SQL NULL.
+// It returns false for out-of-range indexes and rows without NULL metadata.
+pub fn (row Row) is_null(index int) bool {
+	return index >= 0 && index < row.nulls.len && row.nulls[index]
 }
 
 // val returns the value at `index`.
@@ -405,6 +413,25 @@ fn column_string(stmt &C.sqlite3_stmt, index int) string {
 	return unsafe { tos(value, len).clone() }
 }
 
+fn read_row(stmt &C.sqlite3_stmt, names []string) Row {
+	mut row := Row{
+		names: names.clone()
+		vals:  []string{cap: names.len}
+	}
+	for i in 0 .. names.len {
+		if C.sqlite3_column_type(stmt, i) == sqlite_null {
+			if row.nulls.len == 0 {
+				row.nulls = []bool{len: names.len}
+			}
+			row.nulls[i] = true
+			row.vals << ''
+		} else {
+			row.vals << column_string(stmt, i)
+		}
+	}
+	return row
+}
+
 // exec_map executes the query on the given `db`, and returns an array of maps of strings, or an error on failure
 pub fn (db &DB) exec_map(query string) ![]map[string]string {
 	$if trace_sqlite ? {
@@ -519,13 +546,7 @@ pub fn (db &DB) exec_with_columns(query string) !([]string, []Row) {
 		if res != sqlite_row {
 			break
 		}
-		mut row := Row{
-			names: col_names.clone()
-		}
-		for i in 0 .. nr_cols {
-			row.vals << column_string(stmt, i)
-		}
-		rows << row
+		rows << read_row(stmt, col_names)
 	}
 	if is_error(res) {
 		return db.error_message(res, query)
@@ -623,13 +644,7 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 			if code == sqlite_done {
 				break
 			}
-			mut row := Row{
-				names: col_names.clone()
-			}
-			for i in 0 .. nr_cols {
-				row.vals << column_string(stmt, i)
-			}
-			rows << row
+			rows << read_row(stmt, col_names)
 		}
 	} else if params is [][]string {
 		// Rows to process
@@ -649,13 +664,7 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 				if code == sqlite_done {
 					break
 				}
-				mut row := Row{
-					names: col_names.clone()
-				}
-				for i in 0 .. nr_cols {
-					row.vals << column_string(stmt, i)
-				}
-				rows << row
+				rows << read_row(stmt, col_names)
 			}
 			C.sqlite3_reset(stmt)
 			C.sqlite3_clear_bindings(stmt)
