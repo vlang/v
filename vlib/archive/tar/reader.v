@@ -89,7 +89,7 @@ mut:
 	block_number int
 	special      BlockSpecial
 	prefix_len   int
-	prefix_buf   [131]u8
+	prefix_buf   [155]u8
 	separator    bool
 	path_len     int
 	path_buf     [100]u8
@@ -100,14 +100,14 @@ pub mut:
 }
 
 // set_short_path sets Read path with the tar block strings `prefix` and `path`.
-// Block's `prefix` C string max length is 131 but most of the time is 0.
+// Block's `prefix` C string max length is 155 but most of the time is 0.
 // Block's `path` C string max length is 100. Both `prefix` and `path` are
 // linked to a V string but converted until is needed, see `get_path()`.
 fn (mut b Read) set_short_path(buffer [512]u8, separator_after_prefix bool) {
-	// first check if TAR block has a prefix string (0 to 131 chars). The
+	// first check if TAR block has a prefix string (0 to 155 chars). The
 	// prefix will be other than '' the TAR block filepath len is > 100.
 	b.prefix_len = 0
-	for i := 345; i < 345 + 131; i++ {
+	for i := 345; i < 345 + 155; i++ {
 		letter := buffer[i]
 		if letter == 0 {
 			break // first 0 found means prefix C string is complete.
@@ -192,6 +192,7 @@ mut:
 	// data_block is called when untar reads a block of type filedata.
 	// Call `Read.get_path()` to get the full name of the file data belongs to.
 	// The `data` size is 512 bytes or less. `pending` indicates how many bytes are left to read.
+	// Values above max_int are reported as max_int until the remainder fits.
 	// The implementor can inspect the data and use the pending value
 	// to set Read's field `stop_early` to suspend the reader.
 	// Data borrows the parser buffer and is valid only during this callback; clone it to retain it.
