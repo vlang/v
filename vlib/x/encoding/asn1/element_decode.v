@@ -66,11 +66,13 @@ pub fn decode_with_options(bytes []u8, opt string) !Element {
 	return decode_with_field_options(bytes, fo)!
 }
 
-// decode_with_field_options is similar to `decode_with_options`, but its more controllable through FieldOptions.
+// decode_with_field_options decodes a single element, unwrapping it when a class is specified.
 pub fn decode_with_field_options(bytes []u8, fo FieldOptions) !Element {
-	// TODO
 	if bytes.len == 0 {
 		return error('Empty bytes')
+	}
+	if fo.cls == '' {
+		return decode(bytes)!
 	}
 	fo.check_wrapper()!
 
@@ -85,11 +87,6 @@ pub fn decode_with_field_options(bytes []u8, fo FieldOptions) !Element {
 	mut p := Parser.new(bytes)
 	tlv := p.read_tlv()!
 	p.finish()!
-
-	// semantically no wraps
-	if fo.cls == '' {
-		return tlv
-	}
 
 	// wrapped
 	if tlv.tag().class != wrp_tag.class {
@@ -109,6 +106,7 @@ fn decode_optional(bytes []u8, expected_tag Tag) !Element {
 	if ct.equal(expected_tag) {
 		// present
 		el := p.read_tlv()!
+		p.finish()!
 		mut opt := Optional.new(el, true)!
 		return opt
 	}

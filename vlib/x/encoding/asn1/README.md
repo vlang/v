@@ -18,6 +18,11 @@ These containers are decoded with an explicit stack, including on fixed-size gor
 `Integer.equal` compares signed values across both representations.
 `ENUMERATED` values must fit in V's `int` type.
 
+`decode_with_field_options` decodes a single plain element when no wrapper class is set.
+A present `Optional` encodes its underlying element. An absent one emits no bytes.
+`Sequence.into_sequence_of[T]()` preserves order and accepts empty sequences. It returns
+an error if any element has a different type.
+
 `FieldOptions.install_default` requires `has_default` to be set. It returns success after
 installing a default value; replacing an existing default also requires `force` to be `true`.
 

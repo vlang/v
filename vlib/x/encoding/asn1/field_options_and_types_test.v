@@ -836,11 +836,16 @@ fn test_encode_with_field_options_matches_the_plain_and_wrapped_forms() {
 	}
 }
 
-// NOTE: an `optional` field with a present bit of false encodes to nothing,
-// but with the bit set to true it does not encode at all on this tree:
-// `encode_with_rule` sees an `Optional` and calls `Optional.encode()`, which
-// calls `encode_with_rule` again, so the process dies with an access violation.
-// That path is deliberately not asserted here.
+fn test_encode_present_optional_uses_inner_encoding() ! {
+	mut opt := Optional.new(Boolean.new(true), true)!
+	assert opt.encode()! == [u8(0x01), 0x01, 0xff]
+	assert encode(opt)! == opt.encode()!
+	opt.set_present_bit(false)
+	assert opt.encode()!.len == 0
+	fo := FieldOptions.from_string('context_specific:5;explicit;inner:12;optional:present')!
+	assert encode_with_field_options(wrapped_object, fo)!.hex() == 'a5040c026869'
+}
+
 fn test_encode_with_field_options_drops_an_absent_optional() {
 	fo := FieldOptions.from_string('optional')!
 	got := encode_with_field_options(wrapped_object, fo)!
@@ -930,16 +935,28 @@ fn test_decode_with_field_options_builds_the_optional_placeholder() {
 	assert absent.payload()!.len == 0, 'absent payload ${absent.payload()!.hex()}'
 }
 
-// NOTE: `decode_with_field_options` cannot be used for an unwrapped element:
-// it calls `fo.wrapper_tag()` before it looks at `fo.cls == ''`, and that
-// method errors on an empty class. `decode_with_options(bytes, '')` is the
-// entry point that covers the plain case.
-fn test_decode_with_field_options_rejects_empty_options() {
-	got := decode_with_field_options([u8(0x0c), 0x02, 0x68, 0x69], FieldOptions{}) or {
-		assert err.msg() == 'You cant build wrapper tag from empty string'
-		return
+fn test_present_wrapped_optional_rejects_trailing_data() ! {
+	for mode in ['implicit', 'explicit'] {
+		options := 'context_specific:5;${mode};inner:12;optional'
+		mut encoded := encode_with_options(wrapped_object, '${options}:present')!
+		present := decode_with_options(encoded, options)!
+		assert encode(present)! == encoded
+		encoded << [u8(0x02), 0x01, 0x05]
+		if _ := decode_with_options(encoded, options) {
+			assert false, 'accepted another element after ${mode} optional'
+		}
 	}
-	assert false, 'got ${got.tag().tag_number()} where an error was expected'
+}
+
+fn test_decode_with_field_options_without_wrapper() ! {
+	data := [u8(0x02), 0x01, 0x05]
+	for fo in [FieldOptions{}, FieldOptions.from_attrs(['has_default'])!] {
+		got := decode_with_field_options(data, fo)!
+		assert got.equal(Integer.from_int(5))
+		if _ := decode_with_field_options([u8(0x02), 0x01, 0x05, 0x00], fo) {
+			assert false, 'accepted trailing data'
+		}
+	}
 }
 
 fn test_unwrap_with_field_options_reverses_the_wrapping() {
@@ -1408,23 +1425,23 @@ fn test_is_sequence_of_checks_every_field() {
 	assert empty.is_sequence_of[Integer]()
 }
 
-// NOTE: `into_sequence_of` opens with `if seq.is_sequence_of[T]() { return
-// error(...) }`, so it refuses exactly the sequences it is meant to convert.
-// The assertions below record that current behaviour.
-fn test_into_sequence_of_currently_rejects_a_matching_sequence() {
+fn test_into_sequence_of_preserves_matching_and_empty_sequences() ! {
 	seq := Sequence.from_list([Element(Integer.from_int(5)), Element(Integer.from_int(6))])!
+	converted := seq.into_sequence_of[Integer]()!
+	assert converted.fields().len == 2
+	assert converted.fields()[0].as_i64()! == 5
+	assert converted.fields()[1].as_i64()! == 6
+	empty := Sequence.new()!
+	assert empty.into_sequence_of[Integer]()!.fields().len == 0
+}
+
+fn test_into_sequence_of_rejects_mixed_sequences() ! {
+	seq := Sequence.from_list([Element(Integer.from_int(5)), Element(Boolean.new(true))])!
 	if _ := seq.into_sequence_of[Integer]() {
-		assert false, 'into_sequence_of[T] on a SequenceOf[T] should have failed on this tree'
+		assert false, 'accepted a non-integer field'
 	} else {
 		assert err.msg() == 'This sequence is not SequenceOf[T]'
 	}
-
-	empty := Sequence.new()!
-	empty.into_sequence_of[Integer]() or {
-		assert err.msg() == 'This sequence is not SequenceOf[T]'
-		return
-	}
-	assert false, 'into_sequence_of[T] on an empty sequence should have failed on this tree'
 }
 
 // ---------------------------------------------------------------------------

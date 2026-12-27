@@ -214,9 +214,9 @@ pub fn (seq Sequence) is_sequence_of[T]() bool {
 	return seq.fields.all(it is T)
 }
 
-// into_sequence_of[T] turns this sequence into SequenceOf[T] element.
+// into_sequence_of converts the sequence if every element has type T.
 pub fn (seq Sequence) into_sequence_of[T]() !SequenceOf[T] {
-	if seq.is_sequence_of[T]() {
+	if !seq.is_sequence_of[T]() {
 		return error('This sequence is not SequenceOf[T]')
 	}
 	mut sqof := SequenceOf[T]{}
