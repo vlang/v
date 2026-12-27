@@ -1161,3 +1161,10 @@ fn test_auto_heading_ids_are_unique_per_document() {
 	assert md.convert('# Example') == '<h1 id="example">Example</h1>\n'
 	assert to_html('# Example') == '<h1>Example</h1>\n'
 }
+
+fn test_auto_heading_ids_include_undefined_footnote_text() {
+	mut md := Markdown.new(footnotes: true, parser_opts: ParserOptions{ auto_heading_id: true })
+	html := md.convert('# [^missing]\n\n# Title[^known]\n\n[^known]: Source')
+	assert html.contains('<h1 id="missing">[^missing]</h1>')
+	assert html.contains('<h1 id="title">Title<sup>')
+}

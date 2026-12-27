@@ -107,7 +107,7 @@ fn (p &BlockParser) assign_heading_ids(mut node Node, mut used map[string]int) {
 	}
 	inlines := parse_inline(node.literal, p.opts, p.ref_map)
 	mut text := strings.new_builder(node.literal.len)
-	append_heading_text(inlines, mut text)
+	p.append_heading_text(inlines, mut text)
 	base := heading_id_from_text(text.str())
 	if base == '' {
 		return
@@ -123,12 +123,17 @@ fn (p &BlockParser) assign_heading_ids(mut node Node, mut used map[string]int) {
 	node.id = id
 }
 
-fn append_heading_text(nodes []&Node, mut text strings.Builder) {
+fn (p &BlockParser) append_heading_text(nodes []&Node, mut text strings.Builder) {
 	for node in nodes {
 		match node.kind {
 			.text, .code_span, .autolink { text.write_string(node.literal) }
 			.soft_break, .hard_break { text.write_u8(` `) }
-			else { append_heading_text(node.children, mut text) }
+			.footnote_ref {
+				if node.fn_label !in p.fn_defs {
+					text.write_string('[^${node.fn_label}]')
+				}
+			}
+			else { p.append_heading_text(node.children, mut text) }
 		}
 	}
 }
