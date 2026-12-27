@@ -224,13 +224,22 @@ pub fn (mut rng PRNG) int63() i64 {
 	return i64(rng.u64() & u64(0x7FFFFFFFFFFFFFFF)) // Set the 64th bit to 0.
 }
 
+// int_offset keeps the seeded u32 sequence for bounds that fit in 32 bits.
+@[inline]
+fn (mut rng PRNG) int_offset(width u64) !u64 {
+	if width <= max_u32 {
+		return u64(rng.u32n(u32(width))!)
+	}
+	return rng.u64n(width)
+}
+
 // intn returns a pseudorandom `int` in range `[0, max)`.
 @[inline]
 pub fn (mut rng PRNG) intn(max int) !int {
 	if max <= 0 {
 		return error('max has to be positive.')
 	}
-	return int(rng.u32n(u32(max))!)
+	return int(rng.int_offset(u64(max))!)
 }
 
 // i64n returns a pseudorandom int that lies in `[0, max)`.
@@ -248,18 +257,23 @@ pub fn (mut rng PRNG) int_in_range(min int, max int) !int {
 	if max <= min {
 		return error('max must be greater than min')
 	}
-	// This supports negative ranges like [-10, -5) because the difference is positive
-	return min + rng.intn(max - min)!
+	// Flip the sign bit to order the endpoints as unsigned values without wrapping.
+	sign := u64(1) << 63
+	start := u64(min) ^ sign
+	width := (u64(max) ^ sign) - start
+	return int((start + rng.int_offset(width)!) ^ sign)
 }
 
-// int_in_range returns a pseudorandom `int` in range `[min, max)`.
+// i32_in_range returns a pseudorandom `i32` in range `[min, max)`.
 @[inline]
 pub fn (mut rng PRNG) i32_in_range(min i32, max i32) !i32 {
 	if max <= min {
 		return error('max must be greater than min')
 	}
-	// This supports negative ranges like [-10, -5) because the difference is positive
-	return min + i32(rng.intn(max - min)!)
+	sign := u32(1) << 31
+	start := u32(min) ^ sign
+	width := (u32(max) ^ sign) - start
+	return i32((start + rng.u32n(width)!) ^ sign)
 }
 
 // i64_in_range returns a pseudorandom `i64` in range `[min, max)`.
@@ -268,7 +282,10 @@ pub fn (mut rng PRNG) i64_in_range(min i64, max i64) !i64 {
 	if max <= min {
 		return error('max must be greater than min')
 	}
-	return min + rng.i64n(max - min)!
+	sign := u64(1) << 63
+	start := u64(min) ^ sign
+	width := (u64(max) ^ sign) - start
+	return i64((start + rng.u64n(width)!) ^ sign)
 }
 
 // smallest mantissa with exponent 0 (un normalized)
@@ -631,18 +648,18 @@ pub fn i32n(max i32) !i32 {
 	return default_rng.i32n(max)
 }
 
-// intn returns a uniformly distributed pseudorandom 32-bit signed positive `int` in range `[0, max)`.
+// intn returns a uniformly distributed pseudorandom `int` in range `[0, max)`.
 pub fn intn(max int) !int {
 	return default_rng.intn(max)
 }
 
-// int_in_range returns a uniformly distributed pseudorandom  32-bit signed int in range `[min, max)`.
+// int_in_range returns a uniformly distributed pseudorandom `int` in range `[min, max)`.
 // Both `min` and `max` can be negative, but we must have `min < max`.
 pub fn int_in_range(min int, max int) !int {
 	return default_rng.int_in_range(min, max)
 }
 
-// int_in_range returns a uniformly distributed pseudorandom  32-bit signed int in range `[min, max)`.
+// i32_in_range returns a uniformly distributed pseudorandom `i32` in range `[min, max)`.
 // Both `min` and `max` can be negative, but we must have `min < max`.
 pub fn i32_in_range(min i32, max i32) !i32 {
 	return default_rng.i32_in_range(min, max)
