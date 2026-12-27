@@ -104,8 +104,6 @@ fn test_uint128_separators() {
 	// numbers of varying lengths and a random
 	// scattering of '_' throughout.
 	test_strings := [
-		'_',
-		'__',
 		'_0',
 		'0_',
 		'_0_',
@@ -452,8 +450,6 @@ fn test_uint256_separators() {
 	// numbers of varying lengths and a random
 	// scattering of '_' throughout.
 	test_strings := [
-		'_',
-		'__',
 		'_0',
 		'0_',
 		'_0_',
@@ -600,4 +596,17 @@ fn test_decimal_input_reports_original_character() {
 			assert err.msg() == expected
 		}
 	}
+}
+
+fn test_decimal_parsers_require_a_digit() ! {
+	for input in ['', '_', '__', '___'] {
+		if _ := unsigned.uint128_from_dec_str(input) {
+			assert false
+		}
+		if _ := unsigned.uint256_from_dec_str(input) {
+			assert false
+		}
+	}
+	assert unsigned.uint128_from_dec_str('0_0')!.equals_64(0)
+	assert unsigned.uint256_from_dec_str('0_0')!.is_zero()
 }
