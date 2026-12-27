@@ -78,3 +78,66 @@ fn test_asn1_public_api_usage() ! {
 	assert foo_decoded.tracking_number.as_i64()! == 5
 	assert foo_decoded.question.value == 'Anybody there?'
 }
+
+fn test_integer_decodes_full_i64_range() ! {
+	for value in [min_i64, max_i64] {
+		encoded := asn1.encode(asn1.Integer.from_i64(value))!
+		decoded := asn1.decode(encoded)! as asn1.Integer
+		assert decoded.as_i64()! == value
+		assert decoded.as_bigint()!.str() == value.str()
+	}
+}
+
+fn test_integer_checks_sign_bytes_at_and_above_i64_width() ! {
+	for width in [8, 9] {
+		for sign in [u8(0), 0xff] {
+			mut encoded := [u8(0x02), u8(width)]
+			encoded << []u8{len: width, init: sign}
+			if _ := asn1.decode(encoded) {
+				assert false, 'accepted redundant sign bytes in ${encoded}'
+			}
+		}
+	}
+	for encoded in [
+		[u8(0x02), 9, 0, 0x80, 0, 0, 0, 0, 0, 0, 0],
+		[u8(0x02), 9, 0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+	] {
+		decoded := asn1.decode(encoded)! as asn1.Integer
+		assert asn1.encode(decoded)! == encoded
+		if _ := decoded.as_i64() {
+			assert false, 'accepted an out-of-range i64'
+		}
+	}
+}
+
+fn test_enumerated_round_trip() ! {
+	assert asn1.encode(asn1.Enumerated.new(1))! == [u8(0x0a), 1, 1]
+	assert asn1.encode(asn1.Enumerated.new(128))! == [u8(0x0a), 2, 0, 0x80]
+	for value in [min_int, -1, 0, max_int] {
+		encoded := asn1.encode(asn1.Enumerated.new(value))!
+		decoded := asn1.decode(encoded)! as asn1.Enumerated
+		assert decoded.value == value
+	}
+}
+
+fn test_enumerated_rejects_values_outside_int_range() {
+	mut encoded := [u8(0x0a), u8(sizeof(int) + 1), 1]
+	encoded << []u8{len: int(sizeof(int))}
+	for data in [encoded, [u8(0x0a), 9, 1, 0, 0, 0, 0, 0, 0, 0, 5]] {
+		if _ := asn1.decode(data) {
+			assert false, 'accepted oversized ENUMERATED'
+		} else {
+			assert err.msg() == 'integer too large'
+		}
+	}
+}
+
+fn test_integer_equality_includes_sign_across_representations() ! {
+	negative := asn1.Integer.from_string('-5')!
+	positive := asn1.Integer.from_string('5')!
+	assert !negative.equal(positive)
+	assert negative.equal(asn1.Integer.from_i64(-5))
+	assert positive.equal(asn1.Integer.from_i64(5))
+	assert !asn1.Integer.from_i64(-5).equal(asn1.Integer.from_string('251')!)
+	assert !asn1.Integer.from_string('9223372036854775808')!.equal(asn1.Integer.from_string('-9223372036854775808')!)
+}

@@ -38,23 +38,12 @@ pub fn (e Enumerated) payload() ![]u8 {
 }
 
 fn Enumerated.from_bytes(bytes []u8) !Enumerated {
-	if !valid_bytes(bytes, true) {
-		return error('Enumerated: failed check')
-	}
-	mut ret := int(0)
-	for i := 0; i < bytes.len; i++ {
-		ret <<= 8
-		ret |= int(bytes[i])
-	}
-
-	ret <<= 64 - u8(bytes.len) * 8
-	ret >>= 64 - u8(bytes.len) * 8
-
-	if ret != int(int(ret)) {
+	if bytes.len > sizeof(int) {
 		return error('integer too large')
 	}
+	value := read_i64(bytes) or { return error('Enumerated: failed check') }
 	return Enumerated{
-		value: int(ret)
+		value: int(value)
 	}
 }
 
@@ -101,30 +90,7 @@ fn (e Enumerated) payload_with_rule(rule EncodingRule) ![]u8 {
 	if rule != .der && rule != .ber {
 		return error('Enumerated.pack: unsupported rule')
 	}
-	mut n := e.enumerated_len()
-	mut dst := []u8{len: n}
-
-	for j := 0; j < n; j++ {
-		dst[j] = u8(e.value >> u32(n - 1 - j) * 8)
-	}
-	return dst
-}
-
-fn (e Enumerated) enumerated_len() int {
-	mut i := e.value
-	mut n := 1
-
-	for i > 127 {
-		n++
-		i >>= 8
-	}
-
-	for i < -128 {
-		n++
-		i >>= 8
-	}
-
-	return n
+	return i64_to_bytes(i64(e.value))
 }
 
 // Utility function

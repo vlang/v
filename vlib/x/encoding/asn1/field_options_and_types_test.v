@@ -1149,31 +1149,26 @@ struct EnumeratedPayloadCase {
 	want  string
 }
 
-// NOTE: these payloads are what this tree produces, not the DER encoding of the
-// value. `Enumerated.payload_with_rule` writes
-// `u8(e.value >> u32(n - 1 - j) * 8)`; here the `* 8` binds to the shift result
-// rather than to the shift amount, so every content octet comes out scaled by
-// eight. The values below record that behaviour rather than correcting it.
 const enumerated_payload_cases = [
 	EnumeratedPayloadCase{
 		value: 2
-		want:  '10'
+		want:  '02'
 	},
 	EnumeratedPayloadCase{
 		value: -1
-		want:  'f8'
+		want:  'ff'
 	},
 	EnumeratedPayloadCase{
 		value: 200
-		want:  '2040'
+		want:  '00c8'
 	},
 	EnumeratedPayloadCase{
 		value: 256
-		want:  '0000'
+		want:  '0100'
 	},
 	EnumeratedPayloadCase{
 		value: 300
-		want:  'b060'
+		want:  '012c'
 	},
 ]!
 
@@ -1185,7 +1180,7 @@ fn test_enumerated_carries_the_universal_tag_ten_in_primitive_form() {
 	assert e.value == 2
 }
 
-fn test_enumerated_payload_matches_the_current_tree() {
+fn test_enumerated_payload_uses_minimal_signed_bytes() {
 	for c in enumerated_payload_cases {
 		e := Enumerated.new(c.value)
 		got := e.payload()!
