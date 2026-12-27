@@ -58,7 +58,8 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 // that type before an ordinary assert compares its operands.
 fn (mut g Generator) assertion_operand(id flat.NodeId, mut state State) !Value {
 	mut node := g.a.node(id)
-	for node.kind == .paren && node.children_count == 1 {
+	for node.children_count == 1 && (node.kind == .paren
+		|| (node.kind == .prefix && node.op in [.plus, .minus])) {
 		node = g.a.child_node(node, 0)
 	}
 	if node.kind == .infix && node.op in [.plus, .minus, .mul, .div] {

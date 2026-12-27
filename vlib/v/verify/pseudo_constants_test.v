@@ -1017,6 +1017,74 @@ fn unordered(x f32) {
 	}
 }
 
+fn test_float_signs_preserve_storage_and_comparison_precision() ! {
+	config := pseudo_config() or { return }
+	for bits in [32, 64] {
+		for scope in ['main', 'properties'] {
+			program := generate_partial('signs.v', 'module ${scope}
+const tenth = 0.1
+const derived = tenth + 0.0
+const high = 16777217.0
+const large = high * 1.0
+const zero = tenth - tenth
+struct Sample {
+	value f32 = +0.1
+}
+fn check_signs() {
+	x := f32(0.1)
+	sample := Sample{}
+	full := -(f64(x) + 0.1)
+	sum := -(x + derived)
+	restored := -(-(x + derived))
+	mut saved := f32(0)
+	saved = -(derived + x)
+	exact := -(x + derived) == full
+	assert +x == sample.value
+	assert x == +tenth
+	assert x != +f64(0.1)
+	assert sum == -0.2
+	assert restored == 0.2
+	assert saved == sum
+	assert exact
+	assert f64(-(x + derived)) == full
+	assert f32(-(x + derived)) == sum
+	assert -(f32(16777216) - large) == 1.0
+}
+fn comparison() {
+	x := f32(0.1)
+	below := -(x + derived) < -0.2
+	assert below
+}
+fn capture() {
+	x := f32(0.1)
+	assert -(x + derived) == -0.2
+}
+fn positive() {
+	x := f32(0.1)
+	assert +(x + derived) == 0.2
+}
+fn unordered(x f32) {
+	if x != x { assert -(x + derived) == -(derived + x) }
+}
+fn divide(x f32) f32 { return -(x / zero) }
+fn negative_zero(x f32) f32 { return x / +(-f32(0)) }', bits)!
+			assert program.skipped.len == 0, program.skipped.str()
+			assert program.obligations.len == 16
+			for goal in program.obligations {
+				result := check(goal, config)!
+				proved := match goal.function_name {
+					'check_signs' { true }
+					'comparison' { scope == 'main' }
+					'capture', 'positive' { scope == 'properties' }
+					else { false }
+				}
+				expected := if proved { Status.proved } else { Status.disproved }
+				assert result.status == expected, '${bits}: ${scope}: ${goal.description}: ${result.detail}'
+			}
+		}
+	}
+}
+
 fn test_computed_float_arithmetic_rounds_at_storage() ! {
 	config := pseudo_config() or { return }
 	source := 'const raw = 0.1

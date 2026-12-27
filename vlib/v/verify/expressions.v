@@ -7,7 +7,8 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 	return g.expression_for_storage(id, .void, mut state)
 }
 
-// Pass storage precision only to the outer operation, through parentheses.
+// Pass storage precision only to the outer operation, through parentheses
+// and unary signs. Negation commutes with rounding to nearest, ties to even.
 // .void leaves the expression unstored and .opaque infers a local's type.
 fn (mut g Generator) expression_for_storage(id flat.NodeId, storage Scalar, mut state State) !Value {
 	return g.expression_with_storage(id, storage, .ordinary, mut state)
@@ -109,13 +110,23 @@ fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, use
 					return g.pointer_target(node, pointer)
 				}
 			}
-			value := g.expression(g.a.child(node, 0), mut state)!
+			value := if node.op in [.plus, .minus] {
+				g.expression_with_storage(g.a.child(node, 0), storage, use, mut state)!
+			} else {
+				g.expression(g.a.child(node, 0), mut state)!
+			}
 			if node.op == .mul && value.typ == .opaque { return g.pointer_target(node, value) }
 			if node.op == .mul && value.typ == .reference {
 				return g.dereference(node, value, state)
 			}
-			if value.typ.is_float() && node.op == .minus {
-				return g.define('(fp.neg ${value.term})', value.typ)
+			if value.typ.is_float() && node.op in [.plus, .minus] {
+				if node.op == .plus { return value }
+				negated := g.define('(fp.neg ${value.term})', value.typ)
+				return Value{
+					...negated
+					captured_f32:    value.captured_f32
+					comparison_type: value.comparison_type
+				}
 			}
 			if node.op == .not && value.typ == .boolean {
 				return g.define('(not ${value.term})', .boolean)

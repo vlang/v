@@ -290,7 +290,7 @@ fn (g &Generator) mixed_float_precision(wide flat.NodeId, state &State, depth in
 	match node.kind {
 		.ident, .selector { return g.named_float_precision(node, state, depth, false) }
 		.paren, .prefix {
-			if node.children_count == 1 && (node.kind == .paren || node.op == .minus) {
+			if node.children_count == 1 && (node.kind == .paren || node.op in [.plus, .minus]) {
 				return g.mixed_float_precision(g.a.child(node, 0), state, depth + 1)
 			}
 		}

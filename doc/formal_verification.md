@@ -1892,6 +1892,13 @@ adds in `f64` and rounds the result to `f32` on storage. This makes `sum == f32(
 true. `f64(x + derived)` preserves the sum in `f64` and equals
 `f64(x) + 0.1`.
 
+Unary `+` and `-` preserve these rounding rules. With the same constants,
+`negated := -(x + derived)` stores `-0.2` in `f32`, while `f64(-(x + derived))`
+keeps the full negated sum. In a comparison such as
+`exact := -(x + derived) == -(f64(x) + 0.1)`, the sum stays in `f64` and
+`exact` is true. An ordinary assertion can still round a signed operand
+when it stores the value for diagnostics.
+
 For an imported constant, the verifier reads the value in its declaring module.
 When V infers the type of a local, it looks up bare names inside the initializer
 in the module declaring the local. This can affect rounding. For example, with
