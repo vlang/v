@@ -6098,9 +6098,9 @@ fn (tc &TypeChecker) ownership_prescan_projection_root(id flat.NodeId) string {
 
 // ownership_prescan_append_can_clone reports whether an append of a `typ` stores a clone that
 // shares no owned storage with the appended local. The default clone shares the storage of an
-// interface, and of a struct with a custom `free()` and no `clone()`, so a local that is also
-// stored elsewhere, or appended twice, would then have two owners. This is an allowlist: a sum
-// type, a union and a struct with its own `clone()` are not proved, so their arrays leak.
+// interface other than `IError`, and of a struct with a custom `free()` and no `clone()`, so a local that is also
+// stored elsewhere, or appended twice, would then have two owners. A clone of a sum type clones
+// its variant. This is an allowlist: a union is not proved, so its arrays leak.
 fn (tc &TypeChecker) ownership_prescan_append_can_clone(typ Type, mut seen map[u32]bool) bool {
 	match typ {
 		String {
@@ -6122,8 +6122,14 @@ fn (tc &TypeChecker) ownership_prescan_append_can_clone(typ Type, mut seen map[u
 				return true
 			}
 			seen[name_id] = true
-			if name_id in tc.unions || tc.ownership_type_has_explicit_drop(name_id)
-				|| tc.ownership_type_has_clone_method(typ) {
+			if name_id in tc.unions {
+				return false
+			}
+			// The append calls the `clone()` of the struct, which gives the array its own value.
+			if tc.ownership_type_has_clone_method(typ) {
+				return true
+			}
+			if tc.ownership_type_has_explicit_drop(name_id) {
 				return false
 			}
 			for field in tc.struct_fields_for_type(name_id) {
@@ -6133,7 +6139,46 @@ fn (tc &TypeChecker) ownership_prescan_append_can_clone(typ Type, mut seen map[u
 			}
 			return true
 		}
-		Unknown, Interface, SumType, ResultType {
+		SumType {
+			name_id := typ.source_type_id()
+			if seen[name_id] {
+				return true
+			}
+			seen[name_id] = true
+			if tc.sum_escape_has_pointer_variant(typ) {
+				return false
+			}
+			variants := tc.sum_types.type_ids(tc.sum_base_name(name_id)) or { return false }
+			for variant in variants {
+				concrete := tc.parse_type(tc.concrete_sum_variant_name(name_id, variant))
+				if !tc.ownership_prescan_append_can_clone(concrete, mut seen) {
+					return false
+				}
+			}
+			return true
+		}
+		Interface {
+			// A clone of an error clones the value inside, whatever its type is.
+			name_id := typ.source_type_id()
+			if name_id !in [ownership_source_ierror, ownership_source_builtin_ierror] {
+				return false
+			}
+			if seen[name_id] {
+				return true
+			}
+			seen[name_id] = true
+			for impl in tc.ierror_impl_names() {
+				// V clones the message of a MessageError, which has a `free()` and no `clone()`.
+				if flat.source_type_name(impl) in ['MessageError', 'builtin.MessageError'] {
+					continue
+				}
+				if !tc.ownership_prescan_append_can_clone(*tc.parse_type(impl), mut seen) {
+					return false
+				}
+			}
+			return true
+		}
+		Unknown, ResultType {
 			return false
 		}
 		else {
