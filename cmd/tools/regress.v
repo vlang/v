@@ -67,13 +67,12 @@ fn main() {
 }
 
 fn run_bisect(context Context) int {
-	start := os.exec(['git', 'rev-parse', '--git-path', 'BISECT_START'])
-	if start.exit_code != 0 || os.exists(start.output.trim_space()) {
-		eprintln(if start.exit_code != 0 {
-			start.output
-		} else {
-			'A git bisect session is already active'
-		})
+	start := bisect_start_path() or {
+		eprintln(err)
+		return 1
+	}
+	if os.exists(start) {
+		eprintln('A git bisect session is already active')
 		return 1
 	}
 	// Starting here lets Git restore the original branch or detached HEAD on reset.
@@ -98,4 +97,19 @@ fn run_bisect(context Context) int {
 fn execute(cmd string) int {
 	eprintln('### ${cmd}')
 	return os.system_args(os.split_args(cmd) or { panic(err) })
+}
+
+fn bisect_start_path() !string {
+	git := os.find_abs_path_of_executable('git')!
+	mut child := os.new_process(git)
+	child.set_args(['rev-parse', '--git-path', 'BISECT_START'])
+	child.set_redirect_stdio()
+	child.run()
+	defer { child.close() }
+	// rev-parse writes one path to stdout. Drain trace diagnostics separately.
+	diagnostics := child.stderr_slurp()
+	path := child.stdout_slurp().trim_right('\r\n')
+	child.wait()
+	if child.code != 0 || path == '' { return error(diagnostics) }
+	return path
 }
