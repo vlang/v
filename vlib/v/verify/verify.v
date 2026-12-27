@@ -137,6 +137,8 @@ struct Value {
 	literal_integer i64
 	// An assert temporary has already rounded this operand to f32.
 	captured_f32 bool
+	// The type that a comparison literal takes beside unstored f64 arithmetic.
+	comparison_type Scalar = .void
 	// A literal whose storage in C is not modeled. Its value is not known.
 	unknown_literal bool
 	literal_atom    bool

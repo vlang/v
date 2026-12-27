@@ -62,7 +62,7 @@ fn (mut g Generator) assertion_operand(id flat.NodeId, mut state State) !Value {
 		node = g.a.child_node(node, 0)
 	}
 	if node.kind == .infix && node.op in [.plus, .minus, .mul, .div] {
-		value := g.expression_with_storage(id, .opaque, true, mut state)!
+		value := g.expression_with_storage(id, .opaque, .assertion, mut state)!
 		if value.typ == .float32 && g.has_imported_float_operand(id, state) {
 			return Value{ ...value, captured_f32: true }
 		}

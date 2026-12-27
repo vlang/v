@@ -10,10 +10,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 // Pass storage precision only to the outer operation, through parentheses.
 // .void leaves the expression unstored and .opaque infers a local's type.
 fn (mut g Generator) expression_for_storage(id flat.NodeId, storage Scalar, mut state State) !Value {
-	return g.expression_with_storage(id, storage, false, mut state)
+	return g.expression_with_storage(id, storage, .ordinary, mut state)
 }
 
-fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, capture bool, mut state State) !Value {
+fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, use FloatUse, mut state State) !Value {
 	if int(id) < 0 || int(id) >= g.a.nodes.len {
 		return error('${g.file}: missing or invalid verification expression')
 	}
@@ -61,7 +61,7 @@ fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, cap
 			if node.children_count != 1 || node.value !in ['', '_likely_', '_unlikely_'] {
 				return g.failure(node, 'unsupported parenthesized expression')
 			}
-			return g.expression_with_storage(g.a.child(node, 0), storage, capture, mut state)
+			return g.expression_with_storage(g.a.child(node, 0), storage, use, mut state)
 		}
 		.prefix {
 			if node.children_count != 1 {
@@ -273,13 +273,13 @@ fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, cap
 				right_id := g.a.child(node, 1)
 				active := g.can_change(left_id) || g.can_change(right_id)
 				start := g.order_mark(active, state)
-				mut left := g.size_or_value(left_id, mut state)!
+				mut left := g.expression_with_storage(left_id, .void, .comparison, mut state)!
 				middle := g.order_mark(active, state)
 				if active { state.path = start.path }
 				mut right := if right_node.kind == .enum_val {
 					g.enum_member(right_node, left.enum_name)!
 				} else {
-					g.size_or_value(right_id, mut state)!
+					g.expression_with_storage(right_id, .void, .comparison, mut state)!
 				}
 				last := g.order_mark(active, state)
 				if active {
@@ -322,8 +322,9 @@ fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, cap
 				left = g.settle_operand(left_id, left, OperandGoals{start, start, middle}, g.effects_since(middle, state), state)!
 				right = g.settle_operand(right_id, right, OperandGoals{start, middle, last}, g.order_effects(start, middle), state)!
 			}
-			if storage != .void && left.typ.is_float() && right.typ.is_float() && left.typ != right.typ {
-				return g.float_binary(node, node.op, left, right, storage, capture, mut state)
+			if (storage != .void || use == .comparison) && left.typ.is_float()
+				&& right.typ.is_float() && left.typ != right.typ {
+				return g.float_binary(node, node.op, left, right, storage, use, mut state)
 			}
 			result := g.binary(node, node.op, left, right, mut state)!
 			// Keep the operands after resolving evaluation order. A loop must
@@ -902,7 +903,7 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 		}
 	}
 	if left.typ.is_float() || right.typ.is_float() {
-		return g.float_binary(node, op, left, right, .void, false, mut state)
+		return g.float_binary(node, op, left, right, .void, .ordinary, mut state)
 	}
 	if op in [.left_shift, .right_shift, .right_shift_unsigned] && left.typ == .opaque
 		&& !left.pointer && !g.in_contract && (right.typ.is_integer() || right.typ == .opaque) {

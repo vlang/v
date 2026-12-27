@@ -361,12 +361,17 @@ fn (g &Generator) has_imported_float_operand(id flat.NodeId, state &State) bool 
 	}
 }
 
-// Assertion temporaries are typed after transform qualifies references in
-// main. A bare alias skips qualification for just its immediate target.
+// Comparisons and assertion temporaries are typed after transform qualifies
+// names in compound initializers. A bare alias still uses the caller's scope.
 enum FloatLookup {
 	ordinary
 	qualified
 	bare_alias
+}
+
+fn (lookup FloatLookup) initializer(a &flat.FlatAst, init flat.NodeId) FloatLookup {
+	if lookup == .ordinary || int(init) < 0 || int(init) >= a.nodes.len { return .ordinary }
+	return if a.node(init).kind == .ident { .bare_alias } else { .qualified }
 }
 
 // Match the checker's untyped_numeric_literal_node_info. For inference
@@ -385,25 +390,22 @@ fn (g &Generator) inferred_float_storage(a &flat.FlatAst, id flat.NodeId, scope 
 		.cast_expr { return .float64 }
 		.ident {
 			context := state or { return .opaque }
-			if node.value in context.bindings || node.value in g.selective_imports[scope] {
+			file := g.node_source_file(node)
+			owner := if lookup == .qualified { g.modules[file] } else { scope }
+			if node.value in context.bindings || node.value in g.selective_imports[owner] {
 				return .opaque
 			}
-			init := g.module_constants[scope][node.value] or {
+			init := g.module_constants[owner][node.value] or {
 				return g.builtin_float_storage(node.value)
 			}
-			if lookup == .qualified {
-				match g.main_float_intermediate_precision(g.node_source_file(node), node.value) {
+			if lookup == .qualified && owner == 'main' && g.declared_module(file) == 'main' {
+				match g.main_float_intermediate_precision(file, node.value) {
 					.wide { return .float64 }
 					.narrow {}
 					else { return .opaque }
 				}
 			}
-			mut next := lookup
-			if lookup != .ordinary {
-				if int(init) < 0 || int(init) >= a.nodes.len { return .opaque }
-				next = if a.node(init).kind == .ident { .bare_alias } else { .qualified }
-			}
-			return g.inferred_float_storage(a, init, scope, state, depth + 1, next)
+			return g.inferred_float_storage(a, init, scope, state, depth + 1, lookup.initializer(a, init))
 		}
 		.selector {
 			context := state or { return .opaque }
@@ -412,7 +414,7 @@ fn (g &Generator) inferred_float_storage(a &flat.FlatAst, id flat.NodeId, scope 
 			if base.kind != .ident || base.value in context.bindings { return .opaque }
 			owner := g.file_imports[g.node_source_file(node)][base.value] or { return .opaque }
 			init := g.module_constants[owner][node.value] or { return .opaque }
-			return g.inferred_float_storage(a, init, scope, state, depth + 1, .ordinary)
+			return g.inferred_float_storage(a, init, scope, state, depth + 1, lookup.initializer(a, init))
 		}
 		.paren, .prefix {
 			if node.children_count == 1 && (node.kind == .paren || node.op in [.plus, .minus]) {
@@ -434,12 +436,41 @@ fn (g &Generator) inferred_float_storage(a &flat.FlatAst, id flat.NodeId, scope 
 	return .opaque
 }
 
-fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, storage Scalar, capture bool, mut state State) !Value {
+fn (mut g Generator) comparison_float_peer(node &flat.Node, index int, value Value, state &State) !Value {
+	if value.typ == .float32 { return value }
+	return match g.mixed_float_precision(g.a.child(node, index), state, 0) {
+		.narrow { g.coerce(node, value, .float32, false)! }
+		.unknown { Value{ typ: .opaque } }
+		else { value }
+	}
+}
+
+enum FloatUse {
+	ordinary
+	assertion
+	comparison
+}
+
+fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, storage Scalar, use FloatUse, mut state State) !Value {
 	mut result_storage := Scalar.void
 	// C converts an integer operand to the floating-point type.
 	mut left := g.integer_as_float(left_value, right_value.typ)
 	mut right := g.integer_as_float(right_value, left_value.typ)
-	if left.typ.is_float() && right.typ.is_float() && left.typ != right.typ
+	if (left.comparison_type.is_float() || right.comparison_type.is_float())
+		&& left.typ.is_float() && right.typ.is_float() {
+		// Both arithmetic results stay wide. Only an untyped decimal
+		// beside an inferred f32 rounds before C promotes it for comparison.
+		if left.comparison_type == .float32 && !right.comparison_type.is_float() {
+			right = g.comparison_float_peer(node, 1, right, state)!
+		} else if right.comparison_type == .float32 && !left.comparison_type.is_float() {
+			left = g.comparison_float_peer(node, 0, left, state)!
+		}
+		if left.typ == .opaque || right.typ == .opaque {
+			return g.fresh_scalar(g.source_text(node), .boolean)
+		}
+		left = g.coerce(node, left, .float64, false)!
+		right = g.coerce(node, right, .float64, false)!
+	} else if left.typ.is_float() && right.typ.is_float() && left.typ != right.typ
 		&& node.kind == .infix && node.op == op && node.children_count == 2
 		&& op in [.plus, .minus, .mul, .div, .eq, .ne, .lt, .le, .gt, .ge] {
 		wide := if left.typ == .float64 { 0 } else { 1 }
@@ -449,15 +480,11 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 		if precision == .narrow && !left.captured_f32 && !right.captured_f32 {
 			precision = g.float_intermediate_precision(g.a.child(node, 1 - wide), state, comparison, 0)
 		}
-		if storage == .opaque && (precision == .computed
-			|| (!g.is_declared_float(operand, state) && g.has_imported_float_operand(operand, state))) {
-			file := g.node_source_file(node)
-			scope := g.modules[file]
-			lookup := if capture && scope == 'main' && g.declared_module(file) == 'main' {
-				FloatLookup.qualified
-			} else {
-				FloatLookup.ordinary
-			}
+		infer_computed := precision == .computed && (storage == .opaque || use == .comparison)
+		if infer_computed || (storage == .opaque && !g.is_declared_float(operand, state)
+			&& g.has_imported_float_operand(operand, state)) {
+			scope := g.modules[g.node_source_file(node)]
+			lookup := if use == .ordinary { FloatLookup.ordinary } else { FloatLookup.qualified }
 			inferred := g.inferred_float_storage(g.a, operand, scope, state, 0, lookup)
 			result_storage = if inferred == .integer { Scalar.float64 } else { inferred }
 		} else if precision == .computed {
@@ -551,11 +578,14 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 	if result.is_float() && 'no_nan' in g.policies[g.function_name] && !g.in_contract {
 		g.safety(node, 'floating-point result is not NaN', '(not (fp.isNaN ${value.term}))', mut state)
 	}
+	if use == .comparison && result_storage.is_float() {
+		return Value{ ...value, comparison_type: result_storage }
+	}
 	// C can widen a rounded f32 result on storage or round an f64 result.
 	if result.is_float() && result_storage != .void && result_storage != result {
 		if result_storage == .opaque { return Value{ typ: .opaque } }
 		stored := g.coerce(node, value, result_storage, false)!
-		if capture && result_storage == .float32 {
+		if use == .assertion && result_storage == .float32 {
 			return Value{ ...stored, captured_f32: true }
 		}
 		return stored

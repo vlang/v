@@ -844,6 +844,103 @@ fn compare() {
 	}
 }
 
+fn test_comparisons_keep_computed_float_arithmetic_unrounded() ! {
+	config := pseudo_config() or { return }
+	for bits in [32, 64] {
+		for scope in ['main', 'properties'] {
+			program := generate_partial('values.v', 'module ${scope}
+const tenth = 0.1
+const derived = tenth + 0.0
+const minus = -tenth
+const zero = tenth - tenth
+fn compare(x f32) {
+	if x != f32(0.1) { return }
+	exact := x + derived == f64(x) + 0.1
+	paired := (x - minus) == derived + x
+	direct := f32(0.1) + derived < f32(0.2)
+	product := x * derived != f32(f64(x) * 0.1)
+	if x + derived == 0.2 { assert false }
+	assert exact
+	assert paired
+	assert direct
+	assert product
+}
+fn literal() {
+	x := f32(0.1)
+	below := 0.2 > x + derived
+	assert below
+}
+fn unordered(x f32) {
+	if x != x {
+		equal := x + derived == derived + x
+		assert equal
+	}
+}
+fn unsafe_divisor(x f32) bool { return x / zero == 0.0 }', bits)!
+			assert program.skipped.len == 0, program.skipped.str()
+			assert program.obligations.len == 8
+			for goal in program.obligations {
+				result := check(goal, config)!
+				proved := goal.function_name == 'compare'
+					|| (goal.function_name == 'literal' && scope == 'properties')
+				expected := if proved { Status.proved } else { Status.disproved }
+				assert result.status == expected, '${bits}: ${scope}: ${goal.description}: ${result.detail}'
+			}
+		}
+	}
+}
+
+fn test_imported_computed_float_comparisons_and_assertion_temporaries() ! {
+	config := pseudo_config() or { return }
+	for bits in [32, 64] {
+		program := generate_sources([
+			SourceFile{
+				file:          'amounts/values.v'
+				module_name:   'amounts'
+				is_dependency: true
+				source:        'module amounts
+pub const tenth = 0.1
+pub const derived = tenth + 0.0
+pub const copied = derived'
+			},
+			SourceFile{
+				file:        'main.v'
+				module_name: 'main'
+				imports:     {
+					'amounts': 'amounts'
+				}
+				source:      'module main
+import amounts
+const tenth = f64(0.3)
+const derived = tenth + 0.0
+fn compare() {
+	x := f32(0.1)
+	exact := x + amounts.derived == f64(x) + 0.1
+	below := x + amounts.derived < (0.1 + 0.1)
+	above := x + amounts.copied > 0.2
+	assert exact
+	assert below
+	assert above
+	assert x + amounts.derived == 0.2
+}
+fn wrong_capture() {
+	x := f32(0.1)
+	assert x + amounts.derived > 0.2
+}
+fn wrong_comparison() {
+	x := f32(0.1)
+	rounded := x + amounts.derived == 0.2
+	assert rounded
+}'
+			},
+		], bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert pseudo_statuses(program, 'compare', config)! == [.proved, .proved, .proved, .proved]
+		assert pseudo_statuses(program, 'wrong_capture', config)! == [.disproved]
+		assert pseudo_statuses(program, 'wrong_comparison', config)! == [.disproved]
+	}
+}
+
 fn test_computed_float_constants_keep_precision_before_storage() ! {
 	config := pseudo_config() or { return }
 	for bits in [32, 64] {
