@@ -1341,7 +1341,14 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 	// Peek at a local receiver so a `mut` receiver is not evaluated twice.
 	mut peeked := true
 	mut value := if opaque := g.opaque_operand(receiver_id, state) {
-		opaque
+		// A built-in reverse copies the field's current length, just as
+		// clone does when it evaluates the field as an expression.
+		if method == 'reverse' && !named && node.children_count == 1 && copy_target == ''
+			&& receiver.kind == .selector {
+			g.snapshot(receiver_id, state) or { opaque }
+		} else {
+			opaque
+		}
 	} else if receiver.kind == .ident && receiver.children_count == 0
 		&& receiver.value in state.bindings {
 		state.bindings[receiver.value].value
@@ -1873,6 +1880,11 @@ fn (g &Generator) array_copy_element(receiver &flat.Node, allow_fixed bool, stat
 	if is_plain_slice(receiver) {
 		return g.array_copy_element(g.a.child_node(receiver, 0), true, state)
 	}
+	if receiver.kind == .selector && receiver.children_count == 1 && !receiver.is_mut {
+		field := g.forwarded_field(receiver, state) or { return none }
+		if !container_text(field.type_name).starts_with('[]') { return none }
+		return element_type_name(field.type_name)
+	}
 	if receiver.kind == .call && receiver.children_count > 0 {
 		// Inspect only the declaration. Evaluating arguments here would
 		// repeat their effects when translating the receiver.
@@ -2161,36 +2173,40 @@ fn (g &Generator) forwarded_opaque(id flat.NodeId, state State) ?Value {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return none }
 	node := g.a.node(id)
 	if node.kind == .selector && node.children_count == 1 {
-		// `s.field` of an opaque type, read from a local struct or reference,
-		// or any field of another unmodeled value that is itself unmodeled.
-		owner := g.record_path(g.a.child(node, 0), state) or {
-			unmodeled := g.opaque_operand(g.a.child(node, 0), state) or { return none }
-			field := g.opaque_field(unmodeled, node.value) or { return none }
-			if field.typ != .opaque { return none }
-			return Value{
-				typ:       .opaque
-				type_name: field.type_name
-				pointer:   field.pointer
-				pointee:   field.pointee
-			}
-		}
-		layout := if owner.interface_name != '' { owner.interface_name } else { owner.record_name }
-		field := g.structs[layout][node.value] or { return none }
-		if field.typ != .opaque { return none }
-		return Value{
-			typ:       .opaque
-			type_name: if field.type_text == '' {
-				''
-			} else {
-				g.type_name_in(field.module_name, field.type_text)
-			}
-			pointer:   is_pointer_type(field.type_text)
-			pointee:   scalar_pointee(field.type_text)
-		}
+		return g.forwarded_field(node, state)
 	}
 	if node.kind != .ident || node.children_count != 0 || node.is_mut { return none }
 	binding := state.bindings[node.value] or { return none }
 	return if binding.value.typ == .opaque { binding.value } else { none }
+}
+
+fn (g &Generator) forwarded_field(node &flat.Node, state State) ?Value {
+	// `s.field` of an opaque type, read from a local struct or reference,
+	// or any field of another unmodeled value that is itself unmodeled.
+	owner := g.record_path(g.a.child(node, 0), state) or {
+		unmodeled := g.opaque_operand(g.a.child(node, 0), state) or { return none }
+		field := g.opaque_field(unmodeled, node.value) or { return none }
+		if field.typ != .opaque { return none }
+		return Value{
+			typ:       .opaque
+			type_name: field.type_name
+			pointer:   field.pointer
+			pointee:   field.pointee
+		}
+	}
+	layout := if owner.interface_name != '' { owner.interface_name } else { owner.record_name }
+	field := g.structs[layout][node.value] or { return none }
+	if field.typ != .opaque { return none }
+	return Value{
+		typ:       .opaque
+		type_name: if field.type_text == '' {
+			''
+		} else {
+			g.type_name_in(field.module_name, field.type_text)
+		}
+		pointer:   is_pointer_type(field.type_text)
+		pointee:   scalar_pointee(field.type_text)
+	}
 }
 
 // record_path reads a struct value through locals, references and nested
