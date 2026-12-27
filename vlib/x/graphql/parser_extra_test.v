@@ -53,3 +53,38 @@ fn test_kind_gql_str() {
 	assert DirectiveLocation.query.gql_str() == 'QUERY'
 	assert DirectiveLocation.input_field_definition.gql_str() == 'INPUT_FIELD_DEFINITION'
 }
+
+fn test_scalar_type_definition_kind() ! {
+	doc := parse('scalar Date', none)!
+	def := doc.definitions[0] as ScalarTypeDefinitionNode
+	assert def.kind == Kind.scalar_type_definition
+}
+
+fn test_schema_definition_with_directive() ! {
+	doc := parse('schema @auth { query: Query }', none)!
+	schema := doc.definitions[0] as SchemaDefinitionNode
+	directives := schema.directives?
+	assert directives.len == 1
+	assert directives[0].name.value == 'auth'
+}
+
+fn test_empty_selection_set_is_error() {
+	if _ := parse('{ }', none) {
+		assert false, 'empty selection set should be rejected'
+	} else {
+		assert true
+	}
+	if _ := parse('query { user { } }', none) {
+		assert false, 'empty selection set should be rejected'
+	} else {
+		assert true
+	}
+}
+
+fn test_enum_reserved_value_name_is_rejected() {
+	if _ := parse('enum E { true }', none) {
+		assert false, 'true is reserved for enum values'
+	} else {
+		assert err.msg().contains('reserved')
+	}
+}
