@@ -40,13 +40,15 @@ mut:
 	seed u32 = seed.time_seed_32()
 }
 
-// r.seed() sets the seed of the accepting SysRNG to the given data.
+// seed resets the system generator and discards previously buffered bytes.
 pub fn (mut r SysRNG) seed(seed_data []u32) {
 	if seed_data.len != 1 {
 		eprintln('SysRNG needs one 32-bit unsigned integer as the seed.')
 		exit(1)
 	}
 	r.seed = seed_data[0]
+	r.buffer = 0
+	r.bytes_left = 0
 	C.srand(r.seed)
 }
 
