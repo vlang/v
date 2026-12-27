@@ -133,6 +133,23 @@ fn test_out_files() {
 	assert total_errors == 0
 }
 
+fn test_mut_array_loop_reads_are_marked_in_range() {
+	os.chdir(vroot) or {}
+	path := os.join_path(testdata_folder, 'mut_array_read_loop_in_range.vv')
+	cmd := '${os.quoted_path(vexe)} -o - ${os.quoted_path(path)}'
+	compilation := os.exec([vexe, '-o', '-', path])
+	ensure_compilation_succeeded(compilation, cmd)
+	// The loop condition re-checks i against a.len, and the call-free body
+	// cannot resize the mutable array, so the reads must not go through the
+	// re-checking array_get() helper.
+	assert !compilation.output.contains('array_get(a')
+	// -force-bounds-checking must restore the checked reads.
+	forced_cmd := '${os.quoted_path(vexe)} -force-bounds-checking -o - ${os.quoted_path(path)}'
+	forced := os.exec([vexe, '-force-bounds-checking', '-o', '-', path])
+	ensure_compilation_succeeded(forced, forced_cmd)
+	assert forced.output.contains('array_get(a')
+}
+
 fn test_c_must_have_files() {
 	os.chdir(vroot) or {}
 	output_path := os.join_path(os.vtmp_dir(), 'coutput_c_must_haves')

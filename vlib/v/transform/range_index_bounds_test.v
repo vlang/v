@@ -181,24 +181,78 @@ fn test_range_for_in_len_target_proves_bounds() {
 	low := t.make_int_literal(0)
 	arr := t.make_ident('arr')
 	len_selector := t.make_selector(arr, 'len', flat.source_type_int)
-	assert (t.range_for_in_len_target(low, len_selector, 'i', []) or { '' }) == 'arr'
-	assert t.range_for_in_len_target(low, len_selector, 'arr', []) == none
+	assert (t.range_for_in_len_target(low, len_selector, 'i', [], false) or { '' }) == 'arr'
+	assert t.range_for_in_len_target(low, len_selector, 'arr', [], false) == none
 	start := t.make_ident('i')
-	assert t.range_for_in_len_target(start, len_selector, 'i', []) == none
+	assert t.range_for_in_len_target(start, len_selector, 'i', [], false) == none
 	negative := t.make_int_literal(-1)
-	assert t.range_for_in_len_target(negative, len_selector, 'i', []) == none
-	assert t.range_for_in_len_target(low, arr, 'i', []) == none
+	assert t.range_for_in_len_target(negative, len_selector, 'i', [], false) == none
+	assert t.range_for_in_len_target(low, arr, 'i', [], false) == none
 	t.set_var_immutable('arr', false)
-	assert t.range_for_in_len_target(low, len_selector, 'i', []) == none
+	// A mutable binding without calls in the body is now proven as well.
+	assert (t.range_for_in_len_target(low, len_selector, 'i', [], false) or { '' }) == 'arr'
 	t.set_var_immutable('arr', true)
 	write := range_bounds_test_node(mut a, .assign, '', [t.make_ident('arr'), t.make_int_literal(1)])
-	assert t.range_for_in_len_target(low, len_selector, 'i', [write]) == none
+	assert t.range_for_in_len_target(low, len_selector, 'i', [write], false) == none
 	t.set_var_type('num', flat.source_type_int)
 	t.set_var_immutable('num', true)
 	num := t.make_ident('num')
 	num_len := t.make_selector(num, 'len', flat.source_type_int)
-	assert t.range_for_in_len_target(low, num_len, 'i', []) == none
+	assert t.range_for_in_len_target(low, num_len, 'i', [], false) == none
 	t.set_var_type('arr', flat.source_type_id('[]int'))
 	t.cur_fn_is_generic = true
-	assert t.range_for_in_len_target(low, len_selector, 'i', []) == none
+	assert t.range_for_in_len_target(low, len_selector, 'i', [], false) == none
+}
+
+fn test_range_for_in_len_target_proves_mutable_bindings() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	t.set_var_type('arr', flat.source_type_id('[]int'))
+	t.set_var_immutable('arr', false)
+	low := t.make_int_literal(0)
+	arr := t.make_ident('arr')
+	len_selector := t.make_selector(arr, 'len', flat.source_type_int)
+	// No calls in the body: the mutable binding cannot change under the loop.
+	assert (t.range_for_in_len_target(low, len_selector, 'i', [], false) or { '' }) == 'arr'
+	// Any call could reach the array through an alias taken before the loop.
+	call := range_bounds_test_node(mut a, .call, 'f', [arr])
+	assert t.range_for_in_len_target(low, len_selector, 'i', [call], false) == none
+	spawn_node := range_bounds_test_node(mut a, .spawn_expr, '', [arr])
+	assert t.range_for_in_len_target(low, len_selector, 'i', [spawn_node], false) == none
+	// A store to another index keeps the read proof off unless stores are allowed.
+	index := range_bounds_test_node(mut a, .index, '', [arr, t.make_ident('j')])
+	index_store := range_bounds_test_node(mut a, .index_assign, '', [index, t.make_int_literal(1)])
+	assert t.range_for_in_len_target(low, len_selector, 'i', [index_store], false) == none
+	assert t.range_for_in_len_target(low, len_selector, 'i', [index_store], true) == none
+	// A store to exactly `arr[i]` is accepted only by the store pass.
+	loop_index := range_bounds_test_node(mut a, .index, '', [arr, t.make_ident('i')])
+	loop_store := range_bounds_test_node(mut a, .index_assign, '', [loop_index, t.make_int_literal(1)])
+	assert t.range_for_in_len_target(low, len_selector, 'i', [loop_store], false) == none
+	assert (t.range_for_in_len_target(low, len_selector, 'i', [loop_store], true) or { '' }) == 'arr'
+	// Appending still rejects both passes.
+	append := range_bounds_test_op_node(mut a, .infix, .left_shift, '', [arr, t.make_int_literal(1)])
+	assert t.range_for_in_len_target(low, len_selector, 'i', [append], true) == none
+	// A compound store with a call in the value expression rejects the store pass.
+	call_index := range_bounds_test_node(mut a, .index, '', [arr, t.make_ident('i')])
+	call_value := range_bounds_test_node(mut a, .call, 'f', [])
+	call_store := range_bounds_test_node(mut a, .index_assign, '', [call_index, call_value])
+	assert t.range_for_in_len_target(low, len_selector, 'i', [call_store], true) == none
+	// Bindings unknown to the transformer are rejected in both passes.
+	unknown_arr := t.make_ident('mystery')
+	unknown_len := t.make_selector(unknown_arr, 'len', flat.source_type_int)
+	assert t.range_for_in_len_target(low, unknown_len, 'i', [], false) == none
+	assert t.range_for_in_len_target(low, unknown_len, 'i', [], true) == none
+}
+
+fn test_range_index_body_keeps_bounds_mut_rejects_calls() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	arr := range_bounds_test_node(mut a, .ident, 'arr', [])
+	call := range_bounds_test_node(mut a, .call, 'f', [arr])
+	assert !t.range_index_body_keeps_bounds_mut(call, 'arr', 'i', false)
+	assert !t.range_index_body_keeps_bounds_mut(call, 'arr', 'i', true)
+	spawn_node := range_bounds_test_node(mut a, .spawn_expr, '', [arr])
+	assert !t.range_index_body_keeps_bounds_mut(spawn_node, 'arr', 'i', false)
 }

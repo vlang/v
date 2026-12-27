@@ -254,10 +254,18 @@ fn test_range_len_loop_indexes_skip_proven_bounds_checks() {
 	assert string_body.contains('.str['), string_body
 	assert !string_body.contains('string__at'), string_body
 	// The array can change, or the index is not the loop variable of its length.
-	for name in ['mut_local_sum', 'mut_param_sum', 'other_array_sum', 'shifted_index_sum',
-		'sibling_mut_sum', 'header_address_sum'] {
+	for name in ['other_array_sum', 'shifted_index_sum', 'header_address_sum'] {
 		body := range_len_index_body(generated, name)
 		assert body.contains('array_get'), '${name}:\n${body}'
+	}
+	// Mutable bindings whose loop body runs no calls are proven too: nothing can
+	// resize the array between the loop condition and the read. sibling_mut_sum
+	// qualifies as well: its call is before the loop, not in the loop body.
+	// (Mutable parameters arrive as pointers, so their spelling is `->data`,
+	// not `.data`; only the helper's absence is asserted here.)
+	for name in ['mut_local_sum', 'mut_param_sum', 'sibling_mut_sum'] {
+		body := range_len_index_body(generated, name)
+		assert !body.contains('array_get'), '${name}:\n${body}'
 	}
 }
 

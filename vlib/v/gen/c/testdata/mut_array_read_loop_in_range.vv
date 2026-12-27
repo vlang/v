@@ -1,0 +1,10 @@
+module main
+
+fn main() {
+	mut a := []int{len: 8, init: it * 2}
+	mut s := 0
+	for i in 0 .. a.len {
+		s += a[i]
+	}
+	println(s)
+}
