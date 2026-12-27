@@ -8,6 +8,7 @@ $if windows {
 	#flag -lws2_32
 } $else {
 	#include <sys/socket.h>
+	#include <poll.h>
 }
 $if windows {
 	#flag -lws2_32
@@ -121,6 +122,10 @@ pub fn (mut r Response) raw(response string) {
 
 fn C.send(sockfd i32, buf voidptr, len uint, flags i32) i32
 
+$if !windows {
+	fn C.poll(fds &C.pollfd, nfds int, timeout_ms i32) int
+}
+
 // Use per-send protection where picoev cannot configure SO_NOSIGPIPE on the
 // socket. This also protects calls made on worker threads, where changing the
 // process-wide signal disposition is not portable.
@@ -130,12 +135,56 @@ const send_flags = $if windows || macos || ios || freebsd || netbsd || dragonfly
 	int(C.MSG_NOSIGNAL)
 }
 
+// wait_writable blocks until `fd` can be written or fails; it returns false on
+// error or hang-up. picoev's sockets are non-blocking, so `end` uses it to
+// wait out a partial `send` instead of dropping the rest of the answer.
+$if windows {
+	fn wait_writable(fd int) bool {
+		mut set := C.fd_set{}
+		C.FD_ZERO(&set)
+		C.FD_SET(fd, &set)
+		return C.select(fd + 1, unsafe { nil }, &set, unsafe { nil }, unsafe { nil }) == 1
+	}
+} $else {
+	fn wait_writable(fd int) bool {
+		mut p := C.pollfd{
+			fd:     fd
+			events: i16(C.POLLOUT)
+		}
+		return C.poll(&p, 1, -1) == 1 && p.revents & (C.POLLERR | C.POLLHUP | C.POLLNVAL) == 0
+	}
+}
+
+// end sends the buffered answer and returns the number of bytes sent, or -1 on
+// error. The socket may be non-blocking, so it keeps sending until the whole
+// buffer is out, waiting for the socket to become writable between parts.
 @[inline]
 pub fn (mut r Response) end() int {
-	n := int(i64(r.buf) - i64(r.buf_start))
-	// use send instead of write for windows compatibility
-	if C.send(r.fd, r.buf_start, n, send_flags) != n {
-		return -1
+	mut total := int(i64(r.buf) - i64(r.buf_start))
+	mut sent := 0
+	for sent < total {
+		n := int(i64(C.send(r.fd, unsafe { r.buf_start + sent }, uint(total - sent), send_flags)))
+		if n > 0 {
+			sent += n
+			continue
+		}
+		if n == 0 {
+			return -1
+		}
+		// n < 0: retry while the socket would block, fail on any other error
+		$if windows {
+			// winsock reports through WSAGetLastError, not the C runtime's errno
+			if C.WSAGetLastError() != C.WSAEWOULDBLOCK {
+				return -1
+			}
+		} $else {
+			if C.errno != C.EAGAIN && C.errno != C.EWOULDBLOCK {
+				return -1
+			}
+		}
+		if !wait_writable(r.fd) {
+			return -1
+		}
 	}
-	return n
+	return total
 }

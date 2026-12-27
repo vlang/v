@@ -48,19 +48,24 @@ pub fn create_kqueue_loop(id int) !&KqueueLoop {
 	return loop
 }
 
-// ev_set sets a new `kevent` with file descriptor `index`.
+// ev_set queues the `kevent` changes for the file descriptor at `index` and
+// returns how many entries it queued. kqueue takes one entry per filter, so a
+// read/write descriptor needs two: EVFILT_READ and EVFILT_WRITE are -1 and -2,
+// not flags, and `-1 | -2` would be just -1.
 @[inline]
-pub fn (mut pv Picoev) ev_set(index int, operation int, events int) {
-	mut filter := 0
+pub fn (mut pv Picoev) ev_set(index int, operation int, events int) int {
+	mut total := 0
 	if events & picoev_read != 0 {
-		filter |= C.EVFILT_READ
+		C.EV_SET(&pv.loop.changelist[index + total], pv.loop.changed_fds, C.EVFILT_READ,
+			operation, 0, 0, 0)
+		total++
 	}
 	if events & picoev_write != 0 {
-		filter |= C.EVFILT_WRITE
+		C.EV_SET(&pv.loop.changelist[index + total], pv.loop.changed_fds, C.EVFILT_WRITE,
+			operation, 0, 0, 0)
+		total++
 	}
-	filter = i16(filter)
-
-	C.EV_SET(&pv.loop.changelist[index], pv.loop.changed_fds, filter, operation, 0, 0, 0)
+	return total
 }
 
 // backend_build uses the lower 8 bits to store the old events and the higher 8
@@ -94,15 +99,13 @@ fn (mut pv Picoev) apply_pending_changes(apply_all bool) int {
 		if target.events != old_events {
 			// events have been changed
 			if old_events != 0 {
-				pv.ev_set(total, C.EV_DISABLE, old_events)
-				total++
+				total += pv.ev_set(total, C.EV_DISABLE, old_events)
 			}
 			if target.events != 0 {
-				pv.ev_set(total, C.EV_ADD | C.EV_ENABLE, int(target.events))
-				total++
+				total += pv.ev_set(total, C.EV_ADD | C.EV_ENABLE, int(target.events))
 			}
 			// Apply the changes if the total changes exceed the changelist size
-			if total + 1 >= pv.loop.changelist.len {
+			if total + 2 >= pv.loop.changelist.len {
 				nevents = C.kevent(pv.loop.kq_id, &pv.loop.changelist, total, unsafe { nil }, 0, unsafe { nil })
 				assert nevents == 0
 				total = 0

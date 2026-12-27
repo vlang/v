@@ -79,17 +79,14 @@ fn req_read(fd int, buffer &u8, max_len int, offset int) int {
 }
 
 fn fatal_socket_error(fd int) bool {
-	if C.errno == C.EAGAIN {
-		// try again later
-		return false
-	}
 	$if windows {
-		if C.errno == C.WSAEWOULDBLOCK {
+		// winsock reports through WSAGetLastError; the C runtime's errno stays 0
+		if C.WSAGetLastError() == C.WSAEWOULDBLOCK {
 			// try again later
 			return false
 		}
 	} $else {
-		if C.errno == C.EWOULDBLOCK {
+		if C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK {
 			// try again later
 			return false
 		}
@@ -105,6 +102,14 @@ fn listen(config Config) !int {
 		return error('Failed to create socket')
 	}
 	trace_fd('listen: ${fd}')
+	// Close the descriptor on every error path below, so a failed setsockopt,
+	// resolve, bind or listen does not leak it.
+	mut listening := false
+	defer {
+		if !listening {
+			close_socket(fd)
+		}
+	}
 	// Setting flags for socket
 	// The options take a C `int`: with a V `int` of 64 bits, macOS rejects IPV6_V6ONLY.
 	flag := i32(1)
@@ -134,7 +139,7 @@ fn listen(config Config) !int {
 	// addr settings
 	saddr := '${config.host}:${config.port}'
 	addrs := net.resolve_addrs(saddr, config.family, .tcp) or {
-		panic('Error while resolving `${saddr}`, err: ${err}')
+		return error('Error while resolving `${saddr}`, err: ${err}')
 	}
 	addr := addrs[0]
 	alen := addr.len()
@@ -145,5 +150,6 @@ fn listen(config Config) !int {
 		config.err_cb(config.user_data, pico_http_parser.Request{}, mut
 			&pico_http_parser.Response{}, err)
 	}
+	listening = true
 	return fd
 }
