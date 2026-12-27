@@ -1535,6 +1535,15 @@ fn (mut g Generator) unseen_call_effects(node &flat.Node, target string, argumen
 			}
 			root := g.address_root(operand) or { continue }
 			binding := state.bindings[root] or { continue }
+			// A concrete record passed by value can share its array elements,
+			// but the callee cannot retain the caller's field headers.
+			if argument.kind == .ident && !binding.is_mut && binding.array_lengths.len > 0
+				&& parameters.len == argument_ids.len && !parameters[index].is_mut
+				&& parameters[index].typ == .record
+				&& parameters[index].record_name == binding.value.record_name
+				&& binding.value.record_name !in g.interfaces {
+				continue
+			}
 			target_name := if binding.value.typ == .reference { binding.value.target } else { root }
 			g.escape_local(target_name, state)
 		}

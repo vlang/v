@@ -2452,6 +2452,104 @@ fn changed() {
 	}
 }
 
+fn test_nested_array_field_lengths_across_calls() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	left Page
+	right Page
+	ids []int
+}
+fn inspect(b Book) { _ = b.left.ids.len }
+fn paths() {
+	b := Book{left: Page{ids: [1, 2]}, right: Page{ids: [3]}, ids: [4, 5, 6]}
+	inspect(b)
+	assert b.left.ids.len == 2
+	assert b.right.ids.len == 1
+	assert b.ids.len == 3
+	_ = b.left.ids[1]
+	_ = b.right.ids.last()
+}
+fn suffix(ids []int, i int) {
+	if i < 0 || i > ids.len { return }
+	b := Book{left: Page{ids: ids[i..]}, right: Page{ids: ids}}
+	inspect(b)
+	assert b.left.ids.len == ids.len - i
+	assert b.right.ids.len == ids.len
+	if i < ids.len { _ = b.left.ids.first() }
+}
+fn empty() {
+	b := Book{left: Page{ids: [1]}, right: Page{}}
+	_ = b.right.ids.first()
+}
+fn replace(mut page Page) { page.ids = []int{} }
+fn changed() {
+	mut b := Book{left: Page{ids: [1]}}
+	replace(mut b.left)
+	_ = b.left.ids[0]
+}
+fn address() {
+	b := Book{left: Page{ids: [1, 2]}}
+	mut p := unsafe { &b }
+	p.left.ids = []int{}
+	_ = b.left.ids.last()
+}
+fn clear(mut ids []int) int {
+	ids.clear()
+	return 1
+}
+fn order() {
+	mut ids := [1, 2]
+	b := Book{left: Page{ids: ids}, ids: [clear(mut ids)]}
+	assert b.left.ids.len == 2
+}
+fn clear_ref(input &[]int) int {
+	unsafe {
+		mut ids := input
+		ids.clear()
+	}
+	return 1
+}
+fn order_ref() {
+	ids := [1, 2]
+	b := Book{left: Page{ids: ids}, ids: [clear_ref(&ids)]}
+	assert b.left.ids.len == 2
+}
+fn touch(mut a []int) { if a.len > 0 { a[0] = 7 } }
+fn shared() {
+	mut ids := [1, 2]
+	b := Book{left: Page{ids: ids}}
+	old := b.left.ids[0]
+	touch(mut ids)
+	assert b.left.ids.len == 2
+	assert b.left.ids[0] == old
+}'
+	for bits in [32, 64] {
+		program := generate_partial('nested_lengths.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 9
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['address array is not empty: b.left.ids.last()',
+			'changed element index is in bounds: b.left.ids[0]',
+			'empty array is not empty: b.right.ids.first()',
+			'order assertion: assert b.left.ids.len == 2',
+			'order_ref assertion: assert b.left.ids.len == 2',
+			'shared assertion: assert b.left.ids[0] == old'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

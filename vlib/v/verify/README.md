@@ -127,8 +127,10 @@ Chained copies use the result type of each call. For example, if a custom
 `clone()` on `[]Entry`.
 A call such as `source.items().reverse()` uses the declared array element
 type of `items()` to select the copy method.
-A local struct literal can preserve an explicit array initializer's length
-for direct field reads until a call or write. Shared elements remain opaque.
+A local struct literal can preserve an array initializer's length for
+each field path, including nested literals. Immutable locals can keep
+those lengths across calls that receive the struct by value. A write or
+an escaped address can invalidate them. Shared elements remain opaque.
 For omitted dynamic array fields, the verifier tracks the empty default,
 literal lists with known spread lengths and array initializers with a constant length.
 Reserving capacity alone leaves the length at zero. Built-in `first()` and
