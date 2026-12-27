@@ -619,6 +619,7 @@ fn auto_complete_request(args []string) []string {
 		}
 	} else {
 		mut part := parts.last().trim(' ')
+		is_command := completing_command(parts)
 		mut parent_command := ''
 		for i := parts.len - 1; i >= 0; i-- {
 			if parts[i].starts_with('-') {
@@ -704,7 +705,7 @@ fn auto_complete_request(args []string) []string {
 			if list.len == 1 && part == list[0] {
 				list.clear()
 			}
-		} else if completing_command(parts) {
+		} else if is_command {
 			match part {
 				'help' { // 'v help <tab>' -> top level commands except "help".
 					list = auto_complete_commands.filter(it != part && it != 'complete')
@@ -723,7 +724,7 @@ fn auto_complete_request(args []string) []string {
 		// Nothing of value was found.
 		// Mimic shell dir and file completion
 		if list.len == 0 {
-			collect_all := part in auto_complete_commands
+			collect_all := is_command && part in auto_complete_commands
 			do_home_expand = part.starts_with('~')
 			if do_home_expand {
 				add_sep := if part == '~' { os.path_separator } else { '' }

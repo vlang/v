@@ -247,9 +247,20 @@ fn test_complete_single_file_respects_prefix() {
 	run_individual_test(CompleteTestCase{
 		structure: ['main.v']
 		completes: {
-			'v xyz':    []
-			'v run ma': ['main.v']
-			'v run':    ['main.v']
+			'v xyz':      []
+			'v run time': []
+			'v run ma':   ['main.v']
+			'v run':      ['main.v']
+		}
+	})!
+}
+
+fn test_complete_command_name_in_path_position() {
+	run_individual_test(CompleteTestCase{
+		structure: ['time.v', 'main.v']
+		completes: {
+			'v run time': ['time.v']
+			'v -o time':  ['time.v']
 		}
 	})!
 }
