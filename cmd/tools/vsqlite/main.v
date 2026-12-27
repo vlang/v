@@ -983,18 +983,54 @@ fn (mut app App) dot_cmd(cmd string) {
 	}
 }
 
+// Return the length of a quoted SQLite identifier, skipping doubled delimiters.
+fn quoted_name_len(name string) int {
+	if name.len < 2 || name[0] !in [`"`, `\``, `'`, `[`] {
+		return 0
+	}
+	end := if name[0] == `[` { `]` } else { name[0] }
+	for i := 1; i < name.len; i++ {
+		if name[i] != end {
+			continue
+		}
+		if end != `]` && i + 1 < name.len && name[i + 1] == end {
+			i++
+			continue
+		}
+		return i + 1
+	}
+	return 0
+}
+
+fn quote_import_name(name string) string {
+	return if name.len > 0 && quoted_name_len(name) == name.len {
+		name
+	} else {
+		quote_identifier(name)
+	}
+}
+
+// Only a dot outside the first quoted identifier separates schema and table.
+fn quote_import_target(table string) string {
+	if dot := table.index_after('.', quoted_name_len(table)) {
+		return quote_import_name(table[..dot]) + '.' + quote_import_name(table[dot + 1..])
+	}
+	return quote_import_name(table)
+}
+
 fn (mut app App) import_csv(file string, table string) {
 	sep := if file.ends_with('.tsv') || file.ends_with('.tab') { u8(`\t`) } else { u8(`,`) }
 	headers, rows := read_csv_sep(file, sep) or {
 		eprintln('Error: ${err}')
 		return
 	}
-	col_list := headers.join(',')
+	target := quote_import_target(table)
+	col_list := headers.map(quote_identifier(it)).join(',')
 	app.db.exec_none('BEGIN TRANSACTION')
 	mut imported := 0
 	for vals in rows {
 		quoted := vals.map("'${it.replace("'", "''")}'")
-		code := app.db.exec_none('INSERT INTO ${table} (${col_list}) VALUES (${quoted.join(',')})')
+		code := app.db.exec_none('INSERT INTO ${target} (${col_list}) VALUES (${quoted.join(',')})')
 		if code != 101 && code != 100 {
 			app.db.exec_none('ROLLBACK')
 			eprintln('Error: import failed on row ${imported + 1} (code ${code})')
