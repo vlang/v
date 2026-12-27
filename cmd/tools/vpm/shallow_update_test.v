@@ -247,3 +247,43 @@ fn test_download_counter_only_runs_after_checkout_changes() ! {
 	assert changed.exit_code == 0, changed.output
 	assert changed.output.contains('warning:') && changed.output.contains('incr_downloads'), changed.output
 }
+
+fn test_upgrade_skips_checkout_with_only_local_commits() ! {
+	case := 'ahead'
+	repo := shallow_repo(case)!
+	installed := shallow_install(case, repo, '')
+	local := shallow_commit(installed, 'local work')!
+	result := os.exec([shallow_tool, 'upgrade'])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('Modules are up to date.'), result.output
+	assert shallow_git(installed, ['rev-parse', 'HEAD']) == local
+	shallow_commit(repo, 'new upstream work')!
+	assert is_outdated(installed)
+}
+
+fn test_update_dry_run_sha256() ! {
+	case := 'sha256'
+	repo := os.join_path(shallow_root, case, 'remote')
+	os.mkdir_all(repo)!
+	init := os.exec(['git', '-C', repo, 'init', '-q', '--object-format=sha256'])
+	if init.exit_code != 0 {
+		eprintln('Skipping SHA-256 repository test: ${init.output}')
+		return
+	}
+	shallow_git(repo, ['symbolic-ref', 'HEAD', 'refs/heads/main'])
+	os.write_file(os.join_path(repo, 'v.mod'), "Module { name: 'update_pkg' }\n")!
+	before := shallow_commit(repo, 'initial')!
+	assert before.len == 64
+	app := os.join_path(shallow_root, case, 'app')
+	os.mkdir_all(app)!
+	os.chdir(app)!
+	test_utils.set_test_env(os.join_path(shallow_root, case, 'store'))
+	installed := shallow_install(case, repo, '')
+	args := [shallow_tool, 'update', '--dry-run', 'update_pkg']
+	current := cmd_ok_args(@LOCATION, args)
+	assert current.output.contains('update_pkg: up to date'), current.output
+	after := shallow_commit(repo, 'new work')!
+	preview := cmd_ok_args(@LOCATION, args)
+	assert preview.output.contains('would update (${before[..7]} -> ${after[..7]})'), preview.output
+	assert shallow_git(installed, ['rev-parse', 'HEAD']) == before
+}

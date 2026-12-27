@@ -147,7 +147,7 @@ apply. Rewriting `v.mod` retains its fields but uses the manifest encoder's form
 These options require a project. Projects without ranges retain branch-based update behavior.
 `--dry-run` resolves and reports proposed versions without changing installed checkouts,
 `v.mod`, or `v.mod.lock`. For branch updates it reads the origin HEAD without fetching into
-the installed repository.
+the installed repository. Both SHA-1 and SHA-256 Git object IDs are supported.
 
 ## Inspecting versions and requirements
 
@@ -172,9 +172,11 @@ For projects using ranges, `v outdated` prints these columns for installed depen
 `-` means no tagged version is available. Unlike `Current`, the other columns inspect remote
 release tags; `Resolvable` also reads candidate manifests. This command changes neither installed
 checkouts nor the lockfile. Outside constrained projects, `v outdated` reports all installed
-packages using the same columns;
-`Resolvable` there considers direct root requirements when available. Commit-based upgrade checks
-retain their previous behavior.
+packages using the same columns. In this case, `Resolvable` considers direct root requirements
+when available.
+
+For Git checkouts, `v upgrade` selects modules with upstream commits missing locally.
+Local commits alone do not trigger an upgrade.
 
 ## Auditing installed modules
 
