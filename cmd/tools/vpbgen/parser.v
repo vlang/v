@@ -246,16 +246,10 @@ pub fn (mut p Parser) skip_option() ! {
 	p.read_option()!
 }
 
-// read_option reads an `option name = value;` statement and returns the name
-// and, for a scalar or a dotted name, the value's text. An aggregate value in
-// braces is skipped and reported as an empty string, and a custom option in
-// parentheses is skipped whole.
+// read_option consumes a standard or custom option through its semicolon.
+// It returns the option name and scalar value, or an empty value for aggregates.
 pub fn (mut p Parser) read_option() !(string, string) {
 	p.advance() // option
-	if p.is_cur('(') {
-		p.skip_balanced('(', ')')!
-		return '', ''
-	}
 	name := p.parse_option_name()!
 	p.expect('=')!
 	// A value can be a scalar, a message literal in braces, or a dotted name.
@@ -271,16 +265,25 @@ pub fn (mut p Parser) read_option() !(string, string) {
 	return name, value
 }
 
-// parse_option_name reads a `(fully.qualified.option)` name without the parens.
+// parse_option_name reads a dotted option name, keeping parentheses so custom
+// options such as `(packed)` stay distinct from built-in options.
 pub fn (mut p Parser) parse_option_name() !string {
 	mut out := ''
-	if p.is_cur('(') {
+	for {
+		if p.is_cur('(') {
+			p.advance()
+			out += '(' + p.parse_dotted_name()! + ')'
+			p.expect(')')!
+		} else {
+			out += p.expect_ident('an option name')!
+		}
+		if !p.is_cur('.') {
+			break
+		}
 		p.advance()
-		out = p.parse_dotted_name()!
-		p.expect(')')!
-		return out
+		out += '.'
 	}
-	return p.expect_ident('an option name')!
+	return out
 }
 
 // skip_balanced consumes a bracketed region, nesting included. It is what makes
@@ -293,9 +296,9 @@ pub fn (mut p Parser) skip_balanced(open string, close string) ! {
 			p.fail('unbalanced `${open}`')
 			return
 		}
-		if p.cur.text == open {
+		if p.is_cur(open) {
 			depth++
-		} else if p.cur.text == close {
+		} else if p.is_cur(close) {
 			depth--
 		}
 		p.advance()
