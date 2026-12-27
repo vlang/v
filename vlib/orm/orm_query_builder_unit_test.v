@@ -212,6 +212,42 @@ fn test_where_and_or_where_accumulate() {
 	}
 }
 
+fn test_where_rejects_incomplete_expressions() ! {
+	mut conn := &QbFakeConn{}
+	mut q := new_query[QbParent](conn)
+	q.where('id = ?', 1)!
+	for condition in ['id', 'id =', '()', '(id =)', 'id = AND id IS NULL'] {
+		if _ := q.where(condition) {
+			assert false, 'accepted ${condition}'
+		}
+	}
+	for condition in ['id = ? AND', 'id = ? OR id', '(id = ? AND)', 'id IS NULL ?'] {
+		if _ := q.or_where(condition, 2) {
+			assert false, 'accepted ${condition}'
+		}
+	}
+	assert q.where.fields == ['id']
+	assert q.where.data == [Primitive(1)]
+	assert q.where.is_and.len == 0
+	q.or_where('(id IS NULL OR id IS NOT NULL) ')!
+	assert q.where.is_and == [false, false]
+}
+
+fn test_where_rejects_missing_closing_parenthesis() ! {
+	mut conn := &QbFakeConn{}
+	mut q := new_query[QbParent](conn)
+	if _ := q.where('id = ? AND ((id = ? OR id = ?)', 1, 2, 3) {
+		assert false, 'accepted an unclosed group'
+	} else {
+		assert err.msg().contains('missing `)`')
+	}
+	assert !q.config.has_where
+	assert q.where.fields.len == 0
+	assert q.where.parentheses.len == 0
+	q.where('((id = ? OR id = ?))', 1, 2)!
+	assert q.where.parentheses == [[0, 1], [0, 1]]
+}
+
 fn test_reset_clears_state_but_keeps_table() {
 	mut conn := &QbFakeConn{}
 	mut q := new_query[QbParent](conn)

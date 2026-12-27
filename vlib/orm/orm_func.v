@@ -244,12 +244,7 @@ fn (qb_ &QueryBuilder[T]) v_sql_where_primitive(field string, kind OperationKind
 
 fn (qb_ &QueryBuilder[T]) v_sql_where_condition(condition string, params []Primitive) &QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
-	old_where := clone_query_data(qb.where)
-	if qb.where.fields.len > 0 {
-		qb.where.is_and << true
-	}
-	qb.parse_conditions(condition, normalize_primitive_arguments(params)) or {
-		qb.where = old_where
+	qb.append_conditions(condition, params, true) or {
 		qb.builder_error = err.msg()
 		return qb
 	}
@@ -259,13 +254,8 @@ fn (qb_ &QueryBuilder[T]) v_sql_where_condition(condition string, params []Primi
 
 fn (qb_ &QueryBuilder[T]) v_sql_qualified_where_condition(condition string, params []Primitive) &QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
-	old_where := clone_query_data(qb.where)
-	if qb.where.fields.len > 0 {
-		qb.where.is_and << true
-	}
 	start := qb.where.fields.len
-	qb.parse_conditions(condition, normalize_primitive_arguments(params)) or {
-		qb.where = old_where
+	qb.append_conditions(condition, params, true) or {
 		qb.builder_error = err.msg()
 		return qb
 	}
@@ -547,10 +537,7 @@ fn group_where_disjunction(mut where QueryData, first int, last int) {
 pub fn (qb_ &QueryBuilder[T]) where(condition string, params ...Primitive) !&QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
 	offset := qb.where.fields.len
-	if offset > 0 {
-		qb.where.is_and << true
-	}
-	qb.parse_conditions(condition, normalize_primitive_arguments(params))!
+	qb.append_conditions(condition, params, true)!
 	if offset > 0 && qb.where.fields.len > offset {
 		group_where_disjunction(mut qb.where, 0, offset - 1)
 		group_where_disjunction(mut qb.where, offset, qb.where.fields.len - 1)
@@ -562,11 +549,7 @@ pub fn (qb_ &QueryBuilder[T]) where(condition string, params ...Primitive) !&Que
 // or_where create a `where` clause, it will `OR` with previous `where` clause.
 pub fn (qb_ &QueryBuilder[T]) or_where(condition string, params ...Primitive) !&QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
-	if qb.where.fields.len > 0 {
-		// skip first field
-		qb.where.is_and << false // or
-	}
-	qb.parse_conditions(condition, normalize_primitive_arguments(params))!
+	qb.append_conditions(condition, params, false)!
 	qb.config.has_where = true
 	return qb
 }
@@ -641,6 +624,7 @@ enum ParserState {
 	field
 	op
 	qm
+	complete
 }
 
 struct MyTextScanner {
@@ -700,6 +684,26 @@ fn (mut ss MyTextScanner) next_tok() string {
 	return ret
 }
 
+// The parser only appends. Roll back a failed clause and its leading connector.
+fn (mut qb QueryBuilder[T]) append_conditions(condition string, params []Primitive, is_and bool) ! {
+	fields := qb.where.fields.len
+	data := qb.where.data.len
+	kinds := qb.where.kinds.len
+	connectors := qb.where.is_and.len
+	groups := qb.where.parentheses.len
+	if fields > 0 {
+		qb.where.is_and << is_and
+	}
+	qb.parse_conditions(condition, normalize_primitive_arguments(params)) or {
+		qb.where.fields.trim(fields)
+		qb.where.data.trim(data)
+		qb.where.kinds.trim(kinds)
+		qb.where.is_and.trim(connectors)
+		qb.where.parentheses.trim(groups)
+		return err
+	}
+}
+
 // parse_conditions update `qb` by parsing the `conds` string
 fn (qb_ &QueryBuilder[T]) parse_conditions(conds string, params []Primitive) ! {
 	mut qb := unsafe { qb_ }
@@ -735,6 +739,9 @@ fn parse_query_conditions(conds string, params []Primitive, meta []TableField, v
 	mut is_first_field := true
 	for s.remaining() > 0 {
 		tok = s.next_tok()
+		if tok == '' {
+			break
+		}
 		match state {
 			.field {
 				// only support valid field names
@@ -745,11 +752,7 @@ fn parse_query_conditions(conds string, params []Primitive, meta []TableField, v
 				} else if tok == '(' {
 					paren_stack << where.fields.len
 				} else if tok == ')' {
-					if paren_stack.len == 0 {
-						parse_error('${caller}: unexpected `)`', s.last_tok_start, conds)!
-					}
-					start_pos := paren_stack.pop()
-					where.parentheses << [start_pos, where.fields.len - 1]
+					parse_error('${caller}: unexpected `)`', s.last_tok_start, conds)!
 				} else {
 					parse_error("${caller}: table `${table}` has no field's name: `${tok}`",
 						s.last_tok_start, conds)!
@@ -803,32 +806,18 @@ fn parse_query_conditions(conds string, params []Primitive, meta []TableField, v
 					}
 				}
 
-				if current_op in [.is_null, .is_not_null]! {
-					where.fields << current_field
-					where.kinds << current_op
-					if is_first_field {
-						is_first_field = false
-					} else {
-						// skip first field
-						where.is_and << current_is_and
-					}
-				}
-				state = .qm
+				state = if current_op in [.is_null, .is_not_null] { .complete } else { .qm }
 			}
 			.qm {
-				if tok == '?' {
-					// finish an expr, update `qb`
-					where.fields << current_field
-					where.data << params[i]
-					where.kinds << current_op
-					if is_first_field {
-						is_first_field = false
-					} else {
-						// skip first field
-						where.is_and << current_is_and
-					}
-					i++
-				} else if tok == ')' {
+				if tok != '?' {
+					parse_error('${caller}(): expected `?`', s.last_tok_start, conds)!
+				}
+				where.data << params[i]
+				i++
+				state = .complete
+			}
+			.complete {
+				if tok == ')' {
 					if paren_stack.len == 0 {
 						parse_error('${caller}: unexpected `)`', s.last_tok_start, conds)!
 					}
@@ -850,8 +839,23 @@ fn parse_query_conditions(conds string, params []Primitive, meta []TableField, v
 					parse_error('${caller}(): unexpected `${tok}`, maybe `AND`,`OR`',
 						s.last_tok_start, conds)!
 				}
+				continue
 			}
 		}
+		if state == .complete {
+			where.fields << current_field
+			where.kinds << current_op
+			if !is_first_field {
+				where.is_and << current_is_and
+			}
+			is_first_field = false
+		}
+	}
+	if paren_stack.len > 0 {
+		parse_error('${caller}(): missing `)`', conds.len, conds)!
+	}
+	if state != .complete {
+		parse_error('${caller}(): incomplete condition', conds.len, conds)!
 	}
 }
 
