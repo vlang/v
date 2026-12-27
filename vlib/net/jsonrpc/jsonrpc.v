@@ -73,7 +73,7 @@ pub const invalid_params = ResponseError{
 	message: 'Invalid params'
 }
 pub const internal_error = ResponseError{
-	code:    -32693
+	code:    -32603
 	message: 'Internal error.'
 }
 pub const server_error_start = ResponseError{

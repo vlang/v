@@ -2,6 +2,10 @@ module jsonrpc
 
 import json2 as json
 
+fn test_internal_error_code() {
+	assert internal_error.code() == -32603
+}
+
 fn test_try_decode_encode() {
 	obj_data := {
 		'key': 'value'
