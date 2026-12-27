@@ -1830,6 +1830,13 @@ has the fields of `items[hi - 1]` at the time of the call. Searches and loops
 use the reversed order. A user-defined `reverse` can change the length or
 return different elements.
 
+For a named dynamic array of structs, the verifier can resolve a custom
+`clone()` or `reverse()` from the element type. It uses the declared result
+type. If the method returns a dynamic array, the result has its own unknown
+nonnegative length. A guard such as `if part.len > 0` justifies `part[0]`
+and `part.first()`. Checking the source length alone is insufficient.
+If a struct alias makes the receiver ambiguous, the call can remain unknown.
+
 A spread such as `joined := [a, ...items, b]` copies the elements of `items`
 into a new array. Changing the source later leaves the copied fields unchanged.
 The verifier can combine multiple tracked arrays and checked slices. In

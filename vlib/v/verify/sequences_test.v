@@ -1208,6 +1208,97 @@ fn zero() {
 	}
 }
 
+fn test_struct_array_copy_methods_use_the_declared_result_type() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+struct Other {
+	x int
+}
+fn (a []Item) reverse() []Item { return []Item{} }
+fn (a []Item) clone() []int { return [9] }
+fn guarded(i int) {
+	items := [Item{1}, Item{2}]
+	part := items.reverse()
+	saved := items.clone()
+	assert part.len >= 0
+	if i >= 0 && i < part.len {
+		_ = part[i]
+		_ = part.first()
+		_ = part.last()
+	}
+	if saved.len > 0 {
+		_ = saved[0]
+	}
+}
+fn typed(items []Item) {
+	part := items.reverse()
+	if part.len > 0 { _ = part[part.len-1] }
+}
+fn builtin_copy() {
+	items := [Other{1}, Other{2}]
+	part := items.reverse()
+	saved := items.clone()
+	assert part.len == 2
+	assert part[0].x == 2
+	assert saved.first().x == 1
+}
+fn empty() {
+	items := [Item{1}, Item{2}]
+	part := items.reverse()
+	if items.len > 0 { _ = part.first() }
+}
+fn unchecked(i int) {
+	items := [Item{1}, Item{2}]
+	part := items.clone()
+	_ = part[i]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('copy_methods.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['guarded', 'typed', 'builtin_copy'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('element index is in bounds')), name
+		}
+		assert program.obligations.count(it.function_name == 'guarded'
+			&& it.description.starts_with('array is not empty')) == 2
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved { failures << goal.function_name }
+		}
+		failures.sort()
+		assert failures == ['empty', 'unchecked'], failures.str()
+	}
+}
+
+fn test_struct_array_copy_override_does_not_keep_stale_fields() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+mut:
+	x int
+}
+fn (a []Item) reverse() []Item {
+	if a.len > 0 { unsafe { a[0].x = 8 } }
+	return [Item{7}]
+}
+fn stale() {
+	items := [Item{1}, Item{2}]
+	part := items.reverse()
+	_ = part.len
+	assert items.first().x == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('copy_write.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.description.starts_with('assertion:'))
+		assert goals.len == 1
+		assert check(goals[0], config)!.status == .disproved
+	}
+}
+
 fn test_struct_array_copy_overrides_can_change_length_and_fields() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
