@@ -1100,7 +1100,8 @@ fn test_plain_mapping_keys_and_values() ! {
 	assert doc.value('text').string() == 'b c'
 	assert doc.value('url').string() == 'https://example.com'
 	assert parse_text('a[bc: safe')!.root.as_map()['a[bc']!.string() == 'safe'
-	for bad in ['a: b: c', '*unknown : x', 'a: &k name\nname: y\n*k : x'] {
+	assert parse_text('- &k name\n- *k : x')!.value('[1].name').string() == 'x'
+	for bad in ['- *missing : x', 'a: b: c', '*unknown : x', 'a: &k name\nname: y\n*k : x'] {
 		if _ := parse_text(bad) {
 			assert false
 		}
