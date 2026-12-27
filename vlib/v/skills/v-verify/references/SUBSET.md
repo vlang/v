@@ -910,6 +910,9 @@ For a dynamic array field, the declared element type selects the method.
 Below, `box.entries.reverse()` uses the built-in copy and
 `box.drafts.clone()` calls the custom method, which returns an empty array.
 
+A local struct literal can keep a checked slice's length. In `copy_tail`,
+the field and its built-in copy both have length `entries.len - i`.
+
 When an initializer changes a local, the verifier can still prove the length
 of a built-in copy without relying on the field values. For a spread of a
 struct array parameter, bound the input length so that the total fits in an `int`.
@@ -935,6 +938,16 @@ fn (items []Draft) clone() []Entry {
 struct Box {
 	entries []Entry
 	drafts  []Draft
+}
+
+fn copy_tail(entries []Entry, i int) {
+	if i < 0 || i > entries.len {
+		return
+	}
+	box := Box{ entries: entries[i..] }
+	assert box.entries.len == entries.len - i
+	tail := box.entries.clone()
+	assert tail.len == entries.len - i
 }
 
 fn copy_fields(box Box) {
@@ -978,6 +991,7 @@ fn empty_slice(entries []Entry, i int) {
 
 fn main() {
 	entries := [Entry{1}, Draft{2}]
+	copy_tail([Entry{1}, Entry{2}], 1)
 	copy_fields(Box{ entries: [Entry{2}], drafts: [Draft{1}] })
 	loaded := load_drafts().clone()
 	if loaded.len > 0 {

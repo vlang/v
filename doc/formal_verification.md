@@ -1861,6 +1861,12 @@ A call can also start the chain. If `drafts()` returns `[]Draft`,
 uses the declared return type of a known function or method, even when
 it cannot prove how many elements the call returns.
 
+When a local struct literal stores an array in a dynamic array field,
+the verifier can use the initializer's length until a call or write
+invalidates the field snapshot. For example, after checking
+`0 <= i && i <= items.len`, the field in `box := Box{ items: items[i..] }`
+has length `items.len - i`. The elements can still be shared with `items`.
+
 For a dynamic array field such as `box.items`, the declared element
 type selects the copy method. Built-in copies keep the field's length
 at the time of the call. A custom method can return an empty array

@@ -170,9 +170,16 @@ struct Value {
 	text_parts   int
 }
 
+struct ArrayFieldLength {
+	name   string
+	length string
+}
+
 struct Binding {
-	value  Value
-	is_mut bool
+	array_lengths []ArrayFieldLength
+	array_epoch   int
+	value         Value
+	is_mut        bool
 }
 
 struct State {
@@ -759,7 +766,7 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 			}
 		}
 		.decl_assign, .assign, .selector_assign {
-			g.assignment(node, mut state)!
+			g.assignment(id, mut state)!
 		}
 		.assert_stmt {
 			if node.children_count !in [1, 2] {
@@ -1039,7 +1046,8 @@ fn (mut g Generator) lasting_variable(node &flat.Node, mut state State) ! {
 	}
 }
 
-fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
+fn (mut g Generator) assignment(assignment_id flat.NodeId, mut state State) ! {
+	node := g.a.node(assignment_id)
 	count := node.value.int()
 	if node.kind == .decl_assign && count >= 2 && node.value == count.str()
 		&& node.children_count == count + 1 && g.a.child_node(node, 1).kind == .call {
@@ -1177,10 +1185,11 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	} else {
 		Value{}
 	}
+	mut array_lengths := []ArrayFieldLength{}
 	mut value := if wide.term != '' {
 		wide
 	} else {
-		g.assignment_value(node, mut state) or {
+		g.assignment_value(node, mut state, mut array_lengths) or {
 			g.expected_enum = saved_enum
 			return err
 		}
@@ -1235,9 +1244,18 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 			&& g.is_reassigned(g.a.node(g.current_node), lhs.value) {
 			stored = g.pointer_value(value, state) or { stored }
 		}
+		// translate_statement advances the epoch after a write, including
+		// a declaration that reuses a previous snapshot root's name.
+		array_epoch := if array_lengths.len > 0 && g.may_write(assignment_id) {
+			g.memory_epoch + 1
+		} else {
+			g.memory_epoch
+		}
 		state.bindings[lhs.value] = Binding{
-			value:  stored
-			is_mut: node.is_mut || lhs.is_mut
+			array_lengths: array_lengths
+			array_epoch:   array_epoch
+			value:         stored
+			is_mut:        node.is_mut || lhs.is_mut
 		}
 		return
 	}

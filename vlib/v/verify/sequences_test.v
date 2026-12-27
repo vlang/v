@@ -2179,6 +2179,72 @@ fn custom(b Box) {
 	}
 }
 
+fn test_local_struct_literal_array_field_lengths() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+struct Box {
+mut:
+	items []Item
+}
+struct Rows {
+	ids []int
+	values []int
+}
+fn checked(items []Item, i int, flag bool) {
+	if i < 0 || i > items.len { return }
+	if flag {
+		b := Box{items: [Item{1}]}
+		assert b.items.len == 1
+	} else {
+		b := Box{items: []Item{}}
+		assert b.items.len == 0
+	}
+	rows := Rows{[1, 2], [3]}
+	assert rows.ids.len == 2
+	assert rows.values.len == 1
+	part := Box{items: items[i..]}
+	back := part.items.reverse()
+	assert back.len == items.len - i
+}
+fn shared_write() {
+	items := [Item{1}]
+	mut b := Box{items: items}
+	b.items[0] = Item{7}
+	assert items[0].x == 1
+}
+fn replaced() {
+	mut b := Box{items: [Item{1}]}
+	b.items = []Item{}
+	a := b.items.clone()
+	_ = a.first()
+}
+fn bounds(items []Item) {
+	b := Box{items: items[..2]}
+	_ = b.items.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_lengths.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.function_name == 'checked'
+			&& it.description.starts_with('assertion')) == 5
+		assert program.obligations.any(it.function_name == 'shared_write'
+			&& it.description.starts_with('element index is in bounds'))
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds slice bounds are in range', 'replaced array is not empty',
+			'shared_write assertion'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
