@@ -142,7 +142,7 @@ pub fn Integer.from_hex(x string) !Integer {
 // from_bytes creates a new ASN.1 Integer from bytes array in b.
 // Its try to parse bytes as in two's complement form.
 fn Integer.from_bytes(b []u8) !Integer {
-	return Integer.unpack_from_twoscomplement_bytes(b)!
+	return Integer.unpack_and_validate(b)!
 }
 
 // unpack_from_twoscomplement_bytes parses the bytes in b into the Integer
@@ -249,14 +249,10 @@ fn (v Integer) pack_into_twoscomplement_form() !([]u8, int) {
 	}
 }
 
-// equal do checking if integer n was equal to integer m.
-// ISSUE?: There are some issues when compared n == m directly,
-// its fails even internally its a same, so we provide and use equality check
+// equal compares signed integer values using their minimal two's complement encodings.
 pub fn (n Integer) equal(m Integer) bool {
-	nbytes := n.bytes()
-	mbytes := m.bytes()
-	// todo: check sign equality
-	// m.tag() == n.tag() by definition, no need to check
+	nbytes := n.payload() or { return false }
+	mbytes := m.payload() or { return false }
 	return subtle.constant_time_compare(nbytes, mbytes) == 1
 }
 
@@ -280,13 +276,13 @@ pub fn (v Integer) as_bigint() !big.Integer {
 	return error('Integer not hold big.Integer type')
 }
 
-// as_i64 casts Integer value to i64 value or error on fails.
+// as_i64 returns the signed value or an error if it does not fit in i64.
 pub fn (v Integer) as_i64() !i64 {
 	if v.value is i64 {
 		val := v.value as i64
 		return val
 	}
-	return error('Integer not hold i64 type')
+	return read_i64(v.payload()!)!
 }
 
 // parse tries to read and parse into Integer type or return error on fails.

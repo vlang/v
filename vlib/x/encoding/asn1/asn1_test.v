@@ -1412,14 +1412,11 @@ const tlv_cases = [
 		tag_class:  .universal
 		payload:    [u8(0x05)]
 	},
-	// NOTE: the ENUMERATED payload for 2 comes out as `10`, not `02`.
-	// `Enumerated.payload_with_rule` shifts and multiplies in the same
-	// expression, so the shift result is scaled by 8. Asserted as measured.
 	TlvCase{
 		bytes:      [u8(0x0a), 0x01, 0x02]
 		tag_number: 10
 		tag_class:  .universal
-		payload:    [u8(0x10)]
+		payload:    [u8(0x02)]
 	},
 	TlvCase{
 		bytes:      [u8(0x16), 0x03, 0x61, 0x62, 0x63]

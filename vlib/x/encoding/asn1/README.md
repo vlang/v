@@ -8,6 +8,12 @@ Distinguished Encoding Rules (DER) encoding and decoding.
 Decoding limits nested `SEQUENCE` and `SET` values to 128 levels. Deeper input returns an error.
 These containers are decoded with an explicit stack, including on fixed-size goroutine stacks.
 
+`INTEGER` and `ENUMERATED` require minimal signed two's complement encodings.
+`Integer.as_i64()` accepts any value that fits in a signed 64-bit integer. Decoded
+`INTEGER` values with eight or more content bytes remain available through `as_bigint()`.
+`Integer.equal` compares signed values across both representations.
+`ENUMERATED` values must fit in V's `int` type.
+
 `FieldOptions.install_default` requires `has_default` to be set. It returns success after
 installing a default value; replacing an existing default also requires `force` to be `true`.
 
