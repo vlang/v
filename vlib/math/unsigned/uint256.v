@@ -438,7 +438,7 @@ pub fn uint256_from_dec_str(value string) !Uint256 {
 				continue
 			}
 
-			return error('invalid character "${b}"')
+			return error('invalid character "${b_.ascii_str()}"')
 		}
 
 		hi, r := mul_256(res, uint256_from_64(10))
