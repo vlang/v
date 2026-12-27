@@ -1540,6 +1540,12 @@ fn split_table_cells(line string) []string {
 	return cells
 }
 
+// is_definition_line reports whether line starts a definition: a `:` that ends the line
+// or has a space or a tab after it. Text such as `:smile:` does not start one.
+fn is_definition_line(line string) bool {
+	return line == ':' || line.starts_with(': ') || line.starts_with(':\t')
+}
+
 // try_definition_list attempts to parse a definition list starting at p.pos.
 fn (mut p BlockParser) try_definition_list(indent int) ?&Node {
 	if p.pos + 1 >= p.lines.len {
@@ -1547,7 +1553,7 @@ fn (mut p BlockParser) try_definition_list(indent int) ?&Node {
 	}
 	next_raw := expand_tabs(p.lines[p.pos + 1])
 	next_stripped := trim_indent(next_raw, indent)
-	if !next_stripped.starts_with(':') {
+	if !is_definition_line(next_stripped) {
 		return none
 	}
 	mut dl := new_node(.definition_list)
@@ -1566,7 +1572,7 @@ fn (mut p BlockParser) try_definition_list(indent int) ?&Node {
 		for p.pos < p.lines.len {
 			def_raw := expand_tabs(p.lines[p.pos])
 			def_stripped := trim_indent(def_raw, indent)
-			if def_stripped.starts_with(':') {
+			if is_definition_line(def_stripped) {
 				mut desc := new_node(.definition_desc)
 				desc.literal = def_stripped[1..].trim_left(' \t')
 				term.append_child(desc)

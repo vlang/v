@@ -1132,3 +1132,17 @@ fn test_footnotes_can_refer_to_one_another() {
 	assert html.contains('href="#fnref-a-2"')
 	assert to_plaintext(src, footnotes: true).contains('[2] see [1]')
 }
+
+fn test_definition_needs_white_space_after_the_colon() {
+	// See https://github.com/vlang/v/issues/37293
+	for line in [':smile: thanks', '::note', ':-)'] {
+		assert to_html('Good work\n${line}', definition_list: true) == '<p>Good work\n${line}</p>\n'
+	}
+	for definition in [': text', ':   text', ':\ttext'] {
+		assert to_html('term\n${definition}', definition_list: true) == '<dl>\n<dt>term</dt>\n<dd>text</dd>\n</dl>\n'
+	}
+	// A definition can be empty.
+	assert to_html('term\n:\n: two', definition_list: true) == '<dl>\n<dt>term</dt>\n<dd></dd>\n<dd>two</dd>\n</dl>\n'
+	// The rule also holds for the lines after the first definition.
+	assert !to_html('term\n: one\n:smile:', definition_list: true).contains('<dd>smile:</dd>')
+}
