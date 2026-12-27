@@ -1,0 +1,8 @@
+import crypto.subtle
+
+const same = $comptime(subtle.constant_time_eq(1, 2))
+const picked = $comptime(subtle.constant_time_select(1, 10, 20))
+const ordered = $comptime(subtle.constant_time_less_or_eq(2, 3))
+const bytes_same = $comptime(subtle.constant_time_compare([u8(1)], [u8(1)]))
+
+println('${same} ${picked} ${ordered} ${bytes_same}')

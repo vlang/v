@@ -1,5 +1,6 @@
 module rsa
 
+import crypto.subtle
 import math.bits
 
 // This file implements the fixed-width modular arithmetic behind RSA, on
@@ -19,30 +20,12 @@ struct Modulus {
 }
 
 // ct_mask returns all ones when `bit` is 1, and zero when it is 0. Every
-// secret choice goes through it. The mask passes through `value_barrier`, so
-// that the C compiler cannot tell it is 0 or all ones, and turn the masked
-// selection that uses it back into a branch.
+// secret choice goes through it. The mask is the result of `subtle.value_barrier`.
+// The README of `crypto.subtle` says what that call is for and, under "Limits",
+// what it does not promise.
 @[inline]
 fn ct_mask(bit u64) u64 {
-	return value_barrier(u64(0) - bit)
-}
-
-// value_barrier returns `x`, through an empty assembly statement that the C
-// compiler must assume reads and changes it. Without GNU inline assembly (TCC,
-// MSVC, other architectures), it returns `x` unchanged.
-@[inline]
-fn value_barrier(x u64) u64 {
-	mut r := x
-	$if amd64 && !tinyc && !msvc {
-		asm volatile amd64 {
-			; +r (r)
-		}
-	} $else $if arm64 && !tinyc && !msvc {
-		asm volatile arm64 {
-			; +r (r)
-		}
-	}
-	return r
+	return subtle.value_barrier(u64(0) - bit)
 }
 
 // ct_is_zero returns 1 when `x` is zero, and 0 otherwise.

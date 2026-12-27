@@ -1,0 +1,28 @@
+u32 mldsa__ct_abs(i32 x) {
+	return (u32)(mldsa__ct_select_leq(0, x, x, -x));
+}
+
+u32 mldsa__ct_select_eq(u32 a, u32 b, u32 yes, u32 no) {
+	return (u32)(subtle__constant_time_select(subtle__constant_time_eq((i64)(a), (i64)(b)), (i64)(yes), (i64)(no)));
+}
+
+i32 mldsa__ct_select_leq(i32 a, i32 b, i32 yes, i32 no) {
+	return (i32)(subtle__constant_time_select(subtle__constant_time_less_or_eq((i64)(a), (i64)(b)), (i64)(yes), (i64)(no)));
+}
+
+i32 mldsa__field_centered_mod(u32 r) {
+	i32 x = (i32)(mldsa__field_from_montgomery(r));
+	return mldsa__ct_select_leq(x, (i32)(({ u32 _t1 = (u32)(mldsa__q); u32 _t2 = (u32)(2); if (_t2 == 0) v_panic(_S("division by zero")); (u32)(_t1 / _t2); })), x, x - (i32)(mldsa__q));
+}
+
+u32 mldsa__field_infinity_norm(u32 r) {
+	i32 x = (i32)(mldsa__field_from_montgomery(r));
+	return (u32)(mldsa__ct_select_leq(x, (i32)(({ u32 _t1 = (u32)(mldsa__q); u32 _t2 = (u32)(2); if (_t2 == 0) v_panic(_S("division by zero")); (u32)(_t1 / _t2); })), x, (i32)(mldsa__q) - x));
+}
+
+u32 mldsa__field_reduce_once(u32 a) {
+	u32 x = a - mldsa__q;
+	u32 mask = (u32)(0) - ((u32)(((u32)(	(~a & x))) >> (31)));
+	return (u32)(x + (mask & mldsa__q));
+}
+

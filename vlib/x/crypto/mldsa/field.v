@@ -52,11 +52,20 @@ fn field_infinity_norm(r FieldElement) u32 {
 	return u32(ct_select_leq(x, i32(q / 2), x, i32(q) - x))
 }
 
+// field_reduce_once returns `a - q` when `a >= q`, and `a` otherwise, for every `u32`.
+// Its source has no branch, because `a` depends on the private key during signing. The mask
+// does not pass through `subtle.value_barrier`, which would add a call for every coefficient,
+// so the machine code is the C compiler's choice (see "Limits" in the README of
+// `crypto.subtle`). Clang compiles it to a jump for some targets. Seen at `-O2`: 32-bit x86
+// without `cmov`, `thumbv6m`, riscv32, riscv64 and mips. Other targets were not all tried.
+// The subtraction wraps on purpose, so `-check-overflow` does not check this function.
+@[ignore_overflow]
 fn field_reduce_once(a u32) FieldElement {
-	if a >= q {
-		return FieldElement(a - q)
-	}
-	return FieldElement(a)
+	x := a - q
+	// The subtraction wrapped exactly when a < q. Because q < 2^31, that is when the top
+	// bit of `a` is clear and the top bit of `x` is set.
+	mask := u32(0) - ((~a & x) >> 31)
+	return FieldElement(x + (mask & q))
 }
 
 fn field_add(a FieldElement, b FieldElement) FieldElement {
@@ -146,7 +155,8 @@ fn coefficients_exceed_bound(w RingElement, bound u32) bool {
 }
 
 fn ct_select_leq(a i32, b i32, yes i32, no i32) i32 {
-	return if subtle.constant_time_less_or_eq(int(a), int(b)) == 1 { yes } else { no }
+	return i32(subtle.constant_time_select(subtle.constant_time_less_or_eq(int(a), int(b)), int(yes),
+		int(no)))
 }
 
 fn ct_select_eq(a u32, b u32, yes u32, no u32) u32 {

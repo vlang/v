@@ -1,0 +1,9 @@
+import crypto.subtle
+
+mut dst := [u8(1), 2, 3]
+src := [u8(4), 5, 6]
+same := subtle.constant_time_compare(dst.clone(), src.clone())
+subtle.constant_time_copy(subtle.constant_time_byte_eq(dst[0], src[0]), mut dst, src)
+picked := subtle.constant_time_select(subtle.constant_time_eq(same, 0), 10, 20)
+println(subtle.constant_time_less_or_eq(picked, 15))
+println(subtle.value_barrier(7))

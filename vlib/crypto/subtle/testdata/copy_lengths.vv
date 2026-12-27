@@ -1,0 +1,7 @@
+import crypto.subtle
+import os
+
+mut x := []u8{len: os.args[1].int()}
+y := []u8{len: os.args[2].int(), init: u8(7)}
+subtle.constant_time_copy(1, mut x, y)
+println('copied ${x.len}')
