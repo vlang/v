@@ -558,7 +558,8 @@ pub fn new() RE
 `regex_opt` compiles the supplied pattern. Use `compile_opt` to compile a pattern after
 `new()` or to replace an existing pattern. Storage grows for longer patterns. Recompiling
 clears previous captures, named groups and pattern anchors while keeping caller flags
-and debug settings. Unbalanced groups return a compile error.
+and debug settings. Default group limits grow with storage. Overrides of `group_max` and
+`group_max_nested` persist across growths. Unbalanced groups return a compile error.
 
 ```v ignore
 // compile_opt compile RE pattern string, returning an error if the compilation fails

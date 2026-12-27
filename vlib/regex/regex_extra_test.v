@@ -301,3 +301,34 @@ fn test_recompile_after_error_preserves_custom_nesting_limit() ! {
 	start, end := re.find('abc')
 	assert start == 1 && end == 2
 }
+
+fn test_custom_group_count_survives_multiple_growths() ! {
+	mut re := regex.new()
+	re.group_max = 150
+	re.compile_opt('x'.repeat(300))!
+	if _ := re.compile_opt('(x)'.repeat(151)) {
+		assert false
+	} else {
+		assert err.code() == regex.err_groups_overflow
+	}
+	assert re.group_max == 150
+}
+
+fn test_custom_nesting_limit_survives_multiple_growths() ! {
+	mut re := regex.new()
+	re.group_max_nested = 150
+	re.compile_opt('x'.repeat(300))!
+	if _ := re.compile_opt('('.repeat(151) + 'x' + ')'.repeat(151)) {
+		assert false
+	} else {
+		assert err.code() == regex.err_groups_max_nested
+	}
+	assert re.group_max_nested == 150
+}
+
+fn test_default_group_limits_grow_repeatedly() ! {
+	mut re := regex.new()
+	re.compile_opt('x'.repeat(300))!
+	re.compile_opt('('.repeat(151) + 'x' + ')'.repeat(151))!
+	assert re.group_count == 151
+}

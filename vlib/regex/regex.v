@@ -326,9 +326,11 @@ pub mut:
 	log_func FnLog = simple_log // log function, can be customized by the user
 	query    string // query string
 mut:
-	pattern_anchors int    // ^ and $ from the current pattern, separate from caller flags
-	literal_only    bool   // true when prog is a pure sequence of ASCII literal characters
-	literal         string // exact bytes to match when literal_only is true
+	custom_group_max        bool
+	custom_group_max_nested bool
+	pattern_anchors         int    // ^ and $ from the current pattern, separate from caller flags
+	literal_only            bool   // true when prog is a pure sequence of ASCII literal characters
+	literal                 string // exact bytes to match when literal_only is true
 }
 
 // Reset RE object
@@ -1084,12 +1086,16 @@ const quntifier_chars = [rune(`+`), `*`, `?`, `{`]
 // prepare_compile clears the previous program, including partially compiled tokens.
 fn (mut re RE) prepare_compile(size int) {
 	if re.prog.len <= size {
-		// Grow the constructor's default limits, preserving custom limits.
+		// Remember overrides even when a later capacity matches the custom limit.
 		previous_limit := (re.prog.len - 1) >> 1
-		if re.group_max == previous_limit {
+		if re.group_max != previous_limit {
+			re.custom_group_max = true
+		} else if !re.custom_group_max {
 			re.group_max = size >> 1
 		}
-		if re.group_max_nested == previous_limit {
+		if re.group_max_nested != previous_limit {
+			re.custom_group_max_nested = true
+		} else if !re.custom_group_max_nested {
 			re.group_max_nested = size >> 1
 		}
 		re.prog = []Token{len: size + 1}
