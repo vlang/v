@@ -24,6 +24,9 @@ Examples:
   Markdown headings include the receiver type for methods, such as File.read.
   The contents list uses lowercase GitHub-style anchors.
 
+  README front matter splits at the first colon followed by a space. Numbered lists
+  may use multiple digits. Grouped enum attributes can put flag in any position.
+
   In HTML output, highlight a block in a doc comment with `::: note`, `::: tip`,
   `::: warning`, `::: info` or `::: danger`. An optional title follows the kind.
   Close the block with `:::` on its own line.

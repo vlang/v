@@ -181,13 +181,16 @@ fn test_is_relative_markdown_link_rejects_absolute_and_external_targets() {
 }
 
 fn test_markdown_line_is_list_item_requires_the_separating_space() {
-	assert markdown_line_is_list_item('- item')
-	assert markdown_line_is_list_item('* item')
-	assert markdown_line_is_list_item('+ item')
-	assert markdown_line_is_list_item('1. item')
-	assert !markdown_line_is_list_item('1.item')
-	assert !markdown_line_is_list_item('-')
-	assert !markdown_line_is_list_item('x - y')
+	assert doc.markdown_line_is_list_item('- item')
+	assert doc.markdown_line_is_list_item('* item')
+	assert doc.markdown_line_is_list_item('+ item')
+	assert doc.markdown_line_is_list_item('1. item')
+	assert doc.markdown_line_is_list_item('10. item')
+	assert !doc.markdown_line_is_list_item('10.item')
+	assert !doc.markdown_line_is_list_item('1234567890. item')
+	assert !doc.markdown_line_is_list_item('1.item')
+	assert !doc.markdown_line_is_list_item('-')
+	assert !doc.markdown_line_is_list_item('x - y')
 }
 
 fn test_markdown_line_is_horizontal_rule_needs_three_equal_characters() {

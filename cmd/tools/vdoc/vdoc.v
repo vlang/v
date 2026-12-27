@@ -308,10 +308,8 @@ fn (vd &VDoc) get_readme(path string) Readme {
 			front_matter_lines :=
 				readme_contents#[4..frontmatter_lines_end_idx].trim_space().split_into_lines()
 			for line in front_matter_lines {
-				x := line.split(': ')
-				if x.len == 2 {
-					readme_frontmatter[x[0]] = x[1]
-				}
+				key, value := line.split_once(': ') or { continue }
+				readme_frontmatter[key] = value
 			}
 			readme_contents = readme_contents#[5 + frontmatter_lines_end_idx..]
 		}
