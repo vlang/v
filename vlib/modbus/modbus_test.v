@@ -1,6 +1,7 @@
 module modbus
 
 import time
+import net
 
 // MemoryDevice is an in-memory Modbus datastore used by the tests.
 struct MemoryDevice {
@@ -367,4 +368,34 @@ fn test_rtu_rejects_wrong_write_quantity() ! {
 		return
 	}
 	assert false, 'different quantity accepted'
+}
+
+fn test_tcp_client_reconnects_after_partial_header_timeout() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	listener.set_accept_timeout(5 * time.second)
+	port := listener.addr()!.port()!
+	server := spawn fn (mut listener net.TcpListener) ! {
+		mut first := listener.accept()!
+		defer { first.close() or {} }
+		first.set_read_timeout(5 * time.second)
+		read_exact(mut first, 12)!
+		first.write([u8(0), 1])!
+		mut next := listener.accept()!
+		defer { next.close() or {} }
+		next.set_read_timeout(5 * time.second)
+		req := read_exact(mut next, 12)!
+		assert req[1] == 2
+		assert req[9] == 20
+		next.write(build_mbap(2, 1, [u8(3), 2, 0, 42]))!
+	}(mut listener)
+	mut client := new_tcp_client('127.0.0.1:${port}', 1)!
+	defer { client.close() or {} }
+	client.set_timeout(250 * time.millisecond)
+	if _ := client.read_holding_registers(10, 1) {
+		assert false
+	}
+	client.set_timeout(2 * time.second)
+	assert client.read_holding_registers(20, 1)! == [u16(42)]
+	server.wait()!
 }
