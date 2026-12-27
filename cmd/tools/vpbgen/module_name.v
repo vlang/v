@@ -58,8 +58,8 @@ pub fn module_name_conflict(module string, res &ResolvedFile) string {
 // module_name_error returns the full message explaining why `module` cannot be
 // used, or an empty string when it can.
 pub fn module_name_error(module string, res &ResolvedFile) string {
-	if !is_module_identifier(module) {
-		return 'pbgen: invalid module name `${module}`. Use `-m` to supply a lowercase identifier starting with a letter.'
+	if !is_v_module_name(module) {
+		return 'pbgen: invalid module name `${module}`. Use `-m` to supply a lowercase identifier starting with a letter and avoid V keywords.'
 	}
 	conflict := module_name_conflict(module, res)
 	if conflict == '' {

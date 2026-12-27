@@ -228,19 +228,15 @@ fn test_is_v_module_name() {
 	}
 }
 
-// NOTE: current behaviour, and a real gap. `v_keywords` in namer.v omits names
-// that `token.is_keyword()` does treat as keywords, so neither is_v_keyword nor
-// safe_field_name/safe_type_name escape them. The compiler rejects
-// `true := 5` with "non-name `true` on left side of `:=`", so a proto field or
-// message named after one of them yields generated V that does not compile.
-// These assertions record today's answers so the list can be extended and this
-// test updated when it is.
-fn test_names_missing_from_v_keywords() {
-	missing := ['true', 'nil', 'union', 'dump', 'global', 'shared', 'isreftype', 'likely', 'unlikely',
-		'offsetof']
-	for name in missing {
-		assert !is_v_keyword(name), '`${name}` is expected to be missing from v_keywords today'
-		assert safe_field_name(name) == name, '`${name}` is expected not to be escaped today'
+fn test_keywords_use_their_exact_v_spellings() {
+	for name in ['true', 'nil', 'union', 'dump', 'shared', 'isreftype', '__offsetof', '_likely_',
+		'_unlikely_'] {
+		assert is_v_keyword(name)
+		assert safe_field_name(name) == '${name}_'
+	}
+	for name in ['share', 'null', 'global', 'likely', 'unlikely', 'offsetof'] {
+		assert !is_v_keyword(name)
+		assert safe_field_name(name) == name
 	}
 }
 

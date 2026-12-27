@@ -10,7 +10,8 @@ v pbgen -check -m mypkg api/v1/*.proto
 ```
 
 Each schema must declare `syntax = "proto3";`. The module name must start with a lowercase
-letter and contain only lowercase ASCII letters, digits and underscores. Use `-m` to override
+letter and contain only lowercase ASCII letters, digits and underscores.
+`pbgen` also rejects V keywords as module names. Use `-m` to override
 an invalid name derived from the package or filename.
 
 Run `v help pbgen` for the options.
@@ -46,7 +47,10 @@ The names follow a few rules, so a reader can predict them:
   as `OuterInner`.
 - A field and an enum value become snake_case, since V refuses an uppercase
   letter in either: `userName` becomes `user_name` and `COLOR_RED` becomes
-  `color_red`. A V keyword gets a trailing `_`, as `type_`.
+  `color_red`. A V keyword gets a trailing `_`, as `type_`. Message fields named
+  `encode` or `encode_with` also get this suffix to avoid generated methods.
+- Each gRPC path uses the package that declares its service. Service interfaces
+  must have distinct V names from messages, enums and other services.
 - A one-letter capital name is refused, because V reserves those for generic
   template types.
 

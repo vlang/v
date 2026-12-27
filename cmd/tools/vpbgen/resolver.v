@@ -46,8 +46,8 @@ pub mut:
 	// needs it because the members are parallel optionals, and only the reader
 	// can enforce that exactly one of them is set.
 	oneof_members []string
-	// name is the V field name: the schema's name in snake_case, with a keyword
-	// collision suffixed.
+	// name is the V field name in snake_case, with a suffix for collisions
+	// with keywords or generated methods.
 	name string
 	// proto_name is the field's name as the schema spells it, for the doc comment
 	// and for diagnostics.
@@ -255,9 +255,7 @@ pub fn resolve_files(files []File, module_name string) !ResolvedFile {
 	if res.module == '' && files.len > 0 {
 		res.module = default_module_name(files[0])
 	}
-	// The package is what a gRPC path is built from, and it is a property of the
-	// schema rather than of the V module name: `google.rpc.Status` gives the
-	// path `/google.rpc.Status/Method`, whatever the module is called.
+	// Individual services carry their own packages for gRPC paths.
 	if files.len > 0 {
 		res.package = files[0].package
 	}
@@ -372,6 +370,7 @@ fn resolve_file(mut res ResolvedFile, idx &TypeIndex, f File) {
 // declaration already claims that V name.
 fn resolve_service(mut res ResolvedFile, idx &TypeIndex, package string, s Service) Service {
 	mut out := s
+	out.package = package
 	for i, r in s.rpcs {
 		req := resolve_type_name(idx, package, r.request_type) or {
 			res.errors << 'pbgen: ${s.name}.${r.name} refers to unknown request type `${r.request_type}`'
@@ -472,9 +471,14 @@ fn resolve_message(mut res ResolvedFile, idx &TypeIndex, parent_qualified string
 		if f.name in reserved_names {
 			res.errors << 'pbgen: ${qualified}.${f.name} uses a name the schema reserves'
 		}
-		r := resolve_field(mut res, idx, qualified, f)
+		mut r := resolve_field(mut res, idx, qualified, f)
 		if r.v_type == '' {
 			continue
+		}
+		// Every message has these methods. Escape fields before checking for
+		// collisions so a schema that also declares encode_ is still rejected.
+		if r.name in ['encode', 'encode_with'] {
+			r.name += '_'
 		}
 		check_packed_option(mut res, qualified, r)
 		out.fields << r
@@ -599,6 +603,15 @@ fn check_type_names(mut res ResolvedFile) {
 			res.errors << 'pbgen: enum `${en.proto_name}` and ${seen[en.v_name]} would both be declared as the type `${en.v_name}`'
 		}
 		seen[en.v_name] = 'enum `${en.proto_name}`'
+	}
+	// Service interfaces share the same module as the generated codec types.
+	for svc in res.services {
+		v_name := safe_type_name(svc.name)
+		qualified := if svc.package == '' { svc.name } else { '${svc.package}.${svc.name}' }
+		if v_name in seen {
+			res.errors << 'pbgen: service `${qualified}` and ${seen[v_name]} would both be declared as the type `${v_name}`'
+		}
+		seen[v_name] = 'service `${qualified}`'
 	}
 }
 
