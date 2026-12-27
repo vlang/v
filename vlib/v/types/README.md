@@ -340,6 +340,8 @@ Loop exits preserve the source loans held at `break` or `continue`, including la
 Only paths that continue within the body reach a later replacement; replacements after the loop
 apply to its exited paths too.
 
+In `$for m in T.methods`, the checker reports unknown members of `FunctionData`.
+
 A named constant used as a fixed array size in a struct field must have an integer type.
 
 A struct cannot contain itself by value, including through nested fixed arrays.
