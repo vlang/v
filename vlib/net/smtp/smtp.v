@@ -190,17 +190,32 @@ pub fn (mut c Client) send(config Mail) ! {
 	}
 }
 
-// quit closes the connection to the server
+// quit closes the connection even when the server fails to acknowledge QUIT.
+// Calling quit on a disconnected client has no effect.
 pub fn (mut c Client) quit() ! {
+	if !c.is_open {
+		return
+	}
 	c.send_str('QUIT\r\n')!
-	c.expect_reply(.close)!
+	c.expect_reply(.close) or {
+		c.disconnect() or {}
+		return err
+	}
+	c.disconnect()!
+}
+
+fn (mut c Client) disconnect() ! {
+	if !c.is_open {
+		return
+	}
+	c.is_open = false
+	c.reader = none
 	if c.encrypted {
+		c.encrypted = false
 		c.ssl_conn.shutdown()!
 	} else {
 		c.conn.close()!
 	}
-	c.is_open = false
-	c.encrypted = false
 }
 
 fn (mut c Client) connect_ssl() ! {
@@ -240,7 +255,10 @@ fn normalize_tls_hostname(hostname string) string {
 fn (mut c Client) expect_reply(expected ...ReplyCode) ! {
 	mut str := ''
 	for {
-		str = c.reader or { return error('the Client.reader field is not set') }.read_line()!
+		str = c.reader or { return error('the Client.reader field is not set') }.read_line() or {
+			c.disconnect() or {}
+			return err
+		}
 		if str.len < 4 {
 			return error('Invalid SMTP response: ${str}')
 		}
@@ -258,6 +276,10 @@ fn (mut c Client) expect_reply(expected ...ReplyCode) ! {
 	}
 
 	status := str[..3].int()
+	if status == 421 {
+		// The server is closing the transmission channel.
+		c.disconnect() or {}
+	}
 	if !expected.any(int(it) == status) {
 		return error('Received unexpected status code ${status}, expecting ${expected.map(it.str()).join(' or ')}')
 	}
@@ -272,9 +294,15 @@ fn (mut c Client) send_str(s string) ! {
 	}
 
 	if c.encrypted {
-		c.ssl_conn.write(s.bytes())!
+		c.ssl_conn.write(s.bytes()) or {
+			c.disconnect() or {}
+			return err
+		}
 	} else {
-		c.conn.write(s.bytes())!
+		c.conn.write(s.bytes()) or {
+			c.disconnect() or {}
+			return err
+		}
 	}
 }
 
