@@ -39,6 +39,8 @@ fn main() {
   Authenticode attribute certificate table.
 - `sections`: name, virtual size and address, raw size and offset, and
   characteristics.
+- `section_for_rva(rva)` finds the section containing an RVA. When the section's
+  virtual size is zero, this lookup and `rva_to_offset` use its raw size instead.
 - `rva_to_offset(rva)`: maps an RVA in the headers or a section to a file offset.
   It returns an error if the byte lies outside the input or in the zero-filled
   part of a section.
