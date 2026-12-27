@@ -282,3 +282,17 @@ fn test_clear_previous_line_returns_one_line_and_erases_it() {
 		clear_previous_line()
 	})
 }
+
+fn test_key_bytes_leave_later_keys_pending() {
+	$if !windows && !js {
+		mut p := os.pipe()!
+		defer { p.close() }
+		os.fd_write(p.write_fd, 'abé\x1b[Ax')
+		assert read_key_bytes(p.read_fd) == 97
+		assert read_key_bytes(p.read_fd) == 98
+		assert read_key_bytes(p.read_fd) == 0xa9c3
+		assert read_key_bytes(p.read_fd) == 0x415b1b
+		assert read_key_bytes(p.read_fd) == 120
+		assert !os.fd_is_pending(p.read_fd)
+	}
+}
