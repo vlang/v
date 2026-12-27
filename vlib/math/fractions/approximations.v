@@ -110,6 +110,9 @@ pub fn approximate_with_eps(val f64, eps f64) Fraction {
 			return partial
 		}
 		frac -= f64(den)
+		if frac == 0.0 {
+			break
+		}
 	}
 	// Roundoff in the reciprocals can make every convergent miss by one ulp.
 	// Scaling by powers of two is exact for a finite binary floating-point value.
