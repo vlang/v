@@ -1117,6 +1117,16 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			return g.abstract_call_with(node, target, signature, argument_ids, mut state)
 		}
 	}
+	// An earlier argument can round to f32 before it reaches an f64 parameter.
+	mut snapshot_before := 0
+	if argument_ids.len > 1 && function.parameters.any(it.typ == .float64) {
+		for i := argument_ids.len - 1; i > 0; i-- {
+			if g.snapshots_earlier_arguments(argument_ids[i]) {
+				snapshot_before = i
+				break
+			}
+		}
+	}
 	mut argument_bindings := map[string]Binding{}
 	// Copies of the caller's reference targets, by the callee's binding name.
 	mut reference_targets := map[string]string{}
@@ -1163,6 +1173,8 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		mut value := if unmodeled := g.scalar_argument(parameter, argument_ids[index], state) {
 			unmodeled
+		} else if parameter.typ.is_float() {
+			g.float_argument(argument_ids[index], parameter.typ, index < snapshot_before, mut state)!
 		} else {
 			g.expecting_enum(argument_ids[index], parameter.enum_name, mut state)!
 		}
@@ -1619,6 +1631,34 @@ fn (g &Generator) arguments_fit(function Function, argument_ids []flat.NodeId, s
 		}
 	}
 	return true
+}
+
+// Match the transformer's operand_hoists_value_branch and operand_writes_storage.
+// Calls without mutable arguments do not by themselves force a snapshot.
+fn (g &Generator) snapshots_earlier_arguments(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	match node.kind {
+		.fn_literal, .lambda_expr, .spawn_expr { return false }
+		.if_expr, .match_stmt, .or_expr, .assign, .selector_assign, .index_assign { return true }
+		.call {
+			for i in 1 .. node.children_count {
+				if g.a.child_node(node, i).is_mut { return true }
+			}
+		}
+		else {}
+	}
+	return g.a.children_of(node).any(g.snapshots_earlier_arguments(it))
+}
+
+fn (mut g Generator) float_argument(id flat.NodeId, typ Scalar, snapshot bool, mut state State) !Value {
+	saved := g.expected_enum
+	g.expected_enum = ''
+	defer { g.expected_enum = saved }
+	if snapshot && typ == .float64 {
+		return g.expression_with_storage(id, .opaque, .argument_snapshot, mut state)
+	}
+	return g.expression_for_storage(id, typ, mut state)
 }
 
 // scalar_argument returns an unmodeled argument of a scalar parameter, such as

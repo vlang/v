@@ -28,6 +28,115 @@ fn argument_statuses(program Program, name string, config SolverConfig) ![]Statu
 	return result
 }
 
+fn test_float_arguments_round_at_the_parameter_or_an_earlier_snapshot() ! {
+	config := call_arguments_config() or { return }
+	source := 'const tenth = 0.1
+const derived = tenth + 0.0
+const zero = tenth - tenth
+fn wide(v f64) f64
+	ensures result == v || (result != result && v != v)
+{ return v }
+fn narrow(v f32) f32
+	ensures result == v || (result != result && v != v)
+{ return v }
+fn first(v f64, tag int) f64
+	ensures result == v || (result != result && v != v)
+{ return v }
+fn last(tag int, v f64) f64
+	ensures result == v || (result != result && v != v)
+{ return v }
+fn pick() int { return 0 }
+fn change(mut a []int) int {
+	if a.len > 0 { a[0] = 2 }
+	return 0
+}
+fn check_args(flag bool) {
+	x := f32(0.1)
+	full := f64(x) + 0.1
+	rounded := f32(full)
+	mut a := [1]
+	assert wide(x + derived) == full
+	assert narrow(derived + x) == rounded
+	assert wide(-(x + derived)) == -full
+	assert first(x + derived, pick()) == full
+	before := first(x + derived, if flag { 0 } else { 1 })
+	after := last(if flag { 0 } else { 1 }, x + derived)
+	changed := first(x + derived, change(mut a))
+	assert before == rounded
+	assert after == full
+	assert changed == rounded
+}
+fn wrong_snapshot(flag bool) {
+	x := f32(0.1)
+	v := first(x + derived, if flag { 0 } else { 1 })
+	assert v == f64(x) + 0.1
+}
+fn unordered(x f32) {
+	if x != x { assert wide(x + derived) == wide(x + derived) }
+}
+fn divide(x f32) f32 { return narrow(x / zero) }'
+	for bits in [32, 64] {
+		program := generate_partial('arguments.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, '${bits}: ${goal.description}: ${result.detail}'
+			}
+		}
+		assert program.obligations.filter(it.function_name == 'check_args'
+			&& it.description.starts_with('assertion')).len == 7
+		failures.sort()
+		assert failures == ['divide', 'unordered', 'wrong_snapshot']
+	}
+}
+
+fn test_imported_float_argument_snapshots_follow_alias_lookup() ! {
+	config := call_arguments_config() or { return }
+	for shadow in [false, true] {
+		caller := if shadow { 'const derived = f64(0.3)' } else { '' }
+		program := generate_sources([
+			SourceFile{
+				file:          'amounts/values.v'
+				module_name:   'amounts'
+				is_dependency: true
+				source:        'module amounts
+pub const tenth = 0.1
+pub const derived = tenth + 0.0
+pub const copied = derived'
+			},
+			SourceFile{
+				file:        'main.v'
+				module_name: 'main'
+				imports:     {
+					'amounts': 'amounts'
+				}
+				source:      'module main
+import amounts
+${caller}
+fn first(v f64, tag int) f64
+	ensures result == v || (result != result && v != v)
+{ return v }
+fn args(flag bool) {
+	x := f32(0.1)
+	direct := first(x + amounts.derived, 0)
+	saved := first(x + amounts.derived, if flag { 0 } else { 1 })
+	alias := first(x + amounts.copied, if flag { 0 } else { 1 })
+	assert direct == f64(x) + 0.1
+	assert saved == f32(0.2)
+	assert alias == saved
+}'
+			},
+		], 64)!
+		assert program.skipped.len == 0, program.skipped.str()
+		expected := if shadow { Status.disproved } else { Status.proved }
+		assert argument_statuses(program, 'args', config)! == [.proved, .proved, expected]
+	}
+}
+
 const call_arguments_library = 'module m
 pub enum Align {
 	left

@@ -26,7 +26,10 @@ For arithmetic with these constants, a direct assignment, return or cast to `f32
 rounds the result after the operation. Unary `+` and `-` preserve the rounding
 rules for storage, assertion temporaries and comparisons. For example,
 `f64(-(x + derived))` keeps the full negated sum for an `f32` local `x`
-and `const tenth = 0.1`. For imported constants, the verifier
+and `const tenth = 0.1`. When checking a call, the verifier tracks the
+parameter precision and any earlier rounding when V saves an argument
+before evaluating a later branch or a call with a mutable argument.
+For imported constants, the verifier
 resolves values in the declaring module and tracks the inferred type of the local
 separately from the precision of the arithmetic. For direct comparisons such as
 `x + tenth > 0.2` with an `f32` local and a named decimal constant, it also tracks

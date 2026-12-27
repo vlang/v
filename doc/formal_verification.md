@@ -1899,6 +1899,19 @@ keeps the full negated sum. In a comparison such as
 `exact` is true. An ordinary assertion can still round a signed operand
 when it stores the value for diagnostics.
 
+For a call with a known floating-point parameter, the verifier tracks the
+precision at which the function receives the argument. Passing `x + derived`
+directly to an `f64` parameter keeps the full sum. An `f32` parameter receives
+the rounded sum. This applies when checking preconditions as well.
+
+Argument order can affect the result. Suppose `first(v f64, tag int)` returns
+`v`. In `first(x + derived, 0)`, the function receives the full sum. In
+`first(x + derived, if flag { 0 } else { 1 })`, V saves the sum in an inferred
+`f32` temporary before evaluating the branch. The function receives that
+rounded value widened to `f64`. A later `match` expression or a nested call
+with a `mut` argument can also cause this early rounding. To keep the full
+sum in either call, pass `f64(x + derived)` explicitly.
+
 For an imported constant, the verifier reads the value in its declaring module.
 When V infers the type of a local, it looks up bare names inside the initializer
 in the module declaring the local. This can affect rounding. For example, with
