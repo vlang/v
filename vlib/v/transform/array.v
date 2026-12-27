@@ -1877,7 +1877,18 @@ fn (mut t Transformer) clone_borrowed_array_append_many_value(source_id NodeId, 
 	if t.owned_array_slice_detach_needed(elem_type_id) {
 		source := t.a.nodes[int(t.unwrap_parens(source_id))]
 		if source.kind == .ident && t.mut_param_values[source.value] {
-			return t.clone_owned_array_storage_value(value, array_type_id, true), true
+			if !is_pointer_type(array_type_id) {
+				return t.clone_owned_array_storage_value(value, array_type_id, true), true
+			}
+			// Bulk insertion only reads the header of the clone, so a clone for `&[]T` does
+			// not need a header on the heap, which nothing would free.
+			clone_name := t.new_temp('append_clone')
+			clone := t.clone_owned_array_storage_value(t.array_lvalue_value(value, array_type_id),
+				raw_base(array_type_id), true)
+			t.pending_stmts << t.make_decl_assign_typed(clone_name, clone, raw_base(array_type_id))
+			addr := t.make_prefix(.amp, t.make_ident_typed(clone_name, raw_base(array_type_id)))
+			t.annotate(addr, array_type_id)
+			return addr, true
 		}
 	}
 	return value, false
