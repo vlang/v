@@ -161,6 +161,8 @@ pub mut:
 pub struct File {
 pub mut:
 	path string
+	// The first CLI input supplies defaults even when its imports are loaded first.
+	primary_input bool
 	// syntax is the declared syntax, `proto3` for everything supported here.
 	syntax string
 	// package is the declared package, possibly dotted, or empty.

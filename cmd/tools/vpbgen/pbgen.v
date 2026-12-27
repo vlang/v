@@ -83,6 +83,7 @@ fn load_one(mut files []File, mut seen map[string]bool, path string, opts PbgenO
 		return error('pbgen: no such file: ${path}')
 	}
 	mut file := parse_file(path)!
+	file.primary_input = seen.len == 0
 	seen[abs] = true
 	// A well-known import is not resolvable without the well-known-types
 	// schemas, which are not bundled. It is reported rather than silently

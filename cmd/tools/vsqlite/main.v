@@ -175,7 +175,7 @@ fn (mut app App) interactive_mode() {
 }
 
 fn stmt_complete(lines []string) bool {
-	return lines.join('\n').trim_space().ends_with(';')
+	return sql_complete(lines.join('\n'))
 }
 
 fn (mut app App) load_history() {
@@ -676,6 +676,11 @@ fn (mut app App) dot_cmd(cmd string) {
 			}
 			new_db.exec_none('PRAGMA journal_mode=WAL')
 			new_db.exec_none('PRAGMA foreign_keys=ON')
+			app.db.close() or {
+				eprintln('Error closing "${app.db_path}": ${err}')
+				new_db.close() or { eprintln('Error closing replacement: ${err}') }
+				return
+			}
 			app.db = new_db
 			app.db_path = parts[1]
 			app.refresh_completions()
@@ -993,20 +998,39 @@ fn (mut app App) dot_cmd(cmd string) {
 	}
 }
 
-// Preserve explicit SQLite quoting, including dots inside quoted table names.
-fn quote_import_target(table string) string {
-	quotes := [`"`, `[`, `\``, `'`]
-	if table.len > 0 && table[0] in quotes {
-		return table
+// Return the length of a quoted SQLite identifier, skipping doubled delimiters.
+fn quoted_name_len(name string) int {
+	if name.len < 2 || name[0] !in [`"`, `\``, `'`, `[`] {
+		return 0
 	}
-	if dot := table.index('.') {
-		name := table[dot + 1..]
-		if name.len > 0 && name[0] in quotes {
-			return table
+	end := if name[0] == `[` { `]` } else { name[0] }
+	for i := 1; i < name.len; i++ {
+		if name[i] != end {
+			continue
 		}
-		return quote_identifier(table[..dot]) + '.' + quote_identifier(name)
+		if end != `]` && i + 1 < name.len && name[i + 1] == end {
+			i++
+			continue
+		}
+		return i + 1
 	}
-	return quote_identifier(table)
+	return 0
+}
+
+fn quote_import_name(name string) string {
+	return if name.len > 0 && quoted_name_len(name) == name.len {
+		name
+	} else {
+		quote_identifier(name)
+	}
+}
+
+// Only a dot outside the first quoted identifier separates schema and table.
+fn quote_import_target(table string) string {
+	if dot := table.index_after('.', quoted_name_len(table)) {
+		return quote_import_name(table[..dot]) + '.' + quote_import_name(table[dot + 1..])
+	}
+	return quote_import_name(table)
 }
 
 fn (mut app App) import_csv(file string, table string) {
@@ -1162,67 +1186,35 @@ fn format_duration(d time.Duration) string {
 	return '${ms}.${frac_str} ms'
 }
 
-// split_statements splits SQL on semicolons, respecting quoted strings and
-// BEGIN...END blocks (e.g. CREATE TRIGGER bodies).
+fn has_sql(text string) bool {
+	mut rest := text.trim_space()
+	for rest != '' {
+		if rest.starts_with('--') {
+			if !rest.contains('\n') { return false }
+			rest = rest.all_after('\n').trim_space()
+		} else if rest.starts_with('/*') {
+			if !rest[2..].contains('*/') { return false }
+			rest = rest[2..].all_after('*/').trim_space()
+		} else {
+			return true
+		}
+	}
+	return false
+}
+
+// Ask SQLite at potential boundaries so comments, strings and triggers follow its syntax.
 fn split_statements(src string) []string {
 	mut stmts := []string{}
 	mut start := 0
-	mut in_single := false
-	mut in_double := false
-	mut begin_depth := 0
-	for i := 0; i < src.len; i++ {
-		c := src[i]
-		if c == `'` && !in_double {
-			in_single = !in_single
-		} else if c == `"` && !in_single {
-			in_double = !in_double
-		} else if !in_single && !in_double {
-			// Track BEGIN/END nesting for trigger bodies.
-			if c == `;` && begin_depth == 0 {
-				s := src[start..i].trim_space()
-				if s != '' {
-					stmts << s
-				}
-				start = i + 1
-			} else if is_keyword_at(src, i, 'BEGIN') {
-				// Only count as a trigger-body BEGIN if there is already content
-				// in this statement. A standalone 'BEGIN'/'BEGIN TRANSACTION'
-				// starts a new statement and must not suppress semicolon splitting.
-				if src[start..i].trim_space() != '' {
-					begin_depth++
-				}
-			} else if is_keyword_at(src, i, 'END') && begin_depth > 0 {
-				begin_depth--
-			}
-		}
+	for i, c in src {
+		if c != `;` || !sql_complete(src[start..i + 1]) { continue }
+		stmt := src[start..i].trim_space()
+		if has_sql(stmt) { stmts << stmt }
+		start = i + 1
 	}
-	s := src[start..].trim_space()
-	if s != '' {
-		stmts << s
-	}
+	tail := src[start..].trim_space()
+	if has_sql(tail) { stmts << tail }
 	return stmts
-}
-
-// is_keyword_at checks if keyword appears at position i as a whole word
-// (not part of a larger identifier).
-fn is_keyword_at(src string, i int, keyword string) bool {
-	if i + keyword.len > src.len {
-		return false
-	}
-	// Must not be preceded by a word character.
-	if i > 0 && is_word_char(src[i - 1]) {
-		return false
-	}
-	// Must not be followed by a word character.
-	end := i + keyword.len
-	if end < src.len && is_word_char(src[end]) {
-		return false
-	}
-	return src[i..end].to_upper() == keyword
-}
-
-fn is_word_char(c u8) bool {
-	return (c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || (c >= `0` && c <= `9`) || c == `_`
 }
 
 fn (mut app App) run_explain(stmt string) {

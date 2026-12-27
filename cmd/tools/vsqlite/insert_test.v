@@ -21,7 +21,9 @@ fn test_import_quotes_headers_and_table() ! {
 	defer { os.rm(file) or {} }
 	for table, target in {
 		't':     't'
-		'group': 'main.group'
+		'order': 'main.order'
+		'group': '"main".group'
+		'x.y':   'main."x.y"'
 		'a.b':   '"a.b"'
 	} {
 		app.db.exec('CREATE TABLE "${table}"(id, "order", "first name", "a""b")')!

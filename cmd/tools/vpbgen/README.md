@@ -95,6 +95,9 @@ A comment starting on the same line as a field terminator stays with that field.
 Imports are followed, so a schema referring to a type declared in another file
 resolves without that file being passed as well. An import is resolved against the
 importing file's directory first, then the working directory.
+The first command-line input supplies the default module and package, even when it
+imports other schemas. Relative dotted field types are looked up starting in
+the enclosing message and then in successively wider scopes.
 
 The protobuf "well-known types" (`google/protobuf/*.proto`) are reported rather
 than bundled. Those schemas are compiled into every runtime, and bundling a second
@@ -148,6 +151,9 @@ nothing downstream would catch it.
 that compiles.
 
 ## Not honoured
+
+Dotted and custom option names such as `features.x` and `(example.rule).level`
+are accepted. Custom options do not affect code generation.
 
 Field options other than `packed` are parsed and skipped, so a schema using them
 does not fail to parse. None of them change the bytes: `deprecated` and

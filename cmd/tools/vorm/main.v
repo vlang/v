@@ -117,7 +117,10 @@ fn dump_schema(args []string) !orm_schema.Schema {
 		if args.len < 2 {
 			return error('--sqlite needs a database file')
 		}
-		mut db := sqlite.connect(args[1])!
+		if !os.is_file(args[1]) {
+			return error('SQLite database `${args[1]}` does not exist or is not a file')
+		}
+		mut db := sqlite.connect_full(args[1], [.readonly], '')!
 		defer {
 			db.close() or {}
 		}

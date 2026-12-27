@@ -230,7 +230,7 @@ pub fn (idx &TypeIndex) v_name_of(qualified string) string {
 // resolve_files resolves `files` as one schema, and returns the result to emit.
 //
 // `module_name` is the V module name the generated file should declare. An empty
-// string means derive it from the first file's package.
+// string means derive it from the first input schema's package.
 pub fn resolve_files(files []File, module_name string) !ResolvedFile {
 	mut res := ResolvedFile{
 		module: module_name
@@ -238,7 +238,11 @@ pub fn resolve_files(files []File, module_name string) !ResolvedFile {
 	mut idx := new_index()
 	// Everything is indexed before anything is resolved, so a field can refer to
 	// a type declared further down its own file.
-	for f in files {
+	mut primary := 0
+	for i, f in files {
+		if f.primary_input {
+			primary = i
+		}
 		collect_index(mut idx, f)
 	}
 	// Then every claim on a plain name is counted, so a name two declarations
@@ -253,11 +257,11 @@ pub fn resolve_files(files []File, module_name string) !ResolvedFile {
 	mark_recursive_fields(mut res)
 	check_function_names(mut res)
 	if res.module == '' && files.len > 0 {
-		res.module = default_module_name(files[0])
+		res.module = default_module_name(files[primary])
 	}
 	// Individual services carry their own packages for gRPC paths.
 	if files.len > 0 {
-		res.package = files[0].package
+		res.package = files[primary].package
 	}
 	// Messages are emitted in name order rather than declaration order, so two
 	// runs over the same schema produce byte-identical output and a diff of the
@@ -918,12 +922,7 @@ pub fn resolve_type_name(idx &TypeIndex, parent_qualified string, name string) ?
 		}
 		// A dotted name is resolved against the innermost scope that contains
 		// it, so `google.rpc.Status` is found from inside any message.
-		mut parts := parent_qualified.split('.')
-		// Drop the message itself: a field's type name is resolved from the
-		// scope containing the message, not from the message.
-		if parts.len > 0 && idx.messages[parent_qualified] {
-			parts = parts[..parts.len - 1]
-		}
+		parts := parent_qualified.split('.')
 		for i := parts.len; i >= 0; i-- {
 			prefix := if i == 0 { '' } else { parts[..i].join('.') + '.' }
 			candidate := prefix + name

@@ -20934,6 +20934,12 @@ fn (mut tc TypeChecker) record_compound_assignment_operand_errors(op flat.Op, lh
 	lhs_is_string := unalias_type(lhs_type) is String
 	clean_lhs_type := unalias_type(lhs_type)
 	clean_rhs_type := unalias_type(rhs_type)
+	if op == .mod_assign && (clean_lhs_type.is_float() || clean_rhs_type.is_float())
+		&& tc.assignment_types_compatible(rhs_id, rhs_type, lhs_type, op) {
+		float_id := if clean_lhs_type.is_float() { lhs_id } else { rhs_id }
+		tc.record_error_at(.assignment_mismatch, 'float modulo not allowed, use math.fmod() instead', float_id, tc.a.node(float_id).pos)
+		return
+	}
 	lhs_is_flag_enum := clean_lhs_type is Enum
 		&& (clean_lhs_type.is_flag || clean_lhs_type.source_type_id() in tc.flag_enums)
 	rhs_is_flag_enum := clean_rhs_type is Enum
