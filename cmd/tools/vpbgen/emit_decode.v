@@ -319,11 +319,7 @@ pub fn map_part_present(f Resolved, is_key bool, expr string) string {
 			'int(${expr}) != 0'
 		}
 		.scalar {
-			match scalar {
-				.boolean { expr }
-				.float32, .float64 { '${expr} != 0.0' }
-				else { '${expr} != 0' }
-			}
+			scalar_present(scalar, expr)
 		}
 		else {
 			'true'

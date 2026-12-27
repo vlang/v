@@ -200,17 +200,30 @@ fn test_parse_options_rejects_non_identifier_module_name() {
 	// A module name that is a V keyword, or one containing a path separator,
 	// would produce a file V cannot import. An empty name is *not* rejected
 	// here: it means "derive the module name from the package".
-	for bad in ['type', 'match', 'google.rpc', 'a/b', 'a-b'] {
+	for bad in ['type', 'match', 'google.rpc', 'a/b', 'a-b', '3d', 'MyApi', 'myApi', '_api'] {
 		msg := option_error(['-m', bad, 'a.proto'])
 		assert msg.contains('cannot be a V module name'), 'for module name `${bad}`: ${msg}'
 	}
+}
+
+fn test_check_module_name_rejects_a_digit_prefixed_filename_default() {
+	f := parse_text('3d.proto', 'syntax = "proto3"; message Shape {}')!
+	res := resolve_files([f], '')!
+	if _ := check_module_name(res.module, res) {
+		assert false, 'a numeric prefix cannot start a generated module name'
+	} else {
+		assert err.msg().contains('3d')
+		assert err.msg().contains('`-m`')
+	}
+	check_module_name('shapes', res)!
 }
 
 fn test_is_v_module_name() {
 	for good in ['kv', 'google_rpc', 'a', 'module_v1', 'bool', 'kv1'] {
 		assert is_v_module_name(good), 'expected `${good}` to be a usable module name'
 	}
-	for bad in ['', 'type', 'fn', 'google.rpc', 'a/b', 'a-b', 'my mod'] {
+	for bad in ['', 'type', 'fn', 'google.rpc', 'a/b', 'a-b', 'my mod', '3d', 'MyApi', 'myApi',
+		'_api'] {
 		assert !is_v_module_name(bad), 'expected `${bad}` not to be a usable module name'
 	}
 }

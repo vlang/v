@@ -40,7 +40,7 @@ pub fn new_parser(path string, text string) !&Parser {
 	return p
 }
 
-// parse reads the whole file.
+// parse reads the whole file and requires an explicit proto3 syntax declaration.
 pub fn (mut p Parser) parse() !File {
 	mut file := File{
 		path:     p.path
@@ -76,7 +76,9 @@ pub fn (mut p Parser) parse() !File {
 			p.advance()
 		}
 	}
-	if file.syntax != '' && file.syntax != 'proto3' {
+	if file.syntax == '' {
+		p.fail('only proto3 is supported, expected `syntax = "proto3";`')
+	} else if file.syntax != 'proto3' {
 		p.fail('only proto3 is supported, found syntax = "${file.syntax}"')
 	}
 	file.package_parts = if file.package == '' {
@@ -396,25 +398,28 @@ pub fn (mut p Parser) parse_oneof(mut msg Message) !Oneof {
 // The numbers are recorded rather than enforced here, so a schema that reuses
 // one can be reported by the generator against the offending field.
 pub fn (mut p Parser) parse_reserved(mut msg Message) ! {
+	p.parse_reservations(mut msg.reserved_names, mut msg.reserved_ranges, max_field_number)!
+}
+
+// The upper bound of a `to max` range depends on the declaration's number space.
+fn (mut p Parser) parse_reservations(mut names []string, mut ranges []ReservedRange, upper_bound int) ! {
 	p.advance() // reserved
 	for {
 		if p.cur.kind == .str {
-			msg.reserved_names << p.advance().text
+			names << p.advance().text
 		} else if p.cur.kind == .number {
 			start := p.advance().text.int()
 			mut end := start
 			if p.cur.text == 'to' {
 				p.advance()
-				// `to max` is an open-ended range, which runs to the top of the
-				// field-number space.
 				if p.cur.text == 'max' {
 					p.advance()
-					end = max_field_number
+					end = upper_bound
 				} else {
 					end = p.expect_number('the end of a reserved range')!
 				}
 			}
-			msg.reserved_ranges << ReservedRange{
+			ranges << ReservedRange{
 				start: start
 				end:   end
 			}
@@ -583,7 +588,7 @@ pub fn classify_type(name string) FieldKind {
 	}
 }
 
-// parse_enum reads `enum Name { VALUE = 0; ... }`.
+// parse_enum reads enum values and their reserved names and number ranges.
 pub fn (mut p Parser) parse_enum(comments []string) !EnumDecl {
 	pos := p.cur.pos
 	p.advance() // enum
@@ -617,11 +622,7 @@ pub fn (mut p Parser) parse_enum(comments []string) !EnumDecl {
 			continue
 		}
 		if p.cur.text == 'reserved' {
-			p.advance()
-			for !p.is_cur(';') && p.cur.kind != .eof {
-				p.advance()
-			}
-			p.advance()
+			p.parse_reservations(mut e.reserved_names, mut e.reserved_ranges, int(max_i32))!
 			continue
 		}
 		name := p.expect_ident('an enum value name')!

@@ -1175,8 +1175,34 @@ fn test_emit_defaults_reaches_the_field_guards() {
 	// The flag is public API and nothing read it, because the generated code
 	// always passed a zero EncodeOpts. It is now ORed into each presence test.
 	assert out.contains('if opts.emit_defaults || msg.delta != 0 {')
-	assert out.contains('if opts.emit_defaults || msg.ratio != 0.0 {')
+	assert out.contains('if opts.emit_defaults || pb_bits.f64_bits(msg.ratio) != 0 {')
 	assert !out.contains('if msg.delta != 0 {')
+}
+
+fn test_generated_float_fields_preserve_negative_zero() ! {
+	f := parse_text('floats.proto', 'syntax = "proto3";
+message Floats {
+  float single = 1;
+  double wide = 2;
+  map<int32, float> entries = 3;
+}
+')!
+	res := resolve_files([f], 'floats')!
+	assert res.errors.len == 0, res.errors.join_lines()
+	assert module_name_conflict('pb_bits', res) != ''
+	assert module_name_conflict('pb_bits', ResolvedFile{}) == ''
+	dir := write_roundtrip('floats', res)
+	run_module_test(dir, 'round_trip_test.v', 'module floats
+
+fn test_negative_zero_round_trip() ! {
+	assert Floats{}.encode()! == []u8{}
+	wire := [u8(0x0d), 0, 0, 0, 0x80,
+		0x11, 0, 0, 0, 0, 0, 0, 0, 0x80,
+		0x1a, 7, 8, 1, 0x15, 0, 0, 0, 0x80]
+	msg := decode_floats(wire)!
+	assert msg.encode()! == wire
+}
+')!
 }
 
 fn test_emit_defaults_does_not_change_explicit_presence() {

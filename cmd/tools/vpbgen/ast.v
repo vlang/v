@@ -73,7 +73,7 @@ pub mut:
 	pos             Pos
 }
 
-// ReservedRange is an inclusive range of reserved field numbers.
+// ReservedRange is an inclusive range of reserved field or enum numbers.
 pub struct ReservedRange {
 pub:
 	start int
@@ -88,8 +88,10 @@ pub fn (r ReservedRange) contains(number int) bool {
 // EnumDecl is an enum declaration, nested or top level.
 pub struct EnumDecl {
 pub mut:
-	name   string
-	values []EnumValue
+	name            string
+	values          []EnumValue
+	reserved_ranges []ReservedRange
+	reserved_names  []string
 	// allow_alias is `option allow_alias = true;`, which is what lets two
 	// values share a number. Without it a shared number is a schema error.
 	allow_alias bool

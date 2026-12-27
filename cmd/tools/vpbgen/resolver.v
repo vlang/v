@@ -418,6 +418,12 @@ fn resolve_enum(mut res ResolvedFile, idx &TypeIndex, qualified string, e EnumDe
 	mut by_name := map[string]string{}
 	mut by_number := map[int]string{}
 	for i, v in e.values {
+		if e.reserved_ranges.any(it.contains(v.number)) {
+			res.errors << 'pbgen: ${qualified}.${v.name} uses enum number ${v.number}, which the schema reserves'
+		}
+		if v.name in e.reserved_names {
+			res.errors << 'pbgen: ${qualified}.${v.name} uses a name the schema reserves'
+		}
 		name := safe_field_name(snake_case(v.name))
 		if name in by_name {
 			res.errors << 'pbgen: enum `${qualified}` values `${by_name[name]}` and `${v.name}` would both be declared as `${name}`'
