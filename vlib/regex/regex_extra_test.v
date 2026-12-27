@@ -332,3 +332,33 @@ fn test_default_group_limits_grow_repeatedly() ! {
 	re.compile_opt('('.repeat(151) + 'x' + ')'.repeat(151))!
 	assert re.group_count == 151
 }
+
+fn test_named_groups_require_brackets_and_a_name() {
+	for pattern in [r'(?P<>abc)', r'(?Pabc)'] {
+		regex.regex_opt(pattern) or {
+			assert err.code() == regex.err_group_qm_notation
+			continue
+		}
+		assert false, '${pattern} unexpectedly compiled'
+	}
+	mut re := extra_regex(r'(?P<n>abc)')
+	assert re.matches_string('abc')
+	assert re.get_group_by_name('abc', 'n') == 'abc'
+}
+
+fn test_leading_closing_bracket_requires_an_escape() {
+	for pattern in [r'[^]a]', r'[]a]'] {
+		regex.regex_opt(pattern) or {
+			assert err.code() == regex.err_syntax_error
+			continue
+		}
+		assert false, '${pattern} unexpectedly compiled'
+	}
+	mut positive := extra_regex(r'[\]a]')
+	assert positive.matches_string(']')
+	assert positive.matches_string('a')
+	mut negative := extra_regex(r'[^\]a]')
+	assert !negative.matches_string(']')
+	assert !negative.matches_string('a')
+	assert negative.matches_string('b')
+}
