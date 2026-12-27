@@ -215,6 +215,14 @@ fn (mut dom DocumentObjectModel) construct(tokens []&Tag) {
 	mut first := 0
 	for first < tokens.len && (is_doctype(tokens[first]) || is_close_tag(tokens[first])
 		|| tokens[first].name.starts_with('?')) {
+		if !is_close_tag(tokens[first]) && tokens[first].content.trim_space() != '' {
+			mut leading := tokens[first]
+			leading.name = 'text'
+			leading.is_text_node = true
+			leading.is_element_node = false
+			leading.closed = true
+			break
+		}
 		first++
 	}
 	tag_list := tokens[first..]
