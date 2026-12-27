@@ -166,14 +166,7 @@ pub fn (stmt &Stmt) exec_param_many(params []string) ![]Row {
 		if code == sqlite_done {
 			break
 		}
-		mut row := Row{
-			names: names.clone()
-		}
-		for i in 0 .. nr_cols {
-			text := stmt.get_text(i) or { '' }
-			row.vals << text.clone()
-		}
-		rows << row
+		rows << read_row(stmt.stmt, names)
 	}
 	return rows
 }

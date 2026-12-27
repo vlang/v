@@ -60,8 +60,8 @@ fn eff_width(opts FormatOptions, i int, auto_w int) int {
 	return auto_w
 }
 
-fn null_disp(s string, nullvalue string) string {
-	return if s == '' { nullvalue } else { s }
+fn null_disp(row sqlite.Row, i int, nullvalue string) string {
+	return if row.is_null(i) { nullvalue } else { row.vals[i] }
 }
 
 fn resolve_names(names []string, ncols int) []string {
@@ -107,9 +107,9 @@ fn compute_widths(rows []sqlite.Row, names []string, opts FormatOptions) []int {
 	ncols := names.len
 	mut auto_w := []int{len: ncols, init: utf8_str_visible_length(names[index])}
 	for row in rows {
-		for i, val in row.vals {
+		for i in 0 .. row.vals.len {
 			if i < ncols {
-				v := null_disp(val, opts.nullvalue)
+				v := null_disp(row, i, opts.nullvalue)
 				width := utf8_str_visible_length(v)
 				if width > auto_w[i] {
 					auto_w[i] = width
@@ -151,11 +151,11 @@ fn format_table_ex(rows []sqlite.Row, opts FormatOptions) string {
 	out += sep + '\n'
 	for row in rows {
 		mut line := '|'
-		for i, val in row.vals {
+		for i in 0 .. row.vals.len {
 			if i >= ncols {
 				break
 			}
-			v := null_disp(val, opts.nullvalue)
+			v := null_disp(row, i, opts.nullvalue)
 			line += ' ' + fit_cell(v, widths[i]) + ' |'
 		}
 		out += line + '\n'
@@ -179,7 +179,11 @@ fn format_csv_ex(rows []sqlite.Row, opts FormatOptions) string {
 		lines << names.map(csv_escape_sep(it, sep)).join(sep)
 	}
 	for row in rows {
-		lines << row.vals.map(csv_escape_sep(null_disp(it, opts.nullvalue), sep)).join(sep)
+		mut fields := []string{cap: row.vals.len}
+		for i in 0 .. row.vals.len {
+			fields << csv_escape_sep(null_disp(row, i, opts.nullvalue), sep)
+		}
+		lines << fields.join(sep)
 	}
 	return lines.join('\n')
 }
@@ -204,11 +208,11 @@ fn format_line_ex(rows []sqlite.Row, opts FormatOptions) string {
 	mut blocks := []string{}
 	for row in rows {
 		mut lines := []string{}
-		for j, val in row.vals {
+		for j in 0 .. row.vals.len {
 			if j >= ncols {
 				break
 			}
-			lines << '${str_pad_left(names[j], max_len)}: ${null_disp(val, opts.nullvalue)}'
+			lines << '${str_pad_left(names[j], max_len)}: ${null_disp(row, j, opts.nullvalue)}'
 		}
 		blocks << lines.join('\n')
 	}
@@ -252,11 +256,11 @@ fn format_box_ex(rows []sqlite.Row, opts FormatOptions) string {
 	}
 	for row in rows {
 		mut line := '│'
-		for i, val in row.vals {
+		for i in 0 .. row.vals.len {
 			if i >= ncols {
 				break
 			}
-			v := null_disp(val, opts.nullvalue)
+			v := null_disp(row, i, opts.nullvalue)
 			line += ' ' + fit_cell(v, widths[i]) + ' │'
 		}
 		out += line + '\n'
@@ -296,11 +300,11 @@ fn format_markdown_ex(rows []sqlite.Row, opts FormatOptions) string {
 	}
 	for row in rows {
 		mut line := '|'
-		for i, val in row.vals {
+		for i in 0 .. row.vals.len {
 			if i >= ncols {
 				break
 			}
-			v := null_disp(val, opts.nullvalue)
+			v := null_disp(row, i, opts.nullvalue)
 			line += ' ' + markdown_cell(fit_cell(v, widths[i])) + ' |'
 		}
 		lines << line
@@ -325,7 +329,7 @@ fn format_json_ex(rows []sqlite.Row, _opts FormatOptions) string {
 				break
 			}
 			key := json2.encode(names[i])
-			if val == '' {
+			if row.is_null(i) {
 				fields << '${key}:null'
 			} else {
 				fields << '${key}:${json2.encode(val)}'
@@ -355,11 +359,11 @@ fn format_html_ex(rows []sqlite.Row, opts FormatOptions) string {
 	}
 	for row in rows {
 		out += '<tr>'
-		for i, val in row.vals {
+		for i in 0 .. row.vals.len {
 			if i >= ncols {
 				break
 			}
-			v := null_disp(val, opts.nullvalue)
+			v := null_disp(row, i, opts.nullvalue)
 			out += '<td>${html_escape(v)}</td>'
 		}
 		out += '</tr>\n'
@@ -398,7 +402,7 @@ fn format_insert_ex(rows []sqlite.Row, opts FormatOptions) string {
 			if i >= ncols {
 				break
 			}
-			if val == '' {
+			if row.is_null(i) {
 				vals << 'NULL'
 			} else {
 				vals << "'" + val.replace("'", "''") + "'"
@@ -429,7 +433,7 @@ fn format_quote_ex(rows []sqlite.Row, opts FormatOptions) string {
 			if i >= ncols {
 				break
 			}
-			if val == '' {
+			if row.is_null(i) {
 				vals << 'NULL'
 			} else {
 				vals << "'" + val.replace("'", "''") + "'"
