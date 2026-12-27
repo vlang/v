@@ -7655,7 +7655,8 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 			if tc.ownership_builtin_fresh_copy_call_name(info.name)
 				|| tc.ownership_state().fresh_string_returns[info.name]
 				|| tc.ownership_fn_returns_fresh_owned(info.name)
-				|| tc.ownership_call_result_copies_params(id, info.name) {
+				|| tc.ownership_call_result_copies_params(id, info.name)
+				|| tc.ownership_prescan_fn_returns_fresh_literal(info.name) {
 				return true
 			}
 		}
@@ -7669,6 +7670,37 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 	}
 	if typ !is Unknown && !tc.ownership_type_requires_destruction(typ) { return true }
 	return node.kind == .ident && (tc.ownership_prescan_is_fresh_local(id, node.value, local_types) || tc.ownership_prescan_is_literal_const(id, node.value))
+}
+
+// ownership_prescan_fn_returns_fresh_literal reports a function that only returns a struct
+// literal whose fields are new, or are copies of parts of its parameters, as in
+// `return Item{node: item.node[a..b]}`.
+fn (mut tc TypeChecker) ownership_prescan_fn_returns_fresh_literal(name string) bool {
+	if !tc.autofree_mode || tc.ownership_state().prescan_fn_is_manualfree { return false }
+	decl := tc.visible_mutation_fn_decl(name, tc.cur_module) or { return false }
+	fn_node := tc.a.node(flat.NodeId(decl.idx))
+	if fn_node.kind != .fn_decl || fn_node.children_count == 0
+		|| tc.infer_decl_generic_param_ids(*fn_node).len > 0
+		|| fn_node.skip_ownership_drops()
+		|| tc.declaration_has_attribute(flat.NodeId(decl.idx), 'manualfree') {
+		return false
+	}
+	mut params := map[string]Type{}
+	for i in 0 .. fn_node.children_count - 1 {
+		param := tc.a.child_node(fn_node, i)
+		// Nothing else in the body can keep the literal or a parameter.
+		if param.kind != .param || param.is_mut { return false }
+		if param.value.len > 0 {
+			params[param.value] = tc.parse_type(param.typ)
+		}
+	}
+	last := tc.a.child_node(fn_node, fn_node.children_count - 1)
+	if last.kind != .return_stmt || last.children_count != 1 { return false }
+	literal_id := tc.ownership_unwrap_expr(tc.a.child(last, 0))
+	if tc.a.node(literal_id).kind != .struct_init { return false }
+	ret := unalias_type(tc.parse_type(fn_node.typ))
+	return ret is Struct && tc.resolve_type(literal_id).source_type_id() == ret.source_type_id()
+		&& tc.ownership_prescan_fresh_array_element(literal_id, params)
 }
 
 // ownership_prescan_is_fresh_local reports an immutable local that a block around `id` declares
