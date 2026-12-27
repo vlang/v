@@ -96,6 +96,7 @@ pub fn (s &Server) local_addr() !net.Addr {
 
 // serve handles requests until stop is called or the socket fails.
 // It answers empty confirmable messages (CoAP pings) with a Reset.
+// A handler reply that cannot be encoded yields a 5.00 response.
 pub fn (mut s Server) serve() ! {
 	mut buf := []u8{len: 65535}
 	for {
@@ -174,7 +175,21 @@ pub fn (mut s Server) serve() ! {
 		}
 		mut encoded := []u8{}
 		if outgoing.code != code_empty {
-			encoded = outgoing.encode()!
+			encoded = outgoing.encode() or {
+				if request.option(opt_observe) != none && outgoing.option(opt_observe) != none {
+					s.mu.lock()
+					s.observers.delete('${addr.str()}#${request.token.bytestr()}')
+					s.mu.unlock()
+				}
+				s.block2.delete('${addr.str()}#${request.token.hex()}#${request.code}#${request.uri_path()}')
+				fallback := Message{
+					msg_type:   outgoing.msg_type
+					message_id: outgoing.message_id
+					token:      request.token
+					code:       code_internal_server_error
+				}
+				fallback.encode()!
+			}
 		} else if request.msg_type == .con {
 			ack := Message{
 				msg_type:   .ack
@@ -185,14 +200,23 @@ pub fn (mut s Server) serve() ! {
 		if encoded.len > 0 {
 			s.conn.write_to(addr, encoded)!
 		}
-		if s.seen.len >= 1024 {
-			s.seen.clear()
+		s.cache_reply(key, encoded)
+	}
+}
+
+fn (mut s Server) cache_reply(key string, encoded []u8) {
+	// Maps iterate in insertion order. Reinsert expired keys at the back.
+	s.seen.delete(key)
+	if s.seen.len >= 1024 {
+		for oldest, _ in s.seen {
+			s.seen.delete(oldest)
+			break
 		}
-		// Default EXCHANGE_LIFETIME from RFC 7252 section 4.8.2.
-		s.seen[key] = CachedReply{
-			data:    encoded
-			expires: time.now().add(247 * time.second)
-		}
+	}
+	// Default EXCHANGE_LIFETIME from RFC 7252 section 4.8.2.
+	s.seen[key] = CachedReply{
+		data:    encoded
+		expires: time.now().add(247 * time.second)
 	}
 }
 
