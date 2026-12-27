@@ -12436,7 +12436,8 @@ fn (mut tc TypeChecker) ownership_prescan_call_info(node flat.Node, local_types 
 				tc.ownership_record_return_dependency(info.name)
 				return info
 			}
-			if recv_type := local_types[base_node.value] {
+			if declared_type := local_types[base_node.value] {
+				recv_type := tc.ownership_prescan_narrowed_type(tc.a.child(fn_node, 0), declared_type)
 				clean := unalias_type(unwrap_pointer(unalias_type(recv_type)))
 				if clean is Interface
 					&& fn_node.value in tc.interface_abstract_method_names(clean.name_id) {
@@ -12462,6 +12463,44 @@ fn (mut tc TypeChecker) ownership_prescan_call_info(node flat.Node, local_types 
 	}
 
 	return none
+}
+
+// ownership_prescan_narrowed_type returns the variant to which a `match` branch or an `is` check
+// around the name `id` narrows the sum type `typ`, or `typ`.
+fn (tc &TypeChecker) ownership_prescan_narrowed_type(id flat.NodeId, typ Type) Type {
+	sum := unalias_type(unwrap_pointer(typ))
+	if !tc.autofree_mode || sum !is SumType { return typ }
+	key := tc.a.node(id).value
+	if narrowed := tc.lexical_smartcast_type(id, key) {
+		return if narrowed is Unknown { typ } else { narrowed }
+	}
+	// The subject of a `match` can be a parameter, which has no scope yet.
+	mut branch_id := flat.empty_node
+	mut current := tc.direct_parent_id(id)
+	for tc.valid_node_id(current) {
+		node := tc.a.node(current)
+		if node.kind in [.fn_decl, .fn_literal, .lambda_expr] { break }
+		if node.kind == .match_branch {
+			branch_id = current
+		} else if node.kind == .match_stmt && tc.valid_node_id(branch_id)
+			&& tc.expr_key_matches(tc.a.child(node, 0), key) {
+			branch := tc.a.node(branch_id)
+			// The value of a branch is the number of its patterns.
+			if branch.value != '1' || branch.children_count == 0 { return typ }
+			pattern := tc.match_type_pattern(tc.a.child_node(branch, 0)) or { return typ }
+			variant := tc.sum_variant_type_for_pattern(sum.source_type_id(), pattern) or { return typ }
+			narrowed := *tc.parse_type(variant)
+			return if tc.branch_writes_key_before(branch_id, id, key, narrowed) {
+				typ
+			} else {
+				narrowed
+			}
+		}
+		parent_id := tc.direct_parent_id(current)
+		if parent_id == current { break }
+		current = parent_id
+	}
+	return typ
 }
 
 fn (mut tc TypeChecker) ownership_record_return_dependency(callee_name string) {
