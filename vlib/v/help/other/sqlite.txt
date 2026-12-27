@@ -22,3 +22,5 @@ Scripts and interactive input use SQLite statement boundaries, including trigger
 
 Dumps turn off foreign key checks during restore and turn them on after commit.
 Triggers follow views. Only names beginning with sqlite_ are reserved.
+
+CSV imports and INSERT output quote table and column names as SQL identifiers.
