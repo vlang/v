@@ -803,13 +803,26 @@ __global count int
 struct State {
 mut:
     frames int
+    drawn bool
+}
+fn (mut s State) cast_hero() {
+    if true {
+        //return
+    }
+    s.drawn = true
 }
 fn step() int { return 1 }
 fn (mut s State) advance() { s.frames += step() }
 fn tick(mut s State) {
     C.getpgrp()
     s.advance()
+    s.drawn = false
+    s.cast_hero()
     count++
+    if !s.drawn {
+        println("shadow hidden")
+        return
+    }
     if s.frames > 1 && count > 1 {
         println("before")
     }
@@ -881,10 +894,13 @@ done
 		// Drop the only call to getpgrp. Other imports (including fflush)
 		// must retain the host's slots. A new getpgid import still fails.
 		edited := source.replace('    C.getpgrp()\n', '')
+		// Change only the method. Its caller must see the early return even
+		// when the saved callback and its frame state predate this edit.
+		hidden := source.replace('//return', 'return')
 		for expected in ['before', 'sources unchanged', 'rebuild failed', 'after',
-			'incompatible program layout or imports', 'again', 'latest'] {
+			'incompatible program layout or imports', 'shadow hidden', 'latest'] {
 			start := (os.read_file(log) or { '' }).len
-			if expected == 'again' {
+			if expected == 'shadow hidden' {
 				os.write_file(resave, '')!
 			}
 			match expected {
@@ -907,9 +923,9 @@ done
 					os.write_file(next, edited.replace('before', expected).replace('return 1', 'return 0'))!
 					os.write_file(path, source.replace('before', 'superseded'))!
 				}
+				'shadow hidden' { os.write_file(path, hidden)! }
 				else {
-					os.write_file(path, edited.replace('before', expected).replace('return 1',
-						'return 0'))!
+					assert false
 				}
 			}
 			for _ in 0 .. 1200 {
@@ -918,7 +934,7 @@ done
 			}
 			contents := os.read_file(log) or { '' }
 			assert contents.contains(expected), contents
-			if expected == 'again' {
+			if expected == 'shadow hidden' {
 				assert !os.exists(resave)
 				assert contents[start..].count('[live] rebuilding') == 1, contents
 			}
@@ -996,13 +1012,9 @@ done
 		// With the compiler gone, redo a previously installed patch and then
 		// undo to the host. The saved callback must dispatch to both versions.
 		os.rm(wrapper)!
-		for expected in ['again', 'before'] {
+		for expected in ['shadow hidden', 'before'] {
 			start := os.read_file(log)!.len
-			edit := if expected == 'before' {
-				source
-			} else {
-				edited.replace('before', expected).replace('return 1', 'return 0')
-			}
+			edit := if expected == 'before' { source } else { hidden }
 			// An editor can remove the old file before publishing its replacement.
 			os.rm(path)!
 			for _ in 0 .. 100 {

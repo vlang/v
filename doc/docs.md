@@ -14510,6 +14510,12 @@ Right now it's not possible to modify types while the program is running.
 
 For a game or another event-driven application, build the project directory with
 `v -b arm64 -live -cc clang -o game .` and run `./game`. Keep the compiler available.
+
+To include the ARM64 backend in an optimized compiler, run
+`./v -prod -cc clang -compile-backend arm64 -o vprod cmd/v` from the V source tree.
+Use that same `vprod` executable to build the game with `-b arm64 -live`.
+At launch, look for `[live] watching` and the file count on standard error.
+
 The running program watches the original V files in the main module. At startup,
 the watcher checks for edits saved between compilation and launch. Those edits
 and later changes start a background build of the project. Saving identical contents skips
