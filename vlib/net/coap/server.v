@@ -290,6 +290,10 @@ fn (mut s Server) process(req Message, addr net.Addr) Message {
 					token: req.token.clone()
 				}
 			}
+			// A refresh supersedes both the old representation and its retry timer.
+			s.notify_ids.delete(reg.pending_id)
+			reg.pending_id = 0
+			reg.notification = Message{}
 			reg.path = path
 			s.observers[key] = reg
 			out.set_option(uint_option(opt_observe, reg.seq))
