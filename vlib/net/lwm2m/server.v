@@ -81,6 +81,12 @@ fn handle_read(path string, state &ClientState) coap.Message {
 // resource, TLV for an object or instance.
 fn handle_write(path string, request coap.Message, state &ClientState) coap.Message {
 	ids := parse_path(path) or { return bad_request() }
+	content_format := request.content_format() or {
+		if ids.len == 3 { coap.format_text_plain } else { format_lwm2m_tlv }
+	}
+	if content_format != format_lwm2m_tlv && !(ids.len == 3 && content_format == coap.format_text_plain) {
+		return coap.response(coap.code_unsupported_content_format, []u8{}, none)
+	}
 	state.mu.lock()
 	defer {
 		state.mu.unlock()
@@ -96,7 +102,6 @@ fn handle_write(path string, request coap.Message, state &ClientState) coap.Mess
 		}
 		3 {
 			existing := state.objects.find(path) or { return not_found() }
-			content_format := request.content_format() or { coap.format_text_plain }
 			if content_format == format_lwm2m_tlv {
 				state.objects.apply_tlv(path, request.payload) or { return bad_request() }
 			} else {
