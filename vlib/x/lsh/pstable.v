@@ -13,11 +13,11 @@ pub enum StableNorm {
 }
 
 fn floor_i64(x f64) i64 {
-	v := int(x)
+	v := i64(x)
 	if x < 0.0 && f64(v) != x {
-		return i64(v) - 1
+		return v - 1
 	}
-	return i64(v)
+	return v
 }
 
 // stable_hash buckets a vector with a p-stable projection. L2 uses Gaussian
