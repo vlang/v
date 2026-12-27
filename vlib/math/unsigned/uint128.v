@@ -433,7 +433,7 @@ pub fn uint128_from_dec_str(value string) !Uint128 {
 	mut res := uint128_zero
 	underscore := `_`
 
-	for b_ in value {
+	for i, b_ in value {
 		b := b_ - `0`
 		if b > 9 {
 			// allow _ as a separator in decimal strings
@@ -441,7 +441,7 @@ pub fn uint128_from_dec_str(value string) !Uint128 {
 				continue
 			}
 
-			return error('invalid character "${b_.ascii_str()}"')
+			return error('invalid character "${value[i..].limit(4).runes()[0]}"')
 		}
 
 		r, overflow := res.overflowing_mul_64(10)
