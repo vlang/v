@@ -58,6 +58,9 @@ v check-md README.md          # check V examples in Markdown
 v doc -check-examples mymod/  # compile example comments without running them
 ```
 
+For heading anchors, `v check-md` uses the visible text of inline links.
+Repeated headings get numeric suffixes, as in `#usage`, `#usage-1` and `#usage-2`.
+
 The CLI checks for this guide live in `vlib/v/skills/doc_workflow_test.v`.
 
 ## Related skills

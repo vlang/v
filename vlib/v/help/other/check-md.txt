@@ -1,6 +1,9 @@
 check-md is a tool to check the passed markdown files for correct ```v ```
 code blocks and other style violations like too long lines/links etc...
 
+For heading anchors, `v check-md` uses the visible text of inline links.
+Repeated headings get numeric suffixes, as in `#usage`, `#usage-1` and `#usage-2`.
+
 Usage:
 	v check-md [flags] <...files> - Check the given .md files.
 	v check-md [flags] <...dirs>  - Check *all* files in the given directories.
