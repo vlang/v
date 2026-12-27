@@ -90,6 +90,9 @@ Use `f64(x + derived)` to retain the sum in `f64` inside an assertion.
 The same rounding rules apply through unary `+` and `-`. In `properties`,
 `assert -(x + derived) == -0.2` rounds the negated sum to `f32`, while
 `f64(-(x + derived))` keeps the full negated sum.
+In `same_sum(x + derived, full)` below, the first `f64` parameter receives the
+full sum. If the second argument is an `if` expression, V first saves the sum
+in an `f32` temporary. Pass `f64(x + derived)` to keep the full sum in both calls.
 Use `const wide_tenth = f64(0.1)` to keep the comparison in `f64`.
 For an assertion about a sum, make the rounding point explicit. Store
 `f64(x) + wide_tenth` for the full sum or cast that sum to `f32` to round it.
@@ -219,6 +222,13 @@ const copy_tenth = tenth
 const wide_tenth = f64(0.1)
 const derived = tenth + 0.0
 
+fn same_sum(value f64, expected f64) bool
+	ensures
+		result == (value == expected)
+{
+	return value == expected
+}
+
 pub fn check_float_precision() {
 	x := f32(0.1)
 	y := 0.1
@@ -234,6 +244,11 @@ pub fn check_float_precision() {
 	rounded := f32(full)
 	assert rounded == 0.2
 	assert f64(rounded) != full
+	assert same_sum(x + derived, full)
+	saved := same_sum(x + derived, if x > 0 { f64(rounded) } else { full })
+	kept := same_sum(f64(x + derived), if x > 0 { full } else { 0.0 })
+	assert saved
+	assert kept
 	assert x != derived
 	assert x + derived == 0.2
 	assert x + derived != full
