@@ -71,35 +71,53 @@ fn run_arm64_project(name string, files map[string]string) string {
 	return run.output.trim_space()
 }
 
-fn test_main_parse_does_not_retain_unreachable_json_parser() {
-	$if macos && arm64 {
-		output := run_arm64('json_parse_name_collision', 'import json2
+const arm64_json_source = 'import json2
+
 struct Item { name string }
+
 fn parse() int { return 17 }
-fn main() {
+
+fn parse_name_collision() {
 	println(parse())
 	item := json2.decode[Item](\'{"name":"Ada"}\') or { panic(err) }
 	println(item.name)
 }
-')
+
+struct Payload {
+	content ?json2.Any
+	input map[string]json2.Any
+}
+
+fn mutable_sum() {
+	item := json2.decode[Payload](\'{"input":{"file_path":"parser.c"}}\') or { panic(err) }
+	value := item.input["file_path"] or { panic("missing key") }
+	assert value is string
+	if value is string { println(value) }
+}
+
+fn main() {
+	match arguments()[1] {
+		"parse_name_collision" { parse_name_collision() }
+		"mutable_sum" { mutable_sum() }
+		else { panic("unknown json case") }
+	}
+}
+'
+
+fn run_arm64_json_case(name string) string {
+	return run_arm64_case('json', arm64_json_source, name)
+}
+
+fn test_main_parse_does_not_retain_unreachable_json_parser() {
+	$if macos && arm64 {
+		output := run_arm64_json_case('parse_name_collision')
 		assert output == '17\nAda', output
 	}
 }
 
 fn test_json_dynamic_values_update_mutable_sum_parameters() {
 	$if macos && arm64 {
-		output := run_arm64('json_mutable_sum', 'import json2
-struct Payload {
-	content ?json2.Any
-	input map[string]json2.Any
-}
-fn main() {
-	item := json2.decode[Payload](\'{"input":{"file_path":"parser.c"}}\') or { panic(err) }
-	value := item.input["file_path"] or { panic("missing key") }
-	assert value is string
-	if value is string { println(value) }
-}
-')
+		output := run_arm64_json_case('mutable_sum')
 		assert output == 'parser.c', output
 	}
 }
@@ -897,15 +915,11 @@ fn test_shadowed_declarations_end_with_their_scope() {
 	}
 }
 
-// The 128-bit operations that native_wide_integer_test.v no longer lists as
-// unsupported print what the C backend prints.
-fn test_128_bit_operations_match_c() {
-	$if macos && arm64 {
-		output := run_arm64('wide_ops_match_c', "struct Box {
+const arm64_numeric_source = "struct Box {
 	value u128
 }
 
-fn main() {
+fn wide_ops_match_c() {
 	a := -((i128(0x7fffffffffffffff) << 64) | i128(0x7fffffffffffffff))
 	x := (u128(0x123456789abcdef0) << 64) | u128(0xfedcba9876543210)
 	y := (u128(1) << 64) | u128(0xf)
@@ -934,7 +948,58 @@ fn main() {
 	println(count)
 	println(Box{value: ~y}.value)
 }
-")
+
+fn wide_to_f32() {
+	big := (u128(1) << 64) + (u128(1) << 40) + 1
+	println(f32(big) == f32(18446746272732807168.0))
+	println(f32(-i128(big)) == f32(-18446746272732807168.0))
+}
+
+struct Point {
+	x f32
+	y f32
+	z f32
+}
+
+fn length2(a Point) f32 {
+	return a.x * a.x + a.y * a.y + a.z * a.z
+}
+
+fn mix(a f64, b f32, c int) f64 {
+	return a * f64(b) + f64(c) / 3.0
+}
+
+fn accumulate(n int, total f64) f64 {
+	return if n == 0 { total } else { accumulate(n - 1, total * 1.5 + f64(n)) }
+}
+
+fn float_registers() {
+	mut sum := f32(0)
+	for i in 0 .. 10 {
+		sum += f32(i) * 0.5
+	}
+	println('\${sum} \${length2(Point{1, 2, 3})} \${mix(2.5, 3.0, 7):.4f} \${accumulate(10, 0.25):.3f}')
+}
+
+fn main() {
+	match arguments()[1] {
+		'wide_ops_match_c' { wide_ops_match_c() }
+		'wide_to_f32' { wide_to_f32() }
+		'float_registers' { float_registers() }
+		else { panic('unknown numeric case') }
+	}
+}
+"
+
+fn run_arm64_numeric_case(name string) string {
+	return run_arm64_case('numeric', arm64_numeric_source, name)
+}
+
+// The 128-bit operations that native_wide_integer_test.v no longer lists as
+// unsupported print what the C backend prints.
+fn test_128_bit_operations_match_c() {
+	$if macos && arm64 {
+		output := run_arm64_numeric_case('wide_ops_match_c')
 		assert output == '170141183460469231722463931679029329919
 316084509717671728581528299684233989615
 21173125052858388816905667882345492208
@@ -1096,12 +1161,7 @@ fn test_map_with_string_sized_keys() {
 // it lands exactly on that point and rounds down.
 fn test_128_bit_to_f32_rounds_once() {
 	$if macos && arm64 {
-		output := run_arm64('wide_to_f32', 'fn main() {
-	big := (u128(1) << 64) + (u128(1) << 40) + 1
-	println(f32(big) == f32(18446746272732807168.0))
-	println(f32(-i128(big)) == f32(-18446746272732807168.0))
-}
-')
+		output := run_arm64_numeric_case('wide_to_f32')
 		assert output == 'true\ntrue', output
 	}
 }
@@ -1117,32 +1177,7 @@ fn test_frames_larger_than_a_page() {
 // Floats live in d8-d15 and survive calls, recursion and conversions.
 fn test_float_values_in_registers() {
 	$if macos && arm64 {
-		output := run_arm64('float_registers', "struct Point {
-	x f32
-	y f32
-	z f32
-}
-
-fn length2(a Point) f32 {
-	return a.x * a.x + a.y * a.y + a.z * a.z
-}
-
-fn mix(a f64, b f32, c int) f64 {
-	return a * f64(b) + f64(c) / 3.0
-}
-
-fn accumulate(n int, total f64) f64 {
-	return if n == 0 { total } else { accumulate(n - 1, total * 1.5 + f64(n)) }
-}
-
-fn main() {
-	mut sum := f32(0)
-	for i in 0 .. 10 {
-		sum += f32(i) * 0.5
-	}
-	println('\${sum} \${length2(Point{1, 2, 3})} \${mix(2.5, 3.0, 7):.4f} \${accumulate(10, 0.25):.3f}')
-}
-")
+		output := run_arm64_numeric_case('float_registers')
 		assert output == '22.5 14.0 9.8333 941.057', output
 	}
 }
