@@ -18,7 +18,7 @@ fn main() {
 			CompressionType.zlib
 		}
 		else {
-			eprintln('unsupported type: ${os.args[1]}')
+			eprintln('unsupported type: ${os.args[2]}')
 			exit(1)
 		}
 	}
