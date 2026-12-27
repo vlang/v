@@ -35,7 +35,6 @@ const supported_slangs = [
 	'metal_ios', // Metal on iOS devices (SOKOL_METAL)
 	'metal_sim', // Metal on iOS simulator (SOKOL_METAL)
 	'wgsl', // WebGPU (SOKOL_WGPU)
-	'reflection',
 ]
 const default_slangs = [
 	'glsl410',
@@ -84,7 +83,7 @@ fn main() {
 		force_update: fp.bool('force-update', `u`, false, 'Force update of the sokol-shdc tool.')
 		verbose:      fp.bool('verbose', `v`, false, 'Be verbose about the tools progress.')
 		slangs:       fp.string_multi('slang', `l`,
-			'Shader dialects to generate code for. Default is all.\n                            Available dialects: ${supported_slangs}')
+			'Shader dialects to generate code for. Defaults: ${default_slangs}.\n                            Available dialects: ${supported_slangs}')
 	}
 	if opt.show_help {
 		println(fp.usage())
@@ -230,16 +229,11 @@ fn ensure_external_tools(opt &Options) ! {
 	if !os.exists(cache_dir) {
 		os.mkdir_all(cache_dir)!
 	}
-	if opt.force_update {
-		download_shdc(opt)!
-		return
-	}
-
+	version := (os.read_file(shdc_version_file) or { '' }).trim_space()
 	is_shdc_available := os.is_file(shdc_exe)
 	is_shdc_executable := os.is_executable(shdc_exe)
 	if opt.verbose {
 		eprintln('reading version from ${shdc_version_file} ...')
-		version := os.read_file(shdc_version_file) or { 'unknown' }
 		eprintln('${tool_name} using sokol-shdc version ${version} at "${shdc_exe}"')
 		eprintln('executable: ${is_shdc_executable}')
 		eprintln(' available: ${is_shdc_available}')
@@ -249,7 +243,7 @@ fn ensure_external_tools(opt &Options) ! {
 			eprintln(' file time: ${time.unix_microsecond(os.file_last_mod_unix(shdc_exe), 0)}')
 		}
 	}
-	if is_shdc_available && is_shdc_executable {
+	if !opt.force_update && is_shdc_available && is_shdc_executable && version == shdc_version {
 		return
 	}
 
@@ -259,6 +253,9 @@ fn ensure_external_tools(opt &Options) ! {
 // download_shdc downloads the `sokol-shdc` tool to an OS specific cache directory.
 fn download_shdc(opt &Options) ! {
 	// We want to use the same, runtime, OS type as this tool is invoked on.
+	$if linux && arm64 {
+		return error('sokol-shdc ${shdc_version} has no Linux arm64 download')
+	}
 	mut download_url := shdc_urls[runtime_os] or { '' }
 	$if arm64 && macos {
 		download_url = shdc_urls['osx_a64']
@@ -266,39 +263,21 @@ fn download_shdc(opt &Options) ! {
 	if download_url == '' {
 		return error('${tool_name} failed to download an external dependency "sokol-shdc" for ${runtime_os}.\nThe supported host platforms for shader compilation is ${supported_hosts}')
 	}
-	if opt.verbose {
-		eprintln('> reading version from ${shdc_version_file} ...')
-	}
-	update_to_shdc_version := os.read_file(shdc_version_file) or { shdc_version }
-	if opt.verbose {
-		eprintln('> update_to_shdc_version: ${update_to_shdc_version} | shdc_version: ${shdc_version}')
-	}
-	if opt.verbose {
-		if shdc_version != update_to_shdc_version && os.exists(shdc_exe) {
-			eprintln('${tool_name} updating sokol-shdc to version ${shdc_version} ...')
-		} else {
-			eprintln('${tool_name} installing sokol-shdc version ${update_to_shdc_version} ...')
-		}
-	}
-	if os.exists(shdc_exe) {
-		os.rm(shdc_exe)!
-	}
-
 	mut dtmp_file, dtmp_path := util.temp_file(util.TempFileOptions{ path: os.dir(shdc_exe) })!
 	dtmp_file.close()
+	defer {
+		os.rm(dtmp_path) or {}
+	}
 	if opt.verbose {
 		eprintln('${tool_name} downloading sokol-shdc from ${download_url}')
 	}
 	download_shdc_file(download_url, dtmp_path, opt) or {
-		if os.exists(dtmp_path) {
-			os.rm(dtmp_path)!
-		}
 		return error('${tool_name} failed to download sokol-shdc needed for shader compiling: ${err}')
 	}
 	// Make it executable
 	os.chmod(dtmp_path, 0o775)!
 	// Move downloaded file in place
-	os.mv(dtmp_path, shdc_exe)!
+	os.rename(dtmp_path, shdc_exe)!
 	// Update internal version file
 	os.write_file(shdc_version_file, shdc_version)!
 }
