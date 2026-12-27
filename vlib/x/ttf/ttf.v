@@ -457,37 +457,31 @@ const tfkc_overlap_component = 1024
 struct Component {
 mut:
 	glyph_index      u16
-	dest_point_index i16
-	src_point_index  i16
+	dest_point_index u16
+	src_point_index  u16
 	matrix           []f32 = [f32(1.0), 0, 0, 1.0, 0, 0]
+}
+
+fn (c &Component) transform(point Point) (f32, f32) {
+	x, y := f32(point.x), f32(point.y)
+	return c.matrix[0] * x + c.matrix[2] * y + c.matrix[4], c.matrix[1] * x + c.matrix[3] * y + c.matrix[5]
 }
 
 fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph) {
 	in_glyph.g_type = g_type_complex
-	mut component := Component{}
 	mut flags := tfkc_more_components
 	for (flags & tfkc_more_components) > 0 {
-		mut arg1 := i16(0)
-		mut arg2 := i16(0)
-
+		mut component := Component{}
 		flags = tf.get_u16()
-
 		component.glyph_index = tf.get_u16()
-
-		if (flags & tfkc_arg_1_and_2_are_words) > 0 {
-			arg1 = tf.get_i16()
-			arg2 = tf.get_i16()
+		words := flags & tfkc_arg_1_and_2_are_words != 0
+		xy := flags & tfkc_args_are_xy_values != 0
+		if xy {
+			component.matrix[4] = if words { f32(tf.get_i16()) } else { f32(tf.get_i8()) }
+			component.matrix[5] = if words { f32(tf.get_i16()) } else { f32(tf.get_i8()) }
 		} else {
-			arg1 = tf.get_u8()
-			arg2 = tf.get_u8()
-		}
-
-		if (flags & tfkc_args_are_xy_values) > 0 {
-			component.matrix[4] = f32(arg1)
-			component.matrix[5] = f32(arg2)
-		} else {
-			component.dest_point_index = arg1
-			component.src_point_index = arg2
+			component.dest_point_index = if words { tf.get_u16() } else { u16(tf.get_u8()) }
+			component.src_point_index = if words { tf.get_u16() } else { u16(tf.get_u8()) }
 		}
 
 		if (flags & tfkc_we_have_a_scale) > 0 {
@@ -509,16 +503,25 @@ fn (mut tf TTF_File) read_compound_glyph(mut in_glyph Glyph) {
 
 		simple_glyph := tf.read_glyph(component.glyph_index)
 		if simple_glyph.valid_glyph {
+			if !xy {
+				if component.dest_point_index >= in_glyph.points.len
+					|| component.src_point_index >= simple_glyph.points.len {
+					tf.pos = old_pos
+					return
+				}
+				dest := in_glyph.points[component.dest_point_index]
+				src := simple_glyph.points[component.src_point_index]
+				x, y := component.transform(src)
+				component.matrix[4] = f32(dest.x) - x
+				component.matrix[5] = f32(dest.y) - y
+			}
 			point_offset := in_glyph.points.len
 			for i in 0 .. simple_glyph.contour_ends.len {
 				in_glyph.contour_ends << u16(simple_glyph.contour_ends[i] + point_offset)
 			}
 
 			for p in simple_glyph.points {
-				mut x := f32(p.x)
-				mut y := f32(p.y)
-				x = component.matrix[0] * x + component.matrix[1] * y + component.matrix[4]
-				y = component.matrix[2] * x + component.matrix[3] * y + component.matrix[5]
+				x, y := component.transform(p)
 				in_glyph.points << Point{
 					x:        int(x)
 					y:        int(y)
