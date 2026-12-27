@@ -47,3 +47,19 @@ fn test_shell_cd_invalid_arguments_keep_session_alive() {
 	assert output.contains('failed'), output
 	assert output.contains('continued'), output
 }
+
+fn test_input_preserves_literal_answer() {
+	answer := r"it's me C:\tmp\name $user ${1 + 2}"
+	output := repl_shell("name := os.input('name: ')\n" + answer + '\nname')
+	assert output.trim_space() == answer, output
+}
+
+fn test_input_preserves_expression_after_prompt() {
+	output := repl_shell("n := os.input('n: ').int()\n41\nn + 1")
+	assert output.trim_space() == '42', output
+}
+
+fn test_input_with_quoted_parenthesis_and_multiple_answers() {
+	output := repl_shell("println(os.input('first): ') + os.input('second: '))\na\nb")
+	assert output.trim_space() == 'ab', output
+}
