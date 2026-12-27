@@ -31,6 +31,7 @@ mut:
 
 // observe registers an observation of path and dispatches notifications
 // matching the registration token to handler from a background thread.
+// Stale notifications are ignored. A final response without Observe is delivered once.
 pub fn (mut c Client) observe(path string, handler fn (Message)) !ObserveHandle {
 	mut conn := net.dial_udp(c.address)!
 	token := c.next_token()
@@ -50,7 +51,11 @@ pub fn (mut c Client) observe(path string, handler fn (Message)) !ObserveHandle 
 		conn.close() or {}
 		return err
 	}
-	if resp.code != code_content || resp.option(opt_observe) == none {
+	initial := resp.option(opt_observe) or {
+		conn.close() or {}
+		return err_no_observe
+	}
+	if resp.code != code_content || initial.value.len > 3 {
 		conn.close() or {}
 		return err_no_observe
 	}
@@ -61,7 +66,7 @@ pub fn (mut c Client) observe(path string, handler fn (Message)) !ObserveHandle 
 		next_id: message_id
 	}
 	state.done.add(1)
-	spawn observe_loop(state, handler, token)
+	spawn observe_loop(mut state, handler, token, option_uint(initial))
 	return ObserveHandle{
 		token: token
 		path:  path
@@ -69,11 +74,25 @@ pub fn (mut c Client) observe(path string, handler fn (Message)) !ObserveHandle 
 	}
 }
 
+// RFC 7641 section 3.4 uses 24-bit serial arithmetic and a 128 second freshness window.
+fn newer_notification(previous u32, current u32, elapsed time.Duration) bool {
+	delta := (current + 0x1000000 - previous) & 0xffffff
+	return (delta != 0 && delta < 0x800000) || elapsed > 128 * time.second
+}
+
 // observe_loop reads notifications for token, acknowledges confirmable ones
 // and calls handler. It exits when the observation is cancelled or
 // the deregistration reply arrives.
-fn observe_loop(state &ObserveState, handler fn (Message), token []u8) {
-	defer { state.done.done() }
+fn observe_loop(mut state ObserveState, handler fn (Message), token []u8, initial u32) {
+	defer {
+		state.mu.lock()
+		state.stopped = true
+		state.conn.close() or {}
+		state.mu.unlock()
+		state.done.done()
+	}
+	mut last := initial
+	mut age := time.new_stopwatch()
 	remote := state.conn.sock.remote() or { return }
 	expected := remote.str()
 	mut buf := []u8{len: 65535}
@@ -108,11 +127,23 @@ fn observe_loop(state &ObserveState, handler fn (Message), token []u8) {
 			}
 			else {}
 		}
-		if msg.option(opt_observe) == none {
-			// A response without Observe ends the observation (or answers the
-			// deregistration request).
+		state.mu.lock()
+		stopped := state.stopped
+		state.mu.unlock()
+		if stopped { break }
+		sequence := msg.option(opt_observe) or {
+			state.mu.lock()
+			deliver := !state.stopped
+			state.stopped = true
+			state.mu.unlock()
+			if deliver { handler(msg) }
 			break
 		}
+		if sequence.value.len > 3 { continue }
+		current := option_uint(sequence)
+		if !newer_notification(last, current, age.elapsed()) { continue }
+		last = current
+		age.restart()
 		handler(msg)
 	}
 }
@@ -129,7 +160,11 @@ pub fn (mut h ObserveHandle) cancel() ! {
 		return
 	}
 	h.state.stopped = true
-	h.state.mu.unlock()
+	// Keep the socket alive through the write. The reader closes it on all exit paths.
+	defer {
+		h.state.mu.unlock()
+		h.state.done.wait()
+	}
 	mut options := uri_path_options(h.path)
 	options << uint_option(opt_observe, 1)
 	options.sort(a.number < b.number)
@@ -142,6 +177,4 @@ pub fn (mut h ObserveHandle) cancel() ! {
 		options:    options
 	}
 	h.state.conn.write(request.encode()!)!
-	h.state.done.wait()
-	h.state.conn.close()!
 }
