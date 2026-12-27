@@ -17,15 +17,13 @@ fn main() {
 		}
 		os.chmod(shoriginal, 0o755)!
 	}
-	root := os.exec(['git', 'rev-parse', '--show-toplevel'])
-	if root.exit_code != 0 {
+	root := git_path(['--show-toplevel']) or {
 		eprintln('This command has to be run inside a Git repository.')
 		exit(0)
 	}
-	os.chdir(root.output.trim_right('\r\n'))!
-	hook := os.exec(['git', 'rev-parse', '--git-path', 'hooks/pre-commit'])
-	if hook.exit_code != 0 { err_exit(hook.output) }
-	htarget := os.to_slash(os.abs_path(hook.output.trim_right('\r\n')))
+	os.chdir(root)!
+	hook := git_path(['--git-path', 'hooks/pre-commit'])!
+	htarget := os.to_slash(os.abs_path(hook))
 	cmd := os.args[2] or { 'status' }
 	match cmd {
 		'status' {
@@ -134,4 +132,19 @@ fn hash_file(path string) !string {
 fn err_exit(msg string) {
 	eprintln('> error: ${msg} .')
 	exit(0) // note: this is important, since the command is ran in `v up` and during `make`
+}
+
+fn git_path(args []string) !string {
+	git := os.find_abs_path_of_executable('git')!
+	mut child := os.new_process(git)
+	child.set_args(['rev-parse', ...args])
+	child.set_redirect_stdio()
+	child.run()
+	defer { child.close() }
+	// rev-parse writes one path to stdout. Drain trace diagnostics separately.
+	diagnostics := child.stderr_slurp()
+	path := child.stdout_slurp().trim_right('\r\n')
+	child.wait()
+	if child.code != 0 || path == '' { return error(diagnostics) }
+	return path
 }
