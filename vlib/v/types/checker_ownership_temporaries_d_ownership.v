@@ -927,6 +927,16 @@ fn (tc &TypeChecker) ownership_local_use_preserves_storage(id flat.NodeId, name 
 			}
 		}
 	}
+	// `h := f() or { return name }`: the block leaves the function, so it gives no value.
+	if node.kind == .decl_assign && node.children_count == 2 {
+		value := tc.a.node(tc.a.child(node, 1))
+		if value.kind == .or_expr && value.children_count == 2
+			&& !tc.ownership_expr_mentions_name(tc.a.child(node, 0), name)
+			&& !tc.ownership_expr_mentions_name(tc.a.child(value, 0), name)
+			&& tc.stmt_definitely_returns(tc.a.child(value, 1)) {
+			return tc.ownership_local_use_preserves_storage(tc.a.child(value, 1), name, mut budget)
+		}
+	}
 	if node.kind in [.if_expr, .expr_stmt, .block] {
 		for i in 0 .. node.children_count {
 			if !tc.ownership_local_use_preserves_storage(tc.a.child(node, i), name, mut budget) {
