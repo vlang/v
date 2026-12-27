@@ -12,3 +12,9 @@ fn test_sqlite_statement_boundaries() {
 	assert split_statements('begin; commit;') == ['begin', 'commit']
 	assert !stmt_complete(['select 1 -- ;'])
 }
+
+fn test_split_skips_trailing_comments() {
+	assert split_statements('select 1; -- done') == ['select 1']
+	assert split_statements('select 1; /* done */ -- finished') == ['select 1']
+	assert split_statements('/* ; */; select 1; /* ; */') == ['select 1']
+}
