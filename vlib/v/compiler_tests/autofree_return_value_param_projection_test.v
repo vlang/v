@@ -94,21 +94,24 @@ fn test_autofree_clones_returned_projections_of_value_parameters() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	c_path := os.join_path(root, 'main.c')
+	plain_c := os.join_path(root, 'plain.c')
+	program := os.join_path(root, 'autofree')
 	os.write_file(source, autofree_return_value_param_projection_source)!
+	env := {
+		'VFLAGS':               ''
+		'VTOOLS_CACHE_VERBOSE': ''
+	}
+	plain_job := spawn cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-gc', 'none', '-o',
+		plain_c, source], '', env)
+	// All five functions run in the fixture, so inspect the C from that build.
+	run := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-autofree', '-gc', 'none', '-b',
+		'c', '-o', program, 'run', source], '', env)
+	plain := plain_job.wait()
+	assert plain.exit_code == 0, plain.output
+	assert run.exit_code == 0, run.output
 	for autofree in [false, true] {
-		mut args := ['-nocache', '-no-skip-unused', '-gc', 'none']
-		if autofree {
-			args << '-autofree'
-		}
-		args << ['-o', c_path, source]
-		compiled := cmdexec.run_in_merged_with_env(@VEXE, args, '', {
-			'VFLAGS':               ''
-			'VTOOLS_CACHE_VERBOSE': ''
-		})
 		context := 'autofree=${autofree}'
-		assert compiled.exit_code == 0, '${context}: ${compiled.output}'
-		code := os.read_file(c_path)!
+		code := os.read_file(if autofree { program + '.c' } else { plain_c })!
 		// The caller owns and drops these results, while the parameter only borrows
 		// the caller's storage, so each returned projection needs its own copy.
 		for name in ['return_receiver_element', 'return_receiver_element_result',
@@ -124,11 +127,5 @@ fn test_autofree_clones_returned_projections_of_value_parameters() {
 		owned_body := autofree_return_value_param_projection_body(code, 'return_owned_local')
 		assert !owned_body.contains('string__clone('), '${context}: ${owned_body}'
 	}
-	run := cmdexec.run_in_merged_with_env(@VEXE, ['-nocache', '-autofree', '-gc', 'none', 'run',
-		source], '', {
-		'VFLAGS':               ''
-		'VTOOLS_CACHE_VERBOSE': ''
-	})
-	assert run.exit_code == 0, run.output
 	assert run.output.trim_space().split_into_lines() == ['a a f a', 'a a f a', 'a f', 'local']
 }
