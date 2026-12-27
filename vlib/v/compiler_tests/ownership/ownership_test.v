@@ -2002,21 +2002,51 @@ fn ownership_module_source(name string, source string) string {
 // write_ownership_module_cases writes every case as a module under `root` and a main.v that
 // calls each case. It returns the path of main.v.
 fn write_ownership_module_cases(root string, cases []OwnershipModuleCase) string {
+	calls := cases.map('\t${it.name}.exercise()')
+	return write_ownership_module_program(root, cases, 'fn main() {\n${calls.join('\n')}\n}\n')
+}
+
+fn write_ownership_module_program(root string, cases []OwnershipModuleCase, entry string) string {
 	mut imports := []string{cap: cases.len}
-	mut calls := []string{cap: cases.len}
 	for case in cases {
 		dir := os.join_path(root, case.name)
 		os.mkdir_all(dir) or { panic(err) }
 		os.write_file(os.join_path(dir, '${case.name}.v'), ownership_module_source(case.name,
 			case.source)) or { panic(err) }
 		imports << 'import ${case.name}'
-		calls << '\t${case.name}.exercise()'
 	}
 	main_path := os.join_path(root, 'main.v')
-	os.write_file(main_path, '${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n') or {
-		panic(err)
-	}
+	os.write_file(main_path, '${imports.join('\n')}\n\n${entry}') or { panic(err) }
 	return main_path
+}
+
+// Share one build, but isolate runtime failures such as double frees in separate processes.
+fn run_ownership_programs(name string, flags []string, programs map[string]string) map[string]string {
+	root := os.join_path(ownership_work_dir, name)
+	mut cases := []OwnershipModuleCase{cap: programs.len}
+	mut branches := []string{cap: programs.len}
+	for key, source in programs {
+		cases << OwnershipModuleCase{key, source}
+		branches << "\t\t'${key}' { ${key}.exercise() }"
+	}
+	main := write_ownership_module_program(root, cases, "fn main() {
+	match arguments()[1] {
+${branches.join('\n')}
+		else { panic('unknown fixture') }
+	}
+}
+")
+	out := os.join_path(root, 'out')
+	build := os.exec([ownership_compiler, ...flags, '-b', 'c', '-o', out, main])
+	assert build.exit_code == 0, build.output
+	exe := out + $if windows { '.exe' } $else { '' }
+	mut outputs := map[string]string{}
+	for item in cases {
+		run := os.exec([exe, item.name])
+		assert run.exit_code == 0, '${item.name}: ${run.output}'
+		outputs[item.name] = run.output.trim_space()
+	}
+	return outputs
 }
 
 fn test_ownership_aggregate_storage_move_rejections() {
@@ -3590,16 +3620,6 @@ fn main() {
 	])!
 }
 
-fn check_autofree_programs(programs map[string]string) {
-	names := programs.keys()
-	results := parallel.amap(names, fn [programs] (name string) os.Result {
-		return run_autofree_program(ownership_compiler, name, programs[name])
-	}, workers: 3)
-	for i, result in results {
-		assert result.exit_code == 0, '${names[i]}: ${result.output}'
-	}
-}
-
 fn test_autofree_custom_free_iteration_runs_cleanly() {
 	programs := {
 		'custom_free_for_array_runs': custom_free_resource + r"fn main() {
@@ -3620,7 +3640,9 @@ fn test_autofree_custom_free_iteration_runs_cleanly() {
 }
 "
 	}
-	check_autofree_programs(programs)
+	outputs := run_ownership_programs('custom_free_iteration', ['-ownership', '-autofree'], programs)
+	assert outputs['custom_free_for_array_runs'] == '7'
+	assert outputs['custom_free_for_map_runs'].split_into_lines() == ['a', '7']
 }
 
 // A custom free() type without clone() keeps moving out of its map slot under
@@ -3666,7 +3688,10 @@ fn test_autofree_struct_container_reads_run_cleanly() {
 }
 "
 	}
-	check_autofree_programs(programs)
+	outputs := run_ownership_programs('struct_container_reads', ['-ownership', '-autofree'], programs)
+	assert outputs['struct_map_or_runs'] == '1000'
+	assert outputs['struct_map_or_array_runs'] == '1'
+	assert outputs['struct_array_map_runs'] == '1'
 }
 
 // A named function that returns its by-value aggregate parameter moves a fresh
@@ -6035,7 +6060,6 @@ fn main() {
 }
 
 fn test_interface_borrowed_reads_do_not_require_clone() {
-	v_bin := ownership_compiler
 	cases := {
 		'interface_array_iteration_readonly':        r'
 interface Widget {
@@ -6152,11 +6176,7 @@ fn main() {
 }
 '
 	}
-	for name, result in run_ownership_cases(v_bin, '', cases) {
-		assert result.exit_code == 0, '${name}: ${result.output}'
-		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
-		assert run.exit_code == 0, '${name}: ${run.output}'
-	}
+	run_ownership_programs('interface_borrowed_reads', ['-ownership'], cases)
 }
 
 fn run_ownership_cases(v_bin string, prelude string, cases map[string]string) map[string]os.Result {
