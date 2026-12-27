@@ -47,7 +47,7 @@ fn (h &TextHandler) render_and_write(r Record, batches []AttrBatch) {
 
 	s.buf.clear()
 	opts := s.opts
-	now := if opts.local_time { time.now() } else { time.utc() }
+	now := r.timestamp(opts.local_time)
 	if timestamp_direct_supported(opts.time_format) {
 		append_timestamp(mut s.buf, now, opts.time_format, opts.local_time)
 	} else {
