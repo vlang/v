@@ -4,6 +4,7 @@ module main
 
 import os
 import cli { Command, Flag }
+import v.token
 import v.vmod
 
 // Note: this program follows a similar convention as Rust cargo:
@@ -77,7 +78,9 @@ fn main() {
 					'entered in the prompts dialog. When stdin is not a terminal (piped/redirected,',
 					'e.g. in CI) the prompts are skipped, defaults are used, and <project_name> is',
 					'required.',
-					'If git is installed, `git init` will be performed during the setup.',
+					'Library names must start with a lowercase letter, use lowercase letters, digits',
+					'or underscores, and cannot be V keywords.',
+					'If Git is installed, `git init` will be performed during the setup.',
 					'Pass `--agents-md` to also generate an `AGENTS.md` contributor contract.',
 				].join_lines()
 				parent:      &Command{
@@ -96,8 +99,8 @@ fn main() {
 					"If no `v.mod` exists, a setup prompt is started to create one with the project's metadata.",
 					'If a valid `v.mod` exists, its module name is used and the manifest is preserved.',
 					'The prompts run only when stdin is a terminal; otherwise the defaults are used.',
-					'If no `.v` file exists, a project template is generated. If the current directory is not a',
-					'git project and git is installed, `git init` will be performed during the setup.',
+					'If no `.v` file exists, a project template is generated.',
+					'If Git is installed and this directory is outside a Git worktree, setup runs `git init`.',
 					'Pass `--agents-md` to also generate an `AGENTS.md` contributor contract.',
 				].join_lines()
 				parent:      &Command{
@@ -200,6 +203,10 @@ fn (mut c Create) prompt(args []string) {
 			cerror('`${c.name}` should not contain hyphens')
 			exit(1)
 		}
+		if c.template == .lib && !valid_library_name(c.name) {
+			cerror('invalid library module name `${c.name}`')
+			exit(1)
+		}
 		if os.is_dir(c.name) {
 			eprintln('')
 			cerror('`${c.name}` folder already exists')
@@ -238,6 +245,18 @@ fn cerror(e string) {
 	eprintln('error: ${e}.')
 }
 
+fn valid_library_name(name string) bool {
+	if name == '' || name[0] < `a` || name[0] > `z` || token.Token.from_string_tinyv(name).is_keyword() {
+		return false
+	}
+	for ch in name {
+		if (ch < `a` || ch > `z`) && !ch.is_digit() && ch != `_` {
+			return false
+		}
+	}
+	return true
+}
+
 fn check_name(name string) string {
 	if name.trim_space().len == 0 {
 		eprintln('')
@@ -262,14 +281,12 @@ fn check_name(name string) string {
 
 fn (c &Create) write_vmod() {
 	path := if c.new_dir { '${c.name}/v.mod' } else { 'v.mod' }
-	content := "Module {
-	name: '${c.name}'
-	description: '${c.description}'
-	version: '${c.version}'
-	license: '${c.license}'
-	dependencies: []
-}
-"
+	content := vmod.encode(vmod.Manifest{
+		name:        c.name
+		description: c.description
+		version:     c.version
+		license:     c.license
+	}) + '\n'
 	os.write_file(path, content) or { panic(err) }
 }
 
@@ -328,8 +345,9 @@ fn (c &Create) write_agents_md() {
 			}
 		}
 		.lib {
-			if c.new_dir || os.is_file('${name}.v') {
-				'- `${name}.v` is the module root (public API)'
+			filename := library_filename(name.replace('-', '_'))
+			if c.new_dir || os.is_file(filename) {
+				'- `${filename}` is the module root (public API)'
 			} else {
 				'- Library V sources define the public API.'
 			}
@@ -352,20 +370,22 @@ fn (c &Create) write_agents_md() {
 }
 
 fn (c &Create) create_git_repo(dir string) {
-	// Initialize git and add a .gitignore file.
-	if !os.is_dir('${dir}/.git') {
-		res := os.exec(['git', 'init', dir])
-		if res.exit_code != 0 {
-			eprintln('')
-			cerror('unable to initialize a git repository')
-			exit(4)
+	if git := os.find_abs_path_of_executable('git') {
+		in_worktree := !c.new_dir && os.exec([git, '-C', dir, 'rev-parse', '--show-toplevel']).exit_code == 0
+		if !in_worktree && !os.exists(os.join_path(dir, '.git')) {
+			res := os.exec([git, 'init', dir])
+			if res.exit_code != 0 {
+				eprintln('')
+				cerror('unable to initialize a git repository')
+				exit(4)
+			}
 		}
 	}
 	ignore_path := '${dir}/.gitignore'
 	if os.exists(ignore_path) {
 		return
 	}
-	ignore_content := '# Binaries for programs and plugins
+	mut ignore_content := '# Binaries for programs and plugins
 main
 ${c.name}
 *.exe
@@ -393,6 +413,10 @@ bin/
 # Modules installed with `v install --local` land beside this file, one
 # directory per module. Add them here if they should stay out of the repo.
 '
+	if c.template == .lib {
+		// Binary patterns can also match the library or its tests directory.
+		ignore_content += '\n# Library sources\n!/${c.name.replace('-', '_')}/\n!/tests/\n'
+	}
 	os.write_file(ignore_path, ignore_content) or {}
 }
 
