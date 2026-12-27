@@ -927,6 +927,29 @@ fn (tc &TypeChecker) ownership_local_use_preserves_storage(id flat.NodeId, name 
 			}
 		}
 	}
+	// A loop runs its body again, but each use in it leaves the local with its own storage. A loop
+	// over the local itself gets the check of a borrow.
+	if tc.autofree_mode && node.kind in [.for_stmt, .for_in_stmt] {
+		first := if node.kind == .for_in_stmt {
+			int_min(node.value.int(), node.children_count)
+		} else {
+			0
+		}
+		mut in_header := false
+		for i in 0 .. first {
+			in_header = in_header || tc.ownership_expr_mentions_name(tc.a.child(node, i), name)
+		}
+		if !in_header {
+			for i in first .. node.children_count {
+				child := tc.a.child(node, i)
+				if tc.valid_node_id(child)
+					&& !tc.ownership_local_use_preserves_storage(child, name, mut budget) {
+					return false
+				}
+			}
+			return true
+		}
+	}
 	if node.kind in [.if_expr, .expr_stmt, .block] {
 		for i in 0 .. node.children_count {
 			if !tc.ownership_local_use_preserves_storage(tc.a.child(node, i), name, mut budget) {
@@ -1087,6 +1110,24 @@ fn (tc &TypeChecker) ownership_independent_clone(id flat.NodeId, typ Type) bool 
 		return !tc.ownership_default_clone_calls_method(typ, mut seen)
 	}
 	return tc.ownership_copy_has_independent_storage(typ, mut seen)
+}
+
+// ownership_call_copies_map_items reports the builtin `m.keys()` or `m.values()` of a map, if the
+// copies of its items can be freed.
+fn (tc &TypeChecker) ownership_call_copies_map_items(id flat.NodeId) bool {
+	name := tc.resolved_call_name(id) or { return false }
+	if name !in ['map.keys', 'map.values'] || !tc.ownership_fn_declared_in_builtin(name) {
+		return false
+	}
+	typ := unalias_type(tc.resolve_type(id))
+	if typ !is Array { return false }
+	if !ownership_type_has_no_storage(*typ.elem_type)
+		&& !tc.ownership_copy_can_be_dropped(*typ.elem_type) {
+		return false
+	}
+	callee := tc.a.child_node(tc.a.node(id), 0)
+	return callee.kind == .selector && callee.children_count == 1
+		&& unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(callee, 0)))) is Map
 }
 
 // ownership_copy_can_be_dropped reports whether the caller can free a copy of `typ` that a
@@ -1286,7 +1327,9 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	}
 	if !tc.ownership_type_requires_destruction(typ) { return true }
 	// typ is the payload of an option or result.
-	if node.kind in [.ident, .selector, .index, .as_expr] && tc.ownership_expr_is_borrowed_projection(id)
+	if (node.kind in [.ident, .selector, .index, .as_expr]
+		|| (tc.autofree_mode && node.kind == .prefix && node.op == .mul))
+		&& tc.ownership_expr_is_borrowed_projection(id)
 		&& tc.ownership_copy_can_be_dropped(typ) && !tc.ownership_proof_is_in_generic_body(visiting) {
 		return true
 	}
@@ -1317,6 +1360,11 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 				// A clone allocates its own copy of the receiver's storage, so the
 				// result is independent even when the return analysis cannot follow
 				// the builtin clone body (#34981).
+				return true
+			}
+			// `m.keys()` and `m.values()` make a new array too, with a copy of each item.
+			if typ is Array && tc.autofree_mode && tc.ownership_call_copies_map_items(id)
+				&& !tc.ownership_proof_is_in_generic_body(visiting) {
 				return true
 			}
 			if visiting.len == 0 {
@@ -3143,6 +3191,7 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 		if spec.name != '' && spec.call == source {
 			return tc.ownership_specialized_temporary_call_is_fresh(source, spec)
 		}
+		if tc.autofree_mode && tc.ownership_call_copies_map_items(source) { return true }
 		if tc.ownership_type_requires_destruction(tc.resolve_type(source))
 			&& tc.ownership_call_result_source_args(source).len == 0
 			&& (tc.ownership_array_filter_call_is_fresh(source)
