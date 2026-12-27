@@ -147,7 +147,8 @@ fn main() {
 v complete setup bash   # print the completion setup script; bash, fish, zsh, powershell
 ```
 
-Load it from the shell's startup file; for bash, add
+Completion suggests tool names such as `time`, `timeout`, `diff` and `skills`.
+To load it from Bash's startup file, add
 `source /dev/stdin <<<"$(v complete setup bash)"` to `~/.bashrc`.
 
 ## Time, repeat, retry

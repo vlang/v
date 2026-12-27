@@ -81,8 +81,14 @@ const auto_complete_commands = [
 	'doc',
 	'vet',
 	// tools in one .v file or folder (typically has a "v" prefix)
+	'agent_ir',
+	'api',
+	'attest',
 	'bin2v',
+	'browser',
 	'bug',
+	'bug-report',
+	'bug-report-send',
 	'build-examples',
 	'build-tools',
 	'build-vbinaries',
@@ -93,13 +99,18 @@ const auto_complete_commands = [
 	'compress',
 	'cover',
 	'create',
+	'diff',
 	'doctor',
 	'download',
 	'env',
 	'fmt',
+	'generate',
 	'gret',
 	'git-fmt-hook',
 	'ls',
+	'mcp',
+	'memory',
+	'orm',
 	'pbgen',
 	'profile',
 	'quest',
@@ -111,6 +122,11 @@ const auto_complete_commands = [
 	'setup-freetype',
 	'scan',
 	'shader',
+	'share',
+	'should-compile-all',
+	'show',
+	'skills',
+	'sqlite',
 	'symlink',
 	'test-all',
 	'test-cleancode',
@@ -118,10 +134,14 @@ const auto_complete_commands = [
 	'test-parser',
 	'test-self',
 	'test',
+	'time',
+	'timeout',
 	'tool',
 	'unsafe-report',
 	'up',
+	'vendor',
 	'verify',
+	'wasm',
 	'watch',
 	'where',
 	'wipe-cache',
@@ -130,7 +150,6 @@ const auto_complete_commands = [
 	'new',
 	'init',
 	'translate',
-	'self',
 	'search',
 	'install',
 	'link',
@@ -388,8 +407,6 @@ const auto_complete_flags_shader = [
 	'-v',
 	'--slang',
 	'-l',
-	'--output',
-	'-o',
 ]
 const auto_complete_flags_missdoc = [
 	'--help',
@@ -424,8 +441,12 @@ const auto_complete_flags_where = [
 	'-v',
 ]
 const auto_complete_flags_reduce = [
-	'-e',
+	'-m',
 	'--error_msg',
+	'-p',
+	'--cp',
+	'-t',
+	'--to',
 	'-c',
 	'--command',
 	'-w',
@@ -561,19 +582,6 @@ fn append_separator_if_dir(path string) string {
 		return path + os.path_separator
 	}
 	return path
-}
-
-// nearest_path_or_root returns the nearest valid path searching
-// backwards from `path`.
-fn nearest_path_or_root(path string) string {
-	mut fixed_path := path
-	if !os.is_dir(fixed_path) {
-		fixed_path = path.all_before_last(os.path_separator)
-		if fixed_path == '' {
-			fixed_path = '/'
-		}
-	}
-	return fixed_path
 }
 
 fn completing_command(parts []string) bool {
@@ -715,61 +723,23 @@ fn auto_complete_request(args []string) []string {
 		// Nothing of value was found.
 		// Mimic shell dir and file completion
 		if list.len == 0 {
-			mut ls_path := '.'
-			mut collect_all := part in auto_complete_commands
-			mut path_complete := false
+			collect_all := part in auto_complete_commands
 			do_home_expand = part.starts_with('~')
 			if do_home_expand {
 				add_sep := if part == '~' { os.path_separator } else { '' }
 				part = part.replace_once('~', os.home_dir().trim_right(os.path_separator)) + add_sep
 			}
-			is_abs_path :=
-				part.starts_with(os.path_separator) // TODO: Windows support for drive prefixes
-			if part.ends_with(os.path_separator) || part == '.' || part == '..' {
-				// 'v <command>(.*/$|.|..)<tab>' -> output full directory list
-				ls_path = '.' + os.path_separator + part
-				if is_abs_path {
-					ls_path = nearest_path_or_root(part.clone())
-				}
-				collect_all = true
-			} else if !collect_all && part.contains(os.path_separator) && os.is_dir(os.dir(part.clone())) {
-				// 'v <command>(.*/.* && os.is_dir)<tab>'  -> output completion friendly directory list
-				if is_abs_path {
-					ls_path = nearest_path_or_root(part.clone())
-				} else {
-					ls_path = os.dir(part.clone())
-				}
-				path_complete = true
+			if part in ['.', '..'] {
+				part += os.path_separator
 			}
-
+			// Shells replace the whole word, so retain the typed directory prefix.
+			last := part.all_after_last(os.path_separator)
+			prefix := part[..part.len - last.len]
+			ls_path := if prefix == '' { '.' } else { prefix }
 			entries := os.ls(ls_path) or { return list }
-			mut last := part.all_after_last(os.path_separator)
-			if is_abs_path && os.is_dir(part) {
-				last = ''
-			}
-			if path_complete {
-				path := part.all_before_last(os.path_separator)
-				for entry in entries {
-					if entry.starts_with(last) {
-						list << append_separator_if_dir(os.join_path(path, entry))
-					}
-				}
-			} else {
-				// Handle special case, where there is only one file in the directory
-				// being completed - if it can be resolved we return that since
-				// handling it in the generalized logic below will result in
-				// more complexity.
-				if entries.len == 1 && os.is_file(os.join_path(ls_path, entries[0])) {
-					mut keep_input_path_format := ls_path.clone()
-					if !part.starts_with('./') && ls_path.starts_with('./') {
-						keep_input_path_format = keep_input_path_format.all_after('./')
-					}
-					return [os.join_path(keep_input_path_format, entries[0])]
-				}
-				for entry in entries {
-					if collect_all || entry.starts_with(last) {
-						list << append_separator_if_dir(entry)
-					}
+			for entry in entries {
+				if collect_all || entry.starts_with(last) {
+					list << append_separator_if_dir(prefix + entry)
 				}
 			}
 		}
