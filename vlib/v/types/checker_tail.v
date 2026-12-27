@@ -1971,8 +1971,8 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 				&& child.value in tc.ownership_state().owned_vars {
 				// A direct return of &local can promote local to the heap.
 				for ancestor in visited {
-					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal,
-						.array_init, .map_init] {
+					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal, .array_init,
+						.map_init] {
 						return tc.returned_receiver_local_storage_name(child.value)
 					}
 				}
@@ -19154,12 +19154,22 @@ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
 	if arg.kind !in [.lambda_expr, .fn_literal] {
 		// This only finds the element type; the argument is checked again with the call,
 		// so its scopes mustn't take ownership drop slots here as well.
-		$if ownership ? {
-			tc.ownership_begin_suppressed_checks()
+		mut needs_check := true
+		if tc.resolution_type_mode {
+			if _ := tc.cached_expr_type(arg_id) {
+				needs_check = false
+			} else if arg.kind == .string_interp {
+				needs_check = false
+			}
 		}
-		tc.check_node(arg_id)
-		$if ownership ? {
-			tc.ownership_end_suppressed_checks()
+		if needs_check {
+			$if ownership ? {
+				tc.ownership_begin_suppressed_checks()
+			}
+			tc.check_node(arg_id)
+			$if ownership ? {
+				tc.ownership_end_suppressed_checks()
+			}
 		}
 	}
 	mut elem_type := tc.cached_expr_type(arg_id) or { tc.resolve_type(arg_id) }
