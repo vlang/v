@@ -28,6 +28,8 @@ fn test_oci_whiteouts_only_affect_lower_layers() ! {
 	check_whiteout(root, base, ['before', '.wh..wh..opq', 'after'], ['after', 'before'])!
 	check_whiteout(root, base, ['dir/new', 'dir/.wh..wh..opq'], ['dir/new', 'old'])!
 	check_whiteout(root, base, ['old', '.wh.old'], ['dir/old', 'old'])!
+	replaced := write_whiteout_layer(root, 'replaced', ['dir', 'dir2'])!
+	check_whiteout(root, replaced, ['dir/.wh..wh..opq', 'dir/new'], ['dir/new', 'dir2'])!
 }
 
 fn check_whiteout(root string, base OciDescriptor, paths []string, expected []string) ! {

@@ -61,8 +61,9 @@ fn (mut r LayerReader) file_block(mut read tar.Read, _ u64) {
 	prefix := path[..path.len - name.len]
 	if name == '.wh..wh..opq' {
 		// An opaque marker hides only lower layers, even when it follows new files.
+		dir := prefix.trim_right('/')
 		for entry in r.vfs.entries() {
-			if entry.path.starts_with(prefix) && entry.path !in r.written {
+			if (entry.path == dir || entry.path.starts_with(prefix)) && entry.path !in r.written {
 				r.vfs.remove(entry.path) or {}
 			}
 		}
