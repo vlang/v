@@ -9,7 +9,11 @@ fn option_none_comparison_errors(expression string) []TypeError {
 	p.keep_source_texts = true
 	a := p.parse_text(path, 'fn value() ?int { return 42 }
 fn side_effect() {}
-fn compare() ?bool { return ${expression} }
+fn compare() ?bool {
+ number := 1
+ text := \'x\'
+ return ${expression}
+}
 fn main() {}
 ')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -40,5 +44,17 @@ fn test_option_can_be_compared_with_none() {
 	for expression in ['value() == none', 'value() != none', 'none == value()', 'none != value()'] {
 		errors := option_none_comparison_errors(expression)
 		assert errors.len == 0, errors.str()
+	}
+}
+
+fn test_plain_variable_cannot_be_compared_with_none() {
+	for expression, typ in {
+		'number == none':   'int'
+		'none != (number)': 'int'
+		'text != none':     'string'
+		'none == text':     'string'
+	} {
+		errors := option_none_comparison_errors(expression)
+		assert errors.any(it.msg == 'cannot compare with `none` because `${typ}` is not an Option'), errors.str()
 	}
 }

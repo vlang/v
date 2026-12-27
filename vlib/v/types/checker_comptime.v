@@ -9023,9 +9023,8 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 	if node.op in [.eq, .ne] && (lhs_is_none || rhs_is_none) {
 		other_type := if lhs_is_none { rhs_type } else { lhs_type }
 		clean_other := unalias_type(other_type)
-		// A wrapped Result compares with `none` by its success, as before. A variable,
-		// field or element may read as its smartcast payload type (`if v[0] is Foo {
-		// assert v[0] != none }` with `v []?Sum`), so only reject other expressions.
+		// A smartcast may expose an option's payload here. Check the declaration
+		// for identifiers and keep the existing field and element exceptions.
 		mut other_id := if lhs_is_none { rhs_id } else { lhs_id }
 		for tc.valid_node_id(other_id) && tc.a.node(other_id).kind == .paren
 			&& tc.a.node(other_id).children_count > 0 {
@@ -9037,7 +9036,10 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 			flat.NodeKind.empty
 		}
 		if clean_other !is OptionType && clean_other !is ResultType && clean_other !is Unknown
-			&& other_kind !in [.ident, .selector, .index] {
+			&& other_kind !in [.selector, .index] {
+			if other_kind == .ident && tc.if_guard_operand_declared_optional(*tc.a.node(other_id)) {
+				return
+			}
 			op := infix_operator_name(node.op) or { '' }
 			tc.record_error_at(.condition_mismatch, 'cannot compare with `none` because `${other_type.name()}` is not an Option', id, tc.infix_operator_pos(node, op))
 		}
