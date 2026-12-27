@@ -80,12 +80,12 @@ pub fn (mut l Log) set_output_label(label string) {
 	l.output_label = label
 }
 
-// set_output_path sets the file to which output is logged to.
+// set_output_path changes the log file, retaining console output if enabled.
 pub fn (mut l Log) set_output_path(output_file_path string) {
 	if l.ofile.is_opened {
 		l.ofile.close()
 	}
-	l.output_target = .file
+	if l.output_target != .both { l.output_target = .file }
 	l.output_file_name = os.join_path(os.real_path(output_file_path), l.output_label)
 	ofile := os.open_append(l.output_file_name) or {
 		panic('error while opening log file ' + l.output_file_name + ' for appending')
@@ -103,8 +103,9 @@ pub fn (mut l Log) set_output_stream(stream io.Writer) {
 }
 
 // log_to_console_too turns on logging to the console too, in addition to logging to a file.
-// You have to call it *after* calling .set_output_path(output_file_path).
+// Call it after set_output_path. Repeated calls leave console logging enabled.
 pub fn (mut l Log) log_to_console_too() {
+	if l.output_target == .both { return }
 	if l.output_target != .file {
 		panic('log_to_console_too should be called *after* .set_output_path')
 	}
