@@ -105,3 +105,42 @@ fn test_keyframes_parse() {
 	assert 'fade' in frames
 	assert frames['fade'].len == 2
 }
+
+fn test_smil_clocks_and_repeats() ! {
+	assert timing_number('1min') == 60
+	assert timing_number('1.5h') == 5400
+	assert timing_number('01:02:03.5') == 3723.5
+	assert timing_number('01:30') == 90
+	mut a := Animation{ from: '0', to: '10' }
+	for count in [0.5, 1.0, 1.5] {
+		a.repeat = count
+		if _ := eval_animation(a, count) {
+			assert false
+		}
+	}
+	a.fill = 'freeze'
+	assert eval_animation(a, 2)! == '5'
+	a.accumulate = 'sum'
+	assert eval_animation(a, 2)! == '15'
+	a.repeat = 3
+	assert eval_animation(a, 1.5)! == '15'
+	assert eval_animation(a, 3)! == '30'
+}
+
+fn test_smil_values_and_by() ! {
+	a := Animation{ values: ['0', '10', '20'], key_times: [0.0, 0.5, 1.0] }
+	assert eval_animation(a, 0.25)! == '5'
+	assert eval_animation(a, 0.75)! == '15'
+	assert eval_animation(Animation{ from: '10', by: '5' }, 0.5)! == '12.5'
+}
+
+fn test_smil_transform_and_base_attribute() ! {
+	for initial in ['', 'transform="rotate(1)"'] {
+		doc := parse_svg('<svg><rect id="r" x="10" ${initial}><animateTransform type="rotate" from="0 50 50" to="90,50,50" dur="2s"/><animate attributeName="x" by="5" dur="2s"/></rect></svg>')!
+		mid := snapshot_at(doc, 1)!
+		assert mid.root.children[0].get_attr('transform') == 'rotate(45 50 50)'
+		assert mid.root.children[0].get_attr('x') == '12.5'
+		end := snapshot_at(doc, 2)!
+		assert end.root.children[0].get_attr('x') == '10'
+	}
+}
