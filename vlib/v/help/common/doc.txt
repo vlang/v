@@ -21,6 +21,9 @@ Examples:
   Use File.read to select one receiver or read to match methods across receivers.
   An unknown symbol produces an error and a nonzero exit status.
 
+  Markdown headings include the receiver type for methods, such as File.read.
+  The contents list uses lowercase GitHub-style anchors.
+
   In HTML output, highlight a block in a doc comment with `::: note`, `::: tip`,
   `::: warning`, `::: info` or `::: danger`. An optional title follows the kind.
   Close the block with `:::` on its own line.

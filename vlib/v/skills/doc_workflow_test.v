@@ -205,3 +205,29 @@ fn test_missdoc_diff_checks_new_signatures_even_when_totals_drop() {
 		}
 	}
 }
+
+fn test_vdoc_markdown_contents() ! {
+	root := os.join_path(os.vtmp_dir(), 'doc_contents_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'sample.v'), 'module sample
+
+pub struct File {}
+pub struct Process {}
+
+pub fn (f File) read() {}
+pub fn (p Process) read() {}
+pub fn (f File) read_all() {}
+pub fn fileread() {}
+pub fn contents() {}
+')!
+	md := doc_workflow_run('doc', '-f', 'md', '-o', '-', root)
+	assert md.contains('## File.read\n') && md.contains('## Process.read\n'), md
+	assert md.contains('- [File](#file)'), md
+	assert md.contains('- [fileread](#fileread)'), md
+	assert md.contains('- [File.read](#fileread-1)'), md
+	assert md.contains('- [File.read_all](#fileread_all)'), md
+	assert md.contains('- [Process.read](#processread)'), md
+	assert md.contains('- [contents](#contents-1)'), md
+	assert md.contains('[[Return to contents]](#contents)'), md
+}

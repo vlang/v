@@ -32,6 +32,9 @@ v doc -f html -o docs/ math
 v doc -m -os cross -f html -o docs/ src/
 ```
 
+Markdown headings qualify methods by receiver, such as `Process.read`. The contents list
+links to lowercase anchors such as `#processread`. Repeated anchors get numeric suffixes.
+
 Open the module's HTML page to browse its declarations. The links in
 `search_index.js` point to sections of those pages.
 
