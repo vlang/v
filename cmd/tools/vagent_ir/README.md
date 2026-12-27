@@ -41,7 +41,8 @@ The document is deterministic: keys follow the struct declaration order, collect
 sorted, paths are the ones given on the command line, and no timestamp or absolute path is
 added. It contains:
 
-- `source`: path, module, sha256 and line count;
+- `source` records the path, module, sha256 and physical line count. A final newline
+  terminates the last line. An empty file has zero lines.
 - `target`: the fully qualified target, whether it was found, and its `params` (name and
   source type), which is what `verify --from-ir` uses to build a typed corpus;
 - `constants`: scalar `const` values rendered as V literals;
@@ -80,7 +81,8 @@ when exit code and output are identical. `--cases` supplies a nonempty JSON arra
 
 Corpus sources, in order: `--cases`, then `--from-ir` (treats the target's parameters as
 positional argv and takes the cartesian product of boundary values per scalar type plus the
-IR's scalar constants, capped at 64; `--pairwise` varies two parameters at a time instead),
+IR's scalar constants including decoded string literals, capped at 64;
+`--pairwise` varies two parameters at a time instead),
 then the default corpus. `--fuzz=N --seed=S` appends N deterministic random cases; the
 generator is a fixed LCG, so a seed always replays the same corpus. `--mutate` appends
 deterministic mutations of every seed case (one argument deleted, duplicated or replaced).

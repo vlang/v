@@ -627,7 +627,7 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 			path:   path
 			module: module_name
 			sha256: sha256.hexhash(content)
-			lines:  content.count('\n') + 1
+			lines:  content.count('\n') + int(content != '' && !content.ends_with('\n'))
 		}
 		target:    TargetIr{
 			fn:     target_id

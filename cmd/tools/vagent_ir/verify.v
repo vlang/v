@@ -133,7 +133,8 @@ fn cache_lookup(cache_dir string, fingerprint string) ?Certificate {
 fn cache_store(cache_dir string, cert Certificate) ! {
 	os.mkdir_all(cache_dir)!
 	os.write_file(os.join_path(cache_dir, '${cert.fingerprint}.json'), json2.encode(cert,
-		prettify: true))!
+		prettify: true
+	))!
 }
 
 // VerifyReport contains the machine-readable comparison results.
@@ -336,11 +337,15 @@ fn constant_seeds(ir AgentIr, typ string) []string {
 	mut seeds := []string{}
 	is_string := typ.trim_space() == 'string'
 	is_bool := typ.trim_space() == 'bool'
-	is_number := typ.trim_space() in ['int', 'i64', 'i32', 'i16', 'i8', 'u64', 'u32', 'u16',
-		'u8', 'f32', 'f64']
+	is_number := typ.trim_space() in ['int', 'i64', 'i32', 'i16', 'i8', 'u64', 'u32', 'u16', 'u8',
+		'f32', 'f64']
 	for c in ir.constants {
 		value := c.value
-		if is_string && value.len >= 2 && value[0] == `'` && value[value.len - 1] == `'` {
+		if is_string && value.starts_with('"') {
+			if decoded := strconv.unquote(value) {
+				seeds << decoded
+			}
+		} else if is_string && value.len >= 2 && value[0] == `'` && value[value.len - 1] == `'` {
 			seeds << value[1..value.len - 1]
 		} else if is_bool && value in ['true', 'false'] {
 			seeds << value
