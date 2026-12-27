@@ -626,25 +626,10 @@ fn test_math_big_mont_even_mask_bits_receiver_codegen() {
 	assert generated.contains('big__Integer__mask_bits'), generated
 }
 
-fn aoc_compat_run(name string, source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_aoc_compat_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	bin := os.join_path(root, 'v_aoc_compat_${name}')
-	src := bin + '.v'
-	os.write_file(src, source) or { panic(err) }
-	compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', bin, '${src}'])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
-}
+const aoc_compat_source = "import arrays
+import math
 
-fn test_nested_map_mutations_write_back_to_outer_map() {
-	out := aoc_compat_run('nested_map_mutations', "fn main() {
+fn nested_map_mutations() {
 	mut values := map[string]map[string]int{}
 	values['group'] = map[string]int{}
 	values['group']['item']++
@@ -653,13 +638,6 @@ fn test_nested_map_mutations_write_back_to_outer_map() {
 	values['group'].delete('item')
 	println(('item' in values['group']).str())
 }
-")
-	assert out == '3\nfalse'
-}
-
-fn test_aoc_array_dsl_and_fixed_array_iteration() {
-	out := aoc_compat_run('array_dsl_fixed_array', "import arrays
-import math
 
 const offsets = [
 	[0, 1]!,
@@ -668,7 +646,7 @@ const offsets = [
 	[-1, 0]!,
 ]
 
-fn main() {
+fn array_dsl_fixed_array() ! {
 	mut offset_total := 0
 	for offset in offsets {
 		offset_total += offset[0] + offset[1]
@@ -690,12 +668,8 @@ fn main() {
 	power := int(math.pow(10, 3 / 2 + 1))
 	println(int_str(offset_total) + ',' + int_str(total) + ',' + int_str(power))
 }
-")
-	assert out == 'true\ntrue\n2\n0,5,100'
-}
 
-fn test_generic_fn_value_return_preserves_interface_dispatch() {
-	out := aoc_compat_run('generic_interface_fold', 'interface Counter {
+interface Counter {
 	value int
 	add(int) Counter
 }
@@ -718,7 +692,7 @@ fn fold[T, R](items []T, initial R, operation fn (R, T) R) R {
 	return value
 }
 
-fn main() {
+fn generic_interface_fold() {
 	initial := Counter(Number{
 		value: 1
 	})
@@ -727,17 +701,13 @@ fn main() {
 	})
 	println(int_str(result.value))
 }
-')
-	assert out == '6'
-}
 
-fn test_attached_positional_struct_init_and_string_helpers() {
-	out := aoc_compat_run('parser_string_helpers', "struct Point {
+struct Point {
 	x int
 	y int
 }
 
-fn main() {
+fn parser_string_helpers() {
 	if Point{2, 3}.x == 2 {
 		rows := [['abc']]
 		println(int_str(rows.first().first().len))
@@ -745,6 +715,56 @@ fn main() {
 		println(int_str('banana'.count('an')))
 	}
 }
-")
+
+fn main() {
+	match arguments()[1] {
+		'nested_map_mutations' { nested_map_mutations() }
+		'array_dsl_fixed_array' { array_dsl_fixed_array()! }
+		'generic_interface_fold' { generic_interface_fold() }
+		'parser_string_helpers' { parser_string_helpers() }
+		else { panic('unknown compatibility case') }
+	}
+}
+"
+
+const aoc_compat_root = os.join_path(os.vtmp_dir(), 'v_aoc_compat_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(aoc_compat_root) or {}
+}
+
+// Build on first use so each test can also run on its own.
+fn aoc_compat_run(name string) string {
+	bin := os.join_path(aoc_compat_root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		os.mkdir_all(aoc_compat_root) or { panic(err) }
+		src := os.join_path(aoc_compat_root, 'main.v')
+		os.write_file(src, aoc_compat_source) or { panic(err) }
+		compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', bin, src])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains('C compilation failed'), compile.output
+	}
+	run := os.exec([bin, name])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+fn test_nested_map_mutations_write_back_to_outer_map() {
+	out := aoc_compat_run('nested_map_mutations')
+	assert out == '3\nfalse'
+}
+
+fn test_aoc_array_dsl_and_fixed_array_iteration() {
+	out := aoc_compat_run('array_dsl_fixed_array')
+	assert out == 'true\ntrue\n2\n0,5,100'
+}
+
+fn test_generic_fn_value_return_preserves_interface_dispatch() {
+	out := aoc_compat_run('generic_interface_fold')
+	assert out == '6'
+}
+
+fn test_attached_positional_struct_init_and_string_helpers() {
+	out := aoc_compat_run('parser_string_helpers')
 	assert out == '3\ntrue\n2'
 }
