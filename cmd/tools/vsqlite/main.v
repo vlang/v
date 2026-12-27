@@ -1067,10 +1067,12 @@ fn last_token_start(line string) int {
 // dump_database generates a SQL script that recreates the entire database.
 fn dump_database(mut db sqlite.DB) string {
 	mut lines := []string{}
+	lines << 'PRAGMA foreign_keys=OFF;'
 	lines << 'BEGIN TRANSACTION;'
 	lines << ''
-	schema_rows := db.exec("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name") or {
+	schema_rows := db.exec("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND lower(name) NOT GLOB 'sqlite_*' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'trigger' THEN 2 ELSE 1 END, name") or {
 		lines << 'COMMIT;'
+		lines << 'PRAGMA foreign_keys=ON;'
 		return lines.join('\n')
 	}
 	for row in schema_rows {
@@ -1103,6 +1105,7 @@ fn dump_database(mut db sqlite.DB) string {
 		lines << ''
 	}
 	lines << 'COMMIT;'
+	lines << 'PRAGMA foreign_keys=ON;'
 	return lines.join('\n')
 }
 
