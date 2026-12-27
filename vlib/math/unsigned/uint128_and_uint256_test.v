@@ -586,7 +586,7 @@ fn test_uint256_from_dec_str_rejects_overflow() {
 }
 
 fn test_decimal_input_reports_original_character() {
-	for ch in ['x', '/'] {
+	for ch in ['x', '/', 'é', '🐈'] {
 		input := '12' + ch
 		expected := 'invalid character "${ch}"'
 		if _ := unsigned.uint128_from_dec_str(input) {
