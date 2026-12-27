@@ -185,3 +185,23 @@ fn test_sequential_doubled_quotes_across_buffers() ! {
 	defer { reader.dispose_csv_reader() }
 	assert reader.get_next_row()! == ['ab"cd', 'say "hi" now']
 }
+
+fn test_sequential_final_cell_without_newline() ! {
+	for text, expected in {
+		'one':       ['one']
+		'1,2':       ['1', '2']
+		'one,':      ['one', 'empty']
+		'"one",':    ['one', 'empty']
+		'# ignored': []string{}
+	} {
+		mut reader := csv_sequential_reader(
+			scr_buf:     text.str
+			scr_buf_len: text.len
+			empty_cell:  'empty'
+		)!
+		defer { reader.dispose_csv_reader() }
+		assert reader.get_next_row()! == expected
+		assert reader.has_data() == 0
+		assert reader.get_next_row()! == []
+	}
+}
