@@ -788,18 +788,54 @@ fn escape_html(value string) string {
 	return escaped_value.clone()
 }
 
+fn html_space(c u8) bool {
+	return c in [` `, `\t`, `\n`, `\r`, `\f`]
+}
+
+const preserved_html_tags = ['pre', 'textarea', 'script', 'style']!
+
+// Match whole ASCII tag names, including mixed-case tags with attributes.
+fn preserved_html_tag(html string, start int) string {
+	for name in preserved_html_tags {
+		end := start + name.len
+		if end >= html.len || (html[end] != `>` && !html_space(html[end])) {
+			continue
+		}
+		mut i := 0
+		for i < name.len && (html[start + i] | 0x20) == name[i] {
+			i++
+		}
+		if i == name.len {
+			return name
+		}
+	}
+	return ''
+}
+
+// Skip the contents as a single span. A missing closing tag preserves the rest.
+fn preserved_html_end(html string, start int, tag string) int {
+	mut pos := start
+	for {
+		close := html.index_after('</', pos) or { return html.len }
+		if preserved_html_tag(html, close + 2) == tag {
+			return close
+		}
+		pos = close + 2
+	}
+	return html.len
+}
+
 // compress_html_output performs a small, predictable whitespace compression
 // pass for HTML templates. It intentionally avoids regex work in the hot path.
 fn compress_html_output(html string) string {
 	mut result := strings.new_builder(html.len)
 	mut pending_space := false
 	mut last_written := u8(0)
+	mut in_tag := false
+	mut tag := ''
 	for i := 0; i < html.len; i++ {
 		c := html[i]
-		if c == `\n` || c == `\t` {
-			continue
-		}
-		if c == ` ` {
+		if html_space(c) {
 			pending_space = true
 			continue
 		}
@@ -809,6 +845,35 @@ fn compress_html_output(html string) string {
 				last_written = ` `
 			}
 			pending_space = false
+		}
+		mut end := i + 1
+		if c == `<` && !in_tag {
+			if i + 4 <= html.len && html[i + 1] == `!` && html[i + 2] == `-` && html[i + 3] == `-` {
+				close := html.index_after('-->', i + 4) or { html.len - 3 }
+				end = close + 3
+			} else if i + 1 < html.len && (html[i + 1].is_letter() || html[i + 1] in [
+				`/`,
+				`!`,
+				`?`,
+			]) {
+				in_tag = true
+				tag = preserved_html_tag(html, i + 1)
+			}
+		} else if in_tag && c in [`"`, `'`] {
+			// A quoted attribute may contain '>' or text resembling another tag.
+			close := html.index_after(c.ascii_str(), i + 1) or { html.len - 1 }
+			end = close + 1
+		} else if in_tag && c == `>` {
+			in_tag = false
+			if tag != '' && html[i - 1] != `/` {
+				end = preserved_html_end(html, i + 1, tag)
+			}
+		}
+		if end > i + 1 {
+			result.write_string(html[i..end])
+			i = end - 1
+			last_written = html[i]
+			continue
 		}
 		result.write_u8(c)
 		last_written = c
