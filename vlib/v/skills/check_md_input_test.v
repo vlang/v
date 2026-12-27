@@ -15,9 +15,9 @@ fn test_check_md_input() {
 	assert check_input(['check-md', path]).exit_code == 0
 	os.write_file(path, '文'.repeat(101))!
 	assert check_input(['check-md', path]).exit_code != 0
-	for nl in ['\n', '\r\n'] {
+	for nl in ['\n', '\r\n', '\r'] {
 		for end in ['', nl] {
-			text := ['# Title', '', '```v okfmt', 'assert 1+1==2', '```'].join(nl) + end
+			text := ['# Title\rSubtitle\nParagraph', '', '```v okfmt', 'assert 1+1==2', '```'].join(nl) + end
 			os.write_file(path, text)!
 			res := check_input(['check-md', '-fix', path])
 			assert res.exit_code == 0, res.output
