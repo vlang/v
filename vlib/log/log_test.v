@@ -573,3 +573,28 @@ fn test_default_logger_set_always_flush() {
 	set_always_flush(true)
 	set_always_flush(false)
 }
+
+fn test_thread_safe_log_reconfiguration_retains_both_targets() ! {
+	lfolder, lpath := slog_setup()
+	defer { os.rmdir_all(lfolder) or {} }
+	mut logger := new_thread_safe_log()
+	mut w := RecordingWriter{}
+	logger.set_output_stream(&w)
+	logger.set_full_logpath(lpath)
+	logger.log_to_console_too()
+	logger.log_to_console_too()
+	logger.set_output_label('rotated.log')
+	logger.set_output_path(lfolder)
+	logger.reopen()!
+	logger.set_short_tag(true)
+	assert logger.get_short_tag()
+	logger.set_local_time(true)
+	assert logger.get_local_time()
+	logger.set_custom_time_format('YYYY')
+	assert logger.get_custom_time_format() == 'YYYY'
+	logger.warn('after rotation')
+	logger.flush()
+	logger.close()
+	assert w.lines.last().contains('after rotation')
+	assert os.read_file(os.join_path(lfolder, 'rotated.log'))!.contains('after rotation')
+}
