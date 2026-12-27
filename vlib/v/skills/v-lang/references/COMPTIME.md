@@ -291,6 +291,27 @@ fn main() {
 }
 ```
 
+Use `item.$(field.name)` inside a field loop. A generic receiver does not make an
+undeclared name in `$(...)` valid.
+
+```v failcompile
+struct Item {
+mut:
+	value int
+}
+
+fn clear_fields[T](item T) {
+	mut copy := item
+	$for field in T.fields {
+		copy.$(fieldname) = 0
+	}
+}
+
+fn main() {
+	clear_fields(Item{})
+}
+```
+
 A field whose type is a sum type can list its variants. Narrow the field type
 with `$if field.typ is $sumtype` first:
 

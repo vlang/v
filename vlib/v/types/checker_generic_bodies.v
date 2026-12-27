@@ -190,11 +190,22 @@ fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx 
 				&& !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
 					statements))
 			|| (err.kind == .unknown_ident
-				&& !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
-					statements)) {
+				&& (tc.is_comptime_selector_operand(err.node) || !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
+					statements))) {
 			tc.errors << err
 		}
 	}
+}
+
+// The receiver may depend on T, but a bare name in obj.$(name) must resolve independently.
+fn (tc &TypeChecker) is_comptime_selector_operand(id flat.NodeId) bool {
+	node := tc.checked_node(id) or { return false }
+	if node.kind != .ident {
+		return false
+	}
+	parent := tc.checked_node(tc.direct_parent_id(id)) or { return false }
+	return parent.kind == .selector && parent.value == '\$' && parent.children_count == 2
+		&& tc.a.child(parent, 1) == id
 }
 
 // A return inside a reflected loop or conditional may never be selected.
