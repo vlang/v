@@ -18,6 +18,8 @@ build first and retry a plain build if production compilation fails. The `v self
 this extra attempt because replacing the compiler invalidates its cache key. An explicit
 `v -prod self` still builds a production compiler.
 
+On Unix, `v symlink` leaves the destination in place when it already names the running compiler.
+
 `v quest solve` saves one report to `bug-<issue_id>.md` or the path given by `--output`.
 It leaves other reports and notes in the current directory untouched.
 
