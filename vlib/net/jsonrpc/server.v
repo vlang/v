@@ -11,11 +11,11 @@ pub mut:
 	interceptors Interceptors
 }
 
-// Server represents a JSONRPC server that sends/receives data
-// from a stream (an io.ReaderWriter) and uses Content-Length framing. :contentReference[oaicite:6]{index=6}
+// Server reads one JSON object or batch at a time from its stream.
 @[heap]
 pub struct Server {
 mut:
+	pending      []u8
 	stream       io.ReaderWriter
 	handler      Handler @[required]
 	interceptors Interceptors
@@ -31,7 +31,7 @@ pub fn new_server(cfg ServerConfig) Server {
 	}
 }
 
-// respond reads bytes from stream, pass them to the `interceptors.encoded_request`,
+// respond reads one complete request or batch, passes it to the encoded request interceptor,
 // tries to decode into `jsonrpc.Request` and pass to `interceptors.request`
 // and on fail it responds with `jsonrpc.parse_error` after that it calls handlers
 // (batch requests are handled automatically as well as writing batch response)
@@ -40,19 +40,13 @@ pub fn new_server(cfg ServerConfig) Server {
 // and write to stream
 pub fn (mut s Server) respond() ! {
 	mut rw := s.writer()
-	mut rx := []u8{len: 4096}
-	bytes_read := s.stream.read(mut rx) or {
+	rx := read_message(mut s.stream, mut s.pending) or {
 		if err is io.Eof {
 			return
 		}
 		return err
 	}
 
-	if bytes_read == 0 {
-		return
-	}
-
-	rx.trim(bytes_read)
 	intercept_encoded_request(s.interceptors.encoded_request, rx) or {
 		rw.write_error(response_error(error: err))
 		return err
