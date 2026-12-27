@@ -28072,10 +28072,34 @@ fn (mut tc TypeChecker) ownership_copies_stored_parameter(target_name string, id
 		&& tc.ownership_clone_autofree_aggregate_alias(id, tc.resolve_type(id), true)
 }
 
+// ownership_expr_is_borrowed_array_element reports `a.b[i]` of an array that belongs to a value
+// that this function does not own, such as a parameter. That array still frees the element.
+fn (mut tc TypeChecker) ownership_expr_is_borrowed_array_element(id flat.NodeId) bool {
+	node := tc.a.node(id)
+	if node.kind != .index || node.children_count != 2 || node.value == 'range'
+		|| tc.a.child_node(node, 1).kind == .range {
+		return false
+	}
+	base := tc.a.child(node, 0)
+	owner := unalias_type(unwrap_pointer(tc.resolve_type(base)))
+	if owner !is Array && owner !is ArrayFixed { return false }
+	mut root := tc.ownership_unwrap_expr(base)
+	for tc.valid_node_id(root) && tc.a.node(root).kind in [.selector, .index]
+		&& tc.a.node(root).children_count > 0 {
+		root = tc.ownership_unwrap_expr(tc.a.child(tc.a.node(root), 0))
+	}
+	if !tc.valid_node_id(root) || tc.a.node(root).kind != .ident { return false }
+	name := tc.a.node(root).value
+	st := tc.ownership_state()
+	return name !in st.owned_vars && (tc.ownership_decl_frame_index(name) >= 0
+		|| tc.ownership_param_index(st.cur_fn, name) != none)
+}
+
 // ownership_clone_value_param_field_store makes `x.f = param.g` (or a store in a
 // global) copy `param.g` under -autofree, when param is a by-value parameter. The
 // caller still owns the parameter and frees the field, but the stored value lives
-// on after the call. A store in an `unsafe` block shares the value, as written.
+// on after the call. The same goes for an element of a borrowed array. A store in an
+// `unsafe` block shares the value, as written.
 fn (mut tc TypeChecker) ownership_clone_value_param_field_store(target_name string, id flat.NodeId) bool {
 	if !tc.autofree_mode || target_name == '' || !tc.valid_node_id(id)
 		|| tc.ownership_cur_fn_is_manualfree() || tc.unsafe_depth > 0 {
@@ -28085,8 +28109,9 @@ fn (mut tc TypeChecker) ownership_clone_value_param_field_store(target_name stri
 		return false
 	}
 	clean_id := tc.ownership_unwrap_expr(id)
-	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .selector
-		|| !tc.ownership_expr_projects_value_param_storage(clean_id, true) {
+	if !tc.valid_node_id(clean_id) || !(tc.ownership_expr_is_borrowed_array_element(clean_id)
+		|| (tc.a.node(clean_id).kind == .selector
+			&& tc.ownership_expr_projects_value_param_storage(clean_id, true))) {
 		return false
 	}
 	typ := tc.resolve_type(clean_id)
