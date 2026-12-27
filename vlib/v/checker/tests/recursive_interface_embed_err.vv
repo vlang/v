@@ -10,4 +10,8 @@ interface Two {
 	One
 }
 
+interface Loop[T] {
+	Loop[T]
+}
+
 fn main() {}
