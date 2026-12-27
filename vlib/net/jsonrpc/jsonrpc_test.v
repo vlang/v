@@ -300,3 +300,40 @@ fn test_server_router_request_response() {
 	assert resp.error == method_not_found
 	assert resp.id == id
 }
+
+struct ChunkStream {
+mut:
+	input  []u8
+	output []u8
+	chunk  int
+}
+
+fn (mut s ChunkStream) read(mut buf []u8) !int {
+	n := if s.input.len < s.chunk { s.input.len } else { s.chunk }
+	count := copy(mut buf, s.input[..n])
+	s.input.delete_many(0, count)
+	return count
+}
+
+fn (mut s ChunkStream) write(buf []u8) !int {
+	s.output << buf
+	return buf.len
+}
+
+fn test_fragmented_and_coalesced_rpc_messages() ! {
+	item := KVItem{ key: 'k', value: 'a'.repeat(5000) + '"}][{' }
+	response := new_response(item, ResponseError{}, '1').encode()
+	mut client := new_client(
+		stream: &ChunkStream{ input: (response + '\n[' + response + ']').bytes(), chunk: 257 }
+	)
+	assert client.request('get', item, '1')!.decode_result[KVItem]()! == item
+	assert client.batch([new_request('get', item, '1')])![0].decode_result[KVItem]()! == item
+	request := new_request('get', item, '1').encode()
+	mut stream := &ChunkStream{ input: ('  ' + request + request).bytes(), chunk: 251 }
+	mut server := new_server(stream: stream, handler: handle_test)
+	for _ in 0 .. 2 {
+		server.respond()!
+		assert decode_response(stream.output.bytestr())!.decode_result[KVItem]()! == item
+		stream.output.clear()
+	}
+}
