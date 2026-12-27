@@ -319,6 +319,12 @@ fn leading_spaces(s string) int {
 	return n
 }
 
+fn opens_quote(text string, pos int) bool {
+	before := prev_rune_or_space(text, pos)
+	after := rune_at_or_space(text, pos + 1)
+	return is_unicode_space(before) || (is_unicode_punct(before) && !is_unicode_space(after) && !is_unicode_punct(after))
+}
+
 // smart_punctuate applies typographic substitutions to s:
 //   -- → en dash, --- → em dash, ... → ellipsis, smart quotes.
 fn smart_punctuate(s string) string {
@@ -345,8 +351,8 @@ fn smart_punctuate(s string) string {
 				continue
 			}
 		} else if c == `'` {
-			// Simple heuristic: opening after space/start, closing otherwise.
-			if j == 0 || is_unicode_space(src[j - 1]) || is_ascii_punct(src[j - 1]) {
+			// Use both adjacent runes so punctuation can precede a closing quote.
+			if opens_quote(s, j) {
 				out.write_string('\u2018') // left single quote
 			} else {
 				out.write_string('\u2019') // right single quote
@@ -354,7 +360,7 @@ fn smart_punctuate(s string) string {
 			j++
 			continue
 		} else if c == `"` {
-			if j == 0 || is_unicode_space(src[j - 1]) || is_ascii_punct(src[j - 1]) {
+			if opens_quote(s, j) {
 				out.write_string('\u201C') // left double quote
 			} else {
 				out.write_string('\u201D') // right double quote
