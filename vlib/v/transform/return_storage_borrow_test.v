@@ -694,6 +694,30 @@ fn copy_bytes(p &u8, n int) string {
  }
 }
 fn keep_byte(p &u8) &u8 { return unsafe { p } }
+fn copy_pointer(p &u8) &u8 {
+ mut out := unsafe { &u8(nil) }
+ unsafe { vmemcpy(&out, &p, int(sizeof(voidptr))) }
+ return out
+}
+fn move_bytes(dst voidptr, src voidptr) {
+ unsafe { vmemmove(dst, src, int(sizeof(voidptr))) }
+}
+fn move_pointer(p &u8) &u8 {
+ mut out := unsafe { &u8(nil) }
+ move_bytes(&out, &p)
+ return out
+}
+@[noinline]
+fn retain_array_pointer() &u8 {
+ mut buf := [128]u8{}
+ buf[0] = 42
+ return copy_pointer(unsafe { &buf[0] })
+}
+@[noinline]
+fn retain_plain_pointer() &u8 {
+ mut b := u8(43)
+ return move_pointer(&b)
+}
 @[noinline]
 fn read_local() string {
  mut buf := [32768]u8{}
@@ -718,6 +742,8 @@ fn main() {
  unsafe { s.free() }
  p := retain_local()
  assert unsafe { *p } == 98
+ assert unsafe { *retain_array_pointer() } == 42
+ assert unsafe { *retain_plain_pointer() } == 43
 }
 ')!
 	program := os.join_path(root, 'borrow')
@@ -725,9 +751,10 @@ fn main() {
 		'run', main])
 	assert run.exit_code == 0, run.output
 	generated := os.read_file('${program}.c')!
-	for name in ['read_local', 'copy_local', 'retain_local'] {
+	for name in ['read_local', 'copy_local', 'retain_local', 'retain_array_pointer',
+		'retain_plain_pointer'] {
 		body := call_storage_borrow_result_function_body(generated, name)
-		assert body.contains('memdup') == (name == 'retain_local'), '${name}: ${body}'
+		assert body.contains('memdup') == name.starts_with('retain_'), '${name}: ${body}'
 	}
 }
 
