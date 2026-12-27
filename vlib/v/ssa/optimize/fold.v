@@ -757,3 +757,37 @@ fn dom_cmp_swapped(op ssa.OpCode) ssa.OpCode {
 		else { op }
 	}
 }
+
+// Threading a short-circuit boolean can expose a second check directly
+// below the first. Reuse the existing CSE memory rules on just that edge.
+// The old dominator tree predates threading, so require a sole predecessor.
+fn fold_threaded_guards(mut m ssa.Module, targets []ssa.BlockID) bool {
+	mut available := map[u64]ssa.ValueID{}
+	mut known := map[u64]bool{}
+	mut undo := []u64{}
+	mut changed := false
+	for target in targets {
+		child := m.blocks[target]
+		if child.preds.len != 1 || child.succs.len != 2 || child.instrs.len == 0
+			|| target == m.funcs[child.parent].blocks[0] {
+			continue
+		}
+		parent := child.preds[0]
+		if parent == target || m.blocks[parent].succs.len != 2 { continue }
+		end := child.instrs.last()
+		if m.instrs[m.values[end].index].op != .br { continue }
+		available.clear()
+		known.clear()
+		undo.clear()
+		memory := cse_block(mut m, parent, true, 0, mut available, mut undo)
+		cse_block(mut m, target, true, memory, mut available, mut undo)
+		dom_cond_learn(m, parent, target, mut known, mut undo)
+		br := m.instrs[m.values[end].index]
+		taken := dom_cond_lookup(m, known, br.operands[0]) or { continue }
+		dest := br.operands[if taken { 1 } else { 2 }]
+		m.rewrite_instruction(end, .jmp, [dest])
+		m.blocks[target].succs = [ssa.BlockID(dest)]
+		changed = true
+	}
+	return changed
+}
