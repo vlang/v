@@ -17,10 +17,10 @@ pub fn complex(real f64, imaginary f64) Complex {
 	return Complex{real, imaginary}
 }
 
-// To String method
+// str formats both components with six decimal places and preserves signed zeros.
 pub fn (c Complex) str() string {
 	mut out := '${c.re:.6f}'
-	out += if c.im >= 0 { '+${c.im:.6f}' } else { '${c.im:.6f}' }
+	out += if c.im >= 0 && !math.signbit(c.im) { '+${c.im:.6f}' } else { '${c.im:.6f}' }
 	out += 'i'
 	return out
 }
@@ -56,11 +56,24 @@ pub fn (c1 Complex) * (c2 Complex) Complex {
 	return Complex{(c1.re * c2.re) + ((c1.im * c2.im) * -1), (c1.re * c2.im) + (c1.im * c2.re)}
 }
 
-// Complex Division c1 / c2
+const smallest_normal = 2.2250738585072014e-308
+
+// / divides c1 by c2, scaling extreme finite products before division.
 pub fn (c1 Complex) / (c2 Complex) Complex {
-	denom := (c2.re * c2.re) + (c2.im * c2.im)
-	return Complex{((c1.re * c2.re) + ((c1.im * -c2.im) * -1)) / denom, ((c1.re * -c2.im) +
-		(c1.im * c2.re)) / denom}
+	denom := c2.re * c2.re + c2.im * c2.im
+	re := c1.re * c2.re + c1.im * c2.im
+	im := c1.im * c2.re - c1.re * c2.im
+	if (denom >= smallest_normal && math.is_finite(denom) && math.is_finite(re)
+		&& math.is_finite(im)) || (c2.re == 0 && c2.im == 0) || !math.is_finite(c1.re)
+		|| !math.is_finite(c1.im) || !math.is_finite(c2.re) || !math.is_finite(c2.im) {
+		return Complex{re / denom, im / denom}
+	}
+	// Keep the exponents separate until after division, even when only
+	// one of the two numerator components overflows.
+	d, de := scaled_product_sum(c2.re, c2.re, c2.im, c2.im)
+	r, rexp := scaled_product_sum(c1.re, c2.re, c1.im, c2.im)
+	i, iexp := scaled_product_sum(c1.im, c2.re, -c1.re, c2.im)
+	return Complex{math.ldexp(r / d, rexp - de), math.ldexp(i / d, iexp - de)}
 }
 
 // Complex Addition c1.add(c2)
@@ -78,11 +91,9 @@ pub fn (c1 Complex) multiply(c2 Complex) Complex {
 	return Complex{(c1.re * c2.re) + ((c1.im * c2.im) * -1), (c1.re * c2.im) + (c1.im * c2.re)}
 }
 
-// Complex Division c1.divide(c2)
+// divide returns the quotient of c1 and c2.
 pub fn (c1 Complex) divide(c2 Complex) Complex {
-	denom := (c2.re * c2.re) + (c2.im * c2.im)
-	return Complex{((c1.re * c2.re) + ((c1.im * -c2.im) * -1)) / denom, ((c1.re * -c2.im) +
-		(c1.im * c2.re)) / denom}
+	return c1 / c2
 }
 
 // Complex Conjugate
@@ -97,11 +108,17 @@ pub fn (c Complex) addinv() Complex {
 	return Complex{-c.re, -c.im}
 }
 
-// Complex Multiplicative Inverse
-// Based on
-// http://tutorial.math.lamar.edu/Extras/ComplexPrimer/Arithmetic.aspx
+// mulinv returns the multiplicative inverse of c.
 pub fn (c Complex) mulinv() Complex {
-	return Complex{c.re / (c.re * c.re + c.im * c.im), -c.im / (c.re * c.re + c.im * c.im)}
+	denom := c.re * c.re + c.im * c.im
+	if (denom >= smallest_normal && math.is_finite(denom)) || (c.re == 0 && c.im == 0)
+		|| !math.is_finite(c.re) || !math.is_finite(c.im) {
+		return Complex{c.re / denom, -c.im / denom}
+	}
+	d, de := scaled_product_sum(c.re, c.re, c.im, c.im)
+	r, rexp := math.frexp(c.re)
+	i, iexp := math.frexp(-c.im)
+	return Complex{math.ldexp(r / d, rexp - de), math.ldexp(i / d, iexp - de)}
 }
 
 // pow raises c to the real exponent n using the principal value.

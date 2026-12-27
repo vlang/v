@@ -2,7 +2,11 @@
 
 `Complex` stores binary64 real and imaginary components. The elementary functions use
 principal values with signed-zero branch cuts. In particular, `z.sqrt()` has a nonnegative
-real part and its imaginary part has the sign of `z.im`.
+real part and its imaginary part has the sign of `z.im`. The string representation preserves
+the sign of an imaginary zero, as in `1.000000-0.000000i`.
+
+Division (`/` and `divide`) and reciprocals (`mulinv`) use scaled products when the squared
+magnitude of a finite, nonzero divisor overflows or falls below the normal binary64 range.
 
 The exponential and hyperbolic functions scale large intermediate values so that a finite
 component can survive when the other component overflows. The logarithm avoids forming
