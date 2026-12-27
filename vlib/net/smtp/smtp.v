@@ -17,11 +17,12 @@ import rand
 const recv_size = 128
 
 enum ReplyCode {
-	ready      = 220
-	close      = 221
-	auth_ok    = 235
-	action_ok  = 250
-	mail_start = 354
+	ready        = 220
+	close        = 221
+	auth_ok      = 235
+	action_ok    = 250
+	will_forward = 251
+	mail_start   = 354
 }
 
 pub enum BodyType {
@@ -235,8 +236,8 @@ fn normalize_tls_hostname(hostname string) string {
 	return hostname
 }
 
-// expect_reply checks if the SMTP server replied with the expected reply code
-fn (mut c Client) expect_reply(expected ReplyCode) ! {
+// expect_reply checks the final reply against the codes allowed for this command.
+fn (mut c Client) expect_reply(expected ...ReplyCode) ! {
 	mut str := ''
 	for {
 		str = c.reader or { return error('the Client.reader field is not set') }.read_line()!
@@ -256,13 +257,9 @@ fn (mut c Client) expect_reply(expected ReplyCode) ! {
 		eprint(str)
 	}
 
-	if str.len >= 3 {
-		status := str[..3].int()
-		if unsafe { ReplyCode(status) } != expected {
-			return error('Received unexpected status code ${status}, expecting ${expected}')
-		}
-	} else {
-		return error('Received unexpected SMTP data: ${str}')
+	status := str[..3].int()
+	if !expected.any(int(it) == status) {
+		return error('Received unexpected status code ${status}, expecting ${expected.map(it.str()).join(' or ')}')
 	}
 }
 
@@ -541,7 +538,7 @@ fn (mut c Client) send_mailto(to string) ! {
 			continue
 		}
 		c.send_str('RCPT TO:<${addr}>\r\n')!
-		c.expect_reply(.action_ok)!
+		c.expect_reply(.action_ok, .will_forward)!
 	}
 }
 

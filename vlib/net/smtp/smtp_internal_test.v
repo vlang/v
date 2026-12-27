@@ -617,6 +617,10 @@ fn smtp_recv_send(mut listener net.TcpListener, result chan string) {
 		}
 		if line.starts_with('RCPT TO:') {
 			got << line
+			if line == 'RCPT TO:<b@ex.com>' {
+				conn.write_string('251 User not local; will forward to <new@ex.com>\r\n') or { break }
+				continue
+			}
 		}
 		conn.write_string('250 OK\r\n') or { break }
 	}
@@ -625,7 +629,7 @@ fn smtp_recv_send(mut listener net.TcpListener, result chan string) {
 
 // send() must turn every recipient class (To, Cc, Bcc) into an envelope RCPT
 // TO, skipping empty ';'-separated entries (no `RCPT TO:<>`) and stripping
-// display names down to the bare mailbox.
+// display names down to the bare mailbox. A forwarded recipient (251) is accepted.
 fn test_send_includes_to_cc_and_bcc_in_envelope() ! {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	port := listener.addr()!.port()!
