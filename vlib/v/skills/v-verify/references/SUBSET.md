@@ -891,6 +891,10 @@ built-in methods here even if the spread is empty. An empty slice such
 as `entries[i..i]` still needs valid bounds. The verifier keeps the fields
 of the other elements even when `entries` is a parameter.
 
+A fixed array slice has a dynamic array type. In the example below,
+`fixed[1..].reverse()` uses the built-in method on `[]Entry`, while
+`drafts[..].clone()` calls the custom method on `[]Draft`.
+
 When an initializer changes a local, the verifier can still prove the length
 of a built-in copy without relying on the field values. For a spread of a
 struct array parameter, bound the input length so that the total fits in an `int`.
@@ -947,6 +951,15 @@ fn main() {
 	assert head.first().id == 1
 	append_entry(entries)
 	empty_slice(entries, 1)
+
+	fixed := [Entry{1}, Draft{2}]!
+	tail := fixed[1..].reverse()
+	assert tail.first().id == 2
+	drafts := [Draft{1}, Draft{2}]!
+	draft_copy := drafts[..].clone()
+	if draft_copy.len > 0 {
+		_ = draft_copy.first()
+	}
 
 	joined := [...entries[..0], Draft{3}, Draft{4}]
 	flipped := joined.reverse()

@@ -1851,21 +1851,22 @@ fn (g &Generator) is_interface_method(name string) bool {
 			&& g.a.node(g.signatures[name].decl).kind == .interface_field)
 }
 
-// Resolve clone and reverse on a named dynamic array of structs. An empty
-// target denotes the builtin. If the layout does not identify the declared
-// element type, keep the call unknown rather than assuming a copy.
-fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state State) ?string {
-	if g.alias_defines_method(method) { return none }
-	if !g.array_overrides_method(method) { return '' }
-	// Slicing a dynamic array preserves its declared element type. Resolve
-	// the method without evaluating the bounds or exposing the source.
+// A checked slice always dispatches on a dynamic array, even when its
+// source is fixed. Find the element type without evaluating any bounds.
+fn (g &Generator) array_copy_element(receiver &flat.Node, sliced bool, state State) ?string {
 	if is_plain_slice(receiver) {
-		return g.array_copy_override(g.a.child_node(receiver, 0), method, state)
+		return g.array_copy_element(g.a.child_node(receiver, 0), true, state)
+	}
+	if sliced && g.is_fixed_literal(receiver) {
+		return g.record_literal_element(g.a.child_node(receiver, 0))
+	}
+	if sliced && receiver.kind == .array_literal && receiver.typ != 0 {
+		return g.record_literal_element(receiver)
 	}
 	if receiver.kind != .ident || receiver.children_count != 0 { return none }
 	binding := state.bindings[receiver.value] or { return none }
 	array := binding.value
-	if array.typ != .array || array.fixed_length >= 0 || array.alias_name != '' {
+	if array.typ != .array || (!sliced && array.fixed_length >= 0) || array.alias_name != '' {
 		return none
 	}
 	mut element := element_type_name(array.type_name)
@@ -1883,6 +1884,15 @@ fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state 
 			return none
 		}
 	}
+	return element
+}
+
+// Resolve clone and reverse on dynamic arrays of structs. An empty target
+// denotes the builtin. An ambiguous declared element type stays unknown.
+fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state State) ?string {
+	if g.alias_defines_method(method) { return none }
+	if !g.array_overrides_method(method) { return '' }
+	element := g.array_copy_element(receiver, false, state) or { return none }
 	layout := g.receiver_owner(element, '')
 	if element.starts_with('&') || layout !in g.structs || layout in g.interfaces { return none }
 	mut target := ''
