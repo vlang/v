@@ -4,6 +4,8 @@
 module s3
 
 import time
+import net
+import net.http
 
 // Test vectors come from the AWS-published Signature V4 reference test
 // suite ("Examples of the complete version 4 signing process").
@@ -628,4 +630,39 @@ fn test_object_paths_trim_only_the_endpoint_suffix() ! {
 		creds := Credentials{ endpoint: endpoint, bucket: 'bucket' }
 		assert build_object_path(creds, '', 'a//b')! == '${prefix}/bucket/a//b'
 	}
+}
+
+fn test_range_fetch_keeps_the_response_status() ! {
+	for status in [200, 206] {
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+		defer { listener.close() or {} }
+		port := listener.addr()!.port()!
+		server := spawn fn (mut listener net.TcpListener, status int) ! {
+			mut conn := listener.accept()!
+			defer { conn.close() or {} }
+			conn.set_read_timeout(5 * time.second)
+			mut saw_range := false
+			for {
+				line := conn.read_line().trim_space()
+				if line == '' { break }
+				if line.to_lower() == 'range: bytes=0-1' { saw_range = true }
+			}
+			assert saw_range
+			conn.write_string('HTTP/1.1 ${status} OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nab')!
+		}(mut listener, status)
+		resp := fetch('s3://bucket/key',
+			credentials: Credentials{ access_key_id: 'test', secret_access_key: 'test', endpoint: 'http://127.0.0.1:${port}' }
+			range:       'bytes=0-1'
+		)!
+		assert resp.status_code == status
+		assert resp.body.bytestr() == 'ab'
+		server.wait()!
+	}
+}
+
+fn test_http_bridge_forwards_range() {
+	mut header := http.new_header()
+	header.set(.range, 'bytes=5-9')
+	assert http_fetch_options(http.FetchConfig{ url: 's3://bucket/key', header: header }).range == 'bytes=5-9'
+	assert http_fetch_options(http.FetchConfig{ url: 's3://bucket/key' }).range == ''
 }
