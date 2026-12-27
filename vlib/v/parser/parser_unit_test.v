@@ -801,7 +801,7 @@ fn test_unclosed_construct_diagnostics() {
 }
 
 fn test_unclosed_fixed_array_field_type() {
-	for source in ['struct Aa { y [nint\n}', 'struct Aa { y [nint }'] {
+	for source in ['struct Aa { y [nint\n}', 'struct Aa { y [nint }', 'struct Aa { y [n int }'] {
 		diags := parse_unit_errors(source)
 		assert diags[0].message == 'expected `]` after fixed array size'
 	}

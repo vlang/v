@@ -19209,7 +19209,7 @@ fn (mut p Parser) parse_type_name_bytes() string {
 		size_start := p.tok_pos
 		size_node := p.expr(.lowest)
 		size_end := p.tok_pos
-		if p.tok in [.semicolon, .rcbr] {
+		if p.parsing_struct_field_type && p.tok !in [.rsbr, .eof] {
 			p.record_diagnostic('expected `]` after fixed array size', size_end)
 		}
 		p.check(.rsbr)
