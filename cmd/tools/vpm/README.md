@@ -27,6 +27,9 @@ fast-forward pull; detached tag or lockfile checkouts outside constrained projec
 origin's default branch. Updates refuse uncommitted changes or unpublished local commits.
 Exact project refs stay pinned along with their lockfile entries.
 
+Git updates skip the registry download counter when the revision is unchanged.
+A counter failure does not fail an install or update. Use `-v` to see the warning.
+
 ## Precompiled native assets
 
 A module can declare host-specific native libraries in `vpm-binaries.json`:

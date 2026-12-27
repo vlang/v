@@ -682,11 +682,20 @@ fn ensure_vmodules_dir_exist() {
 	verbose_println_more(@FILE_LINE, @FN, 'settings.vmodules_path: ${settings.vmodules_path}')
 }
 
-fn increment_module_download_count(name string, preferred_server_url string) ! {
+// Download statistics are best effort and must not fail an install or update.
+fn report_module_download(name string, preferred_server_url string, downloaded bool) {
 	if settings.no_dl_count_increment {
 		println('Skipping download count increment for `${name}`.')
-		return
+	} else if downloaded {
+		increment_module_download_count(name, preferred_server_url) or {
+			if settings.is_verbose {
+				vpm_warn('failed to increment the download count for `${name}`', details: err.msg())
+			}
+		}
 	}
+}
+
+fn increment_module_download_count(name string, preferred_server_url string) ! {
 	server_urls := if preferred_server_url != '' {
 		preferred_server_urls(preferred_server_url, get_server_urls())
 	} else if settings.server_urls.len > 0 {

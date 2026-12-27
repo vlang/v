@@ -213,17 +213,13 @@ fn update_module(mut pp pool.PoolProcessor, idx int, _wid int) &UpdateResult {
 		return &UpdateResult{}
 	}
 	update_committed = true
-	if old_revision != '' {
-		if head_revision(install_path) == old_revision {
-			println('Skipped module `${ident}`. Already up to date.')
-		} else {
-			println('Updated module `${ident}`.')
-		}
-	} else {
+	changed := old_revision == '' || head_revision(install_path) != old_revision
+	if changed {
 		println('Updated module `${ident}`.')
+	} else {
+		println('Skipped module `${ident}`. Already up to date.')
 	}
-	// Don't bail if the download count increment has failed.
-	increment_module_download_count(name, '') or { vpm_error(err.msg(), verbose: true) }
+	report_module_download(name, '', changed)
 	ctx := unsafe { &UpdateSession(pp.get_shared_context()) }
 	vpm_log(@FILE_LINE, @FN, 'ident: ${ident}; ctx: ${ctx}')
 	resolve_dependencies(get_manifest(install_path), ctx.idents)
