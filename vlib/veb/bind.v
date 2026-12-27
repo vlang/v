@@ -16,7 +16,7 @@ import json2 as json
 // and the form at once:
 //   - `required`: the input must contain the key, and a string must be
 //     non-empty.
-//   - `min: N` / `max: N`: string length bounds, integer value bounds.
+//   - `min: N` / `max: N`: Unicode code point counts for strings, value bounds for integers.
 //   - `email`: the string looks like `local@domain.tld`.
 // An attribute outside this vocabulary that *looks* like validation is still
 // ignored; misspelling a rule fails safe in the other direction, toward an
@@ -114,6 +114,18 @@ fn (ctx &Context) bind_map[T]() !T {
 	return res
 }
 
+// Stop counting as soon as the length exceeds the bound.
+fn bind_rune_count(value string, limit int) int {
+	mut count := 0
+	for _ in value.runes_iterator() {
+		count++
+		if count > limit {
+			break
+		}
+	}
+	return count
+}
+
 // validate_bound_value checks the value rules (`required`, `min`, `max`,
 // `email`) of every field against its attributes.
 fn validate_bound_value[T](res T) ! {
@@ -124,12 +136,12 @@ fn validate_bound_value[T](res T) ! {
 				return error('required field "${field.name}" must not be empty')
 			}
 			if min := bind_int_attr(field.attrs, 'min') {
-				if value.len < min {
+				if value.len < min || bind_rune_count(value, min) < min {
 					return error('field "${field.name}" is shorter than ${min} characters')
 				}
 			}
 			if max := bind_int_attr(field.attrs, 'max') {
-				if value.len > max {
+				if value.len > max && bind_rune_count(value, max) > max {
 					return error('field "${field.name}" is longer than ${max} characters')
 				}
 			}
