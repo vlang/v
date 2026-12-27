@@ -13,3 +13,9 @@ fn test_chop_keeps_selective_imports_without_qualified_calls() {
 		assert chop_source(lines, drops) == '${declaration}\n\nfn main() {\n\tprintln(ls(".")!)\n}\n'
 	}
 }
+
+fn test_chop_keeps_alias_with_extra_spacing() {
+	ir := AgentIr{ imports: [ImportIr{ path: 'os' }] }
+	content := 'import os  as sys\nfn main() { println(sys.getpid()) }\n'
+	assert import_drop_ranges(ir, content, content.split_into_lines(), content).len == 0
+}
