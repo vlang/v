@@ -144,8 +144,10 @@ struct Foo {
 
 - `[fkey: 'parent_id']` sets foreign key for an field which holds an array
 - `[references]` or `[references: 'tablename']` or `[references: 'tablename(field_id)']`
+  Without an argument, only the final `_id` is removed, so `paid_id` references `paid(id)`.
 - `[comment: 'field_comment']` set comment
-- `[index]` creates index
+- `[index]` creates an index. SQLite, PostgreSQL and H2 use `CREATE INDEX IF NOT EXISTS`
+  so you can repeat table creation without recreating the index.
 
 For example, an audit field can be supplied when inserting a row:
 

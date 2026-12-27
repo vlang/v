@@ -217,3 +217,23 @@ fn test_omitted_references_field_inserts_null() {
 	} or { failed = true }
 	assert failed
 }
+
+struct IndexedItem {
+	id    int    @[primary]
+	email string @[index]
+}
+
+fn test_repeated_create_table_installs_index_once() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	for _ in 0 .. 2 {
+		sql db {
+			create table IndexedItem
+		}!
+		rows := db.exec("select name from sqlite_master where type='index'")!
+		assert rows.len == 1
+		assert rows[0].vals[0].starts_with('idx_')
+	}
+}

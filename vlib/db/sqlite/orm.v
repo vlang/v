@@ -122,7 +122,7 @@ pub fn (db &DB) create(table orm.Table, fields []orm.TableField) ! {
 	query := orm.orm_table_gen(.sqlite, table, '`', true, 0, fields, sqlite_type_from_v, false) or {
 		return err
 	}
-	sqlite_stmt_worker(db, query, orm.QueryData{}, orm.QueryData{})!
+	db.exec_orm_ddl(query)!
 }
 
 // drop is used internally by V's ORM for processing table destroying queries (DDL)

@@ -9,6 +9,16 @@ fn C.sqlite3_bind_int(&C.sqlite3_stmt, i32, i32) i32
 fn C.sqlite3_bind_int64(&C.sqlite3_stmt, i32, i64) i32
 fn C.sqlite3_bind_text(&C.sqlite3_stmt, i32, &char, i32, voidptr) i32
 
+fn C.sqlite3_exec(&C.sqlite3, &char, voidptr, voidptr, &&char) i32
+
+// Generated table DDL may include a separate CREATE INDEX statement.
+fn (db &DB) exec_orm_ddl(query string) ! {
+	code := C.sqlite3_exec(db.conn, &char(query.str), 0, 0, 0)
+	if code != sqlite_ok {
+		return db.error_message(code, query)
+	}
+}
+
 // Only for V ORM
 fn (db &DB) init_stmt(query string) (&C.sqlite3_stmt, int) {
 	// println('init_stmt("${query}")')

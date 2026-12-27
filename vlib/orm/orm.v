@@ -1632,7 +1632,7 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 					nullable = true
 					if attr.arg == '' {
 						if field.name.ends_with('_id') {
-							references_table = field.name.trim_right('_id')
+							references_table = field.name.trim_string_right('_id')
 							references_field = 'id'
 						} else {
 							return error("references attribute can only be implicit if the field name ends with '_id'")
@@ -1763,7 +1763,7 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 	}
 	if sql_dialect in [.pg, .sqlite, .h2] && index_fields.len > 0 {
 		quote := '"'
-		str += '\nCREATE INDEX ${quote}idx_${table.name}${quote} ON ${quote}${table.name}${quote} (${quote}'
+		str += '\nCREATE INDEX IF NOT EXISTS ${quote}idx_${table.name}${quote} ON ${quote}${table.name}${quote} (${quote}'
 		str += index_fields.join('","')
 		str += '${quote});'
 	}
