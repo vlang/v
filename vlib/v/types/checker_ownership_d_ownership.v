@@ -8672,7 +8672,7 @@ fn (tc &TypeChecker) ownership_autofree_returns_value_param_copy_in_body(id flat
 
 // ownership_autofree_returns_mixed_param_copy reports `return p` of a by-value struct
 // parameter in a named function that returns an update of a parameter, `T{...p, f: value}`,
-// on another path. The caller cannot tell which one it gets, so under -autofree the return
+// or a literal that owns its fields, `T{f: value}`, on another path. The caller cannot tell which one it gets, so under -autofree the return
 // copies `p`, and the caller owns every result. Every other function keeps the caller-side
 // copy (see ownership_autofree_returns_value_param_copy_in_body): that one can leak a new
 // value, but it never frees storage that the function still shares with its argument.
@@ -8702,7 +8702,7 @@ fn (tc &TypeChecker) ownership_autofree_returns_mixed_param_copy_in_body(id flat
 enum OwnershipMixedReturn {
 	failure // no value: `none` or an error
 	param   // a by-value parameter of the return type, which the return can copy
-	update  // an update of such a parameter, which owns all of its fields
+	update  // an update of such a parameter, or a literal, which owns all of its fields
 	unknown // anything else, which may alias storage that the function does not own
 }
 
@@ -8712,8 +8712,8 @@ fn ownership_join_mixed_returns(a OwnershipMixedReturn, b OwnershipMixedReturn) 
 }
 
 // ownership_fn_returns_param_or_update reports whether the named function returns an update
-// of a by-value parameter of the return type `ret` on some path, and only such updates and
-// parameters on the others. The answer comes from the declaration, so it is the same before
+// of a by-value parameter of the return type `ret`, or a literal that owns its fields, on some
+// path, and only such values and parameters on the others. The answer comes from the declaration, so it is the same before
 // and after the body is checked.
 fn (tc &TypeChecker) ownership_fn_returns_param_or_update(fn_name string, ret Type) bool {
 	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
@@ -8801,10 +8801,101 @@ fn (tc &TypeChecker) ownership_mixed_return(expr_id flat.NodeId, ret Type, param
 				.unknown
 			}
 		}
+		.struct_init {
+			return if tc.ownership_param_literal_owns_fields(node, ret, params) {
+				.update
+			} else {
+				.unknown
+			}
+		}
 		else {
 			return .unknown
 		}
 	}
+}
+
+// ownership_param_literal_owns_fields reports whether the struct literal `node` gives a new
+// value to each field that needs destruction. A field that the literal omits is new if it has
+// no default value in the declaration.
+fn (tc &TypeChecker) ownership_param_literal_owns_fields(node &flat.Node, ret Type, params map[string]Type) bool {
+	if node.source_value_id() == 0 { return false }
+	written := tc.parse_type(node.source_value_id())
+	if !ownership_is_struct_type(written, ret) || ret.source_type_id() in tc.unions {
+		return false
+	}
+	fields := tc.struct_fields_for_type(ret.source_type_id())
+	mut provided := map[string]bool{}
+	for i in 0 .. node.children_count {
+		field := tc.child_of_kind(node, i, .field_init) or { return false }
+		if field.children_count != 1 || (field.value.len == 0 && i >= fields.len) {
+			return false
+		}
+		name := if field.value.len > 0 { field.value } else { fields[i].name }
+		typ := tc.struct_field_type(ret.source_type_id(), name) or { return false }
+		provided[name] = true
+		if tc.ownership_type_requires_destruction(typ)
+			&& !tc.ownership_param_field_value_is_new(tc.a.child(field, 0), typ, params) {
+			return false
+		}
+	}
+	for field in fields {
+		if provided[field.name] || !tc.ownership_type_requires_destruction(field.typ) { continue }
+		if field.has_default || (field.typ !is String && field.typ !is Array && field.typ !is Map
+			&& field.typ !is OptionType) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_param_field_value_is_new reports whether the syntax and the types of `params` show
+// that `expr_id` makes a new string, a new array of scalars, or a clone of one of these.
+fn (tc &TypeChecker) ownership_param_field_value_is_new(expr_id flat.NodeId, typ Type, params map[string]Type) bool {
+	id := tc.ownership_unwrap_expr(expr_id)
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	receiver := tc.ownership_clone_receiver_id(id)
+	if tc.valid_node_id(receiver) {
+		if node.children_count != 1 { return false }
+		source := tc.a.node(tc.ownership_unwrap_expr(receiver))
+		mut source_type := Type(void_)
+		if source.kind == .ident {
+			source_type = params[source.value] or { return false }
+		} else if source.kind == .selector && source.children_count == 1 {
+			base := tc.a.node(tc.ownership_unwrap_expr(tc.a.child(source, 0)))
+			if base.kind != .ident { return false }
+			base_type := params[base.value] or { return false }
+			if base_type !is Struct { return false }
+			source_type = tc.struct_field_type(base_type.source_type_id(), source.value) or {
+				return false
+			}
+		}
+		return source_type.source_type_id() == typ.source_type_id() && (typ is String
+			|| (typ is Array && (typ.elem_type is String || typ.elem_type is Primitive)))
+	}
+	if typ is String {
+		return match node.kind {
+			.string_literal, .infix {
+				tc.ownership_is_plain_string(id, params)
+			}
+			.string_interp {
+				// An interpolation of a single part can be the part itself.
+				node.children_count > 1 && tc.ownership_string_interp_allocates(id)
+			}
+			else {
+				false
+			}
+		}
+	}
+	if typ !is Array || (typ as Array).elem_type !is Primitive { return false }
+	if node.kind == .array_init { return true }
+	if node.kind != .array_literal { return false }
+	for i in 0 .. node.children_count {
+		if tc.a.child_node(node, i).kind == .prefix && tc.a.child_node(node, i).value == '...' {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_param_update_owns_fields reports whether the struct update `node` copies one of
