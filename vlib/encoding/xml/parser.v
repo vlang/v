@@ -331,7 +331,7 @@ fn parse_element(contents string) !(DTDElement, string) {
 			return error('Element declaration not closed.')
 		}
 
-		definition_string.trim('()').split(',')
+		definition_string.trim('()').split(',').map(it.trim_space())
 	} else {
 		// Invalid definition
 		return error('Invalid element definition: ${definition_string}')
