@@ -65,7 +65,8 @@ fn get_v_build_output(is_verbose bool, is_yes bool, file_path string, user_args 
 			}
 		}
 	}
-	if result.exit_code == 0 {
+	if result.exit_code == 0 && generated_file != '' && os.is_file(generated_file)
+		&& os.is_executable(generated_file) {
 		real_generated_file := os.real_path(generated_file)
 		defer {
 			os.rm(generated_file) or {
@@ -119,7 +120,11 @@ fn main() {
 	}
 
 	user_args := compiler_args.map(os.quoted_path(it)).join(' ')
-	generated_file := vbugreport.output_path(file_path, opts.output)
+	generated_file := if opts.no_executable {
+		''
+	} else {
+		vbugreport.output_path(file_path, opts.output)
+	}
 	build_output := get_v_build_output(is_verbose, is_yes, file_path.clone(), compiler_args,
 		generated_file.clone())
 

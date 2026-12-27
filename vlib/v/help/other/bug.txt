@@ -6,4 +6,8 @@ Usage:
 Options:
   -v  Enable verbosity while gathering various information
   -y  Force the submission of the issue, even if an error occurred
-  -o PATH  Use PATH for the compiled program, its run step and cleanup.
+  -o, -output PATH  Use PATH for the compiled program, its run step and cleanup.
+                    End PATH with a slash to select an output directory.
+  -check, -check-syntax  Check without running or removing an executable.
+  -print-v-files, -print-watched-files, -dump-target
+                    List files or target information without running or removing a program.
