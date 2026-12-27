@@ -89,6 +89,7 @@ fn newer_notification(previous u32, current u32, elapsed time.Duration) bool {
 // notification can replace an incomplete representation.
 struct ObserveDownload {
 mut:
+	acked   bool
 	first   Message
 	request []u8
 	id      u16
@@ -111,6 +112,7 @@ fn (mut state ObserveState) request_next(mut download ObserveDownload, block Blo
 	}
 	request.set_option(Block{ num: block.num + 1, szx: block.szx }.option(opt_block2))
 	download.id = request.message_id
+	download.acked = false
 	download.request = request.encode()!
 	download.retries = 0
 	download.delay = state.options.timeout
@@ -137,7 +139,7 @@ fn observe_loop(mut state ObserveState, handler fn (Message), token []u8, initia
 	mut download := ObserveDownload{}
 	for {
 		if download.id != 0 && time.now() >= download.due {
-			if download.retries >= state.options.max_retransmit {
+			if download.acked || download.retries >= state.options.max_retransmit {
 				download = ObserveDownload{}
 			} else {
 				download.retries++
@@ -160,6 +162,14 @@ fn observe_loop(mut state ObserveState, handler fn (Message), token []u8, initia
 			continue
 		}
 		msg := decode(buf[..n]) or { continue }
+		if msg.msg_type == .ack {
+			if download.id == 0 || msg.message_id != download.id || download.acked { continue }
+			if msg.code == code_empty {
+				download.acked = true
+				download.due = time.now().add(download.delay * 2)
+				continue
+			}
+		}
 		if !is_response(msg.code) || msg.token != token {
 			continue
 		}
@@ -180,16 +190,15 @@ fn observe_loop(mut state ObserveState, handler fn (Message), token []u8, initia
 		stopped := state.stopped
 		state.mu.unlock()
 		if stopped { break }
-		if msg.msg_type == .ack {
-			// Delayed Block2 responses must not terminate the observation.
-			if download.id == 0 || msg.message_id != download.id { continue }
+		// Separate Block2 responses carry a fresh MID and no Observe option.
+		if msg.msg_type == .ack || (msg.option(opt_observe) == none && msg.option(opt_block2) != none) {
+			if download.id == 0 { continue }
 			block := msg.block(opt_block2) or { continue }
 			if msg.code != code_content || !block.is_valid()
 				|| int(block.num) * block.size() != download.first.payload.len
 				|| !valid_block_payload(block, msg.payload.len)
 				|| msg.option(opt_etag) != download.first.option(opt_etag)
 				|| download.first.payload.len + msg.payload.len > 1024 * 1024 {
-				download = ObserveDownload{}
 				continue
 			}
 			download.first.payload << msg.payload
