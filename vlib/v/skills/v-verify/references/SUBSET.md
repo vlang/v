@@ -880,12 +880,15 @@ A custom `reverse()` or `clone()` on a named struct array can return a
 different number of elements. Guard reads with the returned array's length.
 An override on `[]Draft` applies to that alias. In a mixed literal, the first
 element sets the array type. A leading spread of `Entry` values selects the
-built-in methods here even if the spread is empty.
+built-in methods here even if the spread is empty. When an initializer
+changes a local, the verifier can still prove the length of a built-in
+copy without relying on the field values.
 
 ```v compile
 module main
 
 struct Entry {
+mut:
 	id int
 }
 
@@ -899,6 +902,11 @@ fn (items []Draft) clone() []Entry {
 	return []Entry{}
 }
 
+fn next_entry(mut entry Entry) Entry {
+	entry.id = 3
+	return entry
+}
+
 fn main() {
 	entries := [Entry{1}, Draft{2}]
 	back := entries.reverse()
@@ -909,6 +917,11 @@ fn main() {
 	joined := [...entries[..0], Draft{3}, Draft{4}]
 	flipped := joined.reverse()
 	assert flipped[0].id == 4
+
+	mut entry := Entry{2}
+	more := [Entry{1}, next_entry(mut entry)]
+	reversed := more.reverse()
+	assert reversed.len == 2
 
 	items := [Draft{1}, Entry{2}]
 	part := items.reverse()

@@ -617,29 +617,37 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mu
 			// The first element was evaluated; the others are forgotten too.
 			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 			g.escape_value(value, state)
-			if local != '' && value.typ == .record && value.interface_name == '' && children.len <= max_copied_elements
-				&& !g.record_carries_pointers(value.record_name, 0)
-				&& g.stable_record_elements(children, before, state) {
-				// Capture values at construction. Re-evaluating the source at
-				// search time could see later changes to its local variables.
-				values << value
-				for id in children[1..] {
-					values << g.forgotten_value(id, mut state)!
+			if local != '' && value.typ == .record && value.interface_name == '' {
+				// The element type survives even when writes or the size limit
+				// prevent us from saving the fields. Evaluate each element once.
+				element := if node.typ != 0 {
+					g.type_key_at(node, element_type_name(node.typ_text()))
+				} else {
+					g.literal_elements[int(children[0])]
 				}
-				// An explicitly typed fixed literal can omit the postfix !.
-				array := g.unmodeled_array_literal_from(node, fixed || node.typ != 0, []flat.NodeId{}, false, mut state)!
-				if writes == g.memory_writes && values.all(it.typ == .record
+				capture := children.len <= max_copied_elements
+					&& !g.record_carries_pointers(value.record_name, 0)
+					&& g.stable_record_elements(children, before, state)
+				if capture { values << value }
+				for id in children[1..] {
+					item := g.forgotten_value(id, mut state)!
+					if capture { values << item }
+				}
+				array := g.unmodeled_array_literal_from(node, fixed || node.typ != 0,
+					[]flat.NodeId{}, false, mut state)!
+				if capture && writes == g.memory_writes && values.all(it.typ == .record
 					&& it.interface_name == '' && it.record_name == value.record_name) {
 					g.record_arrays['${local} ${array.term}'] = RecordArray{
 						items:   values
-						element: if node.typ != 0 {
-							g.type_key_at(node, element_type_name(node.typ_text()))
-						} else {
-							g.literal_elements[int(children[0])]
-						}
+						element: element
 					}
 				}
-				return array
+				if element == '' || element.starts_with('&')
+					|| g.receiver_owner(element, '') != value.record_name {
+					return array
+				}
+				size := if array.fixed_length >= 0 { children.len.str() } else { '' }
+				return Value{ ...array, type_name: '[${size}]${element}' }
 			}
 			return g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
 				state)
@@ -1071,6 +1079,12 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 	}
 	writes := g.memory_writes
 	start, length, known, low := g.slice_range(node, value, mut state)!
+	// A fixed array slice dispatches methods on the dynamic array type.
+	type_name := if value.fixed_length >= 0 && value.type_name != '' {
+		value.type_name.replace_once('[${value.fixed_length}]', '[]')
+	} else {
+		value.type_name
+	}
 	stable := (value.fixed_length >= 0 || cloning) && writes == g.memory_writes
 		&& !g.a.children_of(node)[1..].any(g.may_write(it))
 	records := if stable && local != '' && value.element_type == .opaque {
@@ -1108,6 +1122,7 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 			...value
 			term:         term
 			length:       count
+			type_name:    type_name
 			fixed_length: -1
 		}
 	}
@@ -1124,6 +1139,7 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 		...value
 		term:         term
 		length:       length
+		type_name:    type_name
 		fixed_length: -1
 	}
 }

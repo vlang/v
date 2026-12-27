@@ -1845,6 +1845,12 @@ the element type even when it contributes no elements. An explicit fixed
 array type takes precedence. Fixed array slices and built-in copies keep
 the element type. If the type is ambiguous, the call can remain unknown.
 
+For an immutable local initialized with an array of structs, the verifier
+can use the element type even when it cannot save the fields. For example,
+if an initializer changes a local or the array exceeds 16 elements, a
+built-in copy still has the source length. A custom copy still needs its
+own length check. Neither case implies a particular field value.
+
 A spread such as `joined := [a, ...items, b]` copies the elements of `items`
 into a new array. Changing the source later leaves the copied fields unchanged.
 The verifier can combine multiple tracked arrays and checked slices. In
