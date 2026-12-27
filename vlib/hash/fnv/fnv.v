@@ -21,6 +21,7 @@ pub fn new32a() u32 {
 }
 
 // write32 updates h with data using FNV-1.
+@[ignore_overflow]
 pub fn write32(h u32, data []u8) u32 {
 	mut x := h
 	for b in data {
@@ -62,6 +63,7 @@ pub fn new64a() u64 {
 }
 
 // write64 updates h with data using FNV-1.
+@[ignore_overflow]
 pub fn write64(h u64, data []u8) u64 {
 	mut x := h
 	for b in data {
@@ -72,6 +74,7 @@ pub fn write64(h u64, data []u8) u64 {
 }
 
 // write64a updates h with data using FNV-1a.
+@[ignore_overflow]
 pub fn write64a(h u64, data []u8) u64 {
 	mut x := h
 	for b in data {
