@@ -122,6 +122,9 @@ For example, `[...[]Draft{}, Entry{1}].clone()` uses the method on `[]Draft`.
 A slice of a fixed struct array uses the dynamic array's copy methods.
 For example, `items[..].reverse()` on a `[2]Draft` uses the method on
 `[]Draft`, including when the slice is followed by another slice.
+Chained copies use the result type of each call. For example, if a custom
+`reverse()` returns `[]Entry`, then `items.reverse().clone()` calls
+`clone()` on `[]Entry`.
 For immutable locals, a known struct element type still selects the copy
 method when an initializer writes to a local or the literal exceeds 16
 elements. Built-in copies preserve the length even when fields are unknown.

@@ -1850,6 +1850,12 @@ example, `[Entry{1}, Draft{2}].reverse()` uses the method on `[]Entry`,
 while `[...[]Draft{}, Entry{2}].clone()` uses the method on `[]Draft`.
 The empty spread determines the element type before any elements are copied.
 
+In a chain such as `items.reverse().clone()`, the return type of
+`reverse()` selects the next method. Built-in copies preserve the element
+type. If a custom `reverse()` on `[]Draft` returns `[]Entry`, the next call
+uses `clone()` on `[]Entry`. Check the final result's length before reading
+an element when a custom method can change the length.
+
 For an immutable local initialized with an array of structs, the verifier
 can use the element type even when it cannot save the fields. For example,
 if an initializer changes a local or the array exceeds 16 elements, a

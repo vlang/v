@@ -1860,6 +1860,10 @@ fn (g &Generator) is_spread_receiver(receiver &flat.Node) bool {
 	if is_plain_slice(receiver) {
 		return g.is_spread_receiver(g.a.child_node(receiver, 0))
 	}
+	if g.is_array_copy_call(receiver) {
+		callee := g.a.child_node(receiver, 0)
+		return g.is_spread_receiver(g.a.child_node(callee, 0))
+	}
 	return receiver.kind == .array_literal && g.a.children_of(receiver).any(g.is_spread(it))
 }
 
@@ -1868,6 +1872,20 @@ fn (g &Generator) is_spread_receiver(receiver &flat.Node) bool {
 fn (g &Generator) array_copy_element(receiver &flat.Node, allow_fixed bool, state State) ?string {
 	if is_plain_slice(receiver) {
 		return g.array_copy_element(g.a.child_node(receiver, 0), true, state)
+	}
+	if g.is_array_copy_call(receiver) {
+		// A built-in copy keeps its element type. An override can return
+		// a different array, so resolve the next call at its declaration.
+		callee := g.a.child_node(receiver, 0)
+		if g.alias_defines_method(callee.value) { return none }
+		element := g.array_copy_element(g.a.child_node(callee, 0), false, state) or { return none }
+		target := g.array_copy_target(element, callee.value) or { return none }
+		if target == '' { return element }
+		signature := g.signatures[target]
+		if signature.ambiguous || signature.result_unknown || !signature.result.starts_with('[]') {
+			return none
+		}
+		return g.type_key_at(g.a.node(signature.decl), signature.result[2..])
 	}
 	if allow_fixed && g.is_fixed_literal(receiver) {
 		return g.record_literal_element(g.a.child_node(receiver, 0))
@@ -1914,6 +1932,10 @@ fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state 
 	if g.alias_defines_method(method) { return none }
 	if !g.array_overrides_method(method) { return '' }
 	element := g.array_copy_element(receiver, false, state) or { return none }
+	return g.array_copy_target(element, method)
+}
+
+fn (g &Generator) array_copy_target(element string, method string) ?string {
 	layout := g.receiver_owner(element, '')
 	if element.starts_with('&') || layout !in g.structs || layout in g.interfaces { return none }
 	mut target := ''

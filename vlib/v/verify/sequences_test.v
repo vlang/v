@@ -2001,6 +2001,70 @@ fn bounds() {
 	}
 }
 
+fn test_chained_struct_array_copies_use_each_methods_result_type() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+type Draft = Item
+type Revision = Item
+fn (a []Draft) clone() []Item { return []Item{} }
+fn (a []Revision) reverse() []Draft { return [Draft{9}] }
+fn copies(i int) {
+	if i < 0 || i > 1 { return }
+	a := [Item{1}, Item{2}, Item{3}]
+	b := a.reverse()[i..].clone().reverse()
+	assert b.first().x == 1
+	assert b.last().x == a[2-i].x
+	c := [...a.clone(), Draft{4}].reverse()
+	assert c.first().x == 4
+}
+fn guarded(a []Revision) {
+	b := a.reverse().clone()
+	assert b.len >= 0
+	if b.len > 0 { _ = b.first() }
+}
+fn changed() {
+	a := [Revision{1}]
+	b := a.reverse().clone()
+	_ = b.last()
+}
+fn inner() {
+	a := [Draft{1}]
+	b := a.clone().reverse()
+	_ = b.first()
+}
+fn outer() {
+	a := [Draft{1}]
+	b := [...a, Item{2}].reverse()[1..].clone()
+	_ = b.last()
+}
+fn bounds() {
+	a := [Item{1}]
+	b := a.clone()[..2].reverse()
+	_ = b.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('chained_copies.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['copies', 'guarded'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion')), name
+		}
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds slice bounds are in range', 'changed array is not empty',
+			'inner array is not empty', 'outer array is not empty'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
