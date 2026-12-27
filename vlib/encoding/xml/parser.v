@@ -251,25 +251,31 @@ fn decode_entity_value(value string) !string {
 }
 
 fn parse_entity(contents string, max_value_size int) !(DTDEntity, string) {
-	// We find the nearest '>' to the start of the ENTITY
-	entity_end := contents.index('>') or { return error('Entity declaration not closed.') }
-	entity_contents := contents[entity_len..entity_end]
-
-	name := entity_contents.trim_left(' \t\n').all_before(' ')
-	if name == '' {
+	// Only a closing delimiter outside the replacement text ends the declaration.
+	text := contents[entity_len..].trim_left(' \t\r\n')
+	mut end := 0
+	for end < text.len && text[end] !in [` `, `\t`, `\r`, `\n`, `>`] {
+		end++
+	}
+	if end == 0 {
 		return error('Entity is missing name.')
 	}
-	value := entity_contents.all_after_first(name).trim_space().trim('"\'')
-	if value.len == 0 {
-		return error('Entity is missing value.')
+	name := text[..end]
+	literal, rest := parse_doctype_literal(text[end..]) or {
+		return error('Entity requires a quoted value.')
 	}
+	remaining := rest.trim_left(' \t\r\n')
+	if !remaining.starts_with('>') {
+		return error('Entity declaration not closed.')
+	}
+	value := literal[1..literal.len - 1]
 	if value.len > max_value_size {
 		return error('XML entity "${name}" value exceeds the maximum size of ${max_value_size} bytes.')
 	}
 
 	// TODO: Add support for SYSTEM and PUBLIC entities
 
-	return DTDEntity{name, value}, contents[entity_end + 1..]
+	return DTDEntity{name, value}, remaining[1..]
 }
 
 fn parse_element(contents string) !(DTDElement, string) {
