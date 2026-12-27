@@ -101,6 +101,7 @@ pub struct FlagParser {
 mut:
 	value_errors []&InvalidFlagValueError // invalid flag values, like `--n abc` for an int flag; reported by finalize()
 	stopped_args []string
+	before_long  []bool // args immediately preceding a removed long option
 pub:
 	original_args      []string // the original arguments to be parsed
 	idx_dashdash       int      // the index of a `--`, -1 if there is not any
@@ -140,6 +141,7 @@ fn (mut f FlagParser) free() {
 		}
 		f.flags.free()
 		f.stopped_args.free()
+		f.before_long.free()
 		//
 		f.application_name.free()
 		f.application_version.free()
@@ -215,7 +217,7 @@ pub fn (mut fs FlagParser) description(desc string) {
 // In most cases you do not need it for flag parsing.
 // This method, allows you to use `mut fp := flag.new_flag_parser(arguments())` directly.
 pub fn (mut fs FlagParser) skip_executable() {
-	fs.args.delete(0)
+	fs.delete_arg(0)
 }
 
 // allow_unknown_args - call this method, if your program has sub commands, that have their own arguments.
@@ -252,6 +254,7 @@ pub fn (mut fs FlagParser) stop_on_first_non_flag(value_flags ...string) {
 	}
 	fs.stopped_args = fs.args[i..].clone()
 	fs.args = fs.args[..i].clone()
+	fs.before_long.trim(i)
 }
 
 // private helper to register a flag.
@@ -467,6 +470,29 @@ fn (mut fs FlagParser) string_flag(name string, abbr u8, usage string, c FlagCon
 	return parsed.last()
 }
 
+// delete_arg keeps a removed long option from making two unrelated arguments
+// adjacent for a getter that runs later.
+fn (mut fs FlagParser) delete_arg(i int) {
+	if fs.before_long.len != fs.args.len {
+		fs.before_long.clear()
+	}
+	if i > 0 && fs.args[i].starts_with('--') {
+		if fs.before_long.len == 0 {
+			fs.before_long = []bool{len: fs.args.len}
+		}
+		fs.before_long[i - 1] = true
+	}
+	if fs.before_long.len > 0 {
+		fs.before_long.delete(i)
+	}
+	fs.args.delete(i)
+}
+
+fn (fs &FlagParser) has_value_after(i int) bool {
+	return i + 1 < fs.args.len && !fs.args[i + 1].starts_with('--')
+		&& (fs.before_long.len != fs.args.len || !fs.before_long[i])
+}
+
 // private: general parsing a single argument
 // - search args for existence
 // if true
@@ -498,7 +524,7 @@ fn (mut fs FlagParser) parse_value(longhand string, shorthand u8) []string {
 		}
 		if (arg.len == 2 && arg[0] == `-` && arg[1] == shorthand) || arg == full {
 			to_delete << i
-			if i + 1 >= fs.args.len || fs.args[i + 1].starts_with('--') {
+			if !fs.has_value_after(i) {
 				fs.value_errors << &InvalidFlagValueError{
 					flag:    arg
 					missing: true
@@ -519,7 +545,7 @@ fn (mut fs FlagParser) parse_value(longhand string, shorthand u8) []string {
 	}
 	for i, del in to_delete {
 		// i entries are deleted so it's shifted left i times.
-		fs.args.delete(del - i)
+		fs.delete_arg(del - i)
 	}
 	return found_entries
 }
@@ -543,19 +569,19 @@ fn (mut fs FlagParser) parse_bool_value(longhand string, shorthand u8) []string 
 			continue
 		}
 		if (arg.len == 2 && arg[1] == shorthand) || arg == full {
-			if fs.args.len > i + 1 && fs.args[i + 1] in ['true', 'false'] {
+			if fs.has_value_after(i) && fs.args[i + 1] in ['true', 'false'] {
 				values << fs.args[i + 1]
-				fs.args.delete(i + 1)
+				fs.delete_arg(i + 1)
 			} else {
 				values << 'true'
 			}
-			fs.args.delete(i)
+			fs.delete_arg(i)
 			continue
 		}
 		if arg.len > full.len && arg[..full.len + 1] == '${full}=' {
 			// Flag abc=true; an empty value, `--abc=`, is rejected by bool_flag
 			values << arg[full.len + 1..]
-			fs.args.delete(i)
+			fs.delete_arg(i)
 			continue
 		}
 		if arg.len > 1 && arg[1] != `-` {
@@ -573,7 +599,7 @@ fn (mut fs FlagParser) parse_bool_value(longhand string, shorthand u8) []string 
 				rest := arg.replace(shorthand.ascii_str(), '') // -abc -> -bc
 				if rest == '-' {
 					// the cluster only repeated this flag, e.g. `-vv`
-					fs.args.delete(i)
+					fs.delete_arg(i)
 					continue
 				}
 				fs.args[i] = rest

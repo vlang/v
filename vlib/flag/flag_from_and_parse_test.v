@@ -1290,3 +1290,34 @@ fn test_finalize_keeps_positional_arguments_and_permitted_flags() {
 	allowed.allow_unknown_args()
 	assert allowed.finalize()! == ['-xyz']
 }
+
+fn test_missing_value_before_long_flag_is_independent_of_registration_order() {
+	for verbose_first in [true, false] {
+		mut fp := flag.new_flag_parser(['--output', '--verbose', 'file'])
+		if verbose_first {
+			assert fp.bool('verbose', 0, false, '')
+		}
+		assert fp.string('output', 0, 'stdout', '') == 'stdout'
+		if !verbose_first {
+			assert fp.bool('verbose', 0, false, '')
+		}
+		assert fp.args == ['file']
+		assert finalize_error(mut fp) == 'Missing value for flag `--output`'
+	}
+}
+
+fn test_missing_value_before_already_consumed_long_option() {
+	mut fp := flag.new_flag_parser(['tool', '-o', '--port', '80', 'file'])
+	fp.skip_executable()
+	assert fp.int('port', 0, 0, '') == 80
+	assert fp.string('output', `o`, 'stdout', '') == 'stdout'
+	assert fp.args == ['file']
+	assert finalize_error(mut fp) == 'Missing value for flag `-o`'
+}
+
+fn test_bool_does_not_take_a_value_across_a_removed_long_flag() {
+	mut fp := flag.new_flag_parser(['--verbose', '--port=80', 'false'])
+	assert fp.int('port', 0, 0, '') == 80
+	assert fp.bool('verbose', 0, false, '')
+	assert fp.finalize()! == ['false']
+}
