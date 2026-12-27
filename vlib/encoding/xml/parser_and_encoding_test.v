@@ -1250,6 +1250,7 @@ fn test_entity_literal_boundaries() ! {
 }
 
 fn test_hyphenated_dtd_element_names() ! {
+	assert parse_error('<!DOCTYPE r [<!ELEMENT -bad (#PCDATA)>]><r/>').contains('hyphen')
 	doc := XMLDocument.from_string('<!DOCTYPE my-root [<!ELEMENT my-root (my-child)><!ELEMENT my-child\r(#PCDATA)>]><my-root><my-child/></my-root>')!
 	doc.validate()!
 }
