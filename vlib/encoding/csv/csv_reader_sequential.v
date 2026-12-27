@@ -202,7 +202,13 @@ enum SequentialReadingState as u16 {
 	newline
 }
 
-// get_next_row reads a record, preserving line breaks inside quoted fields.
+fn (mut cr SequentialReader) take_cell() string {
+	value := if cr.ch_buf.len == 0 { cr.empty_cell } else { cr.ch_buf.bytestr() }
+	cr.ch_buf.clear()
+	return value
+}
+
+// get_next_row reads a record, preserving quoted line breaks and decoding doubled quotes.
 pub fn (mut cr SequentialReader) get_next_row() ![]string {
 	mut row_res := []string{}
 	// clear the cell buffer
@@ -276,31 +282,23 @@ pub fn (mut cr SequentialReader) get_next_row() ![]string {
 
 			if state == .quote {
 				if ch == cr.quote {
-					// must be optimized
-					cr.ch_buf << 0
-					row_res << if (cr.ch_buf.len - 1) == 0 {
-						cr.empty_cell
-					} else {
-						(tos(cr.ch_buf.data, cr.ch_buf.len - 1).clone())
-					}
-					cr.ch_buf.clear()
-
 					state = .after_quote
-					cr.col_count++
-					i++
-					continue
-				} else { // normal char inside a quote inside a cell
+				} else {
 					cr.ch_buf << ch
 				}
-			}
-
-			if state == .after_quote {
-				if ch == cr.separator {
+			} else if state == .after_quote {
+				if ch == cr.quote {
+					// The pair may straddle a file buffer boundary.
+					cr.ch_buf << ch
+					state = .quote
+				} else if ch == cr.separator {
+					row_res << cr.take_cell()
 					state = .cell
 				} else if ch == cr.end_line {
+					row_res << cr.take_cell()
+					state = .newline
 					cr.row_count++
 					cr.col_count = 0
-					cr.ch_buf.clear()
 					i += cr.end_line_len - 1
 					break
 				}
@@ -311,6 +309,9 @@ pub fn (mut cr SequentialReader) get_next_row() ![]string {
 	}
 	if state == .quote {
 		return error('ERROR: quote not closed at row ${cr.row_count} after column ${cr.col_count}!')
+	}
+	if state == .after_quote {
+		row_res << cr.take_cell()
 	}
 	cr.start_index = i
 	return row_res
