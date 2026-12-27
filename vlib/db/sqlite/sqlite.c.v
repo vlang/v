@@ -449,18 +449,51 @@ pub fn (db &DB) exec_map(query string) ![]map[string]string {
 
 fn C.sqlite3_memory_used() i64
 
-// exec executes the query on the given `db`, and returns an array of all the results, or an error on failure
+// SQLite reports the tail after the first full statement, including trigger bodies.
+// Do not prepare a second statement just to validate it, since some pragmas run at prepare time.
+fn has_sql_after_statement(tail string) bool {
+	mut i := 0
+	for i < tail.len {
+		if tail[i] in [` `, `\t`, `\n`, `\r`, `\f`, `;`] {
+			i++
+		} else if tail[i] == `-` && i + 1 < tail.len && tail[i + 1] == `-` {
+			for i < tail.len && tail[i] != `\n` { i++ }
+		} else if tail[i] == `/` && i + 1 < tail.len && tail[i + 1] == `*` {
+			i += 2
+			for i + 1 < tail.len && !(tail[i] == `*` && tail[i + 1] == `/`) { i++ }
+			if i + 1 >= tail.len { return false }
+			i += 2
+		} else {
+			return true
+		}
+	}
+	return false
+}
+
+// exec executes one SQL statement and returns its rows. Additional statements are rejected
+// before stepping the first statement. Trailing comments and empty statements are allowed.
 pub fn (db &DB) exec(query string) ![]Row {
 	$if trace_sqlite ? {
 		eprintln('> exec query: "${query}"')
 	}
 	stmt := &C.sqlite3_stmt(nil)
-	mut code := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, 0)
+	tail := &char(nil)
+	code := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, &tail)
 	if code != sqlite_ok {
 		return db.error_message(code, query)
 	}
 	defer {
 		C.sqlite3_finalize(stmt)
+	}
+	if tail != nil {
+		// SQLite points tail into the input buffer, which remains alive throughout exec.
+		offset := int(uint(tail) - uint(query.str))
+		if offset < query.len && has_sql_after_statement(query[offset..]) {
+			return &SQLError{
+				msg:  'exec accepts a single SQL statement'
+				code: sqlite_error
+			}
+		}
 	}
 	if stmt == nil {
 		// an empty or comment-only query compiles to no statement, and stepping it is a misuse
