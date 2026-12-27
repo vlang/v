@@ -360,6 +360,8 @@ mut:
 	selective_imports map[string]map[string]string
 	// Constants of every module, for `mod.NAME` of an imported module.
 	module_constants map[string]map[string]flat.NodeId
+	// Initializer kinds from signature-only builtin files, for float inference.
+	builtin_initializers map[string]flat.NodeKind
 	// Declared module names of selected files for generated tests.
 	replay_modules map[string]string
 	// `__global` declarations by module and name.

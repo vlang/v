@@ -418,8 +418,22 @@ fn test_imported_alias_comparison_uses_caller_scope_after_rounding() ! {
 			file:            'builtin/hidden.v'
 			module_name:     'builtin'
 			signatures_only: true
+			source:          r'module builtin
+const hidden = 0.8
+const count = 24
+const whole = 0.8
+const computed = 0.2 + 0.6
+const repeated = 0.8
+$if extra ? {
+	const conditional = 0.8
+}'
+		},
+		SourceFile{
+			file:            'builtin/other.v'
+			module_name:     'builtin'
+			signatures_only: true
 			source:          'module builtin
-const hidden = 0.8'
+const repeated = 0.8'
 		},
 		SourceFile{
 			file:          'amounts/values.v'
@@ -434,7 +448,16 @@ pub const decimal = rate
 const whole = 0.1
 pub const integer_copy = whole
 const hidden = 0.1
-pub const indirect = hidden'
+pub const indirect = hidden
+const count = 0.1
+pub const counted = count
+pub const mixed = count + 0.0
+const computed = 0.1
+pub const expression = computed
+const repeated = 0.1
+pub const duplicate = repeated
+const conditional = 0.1
+pub const optional = conditional'
 		},
 		SourceFile{
 			file:        'main.v'
@@ -458,15 +481,34 @@ fn compare(x f32) {
 	assert x + a.copied == f64(f32(0.2))
 	assert x + a.copied != f64(x) + 0.1
 }
+fn builtin_literals() {
+	x := f32(0.1)
+	assert x + a.indirect == 0.2
+	assert 0.2 == a.indirect + x
+	assert x + a.counted > 0.2
+	narrow := x + a.indirect
+	wide := x + a.counted
+	mixed := x + a.mixed
+	assert mixed == 0.2
+	assert mixed > f64(0.2)
+	assert narrow == 0.2
+	assert wide > 0.2
+}
+fn unavailable() {
+	x := f32(0.1)
+	assert x + a.expression == 0.2
+	assert x + a.duplicate == 0.2
+	assert x + a.optional == 0.2
+}
 fn wrong_scope() {
 	x := f32(0.1)
 	assert x + a.copied == 0.2
 }
-fn unknown_builtin() {
+fn wrong_builtin() {
 	x := f32(0.1)
 	assert x + a.indirect > 0.2
 }
-fn unknown_storage() {
+fn wrong_storage() {
 	x := f32(0.1)
 	sum := x + a.indirect
 	assert sum > 0.2
@@ -478,7 +520,11 @@ fn unknown_storage() {
 		assert program.skipped.len == 0, program.skipped.str()
 		statuses := pseudo_statuses(program, 'compare', config)!
 		assert statuses.len == 8 && statuses.all(it == .proved), statuses.str()
-		for name in ['wrong_scope', 'unknown_builtin', 'unknown_storage'] {
+		literals := pseudo_statuses(program, 'builtin_literals', config)!
+		assert literals.len == 7 && literals.all(it == .proved), literals.str()
+		unavailable := pseudo_statuses(program, 'unavailable', config)!
+		assert unavailable.len == 3 && unavailable.all(it == .disproved), unavailable.str()
+		for name in ['wrong_scope', 'wrong_builtin', 'wrong_storage'] {
 			assert pseudo_statuses(program, name, config)! == [.disproved], name
 		}
 	}
