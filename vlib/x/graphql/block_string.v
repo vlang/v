@@ -54,7 +54,7 @@ fn leading_whitespace(str string) int {
 	return counter
 }
 
-// Check if a string is printable as a block string.
+// is_printable_as_block_string checks if a string is printable as a block string.
 pub fn is_printable_as_block_string(value string) bool {
 	if value == '' {
 		return true // empty string is printable
@@ -83,10 +83,10 @@ pub fn is_printable_as_block_string(value string) bool {
 				has_indent = false
 			}
 			9, 32 {
-				has_indent = is_empty_line
+				has_indent = has_indent || is_empty_line
 			}
 			else {
-				has_common_indent = has_indent
+				has_common_indent = has_common_indent && has_indent
 				is_empty_line = false
 			}
 		}
