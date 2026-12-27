@@ -90,7 +90,52 @@ fn (mut p BlockParser) parse() &Node {
 			doc.append_child(fn_node)
 		}
 	}
+	if p.opts.parser_opts.auto_heading_id {
+		mut used := map[string]int{}
+		p.assign_heading_ids(mut doc, mut used)
+	}
 	return doc
+}
+
+// Wait for all link definitions and share IDs across nested block containers.
+fn (p &BlockParser) assign_heading_ids(mut node Node, mut used map[string]int) {
+	if node.kind != .heading {
+		for mut child in node.children {
+			p.assign_heading_ids(mut child, mut used)
+		}
+		return
+	}
+	inlines := parse_inline(node.literal, p.opts, p.ref_map)
+	mut text := strings.new_builder(node.literal.len)
+	p.append_heading_text(inlines, mut text)
+	base := heading_id_from_text(text.str())
+	if base == '' {
+		return
+	}
+	mut id := base
+	mut suffix := used[base]
+	for (id in used) {
+		suffix++
+		id = '${base}-${suffix}'
+	}
+	used[base] = suffix
+	used[id] = 0
+	node.id = id
+}
+
+fn (p &BlockParser) append_heading_text(nodes []&Node, mut text strings.Builder) {
+	for node in nodes {
+		match node.kind {
+			.text, .code_span, .autolink { text.write_string(node.literal) }
+			.soft_break, .hard_break { text.write_u8(` `) }
+			.footnote_ref {
+				if node.fn_label !in p.fn_defs {
+					text.write_string('[^${node.fn_label}]')
+				}
+			}
+			else { p.append_heading_text(node.children, mut text) }
+		}
+	}
 }
 
 // parse_blocks fills parent with block-level children parsed from p.lines[p.pos..].
@@ -250,9 +295,6 @@ fn (mut p BlockParser) try_atx_heading(line string) ?&Node {
 	mut node := new_node(.heading)
 	node.level = level
 	node.literal = content
-	if p.opts.parser_opts.auto_heading_id {
-		node.id = heading_id_from_text(content)
-	}
 	return node
 }
 
@@ -1644,9 +1686,6 @@ fn (mut p BlockParser) parse_paragraph(indent int) &Node {
 				mut node := new_node(.heading)
 				node.level = level
 				node.literal = content
-				if p.opts.parser_opts.auto_heading_id {
-					node.id = heading_id_from_text(content)
-				}
 				p.pos++
 				return node
 			}
