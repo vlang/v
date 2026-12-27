@@ -28114,11 +28114,17 @@ fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read 
 	if budget < 0 || depth > 128 { return false }
 	node := tc.a.node(id)
 	mut allow := read
+	if read {
+		if test := tc.ownership_membership_test(id) {
+			return tc.ownership_loan_uses_safe(test.container, name, true, inspect_method, scan, depth + 1, mut budget)
+				&& tc.ownership_loan_uses_safe(test.value, name, true, inspect_method, scan, depth + 1, mut budget)
+		}
+	}
 	match node.kind {
 		.goto_stmt, .asm_stmt { return false }
 		.ident, .param { return read || node.value != name }
 		.expr_stmt, .selector, .paren, .assert_stmt, .block, .if_expr, .match_branch, .match_stmt {}
-		.prefix { allow = read && node.op == .mul }
+		.prefix { allow = read && (node.op == .mul || (tc.autofree_mode && node.op == .not)) }
 		.for_in_stmt {
 			// A `for ... in &container` borrow lasts only for the loop, so reading the
 			// container in the header cannot extend a loan past the loop, as long as
@@ -28158,7 +28164,10 @@ fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read 
 				return true
 			}
 		}
-		.infix { allow = read && node.op in [.eq, .ne] }
+		.infix {
+			allow = read && (node.op in [.eq, .ne]
+				|| (tc.autofree_mode && node.op in [.lt, .gt, .le, .ge, .logical_or, .logical_and]))
+		}
 		.is_expr { allow = read && scan.loan }
 		.decl_assign {
 			allow = read && scan.loan && node.children_count == 2 && node.value != 'static'
