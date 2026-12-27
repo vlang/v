@@ -20562,19 +20562,27 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		field_type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
 		field_type_text := flat.source_type_name(field_type_id)
 		clean_field_type_id := trimmed_source_type_id(field_type_id)
-		if flat.source_type_shape(clean_field_type_id).has(.leading_bracket) {
-			syntax := flat.source_type_syntax(clean_field_type_id)
-			if syntax.bracket_closed() && syntax.bracket_inner() != 0 {
-				bound := flat.source_type_syntax(syntax.bracket_inner())
-				if bound.dollar_prefix() && !bound.define_prefix() {
-					tc.record_error_at(.assignment_mismatch, 'only \$d() is supported as fixed array size quantifier at compile time', field_id, tc.fixed_array_bound_pos(*field, flat.source_type_name(syntax.bracket_inner())))
+		mut dimension := clean_field_type_id
+		for flat.source_type_shape(dimension).has(.leading_bracket) {
+			syntax := flat.source_type_syntax(dimension)
+			if !syntax.bracket_closed() {
+				break
+			}
+			bound_id := syntax.bracket_inner()
+			if bound_id != 0 {
+				bound := flat.source_type_syntax(bound_id)
+				if dimension == clean_field_type_id && bound.dollar_prefix() && !bound.define_prefix() {
+					tc.record_error_at(.assignment_mismatch, 'only \$d() is supported as fixed array size quantifier at compile time', field_id, tc.fixed_array_bound_pos(*field, flat.source_type_name(bound_id)))
+					break
 				} else if bound.named_type() {
-					name := flat.source_type_name(syntax.bracket_inner())
-					if message := tc.fixed_array_bound_type_diagnostic(name, syntax.bracket_inner()) {
-						tc.record_error_at(.assignment_mismatch, message, field_id, tc.fixed_array_bound_pos(*field, name))
+					name := flat.source_type_name(bound_id)
+					if message := tc.fixed_array_bound_type_diagnostic(name, bound_id) {
+						tc.record_error_at(.assignment_mismatch, message, field_id, tc.source_part_pos(field.pos, '[', name))
+						break
 					}
 				}
 			}
+			dimension = syntax.bracket_suffix()
 		}
 		field_type_raw := tc.parse_type(field_type_id)
 		field_type := unalias_type(field_type_raw)

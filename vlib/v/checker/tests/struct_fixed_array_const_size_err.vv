@@ -2,6 +2,7 @@ const size = 'abc'
 
 struct Aa {
 	x [size]int
+	y [2][size]int
 }
 
 fn main() {

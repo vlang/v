@@ -3,5 +3,12 @@ vlib/v/checker/tests/struct_fixed_array_const_size_err.vv:4:5: error: only integ
     3 | struct Aa {
     4 |     x [size]int
       |        ~~~~
-    5 | }
-    6 |
+    5 |     y [2][size]int
+    6 | }
+vlib/v/checker/tests/struct_fixed_array_const_size_err.vv:5:8: error: only integer types are allowed
+    3 | struct Aa {
+    4 |     x [size]int
+    5 |     y [2][size]int
+      |           ~~~~
+    6 | }
+    7 |
