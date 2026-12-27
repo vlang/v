@@ -47,8 +47,6 @@ mut:
 	masking_key [4]u8  // all frames from client to server is masked with this key
 }
 
-const invalid_close_codes = [999, 1004, 1005, 1006, 1014, 1015, 1016, 1100, 2000, 2999, 5000, 65536]
-
 // validate_client validates client frame rules from RFC6455
 pub fn (mut ws Client) validate_frame(frame &Frame) ! {
 	if frame.rsv1 || frame.rsv2 || frame.rsv3 {

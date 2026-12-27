@@ -62,8 +62,9 @@ local machine only. The host must be an address of the server's family (`'::1'` 
 
 ## Owning a client connection
 
-Each connection emits one close event. A peer's close code and reason are preserved;
-an unexpected read failure without a close frame reports 1006 (abnormal closure),
+Each connection emits one close event. The listener preserves a peer's valid close code
+and reason. It accepts 1000–1003, 1007–1014 and 3000–4999. Other received codes cause
+a protocol error (1002). An unexpected read failure without a close frame reports 1006,
 which is never sent as a close frame.
 
 When `listen()` is running, `close()` sends the closing frame and shuts down the TCP
