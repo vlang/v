@@ -1,22 +1,31 @@
 module xml
 
+// Check membership only. Sequence order and occurrence counts are not enforced.
+fn (model DTDElement) allows_child(name string) bool {
+	for group in model.definition {
+		for part in group.split('|') {
+			if part.trim(' ()\t\r\n?*+') == name { return true }
+		}
+	}
+	return false
+}
+
 fn (node XMLNode) validate(elements map[string]DTDElement) !XMLNode {
 	mut children := []XMLNodeContents{cap: node.children.len}
 
-	valid_elements := elements[node.name].definition
-	mut validate_node_children := node.name in elements
-
-	// Check if the node will match everything
-	if valid_elements.len == 1 && valid_elements[0] == '#PCDATA' {
-		validate_node_children = false
+	model := elements[node.name]
+	if model.keyword == 'EMPTY' && node.children.len > 0 {
+		return error('Element ${node.name} must be empty')
 	}
+	validate_node_children := node.name in elements && model.keyword != 'ANY'
+		&& model.definition != ['#PCDATA']
 
 	for child in node.children {
 		match child {
 			XMLNode {
 				if validate_node_children {
 					name := child.name
-					if name !in valid_elements {
+					if !model.allows_child(name) {
 						return error('Invalid child element ${name} for ${node.name}')
 					}
 				}
