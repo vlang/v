@@ -958,7 +958,7 @@ fn test_405_combines_root_handlers_and_the_index_alias() {
 	// Empty paths can reach the selector, but are not valid HTTP request URIs.
 	app := MethodApp{}
 	routes := generate_routes[MethodApp, MethodContext](&app) or { panic(err) }
-	selected := select_route_ignoring_method(&routes, '', 'localhost') or { panic('missing route') }
+	selected := select_route_ignoring_method(&routes, urllib.URL{ path: '' }, 'localhost') or { panic('missing route') }
 	assert allowed_methods_for_route(&routes, selected, '', 'localhost') == [
 		http.Method.get,
 		.post,
@@ -983,14 +983,14 @@ fn test_405_keeps_first_matching_resource_and_host_fallbacks() {
 	insert_route_metadata(mut routes, 'literal', ['/items/fixed', 'put'], [], [], unsafe { nil }) or { panic(err) }
 	insert_route_metadata(mut routes, 'other_parameter', ['/items/:name', 'post', 'host: example.test'], [], [], unsafe { nil }) or { panic(err) }
 	insert_route_metadata(mut routes, 'fallback', ['/items/:value', 'delete'], [], [], unsafe { nil }) or { panic(err) }
-	selected := select_route_ignoring_method(&routes, '/items/fixed', 'example.test') or { panic('missing route') }
+	selected := select_route_ignoring_method(&routes, urllib.URL{ path: '/items/fixed' }, 'example.test') or { panic('missing route') }
 	assert selected.name == 'parameter'
 	assert allowed_methods_for_route(&routes, selected, '/items/fixed', 'example.test') == [
 		http.Method.get,
 		.post,
 		.delete,
 	]
-	other := select_route_ignoring_method(&routes, '/items/fixed', 'other.test') or { panic('missing route') }
+	other := select_route_ignoring_method(&routes, urllib.URL{ path: '/items/fixed' }, 'other.test') or { panic('missing route') }
 	assert other.name == 'literal'
 	assert allowed_methods_for_route(&routes, other, '/items/fixed', 'other.test') == [http.Method.put]
 }
@@ -1001,13 +1001,13 @@ fn test_405_keeps_variadic_specificity_and_non_variadic_precedence() {
 	insert_route_metadata(mut routes, 'api', ['/api/:path...', 'get'], [], [], unsafe { nil }) or { panic(err) }
 	insert_route_metadata(mut routes, 'api_post', ['/api/:other...', 'post'], [], [], unsafe { nil }) or { panic(err) }
 	insert_route_metadata(mut routes, 'item', ['/api/items/:id', 'patch'], [], [], unsafe { nil }) or { panic(err) }
-	selected := select_route_ignoring_method(&routes, '/api/other/path', '') or { panic('missing route') }
+	selected := select_route_ignoring_method(&routes, urllib.URL{ path: '/api/other/path' }, '') or { panic('missing route') }
 	assert selected.name == 'api'
 	assert allowed_methods_for_route(&routes, selected, '/api/other/path', '') == [
 		http.Method.get,
 		.post,
 	]
-	item := select_route_ignoring_method(&routes, '/api/items/1', '') or { panic('missing route') }
+	item := select_route_ignoring_method(&routes, urllib.URL{ path: '/api/items/1' }, '') or { panic('missing route') }
 	assert item.name == 'item'
 	assert allowed_methods_for_route(&routes, item, '/api/items/1', '') == [http.Method.patch]
 }
@@ -1043,6 +1043,16 @@ fn (app &UrlApp) user(mut ctx UrlContext, id int) Result {
 	return ctx.text('user ${id}')
 }
 
+@['/tag/:name']
+fn (app &UrlApp) tag(mut ctx UrlContext, name string) Result {
+	return ctx.text(name)
+}
+
+@['/profile/:id']
+fn (app &UrlApp) profile(mut ctx UrlContext, id int) !Result {
+	return ctx.text('profile ${id}')
+}
+
 @['/items/:category/:id']
 fn (app &UrlApp) item(mut ctx UrlContext, category string, id int) Result {
 	return ctx.text('${category}/${id}')
@@ -1069,6 +1079,10 @@ fn test_url_for_builds_a_static_route() {
 
 fn test_url_for_substitutes_one_parameter() {
 	assert url_for[UrlApp]('user', '42') or { '' } == '/user/42'
+}
+
+fn test_url_for_resolves_a_fallible_handler() {
+	assert url_for[UrlApp]('profile', '42') or { '' } == '/profile/42'
 }
 
 fn test_url_for_substitutes_parameters_in_route_order() {
@@ -1468,4 +1482,43 @@ fn test_controller_host_returns_a_handle_that_can_be_registered() {
 	assert app.controllers.len == 1
 	assert app.controllers[0].host == 'example.com'
 	assert app.controllers[0].path == '/'
+}
+
+struct MountedUrlApp {
+	Controller
+}
+
+fn test_url_for_round_trips_through_dispatch() {
+	mut app := UrlApp{}
+	mut parent := MountedUrlApp{}
+	parent.register_controller[UrlApp, UrlContext]('/api', mut app)!
+	for value in ['a/b', 'a%2Fb', '/first', 'last/', 'a/b c+?'] {
+		path := url_for[UrlApp]('tag', value) or { panic('missing route') }
+		ctx := render_request[UrlApp, UrlContext](mut app, http.Request{ method: .get, url: path })!
+		assert ctx.res.body == value
+		mounted := render_request[MountedUrlApp, UrlContext](mut parent, http.Request{ method: .get, url: '/api' + path })!
+		assert mounted.res.body == value
+	}
+	double := render_request[MountedUrlApp, UrlContext](mut parent, http.Request{ method: .get, url: '/api//tag/a%2fb' })!
+	assert double.res.body == 'a/b'
+	wrong := render_request[UrlApp, UrlContext](mut app, http.Request{ method: .post, url: '/tag/a%2fb' })!
+	assert wrong.res.status_code == 405
+}
+
+struct RootParameterApp {}
+
+@['/:name']
+fn (app &RootParameterApp) echo(mut ctx UrlContext, name string) Result {
+	return ctx.text(name)
+}
+
+fn test_root_controller_preserves_a_leading_encoded_slash() {
+	mut child := RootParameterApp{}
+	mut parent := MountedUrlApp{}
+	parent.register_controller[RootParameterApp, UrlContext]('/', mut child)!
+	for value in ['/first', '/'] {
+		path := url_for[RootParameterApp]('echo', value) or { panic('missing route') }
+		ctx := render_request[MountedUrlApp, UrlContext](mut parent, http.Request{ method: .get, url: path })!
+		assert ctx.res.body == value
+	}
 }
