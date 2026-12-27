@@ -287,7 +287,9 @@ pub fn (mut m Manager) expand(template_path string, params RenderParams) string 
 	}
 	if m.compress_html && compiled.template_type == .html {
 		rendered := render_compiled_template(compiled, params)
-		compressed := compress_html_output(rendered)
+		compressed := compress_html_output(rendered,
+			xml: os.file_ext(source_path).to_lower() == '.xml'
+		)
 		return compressed.clone()
 	}
 	rendered := render_compiled_template(compiled, params)
@@ -788,18 +790,62 @@ fn escape_html(value string) string {
 	return escaped_value.clone()
 }
 
+fn html_space(c u8) bool {
+	return c in [` `, `\t`, `\n`, `\r`, `\f`]
+}
+
+const preserved_html_tags = ['pre', 'textarea', 'script', 'style']!
+
+// Match whole ASCII tag names, including mixed-case tags with attributes.
+fn preserved_html_tag(html string, start int) string {
+	for name in preserved_html_tags {
+		end := start + name.len
+		if end >= html.len || (html[end] !in [`>`, `/`] && !html_space(html[end])) {
+			continue
+		}
+		mut i := 0
+		for i < name.len && (html[start + i] | 0x20) == name[i] {
+			i++
+		}
+		if i == name.len {
+			return name
+		}
+	}
+	return ''
+}
+
+// Skip script, style and textarea contents until their matching end tag.
+fn preserved_html_end(html string, start int, tag string) int {
+	mut pos := start
+	for {
+		close := html.index_after('</', pos) or { return html.len }
+		if preserved_html_tag(html, close + 2) == tag {
+			return close
+		}
+		pos = close + 2
+	}
+	return html.len
+}
+
+@[params]
+struct HtmlCompressionOptions {
+	xml bool
+}
+
 // compress_html_output performs a small, predictable whitespace compression
 // pass for HTML templates. It intentionally avoids regex work in the hot path.
-fn compress_html_output(html string) string {
+fn compress_html_output(html string, options HtmlCompressionOptions) string {
 	mut result := strings.new_builder(html.len)
 	mut pending_space := false
 	mut last_written := u8(0)
+	mut in_tag := false
+	// A pre element can contain markup. Keep scanning tags, comments and quoted
+	// attributes while suspending whitespace compression inside it.
+	mut pre_depth := 0
+	mut tag := ''
 	for i := 0; i < html.len; i++ {
 		c := html[i]
-		if c == `\n` || c == `\t` {
-			continue
-		}
-		if c == ` ` {
+		if pre_depth == 0 && html_space(c) {
 			pending_space = true
 			continue
 		}
@@ -809,6 +855,43 @@ fn compress_html_output(html string) string {
 				last_written = ` `
 			}
 			pending_space = false
+		}
+		mut end := i + 1
+		if c == `<` && !in_tag {
+			if i + 4 <= html.len && html[i + 1] == `!` && html[i + 2] == `-` && html[i + 3] == `-` {
+				close := html.index_after('-->', i + 4) or { html.len - 3 }
+				end = close + 3
+			} else if i + 1 < html.len && (html[i + 1].is_letter() || html[i + 1] in [
+				`/`,
+				`!`,
+				`?`,
+			]) {
+				in_tag = true
+				tag = preserved_html_tag(html, i + 1)
+				if pre_depth > 0 && html[i + 1] == `/` && preserved_html_tag(html, i + 2) == 'pre' {
+					pre_depth--
+				}
+			}
+		} else if in_tag && c in [`"`, `'`] {
+			// A quoted attribute may contain '>' or text resembling another tag.
+			close := html.index_after(c.ascii_str(), i + 1) or { html.len - 1 }
+			end = close + 1
+		} else if in_tag && c == `>` {
+			in_tag = false
+			// These elements cannot self-close in HTML, even with a trailing slash.
+			if tag != '' && (!options.xml || html[i - 1] != `/`) {
+				if tag == 'pre' {
+					pre_depth++
+				} else {
+					end = preserved_html_end(html, i + 1, tag)
+				}
+			}
+		}
+		if end > i + 1 {
+			result.write_string(html[i..end])
+			i = end - 1
+			last_written = html[i]
+			continue
 		}
 		result.write_u8(c)
 		last_written = c

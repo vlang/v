@@ -89,7 +89,11 @@ pub fn (mut app App) index(mut ctx Context) veb.Result {
 - `template_dir` (**string**): root directory used for relative template paths.
   If empty, `<executable directory>/templates` is used.
 - `compress_html` (**bool**): enables a lightweight deterministic HTML
-  whitespace compressor. It is enabled by default.
+  whitespace compressor. It is enabled by default. Runs of spaces, tabs and line
+  breaks collapse to one space in ordinary text. Whitespace between tags is removed.
+  Compression preserves the contents of `pre`, `textarea`, `script` and `style`
+  elements, including their indentation and line breaks. Only in `.xml` templates
+  does a trailing slash close these elements.
 - `reload_modified_templates` (**bool**): when enabled, DTM2 checks the source
   template and included files before reusing a parsed template tree. It is
   enabled by default.
