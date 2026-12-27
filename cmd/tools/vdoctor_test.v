@@ -38,7 +38,7 @@ fn run_doctor_case(name string) ! {
 		path := os.join_path(doctor_fixture_dir, 'doctor_fixture.v')
 		os.write_file(path, source.replace('fn main() {', 'fn doctor_main() {') +
 			doctor_fixture_main + doctor_command_output_case + doctor_vlib_report_case +
-			doctor_fetch_case)!
+			doctor_fetch_case + doctor_environment_case)!
 		build := os.exec([@VEXE, '-o', tool, path])
 		if build.exit_code != 0 {
 			os.rm(tool) or {}
@@ -63,6 +63,8 @@ fn main() {
 		"command_output" { check_doctor_command_output() }
 		"vlib_report" { check_doctor_vlib_report() }
 		"fetch" { check_doctor_fetch()! }
+		"linux_name" { check_doctor_linux_name()! }
+		"non_ascii" { check_doctor_non_ascii()! }
 		else { panic("unknown doctor fixture case") }
 	}
 }
@@ -203,4 +205,29 @@ fn test_doctor_fetch_reaches_git_through_timeout() {
 		os.unsetenv('DOCTOR_FETCH_TEST_DIR')
 	}
 	run_doctor_case('fetch')!
+}
+
+const doctor_environment_case = '
+fn check_doctor_linux_name() ! {
+	release := os.join_path(os.dir(os.executable()), "os-release")
+	os.write_file(release, "NAME=Fixture\\nPRETTY_NAME=\\\"Fixture Linux 1.0\\\"\\n")!
+	mut app := App{}
+	assert app.get_linux_os_name(release) == "Fixture Linux 1.0"
+}
+
+fn check_doctor_non_ascii() ! {
+	os.chdir(os.dir(os.executable()))!
+	os.mkdir_all("ascii")!
+	os.mkdir_all("jörg-é")!
+	assert diagnose_dir("ascii") == "OK"
+	assert diagnose_dir("jörg-é").contains("contains these non ASCII characters")
+}
+'
+
+fn test_doctor_linux_name_uses_os_release() {
+	run_doctor_case('linux_name')!
+}
+
+fn test_doctor_reports_non_ascii_latin_paths() {
+	run_doctor_case('non_ascii')!
 }
