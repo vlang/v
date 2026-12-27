@@ -476,44 +476,21 @@ fn (mut p Parser) register_anchor(anchor string, value Any) Any {
 
 // parse_block_scalar parses a `|` (literal) or `>` (folded) block, honoring
 // the optional chomp indicator from the header (`-` strip, `+` keep, default
-// clip). Indent indicators (`|2`) are tolerated but ignored — the block's
-// indentation is auto-detected from the first non-empty content line.
+// clip). An explicit indentation digit sets the offset from the parent.
+// Otherwise the first nonblank content line determines the indentation.
 fn (mut p Parser) parse_block_scalar(parent_indent int, header string) !string {
-	style, chomp := parse_block_header(header)
-	start := p.idx
-	mut min_indent := -1
-	for i := start; i < p.lines.len; i++ {
-		line := p.lines[i]
-		if line.trim_space() == '' {
-			continue
-		}
-		line_indent := p.line_indent(i)!
-		if line_indent <= parent_indent {
+	style, chomp, indicator := parse_block_header(header)!
+	mut min_indent := if indicator > 0 { parent_indent + indicator } else { -1 }
+	if indicator == 0 {
+		for i := p.idx; i < p.lines.len; i++ {
+			if p.at_document_boundary(i) { break }
+			if p.lines[i].trim_space() == '' { continue }
+			indent := p.line_indent(i)!
+			if indent > parent_indent || (p.depth == 0 && indent == 0) {
+				min_indent = indent
+			}
 			break
 		}
-		if min_indent == -1 || line_indent < min_indent {
-			min_indent = line_indent
-		}
-	}
-	if min_indent == -1 {
-		// Body is entirely empty/blank. Keep chomp (`+`) still preserves the
-		// implicit trailing line breaks; strip and clip yield the empty string.
-		if chomp != `+` {
-			return ''
-		}
-		mut blanks := 0
-		for p.idx < p.lines.len {
-			line := p.lines[p.idx]
-			if line.trim_space() != '' {
-				break
-			}
-			blanks++
-			p.idx++
-		}
-		if blanks == 0 {
-			blanks = 1
-		}
-		return '\n'.repeat(blanks)
 	}
 	mut lines := []string{}
 	for p.idx < p.lines.len {
@@ -523,15 +500,10 @@ fn (mut p Parser) parse_block_scalar(parent_indent int, header string) !string {
 			p.idx++
 			continue
 		}
-		line_indent := p.line_indent(p.idx)!
-		if line_indent <= parent_indent {
+		if min_indent < 0 || p.at_document_boundary(p.idx) || p.line_indent(p.idx)! < min_indent {
 			break
 		}
-		if line.len <= min_indent {
-			lines << ''
-		} else {
-			lines << line[min_indent..]
-		}
+		lines << line[min_indent..]
 		p.idx++
 	}
 	mut stripped_trailing := 0
@@ -625,21 +597,20 @@ fn (mut b FlowBalance) scan(s string) {
 	}
 }
 
-// parse_block_header reads the `|`/`>` style and the optional `+`/`-` chomp
-// indicator from a block-scalar header like `|`, `|-`, `|+`, `>2-`.
-fn parse_block_header(s string) (u8, u8) {
-	if s == '' {
-		return `|`, 0
-	}
-	style := s[0]
+// parse_block_header accepts one optional indentation digit and one chomping indicator in either order.
+fn parse_block_header(s string) !(u8, u8, int) {
 	mut chomp := u8(0)
-	for i := 1; i < s.len; i++ {
-		c := s[i]
-		if c == `+` || c == `-` {
+	mut indent := 0
+	for c in s[1..] {
+		if c in [`+`, `-`] && chomp == 0 {
 			chomp = c
+		} else if c >= `1` && c <= `9` && indent == 0 {
+			indent = int(c - `0`)
+		} else {
+			return error('yaml: invalid block scalar header ${s}')
 		}
 	}
-	return style, chomp
+	return s[0], chomp, indent
 }
 
 // apply_chomp rewrites the block body's trailing whitespace per RFC 9.1.1.2:
@@ -1261,25 +1232,20 @@ fn fold_block_scalar(lines []string) string {
 	mut out := strings.new_builder(size)
 	mut pending_newlines := 0
 	mut started := false
+	mut previous_indented := false
 	for line in lines {
 		if line == '' {
 			pending_newlines++
 			continue
 		}
-		if started {
-			if pending_newlines > 0 {
-				for _ in 0 .. pending_newlines {
-					out.write_u8(`\n`)
-				}
-			} else {
-				out.write_u8(` `)
-			}
-		} else {
-			for _ in 0 .. pending_newlines {
-				out.write_u8(`\n`)
-			}
-			started = true
+		indented := line[0] in [` `, `\t`]
+		if started && (previous_indented || indented) {
+			pending_newlines++
 		}
+		if started && pending_newlines == 0 { out.write_u8(` `) }
+		for _ in 0 .. pending_newlines { out.write_u8(`\n`) }
+		started = true
+		previous_indented = indented
 		out.write_string(line)
 		pending_newlines = 0
 	}

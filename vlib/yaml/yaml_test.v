@@ -1062,3 +1062,18 @@ fn test_indentless_sequence_lookahead_respects_document_end() ! {
 		assert err.msg().contains('unexpected content after document end')
 	}
 }
+
+fn test_block_scalar_indentation_and_folding() ! {
+	for header in ['|0', '>11', '|2+1', '>--'] {
+		if _ := parse_text('a: ${header}\n  text') {
+			assert false
+		}
+	}
+	assert parse_text('a: |+\nb: 1')!.value('a').string() == ''
+	assert parse_text('a: |+\n\nb: 1')!.value('a').string() == '\n'
+	assert parse_text('- |1\n  explicit')!.value('[0]').string() == ' explicit\n'
+	assert parse_text('|\n  text\n\n # Comment')!.root.string() == 'text\n'
+	assert parse_text('--- >\nline1\nline2\n...')!.root.string() == 'line1 line2\n'
+	assert parse_text('a: >2\n   more indented\n  regular')!.value('a').string() == ' more indented\nregular\n'
+	assert parse_text('a: >\n  x\n\n    y\n    z\n\n  w')!.value('a').string() == 'x\n\n  y\n  z\n\nw\n'
+}
