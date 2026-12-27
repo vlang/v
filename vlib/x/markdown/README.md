@@ -21,7 +21,9 @@ extensions. Designed for feature parity with
 - **Link reference definitions** for DRY Markdown
 
 HTML output follows CommonMark block boundaries, including a newline before a
-nested list or code block inside a tight list. Image alt text flattens inline
+nested list or code block inside a tight list.
+Unindented block quotes and fenced code end a list item. A label like `#123` can continue it.
+ Image alt text flattens inline
 formatting, nested links, and images to their text content.
 Numeric character references follow CommonMark digit limits and replace invalid Unicode values
 with U+FFFD. URI autolinks keep their scheme, allow empty payloads and reject
@@ -43,7 +45,7 @@ ASCII control characters.
   image descriptions and code, while omitting destinations and HTML tags. IDs keep
   Unicode letters and digits. Duplicate IDs receive numeric suffixes such as
   `example-1`, skipping IDs already used by headings in the same document.
-- **Definition lists**: Pandoc-style (requires extension)
+- **Definition lists**: Pandoc-style, with whitespace after the colon marker
 
 ## Quick Start
 
