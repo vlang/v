@@ -89,6 +89,7 @@ fn newer_notification(previous u32, current u32, elapsed time.Duration) bool {
 // notification can replace an incomplete representation.
 struct ObserveDownload {
 mut:
+	token   []u8
 	acked   bool
 	first   Message
 	request []u8
@@ -107,7 +108,7 @@ fn (mut state ObserveState) request_next(mut download ObserveDownload, block Blo
 		msg_type:   .con
 		code:       code_get
 		message_id: state.next_id
-		token:      download.first.token
+		token:      download.token
 		options:    uri_path_options(state.path)
 	}
 	request.set_option(Block{ num: block.num + 1, szx: block.szx }.option(opt_block2))
@@ -170,7 +171,12 @@ fn observe_loop(mut state ObserveState, handler fn (Message), token []u8, initia
 				continue
 			}
 		}
-		if !is_response(msg.code) || msg.token != token {
+		follow_up := msg.msg_type == .ack || (msg.option(opt_observe) == none && msg.option(opt_block2) != none)
+		if !is_response(msg.code) || (if follow_up {
+			download.id == 0 || msg.token != download.token
+		} else {
+			msg.token != token
+		}) {
 			continue
 		}
 		match msg.msg_type {
@@ -191,8 +197,7 @@ fn observe_loop(mut state ObserveState, handler fn (Message), token []u8, initia
 		state.mu.unlock()
 		if stopped { break }
 		// Separate Block2 responses carry a fresh MID and no Observe option.
-		if msg.msg_type == .ack || (msg.option(opt_observe) == none && msg.option(opt_block2) != none) {
-			if download.id == 0 { continue }
+		if follow_up {
 			block := msg.block(opt_block2) or { continue }
 			if msg.code != code_content || !block.is_valid()
 				|| int(block.num) * block.size() != download.first.payload.len
@@ -231,6 +236,12 @@ fn observe_loop(mut state ObserveState, handler fn (Message), token []u8, initia
 			}
 			if block.more {
 				download.first = msg
+				download.token = token.clone()
+				if msg.option(opt_etag) == none {
+					// A delayed separate response has a different MID. Without an ETag,
+					// identify its representation by a distinct follow-up token.
+					download.token << [u8(current >> 16), u8(current >> 8), u8(current)]
+				}
 				state.request_next(mut download, block) or { download = ObserveDownload{} }
 				continue
 			}
