@@ -474,7 +474,9 @@ fn test_search_by_attributes() {
 
 fn test_tags_used() {
 	dom := parse(generate_temp_html())
-	assert dom.get_tags().len == 9
+	assert dom.get_root().name == 'html'
+	assert dom.get_tags().map(it.name) == ['html', 'head', 'title', 'body', 'div', 'div', 'div',
+		'div']
 }
 
 fn test_access_tag_fields() {
@@ -630,4 +632,29 @@ fn test_closed_code_tags_preserve_following_siblings() ! {
 	root := doc.get_root()
 	assert root.get_tags('BR/').len == 1
 	assert root.get_tag('P')?.text() == 'after'
+}
+
+fn test_fragment_root_and_sibling_elements() {
+	doc := parse('<?xml version="1.0"?><!doctype html></p><p>1</p><p class="x"><b>2</b></p><p>3</p>')
+	assert doc.get_root().name == 'p'
+	assert doc.get_root().str() == '<p>1</p>'
+	assert doc.get_tags(name: 'p').map(it.text()) == ['1', '2', '3']
+	assert doc.get_tags_by_class_name('x')[0].content == '<b>2</b>'
+	assert doc.get_tags().map(it.name) == ['p', 'p', 'b', 'p']
+}
+
+fn test_implicit_table_cell_and_row_closures() {
+	doc := parse('<body><table><tr><td>1<td>2<tr><td>3</table></body>')
+	assert doc.get_tags(name: 'tr').map(it.text()) == ['12', '3']
+	assert doc.get_tags(name: 'td').map(it.text()) == ['1', '2', '3']
+}
+
+fn test_text_after_processing_instruction() {
+	doc := parse('<p>one<?pi?>two</p>')
+	assert doc.get_root().text() == 'onetwo'
+}
+
+fn test_leading_text_after_processing_instruction() {
+	assert parse('<?pi?>hello').get_root().text() == 'hello'
+	assert parse('<?pi?>  <html></html>').get_root().name == 'html'
 }
