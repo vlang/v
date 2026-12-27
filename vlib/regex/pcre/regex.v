@@ -1490,7 +1490,8 @@ fn (r &Regex) find_all_internal(text string, fail_on_overflow bool) ![]Match {
 	return matches
 }
 
-// replace finds the first match and replaces it using repl. Supports $1, $2 backreferences.
+// replace replaces the first match using repl. $0 expands to the whole match,
+// $1 through $9 to captured groups, and missing groups to an empty string.
 pub fn (r &Regex) replace(text string, repl string) string {
 	res := r.find(text) or { return text }
 	mut sb := strings.new_builder(text.len + repl.len)
@@ -1500,9 +1501,8 @@ pub fn (r &Regex) replace(text string, repl string) string {
 		if repl[i] == `$` && i + 1 < repl.len {
 			next_char := repl[i + 1]
 			if next_char >= `0` && next_char <= `9` {
-				d := next_char - `0` - 1
-				if d >= 0 && d < res.groups.len {
-					sb.write_string(res.groups[d])
+				if value := res.get(int(next_char - `0`)) {
+					sb.write_string(value)
 				}
 				i += 2
 				continue

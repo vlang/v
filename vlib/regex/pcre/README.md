@@ -98,7 +98,8 @@ fn (r Regex) find_all(text string) []Match
 
 ### `replace`
 Replaces the first match in `text` with `repl`.
-Supports backreferences like `$1`, `$2`.
+In `repl`, `$0` inserts the whole match and `$1` through `$9` insert captured groups.
+A reference to a missing group inserts an empty string.
 ```v ignore
 fn (r Regex) replace(text string, repl string) string
 ```
