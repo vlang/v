@@ -9,17 +9,18 @@ mut:
 	inner Arc[OnceValue[T]]
 }
 
+struct OncePayload[T] {
+	item T
+}
+
 struct OnceValue[T] implements Drop {
 mut:
-	mutex       &sync.Mutex
-	initialized bool
-	value       T
+	mutex   &sync.Mutex
+	payload ?OncePayload[T]
 }
 
 fn (mut cell OnceValue[T]) drop() {
-	if cell.initialized {
-		drop_owned(cell.value)
-	}
+	drop_owned(cell.payload)
 	cell.mutex.destroy()
 	// The last owner releases the allocation created by sync.new_mutex.
 	unsafe { free(cell.mutex) }
@@ -36,9 +37,8 @@ pub fn new_once[T]() Once[T] {
 pub fn new_once_with[T](value T) Once[T] {
 	return Once[T]{
 		inner: new(OnceValue[T]{
-			mutex:       sync.new_mutex()
-			initialized: true
-			value:       value
+			mutex:   sync.new_mutex()
+			payload: OncePayload[T]{ item: value }
 		})
 	}
 }
@@ -53,10 +53,11 @@ pub fn (cell &^a Once[T]) get[^a]() ?&^a T {
 	data := cell.inner.get()
 	data.mutex.lock()
 	defer { data.mutex.unlock() }
-	if !data.initialized {
-		return none
+	if cell.inner.inner.value.payload != none {
+		ref := &cell.inner.inner.value.payload.item
+		return ref
 	}
-	return &cell.inner.inner.value.value
+	return none
 }
 
 // get_or_init returns a shared borrow, running initialize once while holding the lock.
@@ -66,11 +67,14 @@ pub fn (cell &^a Once[T]) get_or_init[^a](initialize fn () T) &^a T {
 	mut data := unsafe { cell.inner.get() }
 	data.mutex.lock()
 	defer { data.mutex.unlock() }
-	if !data.initialized {
-		data.value = initialize()
-		data.initialized = true
+	if data.payload == none {
+		data.payload = OncePayload[T]{ item: initialize() }
 	}
-	return &cell.inner.inner.value.value
+	if cell.inner.inner.value.payload != none {
+		ref := &cell.inner.inner.value.payload.item
+		return ref
+	}
+	panic('arc.Once initialization failed')
 }
 
 // drop releases one owner of the cell.
