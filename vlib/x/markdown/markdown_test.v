@@ -1134,6 +1134,7 @@ fn test_footnotes_can_refer_to_one_another() {
 }
 
 fn test_typographic_quotes_use_both_neighboring_runes() {
+	assert smart_punctuate('("...hello")') == '(“…hello”)'
 	assert to_html('She said "Hello."', typographer: true).contains('She said “Hello.”')
 	assert to_html("voilà's", typographer: true).contains('voilà’s')
 	assert smart_punctuate('("hello!")') == '(“hello!”)'
