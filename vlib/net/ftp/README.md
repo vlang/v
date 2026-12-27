@@ -18,3 +18,10 @@ fn main() {
 	client.close() or { panic(err) }
 }
 ```
+
+`pwd()` expects a quoted path in a 257 reply and decodes doubled quotes. It returns an error
+if the server rejects the request or omits the quoted path.
+
+`dir()` requests names with `NLST` in ASCII mode and preserves spaces in filenames.
+`get()` selects binary mode before downloading. Both operations accept a 125 or 150 preliminary
+reply and require a 226 or 250 completion reply. A failed transfer returns an error.
