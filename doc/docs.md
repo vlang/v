@@ -6282,6 +6282,7 @@ represent a value, or an error returned from a function.
 `Result` types use `!`: `!Type`.
 
 Compare an option with `none` before unwrapping it: `value == none` or `value != none`.
+Options do not expose `.ok` or `.value`. Use an `if` guard, `or` block, or `?` to get the payload.
 After `call()?`, the expression has the payload type, so an expression such as
 `call()? == none` is a type error when the payload is not itself an option.
 An optional pointer can hold a present nil pointer. Printing it displays `&nil`

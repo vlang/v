@@ -10997,10 +10997,9 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 				if base_id := tc.first_child_id(&node) {
 					base_type := tc.resolve_type(base_id)
 					if type_contains_unknown(base_type)
-						|| ((base_type is OptionType || base_type is ResultType)
-							&& node.value !in ['ok', 'value', 'err'])
-						|| (tc.fn_context.generic_params.len > 0 && (base_type is OptionType
-							|| base_type is ResultType)) {
+						|| base_type is OptionType
+						|| (base_type is ResultType && (node.value !in ['ok', 'value', 'err']
+							|| tc.fn_context.generic_params.len > 0)) {
 						tc.annotate_node(base_id)
 						continue
 					}
