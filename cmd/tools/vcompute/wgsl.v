@@ -84,8 +84,23 @@ fn wgsl_element_type(type_text string) string {
 	text := type_text.trim_space()
 	if text.starts_with('array<') && text.ends_with('>') {
 		inner := text[6..text.len - 1]
-		if comma := inner.index(',') {
-			return inner[..comma].trim_space()
+		mut depth := 0
+		mut parens := 0
+		for i, ch in inner {
+			// Parenthesized counts can use shift operators such as (1 << 2).
+			if ch == `(` {
+				parens++
+			} else if ch == `)` {
+				parens--
+			} else if parens == 0 {
+				if ch == `<` {
+					depth++
+				} else if ch == `>` {
+					depth--
+				} else if ch == `,` && depth == 0 {
+					return inner[..i].trim_space()
+				}
+			}
 		}
 		return inner.trim_space()
 	}
