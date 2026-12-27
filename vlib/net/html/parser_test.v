@@ -624,3 +624,10 @@ fn test_normalized_tag_names_and_first_attributes() {
 	assert p.attributes['checked'] == ''
 	assert doc.get_tags_by_class_name('y').len == 0
 }
+
+fn test_closed_code_tags_preserve_following_siblings() ! {
+	doc := parse('<body><script/><style/><BR/><p>after</p></body>')
+	root := doc.get_root()
+	assert root.get_tags('BR/').len == 1
+	assert root.get_tag('P')?.text() == 'after'
+}
