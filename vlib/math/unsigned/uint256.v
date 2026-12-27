@@ -427,9 +427,7 @@ pub fn (u_ Uint256) str() string {
 // At least one decimal digit is required. Underscores are allowed as separators.
 // It returns an error for a value that does not fit in 256 bits.
 pub fn uint256_from_dec_str(value string) !Uint256 {
-	if value.trim_left('_') == '' {
-		return error('expected a decimal digit')
-	}
+	mut saw_digit := false
 	mut res := uint256_zero
 	underscore := `_`
 
@@ -452,7 +450,11 @@ pub fn uint256_from_dec_str(value string) !Uint256 {
 		if carry != 0 {
 			return error('invalid length')
 		}
+		saw_digit = true
 		res = r2
+	}
+	if !saw_digit {
+		return error('expected a decimal digit')
 	}
 	return res
 }
