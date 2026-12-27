@@ -54,8 +54,12 @@ pub:
 // new_reader initializes a Reader with string data to parse and,
 // optionally, a custom delimiter. The final record may omit its line ending.
 pub fn new_reader(data string, config ReaderConfig) &Reader {
+	mut d := data
+	if d.starts_with('\xEF\xBB\xBF') {
+		d = d[3..]
+	}
 	return &Reader{
-		data:      data
+		data:      d
 		delimiter: config.delimiter
 		comment:   config.comment
 	}
