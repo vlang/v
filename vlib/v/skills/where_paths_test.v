@@ -55,7 +55,8 @@ fn check_symbol(source string, line int, options ...string) {
 
 fn test_where_generic_declarations() {
 	check_symbol('fn largest[T](a T, b T) T {}', 1, 'fn', 'largest')
-	check_symbol('fn (s Store[T]) read() T {}', 1, 'method', 'Store.read')
+	check_symbol('fn (s OtherStore[T]) read() T {}\nfn (s Store[T]) read() T {}', 2, 'method', 'Store.read')
+	check_symbol('fn (s &OtherStore[T]) read() T {}\nfn (s &Store[T]) read() T {}', 2, 'method', 'Store.read')
 	check_symbol('fn (s Store) put[K, V](key K, value V) {}', 1, 'method', 'Store.put')
 }
 

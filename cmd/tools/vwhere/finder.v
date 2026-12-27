@@ -113,7 +113,7 @@ fn (mut fdr Finder) search_for_matches() {
 	// Build regex query
 	sy := '${fdr.symbol}'
 	st := if fdr.receiver != '' {
-		'${sp}${op}${sp}[a-z].*${sp}${fdr.receiver}${generics}${cp}${sp}'
+		'${sp}${op}${sp}[a-z].*${separator}&?${fdr.receiver}${generics}${cp}${sp}'
 	} else {
 		'.*'
 	}
