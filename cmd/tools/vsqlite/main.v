@@ -944,7 +944,7 @@ fn (mut app App) dot_cmd(cmd string) {
 				mut indexed_cols := map[string]bool{}
 				ti_rows := app.db.exec('PRAGMA table_info("${escaped_tbl}")') or { []sqlite.Row{} }
 				for ti_row in ti_rows {
-					if ti_row.vals.len > 5 && ti_row.vals[5] != '0' {
+					if ti_row.vals.len > 5 && ti_row.vals[5] == '1' {
 						indexed_cols[ti_row.vals[1]] = true
 					}
 				}
@@ -956,7 +956,7 @@ fn (mut app App) dot_cmd(cmd string) {
 					idx_name := il_row.vals[1].replace('"', '""')
 					ii_rows := app.db.exec('PRAGMA index_info("${idx_name}")') or { continue }
 					for ii_row in ii_rows {
-						if ii_row.vals.len > 2 {
+						if ii_row.vals.len > 2 && ii_row.vals[0] == '0' {
 							indexed_cols[ii_row.vals[2]] = true
 						}
 					}
