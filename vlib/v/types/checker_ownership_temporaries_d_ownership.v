@@ -1649,8 +1649,7 @@ pub fn (tc &TypeChecker) ownership_fresh_array_buffer(id flat.NodeId, allow_call
 // the fields of the struct literal `id` that own a new value. The literal can also have a
 // pointer field, which a copy of the argument shares. That pointer is never freed.
 pub fn (mut tc TypeChecker) ownership_call_borrows_literal_fields(id flat.NodeId, name string, index int, typ Type) bool {
-	if !tc.autofree_mode || isnil(tc.ownership)
-		|| tc.ownership_fresh_argument(id, OwnershipTemporaryCallSpec{}) {
+	if !tc.autofree_mode || isnil(tc.ownership) {
 		return false
 	}
 	clean := unalias_type(typ)
@@ -1658,6 +1657,14 @@ pub fn (mut tc TypeChecker) ownership_call_borrows_literal_fields(id flat.NodeId
 		return false
 	}
 	literal := tc.resolve_type(id).source_type_id()
+	if tc.ownership_fresh_argument(id, OwnershipTemporaryCallSpec{}) {
+		// The whole literal is new. Another variant of the sum type can hold a pointer,
+		// but a copy of this one shares nothing with it.
+		mut seen := map[u32]bool{}
+		return clean is SumType && tc.a.node(tc.ownership_unwrap_expr(id)).kind == .struct_init
+			&& tc.ownership_copy_has_independent_storage(tc.parse_type(literal), mut seen)
+			&& tc.ownership_parameter_buffer_borrowed(name, index, typ)
+	}
 	for field in tc.ownership_struct_literal_fresh_fields(id) {
 		field_type := tc.struct_field_type_name(literal, field) or { return false }
 		mut seen := map[u32]bool{}
