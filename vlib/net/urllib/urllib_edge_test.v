@@ -155,3 +155,12 @@ fn test_valid_userinfo_accepts_rfc3986_chars_and_rejects_others() {
 		assert !urllib.valid_userinfo(s), s
 	}
 }
+
+fn test_resolve_pathless_reference_against_opaque_base() {
+	base := urllib.parse('mailto:me@example.org?subject=one')!
+	assert base.parse('#x')!.str() == 'mailto:me@example.org?subject=one#x'
+	assert base.parse('?subject=two')!.str() == 'mailto:me@example.org?subject=two'
+	assert base.parse('?')!.str() == 'mailto:me@example.org?'
+	assert base.parse('')!.str() == base.str()
+	assert base.parse('/other')!.opaque == ''
+}
