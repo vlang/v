@@ -295,3 +295,31 @@ fn test_registered_loader_keys_only_reports_what_is_registered() {
 	l.unregister()
 	assert key !in loader.registered_dl_loader_keys()
 }
+
+fn test_get_sym_keeps_library_open_on_miss_and_reopens_after_close() ! {
+	$if windows {
+		check_symbol_lifetime(['shell32'], 'CommandLineToArgvW')!
+	} $else $if macos {
+		check_symbol_lifetime(['/usr/lib/libSystem.B.dylib'], 'cos')!
+	} $else $if linux {
+		check_symbol_lifetime(['libm.so.6', 'libm.so', 'libc.so'], 'cos')!
+	}
+}
+
+fn check_symbol_lifetime(paths []string, name string) ! {
+	mut lib := get_or_create_loader(@FN, paths)!
+	defer {
+		lib.unregister()
+	}
+	sym := lib.get_sym(name)!
+	assert lib.get_sym(name)! == sym
+	if _ := lib.get_sym('v_loader_nonexistent_symbol') {
+		assert false
+	} else {
+		assert err.code() == loader.dl_sym_issue_code
+	}
+	lib.close()!
+	// A cache hit on a closed handle would make the second close fail.
+	assert !isnil(lib.get_sym(name)!)
+	lib.close()!
+}
