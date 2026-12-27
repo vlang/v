@@ -1281,3 +1281,45 @@ fn test_supplementary_character_does_not_alias_ascii() {
 	width, _ := bmp.get_bbox(rune(0x10041).str())
 	assert width == missing
 }
+
+fn test_format_one_unicode_name_with_surrogate_pair() {
+	mut font := TTF_File{
+		tables: {
+			'name': Offset_Table{}
+		}
+		buf:    [u8(0), 1, 0, 1, 0, 20, 0, 3, 0, 1, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0x03, 0xa9, 0xd8,
+			0x3d, 0xde, 0]
+	}
+	font.read_name_table()
+	assert font.font_family == 'Ω😀'
+	font.pos = 20
+	assert font.get_unicode_string(6) == font.font_family
+	assert font.pos == 26
+}
+
+fn test_kern_skips_unknown_subtable_from_its_start() {
+	mut font := TTF_File{
+		tables: {
+			'kern': Offset_Table{}
+		}
+		buf:    [u8(0), 0, 0, 2, 0, 0, 0, 8, 2, 1, 0, 0, 0, 0, 0, 14, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+			0]
+	}
+	font.read_kern_table()
+	assert font.kern.len == 1
+	font.kern.clear()
+	font.buf = [u8(0), 1, 0, 0, 0, 0, 0, 1]
+	font.read_kern_table()
+	assert font.kern.len == 0
+}
+
+fn test_offset_table_tolerates_incorrect_checksum() {
+	mut font := TTF_File{ buf: []u8{len: 32} }
+	font.buf[5] = 1
+	copy(mut font.buf[12..16], 'test'.bytes())
+	font.buf[23] = 28
+	font.buf[27] = 4
+	font.buf[31] = 1
+	font.read_offset_tables()
+	assert font.tables['test'].offset == 28
+}
