@@ -237,12 +237,18 @@ pub fn file_uri(path string) string {
 	return 'file://' + joined
 }
 
-// path_from_uri extracts the filesystem path of a `file://` resource URI.
+// path_from_uri extracts the path of a local `file://` resource URI.
+// The authority must be empty or localhost (case-insensitive).
 pub fn path_from_uri(uri string) !string {
 	if !uri.starts_with('file://') {
 		return error('filesystem: not a file:// URI: `${uri}`')
 	}
-	mut path := urllib.path_unescape(uri['file://'.len..])!
+	rest := uri['file://'.len..]
+	slash := rest.index('/') or { return error('filesystem: missing absolute path in `${uri}`') }
+	if slash > 0 && rest[..slash].to_lower() != 'localhost' {
+		return error('filesystem: unsupported file URI host in `${uri}`')
+	}
+	mut path := urllib.path_unescape(rest[slash..])!
 	$if windows {
 		bytes := path.bytes()
 		if bytes.len >= 3 && bytes[0] == `/` && bytes[2] == `:` {
