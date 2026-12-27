@@ -620,6 +620,7 @@ fn test_parent_required_flags_on_subcommand() {
 	assert missing.output.contains('Flag `config` is required by `app`')
 	assert os.exec([exe, '--required-probe', '-config', 'c', 'run', '-token', 't']).exit_code == 0
 	assert os.exec([exe, '--required-probe', 'run', '-help']).exit_code == 0
+	assert os.exec([exe, '--required-probe', 'help', 'run']).exit_code == 0
 }
 
 fn test_local_flag_shadows_parent_global() {
