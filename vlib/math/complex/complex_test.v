@@ -806,3 +806,21 @@ fn test_complex_re_im() {
 	assert c.re == 2.1
 	assert c.im == 9.05
 }
+
+fn test_complex_division_extreme_magnitudes() {
+	for x in [1e200, 1e-200, math.max_f64, math.f64_from_bits(1)] {
+		z := cmplx.complex(x, x)
+		q := z / z
+		assert q.re == 1 && q.im == 0
+		rotated := cmplx.complex(-x, x).divide(z)
+		assert rotated.re == 0 && rotated.im == 1
+	}
+	// The numerator alone can overflow even when the denominator is small.
+	q := cmplx.complex(math.max_f64, math.max_f64) / cmplx.complex(2, 2)
+	assert q.re == math.max_f64 / 2 && q.im == 0
+	for x in [1e200, 1e-200, math.max_f64] {
+		inv := cmplx.complex(x, x).mulinv()
+		assert math.abs(inv.re * x - 0.5) < 1e-14
+		assert math.abs(inv.im * x + 0.5) < 1e-14
+	}
+}

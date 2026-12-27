@@ -4,6 +4,9 @@
 principal values with signed-zero branch cuts. In particular, `z.sqrt()` has a nonnegative
 real part and its imaginary part has the sign of `z.im`.
 
+Division (`/` and `divide`) and reciprocals (`mulinv`) use scaled products when the squared
+magnitude of a finite, nonzero divisor overflows or falls below the normal binary64 range.
+
 The exponential and hyperbolic functions scale large intermediate values so that a finite
 component can survive when the other component overflows. The logarithm avoids forming
 an overflowing or underflowing squared magnitude and retains product residuals near the

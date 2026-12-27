@@ -59,28 +59,34 @@ fn power_product_sum(a f64, b f64, c f64, d f64) f64 {
 		if math.is_inf(a, 0) || math.is_inf(b, 0) || math.is_inf(c, 0) || math.is_inf(d, 0) {
 			return p + q
 		}
-		// Normalize each product independently. Scaling the operands by a
-		// shared maximum would lose crossed huge*tiny products entirely.
-		fa, ea := math.frexp(a)
-		fb, eb := math.frexp(b)
-		fc, ec := math.frexp(c)
-		fd, ed := math.frexp(d)
-		e := if a == 0 || b == 0 {
-			ec + ed
-		} else if c == 0 || d == 0 {
-			ea + eb
-		} else {
-			math.max(ea + eb, ec + ed)
-		}
-		ph := fa * fb
-		qh := fc * fd
-		pl := math.ldexp(math.fma(fa, fb, -ph), ea + eb - e)
-		ql := math.ldexp(math.fma(fc, fd, -qh), ec + ed - e)
-		s, residual := two_sum(math.ldexp(ph, ea + eb - e), math.ldexp(qh, ec + ed - e))
-		return math.ldexp(s + (residual + pl + ql), e)
+		sum, exponent := scaled_product_sum(a, b, c, d)
+		return math.ldexp(sum, exponent)
 	}
 	s, e := two_sum(p, q)
 	return s + (e + math.fma(a, b, -p) + math.fma(c, d, -q))
+}
+
+// scaled_product_sum returns a*b + c*d as a significand and a binary exponent.
+fn scaled_product_sum(a f64, b f64, c f64, d f64) (f64, int) {
+	// Normalize each product independently. Scaling the operands by a
+	// shared maximum would lose crossed huge*tiny products entirely.
+	fa, ea := math.frexp(a)
+	fb, eb := math.frexp(b)
+	fc, ec := math.frexp(c)
+	fd, ed := math.frexp(d)
+	e := if a == 0 || b == 0 {
+		ec + ed
+	} else if c == 0 || d == 0 {
+		ea + eb
+	} else {
+		math.max(ea + eb, ec + ed)
+	}
+	ph := fa * fb
+	qh := fc * fd
+	pl := math.ldexp(math.fma(fa, fb, -ph), ea + eb - e)
+	ql := math.ldexp(math.fma(fc, fd, -qh), ec + ed - e)
+	s, residual := two_sum(math.ldexp(ph, ea + eb - e), math.ldexp(qh, ec + ed - e))
+	return s + (residual + pl + ql), e
 }
 
 fn logarithm(c Complex) Complex {
