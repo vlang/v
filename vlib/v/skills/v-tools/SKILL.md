@@ -175,6 +175,7 @@ v complete setup bash   # print the completion setup script; bash, fish, zsh, po
 ```
 
 Completion suggests tool names such as `time`, `timeout`, `diff` and `skills`.
+The generated scripts quote the V executable path so it can contain spaces.
 To load it from Bash's startup file, add
 `source /dev/stdin <<<"$(v complete setup bash)"` to `~/.bashrc`.
 
