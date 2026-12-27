@@ -17,3 +17,5 @@ The complete list of commands and settings is printed by
 
 Table and box widths use display columns. Markdown escapes pipes and uses <br> for line
 breaks. JSON escapes control characters. CSV quotes fields containing carriage returns.
+
+Scripts and interactive input use SQLite statement boundaries, including trigger bodies.
