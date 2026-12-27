@@ -195,3 +195,19 @@ fn test_socks5_handshake_rejects_an_unknown_reply_address_type() {
 	}
 	assert conn.closed
 }
+
+fn test_socks5_credential_lengths() ! {
+	for pair in [['a'.repeat(256), 'p'], ['u', 'é'.repeat(128)]] {
+		mut conn := new_test_connection(ipv4_success_reply)
+		if _ := handshake(mut conn, 'example.com:80', pair[0], pair[1]) {
+			assert false
+		}
+		assert conn.closed
+		assert conn.writes.len == 0
+	}
+	mut conn := &Socks5TestConnection{ reads: [socks_version5, auth_user_password, u8(1), 0] }
+	conn.reads << ipv4_success_reply
+	handshake(mut conn, 'example.com:80', 'u'.repeat(255), 'p'.repeat(255))!
+	assert conn.writes[1].len == 513
+	assert conn.writes[1][1] == 255 && conn.writes[1][257] == 255
+}
