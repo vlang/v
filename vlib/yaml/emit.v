@@ -1,5 +1,6 @@
 module yaml
 
+import math
 import strings
 
 // write_spaces appends `n` spaces to `sb`.
@@ -98,6 +99,13 @@ fn emit_yaml_array(mut sb strings.Builder, value []Any, indent int) {
 	}
 }
 
+fn yaml_float(value f64) string {
+	if math.is_nan(value) { return '.nan' }
+	if math.is_inf(value, 1) { return '.inf' }
+	if math.is_inf(value, -1) { return '-.inf' }
+	return value.str()
+}
+
 // emit_yaml_scalar writes `value` as a single YAML scalar token: strings go
 // through `write_json_escaped_string`, booleans / numbers / null print their
 // literal form. The container branch is type-required by V's exhaustive
@@ -107,7 +115,7 @@ fn emit_yaml_scalar(mut sb strings.Builder, value Any) {
 	match value {
 		string { write_json_escaped_string(mut sb, value) }
 		bool { sb.write_string(if value { 'true' } else { 'false' }) }
-		f64 { sb.write_string(value.str()) }
+		f64 { sb.write_string(yaml_float(value)) }
 		i64 { sb.write_string(value.str()) }
 		int { sb.write_string(value.str()) }
 		u64 { sb.write_string(value.str()) }
@@ -207,7 +215,11 @@ fn emit_any_as_json(mut sb strings.Builder, a Any) {
 			sb.write_string(if a { 'true' } else { 'false' })
 		}
 		f64 {
-			sb.write_string(a.str())
+			if math.is_inf(a, 0) || math.is_nan(a) {
+				write_json_escaped_string(mut sb, yaml_float(a))
+			} else {
+				sb.write_string(a.str())
+			}
 		}
 		i64 {
 			sb.write_string(a.str())
