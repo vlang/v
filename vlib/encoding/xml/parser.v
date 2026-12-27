@@ -863,23 +863,34 @@ fn read_node_end(name string, mut reader XMLInput) ! {
 		if reader.position > reader.source.len {
 			return error('Invalid XML. Incomplete node end.')
 		}
-		if reader.source[reader.position - 1] != `>`
-			|| reader.source.substr_unsafe(start, reader.position - 1) != name {
+		if reader.source.substr_unsafe(start, reader.position - 1) != name {
 			return error('XML node <${name}> not closed.')
 		}
-		return
+		return finish_node_end(name, reader.source[reader.position - 1], mut reader)
 	}
 	mut buffer := []u8{len: name.len + 1}
 	if reader.read(mut buffer)! != name.len + 1 {
 		return error('Invalid XML. Incomplete node end.')
 	}
-	if buffer[name.len] != `>` {
-		return error('XML node <${name}> not closed.')
-	}
 	for i, byte in name {
 		if buffer[i] != byte {
 			return error('XML node <${name}> not closed.')
 		}
+	}
+	return finish_node_end(name, buffer[name.len], mut reader)
+}
+
+fn finish_node_end(name string, first u8, mut reader XMLInput) ! {
+	if first == `>` {
+		return
+	}
+	mut ch := first
+	mut buf := []u8{len: 1}
+	for (ch in [` `, `\t`, `\r`, `\n`]) {
+		ch = next_input_byte(mut reader, mut buf)!
+	}
+	if ch != `>` {
+		return error('XML node <${name}> not closed.')
 	}
 }
 

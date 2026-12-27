@@ -1264,3 +1264,13 @@ fn test_attribute_spacing_after_equals() ! {
 	assert parse_error('<r a=  />') != 'parsed without an error'
 	assert parse_error('<r a= = "v"/>').contains('Duplicate')
 }
+
+fn test_end_tag_xml_whitespace() ! {
+	source := '<root><a>ok</a \t></root\r\n>'
+	doc := XMLDocument.from_string(source)!
+	mut r := io.new_buffered_reader(reader: io.new_string_reader(source), cap: 1)
+	assert XMLDocument.from_reader(mut r)!.root == doc.root
+	for bad in ['<r></r x>', '<r></rx>', '<r></r '] {
+		assert parse_error(bad) != 'parsed without an error'
+	}
+}
