@@ -1,5 +1,6 @@
 module main
 
+import hash.crc32
 import os
 import time
 import term
@@ -71,13 +72,11 @@ fn get_scan_timeout_seconds() int {
 //
 
 struct VFileStat {
-	path  string
-	mtime i64
-}
-
-@[unsafe]
-fn (mut vfs VFileStat) free() {
-	unsafe { vfs.path.free() }
+	mtime    i64
+	ctime    i64
+	size     u64
+	inode    u64
+	checksum u32
 }
 
 enum RerunCommand {
@@ -93,7 +92,7 @@ mut:
 	vexe            string
 	affected_paths  []string
 	input_files     map[string]bool // the exact files that the compiler reported or `--add` named, spelled as the folder scan spells them
-	vfiles          []VFileStat
+	vfiles          map[string]VFileStat
 	opts            []string
 	rerun_channel   chan RerunCommand
 	child_process   &os.Process = unsafe { nil }
@@ -197,16 +196,18 @@ fn add_dir_tree(mut apaths map[string]bool, dir string) {
 	}
 }
 
-fn (mut context Context) get_stats_for_affected_vfiles() []VFileStat {
-	if context.affected_paths.len == 0 {
-		mut apaths := map[string]bool{}
-		// The next command will make V parse the program, and print all .v files,
-		// needed for its compilation, without actually compiling it.
-		mut paths := []string{}
-		if context.add_files.len > 0 && context.add_files[0] != '' {
-			paths << context.add_files
-		}
-		vfiles := os.exec([context.vexe, '-silent', '-print-watched-files', ...context.opts])
+fn (mut context Context) refresh_affected_paths() {
+	mut apaths := map[string]bool{}
+	// The next command will make V parse the program, and print all .v files,
+	// needed for its compilation, without actually compiling it.
+	mut paths := []string{}
+	if context.add_files.len > 0 && context.add_files[0] != '' {
+		paths << context.add_files
+	}
+	vfiles := os.exec([context.vexe, '-silent', '-print-watched-files', ...context.opts])
+	// Keep the last known inputs while an edit prevents dependency discovery.
+	if vfiles.exit_code == 0 || context.affected_paths.len == 0 {
+		context.input_files.clear()
 		if vfiles.exit_code == 0 {
 			paths_trimmed := vfiles.output.trim_space()
 			reported_used_files := paths_trimmed.split_any('\n')
@@ -227,7 +228,7 @@ fn (mut context Context) get_stats_for_affected_vfiles() []VFileStat {
 		}
 
 		if is_veb_found {
-			if !os.args.any(it.starts_with('--only-watch')) {
+			if !context.implied_filter && !os.args.any(it.starts_with('--only-watch')) {
 				context.only_watch = default_veb_suffixes.split_any(',')
 				context.implied_filter = true
 				// veb is often used with SQLite .db or .sqlite3 files right next to the executable/source,
@@ -262,8 +263,27 @@ fn (mut context Context) get_stats_for_affected_vfiles() []VFileStat {
 		context.affected_paths = apaths.keys()
 		// context.elog('vfiles paths to be scanned: ${context.affected_paths}')
 	}
+}
+
+// os.stat reports whole seconds. Compare recently written sources by content
+// until the timestamp moves out of the current scan window.
+fn (context &Context) file_stat(path string, now i64) ?VFileStat {
+	info := os.stat(path) or { return none }
+	// Keep the previous value when the file ages out of the window.
+	mut checksum := context.vfiles[path].checksum
+	if info.mtime >= now - 1 && (path.ends_with('.v') || path.ends_with('.vsh'))
+		&& info.get_filetype() == .regular {
+		if data := os.read_bytes(path) {
+			checksum = crc32.sum(data)
+		}
+	}
+	return VFileStat{info.mtime, info.ctime, info.size, info.inode, checksum}
+}
+
+fn (mut context Context) get_stats_for_affected_vfiles() map[string]VFileStat {
+	now := time.now().unix()
 	// scan all files in the found folders:
-	mut newstats := []VFileStat{}
+	mut newstats := map[string]VFileStat{}
 	for path in context.affected_paths {
 		mut files := os.ls(path) or { []string{} }
 		next_file: for pf in files {
@@ -294,43 +314,37 @@ fn (mut context Context) get_stats_for_affected_vfiles() []VFileStat {
 				context.elog('> ${@METHOD} ignored extension: ${pf_ext}, for file: ${pf_path}')
 				continue
 			}
-			f := os.join_path(path, pf)
-			fullpath := os.real_path(f)
-			mtime := os.file_last_mod_unix(fullpath)
-			newstats << VFileStat{fullpath, mtime}
+			fullpath := os.real_path(pf_path)
+			if stat := context.file_stat(fullpath, now) {
+				newstats[fullpath] = stat
+			}
 		}
 	}
 	// always add the v compiler itself, so that if it is recompiled with `v self`
 	// the watcher will rerun the compilation too
-	newstats << VFileStat{context.vexe, os.file_last_mod_unix(context.vexe)}
+	if stat := context.file_stat(context.vexe, now) {
+		newstats[context.vexe] = stat
+	}
 	return newstats
 }
 
-fn (mut context Context) get_changed_vfiles() int {
-	mut changed := 0
-	newfiles := context.get_stats_for_affected_vfiles()
-	for vfs in newfiles {
-		mut found := false
-		for existing_vfs in context.vfiles {
-			if existing_vfs.path == vfs.path {
-				found = true
-				if existing_vfs.mtime != vfs.mtime {
-					context.elog('> new updates for file: ${vfs}')
-					changed++
-				}
-				break
-			}
-		}
-		if !found {
-			changed++
-			continue
-		}
+fn (mut context Context) files_changed() bool {
+	if context.affected_paths.len == 0 {
+		context.refresh_affected_paths()
 	}
-	context.vfiles = newfiles
-	if changed > 0 {
-		context.elog('> get_changed_vfiles: ${changed}')
+	files := context.get_stats_for_affected_vfiles()
+	if files == context.vfiles {
+		return false
 	}
-	return changed
+	if context.vfiles.len == 0 {
+		context.vfiles = files.clone()
+	} else {
+		// The edit may have changed the imports. Snapshot new dependencies before
+		// the build so discovering a directory does not itself trigger another build.
+		context.refresh_affected_paths()
+		context.vfiles = context.get_stats_for_affected_vfiles()
+	}
+	return true
 }
 
 fn change_detection_loop(ocontext &Context) {
@@ -346,8 +360,7 @@ fn change_detection_loop(ocontext &Context) {
 		if context.is_exiting {
 			return
 		}
-		changes := context.get_changed_vfiles()
-		if changes > 0 {
+		if context.files_changed() {
 			context.rerun_channel <- RerunCommand.restart
 		}
 		time.sleep(context.check_period_ms * time.millisecond)

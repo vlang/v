@@ -205,6 +205,9 @@ They report aggregate stages, not the old detailed parser, checker, or generated
 
 ## Other commands worth knowing
 
+`v watch` rebuilds on source deletions and rapid saves within one second.
+After a change it also watches newly imported modules.
+
 ```sh
 v ls                    # install and run the V language server
 v repl                  # the V REPL
