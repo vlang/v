@@ -3897,6 +3897,10 @@ fn (mut p Parser) const_decl() flat.NodeId {
 			} else {
 				// const with type only (header files)
 				ctype := p.parse_type_name()
+				if ctype == 0 {
+					p.record_diagnostic_span('expected a value or type for constant `${full_name}`',
+						field_start, field_start + full_name.len)
+				}
 				ids << p.add_node(flat.Node{
 					kind:  .const_field
 					value: full_name
