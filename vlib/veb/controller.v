@@ -26,7 +26,9 @@ pub mut:
 	openapi_tag_groups []OpenApiTagGroup
 }
 
-// register_controller adds a new Controller to your app
+// register_controller mounts a controller at a path segment boundary.
+// A mount at `/admin` handles `/admin` and `/admin/foo` but leaves `/administrator`
+// available to the main app.
 pub fn (mut c Controller) register_controller[A, X](path string, mut global_app A) ! {
 	c.controllers << controller[A, X](path, mut global_app)!
 }
@@ -80,7 +82,8 @@ pub fn controller[A, X](path string, mut global_app A) !&ControllerPath {
 	}
 }
 
-// register_controller adds a new Controller to your app
+// register_host_controller mounts a controller for a host and path. Matching
+// host controllers take priority over general controllers, longest path first.
 pub fn (mut c Controller) register_host_controller[A, X](host string, path string, mut global_app A) ! {
 	c.controllers << controller_host[A, X](host, path, mut global_app)!
 }
@@ -92,23 +95,29 @@ pub fn controller_host[A, X](host string, path string, mut global_app A) !&Contr
 	return ctrl
 }
 
+fn matches_controller_path(path string, prefix string) bool {
+	return path.starts_with(prefix) && (path.len == prefix.len || prefix.ends_with('/')
+		|| path[prefix.len] == `/`)
+}
+
 fn check_duplicate_routes_in_controllers[T](global_app &T, routes map[string]Route) ![]&ControllerPath {
 	mut controllers_sorted := []&ControllerPath{}
 	$if T is ControllerInterface {
 		mut paths := []string{}
-		controllers_sorted = global_app.controllers.clone()
+		controllers_sorted = global_app.controllers.filter(it.host != '')
 		controllers_sorted.sort(a.path.len > b.path.len)
-		for controller in controllers_sorted {
-			if controller.host == '' {
-				if controller.path in paths {
-					return error('conflicting paths: duplicate controller handling the route "${controller.path}"')
-				}
-				paths << controller.path
+		mut general := global_app.controllers.filter(it.host == '')
+		general.sort(a.path.len > b.path.len)
+		controllers_sorted << general
+		for controller in general {
+			if controller.path in paths {
+				return error('conflicting paths: duplicate controller handling the route "${controller.path}"')
 			}
+			paths << controller.path
 		}
 		for method_name, route in routes {
 			for controller_path in paths {
-				if route.path.starts_with(controller_path) {
+				if matches_controller_path(route.path, controller_path) {
 					return error('conflicting paths: method "${method_name}" with route "${route.path}" should be handled by the Controller of path "${controller_path}"')
 				}
 			}
@@ -123,7 +132,7 @@ fn handle_controllers[X](controllers []&ControllerPath, ctx &Context, mut url ur
 		if controller.host != '' && host != controller.host {
 			continue
 		}
-		if url.path.len >= controller.path.len && url.path.starts_with(controller.path) {
+		if matches_controller_path(url.path, controller.path) {
 			// pass route handling to the controller
 			return controller.handler(ctx, mut url, host)
 		}
