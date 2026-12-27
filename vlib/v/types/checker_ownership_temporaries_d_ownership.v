@@ -1366,6 +1366,9 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 				|| node.children_count == 0 {
 				return false
 			}
+			if tc.ownership_struct_update_replaces_storage(node, typ, visiting, depth + 1) {
+				return true
+			}
 			base := tc.a.child(&node, 0)
 			if visiting.len == 0 && tc.a.node(tc.ownership_unwrap_expr(base)).kind == .call
 				&& !tc.ownership_temporary_call_is_fresh(base, OwnershipTemporaryCallSpec{}) {
@@ -1468,6 +1471,48 @@ fn (mut tc TypeChecker) ownership_struct_literal_field_kinds(id flat.NodeId) ([]
 		}
 	}
 	return result, shallow
+}
+
+// ownership_struct_update_replaces_storage reports `T{...base, name: value}` where each value is
+// new, and the other fields have no storage or come from a new base or one that -autofree clones.
+fn (mut tc TypeChecker) ownership_struct_update_replaces_storage(node flat.Node, typ Type, visiting []flat.NodeId, depth int) bool {
+	name_id := typ.source_type_id()
+	fields := tc.struct_fields_for_type(name_id)
+	if !tc.autofree_mode || node.children_count == 0 || fields.len == 0
+		|| tc.ownership_type_has_explicit_drop(name_id)
+		|| tc.ownership_proof_is_in_generic_body(visiting) {
+		return false
+	}
+	mut provided := map[string]bool{}
+	for i in 1 .. node.children_count {
+		field := tc.a.child_node(&node, i)
+		if field.kind != .field_init || field.children_count != 1 || field.value == '' {
+			return false
+		}
+		field_type := tc.struct_field_type_name(name_id, field.value) or { return false }
+		if !tc.ownership_value_has_independent_storage(tc.a.child(field, 0), field_type, visiting,
+			depth + 1) {
+			return false
+		}
+		provided[field.value] = true
+	}
+	base := tc.a.child(&node, 0)
+	if tc.ownership_expr_is_borrowed_projection(base)
+		&& unalias_type(tc.resolve_type(base)).source_type_id() == name_id
+		&& tc.ownership_copy_can_be_dropped(typ) {
+		return true
+	}
+	if tc.ownership_value_has_independent_storage(base, name_id, visiting, depth + 1) {
+		return true
+	}
+	for field in fields {
+		mut seen := map[u32]bool{}
+		if !provided[field.name] && (tc.ownership_type_requires_destruction(field.typ)
+			|| !tc.ownership_copy_has_independent_storage(field.typ, mut seen)) {
+			return false
+		}
+	}
+	return true
 }
 
 fn (mut tc TypeChecker) ownership_struct_has_independent_storage(node flat.Node, typ u32, visiting []flat.NodeId, depth int) bool {
