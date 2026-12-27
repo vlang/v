@@ -1,0 +1,7 @@
+fn f() (int, int) {
+	return 1, 2
+}
+
+fn main() {
+	println(int(f()))
+}
