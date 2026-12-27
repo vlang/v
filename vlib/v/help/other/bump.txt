@@ -12,6 +12,8 @@ tool_version = '1.2.1'
 version: '0.2.42'
 VERSION = "1.23.8"
 
+The command preserves line endings and whether the file ends in a newline.
+
 If certain lines need to be skipped, use the --skip option. For instance,
 the following command will skip lines containing "tool-version":
 

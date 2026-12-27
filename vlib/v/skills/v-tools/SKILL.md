@@ -106,6 +106,8 @@ v bump --patch          # or --minor / --major; bumps the version in v.mod
 v git-fmt-hook install  # format on commit
 ```
 
+`v bump` preserves LF and CRLF line endings and does not add a missing final newline.
+
 `v check-md` is worth knowing about specifically: it compiles the V examples in a
 markdown file, which catches a snippet that stopped compiling long after anyone
 looked at the prose. It also runs an example that contains an `assert`, so write
