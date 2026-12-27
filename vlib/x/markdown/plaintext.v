@@ -257,6 +257,10 @@ fn (mut r PlainTextRenderer) render_task_checkbox(node &Node) {
 
 fn (mut r PlainTextRenderer) render_footnote_ref(node &Node) {
 	label := node.fn_label
+	if label !in r.fn_nodes {
+		r.sb.write_string('[^${label}]')
+		return
+	}
 	mut idx := 0
 	for i, l in r.fn_order {
 		if l == label {
@@ -273,17 +277,13 @@ fn (mut r PlainTextRenderer) render_footnote_ref(node &Node) {
 
 fn (mut r PlainTextRenderer) render_footnotes_section() {
 	r.sb.write_string('\nFootnotes:\n')
-	for label in r.fn_order {
-		fn_node := r.fn_nodes[label] or { continue }
-		mut idx := 0
-		for i, l in r.fn_order {
-			if l == label {
-				idx = i + 1
-				break
-			}
+	for i := 0; i < r.fn_order.len; i++ {
+		fn_node := r.fn_nodes[r.fn_order[i]] or { continue }
+		r.sb.write_string('[${i + 1}] ')
+		if fn_node.children.len == 0 {
+			r.sb.write_string('\n')
+		} else {
+			r.render_children(fn_node)
 		}
-		r.sb.write_string('[${idx}] ')
-		r.render_inline(fn_node.literal)
-		r.sb.write_string('\n')
 	}
 }
