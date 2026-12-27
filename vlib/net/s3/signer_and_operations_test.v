@@ -614,3 +614,13 @@ fn test_new_http_error_falls_back_when_body_empty() {
 		assert false, 'expected S3Error'
 	}
 }
+
+fn test_object_paths_trim_only_the_endpoint_suffix() ! {
+	for endpoint, prefix in {
+		'https://host/':       ''
+		'https://host/proxy/': '/proxy'
+	} {
+		creds := Credentials{ endpoint: endpoint, bucket: 'bucket' }
+		assert build_object_path(creds, '', 'a//b')! == '${prefix}/bucket/a//b'
+	}
+}
