@@ -653,3 +653,8 @@ fn test_text_after_processing_instruction() {
 	doc := parse('<p>one<?pi?>two</p>')
 	assert doc.get_root().text() == 'onetwo'
 }
+
+fn test_leading_text_after_processing_instruction() {
+	assert parse('<?pi?>hello').get_root().text() == 'hello'
+	assert parse('<?pi?>  <html></html>').get_root().name == 'html'
+}
