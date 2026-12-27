@@ -38,8 +38,8 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 		// captured: members are constants and the other operand is pure.
 		return g.expression(id, mut state)
 	}
-	mut left := g.size_or_value(left_id, mut state)!
-	mut right := g.size_or_value(right_id, mut state)!
+	mut left := g.assertion_operand(left_id, mut state)!
+	mut right := g.assertion_operand(right_id, mut state)!
 	left_capture := !g.assertion_operand_pure(left_id)
 	right_capture := !g.assertion_operand_pure(right_id)
 	// Ordinary asserts snapshot operands for failure diagnostics using their V
@@ -51,6 +51,25 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	}
 	if right_capture { right = g.stored_value(right) }
 	return g.binary(node, node.op, left, right, mut state)
+}
+
+// An imported alias can give an arithmetic expression a different inferred
+// type than its evaluation precision. C captures the outer arithmetic in
+// that type before an ordinary assert compares its operands.
+fn (mut g Generator) assertion_operand(id flat.NodeId, mut state State) !Value {
+	mut node := g.a.node(id)
+	for node.kind == .paren && node.children_count == 1 {
+		node = g.a.child_node(node, 0)
+	}
+	if node.kind == .infix && node.op in [.plus, .minus, .mul, .div]
+		&& g.has_imported_float_operand(id, state) {
+		value := g.expression_for_storage(id, .opaque, mut state)!
+		if value.typ == .float32 {
+			return Value{ ...value, captured_f32: true }
+		}
+		return value
+	}
+	return g.size_or_value(id, mut state)
 }
 
 fn (g &Generator) assertion_operand_pure(id flat.NodeId) bool {

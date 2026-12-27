@@ -437,7 +437,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 		if name in constants['builtin'] { continue }
 		constants['builtin'][name] = flat.empty_node
 		if init != flat.empty_node {
-			g.builtin_float_types[name] = g.inferred_float_storage(signature_parser.a, init, '', none, 0)
+			g.builtin_constant_types[name] = g.constant_type(signature_parser.a, init)
 		}
 	}
 	// Signatures let a call to a skipped or unavailable function be abstracted.

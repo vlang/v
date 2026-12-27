@@ -156,10 +156,43 @@ fn (g &Generator) main_float_intermediate_precision(file string, name string) Fl
 	return precision
 }
 
+// An untyped decimal can keep arithmetic with an f32 in f32, but an
+// inferred local initialized from the decimal alone has type f64.
+struct ConstantType {
+	float_storage Scalar
+	numeric_type  string
+}
+
+fn (g &Generator) constant_type(a &flat.FlatAst, id flat.NodeId) ConstantType {
+	storage := g.inferred_float_storage(a, id, '', none, 0)
+	mut typ := match storage {
+		.integer { 'int' }
+		.float32 { 'f64' }
+		else { '' }
+	}
+	// A cast breaks the untyped literal chain. Keep its exact target
+	// so a shift or a cast to a different width cannot agree by accident.
+	if storage == .float64 {
+		mut node := a.node(id)
+		for node.kind == .paren && node.children_count == 1 {
+			node = a.child_node(node, 0)
+		}
+		if node.kind == .cast_expr {
+			name := node.value_text()
+			if scalar_cast_name(name) || name in ['f32', 'f64', 'usize'] { typ = name }
+		}
+	}
+	return ConstantType{
+		float_storage: storage
+		numeric_type:  typ
+	}
+}
+
 // A missing name breaks the chain of untyped literals.
 fn (g &Generator) builtin_float_storage(name string) Scalar {
 	if name !in g.module_constants['builtin'] { return .float64 }
-	return g.builtin_float_types[name] or { Scalar.opaque }
+	info := g.builtin_constant_types[name] or { return .opaque }
+	return info.float_storage
 }
 
 fn alias_precision(typ Scalar) FloatPrecision {
@@ -393,7 +426,7 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 		operand := g.a.child(node, wide)
 		mut precision := g.mixed_float_precision(operand, state, 0)
 		comparison := op in [.eq, .ne, .lt, .le, .gt, .ge]
-		if precision == .narrow {
+		if precision == .narrow && !left.captured_f32 && !right.captured_f32 {
 			precision = g.float_intermediate_precision(g.a.child(node, 1 - wide), state, comparison, 0)
 		}
 		if storage == .opaque && (precision == .computed

@@ -135,6 +135,8 @@ struct Value {
 	typ             Scalar
 	is_literal      bool
 	literal_integer i64
+	// An assert temporary has already rounded this operand to f32.
+	captured_f32 bool
 	// A literal whose storage in C is not modeled. Its value is not known.
 	unknown_literal bool
 	literal_atom    bool
@@ -360,8 +362,8 @@ mut:
 	selective_imports map[string]map[string]string
 	// Constants of every module, for `mod.NAME` of an imported module.
 	module_constants map[string]map[string]flat.NodeId
-	// Float inference for initializers from signature-only builtin files.
-	builtin_float_types map[string]Scalar
+	// Numeric types from signature-only builtin files.
+	builtin_constant_types map[string]ConstantType
 	// Declared module names of selected files for generated tests.
 	replay_modules map[string]string
 	// `__global` declarations by module and name.

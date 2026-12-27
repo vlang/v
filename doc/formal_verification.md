@@ -1924,7 +1924,18 @@ Conditional and duplicate builtin declarations remain unresolved. If `main`
 shadows a builtin name that another module uses in a constant initializer,
 V can infer the builtin type for the alias. For example, storing a decimal in
 an inferred integer local can truncate it. The verifier leaves the value
-unknown when it cannot rule out this type mismatch.
+unknown when it cannot rule out this type mismatch. When the numeric types
+agree, the verifier keeps the declaring module's value. For example, if the
+builtin and the module both use `u32` casts, an alias of the module constant
+keeps its `u32` value even when `main` declares the same name with a different type.
+
+An ordinary `assert` can store an arithmetic operand in a temporary before
+comparing it. Suppose `amounts` declares `const max_load_factor = f64(0.1)` and
+`pub const rate = max_load_factor`, while `main` declares `const max_load_factor = 0.3`.
+With `x := f32(0.1)`, the C backend evaluates `x + amounts.rate` in `f64`.
+In `assert x + amounts.rate == 0.2`, the temporary rounds the sum to `f32`.
+In `exact := x + amounts.rate == f64(x) + 0.1`, the comparison uses the full
+sum and `exact` is true. Use an explicit cast to choose where rounding occurs.
 
 The verifier tracks both the precision of the arithmetic and the type of the
 local. A local can hold an `f32` result widened to `f64`, or an `f64` result rounded
