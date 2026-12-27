@@ -314,9 +314,9 @@ fn (mut context Context) get_stats_for_affected_vfiles() map[string]VFileStat {
 				context.elog('> ${@METHOD} ignored extension: ${pf_ext}, for file: ${pf_path}')
 				continue
 			}
-			fullpath := os.real_path(pf_path)
-			if stat := context.file_stat(fullpath, now) {
-				newstats[fullpath] = stat
+			// Stat follows symlinks, but each watched name can disappear independently.
+			if stat := context.file_stat(pf_path, now) {
+				newstats[pf_path] = stat
 			}
 		}
 	}

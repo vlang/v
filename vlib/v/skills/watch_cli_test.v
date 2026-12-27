@@ -30,12 +30,18 @@ fn watch_edit(kind string) ! {
 		recent := time.now().unix() + 120
 		os.utime(main, recent, recent)!
 	}
-	os.write_file(feature, 'module main\n')!
+	if kind == 'symlink' {
+		target := os.join_path(project, 'feature.vv')
+		os.write_file(target, 'module main\n')!
+		os.symlink(target, feature)!
+	} else {
+		os.write_file(feature, 'module main\n')!
+	}
 	os.write_file(module_file, "module dep\npub fn value() string { return 'added' }\n")!
 	mut process := os.new_process(@VEXE)
 	process.set_work_folder(project)
-	process.set_args(['-no-prod-options', 'watch', '--vwatchworker', '--only-watch=*.v', 'run',
-		'.', marker])
+	filters := if kind == 'symlink' { []string{} } else { ['--only-watch=*.v'] }
+	process.set_args(['-no-prod-options', 'watch', '--vwatchworker', ...filters, 'run', '.', marker])
 	process.set_redirect_stdio()
 	process.use_pgroup = true
 	process.run()
@@ -48,7 +54,7 @@ fn watch_edit(kind string) ! {
 	assert wait_for_watch_marker(mut process, marker, 'first')
 	stamp := os.file_last_mod_unix(main)
 	match kind {
-		'delete' {
+		'delete', 'symlink' {
 			os.rm(marker)!
 			os.rm(feature)!
 			assert wait_for_watch_marker(mut process, marker, 'first')
@@ -77,6 +83,12 @@ fn watch_edit(kind string) ! {
 }
 
 fn test_watch_delete() { watch_edit('delete')! }
+
+fn test_watch_deleted_symlink_with_watched_target() {
+	$if !windows {
+		watch_edit('symlink')!
+	}
+}
 
 fn test_watch_import() { watch_edit('import')! }
 
