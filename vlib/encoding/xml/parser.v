@@ -283,11 +283,14 @@ fn parse_element(contents string) !(DTDElement, string) {
 	element_end := contents.index('>') or { return error('Element declaration not closed.') }
 	element_contents := contents[element_len..element_end].trim_left(' \t\r\n')
 
+	if element_contents.starts_with('-') {
+		return error('Element name cannot start with a hyphen.')
+	}
 	mut name_span := TextSpan{}
 
 	for ch in element_contents {
 		match ch {
-			` `, `\t`, `\n` {
+			` `, `\t`, `\n`, `\r` {
 				break
 			}
 			// Valid characters in an entity name are:
@@ -296,8 +299,8 @@ fn parse_element(contents string) !(DTDElement, string) {
 			// 3. Numbers - 0-9
 			// 4. Underscore - _
 			// 5. Colon - :
-			// 6. Period - .
-			`a`...`z`, `A`...`Z`, `0`...`9`, `_`, `:`, `.` {
+			// 6. Period or hyphen
+			`a`...`z`, `A`...`Z`, `0`...`9`, `_`, `:`, `.`, `-` {
 				name_span.end++
 			}
 			else {
