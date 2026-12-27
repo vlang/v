@@ -226,6 +226,18 @@ fn main() {
 }
 ```
 
+Plain integer and string variables cannot be compared with `none`.
+
+```v failcompile
+number := 1
+println(number == none)
+```
+
+```v failcompile
+text := 'x'
+println(text != none)
+```
+
 A comparison with `none` still checks the original option inside a smart cast, even when
 parentheses surround the variable.
 

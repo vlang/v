@@ -340,6 +340,9 @@ Loop exits preserve the source loans held at `break` or `continue`, including la
 Only paths that continue within the body reach a later replacement; replacements after the loop
 apply to its exited paths too.
 
+Comparing a plain variable such as an `int` or `string` with `none` is an error.
+An option variable can still be compared with `none` after a smart cast.
+
 ## Raw x86 assembly checks
 `checker_asm_raw.v` checks operand widths and `checker_asm_raw_clobbers.v` checks undeclared
 writes. `doc/docs.md` says what they report. They do not model an assembler: a template they
