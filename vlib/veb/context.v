@@ -112,6 +112,7 @@ mut:
 	// the access-log middleware stamped when the request arrived, so its finish
 	// half can log the latency. Zero means unstamped.
 	access_log_start_ns i64
+	pending_json_form   bool
 pub:
 	// TODO: move this to `handle_request`
 	// time.ticks() from start of veb connection handle.

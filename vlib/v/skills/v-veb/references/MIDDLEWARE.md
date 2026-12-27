@@ -88,16 +88,19 @@ app.Middleware.use(veb.decode_gzip[Context]())
 ```
 
 The gzip decoder accepts `gzip` and `x-gzip` regardless of case.
+For a POST, form fields become available after the decoder runs.
 
 ```v
 import compress.gzip
 import veb
 
 mut ctx := veb.Context{}
+ctx.req.method = .post
 ctx.req.header.set(.content_encoding, 'GZIP')
-ctx.req.data = gzip.compress('hello'.bytes())!.bytestr()
+ctx.req.data = gzip.compress('name=hello'.bytes())!.bytestr()
 assert veb.decode_gzip[veb.Context]().handler(mut ctx)
-assert ctx.req.data == 'hello'
+assert ctx.req.data == 'name=hello'
+assert ctx.form['name'] == 'hello'
 ```
 
 `encode_auto` picks the encoding from the request, which is what a public API

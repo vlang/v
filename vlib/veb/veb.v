@@ -429,19 +429,20 @@ fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams, takeover
 		return none
 	}
 	query := parse_query_from_url(url)
-	form, files := parse_form_from_request(req) or {
+	form, files, pending_json := parse_initial_form(req) or {
 		eprintln('[veb] error parsing form: ${err.msg()}')
 		return none
 	}
 	host_with_port := req.header.get(.host) or { '' }
 	host := request_host_name(host_with_port)
 	mut ctx := &Context{
-		req:            req
-		page_gen_start: page_gen_start
-		query:          query
-		form:           form
-		files:          files
-		tls_takeover:   takeover
+		req:               req
+		page_gen_start:    page_gen_start
+		query:             query
+		form:              form
+		files:             files
+		pending_json_form: pending_json
+		tls_takeover:      takeover
 	}
 	ctx.client_wants_to_close = request_has_connection_close(req)
 	mut user_context := X{
@@ -712,6 +713,10 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 				middleware_has_sent_response = true
 				return
 			}
+		}
+		if user_context.Context.pending_json_form {
+			user_context.request_error('Failed to parse form data: JSON body is still encoded')
+			return
 		}
 		mut args := matched.params
 		if matched.from_data {
