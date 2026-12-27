@@ -166,3 +166,17 @@ fn test_round_trip_every_single_byte() {
 		assert decode(encode(byte))! == byte
 	}
 }
+
+fn test_decode_identifies_invalid_character() {
+	for text, expected in {
+		'ab{':  'ascii85: invalid character `{`'
+		'\x1b': 'ascii85: invalid character 27'
+		'\x80': 'ascii85: invalid character 128'
+	} {
+		if _ := decode(text) {
+			assert false
+		} else {
+			assert err.msg() == expected
+		}
+	}
+}
