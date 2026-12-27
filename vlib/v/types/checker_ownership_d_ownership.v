@@ -11704,8 +11704,6 @@ fn (tc &TypeChecker) ownership_expr_returns_dynamic_fn_value(id flat.NodeId, loc
 			if local_types.len > 0 {
 				return local_types[callee.value] or { Type(Unknown{}) } is FnType
 			}
-			typ := tc.resolve_type(callee_id)
-			if typ is FnType { return true }
 			return !isnil(tc.cur_scope) && tc.cur_scope.lookup_id(callee.name_id()) != none
 				&& (tc.ownership == unsafe { nil }
 					|| callee.value !in tc.ownership.ownership_fn_value_vars)
