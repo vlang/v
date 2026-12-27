@@ -430,7 +430,8 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 		cloned_param := tc.ownership_returned_mut_array_param(decl, value, payload)
 		independent = independent
 			&& (cloned_param || tc.ownership_value_has_independent_storage(value, typ, path, 0)
-				|| tc.ownership_returned_local_array_is_independent(decl, value, payload, path))
+				|| tc.ownership_returned_local_array_is_independent(decl, value, payload, path)
+				|| tc.ownership_returned_local_not_escaped(decl, value, payload))
 		if buffer && wraps_payload && tc.ownership_return_is_error(value) {
 			continue
 		}
@@ -472,6 +473,71 @@ fn (tc &TypeChecker) ownership_returned_mut_array_param(decl flat.Node, value fl
 			// An explicit `mut values &[]T` keeps the identity of the caller's array.
 			return param.is_mut && param.op != .amp
 		}
+	}
+	return false
+}
+
+// ownership_returned_local_not_escaped reports that the returned local `value` keeps
+// its own storage even though the body writes to it: every other use of the local is
+// a return, a binding, an append, an in-place array method, a field or index write, or
+// a call that passes it to a mut parameter. Any other use lets the storage escape, so
+// the result is not independent (#37577, #37578, #37583, #37584, #37589, #37594, #37599).
+fn (tc &TypeChecker) ownership_returned_local_not_escaped(decl flat.Node, value flat.NodeId, payload Type) bool {
+	if !tc.autofree_mode || !tc.valid_node_id(value) { return false }
+	id := tc.ownership_unwrap_expr(value)
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind != .ident { return false }
+	name := node.value
+	if name.len == 0 { return false }
+	for i in 0 .. decl.children_count {
+		child := tc.a.child_node(&decl, i)
+		if child.kind == .param { continue }
+		if !tc.ownership_node_names_local(child, name) { continue }
+		if !tc.ownership_local_use_is_non_escaping(child, name) { return false }
+	}
+	return true
+}
+
+// ownership_node_names_local reports whether `node` mentions the local `name`.
+fn (tc &TypeChecker) ownership_node_names_local(node flat.Node, name string) bool {
+	if node.kind == .ident { return node.value == name }
+	for i in 0 .. node.children_count {
+		if tc.ownership_node_names_local(tc.a.child_node(&node, i), name) { return true }
+	}
+	return false
+}
+
+// ownership_local_use_is_non_escaping accepts the body statements that write to a
+// returned local without letting its storage escape. Unknown shapes return false.
+fn (tc &TypeChecker) ownership_local_use_is_non_escaping(node flat.Node, name string) bool {
+	if node.kind == .return_stmt {
+		if node.children_count == 0 { return true }
+		val := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
+		if !tc.valid_node_id(val) { return false }
+		vnode := tc.a.node(val)
+		return (vnode.kind == .ident && vnode.value == name)
+			|| vnode.kind in [.array_literal, .array_init]
+	}
+	if node.kind in [.or_expr, .block, .expr_stmt, .paren] {
+		for i in 0 .. node.children_count {
+			if !tc.ownership_local_use_is_non_escaping(tc.a.child_node(&node, i), name) {
+				return false
+			}
+		}
+		return true
+	}
+	if node.kind in [.assign, .decl_assign] {
+		lhs := tc.a.child_node(&node, 0)
+		return (lhs.kind == .ident && lhs.value == name)
+			|| (lhs.kind == .selector && tc.ownership_node_names_local(*tc.a.child_node(lhs, 0), name))
+	}
+	if node.kind == .infix {
+		return node.op == .left_shift
+	}
+	if node.kind == .call {
+		callee := tc.a.child_node(&node, 0)
+		return callee.kind == .selector && callee.value in ['sort', 'reverse_in_place']
 	}
 	return false
 }
