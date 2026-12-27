@@ -461,3 +461,9 @@ fn test_stable_sort_preserves_ties_and_source_order() {
 		assert false
 	}
 }
+
+fn test_numeric_sort_does_not_cross_nan() {
+	df := dataframe.new(['n'], [['3'], ['2'], ['NaN'], ['1'], ['4']])!
+	assert df.sort_by_f64('n', .asc)!.column('n')!.values == ['2', '3', 'NaN', '1', '4']
+	assert df.sort_by_f64('n', .desc)!.column('n')!.values == ['3', '2', 'NaN', '4', '1']
+}
