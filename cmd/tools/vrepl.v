@@ -620,6 +620,7 @@ fn (mut r Repl) read_input_calls(line string) ?string {
 	mut raw := false
 	mut start := 0
 	mut depth := 0
+	mut comment_depth := 0
 	for i := 0; i < line.len; i++ {
 		ch := line[i]
 		if quote != 0 {
@@ -627,6 +628,18 @@ fn (mut r Repl) read_input_calls(line string) ?string {
 				i++
 			} else if ch == quote {
 				quote = 0
+			}
+			continue
+		}
+		if ch == `/` && line[i..].starts_with('/*') {
+			comment_depth++
+			i++
+			continue
+		}
+		if comment_depth > 0 {
+			if ch == `*` && line[i..].starts_with('*/') {
+				comment_depth--
+				i++
 			}
 			continue
 		}

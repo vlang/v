@@ -74,3 +74,13 @@ fn test_input_call_text_in_comments_does_not_consume_a_line() {
 	output := repl_shell("println('ok') // os.input('unused')\nprintln('next')")
 	assert output.split_into_lines() == ['ok', 'next'], output
 }
+
+fn test_input_call_text_in_block_comments_is_ignored() {
+	output := repl_shell("println('ok') /* os.input('unused') */\nprintln('next')")
+	assert output.split_into_lines() == ['ok', 'next'], output
+}
+
+fn test_input_after_nested_block_comment() {
+	output := repl_shell("println(/* outer /* inner */ os.input('unused') */ os.input('actual'))\nanswer")
+	assert output.trim_space() == 'answer', output
+}
