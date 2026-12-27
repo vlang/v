@@ -186,7 +186,6 @@ fn (mut r Readline) analyse(c int) Action {
 			return .eof
 		} // NUL, End of Text, End of Transmission
 		`\n`, `\r` {
-			r.last_prefix_completion.clear()
 			return .commit_line
 		}
 		`\t` {
@@ -218,7 +217,6 @@ fn (mut r Readline) analyse(c int) Action {
 		} // CTRL + Z, SUB
 		else {
 			if c >= ` ` {
-				r.last_prefix_completion.clear()
 				return Action.insert_character
 			}
 			return Action.nothing
@@ -295,6 +293,10 @@ fn escape_sequence_action(seq string) Action {
 
 // execute executes the corresponding methods on `Readline` based on `a Action` and `c int` arguments.
 fn (mut r Readline) execute(a Action, c int) bool {
+	// Only consecutive Tabs share a prefix and candidate offset.
+	if a != .completion {
+		r.completion_clear()
+	}
 	match a {
 		.eof { return r.eof() }
 		.insert_character { r.insert_character(c) }
@@ -459,7 +461,6 @@ fn (mut r Readline) delete_character() {
 	r.cursor--
 	r.current.delete(r.cursor)
 	r.refresh_line()
-	r.completion_clear()
 }
 
 fn (mut r Readline) delete_word_left() {
@@ -494,14 +495,12 @@ fn (mut r Readline) delete_word_left() {
 
 	r.current.delete_many(r.cursor, orig_cursor - r.cursor)
 	r.refresh_line()
-	r.completion_clear()
 }
 
 fn (mut r Readline) delete_line() {
 	r.current = []
 	r.cursor = 0
 	r.refresh_line()
-	r.completion_clear()
 }
 
 // suppr_character removes (suppresses) the character in front of the cursor.

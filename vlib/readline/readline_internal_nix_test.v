@@ -216,3 +216,36 @@ fn wait_for_suspend_child(pid int) int {
 fn is_stopped(status int) bool {
 	return status & 0xff == 0x7f
 }
+
+fn test_tab_completion_after_history_navigation() {
+	mut r := Readline{
+		current:         'h'.runes()
+		previous_lines:  [[]rune{}, 'q'.runes(), []rune{}]
+		completion_list: ['help', 'hello', 'quit']
+	}
+	r.execute(.completion, 0)
+	assert r.current.string() == 'help'
+	r.execute(.history_previous, 0)
+	r.execute(.completion, 0)
+	assert r.current.string() == 'quit'
+	r.execute(.history_next, 0)
+	r.execute(.completion, 0)
+	assert r.current.string() == 'help'
+}
+
+fn test_tab_completion_resets_after_cursor_movement_and_commit() {
+	mut r := Readline{
+		current:         'h'.runes()
+		previous_lines:  [[]rune{}, []rune{}]
+		completion_list: ['help', 'hello']
+	}
+	r.execute(.completion, 0)
+	r.execute(.completion, 0)
+	assert r.current.string() == 'hello'
+	r.execute(.move_cursor_left, 0)
+	r.execute(.completion, 0)
+	assert r.current.string() == 'hello'
+	r.execute(.commit_line, 0)
+	assert r.last_prefix_completion.len == 0
+	assert r.last_completion_offset == 0
+}

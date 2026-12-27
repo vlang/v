@@ -15,6 +15,9 @@ Home and End (or Ctrl+A and Ctrl+E) move to the start and end of the line, and C
 (Option on macOS) with Left or Right move by word, for the escape sequences that the common
 terminals send for those keys.
 
+On Unix, consecutive Tab presses cycle through matching completions. After navigating history,
+moving the cursor or editing the line, the next Tab uses the current line as its prefix.
+
 # Usage:
 
 ```v
