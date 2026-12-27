@@ -9393,10 +9393,12 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 		// left operand when a wider shift is intended; typed operands use their own width.
 		lhs_is_literal := lhs_node.kind == .int_literal
 		checked_bit_size := if lhs_is_literal { 64 } else { bit_size }
-		if !skip_inactive_compact_else && node.op != .right_shift_unsigned && bit_size > 0
-			&& rhs_node.kind == .int_literal {
-			if shift_count := v_int_literal_value(rhs_node.value) {
-				if shift_count >= checked_bit_size {
+		if !skip_inactive_compact_else {
+			if shift_count := tc.index_literal_value(rhs_id) {
+				if shift_count < 0 {
+					tc.record_error_at(.assignment_mismatch, 'shift count cannot be negative', rhs_id, rhs_node.pos)
+				} else if node.op != .right_shift_unsigned && bit_size > 0
+					&& shift_count >= checked_bit_size {
 					lhs_name := if lhs_is_literal { 'int literal' } else { lhs_type.name() }
 					tc.record_error_at(.assignment_mismatch, 'shift count for type `${lhs_name}` too large (maximum: ${checked_bit_size - 1} bits)', rhs_id, rhs_node.pos)
 				}
@@ -10491,10 +10493,20 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 			tc.array_init_head_pos(node))
 	}
 	init_elem_type := array_like_elem_type(declared_array_type)
+	mut seen_array_init_fields := map[string]bool{}
 	for child_id in tc.a.children_of(&node) {
 		child := tc.a.node(child_id)
-		if child.kind == .field_init && child.value !in ['init', 'len', 'cap'] {
+		if child.kind != .field_init {
+			continue
+		}
+		if child.value !in ['init', 'len', 'cap'] {
 			tc.record_value_error(.unknown_field, 'wrong field `${child.value}`, expecting `len`, `cap`, or `init`', child_id)
+			continue
+		}
+		if child.value in seen_array_init_fields {
+			tc.record_value_error(.duplicate_decl, 'duplicate field name `${child.value}`', child_id)
+		} else {
+			seen_array_init_fields[child.value] = true
 		}
 	}
 	for field_name in ['init', 'len', 'cap'] {
@@ -10546,7 +10558,11 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 				}
 			}
 			if field_name in ['len', 'cap'] {
-				if value := tc.index_literal_value(expr_id) {
+				len_cap_type := unalias_type(tc.resolve_type(expr_id))
+				if len_cap_type !is Unknown && !len_cap_type.is_integer() {
+					use_name := if field_name == 'len' { 'length' } else { 'capacity' }
+					tc.record_error_at(.assignment_mismatch, 'array ${use_name} must be an integer', expr_id, tc.a.node(expr_id).pos)
+				} else if value := tc.index_literal_value(expr_id) {
 					if value < 0 {
 						tc.record_error(.assignment_mismatch, 'array ${field_name} can not be negative', expr_id)
 					}
@@ -14405,6 +14421,10 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
 			checker_source_atomic,
 		]
 		if capture.kind == .ident && capture.value.len > 0 {
+			if capture.value in explicit_captures {
+				capture_id := tc.a.child(&node, i)
+				tc.record_error_at(.duplicate_decl, 'duplicate capture variable `${capture.value}`', capture_id, tc.node_value_diagnostic_pos(capture_id))
+			}
 			explicit_captures[capture.value] = true
 			qname := tc.qualify_name(capture.value)
 			if capture.value in tc.global_names || qname in tc.global_names {
@@ -15792,6 +15812,12 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 	tc.check_for_in_binding_name(key_id, if has_val { 'key' } else { 'value' })
 	if has_val {
 		tc.check_for_in_binding_name(val_id, 'value')
+		key_node := tc.a.node(key_id)
+		val_node := tc.a.node(val_id)
+		if key_node.kind == .ident && val_node.kind == .ident && key_node.value.len > 0
+			&& key_node.value != '_' && key_node.value == val_node.value {
+			tc.record_value_error(.duplicate_decl, 'redefinition of key iteration variable `${key_node.value}`', val_id)
+		}
 	}
 	same_low, same_high := tc.check_for_in_same_variable(header, key_id, val_id, container_id, if header == 4 {
 		tc.a.child(&node, 3)
@@ -20899,6 +20925,11 @@ fn (mut tc TypeChecker) record_compound_assignment_operand_errors(op flat.Op, lh
 	if op == .minus_assign && (array_type_from_receiver(lhs_type) != none
 		|| map_type_from_receiver(unalias_type(lhs_type)) != none) {
 		tc.record_error_at(.assignment_mismatch, 'undefined operation `${lhs_type.name()}` - `${rhs_type.name()}`', lhs_id, tc.compound_assignment_operator_pos(lhs_id, rhs_id, op_text))
+		return
+	}
+	if op == .mod_assign && (unalias_type(lhs_type).is_float() || unalias_type(rhs_type).is_float()) {
+		float_id := if unalias_type(lhs_type).is_float() { lhs_id } else { rhs_id }
+		tc.record_error_at(.assignment_mismatch, 'float modulo not allowed, use math.fmod() instead', float_id, tc.a.node(float_id).pos)
 		return
 	}
 	lhs_name_id := lhs_binding_id

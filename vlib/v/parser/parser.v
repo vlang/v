@@ -11586,6 +11586,18 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 			}
 			lhs_ids << lhs_id
 		}
+		for i in 0 .. lhs_ids.len {
+			lhs_i := p.a.node(lhs_ids[i])
+			if lhs_i.kind == .ident && lhs_i.value != '_' && lhs_i.value.len > 0 {
+				for j in 0 .. i {
+					lhs_j := p.a.node(lhs_ids[j])
+					if lhs_j.kind == .ident && lhs_j.value == lhs_i.value {
+						p.record_diagnostic_span('duplicate variable `${lhs_i.value}` on the left side of assignment',
+							lhs_i.pos.offset, lhs_i.pos.end)
+					}
+				}
+			}
+		}
 		if p.tok == .decl_assign || token_is_assignment(p.tok) {
 			if p.tok !in [.decl_assign, .assign] {
 				p.record_diagnostic_span('unexpected ${p.tok}, expecting := or = or comma', p.tok_pos,
@@ -11599,6 +11611,14 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 			for p.tok == .comma {
 				p.next()
 				rhs_ids << p.expr(.lowest)
+			}
+			if rhs_ids.len > 1 && rhs_ids.len != lhs_ids.len {
+				p.record_diagnostic_span('assignment mismatch: ${lhs_ids.len} variable${if lhs_ids.len == 1 {
+					''
+				} else {
+					's'
+				}} but ${rhs_ids.len} value${if rhs_ids.len == 1 { '' } else { 's' }}', p.a.node(rhs_ids[rhs_ids.len - 1]).pos.offset,
+					p.a.node(rhs_ids[rhs_ids.len - 1]).pos.end)
 			}
 			mut all_ids := []flat.NodeId{cap: lhs_ids.len * 2}
 			for i in 0 .. lhs_ids.len {
