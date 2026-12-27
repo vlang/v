@@ -1444,8 +1444,15 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 	}
 	if value.alias_name == '' && node.children_count == 2 && method in ['contains', 'index',
 		'last_index']
-		&& target !in g.signatures && has_builtin_elements(value) {
-		return g.array_search_call(node, receiver_id, value, method, mut state)
+		&& target !in g.signatures {
+		if has_builtin_elements(value) {
+			return g.array_search_call(node, receiver_id, value, method, mut state)
+		}
+		if items := g.searchable_records(receiver, g.a.child(node, 1), state) {
+			if !g.array_overrides_search(method) {
+				return g.search_records(node, items, g.a.child(node, 1), method, mut state)
+			}
+		}
 	}
 	if target !in g.signatures {
 		// `s.callback(x)` calls the function that a field holds.
@@ -1790,6 +1797,18 @@ fn (g &Generator) is_interface_method(name string) bool {
 			&& g.a.node(g.signatures[name].decl).kind == .interface_field)
 }
 
+// A literal loses the declared element alias. A user method on []T or
+// [N]T can take precedence over the builtin search.
+fn (g &Generator) array_overrides_search(method string) bool {
+	for name, signature in g.signatures {
+		if name.ends_with('.${method}') && signature.parameters.len > 0
+			&& signature.parameters[0].typ.trim_left('&').starts_with('[') {
+			return true
+		}
+	}
+	return false
+}
+
 // has_builtin_elements reports whether a value is an array of a builtin scalar
 // type or of strings.
 fn has_builtin_elements(value Value) bool {
@@ -2106,7 +2125,7 @@ fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, 
 	signature := g.signatures[name] or {
 		if op in [.eq, .ne] && left.typ == .record && right.typ == .record {
 			if fields := g.comparison_fields(left.record_name, '', 0) {
-				if g.can_compare_fields(fields) {
+				if g.can_compare_fields(fields, 1) {
 					return g.compare_fields(node, op, left, right, fields, mut state)
 				}
 			}

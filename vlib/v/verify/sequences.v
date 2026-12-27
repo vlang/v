@@ -384,7 +384,7 @@ fn (g &Generator) float_array_element(children []flat.NodeId, values []Value, st
 	return element
 }
 
-fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State) !Value {
+fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mut state State) !Value {
 	if node.children_count == 0 {
 		if fixed || g.in_contract || g.constant_stack.len > 0 {
 			return g.failure(node, 'empty inferred array literals require a supported element type')
@@ -405,6 +405,7 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 	if _ := g.opaque_operand(children[0], state) {
 		return g.unmodeled_array_literal(node, fixed, mut state)
 	}
+	writes := g.memory_writes
 	mut values := []Value{}
 	mut has_value_branch := false
 	for index, child in children {
@@ -420,6 +421,22 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State)
 			// The first element was evaluated; the others are forgotten too.
 			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 			g.escape_value(value, state)
+			if local != '' && value.typ == .record && value.interface_name == '' && children.len <= max_copied_elements
+				&& !g.record_carries_pointers(value.record_name, 0)
+				&& children.all(g.stable_record_operand(it)) {
+				// Capture values at construction. Re-evaluating the source at
+				// search time could see later changes to its local variables.
+				values << value
+				for id in children[1..] {
+					values << g.forgotten_value(id, mut state)!
+				}
+				array := g.unmodeled_array_literal_from(node, fixed, []flat.NodeId{}, false, mut state)!
+				if writes == g.memory_writes && values.all(it.typ == .record
+					&& it.interface_name == '' && it.record_name == value.record_name) {
+					g.record_arrays['${local} ${array.term}'] = values
+				}
+				return array
+			}
 			return g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
 				state)
 		}

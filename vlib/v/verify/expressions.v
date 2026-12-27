@@ -427,10 +427,10 @@ fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, use
 		.in_expr { return g.map_contains(node, mut state) }
 		.index { return g.sequence_index(node, mut state) }
 		.array_init { return g.zero_array(node, mut state) }
-		.array_literal { return g.array_literal(node, false, mut state) }
+		.array_literal { return g.array_literal(node, false, '', mut state) }
 		.postfix {
 			if node.op == .not && node.children_count == 1 && g.a.child_node(node, 0).kind == .array_literal {
-				return g.array_literal(g.a.child_node(node, 0), true, mut state)
+				return g.array_literal(g.a.child_node(node, 0), true, '', mut state)
 			}
 			return g.failure(node, 'unsupported postfix expression')
 		}

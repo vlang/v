@@ -81,6 +81,23 @@ fn (mut g Generator) resolve_calls(name string) ! {
 	}
 }
 
+// Implicit comparisons need checked bodies and effect summaries even when
+// only the caller is selected. Array searches use the underlying struct.
+fn (g &Generator) collect_equality(owner string, search bool, mut calls []string) {
+	if owner == '' || owner.starts_with('&') { return }
+	layout := g.receiver_owner(owner, '')
+	target := '${layout}.=='
+	if search && target in g.functions {
+		if target !in calls { calls << target }
+	} else if fields := g.comparison_fields(layout, '', 0) {
+		for leaf in fields {
+			if leaf.field.typ != .record { continue }
+			nested := '${leaf.field.record_name}.=='
+			if nested in g.functions && nested !in calls { calls << nested }
+		}
+	}
+}
+
 fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string, mut calls []string, mut generic_calls map[string][]Scalar) !string {
 	if id == flat.empty_node { return '' }
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return error('invalid verification AST child') }
@@ -102,8 +119,7 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		}
 		return ''
 	}
-	membership := node.kind == .in_expr && node.children_count == 2
-		&& g.a.child_node(node, 1).kind == .array_literal && g.overloads['==']
+	membership := node.kind == .in_expr && g.overloads['==']
 	if (membership || node.kind in [.infix, .assign]) && node.children_count == 2 && g.overloads.len > 0 {
 		op := if membership {
 			flat.Op.eq
@@ -115,28 +131,18 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		symbol := operator_symbol(op)
 		left := g.collect_calls(g.a.child(node, 0), mut locals, mut calls, mut generic_calls)!
 		right := g.collect_calls(g.a.child(node, 1), mut locals, mut calls, mut generic_calls)!
-		// Direct comparisons use the declared types. Literal membership
-		// looks up equality on the underlying struct of the needle.
+		// Direct comparisons use the declared types. Array searches
+		// look up equality on the underlying struct of the needle.
 		if left == '' || (!membership && left != right) || left.starts_with('&') || !g.overloads[symbol] {
 			return ''
 		}
-		owner := if membership { g.receiver_owner(left, '') } else { left }
-		target := '${owner}.${symbol}'
-		if symbol == '==' && target !in g.signatures {
-			// Implicit comparisons need the same checked bodies and effect
-			// summaries as direct calls, even when only the caller is selected.
-			if fields := g.comparison_fields(g.receiver_owner(left, ''), '', 0) {
-				for leaf in fields {
-					if leaf.field.typ != .record { continue }
-					nested := '${leaf.field.record_name}.=='
-					if nested in g.functions && nested !in calls { calls << nested }
-				}
-			}
+		target := '${left}.${symbol}'
+		if membership || (symbol == '==' && target !in g.signatures) {
+			g.collect_equality(left, membership, mut calls)
 			return ''
 		}
 		if target !in g.signatures || target in g.override_groups { return '' }
 		if target !in calls { calls << target }
-		if membership { return '' }
 		g.operator_targets[node.children_start] = target
 		return g.result_receiver(g.functions[target])
 	}
@@ -227,7 +233,11 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 				// Resolved against builtin signatures once the receiver type is known.
 				g.abstract_methods[int(callee_id)] = callee.value
 				for child in g.a.children_of(node)[1..] {
-					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+					arg := g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+					if node.children_count == 2 && g.overloads['==']
+						&& callee.value in ['contains', 'index', 'last_index'] {
+						g.collect_equality(arg, true, mut calls)
+					}
 				}
 				return ''
 			}

@@ -200,6 +200,9 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 	if g.a.child_node(node, 1).kind == .array_literal {
 		return g.literal_membership(node, mut state)
 	}
+	if items := g.searchable_records(g.a.child_node(node, 1), g.a.child(node, 0), state) {
+		return g.search_records(node, items, g.a.child(node, 0), 'contains', mut state)
+	}
 	// Membership in an unmodeled map or array is a fresh Boolean; the key is
 	// still checked.
 	if owner := g.opaque_operand(g.a.child(node, 1), state) {
@@ -604,6 +607,72 @@ fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle_id f
 		result = '(ite ${matches[i]} (_ bv${i} ${g.word_bits}) ${result})'
 	}
 	return g.define(result, .integer)
+}
+
+// Only use snapshots of immutable local arrays whose storage has not escaped.
+// An opaque element write can preserve the length and buffer identity.
+fn (g &Generator) searchable_records(owner &flat.Node, key flat.NodeId, state State) ?[]Value {
+	if g.record_arrays.len == 0 || owner.kind != .ident || owner.children_count != 0
+		|| g.escaped[owner.value] {
+		return none
+	}
+	binding := state.bindings[owner.value] or { return none }
+	array := binding.value
+	if binding.is_mut || array.typ != .array || array.alias_name != '' || g.escaped_terms[array.term] {
+		return none
+	}
+	items := g.record_arrays['${owner.value} ${array.term}'] or { return none }
+	if constant_length(array.length) != items.len || !g.stable_record_operand(key) { return none }
+	return items
+}
+
+// Named arrays compare the element on the left. Membership visits every
+// element, while index and last_index bypass comparisons after a match.
+fn (mut g Generator) search_records(node &flat.Node, items []Value, key flat.NodeId, method string, mut state State) !Value {
+	record := items[0].record_name
+	target := '${record}.=='
+	writes := g.memory_writes
+	needle := g.forgotten_value(key, mut state)!
+	overloaded := target in g.signatures
+	mut known := writes == g.memory_writes && needle.typ == .record
+		&& needle.record_name == record && needle.interface_name == ''
+	fields := if overloaded {
+		known = known && g.can_inline_equality(record) && g.inline_steps_left >= items.len
+		[]RecordLeaf{}
+	} else {
+		g.comparison_fields(record, '', 0) or {
+			known = false
+			[]RecordLeaf{}
+		}
+	}
+	if !known || !g.can_compare_fields(fields, items.len) {
+		g.unseen_effect(node, true, mut state)!
+		return g.fresh_scalar(g.source_text(node), if method == 'contains' {
+			Scalar.boolean
+		} else {
+			Scalar.integer
+		})
+	}
+	mut matched := 'false'
+	mut result := '(bvnot (_ bv0 ${g.word_bits}))'
+	for offset in 0 .. items.len {
+		i := if method == 'last_index' { items.len - 1 - offset } else { offset }
+		before := state.path
+		if method != 'contains' { state.path = g.path_and(before, negate(matched)) }
+		same := if overloaded {
+			g.inline_operator(g.functions[target], .eq, items[i], needle, mut state)!
+		} else {
+			g.compare_fields(node, .eq, items[i], needle, fields, mut state)!
+		}
+		if method != 'contains' {
+			state.path = g.path_or(g.path_and(before, matched), state.path)
+			first := g.path_and(negate(matched), same.term)
+			result = g.define('(ite ${first} (_ bv${i} ${g.word_bits}) ${result})', .integer).term
+		}
+		matched = g.path_or(matched, same.term)
+	}
+	if method == 'contains' { return Value{ typ: .boolean, term: matched } }
+	return Value{ typ: .integer, term: result }
 }
 
 // Struct literals can have effectful defaults. Allow explicit construction
