@@ -14,6 +14,7 @@ Supported:
   `parse_loc_expr`. Validated against real gcc output as well as
   crafted fixtures. DWARF v5 file entries keep their `DW_LNCT_MD5`
   checksum (`DW_FORM_data16`) in `LineFile.md5`, as emitted by clang.
+  Line programs skip unknown extended opcodes after validating their lengths.
 
 Not yet supported: `.debug_rnglists`/`.debug_loclists` (v5 indexed
 lists), type units, skeleton/split units, 64-bit DWARF.
