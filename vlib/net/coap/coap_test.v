@@ -443,6 +443,8 @@ fn test_block1_upload() ! {
 	resp := client.post('/upload', body, ?u16(format_application_octet_stream))!
 	assert resp.code == code_changed
 	assert resp.payload.bytestr().int() == body.len
+	last := resp.block(opt_block1) or { return error('missing final Block1 acknowledgement') }
+	assert last.num == 2 && !last.more && last.szx == 6
 }
 
 fn test_blockwise_roundtrip_echo() ! {
@@ -711,4 +713,41 @@ fn test_block_errors_remove_only_the_failed_observe_refresh() ! {
 		assert reply.option(opt_observe) == none
 		assert server.observer_count('/temp') == 1
 	}
+}
+
+fn test_block1_upload_negotiates_smaller_size() ! {
+	mut socket := net.listen_udp('127.0.0.1:0')!
+	mut client := new_client(socket.sock.address()!.str(), timeout: time.second, max_retransmit: 0)!
+	defer {
+		client.close() or {}
+		socket.close() or {}
+	}
+	payload := []u8{len: 81, init: u8(index)}
+	t := spawn acknowledge_smaller_blocks(mut socket)
+	resp := client.request(code_post, '/upload', payload: payload, block_size: 64)!
+	assert resp.code == code_changed
+	received := t.wait()!
+	assert received == payload
+}
+
+fn acknowledge_smaller_blocks(mut socket net.UdpConn) ![]u8 {
+	mut buf := [1500]u8{}
+	mut payload := []u8{}
+	for num in [u32(0), 4, 5] {
+		socket.set_read_deadline(time.now().add(2 * time.second))
+		n, addr := socket.read(mut buf)!
+		req := decode(buf[..n])!
+		block := req.block(opt_block1) or { return error('missing Block1') }
+		assert block.num == num
+		assert block.size() == if num == 0 { 64 } else { 16 }
+		assert block.more == (num != 5)
+		payload << req.payload
+		mut reply := response(if block.more { code_continue } else { code_changed }, []u8{}, none)
+		reply.set_option(Block{ num: num, more: block.more }.option(opt_block1))
+		reply.msg_type = .ack
+		reply.message_id = req.message_id
+		reply.token = req.token
+		socket.write_to(addr, reply.encode()!)!
+	}
+	return payload
 }
