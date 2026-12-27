@@ -17,6 +17,8 @@ mut:
 	done    &sync.WaitGroup = unsafe { nil }
 	stopped bool
 	next_id u16
+	path    string
+	options ClientOptions
 }
 
 // ObserveHandle is an active observation. cancel stops it and deregisters
@@ -31,6 +33,7 @@ mut:
 
 // observe registers an observation of path and dispatches notifications
 // matching the registration token to handler from a background thread.
+// Block2 notifications are assembled before delivery, up to 1 MiB.
 // Stale notifications are ignored. A final response without Observe is delivered once.
 pub fn (mut c Client) observe(path string, handler fn (Message)) !ObserveHandle {
 	mut conn := net.dial_udp(c.address)!
@@ -64,6 +67,8 @@ pub fn (mut c Client) observe(path string, handler fn (Message)) !ObserveHandle 
 		mu:      sync.new_mutex()
 		done:    sync.new_waitgroup()
 		next_id: message_id
+		path:    path
+		options: c.options
 	}
 	state.done.add(1)
 	spawn observe_loop(mut state, handler, token, option_uint(initial))
@@ -78,6 +83,39 @@ pub fn (mut c Client) observe(path string, handler fn (Message)) !ObserveHandle 
 fn newer_notification(previous u32, current u32, elapsed time.Duration) bool {
 	delta := (current + 0x1000000 - previous) & 0xffffff
 	return (delta != 0 && delta < 0x800000) || elapsed > 128 * time.second
+}
+
+// Keep reading the observation socket while fetching blocks so a newer
+// notification can replace an incomplete representation.
+struct ObserveDownload {
+mut:
+	first   Message
+	request []u8
+	id      u16
+	due     time.Time
+	delay   time.Duration
+	retries int
+}
+
+fn (mut state ObserveState) request_next(mut download ObserveDownload, block Block) ! {
+	state.mu.lock()
+	defer { state.mu.unlock() }
+	if state.stopped { return }
+	state.next_id = if state.next_id == 0xffff { u16(1) } else { state.next_id + 1 }
+	mut request := Message{
+		msg_type:   .con
+		code:       code_get
+		message_id: state.next_id
+		token:      download.first.token
+		options:    uri_path_options(state.path)
+	}
+	request.set_option(Block{ num: block.num + 1, szx: block.szx }.option(opt_block2))
+	download.id = request.message_id
+	download.request = request.encode()!
+	download.retries = 0
+	download.delay = state.options.timeout
+	download.due = time.now().add(download.delay)
+	state.conn.write(download.request)!
 }
 
 // observe_loop reads notifications for token, acknowledges confirmable ones
@@ -96,7 +134,18 @@ fn observe_loop(mut state ObserveState, handler fn (Message), token []u8, initia
 	remote := state.conn.sock.remote() or { return }
 	expected := remote.str()
 	mut buf := []u8{len: 65535}
+	mut download := ObserveDownload{}
 	for {
+		if download.id != 0 && time.now() >= download.due {
+			if download.retries >= state.options.max_retransmit {
+				download = ObserveDownload{}
+			} else {
+				download.retries++
+				download.delay *= 2
+				download.due = time.now().add(download.delay)
+				state.conn.write(download.request) or {}
+			}
+		}
 		state.conn.set_read_deadline(time.now().add(observe_poll_interval))
 		n, from := state.conn.read(mut buf) or {
 			state.mu.lock()
@@ -131,6 +180,28 @@ fn observe_loop(mut state ObserveState, handler fn (Message), token []u8, initia
 		stopped := state.stopped
 		state.mu.unlock()
 		if stopped { break }
+		if msg.msg_type == .ack {
+			// Delayed Block2 responses must not terminate the observation.
+			if download.id == 0 || msg.message_id != download.id { continue }
+			block := msg.block(opt_block2) or { continue }
+			if msg.code != code_content || !block.is_valid()
+				|| int(block.num) * block.size() != download.first.payload.len
+				|| !valid_block_payload(block, msg.payload.len)
+				|| msg.option(opt_etag) != download.first.option(opt_etag)
+				|| download.first.payload.len + msg.payload.len > 1024 * 1024 {
+				download = ObserveDownload{}
+				continue
+			}
+			download.first.payload << msg.payload
+			if block.more {
+				state.request_next(mut download, block) or { download = ObserveDownload{} }
+			} else {
+				download.first.set_option(block.option(opt_block2))
+				handler(download.first)
+				download = ObserveDownload{}
+			}
+			continue
+		}
 		sequence := msg.option(opt_observe) or {
 			state.mu.lock()
 			deliver := !state.stopped
@@ -144,6 +215,17 @@ fn observe_loop(mut state ObserveState, handler fn (Message), token []u8, initia
 		if !newer_notification(last, current, age.elapsed()) { continue }
 		last = current
 		age.restart()
+		download = ObserveDownload{}
+		if block := msg.block(opt_block2) {
+			if !block.is_valid() || block.num != 0 || !valid_block_payload(block, msg.payload.len) {
+				continue
+			}
+			if block.more {
+				download.first = msg
+				state.request_next(mut download, block) or { download = ObserveDownload{} }
+				continue
+			}
+		}
 		handler(msg)
 	}
 }
