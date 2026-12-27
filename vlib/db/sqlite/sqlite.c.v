@@ -206,9 +206,14 @@ pub fn connect(path string) !DB {
 		unsafe { free(path_cstr) }
 	}
 	code := C.sqlite3_open(path_cstr, &db)
-	if code != 0 {
+	if code != sqlite_ok {
+		// Copy the message before closing the handle returned by a failed open.
+		msg := unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db))) }
+		if db != nil {
+			C.sqlite3_close(db)
+		}
 		return &SQLError{
-			msg:  unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db))) }
+			msg:  msg
 			code: code
 		}
 	}
@@ -387,8 +392,17 @@ pub fn (db &DB) q_string(query string) !string {
 	if code != sqlite_row {
 		return db.error_message(code, query)
 	}
-	val := &u8(C.sqlite3_column_text(stmt, 0))
-	return if val != &u8(nil) { unsafe { tos_clone(val) } } else { '' }
+	return column_string(stmt, 0)
+}
+
+fn column_string(stmt &C.sqlite3_stmt, index int) string {
+	value := C.sqlite3_column_text(stmt, index)
+	if value == nil {
+		return ''
+	}
+	len := C.sqlite3_column_bytes(stmt, index)
+	// Copy the exact byte count before SQLite advances or finalizes the statement.
+	return unsafe { tos(value, len).clone() }
 }
 
 // exec_map executes the query on the given `db`, and returns an array of maps of strings, or an error on failure
@@ -423,8 +437,7 @@ pub fn (db &DB) exec_map(query string) ![]map[string]string {
 		}
 		mut row := map[string]string{}
 		for i in 0 .. nr_cols {
-			val := &u8(C.sqlite3_column_text(stmt, i))
-			row[col_names[i]] = if val != nil { unsafe { tos_clone(val) } } else { '' }
+			row[col_names[i]] = column_string(stmt, i)
 		}
 		rows << row
 	}
@@ -470,12 +483,7 @@ pub fn (db &DB) exec(query string) ![]Row {
 			names: col_names.clone()
 		}
 		for i in 0 .. nr_cols {
-			val := &u8(C.sqlite3_column_text(stmt, i))
-			if val == &u8(nil) {
-				row.vals << ''
-			} else {
-				row.vals << unsafe { tos_clone(val) }
-			}
+			row.vals << column_string(stmt, i)
 		}
 		rows << row
 	}
@@ -534,8 +542,8 @@ pub fn (db &DB) exec_none(query string) int {
 	return code
 }
 
-// exec_param_many executes a query with parameters provided as ?,
-// and returns either an error on failure, or the full result set on success
+// exec_param_many executes a query with ? placeholders and returns all result rows.
+// Each parameter row starts with NULL bindings. Empty SQL returns no rows.
 pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 	$if trace_sqlite ? {
 		eprintln('> exec_param_many query: "${query}", params: ${params}')
@@ -549,6 +557,9 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 		C.sqlite3_finalize(stmt)
 	}
 
+	if stmt == nil {
+		return []Row{}
+	}
 	mut rows := []Row{}
 	nr_cols := C.sqlite3_column_count(stmt)
 	mut col_names := []string{cap: nr_cols}
@@ -576,12 +587,7 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 				names: col_names.clone()
 			}
 			for i in 0 .. nr_cols {
-				val := &u8(C.sqlite3_column_text(stmt, i))
-				if val == &u8(nil) {
-					row.vals << ''
-				} else {
-					row.vals << unsafe { tos_clone(val) }
-				}
+				row.vals << column_string(stmt, i)
 			}
 			rows << row
 		}
@@ -607,16 +613,12 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 					names: col_names.clone()
 				}
 				for i in 0 .. nr_cols {
-					val := &u8(C.sqlite3_column_text(stmt, i))
-					if val == &u8(nil) {
-						row.vals << ''
-					} else {
-						row.vals << unsafe { tos_clone(val) }
-					}
+					row.vals << column_string(stmt, i)
 				}
 				rows << row
 			}
 			C.sqlite3_reset(stmt)
+			C.sqlite3_clear_bindings(stmt)
 		}
 	}
 

@@ -123,7 +123,11 @@ pub fn (db &DB) prepare_stmt(query string) !Stmt {
 
 // exec_param_many executes the prepared statement with params and returns all rows.
 // Bindings and the statement are reset afterwards, so it can be executed again.
+// Empty or comment-only SQL returns no rows.
 pub fn (stmt &Stmt) exec_param_many(params []string) ![]Row {
+	if stmt.stmt == nil {
+		return []Row{}
+	}
 	defer {
 		C.sqlite3_reset(stmt.stmt)
 		C.sqlite3_clear_bindings(stmt.stmt)
