@@ -277,6 +277,9 @@ fn parse_entity(contents string, max_value_size int) !(DTDEntity, string) {
 		return error('Entity is missing name.')
 	}
 	name := text[..end]
+	if text[end..].trim_left(' \t\r\n').starts_with('>') {
+		return error('Entity is missing value.')
+	}
 	literal, rest := parse_doctype_literal(text[end..]) or {
 		return error('Entity requires a quoted value.')
 	}
@@ -393,6 +396,15 @@ fn parse_doctype_external_id(contents string) !string {
 	return text
 }
 
+fn starts_dtd_declaration(text string, prefix string) bool {
+	return text.len > prefix.len && text.starts_with(prefix) && text[prefix.len] in [
+		` `,
+		`\t`,
+		`\r`,
+		`\n`,
+	]
+}
+
 fn parse_doctype(mut reader XMLInput) !DocumentType {
 	mut doctype_buffer := strings.new_builder(default_string_builder_cap)
 	mut local_buf := [u8(0)]
@@ -479,17 +491,8 @@ fn parse_doctype(mut reader XMLInput) !DocumentType {
 		if list_contents.starts_with('<!--') {
 			end := list_contents.index_after('-->', 4) or { return error('Unclosed DTD comment.') }
 			list_contents = list_contents[end + 3..].trim_space()
-		} else if list_contents.len > 9 && ((list_contents.starts_with('<!ATTLIST') && list_contents[9] in [
-			` `,
-			`\t`,
-			`\r`,
-			`\n`,
-		]) || (list_contents.len > 10 && list_contents.starts_with('<!NOTATION') && list_contents[10] in [
-			` `,
-			`\t`,
-			`\r`,
-			`\n`,
-		])) {
+		} else if starts_dtd_declaration(list_contents, '<!ATTLIST')
+			|| starts_dtd_declaration(list_contents, '<!NOTATION') {
 			// These declarations have no representation in the document model.
 			mut delimiter := u8(0)
 			mut end := -1
