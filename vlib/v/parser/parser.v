@@ -2302,7 +2302,7 @@ fn (mut p Parser) fn_operator_overload(receiver_name string, receiver_type_id u3
 		} else {
 			body_start := p.tok_pos
 			p.check(.lcbr)
-			p.predeclare_local_type_names_in_block(body_start)
+			p.prepare_block_statements(body_start)
 			for p.tok != .rcbr && p.tok != .eof {
 				id := p.stmt()
 				// Lower a `$tmpl()` / `$veb.html()` used in an operator overload body, so
@@ -2637,7 +2637,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	} else {
 		body_start := p.tok_pos
 		p.check(.lcbr)
-		p.predeclare_local_type_names_in_block(body_start)
+		p.prepare_block_statements(body_start)
 		for p.tok != .rcbr && p.tok != .eof {
 			id := p.stmt()
 			if expansion := p.expand_veb_template_stmt(id) {
@@ -9875,6 +9875,13 @@ fn scan_past_closing(mut s scanner.Scanner, opening token.Token, closing token.T
 	return true
 }
 
+fn (mut p Parser) recover_unexpected_rpar() {
+	p.record_diagnostic_span('invalid expression: unexpected token `)`', p.tok_pos, p.tok_end)
+	for p.tok !in [.semicolon, .rcbr, .eof] {
+		p.next()
+	}
+}
+
 fn (mut p Parser) stmt() flat.NodeId {
 	match p.tok {
 		.key_return {
@@ -11453,7 +11460,7 @@ fn (mut p Parser) match_branch() flat.NodeId {
 	p.begin_comptime_value_scope()
 	p.begin_local_binding_scope()
 	p.declare_named_variant_bindings(branch_ids)
-	p.predeclare_local_type_names_in_block(branch_block_start)
+	p.prepare_block_statements(branch_block_start)
 	for p.tok != .rcbr && p.tok != .eof {
 		if p.looks_like_match_branch_start() {
 			break
@@ -11555,7 +11562,7 @@ fn (mut p Parser) parse_block_body() []flat.NodeId {
 	p.push_local_type_scope(block_scope)
 	p.begin_comptime_value_scope()
 	p.begin_local_binding_scope()
-	p.predeclare_local_type_names_in_block(block_start)
+	p.prepare_block_statements(block_start)
 	mut ids := []flat.NodeId{}
 	for p.tok != .rcbr && p.tok != .eof {
 		id := p.stmt()
@@ -11772,10 +11779,7 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 	}
 
 	if p.tok == .rpar {
-		p.record_diagnostic_span('invalid expression: unexpected token `)`', p.tok_pos, p.tok_end)
-		for p.tok !in [.semicolon, .rcbr, .eof] {
-			p.next()
-		}
+		p.recover_unexpected_rpar()
 	}
 	if p.tok == .semicolon {
 		p.next()
@@ -17078,7 +17082,7 @@ fn (mut p Parser) fn_literal() flat.NodeId {
 			p.declare_local_binding_node(cid)
 		}
 		p.check(.lcbr)
-		p.predeclare_local_type_names_in_block(body_start)
+		p.prepare_block_statements(body_start)
 		for p.tok != .rcbr && p.tok != .eof {
 			id := p.stmt()
 			// Lower `$tmpl()` / `$veb.html()` inside an anon fn body too, so a
@@ -20130,6 +20134,14 @@ fn (mut p Parser) declare_local_type_name(name string, scope string) string {
 
 fn local_type_decl_name_for_scope(name string, scope string) string {
 	return '${name}@local@${local_type_scope_part(scope)}'
+}
+
+fn (mut p Parser) prepare_block_statements(open_brace_pos int) {
+	// At block entry no preceding multiline expression can own this delimiter.
+	if p.tok == .rpar {
+		p.recover_unexpected_rpar()
+	}
+	p.predeclare_local_type_names_in_block(open_brace_pos)
 }
 
 fn (mut p Parser) predeclare_local_type_names_in_block(open_brace_pos int) {
