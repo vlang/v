@@ -74,7 +74,9 @@ c.register_factory('ctrl', .singleton, fn (mut cc di.Container) !voidptr {
 - `create_scope() &Container` creates a request-scoped child container.
 - `start() !` boots singletons and calls `on_start` in creation order. On a request
   scope, it also starts request services already resolved in that scope.
-- `dispose() !` runs `on_stop` in reverse order and clears the cache.
+- `dispose() !` runs `on_stop` in reverse creation order and clears the cache.
+  If a hook fails, disposal continues through all remaining hooks and returns
+  the first error after clearing the cache.
 
 ## Lifetimes
 

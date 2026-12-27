@@ -512,7 +512,9 @@ pub fn (mut c Container) start() ! {
 
 // dispose calls `on_stop` in reverse creation order and clears the
 // cached instances of this container (scopes only clear their own).
+// If hooks fail, dispose finishes cleanup and returns the first error.
 pub fn (mut c Container) dispose() ! {
+	mut first_err := IError(none)
 	for i := c.creation_order.len - 1; i >= 0; i-- {
 		token := c.creation_order[i]
 		if token in c.instances {
@@ -522,11 +524,18 @@ pub fn (mut c Container) dispose() ! {
 			p := c.find_provider(token) or { continue }
 			if f := p.stop_fn {
 				ptr := c.instances[token] or { continue }
-				f(ptr)!
+				f(ptr) or {
+					if first_err is none {
+						first_err = err
+					}
+				}
 			}
 		}
 	}
 	c.instances.clear()
 	c.creation_order.clear()
 	c.resolution_stack.clear()
+	if first_err !is none {
+		return first_err
+	}
 }

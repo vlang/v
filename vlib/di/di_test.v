@@ -74,6 +74,7 @@ pub mut:
 	init_count  int
 	start_count int
 	stop_count  int
+	stop_error  string
 }
 
 fn (mut s LifecycleSvc) on_init() ! {
@@ -86,6 +87,9 @@ fn (mut s LifecycleSvc) on_start() ! {
 
 fn (mut s LifecycleSvc) on_stop() ! {
 	s.stop_count++
+	if s.stop_error != '' {
+		return error(s.stop_error)
+	}
 }
 
 fn test_register_and_resolve_singleton() {
@@ -276,6 +280,29 @@ fn test_dispose_runs_reverse_order() {
 	assert c.creation_order == ['TestLogger', 'TestRepo']
 	c.dispose()!
 	assert c.instances.len == 0
+}
+
+fn test_dispose_continues_after_stop_errors() ! {
+	mut c := new_container()
+	c.register[LifecycleSvc](.singleton)!
+	c.register_named[LifecycleSvc]('middle', .singleton)!
+	c.register_named[LifecycleSvc]('last', .singleton)!
+	first := c.resolve[LifecycleSvc]()!
+	mut middle := c.resolve_by_token[LifecycleSvc]('middle')!
+	mut last := c.resolve_by_token[LifecycleSvc]('last')!
+	middle.stop_error = 'middle failed'
+	last.stop_error = 'last failed'
+	if _ := c.dispose() {
+		assert false, 'expected a stop error'
+	} else {
+		assert err.msg() == 'last failed'
+	}
+	assert c.instances.len == 0
+	assert c.creation_order.len == 0
+	c.dispose()!
+	assert first.stop_count == 1
+	assert middle.stop_count == 1
+	assert last.stop_count == 1
 }
 
 fn test_duplicate_registration_errors() {
