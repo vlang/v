@@ -9322,11 +9322,13 @@ fn (mut factory VisitorFactory) create_named() Visitor {
 '
 
 fn test_ownership_boxed_visitor_retains_local_storage() {
-	v3_bin := ownership_compiler
-	for build in ['return forwarded(&data)',
+	mut cases := []OwnershipModuleRejection{}
+	for i, build in ['return forwarded(&data)',
 		'mut factory := VisitorFactory{data: &data}; return factory.create()',
 		'mut factory := VisitorFactory{data: &data}; return factory.create_named()'] {
-		result := run_ownership_check(v3_bin, 'boxed_visitor_escape', boxed_visitor_source + "
+		cases << OwnershipModuleRejection{
+			name:      'boxed_visitor_escape_${i}'
+			source:    boxed_visitor_source + "
 fn dangling() Visitor {
 	data := VisitorData{text: 'local'.clone()}
 	${build}
@@ -9336,10 +9338,12 @@ fn main() {
 	visitor := dangling()
 	assert visitor.visit() == 5
 }
-")
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('cannot return a reference to local storage `data`'), result.output
+"
+			statement: build
+			expected:  'cannot return a reference to local storage `data`'
+		}
 	}
+	check_ownership_rejections('boxed_visitor_escape', cases)
 }
 
 fn test_ownership_boxed_visitor_retains_loan_through_a_move() {
@@ -9410,10 +9414,11 @@ fn forward(borrower Borrower, value &LoanValue) &LoanValue {
 "
 
 fn test_ownership_interface_reference_argument_cannot_escape() {
-	v3_bin := ownership_compiler
-	for expr in ['borrower.borrow(&value)', 'forward(borrower, &value)'] {
-		result := run_ownership_check(v3_bin, 'interface_reference_argument_escape',
-			interface_reference_argument_source + "
+	mut cases := []OwnershipModuleRejection{}
+	for i, expr in ['borrower.borrow(&value)', 'forward(borrower, &value)'] {
+		cases << OwnershipModuleRejection{
+			name:      'interface_reference_argument_escape_${i}'
+			source:    interface_reference_argument_source + "
 fn escape(borrower Borrower) &LoanValue {
 	value := LoanValue{text: 'local'.clone()}
 	return ${expr}
@@ -9423,21 +9428,25 @@ fn main() {
 	value := escape(Borrower(PassThrough{}))
 	assert value.text == 'local'
 }
-")
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('cannot return a reference to local storage `value`'), result.output
+"
+			statement: 'return ${expr}'
+			expected:  'cannot return a reference to local storage `value`'
+		}
 	}
+	check_ownership_rejections('interface_reference_argument_escape', cases)
 }
 
 fn test_ownership_interface_reference_argument_through_embedded_and_generic_methods() {
-	v3_bin := ownership_compiler
 	embedded := interface_reference_argument_source.replace('interface Borrower {', 'interface BaseBorrower {').replace('struct PassThrough {}',
 		'interface Borrower {\n\tBaseBorrower\n}\n\nstruct PassThrough {}')
 	generic := interface_reference_argument_source.replace('interface Borrower {', 'interface Borrower[T] {').replace("borrow['a](value &'a LoanValue) &'a LoanValue\n",
 		"borrow['a](value &'a T) &'a T\n").replace('forward(borrower Borrower,',
 		'forward(borrower Borrower[LoanValue],')
-	for source in [embedded, generic] {
-		result := run_ownership_check(v3_bin, 'interface_reference_argument_signature', source + r'
+	mut cases := []OwnershipModuleRejection{}
+	for i, source in [embedded, generic] {
+		cases << OwnershipModuleRejection{
+			name:      'interface_reference_argument_signature_${i}'
+			source:    source + r'
 fn escape() &LoanValue {
 	value := LoanValue{text: "local".clone()}
 	return forward(PassThrough{}, &value)
@@ -9447,10 +9456,12 @@ fn main() {
 	value := escape()
 	assert value.text == "local"
 }
-')
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('cannot return a reference to local storage `value`'), result.output
+'
+			statement: 'return forward(PassThrough{}, &value)'
+			expected:  'cannot return a reference to local storage `value`'
+		}
 	}
+	check_ownership_rejections('interface_reference_argument_signature', cases)
 }
 
 fn test_ownership_interface_reference_argument_stays_borrowed() {
@@ -9625,24 +9636,27 @@ fn wrap_borrow(data &BoxData) ReaderWrapper[int] {
 '
 
 fn test_ownership_generic_boxed_wrapper_rejects_local_return() {
-	v3_bin := ownership_compiler
-	for build in [
+	mut cases := []OwnershipModuleRejection{}
+	for i, build in [
 		'return wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: &data})',
 		'reader := BorrowingBoxReader{data: &data}; return wrap_reader[int, BorrowingBoxReader](reader)',
 		'return wrap_reader[int, BorrowingBoxReader](BorrowingBoxReader{data: if data.text.len == 5 { &data } else { &data }})',
 		'return wrap_borrow(&data)',
 	] {
-		result := run_ownership_check(v3_bin, 'generic_boxed_wrapper_return',
-			generic_boxed_wrapper_source + "
+		cases << OwnershipModuleRejection{
+			name:      'generic_boxed_wrapper_return_${i}'
+			source:    generic_boxed_wrapper_source + "
 fn invalid() ReaderWrapper[int] {
 	data := BoxData{text: 'local'.clone()}
 	${build}
 }
 fn main() { assert invalid().reader.read() == 5 }
-")
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('cannot return a reference to local storage `data`'), result.output
+"
+			statement: build
+			expected:  'cannot return a reference to local storage `data`'
+		}
 	}
+	check_ownership_rejections('generic_boxed_wrapper_return', cases)
 }
 
 fn test_ownership_generic_boxed_wrapper_retains_payload_loan() {
@@ -9811,7 +9825,6 @@ fn through_lifetime_factory['a](mut factory LifetimeFactory['a]) FactoryResult['
 "
 
 fn test_ownership_named_interface_result_rejects_returning_a_local_borrow() {
-	v3_bin := ownership_compiler
 	code := named_factory_lifetime_source + '
 fn invalid_lifetime[\'a]() FactoryResult[\'a, int] {
 	data := FactoryData{text: "local".clone()}
@@ -9825,15 +9838,19 @@ fn main() {
 }
 '
 	embedded := code.replace('interface LifetimeFactory', "interface LifetimeFactory['a] {\n\tBaseFactory['a]\n}\n\ninterface BaseFactory")
-	for source in [code, embedded] {
-		result := run_ownership_check(v3_bin, 'named_interface_result_escape', source)
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('cannot return a reference to local storage `data`'), result.output
+	mut cases := []OwnershipModuleRejection{}
+	for i, source in [code, embedded] {
+		cases << OwnershipModuleRejection{
+			name:      'named_interface_result_escape_${i}'
+			source:    source
+			statement: 'return through_lifetime_factory(mut factory)'
+			expected:  'cannot return a reference to local storage `data`'
+		}
 	}
+	check_ownership_rejections('named_interface_result_escape', cases)
 }
 
 fn test_ownership_named_interface_result_retains_method_argument() {
-	v3_bin := ownership_compiler
 	code := named_factory_lifetime_source + '
 interface ArgumentFactory {
 	build[\'a](data &\'a FactoryData) FactoryResult[\'a, int]
@@ -9859,11 +9876,16 @@ fn main() {
 }
 '
 	embedded := code.replace('interface ArgumentFactory', 'interface ArgumentFactory {\n\tBaseArgument\n}\n\ninterface BaseArgument')
-	for source in [code, embedded] {
-		result := run_ownership_check(v3_bin, 'named_interface_argument_escape', source)
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('cannot return a reference to local storage `data`'), result.output
+	mut cases := []OwnershipModuleRejection{}
+	for i, source in [code, embedded] {
+		cases << OwnershipModuleRejection{
+			name:      'named_interface_argument_escape_${i}'
+			source:    source
+			statement: 'return factory.build(&data)'
+			expected:  'cannot return a reference to local storage `data`'
+		}
 	}
+	check_ownership_rejections('named_interface_argument_escape', cases)
 }
 
 fn test_ownership_named_interface_result_keeps_the_referent_borrowed() {
