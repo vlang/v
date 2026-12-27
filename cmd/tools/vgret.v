@@ -423,6 +423,16 @@ fn take_screenshots(opt Options, app AppConfig) ![]string {
 	return get_app_screenshots(out_path, app)!
 }
 
+fn valid_region_id(id string) bool {
+	if !id.starts_with('x') { return false }
+	mut tail := id[1..]
+	for sep in ['y', 'w', 'h'] {
+		if !tail.contains(sep) || !tail.all_before(sep).is_int() { return false }
+		tail = tail.all_after(sep)
+	}
+	return tail.is_int()
+}
+
 fn get_app_screenshots(path string, app AppConfig) ![]string {
 	mut screenshots := []string{}
 	shots := os.ls(path) or { return error('Failed listing dir `${path}`') }
@@ -433,6 +443,9 @@ fn get_app_screenshots(path string, app AppConfig) ![]string {
 		prefix := if generic { name + '_screenshot_' } else { name.all_before('.') + '_' }
 		if !shot.starts_with(prefix) { continue }
 		suffix := shot[prefix.len..shot.len - 4]
+		if generic && suffix.contains('_region_') && !valid_region_id(suffix.all_after('_region_')) {
+			continue
+		}
 		frame := if generic { suffix.all_before('_region_') } else { suffix }
 		if frame.len > 0 && frame.bytes().all(it.is_digit()) {
 			screenshots << os.join_path(path, shot)
