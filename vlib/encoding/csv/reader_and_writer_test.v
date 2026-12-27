@@ -1533,3 +1533,19 @@ fn test_rows_count_excludes_quoted_newlines_and_skipped_records() ! {
 		}
 	}
 }
+
+struct CsvIntegerWidths {
+	a i8
+	b i16
+	c i32
+	d i64
+	e u8
+	f u16
+	g u32
+	h u64
+}
+
+fn test_decode_integer_widths() {
+	rows := decode[CsvIntegerWidths]('a,b,c,d,e,f,g,h\n-10,-300,-70000,-5000000000,250,65530,4000000000,15000000000000000000\n')
+	assert rows == [CsvIntegerWidths{-10, -300, -70000, -5000000000, 250, 65530, 4000000000, 15000000000000000000}]
+}
