@@ -676,6 +676,11 @@ fn (mut app App) dot_cmd(cmd string) {
 			}
 			new_db.exec_none('PRAGMA journal_mode=WAL')
 			new_db.exec_none('PRAGMA foreign_keys=ON')
+			app.db.close() or {
+				eprintln('Error closing "${app.db_path}": ${err}')
+				new_db.close() or { eprintln('Error closing replacement: ${err}') }
+				return
+			}
 			app.db = new_db
 			app.db_path = parts[1]
 			app.refresh_completions()
