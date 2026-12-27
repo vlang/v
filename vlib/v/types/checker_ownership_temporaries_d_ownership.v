@@ -4211,8 +4211,13 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 		return tc.ownership_value_has_independent_storage(value, tc.resolve_type(value).source_type_id(),
 			path.map(flat.NodeId(it)), 0)
 	}
-	if node.kind != .call || node.children_count < 2 { return false }
-	if tc.ownership_generic_body_calls_error(value, path) {
+	if node.kind == .ident {
+		// `e := make_error(n); return e` moves the error of the local into the result.
+		init := tc.ownership_returned_local_error(value, path) or { return false }
+		return tc.ownership_error_value_is_fresh(init, path)
+	}
+	if node.kind != .call || node.children_count == 0 { return false }
+	if node.children_count > 1 && tc.ownership_generic_body_calls_error(value, path) {
 		// The type of a value is not known here, and `'\${text}'` can be `text` itself. So the
 		// message must be a new string for each type.
 		message := tc.a.node(tc.call_arg_value(tc.a.child(node, 1)))
@@ -4221,6 +4226,7 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 	}
 	name := tc.resolved_call_name(value) or { '' }
 	if name in ['error', 'builtin.error', 'error_with_code', 'builtin.error_with_code'] {
+		if node.children_count < 2 { return false }
 		if !tc.ownership_fn_declared_in_builtin(name) { return false }
 		// The error keeps its message, so the message must be a new string.
 		message := tc.call_arg_value(tc.a.child(node, 1))
@@ -4235,6 +4241,38 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 		}
 	}
 	return tc.ownership_fresh_errors_call(value, path)
+}
+
+// ownership_returned_local_error is the call or literal that declares the immutable local `value`
+// of `return value`, when the function mentions that local nowhere else.
+fn (tc &TypeChecker) ownership_returned_local_error(value flat.NodeId, path []int) ?flat.NodeId {
+	if path.len == 0 { return none }
+	name := tc.a.node(value).value
+	fn_node := tc.a.node(flat.NodeId(path.last()))
+	mut mentions := []flat.NodeId{}
+	for i in 0 .. fn_node.children_count {
+		child := tc.a.child(fn_node, i)
+		if tc.a.node(child).kind == .param && tc.a.node(child).value == name { return none }
+		tc.ownership_collect_local_mentions(child, name, mut mentions)
+	}
+	if mentions.len != 2 || mentions[1] != value { return none }
+	decl := tc.a.node(tc.direct_parent_id(mentions[0]))
+	if decl.kind != .decl_assign || decl.children_count != 2 || tc.a.child(decl, 0) != mentions[0]
+		|| tc.a.node(mentions[0]).is_mut {
+		return none
+	}
+	init := tc.ownership_unwrap_expr(tc.a.child(decl, 1))
+	if !tc.valid_node_id(init) || tc.a.node(init).kind !in [.call, .struct_init] { return none }
+	return init
+}
+
+fn (tc &TypeChecker) ownership_collect_local_mentions(id flat.NodeId, name string, mut mentions []flat.NodeId) {
+	if !tc.valid_node_id(id) { return }
+	node := tc.a.node(id)
+	if node.kind == .ident && node.value == name { mentions << id }
+	for i in 0 .. node.children_count {
+		tc.ownership_collect_local_mentions(tc.a.child(node, i), name, mut mentions)
+	}
 }
 
 // ownership_local_error_message_is_fresh reports whether the message in `return error(message)` is
