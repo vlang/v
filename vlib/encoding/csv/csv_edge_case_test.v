@@ -142,3 +142,36 @@ fn test_decode_skips_a_field_with_no_matching_column() {
 	assert rows[0].id == 7
 	assert rows[0].missing == ''
 }
+
+fn test_multiline_quoted_cells() ! {
+	for ending in ['\n', '\r\n'] {
+		text := 'a,b${ending}"x${ending}y",2${ending}'
+		mut mapped := csv_reader(
+			scr_buf:      text.str
+			scr_buf_len:  text.len
+			end_line_len: ending.len
+			quote_remove: true
+		)!
+		defer { mapped.dispose_csv_reader() }
+		assert mapped.get_row(1)! == ['x${ending}y', '2']
+		mut seq := csv_sequential_reader(
+			scr_buf:      text.str
+			scr_buf_len:  text.len
+			end_line_len: ending.len
+		)!
+		defer { seq.dispose_csv_reader() }
+		assert seq.get_next_row()! == ['a', 'b']
+		assert seq.get_next_row()! == ['x${ending}y', '2']
+	}
+}
+
+fn test_sequential_unclosed_multiline_quote() {
+	text := '"a\nb'
+	mut seq := csv_sequential_reader(scr_buf: text.str, scr_buf_len: text.len)!
+	defer { seq.dispose_csv_reader() }
+	if _ := seq.get_next_row() {
+		assert false
+	} else {
+		assert err.msg().contains('quote not closed')
+	}
+}
