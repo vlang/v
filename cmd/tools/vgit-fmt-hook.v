@@ -5,10 +5,6 @@ const vexe = os.getenv_opt('VEXE') or { panic('missing VEXE env variable') }
 const vroot = os.to_slash(os.real_path(os.dir(vexe)))
 const horiginal = os.to_slash(os.join_path(vroot, 'cmd/tools/git_pre_commit_hook.vsh'))
 
-fn get_hook_target(git_folder string) string {
-	return os.to_slash(os.join_path(git_folder, 'hooks/pre-commit'))
-}
-
 fn main() {
 	// On OS without support for 'env -S', generate shell script
 	// to run cmd/tools/git_pre_commit_hook.vsh
@@ -21,12 +17,15 @@ fn main() {
 		}
 		os.chmod(shoriginal, 0o755)!
 	}
-	git_folder := find_nearest_top_level_folder_with_a_git_subfolder(os.getwd()) or {
+	root := os.exec(['git', 'rev-parse', '--show-toplevel'])
+	if root.exit_code != 0 {
 		eprintln('This command has to be run inside a Git repository.')
 		exit(0)
 	}
-	os.chdir(git_folder)!
-	htarget := get_hook_target(git_folder)
+	os.chdir(root.output.trim_right('\r\n'))!
+	hook := os.exec(['git', 'rev-parse', '--git-path', 'hooks/pre-commit'])
+	if hook.exit_code != 0 { err_exit(hook.output) }
+	htarget := os.to_slash(os.abs_path(hook.output.trim_right('\r\n')))
 	cmd := os.args[2] or { 'status' }
 	match cmd {
 		'status' {
@@ -121,21 +120,6 @@ fn show_msg_about_removing(htarget string) {
 	if os.exists(htarget) {
 		println("> Use `v git-fmt-hook remove` to remove the CURRENT repository's pre-commit hook.")
 	}
-}
-
-fn find_nearest_top_level_folder_with_a_git_subfolder(current string) ?string {
-	mut cfolder := os.to_slash(os.real_path(current))
-	for level := 0; level < 255; level++ {
-		if cfolder == '/' || cfolder == '' {
-			break
-		}
-		git_folder := os.join_path(cfolder, '.git')
-		if os.is_dir(git_folder) {
-			return git_folder
-		}
-		cfolder = os.dir(cfolder)
-	}
-	return none
 }
 
 fn hash_file(path string) !string {
