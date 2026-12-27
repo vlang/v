@@ -52,6 +52,12 @@ added. It contains:
 - `reachable` and `external`: sorted id lists;
 - `check`: the compiler checker's JSON diagnostics when `--check` is on (the default).
 
+Files without a module declaration use `main`. A bare function call resolves to the package
+function even when a method shares its name. If a receiver type is unknown, the graph keeps
+all local methods with that name. References to functions used as values are conservative
+and may retain a function shadowed by a local variable. Constant initializers with dependencies
+appear as `const` nodes and remain reachable when selecting a target.
+
 ## MCP contract
 
 Each request waits for its own numeric response ID. Notifications and unrelated responses
@@ -73,8 +79,9 @@ original on the default argument corpus.
 
 `chop` emits a residual V file. It starts from the target function and, unless `--keep-main=false`
 is given, from `main`, walks the call graph, and removes every function declaration that is not
-reachable, including its doc comments. Single-line imports that the residual text no longer
-mentions are removed too. The tool keeps aliased, grouped and selective imports.
+reachable, including adjacent doc comments and standalone single-line attributes. Nested
+blocks are removed with their enclosing function. Unused bare imports are removed too.
+The tool keeps aliased, grouped and selective imports.
 The output is type-checked
 (`--check`, the default) and can be differentially tested against the original with `--verify`.
 

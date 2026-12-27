@@ -117,12 +117,14 @@ struct FnInfo {
 
 struct Collector {
 mut:
-	module_name  string
+	module_name  string = 'main'
 	fns          []FnInfo
 	consts       []ConstIr
+	const_lines  map[string]int
 	imports      []string
 	import_paths map[string]string
 	edges        []EdgeIr
+	references   []EdgeIr
 }
 
 fn main() {
@@ -274,6 +276,11 @@ fn collect_consts(a &flat.FlatAst, id flat.NodeId, mut c Collector) {
 			name:  name
 			value: value
 		}
+		caller := '${c.module_name}.${name}'
+		c.const_lines[caller] = pos_line(a, node.pos)
+		for kid in kids {
+			collect_calls(a, kid, caller, mut c)
+		}
 	}
 }
 
@@ -297,24 +304,34 @@ fn collect_fn(a &flat.FlatAst, node &flat.Node, mut c Collector) {
 		ret:    node.typ_text()
 	}
 	for child in a.children_of(node) {
-		collect_calls(a, child, fn_id, mut c.edges)
+		collect_calls(a, child, fn_id, mut c)
 	}
 }
 
-// collect_calls walks one function body and adds an edge for every call node.
-fn collect_calls(a &flat.FlatAst, id flat.NodeId, caller string, mut edges []EdgeIr) {
+// collect_calls records calls and possible function values in a body or initializer.
+fn collect_calls(a &flat.FlatAst, id flat.NodeId, caller string, mut c Collector) {
 	node := a.node(id)
 	if node.kind == .call {
-		edges << EdgeIr{
+		c.edges << EdgeIr{
 			caller:       caller
 			callee:       callee_name(a, id)
 			resolution:   'unresolved'
 			line:         pos_line(a, node.pos)
 			arg_literals: call_arg_literals(a, id)
 		}
+	} else if node.kind == .ident {
+		// A callback can be declared later in the file. Resolve it after collection.
+		c.references << EdgeIr{
+			caller: caller
+			callee: node.value_text()
+			line:   pos_line(a, node.pos)
+		}
 	}
-	for child in a.children_of(node) {
-		collect_calls(a, child, caller, mut edges)
+	for i, child in a.children_of(node) {
+		if node.kind == .call && i == 0 && a.node(child).kind == .ident {
+			continue
+		}
+		collect_calls(a, child, caller, mut c)
 	}
 }
 
@@ -492,14 +509,22 @@ fn compare_nodes(x &NodeIr, y &NodeIr) int {
 fn build_ir(path string, content string, target_fn string, c Collector, check CheckIr) !AgentIr {
 	module_name := if c.module_name == '' { 'main' } else { c.module_name }
 	mut local := map[string]string{}
+	mut methods := map[string][]string{}
 	for f in c.fns {
 		local[f.id] = f.id
-		short := f.id.all_after_last('.')
-		if short !in local {
-			local[short] = f.id
+		// Strip only the module name so Item.show never claims a bare show().
+		name := f.id.all_after_first('.')
+		local[name] = f.id
+		if name.contains('.') {
+			methods[name.all_after_last('.')] << f.id
 		}
 	}
 	mut edges := c.edges.clone()
+	for reference in c.references {
+		if reference.callee in local {
+			edges << reference
+		}
+	}
 	for i in 0 .. edges.len {
 		if local_id := local[edges[i].callee] {
 			edges[i].resolution = 'local'
@@ -509,16 +534,40 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 		} else if edges[i].callee.contains('.')
 			&& edges[i].callee.all_before_last('.') in c.import_paths {
 			edges[i].resolution = 'external'
+		} else if edges[i].callee.contains('.') {
+			// Without receiver type information, keep every plausible local method.
+			candidates := methods[edges[i].callee.all_after_last('.')] or { continue }
+			edges[i].resolution = 'local'
+			edges[i].callee = candidates[0]
+			for candidate in candidates[1..] {
+				edges << EdgeIr{
+					...edges[i]
+					callee: candidate
+				}
+			}
 		}
 	}
 	edges.sort_with_compare(compare_edges)
 	mut roots := []string{}
+	mut node_map := map[string]NodeIr{}
+	// chop retains constant declarations, so their initializers are always live.
+	for edge in edges {
+		if edge.caller in c.const_lines && edge.caller !in node_map {
+			roots << edge.caller
+			node_map[edge.caller] = NodeIr{
+				id:        edge.caller
+				kind:      'const'
+				reachable: true
+				line:      c.const_lines[edge.caller]
+			}
+		}
+	}
 	target_id := if target_fn == '' {
 		''
 	} else {
 		wanted := if target_fn.contains('.') { target_fn } else { '${module_name}.${target_fn}' }
-		if wanted in local {
-			wanted
+		if id := local[wanted] {
+			id
 		} else if target_fn in local {
 			local[target_fn] or { target_fn }
 		} else {
@@ -569,7 +618,6 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 			}
 		}
 	}
-	mut node_map := map[string]NodeIr{}
 	for f in c.fns {
 		node_map[f.id] = NodeIr{
 			id:        f.id

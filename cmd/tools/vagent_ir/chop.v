@@ -7,6 +7,7 @@ import flag
 import os
 import v.astjson
 import v.flat
+import v.token
 
 // DropRange is an inclusive range of 1-based source lines to remove.
 struct DropRange {
@@ -89,7 +90,7 @@ fn cmd_chop(args []string) {
 		residual_path: out_path
 	}
 	for node in ir.nodes {
-		if node.external {
+		if node.kind != 'fn' {
 			continue
 		}
 		if node.id !in reached {
@@ -145,6 +146,11 @@ fn cmd_chop(args []string) {
 fn reachable_from(ir AgentIr, roots []string) map[string]bool {
 	mut reached := map[string]bool{}
 	mut queue := roots.clone()
+	for node in ir.nodes {
+		if node.kind == 'const' {
+			queue << node.id
+		}
+	}
 	mut head := 0
 	for head < queue.len {
 		current := queue[head]
@@ -163,7 +169,7 @@ fn reachable_from(ir AgentIr, roots []string) map[string]bool {
 }
 
 // chop_ranges computes the line ranges of functions outside the reached set,
-// including their doc comments.
+// including their doc comments and attributes.
 fn chop_ranges(a &flat.FlatAst, ir AgentIr, reached map[string]bool, lines []string) []DropRange {
 	mut drops := []DropRange{}
 	for raw_id in a.file_node_ids {
@@ -182,18 +188,27 @@ fn chop_ranges(a &flat.FlatAst, ir AgentIr, reached map[string]bool, lines []str
 				continue
 			}
 			mut first := start
-			for first > 1 && lines[first - 2].trim_space().starts_with('//') {
+			for first > 1 {
+				previous := lines[first - 2].trim_space()
+				if previous.starts_with('@[') {
+					// Keep a preceding declaration that shares its attribute's line.
+					tail := previous.all_after_last(']').trim_space()
+					if tail != '' && !tail.starts_with('//') {
+						break
+					}
+				} else if !previous.starts_with('//') {
+					break
+				}
 				first--
 			}
-			mut last := subtree_last_line(a, child)
-			// The closing brace is a delimiter, not a node: extend past blanks
-			// to the first top-level `}` after the last node.
-			mut probe := last
-			for probe < lines.len && lines[probe].trim_space() == '' {
-				probe++
+			// The formatter parser records the offset just past the closing brace,
+			// even when the last statement ends in a nested block.
+			mut last := 0
+			if end := a.formatter_node_ends[int(child)] {
+				last = pos_line(a, token.new_pos(node.pos.id, end - 1))
 			}
-			if probe < lines.len && lines[probe].starts_with('}') {
-				last = probe + 1
+			if last < start {
+				_, last = fn_source_range(a, child, lines)
 			}
 			drops << DropRange{
 				start: first
@@ -256,12 +271,8 @@ fn import_drop_ranges(ir AgentIr, residual string, lines []string, content strin
 			continue
 		}
 		for i, line in lines {
-			trimmed := line.trim_space()
-			if trimmed == 'import ${imp.path}' || trimmed.starts_with('import ${imp.path} ') {
-				// Selectively imported names can be called without a module prefix.
-				if trimmed.all_before('//').contains('{') {
-					continue
-				}
+			// Only bare imports require a qualified reference in the residual text.
+			if line.all_before('//').trim_space() == 'import ${imp.path}' {
 				drops << DropRange{
 					start:       i + 1
 					end:         i + 1
