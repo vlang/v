@@ -115,7 +115,8 @@ nothing downstream would catch it.
 - groups, the deprecated construct the spec kept for compatibility
 - `extend`
 - two fields on one number, a repeated field name, a field number outside
-  1 to 536870911, a field on a reserved number or name
+  1 to 536870911, or a field on a number or name reserved by the message
+- field numbers 19000 to 19999 inclusive, reserved for the protobuf implementation
 - `packed = true` on a field with no packed form
 - an enum whose first value is not zero, or with two values on one number and no
   `option allow_alias = true`

@@ -543,6 +543,10 @@ fn check_field_declarations(mut res ResolvedFile, qualified string, fields []Res
 			res.errors << 'pbgen: ${qualified}.${f.proto_name} has field number ${f.number}, which is outside the legal range ${protobuf.min_field_number} to ${protobuf.max_field_number}'
 			continue
 		}
+		if f.number >= 19000 && f.number <= 19999 {
+			res.errors << 'pbgen: ${qualified}.${f.proto_name} uses field number ${f.number} in the range 19000 to 19999 reserved for the protobuf implementation'
+			continue
+		}
 		if f.number in by_number {
 			res.errors << 'pbgen: ${qualified}.${f.proto_name} uses field number ${f.number}, which field `${by_number[f.number]}` already uses'
 			continue

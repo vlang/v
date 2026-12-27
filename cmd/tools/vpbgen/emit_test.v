@@ -700,6 +700,26 @@ message Demo { reserved 2; string a = 2; }
 	assert res.errors[0].contains('reserves')
 }
 
+fn test_resolver_rejects_implementation_reserved_field_numbers() {
+	f := parse_text('numbers.proto', 'syntax = "proto3";
+package demo;
+message Demo {
+  int32 before = 18999;
+  int32 first = 19000;
+  int32 middle = 19500;
+  int32 last = 19999;
+  int32 after = 20000;
+}
+')!
+	res := resolve_files([f], 'demo')!
+	assert res.errors.len == 3
+	errors := res.errors.join_lines()
+	assert errors.contains('Demo.first uses field number 19000')
+	assert errors.contains('Demo.middle uses field number 19500')
+	assert errors.contains('Demo.last uses field number 19999')
+	assert errors.contains('reserved for the protobuf implementation')
+}
+
 fn test_resolver_rejects_a_bad_map_key() {
 	// A float map key does not survive a round trip reliably, so protobuf does
 	// not allow one.
