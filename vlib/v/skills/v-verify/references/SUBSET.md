@@ -915,12 +915,14 @@ the field and its built-in copy both have length `entries.len - i`.
 
 An omitted dynamic array field starts empty unless the declaration sets
 a default. The verifier distinguishes length from capacity. An explicit
-empty array replaces a nonempty default.
+empty array replaces a nonempty default. A spread of a two-element
+literal contributes two elements. The resulting length lets the verifier
+prove that the built-in `first()` and `last()` calls are safe.
 
 ```v compile
 struct Batch {
 	pending []int
-	ids     []int = [1, 2]
+	ids     []int = [0, ...[1, 2]]
 	slots   []int = []int{len: 3}
 	spare   []int = []int{cap: 4}
 }
@@ -928,7 +930,9 @@ struct Batch {
 fn main() {
 	b := Batch{}
 	assert b.pending.len == 0
-	assert b.ids.len == 2
+	assert b.ids.len == 3
+	_ = b.ids.first()
+	_ = b.ids.last()
 	assert b.slots.len == 3
 	assert b.spare.len == 0
 	reset := Batch{ ids: []int{} }

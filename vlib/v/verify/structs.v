@@ -951,9 +951,37 @@ fn (g &Generator) collect_field_defaults(record string, initialized map[string]b
 fn (g &Generator) default_array_length(field &flat.Node, module_name string) ?int {
 	if field.children_count == 0 { return 0 }
 	if field.children_count != 1 { return none }
-	value := g.a.child_node(field, 0)
-	if value.kind == .array_literal && !g.a.children_of(value).any(g.is_spread(it)) {
-		return value.children_count
+	return g.default_array_expr_length(g.a.child_node(field, 0), module_name, 0)
+}
+
+// Only a spread contributes its operand's length. An ordinary element,
+// including one that is itself an array, always occupies one slot.
+fn (g &Generator) default_array_expr_length(value &flat.Node, module_name string, depth int) ?int {
+	if depth > 16 { return none }
+	if value.kind == .paren && value.children_count == 1 {
+		return g.default_array_expr_length(g.a.child_node(value, 0), module_name, depth + 1)
+	}
+	if value.kind == .ident {
+		// Only resolve named fixed literals, whose size is part of the type.
+		id := g.module_constants[module_name][value.value] or { return none }
+		if int(id) < 0 || int(id) >= g.a.nodes.len { return none }
+		fixed := g.a.node(id)
+		if !g.is_fixed_literal(fixed) { return none }
+		return g.a.child_node(fixed, 0).children_count
+	}
+	if g.is_fixed_literal(value) { return g.a.child_node(value, 0).children_count }
+	if value.kind == .array_literal {
+		mut length := 0
+		for id in g.a.children_of(value) {
+			mut count := 1
+			if g.is_spread(id) {
+				part := g.a.child_node(g.a.node(id), 0)
+				count = g.default_array_expr_length(part, module_name, depth + 1)?
+			}
+			if count > max_i32 - length { return none }
+			length += count
+		}
+		return length
 	}
 	if value.kind != .array_init || !value.typ_text().starts_with('[]') { return none }
 	for id in g.a.children_of(value) {

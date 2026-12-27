@@ -2318,6 +2318,75 @@ fn unknown() {
 	}
 }
 
+fn test_spread_defaults_and_array_field_endpoints() ! {
+	config := sequence_solver() or { return }
+	source := 'const sizes = [2, 3]!
+const width = 2
+struct Pack {
+mut:
+	items []int = [0, ...[1, ...sizes], ...[4, 5]!]
+	slots []int = [...[]int{len: width + 1, init: 4}, 5]
+	spare []int = [...[]int{cap: 8}, ...[]int{}]
+	rows [][]int = [[1, 2], ...[[3, 4], [5]]]
+}
+fn checked() {
+	p := Pack{}
+	assert p.items.len == 6
+	assert p.slots.len == 4
+	assert p.spare.len == 0
+	assert p.rows.len == 3
+	x := p.items.first()
+	_ = p.slots.last()
+	assert x == p.items[0]
+}
+fn changed() {
+	mut p := Pack{}
+	_ = p.items.first()
+	p.items = []int{}
+	_ = p.items.last()
+}
+fn empty() {
+	p := Pack{}
+	_ = p.spare.last()
+}
+fn override() {
+	p := Pack{items: []int{}}
+	_ = p.items.first()
+}
+fn guarded(p Pack) {
+	if p.items.len > 0 { _ = p.items.first() }
+}
+fn unchecked(p Pack) {
+	_ = p.items.last()
+}
+fn make_ids() []int { return [1, 2] }
+struct Unknown {
+	items []int = [0, ...[1, ...make_ids()]]
+}
+fn unknown() {
+	p := Unknown{}
+	assert p.items.len == 3
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_defaults.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.function_name == 'checked'
+			&& it.description.starts_with('assertion')) == 5
+		assert program.obligations.count(it.description.starts_with('array is not empty')) == 8
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['changed array is not empty', 'empty array is not empty',
+			'override array is not empty', 'unchecked array is not empty', 'unknown assertion'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

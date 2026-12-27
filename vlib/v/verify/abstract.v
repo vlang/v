@@ -1289,6 +1289,42 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 	return if type_name == '' { '' } else { '${type_name}.${method}' }
 }
 
+fn (g &Generator) builtin_endpoint(method string) bool {
+	return method in ['first', 'last'] && !g.array_overrides_method(method)
+		&& !g.alias_defines_method(method)
+}
+
+// Reading a scalar from a local's array field cannot change another field.
+// Keep the snapshot across the call and a simple local declaration or discard.
+fn (g &Generator) reads_field_endpoint(node &flat.Node, state State) bool {
+	if node.kind in [.assign, .decl_assign] && node.children_count == 2 {
+		lhs := g.a.child_node(node, 0)
+		if lhs.kind != .ident || (node.kind == .assign && lhs.value != '_')
+			|| g.snapshot_roots[lhs.value] || g.escaped[lhs.value] {
+			return false
+		}
+		call := g.a.child_node(node, 1)
+		return call.kind == .call && g.reads_field_endpoint(call, state)
+	}
+	if node.kind != .call || node.children_count != 1 { return false }
+	id := g.a.child(node, 0)
+	callee := g.a.node(id)
+	if callee.kind != .selector || callee.children_count != 1 || int(id) in g.method_targets
+		|| !g.builtin_endpoint(callee.value)
+		|| g.conditional_functions.keys().any(it.ends_with('.${callee.value}')) {
+		return false
+	}
+	receiver := g.a.child_node(callee, 0)
+	if receiver.kind != .selector || receiver.children_count != 1 { return false }
+	root := g.a.child_node(receiver, 0)
+	if root.kind != .ident || root.value !in state.bindings || g.smart_cast_roots[root.value] {
+		return false
+	}
+	field := g.opaque_operand(g.a.child(callee, 0), state) or { return false }
+	text := container_text(field.type_name)
+	return text.starts_with('[]') && text[2..] in snapshot_element_names
+}
+
 // abstract_method_call resolves `receiver.method(...)` by the receiver's type and
 // translates it as an abstract call.
 fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, local string, method string, restricted bool, named bool, mut state State) !Value {
@@ -1341,10 +1377,11 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 	// Peek at a local receiver so a `mut` receiver is not evaluated twice.
 	mut peeked := true
 	mut value := if opaque := g.opaque_operand(receiver_id, state) {
-		// A built-in reverse copies the field's current length, just as
-		// clone does when it evaluates the field as an expression.
-		if method == 'reverse' && !named && node.children_count == 1 && copy_target == ''
-			&& receiver.kind == .selector {
+		// Built-in reverse copies the field's current length. First and
+		// last need the same snapshot to check that the field is nonempty.
+		if receiver.kind == .selector && !named && node.children_count == 1
+			&& ((method == 'reverse' && copy_target == '')
+				|| g.builtin_endpoint(method)) {
 			g.snapshot(receiver_id, state) or { opaque }
 		} else {
 			opaque

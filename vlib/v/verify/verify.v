@@ -753,7 +753,7 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 	// Only writes and calls change memory, so a guard such as
 	// `if b.buf.len < 1 { return }` and the next statement share an epoch.
 	defer {
-		if g.may_write(id) { g.memory_write() }
+		if g.may_write(id) && !g.reads_field_endpoint(node, state) { g.memory_write() }
 	}
 	match node.kind {
 		.goto_stmt { g.jump_to_label(node, mut state)! }
