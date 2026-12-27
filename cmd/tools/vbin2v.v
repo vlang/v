@@ -51,6 +51,11 @@ fn (context &Context) footer() string {
 fn (context &Context) file2v(bname string, fbytes []u8, _bn_max int) string {
 	mut sb := strings.new_builder(1000)
 	sb.write_string('const ${bname}_len' + ' = ${fbytes.len}\n')
+	if fbytes.len == 0 {
+		// Fixed arrays require a positive length.
+		sb.write_string('const ${bname} = []u8{}\n')
+		return sb.str()
+	}
 	fbyte := fbytes[0]
 	bnmae_line := 'const ${bname}' + ' = [u8(${fbyte}), '
 	sb.write_string(bnmae_line)
