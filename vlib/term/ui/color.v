@@ -55,16 +55,22 @@ fn clamp(x int, y int, z int) int {
 	return x
 }
 
+// Select the nearest cube level, preferring the lower index at a midpoint.
+fn cube_level(channel int) int {
+	for i in 1 .. value_range.len {
+		if channel <= (value_range[i - 1] + value_range[i]) / 2 {
+			return i - 1
+		}
+	}
+	return value_range.len - 1
+}
+
 fn approximate_rgb(r int, g int, b int) int {
 	grey := r > 0 && r < 255 && r == g && r == b
 	if grey {
 		return clamp(232 + int(f64(r) / (255 / 24.1)), 232, 255)
 	}
-	k := int(256.0 / 6)
-	r2 := clamp(r / k, 0, 5)
-	g2 := clamp(g / k, 0, 5)
-	b2 := clamp(b / k, 0, 5)
-	return 16 + (r2 * 36) + (g2 * 6) + b2
+	return 16 + 36 * cube_level(r) + 6 * cube_level(g) + cube_level(b)
 }
 
 fn lookup_rgb(r int, g int, b int) int {
