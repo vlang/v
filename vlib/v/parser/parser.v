@@ -9058,7 +9058,8 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	if p.tok == .name && p.lit == 'd' {
 		p.next()
 		if p.tok != .lpar {
-			return flat.empty_node
+			p.record_diagnostic('`$d` requires a name and a default value', dollar_pos)
+			return p.add(flat.NodeKind.empty)
 		}
 		p.next()
 		define_name := if p.tok == .string { strip_quotes(p.lit) } else { '' }
@@ -9068,6 +9069,11 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 		}
 		if p.tok == .comma {
 			p.next()
+			if p.tok in [.rpar, .eof] {
+				p.record_diagnostic('`$d` requires a name and a default value', dollar_pos)
+				p.check(.rpar)
+				return p.add(flat.NodeKind.empty)
+			}
 			mut value_expr := p.expr(.lowest)
 			default := p.a.node(value_expr)
 			if value := p.prefs.compile_values[define_name] {
@@ -9092,8 +9098,9 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 				pos:            p.span_to(dollar_pos)
 			})
 		}
+		p.record_diagnostic('`$d` requires a name and a default value', dollar_pos)
 		p.check(.rpar)
-		return flat.empty_node
+		return p.add(flat.NodeKind.empty)
 	}
 	if p.tok == .name && p.lit == 'res' {
 		p.next()
