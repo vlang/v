@@ -2415,15 +2415,20 @@ fn (t &Transformer) or_body_drops_err(body_id flat.NodeId) bool {
 
 // or_err_is_fresh reports whether the or block is the only owner of the error it handles.
 fn (t &Transformer) or_err_is_fresh(body_id flat.NodeId) bool {
-	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || !t.has_ierror_interface() {
-		return false
-	}
 	if int(body_id) < 0 || int(body_id) >= t.source_parent_ids.len { return false }
 	parent := t.source_parent_id(int(body_id))
 	if parent < 0 { return false }
 	or_node := t.a.nodes[parent]
 	if or_node.kind != .or_expr || or_node.children_count < 2 { return false }
-	call := t.first_child_node(or_node)
+	return t.call_error_is_fresh(t.first_child(or_node))
+}
+
+// call_error_is_fresh reports a call whose error has no owner but the code that handles it.
+fn (t &Transformer) call_error_is_fresh(call_id flat.NodeId) bool {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || !t.has_ierror_interface() {
+		return false
+	}
+	call := t.a.node(call_id)
 	if call.kind != .call || call.children_count == 0 { return false }
 	callee := t.a.child_node(call, 0)
 	// A function value can be any function of its type.
@@ -2431,8 +2436,8 @@ fn (t &Transformer) or_err_is_fresh(body_id flat.NodeId) bool {
 		return t.tc.ownership_fn_value_returns_fresh_errors(t.tc.parse_type(t.var_type(callee.value)))
 	}
 	if !(callee.kind == .ident && t.fresh_error_fns[callee.pos.id][callee.value])
-		&& !t.tc.ownership_call_returns_fresh_errors(t.first_child(or_node))
-		&& !t.generic_call_returns_fresh_errors(t.first_child(or_node)) {
+		&& !t.tc.ownership_call_returns_fresh_errors(call_id)
+		&& !t.generic_call_returns_fresh_errors(call_id) {
 		return false
 	}
 	return true
