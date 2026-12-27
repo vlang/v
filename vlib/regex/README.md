@@ -63,7 +63,9 @@ Use `\$` to match a literal dollar sign, as in `r'^\d+\$'` for `15$`.
 ### Char class (cc)
 
 The character classes match all the chars specified inside. Use square
-brackets `[ ]` to enclose them.
+brackets `[ ]` to enclose them. Escape a literal closing bracket as `\]`,
+including when it is the first member of a class. For example, `[\]a]`
+matches either `]` or `a`. The unescaped forms `[]a]` and `[^]a]` are syntax errors.
 
 The sequence of the chars in the character class, is evaluated with an OR op.
 
@@ -392,7 +394,8 @@ This regex module supports partially the question mark `?` PCRE syntax for group
 `(?:abcd)` **non capturing group**: the content of the group will not be saved.
 
 `(?P<mygroup>abcdef)` **named group:** the group content is saved and labeled
-as `mygroup`.
+as `mygroup`. The `(?P` prefix requires a nonempty name in angle brackets.
+Both `(?Pabc)` and `(?P<>abc)` return `err_group_qm_notation`.
 
 The label of the groups is saved in the `group_map` of the `RE` struct,
 that is a map from `string` to `int`, where the value is the index in

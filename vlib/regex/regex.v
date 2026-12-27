@@ -707,6 +707,11 @@ fn (mut re RE) parse_char_class(in_txt string, in_i int) (int, int, u32) {
 			continue
 		}
 
+		// A closing bracket before the first member would make an empty class.
+		if status == .start && ch == `]` {
+			return err_syntax_error, 0, u32(0)
+		}
+
 		// A leading or trailing minus is a literal, rather than a range separator.
 		//
 		// And so is a minus that follows a *completed* range. In `[a-z-0-9]` the
@@ -1053,8 +1058,8 @@ fn (re &RE) parse_groups(in_txt string, in_i int) (int, bool, bool, string, int)
 			return 0, true, false, name, i
 		}
 
-		// error on name group
-		if status == .p_in_name {
+		// Once (?P starts a named group, only a complete <name> is valid.
+		if status in [.p_status, .p_start, .p_in_name] {
 			return -2, true, false, name, i
 		}
 
