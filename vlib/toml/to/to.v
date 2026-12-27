@@ -12,7 +12,10 @@ type DocOrAny = toml.Any | toml.Doc
 pub fn json(doa DocOrAny) string {
 	match doa {
 		toml.Doc {
-			return doa.ast.table.str()
+			// The AST `str()` would copy the decoded text of strings and keys
+			// without escaping it and TOML numbers such as `1_000` or `0xff`
+			// as they are, so the document is converted to `Any` first.
+			return any_to_json(doa.to_any())
 		}
 		toml.Any {
 			return any_to_json(doa)

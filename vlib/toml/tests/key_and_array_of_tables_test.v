@@ -430,5 +430,6 @@ q = "2"
 ')!
 
 	toml_json := to.json(toml_doc)
-	assert toml_json == '{ "a": [ { "n": "x", "b"c": [ { "p": "1", "d": { "q": "2" } } ] } ] }'
+	// The key `b"c` is escaped in the JSON output, like every other string.
+	assert toml_json == '{ "a": [ { "n": "x", "b\\"c": [ { "p": "1", "d": { "q": "2" } } ] } ] }'
 }

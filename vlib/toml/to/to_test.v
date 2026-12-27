@@ -28,3 +28,14 @@ fn test_json_of_containers() {
 		'a': toml.Any(1)
 	})) == '{ "a": 1 }'
 }
+
+fn test_json_of_doc_escapes_strings_and_normalizes_numbers() {
+	// `json` of a `Doc` returned the AST `str()`, which does not escape the
+	// decoded text of strings and keys, and copies TOML numbers as they are
+	// (issue #37479).
+	doc := toml.parse_text("path = 'C:\\temp'\nsize = 1_000\nhex = 0xff\nplus = +5")!
+	assert json(doc) == '{ "path": "C:\\\\temp", "size": 1000, "hex": 255, "plus": 5 }'
+	assert json(doc) == json(doc.to_any())
+	quoted := toml.parse_text('"a\\"b" = \'c\\d\'')!
+	assert json(quoted) == '{ "a\\"b": "c\\\\d" }'
+}

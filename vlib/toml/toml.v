@@ -17,17 +17,23 @@ pub struct Null {
 // If `T` has a custom `.from_toml()` method, it will be used instead of the default.
 pub fn decode[T](toml_txt string) !T {
 	doc := parse_text(toml_txt)!
+	return decode_with[T](doc.to_any())
+}
+
+// decode_with decodes `doc` into `T`. If `T` has a custom `.from_toml()`
+// method, it is used instead of the default field-by-field decoding.
+fn decode_with[T](doc Any) !T {
 	mut typ := T{}
 	$for method in T.methods {
 		$if method.name == 'from_toml' {
-			typ.$method(doc.to_any())
+			typ.$method(doc)
 			return typ
 		}
 	}
 	$if T !is $struct {
 		return error('toml.decode: expected struct, found ${T.name}')
 	}
-	decode_struct[T](doc.to_any(), mut typ)
+	decode_struct[T](doc, mut typ)
 	return typ
 }
 
@@ -588,6 +594,13 @@ fn encode_struct[T](typ T) map[string]Any {
 				if opt_value != none {
 					mp[field_name] = to_any(get_option_payload(opt_value))
 				}
+			} $else $if field.typ is DateTime || field.typ is Date || field.typ is Time {
+				// An unset `DateTime`, `Date` or `Time` holds empty text; writing
+				// it would produce `key = ` with no value, which is not valid
+				// TOML, so the key is left out instead.
+				if typ.$(field.name).str() != '' {
+					mp[field_name] = to_any(typ.$(field.name))
+				}
 			} $else {
 				mp[field_name] = to_any(typ.$(field.name))
 			}
@@ -791,13 +804,12 @@ fn parse_array_key(key string) (string, int) {
 }
 
 // decode decodes a TOML `string` into the target struct type `T`.
+// If `T` has a custom `.from_toml()` method, it will be used instead of the default.
 pub fn (d &Doc) decode[T]() !T {
 	$if T !is $struct {
 		return error('Doc.decode: expected struct, found ${T.name}')
 	}
-	mut typ := T{}
-	decode_struct(d.to_any(), mut typ)
-	return typ
+	return decode_with[T](d.to_any())
 }
 
 // to_any converts the `Doc` to toml.Any type.

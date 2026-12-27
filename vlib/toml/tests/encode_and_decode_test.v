@@ -1013,12 +1013,32 @@ age = 28
 is_human = true
 salary = 100000.5
 title = 2')!
+	// `Employee` has a `from_toml` method, and `Doc.decode` uses it like
+	// `toml.decode` does (issue #37478): the method subtracts 15000 from the
+	// salary and 2 from the title.
 	e := doc.decode[Employee]()!
 	assert e.name == 'Peter'
 	assert e.age == 28
-	assert e.salary == 100000.5
+	assert e.salary == 85000.5
 	assert e.is_human == true
-	assert e.title == .manager
+	assert e.title == .worker
+}
+
+struct FromTomlPoint {
+mut:
+	x int
+}
+
+fn (mut p FromTomlPoint) from_toml(a toml.Any) {
+	p.x = a.value('position.x').int()
+}
+
+fn test_doc_decode_uses_from_toml() {
+	// `Doc.decode[T]` must use a custom `from_toml` method like `toml.decode[T]`
+	// does (issue #37478).
+	text := '[position]\nx = 3'
+	assert toml.decode[FromTomlPoint](text)!.x == 3
+	assert toml.parse_text(text)!.decode[FromTomlPoint]()!.x == 3
 }
 
 fn test_unsupported_type() {
@@ -1451,6 +1471,28 @@ fn test_encode_and_decode_embedded_datetime() {
 fn test_decode_embedded_date_keeps_default() {
 	parsed := toml.decode[DateStamp]('other = 1') or { panic(err) }
 	assert parsed.date == ''
+}
+
+struct EmptyTimes {
+	title   string
+	created toml.DateTime
+	day     toml.Date
+	clock   toml.Time
+}
+
+fn test_encode_skips_empty_date_time_fields() {
+	// An unset `DateTime`, `Date` or `Time` holds empty text; encoding it
+	// wrote `key = ` with no value, which `decode` rejects (issue #37477).
+	encoded := toml.encode(EmptyTimes{ title: 'hi' })
+	assert encoded == 'title = "hi"'
+	assert toml.decode[EmptyTimes](encoded)! == EmptyTimes{ title: 'hi' }
+	full := EmptyTimes{
+		title:   'hi'
+		created: toml.DateTime{'1979-05-27T07:32:00Z'}
+		day:     toml.Date{'1979-05-27'}
+		clock:   toml.Time{'07:32:59'}
+	}
+	assert toml.decode[EmptyTimes](toml.encode(full))! == full
 }
 
 // The parser descends recursively into inline tables and arrays, so the
