@@ -167,6 +167,27 @@ fn test_linux_tinyc_keeps_the_prebuilt_collector() {
 	assert !flags.any(it.replace('\\', '/').ends_with('/thirdparty/libgc/gc.o')), flags.str()
 }
 
+// Linux `-sharedlive` builds do not compile the bundled collector, even with
+// `use_bundled_libgc` (#36290). Other systems still compile it, and Windows tcc its own.
+fn test_linux_sharedlive_does_not_compile_the_bundled_collector() {
+	for compiler in ['tinyc', 'gcc'] {
+		bundled := boehm_gc_flags('linux', compiler, ['use_bundled_libgc'])
+		assert bundled.any(it.replace('\\', '/').ends_with('/thirdparty/libgc/gc.o')), bundled.str()
+		live := boehm_gc_flags('linux', compiler, ['sharedlive', 'use_bundled_libgc'])
+		assert !live.any(it.replace('\\', '/').ends_with('/thirdparty/libgc/gc.o')), live.str()
+	}
+	for target_os, compiler in {
+		'windows': 'gcc'
+		'macos':   'clang'
+		'freebsd': 'gcc'
+	} {
+		live := boehm_gc_flags(target_os, compiler, ['sharedlive', 'use_bundled_libgc'])
+		assert live.any(it.replace('\\', '/').ends_with('/thirdparty/libgc/gc.o')), '${target_os}: ${live}'
+	}
+	windows := windows_tinyc_gc_flags(true, true, 'sharedlive')
+	assert windows.any(it.ends_with('gc_tinyc_windows.o')), windows.str()
+}
+
 fn windows_target_tinyc() ?string {
 	$if windows {
 		compiler := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
