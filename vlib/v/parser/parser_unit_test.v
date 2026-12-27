@@ -364,6 +364,14 @@ fn test_parse_type_aliases() {
 	}
 }
 
+fn test_duplicate_fixed_array_marker() {
+	for expr in ['[1, 2]! !', '[1, 2]!!', '[1]! !'] {
+		diags := parse_unit_errors('fn main() { println(a == ${expr}) }')
+		assert diags[0].message == 'unexpected `!` after fixed array literal'
+	}
+	parse_unit_source('fn main() { a := [1, 2]!\n println(a != [1, 2]!)\n println(a[0]!) }')
+}
+
 fn test_parse_fixed_array_type_keeps_size_expression() {
 	a := parse_unit_source('fn f(a [3]int) {}')
 	param := unit_node(a, .param)
