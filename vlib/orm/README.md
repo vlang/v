@@ -34,6 +34,9 @@ rows := sql db {
 }!
 ```
 
+When converting legacy filters, `orm.sql_expr_from_data` preserves parentheses and applies
+`AND` before `OR`. Null checks consume no bind values. Integer `NOT IN` lists retain negation.
+
 Supported: `IN`/`NOT IN` and `EXISTS` subqueries, scalar subqueries, `count` over
 plans with these constructs, no-arg functions in `ORDER BY` (e.g. `random()`),
 nested `LIMIT`/`OFFSET`, `GROUP BY`, `HAVING`, `UNION`/`UNION ALL`/`INTERSECT`/`EXCEPT`,
