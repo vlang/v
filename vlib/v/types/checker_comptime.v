@@ -5576,8 +5576,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		tc.record_error_at(.assignment_mismatch, 'cannot cast `${tc.diagnostic_expr_type_name(child_id, actual)}` to `${target.name()}` (alias to `${target.base_type.name()}`)', id, node.pos)
 		return
 	}
-	if tc.check_cast_to_string(id, node, child_id, actual, target)
-		|| tc.check_cast_from_string(id, node, child_id, actual, target) {
+	// Wrapping the result in an option still requires a valid payload conversion.
+	string_cast_target := if target is OptionType { target.base_type } else { target }
+	if tc.check_cast_to_string(id, node, child_id, actual, string_cast_target)
+		|| tc.check_cast_from_string(id, node, child_id, actual, string_cast_target) {
 		return
 	}
 	if is_ierror_type(target)
@@ -6733,7 +6735,7 @@ fn (mut tc TypeChecker) check_cast_from_string(id flat.NodeId, node flat.Node, c
 	clean_target := unalias_type(target)
 	target_source_id := node.source_value_id()
 	target_name_id := if target_source_id != 0 { target_source_id } else { target.source_type_id() }
-	target_name := flat.source_type_name(target_name_id)
+	target_name := flat.source_type_name(target_name_id).trim_left('?')
 	if clean_target is USize {
 		tc.record_error_at(.assignment_mismatch, 'cannot cast type `${actual.name()}` to `${target_name}`', id, node.pos)
 		return true
