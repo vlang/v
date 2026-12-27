@@ -166,6 +166,7 @@ pub fn (mut c Client) reconnect() ! {
 // send sends an email to every mailbox in config.to, config.cc, and config.bcc.
 // Recipient lists are semicolon-separated; Bcc mailboxes are envelope-only and
 // are not exposed in the message headers.
+// A rejected recipient or DATA command resets the transaction before the next send.
 pub fn (mut c Client) send(config Mail) ! {
 	if !c.is_open {
 		return error('Disconnected from server')
@@ -175,15 +176,19 @@ pub fn (mut c Client) send(config Mail) ! {
 		return error('Sending mailfrom failed: ${err}')
 	}
 	c.send_mailto(config.to) or {
+		c.reset_transaction()
 		return error('Sending mailto (to) failed: ${err}')
 	}
 	c.send_mailto(config.cc) or {
+		c.reset_transaction()
 		return error('Sending mailto (cc) failed: ${err}')
 	}
 	c.send_mailto(config.bcc) or {
+		c.reset_transaction()
 		return error('Sending mailto (bcc) failed: ${err}')
 	}
 	c.send_data() or {
+		c.reset_transaction()
 		return error('Sending mail data failed: ${err}')
 	}
 	mail := Mail{
@@ -194,6 +199,14 @@ pub fn (mut c Client) send(config Mail) ! {
 	c.send_body(mail) or {
 		return error('Sending mail body failed: ${err}')
 	}
+}
+
+fn (mut c Client) reset_transaction() {
+	if !c.is_open {
+		return
+	}
+	c.send_str('RSET\r\n') or { return }
+	c.expect_reply(.action_ok) or { c.disconnect() or {} }
 }
 
 // quit closes the connection even when the server fails to acknowledge QUIT.
