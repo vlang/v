@@ -1379,8 +1379,10 @@ fn (mut p BlockParser) parse_list_item(base_indent int) (&Node, bool) {
 						n++
 					}
 					if fence_ch == 0 {
-						fence_ch = c
-						fence_len = n
+						if opens_code_fence(rest) {
+							fence_ch = c
+							fence_len = n
+						}
 					} else if c == fence_ch && n >= fence_len
 						&& rest[n..].trim_space().len == 0 {
 						fence_ch = 0

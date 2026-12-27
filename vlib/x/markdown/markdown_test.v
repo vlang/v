@@ -448,8 +448,11 @@ fn test_line_that_starts_with_inline_code_in_three_backticks_continues_a_block()
 	assert to_html('a\n${line}\nb') == '<p>a\n<code>x</code> y\nb</p>\n'
 	assert to_html('1. a\n${line}\nb\n2. c') == '<ol>\n<li>a\n<code>x</code> y\nb</li>\n<li>c</li>\n</ol>\n'
 	assert to_html('> a\n${line}\nb') == '<blockquote>\n<p>a\n<code>x</code> y\nb</p>\n</blockquote>\n'
+	assert to_html('- ${line}\n\n  b') == '<ul>\n<li>\n<p><code>x</code> y</p>\n<p>b</p>\n</li>\n</ul>\n'
 	table := to_html('| a | b |\n|---|---|\n${line} | 2', tables: true)
 	assert table.contains('<tr>\n<td><code>x</code> y</td>\n<td>2</td>\n</tr>'), table
+	// That of a tilde fence can.
+	assert to_html('a\n~~~ x`y`\nb\n~~~') == '<p>a</p>\n<pre><code class="language-x`y`">b\n</code></pre>\n'
 }
 
 fn test_expand_tabs_preserves_interior_tabs() {
