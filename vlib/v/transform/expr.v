@@ -4195,6 +4195,7 @@ fn (mut t Transformer) snapshot_expr_for_reuse(id NodeId) NodeId {
 	if tmp_typ == 0 {
 		tmp_typ = t.node_type(id)
 	}
+	tmp_typ = t.snapshot_alias_type(source_id, tmp_typ)
 	decl := t.make_decl_assign(tmp_name, expr)
 	if tmp_typ != 0 {
 		t.annotate(decl, tmp_typ)
@@ -4203,6 +4204,19 @@ fn (mut t Transformer) snapshot_expr_for_reuse(id NodeId) NodeId {
 	t.ordering_snapshot_names[tmp_name] = true
 	t.pending_stmts << decl
 	return t.make_ident(tmp_name)
+}
+
+// snapshot_alias_type returns the alias type that the source expression `id` has, if `typ` is the
+// type behind that alias. An interface value needs the alias to find its methods.
+fn (t &Transformer) snapshot_alias_type(id NodeId, typ u32) u32 {
+	if typ == 0 { return typ }
+	node := t.node_value(id)
+	mut declared := if node.kind == .ident { t.raw_var_type(node.value) } else { u32(0) }
+	if declared == 0 && !isnil(t.tc) {
+		if checker_type := t.tc.expr_type(id) { declared = t.tc.type_name(checker_type) }
+	}
+	if declared == 0 || declared == typ || t.normalize_type_alias(declared) != typ { return typ }
+	return declared
 }
 
 // snapshot_transformed_expr_for_reuse is snapshot_expr_for_reuse for an already-transformed
