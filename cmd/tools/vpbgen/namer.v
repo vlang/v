@@ -13,8 +13,7 @@ module main
 //     and V refuses an uppercase letter in a field name. An enum value is
 //     named under the same rule, so `COLOR_RED` becomes `color_red`.
 
-// v_keywords are V's reserved words. A proto field or message named after one
-// of these has to be escaped, or the generated file does not compile.
+// v_keywords mirrors the keyword spellings in vlib/v/token/token.v.
 const v_keywords = [
 	'as',
 	'asm',
@@ -24,6 +23,7 @@ const v_keywords = [
 	'const',
 	'continue',
 	'defer',
+	'dump',
 	'else',
 	'enum',
 	'false',
@@ -36,27 +36,33 @@ const v_keywords = [
 	'in',
 	'interface',
 	'is',
+	'isreftype',
 	'lock',
 	'match',
 	'module',
 	'mut',
+	'nil',
 	'none',
-	'null',
 	'or',
 	'pub',
 	'return',
 	'rlock',
 	'select',
-	'share',
+	'shared',
 	'sizeof',
 	'spawn',
 	'static',
 	'struct',
+	'true',
 	'type',
 	'typeof',
+	'union',
 	'unsafe',
 	'volatile',
 	'__global',
+	'__offsetof',
+	'_likely_',
+	'_unlikely_',
 ]
 
 // is_v_keyword reports whether `name` is a V reserved word.

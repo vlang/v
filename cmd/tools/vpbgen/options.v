@@ -147,13 +147,9 @@ pub fn take_value(args []string, i int, flag string) string {
 	return args[next]
 }
 
-// is_v_module_name reports whether pbgen accepts `name` for the `-m` option.
+// is_v_module_name checks explicit and derived module names for generated files.
 pub fn is_v_module_name(name string) bool {
-	return is_module_identifier(name) && !is_v_keyword(name)
-}
-
-fn is_module_identifier(name string) bool {
-	if name == '' || !is_lower_ascii(name[0]) {
+	if name == '' || !is_lower_ascii(name[0]) || is_v_keyword(name) {
 		return false
 	}
 	for c in name {

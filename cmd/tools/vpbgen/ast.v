@@ -138,7 +138,9 @@ pub mut:
 // Service is a service declaration.
 pub struct Service {
 pub mut:
-	name     string
+	name string
+	// The resolver records the declaring file's package for gRPC paths.
+	package  string
 	rpcs     []Rpc
 	comments []string
 	pos      Pos

@@ -26,17 +26,17 @@ pub fn emit_grpc(res &ResolvedFile) string {
 pub fn emit_grpc_body(res &ResolvedFile) string {
 	mut e := new_emitter()
 	for svc in res.services {
-		emit_service(mut e, res, svc)
+		emit_service(mut e, svc)
 	}
 	return e.result()
 }
 
-// emit_service writes one service's paths and interface.
-pub fn emit_service(mut e Emitter, res &ResolvedFile, svc Service) {
-	qualified := if res.package == '' {
+// emit_service writes paths using the service's declaring package and emits its interface.
+pub fn emit_service(mut e Emitter, svc Service) {
+	qualified := if svc.package == '' {
 		svc.name
 	} else {
-		'${res.package}.${svc.name}'
+		'${svc.package}.${svc.name}'
 	}
 	v_name := safe_type_name(svc.name)
 	prefix := snake_case(svc.name)
