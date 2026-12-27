@@ -1772,12 +1772,23 @@ than 64 elements start with unknown contents. A copy keeps its own values when a
 field of the original changes. Ordinary function contracts can read fields of parameters
 and `result`.
 
+The verifier checks built-in `==` and `!=` field by field, including in contracts.
+For example, `a == b` implies `a.pos.x == b.pos.x` when `pos` is a plain struct.
+Strings compare by length and contents. Fixed scalar arrays of up to 64 elements
+compare at each index. Floating-point fields and array elements follow IEEE equality,
+so signed zeros compare equal and a struct containing NaN can differ from itself.
+
+The verifier needs the full layout for this comparison. An opaque field, a longer
+array or a nested struct with a custom `==` can leave the result unknown. For an
+overload on the values being compared, see
+[struct operators](#enums-interpolation-and-struct-operators).
+
 A plain struct alias such as `type Sample = Reading` uses the fields, defaults and
 invariant of `Reading`. The verifier follows alias chains across imports and checks
 literals, updates, nested fields and result contracts using the underlying struct.
 It resolves methods on the declared alias first. For example, `s.or_default(0)`
 on a `Sample` calls `Reading.or_default` unless `Sample` defines its own
-`or_default`. For operators, see [struct operators](#enums-interpolation-and-struct-operators).
+`or_default`.
 
 A floating-point field stores values at its declared precision, including numeric literal
 defaults. For example, if `s.x` is an `f32` and `s.y` is an `f64`, storing `0.1` in both
@@ -1807,7 +1818,7 @@ The `heap`, `params`, `noinit`, `markused`, `deprecated`, `aligned`, `_pack` and
 struct attributes and field attributes such as `required` or `json` leave field values
 unchanged and are accepted. Structs of imported modules, as in `t time.Time`, are modeled
 too. The verifier skips other defaults, unions, generic, C and `typedef` structs, embedded
-structs and aggregate comparisons. A positional literal such as `Size{w, h}` sets the fields
+structs. A positional literal such as `Size{w, h}` sets the fields
 in declaration order. `Size{ ...base, h: v }` copies `base`, a value of the same type, before
 it evaluates `v`; the literal must satisfy the struct's `invariant`. Use a separate
 local for an `if` or `match` value in a field initializer or in a call that takes a struct.

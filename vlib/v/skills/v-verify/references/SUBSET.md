@@ -739,6 +739,35 @@ fn digit(c u8) int {
 }
 ```
 
+## Struct equality
+
+For plain structs, `==` compares fields and `!=` tests whether any field
+differs. Here the verifier checks a nested point, a string and a fixed array.
+
+```v compile
+module main
+
+struct Point {
+	x int
+	y int
+}
+
+struct Marker {
+	pos   Point
+	label string
+	color [2]u8
+}
+
+fn main() {
+	a := Marker{Point{2, 3}, 'top', [u8(1), 2]!}
+	b := Marker{Point{2, 3}, 'top', [u8(1), 2]!}
+	assert a == b
+	assert a != Marker{ ...b, label: 'end' }
+	assert a != Marker{ ...b, pos: Point{2, 4} }
+	assert a != Marker{ ...b, color: [u8(1), 3]! }
+}
+```
+
 ## Struct aliases
 
 A plain struct alias keeps the original fields and defaults. When an alias
