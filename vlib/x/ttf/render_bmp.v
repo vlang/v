@@ -120,8 +120,8 @@ pub fn (mut bmp BitMap) exec_filler() {
 			}
 			mut index := 0
 			for index < bmp.filler[y].len {
-				startx := bmp.filler[y][index] + 1
-				endx := bmp.filler[y][index + 1]
+				startx := math.max(0, bmp.filler[y][index] + 1)
+				endx := math.min(bmp.width, bmp.filler[y][index + 1])
 				if startx >= endx {
 					index += 2
 					continue
@@ -143,8 +143,8 @@ pub fn (mut bmp BitMap) fline(in_x0 int, in_y0 int, in_x1 int, in_y1 int, c u32)
 	mut y1 := f32(in_y1)
 	mut tmp := f32(0)
 
-	// check bounds
-	if (in_x0 < 0 && in_x1 < 0) || (in_x0 > bmp.width && in_x1 > bmp.width) {
+	// Non-horizontal edges outside the viewport still determine scanline parity.
+	if in_y0 == in_y1 && ((in_x0 < 0 && in_x1 < 0) || (in_x0 > bmp.width && in_x1 > bmp.width)) {
 		return
 	}
 
@@ -177,11 +177,11 @@ pub fn (mut bmp BitMap) fline(in_x0 int, in_y0 int, in_x1 int, in_y1 int, c u32)
 	for y in 0 .. int(dy + 0.5) {
 		yd := int(y + y0)
 		x := n * y + x0
-		if x > bmp.width || yd >= bmp.filler.len {
+		if yd >= bmp.filler.len {
 			break
 		}
 		if yd >= 0 && yd < bmp.filler.len {
-			bmp.filler[yd] << int(x + 0.5)
+			bmp.filler[yd] << int(math.floor(x + 0.5))
 			// bmp.plot(int(x+0.5), yd, bmp.color)
 		}
 	}
@@ -422,48 +422,24 @@ pub fn (mut bmp BitMap) quadratic(in_x0 int, in_y0 int, in_x1 int, in_y1 int, in
 	cx := int(in_cx)
 	cy := int(in_cy)
 
-	mut division := f64(1.0)
-	dx := math.abs(x0 - x1)
-	dy := math.abs(y0 - y1)
-
-	// if few pixel draw a simple line
-	// if dx == 0 && dy == 0 {
-	if dx <= 2 || dy <= 2 {
-		// bmp.plot(x0, y0, c)
+	// Include the control point in the extent, even for coincident endpoints.
+	dx := math.max(x0, math.max(cx, x1)) - math.min(x0, math.min(cx, x1))
+	dy := math.max(y0, math.max(cy, y1)) - math.min(y0, math.min(cy, y1))
+	if dx == 0 && dy == 0 {
 		bmp.line(x0, y0, x1, y1, c)
 		return
 	}
-
-	division = 1.0 / (f64(if dx > dy { dx } else { dy }))
-
-	// division = 0.1   // 10 division
-	// division = 0.25  // 4 division
-
-	// dprintln("div: ${division}")
-
-	/*
-	----- Bezier quadratic form -----
-	t = 0.5; // given example value, half length of the curve
-	x = (1 - t) * (1 - t) * p[0].x + 2 * (1 - t) * t * p[1].x + t * t * p[2].x;
-	y = (1 - t) * (1 - t) * p[0].y + 2 * (1 - t) * t * p[1].y + t * t * p[2].y;
-	---------------------------------
-	*/
-
-	mut x_old := x0
-	mut y_old := y0
-	mut t := 0.0
-
-	for t <= (1.0 + division / 2.0) {
+	steps := math.max(2, math.max(dx, dy))
+	mut prev_x, mut prev_y := x0, y0
+	for i in 1 .. steps + 1 {
+		t := f64(i) / steps
 		s := 1.0 - t
-		x := s * s * x0 + 2.0 * s * t * cx + t * t * x1
-		y := s * s * y0 + 2.0 * s * t * cy + t * t * y1
-		xi := int(x + 0.5)
-		yi := int(y + 0.5)
-		// bmp.plot(xi, yi, c)
-		bmp.line(x_old, y_old, xi, yi, c)
-		x_old = xi
-		y_old = yi
-		t += division
+		x := int(math.floor(s * s * x0 + 2.0 * s * t * cx + t * t * x1 + 0.5))
+		y := int(math.floor(s * s * y0 + 2.0 * s * t * cy + t * t * y1 + 0.5))
+		if x != prev_x || y != prev_y {
+			bmp.line(prev_x, prev_y, x, y, c)
+			prev_x, prev_y = x, y
+		}
 	}
 }
 
@@ -720,7 +696,7 @@ pub fn (mut bmp BitMap) draw_text(in_string string) (int, int) {
 }
 
 // draw_glyph plots the pixels of the glyph at `index` to the internal buffer.
-// It returns the `x_max` and `x_min` values.
+// It returns the `x_min` and `x_max` values.
 pub fn (mut bmp BitMap) draw_glyph(index u16) (int, int) {
 	glyph := bmp.tf.read_glyph(index)
 
@@ -732,104 +708,11 @@ pub fn (mut bmp BitMap) draw_glyph(index u16) (int, int) {
 		bmp.clear_filler()
 	}
 
-	mut s := 0 // status
-	mut c := 0 // contours count
-	mut contour_start := 0
-	mut x0 := 0
-	mut y0 := 0
-	color := bmp.color // u32(0xFFFF_FF00) // RGBA white
-	// color1            := u32(0xFF00_0000) // RGBA red
-	// color2            := u32(0x00FF_0000) // RGBA green
-
-	mut sp_x := 0
-	mut sp_y := 0
-	mut point := Point{}
-
-	for count, point_raw in glyph.points {
-		// dprintln("count: ${count}, state: ${s} pl:${glyph.points.len}")
-		point.x = point_raw.x
-		point.y = point_raw.y
-
-		point.x, point.y = bmp.trf_ch(point)
-		point.on_curve = point_raw.on_curve
-
-		if s == 0 {
-			x0 = point.x
-			y0 = point.y
-			sp_x = x0
-			sp_y = y0
-			s = 1 // next state
-			continue
-		} else if s == 1 {
-			if point.on_curve {
-				bmp.line(x0, y0, point.x, point.y, color)
-				// bmp.aline(x0, y0, point.x, point.y, u32(0xFFFF0000))
-				x0 = point.x
-				y0 = point.y
-			} else {
-				s = 2
-			}
-		} else {
-			// dprintln("s==2")
-			mut prev := glyph.points[count - 1]
-			prev.x, prev.y = bmp.trf_ch(prev)
-			if point.on_curve {
-				// dprintln("HERE1")
-				// ctx.quadraticCurveTo(prev.x + x, prev.y + y,point.x + x, point.y + y);
-				// bmp.line(x0, y0, point.x + in_x, point.y + in_y, color1)
-				// bmp.quadratic(x0, y0, point.x + in_x, point.y + in_y, prev.x + in_x, prev.y + in_y, u32(0xa0a00000))
-				bmp.quadratic(x0, y0, point.x, point.y, prev.x, prev.y, color)
-				x0 = point.x
-				y0 = point.y
-				s = 1
-			} else {
-				// dprintln("HERE2")
-				// ctx.quadraticCurveTo(prev.x + x, prev.y + y,
-				//            (prev.x + point.x) / 2 + x,
-				//            (prev.y + point.y) / 2 + y);
-
-				// bmp.line(x0, y0, (prev.x + point.x)/2, (prev.y + point.y)/2, color2)
-				// bmp.quadratic(x0, y0, (prev.x + point.x)/2, (prev.y + point.y)/2, prev.x, prev.y, color2)
-				bmp.quadratic(x0, y0, (prev.x + point.x) / 2, (prev.y + point.y) / 2, prev.x,
-					prev.y, color)
-				x0 = (prev.x + point.x) / 2
-				y0 = (prev.y + point.y) / 2
-			}
-		}
-
-		if count == glyph.contour_ends[c] {
-			// dprintln("count == glyph.contour_ends[count]")
-			if s == 2 { // final point was off-curve. connect to start
-
-				mut start_point := glyph.points[contour_start]
-				start_point.x, start_point.y = bmp.trf_ch(start_point)
-				if point.on_curve {
-					// ctx.quadraticCurveTo(prev.x + x, prev.y + y,
-					// point.x + x, point.y + y);
-					// bmp.line(x0, y0, start_point.x + in_x, start_point.y + in_y, u32(0x00FF0000))
-
-					//	start_point.x + in_x, start_point.y + in_y, u32(0xFF00FF00))
-					bmp.quadratic(x0, y0, start_point.x, start_point.y, start_point.x,
-						start_point.y, color)
-				} else {
-					// ctx.quadraticCurveTo(prev.x + x, prev.y + y,
-					//        (prev.x + point.x) / 2 + x,
-					//        (prev.y + point.y) / 2 + y);
-
-					// bmp.line(x0, y0, start_point.x, start_point.y, u32(0x00FF0000)
-					// u32(0xFF000000))
-					bmp.quadratic(x0, y0, start_point.x, start_point.y,
-						(point.x + start_point.x) / 2, (point.y + start_point.y) / 2, color)
-				}
-			} else {
-				// last point not in a curve
-				// bmp.line(point.x, point.y, sp_x, sp_y, u32(0x00FF0000))
-				bmp.line(point.x, point.y, sp_x, sp_y, color)
-			}
-			contour_start = count + 1
-			s = 0
-			c++
-		}
+	mut start := 0
+	for end in glyph.contour_ends {
+		if int(end) < start || int(end) >= glyph.points.len { break }
+		bmp.draw_contour(glyph.points[start..int(end) + 1])
+		start = int(end) + 1
 	}
 
 	if bmp.style == .filled || bmp.style == .raw {
@@ -840,4 +723,51 @@ pub fn (mut bmp BitMap) draw_glyph(index u16) (int, int) {
 	return x_min, x_max
 
 	// return glyph.x_min, glyph.x_max
+}
+
+fn (bmp &BitMap) transformed_point(p Point) Point {
+	x, y := bmp.trf_ch(p)
+	return Point{x, y, p.on_curve}
+}
+
+fn midpoint(a Point, b Point) Point {
+	return Point{(a.x + b.x) / 2, (a.y + b.y) / 2, true}
+}
+
+fn (mut bmp BitMap) draw_contour(points []Point) {
+	first := bmp.transformed_point(points[0])
+	last := bmp.transformed_point(points.last())
+	// Adjacent off-curve points imply an on-curve midpoint, including across the seam.
+	start := if first.on_curve {
+		first
+	} else if last.on_curve {
+		last
+	} else {
+		midpoint(last, first)
+	}
+	mut current := start
+	mut control := Point{}
+	mut pending := false
+	begin := if first.on_curve { 1 } else { 0 }
+	end := if !first.on_curve && last.on_curve { points.len - 1 } else { points.len }
+	for i in begin .. end + 1 {
+		point := if i == end { start } else { bmp.transformed_point(points[i]) }
+		if point.on_curve {
+			if pending {
+				bmp.quadratic(current.x, current.y, point.x, point.y, control.x, control.y, bmp.color)
+			} else {
+				bmp.line(current.x, current.y, point.x, point.y, bmp.color)
+			}
+			current = point
+			pending = false
+		} else {
+			if pending {
+				mid := midpoint(control, point)
+				bmp.quadratic(current.x, current.y, mid.x, mid.y, control.x, control.y, bmp.color)
+				current = mid
+			}
+			control = point
+			pending = true
+		}
+	}
 }
