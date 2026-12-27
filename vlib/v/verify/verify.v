@@ -256,6 +256,8 @@ mut:
 	array_copies   map[string]ArrayCopy
 	array_searches map[string]ArraySearch
 	array_cells    []ArrayCell
+	// Immutable struct array snapshots, keyed by local and original buffer.
+	record_arrays map[string][]Value
 	// Flattened string fields keep only the term and length. Remember which
 	// terms are byte lookup functions and their expansion cost.
 	text_function_parts map[string]int

@@ -773,7 +773,9 @@ fn main() {
 When comparing two `Entry` values, V resolves the `Code` field to its underlying
 struct and uses `Key.==`. Comparing `a.key` and `b.key` directly uses `Code.==`.
 In `a.key in [b.key]`, V uses `Key.==` again. The verifier also checks `in` and
-`!in` on the complete entries, including the other field, `rev`.
+`!in` on the complete entries, including the other field, `rev`. For immutable
+local arrays like `items` and `fixed` below, it can also check `contains`, the
+first and last matching indices and the `-1` result for a missing entry.
 
 ```v compile
 module main
@@ -807,6 +809,16 @@ fn main() {
 	assert a in [b]
 	assert a != Entry{ ...b, rev: 1 }
 	assert a !in [Entry{ ...b, rev: 1 }]
+
+	other := Entry{ ...b, rev: 1 }
+	items := [a, other, b]
+	assert b in items
+	assert items.contains(b)
+	assert items.index(b) == 0
+	assert items.last_index(b) == 2
+	fixed := [a, b]!
+	assert other !in fixed
+	assert fixed.index(other) == -1
 }
 ```
 

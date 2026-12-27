@@ -527,3 +527,140 @@ fn search() {
 	assert program.skipped[0].function_name == 'search'
 	assert program.skipped[0].reason.contains('effectful elements')
 }
+
+fn test_search_named_struct_arrays() ! {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return
+	}
+	config := SolverConfig{ kind: kind, executable: solver, timeout_ms: 5000 }
+	source := 'struct Point {
+mut:
+	x int
+}
+fn search(a Point, b Point, c Point) {
+	items := [a, b, a]
+	assert a in items
+	assert items.contains(b)
+	assert items.index(a) == 0
+	assert items.last_index(a) == 2
+	if c !in items {
+		assert c != a && c != b
+		assert items.index(c) == -1
+	}
+}
+fn snapshot() {
+	mut a := Point{1}
+	items := [a, Point{2}]!
+	a.x = 3
+	assert a !in items
+	assert Point{1} in items
+	assert items.index(Point{2}) == 1
+}
+struct Key {
+	id int
+	tag int
+}
+type Code = Key
+struct Entry {
+	key Code
+}
+fn direction(a Code, b Code) {
+	items := [a]
+	assert (b in items) == (a.id < b.id)
+	assert items.contains(b) == (a.id < b.id)
+}
+fn nested(a Entry, b Entry) {
+	items := [a]
+	assert (items.index(b) == 0) == (a.key.id < b.key.id)
+}
+fn (a Key) == (b Key) bool { return a.id < b.id }
+fn (a Code) == (b Code) bool { return a.tag == b.tag }
+struct Token {
+	id int
+}
+fn (a Token) == (b Token) bool {
+	if a.id == 0 { panic("invalid token") }
+	return a.id == b.id
+}
+fn short_circuit() {
+	a := Token{1}
+	items := [a, Token{0}, a]
+	assert items.index(a) == 0
+	assert items.last_index(a) == 2
+	assert false
+}
+struct Divisor {
+	n int
+}
+fn (a Divisor) == (b Divisor) bool { return 9 / a.n == b.n }
+fn all_elements() {
+	items := [Divisor{1}, Divisor{0}]
+	assert Divisor{9} in items
+}
+struct Reading {
+	x f64
+}
+fn nan(a Reading) {
+	items := [a]
+	assert a in items
+}
+fn stale() {
+	mut items := [Point{1}]!
+	items[0].x = 2
+	copy := items
+	assert Point{1} in copy
+}
+fn escaped() {
+	items := [Point{1}]
+	mut alias := unsafe { items }
+	alias[0] = Point{2}
+	assert Point{1} in items
+}'
+	for bits in [32, 64] {
+		program := generate_partial('search.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 27, program.obligations.len.str()
+		mut divisors := []Status{}
+		for goal in program.obligations {
+			if goal.description.contains('divisor is nonzero') {
+				// Membership still visits the zero divisor after a match.
+				if goal.function_name == 'all_elements' {
+					divisors << check(goal, config)!.status
+				} else {
+					assert check(goal, config)!.status == .disproved
+				}
+				continue
+			}
+			expected := if goal.description == 'assertion: assert false'
+				|| (goal.function_name in ['nan', 'stale', 'escaped']
+					&& goal.description.starts_with('assertion:')) {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert check(goal, config)!.status == expected, '${bits}: ${goal.function_name}: ${goal.description}'
+		}
+		assert divisors == [Status.proved, .disproved]
+		for name in ['direction', 'nested'] {
+			selected := generate_selected([SourceFile{
+				file:        'search.v'
+				source:      source
+				module_name: 'main'
+			}], bits, only: name)!
+			assert selected.checked_names == ['Key.==', name], selected.checked_names.str()
+		}
+	}
+	overridden := generate_partial('override.v', 'struct Key {
+	id int
+}
+fn (a []Key) index(key Key) int { return 7 }
+fn search(a Key) {
+	items := [a]
+	assert items.index(a) == 0
+}', 64)!
+	assert overridden.skipped.len == 0, overridden.skipped.str()
+	assert overridden.obligations.len == 1
+	assert check(overridden.obligations[0], config)!.status == .disproved
+}

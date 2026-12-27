@@ -215,21 +215,22 @@ fn (g &Generator) comparison_fields(record string, prefix string, depth int) ?[]
 	return fields
 }
 
+fn (g &Generator) can_inline_equality(record string) bool {
+	name := '${record}.=='
+	signature := g.signatures[name] or { return false }
+	receiver := Value{ typ: .record, record_name: record }
+	return !signature.ambiguous && !signature.has_requires && !g.takes_checked_type(signature)
+		&& g.can_inline_operator(name, .eq, receiver)
+}
+
 // Check every implicit call before expanding any of them. If a body is
 // unavailable or can affect shared memory the entire comparison stays abstract.
-fn (g &Generator) can_compare_fields(fields []RecordLeaf) bool {
+fn (g &Generator) can_compare_fields(fields []RecordLeaf, count int) bool {
 	mut remaining := g.inline_steps_left
 	for leaf in fields {
 		if leaf.field.typ != .record { continue }
-		record := leaf.field.record_name
-		name := '${record}.=='
-		signature := g.signatures[name] or { return false }
-		receiver := Value{ typ: .record, record_name: record }
-		if remaining == 0 || signature.ambiguous || signature.has_requires
-			|| g.takes_checked_type(signature) || !g.can_inline_operator(name, .eq, receiver) {
-			return false
-		}
-		remaining--
+		if remaining < count || !g.can_inline_equality(leaf.field.record_name) { return false }
+		remaining -= count
 	}
 	return true
 }

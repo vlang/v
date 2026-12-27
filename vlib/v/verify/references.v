@@ -94,6 +94,18 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 	expr := g.a.node(id)
 	if node.kind == .decl_assign {
 		if value := g.forwarded_opaque(id, state) { return value }
+		// Capture only the immutable local which owns the literal. Copies
+		// of mutable fixed arrays can reuse an opaque term after writes.
+		lhs := g.a.child_node(node, 0)
+		if !node.is_mut && !lhs.is_mut && !expr.is_mut {
+			if expr.kind == .array_literal {
+				return g.array_literal(expr, false, lhs.value, mut state)
+			}
+			if expr.kind == .postfix && expr.op == .not && expr.children_count == 1
+				&& g.a.child_node(expr, 0).kind == .array_literal {
+				return g.array_literal(g.a.child_node(expr, 0), true, lhs.value, mut state)
+			}
+		}
 		if expr.kind == .prefix && expr.op == .amp && expr.children_count == 1 {
 			return g.address_of(expr, mut state)
 		}
