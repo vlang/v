@@ -48,3 +48,6 @@ bisect session alone.
 
 On Windows, `v doctor` uses PowerShell's `Get-CimInstance` when WMIC cannot report the CPU
 or operating system.
+
+Old compiler tools validate revisions against the local source repository when available.
+A cached compiler reports the commit of its own checkout.
