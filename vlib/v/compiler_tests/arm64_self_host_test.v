@@ -2,6 +2,7 @@ module main
 
 import os
 import v.cmdexec
+import v.tempname
 
 // Programs that the V compiler itself needs to build and run with `-b arm64`.
 // Each one must print what the C backend prints.
@@ -481,10 +482,11 @@ true', output
 	}
 }
 
-// `for k, mut v in m { v = x }` writes the map's own entries.
-fn test_map_iteration_by_reference() {
-	$if macos && arm64 {
-		output := run_arm64('map_mut_iter', "fn main() {
+const arm64_map_root = os.join_path(os.vtmp_dir(), 'arm64_self_host_maps_${tempname.unique_token()}')
+
+const arm64_map_source = "import strings
+
+fn iterate() {
 	mut n := {
 		'k': 1
 		'j': 2
@@ -502,19 +504,8 @@ fn test_map_iteration_by_reference() {
 	}
 	println(m)
 }
-")
-		assert output == "{'k': 10, 'j': 20}
-1
-{'a': ['z']}", output
-	}
-}
 
-// A new string key is copied into the map, so reusing its buffer keeps the entry.
-fn test_map_owns_string_keys() {
-	$if macos && arm64 {
-		output := run_arm64('map_string_key_clone', "import strings
-
-fn main() {
+fn own_keys() {
 	mut m := map[string]int{}
 	mut sb := strings.new_builder(16)
 	sb.write_string('changed')
@@ -527,16 +518,8 @@ fn main() {
 	buf[0] = `z`
 	println(m)
 }
-")
-		assert output == "true
-{'changed': 3, 'aaa': 4}", output
-	}
-}
 
-// `clear()` drops deleted entries, so keys added afterwards are found again.
-fn test_map_clear_after_delete() {
-	$if macos && arm64 {
-		output := run_arm64('map_clear_after_delete', "fn main() {
+fn clear_after_delete() {
 	mut m := map[string]int{}
 	m['a'] = 1
 	m['b'] = 2
@@ -548,7 +531,109 @@ fn test_map_clear_after_delete() {
 	println(m)
 	println(m.len)
 }
-")
+
+fn count_found(m map[string]int, n int) int {
+	mut found := 0
+	for _ in 0 .. 20 {
+		for i in 0 .. n {
+			if 'key_\${i}' in m {
+				found++
+			}
+		}
+	}
+	return found
+}
+
+fn concurrent_reads() {
+	mut ok := true
+	for _ in 0 .. 10 {
+		mut m := map[string]int{}
+		for i in 0 .. 2000 {
+			m['key_\${i}'] = i
+		}
+		m.delete('key_0')
+		mut c := m.clone()
+		c['extra'] = 1
+		mut threads := []thread int{}
+		for _ in 0 .. 8 {
+			threads << spawn count_found(c, 2000)
+		}
+		ok = ok && threads.wait().all(it == 1999 * 20)
+	}
+	println(ok)
+}
+
+fn sized_keys() {
+	mut m := map[[3]u64]int{}
+	m[[u64(1234), 100, 0]!] = 7
+	m[[u64(5678), 100, 0]!] = 8
+	m[[u64(1234), 100, 1]!] = 9
+	println('\${m[[u64(1234), 100, 0]!]} \${m[[u64(5678), 100, 0]!]} \${m.len}')
+	println(m[[u64(1234), 100, 1]!])
+	mut texts := map[string]int{}
+	texts['hello'] = 10
+	println(texts['hello'])
+	first := ['hello'.clone()]!
+	second := ['hello'.clone()]!
+	mut string_keys := map[[1]string]int{}
+	string_keys[first] = 11
+	println(string_keys[second])
+}
+
+fn main() {
+	match arguments()[1] {
+		'iterate' { iterate() }
+		'own_keys' { own_keys() }
+		'clear_after_delete' { clear_after_delete() }
+		'concurrent_reads' { concurrent_reads() }
+		'sized_keys' { sized_keys() }
+		else { panic('unknown map case') }
+	}
+}
+"
+
+fn testsuite_end() {
+	os.rmdir_all(arm64_map_root) or {}
+}
+
+// Compile on first use so each map test can run alone or reuse the same executable.
+fn run_arm64_map_case(name string) string {
+	output := os.join_path(arm64_map_root, 'main')
+	if !os.is_file(output) {
+		os.mkdir_all(arm64_map_root) or { panic(err) }
+		path := os.join_path(arm64_map_root, 'main.v')
+		os.write_file(path, arm64_map_source) or { panic(err) }
+		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, path])
+		assert compiled.exit_code == 0, compiled.output
+	}
+	run := cmdexec.run(output, [name])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+// `for k, mut v in m { v = x }` writes the map's own entries.
+fn test_map_iteration_by_reference() {
+	$if macos && arm64 {
+		output := run_arm64_map_case('iterate')
+		assert output == "{'k': 10, 'j': 20}
+1
+{'a': ['z']}", output
+	}
+}
+
+// A new string key is copied into the map, so reusing its buffer keeps the entry.
+fn test_map_owns_string_keys() {
+	$if macos && arm64 {
+		output := run_arm64_map_case('own_keys')
+		assert output == "true
+{'changed': 3, 'aaa': 4}", output
+	}
+}
+
+// `clear()` drops deleted entries, so keys added afterwards are found again.
+fn test_map_clear_after_delete() {
+	$if macos && arm64 {
+		output := run_arm64_map_case('clear_after_delete')
 		assert output == "true
 {'c': 3, 'd': 4}
 2", output
@@ -586,37 +671,7 @@ fn main() {
 // Lookups do not write to the map, so threads can read a shared map at once.
 fn test_concurrent_map_reads() {
 	$if macos && arm64 {
-		output := run_arm64('map_concurrent_reads', "fn count_found(m map[string]int, n int) int {
-	mut found := 0
-	for _ in 0 .. 20 {
-		for i in 0 .. n {
-			if 'key_\${i}' in m {
-				found++
-			}
-		}
-	}
-	return found
-}
-
-fn main() {
-	mut ok := true
-	for _ in 0 .. 10 {
-		mut m := map[string]int{}
-		for i in 0 .. 2000 {
-			m['key_\${i}'] = i
-		}
-		m.delete('key_0')
-		mut c := m.clone()
-		c['extra'] = 1
-		mut threads := []thread int{}
-		for _ in 0 .. 8 {
-			threads << spawn count_found(c, 2000)
-		}
-		ok = ok && threads.wait().all(it == 1999 * 20)
-	}
-	println(ok)
-}
-")
+		output := run_arm64_map_case('concurrent_reads')
 		assert output == 'true', output
 	}
 }
@@ -965,23 +1020,7 @@ pub fn local() Style {
 // `[3]u64` is as wide as a string, but its bytes are not a string header.
 fn test_map_with_string_sized_keys() {
 	$if macos && arm64 {
-		output := run_arm64('string_sized_keys', "fn main() {
-	mut m := map[[3]u64]int{}
-	m[[u64(1234), 100, 0]!] = 7
-	m[[u64(5678), 100, 0]!] = 8
-	m[[u64(1234), 100, 1]!] = 9
-	println('\${m[[u64(1234), 100, 0]!]} \${m[[u64(5678), 100, 0]!]} \${m.len}')
-	println(m[[u64(1234), 100, 1]!])
-	mut texts := map[string]int{}
-	texts['hello'] = 10
-	println(texts['hello'])
-	first := ['hello'.clone()]!
-	second := ['hello'.clone()]!
-	mut string_keys := map[[1]string]int{}
-	string_keys[first] = 11
-	println(string_keys[second])
-}
-")
+		output := run_arm64_map_case('sized_keys')
 		assert output == '7 8 3\n9\n10\n11', output
 	}
 }
