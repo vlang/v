@@ -382,6 +382,29 @@ fn quote_identifier(name string) string {
 	return '"' + name.replace('"', '""') + '"'
 }
 
+fn quote_table(name string) string {
+	mut parts := []string{}
+	mut quoted := false
+	mut start := 0
+	for i, c in name {
+		if c == `"` { quoted = !quoted }
+		if c == `.` && !quoted {
+			parts << name[start..i]
+			start = i + 1
+		}
+	}
+	parts << name[start..]
+	mut result := []string{}
+	for part in parts {
+		if part.len >= 2 && part.starts_with('"') && part.ends_with('"') {
+			result << quote_identifier(part[1..part.len - 1].replace('""', '"'))
+		} else {
+			result << quote_identifier(part)
+		}
+	}
+	return result.join('.')
+}
+
 fn format_insert_ex(rows []sqlite.Row, opts FormatOptions) string {
 	if rows.len == 0 {
 		return ''
@@ -404,7 +427,7 @@ fn format_insert_ex(rows []sqlite.Row, opts FormatOptions) string {
 				vals << "'" + val.replace("'", "''") + "'"
 			}
 		}
-		lines << 'INSERT INTO ${quote_identifier(tbl)}(${col_list}) VALUES(${vals.join(',')});'
+		lines << 'INSERT INTO ${quote_table(tbl)}(${col_list}) VALUES(${vals.join(',')});'
 	}
 	return lines.join('\n')
 }
