@@ -532,6 +532,8 @@ fn test_parse_list_response_common_prefixes() {
 	body := '<?xml version="1.0"?><ListBucketResult><Name>b</Name><Delimiter>/</Delimiter><CommonPrefixes><Prefix>folder1/</Prefix></CommonPrefixes><CommonPrefixes><Prefix>folder2/</Prefix></CommonPrefixes><KeyCount>0</KeyCount></ListBucketResult>'
 	r := parse_list_response(body) or { panic(err) }
 	assert r.delimiter == '/'
+	assert r.prefix == ''
+	assert parse_list_response(body.replace('</ListBucketResult>', '<Prefix>root/</Prefix></ListBucketResult>'))!.prefix == 'root/'
 	assert r.common_prefixes.len == 2
 	assert r.common_prefixes[0].prefix == 'folder1/'
 	assert r.common_prefixes[1].prefix == 'folder2/'
