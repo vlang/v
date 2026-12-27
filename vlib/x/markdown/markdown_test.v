@@ -11,6 +11,16 @@ fn test_typographic_quotes_use_both_neighboring_runes() {
 	assert smart_punctuate('你好 "世界"') == '你好 “世界”'
 }
 
+fn test_uri_autolinks_keep_schemes_and_bare_links_need_payloads() {
+	assert to_html('<sip:user@example.com>').contains('href="sip:user@example.com"')
+	assert to_html('<user@example.com>').contains('href="mailto:user@example.com"')
+	for scheme in ['http://', 'https://', 'ftp://', 'mailto:'] {
+		assert !to_html('prefix ${scheme} here', linkify: true).contains('<a ')
+		assert !to_html('prefix ${scheme}.', linkify: true).contains('<a ')
+	}
+	assert to_html('http://example.com', linkify: true).contains('href="http://example.com"')
+}
+
 fn test_to_html_heading() {
 	assert to_html('# Hello') == '<h1>Hello</h1>\n'
 	assert to_html('## World') == '<h2>World</h2>\n'
