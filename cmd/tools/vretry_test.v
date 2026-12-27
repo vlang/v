@@ -270,3 +270,12 @@ fn test_retry_suspends_and_resumes_with_its_foreground_command() {
 		assert output.contains('parent-two'), output
 	}
 }
+
+fn test_wrappers_forward_child_flags() {
+	for wrapper in [['time'], ['timeout', '15'], ['timeout', '15', '--'], ['retry', '-r', '1']] {
+		child := ['--help', '-r', '7', '--delay', '2', '--foreground']
+		result := os.exec([vexe, ...wrapper, retry_exe, retry_probe, ...child])
+		assert result.exit_code == 0, result.output
+		assert result.output.contains(child.str()), result.output
+	}
+}
