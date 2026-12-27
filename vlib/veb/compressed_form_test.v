@@ -80,3 +80,13 @@ fn test_compressed_json_requires_decoder_and_valid_object_before_handler() {
 	}
 	assert app.calls == 0
 }
+
+fn test_compressed_multipart_validates_boundaries_without_a_decoder() {
+	mut app := &CompressedFormApp{}
+	for content_type in ['multipart/form-data', 'Multipart/Form-Data; boundary=a; Boundary=b'] {
+		req := compressed_form_request('gzip', content_type, 'body')!
+		ctx := render_request[CompressedFormApp, CompressedFormContext](mut app, req)!
+		assert ctx.res.status_code == 400
+	}
+	assert app.calls == 0
+}
