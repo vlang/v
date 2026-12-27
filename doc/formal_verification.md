@@ -1835,7 +1835,13 @@ For a named dynamic array of structs, the verifier can resolve a custom
 type. If the method returns a dynamic array, the result has its own unknown
 nonnegative length. A guard such as `if part.len > 0` justifies `part[0]`
 and `part.first()`. Checking the source length alone is insufficient.
-If a struct alias makes the receiver ambiguous, the call can remain unknown.
+
+The declared element type determines which array method runs. With
+`type Draft = Entry`, a method on `[]Draft` does not override the built-in
+method on `[]Entry`. The verifier keeps this distinction for array parameters
+and tracked literals whose elements all have the same declared type. It also
+keeps the type through fixed array slices, built-in copies and spreads when
+all parts agree. If the declared type is ambiguous, the call can remain unknown.
 
 A spread such as `joined := [a, ...items, b]` copies the elements of `items`
 into a new array. Changing the source later leaves the copied fields unchanged.

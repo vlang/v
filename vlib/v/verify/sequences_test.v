@@ -1208,6 +1208,116 @@ fn zero() {
 	}
 }
 
+fn test_struct_array_copies_match_the_declared_element_alias() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+type Draft = Item
+type Revision = Draft
+type Other = Item
+fn (a []Draft) reverse() []Draft { return []Draft{} }
+fn (a []Draft) clone() []Draft { return [Draft{9}] }
+fn guarded(a Draft, b Draft, i int) {
+	items := [a, b]
+	part := items.reverse()
+	saved := items.clone()
+	assert part.len >= 0
+	if i >= 0 && i < saved.len {
+		_ = saved[i]
+		_ = saved.first()
+		_ = saved.last()
+	}
+}
+fn typed(items []Draft) {
+	part := items.reverse()
+	if part.len > 0 { _ = part[0] }
+}
+fn fixed_slice(lo int) {
+	items := [Draft{1}, Draft{2}]!
+	if lo < 0 || lo > items.len { return }
+	tail := items[lo..]
+	part := tail.clone()
+	if part.len > 0 { _ = part[0] }
+}
+fn builtin_copies() {
+	items := [Item{1}, Item{2}]
+	part := items.reverse()
+	assert part[0].x == 2
+	a := Revision{1}
+	b := Revision{2}
+	revisions := [a, b]
+	back := revisions.reverse()
+	saved := back.clone()
+	assert saved[1].x == 1
+	more := [Other{3}, Other{4}]
+	all := [Other{5}, ...more, ...more]
+	flipped := all.reverse()
+	assert flipped.first().x == 4
+	assert flipped.last().x == 5
+}
+fn empty() {
+	items := [Draft{1}, Draft{2}]
+	part := items.reverse()
+	_ = part.last()
+}
+fn wrong_length() {
+	items := [Draft{1}, Draft{2}]
+	part := [Draft{3}, ...items]
+	saved := part.clone()
+	assert saved.len == 3
+}
+fn wrong_field() {
+	items := [Draft{1}, Draft{2}]
+	part := items.clone()
+	if part.len > 0 { assert part[0].x == 1 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('array_aliases.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['guarded', 'typed', 'fixed_slice', 'builtin_copies'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('element index is in bounds')), name
+		}
+		assert program.obligations.count(it.function_name == 'guarded'
+			&& it.description.starts_with('array is not empty')) == 2
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved { failures << goal.function_name }
+		}
+		failures.sort()
+		assert failures == ['empty', 'wrong_field', 'wrong_length'], failures.str()
+	}
+}
+
+fn test_struct_array_alias_and_base_overrides_have_distinct_results() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+type Draft = Item
+fn (a []Item) reverse() int { return 9 }
+fn (a []Draft) reverse() []Draft { return [Draft{7}] }
+fn check() {
+	items := [Item{1}, Item{2}]
+	n := items.reverse()
+	assert n == n
+	drafts := [Draft{1}, Draft{2}]
+	part := drafts.reverse()
+	if part.len > 0 { _ = part[0] }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('distinct.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 2
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, goal.description
+		}
+	}
+}
+
 fn test_struct_array_copy_methods_use_the_declared_result_type() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

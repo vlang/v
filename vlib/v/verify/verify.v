@@ -205,6 +205,8 @@ mut:
 	method_targets  map[int]string
 	// Direct overloads keyed by the start of the operator node's child list.
 	operator_targets map[int]string
+	// Declared types of struct elements in array literals, keyed by element node.
+	literal_elements map[int]string
 	enums            map[string]EnumInfo
 	// Enums with a member whose value is computed, as from a C constant.
 	computed_enums map[string]bool
