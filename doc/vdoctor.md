@@ -5,6 +5,10 @@ Version rows show `N/A` when an optional compiler or tool is unavailable. This i
 Windows launch errors caused by a missing executable or directory, regardless of the
 language used by Windows for its error message.
 
+On Linux, `v doctor` first looks for the distribution name in the `PRETTY_NAME` field of
+`/etc/os-release`. Directory checks flag non-ASCII characters, including accented Latin
+letters such as `ü` and `é`.
+
 On Windows, exit codes 2 and 3 show `Error: ...` when the tool ran and reported a failure.
 Other launch failures, such as access denied, also remain visible as errors.
 

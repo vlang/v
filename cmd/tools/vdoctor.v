@@ -66,7 +66,7 @@ fn (mut a App) collect_info() {
 	mut os_details := ''
 	wsl_check := a.cmd(command: ['cat', '/proc/sys/kernel/osrelease'])
 	if os_kind == 'linux' {
-		os_details = a.get_linux_os_name()
+		os_details = a.get_linux_os_name('/etc/os-release')
 		if a.cpu_info('flags').contains('hypervisor') {
 			if wsl_check.contains('microsoft') {
 				// WSL 2 is a Managed VM and Full Linux Kernel
@@ -228,12 +228,12 @@ fn (app &App) parse(config string, sep string) map[string]string {
 	return m
 }
 
-fn (mut a App) get_linux_os_name() string {
-	if os.is_file('/etc/os-release') {
-		if lines := os.read_file('/etc/os-release') {
+fn (mut a App) get_linux_os_name(os_release string) string {
+	if os.is_file(os_release) {
+		if lines := os.read_file(os_release) {
 			vals := a.parse(lines, '=')
-			if vals['PRETTY_NAME'] != '' {
-				return vals['PRETTY_NAME']
+			if vals['pretty_name'] != '' {
+				return vals['pretty_name']
 			}
 		}
 	}
@@ -324,7 +324,7 @@ fn diagnose_dir(path string) string {
 	if path.contains(' ') {
 		diagnostics << 'contains spaces'
 	}
-	path_non_ascii_runes := path.runes().filter(it > 255)
+	path_non_ascii_runes := path.runes().filter(it > 127)
 	if path_non_ascii_runes.len > 0 {
 		diagnostics << 'contains these non ASCII characters: ${path_non_ascii_runes}'
 	}
