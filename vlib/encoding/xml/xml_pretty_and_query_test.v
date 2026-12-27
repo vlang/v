@@ -80,3 +80,11 @@ fn test_validate_with_a_system_doctype_returns_the_document() {
 	validated := doc.validate()!
 	assert validated.root.name == 'root'
 }
+
+fn test_entity_containing_double_quotes_round_trips() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY e \'"x"\'>]><r k="&e;"/>')!
+	assert doc.root.attributes['k'] == '"x"'
+	for rendered in [doc.str(), doc.pretty_str('  ')] {
+		assert XMLDocument.from_string(rendered)!.root == doc.root
+	}
+}
