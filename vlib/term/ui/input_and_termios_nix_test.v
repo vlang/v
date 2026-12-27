@@ -241,3 +241,44 @@ fn test_run_reports_non_terminal_setup_failure() {
 	}
 	assert false
 }
+
+struct InputEvents {
+mut:
+	items []Event
+}
+
+fn test_parse_events_splits_text_before_escape_sequences() {
+	mut events := &InputEvents{}
+	mut ctx := Context{
+		cfg: Config{
+			event_fn: fn [mut events] (event &Event, _ voidptr) {
+				events.items << *event
+			}
+		}
+	}
+	ctx.read_buf = 'a\x1b[Abé\x1b[<0;12;9Mz'.bytes()
+	ctx.parse_events()
+	assert events.items.len == 5
+	assert events.items[0].code == .a
+	assert events.items[0].utf8 == 'a'
+	assert events.items[1].code == .up
+	assert events.items[2].utf8 == 'bé'
+	assert events.items[3].typ == .mouse_down
+	assert events.items[3].button == .left
+	assert events.items[4].utf8 == 'z'
+	assert ctx.read_buf.len == 0
+}
+
+fn test_sgr_wheel_directions_and_modifiers() {
+	for index, direction in [Direction.down, .up, .left, .right] {
+		for modifier in [0, 16] {
+			seq := '\x1b[<${64 + index + modifier};12;9M'
+			event, length := escape_sequence(seq)
+			assert length == seq.len
+			assert event.typ == .mouse_scroll
+			assert event.direction == direction
+			assert event.modifiers.has(.ctrl) == (modifier == 16)
+			assert event.x == 12 && event.y == 9
+		}
+	}
+}

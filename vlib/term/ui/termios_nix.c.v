@@ -374,6 +374,9 @@ fn single_char(buf string) &Event {
 }
 
 fn multi_char(buf string) (&Event, int) {
+	// Leave the next key or mouse report for escape_sequence.
+	esc := buf.index_u8(0x1b)
+	text := if esc < 0 { buf } else { buf[..esc] }
 	ch := buf[0]
 	code, modifiers := key_code_and_modifiers(ch)
 	return &Event{
@@ -381,8 +384,8 @@ fn multi_char(buf string) (&Event, int) {
 		ascii:     ch
 		code:      code
 		modifiers: modifiers
-		utf8:      buf
-	}, buf.len
+		utf8:      text
+	}, text.len
 }
 
 // Gets an entire, independent escape sequence from the buffer
@@ -690,7 +693,12 @@ fn escape_sequence(buf_ string) (&Event, int) {
 				}, end
 			}
 			64...95 {
-				direction := if typ & 1 == 0 { Direction.down } else { Direction.up }
+				direction := match lo {
+					0 { Direction.down }
+					1 { Direction.up }
+					2 { Direction.left }
+					else { Direction.right }
+				}
 				return &Event{
 					typ:       .mouse_scroll
 					x:         x

@@ -53,7 +53,9 @@ See the `/examples/term.ui/` folder for more usage examples.
     and before the first event / frame. Useful for initializing any user data.
 - `frame_fn fn(voidptr)` - a callback that will be fired on each frame,
     at a rate of `frame_rate` frames per second.
-`event_fn fn(&Event, voidptr)` - a callback that will be fired for every event received.
+- `event_fn fn(&Event, voidptr)` - a callback that will be fired for every event received.
+    On Unix, consecutive text bytes in a read share one event. A following key or mouse
+    escape sequence produces a separate event.
 - `cleanup_fn fn(voidptr)` - a callback that will be fired once, before the application exits.
 - `fail_fn  fn(string)` - a callback that will be fired
     if a fatal error occurs during app initialization.
@@ -69,6 +71,8 @@ See the `/examples/term.ui/` folder for more usage examples.
     escape codes such as `ctrl + c` and `ctrl + z`.
     Useful if you want to use those key combinations in your app.
 - `mouse_enabled bool` - enables terminal mouse tracking for `mouse_*` events.
+    On Unix, horizontal SGR wheel reports set `direction` to `.left` or `.right` on
+    `.mouse_scroll` events.
     Leave this off unless your app actually handles mouse input, so the terminal can still use the
     mouse for regular text selection and copy/paste.
 - `window_title string` - sets the title of the terminal window.
