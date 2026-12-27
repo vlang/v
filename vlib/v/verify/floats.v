@@ -156,6 +156,33 @@ fn (g &Generator) main_float_intermediate_precision(file string, name string) Fl
 	return precision
 }
 
+// The C backend reads the alias in its declaring module. When the checker
+// types the surrounding comparison, it looks up the bare target in the
+// module containing the comparison. Only an untyped decimal keeps it in f32.
+fn (g &Generator) alias_comparison_precision(target string, scope string, state &State) FloatPrecision {
+	mut name := target
+	for _ in 0 .. 16 {
+		if name in state.bindings || name in g.selective_imports[scope] { return .unknown }
+		id := g.module_constants[scope][name] or {
+			if name in g.module_constants['builtin'] { return .unknown }
+			return .wide
+		}
+		if id == flat.empty_node { return .unknown }
+		node := g.a.node(id)
+		if node.kind == .ident {
+			name = node.value
+			continue
+		}
+		// Names inside compound initializers can be qualified by transform.
+		typ := g.numeric_literal_type(id)
+		if typ == .opaque { return .unknown }
+		if typ != .float64 || node.kind == .cast_expr { return .wide }
+		if g.untyped_float_operand(id, 0) { return .narrow }
+		return .unknown
+	}
+	return .unknown
+}
+
 // Resolve a named operand in its declaring module and follow plain aliases.
 fn (g &Generator) named_float_precision(node &flat.Node, state &State, depth int, intermediate bool) FloatPrecision {
 	file := g.node_source_file(node)
@@ -183,7 +210,10 @@ fn (g &Generator) named_float_precision(node &flat.Node, state &State, depth int
 			if typ == .float32 { return .narrow }
 			if typ != .float64 || !g.untyped_float_operand(id, level) { return .unknown }
 			if module_name != 'main' || g.declared_module(file) != 'main' {
-				if name != node.value { return .unknown }
+				if name != node.value && module_name != g.modules[file] {
+					alias := g.a.node(g.module_constants[module_name][node.value])
+					return g.alias_comparison_precision(alias.value, g.modules[file], state)
+				}
 				return .narrow
 			}
 			return g.main_float_intermediate_precision(file, node.value)

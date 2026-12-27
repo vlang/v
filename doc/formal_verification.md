@@ -1898,6 +1898,15 @@ in the module declaring the local. This can affect rounding. For example, with
 `import math` and no local declaration of `pi`, V stores `f32(1) + math.pi_2` in
 an inferred `f64` local. The initializer of `math.pi_2` refers to `pi`.
 
+The same lookup affects comparisons with a plain alias. Suppose `amounts`
+declares `const unit = 0.1` and `pub const copied = unit`. In `main`, with
+`x := f32(0.1)` and no `unit` in scope, `x + amounts.copied > 0.2` holds.
+The addition rounds in `f32` and the comparison widens the sum to `f64`.
+If `main` declares `const unit = 0.3`, the comparison stays in `f32` and
+`x + amounts.copied == 0.2` holds. The addition still uses the value from
+`amounts`. The verifier leaves the precision unresolved when a builtin name
+can affect the lookup and its initializer is unavailable.
+
 The verifier tracks both the precision of the arithmetic and the type of the
 local. A local can hold an `f32` result widened to `f64`, or an `f64` result rounded
 to `f32`.
