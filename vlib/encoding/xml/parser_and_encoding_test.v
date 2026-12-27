@@ -1280,3 +1280,12 @@ fn test_element_children_ignore_declaration_spacing() ! {
 	doc.validate()!
 	XMLDocument.from_string(doc.str())!.validate()!
 }
+
+fn test_predefined_entity_declarations_validate() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY apos "&#39;"><!ENTITY quot "&#34;"><!ENTITY gt "&#62;">]><r>&apos;</r>')!
+	doc.validate()!
+	bad := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY apos "other">]><r/>')!
+	if _ := bad.validate() {
+		assert false
+	}
+}
