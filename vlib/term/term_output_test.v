@@ -265,11 +265,8 @@ fn test_strip_ansi_leaves_an_unterminated_osc_nothing_to_emit() {
 	assert strip_ansi('\x1b]0;12abc') == ''
 }
 
-// NOTE: `\x1b(B` is a complete charset selection escape, but strip_ansi only
-// consumes the ESC and the `(`, so the following byte survives. printable_len
-// skips all three bytes, so the two disagree on this input.
-fn test_strip_ansi_keeps_the_byte_after_an_unrecognised_escape() {
-	assert strip_ansi('\x1b(Babc') == 'Babc'
+fn test_strip_ansi_consumes_charset_selection_and_keeps_unknown_escape_payload() {
+	assert strip_ansi('\x1b(Babc') == 'abc'
 	assert strip_ansi('\x1bXabc') == 'abc'
 }
 
@@ -520,4 +517,11 @@ fn test_terminal_dimensions_use_independent_defaults() {
 		assert default_cols == 80
 		assert tall == 50
 	}
+}
+
+fn test_strip_ansi_parameters_and_intermediate_bytes() {
+	assert strip_ansi('\x1b[38:2::255:0:0mred\x1b[0m') == 'red'
+	assert strip_ansi('a\x1b[>4mb\x1b[1 qc') == 'abc'
+	assert strip_ansi('\x1b(B\x1b[mplain') == 'plain'
+	assert strip_ansi('π\x1b%Gλ') == 'πλ'
 }
