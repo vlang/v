@@ -16,6 +16,14 @@ fn sample_bug_report() BugReport {
 	}
 }
 
+fn test_fenced_block_keeps_embedded_markdown_inside_the_report() {
+	source := "println('\n```\ncode\n```\n')"
+	assert fenced_block('v', source) == '````v\n${source}\n````'
+	output := 'before\n`````\nafter\n```'
+	assert fenced_block('', output) == '``````\n${output}\n``````'
+	assert fenced_block('sh', 'echo ``') == '```sh\necho ``\n```'
+}
+
 fn test_github_issue_form_uri_prefills_bug_report_fields() {
 	report := sample_bug_report()
 	uri := github_issue_form_uri(report)

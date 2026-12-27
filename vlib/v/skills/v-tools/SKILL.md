@@ -61,6 +61,7 @@ such as `unknown function: nope` needs its text passed in. The reduction lands i
 `rpdc_<file>.v` (`rpdc_bad.v` for `bad.v`) in the current directory. Pair it with
 `v bug`, which opens a prefilled issue, and the report carries a minimal
 reproducer instead of the file you happened to be editing.
+The report uses longer Markdown fences around source or output containing triple backticks.
 
 ## Prove it, don't only test it
 
