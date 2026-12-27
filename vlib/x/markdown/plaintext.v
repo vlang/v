@@ -127,7 +127,7 @@ fn (mut r PlainTextRenderer) render_list(node &Node) {
 	if node.is_ordered {
 		r.list_nums << node.list_start
 	} else {
-		r.list_nums << 0
+		r.list_nums << -1
 	}
 	r.render_children(node)
 	r.list_nums.delete_last()
@@ -140,7 +140,7 @@ fn (mut r PlainTextRenderer) render_list(node &Node) {
 fn (mut r PlainTextRenderer) render_list_item(node &Node) {
 	indent := '  '.repeat(if r.list_depth > 0 { r.list_depth - 1 } else { 0 })
 	idx := r.list_nums.len - 1
-	marker := if idx >= 0 && r.list_nums[idx] > 0 {
+	marker := if idx >= 0 && r.list_nums[idx] >= 0 {
 		m := '${r.list_nums[idx]}. '
 		r.list_nums[idx]++
 		m
