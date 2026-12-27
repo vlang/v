@@ -828,3 +828,59 @@ fn test_failed_deregistration_finishes_observation() ! {
 	}
 	assert false
 }
+
+fn test_server_keeps_recent_replies_when_full() ! {
+	mut server := new_server('127.0.0.1:0', handle)!
+	defer { server.stop() }
+	for i in 0 .. 1025 {
+		server.cache_reply(i.str(), [u8(i)])
+	}
+	assert server.seen.len == 1024
+	assert '0' !in server.seen
+	assert '1' in server.seen && '1023' in server.seen && '1024' in server.seen
+}
+
+fn test_server_survives_unencodable_observe_reply() ! {
+	mut server := new_server('127.0.0.1:0', fn (request Message, addr net.Addr) Message {
+		if request.uri_path() == '/bad' {
+			return Message{
+				code:    code_content
+				options: [string_option(1, 'x'.repeat(65805))]
+			}
+		}
+		return handle(request, addr)
+	})!
+	server.set_observable('/bad')
+	address := server.local_addr()!.str()
+	worker := spawn serve_server(mut server)
+	defer {
+		server.stop()
+		worker.wait()
+	}
+	mut socket := net.dial_udp(address)!
+	defer { socket.close() or {} }
+	mut request := Message{
+		msg_type:   .con
+		message_id: 123
+		code:       code_get
+		token:      [u8(7)]
+		options:    uri_path_options('/bad')
+	}
+	request.set_option(uint_option(opt_observe, 0))
+	mut buf := []u8{len: 100}
+	socket.set_read_deadline(time.now().add(time.second))
+	for _ in 0 .. 2 {
+		socket.write(request.encode()!)!
+		n, _ := socket.read(mut buf)!
+		reply := decode(buf[..n])!
+		assert reply.code == code_internal_server_error
+		assert reply.msg_type == .ack && reply.message_id == request.message_id
+		assert reply.token == request.token
+		assert server.observer_count('/bad') == 0
+	}
+	request.message_id++
+	request.options = uri_path_options('/hello')
+	socket.write(request.encode()!)!
+	n, _ := socket.read(mut buf)!
+	assert decode(buf[..n])!.code == code_content
+}
