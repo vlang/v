@@ -432,6 +432,21 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 			g.selective_imports[module_name] = symbols
 		}
 	}
+	// An imported alias can refer to a bare name that the checker finds in
+	// builtin. Keep those names unavailable rather than treating them as absent.
+	for raw in signature_parser.a.file_node_ids {
+		root := signature_parser.a.node(flat.NodeId(raw))
+		if root.children_count == 0 || signature_modules[root.value] != 'builtin' { continue }
+		mut names := map[string]flat.NodeId{}
+		for child in signature_parser.a.children_of(root) {
+			if signature_parser.a.node(child).kind in [.const_decl, .comptime_if] {
+				block_unresolved_values(signature_parser.a, child, mut names)
+			}
+		}
+		for name, _ in names {
+			if name !in constants['builtin'] { constants['builtin'][name] = flat.empty_node }
+		}
+	}
 	// Signatures let a call to a skipped or unavailable function be abstracted.
 	// They also show which aliases overload operators, before types resolve.
 	collect_signatures(signature_parser.a, signature_modules, true, mut g.signatures)

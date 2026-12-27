@@ -411,17 +411,92 @@ fn unaffected() {
 	}
 }
 
+fn test_imported_alias_comparison_uses_caller_scope_after_rounding() ! {
+	config := pseudo_config() or { return }
+	sources := [
+		SourceFile{
+			file:            'builtin/hidden.v'
+			module_name:     'builtin'
+			signatures_only: true
+			source:          'module builtin
+const hidden = 0.8'
+		},
+		SourceFile{
+			file:          'amounts/values.v'
+			module_name:   'amounts'
+			is_dependency: true
+			source:        'module amounts
+const unit = 0.1
+pub const copied = unit
+pub const chained = copied
+const rate = 0.1
+pub const decimal = rate
+const whole = 0.1
+pub const integer_copy = whole
+const hidden = 0.1
+pub const indirect = hidden'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'a': 'amounts'
+			}
+			source:      'import amounts as a
+const factor = 0.3
+const copied = factor
+const rate = f32(0.3)
+const whole = 3
+fn compare(x f32) {
+	if x != f32(0.1) { return }
+	assert x + a.copied > 0.2
+	assert 0.2 < a.copied + x
+	assert x + a.chained == 0.2
+	assert x + a.chained != 0.4
+	assert x + a.decimal > 0.2
+	assert x + a.integer_copy > 0.2
+	assert x + a.copied == f64(f32(0.2))
+	assert x + a.copied != f64(x) + 0.1
+}
+fn wrong_scope() {
+	x := f32(0.1)
+	assert x + a.copied == 0.2
+}
+fn unknown_builtin() {
+	x := f32(0.1)
+	assert x + a.indirect > 0.2
+}
+fn unknown_storage() {
+	x := f32(0.1)
+	sum := x + a.indirect
+	assert sum > 0.2
+}'
+		},
+	]
+	for bits in [32, 64] {
+		program := generate_sources(sources, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		statuses := pseudo_statuses(program, 'compare', config)!
+		assert statuses.len == 8 && statuses.all(it == .proved), statuses.str()
+		for name in ['wrong_scope', 'unknown_builtin', 'unknown_storage'] {
+			assert pseudo_statuses(program, name, config)! == [.disproved], name
+		}
+	}
+}
+
 fn test_standalone_library_float_intermediate_uses_declared_module() ! {
 	config := pseudo_config() or { return }
 	program := generate_partial('amounts.v', '/* Library header */
 module amounts
 const tenth = 0.1
+const copy = tenth
 pub fn compare() {
 	x := f32(0.1)
 	assert x + tenth == 0.2
+	assert x + copy == 0.2
 }', 64)!
 	assert program.skipped.len == 0
-	assert pseudo_statuses(program, 'compare', config)! == [.proved]
+	assert pseudo_statuses(program, 'compare', config)! == [.proved, .proved]
 }
 
 fn test_computed_float_constants_keep_precision_before_storage() ! {
