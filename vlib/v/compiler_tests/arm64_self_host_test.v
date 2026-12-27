@@ -26,6 +26,28 @@ fn run_arm64(name string, source string) string {
 	return run.output.trim_space()
 }
 
+const arm64_cases_root = os.join_path(os.vtmp_dir(), 'arm64_self_host_cases_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(arm64_cases_root) or {}
+}
+
+// Build each group on first use and run its cases in separate processes.
+fn run_arm64_case(group string, source string, name string) string {
+	root := os.join_path(arm64_cases_root, group)
+	output := os.join_path(root, 'main')
+	if !os.is_file(output) {
+		os.mkdir_all(root) or { panic(err) }
+		path := os.join_path(root, 'main.v')
+		os.write_file(path, source) or { panic(err) }
+		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, path])
+		assert compiled.exit_code == 0, compiled.output
+	}
+	run := cmdexec.run(output, [name])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
 // run_arm64_project builds a project of several modules (relative path ->
 // source) with `-b arm64` and returns what it prints.
 fn run_arm64_project(name string, files map[string]string) string {
@@ -266,10 +288,7 @@ fn main() {
 	}
 }
 
-// Functions return fixed arrays and options of fixed arrays by value.
-fn test_fixed_array_returns() {
-	$if macos && arm64 {
-		output := run_arm64('fixed_returns', "fn plain(x string) [3]string {
+const arm64_array_source = "fn plain(x string) [3]string {
 	return ['a', x, 'c']!
 }
 
@@ -284,7 +303,7 @@ fn opt_none(f bool) ?[3]string {
 	return ['p', 'q', 'r']!
 }
 
-fn main() {
+fn array_returns() {
 	p := plain('B')
 	println('\${p[0]}\${p[1]}\${p[2]}')
 	o := opt('B') or { ['x', 'x', 'x']! }
@@ -296,17 +315,8 @@ fn main() {
 	}
 	println('')
 }
-")
-		assert output == 'aBc
-aBc
-pqr
-pqr', output
-	}
-}
 
-fn test_fixed_array_option_unwrap() {
-	$if macos && arm64 {
-		output := run_arm64('fixed_option', "enum Kind {
+enum Kind {
 	qualified
 	pointer
 	array
@@ -351,12 +361,99 @@ fn small(kind Kind, parts []u32) ?string {
 	return unsafe { tos(&buffer[0], len) }.clone()
 }
 
-fn main() {
+fn option_unwrap() {
 	println(small(.qualified, [u32(0), 1]) or { 'none' })
 	println(small(.pointer, [u32(2)]) or { 'none' })
 	println(small(.array, [u32(1)]) or { 'none' })
 }
-")
+
+@[noinline]
+fn opt_int(x int) ?[3]int {
+	if x < 0 {
+		return none
+	}
+	return [1, x, 3]!
+}
+
+fn if_guard() {
+	r := opt_int(7)
+	println(r != none)
+	if o := opt_int(5) {
+		println('ok \${o[1]}')
+	} else {
+		println('none')
+	}
+}
+
+const kib = 1024
+
+struct F {
+	cfile voidptr
+	fd    int
+}
+
+fn fill(p &u8, n int) {
+	unsafe { C.memset(p, 0x41, n) }
+}
+
+fn length_expression() {
+	f := F{voidptr(123), 7}
+	mut buffer := [64 * kib]u8{}
+	mut shifted := [(1 << 4) + 2]u16{}
+	fill(&buffer[0], buffer.len)
+	shifted[17] = 9
+	println('\${f.cfile} \${f.fd} \${buffer.len} \${buffer[65535]} \${shifted.len} \${shifted[17]}')
+}
+
+fn big(n int) int {
+	mut a := [20000]int{}
+	a[n] = n
+	if n > 0 {
+		return big(n - 1) + a[n]
+	}
+	return a[0]
+}
+
+fn worker() int {
+	return big(3)
+}
+
+fn large_frames() {
+	t := spawn worker()
+	println(t.wait())
+	println(big(40))
+}
+
+fn main() {
+	match arguments()[1] {
+		'array_returns' { array_returns() }
+		'option_unwrap' { option_unwrap() }
+		'if_guard' { if_guard() }
+		'length_expression' { length_expression() }
+		'large_frames' { large_frames() }
+		else { panic('unknown array case') }
+	}
+}
+"
+
+fn run_arm64_array_case(name string) string {
+	return run_arm64_case('arrays', arm64_array_source, name)
+}
+
+// Functions return fixed arrays and options of fixed arrays by value.
+fn test_fixed_array_returns() {
+	$if macos && arm64 {
+		output := run_arm64_array_case('array_returns')
+		assert output == 'aBc
+aBc
+pqr
+pqr', output
+	}
+}
+
+fn test_fixed_array_option_unwrap() {
+	$if macos && arm64 {
+		output := run_arm64_array_case('option_unwrap')
 		assert output == 'main.Foo
 &Bar
 []Foo', output
@@ -365,24 +462,7 @@ fn main() {
 
 fn test_fixed_array_if_guard() {
 	$if macos && arm64 {
-		output := run_arm64('fixed_guard', "@[noinline]
-fn opt(x int) ?[3]int {
-	if x < 0 {
-		return none
-	}
-	return [1, x, 3]!
-}
-
-fn main() {
-	r := opt(7)
-	println(r != none)
-	if o := opt(5) {
-		println('ok \${o[1]}')
-	} else {
-		println('none')
-	}
-}
-")
+		output := run_arm64_array_case('if_guard')
 		assert output == 'true
 ok 5', output
 	}
@@ -481,8 +561,6 @@ fn main() {
 true', output
 	}
 }
-
-const arm64_map_root = os.join_path(os.vtmp_dir(), 'arm64_self_host_maps_${tempname.unique_token()}')
 
 const arm64_map_source = "import strings
 
@@ -592,23 +670,8 @@ fn main() {
 }
 "
 
-fn testsuite_end() {
-	os.rmdir_all(arm64_map_root) or {}
-}
-
-// Compile on first use so each map test can run alone or reuse the same executable.
 fn run_arm64_map_case(name string) string {
-	output := os.join_path(arm64_map_root, 'main')
-	if !os.is_file(output) {
-		os.mkdir_all(arm64_map_root) or { panic(err) }
-		path := os.join_path(arm64_map_root, 'main.v')
-		os.write_file(path, arm64_map_source) or { panic(err) }
-		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, path])
-		assert compiled.exit_code == 0, compiled.output
-	}
-	run := cmdexec.run(output, [name])
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
+	return run_arm64_case('maps', arm64_map_source, name)
 }
 
 // `for k, mut v in m { v = x }` writes the map's own entries.
@@ -644,26 +707,7 @@ fn test_map_clear_after_delete() {
 // it does not overwrite the locals next to it.
 fn test_fixed_array_length_expression() {
 	$if macos && arm64 {
-		output := run_arm64('fixed_array_len_expr', "const kib = 1024
-
-struct F {
-	cfile voidptr
-	fd    int
-}
-
-fn fill(p &u8, n int) {
-	unsafe { C.memset(p, 0x41, n) }
-}
-
-fn main() {
-	f := F{voidptr(123), 7}
-	mut buffer := [64 * kib]u8{}
-	mut shifted := [(1 << 4) + 2]u16{}
-	fill(&buffer[0], buffer.len)
-	shifted[17] = 9
-	println('\${f.cfile} \${f.fd} \${buffer.len} \${buffer[65535]} \${shifted.len} \${shifted[17]}')
-}
-")
+		output := run_arm64_array_case('length_expression')
 		assert output == '7b 7 65536 65 18 9', output
 	}
 }
@@ -1042,25 +1086,7 @@ fn test_128_bit_to_f32_rounds_once() {
 // A frame larger than a page touches each page on the way down.
 fn test_frames_larger_than_a_page() {
 	$if macos && arm64 {
-		output := run_arm64('large_frames', 'fn big(n int) int {
-	mut a := [20000]int{}
-	a[n] = n
-	if n > 0 {
-		return big(n - 1) + a[n]
-	}
-	return a[0]
-}
-
-fn worker() int {
-	return big(3)
-}
-
-fn main() {
-	t := spawn worker()
-	println(t.wait())
-	println(big(40))
-}
-')
+		output := run_arm64_array_case('large_frames')
 		assert output == '6\n820', output
 	}
 }
