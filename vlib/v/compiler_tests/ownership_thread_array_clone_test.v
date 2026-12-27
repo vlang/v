@@ -27,11 +27,16 @@ fn test_ownership_thread_array_clone() {
 	}
 	source := os.join_path(dir, 'main.v')
 	os.write_file(source, thread_array_source)!
-	for flag in ['-ownership', '-autofree'] {
-		bin := os.join_path(dir, 'main.exe')
-		res := os.exec([@VEXE, flag, '-o', bin, source])
+	flags := ['-ownership', '-autofree']
+	binaries := flags.map(os.join_path(dir, 'main${it}.exe'))
+	mut builds := []thread os.Result{}
+	for i, flag in flags {
+		builds << spawn os.exec([@VEXE, flag, '-o', binaries[i], source])
+	}
+	for i, res in builds.wait() {
+		flag := flags[i]
 		assert res.exit_code == 0, '${flag}: ${res.output}'
-		run := os.exec([bin])
+		run := os.exec([binaries[i]])
 		assert run.exit_code == 0, '${flag}: ${run.output}'
 		assert run.output.trim_space() == '2', '${flag}: ${run.output}'
 	}
