@@ -1549,3 +1549,15 @@ fn test_decode_integer_widths() {
 	rows := decode[CsvIntegerWidths]('a,b,c,d,e,f,g,h\n-10,-300,-70000,-5000000000,250,65530,4000000000,15000000000000000000\n')
 	assert rows == [CsvIntegerWidths{-10, -300, -70000, -5000000000, 250, 65530, 4000000000, 15000000000000000000}]
 }
+
+fn test_decode_checked_reports_malformed_rows() ! {
+	bad := 'id,bonus\n1,ok\n2,b"ad\n3,later\n'
+	if _ := decode_checked[Test](bad) {
+		assert false, 'expected a malformed field error'
+	} else {
+		assert err !is EndOfFileError
+	}
+	assert decode[Test](bad).len == 1
+	assert decode_checked[Test]('')! == []
+	assert decode_checked[Test]('id\n7')![0].id == 7
+}

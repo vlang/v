@@ -3,17 +3,32 @@ module csv
 import strconv
 
 // decode maps CSV columns to string, boolean, integer and floating-point fields by name.
+// For compatibility, malformed input returns the rows before the error. Use decode_checked to detect errors.
 pub fn decode[T](data string) []T {
 	mut result := []T{}
-	if data == '' {
-		return result
-	}
+	decode_rows[T](data, mut result) or { return result }
+	return result
+}
 
+// decode_checked maps CSV rows like decode and propagates CSV syntax errors.
+// Numeric conversions use the same permissive rules as decode.
+pub fn decode_checked[T](data string) ![]T {
+	mut result := []T{}
+	decode_rows[T](data, mut result)!
+	return result
+}
+
+fn decode_rows[T](data string, mut result []T) ! {
 	mut parser := new_reader(data)
 	mut columns_names := []string{}
 	mut i := 0
 	for {
-		items := parser.read() or { break }
+		items := parser.read() or {
+			if err is EndOfFileError {
+				return
+			}
+			return err
+		}
 		if i == 0 {
 			for val in items {
 				columns_names << val
@@ -60,8 +75,6 @@ pub fn decode[T](data string) []T {
 		}
 		i++
 	}
-
-	return result
 }
 
 fn string_to_bool(val string) bool {
