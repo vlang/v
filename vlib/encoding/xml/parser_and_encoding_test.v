@@ -1240,3 +1240,11 @@ fn test_dtd_entity_character_references() ! {
 		assert false, 'invalid character reference in an unused declaration'
 	}
 }
+
+fn test_entity_literal_boundaries() ! {
+	for space in [' ', '\t', '\r', '\n'] {
+		doc := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY a${space}"\'x>y\'"><!ENTITY b "">]><r k="&a;!&b;"/>')!
+		assert doc.root.attributes['k'] == "'x>y'!"
+	}
+	assert parse_error('<!DOCTYPE r [<!ENTITY a "a" extra>]><r/>') != 'parsed without an error'
+}
