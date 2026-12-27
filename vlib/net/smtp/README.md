@@ -7,6 +7,7 @@ ends the session.
 
 After a read or write failure, an SMTP 421 reply, or a failed `QUIT`, the client
 closes the connection. Use `Client.reconnect()` to start a new session.
+If setup fails, the client closes the connection and you can retry `reconnect()`.
 Calling `Client.quit()` on a disconnected client has no effect.
 
 `Config` holds `server`, `port` (default 25), `username`, `password`, `from`,
