@@ -209,6 +209,7 @@ fn (mut cr SequentialReader) take_cell() string {
 }
 
 // get_next_row reads a record, preserving quoted line breaks and decoding doubled quotes.
+// The final record does not need a line terminator.
 pub fn (mut cr SequentialReader) get_next_row() ![]string {
 	mut row_res := []string{}
 	// clear the cell buffer
@@ -255,6 +256,7 @@ pub fn (mut cr SequentialReader) get_next_row() ![]string {
 						} else {
 							(tos(cr.ch_buf.data, cr.ch_buf.len - 1).clone())
 						}
+						state = .newline
 						i += cr.end_line_len - 1
 						break
 					}
@@ -310,7 +312,8 @@ pub fn (mut cr SequentialReader) get_next_row() ![]string {
 	if state == .quote {
 		return error('ERROR: quote not closed at row ${cr.row_count} after column ${cr.col_count}!')
 	}
-	if state == .after_quote {
+	if state == .after_quote || (state == .cell && i == cr.end_index
+		&& (row_res.len > 0 || cr.ch_buf.len > 0)) {
 		row_res << cr.take_cell()
 	}
 	cr.start_index = i
