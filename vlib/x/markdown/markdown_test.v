@@ -38,6 +38,8 @@ fn test_text_content_keeps_unexpanded_blocks_and_image_breaks() {
 	mut md := Markdown.new(Options{})
 	doc := md.parse('# Title\n\nSome text')
 	assert doc.text_content() == 'TitleSome text'
+	mut defs := Markdown.new(Options{ definition_list: true })
+	assert defs.parse('Term\n: description').text_content() == 'Termdescription'
 	assert to_html('![red\ncar](car.png)').contains('alt="red car"')
 	assert to_html('![red  \ncar](car.png)').contains('alt="red car"')
 }
