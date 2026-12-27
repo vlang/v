@@ -150,6 +150,23 @@ fn test_mut_array_loop_reads_are_marked_in_range() {
 	assert forced.output.contains('array_get(a')
 }
 
+fn test_array_stores_in_range_loop_are_direct() {
+	os.chdir(vroot) or {}
+	path := os.join_path(testdata_folder, 'array_store_in_range.vv')
+	cmd := '${os.quoted_path(vexe)} -o - ${os.quoted_path(path)}'
+	compilation := os.exec([vexe, '-o', '-', path])
+	ensure_compilation_succeeded(compilation, cmd)
+	// The store and the read in the loop are provably in range, so no checked
+	// helper and no scalar store macro may appear for them.
+	assert !compilation.output.contains('__internal_symbol_scalar_store(i64')
+	assert !compilation.output.contains('array__set(&a')
+	// -force-bounds-checking must restore the checked store.
+	forced_cmd := '${os.quoted_path(vexe)} -force-bounds-checking -o - ${os.quoted_path(path)}'
+	forced := os.exec([vexe, '-force-bounds-checking', '-o', '-', path])
+	ensure_compilation_succeeded(forced, forced_cmd)
+	assert forced.output.contains('__internal_symbol_scalar_store(i64')
+}
+
 fn test_c_must_have_files() {
 	os.chdir(vroot) or {}
 	output_path := os.join_path(os.vtmp_dir(), 'coutput_c_must_haves')

@@ -2525,7 +2525,14 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 			// unsafe block), a store must go straight through the data pointer like a
 			// load does. Without this, a hot loop that writes array elements compiles to
 			// an array__set() call per element while the reads next to it are inlined.
-			if g.can_gen_direct_array_store(arr_type)
+			// A store whose index the transform proved in range takes the same path
+			// (unless bounds checks are forced): the loop condition re-checked the
+			// index against the length right before the iteration, and nothing in
+			// the body can resize the array. Only scalar elements, like the checked
+			// scalar store: others keep their element cleanup in the helpers.
+			proofed := lhs.is_in_range_index() && !g.force_bounds_checking && !g.checked_unsafe
+				&& array_elem_can_use_scalar_store(arr_type.elem_type)
+			if (g.can_gen_direct_array_store(arr_type) || proofed)
 				&& !g.array_assign_base_is_shared_value_selector(base_id) {
 				if g.gen_direct_array_elem_store(node, arr_type, lhs_id, base_id,
 					g.a.child(&lhs, 1), c_elem, base_type is types.Pointer)
