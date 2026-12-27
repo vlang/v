@@ -1761,3 +1761,36 @@ fn test_tls_client_reset_initializes_reconnect_context() ! {
 	assert !isnil(client.ssl_conn)
 	assert client.ssl_conn != previous
 }
+
+fn check_listener_close_code(code int, expected int) ! {
+	for is_server in [false, true] {
+		mut ws, mut peer := header_test_pair(is_server)!
+		defer { peer.close() or {} }
+		peer.set_read_timeout(2 * time.second)
+		events := lifecycle_events(mut ws)
+		payload := [u8(code >> 8), u8(code), `b`, `y`, `e`]
+		peer.write(header_test_frame(payload, is_server, 0x88))!
+		ws.listen() or {
+			assert expected == 1002
+			assert err.msg() == 'invalid close code: ${code}'
+		}
+		event := lifecycle_event(events)!
+		assert event.code == expected, 'code ${code}, server ${is_server}'
+		if expected == code {
+			assert event.reason == 'bye'
+		}
+		header_test_assert_close_code(mut peer, is_server, expected)!
+	}
+}
+
+fn test_listener_preserves_registered_and_application_close_codes() ! {
+	for code in [1014, 3000, 4999] {
+		check_listener_close_code(code, code)!
+	}
+}
+
+fn test_listener_rejects_reserved_and_unassigned_close_codes() ! {
+	for code in [500, 2500, 1004, 1005, 1006, 1015, 1016, 2999, 5000] {
+		check_listener_close_code(code, 1002)!
+	}
+}
