@@ -225,3 +225,13 @@ fn test_repeated_group_without_a_final_match() {
 		assert start == regex.no_match_found, pattern
 	}
 }
+
+fn test_escaped_dollar_matches_literal() ! {
+	mut price := regex.regex_opt(r'^\d+\$')!
+	assert price.matches_string(r'15$')
+	assert !price.matches_string('15')
+	mut literal := regex.regex_opt(r'\$5')!
+	assert literal.matches_string(r'$5')
+	mut anchored := regex.regex_opt(r'\$$')!
+	assert anchored.find_all_str(r'$x$') == [r'$']
+}

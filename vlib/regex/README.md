@@ -57,7 +57,8 @@ This token is a simple single character like `a` or `b` etc.
 
 `^` Matches the start of the string.
 
-`$` Matches the end of the string.
+Use `$` at the end of a pattern to match the end of the string.
+Use `\$` to match a literal dollar sign, as in `r'^\d+\$'` for `15$`.
 
 ### Char class (cc)
 

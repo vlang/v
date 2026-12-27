@@ -406,7 +406,7 @@ const bsls_validator_array = [
 
 // these chars are escape if preceded by a \
 const bsls_escape_list = [`\\`, `|`, `.`, `:`, `*`, `+`, `-`, `{`, `}`, `[`, `]`, `(`, `)`, `?`,
-	`^`, `!`]
+	`^`, `$`, `!`]
 
 enum BSLS_parse_state {
 	start
