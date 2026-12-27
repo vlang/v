@@ -457,43 +457,53 @@ pub fn encode_auto[T]() MiddlewareOptions[T] {
 	}
 }
 
-// decode_gzip decodes request bodies marked with gzip or x-gzip, ignoring case.
+fn (mut ctx Context) set_decoded_body(data []u8) bool {
+	ctx.req.data = data.bytestr()
+	if ctx.req.method in methods_with_form {
+		form, files := parse_form_from_request(ctx.req) or {
+			ctx.request_error('Failed to parse form data: ${err.msg()}')
+			return false
+		}
+		ctx.form = form
+		ctx.files = files
+		ctx.pending_json_form = false
+	}
+	return true
+}
+
+// decode_gzip decodes request bodies marked with gzip or x-gzip, ignoring case,
+// and parses the decoded form fields and files.
 // Register this middleware before you do anything with the request body!
 // Usage example: app.use(veb.decode_gzip[Context]())
 pub fn decode_gzip[T]() MiddlewareOptions[T] {
 	return MiddlewareOptions[T]{
 		handler: fn [T](mut ctx T) bool {
-			encodings := ctx.req.header.values(.content_encoding)
-			if encodings.len == 1 {
-				if encodings[0].trim(' \t').to_lower() in ['gzip', 'x-gzip'] {
-					decompressed := gzip.decompress(ctx.req.data.bytes()) or {
-						ctx.request_error('invalid gzip encoding')
-						return false
-					}
-					ctx.req.data = decompressed.bytestr()
-				}
+			if request_content_encoding(ctx.req) !in ['gzip', 'x-gzip'] {
+				return true
 			}
-			return true
+			decompressed := gzip.decompress(ctx.req.data.bytes()) or {
+				ctx.request_error('invalid gzip encoding')
+				return false
+			}
+			return ctx.set_decoded_body(decompressed)
 		}
 	}
 }
 
-// decode_zstd decodes the body of a zstd-compressed HTTP request.
+// decode_zstd decodes a zstd-compressed request and parses its form fields and files.
 // Register this middleware before you do anything with the request body!
 // Usage example: app.use(veb.decode_zstd[Context]())
 pub fn decode_zstd[T]() MiddlewareOptions[T] {
 	return MiddlewareOptions[T]{
 		handler: fn [T](mut ctx T) bool {
-			if encoding := ctx.req.header.get(.content_encoding) {
-				if encoding == 'zstd' {
-					decompressed := zstd.decompress(ctx.req.data.bytes()) or {
-						ctx.request_error('invalid zstd encoding')
-						return false
-					}
-					ctx.req.data = decompressed.bytestr()
-				}
+			if request_content_encoding(ctx.req) != 'zstd' {
+				return true
 			}
-			return true
+			decompressed := zstd.decompress(ctx.req.data.bytes()) or {
+				ctx.request_error('invalid zstd encoding')
+				return false
+			}
+			return ctx.set_decoded_body(decompressed)
 		}
 	}
 }

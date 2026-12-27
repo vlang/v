@@ -110,6 +110,27 @@ pub:
 	data         string
 }
 
+fn request_content_encoding(request &http.Request) string {
+	encoding := request.header.get(.content_encoding) or { return '' }
+	if request.header.values(.content_encoding).len != 1 {
+		return ''
+	}
+	return encoding.trim(' \t').to_lower()
+}
+
+// Leave encoded bodies to the registered decoder. JSON still requires an
+// object before the handler runs, even when the route has no decoder.
+fn parse_initial_form(request http.Request) !(map[string]string, map[string][]http.FileData, bool) {
+	if request.method in methods_with_form
+		&& request_content_encoding(request) in ['gzip', 'x-gzip', 'zstd'] {
+		content_type := request.header.get(.content_type) or { '' }
+		is_json := content_type.all_before(';').trim(' \t').to_lower() == json_media_type
+		return map[string]string{}, map[string][]http.FileData{}, is_json
+	}
+	form, files := parse_form_from_request(request)!
+	return form, files, false
+}
+
 // TODO: fix windows files? (CLRF) issues, maybe it is in the `net` module
 fn parse_form_from_request(request http.Request) !(map[string]string, map[string][]http.FileData) {
 	if request.method !in [http.Method.post, .put, .patch] {

@@ -361,7 +361,7 @@ fn handle_request_and_route_with_writer[A, X](mut app A, req http.Request, _clie
 		return bad_ctx
 	}
 	query := parse_query_from_url(url)
-	form, files := parse_form_from_request(req) or {
+	form, files, pending_json := parse_initial_form(req) or {
 		mut bad_ctx := &Context{
 			req: req
 		}
@@ -388,6 +388,7 @@ fn handle_request_and_route_with_writer[A, X](mut app A, req http.Request, _clie
 			query:                 query
 			form:                  form
 			files:                 files
+			pending_json_form:     pending_json
 		}
 	} else {
 		// Reusable storage gets every default before any application handler runs.
@@ -400,6 +401,7 @@ fn handle_request_and_route_with_writer[A, X](mut app A, req http.Request, _clie
 				query:                 query
 				form:                  form
 				files:                 files
+				pending_json_form:     pending_json
 			}
 		}
 	}
