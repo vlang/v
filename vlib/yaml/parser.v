@@ -1,5 +1,6 @@
 module yaml
 
+import math
 import strconv
 import strings
 
@@ -169,7 +170,16 @@ fn validate_alias_expansion(value Any, parent_depth int, yaml_indent u64, mut bu
 			budget.add_json_size(4)!
 			budget.add_yaml_size(4)!
 		}
-		f64, i64, int, u64 {
+		f64 {
+			size := u64(yaml_float(value).len)
+			budget.add_json_size(if math.is_inf(value, 0) || math.is_nan(value) {
+				size + 2
+			} else {
+				size
+			})!
+			budget.add_yaml_size(size)!
+		}
+		i64, int, u64 {
 			size := u64(value.str().len)
 			budget.add_json_size(size)!
 			budget.add_yaml_size(size)!
@@ -943,6 +953,11 @@ fn parse_scalar(text string) !Any {
 	// allocation of `to_lower()` for every plain scalar (the overwhelmingly
 	// common case in real documents).
 	if value.len <= 5 {
+		if equals_ascii_ci(value, '.inf') || equals_ascii_ci(value, '+.inf') {
+			return Any(math.inf(1))
+		}
+		if equals_ascii_ci(value, '-.inf') { return Any(math.inf(-1)) }
+		if equals_ascii_ci(value, '.nan') { return Any(math.nan()) }
 		if value.len == 1 && value[0] == `~` {
 			return null
 		}
