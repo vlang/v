@@ -177,7 +177,7 @@ pub fn guess_region(endpoint string) string {
 		return 'auto'
 	}
 	if amz_end := endpoint.index('.amazonaws.com') {
-		if s3_pos := endpoint.index('s3.') {
+		if s3_pos := endpoint[..amz_end].last_index('s3.') {
 			start := s3_pos + 3
 			if start < amz_end {
 				return endpoint[start..amz_end].trim_string_left('dualstack.')
