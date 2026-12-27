@@ -819,6 +819,10 @@ The API includes a built-in parser to handle intricate `WHERE` clause conditions
 
 Note the use of placeholders `?`.
 The conditional expressions support logical operators including `AND`, `OR`, `||`, and `&&`.
+Each `where` call combines the entire previous filter with the new condition using `AND`.
+An `or_where` call uses `OR`. For example, chaining `where('age < ? OR age > ?', 18, 65)`
+and `where('status = ?', 1)` applies the status check to both age groups.
+
 Named arrays can also be passed directly for `IN` clauses:
 
 ```v ignore
