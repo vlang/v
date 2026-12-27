@@ -17,9 +17,30 @@ fn test_connect_releases_partial_handles_after_open_errors() {
 			assert err.code() == sqlite_cantopen
 			assert err.msg().len > 0
 		}
+		if _ := connect_full(path, [.readwrite, .create], '') {
+			assert false, 'opening with explicit flags should also fail'
+		} else {
+			assert err.code() == sqlite_cantopen
+			assert err.msg().len > 0
+		}
 		if i == 0 {
 			before = C.sqlite3_memory_used()
 		}
 	}
 	assert C.sqlite3_memory_used() == before
+}
+
+fn test_reset_rolls_back_before_reuse() {
+	mut db := connect(':memory:')!
+	db.exec('create table t(x)')!
+	db.begin()!
+	db.exec('insert into t values (42)')!
+	db.reset()!
+	db.reset()!
+	db.begin()!
+	assert db.q_int('select count(*) from t')! == 0
+	db.commit()!
+	db.close()!
+	db.reset() or { return }
+	assert false
 }
