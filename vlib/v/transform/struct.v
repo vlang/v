@@ -13,6 +13,12 @@ fn (mut t Transformer) transform_field_init_expr(id NodeId, node Node) NodeId {
 	return t.rebuild_expr(node, .field_init, node.typ, start, 1)
 }
 
+struct PartialFieldCopy {
+	fn_name string
+	name    string
+	typ     u32
+}
+
 // transform_struct_fields transforms struct initialization fields with enum resolution.
 // For each .field_init child, transforms the value expression. If the struct field type
 // is a known enum, resolves shorthand enum values (e.g. `.red` -> `Color.red`).
@@ -42,6 +48,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 	// prelude before the struct initializer while earlier field values stay inline. The temps
 	// that order a field's nested operands (`items: src(mut calls)[low(mut calls)..]`) are
 	// declared before the struct initializer too.
+	copy_start := t.partial_field_copies.len
 	mut last_hoisting_field := -1
 	for i in 0 .. node.children_count {
 		child := t.child_value(node, i)
@@ -203,6 +210,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 			if !shared_interface_source && sum_field_type == 0 && field_type != 0 {
 				new_val = t.coerce_transformed_expr_to_type(new_val, val_id, field_type)
 			}
+			before_clone := new_val
 			if !shared_interface_source && field_type != 0 && !fixed_to_dynamic {
 				new_val = t.clone_borrowed_storage_projection(val_id, new_val, field_type)
 			}
@@ -213,7 +221,18 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				if snap_typ == 0 {
 					snap_typ = field_type
 				}
+				copied := new_val != before_clone && !isnil(t.tc) && t.tc.autofree_mode
+					&& !t.cur_fn_manualfree && t.borrowed_projection_clone_required(val_id, field_type)
 				new_val = t.snapshot_transformed_expr_for_reuse(new_val, snap_typ, 'Sf')
+				// Until the literal is complete, propagation must release the copy.
+				// A borrowed or moved field still follows its source's cleanup rules.
+				if copied {
+					t.partial_field_copies << PartialFieldCopy{
+						fn_name: t.cur_fn_name
+						name:    t.node_value(new_val).value
+						typ:     snap_typ
+					}
+				}
 			}
 			t.drain_pending(mut prelude)
 			if int(child_id) in t.local_closure_field_cleanups {
@@ -251,6 +270,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 			field_ids << child_id
 		}
 	}
+	t.partial_field_copies.trim(copy_start)
 	if promoted_fields.len > 0 {
 		t.pending_stmts << prelude
 		prelude.clear()
