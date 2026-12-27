@@ -247,7 +247,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	mut constants := map[string]map[string]flat.NodeId{}
 	mut globals := map[string]map[string]flat.NodeId{}
 	mut skipped := []SkippedFunction{}
-	mut attributes := map[int][]string{}
+	attributes := declaration_attributes(a)
 	mut levels := map[string]string{}
 	mut covered := map[string]bool{}
 	mut unsupported_files := map[string]string{}
@@ -255,11 +255,6 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	// Declarations inside a top-level `$if` are verified whichever branch the
 	// target selects, like the declarations of a target-specific file family.
 	mut conditional := map[int]bool{}
-	for node in a.nodes {
-		if node.kind == .directive && node.value.starts_with('@attributes:') {
-			attributes[node.value.all_after(':').int()] = unsafe { flat.node_payload_at(node.payload) }.generic_params
-		}
-	}
 	for raw in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw))
 		if file_node.children_count == 0 { continue }
@@ -347,17 +342,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 			}
 			if node.kind == .const_decl {
 				mut module_constants := constants[module_name]
-				for value_id in a.children_of(node) {
-					value := a.node(value_id)
-					// `markused` only keeps a declaration through dead-code elimination.
-					if value.value in module_constants
-						|| attributes[int(child)].any(it != 'markused')
-						|| attributes[int(value_id)].any(it != 'markused') {
-						module_constants[value.value] = flat.empty_node
-					} else if value.children_count == 1 {
-						module_constants[value.value] = a.child(value, 0)
-					}
-				}
+				collect_constants(a, child, attributes, mut module_constants)
 				constants[module_name] = module_constants
 			} else if node.kind == .global_decl {
 				mut module_constants := constants[module_name]
@@ -432,19 +417,27 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 			g.selective_imports[module_name] = symbols
 		}
 	}
-	// An imported alias can refer to a bare name that the checker finds in
-	// builtin. Keep those names unavailable rather than treating them as absent.
+	// A bare name in an imported alias can resolve to a builtin for type
+	// inference. Node IDs from the signature AST cannot be used in g.a.
+	mut builtins := map[string]flat.NodeId{}
+	signature_attributes := declaration_attributes(signature_parser.a)
 	for raw in signature_parser.a.file_node_ids {
 		root := signature_parser.a.node(flat.NodeId(raw))
 		if root.children_count == 0 || signature_modules[root.value] != 'builtin' { continue }
-		mut names := map[string]flat.NodeId{}
 		for child in signature_parser.a.children_of(root) {
-			if signature_parser.a.node(child).kind in [.const_decl, .comptime_if] {
-				block_unresolved_values(signature_parser.a, child, mut names)
+			kind := signature_parser.a.node(child).kind
+			if kind == .const_decl {
+				collect_constants(signature_parser.a, child, signature_attributes, mut builtins)
+			} else if kind == .comptime_if {
+				block_unresolved_values(signature_parser.a, child, mut builtins)
 			}
 		}
-		for name, _ in names {
-			if name !in constants['builtin'] { constants['builtin'][name] = flat.empty_node }
+	}
+	for name, init in builtins {
+		if name in constants['builtin'] { continue }
+		constants['builtin'][name] = flat.empty_node
+		if init != flat.empty_node {
+			g.builtin_initializers[name] = signature_parser.a.node(init).kind
 		}
 	}
 	// Signatures let a call to a skipped or unavailable function be abstracted.
@@ -850,6 +843,31 @@ fn first_top_level_execution(a &flat.FlatAst, id flat.NodeId) ?flat.NodeId {
 			return id
 		}
 		else { return id }
+	}
+}
+
+fn declaration_attributes(a &flat.FlatAst) map[int][]string {
+	mut attributes := map[int][]string{}
+	for node in a.nodes {
+		if node.kind == .directive && node.value.starts_with('@attributes:') {
+			// The parser stores attribute strings in the directive payload.
+			attributes[node.value.all_after(':').int()] = unsafe { flat.node_payload_at(node.payload) }.generic_params
+		}
+	}
+	return attributes
+}
+
+fn collect_constants(a &flat.FlatAst, id flat.NodeId, attributes map[int][]string, mut constants map[string]flat.NodeId) {
+	for value_id in a.children_of(a.node(id)) {
+		if int(value_id) < 0 { continue }
+		value := a.node(value_id)
+		// `markused` only keeps a declaration through dead-code elimination.
+		if value.value in constants || attributes[int(id)].any(it != 'markused')
+			|| attributes[int(value_id)].any(it != 'markused') {
+			constants[value.value] = flat.empty_node
+		} else if value.children_count == 1 {
+			constants[value.value] = a.child(value, 0)
+		}
 	}
 }
 

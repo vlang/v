@@ -156,6 +156,17 @@ fn (g &Generator) main_float_intermediate_precision(file string, name string) Fl
 	return precision
 }
 
+// Match inferred_float_storage for literals without evaluating builtin
+// constants. A missing name breaks the chain of untyped literals.
+fn (g &Generator) builtin_float_storage(name string) Scalar {
+	if name !in g.module_constants['builtin'] { return .float64 }
+	return match g.builtin_initializers[name] {
+		.float_literal { Scalar.float32 }
+		.int_literal { Scalar.integer }
+		else { Scalar.opaque }
+	}
+}
+
 // The C backend reads the alias in its declaring module. When the checker
 // types the surrounding comparison, it looks up the bare target in the
 // module containing the comparison. Only an untyped decimal keeps it in f32.
@@ -164,8 +175,11 @@ fn (g &Generator) alias_comparison_precision(target string, scope string, state 
 	for _ in 0 .. 16 {
 		if name in state.bindings || name in g.selective_imports[scope] { return .unknown }
 		id := g.module_constants[scope][name] or {
-			if name in g.module_constants['builtin'] { return .unknown }
-			return .wide
+			return match g.builtin_float_storage(name) {
+				.float32 { FloatPrecision.narrow }
+				.integer, .float64 { FloatPrecision.wide }
+				else { FloatPrecision.unknown }
+			}
 		}
 		if id == flat.empty_node { return .unknown }
 		node := g.a.node(id)
@@ -336,9 +350,7 @@ fn (g &Generator) inferred_float_storage(id flat.NodeId, scope string, state &St
 				return .opaque
 			}
 			init := g.module_constants[scope][node.value] or {
-				// A missing bare name breaks the untyped literal chain.
-				if node.value in g.module_constants['builtin'] { return .opaque }
-				return .float64
+				return g.builtin_float_storage(node.value)
 			}
 			return g.inferred_float_storage(init, scope, state, depth + 1)
 		}

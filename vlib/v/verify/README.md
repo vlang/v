@@ -33,7 +33,10 @@ changing the value of `tenth`. The verifier follows both direct and transitive
 imports from `main` when each import along the path is unconditional.
 For an imported alias such as `pub const copied = unit`, the verifier reads
 the value in the declaring module and looks up `unit` in the module containing
-the comparison to determine its precision.
+the comparison to determine its precision. If the lookup reaches a builtin
+constant, a unique, unconditional decimal or integer literal in a signature-only
+file can determine the comparison and local storage precision. The verifier
+does not evaluate the builtin constant.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,

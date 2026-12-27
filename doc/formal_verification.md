@@ -1904,8 +1904,15 @@ declares `const unit = 0.1` and `pub const copied = unit`. In `main`, with
 The addition rounds in `f32` and the comparison widens the sum to `f64`.
 If `main` declares `const unit = 0.3`, the comparison stays in `f32` and
 `x + amounts.copied == 0.2` holds. The addition still uses the value from
-`amounts`. The verifier leaves the precision unresolved when a builtin name
-can affect the lookup and its initializer is unavailable.
+`amounts`.
+
+When the caller has no matching declaration, V also checks builtin constants.
+For example, replace `unit` in both declarations in `amounts` with `max_load_factor`.
+The builtin declaration uses a decimal literal, so the comparison and the
+inferred local `sum := x + amounts.copied` both use `f32`. The addition still
+uses `0.1` from `amounts`. A builtin integer literal instead gives an `f64`
+comparison and local. The verifier leaves the precision unresolved for
+conditional, duplicate or computed builtin declarations.
 
 The verifier tracks both the precision of the arithmetic and the type of the
 local. A local can hold an `f32` result widened to `f64`, or an `f64` result rounded

@@ -77,6 +77,8 @@ keeps its precision in both comparisons and arithmetic. A constant such as
 `const tenth = 0.1` rounds like the literal when compared with an `f32`.
 In the `properties` module below, `const copy_tenth = tenth` keeps the comparison
 `x + copy_tenth == 0.2` in `f32` for `x := f32(0.1)`.
+If an alias refers to a name that also occurs in `builtin`, make the comparison
+precision explicit by comparing the rounded sum with `f32(0.2)` or `f64(0.2)`.
 On the C backend, `const derived = tenth + 0.0` keeps the comparison in `f64`.
 Writing `tenth + 0.0` directly in the comparison rounds the sum to `f32`.
 With `x := f32(0.1)`, `sum := x + derived` rounds the sum to `f32` on storage.
@@ -215,6 +217,8 @@ pub fn check_float_precision() {
 	assert x != y
 	assert x == tenth
 	assert x + copy_tenth == 0.2
+	assert x + copy_tenth == f32(0.2)
+	assert x + copy_tenth > f64(0.2)
 	assert x != wide_tenth
 	assert x != derived
 	sum := x + derived
