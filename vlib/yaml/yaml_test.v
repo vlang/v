@@ -1125,3 +1125,12 @@ fn test_flow_mapping_entries_and_separators() ! {
 		}
 	}
 }
+
+fn test_flow_scalar_alias_keys() ! {
+	assert parse_text('{a: &k name, *k : x}')!.value('name').string() == 'x'
+	for bad in ['{ &k name: 1, *k : 2 }', '{ *missing : 1 }'] {
+		if _ := parse_text(bad) {
+			assert false
+		}
+	}
+}
