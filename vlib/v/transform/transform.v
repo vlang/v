@@ -24605,7 +24605,7 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 	new_lhs := if t.is_value_match_or_if_operand(lhs_id) {
 		t.transform_value_operand(lhs_id)
 	} else if preserve_pointer_values && t.infix_operand_is_language_pointer(lhs_id) {
-		t.transform_expr_preserving_pointer_value(lhs_id)
+		t.transform_pointer_comparison_operand(lhs_id)
 	} else {
 		t.transform_expr(lhs_id)
 	}
@@ -24618,7 +24618,7 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 	} else if t.is_value_match_or_if_operand(rhs_id) {
 		t.transform_value_operand(rhs_id)
 	} else if preserve_pointer_values && t.infix_operand_is_language_pointer(rhs_id) {
-		t.transform_expr_preserving_pointer_value(rhs_id)
+		t.transform_pointer_comparison_operand(rhs_id)
 	} else {
 		t.transform_expr(rhs_id)
 	}
@@ -28781,6 +28781,25 @@ fn (mut t Transformer) transform_expr_preserving_pointer_value(id NodeId) NodeId
 		t.mut_param_values[node.value_text()] = true
 	}
 	return transformed
+}
+
+// transform_pointer_comparison_operand transforms an equality operand while
+// preserving language-level pointer values (`&T`). Storage-backed pointer
+// variables (`for mut x in []&T`, `mut p &T`, closure-captured or heap-promoted
+// `&T`, whose C storage is `T**`) still dereference their slot once (`*x`).
+fn (mut t Transformer) transform_pointer_comparison_operand(id NodeId) NodeId {
+	node := t.checked_node(id) or { return t.transform_expr(id) }
+	if node.kind == .ident
+		&& (t.pointer_value_rvalues[node.value_text()] || t.mut_param_values[node.value_text()]) {
+		storage_type := t.comptime_normalize_type_alias_chain(t.var_type(node.value_text()))
+		if has_shape(storage_type, .pointer_chain) {
+			value := t.transform_expr_preserving_pointer_value(id)
+			deref := t.make_prefix(.mul, value)
+			t.annotate(deref, t.trim_pointer_type(storage_type))
+			return deref
+		}
+	}
+	return t.transform_expr_preserving_pointer_value(id)
 }
 
 // transform_array_literal transforms transform array literal data for transform.

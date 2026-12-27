@@ -1011,15 +1011,19 @@ fn (mut t Transformer) transform_pointer_value_struct_eq(node Node, lhs_id NodeI
 	lhs_is_ptr := lhs_pointer != none && !t.infix_pointer_has_value_semantics(lhs_id)
 	rhs_is_ptr := rhs_pointer != none && !t.infix_pointer_has_value_semantics(rhs_id)
 	if !lhs_is_ptr && !rhs_is_ptr { return none }
-	mut lhs_type := lhs_pointer or { t.node_type(lhs_id) }
-	mut rhs_type := rhs_pointer or { t.node_type(rhs_id) }
+	mut lhs_type := t.comptime_normalize_type_alias_chain(lhs_pointer or { t.node_type(lhs_id) })
+	mut rhs_type := t.comptime_normalize_type_alias_chain(rhs_pointer or { t.node_type(rhs_id) })
 	lhs_node := t.node_value(lhs_id)
 	rhs_node := t.node_value(rhs_id)
-	if lhs_node.kind == .ident && t.pointer_value_rvalues[lhs_node.value]
+	if lhs_node.kind == .ident
+		&& (t.pointer_value_rvalues[lhs_node.value]
+			|| (t.mut_param_values[lhs_node.value] && has_shape(lhs_type, .pointer_chain)))
 		&& is_pointer_type(lhs_type) {
 		lhs_type = raw_base(lhs_type)
 	}
-	if rhs_node.kind == .ident && t.pointer_value_rvalues[rhs_node.value]
+	if rhs_node.kind == .ident
+		&& (t.pointer_value_rvalues[rhs_node.value]
+			|| (t.mut_param_values[rhs_node.value] && has_shape(rhs_type, .pointer_chain)))
 		&& is_pointer_type(rhs_type) {
 		rhs_type = raw_base(rhs_type)
 	}
@@ -1046,8 +1050,8 @@ fn (mut t Transformer) transform_pointer_value_struct_eq(node Node, lhs_id NodeI
 				if t.is_disabled_fn_name(call_info.name) {
 					return t.make_bool_literal(node.op == .ne)
 				}
-				lhs := t.transform_expr_preserving_pointer_value(lhs_id)
-				rhs := t.transform_expr_preserving_pointer_value(rhs_id)
+				lhs := t.transform_pointer_comparison_operand(lhs_id)
+				rhs := t.transform_pointer_comparison_operand(rhs_id)
 				args := if call_info.reverse { [rhs, lhs] } else { [lhs, rhs] }
 				t.mark_struct_operator_used_name(call_info.name)
 				call := t.make_call_typed(call_info.name, args, flat.source_type_bool)
@@ -1154,8 +1158,8 @@ fn (t &Transformer) is_cheap_pointer_operand(id NodeId) bool {
 
 fn (mut t Transformer) transform_struct_pointer_eq(node Node, lhs_id NodeId, rhs_id NodeId, lhs_type_id u32, rhs_type_id u32, lhs_clean u32, rhs_clean u32) ?NodeId {
 	pending_base := t.pending_stmts.len
-	lhs_ptr := t.struct_eq_pointer_operand(t.transform_expr_preserving_pointer_value(lhs_id), lhs_type_id, 'ptr_eq_lhs')
-	rhs_ptr := t.struct_eq_pointer_operand(t.transform_expr_preserving_pointer_value(rhs_id), rhs_type_id, 'ptr_eq_rhs')
+	lhs_ptr := t.struct_eq_pointer_operand(t.transform_pointer_comparison_operand(lhs_id), lhs_type_id, 'ptr_eq_lhs')
+	rhs_ptr := t.struct_eq_pointer_operand(t.transform_pointer_comparison_operand(rhs_id), rhs_type_id, 'ptr_eq_rhs')
 	result_name := t.new_temp('ptr_eq')
 	// Compare addresses through voidptr casts so a later transform pass does not
 	// auto-dereference a mutable pointer-value local in the synthesized identity checks.
@@ -1290,7 +1294,8 @@ fn (t &Transformer) infix_pointer_has_value_semantics(id NodeId) bool {
 		// and heap-promoted locals). Remove that storage indirection, but retain a
 		// real pointer layer from the language type (`for mut p in []&T` is stored
 		// as `&&T`, while `p` still has the value type `&T`).
-		return !has_shape(t.var_type(node.value), .pointer_chain)
+		storage_type := t.comptime_normalize_type_alias_chain(t.var_type(node.value))
+		return !has_shape(storage_type, .pointer_chain)
 	}
 	return false
 }
@@ -1299,32 +1304,37 @@ fn (t &Transformer) infix_operand_pointer_type(id NodeId) ?u32 {
 	if id < 0 { return none }
 	node := t.node_value(id)
 	if node.kind == .nil_literal { return source_type_id('&void') }
-	if is_pointer_type(node.typ) { return node.typ }
-	if node.kind == .ident && is_pointer_type(t.var_type(node.value)) {
-		return t.var_type(node.value)
+	if node.kind == .ident && (t.smartcast_stack.len == 0 || !t.has_smartcast(t.expr_key(id))) {
+		normalized_var := t.comptime_normalize_type_alias_chain(t.var_type(node.value))
+		if is_pointer_type(normalized_var) {
+			return normalized_var
+		}
+	}
+	if node.typ != 0 {
+		normalized_node := t.comptime_normalize_type_alias_chain(node.typ)
+		if is_pointer_type(normalized_node) { return normalized_node }
 	}
 	if !isnil(t.tc) {
 		if typ := t.tc.expr_type(id) {
-			name_id := typ.source_type_id()
-			if typ is types.Pointer { return name_id }
+			unaliased := types.unalias_type(typ)
+			if unaliased is types.Pointer { return unaliased.source_type_id() }
 		}
-		resolved := t.tc.resolve_type(id)
-		resolved_name := resolved.source_type_id()
-		if resolved is types.Pointer { return resolved_name }
+		resolved := types.unalias_type(t.tc.resolve_type(id))
+		if resolved is types.Pointer { return resolved.source_type_id() }
 		// A postfix option unwrap (`value?`) is represented as an `or_expr`. Its
 		// result metadata can lose the pointer wrapper after generic specialization,
 		// while the source still retains the precise `?&T` type.
 		if node.kind == .or_expr && node.children_count > 0 {
-			source := t.tc.expr_type(t.first_child(node)) or {
+			source := types.unalias_type(t.tc.expr_type(t.first_child(node)) or {
 				t.tc.resolve_type(t.first_child(node))
-			}
+			})
 			if source is types.OptionType {
-				base_name := source.base_type.source_type_id()
-				if source.base_type is types.Pointer { return base_name }
+				unaliased_base := types.unalias_type(source.base_type)
+				if unaliased_base is types.Pointer { return unaliased_base.source_type_id() }
 			}
 			if source is types.ResultType {
-				base_name := source.base_type.source_type_id()
-				if source.base_type is types.Pointer { return base_name }
+				unaliased_base := types.unalias_type(source.base_type)
+				if unaliased_base is types.Pointer { return unaliased_base.source_type_id() }
 			}
 		}
 	}
