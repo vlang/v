@@ -49,4 +49,6 @@ Enum fields require names. To give a field a numeric value, write `one = 1`.
 Bare builtin compile-time flags, such as `$if windows`, retain their compile-time meaning
 even when a local variable has the same name. This applies to `$if` statements and expressions.
 
+A `$if` expression needs a selected branch. Use `$else` to supply a fallback value.
+
 A struct field can escape a keyword with `@`, as in `@type int`. A bare `@` is invalid.

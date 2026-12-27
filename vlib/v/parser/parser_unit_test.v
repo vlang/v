@@ -252,6 +252,12 @@ fn test_comptime_if_expression() {
 	assert a.child_node(&assign, 1).kind == .comptime_if
 }
 
+fn test_selected_comptime_if_expression_without_else() {
+	a := parse_unit_source('fn main() {\n\tx := $if true { 1 }\n}')
+	assign := unit_node(a, .decl_assign)
+	assert a.child_node(&assign, 1).kind == .int_literal
+}
+
 fn test_for_post_multi_assignment() {
 	a := parse_unit_source('fn main() {\n\tfor i, j := 0, 0; i < 3; i, j = i + 1, j + 1 { }\n}')
 	loop := unit_node(a, .for_stmt)
