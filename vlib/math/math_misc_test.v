@@ -49,3 +49,20 @@ fn test_saturating_str() {
 	assert math.saturating[i64](min_i64).str() == '-9223372036854775808'
 	assert math.saturating[int](-7).str() == '-7'
 }
+
+fn test_log_factorial_large_square() {
+	// (n + 1) squared wraps to zero in 32-bit and 64-bit integers, respectively.
+	assert math.abs(math.log_factorial(65535) - 661276.8717651855) < 1e-9
+	assert math.abs(math.log_factorial(4294967295.0) - 90970455792.0549) < 1e-4
+}
+
+fn test_log_factorial_above_i32_range() {
+	assert math.abs(math.log_factorial(3e9) - 62465634388.67344) < 1e-4
+}
+
+fn test_log_factorial_near_f64_limit() {
+	n := 2.557e305
+	got := math.log_factorial(n)
+	assert math.is_finite(got)
+	assert math.abs(got / math.log_gamma(n + 1) - 1) < 1e-14
+}
