@@ -247,9 +247,11 @@ fn dry_run_update(query []string) ! {
 			fields := line.split('\t')
 			if fields.len == 2 && fields[1] == 'HEAD' { revision = fields[0] }
 		}
-		if revision.len != 40 { return error('origin for `${ident}` has no HEAD revision') }
+		if !is_git_object_id(revision) {
+			return error('origin for `${ident}` has no HEAD revision')
+		}
 		local := head_revision(path)
-		if local.len != 40 { return error('failed to read HEAD for `${ident}`') }
+		if !is_git_object_id(local) { return error('failed to read HEAD for `${ident}`') }
 		if local == revision {
 			println('${ident}: up to date')
 		} else {
