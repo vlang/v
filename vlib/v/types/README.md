@@ -347,6 +347,9 @@ Array initializer fields `len` and `cap` require integer expressions.
 
 In a two-variable `for` loop the names must differ. Both positions can use `_` to discard values.
 
+Wrapping a value in an option does not convert between strings and numbers.
+Use `?int(text.int())` or `?string(number.str())`.
+
 Comparing a plain variable such as an `int` or `string` with `none` is an error.
 An option variable can still be compared with `none` after a smart cast.
 

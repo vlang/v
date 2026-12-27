@@ -19,6 +19,25 @@
 Prefer `!T` as the default. An option forces every caller to invent a meaning for
 `none`; a result at least makes them read the message.
 
+## Converting strings and numbers
+
+Convert the value before wrapping it in an option.
+
+```v
+number := ?int('42'.int())
+text := ?string(42.str())
+assert (number or { 0 }) == 42
+assert (text or { '' }) == '42'
+```
+
+```v failcompile
+println(?int('42'))
+```
+
+```v failcompile
+println(?string(42))
+```
+
 ## Accessing the payload
 
 An option has no `.ok` or `.value` fields. Use a guard to access the payload.
