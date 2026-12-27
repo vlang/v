@@ -5662,7 +5662,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 		}
 	}
 	if (tc.autofree_mode || tc.ownership_mode)
-		&& unalias_type(tc.parse_type(fn_node.typ)) is Array {
+		&& unalias_type(unwrap_option_or_result(unalias_type(tc.parse_type(fn_node.typ)))) is Array {
 		has_return, all_fresh := tc.ownership_prescan_fresh_array_returns(fn_node, local_types)
 		if has_return && (all_fresh || tc.ownership_prescan_returns_local_array(fn_node)) {
 			st.own_summaries()
@@ -6353,6 +6353,7 @@ fn (mut tc TypeChecker) ownership_array_uses_only_append(node flat.Node, name st
 		}
 		value := tc.a.child(&node, 0)
 		return tc.ownership_prescan_array_is_empty(value)
+			|| tc.ownership_prescan_returns_mut_param_copy(value)
 			|| (tc.ownership_array_uses_only_append(*tc.a.node(value), name, false, false, local_types)
 			&& tc.ownership_prescan_fresh_array_value(value, local_types))
 	}
@@ -8611,11 +8612,34 @@ fn (mut tc TypeChecker) ownership_autofree_returns_mut_array_param_copy(fn_name 
 	tc.ownership_collect_returns(&fn_node, false, mut returns)
 	for value in returns {
 		if !tc.ownership_returned_mut_array_param(fn_node, value, ret)
-			&& !tc.ownership_prescan_returns_new_array(value, local_types) {
+			&& !tc.ownership_prescan_returns_new_array(value, local_types)
+			&& !tc.ownership_prescan_returns_last_local_array(fn_node, value) {
 			return false
 		}
 	}
 	return returns.len > 0
+}
+
+// ownership_prescan_returns_mut_param_copy reports a returned `mut values []T` parameter of the
+// function that is scanned. The return clones it (see ownership_returned_mut_array_param).
+fn (mut tc TypeChecker) ownership_prescan_returns_mut_param_copy(value flat.NodeId) bool {
+	fn_name := tc.ownership_state().cur_fn
+	if !tc.autofree_mode || fn_name == '' { return false }
+	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
+	fn_node := tc.a.node(flat.NodeId(decl.idx))
+	result := unwrap_option_or_result(unalias_type(tc.parse_type(fn_node.typ)))
+	return tc.ownership_returned_mut_array_param(*fn_node, value, unalias_type(result))
+}
+
+// ownership_prescan_returns_last_local_array reports `return r` of the local array that the last
+// statement of the function returns, when that array owns all of its storage.
+fn (mut tc TypeChecker) ownership_prescan_returns_last_local_array(fn_node flat.Node, value flat.NodeId) bool {
+	id := tc.ownership_unwrap_expr(value)
+	if !tc.valid_node_id(id) || tc.a.node(id).kind != .ident { return false }
+	last := tc.a.child_node(&fn_node, fn_node.children_count - 1)
+	return last.kind == .return_stmt && last.children_count == 1
+		&& tc.ownership_expr_names_local(tc.a.child(last, 0), tc.a.node(id).value)
+		&& tc.ownership_prescan_returns_local_array(fn_node)
 }
 
 // ownership_prescan_returns_new_array reports a returned array literal that owns all of its
