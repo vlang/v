@@ -52,6 +52,13 @@ fn run_doctor_case(name string) ! {
 const doctor_fixture_main = '
 fn main() {
 	match os.args[1] {
+  "-NoProfile" {
+   assert os.args[2] == "-NonInteractive"
+   assert os.args[3] == "-Command"
+   if os.args[4].contains("Win32_Processor") { println("Sample CPU") }
+   else if os.args[4].contains("Win32_OperatingSystem") { println("Windows 11 26100 64-bit") }
+   else { exit(2) }
+  }
 		"success" {
 			println("test tool version")
 			println("second line")
@@ -87,7 +94,10 @@ fn check_doctor_command_output() {
 	assert doctor_command_is_unavailable(os.Result{exit_code: 127}, "linux")
 	assert doctor_command_is_unavailable(os.Result{exit_code: 1}, "windows")
 	mut app := App{}
-	assert app.cmd(command: [os.join_path(os.dir(os.executable()), "missing-doctor-test-tool.exe")]) == "N/A"
+	missing_wmic := os.join_path(os.dir(os.executable()), "missing-wmic.exe")
+ assert app.windows_info(missing_wmic, os.executable(), "cpu") == "Sample CPU"
+ assert app.windows_info(missing_wmic, os.executable(), "os") == "Windows 11 26100 64-bit"
+ assert app.cmd(command: [os.join_path(os.dir(os.executable()), "missing-doctor-test-tool.exe")]) == "N/A"
 	assert app.cmd(command: [os.executable(), "success"]) == "test tool version"
 	assert app.cmd(command: [os.executable(), "success"], line: 1) == "second line"
 	assert app.cmd(command: [os.executable(), "success"], line: -1).replace("\\r\\n", "\\n") == "test tool version\\nsecond line\\n"
