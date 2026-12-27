@@ -120,13 +120,15 @@ fn main() {
 			eprintln('Error: -f requires a file path')
 			exit(1)
 		}
-		app.exec_file(args[2])
+		if !app.exec_file(args[2]) {
+			exit(1)
+		}
 	} else {
 		cmd := args[1..].join(' ')
 		if cmd.starts_with('.') {
 			app.dot_cmd(cmd)
-		} else {
-			app.run(cmd)
+		} else if !app.run(cmd) {
+			exit(1)
 		}
 	}
 }
@@ -303,12 +305,13 @@ fn (mut app App) run(stmt string) bool {
 	return true
 }
 
-fn (mut app App) exec_file(path string) {
+fn (mut app App) exec_file(path string) bool {
 	content := os.read_file(path) or {
 		eprintln('Error reading "${path}": ${err}')
-		exit(1)
+		return false
 	}
 	mut count := 0
+	mut success := true
 	for stmt in split_statements(content) {
 		trimmed := stmt.trim_space()
 		// Strip comment-only lines to decide if the chunk has real SQL,
@@ -318,10 +321,13 @@ fn (mut app App) exec_file(path string) {
 		if sql_content == '' {
 			continue
 		}
-		app.run(trimmed)
+		if !app.run(trimmed) {
+			success = false
+		}
 		count++
 	}
 	println('Executed ${count} statement(s) from ${path}')
+	return success
 }
 
 fn (mut app App) read_file_repl(path string) {

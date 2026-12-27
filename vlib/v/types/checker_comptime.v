@@ -2342,6 +2342,7 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.cast_expr { tc.check_cast_expr(id, node) }
 		.prefix { tc.check_prefix_expr(id, node) }
 		.as_expr { tc.check_as_expr(id, node) }
+		.offsetof_expr { tc.check_offsetof_expr_node(id, node) }
 		.sizeof_expr { tc.check_sizeof_expr_node(id, node) }
 		.in_expr { tc.check_in_expr(id, node) }
 		.dump_expr { tc.check_dump_expr(node) }
@@ -2362,6 +2363,17 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.spawn_expr { tc.check_spawn_expr(id, node) }
 		.string_interp { tc.check_string_interp_node(id, node) }
 		else { tc.check_node_with_children(id, node) }
+	}
+}
+
+fn (mut tc TypeChecker) check_offsetof_expr_node(id flat.NodeId, node flat.Node) {
+	owner := unalias_type(tc.parse_type(node.source_value_id()))
+	if owner !is Struct || owner.name().starts_with('C.') || tc.type_contains_open_generic_placeholder(owner) {
+		return
+	}
+	field := node.typ_text()
+	if tc.struct_field_type(owner.source_type_id(), field) == none {
+		tc.record_error_at(.unknown_field, 'type `${owner.name()}` has no field named `${field}`', id, node.pos)
 	}
 }
 
@@ -5188,6 +5200,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	actual := tc.resolve_type(child_id)
+	if actual is MultiReturn && actual.types.len > 1 {
+		tc.record_error_at(.assignment_mismatch, 'cannot use multi-value ${Type(actual).name()} in single-value context', child_id, tc.multi_value_single_context_pos(child_id))
+		return
+	}
 	if actual is ArrayFixed && actual.is_packed && (target is Array || target is ArrayFixed) {
 		tc.record_error(.assignment_mismatch, 'cannot cast a bit-packed array to an ordinary array', id)
 		return

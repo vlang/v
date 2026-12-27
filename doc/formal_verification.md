@@ -1893,7 +1893,11 @@ none. If a spread has an unknown length, as in `[0, ...load_ids()]`,
 the total stays unknown.
 
 An explicit field initializer replaces the default, even if it is empty.
-Calls in default expressions can still change shared data.
+A default such as `items []Item = [Item{1}, Item{2}]` can leave another
+field's length known. If `Item` has only an integer field and `ids` is a
+mutable array with two elements, `p := Page{ids: ids}` still gives
+`p.ids.len == 2`. Calls in the list or in an omitted field of `Item`
+can change shared data.
 The built-in `box.items.first()` and `box.items.last()` check that the
 field is nonempty. A guard such as `if box.items.len > 0` can prove this
 even when the length is unknown.

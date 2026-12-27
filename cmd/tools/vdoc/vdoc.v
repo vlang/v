@@ -546,6 +546,9 @@ fn (mut vd VDoc) generate_docs_from_file() {
 			for favicon in favicons {
 				favicon_path := os.join_path(favicons_path, favicon)
 				destination_path := os.join_path(out.path, favicon)
+				if out.file_name != '' && (os.exists(destination_path) || os.is_link(destination_path)) {
+					continue
+				}
 				os.cp(favicon_path, destination_path) or { panic(err) }
 			}
 			println('Copied ${favicons.len} icons to `${out.path}` .')

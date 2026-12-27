@@ -7,6 +7,9 @@ Usage:
   v sqlite --help                   Show the full help text
   v sqlite --version                Show version
 
+A failed SQL statement exits with status 1 in single-statement mode. With -f, the tool
+continues through the file and exits with status 1 if any statement failed.
+
 Interactive mode supports the usual dot commands: .tables, .schema,
 .import, .export, .dump, .backup and many others. Query results can be
 formatted as tables, csv, json, html, markdown and more, with .mode

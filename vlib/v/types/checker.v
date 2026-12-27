@@ -5200,6 +5200,34 @@ fn (tc &TypeChecker) pass2_fn_name_registered(name string) bool {
 	return name in tc.fn_param_types
 }
 
+// Check before recording the edge so recursive method lookup sees an acyclic graph.
+fn (tc &TypeChecker) interface_embedding_closes_cycle(embed_id u32, owner_id u32) bool {
+	start := tc.interface_metadata_name(embed_id)
+	if start == owner_id {
+		return true
+	}
+	if !tc.interface_embeds.contains(start) {
+		return false
+	}
+	mut pending := [start]
+	mut seen := map[u32]bool{}
+	for pending.len > 0 {
+		current := pending.pop()
+		if seen[current] {
+			continue
+		}
+		seen[current] = true
+		for next in tc.interface_embeds.type_ids(current) or { continue } {
+			name := tc.interface_metadata_name(next)
+			if name == owner_id {
+				return true
+			}
+			pending << name
+		}
+	}
+	return false
+}
+
 // collect_pass2 collects the struct fields and function signatures of the
 // top-level declarations `entries`, in their order, and returns the time it
 // took on functions and on structs when the checker is verbose. `pass2_preps`
@@ -5595,9 +5623,12 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 						}
 						tc.interface_fields[iface_type_id] = fields
 					} else if f.value.len > 0 {
-						tc.interface_embeds.append_ids(iface_type_id, [
-							tc.qualify_type_name(f.source_value_id()),
-						])
+						embed_id := tc.qualify_type_name(f.source_value_id())
+						if tc.interface_embedding_closes_cycle(embed_id, iface_type_id) {
+							tc.record_value_error(.unknown_type, 'invalid recursive interface embedding of `${f.value}`', a.child(node_ref, i))
+							continue
+						}
+						tc.interface_embeds.append_ids(iface_type_id, [embed_id])
 					}
 				}
 			}
@@ -18859,6 +18890,16 @@ fn (tc &TypeChecker) recursive_struct_lookup_name(name_id u32) u32 {
 	return if qualified_id in tc.structs { qualified_id } else { name_id }
 }
 
+// Fixed arrays store their elements inline, unlike dynamic arrays and pointers.
+@[inline]
+fn inline_field_base_type(t &Type) &Type {
+	mut current := t
+	for current is ArrayFixed {
+		current = unalias_type(current.elem_type)
+	}
+	return current
+}
+
 fn (tc &TypeChecker) struct_value_path_reaches(current_name_id u32, target_name_id u32, owner_decl int, mut seen map[u32]bool) bool {
 	current_id := tc.recursive_struct_lookup_name(current_name_id)
 	target_id := tc.recursive_struct_lookup_name(target_name_id)
@@ -18875,7 +18916,7 @@ fn (tc &TypeChecker) struct_value_path_reaches(current_name_id u32, target_name_
 		}
 	}
 	for field in tc.structs[current_id] or { []StructField{} } {
-		field_type := unalias_type(field.typ)
+		field_type := inline_field_base_type(unalias_type(field.typ))
 		if field_type is Struct
 			&& tc.struct_value_path_reaches(field_type.source_type_id(), target_id, owner_decl, mut seen) {
 			return true
@@ -20553,9 +20594,10 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		is_embed := source_field_decl_is_embed(field, field_type_id)
 		direct_recursive_default := !is_embed && field.children_count > 0 && field_type is Struct
 			&& flat.source_type_syntax(field_type.source_type_id()).unqualified() == node_short_id
-		if !recursive_struct_reported && field_type is Struct && !direct_recursive_default {
+		inline_type := inline_field_base_type(field_type)
+		if !recursive_struct_reported && inline_type is Struct && !direct_recursive_default {
 			mut seen := map[u32]bool{}
-			if tc.struct_value_path_reaches(field_type.source_type_id(), node_name_id, int(node_id), mut seen) {
+			if tc.struct_value_path_reaches(inline_type.source_type_id(), node_name_id, int(node_id), mut seen) {
 				pos := if is_embed {
 					tc.recursive_struct_declaration_pos(node)
 				} else {

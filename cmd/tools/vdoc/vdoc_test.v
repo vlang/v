@@ -181,9 +181,15 @@ fn test_single_module_output_file_keeps_its_name_and_parent() {
 	index := os.read_file(os.join_path(out, 'search_index.js'))!
 	assert index.contains('custom.html#run'), index
 	assert !os.exists(os.join_path(out, 'a.html'))
+	for name in ['search_index.js', 'favicon.ico', 'fonts/OFL.txt'] {
+		os.write_file(os.join_path(out, name), 'unrelated')!
+	}
 	os.write_file(page, 'old page')!
 	os.exec_opt([vdoc_exe, 'doc', '-f', 'html', '-o', page, src])!
 	assert os.read_file(page)!.contains('id="run"')
+	for name in ['search_index.js', 'favicon.ico', 'fonts/OFL.txt'] {
+		assert os.read_file(os.join_path(out, name))! == 'unrelated'
+	}
 	// An existing directory keeps its meaning even with a format extension.
 	folder := os.join_path(dir, 'docs.md')
 	os.mkdir_all(folder)!

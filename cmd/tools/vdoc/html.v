@@ -55,14 +55,18 @@ fn (vd &VDoc) render_search_index(out Output) {
 	js_search_index.writeln('];\n')
 	js_search_data.writeln('];\n')
 	final := js_search_index.str() + js_search_data.str()
+	if out.file_name != '' {
+		vd.copy_theme_assets(out, final)
+		return
+	}
 	out_file_path := os.join_path(out.path, 'search_index.js')
 	println('Generating search_index.js of ${final.len:8} bytes in `${out_file_path} ...')
 	os.write_file(out_file_path, final) or { panic(err) }
 }
 
 fn (mut vd VDoc) render_static_html(out Output) {
-	if !vd.cfg.inline_assets && !vd.cfg.html_no_assets && !vd.cfg.html_only_contents {
-		vd.copy_theme_assets(out)
+	if out.file_name == '' && !vd.cfg.inline_assets && !vd.cfg.html_no_assets && !vd.cfg.html_only_contents {
+		vd.copy_theme_assets(out, '')
 	}
 	vd.assets = {
 		'doc_css':       vd.get_resource(css_js_assets[0])
@@ -78,7 +82,7 @@ fn (mut vd VDoc) render_static_html(out Output) {
 
 // Only refresh files whose contents still match the last copy made by vdoc.
 // Output can be the source directory, where these names may belong to the user.
-fn (vd &VDoc) copy_theme_assets(out Output) {
+fn (vd &VDoc) copy_theme_assets(out Output, search_index string) {
 	manifest := os.join_path(out.path, '.vdoc-assets')
 	header := 'vdoc theme assets v1\n'
 	previous := if !os.is_link(manifest) && os.is_file(manifest) {
@@ -88,13 +92,24 @@ fn (vd &VDoc) copy_theme_assets(out Output) {
 	}
 	can_record := !os.is_link(manifest) && (!os.exists(manifest) || previous.starts_with(header))
 	mut current := header
-	for name in css_js_assets {
+	mut names := []string{}
+	if !vd.cfg.inline_assets && !vd.cfg.html_no_assets && !vd.cfg.html_only_contents {
+		names << css_js_assets
+	}
+	if search_index != '' {
+		names << 'search_index.js'
+	}
+	for name in names {
 		target := os.join_path(out.path, name)
 		if os.is_link(target) || (os.exists(target) && !os.is_file(target)) {
 			continue
 		}
 		path := os.join_path(vd.cfg.theme_dir, name)
-		content := os.read_file(path) or { panic('vdoc: could not read ${path}') }
+		content := if name == 'search_index.js' {
+			search_index
+		} else {
+			os.read_file(path) or { panic('vdoc: could not read ${path}') }
+		}
 		mut needs_copy := true
 		if os.exists(target) {
 			existing := os.read_file(target) or { continue }
@@ -151,8 +166,14 @@ fn (vd &VDoc) copy_fonts(out Output) {
 		return
 	}
 	target := os.join_path(out.path, 'fonts')
+	if out.file_name != '' && (os.is_link(target) || (os.exists(target) && !os.is_dir(target))) {
+		return
+	}
 	os.mkdir_all(target) or { panic(err) }
 	for font in fonts {
+		if out.file_name != '' && (os.exists(os.join_path(target, font)) || os.is_link(os.join_path(target, font))) {
+			continue
+		}
 		os.cp(os.join_path(vd.cfg.theme_dir, 'fonts', font), os.join_path(target, font)) or {
 			panic(err)
 		}
@@ -172,7 +193,7 @@ fn (mut vd VDoc) collect_search_index(out Output) {
 		}
 		vd.search_module_data << SearchModuleResult{
 			description: trim_doc_node_description(mod, comments)
-			link:        urllib.path_escape(vd.get_file_name(mod, out))
+			link:        urllib.path_escape(vd.get_file_name(mod, out)).replace(':', '%3A')
 		}
 		for _, dn in doc.contents {
 			vd.create_search_results(mod, dn, out)
@@ -208,7 +229,7 @@ fn (mut vd VDoc) create_search_results(mod string, dn doc.DocNode, out Output) {
 		}
 		description: dn_description
 		badge:       mod
-		link:        urllib.path_escape(vd.get_file_name(mod, out)) + '#' + get_node_id(dn)
+		link:        urllib.path_escape(vd.get_file_name(mod, out)).replace(':', '%3A') + '#' + get_node_id(dn)
 	}
 	for child in dn.children {
 		vd.create_search_results(mod, child, out)

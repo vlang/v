@@ -107,6 +107,17 @@ fn test_transaction() {
 		return 1
 	})!
 	otx.commit()!
+
+	c.begin_on_conn()!
+	if _ := c.exec('SELECT 1 / 0') {
+		assert false, 'expected division by zero to abort the transaction'
+	}
+	if _ := c.commit() {
+		assert false, 'committing an aborted transaction should fail'
+	} else {
+		assert err.msg().contains('rolled back')
+	}
+	assert c.q_int('SELECT 1')! == 1
 	c.close()!
 
 	mut tx := db.begin()!

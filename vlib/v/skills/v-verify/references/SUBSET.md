@@ -984,6 +984,32 @@ fn main() {
 }
 ```
 
+A default list of plain struct literals lets the verifier keep the
+length copied from a mutable array into another field. Clearing the
+source array leaves the field's length unchanged.
+
+```v compile
+module main
+
+struct Item {
+	id int
+}
+
+struct Page {
+	items []Item = [Item{1}, Item{2}]
+	ids   []int
+}
+
+fn main() {
+	mut ids := [1, 2]
+	p := Page{ ids: ids }
+	assert p.ids.len == 2
+	assert p.items.len == 2
+	ids.clear()
+	assert p.ids.len == 2
+}
+```
+
 A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
 field still uses the built-in method, so guard the read with a length check.
 

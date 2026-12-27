@@ -19,7 +19,8 @@ fn test_markdown_contents_links_use_lowercase_heading_anchors() {
 			content: 'pub fn MyStruct.from_file() MyStruct'
 		},
 	]
-	vd.write_markdown_content(nodes, mut content, mut headings, 0, true)
+	mut anchors := map[string]int{}
+	vd.write_markdown_content(nodes, mut content, mut headings, 0, true, mut anchors)
 	toc := headings.str()
 	assert toc.contains('[MyStruct](#mystruct)')
 	assert toc.contains('[MyStruct.from_file](#mystructfrom_file)')

@@ -21,10 +21,13 @@ extensions. Designed for feature parity with
 - **Link reference definitions** for DRY Markdown
 
 HTML output follows CommonMark block boundaries, including a newline before a
-nested list or code block inside a tight list. Image alt text flattens inline
+nested list or code block inside a tight list.
+Unindented block quotes and fenced code end a list item. A label like `#123` can continue it.
+ Image alt text flattens inline
 formatting, nested links, and images to their text content.
 Numeric character references follow CommonMark digit limits and replace invalid Unicode values
-with U+FFFD. URI autolinks allow empty scheme payloads and reject ASCII control characters.
+with U+FFFD. URI autolinks keep their scheme, allow empty payloads and reject
+ASCII control characters.
 
 ### GFM Extensions (via `.gfm()` helper or individual extensions)
 - **Tables**: `| col | col |` with alignment (`:--`, `:--:`, `--:`)
@@ -32,17 +35,17 @@ with U+FFFD. URI autolinks allow empty scheme payloads and reject ASCII control 
   Whitespace immediately inside either marker prevents a match. Escaped tildes
   and tildes inside code spans stay literal.
 - **Task lists**: `- [ ] todo` and `- [x] done`
-- **Linkify**: bare URLs become links
+- **Linkify**: bare URLs become links when text follows the scheme
 
 ### Additional Extensions
 - **Footnotes**: `[^1]` references and `[^1]: footnote text` definitions
 - **Typographer**: smart punctuation (`--` → en-dash, `---` → em-dash,
-  `...` → ellipsis, smart quotes)
+  `...` → ellipsis, smart quotes based on surrounding Unicode characters)
 - **Auto-heading IDs**: `auto_heading_id` uses heading text, including link labels,
   image descriptions and code, while omitting destinations and HTML tags. IDs keep
   Unicode letters and digits. Duplicate IDs receive numeric suffixes such as
   `example-1`, skipping IDs already used by headings in the same document.
-- **Definition lists**: Pandoc-style (requires extension)
+- **Definition lists**: Pandoc-style, with whitespace after the colon marker
 
 ## Quick Start
 
@@ -236,6 +239,10 @@ html = markdown.to_html('- [x] done', markdown.Options{ task_list: true })
 ```
 
 ### Tables (GFM)
+
+The header and separator must have the same number of cells. Body rows are padded
+with empty cells or trimmed to the header width. A line without pipes still counts
+as a row until a blank line or another block, such as a heading, ends the table.
 
 Escape a pipe as `\|` to include it in a cell, even at the end of a row.
 
