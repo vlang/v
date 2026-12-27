@@ -323,9 +323,20 @@ fn (df DataFrame) sorted(column_index int, order SortOrder, numeric bool) !DataF
 					'right value'
 				})!
 			}
-			arrays.stable_sort(mut indices, fn [keys, order] (a int, b int) bool {
+			less := fn [keys, order] (a int, b int) bool {
 				return if order == .asc { keys[a] < keys[b] } else { keys[a] > keys[b] }
-			})
+			}
+			// NaN never swapped with either neighbor in the original insertion sort.
+			mut start := 0
+			for end in 0 .. keys.len + 1 {
+				if end < keys.len && !math.is_nan(keys[end]) { continue }
+				if end > start + 1 {
+					mut run := indices[start..end].clone()
+					arrays.stable_sort(mut run, less)
+					copy(mut indices[start..end], run)
+				}
+				start = end + 1
+			}
 		} else {
 			rows := df.rows
 			arrays.stable_sort(mut indices, fn [rows, column_index, order] (a int, b int) bool {
