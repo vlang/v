@@ -1235,6 +1235,24 @@ fn test_compound_components_have_independent_transforms_and_point_anchors() {
 	assert glyph.points.map(it.y) == [1, 5, 8, 12, -1, 1]
 }
 
+fn test_shared_cmap_retains_last_record_priority() {
+	mut font := TTF_File{
+		tables: {
+			'cmap': Offset_Table{}
+		}
+		buf:    [u8(0), 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 28, 0, 3, 0, 0, 0, 0, 1, 34, 0, 3, 0, 1,
+			0, 0, 0, 28]
+	}
+	for index in [u8(7), 8] {
+		font.buf << [u8(0), 0, 1, 6, 0, 0]
+		font.buf << []u8{len: 256}
+		font.buf[font.buf.len - 256 + 65] = index
+	}
+	font.read_cmap_table()
+	assert font.cmaps.len == 2
+	assert font.map_code(65) == 7
+}
+
 fn test_unicode_cmap_fallback_and_glyph_array_delta() {
 	mut font := TTF_File{
 		tables: {
