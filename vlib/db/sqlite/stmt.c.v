@@ -13,6 +13,9 @@ fn C.sqlite3_exec(&C.sqlite3, &char, voidptr, voidptr, &&char) i32
 
 // Generated table DDL may include a separate CREATE INDEX statement.
 fn (db &DB) exec_orm_ddl(query string) ! {
+	$if trace_sqlite ? {
+		eprintln('> exec_orm_ddl query: "${query}"')
+	}
 	code := C.sqlite3_exec(db.conn, &char(query.str), 0, 0, 0)
 	if code != sqlite_ok {
 		return db.error_message(code, query)
