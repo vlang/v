@@ -52,6 +52,9 @@ the module name it derives from the directory. With `v init --lib`
 in a directory whose name differs from the module name, the library goes into a
 `<name>/` subdirectory, because imports resolve directories.
 
+For `v new --lib`, use a lowercase letter first, then lowercase letters, digits
+or underscores. Avoid V keywords such as `match`.
+
 ## v.mod
 
 ```
@@ -75,8 +78,9 @@ For example:
 v new myapp < /dev/null
 ```
 
-If the directory is not already a git project, `git init` runs as part of setup;
-setup fails if git is missing.
+Setup works without Git and still creates a missing `.gitignore`.
+When Git is available, `v init` reuses an enclosing worktree and otherwise
+runs `git init`. Library source and test directories stay visible to Git.
 
 ## After it exists
 

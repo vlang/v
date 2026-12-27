@@ -1,11 +1,13 @@
 # Project creation
 
 `v new <project_name>` creates a project in a new directory. Put template flags before the name,
-for example `v new --lib my_library` or `v new --web my_app`.
+for example `v new --lib my_library` or `v new --web my_app`. After normalization, new library names
+must start with a lowercase letter and contain only lowercase letters, digits and underscores.
+V keywords are rejected before any files are written.
 
 `v init` sets up the current directory. If it already contains a valid `v.mod`, its module name
 is used in the completion message and `.gitignore`. Generated library identifiers and filenames
-replace hyphens in that name with underscores; the project name and manifest are preserved.
+replace hyphens in that name with underscores. The project name and manifest are preserved.
 If the manifest cannot be read or its name is empty, the directory name is used,
 with hyphens replaced by underscores. This fallback does not rewrite the existing manifest.
 Existing V source files are preserved; a template is generated only when none exist.
@@ -15,6 +17,11 @@ keep their source directly in the project directory.
 
 Use `v init --lib` for a library or `v init --web` for a web application. Without a template flag,
 the executable template is selected. Setup prompts run only when standard input is a terminal.
+The manifest encoder preserves quotes in answers such as `It's a tool`.
+
+With Git installed, `v new` initializes a repository and `v init` reuses an enclosing worktree
+or initializes a repository outside one. Setup also works without Git. Both commands create
+a missing `.gitignore` and keep library source and test directories visible to Git.
 
 Pass `--agents-md` to generate an optional `AGENTS.md` contributor contract, for example
 `v new --lib --agents-md my_library` or `v init --agents-md`. Without the flag, no contract is

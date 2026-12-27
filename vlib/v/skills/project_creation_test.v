@@ -1,0 +1,67 @@
+import os
+import v.cmdexec
+
+const project_root = os.join_path(os.vtmp_dir(), 'project_creation_${os.getpid()}')
+const creator = os.join_path(project_root, 'vcreate' + $if windows { '.exe' } $else { '' })
+
+fn testsuite_begin() {
+	os.mkdir_all(project_root)!
+	build := os.exec([@VEXE, '-o', creator, os.join_path(@VEXEROOT, 'cmd', 'tools', 'vcreate')])
+	assert build.exit_code == 0, build.output
+}
+
+fn testsuite_end() {
+	os.rmdir_all(project_root) or {}
+}
+
+fn test_new_library_rejects_invalid_names_before_writing() {
+	for name in ['1app', 'my.app', 'my/app', 'match', 'fn', '_private', 'myAPP'] {
+		result := cmdexec.run_in_merged(creator, ['new', '--lib', name], project_root)
+		assert result.exit_code != 0, name
+		assert result.output.contains('invalid library module name'), result.output
+		assert !os.exists(os.join_path(project_root, name))
+	}
+}
+
+fn test_project_creation_without_git() {
+	path := os.join_path(project_root, 'empty')
+	os.mkdir_all(path)!
+	for verb in ['new', 'init'] {
+		dir := os.join_path(project_root, verb)
+		os.mkdir_all(dir)!
+		args := if verb == 'new' { ['new', 'demo'] } else { ['init'] }
+		result := cmdexec.run_in_merged_with_env(creator, args, dir, {
+			'PATH': path
+		})
+		assert result.exit_code == 0, result.output
+		project := if verb == 'new' { os.join_path(dir, 'demo') } else { dir }
+		assert os.is_file(os.join_path(project, 'v.mod'))
+		assert os.is_file(os.join_path(project, '.gitignore'))
+		assert !os.exists(os.join_path(project, '.git'))
+	}
+}
+
+fn test_init_reuses_parent_git_worktree() {
+	git := os.find_abs_path_of_executable('git') or { return }
+	dir := os.join_path(project_root, 'repo', 'tool')
+	os.mkdir_all(dir)!
+	init := os.exec([git, 'init', '-q', os.dir(dir)])
+	assert init.exit_code == 0, init.output
+	result := cmdexec.run_in_merged(creator, ['init'], dir)
+	assert result.exit_code == 0, result.output
+	assert !os.exists(os.join_path(dir, '.git'))
+	assert os.is_file(os.join_path(dir, '.gitignore'))
+}
+
+fn test_init_library_sources_are_visible_to_git() {
+	git := os.find_abs_path_of_executable('git') or { return }
+	dir := os.join_path(project_root, 'work')
+	os.mkdir_all(dir)!
+	os.write_file(os.join_path(dir, 'v.mod'), "Module { name: 'foo' }\n")!
+	result := cmdexec.run_in_merged(creator, ['init', '--lib'], dir)
+	assert result.exit_code == 0, result.output
+	status := os.exec([git, '-C', dir, 'status', '--short', '--untracked-files=all'])
+	assert status.exit_code == 0, status.output
+	assert status.output.contains('foo/foo.v'), status.output
+	assert status.output.contains('tests/square_test.v'), status.output
+}
