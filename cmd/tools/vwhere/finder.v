@@ -65,11 +65,14 @@ fn (mut fdr Finder) search_for_matches() {
 	mut recursive := true
 	mut paths_to_search := []string{}
 	if fdr.dirs.len == 0 && fdr.modul == '' {
-		paths_to_search << [current_dir, vmod_dir]
+		paths_to_search << current_dir
+		if os.is_dir(vmod_dir) {
+			paths_to_search << vmod_dir
+		}
 		if vlib_dir !in paths_to_search && paths_to_search.all(!vlib_dir.starts_with(it)) {
 			paths_to_search << vlib_dir
 		}
-		paths_to_search << vmod_paths
+		paths_to_search << vmod_paths.filter(os.is_dir(it))
 	} else if fdr.dirs.len == 0 && fdr.modul != '' {
 		paths_to_search << if fdr.modul == 'main' {
 			current_dir
@@ -79,7 +82,7 @@ fn (mut fdr Finder) search_for_matches() {
 			}
 		}
 	} else if fdr.dirs.len != 0 && fdr.modul == '' {
-		paths_to_search << fdr.dirs.map(resolve_module(it) or { panic(err) })
+		paths_to_search << fdr.dirs.map(resolve_dir(it) or { panic(err) })
 	} else {
 		recursive = false
 		paths_to_search << if fdr.modul == 'main' {
@@ -89,7 +92,7 @@ fn (mut fdr Finder) search_for_matches() {
 				panic(err)
 			}
 		}
-		paths_to_search << fdr.dirs.map(resolve_module(it) or { panic(err) })
+		paths_to_search << fdr.dirs.map(resolve_dir(it) or { panic(err) })
 	}
 
 	// dump(paths_to_search)
