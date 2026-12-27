@@ -800,6 +800,8 @@ mut:
 	generic_arithmetic_operators_known int
 	// box_type_text_cache is set while a box scan runs.
 	box_type_text_cache &BoxTypeTextCache = unsafe { nil }
+	// box_scan_parents is set while a box scan runs.
+	box_scan_parents &BoxScanParents = unsafe { nil }
 	// match_holders is the last match_holding_fns result, for the nodes below
 	// match_holders_scanned.
 	match_holders         []bool
