@@ -21,6 +21,17 @@ fn test_uri_autolinks_keep_schemes_and_bare_links_need_payloads() {
 	assert to_html('http://example.com', linkify: true).contains('href="http://example.com"')
 }
 
+fn test_unindented_blocks_after_list_items() {
+	assert to_html('- item\n> quote').contains('</ul>\n<blockquote>')
+	assert to_html('- item\n~~~\ncode\n~~~\n\nafter').contains('</ul>\n<pre><code>code\n</code></pre>\n<p>after</p>')
+	assert to_html('- see issue\n#123 for more').contains('<li>see issue\n#123 for more</li>')
+}
+
+fn test_definition_colon_requires_whitespace() {
+	assert to_html('Good work\n:smile: thanks', definition_list: true) == '<p>Good work\n:smile: thanks</p>\n'
+	assert to_html('Term\n: description', definition_list: true).contains('<dl>')
+}
+
 fn test_to_html_heading() {
 	assert to_html('# Hello') == '<h1>Hello</h1>\n'
 	assert to_html('## World') == '<h2>World</h2>\n'
