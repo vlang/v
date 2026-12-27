@@ -138,6 +138,9 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 	}
 	value := if node.kind == .decl_assign && expr.kind == .sizeof_expr {
 		g.size_or_value(id, mut state)!
+	} else if node.kind == .decl_assign && !node.is_mut && !g.a.child_node(node, 0).is_mut
+		&& g.is_clone_call(expr) {
+		g.call_into(expr, g.a.child_node(node, 0).value, mut state)!
 	} else if node.kind == .decl_assign {
 		g.expression_for_storage(id, .opaque, mut state)!
 	} else if node.op == .assign {

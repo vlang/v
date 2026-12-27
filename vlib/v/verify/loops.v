@@ -281,6 +281,8 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			g.array_literal(g.a.child_node(owner, 0), true, loop_literal_owner, mut state)!
 		} else if owner.kind == .array_literal {
 			g.array_literal(owner, false, loop_literal_owner, mut state)!
+		} else if g.is_clone_call(owner) {
+			g.call_into(owner, loop_literal_owner, mut state)!
 		} else {
 			g.expression(owner_id, mut state)!
 		}
@@ -299,7 +301,11 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	// body that writes can change a shared buffer, but each element is read
 	// once, at its own iteration, so unknown contents cover every order.
 	if owner.kind == .call {
-		array := g.expression(owner_id, mut state)!
+		array := if g.is_clone_call(owner) {
+			g.call_into(owner, loop_literal_owner, mut state)!
+		} else {
+			g.expression(owner_id, mut state)!
+		}
 		if array.typ !in [.array, .text] {
 			g.unmodeled_loop(node, key, value_id, owner_id, array, body, mut state)!
 			return

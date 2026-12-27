@@ -781,6 +781,8 @@ though `Key.==` ignores it. Loop variables keep these fields when iterating
 over a local array, an inline literal or a checked slice as shown below.
 An immutable local holding a slice of a fixed array keeps the copied fields.
 Search indices start at zero in the slice.
+Cloning a tracked dynamic array or a checked slice with the built-in
+`clone()` also preserves the fields and the relative search indices.
 
 ```v compile
 module main
@@ -843,6 +845,13 @@ fn main() {
 	assert part.first().key.tag == 3
 	assert part.index(b) == 0
 	assert part[0].key.tag == 3
+
+	saved := items.clone()
+	assert saved[1].rev == 1
+	tail := items[1..].clone()
+	assert tail[0].rev == 1
+	assert tail.index(b) == 1
+	assert tail.last().key.tag == 3
 }
 ```
 
