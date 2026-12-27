@@ -1,0 +1,6 @@
+fn main() {
+	a := $if false {
+		1
+	}
+	println(a)
+}
