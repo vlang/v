@@ -144,3 +144,10 @@ fn test_smil_transform_and_base_attribute() ! {
 		assert end.root.children[0].get_attr('x') == '10'
 	}
 }
+
+fn test_smil_by_only_transform_composition() ! {
+	doc := parse_svg('<svg><rect id="r" transform="rotate(10)"><animateTransform type="rotate" by="20" dur="2s"/></rect><rect id="s"><animateTransform type="translate" by="10 20" dur="2s"/></rect></svg>')!
+	mid := snapshot_at(doc, 1)!
+	assert mid.root.children[0].get_attr('transform') == 'rotate(10) rotate(10)'
+	assert mid.root.children[1].get_attr('transform') == 'translate(5 10)'
+}
