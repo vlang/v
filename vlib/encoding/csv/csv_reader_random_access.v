@@ -269,7 +269,7 @@ pub fn (mut cr RandomAccessReader) copy_configuration(src_cr RandomAccessReader)
 * Csv mapper, mapped reader
 *
 ******************************************************************************/
-// map_csv create an index of whole csv file to consent random access to every cell in the file
+// map_csv indexes cells, treating line breaks inside quoted fields as data.
 pub fn (mut cr RandomAccessReader) map_csv() ! {
 	mut count := 0
 	mut i := i64(0)
@@ -321,11 +321,7 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 					i1 += cr.separator_len
 				}
 				// capture end line
-				else if *p1 == cr.end_line {
-					if quote_flag {
-						error_col := cr.csv_map[cr.csv_map.len - 1].last() - cr.csv_map[cr.csv_map.len - 1].first()
-						return error('ERROR: quote not closed at row ${count} after column ${error_col}!')
-					}
+				else if !quote_flag && *p1 == cr.end_line {
 					count++
 
 					cr.csv_map[cr.csv_map.len - 1] << (i + i1) - (cr.end_line_len - 1)
@@ -364,6 +360,9 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 			i += read_bytes_count
 			// counter += i1
 		}
+	}
+	if quote_flag {
+		return error('ERROR: quote not closed at row ${count}!')
 	}
 	// remove last row if it is not a valid one
 	if cr.csv_map[cr.csv_map.len - 1].len < 2 {
