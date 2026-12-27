@@ -468,13 +468,15 @@ fn test_progress_notifications_must_strictly_increase() {
 	})!
 	build_initialized_session(mut server)
 
-	server.dispatch_message('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work","arguments":{},"_meta":{"progressToken":"p1"}}}',
-		stdio_session_id, .stdio)!
-	queue := server.drain_session_notifications(stdio_session_id)
-	progress_notifications := queue.filter(it.contains('notifications/progress'))
-	assert progress_notifications.len == 2
-	assert progress_notifications[0].contains('"progress":0.3')
-	assert progress_notifications[1].contains('"progress":0.6')
+	for id in [2, 3, 2] {
+		server.dispatch_message('{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":{"name":"work","arguments":{},"_meta":{"progressToken":"p1"}}}',
+			stdio_session_id, .stdio)!
+		queue := server.drain_session_notifications(stdio_session_id)
+		progress_notifications := queue.filter(it.contains('notifications/progress'))
+		assert progress_notifications.len == 2
+		assert progress_notifications[0].contains('"progress":0.3')
+		assert progress_notifications[1].contains('"progress":0.6')
+	}
 }
 
 fn test_completion_clamps_values_to_one_hundred() {

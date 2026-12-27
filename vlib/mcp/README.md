@@ -202,6 +202,8 @@ fn main() {
 
 Tool/resource/prompt handlers receive a `Context`. When the client supplies a
 `_meta.progressToken`, the handler can call `ctx.notify_progress(progress, total, message)`.
+Progress must increase within each request. A client can reuse a token after the request
+finishes and start progress from a lower value.
 For long-running work, poll `ctx.is_cancelled()` regularly — when the client
 sends `notifications/cancelled`, the flag flips to `true` until the request
 completes. On stdio the cancellation is applied as soon as it is read, even
