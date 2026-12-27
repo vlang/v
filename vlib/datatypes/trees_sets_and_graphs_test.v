@@ -956,9 +956,7 @@ fn test_a_straddling_particle_is_stored_in_each_quadrant_it_touches() {
 	assert quadtree_count_particles(&tree) == 4
 }
 
-// NOTE: a zero-sized particle sitting exactly on both midpoints matches no
-// quadrant at all, so it is dropped rather than stored.
-fn test_a_particle_exactly_on_a_midpoint_is_dropped() {
+fn test_a_particle_exactly_on_a_midpoint_is_stored_once() {
 	mut qt := Quadtree{}
 	mut tree := qt.create(0, 0, 100, 100, 0, 4, 0)
 	tree.insert(AABB{
@@ -969,7 +967,7 @@ fn test_a_particle_exactly_on_a_midpoint_is_dropped() {
 	})
 	assert tree.nodes.len == 4
 	assert tree.particles.len == 0
-	assert quadtree_count_particles(&tree) == 0
+	assert quadtree_count_particles(&tree) == 1
 }
 
 // NOTE: nothing checks a particle against the perimeter, so a point far
@@ -1427,4 +1425,15 @@ fn test_bst_remove_preserves_descendants_and_reuses_root() {
 	assert !tree.remove(14)
 	assert tree.insert(14)
 	assert tree.contains(14)
+}
+
+fn test_quadtree_midpoint_particles() {
+	mut q := Quadtree{}
+	mut tree := q.create(0, 0, 100, 100, 1, 3, 0)
+	points := [AABB{ x: 50, y: 50 }, AABB{ x: 50, y: 10 }, AABB{ x: 10, y: 50 }]
+	for point in points { tree.insert(point) }
+	assert quadtree_count_particles(tree) == points.len
+	for point in points {
+		assert point in tree.retrieve(point)
+	}
 }
