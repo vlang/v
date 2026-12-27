@@ -3521,14 +3521,34 @@ struct CloneRejection {
 	expected string
 }
 
-fn check_clone_rejections(prelude string, flags []string, cases []CloneRejection) {
-	results := parallel.amap(cases, fn [prelude, flags] (item CloneRejection) os.Result {
-		return run_ownership_check_with_flags(ownership_compiler, item.name, prelude + item.source, flags)
-	}, workers: 4)
-	for i, item in cases {
-		result := results[i]
-		assert result.exit_code != 0, '${item.name}: expected a missing-clone error'
-		assert result.output.contains(item.expected), '${item.name}: ${result.output}'
+fn check_clone_rejections(prelude string, flags []string, cases []CloneRejection) ! {
+	// Custom flags can limit diagnostics or change how a directory is compiled.
+	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
+		results := parallel.amap(cases, fn [prelude, flags] (item CloneRejection) os.Result {
+			return run_ownership_check_with_flags(ownership_compiler, item.name, prelude + item.source, flags)
+		}, workers: 4)
+		for i, item in cases {
+			result := results[i]
+			assert result.exit_code != 0, '${item.name}: expected a missing-clone error'
+			assert result.output.contains(item.expected), '${item.name}: ${result.output}'
+		}
+		return
+	}
+	dir := os.join_path(ownership_work_dir, 'clone_rejections_${tempname.unique_token()}')
+	os.mkdir(dir)!
+	mut calls := []string{}
+	for item in cases {
+		source := item.source.replace_once('fn main()', 'fn ${item.name}()')
+		os.write_file(os.join_path(dir, '${item.name}.v'), 'module main\n${source}')!
+		calls << '\t${item.name}()'
+	}
+	os.write_file(os.join_path(dir, 'main.v'), prelude + '\nfn main() {\n${calls.join('\n')}\n}\n')!
+	result := os.exec([ownership_compiler, ...flags, '-b', 'c', '-o', os.join_path(dir, 'out'),
+		dir])
+	assert result.exit_code != 0, 'expected missing-clone errors'
+	errors := result.output.split_into_lines().filter(it.contains(': error: '))
+	for item in cases {
+		assert errors.any(it.contains('${item.name}.v:') && it.contains(item.expected)), '${item.name}: ${result.output}'
 	}
 }
 
@@ -3580,7 +3600,7 @@ fn main() {
 	println(got.id)
 }
 ", 'cannot copy borrowed `Resource` value'},
-	])
+	])!
 }
 
 fn check_autofree_programs(programs map[string]string) {
@@ -8623,13 +8643,13 @@ fn main() {
 	a := [Resource{id: 1}]
 	_ = spread_generic[Resource](a)
 }", 'cannot clone array spread elements: ${rejection}'},
-		CloneRejection{'generic_collection_map_clone', r"fn clone_generic[T](m &map[string]T) map[string]T {
+		CloneRejection{'generic_collection_map_clone', r"fn clone_map_generic[T](m &map[string]T) map[string]T {
 	return m.clone()
 }
 
 fn main() {
 	m := {'a': Resource{id: 7}}
-	_ = clone_generic[Resource](&m)
+	_ = clone_map_generic[Resource](&m)
 }", 'cannot clone map values: ${rejection}'},
 		CloneRejection{'generic_collection_map_values', r"fn values_generic[T](m &map[string]T) []T {
 	return m.values()
@@ -8639,15 +8659,15 @@ fn main() {
 	m := {'a': Resource{id: 7}}
 	_ = values_generic[Resource](&m)
 }", 'cannot return independent map values: ${rejection}'},
-		CloneRejection{'generic_collection_map_spread', r"fn spread_generic[T](m map[string]T) map[string]T {
+		CloneRejection{'generic_collection_map_spread', r"fn spread_map_generic[T](m map[string]T) map[string]T {
 	return map[string]T{...m}
 }
 
 fn main() {
 	m := {'a': Resource{id: 7}}
-	_ = spread_generic[Resource](m)
+	_ = spread_map_generic[Resource](m)
 }", 'cannot clone map spread values: ${rejection}'},
-	])
+	])!
 }
 
 // Cloneable Drop elements must keep compiling through generic specializations,
