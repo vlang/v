@@ -213,3 +213,16 @@ fn test_minimized_block_string_keeps_indentation() ! {
 	mut lexer := Lexer.new(Source.new(printed, none, none))
 	assert lexer.advance()!.value? == value
 }
+
+fn test_lexer_ignores_utf8_bom_between_tokens() ! {
+	bom := [u8(0xef), 0xbb, 0xbf].bytestr()
+	mut lexer := Lexer.new(Source.new('${bom}{${bom}field}', none, none))
+	assert lexer.advance()!.kind == .brace_l
+	assert lexer.advance()!.value? == 'field'
+}
+
+fn test_lexer_preserves_utf8_bom_in_string() ! {
+	bom := [u8(0xef), 0xbb, 0xbf].bytestr()
+	mut lexer := Lexer.new(Source.new('"x${bom}y"', none, none))
+	assert lexer.advance()!.value? == 'x${bom}y'
+}
