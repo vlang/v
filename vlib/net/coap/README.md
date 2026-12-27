@@ -71,7 +71,9 @@ into a u32, `decode(value)` unpacks it, and `size()` returns the block size
 block options and requests past the end of a representation. A non-GET
 follow-up requires a cached response for the same method. The server rejects
 it after eviction to avoid repeating a write. A 2.31 Continue response must
-acknowledge the same Block1 number and size with the more flag set.
+acknowledge the same Block1 number with the more flag set. A smaller acknowledged
+size makes the client continue at the next byte using that size. The server also
+acknowledges the final upload block with the more flag cleared.
 
 ## Observe
 
