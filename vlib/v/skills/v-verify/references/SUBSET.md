@@ -743,7 +743,8 @@ fn digit(c u8) int {
 
 A plain struct alias keeps the original fields and defaults. When an alias
 declares its own method, the verifier uses that method on values of the alias.
-Here `Quoted` inherits `amount` and overrides `is_free`.
+Here `Quoted` inherits `amount` and overrides `is_free`. The verifier uses
+the alias's own `==` and `<` operators for comparisons, including `!=` and `>=`.
 
 ```v compile
 module main
@@ -766,6 +767,14 @@ fn (q Quoted) is_free() bool {
 	return q.cents <= 0
 }
 
+fn (a Quoted) == (b Quoted) bool {
+	return a.cents == b.cents
+}
+
+fn (a Quoted) < (b Quoted) bool {
+	return a.cents < b.cents
+}
+
 fn main() {
 	q := Quoted{}
 	assert q.amount() == 10
@@ -774,6 +783,9 @@ fn main() {
 		cents: -1
 	}
 	assert discount.is_free()
+	assert discount != q
+	assert discount < q
+	assert q >= discount
 	assert !Price{ cents: -1 }.is_free()
 }
 ```

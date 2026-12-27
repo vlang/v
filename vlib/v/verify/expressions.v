@@ -946,7 +946,7 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 		// An overload assumes the invariant of both operands.
 		g.record_invariant(node, left, mut state, false)!
 		g.record_invariant(node, right, mut state, false)!
-		return g.operator_overload(node, op, left, mut state)
+		return g.operator_overload(node, op, left, right, mut state)
 	}
 	if left.typ == .opaque {
 		// V only adds an integer to a pointer: `p + i` and `p - i` point
@@ -1019,7 +1019,7 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 		// An overload of the declared type of the left operand.
 		record := left.type_name.all_before('[')
 		if g.signatures['${record}.${operator_symbol(op)}'] or { Signature{} }.parameters.len == 2 {
-			return g.operator_overload(node, op, Value{ ...left, record_name: record }, mut state)
+			return g.operator_overload(node, op, Value{ ...left, record_name: record }, right, mut state)
 		}
 	}
 	if op in [.plus, .minus] && left.typ == .reference && right.typ.is_integer() && !g.in_contract {

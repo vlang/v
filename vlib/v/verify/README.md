@@ -91,6 +91,10 @@ a repeated name is reported as `name@file:line`.
 Struct fields can be scalars, strings, fixed scalar arrays and nested structs, with literal
 scalar defaults. Plain struct aliases share the underlying fields, defaults and invariants.
 Method lookup starts at the declared alias and follows the chain to the struct.
+For operands of the same declared struct or alias type, the verifier can expand
+direct operator overloads with value parameters. It checks the overload on its own
+and uses the evaluated operands at the call site. Reference operands, unresolved
+dispatch and effects on shared memory keep the result conservative.
 Floating-point fields retain their declared `f32` or `f64` precision across
 initialization, copies and writes. The verifier evaluates floating-point defaults built from
 numeric literals, float casts and basic floating-point arithmetic when the field is omitted.

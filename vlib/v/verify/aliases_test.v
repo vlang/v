@@ -184,3 +184,108 @@ fn main() {
 		assert check(goal, config)!.status == .proved, goal.description
 	}
 }
+
+fn test_struct_alias_operator_dispatch_and_derived_comparisons() ! {
+	config := struct_alias_solver() or { return }
+	source := 'struct Item {
+	key int
+	tag int
+}
+type Code = Item
+fn (a Item) == (b Item) bool { return a.tag == b.tag }
+fn (a Item) < (b Item) bool { return a.tag > b.tag }
+fn (a Item) + (b Item) Item { return Item{key: b.key, tag: a.tag} }
+fn (a Code) == (b Code) bool { return a.key == b.key }
+fn (a Code) < (b Code) bool { return a.key < b.key }
+fn (a Code) + (b Code) Code { return Code{key: a.key, tag: b.tag} }
+fn compare(a Code, b Code) {
+	assert (a == b) == (a.key == b.key)
+	assert (a != b) == (a.key != b.key)
+	assert (a < b) == (a.key < b.key)
+	assert (a <= b) == (a.key <= b.key)
+	assert (a > b) == (a.key > b.key)
+	assert (a >= b) == (a.key >= b.key)
+	c := a + b
+	assert c.key == a.key
+	assert c.tag == b.tag
+	mut copy := a
+	copy += b
+	assert copy.tag == b.tag
+}
+fn original(a Item, b Item) {
+	assert (a == b) == (a.tag == b.tag)
+	assert (a <= b) == (a.tag >= b.tag)
+	c := a + b
+	assert c.key == b.key
+	assert c.tag == a.tag
+}
+fn wrong_order() {
+	a := Code{1, 2}
+	b := Code{2, 1}
+	assert a > b
+}
+fn wrong_field() {
+	a := Code{1, 2}
+	b := Code{1, 3}
+	assert a != b
+}
+fn wrong_result() {
+	a := Code{1, 2}
+	b := Code{2, 3}
+	c := a + b
+	assert c.key == b.key
+}'
+	for bits in [32, 64] {
+		program := generate_partial('operators.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 16
+		for goal in program.obligations {
+			expected := if goal.function_name.starts_with('wrong_') {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert check(goal, config)!.status == expected, '${bits}: ${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_struct_operator_operands_and_unresolved_alias_equality() ! {
+	config := struct_alias_solver() or { return }
+	source := 'struct Item {
+	key int
+	tag int
+}
+type Code = Item
+type Other = Code
+fn (a Item) == (b Item) bool { return a.key == b.key }
+fn make(key int) Item
+	requires key >= 0
+	ensures result.key == key
+{
+	return Item{key: key}
+}
+fn compare() {
+	assert make(1) == make(1)
+}
+fn wrong_inheritance() {
+	a := Other{1, 10}
+	b := Other{1, 20}
+	assert a == b
+}'
+	for bits in [32, 64] {
+		program := generate_partial('operands.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		// The comparison checks each operand precondition once, then the assertion.
+		assert program.obligations.filter(it.function_name == 'compare').len == 3
+		assert program.obligations.filter(it.function_name == 'wrong_inheritance').len == 1
+		for goal in program.obligations {
+			expected := if goal.function_name == 'wrong_inheritance' {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert check(goal, config)!.status == expected, '${bits}: ${goal.function_name}: ${goal.description}'
+		}
+	}
+}

@@ -203,7 +203,9 @@ mut:
 	loop_frames     []LoopFrame
 	structs         map[string]map[string]StructField
 	method_targets  map[int]string
-	enums           map[string]EnumInfo
+	// Direct overloads keyed by the start of the operator node's child list.
+	operator_targets map[int]string
+	enums            map[string]EnumInfo
 	// Enums with a member whose value is computed, as from a C constant.
 	computed_enums map[string]bool
 	// Declarations of functions that can run before the constants of their module
@@ -1306,7 +1308,7 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 			&& !g.record_holds_invariant(previous.value.record_name, 0) {
 			// `v += w` calls the overload of `+`.
 			g.escape_value(value, state)
-			result := g.operator_overload(node, infix_operator(node.op), previous.value, mut state)!
+			result := g.operator_overload(node, infix_operator(node.op), previous.value, value, mut state)!
 			state.bindings[lhs.value] = Binding{
 				is_mut: true
 				value:  if result.typ == .record
