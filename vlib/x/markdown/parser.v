@@ -1436,15 +1436,13 @@ fn (mut p BlockParser) try_table(indent int) ?&Node {
 	sep_raw := expand_tabs(p.lines[p.pos + 1])
 	sep_line := trim_indent(sep_raw, indent)
 
-	if !is_table_separator(sep_line) {
-		return none
-	}
 	if !header_line.contains('|') {
 		return none
 	}
 
-	aligns := parse_table_alignments(sep_line)
-	if aligns.len == 0 {
+	aligns := parse_table_alignments(sep_line) or { return none }
+	header := split_table_cells(header_line)
+	if header.len != aligns.len {
 		return none
 	}
 
@@ -1452,7 +1450,7 @@ fn (mut p BlockParser) try_table(indent int) ?&Node {
 
 	// Header row.
 	mut head := new_node(.table_head)
-	header_row := parse_table_row(header_line, aligns)
+	header_row := parse_table_row(header, aligns)
 	head.append_child(header_row)
 	tbl.append_child(head)
 
@@ -1463,10 +1461,10 @@ fn (mut p BlockParser) try_table(indent int) ?&Node {
 	for p.pos < p.lines.len {
 		raw := expand_tabs(p.lines[p.pos])
 		stripped := trim_indent(raw, indent)
-		if is_blank(stripped) || !stripped.contains('|') {
+		if is_blank(stripped) || interrupts_paragraph(stripped) {
 			break
 		}
-		body.append_child(parse_table_row(stripped, aligns))
+		body.append_child(parse_table_row(split_table_cells(stripped), aligns))
 		p.pos++
 	}
 	if body.children.len > 0 {
@@ -1475,53 +1473,19 @@ fn (mut p BlockParser) try_table(indent int) ?&Node {
 	return tbl
 }
 
-// is_table_separator returns true if line is a table alignment separator row.
-fn is_table_separator(line string) bool {
-	trimmed := line.trim('| \t')
-	if trimmed.len == 0 {
-		return false
-	}
-	cells := split_table_cells(line)
-	if cells.len == 0 {
-		return false
-	}
-	for cell in cells {
-		c := cell.trim_space()
-		if c.len == 0 {
-			continue
-		}
-		inner := if c.starts_with(':') && c.ends_with(':') {
-			c[1..c.len - 1]
-		} else if c.starts_with(':') {
-			c[1..]
-		} else if c.ends_with(':') {
-			c[..c.len - 1]
-		} else {
-			c
-		}
-		for ch in inner.runes() {
-			if ch != `-` {
-				return false
-			}
-		}
-		if inner.len == 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// parse_table_alignments returns the alignment for each column from a separator line.
-fn parse_table_alignments(line string) []Alignment {
-	cells := split_table_cells(line)
+// parse_table_alignments accepts only separator cells with one or more
+// hyphens and optional leading and trailing colons.
+fn parse_table_alignments(line string) ?[]Alignment {
 	mut aligns := []Alignment{}
-	for cell in cells {
+	for cell in split_table_cells(line) {
 		c := cell.trim_space()
-		if c.len == 0 {
-			continue
-		}
 		left := c.starts_with(':')
 		right := c.ends_with(':')
+		start := if left { 1 } else { 0 }
+		end := if right { c.len - 1 } else { c.len }
+		if start >= end || count_leading(c[start..end], `-`) != end - start {
+			return none
+		}
 		if left && right {
 			aligns << .center
 		} else if left {
@@ -1535,14 +1499,15 @@ fn parse_table_alignments(line string) []Alignment {
 	return aligns
 }
 
-// parse_table_row parses a table row line into a table_row node.
-fn parse_table_row(line string, aligns []Alignment) &Node {
-	cells := split_table_cells(line)
+// parse_table_row fills missing cells and ignores extras beyond the header width.
+fn parse_table_row(cells []string, aligns []Alignment) &Node {
 	mut row := new_node(.table_row)
-	for i, cell_text in cells {
+	for i, align in aligns {
 		mut cell := new_node(.table_cell)
-		cell.align = if i < aligns.len { aligns[i] } else { .none_ }
-		cell.literal = cell_text.trim_space()
+		cell.align = align
+		if i < cells.len {
+			cell.literal = cells[i].trim_space()
+		}
 		row.append_child(cell)
 	}
 	return row

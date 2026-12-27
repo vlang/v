@@ -1168,3 +1168,27 @@ fn test_auto_heading_ids_include_undefined_footnote_text() {
 	assert html.contains('<h1 id="missing">[^missing]</h1>')
 	assert html.contains('<h1 id="title">Title<sup>')
 }
+
+fn test_table_header_must_match_separator_width() {
+	assert to_html('a | b\n---', tables: true) == '<h2>a | b</h2>\n'
+	for sep in ['|---|', '|---|---|---|', '|---||---|'] {
+		assert !to_html('a | b\n${sep}', tables: true).contains('<table>')
+	}
+	assert to_html('a \\| b | c\n--- | ---', tables: true).contains('<th>a | b</th>')
+}
+
+fn test_table_body_rows_use_header_width_and_alignment() {
+	src := '| a | b |\n|---|---:|\n| 1 |\n| 1 | 2 | 3 |'
+	html := to_html(src, tables: true)
+	assert html.contains('<tr>\n<td>1</td>\n<td align="right"></td>\n</tr>')
+	assert html.contains('<tr>\n<td>1</td>\n<td align="right">2</td>\n</tr>')
+}
+
+fn test_table_rows_without_pipes_continue_until_blank_or_block() {
+	header := '| a | b |\n|---|---|\n| 1 | 2 |\n'
+	html := to_html(header + 'last\n\ntext', tables: true)
+	assert html.contains('<td>last</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n<p>text</p>')
+	assert to_html(header + '> quote | text', tables: true).contains('</table>\n<blockquote>')
+	assert to_html(header + '# head | text', tables: true).contains('</table>\n<h1>head | text</h1>')
+	assert to_html(header + '- list', tables: true).contains('</table>\n<ul>')
+}

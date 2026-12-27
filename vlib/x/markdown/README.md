@@ -237,6 +237,10 @@ html = markdown.to_html('- [x] done', markdown.Options{ task_list: true })
 
 ### Tables (GFM)
 
+The header and separator must have the same number of cells. Body rows are padded
+with empty cells or trimmed to the header width. A line without pipes still counts
+as a row until a blank line or another block, such as a heading, ends the table.
+
 Escape a pipe as `\|` to include it in a cell, even at the end of a row.
 
 ```v oksyntax
