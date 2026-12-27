@@ -83,9 +83,15 @@ fn is_module_dir(dir string) bool {
 fn v_files_in(dir string) ![]string {
 	mut files := []string{}
 	mut pending := [dir]
+	mut visited := map[string]bool{}
 	for pending.len > 0 {
 		current := pending[pending.len - 1]
 		pending.delete(pending.len - 1)
+		real := os.real_path(current)
+		if real in visited {
+			continue
+		}
+		visited[real] = true
 		for entry in os.ls(current)! {
 			joined := os.join_path_single(current, entry)
 			if os.is_dir(joined) {
