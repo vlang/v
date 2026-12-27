@@ -16,6 +16,8 @@ pub mut:
 	style    Style
 	children []Element
 	text     string
+mut:
+	css_parent ?&Element
 }
 
 // elem creates an element with the given tag name.
@@ -51,10 +53,12 @@ pub fn (mut e Element) set_attr(name string, value string) {
 	for i, a in e.attrs {
 		if a.name == name {
 			e.attrs[i] = Attr{ name: name, value: value }
+			if name in ['id', 'class'] { e.connect_descendants() }
 			return
 		}
 	}
 	e.attrs << Attr{ name: name, value: value }
+	if name in ['id', 'class'] { e.connect_descendants() }
 }
 
 // remove_attr deletes an attribute.
@@ -66,11 +70,30 @@ pub fn (mut e Element) remove_attr(name string) {
 		}
 	}
 	e.attrs = out
+	if name in ['id', 'class'] { e.connect_descendants() }
 }
 
-// add appends a child element.
+// A child stores only selector information. A direct parent pointer would
+// become invalid when a sibling append reallocates the children array.
+fn (e &Element) selector_context() &Element {
+	return &Element{ tag: e.tag, attrs: e.attrs.filter(it.name in ['class', 'id']), css_parent: e.css_parent }
+}
+
+fn (mut e Element) connect_descendants() {
+	if e.children.len == 0 { return }
+	context := e.selector_context()
+	for mut child in e.children {
+		child.css_parent = context
+		child.connect_descendants()
+	}
+}
+
+// add appends a child element and links its subtree for descendant selectors.
 pub fn (mut e Element) add(child Element) {
-	e.children << child
+	mut attached := child
+	attached.css_parent = e.selector_context()
+	attached.connect_descendants()
+	e.children << attached
 }
 
 // id returns the element's id attribute.
@@ -84,7 +107,7 @@ pub fn (e Element) classes() []string {
 	if c == '' {
 		return []
 	}
-	return c.split(' ')
+	return c.fields()
 }
 
 // find scans the subtree for the first element with the given id.
