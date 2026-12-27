@@ -527,7 +527,11 @@ fn main() {
 }
 "},
 	]
-	root := os.join_path(ownership_work_dir, 'isolated_fn_literal_frames')
+	check_ownership_c_only_acceptances('isolated_fn_literal_frames', cases)
+}
+
+fn check_ownership_c_only_acceptances(name string, cases []OwnershipModuleCase) {
+	root := os.join_path(ownership_work_dir, name)
 	main_path := write_ownership_module_cases(root, cases)
 	result := os.exec([ownership_compiler, '-ownership', '-b', 'c', '-o', os.join_path(root, 'out.c'),
 		main_path])
@@ -9946,8 +9950,9 @@ fn main() {
 }
 
 fn test_ownership_follow_boxed_reference_aliases_and_tuple_slots() {
-	v_bin := ownership_compiler
-	for constructor in ['Visitor(BorrowedVisitor{data: alias})', 'boxed(alias)'] {
+	mut accepted := []OwnershipModuleCase{}
+	mut rejected := []OwnershipModuleRejection{}
+	for i, constructor in ['Visitor(BorrowedVisitor{data: alias})', 'boxed(alias)'] {
 		program := boxed_visitor_source + '
 fn pair(data &VisitorData) (int, Visitor) {
 	alias := data
@@ -9965,14 +9970,20 @@ fn main() {
 	REPLACE
 }'
 		change := 'data = VisitorData{text: "other".clone()}'
-		ok := run_ownership_check_c_only(v_bin, 'tuple_box_after',
-			program.replace('MUTATE', '').replace('REPLACE', change))
-		assert ok.exit_code == 0, ok.output
-		bad := run_ownership_check_c_only(v_bin, 'tuple_box_during',
-			program.replace('MUTATE', change).replace('REPLACE', ''))
-		assert bad.exit_code != 0, constructor
-		assert bad.output.contains('cannot assign to `data` because it is borrowed'), bad.output
+		name := 'tuple_box_${i}'
+		accepted << OwnershipModuleCase{
+			name:   name
+			source: program.replace('MUTATE', '').replace('REPLACE', change)
+		}
+		rejected << OwnershipModuleRejection{
+			name:      name
+			source:    program.replace('MUTATE', change).replace('REPLACE', '')
+			statement: change
+			expected:  'cannot assign to `data` because it is borrowed'
+		}
 	}
+	check_ownership_c_only_acceptances('tuple_box_after', accepted)
+	check_ownership_rejections('tuple_box_during', rejected)
 }
 
 fn test_ownership_boxed_reference_survives_other_aggregate_fields() {
@@ -10006,7 +10017,6 @@ fn main() {
 }
 
 fn test_ownership_factory_field_requires_its_state_to_outlive_the_wrapper() {
-	v_bin := ownership_compiler
 	fixture := named_factory_lifetime_source + '
 struct Wrapper[\'scope] {
 mut:
@@ -10026,15 +10036,23 @@ fn main() {
 	assert count >= 0
 }
 '
-	for assignment in ["wrapper = Wrapper['scope]{factory: replacement}",
+	mut accepted := []OwnershipModuleCase{}
+	mut rejected := []OwnershipModuleRejection{}
+	for i, assignment in ["wrapper = Wrapper['scope]{factory: replacement}",
 		'wrapper.factory = replacement', 'wrapper.factory, count = replacement, count + 1'] {
 		source := fixture.replace('STORE', assignment)
-		valid := run_ownership_check_c_only(v_bin, 'factory_field_valid',
-			source.replace('&STATE', '&outer'))
-		assert valid.exit_code == 0, valid.output
-		invalid := run_ownership_check_c_only(v_bin, 'factory_field_too_short',
-			source.replace('&STATE', '&inner'))
-		assert invalid.exit_code != 0, assignment
-		assert invalid.output.contains('cannot store `wrapper.factory` because it borrows `inner`'), invalid.output
+		name := 'factory_field_${i}'
+		accepted << OwnershipModuleCase{
+			name:   name
+			source: source.replace('&STATE', '&outer')
+		}
+		rejected << OwnershipModuleRejection{
+			name:      name
+			source:    source.replace('&STATE', '&inner')
+			statement: assignment
+			expected:  'cannot store `wrapper.factory` because it borrows `inner`'
+		}
 	}
+	check_ownership_c_only_acceptances('factory_field_valid', accepted)
+	check_ownership_rejections('factory_field_too_short', rejected)
 }
