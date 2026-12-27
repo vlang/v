@@ -751,3 +751,80 @@ fn acknowledge_smaller_blocks(mut socket net.UdpConn) ![]u8 {
 	}
 	return payload
 }
+
+fn test_observe_sequence_freshness() {
+	assert newer_notification(0xffffff, 0, time.second)
+	assert !newer_notification(0, 0xffffff, time.second)
+	assert !newer_notification(4, 4, time.second)
+	assert !newer_notification(4, 3, 128 * time.second)
+	assert newer_notification(4, 3, 129 * time.second)
+	assert !newer_notification(0, 0x800000, time.second)
+}
+
+fn test_observe_filters_stale_replies_and_delivers_terminal_response() ! {
+	mut socket := net.listen_udp('127.0.0.1:0')!
+	mut client := new_client(socket.sock.address()!.str(), timeout: time.second)!
+	defer {
+		client.close() or {}
+		socket.close() or {}
+	}
+	events := chan string{cap: 8}
+	t := spawn send_observe_replies(mut socket)
+	mut handle := client.observe('/resource', fn [events] (msg Message) {
+		events <- msg.payload.bytestr()
+	})!
+	t.wait()!
+	for expected in ['11', 'done'] {
+		select {
+			event := <-events {
+				assert event == expected
+			}
+			2 * time.second {
+				assert false, 'missing notification'
+			}
+		}
+	}
+	handle.state.done.wait()
+	assert handle.state.stopped
+	handle.cancel()!
+}
+
+fn send_observe_replies(mut socket net.UdpConn) ! {
+	mut buf := [1500]u8{}
+	n, addr := socket.read(mut buf)!
+	req := decode(buf[..n])!
+	for i, seq in [10, 9, 11, 11, 10, -1] {
+		mut reply := response(code_content, if seq == -1 {
+			'done'.bytes()
+		} else {
+			seq.str().bytes()
+		}, none)
+		reply.msg_type = if i == 0 { .ack } else { .non }
+		reply.token = req.token
+		reply.message_id = req.message_id + u16(i)
+		if seq >= 0 { reply.set_option(uint_option(opt_observe, u32(seq))) }
+		socket.write_to(addr, reply.encode()!)!
+	}
+}
+
+fn test_failed_deregistration_finishes_observation() ! {
+	mut ts := start_observe_server()!
+	mut client := new_client(ts.address, timeout: time.second)!
+	defer {
+		client.close() or {}
+		ts.stop()
+	}
+	handle := client.observe('/temp', fn (_ Message) {})!
+	// An invalid token forces encoding to fail before a datagram can be sent.
+	mut invalid := ObserveHandle{
+		...handle
+		token: []u8{len: 9}
+	}
+	invalid.cancel() or {
+		assert invalid.state.stopped
+		assert invalid.state.conn.sock.address() == none
+		invalid.cancel()!
+		return
+	}
+	assert false
+}
