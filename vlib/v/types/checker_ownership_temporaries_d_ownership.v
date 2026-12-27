@@ -1056,6 +1056,10 @@ fn (tc &TypeChecker) ownership_independent_builtin_call(name string, typ u32) bo
 	if name in ['array.join', '[]string.join'] {
 		return tc.ownership_fn_declared_in_builtin('[]string.join')
 	}
+	// `[]u8.bytestr` copies the bytes into a new string.
+	if name in ['array.bytestr', '[]u8.bytestr'] {
+		return tc.ownership_fn_declared_in_builtin('[]u8.bytestr')
+	}
 	module_name := if name in ['string.clone', 'string.clone_static', 'string.repeat', 'string.+',
 		'string.plus', 'string_plus_many', 'string.to_upper', 'string.to_lower', 'string.to_upper_ascii',
 		'string.to_lower_ascii'] || name in ownership_copying_string_methods {
@@ -1312,6 +1316,12 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 				// A clone allocates its own copy of the receiver's storage, so the
 				// result is independent even when the return analysis cannot follow
 				// the builtin clone body (#34981).
+				return true
+			}
+			// `names.map(it.clone())` makes a new array. Each element is a new value or a copy.
+			if typ is Array && tc.ownership_expr_is_owned_map_call(id)
+				&& (ownership_type_has_no_storage(*typ.elem_type)
+					|| tc.ownership_copy_can_be_dropped(*typ.elem_type)) {
 				return true
 			}
 			if visiting.len == 0 {
