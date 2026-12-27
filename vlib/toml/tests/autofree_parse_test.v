@@ -30,3 +30,12 @@ fn test_parse_file() {
 	doc := toml.parse_file(path)!
 	assert doc.value('web.port').int() == 9009
 }
+
+// see https://github.com/vlang/v/issues/36467
+fn test_parse_array_of_tables() {
+	doc := toml.parse_text('name = "x"\n\n[[server]]\nhost = "a"\nport = 1\n\n[[server]]\nhost = "b"\nport = 2\n')!
+	assert doc.value('name').string() == 'x'
+	assert doc.value('server[0].host').string() == 'a'
+	assert doc.value('server[1].host').string() == 'b'
+	assert doc.value('server[1].port').int() == 2
+}
