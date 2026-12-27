@@ -2065,6 +2065,61 @@ fn bounds() {
 	}
 }
 
+fn test_struct_array_copies_on_call_results() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+type Draft = Item
+struct Source {
+	id int
+}
+fn (items []Draft) clone() []Item { return []Item{} }
+fn (items []Draft) reverse() []Item { return []Item{} }
+fn entries(x int) []Item { return [Item{x}] }
+fn drafts() []Draft { return [Draft{7}] }
+fn (s Source) items() []Item { return [Item{s.id}] }
+fn (s Source) clone() []Draft { return [Draft{s.id}] }
+fn guarded(s Source) {
+	a := entries(3)[..0].clone().reverse()
+	assert a.len == 0
+	b := s.items()[..0].reverse()
+	assert b.len == 0
+	c := drafts().clone()
+	assert c.len >= 0
+	if c.len > 0 { _ = c.first() }
+}
+fn empty() {
+	a := drafts().reverse()
+	_ = a.first()
+}
+fn nested(s Source) {
+	a := s.clone().clone()
+	_ = a.last()
+}
+fn divisor(i int) {
+	a := entries(4 / i).reverse()
+	_ = a.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('copy_results.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.function_name == 'guarded'
+			&& it.description.starts_with('assertion')) == 3
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['divisor division divisor is nonzero', 'empty array is not empty',
+			'nested array is not empty'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

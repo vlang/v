@@ -903,6 +903,9 @@ In `items.reverse().clone()`, the custom `reverse()` on `[]Draft` returns
 `[]Entry`, so the second call uses the built-in `clone()` on `[]Entry`.
 Guard the final read because the custom method can change the length.
 
+The return type of a function also selects the copy method. Here
+`load_drafts().clone()` calls the custom method on `[]Draft`.
+
 When an initializer changes a local, the verifier can still prove the length
 of a built-in copy without relying on the field values. For a spread of a
 struct array parameter, bound the input length so that the total fits in an `int`.
@@ -923,6 +926,10 @@ fn (items []Draft) reverse() []Entry {
 
 fn (items []Draft) clone() []Entry {
 	return []Entry{}
+}
+
+fn load_drafts() []Draft {
+	return [Draft{1}]
 }
 
 fn next_entry(mut entry Entry) Entry {
@@ -951,6 +958,10 @@ fn empty_slice(entries []Entry, i int) {
 
 fn main() {
 	entries := [Entry{1}, Draft{2}]
+	loaded := load_drafts().clone()
+	if loaded.len > 0 {
+		_ = loaded.first()
+	}
 	chained := entries.clone().reverse()
 	assert chained.first().id == 2
 	back := entries.reverse()

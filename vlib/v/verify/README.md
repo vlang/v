@@ -125,6 +125,8 @@ For example, `items[..].reverse()` on a `[2]Draft` uses the method on
 Chained copies use the result type of each call. For example, if a custom
 `reverse()` returns `[]Entry`, then `items.reverse().clone()` calls
 `clone()` on `[]Entry`.
+A call such as `source.items().reverse()` uses the declared array element
+type of `items()` to select the copy method.
 For immutable locals, a known struct element type still selects the copy
 method when an initializer writes to a local or the literal exceeds 16
 elements. Built-in copies preserve the length even when fields are unknown.
