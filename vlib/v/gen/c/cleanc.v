@@ -15492,7 +15492,15 @@ fn (mut g FlatGen) gen_untyped_float_expr_as_f32(id flat.NodeId, node &flat.Node
 			if !g.is_untyped_float_literal_expr(child_id) {
 				return false
 			}
-			g.write(if node.kind == .prefix { g.op_str(node.op) } else { '(' })
+			if node.kind == .prefix {
+				g.write(g.op_str(node.op))
+				child := g.a.nodes[int(child_id)]
+				if child.kind == .prefix && child.op == node.op {
+					g.write(' ')
+				}
+			} else {
+				g.write('(')
+			}
 			g.gen_expr_with_expected_type(child_id, expected)
 			if node.kind == .paren {
 				g.write(')')
@@ -30716,7 +30724,12 @@ fn (mut g FlatGen) gen_prefix_op_operand(op flat.Op, child_id flat.NodeId) {
 	if op == .amp && g.gen_string_index_address(child_id) {
 		return
 	}
+	child := g.a.nodes[int(child_id)]
 	g.write(g.op_str(op))
+	// Avoid merging - -x into --x (decrement) and + +x into ++x (increment).
+	if op in [.minus, .plus] && child.kind == .prefix && child.op == op {
+		g.write(' ')
+	}
 	if op == .minus {
 		if literal := g.negated_long_long_literal(child_id) {
 			g.write(numeric_literal_c_text(&literal))
@@ -30724,7 +30737,6 @@ fn (mut g FlatGen) gen_prefix_op_operand(op flat.Op, child_id flat.NodeId) {
 			return
 		}
 	}
-	child := g.a.nodes[int(child_id)]
 	needs_paren := child.kind in [.infix, .in_expr]
 	if needs_paren {
 		g.write('(')
