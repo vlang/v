@@ -13,3 +13,5 @@ fn main() {
 	println(rng.u64())
 }
 ```
+
+Calling `seed` discards any remaining buffered bytes from earlier draws.
