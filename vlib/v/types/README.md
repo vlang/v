@@ -347,6 +347,8 @@ Array initializer fields `len` and `cap` require integer expressions.
 
 In a two-variable `for` loop the names must differ. Both positions can use `_` to discard values.
 
+An option with a struct payload cannot be constructed from a number.
+
 Wrapping a value in an option does not convert between strings and numbers.
 Use `?int(text.int())` or `?string(number.str())`.
 

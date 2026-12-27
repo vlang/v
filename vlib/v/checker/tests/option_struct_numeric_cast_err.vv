@@ -1,0 +1,7 @@
+struct Aa {}
+
+fn main() {
+	println(?Aa(5))
+	n := 1.5
+	println(?Aa(n))
+}

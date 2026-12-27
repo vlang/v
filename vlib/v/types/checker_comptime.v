@@ -5275,6 +5275,12 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 			tc.register_synth_type(id, target)
 			return
 		}
+		if clean_payload is Struct && infix_power_type_is_numeric(actual)
+			&& !tc.type_contains_open_generic_placeholder(clean_payload) {
+			actual_name := tc.diagnostic_expr_type_name(child_id, actual)
+			tc.record_error(.assignment_mismatch, 'cannot cast `${actual_name}` to struct', id)
+			return
+		}
 		// An option wrapper does not convert between strings and numbers.
 		if clean_payload is String {
 			source := unalias_type(actual)
