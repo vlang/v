@@ -58,7 +58,8 @@ uses the same semantic-version range syntax as `v install`.
 `v remove <module>` removes a package and, inside a project, drops its entry from
 `v.mod.lock`. It refuses a module outside the modules directory, and one that was
 not installed by vpm, rather than guessing. Without a module name it refuses to
-run.
+run. If a named package is missing, it continues with the remaining packages
+and exits with status 1.
 
 ## show
 
