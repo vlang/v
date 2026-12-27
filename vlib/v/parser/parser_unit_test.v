@@ -784,6 +784,7 @@ fn test_unclosed_parenthesized_field_type() {
 		assert diags.len == 1
 		assert diags[0].message == 'expected `)` after parenthesized type'
 	}
+	parse_unit_source('struct Aa { Data [(2 + 1) * 2]u8 }')
 	parse_unit_source('struct Aa { x ?([]u64)\n cb fn () (int, string) }')
 }
 
