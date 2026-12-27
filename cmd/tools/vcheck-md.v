@@ -1038,13 +1038,31 @@ fn (mut f MDFile) autofix_example(e &VCodeExample, vfile string) ! {
 	formatted_content_lines := os.read_lines(vfile) or { return }
 	// Preserve untouched lines verbatim, including the final newline if present.
 	raw := os.read_file(f.path)!
-	lines := raw.split('\n')
-	cr := if lines[e.sline].ends_with('\r') { '\r' } else { '' }
-	mut new_lines := []string{}
-	new_lines << lines[..e.sline + 1]
-	for line in formatted_content_lines { new_lines << line + cr }
-	new_lines << lines[e.eline..]
-	f.update_examples(new_lines.join('\n'))!
+	mut pos := 0
+	mut start := 0
+	mut newline := ''
+	for i in 0 .. e.eline {
+		pos += f.lines[i].len
+		if pos >= raw.len || raw[pos] !in [`\r`, `\n`] {
+			return error('Markdown line boundaries changed')
+		}
+		end := if raw[pos] == `\r` && pos + 1 < raw.len && raw[pos + 1] == `\n` {
+			pos + 2
+		} else {
+			pos + 1
+		}
+		if i == e.sline {
+			newline = raw[pos..end]
+			start = end
+		}
+		pos = end
+	}
+	replacement := if formatted_content_lines.len == 0 {
+		''
+	} else {
+		formatted_content_lines.join(newline) + newline
+	}
+	f.update_examples(raw[..start] + replacement + raw[pos..])!
 	os.rm(vfile) or {}
 	f.examples = f.examples.filter(it.sline >= e.sline)
 	return ExampleWasRewritten{}
