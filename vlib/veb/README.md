@@ -527,9 +527,9 @@ the body, so it does not lower the memory that a request can use:
 app.route_use('/api/profile', veb.body_limit[Context](100 * 1024))
 ```
 
-### Streaming HTTPS request bodies
+### Streaming request bodies
 
-An HTTPS application can opt individual HTTP/1.1 requests into streaming by implementing
+A veb application can opt individual HTTP/1.1 requests into streaming by implementing
 `wants_stream_request_body(req &http.Request) bool`. The hook runs after the request head is
 parsed and before the body is read. A matching handler gets decoded body bytes from
 `ctx.request_body_reader()` instead of `ctx.req.data`, `ctx.form`, or `ctx.files`.
@@ -587,6 +587,12 @@ veb sends the interim response when the handler first attempts to read. The stre
 `io.Eof` at the body boundary and an error if the client disconnects earlier. veb closes the
 connection after the final response, including when the handler stops early. Connection
 takeover is unavailable for a streamed request.
+
+Streaming is available with HTTPS and with the plain HTTP epoll (Linux) and kqueue (BSD and
+macOS) backends. The plain HTTP reactor hands each selected connection to a dedicated worker
+so a slow upload does not stall unrelated requests. Up to 16 plain HTTP streams can be active
+per server. Additional streams receive `503 Service Unavailable` while ordinary requests
+continue to use the reactor. The Windows IOCP backend continues to buffer plain HTTP bodies.
 
 ### Host
 

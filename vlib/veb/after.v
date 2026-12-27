@@ -56,6 +56,9 @@ pub fn (mut ctx Context) after(ms int, cb AfterCallback, arg u64) Result {
 // here only costs performance, never correctness: the inline fallback answers
 // with the same response and timing, on the caller's thread.
 fn (ctx &Context) has_live_transport() bool {
+	if ctx.body_stream != nil {
+		return false
+	}
 	if ctx.conn != nil {
 		return true
 	}

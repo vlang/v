@@ -2,7 +2,6 @@ module veb
 
 import io
 import net.http
-import net.ssl
 
 interface StreamRequestBodyApp {
 	wants_stream_request_body(req &http.Request) bool
@@ -16,12 +15,12 @@ fn (_ RequestBodyExpectationError) msg() string {
 	return 'unsupported request body expectation'
 }
 
-// RequestBodyReader reads a streamed HTTPS request body during request dispatch.
+// RequestBodyReader reads a streamed HTTP request body during request dispatch.
 // It reports io.Eof only after the complete body and any chunk trailers have arrived.
 @[heap]
 pub struct RequestBodyReader {
 	reader  &io.BufferedReader
-	conn    &ssl.SSLConn
+	writer  io.Writer
 	limit   int
 	chunked bool
 mut:
@@ -35,17 +34,16 @@ mut:
 }
 
 // request_body_reader returns the streaming body selected by the application's
-// wants_stream_request_body hook for an HTTPS request. Read it synchronously
+// wants_stream_request_body hook. Read it synchronously
 // during dispatch. veb closes the connection after responding to a streamed request.
 pub fn (ctx &Context) request_body_reader() ?&RequestBodyReader {
-	takeover := ctx.tls_takeover or { return none }
-	if !takeover.available || takeover.body == nil {
+	if ctx.body_stream == nil || !ctx.body_stream.active {
 		return none
 	}
-	return takeover.body
+	return ctx.body_stream
 }
 
-fn new_request_body_reader(reader &io.BufferedReader, conn &ssl.SSLConn, header http.Header, limit int) !&RequestBodyReader {
+fn new_request_body_reader(reader &io.BufferedReader, mut writer io.Writer, header http.Header, limit int) !&RequestBodyReader {
 	length := request_content_length(header)!
 	encoding := header.values(.transfer_encoding)
 	if encoding.len > 0 && (encoding.len != 1 || encoding[0].trim_space().to_lower() != 'chunked') {
@@ -61,7 +59,7 @@ fn new_request_body_reader(reader &io.BufferedReader, conn &ssl.SSLConn, header 
 	chunked := encoding.len != 0
 	return &RequestBodyReader{
 		reader:           reader
-		conn:             conn
+		writer:           writer
 		limit:            limit
 		chunked:          chunked
 		remaining:        length
@@ -98,8 +96,8 @@ pub fn (mut stream RequestBodyReader) read(mut buf []u8) !int {
 
 fn (mut stream RequestBodyReader) read_body(mut buf []u8) !int {
 	if stream.continue_pending {
-		mut conn := stream.conn
-		conn.write_string('HTTP/1.1 100 Continue\r\n\r\n')!
+		mut writer := stream.writer
+		writer.write('HTTP/1.1 100 Continue\r\n\r\n'.bytes())!
 		stream.continue_pending = false
 	}
 	mut reader := stream.reader
@@ -111,7 +109,8 @@ fn (mut stream RequestBodyReader) read_body(mut buf []u8) !int {
 				return error('invalid chunk delimiter')
 			}
 		}
-		size := parse_request_chunk_size(reader.read_line(max_len: 8192)!)!
+		size_line := read_stream_chunk_line(mut reader, 8192)!
+		size := parse_request_chunk_size(size_line)!
 		if size == 0 {
 			read_request_body_trailers(mut reader)!
 			stream.complete = true
@@ -136,10 +135,24 @@ fn (mut stream RequestBodyReader) read_body(mut buf []u8) !int {
 	return n
 }
 
+fn write_request_stream_error(mut writer io.Writer, err IError) {
+	mut response := request_read_error_response(err)
+	response.header.set(.connection, 'close')
+	writer.write(response.bytes()) or {}
+}
+
+fn read_stream_chunk_line(mut reader io.BufferedReader, limit int) !string {
+	line := reader.read_line(delim: `\r`, max_len: if limit > 2 { limit - 2 } else { 1 })!
+	if line.len + 2 > limit || reader.read_byte()! != `\n` || line.contains('\n') {
+		return error('invalid request body chunk line')
+	}
+	return line
+}
+
 fn read_request_body_trailers(mut reader io.BufferedReader) ! {
 	mut remaining := 8192
 	for remaining >= 2 {
-		line := reader.read_line(max_len: if remaining > 2 { remaining - 2 } else { 1 })!
+		line := read_stream_chunk_line(mut reader, remaining)!
 		if line == '' {
 			return
 		}

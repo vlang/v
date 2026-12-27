@@ -43,6 +43,9 @@ pub:
 	timeout_in_seconds      int = 30
 	user_data               voidptr
 mut:
+	stream_request  StreamRequestCheck             = nil
+	stream_handler  StreamRequestHandler           = nil
+	active_streams  &stdatomic.AtomicVal[int]      = stdatomic.new_atomic(0)
 	listen_fds      []int                          = []int{len: max_thread_pool_size, cap: max_thread_pool_size, init: -1}
 	epoll_fds       []int                          = []int{len: max_thread_pool_size, cap: max_thread_pool_size, init: -1}
 	threads         []thread                       = []thread{len: max_thread_pool_size, cap: max_thread_pool_size}
@@ -63,6 +66,9 @@ pub fn new_server(config ServerConfig) !&Server {
 	if config.max_request_body_size < 0 {
 		return error('max_request_body_size must not be negative')
 	}
+	if (config.stream_request == nil) != (config.stream_handler == nil) {
+		return error('set both stream_request and stream_handler to enable streaming')
+	}
 	has_handler := config.handler != unsafe { nil }
 	has_append := config.append_handler != unsafe { nil }
 	if !has_handler && !has_append {
@@ -82,6 +88,8 @@ pub fn new_server(config ServerConfig) !&Server {
 		request_handler:         config.handler
 		append_handler:          config.append_handler
 		make_state:              config.make_state
+		stream_request:          config.stream_request
+		stream_handler:          config.stream_handler
 		running:                 stdatomic.new_atomic(false)
 		shutting_down:           stdatomic.new_atomic(false)
 		stopped:                 stdatomic.new_atomic(true)
@@ -601,6 +609,29 @@ fn open_deferred_file(mut cs ConnState, file_path string) {
 	cs.file_remaining = i64(st.st_size)
 }
 
+fn handoff_stream_request(mut w Worker, fd int, mut cs ConnState, pos int) bool {
+	compact_read_buf(mut cs, pos)
+	if has_pending_response(cs) {
+		// Earlier pipeline responses must reach the wire before the worker writes.
+		mark_active(mut w, mut cs)
+		match flush_batch(mut w, fd, mut cs) {
+			.closed { return false }
+			.blocked { return true }
+			.drained {}
+		}
+	}
+	stream_fd := w.server.reserve_stream_socket(fd) or {
+		cs.write_buf << stream_request_busy_response
+		cs.should_close = true
+		mark_active(mut w, mut cs)
+		return flush_batch(mut w, fd, mut cs) != .closed
+	}
+	received := cs.read_buf.clone()
+	close_conn(mut w, fd)
+	spawn w.server.serve_stream_request(stream_fd, received)
+	return false
+}
+
 // drain_requests answers every complete request currently buffered in read_buf,
 // appending each response to write_buf so the whole burst goes out in one send.
 // Returns false if the connection was closed (the caller must not touch it).
@@ -612,7 +643,11 @@ fn drain_requests(mut w Worker, fd int, mut cs ConnState) bool {
 	max_header := w.server.max_request_buffer_size
 	max_body := w.server.max_request_body_size
 	for pos < cs.read_buf.len {
-		total := frame_request_length_lim_idx(buf_view(cs.read_buf, pos, cs.read_buf.len - pos), max_header, max_body)
+		pending := buf_view(cs.read_buf, pos, cs.read_buf.len - pos)
+		if w.server.selected_stream_head(pending) > 0 {
+			return handoff_stream_request(mut w, fd, mut cs, pos)
+		}
+		total := frame_request_length_lim_idx(pending, max_header, max_body)
 		if total == -1 {
 			break // incomplete — wait for more bytes
 		}
@@ -1079,10 +1114,8 @@ fn process_events(server &Server, epoll_fd int, listen_fd int) {
 				continue
 			}
 			if ev & u32(C.EPOLLHUP | C.EPOLLERR) != 0 {
-				if fd > 0 {
-					has_pending := fd < w.conns.len && unsafe { w.conns[fd] != nil }
-						&& has_pending_response(w.conns[fd])
-					if !has_pending {
+				if fd > 0 && fd < w.conns.len && unsafe { w.conns[fd] != nil } {
+					if !has_pending_response(w.conns[fd]) {
 						C.send(fd, status_444_response.data, status_444_response.len, C.MSG_NOSIGNAL)
 					}
 					close_conn(mut w, fd)

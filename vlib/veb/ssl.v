@@ -133,9 +133,9 @@ fn handle_ssl_connection[A, X](mut ssl_conn ssl.SSLConn, params &SslRequestParam
 		$if A is StreamRequestBodyApp {
 			app := unsafe { &A(params.global_app) }
 			if req.version == .v1_1 && app.wants_stream_request_body(&req) {
-				body = new_request_body_reader(reader, &ssl_conn, req.header,
+				body = new_request_body_reader(reader, mut ssl_conn, req.header,
 					params.max_request_body_size) or {
-					write_ssl_response(mut ssl_conn, request_read_error_response(err)) or {}
+					write_request_stream_error(mut ssl_conn, err)
 					return
 				}
 			}
@@ -157,7 +157,7 @@ fn handle_ssl_connection[A, X](mut ssl_conn ssl.SSLConn, params &SslRequestParam
 		if body != nil {
 			body.active = false
 			if failure := body.failure {
-				write_ssl_response(mut ssl_conn, request_read_error_response(failure)) or {}
+				write_request_stream_error(mut ssl_conn, failure)
 				return
 			}
 		}
@@ -175,7 +175,7 @@ fn handle_ssl_connection[A, X](mut ssl_conn ssl.SSLConn, params &SslRequestParam
 		if body != nil {
 			ctx.res.header.set(.connection, 'close')
 		}
-		write_ssl_context_response(mut ssl_conn, ctx) or {
+		write_context_response(mut ssl_conn, ctx) or {
 			eprintln('[veb] error sending HTTPS response: ${err}')
 			return
 		}
@@ -186,16 +186,16 @@ fn handle_ssl_connection[A, X](mut ssl_conn ssl.SSLConn, params &SslRequestParam
 	}
 }
 
-fn write_ssl_context_response(mut ssl_conn ssl.SSLConn, completed_context &Context) ! {
+fn write_context_response(mut conn io.Writer, completed_context &Context) ! {
 	if !completed_context.done && completed_context.return_type == .normal {
 		return error('context did not send a response')
 	}
 	match completed_context.return_type {
 		.normal {
-			write_ssl_response(mut ssl_conn, completed_context.res)!
+			conn.write(completed_context.res.bytes())!
 		}
 		.file {
-			write_ssl_response(mut ssl_conn, completed_context.res)!
+			conn.write(completed_context.res.bytes())!
 			if completed_context.return_file == '' {
 				return error('missing file response path')
 			}
@@ -214,7 +214,7 @@ fn write_ssl_context_response(mut ssl_conn ssl.SSLConn, completed_context &Conte
 				if n <= 0 {
 					break
 				}
-				ssl_conn.write(buf[..n])!
+				conn.write(buf[..n])!
 			}
 		}
 	}

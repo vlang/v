@@ -423,8 +423,8 @@ fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams, takeover
 	query := parse_query_from_url(url)
 	mut form := map[string]string{}
 	mut files := map[string][]http.FileData{}
-	streamed := if connection := takeover { connection.body != nil } else { false }
-	if !streamed {
+	body_stream := if connection := takeover { connection.body } else { unsafe { nil } }
+	if body_stream == nil {
 		form, files = parse_form_from_request(req) or {
 			eprintln('[veb] error parsing form: ${err.msg()}')
 			return none
@@ -439,6 +439,7 @@ fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams, takeover
 		form:           form
 		files:          files
 		tls_takeover:   takeover
+		body_stream:    body_stream
 	}
 	ctx.client_wants_to_close = request_has_connection_close(req)
 	mut user_context := X{

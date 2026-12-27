@@ -219,7 +219,10 @@ fn (mut c Conn) free_request_arena() {
 
 pub struct Server {
 pub mut:
-	family                  net.AddrFamily = .ip6
+	stream_request          StreamRequestCheck        = nil
+	stream_handler          StreamRequestHandler      = nil
+	active_streams          &stdatomic.AtomicVal[int] = stdatomic.new_atomic(0)
+	family                  net.AddrFamily            = .ip6
 	host                    string
 	port                    int
 	max_request_buffer_size int = 8192
@@ -248,6 +251,9 @@ pub fn new_server(config ServerConfig) !&Server {
 	if config.max_request_body_size < 0 {
 		return error('max_request_body_size must not be negative')
 	}
+	if (config.stream_request == nil) != (config.stream_handler == nil) {
+		return error('set both stream_request and stream_handler to enable streaming')
+	}
 	has_handler := config.handler != unsafe { nil }
 	has_append := config.append_handler != unsafe { nil }
 	if !has_handler && !has_append {
@@ -267,6 +273,8 @@ pub fn new_server(config ServerConfig) !&Server {
 		request_handler:         config.handler
 		append_handler:          config.append_handler
 		make_state:              config.make_state
+		stream_request:          config.stream_request
+		stream_handler:          config.stream_handler
 		running:                 stdatomic.new_atomic(false)
 		shutting_down:           stdatomic.new_atomic(false)
 		stopped:                 stdatomic.new_atomic(true)
@@ -626,6 +634,16 @@ fn send_terminal_response(server &Server, kq int, c_ptr voidptr, response []u8, 
 	complete_response(server, kq, c_ptr, mut clients, false)
 }
 
+fn handoff_stream_request(server &Server, kq int, c_ptr voidptr, received []u8, mut clients map[int]voidptr) {
+	c := unsafe { &Conn(c_ptr) }
+	stream_fd := server.reserve_stream_socket(c.fd) or {
+		send_terminal_response(server, kq, c_ptr, stream_request_busy_response, mut clients)
+		return
+	}
+	close_conn(server, kq, c_ptr, mut clients)
+	spawn server.serve_stream_request(stream_fd, received)
+}
+
 fn dispatch_buffered_request(server &Server, kq int, c_ptr voidptr, mut clients map[int]voidptr) {
 	mut c := unsafe { &Conn(c_ptr) }
 	if c.request_active {
@@ -640,6 +658,10 @@ fn dispatch_buffered_request(server &Server, kq int, c_ptr voidptr, mut clients 
 		return
 	}
 	full_data := c.get_full_request_data()
+	if server.selected_stream_head(full_data) > 0 {
+		handoff_stream_request(server, kq, c_ptr, full_data, mut clients)
+		return
+	}
 	frame_total := frame_request_length_lim_idx(full_data, server.max_request_buffer_size, server.max_request_body_size)
 	if frame_total == -1 {
 		if c.read_eof {
@@ -669,6 +691,7 @@ fn handle_read(server &Server, kq int, c_ptr voidptr, mut clients map[int]voidpt
 		return
 	}
 	previous_total := c.total_read_len()
+	mut check_stream := server.stream_request != nil
 
 	// Drain the socket for this kqueue notification. EV_CLEAR only rearms once
 	// all readable data has been consumed.
@@ -705,6 +728,17 @@ fn handle_read(server &Server, kq int, c_ptr voidptr, mut clients map[int]voidpt
 				break
 			}
 			c.read_extra << tmp[..int(n)]
+		}
+		if check_stream {
+			// Check before draining the remaining socket bytes. A selected body
+			// is pulled by its handler, including when the sender never pauses.
+			received := c.get_full_request_data()
+			decision := server.selected_stream_head(received)
+			if decision > 0 {
+				handoff_stream_request(server, kq, c_ptr, received, mut clients)
+				return
+			}
+			check_stream = decision < 0
 		}
 	}
 
