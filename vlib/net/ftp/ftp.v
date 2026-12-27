@@ -25,8 +25,9 @@ const specify_password = 331
 const logged_in = 230
 const login_first = 503
 const anonymous = 530
+const path_created = 257
+const data_connection_open = 125
 const open_data_connection = 150
-const close_data_connection = 226
 const command_ok = 200
 const file_action_ok = 250
 const denied = 550
@@ -45,7 +46,12 @@ fn (mut dtp DTP) read() ![]u8 {
 	mut data := []u8{}
 	mut buf := []u8{len: 1024}
 	for {
-		len := dtp.reader.read(mut buf) or { break }
+		len := dtp.reader.read(mut buf) or {
+			if err is io.Eof {
+				break
+			}
+			return err
+		}
 		if len == 0 {
 			break
 		}
@@ -56,7 +62,9 @@ fn (mut dtp DTP) read() ![]u8 {
 
 fn (mut dtp DTP) close() {
 	if dtp.conn != nil {
-		dtp.conn.close() or { panic(err) }
+		dtp.conn.close() or {}
+		// Clear the optional socket pointer so deferred cleanup can safely run again.
+		dtp.conn = unsafe { nil }
 	}
 }
 
@@ -156,15 +164,25 @@ pub fn (mut zftp FTP) close() ! {
 	}
 }
 
-// pwd returns the current working directory on the remote host for the logged in user.
+// pwd returns the current working directory or an error for a failed or malformed reply.
 pub fn (mut zftp FTP) pwd() !string {
 	zftp.write('PWD')!
-	_, data := zftp.read()!
-	spl := data.split('"') // "
-	if spl.len >= 2 {
-		return spl[1]
+	code, data := zftp.read()!
+	if code != path_created || !data.starts_with('257 "') {
+		return error('PWD failed: ${data}')
 	}
-	return data
+	// RFC 959 doubles quotes within the path.
+	for i := 5; i < data.len; i++ {
+		if data[i] != `"` {
+			continue
+		}
+		if i + 1 < data.len && data[i + 1] == `"` {
+			i++
+			continue
+		}
+		return data[5..i].replace('""', '"')
+	}
+	return error('PWD returned an unterminated path')
 }
 
 // cd changes the current working directory to the specified remote directory `dir`.
@@ -222,57 +240,41 @@ fn (mut zftp FTP) pasv() !&DTP {
 	return dtp
 }
 
-// dir returns a list of the files in the current working directory.
-pub fn (mut zftp FTP) dir() ![]string {
-	mut dtp := zftp.pasv() or { return error('Cannot establish data connection') }
-	zftp.write('LIST')!
-	code, _ := zftp.read()!
-	if code == denied {
-		return error('`LIST` denied')
+fn (mut zftp FTP) transfer(mode string, command string) ![]u8 {
+	zftp.write('TYPE ${mode}')!
+	type_code, type_reply := zftp.read()!
+	if type_code != command_ok {
+		return error('TYPE ${mode} failed: ${type_reply}')
 	}
-	if code != open_data_connection {
-		return error('Data channel empty')
+	mut dtp := zftp.pasv()!
+	defer { dtp.close() }
+	zftp.write(command)!
+	code, reply := zftp.read()!
+	if code != data_connection_open && code != open_data_connection {
+		return error('Transfer rejected: ${reply}')
 	}
-	list_dir := dtp.read()!
-	result, _ := zftp.read()!
-	if result != close_data_connection {
-		println('`LIST` not ok')
+	data := dtp.read() or {
+		// Let the server finish the transfer before the next control command.
+		dtp.close()
+		zftp.read() or {}
+		return err
 	}
-	dtp.close()
-	mut dir := []string{}
-	sdir := list_dir.bytestr()
-	for lfile in sdir.split('\n') {
-		if lfile.len > 56 {
-			dir << lfile#[56..lfile.len - 1]
-			continue
-		}
-		if lfile.len > 1 {
-			trimmed := lfile.after(':')
-			dir << trimmed#[3..trimmed.len - 1]
-		}
+	result, final_reply := zftp.read()!
+	if result != complete && result != file_action_ok {
+		return error('Transfer failed: ${final_reply}')
 	}
-	return dir
+	return data
 }
 
-// get retrieves `file` from the remote host.
-// Malformed passive-mode host or port fields return an error before a data connection is opened.
+// dir returns names from the server's NLST listing of the current directory.
+pub fn (mut zftp FTP) dir() ![]string {
+	data := zftp.transfer('A', 'NLST')!
+	return data.bytestr().split_into_lines().filter(it.len > 0)
+}
+
+// get retrieves `file` in binary mode without translating line endings.
 pub fn (mut zftp FTP) get(file string) ![]u8 {
-	mut dtp := zftp.pasv() or { return error('Cannot stablish data connection') }
-	zftp.write('RETR ${file}')!
-	code, _ := zftp.read()!
-	if code == denied {
-		return error('Permission denied')
-	}
-	if code != open_data_connection {
-		return error('Data connection not ready')
-	}
-	blob := dtp.read()!
-	result, _ := zftp.read()!
-	if result != complete {
-		return error('`RETR` not ok')
-	}
-	dtp.close()
-	return blob
+	return zftp.transfer('I', 'RETR ${file}')
 }
 
 fn is_dtp_message_valid(msg string) bool {
