@@ -4,6 +4,10 @@
 Distinguished Encoding Rules (DER) encoding and decoding.
 
 `decode` and `decode_with_options` consume exactly one element and reject trailing bytes.
+`UtcTime.into_utctime()` uses the fixed year range 1950–2049. Years 50–99 map to 1950–1999
+and 00–49 map to 2000–2049.
+`IA5String` and the supported `GeneralString` subset accept all seven-bit ASCII values,
+including control characters and DEL.
 `GeneralizedTime` currently accepts the `YYYYMMDDhhmmssZ` form, with `Z` terminating the value.
 Decoding limits nested `SEQUENCE` and `SET` values to 128 levels. Deeper input returns an error.
 These containers are decoded with an explicit stack, including on fixed-size goroutine stacks.
