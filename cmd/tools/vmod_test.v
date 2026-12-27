@@ -497,7 +497,8 @@ fn test_v_mod_why_visits_symlinked_directories_once() ! {
 	$if !windows {
 		prepare_fixture()!
 		src := os.join_path(tfolder, 'app', 'src')
-		write_file(os.join_path(src, 'main.v'), 'module main\nimport orphan\n')!
+		write_file(os.join_path(src, 'main.txt'), 'module main\nimport orphan\n')!
+		os.symlink('main.txt', os.join_path(src, 'main.v'))!
 		link := os.join_path(src, 'again')
 		os.symlink(src, link)!
 		defer { os.rm(link) or {} }
