@@ -280,33 +280,64 @@ fn test_config_update() {
 }
 
 fn test_error_handling() {
-	// Test close error handling
-	mut test_conns := []&ConnectionPoolable{}
-	factory := create_mock_factory(mut test_conns, true, 0)
-	mut p := new_connection_pool(factory, ConnectionPoolConfig{})!
-	defer {
-		p.close()
+	factory := fn () !&ConnectionPoolable {
+		return &MockConn{ healthy: true, reset_flag: true }
 	}
-
-	// default configuration has 5 idle_conns
-	assert p.stats().idle_conns == 5
-
-	// Bug Fix Needed! msvc generated wrong code for `mut conn := p.get()! as MockConn`
-	mut connx := p.get()!
-	mut conn := connx as MockConn
+	mut p := new_connection_pool(factory, min_idle_conns: 0)!
+	defer { p.close() }
+	lease := p.get()!
 	assert p.stats().active_conns == 1
-	// it depend on `background_maintenance` thread to keep 5 idle_conns
-	assert p.stats().idle_conns >= 4
-	conn.close_flag = true
-	p.put(conn) or { assert err.msg().contains('simulated close error') }
-	assert p.stats().active_conns == 0
-	// it depend on `background_maintenance` thread to keep 5 idle_conns
-	assert p.stats().idle_conns >= 4
 
-	// Test reset error handling
-	conn.reset_flag = true
-	p.put(conn) or { assert err.msg().contains('reset') }
+	// A failed close of an unmanaged connection cannot release another lease.
+	unmanaged := &MockConn{ close_flag: true }
+	if _ := p.put(unmanaged) {
+		assert false, 'expected close failure'
+	} else {
+		assert err.msg() == 'simulated close error'
+	}
+	assert p.stats().active_conns == 1
+
+	// Return the exact interface acquired by get, so the managed reset runs.
+	if _ := p.put(lease) {
+		assert false, 'expected reset failure'
+	} else {
+		assert err.msg() == 'simulated reset error'
+	}
 	assert p.stats().active_conns == 0
-	// it depend on `background_maintenance` thread to keep 5 idle_conns
-	assert p.stats().idle_conns >= 4
+	assert p.stats().total_conns == 0
+}
+
+fn test_get_timeout_limits_creation_retries() {
+	mut created := []&ConnectionPoolable{}
+	factory := create_mock_factory(mut created, true, 1)
+	mut p := new_connection_pool(factory, ConnectionPoolConfig{
+		min_idle_conns:   0
+		get_timeout:      20 * time.millisecond
+		retry_base_delay: time.second
+	})!
+	defer { p.close() }
+	sw := time.new_stopwatch()
+	if _ := p.get() {
+		assert false, 'the second attempt would be past the deadline'
+	} else {
+		assert err.msg() == 'Connection acquisition timeout'
+	}
+	assert sw.elapsed() < time.second
+	assert created.len == 0
+	assert p.stats().creation_errors == 1
+	conn := p.get()!
+	p.put(conn)!
+}
+
+fn test_expired_creation_deadline_skips_factory() {
+	mut created := []&ConnectionPoolable{}
+	factory := create_mock_factory(mut created, true, 0)
+	mut p := new_connection_pool(factory, min_idle_conns: 0)!
+	defer { p.close() }
+	if _ := p.create_conn_with_retry(time.utc().add(-time.second)) {
+		assert false
+	} else {
+		assert err.msg() == 'Connection acquisition timeout'
+	}
+	assert created.len == 0
 }
