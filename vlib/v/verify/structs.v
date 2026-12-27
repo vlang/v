@@ -713,6 +713,11 @@ fn (mut g Generator) field_initializer(id flat.NodeId, field StructField, snapsh
 }
 
 fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
+	mut ignored := []ArrayFieldLength{}
+	return g.struct_literal_with_lengths(node, mut state, mut ignored)
+}
+
+fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, mut state State, mut array_lengths []ArrayFieldLength) !Value {
 	name := g.record_type(node, node.value_text())
 	if name == '' && node.op == .none {
 		return g.unmodeled_struct_literal(node, mut state)
@@ -769,7 +774,13 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 		}
 		field := layout[field_name] or { return g.failure(init, 'unknown struct field `${field_name}`') }
 		if field.typ == .opaque {
-			g.forget_value(g.a.child(init, 0), mut state)!
+			// The field copies the array header. Its elements can still be
+			// written through either name, so keep the normal escape handling.
+			array := g.forgotten_value(g.a.child(init, 0), mut state)!
+			if !runs_code && !active && field.type_text.starts_with('[]') && array.typ == .array
+				&& array.fixed_length < 0 && array.length != '' {
+				array_lengths << ArrayFieldLength{ name: field_name, length: array.length }
+			}
 			initialized[field_name] = true
 			values << Value{ typ: .opaque }
 			continue

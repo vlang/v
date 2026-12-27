@@ -89,7 +89,7 @@ fn (g &Generator) check_local_effect(node &flat.Node) ! {
 	}
 }
 
-fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
+fn (mut g Generator) assignment_value(node &flat.Node, mut state State, mut array_lengths []ArrayFieldLength) !Value {
 	id := g.a.child(node, 1)
 	expr := g.a.node(id)
 	if node.kind == .decl_assign {
@@ -117,6 +117,9 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 				return g.unmodeled_channel(expr, mut state)
 			}
 			return g.new_channel(expr)
+		}
+		if expr.kind == .struct_init && !expr.is_mut {
+			return g.struct_literal_with_lengths(expr, mut state, mut array_lengths)
 		}
 		if expr.kind == .spawn_expr {
 			if !g.is_modeled_worker(expr, state) { return g.spawned_value(expr, mut state) }
