@@ -813,6 +813,100 @@ pub fn zero() f64 {
 	}
 }
 
+fn test_local_struct_array_reads() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Point {
+mut:
+	x int
+}
+struct Entry {
+	p Point
+	name string
+	data [2]int
+}
+fn select_entry(a Entry, b Entry, i u64) {
+	items := [a, b]
+	assert items.first().p.x == a.p.x
+	assert items.last().data[1] == b.data[1]
+	if i < 2 {
+		entry := items[i]
+		if i == 0 {
+			assert entry == a
+		} else {
+			assert entry == b
+		}
+	}
+}
+fn copies() {
+	mut a := Point{1}
+	items := [a, Point{2}]!
+	a.x = 3
+	mut b := items[0]
+	b.x = 4
+	assert items.first().x == 1
+	assert items.last().x == 2
+	assert items[0].x != b.x
+}
+fn found(a Point, b Point, c Point) {
+	items := [a, b, a]
+	assert items[items.index(b)] == b
+	if c in items {
+		assert items[items.last_index(c)].x == c.x
+	}
+}'
+	for bits in [32, 64] {
+		program := generate_partial('reads.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 9
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_local_struct_array_read_counterexamples() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Point {
+mut:
+	x int
+}
+fn missing(a Point, b Point) {
+	items := [a]
+	_ = items[items.index(b)].x
+}
+fn unguarded(i int) {
+	items := [Point{1}, Point{2}]!
+	_ = items[i].x
+}
+fn wrong(i int) {
+	items := [Point{1}, Point{2}]
+	if i >= 0 && i < 2 { assert items[i].x == 1 }
+}
+fn escaped() {
+	items := [Point{1}]
+	mut ptr := unsafe { &items[0] }
+	ptr.x = 2
+	assert items.last().x == 1
+}
+fn (a []Point) first() Point { return Point{42} }
+fn overridden() {
+	items := [Point{1}]
+	assert items.first().x == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('unsafe_reads.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved { failures << goal.function_name }
+		}
+		failures.sort()
+		assert failures == ['escaped', 'missing', 'overridden', 'unguarded', 'wrong'], failures.str()
+	}
+}
+
 fn test_array_first_and_last() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn dynamic(a []int) {

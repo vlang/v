@@ -1416,6 +1416,11 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 		nonempty := '(bvugt ${value.length} ${g.zero_term(.integer)})'
 		g.safety(node, 'array is not empty', nonempty, mut state)
 		state.path = g.path_and(state.path, nonempty)
+		if items := g.local_records(receiver, state) {
+			if !g.array_overrides_method(method) {
+				return if method == 'first' { items[0] } else { items.last() }
+			}
+		}
 		// Keep the abstract call for elements whose copy can run user code.
 		if value.element_type != .opaque || element_type_name(value.type_name) == 'string' {
 			index := if method == 'first' {
@@ -1449,7 +1454,7 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 			return g.array_search_call(node, receiver_id, value, method, mut state)
 		}
 		if items := g.searchable_records(receiver, g.a.child(node, 1), state) {
-			if !g.array_overrides_search(method) {
+			if !g.array_overrides_method(method) {
 				return g.search_records(node, items, g.a.child(node, 1), method, mut state)
 			}
 		}
@@ -1798,8 +1803,8 @@ fn (g &Generator) is_interface_method(name string) bool {
 }
 
 // A literal loses the declared element alias. A user method on []T or
-// [N]T can take precedence over the builtin search.
-fn (g &Generator) array_overrides_search(method string) bool {
+// [N]T can take precedence over the builtin method.
+fn (g &Generator) array_overrides_method(method string) bool {
 	for name, signature in g.signatures {
 		if name.ends_with('.${method}') && signature.parameters.len > 0
 			&& signature.parameters[0].typ.trim_left('&').starts_with('[') {

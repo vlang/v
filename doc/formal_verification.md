@@ -1792,10 +1792,14 @@ including for aliases. V can construct a later struct before the first compariso
 so the verifier checks each initializer for safety even after a guaranteed match.
 Use side-effect-free operands and an equality operator the verifier can expand.
 
-The verifier also tracks searches in immutable locals initialized with up to 16
-struct values, such as `items := [a, b, a]` or `items := [a, b, a]!`. It saves each
-value when the array is built. Changing a source variable later leaves the copy
-unchanged. For a named array, `x in items`, `x !in items` and `items.contains(x)`
+For immutable locals initialized with up to 16 struct values, such as
+`items := [a, b, a]` or `items := [a, b, a]!`, the verifier saves each value when
+the array is built. Changing a source variable later leaves the copy unchanged.
+`items[i]` checks the index and selects all fields of the same element, even
+when `i` is a function parameter. The built-in `items.first()` and `items.last()`
+check that the array is nonempty and return the corresponding saved values.
+
+For a named array, `x in items`, `x !in items` and `items.contains(x)`
 compare each element with `x` on the right, even after a match. `items.index(x)`
 and `items.last_index(x)` stop comparing at the first match from the respective
 end and return `-1` on a miss. Mutable arrays, escaped storage and comparisons

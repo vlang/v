@@ -99,7 +99,9 @@ For struct values, `x in [a, b]` and `x !in [a, b]` use the underlying struct's
 equality with `x` on the left. Comparisons stop at the first match. The verifier
 checks all struct initializers for safety because V can evaluate them first.
 For immutable local arrays initialized with up to 16 struct values, the verifier
-checks `in`, `!in`, `contains`, `index` and `last_index` using the saved elements.
+uses the saved elements for checked indexing, `first()` and `last()`, as well as
+`in`, `!in`, `contains`, `index` and `last_index`. A symbolic index selects the same
+element for every field.
 Named arrays compare the element on the left. Membership checks every element,
 while index searches stop comparing at the first match in the search direction.
 Method lookup starts at the declared alias and follows the chain to the struct.
