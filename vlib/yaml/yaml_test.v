@@ -1092,3 +1092,24 @@ fn test_double_quoted_yaml_escapes() ! {
 		}
 	}
 }
+
+fn test_plain_mapping_keys_and_values() ! {
+	doc := parse_text('a: &k name\n*k : x\nbla"keks: foo\ntext: b\n  c\nurl: https://example.com')!
+	assert doc.value('name').string() == 'x'
+	assert doc.root.as_map()['bla"keks']!.string() == 'foo'
+	assert doc.value('text').string() == 'b c'
+	assert doc.value('url').string() == 'https://example.com'
+	assert parse_text('a[bc: safe')!.root.as_map()['a[bc']!.string() == 'safe'
+	assert parse_text('- &k name\n- *k : x')!.value('[1].name').string() == 'x'
+	for bad in ['- *missing : x', 'a: b: c', '*unknown : x', 'a: &k name\nname: y\n*k : x'] {
+		if _ := parse_text(bad) {
+			assert false
+		}
+	}
+}
+
+fn test_tab_separated_sequence_entries_and_continuations() ! {
+	assert parse_text('-\ta\n-\tb')!.value('[1]').string() == 'b'
+	assert parse_text('- - a\n  -\tb')!.to_json() == '[["a","b"]]'
+	assert parse_text('- single multiline\n - sequence entry')!.value('[0]').string() == 'single multiline - sequence entry'
+}
