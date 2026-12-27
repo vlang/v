@@ -1409,3 +1409,22 @@ fn test_bloom_filter_uses_high_hash_bits() {
 	assert b.exists(7)
 	assert !b.exists(7 + 16384)
 }
+
+fn test_bst_remove_preserves_descendants_and_reuses_root() {
+	mut tree := BSTree[int]{}
+	for n in [8, 3, 10, 1, 6, 4, 14, 13] {
+		assert tree.insert(n)
+	}
+	assert !tree.remove(0)
+	assert tree.remove(8)
+	assert tree.in_order_traversal() == [1, 3, 4, 6, 10, 13, 14]
+	assert tree.remove(10)
+	assert tree.in_order_traversal() == [1, 3, 4, 6, 13, 14]
+	for n in [1, 3, 4, 6, 13, 14] {
+		assert tree.remove(n)
+	}
+	assert tree.is_empty()
+	assert !tree.remove(14)
+	assert tree.insert(14)
+	assert tree.contains(14)
+}
