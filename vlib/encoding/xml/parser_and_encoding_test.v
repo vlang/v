@@ -1280,3 +1280,28 @@ fn test_element_children_ignore_declaration_spacing() ! {
 	doc.validate()!
 	XMLDocument.from_string(doc.str())!.validate()!
 }
+
+fn test_predefined_entity_declarations_validate() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY apos "&#39;"><!ENTITY quot "&#34;"><!ENTITY gt "&#62;">]><r>&apos;</r>')!
+	doc.validate()!
+	bad := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY apos "other">]><r/>')!
+	if _ := bad.validate() {
+		assert false
+	}
+}
+
+fn test_first_entity_declaration_wins() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY x "first"><!ENTITY x "second">]><r a="&x;">&x;</r>')!
+	assert doc.root.attributes['a'] == 'first'
+	assert doc.root.children[0] as string == 'first'
+	validated := doc.validate()!
+	assert XMLDocument.from_string(validated.str())!.root == doc.root
+}
+
+fn test_double_escaped_predefined_entities() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY amp "&#38;#38;"><!ENTITY lt "&#38;#60;">]><r a="&amp;&lt;">&lt;&amp;</r>')!
+	doc.validate()!
+	assert doc.root.attributes['a'] == '&<'
+	assert doc.root.children[0] as string == '<&'
+	assert XMLDocument.from_string(doc.str())!.root == doc.root
+}

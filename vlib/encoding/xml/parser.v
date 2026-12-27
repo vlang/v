@@ -258,6 +258,14 @@ fn decode_entity_value(value string) !string {
 	return decoded.str()
 }
 
+fn (entity DTDEntity) replacement() !string {
+	value := decode_entity_value(entity.value)!
+	if entity.name in ['amp', 'lt'] && value.starts_with('&#') {
+		return decode_entity_value(value)
+	}
+	return value
+}
+
 fn parse_entity(contents string, max_value_size int) !(DTDEntity, string) {
 	// Only a closing delimiter outside the replacement text ends the declaration.
 	text := contents[entity_len..].trim_left(' \t\r\n')
@@ -1120,15 +1128,16 @@ fn xml_document_from_input(mut reader XMLInput) !XMLDocument {
 
 	// Borrow the read-only defaults until a DTD entity requires a private map.
 	mut entities := unsafe { default_entities }
-	mut owns_entities := false
+	mut declared := map[string]bool{}
 	if prolog.doctype.dtd is DocumentTypeDefinition {
 		for item in prolog.doctype.dtd.list {
 			if item is DTDEntity {
-				if !owns_entities {
+				if item.name in declared { continue }
+				if declared.len == 0 {
 					entities = default_entities.clone()
-					owns_entities = true
 				}
-				entities[item.name] = decode_entity_value(item.value)!
+				declared[item.name] = true
+				entities[item.name] = item.replacement()!
 			}
 		}
 	}
