@@ -26,6 +26,7 @@ WebAssembly, DEX. Containers and data: SQLite, ZIP, gzip, bzip2, xz, zstd, 7z,
 RAR, tar, OLE/CFB, ISO 9660, PEM. Documents and images: PDF, PNG, JPEG, GIF,
 WebP.
 
+The 64-bit universal Mach-O signature (0xCAFEBABF) identifies a universal binary directly.
 The shared `\xca\xfe\xba\xbe` magic of universal Mach-O binaries and Java class
 files is disambiguated through the big-endian architecture count: a plausible
 count (1-16) means Mach-O, anything else is treated as a Java class.

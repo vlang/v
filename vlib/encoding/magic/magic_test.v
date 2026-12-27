@@ -33,6 +33,8 @@ fn test_detect_formats() {
 	// Little-endian 64-bit and 32-bit Mach-O images.
 	assert detect_fixture('\xcf\xfa\xed\xfe') == .macho
 	assert detect_fixture('\xce\xfa\xed\xfe') == .macho
+	assert detect_fixture('\xca\xfe\xba\xbf\x00\x00\x00\x02') == .macho_fat
+	assert detect_fixture('\xca\xfe\xba\xbf') == .macho_fat
 	assert detect_fixture('\xca\xfe\xba\xbe\x00\x00\x00\x02') == .macho_fat
 	assert detect_fixture('\xca\xfe\xba\xbe\x00\x00\x00\x34') == .java_class
 	assert detect_fixture('\x00asm\x01\x00\x00\x00') == .wasm

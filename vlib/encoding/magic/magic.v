@@ -121,6 +121,9 @@ pub fn detect(data []u8) Kind {
 		|| has_at(data, 0, '\xcf\xfa\xed\xfe'.bytes()) {
 		return .macho
 	}
+	if has_at(data, 0, '\xca\xfe\xba\xbf'.bytes()) {
+		return .macho_fat
+	}
 	if has_at(data, 0, '\xca\xfe\xba\xbe'.bytes()) {
 		// The same magic is used by fat Mach-O headers (big-endian architecture
 		// count first) and Java class files (big-endian version fields first).
