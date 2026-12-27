@@ -220,6 +220,11 @@ fn test_read_write_execute_discover() ! {
 	defer {
 		server_side.close() or {}
 	}
+	assert format_lwm2m_tlv == 11542
+	for path in ['/3', '/3/0', '/3/0/1'] {
+		rejected := server_side.put(path, literal_bytes('changed'), ?u16(50))!
+		assert rejected.code == coap.code_unsupported_content_format
+	}
 	// READ an instance: TLV.
 	read := server_side.get('/3/0')!
 	assert read.code == coap.code_content

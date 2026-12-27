@@ -69,6 +69,9 @@ fn main() {
 
 ## TLV codec
 
+The TLV Content-Format number is 11542. Unsupported WRITE formats return CoAP 4.15
+without changing the object tree.
+
 `encode_tlv([]TlvEntry) []u8` and `decode_tlv(data []u8) ![]TlvEntry` implement
 the four entry types (`object_instance`, `resource_instance`,
 `multiple_resource`, `resource_with_value`), 8-bit and 16-bit ids, and the
