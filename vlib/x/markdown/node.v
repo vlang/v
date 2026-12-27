@@ -103,6 +103,9 @@ pub fn (n &Node) text_content() string {
 				return n.literal
 			}
 			mut sb := strings.new_builder(64)
+			if n.kind == .definition_term {
+				sb.write_string(n.literal)
+			}
 			for child in n.children {
 				sb.write_string(child.text_content())
 			}
