@@ -39,6 +39,13 @@ fn pair_size(n int) ?int {
 	return list.len + first.len + second.len
 }
 
+fn lookup(sizes map[int]int, n int) !int {
+	key := 'k'.repeat(n)
+	mut list := []Member{cap: 1}
+	list << Member{key, sizes[n]!}
+	return list.len + key.len
+}
+
 fn main() {
 	eprintln('BEGIN')
 	n := members(4) or { -1 }
@@ -49,6 +56,11 @@ fn main() {
 	size := pair_size(3) or { -1 }
 	eprintln('DONE')
 	assert size == -1
+	sizes := map[int]int{}
+	eprintln('LOOKUP')
+	found := lookup(sizes, 3) or { -1 }
+	eprintln('FINISH')
+	assert found == -1
 }
 "
 
@@ -67,4 +79,7 @@ fn test_autofree_drops_copied_field_on_propagation() {
 	option_trace := out.output.all_after('OPTION\n').all_before('DONE\n')
 	// Both locals and their copies, plus the empty list buffer.
 	assert option_trace.count('free ptr:') == 5, out.output
+	lookup_trace := out.output.all_after('LOOKUP\n').all_before('FINISH\n')
+	// The local, the copy and the empty list buffer.
+	assert lookup_trace.count('free ptr:') == 3, out.output
 }

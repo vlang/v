@@ -1057,7 +1057,7 @@ fn (mut t Transformer) transform_map_or_value(id NodeId, target_type_id u32) Nod
 fn (mut t Transformer) lower_map_or_body_to_stmts(body_id NodeId, target_name string, target_type_id u32, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
-			return [t.make_none_return_stmt_with_err_expr(err_expr)]
+			return t.propagation_return_stmts(t.make_none_return_stmt_with_err_expr(err_expr))
 		}
 		return t.make_propagation_panic_stmts(mode, err_expr, body_id)
 	}

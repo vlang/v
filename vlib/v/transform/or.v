@@ -1585,8 +1585,7 @@ fn (mut t Transformer) make_none_return_stmt_with_err_expr(err_expr NodeId) Node
 		t.cur_fn_ret_type)
 }
 
-fn (mut t Transformer) propagation_return_stmts(err_expr NodeId, source_id NodeId) []NodeId {
-	ret := t.make_test_aware_propagation_return(err_expr, source_id)
+fn (mut t Transformer) propagation_return_stmts(ret NodeId) []NodeId {
 	if t.partial_field_copies.len == 0 { return [ret] }
 	mut stmts := []NodeId{}
 	for i := t.partial_field_copies.len - 1; i >= 0; i-- {
@@ -2620,7 +2619,7 @@ fn (mut t Transformer) lower_or_body_to_multi_return_stmts(body_id NodeId, targe
 fn (mut t Transformer) lower_or_body_to_multi_return_stmts_with_err_expr(body_id NodeId, target_name string, target_type_id u32, field_types []types.Type, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
-			return t.propagation_return_stmts(err_expr, body_id)
+			return t.propagation_return_stmts(t.make_test_aware_propagation_return(err_expr, body_id))
 		}
 		return t.make_propagation_panic_stmts(mode, err_expr, body_id)
 	}
@@ -2792,7 +2791,7 @@ fn (mut t Transformer) lower_or_multi_return_expr(expr_id NodeId, target_name st
 fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id NodeId, target_name string, target_type_id u32, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
-			return t.propagation_return_stmts(err_expr, body_id)
+			return t.propagation_return_stmts(t.make_test_aware_propagation_return(err_expr, body_id))
 		}
 		return t.make_propagation_panic_stmts(mode, err_expr, body_id)
 	}
