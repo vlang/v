@@ -72,6 +72,26 @@ fn get_replacement_function(options &Options) ReplacementFunction {
 	return replace_with_increased_patch_version
 }
 
+fn write_version_file(path string, contents string) ! {
+	mode := os.stat(path)!.mode
+	tmp, mut file := os.create_temp_file(os.dir(path))!
+	defer {
+		os.rm(tmp) or {}
+	}
+	file.write_string(contents) or {
+		file.close()
+		return err
+	}
+	file.close()
+	if os.file_size(tmp) != u64(contents.len) {
+		return error('Incomplete write for ${path}')
+	}
+	$if !windows {
+		os.chmod(tmp, int(mode & 0o777))!
+	}
+	os.rename(tmp, path)!
+}
+
 fn process_file(input_file string, options &Options) ! {
 	contents := os.read_file(input_file) or { return error('Failed to read file: ${input_file}') }
 
@@ -88,8 +108,7 @@ fn process_file(input_file string, options &Options) ! {
 				replacement := repl_fn(re, line, start, end)
 				if replacement == line { continue }
 				updated := contents[..offset + start] + replacement + contents[offset + end..]
-				// Write through the existing file to preserve its permissions.
-				os.write_file(input_file, updated)!
+				write_version_file(input_file, updated)!
 				println('Bumped version in ${input_file}')
 				return
 			}
