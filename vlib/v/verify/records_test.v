@@ -214,3 +214,114 @@ fn negative_zero() {
 		assert failures == ['divide', 'nan', 'negative_zero', 'precision']
 	}
 }
+
+fn test_struct_equality_uses_all_fields_and_preserves_overloads() ! {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return
+	}
+	config := SolverConfig{ kind: kind, executable: solver, timeout_ms: 5000 }
+	source := 'struct Point {
+	x int
+	y int = 3
+}
+type Pixel = Point
+struct Label {
+mut:
+	text string
+}
+struct Card {
+	pos Point
+	data [2]u8
+mut:
+	label Label
+}
+struct Reading {
+	value f32
+	samples [2]f64
+}
+struct Key {
+	id int
+	tag int
+}
+fn (a Key) == (b Key) bool { return a.id == b.id }
+struct Wrapped {
+	key Key
+}
+struct Payload {
+	id int
+	data []int
+}
+fn compare(a Pixel, b Pixel) {
+	assert (a == b) == (a.x == b.x && a.y == b.y)
+	assert (a != b) == (a.x != b.x || a.y != b.y)
+	assert Pixel{x: 1} == Pixel{1, 3}
+}
+fn same(a Card, b Card) {
+	assert a == a
+	if a == b {
+		assert a.pos == b.pos
+		assert a.label.text == b.label.text
+		assert a.data[1] == b.data[1]
+	}
+}
+fn change(flag bool) {
+	mut a := Card{label: Label{"a"}}
+	old := a
+	if flag { a.label.text += "b" }
+	assert !flag || a == Card{label: Label{"ab"}}
+	assert (a != old) == flag
+}
+fn join(x string, y string) {
+	if x.len == 1 && y.len == 1 {
+		a := Label{x + y}
+		assert a == Label{x + y}
+	}
+}
+fn duplicate(p Point) Point
+	ensures result == p
+{
+	return p
+}
+fn zeros() {
+	a := Reading{-0.0, [0.0, 1.0]!}
+	b := Reading{0.0, [-0.0, 1.0]!}
+	assert a == b
+}
+fn nan(a Reading) {
+	if a.value != a.value { assert a != a }
+	if a.samples[1] != a.samples[1] { assert a != a }
+}
+fn wrong_nan(a Reading) {
+	assert a == a
+}
+fn wrong_array() {
+	assert Card{} == Card{data: [u8(0), 1]!}
+}
+fn wrong_nested() {
+	assert Card{} == Card{pos: Point{1, 3}}
+}
+fn wrong_custom() {
+	a := Wrapped{Key{1, 2}}
+	b := Wrapped{Key{1, 3}}
+	assert a != b
+}
+fn wrong_opaque(a Payload, b Payload) {
+	if a.id == b.id { assert a == b }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('struct_equality.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 18
+		for goal in program.obligations {
+			expected := if goal.function_name.starts_with('wrong_')
+				&& goal.description.starts_with('assertion:') {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert check(goal, config)!.status == expected, '${bits}: ${goal.function_name}: ${goal.description}'
+		}
+	}
+}

@@ -180,6 +180,75 @@ fn (g &Generator) record_leaves(record string, prefix string, depth int) []Recor
 	return leaves
 }
 
+// record_leaves omits opaque fields. Check the entire layout before assuming
+// every comparison is represented and no nested overload can run user code.
+fn (g &Generator) can_compare_fields(record string, depth int) bool {
+	if depth > 8 || record !in g.structs || record in g.interfaces
+		|| record in g.ambiguous_structs || record in g.nested_structs {
+		return false
+	}
+	// Strict generation collects functions without the project signature table.
+	if '${record}.==' in g.functions || (depth > 0 && ('${record}.==' in g.signatures
+		|| g.has_aliased_operator(record, '=='))) {
+		return false
+	}
+	for _, field in g.structs[record] {
+		match field.typ {
+			.opaque { return false }
+			.record {
+				if !g.can_compare_fields(field.record_name, depth + 1) { return false }
+			}
+			.array {
+				if field.fixed_length < 0 || field.fixed_length > max_zero_elements { return false }
+			}
+			else {
+				if field.enum_name != '' && '${field.enum_name}.==' in g.signatures { return false }
+			}
+		}
+	}
+	return true
+}
+
+// Compare only stored fields and in-bounds elements. Even a copy can compare
+// unequal to the original when a floating-point component is NaN.
+fn (mut g Generator) compare_fields(node &flat.Node, op flat.Op, left Value, right Value) Value {
+	mut equal := 'true'
+	for leaf in g.record_leaves(left.record_name, '', 0) {
+		a := left.fields[leaf.key]
+		b := right.fields[leaf.key]
+		match leaf.field.typ {
+			.text {
+				x := g.string_field(left, leaf.key)
+				y := g.string_field(right, leaf.key)
+				same := g.string_equality(node, .eq, x, y, -1, leaf.key)
+				equal = g.path_and(equal, same.term)
+			}
+			.array {
+				for i in 0 .. leaf.field.fixed_length {
+					index := '(_ bv${i} ${g.word_bits})'
+					same := leaf.field.element_type.search_equal('(select ${a} ${index})', '(select ${b} ${index})')
+					equal = g.path_and(equal, same)
+				}
+			}
+			else {
+				equal = g.path_and(equal, leaf.field.typ.search_equal(a, b))
+			}
+		}
+	}
+	return g.define(if op == .eq { equal } else { negate(equal) }, .boolean)
+}
+
+fn (g &Generator) string_field(owner Value, key string) Value {
+	return Value{
+		typ:          .text
+		element_type: .unsigned8
+		fixed_length: -1
+		term:         owner.fields[key]
+		text_parts:   g.text_function_parts[owner.fields[key]]
+		length:       owner.fields['${key}#len']
+	}
+}
+
 // sub_record extracts the value of a nested struct field from a flat record.
 fn (g &Generator) sub_record(owner Value, key string, record string) Value {
 	mut fields := map[string]string{}
@@ -840,13 +909,7 @@ fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {
 		return g.sub_record(owner, node.value, field.record_name)
 	}
 	if field.typ == .text {
-		return Value{
-			typ:          .text
-			element_type: .unsigned8
-			fixed_length: -1
-			term:         owner.fields[node.value]
-			length:       owner.fields['${node.value}#len']
-		}
+		return g.string_field(owner, node.value)
 	}
 	if field.typ == .array {
 		return Value{
@@ -1206,6 +1269,19 @@ fn (mut g Generator) merge_record(condition string, left Value, right Value) Val
 			if length != other_length {
 				fields['${leaf.key}#len'] = g.define('(ite ${condition} ${length} ${other_length})',
 					.integer).term
+			}
+			// A concatenation or slice is a function. Select its byte at
+			// the requested index instead of merging it as an SMT array.
+			if term in g.text_function_parts || other in g.text_function_parts {
+				a := g.string_field(left, leaf.key)
+				b := g.string_field(right, leaf.key)
+				parts := a.text_parts + b.text_parts + 1
+				fields[leaf.key] = if parts > max_text_parts {
+					g.fresh_array(.unsigned8)
+				} else {
+					g.text_function('(ite ${condition} ${a.element_at('i')} ${b.element_at('i')})', parts)
+				}
+				continue
 			}
 		}
 		fields[leaf.key] = if leaf.field.typ in [.array, .text] {

@@ -256,6 +256,9 @@ mut:
 	array_copies   map[string]ArrayCopy
 	array_searches map[string]ArraySearch
 	array_cells    []ArrayCell
+	// Flattened string fields keep only the term and length. Remember which
+	// terms are byte lookup functions and their expansion cost.
+	text_function_parts map[string]int
 	// Literal terms keep their decoded bytes, even across different spellings.
 	text_literals     map[string]string
 	literal_classes   map[string]int
