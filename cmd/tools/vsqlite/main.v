@@ -941,34 +941,19 @@ fn (mut app App) dot_cmd(cmd string) {
 				if fk_rows.len == 0 {
 					continue
 				}
-				mut indexed_cols := map[string]bool{}
-				ti_rows := app.db.exec('PRAGMA table_info("${escaped_tbl}")') or { []sqlite.Row{} }
-				for ti_row in ti_rows {
-					if ti_row.vals.len > 5 && ti_row.vals[5] != '0' {
-						indexed_cols[ti_row.vals[1]] = true
-					}
-				}
-				il_rows := app.db.exec('PRAGMA index_list("${escaped_tbl}")') or { []sqlite.Row{} }
-				for il_row in il_rows {
-					if il_row.vals.len < 2 {
-						continue
-					}
-					idx_name := il_row.vals[1].replace('"', '""')
-					ii_rows := app.db.exec('PRAGMA index_info("${idx_name}")') or { continue }
-					for ii_row in ii_rows {
-						if ii_row.vals.len > 2 {
-							indexed_cols[ii_row.vals[2]] = true
-						}
-					}
+				indexes := table_indexes(app.db, escaped_tbl)
+				mut groups := map[string][]string{}
+				for fk in fk_rows {
+					if fk.vals.len >= 5 { groups[fk.vals[0]] << fk.vals[3].to_lower() }
 				}
 				for fk_row in fk_rows {
-					if fk_row.vals.len < 4 {
+					if fk_row.vals.len < 5 {
 						continue
 					}
 					fk_col := fk_row.vals[3]
 					ref_table := fk_row.vals[2]
 					ref_col := fk_row.vals[4]
-					if fk_col !in indexed_cols {
+					if !index_covers(indexes, groups[fk_row.vals[0]]) {
 						println('${tbl}: FK column "${fk_col}" -> ${ref_table}(${ref_col}) has no covering index')
 						issue_count++
 					}
@@ -1205,4 +1190,32 @@ fn (mut app App) print_eqp_tree(rows []sqlite.Row, parent_id int, depth int) {
 			app.print_eqp_tree(rows, row.vals[0].int(), depth + 1)
 		}
 	}
+}
+
+fn table_indexes(db sqlite.DB, escaped_tbl string) [][]string {
+	mut indexes := [][]string{}
+	// A single INTEGER PRIMARY KEY can alias rowid without a separate index.
+	info := db.exec('PRAGMA table_info("${escaped_tbl}")') or { []sqlite.Row{} }
+	for row in info {
+		if row.vals.len > 5 && row.vals[5] == '1' {
+			indexes << [row.vals[1].to_lower()]
+		}
+	}
+	rows := db.exec('PRAGMA index_list("${escaped_tbl}")') or { return indexes }
+	for row in rows {
+		if row.vals.len < 2 || (row.vals.len > 4 && row.vals[4] == '1') { continue }
+		name := row.vals[1].replace('"', '""')
+		columns := db.exec('PRAGMA index_info("${name}")') or { continue }
+		indexes << columns.map(it.vals[2].to_lower())
+	}
+	return indexes
+}
+
+fn index_covers(indexes [][]string, columns []string) bool {
+	for index in indexes {
+		if index.len < columns.len { continue }
+		prefix := index[..columns.len]
+		if columns.all(it in prefix) { return true }
+	}
+	return false
 }
