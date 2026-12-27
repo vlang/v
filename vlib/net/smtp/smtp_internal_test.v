@@ -10,6 +10,18 @@ import net
 const test_attachment_bytes = [u8(`a`), `t`, `t`, `a`, `c`, `h`, `m`, `e`, `n`, `t`]
 const test_data_bytes = [u8(`d`), `a`, `t`, `a`]
 
+fn test_single_part_message_declares_mime_version() {
+	for kind in [BodyType.text, .html] {
+		mail := Mail{
+			body_type: kind
+			body:      'hello'
+		}
+		headers := mail.message_data().all_before('\r\n\r\n').split('\r\n')
+		assert headers.filter(it == 'MIME-Version: 1.0').len == 1
+		assert 'Content-Transfer-Encoding: base64' in headers
+	}
+}
+
 fn test_mail_message_data_with_attachment_has_valid_multipart_boundaries() {
 	mail := Mail{
 		from:        'sender@example.com'
@@ -617,6 +629,10 @@ fn smtp_recv_send(mut listener net.TcpListener, result chan string) {
 		}
 		if line.starts_with('RCPT TO:') {
 			got << line
+			if line == 'RCPT TO:<b@ex.com>' {
+				conn.write_string('251 User not local; will forward to <new@ex.com>\r\n') or { break }
+				continue
+			}
 		}
 		conn.write_string('250 OK\r\n') or { break }
 	}
@@ -625,7 +641,7 @@ fn smtp_recv_send(mut listener net.TcpListener, result chan string) {
 
 // send() must turn every recipient class (To, Cc, Bcc) into an envelope RCPT
 // TO, skipping empty ';'-separated entries (no `RCPT TO:<>`) and stripping
-// display names down to the bare mailbox.
+// display names down to the bare mailbox. A forwarded recipient (251) is accepted.
 fn test_send_includes_to_cc_and_bcc_in_envelope() ! {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	port := listener.addr()!.port()!
