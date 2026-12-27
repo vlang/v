@@ -1,0 +1,9 @@
+const size = 'abc'
+
+struct Aa {
+	x [size]int
+}
+
+fn main() {
+	println(Aa{}.x.len)
+}

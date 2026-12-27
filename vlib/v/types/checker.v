@@ -20568,6 +20568,11 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 				bound := flat.source_type_syntax(syntax.bracket_inner())
 				if bound.dollar_prefix() && !bound.define_prefix() {
 					tc.record_error_at(.assignment_mismatch, 'only \$d() is supported as fixed array size quantifier at compile time', field_id, tc.fixed_array_bound_pos(*field, flat.source_type_name(syntax.bracket_inner())))
+				} else if bound.named_type() {
+					name := flat.source_type_name(syntax.bracket_inner())
+					if message := tc.fixed_array_bound_type_diagnostic(name, syntax.bracket_inner()) {
+						tc.record_error_at(.assignment_mismatch, message, field_id, tc.fixed_array_bound_pos(*field, name))
+					}
 				}
 			}
 		}
