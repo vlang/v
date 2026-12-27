@@ -24,3 +24,29 @@ fn test_extract_oci_rootfs() {
 	assert vfs.exists(path)
 	assert vfs.read(path)!.len > 0
 }
+
+fn test_extract_oci_limits_span_layers() ! {
+	root := os.join_path(os.temp_dir(), 'v_oci_limits_${os.getpid()}_${time.now().unix()}')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	write_layer_fixture(root)!
+	// Each copy of life.tar.gz writes three files totaling 108 bytes.
+	layer := OciDescriptor{ digest: 'sha256:layer' }
+	layout := OciLayout{
+		root:     root
+		manifest: OciManifest{ layers: [layer, layer] }
+	}
+	vfs := extract_oci_rootfs(layout, LayerExtractOptions{ max_entries: 6, max_total_size: 216 })!
+	assert vfs.entries().len == 3
+	if _ := extract_oci_rootfs(layout, LayerExtractOptions{ max_entries: 5 }) {
+		assert false, 'expected the second layer to exceed the entry limit'
+	} else {
+		assert err.msg().contains('5 entries')
+	}
+	if _ := extract_oci_rootfs(layout, LayerExtractOptions{ max_total_size: 215 }) {
+		assert false, 'expected the second layer to exceed the byte limit'
+	} else {
+		assert err.msg().contains('215 bytes')
+	}
+}
