@@ -690,3 +690,211 @@ fn test_client_timeout_configures_tcp_conn() ! {
 	assert !client.is_open
 	_ := <-done
 }
+
+fn test_mail_message_data_includes_mail_attachments_with_html_body() {
+	mail := Mail{
+		from:        'sender@example.com'
+		to:          'receiver@example.com'
+		subject:     'attachment with html'
+		boundary:    'test-boundary'
+		html:        Message{
+			body: '<p>see attachment</p>'
+		}
+		attachments: [
+			Attachment{
+				filename: 'a.pdf'
+				bytes:    [u8(`p`), `d`, `f`]
+			},
+		]
+	}
+
+	message := mail.message_data()
+
+	assert message.contains('filename="a.pdf"')
+	assert message.contains(base64.encode_str('pdf'))
+	assert message.contains(base64.encode_str('<p>see attachment</p>'))
+}
+
+fn smtp_capture_ehlo(mut listener net.TcpListener, result chan string) {
+	defer {
+		listener.close() or {}
+	}
+	mut conn := listener.accept() or { return }
+	defer {
+		conn.close() or {}
+	}
+	conn.write_string('220 localhost ESMTP ready\r\n') or { return }
+	ehlo := conn.read_line().trim_space()
+	conn.write_string('250 OK\r\n') or { return }
+	result <- ehlo
+}
+
+fn test_client_ehlo_uses_client_hostname() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	result := chan string{}
+	spawn smtp_capture_ehlo(mut listener, result)
+	mut client := new_client(Config{
+		server:          '127.0.0.1'
+		port:            int(port)
+		client_hostname: 'myhost.example.test'
+	})!
+	client.conn.close() or {}
+	received := <-result
+	assert received == 'EHLO myhost.example.test'
+}
+
+fn smtp_reply_without_text(mut listener net.TcpListener, result chan string) {
+	defer {
+		listener.close() or {}
+	}
+	mut conn := listener.accept() or { return }
+	defer {
+		conn.close() or {}
+	}
+	conn.write_string('220\r\n') or { return }
+	ehlo := conn.read_line().trim_space()
+	conn.write_string('250\r\n') or { return }
+	result <- ehlo
+}
+
+fn test_expect_reply_accepts_status_without_text() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	result := chan string{}
+	spawn smtp_reply_without_text(mut listener, result)
+	mut client := new_client(Config{
+		server: '127.0.0.1'
+		port:   int(port)
+	})!
+	client.conn.close() or {}
+	received := <-result
+	assert received == 'EHLO localhost'
+	assert client.is_open
+}
+
+fn smtp_greeting_fail(mut listener net.TcpListener, result chan bool) {
+	defer {
+		listener.close() or {}
+	}
+	mut conn := listener.accept() or { return }
+	defer {
+		conn.close() or {}
+	}
+	conn.write_string('421 Too busy\r\n') or { return }
+	mut buf := []u8{len: 1}
+	n := conn.read(mut buf) or {
+		result <- true
+		return
+	}
+	result <- n == 0
+}
+
+fn test_reconnect_closes_socket_on_greeting_failure() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	result := chan bool{}
+	spawn smtp_greeting_fail(mut listener, result)
+	new_client(Config{
+		server: '127.0.0.1'
+		port:   int(port)
+	}) or {
+		closed := <-result
+		assert closed
+		return
+	}
+	assert false
+}
+
+fn smtp_failed_rcpt_then_rset(mut listener net.TcpListener, result chan string) {
+	defer {
+		listener.close() or {}
+	}
+	mut conn := listener.accept() or { return }
+	defer {
+		conn.close() or {}
+	}
+	conn.write_string('220 localhost ESMTP ready\r\n') or { return }
+	_ := conn.read_line() // EHLO
+	conn.write_string('250 OK\r\n') or { return }
+
+	mut got := []string{}
+	mut in_data := false
+	mut reader := io.new_buffered_reader(reader: conn)
+	for {
+		line := reader.read_line() or { break }
+		if line.starts_with('MAIL FROM:') {
+			got << line
+			conn.write_string('250 OK\r\n') or { break }
+		} else if line.starts_with('RCPT TO:<nobody@example.com>') {
+			got << line
+			conn.write_string('550 no such user\r\n') or { break }
+		} else if line.starts_with('RCPT TO:') {
+			got << line
+			conn.write_string('250 OK\r\n') or { break }
+		} else if line == 'RSET' {
+			got << line
+			conn.write_string('250 OK\r\n') or { break }
+		} else if line == 'DATA' {
+			got << line
+			conn.write_string('354 End data with <CR><LF>.<CR><LF>\r\n') or { break }
+			in_data = true
+		} else if in_data {
+			if line == '.' {
+				in_data = false
+				conn.write_string('250 OK\r\n') or { break }
+			}
+		} else if line == 'QUIT' {
+			conn.write_string('221 Bye\r\n') or { break }
+			break
+		} else {
+			conn.write_string('250 OK\r\n') or { break }
+		}
+	}
+	result <- got.join('\n')
+}
+
+fn test_send_rsets_after_failed_recipient() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	result := chan string{}
+	spawn smtp_failed_rcpt_then_rset(mut listener, result)
+	mut client := new_client(Config{
+		server: '127.0.0.1'
+		port:   int(port)
+	})!
+
+	client.send(Mail{
+		to:      'nobody@example.com'
+		subject: 'a'
+		body:    'a'
+	}) or {}
+	client.send(Mail{
+		to:      'valid@example.com'
+		subject: 'b'
+		body:    'b'
+	})!
+	client.conn.close() or {}
+
+	received := <-result
+	lines := received.split('\n')
+	mut saw_failed_rcpt := false
+	mut saw_rset := false
+	mut saw_second_mailfrom := false
+	mut saw_second_rcpt := false
+	for line in lines {
+		if line.starts_with('RCPT TO:<nobody@example.com>') {
+			saw_failed_rcpt = true
+		} else if line == 'RSET' && saw_failed_rcpt {
+			saw_rset = true
+		} else if line.starts_with('MAIL FROM:') && saw_rset {
+			saw_second_mailfrom = true
+		} else if line.starts_with('RCPT TO:<valid@example.com>') && saw_second_mailfrom {
+			saw_second_rcpt = true
+		}
+	}
+	assert saw_failed_rcpt
+	assert saw_rset
+	assert saw_second_mailfrom
+	assert saw_second_rcpt
+}

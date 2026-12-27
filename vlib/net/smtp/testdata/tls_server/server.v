@@ -127,6 +127,17 @@ pub fn run(args []string) {
 		}
 		// after upgrade, tls_conn owns ssl; tcp_conn still owns socket but we won't use it
 		defer { tls_conn.shutdown() or {} }
+		// RFC 3207: client must send EHLO again after STARTTLS.
+		ehlo_after_tls := read_line_ssl(mut tls_conn)
+		if ehlo_after_tls.len == 0 {
+			record(result_path, 'NO_AUTH')
+			return
+		}
+		if !ehlo_after_tls.bytestr().starts_with('EHLO ') {
+			record(result_path, 'UNEXPECTED: ${ehlo_after_tls.hex()}')
+			return
+		}
+		tls_conn.write_string('250-localhost\r\n250 OK\r\n') or {}
 		auth := read_line_ssl(mut tls_conn)
 		if auth.len == 0 {
 			record(result_path, 'NO_AUTH')

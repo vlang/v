@@ -57,6 +57,7 @@ pub:
 	verify                 string
 	in_memory_verification bool
 	allow_insecure_auth    bool
+	client_hostname        string
 }
 
 pub struct Client {
@@ -142,11 +143,20 @@ pub fn (mut c Client) reconnect() ! {
 		c.reader = io.new_buffered_reader(reader: c.conn)
 	}
 
-	c.expect_reply(.ready) or { return error('Received invalid response from server') }
-	c.send_ehlo() or { return error('Sending EHLO packet failed') }
+	c.expect_reply(.ready) or {
+		c.close_tcp_conn()
+		return error('Received invalid response from server')
+	}
+	c.send_ehlo() or {
+		c.close_tcp_conn()
+		return error('Sending EHLO packet failed')
+	}
 
 	if c.starttls && !c.encrypted {
-		c.send_starttls() or { return error('Sending STARTTLS failed') }
+		c.send_starttls() or {
+			c.close_tcp_conn()
+			return error('Sending STARTTLS failed')
+		}
 	}
 
 	c.send_auth() or {
@@ -168,15 +178,19 @@ pub fn (mut c Client) send(config Mail) ! {
 		return error('Sending mailfrom failed: ${err}')
 	}
 	c.send_mailto(config.to) or {
+		c.send_rset() or {}
 		return error('Sending mailto (to) failed: ${err}')
 	}
 	c.send_mailto(config.cc) or {
+		c.send_rset() or {}
 		return error('Sending mailto (cc) failed: ${err}')
 	}
 	c.send_mailto(config.bcc) or {
+		c.send_rset() or {}
 		return error('Sending mailto (bcc) failed: ${err}')
 	}
 	c.send_data() or {
+		c.send_rset() or {}
 		return error('Sending mail data failed: ${err}')
 	}
 	mail := Mail{
@@ -185,6 +199,7 @@ pub fn (mut c Client) send(config Mail) ! {
 		boundary: rand.uuid_v4()
 	}
 	c.send_body(mail) or {
+		c.send_rset() or {}
 		return error('Sending mail body failed: ${err}')
 	}
 }
@@ -240,11 +255,11 @@ fn (mut c Client) expect_reply(expected ReplyCode) ! {
 	mut str := ''
 	for {
 		str = c.reader or { return error('the Client.reader field is not set') }.read_line()!
-		if str.len < 4 {
+		if str.len < 3 {
 			return error('Invalid SMTP response: ${str}')
 		}
 
-		if str.runes()[3] == `-` {
+		if str.len >= 4 && str[3] == `-` {
 			continue
 		} else {
 			break
@@ -283,7 +298,8 @@ fn (mut c Client) send_str(s string) ! {
 
 @[inline]
 fn (mut c Client) send_ehlo() ! {
-	c.send_str('EHLO ${c.server}\r\n')!
+	hostname := if c.client_hostname != '' { c.client_hostname } else { 'localhost' }
+	c.send_str('EHLO ${hostname}\r\n')!
 	c.expect_reply(.action_ok)!
 }
 
@@ -292,6 +308,14 @@ fn (mut c Client) send_starttls() ! {
 	c.send_str('STARTTLS\r\n')!
 	c.expect_reply(.ready)!
 	c.connect_ssl()!
+	// RFC 3207: the session is reset after the TLS handshake, so EHLO must be sent again.
+	c.send_ehlo()!
+}
+
+@[inline]
+fn (mut c Client) send_rset() ! {
+	c.send_str('RSET\r\n')!
+	c.expect_reply(.action_ok)!
 }
 
 @[inline]
@@ -946,6 +970,7 @@ fn (cfg &Mail) mime_parts() ([]MimePart, []Attachment) {
 			}
 		}
 		attachments << cfg.html.attachments
+		attachments << cfg.attachments
 		return parts, attachments
 	}
 	return [MimePart{
