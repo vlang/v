@@ -913,6 +913,29 @@ Below, `box.entries.reverse()` uses the built-in copy and
 A local struct literal can keep a checked slice's length. In `copy_tail`,
 the field and its built-in copy both have length `entries.len - i`.
 
+An omitted dynamic array field starts empty unless the declaration sets
+a default. The verifier distinguishes length from capacity. An explicit
+empty array replaces a nonempty default.
+
+```v compile
+struct Batch {
+	pending []int
+	ids     []int = [1, 2]
+	slots   []int = []int{len: 3}
+	spare   []int = []int{cap: 4}
+}
+
+fn main() {
+	b := Batch{}
+	assert b.pending.len == 0
+	assert b.ids.len == 2
+	assert b.slots.len == 3
+	assert b.spare.len == 0
+	reset := Batch{ ids: []int{} }
+	assert reset.ids.len == 0
+}
+```
+
 When an initializer changes a local, the verifier can still prove the length
 of a built-in copy without relying on the field values. For a spread of a
 struct array parameter, bound the input length so that the total fits in an `int`.

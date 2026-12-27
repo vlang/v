@@ -2245,6 +2245,79 @@ fn bounds(items []Item) {
 	}
 }
 
+fn test_default_array_lengths_in_local_struct_literals() ! {
+	config := sequence_solver() or { return }
+	source := 'const row_size = 2
+struct Item {
+	x int
+}
+struct Box {
+mut:
+	plain []Item
+	items []Item = [Item{1}, Item{2}]
+	slots []int = []int{len: row_size + 2, init: 5}
+	spare []u8 = []u8{cap: 8}
+}
+fn defaults() {
+	b := Box{}
+	assert b.plain.len == 0
+	assert b.items.len == 2
+	assert b.slots.len == 4
+	assert b.spare.len == 0
+	part := b.items[1..].clone()
+	assert part.len == 1
+	_ = part.last()
+}
+fn explicit(items []Item) {
+	b := Box{items: items}
+	assert b.items.len == items.len
+	c := Box{items: []Item{}}
+	assert c.items.len == 0
+}
+fn empty() {
+	b := Box{}
+	_ = b.plain[0]
+}
+fn stale() {
+	mut b := Box{}
+	b.items = []Item{}
+	_ = b.items[0]
+}
+fn next() int { return 2 }
+struct Computed {
+	items []int = [next()]
+	slots []int = []int{len: next()}
+}
+fn effects(mut values []int) {
+	if values.len == 0 { return }
+	old := values[0]
+	b := Computed{}
+	assert b.items.len == 1
+	if values.len > 0 { assert values[0] == old }
+}
+fn unknown() {
+	b := Computed{}
+	assert b.slots.len == 0
+}'
+	for bits in [32, 64] {
+		program := generate_partial('array_defaults.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.function_name == 'defaults'
+			&& it.description.starts_with('assertion')) == 5
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['effects assertion', 'empty element index is in bounds',
+			'stale element index is in bounds', 'unknown assertion'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

@@ -742,7 +742,7 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, mut state Stat
 	}
 	// Other omitted defaults can run unseen code before or after the
 	// explicit initializers, including inside nested structs.
-	runs_code := g.omitted_fields_run_code(name, explicit)
+	runs_code := g.collect_field_defaults(name, explicit, mut array_lengths)
 	if runs_code { g.unseen_effect(node, true, mut state)! }
 	mut initialized := map[string]bool{}
 	mut snapshots := []FieldSnapshot{}
@@ -777,9 +777,16 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, mut state Stat
 			// The field copies the array header. Its elements can still be
 			// written through either name, so keep the normal escape handling.
 			array := g.forgotten_value(g.a.child(init, 0), mut state)!
-			if !runs_code && !active && field.type_text.starts_with('[]') && array.typ == .array
+			if !active && field.type_text.starts_with('[]') && array.typ == .array
 				&& array.fixed_length < 0 && array.length != '' {
-				array_lengths << ArrayFieldLength{ name: field_name, length: array.length }
+				// Other defaults can run code, but cannot resize an immutable
+				// local whose header has not escaped.
+				source := g.a.child_node(init, 0)
+				if !runs_code || (source.kind == .ident && source.value in state.bindings
+					&& !state.bindings[source.value].is_mut && !g.escaped_header(source.value))
+					|| (source.kind in [.array_literal, .array_init] && constant_length(array.length) >= 0) {
+					array_lengths << ArrayFieldLength{ name: field_name, length: array.length }
+				}
 			}
 			initialized[field_name] = true
 			values << Value{ typ: .opaque }
@@ -916,21 +923,48 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 	return result
 }
 
-// omitted_fields_run_code reports whether a literal of `record` that leaves out
-// the fields not in `initialized` runs code to create their defaults.
-fn (g &Generator) omitted_fields_run_code(record string, initialized map[string]bool) bool {
+// collect_field_defaults records known lengths of omitted array fields and
+// reports whether any default can run code. A known length does not imply
+// that evaluating the elements is free of side effects.
+fn (g &Generator) collect_field_defaults(record string, initialized map[string]bool, mut lengths []ArrayFieldLength) bool {
 	decl_id := g.struct_nodes[record] or { return true }
 	decl := g.a.node(decl_id)
 	file, _ := g.node_source(decl)
+	module_name := g.modules[file]
+	mut runs_code := false
 	for field_id in g.a.children_of(decl) {
 		field := g.a.node(field_id)
 		if field.kind != .field_decl || initialized[field.value] { continue }
-		for child in g.a.children_of(field) {
-			if !g.is_plain_default(child) { return true }
+		if field.typ_text().starts_with('[]') {
+			if length := g.default_array_length(field, module_name) {
+				lengths << ArrayFieldLength{ name: field.value, length: '(_ bv${length} ${g.word_bits})' }
+			}
 		}
-		if g.type_runs_code(g.modules[file], field.typ_text(), 1) { return true }
+		if !runs_code {
+			runs_code = g.a.children_of(field).any(!g.is_plain_default(it))
+				|| g.type_runs_code(module_name, field.typ_text(), 1)
+		}
 	}
-	return false
+	return runs_code
+}
+
+fn (g &Generator) default_array_length(field &flat.Node, module_name string) ?int {
+	if field.children_count == 0 { return 0 }
+	if field.children_count != 1 { return none }
+	value := g.a.child_node(field, 0)
+	if value.kind == .array_literal && !g.a.children_of(value).any(g.is_spread(it)) {
+		return value.children_count
+	}
+	if value.kind != .array_init || !value.typ_text().starts_with('[]') { return none }
+	for id in g.a.children_of(value) {
+		init := g.a.node(id)
+		if init.kind != .field_init || init.children_count != 1 { return none }
+		if init.value == 'len' {
+			return int(g.static_integer(g.a.child(init, 0), module_name, 0)?)
+		}
+	}
+	// A capacity on its own reserves storage for an empty array.
+	return 0
 }
 
 fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {
