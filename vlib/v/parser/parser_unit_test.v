@@ -830,7 +830,8 @@ fn test_duplicate_mut_struct_section() {
 }
 
 fn test_module_after_import() {
-	for source in ['import os\nmodule main', 'import os\n@[translated]\nmodule main'] {
+	for source in ['import os\nmodule main', 'import os\n@[translated]\nmodule main',
+		'import os\npub module main'] {
 		diags := parse_unit_errors(source)
 		assert diags[0].message == 'module declaration must be the first statement'
 	}

@@ -841,7 +841,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			continue
 		}
 		if int(id) >= 0 {
-			if stmt_tok in [.attribute, .lsbr] && p.a.nodes[int(id)].kind == .module_decl {
+			if p.a.nodes[int(id)].kind == .module_decl {
 				p.check_module_order(ids, p.a.nodes[int(id)].pos.offset)
 			}
 			p.remember_spec_struct(id)
