@@ -630,3 +630,38 @@ fn test_prng_rand_read() {
 	dump(differences)
 	assert differences > 11700 // normally around 11758
 }
+
+fn test_signed_ranges_span_more_than_the_signed_maximum() {
+	mut rng := rand.new_default(seed_: [u32(42), 0])
+	mut reference := rand.new_default(seed_: [u32(42), 0])
+	for _ in 0 .. rnd_count {
+		// Flipping the sign bit maps each unsigned offset to the signed interval.
+		assert rng.i32_in_range(min_i32, max_i32)! == i32(reference.u32n(max_u32)! ^ (u32(1) << 31))
+		assert rng.i64_in_range(min_i64, max_i64)! == i64(reference.u64n(max_u64)! ^ (u64(1) << 63))
+		expected := if sizeof(int) == 8 {
+			int(reference.u64n(max_u64)! ^ (u64(1) << 63))
+		} else {
+			int(reference.u32n(max_u32)! ^ (u32(1) << 31))
+		}
+		assert rng.int_in_range(min_int, max_int)! == expected
+	}
+	assert rng.i32_in_range(min_i32, min_i32 + 1)! == min_i32
+	assert rng.i64_in_range(max_i64 - 1, max_i64)! == max_i64 - 1
+}
+
+fn test_int_bounds_preserve_seeded_sequences() {
+	mut rng := rand.new_default(seed_: [u32(42), 0])
+	mut reference := rand.new_default(seed_: [u32(42), 0])
+	for _ in 0 .. rnd_count {
+		assert rng.intn(100)! == int(reference.u32n(100)!)
+		assert rng.int_in_range(-20, 50)! == int(reference.u32n(70)!) - 20
+	}
+	if sizeof(int) == 8 {
+		for limit in [u64(4_294_967_296), 5_000_000_000] {
+			for _ in 0 .. rnd_count {
+				assert rng.intn(int(limit))! == int(reference.u64n(limit)!)
+				assert rng.int_in_range(-1, int(limit) - 1)! == int(reference.u64n(limit)!) - 1
+			}
+		}
+	}
+}
