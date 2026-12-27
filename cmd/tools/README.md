@@ -45,3 +45,6 @@ compiler flags from `VFLAGS`; strict mode clears the variable before running tes
 `regress` passes the entire `--command` value to `oldv` as one argument. It stops on Git errors,
 resets its bisect to restore your starting branch or detached HEAD, and leaves an existing
 bisect session alone.
+
+On Windows, `v doctor` uses PowerShell's `Get-CimInstance` when WMIC cannot report the CPU
+or operating system.
