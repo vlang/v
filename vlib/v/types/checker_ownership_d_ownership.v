@@ -12197,6 +12197,9 @@ fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, n
 	if sum_success_only && tc.sum_escape_has_pointer_variant(sum_escape_success_type(info.return_type)) {
 		return returns_owned
 	}
+	if tc.ownership_call_is_borrowed_accessor(id) {
+		return false
+	}
 	return returns_owned || tc.ownership_type_is_owned(tc.resolve_type(id))
 }
 
@@ -15597,7 +15600,9 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 				tc.ownership_state().multi_return_clone_slots[ownership_multi_return_slot_key(clone_source, i)] = true
 			}
 		}
-		independent := owns_param || i in owned_slots || tc.ownership_type_is_owned(rhs_type.types[i])
+		independent := owns_param || i in owned_slots
+			|| (tc.ownership_type_is_owned(rhs_type.types[i])
+				&& !tc.ownership_call_is_borrowed_accessor(call_id))
 		if track_slots {
 			independent_slots[i] = independent
 		}
@@ -16670,7 +16675,8 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 			return
 		}
 	}
-	if lhs_owned || tc.ownership_type_is_owned(tc.resolve_type(rhs_id)) {
+	if (lhs_owned || tc.ownership_type_is_owned(tc.resolve_type(rhs_id)))
+		&& !tc.ownership_expr_is_borrowed_accessor_result(rhs_id) {
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
@@ -20270,7 +20276,8 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 		tc.resolve_type(id)
 	}
 	if tc.ownership_expr_creates_owned_value(id) || tc.ownership_expr_is_owned_clone_call(id)
-		|| tc.ownership_type_is_owned(result_type) {
+		|| (tc.ownership_type_is_owned(result_type)
+			&& !tc.ownership_call_is_borrowed_accessor(id)) {
 		tc.ownership_mark_owned(lhs_name, result_type, pos)
 		return true
 	}
@@ -23300,6 +23307,12 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 	if node.kind != .call {
 		return false
 	}
+	// A borrowed read accessor returns a shallow copy of a value the
+	// container still owns; its return summary (param-descendant fields)
+	// must not turn the result into an independent owner (#34605 et al).
+	if tc.ownership_call_is_borrowed_accessor(call_id) {
+		return false
+	}
 	if tc.ownership_expr_is_to_owned_call(call_id) {
 		tc.ownership_mark_owned(lhs_name, Type(String{}), pos)
 		return true
@@ -25308,6 +25321,72 @@ fn (tc &TypeChecker) ownership_call_receiver_id(node flat.Node) ?flat.NodeId {
 		return none
 	}
 	return tc.a.child(fn_node, 0)
+}
+
+// ownership_call_is_borrowed_accessor reports a call to a read accessor that
+// returns a shallow copy of a value the container still owns (see #34605,
+// #34616, #34624, #34629, #34630, #34631). The caller must not drop such a
+// copy: doing so frees storage the container also releases. The checker
+// otherwise marks every such result as an owner, either through the
+// owned-type fallback or through a param-descendant return summary (the
+// accessor returns a field of its receiver). Matching by receiver/method
+// suffix keeps generic specializations working without depending on their
+// exact symbol spelling.
+fn (tc &TypeChecker) ownership_call_is_borrowed_accessor(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) || tc.a.nodes[int(id)].kind != .call {
+		return false
+	}
+	node := tc.a.nodes[int(id)]
+	if node.children_count == 0 {
+		return false
+	}
+	fn_node := tc.a.child_node(&node, 0)
+	if fn_node.kind != .selector || fn_node.children_count == 0 {
+		return false
+	}
+	method := fn_node.value
+	recv_type := unwrap_pointer(tc.resolve_type(tc.a.child(fn_node, 0)))
+	type_id := resolve_type_name_for_method(recv_type)
+	if type_id == 0 {
+		return false
+	}
+	// Generic specializations spell as `module.Name[Args]`, so match on the
+	// receiver-application base (e.g. `datatypes.SlotMap`) rather than the
+	// full spelling.
+	syntax := flat.source_type_syntax(type_id)
+	base_id := if syntax.receiver_app_valid() {
+		syntax.receiver_app_base()
+	} else if syntax.generic_base() != 0 {
+		syntax.generic_base()
+	} else {
+		type_id
+	}
+	type_text := flat.source_type_name(base_id)
+	for pair in ['SlotMap.get', 'IndexedPriorityQueue.priority', 'OnceLock.get',
+		'OnceLock.get_or_init', 'LazyLock.get', 'Lru.get', 'Ttl.get', 'Map.load',
+		'ConcurrentMap.load', 'RefCell.try_borrow', 'DefaultMap.get',
+		'DefaultMap.get_opt'] {
+		recv_name := pair.all_before_last('.')
+		if pair.all_after_last('.') == method
+			&& (type_text == recv_name || type_text.ends_with('.${recv_name}')) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_expr_is_borrowed_accessor_result reports an expression whose
+// value comes from a borrowed accessor, directly or through an `or` guard.
+fn (tc &TypeChecker) ownership_expr_is_borrowed_accessor_result(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.nodes[int(clean_id)]
+	if node.kind == .or_expr && node.children_count > 0 {
+		return tc.ownership_call_is_borrowed_accessor(tc.a.child(&node, 0))
+	}
+	return tc.ownership_call_is_borrowed_accessor(clean_id)
 }
 
 fn (tc &TypeChecker) ownership_call_name(id flat.NodeId) string {
