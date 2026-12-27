@@ -89,21 +89,52 @@ fn read_message(mut stream io.ReaderWriter, mut pending []u8) ![]u8 {
 	mut depth := 0
 	mut quoted := false
 	mut escaped := false
+	mut headers := false
+	mut remaining := 0
 	for {
 		if pending.len == 0 {
 			n := stream.read(mut chunk) or {
-				if err is io.Eof && data.len > 0 { return data }
+				if err is io.Eof && !headers && remaining == 0 && data.len > 0 { return data }
 				return err
 			}
 			if n == 0 {
-				if data.len > 0 { return data }
+				if !headers && remaining == 0 && data.len > 0 { return data }
 				return io.Eof{}
 			}
 			pending << chunk[..n]
 		}
 		for i, b in pending {
+			if remaining > 0 {
+				data << b
+				remaining--
+				if remaining == 0 {
+					pending.delete_many(0, i + 1)
+					return data
+				}
+				continue
+			}
 			if data.len == 0 && b in [` `, `\n`, `\r`, `\t`] { continue }
 			data << b
+			if data.len == 1 && b in [`C`, `c`] {
+				headers = true
+			}
+			if headers {
+				if data.len >= 4 && data[data.len - 4..] == [u8(13), 10, 13, 10] {
+					for line in data.bytestr().split('\r\n') {
+						if line.all_before(':').to_lower() == 'content-length' {
+							size := line.all_after(':').trim_space()
+							remaining = size.int()
+							if remaining <= 0 || remaining.str() != size {
+								return error('invalid Content-Length')
+							}
+						}
+					}
+					if remaining == 0 { return error('missing Content-Length') }
+					headers = false
+					data.clear()
+				}
+				continue
+			}
 			if quoted {
 				if escaped {
 					escaped = false
