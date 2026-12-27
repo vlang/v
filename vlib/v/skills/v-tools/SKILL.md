@@ -156,8 +156,9 @@ v retry CMD             # rerun until it succeeds, for up to 10 retries or 15 mi
 ```
 
 `v retry` is the one to reach for when a flaky network call or a busy port is the
-thing in the way; `-r` and `-t` change its limits. `v time` is the one when the
-question is which of two approaches is actually cheaper.
+thing in the way. The attempt limit (`-r` or `--retries`) must be at least 1.
+Use `-t` to set the timeout. With redirected input, a timeout also stops the
+running command. Use `v time` to compare the cost of two approaches.
 
 ## Compiler upkeep
 
