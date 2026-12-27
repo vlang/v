@@ -52,23 +52,29 @@ fn main() {
 	println("OK")
 }
 ') or { panic(err) }
-	for backend in ['c', 'fastc'] {
-		program := os.join_path(root, 'program_${backend}')
-		compile := cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o', program,
-			root])
+	backends := ['c', 'fastc']
+	programs := backends.map(os.join_path(root, 'program_' + it))
+	mut builds := []thread os.Result{}
+	for i, backend in backends {
+		builds << spawn cmdexec.run(@VEXE, ['-b', backend, '-gc', 'none', '-nocache', '-o',
+			programs[i], root])
+	}
+	for i, compile in builds.wait() {
+		backend := backends[i]
 		assert compile.exit_code == 0, '${backend}: ${compile.output}'
 		assert !compile.output.contains('left-side of assignment expects a mutable reference'), '${backend}: ${compile.output}'
-		run := cmdexec.run(program, [])
+		run := cmdexec.run(programs[i], [])
 		assert run.exit_code == 0, '${backend}: ${run.output}'
 		assert run.output.trim_space() == 'OK', '${backend}: ${run.output}'
 	}
 }
 
 fn test_inline_code_separate_and_equals_arguments() {
-	for eval_args in [['-e', 'println(1)'], ['-e=println(1)']] {
-		mut args := [@VEXE, '-no-retry-compilation', '-nocache']
-		args << eval_args
-		result := os.exec(args)
+	forms := [['-e', 'println(1)'], ['-e=println(1)']]
+	results := parallel.amap(forms, fn (eval_args []string) os.Result {
+		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', ...eval_args])
+	}, workers: 2)
+	for result in results {
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '1'
 	}
