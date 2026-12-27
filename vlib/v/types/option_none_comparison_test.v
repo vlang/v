@@ -11,6 +11,7 @@ fn option_none_comparison_errors(expression string) []TypeError {
 fn side_effect() {}
 fn compare() ?bool {
  number := 1
+ items := [1]
  text := \'x\'
  return ${expression}
 }
@@ -50,6 +51,7 @@ fn test_option_can_be_compared_with_none() {
 fn test_plain_variable_cannot_be_compared_with_none() {
 	for expression, typ in {
 		'number == none':   'int'
+		'items == none':    '[]int'
 		'none != (number)': 'int'
 		'text != none':     'string'
 		'none == text':     'string'
