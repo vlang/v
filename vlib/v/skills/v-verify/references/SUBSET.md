@@ -906,6 +906,10 @@ Guard the final read because the custom method can change the length.
 The return type of a function also selects the copy method. Here
 `load_drafts().clone()` calls the custom method on `[]Draft`.
 
+For a dynamic array field, the declared element type selects the method.
+Below, `box.entries.reverse()` uses the built-in copy and
+`box.drafts.clone()` calls the custom method, which returns an empty array.
+
 When an initializer changes a local, the verifier can still prove the length
 of a built-in copy without relying on the field values. For a spread of a
 struct array parameter, bound the input length so that the total fits in an `int`.
@@ -926,6 +930,22 @@ fn (items []Draft) reverse() []Entry {
 
 fn (items []Draft) clone() []Entry {
 	return []Entry{}
+}
+
+struct Box {
+	entries []Entry
+	drafts  []Draft
+}
+
+fn copy_fields(box Box) {
+	back := box.entries.reverse()
+	if back.len > 0 {
+		_ = back.first()
+	}
+	cloned := box.drafts.clone()
+	if cloned.len > 0 {
+		_ = cloned.last()
+	}
 }
 
 fn load_drafts() []Draft {
@@ -958,6 +978,7 @@ fn empty_slice(entries []Entry, i int) {
 
 fn main() {
 	entries := [Entry{1}, Draft{2}]
+	copy_fields(Box{ entries: [Entry{2}], drafts: [Draft{1}] })
 	loaded := load_drafts().clone()
 	if loaded.len > 0 {
 		_ = loaded.first()

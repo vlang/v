@@ -127,6 +127,8 @@ Chained copies use the result type of each call. For example, if a custom
 `clone()` on `[]Entry`.
 A call such as `source.items().reverse()` uses the declared array element
 type of `items()` to select the copy method.
+For dynamic array fields, including nested fields, built-in copies use
+the field's current length. A custom copy has its own result length.
 For immutable locals, a known struct element type still selects the copy
 method when an initializer writes to a local or the literal exceeds 16
 elements. Built-in copies preserve the length even when fields are unknown.

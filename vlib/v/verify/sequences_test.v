@@ -2120,6 +2120,65 @@ fn divisor(i int) {
 	}
 }
 
+fn test_struct_array_field_copies_use_the_current_length_and_declared_element() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+type Draft = Item
+struct Box {
+	drafts []Draft
+mut:
+	items []Item
+}
+struct Shelf {
+	box Box
+}
+fn (a []Draft) clone() []Item { return []Item{} }
+fn (a []Draft) reverse() []Item { return []Item{} }
+fn guarded(s &Shelf) {
+	a := s.box.items.clone().reverse()
+	assert a.len >= 0
+	if a.len > 0 { _ = a.first() }
+	b := s.box.drafts.reverse().clone()
+	if b.len > 0 { _ = b[0] }
+	c := s.box.items[..0].clone()
+	assert c.len == 0
+}
+fn empty(b Box) {
+	a := b.items.clone()
+	_ = a.first()
+}
+fn changed(mut b Box) {
+	if b.items.len == 0 { return }
+	b.items = []Item{}
+	a := b.items.reverse()
+	_ = a.last()
+}
+fn custom(b Box) {
+	if b.drafts.len == 0 { return }
+	a := b.drafts.clone()
+	_ = a.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_copies.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.any(it.function_name == 'guarded'
+			&& it.description.starts_with('array is not empty'))
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['changed array is not empty', 'custom array is not empty',
+			'empty array is not empty'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

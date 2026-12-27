@@ -1861,6 +1861,11 @@ A call can also start the chain. If `drafts()` returns `[]Draft`,
 uses the declared return type of a known function or method, even when
 it cannot prove how many elements the call returns.
 
+For a dynamic array field such as `box.items`, the declared element
+type selects the copy method. Built-in copies keep the field's length
+at the time of the call. A custom method can return an empty array
+even when the field is nonempty, so check the copy's own length.
+
 For an immutable local initialized with an array of structs, the verifier
 can use the element type even when it cannot save the fields. For example,
 if an initializer changes a local or the array exceeds 16 elements, a
