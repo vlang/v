@@ -880,10 +880,13 @@ A custom `reverse()` or `clone()` on a named struct array can return a
 different number of elements. Guard reads with the returned array's length.
 An override on `[]Draft` applies to that alias. In a mixed literal, the first
 element sets the array type. A leading spread of `Entry` values selects the
-built-in methods here even if the spread is empty. When an initializer
-changes a local, the verifier can still prove the length of a built-in
-copy without relying on the field values. For a spread of a struct array
-parameter, bound the input length so that the total fits in an `int`.
+built-in methods here even if the spread is empty. An empty slice such
+as `entries[i..i]` still needs valid bounds. The verifier keeps the fields
+of the other elements even when `entries` is a parameter.
+
+When an initializer changes a local, the verifier can still prove the length
+of a built-in copy without relying on the field values. For a spread of a
+struct array parameter, bound the input length so that the total fits in an `int`.
 
 ```v compile
 module main
@@ -919,13 +922,22 @@ fn append_entry(entries []Entry) {
 	_ = back[entries.len]
 }
 
+fn empty_slice(entries []Entry, i int) {
+	if i < 0 || i > entries.len {
+		return
+	}
+	joined := [Entry{1}, ...entries[i..i], Entry{2}]
+	assert joined[1].id == 2
+}
+
 fn main() {
 	entries := [Entry{1}, Draft{2}]
 	back := entries.reverse()
 	assert back[0].id == 2
 	cloned := entries.clone()
 	assert cloned.len == 2
-	append_entry(cloned)
+	append_entry(entries)
+	empty_slice(entries, 1)
 
 	joined := [...entries[..0], Draft{3}, Draft{4}]
 	flipped := joined.reverse()

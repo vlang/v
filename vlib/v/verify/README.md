@@ -122,7 +122,9 @@ method when an initializer writes to a local or the literal exceeds 16
 elements. Built-in copies preserve the length even when fields are unknown.
 Array literals such as `[a, ...items, ...tail]` preserve the copied struct
 fields when the combined upper bound is at most 16. A spread of a checked
-slice uses its actual length to locate the following elements.
+slice uses its actual length to locate the following elements. A known
+empty spread, including a checked `items[i..i]`, preserves the other
+elements' fields even if the source fields are unknown.
 Spreads of struct array parameters and larger literals can retain the
 element type and total length in immutable locals. The verifier checks
 that adding the lengths stays within the range of `int`.
