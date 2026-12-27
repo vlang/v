@@ -648,6 +648,13 @@ fn (g &Generator) stable_record_elements(children []flat.NodeId, before OrderMar
 	return children[1..].all(g.stable_record_operand(it, state))
 }
 
+// An explicit fixed array type takes precedence over the first element.
+fn (g &Generator) record_literal_element(node &flat.Node) string {
+	if node.typ != 0 { return g.type_key_at(node, element_type_name(node.typ_text())) }
+	if node.children_count == 0 { return '' }
+	return g.literal_elements[int(g.a.child(node, 0))]
+}
+
 fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mut state State) !Value {
 	if node.children_count == 0 {
 		if fixed || g.in_contract || g.constant_stack.len > 0 {
@@ -690,11 +697,7 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mu
 			if local != '' && value.typ == .record && value.interface_name == '' {
 				// The element type survives even when writes or the size limit
 				// prevent us from saving the fields. Evaluate each element once.
-				element := if node.typ != 0 {
-					g.type_key_at(node, element_type_name(node.typ_text()))
-				} else {
-					g.literal_elements[int(children[0])]
-				}
+				element := g.record_literal_element(node)
 				capture := children.len <= max_copied_elements
 					&& !g.record_carries_pointers(value.record_name, 0)
 					&& g.stable_record_elements(children, before, state)

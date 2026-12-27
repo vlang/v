@@ -1862,8 +1862,12 @@ is at most 16 and the operands have no unmodeled effects.
 A spread or built-in copy can also use a slice of a literal, a previous
 copy or another slice. For example, `items[1..][..2].clone()` copies the
 second and third elements. The verifier checks the first range against
-`items.len` and the second against the remaining length. Slicing a named
-dynamic array preserves its element type for custom copy methods.
+`items.len` and the second against the remaining length.
+
+A slice of a fixed array uses the dynamic array's copy methods. For example,
+if `items` has type `[3]Draft`, then `items[1..].clone()` calls the same
+method on `[]Draft` as saving the slice in a local and cloning it. A custom
+`clone()` can return an empty array even when the slice has two elements.
 
 A spread known to be empty counts as zero towards this limit. For example,
 `joined := [a, ...items[i..i], b]` keeps the fields of `a` and `b` even

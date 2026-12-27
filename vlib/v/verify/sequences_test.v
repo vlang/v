@@ -1864,6 +1864,73 @@ fn custom() {
 	}
 }
 
+fn test_fixed_struct_slices_dispatch_on_the_dynamic_element_type() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+type Draft = Item
+fn (a []Draft) reverse() []Item { return []Item{} }
+fn (a []Draft) clone() []Item { return []Item{} }
+fn mixed(i int) {
+	if i < 0 || i > 1 { return }
+	a := [Item{1}, Draft{2}, Item{3}]!
+	b := a[i..][1..].reverse()
+	assert b.first().x == 3
+	assert b.last().x == a[i+1].x
+	c := a[1..].clone()
+	assert c[0].x == 2
+}
+fn literals(flag bool) {
+	b := [Item{1}, Item{2}]![..].reverse()
+	assert b.first().x == 2
+	c := [2]Item[if flag { Draft{1} } else { Draft{3} }, Item{2}][1..].clone()
+	assert c.first().x == 2
+}
+fn parameter(a [3]Item) {
+	b := a[1..].clone()
+	assert b.len == 2
+}
+fn custom() {
+	a := [Draft{1}, Item{2}]!
+	b := a[..][..1].clone()
+	_ = b.first()
+}
+fn explicit(flag bool) {
+	a := [2]Draft[if flag { Item{1} } else { Item{3} }, Item{2}]
+	b := a[..].reverse()
+	_ = b.last()
+}
+fn temporary() {
+	b := [Draft{1}, Draft{2}]![..].reverse()
+	_ = b.first()
+}
+fn bounds() {
+	a := [Item{1}, Item{2}]!
+	b := a[1..][..2].clone()
+	_ = b.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('fixed_slice_methods.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['mixed', 'literals', 'parameter'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion')), name
+		}
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds slice bounds are in range', 'custom array is not empty',
+			'explicit array is not empty', 'temporary array is not empty'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
