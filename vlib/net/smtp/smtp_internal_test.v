@@ -681,7 +681,7 @@ fn smtp_timeout_test_server(mut listener net.TcpListener, done chan bool) {
 	}
 	conn.write_string('220 localhost ESMTP ready\r\n') or { panic(err) }
 	ehlo := conn.read_line().trim_space()
-	assert ehlo.starts_with('EHLO ')
+	assert ehlo == 'EHLO [127.0.0.1]'
 	conn.write_string('250-localhost\r\n250 OK\r\n') or { panic(err) }
 	quit := conn.read_line().trim_space()
 	assert quit == 'QUIT'

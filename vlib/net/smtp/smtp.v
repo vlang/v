@@ -100,7 +100,7 @@ pub:
 	bytes    []u8
 }
 
-// new_client connects and sends EHLO again after a successful STARTTLS upgrade.
+// new_client greets the server with the local address literal, repeating EHLO after STARTTLS.
 pub fn new_client(config Config) !&Client {
 	mut c := &Client{
 		Config: config
@@ -325,7 +325,9 @@ fn (mut c Client) send_str(s string) ! {
 
 @[inline]
 fn (mut c Client) send_ehlo() ! {
-	c.send_str('EHLO ${c.server}\r\n')!
+	host, _ := net.split_address(c.conn.addr()!.str())!
+	literal := if host.contains(':') { '[IPv6:${host.all_before('%')}]' } else { '[${host}]' }
+	c.send_str('EHLO ${literal}\r\n')!
 	c.expect_reply(.action_ok)!
 }
 
