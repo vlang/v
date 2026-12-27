@@ -960,7 +960,7 @@ fn test_separate_observe_block_response() ! {
 	})!
 	t.wait()!
 	defer { handle.cancel() or {} }
-	for expected in ['a'.repeat(16) + 'b', 'next'] {
+	for expected in ['c'.repeat(16) + 'b', 'next'] {
 		select {
 			event := <-events {
 				assert event == expected
@@ -987,11 +987,23 @@ fn send_separate_block(mut socket net.UdpConn) ! {
 	msg.payload = 'a'.repeat(16).bytes()
 	socket.write_to(peer, msg.encode()!)!
 	count, _ := socket.read(mut buf)!
-	follow := decode(buf[..count])!
+	old := decode(buf[..count])!
+	msg.message_id = 26
+	msg.set_option(uint_option(opt_observe, 2))
+	msg.payload = 'c'.repeat(16).bytes()
+	socket.write_to(peer, msg.encode()!)!
+	second, _ := socket.read(mut buf)!
+	follow := decode(buf[..second])!
+	assert old.token != follow.token
 	ack := Message{ msg_type: .ack, message_id: follow.message_id }
 	socket.write_to(peer, ack.encode()!)!
 	msg.remove_option(opt_observe)
 	msg.set_option(Block{ num: 1 }.option(opt_block2))
+	msg.token = old.token
+	msg.payload = 'old'.bytes()
+	msg.message_id = 27
+	socket.write_to(peer, msg.encode()!)!
+	msg.token = follow.token
 	msg.payload = 'b'.bytes()
 	msg.msg_type = .con
 	msg.message_id = 24
@@ -999,7 +1011,8 @@ fn send_separate_block(mut socket net.UdpConn) ! {
 	size, _ := socket.read(mut buf)!
 	assert decode(buf[..size])!.message_id == 24
 	msg.remove_option(opt_block2)
-	msg.set_option(uint_option(opt_observe, 2))
+	msg.set_option(uint_option(opt_observe, 3))
+	msg.token = req.token
 	msg.message_id = 25
 	msg.payload = 'next'.bytes()
 	socket.write_to(peer, msg.encode()!)!
