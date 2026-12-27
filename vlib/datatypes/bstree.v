@@ -122,6 +122,7 @@ fn (mut bst BSTree[T]) remove_helper(mut node BSTreeNode[T], value T) bool {
 	if node.value > value {
 		return node.left != 0 && node.left.is_init && bst.remove_helper(mut node.left, value)
 	}
+	if node.value != value { return false }
 	has_left := node.left != 0 && node.left.is_init
 	has_right := node.right != 0 && node.right.is_init
 	if has_left && has_right {
@@ -130,7 +131,7 @@ fn (mut bst BSTree[T]) remove_helper(mut node BSTreeNode[T], value T) bool {
 		return bst.remove_helper(mut node.left, node.value)
 	}
 	if !has_left && !has_right {
-		node.is_init = false
+		node = BSTreeNode[T]{}
 		return true
 	}
 	child := if has_left { node.left } else { node.right }
