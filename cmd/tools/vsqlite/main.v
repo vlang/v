@@ -1145,6 +1145,22 @@ fn format_duration(d time.Duration) string {
 	return '${ms}.${frac_str} ms'
 }
 
+fn has_sql(text string) bool {
+	mut rest := text.trim_space()
+	for rest != '' {
+		if rest.starts_with('--') {
+			if !rest.contains('\n') { return false }
+			rest = rest.all_after('\n').trim_space()
+		} else if rest.starts_with('/*') {
+			if !rest[2..].contains('*/') { return false }
+			rest = rest[2..].all_after('*/').trim_space()
+		} else {
+			return true
+		}
+	}
+	return false
+}
+
 // Ask SQLite at potential boundaries so comments, strings and triggers follow its syntax.
 fn split_statements(src string) []string {
 	mut stmts := []string{}
@@ -1152,11 +1168,11 @@ fn split_statements(src string) []string {
 	for i, c in src {
 		if c != `;` || !sql_complete(src[start..i + 1]) { continue }
 		stmt := src[start..i].trim_space()
-		if stmt != '' { stmts << stmt }
+		if has_sql(stmt) { stmts << stmt }
 		start = i + 1
 	}
 	tail := src[start..].trim_space()
-	if tail != '' { stmts << tail }
+	if has_sql(tail) { stmts << tail }
 	return stmts
 }
 
