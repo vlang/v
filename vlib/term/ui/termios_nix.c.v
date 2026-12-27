@@ -159,8 +159,11 @@ fn (mut ctx Context) termios_setup() ! {
 
 	// Reset console on exit
 	at_exit(restore_terminal_state) or {}
-	os.signal_opt(.tstp, suspend_terminal) or {}
-	os.signal_opt(.cont, fn (_ os.Signal) {
+	// Native signal numbers can differ from os.Signal values on BSD.
+	suspend_sig := unsafe { os.Signal(C.SIGTSTP) }
+	resume_sig := unsafe { os.Signal(C.SIGCONT) }
+	os.signal_opt(suspend_sig, suspend_terminal) or {}
+	os.signal_opt(resume_sig, fn (_ os.Signal) {
 		mut c := ctx_ptr
 		if unsafe { c != 0 } {
 			c.apply_terminal_mode() or { panic(err) }
