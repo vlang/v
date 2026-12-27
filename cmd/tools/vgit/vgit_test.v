@@ -145,3 +145,16 @@ chmod +x cv
 	assert os.is_executable(os.join_path(checkout, 'thirdparty/tcc/tcc.exe'))
 	assert os.is_executable(context.vexepath)
 }
+
+fn test_cached_checkout_revision_and_validation() {
+	root := os.join_path(os.vtmp_dir(), 'cached git ${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	assert os.exec(['git', 'init', '-q', root]).exit_code == 0
+	assert os.exec(['git', '-C', root, '-c', 'user.name=Tester', '-c', 'user.email=test@example.com',
+		'commit', '--allow-empty', '-qm', 'cached']).exit_code == 0
+	assert commit_exists(root, 'HEAD')
+	assert !commit_exists(root, 'missing-commit')
+	assert !commit_exists(root, 'HEAD^{tree}')
+	assert checkout_commit_hash(root) == os.exec(['git', '-C', root, 'rev-parse', 'HEAD']).output.trim_space()
+}
