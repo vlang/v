@@ -915,7 +915,7 @@ pub fn (mut p Parser) table_contents(mut tbl map[string]ast.Value) ! {
 					'skipping formatting "${p.tok.kind}" "${p.tok.lit}"')
 				continue
 			}
-			.bare, .quoted, .number, .minus, .underscore {
+			.bare, .boolean, .quoted, .number, .minus, .underscore {
 				// Peek forward as far as we can skipping over space formatting tokens.
 				peek_tok, _ := p.peek_over(1, keys_and_space_formatting)!
 
@@ -972,6 +972,9 @@ pub fn (mut p Parser) inline_table(mut tbl map[string]ast.Value) ! {
 		if previous_token_was_value {
 			p.inline_table_value_separator()!
 			previous_token_was_value = false
+		} else if p.tok.kind == .comma {
+			// A comma only separated two key/value pairs
+			return p.inline_table_token_error()
 		}
 
 		match p.tok.kind {
@@ -993,7 +996,7 @@ pub fn (mut p Parser) inline_table(mut tbl map[string]ast.Value) ! {
 				// '}' bracket
 				return
 			}
-			.bare, .quoted, .number, .minus, .underscore {
+			.bare, .boolean, .quoted, .number, .minus, .underscore {
 				if p.inline_table_key_is_dotted()! {
 					p.inline_dotted_key_value(mut tbl)!
 				} else {
@@ -1052,8 +1055,8 @@ fn (mut p Parser) inline_table_comma() ! {
 // inline_table_key_is_dotted reports whether the key at the current token is a dotted key.
 @[noinline]
 fn (mut p Parser) inline_table_key_is_dotted() !bool {
-	// Peek forward as far as we can skipping over space formatting tokens.
-	peek_tok, _ := p.peek_over(1, space_formatting)!
+	// Peek forward as far as we can skipping over space formatting tokens and the rest of the key.
+	peek_tok, _ := p.peek_over(1, keys_and_space_formatting)!
 	return peek_tok.kind == .period
 }
 
@@ -1379,22 +1382,22 @@ fn (mut p Parser) array_into(mut arr []ast.Value) ! {
 		util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 			'parsing token "${p.tok.kind}" "${p.tok.lit}"')
 
-		if previous_token_was_value {
-			p.array_value_separator()!
-			previous_token_was_value = false
-		} else if p.tok.kind == .comma {
-			p.array_leading_comma()!
-		}
 		p.ignore_while(all_formatting)!
 		match p.tok.kind {
 			.boolean, .lcbr, .number, .quoted, .lsbr {
+				if previous_token_was_value {
+					// Only a comma separates two values: line breaks and comments do not.
+					p.expect(.comma)!
+				}
 				arr << ast.Value(ast.Null{})
 				p.value_into(mut arr[arr.len - 1])!
 				previous_token_was_value = true
 			}
 			.comma {
-				p.array_comma()!
-				continue
+				if !previous_token_was_value {
+					return p.array_token_error()
+				}
+				previous_token_was_value = false
 			}
 			.hash {
 				p.array_comment()
@@ -1413,42 +1416,6 @@ fn (mut p Parser) array_into(mut arr []ast.Value) ! {
 		util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 			'parsed array: ${flat} . Currently @ token "${p.tok.kind}"')
 	}
-}
-
-// array_value_separator checks what follows a value in an array.
-@[noinline]
-fn (mut p Parser) array_value_separator() ! {
-	p.ignore_while(all_formatting)!
-	if p.tok.kind != .rsbr && p.tok.kind != .hash {
-		p.expect(.comma)!
-	}
-}
-
-// array_leading_comma rejects a comma that does not follow a value in an array.
-@[noinline]
-fn (mut p Parser) array_leading_comma() ! {
-	p.ignore_while_peek(space_formatting)!
-	if p.peek_tok.kind == .rsbr {
-		return error(@MOD + '.' + @STRUCT + '.array' +
-			' unexpected empty value in array "${p.tok.kind}" "${p.tok.lit}" at this (excerpt): "...${p.excerpt()}..."')
-	}
-}
-
-// array_comma skips a comma value separator in an array.
-@[noinline]
-fn (mut p Parser) array_comma() ! {
-	p.ignore_while_peek(space_formatting)!
-	// Trailing commas before array close is allowed
-	// so we do not do `if p.peek_tok.kind == .rsbr { ... }`
-
-	// Check for known errors:
-	if p.peek_tok.kind in [.comma, .bare] {
-		p.next()! // Forward to the peek_tok
-		return error(@MOD + '.' + @STRUCT + '.array' +
-			' unexpected "${p.tok.kind}" "${p.tok.lit}" at this (excerpt): "...${p.excerpt()}..."')
-	}
-	util.printdbg(@MOD + '.' + @STRUCT + '.array',
-		'skipping comma table value separator "${p.tok.lit}"')
 }
 
 // array_comment collects a comment inside an array.
@@ -1499,7 +1466,8 @@ pub fn (mut p Parser) key() !ast.Key {
 			pos := p.tok.pos()
 			for p.peek_tok.kind != .assign && p.peek_tok.kind != .period && p.peek_tok.kind != .rsbr && p.peek_tok.kind !in space_formatting {
 				p.next()!
-				if p.tok.kind in [.bare, .minus, .underscore, .number, .boolean] {
+				if p.tok.kind in [.bare, .minus, .underscore, .boolean]
+					|| (p.tok.kind == .number && !p.tok.lit.contains('+')) {
 					lits += p.tok.lit
 					continue
 				}
@@ -1753,12 +1721,14 @@ pub fn (mut p Parser) bare() !ast.Bare {
 	for p.peek_tok.kind != .assign && p.peek_tok.kind != .period && p.peek_tok.kind != .rsbr
 		&& p.peek_tok.kind !in space_formatting {
 		p.next()!
-		if p.tok.kind == .bare || p.tok.kind == .minus || p.tok.kind == .underscore {
+		// The scanner reads the digits in a key as a number, which may have a sign
+		if p.tok.kind in [.bare, .boolean, .minus, .underscore]
+			|| (p.tok.kind == .number && !p.tok.lit.contains('+')) {
 			lits += p.tok.lit
 			continue
 		}
 		return error(@MOD + '.' + @STRUCT + '.' + @FN +
-			' bare key expected .bare, .minus, or .underscore but got "${p.tok.kind}"')
+			' bare key expected .bare, .boolean, .minus, .number or .underscore but got "${p.tok.kind}" "${p.tok.lit}"')
 	}
 	return ast.Bare{
 		text: lits
