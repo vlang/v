@@ -116,3 +116,15 @@ fn test_output_path_for_build_and_run() {
 	command := quoted_command('my source.v', path, '-o ' + os.quoted_path(path))
 	assert command.ends_with('&& ' + os.quoted_path(os.real_path(path)))
 }
+
+fn test_output_path_does_not_enable_tool_flags() {
+	for name in ['-y', '-v', 'name with spaces', 'other.v'] {
+		opts := parse_options(['bug', '-o', name, 'main.v'])!
+		assert !opts.yes && !opts.verbose
+		assert opts.source == 'main.v'
+		assert opts.output == name
+		assert opts.compiler_args == ['-o', name]
+	}
+	opts := parse_options(['bug', '-y', '-v', 'main.v'])!
+	assert opts.yes && opts.verbose
+}
