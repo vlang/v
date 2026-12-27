@@ -1872,8 +1872,13 @@ In arithmetic and comparisons with an `f32`, an untyped decimal expression round
 with `x := f32(0.1)` and `y := 0.1`, both `x == 0.1` and `x != y` hold. The verifier
 checks the divisor after conversion. For an `f32` parameter `x`, the divisor in
 `x / 1.0e-50` rounds to zero, while the one in `x / f64(1.0e-50)` stays nonzero.
-When the operand precision is uncertain, as with some named constants, use an
-explicit cast to make the intended precision clear.
+
+A named decimal constant can also take the precision of its `f32` operand. With
+`const tenth = 0.1`, `const wide = f64(0.1)` and `x := f32(0.1)`, the verifier proves
+both `x == tenth` and `x != wide`. It follows plain aliases and looks up imported
+constants in their declaring module. Some computed initializers that refer to other
+constants and nested operations such as `x + tenth == 0.2` remain conservative.
+Use an explicit cast to specify where to round.
 
 Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can fail for a
 floating-point parameter. Counterexamples include the input bit pattern. Division must exclude both

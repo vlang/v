@@ -112,14 +112,76 @@ fn (g &Generator) is_declared_local(id flat.NodeId, state &State) bool {
 	}
 }
 
+// Resolve a named operand in its declaring module. Follow plain aliases,
+// but leave computed initializers that themselves name constants unknown.
+fn (g &Generator) named_float_precision(node &flat.Node, state &State, depth int) Scalar {
+	file := g.node_source_file(node)
+	mut module_name := g.modules[file]
+	if node.kind == .selector {
+		if node.children_count != 1 { return .opaque }
+		owner := g.a.child_node(node, 0)
+		if owner.kind != .ident || owner.value in state.bindings { return .opaque }
+		module_name = g.file_imports[file][owner.value] or { return .opaque }
+	} else if node.value in state.bindings {
+		return .opaque
+	}
+	mut name := node.value
+	// Match the C backend's 16-level limit for literal expressions.
+	for level in depth + 1 .. 17 {
+		id := g.module_constants[module_name][name] or { return .opaque }
+		if int(id) < 0 || int(id) >= g.a.nodes.len { return .opaque }
+		value := g.a.node(id)
+		if value.kind == .ident {
+			name = value.value
+			continue
+		}
+		if value.kind == .cast_expr && value.value_text() == 'f64' { return .float64 }
+		if g.numeric_literal_type(id) == .opaque { return .opaque }
+		return if g.untyped_float_operand(id, level) { Scalar.float32 } else { Scalar.float64 }
+	}
+	return .opaque
+}
+
 // An untyped decimal expression rounds as a whole beside an f32. A
-// declared f64 instead widens the operation. Named constants can be either.
-fn (g &Generator) mixed_float_precision(wide flat.NodeId, state &State) Scalar {
-	if g.numeric_literal_type(wide) == .float64 {
-		return if g.untyped_float_operand(wide, 0) { Scalar.float32 } else { Scalar.float64 }
+// declared f64 instead widens the operation.
+fn (g &Generator) mixed_float_precision(wide flat.NodeId, state &State, depth int) Scalar {
+	if depth > 16 { return .opaque }
+	if g.numeric_literal_type(wide) in [.integer, .float64] {
+		return if g.untyped_float_operand(wide, depth) { Scalar.float32 } else { Scalar.float64 }
 	}
 	if g.is_declared_float(wide, state) { return .float64 }
+	node := g.a.node(wide)
+	match node.kind {
+		.ident, .selector { return g.named_float_precision(node, state, depth) }
+		.paren, .prefix {
+			if node.children_count == 1 && (node.kind == .paren || node.op == .minus) {
+				return g.mixed_float_precision(g.a.child(node, 0), state, depth + 1)
+			}
+		}
+		.infix {
+			if node.op in [.plus, .minus, .mul, .div] && node.children_count == 2 {
+				left := g.mixed_float_precision(g.a.child(node, 0), state, depth + 1)
+				right := g.mixed_float_precision(g.a.child(node, 1), state, depth + 1)
+				if left == right { return left }
+			}
+		}
+		else {}
+	}
 	return .opaque
+}
+
+// V can use a wider comparison for an intermediate such as x + decimal
+// than for the same value stored in an f32 local. A cast fixes its type.
+fn (g &Generator) mixed_float_intermediate(id flat.NodeId, state &State, in_operation bool) bool {
+	node := g.a.node(id)
+	return match node.kind {
+		.ident { in_operation && node.value !in state.bindings }
+		.selector { in_operation && !g.is_declared_float(id, state) }
+		.paren, .prefix, .infix {
+			g.a.children_of(node).any(g.mixed_float_intermediate(it, state, in_operation || node.kind == .infix))
+		}
+		else { false }
+	}
 }
 
 // When the precision is unknown, a divisor must survive rounding to
@@ -136,9 +198,10 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 	if left.typ.is_float() && right.typ.is_float() && left.typ != right.typ
 		&& node.kind == .infix && node.op == op && node.children_count == 2
 		&& op in [.plus, .minus, .mul, .div, .eq, .ne, .lt, .le, .gt, .ge] {
-		wide := g.a.child(node, if left.typ == .float64 { 0 } else { 1 })
-		precision := g.mixed_float_precision(wide, state)
-		if precision.is_float() {
+		wide := if left.typ == .float64 { 0 } else { 1 }
+		precision := g.mixed_float_precision(g.a.child(node, wide), state, 0)
+		if precision == .float64 || (precision == .float32
+			&& !g.mixed_float_intermediate(g.a.child(node, 1 - wide), state, false)) {
 			left = g.coerce(node, left, precision, false)!
 			right = g.coerce(node, right, precision, false)!
 		}

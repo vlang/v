@@ -130,3 +130,87 @@ fn check() {
 		assert status != .proved
 	}
 }
+
+fn test_named_float_operands_use_the_initializer_precision() ! {
+	config := pseudo_config() or { return }
+	sources := [
+		SourceFile{
+			file:          'amounts/numbers.v'
+			module_name:   'amounts'
+			is_dependency: true
+			source:        'module amounts
+const base = 0.1
+pub const decimal = base
+pub const typed = f64(base)'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'amounts': 'amounts'
+			}
+			source:      'import amounts
+const base = f64(0.1)
+const decimal = 0.1
+const alias_decimal = decimal
+const high = 16777217.0
+const tiny = 1.0e-50
+const wide_tiny = f64(tiny)
+const derived = decimal + 0.0
+fn values() {
+	x := f32(0.1)
+	assert x == decimal
+	assert alias_decimal == x
+	assert x > base
+	assert x == amounts.decimal
+	assert amounts.typed < x
+	assert -x == -decimal
+	assert x - decimal == f32(0)
+	assert x - base > 0.0
+	assert x + (decimal + decimal) == f32(0.3)
+	assert high == f32(16777216)
+	sum := x + decimal
+	assert sum == 0.2
+}
+fn safe(x f32) f64 {
+	return x / wide_tiny
+}
+fn unsafe_divisor(x f32) f32 {
+	return x / tiny
+}
+fn wrong_wide() {
+	x := f32(0.1)
+	assert x == amounts.typed
+}
+fn wrong_narrow() {
+	x := f32(0.1)
+	assert x != decimal
+}
+fn intermediate() {
+	x := f32(0.1)
+	assert x + decimal == 0.2
+}
+fn computed() {
+	x := f32(0.1)
+	assert x == derived
+}'
+		},
+	]
+	for bits in [32, 64] {
+		program := generate_sources(sources, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 15
+		assert program.obligations.filter(it.description.starts_with('floating-point divisor is nonzero:')).len == 2
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}: ${result.detail}'
+			}
+		}
+		failures.sort()
+		assert failures == ['computed', 'intermediate', 'unsafe_divisor', 'wrong_narrow', 'wrong_wide']
+	}
+}
