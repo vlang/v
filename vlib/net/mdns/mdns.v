@@ -99,18 +99,33 @@ fn u32_bytes(n u32) []u8 {
 	return [u8(n >> 24), u8(n >> 16), u8(n >> 8), u8(n)]
 }
 
-// encode_name writes a domain name as length-prefixed labels ending in 0.
+fn escape_label(label string) string {
+	return label.replace('\\', '\\\\').replace('.', '\\.')
+}
+
+fn unescape_label(label string) string {
+	return label.replace('\\.', '.').replace('\\\\', '\\')
+}
+
+// encode_name writes length-prefixed labels. Escape literal dots and backslashes
+// in a label with a backslash.
 pub fn encode_name(name string) ![]u8 {
 	mut out := []u8{cap: name.len + 2}
-	trimmed := name.trim_right('.')
-	if trimmed != '' {
-		for label in trimmed.split('.') {
-			if label.len == 0 || label.len > 63 {
-				return error('mdns: invalid label in `${name}`')
-			}
-			out << u8(label.len)
-			out << label.bytes()
+	mut i := 0
+	for i < name.len && name != '.' {
+		start := out.len
+		out << u8(0)
+		for i < name.len && name[i] != `.` {
+			if name[i] == `\\` && i + 1 < name.len && name[i + 1] in [`.`, `\\`] { i++ }
+			out << name[i]
+			i++
 		}
+		length := out.len - start - 1
+		if length == 0 || length > 63 {
+			return error('mdns: invalid label in `${name}`')
+		}
+		out[start] = u8(length)
+		i++
 	}
 	out << u8(0)
 	if out.len > 255 {
@@ -121,7 +136,7 @@ pub fn encode_name(name string) ![]u8 {
 
 // decode_name reads a domain name starting at offset, following compression
 // pointers. It returns the name with a trailing dot and the offset just after
-// the name in the original position.
+// the name in the original position. Literal dots and backslashes are escaped.
 pub fn decode_name(data []u8, offset int) !(string, int) {
 	mut labels := []string{}
 	mut pos := offset
@@ -159,7 +174,7 @@ pub fn decode_name(data []u8, offset int) !(string, int) {
 		if n & 0xc0 != 0 || n > data.len - pos - 1 || expanded > 255 {
 			return err_bad_name
 		}
-		labels << data[pos + 1..pos + 1 + n].bytestr()
+		labels << escape_label(data[pos + 1..pos + 1 + n].bytestr())
 		pos += 1 + n
 	}
 	return labels.join('.') + '.', next
