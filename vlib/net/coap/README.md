@@ -107,3 +107,7 @@ response omits Observe and leaves no registration for that resource and token.
 The server drops a registration on Observe=1 or when the client resets a
 notification, and each notification carries an increasing Observe sequence
 number.
+
+The server retries the latest unacknowledged notification up to four times with exponential
+backoff. A newer value supersedes it. Large notifications use Block2. The built-in observer
+assembles up to 1 MiB before dispatching a value, discarding incomplete older values.
