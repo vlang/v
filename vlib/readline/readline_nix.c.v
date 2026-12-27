@@ -327,7 +327,7 @@ fn (mut r Readline) execute(a Action, c int) bool {
 fn get_screen_columns() int {
 	ws := Winsize{}
 	cols := if unsafe { C.ioctl(1, C.TIOCGWINSZ, &ws) } == -1 { 80 } else { int(ws.ws_col) }
-	return cols
+	return if cols > 0 { cols } else { 80 }
 }
 
 // shift_cursor warps the cursor to `xpos` with `yoffset`.
@@ -344,7 +344,8 @@ fn shift_cursor(xpos int, yoffset int) {
 }
 
 // calculate_screen_position returns a position `[x, y]int` based on various terminal attributes.
-fn calculate_screen_position(x_in int, y_in int, screen_columns int, char_count int, inp []int) []int {
+fn calculate_screen_position(x_in int, y_in int, width int, char_count int, inp []int) []int {
+	screen_columns := if width > 0 { width } else { 80 }
 	mut out := inp.clone()
 	mut x := x_in
 	mut y := y_in
@@ -469,30 +470,12 @@ fn (mut r Readline) delete_word_left() {
 	}
 
 	orig_cursor := r.cursor
-	if r.cursor >= r.current.len {
-		r.cursor = r.current.len - 1
-	}
-
-	if r.cursor > 0 && r.current[r.cursor] != ` ` && r.current[r.cursor - 1] == ` ` {
+	for r.cursor > 0 && r.current[r.cursor - 1] == ` ` {
 		r.cursor--
 	}
-
-	if r.current[r.cursor] == ` ` {
-		for r.cursor > 0 && r.current[r.cursor] == ` ` {
-			r.cursor--
-		}
-		for r.cursor > 0 && r.current[r.cursor - 1] != ` ` {
-			r.cursor--
-		}
-	} else {
-		for r.cursor > 0 {
-			if r.current[r.cursor - 1] == ` ` {
-				break
-			}
-			r.cursor--
-		}
+	for r.cursor > 0 && r.current[r.cursor - 1] != ` ` {
+		r.cursor--
 	}
-
 	r.current.delete_many(r.cursor, orig_cursor - r.cursor)
 	r.refresh_line()
 }
@@ -605,7 +588,7 @@ fn (mut r Readline) history_previous() {
 	if r.skip_empty && prev_line == [] {
 		r.history_previous()
 	} else {
-		r.current = prev_line
+		r.current = prev_line.clone()
 		r.cursor = r.current.len
 		r.refresh_line()
 	}
@@ -617,7 +600,7 @@ fn (mut r Readline) history_next() {
 		return
 	}
 	r.search_index--
-	r.current = r.previous_lines[r.search_index]
+	r.current = r.previous_lines[r.search_index].clone()
 	r.cursor = r.current.len
 	r.refresh_line()
 }

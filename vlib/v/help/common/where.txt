@@ -22,6 +22,9 @@ symbol_name can be:
   var
   regexp
 
+Search for complete names, omitting type parameters for generic functions and methods.
+The `-vis` and `-mut` filters preserve source line numbers.
+
 Without -mod or -dir, search the project, vlib and installed module directories.
 Missing module directories are skipped during this default search.
 

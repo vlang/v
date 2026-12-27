@@ -65,6 +65,9 @@ The `badsyntax`, `play`, `play-test` and `mod` keywords alone do not request for
 For heading anchors, `v check-md` uses the visible text of inline links.
 Repeated headings get numeric suffixes, as in `#usage`, `#usage-1` and `#usage-2`.
 
+`v missdoc --verify` fails if a path is missing. Use `v missdoc --diff old new`
+to catch newly undocumented functions even when the total stays the same or drops.
+
 The CLI checks for this guide live in `vlib/v/skills/doc_workflow_test.v`.
 
 ## Related skills

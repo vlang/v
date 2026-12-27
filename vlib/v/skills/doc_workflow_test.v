@@ -157,3 +157,51 @@ x:=1
 	assert out.contains('OKs: 1 |') && out.contains('Fmt errors: 0'), out
 	assert !out.contains('VAUTOFIX'), out
 }
+
+fn test_missdoc_verify_requires_existing_paths() {
+	root := os.join_path(os.vtmp_dir(), 'missdoc_verify_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	missing := os.join_path(root, 'missing')
+	for flag in ['--verify', '-verify'] {
+		doc_workflow_run('missdoc', flag, root)
+		res := doc_workflow_exec(['missdoc', flag, root, missing])
+		assert res.exit_code == 1 && res.output.contains(missing), res.output
+	}
+	os.write_file(os.join_path(root, '-diff'), 'pub fn literal() {}')!
+	literal := cmdexec.run_in_merged_with_env(@VEXE, ['-no-prod-options', 'missdoc', '--', '-diff'], root, {})
+	assert literal.exit_code == 0 && literal.output.contains('pub fn literal()'), literal.output
+}
+
+fn test_missdoc_private_only_skips_exact_main() {
+	path := os.join_path(os.vtmp_dir(), 'missdoc_private_${os.getpid()}.v')
+	os.write_file(path, 'fn main() {}\nfn main_loop() {}\nfn mainly() {}\n')!
+	defer { os.rm(path) or {} }
+	out := doc_workflow_run('missdoc', '--private', path)
+	assert out.contains('fn main_loop()') && out.contains('fn mainly()'), out
+	assert !out.contains('fn main()'), out
+}
+
+fn test_missdoc_diff_checks_new_signatures_even_when_totals_drop() {
+	root := os.join_path(os.vtmp_dir(), 'missdoc_diff_${os.getpid()}')
+	old := os.join_path(root, 'old')
+	new := os.join_path(root, 'new')
+	os.mkdir_all(old)!
+	os.mkdir_all(new)!
+	defer { os.rmdir_all(root) or {} }
+	source := 'pub fn same() {}\npub fn one() {}\n'
+	os.write_file(os.join_path(old, 'a.v'), source)!
+	os.write_file(os.join_path(new, 'a.v'), 'pub fn same() {}\n')!
+	for flag in ['--diff', '-diff'] {
+		doc_workflow_run('missdoc', flag, old, new)
+	}
+	os.write_file(os.join_path(new, 'a.v'), 'pub fn same() {}\n// one is documented.\npub fn one() {}\npub fn two() {}\n')!
+	for extra in ['', 'pub fn three() {}\n'] {
+		os.write_file(os.join_path(old, 'a.v'), source + extra)!
+		for flag in ['--diff', '-diff'] {
+			res := doc_workflow_exec(['missdoc', flag, old, new])
+			assert res.exit_code == 1 && res.output.contains('pub fn two()'), res.output
+			assert !res.output.contains('pub fn same()'), res.output
+		}
+	}
+}

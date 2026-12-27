@@ -63,6 +63,18 @@ s := db.schema('users')!
 size := db.db_size()!
 ```
 
+# Query results
+
+Pass one statement per `exec` call. It rejects additional SQL before stepping the statement.
+Trailing comments and extra semicolons are allowed.
+
+`exec`, `exec_map`, `q_string` and parameterized queries preserve embedded zero bytes in
+text and blob values. SQL NULL values are returned as empty strings.
+
+`exec_param_many` returns no rows for empty or comment-only SQL, including when called on
+a prepared statement. When passing multiple parameter rows to `DB.exec_param_many`, each
+row starts with all placeholders set to SQL NULL.
+
 # In-Memory Images
 
 `to_bytes()` serializes the main database to a detached byte image, and

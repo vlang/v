@@ -1,5 +1,7 @@
 `v watch` collects all .v files needed for a compilation, then when
 any of the .v source files change, it re-runs the compilation.
+It detects deleted files and rapid saves within one second. After a change,
+it refreshes the list of watched folders to include newly imported modules.
 
 Usage:
   v watch [--clear] [--ignore .db] [--add /path/to/a/file.v] [other V options] [run] program.v

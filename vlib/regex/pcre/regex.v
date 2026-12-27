@@ -61,6 +61,7 @@ Key Architectural Features and Optimizations:
 
 module pcre
 
+import encoding.utf8
 import strconv
 import strings
 
@@ -260,13 +261,17 @@ fn set_bitmap(mut bitmap [4]u32, r rune) {
 *
 ******************************************************************************/
 
-// compile transforms a regex pattern string into a Regex object.
+// compile transforms a UTF-8 regex pattern into a Regex object.
+// Embedded NUL characters are literal. Unsupported group syntax is an error.
 pub fn compile(pattern string) !Regex {
+	if !utf8.validate_str(pattern) {
+		return error('Invalid UTF-8 in pattern')
+	}
 	mut group_map := map[string]int{}
 	initial_flags := Flags{false, false, false}
 
 	// Phase 1: AST Parsing
-	nodes, _, final_group_count := parse_nodes(pattern, 0, `\0`, 0, initial_flags, mut group_map)!
+	nodes, _, final_group_count := parse_nodes(pattern, 0, false, 0, initial_flags, mut group_map)!
 
 	root := Node{
 		typ:   .group
@@ -723,8 +728,15 @@ fn read_class_atom(pattern string, pos int, mut class Node) !(rune, int, bool) {
 	}
 }
 
+fn repetition_count(digits string) !int {
+	n := strconv.parse_uint(digits, 10, int(sizeof(int)) * 8 - 1) or {
+		return error('Invalid quantifier')
+	}
+	return int(n)
+}
+
 // parse_nodes implements a recursive descent parser to construct the AST from the pattern string.
-fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_start int, passed_flags Flags, mut group_map map[string]int) !([]Node, int, int) {
+fn parse_nodes(pattern string, pos_start int, in_group bool, group_counter_start int, passed_flags Flags, mut group_map map[string]int) !([]Node, int, int) {
 	mut pos := pos_start
 	mut group_counter := group_counter_start
 	mut current_flags := passed_flags
@@ -733,7 +745,7 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 
 	for pos < pattern.len {
 		chr, char_len := read_rune_at(pattern.str, pattern.len, pos)
-		if chr == terminator {
+		if in_group && chr == `)` {
 			pos += char_len
 			if alternatives.len > 0 {
 				alternatives << current_sequence
@@ -808,7 +820,7 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 						if pos < pattern.len && pattern[pos] == `:` {
 							cap = false
 							pos++
-							sub, new_p, new_c := parse_nodes(pattern, pos, `)`, group_counter,
+							sub, new_p, new_c := parse_nodes(pattern, pos, true, group_counter,
 								scoped_flags, mut group_map)!
 							pos = new_p
 							group_counter = new_c
@@ -817,12 +829,12 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 								nodes:               sub
 								group_capture_index: -1
 							}
-						} else {
+						} else if pos < pattern.len && pattern[pos] == `)` {
 							current_flags = scoped_flags
-							if pos < pattern.len && pattern[pos] == `)` {
-								pos++
-							}
+							pos++
 							continue
+						} else {
+							return error('Invalid inline flags')
 						}
 					} else if pos < pattern.len && pattern[pos] == `:` {
 						cap = false
@@ -844,6 +856,8 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 						idx = group_counter
 						group_map[name] = idx
 						pos = end + 1
+					} else {
+						return error('Unsupported group syntax')
 					}
 				}
 				if parsed_nodes.len == 0 {
@@ -853,7 +867,7 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 						}
 						group_counter++
 					}
-					sub, new_p, new_c := parse_nodes(pattern, pos, `)`, group_counter,
+					sub, new_p, new_c := parse_nodes(pattern, pos, true, group_counter,
 						current_flags, mut group_map)!
 					pos = new_p
 					group_counter = new_c
@@ -1036,13 +1050,18 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 							return error('Unclosed quantifier')
 						}
 						parts := pattern[pos + 1..end].split(',')
-						min := parts[0].int()
-						max := if parts.len > 1 {
-							if parts[1] == '' { -1 } else { parts[1].int() }
-						} else {
-							min
+						if parts.len > 2 || (parts[0] == '' && (parts.len == 1 || parts[1] == '')) {
+							return error('Invalid quantifier')
 						}
-						if min < 0 || (max != -1 && max < min) {
+						min := if parts[0] == '' { 0 } else { repetition_count(parts[0])! }
+						max := if parts.len == 1 {
+							min
+						} else if parts[1] == '' {
+							-1
+						} else {
+							repetition_count(parts[1])!
+						}
+						if max != -1 && max < min {
 							return error('Invalid quantifier range {${min},${max}}')
 						}
 						q = Quantifier{min, max, true}
@@ -1061,7 +1080,7 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 		current_sequence << parsed_nodes
 	}
 
-	if terminator == `)` {
+	if in_group {
 		return error('Missing closing parenthesis')
 	}
 	if alternatives.len > 0 {

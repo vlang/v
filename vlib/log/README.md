@@ -85,6 +85,8 @@ The built-in `time`, `level`, and `msg` keys precede user fields sorted by key.
 Fields with those reserved names are ignored, and all string keys and values are JSON escaped.
 The plain logging methods retain their text format. `fatal_with` panics like `fatal`.
 Use `ThreadSafeLog` when multiple threads share a logger.
+File changes and writes use the same mutex. After setting a file path, you can call
+`log_to_console_too()` repeatedly. Changing files keeps the console output enabled.
 
 ## Structured logging with log.slog
 

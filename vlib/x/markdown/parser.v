@@ -1511,16 +1511,19 @@ fn parse_table_row(line string, aligns []Alignment) &Node {
 // split_table_cells splits a table row line by pipe characters.
 fn split_table_cells(line string) []string {
 	trimmed := line.trim_space()
-	// Strip leading/trailing pipe.
-	inner := if trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len > 1 {
-		trimmed[1..trimmed.len - 1]
-	} else if trimmed.starts_with('|') {
-		trimmed[1..]
-	} else if trimmed.ends_with('|') {
-		trimmed[..trimmed.len - 1]
-	} else {
-		trimmed
+	start := if trimmed.starts_with('|') { 1 } else { 0 }
+	mut end := trimmed.len
+	if end > start && trimmed.ends_with('|') {
+		// An odd run of backslashes escapes the final pipe into the cell.
+		mut i := end - 1
+		for i > start && trimmed[i - 1] == `\\` {
+			i--
+		}
+		if (end - 1 - i) % 2 == 0 {
+			end--
+		}
 	}
+	inner := trimmed[start..end]
 	mut cells := []string{}
 	mut current := strings.new_builder(32)
 	for i := 0; i < inner.len; i++ {

@@ -3,6 +3,7 @@ module main
 import os
 import flag
 import strings
+import v.token
 
 const tool_version = '0.0.4'
 const tool_description = 'Converts a list of arbitrary files into a single v module file.'
@@ -80,12 +81,20 @@ fn (context &Context) file2v(bname string, fbytes []u8, _bn_max int) string {
 }
 
 fn (context &Context) bname_and_bytes(file string) !NamedBytes {
-	fname := os.file_name(file)
-	fname_escaped := fname.replace_each(['.', '_', '-', '_'])
-	byte_name := '${context.prefix}${fname_escaped}'.to_lower()
+	mut name := (context.prefix + os.file_name(file)).to_lower().bytes()
+	for i, ch in name {
+		if !ch.is_letter() && !ch.is_digit() {
+			name[i] = `_`
+		}
+	}
+	mut byte_name := name.bytestr()
+	if byte_name == '' || !byte_name[0].is_letter()
+		|| token.Token.from_string_tinyv(byte_name).is_keyword() {
+		byte_name = 'asset_' + byte_name
+	}
 	fbytes := os.read_bytes(file) or { return error('Error: ${err.msg()}') }
 	return NamedBytes{
-		name:  byte_name
+		name:  byte_name.clone()
 		bytes: fbytes
 	}
 }
@@ -130,11 +139,23 @@ fn main() {
 		context.write_file += '.v'
 	}
 	mut file_byte_map := map[string][]u8{}
+	mut sources := map[string]string{}
 	for file in real_files {
 		named_bytes := context.bname_and_bytes(file) or {
 			eprintln(err.msg())
 			exit(1)
 		}
+		length_name := named_bytes.name + '_len'
+		if previous := sources[named_bytes.name] {
+			eprintln('Error: ${previous} and ${file} both generate ${named_bytes.name}')
+			exit(1)
+		}
+		if previous := sources[length_name] {
+			eprintln('Error: ${previous} and ${file} both generate ${length_name}')
+			exit(1)
+		}
+		sources[named_bytes.name] = file
+		sources[length_name] = file
 		file_byte_map[named_bytes.name] = named_bytes.bytes
 	}
 	max_bname := context.max_bname_len(file_byte_map.keys())

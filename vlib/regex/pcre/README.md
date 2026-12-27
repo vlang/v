@@ -43,6 +43,11 @@ into string blocks for faster execution.
 | | `(?m)` | Multiline mode (`^` and `$` match start/end of lines). |
 | | `(?s)` | Dot-all mode (`.` matches newlines). |
 
+Patterns must be valid UTF-8. A NUL byte in a pattern matches a literal NUL.
+Repetitions accept decimal counts in `{m}`, `{m,}`, `{,n}` or `{m,n}` form.
+Escape literal braces as `\{` and `\}`. Malformed counts and unsupported group forms
+such as lookaround cause `compile` to return an error.
+
 The wildcard `.` must consume a character. If the UTF-8 reader returns no
 character at the current position, the wildcard fails there.
 

@@ -177,17 +177,18 @@ pub fn (re &RE) matches_string(in_txt string) bool {
 ******************************************************************************/
 @[direct_array_access; inline]
 fn (re &RE) check_anchors(in_txt string, start int, end int) (bool, bool) {
+	flags := re.flag | re.pattern_anchors
 	// `^` means start of the source string.
-	if (re.flag & f_ms) != 0 && start > 0 {
+	if (flags & f_ms) != 0 && start > 0 {
 		return false, true
 	}
 	// `$` means end of the source string, or right before a newline.
-	if (re.flag & f_me) != 0 && end < in_txt.len {
+	if (flags & f_me) != 0 && end < in_txt.len {
 		if in_txt[end] in new_line_list {
 			return true, false
 		}
 		// When `^` is also present, scanning forward can never recover.
-		return false, (re.flag & f_ms) != 0
+		return false, (flags & f_ms) != 0
 	}
 	return true, false
 }

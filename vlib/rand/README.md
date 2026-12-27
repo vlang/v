@@ -45,6 +45,22 @@ rng.u32n(100)!
 rng.int() // among others ...
 ```
 
+## Sampling characters and arrays
+
+`ascii(len)` samples all 94 visible ASCII characters (codes 33–126), including `[` and `]`.
+Adding these brackets changes the strings produced by `ascii` for a fixed seed.
+
+With default bounds, `shuffle` leaves an empty array unchanged and `shuffle_clone` returns an
+empty array. Choosing zero elements from an empty array with `choose` also succeeds.
+
+## Integer ranges
+
+`intn(max)` accepts any positive `int` bound, including bounds above `max_u32` on platforms
+with 64-bit `int`. The signed range functions `int_in_range`, `i32_in_range` and `i64_in_range`
+accept any representable endpoints with `min < max`. The lower endpoint is included and the
+upper endpoint is excluded. For example, `rand.i64_in_range(min_i64, max_i64)!` can return
+`min_i64` through `max_i64 - 1`.
+
 ## Seed Ownership For The Default Generator
 
 `rand.new_default()` uses a fresh time-based seed when `seed_` is omitted or empty.

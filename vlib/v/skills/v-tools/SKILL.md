@@ -21,6 +21,9 @@ v mod why MODULE        # which import chain pulls a module into the build
 `v where` finds declarations only, and searches vlib as well as the project;
 `-mod main` keeps it to the project. Where a symbol is used is answered by the
 `v_references` tool of the MCP server.
+Search for complete names, omitting type parameters for generic functions and methods.
+The `-vis` and `-mut` filters preserve source line numbers.
+
 Use `-mod net.http` for a nested module. `-dir` searches recursively on its own.
 With both `-dir` and `-mod`, only files directly in the selected folders are searched.
 The default search skips missing installed module directories.
@@ -116,7 +119,8 @@ markdown file, which catches a snippet that stopped compiling long after anyone
 looked at the prose. It also runs an example that contains an `assert`, so write
 the result an example shows as an `assert`, and the check keeps it true; mark an
 example that cannot run there with `v norun`. `v missdoc` takes `-p` to include
-private functions and `-t` to include function tags.
+private functions and `-t` to include function tags. The private check skips `main`
+but includes names such as `main_loop`.
 
 ## Embed binary files
 
@@ -129,6 +133,29 @@ length in `logo_png_len`), so a program carries its images and fonts instead of
 reading them from disk at runtime. Without `-w` the source goes to stdout. The
 constants are private, so generate them into the module that uses them. For a
 single file, `$embed_file('assets/logo.png')` does the same at compile time.
+
+For example, `1 logo@2.bin` becomes `asset_1_logo_2_bin`. Choose distinct resource names,
+including the generated `_len` constants, or the tool reports a collision.
+
+```v
+import os
+
+fn main() {
+	dir := os.join_path(os.vtmp_dir(), 'bin2v_example_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	input := os.join_path(dir, '1 logo@2.bin')
+	os.write_file(input, 'ab')!
+	cmd := [@VEXE, '-no-prod-options', 'bin2v', input]
+	result := os.exec(cmd)
+	assert result.exit_code == 0
+	assert result.output.contains('const asset_1_logo_2_bin = ')
+	os.write_file(input + '_len', 'cd')!
+	assert os.exec([...cmd, input + '_len']).exit_code != 0
+}
+```
 
 For an empty `empty.bin`, `v bin2v` generates these two constants.
 
@@ -147,7 +174,8 @@ fn main() {
 v complete setup bash   # print the completion setup script; bash, fish, zsh, powershell
 ```
 
-Load it from the shell's startup file; for bash, add
+Completion suggests tool names such as `time`, `timeout`, `diff` and `skills`.
+To load it from Bash's startup file, add
 `source /dev/stdin <<<"$(v complete setup bash)"` to `~/.bashrc`.
 
 ## Time, repeat, retry
@@ -205,6 +233,9 @@ They report aggregate stages, not the old detailed parser, checker, or generated
 
 ## Other commands worth knowing
 
+`v watch` rebuilds on source deletions and rapid saves within one second.
+After a change it also watches newly imported modules.
+
 ```sh
 v ls                    # install and run the V language server
 v repl                  # the V REPL
@@ -215,6 +246,10 @@ v share file.v          # send a .v file to the V Playground
 v download URL          # fetch a file over http or https
 v symlink               # put v on PATH
 ```
+
+`v download` infers the filename from the URL path, ignoring the query and fragment.
+Use `-r 0` for a single attempt or `-r 1` to retry once. A relative `-t out` selects
+the `out` folder for download, execution and removal. Requested hashes print before execution.
 
 `v download -RD URL` also runs the downloaded file with `v run` and deletes it
 afterwards. That executes remote code, so read the file first.

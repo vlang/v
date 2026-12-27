@@ -734,19 +734,30 @@ pub fn parse_text(text string) !Doc {
 // parse_dotted_key converts `key` string to an array of strings.
 // parse_dotted_key preserves strings delimited by both `"` and `'`.
 pub fn parse_dotted_key(key string) ![]string {
-	mut out := []string{}
+	parts := parse_key_parts(key) or { return error('${@FN}: ${err}') }
+	return parts.map(it.name)
+}
+
+// A quoted name can contain brackets that would otherwise select an array element.
+struct KeyPart {
+	name   string
+	quoted bool
+}
+
+fn parse_key_parts(key string) ![]KeyPart {
+	mut out := []KeyPart{}
 	mut buf := ''
 	mut in_string := false
 	mut delim := u8(` `)
 	for ch in key {
-		if ch in [`"`, `'`] {
+		if ch in [`"`, `'`] && (!in_string || ch == delim) {
 			if !in_string {
 				delim = ch
 			}
-			in_string = !in_string && ch == delim
+			in_string = !in_string
 			if !in_string {
 				if buf != '' && buf != ' ' {
-					out << buf
+					out << KeyPart{ name: buf, quoted: true }
 				}
 				buf = ''
 				delim = ` `
@@ -758,7 +769,7 @@ pub fn parse_dotted_key(key string) ![]string {
 			if buf != '' && buf != ' ' {
 				buf = buf[..buf.len - 1]
 				if buf != '' && buf != ' ' {
-					out << buf
+					out << KeyPart{ name: buf }
 				}
 			}
 			buf = ''
@@ -766,20 +777,19 @@ pub fn parse_dotted_key(key string) ![]string {
 		}
 	}
 	if buf != '' && buf != ' ' {
-		out << buf
+		out << KeyPart{ name: buf }
 	}
 	if in_string {
-		return error(@FN +
-			': could not parse key, missing closing string delimiter `${delim.ascii_str()}`')
+		return error('could not parse key, missing closing string delimiter `${delim.ascii_str()}`')
 	}
 	return out
 }
 
-// parse_array_key converts `key` string to a key and index part.
-fn parse_array_key(key string) (string, int) {
+// parse_array_key separates an unquoted array index from the key.
+fn parse_array_key(key KeyPart) (string, int) {
 	mut index := -1
-	mut k := key
-	if k.contains('[') {
+	mut k := key.name
+	if !key.quoted && k.contains('[') {
 		index = k.all_after('[').all_before(']').int()
 		if k.starts_with('[') {
 			k = '' // k.all_after(']')
@@ -817,7 +827,7 @@ pub fn (d &Doc) reflect[T]() T {
 // quoted keys are supported as `a."b.c"` or `a.'b.c'`.
 // Arrays can be queried with `a[0].b[1].[2]`.
 pub fn (d &Doc) value(key string) Any {
-	key_split := parse_dotted_key(key) or { return null }
+	key_split := parse_key_parts(key) or { return null }
 	return d.value_(d.ast.table, key_split)
 }
 
@@ -826,7 +836,7 @@ pub const null = Any(Null{})
 // value_opt queries a value from the TOML document. Returns an error if the
 // key is not valid or there is no value for the key.
 pub fn (d &Doc) value_opt(key string) !Any {
-	key_split := parse_dotted_key(key) or { return error('invalid dotted key') }
+	key_split := parse_key_parts(key) or { return error('invalid dotted key') }
 	x := d.value_(d.ast.table, key_split)
 	if x is Null {
 		return error('no value for key')
@@ -835,7 +845,7 @@ pub fn (d &Doc) value_opt(key string) !Any {
 }
 
 // value_ returns the value found at `key` in the map `values` as `Any` type.
-fn (d &Doc) value_(value ast.Value, key []string) Any {
+fn (d &Doc) value_(value ast.Value, key []KeyPart) Any {
 	if key.len == 0 {
 		return null
 	}

@@ -28,16 +28,16 @@ fn get_vdoctor_output(is_verbose bool) string {
 	return result.output
 }
 
-fn runv(label string, args []string) os.Result {
-	user_cmd := args.map(os.quoted_path(it)).join(' ')
-	elog('> ${label} using: ${term.ecolorize(term.magenta, user_cmd)}')
-	result := os.exec(args)
+fn runv(label string, user_cmd []string) os.Result {
+	mut result := os.Result{}
+	elog('> ${label} using: ${term.ecolorize(term.magenta, user_cmd.map(os.quoted_path(it)).join(' '))}')
+	result = os.exec(user_cmd)
 	print(result.output)
 	return result
 }
 
 // get output from `./v -g -o vdbg cmd/v && ./vdbg -user_args run file.v`
-fn get_v_build_output(is_verbose bool, is_yes bool, file_path string, compiler_args []string, generated_file string) string {
+fn get_v_build_output(is_verbose bool, is_yes bool, file_path string, user_args []string, generated_file string) string {
 	mut result := os.Result{}
 	mut vexe := os.getenv('VEXE')
 
@@ -57,9 +57,7 @@ fn get_v_build_output(is_verbose bool, is_yes bool, file_path string, compiler_a
 		elog('> unable to compile V in debug mode: ${result.output}\ncommand: ${vdbg_compilation_cmd}\n')
 	}
 
-	// A successful check-only invocation may leave an existing executable untouched.
-	previous := os.stat(generated_file) or { os.Stat{} }
-	result = runv('Compile', [vexe, ...verbose_flags, ...compiler_args, file_path])
+	result = runv('Compile', [vexe, ...verbose_flags, ...user_args, file_path])
 	defer {
 		os.rm(vdbg_path) or {
 			if is_verbose {
@@ -67,11 +65,8 @@ fn get_v_build_output(is_verbose bool, is_yes bool, file_path string, compiler_a
 			}
 		}
 	}
-	if result.exit_code == 0 && os.is_file(generated_file) && os.is_executable(generated_file) {
-		current := os.stat(generated_file) or { return result.output }
-		if previous == current {
-			return result.output
-		}
+	if result.exit_code == 0 && generated_file != '' && os.is_file(generated_file)
+		&& os.is_executable(generated_file) {
 		real_generated_file := os.real_path(generated_file)
 		defer {
 			os.rm(generated_file) or {
@@ -104,75 +99,16 @@ fn confirm_or_exit(msg string) {
 	}
 }
 
-// Match v.driver.default_bin_file_for_input for source files, including
-// source links and backend suffixes. Explicit file outputs are used verbatim.
-fn bug_output_path(file_path string, output string) string {
-	if output != '' && !output.ends_with('/') && !output.ends_with('\\') {
-		return output
-	}
-	source := os.real_path(file_path)
-	dir := if output == '' { os.dir(source) } else { output }
-	filename := os.file_name(source).trim_space()
-	mut base := filename.all_before_last('.')
-	if os.file_ext(base) in ['.c', '.js', '.wasm'] {
-		base = base.all_before_last('.')
-	}
-	if os.file_ext(source) !in ['.v', '.vv', '.vsh'] || base in ['', '.', '..', '-']
-		|| base.ends_with('.c') || base.ends_with('.js') || base.ends_with('.wasm')
-		|| base.bytes().any(it < 32 || it == 127) {
-		base = filename.bytes().map(if it < 32 || it == 127 { `_` } else { it }).bytestr() + '.out'
-	}
-	return os.join_path_single(dir, base)
-}
-
 fn main() {
 	unbuffer_stdout()
-	mut compiler_args := []string{}
-	mut file_path := ''
-	mut is_verbose := false
-	mut is_yes := false
-	mut output := ''
-
-	for i := 1; i < os.args.len; i++ {
-		arg := os.args[i]
-		if arg in ['-o', '-output'] {
-			i++
-			if i >= os.args.len || os.args[i] == '' {
-				elog('> v bug: ${arg} requires an output path')
-				exit(1)
-			}
-			output = os.args[i]
-			compiler_args << arg
-			compiler_args << output
-			continue
-		}
-		if arg == '-y' {
-			is_yes = true
-			continue
-		}
-		if arg == '-v' {
-			is_verbose = true
-			continue
-		}
-		if arg == 'bug' {
-			continue
-		}
-		if arg.ends_with('.v') || arg.ends_with('.vsh') || arg.ends_with('.vv') {
-			if file_path != '' {
-				elog('> v bug: only one V file can be submitted')
-				exit(1)
-			}
-			file_path = arg
-		} else {
-			compiler_args << arg
-		}
-	}
-
-	if file_path == '' {
-		elog('> v bug: no v file listed to report')
+	opts := vbugreport.parse_options(os.args[1..]) or {
+		elog('> v bug: ${err}')
 		exit(1)
 	}
-
+	file_path := opts.source
+	compiler_args := opts.compiler_args
+	is_verbose := opts.verbose
+	is_yes := opts.yes
 	os.unsetenv('VCOLORS')
 	// collect error information
 	// output from `v doctor`
@@ -184,11 +120,13 @@ fn main() {
 	}
 
 	user_args := compiler_args.map(os.quoted_path(it)).join(' ')
-	mut generated_file := bug_output_path(file_path, output)
-	if os.user_os() == 'windows' && !generated_file.ends_with('.exe') {
-		generated_file += '.exe'
+	generated_file := if opts.check_only {
+		''
+	} else {
+		vbugreport.output_path(file_path, opts.output)
 	}
-	build_output := get_v_build_output(is_verbose, is_yes, file_path.clone(), compiler_args, generated_file.clone())
+	build_output := get_v_build_output(is_verbose, is_yes, file_path.clone(), compiler_args,
+		generated_file.clone())
 
 	// ask the user if he wants to submit even after an error
 	if !is_yes && (vdoctor_output == '' || file_content == '' || build_output == '') {

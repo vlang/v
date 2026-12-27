@@ -55,7 +55,11 @@ fn quoted_command(file_path string, generated_file string, user_args string) str
 		compile_cmd += ' ${user_args}'
 	}
 	compile_cmd += ' ${os.quoted_path(file_path)}'
-	return './v -g -o vdbg cmd/v && ${compile_cmd} && ${os.quoted_path(os.real_path(generated_file))}'
+	command := './v -g -o vdbg cmd/v && ${compile_cmd}'
+	if generated_file == '' {
+		return command
+	}
+	return '${command} && ${os.quoted_path(os.real_path(generated_file))}'
 }
 
 // new_bug_report builds the structured fields used by the GitHub bug report form.
@@ -171,4 +175,79 @@ pub fn prepare_bug_report_delivery(report BugReport, file_path string) BugReport
 		local_report_path: bug_report_file_path(file_path)
 		local_report_body: bug_report_markdown(report)
 	}
+}
+
+// Match v.driver.default_bin_file_for_input for source files, including
+// source links and backend suffixes. Explicit file outputs are used verbatim.
+fn executable_path(file_path string, output string) string {
+	if output != '' && !output.ends_with('/') && !output.ends_with('\\') {
+		return output
+	}
+	source := if os.exists(file_path) { os.real_path(file_path) } else { file_path }
+	dir := if output == '' { os.dir(source) } else { output }
+	filename := os.file_name(source).trim_space()
+	mut base := filename.all_before_last('.')
+	if os.file_ext(base) in ['.c', '.js', '.wasm'] {
+		base = base.all_before_last('.')
+	}
+	if os.file_ext(source) !in ['.v', '.vv', '.vsh'] || base in ['', '.', '..', '-']
+		|| base.ends_with('.c') || base.ends_with('.js') || base.ends_with('.wasm')
+		|| base.bytes().any(it < 32 || it == 127) {
+		base = filename.bytes().map(if it < 32 || it == 127 { `_` } else { it }).bytestr() + '.out'
+	}
+	return if dir in ['', '.'] { base } else { os.join_path_single(dir, base) }
+}
+
+// output_path returns the executable path for a bug report build, honoring -o and -output.
+pub fn output_path(source string, output string) string {
+	path := executable_path(source, output)
+	$if windows {
+		if !path.to_lower().ends_with('.exe') { return path + '.exe' }
+	}
+	return path
+}
+
+pub struct Options {
+pub mut:
+	source        string
+	output        string
+	compiler_args []string
+	yes           bool
+	verbose       bool
+	check_only    bool
+}
+
+// parse_options separates v bug switches from compiler arguments and their output path.
+pub fn parse_options(args []string) !Options {
+	mut opts := Options{}
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		i++
+		match arg {
+			'bug' { continue }
+			'-y' { opts.yes = true }
+			'-v' { opts.verbose = true }
+			'-check', '-check-syntax', '-line-info' {
+				opts.check_only = true
+				opts.compiler_args << arg
+			}
+			'-o', '-output' {
+				if i == args.len || args[i] == '' { return error('missing path after ${arg}') }
+				opts.output = args[i]
+				opts.compiler_args << [arg, args[i]]
+				i++
+			}
+			else {
+				if arg.ends_with('.v') || arg.ends_with('.vsh') || arg.ends_with('.vv') {
+					if opts.source != '' { return error('only one V file can be submitted') }
+					opts.source = arg
+				} else {
+					opts.compiler_args << arg
+				}
+			}
+		}
+	}
+	if opts.source == '' { return error('no v file listed to report') }
+	return opts
 }

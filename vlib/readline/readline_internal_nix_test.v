@@ -249,3 +249,27 @@ fn test_tab_completion_resets_after_cursor_movement_and_commit() {
 	assert r.last_prefix_completion.len == 0
 	assert r.last_completion_offset == 0
 }
+
+fn test_word_deletion_and_history_buffers() {
+	mut r := Readline{ current: 'left x'.runes(), cursor: 6, overwrite: true, previous_lines: [
+		[]rune{},
+		'saved'.runes(),
+		[]rune{},
+	] }
+	r.delete_word_left()
+	assert r.current.string() == 'left '
+	assert r.cursor == 5
+	r.history_previous()
+	r.cursor = 0
+	r.insert_character(int(`X`))
+	assert r.current.string() == 'Xaved'
+	assert r.previous_lines[1].string() == 'saved'
+	r.history_next()
+	r.cursor = 0
+	r.insert_character(int(`X`))
+	assert r.previous_lines[0].string() == 'left '
+}
+
+fn test_zero_width_uses_default_terminal_width() {
+	assert calculate_screen_position(0, 0, 0, 81, [0, 0]) == [1, 1]
+}

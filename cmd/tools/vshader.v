@@ -67,12 +67,6 @@ struct Options {
 	slangs       []string
 }
 
-struct CompileOptions {
-	verbose     bool
-	slangs      []string
-	invoke_path string
-}
-
 fn main() {
 	if os.args.len == 1 {
 		println('Usage: ${tool_name} PATH \n${tool_description}\n${tool_name} -h for more help...')
@@ -97,14 +91,16 @@ fn main() {
 		exit(0)
 	}
 
-	ensure_external_tools(opt) or { panic(err) }
-
 	input_paths := fp.finalize() or { panic(err) }
-
 	for path in input_paths {
-		if os.exists(path) {
-			compile_shaders(opt, path) or { panic(err) }
+		if !os.exists(path) {
+			eprintln('${tool_name}: input path "${path}" does not exist')
+			exit(1)
 		}
+	}
+	ensure_external_tools(opt) or { panic(err) }
+	for path in input_paths {
+		compile_shaders(opt, path) or { panic(err) }
 	}
 }
 
@@ -137,21 +133,27 @@ fn validate_shader_file(shader_file string) ! {
 	}
 }
 
-// compile_shaders compiles all `*.glsl` files found in `input_path`
-// to their C header file representatives.
+// compile_shaders compiles a single shader or all .glsl files under a directory.
 fn compile_shaders(opt &Options, input_path string) ! {
-	mut path := os.real_path(input_path)
-	path = path.trim_right('/')
-	if os.is_file(path) {
-		path = os.dir(path)
-	}
-
 	mut shader_files := []string{}
-	collect(path.clone(), mut shader_files)
+	if os.is_file(input_path) {
+		if os.file_ext(input_path) == '.glsl' {
+			// Resolve directory symlinks before handling .., but keep the shader's own name.
+			name := os.file_name(input_path)
+			parent := if name.len == input_path.len {
+				'.'
+			} else {
+				input_path[..input_path.len - name.len]
+			}
+			shader_files << os.join_path(os.real_path(parent), name)
+		}
+	} else {
+		collect(os.real_path(input_path), mut shader_files)
+	}
 
 	if shader_files.len == 0 {
 		if opt.verbose {
-			eprintln('${tool_name} found no shader files to compile for "${path}"')
+			eprintln('${tool_name} found no shader files to compile for "${input_path}"')
 		}
 		return
 	}
@@ -163,24 +165,17 @@ fn compile_shaders(opt &Options, input_path string) ! {
 			eprintln(err)
 			continue
 		}
-		co := CompileOptions{
-			verbose:     opt.verbose
-			slangs:      opt.slangs.clone()
-			invoke_path: path.clone()
-		}
 		// Currently sokol-shdc allows for multiple --input flags
 		// - but it's only the last entry that's actually compiled/used
 		// Given this fact - we can only compile one '.glsl' file to one C '.h' header
-		compile_shader(co, shader_file)!
+		compile_shader(opt, shader_file)!
 	}
 }
 
 // compile_shader compiles `shader_file` to a C header file.
-fn compile_shader(opt CompileOptions, shader_file string) ! {
-	path := opt.invoke_path
-	// The output convention, for now, is to use the name of the .glsl file
-	mut out_file := os.file_name(shader_file.clone()).all_before_last('.') + '.h'
-	out_file = os.join_path(path, out_file)
+fn compile_shader(opt &Options, shader_file string) ! {
+	path := os.dir(shader_file.clone())
+	out_file := shader_file.all_before_last('.') + '.h'
 
 	mut slangs := opt.slangs.clone()
 	if opt.slangs.len == 0 {
@@ -222,7 +217,7 @@ fn collect(path string, mut list []string) {
 			collect(p, mut list)
 		} else if os.exists(p) {
 			if os.file_ext(p) == '.glsl' {
-				list << os.real_path(p)
+				list << p
 			}
 		}
 	}

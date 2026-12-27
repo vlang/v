@@ -224,6 +224,9 @@ pub fn connect_full(path string, mode_flags []OpenModeFlag, vfs_name string) !DB
 	}
 	code := C.sqlite3_open_v2(path_cstr, &db, flags, pstr)
 	if code != 0 {
+		if db != nil {
+			C.sqlite3_close(db)
+		}
 		return &SQLError{
 			msg:  unsafe { cstring_to_vstring(&char(C.sqlite3_errstr(code))) }
 			code: code

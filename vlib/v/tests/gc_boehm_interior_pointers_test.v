@@ -3,7 +3,7 @@
 // Regression test for issue #28896. V reaches array data through pointers into
 // the middle of a Boehm block (past the array header, and anywhere for slices),
 // including from heap objects, so the runtime must have Boehm recognise interior
-// pointers. The prebuilt libgc linked on Windows with tcc leaves that off, and a
+// pointers. The prebuilt libgc for tcc on Windows leaves that off, and a
 // collection then freed blocks that live arrays and slices still used.
 //
 // This checks the setting itself: whether a particular block survives a

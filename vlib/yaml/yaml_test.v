@@ -1092,3 +1092,58 @@ fn test_double_quoted_yaml_escapes() ! {
 		}
 	}
 }
+
+fn test_plain_mapping_keys_and_values() ! {
+	doc := parse_text('a: &k name\n*k : x\nbla"keks: foo\ntext: b\n  c\nurl: https://example.com')!
+	assert doc.value('name').string() == 'x'
+	assert doc.root.as_map()['bla"keks']!.string() == 'foo'
+	assert doc.value('text').string() == 'b c'
+	assert doc.value('url').string() == 'https://example.com'
+	assert parse_text('a[bc: safe')!.root.as_map()['a[bc']!.string() == 'safe'
+	assert parse_text('- &k name\n- *k : x')!.value('[1].name').string() == 'x'
+	for bad in ['- *missing : x', 'a: b: c', '*unknown : x', 'a: &k name\nname: y\n*k : x'] {
+		if _ := parse_text(bad) {
+			assert false
+		}
+	}
+}
+
+fn test_tab_separated_sequence_entries_and_continuations() ! {
+	assert parse_text('-\ta\n-\tb')!.value('[1]').string() == 'b'
+	assert parse_text('- - a\n  -\tb')!.to_json() == '[["a","b"]]'
+	assert parse_text('- single multiline\n - sequence entry')!.value('[0]').string() == 'single multiline - sequence entry'
+}
+
+fn test_flow_mapping_entries_and_separators() ! {
+	assert parse_text('[b: c, "a": b, https://example.org,]')!.to_json() == '[{"b":"c"},{"a":"b"},"https://example.org"]'
+	assert parse_text('{b, c: d, "q", empty: }')!.to_json() == '{"b":null,"c":"d","q":null,"empty":null}'
+	assert parse_text('{ "foo" # comment\n  :bar }')!.value('foo').string() == 'bar'
+	assert parse_text('{ &e e: f, k: *e }')!.value('k').string() == 'e'
+	for bad in ['[,a]', '[a,,b]', '{b: 1\n c: 2}', 'a: {b: 1\n  c: 2}'] {
+		if _ := parse_text(bad) {
+			assert false
+		}
+	}
+}
+
+fn test_flow_scalar_alias_keys() ! {
+	assert parse_text('{a: &k name, *k : x}')!.value('name').string() == 'x'
+	for bad in ['{ &k name: 1, *k : 2 }', '{ *missing : 1 }'] {
+		if _ := parse_text(bad) {
+			assert false
+		}
+	}
+}
+
+fn test_yaml_collection_properties() ! {
+	assert parse_text('&x\n- a\n- b')!.to_json() == '["a","b"]'
+	assert parse_text('k:\n  &x\n  a: b\nother: *x')!.value('other.a').string() == 'b'
+	assert parse_text('a: !!str\nb: 1')!.to_json() == '{"a":"","b":1}'
+	assert parse_text('a: [!!seq [b, c]]')!.to_json() == '{"a":[["b","c"]]}'
+	assert parse_text('{k: !!seq [ a, b ]}')!.to_json() == '{"k":["a","b"]}'
+	assert parse_text('[&x !!seq [a], *x]')!.to_json() == '[["a"],["a"]]'
+}
+
+fn test_empty_tagged_anchor_and_alias() ! {
+	assert parse_text('k:\n  &x !!str\nother: *x')!.to_json() == '{"k":"","other":""}'
+}

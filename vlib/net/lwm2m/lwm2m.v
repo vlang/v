@@ -13,7 +13,7 @@ module lwm2m
 import time
 
 // format_lwm2m_tlv is the CoAP Content-Format of an LwM2M TLV payload.
-pub const format_lwm2m_tlv = u16(115)
+pub const format_lwm2m_tlv = u16(11542)
 
 // err_bad_path is returned for a path that is not `/object[/instance[/resource]]`
 // with numeric ids.

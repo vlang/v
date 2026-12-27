@@ -224,3 +224,41 @@ fn test_exec_param_many_respects_query_len_on_non_nul_terminated_view() {
 	assert rows.len == 1
 	assert rows[0].vals == ['42']
 }
+
+fn test_exec_param_many_accepts_empty_sql() {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	for query in ['', '  ', '-- nothing', ';'] {
+		rows := db.exec_param_many(query, []string{}) or {
+			assert false, err.msg()
+			return
+		}
+		assert rows.len == 0
+		assert db.exec_param_many(query, [[]string{}])!.len == 0
+		stmt := db.prepare_stmt(query)!
+		assert stmt.exec_param_many([]string{})!.len == 0
+		stmt.close()
+	}
+}
+
+fn test_exec_param_many_clears_bindings_between_rows() {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	rows := db.exec_param_many('select ?, ? is null', [['1', 'value'], ['2'], ['3', '']])!
+	assert rows[0].vals == ['1', '0']
+	assert rows[1].vals == ['2', '1']
+	assert rows[2].vals == ['3', '0']
+}
+
+fn test_query_results_preserve_embedded_zero_bytes() {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	value := 'A\x00B'
+	assert db.exec("select x'410042', cast(x'410042' as text)")![0].vals == [value, value]
+	assert db.exec_map("select x'410042' as data")![0]['data'] == value
+	assert db.q_string("select x'410042'")! == value
+	assert db.exec_param('select ?', value)![0].vals == [value]
+	rows := db.exec_param_many('select ?', [[value], ['\x00end']])!
+	assert rows[0].vals == [value]
+	assert rows[1].vals == ['\x00end']
+}

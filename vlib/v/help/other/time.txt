@@ -8,3 +8,5 @@ The arguments should be at least 1 in number.
 
 Options:
   -h, --help                Show this help screen.
+
+Place tool options before CMD. Options after CMD are passed to the command.
