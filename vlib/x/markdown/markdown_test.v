@@ -3,6 +3,14 @@
 // that can be found in the LICENSE file.
 module markdown
 
+fn test_typographic_quotes_use_both_neighboring_runes() {
+	assert smart_punctuate('("...hello")') == '(“…hello”)'
+	assert to_html('She said "Hello."', typographer: true).contains('She said “Hello.”')
+	assert to_html("voilà's", typographer: true).contains('voilà’s')
+	assert smart_punctuate('("hello!")') == '(“hello!”)'
+	assert smart_punctuate('你好 "世界"') == '你好 “世界”'
+}
+
 fn test_to_html_heading() {
 	assert to_html('# Hello') == '<h1>Hello</h1>\n'
 	assert to_html('## World') == '<h2>World</h2>\n'
