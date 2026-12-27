@@ -335,20 +335,28 @@ fn test_rand_hex() {
 
 fn test_rand_ascii() {
 	rand.seed([u32(0), 1])
+	// Each byte is 33 + the next seeded u32 modulo the 94 visible ASCII characters.
 	outputs := [
-		r'Yj6x`haolJh8UwGP.gq,Uj+\I',
-		r'5F@!@WF@tAulVN5-FqF;u"Y-9',
-		r'vo1xB>.MIu2lGj~f&$a4wNYeC',
-		r',M0o#M*QHa\myH{Bkkp#s&7/I',
-		r'abRN)Iq`)@b_*jKU_1x$Iv-ZF',
-		r'-@wQzJR0y+%{As"pqz.:Sz,L%',
-		r'1px~?MLh16UAVWO51>X~%3n7S',
-		r'Ed!vev=B-?OS)"W}N8gH5zU.R',
-		r'FR~8;&wB`!NFCRR,_IsIG{y|l',
+		r'MvFd$^M%$2D4KKAFRWm&1.wG9',
+		r"udpI,;HLlygp:xaOn)F'qj9!?",
+		r'Pi{hvBxcy=~F)`4ht*}(IVSeY',
+		r'6#Ze9YXsRYw#9X3(-+x5OLCK;',
+		r'1|F`E7KfYzX3>.[k;slP}N+@x',
+		r'k6Ae:p.H[aI)+G8f1BL&SzBbE',
+		r"7@D(a%J|avyY<c#7in,zaAfk'",
+		r's^/PWRsj5I73ED1?f>gT3XG82',
+		r'\0\t]r{bJQ:b!vZx7=E)=_oN<',
 	]
 	for output in outputs {
 		assert rand.ascii(25) == output
 	}
+}
+
+fn test_rng_ascii_includes_both_brackets() {
+	mut rng := rand.new_default(seed_: [u32(0), 1])
+	text := rng.ascii(225)
+	assert text.contains('[')
+	assert text.contains(']')
 }
 
 fn ensure_same_output(mut rng rand.PRNG) {
@@ -412,6 +420,26 @@ fn test_new_global_rng() {
 	ensure_same_output(mut rng3b)
 
 	rand.set_rng(old)
+}
+
+fn test_empty_shuffle_and_choose() {
+	mut a := []int{}
+	rand.shuffle(mut a) or {
+		assert false, err.msg()
+		return
+	}
+	assert a.len == 0
+	assert rand.shuffle_clone(a)!.len == 0
+	assert rand.choose(a, 0)!.len == 0
+	if _ := rand.choose(a, 1) {
+		assert false, 'cannot choose one element from an empty array'
+	}
+}
+
+fn test_empty_shuffle_rejects_invalid_bounds() {
+	mut a := []int{}
+	rand.shuffle(mut a, end: 1) or { return }
+	assert false, 'nonzero end on an empty array should fail'
 }
 
 fn test_shuffle() {

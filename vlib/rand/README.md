@@ -45,6 +45,14 @@ rng.u32n(100)!
 rng.int() // among others ...
 ```
 
+## Sampling characters and arrays
+
+`ascii(len)` samples all 94 visible ASCII characters (codes 33–126), including `[` and `]`.
+Adding these brackets changes the strings produced by `ascii` for a fixed seed.
+
+With default bounds, `shuffle` leaves an empty array unchanged and `shuffle_clone` returns an
+empty array. Choosing zero elements from an empty array with `choose` also succeeds.
+
 ## Integer ranges
 
 `intn(max)` accepts any positive `int` bound, including bounds above `max_u32` on platforms
