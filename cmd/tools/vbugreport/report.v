@@ -172,3 +172,12 @@ pub fn prepare_bug_report_delivery(report BugReport, file_path string) BugReport
 		local_report_body: bug_report_markdown(report)
 	}
 }
+
+// output_path returns the executable path for a bug report build, honoring an explicit -o.
+pub fn output_path(source string, output string) string {
+	path := if output == '' { source.all_before_last('.') } else { output }
+	$if windows {
+		if !path.to_lower().ends_with('.exe') { return path + '.exe' }
+	}
+	return path
+}
