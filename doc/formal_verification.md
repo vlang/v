@@ -1882,6 +1882,12 @@ The built-in `box.items.first()` and `box.items.last()` check that the
 field is nonempty. A guard such as `if box.items.len > 0` can prove this
 even when the length is unknown.
 
+The declared field type determines which method runs. For example,
+a custom `first()` on `[]Draft` can handle an empty array. A field of
+type `[]Entry` still needs a nonempty check for its built-in `first()`.
+Likewise, a method on `type Numbers = []int` leaves the built-in methods
+on `[]int` unchanged.
+
 For a dynamic array field such as `box.items`, the declared element
 type selects the copy method. Built-in copies keep the field's length
 at the time of the call. A custom method can return an empty array

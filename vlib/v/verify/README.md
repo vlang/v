@@ -133,6 +133,8 @@ For omitted dynamic array fields, the verifier tracks the empty default,
 literal lists with known spread lengths and array initializers with a constant length.
 Reserving capacity alone leaves the length at zero. Built-in `first()` and
 `last()` on an array field check that its current length is positive.
+An override on another array element type or on an alias of the array
+leaves these checks in place.
 For dynamic array fields, including nested fields, built-in copies use
 the field's current length. A custom copy has its own result length.
 For immutable locals, a known struct element type still selects the copy

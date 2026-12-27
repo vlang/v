@@ -940,6 +940,39 @@ fn main() {
 }
 ```
 
+A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
+field still uses the built-in method, so guard the read with a length check.
+
+```v compile
+module main
+
+struct Draft {
+	id int
+}
+
+fn (drafts []Draft) first() Draft {
+	return Draft{0}
+}
+
+struct Page {
+	ids    []int
+	drafts []Draft
+}
+
+fn check(page Page) {
+	if page.ids.len > 0 {
+		id := page.ids.first()
+		assert id == page.ids[0]
+	}
+	_ = page.drafts.first()
+}
+
+fn main() {
+	check(Page{})
+	check(Page{ ids: [7, 8] })
+}
+```
+
 When an initializer changes a local, the verifier can still prove the length
 of a built-in copy without relying on the field values. For a spread of a
 struct array parameter, bound the input length so that the total fits in an `int`.
