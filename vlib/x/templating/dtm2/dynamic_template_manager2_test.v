@@ -443,3 +443,17 @@ fn test_html_compression_ignores_tag_text_in_comments_and_attributes() {
 	assert compress_html_output(markup + 'one\ntwo</div>') == markup + 'one two</div>'
 	assert compress_html_output('<pre class="empty" /><p>a\nb</p>') == '<pre class="empty" /><p>a b</p>'
 }
+
+fn test_pre_preserves_whitespace_after_apparent_closing_tags() {
+	for markup in [
+		'<!-- </pre> -->',
+		'<span title="> </pre>">text</span>',
+		"<span title='</PRE>'>text</span>",
+		'<script>const text = "</pre>"</script>',
+		'<textarea></pre></textarea>',
+		'<pre>nested</pre>',
+	] {
+		block := '<pre>${markup}a\n  b</pre>'
+		assert compress_html_output(block + '\n<p>one\ntwo</p>') == block + '<p>one two</p>'
+	}
+}

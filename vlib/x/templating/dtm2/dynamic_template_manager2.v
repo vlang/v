@@ -812,7 +812,7 @@ fn preserved_html_tag(html string, start int) string {
 	return ''
 }
 
-// Skip the contents as a single span. A missing closing tag preserves the rest.
+// Skip script, style and textarea contents until their matching end tag.
 fn preserved_html_end(html string, start int, tag string) int {
 	mut pos := start
 	for {
@@ -832,10 +832,13 @@ fn compress_html_output(html string) string {
 	mut pending_space := false
 	mut last_written := u8(0)
 	mut in_tag := false
+	// A pre element can contain markup. Keep scanning tags, comments and quoted
+	// attributes while suspending whitespace compression inside it.
+	mut pre_depth := 0
 	mut tag := ''
 	for i := 0; i < html.len; i++ {
 		c := html[i]
-		if html_space(c) {
+		if pre_depth == 0 && html_space(c) {
 			pending_space = true
 			continue
 		}
@@ -858,6 +861,9 @@ fn compress_html_output(html string) string {
 			]) {
 				in_tag = true
 				tag = preserved_html_tag(html, i + 1)
+				if pre_depth > 0 && html[i + 1] == `/` && preserved_html_tag(html, i + 2) == 'pre' {
+					pre_depth--
+				}
 			}
 		} else if in_tag && c in [`"`, `'`] {
 			// A quoted attribute may contain '>' or text resembling another tag.
@@ -866,7 +872,11 @@ fn compress_html_output(html string) string {
 		} else if in_tag && c == `>` {
 			in_tag = false
 			if tag != '' && html[i - 1] != `/` {
-				end = preserved_html_end(html, i + 1, tag)
+				if tag == 'pre' {
+					pre_depth++
+				} else {
+					end = preserved_html_end(html, i + 1, tag)
+				}
 			}
 		}
 		if end > i + 1 {
