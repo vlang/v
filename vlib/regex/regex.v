@@ -326,8 +326,11 @@ pub mut:
 	log_func FnLog = simple_log // log function, can be customized by the user
 	query    string // query string
 mut:
-	literal_only bool   // true when prog is a pure sequence of ASCII literal characters
-	literal      string // exact bytes to match when literal_only is true
+	custom_group_max        bool
+	custom_group_max_nested bool
+	pattern_anchors         int    // ^ and $ from the current pattern, separate from caller flags
+	literal_only            bool   // true when prog is a pure sequence of ASCII literal characters
+	literal                 string // exact bytes to match when literal_only is true
 }
 
 // Reset RE object
@@ -1080,11 +1083,52 @@ fn (re &RE) parse_groups(in_txt string, in_i int) (int, bool, bool, string, int)
 
 const quntifier_chars = [rune(`+`), `*`, `?`, `{`]
 
+// prepare_compile clears the previous program, including partially compiled tokens.
+fn (mut re RE) prepare_compile(size int) {
+	if re.prog.len <= size {
+		// Remember overrides even when a later capacity matches the custom limit.
+		previous_limit := (re.prog.len - 1) >> 1
+		if re.group_max != previous_limit {
+			re.custom_group_max = true
+		} else if !re.custom_group_max {
+			re.group_max = size >> 1
+		}
+		if re.group_max_nested != previous_limit {
+			re.custom_group_max_nested = true
+		} else if !re.custom_group_max_nested {
+			re.group_max_nested = size >> 1
+		}
+		re.prog = []Token{len: size + 1}
+	} else if re.query.len > 0 {
+		for i in 0 .. int_min(re.prog.len, re.query.len + 1) {
+			re.prog[i] = Token{}
+		}
+	}
+	if re.cc.len < size {
+		re.cc = []CharClass{len: size}
+	}
+	if re.group_stack.len < re.group_max_nested || re.group_data.len < re.group_max_nested {
+		re.group_stack = []int{len: re.group_max_nested, init: -1}
+		re.group_data = []int{len: re.group_max_nested, init: -1}
+	}
+	re.prog_len = 0
+	re.cc_index = 0
+	re.group_count = 0
+	re.groups.clear()
+	re.group_map.clear()
+	re.group_csave.clear()
+	re.state_list.clear()
+	re.pattern_anchors = 0
+	re.literal_only = false
+	re.literal = ''
+}
+
 //
 // main compiler
 //
 // compile return (return code, index) where index is the index of the error in the query string if return code is an error code
 fn (mut re RE) impl_compile(in_txt string) (int, int) {
+	re.prepare_compile(in_txt.len)
 	mut i := 0 // input string index
 	mut pc := 0 // program counter
 
@@ -1113,26 +1157,24 @@ fn (mut re RE) impl_compile(in_txt string) (int, int) {
 		// check special cases: $ ^
 		//
 		if char_len == 1 && i == 0 && u8(char_tmp) == `^` {
-			re.flag |= f_ms
+			re.pattern_anchors |= f_ms
 			i = i + char_len
 			continue
 		}
 		if char_len == 1 && i == (in_txt.len - 1) && u8(char_tmp) == `$` {
-			re.flag |= f_me
+			re.pattern_anchors |= f_me
 			i = i + char_len
 			continue
 		}
 
 		// ist_group_start
 		if char_len == 1 && pc >= 0 && u8(char_tmp) == `(` {
-			// check max groups allowed
-			if group_count > re.group_max {
-				return err_groups_overflow, i + 1
-			}
 			group_stack_index++
-
-			// check max nested groups allowed
-			if group_stack_index > re.group_max_nested {
+			// More open groups than pairs that can fit cannot be balanced.
+			if group_stack_index >= in_txt.len >> 1 {
+				return err_group_not_balanced, i + 1
+			}
+			if group_stack_index >= re.group_max_nested {
 				return err_groups_max_nested, i + 1
 			}
 
@@ -1164,6 +1206,9 @@ fn (mut re RE) impl_compile(in_txt string) (int, int) {
 				}
 			}
 
+			if group_count >= re.group_max {
+				return err_groups_overflow, i + 1
+			}
 			group_stack_txt_index[group_stack_index] = i
 			group_stack[group_stack_index] = pc
 
@@ -1802,7 +1847,7 @@ pub fn (re &RE) get_code() string {
 pub fn (re &RE) get_query() string {
 	mut res := strings.new_builder(re.query.len * 2)
 
-	if (re.flag & f_ms) != 0 {
+	if ((re.flag | re.pattern_anchors) & f_ms) != 0 {
 		res.write_string('^')
 	}
 
@@ -1903,7 +1948,7 @@ pub fn (re &RE) get_query() string {
 		}
 		i++
 	}
-	if (re.flag & f_me) != 0 {
+	if ((re.flag | re.pattern_anchors) & f_me) != 0 {
 		res.write_string('$')
 	}
 
