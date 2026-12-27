@@ -166,11 +166,17 @@ pub fn snapshot_at(doc &Document, time f64) !Document {
 fn (mut e Element) apply_animation(a Animation, time f64) bool {
 	if e.id() == a.target_id {
 		mut animation := a
-		if a.by != '' && a.from == '' {
+		by_only := a.by != '' && a.from == '' && a.to == '' && a.values.len == 0
+		if by_only && a.transform_type == '' {
 			animation.from = e.get_attr(a.attr)
 		}
 		value := eval_animation(animation, time) or { return true }
-		e.set_attr(a.attr, value)
+		base := e.get_attr(a.attr)
+		if by_only && a.transform_type != '' && base != '' && base != 'none' {
+			e.set_attr(a.attr, '${base} ${value}')
+		} else {
+			e.set_attr(a.attr, value)
+		}
 		return true
 	}
 	for mut child in e.children {
@@ -200,7 +206,7 @@ pub fn eval_animation(a Animation, t f64) !string {
 		if a.to != '' {
 			vals << a.to
 		} else if a.by != '' {
-			if vals.len == 0 { vals << '0' }
+			if vals.len == 0 { vals << a.by.replace(',', ' ').fields().map('0').join(' ') }
 			vals << add_values(vals[0], a.by, 1)
 		}
 	}
