@@ -1168,3 +1168,10 @@ fn test_base256_file_size() ! {
 	untar.read_single_block(sb_blank)!
 	assert untar.size == (u64(9) << 30) - 512
 }
+
+fn test_legacy_directory_and_regular_file() ! {
+	res := sb_read([sb_header('folder/', 0, 0), sb_header('folder/file', 0, 1), sb_data('x'), sb_blank,
+		sb_blank])!
+	assert res.dirs == ['folder/']
+	assert res.texts['folder/file'] == 'x'
+}
