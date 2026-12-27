@@ -10,6 +10,18 @@ import net
 const test_attachment_bytes = [u8(`a`), `t`, `t`, `a`, `c`, `h`, `m`, `e`, `n`, `t`]
 const test_data_bytes = [u8(`d`), `a`, `t`, `a`]
 
+fn test_single_part_message_declares_mime_version() {
+	for kind in [BodyType.text, .html] {
+		mail := Mail{
+			body_type: kind
+			body:      'hello'
+		}
+		headers := mail.message_data().all_before('\r\n\r\n').split('\r\n')
+		assert headers.filter(it == 'MIME-Version: 1.0').len == 1
+		assert 'Content-Transfer-Encoding: base64' in headers
+	}
+}
+
 fn test_mail_message_data_with_attachment_has_valid_multipart_boundaries() {
 	mail := Mail{
 		from:        'sender@example.com'

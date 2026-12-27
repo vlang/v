@@ -606,10 +606,7 @@ fn (cfg &Mail) message_data() string {
 		encode_rfc2047(cfg.subject)
 	}
 	sb.write_string('Subject: ${subject}\r\n')
-
-	if parts.len > 1 || attachments.len > 0 {
-		sb.write_string('MIME-Version: 1.0\r\n')
-	}
+	sb.write_string('MIME-Version: 1.0\r\n')
 
 	boundary := cfg.mime_boundary()
 	if parts.len > 1 && attachments.len > 0 {
