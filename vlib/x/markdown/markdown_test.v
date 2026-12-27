@@ -1132,3 +1132,32 @@ fn test_footnotes_can_refer_to_one_another() {
 	assert html.contains('href="#fnref-a-2"')
 	assert to_plaintext(src, footnotes: true).contains('[2] see [1]')
 }
+
+fn test_auto_heading_ids_use_inline_text() {
+	mut md := Markdown.new(parser_opts: ParserOptions{ auto_heading_id: true })
+	src := '# See [docs](https://example.com)\n\n' +
+		'**Read** [more][ref] ![Alt](image.png) <i>Now</i> `x y` &amp; test\n===\n\n' +
+		'[ref]: /other'
+	doc := md.parse(src)
+	assert doc.children[0].id == 'see-docs'
+	assert doc.children[1].id == 'read-more-alt-now-x-y-test'
+	assert md.convert(src).contains('<h1 id="see-docs">See <a href="https://example.com">docs</a></h1>')
+}
+
+fn test_auto_heading_ids_preserve_unicode() {
+	mut md := Markdown.new(parser_opts: ParserOptions{ auto_heading_id: true })
+	assert md.convert('# Привет') == '<h1 id="привет">Привет</h1>\n'
+	assert md.convert('# Größe 中文 Δ ٣').contains('id="größe-中文-δ-٣"')
+	assert md.convert('# Cafe\u0301').contains('id="cafe\u0301"')
+}
+
+fn test_auto_heading_ids_are_unique_per_document() {
+	mut md := Markdown.new(parser_opts: ParserOptions{ auto_heading_id: true })
+	html := md.convert('# Example\n\n# Example\n\n# Example-2\n\n> example\n> ===\n\n- # Example')
+	assert html.count('id="example"') == 1
+	for n in 1 .. 5 {
+		assert html.count('id="example-${n}"') == 1
+	}
+	assert md.convert('# Example') == '<h1 id="example">Example</h1>\n'
+	assert to_html('# Example') == '<h1>Example</h1>\n'
+}

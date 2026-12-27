@@ -5,6 +5,7 @@ module markdown
 
 import encoding.utf8
 import strings
+import unicode
 
 // unicode_space lists Unicode code points considered whitespace
 // vfmt off
@@ -226,14 +227,17 @@ fn is_alnum(c u8) bool {
 	return is_alpha(c) || is_digit(c)
 }
 
-// heading_id_from_text generates a slug-style id attribute from plain text,
-// matching goldmark's AutoHeadingID output.
+// heading_id_from_text generates a slug-style id attribute from plain text.
 fn heading_id_from_text(text string) string {
 	mut sb := strings.new_builder(text.len)
 	mut prev_dash := true // start true so we trim leading dashes
 	for ch in text.runes() {
 		if ch <= 0x7f && is_alnum(u8(ch)) {
 			sb.write_u8(ascii_lower(u8(ch)))
+			prev_dash = false
+		} else if ch > 0x7f && (unicode.is_letter(ch) || unicode.is_digit(ch)
+			|| (!prev_dash && unicode.is_mark(ch))) {
+			sb.write_rune(unicode.to_lower(ch))
 			prev_dash = false
 		} else if ch == `-` || ch == `_` || ch in unicode_space {
 			if !prev_dash {
