@@ -1094,9 +1094,10 @@ or an interpolation of a struct, whose `str` method can run any code; each loop 
 over. `s.items << x`, `s.items[i] = x`, `s.items[i]++` and `m[key] << x` write to places like
 these: the index is checked, `x++` of an unknown number can overflow, and unknown lengths and
 values follow. Sending to or receiving from a channel in a struct runs like an abstract call.
-Operator overloads, `in` on opaque arrays or maps of struct elements, reads of missing struct
-values and `str` methods run like abstract calls, and so does a comparison of opaque values that
-are not both pointers. `p + i` and `p - i` of an opaque pointer are opaque pointers again; a
+Operator overloads on opaque values, `in` on opaque arrays or maps of struct elements,
+reads of missing struct values and `str` methods run like abstract calls, and so does a
+comparison of opaque values that are not both pointers.
+`p + i` and `p - i` of an opaque pointer are opaque pointers again; a
 write through them reaches only memory that already escaped. A struct literal whose omitted
 fields have defaults that run code, also inside nested, embedded or generic field types, runs
 that code like an abstract call before and after its explicit initializers; `[]T{len: n}` with
@@ -1404,9 +1405,20 @@ over an enum can omit `else`: a value outside the listed members runs no arm, as
 with computed member values, such as `ip = C.AF_INET`, stay opaque, and so do their members.
 
 A string interpolation such as `'${n + 1}'` checks every interpolated expression and gives a
-fresh string. An operator on two structs of the same type, such as `a + b` or `a < b`, is an
-abstract call to the struct's operator overload; V derives `!=` from `==` and `>`, `<=` and
-`>=` from `<`.
+fresh string.
+
+For two values of the same declared struct or struct alias, the verifier can expand a
+directly declared operator such as `a + b` or `a < b`. It evaluates each operand once.
+The overload must take both operands by value and return a Boolean comparison or a
+record with the same layout. A local assignment such as `a += b` can use the same
+overload as `a + b` when evaluating `b` has no side effects.
+
+V derives `a != b` from `!(a == b)`, `a > b` from `b < a`, `a <= b` from `!(b < a)`
+and `a >= b` from `!(a < b)`. Each comparison uses the overload declared on the
+operand type. The verifier does not assume that an alias inherits the underlying
+struct's equality operator. It leaves results unknown when it cannot resolve the
+overload or safely expand its body, including calls through references or calls
+that may write shared memory.
 
 ### Scalar matches
 
@@ -1765,7 +1777,7 @@ invariant of `Reading`. The verifier follows alias chains across imports and che
 literals, updates, nested fields and result contracts using the underlying struct.
 It resolves methods on the declared alias first. For example, `s.or_default(0)`
 on a `Sample` calls `Reading.or_default` unless `Sample` defines its own
-`or_default`. Aliases with overloaded operators are outside this model.
+`or_default`. For operators, see [struct operators](#enums-interpolation-and-struct-operators).
 
 A floating-point field stores values at its declared precision, including numeric literal
 defaults. For example, if `s.x` is an `f32` and `s.y` is an `f64`, storing `0.1` in both

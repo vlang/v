@@ -102,6 +102,22 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		}
 		return ''
 	}
+	if node.kind in [.infix, .assign] && node.children_count == 2 && g.overloads.len > 0 {
+		op := if node.kind == .assign { infix_operator(node.op) } else { node.op }
+		symbol := operator_symbol(op)
+		left := g.collect_calls(g.a.child(node, 0), mut locals, mut calls, mut generic_calls)!
+		right := g.collect_calls(g.a.child(node, 1), mut locals, mut calls, mut generic_calls)!
+		// Match the declared operand types before losing alias names to their
+		// layouts. In particular, an alias need not inherit the struct's ==.
+		if left == '' || left != right || left.starts_with('&') || !g.overloads[symbol] {
+			return ''
+		}
+		target := '${left}.${symbol}'
+		if target !in g.signatures || target in g.override_groups { return '' }
+		g.operator_targets[node.children_start] = target
+		if target !in calls { calls << target }
+		return g.result_receiver(g.functions[target])
+	}
 	if node.kind == .selector && node.children_count == 1 {
 		owner := g.collect_calls(g.a.child(node, 0), mut locals, mut calls, mut generic_calls)!
 		layout := g.receiver_owner(owner, '')

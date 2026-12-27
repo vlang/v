@@ -384,13 +384,13 @@ fn (g &Generator) record_type(node &flat.Node, name string) string {
 	if name == 'string' { return '' }
 	key := g.type_key_at(node, name)
 	if key in g.structs { return key }
-	// Resolve a struct alias in the declaring file, including its imports.
-	// Keep using the original declaration for defaults and invariants.
+	// A struct alias keeps its layout even when it overloads an operator.
+	// The scalar alias resolver must still reject such aliases.
 	if key in g.aliases {
-		target, context := g.alias_resolution(node, name) or { return '' }
-		if target == 'string' { return '' }
-		layout := g.type_key_at(g.a.node(context), target)
-		if layout in g.structs && layout !in g.interfaces { return layout }
+		layout := g.receiver_owner(key, '')
+		if layout.all_after_last('.') != 'string' && layout in g.structs && layout !in g.interfaces {
+			return layout
+		}
 	}
 	return ''
 }

@@ -2027,14 +2027,78 @@ fn (g &Generator) record_path(id flat.NodeId, state State) ?Value {
 	return none
 }
 
-// operator_overload translates an operator on two structs of the same type as
-// an abstract call to its overload, such as `fn (a V) + (b V) V`. V derives
-// `!=` from `==` and `>`, `<=` and `>=` from `<`; the fresh Boolean result
-// covers the negated and swapped forms too. Both operands are already checked.
-fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, mut state State) !Value {
+// If the declared receiver is lost, an alias can supply a different
+// overload, including one that takes the addresses of its operands.
+fn (g &Generator) has_aliased_operator(layout string, symbol string) bool {
+	if !g.overloads[symbol] { return false }
+	for alias, _ in g.aliases {
+		if '${alias}.${symbol}' in g.signatures && g.receiver_owner(alias, '') == layout {
+			return true
+		}
+	}
+	return false
+}
+
+fn (g &Generator) can_inline_operator(name string, op flat.Op, left Value) bool {
+	if g.in_contract || g.constant_stack.len > 0 || g.inline_steps_left == 0
+		|| name in g.abstract_targets || g.conditional_functions[name]
+		|| g.callee_writes_shared(name) || g.callee_summary(g.calls_unseen, name)
+		|| g.callee_summary(g.escapes, name) || g.carries_pointers(left) {
+		return false
+	}
+	function := g.functions[name] or { return false }
+	if function.parameters.len != 2 || function.parameters.any(it.typ != .record
+		|| it.is_mut || it.record_name != left.record_name) || function.return_mode != ''
+		|| function.generic_names.len > 0 || function.requires.len + function.ensures.len > 0 {
+		return false
+	}
+	if op in [.eq, .ne, .lt, .le, .gt, .ge] { return function.result_type == .boolean }
+	return function.result_record == left.record_name
+}
+
+// Expand a checked value overload using the evaluated operands. Re-evaluating
+// either expression could repeat a call or a safety check.
+fn (mut g Generator) inline_operator(function Function, op flat.Op, left Value, right Value, mut state State) !Value {
+	// V implements a > b as b < a and a <= b as !(b < a).
+	reverse := op in [.gt, .le]
+	mut local := State{ path: state.path }
+	local.bindings[function.parameters[0].name] = Binding{ value: if reverse { right } else { left } }
+	local.bindings[function.parameters[1].name] = Binding{ value: if reverse { left } else { right } }
+	saved_scope := g.read_scope
+	g.next_symbol++
+	g.read_scope = g.next_symbol.str()
+	defer { g.read_scope = saved_scope }
+	result := g.inline_result(function, mut local)!
+	state.path = local.path
+	if op in [.ne, .le, .ge] {
+		return g.define(negate(result.term), .boolean)
+	}
+	return result
+}
+
+// operator_overload resolves direct calls by the declared type and uses an
+// abstract result when the body or its effects cannot be modeled.
+fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, right Value, mut state State) !Value {
 	symbol := operator_symbol(op)
 	if symbol == '' { return g.failure(node, 'unsupported struct operator `${op}`') }
-	name := '${left.record_name}.${symbol}'
+	direct := if left.typ == .record && right.typ == .record && ((node.kind == .infix && node.op == op)
+		|| (node.kind == .assign && infix_operator(node.op) == op)) {
+		g.operator_targets[node.children_start]
+	} else {
+		''
+	}
+	if direct == '' && left.typ == .record && g.has_aliased_operator(left.record_name, symbol) {
+		if g.in_contract || g.constant_stack.len > 0 || g.declares_checked_types() {
+			return g.failure(node, 'unresolved struct operator `${symbol}`')
+		}
+		g.escape_operand_roots(node, state)
+		g.unseen_effect(node, true, mut state)!
+		if op in [.eq, .ne, .lt, .le, .gt, .ge] {
+			return g.fresh_scalar(g.source_text(node), .boolean)
+		}
+		return Value{ typ: .opaque }
+	}
+	name := if direct != '' { direct } else { '${left.record_name}.${symbol}' }
 	signature := g.signatures[name] or {
 		if op in [.eq, .ne] && !g.in_contract && g.constant_stack.len == 0 {
 			// V compares the fields, which can run their overloads.
@@ -2047,6 +2111,10 @@ fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, 
 	if signature.ambiguous || signature.parameters.len != 2 || signature.has_requires
 		|| g.takes_checked_type(signature) {
 		return g.failure(node, 'struct operator `${symbol}` cannot be abstracted')
+	}
+	if direct != '' && g.can_inline_operator(name, op, left)
+		&& (node.kind != .assign || !g.can_change(g.a.child(node, 1))) {
+		return g.inline_operator(g.functions[name], op, left, right, mut state)
 	}
 	result := g.abstract_value(node, name, signature.result, mut state)!
 	// An overload with `&` receivers gets the addresses of its operands.
