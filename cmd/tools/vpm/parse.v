@@ -329,6 +329,11 @@ fn (mut m Module) get_installed() {
 	if m.url != '' && !m.existing_checkout_matches_source() {
 		return
 	}
+	if (m.vcs or { settings.vcs }) == .hg {
+		// The source matched hg paths default above. Git cannot inspect this checkout.
+		m.is_installed = m.url != '' && os.is_dir(os.join_path(m.install_path, '.hg'))
+		return
+	}
 	refs := os.exec(['git', 'ls-remote', '--refs', m.install_path])
 	if refs.exit_code != 0 {
 		return
@@ -375,10 +380,14 @@ fn (m Module) existing_checkout_matches_source() bool {
 			result.output.trim_space()
 		}
 	}
-	return normalized_clone_source(existing_url) == normalized_clone_source(m.url)
+	return normalized_vcs_source(existing_url, vcs) == normalized_vcs_source(m.url, vcs)
 }
 
 fn normalized_clone_source(raw_source string) string {
+	return normalized_vcs_source(raw_source, .git)
+}
+
+fn normalized_vcs_source(raw_source string, vcs VCS) string {
 	raw := raw_source.trim_space()
 	mut local_path := os.expand_tilde_to_home(raw.trim_string_left('file://'))
 	// `file:///S:/x` keeps a slash before the drive letter. Drop it, or os.real_path
@@ -393,6 +402,10 @@ fn normalized_clone_source(raw_source string) string {
 	if raw.starts_with('file://') || os.is_abs_path(local_path) || raw.starts_with('./')
 		|| raw.starts_with('../') || raw.starts_with('~/') || os.exists(local_path) {
 		return 'file://' + os.real_path(local_path)
+	}
+	// Git URL aliases (including an optional .git suffix) do not apply to Mercurial.
+	if vcs == .hg {
+		return raw
 	}
 	return normalize_clone_source_url(raw) or { raw.trim_string_right('.git') }
 }
