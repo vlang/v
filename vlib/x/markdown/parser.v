@@ -1588,20 +1588,15 @@ fn is_definition_marker(s string) bool {
 
 // try_definition_list attempts to parse a definition list starting at p.pos.
 fn (mut p BlockParser) try_definition_list(indent int) ?&Node {
-	if p.pos + 1 >= p.lines.len {
-		return none
-	}
-	next_raw := expand_tabs(p.lines[p.pos + 1])
-	next_stripped := trim_indent(next_raw, indent)
-	if !is_definition_marker(next_stripped) {
-		return none
-	}
 	mut dl := new_node(.definition_list)
 	for p.pos < p.lines.len {
 		raw := expand_tabs(p.lines[p.pos])
 		stripped := trim_indent(raw, indent)
 		if is_blank(stripped) {
 			p.pos++
+			break
+		}
+		if p.pos + 1 >= p.lines.len || !is_definition_marker(trim_indent(expand_tabs(p.lines[p.pos + 1]), indent)) {
 			break
 		}
 		// Collect term line.
