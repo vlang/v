@@ -132,6 +132,11 @@ fn put_object_headers(opts PutOptions) map[string]string {
 // `range` and assemble the result yourself, or use a presigned URL with an
 // HTTP streaming client.
 pub fn (c &Client) get(key string, opts GetOptions) ![]u8 {
+	resp := c.get_response(key, opts)!
+	return resp.body.bytes()
+}
+
+fn (c &Client) get_response(key string, opts GetOptions) !HttpResponse {
 	creds := c.creds_for(opts.bucket)
 	path := build_object_path(creds, opts.bucket, key)!
 	mut headers := map[string]string{}
@@ -156,7 +161,7 @@ pub fn (c &Client) get(key string, opts GetOptions) ![]u8 {
 	if resp.status_code !in [200, 206] {
 		return new_http_error(resp.status_code, key, resp.body)
 	}
-	return resp.body.bytes()
+	return resp
 }
 
 // get_string is a convenience wrapper around `get` that returns the body as a
