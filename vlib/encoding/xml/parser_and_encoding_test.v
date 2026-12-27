@@ -1226,3 +1226,17 @@ fn test_querying() ! {
 	assert i_tags[0].children.len == 1
 	assert i_tags[0].children[0] as string == 'Text6'
 }
+
+fn test_dtd_entity_character_references() ! {
+	source := '<!DOCTYPE r [<!ENTITY c "&#169; &#x22;">]><r a="&c;">&c;</r>'
+	doc, _ := XMLDocument.from_string_with_consumed(source, max_entity_expansion_bytes: 8)!
+	assert doc.root.attributes['a'] == '© "'
+	assert doc.root.children[0] as string == '© "'
+	assert XMLDocument.from_string(doc.str())!.root.children[0] as string == '© "'
+	if _, _ := XMLDocument.from_string_with_consumed(source, max_entity_expansion_bytes: 7) {
+		assert false, 'expected decoded entity bytes to count toward the expansion limit'
+	}
+	if _ := XMLDocument.from_string('<!DOCTYPE r [<!ENTITY c "&#0;">]><r/>') {
+		assert false, 'invalid character reference in an unused declaration'
+	}
+}

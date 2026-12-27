@@ -231,6 +231,25 @@ fn parse_cdata(mut reader XMLInput) !XMLCData {
 	return XMLCData{contents[1..contents.len - 3]}
 }
 
+// Keep the declaration intact for serialization. Only numeric references are
+// decoded here, so named references cannot trigger recursive expansion.
+fn decode_entity_value(value string) !string {
+	mut start := value.index('&#') or { return value }
+	mut decoded := strings.new_builder(value.len)
+	mut offset := 0
+	for {
+		decoded.write_string(value[offset..start])
+		end := value.index_after(';', start + 2) or {
+			return error('Unexpected end of string while parsing entity.')
+		}
+		decoded.write_rune(parse_character_reference(value[start + 1..end])!)
+		offset = end + 1
+		start = value.index_after('&#', offset) or { break }
+	}
+	decoded.write_string(value[offset..])
+	return decoded.str()
+}
+
 fn parse_entity(contents string, max_value_size int) !(DTDEntity, string) {
 	// We find the nearest '>' to the start of the ENTITY
 	entity_end := contents.index('>') or { return error('Entity declaration not closed.') }
@@ -1081,7 +1100,7 @@ fn xml_document_from_input(mut reader XMLInput) !XMLDocument {
 					entities = default_entities.clone()
 					owns_entities = true
 				}
-				entities[item.name] = item.value
+				entities[item.name] = decode_entity_value(item.value)!
 			}
 		}
 	}
