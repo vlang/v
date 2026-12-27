@@ -717,7 +717,8 @@ fn (mut tc TypeChecker) ownership_returned_local_fresh_buffer(decl flat.Node, va
 			return false
 		}
 	}
-	return decls == 1 && fresh
+	// Two locals with the same name are in different blocks, so each one has all of its uses there.
+	return (decls == 1 || (tc.autofree_mode && decls > 1)) && fresh
 }
 
 // ownership_returned_local_array_is_independent reports `return name`, where name is a local
@@ -780,6 +781,9 @@ fn (mut tc TypeChecker) ownership_local_buffer_uses(id flat.NodeId, name string,
 		.fn_literal, .lambda_expr, .spawn_expr {
 			return !tc.ownership_expr_mentions_name(id, name)
 		}
+		.prefix {
+			if node.op == .amp { return !tc.ownership_expr_mentions_name(id, name) }
+		}
 		.decl_assign {
 			if node.children_count == 2 && tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
 				decls++
@@ -794,13 +798,27 @@ fn (mut tc TypeChecker) ownership_local_buffer_uses(id flat.NodeId, name string,
 				&& tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
 				return !tc.ownership_expr_mentions_name(tc.a.child(node, 1), name)
 			}
+			if tc.autofree_mode && node.op != .left_shift
+				&& tc.ownership_expr_reads_numbers_of_local(id, name) {
+				return true
+			}
 		}
 		.call {
-			if tc.ownership_call_reorders_local_array(node, name) {
+			if tc.ownership_call_reorders_local_array(node, name)
+				|| (tc.ownership_expr_mentions_name(id, name)
+					&& tc.ownership_call_keeps_local_storage(id, name, path)) {
+				return true
+			}
+		}
+		.index {
+			if tc.autofree_mode && tc.ownership_expr_reads_numbers_of_local(id, name) {
 				return true
 			}
 		}
 		.selector {
+			if tc.autofree_mode && tc.ownership_expr_reads_numbers_of_local(id, name) {
+				return true
+			}
 			if node.value == 'len' && node.children_count == 1
 				&& tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
 				return true
@@ -819,6 +837,182 @@ fn (mut tc TypeChecker) ownership_local_buffer_uses(id flat.NodeId, name string,
 		}
 	}
 	return true
+}
+
+// ownership_type_holds_no_storage reports whether a value of `typ` has no heap storage and no
+// pointer, such as a number, an option of a number, or a struct of them.
+fn (tc &TypeChecker) ownership_type_holds_no_storage(typ Type) bool {
+	clean := unalias_type(unwrap_option_or_result(unalias_type(typ)))
+	if ownership_type_has_no_storage(clean) { return true }
+	mut seen := map[u32]bool{}
+	return !tc.ownership_type_requires_destruction(clean)
+		&& tc.ownership_copy_has_independent_storage(clean, mut seen)
+}
+
+// ownership_expr_is_part_of_local reports the local `name`, or a field or an element of it. An
+// index can only read numbers from the local.
+fn (tc &TypeChecker) ownership_expr_is_part_of_local(id flat.NodeId, name string) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if tc.ownership_expr_names_local(clean_id, name) { return true }
+	node := tc.a.node(clean_id)
+	if node.kind == .selector && node.children_count == 1 {
+		return tc.ownership_expr_is_part_of_local(tc.a.child(node, 0), name)
+	}
+	return node.kind == .index && node.children_count == 2 && node.value != 'range'
+		&& tc.a.child_node(node, 1).kind != .range
+		&& tc.ownership_expr_is_part_of_local(tc.a.child(node, 0), name)
+		&& tc.ownership_expr_reads_numbers_of_local(tc.a.child(node, 1), name)
+}
+
+// ownership_expr_reads_numbers_of_local reports an expression that reads only parts of the local
+// `name` that have no storage, or compares a part of it, such as `steps[i].name == 'x'`.
+fn (tc &TypeChecker) ownership_expr_reads_numbers_of_local(id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(id) || !tc.ownership_expr_mentions_name(id, name) { return true }
+	node := tc.a.node(id)
+	match node.kind {
+		.selector, .index {
+			if node.kind == .selector && node.value == 'len' && node.children_count == 1 {
+				owner := unalias_type(tc.resolve_type(tc.a.child(node, 0)))
+				if (owner is Array || owner is Map || owner is String)
+					&& tc.ownership_expr_is_part_of_local(tc.a.child(node, 0), name) {
+					return true
+				}
+			}
+			return tc.ownership_expr_is_part_of_local(id, name)
+				&& tc.ownership_type_holds_no_storage(tc.resolve_type(id))
+		}
+		.paren, .infix, .prefix, .cast_expr {
+			if node.kind == .prefix && node.op == .amp { return false }
+			compares := node.kind == .infix && node.op in [.eq, .ne, .lt, .gt, .le, .ge]
+			for i in 0 .. node.children_count {
+				child := tc.a.child(node, i)
+				if compares && tc.resolve_type(child) is String
+					&& tc.ownership_expr_is_part_of_local(child, name) {
+					continue
+				}
+				if !tc.ownership_expr_reads_numbers_of_local(child, name) { return false }
+			}
+			return true
+		}
+		else { return false }
+	}
+}
+
+// ownership_call_keeps_local_storage reports a call that gets the local `name`, or a part of it,
+// and does not share the storage of the local: a parameter that the function only borrows, or a
+// `mut` parameter that the function only changes (see ownership_mut_param_keeps_storage).
+fn (mut tc TypeChecker) ownership_call_keeps_local_storage(id flat.NodeId, name string, path []flat.NodeId) bool {
+	node := tc.a.node(id)
+	if !tc.autofree_mode || node.children_count == 0 { return false }
+	callee := tc.a.child_node(node, 0)
+	is_method := callee.kind == .selector && callee.children_count == 1
+	if !is_method && tc.ownership_expr_mentions_name(tc.a.child(node, 0), name) { return false }
+	fn_name := tc.resolved_call_name(id) or { return false }
+	params := tc.fn_param_types[fn_name] or { return false }
+	offset := params.len - int(node.children_count) + 1
+	if tc.fn_variadic[fn_name] || (offset != 0 && (offset != 1 || !is_method)) { return false }
+	decl := tc.visible_mutation_fn_decl(fn_name, '') or { return false }
+	for i in 0 .. node.children_count {
+		if i == 0 && (!is_method || offset == 0) { continue }
+		arg := if i == 0 { tc.a.child(callee, 0) } else { tc.a.child(node, i) }
+		if !tc.ownership_expr_mentions_name(arg, name) { continue }
+		index := i - 1 + offset
+		param := tc.visible_mutation_fn_param(decl, index) or { return false }
+		if param.is_mut {
+			if !tc.ownership_expr_names_local(arg, name) {
+				tc.ownership_local_field_type(arg, name) or { return false }
+			}
+			if !tc.ownership_mut_param_keeps_storage(flat.NodeId(decl.idx), index, tc.resolve_type(arg), path) {
+				return false
+			}
+			continue
+		}
+		if tc.ownership_expr_reads_numbers_of_local(arg, name) { continue }
+		nested := tc.ownership_unwrap_expr(arg)
+		if tc.a.node(nested).kind == .call
+			&& tc.ownership_type_holds_no_storage(tc.resolve_type(nested))
+			&& tc.ownership_call_keeps_local_storage(nested, name, path) {
+			// The call only reads the local to make a value such as a number.
+			continue
+		}
+		if !tc.ownership_expr_is_part_of_local(arg, name)
+			|| tc.resolve_type(arg).source_type_id() != params[index].source_type_id()
+			|| !tc.ownership_parameter_borrow(fn_name, index, params[index], flat.empty_node, OwnershipBorrowWalk{ depth: 1 }) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_mut_param_keeps_storage reports whether the function `id` leaves its `mut` parameter
+// `index` with storage that no other value shares. Each use of the parameter gets the check of a
+// local that a function returns.
+fn (mut tc TypeChecker) ownership_mut_param_keeps_storage(id flat.NodeId, index int, arg_type Type, path []flat.NodeId) bool {
+	key := (u64(int(id)) << 8) | u64(index)
+	if index > 255 || path.len >= 24 || !tc.valid_node_id(id) { return false }
+	mut st := tc.ownership_state()
+	if known := st.mut_param_storage[key] { return known }
+	depth := path.index(id)
+	if depth >= 0 {
+		// A recursive call has the uses that are checked already.
+		if depth < st.mut_param_recursion { st.mut_param_recursion = depth }
+		return true
+	}
+	mut keeps := tc.ownership_mut_param_uses_keep_storage(id, index, arg_type, path)
+	if st.mut_param_recursion >= path.len {
+		st.mut_param_recursion = max_int
+		st.mut_param_storage[key] = keeps
+	} else if !keeps {
+		st.mut_param_storage[key] = false
+	}
+	return keeps
+}
+
+fn (mut tc TypeChecker) ownership_mut_param_uses_keep_storage(id flat.NodeId, index int, arg_type Type, path []flat.NodeId) bool {
+	decl := tc.a.node(id)
+	typ := unalias_type(unwrap_pointer(arg_type))
+	if decl.kind != .fn_decl || (typ !is Array && typ !is Struct)
+		|| decl.skip_ownership_drops() || tc.declaration_has_attribute(id, 'manualfree')
+		|| tc.infer_decl_generic_param_ids(*decl).len > 0 {
+		return false
+	}
+	param := tc.visible_mutation_fn_param(VisibleMutationFnDecl{ idx: int(id) }, index) or { return false }
+	if param.op == .amp || param.value == ''
+		|| unalias_type(unwrap_pointer(tc.parse_type(param.typ))).source_type_id() != typ.source_type_id()
+		|| tc.ownership_returns_name(id, param.value) {
+		return false
+	}
+	mut inner := path.clone()
+	inner << id
+	mut decls := 0
+	mut fresh := true
+	for i in 0 .. decl.children_count {
+		child := tc.a.child(decl, i)
+		if tc.a.node(child).kind == .param { continue }
+		if typ is Array {
+			if !tc.ownership_local_buffer_uses(child, param.value, inner, mut decls, mut fresh)
+				|| !tc.ownership_local_elements_are_independent(child, param.value, typ, inner) {
+				return false
+			}
+		} else if !tc.ownership_local_struct_uses(child, param.value, typ, inner, mut decls) {
+			return false
+		}
+	}
+	return decls == 0
+}
+
+// ownership_returns_name reports a `return name` below `id`.
+fn (tc &TypeChecker) ownership_returns_name(id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	for i in 0 .. node.children_count {
+		child := tc.a.child(node, i)
+		if (node.kind == .return_stmt && tc.ownership_expr_names_local(child, name))
+			|| tc.ownership_returns_name(child, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // ownership_call_reorders_local_array reports a builtin call such as `name.sort()`, which only
@@ -947,6 +1141,12 @@ fn (mut tc TypeChecker) ownership_local_struct_uses(id flat.NodeId, name string,
 							&& tc.ownership_value_has_independent_storage(value, stored.source_type_id(),
 								path, 0)))
 				}
+			}
+		}
+		.call {
+			if tc.ownership_expr_mentions_name(id, name)
+				&& tc.ownership_call_keeps_local_storage(id, name, path) {
+				return true
 			}
 		}
 		.selector {
@@ -2187,9 +2387,12 @@ fn (tc &TypeChecker) ownership_manualfree_param_only_read(id flat.NodeId, parame
 // ownership_param_value_has_nothing_to_free reports a value that a drop does not
 // free and that has no pointer to storage of the argument.
 fn (tc &TypeChecker) ownership_param_value_has_nothing_to_free(typ Type) bool {
-	return match unalias_type(typ) {
+	clean := unalias_type(typ)
+	return match clean {
 		Primitive, Char, Rune, Enum { true }
 		Struct, FnType { !tc.ownership_type_requires_destruction(typ) }
+		// An option of such a value holds only the value and a flag.
+		OptionType { tc.ownership_param_value_has_nothing_to_free(clean.base_type) }
 		else { false }
 	}
 }

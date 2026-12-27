@@ -278,7 +278,9 @@ mut:
 	temporary_summaries       map[int]OwnershipTemporarySummary
 	temporary_generic_results map[u64]bool
 	temporaries_ready         bool
-	buffer_proof              bool // see OwnershipParameterProof.buffer_borrowed
+	buffer_proof              bool         // see OwnershipParameterProof.buffer_borrowed
+	mut_param_storage         map[u64]bool // see ownership_mut_param_keeps_storage
+	mut_param_recursion       int = max_int // the first function in a recursion that is being checked
 	fresh_error_decls         map[int]bool
 	fresh_errors_ready        bool
 	drop_frees_own_fields     map[u32]bool
