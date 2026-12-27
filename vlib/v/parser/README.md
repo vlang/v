@@ -12,6 +12,8 @@ The parser reports a missing `)` when a struct ends inside a parenthesized field
 A struct initializer may put its opening `{` on the next line after the type name,
 including qualified names and generic types. An explicit `;` still ends the preceding statement.
 
+A mutable struct section starts with `mut:` or `pub mut:`. The parser rejects `mut mut:`.
+
 `Parser.preload_source(path, source)` supplies a source snapshot for subsequent parsing and
 sibling declaration scans. `clear_preloaded_sources()` restores disk reads for those paths.
 Parallel prepasses and full parses use the same preloaded text, including empty sources.
