@@ -84,6 +84,9 @@ All of these fields may be omitted, in which case, the default value will be use
 In the case of the various callbacks, they will not be fired if a handler has not been specified.
 
 
+On Unix, `term.ui` recognizes the Home and End sequences sent by rxvt (`ESC [ 7 ~` and
+`ESC [ 8 ~`) and their variants with modifier parameters.
+
 #### FAQ
 
 Q: My terminal (doesn't receive events / doesn't print anything / prints gibberish characters),
