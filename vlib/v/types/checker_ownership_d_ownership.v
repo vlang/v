@@ -6529,13 +6529,33 @@ fn (mut tc TypeChecker) ownership_prescan_expr_makes_string(fn_node flat.Node, i
 		|| tc.ownership_prescan_builtin_copy_call(id, local_types)
 }
 
+// ownership_new_string_methods are the builtin `string` methods that build a new string on every
+// path, or give a literal. Most of them write to a buffer through `unsafe` code or call
+// `substr`, so their bodies do not show it.
+const ownership_new_string_methods = ['replace', 'replace_once', 'replace_each', 'replace_char',
+	'trim_space', 'trim_space_left', 'trim_space_right', 'trim', 'trim_left', 'trim_right',
+	'trim_string_left', 'trim_string_right', 'substr', 'all_before', 'all_before_last', 'all_after',
+	'all_after_first', 'all_after_last', 'find_between', 'capitalize', 'uncapitalize', 'reverse']
+
 // ownership_prescan_builtin_copy_call reports a call of a builtin `string` method that returns
 // a new string, such as `text.clone()` of a parameter, which has no type before the body is
 // checked.
 fn (mut tc TypeChecker) ownership_prescan_builtin_copy_call(id flat.NodeId, local_types map[string]Type) bool {
 	clean_id := tc.ownership_unwrap_expr(id)
-	return tc.valid_node_id(clean_id) && tc.a.node(clean_id).kind == .call
-		&& tc.ownership_prescan_builtin_fresh_string_call(*tc.a.node(clean_id), local_types)
+	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .call { return false }
+	call := *tc.a.node(clean_id)
+	return tc.ownership_prescan_builtin_fresh_string_call(call, local_types) || (tc.autofree_mode
+		&& (tc.ownership_prescan_builtin_string_method_call(call, local_types, ownership_new_string_methods)
+			|| tc.ownership_prescan_builder_str_call(call, local_types)))
+}
+
+// ownership_prescan_builder_str_call reports a call of `strings.Builder.str`, which copies the
+// buffer of the builder.
+fn (mut tc TypeChecker) ownership_prescan_builder_str_call(node flat.Node, local_types map[string]Type) bool {
+	if node.children_count != 1 || tc.a.child_node(&node, 0).value != 'str' { return false }
+	info := tc.ownership_prescan_call_info(node, local_types) or { return false }
+	return info.name == 'strings.Builder.str'
+		&& tc.ownership_fn_declared_in_stdlib_module(info.name, 'strings')
 }
 
 // ownership_prescan_method_of_call_result reports a method of a call result, such as
@@ -6573,17 +6593,24 @@ fn (mut tc TypeChecker) ownership_prescan_builtin_join_call(id flat.NodeId, loca
 		return false
 	}
 	callee := tc.a.child_node(node, 0)
-	if callee.kind != .selector || callee.value != 'join' || callee.children_count == 0 {
+	if callee.kind != .selector || callee.children_count == 0 || (callee.value != 'join'
+		&& !(tc.autofree_mode && callee.value == 'join_lines')) {
 		return false
 	}
+	method := '[]string.${callee.value}'
 	recv_id := tc.a.child(callee, 0)
 	if tc.ownership_prescan_is_builtin_map_call(recv_id, local_types) {
-		return tc.ownership_only_strings_have_array_method('join')
+		return tc.ownership_only_strings_have_array_method(callee.value)
+	}
+	recv := tc.a.node(recv_id)
+	if tc.autofree_mode && recv.kind == .array_literal && recv.children_count > 0
+		&& tc.ownership_prescan_is_string(tc.a.child(recv, 0), local_types) {
+		return tc.ownership_fn_declared_in_builtin(method)
 	}
 	recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or { tc.resolve_type(recv_id) }
 	clean := unalias_type(recv_type)
 	return clean is Array && unalias_type(clean.elem_type) is String
-		&& tc.ownership_fn_declared_in_builtin('[]string.join')
+		&& tc.ownership_fn_declared_in_builtin(method)
 }
 
 // Check the receiver before treating a map followed by join as builtin.
