@@ -15,7 +15,11 @@ fn testsuite_begin() {
 	os.write_file(os.join_path(bin, 'sokol-shdc.version'), pin[..8])!
 	stub := os.join_path(root, 'stub.v')
 	os.write_file(stub, 'import os\nfn main() { os.cp(os.args[2], os.args[4])! }\n')!
-	shdc := os.join_path(bin, 'sokol-shdc.exe')
+	shdc := os.join_path(bin, $if linux && arm64 {
+		'sokol-shdc-arm64.exe'
+	} $else {
+		'sokol-shdc.exe'
+	})
 	build_stub := os.exec([@VEXE, '-o', shdc, stub])
 	assert build_stub.exit_code == 0 && os.is_executable(shdc), build_stub.output
 	build := os.exec([@VEXE, '-o', tool, os.join_path(@VEXEROOT, 'cmd', 'tools', 'vshader.v')])
@@ -85,4 +89,16 @@ fn test_shader_help_lists_the_defaults_and_extra_dialects() {
 	assert res.exit_code == 0, res.output
 	assert res.output.contains("Defaults: ['glsl410', 'glsl300es', 'hlsl5', 'metal_macos', 'metal_ios', 'metal_sim', 'wgsl']")
 	assert res.output.contains('glsl430') && res.output.contains('hlsl4')
+}
+
+fn test_shader_ignores_legacy_x64_cache_on_linux_arm64() ! {
+	$if linux && arm64 {
+		bin := os.join_path(cache, 'v', os.file_name(tool))
+		native := os.join_path(bin, 'sokol-shdc-arm64.exe')
+		legacy := os.join_path(bin, 'sokol-shdc.exe')
+		os.rename(native, legacy)!
+		defer { os.rename(legacy, native) or {} }
+		res := shader(root)
+		assert res.exit_code != 0 && res.output.contains('no Linux arm64 download'), res.output
+	}
 }
