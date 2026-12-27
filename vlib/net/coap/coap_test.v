@@ -631,3 +631,58 @@ fn send_invalid_continue(mut socket net.UdpConn) ! {
 	body := reply.encode()!
 	socket.write_to(addr, body)!
 }
+
+fn test_server_resets_empty_confirmable_ping() ! {
+	mut ts := start_observe_server()!
+	defer { ts.stop() }
+	mut socket := net.dial_udp(ts.address)!
+	defer { socket.close() or {} }
+	socket.set_read_deadline(time.now().add(time.second))
+	socket.write([u8(0x40), 0, 0x12, 0x34])!
+	mut buf := []u8{len: 16}
+	n, _ := socket.read(mut buf) or {
+		assert false, err.msg()
+		return
+	}
+	assert buf[..n] == [u8(0x70), 0, 0x12, 0x34]
+}
+
+fn test_failed_observe_request_does_not_register_peer() ! {
+	mut server := new_server('127.0.0.1:0', observe_handler)!
+	defer { server.stop() }
+	server.set_observable('/missing')
+	mut req := Message{
+		code:    code_get
+		options: uri_path_options('/missing')
+		token:   [u8(7)]
+	}
+	req.set_option(uint_option(opt_observe, 0))
+	reply := server.process(req, server.local_addr()!)
+	assert reply.code == code_not_found
+	assert reply.option(opt_observe) == none
+	assert server.observer_count('/missing') == 0
+	assert server.notify('/missing', 'test'.bytes(), none)! == 0
+}
+
+fn test_failed_observe_refresh_removes_matching_registration() ! {
+	mut server := new_server('127.0.0.1:0', observe_handler)!
+	defer { server.stop() }
+	server.set_observable('/temp')
+	addr := server.local_addr()!
+	mut req := Message{
+		code:    code_get
+		options: uri_path_options('/temp')
+		token:   [u8(8)]
+	}
+	req.set_option(uint_option(opt_observe, 0))
+	assert server.process(req, addr).code == code_content
+	assert server.observer_count('/temp') == 1
+	server.handler = fn (_ Message, _ net.Addr) Message {
+		mut reply := response(code_not_found, []u8{}, none)
+		reply.set_option(uint_option(opt_observe, 1))
+		return reply
+	}
+	reply := server.process(req, addr)
+	assert reply.option(opt_observe) == none
+	assert server.observer_count('/temp') == 0
+}

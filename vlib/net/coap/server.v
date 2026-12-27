@@ -95,6 +95,7 @@ pub fn (s &Server) local_addr() !net.Addr {
 }
 
 // serve handles requests until stop is called or the socket fails.
+// It answers empty confirmable messages (CoAP pings) with a Reset.
 pub fn (mut s Server) serve() ! {
 	mut buf := []u8{len: 65535}
 	for {
@@ -134,6 +135,14 @@ pub fn (mut s Server) serve() ! {
 				}
 			}
 			s.mu.unlock()
+			continue
+		}
+		if request.msg_type == .con && request.code == code_empty {
+			reset := Message{
+				msg_type:   .rst
+				message_id: request.message_id
+			}
+			s.conn.write_to(addr, reset.encode()!)!
 			continue
 		}
 		if !is_request(request.code) {
@@ -241,31 +250,14 @@ fn (mut s Server) process(request Message, addr net.Addr) Message {
 		s.block1.delete(key)
 		req.remove_option(opt_block1)
 	}
-	// Observe: register or deregister the peer for this token.
-	mut observe_seq := ?u32(none)
+	// Cancel immediately, but wait for the final response before registering.
+	mut register := false
 	if opt := req.option(opt_observe) {
 		value := option_uint(opt)
-		observe_key := '${addr.str()}#${req.token.bytestr()}'
-		if value == 0 {
-			if req.code == code_get {
-				s.mu.lock()
-				observable := s.observables[req.uri_path()] or { false }
-				if observable {
-					mut reg := s.observers[observe_key] or {
-						ObserveRegistration{
-							addr:  addr
-							token: req.token.clone()
-							path:  req.uri_path()
-						}
-					}
-					s.observers[observe_key] = reg
-					observe_seq = reg.seq
-				}
-				s.mu.unlock()
-			}
-		} else if value == 1 {
+		register = value == 0 && req.code == code_get
+		if value == 1 {
 			s.mu.lock()
-			s.observers.delete(observe_key)
+			s.observers.delete('${addr.str()}#${req.token.bytestr()}')
 			s.mu.unlock()
 		}
 	}
@@ -322,8 +314,27 @@ fn (mut s Server) process(request Message, addr net.Addr) Message {
 			out.set_option(uint_option(opt_size2, u32(reply.payload.len)))
 		}
 	}
-	if seq := observe_seq {
-		out.set_option(uint_option(opt_observe, seq))
+	if register {
+		path := req.uri_path()
+		key := '${addr.str()}#${req.token.bytestr()}'
+		s.mu.lock()
+		if code_class(out.code) == 2 && s.observables[path] {
+			mut reg := s.observers[key] or {
+				ObserveRegistration{
+					addr:  addr
+					token: req.token.clone()
+				}
+			}
+			reg.path = path
+			s.observers[key] = reg
+			out.set_option(uint_option(opt_observe, reg.seq))
+		} else {
+			out.remove_option(opt_observe)
+			if code_class(out.code) != 2 && s.observers[key].path == path {
+				s.observers.delete(key)
+			}
+		}
+		s.mu.unlock()
 	}
 	return out
 }
@@ -337,8 +348,8 @@ pub fn (mut s Server) stop() {
 	s.conn.close() or {}
 }
 
-// set_observable marks path as observable: GET requests carrying Observe=0
-// register their peer for notifications.
+// set_observable allows successful GET requests carrying Observe=0 to
+// register their peer for notifications on path.
 pub fn (mut s Server) set_observable(path string) {
 	s.mu.lock()
 	s.observables[path] = true

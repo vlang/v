@@ -46,7 +46,8 @@ The server answers confirmable requests with a piggybacked ACK, deduplicates
 retransmissions, and caches responses. The client retransmits confirmable
 requests with exponential backoff and accepts both piggybacked and separate
 responses. It matches empty ACKs and resets by peer and message ID, and matches
-responses by peer and token.
+responses by peer and token. The server replies to an empty confirmable message
+(a CoAP ping) with an empty Reset carrying the same message ID.
 
 ## Block-wise transfer
 
@@ -92,6 +93,9 @@ mut handle := client.observe('/sensors/temp', fn (msg coap.Message) {
 })!
 handle.cancel()!
 ```
+
+Registration requires a successful 2.xx response to the GET request. An error
+response omits Observe and leaves no registration for that resource and token.
 
 The server drops a registration on Observe=1 or when the client resets a
 notification, and each notification carries an increasing Observe sequence
