@@ -80,6 +80,10 @@ pub fn (mut s Scheduler) daily_at(name string, hour int, minute int, f fn ()) &J
 		daily_hour: hour
 		daily_min:  minute
 	}
+	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
+		eprintln('scheduler: invalid daily_at time ${hour}:${minute} for job "${name}", job not scheduled')
+		return job
+	}
 	s.jobs << job
 	return job
 }
