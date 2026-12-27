@@ -18,6 +18,9 @@ build first and retry a plain build if production compilation fails. The `v self
 this extra attempt because replacing the compiler invalidates its cache key. An explicit
 `v -prod self` still builds a production compiler.
 
+`v quest solve` saves one report to `bug-<issue_id>.md` or the path given by `--output`.
+It leaves other reports and notes in the current directory untouched.
+
 `v doctor` refreshes its comparison with `V_REPO/master` using a bounded Git fetch.
 Use `v doctor -skip-github` to skip that fetch.
 
