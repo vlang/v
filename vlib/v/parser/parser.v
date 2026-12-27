@@ -11649,6 +11649,8 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 					p.tok_end)
 			}
 			formatter_op := p.formatter_assignment_op()
+			op_start := p.tok_pos
+			op_end := p.tok_end
 			op_id := int(p.tok)
 			p.next()
 			mut rhs_ids := []flat.NodeId{}
@@ -11656,6 +11658,10 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 			for p.tok == .comma {
 				p.next()
 				rhs_ids << p.expr(.lowest)
+			}
+			if rhs_ids.len > lhs_ids.len {
+				p.record_diagnostic_span('assignment mismatch: ${lhs_ids.len} variables ${rhs_ids.len} values',
+					op_start, op_end)
 			}
 			mut all_ids := []flat.NodeId{cap: lhs_ids.len * 2}
 			for i in 0 .. lhs_ids.len {

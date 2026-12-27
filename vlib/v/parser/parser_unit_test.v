@@ -877,6 +877,15 @@ fn test_module_after_import() {
 	parse_unit_source('@[translated]\nmodule main\nimport os')
 }
 
+fn test_multi_assignment_with_extra_values() {
+	for op in [':=', '='] {
+		diags := parse_unit_errors('fn main() { a, b ${op} 1, 2, 3 }')
+		assert diags.len == 1
+		assert diags[0].message == 'assignment mismatch: 2 variables 3 values'
+	}
+	parse_unit_source('fn main() { a, b := pair()\n a, b = b, a }')
+}
+
 fn test_malformed_module_declarations() {
 	diags := parse_unit_errors('module foo.bar\nfn f() {}')
 	assert diags[0].message == '`module foo`, unexpected `.` after module name'
