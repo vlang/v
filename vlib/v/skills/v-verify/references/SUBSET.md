@@ -739,6 +739,45 @@ fn digit(c u8) int {
 }
 ```
 
+## Struct aliases
+
+A plain struct alias keeps the original fields and defaults. When an alias
+declares its own method, the verifier uses that method on values of the alias.
+Here `Quoted` inherits `amount` and overrides `is_free`.
+
+```v compile
+module main
+
+struct Price {
+	cents int = 10
+}
+
+type Quoted = Price
+
+fn (p Price) amount() int {
+	return p.cents
+}
+
+fn (p Price) is_free() bool {
+	return p.cents == 0
+}
+
+fn (q Quoted) is_free() bool {
+	return q.cents <= 0
+}
+
+fn main() {
+	q := Quoted{}
+	assert q.amount() == 10
+	discount := Quoted{
+		...q
+		cents: -1
+	}
+	assert discount.is_free()
+	assert !Price{ cents: -1 }.is_free()
+}
+```
+
 ## Abstract calls
 
 A call to a skipped function, a `fn C.name` prototype or a builtin method of a

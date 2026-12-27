@@ -1760,6 +1760,13 @@ than 64 elements start with unknown contents. A copy keeps its own values when a
 field of the original changes. Ordinary function contracts can read fields of parameters
 and `result`.
 
+A plain struct alias such as `type Sample = Reading` uses the fields, defaults and
+invariant of `Reading`. The verifier follows alias chains across imports and checks
+literals, updates, nested fields and result contracts using the underlying struct.
+It resolves methods on the declared alias first. For example, `s.or_default(0)`
+on a `Sample` calls `Reading.or_default` unless `Sample` defines its own
+`or_default`. Aliases with overloaded operators are outside this model.
+
 A floating-point field stores values at its declared precision, including numeric literal
 defaults. For example, if `s.x` is an `f32` and `s.y` is an `f64`, storing `0.1` in both
 makes `f64(s.x) != s.y` true. Searching a named `f32` array for `s.y` compares the full

@@ -89,7 +89,9 @@ Functions declared in the branches of a top-level `$if` chain are checked the sa
 a repeated name is reported as `name@file:line`.
 
 Struct fields can be scalars, strings, fixed scalar arrays and nested structs, with literal
-scalar defaults. Floating-point fields retain their declared `f32` or `f64` precision across
+scalar defaults. Plain struct aliases share the underlying fields, defaults and invariants.
+Method lookup starts at the declared alias and follows the chain to the struct.
+Floating-point fields retain their declared `f32` or `f64` precision across
 initialization, copies and writes. The verifier evaluates floating-point defaults built from
 numeric literals, float casts and basic floating-point arithmetic when the field is omitted.
 For computed constants, a later branch in a struct literal can cause an earlier sum to

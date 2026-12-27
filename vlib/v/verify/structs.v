@@ -123,7 +123,7 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 		mut resolved := fields.clone()
 		for key, field in fields {
 			if field.typ != .opaque || field.type_text == '' || field.has_default { continue }
-			record := qualified_function(field.module_name, field.type_text)
+			record := g.record_type(g.a.node(g.struct_nodes[name]), field.type_text)
 			if record in g.structs && record !in g.interfaces && record != name {
 				resolved[key] = StructField{
 					...field
@@ -383,7 +383,16 @@ fn (g &Generator) record_type(node &flat.Node, name string) string {
 	// `builtin` declares `string` as a struct; it is still the string type.
 	if name == 'string' { return '' }
 	key := g.type_key_at(node, name)
-	return if key in g.structs { key } else { '' }
+	if key in g.structs { return key }
+	// Resolve a struct alias in the declaring file, including its imports.
+	// Keep using the original declaration for defaults and invariants.
+	if key in g.aliases {
+		target, context := g.alias_resolution(node, name) or { return '' }
+		if target == 'string' { return '' }
+		layout := g.type_key_at(g.a.node(context), target)
+		if layout in g.structs && layout !in g.interfaces { return layout }
+	}
+	return ''
 }
 
 // qualified_alias gives the qualified type that the alias `key` names in its declaration.

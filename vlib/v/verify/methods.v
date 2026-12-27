@@ -2,6 +2,37 @@ module verify
 
 import v.flat
 
+// A struct alias has its target's fields but can declare its own methods.
+// Keep the declared receiver name until we know which method is called.
+fn (g &Generator) record_receiver(node &flat.Node, written string, layout string) string {
+	if layout == '' { return '' }
+	alias := g.alias_key(node, written.trim_left('&'))
+	return if alias != '' { alias } else { layout }
+}
+
+fn (g &Generator) result_receiver(function &Function) string {
+	if function.result_record == '' { return '' }
+	node := g.a.node(function.node)
+	return g.record_receiver(node, node.typ_text(), function.result_record)
+}
+
+// Follow aliases to the field layout, stopping at the first override for a
+// method call. Use the same chain limit as alias_resolution.
+fn (g &Generator) receiver_owner(owner string, method string) string {
+	mut key := owner.trim_left('&')
+	for _ in 0 .. 8 {
+		if key !in g.aliases { break }
+		if method != '' {
+			target := '${key}.${method}'
+			if target in g.functions || target in g.signatures || target in g.override_groups {
+				break
+			}
+		}
+		key = g.qualified_alias(key)
+	}
+	return key
+}
+
 // Resolve after collecting all signatures so a receiver can be a forward call's result.
 // Translation checks the actual argument types again, including the receiver.
 fn (mut g Generator) resolve_calls(name string) ! {
@@ -9,10 +40,12 @@ fn (mut g Generator) resolve_calls(name string) ! {
 	// Track record values and references separately; an empty name is not a record.
 	mut locals := map[string]string{}
 	for param in function.parameters {
-		locals[param.name] = if param.typ == .reference && param.record_name != '' {
-			'&${param.record_name}'
+		node := g.a.node(param.node)
+		owner := g.record_receiver(node, node.typ_text(), param.record_name)
+		locals[param.name] = if param.typ == .reference && owner != '' {
+			'&${owner}'
 		} else {
-			param.record_name
+			owner
 		}
 	}
 	mut calls := []string{}
@@ -68,6 +101,14 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			return owner[1..]
 		}
 		return ''
+	}
+	if node.kind == .selector && node.children_count == 1 {
+		owner := g.collect_calls(g.a.child(node, 0), mut locals, mut calls, mut generic_calls)!
+		layout := g.receiver_owner(owner, '')
+		field := g.structs[layout][node.value] or { return '' }
+		if field.typ != .record { return '' }
+		decl := g.struct_nodes[layout] or { return '' }
+		return g.record_receiver(g.a.node(decl), field.type_text, field.record_name)
 	}
 	if node.kind == .decl_assign && node.children_count == 2 {
 		name := g.a.child_node(node, 0).value
@@ -154,10 +195,11 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			}
 			// A method through a reference names the struct's method; the call
 			// dereferences the receiver for a value receiver.
-			target = '${owner.trim_left('&')}.${callee.value}'
+			receiver := g.receiver_owner(owner, callee.value)
+			target = '${receiver}.${callee.value}'
 			record := Value{
 				typ:         .record
-				record_name: owner.trim_left('&')
+				record_name: receiver
 			}
 			if target !in g.functions && target !in g.signatures && target !in g.override_groups
 				&& g.function_field(record, callee.value) != none {
@@ -204,7 +246,7 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			for child in g.a.children_of(node)[1..] {
 				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 			}
-			return g.functions[members[0]].result_record
+			return g.result_receiver(g.functions[members[0]])
 		}
 		// A call through a local or parameter, such as `predicate(x)`, names
 		// no declared function.
@@ -221,12 +263,14 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		for child in g.a.children_of(node)[1..] {
 			g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 		}
-		return g.functions[target].result_record
+		return g.result_receiver(g.functions[target])
 	}
 	for child in g.a.children_of(node) {
 		g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 	}
-	if node.kind == .struct_init { return g.record_type(node, node.value_text()) }
+	if node.kind in [.struct_init, .assoc] {
+		return g.record_receiver(node, node.value_text(), g.record_type(node, node.value_text()))
+	}
 	return ''
 }
 
