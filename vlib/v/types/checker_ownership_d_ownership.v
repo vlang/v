@@ -319,6 +319,10 @@ mut:
 	// return summaries it completed. Both are read-only, and shared by all forks.
 	prescan_return_slots             map[string][]int
 	settled_return_fns               map[string]bool
+	// rechecked_return_descs has the owned parts that the last pass of
+	// ownership_settle_return_summaries finds, while recheck_return_descs is set.
+	recheck_return_descs             bool
+	rechecked_return_descs           map[string][]OwnershipReturnDescendant
 	ownership_fn_return_fn_values    map[string]string
 	ownership_fn_literal_ret_types   map[string]Type
 	ownership_fn_literal_param_types map[string][]Type
@@ -763,6 +767,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		ownership_fns:                    src.ownership_fns
 		prescan_return_slots:             src.prescan_return_slots
 		settled_return_fns:               src.settled_return_fns
+		recheck_return_descs:             src.recheck_return_descs
 		fresh_array_returns:              src.fresh_array_returns
 		fresh_string_returns:             src.fresh_string_returns
 		unsafe_view_returns:              src.unsafe_view_returns
@@ -5386,6 +5391,7 @@ fn (mut tc TypeChecker) ownership_settle_return_summaries(parallel bool) {
 	mut st := tc.ownership_state()
 	st.own_summaries()
 	st.prescan_return_slots = ownership_clone_int_lists(st.ownership_fn_return_slots)
+	prescan_descs := ownership_clone_return_descs(st.ownership_fn_return_descs)
 	mut callers := [][]int{len: items.len}
 	mut pending := []int{len: items.len, init: index}
 	max_rounds := ownership_prescan_max_rounds(items.len)
@@ -5419,6 +5425,9 @@ fn (mut tc TypeChecker) ownership_settle_return_summaries(parallel bool) {
 			}
 		}
 	}
+	if tc.autofree_mode {
+		tc.ownership_drop_stale_return_descs(items, names, prescan_descs, parallel)
+	}
 	st = tc.ownership_state()
 	st.prescan_return_slots = map[string][]int{}
 	for name in names {
@@ -5427,6 +5436,55 @@ fn (mut tc TypeChecker) ownership_settle_return_summaries(parallel bool) {
 	tc.resolution_type_mode = saved_resolution_mode
 	tc.cur_file = saved_file
 	tc.cur_module = saved_module
+}
+
+// ownership_drop_stale_return_descs removes the owned parts of results that the rounds found too
+// early. A body that is checked before the function it calls does not know yet that it owns the
+// array of `mut list, n := f()`, so `list << value` gives it only an owned element. A later round
+// adds the whole array but keeps that element, and then a caller cannot free the whole result.
+// Each pass checks these functions again, with the summaries of all the others, and only removes
+// the parts that the check does not find again, so it ends.
+fn (mut tc TypeChecker) ownership_drop_stale_return_descs(items []CheckWorkItem, names []string, prescan_descs map[string][]OwnershipReturnDescendant, parallel bool) {
+	mut st := tc.ownership_state()
+	for {
+		mut stale_items := []CheckWorkItem{}
+		mut stale_names := []string{}
+		for i, name in names {
+			slots := st.ownership_fn_return_slots[name] or { continue }
+			descs := st.ownership_fn_return_descs[name] or { continue }
+			before := prescan_descs[name] or { []OwnershipReturnDescendant{} }
+			if descs.any(it.slot_idx in slots && it !in before) {
+				stale_items << items[i]
+				stale_names << name
+			}
+		}
+		if stale_items.len == 0 { break }
+		st.rechecked_return_descs = map[string][]OwnershipReturnDescendant{}
+		st.recheck_return_descs = true
+		tc.ownership_settle_round(stale_items, parallel)
+		st = tc.ownership_state()
+		st.recheck_return_descs = false
+		mut removed := false
+		for name in stale_names {
+			slots := st.ownership_fn_return_slots[name] or { continue }
+			descs := st.ownership_fn_return_descs[name] or { continue }
+			before := prescan_descs[name] or { []OwnershipReturnDescendant{} }
+			found := st.rechecked_return_descs[name] or { []OwnershipReturnDescendant{} }
+			mut kept := []OwnershipReturnDescendant{}
+			for desc in descs {
+				if desc.slot_idx !in slots || desc in before
+					|| found.any(it.slot_idx == desc.slot_idx && it.suffix == desc.suffix) {
+					kept << desc
+				}
+			}
+			if kept.len < descs.len {
+				st.ownership_fn_return_descs[name] = kept
+				removed = true
+			}
+		}
+		if !removed { break }
+	}
+	st.rechecked_return_descs = map[string][]OwnershipReturnDescendant{}
 }
 
 // ownership_fn_can_return_owner is false for a function whose result owns no storage.
@@ -5538,6 +5596,7 @@ fn (mut tc TypeChecker) ownership_settle_round(items []CheckWorkItem, parallel b
 		ownership_merge_bool_map(mut dst.ownership_fns, src.ownership_fns)
 		ownership_merge_int_lists(mut dst.ownership_fn_return_slots, src.ownership_fn_return_slots)
 		ownership_merge_return_descs(mut dst.ownership_fn_return_descs, src.ownership_fn_return_descs)
+		ownership_merge_return_descs(mut dst.rechecked_return_descs, src.rechecked_return_descs)
 		check_worker_scope_free(arg.scope)
 	}
 	check_worker_scope_free(setup_scope)
@@ -10929,6 +10988,15 @@ fn (mut tc TypeChecker) ownership_add_fn_return_descendant(fn_name string, slot_
 	// that the prescan found to be owned as a whole.
 	if st.returns_borrowed_view(fn_name) || st.settled_return_fns[fn_name]
 		|| slot_idx in (st.prescan_return_slots[fn_name] or { []int{} }) {
+		return
+	}
+	if st.recheck_return_descs {
+		mut found := st.rechecked_return_descs[fn_name] or { []OwnershipReturnDescendant{} }
+		found << OwnershipReturnDescendant{
+			slot_idx: slot_idx
+			suffix:   suffix
+		}
+		st.rechecked_return_descs[fn_name] = found
 		return
 	}
 	for desc in st.ownership_fn_return_descs[fn_name] or { []OwnershipReturnDescendant{} } {
