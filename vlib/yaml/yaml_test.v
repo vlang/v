@@ -1113,3 +1113,15 @@ fn test_tab_separated_sequence_entries_and_continuations() ! {
 	assert parse_text('- - a\n  -\tb')!.to_json() == '[["a","b"]]'
 	assert parse_text('- single multiline\n - sequence entry')!.value('[0]').string() == 'single multiline - sequence entry'
 }
+
+fn test_flow_mapping_entries_and_separators() ! {
+	assert parse_text('[b: c, "a": b, https://example.org,]')!.to_json() == '[{"b":"c"},{"a":"b"},"https://example.org"]'
+	assert parse_text('{b, c: d, "q", empty: }')!.to_json() == '{"b":null,"c":"d","q":null,"empty":null}'
+	assert parse_text('{ "foo" # comment\n  :bar }')!.value('foo').string() == 'bar'
+	assert parse_text('{ &e e: f, k: *e }')!.value('k').string() == 'e'
+	for bad in ['[,a]', '[a,,b]', '{b: 1\n c: 2}', 'a: {b: 1\n  c: 2}'] {
+		if _ := parse_text(bad) {
+			assert false
+		}
+	}
+}
