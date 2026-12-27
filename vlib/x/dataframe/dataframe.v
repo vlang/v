@@ -1,5 +1,6 @@
 module dataframe
 
+import arrays
 import encoding.csv
 import math
 import strconv
@@ -311,18 +312,34 @@ pub fn (df DataFrame) describe(name string) !Summary {
 }
 
 fn (df DataFrame) sorted(column_index int, order SortOrder, numeric bool) !DataFrame {
-	mut rows := clone_rows(df.rows)
-	for i in 1 .. rows.len {
-		mut j := i
-		for j > 0 {
-			if !should_swap(rows[j - 1][column_index], rows[j][column_index], order, numeric)! {
-				break
+	mut indices := []int{len: df.rows.len, init: index}
+	if indices.len > 1 {
+		if numeric {
+			mut keys := []f64{cap: indices.len}
+			for i, row in df.rows {
+				keys << parse_f64(row[column_index], if i == 0 {
+					'left value'
+				} else {
+					'right value'
+				})!
 			}
-			rows[j - 1], rows[j] = rows[j], rows[j - 1]
-			j--
+			arrays.stable_sort(mut indices, fn [keys, order] (a int, b int) bool {
+				return if order == .asc { keys[a] < keys[b] } else { keys[a] > keys[b] }
+			})
+		} else {
+			rows := df.rows
+			arrays.stable_sort(mut indices, fn [rows, column_index, order] (a int, b int) bool {
+				left := rows[a][column_index]
+				right := rows[b][column_index]
+				return if order == .asc { left < right } else { left > right }
+			})
 		}
 	}
-	return df.with_rows(rows)
+	mut sorted := [][]string{cap: indices.len}
+	for i in indices {
+		sorted << df.rows[i].clone()
+	}
+	return DataFrame{ index: df.index.clone(), columns: df.columns.clone(), rows: sorted }
 }
 
 fn (df DataFrame) with_rows(rows [][]string) DataFrame {
@@ -522,40 +539,6 @@ fn normalize_row(row []string, column_count int, fill string) []string {
 		}
 	}
 	return normalized
-}
-
-fn should_swap(left string, right string, order SortOrder, numeric bool) !bool {
-	comparison := if numeric {
-		compare_f64(left, right)!
-	} else {
-		compare_string(left, right)
-	}
-	return match order {
-		.asc { comparison > 0 }
-		.desc { comparison < 0 }
-	}
-}
-
-fn compare_string(left string, right string) int {
-	if left < right {
-		return -1
-	}
-	if left > right {
-		return 1
-	}
-	return 0
-}
-
-fn compare_f64(left string, right string) !int {
-	left_number := parse_f64(left, 'left value')!
-	right_number := parse_f64(right, 'right value')!
-	if left_number < right_number {
-		return -1
-	}
-	if left_number > right_number {
-		return 1
-	}
-	return 0
 }
 
 fn parse_f64(value string, label string) !f64 {
