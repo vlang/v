@@ -1884,9 +1884,16 @@ Writing `x == (tenth + 0.0)` directly rounds the sum to `f32` and is true. The s
 distinction matters for division. Given `const tiny = 1.0e-50` and `const small = -tiny`,
 `x / small` uses a nonzero divisor, while `x / -tiny` divides by negative zero.
 The verifier checks the divisor even when it cannot determine how the quotient
-will round on storage. Arithmetic results involving computed constants and nested
-operations such as `x + tenth == 0.2` can remain unknown. Use an explicit cast to
-specify where to round.
+will round on storage.
+
+For arithmetic with a computed constant, the verifier tracks the precision of a
+direct assignment, return or cast. With the same `x` and `derived`, `sum := x + derived`
+adds in `f64` and rounds the result to `f32` on storage. This makes `sum == f32(0.2)`
+true. `f64(x + derived)` preserves the sum in `f64` and equals
+`f64(x) + 0.1`. The verifier follows same-module constant initializers to infer
+the local type. Inference through imported names and nested operations such as
+`x + tenth == 0.2` can remain conservative. Use an explicit cast to specify
+where to round.
 
 Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can fail for a
 floating-point parameter. Counterexamples include the input bit pattern. Division must exclude both

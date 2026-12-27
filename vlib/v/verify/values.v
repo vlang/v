@@ -16,7 +16,11 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 		}
 	}
 	if target.is_float() {
-		value := g.size_or_value(operand_id, mut state)!
+		value := if g.a.node(operand_id).kind in [.infix, .paren] {
+			g.expression_for_storage(operand_id, target, mut state)!
+		} else {
+			g.size_or_value(operand_id, mut state)!
+		}
 		if value.typ.is_integer() {
 			// C converts an integer to the nearest float, ties to even, under
 			// the default rounding mode.

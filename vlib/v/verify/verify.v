@@ -850,6 +850,8 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 					g.forwarded_opaque(g.a.child(node, 0), state) or {
 						g.expression(g.a.child(node, 0), mut state)!
 					}
+				} else if g.return_type.is_float() {
+					g.expression_for_storage(g.a.child(node, 0), g.return_type, mut state)!
 				} else {
 					g.expecting_enum(g.a.child(node, 0), g.return_enum, mut state)!
 				}

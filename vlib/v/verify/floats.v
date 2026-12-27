@@ -231,7 +231,45 @@ fn (mut g Generator) uncertain_float_divisor(node &flat.Node, divisor Value, mut
 	g.safety(node, 'floating-point divisor is nonzero', '(not (fp.isZero ${narrow.term}))', mut state)
 }
 
-fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, mut state State) !Value {
+// The checker follows constant initializers to infer the type of a local.
+// An untyped expression paired with f32 yields f32 even when the C backend
+// evaluates the operation in f64. An explicit f64 keeps the result wide.
+fn (g &Generator) inferred_float_storage(id flat.NodeId, state &State, depth int) Scalar {
+	if depth > 16 || int(id) < 0 || int(id) >= g.a.nodes.len { return .opaque }
+	node := g.a.node(id)
+	match node.kind {
+		.int_literal, .float_literal { return .float32 }
+		.cast_expr {
+			if node.value_text() == 'f64' { return .float64 }
+		}
+		.ident {
+			// The transformer resolves nested names at the use site. Do not
+			// infer through an import or a name shadowed by a local.
+			if node.value in state.bindings { return .opaque }
+			owner := g.modules[g.node_source_file(node)]
+			init := g.module_constants[owner][node.value] or { return .opaque }
+			return g.inferred_float_storage(init, state, depth + 1)
+		}
+		.paren, .prefix {
+			if node.children_count == 1 && (node.kind == .paren || node.op == .minus) {
+				return g.inferred_float_storage(g.a.child(node, 0), state, depth + 1)
+			}
+		}
+		.infix {
+			if node.children_count == 2 && node.op in [.plus, .minus, .mul, .div] {
+				left := g.inferred_float_storage(g.a.child(node, 0), state, depth + 1)
+				right := g.inferred_float_storage(g.a.child(node, 1), state, depth + 1)
+				if left == .opaque || right == .opaque { return .opaque }
+				return if left == right { left } else { Scalar.float64 }
+			}
+		}
+		else {}
+	}
+	return .opaque
+}
+
+fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, storage Scalar, mut state State) !Value {
+	mut round_result := false
 	// C converts an integer operand to the floating-point type.
 	mut left := g.integer_as_float(left_value, right_value.typ)
 	mut right := g.integer_as_float(right_value, left_value.typ)
@@ -240,7 +278,13 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 		&& op in [.plus, .minus, .mul, .div, .eq, .ne, .lt, .le, .gt, .ge] {
 		wide := if left.typ == .float64 { 0 } else { 1 }
 		precision := g.mixed_float_precision(g.a.child(node, wide), state, 0)
-		if precision == .wide || (precision == .computed && op in [.eq, .ne, .lt, .le, .gt, .ge]) {
+		mut destination := storage
+		if precision == .computed && storage == .opaque {
+			destination = g.inferred_float_storage(g.a.child(node, wide), state, 0)
+		}
+		if precision == .wide || (precision == .computed && (destination.is_float()
+			|| op in [.eq, .ne, .lt, .le, .gt, .ge])) {
+			round_result = precision == .computed && destination == .float32
 			left = g.coerce(node, left, .float64, false)!
 			right = g.coerce(node, right, .float64, false)!
 		} else if precision == .narrow
@@ -327,6 +371,9 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 	}
 	if result.is_float() && 'no_nan' in g.policies[g.function_name] && !g.in_contract {
 		g.safety(node, 'floating-point result is not NaN', '(not (fp.isNaN ${value.term}))', mut state)
+	}
+	if round_result && result.is_float() {
+		return g.define('((_ to_fp 8 24) RNE ${value.term})', .float32)
 	}
 	return value
 }
