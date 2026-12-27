@@ -2550,6 +2550,100 @@ fn shared() {
 	}
 }
 
+fn test_omitted_nested_array_defaults() ! {
+	config := sequence_solver() or { return }
+	source := 'const width = 2
+struct Page {
+mut:
+	ids []int = [1, 2]
+	slots []int = []int{len: width + 2}
+	spare []int = []int{cap: 6}
+	empty []u8
+}
+struct Book {
+mut:
+	left Page
+	right Page
+}
+struct Shelf {
+	book Book
+}
+fn inspect(b Book) { _ = b.left.ids.len }
+fn defaults() {
+	b := Book{}
+	inspect(b)
+	assert b.left.ids.len == 2
+	assert b.right.slots.len == 4
+	assert b.left.spare.len == 0
+	assert b.right.empty.len == 0
+	_ = b.left.ids.last()
+	_ = b.right.slots[3]
+	s := Shelf{}
+	assert s.book.left.ids.len == 2
+	_ = s.book.right.ids.first()
+}
+fn mixed() {
+	b := Book{left: Page{ids: []int{}, slots: []int{cap: 8}}}
+	assert b.left.ids.len == 0
+	assert b.left.slots.len == 0
+	assert b.right.ids.len == 2
+	_ = b.left.ids.first()
+}
+fn explicit(page Page) {
+	b := Book{left: page}
+	assert b.left.ids.len == 2
+}
+fn empty() {
+	b := Book{}
+	_ = b.left.spare.last()
+}
+fn replace(mut p Page) { p.ids = []int{} }
+fn stale() {
+	mut b := Book{}
+	replace(mut b.right)
+	_ = b.right.ids.first()
+}
+fn next() int { return 2 }
+struct Computed {
+	ids []int = [next()]
+	slots []int = []int{len: next()}
+}
+struct Outer {
+	page Computed
+}
+fn effects(mut values []int) {
+	if values.len == 0 { return }
+	old := values[0]
+	b := Outer{}
+	assert b.page.ids.len == 1
+	if values.len > 0 { assert values[0] == old }
+}
+fn unknown() {
+	b := Outer{}
+	assert b.page.slots.len == 0
+}'
+	for bits in [32, 64] {
+		program := generate_partial('omitted_nested.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 12
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['effects assertion: assert values[0] == old',
+			'empty array is not empty: b.left.spare.last()',
+			'explicit assertion: assert b.left.ids.len == 2',
+			'mixed array is not empty: b.left.ids.first()',
+			'stale array is not empty: b.right.ids.first()',
+			'unknown assertion: assert b.page.slots.len == 0'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

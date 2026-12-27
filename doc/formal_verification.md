@@ -1874,8 +1874,12 @@ The initializer can also be a slice. After checking
 has length `items.len - i`. The elements can still be shared with `items`.
 
 An omitted dynamic array field starts empty unless it has a declared
-default. The verifier counts ordinary list elements and adds the length
-of each spread. For example, `[0, ...[1, 2]]` has three elements.
+default. If `Book` declares `left Page` without an initializer, `Book{}`
+uses the array defaults from `Page` for `left`. Supplying `left` explicitly
+leaves the defaults of an omitted `right Page` unchanged.
+
+The verifier counts ordinary list elements and adds the length of each
+spread. For example, `[0, ...[1, 2]]` has three elements.
 The spread can also use a fixed array literal, a constant declared with
 one in the same module, or an array initializer with a constant length.
 `[]int{len: 3}` contributes three elements and `[]int{cap: 3}` contributes
