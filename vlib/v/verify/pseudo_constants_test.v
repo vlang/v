@@ -214,3 +214,79 @@ fn computed() {
 		assert failures == ['computed', 'intermediate', 'unsafe_divisor', 'wrong_narrow', 'wrong_wide']
 	}
 }
+
+fn test_computed_float_constants_keep_precision_before_storage() ! {
+	config := pseudo_config() or { return }
+	for bits in [32, 64] {
+		program := generate_sources([
+			SourceFile{
+				file:          'amounts/numbers.v'
+				module_name:   'amounts'
+				is_dependency: true
+				source:        'module amounts
+pub const tenth = 0.1
+pub const twice = tenth + tenth'
+			},
+			SourceFile{
+				file:        'main.v'
+				module_name: 'main'
+				imports:     {
+					'amounts': 'amounts'
+				}
+				source:      'import amounts
+const tenth = 0.1
+const plain = tenth
+const derived = tenth + 0.0
+const alias = derived
+const negative = -tenth
+const grouped = (tenth)
+const imported = amounts.tenth
+const tiny = 1.0e-50
+const small = -tiny
+const zero = tiny - tiny
+fn compare(x f32) {
+	assert (x == derived) == (f64(x) == 0.1)
+	if x != f32(0.1) { return }
+	assert x == plain
+	assert x == (tenth + 0.0)
+	assert x > grouped
+	assert x != imported
+	assert x != (alias + 0.0)
+	assert negative > -x
+	assert amounts.twice < f32(0.2)
+}
+fn safe(x f32) f32 {
+	return x / small
+}
+fn rounded(x f32) f32 {
+	return x / -tiny
+}
+fn cancelled(x f32) f32 {
+	return x / zero
+}
+fn wrong() {
+	assert f32(0.1) == alias
+}
+fn stored() {
+	x := f32(0.1)
+	sum := x + derived
+	assert sum == f64(x) + 0.1
+}
+fn unordered(x f32) {
+	if x != x { assert x <= derived }
+}'
+			},
+		], bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 14
+		for goal in program.obligations {
+			result := check(goal, config)!
+			expected := if goal.function_name in ['compare', 'safe'] {
+				Status.proved
+			} else {
+				Status.disproved
+			}
+			assert result.status == expected, '${bits}: ${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
