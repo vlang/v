@@ -11,7 +11,7 @@ Dump a JSON representation of the V AST for a given .v or .vsh file.
 By default, `v ast` will save the JSON to a .json file, named after the .v file.
 Pass -p to see it instead.
 
-The arguments should be at least 1 in number.
+Supply one or more files. The -w and -c modes watch every supplied file.
 
 Options:
   -w, --watch                Watch a .v file for changes, rewrite the .json file,
