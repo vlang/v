@@ -1839,9 +1839,11 @@ and `part.first()`. Checking the source length alone is insufficient.
 The declared element type determines which array method runs. With
 `type Draft = Entry`, a method on `[]Draft` does not override the built-in
 method on `[]Entry`. The verifier keeps this distinction for array parameters
-and tracked literals whose elements all have the same declared type. It also
-keeps the type through fixed array slices, built-in copies and spreads when
-all parts agree. If the declared type is ambiguous, the call can remain unknown.
+and tracked literals. For example, `[Entry{1}, Draft{2}]` has type `[]Entry`,
+while `[Draft{1}, Entry{2}]` has type `[]Draft`. A leading spread supplies
+the element type even when it contributes no elements. An explicit fixed
+array type takes precedence. Fixed array slices and built-in copies keep
+the element type. If the type is ambiguous, the call can remain unknown.
 
 A spread such as `joined := [a, ...items, b]` copies the elements of `items`
 into a new array. Changing the source later leaves the copied fields unchanged.
