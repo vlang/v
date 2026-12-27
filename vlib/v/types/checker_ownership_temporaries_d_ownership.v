@@ -512,6 +512,46 @@ fn (mut tc TypeChecker) ownership_returns_copy_values(id flat.NodeId, typ u32) (
 	return returns.len > 0, loop_value
 }
 
+// ownership_ident_is_checked_variant reports a mention of a sum type variable directly inside
+// `if name is T { ... }`, where T is `typ`, for which the check of the body recorded a copy.
+fn (tc &TypeChecker) ownership_ident_is_checked_variant(value flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || !tc.ownership_expr_is_borrowed_projection(value) { return false }
+	name := tc.a.node(value).value
+	mut child := value
+	mut id := tc.direct_parent_id(value)
+	for tc.valid_node_id(id) {
+		node := tc.a.node(id)
+		if node.kind in [.fn_literal, .lambda_expr, .fn_decl, .for_stmt, .for_in_stmt] {
+			return false
+		}
+		if node.kind == .if_expr && node.children_count > 1 && tc.a.child(node, 1) == child {
+			if variant := tc.ownership_condition_variant(tc.a.child(node, 0), name) {
+				return unalias_type(variant).source_type_id() == typ.source_type_id()
+			}
+		}
+		child = id
+		id = tc.direct_parent_id(id)
+	}
+	return false
+}
+
+// ownership_condition_variant is T of the condition `name is T`, or of `name is T && other`.
+fn (tc &TypeChecker) ownership_condition_variant(id flat.NodeId, name string) ?Type {
+	cond := tc.a.node(tc.ownership_unwrap_expr(id))
+	if cond.kind == .is_expr && cond.children_count == 1
+		&& tc.ownership_expr_names_local(tc.a.child(cond, 0), name) {
+		return tc.smartcast_target_type_for_is_expr(tc.a.child(cond, 0), cond.source_value_id())
+	}
+	if cond.kind == .infix && cond.op == .logical_and && cond.children_count == 2 {
+		for i in 0 .. 2 {
+			if variant := tc.ownership_condition_variant(tc.a.child(cond, i), name) {
+				return variant
+			}
+		}
+	}
+	return none
+}
+
 // ownership_loop_value_is_copy reports whether `value`, the operand of `return col` or of
 // `out << col`, is the variable of a loop such as `for col in t.columns`, or the key of a
 // loop such as `for k, _ in m`. That variable is a clone of the element or key, made before
@@ -520,8 +560,13 @@ fn (mut tc TypeChecker) ownership_returns_copy_values(id flat.NodeId, typ u32) (
 // storage or replace it.
 fn (tc &TypeChecker) ownership_loop_value_is_copy(decl flat.NodeId, value flat.NodeId, payload Type) bool {
 	if !tc.valid_node_id(value) || tc.a.node(value).kind != .ident
-		|| unalias_type(tc.resolve_type(value)).source_type_id() != payload.source_type_id()
 		|| tc.ownership_proof_is_in_generic_body([decl]) {
+		return false
+	}
+	// `if e is Column { out << e }` appends a clone of the variant, and the loop frees `e`.
+	is_variant := tc.ownership_ident_is_checked_variant(value, payload)
+	if !is_variant
+		&& unalias_type(tc.resolve_type(value)).source_type_id() != payload.source_type_id() {
 		return false
 	}
 	name := tc.a.node(value).value
@@ -550,7 +595,13 @@ fn (tc &TypeChecker) ownership_loop_value_is_copy(decl flat.NodeId, value flat.N
 					}
 					else { return false }
 				}
-				if unalias_type(elem).source_type_id() != payload.source_type_id() {
+				clean_elem := unalias_type(elem)
+				if is_variant {
+					if !is_append || clean_elem !is SumType
+						|| tc.sum_escape_has_pointer_variant(clean_elem) {
+						return false
+					}
+				} else if clean_elem.source_type_id() != payload.source_type_id() {
 					return false
 				}
 				mut budget := 4096
@@ -578,6 +629,11 @@ fn (tc &TypeChecker) ownership_loop_value_only_read(id flat.NodeId, name string,
 	if !tc.valid_node_id(id) { return true }
 	node := tc.a.node(id)
 	if node.kind == .return_stmt && node.children_count == 1
+		&& tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+		return true
+	}
+	// `name is T` only reads the type of the value.
+	if node.kind == .is_expr && node.children_count == 1
 		&& tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
 		return true
 	}
@@ -1103,7 +1159,7 @@ fn (tc &TypeChecker) ownership_copy_can_be_dropped(typ Type) bool {
 	if tc.ownership_copy_has_independent_storage(typ, mut seen) { return true }
 	if !tc.autofree_mode { return false }
 	mut clone_seen := map[u32]bool{}
-	if tc.ownership_default_clone_calls_method(typ, mut clone_seen) { return false }
+	if tc.ownership_default_clone_may_point_into_copy(typ, mut clone_seen) { return false }
 	mut drop_seen := map[u32]bool{}
 	return tc.ownership_copy_drop_is_independent(typ, mut drop_seen)
 }
@@ -1153,6 +1209,121 @@ fn (tc &TypeChecker) ownership_default_clone_calls_method(typ Type, mut seen map
 		}
 		// An interface or an error can hold a value with its own clone().
 		else { return true }
+	}
+}
+
+// ownership_clone_only_copies_references reports that the handwritten clone() of `typ` has only
+// `return T{...}`, where each field that can hold a pointer is `r.f` or `r.f.clone()` of the
+// receiver. Then a pointer in the result refers to what the pointer of the source refers to.
+fn (tc &TypeChecker) ownership_clone_only_copies_references(typ Struct, mut seen map[u32]bool) bool {
+	for name in receiver_method_name_candidates(Type(typ), 'clone', tc.cur_module) {
+		if name !in tc.fn_ret_types { continue }
+		decl_ref := tc.visible_mutation_fn_decl(name, '') or { return false }
+		decl := tc.a.node(flat.NodeId(decl_ref.idx))
+		receiver := tc.visible_mutation_fn_param(decl_ref, 0) or { return false }
+		if decl.kind != .fn_decl || decl.children_count != 2 || receiver.is_mut { return false }
+		ret := tc.a.child_node(decl, 1)
+		if ret.kind != .return_stmt || ret.children_count != 1 { return false }
+		init_id := tc.ownership_unwrap_expr(tc.a.child(ret, 0))
+		if !tc.valid_node_id(init_id) { return false }
+		init := tc.a.node(init_id)
+		type_id := typ.source_type_id()
+		if init.kind != .struct_init || tc.resolve_type(init_id).source_type_id() != type_id {
+			return false
+		}
+		fields := tc.struct_fields_for_type(type_id)
+		for i in 0 .. init.children_count {
+			item := tc.a.child_node(init, i)
+			if item.kind != .field_init || item.children_count != 1 { return false }
+			mut index := i
+			if item.value != '' {
+				index = -1
+				for j, field in fields {
+					if field.name == item.value {
+						index = j
+						break
+					}
+				}
+			}
+			if index < 0 || index >= fields.len { return false }
+			field := fields[index]
+			mut storage_seen := map[u32]bool{}
+			if tc.ownership_copy_has_independent_storage(field.typ, mut storage_seen) { continue }
+			value := tc.ownership_unwrap_expr(tc.a.child(item, 0))
+			clone_receiver := tc.ownership_clone_receiver_id(value)
+			is_clone := tc.valid_node_id(clone_receiver)
+			source := tc.a.node(if is_clone { clone_receiver } else { value })
+			if source.kind != .selector || source.value != field.name || source.children_count != 1
+				|| !tc.ownership_expr_names_local(tc.a.child(source, 0), receiver.value) {
+				return false
+			}
+			if unalias_type(field.typ) is Pointer {
+				if is_clone { return false }
+			} else if tc.ownership_default_clone_may_point_into_copy(field.typ, mut seen) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// ownership_default_clone_may_point_into_copy reports whether a clone of `typ` can call a
+// handwritten clone() that leaves a pointer to the copy, or to the source, in its result. A type
+// without pointers cannot. A type with its own free() too owns what its pointers refer to.
+fn (tc &TypeChecker) ownership_default_clone_may_point_into_copy(typ Type, mut seen map[u32]bool) bool {
+	clean := unalias_type(typ)
+	mut has_clone := typ is Alias && tc.ownership_type_has_clone_method(typ)
+	name_id := clean.source_type_id()
+	if clean is Struct {
+		if tc.type_text_has_generic_placeholder(name_id) { return true }
+		has_clone = has_clone || tc.ownership_type_has_clone_method(clean)
+		if has_clone && tc.ownership_type_has_explicit_drop(name_id) { return false }
+		if typ !is Alias && has_clone && tc.ownership_clone_only_copies_references(clean, mut seen) {
+			return false
+		}
+	}
+	if has_clone {
+		mut storage_seen := map[u32]bool{}
+		return !tc.ownership_copy_has_independent_storage(clean, mut storage_seen)
+	}
+	match clean {
+		OptionType {
+			return tc.ownership_default_clone_may_point_into_copy(clean.base_type, mut seen)
+		}
+		Array { return tc.ownership_default_clone_may_point_into_copy(clean.elem_type, mut seen) }
+		ArrayFixed {
+			return tc.ownership_default_clone_may_point_into_copy(clean.elem_type, mut seen)
+		}
+		Map {
+			return tc.ownership_default_clone_may_point_into_copy(clean.key_type, mut seen)
+				|| tc.ownership_default_clone_may_point_into_copy(clean.value_type, mut seen)
+		}
+		Struct {
+			if seen[name_id] { return false }
+			seen[name_id] = true
+			for field in tc.struct_fields_for_type(name_id) {
+				if tc.ownership_default_clone_may_point_into_copy(field.typ, mut seen) {
+					return true
+				}
+			}
+			return false
+		}
+		SumType {
+			if tc.ownership_type_has_clone_method(clean) { return true }
+			if seen[name_id] { return false }
+			seen[name_id] = true
+			for variant in tc.sum_types.type_ids(tc.sum_base_name(name_id)) or { return true } {
+				concrete := tc.parse_type(tc.concrete_sum_variant_name(name_id, variant))
+				// The clone of a sum type copies the value behind a pointer variant.
+				if unalias_type(concrete) is Pointer
+					|| tc.ownership_default_clone_may_point_into_copy(concrete, mut seen) {
+					return true
+				}
+			}
+			return false
+		}
+		else { return tc.ownership_default_clone_calls_method(typ, mut seen) }
 	}
 }
 
@@ -1342,11 +1513,15 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 				u32(0)
 			}
 			mut has_init := false
+			mut has_len := typ is ArrayFixed
 			for i in 0 .. node.children_count {
 				child_id := tc.a.child(&node, i)
 				child := tc.a.nodes[int(child_id)]
 				if node.kind == .array_init && child.kind == .field_init {
-					if child.value in ['len', 'cap'] { continue }
+					if child.value in ['len', 'cap'] {
+						if child.value == 'len' { has_len = true }
+						continue
+					}
 					if child.value != 'init' || child.children_count != 1 { return false }
 					has_init = true
 				}
@@ -1354,7 +1529,8 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 					return false
 				}
 			}
-			return node.kind == .array_literal || has_init
+			// Without `len` the array has no elements, so the default value is not used.
+			return node.kind == .array_literal || has_init || !has_len
 				|| tc.ownership_default_has_independent_storage(element, visiting, depth + 1)
 		}
 		.struct_init {

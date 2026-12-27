@@ -8357,6 +8357,14 @@ fn (tc &TypeChecker) ownership_copy_drop_is_independent(typ Type, mut seen map[u
 		ArrayFixed {
 			return tc.ownership_copy_drop_is_independent(clean.elem_type, mut seen)
 		}
+		OptionType {
+			if unalias_type(clean.base_type) is Pointer { return true }
+			return tc.ownership_copy_drop_is_independent(clean.base_type, mut seen)
+		}
+		Map {
+			return tc.ownership_copy_drop_is_independent(clean.key_type, mut seen)
+				&& tc.ownership_copy_drop_is_independent(clean.value_type, mut seen)
+		}
 		Struct {
 			// The copy calls a handwritten clone (see __v_default_clone), which
 			// gives the copy its own storage, so its free() releases only that.
