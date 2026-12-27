@@ -234,6 +234,18 @@ fn (mut p Parser) parse_node(indent int) !Any {
 		return p.parse_mapping(current_indent)
 	}
 	d := extract_decorators(content)
+	if d.rest == '' && d.anchor != '' && d.alias == '' {
+		p.idx++
+		p.skip_trivia(false)
+		if p.idx >= p.lines.len || p.at_document_boundary(p.idx) || p.line_indent(p.idx)! < current_indent {
+			return p.register_anchor(d.anchor, if d.string_tag { Any('') } else { Any(null) })
+		}
+		if extract_decorators(p.current_content()!).anchor != '' {
+			return error('yaml: duplicate anchor property')
+		}
+		value := p.parse_node(current_indent)!
+		return p.register_anchor(d.anchor, value)
+	}
 	if d.alias != '' && d.rest == '' {
 		p.idx++
 		return p.resolve_alias(d.alias)
@@ -347,6 +359,8 @@ fn (mut p Parser) parse_mapping_value(rest_in string, indent int) !Any {
 			// YAML 1.2 §8.2.3: a block sequence may sit at the same
 			// indentation as the key it is the value of (`key:\n- item`).
 			p.parse_node(indent)!
+		} else if d.string_tag {
+			Any('')
 		} else {
 			null
 		}
@@ -412,6 +426,8 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 		next_indent := p.peek_next_indent()
 		if next_indent > indent {
 			p.parse_node(next_indent)!
+		} else if d.string_tag {
+			Any('')
 		} else {
 			null
 		}
@@ -840,9 +856,10 @@ fn strip_node_decorators(s string) string {
 
 // Decorators carries the anchor / alias / remaining content split off a node.
 struct Decorators {
-	anchor string
-	alias  string
-	rest   string
+	string_tag bool
+	anchor     string
+	alias      string
+	rest       string
 }
 
 // extract_decorators peels leading anchor / alias / tag decorators off `s` and
@@ -852,6 +869,7 @@ struct Decorators {
 fn extract_decorators(s string) Decorators {
 	mut anchor := ''
 	mut alias := ''
+	mut string_tag := false
 	mut out := s.trim_left(' \t')
 	for {
 		if out.len < 2 {
@@ -880,15 +898,17 @@ fn extract_decorators(s string) Decorators {
 			for i < out.len && out[i] != ` ` && out[i] != `\t` {
 				i++
 			}
+			if out[..i] == '!!str' { string_tag = true }
 			out = out[i..].trim_left(' \t')
 			continue
 		}
 		break
 	}
 	return Decorators{
-		anchor: anchor
-		alias:  alias
-		rest:   out
+		string_tag: string_tag
+		anchor:     anchor
+		alias:      alias
+		rest:       out
 	}
 }
 
