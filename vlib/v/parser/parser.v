@@ -4016,6 +4016,11 @@ fn (mut p Parser) enum_decl_fields() []flat.NodeId {
 			pending_attr_kinds << parsed.kinds
 			continue
 		}
+		if p.tok == .number {
+			p.record_diagnostic_span('invalid enum field name', p.tok_pos, p.tok_end)
+			p.next()
+			continue
+		}
 		field_pos := p.current_pos()
 		field_name := p.expect_name_or_keyword()
 		mut attrs := pending_attrs.clone()

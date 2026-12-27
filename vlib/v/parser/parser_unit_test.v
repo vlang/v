@@ -600,6 +600,13 @@ fn test_struct_generic_and_public_flags() {
 	assert field.typ_text() == 'T'
 }
 
+fn test_numeric_enum_field_names() {
+	diags := parse_unit_errors('enum Ab {\n 1\n 2\n}')
+	assert diags.len == 2
+	assert diags.all(it.message == 'invalid enum field name')
+	parse_unit_source('enum Ab { one = 1\n two = 2 }')
+}
+
 fn test_enum_fields_values_backing_type_and_attrs() {
 	a := parse_unit_source('@[flag]\nenum Color as u8 {\n\tred = 3\n\tgreen\n}')
 	decl := unit_node(a, .enum_decl)
