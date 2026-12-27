@@ -21,7 +21,7 @@ fn test_unlink_on_signal_uses_requested_signal() {
 	$if windows {
 		return
 	}
-	path := os.join_path(os.temp_dir(), 'unix_term_${os.getpid()}.sock')
+	path := 'unix_term_${os.getpid()}.sock'
 	defer {
 		os.rm(path) or {}
 	}
