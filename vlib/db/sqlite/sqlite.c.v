@@ -473,6 +473,13 @@ fn has_sql_after_statement(tail string) bool {
 // exec executes one SQL statement and returns its rows. Additional statements are rejected
 // before stepping the first statement. Trailing comments and empty statements are allowed.
 pub fn (db &DB) exec(query string) ![]Row {
+	_, rows := db.exec_with_columns(query)!
+	return rows
+}
+
+// exec_with_columns executes a single statement and returns its column names and rows.
+// Column names remain available even when no rows match the query.
+pub fn (db &DB) exec_with_columns(query string) !([]string, []Row) {
 	$if trace_sqlite ? {
 		eprintln('> exec query: "${query}"')
 	}
@@ -497,7 +504,7 @@ pub fn (db &DB) exec(query string) ![]Row {
 	}
 	if stmt == nil {
 		// an empty or comment-only query compiles to no statement, and stepping it is a misuse
-		return []Row{}
+		return []string{}, []Row{}
 	}
 	nr_cols := C.sqlite3_column_count(stmt)
 	mut col_names := []string{cap: nr_cols}
@@ -523,7 +530,7 @@ pub fn (db &DB) exec(query string) ![]Row {
 	if is_error(res) {
 		return db.error_message(res, query)
 	}
-	return rows
+	return col_names, rows
 }
 
 // exec_one executes a query on the given `db`.
