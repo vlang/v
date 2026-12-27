@@ -829,6 +829,16 @@ fn test_duplicate_mut_struct_section() {
 	parse_unit_source('struct Aa { pub mut:\n x int }')
 }
 
+fn test_module_after_import() {
+	for source in ['import os\nmodule main', 'import os\n@[translated]\nmodule main',
+		'import os\npub module main'] {
+		diags := parse_unit_errors(source)
+		assert diags[0].message == 'module declaration must be the first statement'
+	}
+	parse_unit_source('#!/usr/bin/env -S v run\nmodule main\nimport os')
+	parse_unit_source('@[translated]\nmodule main\nimport os')
+}
+
 fn test_malformed_module_declarations() {
 	diags := parse_unit_errors('module foo.bar\nfn f() {}')
 	assert diags[0].message == '`module foo`, unexpected `.` after module name'

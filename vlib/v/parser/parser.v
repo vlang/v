@@ -748,6 +748,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			continue
 		}
 		if p.tok == .key_module {
+			p.check_module_order(ids, p.tok_pos)
 			module_end := p.tok_end
 			p.next()
 			if p.tok == .semicolon {
@@ -840,6 +841,9 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			continue
 		}
 		if int(id) >= 0 {
+			if p.a.nodes[int(id)].kind == .module_decl {
+				p.check_module_order(ids, p.a.nodes[int(id)].pos.offset)
+			}
 			p.remember_spec_struct(id)
 			if p.cur_module !in ['', 'main'] {
 				ids << id
@@ -4810,6 +4814,16 @@ fn (mut p Parser) import_stmt() flat.NodeId {
 		children_count: flat.child_count(selective_ids.len)
 		pos:            import_pos
 	})
+}
+
+fn (mut p Parser) check_module_order(ids []flat.NodeId, start int) {
+	for id in ids {
+		if p.a.nodes[int(id)].kind != .directive {
+			p.record_diagnostic_span('module declaration must be the first statement', start,
+				start + 'module'.len)
+			return
+		}
+	}
 }
 
 fn (mut p Parser) module_stmt() flat.NodeId {
