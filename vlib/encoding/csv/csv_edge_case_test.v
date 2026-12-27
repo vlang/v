@@ -205,3 +205,20 @@ fn test_sequential_final_cell_without_newline() ! {
 		assert reader.get_next_row()! == []
 	}
 }
+
+fn test_sequential_consumes_each_line_ending_once() ! {
+	for ending in ['\n', '\r\n'] {
+		text := 'a,b${ending}c,"d"${ending}'
+		mut reader := csv_sequential_reader(
+			scr_buf:      text.str
+			scr_buf_len:  text.len
+			end_line_len: ending.len
+		)!
+		defer { reader.dispose_csv_reader() }
+		assert reader.get_next_row()! == ['a', 'b']
+		assert reader.row_count == 1
+		assert reader.get_next_row()! == ['c', 'd']
+		assert reader.row_count == 2
+		assert reader.has_data() == 0
+	}
+}
