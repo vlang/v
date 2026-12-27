@@ -10,6 +10,7 @@ pub mut:
 
 pub struct Client {
 mut:
+	pending      []u8
 	stream       io.ReaderWriter
 	interceptors Interceptors
 }
@@ -33,7 +34,7 @@ pub fn (mut c Client) notify[T](method string, params T) ! {
 	c.stream.write(enc_req) or { return err }
 }
 
-// request new `jsonrpc.Request` and return `jsonrpc.Response`
+// request sends a request and reads its full response across stream reads.
 pub fn (mut c Client) request[T](method string, params T, id string) !Response {
 	mut req := new_request(method, params, id)
 	intercept_request(c.interceptors.request, &req) or { return err }
@@ -43,8 +44,7 @@ pub fn (mut c Client) request[T](method string, params T, id string) !Response {
 
 	c.stream.write(enc_req) or { return err }
 
-	mut enc_resp := []u8{len: 4096}
-	c.stream.read(mut enc_resp) or { return err }
+	enc_resp := read_message(mut c.stream, mut c.pending)!
 
 	intercept_encoded_response(c.interceptors.encoded_response, enc_resp)
 
@@ -55,7 +55,7 @@ pub fn (mut c Client) request[T](method string, params T, id string) !Response {
 	return resp
 }
 
-// batch sends batch of `jsonrpc.Request` and returns batch of`jsonrpc.Response`
+// batch sends requests and reads the full response array across stream reads.
 pub fn (mut c Client) batch(reqs []Request) ![]Response {
 	mut reqs_str := '['
 	for req in reqs {
@@ -69,8 +69,7 @@ pub fn (mut c Client) batch(reqs []Request) ![]Response {
 
 	c.stream.write(enc_reqs) or { return err }
 
-	mut enc_resp := []u8{len: 4096}
-	c.stream.read(mut enc_resp) or { return err }
+	enc_resp := read_message(mut c.stream, mut c.pending)!
 
 	intercept_encoded_response(c.interceptors.encoded_response, enc_resp)
 
@@ -81,4 +80,52 @@ pub fn (mut c Client) batch(reqs []Request) ![]Response {
 	}
 
 	return resps
+}
+
+// Track JSON container boundaries across reads. Leave syntax checks to the decoder.
+fn read_message(mut stream io.ReaderWriter, mut pending []u8) ![]u8 {
+	mut data := []u8{}
+	mut chunk := []u8{len: 4096}
+	mut depth := 0
+	mut quoted := false
+	mut escaped := false
+	for {
+		if pending.len == 0 {
+			n := stream.read(mut chunk) or {
+				if err is io.Eof && data.len > 0 { return data }
+				return err
+			}
+			if n == 0 {
+				if data.len > 0 { return data }
+				return io.Eof{}
+			}
+			pending << chunk[..n]
+		}
+		for i, b in pending {
+			if data.len == 0 && b in [` `, `\n`, `\r`, `\t`] { continue }
+			data << b
+			if quoted {
+				if escaped {
+					escaped = false
+				} else if b == `\\` {
+					escaped = true
+				} else if b == `"` {
+					quoted = false
+				}
+				continue
+			}
+			match b {
+				`"` { quoted = true }
+				`{`, `[` { depth++ }
+				`}`, `]` { depth-- }
+				else {}
+			}
+			if depth <= 0 {
+				pending.delete_many(0, i + 1)
+				return data
+			}
+		}
+		pending.clear()
+	}
+	return data
 }
