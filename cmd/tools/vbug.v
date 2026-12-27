@@ -104,6 +104,27 @@ fn confirm_or_exit(msg string) {
 	}
 }
 
+// Match v.driver.default_bin_file_for_input for source files, including
+// source links and backend suffixes. Explicit file outputs are used verbatim.
+fn bug_output_path(file_path string, output string) string {
+	if output != '' && !output.ends_with('/') && !output.ends_with('\\') {
+		return output
+	}
+	source := os.real_path(file_path)
+	dir := if output == '' { os.dir(source) } else { output }
+	filename := os.file_name(source).trim_space()
+	mut base := filename.all_before_last('.')
+	if os.file_ext(base) in ['.c', '.js', '.wasm'] {
+		base = base.all_before_last('.')
+	}
+	if os.file_ext(source) !in ['.v', '.vv', '.vsh'] || base in ['', '.', '..', '-']
+		|| base.ends_with('.c') || base.ends_with('.js') || base.ends_with('.wasm')
+		|| base.bytes().any(it < 32 || it == 127) {
+		base = filename.bytes().map(if it < 32 || it == 127 { `_` } else { it }).bytestr() + '.out'
+	}
+	return os.join_path_single(dir, base)
+}
+
 fn main() {
 	unbuffer_stdout()
 	mut compiler_args := []string{}
@@ -163,12 +184,7 @@ fn main() {
 	}
 
 	user_args := compiler_args.map(os.quoted_path(it)).join(' ')
-	mut generated_file := file_path.all_before_last('.')
-	if output.ends_with('/') || output.ends_with('\\') {
-		generated_file = os.join_path(output, os.base(generated_file))
-	} else if output != '' {
-		generated_file = output
-	}
+	mut generated_file := bug_output_path(file_path, output)
 	if os.user_os() == 'windows' && !generated_file.ends_with('.exe') {
 		generated_file += '.exe'
 	}

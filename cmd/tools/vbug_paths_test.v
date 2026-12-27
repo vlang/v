@@ -60,3 +60,24 @@ fn test_check_only_keeps_existing_output() {
 	assert !result.output.contains('> Run using:'), result.output
 	assert os.exists(path)
 }
+
+fn test_directory_output_strips_backend_suffix() {
+	source := os.join_path(bug_dir, 'hello.c.v')
+	os.write_file(source, "fn main() { println('fixture ran') }\n")!
+	out := os.join_path(bug_dir, 'out') + os.path_separator
+	result := os.exec([bug_tool, 'bug', '-y', '-o', out, source])
+	assert result.output.split_into_lines().contains('fixture ran'), result.output
+	assert !os.exists(os.join_path(out, 'hello' + exe_suffix))
+}
+
+fn test_implicit_output_follows_source_symlink() {
+	$if !windows {
+		source := os.join_path(bug_dir, 'target.v')
+		link := os.join_path(bug_dir, 'link.v')
+		os.write_file(source, "fn main() { println('fixture ran') }\n")!
+		os.symlink(source, link)!
+		result := os.exec([bug_tool, 'bug', '-y', link])
+		assert result.output.split_into_lines().contains('fixture ran'), result.output
+		assert !os.exists(os.join_path(bug_dir, 'target'))
+	}
+}
