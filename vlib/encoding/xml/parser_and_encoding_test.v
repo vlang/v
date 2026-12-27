@@ -1254,3 +1254,13 @@ fn test_hyphenated_dtd_element_names() ! {
 	doc := XMLDocument.from_string('<!DOCTYPE my-root [<!ELEMENT my-root (my-child)><!ELEMENT my-child\r(#PCDATA)>]><my-root><my-child/></my-root>')!
 	doc.validate()!
 }
+
+fn test_attribute_spacing_after_equals() ! {
+	assert attributes_of('<r a = "a" b=\t\'b\' c=\r\n " c "/>')! == {
+		'a': 'a'
+		'b': 'b'
+		'c': ' c '
+	}
+	assert parse_error('<r a=  />') != 'parsed without an error'
+	assert parse_error('<r a= = "v"/>').contains('Duplicate')
+}
