@@ -92,6 +92,9 @@ Struct fields can be scalars, strings, fixed scalar arrays and nested structs, w
 scalar defaults. Floating-point fields retain their declared `f32` or `f64` precision across
 initialization, copies and writes. The verifier evaluates floating-point defaults built from
 numeric literals, float casts and basic floating-point arithmetic when the field is omitted.
+For computed constants, a later branch in a struct literal can cause an earlier sum to
+round to `f32` before storage in an `f64` field. The verifier models this temporary and
+uses the declared field precision for direct assignments and struct updates.
 An untyped decimal operand rounds to the precision of its `f32` peer, while an explicit
 `f64` operand widens the operation. Defaults that call functions leave the field opaque.
 Parameters, struct fields, results, option and result payloads, and array

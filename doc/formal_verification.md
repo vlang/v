@@ -1912,6 +1912,15 @@ rounded value widened to `f64`. A later `match` expression or a nested call
 with a `mut` argument can also cause this early rounding. To keep the full
 sum in either call, pass `f64(x + derived)` explicitly.
 
+The same distinction applies to fields in named and positional struct literals.
+Suppose `Reading` has fields `value f64` and `tag int`. With the same `x` and
+`derived`, `Reading{value: x + derived}` stores the full sum. In
+`Reading{value: x + derived, tag: if flag { 1 } else { 0 }}`, V first saves
+the sum in an `f32` temporary. An explicit `f64(x + derived)` keeps the full
+sum. A direct assignment to `r.value` or a struct update such as
+`Reading{...r, value: x + derived, tag: if flag { 1 } else { 0 }}` writes
+the sum directly to the `f64` field.
+
 For an imported constant, the verifier reads the value in its declaring module.
 When V infers the type of a local, it looks up bare names inside the initializer
 in the module declaring the local. This can affect rounding. For example, with
