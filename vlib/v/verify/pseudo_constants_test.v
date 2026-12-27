@@ -742,6 +742,108 @@ pub fn compare() {
 	assert pseudo_statuses(program, 'compare', config)! == [.proved, .proved]
 }
 
+fn test_assertion_temporaries_for_computed_float_constants() ! {
+	config := pseudo_config() or { return }
+	for bits in [32, 64] {
+		for scope in ['main', 'properties'] {
+			program := generate_partial('values.v', 'module ${scope}
+const tenth = 0.1
+const derived = tenth + 0.0
+const negative = -tenth
+const wide = f64(0.1)
+const typed = wide + 0.0
+const high = 16777217.0
+const large = high * 1.0
+const tiny = 1.0e-50
+const small = -tiny
+const zero = tenth - tenth
+fn sum() {
+	x := f32(0.1)
+	assert x + derived == 0.2
+}
+fn reversed() {
+	x := f32(0.1)
+	assert 0.2 == derived + x
+}
+fn difference() {
+	x := f32(0.1)
+	assert (x - negative) != f64(x) + 0.1
+}
+fn product() {
+	x := f32(0.1)
+	assert x * derived == f32(f64(x) * 0.1)
+}
+fn full() {
+	x := f32(0.1)
+	assert x + derived == f64(x) + 0.1
+}
+fn arithmetic() {
+	x := f32(0.1)
+	assert x + typed == f64(x) + 0.1
+	assert f32(16777216) - large == -1.0
+	assert f32(0) / small == 0.0
+}
+fn unsafe_divisor(x f32) { assert x / zero == 0.0 }
+fn unordered(x f32) {
+	if x != x { assert x + derived <= 0.2 }
+}', bits)!
+			assert program.skipped.len == 0, program.skipped.str()
+			assert program.obligations.len == 12
+			for goal in program.obligations {
+				result := check(goal, config)!
+				proved := match goal.function_name {
+					'sum', 'reversed', 'difference', 'product' { scope == 'properties' }
+					'full' { scope == 'main' }
+					'arithmetic' { true }
+					else { false }
+				}
+				expected := if proved { Status.proved } else { Status.disproved }
+				assert result.status == expected, '${bits}: ${scope}: ${goal.description}: ${result.detail}'
+			}
+		}
+	}
+}
+
+fn test_assertion_temporaries_follow_qualified_main_constants() ! {
+	config := pseudo_config() or { return }
+	for bits in [32, 64] {
+		program := generate_sources([
+			SourceFile{
+				file:          'amounts/values.v'
+				module_name:   'amounts'
+				is_dependency: true
+				source:        'module amounts
+pub const tenth = 0.9
+pub const copied = 0.9
+pub const other = 0.9'
+			},
+			SourceFile{
+				file:        'main.v'
+				module_name: 'main'
+				imports:     {
+					'amounts': 'amounts'
+				}
+				source:      'module main
+import amounts
+const tenth = 0.1
+const derived = tenth + 0.0
+const copied = derived
+const plain = 0.1
+const other = plain + 0.0
+fn compare() {
+	x := f32(0.1)
+	assert amounts.tenth == 0.9
+	assert x + derived > 0.2
+	assert x + copied == 0.2
+	assert x + other > 0.2
+}'
+			},
+		], bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert pseudo_statuses(program, 'compare', config)! == [.proved, .proved, .proved, .proved]
+	}
+}
+
 fn test_computed_float_constants_keep_precision_before_storage() ! {
 	config := pseudo_config() or { return }
 	for bits in [32, 64] {

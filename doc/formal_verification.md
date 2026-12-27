@@ -1937,9 +1937,14 @@ In `assert x + amounts.rate == 0.2`, the temporary rounds the sum to `f32`.
 In `exact := x + amounts.rate == f64(x) + 0.1`, the comparison uses the full
 sum and `exact` is true. Use an explicit cast to choose where rounding occurs.
 
-The verifier tracks both the precision of the arithmetic and the type of the
-local. A local can hold an `f32` result widened to `f64`, or an `f64` result rounded
-to `f32`.
+The temporary can also affect arithmetic with a constant in the same module.
+Given `const tenth = 0.1`, `const derived = tenth + 0.0` and `x := f32(0.1)`,
+the C backend adds `x + derived` in `f64`. In a library module, the temporary
+rounds this sum to `f32`, so `assert x + derived == 0.2` passes. In `main` with
+no matching names in other modules, the temporary keeps the full sum and
+`assert x + derived > 0.2` passes. If an unconditional import supplies both
+names, `derived` and `tenth`, the temporary rounds to `f32` in `main` too.
+The values still come from `main`.
 
 Comparing an expression directly can also differ from comparing a stored result.
 In `module main`, with `const tenth = 0.1` and `x := f32(0.1)`, the C backend adds

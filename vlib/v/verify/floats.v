@@ -164,7 +164,7 @@ struct ConstantType {
 }
 
 fn (g &Generator) constant_type(a &flat.FlatAst, id flat.NodeId) ConstantType {
-	storage := g.inferred_float_storage(a, id, '', none, 0)
+	storage := g.inferred_float_storage(a, id, '', none, 0, .ordinary)
 	mut typ := match storage {
 		.integer { 'int' }
 		.float32 { 'f64' }
@@ -220,7 +220,7 @@ fn (g &Generator) alias_comparison_precision(target string, scope string, state 
 			continue
 		}
 		// Names inside compound initializers can be qualified by transform.
-		return alias_precision(g.inferred_float_storage(g.a, id, scope, none, 0))
+		return alias_precision(g.inferred_float_storage(g.a, id, scope, none, 0, .ordinary))
 	}
 	return .unknown
 }
@@ -361,12 +361,20 @@ fn (g &Generator) has_imported_float_operand(id flat.NodeId, state &State) bool 
 	}
 }
 
+// Assertion temporaries are typed after transform qualifies references in
+// main. A bare alias skips qualification for just its immediate target.
+enum FloatLookup {
+	ordinary
+	qualified
+	bare_alias
+}
+
 // Match the checker's untyped_numeric_literal_node_info. For inference
 // only, keep resolving bare names in the module that declares the local.
 // A tree of integer literals alone does not count as an untyped float.
 // Without a caller state, classify only expressions independent of name lookup.
 // This also keeps signature AST nodes out of the program's name resolver.
-fn (g &Generator) inferred_float_storage(a &flat.FlatAst, id flat.NodeId, scope string, state ?&State, depth int) Scalar {
+fn (g &Generator) inferred_float_storage(a &flat.FlatAst, id flat.NodeId, scope string, state ?&State, depth int, lookup FloatLookup) Scalar {
 	if depth > 16 || int(id) < 0 || int(id) >= a.nodes.len { return .opaque }
 	node := a.node(id)
 	match node.kind {
@@ -383,7 +391,19 @@ fn (g &Generator) inferred_float_storage(a &flat.FlatAst, id flat.NodeId, scope 
 			init := g.module_constants[scope][node.value] or {
 				return g.builtin_float_storage(node.value)
 			}
-			return g.inferred_float_storage(a, init, scope, state, depth + 1)
+			if lookup == .qualified {
+				match g.main_float_intermediate_precision(g.node_source_file(node), node.value) {
+					.wide { return .float64 }
+					.narrow {}
+					else { return .opaque }
+				}
+			}
+			mut next := lookup
+			if lookup != .ordinary {
+				if int(init) < 0 || int(init) >= a.nodes.len { return .opaque }
+				next = if a.node(init).kind == .ident { .bare_alias } else { .qualified }
+			}
+			return g.inferred_float_storage(a, init, scope, state, depth + 1, next)
 		}
 		.selector {
 			context := state or { return .opaque }
@@ -392,18 +412,18 @@ fn (g &Generator) inferred_float_storage(a &flat.FlatAst, id flat.NodeId, scope 
 			if base.kind != .ident || base.value in context.bindings { return .opaque }
 			owner := g.file_imports[g.node_source_file(node)][base.value] or { return .opaque }
 			init := g.module_constants[owner][node.value] or { return .opaque }
-			return g.inferred_float_storage(a, init, scope, state, depth + 1)
+			return g.inferred_float_storage(a, init, scope, state, depth + 1, .ordinary)
 		}
 		.paren, .prefix {
 			if node.children_count == 1 && (node.kind == .paren || node.op in [.plus, .minus]) {
-				return g.inferred_float_storage(a, a.child(node, 0), scope, state, depth + 1)
+				return g.inferred_float_storage(a, a.child(node, 0), scope, state, depth + 1, lookup)
 			}
 		}
 		.infix {
 			if node.op in [.left_shift, .right_shift, .right_shift_unsigned] { return .float64 }
 			if node.children_count == 2 && node.op in [.plus, .minus, .mul, .div, .mod] {
-				left := g.inferred_float_storage(a, a.child(node, 0), scope, state, depth + 1)
-				right := g.inferred_float_storage(a, a.child(node, 1), scope, state, depth + 1)
+				left := g.inferred_float_storage(a, a.child(node, 0), scope, state, depth + 1, lookup)
+				right := g.inferred_float_storage(a, a.child(node, 1), scope, state, depth + 1, lookup)
 				if left == .opaque || right == .opaque { return .opaque }
 				if left == .float64 || right == .float64 { return .float64 }
 				return if left == right { left } else { Scalar.float32 }
@@ -414,7 +434,7 @@ fn (g &Generator) inferred_float_storage(a &flat.FlatAst, id flat.NodeId, scope 
 	return .opaque
 }
 
-fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, storage Scalar, mut state State) !Value {
+fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, storage Scalar, capture bool, mut state State) !Value {
 	mut result_storage := Scalar.void
 	// C converts an integer operand to the floating-point type.
 	mut left := g.integer_as_float(left_value, right_value.typ)
@@ -431,8 +451,14 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 		}
 		if storage == .opaque && (precision == .computed
 			|| (!g.is_declared_float(operand, state) && g.has_imported_float_operand(operand, state))) {
-			scope := g.modules[g.node_source_file(node)]
-			inferred := g.inferred_float_storage(g.a, operand, scope, state, 0)
+			file := g.node_source_file(node)
+			scope := g.modules[file]
+			lookup := if capture && scope == 'main' && g.declared_module(file) == 'main' {
+				FloatLookup.qualified
+			} else {
+				FloatLookup.ordinary
+			}
+			inferred := g.inferred_float_storage(g.a, operand, scope, state, 0, lookup)
 			result_storage = if inferred == .integer { Scalar.float64 } else { inferred }
 		} else if precision == .computed {
 			result_storage = storage
@@ -528,7 +554,11 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 	// C can widen a rounded f32 result on storage or round an f64 result.
 	if result.is_float() && result_storage != .void && result_storage != result {
 		if result_storage == .opaque { return Value{ typ: .opaque } }
-		return g.coerce(node, value, result_storage, false)!
+		stored := g.coerce(node, value, result_storage, false)!
+		if capture && result_storage == .float32 {
+			return Value{ ...stored, captured_f32: true }
+		}
+		return stored
 	}
 	return value
 }

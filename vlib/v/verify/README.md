@@ -41,8 +41,9 @@ break that rule. When `main` shadows a builtin, another module's alias can
 inherit the builtin type. The verifier keeps the module's value when both
 initializers have the same known numeric type, including matching integer
 casts. It leaves ambiguous initializers opaque. In ordinary assertions, the
-verifier accounts for rounding when the C backend captures arithmetic with
-an imported constant in a temporary before comparison.
+verifier tracks how the C backend rounds arithmetic with an imported constant
+or a computed constant from the same module. The temporary that holds the
+result before comparison can have a different precision from an inferred local.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,
