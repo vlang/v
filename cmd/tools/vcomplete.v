@@ -752,6 +752,12 @@ fn auto_complete_request(args []string) []string {
 }
 
 fn setup_for_shell(shell string) string {
+	escaped := match shell {
+		'powershell' { vexe.replace("'", "''") }
+		'fish' { vexe.replace('\\', '\\\\').replace("'", "\\'") }
+		else { vexe.replace("'", "'\\''") }
+	}
+	executable := "'${escaped}'"
 	mut setup := ''
 	match shell {
 		'bash' {
@@ -761,7 +767,7 @@ _v_completions() {
 	local limit
 	# Send all words up to the word the cursor is currently on
 	let limit=1+\$COMP_CWORD
-	src=\$(${vexe} complete bash \$(printf "%s\\n" \${COMP_WORDS[@]: 0:\$limit}))
+	src=\$(${executable} complete bash \$(printf "%s\\n" \${COMP_WORDS[@]: 0:\$limit}))
 	if [[ \$? == 0 ]]; then
 		eval \${src}
 		#echo \${src}
@@ -775,7 +781,7 @@ complete -o nospace -F _v_completions v
 			setup = '
 function __v_completions
 	# Send all words up to the one before the cursor
-	${vexe} complete fish (commandline -cop)
+	${executable} complete fish (commandline -cop)
 end
 complete -f -c v -a "(__v_completions)"
 '
@@ -786,7 +792,7 @@ complete -f -c v -a "(__v_completions)"
 _v() {
 	local src
 	# Send all words up to the word the cursor is currently on
-	src=\$(${vexe} complete zsh \$(printf "%s\\n" \${(@)words[1,\$CURRENT]}))
+	src=\$(${executable} complete zsh \$(printf "%s\\n" \${(@)words[1,\$CURRENT]}))
 	if [[ \$? == 0 ]]; then
 		eval \${src}
 		#echo \${src}
@@ -799,7 +805,7 @@ compdef _v v
 			setup = '
 Register-ArgumentCompleter -Native -CommandName v -ScriptBlock {
 	param(\$commandName, \$wordToComplete, \$cursorPosition)
-		${vexe} complete powershell "\$wordToComplete" | ForEach-Object {
+		& ${executable} complete powershell "\$wordToComplete" | ForEach-Object {
 			[System.Management.Automation.CompletionResult]::new(\$_, \$_, \'ParameterValue\', \$_)
 		}
 }
