@@ -221,25 +221,27 @@ fn (tag &Tag) write_closing(mut html_str strings.Builder) {
 	}
 }
 
-// get_tag retrieves the first found child tag in the tag that has the given tag name.
+// get_tag retrieves the first found child tag in the tag that has the given case-insensitive tag name.
 pub fn (tag &Tag) get_tag(name string) ?&Tag {
+	normalized := name.trim_string_right('/').to_lower()
 	mut walker := new_tag_walker(tag)
 	for {
 		child := walker.next() or { break }
-		if child.name == name {
+		if child.name == normalized {
 			return child
 		}
 	}
 	return none
 }
 
-// get_tags retrieves all child tags recursively in the tag that have the given tag name.
+// get_tags retrieves all child tags recursively in the tag that have the given case-insensitive tag name.
 pub fn (tag &Tag) get_tags(name string) []&Tag {
 	mut res := []&Tag{}
+	normalized := name.trim_string_right('/').to_lower()
 	mut walker := new_tag_walker(tag)
 	for {
 		child := walker.next() or { break }
-		if child.name == name {
+		if child.name == normalized {
 			res << child
 		}
 	}

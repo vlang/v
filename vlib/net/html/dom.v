@@ -340,11 +340,12 @@ pub fn (dom &DocumentObjectModel) parse_error() ?string {
 	return dom.parse_error_msg
 }
 
-// get_tags returns all tags stored in the document.
+// get_tags returns all tags or filters by a case-insensitive HTML element name.
 pub fn (dom &DocumentObjectModel) get_tags(options GetTagsOptions) []&Tag {
 	if options.name != '' {
-		return if options.name in dom.tag_type {
-			unsafe { dom.tag_type[options.name] }
+		name := options.name.trim_string_right('/').to_lower()
+		return if name in dom.tag_type {
+			unsafe { dom.tag_type[name] }
 		} else {
 			[]&Tag{}
 		}
