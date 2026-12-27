@@ -125,11 +125,15 @@ fn read_message(mut stream io.ReaderWriter, mut pending []u8) ![]u8 {
 							size := line.all_after(':').trim_space()
 							remaining = size.int()
 							if remaining <= 0 || remaining.str() != size {
+								pending.delete_many(0, i + 1)
 								return error('invalid Content-Length')
 							}
 						}
 					}
-					if remaining == 0 { return error('missing Content-Length') }
+					if remaining == 0 {
+						pending.delete_many(0, i + 1)
+						return error('missing Content-Length')
+					}
 					headers = false
 					data.clear()
 				}
