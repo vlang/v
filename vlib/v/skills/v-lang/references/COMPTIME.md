@@ -28,6 +28,14 @@ import inside one is safe.
 | `$pkgconfig` | query pkg-config |
 | `$typeof`, `$sizeof`, `$isreftype`, `$__offsetof`, `$dump` | aliases of `typeof`, `sizeof`, `isreftype`, `__offsetof`, `dump`; prefer those |
 
+Pass a name and a default value to `$d`. Omitting the default is an error.
+
+```v failcompile nofmt
+fn main() {
+	println($d('size'))
+}
+```
+
 Both `dump` and `$dump` require an expression.
 
 ```v failcompile nofmt
