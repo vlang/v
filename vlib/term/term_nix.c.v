@@ -287,16 +287,22 @@ fn read_key_bytes(fd int) i64 {
 	n := C.read(fd, &first, 1)
 	if n <= 0 { return n }
 	mut result := i64(first)
-	limit := if first == 0x1b { 8 } else { utf8_char_len(first) }
-	for i in 1 .. limit {
+	mut limit := if first == 0x1b { 8 } else { utf8_char_len(first) }
+	for i := 1; i < limit; i++ {
 		if !os.fd_is_pending(fd) { break }
 		mut ch := u8(0)
 		if C.read(fd, &ch, 1) != 1 { break }
 		result |= i64(ch) << (i * 8)
 		if first == 0x1b {
 			// CSI and SS3 introduce a sequence with a final byte.
-			if i == 1 && ch in [`[`, `O`] { continue }
-			if i == 1 || (ch >= 0x40 && ch <= 0x7e) { break }
+			if i == 1 {
+				if ch !in [`[`, `O`] {
+					// Alt prefixes a single character, possibly multibyte.
+					limit = 1 + utf8_char_len(ch)
+				}
+			} else if ch >= 0x40 && ch <= 0x7e {
+				break
+			}
 		}
 	}
 	return result
