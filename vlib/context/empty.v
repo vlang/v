@@ -16,6 +16,7 @@ mut:
 }
 
 // deadline returns none, since an EmptyContext has no deadline.
+@[nosuspend]
 pub fn (ctx &EmptyContext) deadline() ?time.Time {
 	return none
 }
@@ -23,21 +24,25 @@ pub fn (ctx &EmptyContext) deadline() ?time.Time {
 // done returns an open channel that is never closed, since an EmptyContext can
 // never be canceled. Selecting on the returned channel blocks forever.
 // The same channel instance is returned on every call for a given EmptyContext.
+@[nosuspend]
 pub fn (mut ctx EmptyContext) done() chan int {
 	return ctx.done_ch
 }
 
 // err returns none, since an EmptyContext is never canceled.
+@[nosuspend]
 pub fn (ctx &EmptyContext) err() IError {
 	return none
 }
 
 // value returns none, since an EmptyContext carries no values.
+@[nosuspend]
 pub fn (ctx &EmptyContext) value(key Key) ?Any {
 	return none
 }
 
 // str returns a string describing the Context.
+@[nosuspend]
 pub fn (ctx &EmptyContext) str() string {
 	return 'unknown empty Context'
 }
@@ -48,6 +53,7 @@ struct BackgroundContext {
 }
 
 // str returns a string describing the Context.
+@[nosuspend]
 pub fn (ctx &BackgroundContext) str() string {
 	return 'context.Background'
 }
@@ -56,6 +62,7 @@ pub fn (ctx &BackgroundContext) str() string {
 // values, and has no deadline. It is typically used by the main function,
 // initialization, and tests, and as the top-level Context for incoming
 // requests.
+@[nosuspend]
 pub fn background() Context {
 	return &BackgroundContext{}
 }
@@ -67,6 +74,7 @@ struct TodoContext {
 }
 
 // str returns a string describing the Context.
+@[nosuspend]
 pub fn (ctx &TodoContext) str() string {
 	return 'context.TODO'
 }
@@ -75,6 +83,7 @@ pub fn (ctx &TodoContext) str() string {
 // it's unclear which Context to use or it is not yet available (because the
 // surrounding function has not yet been extended to accept a Context
 // parameter).
+@[nosuspend]
 pub fn todo() Context {
 	return &TodoContext{}
 }

@@ -158,7 +158,9 @@ pub fn (a &Addr) len() u32 {
 	}
 }
 
-// resolve_addrs converts the given `addr`, `family` and `typ` to a list of addresses
+// resolve_addrs converts the given `addr`, `family` and `typ` to a list of addresses.
+// Numeric addresses and Unix paths resolve locally; host names may block in the
+// system DNS resolver with no V-level timeout.
 pub fn resolve_addrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	match family {
 		.ip, .ip6, .unspec {
@@ -188,7 +190,8 @@ pub fn resolve_addrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	}
 }
 
-// resolve_addrs_fuzzy converts the given `addr` and `typ` to a list of addresses
+// resolve_addrs_fuzzy converts the given `addr` and `typ` to a list of addresses.
+// Like resolve_addrs, it may block in DNS resolution for host names.
 pub fn resolve_addrs_fuzzy(addr string, typ SocketType) ![]Addr {
 	if addr.len == 0 {
 		return error('none')
@@ -225,6 +228,8 @@ fn wrap_getaddrinfo_error(code int) ! {
 
 // resolve_ipaddrs converts the given `addr`, `family` and `typ` to a list of addresses.
 // An empty address returns an error; `:port` selects the wildcard address.
+// Numeric literals and `:port` resolve locally; host names may block in the
+// system DNS resolver (`getaddrinfo`) with no V-level timeout.
 @[manualfree]
 pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	if addr.len == 0 {

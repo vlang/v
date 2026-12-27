@@ -11,8 +11,8 @@
 // by putting it back on a run queue.
 module goroutines
 
-// gopark puts the current goroutine into a waiting state.
-// The goroutine can be made runnable again by calling goready.
+// gopark puts the current goroutine into a waiting state with no timeout.
+// The goroutine can be made runnable again only by calling goready.
 // Callers must synchronize wakeups so goready runs only after the context is parked.
 // Channel operations provide this synchronization through their internal lock handoff.
 // reason describes why the goroutine is parking (for debugging).
@@ -54,7 +54,7 @@ fn gopark_unlock(reason string, held_lock &SpinLock) {
 	context_switch(mut &gp.context, &mp.g0.context)
 }
 
-// goready puts a waiting goroutine back on a run queue.
+// goready puts a waiting goroutine back on a run queue without waiting for it.
 // The caller must synchronize with the goroutine's completed park operation.
 // Translated from Go's goready() in proc.go.
 pub fn goready(gp &Goroutine) {
@@ -92,6 +92,7 @@ pub fn goready(gp &Goroutine) {
 }
 
 // gosched yields the processor, allowing other goroutines to run.
+// It does not wait for another goroutine to finish.
 // Translated from Go's Gosched() / goschedImpl() in proc.go.
 pub fn gosched() {
 	mut mp := get_current_m()
@@ -147,6 +148,7 @@ pub mut:
 	last  &Sudog = unsafe { nil }
 }
 
+// enqueue appends s to the wait queue without blocking.
 pub fn (mut q WaitQ) enqueue(s &Sudog) {
 	mut sg := unsafe { s }
 	sg.next = unsafe { nil }
@@ -159,6 +161,7 @@ pub fn (mut q WaitQ) enqueue(s &Sudog) {
 	q.last = sg
 }
 
+// dequeue removes and returns the first waiting sudog, or nil if empty.
 @[unsafe]
 pub fn (mut q WaitQ) dequeue() &Sudog {
 	sg := q.first
@@ -177,6 +180,7 @@ pub fn (mut q WaitQ) dequeue() &Sudog {
 	return s
 }
 
+// empty reports whether the wait queue has no waiting sudogs.
 pub fn (q &WaitQ) empty() bool {
 	return q.first == unsafe { nil }
 }

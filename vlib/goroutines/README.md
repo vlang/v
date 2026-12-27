@@ -37,6 +37,15 @@ full coroutine test suite for aarch64, so that path is tested but not on real
 hardware. macOS uses ucontext (or the AArch64 context switch) and Windows uses
 fibers.
 
+## Blocking and non-blocking channel operations
+
+`chan_send` and `chan_recv` park the calling goroutine indefinitely when
+`block` is true (there is no timeout). Use `try_chan_send` and `try_chan_recv`
+for non-blocking attempts that return immediately when the operation cannot
+proceed; they share the same implementation as the blocking entry points.
+`gopark` also waits without a timeout until `goready` wakes the goroutine.
+Timed channel waits are not provided by this module.
+
 ## Usage
 
 Build with `-use-coroutines` and call `coroutines.sleep()` to yield to the main

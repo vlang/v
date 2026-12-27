@@ -31,7 +31,11 @@ pub fn (mut con TcpConn) set_blocking(state bool) ! {
 }
 
 // read_line is a *simple*, *non customizable*, blocking line reader.
-// It will return a line, ending with LF, or just '', on EOF.
+// It will return a line, ending with LF, or just '', on EOF or timeout.
+// It switches the connection to blocking mode in default builds, where
+// read_timeout bounds recv on POSIX but read_deadline has no effect; under
+// `-d net_nonblocking_sockets` or `-use-coroutines`, read_deadline and
+// read_timeout bound readiness waits.
 // Note: if you want more control over the buffer, please use a buffered IO
 // reader instead: `io.new_buffered_reader({reader: io.make_reader(con)})`
 pub fn (mut con TcpConn) read_line() string {
@@ -39,8 +43,10 @@ pub fn (mut con TcpConn) read_line() string {
 }
 
 // read_line_max is a *simple*, *non customizable*, blocking line reader.
-// It will return a line, ending with LF, '' on EOF.
+// It will return a line, ending with LF, '' on EOF or timeout.
 // It stops reading, when the result line length exceeds max_line_len.
+// Bounded like read_line: read_timeout applies in default POSIX builds, while
+// read_deadline applies under `-d net_nonblocking_sockets` or `-use-coroutines`.
 @[manualfree]
 pub fn (mut con TcpConn) read_line_max(max_line_len int) string {
 	$if !net_nonblocking_sockets ? {

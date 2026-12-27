@@ -6,7 +6,8 @@ module net
 // resolution. name is a host name, not a host:port pair. IPv6 literals may
 // optionally be bracketed; a trailing port is rejected.
 // It is the V-idiomatic equivalent of Node's `dns.lookup` / Go's
-// `net.LookupHost`.
+// `net.LookupHost`. Numeric literals resolve locally; host names may block
+// in the system DNS resolver with no V-level timeout.
 pub fn lookup_host(name string) ![]string {
 	if name.len == 0 {
 		return error('net.lookup_host: empty host name')
@@ -38,7 +39,7 @@ pub fn lookup_host(name string) ![]string {
 }
 
 // resolve_ip resolves a host name and returns its first address, the common
-// convenience case.
+// convenience case. It blocks on DNS resolution like lookup_host.
 pub fn resolve_ip(name string) !string {
 	addrs := lookup_host(name)!
 	if addrs.len == 0 {

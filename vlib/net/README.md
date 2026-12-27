@@ -38,6 +38,30 @@ are nonblocking and waits yield to the coroutine scheduler, so sibling coroutine
 On Linux, `net` waits park the coroutine on the goroutine runtime's epoll poller; other
 platforms and `net.unix` keep polling in 1 ms coroutine slices.
 
+## Blocking and bounded operations
+
+Reads, writes, accepts, dials, `read_line`/`read_line_max` and the name
+resolution functions can block in the OS. Bound connection waits with the
+per-connection deadline and timeout setters: `set_read_deadline`,
+`set_read_timeout`, `set_write_deadline`, `set_write_timeout`,
+`set_accept_deadline` and `set_accept_timeout`. A deadline takes precedence over
+the matching timeout; `no_timeout` and `infinite_timeout` disable the relative
+limit. `TcpListener.accept` and `net.unix.StreamListener.accept` default to an
+infinite accept timeout, so set an accept deadline or timeout to bound them.
+In `-d net_nonblocking_sockets` / `-use-coroutines` builds, dialing
+(`dial_tcp`, `dial_tcp_with_bind`, `net.unix.connect_stream`) and the
+`shutdown`/`close` fallback wait at most an internal 5 s `connect_timeout`.
+DNS resolution (`lookup_host`, `resolve_ip`, `lookup_addr`, `resolve_addrs*`) and
+reverse lookups have no V-level timeout and can block in the system resolver;
+numeric literals avoid name resolution.
+`TcpConn.read_line` and `read_line_max` switch a default-build connection to
+blocking mode: on POSIX `read_timeout` (`SO_RCVTIMEO`) bounds `recv`, while
+`read_deadline` only applies under `-d net_nonblocking_sockets` or
+`-use-coroutines`.
+No `net` functions carry `@[nosuspend]`: even pure address accessors have
+compiler-generated autofree/ownership operations that the conservative
+suspension check cannot prove non-suspending under `-autofree`.
+
 Networking APIs support `-autofree`. Invalid-port and timeout results own their error values,
 while preserving the messages and codes of the corresponding `net.err_*` constants.
 

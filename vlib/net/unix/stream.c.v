@@ -14,7 +14,8 @@ const msg_nosignal = 0x4000
 pub struct UnixDialer {}
 
 // dial will try to create a new abstract connection to the given address.
-// It will return an error, if that is not possible.
+// It will return an error, if that is not possible. It blocks until the
+// connection is established (or connect_timeout in nonblocking builds).
 pub fn (u UnixDialer) dial(address string) !net.Connection {
 	return connect_stream(address)!
 }
@@ -32,7 +33,9 @@ mut:
 	is_blocking    bool = true
 }
 
-// connect_stream returns a SOCK_STREAM connection for an unix domain socket on `socket_path`
+// connect_stream returns a SOCK_STREAM connection for an unix domain socket on `socket_path`.
+// It blocks until the connection is established, or up to connect_timeout (5 s)
+// in `-d net_nonblocking_sockets` / `-use-coroutines` builds.
 pub fn connect_stream(socket_path string) !&StreamConn {
 	if socket_path.len >= max_sun_path {
 		return error('Socket path too long! Max length: ${max_sun_path - 1} chars.')
@@ -73,7 +76,9 @@ pub fn (mut c StreamConn) close() ! {
 	c.sock.close()!
 }
 
-// write_ptr blocks and attempts to write all data
+// write_ptr blocks and attempts to write all data. write_deadline bounds
+// readiness waits under `-d net_nonblocking_sockets` / `-use-coroutines`;
+// otherwise write_timeout bounds waits after EAGAIN.
 pub fn (mut c StreamConn) write_ptr(b &u8, len int) !int {
 	$if trace_unix_sock_handle ? {
 		eprintln('>>> StreamConn.write_ptr | c: ${ptr_str(c)} | c.sock.handle: ${c.sock.handle} | b: ${ptr_str(b)} | len: ${len}')
@@ -152,7 +157,7 @@ pub fn (mut c StreamConn) read_ptr(buf_ptr &u8, len int) !int {
 	return error('none')
 }
 
-// read data into `buf`
+// read data into `buf`, blocking like read_ptr.
 pub fn (mut c StreamConn) read(mut buf []u8) !int {
 	return c.read_ptr(buf.data, buf.len)
 }
@@ -165,7 +170,8 @@ pub fn (mut c StreamConn) read_deadline() !time.Time {
 	return error('none')
 }
 
-// set_read_deadline sets the read deadline
+// set_read_deadline sets the read deadline, which takes precedence over
+// read_timeout until cleared with time.Time{} or time.unix(0).
 pub fn (mut c StreamConn) set_read_deadline(deadline time.Time) {
 	c.read_deadline = deadline
 }
@@ -178,7 +184,8 @@ pub fn (mut c StreamConn) write_deadline() !time.Time {
 	return error('none')
 }
 
-// set_write_deadline sets the write deadline
+// set_write_deadline sets the write deadline, which takes precedence over
+// write_timeout until cleared with time.Time{} or time.unix(0).
 pub fn (mut c StreamConn) set_write_deadline(deadline time.Time) {
 	c.write_deadline = deadline
 }
@@ -203,13 +210,15 @@ pub fn (mut c StreamConn) set_write_timeout(t time.Duration) {
 	c.write_timeout = t
 }
 
-// wait_for_read blocks until the socket is ready to read
+// wait_for_read blocks until the socket is readable or read_deadline/read_timeout
+// expires (err_timed_out_code).
 @[inline]
 pub fn (mut c StreamConn) wait_for_read() ! {
 	return wait_for_read(c.sock.handle, c.read_deadline, c.read_timeout)
 }
 
-// wait_for_write blocks until the socket is ready to write
+// wait_for_write blocks until the socket is writable or
+// write_deadline/write_timeout expires (err_timed_out_code).
 @[inline]
 pub fn (mut c StreamConn) wait_for_write() ! {
 	return wait_for_write(c.sock.handle, c.write_deadline, c.write_timeout)
@@ -278,7 +287,9 @@ pub fn listen_stream(socket_path string, options ListenOptions) !&StreamListener
 	return l
 }
 
-// accept accepts blocks until a new connection occurs
+// accept blocks until a new connection occurs or accept_deadline/accept_timeout
+// expires. By default accept_timeout is infinite_timeout (unbounded); use
+// set_accept_deadline or set_accept_timeout to bound the wait.
 pub fn (mut l StreamListener) accept() !&StreamConn {
 	$if trace_unix ? {
 		eprintln('    StreamListener.accept | l.sock.handle: ${l.sock.handle:6}')
@@ -322,7 +333,8 @@ pub fn (l &StreamListener) accept_deadline() !time.Time {
 	return error('no deadline')
 }
 
-// set_accept_deadline sets the deadlinme until a new client is accepted
+// set_accept_deadline sets the deadline until a new client is accepted;
+// time.Time{} or time.unix(0) clears it back to accept_timeout.
 pub fn (mut l StreamListener) set_accept_deadline(deadline time.Time) {
 	l.accept_deadline = deadline
 }
@@ -332,12 +344,14 @@ pub fn (l &StreamListener) accept_timeout() time.Duration {
 	return l.accept_timeout
 }
 
-// set_accept_timeout sets the timeout until a new client is accepted
+// set_accept_timeout sets the timeout until a new client is accepted;
+// no_timeout or infinite_timeout (the default) disables it.
 pub fn (mut l StreamListener) set_accept_timeout(t time.Duration) {
 	l.accept_timeout = t
 }
 
-// wait_for_accept blocks until a client can be accepted
+// wait_for_accept blocks until a client can be accepted or
+// accept_deadline/accept_timeout expires.
 pub fn (mut l StreamListener) wait_for_accept() ! {
 	return wait_for_read(l.sock.handle, l.accept_deadline, l.accept_timeout)
 }

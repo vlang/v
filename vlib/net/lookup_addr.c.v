@@ -9,7 +9,8 @@ const ni_maxhost = 1025
 // host names the resolver reports, in the order returned.
 // It is the V-idiomatic equivalent of Go's `net.LookupAddr`.
 // Only IP literals are accepted; host names are rejected without
-// touching DNS.
+// touching DNS. The reverse lookup itself may block in the system resolver
+// (`getnameinfo`) with no V-level timeout.
 pub fn lookup_addr(addr string) ![]string {
 	if addr.len == 0 {
 		return error('net.lookup_addr: empty address')

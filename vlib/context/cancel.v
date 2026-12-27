@@ -8,6 +8,7 @@ import rand
 import sync
 import time
 
+// CancelFn cancels a derived context without waiting for its propagation workers.
 pub type CancelFn = fn ()
 
 pub interface Canceler {
@@ -36,6 +37,7 @@ mut:
 //
 // Canceling this context releases resources associated with it, so code should
 // call cancel as soon as the operations running in this Context complete.
+// Cancel does not wait for propagation workers; they stop asynchronously.
 pub fn with_cancel(mut parent Context) (Context, CancelFn) {
 	mut c := new_cancel_context(parent)
 	propagate_cancel(mut parent, mut c)
@@ -57,11 +59,14 @@ fn new_cancel_context(parent Context) &CancelContext {
 }
 
 // deadline always returns none for a CancelContext, since it has no deadline.
+@[nosuspend]
 pub fn (ctx &CancelContext) deadline() ?time.Time {
 	return none
 }
 
 // done returns the done channel, which is closed when this context is canceled.
+// Receiving from it blocks until cancellation; callers can bound that wait with
+// `select` and a timeout branch. The call itself only holds the mutex briefly.
 pub fn (mut ctx CancelContext) done() chan int {
 	ctx.mutex.lock()
 	done := ctx.done

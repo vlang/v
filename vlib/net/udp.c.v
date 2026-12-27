@@ -38,6 +38,8 @@ struct Ipv6MulticastRequest {
 	interface_index u32
 }
 
+// dial_udp resolves raddr and returns a connected UdpConn without waiting for
+// traffic. Host names may block in DNS resolution with no V-level timeout.
 pub fn dial_udp(raddr string) !&UdpConn {
 	addrs := resolve_addrs_fuzzy(raddr, .udp)!
 
@@ -73,19 +75,26 @@ pub fn dial_udp(raddr string) !&UdpConn {
 // 	}
 // }
 
+// write_ptr blocks until the datagram is sent or an error occurs;
+// write_deadline bounds readiness waits under `-d net_nonblocking_sockets` or
+// `-use-coroutines`, and write_timeout bounds waits after EAGAIN.
 pub fn (mut c UdpConn) write_ptr(b &u8, len int) !int {
 	remote := c.sock.remote() or { return error_with_code(err_no_udp_remote.msg(), err_no_udp_remote.code()) }
 	return c.write_to_ptr(remote, b, len)
 }
 
+// write blocks and sends buf as a datagram, bounded like write_ptr.
 pub fn (mut c UdpConn) write(buf []u8) !int {
 	return c.write_ptr(buf.data, buf.len)
 }
 
+// write_string blocks and sends s as a datagram, bounded like write_ptr.
 pub fn (mut c UdpConn) write_string(s string) !int {
 	return c.write_ptr(s.str, s.len)
 }
 
+// write_to_ptr blocks until the datagram is sent or an error occurs,
+// bounded by write_deadline or write_timeout like write_ptr.
 pub fn (mut c UdpConn) write_to_ptr(addr Addr, b &u8, len int) !int {
 	for {
 		res := C.sendto(c.sock.handle, b, len, 0, voidptr(&addr), addr.len())
@@ -114,6 +123,9 @@ pub fn (mut c UdpConn) write_to_string(addr Addr, s string) !int {
 }
 
 // read_ptr reads from the socket into `buf_ptr` up to `len` bytes, returning the number of bytes read and the `Addr` read from.
+// It blocks until a datagram arrives or read_deadline/read_timeout expires
+// (err_timed_out_code). read_deadline takes precedence over read_timeout;
+// the default read_timeout is 100 ms.
 pub fn (c &UdpConn) read_ptr(buf_ptr &u8, len int) !(int, Addr) {
 	mut addr := Addr{
 		addr: AddrData{
@@ -142,7 +154,8 @@ pub fn (c &UdpConn) read_ptr(buf_ptr &u8, len int) !(int, Addr) {
 	return error('none')
 }
 
-// read reads from the socket into buf up to buf.len returning the number of bytes read
+// read reads from the socket into buf up to buf.len returning the number of bytes read.
+// It blocks like read_ptr, bounded by read_deadline or read_timeout.
 pub fn (mut c UdpConn) read(mut buf []u8) !(int, Addr) {
 	return c.read_ptr(buf.data, buf.len)!
 }
@@ -155,6 +168,8 @@ pub fn (c &UdpConn) read_deadline() !time.Time {
 	return error('none')
 }
 
+// set_read_deadline sets the absolute read deadline, which takes precedence
+// over read_timeout until cleared with time.Time{} or time.unix(0).
 pub fn (mut c UdpConn) set_read_deadline(deadline time.Time) {
 	c.read_deadline = deadline
 }
@@ -167,6 +182,8 @@ pub fn (c &UdpConn) write_deadline() !time.Time {
 	return error('none')
 }
 
+// set_write_deadline sets the absolute write deadline, which takes precedence
+// over write_timeout until cleared with time.Time{} or time.unix(0).
 pub fn (mut c UdpConn) set_write_deadline(deadline time.Time) {
 	c.write_deadline = deadline
 }
@@ -175,6 +192,8 @@ pub fn (c &UdpConn) read_timeout() time.Duration {
 	return c.read_timeout
 }
 
+// set_read_timeout sets the relative read timeout; no_timeout or
+// infinite_timeout disables it.
 pub fn (mut c UdpConn) set_read_timeout(t time.Duration) {
 	c.read_timeout = t
 }
@@ -183,20 +202,27 @@ pub fn (c &UdpConn) write_timeout() time.Duration {
 	return c.write_timeout
 }
 
+// set_write_timeout sets the relative write timeout; no_timeout or
+// infinite_timeout disables it.
 pub fn (mut c UdpConn) set_write_timeout(t time.Duration) {
 	c.write_timeout = t
 }
 
+// wait_for_read blocks until the socket is readable or read_deadline/read_timeout
+// expires (err_timed_out_code).
 @[inline]
 pub fn (c &UdpConn) wait_for_read() ! {
 	return wait_for_read(c.sock.handle, c.read_deadline, c.read_timeout)
 }
 
+// wait_for_write blocks until the socket is writable or
+// write_deadline/write_timeout expires (err_timed_out_code).
 @[inline]
 pub fn (mut c UdpConn) wait_for_write() ! {
 	return wait_for_write(c.sock.handle, c.write_deadline, c.write_timeout)
 }
 
+// str returns a string representation of the connection.
 pub fn (c &UdpConn) str() string {
 	// TODO
 	return 'UdpConn'
@@ -315,6 +341,8 @@ pub fn (mut c UdpConn) set_multicast_interface(iface_addr string) ! {
 	}
 }
 
+// listen_udp resolves and binds laddr for UDP traffic without waiting for
+// datagrams. Host names may block in DNS resolution with no V-level timeout.
 pub fn listen_udp(laddr string) !&UdpConn {
 	addrs := resolve_addrs_fuzzy(laddr, .udp)!
 	// TODO(emily):
@@ -494,6 +522,7 @@ pub fn (mut s UdpSocket) close() ! {
 }
 
 // select waits for no more than `timeout` for the IO operation, defined by `test`, to be available.
+// A timeout of 0 polls once; infinite_timeout blocks without a time limit.
 pub fn (mut s UdpSocket) select(test Select, timeout time.Duration) !bool {
 	return select(s.handle, test, timeout)
 }

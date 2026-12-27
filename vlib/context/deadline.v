@@ -26,6 +26,8 @@ mut:
 //
 // Canceling this context releases resources associated with it, so code should
 // call cancel as soon as the operations running in this Context complete.
+// The deadline bounds waits via done(): receive from done() inside a `select`
+// with a timeout branch. Creation itself does not wait for the deadline.
 pub fn with_deadline(mut parent Context, d time.Time) (Context, CancelFn) {
 	id := rand.uuid_v4()
 	if cur := parent.deadline() {
@@ -60,7 +62,9 @@ pub fn with_deadline(mut parent Context, d time.Time) (Context, CancelFn) {
 	return Context(ctx), CancelFn(cancel_fn)
 }
 
-// with_timeout returns with_deadline(parent, time.now().add(timeout)).
+// with_timeout returns with_deadline(parent, time.now().add(timeout)),
+// bounding waits on the returned context's done channel to `timeout`.
+// Creation itself does not sleep; wait with `select` on done() to observe expiry.
 //
 // Canceling this context releases resources associated with it, so code should
 // call cancel as soon as the operations running in this Context complete
@@ -74,6 +78,7 @@ pub fn (ctx &TimerContext) deadline() ?time.Time {
 }
 
 // done returns the done channel from the embedded CancelContext.
+// Receiving from it blocks until the deadline expires or the context is canceled.
 pub fn (mut ctx TimerContext) done() chan int {
 	return ctx.cancel_ctx.done()
 }

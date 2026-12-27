@@ -38,6 +38,7 @@ pub:
 // or `net.shutdown(handle, how: .write)`
 // In non-blocking mode, `shutdown()` may not succeed immediately,
 // so `select` is also used to make sure that the function doesn't return an incorrect result.
+// Under `-d net_nonblocking_sockets` that fallback waits at most connect_timeout (5 s).
 pub fn shutdown(handle int, config ShutdownConfig) int {
 	res := C.shutdown(handle, int(config.how))
 	$if !net_nonblocking_sockets ? {
@@ -72,7 +73,8 @@ pub fn shutdown(handle int, config ShutdownConfig) int {
 // close a socket, given its file descriptor `handle`.
 // In non-blocking mode, if `close()` does not succeed immediately,
 // it causes an error to be propagated to `TcpSocket.close()`, which is not intended.
-// Therefore, `select` is used just like `connect()`.
+// Therefore, `select` is used just like `connect()`, waiting at most
+// connect_timeout (5 s) for writability in nonblocking builds.
 pub fn close(handle int) ! {
 	$if is_coroutine ? {
 		$if linux {

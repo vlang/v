@@ -61,6 +61,8 @@ pub fn new_raw_socket(config RawSocketConfig) !&RawConn {
 }
 
 // write_ptr writes data from `b` of length `len` to the connected remote address.
+// It blocks until sent or an error occurs, bounded by write_deadline or
+// write_timeout (default 100 ms); err_timed_out_code is returned on expiry.
 pub fn (mut c RawConn) write_ptr(b &u8, len int) !int {
 	remote := c.sock.remote() or { return error('no remote address set for raw socket') }
 	return c.write_to_ptr(remote, b, len)
@@ -77,6 +79,7 @@ pub fn (mut c RawConn) write_string(s string) !int {
 }
 
 // write_to_ptr writes data from `b` of length `len` to the specified `addr`.
+// It blocks like write_ptr, bounded by write_deadline or write_timeout.
 pub fn (mut c RawConn) write_to_ptr(addr Addr, b &u8, len int) !int {
 	for {
 		res := C.sendto(c.sock.handle, b, len, 0, voidptr(&addr), addr.len())
@@ -106,6 +109,9 @@ pub fn (mut c RawConn) write_to_string(addr Addr, s string) !int {
 
 // read_ptr reads from the socket into `buf_ptr` up to `len` bytes,
 // returning the number of bytes read and the source `Addr`.
+// It blocks until a packet arrives or read_deadline/read_timeout expires
+// (err_timed_out_code); read_deadline takes precedence over read_timeout
+// (default 100 ms).
 pub fn (c &RawConn) read_ptr(buf_ptr &u8, len int) !(int, Addr) {
 	mut addr := Addr{
 		addr: AddrData{
@@ -143,7 +149,8 @@ pub fn (c &RawConn) read_deadline() !time.Time {
 	return error('none')
 }
 
-// set_read_deadline sets the read deadline.
+// set_read_deadline sets the read deadline, which takes precedence over
+// read_timeout until cleared with time.Time{} or time.unix(0).
 pub fn (mut c RawConn) set_read_deadline(deadline time.Time) {
 	c.read_deadline = deadline
 }
@@ -156,7 +163,8 @@ pub fn (c &RawConn) write_deadline() !time.Time {
 	return error('none')
 }
 
-// set_write_deadline sets the write deadline.
+// set_write_deadline sets the write deadline, which takes precedence over
+// write_timeout until cleared with time.Time{} or time.unix(0).
 pub fn (mut c RawConn) set_write_deadline(deadline time.Time) {
 	c.write_deadline = deadline
 }
@@ -166,7 +174,8 @@ pub fn (c &RawConn) read_timeout() time.Duration {
 	return c.read_timeout
 }
 
-// set_read_timeout sets the read timeout duration.
+// set_read_timeout sets the read timeout duration; no_timeout or
+// infinite_timeout disables it.
 pub fn (mut c RawConn) set_read_timeout(t time.Duration) {
 	c.read_timeout = t
 }
@@ -176,18 +185,21 @@ pub fn (c &RawConn) write_timeout() time.Duration {
 	return c.write_timeout
 }
 
-// set_write_timeout sets the write timeout duration.
+// set_write_timeout sets the write timeout duration; no_timeout or
+// infinite_timeout disables it.
 pub fn (mut c RawConn) set_write_timeout(t time.Duration) {
 	c.write_timeout = t
 }
 
-// wait_for_read waits for a read operation to be available.
+// wait_for_read blocks until the socket is readable or read_deadline/read_timeout
+// expires (err_timed_out_code).
 @[inline]
 pub fn (c &RawConn) wait_for_read() ! {
 	return wait_for_read(c.sock.handle, c.read_deadline, c.read_timeout)
 }
 
-// wait_for_write waits for a write operation to be available.
+// wait_for_write blocks until the socket is writable or
+// write_deadline/write_timeout expires (err_timed_out_code).
 @[inline]
 pub fn (mut c RawConn) wait_for_write() ! {
 	return wait_for_write(c.sock.handle, c.write_deadline, c.write_timeout)
@@ -240,6 +252,7 @@ pub fn (mut s RawSocket) close() ! {
 }
 
 // select waits for no more than `timeout` for the IO operation, defined by `test`, to be available.
+// A timeout of 0 polls once; infinite_timeout blocks without a time limit.
 pub fn (mut s RawSocket) select(test Select, timeout time.Duration) !bool {
 	return select(s.handle, test, timeout)
 }

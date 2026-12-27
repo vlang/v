@@ -44,8 +44,10 @@ pub interface Any {}
 // collisions.
 //
 // `done()` returns a channel that's closed when work done on behalf of this
-// context should be canceled. done may return a closed channel if this context can
-// never be canceled. Successive calls to done return the same value.
+// context should be canceled. Receiving from it blocks until it is closed; use
+// `select` with a timeout branch to bound that wait. done may return a closed
+// channel if this context can never be canceled. Successive calls to done return
+// the same value.
 // The close of the done channel may happen asynchronously,
 // after the cancel function returns.
 //

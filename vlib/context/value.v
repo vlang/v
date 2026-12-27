@@ -39,6 +39,7 @@ pub fn (ctx &ValueContext) deadline() ?time.Time {
 }
 
 // done returns the done channel from the parent context.
+// Receiving from it blocks until the parent context is canceled.
 pub fn (mut ctx ValueContext) done() chan int {
 	return ctx.context.done()
 }

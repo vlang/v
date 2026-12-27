@@ -12,7 +12,8 @@ pub const tcp_default_write_timeout = 30 * time.second
 pub struct TCPDialer {}
 
 // dial will try to create a new abstract connection to the given address.
-// It will return an error, if that is not possible.
+// It will return an error, if that is not possible. Dialing can block on name
+// resolution and on connect; see dial_tcp for the connect bound.
 pub fn (t TCPDialer) dial(address string) !Connection {
 	return dial_tcp(address)!
 }
@@ -45,6 +46,9 @@ mut:
 }
 
 // dial_tcp will try to create a new TcpConn to the given address.
+// It may block on DNS resolution (no V-level timeout) and on connect. With
+// `-d net_nonblocking_sockets` or `-use-coroutines`, each connect attempt waits
+// at most connect_timeout (5 s); default builds use the OS connect timeout.
 // Connection failures use err_connection_refused, err_connect_timed_out, or
 // err_connect_failed codes; the message retains each native socket error.
 pub fn dial_tcp(oaddress string) !&TcpConn {
@@ -104,6 +108,8 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 }
 
 // dial_tcp_with_bind will bind the given local address `laddr` and dial.
+// Like dial_tcp, it may block on DNS and connect (connect waits at most
+// connect_timeout in nonblocking/coroutine builds).
 // Connection failures use the same error codes as dial_tcp. Bind errors retain
 // the native socket code.
 pub fn dial_tcp_with_bind(saddr string, laddr string) !&TcpConn {
@@ -190,7 +196,8 @@ fn dial_error(addrs []Addr, errs []IError, header string) IError {
 	return error_with_code(err_builder.str(), last_code)
 }
 
-// close closes the tcp connection
+// close closes the tcp connection. In `-d net_nonblocking_sockets` builds it
+// may wait up to connect_timeout (5 s) for the socket to become writable.
 pub fn (mut c TcpConn) close() ! {
 	$if trace_tcp ? {
 		eprintln('    TcpConn.close | c.sock.handle: ${c.sock.handle:6}')
@@ -200,6 +207,9 @@ pub fn (mut c TcpConn) close() ! {
 
 // read_ptr reads data from the tcp connection to the given buffer. It reads at most `len` bytes.
 // It returns the number of actually read bytes, which can vary between 0 to `len`.
+// It blocks until data arrives, EOF, or a read limit expires: read_deadline takes
+// precedence over read_timeout, and err_timed_out_code is returned on expiry.
+// With no deadline and no_timeout/infinite_timeout, the wait is unbounded.
 pub fn (c &TcpConn) read_ptr(buf_ptr &u8, len int) !int {
 	mut res := 0
 	mut ecode := 0
@@ -285,6 +295,7 @@ pub fn (c &TcpConn) read_ptr(buf_ptr &u8, len int) !int {
 // read reads data from the tcp connection into the mutable buffer `buf`.
 // The number of bytes read is limited to the length of the buffer `buf.len`.
 // The returned value is the number of read bytes (between 0 and `buf.len`).
+// It blocks like read_ptr, bounded by read_deadline or read_timeout.
 pub fn (c &TcpConn) read(mut buf []u8) !int {
 	return c.read_ptr(buf.data, buf.len)!
 }
@@ -297,7 +308,11 @@ pub fn (mut c TcpConn) read_deadline() !time.Time {
 	return error('none')
 }
 
-// write_ptr blocks and attempts to write all data
+// write_ptr blocks and attempts to write all data.
+// write_deadline bounds readiness waits under `-d net_nonblocking_sockets` or
+// `-use-coroutines`; otherwise write_timeout bounds waits after EAGAIN, while
+// the blocking send itself may wait on the OS. With both limits disabled, the
+// write has no time bound.
 pub fn (mut c TcpConn) write_ptr(b &u8, len int) !int {
 	$if trace_tcp_sock_handle ? {
 		eprintln('>>> TcpConn.write_ptr | c: ${ptr_str(c)} | c.sock.handle: ${c.sock.handle} | b: ${ptr_str(b)} | len: ${len}')
@@ -340,16 +355,18 @@ pub fn (mut c TcpConn) write_ptr(b &u8, len int) !int {
 	}
 }
 
-// write blocks and attempts to write all data
+// write blocks and attempts to write all data, bounded like write_ptr.
 pub fn (mut c TcpConn) write(bytes []u8) !int {
 	return c.write_ptr(bytes.data, bytes.len)
 }
 
-// write_string blocks and attempts to write all data
+// write_string blocks and attempts to write all data, bounded like write_ptr.
 pub fn (mut c TcpConn) write_string(s string) !int {
 	return c.write_ptr(s.str, s.len)
 }
 
+// set_read_deadline sets the absolute read deadline, which takes precedence
+// over read_timeout until cleared with time.Time{} or time.unix(0).
 pub fn (mut c TcpConn) set_read_deadline(deadline time.Time) {
 	c.read_deadline = deadline
 }
@@ -362,6 +379,8 @@ pub fn (mut c TcpConn) write_deadline() !time.Time {
 	return error('none')
 }
 
+// set_write_deadline sets the absolute write deadline, which takes precedence
+// over write_timeout until cleared with time.Time{} or time.unix(0).
 pub fn (mut c TcpConn) set_write_deadline(deadline time.Time) {
 	c.write_deadline = deadline
 }
@@ -401,15 +420,21 @@ pub fn (c &TcpConn) write_timeout() time.Duration {
 	return c.write_timeout
 }
 
+// set_write_timeout sets the relative write timeout; no_timeout or
+// infinite_timeout disables it.
 pub fn (mut c TcpConn) set_write_timeout(t time.Duration) {
 	c.write_timeout = t
 }
 
+// wait_for_read blocks until the socket is readable or read_deadline/read_timeout
+// expires (err_timed_out_code).
 @[inline]
 pub fn (c &TcpConn) wait_for_read() ! {
 	return wait_for_read(c.sock.handle, c.read_deadline, c.read_timeout)
 }
 
+// wait_for_write blocks until the socket is writable or write_deadline/write_timeout
+// expires (err_timed_out_code).
 @[inline]
 pub fn (mut c TcpConn) wait_for_write() ! {
 	return wait_for_write(c.sock.handle, c.write_deadline, c.write_timeout)
@@ -467,6 +492,9 @@ pub:
 	backlog   int  = 128
 }
 
+// listen_tcp resolves, binds and listens on saddr, returning a listener without
+// waiting for connections. Host names may block in DNS resolution; call
+// accept on the listener to wait for incoming connections.
 pub fn listen_tcp(family AddrFamily, saddr string, options ListenOptions) !&TcpListener {
 	if family !in [.ip, .ip6] {
 		return error('listen_tcp only supports ip and ip6')
@@ -606,6 +634,9 @@ fn listen_tcp_addr(addr Addr, saddr string, options ListenOptions) !&TcpListener
 }
 
 // accept a tcp connection from an external source to the listener `l`.
+// It blocks until a connection arrives or accept_deadline/accept_timeout expires
+// (err_timed_out_code). By default accept_timeout is infinite_timeout, so the
+// wait is unbounded; use set_accept_deadline or set_accept_timeout to bound it.
 pub fn (mut l TcpListener) accept() !&TcpConn {
 	mut res := l.accept_only()!
 	res.set_sock()!
@@ -626,6 +657,8 @@ pub fn (mut l TcpListener) accept() !&TcpConn {
 //
 // If you do not need that, just call `.accept()!` instead, which will call
 // `.set_sock()!` for you.
+// Like accept, it blocks until a connection arrives or
+// accept_deadline/accept_timeout expires (err_timed_out_code).
 pub fn (mut l TcpListener) accept_only() !&TcpConn {
 	$if trace_tcp ? {
 		eprintln('    TcpListener.accept | l.sock.handle: ${l.sock.handle:6}')
@@ -687,22 +720,30 @@ pub fn (c &TcpListener) accept_deadline() !time.Time {
 	return error('invalid deadline')
 }
 
+// set_accept_deadline sets the absolute accept deadline, which takes precedence
+// over accept_timeout until cleared with time.Time{} or time.unix(0).
 pub fn (mut c TcpListener) set_accept_deadline(deadline time.Time) {
 	c.accept_deadline = deadline
 }
 
+// accept_timeout returns the relative accept timeout.
 pub fn (c &TcpListener) accept_timeout() time.Duration {
 	return c.accept_timeout
 }
 
+// set_accept_timeout sets the relative accept timeout; no_timeout or
+// infinite_timeout (the default) disables it.
 pub fn (mut c TcpListener) set_accept_timeout(t time.Duration) {
 	c.accept_timeout = t
 }
 
+// wait_for_accept blocks until a connection is pending or
+// accept_deadline/accept_timeout expires (err_timed_out_code).
 pub fn (mut c TcpListener) wait_for_accept() ! {
 	return wait_for_read(c.sock.handle, c.accept_deadline, c.accept_timeout)
 }
 
+// close closes the listening socket.
 pub fn (mut c TcpListener) close() ! {
 	c.sock.close()!
 }

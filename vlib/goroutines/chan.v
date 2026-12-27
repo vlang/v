@@ -48,7 +48,9 @@ pub fn chan_make(elem_size int, buf_size int) &Chan {
 }
 
 // chan_send sends a value on the channel.
-// If block is true, blocks until the send can proceed.
+// If block is true, it parks indefinitely until the send can proceed or the channel
+// is closed; there is no timeout. If block is false, it returns false immediately
+// when the send cannot proceed; see try_chan_send.
 // Returns true if the value was sent.
 // Translated from Go's chansend() in chan.go.
 pub fn chan_send(c &Chan, ep voidptr, block bool) bool {
@@ -117,7 +119,9 @@ pub fn chan_send(c &Chan, ep voidptr, block bool) bool {
 }
 
 // chan_recv receives a value from the channel.
-// If block is true, blocks until a value is available.
+// If block is true, it parks indefinitely until a value is available or the
+// channel is closed; there is no timeout. If block is false, it returns
+// (false, false) immediately when no value is ready; see try_chan_recv.
 // Returns (received, ok). ok is false if channel is closed and empty.
 // Translated from Go's chanrecv() in chan.go.
 pub fn chan_recv(c &Chan, ep voidptr, block bool) (bool, bool) {
@@ -286,4 +290,18 @@ pub fn chan_cap(c &Chan) int {
 		return 0
 	}
 	return int(c.dataqsiz)
+}
+
+// try_chan_send attempts to send ep on c without blocking.
+// It returns true if the value was sent and false if the send would park,
+// including when c is nil. It panics on a closed channel, like chan_send.
+pub fn try_chan_send(c &Chan, ep voidptr) bool {
+	return chan_send(c, ep, false)
+}
+
+// try_chan_recv attempts to receive from c without blocking.
+// It returns (true, true) on success, (true, false) when c is closed and empty,
+// and (false, false) if the receive would park, including when c is nil.
+pub fn try_chan_recv(c &Chan, ep voidptr) (bool, bool) {
+	return chan_recv(c, ep, false)
 }

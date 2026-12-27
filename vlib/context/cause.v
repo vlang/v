@@ -29,7 +29,8 @@ mut:
 // with_cancel_cause behaves like with_cancel but returns a CancelCauseFunc
 // instead of a CancelFn. Calling the returned function with a non-none error
 // records that error as the cause, retrievable via cause(ctx). Calling it with
-// none is identical to a plain cancel.
+// none is identical to a plain cancel. Cancel does not wait for propagation
+// workers; wait on done() with `select` to observe cancellation.
 //
 // For example:
 // ```v ignore
@@ -56,6 +57,7 @@ pub fn with_cancel_cause(mut parent Context) (Context, CancelCauseFunc) {
 // with_deadline_cause behaves like with_deadline but accepts a cause error that
 // is recorded when the deadline fires (instead of the generic deadline_exceeded).
 // If cancel is called before the deadline, that cancellation takes effect instead.
+// Creation does not wait for the deadline; bound waits using done() and `select`.
 pub fn with_deadline_cause(mut parent Context, d time.Time, deadline_cause IError) (Context, CancelFn) {
 	if cur := parent.deadline() {
 		if cur < d {
@@ -89,7 +91,8 @@ pub fn with_deadline_cause(mut parent Context, d time.Time, deadline_cause IErro
 }
 
 // with_timeout_cause is a convenience wrapper around with_deadline_cause using
-// a relative duration instead of an absolute time.
+// a relative duration instead of an absolute time. It does not sleep; waits on
+// done() can be bounded to `timeout` with `select`.
 pub fn with_timeout_cause(mut parent Context, timeout time.Duration, deadline_cause IError) (Context, CancelFn) {
 	return with_deadline_cause(mut parent, time.now().add(timeout), deadline_cause)
 }
@@ -125,6 +128,7 @@ pub fn (ctx &CauseContext) deadline() ?time.Time {
 }
 
 // done returns a channel that is closed when the context is canceled.
+// Receiving from it blocks until cancellation or the deadline expires.
 pub fn (mut ctx CauseContext) done() chan int {
 	return ctx.cancel_ctx.done()
 }

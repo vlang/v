@@ -16,6 +16,38 @@ and stops any associated deadline waits. Internal propagation and deadline worke
 that child is canceled; they do not wait for the parent's cancellation or the original deadline.
 Background and TODO contexts, including value-only wrappers around them, need no propagation worker.
 
+## Blocking and bounded waits
+
+`done()` returns a channel that is closed on cancellation. Receiving from it
+blocks until cancellation; for `background()` and `todo()` that channel is never
+closed, so an unguarded receive blocks forever. Bound the wait with `select` and
+a timeout branch, or derive a context with `with_timeout` / `with_deadline` first:
+
+```v
+import context
+import time
+
+fn main() {
+	mut bg := context.background()
+	mut ctx, cancel := context.with_timeout(mut bg, 20 * time.millisecond)
+	defer { cancel() }
+
+	select {
+		_ := <-ctx.done() {
+			println('canceled or deadline exceeded')
+		}
+		200 * time.millisecond {
+			println('still active')
+		}
+	}
+}
+```
+
+Creating a derived context and calling its cancel function do not wait for the
+internal propagation or deadline workers; those stop asynchronously.
+Trivial non-blocking constructors and accessors (`background`, `todo`,
+`EmptyContext` methods and `CancelContext.deadline`) carry `@[nosuspend]`.
+
 Programs that use Contexts should follow these rules to keep interfaces consistent
 across different modules.
 
