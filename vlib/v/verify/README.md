@@ -125,6 +125,9 @@ fields when the combined upper bound is at most 16. A spread of a checked
 slice uses its actual length to locate the following elements. A known
 empty spread, including a checked `items[i..i]`, preserves the other
 elements' fields even if the source fields are unknown.
+Spreads and built-in copies can use slices of literals, copies and other
+slices. Each range is checked against its immediate source, so
+`items[1..][..2].clone()` requires at least three elements.
 Spreads of struct array parameters and larger literals can retain the
 element type and total length in immutable locals. The verifier checks
 that adding the lengths stays within the range of `int`.

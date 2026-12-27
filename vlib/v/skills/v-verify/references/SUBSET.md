@@ -786,7 +786,8 @@ Cloning a tracked dynamic array or a checked slice with the built-in
 With the built-in `reverse()`, fields and search indices follow the reversed
 order, including when the receiver is a checked slice.
 A spread copies the saved entries into the new array in order. An empty
-slice contributes no entries.
+slice contributes no entries. A copy can use a slice of a literal or of
+another copy. In chained slices, each range is relative to the previous slice.
 
 ```v compile
 module main
@@ -868,6 +869,12 @@ fn main() {
 	assert joined.len == 5
 	assert joined[2].key.tag == 3
 	assert joined.last_index(other) == 3
+	middle := items[1..][..1].clone()
+	assert middle.first().rev == 1
+	suffix := [...items.reverse()[1..], ...[a, b][1..]]
+	assert suffix[0].rev == 1
+	assert suffix.last().key.tag == 3
+
 	empty := [...items[1..1], b]
 	assert empty.len == 1
 	assert empty.first().key.tag == 3
@@ -936,6 +943,8 @@ fn main() {
 	assert back[0].id == 2
 	cloned := entries.clone()
 	assert cloned.len == 2
+	head := entries[..1][..1].reverse()
+	assert head.first().id == 1
 	append_entry(entries)
 	empty_slice(entries, 1)
 

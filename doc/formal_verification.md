@@ -1859,6 +1859,12 @@ when the slice is empty. For symbolic bounds the verifier uses the source
 length as an upper bound. It keeps the fields when the combined upper bound
 is at most 16 and the operands have no unmodeled effects.
 
+A spread or built-in copy can also use a slice of a literal, a previous
+copy or another slice. For example, `items[1..][..2].clone()` copies the
+second and third elements. The verifier checks the first range against
+`items.len` and the second against the remaining length. Slicing a named
+dynamic array preserves its element type for custom copy methods.
+
 A spread known to be empty counts as zero towards this limit. For example,
 `joined := [a, ...items[i..i], b]` keeps the fields of `a` and `b` even
 when `items` is a parameter with unknown contents. The verifier still

@@ -1857,6 +1857,11 @@ fn (g &Generator) is_interface_method(name string) bool {
 fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state State) ?string {
 	if g.alias_defines_method(method) { return none }
 	if !g.array_overrides_method(method) { return '' }
+	// Slicing a dynamic array preserves its declared element type. Resolve
+	// the method without evaluating the bounds or exposing the source.
+	if is_plain_slice(receiver) {
+		return g.array_copy_override(g.a.child_node(receiver, 0), method, state)
+	}
 	if receiver.kind != .ident || receiver.children_count != 0 { return none }
 	binding := state.bindings[receiver.value] or { return none }
 	array := binding.value
