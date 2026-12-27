@@ -1185,3 +1185,52 @@ fn test_short_loca_offsets_above_64k() {
 	assert font.get_glyph_offset(0) == 100 + 65536
 	assert font.get_glyph_offset(1) == 0
 }
+
+fn test_compound_components_have_independent_transforms_and_point_anchors() {
+	mut font := TTF_File{
+		buf: [
+			// Rotate (x, y) to (-y, x) and add signed byte offsets (-2, -3).
+			u8(0),
+			0xa2,
+			0,
+			1,
+			254,
+			253,
+			0,
+			0,
+			0x40,
+			0,
+			0xc0,
+			0,
+			0,
+			0,
+			// Reset to the identity matrix with an explicit translation.
+			0,
+			0x22,
+			0,
+			1,
+			1,
+			2,
+			// Align the scaled second point to the first point in the parent.
+			0,
+			8,
+			0,
+			1,
+			0,
+			1,
+			0x20,
+			0,
+		]
+	}
+	font.glyph_cache[1] = Glyph{
+		valid_glyph:  true
+		points:       [Point{ x: 4, y: 6 }, Point{ x: 8, y: 10 }]
+		contour_ends: [u16(1)]
+	}
+	mut glyph := Glyph{}
+	font.read_compound_glyph(mut glyph)
+	assert glyph.valid_glyph
+	assert glyph.contour_ends == [u16(1), 3, 5]
+	assert glyph.points.map(it.x) == [-8, -12, 5, 9, -10, -8]
+	assert glyph.points.map(it.y) == [1, 5, 8, 12, -1, 1]
+}
