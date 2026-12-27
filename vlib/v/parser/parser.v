@@ -19199,6 +19199,11 @@ fn (mut p Parser) parse_type_name_bytes() string {
 			p.next()
 			type_list << p.parse_type_name_bytes()
 		}
+		// Generic lookahead can also reach this branch for a parenthesized array size.
+		// A closing brace cannot continue either a type or a size expression.
+		if p.tok == .rcbr {
+			p.record_diagnostic('expected `)` after parenthesized type', p.tok_pos)
+		}
 		p.check(.rpar)
 		// A single type in parentheses is a grouped type, not a one-element
 		// multi-return: `?([]u64)` means `?[]u64`. Keeping the parentheses in the
