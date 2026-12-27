@@ -1298,8 +1298,9 @@ global or macro such as `C.stdout` is an opaque value, and a cast such as `int(C
 fresh value. `_ = x` checks `x` and drops it, `sizeof(T)` of a struct is a fresh `u32`, and an
 opaque parameter of a checked callee accepts any value, such as `none`, after checking it.
 `a.sort()`, `a.sort_with_compare(f)` and `a.reverse_in_place()` give a mutable local array fresh
-elements of the same length, and `a.sorted()` and `a.reverse()` return such an array; a
-comparison that can call code runs like an abstract call, and so does a closure as the
+elements of the same length. The built-in `a.sorted()` and `a.reverse()` return such an array,
+except that `reverse()` preserves the fields of tracked struct elements in reverse order.
+A comparison that can call code runs like an abstract call, and so does a closure as the
 comparator of `sort_with_compare`. When element equality is unknown, as for `[]string`,
 `a.contains(x)` is a fresh Boolean and `a.index(x)` and `a.last_index(x)` are `-1` or
 an unknown index inside the array.
@@ -1821,6 +1822,13 @@ A search in `part` returns an index relative to `lo`. A loop over
 `items.clone()` sees the copied values even if the body writes to `items`.
 This applies to the built-in method. A user-defined `clone` can return
 different elements.
+
+The built-in `reverse()` copies a tracked dynamic array of structs in reverse
+order. For example, `part := items[lo..hi].reverse()` checks the slice bounds
+and keeps the length `hi - lo`. If the slice is nonempty, `part.first()`
+has the fields of `items[hi - 1]` at the time of the call. Searches and loops
+use the reversed order. A user-defined `reverse` can change the length or
+return different elements.
 
 A spread such as `joined := [a, ...items, b]` copies the elements of `items`
 into a new array. Changing the source later leaves the copied fields unchanged.

@@ -281,9 +281,21 @@ struct RecordArray {
 	length string
 }
 
-// A literal, checked slice or nested clone can record its fields directly
+// Reversing [start, start + length) in a backing array of size n
+// selects [n - start - length, n - start) in the reversed array.
+fn (records RecordArray) reversed(bits int) RecordArray {
+	if records.start == '' { return RecordArray{ items: records.items.reverse() } }
+	end := '(bvadd ${records.start} ${records.length})'
+	return RecordArray{
+		items:  records.items.reverse()
+		start:  '(bvsub (_ bv${records.items.len} ${bits}) ${end})'
+		length: records.length
+	}
+}
+
+// A literal, checked slice or nested copy can record its fields directly
 // under the destination name. Evaluate the receiver and its bounds once.
-fn (mut g Generator) clone_receiver(id flat.NodeId, local string, mut state State) !Value {
+fn (mut g Generator) array_copy_receiver(id flat.NodeId, local string, mut state State) !Value {
 	node := g.a.node(id)
 	if node.kind == .array_literal { return g.array_literal(node, false, local, mut state) }
 	if node.kind == .index && node.value == 'range' && node.op == .none
@@ -293,7 +305,7 @@ fn (mut g Generator) clone_receiver(id flat.NodeId, local string, mut state Stat
 			return g.array_view(node, source, local, true, mut state)
 		}
 	}
-	if g.is_clone_call(node) { return g.call_into(node, local, mut state) }
+	if g.is_array_copy_call(node) { return g.call_into(node, local, mut state) }
 	return g.expression(id, mut state)
 }
 
@@ -427,11 +439,11 @@ fn (mut g Generator) spread_part(id flat.NodeId, spread bool, mut state State) !
 			&& g.a.child_node(node, 0).kind == .array_literal
 		slice := node.kind == .index && node.value == 'range' && node.op == .none
 			&& node.children_count in [2, 3]
-		if fixed || slice || node.kind == .array_literal || g.is_clone_call(node) {
+		if fixed || slice || node.kind == .array_literal || g.is_array_copy_call(node) {
 			value := if fixed {
 				g.array_literal(g.a.child_node(node, 0), true, '@spread', mut state)!
 			} else {
-				g.clone_receiver(id, '@spread', mut state)!
+				g.array_copy_receiver(id, '@spread', mut state)!
 			}
 			return g.record_arrays['@spread ${value.term}'] or { RecordArray{} }
 		}

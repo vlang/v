@@ -981,6 +981,122 @@ fn initializer(x int) {
 	}
 }
 
+fn test_reversed_struct_arrays_keep_fields_and_slice_offsets() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+mut:
+	x int
+}
+struct Entry {
+	item Item
+	name string
+	data [2]int
+}
+fn entries(a Entry, b Entry, i int) {
+	items := [a, b, a, b]
+	part := items.reverse()
+	assert part.index(b) == 0
+	assert part.last_index(a) == 3
+	if i >= 0 && i < 4 {
+		assert part[i].name == items[3-i].name
+		assert part[i].item == items[3-i].item
+		assert part[i].data[1] == items[3-i].data[1]
+	}
+}
+fn copies() {
+	items := [Item{1}, Item{2}]
+	again := items.reverse().reverse()
+	part := [...items.reverse(), Item{3}]
+	assert part.first().x == 2
+	single := items[1..].reverse()
+	unsafe { items[1].x = 9 }
+	assert single.first().x == 2
+	assert again[1].x == 2
+	other := [Item{3}, Item{4}]
+	copy := other.reverse()
+	unsafe { copy[0].x = 5 }
+	assert other.last().x == 4
+}
+fn loop_copy() {
+	items := [Item{1}, Item{2}]
+	mut sum := 0
+	for i, item in items.reverse() {
+		if i == 0 { unsafe { items[0].x = 9 } }
+		sum = sum * 10 + item.x
+	}
+	assert sum == 21
+}
+fn slices(lo int, hi int) {
+	items := [Item{1}, Item{2}, Item{3}]
+	if lo < 0 || hi < lo || hi > 3 { return }
+	part := items[lo..hi].reverse()
+	assert part.len == hi-lo
+	if hi > lo {
+		assert part.first().x == hi
+		assert part.last().x == lo+1
+		assert part.index(Item{hi}) == 0
+		assert part.last_index(Item{lo+1}) == hi-lo-1
+	} else {
+		assert Item{1} !in part
+	}
+}'
+	for bits in [32, 64] {
+		program := generate_partial('reverse.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['entries', 'copies', 'loop_copy', 'slices'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_reversed_struct_arrays_reject_unsafe_reads() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+mut:
+	x int
+}
+fn wrong() {
+	part := [Item{1}, Item{2}].reverse().clone()
+	assert part.first().x == 1
+}
+fn stale() {
+	items := [Item{1}, Item{2}]
+	part := items.reverse()
+	unsafe { part[0].x = 3 }
+	assert part[0].x == 2
+}
+fn empty() {
+	items := [Item{1}, Item{2}]
+	part := items[1..1].reverse()
+	_ = part.last()
+}
+fn bounds(i int) {
+	items := [Item{1}, Item{2}]
+	part := items[i..].reverse()
+	_ = part.len
+}
+fn initializer(n int) {
+	part := [Item{1}, Item{5 / n}].reverse()
+	_ = part.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('reverse_errors.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved { failures << goal.function_name }
+		}
+		failures.sort()
+		assert failures == ['bounds', 'bounds', 'empty', 'initializer', 'stale', 'wrong'], failures.str()
+	}
+}
+
 fn test_cloned_struct_arrays_keep_fields_and_slice_offsets() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
@@ -1092,7 +1208,7 @@ fn zero() {
 	}
 }
 
-fn test_struct_array_clone_override_is_not_a_copy() ! {
+fn test_struct_array_copy_overrides_can_change_length_and_fields() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
 	x int
@@ -1107,12 +1223,23 @@ fn check() {
 	items := [Item{1}, Item{2}]
 	part := items.clone()
 	assert part[0].x == 1
+}
+fn (a []Item) reverse() []Item { return [Item{9}] }
+fn reverse_length() {
+	items := [Item{1}, Item{2}]
+	part := items.reverse()
+	assert part.len == 2
+}
+fn reverse_value() {
+	items := [Item{1}, Item{2}]
+	part := items.reverse()
+	assert part[0].x == 2
 }'
 	for bits in [32, 64] {
 		program := generate_partial('override.v', source, bits)!
 		assert program.skipped.len == 0, program.skipped.str()
 		goals := program.obligations.filter(it.description.starts_with('assertion:'))
-		assert goals.len == 2
+		assert goals.len == 4
 		for goal in goals {
 			assert check(goal, config)!.status == .disproved, goal.description
 		}
