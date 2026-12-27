@@ -48,3 +48,27 @@ fn test_controller_mount_matches_whole_segments() {
 	})!
 	assert missing.res.status_code == 404
 }
+
+struct ParameterParent {
+	Controller
+}
+
+@['/:name']
+fn (app &ParameterParent) echo(mut ctx SegmentContext, name string) Result {
+	return ctx.text(name)
+}
+
+fn test_escaped_slash_does_not_select_a_controller() {
+	mut app := ParameterParent{}
+	mut admin := SegmentAdmin{}
+	app.register_controller[SegmentAdmin, SegmentContext]('/admin', mut admin)!
+	app.register_controller[SegmentAdmin, SegmentContext]('/other/admin', mut admin)!
+	for value in ['admin/foo', 'other/admin'] {
+		path := url_for[ParameterParent]('echo', value) or { panic('missing route') }
+		ctx := render_request[ParameterParent, SegmentContext](mut app, http.Request{
+			method: .get
+			url:    path
+		})!
+		assert ctx.res.body == value
+	}
+}
