@@ -146,7 +146,7 @@ fn test_directory_listing_escapes_untrusted_names() {
 	assert fetch(mut h, url_path_escape('/${plus_name}')).body == 'plus payload'
 
 	unsafe_dir_url := url_path_escape('/${unsafe_dir}')
-	dir_listing := fetch(mut h, unsafe_dir_url)
+	dir_listing := fetch(mut h, unsafe_dir_url + '/')
 	assert dir_listing.status_code == 200
 	assert dir_listing.body.contains('<title>Index of local folder &lt;svg onload=alert(1)&gt;</title>')
 	assert dir_listing.body.contains('href="${unsafe_dir_url}"')
@@ -168,7 +168,7 @@ fn test_directory_listing_escapes_portable_untrusted_names() {
 	assert !root.body.contains(name)
 	assert root.body.contains('href="/a&amp;b%27%20%2B.txt"')
 	assert fetch(mut h, url_path_escape('/${name}')).body == 'portable payload'
-	listing := fetch(mut h, url_path_escape('/${dir_name}'))
+	listing := fetch(mut h, url_path_escape('/${dir_name}/'))
 	assert listing.status_code == 200
 	assert listing.body.contains('folder&amp;&#39;')
 	assert !listing.body.contains(dir_name)
@@ -177,12 +177,11 @@ fn test_directory_listing_escapes_portable_untrusted_names() {
 fn test_a_directory_without_an_index_file_is_listed() {
 	folder := shared_fixture_folder()
 	mut h := handler(folder, 'index.html', true)
-	// the trailing slash is trimmed, so both spellings land on the same folder.
-	// the listing embeds its own generation time, so compare everything but that
-	a := fetch(mut h, '/sub')
-	b := fetch(mut h, '/sub/')
+	redirect := fetch(mut h, '/sub?x=a+b')
+	assert redirect.status_code == 301
+	assert redirect.header.get(.location)? == '/sub/?x=a+b'
+	a := fetch(mut h, '/sub/')
 	assert a.status_code == 200
-	assert a.body.all_before('<p>Server time:') == b.body.all_before('<p>Server time:')
 	assert a.body.contains('<title>Index of local folder sub</title>')
 	assert a.body.contains('<a href="/sub/deep.txt">deep.txt</a>')
 	assert a.body.contains('<td>4</td>')
@@ -285,14 +284,29 @@ fn test_serving_the_filesystem_root_preserves_descendant_access() {
 	assert r.body == 'hello world'
 }
 
-// NOTE: the parent-directory cell is emitted as
-// `<td><a href="/sub/..">..</td>` - the anchor and the cell are both left
-// unclosed. Current markup is asserted verbatim.
-fn test_the_parent_row_keeps_its_unclosed_markup() {
+fn test_parent_row_closes_its_anchor() {
 	folder := shared_fixture_folder()
 	mut h := handler(folder, 'index.html', true)
-	r := fetch(mut h, '/sub')
-	assert r.body.contains('<td><a href="/sub/..">..</td>')
+	r := fetch(mut h, '/sub/')
+	assert r.body.contains('<td><a href="/sub/..">..</a></td>')
+}
+
+fn test_directory_urls_and_literal_path_characters() ! {
+	folder := create_fixture_folder(probe_root)
+	defer { os.rmdir_all(folder) or {} }
+	mut h := handler(folder, 'index.html', true)
+	os.write_file(os.join_path(folder, 'sub', 'index.html'), 'index')!
+	assert fetch(mut h, '/sub').header.get(.location)? == '/sub/'
+	assert fetch(mut h, '/sub/').body == 'index'
+	os.write_file(os.join_path(folder, 'a+b.txt'), 'plus')!
+	assert fetch(mut h, '/a+b.txt').body == 'plus'
+	$if !windows {
+		os.write_file(os.join_path(folder, 'a?b.txt'), 'question')!
+		assert fetch(mut h, '/a%3Fb.txt?q=1').body == 'question'
+	}
+	os.write_file(os.join_path(folder, myexe_name + '.txt'), 'similar')!
+	assert get_folder_index_html(folder, '', true).contains(myexe_name + '.txt')
+	assert myexe_name == os.file_name(os.executable())
 }
 
 fn test_path_to_entity_builds_uri_relative_urls() {
