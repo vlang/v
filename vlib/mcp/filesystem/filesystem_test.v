@@ -188,8 +188,11 @@ fn test_read_only_gates_write_tools() ! {
 	assert 'move_file' !in ro_names
 
 	mut writable := new(Config{ root: root, read_only: false })!
-	rw_names := writable.tools().map(it.name)
+	rw_tools := writable.tools()
+	rw_names := rw_tools.map(it.name)
 	assert 'write_file' in rw_names
+	write := rw_tools[rw_names.index('write_file')]
+	assert write.annotations.destructive_hint or { false }
 	assert 'edit_file' in rw_names
 	assert 'create_directory' in rw_names
 	assert 'move_file' in rw_names

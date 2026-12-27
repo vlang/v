@@ -83,7 +83,8 @@ pub fn (f &FileSystem) read_file(path string) ![]u8 {
 }
 
 // register adds the tools, resources and resource templates of this
-// filesystem to `server`.
+// filesystem to `server`. When writes are enabled, `write_file` advertises
+// `destructiveHint: true` because it can replace existing content.
 pub fn (mut f FileSystem) register(mut server mcp.Server) ! {
 	filesystem := &FileSystem{
 		config: f.config
