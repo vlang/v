@@ -643,18 +643,52 @@ fn test_unwrapped_values_cannot_be_compared_with_none() {
 	dir := os.join_path(os.vtmp_dir(), 'unwrapped_none_${tempname.unique_token()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	mut none_cases := []UnwrappedNoneCase{}
+	mut statements := []string{}
 	for expression in ['maybe()? == none', 'none == maybe()?', 'maybe()? != none', 'none != maybe()?',
 		'maybe()? == (none)', '(none) != maybe()?', '(maybe() or { 0 }) == none', 'required()! == none'] {
-		for statement in ['assert ${expression}', 'if ${expression} { println("absent") }'] {
-			path := os.join_path(dir, 'main_${none_cases.len}.v')
-			output := os.join_path(dir, 'main_${none_cases.len}.c')
-			os.write_file(path, 'fn maybe() ?int { return 1 }
+		statements << 'assert ${expression}'
+		statements << 'if ${expression} { println("absent") }'
+	}
+	// Custom flags can limit diagnostics or change module lookup.
+	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
+		check_unwrapped_none_individually(dir, statements)!
+		return
+	}
+	mut imports := []string{cap: statements.len}
+	for i, statement in statements {
+		name := 'comparison_${i}'
+		module_dir := os.join_path(dir, name)
+		os.mkdir(module_dir)!
+		os.write_file(os.join_path(module_dir, '${name}.v'), 'module ${name}\n' + unwrapped_none_program(statement))!
+		imports << 'import ${name} as _'
+	}
+	path := os.join_path(dir, 'main.v')
+	output := os.join_path(dir, 'main.c')
+	os.write_file(path, imports.join('\n') + '\nfn main() {}\n')!
+	result := cmdexec.run(@VEXE, ['-gc', 'none', '-nocache', '-nocolor', '-o', output, path])
+	assert result.exit_code != 0, result.output
+	assert !os.exists(output), 'the checker must reject the expressions before C generation'
+	errors := result.output.split_into_lines().filter(it.contains(': error: '))
+	for i, statement in statements {
+		assert errors.any(it.contains('comparison_${i}.v:') && it.contains('cannot compare with `none`')
+			&& it.contains('is not an Option')), '${statement}: ${result.output}'
+	}
+}
+
+fn unwrapped_none_program(statement string) string {
+	return 'fn maybe() ?int { return 1 }
 fn required() !int { return 1 }
 fn main() { ${statement} }
-')!
-			none_cases << UnwrappedNoneCase{statement, path, output}
-		}
+'
+}
+
+fn check_unwrapped_none_individually(dir string, statements []string) ! {
+	mut none_cases := []UnwrappedNoneCase{cap: statements.len}
+	for i, statement in statements {
+		path := os.join_path(dir, 'main_${i}.v')
+		output := os.join_path(dir, 'main_${i}.c')
+		os.write_file(path, unwrapped_none_program(statement))!
+		none_cases << UnwrappedNoneCase{statement, path, output}
 	}
 	results := parallel.amap(none_cases, fn (c UnwrappedNoneCase) os.Result {
 		return cmdexec.run(@VEXE, ['-gc', 'none', '-nocache', '-o', c.output, c.path])
