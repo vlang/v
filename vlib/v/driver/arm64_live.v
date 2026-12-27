@@ -34,7 +34,7 @@ fn arm64_live_verify_sources(a &flat.FlatAst, files []string, output string) {
 	os.write_file_array(output + '.key', sha256.sum256(digests)) or {}
 }
 
-fn arm64_live_host(a &flat.FlatAst, refs string, files []string, compiler string, options []string, input string) string {
+fn arm64_live_host(a &flat.FlatAst, refs string, files []string, compiler string, options []string, input string, slots map[string]int) string {
 	mut source := strings.new_builder(4096)
 	source.writeln(refs)
 	source.writeln('static const char *const live_files[] = {')
@@ -46,6 +46,8 @@ fn arm64_live_host(a &flat.FlatAst, refs string, files []string, compiler string
 	// A save after parsing must not associate the newer bytes with the
 	// original executable in the watcher's undo history.
 	ids := arm64_live_source_ids(a)
+	mut baseline := []u8{cap: paths.len * 32}
+	mut candidates := map[int]int{}
 	source.writeln('static struct source_digest { unsigned char bytes[32]; int valid; } sources[] = {')
 	for path in paths {
 		id := ids[path] or { -1 }
@@ -54,9 +56,30 @@ fn arm64_live_host(a &flat.FlatAst, refs string, files []string, compiler string
 			source.writeln('{{0}, 0},')
 			continue
 		}
-		source.writeln('{{' + sha256.sum256(parsed.bytes()).map(it.str()).join(',') + '}, 1},')
+		if parsed.contains('//return') || parsed.contains('// return') {
+			candidates[id] = baseline.len
+		}
+		digest := sha256.sum256(parsed.bytes())
+		baseline << digest
+		source.writeln('{{' + digest.map(it.str()).join(',') + '}, 1},')
 	}
 	source.writeln('};')
+	source.writeln('static struct { unsigned char key[32]; unsigned slot; void **table; } live_returns[] = {')
+	if candidates.len > 0 && baseline.len == paths.len * 32 {
+		for node in a.nodes {
+			if node.kind != .fn_decl { continue }
+			index := candidates[node.pos.id] or { continue }
+			slot := slots[node.value_text()] or { continue }
+			text := a.source_texts[node.pos.id]
+			at := arm64_live_return_offset(text, node.pos.offset, node.value_text().all_after_last('.')) or { continue }
+			// Match the entire project, including unchanged bytes in this file.
+			mut key := baseline.clone()
+			digest := sha256.sum256((text[..at] + text[at + 2..]).bytes())
+			copy(mut key[index..index + 32], digest)
+			source.writeln('{{' + sha256.sum256(key).map(it.str()).join(',') + '}, ${slot}, 0},')
+		}
+	}
+	source.writeln('{{0}, 0, 0}};')
 	source.writeln('static char *live_args[] = {')
 	// Worker count can change how field defaults are lowered. Match the
 	// original build when comparing bodies, even if the app sets VJOBS.
@@ -81,4 +104,37 @@ fn arm64_live_cancelled(output string) bool {
 	}
 	eprintln('[live] cancelled obsolete build')
 	return true
+}
+
+// Only predict an unconditional return at entry. Unknown syntax, side effects
+// and conditional paths always go through the normal compiler.
+fn arm64_live_return_offset(text string, pos int, name string) ?int {
+	if pos < 0 || pos >= text.len || !text[pos..].starts_with(name + '(') { return none }
+	signature := text[pos..].all_before('\n').trim_right(' \t\r')
+	if !signature.ends_with(') {') || signature.contains_any('/}') || signature.count('{') != 1 {
+		return none
+	}
+	mut start := pos + text[pos..].all_before('\n').len + 1
+	mut guarded := false
+	for start < text.len {
+		line := text[start..].all_before('\n')
+		stmt := line.trim_space()
+		if stmt in ['//return', '// return'] {
+			return start + line.index('//')?
+		}
+		if !guarded && stmt == 'if true {' {
+			guarded = true
+		} else if stmt != '' {
+			// The original has already passed checking. Allow local integer
+			// arithmetic without calls, reads, division or other effects.
+			lhs, rhs := stmt.split_once(':=') or { return none }
+			if !lhs.trim_space().bytes().all(it.is_letter() || it == `_`) { return none }
+			if !rhs.bytes().all(it.is_digit() || it in [` `, `\t`, `+`, `-`, `*`, `(`, `)`]) {
+				return none
+			}
+			if !rhs.bytes().any(it.is_digit()) { return none }
+		}
+		start += line.len + 1
+	}
+	return none
 }

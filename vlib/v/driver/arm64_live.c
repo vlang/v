@@ -104,6 +104,9 @@ static void remember(struct live_version *version, void **entries) {
     version->entries = entries;
 }
 
+// All eligible entries return void. Leave argument registers and the stack alone.
+__attribute__((naked)) static void live_return(void) { __asm__("ret"); }
+
 static int restore_version(void) {
     unsigned char key[CC_SHA256_DIGEST_LENGTH];
     if (!source_key(key)) return 0;
@@ -112,6 +115,18 @@ static int restore_version(void) {
             __atomic_store_n((void ***)&v_arm64_live_table, recent[i].entries, __ATOMIC_RELEASE);
             return 1;
         }
+    }
+    for (size_t i = 0; i + 1 < sizeof live_returns / sizeof *live_returns; ++i) {
+        if (memcmp(live_returns[i].key, key, sizeof key)) continue;
+        if (!live_returns[i].table) {
+            void **table = malloc(sizeof original);
+            if (!table) return 0;
+            memcpy(table, original, sizeof original);
+            table[live_returns[i].slot] = (void *)live_return;
+            live_returns[i].table = table;
+        }
+        __atomic_store_n((void ***)&v_arm64_live_table, live_returns[i].table, __ATOMIC_RELEASE);
+        return 1;
     }
     return 0;
 }
@@ -292,12 +307,19 @@ static void *watch_sources(void *unused) {
     int installed = 1;
     for (;;) {
         if (!pending) {
-            usleep(250000);
+            usleep(50000);
             if (!changed()) continue;
         }
         // Wait for stable contents, even if an editor keeps replacing files.
         int repeated = 0;
         int dirty = content_changed();
+        // Only skip debounce after a fresh stat scan. A pending retry may
+        // still have zero stamps for files removed during an editor save.
+        if (!pending && dirty > 0 && restore_version()) {
+            installed = 1;
+            fprintf(stderr, "[live] installed cached image without rebuilding\n");
+            continue;
+        }
         while (dirty >= 0) {
             usleep(100000);
             if (!changed()) break;

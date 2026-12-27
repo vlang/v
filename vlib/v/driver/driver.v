@@ -19380,7 +19380,7 @@ pub fn run(args []string) {
 					return
 				}
 				options := v_live_rebuild_options(args, c_compiler, prefs.module_search_paths)
-				arm64_c_side_info.live_host = arm64_live_host(a, refs, user_files, prefs.vexe, options, input_file)
+				arm64_c_side_info.live_host = arm64_live_host(a, refs, user_files, prefs.vexe, options, input_file, g.live_void_slots())
 			}
 			b.step('arm64 gen')
 

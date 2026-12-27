@@ -897,10 +897,11 @@ done
 		// Change only the method. Its caller must see the early return even
 		// when the saved callback and its frame state predate this edit.
 		hidden := source.replace('//return', 'return')
+		again := edited.replace('before', 'again').replace('return 1', 'return 0')
 		for expected in ['before', 'sources unchanged', 'rebuild failed', 'after',
-			'incompatible program layout or imports', 'shadow hidden', 'latest'] {
+			'incompatible program layout or imports', 'again', 'latest'] {
 			start := (os.read_file(log) or { '' }).len
-			if expected == 'shadow hidden' {
+			if expected == 'again' {
 				os.write_file(resave, '')!
 			}
 			match expected {
@@ -923,7 +924,7 @@ done
 					os.write_file(next, edited.replace('before', expected).replace('return 1', 'return 0'))!
 					os.write_file(path, source.replace('before', 'superseded'))!
 				}
-				'shadow hidden' { os.write_file(path, hidden)! }
+				'again' { os.write_file(path, again)! }
 				else {
 					assert false
 				}
@@ -934,7 +935,7 @@ done
 			}
 			contents := os.read_file(log) or { '' }
 			assert contents.contains(expected), contents
-			if expected == 'shadow hidden' {
+			if expected == 'again' {
 				assert !os.exists(resave)
 				assert contents[start..].count('[live] rebuilding') == 1, contents
 			}
@@ -1012,9 +1013,13 @@ done
 		// With the compiler gone, redo a previously installed patch and then
 		// undo to the host. The saved callback must dispatch to both versions.
 		os.rm(wrapper)!
-		for expected in ['shadow hidden', 'before'] {
+		for expected in ['again', 'before', 'shadow hidden', 'before'] {
 			start := os.read_file(log)!.len
-			edit := if expected == 'before' { source } else { hidden }
+			edit := match expected {
+				'again' { again }
+				'shadow hidden' { hidden }
+				else { source }
+			}
 			// An editor can remove the old file before publishing its replacement.
 			os.rm(path)!
 			for _ in 0 .. 100 {

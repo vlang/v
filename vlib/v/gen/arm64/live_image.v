@@ -255,3 +255,15 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 	}
 	return '', image
 }
+
+// live_void_slots returns host entries that can use a bare ARM64 return.
+pub fn (g &Gen) live_void_slots() map[string]int {
+	mut slots := map[string]int{}
+	for slot, fi in g.live_functions {
+		f := g.m.funcs[fi]
+		if f.typ == 0 && f.name != 'main' {
+			slots[f.name] = slot
+		}
+	}
+	return slots
+}

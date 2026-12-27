@@ -14540,7 +14540,13 @@ even if the game changes directories. Keep that directory available.
 Reloads reuse compiler options supplied through `VFLAGS` at build time. Changing
 `VJOBS` or `VFLAGS` when launching the game does not change the reload compiler options.
 
-Each rebuild checks the project and regenerates its intermediate representation.
+For a quick way to disable a drawing routine, put `//return` on its own line at
+the start of a void function or method before building. Uncommenting just that
+return can switch to a prebuilt return instruction. Restoring the comment brings
+the original code back. This also works inside a leading `if true {` block.
+Other changes in the watched files can prevent this shortcut.
+
+Each full rebuild checks the project and regenerates its intermediate representation.
 The ARM64 backend reuses original function bodies when their intermediate code
 and layouts match. It generates fresh machine code for changed functions and
 any functions it cannot compare. Reverting a function restores its original
