@@ -36,7 +36,8 @@ v cover vcov/ -H          # the most frequently executed lines, hot spots first
 v cover vcov/ --lcov out.info
 ```
 
-`-H` is for finding the code that runs too often. `--lcov` writes the report in
+`-H` shows only lines that ran, ordered by descending hit count, then file path
+and line number. Add `-S` to include test files. `--lcov` writes the report in
 the format CI tools and editors read.
 
 ## Which functions no test calls
