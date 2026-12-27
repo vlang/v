@@ -1143,3 +1143,7 @@ fn test_yaml_collection_properties() ! {
 	assert parse_text('{k: !!seq [ a, b ]}')!.to_json() == '{"k":["a","b"]}'
 	assert parse_text('[&x !!seq [a], *x]')!.to_json() == '[["a"],["a"]]'
 }
+
+fn test_empty_tagged_anchor_and_alias() ! {
+	assert parse_text('k:\n  &x !!str\nother: *x')!.to_json() == '{"k":"","other":""}'
+}
