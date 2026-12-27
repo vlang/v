@@ -96,7 +96,7 @@ fn test_bloom_filter_int_hash_callback() {
 	assert b.exists(7)
 	// With one hash, these inputs have distinct bit positions modulo 64.
 	assert !b.exists(42)
-	index := int((bloom_filter_int_hash_func(7) ^ salts[0]) % u32(64))
+	index := bloom_index(bloom_filter_int_hash_func(7), salts[0], 64)
 	assert b.table[index / 8] == u8(1 << (index % 8))
 
 	b.add(42)
@@ -1401,4 +1401,11 @@ fn test_bloom_filter_free() {
 	b.add('hello')
 	assert b.exists('hello')
 	unsafe { b.free() }
+}
+
+fn test_bloom_filter_uses_high_hash_bits() {
+	mut b := new_bloom_filter_fast[int](bloom_filter_int_hash_func)
+	b.add(7)
+	assert b.exists(7)
+	assert !b.exists(7 + 16384)
 }
