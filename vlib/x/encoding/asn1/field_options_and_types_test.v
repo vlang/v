@@ -25,6 +25,20 @@ fn test_serialize_utctime_basic() ! {
 	assert back.value == inp
 }
 
+fn test_utctime_uses_fixed_centuries() ! {
+	for input, year in {
+		'500101000000Z': 1950
+		'991231235959Z': 1999
+		'000229120000Z': 2000
+		'491231235959Z': 2049
+	} {
+		utc := UtcTime.new(input)!
+		parsed := utc.into_utctime()!
+		assert parsed.year == year
+		assert UtcTime.from_time(parsed)!.value == input
+	}
+}
+
 fn test_create_utctime_from_std_time() ! {
 	now := time.new(year: 2024, month: 11, day: 13, hour: 17, minute: 45, second: 50)
 
@@ -369,7 +383,7 @@ fn test_ia5string_handling() ! {
 		IA5StringTest{'abc', string_fixture_bytes('\x16\x03abc'), none},
 		IA5StringTest{`🚀`.str(), []u8{}, error('IA5String: contains non-ascii chars')},
 		IA5StringTest{')', string_fixture_bytes('\x16\x01)'), none},
-		IA5StringTest{'\x13\x03ab\x00', []u8{}, error('IA5String: contains non-ascii chars')},
+		IA5StringTest{'\x13\x03ab\x00', string_fixture_bytes('\x16\x05\x13\x03ab\x00'), none},
 	]!
 
 	for c in data {
@@ -394,6 +408,27 @@ fn test_ia5string_handling() ! {
 		assert ret.tag().tag_class() == TagClass.universal
 		assert ret.tag().is_constructed() == false
 	}
+}
+
+fn test_ascii_strings_decode_control_characters() ! {
+	for tag in [u8(0x16), 0x1b] {
+		encoded := [tag, u8(5), 0, 9, 10, 13, 127]
+		decoded := decode(encoded)!
+		assert encode(decoded)! == encoded
+		for invalid in [u8(0x80), 0xff] {
+			if _ := decode([tag, u8(1), invalid]) {
+				assert false, 'accepted non-ASCII byte'
+			}
+		}
+	}
+}
+
+fn test_ascii_strings_round_trip_all_seven_bit_values() ! {
+	text := []u8{len: 128, init: u8(index)}.bytestr()
+	ia5 := IA5String.new(text)!
+	assert (decode(encode(ia5)!)! as IA5String).value == text
+	general := GeneralString.new(text)!
+	assert (decode(encode(general)!)! as GeneralString).value == text
 }
 
 // VisibleString
