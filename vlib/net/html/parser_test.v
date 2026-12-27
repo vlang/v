@@ -692,3 +692,14 @@ fn test_title_requires_a_matching_end_tag() {
 	assert doc.get_root().text() == ' Hum... A Tit\nle</ti\ntle><b>x</b>'
 	assert doc.get_tags(name: 'b').len == 0
 }
+
+fn test_plain_text_stream_ending_in_less_than() {
+	for input in ['x<', 'x< y', 'x<<'] {
+		for boundary in 0 .. input.len + 1 {
+			mut parser := Parser{}
+			parser.split_parse(input[..boundary])
+			parser.split_parse(input[boundary..])
+			assert parser.get_dom().get_root().text() == input
+		}
+	}
+}
