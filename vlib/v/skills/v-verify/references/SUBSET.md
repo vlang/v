@@ -73,7 +73,9 @@ use numeric literals, float casts and arithmetic such as `1.0 / 4.0`. Cast opera
 `f32` before subtraction to round them individually. Adding a decimal literal to
 an `f32` uses `f32` precision. Cast the other operand to `f64` to add in `f64`.
 In comparisons with an `f32`, a decimal literal rounds to `f32`. An `f64` variable
-keeps its precision in both comparisons and arithmetic.
+keeps its precision in both comparisons and arithmetic. A constant such as
+`const tenth = 0.1` rounds like the literal when compared with an `f32`.
+Use `const wide_tenth = f64(0.1)` to keep the comparison in `f64`.
 When searching a named `f32` array for an `f64` field, use
 `f32(s.value)` if you want the field rounded before comparison.
 For floating-point array literals, an `f32` element makes decimal literals round
@@ -191,11 +193,16 @@ pub fn check_float_fields() {
 	assert saved.value == 0.1
 }
 
+const tenth = 0.1
+const wide_tenth = f64(0.1)
+
 pub fn check_float_precision() {
 	x := f32(0.1)
 	y := 0.1
 	assert x == 0.1
 	assert x != y
+	assert x == tenth
+	assert x != wide_tenth
 	assert x - 0.1 == f32(0)
 	assert x - y > 0.0
 }
