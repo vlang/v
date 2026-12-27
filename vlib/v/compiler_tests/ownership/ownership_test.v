@@ -732,21 +732,13 @@ fn main() {
 }
 "
 	}
-	expected_errors := {
+	check_ownership_build_cases('reassigned_reference', '', cases, {
 		'borrow_before_owned_reassign':   'cannot assign to `s` because it is borrowed by `r`'
 		'parenthesized_borrow_then_move': 'cannot move `s` because it is borrowed by `r`'
 		'array_stored_borrow_then_move':  'cannot move `s` because it is borrowed by `arr[0]`'
 		'struct_stored_borrow_then_move': 'cannot move `s` because it is borrowed by `h.p`'
 		'reference_alias_keeps_borrow':   'cannot move `s` because it is borrowed by `r2`'
-	}
-	for name, result in run_ownership_cases(ownership_compiler, '', cases) {
-		if expected := expected_errors[name] {
-			assert result.exit_code != 0, name
-			assert result.output.contains(expected), '${name}: ${result.output}'
-		} else {
-			assert result.exit_code == 0, '${name}: ${result.output}'
-		}
-	}
+	})
 }
 
 fn test_ownership_dead_borrower_releases_borrow_on_reassign() {
@@ -5364,13 +5356,13 @@ fn main() {
 	assert interface_cast.output.contains('cannot copy borrowed'), interface_cast.output
 }
 
-fn ownership_spawn_command(name string, cases []OwnershipModuleCase) []string {
+fn ownership_module_build_command(name string, cases []OwnershipModuleCase) []string {
 	root := os.join_path(ownership_work_dir, name)
 	main := write_ownership_module_cases(root, cases)
 	return [ownership_compiler, '-ownership', '-b', 'c', '-o', os.join_path(root, 'out'), main]
 }
 
-fn check_spawn_cases(name string, prelude string, cases map[string]string, expected_errors map[string]string) {
+fn check_ownership_build_cases(name string, prelude string, cases map[string]string, expected_errors map[string]string) {
 	// Custom flags can limit diagnostics or change how a project is resolved.
 	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
 		for key, result in run_ownership_cases(ownership_compiler, prelude, cases) {
@@ -5394,8 +5386,8 @@ fn check_spawn_cases(name string, prelude string, cases map[string]string, expec
 		}
 	}
 	// Link the accepted cases separately so an expected error cannot mask a build failure.
-	valid := ownership_spawn_command('${name}_accepted', accepted)
-	invalid := ownership_spawn_command('${name}_rejected', rejected)
+	valid := ownership_module_build_command('${name}_accepted', accepted)
+	invalid := ownership_module_build_command('${name}_rejected', rejected)
 	job := spawn os.exec(valid)
 	failed := os.exec(invalid)
 	built := job.wait()
@@ -5488,7 +5480,7 @@ fn main() {
 }
 '
 	}
-	check_spawn_cases('spawn_borrow', prelude, cases, {
+	check_ownership_build_cases('spawn_borrow', prelude, cases, {
 		'spawn_handle_outlives_borrowed_local': 'thread handle `h` outlives borrowed local `x`; call `h.wait()` first'
 		'spawn_handle_outlives_inner_local':    'thread handle `t` outlives borrowed local `y`; call `t.wait()` first'
 	})
@@ -5578,7 +5570,7 @@ fn main() {
 "
 	}
 	expected := 'thread handle `t` outlives borrowed local `s`; call `t.wait()` first'
-	check_spawn_cases('thread_return', prelude, cases, {
+	check_ownership_build_cases('thread_return', prelude, cases, {
 		'thread_borrow_early_return': expected
 		'thread_borrow_propagation':  expected
 	})
@@ -5629,7 +5621,7 @@ fn main() {
 '
 	}
 	expected := 'thread handle `t` is never waited; call `t.wait()` or pass it on'
-	check_spawn_cases('unwaited_spawn', prelude, cases, {
+	check_ownership_build_cases('unwaited_spawn', prelude, cases, {
 		'spawn_handle_never_waited':         expected
 		'spawn_handle_explicitly_discarded': expected
 	})
@@ -6211,7 +6203,6 @@ fn check_ownership_rejections(name string, cases []OwnershipModuleRejection) {
 }
 
 fn test_interface_loop_view_binding_cannot_move_out() {
-	v_bin := ownership_compiler
 	// An interface loop binding is a shallow view of its container slot: moving it
 	// into another owner would let both owners drop the same heap box.
 	prelude := r'
@@ -6235,10 +6226,9 @@ fn (r &Res) name() string {
 	return r.s
 }
 '
-	// A local copied from a smartcast view can still be read.
-	readonly := {
-		'interface_loop_view_readonly':                 r'
-fn main() {
+	// Share the interface types and run each read in a separate process.
+	build := run_ownership_check(ownership_compiler, 'interface_loop_view_reads', prelude + r'
+fn read_view() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	mut total := 0
 	for v in values {
@@ -6247,9 +6237,9 @@ fn main() {
 	}
 	println(total)
 }
-'
-		'interface_loop_view_smartcast_local_readonly': r'
-fn main() {
+
+// A local copied from a smartcast view can still be read.
+fn read_smartcast_local() {
 	values := [Value(Res{s: "a".repeat(3)})]
 	for v in values {
 		if v is Res {
@@ -6258,13 +6248,23 @@ fn main() {
 		}
 	}
 }
-'
+
+fn main() {
+	match arguments()[1] {
+		"view" { read_view() }
+		"smartcast" { read_smartcast_local() }
+		else { panic("unknown fixture") }
 	}
-	for name, result in run_ownership_cases(v_bin, prelude, readonly) {
-		assert result.exit_code == 0, '${name}: ${result.output}'
-		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+}
+')
+	assert build.exit_code == 0, build.output
+	exe := os.join_path(ownership_work_dir, 'interface_loop_view_reads', 'out') + $if windows { '.exe' } $else { '' }
+	for name, expected in {
+		'view':      '3'
+		'smartcast': 'aaa'
+	} {
+		run := os.exec([exe, name])
 		assert run.exit_code == 0, '${name}: ${run.output}'
-		expected := if name == 'interface_loop_view_readonly' { '3' } else { 'aaa' }
 		assert run.output.trim_space() == expected, '${name}: ${run.output}'
 	}
 	check_ownership_rejections('interface_loop_view_rejections', [
