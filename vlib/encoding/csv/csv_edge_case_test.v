@@ -142,3 +142,44 @@ fn test_decode_skips_a_field_with_no_matching_column() {
 	assert rows[0].id == 7
 	assert rows[0].missing == ''
 }
+
+fn test_get_row_single_row() {
+	mut reader := csv_reader_from_string('a,b,c\n')!
+	defer {
+		reader.dispose_csv_reader()
+	}
+	assert reader.get_row(0)! == ['a', 'b', 'c']
+}
+
+fn test_get_row_last_row_without_final_newline() {
+	mut reader := csv_reader_from_string('a,b\n1,2')!
+	defer {
+		reader.dispose_csv_reader()
+	}
+	assert reader.get_row(1)! == ['1', '2']
+}
+
+fn test_build_header_dict_empty_first_value_stays_string() {
+	mut reader := csv_reader_from_string('id,name\n1,\n2,bob\n')!
+	defer {
+		reader.dispose_csv_reader()
+	}
+	reader.build_header_dict(GetHeaderConf{})!
+	assert reader.get_cellt(x: 1, y: 2)! == CellValue('bob')
+}
+
+fn test_comment_with_quote_is_ignored() {
+	mut reader := csv_reader_from_string('# 5" pipes\na,b\n')!
+	defer {
+		reader.dispose_csv_reader()
+	}
+	assert reader.get_cell(x: 0, y: 0)! == 'a'
+}
+
+fn test_hash_in_first_cell_is_not_comment() {
+	mut reader := csv_reader_from_string('lang,year\nC#,2000\nV,2019\n')!
+	defer {
+		reader.dispose_csv_reader()
+	}
+	assert reader.get_row(1)! == ['C#', '2000']
+}

@@ -300,14 +300,24 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 			mut i1 := i64(0)
 			for i1 < read_bytes_count {
 				// println("loop char: ${*&u8(p1):c}")
+				if drop_row {
+					if *p1 == cr.end_line {
+						// let end_line handler deal with it
+					} else {
+						p1++
+						i1++
+						continue
+					}
+				}
 				// manage quote char
 				if *p1 == cr.quote {
 					quote_flag = !quote_flag
 					p1++
 					i1++
 				}
-				// manage comment line
-				else if !quote_flag && *p1 == cr.comment && cr.csv_map[cr.csv_map.len - 1].len <= 1 {
+				// manage comment line (only at the start of a row)
+				else if !quote_flag && *p1 == cr.comment && cr.csv_map[cr.csv_map.len - 1].len <= 1
+					&& (i + i1) == cr.csv_map[cr.csv_map.len - 1][0] {
 					drop_row = true
 					p1++
 					i1++
@@ -365,9 +375,24 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 			// counter += i1
 		}
 	}
-	// remove last row if it is not a valid one
-	if cr.csv_map[cr.csv_map.len - 1].len < 2 {
-		cr.csv_map.delete(cr.csv_map.len - 1)
+	// close the last row when the file does not end with a line ending
+	if cr.csv_map.len > 0 {
+		if drop_row {
+			cr.csv_map.delete(cr.csv_map.len - 1)
+		} else {
+			mut last := cr.csv_map[cr.csv_map.len - 1]
+			if last.len == 1 {
+				if last[0] < i {
+					last << i
+					cr.csv_map[cr.csv_map.len - 1] = last
+				} else {
+					cr.csv_map.delete(cr.csv_map.len - 1)
+				}
+			} else if last.len >= 2 && last[last.len - 1] < i {
+				last << i
+				cr.csv_map[cr.csv_map.len - 1] = last
+			}
+		}
 	}
 
 	// if File return to the start of the file
@@ -381,7 +406,7 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 // get_row get a row from the CSV file as a string array
 pub fn (mut cr RandomAccessReader) get_row(y int) ![]string {
 	mut h := []string{}
-	if cr.csv_map.len > 1 {
+	if y >= 0 && y < cr.csv_map.len {
 		for x in 0 .. (cr.csv_map[y].len - 1) {
 			h << cr.get_cell(x: x, y: y)!
 		}
@@ -513,7 +538,7 @@ pub:
 // it try to infer the type of column using the first available row after the header
 // By default all the column are of the string type
 pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
-	if cr.csv_map.len > 1 && cfg.header_row >= 0 && cfg.header_row < cr.csv_map.len {
+	if cr.csv_map.len > 0 && cfg.header_row >= 0 && cfg.header_row < cr.csv_map.len {
 		cr.header_row = cfg.header_row
 		for col in 0 .. (cr.csv_map[cfg.header_row].len - 1) {
 			// fill the base struct
@@ -555,7 +580,7 @@ pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
 				}
 
 				// if no alpha_c can be and int or a float
-				if alpha_c == 0 {
+				if alpha_c == 0 && int_c > 0 {
 					if float_c > 0 {
 						htype = .f32
 					} else {
