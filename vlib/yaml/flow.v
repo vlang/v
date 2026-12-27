@@ -173,6 +173,9 @@ fn (mut p FlowParser) parse_key(mut owner Parser) !string {
 		if is_anchor { anchor = property }
 		p.skip_space()
 	}
+	if p.pos < p.src.len && p.src[p.pos] == `*` {
+		return owner.mapping_key(MappingEntry{ alias: p.parse_reference() })
+	}
 	key := p.read_key()!
 	owner.register_anchor(anchor, Any(key))
 	return key
