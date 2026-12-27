@@ -97,14 +97,16 @@ fn test_result_error_survives_propagation() {
 }
 
 struct ErrorNamedPayload {
-	ok  bool
-	err string
+	ok    bool
+	err   string
+	value int
 }
 
 fn test_option_keeps_payload_fields_named_like_result_fields() {
-	payload := ErrorNamedPayload{ err: 'data' }
+	payload := ErrorNamedPayload{ err: 'data', value: 42 }
 	wrapped := optional_value(payload, true)
 	unwrapped := wrapped or { panic('missing payload') }
 	assert !unwrapped.ok
 	assert unwrapped.err == 'data'
+	assert unwrapped.value == 42
 }

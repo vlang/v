@@ -7730,7 +7730,8 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
-	if base_type is OptionType && node.value !in ['ok', 'value'] {
+	method_receiver := unalias_and_unwrap_pointer_type(base_type)
+	if method_receiver is OptionType {
 		tc.record_value_error(.unknown_field, 'cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`', id)
 		tc.register_synth_type(id, builtin_void_type)
 		return
@@ -7739,7 +7740,6 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		tc.register_synth_type(id, smart_type)
 		return
 	}
-	method_receiver := unalias_and_unwrap_pointer_type(base_type)
 	if method_receiver is Map && unwrap_all_pointers(base_type) !is Alias
 		&& !tc.ident_is_call_callee_or_generic_base(id) {
 		method_name := 'map.${node.value}'
@@ -8722,7 +8722,7 @@ fn typeof_selector_type(field string) ?Type {
 }
 
 fn (tc &TypeChecker) builtin_selector_field_type(typ &Type, field string) ?Type {
-	if typ is OptionType || typ is ResultType {
+	if typ is ResultType {
 		return match field {
 			'ok' { builtin_bool_type }
 			'value' { unwrap_option_or_result(typ) }

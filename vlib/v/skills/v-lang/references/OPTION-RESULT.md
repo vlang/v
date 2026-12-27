@@ -19,6 +19,23 @@
 Prefer `!T` as the default. An option forces every caller to invent a meaning for
 `none`; a result at least makes them read the message.
 
+## Accessing the payload
+
+An option has no `.ok` or `.value` fields. Use a guard to access the payload.
+
+```v failcompile
+number := ?int(42)
+println(number.ok)
+println(number.value)
+```
+
+```v
+number := ?int(42)
+if value := number {
+	assert value == 42
+}
+```
+
 ## Taking the address of an option field
 
 `&token.letter` points to the whole option, even when it holds `none`. Use `*field` in a guard

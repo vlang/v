@@ -1,0 +1,11 @@
+type MaybeInt = ?int
+
+fn main() {
+	number := ?int(42)
+	println(number.ok)
+	println(number.value)
+	alias := ?MaybeInt(42)
+	println(alias.ok)
+	ptr := &number
+	println(ptr.value)
+}
