@@ -8,7 +8,7 @@ declaration. Methods, C declarations, and qualified functions in other modules c
 
 A constant needs a value or a declared type. A bare `const aa` is a parse error.
 
-A stray `)` at the start of a block is a parse error.
+A stray `)` at the start of a statement is a parse error.
 
 Parenthesized expressions may span lines, including a line break before the closing `)`.
 Line comments in a multiline condition preserve its grouping and any following `&&` or `||`.

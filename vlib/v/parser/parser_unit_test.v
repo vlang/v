@@ -832,14 +832,17 @@ fn test_unfinished_string_diagnostic() {
 	assert diags.any(it.message == 'unfinished string literal')
 }
 
-fn test_stray_closing_parenthesis_at_block_start() {
-	for source in ['fn main() { ).foo()\n println(1) }', 'fn main() { ) }'] {
+fn test_stray_closing_parenthesis_at_statement_start() {
+	for source in ['fn main() { ).foo()\n println(1) }', 'fn main() { ) }',
+		'fn main() { println(1)\n ).foo() }'] {
 		diags := parse_unit_errors(source)
 		assert diags.len == 1
 		assert diags[0].message == 'invalid expression: unexpected token `)`'
 	}
 	parse_unit_source('fn main() { println(\n 1\n ) }')
 	parse_unit_source('fn main() { x := sizeof(\n u64\n )\n println(x) }')
+	parse_unit_source('fn main() { x := typeof(\n 1\n ).name\n println(x) }')
+	parse_unit_source('fn main() { x := int(\n 1\n )\n println(x) }')
 }
 
 fn test_stray_closing_brace_at_file_scope() {
