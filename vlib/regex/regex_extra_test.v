@@ -235,3 +235,69 @@ fn test_escaped_dollar_matches_literal() ! {
 	mut anchored := regex.regex_opt(r'\$$')!
 	assert anchored.find_all_str(r'$x$') == [r'$']
 }
+
+fn test_recompile_clears_pattern_anchors_but_keeps_caller_flags() ! {
+	mut re := regex.new()
+	re.compile_opt(r'^a$')!
+	re.compile_opt('b')!
+	start, end := re.find('abc')
+	assert start == 1 && end == 2
+	re.flag = regex.f_ms | regex.f_ci
+	re.compile_opt(r'^a$')!
+	re.compile_opt('b')!
+	assert re.flag == regex.f_ms | regex.f_ci
+	assert re.matches_string('B')
+}
+
+fn test_recompile_resets_captures_and_token_state() ! {
+	mut re := regex.new()
+	re.compile_opt(r'(?P<old>[a])')!
+	assert re.matches_string('a')
+	re.compile_opt(r'(?P<new>[b])([c])')!
+	assert 'old' !in re.group_map
+	assert re.matches_string('bc')
+	assert re.get_group_by_name('bc', 'new') == 'b'
+	assert re.get_group_by_id('bc', 1) == 'c'
+	re.compile_opt('x')!
+	assert re.groups.len == 0
+	assert re.group_map.len == 0
+	assert re.matches_string('x')
+}
+
+fn test_unbalanced_nested_groups_report_compile_errors() {
+	for pattern in ['((a', '(((a', '('] {
+		if _ := regex.regex_opt(pattern) {
+			assert false, 'accepted ${pattern}'
+		} else {
+			assert err.code() == regex.err_group_not_balanced
+		}
+		_, code, _ := regex.regex_base(pattern)
+		assert code == regex.err_group_not_balanced
+	}
+}
+
+fn test_recompile_grows_pattern_storage() ! {
+	mut re := regex.new()
+	long := 'a'.repeat(300)
+	re.compile_opt(long)!
+	assert re.matches_string(long)
+	re.compile_opt('[ab]'.repeat(140))!
+	assert re.matches_string('b'.repeat(140))
+	mut short := regex.regex_opt('x')!
+	short.compile_opt('((ab))')!
+	assert short.matches_string('ab')
+}
+
+fn test_recompile_after_error_preserves_custom_nesting_limit() ! {
+	mut re := regex.new()
+	re.group_max_nested = 1
+	if _ := re.compile_opt('^(?P<old>(ab))' + 'x'.repeat(300)) {
+		assert false
+	} else {
+		assert err.code() == regex.err_groups_max_nested
+	}
+	re.compile_opt('(b)')!
+	assert re.group_map.len == 0
+	start, end := re.find('abc')
+	assert start == 1 && end == 2
+}
