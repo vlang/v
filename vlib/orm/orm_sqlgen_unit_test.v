@@ -391,6 +391,11 @@ fn test_orm_table_gen_references() {
 			attrs: [VAttribute{ name: 'primary' }]
 		},
 		TableField{
+			name:  'paid_id'
+			typ:   type_idx['int']
+			attrs: [VAttribute{ name: 'references' }]
+		},
+		TableField{
 			name:  'owner_id'
 			typ:   type_idx['int']
 			attrs: [VAttribute{ name: 'references' }]
@@ -410,6 +415,7 @@ fn test_orm_table_gen_references() {
 	]
 	sql := orm_table_gen(.sqlite, new_table('items', []), '"', false, 0, fields,
 		sqlgen_test_sql_from_v, false)!
+	assert sql.contains('"paid_id" INTEGER REFERENCES "paid"("id")'), sql
 	assert sql.contains('"owner_id" INTEGER REFERENCES "owner"("id")'), sql
 	assert sql.contains('"tag_id" INTEGER REFERENCES "tags"("code")'), sql
 }
@@ -506,7 +512,7 @@ fn test_orm_table_gen_unique_groups_and_indexes() {
 	assert !mysql.contains('CREATE INDEX')
 
 	pg := orm_table_gen(.pg, table, '"', false, 100, fields, sqlgen_test_sql_from_v, false)!
-	assert pg.contains('\nCREATE INDEX "idx_items" ON "items" ("tenant","code");'), pg
+	assert pg.contains('\nCREATE INDEX IF NOT EXISTS "idx_items" ON "items" ("tenant","code");'), pg
 }
 
 fn test_orm_table_gen_unique_default_length_and_comments() {
