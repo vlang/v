@@ -163,8 +163,9 @@ TOML documents by using a small and simple query syntax
 as argument to the `value()` function.
 
 Keys in map entries are denoted by `.` and array entries
-uses `[<int>]`. Quoted keys are also supported by using
-the delimiters `"` or `'`. Brackets inside quotes are part of the key.
+uses `[<int>]`, repeated for an array in an array: `matrix[1][0]`.
+Quoted keys are also supported by using the delimiters `"` or `'`.
+Brackets inside quotes are part of the key.
 For example, `doc.value('"list[0]"')` looks up the literal key `list[0]`,
 while `doc.value('list[0]')` selects the first item in `list`.
 

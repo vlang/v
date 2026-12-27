@@ -31,17 +31,26 @@ pub fn decode[T](toml_txt string) !T {
 	return typ
 }
 
+// field_value returns the value that the table `doc` has under `name`. The name of a field is
+// a key, as it is in `encode_struct`, and not a path.
+fn field_value(doc Any, name string) Any {
+	if doc is map[string]Any {
+		return doc[name] or { null }
+	}
+	return null
+}
+
 fn decode_struct[T](doc Any, mut typ T) {
 	$for field in T.fields {
 		mut field_name := field.name
 		mut skip := false
-		for attr in field.attrs {
-			if attr == 'skip' {
+		for attr in field.attributes {
+			if attr.name == 'skip' {
 				skip = true
 				break
 			}
-			if attr.starts_with('toml:') {
-				field_name = attr.all_after(':').trim_space()
+			if attr.name == 'toml' && attr.has_arg && attr.arg != '' {
+				field_name = attr.arg
 			}
 		}
 		$if field.is_embed && field.typ !is DateTime && field.typ !is Date && field.typ !is Time {
@@ -52,7 +61,7 @@ fn decode_struct[T](doc Any, mut typ T) {
 			// `Time` are TOML scalars, so they are decoded below like other fields.
 			if !skip {
 				mut embedded := typ.$(field.name)
-				value := doc.value(field_name)
+				value := field_value(doc, field_name)
 				if value is map[string]Any {
 					decode_struct(value, mut embedded)
 				} else {
@@ -61,7 +70,7 @@ fn decode_struct[T](doc Any, mut typ T) {
 				typ.$(field.name) = embedded
 			}
 		} $else {
-			value := doc.value(field_name)
+			value := field_value(doc, field_name)
 			// only set the field's value when value != null and !skip, else field got it's default value
 			if !skip && value != null {
 				$if field.typ is $option {
@@ -556,13 +565,13 @@ fn encode_struct[T](typ T) map[string]Any {
 	$for field in T.fields {
 		mut skip := false
 		mut field_name := field.name
-		for attr in field.attrs {
-			if attr == 'skip' {
+		for attr in field.attributes {
+			if attr.name == 'skip' {
 				skip = true
 				break
 			}
-			if attr.starts_with('toml:') {
-				field_name = attr.all_after(':').trim_space()
+			if attr.name == 'toml' && attr.has_arg && attr.arg != '' {
+				field_name = attr.arg
 			}
 		}
 		if !skip {
@@ -731,6 +740,13 @@ pub fn parse_text(text string) !Doc {
 	return parsed_doc(p.parse()!)
 }
 
+// PathStep is one step of a `value()` path: into an array when `index` is not negative,
+// and into a table by `key` otherwise.
+struct PathStep {
+	key   string
+	index int = -1
+}
+
 // parse_dotted_key converts `key` string to an array of strings.
 // parse_dotted_key preserves strings delimited by both `"` and `'`.
 pub fn parse_dotted_key(key string) ![]string {
@@ -756,9 +772,7 @@ fn parse_key_parts(key string) ![]KeyPart {
 			}
 			in_string = !in_string
 			if !in_string {
-				if buf != '' && buf != ' ' {
-					out << KeyPart{ name: buf, quoted: true }
-				}
+				out << KeyPart{ name: buf, quoted: true }
 				buf = ''
 				delim = ` `
 			}
@@ -785,19 +799,37 @@ fn parse_key_parts(key string) ![]KeyPart {
 	return out
 }
 
-// parse_array_key separates an unquoted array index from the key.
-fn parse_array_key(key KeyPart) (string, int) {
-	mut index := -1
-	mut k := key.name
-	if !key.quoted && k.contains('[') {
-		index = k.all_after('[').all_before(']').int()
-		if k.starts_with('[') {
-			k = '' // k.all_after(']')
-		} else {
-			k = k.all_before('[')
+// parse_value_path converts a `value()` path such as `a."b.c"[0][1]` to its steps.
+// Brackets inside of quotes belong to the key.
+fn parse_value_path(path string) ![]PathStep {
+	mut steps := []PathStep{}
+	for part in parse_key_parts(path)! {
+		if part.quoted {
+			steps << PathStep{
+				key: part.name
+			}
+			continue
+		}
+		key := part.name.all_before('[')
+		if key != '' {
+			steps << PathStep{
+				key: key
+			}
+		}
+		mut indexes := part.name[key.len..]
+		for indexes != '' {
+			end := indexes.index(']') or { return error('missing `]` in `${part.name}`') }
+			digits := indexes[1..end]
+			if indexes[0] != `[` || digits == '' || !digits.bytes().all(it.is_digit()) {
+				return error('invalid array index in `${part.name}`')
+			}
+			steps << PathStep{
+				index: strconv.atoi(digits)!
+			}
+			indexes = indexes[end + 1..]
 		}
 	}
-	return k, index
+	return steps
 }
 
 // decode decodes a TOML `string` into the target struct type `T`.
@@ -825,10 +857,10 @@ pub fn (d &Doc) reflect[T]() T {
 // `key` supports a small query syntax scheme:
 // Maps can be queried in "dotted" form e.g. `a.b.c`.
 // quoted keys are supported as `a."b.c"` or `a.'b.c'`.
-// Arrays can be queried with `a[0].b[1].[2]`.
+// Arrays can be queried with `a[0].b[1][2]`.
 pub fn (d &Doc) value(key string) Any {
-	key_split := parse_key_parts(key) or { return null }
-	return d.value_(d.ast.table, key_split)
+	path := parse_value_path(key) or { return null }
+	return d.value_(d.ast.table, path)
 }
 
 pub const null = Any(Null{})
@@ -836,52 +868,36 @@ pub const null = Any(Null{})
 // value_opt queries a value from the TOML document. Returns an error if the
 // key is not valid or there is no value for the key.
 pub fn (d &Doc) value_opt(key string) !Any {
-	key_split := parse_key_parts(key) or { return error('invalid dotted key') }
-	x := d.value_(d.ast.table, key_split)
+	path := parse_value_path(key) or { return error('invalid dotted key') }
+	x := d.value_(d.ast.table, path)
 	if x is Null {
 		return error('no value for key')
 	}
 	return x
 }
 
-// value_ returns the value found at `key` in the map `values` as `Any` type.
-fn (d &Doc) value_(value ast.Value, key []KeyPart) Any {
-	if key.len == 0 {
+// value_ returns the value found at `path` in `value` as `Any` type.
+fn (d &Doc) value_(value ast.Value, path []PathStep) Any {
+	if path.len == 0 {
 		return null
 	}
+	step := path[0]
 	mut ast_value := ast.Value(ast.Null{})
-	k, index := parse_array_key(key[0])
-
-	if k == '' {
+	if step.index >= 0 {
 		if value is []ast.Value {
-			ast_value = value[index] or { return null }
+			ast_value = value[step.index] or { return null }
 		} else {
 			return null
 		}
+	} else if value is map[string]ast.Value {
+		ast_value = value[step.key] or { return null }
+	} else {
+		return null
 	}
-
-	if value is map[string]ast.Value {
-		ast_value = value[k] or { return null }
-		if index > -1 {
-			if ast_value is []ast.Value {
-				ast_value = ast_value[index] or { return null }
-			} else {
-				return null
-			}
-		}
-	}
-
-	if key.len <= 1 {
+	if path.len == 1 {
 		return ast_to_any(ast_value)
 	}
-	match ast_value {
-		map[string]ast.Value, []ast.Value {
-			return d.value_(ast_value, key[1..])
-		}
-		else {
-			return null
-		}
-	}
+	return d.value_(ast_value, path[1..])
 }
 
 // ast_to_any converts `from` ast.Value to toml.Any value.

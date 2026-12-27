@@ -242,7 +242,7 @@ pub fn (a Any) default_to(value Any) Any {
 // `key` supports a small query syntax scheme:
 // Maps can be queried in "dotted" form e.g. `a.b.c`.
 // quoted keys are supported as `a."b.c"` or `a.'b.c'`.
-// Arrays can be queried with `a[0].b[1].[2]`.
+// Arrays can be queried with `a[0].b[1][2]`.
 pub fn (m map[string]Any) value(key string) Any {
 	return Any(m).value(key)
 }
@@ -304,7 +304,7 @@ pub fn (m map[string]Any) to_inline_toml() string {
 
 // value queries a value from the array.
 // `key` supports a small query syntax scheme:
-// The array can be queried with `[0].b[1].[2]`.
+// The array can be queried with `[0].b[1][2]`.
 // Maps can be queried in "dotted" form e.g. `a.b.c`.
 // quoted keys are supported as `a."b.c"` or `a.'b.c'`.
 pub fn (a []Any) value(key string) Any {
@@ -336,58 +336,45 @@ pub fn (a []Any) to_toml() string {
 // `key` supports a small query syntax scheme:
 // Maps can be queried in "dotted" form e.g. `a.b.c`.
 // quoted keys are supported as `a."b.c"` or `a.'b.c'`.
-// Arrays can be queried with `a[0].b[1].[2]`.
+// Arrays can be queried with `a[0].b[1][2]`.
 pub fn (a Any) value(key string) Any {
-	key_split := parse_key_parts(key) or { return null }
-	return a.value_(a, key_split)
+	path := parse_value_path(key) or { return null }
+	return a.value_(a, path)
 }
 
 // value_opt queries a value from the current element's tree. Returns an error
 // if the key is not valid or there is no value for the key.
 pub fn (a Any) value_opt(key string) !Any {
-	key_split := parse_key_parts(key) or { return error('invalid dotted key') }
-	x := a.value_(a, key_split)
+	path := parse_value_path(key) or { return error('invalid dotted key') }
+	x := a.value_(a, path)
 	if x is Null {
 		return error('no value for key')
 	}
 	return x
 }
 
-// value_ returns the `Any` value found at `key`.
-fn (a Any) value_(value Any, key []KeyPart) Any {
-	if key.len == 0 {
+// value_ returns the `Any` value found at `path` in `value`.
+fn (a Any) value_(value Any, path []PathStep) Any {
+	if path.len == 0 {
 		return null
 	}
+	step := path[0]
 	mut any_value := null
-	k, index := parse_array_key(key[0])
-	if k == '' {
+	if step.index >= 0 {
 		if value is []Any {
-			any_value = value[index] or { return null }
+			any_value = value[step.index] or { return null }
 		} else {
 			return null
 		}
+	} else if value is map[string]Any {
+		any_value = value[step.key] or { return null }
+	} else {
+		return null
 	}
-	if value is map[string]Any {
-		any_value = value[k] or { return null }
-		if index > -1 {
-			if any_value is []Any {
-				any_value = any_value[index] or { return null }
-			} else {
-				return null
-			}
-		}
-	}
-	if key.len <= 1 {
+	if path.len == 1 {
 		return any_value
 	}
-	match any_value {
-		map[string]Any, []Any {
-			return a.value_(any_value, key[1..])
-		}
-		else {
-			return null
-		}
-	}
+	return a.value_(any_value, path[1..])
 }
 
 // reflect returns `T` with `T.<field>`'s value set to the
