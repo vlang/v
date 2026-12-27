@@ -24,6 +24,9 @@ v doc -os cross mymod/         # include platform-specific declarations
 Use `-o -` to send Markdown or JSON to standard output. Give HTML a directory
 to keep the module pages and search index together. Use `-m` on a parent directory
 to document its modules together.
+With `-m -f json -o -`, stdout contains an array of modules. For a single module,
+`-o api.html` writes that file and places assets beside it. Keep `.vdoc-assets`
+to refresh generated CSS and JavaScript while preserving local edits.
 
 ```sh
 v doc -f md -o - math
