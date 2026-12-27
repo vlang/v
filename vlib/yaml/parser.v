@@ -219,7 +219,7 @@ fn (mut p Parser) parse_node(indent int) !Any {
 		return null
 	}
 	content := p.current_content()!
-	if content.starts_with('-') && (content.len == 1 || content[1] == ` `) {
+	if is_sequence_entry(content) {
 		p.depth = increment_nesting_depth(p.depth)!
 		defer {
 			p.depth--
@@ -285,7 +285,7 @@ fn (mut p Parser) gather_plain_continuation(initial string, base_indent int) str
 		if line_indent < base_indent {
 			break
 		}
-		if trimmed.starts_with('- ') || trimmed == '-' {
+		if base_indent == 0 && is_sequence_entry(trimmed) {
 			break
 		}
 		if split_mapping_entry(trimmed).ok {
@@ -324,11 +324,12 @@ fn (mut p Parser) parse_mapping(indent int) !Any {
 		if !entry.ok {
 			return error('yaml: expected a mapping entry on line ${p.idx + 1}')
 		}
-		if entry.key in result {
-			return error("yaml: duplicate mapping key '${entry.key}' on line ${p.idx + 1}")
+		key := p.mapping_key(entry)!
+		if key in result {
+			return error("yaml: duplicate mapping key '${key}' on line ${p.idx + 1}")
 		}
 		p.idx++
-		result[entry.key] = p.parse_mapping_value(entry.rest, indent)!
+		result[key] = p.parse_mapping_value(entry.rest, indent)!
 	}
 	return Any(result)
 }
@@ -358,9 +359,14 @@ fn (mut p Parser) parse_mapping_value(rest_in string, indent int) !Any {
 		quoted := p.gather_quoted_continuation(d.rest)!
 		parse_scalar(quoted)!
 	} else {
-		parse_scalar(d.rest)!
+		if split_mapping_entry(d.rest).ok { return error('yaml: nested mapping on the same line') }
+		parse_scalar(p.gather_plain_continuation(d.rest, indent + 1))!
 	}
 	return p.register_anchor(d.anchor, value)
+}
+
+fn is_sequence_entry(s string) bool {
+	return s.starts_with('-') && (s.len == 1 || s[1] in [` `, `\t`])
 }
 
 fn (mut p Parser) parse_sequence(indent int) !Any {
@@ -378,11 +384,11 @@ fn (mut p Parser) parse_sequence(indent int) !Any {
 			return error('yaml: unexpected indentation on line ${p.idx + 1}')
 		}
 		content := p.current_content()!
-		if !content.starts_with('-') || (content.len > 1 && content[1] != ` `) {
+		if !is_sequence_entry(content) {
 			break
 		}
 		rest := if content.len == 1 { '' } else { content[1..].trim_space() }
-		if rest == '-' || rest.starts_with('- ') {
+		if is_sequence_entry(rest) {
 			// `- - a` is a compact nested sequence: it starts at the column of the
 			// inner `-`, which is where its next entries line up. Blank out the
 			// outer `-` and parse the line again from that column.
@@ -423,7 +429,7 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 			}
 			mut result := map[string]Any{}
 			child_indent := indent + 2
-			result[entry.key] = p.parse_mapping_value(entry.rest, child_indent)!
+			result[p.mapping_key(entry)!] = p.parse_mapping_value(entry.rest, child_indent)!
 			for p.idx < p.lines.len {
 				p.skip_trivia(false)
 				if p.idx >= p.lines.len || p.at_document_boundary(p.idx) {
@@ -441,18 +447,19 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 				if !next_entry.ok {
 					break
 				}
-				if next_entry.key in result {
-					return error("yaml: duplicate mapping key '${next_entry.key}' on line ${p.idx + 1}")
+				key := p.mapping_key(next_entry)!
+				if key in result {
+					return error("yaml: duplicate mapping key '${key}' on line ${p.idx + 1}")
 				}
 				p.idx++
-				result[next_entry.key] = p.parse_mapping_value(next_entry.rest, child_indent)!
+				result[key] = p.parse_mapping_value(next_entry.rest, child_indent)!
 			}
 			Any(result)
 		} else if d.rest.len > 0 && (d.rest[0] == `"` || d.rest[0] == `'`) {
 			quoted := p.gather_quoted_continuation(d.rest)!
 			parse_scalar(quoted)!
 		} else {
-			parse_scalar(d.rest)!
+			parse_scalar(p.gather_plain_continuation(d.rest, indent + 1))!
 		}
 	}
 	return p.register_anchor(d.anchor, value)
@@ -691,7 +698,7 @@ fn (p &Parser) peek_next_is_sequence_entry() bool {
 			i++
 			continue
 		}
-		return trimmed == '-' || trimmed.starts_with('- ')
+		return is_sequence_entry(trimmed)
 	}
 	return false
 }
@@ -718,12 +725,23 @@ fn (p &Parser) line_indent(index int) !int {
 }
 
 struct MappingEntry {
-	key  string
-	rest string
-	ok   bool
+	key   string
+	alias string
+	rest  string
+	ok    bool
+}
+
+fn (mut p Parser) mapping_key(entry MappingEntry) !string {
+	if entry.alias == '' { return entry.key }
+	value := p.resolve_alias(entry.alias)!
+	if value is []Any || value is map[string]Any {
+		return error('yaml: expected a scalar mapping key')
+	}
+	return value.string()
 }
 
 fn split_mapping_entry(content string) MappingEntry {
+	plain := content.len > 0 && content[0] !in [`"`, `'`, `{`, `[`, `&`, `!`]
 	mut in_single := false
 	mut in_double := false
 	mut escape := false
@@ -732,6 +750,10 @@ fn split_mapping_entry(content string) MappingEntry {
 	mut i := 0
 	for i < content.len {
 		ch := content[i]
+		if plain && ch != `:` {
+			i++
+			continue
+		}
 		if in_double {
 			if escape {
 				escape = false
@@ -785,13 +807,14 @@ fn split_mapping_entry(content string) MappingEntry {
 						return MappingEntry{}
 					}
 					return MappingEntry{
-						key:  parse_key(key_text) or { return MappingEntry{} }
-						rest: if i + 1 < content.len {
+						alias: extract_decorators(key_text).alias
+						key:   parse_key(key_text) or { return MappingEntry{} }
+						rest:  if i + 1 < content.len {
 							content[i + 1..].trim_space()
 						} else {
 							''
 						}
-						ok:   true
+						ok:    true
 					}
 				}
 			}
