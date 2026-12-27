@@ -75,6 +75,7 @@ fn main() {
 	args := os.args[1..]
 	// dump(args)
 	mut fp := flag.new_flag_parser(args)
+	fp.stop_on_first_non_flag('--timeout', '-t', '--delay', '-d', '--retries', '-r')
 	fp.application('v retry')
 	fp.version('0.0.1')
 	fp.description('Run the command CMD in a loop, until it succeeds, or until a predetermined amount of seconds pass.')
