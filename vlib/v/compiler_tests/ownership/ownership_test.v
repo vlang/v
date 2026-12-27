@@ -5738,31 +5738,41 @@ fn main() {
 	assert run.exit_code == 0, run.output
 }
 
-fn run_append_source_programs(programs map[string]string, flags []string) {
-	names := programs.keys()
-	builds := parallel.amap(names, fn [programs, flags] (name string) os.Result {
-		return run_ownership_check_with_flags(ownership_compiler, name, programs[name], flags)
-	}, workers: 2)
-	for i, name in names {
-		build := builds[i]
-		assert build.exit_code == 0, '${name}: ${build.output}'
-		binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
-		run := os.exec([binary])
-		assert run.exit_code == 0, '${name}: ${run.output}'
+const append_variants = {
+	'spread': '...values'
+	'plain':  'values'
+}
+
+// Share the type definitions but run each append variant in its own process.
+fn run_append_source_programs(name string, flag string, code string) {
+	build := run_ownership_check_with_flags(ownership_compiler, name, code + r'
+fn main() {
+	match arguments()[1] {
+		"plain" { plain() }
+		"spread" { spread() }
+		else { panic("unknown append variant") }
+	}
+}
+', [flag, '-gc', 'none'])
+	assert build.exit_code == 0, build.output
+	binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	for variant in append_variants.keys() {
+		run := os.exec([binary, variant])
+		assert run.exit_code == 0, '${name} ${variant}: ${run.output}'
 	}
 }
 
 fn test_ownership_append_keeps_source_with_tracked_elements() {
 	// Elements tracked one by one are moved individually, so the append must not
 	// also empty the source array: its length stays observable.
-	mut programs := map[string]string{}
-	for op in ['...values', 'values'] {
-		code := '
+	mut code := '
 struct Item {
 	name string
 }
-
-fn strings() {
+'
+	for variant, op in append_variants {
+		code += '
+fn strings_${variant}() {
 	values := ["a".repeat(2), "b".repeat(2)]
 	mut params := []string{}
 	params << ${op}
@@ -5770,7 +5780,7 @@ fn strings() {
 	assert values.len == 2
 }
 
-fn items() {
+fn items_${variant}() {
 	values := [Item{"a".repeat(2)}, Item{"b".repeat(2)}]
 	mut params := []Item{}
 	params << ${op}
@@ -5779,31 +5789,25 @@ fn items() {
 	assert values.len == 2
 }
 
-fn main() {
-	strings()
-	items()
+fn ${variant}() {
+	strings_${variant}()
+	items_${variant}()
 }
 '
-		name := if op == 'values' {
-			'append_tracked_source_plain'
-		} else {
-			'append_tracked_source_spread'
-		}
-		programs[name] = code
 	}
-	run_append_source_programs(programs, ['-ownership', '-gc', 'none'])
+	run_append_source_programs('append_tracked_source', '-ownership', code)
 }
 
 fn test_autofree_append_interface_values_keeps_source_readable() {
 	// -autofree keeps V aliasing semantics: appending interface values, which
 	// have no default clone, must leave the source readable and must not
 	// release the shared boxed payloads twice.
-	mut programs := map[string]string{}
-	for op in ['...values', 'values'] {
-		code := '
+	mut code := '
 interface Value {}
-
-fn f() {
+'
+	for variant, op in append_variants {
+		code += '
+fn ${variant}() {
 	values := [Value("IT"), Value("US")]
 	mut params := []Value{}
 	params << ${op}
@@ -5811,19 +5815,9 @@ fn f() {
 	assert "\${values}" == "[Value(\'IT\'), Value(\'US\')]"
 	assert "\${params}" == "[Value(\'IT\'), Value(\'US\')]"
 }
-
-fn main() {
-	f()
-}
 '
-		name := if op == 'values' {
-			'autofree_append_interface_plain'
-		} else {
-			'autofree_append_interface_spread'
-		}
-		programs[name] = code
 	}
-	run_append_source_programs(programs, ['-autofree', '-gc', 'none'])
+	run_append_source_programs('autofree_append_interface', '-autofree', code)
 }
 
 fn test_ownership_accepts_params_struct_aggregate_fields() {
