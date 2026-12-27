@@ -779,6 +779,8 @@ first and last matching indices and the `-1` result for a missing entry.
 Indexing, `first()` and `last()` expose the stored fields, including `tag` even
 though `Key.==` ignores it. Loop variables keep these fields when iterating
 over a local array, an inline literal or a checked slice as shown below.
+An immutable local holding a slice of a fixed array keeps the copied fields.
+Search indices start at zero in the slice.
 
 ```v compile
 module main
@@ -836,6 +838,11 @@ fn main() {
 	for entry in fixed[1..] {
 		assert entry.key.tag == 3
 	}
+
+	part := fixed[1..]
+	assert part.first().key.tag == 3
+	assert part.index(b) == 0
+	assert part[0].key.tag == 3
 }
 ```
 

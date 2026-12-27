@@ -864,6 +864,153 @@ fn found(a Point, b Point, c Point) {
 	}
 }
 
+fn test_saved_struct_slices() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+mut:
+	x int
+}
+fn saved(a Item, b Item, lo int, hi int) {
+	items := [a, b, a, b]!
+	part := items[1..3]
+	assert part.first() == b
+	assert part.last() == a
+	assert part.index(b) == 0
+	assert part.last_index(a) == 1
+	empty := items[1..1]
+	assert a !in empty
+	assert empty.last_index(b) == -1
+	if lo < 0 || hi < lo || hi > items.len { return }
+	view := items[lo..hi]
+	if lo == hi {
+		assert a !in view
+		assert view.index(a) == -1
+		return
+	}
+	assert view.first() == items[lo]
+	assert view.last() == items[hi-1]
+	for j, item in view { assert item == items[lo+j] }
+	assert view.index(items[lo]) == 0
+	assert view.last_index(items[hi-1]) == view.len-1
+}
+fn copy() {
+	items := [Item{1}, Item{2}, Item{3}]!
+	mut start := 1
+	part := items[start..]
+	start = 0
+	unsafe { items[1].x = 4 }
+	assert part[start].x == 2
+	assert part.last().x == 3
+}'
+	for bits in [32, 64] {
+		program := generate_partial('saved.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.any(it.function_name == 'copy')
+		assert program.obligations.any(it.function_name == 'saved')
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_struct_slice_search_only_compares_visited_elements() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	x int
+}
+fn (a Item) == (b Item) bool { return 6 / a.x == b.x }
+fn visited(start int) {
+	if start < 1 || start > 2 { return }
+	items := [Item{0}, Item{2}, Item{2}, Item{0}]!
+	part := items[start..3]
+	assert Item{3} in part
+	assert part.index(Item{3}) == 0
+	assert part.last_index(Item{3}) == part.len-1
+	tail := items[start..]
+	assert tail.index(Item{3}) == 0
+	head := items[..start+1]
+	assert head.last_index(Item{3}) == start
+}
+fn all(start int) {
+	if start < 0 || start > 2 { return }
+	items := [Item{2}, Item{0}, Item{3}]!
+	part := items[start..]
+	_ = part.contains(Item{3})
+}'
+	for bits in [32, 64] {
+		program := generate_partial('visits.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 5
+		mut failures := []string{}
+		for goal in program.obligations {
+			if goal.function_name !in ['visited', 'all'] { continue }
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved { failures << goal.function_name }
+		}
+		assert failures == ['all'], failures.str()
+	}
+}
+
+fn test_saved_struct_slices_reject_unsafe_reads() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+mut:
+	x int
+}
+fn bounds(i int) {
+	items := [Item{1}, Item{2}]!
+	part := items[i..]
+	_ = part.first()
+}
+fn empty() {
+	items := [Item{1}, Item{2}]!
+	part := items[1..1]
+	_ = part.last()
+}
+fn escaped() {
+	items := [Item{1}, Item{2}]!
+	part := items[1..]
+	mut other := unsafe { part }
+	other[0].x = 3
+	assert part[0].x == 2
+}
+fn wrong() {
+	items := [Item{1}, Item{0}]!
+	part := items[1..]
+	assert part[0].x == 1
+}
+fn zero() {
+	items := [Item{1}, Item{0}]!
+	part := items[1..]
+	_ = 6 / part.first().x
+}
+fn past() {
+	items := [Item{1}, Item{0}]!
+	part := items[1..]
+	_ = part[1]
+}
+fn stale() {
+	items := [Item{1}, Item{2}]!
+	part := items[1..]
+	unsafe { part[0].x = 3 }
+	assert part[0].x == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('unsafe_slices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved { failures << goal.function_name }
+		}
+		failures.sort()
+		assert failures == ['bounds', 'bounds', 'bounds', 'empty', 'escaped', 'past', 'stale',
+			'wrong', 'zero'], failures.str()
+	}
+}
+
 fn test_local_struct_array_read_counterexamples() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Point {

@@ -199,7 +199,7 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 }
 
 fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
-	if node.value == 'range' { return g.string_slice(node, mut state) }
+	if node.value == 'range' { return g.string_slice(node, '', mut state) }
 	if !g.in_contract && g.constant_stack.len == 0 && node.children_count > 0
 		&& g.a.child_node(node, 0).kind == .ident
 		&& g.a.child_node(node, 0).value !in state.bindings && g.is_function_name(node) {
@@ -273,28 +273,42 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	return g.read_element(node, current, index_bits)
 }
 
+struct RecordArray {
+	items []Value
+	// For an empty or symbolic slice, retain the source and the captured
+	// offset. Otherwise items contains exactly the selected elements.
+	start  string
+	length string
+}
+
 // Only use snapshots of immutable local arrays whose storage has not escaped.
 // An opaque element write can preserve the length and buffer identity.
-fn (g &Generator) local_records(owner &flat.Node, state State) ?[]Value {
+fn (g &Generator) local_records(owner &flat.Node, state State) ?RecordArray {
 	if owner.kind != .ident || owner.children_count != 0 { return none }
 	return g.bound_records(owner.value, state)
 }
 
-fn (g &Generator) bound_records(name string, state State) ?[]Value {
+fn (g &Generator) bound_records(name string, state State) ?RecordArray {
 	if g.record_arrays.len == 0 || g.escaped[name] { return none }
 	binding := state.bindings[name] or { return none }
 	array := binding.value
 	if binding.is_mut || array.typ != .array || array.alias_name != '' || g.escaped_terms[array.term] {
 		return none
 	}
-	items := g.record_arrays['${name} ${array.term}'] or { return none }
-	if constant_length(array.length) != items.len { return none }
-	return items
+	records := g.record_arrays['${name} ${array.term}'] or { return none }
+	if records.start == '' {
+		if constant_length(array.length) != records.items.len { return none }
+	} else if array.length != records.length {
+		return none
+	}
+	return records
 }
 
 // The checked index selects exactly one element. Use the same condition
 // for all fields, including nested records, strings and fixed arrays.
-fn (mut g Generator) indexed_record(items []Value, index string) Value {
+fn (mut g Generator) indexed_record(records RecordArray, offset string) Value {
+	items := records.items
+	index := if records.start == '' { offset } else { '(bvadd ${records.start} ${offset})' }
 	position := constant_length(index)
 	if position >= 0 && position < items.len { return items[position] }
 	mut result := items[0]
@@ -470,7 +484,7 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mu
 				array := g.unmodeled_array_literal_from(node, fixed, []flat.NodeId{}, false, mut state)!
 				if writes == g.memory_writes && values.all(it.typ == .record
 					&& it.interface_name == '' && it.record_name == value.record_name) {
-					g.record_arrays['${local} ${array.term}'] = values
+					g.record_arrays['${local} ${array.term}'] = RecordArray{ items: values }
 				}
 				return array
 			}
@@ -795,7 +809,7 @@ fn (g &Generator) array_shape(node &flat.Node, name string) !(Scalar, int) {
 // low bound (`empty` when left out) and the optional high bound. The result is
 // a fresh string reading the same bytes; strings are immutable, so sharing them
 // is unobservable. Array slices use array_view.
-fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
+fn (mut g Generator) string_slice(node &flat.Node, local string, mut state State) !Value {
 	if node.children_count !in [2, 3] || (node.op != .none && (g.in_contract
 		|| g.constant_stack.len > 0)) {
 		return g.failure(node, 'unsupported slice expression')
@@ -804,9 +818,9 @@ fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
 	if (node.op != .none || value.typ == .opaque) && !g.in_contract && g.constant_stack.len == 0 {
 		return g.unmodeled_slice(node, value, mut state)
 	}
-	if value.typ == .array { return g.array_view(node, value, mut state) }
+	if value.typ == .array { return g.array_view(node, value, local, mut state) }
 	if value.typ != .text { return g.failure(node, 'slicing requires an array or a string') }
-	start, length, known := g.slice_range(node, value, mut state)!
+	start, length, known, _ := g.slice_range(node, value, mut state)!
 	return g.string_slice_value(node, value, start, length, known)
 }
 
@@ -898,21 +912,41 @@ fn (mut g Generator) constrain_copied_element(term string, index string) {
 
 // array_view models a checked slice. Fixed arrays copy the selected elements.
 // Dynamic arrays share a buffer, so writes can invalidate every view.
-fn (mut g Generator) array_view(node &flat.Node, value Value, mut state State) !Value {
+fn (mut g Generator) array_view(node &flat.Node, value Value, local string, mut state State) !Value {
 	if g.in_contract || g.constant_stack.len > 0 {
 		return g.failure(node, 'array slices share their buffer and are not supported here')
 	}
 	writes := g.memory_writes
-	start, length, known := g.slice_range(node, value, mut state)!
-	if value.fixed_length >= 0 && value.element_type != .opaque && writes == g.memory_writes
-		&& !g.a.children_of(node)[1..].any(g.may_write(it)) {
+	start, length, known, low := g.slice_range(node, value, mut state)!
+	stable := value.fixed_length >= 0 && writes == g.memory_writes
+		&& !g.a.children_of(node)[1..].any(g.may_write(it))
+	records := if stable && local != '' && value.element_type == .opaque {
+		g.local_records(g.a.child_node(node, 0), state) or { RecordArray{} }
+	} else {
+		RecordArray{}
+	}
+	if stable && (value.element_type != .opaque || records.items.len > 0) {
 		term := g.fresh_array(value.element_type)
 		count := if known >= 0 { '(_ bv${known} ${g.word_bits})' } else { length }
-		g.array_copies[term] = ArrayCopy{
-			base:   term
-			source: value.term
-			start:  start
-			length: count
+		if value.element_type != .opaque {
+			g.array_copies[term] = ArrayCopy{
+				base:   term
+				source: value.term
+				start:  start
+				length: count
+			}
+		} else if known <= 0 {
+			g.record_arrays['${local} ${term}'] = RecordArray{
+				items:  records.items
+				start:  start
+				length: count
+			}
+		} else if low >= 0 && low <= records.items.len - known {
+			// Invalid bounds must yield a counterexample without indexing
+			// outside the verifier's own snapshot.
+			g.record_arrays['${local} ${term}'] = RecordArray{
+				items: records.items[low..low + known]
+			}
 		}
 		return Value{
 			...value
@@ -939,8 +973,8 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, mut state State) !
 }
 
 // slice_range checks the bounds of `value[low..high]` and returns the start and
-// length as `int` terms and the known element count (-1 if unknown).
-fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) !(string, string, int) {
+// length as `int` terms, then the known count and lower bound (-1 if unknown).
+fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) !(string, string, int, int) {
 	length64 := g.resize(value.length, .integer, .unsigned64)
 	active := g.can_change(g.a.child(node, 1))
 		|| (node.children_count == 3 && g.can_change(g.a.child(node, 2)))
@@ -977,7 +1011,7 @@ fn (mut g Generator) slice_range(node &flat.Node, value Value, mut state State) 
 	start := g.resize(low, .unsigned64, .integer)
 	length := g.resize('(bvsub ${high} ${low})', .unsigned64, .integer)
 	known := if known_low >= 0 && known_high >= known_low { known_high - known_low } else { -1 }
-	return start, length, known
+	return start, length, known, known_low
 }
 
 // Keep the known value alongside the unsigned term so a bound is evaluated

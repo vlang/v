@@ -191,7 +191,7 @@ struct SliceLoop {
 	term    string
 	start   string
 	source  Value
-	records []Value
+	records RecordArray
 }
 
 fn (mut g Generator) selected_iterable(id flat.NodeId, mut state State) !Value {
@@ -335,7 +335,7 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			return
 		}
 		writes := g.memory_writes
-		offset, length, known := g.slice_range(owner, source, mut state)!
+		offset, length, known, _ := g.slice_range(owner, source, mut state)!
 		if g.memory_writes != writes {
 			return g.failure(owner, 'a slice bound of a loop must not write memory')
 		}
@@ -357,7 +357,7 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 			term:    slice.term
 			start:   offset
 			source:  source
-			records: g.local_records(g.a.child_node(owner, 0), state) or { []Value{} }
+			records: g.local_records(g.a.child_node(owner, 0), state) or { RecordArray{} }
 		}
 		defer { g.loop_slice = saved }
 		// Only a dynamic array shares its buffer. If the loop can write
@@ -540,7 +540,7 @@ fn (mut g Generator) try_readonly_iteration(node &flat.Node, key string, value_i
 // from literals of other loops, including nested ones.
 const loop_literal_owner = '@loop'
 
-fn (g &Generator) iteration_records(array Value, state State) ?[]Value {
+fn (g &Generator) iteration_records(array Value, state State) ?RecordArray {
 	if array.typ != .array || array.element_type != .opaque || g.record_arrays.len == 0 {
 		return none
 	}
@@ -564,7 +564,9 @@ fn (mut g Generator) iterate_array(node &flat.Node, key string, value_id flat.No
 	}
 	mut count := array.fixed_length
 	if count < 0 {
-		if items := g.iteration_records(array, state) { count = items.len }
+		if records := g.iteration_records(array, state) {
+			if records.start == '' { count = records.items.len }
+		}
 	}
 	if count >= 0 {
 		g.literal_iterations(node, index_name, element_name, array, body, 0, i64(count), mut state)!
@@ -616,8 +618,10 @@ fn (mut g Generator) symbolic_iterations(node &flat.Node, key string, element st
 	// A choice of short sequences need only expand up to the longest arm.
 	// The final guard still proves that the expansion covers every iteration.
 	// A checked slice cannot visit more elements than its source.
-	bound := if array.term == g.loop_slice.term && g.loop_slice.records.len > 0 {
-		g.loop_slice.records.len
+	bound := if array.term == g.loop_slice.term && g.loop_slice.records.items.len > 0 {
+		g.loop_slice.records.items.len
+	} else if records := g.iteration_records(array, state) {
+		records.items.len
 	} else {
 		g.sequence_bound(array)
 	}
@@ -720,7 +724,7 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 		}
 		value := if is_slice && g.loop_slice.source.typ == .array {
 			position := '(bvadd ${g.loop_slice.start} ${index})'
-			if g.loop_slice.records.len > 0 {
+			if g.loop_slice.records.items.len > 0 {
 				g.indexed_record(g.loop_slice.records, position)
 			} else {
 				g.read_element(node, g.loop_slice.source, position)

@@ -1416,18 +1416,19 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, me
 		nonempty := '(bvugt ${value.length} ${g.zero_term(.integer)})'
 		g.safety(node, 'array is not empty', nonempty, mut state)
 		state.path = g.path_and(state.path, nonempty)
-		if items := g.local_records(receiver, state) {
+		index := if method == 'first' {
+			g.zero_term(.integer)
+		} else {
+			'(bvsub ${value.length} (_ bv1 ${g.word_bits}))'
+		}
+		if records := g.local_records(receiver, state) {
 			if !g.array_overrides_method(method) {
-				return if method == 'first' { items[0] } else { items.last() }
+				if records.start != '' { return g.indexed_record(records, index) }
+				return if method == 'first' { records.items[0] } else { records.items.last() }
 			}
 		}
 		// Keep the abstract call for elements whose copy can run user code.
 		if value.element_type != .opaque || element_type_name(value.type_name) == 'string' {
-			index := if method == 'first' {
-				g.zero_term(.integer)
-			} else {
-				'(bvsub ${value.length} (_ bv1 ${g.word_bits}))'
-			}
 			return g.read_element(node, value, index)
 		}
 	}
