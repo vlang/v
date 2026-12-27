@@ -899,6 +899,10 @@ A fixed array slice has a dynamic array type. In the example below,
 `fixed[1..].reverse()` uses the built-in method on `[]Entry`, while
 `drafts[..].clone()` calls the custom method on `[]Draft`.
 
+In `items.reverse().clone()`, the custom `reverse()` on `[]Draft` returns
+`[]Entry`, so the second call uses the built-in `clone()` on `[]Entry`.
+Guard the final read because the custom method can change the length.
+
 When an initializer changes a local, the verifier can still prove the length
 of a built-in copy without relying on the field values. For a spread of a
 struct array parameter, bound the input length so that the total fits in an `int`.
@@ -947,6 +951,8 @@ fn empty_slice(entries []Entry, i int) {
 
 fn main() {
 	entries := [Entry{1}, Draft{2}]
+	chained := entries.clone().reverse()
+	assert chained.first().id == 2
 	back := entries.reverse()
 	assert back[0].id == 2
 	cloned := entries.clone()
@@ -982,6 +988,10 @@ fn main() {
 	assert reversed.len == 2
 
 	items := [Draft{1}, Entry{2}]
+	result := items.reverse().clone()
+	if result.len > 0 {
+		_ = result.first()
+	}
 	part := items.reverse()
 	if part.len > 0 {
 		_ = part[0]
