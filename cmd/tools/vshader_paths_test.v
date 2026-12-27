@@ -59,3 +59,19 @@ fn test_shader_directory_preserves_nested_headers() {
 		assert os.read_file(os.join_path(dir, name, 'quad.h'))! == '@program ${name} vs fs'
 	}
 }
+
+fn test_shader_resolves_symlink_before_parent_directory() {
+	$if windows {
+		return
+	}
+	assets := os.join_path(root, 'assets')
+	sub := os.join_path(assets, 'sub')
+	os.mkdir_all(sub)!
+	os.symlink(sub, os.join_path(root, 'link'))!
+	os.write_file(os.join_path(root, 'quad.glsl'), '@program sibling vs fs')!
+	os.write_file(os.join_path(assets, 'quad.glsl'), '@program target vs fs')!
+	res := shader('link/../quad.glsl')
+	assert res.exit_code == 0, res.output
+	assert !os.exists(os.join_path(root, 'quad.h'))
+	assert os.read_file(os.join_path(assets, 'quad.h'))! == '@program target vs fs'
+}

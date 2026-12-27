@@ -135,19 +135,25 @@ fn validate_shader_file(shader_file string) ! {
 
 // compile_shaders compiles a single shader or all .glsl files under a directory.
 fn compile_shaders(opt &Options, input_path string) ! {
-	path := os.abs_path(input_path)
 	mut shader_files := []string{}
-	if os.is_file(path) {
-		if os.file_ext(path) == '.glsl' {
-			shader_files << path
+	if os.is_file(input_path) {
+		if os.file_ext(input_path) == '.glsl' {
+			// Resolve directory symlinks before handling .., but keep the shader's own name.
+			name := os.file_name(input_path)
+			parent := if name.len == input_path.len {
+				'.'
+			} else {
+				input_path[..input_path.len - name.len]
+			}
+			shader_files << os.join_path(os.real_path(parent), name)
 		}
 	} else {
-		collect(path.clone(), mut shader_files)
+		collect(os.real_path(input_path), mut shader_files)
 	}
 
 	if shader_files.len == 0 {
 		if opt.verbose {
-			eprintln('${tool_name} found no shader files to compile for "${path}"')
+			eprintln('${tool_name} found no shader files to compile for "${input_path}"')
 		}
 		return
 	}
