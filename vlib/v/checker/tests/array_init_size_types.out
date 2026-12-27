@@ -1,0 +1,33 @@
+vlib/v/checker/tests/array_init_size_types.vv:2:17: error: array len must be an integer, got `string`
+    1 | fn main() {
+    2 |     _ = []int{len: 'x'}
+      |                    ~~~
+    3 |     _ = []int{cap: 'x'}
+    4 |     _ = []int{len: 2.5}
+vlib/v/checker/tests/array_init_size_types.vv:3:17: error: array cap must be an integer, got `string`
+    1 | fn main() {
+    2 |     _ = []int{len: 'x'}
+    3 |     _ = []int{cap: 'x'}
+      |                    ~~~
+    4 |     _ = []int{len: 2.5}
+    5 |     _ = []int{len: true}
+vlib/v/checker/tests/array_init_size_types.vv:4:17: error: array len must be an integer, got `f64`
+    2 |     _ = []int{len: 'x'}
+    3 |     _ = []int{cap: 'x'}
+    4 |     _ = []int{len: 2.5}
+      |                    ~~~
+    5 |     _ = []int{len: true}
+    6 |     text := ?string('x')
+vlib/v/checker/tests/array_init_size_types.vv:5:17: error: array len must be an integer, got `bool`
+    3 |     _ = []int{cap: 'x'}
+    4 |     _ = []int{len: 2.5}
+    5 |     _ = []int{len: true}
+      |                    ~~~~
+    6 |     text := ?string('x')
+    7 |     _ = []int{cap: text or { 'x' }}
+vlib/v/checker/tests/array_init_size_types.vv:7:17: error: array cap must be an integer, got `string`
+    5 |     _ = []int{len: true}
+    6 |     text := ?string('x')
+    7 |     _ = []int{cap: text or { 'x' }}
+      |                    ~~~~~~~~~~~~~~~
+    8 | }
