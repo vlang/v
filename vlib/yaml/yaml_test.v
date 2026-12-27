@@ -1134,3 +1134,12 @@ fn test_flow_scalar_alias_keys() ! {
 		}
 	}
 }
+
+fn test_yaml_collection_properties() ! {
+	assert parse_text('&x\n- a\n- b')!.to_json() == '["a","b"]'
+	assert parse_text('k:\n  &x\n  a: b\nother: *x')!.value('other.a').string() == 'b'
+	assert parse_text('a: !!str\nb: 1')!.to_json() == '{"a":"","b":1}'
+	assert parse_text('a: [!!seq [b, c]]')!.to_json() == '{"a":[["b","c"]]}'
+	assert parse_text('{k: !!seq [ a, b ]}')!.to_json() == '{"k":["a","b"]}'
+	assert parse_text('[&x !!seq [a], *x]')!.to_json() == '[["a"],["a"]]'
+}
