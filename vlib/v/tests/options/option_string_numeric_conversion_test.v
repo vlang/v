@@ -6,3 +6,9 @@ fn test_explicit_conversion_before_option_wrapping() {
 	assert ?int(none) == none
 	assert ?string(none) == none
 }
+
+fn test_option_pointer_to_string() {
+	text := 'ok'
+	ptr := ?&string(text)
+	assert *(ptr or { panic('missing string') }) == 'ok'
+}
