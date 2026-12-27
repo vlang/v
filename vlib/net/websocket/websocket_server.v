@@ -6,6 +6,7 @@ import time
 
 pub struct ServerState {
 mut:
+	ping_running  bool
 	ping_interval int   = 30      // interval for sending ping to clients (seconds)
 	state         State = .closed // current state of connection
 pub mut:
@@ -98,7 +99,7 @@ pub fn (mut s Server) listen() ! {
 	s.logger.info('websocket server: start listen on ${listening_on}')
 	s.ls = net.listen_tcp(s.family, s.listen_address())!
 	s.set_state(.open)
-	spawn s.handle_ping()
+	s.start_ping_loop()
 	for {
 		mut c := s.accept_new_client() or { continue }
 		spawn s.serve_client(mut c)
@@ -111,11 +112,28 @@ fn (mut s Server) close() {
 	// TODO: implement close when moving to net from x.net
 }
 
+// The listener and HTTP upgrades share a single ping loop per open server.
+fn (mut s Server) start_ping_loop() {
+	lock s.server_state {
+		if s.server_state.state != .open || s.server_state.ping_running {
+			return
+		}
+		s.server_state.ping_running = true
+	}
+	spawn s.handle_ping()
+}
+
 // handle_ping sends ping to all clients every set interval
 fn (mut s Server) handle_ping() {
 	mut clients_to_remove := []string{}
-	for s.get_state() == .open {
+	for {
 		time.sleep(s.get_ping_interval() * time.second)
+		lock s.server_state {
+			if s.server_state.state != .open {
+				s.server_state.ping_running = false
+				return
+			}
+		}
 		for i, _ in rlock s.server_state {
 			s.server_state.clients
 		} {
@@ -182,14 +200,12 @@ fn (mut s Server) handle_accepted_connection(conn &net.TcpConn, transport ?Serve
 		}
 		return err
 	}
-	mut logger := &log.Log{}
-	logger.set_level(.debug)
 	mut c := &Client{
 		is_server:         true
 		conn:              conn
 		transport:         transport
 		is_ssl:            is_ssl
-		logger:            logger
+		logger:            s.logger
 		max_message_bytes: s.max_message_bytes
 		client_state:      ClientState{
 			state: .open
@@ -203,10 +219,9 @@ fn (mut s Server) handle_accepted_connection(conn &net.TcpConn, transport ?Serve
 		}
 	}
 	mut server_client := &ServerClient{
-		resource_name: 'GET'
-		client_key:    key
-		client:        c
-		server:        unsafe { &s }
+		client_key: key
+		client:     c
+		server:     unsafe { &s }
 	}
 	digest := create_key_challenge_response(key)!
 	handshake_response := 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${digest}\r\n\r\n'
@@ -214,7 +229,7 @@ fn (mut s Server) handle_accepted_connection(conn &net.TcpConn, transport ?Serve
 	if transport != none && !c.has_socket() {
 		return server_client
 	}
-	spawn s.handle_ping()
+	s.start_ping_loop()
 	c.listen() or {
 		s.logger.error(err.msg())
 		return err

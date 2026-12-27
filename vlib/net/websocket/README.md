@@ -97,6 +97,11 @@ Disposal is terminal: create a new client for a later connection.
 
 ## Upgrading an existing server transport
 
+Both `handle_handshake` and `handle_transport_handshake` use the server's logger.
+They receive no request target, so `ServerClient.resource_name` is empty. Keep
+the original request target in the HTTP handler if you need it. On an open server,
+all upgraded connections share one server-wide ping loop.
+
 After parsing and validating an HTTP upgrade request, pass its stream and
 `Sec-WebSocket-Key` to `server.handle_transport_handshake(transport, is_ssl, key)`.
 The `ServerTransport` provides `read`, `write`, and `close`. Its reads must include
