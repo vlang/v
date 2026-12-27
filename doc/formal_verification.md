@@ -1868,11 +1868,19 @@ invalidates the field snapshot. For example, after checking
 has length `items.len - i`. The elements can still be shared with `items`.
 
 An omitted dynamic array field starts empty unless it has a declared
-default. The verifier can count elements in a list without spreads
-and use a constant `len` in an array initializer. For example,
-`[]int{len: 3}` has three elements, while `[]int{cap: 3}` has none.
+default. The verifier counts ordinary list elements and adds the length
+of each spread. For example, `[0, ...[1, 2]]` has three elements.
+The spread can also use a fixed array literal, a constant declared with
+one in the same module, or an array initializer with a constant length.
+`[]int{len: 3}` contributes three elements and `[]int{cap: 3}` contributes
+none. If a spread has an unknown length, as in `[0, ...load_ids()]`,
+the total stays unknown.
+
 An explicit field initializer replaces the default, even if it is empty.
 Calls in default expressions can still change shared data.
+The built-in `box.items.first()` and `box.items.last()` check that the
+field is nonempty. A guard such as `if box.items.len > 0` can prove this
+even when the length is unknown.
 
 For a dynamic array field such as `box.items`, the declared element
 type selects the copy method. Built-in copies keep the field's length

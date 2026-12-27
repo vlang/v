@@ -878,7 +878,7 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 	// The callee can write unmodeled memory, once the arguments were read, and an
 	// expanded body reuses names of the caller.
 	defer {
-		g.memory_write()
+		if !g.reads_field_endpoint(node, state) { g.memory_write() }
 	}
 	wanted := g.outputs_wanted
 	g.outputs_wanted = 0
