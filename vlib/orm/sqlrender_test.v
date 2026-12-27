@@ -141,3 +141,14 @@ fn test_render_mysql_in_subquery_with_limit_uses_a_derived_table() {
 	assert sql == 'SELECT `title` FROM `items` WHERE `id` IN (SELECT * FROM (SELECT `id` FROM `items` ORDER BY RAND() LIMIT ?) AS `v_orm_in_subquery`)', sql
 	assert params.len == 1, '${params}'
 }
+
+fn test_render_order_by_after_union() {
+	mut q := orm.new_sql_query('a')
+	q.union(orm.new_sql_query_heap('b'), false)
+	q.order_by = [orm.SqlOrderItem{ expr: '"id"' }]
+	q.limit = 5
+	sql, params := orm.render_sql_query(.sqlite, '"', false, '?', 1, q)
+	assert sql == 'SELECT * FROM "a" UNION SELECT * FROM "b" ORDER BY "id" LIMIT ?', sql
+	assert params.len == 1
+	assert (params[0] as int) == 5
+}
