@@ -592,6 +592,11 @@ There are the following find and replace functions:
 
 #### Find functions
 
+Searches start on UTF-8 character boundaries unless `f_bin` enables byte mode.
+If `find_from` starts inside a character, it advances to the next boundary.
+`find` and `find_from` report byte offsets in the original string, including
+the positions saved in `groups` and `group_csave`.
+
 ```v ignore
 // find try to find the first match in the input string
 // return start and end index if found else start is -1
@@ -613,6 +618,11 @@ end do not add empty sections; separators that consume input retain empty sectio
 For example, an empty pattern splits `ab` into `['a', 'b']`.
 
 #### Replace functions
+
+`replace`, `replace_by_fn` and `replace_simple` replace every match reported by
+`find_all`, including empty matches at the end of the string. After an empty match,
+the search advances one character (one byte in binary mode) and keeps that character
+in the result. For example, replacing `\d*` with `#` in `a12b` produces `#a##b#`.
 
 ```v ignore
 // replace return a string where the matches are replaced with the repl_str string,
