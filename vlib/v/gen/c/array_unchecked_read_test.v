@@ -20,7 +20,26 @@ fn read_string(a []string, i int) string {
 	return a[i]
 }
 
+struct SearchItem {
+	value int
+}
+
+fn (a SearchItem) == (b SearchItem) bool {
+	assert a.value >= 0 && b.value >= 0
+	return a.value == b.value
+}
+
+fn search_values(a []SearchItem, x SearchItem) {
+	assert x in a
+	assert a.contains(x)
+	assert a.index(x) == 0
+	assert a.last_index(x) == 2
+}
+
 fn main() {
+	x := SearchItem{7}
+	// No search should compare the middle item.
+	search_values([x, SearchItem{-1}, x], x)
 	mut a := []f64{len: 4, init: 1.5}
 	a[2] = 7.25
 	println(read_value(a, 2))
@@ -98,6 +117,13 @@ fn test_checked_array_read_keeps_the_bounds_check() {
 	generated := read_probe_c(false)!
 	value := read_probe_body(generated, 'read_value')
 	assert value.contains('array_get('), value
+}
+
+fn test_checked_array_search_exits_on_match_and_reads_in_range() {
+	body := read_probe_body(read_probe_c(false)!, 'search_values')
+	assert body.count('break;') == 4, body
+	assert !body.contains('array_get('), body
+	assert body.contains('.data'), body
 }
 
 fn read_probe_run(exe string, environment map[string]string) string {
