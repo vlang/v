@@ -206,3 +206,10 @@ fn test_block_string_indent_across_lines() {
 	assert is_printable_as_block_string('  first\nmiddle\n  last')
 	assert !is_printable_as_block_string('  two words\n  more words')
 }
+
+fn test_minimized_block_string_keeps_indentation() ! {
+	value := 'first\n  second'
+	printed := print_bs(value, BlockStringOptions{ minimize: true })
+	mut lexer := Lexer.new(Source.new(printed, none, none))
+	assert lexer.advance()!.value? == value
+}
