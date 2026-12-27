@@ -321,11 +321,7 @@ fn (mut ctx Context) termios_loop() {
 		if !ctx.paused {
 			sw.restart()
 			if ctx.cfg.event_fn != none {
-				unsafe {
-					len := C.read(C.STDIN_FILENO, &u8(ctx.read_buf.data) + ctx.read_buf.len,
-						ctx.read_buf.cap - ctx.read_buf.len)
-					ctx.resize_arr(ctx.read_buf.len + len)
-				}
+				ctx.read_terminal_input(C.STDIN_FILENO)
 				if ctx.read_buf.len > 0 {
 					ctx.parse_events()
 				}
@@ -337,6 +333,42 @@ fn (mut ctx Context) termios_loop() {
 
 			ctx.frame_count++
 		}
+	}
+}
+
+fn write_terminal_frame(fd int, s string) {
+	mut offset := 0
+	for offset < s.len {
+		// Only pass the unwritten suffix of the frame to write.
+		n := unsafe { int(C.write(fd, s.str + offset, s.len - offset)) }
+		if n > 0 {
+			offset += n
+			continue
+		}
+		if n == 0 {
+			return
+		}
+		errno := C.errno
+		if errno == C.EINTR {
+			continue
+		}
+		if errno == C.EAGAIN || errno == C.EWOULDBLOCK {
+			time.sleep(time.millisecond)
+			continue
+		}
+		return
+	}
+}
+
+fn (mut ctx Context) read_terminal_input(fd int) {
+	remaining := ctx.read_buf.cap - ctx.read_buf.len
+	if remaining <= 0 {
+		return
+	}
+	// Read only into the unused part of the input buffer.
+	n := unsafe { C.read(fd, &u8(ctx.read_buf.data) + ctx.read_buf.len, remaining) }
+	if n > 0 {
+		ctx.resize_arr(ctx.read_buf.len + n)
 	}
 }
 
