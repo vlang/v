@@ -474,23 +474,23 @@ fn test_timeout_doubles_deadline_before_rescheduling() ! {
 fn test_rtt_variance_minimum_timeout_and_karns_rule() ! {
 	mut sender := new_sender(10, 1200, 65536)
 	sender.track(.data, fixture_bytes('first'), 0)
-	sender.acknowledge(10, []u8{}, 0, 1000000)!
+	sender.acknowledge(10, []u8{}, 0, 1000000, true)!
 	assert sender.rtt == 1000000
 	assert sender.rtt_var == 500000
 	assert sender.timeout == 3000000
 	sender.track(.data, fixture_bytes('second'), 1000000)
-	sender.acknowledge(11, []u8{}, 0, 3000000)!
+	sender.acknowledge(11, []u8{}, 0, 3000000, true)!
 	assert sender.rtt == 1125000
 	assert sender.rtt_var == 625000
 	assert sender.timeout == 3625000
 	mut retry := new_sender(1, 1200, 65536)
 	retry.track(.data, fixture_bytes('lost'), 0)
 	retry.retransmit(1, 1000000) or { panic('missing packet') }
-	retry.acknowledge(1, []u8{}, 0, 2000000)!
+	retry.acknowledge(1, []u8{}, 0, 2000000, true)!
 	assert !retry.has_rtt
 	assert retry.timeout == 1000000
 	retry.track(.data, fixture_bytes('quick'), 2000000)
-	retry.acknowledge(2, []u8{}, 0, 2000010)!
+	retry.acknowledge(2, []u8{}, 0, 2000010, true)!
 	assert retry.timeout == min_timeout_us
 }
 
@@ -500,30 +500,65 @@ fn test_sack_fast_retransmission_and_cumulative_ack_across_wrap() ! {
 		sender.track(.data, [u8(7)], 0)
 	}
 	mask := make_sack(65533, [u16(65535), 0, 1])
-	result := sender.acknowledge(65533, mask, 0, 1000)!
+	result := sender.acknowledge(65533, mask, 0, 1000, true)!
 	assert result.valid
 	assert result.retransmit == [u16(65534)]
 	assert sender.in_flight == 2 * (header_size + 1)
 	assert sender.payload_in_flight == 2
 	assert sender.max_window == 1200
-	duplicate := sender.acknowledge(65533, mask, 0, 2000)!
+	duplicate := sender.acknowledge(65533, mask, 0, 2000, true)!
 	assert duplicate.retransmit.len == 0
-	sender.acknowledge(1, []u8{}, 0, 3000)!
+	sender.acknowledge(1, []u8{}, 0, 3000, true)!
 	assert sender.sent.len == 1
 	assert sender.sent[0].seq == 2
 	assert sender.in_flight == header_size + 1
-	sender.acknowledge(2, []u8{}, 0, 4000)!
+	sender.acknowledge(2, []u8{}, 0, 4000, true)!
 	assert sender.sent.len == 0
 	assert sender.in_flight == 0
+}
+
+fn test_data_and_window_updates_do_not_trigger_fast_retransmit() ! {
+	mut client, mut server := connected_pair(Config{}, 400)!
+	first := client.write(fixture_bytes('abc'), 100)!
+	ack := server.poll(first.outgoing[0], 110)!
+	client.poll(ack.outgoing[0], 120)!
+	// Leave a packet in flight while the peer writes and drains its receive buffer.
+	client.write(fixture_bytes('pending'), 130)!
+	window := client.sender.max_window
+	for i in 0 .. 3 {
+		data := server.write([u8(1)], u64(140 + i))!
+		reply := client.poll(data.outgoing[0], u64(150 + i))!
+		assert reply.outgoing.len == 1
+		assert decode_packet(reply.outgoing[0])!.kind == .state
+		assert client.sender.duplicate_acks == 0
+	}
+	for i in 0 .. 3 {
+		update := server.read(1, u64(160 + i))!
+		reply := client.poll(update.output.outgoing[0], u64(170 + i))!
+		assert reply.outgoing.len == 0
+		assert client.sender.duplicate_acks == 0
+	}
+	assert client.sender.max_window == window
+	// Repeating a pure ACK with the same window still signals loss.
+	state := server.packet(.state, server.sender.next_seq, []u8{}, 180).encode()!
+	for i in 0 .. 3 {
+		reply := client.poll(state, u64(190 + i))!
+		if i < 2 {
+			assert reply.outgoing.len == 0
+		} else {
+			assert reply.outgoing.len == 1
+			assert decode_packet(reply.outgoing[0])!.kind == .data
+		}
+	}
 }
 
 fn test_three_duplicate_acks_retransmit_only_once() ! {
 	mut sender := new_sender(400, 1200, 65536)
 	sender.track(.data, [u8(1)], 0)
-	first := sender.acknowledge(399, []u8{}, 0, 1)!
-	second := sender.acknowledge(399, []u8{}, 0, 2)!
-	third := sender.acknowledge(399, []u8{}, 0, 3)!
-	fourth := sender.acknowledge(399, []u8{}, 0, 4)!
+	first := sender.acknowledge(399, []u8{}, 0, 1, true)!
+	second := sender.acknowledge(399, []u8{}, 0, 2, true)!
+	third := sender.acknowledge(399, []u8{}, 0, 3, true)!
+	fourth := sender.acknowledge(399, []u8{}, 0, 4, true)!
 	assert first.retransmit.len == 0
 	assert second.retransmit.len == 0
 	assert third.retransmit == [u16(400)]
@@ -553,13 +588,13 @@ fn test_timeout_backoff_shrinks_new_packets_without_repackaging() {
 fn test_impossible_ack_cannot_release_data_and_stale_ack_is_ignored() ! {
 	mut sender := new_sender(10, 1200, 65536)
 	sender.track(.data, fixture_bytes('pending'), 100)
-	if _ := sender.acknowledge(11, []u8{}, 0, 200) {
+	if _ := sender.acknowledge(11, []u8{}, 0, 200, true) {
 		assert false, 'unsent data was acknowledged'
 	}
-	stale := sender.acknowledge(8, []u8{}, 0, 200)!
+	stale := sender.acknowledge(8, []u8{}, 0, 200, true)!
 	assert !stale.valid
 	assert sender.payload_in_flight == 7
-	outside := sender.acknowledge(9, make_sack(9, [u16(100)]), 0, 200)!
+	outside := sender.acknowledge(9, make_sack(9, [u16(100)]), 0, 200, true)!
 	assert outside.valid
 	assert sender.payload_in_flight == 7
 }
