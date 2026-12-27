@@ -9015,10 +9015,24 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 			return flat.empty_node
 		}
 		p.next()
-		define_name := if p.tok == .string { strip_quotes(p.lit) } else { '' }
+		if p.tok != .string {
+			p.record_diagnostic('`$d()` expects a string literal define name', p.tok_pos)
+			for p.tok !in [.rpar, .eof] {
+				p.next()
+			}
+			p.check(.rpar)
+			return flat.empty_node
+		}
 		// The first argument is the compile-time define name.
-		if p.tok != .comma && p.tok != .rpar && p.tok != .eof {
-			p.expr(.lowest)
+		define_name := strip_quotes(p.lit)
+		p.next()
+		if p.tok != .comma {
+			p.record_diagnostic('`$d()` expects a default value after the define name', p.tok_pos)
+			for p.tok !in [.rpar, .eof] {
+				p.next()
+			}
+			p.check(.rpar)
+			return flat.empty_node
 		}
 		if p.tok == .comma {
 			p.next()
@@ -9104,6 +9118,8 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 			if p.tok == .string {
 				env_val = pref.macos_v_caller_env_value(strip_quotes(p.lit))
 				p.next()
+			} else if p.tok != .rpar {
+				p.record_diagnostic('`$env()` expects a string literal environment variable name', p.tok_pos)
 			}
 			for p.tok != .rpar && p.tok != .eof {
 				p.next()
@@ -9487,7 +9503,12 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 	}
 	p.check(.rpar)
 	apath := p.embed_file_abs_path(rel_path)
-	len := if apath.len > 0 && os.is_file(apath) { int(os.file_size(apath)) } else { 0 }
+	is_regular_file := apath.len > 0 && os.is_file(apath)
+	if rel_path.len > 0 && !is_regular_file {
+		p.record_diagnostic_span('cannot embed file "${rel_path}": not a regular file',
+			embed_start, p.prev_tok_end)
+	}
+	len := if is_regular_file { int(os.file_size(apath)) } else { 0 }
 	path_value := if int(path_expr) >= 0 { path_expr } else { p.add_val_id(5, rel_path) }
 	// An embedded payload is never re-read from disk, so its absolute path would
 	// only leak the build machine's layout into the binary.

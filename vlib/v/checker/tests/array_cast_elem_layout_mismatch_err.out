@@ -89,18 +89,18 @@ vlib/v/checker/tests/array_cast_elem_layout_mismatch_err.vv:46:6: error: cannot 
       |         ~~~~~~~~~~~
    47 |     _ = ?[]u64(ints)
    48 |     _ = ?Bytes(u64s)
-vlib/v/checker/tests/array_cast_elem_layout_mismatch_err.vv:47:7: error: cannot cast array `[]int` to `?[]u64`
+vlib/v/checker/tests/array_cast_elem_layout_mismatch_err.vv:47:6: error: cannot cast array `[]int` to `[]u64`
    45 |     // aliases and options
    46 |     _ = Bytes(u64s)
    47 |     _ = ?[]u64(ints)
-      |          ~~~~~~~~~~~
+      |         ~~~~~~~~~~~~
    48 |     _ = ?Bytes(u64s)
    49 |     // other element types
-vlib/v/checker/tests/array_cast_elem_layout_mismatch_err.vv:48:7: error: cannot cast `[]u64` to `?Bytes` (alias to `[]u8`)
+vlib/v/checker/tests/array_cast_elem_layout_mismatch_err.vv:48:6: error: cannot cast `[]u64` to `Bytes` (alias to `[]u8`)
    46 |     _ = Bytes(u64s)
    47 |     _ = ?[]u64(ints)
    48 |     _ = ?Bytes(u64s)
-      |          ~~~~~~~~~~~
+      |         ~~~~~~~~~~~~
    49 |     // other element types
    50 |     _ = []string(ints)
 vlib/v/checker/tests/array_cast_elem_layout_mismatch_err.vv:50:6: error: cannot cast array `[]int` to `[]string`

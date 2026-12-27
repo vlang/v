@@ -5187,6 +5187,22 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	actual := tc.resolve_type(child_id)
+	if actual is MultiReturn {
+		tc.record_error_at(.assignment_mismatch, 'cannot cast multiple return values to `${target.name()}`', id, node.pos)
+		return
+	}
+	if target is OptionType && actual !is OptionType && !(target.base_type is OptionType)
+		&& !tc.node_is_from_translated_file(node) {
+		// Validating the cast against the option payload keeps `?int('a')`,
+		// `?string(5)` and `?Struct(5)` subject to the ordinary cast checks.
+		payload_node := flat.Node{
+			...node
+			source_value: target.base_type.source_type_id()
+		}
+		tc.check_cast_expr(id, payload_node)
+		tc.register_synth_type(id, target)
+		return
+	}
 	if actual is ArrayFixed && actual.is_packed && (target is Array || target is ArrayFixed) {
 		tc.record_error(.assignment_mismatch, 'cannot cast a bit-packed array to an ordinary array', id)
 		return
@@ -6692,6 +6708,10 @@ fn (mut tc TypeChecker) check_cast_to_string(id flat.NodeId, node flat.Node, chi
 		tc.record_error_at(.assignment_mismatch, 'cannot cast enum to string, use ${expr}.str() instead.', id, node.pos)
 		return true
 	}
+	if clean_actual is Rune {
+		tc.record_error_at(.assignment_mismatch, 'cannot cast rune to string, use `${expr}.str()` instead.', id, node.pos)
+		return true
+	}
 	if clean_actual is SumType {
 		tc.record_error_at(.assignment_mismatch, 'cannot cast sumtype `${actual.name()}` to string, use `${expr}.str()` instead.', id, node.pos)
 		tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` sum type value to `string`, use `${expr} as string` instead', id, node.pos)
@@ -6839,6 +6859,12 @@ fn (mut tc TypeChecker) check_integer_literal_cast_overflow(id flat.NodeId, node
 		(u64(1) << bit_size) - 1
 	}
 	signed_max := (u64(1) << (bit_size - 1)) - 1
+	overflows_signed_range := (is_negative && value > signed_max + 2)
+		|| (!is_negative && value > signed_max + 1)
+	if value != unsigned_max && overflows_signed_range {
+		tc.record_error_at(.assignment_mismatch, 'value `${literal}` overflows `${target_name}`', id, node.pos)
+		return
+	}
 	overflows_sign_bit := value == unsigned_max
 		|| (is_negative && value == signed_max + 2)
 		|| (!is_negative && value == signed_max + 1)
@@ -9030,13 +9056,8 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 			&& tc.a.node(other_id).children_count > 0 {
 			other_id = tc.a.child(tc.a.node(other_id), 0)
 		}
-		other_kind := if tc.valid_node_id(other_id) {
-			tc.a.node(other_id).kind
-		} else {
-			flat.NodeKind.empty
-		}
 		if clean_other !is OptionType && clean_other !is ResultType && clean_other !is Unknown
-			&& other_kind !in [.ident, .selector, .index] {
+			&& tc.smartcast_type(other_id) == none {
 			op := infix_operator_name(node.op) or { '' }
 			tc.record_error_at(.condition_mismatch, 'cannot compare with `none` because `${other_type.name()}` is not an Option', id, tc.infix_operator_pos(node, op))
 		}
