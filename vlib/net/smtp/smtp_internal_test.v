@@ -797,3 +797,35 @@ fn test_reconnect_after_failed_setup() ! {
 	client.quit()!
 	_ := <-done
 }
+
+fn test_rejected_recipient_resets_transaction() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	server := spawn fn (mut listener net.TcpListener) ! {
+		mut conn := listener.accept()!
+		defer { conn.close() or {} }
+		conn.set_read_timeout(5 * time.second)
+		conn.write_string('220 ready\r\n')!
+		assert conn.read_line().starts_with('EHLO ')
+		conn.write_string('250 OK\r\n')!
+		for i in 0 .. 2 {
+			assert conn.read_line().starts_with('MAIL FROM:')
+			conn.write_string('250 OK\r\n')!
+			assert conn.read_line().starts_with('RCPT TO:')
+			conn.write_string('550 denied\r\n')!
+			assert conn.read_line().trim_space() == 'RSET'
+			conn.write_string(if i == 0 { '250 reset\r\n' } else { '500 failed\r\n' })!
+		}
+	}(mut listener)
+	mut client := new_client(server: '127.0.0.1', port: int(port), timeout: 5 * time.second)!
+	for i in 0 .. 2 {
+		if _ := client.send(Mail{ from: 'a@example.com', to: 'b@example.com' }) {
+			assert false
+		} else {
+			assert err.msg().contains('550')
+		}
+		assert client.is_open == (i == 0)
+	}
+	server.wait()!
+}
