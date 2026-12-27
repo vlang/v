@@ -112,10 +112,37 @@ fn (g &Generator) is_declared_local(id flat.NodeId, state &State) bool {
 	}
 }
 
+// An untyped decimal expression rounds as a whole beside an f32. A
+// declared f64 instead widens the operation. Named constants can be either.
+fn (g &Generator) mixed_float_precision(wide flat.NodeId, state &State) Scalar {
+	if g.numeric_literal_type(wide) == .float64 {
+		return if g.untyped_float_operand(wide, 0) { Scalar.float32 } else { Scalar.float64 }
+	}
+	if g.is_declared_float(wide, state) { return .float64 }
+	return .opaque
+}
+
+// When the precision is unknown, a divisor must survive rounding to
+// either format. Checking the narrower one covers both signs of zero.
+fn (mut g Generator) uncertain_float_divisor(node &flat.Node, divisor Value, mut state State) ! {
+	narrow := g.coerce(node, divisor, .float32, false)!
+	g.safety(node, 'floating-point divisor is nonzero', '(not (fp.isZero ${narrow.term}))', mut state)
+}
+
 fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, mut state State) !Value {
 	// C converts an integer operand to the floating-point type.
 	mut left := g.integer_as_float(left_value, right_value.typ)
 	mut right := g.integer_as_float(right_value, left_value.typ)
+	if left.typ.is_float() && right.typ.is_float() && left.typ != right.typ
+		&& node.kind == .infix && node.op == op && node.children_count == 2
+		&& op in [.plus, .minus, .mul, .div, .eq, .ne, .lt, .le, .gt, .ge] {
+		wide := g.a.child(node, if left.typ == .float64 { 0 } else { 1 })
+		precision := g.mixed_float_precision(wide, state)
+		if precision.is_float() {
+			left = g.coerce(node, left, precision, false)!
+			right = g.coerce(node, right, precision, false)!
+		}
+	}
 	if left.typ != right.typ && (left.typ == .opaque || right.typ == .opaque) && !g.in_contract {
 		// The other operand has a floating-point type; its value is unknown.
 		known := if left.typ == .opaque { right } else { left }
@@ -133,8 +160,7 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 				} else {
 					right
 				}
-				g.safety(node, 'floating-point divisor is nonzero', '(not (fp.isZero ${divisor.term}))', mut
-					state)
+				g.uncertain_float_divisor(node, divisor, mut state)!
 			}
 			return Value{ typ: .opaque }
 		}
@@ -145,8 +171,7 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 		if !left.typ.is_float() || !right.typ.is_float() || g.in_contract {
 			return g.failure(node, 'floating-point operands require identical types')
 		}
-		// A literal takes the type of an `f32` operand, or C widens that operand, so
-		// the result is not known. A zero divisor is one in both types.
+		// The operand types alone do not determine the evaluation precision.
 		if op in [.eq, .ne, .lt, .le, .gt, .ge] {
 			return g.fresh_scalar(g.source_text(node), .boolean)
 		}
@@ -154,8 +179,7 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 			return g.failure(node, 'unsupported floating-point operation')
 		}
 		if op == .div {
-			g.safety(node, 'floating-point divisor is nonzero', '(not (fp.isZero ${right.term}))', mut
-				state)
+			g.uncertain_float_divisor(node, right, mut state)!
 		}
 		return Value{ typ: .opaque }
 	}

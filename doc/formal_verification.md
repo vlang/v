@@ -1863,10 +1863,17 @@ dispatch through parameters and contracts on interface consumers are unsupported
 
 The verifier models `f32` and `f64` using IEEE 754 binary32 and binary64 with round-to-nearest,
 ties-to-even. It supports unary minus, `+`, `-`, `*`, `/`, comparisons and explicit conversions
-between these formats. Binary operands must have the same floating-point type; an integer
-operand is converted to it first, as in C. Decimal literals use `f64`. Literals with an
-exponent or more than 15 digits are rounded once from their exact rational value. Use
-`f32(0.5)` for a binary32 value.
+between these formats. An integer operand converts to the floating-point type, as in C.
+Decimal literals start as `f64`. Literals with an exponent or more than 15 digits are
+rounded once from their exact rational value.
+
+In arithmetic and comparisons with an `f32`, an untyped decimal expression rounds to
+`f32` as a whole. An `f64` variable or cast widens the operation to `f64`. For example,
+with `x := f32(0.1)` and `y := 0.1`, both `x == 0.1` and `x != y` hold. The verifier
+checks the divisor after conversion. For an `f32` parameter `x`, the divisor in
+`x / 1.0e-50` rounds to zero, while the one in `x / f64(1.0e-50)` stays nonzero.
+When the operand precision is uncertain, as with some named constants, use an
+explicit cast to make the intended precision clear.
 
 Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can fail for a
 floating-point parameter. Counterexamples include the input bit pattern. Division must exclude both
