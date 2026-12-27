@@ -1140,9 +1140,7 @@ fn test_char_class_ranges_cross_ascii_boundaries() {
 }
 
 // NOTE: `\x`.. and `\X`.. escapes are only parsed as bytes outside a class.
-// Inside one, the backslash is dropped and `x`, the digits and the `-` become
-// literal class members, so `[\x41-\x43]` is the set `{x, 4, 1}` plus the
-// range `1`..`\` and does match `ABCD` for reasons unrelated to hex.
+// Inside a class, `\x` is a literal `x`. In `[\x41-\x43]` the range runs from `1` to `x`.
 fn test_hex_escapes_are_not_parsed_inside_a_char_class() {
 	mut hex := regex.regex_opt(r'^[\x41]+$') or { panic(err) }
 	assert !hex.matches_string('A')
@@ -1150,6 +1148,7 @@ fn test_hex_escapes_are_not_parsed_inside_a_char_class() {
 
 	mut hex_range := regex.regex_opt(r'^[\x41-\x43]+$') or { panic(err) }
 	assert hex_range.matches_string('ABCD')
+	assert hex_range.matches_string('abc')
 }
 
 const unterminated_class_patterns = [r'[]', r'[]]', r'[^]', r'[a', r'[abc', r'[\d']!
@@ -2978,4 +2977,51 @@ fn test_alternation_keeps_documented_token_semantics() {
 	start, end := grouped.find('dogcat')
 	assert start == 0
 	assert end == 6
+}
+
+fn test_get_query_preserves_escaped_literals() {
+	for pattern in [r'1\.5\(a\)', r'\^\$\|\.\*\+\?\[\]\{\}\\', r'é\.λ😀'] {
+		re := regex.regex_opt(pattern)!
+		assert re.get_query() == pattern
+	}
+}
+
+fn test_get_query_preserves_character_class_escapes() {
+	for pattern in [r'[a\-z]', r'[\]a]', r'[\^\\]', r'[^\-\d]', r'[α-γ\-]'] {
+		re := regex.regex_opt(pattern)!
+		assert re.get_query() == pattern
+		mut rebuilt := regex.regex_opt(re.get_query())!
+		mut original := regex.regex_opt(pattern)!
+		for text in ['a', 'k', 'z', '-', ']', '^', '\\', '5', 'γ'] {
+			assert rebuilt.matches_string(text) == original.matches_string(text)
+		}
+	}
+}
+
+fn test_escaped_range_endpoints_are_literals() {
+	mut re := regex.regex_opt(r'^[!-\]]$')!
+	assert re.matches_string('A')
+	assert re.matches_string(']')
+	assert !re.matches_string('A]')
+	assert !re.matches_string('^')
+	for pattern in [r'[!-\]]', r'[!-\-]', r'[!-\\]', r'[\--\^]'] {
+		query := regex.regex_opt(pattern)!.get_query()
+		assert query == pattern
+	}
+	_, code, _ := regex.regex_base(r'[!-\d]')
+	assert code == regex.err_syntax_error
+}
+
+fn test_hex_escapes_retain_zero_bytes() {
+	mut single := regex.regex_opt(r'^a\x00b$')!
+	assert !single.matches_string('ab')
+	assert single.matches_string('a\x00b')
+	assert single.get_query() == r'^a\x00b$'
+	mut double := regex.regex_opt(r'^\X0041$')!
+	assert !double.matches_string('A')
+	assert double.matches_string('\x00A')
+	assert double.get_query() == r'^\x00\x41$'
+	mut zeros := regex.regex_opt(r'^\X0000$')!
+	assert zeros.matches_string('\x00\x00')
+	assert !zeros.matches_string('\x00')
 }
