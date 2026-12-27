@@ -830,6 +830,10 @@ Named arrays can also be passed directly for `IN` clauses:
 	users := qb.where('id IN ?', user_ids)!.query()!
 ```
 
+Call `limit` and `offset` in either order. Each call replaces the previous value of that
+clause. For example, `qb.offset(20)!.limit(10)!.limit(5)!.query()!` skips 20 rows and
+returns at most 5.
+
 ## Explicit relationships in the Function Call API
 
 `orm.new_query[T]` loads scalar fields only. Use `include` to load a direct

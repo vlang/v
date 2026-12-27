@@ -114,6 +114,17 @@ fn test_include_and_then_include_paths() {
 	assert q.include_paths[0] == ['children']
 }
 
+fn test_repeated_limit_and_offset_replace_bindings() ! {
+	mut conn := &QbFakeConn{}
+	mut q := new_query[QbParent](conn)
+	q.limit(10)!.limit(5)!
+	assert q.data.data == [Primitive(5)]
+	assert q.data.types == [type_idx['int']]
+	q.offset(20)!.offset(3)!.limit(4)!
+	assert q.data.data == [Primitive(4), Primitive(3)]
+	assert q.data.types == [type_idx['int'], type_idx['int']]
+}
+
 fn test_limit_offset_select_order_and_distinct() {
 	mut conn := &QbFakeConn{}
 	mut q := new_query[QbParent](conn)

@@ -438,9 +438,15 @@ fn (qb_ &QueryBuilder[T]) v_sql_distinct() &QueryBuilder[T] {
 fn (qb_ &QueryBuilder[T]) v_sql_limit(limit int) &QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
 	if limit >= 0 {
-		qb.config.has_limit = true
-		qb.data.data << Primitive(limit)
-		qb.data.types << type_idx['int']
+		// LIMIT precedes OFFSET in the binding list regardless of call order.
+		end := qb.data.data.len - int(qb.config.has_offset)
+		if qb.config.has_limit {
+			qb.data.data[end - 1] = Primitive(limit)
+		} else {
+			qb.data.data.insert(end, Primitive(limit))
+			qb.data.types << type_idx['int']
+			qb.config.has_limit = true
+		}
 	} else {
 		qb.builder_error = '${@FN}(): `limit` should be a non-negative integer'
 	}
@@ -450,9 +456,13 @@ fn (qb_ &QueryBuilder[T]) v_sql_limit(limit int) &QueryBuilder[T] {
 fn (qb_ &QueryBuilder[T]) v_sql_offset(offset int) &QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
 	if offset >= 0 {
-		qb.config.has_offset = true
-		qb.data.data << Primitive(offset)
-		qb.data.types << type_idx['int']
+		if qb.config.has_offset {
+			qb.data.data[qb.data.data.len - 1] = Primitive(offset)
+		} else {
+			qb.data.data << Primitive(offset)
+			qb.data.types << type_idx['int']
+			qb.config.has_offset = true
+		}
 	} else {
 		qb.builder_error = '${@FN}(): `offset` should be a non-negative integer'
 	}
@@ -858,30 +868,20 @@ pub fn (qb_ &QueryBuilder[T]) order(order_type OrderType, field string) !&QueryB
 	return qb
 }
 
-// limit create a `limit` clause
+// limit sets or replaces the maximum number of rows to return.
 pub fn (qb_ &QueryBuilder[T]) limit(limit int) !&QueryBuilder[T] {
-	mut qb := unsafe { qb_ }
-	if limit > 0 {
-		qb.config.has_limit = true
-		qb.data.data << Primitive(limit)
-		qb.data.types << type_idx['int']
-	} else {
+	if limit <= 0 {
 		return error('${@FN}(): `limit` should be a positive integer')
 	}
-	return qb
+	return qb_.v_sql_limit(limit)
 }
 
-// offset create a `offset` clause
+// offset sets or replaces the number of rows to skip.
 pub fn (qb_ &QueryBuilder[T]) offset(offset int) !&QueryBuilder[T] {
-	mut qb := unsafe { qb_ }
-	if offset >= 0 {
-		qb.config.has_offset = true
-		qb.data.data << Primitive(offset)
-		qb.data.types << type_idx['int']
-	} else {
+	if offset < 0 {
 		return error('${@FN}(): `offset` should be a integer > 0')
 	}
-	return qb
+	return qb_.v_sql_offset(offset)
 }
 
 // select create a `select` clause
