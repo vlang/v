@@ -3733,7 +3733,9 @@ fn (mut tc TypeChecker) ownership_returned_errors_are_fresh(id flat.NodeId, retu
 	// The type here is the declared one. After a smartcast such as `if o != none`, or `if s is
 	// MyErr`, an option or a sum type can hold an error that someone else owns.
 	if tc.ownership_type_can_hold_error(typ) { return false }
-	if returns_error || tc.ownership_type_is_error(typ) {
+	// `return TextErr(s)` returns an error, though `s` itself is only a string.
+	if returns_error || tc.ownership_type_is_error(typ)
+		|| tc.ownership_type_is_error(tc.resolve_type(id)) {
 		return tc.ownership_error_value_is_fresh(value, path, mut memo)
 	}
 	if type_contains_unknown(&typ) || tc.type_text_has_generic_placeholder(typ.source_type_id()) {

@@ -225,6 +225,9 @@ pub fn (tc &TypeChecker) generated_read_shares_literals(_ flat.NodeId) bool { re
 // note_generated_result_copy needs no clone metadata without ownership checking.
 pub fn (tc &TypeChecker) note_generated_result_copy(_ flat.NodeId) {}
 
+// ownership_note_same_type_cast records nothing when ownership is disabled.
+fn (mut tc TypeChecker) ownership_note_same_type_cast(_ flat.NodeId) {}
+
 // ownership_expr_clones_borrowed_storage reports no clone metadata when ownership is disabled.
 pub fn (tc &TypeChecker) ownership_expr_clones_borrowed_storage(_ flat.NodeId) bool {
 	return false
