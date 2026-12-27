@@ -51,6 +51,7 @@ Will generate
 
 To add an asset use the `add` method. You must specify the path of the asset and what its
 include name will be: the name that you will use in templates.
+Adding the same type and include name again replaces that entry in its original bundle position.
 
 **Example:**
 
@@ -62,7 +63,8 @@ app.am.add(.css, 'css/main.css', 'main.css')
 ### Minify and Combine assets
 
 If you want to minify each asset you must set the `minify` field and specify the cache
-folder. Each assest you add is minifed and outputted in `cache_dir`.
+folder. Each asset is minified and written to `cache_dir`. The JavaScript minifier keeps line
+breaks between statements and preserves whitespace inside multiline template literals.
 
 **Example:**
 
