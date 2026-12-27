@@ -477,7 +477,8 @@ pub fn (mut bmp BitMap) get_chars_bbox(in_string string) []int {
 	mut res := []int{}
 	mut w := 0
 
-	mut space_cw, _ := bmp.tf.get_horizontal_metrics(u16(` `))
+	space_index := bmp.tf.map_code(32)
+	mut space_cw, _ := bmp.tf.get_horizontal_metrics(space_index)
 	div_space_cw := int((f32(space_cw) * bmp.space_mult) * bmp.scale)
 	space_cw = int(space_cw * bmp.scale)
 
@@ -511,9 +512,6 @@ pub fn (mut bmp BitMap) get_chars_bbox(in_string string) []int {
 
 		ax, ay := bmp.tf.next_kern(c_index)
 		// dprintln("char_index: ${c_index} ax: ${ax} ay: ${ay}")
-
-		// cw, lsb := bmp.tf.get_horizontal_metrics(u16(chr))
-		// dprintln("metrics: [${u16(chr):c}] cw:${cw} lsb:${lsb}")
 
 		//----- Calc Glyph transformations -----
 		mut x0 := w + int(ax * bmp.scale)
@@ -533,8 +531,11 @@ pub fn (mut bmp BitMap) get_chars_bbox(in_string string) []int {
 		x_min, x_max, _, _ := bmp.tf.read_glyph_dim(c_index)
 		//-----------------
 
-		width := int((math.abs(x_max + x_min) + ax) * bmp.scale)
-		// width := int((cw+ax) * bmp.scale)
+		mut width := int((math.abs(x_max + x_min) + ax) * bmp.scale)
+		if bmp.use_font_metrics {
+			cw, _ := bmp.tf.get_horizontal_metrics(c_index)
+			width = int((cw + ax) * bmp.scale)
+		}
 		w += width + div_space_cw
 		h := int(math.abs(int(bmp.tf.y_max - bmp.tf.y_min)) * bmp.scale)
 		res << w
@@ -549,7 +550,8 @@ pub fn (mut bmp BitMap) get_chars_bbox(in_string string) []int {
 pub fn (mut bmp BitMap) get_bbox(in_string string) (int, int) {
 	mut w := 0
 
-	mut space_cw, _ := bmp.tf.get_horizontal_metrics(u16(` `))
+	space_index := bmp.tf.map_code(32)
+	mut space_cw, _ := bmp.tf.get_horizontal_metrics(space_index)
 	div_space_cw := int((f32(space_cw) * bmp.space_mult) * bmp.scale)
 	space_cw = int(space_cw * bmp.scale)
 
@@ -582,9 +584,6 @@ pub fn (mut bmp BitMap) get_bbox(in_string string) (int, int) {
 		}
 		ax, ay := bmp.tf.next_kern(c_index)
 		// dprintln("char_index: ${c_index} ax: ${ax} ay: ${ay}")
-
-		// cw, lsb := bmp.tf.get_horizontal_metrics(u16(chr))
-		// dprintln("metrics: [${u16(chr):c}] cw:${cw} lsb:${lsb}")
 
 		//----- Calc Glyph transformations -----
 		mut x0 := w + int(ax * bmp.scale)
@@ -605,8 +604,11 @@ pub fn (mut bmp BitMap) get_bbox(in_string string) (int, int) {
 		// x_max := 2
 		//-----------------
 
-		width := int((math.abs(x_max + x_min) + ax) * bmp.scale)
-		// width := int((cw+ax) * bmp.scale)
+		mut width := int((math.abs(x_max + x_min) + ax) * bmp.scale)
+		if bmp.use_font_metrics {
+			cw, _ := bmp.tf.get_horizontal_metrics(c_index)
+			width = int((cw + ax) * bmp.scale)
+		}
 		w += width + div_space_cw
 
 		i += c_len
@@ -646,7 +648,8 @@ fn (mut bmp BitMap) draw_notdef_glyph(in_x int, in_w int) {
 pub fn (mut bmp BitMap) draw_text(in_string string) (int, int) {
 	mut w := 0
 
-	mut space_cw, _ := bmp.tf.get_horizontal_metrics(u16(` `))
+	space_index := bmp.tf.map_code(32)
+	mut space_cw, _ := bmp.tf.get_horizontal_metrics(space_index)
 	div_space_cw := int((f32(space_cw) * bmp.space_mult) * bmp.scale)
 	space_cw = int(space_cw * bmp.scale)
 
@@ -682,9 +685,7 @@ pub fn (mut bmp BitMap) draw_text(in_string string) (int, int) {
 		ax, ay := bmp.tf.next_kern(c_index)
 		// dprintln("char_index: ${c_index} ax: ${ax} ay: ${ay}")
 
-		cw, _ := bmp.tf.get_horizontal_metrics(u16(chr))
-		// cw, lsb := bmp.tf.get_horizontal_metrics(u16(chr))
-		// dprintln("metrics: [${u16(chr):c}] cw:${cw} lsb:${lsb}")
+		cw, _ := bmp.tf.get_horizontal_metrics(c_index)
 
 		//----- Draw_Glyph transformations -----
 		mut x0 := w + int(ax * bmp.scale)
