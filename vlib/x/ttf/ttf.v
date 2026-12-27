@@ -788,7 +788,8 @@ fn (mut tf TTF_File) read_cmap_table() {
 	version := tf.get_u16() // must be 0
 	assert version == 0
 	number_sub_tables := tf.get_u16()
-	mut seen := map[u32]bool{}
+	mut offsets := []u32{}
+	mut last := map[u32]int{}
 
 	// tables must be sorted by platform id and then platform specific
 	// encoding.
@@ -802,8 +803,13 @@ fn (mut tf TTF_File) read_cmap_table() {
 		platform_specific_id := tf.get_u16()
 		offset := tf.get_u32()
 		dprintln('CMap platform_id=${platform_id} specific_id=${platform_specific_id} offset=${offset}')
-		if (platform_id == 0 || (platform_id == 3 && platform_specific_id <= 1)) && offset !in seen {
-			seen[offset] = true
+		if platform_id == 0 || (platform_id == 3 && platform_specific_id <= 1) {
+			last[offset] = offsets.len
+			offsets << offset
+		}
+	}
+	for i, offset in offsets {
+		if last[offset] == i {
 			tf.read_cmap(table_offset + offset)
 		}
 	}
