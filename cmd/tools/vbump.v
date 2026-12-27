@@ -73,35 +73,22 @@ fn get_replacement_function(options &Options) ReplacementFunction {
 }
 
 fn process_file(input_file string, options &Options) ! {
-	lines := os.read_lines(input_file) or { return error('Failed to read file: ${input_file}') }
+	contents := os.read_file(input_file) or { return error('Failed to read file: ${input_file}') }
 
 	mut re := regex.regex_opt(semver_query) or { return error('Could not create a RegEx parser.') }
 
 	repl_fn := get_replacement_function(options)
 
-	mut new_lines := []string{cap: lines.len}
+	// Keep each CR in place and retain the final empty part only if the file ends in LF.
+	mut lines := contents.split('\n')
 	mut replacement_complete := false
-
-	for line in lines {
-		// Copy over the remaining lines normally if the replacement is complete
-		if replacement_complete {
-			new_lines << line
-			continue
-		}
-
-		// Check if replacement is necessary
-		updated_line := if line.to_lower().contains('version') && !(options.skip != ''
-			&& line.contains(options.skip)) {
+	for i, line in lines {
+		if line.to_lower().contains('version') && !(options.skip != '' && line.contains(options.skip)) {
+			lines[i] = re.replace_by_fn(line, repl_fn)
 			replacement_complete = true
-			re.replace_by_fn(line, repl_fn)
-		} else {
-			line
+			break
 		}
-		new_lines << updated_line
 	}
-
-	// Add a trailing newline
-	new_lines << ''
 
 	backup_file := input_file + '.cache'
 
@@ -112,7 +99,7 @@ fn process_file(input_file string, options &Options) ! {
 	os.mv(input_file, backup_file) or { return error('Failed to move file: ${input_file}') }
 
 	// Process the old file and write it back to the original.
-	os.write_file(input_file, new_lines.join_lines()) or {
+	os.write_file(input_file, lines.join('\n')) or {
 		return error('Failed to write file: ${input_file}')
 	}
 
