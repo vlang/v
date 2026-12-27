@@ -7,6 +7,7 @@ import os
 import term
 import rand
 import readline
+import replcmd
 import os.cmdline
 import v.util.version
 
@@ -151,15 +152,11 @@ fn repl_help() {
 fn run_shell(command string) {
 	trimmed := command.trim_left(' \t')
 	if trimmed == 'cd' || trimmed.starts_with('cd ') || trimmed.starts_with('cd\t') {
-		args := os.split_args(trimmed) or {
+		dir := replcmd.cd_directory(trimmed[2..], os.user_os() == 'windows') or {
 			eprintln('`${command}` failed, err: ${err}')
 			return
 		}
-		if args.len != 2 || args[1] == '' {
-			eprintln('usage: !sh cd DIRECTORY')
-			return
-		}
-		os.chdir(args[1]) or { eprintln('`${command}` failed, err: ${err}') }
+		os.chdir(dir) or { eprintln('`${command}` failed, err: ${err}') }
 	} else {
 		os.system_args(if os.user_os() == 'windows' {
 			['cmd.exe', '/d', '/s', '/c', command]
