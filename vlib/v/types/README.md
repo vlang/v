@@ -346,6 +346,8 @@ A cast takes one value. Destructure multiple return values before casting an ind
 
 Use `r.str()` to convert a rune to a UTF-8 string. The checker rejects `string(r)`.
 
+An interface cannot embed itself directly or through another interface.
+
 Use `math.fmod` for floating-point remainders. The checker rejects floats with `%` and `%=`.
 
 Each array initializer field (`len`, `cap` and `init`) can appear at most once.
