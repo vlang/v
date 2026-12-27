@@ -483,6 +483,8 @@ mut:
 	globalAlpha              JS.Number
 	globalCompositeOperation JS.String
 	font                     JS.String
+	textAlign                JS.String
+	textBaseline             JS.String
 }
 
 pub interface JS.CanvasGradient {
