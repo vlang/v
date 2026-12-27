@@ -2732,6 +2732,92 @@ fn indirect(mut ids []int) {
 	}
 }
 
+fn test_mutable_array_field_lengths_after_unrelated_calls() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn touch(mut ids []int) { if ids.len > 0 { ids[0] = 7 } }
+fn echo_int(n int) int { return n }
+fn work() {}
+fn shared() {
+	mut ids := [1,2]
+	mut p := Page{ids: ids}
+	old := p.ids[0]
+	touch(mut ids)
+	assert p.ids.len == 2
+	assert p.ids[0] == old
+	p.ids = []int{}
+}
+fn nested(ids []int, i int) {
+	if i < 0 || i >= ids.len { return }
+	mut b := Book{page: Page{ids: ids[i..]}}
+	work()
+	n := echo_int(i)
+	_ = echo_int(0)
+	assert b.page.ids.len == ids.len - i
+	_ = b.page.ids[0]
+	b.page.ids = [n]
+}
+fn clear(mut p Page) { p.ids = []int{} }
+fn passed() {
+	mut p := Page{ids: [1,2]}
+	clear(mut p)
+	work()
+	_ = p.ids.first()
+}
+fn replaced() {
+	mut p := Page{ids: [1,2]}
+	p.ids = []int{}
+	work()
+	_ = p.ids[0]
+}
+fn empty() {
+	mut p := Page{}
+	work()
+	_ = p.ids.last()
+	p.ids = [1]
+}
+fn by_address(p &Page) {
+	unsafe {
+		mut ptr := p
+		ptr.ids = []int{}
+	}
+}
+fn exposed() {
+	mut p := Page{ids: [1,2]}
+	ptr := &p
+	by_address(ptr)
+	work()
+	_ = p.ids.last()
+	p.ids = [1]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('mutable_field_lengths.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 3
+		assert program.obligations.any(it.function_name == 'nested'
+			&& it.description == 'element index is in bounds: b.page.ids[0]')
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['empty array is not empty: p.ids.last()',
+			'exposed array is not empty: p.ids.last()', 'passed array is not empty: p.ids.first()',
+			'replaced element index is in bounds: p.ids[0]', 'shared assertion: assert p.ids[0] == old'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

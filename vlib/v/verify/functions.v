@@ -500,6 +500,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.read_scope = ''
 	g.it_scope = ''
 	g.snapshot_roots = map[string]bool{}
+	g.mutable_array_roots.clear()
 	g.memory_epoch++
 	g.dependencies = g.function_dependencies(function.name)
 	mut state := State{}
