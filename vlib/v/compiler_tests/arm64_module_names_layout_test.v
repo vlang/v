@@ -2,6 +2,7 @@ module main
 
 import os
 import v.cmdexec
+import v.tempname
 
 // These programs build with `-b arm64` and must print what the C backend
 // prints. Each one is a project of several modules, because the SSA builder's
@@ -13,10 +14,17 @@ import v.cmdexec
 fn run_arm64(name string, files map[string]string, args []string) string {
 	root := os.join_path(os.vtmp_dir(), 'arm64_ssa_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
-	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
+	output := build_arm64_project(root, name, files, args)
+	run := cmdexec.run(output, []string{})
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+fn build_arm64_project(root string, name string, files map[string]string, args []string) string {
+	os.mkdir_all(root) or { panic(err) }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: '${name}' }") or { panic(err) }
 	for path, source in files {
 		full := os.join_path(root, path)
@@ -29,9 +37,7 @@ fn run_arm64(name string, files map[string]string, args []string) string {
 	build << ['-o', output, os.join_path(root, 'main.v')]
 	compiled := cmdexec.run(@VEXE, build)
 	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run(output, []string{})
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
+	return output
 }
 
 // The backend rejects `**` only in reachable code, whatever a quick look at all the
@@ -352,18 +358,26 @@ fn main() {
 	}
 }
 
-// `[rows][cols]C.item_desc` in a C struct uses `cdesc`'s constants, so the
-// struct has the size C gives it.
-fn test_c_struct_arrays_sized_by_module_constants() {
-	$if macos && arm64 {
-		output := run_arm64('c_struct_arrays', {
-			'desc.h':        '#pragma once
+const arm64_layout_root = os.join_path(os.vtmp_dir(), 'arm64_ssa_layout_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(arm64_layout_root) or {}
+}
+
+// Build the C layout project on first use so each test can also run on its own.
+fn arm64_layout_program() string {
+	output := os.join_path(arm64_layout_root, 'main')
+	if os.is_file(output) {
+		return output
+	}
+	return build_arm64_project(arm64_layout_root, 'c_layout', {
+		'desc.h':        '#pragma once
 typedef struct item_desc { int a; int b; } item_desc;
 typedef struct big_desc { int start; item_desc items[4][3]; int end; } big_desc;
 static inline int big_end(const big_desc* d) { return d->end + d->items[3][2].b; }
 static inline int big_size(void) { return (int)sizeof(big_desc); }
 '
-			'cdesc/cdesc.v': 'module cdesc
+		'cdesc/cdesc.v': 'module cdesc
 
 #include "@VMODROOT/desc.h"
 
@@ -396,17 +410,99 @@ pub fn c_size() int {
 	return C.big_size()
 }
 '
-			'main.v':        "module main
+		'handle.h':      '#pragma once
+typedef struct handle_desc { int id; void* tex; } handle_desc;
+static inline int handle_has_tex(const handle_desc* d) { return d->tex != 0; }
+'
+		'geo/geo.h':     '#pragma once
+typedef struct geo_rect { double x; double y; double w; double h; } geo_rect;
+static inline geo_rect geo_make(double s) { geo_rect r = { s, s * 2, s * 3, s * 4 }; return r; }
+'
+		'geo/geo.v':     'module geo
+
+#include "@VMODROOT/geo/geo.h"
+
+pub type Rect = C.geo_rect
+
+pub struct C.geo_rect {
+pub mut:
+	x f64
+	y f64
+	w f64
+	h f64
+}
+
+fn C.geo_make(s f64) Rect
+
+pub fn make(s f64) Rect {
+	return C.geo_make(s)
+}
+'
+		'main.v':        'module main
 
 import cdesc
+import geo
 
-fn main() {
+#include "@VMODROOT/handle.h"
+
+pub struct C.handle_desc {
+pub mut:
+	id  int
+	tex voidptr
+}
+
+fn C.handle_has_tex(d &C.handle_desc) int
+
+fn c_struct_arrays() {
 	mut d := cdesc.BigDesc{}
 	d.end = 9
-	println('\${sizeof(cdesc.BigDesc)} \${cdesc.c_size()} \${cdesc.check(&d)}')
+	println(\'\${sizeof(cdesc.BigDesc)} \${cdesc.c_size()} \${cdesc.check(&d)}\')
 }
-"
-		}, []string{})
+
+fn c_struct_index() {
+	mut d := cdesc.BigDesc{}
+	d.end = 9
+	d.items[3][2].b = 30
+	println(\'\${sizeof(cdesc.BigDesc)} \${cdesc.c_size()} \${cdesc.check(&d)}\')
+}
+
+fn int_pointer() {
+	d := C.handle_desc{
+		id:  1
+		tex: 0
+	}
+	println(\'\${d.id} \${d.tex == unsafe { nil }} \${C.handle_has_tex(&d)}\')
+}
+
+fn c_fn_alias() {
+	r := geo.make(1.5)
+	println(\'\${r.x} \${r.y} \${r.w} \${r.h}\')
+}
+
+fn main() {
+	match arguments()[1] {
+		\'c_struct_arrays\' { c_struct_arrays() }
+		\'c_struct_index\' { c_struct_index() }
+		\'int_pointer\' { int_pointer() }
+		\'c_fn_alias\' { c_fn_alias() }
+		else { panic(\'unknown layout case\') }
+	}
+}
+'
+	}, [])
+}
+
+fn run_arm64_layout_case(name string) string {
+	run := cmdexec.run(arm64_layout_program(), [name])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+// `[rows][cols]C.item_desc` in a C struct uses `cdesc`'s constants, so the
+// struct has the size C gives it.
+fn test_c_struct_arrays_sized_by_module_constants() {
+	$if macos && arm64 {
+		output := run_arm64_layout_case('c_struct_arrays')
 		assert output == '104 104 9', output
 	}
 }
@@ -458,58 +554,7 @@ fn main() {
 
 fn test_c_struct_array_index_through_alias() {
 	$if macos && arm64 {
-		output := run_arm64('c_struct_index', {
-			'desc.h':        '#pragma once
-typedef struct item_desc { int a; int b; } item_desc;
-typedef struct big_desc { int start; item_desc items[4][3]; int end; } big_desc;
-static inline int big_end(const big_desc* d) { return d->end + d->items[3][2].b; }
-static inline int big_size(void) { return (int)sizeof(big_desc); }
-'
-			'cdesc/cdesc.v': 'module cdesc
-
-#include "@VMODROOT/desc.h"
-
-pub const rows = 4
-pub const cols = 3
-
-pub struct C.item_desc {
-pub mut:
-	a int
-	b int
-}
-
-pub struct C.big_desc {
-pub mut:
-	start int
-	items [rows][cols]C.item_desc
-	end   int
-}
-
-pub type BigDesc = C.big_desc
-
-fn C.big_end(d &C.big_desc) int
-fn C.big_size() int
-
-pub fn check(d &BigDesc) int {
-	return C.big_end(d)
-}
-
-pub fn c_size() int {
-	return C.big_size()
-}
-'
-			'main.v':        "module main
-
-import cdesc
-
-fn main() {
-	mut d := cdesc.BigDesc{}
-	d.end = 9
-	d.items[3][2].b = 30
-	println('\${sizeof(cdesc.BigDesc)} \${cdesc.c_size()} \${cdesc.check(&d)}')
-}
-"
-		}, []string{})
+		output := run_arm64_layout_case('c_struct_index')
 		assert output == '104 104 39', output
 	}
 }
@@ -553,32 +598,7 @@ fn main() {
 // `tex: 0` in a C struct literal stores a null pointer, not a pointer to a 0.
 fn test_integer_in_pointer_field_is_an_address() {
 	$if macos && arm64 {
-		output := run_arm64('int_pointer', {
-			'handle.h': '#pragma once
-typedef struct handle_desc { int id; void* tex; } handle_desc;
-static inline int handle_has_tex(const handle_desc* d) { return d->tex != 0; }
-'
-			'main.v':   'module main
-
-#include "@VMODROOT/handle.h"
-
-pub struct C.handle_desc {
-pub mut:
-	id  int
-	tex voidptr
-}
-
-fn C.handle_has_tex(d &C.handle_desc) int
-
-fn main() {
-	d := C.handle_desc{
-		id:  1
-		tex: 0
-	}
-	println(\'\${d.id} \${d.tex == unsafe { nil }} \${C.handle_has_tex(&d)}\')
-}
-'
-		}, []string{})
+		output := run_arm64_layout_case('int_pointer')
 		assert output == '1 true 0', output
 	}
 }
@@ -805,41 +825,7 @@ fn main() {
 // Resolved outside its module, the result came out as an integer.
 fn test_c_function_returns_alias_of_its_module() {
 	$if macos && arm64 {
-		output := run_arm64('c_fn_alias', {
-			'geo/geo.h': '#pragma once
-typedef struct geo_rect { double x; double y; double w; double h; } geo_rect;
-static inline geo_rect geo_make(double s) { geo_rect r = { s, s * 2, s * 3, s * 4 }; return r; }
-'
-			'geo/geo.v': 'module geo
-
-#include "@VMODROOT/geo/geo.h"
-
-pub type Rect = C.geo_rect
-
-pub struct C.geo_rect {
-pub mut:
-	x f64
-	y f64
-	w f64
-	h f64
-}
-
-fn C.geo_make(s f64) Rect
-
-pub fn make(s f64) Rect {
-	return C.geo_make(s)
-}
-'
-			'main.v':    "module main
-
-import geo
-
-fn main() {
-	r := geo.make(1.5)
-	println('\${r.x} \${r.y} \${r.w} \${r.h}')
-}
-"
-		}, []string{})
+		output := run_arm64_layout_case('c_fn_alias')
 		assert output == '1.5 3.0 4.5 6.0', output
 	}
 }
