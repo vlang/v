@@ -2881,22 +2881,19 @@ fn (mut t Transformer) lower_array_search(base_id NodeId, needle_id NodeId, base
 	} else {
 		.inc
 	}))
-	elem_expr := if fixed {
-		t.make_index(base, t.make_ident(idx_name), elem_type)
-	} else {
-		t.array_get_value(base, t.make_ident(idx_name), elem_type)
+	mut elem_expr := t.make_index(base, t.make_ident(idx_name), elem_type)
+	if !fixed {
+		// The loop condition `idx < base.len` (or `idx >= 0` from `base.len - 1`
+		// for `last_index`) proves each index is in range, so cgen can read the
+		// element through the data pointer instead of calling `array_get`.
+		t.a.nodes[int(elem_expr)].flags |= flat.node_flag_in_range_index
 	}
 	pending_start := t.pending_stmts.len
-	eq_expr := t.make_membership_eq_expr(elem_expr, needle, elem_type)
+	found := t.make_membership_eq_expr(elem_expr, needle, elem_type)
 	mut loop_body := t.take_pending_since(pending_start)
-	mut found := eq_expr
-	if !contains {
-		not_found := t.make_infix(.lt, t.make_ident(result_name), t.make_int_literal(0))
-		found = t.make_infix(.logical_and, not_found, eq_expr)
-	}
 	result := t.make_ident(result_name)
 	value := if contains { t.make_bool_literal(true) } else { t.make_ident(idx_name) }
-	then_block := t.make_block_skip_scope_drops([t.make_assign(result, value)])
+	then_block := t.make_block_skip_scope_drops([t.make_assign(result, value), t.make_added_break()])
 	loop_body << t.make_if_with_skip_ownership_drops(found, then_block, t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, src)
 	needle_temp := t.autofree_membership_needle_temp(needle_id, needle, name, elem_type)
