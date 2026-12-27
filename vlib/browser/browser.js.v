@@ -221,7 +221,7 @@ fn has_file_system_access() bool {
 }
 
 fn has_storage_buckets() bool {
-	return bool(JS.eval('!!navigator.storage && !!navigator.storage.buckets'))
+	return bool(JS.eval('!!navigator.storageBuckets'))
 }
 
 fn has_storage_persist() bool {
