@@ -674,6 +674,20 @@ fn test_html_highlight_attribute_arguments_and_enum_values() {
 	assert html_highlight('.closed') == '<span class="token enum_value">.</span><span class="token enum_value">closed</span>'
 }
 
+fn test_readme_frontmatter_preserves_colons_in_values() {
+	dir := os.join_path(tpath, 'frontmatter')
+	os.mkdir(dir)!
+	os.write_file(os.join_path(dir, 'README.md'), '---\ntitle: V: a guide\nignored\nauthor: Sam\n---\nBody\n')!
+	vd := VDoc{
+		cfg: Config{}
+	}
+	readme := vd.get_readme(dir)
+	assert readme.frontmatter['title'] == 'V: a guide'
+	assert readme.frontmatter['author'] == 'Sam'
+	assert readme.frontmatter.len == 2
+	assert readme.content == 'Body\n'
+}
+
 fn test_get_readme_md_src() {
 	// a special testcase for `src` dir get_readme
 	// https://github.com/vlang/v/issues/24232

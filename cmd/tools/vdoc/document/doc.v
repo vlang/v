@@ -1079,8 +1079,13 @@ fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path 
 	mut attrs := map[string]string{}
 	mut tags := []string{}
 	for attribute in attributes {
-		key := attribute.trim_space().trim_string_left('@[').trim_string_right(']').all_before(':').all_before(';')
-		attrs[key] = attribute
+		group := attribute.trim_string_left('@[').trim_string_right(']')
+		for item in split_attributes(group) {
+			key := item.all_before(':').trim_space()
+			if key != '' {
+				attrs[key] = attribute
+			}
+		}
 		tags << attribute
 	}
 	return DocNode{
@@ -1247,6 +1252,33 @@ fn function_signature(a &flat.FlatAst, source string, node &flat.Node) string {
 		return source[start..].trim_space()
 	}
 	return source[start..int(node.pos.end)].trim_space()
+}
+
+// split_attributes splits the attributes of an attribute group, like `inline; deprecated: 'use x'`,
+// at the semicolons that are not in a string, like the one of `deprecated: 'use x; or y'`.
+pub fn split_attributes(group string) []string {
+	mut result := []string{}
+	mut quote := u8(0)
+	mut escaped := false
+	mut start := 0
+	for i, c in group {
+		if quote != 0 {
+			if escaped {
+				escaped = false
+			} else if c == `\\` {
+				escaped = true
+			} else if c == quote {
+				quote = 0
+			}
+		} else if c in [`'`, `"`] {
+			quote = c
+		} else if c == `;` {
+			result << group[start..i]
+			start = i + 1
+		}
+	}
+	result << group[start..]
+	return result
 }
 
 fn declaration_attributes(a &flat.FlatAst, source string, node &flat.Node) []string {

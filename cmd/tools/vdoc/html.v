@@ -1046,14 +1046,7 @@ fn markdown_line_starts_new_block(line string) bool {
 	if markdown_indent_width(line) >= 4 {
 		return true
 	}
-	return markdown_line_is_list_item(trimmed)
-}
-
-fn markdown_line_is_list_item(line string) bool {
-	if line.len > 1 && line[1] == ` ` && line[0] in [`-`, `*`, `+`] {
-		return true
-	}
-	return line.len > 2 && line[2] == ` ` && line[1] == `.` && line[0].is_digit()
+	return doc.markdown_line_is_list_item(trimmed)
 }
 
 fn markdown_line_is_horizontal_rule(line string) bool {
@@ -1114,10 +1107,7 @@ fn blockquote_payload_starts_new_block(payload string) bool {
 		|| payload.starts_with('|') {
 		return true
 	}
-	if payload.len > 1 && payload[1] == ` ` && payload[0] in [`-`, `*`, `+`] {
-		return true
-	}
-	if payload.len > 2 && payload[2] == ` ` && payload[1] == `.` && payload[0].is_digit() {
+	if doc.markdown_line_is_list_item(payload) {
 		return true
 	}
 	if !payload.starts_with('#') {
@@ -1221,7 +1211,7 @@ const toc_deprecated_badge = '<span class="toc-badge">deprecated</span>'
 fn deprecation_of(dn doc.DocNode) ?string {
 	for tag in dn.tags {
 		// One attribute group can have several attributes, like `@[inline; deprecated]`.
-		for attribute in split_attributes(tag.trim_string_left('@[').trim_string_right(']')) {
+		for attribute in doc.split_attributes(tag.trim_string_left('@[').trim_string_right(']')) {
 			// `@[deprecated_after: 'date']` only comes with `@[deprecated]`.
 			if attribute.all_before(':').trim_space() == 'deprecated' {
 				return if attribute.contains(':') {
@@ -1238,28 +1228,6 @@ fn deprecation_of(dn doc.DocNode) ?string {
 		}
 	}
 	return none
-}
-
-// split_attributes splits the attributes of an attribute group, like `inline; deprecated: 'use x'`,
-// at the semicolons that are not in a string, like the one of `deprecated: 'use x; or y'`.
-fn split_attributes(group string) []string {
-	mut result := []string{}
-	mut quote := u8(0)
-	mut start := 0
-	for i, c in group {
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-			}
-		} else if c in [`'`, `"`] {
-			quote = c
-		} else if c == `;` {
-			result << group[start..i]
-			start = i + 1
-		}
-	}
-	result << group[start..]
-	return result
 }
 
 // toc_title returns the tooltip of an entry of the table of contents, with the message of its
