@@ -53,3 +53,9 @@ fn test_kind_gql_str() {
 	assert DirectiveLocation.query.gql_str() == 'QUERY'
 	assert DirectiveLocation.input_field_definition.gql_str() == 'INPUT_FIELD_DEFINITION'
 }
+
+fn test_interface_definition_kind() ! {
+	doc := parse('interface Node { id: ID! }', none)!
+	node := doc.definitions[0] as InterfaceTypeDefinitionNode
+	assert node.kind == .interface_type_definition
+}

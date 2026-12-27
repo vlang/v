@@ -455,7 +455,7 @@ fn (mut parser Parser) parse_interface_type_definition() !InterfaceTypeDefinitio
 	fields := parser.parse_fields_definition()!
 
 	return parser.node[InterfaceTypeDefinitionNode](start, mut InterfaceTypeDefinitionNode{
-		kind:        Kind.scalar_type_definition
+		kind:        Kind.interface_type_definition
 		name:        name
 		fields:      fields
 		interfaces:  interfaces
