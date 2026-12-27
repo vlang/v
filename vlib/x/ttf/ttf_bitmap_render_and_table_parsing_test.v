@@ -377,16 +377,44 @@ fn test_box_draws_four_edges() {
 	assert px(bmp, 5, 1) == 0
 }
 
-fn test_quadratic_falls_back_to_a_line_for_a_flat_curve() {
-	mut bmp := new_bmp(&bitmap_font, 8, 4)
+fn test_quadratic_with_level_endpoints_uses_control_point() {
+	mut bmp := new_bmp(&bitmap_font, 9, 5)
 	bmp.style = .outline
-	// The bounding box of this curve is 20 by 0 pixels, and the code draws a
-	// straight line when either extent is 2 or less.
-	bmp.quadratic(0, 0, 7, 0, 3, 5, u32(0x66))
-	for x in 0 .. 8 {
-		assert px(bmp, x, 0) == 0x66
+	bmp.quadratic(0, 0, 8, 0, 4, 6, u32(0x66))
+	assert px(bmp, 0, 0) == 0x66
+	assert px(bmp, 4, 3) == 0x66
+	assert px(bmp, 4, 0) == 0
+	assert px(bmp, 8, 0) == 0x66
+}
+
+fn test_off_curve_contour_seams_match_explicit_curves() {
+	a := Point{0, 0, true}
+	b := Point{8, 0, true}
+	c := Point{4, 6, false}
+	mut expected := new_bmp(&bitmap_font, 9, 5)
+	expected.style = .outline
+	expected.line(0, 0, 8, 0, expected.color)
+	expected.quadratic(8, 0, 0, 0, 4, 6, expected.color)
+	for points in [[a, b, c], [c, a, b]] {
+		mut bmp := new_bmp(&bitmap_font, 9, 5)
+		bmp.style = .outline
+		bmp.draw_contour(points)
+		assert bmp.get_raw_bytes() == expected.get_raw_bytes()
 	}
-	assert inked_pixels(bmp) == 8
+	mut implied := new_bmp(&bitmap_font, 9, 9)
+	implied.style = .outline
+	implied.draw_contour([Point{0, 0, false}, Point{4, 8, true}, Point{8, 0, false}])
+	assert px(implied, 4, 0) != 0
+	assert px(implied, 0, 0) == 0
+}
+
+fn test_filler_pairs_intersections_before_clipping() {
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
+	bmp.clear_filler()
+	bmp.fline(-3, 0, -3, 4, bmp.color)
+	bmp.fline(12, 0, 12, 4, bmp.color)
+	bmp.exec_filler()
+	assert inked_pixels(bmp) == 32
 }
 
 fn test_quadratic_with_equal_endpoints_draws_one_pixel() {
@@ -395,6 +423,10 @@ fn test_quadratic_with_equal_endpoints_draws_one_pixel() {
 	bmp.quadratic(5, 1, 5, 1, 5, 1, u32(0x77))
 	assert inked_pixels(bmp) == 1
 	assert px(bmp, 5, 1) == 0x77
+	bmp.clear()
+	bmp.quadratic(5, 1, 5, 1, 4, 1, u32(0x66))
+	assert inked_pixels(bmp) == 1
+	assert px(bmp, 5, 1) == 0x66
 }
 
 // ---------------------------------------------------------------------
