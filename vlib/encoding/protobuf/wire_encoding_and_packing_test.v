@@ -513,6 +513,8 @@ fn test_is_packable() {
 	assert is_packable(.fixed32)
 	assert is_packable(.fixed64)
 	assert !is_packable(.length_delimited)
+	assert !is_packable(.start_group)
+	assert !is_packable(.end_group)
 }
 
 // must_scalar returns the ProtoScalar `name` resolves to, failing if it does not.
