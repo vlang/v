@@ -2,6 +2,7 @@
 module main
 
 import cli
+import os
 
 __global (
 	if_subcommands_parse_args_called bool
@@ -597,4 +598,37 @@ fn test_if_int_flag_accepts_values_beyond_32_bits() {
 		ints_flag.parse(['-nums', '4294967296'], false) or { panic(err) }
 		assert (ints_flag.get_ints() or { panic(err) }) == [4294967296]
 	}
+}
+
+fn testsuite_begin() {
+	if os.args.len < 2 || os.args[1] != '--required-probe' { return }
+	mut root := cli.Command{ name: 'app' }
+	root.add_flag(cli.Flag{ name: 'config', flag: .string, required: true })
+	root.add_flag(cli.Flag{ name: 'verbose', flag: .string, global: true })
+	root.add_flag(cli.Flag{ name: 'token', flag: .string, required: true, global: true })
+	root.add_command(cli.Command{ name: 'run', flags: [cli.Flag{ name: 'verbose', flag: .bool }], execute: empty_func })
+	mut args := ['app']
+	args << os.args[2..]
+	root.parse(args)
+	exit(0)
+}
+
+fn test_parent_required_flags_on_subcommand() {
+	exe := os.executable()
+	missing := os.exec([exe, '--required-probe', 'run', '-token', 't'])
+	assert missing.exit_code != 0
+	assert missing.output.contains('Flag `config` is required by `app`')
+	assert os.exec([exe, '--required-probe', '-config', 'c', 'run', '-token', 't']).exit_code == 0
+	assert os.exec([exe, '--required-probe', 'run', '-help']).exit_code == 0
+	assert os.exec([exe, '--required-probe', 'help', 'run']).exit_code == 0
+}
+
+fn test_local_flag_shadows_parent_global() {
+	exe := os.executable()
+	result := os.exec([exe, '--required-probe', '-config', 'c', '-verbose', 'high', 'run', '-token',
+		't', '-verbose'])
+	assert result.exit_code == 0
+	help := os.exec([exe, '--required-probe', 'run', '-help'])
+	assert help.exit_code == 0
+	assert help.output.all_before('Inherited flags:').contains('-verbose')
 }
