@@ -1243,6 +1243,13 @@ fn test_sse_event_all_fields_single_line() {
 	assert e.encode() == 'id: 1\nevent: update\ndata: payload\nretry: 3000\n\n'
 }
 
+fn test_sse_event_omits_nonpositive_retry() {
+	for retry in [-1, 0] {
+		e := http.SSEEvent{ data: 'ping', retry: retry }
+		assert e.encode() == 'data: ping\n\n'
+	}
+}
+
 fn test_sse_event_multiline_data_splits_per_line() {
 	e := http.SSEEvent{
 		data: 'line1\nline2\nline3'
