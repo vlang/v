@@ -28,6 +28,14 @@ import inside one is safe.
 | `$pkgconfig` | query pkg-config |
 | `$typeof`, `$sizeof`, `$isreftype`, `$__offsetof`, `$dump` | aliases of `typeof`, `sizeof`, `isreftype`, `__offsetof`, `dump`; prefer those |
 
+Both `dump` and `$dump` require an expression.
+
+```v failcompile nofmt
+fn main() {
+	dump()
+}
+```
+
 For a V struct, `__offsetof` requires an existing field.
 
 ```v failcompile

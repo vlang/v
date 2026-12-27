@@ -18421,7 +18421,12 @@ fn (mut p Parser) dump_expr() flat.NodeId {
 	start := p.span_start()
 	p.next() // skip 'dump'
 	p.check(.lpar)
-	inner := p.expr(.lowest)
+	inner := if p.tok == .rpar {
+		p.record_diagnostic_span('`dump` requires an argument', p.tok_pos, p.tok_end)
+		p.add(flat.NodeKind.empty)
+	} else {
+		p.expr(.lowest)
+	}
 	if p.current_token_is_newline_semicolon() && p.peek_is(.rpar) {
 		p.next()
 	}
