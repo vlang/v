@@ -340,6 +340,8 @@ Loop exits preserve the source loans held at `break` or `continue`, including la
 Only paths that continue within the body reach a later replacement; replacements after the loop
 apply to its exited paths too.
 
+In a two-variable `for` loop the names must differ. Both positions can use `_` to discard values.
+
 Comparing a plain variable such as an `int` or `string` with `none` is an error.
 An option variable can still be compared with `none` after a smart cast.
 
