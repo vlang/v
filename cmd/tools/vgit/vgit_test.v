@@ -155,6 +155,12 @@ fn test_cached_checkout_revision_and_validation() {
 		'commit', '--allow-empty', '-qm', 'cached']).exit_code == 0
 	assert commit_exists(root, 'HEAD')
 	assert !commit_exists(root, 'missing-commit')
+	assert os.exec(['git', '-C', root, 'branch', 'fixture-release']).exit_code == 0
+	clone_path := root + '-clone'
+	defer { os.rmdir_all(clone_path) or {} }
+	assert os.exec(['git', 'clone', '-q', root, clone_path]).exit_code == 0
+	assert commit_exists(clone_path, 'fixture-release')
+	assert !commit_exists(clone_path, 'absent-release')
 	assert !commit_exists(root, 'HEAD^{tree}')
 	assert checkout_commit_hash(root) == os.exec(['git', '-C', root, 'rev-parse', 'HEAD']).output.trim_space()
 }
