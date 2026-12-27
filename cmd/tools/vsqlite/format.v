@@ -378,6 +378,10 @@ fn html_escape(s string) string {
 
 // ---------- insert ----------
 
+fn quote_identifier(name string) string {
+	return '"${name.replace('"', '""')}"'
+}
+
 fn format_insert_ex(rows []sqlite.Row, opts FormatOptions) string {
 	if rows.len == 0 {
 		return ''
@@ -385,7 +389,7 @@ fn format_insert_ex(rows []sqlite.Row, opts FormatOptions) string {
 	ncols := rows[0].vals.len
 	names := resolve_names(rows[0].names, ncols)
 	tbl := if opts.table_name != '' { opts.table_name } else { 'tbl' }
-	col_list := names.join(',')
+	col_list := names.map(quote_identifier(it)).join(',')
 
 	mut lines := []string{}
 	for row in rows {
