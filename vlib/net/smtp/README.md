@@ -5,6 +5,11 @@ STARTTLS, SASL PLAIN authentication and MIME attachments. `smtp.new_client(confi
 connects to a server, `Client.send(mail)` sends a message and `Client.quit()`
 ends the session.
 
+After a read or write failure, an SMTP 421 reply, or a failed `QUIT`, the client
+closes the connection. Use `Client.reconnect()` to start a new session.
+If setup fails, the client closes the connection and you can retry `reconnect()`.
+Calling `Client.quit()` on a disconnected client has no effect.
+
 `Config` holds `server`, `port` (default 25), `username`, `password`, `from`,
 `ssl`, `starttls`, `timeout`, certificate settings (`validate`, `verify`,
 `in_memory_verification`) and `allow_insecure_auth`. A `Mail` stores the

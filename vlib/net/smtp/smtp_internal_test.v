@@ -706,3 +706,94 @@ fn test_client_timeout_configures_tcp_conn() ! {
 	assert !client.is_open
 	_ := <-done
 }
+
+fn smtp_drop_connection(mut listener net.TcpListener, reply string) ! {
+	mut conn := listener.accept()!
+	defer {
+		conn.close() or {}
+	}
+	conn.set_read_timeout(5 * time.second)
+	conn.write_string('220 localhost ready\r\n')!
+	assert conn.read_line().starts_with('EHLO ')
+	conn.write_string('250 OK\r\n')!
+	assert conn.read_line().trim_space() in ['MAIL FROM:<sender@example.com>', 'QUIT']
+	if reply != '' {
+		conn.write_string(reply)!
+	}
+}
+
+fn test_reconnect_after_connection_loss() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	first := spawn smtp_drop_connection(mut listener, '')
+	mut client := new_client(Config{
+		server:  '127.0.0.1'
+		port:    int(port)
+		timeout: 5 * time.second
+	})!
+	if _ := client.send(Mail{ from: 'sender@example.com', to: 'receiver@example.com' }) {
+		assert false, 'expected a missing MAIL FROM reply'
+	}
+	first.wait()!
+	assert !client.is_open
+	client.quit()!
+	for reply in ['421 Closing connection\r\n', '421\r\n'] {
+		closing := spawn smtp_drop_connection(mut listener, reply)
+		client.reconnect()!
+		if _ := client.send(Mail{ from: 'sender@example.com', to: 'receiver@example.com' }) {
+			assert false, 'expected a 421 error'
+		}
+		closing.wait()!
+		assert !client.is_open
+	}
+	second := spawn smtp_drop_connection(mut listener, '')
+	client.reconnect()!
+	if _ := client.quit() {
+		assert false, 'expected a missing QUIT reply'
+	}
+	second.wait()!
+	assert !client.is_open
+	done := chan bool{}
+	spawn smtp_timeout_test_server(mut listener, done)
+	client.reconnect()!
+	client.quit()!
+	_ := <-done
+}
+
+fn smtp_drop_setup(mut listener net.TcpListener, greet bool) ! {
+	mut conn := listener.accept()!
+	defer {
+		conn.close() or {}
+	}
+	if greet {
+		conn.set_read_timeout(5 * time.second)
+		conn.write_string('220 localhost ready\r\n')!
+		assert conn.read_line().starts_with('EHLO ')
+	}
+}
+
+fn test_reconnect_after_failed_setup() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	mut client := Client{
+		Config: Config{
+			server:  '127.0.0.1'
+			port:    int(listener.addr()!.port()!)
+			timeout: 5 * time.second
+		}
+	}
+	for greet in [false, true] {
+		server := spawn smtp_drop_setup(mut listener, greet)
+		if _ := client.reconnect() {
+			assert false, 'expected a failed SMTP handshake'
+		}
+		server.wait()!
+		assert !client.is_open
+		assert !client.encrypted
+		assert client.reader == none
+	}
+	done := chan bool{}
+	spawn smtp_timeout_test_server(mut listener, done)
+	client.reconnect()!
+	client.quit()!
+	_ := <-done
+}

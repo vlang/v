@@ -136,8 +136,15 @@ pub fn (mut c Client) reconnect() ! {
 		conn.set_write_timeout(c.timeout)
 	}
 	c.conn = conn
+	// Until setup succeeds, reconnect owns cleanup for every failure path.
+	defer {
+		if !c.is_open {
+			c.close_transport() or {}
+		}
+	}
 
 	if c.ssl || c.encrypted {
+		c.encrypted = false
 		c.connect_ssl()!
 	} else {
 		c.reader = io.new_buffered_reader(reader: c.conn)
@@ -151,7 +158,6 @@ pub fn (mut c Client) reconnect() ! {
 	}
 
 	c.send_auth() or {
-		c.close_tcp_conn()
 		return error('Authenticating to server failed')
 	}
 	c.is_open = true
@@ -190,17 +196,39 @@ pub fn (mut c Client) send(config Mail) ! {
 	}
 }
 
-// quit closes the connection to the server
+// quit closes the connection even when the server fails to acknowledge QUIT.
+// Calling quit on a disconnected client has no effect.
 pub fn (mut c Client) quit() ! {
+	if !c.is_open {
+		return
+	}
 	c.send_str('QUIT\r\n')!
-	c.expect_reply(.close)!
-	if c.encrypted {
-		c.ssl_conn.shutdown()!
-	} else {
-		c.conn.close()!
+	c.expect_reply(.close) or {
+		c.disconnect() or {}
+		return err
+	}
+	c.disconnect()!
+}
+
+fn (mut c Client) disconnect() ! {
+	if !c.is_open {
+		return
 	}
 	c.is_open = false
-	c.encrypted = false
+	c.close_transport()!
+}
+
+fn (mut c Client) close_transport() ! {
+	c.reader = none
+	if c.encrypted {
+		c.encrypted = false
+		// SSLConn.connect borrows the TCP socket, so we still own it.
+		c.ssl_conn.shutdown() or {
+			c.conn.close() or {}
+			return err
+		}
+	}
+	c.conn.close()!
 }
 
 fn (mut c Client) connect_ssl() ! {
@@ -209,24 +237,15 @@ fn (mut c Client) connect_ssl() ! {
 		verify:                 c.verify
 		in_memory_verification: c.in_memory_verification
 	) or {
-		c.close_tcp_conn()
 		return error('Creating TLS connection failed: ${err}')
 	}
 	tls_hostname := normalize_tls_hostname(c.server)
 	c.ssl_conn.connect(mut c.conn, tls_hostname) or {
-		c.close_tcp_conn()
 		return error('Connecting to server using TLS failed: ${err}')
 	}
 
 	c.reader = io.new_buffered_reader(reader: c.ssl_conn)
 	c.encrypted = true
-}
-
-fn (mut c Client) close_tcp_conn() {
-	c.conn.close() or {}
-	c.reader = none
-	c.is_open = false
-	c.encrypted = false
 }
 
 fn normalize_tls_hostname(hostname string) string {
@@ -240,12 +259,15 @@ fn normalize_tls_hostname(hostname string) string {
 fn (mut c Client) expect_reply(expected ...ReplyCode) ! {
 	mut str := ''
 	for {
-		str = c.reader or { return error('the Client.reader field is not set') }.read_line()!
-		if str.len < 4 {
+		str = c.reader or { return error('the Client.reader field is not set') }.read_line() or {
+			c.disconnect() or {}
+			return err
+		}
+		if str.len < 3 {
 			return error('Invalid SMTP response: ${str}')
 		}
 
-		if str.runes()[3] == `-` {
+		if str.len > 3 && str[3] == `-` {
 			continue
 		} else {
 			break
@@ -258,6 +280,10 @@ fn (mut c Client) expect_reply(expected ...ReplyCode) ! {
 	}
 
 	status := str[..3].int()
+	if status == 421 {
+		// The server is closing the transmission channel.
+		c.disconnect() or {}
+	}
 	if !expected.any(int(it) == status) {
 		return error('Received unexpected status code ${status}, expecting ${expected.map(it.str()).join(' or ')}')
 	}
@@ -272,9 +298,15 @@ fn (mut c Client) send_str(s string) ! {
 	}
 
 	if c.encrypted {
-		c.ssl_conn.write(s.bytes())!
+		c.ssl_conn.write(s.bytes()) or {
+			c.disconnect() or {}
+			return err
+		}
 	} else {
-		c.conn.write(s.bytes())!
+		c.conn.write(s.bytes()) or {
+			c.disconnect() or {}
+			return err
+		}
 	}
 }
 
