@@ -86,3 +86,21 @@ fn test_lorem_tokenize() {
 	tokens := lorem_tokenize(text)
 	assert tokens == ['Hello', 'World', 'Test']
 }
+
+fn test_long_seed_uses_last_markov_order_words() {
+	for order in [2, 1] {
+		out := generate(
+			corpus_name:             'lorem'
+			markov_order:            order
+			seed_text:               'one two lorem ipsum'
+			paragraphs:              1
+			sentences_per_paragraph: 1
+			words_per_sentence:      3
+		)
+		assert out.starts_with('Dolor ')
+		assert out.split(' ').len == 3
+		if order == 2 {
+			assert out == 'Dolor sit amet.'
+		}
+	}
+}
