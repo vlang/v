@@ -2,7 +2,7 @@ module csv
 
 import strconv
 
-// decode csv to struct
+// decode maps CSV columns to string, boolean, integer and floating-point fields by name.
 pub fn decode[T](data string) []T {
 	mut result := []T{}
 	if data == '' {
@@ -27,6 +27,22 @@ pub fn decode[T](data string) []T {
 						t_val.$(field.name) = items[col]
 					} $else $if field.typ is int {
 						t_val.$(field.name) = items[col].int()
+					} $else $if field.typ is i8 {
+						t_val.$(field.name) = items[col].i8()
+					} $else $if field.typ is i16 {
+						t_val.$(field.name) = items[col].i16()
+					} $else $if field.typ is i32 {
+						t_val.$(field.name) = items[col].i32()
+					} $else $if field.typ is i64 {
+						t_val.$(field.name) = items[col].i64()
+					} $else $if field.typ is u8 {
+						t_val.$(field.name) = items[col].u8()
+					} $else $if field.typ is u16 {
+						t_val.$(field.name) = items[col].u16()
+					} $else $if field.typ is u32 {
+						t_val.$(field.name) = items[col].u32()
+					} $else $if field.typ is u64 {
+						t_val.$(field.name) = items[col].u64()
 					} $else $if field.typ is f32 {
 						t_val.$(field.name) = f32(strconv.atof64(items[col], allow_overflow: true) or {
 							f32(0.0)
