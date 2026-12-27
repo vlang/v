@@ -136,6 +136,14 @@ on interruption should arrange to return from `main` or call `exit()` from norma
 
 ## Visible width
 
+On Unix, `term.get_terminal_size()` uses 80 columns and 25 rows when the terminal size
+is unavailable. If only one dimension is zero, only that dimension uses its default.
+
+`term.h_divider`, `term.header` and `term.header_left` fill the terminal's display width.
+Titles and divider patterns are clipped at grapheme boundaries. Spaces fill any remaining
+columns when a wide character does not fit. Below five columns, headers with a title
+show only the clipped title and padding.
+
 `term.printable_len(text)` measures grapheme width after removing ANSI escape sequences,
 including color, hyperlinks, control strings and charset selection. It uses the same width
 rules as `utf8_str_visible_length(text)`. Cursor movements are skipped rather than simulated;

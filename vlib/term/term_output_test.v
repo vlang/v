@@ -483,3 +483,41 @@ fn test_utf8_len_separates_every_class_of_lead_byte() {
 		}
 	}
 }
+
+fn test_unicode_dividers_fill_the_terminal() {
+	cols, _ := get_terminal_size()
+	assert h_divider('─') == '─'.repeat(cols)
+	assert printable_len(header_left('世界', '─')) == cols
+	assert printable_len(header('Überschrift', '─')) == cols
+}
+
+fn test_headers_measure_visible_text() {
+	cols, _ := get_terminal_size()
+	assert printable_len(header('Überschrift äöü', '=')) == cols
+	assert strip_ansi(header(green('ok'), '=')) == header('ok', '=')
+	assert printable_len(header_left('世界', '=')) == cols
+}
+
+fn test_header_fits_narrow_terminals_and_clips_complete_graphemes() {
+	assert header_columns('test', '=', 2, false) == 'te'
+	assert header_columns('test', '=', 3, false) == 'tes'
+	assert header_columns('世界', '=', 3, false) == '世 '
+	assert header_columns(green('世界'), '=', 6, false) == '= ' + green('世') + ' ='
+	assert header_columns('n\u0303abc', '─', 5, false) == '─ n\u0303 ─'
+	assert divider_columns('界', 5) == '界界 '
+	assert divider_columns('─=', 3) == '─=─'
+}
+
+fn test_terminal_dimensions_use_independent_defaults() {
+	$if !windows && !js {
+		cols, rows := terminal_dimensions(0, 0)
+		assert cols == 80
+		assert rows == 25
+		narrow, default_rows := terminal_dimensions(3, 0)
+		assert narrow == 3
+		assert default_rows == 25
+		default_cols, tall := terminal_dimensions(0, 50)
+		assert default_cols == 80
+		assert tall == 50
+	}
+}

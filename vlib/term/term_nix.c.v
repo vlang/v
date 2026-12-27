@@ -14,14 +14,23 @@ pub:
 
 fn C.ioctl(fd i32, request u64, args ...voidptr) i32
 
-// get_terminal_size returns a number of columns and rows of terminal window.
+// get_terminal_size returns the terminal width and height, defaulting missing
+// dimensions to 80 columns and 25 rows.
 pub fn get_terminal_size() (int, int) {
 	if os.is_atty(1) <= 0 || os.getenv('TERM') == 'dumb' {
 		return default_columns_size, default_rows_size
 	}
 	w := C.winsize{}
-	unsafe { C.ioctl(1, u64(C.TIOCGWINSZ), &w) }
-	return int(w.ws_col), int(w.ws_row)
+	if unsafe { C.ioctl(1, u64(C.TIOCGWINSZ), &w) } < 0 {
+		return default_columns_size, default_rows_size
+	}
+	return terminal_dimensions(w.ws_col, w.ws_row)
+}
+
+fn terminal_dimensions(width u16, height u16) (int, int) {
+	cols := if width == 0 { default_columns_size } else { int(width) }
+	rows := if height == 0 { default_rows_size } else { int(height) }
+	return cols, rows
 }
 
 // get_cursor_position returns a Coord containing the current cursor position.
