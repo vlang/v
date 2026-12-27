@@ -337,3 +337,14 @@ fn test_fragmented_and_coalesced_rpc_messages() ! {
 		stream.output.clear()
 	}
 }
+
+fn test_framed_rpc_messages() ! {
+	item := KVItem{ key: 'k', value: 'text' }
+	response := new_response(item, ResponseError{}, '1').encode()
+	input := 'Content-Length: ${response.len}\r\n\r\n${response}Content-Length: ${response.len + 2}\r\n\r\n[${response}]'
+	for chunk in [1, 4096] {
+		mut client := new_client(stream: &ChunkStream{ input: input.bytes(), chunk: chunk })
+		assert client.request('get', item, '1')!.decode_result[KVItem]()! == item
+		assert client.batch([new_request('get', item, '1')])![0].decode_result[KVItem]()! == item
+	}
+}
