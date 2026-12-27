@@ -16636,7 +16636,8 @@ fn (mut b Builder) build_spawn_expr(node flat.Node) ValueID {
 		}
 		b.emit2(.store, b.void_type, arg, field)
 	}
-	name := '__ssa_spawn_${b.cur_func}_${b.spawn_counter}'
+	// Function indices shift when a live edit adds an unrelated helper.
+	name := '__ssa_spawn_${b.m.funcs[b.cur_func].name}_${b.spawn_counter}'
 	b.spawn_counter++
 	trampoline_id := b.register_synthetic_function(name, ptr_i8, [ptr_i8])
 	b.generate_spawn_trampoline(trampoline_id, packet_type, call.typ, node.is_detached_spawn(),

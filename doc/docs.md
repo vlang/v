@@ -14548,12 +14548,16 @@ calls, including callbacks saved before the edit, use the new function entries.
 For example, edit the body of a frame callback to change the next frames. Editing
 a loop inside a call that never returns will not replace that active call.
 
-Use this for function body edits in trusted development projects. Global initializers
-do not run again. Restart after changing declarations, layouts, native dependencies,
-or the set of source files. A failed build or incompatible image leaves the last
-working code running. The process retains earlier code and literal data until exit
-because active calls and saved pointers can still reference them. If a rebuild produces
-the same code, literals and entry offsets as a previous reload, the runtime reuses
+You can add V helper functions and methods in watched files. New helpers belong to
+the reload that introduced them. Saved pointers to those helpers keep calling that
+version. Restart to give them their own reloadable entries.
+
+Use this in trusted development projects. Global initializers do not run again.
+Restart if you remove an original function or change an existing signature, data layout,
+native dependency, or the set of source files. A failed build or incompatible image
+leaves the last working code running. The process retains earlier code and literal data
+until exit because active calls and saved pointers can still reference them. If a rebuild
+produces the same code, literals and entry offsets as a previous reload, the runtime reuses
 that image. Undo and redo can skip compilation entirely. When all watched files
 match the original executable or one of the last 64 successful rebuilds, the watcher
 restores its function table. The original stays available for the entire session.

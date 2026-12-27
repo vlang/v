@@ -52,6 +52,9 @@ fn (mut g Gen) assign_live_slots() {
 // pairs with one release store publishing the entire new function table.
 // x16 and x17 are the ABI's intra-procedure-call scratch registers.
 fn (mut g Gen) emit_live_entry(fi int) {
+	// A helper introduced by this patch has no slot in the running host.
+	// Its symbol points directly to its body in this generation.
+	if g.live_local.len > 0 && g.live_local[fi] { return }
 	sym := g.macho.add_undefined('_v_arm64_live_table')
 	g.macho.add_reloc(g.text_offset(), sym, arm64_reloc_got_load_page21, true)
 	g.emit32(asm_adrp(Reg(16)))
@@ -177,6 +180,8 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 		}
 		mut values := LiveValues{ ids: []int{len: g.m.values.len} }
 		for fi in g.live_functions {
+			name := g.m.funcs[fi].name.replace('\\', '\\\\').replace('"', '\\"')
+			refs.writeln('"@slot1:${name}\\n"')
 			key := g.live_body_key(fi, mut types, mut values)
 			if key != '' { refs.writeln('"@body1:${key}\\n"') }
 		}

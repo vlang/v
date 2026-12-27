@@ -11,22 +11,34 @@ import v.ssa
 pub fn (mut g Gen) prepare_live(manifest []string) []u8 {
 	mut restore := false
 	g.live_image = true
+	mut slots := map[string]bool{}
 	mut known := map[string]bool{}
 	for line in manifest {
 		if line == '@restore1' {
 			restore = true
 		} else if line == '@sparse1' {
 			g.live_sparse = true
+		} else if line.starts_with('@slot1:') {
+			slots[line[7..]] = true
 		} else if line.starts_with('@body1:') {
 			known[line[7..]] = true
 		} else {
 			g.live_host_imports << line
 		}
 	}
-	if known.len == 0 { return []u8{} }
+	if known.len == 0 && slots.len == 0 { return []u8{} }
+	if slots.len > 0 {
+		g.live_local = []bool{len: g.m.funcs.len}
+	}
 	mut entries := []LiveEntry{}
 	for fi, f in g.m.funcs {
 		if !f.is_c_extern && f.blocks.len > 0 {
+			// Keep the host signature graph and slot numbering unchanged. Missing
+			// host functions still change the ABI digest and reject the image.
+			if slots.len > 0 && f.name !in slots {
+				g.live_local[fi] = true
+				continue
+			}
 			entries << LiveEntry{f.name, fi, 0}
 		}
 	}

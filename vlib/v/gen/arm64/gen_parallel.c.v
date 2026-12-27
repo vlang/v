@@ -209,6 +209,7 @@ fn arm64_gen_worker(arg voidptr) voidptr {
 	mut g := Gen.new(batch.parent.m)
 	g.live_image = batch.parent.live_image
 	g.live_reuse = batch.parent.live_reuse[..]
+	g.live_local = batch.parent.live_local[..]
 	g.freestanding = batch.parent.freestanding
 	g.descriptor_args = batch.parent.descriptor_args
 	g.pool_word_constants = batch.parent.pool_word_constants

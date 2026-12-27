@@ -8,6 +8,7 @@ pub struct Gen {
 mut:
 	live_sparse       bool
 	live_reuse        []bool
+	live_local        []bool
 	live_entries      []int
 	live_functions    []int
 	m                 &ssa.Module  = unsafe { nil }

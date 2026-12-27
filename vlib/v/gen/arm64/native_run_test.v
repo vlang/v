@@ -897,7 +897,10 @@ done
 					os.write_file(path, source.replace('C.getpgrp()\n    s.advance()', 'C.getpgid(0)\n    s.advance()'))!
 				}
 				'latest' {
-					os.write_file(early, edited.replace('before', expected).replace('return 1', 'return 0'))!
+					// Add a helper that sorts before existing dispatch slots.
+					with_helper := edited.replace('println("before")', 'announce()') +
+						'\nfn announce() { println("latest") }\n'
+					os.write_file(early, with_helper.replace('return 1', 'return 0'))!
 					os.write_file(path, source.replace('before', 'obsolete'))!
 				}
 				'after' {
