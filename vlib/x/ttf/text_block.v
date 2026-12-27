@@ -36,7 +36,8 @@ pub fn (mut dev BitMap) get_justify_space_cw(txt string, w int, block_w int, spa
 	return res
 }
 
-// draw_text_block renders out `text` in the `Text_block` `block`.
+// draw_text_block renders text in a block. An oversized word occupies a line by itself
+// and may extend past the right edge.
 pub fn (mut bmp BitMap) draw_text_block(text string, block Text_block) {
 	mut x := block.x
 	mut y := block.y
@@ -83,14 +84,20 @@ pub fn (mut bmp BitMap) draw_text_block(text string, block Text_block) {
 				tmp_str := txt1[0..c].join(' ')
 				// println("tmp_str: ${tmp_str}")
 				if tmp_str == '' {
-					break
+					txt1 = txt1[c..]
+					c = txt1.len
+					continue
 				}
 
 				bmp.space_cw = old_space_cw
 				w, _ = bmp.get_bbox(tmp_str)
-				if w <= block.w {
-					mut left_offset := int((block.w - w) * offset_flag)
-					if bmp.justify && (f32(w) / f32(block.w)) >= bmp.justify_fill_ratio {
+				if w <= block.w || c == 1 {
+					mut left_offset := if w > block.w {
+						0
+					} else {
+						int((block.w - w) * offset_flag)
+					}
+					if w <= block.w && bmp.justify && (f32(w) / f32(block.w)) >= bmp.justify_fill_ratio {
 						// println("cut phase!")
 						bmp.space_cw = 0.0
 						w, _ = bmp.get_bbox(tmp_str)
