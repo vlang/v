@@ -3,4 +3,6 @@ fn main() {
 		1
 	}
 	println(a)
+	_ = $if true {}
+	_ = $if false { 1 } $else {}
 }

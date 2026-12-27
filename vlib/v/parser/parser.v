@@ -9749,15 +9749,16 @@ fn (mut p Parser) parse_comptime_if_expr_after_if(dollar_start int) flat.NodeId 
 		}
 	}
 	taken := p.eval_comptime_cond(cond)
-	if taken {
-		result := p.parse_comptime_expr_block()
+	result := if taken {
+		selected := p.parse_comptime_expr_block()
 		p.skip_comptime_else()
-		return result
+		selected
+	} else {
+		p.skip_comptime_block()
+		p.parse_comptime_else_expr()
 	}
-	p.skip_comptime_block()
-	result := p.parse_comptime_else_expr()
 	if result == flat.empty_node {
-		p.record_diagnostic_span('`$if` expression needs an `$else` branch when the condition is false', dollar_start, dollar_start + 3)
+		p.record_diagnostic_span('`$if` expression needs a value in the selected branch or an `$else` fallback', dollar_start, dollar_start + 3)
 		return p.add(flat.NodeKind.empty)
 	}
 	return result
