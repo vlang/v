@@ -380,3 +380,13 @@ fn test_new_os_fs_validates_its_root_and_file_stat() ! {
 	assert !info.is_dir()
 	file.close()
 }
+
+fn test_path_from_uri_localhost() {
+	expected := path_from_uri('file:///srv/a%20b.txt')!
+	assert path_from_uri('file://localhost/srv/a%20b.txt')! == expected
+	assert path_from_uri('file://LOCALHOST/srv/a%20b.txt')! == expected
+	assert path_from_uri('file://localhost/')! == path_from_uri('file:///')!
+	if _ := path_from_uri('file://localhost.example/srv/a.txt') {
+		assert false
+	}
+}

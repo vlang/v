@@ -238,11 +238,17 @@ pub fn file_uri(path string) string {
 }
 
 // path_from_uri extracts the filesystem path of a `file://` resource URI.
+// Only an empty host or `localhost` is supported.
 pub fn path_from_uri(uri string) !string {
 	if !uri.starts_with('file://') {
 		return error('filesystem: not a file:// URI: `${uri}`')
 	}
-	mut path := urllib.path_unescape(uri['file://'.len..])!
+	raw := uri['file://'.len..]
+	start := raw.index('/') or { return error('filesystem: missing file URI path') }
+	if start > 0 && raw[..start].to_lower() != 'localhost' {
+		return error('filesystem: unsupported file URI host')
+	}
+	mut path := urllib.path_unescape(raw[start..])!
 	$if windows {
 		bytes := path.bytes()
 		if bytes.len >= 3 && bytes[0] == `/` && bytes[2] == `:` {
