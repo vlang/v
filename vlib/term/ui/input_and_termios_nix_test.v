@@ -231,3 +231,13 @@ fn test_escape_sequence_parses_tilde_home_and_end() {
 		assert ctrl.modifiers == .ctrl
 	}
 }
+
+fn test_run_reports_non_terminal_setup_failure() {
+	if os.is_atty(0) != 0 && os.is_atty(1) != 0 { return }
+	mut app := init(Config{})
+	app.run() or {
+		assert err.msg() == 'not running under a TTY'
+		return
+	}
+	assert false
+}

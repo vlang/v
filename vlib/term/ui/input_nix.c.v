@@ -53,13 +53,13 @@ fn load_title() {
 	flush_stdout()
 }
 
-// run sets up and starts the terminal.
+// run sets up and starts the terminal, returning an error when setup fails.
 pub fn (mut ctx Context) run() ! {
 	if ctx.cfg.use_x11 {
 		ctx.fail('error: x11 backend not implemented yet')
 		exit(1)
 	} else {
-		ctx.termios_setup() or { panic(err) }
+		ctx.termios_setup()!
 		ctx.termios_loop()
 	}
 }
