@@ -926,3 +926,81 @@ fn test_notification_first_block_and_retry_schedule() ! {
 	assert server.notify_ids.len == 0
 	assert server.observer_count('/temp') == 0
 }
+
+fn test_observe_refresh_supersedes_old_notification() ! {
+	mut server := new_server('127.0.0.1:0', fn (_ Message, _ net.Addr) Message {
+		return response(code_content, 'b'.repeat(64).bytes(), none)
+	}, block_size: 32)!
+	defer { server.stop() }
+	server.set_observable('/value')
+	peer := server.local_addr()!
+	mut request := Message{ code: code_get, token: [u8(2)], options: uri_path_options('/value') }
+	request.set_option(uint_option(opt_observe, 0))
+	server.process(request, peer)
+	assert server.notify('/value', 'a'.repeat(64).bytes(), none)! == 1
+	assert server.notify_ids.len == 1
+	assert server.process(request, peer).payload == 'b'.repeat(32).bytes()
+	assert server.notify_ids.len == 0
+	request.remove_option(opt_observe)
+	request.set_option(Block{ num: 1, szx: 1 }.option(opt_block2))
+	assert server.process(request, peer).payload == 'b'.repeat(32).bytes()
+}
+
+fn test_separate_observe_block_response() ! {
+	mut socket := net.listen_udp('127.0.0.1:0')!
+	mut client := new_client(socket.sock.address()!.str(), timeout: time.second)!
+	defer {
+		client.close() or {}
+		socket.close() or {}
+	}
+	events := chan string{cap: 4}
+	t := spawn send_separate_block(mut socket)
+	mut handle := client.observe('/resource', fn [events] (msg Message) {
+		events <- msg.payload.bytestr()
+	})!
+	t.wait()!
+	defer { handle.cancel() or {} }
+	for expected in ['a'.repeat(16) + 'b', 'next'] {
+		select {
+			event := <-events {
+				assert event == expected
+			}
+			2 * time.second {
+				assert false, 'missing notification'
+			}
+		}
+	}
+}
+
+fn send_separate_block(mut socket net.UdpConn) ! {
+	socket.set_read_deadline(time.now().add(3 * time.second))
+	mut buf := [512]u8{}
+	n, peer := socket.read(mut buf)!
+	req := decode(buf[..n])!
+	mut msg := Message{ msg_type: .ack, code: code_content, token: req.token, message_id: req.message_id }
+	msg.set_option(uint_option(opt_observe, 0))
+	socket.write_to(peer, msg.encode()!)!
+	msg.msg_type = .non
+	msg.message_id = 23
+	msg.set_option(uint_option(opt_observe, 1))
+	msg.set_option(Block{ more: true }.option(opt_block2))
+	msg.payload = 'a'.repeat(16).bytes()
+	socket.write_to(peer, msg.encode()!)!
+	count, _ := socket.read(mut buf)!
+	follow := decode(buf[..count])!
+	ack := Message{ msg_type: .ack, message_id: follow.message_id }
+	socket.write_to(peer, ack.encode()!)!
+	msg.remove_option(opt_observe)
+	msg.set_option(Block{ num: 1 }.option(opt_block2))
+	msg.payload = 'b'.bytes()
+	msg.msg_type = .con
+	msg.message_id = 24
+	socket.write_to(peer, msg.encode()!)!
+	size, _ := socket.read(mut buf)!
+	assert decode(buf[..size])!.message_id == 24
+	msg.remove_option(opt_block2)
+	msg.set_option(uint_option(opt_observe, 2))
+	msg.message_id = 25
+	msg.payload = 'next'.bytes()
+	socket.write_to(peer, msg.encode()!)!
+}
