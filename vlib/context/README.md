@@ -26,6 +26,8 @@ typically named ctx, just to make it more consistent.
 ## String Representation
 
 `Context.str()` returns the normal representation for contexts provided by this module.
+For a timer context, it shows the deadline and the time remaining in brackets.
+The duration is positive before the deadline and negative after it.
 For a user-defined `Context` implementation, it falls back to the concrete implementation
 type name. For example, a value containing `MyContext` is represented as `MyContext`.
 
