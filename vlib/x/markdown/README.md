@@ -28,7 +28,9 @@ with U+FFFD. URI autolinks allow empty scheme payloads and reject ASCII control 
 
 ### GFM Extensions (via `.gfm()` helper or individual extensions)
 - **Tables**: `| col | col |` with alignment (`:--`, `:--:`, `--:`)
-- **Strikethrough**: `~~text~~`
+- **Strikethrough**: `~~text~~` uses the same flanking rules as `**text**`.
+  Whitespace immediately inside either marker prevents a match. Escaped tildes
+  and tildes inside code spans stay literal.
 - **Task lists**: `- [ ] todo` and `- [x] done`
 - **Linkify**: bare URLs become links
 

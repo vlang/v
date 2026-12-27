@@ -20,5 +20,8 @@ breaks. JSON escapes control characters. CSV quotes fields containing carriage r
 
 Scripts and interactive input use SQLite statement boundaries, including trigger bodies.
 
+Dumps turn off foreign key checks during restore and turn them on after commit.
+Triggers follow views. Only names beginning with sqlite_ are reserved.
+
 .import and .mode insert quote column names as SQLite identifiers. Headers and aliases
 can contain spaces, SQL keywords and double quotes. Table names can include a schema.

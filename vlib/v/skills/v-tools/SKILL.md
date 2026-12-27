@@ -13,6 +13,7 @@ commands that answer a question, shrink a failure, or keep a project honest.
 ## Look at code before changing it
 
 ```sh
+v ast -w a.v b.v        # watch both files and refresh their JSON on changes
 v ast -p file.v         # print the AST as JSON; without -p it writes file.json
 v where fn NAME         # where a symbol is declared; also struct, method, enum, const
 v mod why MODULE        # which import chain pulls a module into the build

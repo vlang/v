@@ -931,6 +931,9 @@ fn test_parse_inline_applies_the_strikethrough_option() {
 	assert struck[0].kind == .strikethrough
 	assert struck[0].children.len == 1
 	assert struck[0].children[0].literal == 'x'
+	words := parse_inline('~~one two~~', Options{ strikethrough: true }, map[string]LinkRef{})
+	assert words[0].children.len == 1
+	assert words[0].children[0].literal == 'one two'
 }
 
 fn test_parse_inline_of_an_empty_string_has_no_nodes() {
@@ -1061,4 +1064,19 @@ fn test_plaintext_renderer_clears_footnote_state_between_documents() {
 	assert second.contains('[1] second note')
 	assert !second.contains('[1] first note')
 	assert !second.contains('first note')
+}
+
+fn test_strikethrough_delimiters_need_flanking_text() {
+	for src in ['about ~~ 5 and ~~ 6', '~~ text~~', '~~text ~~', '~~\ttext~~', '~~text\u00a0~~',
+		'a~~~b~~~c', 'a ~~ b ~~ c'] {
+		assert to_html(src, strikethrough: true) == '<p>${src}</p>\n'
+	}
+	assert to_html('~~*ok*~~ and ~~好~~', strikethrough: true) == '<p><del><em>ok</em></del> and <del>好</del></p>\n'
+}
+
+fn test_strikethrough_ignores_code_and_escaped_tildes() {
+	assert to_html('~~use `a~~b` here~~', strikethrough: true) == '<p><del>use <code>a~~b</code> here</del></p>\n'
+	assert to_html('~~use ``a`~~b`` here~~', strikethrough: true) == '<p><del>use <code>a`~~b</code> here</del></p>\n'
+	assert to_html(r'~~a\~~b~~', strikethrough: true) == '<p><del>a~~b</del></p>\n'
+	assert to_html('~~use `a~~b`', strikethrough: true) == '<p>~~use <code>a~~b</code></p>\n'
 }

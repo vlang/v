@@ -16,3 +16,15 @@ fn test_open_releases_previous_write_lock() {
 	defer { writer.close() or {} }
 	writer.exec('insert into sample values (1)')!
 }
+
+fn test_lint_index_prefixes() {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	db.exec('create table child (name, user_id, primary key (name,user_id))')!
+	db.exec('create index ix on child(name,user_id)')!
+	indexes := table_indexes(db, 'child')
+	assert !index_covers(indexes, ['user_id'])
+	assert index_covers(indexes, ['name'])
+	assert index_covers(indexes, ['name', 'user_id'])
+	assert index_covers(indexes, ['user_id', 'name'])
+}

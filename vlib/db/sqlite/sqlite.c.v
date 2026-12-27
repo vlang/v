@@ -806,7 +806,7 @@ fn (db &DB) in_transaction() bool {
 // tables returns the names of all user tables in the database.
 pub fn (db &DB) tables() ![]string {
 	rows :=
-		db.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")!
+		db.exec("SELECT name FROM sqlite_master WHERE type='table' AND lower(name) NOT GLOB 'sqlite_*' ORDER BY name")!
 	return rows.map(it.vals[0])
 }
 
