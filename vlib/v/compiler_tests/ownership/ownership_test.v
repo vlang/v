@@ -5349,6 +5349,49 @@ fn main() {
 	assert interface_cast.output.contains('cannot copy borrowed'), interface_cast.output
 }
 
+fn ownership_spawn_command(name string, cases []OwnershipModuleCase) []string {
+	root := os.join_path(ownership_work_dir, name)
+	main := write_ownership_module_cases(root, cases)
+	return [ownership_compiler, '-ownership', '-b', 'c', '-o', os.join_path(root, 'out'), main]
+}
+
+fn check_spawn_cases(name string, prelude string, cases map[string]string, expected_errors map[string]string) {
+	// Custom flags can limit diagnostics or change how a project is resolved.
+	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
+		for key, result in run_ownership_cases(ownership_compiler, prelude, cases) {
+			if expected := expected_errors[key] {
+				assert result.exit_code != 0, key
+				assert result.output.contains(expected), '${key}: ${result.output}'
+			} else {
+				assert result.exit_code == 0, '${key}: ${result.output}'
+			}
+		}
+		return
+	}
+	mut accepted := []OwnershipModuleCase{}
+	mut rejected := []OwnershipModuleCase{}
+	for key, source in cases {
+		item := OwnershipModuleCase{key, prelude + source}
+		if key in expected_errors {
+			rejected << item
+		} else {
+			accepted << item
+		}
+	}
+	// Link the accepted cases separately so an expected error cannot mask a build failure.
+	valid := ownership_spawn_command('${name}_accepted', accepted)
+	invalid := ownership_spawn_command('${name}_rejected', rejected)
+	job := spawn os.exec(valid)
+	failed := os.exec(invalid)
+	built := job.wait()
+	assert built.exit_code == 0, built.output
+	assert failed.exit_code != 0, failed.output
+	errors := failed.output.split_into_lines().filter(it.contains(': error: '))
+	for key, expected in expected_errors {
+		assert errors.any(it.contains('${key}.v:') && it.contains(expected)), '${key}: ${failed.output}'
+	}
+}
+
 fn test_ownership_spawn_handle_outlives_borrowed_local() {
 	prelude := '
 fn read(p &int) int {
@@ -5430,21 +5473,10 @@ fn main() {
 }
 '
 	}
-	for name, result in run_ownership_cases(ownership_compiler, prelude, cases) {
-		match name {
-			'spawn_handle_outlives_borrowed_local' {
-				assert result.exit_code != 0
-				assert result.output.contains('thread handle `h` outlives borrowed local `x`; call `h.wait()` first'), result.output
-			}
-			'spawn_handle_outlives_inner_local' {
-				assert result.exit_code != 0
-				assert result.output.contains('thread handle `t` outlives borrowed local `y`; call `t.wait()` first'), result.output
-			}
-			else {
-				assert result.exit_code == 0, '${name}: ${result.output}'
-			}
-		}
-	}
+	check_spawn_cases('spawn_borrow', prelude, cases, {
+		'spawn_handle_outlives_borrowed_local': 'thread handle `h` outlives borrowed local `x`; call `h.wait()` first'
+		'spawn_handle_outlives_inner_local':    'thread handle `t` outlives borrowed local `y`; call `t.wait()` first'
+	})
 }
 
 fn test_ownership_spawn_borrow_on_early_return() {
@@ -5530,14 +5562,11 @@ fn main() {
 }
 "
 	}
-	for name, result in run_ownership_cases(ownership_compiler, prelude, cases) {
-		if name in ['thread_borrow_early_return', 'thread_borrow_propagation'] {
-			assert result.exit_code != 0, '${name}: expected rejection'
-			assert result.output.contains('thread handle `t` outlives borrowed local `s`; call `t.wait()` first'), '${name}: ${result.output}'
-		} else {
-			assert result.exit_code == 0, '${name}: ${result.output}'
-		}
-	}
+	expected := 'thread handle `t` outlives borrowed local `s`; call `t.wait()` first'
+	check_spawn_cases('thread_return', prelude, cases, {
+		'thread_borrow_early_return': expected
+		'thread_borrow_propagation':  expected
+	})
 }
 
 fn test_ownership_unwaited_spawn_handle_is_rejected() {
@@ -5584,14 +5613,11 @@ fn main() {
 }
 '
 	}
-	for name, result in run_ownership_cases(ownership_compiler, prelude, cases) {
-		if name in ['spawn_handle_never_waited', 'spawn_handle_explicitly_discarded'] {
-			assert result.exit_code != 0, name
-			assert result.output.contains('thread handle `t` is never waited; call `t.wait()` or pass it on'), '${name}: ${result.output}'
-		} else {
-			assert result.exit_code == 0, '${name}: ${result.output}'
-		}
-	}
+	expected := 'thread handle `t` is never waited; call `t.wait()` or pass it on'
+	check_spawn_cases('unwaited_spawn', prelude, cases, {
+		'spawn_handle_never_waited':         expected
+		'spawn_handle_explicitly_discarded': expected
+	})
 }
 
 fn test_borrowed_cloneable_field_interface_cast_is_cloned() {
