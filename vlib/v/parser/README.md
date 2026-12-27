@@ -11,6 +11,8 @@ A constant needs a value or a declared type. A bare `const aa` is a parse error.
 Parenthesized expressions may span lines, including a line break before the closing `)`.
 Line comments in a multiline condition preserve its grouping and any following `&&` or `||`.
 
+Close a `sizeof` argument before the array size ends, as in `[64 - sizeof(u64)]u8`.
+
 Fixed array field types require a closing `]` after the size, as in `[n]int`.
 
 The parser reports a missing `)` when a struct ends inside a parenthesized field type.

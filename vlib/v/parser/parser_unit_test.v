@@ -800,6 +800,15 @@ fn test_unclosed_construct_diagnostics() {
 	}
 }
 
+fn test_unclosed_sizeof_in_array_size() {
+	for source in ['struct Aa { x [64 - sizeof(u64]u8 }', 'struct Aa { x [sizeof(1]u8 }'] {
+		diags := parse_unit_errors(source)
+		assert diags.len == 1
+		assert diags[0].message == 'expected `)` after `sizeof` argument'
+	}
+	parse_unit_source('struct Aa { x [64 - sizeof(u64)]u8\n y [sizeof([3]u8)]u8 }')
+}
+
 fn test_unclosed_fixed_array_field_type() {
 	for source in ['struct Aa { y [nint\n}', 'struct Aa { y [nint }', 'struct Aa { y [n int }'] {
 		diags := parse_unit_errors(source)

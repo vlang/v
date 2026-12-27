@@ -17337,6 +17337,13 @@ fn (mut p Parser) select_branch_expr() flat.NodeId {
 	return id
 }
 
+fn (mut p Parser) check_sizeof_rpar() {
+	if p.tok == .rsbr {
+		p.record_diagnostic('expected `)` after `sizeof` argument', p.tok_pos)
+	}
+	p.check(.rpar)
+}
+
 // sizeof_expr supports sizeof expr handling for Parser.
 fn (mut p Parser) sizeof_expr() flat.NodeId {
 	sizeof_start := p.span_start()
@@ -17347,7 +17354,7 @@ fn (mut p Parser) sizeof_expr() flat.NodeId {
 		p.check(.rsbr)
 		if p.tok == .lpar {
 			p.next()
-			p.check(.rpar)
+			p.check_sizeof_rpar()
 		}
 		return p.a.add_node(flat.Node{
 			kind:         .sizeof_expr
@@ -17365,7 +17372,7 @@ fn (mut p Parser) sizeof_expr() flat.NodeId {
 		// Preserve both interpretations until the selected declaration is known.
 		inner := p.expr(.lowest)
 		name_id := p.type_expr_name(inner)
-		p.check(.rpar)
+		p.check_sizeof_rpar()
 		return p.a.add_node(flat.Node{
 			kind:           .sizeof_expr
 			source_value:   name_id
@@ -17388,7 +17395,7 @@ fn (mut p Parser) sizeof_expr() flat.NodeId {
 				|| (p.peek() == .lsbr && !type_name_can_init(p.lit)
 					&& !p.translated_sizeof_name_is_type(p.lit)))) {
 		inner := p.expr(.lowest)
-		p.check(.rpar)
+		p.check_sizeof_rpar()
 		return p.a.add_node(flat.Node{
 			kind:           .sizeof_expr
 			children_start: p.add_child(inner)
@@ -17417,7 +17424,7 @@ fn (mut p Parser) sizeof_expr() flat.NodeId {
 	type_id := flat.source_type_id(p.parse_type_name_bytes())
 	if p.tok == .lcbr && flat.source_type_syntax(type_id).fixed_array_query_length() != 0 {
 		initializer := p.fixed_array_init_after_type(type_id, operand_start)
-		p.check(.rpar)
+		p.check_sizeof_rpar()
 		return p.a.add_node(flat.Node{
 			kind:           .sizeof_expr
 			children_start: p.add_child(initializer)
@@ -17425,7 +17432,7 @@ fn (mut p Parser) sizeof_expr() flat.NodeId {
 			pos:            p.span_to(sizeof_start)
 		})
 	}
-	p.check(.rpar)
+	p.check_sizeof_rpar()
 	return p.a.add_node(flat.Node{
 		kind:         .sizeof_expr
 		source_value: type_id
