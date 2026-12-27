@@ -151,3 +151,14 @@ fn test_stack_exhaustion_reports_error_on_checked_apis() ! {
 		assert err is pcre.StackOverflowError
 	}
 }
+
+fn test_dot_rejects_invalid_utf8_without_consuming_a_rune() ! {
+	for input in [[u8(0xff)].bytestr(), [u8(0xc2)].bytestr()] {
+		dot := pcre.compile(r'.')!
+		assert dot.find(input) == none
+		repeat := pcre.compile(r'.*')!
+		m, matched := repeat.find_checked('abc' + input)!
+		assert matched
+		assert m.text == 'abc'
+	}
+}

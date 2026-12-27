@@ -43,6 +43,9 @@ into string blocks for faster execution.
 | | `(?m)` | Multiline mode (`^` and `$` match start/end of lines). |
 | | `(?s)` | Dot-all mode (`.` matches newlines). |
 
+The wildcard `.` must consume a character. If the UTF-8 reader returns no
+character at the current position, the wildcard fails there.
+
 ---
 
 ## Structs

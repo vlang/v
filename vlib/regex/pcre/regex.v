@@ -1242,6 +1242,9 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) !(Match, bool)
 					}
 					if inst_ptr.dot_all || str_ptr[sp] != `\n` {
 						_, cl := read_rune_at(str_ptr, str_len, sp)
+						if cl == 0 {
+							goto backtrack
+						}
 						sp += cl
 						inst_ptr++
 					} else {
