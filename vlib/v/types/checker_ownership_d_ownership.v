@@ -6265,6 +6265,102 @@ fn (mut tc TypeChecker) ownership_prescan_declared_type(id flat.NodeId, local_ty
 	return none
 }
 
+// ownership_prescan_receiver_type is the type of the receiver of an array method while the body is
+// not checked yet. It also follows a local to its declaration, an `if` to its branches, a clone to
+// its source, and a field of a smart cast sum type (`o.keys` after `if o is Join`).
+fn (mut tc TypeChecker) ownership_prescan_receiver_type(id flat.NodeId, local_types map[string]Type, depth int) ?Type {
+	if typ := tc.ownership_prescan_declared_type(id, local_types) {
+		if typ !is Unknown { return typ }
+	}
+	if !tc.autofree_mode || depth > 16 { return none }
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) { return none }
+	node := tc.a.node(clean_id)
+	match node.kind {
+		.ident {
+			value := tc.ownership_prescan_local_initializer(clean_id, node.value)?
+			return tc.ownership_prescan_receiver_type(value, local_types, depth + 1)
+		}
+		.selector {
+			if node.children_count != 1 { return none }
+			base := unalias_type(unwrap_all_pointers(tc.ownership_prescan_receiver_type(tc.a.child(node, 0),
+				local_types, depth + 1)?))
+			if base is Struct { return tc.struct_field_type(base.source_type_id(), node.value) }
+			if base is SumType {
+				return tc.ownership_prescan_variant_field_type(base.source_type_id(), node.value)
+			}
+		}
+		.if_expr {
+			// The branches of a valid `if` have the same type.
+			for i in 1 .. node.children_count {
+				branch := tc.a.child(node, i)
+				tail := if tc.a.node(branch).kind == .if_expr {
+					branch
+				} else {
+					tc.branch_tail_expr_id(branch)
+				}
+				if !tc.valid_node_id(tail) { continue }
+				if typ := tc.ownership_prescan_receiver_type(tail, local_types, depth + 1) {
+					return typ
+				}
+			}
+		}
+		.call {
+			source := tc.ownership_array_method_receiver_id(clean_id, 'clone')
+			if tc.valid_node_id(source) {
+				return tc.ownership_prescan_receiver_type(source, local_types, depth + 1)
+			}
+		}
+		else {}
+	}
+	return none
+}
+
+// ownership_prescan_variant_field_type is the type of the field `name` of the variants of a sum
+// type that have it, if it is the same in each of them.
+fn (tc &TypeChecker) ownership_prescan_variant_field_type(sum_type u32, name string) ?Type {
+	mut found := Type(Unknown{})
+	for variant in tc.sum_types.type_ids(tc.sum_base_name(sum_type))? {
+		concrete := unalias_type(unwrap_pointer(tc.parse_type(tc.concrete_sum_variant_name(sum_type, variant))))
+		if concrete !is Struct { continue }
+		typ := tc.struct_field_type(concrete.source_type_id(), name) or { continue }
+		if found !is Unknown && !semantic_types_equal(found, typ) { return none }
+		found = typ
+	}
+	if found is Unknown { return none }
+	return found
+}
+
+// ownership_prescan_local_initializer is the value that a block around `id` declares the local
+// `name` with.
+fn (tc &TypeChecker) ownership_prescan_local_initializer(id flat.NodeId, name string) ?flat.NodeId {
+	mut current := id
+	for {
+		parent_id := tc.direct_parent_id(current)
+		if !tc.valid_node_id(parent_id) || parent_id == current { return none }
+		parent := tc.a.node(parent_id)
+		mut value := flat.empty_node
+		for i in 0 .. parent.children_count {
+			child_id := tc.a.child(parent, i)
+			if child_id == current { break }
+			if !tc.valid_node_id(child_id) { continue }
+			child := tc.a.node(child_id)
+			// A parameter, or a variable of a loop, hides an outer local.
+			if child.value == name && child.kind in [.param, .ident] { return none }
+			if child.kind != .decl_assign { continue }
+			for lhs_id in tc.multi_assign_lhs_ids(*child) {
+				if !tc.ownership_expr_names_local(lhs_id, name) { continue }
+				if child.children_count != 2 { return none }
+				value = tc.a.child(child, 1)
+			}
+		}
+		if tc.valid_node_id(value) { return value }
+		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] { return none }
+		current = parent_id
+	}
+	return none
+}
+
 // ownership_container_value_type returns the type of the values of an array or a map.
 fn ownership_container_value_type(container Type) ?Type {
 	clean := unalias_type(unwrap_pointer(container))
@@ -6580,7 +6676,9 @@ fn (mut tc TypeChecker) ownership_prescan_builtin_join_call(id flat.NodeId, loca
 	if tc.ownership_prescan_is_builtin_map_call(recv_id, local_types) {
 		return tc.ownership_only_strings_have_array_method('join')
 	}
-	recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or { tc.resolve_type(recv_id) }
+	recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or {
+		tc.ownership_prescan_receiver_type(recv_id, local_types, 0) or { tc.resolve_type(recv_id) }
+	}
 	clean := unalias_type(recv_type)
 	return clean is Array && unalias_type(clean.elem_type) is String
 		&& tc.ownership_fn_declared_in_builtin('[]string.join')
@@ -6593,7 +6691,7 @@ fn (mut tc TypeChecker) ownership_prescan_is_builtin_map_call(id flat.NodeId, lo
 	if !tc.valid_node_id(receiver) {
 		return false
 	}
-	typ := tc.ownership_prescan_declared_type(receiver, local_types) or {
+	typ := tc.ownership_prescan_receiver_type(receiver, local_types, 0) or {
 		tc.resolve_type(receiver)
 	}
 	return tc.ownership_type_uses_builtin_array_method(typ, 'map')
@@ -7504,11 +7602,13 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 		if typ !is Array { return false }
 		element_has_storage := tc.ownership_type_requires_destruction(typ.elem_type)
 		mut has_init := false
+		mut has_len := false
 		for i in 0 .. node.children_count {
 			field := tc.a.child_node(node, i)
 			if field.kind != .field_init || field.children_count != 1 {
 				return false
 			}
+			if field.value == 'len' { has_len = true }
 			if field.value in ['len', 'cap'] { continue }
 			if field.value != 'init' { return false }
 			has_init = true
@@ -7519,7 +7619,8 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 		}
 		// Scalar elements cannot retain another allocation. Resource-bearing
 		// defaults need their own proof; an explicit initializer is checked above.
-		return has_init || !element_has_storage
+		// `[]T{}` has no elements at all.
+		return has_init || !element_has_storage || (tc.autofree_mode && !has_len)
 	}
 	if node.kind == .array_literal {
 		for i in 0 .. node.children_count {
