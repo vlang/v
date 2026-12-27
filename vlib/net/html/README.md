@@ -52,6 +52,7 @@ Document searches include the root element in name, class, and attribute matches
 match all supplied class names and return elements in document order. Searches on a `Tag` inspect
 only its descendants.
 
+Tag name searches ignore case. Repeated attribute names keep their first value.
 Attribute searches match attributes by presence, including boolean attributes such as `disabled`
 and attributes with an empty value. Searching for an empty value matches only tags that have the
 attribute. Searches on a `Tag` recursively inspect its children.
