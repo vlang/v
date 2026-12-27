@@ -28,6 +28,8 @@ fn test_unindented_blocks_after_list_items() {
 }
 
 fn test_definition_colon_requires_whitespace() {
+	html := to_html('Term\n: description\n:smile: thanks', definition_list: true)
+	assert html.contains('</dl>\n<p>:smile: thanks</p>'), html
 	assert to_html('Good work\n:smile: thanks', definition_list: true) == '<p>Good work\n:smile: thanks</p>\n'
 	assert to_html('Term\n: description', definition_list: true).contains('<dl>')
 }
