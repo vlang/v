@@ -10,8 +10,9 @@ import v.flat
 
 // DropRange is an inclusive range of 1-based source lines to remove.
 struct DropRange {
-	start int
-	end   int
+	start       int
+	end         int
+	import_path string
 }
 
 // ChopReport describes what one chop removed.
@@ -74,7 +75,7 @@ fn cmd_chop(args []string) {
 		}
 	}
 	reached := reachable_from(ir, roots)
-	residual, _ := chop_residual(a, ir, reached, lines, content)
+	residual, drops := chop_residual(a, ir, reached, lines, content)
 	if out_path == '' {
 		println(residual)
 	} else {
@@ -95,13 +96,14 @@ fn cmd_chop(args []string) {
 			report.dropped_fns << node.id
 		}
 	}
+	for drop in drops {
+		if drop.import_path != '' {
+			report.dropped_imports << drop.import_path
+		}
+	}
 	for imp in ir.imports {
-		short := imp.path.all_after_last('.')
-		aliased := content.contains('import ${imp.path} as ')
-		if !aliased && residual.contains(short + '.') {
+		if imp.path !in report.dropped_imports {
 			report.kept_imports << imp.path
-		} else {
-			report.dropped_imports << imp.path
 		}
 	}
 	report.dropped_fns.sort()
@@ -245,7 +247,7 @@ fn chop_residual(a &flat.FlatAst, ir AgentIr, reached map[string]bool, lines []s
 }
 
 // import_drop_ranges finds single-line imports the residual text no longer
-// mentions. Aliased and grouped imports are kept.
+// mentions. Aliased, selective and grouped imports are kept.
 fn import_drop_ranges(ir AgentIr, residual string, lines []string, content string) []DropRange {
 	mut drops := []DropRange{}
 	for imp in ir.imports {
@@ -256,9 +258,14 @@ fn import_drop_ranges(ir AgentIr, residual string, lines []string, content strin
 		for i, line in lines {
 			trimmed := line.trim_space()
 			if trimmed == 'import ${imp.path}' || trimmed.starts_with('import ${imp.path} ') {
+				// Selectively imported names can be called without a module prefix.
+				if trimmed.all_before('//').contains('{') {
+					continue
+				}
 				drops << DropRange{
-					start: i + 1
-					end:   i + 1
+					start:       i + 1
+					end:         i + 1
+					import_path: imp.path
 				}
 				break
 			}

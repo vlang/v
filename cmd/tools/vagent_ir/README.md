@@ -46,7 +46,8 @@ added. It contains:
 - `target`: the fully qualified target, whether it was found, and its `params` (name and
   source type), which is what `verify --from-ir` uses to build a typed corpus;
 - `constants`: scalar `const` values rendered as V literals;
-- `imports`: every import with a `used` flag for the reachable subgraph;
+- `imports` lists module paths and a `used` flag for the reachable subgraph. Calls use the
+  local module name or alias, so `http.get` can mark `net.http` as used.
 - `nodes` and `edges`: the call graph with `local`, `external` or `unresolved` resolution;
 - `reachable` and `external`: sorted id lists;
 - `check`: the compiler checker's JSON diagnostics when `--check` is on (the default).
@@ -73,7 +74,8 @@ original on the default argument corpus.
 `chop` emits a residual V file. It starts from the target function and, unless `--keep-main=false`
 is given, from `main`, walks the call graph, and removes every function declaration that is not
 reachable, including its doc comments. Single-line imports that the residual text no longer
-mentions are removed too; aliased and grouped imports are kept. The output is type-checked
+mentions are removed too. The tool keeps aliased, grouped and selective imports.
+The output is type-checked
 (`--check`, the default) and can be differentially tested against the original with `--verify`.
 
 ## Verification

@@ -117,11 +117,12 @@ struct FnInfo {
 
 struct Collector {
 mut:
-	module_name string
-	fns         []FnInfo
-	consts      []ConstIr
-	imports     []string
-	edges       []EdgeIr
+	module_name  string
+	fns          []FnInfo
+	consts       []ConstIr
+	imports      []string
+	import_paths map[string]string
+	edges        []EdgeIr
 }
 
 fn main() {
@@ -238,6 +239,8 @@ fn collect(a &flat.FlatAst, id flat.NodeId, mut c Collector) {
 		}
 		.import_decl {
 			path := node.value_text()
+			// The parser stores the local name (explicit alias or final path segment).
+			c.import_paths[node.typ_text()] = path
 			if path !in c.imports {
 				c.imports << path
 			}
@@ -496,10 +499,6 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 			local[short] = f.id
 		}
 	}
-	mut imports := map[string]bool{}
-	for imp in c.imports {
-		imports[imp] = true
-	}
 	mut edges := c.edges.clone()
 	for i in 0 .. edges.len {
 		if local_id := local[edges[i].callee] {
@@ -508,7 +507,7 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 		} else if edges[i].callee in builtin_callees {
 			edges[i].resolution = 'external'
 		} else if edges[i].callee.contains('.')
-			&& edges[i].callee.all_before_last('.') in imports {
+			&& edges[i].callee.all_before_last('.') in c.import_paths {
 			edges[i].resolution = 'external'
 		}
 	}
@@ -596,18 +595,19 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 	}
 	mut nodes := node_map.values()
 	nodes.sort_with_compare(compare_nodes)
-	mut import_list := []ImportIr{}
-	for imp in c.imports {
-		mut used := false
-		for ext in external_ids.keys() {
-			if ext.starts_with(imp + '.') && ext in reachable {
-				used = true
-				break
+	mut used_imports := map[string]bool{}
+	for ext, _ in external_ids {
+		if ext in reachable && ext.contains('.') {
+			if imp := c.import_paths[ext.all_before('.')] {
+				used_imports[imp] = true
 			}
 		}
+	}
+	mut import_list := []ImportIr{}
+	for imp in c.imports {
 		import_list << ImportIr{
 			path: imp
-			used: used
+			used: imp in used_imports
 		}
 	}
 	import_list.sort(a.path < b.path)
