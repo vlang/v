@@ -248,7 +248,7 @@ pub fn (mut parser Parser) split_parse(data string) {
 				parser.lexical_attributes.pending_attribute = ''
 				parser.lexical_attributes.open_tag = false
 				parser.lexical_attributes.lexeme_builder.go_back_to(0) // if tag name is code
-				if parser.lexical_attributes.current_tag.name in parser.lexical_attributes.code_tags {
+				if !parser.lexical_attributes.current_tag.closed && parser.lexical_attributes.current_tag.name in parser.lexical_attributes.code_tags {
 					parser.lexical_attributes.open_code = true
 					parser.lexical_attributes.opened_code_type = parser.lexical_attributes.current_tag.name
 				}
