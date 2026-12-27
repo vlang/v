@@ -12,7 +12,7 @@ Append a version after the repository path, as in `https://user@git.example.test
 If installing a module would discard local Git work, VPM preserves that checkout,
 continues with the remaining modules and reports failure.
 `v install --hg` recognizes a clean Mercurial checkout from the same source.
-Even with `--force`, it refuses to replace uncommitted changes or unpublished commits.
+Even with `--force`, it refuses to replace uncommitted changes, shelves or unpublished commits.
 
 When `v install` encounters a malformed project manifest, it prints the
 manifest path and the parser error without requiring `-v`.

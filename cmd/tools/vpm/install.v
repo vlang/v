@@ -535,6 +535,14 @@ fn local_hg_changes_reason(path string, staged string) string {
 	if status.output.trim_space() != '' {
 		return 'uncommitted changes detected'
 	}
+	// Shelves are local to the checkout and do not appear in status or outgoing.
+	shelf_dir := os.join_path(path, '.hg', 'shelved')
+	if os.exists(shelf_dir) {
+		shelves := os.ls(shelf_dir) or { return 'failed to inspect Mercurial shelves: ${err.msg()}' }
+		if shelves.len > 0 {
+			return 'shelved changes detected'
+		}
+	}
 	// Secret changesets are excluded from outgoing even when they are local only.
 	secret := os.exec_opt(['hg', '-R', path, 'log', '-r', 'secret()', '--template', '{node}']) or {
 		return 'failed to check Mercurial phases: ${err.msg()}'

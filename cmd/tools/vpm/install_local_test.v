@@ -1074,6 +1074,21 @@ fn file_url(path string) string {
 	return 'file://${normalized_path}'
 }
 
+fn test_mercurial_source_preserves_git_suffix() ! {
+	hg := os.find_abs_path_of_executable('hg') or { return }
+	path := os.join_path(test_path, 'hg_identity')
+	cmd_ok_args(@LOCATION, [hg, 'init', path])
+	os.write_file(os.join_path(path, '.hg', 'hgrc'), '[paths]\ndefault = https://example.invalid/pkg\n')!
+	mut m := Module{
+		vcs:          VCS.hg
+		install_path: path
+		url:          'https://example.invalid/pkg'
+	}
+	assert m.existing_checkout_matches_source()
+	m.url += '.git'
+	assert !m.existing_checkout_matches_source()
+}
+
 fn test_reinstall_preserves_local_mercurial_work() ! {
 	hg := os.find_abs_path_of_executable('hg') or { return }
 	store := os.join_path(test_path, 'vmodules_hg')
@@ -1095,6 +1110,16 @@ fn test_reinstall_preserves_local_mercurial_work() ! {
 	reinstall := [local_vpm, 'install', '--hg', '--force', source]
 	cmd_ok_args(@LOCATION, reinstall)
 	assert os.read_file(file)! == 'two'
+
+	os.write_file(file, 'shelved')!
+	cmd_ok_args(@LOCATION, [hg, '-R', installed, '--config', 'extensions.shelve=', 'shelve', '--name',
+		'draft'])
+	assert os.read_file(file)! == 'two'
+	shelved := cmd_fail_args(@LOCATION, [local_vpm, 'install', '--hg', '--force', source + '@default'])
+	assert shelved.output.contains('shelved changes'), shelved.output
+	cmd_ok_args(@LOCATION, [hg, '-R', installed, '--config', 'extensions.shelve=', 'unshelve',
+		'--name', 'draft'])
+	assert os.read_file(file)! == 'shelved'
 
 	os.write_file(file, 'local')!
 	dirty := cmd_fail_args(@LOCATION, reinstall)
