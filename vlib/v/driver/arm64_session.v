@@ -49,13 +49,16 @@ $if !skip_arm64 ? {
 			next := os.read_file(files[idx]) or { return }
 			mut compiled := false
 			if edit := arm64_live_edit(a, declarations[id], a.source_texts[id], next) {
-				mut p := parser.Parser.new(pref.new_preferences())
-				src := p.parse_text('live.v', 'module main\nfn live() {\n value := ${edit.expr}\n}\n')
+				mut src := a
 				mut root := -1
-				for node in src.nodes {
-					if node.kind == .decl_assign { root = int(src.child(&node, 1)) }
+				if edit.rhs >= 0 {
+					mut p := parser.Parser.new(pref.new_preferences())
+					src = p.parse_text('live.v', 'module main\nfn live() {\n value := ${edit.expr}\n}\n')
+					for node in src.nodes {
+						if node.kind == .decl_assign { root = int(src.child(&node, 1)) }
+					}
+					if root < 0 { return }
 				}
-				if root < 0 { return }
 				fi := session.rebuild(edit.decl, edit.rhs, src, root, edit.return_block) or {
 					eprintln(err)
 					return
@@ -115,7 +118,7 @@ fn live_integer_expr(expr string) bool {
 
 struct LiveEdit {
 	decl         int
-	rhs          int
+	rhs          int = -1
 	expr         string
 	return_block int = -1
 }
@@ -146,10 +149,63 @@ fn live_local(a &flat.FlatAst, parent int, at int, name string, insert_return bo
 	return none
 }
 
+// Transform rebuilds branch blocks without spans. Match the enclosing if
+// and require a bare return or an empty body in the checked tree.
+fn live_return_block(a &flat.FlatAst, parent int, close int, active bool, at int) ?int {
+	node := a.nodes[parent]
+	if node.kind == .if_expr && node.children_count == 2 && node.pos.end == close + 1
+		&& node.pos.offset < at {
+		id := int(a.child(&node, 1))
+		block := a.nodes[id]
+		if block.kind != .block { return none }
+		if !active && block.children_count == 0 { return id }
+		if active && block.children_count == 1 {
+			ret := a.child_node(&block, 0)
+			if ret.kind == .return_stmt && ret.children_count == 0 && ret.pos.offset == at {
+				return id
+			}
+		}
+		return none
+	}
+	for i in 0 .. node.children_count {
+		id := int(a.child(&node, i))
+		if a.nodes[id].kind in [.block, .if_expr, .expr_stmt] {
+			if found := live_return_block(a, id, close, active, at) { return found }
+		}
+	}
+	return none
+}
+
+fn live_return_edit(a &flat.FlatAst, declarations []int, before string, after string, start int) ?LiveEdit {
+	old := before[start..].all_before('\n')
+	next := after[start..].all_before('\n')
+	active := old.trim_space() == 'return'
+	if !active && next.trim_space() != 'return' { return none }
+	other := if active { next } else { old }
+	if other.trim_space() in ['//return', '// return', ''] {
+		if before[start + old.len..] != after[start + next.len..] { return none }
+	} else if active {
+		if before[start + old.len..] != '\n' + after[start..] { return none }
+	} else if after[start + next.len..] != '\n' + before[start..] {
+		return none
+	}
+	at := start + old.len - old.trim_left(' \t').len
+	close := start + before[start..].index('}')?
+	if before[start..close].trim_space() !in ['return', '//return', '// return', ''] { return none }
+	for decl in declarations {
+		if a.nodes[decl].pos.offset > start { continue }
+		if block := live_return_block(a, decl, close, active, at) {
+			return LiveEdit{ decl: decl, return_block: block }
+		}
+	}
+	return none
+}
+
 fn arm64_live_edit(a &flat.FlatAst, declarations []int, before string, after string) ?LiveEdit {
 	mut start := 0
 	for start < before.len && start < after.len && before[start] == after[start] { start++ }
 	for start > 0 && before[start - 1] != `\n` { start-- }
+	if edit := live_return_edit(a, declarations, before, after, start) { return edit }
 	if before[start..].trim_left(' \t').starts_with('//return') && start > 0 {
 		start--
 		for start > 0 && before[start - 1] != `\n` { start-- }

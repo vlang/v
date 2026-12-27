@@ -802,6 +802,10 @@ fn (mut s State) cast_hero() {
     amount := 7*8
     if amount != 56 { println(amount) }
     if true {
+        //unused := 12*4*211
+        // return
+    }
+    if true {
         unused := 12*4*5
         //return
     }
@@ -911,10 +915,11 @@ done
 			time.sleep(50 * time.millisecond)
 		}
 		assert os.read_file(log)!.contains('[live] compiler ready')
-		for i, body in [hidden, shadow.replace('12*4*5', '10+3*4'), shadow.replace('7*8', '23+5*9')] {
+		for i, body in [shadow.replace('// return', 'return'), hidden,
+			shadow.replace('12*4*5', '10+3*4'), shadow.replace('7*8', '23+5*9')] {
 			start := os.read_file(log)!.len
 			os.write_file(shadow_path, body)!
-			expected := ['shadow hidden', 'before', '\n68\n'][i]
+			expected := ['shadow hidden', 'shadow hidden', 'before', '\n68\n'][i]
 			marker := '[live] installed incremental image'
 			mut recent := ''
 			for _ in 0 .. 200 {

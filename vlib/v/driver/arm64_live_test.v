@@ -4,6 +4,7 @@ import crypto.sha256
 import os
 import v.parser
 import v.pref
+import v.token
 
 fn test_arm64_live_host_records_parsed_source_when_file_changes_during_build() {
 	root := os.join_path(os.vtmp_dir(), 'arm64_live_sources_${os.getpid()}')
@@ -48,4 +49,24 @@ fn test_arm64_live_arithmetic_edit_requires_unchanged_context() {
 	}
 	assert arm64_live_edit(a, decls, source, changed.replace('true', 'false')) == none
 	assert arm64_live_edit(a, decls, source, changed + 'fn extra() {}') == none
+}
+
+fn test_arm64_live_standalone_return() {
+	for line in ['  return\n', '  //return\n', ''] {
+		source := 'module main\nfn draw() {\n if true {\n //x := 12*4*211\n' + line + ' }\n println(1)\n}\n'
+		mut p := parser.Parser.new(pref.new_preferences())
+		mut a := p.parse_text('main.v', source)
+		mut decls := []int{}
+		for i, node in a.nodes {
+			if node.kind == .fn_decl { decls << i }
+			// Transformed if branches have fresh blocks without source positions.
+			if node.kind == .block { a.nodes[i].pos = token.Pos{} }
+		}
+		active := '  return\n'
+		replacement := if line == active { '  //return\n' } else { active }
+		next := source.replace(line + ' }', replacement + ' }')
+		edit := arm64_live_edit(a, decls, source, next) or { panic(source) }
+		assert edit.return_block >= 0 && edit.rhs == -1
+		assert arm64_live_edit(a, decls, source, next.replace('println(1)', 'println(2)')) == none
+	}
 }

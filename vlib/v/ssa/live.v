@@ -32,7 +32,7 @@ fn live_copy_expr(mut a flat.FlatAst, src &flat.FlatAst, id int, origin flat.Nod
 	return n
 }
 
-// rebuild lowers a new expression in the checked context of its entire function.
+// rebuild lowers an arithmetic or return edit in the checked context of its entire function.
 pub fn (mut s LiveSession) rebuild(decl int, rhs int, src &flat.FlatAst, root int, return_block int) !int {
 	mut b := s.builder
 	name := b.a.nodes[decl].value_text()
@@ -40,20 +40,24 @@ pub fn (mut s LiveSession) rebuild(decl int, rhs int, src &flat.FlatAst, root in
 	if return_block >= 0 && b.m.funcs[fi].typ != b.void_type {
 		return error('return requires a value')
 	}
-	old := b.a.nodes[rhs]
+	old := if rhs >= 0 { b.a.nodes[rhs] } else { flat.Node{} }
 	count := b.a.nodes.len
 	children := b.a.children.len
 	block := if return_block >= 0 { b.a.nodes[return_block] } else { flat.Node{} }
 	defer {
-		b.a.nodes[rhs] = old
+		if rhs >= 0 { b.a.nodes[rhs] = old }
 		if return_block >= 0 { b.a.nodes[return_block] = block }
 		b.a.nodes.trim(count)
 		b.a.children.trim(children)
 	}
-	expr := live_copy_expr(mut b.a, src, root, old)!
-	b.a.nodes[rhs] = expr
-	if return_block >= 0 {
-		ret := b.a.add_node(flat.Node{ kind: .return_stmt, pos: old.pos })
+	if rhs >= 0 {
+		expr := live_copy_expr(mut b.a, src, root, old)!
+		b.a.nodes[rhs] = expr
+	}
+	if rhs < 0 && block.children_count == 1 {
+		b.a.nodes[return_block].children_count = 0
+	} else if return_block >= 0 {
+		ret := b.a.add_node(flat.Node{ kind: .return_stmt, pos: block.pos })
 		b.a.nodes[return_block].children_start = b.a.children.len
 		for i in 0 .. block.children_count {
 			child := b.a.child(&block, i)

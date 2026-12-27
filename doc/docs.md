@@ -14548,6 +14548,8 @@ using the checked program in memory. This works even for an unused variable.
 The initializer must occupy a single line and use decimal integers with at most
 nine digits total, combined with `+`, `-` or `*`. A trailing `//return` on the
 next line at the end of a block in a void function can also be uncommented.
+In a void function, you can also toggle a standalone `return` line at the end of
+an otherwise empty `if` block without an `else`, even with the initializer commented out.
 The watcher verifies the entire source snapshot before installing the image.
 Other edits, including changes across files, can still require a full rebuild.
 
