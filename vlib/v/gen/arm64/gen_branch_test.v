@@ -272,7 +272,8 @@ fn test_pivot_comparison_flags_only_reach_a_matching_fallthrough() {
 }
 
 fn test_dense_match_dispatch_only_skips_private_comparisons() {
-	for kind in ['dense', 'sparse', 'shared', 'different_miss', 'different_input', 'out_of_order'] {
+	for kind in ['dense', 'sparse', 'shared', 'different_miss', 'different_input', 'out_of_order',
+		'phi_zero'] {
 		mut m := ssa.Module.new()
 		word := m.type_store.get_int(64)
 		bit := m.type_store.get_int(1)
@@ -281,7 +282,21 @@ fn test_dense_match_dispatch_only_skips_private_comparisons() {
 		y := m.add_value(.argument, word, 'y', 1)
 		m.func_add_param(f, x)
 		m.func_add_param(f, y)
-		root := m.add_block(f, 'entry')
+		entry := m.add_block(f, 'entry')
+		mut root := entry
+		mut input := x
+		if kind == 'phi_zero' {
+			// A known -1 can branch straight to the lower half of the tree.
+			dynamic := m.add_block(f, 'dynamic')
+			known := m.add_block(f, 'known')
+			root = m.add_block(f, 'join')
+			input = m.add_value(.phi_result, word, 'value', -1)
+			m.add_instr(.br, entry, 0, [y, ssa.ValueID(known), ssa.ValueID(dynamic)])
+			m.add_instr(.assign, dynamic, word, [input, x])
+			m.add_instr(.jmp, dynamic, 0, [ssa.ValueID(root)])
+			m.add_instr(.assign, known, word, [input, m.get_or_add_const(word, '-1')])
+			m.add_instr(.jmp, known, 0, [ssa.ValueID(root)])
+		}
 		left := m.add_block(f, 'switch_split')
 		right := m.add_block(f, 'switch_split')
 		miss := m.add_block(f, 'miss')
@@ -291,7 +306,9 @@ fn test_dense_match_dispatch_only_skips_private_comparisons() {
 		for i, n in [-4, -3, -2, -1, 1, 2, 3, 4] {
 			tests << m.add_block(f, 'switch_leaf')
 			hits << m.add_block(f, 'hit')
-			k := if i == 7 && kind == 'sparse' {
+			k := if kind == 'phi_zero' {
+				i - 4
+			} else if i == 7 && kind == 'sparse' {
 				100
 			} else if i == 7 && kind == 'out_of_order' {
 				0
@@ -304,11 +321,11 @@ fn test_dense_match_dispatch_only_skips_private_comparisons() {
 			pivot := keys[[4, 2, 6][i]]
 			lo := [left, tests[0], tests[4]][i]
 			hi := [right, tests[2], tests[6]][i]
-			lt := m.add_instr(.lt, split, bit, [x, pivot])
+			lt := m.add_instr(.lt, split, bit, [input, pivot])
 			m.add_instr(.br, split, 0, [lt, ssa.ValueID(lo), ssa.ValueID(hi)])
 		}
 		for i, test in tests {
-			value := if i == 7 && kind == 'different_input' { y } else { x }
+			value := if i == 7 && kind == 'different_input' { y } else { input }
 			eq := m.add_instr(.eq, test, bit, [value, keys[i]])
 			next := if i % 2 == 0 {
 				tests[i + 1]

@@ -74,6 +74,11 @@ fn (mut g Gen) emit_jump_table(block int, start int) bool {
 	}
 	pivot := parse_arm64_int(rhs.name)
 	if pivot < -4095 || pivot > 4095 { return false }
+	// constant_phi_target can bypass a sign test at a join and jump
+	// directly to either child, even though SSA shows only one edge.
+	if pivot == 0 && ids.len == 2 && g.m.values[input].kind == .phi_result {
+		return false
+	}
 	mut table := JumpTable{ input: input }
 	if !g.collect_switch(br.operands[1], -4095, int(pivot), 0, mut table)
 		|| !g.collect_switch(br.operands[2], int(pivot), 4096, 0, mut table)
