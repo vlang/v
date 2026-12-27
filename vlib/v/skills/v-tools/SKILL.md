@@ -136,6 +136,9 @@ Load it from the shell's startup file; for bash, add
 
 ## Time, repeat, retry
 
+`v repeat -O` shows the current run's output. In a template, `-p arg=a=1,b=2`
+expands `{arg}` to `a=1` and `b=2` and leaves unrelated braces intact.
+
 ```sh
 v time CMD              # how long CMD took, and what it exited with
 v repeat CMD...         # repeat commands and collect statistics
