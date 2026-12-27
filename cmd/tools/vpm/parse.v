@@ -98,6 +98,17 @@ fn (mut p Parser) lookup_registered_name_for_url(manifest_name string, ident str
 	return none
 }
 
+// split_module_version ignores the @ in the URL authority or the git@ SSH prefix.
+// A version can itself contain slashes, for example @release/1.2.
+fn split_module_version(dep string) (string, string) {
+	ident, version := dep.rsplit_once('@') or { return dep, '' }
+	if ident == 'git' || ((ident.starts_with('https://') || ident.starts_with('http://')
+		|| ident.starts_with('ssh://')) && !ident.all_after('://').contains('/')) {
+		return dep, ''
+	}
+	return ident, version
+}
+
 fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, mut scope LockScope) {
 	kind := match true {
 		m.starts_with('https://') { ModuleKind.https }
@@ -107,15 +118,7 @@ fn (mut p Parser) parse_module(m string, mut selector VpmInstallServerSelector, 
 		else { ModuleKind.registered }
 	}
 
-	ident, version := if kind == .ssh {
-		if m.count('@') > 1 {
-			m.all_before_last('@'), m.all_after_last('@')
-		} else {
-			m, ''
-		}
-	} else {
-		m.rsplit_once('@') or { m, '' }
-	}
+	ident, version := split_module_version(m)
 	p.encountered_range = p.encountered_range || is_version_range(version)
 	key := match kind {
 		.registered { m }
@@ -280,7 +283,7 @@ fn is_local_repository(query string) bool {
 	}
 	mut path_candidates := [query]
 	if !query.starts_with('git@') {
-		ident, _ := query.rsplit_once('@') or { query, '' }
+		ident, _ := split_module_version(query)
 		if ident != query {
 			path_candidates << ident
 		}

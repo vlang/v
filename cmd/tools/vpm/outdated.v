@@ -157,11 +157,8 @@ fn project_constraints() map[string][]string {
 		vpm_error(err.msg())
 		exit(1)
 	} {
-		name := if dep.starts_with('git@') && dep.count('@') == 1 {
-			dep.trim_space()
-		} else {
-			dep.all_before_last('@').trim_space()
-		}
+		ident, _ := split_module_version(dep)
+		name := ident.trim_space()
 		range_str := requirement_version(dep).trim_space()
 		if name != '' {
 			constraints[name] << range_str

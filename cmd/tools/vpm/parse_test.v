@@ -90,3 +90,25 @@ fn test_missing_child_through_outside_symlink_is_rejected() {
 	assert os.is_dir(outside)
 	assert !os.exists(os.join_path(outside, 'child'))
 }
+
+fn test_url_user_name_is_not_a_version() ! {
+	for url in ['https://bob@git.example.test/owner/pkg.git',
+		'http://bob@git.example.test:8080/owner/pkg'] {
+		assert lockfile_module_key(url) == url
+		assert requirement_version(url) == ''
+		ident, version := split_module_version(url)
+		assert ident == url
+		assert version == ''
+		publisher, name := get_ident_from_url(ident)!
+		assert publisher == 'owner'
+		assert name == 'pkg'
+		for suffix in ['v1.2.3', 'release/1.2'] {
+			dep := '${url}@${suffix}'
+			assert lockfile_module_key(dep) == url
+			assert requirement_version(dep) == suffix
+			source, selected := workspace_split_dep(dep)
+			assert source == url
+			assert selected == suffix
+		}
+	}
+}
