@@ -164,6 +164,9 @@ fn (mut p ConnectionPool) create_conn_with_retry(deadline ?time.Time) !&Connecti
 	}
 
 	for {
+		if until := deadline {
+			if time.utc() >= until { return error('Connection acquisition timeout') }
+		}
 		mut conn := p.conn_factory() or {
 			// Handle creation error with exponential backoff
 			if attempt >= max_attempts {
@@ -183,9 +186,6 @@ fn (mut p ConnectionPool) create_conn_with_retry(deadline ?time.Time) !&Connecti
 				if delay > left { delay = left }
 			}
 			time.sleep(delay)
-			if until := deadline {
-				if time.utc() >= until { return error('Connection acquisition timeout') }
-			}
 			attempt++
 			continue
 		}
