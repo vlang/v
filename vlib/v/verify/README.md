@@ -38,7 +38,11 @@ constant, the verifier classifies literal arithmetic, casts and shifts from
 signature-only files without evaluating the builtin value. An integer literal
 can combine with a decimal to keep the inferred local in `f32`. Casts and shifts
 break that rule. When `main` shadows a builtin, another module's alias can
-inherit the builtin type. The verifier leaves ambiguous initializers opaque.
+inherit the builtin type. The verifier keeps the module's value when both
+initializers have the same known numeric type, including matching integer
+casts. It leaves ambiguous initializers opaque. In ordinary assertions, the
+verifier accounts for rounding when the C backend captures arithmetic with
+an imported constant in a temporary before comparison.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,

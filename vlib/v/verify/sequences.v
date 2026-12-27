@@ -511,10 +511,8 @@ fn (mut g Generator) constant_value(node &flat.Node, name string) !Value {
 	// module's own literal. An inferred local can then truncate the value.
 	if g.constant_stack.len > 0 && g.modules[file] !in ['main', 'builtin']
 		&& name in scope && name in g.module_constants['main'] && name in g.module_constants['builtin'] {
-		// Two untyped decimal initializers agree on the inferred type.
-		id := scope[name]
-		if id == flat.empty_node || g.builtin_float_types[name] != .float32
-			|| g.inferred_float_storage(g.a, id, '', none, 0) != .float32 {
+		builtin_type := g.builtin_constant_types[name].numeric_type
+		if builtin_type == '' || g.constant_type(g.a, scope[name]).numeric_type != builtin_type {
 			return g.failure(node, 'constant initializer depends on a shadowed builtin')
 		}
 	}

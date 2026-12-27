@@ -85,6 +85,8 @@ Writing `tenth + 0.0` directly in the comparison rounds the sum to `f32`.
 With `x := f32(0.1)`, `sum := x + derived` rounds the sum to `f32` on storage.
 Use `f64(x + derived)` to retain the sum in `f64`.
 Use `const wide_tenth = f64(0.1)` to keep the comparison in `f64`.
+For an assertion about a sum, make the rounding point explicit. Store
+`f64(x) + wide_tenth` for the full sum or cast that sum to `f32` to round it.
 With `import math` and no declaration of `pi` in your module, the inferred local
 `sum := f32(1) + math.pi_2` retains the sum in `f64`.
 When searching a named `f32` array for an `f64` field, use
@@ -222,6 +224,10 @@ pub fn check_float_precision() {
 	assert x + copy_tenth == f32(0.2)
 	assert x + copy_tenth > f64(0.2)
 	assert x != wide_tenth
+	full := f64(x) + wide_tenth
+	rounded := f32(full)
+	assert rounded == 0.2
+	assert f64(rounded) != full
 	assert x != derived
 	sum := x + derived
 	assert sum == f32(0.2)

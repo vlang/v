@@ -625,6 +625,108 @@ fn wrong_copy() {
 	}
 }
 
+fn test_shadowed_builtin_constant_alias_requires_matching_numeric_types() ! {
+	config := pseudo_config() or { return }
+	sources := [
+		SourceFile{
+			file:            'builtin/values.v'
+			module_name:     'builtin'
+			signatures_only: true
+			source:          'module builtin
+const count = 2 * 12
+const delta = -3
+const mask = u32(255)
+const factor = 0.8
+const bits = u32(1)
+const limit = u32(1)
+const shifted = 1 << 3'
+		},
+		SourceFile{
+			file:          'amounts/values.v'
+			module_name:   'amounts'
+			is_dependency: true
+			source:        'module amounts
+const count = 14
+const delta = int(-5)
+const mask = (u32(49))
+const factor = f64(0.1)
+const bits = i32(-1)
+const limit = u64(4294967297)
+const shifted = f64(0.25)
+pub const tenth = 0.1
+pub const size = count
+pub const total = size + delta
+pub const copied = mask
+pub const rate = factor
+pub const signed = bits
+pub const large = limit
+pub const fractional = shifted'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'a': 'amounts'
+			}
+			source:      'import amounts as a
+const count = 123
+const delta = 100
+const mask = f64(0.5)
+const factor = 0.3
+const bits = u32(3)
+const limit = u32(4)
+const shifted = u32(1)
+fn check() {
+	assert a.size == 14
+	assert a.total == 9
+	v := a.copied
+	assert v == u32(49)
+	assert v / 2 == 24
+	assert a.rate == 0.1
+	x := f32(0.1)
+	assert x != a.rate
+	y := f32(0.2)
+	assert y == a.tenth + 0.1
+	assert a.tenth + 0.1 == y
+	assert x + a.rate == 0.2
+	assert f64(x) + 0.1 != a.rate + x
+	exact := x + a.rate == f64(x) + 0.1
+	assert exact
+	sum := x + a.rate
+	assert sum == 0.2
+}
+fn wrong_capture() {
+	x := f32(0.1)
+	assert x + a.rate == f64(x) + 0.1
+}
+fn wrong_sign() {
+	v := a.signed
+	assert v < 0
+}
+fn wrong_width() {
+	v := a.large
+	assert v > 100
+}
+fn wrong_shift() {
+	v := a.fractional
+	assert v > 0.0
+}
+fn wrong_owner() {
+	assert a.size == count
+}'
+		},
+	]
+	for bits in [32, 64] {
+		program := generate_sources(sources, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		statuses := pseudo_statuses(program, 'check', config)!
+		assert statuses.len == 12 && statuses.all(it == .proved), statuses.str()
+		for name in ['wrong_capture', 'wrong_sign', 'wrong_width', 'wrong_shift', 'wrong_owner'] {
+			assert pseudo_statuses(program, name, config)! == [.disproved], name
+		}
+	}
+}
+
 fn test_standalone_library_float_intermediate_uses_declared_module() ! {
 	config := pseudo_config() or { return }
 	program := generate_partial('amounts.v', '/* Library header */
