@@ -19786,11 +19786,12 @@ fn (mut tc TypeChecker) ownership_collect_conditional_result(lhs_name string, if
 		&& !tc.ownership_state().copied_conditional_result
 		&& (unalias_type(lhs_type) !is String || if_id == tc.ownership_state().conditional_result_root
 			|| tc.ownership_state().borrowed_branch_depth > 0)
-		&& (!lhs_name.ends_with(']') || tc.ownership_cur_fn_is_manualfree())
+		&& (!lhs_name.contains_any('.[') || tc.ownership_cur_fn_is_manualfree())
 		&& tc.ownership_conditional_branches_only_borrow(if_id, lhs_name.contains_any('.['), 0) {
 		// No branch makes the result an owner, so it stays a borrow and a branch that
-		// yields a name the function doesn't own needs no copy. An element of an array or
-		// a map (`arr[0]`) is different: the container frees it, so it always gets a copy.
+		// yields a name the function doesn't own needs no copy. A field, or an element of an
+		// array or a map (`arr[0]`), is different: the container frees it, so it always gets
+		// a copy.
 		tc.ownership_state().borrowed_branch_depth++
 		marked := tc.ownership_collect_conditional_branches(lhs_name, if_id, lhs_type, pos, mut
 			moved_sources)
