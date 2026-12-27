@@ -1192,3 +1192,20 @@ fn test_table_rows_without_pipes_continue_until_blank_or_block() {
 	assert to_html(header + '# head | text', tables: true).contains('</table>\n<h1>head | text</h1>')
 	assert to_html(header + '- list', tables: true).contains('</table>\n<ul>')
 }
+
+fn test_table_ends_before_footnote_definitions() {
+	footnote := to_html('| a[^n] |\n|---|\n[^n]: note', tables: true, footnotes: true)
+	assert footnote.contains('<th>a<sup><a href="#fn-n"')
+	assert footnote.contains('<li id="fn-n">note')
+	assert !footnote.contains('<tbody>')
+}
+
+fn test_table_ends_before_link_definitions() {
+	link := to_html('| [ref] |\n|---|\n  [ref]: /url\nafter', tables: true)
+	assert link.contains('<th><a href="/url">ref</a></th>')
+	assert link.contains('</table>\n<p>after</p>')
+	assert !link.contains('<tbody>')
+	rows := to_html('| a |\n|---|\n[ref]: not a definition\n[label](/url)', tables: true)
+	assert rows.contains('<td>[ref]: not a definition</td>')
+	assert rows.contains('<td><a href="/url">label</a></td>')
+}

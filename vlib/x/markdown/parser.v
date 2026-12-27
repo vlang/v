@@ -199,14 +199,7 @@ fn (mut p BlockParser) parse_blocks(mut parent Node, indent int) {
 			continue
 		}
 
-		// A one-word footnote is also a valid link reference definition.
-		if p.opts.footnotes && p.try_footnote_def(content, indent) {
-			continue
-		}
-
-		// --- link reference definition ---
-		// CommonMark allows 0-3 leading spaces after container indentation.
-		if sp <= 3 && p.try_link_ref_def(indent) {
+		if p.try_reference_definition(content, indent) {
 			continue
 		}
 
@@ -584,6 +577,18 @@ fn is_complete_html_tag(s string) bool {
 		return false
 	}
 	return s.trim_left(' \t')[tag_end..].trim_space().len == 0
+}
+
+// try_reference_definition consumes a footnote or link definition at a block boundary.
+fn (mut p BlockParser) try_reference_definition(content string, indent int) bool {
+	if !content.starts_with('[') {
+		return false
+	}
+	// A one-word footnote is also a valid link reference definition.
+	if p.opts.footnotes && p.try_footnote_def(content, indent) {
+		return true
+	}
+	return p.try_link_ref_def(indent)
 }
 
 // try_link_ref_def attempts to parse a link reference definition at p.pos.
@@ -1462,6 +1467,12 @@ fn (mut p BlockParser) try_table(indent int) ?&Node {
 		raw := expand_tabs(p.lines[p.pos])
 		stripped := trim_indent(raw, indent)
 		if is_blank(stripped) || interrupts_paragraph(stripped) {
+			break
+		}
+		// A definition consumes its own lines and ends the table. Ordinary
+		// bracketed text and inline links remain valid cells.
+		sp := leading_spaces(stripped)
+		if sp <= 3 && p.try_reference_definition(stripped[sp..], indent) {
 			break
 		}
 		body.append_child(parse_table_row(split_table_cells(stripped), aligns))
