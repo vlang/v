@@ -92,7 +92,10 @@ fn v_files_in(dir string) ![]string {
 			continue
 		}
 		visited[real] = true
-		for entry in os.ls(current)! {
+		mut entries := os.ls(current)!
+		// The stack visits the first lexical alias of each directory first.
+		entries.sort(a > b)
+		for entry in entries {
 			joined := os.join_path_single(current, entry)
 			if os.is_dir(joined) {
 				if joined != dir && is_module_dir(joined) {
