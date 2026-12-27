@@ -1576,9 +1576,16 @@ fn (mut s Scanner) number() {
 		}
 	}
 	s.consume_digits(10)
-	mut has_fraction := false
+	// A leading `.` already supplied the decimal point (`.5`).
+	mut has_fraction := s.pos < s.src.len && s.src[s.pos] == `.`
 	if s.offset < s.src.len && s.src[s.offset] == `.` && s.peek_byte(1) != `.` {
 		next := s.peek_byte(1)
+		if has_fraction && (next >= `0` && next <= `9`) {
+			s.error('too many decimal points in number', s.offset)
+			s.offset++
+			s.consume_digits(10)
+			return
+		}
 		if (next >= `0` && next <= `9`) || next == `e` || next == `E` {
 			has_fraction = true
 			s.offset++

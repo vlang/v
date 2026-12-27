@@ -614,6 +614,12 @@ fn (mut p Parser) is_expr_type_name() u32 {
 	type_start := p.tok_pos
 	type_name_id := p.named_variant_pattern_type_name()
 	type_name := flat.source_type_name(type_name_id)
+	if type_name.len == 0 && !p.has_prior_parse_error() {
+		bad_tok := if p.lit.len > 0 { p.lit } else { p.tok.str() }
+		p.record_diagnostic_span('invalid expression: unexpected token `${bad_tok}`', p.tok_pos,
+			p.tok_end)
+		return type_name_id
+	}
 	hidden := p.named_variant_pattern_type(type_name_id) or { return type_name_id }
 	if p.tok == .lpar {
 		p.record_diagnostic_span('cannot bind the payload of `${type_name}` in an `is` check; use `match` to bind it',

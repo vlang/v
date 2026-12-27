@@ -52,6 +52,7 @@ fn test_number_literal_errors() {
 		'1__2':  'separator `_` is only valid between digits in a numeric literal'
 		'1e':    'exponent has no digits'
 		'1.2.3': 'too many decimal points in number'
+		'.1.2':  'too many decimal points in number'
 		'1e2.3': 'exponential part should be integer'
 		'1abc+': 'this number has unsuitable digit `a`'
 	}

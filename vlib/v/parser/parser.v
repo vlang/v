@@ -738,6 +738,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 	mut ids := []flat.NodeId{}
 	mut script_mode := ScriptModeState{}
 	mut malformed_const_line_end := -1
+	mut seen_non_module_decl := false
 	// Top-level executable statements are lowered into a synthetic main function.
 	// Track their declarations as locals while parsing the file so closures in
 	// script mode can explicitly capture values declared by preceding statements.
@@ -748,6 +749,10 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			continue
 		}
 		if p.tok == .key_module {
+			if seen_non_module_decl && !p.has_prior_parse_error() {
+				p.record_diagnostic_span('`module` statement must be the first statement in the file',
+					p.tok_pos, p.tok_end)
+			}
 			module_end := p.tok_end
 			p.next()
 			if p.tok == .semicolon {
@@ -791,6 +796,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			if p.tok == .semicolon || p.lit == '' {
 				p.next()
 			}
+			seen_non_module_decl = true
 			continue
 		}
 		if p.tok == .name && p.lit == 'spec' {
@@ -840,6 +846,9 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			continue
 		}
 		if int(id) >= 0 {
+			if p.a.nodes[int(id)].kind !in [.module_decl, .directive, .empty] {
+				seen_non_module_decl = true
+			}
 			p.remember_spec_struct(id)
 			if p.cur_module !in ['', 'main'] {
 				ids << id
@@ -1121,10 +1130,18 @@ fn (mut p Parser) add(kind flat.NodeKind) flat.NodeId {
 // the `)` stays for the caller, and the empty child is reported by the checker. Calling
 // `expr` there would consume the `)` and then the `)` of an enclosing call.
 fn (mut p Parser) cast_value_expr() flat.NodeId {
+	// A newline before `)` closes a multi-line cast, e.g. `u64(expr\n)`.
+	if p.current_token_is_newline_semicolon() && p.peek() == .rpar {
+		p.next()
+	}
 	if p.tok == .rpar {
 		return p.add(flat.NodeKind.empty)
 	}
-	return p.expr(.lowest)
+	inner := p.expr(.lowest)
+	if p.current_token_is_newline_semicolon() && p.peek() == .rpar {
+		p.next()
+	}
+	return inner
 }
 
 // is_receiver_generic_param reports whether `name` is a generic parameter of the
@@ -1311,6 +1328,10 @@ fn (mut p Parser) record_notice_span(message string, start int, end int) {
 		severity: 'notice:'
 		message:  message
 	})
+}
+
+fn (p &Parser) has_prior_parse_error() bool {
+	return p.diagnostics.any(it.file == p.cur_file && (it.severity.len == 0 || it.severity == 'error:'))
 }
 
 fn (mut p Parser) append_diagnostic(diagnostic Diagnostic) {
@@ -1591,6 +1612,10 @@ fn (mut p Parser) expect_module_name() string {
 }
 
 fn (mut p Parser) expect_name_or_keyword() string {
+	if !p.has_prior_parse_error() && p.tok != .name && !p.tok.is_keyword()
+		&& p.tok !in [.eof, .unknown, .semicolon] {
+		p.record_diagnostic('expected name, got ${p.tok} "${p.lit}"', p.tok_pos)
+	}
 	name := if p.lit.len > 0 {
 		p.lit
 	} else if p.tok.is_keyword() {
@@ -2442,6 +2467,10 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		ret_type = 'type'
 		p.next()
 	} else if (p.can_start_type_name() || p.starts_comptime_type()) && !p.is_fn_contract_keyword() {
+		if p.tok in [.key_struct, .key_union] && !p.inside_type_fn && !p.has_prior_parse_error() {
+			p.record_diagnostic_span('anonymous `${p.tok.str()}` type cannot be used as a function return type',
+				p.tok_pos, p.tok_end)
+		}
 		ret_type = p.parse_type_name_bytes()
 		ret_type = p.validate_fn_return_type(ret_type, ret_type_start)
 		for generic_name in generic_params {
@@ -2887,6 +2916,24 @@ fn (mut p Parser) register_pending_export(name string, disabled bool) {
 	p.pending_export = ''
 }
 
+// diagnose_reserved_param_name rejects control-flow and declaration keywords
+// used as parameter names, while leaving contextual keywords (`type`, `module`,
+// `shared`, ...) available as identifiers.
+fn (mut p Parser) diagnose_reserved_param_name() {
+	if p.has_prior_parse_error() {
+		return
+	}
+	if p.tok.is_keyword()
+		&& p.tok in [.key_as, .key_assert, .key_break, .key_const, .key_continue, .key_defer,
+			.key_else, .key_enum, .key_false, .key_fn, .key_for, .key_global, .key_go, .key_goto,
+			.key_if, .key_import, .key_in, .key_interface, .key_is, .key_match, .key_nil, .key_none,
+			.key_or, .key_pub, .key_return, .key_spawn, .key_struct, .key_true, .key_union,
+			.key_unsafe, .not_in, .not_is] {
+		p.record_diagnostic_span('cannot use keyword `${p.tok.str()}` as a variable name',
+			p.tok_pos, p.tok_end)
+	}
+}
+
 fn (mut p Parser) parse_param_group(is_c_decl bool) []flat.NodeId {
 	param_start := p.current_pos()
 	mut ids := []flat.NodeId{}
@@ -2964,6 +3011,9 @@ fn (mut p Parser) parse_param_group(is_c_decl bool) []flat.NodeId {
 	if p.tok == .name && p.lit == 'sql' && !p.prefs.is_fmt {
 		p.record_diagnostic_span('unexpected keyword `sql`, expecting name', p.tok_pos, p.tok_end)
 	}
+	if !is_c_decl {
+		p.diagnose_reserved_param_name()
+	}
 	name_positions << p.current_pos()
 	names << p.expect_name_or_keyword()
 	name_mutabilities << is_mut
@@ -2978,6 +3028,9 @@ fn (mut p Parser) parse_param_group(is_c_decl bool) []flat.NodeId {
 			if p.tok == .name && p.lit == 'sql' && !p.prefs.is_fmt {
 				p.record_diagnostic_span('unexpected keyword `sql`, expecting name', p.tok_pos,
 					p.tok_end)
+			}
+			if !is_c_decl {
+				p.diagnose_reserved_param_name()
 			}
 			name_positions << p.current_pos()
 			names << p.expect_name_or_keyword()
@@ -3464,6 +3517,9 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 					names << p.expect_name_or_keyword()
 				}
 				field_type_id := p.parse_struct_field_type()
+				if flat.source_type_name(field_type_id).len == 0 && !p.has_prior_parse_error() {
+					p.record_diagnostic('expecting type declaration', p.tok_pos)
+				}
 				mut group_attrs := pending_attrs.clone()
 				mut group_attr_kinds := pending_attr_kinds.clone()
 				pending_attrs = []string{}
@@ -3494,6 +3550,9 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 			// For embedded structs followed by access modifier or another field,
 			// check if the next token could be a type
 			field_type_id := p.parse_struct_field_type()
+			if flat.source_type_name(field_type_id).len == 0 && !p.has_prior_parse_error() {
+				p.record_diagnostic('expecting type declaration', p.tok_pos)
+			}
 			mut fattrs := pending_attrs.clone()
 			mut fattr_kinds := pending_attr_kinds.clone()
 			pending_attrs = []string{}
@@ -3542,7 +3601,11 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 				p.next()
 			}
 			embedding_allowed = false
-		} else {
+		} else if p.tok != .eof {
+			if !p.has_prior_parse_error() && p.tok != .hash {
+				p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`',
+					p.tok_pos, p.tok_end)
+			}
 			p.next()
 		}
 	}
@@ -3885,6 +3948,9 @@ fn (mut p Parser) const_decl() flat.NodeId {
 				})
 			} else {
 				// const with type only (header files)
+				if !p.can_start_type_name() && !p.has_prior_parse_error() {
+					p.record_diagnostic('const declaration is missing a value', p.tok_pos)
+				}
 				ctype := p.parse_type_name()
 				ids << p.add_node(flat.Node{
 					kind:  .const_field
@@ -11708,6 +11774,15 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 	}
 
 	if token_is_assignment(p.tok) {
+		if p.a.node(lhs).kind in [.array_literal, .map_init] && !p.has_prior_parse_error() {
+			lhs_node := p.a.node(lhs)
+			if lhs_node.pos.end > lhs_node.pos.offset {
+				p.record_diagnostic_span('cannot assign to this expression', lhs_node.pos.offset,
+					lhs_node.pos.end)
+			} else {
+				p.record_diagnostic('cannot assign to this expression', p.tok_pos)
+			}
+		}
 		formatter_op := p.formatter_assignment_op()
 		op_id := int(p.tok)
 		p.next()
@@ -13026,6 +13101,13 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 		// postfix `!` error propagation: expr!
 		if p.tok == .not {
 			prop_start := p.span_start()
+			if p.a.nodes[int(lhs)].kind == .postfix && p.a.nodes[int(lhs)].op == .not
+				&& !p.has_prior_parse_error() {
+				p.record_diagnostic_span('invalid expression: unexpected token `!`', p.tok_pos,
+					p.tok_end)
+				p.next()
+				continue
+			}
 			if p.defer_depth > 0 && !p.prefs.is_fmt {
 				p.record_diagnostic_span('error propagation not allowed inside `defer` blocks',
 					p.tok_pos, p.tok_end)
@@ -14986,6 +15068,14 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				// `f(, b)`. Without this, the empty node is later emitted as `0`.
 				p.record_diagnostic_span('invalid expression: unexpected token `,`', p.tok_pos,
 					p.tok_end)
+			} else if !p.prefs.is_fmt && !p.has_prior_parse_error() && p.tok != .hash
+				&& (p.tok in [.rpar, .rsbr, .colon]
+					|| token_is_infix(p.tok) || token_is_assignment(p.tok)) {
+				// Closing delimiters, colons and operators cannot start an expression.
+				// Without a diagnostic, the empty node is silently emitted as `0`.
+				// Skip recovery noise when the file already has a parser error.
+				p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`',
+					p.tok_pos, p.tok_end)
 			}
 			p.next()
 			return p.add(flat.NodeKind.empty)
@@ -15018,6 +15108,11 @@ fn (mut p Parser) map_init_body(map_type_id u32, map_start int) flat.NodeId {
 				p.next()
 			}
 			continue
+		}
+		if p.tok != .colon && p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof
+			&& p.a.node(k).kind != .empty {
+			p.record_diagnostic_span('unexpected token `${p.tok.str()}`, expecting `:`', p.tok_pos,
+				p.tok_end)
 		}
 		p.check(.colon)
 		p.in_map_value++
@@ -16582,6 +16677,10 @@ fn (mut p Parser) parse_fixed_array_literal_type_name() string {
 		size_start := p.tok_pos
 		size_node := p.expr(.lowest)
 		size_end := p.tok_pos
+		if p.tok != .rsbr && p.tok != .eof && !p.has_prior_parse_error() {
+			p.record_diagnostic_span('unexpected token `${p.tok.str()}`, expecting `]`',
+				p.tok_pos, p.tok_end)
+		}
 		p.check(.rsbr)
 		size_str := p.fixed_array_size_text(size_node, size_start, size_end)
 		return '[${size_str}]' + p.parse_fixed_array_literal_type_name()
@@ -16595,6 +16694,9 @@ fn (mut p Parser) parse_fixed_array_literal_type_name() string {
 			if p.tok == .lsbr {
 				p.next()
 				key := p.parse_type_name_bytes()
+				if key.len == 0 && !p.has_prior_parse_error() {
+					p.record_diagnostic('missing map key type', p.tok_pos)
+				}
 				p.check(.rsbr)
 				val := p.parse_fixed_array_literal_type_name()
 				return 'map[${key}]${val}'
@@ -17298,6 +17400,13 @@ fn (mut p Parser) select_branch_expr() flat.NodeId {
 	return id
 }
 
+fn (mut p Parser) check_sizeof_rpar() {
+	if p.tok != .rpar && p.tok != .eof && !p.has_prior_parse_error() {
+		p.record_diagnostic_span('expected `)`, got `${p.tok.str()}`', p.tok_pos, p.tok_end)
+	}
+	p.check(.rpar)
+}
+
 // sizeof_expr supports sizeof expr handling for Parser.
 fn (mut p Parser) sizeof_expr() flat.NodeId {
 	sizeof_start := p.span_start()
@@ -17308,7 +17417,7 @@ fn (mut p Parser) sizeof_expr() flat.NodeId {
 		p.check(.rsbr)
 		if p.tok == .lpar {
 			p.next()
-			p.check(.rpar)
+			p.check_sizeof_rpar()
 		}
 		return p.a.add_node(flat.Node{
 			kind:         .sizeof_expr
@@ -17326,7 +17435,7 @@ fn (mut p Parser) sizeof_expr() flat.NodeId {
 		// Preserve both interpretations until the selected declaration is known.
 		inner := p.expr(.lowest)
 		name_id := p.type_expr_name(inner)
-		p.check(.rpar)
+		p.check_sizeof_rpar()
 		return p.a.add_node(flat.Node{
 			kind:           .sizeof_expr
 			source_value:   name_id
@@ -17349,7 +17458,7 @@ fn (mut p Parser) sizeof_expr() flat.NodeId {
 				|| (p.peek() == .lsbr && !type_name_can_init(p.lit)
 					&& !p.translated_sizeof_name_is_type(p.lit)))) {
 		inner := p.expr(.lowest)
-		p.check(.rpar)
+		p.check_sizeof_rpar()
 		return p.a.add_node(flat.Node{
 			kind:           .sizeof_expr
 			children_start: p.add_child(inner)
@@ -17378,7 +17487,7 @@ fn (mut p Parser) sizeof_expr() flat.NodeId {
 	type_id := flat.source_type_id(p.parse_type_name_bytes())
 	if p.tok == .lcbr && flat.source_type_syntax(type_id).fixed_array_query_length() != 0 {
 		initializer := p.fixed_array_init_after_type(type_id, operand_start)
-		p.check(.rpar)
+		p.check_sizeof_rpar()
 		return p.a.add_node(flat.Node{
 			kind:           .sizeof_expr
 			children_start: p.add_child(initializer)
@@ -17386,7 +17495,7 @@ fn (mut p Parser) sizeof_expr() flat.NodeId {
 			pos:            p.span_to(sizeof_start)
 		})
 	}
-	p.check(.rpar)
+	p.check_sizeof_rpar()
 	return p.a.add_node(flat.Node{
 		kind:         .sizeof_expr
 		source_value: type_id
@@ -19184,6 +19293,10 @@ fn (mut p Parser) parse_type_name_bytes() string {
 		size_start := p.tok_pos
 		size_node := p.expr(.lowest)
 		size_end := p.tok_pos
+		if p.tok != .rsbr && p.tok != .eof && !p.has_prior_parse_error() {
+			p.record_diagnostic_span('unexpected token `${p.tok.str()}`, expecting `]`',
+				p.tok_pos, p.tok_end)
+		}
 		p.check(.rsbr)
 		size_str := p.fixed_array_size_text(size_node, size_start, size_end)
 		elem := p.parse_type_name_bytes()
@@ -19198,6 +19311,9 @@ fn (mut p Parser) parse_type_name_bytes() string {
 		for p.tok == .comma {
 			p.next()
 			type_list << p.parse_type_name_bytes()
+		}
+		if p.parsing_struct_field_type && type_list.any(it.len == 0) && !p.has_prior_parse_error() {
+			p.record_diagnostic('expecting type declaration', p.tok_pos)
 		}
 		p.check(.rpar)
 		// A single type in parentheses is a grouped type, not a one-element
@@ -19281,6 +19397,9 @@ fn (mut p Parser) parse_type_name_bytes() string {
 			if p.tok == .lsbr {
 				p.next()
 				key := p.parse_type_name_bytes()
+				if key.len == 0 && !p.has_prior_parse_error() {
+					p.record_diagnostic('missing map key type', p.tok_pos)
+				}
 				p.check(.rsbr)
 				if !p.can_start_type_name() {
 					p.record_diagnostic('expecting type declaration', p.tok_pos)
