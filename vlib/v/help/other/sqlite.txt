@@ -25,3 +25,8 @@ Triggers follow views. Only names beginning with sqlite_ are reserved.
 
 .import and .mode insert quote column names as SQLite identifiers. Headers and aliases
 can contain spaces, SQL keywords and double quotes. Table names can include a schema.
+
+Queries with leading comments and writes with RETURNING display their result rows.
+An empty result clears the previous rows for .export. JSON mode prints one array per
+query without a row count, including [] for an empty result. INSERT statements without
+RETURNING report the number of rows inserted.
