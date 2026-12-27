@@ -125,6 +125,17 @@ reading them from disk at runtime. Without `-w` the source goes to stdout. The
 constants are private, so generate them into the module that uses them. For a
 single file, `$embed_file('assets/logo.png')` does the same at compile time.
 
+For an empty `empty.bin`, `v bin2v` generates these two constants.
+
+```v
+const empty_bin_len = 0
+const empty_bin = []u8{}
+
+fn main() {
+	assert empty_bin.len == empty_bin_len
+}
+```
+
 ## Shell integration
 
 ```sh
