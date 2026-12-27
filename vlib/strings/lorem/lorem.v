@@ -117,7 +117,9 @@ pub fn generate(cfg LoremCfg) string {
 	model := lorem_build_markov(tokens, order)
 
 	mut state := lorem_tokenize(seed)
-	if state.len < order {
+	if state.len > order {
+		state = state[state.len - order..].clone()
+	} else if state.len < order {
 		start := rng.intn(tokens.len - order)
 		state = tokens[start..start + order].clone()
 	}
