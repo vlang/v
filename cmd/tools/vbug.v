@@ -120,7 +120,7 @@ fn main() {
 	}
 
 	user_args := compiler_args.map(os.quoted_path(it)).join(' ')
-	generated_file := if opts.check_only {
+	generated_file := if opts.no_executable {
 		''
 	} else {
 		vbugreport.output_path(file_path, opts.output)

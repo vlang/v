@@ -214,7 +214,7 @@ pub mut:
 	compiler_args []string
 	yes           bool
 	verbose       bool
-	check_only    bool
+	no_executable bool
 }
 
 // parse_options separates v bug switches from compiler arguments and their output path.
@@ -228,8 +228,9 @@ pub fn parse_options(args []string) !Options {
 			'bug' { continue }
 			'-y' { opts.yes = true }
 			'-v' { opts.verbose = true }
-			'-check', '-check-syntax', '-line-info' {
-				opts.check_only = true
+			'-check', '-check-syntax', '-line-info', '-print-v-files', '-print-watched-files',
+			'-dump-target', '-h', '--help', '-version', '--version' {
+				opts.no_executable = true
 				opts.compiler_args << arg
 			}
 			'-o', '-output' {

@@ -129,13 +129,14 @@ fn test_output_path_does_not_enable_tool_flags() {
 	assert opts.yes && opts.verbose
 }
 
-fn test_check_only_commands_skip_the_run_step() {
-	for flag in ['-check', '-check-syntax', '-line-info'] {
+fn test_non_building_commands_skip_the_run_step() {
+	for flag in ['-check', '-check-syntax', '-line-info', '-print-v-files', '-print-watched-files',
+		'-dump-target', '-h', '--help', '-version', '--version'] {
 		opts := parse_options(['bug', flag, 'main.v'])!
-		assert opts.check_only
+		assert opts.no_executable
 		assert opts.compiler_args == [flag]
 		other := parse_options(['bug', '-output', flag, 'main.v'])!
-		assert !other.check_only
+		assert !other.no_executable
 		assert other.output == flag
 	}
 	command := quoted_command('main.v', '', '-check')

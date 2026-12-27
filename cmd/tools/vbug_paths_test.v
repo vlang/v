@@ -50,16 +50,20 @@ fn test_runs_and_removes_custom_output_only() {
 	}
 }
 
-fn test_check_only_keeps_existing_output() {
+fn test_non_building_commands_keep_existing_output() {
 	source := os.join_path(bug_dir, 'check.v')
 	os.write_file(source, "fn main() { println('stale executable') }\n")!
 	path := os.join_path(bug_dir, 'existing' + exe_suffix)
 	build := os.exec([@VEXE, '-o', path, source])
 	assert build.exit_code == 0, build.output
-	result := os.exec([bug_tool, 'bug', '-y', '-check', '-o', path, source])
-	assert result.exit_code == 0, result.output
-	assert !result.output.contains('> Run using:'), result.output
-	assert os.exists(path)
+	for flag in ['-check', '-check-syntax', '-print-v-files', '-print-watched-files', '-dump-target',
+		'-h', '--help', '-version', '--version'] {
+		flags := if flag in ['-h', '--help'] { [flag, 'build'] } else { [flag] }
+		result := os.exec([bug_tool, 'bug', '-y', ...flags, '-o', path, source])
+		assert result.exit_code == 0, result.output
+		assert !result.output.contains('> Run using:'), result.output
+		assert os.exists(path), flag
+	}
 }
 
 fn test_directory_output_strips_backend_suffix() {
