@@ -2360,7 +2360,7 @@ fn test_replace_by_fn_with_no_match_returns_the_input() {
 	assert re.replace_by_fn('', widen_repl) == ''
 }
 
-// `replace` on an empty input never enters the loop, so the result is empty.
+// A pattern requiring at least one digit cannot replace anything in empty input.
 fn test_replace_on_an_empty_input() {
 	re := regex.regex_opt(r'\d+') or { panic(err) }
 	assert re.replace('', '#') == ''
@@ -3024,4 +3024,41 @@ fn test_hex_escapes_retain_zero_bytes() {
 	mut zeros := regex.regex_opt(r'^\X0000$')!
 	assert zeros.matches_string('\x00\x00')
 	assert !zeros.matches_string('\x00')
+}
+
+fn test_search_preserves_utf8_boundaries_and_binary_offsets() {
+	mut re := regex.regex_opt(r'[^é]')!
+	assert re.find_all('é') == []int{}
+	assert re.replace_simple('é', '-') == 'é'
+	start, end := re.find('éz')
+	assert start == 2 && end == 3
+	from, to := re.find_from('éz', 1)
+	assert from == 2 && to == 3
+	assert re.find_all_str('éαé') == ['α']
+	mut empty := regex.regex_opt('')!
+	assert empty.find_all('é水😀') == [0, 0, 2, 2, 5, 5, 9, 9]
+	assert empty.split('é水😀') == ['é', '水', '😀']
+	empty.flag |= regex.f_bin
+	assert empty.find_all('é') == [0, 0, 1, 1, 2, 2]
+}
+
+fn test_search_continuous_capture_offsets_are_absolute() {
+	mut re := regex.regex_opt(r'(\d)+')!
+	re.group_csave_flag = true
+	re.find('ab12')
+	assert re.group_csave == [2, 0, 2, 3, 0, 3, 4]
+	re.find_from('éx12', 2)
+	assert re.group_csave == [2, 0, 3, 4, 0, 4, 5]
+	assert re.groups == [4, 5]
+}
+
+fn test_replacement_continues_after_empty_matches() {
+	mut re := regex.regex_opt(r'\d*')!
+	assert re.replace('a12b', '#') == '#a##b#'
+	for text in ['a12b', 'é12水', '12', ''] {
+		expected := re.replace_simple(text, '#')
+		assert re.replace(text, '#') == expected
+		assert re.replace_by_fn(text, bounds_replacement) == expected
+	}
+	assert re.replace_by_fn('é12', widen_repl) == '[]é[12][]'
 }
