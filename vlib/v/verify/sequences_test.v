@@ -1715,6 +1715,112 @@ pub fn past(a [4]u8) {
 	}
 }
 
+fn test_struct_array_loops_keep_elements() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+mut:
+	x int
+}
+struct Entry {
+	item Item
+	name string
+	data [2]int
+}
+fn entries(a Entry, b Entry) {
+	items := [a, b]
+	for i, entry in items {
+		assert entry.item.x == items[i].item.x
+		assert entry.name == items[i].name
+		assert entry.data[1] == items[i].data[1]
+	}
+}
+fn fixed(a Item, b Item) {
+	items := [a, b, a]!
+	for i, item in items[1..] {
+		assert item == items[i + 1]
+	}
+}
+fn suffix(a Item, b Item, start int) {
+	items := [a, b]
+	if start < 0 || start > items.len { return }
+	for i, item in items[start..] {
+		assert item == items[start + i]
+	}
+}
+fn capture() {
+	mut a := Item{1}
+	mut sum := 0
+	for i, item in [a, Item{0}, a] {
+		if i == 0 { a.x = 9 }
+		if item.x == 0 { continue }
+		sum += 6 / item.x
+	}
+	assert sum == 12
+	for i, item in [Item{1}, Item{2}]! {
+		assert item.x == i + 1
+	}
+}'
+	for bits in [32, 64] {
+		program := generate_partial('struct_loops.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['entries', 'fixed', 'suffix', 'capture'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_struct_array_loops_reject_stale_values_and_unsafe_reads() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+mut:
+	x int
+}
+fn escaped() {
+	items := [Item{1}, Item{2}]
+	for i, item in items {
+		if i == 0 {
+			mut alias := unsafe { items }
+			alias[1] = Item{3}
+		}
+		if i == 1 { assert item.x == 2 }
+	}
+}
+fn shared() {
+	items := [Item{1}, Item{2}]
+	for i, item in items[..] {
+		if i == 0 {
+			mut alias := unsafe { items }
+			alias[1].x = 3
+		}
+		if i == 1 { assert item.x == 2 }
+	}
+}
+fn zero() {
+	items := [Item{1}, Item{0}]!
+	for item in items { _ = 6 / item.x }
+}
+fn bounds(i int) {
+	items := [Item{1}, Item{2}]
+	for item in items[i..] { assert item.x > 0 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('struct_loop_errors.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved { failures << goal.function_name }
+		}
+		failures.sort()
+		assert failures == ['bounds', 'bounds', 'escaped', 'shared', 'zero'], failures.str()
+	}
+}
+
 fn test_array_slice_loops_read_from_the_captured_offset() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn dynamic(a []int, lo int, hi int) {

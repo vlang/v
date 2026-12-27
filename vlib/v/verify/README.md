@@ -101,7 +101,9 @@ checks all struct initializers for safety because V can evaluate them first.
 For immutable local arrays initialized with up to 16 struct values, the verifier
 uses the saved elements for checked indexing, `first()` and `last()`, as well as
 `in`, `!in`, `contains`, `index` and `last_index`. A symbolic index selects the same
-element for every field.
+element for every field. Loops over these arrays, inline literals and checked
+slices also track the struct fields. A loop that can write through an alias
+of a dynamic slice gets unknown elements.
 Named arrays compare the element on the left. Membership checks every element,
 while index searches stop comparing at the first match in the search direction.
 Method lookup starts at the declared alias and follows the chain to the struct.
