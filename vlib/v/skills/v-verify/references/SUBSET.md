@@ -914,13 +914,14 @@ A local struct literal can keep a checked slice's length. In `copy_tail`,
 the field and its built-in copy both have length `entries.len - i`.
 
 Nested array fields keep separate lengths. Passing the immutable `book`
-by value to `inspect` preserves both lengths.
+by value to `inspect` preserves both lengths. When `Book` omits a page,
+its `ids` use the default declared in `Page`.
 
 ```v compile
 module main
 
 struct Page {
-	ids []int
+	ids []int = [4, 5, 6]
 }
 
 struct Book {
@@ -942,6 +943,11 @@ fn main() {
 	assert book.right.ids.len == 1
 	_ = book.left.ids[1]
 	_ = book.right.ids.last()
+
+	partial := Book{ left: Page{ ids: []int{} } }
+	assert partial.left.ids.len == 0
+	assert partial.right.ids.len == 3
+	_ = partial.right.ids[2]
 }
 ```
 
