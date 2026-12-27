@@ -1869,6 +1869,13 @@ these lengths across calls that receive it by value. Passing its address
 can invalidate them. Shared elements can change even when the length stays
 the same.
 
+A mutable local can also keep these lengths across a direct function
+call with simple arguments that leave the struct unexposed. For example,
+after `mut page := Page{ids: ids}`, a call to `touch(mut ids)` can
+change the elements that `page.ids` shares with `ids`. The length of
+`page.ids` stays the same. Passing `mut page` or taking its address
+can invalidate the length.
+
 Slicing a dynamic array field of an immutable local preserves the
 field's known length. For example, if `book.left.ids` has three elements,
 `tail := book.left.ids[1..].clone()` gives `tail` two elements and

@@ -340,6 +340,8 @@ mut:
 	memory_effects int
 	snapshots      map[string]Value
 	snapshot_roots map[string]bool
+	// Mutable locals whose initializers supplied array field lengths.
+	mutable_array_roots map[string]bool
 	// The array that the innermost `for x in array` loop iterates.
 	loop_array_owner string
 	// Arms of a match used directly as a loop iterable.
@@ -734,7 +736,11 @@ fn (mut g Generator) finish_block(count int, mut state State) ! {
 }
 
 fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
+	before := g.memory_epoch
 	g.translate_statement(id, mut state)!
+	if before != g.memory_epoch && g.mutable_array_roots.len > 0 {
+		g.keep_unpassed_array_lengths(g.a.node(id), before, mut state)
+	}
 	for name, uses in g.element_names {
 		if uses > 0 && g.a.node(id).kind in [.assign, .postfix] && g.assigns_name(id, name) {
 			g.unseen_effect(g.a.node(id), true, mut state)!
@@ -742,6 +748,46 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	}
 	if g.shares_locals && g.writes_local_memory(g.a.node(id), state) {
 		g.refresh_shared(g.a.node(id), mut state)!
+	}
+}
+
+// An unrelated call can change shared elements without reaching a local
+// record's array headers. Carry only lengths valid on entry to this statement.
+// The new memory epoch still invalidates every element snapshot.
+fn (g &Generator) keep_unpassed_array_lengths(node &flat.Node, before int, mut state State) {
+	if node.kind in [.decl_assign, .assign] && node.children_count == 2 {
+		lhs := g.a.child_node(node, 0)
+		if lhs.kind != .ident || (node.kind == .assign && lhs.value != '_') { return }
+	} else if node.kind != .expr_stmt || node.children_count != 1 {
+		return
+	}
+	call := g.a.child_node(node, node.children_count - 1)
+	if call.kind != .call || call.children_count == 0 { return }
+	callee := g.a.child_node(call, 0)
+	if callee.kind != .ident || callee.value in state.bindings || !g.is_function_name(callee) {
+		return
+	}
+	// Restrict this to simple arguments. A nested call or a method receiver
+	// could expose a field, even when the outer function takes a scalar.
+	args := g.a.children_of(call)[1..]
+	for id in args {
+		arg := g.a.node(id)
+		if arg.kind !in [.ident, .int_literal, .float_literal, .bool_literal, .char_literal,
+			.string_literal] || arg.children_count != 0 || runs_type_defaults(arg) {
+			return
+		}
+	}
+	for name, _ in g.mutable_array_roots {
+		binding := state.bindings[name] or { continue }
+		if !binding.is_mut || binding.array_lengths.len == 0 || binding.array_epoch != before
+			|| g.escaped[name] || g.escaped_headers[name] || args.any(g.a.node(it).kind == .ident
+			&& g.a.node(it).value == name) {
+			continue
+		}
+		state.bindings[name] = Binding{
+			...binding
+			array_epoch: g.memory_epoch
+		}
 	}
 }
 
@@ -1250,6 +1296,9 @@ fn (mut g Generator) assignment(assignment_id flat.NodeId, mut state State) ! {
 			g.memory_epoch + 1
 		} else {
 			g.memory_epoch
+		}
+		if array_lengths.len > 0 && (node.is_mut || lhs.is_mut) {
+			g.mutable_array_roots[lhs.value] = true
 		}
 		state.bindings[lhs.value] = Binding{
 			array_lengths: array_lengths
