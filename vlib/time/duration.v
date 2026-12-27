@@ -142,6 +142,9 @@ pub fn (d Duration) debug() string {
 	if x > 0 {
 		res << x.str() + 'ns'
 	}
+	if res.len == 0 {
+		res << '0s'
+	}
 	return 'Duration: ' + sign + res.join(', ')
 }
 
