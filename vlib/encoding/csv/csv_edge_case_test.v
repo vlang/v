@@ -175,3 +175,13 @@ fn test_sequential_unclosed_multiline_quote() {
 		assert err.msg().contains('quote not closed')
 	}
 }
+
+fn test_sequential_doubled_quotes_across_buffers() ! {
+	text := '"ab""cd","say ""hi"" now"'
+	path := os.join_path(os.vtmp_dir(), 'csv_doubled_${os.getpid()}.csv')
+	os.write_file(path, text)!
+	defer { os.rm(path) or {} }
+	mut reader := csv_sequential_reader(file_path: path, mem_buf_size: 4)!
+	defer { reader.dispose_csv_reader() }
+	assert reader.get_next_row()! == ['ab"cd', 'say "hi" now']
+}
