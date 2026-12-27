@@ -244,7 +244,15 @@ fn (mut dom DocumentObjectModel) construct(tokens []&Tag) {
 
 	for index := 1; index < tag_list.len; index++ {
 		mut tag := tag_list[index]
-		if is_doctype(tag) || tag.name.starts_with('?') { continue }
+		if is_doctype(tag) || tag.name.starts_with('?') {
+			if tag.content == '' { continue }
+			tag = &Tag{
+				name:         'text'
+				content:      tag.content
+				is_text_node: true
+				closed:       true
+			}
+		}
 		if tag.name in ['tr', 'td', 'th'] {
 			// A new row closes the previous row. Cells close within their own row.
 			for i := stack.size - 1; i >= 0; i-- {
