@@ -1867,6 +1867,13 @@ invalidates the field snapshot. For example, after checking
 `0 <= i && i <= items.len`, the field in `box := Box{ items: items[i..] }`
 has length `items.len - i`. The elements can still be shared with `items`.
 
+An omitted dynamic array field starts empty unless it has a declared
+default. The verifier can count elements in a list without spreads
+and use a constant `len` in an array initializer. For example,
+`[]int{len: 3}` has three elements, while `[]int{cap: 3}` has none.
+An explicit field initializer replaces the default, even if it is empty.
+Calls in default expressions can still change shared data.
+
 For a dynamic array field such as `box.items`, the declared element
 type selects the copy method. Built-in copies keep the field's length
 at the time of the call. A custom method can return an empty array
