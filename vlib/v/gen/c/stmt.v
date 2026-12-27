@@ -3041,6 +3041,13 @@ fn (mut g FlatGen) gen_select(id flat.NodeId, node flat.Node, is_expr bool) {
 		g.gen_expr(timeout_id)
 		g.writeln(');')
 		g.writeln('int ${select_result} = -1;')
+	} else if cases.len == 0 && int(exception_branch) < 0 {
+		// Empty `select {}` with no timeout/else blocks forever.
+		g.writeln('for (;;) {}')
+		g.writeln('int ${select_result} = -1;')
+	} else if cases.len == 0 {
+		// Empty select with only an else branch: take the else path.
+		g.writeln('int ${select_result} = -1;')
 	} else {
 		channels := g.tmp_name()
 		directions := g.tmp_name()
