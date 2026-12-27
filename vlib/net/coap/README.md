@@ -87,7 +87,10 @@ server.notify('/sensors/temp', '22.0'.bytes(), ?u16(coap.format_text_plain))!
 ```
 
 Clients register with `observe`, which dispatches notifications on a
-background thread, and deregister with `cancel`:
+background thread, and deregister with `cancel`. The client filters stale sequence
+numbers, including across wraparound. A response without Observe ends the
+observation and is delivered once unless the client cancelled it. The reader
+closes its socket on exit, including when deregistration fails.
 
 ```v ignore
 mut handle := client.observe('/sensors/temp', fn (msg coap.Message) {
