@@ -16,7 +16,7 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 		}
 	}
 	if target.is_float() {
-		value := if g.a.node(operand_id).kind in [.infix, .paren] {
+		value := if g.a.node(operand_id).kind in [.infix, .paren, .prefix] {
 			g.expression_for_storage(operand_id, target, mut state)!
 		} else {
 			g.size_or_value(operand_id, mut state)!

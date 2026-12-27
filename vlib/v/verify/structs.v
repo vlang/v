@@ -257,7 +257,7 @@ fn (g &Generator) numeric_literal_type(id flat.NodeId) Scalar {
 		.int_literal { return .integer }
 		.float_literal { return .float64 }
 		.paren, .prefix {
-			if node.children_count == 1 && (node.kind == .paren || node.op == .minus) {
+			if node.children_count == 1 && (node.kind == .paren || node.op in [.plus, .minus]) {
 				return g.numeric_literal_type(g.a.child(node, 0))
 			}
 		}

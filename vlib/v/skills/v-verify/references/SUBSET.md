@@ -87,6 +87,9 @@ In the `properties` module below, `assert x + derived == 0.2` also rounds the
 sum to `f32` before comparison. In `below := x + derived < 0.2`, the sum stays in
 `f64` and only the literal `0.2` rounds to `f32`, so `below` is true.
 Use `f64(x + derived)` to retain the sum in `f64` inside an assertion.
+The same rounding rules apply through unary `+` and `-`. In `properties`,
+`assert -(x + derived) == -0.2` rounds the negated sum to `f32`, while
+`f64(-(x + derived))` keeps the full negated sum.
 Use `const wide_tenth = f64(0.1)` to keep the comparison in `f64`.
 For an assertion about a sum, make the rounding point explicit. Store
 `f64(x) + wide_tenth` for the full sum or cast that sum to `f32` to round it.
@@ -234,6 +237,9 @@ pub fn check_float_precision() {
 	assert x != derived
 	assert x + derived == 0.2
 	assert x + derived != full
+	assert +(x + derived) == 0.2
+	assert -(x + derived) == -0.2
+	assert f64(-(x + derived)) == -full
 	below := x + derived < 0.2
 	exact := x + derived == full
 	assert below
