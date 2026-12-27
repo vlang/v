@@ -612,3 +612,15 @@ fn test_synthetic_text_nodes_cannot_become_dom_containers() {
 	assert dom.get_root().children.len == 300
 	assert dom.get_root().content == 'x'.repeat(300)
 }
+
+fn test_normalized_tag_names_and_first_attributes() {
+	doc := parse('<body><DIV/><br/><p a="1" A=2 class = "x" CLASS = "y" checked checked="no">v</p></body>')
+	assert doc.get_tags(name: 'DIV').len == 1
+	assert doc.get_tags(name: 'br').len == 1
+	assert !doc.get_root().str().contains('<div//>')
+	p := doc.get_tags(name: 'P')[0]
+	assert p.attributes['a'] == '1'
+	assert p.attributes['class'] == 'x'
+	assert p.attributes['checked'] == ''
+	assert doc.get_tags_by_class_name('y').len == 0
+}
