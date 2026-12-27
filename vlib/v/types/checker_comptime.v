@@ -15792,9 +15792,9 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 		tc.pop_scope()
 		return
 	}
-	tc.check_for_in_binding_name(key_id, if has_val { 'key' } else { 'value' })
+	tc.check_for_in_binding_name(key_id, if has_val { 'key' } else { 'value' }, flat.empty_node)
 	if has_val {
-		tc.check_for_in_binding_name(val_id, 'value')
+		tc.check_for_in_binding_name(val_id, 'value', key_id)
 	}
 	same_low, same_high := tc.check_for_in_same_variable(header, key_id, val_id, container_id, if header == 4 {
 		tc.a.child(&node, 3)
@@ -16030,7 +16030,7 @@ fn (tc &TypeChecker) bare_const_belongs_to_module(name string, module_name strin
 	return normalized_owner == normalized_module
 }
 
-fn (mut tc TypeChecker) check_for_in_binding_name(id flat.NodeId, role string) {
+fn (mut tc TypeChecker) check_for_in_binding_name(id flat.NodeId, role string, prior_id flat.NodeId) {
 	if !tc.valid_node_id(id) || !tc.should_check_source_name(id) {
 		return
 	}
@@ -16038,6 +16038,12 @@ fn (mut tc TypeChecker) check_for_in_binding_name(id flat.NodeId, role string) {
 	if reserved_const_type_name(node.value) {
 		tc.record_value_error(.duplicate_decl, 'invalid use of reserved type `${node.value}` as ${role} name', id)
 		return
+	}
+	if prior := tc.binding_ident(prior_id) {
+		if prior.value == node.value {
+			tc.record_value_error(.duplicate_decl, 'redefinition of value iteration variable `${node.value}`', id)
+			return
+		}
 	}
 	parent := tc.cur_scope.parent
 	if parent != unsafe { nil } {
