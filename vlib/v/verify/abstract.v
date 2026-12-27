@@ -1450,7 +1450,7 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		}
 		// Without builtin signatures the element copy can still have effects,
 		// but first and last do not receive the address of the array header.
-		if target !in g.signatures && element_type_name(value.type_name) in g.structs
+		if target !in g.signatures && g.receiver_owner(element_type_name(value.type_name), '') in g.structs
 			&& !g.array_overrides_method(method) && !g.alias_defines_method(method) {
 			return g.unknown_method_call(node, receiver_id, value, method, start, mut state)
 		}
@@ -1866,13 +1866,20 @@ fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state 
 	mut element := element_type_name(array.type_name)
 	if element == '' {
 		records := g.local_records(receiver, state) or { return none }
-		element = records.items[0].record_name
-		// A literal only retains the layout of a struct alias.
-		for alias, _ in g.aliases {
-			if g.receiver_owner(alias, '') == element { return none }
+		layout := records.items[0].record_name
+		element = records.element
+		if element == '' {
+			// A layout alone cannot distinguish different aliases.
+			for alias, _ in g.aliases {
+				if g.receiver_owner(alias, '') == layout { return none }
+			}
+			element = layout
+		} else if g.receiver_owner(element, '') != layout {
+			return none
 		}
 	}
-	if element !in g.structs || element in g.interfaces { return none }
+	layout := g.receiver_owner(element, '')
+	if element.starts_with('&') || layout !in g.structs || layout in g.interfaces { return none }
 	mut target := ''
 	for name, signature in g.signatures {
 		if !name.ends_with('.${method}') || signature.parameters.len == 0 { continue }

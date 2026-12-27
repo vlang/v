@@ -878,6 +878,8 @@ fn main() {
 
 A custom `reverse()` or `clone()` on a named struct array can return a
 different number of elements. Guard reads with the returned array's length.
+An override on `[]Draft` applies to that alias. A literal of `Entry` values
+still uses the built-in array methods.
 
 ```v compile
 module main
@@ -886,16 +888,24 @@ struct Entry {
 	id int
 }
 
-fn (items []Entry) reverse() []Entry {
+type Draft = Entry
+
+fn (items []Draft) reverse() []Entry {
 	return [Entry{9}]
 }
 
-fn (items []Entry) clone() []Entry {
+fn (items []Draft) clone() []Entry {
 	return []Entry{}
 }
 
 fn main() {
-	items := [Entry{1}, Entry{2}]
+	entries := [Entry{1}, Entry{2}]
+	back := entries.reverse()
+	assert back[0].id == 2
+	cloned := entries.clone()
+	assert cloned.len == 2
+
+	items := [Draft{1}, Draft{2}]
 	part := items.reverse()
 	if part.len > 0 {
 		_ = part[0]

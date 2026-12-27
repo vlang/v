@@ -114,7 +114,9 @@ The built-in `reverse()` copies the same fields in reverse order. On a
 nonempty slice, the last selected element becomes the first in the copy.
 For a named array of structs with a known element type, a custom `clone()`
 or `reverse()` uses the declared result type. Guard reads with the result's
-own length. Overrides on unrelated struct arrays leave built-in copies intact.
+own length. An override on an array of a struct alias applies to that exact
+element type. A tracked literal keeps the declared type when all its elements
+agree, even when another alias has the same fields.
 Array literals such as `[a, ...items, ...tail]` preserve the copied struct
 fields when the combined upper bound is at most 16. A spread of a checked
 slice uses its actual length to locate the following elements.

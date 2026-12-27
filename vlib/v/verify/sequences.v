@@ -275,6 +275,8 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 
 struct RecordArray {
 	items []Value
+	// Unlike the saved fields, array method dispatch uses the declared type.
+	element string
 	// For an empty or symbolic slice, retain the source and the captured
 	// offset. Otherwise items contains exactly the selected elements.
 	start  string
@@ -284,12 +286,12 @@ struct RecordArray {
 // Reversing [start, start + length) in a backing array of size n
 // selects [n - start - length, n - start) in the reversed array.
 fn (records RecordArray) reversed(bits int) RecordArray {
-	if records.start == '' { return RecordArray{ items: records.items.reverse() } }
+	if records.start == '' { return RecordArray{ ...records, items: records.items.reverse() } }
 	end := '(bvadd ${records.start} ${records.length})'
 	return RecordArray{
-		items:  records.items.reverse()
-		start:  '(bvsub (_ bv${records.items.len} ${bits}) ${end})'
-		length: records.length
+		...records
+		items: records.items.reverse()
+		start: '(bvsub (_ bv${records.items.len} ${bits}) ${end})'
 	}
 }
 
@@ -429,7 +431,7 @@ fn (mut g Generator) spread_part(id flat.NodeId, spread bool, mut state State) !
 		writes := g.memory_writes
 		value := g.forgotten_value(id, mut state)!
 		if writes == g.memory_writes && value.typ == .record && value.interface_name == '' {
-			return RecordArray{ items: [value] }
+			return RecordArray{ items: [value], element: g.literal_elements[int(id)] }
 		}
 		return RecordArray{}
 	}
@@ -462,6 +464,8 @@ fn (records RecordArray) count_bound() int {
 
 fn (mut g Generator) join_record_spreads(parts []RecordArray) RecordArray {
 	if parts.len == 1 { return parts[0] }
+	// Empty slices also participate in type inference.
+	element := if parts.all(it.element == parts[0].element) { parts[0].element } else { '' }
 	mut items := []Value{}
 	mut length := ''
 	for part in parts {
@@ -489,9 +493,9 @@ fn (mut g Generator) join_record_spreads(parts []RecordArray) RecordArray {
 		length = g.define('(bvadd ${offset} ${count})', .integer).term
 	}
 	// Empty snapshots keep a source for unreachable checked reads.
-	if items.len == 0 { return parts[0] }
-	if length == '' { return RecordArray{ items: items } }
-	return RecordArray{ items: items, start: g.zero_term(.integer), length: length }
+	if items.len == 0 { return RecordArray{ ...parts[0], element: element } }
+	if length == '' { return RecordArray{ items: items, element: element } }
+	return RecordArray{ items: items, element: element, start: g.zero_term(.integer), length: length }
 }
 
 fn (mut g Generator) spread_literal(node &flat.Node, fixed bool, local string, mut state State) !Value {
@@ -611,7 +615,15 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mu
 				array := g.unmodeled_array_literal_from(node, fixed, []flat.NodeId{}, false, mut state)!
 				if writes == g.memory_writes && values.all(it.typ == .record
 					&& it.interface_name == '' && it.record_name == value.record_name) {
-					g.record_arrays['${local} ${array.term}'] = RecordArray{ items: values }
+					first := g.literal_elements[int(children[0])]
+					g.record_arrays['${local} ${array.term}'] = RecordArray{
+						items:   values
+						element: if first != '' && children.all(g.literal_elements[int(it)] == first) {
+							first
+						} else {
+							''
+						}
+					}
 				}
 				return array
 			}
@@ -1066,7 +1078,7 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 			// Slicing an earlier symbolic copy adds its captured offset.
 			offset := if records.start == '' { start } else { '(bvadd ${records.start} ${start})' }
 			g.record_arrays['${local} ${term}'] = RecordArray{
-				items:  records.items
+				...records
 				start:  offset
 				length: count
 			}
@@ -1074,6 +1086,7 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 			// Invalid bounds must yield a counterexample without indexing
 			// outside the verifier's own snapshot.
 			g.record_arrays['${local} ${term}'] = RecordArray{
+				...records
 				items: records.items[low..low + known]
 			}
 		}
