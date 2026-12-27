@@ -87,11 +87,34 @@ fn main() {
 	}
 }
 
-// gg's `App` must not take over the layout of the program's own `App`.
-fn test_module_struct_keeps_program_struct_name() {
-	$if macos && arm64 {
-		output := run_arm64('struct_names', {
-			'widgets/widgets.v': "module widgets
+const arm64_projects_root = os.join_path(os.vtmp_dir(), 'arm64_ssa_projects_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(arm64_projects_root) or {}
+}
+
+// Build each project on first use and run its cases in separate processes.
+fn run_arm64_project_case(project string, name string, files map[string]string) string {
+	root := os.join_path(arm64_projects_root, project)
+	output := os.join_path(root, 'main')
+	if !os.is_file(output) {
+		build_arm64_project(root, project, files, [])
+	}
+	run := cmdexec.run(output, [name])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+const arm64_desc_header = '#pragma once
+typedef struct item_desc { int a; int b; } item_desc;
+typedef struct big_desc { int start; item_desc items[4][3]; int end; } big_desc;
+static inline int big_end(const big_desc* d) { return d->end + d->items[3][2].b; }
+static inline int big_size(void) { return (int)sizeof(big_desc); }
+'
+
+fn run_arm64_name_case(name string) string {
+	return run_arm64_project_case('names', name, {
+		'widgets/widgets.v': "module widgets
 
 pub struct App {
 pub mut:
@@ -104,49 +127,14 @@ pub fn new_app() App {
 	return App{}
 }
 "
-			'main.v':            "module main
-
-import widgets
-
-struct Ctx {
-mut:
-	width int
-}
-
-struct App {
-mut:
-	ctx   &Ctx = unsafe { nil }
-	image int
-}
-
-fn main() {
-	mut app := &App{}
-	app.ctx = &Ctx{
-		width: 600
-	}
-	app.image = 3
-	app.ctx.width += app.image
-	println('\${app.ctx.width} \${app.image} \${widgets.new_app().title}')
-}
-"
-		}, []string{})
-		assert output == '603 3 widgets', output
-	}
-}
-
-// `views.TextStyle` is a struct even though `styles.TextStyle` is an enum; taking
-// it for one gave it the `i32` layout and then overwrote `i32` with the struct.
-fn test_qualified_struct_is_not_another_modules_enum() {
-	$if macos && arm64 {
-		output := run_arm64('enum_names', {
-			'styles/styles.v': 'module styles
+		'styles/styles.v':   'module styles
 
 pub enum TextStyle {
 	plain
 	bold
 }
 '
-			'views/views.v':   "module views
+		'views/views.v':     "module views
 
 import styles
 
@@ -178,35 +166,8 @@ pub fn plain() styles.TextStyle {
 	return .bold
 }
 "
-			'main.v':          "module main
-
-import views
-
-fn scaled(v i32, by i32) i32 {
-	return v * by
-}
-
-fn main() {
-	style := views.heading(24.0)
-	println('\${style.name} \${style.size} \${style.lines} \${int(views.plain())} \${scaled(i32(7), i32(6))}')
-}
-"
-		}, []string{})
-		assert output == 'heading 24.0 2 1 42', output
-	}
-}
-
-// `sappish.Desc{}` builds `C.big_desc`, not `render.Desc`, which shares its short name.
-fn test_alias_literal_uses_alias_target() {
-	$if macos && arm64 {
-		output := run_arm64('alias_literals', {
-			'desc.h':            '#pragma once
-typedef struct item_desc { int a; int b; } item_desc;
-typedef struct big_desc { int start; item_desc items[4][3]; int end; } big_desc;
-static inline int big_end(const big_desc* d) { return d->end + d->items[3][2].b; }
-static inline int big_size(void) { return (int)sizeof(big_desc); }
-'
-			'sappish/sappish.v': 'module sappish
+		'desc.h':            arm64_desc_header
+		'sappish/sappish.v': 'module sappish
 
 #include "@VMODROOT/desc.h"
 
@@ -231,7 +192,7 @@ pub fn check(d &Desc) int {
 	return C.big_end(d)
 }
 '
-			'render/render.v':   'module render
+		'render/render.v':   'module render
 
 pub struct Desc {
 pub mut:
@@ -243,42 +204,13 @@ pub fn samples(d Desc) int {
 	return d.sample_count
 }
 '
-			'main.v':            "module main
-
-import render
-import sappish
-
-fn make(end int) sappish.Desc {
-	return sappish.Desc{
-		start: 1
-		end:   end
-	}
-}
-
-fn main() {
-	d := make(12)
-	r := render.Desc{
-		sample_count: 4
-	}
-	println('\${d.start} \${d.end} \${sappish.check(&d)} \${render.samples(r)}')
-}
-"
-		}, []string{})
-		assert output == '1 12 12 4', output
-	}
-}
-
-// Inside `outer`, `Context` is `outer.Context`, not the alias `fonts.Context`.
-fn test_module_struct_wins_over_bare_alias() {
-	$if macos && arm64 {
-		output := run_arm64('alias_names', {
-			'fonts/fonts.v': 'module fonts
+		'fonts/fonts.v':     'module fonts
 
 pub struct C.FONScontext {}
 
 pub type Context = C.FONScontext
 '
-			'outer/outer.v': 'module outer
+		'outer/outer.v':     'module outer
 
 import fonts
 
@@ -303,26 +235,7 @@ pub fn read_back(user_data voidptr) int {
 	return ctx.width * 10 + ctx.count
 }
 '
-			'main.v':        'module main
-
-import outer
-
-fn main() {
-	ctx := outer.new_context(60)
-	println(outer.read_back(voidptr(ctx)))
-}
-'
-		}, []string{})
-		assert output == '603', output
-	}
-}
-
-// `frame` names the program's function, not the `.frame` member of an enum
-// in another module.
-fn test_function_wins_over_enum_member() {
-	$if macos && arm64 {
-		output := run_arm64('fn_names', {
-			'phases/phases.v': 'module phases
+		'phases/phases.v':   'module phases
 
 enum Phase {
 	init
@@ -334,9 +247,64 @@ pub fn count() int {
 	return int(Phase.cleanup) + 1
 }
 '
-			'main.v':          "module main
+		'main.v':            "module main
 
+import widgets
+import views
+import render
+import sappish
+import outer
 import phases
+
+struct Ctx {
+mut:
+	width int
+}
+
+struct App {
+mut:
+	ctx   &Ctx = unsafe { nil }
+	image int
+}
+
+fn struct_names() {
+	mut app := &App{}
+	app.ctx = &Ctx{
+		width: 600
+	}
+	app.image = 3
+	app.ctx.width += app.image
+	println('\${app.ctx.width} \${app.image} \${widgets.new_app().title}')
+}
+
+fn scaled(v i32, by i32) i32 {
+	return v * by
+}
+
+fn enum_names() {
+	style := views.heading(24.0)
+	println('\${style.name} \${style.size} \${style.lines} \${int(views.plain())} \${scaled(i32(7), i32(6))}')
+}
+
+fn make(end int) sappish.Desc {
+	return sappish.Desc{
+		start: 1
+		end:   end
+	}
+}
+
+fn alias_literals() {
+	d := make(12)
+	r := render.Desc{
+		sample_count: 4
+	}
+	println('\${d.start} \${d.end} \${sappish.check(&d)} \${render.samples(r)}')
+}
+
+fn alias_names() {
+	ctx := outer.new_context(60)
+	println(outer.read_back(voidptr(ctx)))
+}
 
 struct Config {
 	frame_fn fn (int) int = unsafe { nil }
@@ -346,37 +314,72 @@ fn frame(n int) int {
 	return n * 2
 }
 
-fn main() {
+fn fn_names() {
 	cfg := Config{
 		frame_fn: frame
 	}
 	println('\${cfg.frame_fn(21)} \${phases.count()}')
 }
+
+fn main() {
+	match arguments()[1] {
+		'struct_names' { struct_names() }
+		'enum_names' { enum_names() }
+		'alias_literals' { alias_literals() }
+		'alias_names' { alias_names() }
+		'fn_names' { fn_names() }
+		else { panic('unknown name lookup case') }
+	}
+}
 "
-		}, []string{})
+	})
+}
+
+// gg's `App` must not take over the layout of the program's own `App`.
+fn test_module_struct_keeps_program_struct_name() {
+	$if macos && arm64 {
+		output := run_arm64_name_case('struct_names')
+		assert output == '603 3 widgets', output
+	}
+}
+
+// `views.TextStyle` is a struct even though `styles.TextStyle` is an enum; taking
+// it for one gave it the `i32` layout and then overwrote `i32` with the struct.
+fn test_qualified_struct_is_not_another_modules_enum() {
+	$if macos && arm64 {
+		output := run_arm64_name_case('enum_names')
+		assert output == 'heading 24.0 2 1 42', output
+	}
+}
+
+// `sappish.Desc{}` builds `C.big_desc`, not `render.Desc`, which shares its short name.
+fn test_alias_literal_uses_alias_target() {
+	$if macos && arm64 {
+		output := run_arm64_name_case('alias_literals')
+		assert output == '1 12 12 4', output
+	}
+}
+
+// Inside `outer`, `Context` is `outer.Context`, not the alias `fonts.Context`.
+fn test_module_struct_wins_over_bare_alias() {
+	$if macos && arm64 {
+		output := run_arm64_name_case('alias_names')
+		assert output == '603', output
+	}
+}
+
+// `frame` names the program's function, not the `.frame` member of an enum
+// in another module.
+fn test_function_wins_over_enum_member() {
+	$if macos && arm64 {
+		output := run_arm64_name_case('fn_names')
 		assert output == '42 3', output
 	}
 }
 
-const arm64_layout_root = os.join_path(os.vtmp_dir(), 'arm64_ssa_layout_${tempname.unique_token()}')
-
-fn testsuite_end() {
-	os.rmdir_all(arm64_layout_root) or {}
-}
-
-// Build the C layout project on first use so each test can also run on its own.
-fn arm64_layout_program() string {
-	output := os.join_path(arm64_layout_root, 'main')
-	if os.is_file(output) {
-		return output
-	}
-	return build_arm64_project(arm64_layout_root, 'c_layout', {
-		'desc.h':        '#pragma once
-typedef struct item_desc { int a; int b; } item_desc;
-typedef struct big_desc { int start; item_desc items[4][3]; int end; } big_desc;
-static inline int big_end(const big_desc* d) { return d->end + d->items[3][2].b; }
-static inline int big_size(void) { return (int)sizeof(big_desc); }
-'
+fn run_arm64_layout_case(name string) string {
+	return run_arm64_project_case('c_layout', name, {
+		'desc.h':        arm64_desc_header
 		'cdesc/cdesc.v': 'module cdesc
 
 #include "@VMODROOT/desc.h"
@@ -489,13 +492,7 @@ fn main() {
 	}
 }
 '
-	}, [])
-}
-
-fn run_arm64_layout_case(name string) string {
-	run := cmdexec.run(arm64_layout_program(), [name])
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
+	})
 }
 
 // `[rows][cols]C.item_desc` in a C struct uses `cdesc`'s constants, so the
