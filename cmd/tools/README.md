@@ -33,6 +33,9 @@ The summary must contain a period before any example or code block.
 
 `gret` runs on Linux. Both `v gret --version` and a compiled `gret --version` report
 the version. Running either form without arguments prints its usage and exits with status 1.
+Each app gets its own capture environment and the union of default and app regions.
+Shader and region extraction failures stop capture and show the failing command's output.
+Comparison accepts trailing slashes, skips shader builds and matches each app's own frames.
 
 `v test` forwards `VFLAGS` once to each test compilation in strict compiler mode.
 Option/value pairs retain their order, and quoted arguments such as a `-cflags` value

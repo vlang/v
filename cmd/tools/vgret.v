@@ -187,12 +187,12 @@ fn main() {
 
 	opt.config = new_config(opt.root_path, toml_conf) or { panic(err) }
 
-	gen_in_path := arg_paths[0]
+	gen_in_path := os.norm_path(arg_paths[0])
 	if arg_paths.len >= 1 {
 		generate_screenshots(mut opt, gen_in_path) or { panic(err) }
 	}
 	if arg_paths.len > 1 {
-		target_path := arg_paths[1]
+		target_path := os.norm_path(arg_paths[1])
 		path := opt.config.path
 		all_paths_in_use := [path, gen_in_path, target_path]
 		for path_in_use in all_paths_in_use {
@@ -212,7 +212,7 @@ fn main() {
 fn generate_screenshots(mut opt Options, output_path string) ! {
 	path := opt.config.path
 
-	dst_path := output_path.trim_right('/')
+	dst_path := output_path
 
 	if !os.is_dir(path) {
 		return error('`${path}` is not a directory')
@@ -229,13 +229,12 @@ fn generate_screenshots(mut opt Options, output_path string) ! {
 			rel_out_path = file
 		}
 
-		if app_config.capture.method == 'gg_record' {
+		if !opt.compare_only && app_config.capture.method == 'gg_record' {
 			opt.verbose_eprintln('Compiling shaders (if needed) for `${file}`')
 			sh_result :=
 				opt.verbose_execute('${os.quoted_path(v_exe)} shader ${os.quoted_path(app_path)}')
 			if sh_result.exit_code != 0 {
-				opt.verbose_eprintln('Skipping shader compile for `${file}` v shader failed with:\n${sh_result.output}')
-				continue
+				return error('Shader compilation failed for `${file}`:\n${sh_result.output}')
 			}
 		}
 
@@ -332,14 +331,18 @@ fn take_screenshots(opt Options, app AppConfig) ![]string {
 	out_path := app.screenshots_path
 	if !opt.compare_only {
 		opt.verbose_eprintln('Taking screenshot(s) of `${app.path}` to `${out_path}`')
+		mut saved := map[string]string{}
+		for k, v in app.capture.env {
+			if prev := os.getenv_opt(k) { saved[k] = prev }
+			os.setenv(k, v.replace('\$OUT_PATH', out_path), true)
+		}
+		defer {
+			for k, _ in app.capture.env {
+				if k in saved { os.setenv(k, saved[k], true) } else { os.unsetenv(k) }
+			}
+		}
 		match app.capture.method {
 			'gg_record' {
-				for k, v in app.capture.env {
-					rv := v.replace('\$OUT_PATH', out_path)
-					opt.verbose_eprintln('Setting ENV `${k}` = ${rv} ...')
-					os.setenv('${k}', rv, true)
-				}
-
 				flags := app.capture.flags.join(' ')
 				result :=
 					opt.verbose_execute('${os.quoted_path(v_exe)} ${flags} -d gg_record run ${os.quoted_path(app.abs_path)}')
@@ -348,12 +351,6 @@ fn take_screenshots(opt Options, app AppConfig) ![]string {
 				}
 			}
 			'generic_screenshot' {
-				for k, v in app.capture.env {
-					rv := v.replace('\$OUT_PATH', out_path)
-					opt.verbose_eprintln('Setting ENV `${k}` = ${rv} ...')
-					os.setenv('${k}', rv, true)
-				}
-
 				existing_screenshots := get_app_screenshots(out_path, app)!
 
 				flags := app.capture.flags
@@ -407,7 +404,7 @@ fn take_screenshots(opt Options, app AppConfig) ![]string {
 							opt.verbose_execute('convert -extract ${region.width}x${region.height}+${region.x}+${region.y} "${out_file}" "${region_out_file}"')
 						if extract_result.exit_code != 0 {
 							p_app.signal_kill()
-							return error('Failed extracting region ${region_id} from screenshot of `${app.abs_path}` to "${region_out_file}":\n${result.output}')
+							return error('Failed extracting region ${region_id} from screenshot of `${app.abs_path}` to "${region_out_file}":\n${extract_result.output}')
 						}
 					}
 					// When done, remove the original file that was split into regions.
@@ -426,11 +423,31 @@ fn take_screenshots(opt Options, app AppConfig) ![]string {
 	return get_app_screenshots(out_path, app)!
 }
 
+fn valid_region_id(id string) bool {
+	if !id.starts_with('x') { return false }
+	mut tail := id[1..]
+	for sep in ['y', 'w', 'h'] {
+		if !tail.contains(sep) || !tail.all_before(sep).is_int() { return false }
+		tail = tail.all_after(sep)
+	}
+	return tail.is_int()
+}
+
 fn get_app_screenshots(path string, app AppConfig) ![]string {
 	mut screenshots := []string{}
 	shots := os.ls(path) or { return error('Failed listing dir `${path}`') }
 	for shot in shots {
-		if shot.starts_with(os.file_name(app.path).all_before_last('.')) {
+		if !shot.ends_with('.png') { continue }
+		name := os.file_name(app.path)
+		generic := app.capture.method == 'generic_screenshot'
+		prefix := if generic { name + '_screenshot_' } else { name.all_before('.') + '_' }
+		if !shot.starts_with(prefix) { continue }
+		suffix := shot[prefix.len..shot.len - 4]
+		if generic && suffix.contains('_region_') && !valid_region_id(suffix.all_after('_region_')) {
+			continue
+		}
+		frame := if generic { suffix.all_before('_region_') } else { suffix }
+		if frame.len > 0 && frame.bytes().all(it.is_digit()) {
 			screenshots << os.join_path(path, shot)
 		}
 	}
@@ -520,14 +537,9 @@ fn new_config(root_path string, toml_config string) !Config {
 			app_capture_regions << region
 		}
 		mut merged_capture_regions := []CaptureRegion{}
-		for default_capture_region in default_capture.regions {
-			if default_capture_region !in app_capture_regions {
-				merged_capture_regions << default_capture_region
-			}
-		}
-		for app_capture_region in app_capture_regions {
-			if app_capture_region !in default_capture.regions {
-				merged_capture_regions << app_capture_region
+		for regions in [default_capture.regions, app_capture_regions] {
+			for region in regions {
+				if region !in merged_capture_regions { merged_capture_regions << region }
 			}
 		}
 		merged_capture.regions = merged_capture_regions
