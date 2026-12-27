@@ -485,10 +485,10 @@ pub fn (mut bmp BitMap) get_chars_bbox(in_string string) []int {
 
 	mut i := 0
 	for i < in_string.len {
-		mut chr := u16(in_string[i])
+		mut chr := int(in_string[i])
 
 		// draw the space
-		if int(chr) == 32 {
+		if chr == 32 {
 			w += int(space_cw * bmp.space_cw)
 			i++
 			continue
@@ -498,10 +498,10 @@ pub fn (mut bmp BitMap) get_chars_bbox(in_string string) []int {
 		if c_len > 1 {
 			tmp_char := utf8.get_rune(in_string, i)
 			// dprintln("tmp_char: ${tmp_char.hex()}")
-			chr = u16(tmp_char)
+			chr = int(tmp_char)
 		}
 
-		c_index := bmp.tf.map_code(int(chr))
+		c_index := bmp.tf.map_code(chr)
 		// Glyph not found
 		if c_index == 0 {
 			w += int(space_cw * bmp.space_cw)
@@ -557,10 +557,10 @@ pub fn (mut bmp BitMap) get_bbox(in_string string) (int, int) {
 
 	mut i := 0
 	for i < in_string.len {
-		mut chr := u16(in_string[i])
+		mut chr := int(in_string[i])
 
 		// draw the space
-		if int(chr) == 32 {
+		if chr == 32 {
 			w += int(space_cw * bmp.space_cw)
 			i++
 			continue
@@ -570,10 +570,10 @@ pub fn (mut bmp BitMap) get_bbox(in_string string) (int, int) {
 		if c_len > 1 {
 			tmp_char := utf8.get_rune(in_string, i)
 			// dprintln("tmp_char: ${tmp_char.hex()}")
-			chr = u16(tmp_char)
+			chr = int(tmp_char)
 		}
 
-		c_index := bmp.tf.map_code(int(chr))
+		c_index := bmp.tf.map_code(chr)
 		// Glyph not found
 		if c_index == 0 {
 			w += int(space_cw * bmp.space_cw)
@@ -654,10 +654,10 @@ pub fn (mut bmp BitMap) draw_text(in_string string) (int, int) {
 
 	mut i := 0
 	for i < in_string.len {
-		mut chr := u16(in_string[i])
+		mut chr := int(in_string[i])
 
 		// draw the space
-		if int(chr) == 32 {
+		if chr == 32 {
 			w += int(space_cw * bmp.space_cw)
 			i++
 			continue
@@ -667,10 +667,10 @@ pub fn (mut bmp BitMap) draw_text(in_string string) (int, int) {
 		if c_len > 1 {
 			tmp_char := utf8.get_rune(in_string, i)
 			// dprintln("tmp_char: ${tmp_char.hex()}")
-			chr = u16(tmp_char)
+			chr = int(tmp_char)
 		}
 
-		c_index := bmp.tf.map_code(int(chr))
+		c_index := bmp.tf.map_code(chr)
 		// Glyph not found
 		if c_index == 0 {
 			bmp.draw_notdef_glyph(w, int(space_cw * bmp.space_cw))
