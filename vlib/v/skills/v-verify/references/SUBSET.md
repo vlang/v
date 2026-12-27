@@ -783,6 +783,8 @@ An immutable local holding a slice of a fixed array keeps the copied fields.
 Search indices start at zero in the slice.
 Cloning a tracked dynamic array or a checked slice with the built-in
 `clone()` also preserves the fields and the relative search indices.
+A spread copies the saved entries into the new array in order. An empty
+slice contributes no entries.
 
 ```v compile
 module main
@@ -852,6 +854,14 @@ fn main() {
 	assert tail[0].rev == 1
 	assert tail.index(b) == 1
 	assert tail.last().key.tag == 3
+
+	joined := [other, ...fixed, ...items[1..]]
+	assert joined.len == 5
+	assert joined[2].key.tag == 3
+	assert joined.last_index(other) == 3
+	empty := [...items[1..1], b]
+	assert empty.len == 1
+	assert empty.first().key.tag == 3
 }
 ```
 

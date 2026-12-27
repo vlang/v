@@ -864,6 +864,123 @@ fn found(a Point, b Point, c Point) {
 	}
 }
 
+fn test_struct_array_spreads_keep_copied_fields() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+mut:
+	x int
+}
+struct Entry {
+	item Item
+	name string
+	data [2]int
+}
+fn entries(a Entry, b Entry, i int) {
+	items := [a, b]
+	tail := [b, a]!
+	part := [a, ...items, b, ...tail]
+	assert part.len == 6
+	assert part.first() == a
+	assert part.last() == a
+	if i >= 0 && i < items.len {
+		assert part[i+1].name == items[i].name
+		assert part[i+1].item == items[i].item
+		assert part[i+1].data[1] == items[i].data[1]
+	}
+}
+fn copies() {
+	items := [Item{1}, Item{2}]
+	part := [...items]
+	combined := [...[Item{0}, ...items], ...[Item{3}]!]
+	assert combined.last().x == 3
+	assert combined[1].x == 1
+	again := [...part.clone(), ...items]
+	unsafe { items[1].x = 4 }
+	assert part[1].x == 2
+	unsafe { part[0].x = 5 }
+	assert again.first().x == 1
+	assert again.last_index(Item{2}) == 3
+}
+fn loop_copy() {
+	items := [Item{1}, Item{2}]
+	mut sum := 0
+	for i, item in [Item{0}, ...items] {
+		if i == 0 { unsafe { items[1].x = 9 } }
+		sum += item.x
+	}
+	assert sum == 3
+}
+fn slices(lo int, hi int) {
+	items := [Item{1}, Item{2}, Item{3}]
+	if lo < 0 || hi < lo || hi > 3 { return }
+	part := [...items[lo..hi], Item{4}, ...items[..lo]]
+	assert part.len == hi+1
+	assert part[hi-lo].x == 4
+	assert part.index(Item{4}) == hi-lo
+	if lo > 0 { assert part.last().x == lo }
+	if hi > lo { assert part[0].x == lo+1 }
+	assert items[0].x == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spreads.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['entries', 'copies', 'loop_copy', 'slices'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('assertion:')), name
+		}
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, '${bits}: ${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_struct_array_spreads_reject_unsafe_reads() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+mut:
+	x int
+}
+fn stale() {
+	items := [Item{1}, Item{2}]
+	part := [...items]
+	unsafe { part[0].x = 4 }
+	assert part.first().x == 1
+}
+fn wrong() {
+	items := [Item{1}, Item{2}]
+	part := [...items]
+	unsafe { items[1].x = 4 }
+	assert part[1].x == 4
+}
+fn bounds(lo int, hi int) {
+	items := [Item{1}, Item{2}]
+	part := [Item{0}, ...items[lo..hi]]
+	_ = part.first()
+}
+fn zero() {
+	items := [Item{1}, Item{0}]
+	part := [Item{3}, ...items]
+	_ = 6 / part.last().x
+}
+fn initializer(x int) {
+	items := [Item{1}]
+	part := [...items, Item{6 / x}]
+	_ = part.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_errors.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved { failures << goal.function_name }
+		}
+		failures.sort()
+		assert failures == ['bounds', 'bounds', 'bounds', 'initializer', 'stale', 'wrong', 'zero'], failures.str()
+	}
+}
+
 fn test_cloned_struct_arrays_keep_fields_and_slice_offsets() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
