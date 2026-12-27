@@ -13,6 +13,7 @@ fn main() {
 	mut ctx := Context{}
 	args := arguments()
 	mut fp := flag.new_flag_parser(args#[1..])
+	fp.stop_on_first_non_flag()
 	fp.application('v time')
 	fp.version('0.0.1')
 	fp.description('Start a command, and report how much time it took to run, and what its exit code was.')
