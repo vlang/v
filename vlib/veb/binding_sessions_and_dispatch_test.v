@@ -1504,3 +1504,21 @@ fn test_url_for_round_trips_through_dispatch() {
 	wrong := render_request[UrlApp, UrlContext](mut app, http.Request{ method: .post, url: '/tag/a%2fb' })!
 	assert wrong.res.status_code == 405
 }
+
+struct RootParameterApp {}
+
+@['/:name']
+fn (app &RootParameterApp) echo(mut ctx UrlContext, name string) Result {
+	return ctx.text(name)
+}
+
+fn test_root_controller_preserves_a_leading_encoded_slash() {
+	mut child := RootParameterApp{}
+	mut parent := MountedUrlApp{}
+	parent.register_controller[RootParameterApp, UrlContext]('/', mut child)!
+	for value in ['/first', '/'] {
+		path := url_for[RootParameterApp]('echo', value) or { panic('missing route') }
+		ctx := render_request[MountedUrlApp, UrlContext](mut parent, http.Request{ method: .get, url: path })!
+		assert ctx.res.body == value
+	}
+}
