@@ -100,50 +100,14 @@ fn confirm_or_exit(msg string) {
 
 fn main() {
 	unbuffer_stdout()
-	mut compiler_args := []string{}
-	mut file_path := ''
-	is_verbose := '-v' in os.args
-	is_yes := '-y' in os.args
-
-	mut output_path := ''
-	mut expect_output := false
-	for arg in os.args[1..] {
-		if expect_output {
-			output_path = arg
-			compiler_args << arg
-			expect_output = false
-			continue
-		}
-		if arg == '-o' {
-			compiler_args << arg
-			expect_output = true
-			continue
-		}
-		if arg == 'bug' {
-			continue
-		}
-		if arg.ends_with('.v') || arg.ends_with('.vsh') || arg.ends_with('.vv') {
-			if file_path != '' {
-				elog('> v bug: only one V file can be submitted')
-				exit(1)
-			}
-			file_path = arg
-		} else {
-			if arg !in ['-y', '-v'] {
-				compiler_args << arg
-			}
-		}
-	}
-
-	if expect_output {
-		elog('> v bug: missing path after -o')
+	opts := vbugreport.parse_options(os.args[1..]) or {
+		elog('> v bug: ${err}')
 		exit(1)
 	}
-	if file_path == '' {
-		elog('> v bug: no v file listed to report')
-		exit(1)
-	}
-
+	file_path := opts.source
+	compiler_args := opts.compiler_args
+	is_verbose := opts.verbose
+	is_yes := opts.yes
 	os.unsetenv('VCOLORS')
 	// collect error information
 	// output from `v doctor`
@@ -155,7 +119,7 @@ fn main() {
 	}
 
 	user_args := compiler_args.map(os.quoted_path(it)).join(' ')
-	generated_file := vbugreport.output_path(file_path, output_path)
+	generated_file := vbugreport.output_path(file_path, opts.output)
 	build_output := get_v_build_output(is_verbose, is_yes, file_path.clone(), compiler_args,
 		generated_file.clone())
 
