@@ -19,8 +19,13 @@ pub fn check_v_commit_timestamp_before_self_rebuilding(v_timestamp u64) {
 }
 
 fn commit_exists(repo string, commit string) bool {
-	return scripting.exit_0_status_args(['git', '-C', repo, 'rev-parse', '--verify', '--quiet',
-		'--end-of-options', '${commit}^{commit}'])
+	for candidate in [commit, 'refs/remotes/origin/' + commit] {
+		if scripting.exit_0_status_args(['git', '-C', repo, 'rev-parse', '--verify', '--quiet',
+			'--end-of-options', '${candidate}^{commit}']) {
+			return true
+		}
+	}
+	return false
 }
 
 // validate_commit_exists checks an explicit revision in the current repository.
