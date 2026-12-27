@@ -1859,6 +1859,13 @@ when the slice is empty. For symbolic bounds the verifier uses the source
 length as an upper bound. It keeps the fields when the combined upper bound
 is at most 16 and the operands have no unmodeled effects.
 
+For an immutable local, the verifier can still add up the lengths of
+struct arrays and checked slices when the sources are parameters or the
+result exceeds 16 elements. It checks that the sum fits in an `int`.
+For example, after `if items.len > 1000 { return }`, it can prove that
+`joined := [...items, b]` has length `items.len + 1`. The first operand
+still determines which copy methods run, even when the fields are unknown.
+
 For a named array, `x in items`, `x !in items` and `items.contains(x)`
 compare each element with `x` on the right, even after a match. `items.index(x)`
 and `items.last_index(x)` stop comparing at the first match from the respective

@@ -123,6 +123,9 @@ elements. Built-in copies preserve the length even when fields are unknown.
 Array literals such as `[a, ...items, ...tail]` preserve the copied struct
 fields when the combined upper bound is at most 16. A spread of a checked
 slice uses its actual length to locate the following elements.
+Spreads of struct array parameters and larger literals can retain the
+element type and total length in immutable locals. The verifier checks
+that adding the lengths stays within the range of `int`.
 Named arrays compare the element on the left. Membership checks every element,
 while index searches stop comparing at the first match in the search direction.
 Method lookup starts at the declared alias and follows the chain to the struct.
