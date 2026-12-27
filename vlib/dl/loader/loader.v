@@ -115,11 +115,12 @@ pub fn (mut dl_loader DynamicLibLoader) open() !voidptr {
 	return dl_open_issue_err
 }
 
-// close closes the dynamic library.
+// close closes the dynamic library and clears its cached symbols.
 pub fn (mut dl_loader DynamicLibLoader) close() ! {
 	if !isnil(dl_loader.handle) {
 		if dl.close(dl_loader.handle) {
 			dl_loader.handle = unsafe { nil }
+			dl_loader.sym_map.clear()
 			return
 		}
 	}
@@ -127,7 +128,8 @@ pub fn (mut dl_loader DynamicLibLoader) close() ! {
 	return dl_close_issue_err
 }
 
-// get_sym gets a symbol from the dynamic library.
+// get_sym opens the library if needed and caches the symbol until close.
+// A missing symbol leaves the library open.
 pub fn (mut dl_loader DynamicLibLoader) get_sym(name string) !voidptr {
 	if sym := dl_loader.sym_map[name] {
 		return sym
@@ -139,7 +141,6 @@ pub fn (mut dl_loader DynamicLibLoader) get_sym(name string) !voidptr {
 		return sym
 	}
 
-	dl_loader.close()!
 	return dl_sym_issue_err
 }
 

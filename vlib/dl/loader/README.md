@@ -7,6 +7,10 @@ does not have a determined path and can be located in different places.
 It also provides a way to load a library from a specific path, or from a list of paths, or from
 a custom environment variable that contains a list of paths.
 
+`get_sym()` opens the library on demand and caches resolved symbols. A missing symbol
+returns an error and leaves the library open. After a successful `close()`, discard any
+symbol pointers you obtained. The next lookup reopens the library and resolves the symbol again.
+
 ## Usage
 
 ```v norun
