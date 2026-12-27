@@ -174,8 +174,9 @@ fn apply_v_gc_mode(gc_mode string, disable_gc bool, mut user_defines []string, m
 		record_user_define(mut user_defines, mut compile_values, define)
 	}
 	if v_gc_prefers_platform_cc(user_defines) {
-		// The prebuilt archives already enable thread-local allocation. Omitting
-		// THREAD_LOCAL_ALLOC only affects a collector compiled from source.
+		// Omitting THREAD_LOCAL_ALLOC only affects a collector compiled from source,
+		// so build that one. The prebuilt archives keep whatever they were built with
+		// (Linux and macOS with thread-local allocation, Windows without).
 		record_user_define(mut user_defines, mut compile_values, 'use_bundled_libgc')
 	}
 }
