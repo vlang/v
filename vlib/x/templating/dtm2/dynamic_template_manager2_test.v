@@ -441,7 +441,12 @@ fn test_html_compression_recognizes_whole_tag_names() {
 fn test_html_compression_ignores_tag_text_in_comments_and_attributes() {
 	markup := '<!-- <pre> --><div title="<script>  example">'
 	assert compress_html_output(markup + 'one\ntwo</div>') == markup + 'one two</div>'
-	assert compress_html_output('<pre class="empty" /><p>a\nb</p>') == '<pre class="empty" /><p>a b</p>'
+}
+
+fn test_xml_compression_respects_self_closing_tags() ! {
+	os.write_file(os.join_path(dtm2_test_root(), 'empty.xml'), '<pre class="empty" /><p>a\nb</p>')!
+	mut manager := initialize(template_dir: dtm2_test_root())
+	assert manager.expand('empty.xml') == '<pre class="empty" /><p>a b</p>'
 }
 
 fn test_pre_preserves_whitespace_after_apparent_closing_tags() {
@@ -455,5 +460,17 @@ fn test_pre_preserves_whitespace_after_apparent_closing_tags() {
 	] {
 		block := '<pre>${markup}a\n  b</pre>'
 		assert compress_html_output(block + '\n<p>one\ntwo</p>') == block + '<p>one two</p>'
+	}
+}
+
+fn test_html_compression_preserves_elements_with_trailing_slashes() ! {
+	mut manager := initialize(template_dir: dtm2_test_root())
+	for tag in ['script', 'style', 'pre', 'textarea'] {
+		for attr in [' data-path=/assets/', ' /', '/'] {
+			block := '<${tag}${attr}>// start\nrun()\n</${tag}>'
+			name := '${tag}_${attr.len}.html'
+			os.write_file(os.join_path(dtm2_test_root(), name), block + '\n<p>a\nb</p>')!
+			assert manager.expand(name) == block + '<p>a b</p>'
+		}
 	}
 }

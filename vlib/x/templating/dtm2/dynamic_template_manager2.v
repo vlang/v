@@ -287,7 +287,9 @@ pub fn (mut m Manager) expand(template_path string, params RenderParams) string 
 	}
 	if m.compress_html && compiled.template_type == .html {
 		rendered := render_compiled_template(compiled, params)
-		compressed := compress_html_output(rendered)
+		compressed := compress_html_output(rendered,
+			xml: os.file_ext(source_path).to_lower() == '.xml'
+		)
 		return compressed.clone()
 	}
 	rendered := render_compiled_template(compiled, params)
@@ -798,7 +800,7 @@ const preserved_html_tags = ['pre', 'textarea', 'script', 'style']!
 fn preserved_html_tag(html string, start int) string {
 	for name in preserved_html_tags {
 		end := start + name.len
-		if end >= html.len || (html[end] != `>` && !html_space(html[end])) {
+		if end >= html.len || (html[end] !in [`>`, `/`] && !html_space(html[end])) {
 			continue
 		}
 		mut i := 0
@@ -825,9 +827,14 @@ fn preserved_html_end(html string, start int, tag string) int {
 	return html.len
 }
 
+@[params]
+struct HtmlCompressionOptions {
+	xml bool
+}
+
 // compress_html_output performs a small, predictable whitespace compression
 // pass for HTML templates. It intentionally avoids regex work in the hot path.
-fn compress_html_output(html string) string {
+fn compress_html_output(html string, options HtmlCompressionOptions) string {
 	mut result := strings.new_builder(html.len)
 	mut pending_space := false
 	mut last_written := u8(0)
@@ -871,7 +878,8 @@ fn compress_html_output(html string) string {
 			end = close + 1
 		} else if in_tag && c == `>` {
 			in_tag = false
-			if tag != '' && html[i - 1] != `/` {
+			// These elements cannot self-close in HTML, even with a trailing slash.
+			if tag != '' && (!options.xml || html[i - 1] != `/`) {
 				if tag == 'pre' {
 					pre_depth++
 				} else {
