@@ -424,3 +424,34 @@ fn test_apply_tenant_filter_to_plan_rejects_multiple_sources() {
 		assert false, 'plans with a subquery in HAVING must be rejected'
 	}
 }
+
+fn test_sql_expr_from_data_preserves_filter_groups_and_parameters() {
+	mut data := QueryData{
+		fields: ['a', 'b', 'c', 'd', 'e']
+		kinds:  [.is_null, .eq, .is_not_null, .eq, .eq]
+		is_and: [false, true, false, true]
+		data:   [Primitive(1), Primitive(2), Primitive(3)]
+	}
+	plain := sql_expr_from_data(data)
+	assert plain.kind == .or
+	assert plain.children.len == 3
+	assert plain.children[1].kind == .and
+	data.parentheses = [[0, 1], [0, 3]]
+	mut q := new_sql_query('items')
+	q.where = sql_expr_from_data(data)
+	sql, params := render_sql_query(.sqlite, '"', false, '?', 1, q)
+	assert sql.contains('(((("a" IS NULL OR "b" = ?) AND "c" IS NOT NULL) OR "d" = ?) AND "e" = ?)'), sql
+	assert params == data.data
+}
+
+fn test_sql_expr_from_data_preserves_not_in() {
+	mut q := new_sql_query('items')
+	q.where = sql_expr_from_data(QueryData{
+		fields: ['id']
+		kinds:  [.not_in]
+		data:   [Primitive([1, 2])]
+	})
+	sql, params := render_sql_query(.sqlite, '"', false, '?', 1, q)
+	assert sql.contains('NOT ("id" IN (?, ?))'), sql
+	assert params == [Primitive(1), Primitive(2)]
+}

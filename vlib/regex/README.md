@@ -73,6 +73,11 @@ but it doesn't match `C` or `z`.
 Inside a cc, it is possible to specify a "range" of characters, for example
 `[ad-h]` is equivalent to writing `[adefgh]`.
 
+An escaped literal can end a range. For example, `[!-\]]` includes characters
+from `!` through `]`. A shorthand class such as `\d` cannot end a range.
+When rebuilding a pattern, `get_query()` escapes literal metacharacters both inside
+and outside character classes, so `[a\-z]` still matches only `a`, `-` and `z`.
+
 A cc can have different ranges at the same time, for example `[a-zA-Z0-9]`
 matches all the latin lowercase, uppercase and numeric characters.
 
@@ -115,6 +120,7 @@ A meta-char can match different types of characters.
 
 - `\x41`   match a byte of value 0x41, `A` in ascii code
 - `\X414C` match two consecutive bytes of value 0x414c, `AL` in ascii code
+- `\x00` matches one zero byte. `\X0041` matches a zero byte followed by `A`.
 
 ### Quantifier
 
