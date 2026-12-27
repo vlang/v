@@ -1316,7 +1316,7 @@ fn (mut p BlockParser) parse_list_item(base_indent int) (&Node, bool) {
 		}
 
 		// Check if it might be a sub-block (less indented but meaningful)
-		if is_thematic_break(stripped_base) || stripped_base.starts_with('#') {
+		if interrupts_paragraph(stripped_base) {
 			break
 		}
 
@@ -1582,6 +1582,10 @@ fn split_table_cells(line string) []string {
 	return cells
 }
 
+fn is_definition_marker(s string) bool {
+	return s.len >= 2 && s[0] == `:` && s[1] in [` `, `\t`]
+}
+
 // try_definition_list attempts to parse a definition list starting at p.pos.
 fn (mut p BlockParser) try_definition_list(indent int) ?&Node {
 	if p.pos + 1 >= p.lines.len {
@@ -1589,7 +1593,7 @@ fn (mut p BlockParser) try_definition_list(indent int) ?&Node {
 	}
 	next_raw := expand_tabs(p.lines[p.pos + 1])
 	next_stripped := trim_indent(next_raw, indent)
-	if !next_stripped.starts_with(':') {
+	if !is_definition_marker(next_stripped) {
 		return none
 	}
 	mut dl := new_node(.definition_list)
@@ -1608,7 +1612,7 @@ fn (mut p BlockParser) try_definition_list(indent int) ?&Node {
 		for p.pos < p.lines.len {
 			def_raw := expand_tabs(p.lines[p.pos])
 			def_stripped := trim_indent(def_raw, indent)
-			if def_stripped.starts_with(':') {
+			if is_definition_marker(def_stripped) {
 				mut desc := new_node(.definition_desc)
 				desc.literal = def_stripped[1..].trim_left(' \t')
 				term.append_child(desc)
