@@ -800,6 +800,14 @@ fn test_unclosed_construct_diagnostics() {
 	}
 }
 
+fn test_unclosed_fixed_array_field_type() {
+	for source in ['struct Aa { y [nint\n}', 'struct Aa { y [nint }', 'struct Aa { y [n int }'] {
+		diags := parse_unit_errors(source)
+		assert diags[0].message == 'expected `]` after fixed array size'
+	}
+	parse_unit_source('struct Aa { x [n]int\n y [(n + 1)]u8\n z [][]int }')
+}
+
 fn test_unclosed_parenthesized_field_type() {
 	for source in ['struct Aa { x (\n}', 'struct Aa { x (int }', 'struct Aa { x fn () (int, string }'] {
 		diags := parse_unit_errors(source)
