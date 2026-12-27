@@ -93,6 +93,9 @@ The same rounding rules apply through unary `+` and `-`. In `properties`,
 In `same_sum(x + derived, full)` below, the first `f64` parameter receives the
 full sum. If the second argument is an `if` expression, V first saves the sum
 in an `f32` temporary. Pass `f64(x + derived)` to keep the full sum in both calls.
+A later `if` in a struct literal can also round the sum before it reaches an
+`f64` field. In the `Measurement` example, the struct update and the direct
+assignment to `value` both preserve the full sum.
 Use `const wide_tenth = f64(0.1)` to keep the comparison in `f64`.
 For an assertion about a sum, make the rounding point explicit. Store
 `f64(x) + wide_tenth` for the full sum or cast that sum to `f32` to round it.
@@ -249,6 +252,19 @@ pub fn check_float_precision() {
 	kept := same_sum(f64(x + derived), if x > 0 { full } else { 0.0 })
 	assert saved
 	assert kept
+	mut m := Measurement{
+		value: x + derived
+		step:  if x > 0 { 1.0 } else { 0.0 }
+	}
+	assert m.value == f64(rounded)
+	updated := Measurement{
+		...m
+		value: x + derived
+		step:  if x > 0 { 1.0 } else { 0.0 }
+	}
+	assert updated.value == full
+	m.value = x + derived
+	assert m.value == full
 	assert x != derived
 	assert x + derived == 0.2
 	assert x + derived != full

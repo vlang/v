@@ -537,6 +537,65 @@ fn (mut g Generator) adopt_shape(node &flat.Node, value Value, target Scalar, re
 	}
 }
 
+enum FieldSnapshot {
+	none
+	possible
+	required
+}
+
+// Match transform_struct_fields. A later value branch forces preceding fields
+// into temporaries. A nested call only does so when it saves an earlier
+// operand before a write. Keep uncertain index and call spills conservative.
+fn (g &Generator) field_snapshot(id flat.NodeId, state &State) FieldSnapshot {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return .none }
+	node := g.a.node(id)
+	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr] { return .none }
+	if node.kind in [.if_expr, .match_stmt, .or_expr] { return .required }
+	mut result := FieldSnapshot.none
+	if node.kind == .index && ((node.value == 'range' && node.children_count < 3)
+		|| g.snapshots_earlier_arguments(id)) {
+		result = .possible
+	}
+	if node.kind == .call && node.children_count > 2 {
+		mut earlier := FieldSnapshot.none
+		for i in 1 .. node.children_count {
+			if earlier != .none && g.snapshots_earlier_arguments(g.a.child(node, i)) {
+				if earlier == .required { return .required }
+				result = .possible
+			}
+			arg := g.a.child_node(node, i)
+			if arg.kind == .ident && arg.value in state.bindings {
+				earlier = .required
+				continue
+			}
+			match arg.kind {
+				.index, .selector, .call { earlier = .required }
+				.int_literal, .float_literal, .char_literal, .bool_literal, .string_literal,
+				.nil_literal, .none_expr, .enum_val, .sizeof_expr, .typeof_expr, .field_init {
+				}
+				else {
+					if earlier == .none { earlier = .possible }
+				}
+			}
+		}
+	}
+	for child in g.a.children_of(node) {
+		match g.field_snapshot(child, state) {
+			.required { return .required }
+			.possible { result = .possible }
+			.none {}
+		}
+	}
+	return result
+}
+
+fn (mut g Generator) field_initializer(id flat.NodeId, field StructField, snapshot FieldSnapshot, mut state State) !Value {
+	if field.typ == .float32 || (field.typ == .float64 && snapshot != .possible) {
+		return g.float_initializer(id, field.typ, snapshot == .required, mut state)
+	}
+	return g.expecting_enum(id, field.enum_name, mut state)
+}
+
 fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	name := g.record_type(node, node.value_text())
 	if name == '' && node.op == .none {
@@ -565,6 +624,18 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	runs_code := g.omitted_fields_run_code(name, explicit)
 	if runs_code { g.unseen_effect(node, true, mut state)! }
 	mut initialized := map[string]bool{}
+	mut snapshots := []FieldSnapshot{}
+	if children.len > 1 && names.any(layout[it].typ == .float64) {
+		snapshots = []FieldSnapshot{len: children.len}
+		mut snapshot := FieldSnapshot.none
+		for i := children.len - 1; i > 0; i-- {
+			if snapshot != .required {
+				next := g.field_snapshot(children[i], state)
+				if next != .none { snapshot = next }
+			}
+			snapshots[i - 1] = snapshot
+		}
+	}
 	start := g.order_mark(children.any(g.can_change(it)) || runs_code, state)
 	active := children.len > 1 && children.any(g.can_change(it))
 		&& !g.writes_fields_in_order(name, names, children)
@@ -587,7 +658,9 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 			values << Value{ typ: .opaque }
 			continue
 		}
-		mut value := g.expecting_enum(g.a.child(init, 0), field.enum_name, mut state)!
+		value_id := g.a.child(init, 0)
+		snapshot := if snapshots.len > 0 { snapshots[index] } else { FieldSnapshot.none }
+		mut value := g.field_initializer(value_id, field, snapshot, mut state)!
 		if value.promoted && g.contains_value_branch(id) {
 			return g.failure(init, 'promoted narrow initializers beside value branches require explicit typed variables')
 		}
@@ -696,7 +769,8 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 			g.forget_value(value_id, mut state)!
 			continue
 		}
-		value := g.expecting_enum(value_id, field.enum_name, mut state)!
+		// A struct update assigns directly to each field of the copy.
+		value := g.field_initializer(value_id, field, .none, mut state)!
 		g.set_field(init, mut fields, init.value, field, g.adopt_field(init, value, field, state)!)!
 	}
 	result = Value{
@@ -859,7 +933,13 @@ fn (mut g Generator) assign_nested_field(node &flat.Node, mut state State) ! {
 	rhs_id := if step { flat.empty_node } else { g.a.child(node, 1) }
 	active := !step && node.op != .assign && g.can_change(rhs_id)
 	mark := g.order_mark(active, state)
-	rhs := if step { Value{} } else { g.expression(rhs_id, mut state)! }
+	rhs := if step {
+		Value{}
+	} else if node.op == .assign && field.typ.is_float() {
+		g.expression_for_storage(rhs_id, field.typ, mut state)!
+	} else {
+		g.expression(rhs_id, mut state)!
+	}
 	mut old := g.field_value(lhs, g.record_path(g.a.child(lhs, 0), state) or {
 		return g.failure(lhs, 'field assignment requires a mutable local struct')
 	})!
@@ -977,7 +1057,12 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 	rhs_id := g.a.child(node, 1)
 	active := node.op != .assign && g.can_change(rhs_id)
 	mark := g.order_mark(active, state)
-	rhs := g.expression(rhs_id, mut state)!
+	typ := g.structs[state.bindings[name].value.record_name][lhs.value].typ
+	rhs := if node.op == .assign && typ.is_float() {
+		g.expression_for_storage(rhs_id, typ, mut state)!
+	} else {
+		g.expression(rhs_id, mut state)!
+	}
 	value, mut old := g.mutable_field(lhs, name, state)!
 	if active {
 		// `s.x += f(mut s)` can read `s.x` on either side of the call.

@@ -463,7 +463,19 @@ enum FloatUse {
 	ordinary
 	assertion
 	comparison
-	argument_snapshot
+	snapshot
+}
+
+// A call argument or struct field can pass through an inferred temporary
+// before the conversion to its declared type.
+fn (mut g Generator) float_initializer(id flat.NodeId, typ Scalar, snapshot bool, mut state State) !Value {
+	saved := g.expected_enum
+	g.expected_enum = ''
+	defer { g.expected_enum = saved }
+	if snapshot && typ == .float64 {
+		return g.expression_with_storage(id, .opaque, .snapshot, mut state)
+	}
+	return g.expression_for_storage(id, typ, mut state)
 }
 
 fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, storage Scalar, use FloatUse, mut state State) !Value {
@@ -501,7 +513,7 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 			scope := g.modules[g.node_source_file(node)]
 			lookup := match use {
 				.ordinary { FloatLookup.ordinary }
-				.argument_snapshot { FloatLookup.snapshot }
+				.snapshot { FloatLookup.snapshot }
 				.assertion, .comparison { FloatLookup.qualified }
 			}
 			inferred := g.inferred_float_storage(g.a, operand, scope, state, 0, lookup)

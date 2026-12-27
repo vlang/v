@@ -29,6 +29,93 @@ fn assertion_statuses(program Program, name string, config SolverConfig) ![]Stat
 	return result
 }
 
+fn test_float_field_initializers_and_writes_use_storage_precision() ! {
+	config := field_values_config() or { return }
+	source := 'const tenth = 0.1
+const derived = tenth + 0.0
+const zero = tenth - tenth
+struct Reading {
+mut:
+	value f64
+	narrow f32
+	tag int
+}
+struct Outer {
+mut:
+	inner Reading
+}
+fn touch(mut buf []int) int {
+	if buf.len > 0 { buf[0] = 1 }
+	return 0
+}
+fn pick(a int, _ int) int { return a }
+fn readings(flag bool) {
+	x := f32(0.1)
+	full := f64(x) + 0.1
+	rounded := f32(full)
+	mut a := Reading{value: x + derived, narrow: derived + x}
+	assert a.value == full
+	assert a.narrow == rounded
+	b := Reading{x + derived, 0.0, if flag { 1 } else { 0 }}
+	assert b.value == rounded
+	c := Reading{tag: if flag { 1 } else { 0 }, value: x + derived}
+	assert c.value == full
+	d := Reading{...a, value: -(x + derived), tag: if flag { 1 } else { 0 }}
+	assert d.value == -full
+	e := Reading{value: f64(x + derived), tag: if flag { 1 } else { 0 }}
+	assert e.value == full
+	mut buf := [0]
+	f := Reading{value: x + derived, tag: pick(buf.len, touch(mut buf))}
+	g := Reading{value: x + derived, tag: pick(1, touch(mut buf))}
+	assert f.value == rounded
+	assert g.value == full
+	a.value = -(x + derived)
+	a.narrow = -(x + derived)
+	assert a.value == -full
+	assert a.narrow == -rounded
+	mut o := Outer{}
+	o.inner.value = x + derived
+	o.inner.narrow = x + derived
+	assert o.inner.value == full
+	assert o.inner.narrow == rounded
+}
+fn wrong(flag bool) {
+	x := f32(0.1)
+	a := Reading{value: x + derived, tag: if flag { 1 } else { 0 }}
+	assert a.value == f64(x) + 0.1
+}
+fn unordered(x f32) {
+	a := Reading{value: x + derived}
+	if x != x { assert a.value == a.value }
+}
+fn divide(x f32) f32 {
+	a := Reading{narrow: x / zero}
+	return a.narrow
+}
+fn write(x f32) f64 {
+	mut a := Reading{}
+	a.value = x / zero
+	return a.value
+}'
+	for bits in [32, 64] {
+		program := generate_partial('readings.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << goal.function_name
+			} else {
+				assert result.status == .proved, '${bits}: ${goal.description}: ${result.detail}'
+			}
+		}
+		assert program.obligations.filter(it.function_name == 'readings'
+			&& it.description.starts_with('assertion')).len == 12
+		failures.sort()
+		assert failures == ['divide', 'unordered', 'write', 'wrong']
+	}
+}
+
 fn test_function_fields_and_aliases_are_abstract_calls() ! {
 	config := field_values_config() or { return }
 	program := generate_partial('fields.v', 'type Handler = fn (int) int

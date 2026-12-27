@@ -1174,7 +1174,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		mut value := if unmodeled := g.scalar_argument(parameter, argument_ids[index], state) {
 			unmodeled
 		} else if parameter.typ.is_float() {
-			g.float_argument(argument_ids[index], parameter.typ, index < snapshot_before, mut state)!
+			g.float_initializer(argument_ids[index], parameter.typ, index < snapshot_before, mut state)!
 		} else {
 			g.expecting_enum(argument_ids[index], parameter.enum_name, mut state)!
 		}
@@ -1649,16 +1649,6 @@ fn (g &Generator) snapshots_earlier_arguments(id flat.NodeId) bool {
 		else {}
 	}
 	return g.a.children_of(node).any(g.snapshots_earlier_arguments(it))
-}
-
-fn (mut g Generator) float_argument(id flat.NodeId, typ Scalar, snapshot bool, mut state State) !Value {
-	saved := g.expected_enum
-	g.expected_enum = ''
-	defer { g.expected_enum = saved }
-	if snapshot && typ == .float64 {
-		return g.expression_with_storage(id, .opaque, .argument_snapshot, mut state)
-	}
-	return g.expression_for_storage(id, typ, mut state)
 }
 
 // scalar_argument returns an unmodeled argument of a scalar parameter, such as
