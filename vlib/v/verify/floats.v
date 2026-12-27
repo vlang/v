@@ -149,7 +149,7 @@ fn (g &Generator) main_float_intermediate_precision(file string, name string) Fl
 		if owner == 'main' { continue }
 		init := constants[name] or { continue }
 		precision = .unknown
-		if owner != 'builtin' && init != flat.empty_node && g.direct_main_imports[owner] {
+		if owner != 'builtin' && init != flat.empty_node && g.main_imports[owner] {
 			return .narrow
 		}
 	}

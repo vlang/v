@@ -313,11 +313,36 @@ fn use_import() { println(nums.tenth) }'
 			}
 			program := generate_sources([
 				SourceFile{
+					file:          'units/values.v'
+					module_name:   'units'
+					is_dependency: true
+					source:        'module units
+pub const step = f64(0.9)'
+				},
+				SourceFile{
+					file:          'fees/values.v'
+					module_name:   'fees'
+					is_dependency: true
+					source:        'module fees
+pub const charge = 0.9'
+				},
+				SourceFile{
 					file:          'amounts/values.v'
 					module_name:   'amounts'
 					is_dependency: true
-					source:        'module amounts
-pub const tenth = f64(0.9)
+					imports:       {
+						'u':    'units'
+						'fees': 'fees'
+					}
+					source:        r'module amounts
+import units as u
+$if surcharge ? {
+	import fees
+}
+pub fn show_charge() {
+	$if surcharge ? { println(fees.charge) }
+}
+pub const tenth = u.step
 const signed = "other type"'
 				},
 				SourceFile{
@@ -335,6 +360,20 @@ const signed = "other type"'
 const tenth = 0.1
 const signed = -0.1
 const unique = tenth
+const step = 0.1
+const charge = 0.1
+fn indirect() {
+	x := f32(0.1)
+	assert x + step == 0.2
+}
+fn wrong_indirect() {
+	x := f32(0.1)
+	assert x + step > 0.2
+}
+fn conditional_dependency() {
+	x := f32(0.1)
+	assert x + charge == 0.2
+}
 fn narrow() {
 	x := f32(0.1)
 	assert x + tenth == 0.2
@@ -361,10 +400,12 @@ fn unaffected() {
 			], bits)!
 			assert program.skipped.len == 0, program.skipped.str()
 			expected := if conditional { Status.disproved } else { Status.proved }
-			for name in ['narrow', 'reverse', 'subtract'] {
+			for name in ['narrow', 'reverse', 'subtract', 'indirect'] {
 				assert pseudo_statuses(program, name, config)! == [expected], name
 			}
-			assert pseudo_statuses(program, 'wide', config)! == [.disproved]
+			for name in ['wide', 'wrong_indirect', 'conditional_dependency'] {
+				assert pseudo_statuses(program, name, config)! == [.disproved], name
+			}
 			assert pseudo_statuses(program, 'unaffected', config)! == [.proved, .proved, .proved]
 		}
 	}
