@@ -325,3 +325,97 @@ fn wrong_opaque(a Payload, b Payload) {
 		}
 	}
 }
+
+fn test_nested_equality_dispatch_and_short_circuit() ! {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		return
+	}
+	config := SolverConfig{ kind: kind, executable: solver, timeout_ms: 5000 }
+	source := 'struct Key {
+	id int
+	tag int
+}
+type Code = Key
+struct Pair {
+	z bool
+	a Code
+	b Key
+}
+struct Envelope {
+	pair Pair
+	seq int
+}
+fn compare(a Envelope, b Envelope) {
+	same_keys := a.pair.a.id == b.pair.a.id && a.pair.b.id == b.pair.b.id
+	assert (a == b) == (a.pair.z == b.pair.z && same_keys && a.seq == b.seq)
+	assert (a != b) == (a.pair != b.pair || a.seq != b.seq)
+}
+fn (a Key) == (b Key) bool { return a.id == b.id }
+fn (a Code) == (b Code) bool { return a.tag == b.tag }
+fn aliases() {
+	a := Pair{true, Code{1, 2}, Key{3, 4}}
+	b := Pair{true, Code{1, 3}, Key{3, 7}}
+	assert a == b
+	assert a.a != b.a
+	assert a != Pair{...b, z: false}
+}
+struct Plain {
+	id int
+	tag int
+}
+type Label = Plain
+fn (a Label) == (b Label) bool { return a.tag == b.tag }
+struct Sticker {
+	label Label
+}
+fn alias_only() {
+	a := Sticker{Label{1, 2}}
+	b := Sticker{Label{3, 2}}
+	assert a != b
+	assert a.label == b.label
+}
+struct Guarded {
+	z bool
+	a Token
+}
+struct Token {
+	id int
+}
+fn (a Token) == (b Token) bool {
+	if b.id == 0 { panic("unreachable") }
+	return a.id == b.id
+}
+fn mismatch() {
+	a := Guarded{true, Token{1}}
+	b := Guarded{false, Token{0}}
+	assert a != b
+	assert false
+}'
+	for bits in [32, 64] {
+		program := generate_partial('nested.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 9
+		for goal in program.obligations {
+			// A comparison in alphabetical order would panic before the
+			// mismatch and make the final assertion unreachable.
+			expected := if goal.description == 'assertion: assert false' {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert check(goal, config)!.status == expected, '${bits}: ${goal.function_name}: ${goal.description}'
+		}
+		selected := generate_selected([SourceFile{
+			file:        'nested.v'
+			source:      source
+			module_name: 'main'
+		}], bits, only: 'compare')!
+		assert selected.checked_names == ['Key.==', 'compare'], selected.checked_names.str()
+		assert selected.obligations.len == 2
+		for goal in selected.obligations {
+			assert check(goal, config)!.status == .proved, goal.description
+		}
+	}
+}

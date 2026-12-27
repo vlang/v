@@ -21,8 +21,8 @@ struct StructField {
 	has_default bool
 }
 
-// RecordLeaf is one stored component of a record value: a scalar or fixed
-// array field, possibly inside nested struct fields (`inner.x`).
+// RecordLeaf names a stored component or a whole nested field compared
+// by a custom equality operator. Its key includes the path, as in `inner.x`.
 struct RecordLeaf {
 	key   string
 	field StructField
@@ -180,43 +180,77 @@ fn (g &Generator) record_leaves(record string, prefix string, depth int) []Recor
 	return leaves
 }
 
-// record_leaves omits opaque fields. Check the entire layout before assuming
-// every comparison is represented and no nested overload can run user code.
-fn (g &Generator) can_compare_fields(record string, depth int) bool {
+// Built-in equality compares fields in declaration order, unlike the sorted
+// storage leaves. A nested == compares its whole field and can short-circuit
+// later calls. The compiler resolves aliases to their layout for this lookup.
+fn (g &Generator) comparison_fields(record string, prefix string, depth int) ?[]RecordLeaf {
 	if depth > 8 || record !in g.structs || record in g.interfaces
 		|| record in g.ambiguous_structs || record in g.nested_structs {
-		return false
+		return none
 	}
 	// Strict generation collects functions without the project signature table.
-	if '${record}.==' in g.functions || (depth > 0 && ('${record}.==' in g.signatures
-		|| g.has_aliased_operator(record, '=='))) {
-		return false
-	}
-	for _, field in g.structs[record] {
+	if '${record}.==' in g.functions || '${record}.==' in g.signatures { return none }
+	mut fields := []RecordLeaf{}
+	for name, field in g.structs[record] {
+		key := prefix + name
 		match field.typ {
-			.opaque { return false }
+			.opaque { return none }
 			.record {
-				if !g.can_compare_fields(field.record_name, depth + 1) { return false }
+				if '${field.record_name}.==' !in g.signatures {
+					fields << g.comparison_fields(field.record_name, '${key}.', depth + 1)?
+					continue
+				}
+				// The full receiver must fit in the enclosing record's storage.
+				if g.record_carries_pointers(field.record_name, depth + 1) { return none }
 			}
 			.array {
-				if field.fixed_length < 0 || field.fixed_length > max_zero_elements { return false }
+				if field.fixed_length < 0 || field.fixed_length > max_zero_elements { return none }
 			}
 			else {
-				if field.enum_name != '' && '${field.enum_name}.==' in g.signatures { return false }
+				if field.enum_name != '' && '${field.enum_name}.==' in g.signatures { return none }
 			}
 		}
+		fields << RecordLeaf{ key: key, field: field }
+	}
+	return fields
+}
+
+// Check every implicit call before expanding any of them. If a body is
+// unavailable or can affect shared memory the entire comparison stays abstract.
+fn (g &Generator) can_compare_fields(fields []RecordLeaf) bool {
+	mut remaining := g.inline_steps_left
+	for leaf in fields {
+		if leaf.field.typ != .record { continue }
+		record := leaf.field.record_name
+		name := '${record}.=='
+		signature := g.signatures[name] or { return false }
+		receiver := Value{ typ: .record, record_name: record }
+		if remaining == 0 || signature.ambiguous || signature.has_requires
+			|| g.takes_checked_type(signature) || !g.can_inline_operator(name, .eq, receiver) {
+			return false
+		}
+		remaining--
 	}
 	return true
 }
 
 // Compare only stored fields and in-bounds elements. Even a copy can compare
 // unequal to the original when a floating-point component is NaN.
-fn (mut g Generator) compare_fields(node &flat.Node, op flat.Op, left Value, right Value) Value {
+fn (mut g Generator) compare_fields(node &flat.Node, op flat.Op, left Value, right Value, fields []RecordLeaf, mut state State) !Value {
 	mut equal := 'true'
-	for leaf in g.record_leaves(left.record_name, '', 0) {
-		a := left.fields[leaf.key]
-		b := right.fields[leaf.key]
+	for leaf in fields {
 		match leaf.field.typ {
+			.record {
+				// A mismatch bypasses the call, even if it would panic.
+				skipped := g.path_and(state.path, negate(equal))
+				state.path = g.path_and(state.path, equal)
+				x := g.sub_record(left, leaf.key, leaf.field.record_name)
+				y := g.sub_record(right, leaf.key, leaf.field.record_name)
+				function := g.functions['${leaf.field.record_name}.==']
+				same := g.inline_operator(function, .eq, x, y, mut state)!
+				state.path = g.path_or(skipped, state.path)
+				equal = g.path_and(equal, same.term)
+			}
 			.text {
 				x := g.string_field(left, leaf.key)
 				y := g.string_field(right, leaf.key)
@@ -224,6 +258,8 @@ fn (mut g Generator) compare_fields(node &flat.Node, op flat.Op, left Value, rig
 				equal = g.path_and(equal, same.term)
 			}
 			.array {
+				a := left.fields[leaf.key]
+				b := right.fields[leaf.key]
 				for i in 0 .. leaf.field.fixed_length {
 					index := '(_ bv${i} ${g.word_bits})'
 					same := leaf.field.element_type.search_equal('(select ${a} ${index})', '(select ${b} ${index})')
@@ -231,7 +267,8 @@ fn (mut g Generator) compare_fields(node &flat.Node, op flat.Op, left Value, rig
 				}
 			}
 			else {
-				equal = g.path_and(equal, leaf.field.typ.search_equal(a, b))
+				same := leaf.field.typ.search_equal(left.fields[leaf.key], right.fields[leaf.key])
+				equal = g.path_and(equal, same)
 			}
 		}
 	}
