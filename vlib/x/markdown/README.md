@@ -127,6 +127,7 @@ fn main() {
 - `to_html(src: string) string` - Convert Markdown to HTML with default settings
 - `to_html(src: string, opts: Options) string` - Convert with custom options
 - `to_plaintext(src: string) string` - Convert Markdown to UTF-8 plain text
+  Ordered lists retain their starting number, including zero.
 - `to_plaintext(src: string, opts: Options) string` - Convert plain text with options
 - `parse_inline(src: string, opts: Options, ref_map: map) []&Node` - Parse inline content only
 
