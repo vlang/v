@@ -877,3 +877,10 @@ how many parent rows there are. Key sets larger than 500 are split into chunks,
 so a collection across N parents runs ceil(N/500) queries instead of N. This
 API still only controls which relationships load; it never adds joins or
 related-entity predicates.
+
+### Generating table statements
+
+`orm.orm_table_statements` accepts the same arguments as `orm.orm_table_gen` and returns
+one complete SQL statement per array element, including the terminating semicolon.
+Use it to execute table creation, comments and indexes separately when quoted strings
+can contain semicolons.
