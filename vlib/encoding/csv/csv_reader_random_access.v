@@ -575,8 +575,14 @@ pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
 * Utility function
 *
 ******************************************************************************/
-// rows_count count the rows in the csv between start_index and end_index
+// rows_count returns the mapped record count or scans for unquoted record endings.
 pub fn (mut cr RandomAccessReader) rows_count() !i64 {
+	if cr.create_map_csv || cr.csv_map.len > 0 {
+		return i64(cr.csv_map.len)
+	}
+	mut quoted := false
+	mut at_start := true
+	mut comment := false
 	mut count := i64(0)
 	mut i := i64(0)
 
@@ -591,8 +597,20 @@ pub fn (mut cr RandomAccessReader) rows_count() !i64 {
 			mut p1 := p
 			mut i1 := 0
 			for i1 < read_bytes_count {
-				if *p1 == cr.end_line {
-					count++
+				if at_start && *p1 == cr.comment {
+					comment = true
+				}
+				if !comment && *p1 == cr.quote {
+					quoted = !quoted
+				}
+				if !quoted && *p1 == cr.end_line {
+					if !comment && !at_start {
+						count++
+					}
+					comment = false
+					at_start = true
+				} else if *p1 != `\r` || cr.end_line_len != 2 {
+					at_start = false
 				}
 				p1++
 				i1++
