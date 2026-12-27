@@ -44,6 +44,11 @@ fn test_text_content_keeps_unexpanded_blocks_and_image_breaks() {
 	assert to_html('![red  \ncar](car.png)').contains('alt="red car"')
 }
 
+fn test_plaintext_zero_start_is_not_a_bullet() {
+	assert to_plaintext('0. zero\n1. one').trim_space() == '0. zero\n1. one'
+	assert to_plaintext('- zero\n- one').trim_space() == '- zero\n- one'
+}
+
 fn test_to_html_heading() {
 	assert to_html('# Hello') == '<h1>Hello</h1>\n'
 	assert to_html('## World') == '<h2>World</h2>\n'
