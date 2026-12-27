@@ -28,6 +28,18 @@ import inside one is safe.
 | `$pkgconfig` | query pkg-config |
 | `$typeof`, `$sizeof`, `$isreftype`, `$__offsetof`, `$dump` | aliases of `typeof`, `sizeof`, `isreftype`, `__offsetof`, `dump`; prefer those |
 
+For a V struct, `__offsetof` requires an existing field.
+
+```v failcompile
+struct Record {
+	value int
+}
+
+fn main() {
+	println(__offsetof(Record, missing))
+}
+```
+
 ## Execute ordinary V functions
 
 Prefix a call with `$` when its result must be computed during compilation: `$sum_to(10)` is the

@@ -966,11 +966,41 @@ fn (g &Generator) collect_field_defaults(record string, initialized map[string]b
 			}
 		}
 		if !runs_code {
-			runs_code = g.a.children_of(field).any(!g.is_plain_default(it))
+			runs_code = (g.a.children_of(field).any(!g.is_plain_default(it))
+				&& !g.plain_struct_array_default(field, module_name))
 				|| g.type_runs_code(module_name, field.typ_text(), depth + 1)
 		}
 	}
 	return runs_code
+}
+
+// A list of struct literals can be as simple as a list of integers.
+// Check the element type too, since even Item{} can run a field default.
+fn (g &Generator) plain_struct_array_default(field &flat.Node, module_name string) bool {
+	if field.children_count != 1 || !field.typ_text().starts_with('[]') { return false }
+	list := g.a.child_node(field, 0)
+	if list.kind != .array_literal { return false }
+	element := field.typ_text()[2..]
+	record := g.record_type(field, element)
+	if record == '' || g.record_holds_invariant(record, 0)
+		|| g.type_runs_code(module_name, element, 0) {
+		return false
+	}
+	for id in g.a.children_of(list) {
+		item := g.a.node(id)
+		if item.kind != .struct_init || item.op != .none || item.value_text() != element {
+			return false
+		}
+		for child in g.a.children_of(item) {
+			init := g.a.node(child)
+			if init.kind != .field_init || init.children_count != 1
+				|| g.a.child_node(init, 0).kind !in [.int_literal, .float_literal, .bool_literal,
+					.char_literal, .string_literal] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 fn (g &Generator) default_array_length(field &flat.Node, module_name string) ?int {

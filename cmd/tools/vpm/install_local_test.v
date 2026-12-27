@@ -237,6 +237,25 @@ fn test_root_install_does_not_replace_existing_module_namespace() {
 	assert entries == ['bar']
 }
 
+fn test_install_continues_after_refusing_local_git_changes() ! {
+	store := os.join_path(test_path, 'vmodules_dirty')
+	test_utils.set_test_env(store)
+	first := os.join_path(test_path, 'dirty_first')
+	second := os.join_path(test_path, 'dirty_second')
+	create_local_git_module(first, 'first')
+	create_local_git_module(second, 'second')
+	cmd_ok_args(@LOCATION, [local_vpm, 'install', first])
+	local_file := os.join_path(store, 'first', 'v.mod')
+	local_changes := os.read_file(local_file)!.replace('0.0.1', '0.0.2')
+	os.write_file(local_file, local_changes)!
+
+	res := cmd_fail_args(@LOCATION, [local_vpm, 'install', first, second])
+	assert res.output.contains('local git work that would be lost'), res.output
+	assert os.read_file(local_file)! == local_changes
+	assert os.is_file(os.join_path(store, 'second', 'v.mod')), res.output
+	assert os.walk_ext(os.join_path(store, 'vtmp'), '.mod').len == 0
+}
+
 fn test_direct_install_rejects_different_repository_at_same_path() {
 	vmodules_path := os.join_path(test_path, 'vmodules_repository_collision')
 	test_utils.set_test_env(vmodules_path)

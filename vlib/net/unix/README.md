@@ -15,3 +15,8 @@ and `close(handle)` operate on raw descriptors.
 
 This module is only available on Unix-like systems, where Unix domain sockets
 are supported.
+
+A write timeout covers the whole write, including partial sends. An explicit
+write deadline takes precedence. Failed connections and listener setup release
+their socket descriptors. `unlink_on_signal(signum)` removes the listening
+socket file and exits with status 1 on the requested signal.

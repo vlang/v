@@ -1,0 +1,7 @@
+struct Aa {
+	a u8
+}
+
+fn main() {
+	println(__offsetof(Aa, zz))
+}

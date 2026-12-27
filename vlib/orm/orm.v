@@ -1502,6 +1502,15 @@ fn sql_comment_literal(comment string) string {
 // orm_table_gen generates the SQL that creates `table` for the given dialect.
 pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults bool, def_unique_len int, fields []TableField, sql_from_v fn (int) !string,
 	alternative bool) !string {
+	statements := orm_table_statements(sql_dialect, table, q, defaults, def_unique_len, fields,
+		sql_from_v, alternative)!
+	return statements.join('\n')
+}
+
+// orm_table_statements generates the CREATE TABLE statement followed by any
+// comments and indexes. Each statement includes its terminating semicolon.
+pub fn orm_table_statements(sql_dialect SQLDialect, table Table, q string, defaults bool, def_unique_len int, fields []TableField, sql_from_v fn (int) !string,
+	alternative bool) ![]string {
 	// vsql has no `IF NOT EXISTS`: its driver looks the table up before creating it.
 	mut str := if sql_dialect == .vsql {
 		'CREATE TABLE ${q}${table.name}${q} ('
@@ -1750,31 +1759,31 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 	if sql_dialect == .mysql && table_comment != '' {
 		str += ' COMMENT = ${sql_comment_literal(table_comment)}'
 	}
-	str += ';'
+	mut statements := [str + ';']
 
 	if sql_dialect in [.pg, .h2] {
 		quote := '"'
 		if table_comment != '' {
-			str += '\nCOMMENT ON TABLE ${quote}${table.name}${quote} IS ${sql_comment_literal(table_comment)};'
+			statements << 'COMMENT ON TABLE ${quote}${table.name}${quote} IS ${sql_comment_literal(table_comment)};'
 		}
 		for f, c in field_comments {
-			str += '\nCOMMENT ON COLUMN ${quote}${table.name}${quote}.${quote}${f}${quote} IS ${sql_comment_literal(c)};'
+			statements << 'COMMENT ON COLUMN ${quote}${table.name}${quote}.${quote}${f}${quote} IS ${sql_comment_literal(c)};'
 		}
 	}
 	if sql_dialect in [.pg, .sqlite, .h2] && index_fields.len > 0 {
 		quote := '"'
-		str += '\nCREATE INDEX IF NOT EXISTS ${quote}idx_${table.name}${quote} ON ${quote}${table.name}${quote} (${quote}'
-		str += index_fields.join('","')
-		str += '${quote});'
+		mut index := 'CREATE INDEX IF NOT EXISTS ${quote}idx_${table.name}${quote} ON ${quote}${table.name}${quote} (${quote}'
+		index += index_fields.join('","')
+		statements << index + '${quote});'
 	}
 	$if trace_orm_create ? {
-		eprintln('> orm_create table: ${table.name} | query: ${str}')
+		eprintln('> orm_create table: ${table.name} | query: ${statements.join('\n')}')
 	}
 	$if trace_orm ? {
-		eprintln('> orm: ${str}')
+		eprintln('> orm: ${statements.join('\n')}')
 	}
 
-	return str
+	return statements
 }
 
 // Get's the sql field type

@@ -18449,9 +18449,11 @@ fn (mut p Parser) offsetof_expr() flat.NodeId {
 	p.check(.lpar)
 	type_name := p.parse_type_name_bytes()
 	p.check(.comma)
+	field_pos := p.current_pos()
 	field_name := p.expect_name()
 	p.check(.rpar)
 	return p.add_node(flat.Node{
+		pos:          field_pos
 		kind:         .offsetof_expr
 		source_value: flat.source_type_id(type_name)
 		typ:          flat.source_type_id(field_name)

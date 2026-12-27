@@ -944,13 +944,8 @@ fn (mut p InlineParser) try_autolink_or_html() ?&Node {
 		content := rest[1..auto_end]
 		mut node := new_node(.autolink)
 		node.literal = content
-		if content.to_lower().starts_with('mailto:') {
-			node.dest = content
-		} else if content.contains('@') && !content.contains('://') {
-			node.dest = 'mailto:' + content
-		} else {
-			node.dest = content
-		}
+		// try_autolink already validated either a URI scheme or a bare email.
+		node.dest = if content.contains(':') { content } else { 'mailto:' + content }
 		p.pos += auto_end + 1
 		return node
 	}
@@ -1307,6 +1302,7 @@ fn (mut p InlineParser) try_linkify() ?&Node {
 					break
 				}
 			}
+			if end == scheme.len { return none }
 			url := rest[..end]
 			mut node := new_node(.autolink)
 			node.literal = url

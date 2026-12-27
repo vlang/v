@@ -10,6 +10,9 @@ changing the project's `v.mod`. Add dependencies to that manifest explicitly.
 `v install` without package arguments installs the dependencies declared in the
 current directory's `v.mod`; it reports an error if that file is absent. That
 project install records the resolved commits in `v.mod.lock`.
+Trailing slashes on repository URLs do not change the inferred module name.
+If installing a module would discard local Git work, VPM preserves that checkout,
+continues with the remaining modules and reports failure.
 If the manifest is malformed, `v install` shows the parser error by default.
 For a parser error in a registered package, check the named package's `v.mod`
 and verify that the installed V version supports its fields before retrying.
@@ -40,8 +43,9 @@ widens direct requirements to the newest release and rewrites `v.mod`, and
 
 `v audit [module...]` matches installed module versions against a JSON advisory
 feed and prints one line per match. It exits 1 when at least one advisory
-matched and 0 when none did. With no module arguments every installed module is
-checked. `--advisories <path-or-url>` reads a local file or URL instead of the
+matched and 0 when none did. With no module arguments it considers all installed
+modules. It lists modules with unknown versions as unchecked.
+`--advisories <path-or-url>` reads a local file or URL instead of the
 configured registry's `/advisories.json` feed. An advisory's `affected` field
 uses the same semantic-version range syntax as `v install`.
 

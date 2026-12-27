@@ -6,6 +6,10 @@ Install a package from VPM with:
 v install ui
 ```
 
+Trailing slashes on repository URLs do not change the inferred module name.
+If installing a module would discard local Git work, VPM preserves that checkout,
+continues with the remaining modules and reports failure.
+
 When `v install` encounters a malformed project manifest, it prints the
 manifest path and the parser error without requiring `-v`.
 If a registered package has a `v.mod` that V cannot parse, VPM reports the error
@@ -171,8 +175,8 @@ retain their previous behavior.
 
 ## Auditing installed modules
 
-`v audit` matches installed module versions against a JSON advisory feed. It skips
-modules whose versions it cannot determine and prints one line per advisory match.
+`v audit` matches installed module versions against a JSON advisory feed. It lists
+modules with unknown versions as unchecked and prints one line per advisory match.
 It exits with status 1 if any advisory matches, the feed cannot be loaded or parsed,
 or a requested module is missing. Otherwise it exits with status 0.
 

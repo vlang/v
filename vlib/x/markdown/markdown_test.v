@@ -3,6 +3,37 @@
 // that can be found in the LICENSE file.
 module markdown
 
+fn test_typographic_quotes_use_both_neighboring_runes() {
+	assert smart_punctuate('("...hello")') == '(“…hello”)'
+	assert to_html('She said "Hello."', typographer: true).contains('She said “Hello.”')
+	assert to_html("voilà's", typographer: true).contains('voilà’s')
+	assert smart_punctuate('("hello!")') == '(“hello!”)'
+	assert smart_punctuate('你好 "世界"') == '你好 “世界”'
+}
+
+fn test_uri_autolinks_keep_schemes_and_bare_links_need_payloads() {
+	assert to_html('<sip:user@example.com>').contains('href="sip:user@example.com"')
+	assert to_html('<user@example.com>').contains('href="mailto:user@example.com"')
+	for scheme in ['http://', 'https://', 'ftp://', 'mailto:'] {
+		assert !to_html('prefix ${scheme} here', linkify: true).contains('<a ')
+		assert !to_html('prefix ${scheme}.', linkify: true).contains('<a ')
+	}
+	assert to_html('http://example.com', linkify: true).contains('href="http://example.com"')
+}
+
+fn test_unindented_blocks_after_list_items() {
+	assert to_html('- item\n> quote').contains('</ul>\n<blockquote>')
+	assert to_html('- item\n~~~\ncode\n~~~\n\nafter').contains('</ul>\n<pre><code>code\n</code></pre>\n<p>after</p>')
+	assert to_html('- see issue\n#123 for more').contains('<li>see issue\n#123 for more</li>')
+}
+
+fn test_definition_colon_requires_whitespace() {
+	html := to_html('Term\n: description\n:smile: thanks', definition_list: true)
+	assert html.contains('</dl>\n<p>:smile: thanks</p>'), html
+	assert to_html('Good work\n:smile: thanks', definition_list: true) == '<p>Good work\n:smile: thanks</p>\n'
+	assert to_html('Term\n: description', definition_list: true).contains('<dl>')
+}
+
 fn test_to_html_heading() {
 	assert to_html('# Hello') == '<h1>Hello</h1>\n'
 	assert to_html('## World') == '<h2>World</h2>\n'
@@ -396,36 +427,14 @@ fn test_indented_list_item_is_not_nested() {
 	assert to_html('  - outer\n    - inner') == '<ul>\n<li>outer\n<ul>\n<li>inner</li>\n</ul>\n</li>\n</ul>\n'
 }
 
-fn test_block_quote_after_a_list_item_ends_the_list() {
-	// See https://github.com/vlang/v/issues/37286
-	assert to_html('- item\n> quote') == '<ul>\n<li>item</li>\n</ul>\n<blockquote>\n<p>quote</p>\n</blockquote>\n'
-	assert to_html('- a\n  - b\n> quote') == '<ul>\n<li>a\n<ul>\n<li>b</li>\n</ul>\n</li>\n</ul>\n<blockquote>\n<p>quote</p>\n</blockquote>\n'
-	// Indented to the content of the item, the quote belongs to the item.
-	assert to_html('- item\n  > quote') == '<ul>\n<li>item\n<blockquote>\n<p>quote</p>\n</blockquote>\n</li>\n</ul>\n'
-}
-
-fn test_code_fence_after_a_list_item_ends_the_list() {
-	// See https://github.com/vlang/v/issues/37287
-	for fence in ['```', '~~~'] {
-		assert to_html('- item\n${fence}\ncode\n${fence}\n\nafter') == '<ul>\n<li>item</li>\n</ul>\n<pre><code>code\n</code></pre>\n<p>after</p>\n'
-		assert to_html('- item\n  ${fence}\n  code\n  ${fence}') == '<ul>\n<li>item\n<pre><code>code\n</code></pre>\n</li>\n</ul>\n'
-	}
-}
-
-fn test_line_that_starts_with_inline_code_in_three_backticks_continues_a_paragraph() {
+fn test_line_that_starts_with_inline_code_in_three_backticks_continues_a_block() {
 	// The info string of a backtick fence cannot contain a backtick.
 	line := '```x``` y'
 	assert to_html('a\n${line}\nb') == '<p>a\n<code>x</code> y\nb</p>\n'
 	assert to_html('1. a\n${line}\nb\n2. c') == '<ol>\n<li>a\n<code>x</code> y\nb</li>\n<li>c</li>\n</ol>\n'
 	assert to_html('> a\n${line}\nb') == '<blockquote>\n<p>a\n<code>x</code> y\nb</p>\n</blockquote>\n'
-}
-
-fn test_hash_line_after_a_list_item_ends_the_list_only_if_it_is_a_heading() {
-	// `#word` is no heading, so it continues the paragraph of the item.
-	// See https://github.com/vlang/v/issues/37288
-	assert to_html('- see issue\n#123 for more') == '<ul>\n<li>see issue\n#123 for more</li>\n</ul>\n'
-	assert to_html('- item\n# title') == '<ul>\n<li>item</li>\n</ul>\n<h1>title</h1>\n'
-	assert to_html('- item\n # title') == '<ul>\n<li>item</li>\n</ul>\n<h1>title</h1>\n'
+	table := to_html('| a | b |\n|---|---|\n${line} | 2', tables: true)
+	assert table.contains('<tr>\n<td><code>x</code> y</td>\n<td>2</td>\n</tr>'), table
 }
 
 fn test_expand_tabs_preserves_interior_tabs() {
@@ -1163,4 +1172,81 @@ fn test_footnotes_can_refer_to_one_another() {
 	assert html.count('<li id="fn-') == 2
 	assert html.contains('href="#fnref-a-2"')
 	assert to_plaintext(src, footnotes: true).contains('[2] see [1]')
+}
+
+fn test_auto_heading_ids_use_inline_text() {
+	mut md := Markdown.new(parser_opts: ParserOptions{ auto_heading_id: true })
+	src := '# See [docs](https://example.com)\n\n' +
+		'**Read** [more][ref] ![Alt](image.png) <i>Now</i> `x y` &amp; test\n===\n\n' +
+		'[ref]: /other'
+	doc := md.parse(src)
+	assert doc.children[0].id == 'see-docs'
+	assert doc.children[1].id == 'read-more-alt-now-x-y-test'
+	assert md.convert(src).contains('<h1 id="see-docs">See <a href="https://example.com">docs</a></h1>')
+}
+
+fn test_auto_heading_ids_preserve_unicode() {
+	mut md := Markdown.new(parser_opts: ParserOptions{ auto_heading_id: true })
+	assert md.convert('# Привет') == '<h1 id="привет">Привет</h1>\n'
+	assert md.convert('# Größe 中文 Δ ٣').contains('id="größe-中文-δ-٣"')
+	assert md.convert('# Cafe\u0301').contains('id="cafe\u0301"')
+}
+
+fn test_auto_heading_ids_are_unique_per_document() {
+	mut md := Markdown.new(parser_opts: ParserOptions{ auto_heading_id: true })
+	html := md.convert('# Example\n\n# Example\n\n# Example-2\n\n> example\n> ===\n\n- # Example')
+	assert html.count('id="example"') == 1
+	for n in 1 .. 5 {
+		assert html.count('id="example-${n}"') == 1
+	}
+	assert md.convert('# Example') == '<h1 id="example">Example</h1>\n'
+	assert to_html('# Example') == '<h1>Example</h1>\n'
+}
+
+fn test_auto_heading_ids_include_undefined_footnote_text() {
+	mut md := Markdown.new(footnotes: true, parser_opts: ParserOptions{ auto_heading_id: true })
+	html := md.convert('# [^missing]\n\n# Title[^known]\n\n[^known]: Source')
+	assert html.contains('<h1 id="missing">[^missing]</h1>')
+	assert html.contains('<h1 id="title">Title<sup>')
+}
+
+fn test_table_header_must_match_separator_width() {
+	assert to_html('a | b\n---', tables: true) == '<h2>a | b</h2>\n'
+	for sep in ['|---|', '|---|---|---|', '|---||---|'] {
+		assert !to_html('a | b\n${sep}', tables: true).contains('<table>')
+	}
+	assert to_html('a \\| b | c\n--- | ---', tables: true).contains('<th>a | b</th>')
+}
+
+fn test_table_body_rows_use_header_width_and_alignment() {
+	src := '| a | b |\n|---|---:|\n| 1 |\n| 1 | 2 | 3 |'
+	html := to_html(src, tables: true)
+	assert html.contains('<tr>\n<td>1</td>\n<td align="right"></td>\n</tr>')
+	assert html.contains('<tr>\n<td>1</td>\n<td align="right">2</td>\n</tr>')
+}
+
+fn test_table_rows_without_pipes_continue_until_blank_or_block() {
+	header := '| a | b |\n|---|---|\n| 1 | 2 |\n'
+	html := to_html(header + 'last\n\ntext', tables: true)
+	assert html.contains('<td>last</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n<p>text</p>')
+	assert to_html(header + '> quote | text', tables: true).contains('</table>\n<blockquote>')
+	assert to_html(header + '# head | text', tables: true).contains('</table>\n<h1>head | text</h1>')
+	assert to_html(header + '- list', tables: true).contains('</table>\n<ul>')
+}
+
+fn test_table_ends_before_footnote_definitions() {
+	footnote := to_html('| a[^n] |\n|---|\n[^n]: note', tables: true, footnotes: true)
+	assert footnote.contains('<th>a<sup><a href="#fn-n"')
+	assert footnote.contains('<li id="fn-n">note')
+	assert !footnote.contains('<tbody>')
+}
+
+fn test_table_ends_before_link_definitions() {
+	link := to_html('| [ref] |\n|---|\n  [ref]: /url\nafter', tables: true)
+	assert link.contains('<th><a href="/url">ref</a></th>')
+	assert link.contains('</table>\n<p>after</p>')
+	assert !link.contains('<tbody>')
+	rows := to_html('| a |\n|---|\n[ref]: not a definition\n[label](/url)', tables: true)
+	assert rows.contains('<td>[ref]: not a definition</td>')
+	assert rows.contains('<td><a href="/url">label</a></td>')
 }

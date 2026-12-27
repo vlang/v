@@ -14,6 +14,19 @@ fn testsuite_end() {
 	os.rmdir_all(parse_test_root) or {}
 }
 
+fn test_repository_names_ignore_trailing_slashes() {
+	for url in ['https://github.com/vlang/markdown/', 'https://github.com/vlang/markdown.git//'] {
+		publisher, name := get_ident_from_url(url)!
+		assert publisher == 'vlang'
+		assert name == 'markdown'
+	}
+	for path in ['./markdown/', 'file:///tmp/markdown.git/'] {
+		publisher, name := get_ident_from_url(path)!
+		assert publisher == ''
+		assert name == 'markdown'
+	}
+}
+
 fn tmp_path_error(relative_path string) string {
 	get_tmp_path(parse_tmp_path, relative_path) or { return err.msg() }
 	return ''

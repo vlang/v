@@ -358,14 +358,14 @@ fn get_ident_from_url(raw_url string) !(string, string) {
 	if os.is_abs_path(raw_url) || raw_url.starts_with('./') || raw_url.starts_with('../')
 		|| raw_url.starts_with('~/') || raw_url.starts_with('.\\') || raw_url.starts_with('..\\')
 		|| raw_url.starts_with('file://') {
-		normalized := raw_url.trim_string_left('file://').replace('\\', '/').trim_left('/')
+		normalized := raw_url.trim_string_left('file://').replace('\\', '/').trim('/')
 		_, name := normalized.rsplit_once('/') or {
 			return '', normalized.trim_string_right('.git')
 		}
 		return '', name.trim_string_right('.git')
 	}
 	url := urllib.parse(raw_url) or { return error('failed to parse module URL `${raw_url}`.') }
-	normalized_path := url.path.trim_left('/').trim_space()
+	normalized_path := url.path.trim_space().trim('/')
 	publisher, mut name := normalized_path.rsplit_once('/') or {
 		if settings.vcs == .hg && raw_url.count(':') > 1 {
 			verbose_println_more(@FILE_LINE, @FN, 'ok, publisher: "", name: "test_module"')
