@@ -59,3 +59,10 @@ fn test_log_factorial_large_square() {
 fn test_log_factorial_above_i32_range() {
 	assert math.abs(math.log_factorial(3e9) - 62465634388.67344) < 1e-4
 }
+
+fn test_log_factorial_near_f64_limit() {
+	n := 2.557e305
+	got := math.log_factorial(n)
+	assert math.is_finite(got)
+	assert math.abs(got / math.log_gamma(n + 1) - 1) < 1e-14
+}

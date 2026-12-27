@@ -20,8 +20,9 @@ pub fn log_factorial(n f64) f64 {
 	if n < 0 {
 		return -max_f64
 	}
-	// If n < N then return ln(n!).
-	if !is_finite(n) || n != trunc(n) {
+	// From 2^58, log_gamma computes x * (log(x) - 1) without forming
+	// x * log(x), which can overflow before the subtraction.
+	if n >= f64(u64(1) << 58) || n != trunc(n) {
 		return log_gamma(n + 1)
 	} else if n < log_factorials_table.len {
 		return log_factorials_table[int(n)]
