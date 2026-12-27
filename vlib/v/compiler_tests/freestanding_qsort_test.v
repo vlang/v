@@ -1,3 +1,4 @@
+import arrays
 import os
 
 const vexe = os.getenv_opt('VEXE') or { @VEXE }
@@ -90,17 +91,24 @@ fn test_bare_qsort_is_shared_and_calls_a_c_comparator() ! {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, qsort_program)!
-	for target in ['macos', 'freebsd', 'netbsd', 'dragonfly', 'solaris'] {
-		output := os.join_path(root, '${target}.c')
-		built := os.exec([vexe, '-os', target, '-arch', 'amd64', '-freestanding', '-gc', 'none',
-			'-o', output, source])
-		assert built.exit_code == 0, '${target}: ${built.output}'
-		generated := os.read_file(output)!
-		assert qsort_c_function(generated, 'qsort').contains('__qsort('), target
-		assert qsort_c_function(generated, '__qsort').contains('bare_qsort('), target
-		sort := qsort_c_function(generated, 'bare_qsort')
-		callback := sort.all_before(' compare = ').all_after_last('\n').trim_space()
-		assert generated.contains('typedef i32 (*${callback})(void*, void*);'), '${target}: ${sort}'
+	targets := ['macos', 'freebsd', 'netbsd', 'dragonfly', 'solaris']
+	for batch in arrays.chunk(targets, 3) {
+		outputs := batch.map(os.join_path(root, it + '.c'))
+		mut jobs := []thread os.Result{}
+		for i, target in batch {
+			jobs << spawn os.exec([vexe, '-os', target, '-arch', 'amd64', '-freestanding', '-gc',
+				'none', '-o', outputs[i], source])
+		}
+		for i, built in jobs.wait() {
+			target := batch[i]
+			assert built.exit_code == 0, '${target}: ${built.output}'
+			generated := os.read_file(outputs[i])!
+			assert qsort_c_function(generated, 'qsort').contains('__qsort('), target
+			assert qsort_c_function(generated, '__qsort').contains('bare_qsort('), target
+			sort := qsort_c_function(generated, 'bare_qsort')
+			callback := sort.all_before(' compare = ').all_after_last('\n').trim_space()
+			assert generated.contains('typedef i32 (*${callback})(void*, void*);'), '${target}: ${sort}'
+		}
 	}
 }
 
