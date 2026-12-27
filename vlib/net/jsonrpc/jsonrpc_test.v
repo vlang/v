@@ -348,3 +348,20 @@ fn test_framed_rpc_messages() ! {
 		assert client.batch([new_request('get', item, '1')])![0].decode_result[KVItem]()! == item
 	}
 }
+
+fn test_rejected_headers_do_not_repeat() ! {
+	item := KVItem{ key: 'k', value: 'v' }
+	request := '  ' + new_request('get', item, '1').encode()
+	input := 'Content-Length: no\r\n\r\nContent-Type: json\r\n\r\nContent-Length: ${request.len}\r\n\r\n${request}'
+	mut stream := &ChunkStream{ input: input.bytes(), chunk: 4096 }
+	mut server := new_server(stream: stream, handler: handle_test)
+	for reason in ['invalid', 'missing'] {
+		server.respond() or {
+			assert err.msg().contains(reason)
+			continue
+		}
+		assert false
+	}
+	server.respond()!
+	assert decode_response(stream.output.bytestr())!.decode_result[KVItem]()! == item
+}
