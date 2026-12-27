@@ -127,6 +127,12 @@ pub fn run(args []string) {
 		}
 		// after upgrade, tls_conn owns ssl; tcp_conn still owns socket but we won't use it
 		defer { tls_conn.shutdown() or {} }
+		hello := read_line_ssl(mut tls_conn)
+		if !hello.bytestr().starts_with('EHLO ') {
+			record(result_path, 'ERROR: expected EHLO after STARTTLS')
+			return
+		}
+		tls_conn.write_string('250-localhost\r\n250 OK\r\n') or { return }
 		auth := read_line_ssl(mut tls_conn)
 		if auth.len == 0 {
 			record(result_path, 'NO_AUTH')
