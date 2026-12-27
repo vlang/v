@@ -338,14 +338,14 @@ pub fn (a []Any) to_toml() string {
 // quoted keys are supported as `a."b.c"` or `a.'b.c'`.
 // Arrays can be queried with `a[0].b[1].[2]`.
 pub fn (a Any) value(key string) Any {
-	key_split := parse_dotted_key(key) or { return null }
+	key_split := parse_key_parts(key) or { return null }
 	return a.value_(a, key_split)
 }
 
 // value_opt queries a value from the current element's tree. Returns an error
 // if the key is not valid or there is no value for the key.
 pub fn (a Any) value_opt(key string) !Any {
-	key_split := parse_dotted_key(key) or { return error('invalid dotted key') }
+	key_split := parse_key_parts(key) or { return error('invalid dotted key') }
 	x := a.value_(a, key_split)
 	if x is Null {
 		return error('no value for key')
@@ -354,7 +354,7 @@ pub fn (a Any) value_opt(key string) !Any {
 }
 
 // value_ returns the `Any` value found at `key`.
-fn (a Any) value_(value Any, key []string) Any {
+fn (a Any) value_(value Any, key []KeyPart) Any {
 	if key.len == 0 {
 		return null
 	}
