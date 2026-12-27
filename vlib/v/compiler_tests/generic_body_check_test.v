@@ -20,34 +20,6 @@ fn testsuite_end() {
 	os.rmdir_all(work_dir) or {}
 }
 
-fn check_form(name string, source string) []string {
-	dir := os.join_path(work_dir, name)
-	os.mkdir_all(dir) or { panic(err) }
-	os.write_file(os.join_path(dir, 'main.v'), source) or { panic(err) }
-	res := cmdexec.run_in(@VEXE, ['-check', '-nocolor', '.'], dir)
-	return res.output.split_into_lines().filter(it.starts_with('main.v:')
-		&& (it.contains(': error: ') || it.contains(': warning: ')))
-}
-
-// check_fixture_form keeps fixture-mode deferral of constrained bodies while checking visibility.
-fn check_fixture_form(name string, source string) []string {
-	dir := os.join_path(work_dir, name)
-	os.mkdir_all(dir) or { panic(err) }
-	os.write_file(os.join_path(dir, 'main.v'), source) or { panic(err) }
-	res := cmdexec.run_in(@VEXE, ['-checker-fixture', '-check', '-nocolor', '.'], dir)
-	return res.output.split_into_lines().filter(it.starts_with('main.v:')
-		&& (it.contains(': error: ') || it.contains(': warning: ')))
-}
-
-fn build_form(name string, source string) []string {
-	dir := os.join_path(work_dir, name)
-	os.mkdir_all(dir) or { panic(err) }
-	os.write_file(os.join_path(dir, 'main.v'), source) or { panic(err) }
-	res := cmdexec.run_in(@VEXE, ['-nocolor', '-o', 'prog', '.'], dir)
-	return res.output.split_into_lines().filter(it.starts_with('main.v:')
-		&& it.contains(': error: '))
-}
-
 fn assert_body_method_diagnostics(name string, form method_form.MethodForm, functions []string, methods []string) {
 	difference := form.differences(functions.map(it.all_after('main.v:')), methods.map(it.all_after('main.v:')))
 	assert difference == '', 'the method form of ${name}: ${difference}'
@@ -83,10 +55,10 @@ fn main() {
 }
 '
 	form := method_form.of(source) or { panic('missing method form for build') }
-	diagnostics := check_body_batch('build_forms', {
+	diagnostics := run_body_batch('build_forms', {
 		'build':         source
 		'build_methods': form.source
-	}, '', ['-o', 'prog'])
+	}, '', ['-o', 'prog']).diagnostics()
 	errors := diagnostics['build']
 	assert errors.len == 2, errors.str()
 	assert errors[0].starts_with('main.v:7:6: error: cannot assign to `e`: expected `int`, not `f64`: when `T` is `f64`, in its constraint `Number`'), errors[0]
@@ -100,14 +72,18 @@ struct GenericBodyDiagnosticCase {
 	prefixes []string
 }
 
-fn check_body_batch(name string, sources map[string]string, main_fixture string, flags []string) map[string][]string {
+struct BodyBatch {
+	name   string
+	labels []string
+	result os.Result
+}
+
+fn run_body_batch(name string, sources map[string]string, main_fixture string, flags []string) BodyBatch {
 	dir := os.join_path(work_dir, name)
 	os.mkdir_all(dir) or { panic(err) }
 	mut imports := []string{cap: sources.len}
 	mut calls := []string{cap: sources.len}
-	mut diagnostics := map[string][]string{}
 	for label, source in sources {
-		diagnostics[label] = []
 		if label == main_fixture {
 			// The unused constrained bodies need main-module resolution.
 			entry := 'exercise_${label}'
@@ -128,8 +104,18 @@ fn check_body_batch(name string, sources map[string]string, main_fixture string,
 		panic(err)
 	}
 	res := cmdexec.run_in(@VEXE, ['-nocolor', '-message-limit', '100', ...flags, '.'], dir)
+	return BodyBatch{name, sources.keys(), res}
+}
+
+// Keep assertions on the test thread when batches run concurrently.
+fn (batch BodyBatch) diagnostics() map[string][]string {
+	res := batch.result
 	assert res.exit_code != 0, res.output
 	assert !res.output.contains('C compilation error'), res.output
+	mut diagnostics := map[string][]string{}
+	for label in batch.labels {
+		diagnostics[label] = []
+	}
 	for line in res.output.split_into_lines() {
 		if !line.contains(': error: ') && !line.contains(': warning: ') {
 			continue
@@ -143,7 +129,7 @@ fn check_body_batch(name string, sources map[string]string, main_fixture string,
 		assert label in diagnostics, line
 		// Normalize the fixture path while preserving line and column.
 		diagnostics[label] << 'main.v:' + line.all_after('${file}:').replace_each([
-			'${name}.${label}.',
+			'${batch.name}.${label}.',
 			'',
 			'${label}.',
 			'',
@@ -545,7 +531,6 @@ fn main() {
 	sources['unused_bodies'] = generic_unused_bodies_source
 	sources['branches'] = generic_branch_budget_source
 	sources['untested'] = generic_untested_parameter_source
-	function_errors := check_body_batch('body_functions', sources, 'unused_bodies', ['-check'])
 
 	mut forms := map[string]method_form.MethodForm{}
 	mut method_sources := map[string]string{}
@@ -554,7 +539,11 @@ fn main() {
 		forms[name] = form
 		method_sources[name] = form.source
 	}
-	method_errors := check_body_batch('body_methods', method_sources, 'unused_bodies', ['-check'])
+	// Each unused_bodies fixture needs its own main module.
+	functions := spawn run_body_batch('body_functions', sources, 'unused_bodies', ['-check'])
+	methods := run_body_batch('body_methods', method_sources, 'unused_bodies', ['-check'])
+	function_errors := functions.wait().diagnostics()
+	method_errors := methods.diagnostics()
 	for case in cases {
 		errors := function_errors[case.name]
 		assert errors.len == case.prefixes.len, '${case.name}: ${errors}'
@@ -795,12 +784,17 @@ fn main() {
 	through(mut s)
 }
 '
-	for name, run in {
-		'private':         check_form
-		'private_build':   build_form
-		'private_fixture': check_fixture_form
-	} {
-		path := os.join_path(work_dir, name, 'privlib')
+	// Fixture mode defers constrained bodies but still checks visibility.
+	modes := {
+		'private':         ['-check', '-nocolor']
+		'private_build':   ['-nocolor', '-o', 'prog']
+		'private_fixture': ['-checker-fixture', '-check', '-nocolor']
+	}
+	names := modes.keys()
+	mut jobs := []thread os.Result{}
+	for name in names {
+		dir := os.join_path(work_dir, name)
+		path := os.join_path(dir, 'privlib')
 		os.mkdir_all(path) or { panic(err) }
 		os.write_file(os.join_path(path, 'privlib.v'), 'module privlib
 
@@ -820,7 +814,14 @@ fn (s S) private_method() int {
 ') or {
 			panic(err)
 		}
-		errors := run(name, source)
+		os.write_file(os.join_path(dir, 'main.v'), source) or { panic(err) }
+		jobs << spawn cmdexec.run_in(@VEXE, [...modes[name], '.'], dir)
+	}
+	for i, result in jobs.wait() {
+		name := names[i]
+		check_warnings := '-check' in modes[name]
+		errors := result.output.split_into_lines().filter(it.starts_with('main.v:')
+			&& (it.contains(': error: ') || (check_warnings && it.contains(': warning: '))))
 		assert errors == [
 			'main.v:6:4: error: field `${name}.privlib.S.secret` is not public',
 			'main.v:11:20: error: function `${name}.privlib.private_fn` is private',
@@ -887,7 +888,7 @@ fn test_generic_body_instance_diagnostics() {
 		forms[name] = form
 		fixtures['${name}_methods'] = form.source
 	}
-	diagnostics := check_body_batch('instance_checks', fixtures, '', ['-check'])
+	diagnostics := run_body_batch('instance_checks', fixtures, '', ['-check']).diagnostics()
 	for name, form in forms {
 		assert_body_method_diagnostics(name, form, diagnostics[name], diagnostics['${name}_methods'])
 	}
