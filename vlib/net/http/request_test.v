@@ -455,3 +455,13 @@ fn test_prepare_uses_fetch_config_timeouts() {
 fn test_get_does_not_wait_for_timeout_when_chunked_body_is_complete() {
 	assert_get_does_not_wait_for_timeout('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n2\r\nok\r\n0\r\n\r\n')!
 }
+
+fn test_multipart_quoted_disposition_parameters() {
+	field := r'Content-Disposition: form-data; name="a;\"b"'
+	file := r'Content-Disposition: form-data; name="f;x"; filename="a;b\"c\\d.txt"'
+	body := '--B\r\n${field}\r\n\r\nv\r\n--B\r\n${file}\r\nContent-Type: text/plain\r\n\r\ndata\r\n--B--\r\n'
+	form, files := http.parse_multipart_form(body, 'B')
+	assert form['a;"b'] == 'v'
+	assert files['f;x'][0].filename == r'a;b"c\d.txt'
+	assert files['f;x'][0].data == 'data'
+}
