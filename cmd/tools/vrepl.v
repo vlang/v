@@ -617,12 +617,13 @@ fn (mut r Repl) read_input_calls(line string) ?string {
 	mut result := ''
 	mut copied := 0
 	mut quote := u8(0)
+	mut raw := false
 	mut start := 0
 	mut depth := 0
 	for i := 0; i < line.len; i++ {
 		ch := line[i]
 		if quote != 0 {
-			if ch == `\\` {
+			if !raw && ch == `\\` {
 				i++
 			} else if ch == quote {
 				quote = 0
@@ -630,8 +631,12 @@ fn (mut r Repl) read_input_calls(line string) ?string {
 			continue
 		}
 		if ch in [`'`, `"`, `\``] {
+			raw = i > 0 && line[i - 1] == `r` && (i == 1 || !is_repl_ident_char(line[i - 2]))
 			quote = ch
 			continue
+		}
+		if ch == `/` && line[i..].starts_with('//') {
+			break
 		}
 		if depth == 0 {
 			if ch == `o` && (i == 0 || (!is_repl_ident_char(line[i - 1]) && line[i - 1] != `.`))
@@ -645,7 +650,12 @@ fn (mut r Repl) read_input_calls(line string) ?string {
 		} else if ch == `)` {
 			depth--
 			if depth == 0 {
-				prompt := line[start + 'os.input('.len..i].trim_space().trim('\'"')
+				arg := line[start + 'os.input('.len..i].trim_space()
+				prompt := if arg.starts_with("r'") || arg.starts_with('r"') {
+					arg[2..arg.len - 1]
+				} else {
+					arg.trim('\'"')
+				}
 				answer := r.get_one_line(prompt)?
 				result += line[copied..start] + repl_string_literal(answer.trim_right('\r\n'))
 				copied = i + 1
