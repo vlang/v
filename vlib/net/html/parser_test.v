@@ -703,3 +703,21 @@ fn test_plain_text_stream_ending_in_less_than() {
 		}
 	}
 }
+
+fn test_cdata_across_chunks() {
+	input := '<svg>a<![CDATA[x>y<g>]]>b<![CDATA[]]><path/></svg>'
+	for boundary in 1 .. input.len {
+		mut parser := Parser{}
+		parser.split_parse(input[..boundary])
+		parser.split_parse(input[boundary..])
+		parser.finalize()
+		doc := parser.get_dom()
+		assert doc.get_tags().filter(!it.is_synthetic_text()).map(it.name) == ['svg', 'path']
+		assert doc.get_root().text() == 'ax>y<g>b', 'boundary ${boundary}'
+	}
+	svg := parse('<svg><![CDATA[x>y]]></svg>')
+	assert svg.get_tags().map(it.name) == ['svg']
+	assert svg.get_root().text() == 'x>y'
+	assert parse('<svg><[CDATA[x>y]]></svg>').get_root().text() == '<[CDATA[x>y]]>'
+	assert parse('<script><![CDATA[x>y]]></script>').get_root().text() == '<![CDATA[x>y]]>'
+}
