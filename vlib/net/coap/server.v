@@ -196,9 +196,48 @@ pub fn (mut s Server) serve() ! {
 	}
 }
 
-// process runs one request through Block1 reassembly, observe registration,
-// the handler and Block2 slicing.
-fn (mut s Server) process(request Message, addr net.Addr) Message {
+// process applies Observe to the final response, including block-wise errors.
+fn (mut s Server) process(req Message, addr net.Addr) Message {
+	// Cancel immediately, but wait for the final response before registering.
+	mut register := false
+	if opt := req.option(opt_observe) {
+		value := option_uint(opt)
+		register = value == 0 && req.code == code_get
+		if value == 1 {
+			s.mu.lock()
+			s.observers.delete('${addr.str()}#${req.token.bytestr()}')
+			s.mu.unlock()
+		}
+	}
+	mut out := s.process_blocks(req, addr)
+	// A Block1 Continue is an intermediate response, not a completed registration.
+	if register && out.code != code_continue {
+		path := req.uri_path()
+		key := '${addr.str()}#${req.token.bytestr()}'
+		s.mu.lock()
+		if code_class(out.code) == 2 && s.observables[path] {
+			mut reg := s.observers[key] or {
+				ObserveRegistration{
+					addr:  addr
+					token: req.token.clone()
+				}
+			}
+			reg.path = path
+			s.observers[key] = reg
+			out.set_option(uint_option(opt_observe, reg.seq))
+		} else {
+			out.remove_option(opt_observe)
+			if code_class(out.code) != 2 && s.observers[key].path == path {
+				s.observers.delete(key)
+			}
+		}
+		s.mu.unlock()
+	}
+	return out
+}
+
+// process_blocks handles Block1 reassembly, the handler and Block2 slicing.
+fn (mut s Server) process_blocks(request Message, addr net.Addr) Message {
 	mut req := request
 	req_block2 := req.block(opt_block2)
 	if b := req_block2 {
@@ -249,17 +288,6 @@ fn (mut s Server) process(request Message, addr net.Addr) Message {
 		req.payload = state.payload
 		s.block1.delete(key)
 		req.remove_option(opt_block1)
-	}
-	// Cancel immediately, but wait for the final response before registering.
-	mut register := false
-	if opt := req.option(opt_observe) {
-		value := option_uint(opt)
-		register = value == 0 && req.code == code_get
-		if value == 1 {
-			s.mu.lock()
-			s.observers.delete('${addr.str()}#${req.token.bytestr()}')
-			s.mu.unlock()
-		}
 	}
 	// Block2: a follow-up block request is served from the cached response,
 	// so a handler with side effects runs once per transfer.
@@ -313,28 +341,6 @@ fn (mut s Server) process(request Message, addr net.Addr) Message {
 			}.option(opt_block2))
 			out.set_option(uint_option(opt_size2, u32(reply.payload.len)))
 		}
-	}
-	if register {
-		path := req.uri_path()
-		key := '${addr.str()}#${req.token.bytestr()}'
-		s.mu.lock()
-		if code_class(out.code) == 2 && s.observables[path] {
-			mut reg := s.observers[key] or {
-				ObserveRegistration{
-					addr:  addr
-					token: req.token.clone()
-				}
-			}
-			reg.path = path
-			s.observers[key] = reg
-			out.set_option(uint_option(opt_observe, reg.seq))
-		} else {
-			out.remove_option(opt_observe)
-			if code_class(out.code) != 2 && s.observers[key].path == path {
-				s.observers.delete(key)
-			}
-		}
-		s.mu.unlock()
 	}
 	return out
 }

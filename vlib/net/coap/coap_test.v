@@ -686,3 +686,29 @@ fn test_failed_observe_refresh_removes_matching_registration() ! {
 	assert reply.option(opt_observe) == none
 	assert server.observer_count('/temp') == 0
 }
+
+fn test_block_errors_remove_only_the_failed_observe_refresh() ! {
+	mut server := new_server('127.0.0.1:0', observe_handler)!
+	defer { server.stop() }
+	server.set_observable('/temp')
+	addr := server.local_addr()!
+	mut req := Message{
+		code:    code_get
+		options: uri_path_options('/temp')
+		token:   [u8(9)]
+	}
+	req.set_option(uint_option(opt_observe, 0))
+	assert server.process(req, addr).code == code_content
+	req.token = [u8(10)]
+	for opt in [Block{ num: 1, szx: 0 }.option(opt_block2), Block{ more: true }.option(opt_block2),
+		Block{ more: true }.option(opt_block1)] {
+		assert server.process(req, addr).code == code_content
+		assert server.observer_count('/temp') == 2
+		mut refresh := req
+		refresh.set_option(opt)
+		reply := server.process(refresh, addr)
+		assert reply.code == code_bad_option
+		assert reply.option(opt_observe) == none
+		assert server.observer_count('/temp') == 1
+	}
+}
