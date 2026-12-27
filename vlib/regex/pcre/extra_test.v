@@ -162,3 +162,24 @@ fn test_dot_rejects_invalid_utf8_without_consuming_a_rune() ! {
 		assert m.text == 'abc'
 	}
 }
+
+fn test_long_greedy_single_rune_repeats() ! {
+	text := 'a'.repeat(3000)
+	for pattern in [r'.*', r'\w+', r'a*', r'[a-z]+'] {
+		re := pcre.compile(pattern)!
+		m := re.find(text) or { return error('no match for ${pattern}') }
+		assert m.text.len == text.len
+		checked, matched := re.fullmatch_checked(text)!
+		assert matched
+		assert checked.text == text
+	}
+	// The first failed rune ends the repeat and preserves earlier captures.
+	mixed := 'aé猫😀'.repeat(750)
+	re := pcre.compile(r'(prefix):.*')!
+	m, matched := re.find_checked('prefix:' + mixed + '\nrest')!
+	assert matched
+	assert m.text == 'prefix:' + mixed
+	assert m.groups == ['prefix']
+	lazy := pcre.compile(r'.*?')!
+	assert lazy.find(text)?.text == ''
+}

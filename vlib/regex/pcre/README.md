@@ -106,6 +106,9 @@ fn (r Regex) replace(text string, repl string) string
 ### `max_stack_depth` (configuration field) and checked matching
 Controls the maximum backtracking depth for the VM.
 Each frame saves the position and instruction pointer plus two integers per capture.
+A greedy unbounded repeat of a literal character, dot or character class immediately
+before the match instruction uses one frame for the entire run. For example, `.*`
+and `\w+` can match long lines without pushing a frame per character.
 Unbounded repetitions stop after an empty iteration. The VM reserves extra space for
 their saved positions so they do not reduce the number of available frames.
 Default is `2048`. Increase this value if complex patterns return `none` prematurely due to
