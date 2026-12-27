@@ -41,7 +41,7 @@ fn (node XMLNode) validate(elements map[string]DTDElement) !XMLNode {
 
 // validate checks the document is well-formed and valid. It returns a new
 // document when validation is successful. Entities are decoded during parsing.
-// Predefined entities may be declared with their standard replacement characters.
+// The first declaration of each entity wins. Predefined entities may be declared with their standard replacement characters.
 pub fn (doc XMLDocument) validate() !XMLDocument {
 	// The document is well-formed because we were able to parse it properly.
 	match doc.doctype.dtd {
@@ -63,7 +63,7 @@ pub fn (doc XMLDocument) validate() !XMLDocument {
 					DTDEntity {
 						name := item.name
 						if name in entities {
-							return error('Duplicate entity definition for ${name}')
+							continue
 						}
 						if name in default_entities {
 							value := decode_entity_value(item.value)!
