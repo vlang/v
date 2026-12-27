@@ -1,10 +1,14 @@
 Compile shaders in sokol's annotated GLSL format
 
 Usage:
-  v shader [options] [DIRECTORY / FILE]
+  v shader [options] PATH [PATH]...
 
 Compile shaders in sokol's annotated GLSL format to C headers for use with
 sokol based apps. Sokol based apps include all apps using V's gg module.
+
+Pass a .glsl file to compile only that shader, or a directory to compile all
+.glsl files below it recursively. Each header is written beside its source.
+A missing input path causes the command to exit with status 1 before compilation.
 
 Examples:
   v shader .
