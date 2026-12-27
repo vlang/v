@@ -1876,9 +1876,17 @@ checks the divisor after conversion. For an `f32` parameter `x`, the divisor in
 A named decimal constant can also take the precision of its `f32` operand. With
 `const tenth = 0.1`, `const wide = f64(0.1)` and `x := f32(0.1)`, the verifier proves
 both `x == tenth` and `x != wide`. It follows plain aliases and looks up imported
-constants in their declaring module. Some computed initializers that refer to other
-constants and nested operations such as `x + tenth == 0.2` remain conservative.
-Use an explicit cast to specify where to round.
+constants in their declaring module.
+
+Where you compute a constant can affect rounding on the C backend. With
+`const derived = tenth + 0.0`, the comparison `x == derived` uses `f64` and is false.
+Writing `x == (tenth + 0.0)` directly rounds the sum to `f32` and is true. The same
+distinction matters for division. Given `const tiny = 1.0e-50` and `const small = -tiny`,
+`x / small` uses a nonzero divisor, while `x / -tiny` divides by negative zero.
+The verifier checks the divisor even when it cannot determine how the quotient
+will round on storage. Arithmetic results involving computed constants and nested
+operations such as `x + tenth == 0.2` can remain unknown. Use an explicit cast to
+specify where to round.
 
 Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can fail for a
 floating-point parameter. Counterexamples include the input bit pattern. Division must exclude both

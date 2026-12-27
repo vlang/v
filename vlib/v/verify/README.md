@@ -20,7 +20,8 @@ operators and report counterexamples with the original input bits. In arithmetic
 comparisons with an `f32`, an untyped decimal expression rounds to `f32` while an `f64`
 variable widens the operation. The verifier follows named decimal constants and plain
 aliases, including imported constants, and distinguishes explicit `f64` initializers.
-Division checks account for rounding to zero.
+Comparisons and divisor checks also account for computed constants such as
+`const derived = tenth + 0.0` that keep their `f64` precision on the C backend.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,

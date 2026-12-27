@@ -112,44 +112,81 @@ fn (g &Generator) is_declared_local(id flat.NodeId, state &State) bool {
 	}
 }
 
-// Resolve a named operand in its declaring module. Follow plain aliases,
-// but leave computed initializers that themselves name constants unknown.
-fn (g &Generator) named_float_precision(node &flat.Node, state &State, depth int) Scalar {
+// A computed constant can be evaluated in f64 but yield an f32 local
+// after arithmetic. Its evaluation precision alone cannot type the result.
+enum FloatPrecision {
+	unknown
+	narrow
+	wide
+	computed
+}
+
+// transform_const_decl leaves a bare alias alone, but transform_ident_expr
+// qualifies references inside arithmetic, signs and parentheses. The C
+// backend's untyped_literal_const_key rejects qualified names in initializers.
+fn (g &Generator) qualified_float_initializer(id flat.NodeId, module_name string) bool {
+	node := g.a.node(id)
+	return match node.kind {
+		.ident { module_name != 'builtin' && node.value in g.module_constants[module_name] }
+		.selector {
+			node.children_count == 1 && g.a.child_node(node, 0).kind == .ident
+				&& g.a.child_node(node, 0).value in g.file_imports[g.node_source_file(node)]
+		}
+		.paren, .prefix, .infix {
+			g.a.children_of(node).any(g.qualified_float_initializer(it, module_name))
+		}
+		else { false }
+	}
+}
+
+// Resolve a named operand in its declaring module and follow plain aliases.
+fn (g &Generator) named_float_precision(node &flat.Node, state &State, depth int) FloatPrecision {
 	file := g.node_source_file(node)
 	mut module_name := g.modules[file]
 	if node.kind == .selector {
-		if node.children_count != 1 { return .opaque }
+		if node.children_count != 1 { return .unknown }
 		owner := g.a.child_node(node, 0)
-		if owner.kind != .ident || owner.value in state.bindings { return .opaque }
-		module_name = g.file_imports[file][owner.value] or { return .opaque }
+		if owner.kind != .ident || owner.value in state.bindings { return .unknown }
+		module_name = g.file_imports[file][owner.value] or { return .unknown }
 	} else if node.value in state.bindings {
-		return .opaque
+		return .unknown
 	}
 	mut name := node.value
 	// Match the C backend's 16-level limit for literal expressions.
 	for level in depth + 1 .. 17 {
-		id := g.module_constants[module_name][name] or { return .opaque }
-		if int(id) < 0 || int(id) >= g.a.nodes.len { return .opaque }
+		id := g.module_constants[module_name][name] or { return .unknown }
+		if int(id) < 0 || int(id) >= g.a.nodes.len { return .unknown }
 		value := g.a.node(id)
 		if value.kind == .ident {
 			name = value.value
 			continue
 		}
-		if value.kind == .cast_expr && value.value_text() == 'f64' { return .float64 }
-		if g.numeric_literal_type(id) == .opaque { return .opaque }
-		return if g.untyped_float_operand(id, level) { Scalar.float32 } else { Scalar.float64 }
+		if value.kind == .cast_expr && value.value_text() == 'f64' { return .wide }
+		if g.numeric_literal_type(id) == .opaque {
+			if g.qualified_float_initializer(id, module_name) { return .computed }
+			return .unknown
+		}
+		return if g.untyped_float_operand(id, level) {
+			FloatPrecision.narrow
+		} else {
+			FloatPrecision.wide
+		}
 	}
-	return .opaque
+	return .unknown
 }
 
 // An untyped decimal expression rounds as a whole beside an f32. A
 // declared f64 instead widens the operation.
-fn (g &Generator) mixed_float_precision(wide flat.NodeId, state &State, depth int) Scalar {
-	if depth > 16 { return .opaque }
+fn (g &Generator) mixed_float_precision(wide flat.NodeId, state &State, depth int) FloatPrecision {
+	if depth > 16 { return .unknown }
 	if g.numeric_literal_type(wide) in [.integer, .float64] {
-		return if g.untyped_float_operand(wide, depth) { Scalar.float32 } else { Scalar.float64 }
+		return if g.untyped_float_operand(wide, depth) {
+			FloatPrecision.narrow
+		} else {
+			FloatPrecision.wide
+		}
 	}
-	if g.is_declared_float(wide, state) { return .float64 }
+	if g.is_declared_float(wide, state) { return .wide }
 	node := g.a.node(wide)
 	match node.kind {
 		.ident, .selector { return g.named_float_precision(node, state, depth) }
@@ -163,11 +200,14 @@ fn (g &Generator) mixed_float_precision(wide flat.NodeId, state &State, depth in
 				left := g.mixed_float_precision(g.a.child(node, 0), state, depth + 1)
 				right := g.mixed_float_precision(g.a.child(node, 1), state, depth + 1)
 				if left == right { return left }
+				if left in [.narrow, .computed] && right in [.narrow, .computed] {
+					return .computed
+				}
 			}
 		}
 		else {}
 	}
-	return .opaque
+	return .unknown
 }
 
 // V can use a wider comparison for an intermediate such as x + decimal
@@ -200,10 +240,17 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value,
 		&& op in [.plus, .minus, .mul, .div, .eq, .ne, .lt, .le, .gt, .ge] {
 		wide := if left.typ == .float64 { 0 } else { 1 }
 		precision := g.mixed_float_precision(g.a.child(node, wide), state, 0)
-		if precision == .float64 || (precision == .float32
-			&& !g.mixed_float_intermediate(g.a.child(node, 1 - wide), state, false)) {
-			left = g.coerce(node, left, precision, false)!
-			right = g.coerce(node, right, precision, false)!
+		if precision == .wide || (precision == .computed && op in [.eq, .ne, .lt, .le, .gt, .ge]) {
+			left = g.coerce(node, left, .float64, false)!
+			right = g.coerce(node, right, .float64, false)!
+		} else if precision == .narrow
+			&& !g.mixed_float_intermediate(g.a.child(node, 1 - wide), state, false) {
+			left = g.coerce(node, left, .float32, false)!
+			right = g.coerce(node, right, .float32, false)!
+		} else if precision == .computed && op == .div && !g.in_contract {
+			// Check the actual divisor before any rounding of the quotient.
+			g.safety(node, 'floating-point divisor is nonzero', '(not (fp.isZero ${right.term}))', mut state)
+			return Value{ typ: .opaque }
 		}
 	}
 	if left.typ != right.typ && (left.typ == .opaque || right.typ == .opaque) && !g.in_contract {
