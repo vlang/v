@@ -4,6 +4,9 @@
 so you can listen on a port, connect to remote TCP/UDP services, and
 communicate with them.
 
+`dial_tcp_with_deadline` shares one deadline across TCP connection attempts.
+Synchronous host name resolution may still take longer than the deadline.
+
 Blocking TCP reads on POSIX sockets use `SO_RCVTIMEO` to enforce the configured
 read timeout directly in `recv`, avoiding a readiness poll before each read.
 `set_read_timeout` updates this socket timeout; `no_timeout` and `infinite_timeout`
