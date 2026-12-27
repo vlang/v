@@ -1,0 +1,49 @@
+import os
+
+const repl_dir = os.join_path(os.vtmp_dir(), 'vrepl_cd_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir_all(os.join_path(repl_dir, 'my folder'))!
+}
+
+fn testsuite_end() {
+	os.rmdir_all(repl_dir) or {}
+}
+
+fn repl_shell(input string) string {
+	mut p := os.new_process(@VEXE)
+	p.set_args(['repl', '-replfolder', repl_dir])
+	p.set_redirect_stdio_merged()
+	p.run()
+	p.stdin_write(input + '\nexit\n')
+	output := p.stdout_slurp()
+	p.wait()
+	p.close()
+	assert p.code == 0, output
+	return output
+}
+
+fn test_shell_cd_quoted_directory() {
+	output := repl_shell('!sh cd "my folder"\n!sh echo ok > marker')
+	assert os.is_file(os.join_path(repl_dir, 'my folder', 'marker')), output
+}
+
+fn test_shell_cd_missing_path_keeps_session_alive() {
+	output := repl_shell('!sh cd\n!sh echo continued')
+	assert output.contains('usage: !sh cd DIRECTORY'), output
+	assert output.contains('continued'), output
+}
+
+fn test_shell_cd_prefix_is_not_a_directory_change() {
+	$if !windows {
+		output := repl_shell('!sh cdprobe() { echo probe-ran; }; cdprobe')
+		assert output.trim_space() == 'probe-ran', output
+	}
+}
+
+fn test_shell_cd_invalid_arguments_keep_session_alive() {
+	output := repl_shell('!sh cd extra folder\n!sh cd "unfinished\n!sh echo continued')
+	assert output.contains('usage: !sh cd DIRECTORY'), output
+	assert output.contains('failed'), output
+	assert output.contains('continued'), output
+}
