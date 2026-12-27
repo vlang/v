@@ -5294,6 +5294,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 			// A function literal that the prescan reaches from this function is in its body.
 			r.ownership_state().prescan_fn_is_manualfree = node.skip_ownership_drops()
 				|| r.declaration_has_attribute(flat.NodeId(item.idx), 'manualfree')
+				|| r.ownership_fn_keeps_value_semantics(node)
 			r.ownership_prescan_fn_return_node(item.name, node, scan_sum_storage)
 			if r.ownership_return_item_changed
 				|| r.ownership_return_prescan_fn_state_count(item.name) != item_before {
@@ -7441,6 +7442,27 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string_in(id flat.NodeId, wrappe
 	return false
 }
 
+// ownership_prescan_literal_copies_field reports a field or an element of a parameter or a local,
+// such as `n.blob` in `[Item{node: n.blob}]`. The literal clones it, or moves it out of a local, so
+// the literal owns the value alone, even if the owner of the field is behind a pointer.
+fn (mut tc TypeChecker) ownership_prescan_literal_copies_field(id flat.NodeId, local_types map[string]Type) bool {
+	if !tc.autofree_mode || tc.ownership_state().prescan_fn_is_manualfree {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.ownership_prescan_is_projection(clean_id, local_types)
+		|| tc.ownership_prescan_projection_root(clean_id) !in local_types {
+		return false
+	}
+	typ := tc.ownership_prescan_field_chain_type(clean_id, local_types) or { return false }
+	clean := unalias_type(typ)
+	if clean !is String && clean !is Array && clean !is Map && clean !is Struct { return false }
+	mut seen := map[u32]bool{}
+	mut drop_seen := map[u32]bool{}
+	return tc.ownership_copy_has_independent_storage(typ, mut seen)
+		&& !tc.ownership_type_has_drop_without_clone(typ, mut drop_seen)
+}
+
 // ownership_prescan_literal_copies_var reports whether an array literal gets its own copy
 // of the variable that `id` names, or of the values of the branches of an `if`. The literal
 // clones a value, or takes an owned local that it does not use again. A `@[manualfree]`
@@ -7552,9 +7574,11 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 	if node.kind == .string_interp {
 		return tc.ownership_string_interp_allocates(tc.ownership_unwrap_expr(id))
 	}
+	if tc.ownership_prescan_literal_copies_field(id, local_types) { return true }
 	if node.kind == .index && node.children_count > 0 && node.value == 'range' {
 		// `s[a..b]` of a string is a new string (`string.substr`). A slice of an array
-		// shares the storage of the array.
+		// shares the storage of the array, but a literal copies a slice of a field, because
+		// the owner of the field still frees it.
 		source := tc.a.child(node, 0)
 		source_type := local_types[tc.ownership_expr_ident_name(source)] or {
 			tc.ownership_prescan_field_chain_type(tc.ownership_unwrap_expr(source), local_types) or {
@@ -7562,6 +7586,9 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 			}
 		}
 		return unalias_type(source_type) is String
+			|| (tc.autofree_mode && unalias_type(source_type) is Array
+				&& tc.ownership_unwrap_expr(source) == source && tc.a.node(source).kind == .selector
+				&& tc.ownership_prescan_is_projection(source, local_types))
 	}
 	if node.kind == .infix && node.op == .plus
 		&& tc.ownership_prescan_is_string(tc.ownership_unwrap_expr(id), local_types) {
@@ -10162,6 +10189,15 @@ fn (mut tc TypeChecker) ownership_prescan_add_return_param_descendant_from_expr(
 					return true
 				}
 			}
+			if tc.ownership_prescan_literal_copies_field(expr_id, local_types) {
+				if field_type := tc.ownership_prescan_field_chain_type(tc.ownership_unwrap_expr(expr_id), local_types) {
+					if semantic_types_equal(field_type, tc.ownership_prescan_return_target_type(fn_name, slot_idx, target_suffix)) {
+						tc.ownership_add_fn_return_descendant(fn_name, slot_idx, target_suffix,
+							field_type.source_type_id())
+						return true
+					}
+				}
+			}
 			tc.ownership_add_fn_return_param_descendant(fn_name, pi, slot_idx, source_name[pname.len..],
 				target_suffix, false, boxed_borrow, [fn_name])
 			return true
@@ -10197,7 +10233,9 @@ fn (tc &TypeChecker) ownership_prescan_return_target_type(fn_name string, slot_i
 			Type(Unknown{})
 		}
 	}
-	return tc.ownership_autofree_storage_type(return_type, target_suffix) or { Type(Unknown{}) }
+	// The storage of `!T` and `?T` is the storage of its payload.
+	return tc.ownership_autofree_storage_type(unwrap_option_or_result(unalias_type(return_type)),
+		target_suffix) or { Type(Unknown{}) }
 }
 
 fn (mut tc TypeChecker) ownership_prescan_add_return_descendant_from_expr(fn_name string, slot_idx int, suffix string, expr_id flat.NodeId, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
@@ -10548,7 +10586,24 @@ fn (mut tc TypeChecker) ownership_expr_is_value_param_range(expr_id flat.NodeId,
 	return unalias_type(field_type) is Array
 }
 
+// ownership_prescan_returns_error reports a returned error, such as `return env.errors[name]` in a
+// function that returns `![]string`. It is not the value of the result, so it says nothing about
+// what that value can alias.
+fn (tc &TypeChecker) ownership_prescan_returns_error(fn_name string, expr_id flat.NodeId, local_types map[string]Type) bool {
+	ret := unalias_type(tc.fn_ret_types[fn_name] or { return false })
+	if ret !is ResultType || unalias_type(unwrap_option_or_result(ret)) is Interface {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(expr_id)
+	typ := tc.ownership_prescan_field_chain_type(clean_id, local_types) or { return false }
+	return unalias_type(typ).source_type_id() in [
+		ownership_source_ierror,
+		ownership_source_builtin_ierror,
+	]
+}
+
 fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, expr_id flat.NodeId, slot_idx int, param_names []string, local_types map[string]Type) {
+	if tc.ownership_prescan_returns_error(fn_name, expr_id, local_types) { return }
 	// A clone allocates its own storage, so its result is never a projection of
 	// the receiver's: `return key.clone()` must not record `key` as a source of
 	// the returned value (#34981).
