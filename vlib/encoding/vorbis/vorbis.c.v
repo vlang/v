@@ -137,13 +137,13 @@ pub fn C.stb_vorbis_flush_pushdata(f &C.stb_vorbis)
 // if you go modify the source to replace the &C.FILE case with some kind
 // of callback to your code. (But if you don't support seeking, you may
 // just want to go ahead and use pushdata.)
-// The return value is the number of samples decoded, or -1 if the file could not be opened or was not an ogg vorbis file.
+// Returns the number of samples decoded, -1 on open failure, or -2 on output allocation failure.
 // When you're done with it, just C.free() the pointer returned in *output.
 pub fn C.stb_vorbis_decode_filename(const_filename &char, channels &i32, sample_rate &i32, output &&i16) i32
 
 // stb_vorbis_decode_memory decodes an entire file and output the data interleaved
 // into a malloc()ed buffer stored in *output.
-// The return value is the number of samples decoded, or -1 if the file could not be opened or was not an ogg vorbis file.
+// Returns the number of samples decoded, -1 on open failure, or -2 on output allocation failure.
 // When you're done with it, just C.free() the pointer returned in *output.
 pub fn C.stb_vorbis_decode_memory(const_mem &u8, len i32, channels &i32, sample_rate &i32, output &&i16) i32
 
