@@ -3123,9 +3123,8 @@ pub:
 }
 
 fn test_ownership_must_consume_marker() {
-	v_bin := ownership_compiler
-
-	ok_call := run_ownership_check(v_bin, 'must_consume_call', '
+	check_ownership_module_acceptances('must_consume_accepted', [
+		OwnershipModuleCase{'must_consume_call', '
 struct Handle implements MustConsume {
 	value string
 }
@@ -3138,18 +3137,8 @@ fn main() {
 	handle := Handle{value: "hello".to_owned()}
 	consume(handle)
 }
-')
-	assert ok_call.exit_code == 0, ok_call.output
-	call_binary := os.join_path(ownership_work_dir, 'must_consume_call', 'out') + $if windows {
-		'.exe'
-	} $else {
-		''
-	}
-	call_run := os.exec([call_binary])
-	assert call_run.exit_code == 0, call_run.output
-	assert call_run.output.trim_space() == 'hello', call_run.output
-
-	ok_receiver := run_ownership_check(v_bin, 'must_consume_receiver', '
+'},
+		OwnershipModuleCase{'must_consume_receiver', '
 struct Handle implements MustConsume {
 	value string
 }
@@ -3162,10 +3151,8 @@ fn main() {
 	handle := Handle{value: "hello".to_owned()}
 	handle.consume()
 }
-')
-	assert ok_receiver.exit_code == 0, ok_receiver.output
-
-	ok_return := run_ownership_check(v_bin, 'must_consume_return', '
+'},
+		OwnershipModuleCase{'must_consume_return', '
 struct Handle implements MustConsume {
 	value string
 }
@@ -3182,10 +3169,31 @@ fn consume(handle Handle) {
 fn main() {
 	consume(make())
 }
-')
-	assert ok_return.exit_code == 0, ok_return.output
+'},
+		OwnershipModuleCase{'must_consume_replace_after_move', '
+struct Handle implements MustConsume {
+	value int
+}
 
-	fail_dropped := run_ownership_check(v_bin, 'must_consume_dropped', '
+fn consume(handle Handle) {
+	println(handle.value)
+}
+
+fn main() {
+	mut handle := Handle{value: 1}
+	consume(handle)
+	handle = Handle{value: 2}
+	consume(handle)
+}
+'},
+	])
+	exe := os.join_path(ownership_work_dir, 'must_consume_accepted', 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space().split_into_lines() == ['hello', 'hello', 'hello', '1', '2'], run.output
+
+	// Keep the unqualified type name in the full diagnostic below.
+	fail_dropped := run_ownership_check(ownership_compiler, 'must_consume_dropped', '
 struct Handle implements MustConsume {
 	value string
 }
@@ -3198,7 +3206,8 @@ fn main() {
 	assert fail_dropped.exit_code != 0
 	assert fail_dropped.output.contains('unconsumed value `handle` of type `Handle`; types implementing `MustConsume` must be consumed before they leave scope'), fail_dropped.output
 
-	fail_replace := run_ownership_check(v_bin, 'must_consume_replace', '
+	check_ownership_rejections('must_consume_rejected', [
+		OwnershipModuleRejection{'must_consume_replace', '
 struct Handle implements MustConsume {
 	value int
 }
@@ -3212,29 +3221,8 @@ fn main() {
 	handle = Handle{value: 2}
 	consume(handle)
 }
-')
-	assert fail_replace.exit_code != 0
-	assert fail_replace.output.contains('unconsumed value `handle`'), fail_replace.output
-
-	ok_replace := run_ownership_check(v_bin, 'must_consume_replace_after_move', '
-struct Handle implements MustConsume {
-	value int
-}
-
-fn consume(handle Handle) {
-	println(handle.value)
-}
-
-fn main() {
-	mut handle := Handle{value: 1}
-	consume(handle)
-	handle = Handle{value: 2}
-	consume(handle)
-}
-')
-	assert ok_replace.exit_code == 0, ok_replace.output
-
-	fail_block := run_ownership_check(v_bin, 'must_consume_block', '
+', 'mut handle := Handle{value: 1}', 'unconsumed value `handle`'},
+		OwnershipModuleRejection{'must_consume_block', '
 struct Handle implements MustConsume {
 	value string
 }
@@ -3246,11 +3234,8 @@ fn main() {
 	}
 	println("done")
 }
-')
-	assert fail_block.exit_code != 0
-	assert fail_block.output.contains('unconsumed value `handle`'), fail_block.output
-
-	fail_conditional := run_ownership_check(v_bin, 'must_consume_conditional', '
+', 'handle := Handle{value: "hello".to_owned()}', 'unconsumed value `handle`'},
+		OwnershipModuleRejection{'must_consume_conditional', '
 struct Handle implements MustConsume {
 	value string
 }
@@ -3269,9 +3254,8 @@ fn run(cond bool) {
 fn main() {
 	run(false)
 }
-')
-	assert fail_conditional.exit_code != 0
-	assert fail_conditional.output.contains('unconsumed value `handle`'), fail_conditional.output
+', 'handle := Handle{value: "hello".to_owned()}', 'unconsumed value `handle`'},
+	])
 }
 
 fn test_ownership_must_consume_conflicts_with_copy() {
@@ -3292,7 +3276,7 @@ fn main() {
 fn test_ownership_must_consume_parameter() {
 	v_bin := ownership_compiler
 
-	ok_param := run_ownership_check(v_bin, 'must_consume_param_ok', '
+	ok_param_job := spawn run_ownership_check(v_bin, 'must_consume_param_ok', '
 interface Drop {
 mut:
 	drop()
@@ -3334,7 +3318,6 @@ fn main() {
 	_ := borrows_only()
 }
 ')
-	assert ok_param.exit_code == 0, ok_param.output
 
 	fail_param := run_ownership_check(v_bin, 'must_consume_param_leak', '
 interface Drop {
@@ -3362,6 +3345,8 @@ fn main() {
 	leak(Handle{resource: Resource{id: 3}})
 }
 ')
+	ok_param := ok_param_job.wait()
+	assert ok_param.exit_code == 0, ok_param.output
 	assert fail_param.exit_code != 0
 	assert fail_param.output.contains('unconsumed value `handle` of type `Handle`; types implementing `MustConsume` must be consumed before they leave scope'), fail_param.output
 }
@@ -3369,7 +3354,7 @@ fn main() {
 fn test_ownership_must_consume_option_payload() {
 	v_bin := ownership_compiler
 
-	ok := run_ownership_check(v_bin, 'must_consume_option_payload_ok', '
+	ok_job := spawn run_ownership_check(v_bin, 'must_consume_option_payload_ok', '
 struct Handle implements MustConsume {
 	value string
 }
@@ -3391,7 +3376,6 @@ fn main() {
 	}
 }
 ')
-	assert ok.exit_code == 0, ok.output
 
 	fail := run_ownership_check(v_bin, 'must_consume_option_payload_dropped', '
 struct Handle implements MustConsume {
@@ -3411,6 +3395,8 @@ fn main() {
 	}
 }
 ')
+	ok := ok_job.wait()
+	assert ok.exit_code == 0, ok.output
 	assert fail.exit_code != 0
 	assert fail.output.contains('unconsumed value `handle`'), fail.output
 }
@@ -3418,7 +3404,7 @@ fn main() {
 fn test_ownership_must_consume_capture_is_rejected() {
 	v_bin := ownership_compiler
 
-	fail_capture := run_ownership_check(v_bin, 'must_consume_captured', '
+	fail_capture_job := spawn run_ownership_check(v_bin, 'must_consume_captured', '
 struct Handle implements MustConsume {
 	value string
 }
@@ -3431,8 +3417,6 @@ fn main() {
 	printer()
 }
 ')
-	assert fail_capture.exit_code != 0
-	assert fail_capture.output.contains('cannot capture `handle`'), fail_capture.output
 
 	ok := run_ownership_check(v_bin, 'must_consume_consumed_before_capture', '
 struct Handle implements MustConsume {
@@ -3452,6 +3436,9 @@ fn main() {
 	printer()
 }
 ')
+	fail_capture := fail_capture_job.wait()
+	assert fail_capture.exit_code != 0
+	assert fail_capture.output.contains('cannot capture `handle`'), fail_capture.output
 	assert ok.exit_code == 0, ok.output
 }
 
@@ -6184,7 +6171,7 @@ fn run_ownership_cases(v_bin string, prelude string, cases map[string]string) ma
 	return by_name
 }
 
-fn check_interface_rejections(name string, cases []OwnershipModuleRejection) {
+fn check_ownership_rejections(name string, cases []OwnershipModuleRejection) {
 	// Custom flags can limit diagnostics or change how a project is resolved.
 	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
 		results := parallel.amap(cases, fn (item OwnershipModuleRejection) os.Result {
@@ -6257,7 +6244,7 @@ fn main() {
 		expected := if name == 'interface_loop_view_readonly' { '3' } else { 'aaa' }
 		assert run.output.trim_space() == expected, '${name}: ${run.output}'
 	}
-	check_interface_rejections('interface_loop_view_rejections', [
+	check_ownership_rejections('interface_loop_view_rejections', [
 		OwnershipModuleRejection{'interface_loop_view_push', prelude + r'
 fn main() {
 	values := [Value(Res{s: "a".repeat(3)})]
@@ -6483,7 +6470,7 @@ mut:
 	v Value
 }
 '
-	check_interface_rejections('interface_deref_arg_rejections', [
+	check_ownership_rejections('interface_deref_arg_rejections', [
 		OwnershipModuleRejection{'interface_deref_arg_stored_in_mut_param', prelude + r'
 fn store(mut h Holder, v Value) {
 	h.v = v
@@ -6554,7 +6541,7 @@ fn take(v Value) int {
 	return v.name().len
 }
 '
-	check_interface_rejections('mut_guard_ptr_rejections', [
+	check_ownership_rejections('mut_guard_ptr_rejections', [
 		OwnershipModuleRejection{'mut_guard_ptr_push', prelude + r'
 fn run(b &Box) []Value {
 	mut keep := []Value{}
