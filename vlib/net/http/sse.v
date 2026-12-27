@@ -28,6 +28,7 @@ pub fn (e SSEEvent) encode() string {
 }
 
 // encode_into appends the wire format of the event to `sb`, reusing its buffer.
+// Only positive retry intervals are emitted.
 // Prefer it over `encode` when serializing several events into one payload,
 // so only a single allocation backs the whole stream.
 pub fn (e SSEEvent) encode_into(mut sb strings.Builder) {
@@ -49,7 +50,7 @@ pub fn (e SSEEvent) encode_into(mut sb strings.Builder) {
 			sb.write_string('\n')
 		}
 	}
-	if e.retry != 0 {
+	if e.retry > 0 {
 		sb.write_string('retry: ')
 		sb.write_string(e.retry.str())
 		sb.write_string('\n')

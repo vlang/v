@@ -9,6 +9,7 @@ for detailed description of the protocol, and a simple web browser client exampl
 the shared `net.http.SSEEvent` encoder. It normalizes data line endings and removes CR/LF
 from the ID and event name. Empty fields are omitted, so a message with empty data does
 not dispatch a browser event. Use nonempty data when sending a message to an event listener.
+Only positive `retry` values are emitted. The closing event leaves the retry interval unchanged.
 
 ## Usage
 

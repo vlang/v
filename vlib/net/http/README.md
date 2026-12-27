@@ -294,7 +294,7 @@ fn client_ip(req http.Request) string {
 `event`, `data` and `retry` fields, then call `encode()` for a string or
 `encode_into(mut builder)` to append to a `strings.Builder`. Each event ends with a blank
 line. Data normalizes CRLF and CR line endings to LF and emits a `data:` field per line;
-CR and LF are removed from `id` and `event`. Empty fields and zero `retry` are omitted,
+CR and LF are removed from `id` and `event`. Empty fields and nonpositive `retry` are omitted,
 so an empty event encodes as a single LF and does not dispatch a browser message.
 
 ## Content type detection
