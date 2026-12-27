@@ -53,6 +53,10 @@ added. It contains:
 
 ## MCP contract
 
+Each request waits for its own numeric response ID. Notifications and unrelated responses
+do not reset the timeout. If the server exits, the client reads any final response before
+reporting the exit code and available error output.
+
 `rewrite` starts the server given by `--mcp-cmd` (with `--mcp-arg` values), performs the
 `initialize` handshake, lists tools, and calls `--mcp-tool` with:
 

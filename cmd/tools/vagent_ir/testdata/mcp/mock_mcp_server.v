@@ -27,6 +27,10 @@ fn main() {
 				respond(mut out, id, '{"tools":[{"name":"rewrite","description":"returns fixed residual code"}]}')
 			}
 			'tools/call' {
+				// Only the matching numeric ID belongs to the pending call.
+				out.writeln('{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}')!
+				out.writeln('{"jsonrpc":"2.0","id":0,"result":{}}')!
+				out.writeln('{"jsonrpc":"2.0","id":"${id.str()}","result":{}}')!
 				respond(mut out, id, '{"content":[{"type":"text","text":"module main\\n\\nfn main() {}\\n"}],"isError":false}')
 			}
 			else {}

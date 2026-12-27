@@ -61,22 +61,29 @@ fn (mut c McpClient) request(method string, params string) !string {
 	c.next_id++
 	method_json := json2.encode(method)
 	c.send('{"jsonrpc":"2.0","id":${id},"method":${method_json},"params":${params}}')
-	line := c.read_line()!
-	message := json2.decode[map[string]json2.Any](line)!
-	if 'error' in message {
-		error_value := message['error'] or { return error('MCP error for ${method}') }
-		return error('MCP error for ${method}: ${json2.encode(error_value)}')
+	// Notifications and unrelated messages share the request's time budget.
+	deadline := time.sys_mono_now() + u64(c.timeout_ms) * u64(time.millisecond)
+	for {
+		line := c.read_line(deadline)!
+		message := json2.decode[map[string]json2.Any](line)!
+		response_id := message['id'] or { continue }
+		if 'method' in message || json2.encode(response_id) != id.str() {
+			continue
+		}
+		if 'error' in message {
+			error_value := message['error'] or { return error('MCP error for ${method}') }
+			return error('MCP error for ${method}: ${json2.encode(error_value)}')
+		}
+		result := message['result'] or {
+			return error('MCP response for ${method} has no result')
+		}
+		return json2.encode(result)
 	}
-	result := message['result'] or {
-		return error('MCP response for ${method} has no result')
-	}
-	return json2.encode(result)
 }
 
 // read_line returns the next complete line, polling the child's stdout.
-fn (mut c McpClient) read_line() !string {
-	mut waited := 0
-	for waited < c.timeout_ms {
+fn (mut c McpClient) read_line(deadline u64) !string {
+	for time.sys_mono_now() < deadline {
 		if newline := c.buffer.index('\n') {
 			line := c.buffer[..newline]
 			c.buffer = c.buffer[newline + 1..]
@@ -85,12 +92,21 @@ fn (mut c McpClient) read_line() !string {
 			}
 			continue
 		}
+		// Poll before reading so a final response written just before exit wins.
+		alive := c.process.is_alive()
 		chunk := c.process.stdout_read()
 		if chunk != '' {
 			c.buffer += chunk
+		} else if !alive {
+			c.process.wait()
+			message := 'MCP server exited with code ${c.process.code}'
+			stderr_text := c.process.stderr_read().trim_space()
+			if stderr_text != '' {
+				return error('${message}; stderr: ${stderr_text}')
+			}
+			return error(message)
 		} else {
 			time.sleep(10 * time.millisecond)
-			waited += 10
 		}
 	}
 	stderr_text := c.process.stderr_read().trim_space()
