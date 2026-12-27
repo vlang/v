@@ -354,14 +354,8 @@ fn eline(file_path string, lnumber int, column int, message string) string {
 const default_command = 'compile'
 // keywords that change how an example is checked, without being a check themselves
 const example_modifiers = ['nofmt', 'norun']
-// fence languages that begin with `v` but hold something other than V source
-const non_v_fence_languages = ['vml']
-
-// fence_language returns the first token of a code fence's info string.
-fn fence_language(line string) string {
-	fields := line.replace('```', '').fields()
-	return if fields.len > 0 { fields[0] } else { '' }
-}
+const formatted_commands = ['compile', 'cgen', 'globals', 'meta', 'live', 'shared', 'failcompile',
+	'oksyntax', 'okfmt']
 
 struct VCodeExample {
 mut:
@@ -381,12 +375,13 @@ struct MDFile {
 	path                   string
 	skip_line_length_check bool
 mut:
-	idx      int
-	nfiles   int
-	lines    []string
-	examples []VCodeExample
-	current  VCodeExample
-	state    MDFileParserState = .markdown
+	idx       int
+	nfiles    int
+	lines     []string
+	examples  []VCodeExample
+	current   VCodeExample
+	state     MDFileParserState = .markdown
+	fence_len int
 
 	oks      int
 	warnings int
@@ -468,44 +463,42 @@ fn (mut f MDFile) check() CheckResult {
 }
 
 fn (mut f MDFile) parse_line(lnumber int, line string) {
-	// Only the first word of a fence info string names the language; anything after it
-	// (e.g. `title=example`) is metadata and must not affect the decision.
-	if line.starts_with('```v') && fence_language(line.clone()) !in non_v_fence_languages {
-		if f.state == .markdown {
-			f.state = .vexample
-			mut command := line.replace('```v', '').trim_space()
-			if command == '' {
-				command = default_command
-			} else if command.fields().all(it in example_modifiers) {
-				command += ' ${default_command}'
-			}
-			f.current = VCodeExample{
-				sline:   lnumber
-				command: command
-			}
+	mut ticks := 0
+	for ticks < line.len && line[ticks] == `\`` {
+		ticks++
+	}
+	if f.state == .markdown {
+		if ticks < 3 {
+			return
+		}
+		f.fence_len = ticks
+		info := line[ticks..].trim_space()
+		fields := info.fields()
+		if fields.len == 0 || fields[0] != 'v' {
+			f.state = .codeblock
+			return
+		}
+		f.state = .vexample
+		mut command := info[1..].trim_space()
+		if command == '' {
+			command = default_command
+		} else if command.fields().all(it in example_modifiers) {
+			command += ' ${default_command}'
+		}
+		f.current = VCodeExample{
+			sline:   lnumber
+			command: command
 		}
 		return
 	}
-	if line.starts_with('```') {
-		match f.state {
-			.vexample {
-				f.state = .markdown
-				f.current.eline = lnumber
-				f.examples << f.current
-				f.current = VCodeExample{}
-				return
-			}
-			.codeblock {
-				f.state = .markdown
-				return
-			}
-			.markdown {
-				f.state = .codeblock
-				return
-			}
+	if ticks >= f.fence_len && line[ticks..].trim_space() == '' {
+		if f.state == .vexample {
+			f.current.eline = lnumber
+			f.examples << f.current
+			f.current = VCodeExample{}
 		}
-	}
-	if f.state == .vexample {
+		f.state = .markdown
+	} else if f.state == .vexample {
 		f.current.text << line
 	}
 }
@@ -764,7 +757,13 @@ fn (mut f MDFile) check_examples() {
 		vcontent := e.text.join('\n') + '\n'
 		os.write_file(vfile, vcontent) or { panic(err) }
 		mut acommands := e.command.fields()
-		nofmt := 'nofmt' in acommands
+		mut fmt_res := 0
+		if 'nofmt' !in acommands && acommands.any(it in formatted_commands) {
+			fmt_res = get_fmt_exit_code(vfile, vexe)
+			if fmt_res != 0 {
+				f.ferrors++
+			}
+		}
 		should_run := !compile_only && 'norun' !in acommands
 		for command in acommands {
 			if command in example_modifiers {
@@ -772,8 +771,6 @@ fn (mut f MDFile) check_examples() {
 				continue
 			}
 			f.progress('OK: ${f.oks:3}, W: ${f.warnings:2}, E: ${f.errors:2}, F: ${f.ferrors:2}, ex. ${eidx + 1:3}/${f.examples.len:-3}, from line ${e.sline:4} to line ${e.eline:-4} of ${f.lines.len:-4}, command: ${command:12s}')
-			fmt_res := if nofmt { 0 } else { get_fmt_exit_code(vfile, vexe) }
-			f.ferrors += fmt_res
 			match command {
 				'compile' {
 					res :=
@@ -982,7 +979,6 @@ fn (mut f MDFile) check_examples() {
 				'play' {}
 				// same as play, but run example as a test
 				'play-test' {}
-				// when ```vmod
 				'mod' {}
 				else {
 					eprintln(eline(f.path, e.sline, 0, 'unrecognized command: "${command}", use one of: wip/ignore/compile/failcompile/okfmt/nofmt/norun/oksyntax/badsyntax/cgen/globals/live/meta/shared'))

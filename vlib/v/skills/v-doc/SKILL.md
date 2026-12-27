@@ -58,6 +58,10 @@ v check-md README.md          # check V examples in Markdown
 v doc -check-examples mymod/  # compile example comments without running them
 ```
 
+`v check-md` checks examples when the fence language is exactly `v`.
+A closing fence needs at least as many backticks as the opening fence and no trailing text.
+The `badsyntax`, `play`, `play-test` and `mod` keywords alone do not request formatting checks.
+
 For heading anchors, `v check-md` uses the visible text of inline links.
 Repeated headings get numeric suffixes, as in `#usage`, `#usage-1` and `#usage-2`.
 
