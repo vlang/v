@@ -109,6 +109,25 @@ fn main() {
 }
 "
 
+fn check_synthetic_drop_builds(path string, expected string, variants [][]string) {
+	base := path.all_before_last('.')
+	mut builds := []thread os.Result{}
+	mut binaries := []string{}
+	for flags in variants {
+		binary := base + flags.join('')
+		binaries << binary
+		builds << spawn os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
+			'-gc', 'none', ...flags, '-o', binary, path])
+	}
+	for i, compiled in builds.wait() {
+		context := '${os.file_name(path)} ${variants[i]}'
+		assert compiled.exit_code == 0, '${context}: ${compiled.output}'
+		run := os.exec([binaries[i]])
+		assert run.exit_code == 0, '${context}: ${run.output}'
+		assert run.output.trim_space() == expected, '${context}: ${run.output}'
+	}
+}
+
 fn test_ownership_synthetic_drop_keeps_drop_method_used() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_synthetic_drop_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -122,16 +141,10 @@ fn test_ownership_synthetic_drop_keeps_drop_method_used() {
 		path := os.join_path(root, '${name}.v')
 		os.write_file(path, source)!
 		for mode in [['-no-parallel'], []string{}] {
-			tag := if mode.len == 0 { 'parallel' } else { 'serial' }
-			out_path := os.join_path(root, '${name}_${tag}')
-			for flags in [['-ownership'], ['-ownership', '-autofree']] {
-				out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
-					'-gc', 'none', ...flags, ...mode, '-o', out_path, path])
-				assert out.exit_code == 0, '${name} ${flags} ${mode}: ${out.output}'
-				run := os.exec([out_path])
-				assert run.exit_code == 0, '${name} ${flags} ${mode}: ${run.output}'
-				assert run.output.trim_space() == expected.trim_space(), '${name} ${flags} ${mode}: ${run.output}'
-			}
+			check_synthetic_drop_builds(path, expected.trim_space(), [
+				['-ownership', ...mode],
+				['-ownership', '-autofree', ...mode],
+			])
 		}
 	}
 }
@@ -148,15 +161,6 @@ fn test_ownership_synthetic_drop_keeps_generic_callees_of_drop() {
 	for name, fixture in fixtures {
 		path := os.join_path(root, '${name}.v')
 		os.write_file(path, generic_drop_prelude + fixture[0])!
-		for mode in [['-no-parallel'], []string{}] {
-			tag := if mode.len == 0 { 'parallel' } else { 'serial' }
-			out_path := os.join_path(root, '${name}_${tag}')
-			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
-				'none', '-ownership', ...mode, '-o', out_path, path])
-			assert out.exit_code == 0, '${name} ${mode}: ${out.output}'
-			run := os.exec([out_path])
-			assert run.exit_code == 0, '${name} ${mode}: ${run.output}'
-			assert run.output.trim_space() == fixture[1], '${name} ${mode}: ${run.output}'
-		}
+		check_synthetic_drop_builds(path, fixture[1], [['-ownership', '-no-parallel'], ['-ownership']])
 	}
 }
