@@ -2644,6 +2644,94 @@ fn unknown() {
 	}
 }
 
+fn test_plain_struct_array_defaults_preserve_sibling_lengths() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Item {
+	id int
+}
+struct Page {
+	items []Item = [Item{1}, Item{id: 2}]
+	ids []int
+}
+struct Book {
+	page Page
+	ids []int
+}
+fn local() {
+	mut ids := [1,2]
+	p := Page{ids: ids}
+	assert p.ids.len == 2
+	part := p.ids[1..].clone()
+	assert part.len == 1
+	ids << 3
+	assert p.ids.len == 2
+	_ = p.ids.last()
+}
+fn nested(ids []int, i int) {
+	if i < 0 || i >= ids.len { return }
+	b := Book{ids: ids[i..]}
+	assert b.page.items.len == 2
+	assert b.ids.len == ids.len - i
+	_ = b.ids.first()
+}
+fn empty() {
+	mut ids := [1]
+	ids.clear()
+	p := Page{ids: ids}
+	_ = p.ids.last()
+}
+fn touch(mut ids []int) { if ids.len > 0 { ids[0] = 7 } }
+fn shared() {
+	mut ids := [1,2]
+	p := Page{ids: ids}
+	old := p.ids[0]
+	touch(mut ids)
+	assert p.ids.len == 2
+	assert p.ids[0] == old
+}
+fn next() int { return 3 }
+struct Direct {
+	items []Item = [Item{1}, Item{next()}]
+}
+struct Generated {
+	ids []int = [next()]
+}
+struct Indirect {
+	items []Generated = [Generated{}]
+}
+fn direct(mut ids []int) {
+	if ids.len == 0 { return }
+	old := ids[0]
+	p := Direct{}
+	assert p.items.len == 2
+	if ids.len > 0 { assert ids[0] == old }
+}
+fn indirect(mut ids []int) {
+	if ids.len == 0 { return }
+	old := ids[0]
+	p := Indirect{}
+	assert p.items.len == 1
+	if ids.len > 0 { assert ids[0] == old }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('sibling_lengths.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 11
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['direct assertion: assert ids[0] == old',
+			'empty array is not empty: p.ids.last()', 'indirect assertion: assert ids[0] == old',
+			'shared assertion: assert p.ids[0] == old'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
