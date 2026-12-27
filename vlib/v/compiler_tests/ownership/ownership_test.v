@@ -8432,8 +8432,8 @@ fn (mut c Conn) drop() {
 	println('close ${c.id}')
 }
 "
-	// Share the build, but run each case in a fresh process to check its drop order.
-	build := run_ownership_check(v_bin, 'owned_collection_drops', 'import os\n' + prelude + r"
+	// Run each case in a fresh process so its drop order can be checked independently.
+	build := run_ownership_check(v_bin, 'owned_collection_drops', prelude + r"
 fn reconnect(mut c Conn) {
 	c = Conn{2}
 }
@@ -8471,12 +8471,24 @@ fn interface_local_replacement() {
 	println('use ${c.id}')
 }
 
+// Slices of the same parameter are valid independent return expressions.
+fn split_at(s string, i int) (string, string) {
+	return s[..i], s[i..]
+}
+
+fn returned_parameter_slices() {
+	a, b := split_at('hello', 2)
+	assert a == 'he' && b == 'llo'
+	println(a + b)
+}
+
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 		'mut_param_replacement' { mut_param_replacement() }
 		'mut_array_param_replacement' { mut_array_param_replacement() }
 		'bulk_append_local_array' { bulk_append_local_array() }
 		'interface_local_replacement' { interface_local_replacement() }
+		'returned_parameter_slices' { returned_parameter_slices() }
 		else { panic('unknown fixture') }
 	}
 }
@@ -8488,6 +8500,7 @@ fn main() {
 		'mut_array_param_replacement': 'close 1\n1\nclose 2'
 		'bulk_append_local_array':     'use 1\nclose 1\nclose 2'
 		'interface_local_replacement': 'close 1\nuse 2\nclose 2'
+		'returned_parameter_slices':   'hello'
 	}
 	for name, output in expected {
 		run := os.exec([exe, name])
@@ -8508,18 +8521,6 @@ fn main() {
 ")
 	assert dup.exit_code != 0, dup.output
 	assert dup.output.contains('use of moved value: `c`'), dup.output
-	// Slices of the same parameter are valid independent return expressions.
-	split := run_ownership_check(v_bin, 'returned_parameter_slices', r"
-fn split_at(s string, i int) (string, string) {
-	return s[..i], s[i..]
-}
-
-fn main() {
-	a, b := split_at('hello', 2)
-	println(a + b)
-}
-")
-	assert split.exit_code == 0, split.output
 }
 
 // A map index read in a generic function moves the value out of its entry, as
