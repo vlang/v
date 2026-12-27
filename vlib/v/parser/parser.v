@@ -2441,6 +2441,11 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		}
 		ret_type = 'type'
 		p.next()
+	} else if p.tok == .key_struct || p.tok == .key_union {
+		p.record_diagnostic_span('anonymous `${p.tok.str()}` type cannot be used as a function return type',
+			p.tok_pos, p.tok_end)
+		ret_type = p.parse_type_name_bytes()
+		ret_type = p.validate_fn_return_type(ret_type, ret_type_start)
 	} else if (p.can_start_type_name() || p.starts_comptime_type()) && !p.is_fn_contract_keyword() {
 		ret_type = p.parse_type_name_bytes()
 		ret_type = p.validate_fn_return_type(ret_type, ret_type_start)
@@ -2887,6 +2892,36 @@ fn (mut p Parser) register_pending_export(name string, disabled bool) {
 	p.pending_export = ''
 }
 
+// parameter_name_is_invalid_keyword reports keywords that cannot be used as
+// parameter names in ordinary V functions. Contextual keywords such as `type`,
+// `module`, `lock`, `select`, `shared`, `atomic` and `in` remain valid names.
+fn parameter_name_is_invalid_keyword(tok token.Token) bool {
+	return tok in [
+		.key_asm,
+		.key_assert,
+		.key_break,
+		.key_const,
+		.key_continue,
+		.key_defer,
+		.key_else,
+		.key_enum,
+		.key_fn,
+		.key_for,
+		.key_goto,
+		.key_if,
+		.key_import,
+		.key_interface,
+		.key_match,
+		.key_return,
+		.key_struct,
+		.key_union,
+		.key_unsafe,
+		.key_volatile,
+		.key_go,
+		.key_spawn,
+	]
+}
+
 fn (mut p Parser) parse_param_group(is_c_decl bool) []flat.NodeId {
 	param_start := p.current_pos()
 	mut ids := []flat.NodeId{}
@@ -2964,6 +2999,10 @@ fn (mut p Parser) parse_param_group(is_c_decl bool) []flat.NodeId {
 	if p.tok == .name && p.lit == 'sql' && !p.prefs.is_fmt {
 		p.record_diagnostic_span('unexpected keyword `sql`, expecting name', p.tok_pos, p.tok_end)
 	}
+	if !is_c_decl && !p.prefs.is_fmt && parameter_name_is_invalid_keyword(p.tok) {
+		p.record_diagnostic_span('cannot use keyword `${p.tok.str()}` as a variable name',
+			p.tok_pos, p.tok_end)
+	}
 	name_positions << p.current_pos()
 	names << p.expect_name_or_keyword()
 	name_mutabilities << is_mut
@@ -2978,6 +3017,10 @@ fn (mut p Parser) parse_param_group(is_c_decl bool) []flat.NodeId {
 			if p.tok == .name && p.lit == 'sql' && !p.prefs.is_fmt {
 				p.record_diagnostic_span('unexpected keyword `sql`, expecting name', p.tok_pos,
 					p.tok_end)
+			}
+			if !is_c_decl && !p.prefs.is_fmt && parameter_name_is_invalid_keyword(p.tok) {
+				p.record_diagnostic_span('cannot use keyword `${p.tok.str()}` as a variable name',
+					p.tok_pos, p.tok_end)
 			}
 			name_positions << p.current_pos()
 			names << p.expect_name_or_keyword()
@@ -14972,20 +15015,20 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 		.dollar {
 			return p.parse_comptime_expr()
 		}
-		.rcbr {
-			p.record_diagnostic_span('invalid expression: unexpected token `}`', p.tok_pos,
-				p.tok_end)
-			return p.add(flat.NodeKind.empty)
-		}
 		else {
 			if p.tok.is_keyword() {
 				p.record_diagnostic_span('invalid expression: unexpected keyword `${p.tok.str()}`',
 					p.tok_pos, p.tok_end)
-			} else if p.tok == .comma {
-				// A comma never starts an expression, e.g. the missing argument in
-				// `f(, b)`. Without this, the empty node is later emitted as `0`.
-				p.record_diagnostic_span('invalid expression: unexpected token `,`', p.tok_pos,
-					p.tok_end)
+			} else if p.tok == .rcbr || p.tok == .comma {
+				p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`',
+					p.tok_pos, p.tok_end)
+			} else if !p.is_translated && p.diagnostics.len == 0
+				&& p.tok !in [.eof, .semicolon] {
+				// Closing delimiters, colons and operators never start an expression,
+				// e.g. `a := :`, `if ) {`, `[==]` or `a[1 +]`. Only report the first
+				// such error so recovery from an earlier diagnostic stays quiet.
+				p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`',
+					p.tok_pos, p.tok_end)
 			}
 			p.next()
 			return p.add(flat.NodeKind.empty)
@@ -19184,6 +19227,9 @@ fn (mut p Parser) parse_type_name_bytes() string {
 		size_start := p.tok_pos
 		size_node := p.expr(.lowest)
 		size_end := p.tok_pos
+		if p.tok != .rsbr && p.diagnostics.len == 0 {
+			p.record_diagnostic('expected `]` to close array type', p.prev_tok_end)
+		}
 		p.check(.rsbr)
 		size_str := p.fixed_array_size_text(size_node, size_start, size_end)
 		elem := p.parse_type_name_bytes()
@@ -19279,8 +19325,13 @@ fn (mut p Parser) parse_type_name_bytes() string {
 		// map[K]V
 		if name == 'map' {
 			if p.tok == .lsbr {
+				map_open := p.tok_pos
 				p.next()
 				key := p.parse_type_name_bytes()
+				if key.len == 0 {
+					p.record_diagnostic_span('map key type is missing: use `map[KeyType]ValueType`',
+						map_open, p.tok_end)
+				}
 				p.check(.rsbr)
 				if !p.can_start_type_name() {
 					p.record_diagnostic('expecting type declaration', p.tok_pos)
