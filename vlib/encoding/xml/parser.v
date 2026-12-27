@@ -283,6 +283,9 @@ fn parse_element(contents string) !(DTDElement, string) {
 	element_end := contents.index('>') or { return error('Element declaration not closed.') }
 	element_contents := contents[element_len..element_end].trim_left(' \t\r\n')
 
+	if element_contents.starts_with('-') {
+		return error('Element name cannot start with a hyphen.')
+	}
 	mut name_span := TextSpan{}
 
 	for ch in element_contents {
