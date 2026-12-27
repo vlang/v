@@ -10731,7 +10731,7 @@ fn (mut t Transformer) make_compiler_default_array_clone_value(source NodeId, ar
 	stable_source := t.stable_transformed_expr_for_reuse(source, array_type_id, 'derived_clone_array_source')
 	out_name := t.new_temp('derived_clone_array')
 	idx_name := t.new_temp('derived_clone_array_idx')
-	t.mark_fn_used('array__clone')
+	t.mark_fn_used_name('array__clone')
 	storage_clone := t.make_call_typed('array__clone', [
 		t.runtime_addr(stable_source, array_type_id),
 	], array_type_id)

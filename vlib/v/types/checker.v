@@ -17318,6 +17318,13 @@ fn (mut tc TypeChecker) check_struct_implements(node_id flat.NodeId, node flat.N
 					tc.record_error_at(.assignment_mismatch, 'a struct cannot implement both `Copy` and `MustConsume`',
 						node_id, diagnostic_pos)
 				}
+				// A Drop method makes a by-value consumption impossible, so the two
+				// markers cannot be combined on the same struct.
+				if lookup_id == ownership_source_must_consume && !tc.is_known_type_text(ownership_source_drop)
+					&& ownership_source_drop in struct_decl_implements_ids(node.typ) {
+					tc.record_error_at(.assignment_mismatch, 'a struct cannot implement both `Drop` and `MustConsume`',
+						node_id, diagnostic_pos)
+				}
 				continue
 			}
 		}

@@ -15923,6 +15923,17 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 		return
 	}
 	lhs_name := tc.ownership_lhs_name(lhs_id)
+	if op == .assign && !tc.autofree_mode {
+		// Assigning a field of a whole moved struct reinitializes storage that
+		// now belongs to the move destination, so it must be rejected like a read.
+		root := lhs_name.all_before('.').all_before('[')
+		if root.len > 0 && root != lhs_name {
+			if info := tc.ownership_state().moved_vars[root] {
+				tc.ownership_report_moved(root, info, lhs_id)
+				return
+			}
+		}
+	}
 	if op != .assign {
 		if lhs_name.len > 0 {
 			tc.ownership_check_expr(lhs_id)
