@@ -741,6 +741,36 @@ fn test_cors_set_headers_wildcard_origin_echoes_the_caller_origin() {
 	assert ctx.res.body == ''
 }
 
+fn test_cors_preserves_vary_fields_and_adds_only_missing_names() {
+	options := CorsOptions{
+		origins:         [cov_cors_origin]
+		allowed_methods: [.get]
+	}
+	mut preflight := cors_ctx(.options, {
+		.origin: cov_cors_origin
+	})
+	preflight.res.header.add(.vary, 'Cookie')
+	preflight.res.header.add(.vary, 'Accept-Language, oRiGiN')
+	options.set_headers(mut preflight)
+	options.set_headers(mut preflight)
+	assert preflight.res.header.values(.vary) == ['Cookie', 'Accept-Language, oRiGiN',
+		'Access-Control-Request-Headers']
+
+	mut actual := cors_ctx(.get, {
+		.origin: cov_cors_origin
+	})
+	actual.set_header(.vary, 'Accept-Language')
+	assert options.validate_request(mut actual)
+	assert actual.res.header.values(.vary) == ['Accept-Language',
+		'Origin, Access-Control-Request-Headers']
+	actual.set_header(.vary, 'access-control-request-headers')
+	assert options.validate_request(mut actual)
+	assert actual.res.header.values(.vary) == ['access-control-request-headers', 'Origin']
+	actual.set_header(.vary, '*')
+	assert options.validate_request(mut actual)
+	assert actual.res.header.values(.vary) == ['*']
+}
+
 fn test_cors_set_headers_emits_every_configured_header() {
 	mut ctx := cors_ctx(.options, {
 		.origin: cov_cors_origin
