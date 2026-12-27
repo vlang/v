@@ -748,6 +748,10 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			continue
 		}
 		if p.tok == .key_module {
+			if ids.len > 0 && p.cur_module == '' {
+				p.record_diagnostic_span('`module` declaration must be the first statement in the file',
+					p.tok_pos, p.tok_end)
+			}
 			module_end := p.tok_end
 			p.next()
 			if p.tok == .semicolon {
@@ -2963,6 +2967,9 @@ fn (mut p Parser) parse_param_group(is_c_decl bool) []flat.NodeId {
 	}
 	if p.tok == .name && p.lit == 'sql' && !p.prefs.is_fmt {
 		p.record_diagnostic_span('unexpected keyword `sql`, expecting name', p.tok_pos, p.tok_end)
+	} else if p.tok.is_keyword() {
+		p.record_diagnostic_span('cannot use keyword `${p.tok.str()}` as parameter name', p.tok_pos,
+			p.tok_end)
 	}
 	name_positions << p.current_pos()
 	names << p.expect_name_or_keyword()
@@ -2978,6 +2985,9 @@ fn (mut p Parser) parse_param_group(is_c_decl bool) []flat.NodeId {
 			if p.tok == .name && p.lit == 'sql' && !p.prefs.is_fmt {
 				p.record_diagnostic_span('unexpected keyword `sql`, expecting name', p.tok_pos,
 					p.tok_end)
+			} else if p.tok.is_keyword() {
+				p.record_diagnostic_span('cannot use keyword `${p.tok.str()}` as parameter name',
+					p.tok_pos, p.tok_end)
 			}
 			name_positions << p.current_pos()
 			names << p.expect_name_or_keyword()
@@ -3208,8 +3218,12 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 			inline_access = true
 		}
 		if !inline_access && p.tok == .key_mut && p.struct_access_is_modifier() {
+			mut_pos := p.tok_pos
 			p.next()
 			if p.tok == .colon {
+				if sect_is_mut && !sect_is_pub && !sect_is_global && !sect_is_module {
+					p.record_diagnostic_span('duplicate `mut` section', mut_pos, p.tok_end)
+				}
 				p.next()
 				sect_is_pub = false
 				sect_is_mut = true
@@ -4006,6 +4020,12 @@ fn (mut p Parser) enum_decl_fields() []flat.NodeId {
 			continue
 		}
 		field_pos := p.current_pos()
+		if p.tok != .name && !p.tok.is_keyword() {
+			p.record_diagnostic_span('unexpected token `${p.tok.str()}`, expecting enum field name',
+				p.tok_pos, p.tok_end)
+			p.next()
+			continue
+		}
 		field_name := p.expect_name_or_keyword()
 		mut attrs := pending_attrs.clone()
 		mut attr_kinds := pending_attr_kinds.clone()
@@ -4469,6 +4489,12 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 			}
 		}
 		method_start := p.span_start()
+		if p.tok != .name && !p.tok.is_keyword() {
+			p.record_diagnostic_span('unexpected token `${p.tok.str()}`, expecting interface member name',
+				p.tok_pos, p.tok_end)
+			p.next()
+			continue
+		}
 		mut field_name := p.expect_name_or_keyword()
 		for p.tok == .dot {
 			p.next()
@@ -14422,6 +14448,12 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 		.lpar {
 			paren_start := p.span_start()
 			p.next()
+			if p.tok == .rpar {
+				p.record_diagnostic_span('invalid expression: unexpected token `)`', p.tok_pos,
+					p.tok_end)
+				p.next()
+				return p.add(flat.NodeKind.empty)
+			}
 			inner := p.expr(.lowest)
 			// A newline before `)` does not terminate the grouped expression.
 			if p.current_token_is_newline_semicolon() && p.peek() == .rpar {
@@ -14986,8 +15018,13 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				// `f(, b)`. Without this, the empty node is later emitted as `0`.
 				p.record_diagnostic_span('invalid expression: unexpected token `,`', p.tok_pos,
 					p.tok_end)
+			} else if p.tok != .eof && p.tok != .semicolon {
+				p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`',
+					p.tok_pos, p.tok_end)
 			}
-			p.next()
+			if p.tok != .eof {
+				p.next()
+			}
 			return p.add(flat.NodeKind.empty)
 		}
 	}

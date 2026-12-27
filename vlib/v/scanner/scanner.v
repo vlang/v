@@ -1577,13 +1577,20 @@ fn (mut s Scanner) number() {
 	}
 	s.consume_digits(10)
 	mut has_fraction := false
+	started_with_dot := s.pos < s.src.len && s.src[s.pos] == `.`
 	if s.offset < s.src.len && s.src[s.offset] == `.` && s.peek_byte(1) != `.` {
 		next := s.peek_byte(1)
 		if (next >= `0` && next <= `9`) || next == `e` || next == `E` {
-			has_fraction = true
-			s.offset++
-			if next >= `0` && next <= `9` {
+			if started_with_dot {
+				s.error('too many decimal points in number', s.offset)
+				s.offset++
 				s.consume_digits(10)
+			} else {
+				has_fraction = true
+				s.offset++
+				if next >= `0` && next <= `9` {
+					s.consume_digits(10)
+				}
 			}
 		} else if next == 0 || next.is_space() || next in [`,`, `;`, `)`, `]`, `}`] {
 			has_fraction = true
