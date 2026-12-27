@@ -25,12 +25,16 @@ fn (err UnknownFlagError) msg() string {
 
 struct InvalidFlagValueError {
 	Error
-	flag   string
-	value  string
-	reason string
+	flag    string
+	value   string
+	reason  string
+	missing bool
 }
 
 fn (err InvalidFlagValueError) msg() string {
+	if err.missing {
+		return 'Missing value for flag `${err.flag}`'
+	}
 	return 'Invalid value `${err.value}` for flag `${err.flag}`: ${err.reason}'
 }
 
@@ -493,22 +497,15 @@ fn (mut fs FlagParser) parse_value(longhand string, shorthand u8) []string {
 			continue
 		}
 		if (arg.len == 2 && arg[0] == `-` && arg[1] == shorthand) || arg == full {
-			if i + 1 >= fs.args.len {
-				return []
-			}
-			nextarg := fs.args[i + 1]
-			if nextarg.len > 2 {
-				nextarg_rest := nextarg[..2]
-				if nextarg_rest == '--' {
-					// It could be end of input (--) or another argument (--abc).
-					// Both are invalid so die.
-					unsafe { nextarg_rest.free() }
-					return []
+			to_delete << i
+			if i + 1 >= fs.args.len || fs.args[i + 1].starts_with('--') {
+				fs.value_errors << &InvalidFlagValueError{
+					flag:    arg
+					missing: true
 				}
-				unsafe { nextarg_rest.free() }
+				continue
 			}
 			found_entries << fs.args[i + 1]
-			to_delete << i
 			to_delete << i + 1
 			should_skip_one = true
 			continue
@@ -932,13 +929,28 @@ fn (mut fs FlagParser) handle_builtin_options() {
 	}
 }
 
-// finalize - return all remaining arguments (non options).
+fn is_unknown_flag(arg string) bool {
+	if arg.len < 2 || arg[0] != `-` {
+		return false
+	}
+	if arg[1].is_digit() || arg[1] == `.` {
+		if int_value_base(arg) == 0 {
+			parse_int_value(arg, 64) or { return true }
+		} else {
+			strconv.atof64(arg) or { return true }
+		}
+		return false
+	}
+	return true
+}
+
+// finalize returns the remaining positional arguments.
 // Call .finalize() after all arguments are defined.
 // The remaining arguments are returned in the same order they are
-// defined on the command line. If additional flags are found, i.e.
-// (things starting with '--' or '-'), it returns an error.
-// It also returns an error, when a defined flag was given an invalid value,
-// like `--n abc` for an int flag.
+// defined on the command line. Unless allow_unknown_args() was called,
+// unrecognized flags and short flag clusters are errors. A lone dash and
+// negative numbers are positional arguments.
+// Missing or invalid flag values also cause an error.
 pub fn (mut fs FlagParser) finalize() ![]string {
 	fs.handle_builtin_options()
 	if fs.value_errors.len > 0 {
@@ -947,7 +959,7 @@ pub fn (mut fs FlagParser) finalize() ![]string {
 	mut remaining := fs.args.clone()
 	if !fs.allow_unknown_args {
 		for a in remaining {
-			if (a.len >= 2 && a[..2] == '--') || (a.len == 2 && a[0] == `-`) {
+			if is_unknown_flag(a) {
 				return &UnknownFlagError{
 					flag: a
 				}

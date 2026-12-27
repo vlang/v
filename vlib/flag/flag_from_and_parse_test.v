@@ -1258,3 +1258,35 @@ fn test_go_flag_style_with_tail_no_exe() {
 	assert prefs.tail[0] == 'run'
 	assert prefs.tail[1] == '/path/to'
 }
+
+fn test_finalize_reports_missing_flag_values() {
+	mut fp := flag.new_flag_parser(['--port'])
+	assert fp.int('port', 0, 80, '') == 80
+	assert finalize_error(mut fp) == 'Missing value for flag `--port`'
+}
+
+fn test_finalize_reports_missing_short_value_before_long_flag() {
+	mut fp := flag.new_flag_parser(['-o', '--verbose'])
+	fp.allow_unknown_args()
+	assert fp.string('output', `o`, 'stdout', '') == 'stdout'
+	assert fp.bool('verbose', 0, false, '')
+	assert finalize_error(mut fp) == 'Missing value for flag `-o`'
+}
+
+fn test_finalize_rejects_unknown_short_flag_clusters() {
+	mut fp := flag.new_flag_parser(['-xyz'])
+	assert finalize_error(mut fp) == 'Unknown flag `-xyz`'
+	mut partial := flag.new_flag_parser(['-xyz'])
+	assert partial.bool('extra', `x`, false, '')
+	assert finalize_error(mut partial) == 'Unknown flag `-yz`'
+	mut invalid := flag.new_flag_parser(['-123abc'])
+	assert finalize_error(mut invalid) == 'Unknown flag `-123abc`'
+}
+
+fn test_finalize_keeps_positional_arguments_and_permitted_flags() {
+	mut fp := flag.new_flag_parser(['-', '-1', '-2.5', '-1e3', '-0xff', '--', '-xyz'])
+	assert fp.finalize()! == ['-', '-1', '-2.5', '-1e3', '-0xff', '-xyz']
+	mut allowed := flag.new_flag_parser(['-xyz'])
+	allowed.allow_unknown_args()
+	assert allowed.finalize()! == ['-xyz']
+}
