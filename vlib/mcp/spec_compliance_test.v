@@ -515,6 +515,16 @@ fn test_url_elicitation_emits_mode_url_and_elicitation_id() {
 	assert !encoded.contains('"requestedSchema"')
 }
 
+fn test_fieldless_form_elicitation_includes_empty_object_schema() {
+	for mode in ['', 'form'] {
+		request := Context{}.require_elicit('confirm', ElicitParams{
+			mode:    mode
+			message: 'Continue?'
+		})
+		assert request.input_requests['confirm'].contains('"requestedSchema":{"type":"object","properties":{}}')
+	}
+}
+
 fn test_form_elicitation_omits_url_fields() {
 	encoded := encode_elicit_params(ElicitParams{
 		message:          'Pick a color'
@@ -590,6 +600,16 @@ fn test_elicitation_completion_notification_has_id() {
 
 fn test_url_elicitation_required_error_code_matches_spec() {
 	assert url_elicitation_required.code == -32042
+}
+
+fn test_sampling_distinguishes_zero_temperature_from_unset() {
+	assert !json.encode(CreateMessageParams{ max_tokens: 100 }).contains('"temperature"')
+	request := Context{}.require_sampling('sample', CreateMessageParams{
+		max_tokens:  100
+		temperature: 0
+	})
+	assert request.input_requests['sample'].contains('"temperature":0')
+	assert json.encode(CreateMessageParams{ temperature: 0.5 }).contains('"temperature":0.5')
 }
 
 fn test_sampling_create_message_carries_tools_and_tool_choice() {

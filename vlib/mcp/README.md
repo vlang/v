@@ -228,6 +228,13 @@ sampled := server.sample(session_id, mcp.CreateMessageParams{}, 30 * time.second
 elicited := server.elicit(session_id, mcp.ElicitParams{}, 60 * time.second)!
 ```
 
+`CreateMessageParams.temperature` changed from `f64` to `?f64`. Set `temperature: 0` to
+send zero or leave it unset to use the client's default. When reading this field, use
+`params.temperature or { 0.0 }` to retain the previous numeric default for an unset value.
+
+Form elicitation always includes `requestedSchema`, with empty `properties` for a
+confirmation without fields. URL elicitation omits the schema.
+
 These block until the client returns the matching JSON-RPC response (or until
 the timeout fires). They are a 2025-11-25 facility; under 2026-07-28 a server
 cannot originate requests at all and uses MRTR instead — see below. Called while
