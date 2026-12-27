@@ -9,6 +9,10 @@ fn testsuite_begin() {
 	// Use a local stand-in for sokol-shdc that copies --input to --output.
 	bin := os.join_path(cache, 'v', os.file_name(tool))
 	os.mkdir_all(bin)!
+	source := os.read_file(os.join_path(@VEXEROOT, 'cmd', 'tools', 'vshader.v'))!
+	pin := source.all_after("const shdc_full_hash = '").all_before("'")
+	assert pin.len == 40
+	os.write_file(os.join_path(bin, 'sokol-shdc.version'), pin[..8])!
 	stub := os.join_path(root, 'stub.v')
 	os.write_file(stub, 'import os\nfn main() { os.cp(os.args[2], os.args[4])! }\n')!
 	shdc := os.join_path(bin, 'sokol-shdc.exe')
@@ -74,4 +78,11 @@ fn test_shader_resolves_symlink_before_parent_directory() {
 	assert res.exit_code == 0, res.output
 	assert !os.exists(os.join_path(root, 'quad.h'))
 	assert os.read_file(os.join_path(assets, 'quad.h'))! == '@program target vs fs'
+}
+
+fn test_shader_help_lists_the_defaults_and_extra_dialects() {
+	res := shader('--help')
+	assert res.exit_code == 0, res.output
+	assert res.output.contains("Defaults: ['glsl410', 'glsl300es', 'hlsl5', 'metal_macos', 'metal_ios', 'metal_sim', 'wgsl']")
+	assert res.output.contains('glsl430') && res.output.contains('hlsl4')
 }
