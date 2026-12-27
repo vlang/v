@@ -18,13 +18,17 @@ fn compile_selfhost_regression(source string, output string) os.Result {
 	})
 }
 
-fn selfhost_regression_run(name string, source string) string {
-	src := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_${name}.v')
-	bin := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_${name}')
+fn build_selfhost_regression_program(bin string, source string) {
+	src := bin + '.v'
 	os.write_file(src, source) or { panic(err) }
 	compile := compile_selfhost_regression(src, bin)
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
+}
+
+fn selfhost_regression_run(name string, source string) string {
+	bin := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_${name}')
+	build_selfhost_regression_program(bin, source)
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
@@ -335,11 +339,9 @@ fn main() {
 	assert out == 'posts'
 }
 
-// A generic fn literal with explicit reference parameters keeps pointer identity after its
-// parameters are specialized to the concrete callback signature. Only inferred pipe-lambda
-// pointer parameters use auto-dereferenced value equality.
-fn test_generic_fn_literal_reference_params_keep_identity() {
-	out := selfhost_regression_run('generic_fn_literal_reference_identity', 'struct Data {
+const pointer_identity_program = 'import os
+
+struct Data {
 	value int
 }
 
@@ -347,7 +349,7 @@ fn compare_data(compare fn (&Data, &Data) bool, a &Data, b &Data) bool {
 	return compare(a, b)
 }
 
-fn main() {
+fn generic_literal() {
 	a := Data{}
 	b := Data{}
 	println(compare_data(fn [T](x &T, y &T) bool {
@@ -363,21 +365,11 @@ fn main() {
 		return x != y
 	}, a, a))
 }
-')
-	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
-}
-
-// Resolve every hop in a function literal parameter alias before deciding whether the parameter
-// has explicit reference semantics.
-fn test_fn_literal_chained_pointer_alias_params_keep_identity() {
-	out := selfhost_regression_run('fn_literal_chained_pointer_alias_identity', 'struct Data {
-	value int
-}
 
 type DataRef = &Data
 type NestedRef = DataRef
 
-fn main() {
+fn aliased_literal() {
 	a := Data{}
 	b := Data{}
 	equal := fn (x NestedRef, y NestedRef) bool {
@@ -390,16 +382,6 @@ fn main() {
 	println(not_equal(&a, &b))
 	println(equal(&a, &a))
 	println(not_equal(&a, &a))
-}
-')
-	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
-}
-
-// Regular function parameters need the same complete alias resolution as lifted literals before
-// deciding whether equality has explicit reference semantics.
-fn test_regular_param_chained_pointer_aliases_keep_identity() {
-	out := selfhost_regression_run('regular_param_chained_pointer_alias_identity', 'struct Data {
-	value int
 }
 
 type A = &Data
@@ -414,7 +396,7 @@ fn different(x DeepRef, y DeepRef) bool {
 	return x != y
 }
 
-fn main() {
+fn aliased_parameters() {
 	a := Data{}
 	b := Data{}
 	println(same(&a, &b))
@@ -422,7 +404,48 @@ fn main() {
 	println(same(&a, &a))
 	println(different(&a, &a))
 }
-')
+
+fn main() {
+	match os.args[1] {
+		"generic_literal" { generic_literal() }
+		"aliased_literal" { aliased_literal() }
+		"aliased_parameters" { aliased_parameters() }
+		else { panic("unknown pointer identity case") }
+	}
+}
+'
+
+// Build on first use so each test can also run alone. Keep the cases in
+// separate processes to isolate runtime failures.
+fn run_pointer_identity_case(name string) string {
+	bin := os.join_path(selfhost_regression_dir, 'pointer_identity' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		build_selfhost_regression_program(bin, pointer_identity_program)
+	}
+	run := os.exec([bin, name])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+// A generic fn literal with explicit reference parameters keeps pointer identity after its
+// parameters are specialized to the concrete callback signature. Only inferred pipe-lambda
+// pointer parameters use auto-dereferenced value equality.
+fn test_generic_fn_literal_reference_params_keep_identity() {
+	out := run_pointer_identity_case('generic_literal')
+	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
+}
+
+// Resolve every hop in a function literal parameter alias before deciding whether the parameter
+// has explicit reference semantics.
+fn test_fn_literal_chained_pointer_alias_params_keep_identity() {
+	out := run_pointer_identity_case('aliased_literal')
+	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
+}
+
+// Regular function parameters need the same complete alias resolution as lifted literals before
+// deciding whether equality has explicit reference semantics.
+fn test_regular_param_chained_pointer_aliases_keep_identity() {
+	out := run_pointer_identity_case('aliased_parameters')
 	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
 }
 
