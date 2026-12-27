@@ -41,3 +41,7 @@ Comparison accepts trailing slashes, skips shader builds and matches each app's 
 Option/value pairs retain their order, and quoted arguments such as a `-cflags` value
 containing spaces remain one argument. A standalone `vtest` executable also accepts
 compiler flags from `VFLAGS`; strict mode clears the variable before running test binaries.
+
+`regress` passes the entire `--command` value to `oldv` as one argument. It stops on Git errors,
+resets its bisect to restore your starting branch or detached HEAD, and leaves an existing
+bisect session alone.
