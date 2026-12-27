@@ -119,7 +119,8 @@ markdown file, which catches a snippet that stopped compiling long after anyone
 looked at the prose. It also runs an example that contains an `assert`, so write
 the result an example shows as an `assert`, and the check keeps it true; mark an
 example that cannot run there with `v norun`. `v missdoc` takes `-p` to include
-private functions and `-t` to include function tags.
+private functions and `-t` to include function tags. The private check skips `main`
+but includes names such as `main_loop`.
 
 ## Embed binary files
 
