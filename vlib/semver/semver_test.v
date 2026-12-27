@@ -118,6 +118,13 @@ fn test_increment() {
 	assert version3_inc.patch == 4
 }
 
+fn test_increment_clears_prerelease_and_metadata() {
+	version := semver.from('1.2.3-beta+build.1')!
+	assert version.increment(.major).str() == '2.0.0'
+	assert version.increment(.minor).str() == '1.3.0'
+	assert version.increment(.patch).str() == '1.2.4'
+}
+
 fn test_compare() {
 	first := semver.build(1, 0, 0)
 	patch := semver.build(1, 0, 1)
