@@ -264,6 +264,21 @@ fn test_parse_form_from_request_reads_multipart_fields_and_files() {
 	assert files['f'][0].data == 'hi'
 }
 
+fn test_parse_form_from_request_preserves_multipart_boundary_case() {
+	boundary := 'MixedCase123'
+	req := http.Request{
+		method: .post
+		url:    '/'
+		header: http.new_header_from_map({
+			.content_type: 'Multipart/Form-Data ; charset=utf-8; Boundary="${boundary}"'
+		})
+		data:   pra_multipart_body(boundary)
+	}
+	form, files := parse_form_from_request(req)!
+	assert form['a'] == '1'
+	assert files['f'][0].data == 'hi'
+}
+
 fn test_parse_form_from_request_accepts_a_quoted_boundary() {
 	// Measured: both spellings reach the same parser, because a leading quote is
 	// trimmed off the boundary before it is used.
@@ -294,17 +309,13 @@ fn test_parse_form_from_request_rejects_two_boundaries() {
 		data:   pra_multipart_body(boundary)
 	}
 	_, _ := parse_form_from_request(req) or {
-		// NOTE: the message says "more that one", which is also what a
-		// *missing* boundary produces, because zero is not exempted.
-		assert err.msg() == 'detected more that one form-data boundary'
+		assert err.msg() == 'detected more than one form-data boundary'
 		return
 	}
 	assert false, 'expected parse_form_from_request to fail on two boundaries'
 }
 
-fn test_parse_form_from_request_reports_a_missing_boundary_the_same_way() {
-	// NOTE: a `multipart/form-data` part with no `boundary=` is reported as
-	// "more that one form-data boundary", which does not describe the input.
+fn test_parse_form_from_request_reports_a_missing_boundary() {
 	req := http.Request{
 		method: .patch
 		url:    '/'
@@ -314,7 +325,7 @@ fn test_parse_form_from_request_reports_a_missing_boundary_the_same_way() {
 		data:   'x'
 	}
 	_, _ := parse_form_from_request(req) or {
-		assert err.msg() == 'detected more that one form-data boundary'
+		assert err.msg() == 'missing form-data boundary'
 		return
 	}
 	assert false, 'expected parse_form_from_request to fail without a boundary'
