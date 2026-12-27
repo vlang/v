@@ -579,20 +579,30 @@ fn encode_struct[T](typ T) map[string]Any {
 				embedded_any := to_any(typ.$(field.name))
 				if embedded_any is map[string]Any {
 					for key, value in embedded_any {
-						if key !in mp {
+						if key !in mp && !is_empty_date_any(value) {
 							mp[key] = value
 						}
 					}
 				} else {
 					// Scalar embeds (`DateTime`, `Date`, `Time`) and embedded types with a
 					// custom `to_toml` method are kept as one value under the field name.
-					mp[field_name] = embedded_any
+					// An unset date/time holds empty text, which is not valid TOML, so it
+					// is left out instead.
+					if !is_empty_date_any(embedded_any) {
+						mp[field_name] = embedded_any
+					}
 				}
 			} $else $if field.typ is $option {
 				// TOML has no null, so a `none` field is left out of the table.
 				opt_value := typ.$(field.name)
 				if opt_value != none {
-					mp[field_name] = to_any(get_option_payload(opt_value))
+					val := to_any(get_option_payload(opt_value))
+					// An option holding an unset `DateTime`, `Date` or `Time` is
+					// treated like `none`: writing it would produce `key = ` with
+					// no value, which is not valid TOML.
+					if !is_empty_date_any(val) {
+						mp[field_name] = val
+					}
 				}
 			} $else $if field.typ is DateTime || field.typ is Date || field.typ is Time {
 				// An unset `DateTime`, `Date` or `Time` holds empty text; writing
@@ -602,7 +612,13 @@ fn encode_struct[T](typ T) map[string]Any {
 					mp[field_name] = to_any(typ.$(field.name))
 				}
 			} $else {
-				mp[field_name] = to_any(typ.$(field.name))
+				val := to_any(typ.$(field.name))
+				// An unset `DateTime`, `Date` or `Time` holds empty text; writing
+				// it would produce `key = ` with no value, which is not valid
+				// TOML, so the key is left out instead.
+				if !is_empty_date_any(val) {
+					mp[field_name] = val
+				}
 			}
 		}
 	}
@@ -653,13 +669,24 @@ fn to_any[T](value T) Any {
 	} $else $if T is $array {
 		mut arr := []Any{cap: value.len}
 		for v in value {
-			arr << to_any(v)
+			converted := to_any(v)
+			// An unset `DateTime`, `Date` or `Time` cannot be written as valid
+			// TOML, so it is dropped from the array instead of producing an
+			// empty element.
+			if !is_empty_date_any(converted) {
+				arr << converted
+			}
 		}
 		return arr
 	} $else $if T is $map {
 		mut mmap := map[string]Any{}
 		for key, val in value {
-			mmap['${key}'] = to_any(val)
+			converted := to_any(val)
+			// See the matching branch above: an unset date/time value is
+			// dropped instead of producing `key = ` with no value.
+			if !is_empty_date_any(converted) {
+				mmap['${key}'] = converted
+			}
 		}
 		return mmap
 	} $else {

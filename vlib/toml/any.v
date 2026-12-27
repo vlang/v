@@ -5,6 +5,22 @@ module toml
 
 import strings
 
+// is_empty_date_any reports whether `a` is an unset `DateTime`, `Date` or
+// `Time`, i.e. one whose stored text is empty. Such a value cannot be
+// written as valid TOML (`key = ` with no value), so callers skip it.
+fn is_empty_date_any(a Any) bool {
+	if a is Date {
+		return a.str() == ''
+	}
+	if a is DateTime {
+		return a.str() == ''
+	}
+	if a is Time {
+		return a.str() == ''
+	}
+	return false
+}
+
 // escape_basic_string escapes a string for use in a TOML basic string:
 // quotation marks, backslashes and control characters are emitted with
 // their escape sequences, everything else passes through unchanged.
