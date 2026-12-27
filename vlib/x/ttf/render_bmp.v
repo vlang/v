@@ -425,10 +425,7 @@ pub fn (mut bmp BitMap) quadratic(in_x0 int, in_y0 int, in_x1 int, in_y1 int, in
 	// Include the control point in the extent, even for coincident endpoints.
 	dx := math.max(x0, math.max(cx, x1)) - math.min(x0, math.min(cx, x1))
 	dy := math.max(y0, math.max(cy, y1)) - math.min(y0, math.min(cy, y1))
-	if dx == 0 && dy == 0 {
-		bmp.line(x0, y0, x1, y1, c)
-		return
-	}
+	mut drawn := false
 	steps := math.max(2, math.max(dx, dy))
 	mut prev_x, mut prev_y := x0, y0
 	for i in 1 .. steps + 1 {
@@ -439,7 +436,11 @@ pub fn (mut bmp BitMap) quadratic(in_x0 int, in_y0 int, in_x1 int, in_y1 int, in
 		if x != prev_x || y != prev_y {
 			bmp.line(prev_x, prev_y, x, y, c)
 			prev_x, prev_y = x, y
+			drawn = true
 		}
+	}
+	if !drawn {
+		bmp.line(x0, y0, x1, y1, c)
 	}
 }
 
