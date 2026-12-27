@@ -44,6 +44,9 @@ casts. It leaves ambiguous initializers opaque. In ordinary assertions, the
 verifier tracks how the C backend rounds arithmetic with an imported constant
 or a computed constant from the same module. The temporary that holds the
 result before comparison can have a different precision from an inferred local.
+In a condition or Boolean assignment, arithmetic with a computed constant can
+keep its full `f64` result while a decimal on the other side rounds to `f32`.
+The verifier tracks those two precisions separately.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,

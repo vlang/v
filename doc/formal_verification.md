@@ -1946,6 +1946,21 @@ no matching names in other modules, the temporary keeps the full sum and
 names, `derived` and `tenth`, the temporary rounds to `f32` in `main` too.
 The values still come from `main`.
 
+In a condition or a Boolean assignment such as `below := x + derived < 0.2`,
+the sum stays in `f64`. In the library example, V rounds the literal `0.2`
+to `f32`, so `below` is true. In `main` without matching names, the literal
+stays in `f64` and `below` is false. To compare the full sum against a fixed
+threshold in either module, write `f64(x + derived) < f32(0.2)` or
+`f64(x + derived) < f64(0.2)`.
+
+For comparisons and assertion temporaries, V qualifies names inside imported
+arithmetic initializers. If `amounts` declares `const tenth = 0.1` and
+`pub const derived = tenth + 0.0`, the type of `tenth` comes from `amounts`.
+Even if `main` has no `tenth`, both `below := x + amounts.derived < 0.2` and
+`assert x + amounts.derived == 0.2` succeed. A plain alias such as
+`pub const copied = derived` still uses the caller's lookup for the bare target
+when determining precision.
+
 Comparing an expression directly can also differ from comparing a stored result.
 In `module main`, with `const tenth = 0.1` and `x := f32(0.1)`, the C backend adds
 `x + tenth` in `f32`, then widens the rounded sum for comparison with `0.2`. This

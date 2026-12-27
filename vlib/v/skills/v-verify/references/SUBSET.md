@@ -84,7 +84,9 @@ On the C backend, `const derived = tenth + 0.0` keeps the comparison in `f64`.
 Writing `tenth + 0.0` directly in the comparison rounds the sum to `f32`.
 With `x := f32(0.1)`, `sum := x + derived` rounds the sum to `f32` on storage.
 In the `properties` module below, `assert x + derived == 0.2` also rounds the
-sum to `f32` before comparison. Use `f64(x + derived)` to retain the sum in `f64`.
+sum to `f32` before comparison. In `below := x + derived < 0.2`, the sum stays in
+`f64` and only the literal `0.2` rounds to `f32`, so `below` is true.
+Use `f64(x + derived)` to retain the sum in `f64` inside an assertion.
 Use `const wide_tenth = f64(0.1)` to keep the comparison in `f64`.
 For an assertion about a sum, make the rounding point explicit. Store
 `f64(x) + wide_tenth` for the full sum or cast that sum to `f32` to round it.
@@ -232,6 +234,10 @@ pub fn check_float_precision() {
 	assert x != derived
 	assert x + derived == 0.2
 	assert x + derived != full
+	below := x + derived < 0.2
+	exact := x + derived == full
+	assert below
+	assert exact
 	sum := x + derived
 	assert sum == f32(0.2)
 	assert f64(x + derived) == f64(x) + 0.1
