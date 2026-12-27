@@ -2387,6 +2387,71 @@ fn unknown() {
 	}
 }
 
+fn test_array_field_endpoints_with_other_receivers() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Entry {
+	id int
+}
+struct Draft {
+	id int
+}
+fn (a []Draft) first() Draft { return Draft{42} }
+fn (a []Draft) last() Draft { return Draft{17} }
+type Numbers = []int
+fn (a Numbers) last() int { return 17 }
+struct Batch {
+mut:
+	ids []int
+	rows []Entry
+	drafts []Draft
+	other Numbers
+}
+fn checked(b Batch) {
+	if b.ids.len == 0 { return }
+	x := b.ids.first()
+	y := b.ids.last()
+	assert x == b.ids[0]
+	assert y == b.ids[b.ids.len - 1]
+}
+fn guarded(b Batch) {
+	if b.rows.len > 0 { _ = b.rows.first() }
+}
+fn custom(b Batch) {
+	_ = b.drafts.first()
+	_ = b.drafts.last()
+	_ = b.other.last()
+}
+fn empty() {
+	b := Batch{}
+	_ = b.rows.last()
+}
+fn unchecked(b Batch) { _ = b.ids.first() }
+fn changed() {
+	mut b := Batch{ids: [1, 2]}
+	_ = b.ids.last()
+	b.ids = []int{}
+	_ = b.ids.last()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_endpoints.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert !program.obligations.any(it.function_name == 'custom')
+		assert program.obligations.count(it.description.starts_with('array is not empty')) == 7
+		assert program.obligations.count(it.description.starts_with('assertion')) == 2
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				assert goal.description.starts_with('array is not empty'), goal.description
+				failures << goal.function_name
+			}
+		}
+		failures.sort()
+		assert failures == ['changed', 'empty', 'unchecked'], failures.str()
+	}
+}
+
 fn test_saved_struct_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
