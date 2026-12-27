@@ -25,12 +25,16 @@ fn (err UnknownFlagError) msg() string {
 
 struct InvalidFlagValueError {
 	Error
-	flag   string
-	value  string
-	reason string
+	flag    string
+	value   string
+	reason  string
+	missing bool
 }
 
 fn (err InvalidFlagValueError) msg() string {
+	if err.missing {
+		return 'Missing value for flag `${err.flag}`'
+	}
 	return 'Invalid value `${err.value}` for flag `${err.flag}`: ${err.reason}'
 }
 
@@ -97,6 +101,7 @@ pub struct FlagParser {
 mut:
 	value_errors []&InvalidFlagValueError // invalid flag values, like `--n abc` for an int flag; reported by finalize()
 	stopped_args []string
+	before_long  []bool // args immediately preceding a removed long option
 pub:
 	original_args      []string // the original arguments to be parsed
 	idx_dashdash       int      // the index of a `--`, -1 if there is not any
@@ -136,6 +141,7 @@ fn (mut f FlagParser) free() {
 		}
 		f.flags.free()
 		f.stopped_args.free()
+		f.before_long.free()
 		//
 		f.application_name.free()
 		f.application_version.free()
@@ -211,7 +217,7 @@ pub fn (mut fs FlagParser) description(desc string) {
 // In most cases you do not need it for flag parsing.
 // This method, allows you to use `mut fp := flag.new_flag_parser(arguments())` directly.
 pub fn (mut fs FlagParser) skip_executable() {
-	fs.args.delete(0)
+	fs.delete_arg(0)
 }
 
 // allow_unknown_args - call this method, if your program has sub commands, that have their own arguments.
@@ -248,6 +254,7 @@ pub fn (mut fs FlagParser) stop_on_first_non_flag(value_flags ...string) {
 	}
 	fs.stopped_args = fs.args[i..].clone()
 	fs.args = fs.args[..i].clone()
+	fs.before_long.trim(i)
 }
 
 // private helper to register a flag.
@@ -463,6 +470,29 @@ fn (mut fs FlagParser) string_flag(name string, abbr u8, usage string, c FlagCon
 	return parsed.last()
 }
 
+// delete_arg keeps a removed long option from making two unrelated arguments
+// adjacent for a getter that runs later.
+fn (mut fs FlagParser) delete_arg(i int) {
+	if fs.before_long.len != fs.args.len {
+		fs.before_long.clear()
+	}
+	if i > 0 && fs.args[i].starts_with('--') {
+		if fs.before_long.len == 0 {
+			fs.before_long = []bool{len: fs.args.len}
+		}
+		fs.before_long[i - 1] = true
+	}
+	if fs.before_long.len > 0 {
+		fs.before_long.delete(i)
+	}
+	fs.args.delete(i)
+}
+
+fn (fs &FlagParser) has_value_after(i int) bool {
+	return i + 1 < fs.args.len && !fs.args[i + 1].starts_with('--')
+		&& (fs.before_long.len != fs.args.len || !fs.before_long[i])
+}
+
 // private: general parsing a single argument
 // - search args for existence
 // if true
@@ -493,22 +523,15 @@ fn (mut fs FlagParser) parse_value(longhand string, shorthand u8) []string {
 			continue
 		}
 		if (arg.len == 2 && arg[0] == `-` && arg[1] == shorthand) || arg == full {
-			if i + 1 >= fs.args.len {
-				return []
-			}
-			nextarg := fs.args[i + 1]
-			if nextarg.len > 2 {
-				nextarg_rest := nextarg[..2]
-				if nextarg_rest == '--' {
-					// It could be end of input (--) or another argument (--abc).
-					// Both are invalid so die.
-					unsafe { nextarg_rest.free() }
-					return []
+			to_delete << i
+			if !fs.has_value_after(i) {
+				fs.value_errors << &InvalidFlagValueError{
+					flag:    arg
+					missing: true
 				}
-				unsafe { nextarg_rest.free() }
+				continue
 			}
 			found_entries << fs.args[i + 1]
-			to_delete << i
 			to_delete << i + 1
 			should_skip_one = true
 			continue
@@ -522,7 +545,7 @@ fn (mut fs FlagParser) parse_value(longhand string, shorthand u8) []string {
 	}
 	for i, del in to_delete {
 		// i entries are deleted so it's shifted left i times.
-		fs.args.delete(del - i)
+		fs.delete_arg(del - i)
 	}
 	return found_entries
 }
@@ -546,19 +569,19 @@ fn (mut fs FlagParser) parse_bool_value(longhand string, shorthand u8) []string 
 			continue
 		}
 		if (arg.len == 2 && arg[1] == shorthand) || arg == full {
-			if fs.args.len > i + 1 && fs.args[i + 1] in ['true', 'false'] {
+			if fs.has_value_after(i) && fs.args[i + 1] in ['true', 'false'] {
 				values << fs.args[i + 1]
-				fs.args.delete(i + 1)
+				fs.delete_arg(i + 1)
 			} else {
 				values << 'true'
 			}
-			fs.args.delete(i)
+			fs.delete_arg(i)
 			continue
 		}
 		if arg.len > full.len && arg[..full.len + 1] == '${full}=' {
 			// Flag abc=true; an empty value, `--abc=`, is rejected by bool_flag
 			values << arg[full.len + 1..]
-			fs.args.delete(i)
+			fs.delete_arg(i)
 			continue
 		}
 		if arg.len > 1 && arg[1] != `-` {
@@ -576,7 +599,7 @@ fn (mut fs FlagParser) parse_bool_value(longhand string, shorthand u8) []string 
 				rest := arg.replace(shorthand.ascii_str(), '') // -abc -> -bc
 				if rest == '-' {
 					// the cluster only repeated this flag, e.g. `-vv`
-					fs.args.delete(i)
+					fs.delete_arg(i)
 					continue
 				}
 				fs.args[i] = rest
@@ -932,13 +955,28 @@ fn (mut fs FlagParser) handle_builtin_options() {
 	}
 }
 
-// finalize - return all remaining arguments (non options).
+fn is_unknown_flag(arg string) bool {
+	if arg.len < 2 || arg[0] != `-` {
+		return false
+	}
+	if arg[1].is_digit() || arg[1] == `.` {
+		if int_value_base(arg) == 0 {
+			parse_int_value(arg, 64) or { return true }
+		} else {
+			strconv.atof64(arg) or { return true }
+		}
+		return false
+	}
+	return true
+}
+
+// finalize returns the remaining positional arguments.
 // Call .finalize() after all arguments are defined.
 // The remaining arguments are returned in the same order they are
-// defined on the command line. If additional flags are found, i.e.
-// (things starting with '--' or '-'), it returns an error.
-// It also returns an error, when a defined flag was given an invalid value,
-// like `--n abc` for an int flag.
+// defined on the command line. Unless allow_unknown_args() was called,
+// unrecognized flags and short flag clusters are errors. A lone dash and
+// negative numbers are positional arguments.
+// Missing or invalid flag values also cause an error.
 pub fn (mut fs FlagParser) finalize() ![]string {
 	fs.handle_builtin_options()
 	if fs.value_errors.len > 0 {
@@ -947,7 +985,7 @@ pub fn (mut fs FlagParser) finalize() ![]string {
 	mut remaining := fs.args.clone()
 	if !fs.allow_unknown_args {
 		for a in remaining {
-			if (a.len >= 2 && a[..2] == '--') || (a.len == 2 && a[0] == `-`) {
+			if is_unknown_flag(a) {
 				return &UnknownFlagError{
 					flag: a
 				}
