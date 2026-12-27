@@ -4,6 +4,8 @@
 It supports nested mappings, sequences, flow-style collections, block scalars,
 tree access through `yaml.Any`, and generic struct encode/decode.
 The parser reads one document, with optional `---` and `...` markers.
+Block scalars accept a single indentation digit from 1 to 9 and an optional chomping indicator.
+Folded scalars preserve line breaks next to more-indented content.
 It rejects additional documents, content after `...`, undefined aliases, and
 duplicate keys within a mapping.
 Parsing returns an error above 64 nested collections; with aliases, it also
