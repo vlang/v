@@ -126,6 +126,26 @@ fn test_load_tr_map_from_files_resolves_dot_segments() {
 	assert translations.len == 4
 }
 
+fn test_load_tr_map_from_dir_skips_unreadable_tr_file() {
+	tmp := os.join_path(os.vtmp_dir(), 'i18n_${os.getpid()}_unreadable')
+	os.mkdir_all(tmp)!
+	defer {
+		os.rmdir_all(tmp) or {}
+	}
+	os.write_file(os.join_path(tmp, 'de.tr'), 'hello\nHallo\n-----\n')!
+	// A directory named as a .tr file is unreadable as a file on all platforms.
+	os.mkdir_all(os.join_path(tmp, 'en.tr'))!
+	translations := load_tr_map_from_dir(tmp)
+	assert translations['de']['hello'] == 'Hallo'
+}
+
+fn test_parse_tr_text_accepts_final_separator_without_newline() {
+	translations := load_tr_map_from_files({
+		'en.tr': 'hello\nHello\n-----'
+	})
+	assert translations['en']['hello'] == 'Hello'
+}
+
 fn test_clean_slash_path_folds_dot_segments_on_every_platform() {
 	assert clean_slash_path('./zh\\dashboard.json') == 'zh/dashboard.json'
 	assert clean_slash_path('locales/../en.json') == 'en.json'

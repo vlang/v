@@ -42,7 +42,7 @@ pub fn load_tr_map_from_dir(dir string) map[string]map[string]string {
 		}
 		text := os.read_file(tr_path) or {
 			eprintln('translation file "${tr_path}" failed to load')
-			return {}
+			continue
 		}
 		for key, val in parse_tr_text(text) {
 			res[lang][key] = val
@@ -176,7 +176,14 @@ fn fetch_lang_and_prefix_from_relative_json_path(path string) (string, string) {
 fn parse_tr_text(text string) map[string]string {
 	mut res := map[string]string{}
 	normalized := text.replace('\r\n', '\n')
-	for section in normalized.split('-----\n') {
+	// Allow a final separator without a trailing newline (issue #36604).
+	mut body := normalized
+	if body.ends_with('\n-----') {
+		body = body[..body.len - 6]
+	} else if body == '-----' {
+		body = ''
+	}
+	for section in body.split('-----\n') {
 		nl_pos := section.index('\n') or { continue }
 		key := section[..nl_pos].trim_space()
 		if key.len == 0 {
