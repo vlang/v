@@ -377,3 +377,49 @@ fn test_zstd_with_corruption() {
 	compressed[compressed.len - 1] += 1
 	assert_decompress_error(compressed, checksum_error)!
 }
+
+fn test_new_in_buffer_and_new_out_buffer_roundtrip() {
+	src := 'hello zstd buffers'.bytes()
+	input := new_in_buffer(src)!
+	assert input.src == src.data
+	assert input.size == uint(src.len)
+	assert input.pos == 0
+
+	mut compressed := []u8{len: 256}
+	mut output := new_out_buffer(mut compressed)!
+	assert output.dst == compressed.data
+	assert output.size == uint(compressed.len)
+	assert output.pos == 0
+
+	mut cctx := new_cctx(CompressParams{})!
+	defer {
+		cctx.free_cctx()
+	}
+	remaining := cctx.compress_stream2(&output, &input, .end)!
+	assert remaining == 0
+	assert output.pos > 0
+	assert decompress(compressed[..int(output.pos)])! == src
+}
+
+fn test_new_buffers_accept_empty_slices() {
+	input := new_in_buffer([]u8{})!
+	assert input.size == 0
+	mut out_data := []u8{}
+	output := new_out_buffer(mut out_data)!
+	assert output.size == 0
+}
+
+fn test_new_buffers_respect_slice_bounds() {
+	backing := []u8{len: 16, init: `x`}
+	// unsafe: share backing storage without copying, to check the slice bounds.
+	part := unsafe { backing[4..10] }
+	input := new_in_buffer(part)!
+	assert input.src == part.data
+	assert input.size == 6
+
+	mut out_backing := []u8{len: 16}
+	mut out_part := unsafe { out_backing[2..8] }
+	output := new_out_buffer(mut out_part)!
+	assert output.dst == out_part.data
+	assert output.size == 6
+}

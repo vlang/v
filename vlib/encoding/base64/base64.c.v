@@ -8,6 +8,22 @@ pub fn encode_in_buffer(data []u8, buffer &u8) int {
 	return encode_from_buffer(buffer, data.data, data.len)
 }
 
+// encode_into base64 encodes `data` into the caller-owned `buffer` and returns
+// the number of bytes written. Unlike encode_in_buffer, it checks that `buffer`
+// holds at least 4 * ((data.len + 2) / 3) bytes, so callers cannot write past
+// its end. It does not allocate.
+pub fn encode_into(data []u8, mut buffer []u8) !int {
+	if data.len == 0 {
+		return 0
+	}
+	needed := (i64(data.len) + 2) / 3 * 4
+	if i64(buffer.len) < needed {
+		return error('encoding.base64.encode_into: buffer too small (${buffer.len}, need ${needed})')
+	}
+	// unsafe: `needed <= buffer.len`, so `encode_in_buffer` stays within `buffer`.
+	return unsafe { encode_in_buffer(data, &buffer[0]) }
+}
+
 // encode_from_buffer will perform encoding from any type of src buffer
 // and write the bytes into `dest`.
 // Please note: The `dest` buffer should be large enough (i.e. 4/3 of the src_len, or larger) to hold the encoded data.
@@ -87,6 +103,50 @@ pub fn decode_in_buffer(data &string, buffer &u8) int {
 // Please note: This function does NOT allocate new memory, and is thus suitable for handling very large strings.
 pub fn decode_in_buffer_bytes(data []u8, buffer &u8) int {
 	return decode_from_buffer(buffer, data.data, data.len)
+}
+
+fn decode_buffer_len(src_len int) !i64 {
+	if src_len < 4 {
+		return 0
+	}
+	if src_len % 4 != 0 {
+		return error('encoding.base64: input length must be a multiple of 4')
+	}
+	return i64(src_len) * 3 / 4
+}
+
+// decode_into decodes the base64 encoded `data` into the caller-owned `buffer`
+// and returns the number of bytes written. Unlike decode_in_buffer, it rejects
+// input of at least 4 bytes whose length is not a multiple of 4, and checks
+// that `buffer` holds at least 3 * (data.len / 4) bytes, so callers cannot
+// write past its end. It does not allocate; invalid base64 input decodes to
+// bytes without strict validation.
+pub fn decode_into(data string, mut buffer []u8) !int {
+	needed := decode_buffer_len(data.len)!
+	if i64(buffer.len) < needed {
+		return error('encoding.base64.decode_into: buffer too small (${buffer.len}, need ${needed})')
+	}
+	if needed == 0 {
+		return 0
+	}
+	// unsafe: `needed <= buffer.len`, so `decode_in_buffer` stays within `buffer`.
+	return unsafe { decode_in_buffer(&data, &buffer[0]) }
+}
+
+// decode_bytes_into decodes the base64 encoded ASCII bytes in `data` into the
+// caller-owned `buffer` and returns the number of bytes written. Unlike
+// decode_in_buffer_bytes, it checks the input and buffer lengths so callers
+// cannot write past `buffer`. It does not allocate.
+pub fn decode_bytes_into(data []u8, mut buffer []u8) !int {
+	needed := decode_buffer_len(data.len)!
+	if i64(buffer.len) < needed {
+		return error('encoding.base64.decode_bytes_into: buffer too small (${buffer.len}, need ${needed})')
+	}
+	if needed == 0 {
+		return 0
+	}
+	// unsafe: `needed <= buffer.len`, so `decode_in_buffer_bytes` stays within `buffer`.
+	return unsafe { decode_in_buffer_bytes(data, &buffer[0]) }
 }
 
 // decode_from_buffer decodes the base64 encoded ASCII bytes from `src` into `dest`.

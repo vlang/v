@@ -52,3 +52,15 @@ pub fn decode_memory(ptr &u8, len i32) !DecodedSong {
 	res.sample_len = size
 	return res
 }
+
+// decode_bytes completely decodes the Ogg Vorbis data in `data`.
+// Unlike decode_memory, it takes a slice so callers cannot pass an invalid
+// pointer or a length larger than the data they own. It returns an error when
+// the input cannot be decoded or its length does not fit in an i32.
+pub fn decode_bytes(data []u8) !DecodedSong {
+	if data.len > max_i32 {
+		return error('encoding.vorbis.decode_bytes: input length exceeds i32 range')
+	}
+	// unsafe: `data` owns `data.len` readable bytes, and the length fits in i32.
+	return decode_memory(unsafe { &u8(data.data) }, i32(data.len))
+}

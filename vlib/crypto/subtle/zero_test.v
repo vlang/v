@@ -52,3 +52,32 @@ fn test_secure_zero_memory_only_touches_size_bytes() {
 	unsafe { subtle.secure_zero_memory(nil, 0) }
 	assert words == [u32(0x01020304), 0, 0x090a0b0c]
 }
+
+fn test_secure_zero_slice_wipes_typed_slices() {
+	mut words := [u32(0x01020304), 0x05060708, 0x090a0b0c]
+	subtle.secure_zero_slice(mut words)!
+	assert words == [u32(0), 0, 0]
+
+	mut longs := [u64(0x1122334455667788), 0x99aabbccddeeff00]
+	subtle.secure_zero_slice(mut longs)!
+	assert longs == [u64(0), 0]
+
+	mut empty := []u32{}
+	subtle.secure_zero_slice(mut empty)!
+	assert empty.len == 0
+}
+
+fn test_secure_zero_slice_only_touches_slice() {
+	mut words := [u32(0x01020304), 0x05060708, 0x090a0b0c, 0x0d0e0f10]
+	// unsafe: share memory with `words` instead of copying, to check the wipe stays in bounds.
+	mut middle := unsafe { words[1..3] }
+	subtle.secure_zero_slice(mut middle)!
+	assert words == [u32(0x01020304), 0, 0, 0x0d0e0f10]
+}
+
+fn test_secure_zero_slice_does_not_wipe_past_len() {
+	mut words := [u32(0x01020304), 0x05060708, 0x090a0b0c]
+	mut first := unsafe { words[0..1] }
+	subtle.secure_zero_slice(mut first)!
+	assert words == [u32(0), 0x05060708, 0x090a0b0c]
+}

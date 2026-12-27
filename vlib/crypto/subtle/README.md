@@ -16,6 +16,8 @@ constant-time comparisons and selections in cryptographic code.
 It also wipes secrets, with writes that the C compiler cannot remove:
 
 - `secure_zero(mut b)` overwrites a byte array with zeros.
+- `secure_zero_slice[T](mut b) !` does the same for typed slices such as `[]u32`, deriving the byte
+  count from the slice and returning an error if it does not fit in an `int`.
 - `secure_zero_memory(ptr, size)` does the same for other memory, such as an array of `u32`. It is
   `unsafe`, because it cannot check `size`.
 

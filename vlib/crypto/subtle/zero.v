@@ -12,6 +12,21 @@ pub fn secure_zero(mut b []u8) {
 	unsafe { secure_zero_memory(b.data, b.len) }
 }
 
+// secure_zero_slice overwrites every byte of `b` with zero, deriving the byte
+// count from the slice's element type and length. Unlike secure_zero_memory,
+// callers cannot pass an invalid pointer or a size larger than the slice.
+// It returns an error when the total byte length does not fit in an int.
+// Use it only for plain value types (integers, fixed arrays of integers, etc.),
+// not for types that own heap memory or references.
+pub fn secure_zero_slice[T](mut b []T) ! {
+	elem_size := int(sizeof(T))
+	if b.len > max_int / elem_size {
+		return error('crypto.subtle.secure_zero_slice: slice byte length exceeds int range')
+	}
+	// unsafe: `b` owns `b.len` elements from `b.data`, and the byte size was checked.
+	unsafe { secure_zero_memory(b.data, b.len * elem_size) }
+}
+
 // secure_zero_memory overwrites `size` bytes of memory, starting at `ptr`, with zero, in the same
 // way as `secure_zero`. Use it for secrets that are not in a `[]u8`, for example the words of a
 // hash state.

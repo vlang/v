@@ -337,6 +337,36 @@ pub mut:
 	pos  uint
 }
 
+// new_in_buffer wraps `data` as a zstd input buffer without copying it.
+// Unlike constructing InBuffer directly, `size` comes from the slice, so
+// callers cannot pass a length larger than the data they own. Keep `data` alive
+// and unchanged while the returned buffer is in use.
+pub fn new_in_buffer(data []u8) !InBuffer {
+	if u64(data.len) > u64(max_u32) {
+		return error('compress.zstd.new_in_buffer: length exceeds u32 range')
+	}
+	return InBuffer{
+		src:  data.data
+		size: uint(data.len)
+		pos:  0
+	}
+}
+
+// new_out_buffer wraps `data` as a zstd output buffer without copying it.
+// Unlike constructing OutBuffer directly, `size` comes from the slice, so
+// callers cannot pass a length larger than the storage they own. Keep `data`
+// alive and unchanged while the returned buffer is in use.
+pub fn new_out_buffer(mut data []u8) !OutBuffer {
+	if u64(data.len) > u64(max_u32) {
+		return error('compress.zstd.new_out_buffer: length exceeds u32 range')
+	}
+	return OutBuffer{
+		dst:  data.data
+		size: uint(data.len)
+		pos:  0
+	}
+}
+
 fn C.ZSTD_createCStream() voidptr
 fn C.ZSTD_freeCStream(voidptr) uint
 

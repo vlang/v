@@ -287,3 +287,40 @@ fn test_open_entry_with_an_unknown_name_returns_an_error() {
 	z.index() or { index_msg = err.msg() }
 	assert index_msg == 'szip: cannot get current index of zip entry'
 }
+
+fn test_read_entry_into_copies_checked_bytes() {
+	mut z := open_entry_fixture()
+	defer {
+		z.close()
+	}
+	z.open_entry('a.txt') or { panic(err) }
+	mut buf := []u8{len: 16}
+	n := z.read_entry_into(mut buf)!
+	assert n == 'hello szip'.len
+	assert buf[..n].bytestr() == 'hello szip'
+	z.close_entry()
+
+	z.open_entry('c.empty') or { panic(err) }
+	assert z.read_entry_into(mut buf)! == 0
+	z.close_entry()
+
+	z.open_entry('b.bin') or { panic(err) }
+	mut exact := []u8{len: 300}
+	assert z.read_entry_into(mut exact)! == 300
+	assert exact.all(it == `x`)
+	z.close_entry()
+
+	z.open_entry('b.bin') or { panic(err) }
+	mut small := []u8{len: 299}
+	if _ := z.read_entry_into(mut small) {
+		assert false, 'undersized buffer must fail'
+	} else {
+		assert err.msg().contains('cannot read properly data from entry')
+	}
+	mut empty := []u8{}
+	if _ := z.read_entry_into(mut empty) {
+		assert false, 'empty buffer must fail for a non-empty entry'
+	} else {
+		assert err.msg().contains('cannot read properly data from entry')
+	}
+}

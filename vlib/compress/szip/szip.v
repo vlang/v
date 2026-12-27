@@ -935,6 +935,14 @@ pub fn (mut z Zip) read_entry_buf(buf voidptr, in_bsize int) !int {
 	return n
 }
 
+// read_entry_into copies the checked bytes of the current entry into `buf` and
+// returns their count. Unlike read_entry_buf, the buffer pointer and its
+// capacity come from `buf`, so callers cannot pass a raw pointer or a length
+// larger than the buffer they own. It returns an error when `buf` is too small.
+pub fn (mut z Zip) read_entry_into(mut buf []u8) !int {
+	return z.read_entry_buf(buf.data, buf.len)
+}
+
 // read_entry_bytes returns the decompressed bytes of the current entry, after
 // checking them against its local header, size and checksum. Unlike
 // `read_entry_buf`, the caller does not size a buffer from the central directory,

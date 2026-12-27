@@ -15,6 +15,9 @@
 - `encode_in_buffer` and `decode_in_buffer` (plus `decode_in_buffer_bytes`)
   write into a buffer supplied by the caller and do not allocate, which is
   suitable for very large data.
+- `encode_into`, `decode_into` and `decode_bytes_into` are safe slice-based
+  wrappers for those functions: they take a `[]u8` output buffer and return an
+  error instead of writing past its end.
 
 ```v
 import encoding.base64

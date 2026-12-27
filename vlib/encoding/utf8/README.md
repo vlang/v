@@ -1,5 +1,10 @@
 # UTF-8 utilities
 
+## Validating UTF-8
+
+`validate_str(s)` checks a string; `validate_bytes(data)` checks a `[]u8`.
+`validate(data &u8, len int)` is the low-level pointer form.
+
 ## Reversing a string
 
 `reverse` reverses decoded Unicode code points. Each invalid UTF-8 byte becomes the

@@ -37,7 +37,9 @@ Opening an archive for reading only reads its central directory. Each entry is r
 decompressed and checked when it is asked for, so damage to an entry's local header or
 data is reported by that read rather than by `open`. `open_lazy(name)` is the same as
 `open(name, .no_compression, .read_only)`. `read_entry_bytes` returns the checked bytes
-of the current entry, without sizing a buffer from the central directory first. An archive
+of the current entry, without sizing a buffer from the central directory first.
+`read_entry_into(mut buf)` copies those bytes into a caller-owned slice instead,
+reporting an error when the slice is too small. An archive
 already in memory is opened with `open_bytes(data)` (or `open_bytes_with_limits`) under the
 same rules, without writing it to a file first; the bytes are not copied, so they must not be
 mutated while the archive is open.

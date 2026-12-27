@@ -23,6 +23,10 @@ frames cannot force huge allocations. Pass `max_output_size` to `decompress`
 (or `load_array`) to change the cap, e.g.
 `zstd.decompress(compressed, max_output_size: 64 * 1024 * 1024)`.
 
+For streaming, `new_in_buffer(data)` and `new_out_buffer(mut data)` build the
+`InBuffer`/`OutBuffer` headers from slices, so `size` cannot exceed the memory
+the caller owns. The slices must stay alive while the buffers are in use.
+
 For a runnable example in this repository, see
 [examples/read_zstd_file.v](examples/read_zstd_file.v).
 
