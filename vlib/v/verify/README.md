@@ -110,6 +110,9 @@ the slice and return indices relative to its start.
 The built-in `clone()` preserves saved fields in a separate buffer for
 immutable locals and loop temporaries. This includes a checked dynamic
 slice cloned immediately, as in `part := items[lo..hi].clone()`.
+Array literals such as `[a, ...items, ...tail]` preserve the copied struct
+fields when the combined upper bound is at most 16. A spread of a checked
+slice uses its actual length to locate the following elements.
 Named arrays compare the element on the left. Membership checks every element,
 while index searches stop comparing at the first match in the search direction.
 Method lookup starts at the declared alias and follows the chain to the struct.

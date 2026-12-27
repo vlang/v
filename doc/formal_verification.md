@@ -1822,6 +1822,14 @@ A search in `part` returns an index relative to `lo`. A loop over
 This applies to the built-in method. A user-defined `clone` can return
 different elements.
 
+A spread such as `joined := [a, ...items, b]` copies the elements of `items`
+into a new array. Changing the source later leaves the copied fields unchanged.
+The verifier can combine multiple tracked arrays and checked slices. In
+`[...items[lo..hi], b]`, the index of the appended element is `hi - lo`, even
+when the slice is empty. For symbolic bounds the verifier uses the source
+length as an upper bound. It keeps the fields when the combined upper bound
+is at most 16 and the operands have no unmodeled effects.
+
 For a named array, `x in items`, `x !in items` and `items.contains(x)`
 compare each element with `x` on the right, even after a match. `items.index(x)`
 and `items.last_index(x)` stop comparing at the first match from the respective

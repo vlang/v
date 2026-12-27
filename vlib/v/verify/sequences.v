@@ -408,28 +408,127 @@ fn (g &Generator) is_spread(id flat.NodeId) bool {
 	return node.kind == .prefix && node.value == '...' && node.children_count == 1
 }
 
-// spread_literal translates `[...a, x]`, a new array whose elements are not modeled.
-fn (mut g Generator) spread_literal(node &flat.Node, fixed bool, mut state State) !Value {
+// A spread copies the source elements into a new buffer. Reading a tracked
+// local here does not expose its buffer to subsequent writes. A temporary
+// uses its own fresh term, as in a loop over a literal.
+fn (mut g Generator) spread_part(id flat.NodeId, spread bool, mut state State) !RecordArray {
+	node := g.a.node(id)
+	if !node.is_mut && !spread && g.stable_record_operand(id, state) {
+		writes := g.memory_writes
+		value := g.forgotten_value(id, mut state)!
+		if writes == g.memory_writes && value.typ == .record && value.interface_name == '' {
+			return RecordArray{ items: [value] }
+		}
+		return RecordArray{}
+	}
+	if !node.is_mut && spread {
+		if records := g.local_records(node, state) { return records }
+		fixed := node.kind == .postfix && node.op == .not && node.children_count == 1
+			&& g.a.child_node(node, 0).kind == .array_literal
+		slice := node.kind == .index && node.value == 'range' && node.op == .none
+			&& node.children_count in [2, 3]
+		if fixed || slice || node.kind == .array_literal || g.is_clone_call(node) {
+			value := if fixed {
+				g.array_literal(g.a.child_node(node, 0), true, '@spread', mut state)!
+			} else {
+				g.clone_receiver(id, '@spread', mut state)!
+			}
+			return g.record_arrays['@spread ${value.term}'] or { RecordArray{} }
+		}
+	}
+	g.hand_over(id, mut state)!
+	return RecordArray{}
+}
+
+// Keep at most max_copied_elements possible positions. A slice may have
+// fewer live elements than its source, including none at all.
+fn (records RecordArray) count_bound() int {
+	if records.start == '' { return records.items.len }
+	count := constant_length(records.length)
+	return if count >= 0 { count } else { records.items.len }
+}
+
+fn (mut g Generator) join_record_spreads(parts []RecordArray) RecordArray {
+	if parts.len == 1 { return parts[0] }
+	mut items := []Value{}
+	mut length := ''
+	for part in parts {
+		bound := part.count_bound()
+		if bound == 0 { continue }
+		if length == '' && part.start == '' {
+			items << part.items
+			continue
+		}
+		// A symbolic prefix places the next part at its actual length.
+		// Positions outside the final length are never read.
+		previous := items.len
+		offset := if length == '' { '(_ bv${previous} ${g.word_bits})' } else { length }
+		first := if length == '' { previous } else { 0 }
+		for i in first .. previous + bound {
+			position := '(_ bv${i} ${g.word_bits})'
+			value := g.indexed_record(part, '(bvsub ${position} ${offset})')
+			if i < previous {
+				items[i] = g.merge_record('(bvult ${position} ${offset})', items[i], value)
+			} else {
+				items << value
+			}
+		}
+		count := if part.start == '' { '(_ bv${bound} ${g.word_bits})' } else { part.length }
+		length = g.define('(bvadd ${offset} ${count})', .integer).term
+	}
+	// Empty snapshots keep a source for unreachable checked reads.
+	if items.len == 0 { return parts[0] }
+	if length == '' { return RecordArray{ items: items } }
+	return RecordArray{ items: items, start: g.zero_term(.integer), length: length }
+}
+
+fn (mut g Generator) spread_literal(node &flat.Node, fixed bool, local string, mut state State) !Value {
 	if fixed || g.in_contract || g.constant_stack.len > 0 || g.declares_checked_types() {
 		return g.failure(node, 'unsupported spread in an array literal')
 	}
-	operands := g.a.children_of(node).map(if g.is_spread(it) {
+	children := g.a.children_of(node)
+	operands := children.map(if g.is_spread(it) {
 		g.a.child(g.a.node(it), 0)
 	} else {
 		it
 	})
 	active := operands.len > 1 && operands.any(g.can_change(it))
 	mut marks := [g.order_mark(active, state)]
-	for id in operands {
+	mut capture := local != '' && operands.len <= max_copied_elements
+	mut parts := []RecordArray{}
+	mut bound := 0
+	for i, id in operands {
 		if active { restart_operand(marks, mut state) }
-		g.hand_over(id, mut state)!
+		if capture {
+			part := g.spread_part(id, g.is_spread(children[i]), mut state)!
+			bound += part.count_bound()
+			capture = part.items.len > 0 && bound <= max_copied_elements
+				&& (parts.len == 0 || part.items[0].record_name == parts[0].items[0].record_name)
+			if capture { parts << part }
+		} else {
+			g.hand_over(id, mut state)!
+		}
 		if active { marks << g.order_mark(true, state) }
 	}
 	if active {
 		g.join_operands(operands, marks, mut state)
 		g.check_operand_goals(operands, marks, state)!
 	}
-	return Value{ typ: .opaque }
+	if !capture { return Value{ typ: .opaque } }
+	records := g.join_record_spreads(parts)
+	term := g.fresh_array(.opaque)
+	g.record_arrays['${local} ${term}'] = records
+	return Value{
+		typ:          .array
+		element_type: .opaque
+		term:         term
+		length:       if records.start == '' {
+			'(_ bv${records.items.len} ${g.word_bits})'
+		} else {
+			records.length
+		}
+		fixed_length: -1
+	}
 }
 
 // float_array_element follows the checker's numeric array inference. A declared
@@ -468,7 +567,7 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mu
 		}
 	}
 	children := g.a.children_of(node)
-	if children.any(g.is_spread(it)) { return g.spread_literal(node, fixed, mut state) }
+	if children.any(g.is_spread(it)) { return g.spread_literal(node, fixed, local, mut state) }
 	if _ := g.opaque_operand(children[0], state) {
 		return g.unmodeled_array_literal(node, fixed, mut state)
 	}
