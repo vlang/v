@@ -9,6 +9,10 @@ resources during runtime, and it would be as self-contained as possible.
 
 Empty files produce an empty `[]u8` constant and a length constant of zero.
 
+Resource names are lowercase. Non-alphanumeric bytes become underscores.
+Names beginning with a digit or underscore and keywords gain an asset_ prefix.
+The tool rejects duplicate constant names, including collisions with _len.
+
 Options:
   -h, --help             Show this help screen.
   -m, --module <string>  Name of the generated module.

@@ -134,6 +134,29 @@ reading them from disk at runtime. Without `-w` the source goes to stdout. The
 constants are private, so generate them into the module that uses them. For a
 single file, `$embed_file('assets/logo.png')` does the same at compile time.
 
+For example, `1 logo@2.bin` becomes `asset_1_logo_2_bin`. Choose distinct resource names,
+including the generated `_len` constants, or the tool reports a collision.
+
+```v
+import os
+
+fn main() {
+	dir := os.join_path(os.vtmp_dir(), 'bin2v_example_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	input := os.join_path(dir, '1 logo@2.bin')
+	os.write_file(input, 'ab')!
+	cmd := [@VEXE, '-no-prod-options', 'bin2v', input]
+	result := os.exec(cmd)
+	assert result.exit_code == 0
+	assert result.output.contains('const asset_1_logo_2_bin = ')
+	os.write_file(input + '_len', 'cd')!
+	assert os.exec([...cmd, input + '_len']).exit_code != 0
+}
+```
+
 For an empty `empty.bin`, `v bin2v` generates these two constants.
 
 ```v
