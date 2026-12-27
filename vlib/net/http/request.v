@@ -1697,6 +1697,7 @@ mut:
 }
 
 // parse_multipart_form parses an http request body, given a boundary string.
+// Quoted field names and filenames may contain semicolons and escaped quotes.
 // For more details about multipart forms, see:
 // - https://datatracker.ietf.org/doc/html/rfc2183
 // - https://datatracker.ietf.org/doc/html/rfc2388
@@ -1806,14 +1807,29 @@ pub fn parse_multipart_form(body string, boundary string) (map[string]string, ma
 // Example: assert parse_disposition('Content-Disposition: form-data; name="a"; filename="b"') == {'name': 'a', 'filename': 'b'}
 fn parse_disposition(line string) map[string]string {
 	mut data := map[string]string{}
-	for word in line.split(';') {
-		kv := word.split_nth('=', 2)
-		if kv.len != 2 {
-			continue
+	mut start := 0
+	mut quoted := false
+	for i := 0; i <= line.len; i++ {
+		if i < line.len {
+			if quoted && line[i] == `\\` {
+				i++
+				continue
+			}
+			if line[i] == `"` { quoted = !quoted }
+			if quoted || line[i] != `;` { continue }
 		}
-		key, value := kv[0].to_lower().trim_left(' \t'), kv[1]
-		if value.starts_with('"') && value.ends_with('"') {
-			data[key] = value[1..value.len - 1]
+		word := line[start..i]
+		start = i + 1
+		eq := word.index('=') or { continue }
+		key := word[..eq].trim_space().to_lower()
+		value := word[eq + 1..].trim_space()
+		if value.len >= 2 && value[0] == `"` && value[value.len - 1] == `"` {
+			mut decoded := strings.new_builder(value.len - 2)
+			for j := 1; j < value.len - 1; j++ {
+				if value[j] == `\\` && j + 1 < value.len - 1 { j++ }
+				decoded.write_u8(value[j])
+			}
+			data[key] = decoded.str()
 		} else {
 			data[key] = value
 		}
