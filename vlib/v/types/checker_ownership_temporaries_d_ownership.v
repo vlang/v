@@ -427,6 +427,15 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 	wraps_payload := result !is Array
 	mut buffer := independent && payload is Array
 	for value in returns {
+		// `return err` has no payload.
+		if tc.autofree_mode && (result is OptionType || result is ResultType)
+			&& payload !is Interface && payload !is SumType && tc.valid_node_id(value)
+			&& unalias_type(tc.resolve_type(value)).source_type_id() in [
+				ownership_source_ierror,
+				ownership_source_builtin_ierror,
+			] {
+			continue
+		}
 		cloned_param := tc.ownership_returned_mut_array_param(decl, value, payload)
 		independent = independent
 			&& (cloned_param || tc.ownership_value_has_independent_storage(value, typ, path, 0)
@@ -1056,9 +1065,9 @@ fn (tc &TypeChecker) ownership_independent_builtin_call(name string, typ u32) bo
 	if name in ['array.join', '[]string.join'] {
 		return tc.ownership_fn_declared_in_builtin('[]string.join')
 	}
-	module_name := if name in ['string.clone', 'string.clone_static', 'string.repeat', 'string.+',
-		'string.plus', 'string_plus_many', 'string.to_upper', 'string.to_lower', 'string.to_upper_ascii',
-		'string.to_lower_ascii'] || name in ownership_copying_string_methods {
+	module_name := if name in ['rune.str', 'utf32_to_str', 'string.clone', 'string.clone_static',
+		'string.repeat', 'string.+', 'string.plus', 'string_plus_many', 'string.to_upper',
+		'string.to_lower', 'string.to_upper_ascii', 'string.to_lower_ascii'] || name in ownership_copying_string_methods {
 		'builtin'
 	} else if name in ['strings.repeat', 'strings.repeat_string'] {
 		'strings'
