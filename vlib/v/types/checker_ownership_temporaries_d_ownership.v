@@ -3201,6 +3201,14 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec Owners
 	if tc.ownership_unwrapped_fresh_string(id) || tc.ownership_fresh_operator_result(id) {
 		return true
 	}
+	// An explicit sum constructor shares its payload's storage just like an implicit
+	// conversion. Only drop the temporary when the payload owns that storage.
+	if payload := tc.ownership_innermost_sum_payload(id) {
+		typ := unalias_type(tc.resolve_type(payload))
+		if typ is Struct || typ is String {
+			return tc.ownership_fresh_argument(payload, spec)
+		}
+	}
 	mut source := id
 	for tc.valid_node_id(source) {
 		node := tc.a.node(source)
