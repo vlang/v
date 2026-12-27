@@ -4,5 +4,7 @@ Usage:
   v bug [options] FILE
 
 Options:
+  -o, -output PATH  Use PATH for the generated executable, which is removed after use.
+                    Quote paths with spaces, e.g. v bug -o "my app" "my project/main.v".
   -v  Enable verbosity while gathering various information
   -y  Force the submission of the issue, even if an error occurred
