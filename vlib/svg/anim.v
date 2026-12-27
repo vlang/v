@@ -6,21 +6,22 @@ import strings
 // Animation models a SMIL animation element or a CSS keyframe animation.
 pub struct Animation {
 pub mut:
-	target_id   string
-	attr        string
-	begin       f64    = 0
-	dur         f64    = 1
-	repeat      f64    = 1
-	fill        string = 'remove'
-	calc_mode   string = 'linear'
-	from        string
-	to          string
-	by          string
-	values      []string
-	key_times   []f64
-	key_splines []KeySpline
-	additive    string = 'replace'
-	accumulate  string = 'none'
+	target_id      string
+	transform_type string
+	attr           string
+	begin          f64    = 0
+	dur            f64    = 1
+	repeat         f64    = 1
+	fill           string = 'remove'
+	calc_mode      string = 'linear'
+	from           string
+	to             string
+	by             string
+	values         []string
+	key_times      []f64
+	key_splines    []KeySpline
+	additive       string = 'replace'
+	accumulate     string = 'none'
 }
 
 // KeySpline holds the four control values of a calcMode="spline" segment.
@@ -57,6 +58,7 @@ fn collect_animations_in(e &Element, mut out []Animation) {
 			a.attr = child.get_attr('attributeName')
 			if child.tag == 'animateTransform' {
 				a.attr = 'transform'
+				a.transform_type = child.get_attr('type')
 			}
 			a.begin = timing_number(child.get_attr('begin'))
 			a.dur = timing_number(child.get_attr('dur'))
@@ -87,6 +89,23 @@ fn timing_number(s string) f64 {
 	v := s.trim_space()
 	if v == '' || v == 'indefinite' {
 		return 0
+	}
+	if v.contains(':') {
+		parts := v.split(':')
+		if parts.len !in [2, 3] { return 0 }
+		mut seconds := 0.0
+		for i, part in parts {
+			n := parse_number(part) or { return 0 }
+			if n < 0 || ((i > 0 || parts.len == 2) && n >= 60) { return 0 }
+			seconds = seconds * 60 + n
+		}
+		return seconds
+	}
+	if v.ends_with('min') {
+		return (parse_number(v[..v.len - 3]) or { 0 }) * 60
+	}
+	if v.ends_with('h') {
+		return (parse_number(v[..v.len - 1]) or { 0 }) * 3600
 	}
 	if v.ends_with('ms') {
 		return parse_number(v[0..v.len - 2]) or { 0 } / 1000
@@ -139,101 +158,94 @@ pub fn snapshot_at(doc &Document, time f64) !Document {
 		if a.target_id == '' || a.attr == '' {
 			continue
 		}
-		target := result.root.find(a.target_id) or { continue }
-		value := eval_animation(a, time) or { continue }
-		if a.attr == 'transform' {
-			// SMIL animateTransform uses type/values expressed as a transform list.
-			target.set_attr('transform', value)
-		} else {
-			target.set_attr(a.attr, value)
-		}
-	}
-	for rule in doc.css {
-		if rule.selector.contains('@keyframes') {
-			continue
-		}
-		_ = rule
+		result.root.apply_animation(a, time)
 	}
 	return result
 }
 
-// eval_animation computes the animated value at time t.
-pub fn eval_animation(a Animation, t f64) !string {
-	if t < a.begin {
-		return error('animation has not started')
+fn (mut e Element) apply_animation(a Animation, time f64) bool {
+	if e.id() == a.target_id {
+		mut animation := a
+		if a.by != '' && a.from == '' {
+			animation.from = e.get_attr(a.attr)
+		}
+		value := eval_animation(animation, time) or { return true }
+		e.set_attr(a.attr, value)
+		return true
 	}
-	mut local := t - a.begin
-	// A discrete animation may legally omit `values` and use from/to instead.
-	// Normalize that into a local list so every indexing path below is safe.
+	for mut child in e.children {
+		if child.apply_animation(a, time) { return true }
+	}
+	return false
+}
+
+// eval_animation computes the animated value, including finite repeat and freeze behavior.
+// Numeric accumulation adds the last value of each completed cycle.
+pub fn eval_animation(a Animation, t f64) !string {
+	if t < a.begin { return error('animation has not started') }
+	if a.dur <= 0 || a.repeat <= 0 { return error('animation finished') }
+	elapsed := t - a.begin
+	finished := elapsed >= a.dur * a.repeat
+	if finished && a.fill != 'freeze' { return error('animation finished') }
+	cycles := if finished { a.repeat } else { elapsed / a.dur }
+	mut iteration := math.floor(cycles)
+	mut progress := cycles - iteration
+	if finished && progress == 0 {
+		iteration--
+		progress = 1
+	}
 	mut vals := a.values.clone()
 	if vals.len == 0 {
-		if a.from != '' {
-			vals << a.from
-		}
+		if a.from != '' { vals << a.from }
 		if a.to != '' {
 			vals << a.to
+		} else if a.by != '' {
+			if vals.len == 0 { vals << '0' }
+			vals << add_values(vals[0], a.by, 1)
 		}
 	}
-	cycle := a.dur
-	if a.repeat > 1 || math.is_inf(a.repeat, 1) {
-		elapsed_cycle := math.fmod(local, cycle)
-		iteration := math.floor(local / cycle)
-		local = elapsed_cycle
-		if a.accumulate == 'sum' {
-			// Accumulation is applied by adding the delta per iteration.
-			local += iteration * cycle
-		}
-		if !math.is_inf(a.repeat, 1) && iteration >= a.repeat {
-			if a.fill == 'freeze' {
-				local = cycle
-			} else {
-				return error('animation finished')
-			}
-		}
+	if vals.len == 0 { return error('animation has no values') }
+	mut value := animation_sample(a, vals, progress)
+	if a.accumulate == 'sum' && iteration > 0 {
+		value = add_values(value, vals.last(), iteration)
 	}
-	if a.calc_mode == 'discrete' {
-		if vals.len == 0 {
-			return error('animation has no values')
-		}
-		idx := int(math.floor(local / a.dur * f64(vals.len)))
-		if idx < 0 {
-			return vals[0]
-		}
-		if idx < vals.len {
-			return vals[idx]
-		}
-		return vals[vals.len - 1]
+	if a.transform_type != '' {
+		return '${a.transform_type}(${value})'
 	}
-	mut progress := clamp_limits(local / a.dur, 0, 1)
-	if a.key_times.len == vals.len && vals.len > 1 {
-		for i in 1 .. a.key_times.len {
-			if progress <= a.key_times[i] {
+	return value
+}
+
+fn animation_sample(a Animation, vals []string, progress f64) string {
+	if vals.len == 1 || progress >= 1 { return vals.last() }
+	discrete := a.calc_mode == 'discrete'
+	scaled := progress * f64(if discrete { vals.len } else { vals.len - 1 })
+	if a.key_times.len == vals.len {
+		for i in 1 .. vals.len {
+			if progress < a.key_times[i] {
 				span := a.key_times[i] - a.key_times[i - 1]
-				progress = if span < 1e-9 { 0 } else { (progress - a.key_times[i - 1]) / span }
-				progress += f64(i - 1) / f64(vals.len - 1)
-				break
+				if discrete || span <= 0 { return vals[i - 1] }
+				return interpolate_values(vals[i - 1], vals[i], clamp_limits((progress - a.key_times[i - 1]) / span, 0, 1))
 			}
 		}
+		return vals.last()
 	}
-	if vals.len >= 2 {
-		scaled := progress * f64(vals.len - 1)
-		idx := int(math.floor(scaled))
-		if idx >= vals.len - 1 {
-			return vals[vals.len - 1]
-		}
-		frac := scaled - f64(idx)
-		return interpolate_values(vals[idx], vals[idx + 1], frac)
+	idx := int(math.floor(scaled))
+	if idx >= vals.len - 1 { return vals.last() }
+	if discrete { return vals[idx] }
+	return interpolate_values(vals[idx], vals[idx + 1], scaled - f64(idx))
+}
+
+fn numeric_components(base string, other string, t f64, additive bool) ?string {
+	left := base.replace(',', ' ').fields()
+	right := other.replace(',', ' ').fields()
+	if left.len == 0 || left.len != right.len { return none }
+	mut result := []string{cap: left.len}
+	for i, part in left {
+		x := parse_number(part) or { return none }
+		y := parse_number(right[i]) or { return none }
+		result << fmt_num(x + (if additive { y } else { y - x }) * t).trim_string_right('.0')
 	}
-	if a.from != '' && a.to != '' {
-		return interpolate_values(a.from, a.to, progress)
-	}
-	if a.by != '' {
-		return add_values(a.to, a.by, progress)
-	}
-	if a.to != '' {
-		return a.to
-	}
-	return error('animation has no values')
+	return result.join(' ')
 }
 
 fn interpolate_values(from string, to string, t f64) string {
@@ -249,15 +261,11 @@ fn interpolate_values(from string, to string, t f64) string {
 		}
 		return mixed.str()
 	}
-	n1 := parse_number(from) or { return to }
-	n2 := parse_number(to) or { return to }
-	return fmt_num(n1 + (n2 - n1) * t)
+	return numeric_components(from, to, t, false) or { to }
 }
 
 fn add_values(base string, delta string, t f64) string {
-	n1 := parse_number(base) or { return base }
-	n2 := parse_number(delta) or { return delta }
-	return fmt_num(n1 + n2 * t)
+	return numeric_components(base, delta, t, true) or { base }
 }
 
 // parse_keyframes parses CSS @keyframes blocks into a map of rule name ->
