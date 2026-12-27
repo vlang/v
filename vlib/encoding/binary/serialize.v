@@ -155,6 +155,8 @@ fn encode_array[T](mut s EncodeState, arr []T) ! {
 				encode_struct(mut s, element)!
 			} $else $if T is $map {
 				encode_map(mut s, element)!
+			} $else $if T is $array {
+				encode_array(mut s, element)!
 			} $else {
 				encode_primitive(mut s, element)!
 			}
@@ -186,6 +188,8 @@ fn encode_map[K, V](mut s EncodeState, m map[K]V) ! {
 			encode_struct(mut s, v)!
 		} $else $if V is $map {
 			encode_map(mut s, v)!
+		} $else $if V is $array {
+			encode_array(mut s, v)!
 		} $else {
 			encode_primitive(mut s, v)!
 		}
@@ -397,6 +401,8 @@ fn decode_map[K, V](mut s DecodeState, _ map[K]V) !map[K]V {
 		} $else $if V is $string {
 			v := decode_string(mut s)!
 			m[k] = v
+		} $else $if V is $array {
+			m[k] = decode_array(mut s, V{})!
 		} $else {
 			v := decode_primitive(mut s, unsafe { V(0) })!
 			m[k] = v
