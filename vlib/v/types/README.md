@@ -340,6 +340,8 @@ Loop exits preserve the source loans held at `break` or `continue`, including la
 Only paths that continue within the body reach a later replacement; replacements after the loop
 apply to its exited paths too.
 
+Use `math.fmod` for floating-point remainders. The checker rejects floats with `%` and `%=`.
+
 Each array initializer field (`len`, `cap` and `init`) can appear at most once.
 Array initializer fields `len` and `cap` require integer expressions.
 
