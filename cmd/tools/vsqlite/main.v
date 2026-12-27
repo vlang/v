@@ -994,7 +994,7 @@ fn (mut app App) import_csv(file string, table string) {
 	mut imported := 0
 	for vals in rows {
 		quoted := vals.map("'${it.replace("'", "''")}'")
-		code := app.db.exec_none('INSERT INTO ${quote_identifier(table)} (${col_list}) VALUES (${quoted.join(',')})')
+		code := app.db.exec_none('INSERT INTO ${quote_table(table)} (${col_list}) VALUES (${quoted.join(',')})')
 		if code != 101 && code != 100 {
 			app.db.exec_none('ROLLBACK')
 			eprintln('Error: import failed on row ${imported + 1} (code ${code})')
