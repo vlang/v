@@ -147,7 +147,7 @@ fn reachable_from(ir AgentIr, roots []string) map[string]bool {
 	mut reached := map[string]bool{}
 	mut queue := roots.clone()
 	for node in ir.nodes {
-		if node.kind == 'const' {
+		if node.kind in ['const', 'struct'] {
 			queue << node.id
 		}
 	}

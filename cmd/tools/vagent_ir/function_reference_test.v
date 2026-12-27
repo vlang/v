@@ -38,3 +38,34 @@ fn unused() int {
 	}
 	assert !residual.contains('fn unused(')
 }
+
+fn test_chop_keeps_method_values_and_struct_defaults() {
+	path := os.join_path(os.vtmp_dir(), 'vagent_ir_defaults_${os.getpid()}.v')
+	source := 'module main
+
+struct Options {
+	callback fn () int = answer
+}
+struct Shape {}
+fn answer() int { return 42 }
+fn (s Shape) area() int { return 1 }
+fn (s Shape) width() int { return 2 }
+
+fn main() {
+	p := Shape{}
+	f := p.area
+	g := Shape.width
+	println(f() + g(p) + Options{}.callback())
+}
+'
+	os.write_file(path, source)!
+	defer {
+		os.rm(path) or {}
+	}
+	ir := build_agent_ir(path, 'main', false)!
+	reached := reachable_from(ir, [ir.target.fn])
+	for name in ['main.Shape.area', 'main.Shape.width', 'main.answer'] {
+		assert name in reached, name
+		assert name in ir.reachable, name
+	}
+}

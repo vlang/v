@@ -55,8 +55,8 @@ added. It contains:
 Files without a module declaration use `main`. A bare function call resolves to the package
 function even when a method shares its name. If a receiver type is unknown, the graph keeps
 all local methods with that name. References to functions used as values are conservative
-and may retain a function shadowed by a local variable. Constant initializers with dependencies
-appear as `const` nodes and remain reachable when selecting a target.
+and may retain a function shadowed by a local variable. Constant and struct initializers
+with dependencies appear as `const` and `struct` nodes and remain reachable for any target.
 
 ## MCP contract
 

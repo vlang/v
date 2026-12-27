@@ -120,7 +120,7 @@ mut:
 	module_name  string = 'main'
 	fns          []FnInfo
 	consts       []ConstIr
-	const_lines  map[string]int
+	initializers map[string]NodeIr
 	imports      []string
 	import_paths map[string]string
 	edges        []EdgeIr
@@ -247,6 +247,18 @@ fn collect(a &flat.FlatAst, id flat.NodeId, mut c Collector) {
 				c.imports << path
 			}
 		}
+		.struct_decl {
+			caller := '${c.module_name}.${node.value_text()}'
+			c.initializers[caller] = NodeIr{ id: caller, kind: 'struct', reachable: true, line: pos_line(a, node.pos) }
+			for field in a.children_of(node) {
+				if a.node(field).kind == .field_decl {
+					for init in a.children_of(a.node(field)) {
+						collect_calls(a, init, caller, mut c)
+					}
+				}
+			}
+			return
+		}
 		.const_decl {
 			collect_consts(a, id, mut c)
 			return
@@ -277,7 +289,7 @@ fn collect_consts(a &flat.FlatAst, id flat.NodeId, mut c Collector) {
 			value: value
 		}
 		caller := '${c.module_name}.${name}'
-		c.const_lines[caller] = pos_line(a, node.pos)
+		c.initializers[caller] = NodeIr{ id: caller, kind: 'const', reachable: true, line: pos_line(a, node.pos) }
 		for kid in kids {
 			collect_calls(a, kid, caller, mut c)
 		}
@@ -310,6 +322,10 @@ fn collect_fn(a &flat.FlatAst, node &flat.Node, mut c Collector) {
 
 // collect_calls records calls and possible function values in a body or initializer.
 fn collect_calls(a &flat.FlatAst, id flat.NodeId, caller string, mut c Collector) {
+	collect_expr(a, id, caller, false, mut c)
+}
+
+fn collect_expr(a &flat.FlatAst, id flat.NodeId, caller string, direct_callee bool, mut c Collector) {
 	node := a.node(id)
 	if node.kind == .call {
 		c.edges << EdgeIr{
@@ -319,19 +335,16 @@ fn collect_calls(a &flat.FlatAst, id flat.NodeId, caller string, mut c Collector
 			line:         pos_line(a, node.pos)
 			arg_literals: call_arg_literals(a, id)
 		}
-	} else if node.kind == .ident {
+	} else if !direct_callee && node.kind in [.ident, .selector] {
 		// A callback can be declared later in the file. Resolve it after collection.
 		c.references << EdgeIr{
 			caller: caller
-			callee: node.value_text()
+			callee: callee_target_name(a, id)
 			line:   pos_line(a, node.pos)
 		}
 	}
 	for i, child in a.children_of(node) {
-		if node.kind == .call && i == 0 && a.node(child).kind == .ident {
-			continue
-		}
-		collect_calls(a, child, caller, mut c)
+		collect_expr(a, child, caller, node.kind == .call && i == 0, mut c)
 	}
 }
 
@@ -521,7 +534,9 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 	}
 	mut edges := c.edges.clone()
 	for reference in c.references {
-		if reference.callee in local {
+		if reference.callee in local || (reference.callee.contains('.')
+			&& reference.callee.all_before('.') !in c.import_paths
+			&& reference.callee.all_after_last('.') in methods) {
 			edges << reference
 		}
 	}
@@ -550,16 +565,11 @@ fn build_ir(path string, content string, target_fn string, c Collector, check Ch
 	edges.sort_with_compare(compare_edges)
 	mut roots := []string{}
 	mut node_map := map[string]NodeIr{}
-	// chop retains constant declarations, so their initializers are always live.
+	// Constants and struct field defaults remain in the residual source.
 	for edge in edges {
-		if edge.caller in c.const_lines && edge.caller !in node_map {
+		if edge.caller in c.initializers && edge.caller !in node_map {
 			roots << edge.caller
-			node_map[edge.caller] = NodeIr{
-				id:        edge.caller
-				kind:      'const'
-				reachable: true
-				line:      c.const_lines[edge.caller]
-			}
+			node_map[edge.caller] = c.initializers[edge.caller]
 		}
 	}
 	target_id := if target_fn == '' {
