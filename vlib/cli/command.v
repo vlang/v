@@ -234,8 +234,12 @@ fn (mut cmd Command) parse_defaults() {
 	cmd.add_default_commands()
 }
 
-// parse parses the flags and commands from the given `args` into the `Command`.
+// parse parses command arguments and checks required flags along the selected command path.
 pub fn (mut cmd Command) parse(args []string) {
+	cmd.parse_path(args, [])
+}
+
+fn (mut cmd Command) parse_path(args []string, required []string) {
 	cmd.parse_defaults()
 	if cmd.sort_flags {
 		cmd.flags.sort(a.name < b.name)
@@ -247,7 +251,7 @@ pub fn (mut cmd Command) parse(args []string) {
 	if !cmd.disable_flags {
 		cmd.parse_flags()
 	}
-	cmd.parse_commands()
+	cmd.parse_commands(required)
 }
 
 // add_default_flags adds the commonly used `-h`/`--help`, `--man`,  and
@@ -303,7 +307,7 @@ fn (mut cmd Command) parse_flags() {
 	}
 }
 
-fn (mut cmd Command) parse_commands() {
+fn (mut cmd Command) parse_commands(parent_required []string) {
 	global_flags := cmd.flags.filter(it.global)
 	cmd.check_help_flag()
 	cmd.check_version_flag()
@@ -316,7 +320,13 @@ fn (mut cmd Command) parse_commands() {
 				for flag in global_flags {
 					command.add_flag(flag)
 				}
-				command.parse(cmd.args[i..])
+				mut required := parent_required.clone()
+				for flag in cmd.flags {
+					if !flag.global && flag.required && flag.value.len == 0 {
+						required << 'Flag `${flag.name}` is required by `${cmd.full_name()}`'
+					}
+				}
+				command.parse_path(cmd.args[i..], required)
 				return
 			}
 		}
@@ -326,6 +336,11 @@ fn (mut cmd Command) parse_commands() {
 			cmd.execute_help()
 			return
 		}
+	}
+	// Help, version and man commands can run without application flags.
+	if parent_required.len > 0 && cmd.execute != print_help_for_command
+		&& cmd.execute != print_version_for_command && cmd.execute != print_manpage_for_command {
+		eprintln_exit(parent_required[0])
 	}
 	// if no further command was found, execute current command
 	if cmd.required_args > 0 {
