@@ -1491,3 +1491,16 @@ fn test_the_platform_selector_hides_the_comments_and_the_examples_of_other_decla
 fn test_readme_plaintext_preserves_unformatted_terminal_output() {
 	assert readme_plaintext('# Title\n\nA [link](https://vlang.io), **bold**, and `code`.\n\n```v\nfn main() {}\n```') == 'Title\nA link, bold, and code.\nfn main() {}'
 }
+
+fn test_ignore_rules_match_whole_components() {
+	rules := IgnoreRules{ patterns: {
+		'src/a': ['old', 'foo*', 'net/http', '*.gen.v']
+	} }
+	for file in ['old', 'foo', 'foobar', 'net/http', 'x/net/http', 'abc.gen.v'] {
+		assert rules.is_ignored('src/a/' + file), file
+	}
+	for file in ['src/ab/old', 'src/a2/old', 'src/a/badfoo', 'src/a/net/http2', 'src/a/internet/http'] {
+		assert !rules.is_ignored(file), file
+	}
+	assert parse_arguments(['..']).input_path == '..'
+}
