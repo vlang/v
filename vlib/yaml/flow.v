@@ -26,17 +26,20 @@ fn (mut p FlowParser) parse_value(mut owner Parser) !Any {
 		return error('yaml: unexpected end of flow value')
 	}
 	mut anchor := ''
-	if p.src[p.pos] == `&` {
-		anchor = p.parse_reference()
-		if anchor == '' {
-			return error('yaml: expected an anchor name')
+	mut string_tag := false
+	for p.src[p.pos] in [`&`, `!`] {
+		if p.src[p.pos] == `!` {
+			string_tag = p.parse_reference() == '!str'
+		} else {
+			anchor = p.parse_reference()
+			if anchor == '' { return error('yaml: expected an anchor name') }
 		}
 		p.skip_space()
 		if p.pos >= p.src.len {
 			return error('yaml: unexpected end of flow value')
 		}
 		if p.src[p.pos] in [`,`, `]`, `}`] {
-			return owner.register_anchor(anchor, null)
+			return owner.register_anchor(anchor, if string_tag { Any('') } else { Any(null) })
 		}
 	}
 	value := match p.src[p.pos] {
