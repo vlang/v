@@ -159,7 +159,7 @@ fn (mut u Untar) read_header() ! {
 			} else {
 				u.read.set_short_path(u.buffer, true)
 			}
-			if block_header == .dir {
+			if block_header == .dir || (block_header == .legacy_file && u.read.get_path().ends_with('/')) {
 				u.reader.dir_block(mut u.read, u.size)
 			} else {
 				if u.size > 0 { u.state = .data }
