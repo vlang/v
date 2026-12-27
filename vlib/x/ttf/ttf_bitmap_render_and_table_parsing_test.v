@@ -785,12 +785,11 @@ fn test_draw_text_block_of_an_empty_string_draws_nothing() {
 	assert inked_pixels(bmp) == 0
 }
 
-fn test_draw_text_block_drops_a_line_when_its_first_word_overflows() {
+fn test_draw_text_block_keeps_a_line_when_its_first_word_overflows() {
 	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 60)
 	bmp.init_filler()
-	// `AA` is 32 px wide on its own, which does not fit a 30 px block, so the
-	// cut loop runs down to c == 0 and draws nothing at all.
+	// Each 32 px word occupies a line even in a 30 px block.
 	bmp.draw_text_block('AA AA AA', Text_block{
 		x:         0
 		y:         0
@@ -798,9 +797,11 @@ fn test_draw_text_block_drops_a_line_when_its_first_word_overflows() {
 		h:         30
 		cut_lines: true
 	})
-	// NOTE: this is current behaviour, not an intended contract: a block
-	// narrower than its first word silently produces no output.
-	assert inked_pixels(bmp) == 0
+	mut expected := new_bmp(&tf, 200, 60)
+	expected.init_filler()
+	expected.draw_text_block('AA\nAA\nAA', Text_block{ w: 100, h: 30 })
+	assert inked_pixels(bmp) > 0
+	assert bmp.get_raw_bytes() == expected.get_raw_bytes()
 }
 
 // Coverage for the parts of `x/ttf` that `ttf_test.v` never touches.
@@ -1346,4 +1347,17 @@ fn test_layout_and_render_use_mapped_metrics() {
 	assert drawn == width
 	assert bmp.get_chars_bbox('A A').last() > 0
 	assert bmp.get_chars_bbox('A A')[2] == width
+}
+
+fn test_wrapping_preserves_oversized_word_and_remaining_words() {
+	tf := font_for_layout_tests()
+	mut expected := new_bmp(&tf, 100, 80)
+	expected.init_filler()
+	expected.draw_text_block('AAA\nB', Text_block{ w: 100, h: 80 })
+	for input in ['AAA B', ' AAA B', 'AAA  B'] {
+		mut bmp := new_bmp(&tf, 100, 80)
+		bmp.init_filler()
+		bmp.draw_text_block(input, Text_block{ w: 20, h: 80 })
+		assert bmp.get_raw_bytes() == expected.get_raw_bytes(), input
+	}
 }
