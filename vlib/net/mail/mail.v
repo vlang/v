@@ -412,12 +412,14 @@ fn (mut m Message) fill_from_parts(parts []string, depth int) ! {
 			continue
 		}
 		decoded := decode_body(body, enc)!
-		if !is_attachment && ctype in ['text/plain', 'text/html'] {
+		needs_body := (ctype == 'text/plain' && m.text_body == '')
+			|| (ctype == 'text/html' && m.html_body == '')
+		if !is_attachment && needs_body {
 			mut text := decoded.replace('\r\n', '\n').replace('\r', '\n')
 			if depth == 0 && enc != 'base64' && text.ends_with('\n') { text = text[..text.len - 1] }
-			if ctype == 'text/plain' && m.text_body == '' {
+			if ctype == 'text/plain' {
 				m.text_body = text
-			} else if ctype == 'text/html' && m.html_body == '' {
+			} else {
 				m.html_body = text
 			}
 		} else {
