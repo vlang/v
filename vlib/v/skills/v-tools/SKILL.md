@@ -220,6 +220,10 @@ v download URL          # fetch a file over http or https
 v symlink               # put v on PATH
 ```
 
+`v download` infers the filename from the URL path, ignoring the query and fragment.
+Use `-r 0` for a single attempt or `-r 1` to retry once. A relative `-t out` selects
+the `out` folder for download, execution and removal. Requested hashes print before execution.
+
 `v download -RD URL` also runs the downloaded file with `v run` and deletes it
 afterwards. That executes remote code, so read the file first.
 
