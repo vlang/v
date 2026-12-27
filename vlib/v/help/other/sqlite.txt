@@ -14,3 +14,6 @@ and .headers.
 
 The complete list of commands and settings is printed by
 `v sqlite --help`.
+
+Table and box widths use display columns. Markdown escapes pipes and uses <br> for line
+breaks. JSON escapes control characters. CSV quotes fields containing carriage returns.

@@ -45,7 +45,7 @@ pub fn csv_escape(s string) string {
 
 // csv_escape_sep quotes a field if it contains the separator, a double-quote, or a newline.
 fn csv_escape_sep(s string, sep string) string {
-	if s.contains(sep) || s.contains('"') || s.contains('\n') {
+	if s.contains(sep) || s.contains('"') || s.contains('\n') || s.contains('\r') {
 		return '"' + s.replace('"', '""') + '"'
 	}
 	return s
