@@ -504,12 +504,9 @@ fn test_c_struct_arrays_sized_by_module_constants() {
 	}
 }
 
-// Indexing `[rows][cols]Item` from `main`, where `rows` and `cols` mean nothing,
-// still steps over whole rows. Through an alias of a C struct too.
-fn test_fixed_array_index_strides_from_other_module() {
-	$if macos && arm64 {
-		output := run_arm64('fixed_array_index', {
-			'grid/grid.v': 'module grid
+fn run_arm64_value_case(name string) string {
+	return run_arm64_project_case('values', name, {
+		'grid/grid.v': 'module grid
 
 pub const rows = 4
 pub const cols = 3
@@ -527,11 +524,130 @@ pub mut:
 	end   i32
 }
 '
-			'main.v':      'module main
+		'ui/ui.v':     'module ui
+
+pub type DisplayText = string | int | f64
+
+pub fn (text DisplayText) kind() string {
+	return if text is string {
+		\'string "\${text}"\'
+	} else if text is int {
+		\'int \${text}\'
+	} else if text is f64 {
+		\'f64 \${text}\'
+	} else {
+		\'no variant\'
+	}
+}
+
+@[params]
+pub struct ButtonProps {
+pub mut:
+	id    string
+	text  DisplayText = \'\'
+	other DisplayText
+}
+'
+		'lib/lib.v':   "module lib
+
+pub struct Props {
+pub:
+	variant int = 2
+}
+
+pub fn (p Props) build(n int) string {
+	return 'Props.build \${p.variant} \${n}'
+}
+
+pub struct Config[T] {
+pub:
+	build fn (mut T) string = unsafe { nil }
+	model T
+}
+
+struct Controller[T] {
+mut:
+	build fn (mut T) string = unsafe { nil }
+	model T
+}
+
+pub fn start[T](config Config[T]) string {
+	mut controller := &Controller[T]{
+		build: config.build
+		model: config.model
+	}
+	return controller.build(mut controller.model)
+}
+"
+		'lib/node.v':  "module lib
+
+pub struct Comp {
+pub mut:
+	name string
+}
+
+struct ChildList {
+mut:
+	children []voidptr
+}
+
+struct Core {
+	ChildList
+mut:
+	owner &Comp = unsafe { nil }
+	id    string
+}
+
+pub struct Node[P] {
+	Core
+pub mut:
+	props P
+}
+
+pub fn (n &Node[P]) owner_name() string {
+	return n.owner.name
+}
+
+pub fn new_node[P](mut owner Comp, props P, id string) &Node[P] {
+	mut node := &Node[P]{
+		props: props
+	}
+	node.owner = &owner
+	node.id = id
+	return node
+}
+
+pub fn describe[P](n &Node[P]) string {
+	return '\${n.id} \${n.owner_name()} \${n.props}'
+}
+"
+		'jobs/jobs.v': 'module jobs
+
+@[flag]
+pub enum Reason {
+	paint
+	layout
+}
+
+pub struct Queue {
+pub mut:
+	pending Reason
+}
+
+pub fn (mut q Queue) add(reason Reason) bool {
+	was_empty := q.pending.is_empty()
+	q.pending.set(reason)
+	return was_empty && !q.pending.is_empty()
+}
+'
+		'main.v':      "module main
 
 import grid
+import ui
+import lib
+import jobs
 
-fn main() {
+fn fixed_array_index() {
 	mut d := grid.Big{}
 	d.items[3][2].b = 30
 	base := unsafe { &u8(&d) }
@@ -543,8 +659,116 @@ fn main() {
 	}
 	println(set)
 }
-'
-		}, []string{})
+
+struct Tail {
+mut:
+	a u32
+	b u32
+	c u32
+}
+
+struct Outer {
+mut:
+	head [26]u32
+	tail Tail
+}
+
+fn aggregate_tail() {
+	mut items := [Outer{}, Outer{}]
+	items[1].head[0] = 77
+	items[0].tail = Tail{1, 2, 3}
+	println('\${items[1].head[0]} \${items[0].tail.c}')
+	items[1].head[0] = 78
+	items[0].tail = Tail{}
+	println('\${items[1].head[0]} \${items[0].tail.c}')
+}
+
+fn sum_values() {
+	p := ui.ButtonProps{
+		id: 'a'
+	}
+	mut q := ui.ButtonProps{
+		text: 42
+	}
+	q.other = 2.5
+	println('\${p.text.kind()} | \${p.other.kind()} | \${q.text.kind()} | \${q.other.kind()}')
+}
+
+struct Calc {
+mut:
+	n int
+}
+
+fn build_calc(mut c Calc) string {
+	c.n++
+	return 'build_calc \${c.n}'
+}
+
+fn generic_fn_field() {
+	println(lib.start(lib.Config[Calc]{
+		build: build_calc
+		model: Calc{
+			n: 41
+		}
+	}))
+	println(lib.Props{}.build(1))
+}
+
+fn generic_embed() {
+	mut comp := lib.Comp{
+		name: 'root'
+	}
+	a := lib.new_node(mut comp, 7, 'seven')
+	b := lib.new_node(mut comp, 'text', 'label')
+	println('\${lib.describe(a)} | \${lib.describe(b)}')
+}
+
+@[flag]
+enum Local {
+	a
+	b
+}
+
+@[flag]
+enum Small as u8 {
+	x
+	y
+}
+
+fn local(value Local) Local {
+	return value
+}
+
+fn flag_is_empty() {
+	mut flags := Local.zero()
+	empty := flags.is_empty()
+	flags.set(.b)
+	mut small := Small.zero()
+	small.set_all()
+	mut queue := jobs.Queue{}
+	println('\${small.all(.x | .y)} \${empty} \${flags.is_empty()} \${local(Local.zero()).is_empty()} \${queue.add(.layout)} \${queue.pending.is_empty()}')
+}
+
+fn main() {
+	match arguments()[1] {
+		'fixed_array_index' { fixed_array_index() }
+		'aggregate_tail' { aggregate_tail() }
+		'sum_values' { sum_values() }
+		'generic_fn_field' { generic_fn_field() }
+		'generic_embed' { generic_embed() }
+		'flag_is_empty' { flag_is_empty() }
+		else { panic('unknown value case') }
+	}
+}
+"
+	})
+}
+
+// Indexing `[rows][cols]Item` from `main`, where `rows` and `cols` mean nothing,
+// still steps over whole rows. Through an alias of a C struct too.
+fn test_fixed_array_index_strides_from_other_module() {
+	$if macos && arm64 {
+		output := run_arm64_value_case('fixed_array_index')
 		assert output == '[96]', output
 	}
 }
@@ -560,33 +784,7 @@ fn test_c_struct_array_index_through_alias() {
 // element keeps its first field.
 fn test_aggregate_tail_store_stays_in_bounds() {
 	$if macos && arm64 {
-		output := run_arm64('aggregate_tail', {
-			'main.v': "module main
-
-struct Tail {
-mut:
-	a u32
-	b u32
-	c u32
-}
-
-struct Outer {
-mut:
-	head [26]u32
-	tail Tail
-}
-
-fn main() {
-	mut items := [Outer{}, Outer{}]
-	items[1].head[0] = 77
-	items[0].tail = Tail{1, 2, 3}
-	println('\${items[1].head[0]} \${items[0].tail.c}')
-	items[1].head[0] = 78
-	items[0].tail = Tail{}
-	println('\${items[1].head[0]} \${items[0].tail.c}')
-}
-"
-		}, []string{})
+		output := run_arm64_value_case('aggregate_tail')
 		assert output == '77 3
 78 0', output
 	}
@@ -643,47 +841,7 @@ done", output
 // assignment of a variant value stores it with that variant's tag.
 fn test_sum_type_zero_value_and_variant_stores() {
 	$if macos && arm64 {
-		output := run_arm64('sum_values', {
-			'ui/ui.v': 'module ui
-
-pub type DisplayText = string | int | f64
-
-pub fn (text DisplayText) kind() string {
-	return if text is string {
-		\'string "\${text}"\'
-	} else if text is int {
-		\'int \${text}\'
-	} else if text is f64 {
-		\'f64 \${text}\'
-	} else {
-		\'no variant\'
-	}
-}
-
-@[params]
-pub struct ButtonProps {
-pub mut:
-	id    string
-	text  DisplayText = \'\'
-	other DisplayText
-}
-'
-			'main.v':  "module main
-
-import ui
-
-fn main() {
-	p := ui.ButtonProps{
-		id: 'a'
-	}
-	mut q := ui.ButtonProps{
-		text: 42
-	}
-	q.other = 2.5
-	println('\${p.text.kind()} | \${p.other.kind()} | \${q.text.kind()} | \${q.other.kind()}')
-}
-"
-		}, []string{})
+		output := run_arm64_value_case('sum_values')
 		assert output == 'string "" | string "" | int 42 | f64 2.5', output
 	}
 }
@@ -692,63 +850,7 @@ fn main() {
 // instance, not some type's `build` method.
 fn test_function_field_call_on_generic_instance() {
 	$if macos && arm64 {
-		output := run_arm64('generic_fn_field', {
-			'lib/lib.v': "module lib
-
-pub struct Props {
-pub:
-	variant int = 2
-}
-
-pub fn (p Props) build(n int) string {
-	return 'Props.build \${p.variant} \${n}'
-}
-
-pub struct Config[T] {
-pub:
-	build fn (mut T) string = unsafe { nil }
-	model T
-}
-
-struct Controller[T] {
-mut:
-	build fn (mut T) string = unsafe { nil }
-	model T
-}
-
-pub fn start[T](config Config[T]) string {
-	mut controller := &Controller[T]{
-		build: config.build
-		model: config.model
-	}
-	return controller.build(mut controller.model)
-}
-"
-			'main.v':    "module main
-
-import lib
-
-struct Calc {
-mut:
-	n int
-}
-
-fn build_calc(mut c Calc) string {
-	c.n++
-	return 'build_calc \${c.n}'
-}
-
-fn main() {
-	println(lib.start(lib.Config[Calc]{
-		build: build_calc
-		model: Calc{
-			n: 41
-		}
-	}))
-	println(lib.Props{}.build(1))
-}
-"
-		}, []string{})
+		output := run_arm64_value_case('generic_fn_field')
 		assert output == 'build_calc 42
 Props.build 2 1', output
 	}
@@ -757,63 +859,7 @@ Props.build 2 1', output
 // `node.id` on a `Node[P]` that embeds `Core` writes and reads `Core.id`.
 fn test_embedded_fields_of_generic_instance() {
 	$if macos && arm64 {
-		output := run_arm64('generic_embed', {
-			'lib/lib.v': "module lib
-
-pub struct Comp {
-pub mut:
-	name string
-}
-
-struct ChildList {
-mut:
-	children []voidptr
-}
-
-struct Core {
-	ChildList
-mut:
-	owner &Comp = unsafe { nil }
-	id    string
-}
-
-pub struct Node[P] {
-	Core
-pub mut:
-	props P
-}
-
-pub fn (n &Node[P]) owner_name() string {
-	return n.owner.name
-}
-
-pub fn new_node[P](mut owner Comp, props P, id string) &Node[P] {
-	mut node := &Node[P]{
-		props: props
-	}
-	node.owner = &owner
-	node.id = id
-	return node
-}
-
-pub fn describe[P](n &Node[P]) string {
-	return '\${n.id} \${n.owner_name()} \${n.props}'
-}
-"
-			'main.v':    "module main
-
-import lib
-
-fn main() {
-	mut comp := lib.Comp{
-		name: 'root'
-	}
-	a := lib.new_node(mut comp, 7, 'seven')
-	b := lib.new_node(mut comp, 'text', 'label')
-	println('\${lib.describe(a)} | \${lib.describe(b)}')
-}
-"
-		}, []string{})
+		output := run_arm64_value_case('generic_embed')
 		assert output == 'seven root 7 | label root text', output
 	}
 }
@@ -831,57 +877,7 @@ fn test_c_function_returns_alias_of_its_module() {
 // value, a field of an imported struct and a function result.
 fn test_flag_enum_is_empty() {
 	$if macos && arm64 {
-		output := run_arm64('flag_is_empty', {
-			'jobs/jobs.v': 'module jobs
-
-@[flag]
-pub enum Reason {
-	paint
-	layout
-}
-
-pub struct Queue {
-pub mut:
-	pending Reason
-}
-
-pub fn (mut q Queue) add(reason Reason) bool {
-	was_empty := q.pending.is_empty()
-	q.pending.set(reason)
-	return was_empty && !q.pending.is_empty()
-}
-'
-			'main.v':      "module main
-
-import jobs
-
-@[flag]
-enum Local {
-	a
-	b
-}
-
-@[flag]
-enum Small as u8 {
-	x
-	y
-}
-
-fn local(value Local) Local {
-	return value
-}
-
-fn main() {
-	mut flags := Local.zero()
-	empty := flags.is_empty()
-	flags.set(.b)
-	mut small := Small.zero()
-	small.set_all()
-	mut queue := jobs.Queue{}
-	println('\${small.all(.x | .y)} \${empty} \${flags.is_empty()} \${local(Local.zero()).is_empty()} \${queue.add(.layout)} \${queue.pending.is_empty()}')
-}
-"
-		}, []string{})
+		output := run_arm64_value_case('flag_is_empty')
 		assert output == 'true true false true true false', output
 	}
 }
