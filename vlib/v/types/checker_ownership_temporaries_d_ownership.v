@@ -211,6 +211,7 @@ struct OwnershipCheckedArg {
 	struct_type u32
 	// is_aggregate is true for a struct or sum type argument of a generic parameter.
 	is_aggregate bool
+	call         int // the call that gets the argument
 }
 
 // ownership_prepare_temporaries records source-level proofs before lowering rewrites calls
@@ -311,7 +312,7 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	mut generic_args := OwnershipGenericArgState{}
 	for id, arg in tc.ownership.autofree_checked_args {
 		if arg.is_aggregate {
-			if tc.ownership_generic_arg_is_copied(arg.decl, arg.param, mut generic_args) {
+			if tc.ownership_generic_arg_is_copied(arg, mut generic_args) {
 				tc.ownership.borrowed_projection_actions[id] = .clone_value
 			}
 			continue
@@ -320,7 +321,8 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		if key !in only_read {
 			only_read[key] = tc.ownership_checked_param_is_read(arg)
 		}
-		if !only_read[key] {
+		if !only_read[key] && (!tc.ownership_checked_param_is_generic(arg.decl, arg.param)
+			|| tc.ownership_generic_arg_is_copied(arg, mut generic_args)) {
 			tc.ownership.borrowed_projection_actions[id] = .clone_value
 		}
 	}
