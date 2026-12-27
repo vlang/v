@@ -86,6 +86,8 @@ fn test_replace() {
 
 	// Simple replacement
 	tst_replace(r'\d+', 'abc 123 def', 'NUM', 'abc NUM def')
+	tst_replace(r'\d+', 'id 42 and 7', '[$0]', 'id [42] and 7')
+	tst_replace(r'id (\d+)', 'id 42', '$0 ($1) $0', 'id 42 (42) id 42')
 
 	// Group substitution
 	tst_replace(r'(\w+), (\w+)', 'Doe, John', '$2 $1', 'John Doe')
