@@ -339,8 +339,9 @@ fn (mut cmd Command) parse_commands(parent_required []string) {
 		}
 	}
 	// Help, version and man commands can run without application flags.
-	if parent_required.len > 0 && cmd.execute != print_help_for_command
-		&& cmd.execute != print_version_for_command && cmd.execute != print_manpage_for_command {
+	builtin_command := cmd.execute == print_help_for_command
+		|| cmd.execute == print_version_for_command || cmd.execute == print_manpage_for_command
+	if !builtin_command && parent_required.len > 0 {
 		eprintln_exit(parent_required[0])
 	}
 	// if no further command was found, execute current command
@@ -350,7 +351,9 @@ fn (mut cmd Command) parse_commands(parent_required []string) {
 			eprintln_exit('Command `${cmd.name}` needs at least ${cmd.required_args} ${descriptor}')
 		}
 	}
-	cmd.check_required_flags()
+	if !builtin_command {
+		cmd.check_required_flags()
+	}
 
 	cmd.handle_cb(cmd.pre_execute, 'preexecution')
 	cmd.handle_cb(cmd.execute, 'execution')
