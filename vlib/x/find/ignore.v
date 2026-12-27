@@ -82,7 +82,11 @@ pub fn load_ignore_file(path string) !IgnoreRules {
 // directory. `path` is relative to the search root and uses `/` separators.
 // Later matching rules override earlier ones, including negations.
 pub fn (r &IgnoreRules) ignored(path string, is_dir bool) bool {
-	rel := normalize_ignore_path(path)
+	return r.ignored_relative(normalize_ignore_path(path), is_dir)
+}
+
+// Walk already supplies slash-separated paths, including literal POSIX backslashes.
+fn (r &IgnoreRules) ignored_relative(rel string, is_dir bool) bool {
 	if rel == '' {
 		return false
 	}
