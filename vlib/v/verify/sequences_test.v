@@ -1378,6 +1378,86 @@ fn wrong_order() {
 	}
 }
 
+fn test_struct_array_copy_dispatch_survives_unknown_fields() ! {
+	config := sequence_solver() or { return }
+	tail := ', Item{2}'.repeat(max_copied_elements)
+	source := 'struct Item {
+mut:
+	x int
+}
+type Draft = Item
+fn (a []Draft) reverse() []Draft { return []Draft{} }
+fn (a []Draft) clone() []Draft { return [Draft{9}] }
+fn change(mut x Item) Item {
+	x.x = 7
+	return Item{4}
+}
+fn copies(lo int) {
+	mut x := Item{1}
+	items := [Item{2}, change(mut x)]!
+	if lo < 0 || lo > items.len { return }
+	part := items[lo..]
+	back := part.reverse()
+	assert back.len == 2 - lo
+	saved := back.clone()
+	if lo < 2 { _ = saved[0] }
+}
+fn guarded() {
+	mut x := Item{1}
+	items := [Draft{1}, change(mut x)]
+	saved := items.clone()
+	if saved.len > 0 { _ = saved.last() }
+}
+fn large() {
+	items := [Item{1}${tail}]
+	back := items.reverse()
+	assert back.len == items.len
+	_ = back[items.len - 1]
+}
+fn empty() {
+	items := [Draft{1}${tail}]
+	back := items.reverse()
+	_ = back.last()
+}
+fn changed(flag bool) {
+	mut x := Item{1}
+	items := [2]Item[if flag {
+		x.x = 3
+		Draft{1}
+	} else {
+		Draft{2}
+	}, x]
+	part := items[..]
+	back := part.reverse()
+	if flag && back.len > 0 { assert back[0].x == 1 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('copy_types.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		for name in ['copies', 'large', 'changed'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('element index is in bounds')), name
+		}
+		for name in ['guarded', 'empty'] {
+			assert program.obligations.any(it.function_name == name
+				&& it.description.starts_with('array is not empty')), name
+		}
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				if goal.function_name == 'changed' {
+					assert goal.description.starts_with('assertion'), goal.description
+				}
+				failures << goal.function_name
+			}
+		}
+		failures.sort()
+		assert failures == ['changed', 'empty'], failures.str()
+	}
+}
+
 fn test_struct_array_alias_and_base_overrides_have_distinct_results() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

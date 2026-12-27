@@ -316,11 +316,10 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 	// A method on []Alias can differ from one on []Struct even though
 	// the elements share a field layout. Only the first operand supplies
 	// the inferred element type. Visit every operand for nested calls.
-	literal := node.kind == .array_literal && node.children_count <= max_copied_elements
-		&& g.aliases.len > 0
+	literal := node.kind == .array_literal && node.typ == 0
 	for i, child in g.a.children_of(node) {
 		owner := g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
-		if literal && i == 0 && node.typ == 0 && owner != '' {
+		if literal && i == 0 && owner != '' {
 			g.literal_elements[int(child)] = owner
 		}
 	}

@@ -117,6 +117,9 @@ or `reverse()` uses the declared result type. Guard reads with the result's
 own length. An override on an array of a struct alias applies to that exact
 element type. For inferred struct arrays, the first element or leading spread
 determines the type, even when the spread is empty.
+For immutable locals, a known struct element type still selects the copy
+method when an initializer writes to a local or the literal exceeds 16
+elements. Built-in copies preserve the length even when fields are unknown.
 Array literals such as `[a, ...items, ...tail]` preserve the copied struct
 fields when the combined upper bound is at most 16. A spread of a checked
 slice uses its actual length to locate the following elements.
