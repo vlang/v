@@ -421,7 +421,7 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 		full := p.collect_flow_continuation(d.rest)!
 		parse_flow_value(full, mut p)!
 	} else {
-		entry := split_mapping_entry(d.rest)
+		entry := split_mapping_entry(if d.alias != '' { rest_in } else { d.rest })
 		if entry.ok {
 			p.depth = increment_nesting_depth(p.depth)!
 			defer {
