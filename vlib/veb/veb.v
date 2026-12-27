@@ -217,6 +217,9 @@ fn request_read_error_response(err IError) http.Response {
 	if err is RequestBodyLimitError {
 		return http_413_close
 	}
+	if err is RequestBodyExpectationError {
+		return http.new_response(status: .expectation_failed, header: headers_close)
+	}
 	return http_400
 }
 
@@ -242,39 +245,39 @@ fn read_request_from_buffered_reader(mut reader io.BufferedReader, max_request_b
 	return read_request_body_from_buffered_reader(mut reader, mut req, max_request_body_size)
 }
 
-fn read_request_from_buffered_reader_with_timeout(mut reader io.BufferedReader, max_request_body_size int, mut conn http.RequestReadDeadlineSetter, read_header_timeout time.Duration) !http.Request {
-	mut req := http.parse_request_head_with_timeout(mut reader, mut conn, read_header_timeout)!
-	return read_request_body_from_buffered_reader(mut reader, mut req, max_request_body_size)
-}
-
 fn read_request_body_from_buffered_reader(mut reader io.BufferedReader, mut req http.Request, max_request_body_size int) !http.Request {
-	length_values := req.header.values(.content_length)
-	if length_values.len > 0 && req.header.contains(.transfer_encoding) {
-		return error('conflicting request body framing')
-	}
-	mut content_length_i := 0
-	for i, value in length_values {
-		length := parse_request_content_length(value)!
-		if i > 0 && length != content_length_i {
-			return error('conflicting content lengths')
-		}
-		content_length_i = length
-	}
+	content_length := request_content_length(req.header)!
 	if transfer_encoding_is_chunked(req.header) {
 		req.data = read_chunked_request_body(mut reader, max_request_body_size)!
 		return req
 	}
-	if content_length_i <= 0 {
+	if content_length == 0 {
 		return req
 	}
-	if max_request_body_size > 0 && content_length_i > max_request_body_size {
+	if max_request_body_size > 0 && content_length > max_request_body_size {
 		return RequestBodyLimitError{}
 	}
 	mut body := strings.new_builder(0)
 	mut read_buffer := []u8{}
-	read_request_body_bytes(mut reader, content_length_i, mut body, mut read_buffer)!
+	read_request_body_bytes(mut reader, content_length, mut body, mut read_buffer)!
 	req.data = body.str()
 	return req
+}
+
+fn request_content_length(header http.Header) !int {
+	length_values := header.values(.content_length)
+	if length_values.len > 0 && header.contains(.transfer_encoding) {
+		return error('conflicting request body framing')
+	}
+	mut content_length := 0
+	for i, value in length_values {
+		length := parse_request_content_length(value)!
+		if i > 0 && length != content_length {
+			return error('conflicting content lengths')
+		}
+		content_length = length
+	}
+	return content_length
 }
 
 // parse_request_content_length rejects prefixes, signs, junk, and integer overflow.
@@ -310,27 +313,7 @@ fn read_chunked_request_body(mut reader io.BufferedReader, max_request_body_size
 	mut sb := strings.new_builder(1024)
 	mut read_buffer := []u8{}
 	for {
-		mut chunk_size_line := reader.read_line()!
-		if semicolon_idx := chunk_size_line.index(';') {
-			chunk_size_line = chunk_size_line[..semicolon_idx]
-		}
-		chunk_size_line = chunk_size_line.trim_space()
-		if chunk_size_line.len == 0 {
-			return error('invalid chunk size line')
-		}
-		for byte in chunk_size_line {
-			if !((byte >= `0` && byte <= `9`) || (byte >= `a` && byte <= `f`)
-				|| (byte >= `A` && byte <= `F`)) {
-				return error('invalid chunk size line')
-			}
-		}
-		chunk_size_u64 := strconv.parse_uint(chunk_size_line, 16, 64) or {
-			return error('invalid chunk size line')
-		}
-		if chunk_size_u64 > u64(max_int) {
-			return error('chunk size too large')
-		}
-		chunk_size := int(chunk_size_u64)
+		chunk_size := parse_request_chunk_size(reader.read_line()!)!
 		if chunk_size == 0 {
 			for {
 				trailer := reader.read_line()!
@@ -358,6 +341,30 @@ fn read_chunked_request_body(mut reader io.BufferedReader, max_request_body_size
 		}
 	}
 	return error('invalid chunked body')
+}
+
+fn parse_request_chunk_size(line string) !int {
+	mut chunk_size_line := line
+	if semicolon_idx := chunk_size_line.index(';') {
+		chunk_size_line = chunk_size_line[..semicolon_idx]
+	}
+	chunk_size_line = chunk_size_line.trim_space()
+	if chunk_size_line.len == 0 {
+		return error('invalid chunk size line')
+	}
+	for byte in chunk_size_line {
+		if !((byte >= `0` && byte <= `9`) || (byte >= `a` && byte <= `f`)
+			|| (byte >= `A` && byte <= `F`)) {
+			return error('invalid chunk size line')
+		}
+	}
+	chunk_size_u64 := strconv.parse_uint(chunk_size_line, 16, 64) or {
+		return error('invalid chunk size line')
+	}
+	if chunk_size_u64 > u64(max_int) {
+		return error('chunk size too large')
+	}
+	return int(chunk_size_u64)
 }
 
 fn read_request_body_bytes(mut reader io.Reader, body_length int, mut body strings.Builder, mut buffer []u8) ! {
@@ -414,9 +421,14 @@ fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams, takeover
 		return none
 	}
 	query := parse_query_from_url(url)
-	form, files := parse_form_from_request(req) or {
-		eprintln('[veb] error parsing form: ${err.msg()}')
-		return none
+	mut form := map[string]string{}
+	mut files := map[string][]http.FileData{}
+	body_stream := if connection := takeover { connection.body } else { unsafe { nil } }
+	if body_stream == nil {
+		form, files = parse_form_from_request(req) or {
+			eprintln('[veb] error parsing form: ${err.msg()}')
+			return none
+		}
 	}
 	host_with_port := req.header.get(.host) or { '' }
 	host := request_host_name(host_with_port)
@@ -427,6 +439,7 @@ fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams, takeover
 		form:           form
 		files:          files
 		tls_takeover:   takeover
+		body_stream:    body_stream
 	}
 	ctx.client_wants_to_close = request_has_connection_close(req)
 	mut user_context := X{

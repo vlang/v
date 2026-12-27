@@ -69,6 +69,7 @@ mut:
 	// takes over response writing.
 	takeover_mode ContextTakeoverMode
 	tls_takeover  ?&TlsTakeover
+	body_stream   &RequestBodyReader = unsafe { nil }
 	return_file   string
 	// Keep the clone alive until handoff, so address reuse cannot fake ownership.
 	owned_response_body   &u8                = unsafe { nil }
@@ -1046,7 +1047,11 @@ pub fn (mut ctx Context) set_content_type(mime string) {
 // send over the connection and you can send multiple responses.
 // This function is useful when you want to keep the connection alive and/or
 // send multiple responses. Like with the SSE. Use takeover_tls_conn for HTTPS.
+// veb retains ownership of connections with a streaming request body.
 pub fn (mut ctx Context) takeover_conn() {
+	if ctx.body_stream != nil {
+		return
+	}
 	ctx.takeover_mode = .manual
 	ctx.prepare_takeover_conn()
 }
@@ -1086,7 +1091,11 @@ fn (mut ctx Context) prepare_takeover_conn() {
 // The handler must write exactly one complete HTTP response with a clear body
 // boundary, such as Content-Length or a final chunk for Transfer-Encoding:
 // chunked. If the client asked to close the connection, veb will still close it.
+// veb retains ownership of connections with a streaming request body.
 pub fn (mut ctx Context) takeover_conn_reusable() {
+	if ctx.body_stream != nil {
+		return
+	}
 	ctx.takeover_mode = .reusable
 	ctx.prepare_takeover_conn()
 }

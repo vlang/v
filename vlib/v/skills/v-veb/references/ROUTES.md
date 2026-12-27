@@ -155,6 +155,9 @@ absent from the map, so unwrap at the boundary with `or { ... }` and treat the
 result as a plain value. Reading a map key without `or { ... }` gives you an empty
 string and no signal that the parameter was missing.
 
+See [streaming request bodies](../../../../veb/README.md#streaming-request-bodies)
+for the opt-in reader API.
+
 ## Errors
 
 `ctx.error` is for form validation, not for a response. For an error response,

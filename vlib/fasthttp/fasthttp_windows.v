@@ -92,6 +92,9 @@ pub fn new_server(config ServerConfig) !&Server {
 	if config.max_request_body_size < 0 {
 		return error('max_request_body_size must not be negative')
 	}
+	if config.stream_request != nil || config.stream_handler != nil {
+		return error('HTTP body streaming is not supported by the IOCP reactor')
+	}
 	has_handler := config.handler != nil
 	has_append := config.append_handler != nil
 	if !has_handler && !has_append {

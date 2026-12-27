@@ -16,6 +16,8 @@ struct RequestParams {
 	controllers_sorted        []&ControllerPath
 	routes                    &map[string]Route
 	benchmark_page_generation bool
+	max_request_body_size     int
+	body_stream               &RequestBodyReader = unsafe { nil }
 	// The append handler transfers its arena only after it finishes reading the context.
 	defer_after_timer bool
 }
@@ -140,6 +142,16 @@ pub fn run_new[A, X](mut global_app A, params RunParams) ! {
 		controllers_sorted:        controllers_sorted
 		routes:                    &routes
 		benchmark_page_generation: params.benchmark_page_generation
+		max_request_body_size:     params.max_request_body_size
+	}
+
+	mut stream_request := fasthttp.StreamRequestCheck(unsafe { nil })
+	mut stream_handler := fasthttp.StreamRequestHandler(unsafe { nil })
+	$if linux || bsd {
+		$if A is StreamRequestBodyApp {
+			stream_request = select_http_request_stream[A]
+			stream_handler = handle_http_request_stream[A, X]
+		}
 	}
 
 	// Configure and run the fasthttp server
@@ -153,6 +165,8 @@ pub fn run_new[A, X](mut global_app A, params RunParams) ! {
 		max_request_body_size:   params.max_request_body_size
 		timeout_in_seconds:      params.timeout_in_seconds
 		user_data:               voidptr(request_params)
+		stream_request:          stream_request
+		stream_handler:          stream_handler
 	}) or {
 		eprintln('Failed to create server: ${err}')
 		return
@@ -356,12 +370,16 @@ fn handle_request_and_route_with_writer[A, X](mut app A, req http.Request, _clie
 		return bad_ctx
 	}
 	query := parse_query_from_url(url)
-	form, files := parse_form_from_request(req) or {
-		mut bad_ctx := &Context{
-			req: req
+	mut form := map[string]string{}
+	mut files := map[string][]http.FileData{}
+	if params.body_stream == nil {
+		form, files = parse_form_from_request(req) or {
+			mut bad_ctx := &Context{
+				req: req
+			}
+			bad_ctx.request_error('Failed to parse form data: ${err.msg()}')
+			return bad_ctx
 		}
-		bad_ctx.request_error('Failed to parse form data: ${err.msg()}')
-		return bad_ctx
 	}
 	$if trace_prealloc ? {
 		unsafe { prealloc_scope_checkpoint(c'veb parsed url/form') }
@@ -379,7 +397,8 @@ fn handle_request_and_route_with_writer[A, X](mut app A, req http.Request, _clie
 			req:                   req
 			page_gen_start:        page_gen_start
 			client_fd:             _client_fd
-			client_wants_to_close: request_has_connection_close(req)
+			client_wants_to_close: params.body_stream != nil || request_has_connection_close(req)
+			body_stream:           params.body_stream
 			query:                 query
 			form:                  form
 			files:                 files
@@ -391,7 +410,8 @@ fn handle_request_and_route_with_writer[A, X](mut app A, req http.Request, _clie
 				req:                   req
 				page_gen_start:        page_gen_start
 				client_fd:             _client_fd
-				client_wants_to_close: request_has_connection_close(req)
+				client_wants_to_close: params.body_stream != nil || request_has_connection_close(req)
+				body_stream:           params.body_stream
 				query:                 query
 				form:                  form
 				files:                 files

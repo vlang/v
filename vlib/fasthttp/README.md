@@ -142,6 +142,18 @@ pub type AppendHandler = fn (req HttpRequest, mut out []u8, worker_state voidptr
   - `.suspend` — reserved for future async handlers (no watch reactor yet, so it
     currently drops the connection).
 
+## Streaming request bodies
+
+On epoll and kqueue, set `ServerConfig.stream_request` and `stream_handler` together to
+process selected HTTP requests outside the reactor. The selection callback receives the
+validated request head and runs on the reactor thread. It must return promptly. The handler
+receives the connection and the bytes already read, beginning with the request head.
+It is responsible for decoding the body and writing the response. The server closes the
+stream connection when the callback returns. The callback must finish using the connection
+and the buffered bytes before returning. The server admits up to 16 concurrent streams and
+answers excess streaming requests with `503`. The selected connections count as in flight
+for graceful shutdown.
+
 ## Lock-free per-worker state
 
 `ServerConfig.make_state` is called once per worker thread; its return value

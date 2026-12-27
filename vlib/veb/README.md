@@ -497,8 +497,8 @@ pub fn (app &App) get_user_by_id(mut ctx Context) veb.Result {
 
 ### Request body size
 
-veb reads the whole request body into memory before it calls the route. A body can have up
-to `max_request_body_size` bytes, a field of `RunParams` that is 64 MiB by default. veb answers
+By default, veb reads the whole request body into memory before it calls the route. A body can
+have up to `max_request_body_size` bytes, a `RunParams` field that defaults to 64 MiB. veb answers
 a request that has a larger body with `413`, and closes the connection. Raise the limit to
 accept larger uploads:
 
@@ -526,6 +526,73 @@ the body, so it does not lower the memory that a request can use:
 ```v ignore
 app.route_use('/api/profile', veb.body_limit[Context](100 * 1024))
 ```
+
+### Streaming request bodies
+
+A veb application can opt individual HTTP/1.1 requests into streaming by implementing
+`wants_stream_request_body(req &http.Request) bool`. The hook runs after the request head is
+parsed and before the body is read. A matching handler gets decoded body bytes from
+`ctx.request_body_reader()` instead of `ctx.req.data`, `ctx.form`, or `ctx.files`.
+
+```v
+import io
+import net.http
+import net.ssl
+import veb
+
+struct Context {
+	veb.Context
+}
+
+struct App {}
+
+pub fn (_ &App) wants_stream_request_body(req &http.Request) bool {
+	return req.method == .put && req.url == '/upload'
+}
+
+@['/upload'; put]
+pub fn (_ &App) upload(mut ctx Context) veb.Result {
+	mut body := ctx.request_body_reader() or { return ctx.server_error('expected streaming') }
+	mut buffer := []u8{len: 4096}
+	mut count := i64(0)
+	for {
+		n := body.read(mut buffer) or {
+			if err is io.Eof {
+				break
+			}
+			return ctx.server_error('could not read the request body')
+		}
+		count += n
+	}
+	return ctx.text('Received ${count} bytes')
+}
+
+fn main() {
+	mut app := &App{}
+	veb.run_at[App, Context](mut app,
+		host:       '127.0.0.1'
+		port:       8443
+		family:     .ip
+		ssl_config: ssl.SSLConnectConfig{
+			cert:     'server.pem'
+			cert_key: 'server-key.pem'
+		}.SSLConnectConfig
+	)!
+}
+```
+
+Read the body synchronously during dispatch. Both `Content-Length` and chunked framing are
+supported, and `max_request_body_size` still limits the decoded bytes. For `Expect: 100-continue`,
+veb sends the interim response when the handler first attempts to read. The stream reports
+`io.Eof` at the body boundary and an error if the client disconnects earlier. veb closes the
+connection after the final response, including when the handler stops early. Connection
+takeover is unavailable for a streamed request.
+
+Streaming is available with HTTPS and with the plain HTTP epoll (Linux) and kqueue (BSD and
+macOS) backends. The plain HTTP reactor hands each selected connection to a dedicated worker
+so a slow upload does not stall unrelated requests. Up to 16 plain HTTP streams can be active
+per server. Additional streams receive `503 Service Unavailable` while ordinary requests
+continue to use the reactor. The Windows IOCP backend continues to buffer plain HTTP bodies.
 
 ### Host
 

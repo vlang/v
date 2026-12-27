@@ -231,6 +231,15 @@ fn listen_host_display(host string, family net.AddrFamily) string {
 	}
 }
 
+// StreamRequestCheck selects an upload from its complete, validated request head.
+// It runs on the reactor thread and must return without blocking or retaining head.
+pub type StreamRequestCheck = fn (head []u8, user_data voidptr) bool
+
+// StreamRequestHandler runs outside the reactor with the bytes already received
+// (including the request head). The server owns conn and closes it when the handler
+// returns. The handler must not close it or retain it after returning.
+pub type StreamRequestHandler = fn (mut conn net.TcpConn, received []u8, user_data voidptr)
+
 // ServerConfig bundles the parameters needed to start a fasthttp server.
 pub struct ServerConfig {
 pub:
@@ -261,6 +270,9 @@ pub:
 	// raw response into the connection's reused write buffer instead of returning
 	// one. When set, it is used instead of `handler`. Set exactly one of the two.
 	append_handler AppendHandler = nil
+	// Both streaming callbacks must be supplied together. Supported by epoll and kqueue.
+	stream_request StreamRequestCheck   = nil
+	stream_handler StreamRequestHandler = nil
 }
 
 // ShutdownParams configures how long graceful shutdown should wait for in-flight requests.

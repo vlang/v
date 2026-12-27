@@ -71,6 +71,7 @@ pub fn (mut conn TlsConn) close() ! {
 struct TlsTakeover {
 	conn   &ssl.SSLConn
 	reader &io.BufferedReader
+	body   &RequestBodyReader = unsafe { nil }
 mut:
 	available bool = true
 	claimed   bool
@@ -96,6 +97,9 @@ pub fn (mut ctx Context) takeover_tls_conn() !&TlsConn {
 	if !takeover.available {
 		return error('HTTPS connection takeover is no longer available')
 	}
+	if takeover.body != nil {
+		return error('cannot take over an HTTPS connection with a streaming request body')
+	}
 	takeover.available = false
 	takeover.claimed = true
 	ctx.takeover_mode = .manual
@@ -118,51 +122,80 @@ fn handle_ssl_connection[A, X](mut ssl_conn ssl.SSLConn, params &SslRequestParam
 		}
 	}
 	for {
-		req := read_request_from_buffered_reader_with_timeout(mut reader, params.max_request_body_size,
-			mut ssl_conn, params.read_header_timeout) or {
+		mut req := http.parse_request_head_with_timeout(mut reader, mut ssl_conn,
+			params.read_header_timeout) or {
 			if err !is io.Eof {
 				write_ssl_response(mut ssl_conn, request_read_error_response(err)) or {}
 			}
 			return
 		}
+		mut body := &RequestBodyReader(unsafe { nil })
+		$if A is StreamRequestBodyApp {
+			app := unsafe { &A(params.global_app) }
+			if req.version == .v1_1 && app.wants_stream_request_body(&req) {
+				body = new_request_body_reader(reader, mut ssl_conn, req.header,
+					params.max_request_body_size) or {
+					write_request_stream_error(mut ssl_conn, err)
+					return
+				}
+			}
+		}
+		if body == nil {
+			req = read_request_body_from_buffered_reader(mut reader, mut req,
+				params.max_request_body_size) or {
+				write_ssl_response(mut ssl_conn, request_read_error_response(err)) or {}
+				return
+			}
+		}
 		mut takeover := &TlsTakeover{
 			conn:   &ssl_conn
 			reader: reader
+			body:   body
 		}
 		completed_context := handle_ssl_request[A, X](req, params, takeover)
 		takeover.available = false
+		if body != nil {
+			body.active = false
+			if failure := body.failure {
+				write_request_stream_error(mut ssl_conn, failure)
+				return
+			}
+		}
 		if takeover.claimed {
 			taken_over = true
 			return
 		}
-		ctx := completed_context or {
+		mut ctx := completed_context or {
 			write_ssl_response(mut ssl_conn, http_400) or {}
 			return
 		}
 		if ctx.takeover_mode != .none {
 			eprintln('[veb] use Context.takeover_tls_conn() to take over an HTTPS connection')
 		}
-		write_ssl_context_response(mut ssl_conn, ctx) or {
+		if body != nil {
+			ctx.res.header.set(.connection, 'close')
+		}
+		write_context_response(mut ssl_conn, ctx) or {
 			eprintln('[veb] error sending HTTPS response: ${err}')
 			return
 		}
-		if ctx.takeover_mode != .none
+		if body != nil || ctx.takeover_mode != .none
 			|| should_close_connection(ctx.req, ctx.res, ctx.client_wants_to_close) {
 			return
 		}
 	}
 }
 
-fn write_ssl_context_response(mut ssl_conn ssl.SSLConn, completed_context &Context) ! {
+fn write_context_response(mut conn io.Writer, completed_context &Context) ! {
 	if !completed_context.done && completed_context.return_type == .normal {
 		return error('context did not send a response')
 	}
 	match completed_context.return_type {
 		.normal {
-			write_ssl_response(mut ssl_conn, completed_context.res)!
+			conn.write(completed_context.res.bytes())!
 		}
 		.file {
-			write_ssl_response(mut ssl_conn, completed_context.res)!
+			conn.write(completed_context.res.bytes())!
 			if completed_context.return_file == '' {
 				return error('missing file response path')
 			}
@@ -181,7 +214,7 @@ fn write_ssl_context_response(mut ssl_conn ssl.SSLConn, completed_context &Conte
 				if n <= 0 {
 					break
 				}
-				ssl_conn.write(buf[..n])!
+				conn.write(buf[..n])!
 			}
 		}
 	}
