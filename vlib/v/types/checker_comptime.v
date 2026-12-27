@@ -5074,6 +5074,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	} else {
 		tc.check_node(child_id)
 	}
+	tc.ownership_note_same_type_cast(id)
 	// Canonical primitive spellings without generic declarations need only range checks.
 	// Retain literal checking above and the same integer range diagnostic below.
 	if cast_child.kind in [.int_literal, .float_literal] && cast_child.children_count == 0
