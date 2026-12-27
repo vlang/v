@@ -6,7 +6,7 @@ must start with a lowercase letter and contain only lowercase letters, digits an
 V keywords are rejected before any files are written.
 
 `v init` sets up the current directory. If it already contains a valid `v.mod`, its module name
-is used in the completion message and `.gitignore`. Generated library identifiers and filenames
+is used in the completion message and `.gitignore`. Generated library identifiers
 replace hyphens in that name with underscores. The project name and manifest are preserved.
 If the manifest cannot be read or its name is empty, the directory name is used,
 with hyphens replaced by underscores. This fallback does not rewrite the existing manifest.
@@ -14,6 +14,10 @@ Existing V source files are preserved; a template is generated only when none ex
 When the library identifier differs from the project directory name, its source is generated
 in a subdirectory with that identifier so the generated tests can import it. Other libraries
 keep their source directly in the project directory.
+
+If the library source filename would mark it as a test or a conditional build, the template
+uses hyphens in the filename. For example, `v new --lib load_test` creates `load_test/load-test.v`
+with `module load_test`.
 
 Use `v init --lib` for a library or `v init --web` for a web application. Without a template flag,
 the executable template is selected. Setup prompts run only when standard input is a terminal.

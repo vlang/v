@@ -345,8 +345,9 @@ fn (c &Create) write_agents_md() {
 			}
 		}
 		.lib {
-			if c.new_dir || os.is_file('${name}.v') {
-				'- `${name}.v` is the module root (public API)'
+			filename := library_filename(name.replace('-', '_'))
+			if c.new_dir || os.is_file(filename) {
+				'- `${filename}` is the module root (public API)'
 			} else {
 				'- Library V sources define the public API.'
 			}

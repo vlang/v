@@ -65,3 +65,20 @@ fn test_init_library_sources_are_visible_to_git() {
 	assert status.output.contains('foo/foo.v'), status.output
 	assert status.output.contains('tests/square_test.v'), status.output
 }
+
+fn test_library_imports_survive_special_filename_markers() {
+	for name in ['load_test', 'user_windows', 'service_arm64', 'data_d_flag', 'normal_name'] {
+		result := cmdexec.run_in_merged(creator, ['new', '--lib', '--agents-md', name], project_root)
+		assert result.exit_code == 0, result.output
+		dir := os.join_path(project_root, name)
+		check := cmdexec.run_in_merged(@VEXE, ['-check', 'tests/square_test.v'], dir)
+		assert check.exit_code == 0, check.output
+		filename := if name == 'normal_name' {
+			'normal_name.v'
+		} else {
+			name.replace('_', '-') + '.v'
+		}
+		assert os.read_file(os.join_path(dir, filename))!.starts_with('module ${name}\n')
+		assert os.read_file(os.join_path(dir, 'AGENTS.md'))!.contains('`${filename}` is the module root')
+	}
+}
