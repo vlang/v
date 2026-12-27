@@ -526,3 +526,19 @@ fn test_enum_fields_read_from_text_columns() {
 	assert rows[2].element == .unset
 	assert rows[2].rank == .novice
 }
+
+fn test_exec_rejects_extra_statements_before_writing() {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	for sql in ['create table a(x); create table b(x);',
+		'create table a(x); /* comment */ -- ignored\n; select 1', 'create table a(x); invalid sql'] {
+		if _ := db.exec(sql) {
+			assert false, sql
+		} else {
+			assert err.msg().contains('single SQL statement')
+		}
+	}
+	assert db.tables()!.len == 0
+	assert db.exec("select ';'; ; /* ; */ -- ok")![0].vals == [';']
+	assert db.exec('/* no statement */')!.len == 0
+}
