@@ -556,67 +556,38 @@ enum CharClass_parse_state {
 	finish
 }
 
-fn (re &RE) get_char_class(pc int) string {
-	buf := []u8{len: (re.cc.len)}
-	mut buf_ptr := unsafe { &u8(&buf) }
+// Tokens store UTF-8 bytes packed in a rune, not Unicode code points.
+fn write_query_char(mut out strings.Builder, ch rune, in_class bool) {
+	if (in_class && ch in [`-`, `]`, `^`, `\\`]) || (!in_class && ch in bsls_escape_list) {
+		out.write_u8(`\\`)
+	}
+	for shift := 24; shift > 0; shift -= 8 {
+		b := u8(u32(ch) >> shift)
+		if b != 0 {
+			out.write_u8(b)
+		}
+	}
+	out.write_u8(u8(ch))
+}
 
+fn (re &RE) get_char_class(pc int) string {
+	mut out := strings.new_builder(16)
 	mut cc_i := re.prog[pc].cc_index
-	mut i := 0
-	mut tmp := 0
 	for cc_i >= 0 && cc_i < re.cc.len && re.cc[cc_i].cc_type != cc_end {
-		if re.cc[cc_i].cc_type == cc_bsls {
-			unsafe {
-				buf_ptr[i] = `\\`
-				i++
-				buf_ptr[i] = u8(re.cc[cc_i].ch0)
-				i++
-			}
-		} else if re.cc[cc_i].ch0 == re.cc[cc_i].ch1 {
-			tmp = 3
-			for tmp >= 0 {
-				x := u8((re.cc[cc_i].ch0 >> (tmp * 8)) & 0xFF)
-				if x != 0 {
-					unsafe {
-						buf_ptr[i] = x
-						i++
-					}
-				}
-				tmp--
-			}
+		entry := re.cc[cc_i]
+		if entry.cc_type == cc_bsls {
+			out.write_u8(`\\`)
+			out.write_u8(u8(entry.ch0))
 		} else {
-			tmp = 3
-			for tmp >= 0 {
-				x := u8((re.cc[cc_i].ch0 >> (tmp * 8)) & 0xFF)
-				if x != 0 {
-					unsafe {
-						buf_ptr[i] = x
-						i++
-					}
-				}
-				tmp--
-			}
-			unsafe {
-				buf_ptr[i] = `-`
-				i++
-			}
-			tmp = 3
-			for tmp >= 0 {
-				x := u8((re.cc[cc_i].ch1 >> (tmp * 8)) & 0xFF)
-				if x != 0 {
-					unsafe {
-						buf_ptr[i] = x
-						i++
-					}
-				}
-				tmp--
+			write_query_char(mut out, entry.ch0, true)
+			if entry.cc_type == cc_int {
+				out.write_u8(`-`)
+				write_query_char(mut out, entry.ch1, true)
 			}
 		}
 		cc_i++
 	}
-	unsafe {
-		buf_ptr[i] = u8(0)
-	}
-	return unsafe { tos_clone(buf_ptr) }
+	return out.str()
 }
 
 @[direct_array_access]
@@ -822,10 +793,24 @@ fn (mut re RE) parse_char_class(in_txt string, in_i int) (int, int, u32) {
 
 		// check range end
 		if status == .separator && ch != `]` && ch != `-` {
+			mut endpoint := char_tmp
+			i += char_len
+			if ch == `\\` {
+				if i >= in_txt.len {
+					return err_syntax_error, 0, u32(0)
+				}
+				escaped, length := re.get_char(in_txt, i)
+				for validator in bsls_validator_array {
+					if escaped == validator.ch {
+						return err_syntax_error, 0, u32(0)
+					}
+				}
+				endpoint = escaped
+				i += length
+			}
 			status = .in_char
 			re.cc[tmp_index - 1].cc_type = cc_int
-			re.cc[tmp_index - 1].ch1 = char_tmp
-			i += char_len
+			re.cc[tmp_index - 1].ch1 = endpoint
 			continue
 		}
 
@@ -1411,30 +1396,17 @@ fn (mut re RE) impl_compile(in_txt string) (int, int) {
 					pc = pc + 1
 					continue
 				}
-				// hex char
-				// this code can mange up to \x for 32 bit
-				// at the present time only 8/16 bit are used
+				// Each pair of hex digits emits one byte, including leading zeroes.
 				else if bsls_index == -2 {
-					mut value := hex_res
-					mut value_list := []u32{cap: 4}
-					mut count := 0
-					for value > 0 {
-						value_list << value & 0xFF
-						value = value >> 8
-						count++
-					}
-
-					count--
-					for count >= 0 {
+					byte_count := (tmp - 2) / 2
+					for remaining := byte_count - 1; remaining >= 0; remaining-- {
 						re.prog[pc].ist = ist_simple_char
-						re.prog[pc].ch = value_list[count]
-						re.prog[pc].ch_len = u8(char_len)
+						re.prog[pc].ch = (hex_res >> (remaining * 8)) & 0xff
+						re.prog[pc].ch_len = 1
 						re.prog[pc].rep_min = 1
 						re.prog[pc].rep_max = 1
-						re.prog[pc].flag = 1 // state a byte char
-						// println("char: ${char_tmp:c}")
-						pc = pc + 1
-						count--
+						re.prog[pc].flag = 1
+						pc++
 					}
 					i = i + tmp
 					continue
@@ -1843,7 +1815,7 @@ pub fn (re &RE) get_code() string {
 	return res.str()
 }
 
-// get_query return a string with a reconstruction of the query starting from the regex program code
+// get_query reconstructs the pattern from the compiled program, escaping literal metacharacters.
 pub fn (re &RE) get_query() string {
 	mut res := strings.new_builder(re.query.len * 2)
 
@@ -1918,10 +1890,7 @@ pub fn (re &RE) get_query() string {
 		// char alone
 		if ch == ist_simple_char {
 			if tk.flag == 0 {
-				if u8(ch) in bsls_escape_list {
-					res.write_string('\\')
-				}
-				res.write_string('${tk.ch:c}')
+				write_query_char(mut res, tk.ch, false)
 			} else {
 				res.write_string('\\x${tk.ch:02x}')
 			}
