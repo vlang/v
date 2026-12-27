@@ -335,14 +335,20 @@ fn main() {
 	}
 }
 ")!
+	mut executables := []string{}
+	mut builds := []thread os.Result{}
 	for i, flags in [[]string{}, ['-cc', 'cc']] {
 		// Keep the MSVC job on its own compiler.
 		if flags.len > 0 && os.user_os() == 'windows' {
 			continue
 		}
 		exe := os.join_path(scalar_array_root, 'rhs_effects_${i}.exe')
-		compiled := cmdexec.run(@VEXE, [...flags, '-gc', 'none', '-o', exe, input])
+		executables << exe
+		builds << spawn cmdexec.run(@VEXE, [...flags, '-gc', 'none', '-o', exe, input])
+	}
+	for i, compiled in builds.wait() {
 		assert compiled.exit_code == 0, compiled.output
+		exe := executables[i]
 		values := cmdexec.run(exe, ['values'])
 		assert values.exit_code == 0, values.output
 		assert values.output.contains('values ok'), values.output
