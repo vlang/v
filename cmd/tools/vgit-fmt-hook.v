@@ -5,10 +5,6 @@ const vexe = os.getenv_opt('VEXE') or { panic('missing VEXE env variable') }
 const vroot = os.to_slash(os.real_path(os.dir(vexe)))
 const horiginal = os.to_slash(os.join_path(vroot, 'cmd/tools/git_pre_commit_hook.vsh'))
 
-fn get_hook_target(git_folder string) string {
-	return os.to_slash(os.join_path(git_folder, 'hooks/pre-commit'))
-}
-
 fn main() {
 	// On OS without support for 'env -S', generate shell script
 	// to run cmd/tools/git_pre_commit_hook.vsh
@@ -21,12 +17,13 @@ fn main() {
 		}
 		os.chmod(shoriginal, 0o755)!
 	}
-	git_folder := find_nearest_top_level_folder_with_a_git_subfolder(os.getwd()) or {
+	root := git_path(['--show-toplevel']) or {
 		eprintln('This command has to be run inside a Git repository.')
 		exit(0)
 	}
-	os.chdir(git_folder)!
-	htarget := get_hook_target(git_folder)
+	os.chdir(root)!
+	hook := git_path(['--git-path', 'hooks/pre-commit'])!
+	htarget := os.to_slash(os.abs_path(hook))
 	cmd := os.args[2] or { 'status' }
 	match cmd {
 		'status' {
@@ -123,21 +120,6 @@ fn show_msg_about_removing(htarget string) {
 	}
 }
 
-fn find_nearest_top_level_folder_with_a_git_subfolder(current string) ?string {
-	mut cfolder := os.to_slash(os.real_path(current))
-	for level := 0; level < 255; level++ {
-		if cfolder == '/' || cfolder == '' {
-			break
-		}
-		git_folder := os.join_path(cfolder, '.git')
-		if os.is_dir(git_folder) {
-			return git_folder
-		}
-		cfolder = os.dir(cfolder)
-	}
-	return none
-}
-
 fn hash_file(path string) !string {
 	fbytes := os.read_bytes(path)!
 	mut digest256 := sha256.new()
@@ -150,4 +132,19 @@ fn hash_file(path string) !string {
 fn err_exit(msg string) {
 	eprintln('> error: ${msg} .')
 	exit(0) // note: this is important, since the command is ran in `v up` and during `make`
+}
+
+fn git_path(args []string) !string {
+	git := os.find_abs_path_of_executable('git')!
+	mut child := os.new_process(git)
+	child.set_args(['rev-parse', ...args])
+	child.set_redirect_stdio()
+	child.run()
+	defer { child.close() }
+	// rev-parse writes one path to stdout. Drain trace diagnostics separately.
+	diagnostics := child.stderr_slurp()
+	path := child.stdout_slurp().trim_right('\r\n')
+	child.wait()
+	if child.code != 0 || path == '' { return error(diagnostics) }
+	return path
 }

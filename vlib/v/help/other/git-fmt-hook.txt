@@ -5,7 +5,9 @@ Usage:
 
 The pre-commit Git hook will check/format V files before commit with 'v fmt' command.
 
+Git resolves the hook location for linked worktrees and submodules.
+
 SUBCMD:
-  status : get status for Git pre-commit hook .git/hooks/pre-commit
-  install: install Git pre-commit hook .git/hooks/pre-commit
+  status : get status for Git pre-commit hook in the Git hooks directory
+  install: install Git pre-commit hook in the Git hooks directory
   remove : remove Git pre-commit hook
