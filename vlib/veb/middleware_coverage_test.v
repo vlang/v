@@ -146,6 +146,12 @@ fn test_decode_gzip_recognizes_case_and_alias() {
 	other.req.data = 'unchanged'
 	assert middleware.handler(mut other)
 	assert other.req.data == 'unchanged'
+	mut repeated := MiddlewareCoverageContext{}
+	repeated.req.header.add(.content_encoding, 'GZIP')
+	repeated.req.header.add(.content_encoding, 'br')
+	repeated.req.data = 'unchanged'
+	assert middleware.handler(mut repeated)
+	assert repeated.req.data == 'unchanged'
 }
 
 fn test_decode_middlewares_reject_invalid_compressed_bodies() {
