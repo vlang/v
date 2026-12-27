@@ -14,6 +14,12 @@ A server's `on_connect` callback runs before its handshake response is written. 
 `on_attached` or `on_attached_ref` to push frames after the handshake response has been written
 and the client's callbacks have been registered.
 
+## Client URLs
+
+Use brackets around IPv6 literals, for example `ws://[::1]:8080/chat?next=/a?b=1`.
+The dial address and HTTP `Host` header use `[::1]:8080`. The request target keeps
+the complete query, including additional question marks.
+
 ## Explicit write batching
 
 Opening handshakes reject empty input and malformed header lines with an error.

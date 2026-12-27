@@ -56,7 +56,7 @@ fn test_custom_dialer_rejects_proxy_before_attempt_instead_of_bypassing_it() {
 	assert client.get_state() == .closed
 }
 
-fn owner_upgrade_peer(mut listener net.TcpListener) {
+fn owner_upgrade_peer(mut listener net.TcpListener) string {
 	mut peer := listener.accept() or { panic(err) }
 	defer { peer.close() or {} }
 	peer.set_read_timeout(2 * time.second)
@@ -79,6 +79,7 @@ fn owner_upgrade_peer(mut listener net.TcpListener) {
 	}
 	assert received.len >= 6
 	assert received[0] == 0x88 // close frame precedes EOF
+	return head
 }
 
 fn test_custom_dialer_upgrade_and_dispose_closes_owned_socket() ! {
@@ -95,7 +96,37 @@ fn test_custom_dialer_upgrade_and_dispose_closes_owned_socket() ! {
 	client.dispose()
 	client.dispose()
 	assert client.get_state() == .closed
-	peer.wait()
+	head := peer.wait()
+	assert head.starts_with('GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n')
+}
+
+fn test_client_uri_keeps_question_marks_in_query() ! {
+	uri := parse_uri('ws://localhost:8080/chat?next=/a?b=1')!
+	assert uri.resource == '/chat'
+	assert uri.querystring == '?next=/a?b=1'
+	assert parse_uri('ws://localhost/?')!.querystring == '?'
+}
+
+fn test_custom_dialer_and_handshake_use_bracketed_ipv6() ! {
+	// Redirect the dial to an IPv4 loopback fixture on hosts without IPv6.
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	local := listener.addr()!.str()
+	peer := spawn owner_upgrade_peer(mut listener)
+	mut client := new_client('ws://[::1]:8080/chat?next=/a?b=1',
+		read_timeout:  time.second
+		write_timeout: time.second
+	)!
+	addresses := chan string{cap: 1}
+	client.connect_with_dialer(fn [local, addresses] (address string) !&net.TcpConn {
+		addresses <- address
+		return net.dial_tcp(local)
+	})!
+	client.dispose()
+	head := peer.wait()
+	address := <-addresses
+	assert address == '[::1]:8080'
+	assert head.starts_with('GET /chat?next=/a?b=1 HTTP/1.1\r\nHost: [::1]:8080\r\n')
 }
 
 fn test_dispose_zero_value_client() {
@@ -138,4 +169,19 @@ fn test_configured_tls_socket_is_owned_until_shutdown() ! {
 		assert false, 'TLS shutdown left the owned TCP socket open'
 	}
 	peer.wait()
+}
+
+fn test_direct_ipv6_loopback_handshake() ! {
+	mut listener := net.listen_tcp(.ip6, '[::1]:0') or { return }
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	peer := spawn owner_upgrade_peer(mut listener)
+	mut client := new_client('ws://[::1]:${port}/',
+		read_timeout:  time.second
+		write_timeout: time.second
+	)!
+	client.connect()!
+	client.dispose()
+	head := peer.wait()
+	assert head.starts_with('GET / HTTP/1.1\r\nHost: [::1]:${port}\r\n')
 }
