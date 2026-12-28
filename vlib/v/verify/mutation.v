@@ -494,7 +494,7 @@ fn (g &Generator) keep_store_target_length(lhs &flat.Node, call &flat.Node, befo
 	if root !in g.mutable_array_roots { return false }
 	binding := state.bindings[root] or { return false }
 	if !binding.is_mut || binding.array_epoch != before { return false }
-	if g.simple_array_call(call, state) == none || !g.store_call_preserves_record(call, root, state) {
+	if g.simple_array_call(call, state) == none || !g.call_preserves_local_record(call, root, state) {
 		return false
 	}
 	state.bindings[root] = Binding{ ...binding, array_epoch: g.memory_epoch + 1 }
@@ -503,7 +503,7 @@ fn (g &Generator) keep_store_target_length(lhs &flat.Node, call &flat.Node, befo
 
 // Only used for a direct call with simple arguments. A local copy may
 // share elements with a mutable argument while keeping its own lengths.
-fn (g &Generator) store_call_preserves_record(call &flat.Node, root string, state State) bool {
+fn (g &Generator) call_preserves_local_record(call &flat.Node, root string, state State) bool {
 	if root in g.entry_bindings || g.escaped[root] || g.escaped_headers[root] { return false }
 	binding := state.bindings[root] or { return false }
 	target := g.a.child_node(call, 0).value
@@ -521,7 +521,7 @@ fn (g &Generator) store_index_changes(id flat.NodeId, call &flat.Node, effects O
 		field := g.a.child(node, 0)
 		if g.tracks_array_field(field, state) {
 			root := g.cache_root(field) or { return true }
-			return !g.store_call_preserves_record(call, root, state)
+			return !g.call_preserves_local_record(call, root, state)
 		}
 	}
 	return g.reads_changed(id, effects, state)

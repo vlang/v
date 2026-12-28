@@ -261,7 +261,12 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	index_bits := g.checked_index(node, value, mut state)!
 	// The element is read after the index was evaluated.
 	current := if g.can_change(g.a.child(node, 1)) {
-		g.reread_sequence(g.a.child(node, 0), value, state) or { value }
+		owner := g.a.child(node, 0)
+		g.reread_sequence(owner, value, state) or {
+			// The call can write through a shared buffer even if it
+			// cannot reach the field's header. Read the new snapshot.
+			g.snapshot(owner, state) or { value }
+		}
 	} else {
 		value
 	}
@@ -360,6 +365,12 @@ fn (mut g Generator) indexed_record(records RecordArray, offset string) Value {
 	return result
 }
 
+fn (g &Generator) index_preserves_array_field(node &flat.Node, state State) bool {
+	call := g.array_field_index_call(node, state) or { return false }
+	root := g.cache_root(g.a.child(node, 0)) or { return false }
+	return g.simple_array_call(call, state) != none && g.call_preserves_local_record(call, root, state)
+}
+
 fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State) !string {
 	index_id := g.a.child(node, 1)
 	active := g.can_change(index_id)
@@ -370,7 +381,8 @@ fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State
 		index = g.fresh_scalar(g.source_text(g.a.node(index_id)), .signed64)
 	}
 	// `a[f(mut a)]` takes the length before or after the call.
-	if active && g.reread_sequence(g.a.child(node, 0), value, state) == none {
+	if active && g.reread_sequence(g.a.child(node, 0), value, state) == none
+		&& !g.index_preserves_array_field(node, state) {
 		g.check_order(g.a.child(node, 0), g.effects_since(mark, state), state)!
 	}
 	if !index.typ.is_integer() { return g.failure(node, 'an element index must be an integer') }
