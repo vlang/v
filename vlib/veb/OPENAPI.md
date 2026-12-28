@@ -22,8 +22,10 @@ controllers, selected compile-time routes, methods, typed parameters and host re
 Controller metadata is captured when registered, just like dispatcher routes. Register all
 nested controllers before registering their parent. Paths are normalized and `:id` and
 `:path...` become OpenAPI templates. Variadic parameters retain `x-veb-variadic`; host
-restrictions appear as `x-veb-host`. OpenAPI cannot represent two operations with the same
-path and method on different hosts; duplicate operations return an error.
+restrictions appear as `x-veb-host`. When distinct explicit hosts share a path and method,
+the first route supplies the operation and its metadata. The operation lists the remaining
+host names in `x-veb-additional-hosts`. Their metadata callbacks do not run. Repeating a host
+or combining a host-specific route with an unrestricted route still returns a duplicate error.
 Index handlers include the dispatcher's implicit `/` alias, including controller mount roots.
 Path parameter types follow dispatcher argument order, even when placeholder names differ.
 Static handler arguments become query parameters for GET, DELETE, HEAD, OPTIONS and TRACE.

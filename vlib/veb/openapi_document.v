@@ -231,7 +231,19 @@ pub fn (mut doc OpenApiDocument) add_app[A, X](app &A) ! {
 			}
 			mut item := doc.paths[path]
 			if verb in item {
-				return error('duplicate OpenAPI operation: ${verb.to_upper()} ${path}')
+				mut existing := item[verb].clone()
+				host := (existing['x-veb-host'] or { json2.Any('') }).str()
+				mut others := (existing['x-veb-additional-hosts'] or { json2.Any([]json2.Any{}) }).as_array().clone()
+				if host == '' || route.host == '' || host == route.host
+					|| others.any(it.str() == route.host) {
+					return error('duplicate OpenAPI operation: ${verb.to_upper()} ${path}')
+				}
+				// OpenAPI allows a single operation per path and method.
+				others << json2.Any(route.host)
+				existing['x-veb-additional-hosts'] = others
+				item[verb] = existing
+				doc.paths[path] = item
+				continue
 			}
 			mut params := []json2.Any{}
 			mut path_index := 0
