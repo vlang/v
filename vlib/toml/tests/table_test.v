@@ -926,6 +926,24 @@ fn test_public_nested_table_contents_returns_one_table_at_eof() {
 	assert (details['weight'] or { panic('missing weight') }).str() == '3'
 }
 
+fn test_public_nested_table_contents_has_the_tables_below_it() {
+	mut source := scanner.new_simple_text('name = "first"\n[group.items.sub]\nx = 1\n[[group.items]]')!
+	mut p := parser.new_parser(parser.Config{ scanner: &source })
+	p.init()!
+	values := p.double_array_of_tables_contents(['group', 'items'])!
+	entry := values[0] as map[string]ast.Value
+	sub := (entry['sub'] or { panic('missing sub') }) as map[string]ast.Value
+	assert (sub['x'] or { panic('missing x') }).str() == '1'
+}
+
+fn test_public_find_array_of_tables_after_the_root_table() {
+	mut source := scanner.new_simple_text('[[a]]\nx = 1\n[[a]]\nx = 2\n[a.b]\n[c]')!
+	mut p := parser.new_parser(parser.Config{ scanner: &source })
+	p.init()!
+	p.root_table()!
+	assert p.find_array_of_tables()!.len == 2
+}
+
 const datetime_component_inputs = [
 	'1979-05-27T07:32:00Z',
 	'1979-05-27t07:32:00z',

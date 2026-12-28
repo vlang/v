@@ -131,7 +131,10 @@ fn test_public_nested_contents_preserves_the_next_header_for_continuation() {
 	assert values.len == 1
 	first := values[0] as map[string]ast.Value
 	assert (first['name'] or { panic('missing first name') }).str() == '"first"'
+	assert p.tok.kind == .lsbr
 	assert p.peek_tok.kind == .lsbr
+	// The normal table caller suppresses one next() after an array body returns.
+	p.skip_next = true
 	p.root_table()!
 	assert p.tok.kind == .eof
 	group := (p.root_map['group'] or { panic('missing group') }) as map[string]ast.Value

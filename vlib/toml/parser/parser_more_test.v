@@ -4,6 +4,12 @@ import toml.ast
 import toml.scanner
 import toml.token
 
+fn test_dotted_key_starts_with_requires_all_target_segments() {
+	assert DottedKey(['a', 'b']).starts_with(DottedKey(['a']))
+	assert !DottedKey(['a']).starts_with(DottedKey(['a', 'b']))
+	assert !DottedKey(['a', 'b']).starts_with(DottedKey(['a', 'c']))
+}
+
 fn test_quoted_from_a_one_character_token() {
 	q := quoted_from_token(token.Token{ lit: '"' })
 	assert q.text == '"'
@@ -32,4 +38,5 @@ fn test_empty_key_paths_are_no_ops() {
 	mut tbl := map[string]ast.Value{}
 	p.allocate_in_table(mut tbl, [])!
 	assert tbl.len == 0
+	assert !is_all_tables(map[string]ast.Value{}, [])
 }
