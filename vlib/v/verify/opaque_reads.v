@@ -893,25 +893,9 @@ fn (g &Generator) temporary_array_field_length(id flat.NodeId, state State) ?str
 		current = g.unwrap_value(g.a.child(init, 0))
 		path.pop()
 	}
-	// A list has a fixed number of slots even when its elements call code.
-	// A spread or a named source can have a different length on each call.
-	value := g.a.node(current)
-	if value.kind == .array_literal && !g.a.children_of(value).any(g.is_spread(it)) {
-		return '(_ bv${value.children_count} ${g.word_bits})'
-	}
-	if value.kind != .array_init || !value.typ_text().starts_with('[]') { return none }
-	for child in g.a.children_of(value) {
-		init := g.a.node(child)
-		if init.value == 'len' {
-			// A local can shadow a module constant in this expression.
-			if init.children_count != 1 || g.a.child_node(init, 0).kind != .int_literal {
-				return none
-			}
-			length := g.static_integer(g.a.child(init, 0), '', 0)?
-			return '(_ bv${length} ${g.word_bits})'
-		}
-	}
-	return g.zero_term(.integer)
+	// A local or parameter can shadow a module constant in a spread or len.
+	length := g.literal_array_length(g.a.node(current), '', 0)?
+	return '(_ bv${length} ${g.word_bits})'
 }
 
 const snapshot_element_names = ['u8', 'byte', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'int',

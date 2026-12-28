@@ -1931,8 +1931,12 @@ field is nonempty. A guard such as `if box.items.len > 0` can prove this
 even when the length is unknown.
 
 The same check applies to temporary records, as in `page().ids.last()`.
-If `page` consists of `return Page{ids: [7, 8]}`, the verifier can use the
-list length. It also follows nested literals and known field defaults.
+If `page` consists of `return Page{ids: [...[7, 8], ...[9, 10]!]}`, the
+verifier counts four elements. It follows nested literals, known field
+defaults and spreads of array initializers such as `...[]int{len: 6}`.
+On 64-bit targets, a length such as `2 * 3` also works. On 32-bit targets,
+the usual restriction on literal-only arithmetic still applies.
+In a temporary struct literal, a spread of a variable has unknown length.
 For an unknown length, save the result in a local and guard the read.
 Calling `page()` again can return a different array.
 

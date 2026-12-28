@@ -1006,15 +1006,16 @@ fn (g &Generator) plain_struct_array_default(field &flat.Node, module_name strin
 fn (g &Generator) default_array_length(field &flat.Node, module_name string) ?int {
 	if field.children_count == 0 { return 0 }
 	if field.children_count != 1 { return none }
-	return g.default_array_expr_length(g.a.child_node(field, 0), module_name, 0)
+	return g.literal_array_length(g.a.child_node(field, 0), module_name, 0)
 }
 
 // Only a spread contributes its operand's length. An ordinary element,
 // including one that is itself an array, always occupies one slot.
-fn (g &Generator) default_array_expr_length(value &flat.Node, module_name string, depth int) ?int {
+// An empty module name disables constant lookup for local expressions.
+fn (g &Generator) literal_array_length(value &flat.Node, module_name string, depth int) ?int {
 	if depth > 16 { return none }
 	if value.kind == .paren && value.children_count == 1 {
-		return g.default_array_expr_length(g.a.child_node(value, 0), module_name, depth + 1)
+		return g.literal_array_length(g.a.child_node(value, 0), module_name, depth + 1)
 	}
 	if value.kind == .ident {
 		// Only resolve named fixed literals, whose size is part of the type.
@@ -1031,7 +1032,7 @@ fn (g &Generator) default_array_expr_length(value &flat.Node, module_name string
 			mut count := 1
 			if g.is_spread(id) {
 				part := g.a.child_node(g.a.node(id), 0)
-				count = g.default_array_expr_length(part, module_name, depth + 1)?
+				count = g.literal_array_length(part, module_name, depth + 1)?
 			}
 			if count > max_i32 - length { return none }
 			length += count

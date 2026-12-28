@@ -3312,6 +3312,58 @@ fn divisor(i int) { _ = page(1 / i).ids.last() }'
 	}
 }
 
+fn test_array_field_endpoints_on_temporary_spreads() ! {
+	config := sequence_solver() or { return }
+	source := 'const values = [1, 2]!
+const width = 4
+struct Page {
+	ids []int
+}
+fn page(n int) Page { return Page{ids: [...[n, ...[2, 3]], ...[4, 5]!]} }
+fn checked() {
+	_ = page(1).ids.first()
+	_ = Page{ids: [...[2, 3]!]}.ids.last()
+	_ = Page{ids: [...[]int{cap: 2}, ...[]int{len: 2 * (1 + 1)}]}.ids.first()
+	_ = Page{ids: [...[]int{}, 7]}.ids.last()
+}
+fn empty() { _ = Page{ids: [...[]int{cap: 2}, ...[]int{}]}.ids.first() }
+fn zero() { _ = Page{ids: [...[]int{len: 2 - 2}]}.ids.last() }
+fn wrap(values []int) Page { return Page{ids: [...values]} }
+fn unknown(values []int) { _ = wrap(values).ids.last() }
+fn shadow(width int) {
+	if width == 0 { _ = Page{ids: [...[]int{len: width * 2}]}.ids.first() }
+}
+fn divisor(i int) { _ = Page{ids: [...[1 / i]]}.ids.last() }'
+	for bits in [32, 64] {
+		program := generate_partial('temporary_spreads.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 9
+		assert program.obligations.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		mut expected := ['divisor division divisor is nonzero', 'empty array is not empty',
+			'shadow array is not empty', 'unknown array is not empty', 'zero array is not empty']
+		if bits == 32 {
+			// Literal-only arithmetic still opens a goal on 32-bit targets.
+			// Its unknown result also affects multiplication and allocation.
+			expected << ['checked the literal result fits its type',
+				'checked multiplication does not overflow',
+				'checked array length or capacity is not negative and below 2^31',
+				'zero the literal result fits its type',
+				'zero array length or capacity is not negative and below 2^31']
+		}
+		failures.sort()
+		expected.sort()
+		assert failures == expected, failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

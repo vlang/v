@@ -1055,7 +1055,8 @@ fn main() {
 ```
 
 The verifier checks that a temporary array field is nonempty before
-`first()` or `last()`. Here the returned list has two elements.
+`first()` or `last()`. Here the two spreads contribute two elements each,
+so both reads are safe.
 
 ```v compile
 module main
@@ -1065,7 +1066,7 @@ struct Page {
 }
 
 fn page() Page {
-	return Page{ ids: [7, 8] }
+	return Page{ ids: [...[7, 8], ...[9, 10]!] }
 }
 
 fn main() {
