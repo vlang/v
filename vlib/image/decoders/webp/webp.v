@@ -4956,7 +4956,6 @@ fn (mut d WebpDecoder) decode_alph(payload []u8, width int, height int) ![]int {
 	method := header & 0x03
 	filter_type := (header >> 2) & 0x03
 	pre_processing := (header >> 4) & 0x03
-	reserved := (header >> 6) & 0x03
 	if method != alpha_no_compression && method != alpha_lossless_compression {
 		return error('Unknown ALPH compression method: ${method}')
 	}
@@ -4965,9 +4964,6 @@ fn (mut d WebpDecoder) decode_alph(payload []u8, width int, height int) ![]int {
 	}
 	if pre_processing > alpha_preprocessed_levels {
 		return error('Unknown ALPH pre-processing: ${pre_processing}')
-	}
-	if reserved != 0 {
-		return error('ALPH reserved bits not zero: ${reserved}')
 	}
 	data := payload[alpha_header_len..]
 	mut alpha := []int{len: width * height}
@@ -5075,13 +5071,8 @@ fn (mut d WebpDecoder) parse_vp8x(payload []u8) ! {
 	if payload.len < vp8x_chunk_size {
 		return error('VP8X chunk too small: ${payload.len} bytes')
 	}
-	flags := int(payload[0])
-	if payload[1] != 0 || payload[2] != 0 || payload[3] != 0 {
-		return error('VP8X reserved bytes must be zero')
-	}
-	if flags & vp8x_reserved_flags != 0 {
-		return error('VP8X reserved flag bits must be zero, got 0x${flags:x}')
-	}
+	// RFC 9649 requires readers to ignore reserved bits and bytes.
+	flags := int(payload[0]) & ~vp8x_reserved_flags
 	d.vp8x_flags = flags
 	d.width = (int(payload[4]) | (int(payload[5]) << 8) | (int(payload[6]) << 16)) + 1
 	d.height = (int(payload[7]) | (int(payload[8]) << 8) | (int(payload[9]) << 16)) + 1
