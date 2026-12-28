@@ -1861,6 +1861,60 @@ A call can also start the chain. If `drafts()` returns `[]Draft`,
 uses the declared return type of a known function or method, even when
 it cannot prove how many elements the call returns.
 
+When a local struct literal stores an array in a dynamic array field,
+the verifier tracks the initializer's length by field path. For example,
+`book.left.ids` and `book.right.ids` can have different lengths even
+when both inner structs have the same type. An immutable local can keep
+these lengths across calls that receive it by value. Passing its address
+can invalidate them. Shared elements can change even when the length stays
+the same.
+
+A mutable local can also keep these lengths across a direct function
+call with simple arguments that leave the struct unexposed. For example,
+after `mut page := Page{ids: ids}`, a call to `touch(mut ids)` can
+change the elements that `page.ids` shares with `ids`. The length of
+`page.ids` stays the same. Passing `mut page` or taking its address
+can invalidate the length.
+
+Slicing a dynamic array field of an immutable local preserves the
+field's known length. For example, if `book.left.ids` has three elements,
+`tail := book.left.ids[1..].clone()` gives `tail` two elements and
+`book.left.ids.last()` remains safe. A slice can share elements with its
+source, so a write through another name can still change their values.
+
+The initializer can also be a slice. After checking
+`0 <= i && i <= items.len`, the field in `box := Box{ items: items[i..] }`
+has length `items.len - i`. The elements can still be shared with `items`.
+
+An omitted dynamic array field starts empty unless it has a declared
+default. If `Book` declares `left Page` without an initializer, `Book{}`
+uses the array defaults from `Page` for `left`. Supplying `left` explicitly
+leaves the defaults of an omitted `right Page` unchanged.
+
+The verifier counts ordinary list elements and adds the length of each
+spread. For example, `[0, ...[1, 2]]` has three elements.
+The spread can also use a fixed array literal, a constant declared with
+one in the same module, or an array initializer with a constant length.
+`[]int{len: 3}` contributes three elements and `[]int{cap: 3}` contributes
+none. If a spread has an unknown length, as in `[0, ...load_ids()]`,
+the total stays unknown.
+
+An explicit field initializer replaces the default, even if it is empty.
+A default such as `items []Item = [Item{1}, Item{2}]` can leave another
+field's length known. If `Item` has only an integer field and `ids` is a
+mutable array with two elements, `p := Page{ids: ids}` still gives
+`p.ids.len == 2`. Calls in the list or in an omitted field of `Item`
+can change shared data.
+The built-in `box.items.first()` and `box.items.last()` check that the
+field is nonempty. A guard such as `if box.items.len > 0` can prove this
+even when the length is unknown.
+
+The declared field type determines which method runs. For example,
+a custom `first()` on `[]Draft` can handle an empty array. A field of
+type `[]Entry` still needs a nonempty check for its built-in `first()`.
+Likewise, a method on `type Numbers = []int` leaves the built-in methods
+on `[]int` unchanged.
+
 For a dynamic array field such as `box.items`, the declared element
 type selects the copy method. Built-in copies keep the field's length
 at the time of the call. A custom method can return an empty array

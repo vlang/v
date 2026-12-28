@@ -28,6 +28,8 @@ fn (mut l SerialLink) write_frame(frame []u8) ! {
 	if l.wrote && l.delay > 0 {
 		time.sleep(l.delay)
 	}
+	// RTU has no transaction identifier. Drop stale replies before sending the next request.
+	l.port.discard_input()!
 	mut written := 0
 	for written < frame.len {
 		n := l.port.write(frame[written..])!
@@ -110,6 +112,7 @@ mut:
 // new_rtu_client opens the serial port at `path` and returns an RTU master for
 // unit_id. port_config.read_timeout bounds each response read; when it is zero
 // default_timeout is used instead.
+// Before each write the serial driver discards queued input from earlier requests.
 pub fn new_rtu_client(path string, port_config serial.PortConfig, unit_id u8) !&RtuClient {
 	mut port := serial.open(path, port_config)!
 	if port_config.read_timeout <= 0 {

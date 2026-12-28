@@ -27,11 +27,12 @@ struct FakeCall {
 
 struct FakeTransport {
 mut:
-	udp_response []u8
-	tcp_response []u8
-	udp_error    string
-	tcp_error    string
-	calls        []FakeCall
+	first_response []u8
+	udp_response   []u8
+	tcp_response   []u8
+	udp_error      string
+	tcp_error      string
+	calls          []FakeCall
 }
 
 fn (mut t FakeTransport) exchange_udp(server string, query []u8, timeout time.Duration) ![]u8 {
@@ -43,6 +44,7 @@ fn (mut t FakeTransport) exchange_udp(server string, query []u8, timeout time.Du
 	if t.udp_error != '' {
 		return error(t.udp_error)
 	}
+	if t.calls.len == 1 && t.first_response.len > 0 { return echo_txid(t.first_response, query) }
 	return echo_txid(t.udp_response, query)
 }
 
@@ -696,4 +698,24 @@ fn test_parse_resolv_conf_strips_inline_comments_and_bounds_options() {
 	assert conf.servers == ['10.0.0.1:53', '10.0.0.2:53']
 	assert conf.timeout == 30 * time.second
 	assert conf.attempts == default_attempts
+}
+
+fn test_query_tries_the_next_server_for_retryable_codes() ! {
+	ok := fixture('a_example_com')!
+	for code in [u8(2), 5, 3] {
+		mut reply := ok.clone()
+		reply[3] = (reply[3] & 0xf0) | code
+		mut ft := &FakeTransport{ first_response: reply, udp_response: ok }
+		mut r := Resolver{ transport: ft, servers: ['first', 'second'], attempts: 1 }
+		msg := r.query('example.com', .a)!
+		if code == 3 {
+			assert msg.header.rcode == .nx_domain
+			assert ft.calls.len == 1
+		} else {
+			assert msg.header.rcode == .no_error
+			assert ft.calls.map(it.server) == ['first', 'second']
+			ft.udp_response = reply
+			assert r.query('example.com', .a)!.header.rcode_code == code
+		}
+	}
 }

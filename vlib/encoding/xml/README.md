@@ -76,6 +76,8 @@ Parsing decodes predefined entities, decimal and hexadecimal character reference
 entities declared in the document's internal DTD in text and attribute values. Unknown entities
 and references to invalid XML characters produce an error. Numeric references to whitespace
 are preserved, including at the edges of text nodes. CDATA is left unchanged.
+Internal DTD entity values also decode decimal and hexadecimal character references.
+The expansion limit counts the decoded UTF-8 bytes each time the entity is used.
 Literal formatting whitespace is trimmed at element boundaries. Comments and CDATA split
 text fragments without removing separator whitespace inside the same text run.
 

@@ -199,6 +199,18 @@ usually clearer than a `mut` parameter.
 
 ## Closures
 
+A closure cannot capture the same variable with and without `mut`.
+
+```v failcompile nofmt
+fn main() {
+	mut x := 1
+	f := fn [x, mut x] () {
+		x++
+	}
+	f()
+}
+```
+
 A closure only sees the variables it lists, and it gets a **copy** of each:
 
 ```v failcompile

@@ -84,7 +84,7 @@ pub fn (utc UtcTime) payload() ![]u8 {
 	return utc.payload_with_rule(.der)!
 }
 
-// into_utctime turns this UtcTime into corresponding UTC time.
+// into_utctime interprets two-digit years in the RFC 5280 range 1950 through 2049.
 pub fn (utc UtcTime) into_utctime() !time.Time {
 	valid := validate_utctime(utc.value)!
 
@@ -92,10 +92,10 @@ pub fn (utc UtcTime) into_utctime() !time.Time {
 		return error('UtcTime: fail on validate utctime value')
 	}
 
-	st := time.parse_format(utc.value, default_utctime_format)!
-	utime := st.local_to_utc()
-
-	return utime
+	// The YY parser uses the current century. Supply the full year instead.
+	century := if utc.value[0] >= `5` { '19' } else { '20' }
+	st := time.parse_format(century + utc.value, default_genztime_format)!
+	return st.local_to_utc()
 }
 
 fn (utc UtcTime) payload_with_rule(_rule EncodingRule) ![]u8 {

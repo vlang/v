@@ -637,3 +637,22 @@ $if windows {
 		assert select_fd_is_supported(4096)
 	}
 }
+
+fn test_resp_line_boundaries() {
+	payload := 'x'.repeat(20_000)
+	for version in [2, 3] {
+		response := '+\r\n+${payload}\r\n-${payload}\r\n:42\r\n+PONG\r\n'
+		mut db, writer := protocol_db_with_large_response(response, version)!
+		assert db.read_response()! as string == ''
+		assert db.read_response()! as string == payload
+		if _ := db.read_response() {
+			assert false
+		} else {
+			assert err.msg() == payload
+		}
+		assert db.read_response()! as i64 == 42
+		assert db.read_response()! as string == 'PONG'
+		writer.wait()
+		db.close() or {}
+	}
+}

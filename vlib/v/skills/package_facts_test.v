@@ -112,3 +112,25 @@ fn test_install_shows_manifest_parse_errors_by_default() {
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('vmod: invalid separator'), result.output
 }
+
+fn test_remove_reports_missing_modules_and_continues() ! {
+	root := os.join_path(os.vtmp_dir(), 'v_package_remove_${os.getpid()}')
+	store := os.join_path(root, 'modules')
+	present := os.join_path(store, 'present')
+	os.mkdir_all(present)!
+	defer { os.rmdir_all(root) or {} }
+	env := {
+		'VMODULES': store
+	}
+	command := ['-no-prod-options', 'remove']
+	missing := cmdexec.run_in_merged_with_env(@VEXE, [...command, 'missing'], root, env)
+	assert missing.output.contains('failed to find `missing`'), missing.output
+	assert missing.exit_code == 1, missing.output
+	mixed := cmdexec.run_in_merged_with_env(@VEXE, [...command, 'missing', 'present'], root, env)
+	assert mixed.exit_code == 1, mixed.output
+	assert !os.exists(present), mixed.output
+	os.mkdir(present)!
+	success := cmdexec.run_in_merged_with_env(@VEXE, [...command, 'present'], root, env)
+	assert success.exit_code == 0, success.output
+	assert !os.exists(present), success.output
+}

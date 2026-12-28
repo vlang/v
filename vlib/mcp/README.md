@@ -202,6 +202,8 @@ fn main() {
 
 Tool/resource/prompt handlers receive a `Context`. When the client supplies a
 `_meta.progressToken`, the handler can call `ctx.notify_progress(progress, total, message)`.
+Progress must increase within each request. A client can reuse a token after the request
+finishes and start progress from a lower value.
 For long-running work, poll `ctx.is_cancelled()` regularly — when the client
 sends `notifications/cancelled`, the flag flips to `true` until the request
 completes. On stdio the cancellation is applied as soon as it is read, even
@@ -227,6 +229,13 @@ roots := server.list_roots(session_id, 5 * time.second)!
 sampled := server.sample(session_id, mcp.CreateMessageParams{}, 30 * time.second)!
 elicited := server.elicit(session_id, mcp.ElicitParams{}, 60 * time.second)!
 ```
+
+`CreateMessageParams.temperature` changed from `f64` to `?f64`. Set `temperature: 0` to
+send zero or leave it unset to use the client's default. When reading this field, use
+`params.temperature or { 0.0 }` to retain the previous numeric default for an unset value.
+
+Form elicitation always includes `requestedSchema`, with empty `properties` for a
+confirmation without fields. URL elicitation omits the schema.
 
 These block until the client returns the matching JSON-RPC response (or until
 the timeout fires). They are a 2025-11-25 facility; under 2026-07-28 a server

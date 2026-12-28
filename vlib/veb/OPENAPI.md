@@ -26,9 +26,10 @@ restrictions appear as `x-veb-host`. OpenAPI cannot represent two operations wit
 path and method on different hosts; duplicate operations return an error.
 Index handlers include the dispatcher's implicit `/` alias, including controller mount roots.
 Path parameter types follow dispatcher argument order, even when placeholder names differ.
-Conventional static GET handler arguments become query parameters. Static POST arguments become
-object properties in JSON, URL-encoded and multipart request bodies. An explicit `request[T]` call
-can replace the generated body. Parameter schemas retain integer widths for every V integer type.
+Static handler arguments become query parameters for GET, DELETE, HEAD, OPTIONS and TRACE.
+For POST, PUT and PATCH they become object properties in JSON, URL-encoded and multipart
+request bodies. An explicit `request[T]` call can replace the generated body. Parameter schemas
+retain integer widths for every V integer type.
 `RouteInfo.parameter_schemas` contains these schemas; `parameter_required` follows the dispatcher's
 missing-value checks for `int` and `bool`, independently of the declared schema type.
 Methods outside OpenAPI's GET, PUT, POST, DELETE, OPTIONS, HEAD, PATCH and TRACE operation keys

@@ -50,6 +50,7 @@ pub:
 //
 // The URL must use the `s3://` scheme. Anything else is rejected outright
 // (avoids accidentally calling a real HTTP endpoint with S3 credentials).
+// GET preserves the server status, including 206 for partial content.
 pub fn fetch(url string, opts FetchOptions) !FetchResponse {
 	if !url.starts_with('s3://') {
 		return new_error('InvalidURL', 's3.fetch only accepts s3:// URLs (got: ${redact_url(url)})')
@@ -73,15 +74,15 @@ pub fn fetch(url string, opts FetchOptions) !FetchResponse {
 	}
 	match opts.method {
 		.get {
-			data := c.get(key,
+			resp := c.get_response(key,
 				bucket:        bucket
 				range:         opts.range
 				request_payer: opts.request_payer
 			)!
 			return FetchResponse{
-				status_code:    200
-				body:           data
-				content_length: i64(data.len)
+				status_code:    resp.status_code
+				body:           resp.body.bytes()
+				content_length: i64(resp.body.len)
 			}
 		}
 		.head {

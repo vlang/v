@@ -500,6 +500,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.read_scope = ''
 	g.it_scope = ''
 	g.snapshot_roots = map[string]bool{}
+	g.mutable_array_roots.clear()
 	g.memory_epoch++
 	g.dependencies = g.function_dependencies(function.name)
 	mut state := State{}
@@ -878,7 +879,7 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 	// The callee can write unmodeled memory, once the arguments were read, and an
 	// expanded body reuses names of the caller.
 	defer {
-		g.memory_write()
+		if !g.reads_field_endpoint(node, state) { g.memory_write() }
 	}
 	wanted := g.outputs_wanted
 	g.outputs_wanted = 0
@@ -1535,6 +1536,15 @@ fn (mut g Generator) unseen_call_effects(node &flat.Node, target string, argumen
 			}
 			root := g.address_root(operand) or { continue }
 			binding := state.bindings[root] or { continue }
+			// A concrete record passed by value can share its array elements,
+			// but the callee cannot retain the caller's field headers.
+			if argument.kind == .ident && !binding.is_mut && binding.array_lengths.len > 0
+				&& parameters.len == argument_ids.len && !parameters[index].is_mut
+				&& parameters[index].typ == .record
+				&& parameters[index].record_name == binding.value.record_name
+				&& binding.value.record_name !in g.interfaces {
+				continue
+			}
 			target_name := if binding.value.typ == .reference { binding.value.target } else { root }
 			g.escape_local(target_name, state)
 		}

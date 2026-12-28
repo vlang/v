@@ -224,13 +224,22 @@ pub fn (mut rng PRNG) int63() i64 {
 	return i64(rng.u64() & u64(0x7FFFFFFFFFFFFFFF)) // Set the 64th bit to 0.
 }
 
+// int_offset keeps the seeded u32 sequence for bounds that fit in 32 bits.
+@[inline]
+fn (mut rng PRNG) int_offset(width u64) !u64 {
+	if width <= max_u32 {
+		return u64(rng.u32n(u32(width))!)
+	}
+	return rng.u64n(width)
+}
+
 // intn returns a pseudorandom `int` in range `[0, max)`.
 @[inline]
 pub fn (mut rng PRNG) intn(max int) !int {
 	if max <= 0 {
 		return error('max has to be positive.')
 	}
-	return int(rng.u32n(u32(max))!)
+	return int(rng.int_offset(u64(max))!)
 }
 
 // i64n returns a pseudorandom int that lies in `[0, max)`.
@@ -248,18 +257,23 @@ pub fn (mut rng PRNG) int_in_range(min int, max int) !int {
 	if max <= min {
 		return error('max must be greater than min')
 	}
-	// This supports negative ranges like [-10, -5) because the difference is positive
-	return min + rng.intn(max - min)!
+	// Flip the sign bit to order the endpoints as unsigned values without wrapping.
+	sign := u64(1) << 63
+	start := u64(min) ^ sign
+	width := (u64(max) ^ sign) - start
+	return int((start + rng.int_offset(width)!) ^ sign)
 }
 
-// int_in_range returns a pseudorandom `int` in range `[min, max)`.
+// i32_in_range returns a pseudorandom `i32` in range `[min, max)`.
 @[inline]
 pub fn (mut rng PRNG) i32_in_range(min i32, max i32) !i32 {
 	if max <= min {
 		return error('max must be greater than min')
 	}
-	// This supports negative ranges like [-10, -5) because the difference is positive
-	return min + i32(rng.intn(max - min)!)
+	sign := u32(1) << 31
+	start := u32(min) ^ sign
+	width := (u32(max) ^ sign) - start
+	return i32((start + rng.u32n(width)!) ^ sign)
 }
 
 // i64_in_range returns a pseudorandom `i64` in range `[min, max)`.
@@ -268,7 +282,10 @@ pub fn (mut rng PRNG) i64_in_range(min i64, max i64) !i64 {
 	if max <= min {
 		return error('max must be greater than min')
 	}
-	return min + rng.i64n(max - min)!
+	sign := u64(1) << 63
+	start := u64(min) ^ sign
+	width := (u64(max) ^ sign) - start
+	return i64((start + rng.u64n(width)!) ^ sign)
 }
 
 // smallest mantissa with exponent 0 (un normalized)
@@ -426,7 +443,7 @@ pub fn (mut rng PRNG) hex(len int) string {
 	return internal_string_from_set(mut rng, hex_chars, len)
 }
 
-// ascii returns a random string of the printable ASCII characters with length `len`.
+// ascii returns a random string of length `len` using visible ASCII characters (33–126).
 pub fn (mut rng PRNG) ascii(len int) string {
 	return internal_string_from_set(mut rng, ascii_chars, len)
 }
@@ -504,9 +521,12 @@ pub fn (mut rng PRNG) exponential(lambda f64) f64 {
 
 // shuffle randomly permutates the elements in `a`. The range for shuffling is
 // optional and the entire array is shuffled by default. Leave the end as 0 to
-// shuffle all elements until the end.
+// shuffle all elements until the end. An empty array needs no shuffling with default bounds.
 @[direct_array_access]
 pub fn (mut rng PRNG) shuffle[T](mut a []T, config_ config.ShuffleConfigStruct) ! {
+	if a.len == 0 && config_.start == 0 && config_.end == 0 {
+		return
+	}
 	config_.validate_for(a)!
 	new_end := if config_.end == 0 { a.len } else { config_.end }
 
@@ -631,18 +651,18 @@ pub fn i32n(max i32) !i32 {
 	return default_rng.i32n(max)
 }
 
-// intn returns a uniformly distributed pseudorandom 32-bit signed positive `int` in range `[0, max)`.
+// intn returns a uniformly distributed pseudorandom `int` in range `[0, max)`.
 pub fn intn(max int) !int {
 	return default_rng.intn(max)
 }
 
-// int_in_range returns a uniformly distributed pseudorandom  32-bit signed int in range `[min, max)`.
+// int_in_range returns a uniformly distributed pseudorandom `int` in range `[min, max)`.
 // Both `min` and `max` can be negative, but we must have `min < max`.
 pub fn int_in_range(min int, max int) !int {
 	return default_rng.int_in_range(min, max)
 }
 
-// int_in_range returns a uniformly distributed pseudorandom  32-bit signed int in range `[min, max)`.
+// i32_in_range returns a uniformly distributed pseudorandom `i32` in range `[min, max)`.
 // Both `min` and `max` can be negative, but we must have `min < max`.
 pub fn i32_in_range(min i32, max i32) !i32 {
 	return default_rng.i32_in_range(min, max)
@@ -725,7 +745,7 @@ pub fn read(mut buf []u8) {
 
 const english_letters = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
 const hex_chars = '0123456789abcdef'
-const ascii_chars = '!"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ\\^_`abcdefghijklmnopqrstuvwxyz{|}~'
+const ascii_chars = '!"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~'
 
 // os_random_u64_pair returns 128 random bits from the operating system. Unlike the
 // default generator, this source is safe to share between threads.
@@ -781,14 +801,14 @@ pub fn hex(len int) string {
 	return string_from_set(hex_chars, len)
 }
 
-// ascii returns a random string of the printable ASCII characters with length `len`.
+// ascii returns a random string of length `len` using visible ASCII characters (33–126).
 pub fn ascii(len int) string {
 	return string_from_set(ascii_chars, len)
 }
 
 // shuffle randomly permutates the elements in `a`.
 // The range for shuffling is optional and the entire array is shuffled by default.
-// Leave the end as 0 to shuffle all elements until the end.
+// Leave the end as 0 to shuffle all elements until the end. Default bounds allow an empty array.
 pub fn shuffle[T](mut a []T, config_ config.ShuffleConfigStruct) ! {
 	default_rng.shuffle[T](mut a, config_)!
 }

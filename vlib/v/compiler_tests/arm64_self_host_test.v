@@ -48,58 +48,53 @@ fn run_arm64_case(group string, source string, name string) string {
 	return run.output.trim_space()
 }
 
-// run_arm64_project builds a project of several modules (relative path ->
-// source) with `-b arm64` and returns what it prints.
-fn run_arm64_project(name string, files map[string]string) string {
-	root := os.join_path(os.vtmp_dir(), 'arm64_self_host_${name}_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'v.mod'), '') or { panic(err) }
-	for path, source in files {
-		full := os.join_path(root, path)
-		os.mkdir_all(os.dir(full)) or { panic(err) }
-		os.write_file(full, source) or { panic(err) }
-	}
-	output := os.join_path(root, 'main')
-	compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, root])
-	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run(output, []string{})
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
-}
+const arm64_json_source = 'import json2
 
-fn test_main_parse_does_not_retain_unreachable_json_parser() {
-	$if macos && arm64 {
-		output := run_arm64('json_parse_name_collision', 'import json2
 struct Item { name string }
+
 fn parse() int { return 17 }
-fn main() {
+
+fn parse_name_collision() {
 	println(parse())
 	item := json2.decode[Item](\'{"name":"Ada"}\') or { panic(err) }
 	println(item.name)
 }
-')
+
+struct Payload {
+	content ?json2.Any
+	input map[string]json2.Any
+}
+
+fn mutable_sum() {
+	item := json2.decode[Payload](\'{"input":{"file_path":"parser.c"}}\') or { panic(err) }
+	value := item.input["file_path"] or { panic("missing key") }
+	assert value is string
+	if value is string { println(value) }
+}
+
+fn main() {
+	match arguments()[1] {
+		"parse_name_collision" { parse_name_collision() }
+		"mutable_sum" { mutable_sum() }
+		else { panic("unknown json case") }
+	}
+}
+'
+
+fn run_arm64_json_case(name string) string {
+	return run_arm64_case('json', arm64_json_source, name)
+}
+
+fn test_main_parse_does_not_retain_unreachable_json_parser() {
+	$if macos && arm64 {
+		output := run_arm64_json_case('parse_name_collision')
 		assert output == '17\nAda', output
 	}
 }
 
 fn test_json_dynamic_values_update_mutable_sum_parameters() {
 	$if macos && arm64 {
-		output := run_arm64('json_mutable_sum', 'import json2
-struct Payload {
-	content ?json2.Any
-	input map[string]json2.Any
-}
-fn main() {
-	item := json2.decode[Payload](\'{"input":{"file_path":"parser.c"}}\') or { panic(err) }
-	value := item.input["file_path"] or { panic("missing key") }
-	assert value is string
-	if value is string { println(value) }
-}
-')
+		output := run_arm64_json_case('mutable_sum')
 		assert output == 'parser.c', output
 	}
 }
@@ -197,10 +192,7 @@ fn main() {
 	}
 }
 
-// `x in names` over a constant array of strings compares every element.
-fn test_in_a_constant_string_array() {
-	$if macos && arm64 {
-		output := run_arm64('const_in', "const external_commands = [
+const arm64_array_source = "const external_commands = [
 	'ast',
 	'bin2v',
 	'bug',
@@ -280,15 +272,11 @@ fn check(s string) bool {
 	return s in external_commands
 }
 
-fn main() {
+fn const_in() {
 	println('\${check('')} \${check('ast')} \${check('as')} \${check('zzz')} \${check('vet')} \${external_commands.len}')
 }
-")
-		assert output == 'false true false false true 73', output
-	}
-}
 
-const arm64_array_source = "fn plain(x string) [3]string {
+fn plain(x string) [3]string {
 	return ['a', x, 'c']!
 }
 
@@ -426,6 +414,7 @@ fn large_frames() {
 
 fn main() {
 	match arguments()[1] {
+		'const_in' { const_in() }
 		'array_returns' { array_returns() }
 		'option_unwrap' { option_unwrap() }
 		'if_guard' { if_guard() }
@@ -438,6 +427,14 @@ fn main() {
 
 fn run_arm64_array_case(name string) string {
 	return run_arm64_case('arrays', arm64_array_source, name)
+}
+
+// `x in names` over a constant array of strings compares every element.
+fn test_in_a_constant_string_array() {
+	$if macos && arm64 {
+		output := run_arm64_array_case('const_in')
+		assert output == 'false true false false true 73', output
+	}
 }
 
 // Functions return fixed arrays and options of fixed arrays by value.
@@ -471,41 +468,7 @@ ok 5', output
 // A value passed to a `&T` parameter is passed by the address of a temporary.
 fn test_rvalue_to_reference_parameter() {
 	$if macos && arm64 {
-		output := run_arm64('rvalue_ref', "struct Iface {
-	name_id u32
-}
-
-struct Ptr {
-	base &Kind
-}
-
-type Kind = Iface | Ptr | int
-
-fn describe(t &Kind) string {
-	return match t {
-		Iface { 'iface \${t.name_id}' }
-		Ptr { 'ptr' }
-		int { 'int \${t}' }
-	}
-}
-
-fn intern(t &Kind) &Kind {
-	return unsafe { t }
-}
-
-fn main() {
-	println(describe(Kind(Iface{
-		name_id: 7
-	})))
-	println(describe(Kind(42)))
-	k := Kind(Ptr{
-		base: intern(Kind(Iface{
-			name_id: 9
-		}))
-	})
-	println(describe(k))
-}
-")
+		output := run_arm64_struct_case('rvalue_ref')
 		assert output == 'iface 7
 int 42
 ptr', output
@@ -516,47 +479,7 @@ ptr', output
 // transformer declares the staging value as `Kind`.
 fn test_implicit_deref_in_typed_declaration() {
 	$if macos && arm64 {
-		output := run_arm64('map_deref', "struct Leaf {
-	n int
-}
-
-struct Ptr {
-	base &Kind
-}
-
-type Kind = Leaf | Ptr
-
-const leaf = Kind(Leaf{5})
-
-fn make_ref() &Kind {
-	return &Kind(Ptr{
-		base: &leaf
-	})
-}
-
-fn clobber(n int) int {
-	mut buf := [64]int{}
-	for i in 0 .. 64 {
-		buf[i] = n * i + 7
-	}
-	return buf[n % 64]
-}
-
-fn describe(k Kind) string {
-	return match k {
-		Leaf { 'leaf \${k.n}' }
-		Ptr { '&' + describe(*k.base) }
-	}
-}
-
-fn main() {
-	mut m := map[string]Kind{}
-	m['a'] = make_ref()
-	_ = clobber(3)
-	println(describe(m['a'] or { Kind(Leaf{0}) }))
-	println(voidptr((m['a'] or { Kind(Leaf{0}) } as Ptr).base) == voidptr(&leaf))
-}
-")
+		output := run_arm64_struct_case('map_deref')
 		assert output == '&leaf 5
 true', output
 	}
@@ -720,11 +643,83 @@ fn test_concurrent_map_reads() {
 	}
 }
 
-// An option of an alias is the option of its target, so `return m[k] or { return none }`
-// in a `?ValueID` function returns the value instead of 0.
-fn test_option_of_alias_return() {
-	$if macos && arm64 {
-		output := run_arm64('option_alias_return', "type ValueID = int
+const arm64_struct_source = "struct Iface {
+	name_id u32
+}
+
+struct RefPtr {
+	base &RefKind
+}
+
+type RefKind = Iface | RefPtr | int
+
+fn describe_ref(t &RefKind) string {
+	return match t {
+		Iface { 'iface \${t.name_id}' }
+		RefPtr { 'ptr' }
+		int { 'int \${t}' }
+	}
+}
+
+fn intern(t &RefKind) &RefKind {
+	return unsafe { t }
+}
+
+fn rvalue_ref() {
+	println(describe_ref(RefKind(Iface{
+		name_id: 7
+	})))
+	println(describe_ref(RefKind(42)))
+	k := RefKind(RefPtr{
+		base: intern(RefKind(Iface{
+			name_id: 9
+		}))
+	})
+	println(describe_ref(k))
+}
+
+struct Leaf {
+	n int
+}
+
+struct Ptr {
+	base &Kind
+}
+
+type Kind = Leaf | Ptr
+
+const leaf = Kind(Leaf{5})
+
+fn make_ref() &Kind {
+	return &Kind(Ptr{
+		base: &leaf
+	})
+}
+
+fn clobber(n int) int {
+	mut buf := [64]int{}
+	for i in 0 .. 64 {
+		buf[i] = n * i + 7
+	}
+	return buf[n % 64]
+}
+
+fn describe(k Kind) string {
+	return match k {
+		Leaf { 'leaf \${k.n}' }
+		Ptr { '&' + describe(*k.base) }
+	}
+}
+
+fn map_deref() {
+	mut m := map[string]Kind{}
+	m['a'] = make_ref()
+	_ = clobber(3)
+	println(describe(m['a'] or { Kind(Leaf{0}) }))
+	println(voidptr((m['a'] or { Kind(Leaf{0}) } as Ptr).base) == voidptr(&leaf))
+}
+
+type ValueID = int
 
 struct B {
 	vars map[string]ValueID
@@ -741,7 +736,7 @@ fn (b &B) find_direct(name string) ?ValueID {
 	return b.vars[name] or { return none }
 }
 
-fn main() {
+fn option_alias_return() {
 	b := &B{
 		vars: {
 			't': ValueID(16586)
@@ -752,16 +747,8 @@ fn main() {
 	z := b.find_direct('missing') or { -1 }
 	println('\${x} \${y} \${z}')
 }
-")
-		assert output == '16586 16586 -1', output
-	}
-}
 
-// An embedded empty struct takes a byte of its own, so the fields after it keep
-// their values and a custom error that embeds `Error` reports its message.
-fn test_embedded_empty_struct() {
-	$if macos && arm64 {
-		output := run_arm64('embedded_empty_struct', "struct Empty {}
+struct Empty {}
 
 struct Tight {
 	Empty
@@ -786,7 +773,7 @@ fn fail() ! {
 	}
 }
 
-fn main() {
+fn embedded_empty_struct() {
 	t := Tight{
 		a: 1
 		b: 2
@@ -796,17 +783,8 @@ fn main() {
 	println('\${sizeof(Empty)} \${t.a} \${t.b} \${t.c} \${t.d}')
 	fail() or { println(err.msg()) }
 }
-")
-		assert output == '1 1 2 3 4
-my: custom', output
-	}
-}
 
-// A literal of a generic instance initializes the arrays of the structs it
-// embeds, so pushing into them keeps the pushed elements.
-fn test_generic_instance_embedded_defaults() {
-	$if macos && arm64 {
-		output := run_arm64('generic_embedded_defaults', "struct ChildList {
+struct ChildList {
 mut:
 	children []&int
 	names    map[string]int
@@ -823,7 +801,7 @@ struct GOuter[P] {
 	props P
 }
 
-fn main() {
+fn generic_embedded_defaults() {
 	x := 5
 	mut c := GOuter[int]{}
 	c.children << &x
@@ -834,16 +812,8 @@ fn main() {
 	d.children << &x
 	println('\${*c.children[0]} \${*d.children[0]} \${c.names}')
 }
-")
-		assert output == "5 5 {'k': 2}", output
-	}
-}
 
-// A declaration that shadows an outer name in an inner scope (allowed in the
-// methods of generic structs) leaves the outer binding intact after the scope.
-fn test_shadowed_declarations_end_with_their_scope() {
-	$if macos && arm64 {
-		output := run_arm64('shadowed_scopes', "struct KL[T] {
+struct KL[T] {
 mut:
 	seen []string
 }
@@ -864,25 +834,71 @@ fn (mut l KL[T]) reconcile(items []T) {
 	l.seen << 'b\${index}'
 }
 
-fn main() {
+fn shadowed_scopes() {
 	mut l := KL[string]{}
 	l.reconcile(['a', 'b', 'c'])
 	println(l.seen)
 }
-")
+
+fn main() {
+	match arguments()[1] {
+		'rvalue_ref' { rvalue_ref() }
+		'map_deref' { map_deref() }
+		'option_alias_return' { option_alias_return() }
+		'embedded_empty_struct' { embedded_empty_struct() }
+		'generic_embedded_defaults' { generic_embedded_defaults() }
+		'shadowed_scopes' { shadowed_scopes() }
+		else { panic('unknown struct case') }
+	}
+}
+"
+
+fn run_arm64_struct_case(name string) string {
+	return run_arm64_case('structs', arm64_struct_source, name)
+}
+
+// An option of an alias is the option of its target, so `return m[k] or { return none }`
+// in a `?ValueID` function returns the value instead of 0.
+fn test_option_of_alias_return() {
+	$if macos && arm64 {
+		output := run_arm64_struct_case('option_alias_return')
+		assert output == '16586 16586 -1', output
+	}
+}
+
+// An embedded empty struct takes a byte of its own, so the fields after it keep
+// their values and a custom error that embeds `Error` reports its message.
+fn test_embedded_empty_struct() {
+	$if macos && arm64 {
+		output := run_arm64_struct_case('embedded_empty_struct')
+		assert output == '1 1 2 3 4
+my: custom', output
+	}
+}
+
+// A literal of a generic instance initializes the arrays of the structs it
+// embeds, so pushing into them keeps the pushed elements.
+fn test_generic_instance_embedded_defaults() {
+	$if macos && arm64 {
+		output := run_arm64_struct_case('generic_embedded_defaults')
+		assert output == "5 5 {'k': 2}", output
+	}
+}
+
+// A declaration that shadows an outer name in an inner scope (allowed in the
+// methods of generic structs) leaves the outer binding intact after the scope.
+fn test_shadowed_declarations_end_with_their_scope() {
+	$if macos && arm64 {
+		output := run_arm64_struct_case('shadowed_scopes')
 		assert output == "['a:0', 'b:1', 'c:2', 'b1']", output
 	}
 }
 
-// The 128-bit operations that native_wide_integer_test.v no longer lists as
-// unsupported print what the C backend prints.
-fn test_128_bit_operations_match_c() {
-	$if macos && arm64 {
-		output := run_arm64('wide_ops_match_c', "struct Box {
+const arm64_numeric_source = "struct Box {
 	value u128
 }
 
-fn main() {
+fn wide_ops_match_c() {
 	a := -((i128(0x7fffffffffffffff) << 64) | i128(0x7fffffffffffffff))
 	x := (u128(0x123456789abcdef0) << 64) | u128(0xfedcba9876543210)
 	y := (u128(1) << 64) | u128(0xf)
@@ -911,7 +927,58 @@ fn main() {
 	println(count)
 	println(Box{value: ~y}.value)
 }
-")
+
+fn wide_to_f32() {
+	big := (u128(1) << 64) + (u128(1) << 40) + 1
+	println(f32(big) == f32(18446746272732807168.0))
+	println(f32(-i128(big)) == f32(-18446746272732807168.0))
+}
+
+struct Point {
+	x f32
+	y f32
+	z f32
+}
+
+fn length2(a Point) f32 {
+	return a.x * a.x + a.y * a.y + a.z * a.z
+}
+
+fn mix(a f64, b f32, c int) f64 {
+	return a * f64(b) + f64(c) / 3.0
+}
+
+fn accumulate(n int, total f64) f64 {
+	return if n == 0 { total } else { accumulate(n - 1, total * 1.5 + f64(n)) }
+}
+
+fn float_registers() {
+	mut sum := f32(0)
+	for i in 0 .. 10 {
+		sum += f32(i) * 0.5
+	}
+	println('\${sum} \${length2(Point{1, 2, 3})} \${mix(2.5, 3.0, 7):.4f} \${accumulate(10, 0.25):.3f}')
+}
+
+fn main() {
+	match arguments()[1] {
+		'wide_ops_match_c' { wide_ops_match_c() }
+		'wide_to_f32' { wide_to_f32() }
+		'float_registers' { float_registers() }
+		else { panic('unknown numeric case') }
+	}
+}
+"
+
+fn run_arm64_numeric_case(name string) string {
+	return run_arm64_case('numeric', arm64_numeric_source, name)
+}
+
+// The 128-bit operations that native_wide_integer_test.v no longer lists as
+// unsupported print what the C backend prints.
+fn test_128_bit_operations_match_c() {
+	$if macos && arm64 {
+		output := run_arm64_numeric_case('wide_ops_match_c')
 		assert output == '170141183460469231722463931679029329919
 316084509717671728581528299684233989615
 21173125052858388816905667882345492208
@@ -933,18 +1000,8 @@ fn main() {
 	}
 }
 
-// A function type spelled in a module (`fn () !Elem`) is one code address: a
-// closure passed to such a parameter is not passed as the `!Elem` it returns.
-fn test_function_types_in_module_signatures() {
-	$if macos && arm64 {
-		output := run_arm64_project('module_fn_types', {
-			'main.v':        'import mymod
-
-fn main() {
-	mymod.run_all()!
-}
-'
-			'mymod/mymod.v': "module mymod
+const arm64_module_files = {
+	'mymod/mymod.v':   "module mymod
 
 pub struct Elem {
 pub:
@@ -1006,29 +1063,7 @@ pub fn run_all() ! {
 	println('\${n.count} \${n.last.id}')
 }
 "
-		})
-		assert output == '8 e4', output
-	}
-}
-
-// A literal of another module's struct gets the defaults its declaration spells,
-// positional ones too: `bg_color colmod.Color = colmod.Color{0, 0, 0, 0}` keeps
-// alpha 0 rather than Color's own default of 255.
-fn test_positional_field_defaults_across_modules() {
-	$if macos && arm64 {
-		output := run_arm64_project('module_positional_defaults', {
-			'main.v':          "import colmod
-import stymod
-
-fn main() {
-	s := stymod.Style{
-		size:  3
-		color: colmod.Color{1, 2, 3, 255}
-	}
-	println('\${s.bg_color.a} \${s.stroke.a} \${s.color.a} \${stymod.local().bg_color.a}')
-}
-"
-			'colmod/colmod.v': 'module colmod
+	'colmod/colmod.v': 'module colmod
 
 pub struct Color {
 pub:
@@ -1038,7 +1073,7 @@ pub:
 	a u8 = 255
 }
 '
-			'stymod/stymod.v': 'module stymod
+	'stymod/stymod.v': 'module stymod
 
 import colmod
 
@@ -1056,7 +1091,62 @@ pub fn local() Style {
 	}
 }
 '
-		})
+	'main.v':          "import mymod
+import colmod
+import stymod
+
+fn positional_defaults() {
+	s := stymod.Style{
+		size:  3
+		color: colmod.Color{1, 2, 3, 255}
+	}
+	println('\${s.bg_color.a} \${s.stroke.a} \${s.color.a} \${stymod.local().bg_color.a}')
+}
+
+fn main() {
+	match arguments()[1] {
+		'fn_types' { mymod.run_all()! }
+		'positional_defaults' { positional_defaults() }
+		else { panic('unknown module case') }
+	}
+}
+"
+}
+
+fn run_arm64_module_case(name string) string {
+	root := os.join_path(arm64_cases_root, 'modules')
+	output := os.join_path(root, 'main')
+	if !os.is_file(output) {
+		os.mkdir_all(root) or { panic(err) }
+		os.write_file(os.join_path(root, 'v.mod'), '') or { panic(err) }
+		for path, source in arm64_module_files {
+			full := os.join_path(root, path)
+			os.mkdir_all(os.dir(full)) or { panic(err) }
+			os.write_file(full, source) or { panic(err) }
+		}
+		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, root])
+		assert compiled.exit_code == 0, compiled.output
+	}
+	run := cmdexec.run(output, [name])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+// A function type spelled in a module (`fn () !Elem`) is one code address: a
+// closure passed to such a parameter is not passed as the `!Elem` it returns.
+fn test_function_types_in_module_signatures() {
+	$if macos && arm64 {
+		output := run_arm64_module_case('fn_types')
+		assert output == '8 e4', output
+	}
+}
+
+// A literal of another module's struct gets the defaults its declaration spells,
+// positional ones too: `bg_color colmod.Color = colmod.Color{0, 0, 0, 0}` keeps
+// alpha 0 rather than Color's own default of 255.
+fn test_positional_field_defaults_across_modules() {
+	$if macos && arm64 {
+		output := run_arm64_module_case('positional_defaults')
 		assert output == '0 0 255 0', output
 	}
 }
@@ -1073,12 +1163,7 @@ fn test_map_with_string_sized_keys() {
 // it lands exactly on that point and rounds down.
 fn test_128_bit_to_f32_rounds_once() {
 	$if macos && arm64 {
-		output := run_arm64('wide_to_f32', 'fn main() {
-	big := (u128(1) << 64) + (u128(1) << 40) + 1
-	println(f32(big) == f32(18446746272732807168.0))
-	println(f32(-i128(big)) == f32(-18446746272732807168.0))
-}
-')
+		output := run_arm64_numeric_case('wide_to_f32')
 		assert output == 'true\ntrue', output
 	}
 }
@@ -1094,32 +1179,7 @@ fn test_frames_larger_than_a_page() {
 // Floats live in d8-d15 and survive calls, recursion and conversions.
 fn test_float_values_in_registers() {
 	$if macos && arm64 {
-		output := run_arm64('float_registers', "struct Point {
-	x f32
-	y f32
-	z f32
-}
-
-fn length2(a Point) f32 {
-	return a.x * a.x + a.y * a.y + a.z * a.z
-}
-
-fn mix(a f64, b f32, c int) f64 {
-	return a * f64(b) + f64(c) / 3.0
-}
-
-fn accumulate(n int, total f64) f64 {
-	return if n == 0 { total } else { accumulate(n - 1, total * 1.5 + f64(n)) }
-}
-
-fn main() {
-	mut sum := f32(0)
-	for i in 0 .. 10 {
-		sum += f32(i) * 0.5
-	}
-	println('\${sum} \${length2(Point{1, 2, 3})} \${mix(2.5, 3.0, 7):.4f} \${accumulate(10, 0.25):.3f}')
-}
-")
+		output := run_arm64_numeric_case('float_registers')
 		assert output == '22.5 14.0 9.8333 941.057', output
 	}
 }

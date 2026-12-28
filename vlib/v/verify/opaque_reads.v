@@ -798,15 +798,27 @@ fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 	} else {
 		Scalar.opaque
 	}
+	root := g.cache_root(id) or { return none }
 	key := g.read_key(owner, node)
 	if cached := g.snapshots[key] { return cached }
-	root := g.cache_root(id) or { return none }
+	mut length := ''
+	binding := state.bindings[root]
+	// Calls can change shared elements, but the copied array header belongs
+	// to the local record until its address is exposed.
+	if binding.array_lengths.len > 0 && (binding.array_epoch == g.memory_epoch
+		|| (!binding.is_mut && !g.escaped[root] && !g.escaped_headers[root])) {
+		path := g.field_key(id) or { '' }
+		for field in binding.array_lengths {
+			if field.name == path {
+				length = field.length
+				break
+			}
+		}
+	}
 	g.snapshot_root(root, state)
 	g.uses_arrays = true
 	term := g.fresh_array(element)
-	// A fresh length below 2^(w-1) is a nonnegative `int` on every path.
-	half := g.fresh_scalar('${g.source_text(node)}.len', Scalar.integer)
-	length := g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer).term
+	if length == '' { length = g.fresh_length('${g.source_text(node)}.len') }
 	value := Value{
 		typ:          .array
 		element_type: element
@@ -1466,6 +1478,10 @@ fn (g &Generator) is_plain_default(id flat.NodeId) bool {
 		.int_literal, .float_literal, .bool_literal, .char_literal, .enum_val, .nil_literal,
 		.ident {
 			true
+		}
+		.array_literal {
+			g.a.children_of(node).all(g.a.node(it).kind in [.int_literal, .float_literal,
+				.bool_literal])
 		}
 		.cast_expr, .infix {
 			g.numeric_literal_type(id).is_float()

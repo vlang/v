@@ -12,5 +12,6 @@ The input file is read in full, compressed, and written to <out>. If
 
 On any problem (unsupported type name, unreadable input, compression
 or output write error), the command prints the error and exits with a
-non-zero status. This command only compresses; to decompress the
+non-zero status. For example, requesting `gzip` reports `unsupported type: gzip`.
+This command only compresses. To decompress the
 result, use another tool, or the `compress.zlib` module of a V program.

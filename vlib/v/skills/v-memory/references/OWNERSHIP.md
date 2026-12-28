@@ -334,6 +334,10 @@ its cleanup owner, including when the temporary is inside a branch that is not
 taken. A temporary receiver with independent storage is released after a method
 call that only reads it.
 
+If a later field propagates an error or `none`, V releases the string copies it already
+made for the unfinished literal. The original local keeps its usual cleanup.
+See `vlib/v/tests/autofree_struct_field_propagation_test.v`.
+
 ```v
 struct Name {
 	s string

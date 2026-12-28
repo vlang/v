@@ -28,6 +28,48 @@ import inside one is safe.
 | `$pkgconfig` | query pkg-config |
 | `$typeof`, `$sizeof`, `$isreftype`, `$__offsetof`, `$dump` | aliases of `typeof`, `sizeof`, `isreftype`, `__offsetof`, `dump`; prefer those |
 
+The name in a `$d` or `$env` expression must be a string literal.
+
+```v failcompile nofmt
+fn main() {
+	println($env(5))
+}
+```
+
+```v failcompile nofmt
+fn main() {
+	println($d(5, 5))
+}
+```
+
+Pass a name and a default value to `$d`. Omitting the default is an error.
+
+```v failcompile nofmt
+fn main() {
+	println($d('size'))
+}
+```
+
+Both `dump` and `$dump` require an expression.
+
+```v failcompile nofmt
+fn main() {
+	dump()
+}
+```
+
+For a V struct, `__offsetof` requires an existing field.
+
+```v failcompile
+struct Record {
+	value int
+}
+
+fn main() {
+	println(__offsetof(Record, missing))
+}
+```
+
 ## Execute ordinary V functions
 
 Prefix a call with `$` when its result must be computed during compilation: `$sum_to(10)` is the
@@ -276,6 +318,27 @@ fn main() {
 			}
 		}
 	}
+}
+```
+
+Use `item.$(field.name)` inside a field loop. A generic receiver does not make an
+undeclared name in `$(...)` valid.
+
+```v failcompile
+struct Item {
+mut:
+	value int
+}
+
+fn clear_fields[T](item T) {
+	mut copy := item
+	$for field in T.fields {
+		copy.$(fieldname) = 0
+	}
+}
+
+fn main() {
+	clear_fields(Item{})
 }
 ```
 

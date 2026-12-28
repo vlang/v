@@ -3,8 +3,8 @@ Check installed modules for known security advisories.
 Usage:
   v audit [MODULE...]
 
-With no MODULE, V considers all installed modules. It skips modules whose
-versions it cannot determine. V prints one line per advisory match with the
+With no MODULE, V considers all installed modules. It lists modules with
+unknown versions as unchecked. V prints one line per advisory match with the
 module, version, advisory id, severity and summary, followed by a count summary.
 The command exits with status 1 if any advisory matches, the feed cannot be
 loaded or parsed, or a requested module is missing. Otherwise it exits with

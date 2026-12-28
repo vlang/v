@@ -252,6 +252,12 @@ fn test_comptime_if_expression() {
 	assert a.child_node(&assign, 1).kind == .comptime_if
 }
 
+fn test_selected_comptime_if_expression_without_else() {
+	a := parse_unit_source('fn main() {\n\tx := $if true { 1 }\n}')
+	assign := unit_node(a, .decl_assign)
+	assert a.child_node(&assign, 1).kind == .int_literal
+}
+
 fn test_for_post_multi_assignment() {
 	a := parse_unit_source('fn main() {\n\tfor i, j := 0, 0; i < 3; i, j = i + 1, j + 1 { }\n}')
 	loop := unit_node(a, .for_stmt)
@@ -362,6 +368,14 @@ fn test_parse_type_aliases() {
 		decl := unit_node(parse_unit_source(source), .type_decl)
 		assert decl.typ_text() == expected, source
 	}
+}
+
+fn test_duplicate_fixed_array_marker() {
+	for expr in ['[1, 2]! !', '[1, 2]!!', '[1]! !'] {
+		diags := parse_unit_errors('fn main() { println(a == ${expr}) }')
+		assert diags[0].message == 'unexpected `!` after fixed array literal'
+	}
+	parse_unit_source('fn main() { a := [1, 2]!\n println(a != [1, 2]!)\n println(a[0]!) }')
 }
 
 fn test_parse_fixed_array_type_keeps_size_expression() {
@@ -565,6 +579,14 @@ fn test_labeled_break_and_continue() {
 	assert has_break
 }
 
+fn test_bare_at_struct_field() {
+	for source in ['struct Aa {\n@:\n x int\n}', 'struct Aa { x, @ int }'] {
+		diags := parse_unit_errors(source)
+		assert diags[0].message == 'invalid field name'
+	}
+	parse_unit_source('struct Aa { @type int\n @[required] value int }')
+}
+
 fn test_struct_field_sections_and_embedding() {
 	a := parse_unit_source('struct Foo {\n\ta int\nmut:\n\tb string\npub mut:\n\tc bool\n__global:\n\td u8\n}\nstruct Bar {\n\tFoo\n\te f64 = 1.5\n}')
 	fields := unit_nodes(a, .field_decl)
@@ -592,6 +614,13 @@ fn test_struct_generic_and_public_flags() {
 	assert field.typ_text() == 'T'
 }
 
+fn test_numeric_enum_field_names() {
+	diags := parse_unit_errors('enum Ab {\n 1\n 2\n}')
+	assert diags.len == 2
+	assert diags.all(it.message == 'invalid enum field name')
+	parse_unit_source('enum Ab { one = 1\n two = 2 }')
+}
+
 fn test_enum_fields_values_backing_type_and_attrs() {
 	a := parse_unit_source('@[flag]\nenum Color as u8 {\n\tred = 3\n\tgreen\n}')
 	decl := unit_node(a, .enum_decl)
@@ -605,6 +634,13 @@ fn test_enum_fields_values_backing_type_and_attrs() {
 	assert a.child_node(&fields[0], 0).value == '3'
 	assert fields[1].value == 'green'
 	assert fields[1].children_count == 0
+}
+
+fn test_numeric_interface_member() {
+	diags := parse_unit_errors('interface Ii {\n 3\n}')
+	assert diags.len == 1
+	assert diags[0].message == 'invalid interface member name'
+	parse_unit_source('interface Ii { io.Reader\n read_bytes() [3]u8 }')
 }
 
 fn test_interface_methods() {
@@ -778,15 +814,82 @@ fn test_unclosed_construct_diagnostics() {
 	}
 }
 
+fn test_unclosed_sizeof_in_array_size() {
+	for source in ['struct Aa { x [64 - sizeof(u64]u8 }', 'struct Aa { x [sizeof(1]u8 }'] {
+		diags := parse_unit_errors(source)
+		assert diags.len == 1
+		assert diags[0].message == 'expected `)` after `sizeof` argument'
+	}
+	parse_unit_source('struct Aa { x [64 - sizeof(u64)]u8\n y [sizeof([3]u8)]u8 }')
+}
+
+fn test_unclosed_fixed_array_field_type() {
+	for source in ['struct Aa { y [nint\n}', 'struct Aa { y [nint }', 'struct Aa { y [n int }'] {
+		diags := parse_unit_errors(source)
+		assert diags[0].message == 'expected `]` after fixed array size'
+	}
+	parse_unit_source('struct Aa { x [n]int\n y [(n + 1)]u8\n z [][]int }')
+}
+
+fn test_unclosed_parenthesized_field_type() {
+	for source in ['struct Aa { x (\n}', 'struct Aa { x (int }', 'struct Aa { x fn () (int, string }'] {
+		diags := parse_unit_errors(source)
+		assert diags.len == 1
+		assert diags[0].message == 'expected `)` after parenthesized type'
+	}
+	parse_unit_source('struct Aa { Data [(2 + 1) * 2]u8 }')
+	parse_unit_source('struct Aa { x ?([]u64)\n cb fn () (int, string) }')
+}
+
 fn test_unfinished_string_diagnostic() {
 	diags := parse_unit_errors("fn main() {\n\tx := 'unclosed }\n")
 	assert diags.any(it.message == 'unfinished string literal')
+}
+
+fn test_stray_closing_parenthesis_at_statement_start() {
+	for source in ['fn main() { ).foo()\n println(1) }', 'fn main() { ) }',
+		'fn main() { println(1)\n ).foo() }'] {
+		diags := parse_unit_errors(source)
+		assert diags.len == 1
+		assert diags[0].message == 'invalid expression: unexpected token `)`'
+	}
+	parse_unit_source('fn main() { println(\n 1\n ) }')
+	parse_unit_source('fn main() { x := sizeof(\n u64\n )\n println(x) }')
+	parse_unit_source('fn main() { x := typeof(\n 1\n ).name\n println(x) }')
+	parse_unit_source('fn main() { x := int(\n 1\n )\n println(x) }')
 }
 
 fn test_stray_closing_brace_at_file_scope() {
 	diags := parse_unit_errors('}\nfn f() {}\n')
 	assert diags.len == 1
 	assert diags[0].message == 'invalid expression: unexpected token `}`'
+}
+
+fn test_duplicate_mut_struct_section() {
+	diags := parse_unit_errors('struct Aa {\nmut mut:\n x int\n}')
+	assert diags.len == 1
+	assert diags[0].message == 'duplicate `mut` in struct section'
+	parse_unit_source('struct Aa { mut mut int }')
+	parse_unit_source('struct Aa { pub mut:\n x int }')
+}
+
+fn test_module_after_import() {
+	for source in ['import os\nmodule main', 'import os\n@[translated]\nmodule main',
+		'import os\npub module main'] {
+		diags := parse_unit_errors(source)
+		assert diags[0].message == 'module declaration must be the first statement'
+	}
+	parse_unit_source('#!/usr/bin/env -S v run\nmodule main\nimport os')
+	parse_unit_source('@[translated]\nmodule main\nimport os')
+}
+
+fn test_multi_assignment_with_extra_values() {
+	for op in [':=', '='] {
+		diags := parse_unit_errors('fn main() { a, b ${op} 1, 2, 3 }')
+		assert diags.len == 1
+		assert diags[0].message == 'assignment mismatch: 2 variables 3 values'
+	}
+	parse_unit_source('fn main() { a, b := pair()\n a, b = b, a }')
 }
 
 fn test_malformed_module_declarations() {
@@ -830,6 +933,15 @@ fn test_unclosed_map_and_select_diagnostics() {
 	assert map_diags[0].message == 'map value type is missing: use `map[KeyType]ValueType`'
 	select_diags := parse_unit_errors('fn main() {\n\tselect {\n')
 	assert select_diags[0].message == 'unexpected eof, expecting `}`'
+}
+
+fn test_const_without_value_or_type() {
+	for source in ['const aa', 'const aa\nfn main() {}', 'const ( aa )'] {
+		diags := parse_unit_errors(source)
+		assert diags.len == 1
+		assert diags[0].message == 'expected a value or type for constant `aa`'
+	}
+	parse_unit_source('pub const aa int\npub const C.DestroyNotify int')
 }
 
 fn test_const_without_value_diagnostic() {

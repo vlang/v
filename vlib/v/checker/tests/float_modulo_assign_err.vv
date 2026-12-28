@@ -1,0 +1,12 @@
+type Ratio = f64
+
+fn main() {
+	mut a := 1.5
+	a %= 1.0
+	mut b := f32(2)
+	b %= 1
+	mut c := 3
+	c %= 1.5
+	mut d := Ratio(4)
+	d %= Ratio(2)
+}

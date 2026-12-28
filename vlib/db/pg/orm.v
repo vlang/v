@@ -80,14 +80,9 @@ pub fn (mut c Conn) last_id() int {
 
 // create is used internally by V's ORM for processing table creation queries (DDL).
 pub fn (mut c Conn) create(table orm.Table, fields []orm.TableField) ! {
-	query := orm.orm_table_gen(.pg, table, '"', true, 0, fields, pg_type_from_v, false) or {
-		return err
-	}
-	stmts := query.split(';')
-	for stmt in stmts {
-		if stmt != '' {
-			c.exec(stmt + ';')!
-		}
+	statements := orm.orm_table_statements(.pg, table, '"', true, 0, fields, pg_type_from_v, false)!
+	for stmt in statements {
+		c.exec(stmt)!
 	}
 }
 
@@ -362,25 +357,26 @@ fn pg_stmt_match(mut types []u32, mut vals []&char, mut lens []i32, mut formats 
 			formats << 1
 		}
 		u16 {
-			types << u32(Oid.t_int2)
-			num := conv.hton16(data)
-			vals << &char(&num)
-			lens << i32(sizeof(u16))
-			formats << 1
-		}
-		u32 {
 			types << u32(Oid.t_int4)
-			num := conv.hton32(data)
+			num := conv.hton32(u32(data))
 			vals << &char(&num)
 			lens << i32(sizeof(u32))
 			formats << 1
 		}
-		u64 {
+		u32 {
 			types << u32(Oid.t_int8)
-			num := conv.hton64(data)
+			num := conv.hton64(u64(data))
 			vals << &char(&num)
 			lens << i32(sizeof(u64))
 			formats << 1
+		}
+		u64 {
+			// PostgreSQL's largest signed integer cannot represent the full u64 range.
+			num := data.str()
+			types << u32(Oid.t_numeric)
+			vals << &char(num.str)
+			lens << i32(num.len)
+			formats << 0
 		}
 		i8 {
 			// See the `u8` branch above: `i8` columns are SMALLINT (int2) as well.
@@ -509,7 +505,7 @@ fn pg_stmt_match(mut types []u32, mut vals []&char, mut lens []i32, mut formats 
 
 fn pg_type_from_v(typ int) !string {
 	str := match typ {
-		orm.type_idx['i8'], orm.type_idx['i16'], orm.type_idx['u8'], orm.type_idx['u16'] {
+		orm.type_idx['i8'], orm.type_idx['i16'], orm.type_idx['u8'] {
 			'SMALLINT'
 		}
 		orm.type_idx['bool'] {
@@ -522,7 +518,7 @@ fn pg_type_from_v(typ int) !string {
 				'INT'
 			}
 		}
-		orm.type_idx['u32'] {
+		orm.type_idx['u16'] {
 			'INT'
 		}
 		orm.time_ {
@@ -531,8 +527,11 @@ fn pg_type_from_v(typ int) !string {
 		orm.enum_ {
 			'BIGINT'
 		}
-		orm.type_idx['i64'], orm.type_idx['u64'] {
+		orm.type_idx['i64'], orm.type_idx['u32'] {
 			'BIGINT'
+		}
+		orm.type_idx['u64'] {
+			'NUMERIC(20,0)'
 		}
 		orm.float[0] {
 			'REAL'
@@ -739,20 +738,18 @@ fn val_to_primitive(val ?string, typ int) !orm.Primitive {
 				// parsing it as an i8 would saturate everything above 127.
 				return orm.Primitive(str.u8())
 			}
-			// u16
+			// Older tables stored high unsigned values as negative signed integers.
 			orm.type_idx['u16'] {
-				data := str.i16()
-				return orm.Primitive(*&u16(&data))
+				return orm.Primitive(u16(str.int()))
 			}
-			// u32
 			orm.type_idx['u32'] {
-				data := str.int()
-				return orm.Primitive(*&u32(&data))
+				return orm.Primitive(u32(str.i64()))
 			}
-			// u64
 			orm.type_idx['u64'] {
-				data := str.i64()
-				return orm.Primitive(*&u64(&data))
+				if str.starts_with('-') {
+					return orm.Primitive(u64(str.i64()))
+				}
+				return orm.Primitive(str.parse_uint(10, 64)!)
 			}
 			// f32
 			orm.type_idx['f32'] {

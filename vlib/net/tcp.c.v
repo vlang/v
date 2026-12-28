@@ -48,6 +48,19 @@ mut:
 // Connection failures use err_connection_refused, err_connect_timed_out, or
 // err_connect_failed codes; the message retains each native socket error.
 pub fn dial_tcp(oaddress string) !&TcpConn {
+	return dial_tcp_until(oaddress, none)
+}
+
+// dial_tcp_with_deadline shares a connection deadline across all resolved addresses.
+// Address resolution itself is synchronous and cannot be interrupted by the deadline.
+pub fn dial_tcp_with_deadline(address string, deadline time.Time) !&TcpConn {
+	if deadline <= time.now() {
+		return err_connect_timed_out
+	}
+	return dial_tcp_until(address, deadline)
+}
+
+fn dial_tcp_until(oaddress string, deadline ?time.Time) !&TcpConn {
 	mut address := oaddress
 	$if windows {
 		// resolving 0.0.0.0 to localhost, works on linux and macos, but not on windows, so try to emulate it:
@@ -77,7 +90,7 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 		mut s := new_tcp_socket(addr.family()) or {
 			return error('${err.msg()}; could not create new tcp socket in dial_tcp')
 		}
-		s.connect(addr) or {
+		s.connect_until(addr, deadline) or {
 			errs << err
 			// Connection failed
 			s.close() or { continue }
@@ -857,7 +870,7 @@ fn (mut s TcpSocket) close() ! {
 
 const connect_timeout = 5 * time.second
 
-fn tcp_connect_ready(handle int) !bool {
+fn tcp_connect_ready(handle int, timeout time.Duration) !bool {
 	$if windows {
 		// Winsock signals successful connects in writefds and failed connects
 		// in exceptfds. In both cases the caller reads SO_ERROR.
@@ -867,53 +880,82 @@ fn tcp_connect_ready(handle int) !bool {
 		C.FD_ZERO(&failed)
 		C.FD_SET(handle, &writable)
 		C.FD_SET(handle, &failed)
-		timeout := C.timeval{
-			tv_sec: u64(connect_timeout / time.second)
+		tv := C.timeval{
+			tv_sec:  u64(timeout / time.second)
+			tv_usec: u64(timeout % time.second / time.microsecond)
 		}
-		count := socket_error(C.select(0, nil, &writable, &failed, &timeout))!
+		count := socket_error(C.select(0, nil, &writable, &failed, &tv))!
 		return count > 0
 	} $else {
-		return select(handle, .write, connect_timeout)
+		return select(handle, .write, timeout)
 	}
 }
 
 fn (mut s TcpSocket) connect(a Addr) ! {
-	$if net_nonblocking_sockets ? {
-		res := C.connect(s.handle, voidptr(&a), a.len())
-		ecode := error_code()
-		if res == 0 {
-			return
+	s.connect_until(a, none)!
+}
+
+fn (mut s TcpSocket) connect_until(a Addr, deadline ?time.Time) ! {
+	if limit := deadline {
+		if limit <= time.now() {
+			return err_connect_timed_out
 		}
-		// On nix non-blocking sockets we expect einprogress
-		// On windows we expect res == -1 && error_code() == ewouldblock
-		if (is_windows && ecode == int(error_ewouldblock)) || (!is_windows && res == -1
-			&& ecode in [int(error_einprogress), int(error_eagain), C.EINTR]) {
-			// The  socket  is  nonblocking and the connection cannot be completed
-			// immediately.  (UNIX domain sockets failed with EAGAIN instead.)
-			// It is possible to select(2) or poll(2) for completion by selecting
-			// the socket for  writing.   After  select(2) indicates  writability,
-			// use getsockopt(2) to read the SO_ERROR option at level SOL_SOCKET to
-			// determine whether connect() completed successfully (SO_ERROR is zero) or
-			// unsuccessfully (SO_ERROR is one of the usual error codes  listed  here,
-			// ex‐ plaining the reason for the failure).
-			ready := tcp_connect_ready(s.handle) or {
-				return error_with_code(err.msg(), err_connect_failed.code())
-			}
-			if !ready {
-				return error_with_code(err_connect_timed_out.msg(), err_connect_timed_out.code())
-			}
-			socket_code := i32(0) // SO_ERROR is a C `int`, including with -d net_int64.
-			len := sizeof(socket_code)
-			// voidptr: Windows declares the option value as `char *`, which clang 23 enforces.
-			xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, voidptr(&socket_code), &len)
-			socket_error(xyz) or { return tcp_connect_error(err) }
-			wrap_error(socket_code) or { return tcp_connect_error(err) }
-			return
+		$if !net_nonblocking_sockets ? {
+			set_blocking(s.handle, false)!
 		}
-		wrap_error(ecode) or { return tcp_connect_error(err) }
+		s.connect_nonblocking(a, deadline)!
+		$if !net_nonblocking_sockets ? {
+			set_blocking(s.handle, true)!
+		}
 		return
+	}
+	$if net_nonblocking_sockets ? {
+		s.connect_nonblocking(a, none)!
 	} $else {
 		x := C.connect(s.handle, voidptr(&a), a.len())
 		socket_error(x) or { return tcp_connect_error(err) }
 	}
+}
+
+fn (mut s TcpSocket) connect_nonblocking(a Addr, deadline ?time.Time) ! {
+	res := C.connect(s.handle, voidptr(&a), a.len())
+	ecode := error_code()
+	if res == 0 {
+		return
+	}
+	// On nix non-blocking sockets we expect einprogress
+	// On windows we expect res == -1 && error_code() == ewouldblock
+	if (is_windows && ecode == int(error_ewouldblock)) || (!is_windows && res == -1
+		&& ecode in [int(error_einprogress), int(error_eagain), C.EINTR]) {
+		// The  socket  is  nonblocking and the connection cannot be completed
+		// immediately.  (UNIX domain sockets failed with EAGAIN instead.)
+		// It is possible to select(2) or poll(2) for completion by selecting
+		// the socket for  writing.   After  select(2) indicates  writability,
+		// use getsockopt(2) to read the SO_ERROR option at level SOL_SOCKET to
+		// determine whether connect() completed successfully (SO_ERROR is zero) or
+		// unsuccessfully (SO_ERROR is one of the usual error codes  listed  here,
+		// ex‐ plaining the reason for the failure).
+		mut timeout := connect_timeout
+		if limit := deadline {
+			timeout = limit - time.now()
+		}
+		if timeout <= 0 {
+			return err_connect_timed_out
+		}
+		ready := tcp_connect_ready(s.handle, timeout) or {
+			return error_with_code(err.msg(), err_connect_failed.code())
+		}
+		if !ready {
+			return error_with_code(err_connect_timed_out.msg(), err_connect_timed_out.code())
+		}
+		socket_code := i32(0) // SO_ERROR is a C `int`, including with -d net_int64.
+		len := sizeof(socket_code)
+		// voidptr: Windows declares the option value as `char *`, which clang 23 enforces.
+		xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, voidptr(&socket_code), &len)
+		socket_error(xyz) or { return tcp_connect_error(err) }
+		wrap_error(socket_code) or { return tcp_connect_error(err) }
+		return
+	}
+	wrap_error(ecode) or { return tcp_connect_error(err) }
+	return
 }

@@ -492,3 +492,18 @@ fn test_v_mod_keeps_first_resolved_directory_for_same_named_local_modules() {
 	assert graph.output.trim_space().split_into_lines() == ['app', 'near', '  shared', '    far_only',
 		'far'], graph.output
 }
+
+fn test_v_mod_why_visits_symlinked_directories_once() ! {
+	$if !windows {
+		prepare_fixture()!
+		src := os.join_path(tfolder, 'app', 'src')
+		write_file(os.join_path(src, 'main.txt'), 'module main\nimport orphan\n')!
+		os.symlink('main.txt', os.join_path(src, 'main.v'))!
+		link := os.join_path(src, 'again')
+		os.symlink(src, link)!
+		defer { os.rm(link) or {} }
+		res := mod_why('orphan')
+		assert res.exit_code == 0, res.output
+		assert res.output.trim_space().split_into_lines() == ['app', 'orphan']
+	}
+}

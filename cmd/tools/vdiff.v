@@ -7,7 +7,7 @@ fn main() {
 	mut fp := flag.new_flag_parser(os.args[1..])
 	fp.application('v diff')
 	fp.version('0.0.1')
-	fp.description('Compare files line by line. Example: `v diff examples/hello_world.v examples/log.v`')
+	fp.description('Compare files line by line, including line endings. Example: `v diff examples/hello_world.v examples/log.v`')
 	fp.arguments_description('file1 file2')
 	fp.limit_free_args_to_at_least(2)!
 
@@ -21,9 +21,12 @@ fn main() {
 		exit(1)
 	}
 
-	src := os.read_lines(args[0])!
-	dst := os.read_lines(args[1])!
-	mut ctx := diff.diff(src, dst)
+	src := os.read_file(args[0])!
+	dst := os.read_file(args[1])!
+	if src == dst {
+		return
+	}
+	mut ctx := diff.diff(src.split_into_lines(), dst.split_into_lines())
 	patch := ctx.generate_patch(
 		colorful:     term.can_show_color_on_stdout()
 		block_header: true
@@ -31,6 +34,8 @@ fn main() {
 	)
 	if patch.len > 0 {
 		print(patch)
-		exit(1)
+	} else {
+		println('Files differ in line endings or final newline.')
 	}
+	exit(1)
 }

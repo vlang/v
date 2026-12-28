@@ -127,8 +127,28 @@ Chained copies use the result type of each call. For example, if a custom
 `clone()` on `[]Entry`.
 A call such as `source.items().reverse()` uses the declared array element
 type of `items()` to select the copy method.
+A local struct literal can preserve an array initializer's length for
+each field path, including nested literals. Immutable locals can keep
+those lengths across calls that receive the struct by value. A write or
+an escaped address can invalidate them. Shared elements remain opaque.
+A mutable local can keep those lengths across a direct function call
+with variables or scalar literals as arguments when the call omits the
+struct and its address has stayed local. Shared elements can still change.
+The verifier follows defaults through omitted nested structs, so `Book{}`
+and `Book{ page: Page{} }` use the same array lengths for a field declared
+as `page Page`. For omitted dynamic array fields, it tracks the empty default,
+literal lists with known spread lengths and array initializers with a constant length.
+Reserving capacity alone leaves the length at zero.
+A default list of plain struct literals preserves the known length of a
+sibling array initializer. Calls inside the literals or their field defaults
+can still change shared data. Built-in `first()` and
+`last()` on an array field check that its current length is positive.
+An override on another array element type or on an alias of the array
+leaves these checks in place.
 For dynamic array fields, including nested fields, built-in copies use
 the field's current length. A custom copy has its own result length.
+Checked and clipped slices of a dynamic array field preserve the original
+field's known length on immutable locals. Shared elements can still change.
 For immutable locals, a known struct element type still selects the copy
 method when an initializer writes to a local or the literal exceeds 16
 elements. Built-in copies preserve the length even when fields are unknown.

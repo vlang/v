@@ -14,6 +14,12 @@ A server's `on_connect` callback runs before its handshake response is written. 
 `on_attached` or `on_attached_ref` to push frames after the handshake response has been written
 and the client's callbacks have been registered.
 
+## Client URLs
+
+Use brackets around IPv6 literals, for example `ws://[::1]:8080/chat?next=/a?b=1`.
+The dial address and HTTP `Host` header use `[::1]:8080`. The request target keeps
+the complete query, including additional question marks.
+
 ## Explicit write batching
 
 Opening handshakes reject empty input and malformed header lines with an error.
@@ -62,8 +68,9 @@ local machine only. The host must be an address of the server's family (`'::1'` 
 
 ## Owning a client connection
 
-Each connection emits one close event. A peer's close code and reason are preserved;
-an unexpected read failure without a close frame reports 1006 (abnormal closure),
+Each connection emits one close event. The listener preserves a peer's valid close code
+and reason. It accepts 1000–1003, 1007–1014 and 3000–4999. Other received codes cause
+a protocol error (1002). An unexpected read failure without a close frame reports 1006,
 which is never sent as a close frame.
 
 When `listen()` is running, `close()` sends the closing frame and shuts down the TCP
@@ -89,6 +96,11 @@ TLS resources. It is safe before connecting, after a failed connection, or more 
 Disposal is terminal: create a new client for a later connection.
 
 ## Upgrading an existing server transport
+
+Both `handle_handshake` and `handle_transport_handshake` use the server's logger.
+They receive no request target, so `ServerClient.resource_name` is empty. Keep
+the original request target in the HTTP handler if you need it. On an open server,
+all upgraded connections share one server-wide ping loop.
 
 After parsing and validating an HTTP upgrade request, pass its stream and
 `Sec-WebSocket-Key` to `server.handle_transport_handshake(transport, is_ssl, key)`.

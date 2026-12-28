@@ -132,10 +132,11 @@ pub fn sql_scalar(query &SqlQuery) SqlExpr {
 
 pub struct SqlSelectItem {
 pub mut:
-	field string
-	expr  ?SqlExpr
-	alias string
-	star  bool
+	field          string
+	expr           ?SqlExpr
+	alias          string
+	star           bool
+	aggregate_kind AggregateKind // .count renders COUNT(*), other aggregates apply to field
 }
 
 pub struct SqlOrderItem {

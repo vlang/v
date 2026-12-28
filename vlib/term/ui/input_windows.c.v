@@ -21,12 +21,17 @@ mut:
 	mouse_down    MouseButton
 }
 
+fn restore_screen_sequence(cfg &Config) string {
+	// Leave the alternate buffer before restoring the cursor on the main screen.
+	screen := if cfg.use_alternate_buffer { '\x1b[2J\x1b[3J\x1b[?1049l' } else { '' }
+	return if cfg.hide_cursor { screen + '\x1b[?25h' } else { screen }
+}
+
 fn restore_terminal_state() {
 	if ctx_ptr != 0 {
-		if ctx_ptr.cfg.use_alternate_buffer {
-			// clear the terminal and set the cursor to the origin
-			print('\x1b[2J\x1b[3J')
-			print('\x1b[?1049l')
+		sequence := restore_screen_sequence(ctx_ptr.cfg)
+		if sequence != '' {
+			print(sequence)
 			flush_stdout()
 		}
 		C.SetConsoleMode(ctx_ptr.stdin_handle, stdin_at_startup)
@@ -138,6 +143,21 @@ fn key_code_for_char(e C.KEY_EVENT_RECORD) KeyCode {
 		return KeyCode.null
 	}
 	return unsafe { KeyCode(e.uChar.AsciiChar) }
+}
+
+// Windows reports both button presses and releases with zero event flags.
+fn (mut ctx Context) mouse_button_event(state int) (EventType, MouseButton) {
+	if state == 0 {
+		button := ctx.mouse_down
+		ctx.mouse_down = .unknown
+		return EventType.mouse_up, button
+	}
+	ctx.mouse_down = match state {
+		1 { MouseButton.left }
+		2 { MouseButton.right }
+		else { MouseButton.middle }
+	}
+	return EventType.mouse_down, ctx.mouse_down
 }
 
 fn (mut ctx Context) parse_events() {
@@ -290,16 +310,9 @@ fn (mut ctx Context) parse_events() {
 						})
 					}
 					0, C.DOUBLE_CLICK {
-						button := match int(e.dwButtonState) {
-							0 { ctx.mouse_down }
-							1 { MouseButton.left }
-							2 { MouseButton.right }
-							else { MouseButton.middle }
-						}
-
-						ctx.mouse_down = button
+						typ, button := ctx.mouse_button_event(int(e.dwButtonState))
 						ctx.event(&Event{
-							typ:       .mouse_down
+							typ:       typ
 							x:         x
 							y:         y
 							button:    button

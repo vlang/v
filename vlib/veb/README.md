@@ -406,6 +406,8 @@ Malformed JSON and a root value other than an object, including `null`, receive 
 
 URL-encoded bodies continue to populate `ctx.form`, and multipart requests also populate
 `ctx.files`. A JSON body requires its JSON content type; veb does not infer it from the body.
+Multipart media types and boundary parameter names ignore case. Boundary values retain their
+case. A missing boundary and multiple boundaries produce distinct errors.
 
 ### Routes with Parameters
 

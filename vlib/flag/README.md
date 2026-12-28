@@ -224,6 +224,15 @@ A value that does not convert to the type of its flag, like `--an_int abc`,
 `--an_int=99999999999999999999`, `--a_float xyz` or `--a_bool=yes`, makes `fp.finalize()`
 return an error; `fp.int()`, `fp.float()` and `fp.bool()` return their default for it.
 
+A flag that requires a value reports a missing value in `fp.finalize()` when it appears
+at the end of the arguments or immediately before a long flag. This holds even when the
+getter for the following long flag runs first. An explicit empty string such as `--output=`
+counts as a supplied value.
+
+By default, `fp.finalize()` rejects unknown flags, including unrecognized short flag clusters
+such as `-xyz`. A lone `-`, negative numbers and arguments after `--` are positional.
+Call `fp.allow_unknown_args()` to pass unrecognized flags through to another parser.
+
 When a flag is given more than once, like `--an_int 1 --an_int 2`, the last value wins.
 Use `fp.int_multi()`, `fp.float_multi()` or `fp.string_multi()` to get all the values.
 

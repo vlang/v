@@ -34,6 +34,13 @@ rows := sql db {
 }!
 ```
 
+`orm.sql_query_from_select` converts a legacy `SelectConfig` to a plan, preserving explicit
+joins and aggregate projections. A count selects `COUNT(*)` directly. Other aggregates apply
+to `aggregate_field` using the renderer's identifier quotes.
+
+When converting legacy filters, `orm.sql_expr_from_data` preserves parentheses and applies
+`AND` before `OR`. Null checks consume no bind values. Integer `NOT IN` lists retain negation.
+
 Supported: `IN`/`NOT IN` and `EXISTS` subqueries, scalar subqueries, `count` over
 plans with these constructs, no-arg functions in `ORDER BY` (e.g. `random()`),
 nested `LIMIT`/`OFFSET`, `GROUP BY`, `HAVING`, `UNION`/`UNION ALL`/`INTERSECT`/`EXCEPT`,
@@ -43,6 +50,9 @@ interface; `db.sqlite`, `db.pg` and `db.mysql` do so. For MySQL and MariaDB, `ra
 is written as `RAND()`, and an `IN`/`NOT IN` subquery with `LIMIT` or `OFFSET` is wrapped
 in a derived table, since they reject `LIMIT` there. The plan types live in
 `vlib/orm/sqlplan.v`, the renderer in `vlib/orm/sqlrender.v`.
+
+For compound queries, the outer plan’s `ORDER BY`, `LIMIT` and `OFFSET` apply to the combined
+result after all set operations.
 
 With a current tenant and global tenant filtering enabled, these drivers apply the filter
 to a copy of each single-table plan. They reject joins, set operations, CTEs and subqueries
@@ -144,8 +154,10 @@ struct Foo {
 
 - `[fkey: 'parent_id']` sets foreign key for an field which holds an array
 - `[references]` or `[references: 'tablename']` or `[references: 'tablename(field_id)']`
+  Without an argument, only the final `_id` is removed, so `paid_id` references `paid(id)`.
 - `[comment: 'field_comment']` set comment
-- `[index]` creates index
+- `[index]` creates an index. SQLite, PostgreSQL and H2 use `CREATE INDEX IF NOT EXISTS`
+  so you can repeat table creation without recreating the index.
 
 For example, an audit field can be supplied when inserting a row:
 
@@ -780,6 +792,9 @@ For a full-record update without spelling out each `set(...)` clause, use `orm.s
 	assert latest_created_at.as_time()? == created_at
 ```
 
+Query builder aggregates use all matching rows. They keep filters and joins and ignore
+`order`, `limit`, and `offset`.
+
 `sum`, `avg`, `min`, and `max` return an `AggregateValue`. Use
 `as_int()`, `as_f64()`, `as_string()`, or `as_time()` to unwrap the typed
 value, or check `has_value` for empty result sets. `count` returns `int`.
@@ -819,12 +834,22 @@ The API includes a built-in parser to handle intricate `WHERE` clause conditions
 
 Note the use of placeholders `?`.
 The conditional expressions support logical operators including `AND`, `OR`, `||`, and `&&`.
+Both `where` and `or_where` reject incomplete comparisons, trailing logical operators and
+unbalanced parentheses. A failed call leaves earlier filters unchanged.
+Each `where` call combines the entire previous filter with the new condition using `AND`.
+An `or_where` call uses `OR`. For example, chaining `where('age < ? OR age > ?', 18, 65)`
+and `where('status = ?', 1)` applies the status check to both age groups.
+
 Named arrays can also be passed directly for `IN` clauses:
 
 ```v ignore
 	user_ids := ['1', '2']
 	users := qb.where('id IN ?', user_ids)!.query()!
 ```
+
+Call `limit` and `offset` in either order. Each call replaces the previous value of that
+clause. For example, `qb.offset(20)!.limit(10)!.limit(5)!.query()!` skips 20 rows and
+returns at most 5.
 
 ## Explicit relationships in the Function Call API
 
@@ -865,3 +890,10 @@ how many parent rows there are. Key sets larger than 500 are split into chunks,
 so a collection across N parents runs ceil(N/500) queries instead of N. This
 API still only controls which relationships load; it never adds joins or
 related-entity predicates.
+
+### Generating table statements
+
+`orm.orm_table_statements` accepts the same arguments as `orm.orm_table_gen` and returns
+one complete SQL statement per array element, including the terminating semicolon.
+Use it to execute table creation, comments and indexes separately when quoted strings
+can contain semicolons.

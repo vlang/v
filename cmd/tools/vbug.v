@@ -28,16 +28,16 @@ fn get_vdoctor_output(is_verbose bool) string {
 	return result.output
 }
 
-fn runv(label string, user_cmd string) os.Result {
+fn runv(label string, user_cmd []string) os.Result {
 	mut result := os.Result{}
-	elog('> ${label} using: ${term.ecolorize(term.magenta, user_cmd)}')
-	result = os.exec(os.split_args(user_cmd) or { panic(err) })
+	elog('> ${label} using: ${term.ecolorize(term.magenta, user_cmd.map(os.quoted_path(it)).join(' '))}')
+	result = os.exec(user_cmd)
 	print(result.output)
 	return result
 }
 
 // get output from `./v -g -o vdbg cmd/v && ./vdbg -user_args run file.v`
-fn get_v_build_output(is_verbose bool, is_yes bool, file_path string, user_args string, generated_file string) string {
+fn get_v_build_output(is_verbose bool, is_yes bool, file_path string, user_args []string, generated_file string) string {
 	mut result := os.Result{}
 	mut vexe := os.getenv('VEXE')
 
@@ -45,9 +45,9 @@ fn get_v_build_output(is_verbose bool, is_yes bool, file_path string, user_args 
 	wd := os.getwd()
 	vroot := @VMODROOT
 	os.chdir(vroot) or {}
-	verbose_flag := if is_verbose { '-v' } else { '' }
+	verbose_flags := if is_verbose { ['-v'] } else { []string{} }
 	vdbg_path := $if windows { '${vroot}/vdbg.exe' } $else { '${vroot}/vdbg' }
-	vdbg_compilation_cmd := '${os.quoted_path(vexe)} ${verbose_flag} -g -o ${os.quoted_path(vdbg_path)} cmd/v'
+	vdbg_compilation_cmd := [vexe, ...verbose_flags, '-g', '-o', vdbg_path, 'cmd/v']
 	result = runv('Prepare vdbg', vdbg_compilation_cmd)
 	os.chdir(wd) or {}
 
@@ -57,8 +57,7 @@ fn get_v_build_output(is_verbose bool, is_yes bool, file_path string, user_args 
 		elog('> unable to compile V in debug mode: ${result.output}\ncommand: ${vdbg_compilation_cmd}\n')
 	}
 
-	result = runv('Compile',
-		'${os.quoted_path(vexe)} ${verbose_flag} ${user_args} ${os.quoted_path(file_path)}')
+	result = runv('Compile', [vexe, ...verbose_flags, ...user_args, file_path])
 	defer {
 		os.rm(vdbg_path) or {
 			if is_verbose {
@@ -66,7 +65,8 @@ fn get_v_build_output(is_verbose bool, is_yes bool, file_path string, user_args 
 			}
 		}
 	}
-	if result.exit_code == 0 {
+	if result.exit_code == 0 && generated_file != '' && os.is_file(generated_file)
+		&& os.is_executable(generated_file) {
 		real_generated_file := os.real_path(generated_file)
 		defer {
 			os.rm(generated_file) or {
@@ -78,7 +78,7 @@ fn get_v_build_output(is_verbose bool, is_yes bool, file_path string, user_args 
 		run := is_yes
 			|| ask('It looks like the compilation went well, do you want to run the file?')
 		if run {
-			result = runv('Run', real_generated_file)
+			result = runv('Run', [real_generated_file])
 			if result.exit_code == 0 && !is_yes {
 				elog('> The file ran correctly as well.')
 				confirm_or_exit('Are you sure you want to continue?')
@@ -101,33 +101,14 @@ fn confirm_or_exit(msg string) {
 
 fn main() {
 	unbuffer_stdout()
-	mut compiler_args := []string{}
-	mut file_path := ''
-	is_verbose := '-v' in os.args
-	is_yes := '-y' in os.args
-
-	for arg in os.args[1..] {
-		if arg == 'bug' {
-			continue
-		}
-		if arg.ends_with('.v') || arg.ends_with('.vsh') || arg.ends_with('.vv') {
-			if file_path != '' {
-				elog('> v bug: only one V file can be submitted')
-				exit(1)
-			}
-			file_path = arg
-		} else {
-			if arg !in ['-y', '-v'] {
-				compiler_args << arg
-			}
-		}
-	}
-
-	if file_path == '' {
-		elog('> v bug: no v file listed to report')
+	opts := vbugreport.parse_options(os.args[1..]) or {
+		elog('> v bug: ${err}')
 		exit(1)
 	}
-
+	file_path := opts.source
+	compiler_args := opts.compiler_args
+	is_verbose := opts.verbose
+	is_yes := opts.yes
 	os.unsetenv('VCOLORS')
 	// collect error information
 	// output from `v doctor`
@@ -138,12 +119,14 @@ fn main() {
 		''
 	}
 
-	user_args := compiler_args.join(' ')
-	mut generated_file := file_path.all_before_last('.')
-	if os.user_os() == 'windows' {
-		generated_file += '.exe'
+	user_args := compiler_args.map(os.quoted_path(it)).join(' ')
+	generated_file := if opts.no_executable {
+		''
+	} else {
+		vbugreport.output_path(file_path, opts.output)
 	}
-	build_output := get_v_build_output(is_verbose, is_yes, file_path.clone(), user_args.clone(), generated_file.clone())
+	build_output := get_v_build_output(is_verbose, is_yes, file_path.clone(), compiler_args,
+		generated_file.clone())
 
 	// ask the user if he wants to submit even after an error
 	if !is_yes && (vdoctor_output == '' || file_content == '' || build_output == '') {

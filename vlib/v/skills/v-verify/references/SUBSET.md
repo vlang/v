@@ -910,6 +910,167 @@ For a dynamic array field, the declared element type selects the method.
 Below, `box.entries.reverse()` uses the built-in copy and
 `box.drafts.clone()` calls the custom method, which returns an empty array.
 
+A local struct literal can keep a checked slice's length. In `copy_tail`,
+the field and its built-in copy both have length `entries.len - i`.
+
+Nested array fields keep separate lengths. Passing the immutable `book`
+by value to `inspect` preserves both lengths. When `Book` omits a page,
+its `ids` use the default declared in `Page`. Cloning a slice preserves
+the original field's length, so the final `last()` is safe.
+
+```v compile
+module main
+
+struct Page {
+	ids []int = [4, 5, 6]
+}
+
+struct Book {
+	left  Page
+	right Page
+}
+
+fn inspect(book Book) {
+	_ = book.left.ids.len
+}
+
+fn main() {
+	book := Book{
+		left:  Page{ ids: [1, 2] }
+		right: Page{ ids: [3] }
+	}
+	inspect(book)
+	assert book.left.ids.len == 2
+	assert book.right.ids.len == 1
+	_ = book.left.ids[1]
+	_ = book.right.ids.last()
+
+	partial := Book{ left: Page{ ids: []int{} } }
+	assert partial.left.ids.len == 0
+	assert partial.right.ids.len == 3
+	_ = partial.right.ids[2]
+
+	tail := partial.right.ids[1..].clone()
+	assert tail.len == 2
+	assert partial.right.ids.len == 3
+	_ = partial.right.ids.last()
+}
+```
+
+An omitted dynamic array field starts empty unless the declaration sets
+a default. The verifier distinguishes length from capacity. An explicit
+empty array replaces a nonempty default. A spread of a two-element
+literal contributes two elements. The resulting length lets the verifier
+prove that the built-in `first()` and `last()` calls are safe.
+
+```v compile
+struct Batch {
+	pending []int
+	ids     []int = [0, ...[1, 2]]
+	slots   []int = []int{len: 3}
+	spare   []int = []int{cap: 4}
+}
+
+fn main() {
+	b := Batch{}
+	assert b.pending.len == 0
+	assert b.ids.len == 3
+	_ = b.ids.first()
+	_ = b.ids.last()
+	assert b.slots.len == 3
+	assert b.spare.len == 0
+	reset := Batch{ ids: []int{} }
+	assert reset.ids.len == 0
+}
+```
+
+A default list of plain struct literals lets the verifier keep the
+length copied from a mutable array into another field. Clearing the
+source array leaves the field's length unchanged.
+
+```v compile
+module main
+
+struct Item {
+	id int
+}
+
+struct Page {
+	items []Item = [Item{1}, Item{2}]
+	ids   []int
+}
+
+fn main() {
+	mut ids := [1, 2]
+	p := Page{ ids: ids }
+	assert p.ids.len == 2
+	assert p.items.len == 2
+	ids.clear()
+	assert p.ids.len == 2
+}
+```
+
+A mutable local can keep its array field's length across a call that
+takes only the source array. Here `touch` writes a shared element,
+and the verifier can still prove that index zero is in bounds.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn touch(mut ids []int) {
+	if ids.len > 0 {
+		ids[0] = 7
+	}
+}
+
+fn main() {
+	mut ids := [1, 2]
+	mut page := Page{ ids: ids }
+	touch(mut ids)
+	assert page.ids.len == 2
+	_ = page.ids[0]
+	page.ids = []int{}
+}
+```
+
+A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
+field still uses the built-in method, so guard the read with a length check.
+
+```v compile
+module main
+
+struct Draft {
+	id int
+}
+
+fn (drafts []Draft) first() Draft {
+	return Draft{0}
+}
+
+struct Page {
+	ids    []int
+	drafts []Draft
+}
+
+fn check(page Page) {
+	if page.ids.len > 0 {
+		id := page.ids.first()
+		assert id == page.ids[0]
+	}
+	_ = page.drafts.first()
+}
+
+fn main() {
+	check(Page{})
+	check(Page{ ids: [7, 8] })
+}
+```
+
 When an initializer changes a local, the verifier can still prove the length
 of a built-in copy without relying on the field values. For a spread of a
 struct array parameter, bound the input length so that the total fits in an `int`.
@@ -935,6 +1096,16 @@ fn (items []Draft) clone() []Entry {
 struct Box {
 	entries []Entry
 	drafts  []Draft
+}
+
+fn copy_tail(entries []Entry, i int) {
+	if i < 0 || i > entries.len {
+		return
+	}
+	box := Box{ entries: entries[i..] }
+	assert box.entries.len == entries.len - i
+	tail := box.entries.clone()
+	assert tail.len == entries.len - i
 }
 
 fn copy_fields(box Box) {
@@ -978,6 +1149,7 @@ fn empty_slice(entries []Entry, i int) {
 
 fn main() {
 	entries := [Entry{1}, Draft{2}]
+	copy_tail([Entry{1}, Entry{2}], 1)
 	copy_fields(Box{ entries: [Entry{2}], drafts: [Draft{1}] })
 	loaded := load_drafts().clone()
 	if loaded.len > 0 {

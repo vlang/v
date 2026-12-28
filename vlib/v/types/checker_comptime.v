@@ -606,8 +606,8 @@ fn (tc &TypeChecker) comptime_static_metadata_member_type(member string, loop_ki
 }
 
 fn comptime_metadata_has_member(loop_kind string, member string) bool {
-	// FieldData.str is a method, so it has no static field type.
-	return (loop_kind == 'fields' && member == 'str')
+	// The generated str method has no static field type.
+	return (loop_kind in ['fields', 'methods'] && member == 'str')
 		|| comptime_metadata_member_type_id(loop_kind, member) != 0
 }
 
@@ -2342,6 +2342,7 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.cast_expr { tc.check_cast_expr(id, node) }
 		.prefix { tc.check_prefix_expr(id, node) }
 		.as_expr { tc.check_as_expr(id, node) }
+		.offsetof_expr { tc.check_offsetof_expr_node(id, node) }
 		.sizeof_expr { tc.check_sizeof_expr_node(id, node) }
 		.in_expr { tc.check_in_expr(id, node) }
 		.dump_expr { tc.check_dump_expr(node) }
@@ -2362,6 +2363,17 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.spawn_expr { tc.check_spawn_expr(id, node) }
 		.string_interp { tc.check_string_interp_node(id, node) }
 		else { tc.check_node_with_children(id, node) }
+	}
+}
+
+fn (mut tc TypeChecker) check_offsetof_expr_node(id flat.NodeId, node flat.Node) {
+	owner := unalias_type(tc.parse_type(node.source_value_id()))
+	if owner !is Struct || owner.name().starts_with('C.') || tc.type_contains_open_generic_placeholder(owner) {
+		return
+	}
+	field := node.typ_text()
+	if tc.struct_field_type(owner.source_type_id(), field) == none {
+		tc.record_error_at(.unknown_field, 'type `${owner.name()}` has no field named `${field}`', id, node.pos)
 	}
 }
 
@@ -5074,6 +5086,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	} else {
 		tc.check_node(child_id)
 	}
+	tc.ownership_note_same_type_cast(id)
 	// Canonical primitive spellings without generic declarations need only range checks.
 	// Retain literal checking above and the same integer range diagnostic below.
 	if cast_child.kind in [.int_literal, .float_literal] && cast_child.children_count == 0
@@ -5187,6 +5200,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	actual := tc.resolve_type(child_id)
+	if actual is MultiReturn && actual.types.len > 1 {
+		tc.record_error_at(.assignment_mismatch, 'cannot use multi-value ${Type(actual).name()} in single-value context', child_id, tc.multi_value_single_context_pos(child_id))
+		return
+	}
 	if actual is ArrayFixed && actual.is_packed && (target is Array || target is ArrayFixed) {
 		tc.record_error(.assignment_mismatch, 'cannot cast a bit-packed array to an ordinary array', id)
 		return
@@ -5272,6 +5289,23 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		}
 		if actual !is OptionType && tc.option_cast_payload_compatible(actual, target.base_type) {
 			tc.register_synth_type(id, target)
+			return
+		}
+		if clean_payload is Struct && infix_power_type_is_numeric(actual)
+			&& !tc.type_contains_open_generic_placeholder(clean_payload) {
+			actual_name := tc.diagnostic_expr_type_name(child_id, actual)
+			tc.record_error(.assignment_mismatch, 'cannot cast `${actual_name}` to struct', id)
+			return
+		}
+		// An option wrapper does not convert between strings and numbers.
+		if clean_payload is String {
+			source := unalias_type(actual)
+			if (source.is_integer() || source.is_float()) && tc.check_cast_to_string(id, node,
+				child_id, actual, clean_payload) {
+				return
+			}
+		} else if (clean_payload.is_integer() || clean_payload.is_float())
+			&& tc.check_cast_from_string(id, node, child_id, actual, clean_payload) {
 			return
 		}
 		if actual is OptionType && clean_payload is Pointer
@@ -6673,6 +6707,10 @@ fn (mut tc TypeChecker) check_cast_to_string(id flat.NodeId, node flat.Node, chi
 	}
 	expr := tc.source_text_for_node(child_id)
 	clean_actual := unalias_type(actual)
+	if clean_actual is Rune {
+		tc.record_error_at(.assignment_mismatch, 'cannot cast `rune` to string, use `.str()` instead.', id, node.pos)
+		return true
+	}
 	if clean_actual is Primitive {
 		if clean_actual.props.has(.boolean) || clean_actual.props.has(.integer)
 			|| clean_actual.props.has(.float) {
@@ -6732,7 +6770,8 @@ fn (mut tc TypeChecker) check_cast_from_string(id flat.NodeId, node flat.Node, c
 	clean_target := unalias_type(target)
 	target_source_id := node.source_value_id()
 	target_name_id := if target_source_id != 0 { target_source_id } else { target.source_type_id() }
-	target_name := flat.source_type_name(target_name_id)
+	target_spelling := flat.source_type_name(target_name_id)
+	target_name := if target_spelling.starts_with('?') { target.name() } else { target_spelling }
 	if clean_target is USize {
 		tc.record_error_at(.assignment_mismatch, 'cannot cast type `${actual.name()}` to `${target_name}`', id, node.pos)
 		return true
@@ -9022,9 +9061,8 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 	if node.op in [.eq, .ne] && (lhs_is_none || rhs_is_none) {
 		other_type := if lhs_is_none { rhs_type } else { lhs_type }
 		clean_other := unalias_type(other_type)
-		// A wrapped Result compares with `none` by its success, as before. A variable,
-		// field or element may read as its smartcast payload type (`if v[0] is Foo {
-		// assert v[0] != none }` with `v []?Sum`), so only reject other expressions.
+		// A smartcast may expose an option's payload here. Check the declaration
+		// for identifiers and keep the existing field and element exceptions.
 		mut other_id := if lhs_is_none { rhs_id } else { lhs_id }
 		for tc.valid_node_id(other_id) && tc.a.node(other_id).kind == .paren
 			&& tc.a.node(other_id).children_count > 0 {
@@ -9036,7 +9074,10 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 			flat.NodeKind.empty
 		}
 		if clean_other !is OptionType && clean_other !is ResultType && clean_other !is Unknown
-			&& other_kind !in [.ident, .selector, .index] {
+			&& other_kind !in [.selector, .index] {
+			if other_kind == .ident && tc.if_guard_operand_declared_optional(*tc.a.node(other_id)) {
+				return
+			}
 			op := infix_operator_name(node.op) or { '' }
 			tc.record_error_at(.condition_mismatch, 'cannot compare with `none` because `${other_type.name()}` is not an Option', id, tc.infix_operator_pos(node, op))
 		}
@@ -10498,11 +10539,17 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 		}
 	}
 	for field_name in ['init', 'len', 'cap'] {
+		mut seen := false
 		for child_id in tc.a.children_of(&node) {
 			child := tc.a.nodes[int(child_id)]
 			if child.kind != .field_init || child.value != field_name {
 				continue
 			}
+			if seen {
+				tc.record_value_error(.duplicate_decl, 'duplicate array initializer field `${field_name}`', child_id)
+				continue
+			}
+			seen = true
 			if child.children_count == 0 {
 				tc.check_node(child_id)
 				continue
@@ -10552,10 +10599,21 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 					}
 				}
 			}
+			raw_type := tc.resolve_type(expr_id)
+			expr_type := if field_name == 'init' {
+				unalias_type(raw_type)
+			} else {
+				unalias_type(tc.mut_param_expr_base(expr_id, raw_type) or { raw_type })
+			}
+			if field_name in ['len', 'cap'] && !expr_type.is_integer() && expr_type !is Unknown
+				&& expr_type !is OptionType && expr_type !is ResultType
+				&& !tc.type_contains_open_generic_placeholder(expr_type) {
+				tc.record_error_at(.assignment_mismatch, 'array ${field_name} must be an integer, got `${expr_type.name()}`',
+					expr_id, tc.a.node(expr_id).pos)
+			}
 			if tc.expr_has_option_result_handler(expr_id) {
 				continue
 			}
-			expr_type := unalias_type(tc.resolve_type(expr_id))
 			if field_name == 'init' {
 				if expected := init_elem_type {
 					clean_expected := unalias_type(expected)
@@ -15789,9 +15847,9 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 		tc.pop_scope()
 		return
 	}
-	tc.check_for_in_binding_name(key_id, if has_val { 'key' } else { 'value' })
+	tc.check_for_in_binding_name(key_id, if has_val { 'key' } else { 'value' }, flat.empty_node)
 	if has_val {
-		tc.check_for_in_binding_name(val_id, 'value')
+		tc.check_for_in_binding_name(val_id, 'value', key_id)
 	}
 	same_low, same_high := tc.check_for_in_same_variable(header, key_id, val_id, container_id, if header == 4 {
 		tc.a.child(&node, 3)
@@ -16027,7 +16085,7 @@ fn (tc &TypeChecker) bare_const_belongs_to_module(name string, module_name strin
 	return normalized_owner == normalized_module
 }
 
-fn (mut tc TypeChecker) check_for_in_binding_name(id flat.NodeId, role string) {
+fn (mut tc TypeChecker) check_for_in_binding_name(id flat.NodeId, role string, prior_id flat.NodeId) {
 	if !tc.valid_node_id(id) || !tc.should_check_source_name(id) {
 		return
 	}
@@ -16035,6 +16093,12 @@ fn (mut tc TypeChecker) check_for_in_binding_name(id flat.NodeId, role string) {
 	if reserved_const_type_name(node.value) {
 		tc.record_value_error(.duplicate_decl, 'invalid use of reserved type `${node.value}` as ${role} name', id)
 		return
+	}
+	if prior := tc.binding_ident(prior_id) {
+		if prior.value == node.value {
+			tc.record_value_error(.duplicate_decl, 'redefinition of value iteration variable `${node.value}`', id)
+			return
+		}
 	}
 	parent := tc.cur_scope.parent
 	if parent != unsafe { nil } {
@@ -20908,6 +20972,12 @@ fn (mut tc TypeChecker) record_compound_assignment_operand_errors(op flat.Op, lh
 	lhs_is_string := unalias_type(lhs_type) is String
 	clean_lhs_type := unalias_type(lhs_type)
 	clean_rhs_type := unalias_type(rhs_type)
+	if op == .mod_assign && (clean_lhs_type.is_float() || clean_rhs_type.is_float())
+		&& tc.assignment_types_compatible(rhs_id, rhs_type, lhs_type, op) {
+		float_id := if clean_lhs_type.is_float() { lhs_id } else { rhs_id }
+		tc.record_error_at(.assignment_mismatch, 'float modulo not allowed, use math.fmod() instead', float_id, tc.a.node(float_id).pos)
+		return
+	}
 	lhs_is_flag_enum := clean_lhs_type is Enum
 		&& (clean_lhs_type.is_flag || clean_lhs_type.source_type_id() in tc.flag_enums)
 	rhs_is_flag_enum := clean_rhs_type is Enum

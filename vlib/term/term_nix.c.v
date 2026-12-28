@@ -14,14 +14,23 @@ pub:
 
 fn C.ioctl(fd i32, request u64, args ...voidptr) i32
 
-// get_terminal_size returns a number of columns and rows of terminal window.
+// get_terminal_size returns the terminal width and height, defaulting missing
+// dimensions to 80 columns and 25 rows.
 pub fn get_terminal_size() (int, int) {
 	if os.is_atty(1) <= 0 || os.getenv('TERM') == 'dumb' {
 		return default_columns_size, default_rows_size
 	}
 	w := C.winsize{}
-	unsafe { C.ioctl(1, u64(C.TIOCGWINSZ), &w) }
-	return int(w.ws_col), int(w.ws_row)
+	if unsafe { C.ioctl(1, u64(C.TIOCGWINSZ), &w) } < 0 {
+		return default_columns_size, default_rows_size
+	}
+	return terminal_dimensions(w.ws_col, w.ws_row)
+}
+
+fn terminal_dimensions(width u16, height u16) (int, int) {
+	cols := if width == 0 { default_columns_size } else { int(width) }
+	rows := if height == 0 { default_rows_size } else { int(height) }
+	return cols, rows
 }
 
 // get_cursor_position returns a Coord containing the current cursor position.
@@ -236,7 +245,8 @@ pub mut:
 }
 
 // key_pressed gives back a single character, read from the standard input.
-// It returns -1 on error or no character in non-blocking mode
+// It returns -1 on error or no character in non-blocking mode. UTF-8 bytes and
+// terminal escape sequences are packed with the first byte in the low bits.
 pub fn key_pressed(params KeyPressedParams) i64 {
 	mut state := termios.Termios{}
 	if termios.tcgetattr(0, mut state) != 0 {
@@ -258,17 +268,9 @@ pub fn key_pressed(params KeyPressedParams) i64 {
 	}
 	termios.tcsetattr(0, C.TCSANOW, mut state)
 
-	mut ret := i64(0)
-
 	for {
-		pending := os.fd_is_pending(0)
-		if pending {
-			r := C.read(0, &ret, 8)
-			if r < 0 {
-				return r
-			} else {
-				return ret
-			}
+		if os.fd_is_pending(0) {
+			return read_key_bytes(0)
 		}
 		if !params.blocking {
 			// in non-blocking mode, we need to return immediately
@@ -277,5 +279,31 @@ pub fn key_pressed(params KeyPressedParams) i64 {
 		time.sleep(1 * time.millisecond)
 	}
 
-	return ret
+	return -1
+}
+
+fn read_key_bytes(fd int) i64 {
+	mut first := u8(0)
+	n := C.read(fd, &first, 1)
+	if n <= 0 { return n }
+	mut result := i64(first)
+	mut limit := if first == 0x1b { 8 } else { utf8_char_len(first) }
+	for i := 1; i < limit; i++ {
+		if !os.fd_is_pending(fd) { break }
+		mut ch := u8(0)
+		if C.read(fd, &ch, 1) != 1 { break }
+		result |= i64(ch) << (i * 8)
+		if first == 0x1b {
+			// CSI and SS3 introduce a sequence with a final byte.
+			if i == 1 {
+				if ch !in [`[`, `O`] {
+					// Alt prefixes a single character, possibly multibyte.
+					limit = 1 + utf8_char_len(ch)
+				}
+			} else if ch >= 0x40 && ch <= 0x7e {
+				break
+			}
+		}
+	}
+	return result
 }

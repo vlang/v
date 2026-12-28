@@ -150,10 +150,11 @@ fn exit_on_failed_start() {
 
 fn main() {
 	mut fp := flag.new_flag_parser(os.args[1..])
+	fp.stop_on_first_non_flag()
 	fp.application('v timeout')
 	fp.version('0.0.2')
 	fp.description('Run a command with a time limit. When it passes, the command and everything it started (on Unix: everything in its process group) are ended, and the exit code is 124. It is 127 when the command is not found, and 126 when it is not executable. Example: `v timeout 0.3 v run examples/hello_world.v`')
-	fp.arguments_description('timeout_in_seconds CMD [ARGS]')
+	fp.arguments_description('timeout_in_seconds [--] CMD [ARGS]')
 	fp.limit_free_args_to_at_least(2)!
 
 	foreground := fp.bool('foreground', 0, false, 'Keep CMD in the foreground: on Unix it can read from the terminal then, on Windows it gets Ctrl-C itself. Only CMD itself is ended then, not what it started.')
@@ -167,12 +168,18 @@ fn main() {
 		exit(125) // mimic the exit codes of `timeout` in coreutils
 	}
 
+	// An explicit separator may follow the duration. Later separators belong to CMD.
+	start := if args[1] == '--' { 2 } else { 1 }
+	if start >= args.len {
+		eprintln('Argument error: missing command')
+		exit(125)
+	}
 	ctx := Context{
 		timeout:  strconv.atof64(args[0]) or {
 			eprintln('Invalid timeout: ${args[0]}')
 			exit(125)
 		}
-		cmd_args: args[1..].clone()
+		cmd_args: args[start..].clone()
 	}
 
 	mut cmd := ctx.cmd_args[0]

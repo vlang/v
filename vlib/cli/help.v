@@ -134,7 +134,7 @@ fn (cmd &Command) partition_flags() ([]Flag, []Flag) {
 	mut local := []Flag{}
 	mut inherited := []Flag{}
 	for flag in cmd.flags {
-		if flag.name in inherited_names {
+		if flag.global && flag.name in inherited_names {
 			inherited << flag
 		} else {
 			local << flag

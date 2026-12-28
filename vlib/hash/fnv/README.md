@@ -2,6 +2,7 @@
 
 `fnv` implements FNV-1 and FNV-1a hash functions, similar to Go's `hash/fnv`.
 The functions without an `a` suffix use FNV-1; those with an `a` suffix use FNV-1a.
+Both variants wrap multiplication at their word size with `-check-overflow` enabled.
 Both variants return 32-bit or 64-bit unsigned integer digests. They are
 non-cryptographic hashes, so they are unsuitable for authentication or password storage.
 

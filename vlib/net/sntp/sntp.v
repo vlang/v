@@ -184,14 +184,24 @@ pub:
 	reference_id u32
 }
 
-// query exchanges one packet with an SNTP server and computes the clock
+fn (opts QueryOptions) endpoint() string {
+	host := if opts.server.contains(':') && !opts.server.starts_with('[') {
+		'[${opts.server}]'
+	} else {
+		opts.server
+	}
+	return '${host}:${opts.port}'
+}
+
+// query accepts hostnames and IPv4 or IPv6 addresses, including bracketed IPv6.
+// It exchanges one packet with an SNTP server and computes the clock
 // offset and round-trip delay. Only replies from the queried endpoint that echo the timestamp
 // and provide usable receive and transmit timestamps can supply a time sample.
 pub fn query(opts QueryOptions) !Result {
 	if opts.port <= 0 || opts.port > 65535 {
 		return error('sntp: invalid port ${opts.port}')
 	}
-	mut conn := net.dial_udp('${opts.server}:${opts.port}')!
+	mut conn := net.dial_udp(opts.endpoint())!
 	defer {
 		conn.close() or {}
 	}
