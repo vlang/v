@@ -442,15 +442,6 @@ fn (g &Generator) assigns_map_element(node &flat.Node, state State) bool {
 	return binding.value.typ == .dictionary
 }
 
-// A plain scalar store can change shared elements without resizing any
-// array. Calls in the index or value could replace a field instead.
-fn (g &Generator) plain_array_field_store(lhs &flat.Node, rhs &flat.Node, state State) bool {
-	if g.unsafe_depth > 0 || g.shares_locals || g.array_field_scalar_type(lhs, state, true) == none {
-		return false
-	}
-	return g.plain_store_value(rhs, state)
-}
-
 fn (g &Generator) plain_store_value(rhs &flat.Node, state State) bool {
 	if rhs.kind == .paren && rhs.children_count == 1 && rhs.value == '' {
 		return g.plain_store_value(g.a.child_node(rhs, 0), state)
@@ -483,13 +474,10 @@ fn (g &Generator) keep_lengths_after_store(before int, start OrderMark, mut stat
 	}
 }
 
-// In dst.ids[i] = f(mut src) or dst.ids[i] = a.ids[f(mut src)],
-// the call can change the index and shared elements independently
-// of the destination length.
+// A call on the right can replace the destination even though the
+// index has already been evaluated. Only keep a length valid on entry.
 fn (g &Generator) keep_store_target_length(lhs &flat.Node, call &flat.Node, before int, mut state State) bool {
-	if g.unsafe_depth > 0 || g.shares_locals || g.array_field_scalar_type(lhs, state, true) == none {
-		return false
-	}
+	if g.unsafe_depth > 0 || g.shares_locals { return false }
 	root := g.cache_root(g.a.child(lhs, 0)) or { return false }
 	if root !in g.mutable_array_roots || root in g.entry_bindings { return false }
 	binding := state.bindings[root] or { return false }
@@ -505,23 +493,6 @@ fn (g &Generator) call_preserves_local_record(call &flat.Node, root string, stat
 	binding := state.bindings[root] or { return false }
 	target := g.a.child_node(call, 0).value
 	return g.call_preserves_record(target, g.a.children_of(call)[1..], root, binding.value)
-}
-
-// For a plain index, check each length separately. The destination
-// can stay the same while another field used in the index changes.
-fn (g &Generator) store_index_changes(id flat.NodeId, call &flat.Node, effects OrderEffects, state State) bool {
-	node := g.a.node(id)
-	if node.kind in [.paren, .prefix, .infix] {
-		return g.a.children_of(node).any(g.store_index_changes(it, call, effects, state))
-	}
-	if node.kind == .selector && node.value == 'len' && node.children_count == 1 {
-		field := g.a.child(node, 0)
-		if g.tracks_array_field(field, state) {
-			root := g.cache_root(field) or { return true }
-			return !g.call_preserves_local_record(call, root, state)
-		}
-	}
-	return g.reads_changed(id, effects, state)
 }
 
 fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
@@ -563,7 +534,11 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 				rhs_id := g.a.child(node, 1)
 				epoch := g.memory_epoch
 				rhs := g.a.node(rhs_id)
-				plain := g.plain_array_field_store(lhs, rhs, state)
+				// Classify the target before a call on the right can invalidate
+				// a field length used to compute the index.
+				plain_target := g.unsafe_depth == 0 && !g.shares_locals
+					&& g.array_field_scalar_type(lhs, state, true) != none
+				plain := plain_target && g.plain_store_value(rhs, state)
 				mut index := g.checked_index(lhs, snapshot, mut state)!
 				after_index := g.memory_epoch
 				active := g.can_change(rhs_id)
@@ -572,7 +547,8 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 				if split { state.path = before }
 				g.unmodeled_write(node, mut state)!
 				call := g.array_field_index_call(rhs, state) or { rhs }
-				stable := call.kind == .call && g.keep_store_target_length(lhs, call, epoch, mut state)
+				stable := plain_target && call.kind == .call
+					&& g.keep_store_target_length(lhs, call, epoch, mut state)
 				if plain && g.memory_epoch == epoch + 1 {
 					g.keep_lengths_after_store(epoch, start, mut state)
 				} else if split && g.memory_epoch == after_index + 1 && g.plain_store_value(rhs, state) {
@@ -585,13 +561,9 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 				effects := g.order_effects(mark, g.written_value)
 				if active && (effects.memory || effects.changed.len > 0) {
 					index_id := g.a.child(lhs, 1)
-					changed := if stable {
-						g.store_index_changes(index_id, call, effects, state)
-					} else {
-						g.reads_changed(index_id, effects, state)
-					}
-					if changed {
-						// The index can also be evaluated after the call.
+					// The C backend saves a scalar store's index before evaluating
+					// the right side. Keep the saved index for this direct call.
+					if !stable && g.reads_changed(index_id, effects, state) {
 						index = g.fresh_scalar(g.source_text(g.a.node(index_id)), .integer).term
 					}
 					// V checks the bounds after the call, which can shrink the array.

@@ -1095,8 +1095,9 @@ fn main() {
 }
 ```
 
-The index can use the destination's length when the call leaves that
-length unchanged. This writes the last element of a nonempty array.
+The destination index is saved before the call. Here the original
+length of `src.ids` selects index one even though the call clears
+`src.ids`.
 
 ```v compile
 module main
@@ -1114,7 +1115,7 @@ fn clear(mut src Page) int {
 fn main() {
 	mut src := Page{ ids: [1] }
 	mut dst := Page{ ids: [2, 3] }
-	dst.ids[dst.ids.len - 1] = clear(mut src)
+	dst.ids[dst.ids.len - src.ids.len] = clear(mut src)
 	assert dst.ids.len == 2
 }
 ```

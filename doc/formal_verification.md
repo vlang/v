@@ -1907,11 +1907,13 @@ clears another local's array leaves the length of `dst.ids` unchanged.
 The verifier can use that length to check the write and later reads.
 Passing `mut dst` instead can empty the destination before the write.
 
-The index can also use a length that the call preserves. For instance,
-if `dst.ids` is nonempty and `clear(mut src)` cannot resize it, the
-verifier can prove that `dst.ids[dst.ids.len - 1] = clear(mut src)`
-is in bounds. If the index also uses `src.ids.len`, the verifier treats
-the index as unknown when the call can change that length.
+For a scalar array field write, the C backend saves the destination
+index before evaluating the right side. In
+`dst.ids[dst.ids.len - src.ids.len] = clear(mut src)`, the verifier
+uses the original length of `src.ids` in the index. If the lengths
+start at two and one, the write uses index one even when the call
+empties `src.ids`. The saved index must still fit the destination
+after the call.
 
 In `dst := Page{ids: src.ids}`, the verifier uses the current length of
 `src.ids` for `dst.ids`. A guard on `src.ids.len` can prove that
