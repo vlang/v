@@ -8,9 +8,9 @@ fn selective_import_write_file(root string, rel string, src string) {
 	os.write_file(path, src) or { panic(err) }
 }
 
-fn selective_import_write_project_with_extra(name string, main_src string, extra_files map[string]string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_selective_import_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+const selective_import_dir = os.join_path(os.vtmp_dir(), 'v_selective_import_${tempname.unique_token()}')
+
+fn selective_import_write_project_with_extra(root string, main_src string, extra_files map[string]string) {
 	selective_import_write_file(root, 'v.mod', "Module { name: 'selective_import_test' }\n")
 	selective_import_write_file(root, 'mymodules/main_functions.v', 'module mymodules
 
@@ -32,7 +32,6 @@ pub fn sub_xy(x int, y int) int {
 	for rel, src in extra_files {
 		selective_import_write_file(root, rel, src)
 	}
-	return root
 }
 
 fn selective_import_compile(root string, bin string) os.Result {
@@ -47,19 +46,25 @@ struct SelectiveImportCase {
 	expected string
 }
 
-fn selective_import_compile_batch(name string, cases []SelectiveImportCase, extra_files map[string]string) string {
-	mut files := extra_files.clone()
-	mut calls := []string{cap: cases.len}
-	for case in cases {
-		entry := 'case_${case.name}'
-		files['${case.name}.v'] = case.source.replace_once('\nfn main() {', '\nfn ${entry}() {')
-		calls << "\t\t'${case.name}' { ${entry}() }"
-	}
-	root := selective_import_write_project_with_extra(name, "module main\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n", files)
-	defer { os.rmdir_all(root) or {} }
+// Compile each project once, but run only the selected group's cases.
+fn selective_import_compile_batch(name string, group string, groups map[string][]SelectiveImportCase, extra_files map[string]string) string {
+	root := os.join_path(selective_import_dir, name)
 	bin := os.join_path(root, 'out')
-	compile := selective_import_compile(root, bin)
-	assert compile.exit_code == 0, '${name}: ${compile.output}'
+	if !os.is_file(bin) {
+		mut files := extra_files.clone()
+		mut calls := []string{}
+		for _, cases in groups {
+			for case in cases {
+				entry := 'case_${case.name}'
+				files['${case.name}.v'] = case.source.replace_once('\nfn main() {', '\nfn ${entry}() {')
+				calls << "\t\t'${case.name}' { ${entry}() }"
+			}
+		}
+		selective_import_write_project_with_extra(root, "module main\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n", files)
+		compile := selective_import_compile(root, bin)
+		assert compile.exit_code == 0, '${name}: ${compile.output}'
+	}
+	cases := groups[group] or { panic('unknown selective import group: ${group}') }
 	for case in cases {
 		run := os.exec([bin, case.name])
 		assert run.exit_code == 0, '${case.name}: ${run.output}'
@@ -77,7 +82,8 @@ fn selective_import_c_case(generated string, name string) string {
 }
 
 fn selective_import_compile_bad(name string, main_src string, extra_files map[string]string) string {
-	root := selective_import_write_project_with_extra(name, main_src, extra_files)
+	root := os.join_path(selective_import_dir, name)
+	selective_import_write_project_with_extra(root, main_src, extra_files)
 	defer { os.rmdir_all(root) or {} }
 	bin := os.join_path(root, 'out')
 	compile := selective_import_compile(root, bin)
@@ -152,8 +158,8 @@ pub:
 	}
 }
 
-fn test_selective_import_function_calls_and_values() {
-	generated := selective_import_compile_batch('function_calls_and_values', [
+fn selective_import_call_cases() []SelectiveImportCase {
+	return [
 		SelectiveImportCase{'positive', 'module main
 
 import mymodules { add_xy }
@@ -190,18 +196,11 @@ fn main() {
 	println(int_str(add_xy(4, 5)))
 }
 ', '9'},
-	], {
-		'logger/logger.v': 'module logger
-
-pub fn sum(values ...int) int {
-	mut total := 0
-	for value in values {
-		total += value
-	}
-	return total
+	]
 }
-'
-	})
+
+fn test_selective_import_function_calls_and_values() {
+	generated := selective_import_functions('function_calls_and_values')
 	positive := selective_import_c_case(generated, 'positive')
 	assert positive.contains('mymodules__add_xy(2, 3)'), positive
 	assert positive.contains('submodule__sub_xy(10, 7)'), positive
@@ -220,8 +219,10 @@ pub fn sum(values ...int) int {
 	assert !generated.contains('mm__add_xy'), generated
 }
 
-fn test_selective_import_module_homonyms() {
-	generated := selective_import_compile_batch('module_homonyms', [
+fn selective_import_functions(group string) string {
+	mut groups := map[string][]SelectiveImportCase{}
+	groups['function_calls_and_values'] = selective_import_call_cases()
+	groups['module_homonyms'] = [
 		SelectiveImportCase{'json2_decode', 'module main
 
 import json2
@@ -292,7 +293,18 @@ fn main() {
 	println(err.str())
 }
 ', 'local'},
-	], {
+	]
+	return selective_import_compile_batch('functions', group, groups, {
+		'logger/logger.v': 'module logger
+
+pub fn sum(values ...int) int {
+	mut total := 0
+	for value in values {
+		total += value
+	}
+	return total
+}
+'
 		'json2/decode.v':  'module json2
 
 pub struct DecoderOptions {}
@@ -374,6 +386,10 @@ pub fn (err Error) str() string {
 }
 '
 	})
+}
+
+fn test_selective_import_module_homonyms() {
+	generated := selective_import_functions('module_homonyms')
 
 	assert generated.contains('json2__decode'), generated
 
@@ -395,8 +411,9 @@ pub fn (err Error) str() string {
 	assert !generated.contains('string foo__Error__msg(Error err)'), generated
 }
 
-fn test_selective_import_generic_file_scope() {
-	generated := selective_import_compile_batch('generic_file_scope', [
+fn selective_import_types(group string) string {
+	mut groups := map[string][]SelectiveImportCase{}
+	groups['generic_file_scope'] = [
 		SelectiveImportCase{'generic_clone_selective_import', 'module main
 
 import worker
@@ -453,8 +470,10 @@ fn main() {
 	println(int_str(b.combine(b.thing)))
 }
 ', '7'},
-	], {
-		'worker/worker.v':     'module worker
+	]
+	groups['type_collisions_and_enum_from'] = selective_import_collision_cases()
+	mut extra := {
+		'worker/worker.v':   'module worker
 
 import mymodules { add_xy }
 import other
@@ -464,25 +483,25 @@ pub fn use_add[T](marker T, x int, y int) int {
 	return add_xy(x, y)
 }
 '
-		'other/other.v':       'module other
+		'other/other.v':     'module other
 
 pub fn add_xy(x int, y int) int {
 	return x * 100 + y
 }
 '
-		'util/util.v':         'module util
+		'util/util.v':       'module util
 
 pub fn id[T](x T) T {
 	return x
 }
 '
-		'other/identity.v':    'module other
+		'other/identity.v':  'module other
 
 pub fn id[T](x T) T {
 	return x
 }
 '
-		'worker/callback.v':   'module worker
+		'worker/callback.v': 'module worker
 
 import mymodules { add_xy }
 import other
@@ -496,7 +515,7 @@ pub fn use_add_cb[T](marker T, x int, y int) int {
 	return takes(add_xy, x, y)
 }
 '
-		'worker/point.v':      'module worker
+		'worker/point.v':    'module worker
 
 import geometry { Point }
 import pixels
@@ -513,35 +532,21 @@ pub fn take_point[T](p Point, x T) int {
 	return p.x + 4
 }
 '
-		'geometry/geometry.v': 'module geometry
-
-pub struct Point {
-pub:
-	x int
-}
-'
-		'pixels/pixels.v':     'module pixels
-
-pub struct Point {
-pub:
-	x int
-}
-'
-		'types/types.v':       'module types
+		'types/types.v':     'module types
 
 pub struct Thing {
 pub:
 	v int
 }
 '
-		'other/thing.v':       'module other
+		'other/thing.v':     'module other
 
 pub struct Thing {
 pub:
 	v int
 }
 '
-		'box/box.v':           'module box
+		'box/box.v':         'module box
 
 import types { Thing }
 
@@ -551,7 +556,7 @@ pub:
 	value T
 }
 '
-		'method_box/box.v':    'module method_box
+		'method_box/box.v':  'module method_box
 
 import types { Thing }
 
@@ -565,7 +570,24 @@ pub fn (b Box[T]) combine(thing Thing) int {
 	return b.value + thing.v
 }
 '
-	})
+		'colors/colors.v':   'module colors
+
+pub enum Color {
+	red
+	blue
+}
+
+pub type Hue = Color
+'
+	}
+	for path, source in selective_import_type_collision_modules() {
+		extra[path] = source
+	}
+	return selective_import_compile_batch('types', group, groups, extra)
+}
+
+fn test_selective_import_generic_file_scope() {
+	generated := selective_import_types('generic_file_scope')
 
 	assert generated.contains('mymodules__add_xy(x, y)'), generated
 	assert !generated.contains('other__add_xy(x, y)'), generated
@@ -764,18 +786,8 @@ fn main() {
 		&& it.contains('.geometry.Mode` as `pixels.Mode` in argument 1 to `takes_pixel`')), output
 }
 
-fn test_selective_import_type_collisions_and_enum_from() {
-	mut extra := selective_import_type_collision_modules()
-	extra['colors/colors.v'] = 'module colors
-
-pub enum Color {
-	red
-	blue
-}
-
-pub type Hue = Color
-'
-	generated := selective_import_compile_batch('type_collisions_and_enum_from', [
+fn selective_import_collision_cases() []SelectiveImportCase {
+	return [
 		SelectiveImportCase{'struct_collision', 'module main
 
 import geometry { Point }
@@ -867,7 +879,11 @@ fn main() {
 	println(int_str(int(m)))
 }
 ', '3'},
-	], extra)
+	]
+}
+
+fn test_selective_import_type_collisions_and_enum_from() {
+	generated := selective_import_types('type_collisions_and_enum_from')
 	point := selective_import_c_case(generated, 'struct_collision')
 	assert point.contains('geometry__Point p ='), point
 	assert !point.contains('pixels__Point p ='), point
@@ -991,6 +1007,7 @@ pub mut:
 const anonymous_struct_dir = os.join_path(os.vtmp_dir(), 'v_anon_struct_${tempname.unique_token()}')
 
 fn testsuite_end() {
+	os.rmdir_all(selective_import_dir) or {}
 	os.rmdir_all(anonymous_struct_dir) or {}
 }
 
