@@ -172,6 +172,23 @@ fn expect_fail(name string, data []u8) ! {
 	return error('${name}: expected decode to fail, but it succeeded (${got.width}x${got.height})')
 }
 
+fn test_missing_bits_per_sample() ! {
+	mut data := [u8(0x49), 0x49]
+	data << le16(42)
+	data << le32(10)
+	data << [u8(0x80), 0] // One white and one black pixel, then padding.
+	data << build_ifd([
+		entry_short(tag_image_width, 2),
+		entry_short(tag_image_length, 1),
+		entry_short(tag_photometric, 1),
+		entry_short(tag_strip_offsets, 8),
+		entry_short(tag_rows_per_strip, 1),
+		entry_short(tag_strip_byte_counts, 1),
+	], 0)
+	img := decode(data)!
+	assert img.rgba == [u8(255), 255, 255, 255, 0, 0, 0, 255]
+}
+
 fn test_malformed_bad_byte_order() ! {
 	mut data := [u8(0x00), 0x00]
 	data << le16(42)
