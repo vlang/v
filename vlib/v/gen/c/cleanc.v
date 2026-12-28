@@ -27249,7 +27249,7 @@ fn type_reaches_fixed_array(typ types.Type) bool {
 }
 
 fn (g &FlatGen) fixed_array_type_has_unknown_struct(typ &types.Type) bool {
-	if typ is types.Void || typ is types.Unknown {
+	if typ is types.Void {
 		return true
 	}
 	if typ is types.Struct {
@@ -27263,7 +27263,7 @@ fn (g &FlatGen) fixed_array_type_has_unknown_struct(typ &types.Type) bool {
 	}
 	if typ is types.Pointer {
 		// C can declare a pointer without a complete struct definition of its pointee,
-		// but cannot declare a pointer to an invalid `ArrayFixed` of `void` or unknown.
+		// but cannot declare a pointer to an invalid `ArrayFixed` of `void`.
 		mut base := typ.base_type
 		for base is types.Pointer {
 			base = (base as types.Pointer).base_type
