@@ -361,6 +361,14 @@ fn detect_fence(line string) (u8, int) {
 	return 0, 0
 }
 
+// opens_code_fence reports whether line, without its indentation, opens a fenced
+// code block. A line such as `` ```a``` b `` is inline code: the info string of a
+// backtick fence cannot contain a backtick.
+fn opens_code_fence(line string) bool {
+	fence_char, fence_len := detect_fence(line)
+	return fence_len >= 3 && !(fence_char == `\`` && line[fence_len..].contains('`'))
+}
+
 // parse_indented_code collects lines that are indented by at least (indent+4)
 // spaces (or blank) into an indented code block.
 fn (mut p BlockParser) parse_indented_code(indent int) &Node {
@@ -855,7 +863,7 @@ fn is_para_text_line(s string) bool {
 	if ls <= 3 && s[ls..].starts_with('>') {
 		return true
 	}
-	if t.starts_with('```') || t.starts_with('~~~') {
+	if opens_code_fence(t) {
 		return false
 	}
 	if t[0] == `#` && atx_heading_level(t) > 0 {
@@ -1371,8 +1379,10 @@ fn (mut p BlockParser) parse_list_item(base_indent int) (&Node, bool) {
 						n++
 					}
 					if fence_ch == 0 {
-						fence_ch = c
-						fence_len = n
+						if opens_code_fence(rest) {
+							fence_ch = c
+							fence_len = n
+						}
 					} else if c == fence_ch && n >= fence_len
 						&& rest[n..].trim_space().len == 0 {
 						fence_ch = 0
@@ -1722,7 +1732,7 @@ fn interrupts_paragraph(stripped string) bool {
 		// Only a valid ATX heading start interrupts.
 		return atx_heading_level(t) > 0
 	}
-	if t.starts_with('```') || t.starts_with('~~~') {
+	if opens_code_fence(t) {
 		return true
 	}
 	if t[0] == `>` {
