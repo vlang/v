@@ -70,6 +70,7 @@ const mcp_protocol_version_header = 'MCP-Protocol-Version'
 const last_event_id_header = 'Last-Event-ID'
 const default_protocol_version = '2025-03-26'
 const process_poll_interval = 5 * time.millisecond
+const stderr_tail_bytes = 4096
 const default_client_name = 'v.mcp'
 const default_client_version = 'dev'
 // stdio_shutdown_grace is how long `close` waits for a stdio server to exit
@@ -2067,8 +2068,9 @@ fn (mut transport HttpTransport) close() {
 
 struct ProcessTransport {
 mut:
-	process &os.Process
-	framer  StdioFramer
+	process     &os.Process
+	framer      StdioFramer
+	stderr_tail string
 	// deadline is the time.sys_mono_now() value after which `receive` gives up
 	// waiting for the current request; 0 means no deadline.
 	deadline u64
@@ -2092,6 +2094,26 @@ fn (mut transport ProcessTransport) send(message string) ! {
 	transport.process.stdin_write(encode_stdio_message(message))
 }
 
+// Read one available block per iteration so a busy stderr cannot starve
+// stdout or delay a deadline check. Keep only the tail for exit diagnostics.
+fn (mut transport ProcessTransport) drain_stderr() bool {
+	chunk := transport.process.stderr_read()
+	if chunk == '' {
+		return false
+	}
+	if chunk.len >= stderr_tail_bytes {
+		transport.stderr_tail = chunk[chunk.len - stderr_tail_bytes..]
+	} else {
+		drop := transport.stderr_tail.len + chunk.len - stderr_tail_bytes
+		if drop > 0 {
+			transport.stderr_tail = transport.stderr_tail[drop..] + chunk
+		} else {
+			transport.stderr_tail += chunk
+		}
+	}
+	return true
+}
+
 fn (mut transport ProcessTransport) receive() !string {
 	for {
 		// Checked first, so that a server which keeps the pipe full of
@@ -2099,6 +2121,7 @@ fn (mut transport ProcessTransport) receive() !string {
 		if transport.deadline != 0 && time.sys_mono_now() >= transport.deadline {
 			return TransportTimeoutError{}
 		}
+		read_stderr := transport.drain_stderr()
 		message := transport.framer.next()!
 		if message != '' {
 			return message
@@ -2108,6 +2131,9 @@ fn (mut transport ProcessTransport) receive() !string {
 			transport.framer.chunk = chunk.bytes()
 			continue
 		}
+		if read_stderr {
+			continue
+		}
 		if !transport.process.is_alive() {
 			// A last write can land between the first read and the exit check.
 			chunk_after_exit := transport.process.stdout_read()
@@ -2115,7 +2141,10 @@ fn (mut transport ProcessTransport) receive() !string {
 				transport.framer.chunk = chunk_after_exit.bytes()
 				continue
 			}
-			stderr_output := transport.process.stderr_slurp().trim_space()
+			if transport.drain_stderr() {
+				continue
+			}
+			stderr_output := transport.stderr_tail.trim_space()
 			if stderr_output.len != 0 {
 				return error('mcp.stdio: process exited before a full MCP message was received: ${stderr_output}')
 			}
@@ -2153,7 +2182,9 @@ fn (mut transport ProcessTransport) wait_for_exit(grace time.Duration) bool {
 		if time.sys_mono_now() >= deadline {
 			return false
 		}
-		time.sleep(10 * time.millisecond)
+		if !transport.drain_stderr() {
+			time.sleep(10 * time.millisecond)
+		}
 	}
 	return true
 }

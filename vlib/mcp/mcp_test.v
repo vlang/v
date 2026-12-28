@@ -17,6 +17,11 @@ fn testsuite_begin() {
 	match os.args[2] {
 		'server' { serve_stdio_listen_probe() or { panic(err) } }
 		'client' { run_stdio_listen_probe() or { panic(err) } }
+		'noisy' {
+			eprintln('start-of-log' + 'x'.repeat(2 * 1024 * 1024) + 'end-of-log')
+			println(graceful_exit_probe_ready)
+			flush_stdout()
+		}
 		'oversized' {
 			println('x'.repeat(12 * 1024))
 			println('{"jsonrpc":"2.0","method":"ping"}')
@@ -43,6 +48,8 @@ fn run_graceful_exit_probe(marker_path string) ! {
 			break
 		}
 	}
+	// A final log burst should not prevent graceful shutdown.
+	eprintln('x'.repeat(2 * 1024 * 1024))
 	os.write_file(marker_path, 'graceful-exit')!
 }
 
@@ -1149,6 +1156,21 @@ fn test_stdio_handler_drains_the_queue_when_a_write_fails() {
 		return
 	}
 	assert false, 'a failed write must end the stdio handler'
+}
+
+fn test_process_transport_drains_stderr_and_keeps_recent_diagnostics() ! {
+	mut transport := new_process_transport(os.executable(), [stdio_listen_probe, 'noisy'], 0)!
+	defer { transport.close() }
+	transport.deadline = time.sys_mono_now() + u64(5 * time.second)
+	assert transport.receive()! == graceful_exit_probe_ready
+	transport.receive() or {
+		assert err.msg().contains('process exited')
+		assert err.msg().ends_with('end-of-log')
+		assert !err.msg().contains('start-of-log')
+		assert err.msg().len < 8192
+		return
+	}
+	assert false, 'expected process exit'
 }
 
 fn test_process_transport_close_closes_stdin_before_terminating() {
