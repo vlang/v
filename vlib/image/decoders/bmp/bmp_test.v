@@ -75,3 +75,47 @@ fn test_dimensions_do_not_overflow_decode_buffers() ! {
 		assert false, 'oversized dimensions must return a decode error'
 	}
 }
+
+fn test_bitfields_40_byte_header() ! {
+	data := os.read_bytes(os.join_path(fixture_dir(), 'bitfields40_565.bmp'))!
+	img := decode(data)!
+	assert img.width == 4 && img.height == 2
+	// Bottom-left pixel (row 1, x 0) is 0xF800: full red in 5-6-5.
+	assert img.rgba[16..20] == [u8(255), 0, 0, 255], '${img.rgba[16..20]}'
+}
+
+fn test_v4_header_masks_ignored_without_bitfields() ! {
+	data := os.read_bytes(os.join_path(fixture_dir(), 'v4_no_bitfields.bmp'))!
+	img := decode(data)!
+	assert img.width == 4 && img.height == 2
+	// 0x7C00 is red only under the default 5-5-5 masks, not the
+	// (reversed) masks stored in the V4 header.
+	assert img.rgba[16..20] == [u8(255), 0, 0, 255], '${img.rgba[16..20]}'
+}
+
+fn test_rle_delta_over_127() ! {
+	data := os.read_bytes(os.join_path(fixture_dir(), 'rle_delta_150.bmp'))!
+	img := decode(data)!
+	assert img.width == 200 && img.height == 1
+	// Palette 2 (green) lands at x=151 after a delta of 150.
+	assert img.rgba[151 * 4..151 * 4 + 4] == [u8(0), 255, 0, 255]
+	// Pixels skipped by the delta get palette entry 0 (black).
+	assert img.rgba[100 * 4..100 * 4 + 4] == [u8(0), 0, 0, 255]
+}
+
+fn test_rle_skipped_pixels_get_palette_zero() ! {
+	data := os.read_bytes(os.join_path(fixture_dir(), 'rle_skip_row.bmp'))!
+	img := decode(data)!
+	assert img.width == 4 && img.height == 2
+	// Bottom row x=2 was left out by an early end-of-line.
+	assert img.rgba[16 + 2 * 4..16 + 2 * 4 + 4] == [u8(0), 0, 0, 255]
+	// Bottom row x=0 was written by the first run (palette 1, red).
+	assert img.rgba[16..20] == [u8(255), 0, 0, 255]
+}
+
+fn test_core_header_unsigned_dimensions() ! {
+	data := os.read_bytes(os.join_path(fixture_dir(), 'core_wide.bmp'))!
+	img := decode(data)!
+	assert img.width == 40000 && img.height == 1, '${img.width}x${img.height}'
+	assert img.rgba[0..4] == [u8(255), 255, 255, 255]
+}

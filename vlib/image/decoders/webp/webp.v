@@ -31,7 +31,6 @@ const vp8x_flag_xmp = 0x04
 const vp8x_flag_exif = 0x08
 const vp8x_flag_alpha = 0x10
 const vp8x_flag_icc = 0x20
-const vp8x_reserved_flags = 0xC1
 const vp8x_chunk_size = 10
 
 // Fixed payload sizes of the animation chunks
@@ -5076,12 +5075,8 @@ fn (mut d WebpDecoder) parse_vp8x(payload []u8) ! {
 		return error('VP8X chunk too small: ${payload.len} bytes')
 	}
 	flags := int(payload[0])
-	if payload[1] != 0 || payload[2] != 0 || payload[3] != 0 {
-		return error('VP8X reserved bytes must be zero')
-	}
-	if flags & vp8x_reserved_flags != 0 {
-		return error('VP8X reserved flag bits must be zero, got 0x${flags:x}')
-	}
+	// Reserved bytes and flag bits must be ignored by readers, so that
+	// files from newer writers stay readable.
 	d.vp8x_flags = flags
 	d.width = (int(payload[4]) | (int(payload[5]) << 8) | (int(payload[6]) << 16)) + 1
 	d.height = (int(payload[7]) | (int(payload[8]) << 8) | (int(payload[9]) << 16)) + 1
@@ -5130,9 +5125,8 @@ fn (mut d WebpDecoder) detect_layout() ! {
 		if has_alph && (d.vp8x_flags & vp8x_flag_alpha) == 0 {
 			return error('WEBP VP8X alpha flag not set but ALPH chunk present')
 		}
-		if (d.vp8x_flags & vp8x_flag_alpha) != 0 && fc_eq(image_fourcc, chunk_vp8) && !has_alph {
-			return error('WEBP VP8X alpha flag set but no ALPH chunk present')
-		}
+		// The alpha flag is only a hint: a VP8 frame without an ALPH chunk
+		// is simply opaque, so the flag alone is not an error.
 	} else {
 		if fc_eq(image_fourcc, chunk_vp8) {
 			d.layout = layout_lossy

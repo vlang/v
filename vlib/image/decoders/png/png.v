@@ -242,8 +242,13 @@ mut:
 	animation          bool
 	num_frames         int
 	num_plays          int
-	frames             []PngFrame
-	arena              Arena
+	// default_image_separate is set when the IDAT chunk of an APNG comes
+	// before the first fcTL: the image in IDAT is then only the default
+	// image for viewers without animation support and is not part of the
+	// animation frames.
+	default_image_separate bool
+	frames                 []PngFrame
+	arena                  Arena
 }
 
 // ============================================================================
@@ -565,16 +570,21 @@ fn (mut d PngDecoder) parse_ihdr(data []u8) ! {
 }
 
 fn (mut d PngDecoder) parse_plte(data []u8) ! {
-	if d.color_type != color_palette {
-		return error('PLTE chunk is only valid for palette color type')
+	// The PNG specification allows PLTE for color types 2 and 6 as a
+	// suggested palette; it is only required for color type 3 and invalid
+	// for 0 and 4.
+	if d.color_type == color_gray || d.color_type == color_gray_alpha {
+		return error('PLTE chunk is not valid for color type ${d.color_type}')
 	}
 	if data.len % 3 != 0 {
 		return error('PLTE chunk length must be a multiple of 3')
 	}
-	if data.len < 6 || data.len > 768 {
+	if data.len < 3 || data.len > 768 {
 		return error('PLTE chunk has invalid size: ${data.len}')
 	}
-	d.palette = data.clone()
+	if d.color_type == color_palette {
+		d.palette = data.clone()
+	}
 }
 
 fn (mut d PngDecoder) parse_trns(data []u8) ! {
@@ -623,13 +633,15 @@ fn (mut d PngDecoder) parse_chrm(data []u8) ! {
 	}
 	mut i := 0
 	for i < 8 {
-		x := coords[i]
-		y := coords[i + 1]
-		if y <= 0.0 {
+		// Compare the raw integers: x + y == 1 is valid (z is then 0, as
+		// in the ProPhoto RGB and Wide Gamut RGB red primaries).
+		x := be_u32(data, i * 4)
+		y := be_u32(data, (i + 1) * 4)
+		if y == 0 {
 			return error('cHRM y coordinate must be positive')
 		}
-		if x + y >= 1.0 {
-			return error('cHRM x + y must be less than 1')
+		if int(x) + int(y) > 100000 {
+			return error('cHRM x + y must be less than or equal to 1')
 		}
 		i += 2
 	}
@@ -749,6 +761,13 @@ fn (mut d PngDecoder) parse_animation() ! {
 	if fctl_indices.len != d.num_frames {
 		return error('acTL num_frames ${d.num_frames} does not match fcTL count ${fctl_indices.len}')
 	}
+	// An IDAT chunk before the first fcTL is the default image for viewers
+	// without animation support; it is not part of the animation frames.
+	idat_before_fctl := idat_indices[0] < (if fctl_indices.len > 0 {
+		fctl_indices[0]
+	} else {
+		max_int
+	})
 
 	// Pre-size the frame list to num_frames so `[]PngFrame` (a slice-bearing
 	// element type) never grows; under `-gc none` growth of a slice-bearing
@@ -775,7 +794,9 @@ fn (mut d PngDecoder) parse_animation() ! {
 				frame_data_len[cur_frame - 1] += d.chunks[i].data.len - 4
 			}
 		} else if ctype == chunk_idat {
-			frame_data_len[0] += d.chunks[i].data.len
+			if !idat_before_fctl {
+				frame_data_len[0] += d.chunks[i].data.len
+			}
 		}
 	}
 	for i in 0 .. d.num_frames {
@@ -816,7 +837,7 @@ fn (mut d PngDecoder) parse_animation() ! {
 			if current_frame_idx < 0 {
 				return error('fdAT chunk before fcTL')
 			}
-			if seen == 1 {
+			if seen == 1 && !d.default_image_separate {
 				return error('fdAT is not valid for the first APNG frame')
 			}
 			if !idat_seen {
@@ -827,9 +848,6 @@ fn (mut d PngDecoder) parse_animation() ! {
 			fpos[current_frame_idx] = p + payload.len
 			fdat_seen = true
 		} else if c.ctype == chunk_idat {
-			if seen == 0 {
-				return error('IDAT before fcTL in APNG')
-			}
 			if fdat_seen {
 				return error('IDAT after fdAT in APNG')
 			}
@@ -837,9 +855,15 @@ fn (mut d PngDecoder) parse_animation() ! {
 				return error('IDAT after second fcTL in APNG')
 			}
 			idat_seen = true
-			p := fpos[0]
-			copy(mut d.frames[0].data[p..p + c.data.len], c.data)
-			fpos[0] = p + c.data.len
+			if seen == 0 {
+				// Default image before the first fcTL: not part of the
+				// animation; d.idat holds it for the static decode.
+				d.default_image_separate = true
+			} else {
+				p := fpos[0]
+				copy(mut d.frames[0].data[p..p + c.data.len], c.data)
+				fpos[0] = p + c.data.len
+			}
 		}
 	}
 
@@ -853,7 +877,8 @@ fn (mut d PngDecoder) parse_animation() ! {
 	if first.data.len == 0 {
 		return error('First APNG frame missing IDAT data')
 	}
-	if first.width != d.width || first.height != d.height || first.x_offset != 0 || first.y_offset != 0 {
+	if !d.default_image_separate
+		&& (first.width != d.width || first.height != d.height || first.x_offset != 0 || first.y_offset != 0) {
 		return error('First APNG frame must cover the full canvas')
 	}
 	for fi in 1 .. d.frames.len {
@@ -1052,6 +1077,9 @@ fn (mut r InfBitReader) read_bits(n int) !u32 {
 
 @[inline]
 fn (mut r InfBitReader) align_byte() {
+	// huff_decode may have buffered whole bytes that belong to what follows;
+	// rewind them so the next read starts at the right byte.
+	r.pos -= r.nbits >> 3
 	r.bits = 0
 	r.nbits = 0
 }
@@ -1958,10 +1986,9 @@ fn (mut d PngDecoder) decode_animation(apply_cc bool, target_gamma f64) ![]commo
 		}
 		img := native_to_image(display, d.width, d.height, ms)
 		unsafe { display.free() }
-		mut delay := 0
-		if frame.delay_den != 0 {
-			delay = int(round_half_even(f64(frame.delay_num) * 1000.0 / f64(frame.delay_den)))
-		}
+		// A delay_den of 0 means delay_num is in hundredths of a second.
+		den := if frame.delay_den != 0 { frame.delay_den } else { 100 }
+		delay := int(round_half_even(f64(frame.delay_num) * 1000.0 / f64(den)))
 		out[i] = common.Frame{
 			image:    img
 			delay_ms: delay
@@ -2015,6 +2042,22 @@ fn (mut d PngDecoder) cleanup() {
 // frame for an APNG), freeing any extra frames it produced.
 fn (mut d PngDecoder) decode_first(apply_cc bool, target_gamma f64) !common.Image {
 	d.init_arena()!
+	if !d.animation || d.default_image_separate {
+		// A static image, or an APNG whose default image is not part of
+		// the animation: show the default image.
+		ms := d.max_sample()
+		mut display := d.decode_static_rgba()!
+		mut display_heap := false
+		if apply_cc {
+			display = d.apply_color_correction(display, target_gamma)!
+			display_heap = true
+		}
+		img := native_to_image(display, d.width, d.height, ms)
+		if display_heap {
+			unsafe { display.free() }
+		}
+		return img
+	}
 	mut frames := d.decode_animation(apply_cc, target_gamma)!
 	if frames.len == 0 {
 		return error('decode produced no frames')

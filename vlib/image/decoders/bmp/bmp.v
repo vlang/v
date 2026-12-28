@@ -316,8 +316,9 @@ fn (mut d BmpDecoder) parse_dib_header() !void {
 	dib_start := d.pos
 	d.dib_header_size = int(d.read_u32()!)
 	if d.dib_header_size == bmp_core_header_size {
-		d.width = d.read_i16()!
-		d.height = d.read_i16()!
+		// bcWidth and bcHeight are unsigned 16-bit numbers.
+		d.width = int(d.read_u16()!)
+		d.height = int(d.read_u16()!)
 		d.planes = int(d.read_u16()!)
 		d.bit_count = int(d.read_u16()!)
 		d.compression = bi_rgb
@@ -363,6 +364,21 @@ fn (mut d BmpDecoder) parse_dib_header() !void {
 		return error('BMP DIB header fields exceed declared header size')
 	}
 	d.pos = dib_end
+	if d.dib_header_size == bmp_info_header_size && d.compression == bi_bitfields {
+		// BI_BITFIELDS with a 40-byte header stores the three masks
+		// right after the header.
+		d.red_mask = d.read_u32()!
+		d.green_mask = d.read_u32()!
+		d.blue_mask = d.read_u32()!
+	}
+	if d.compression != bi_bitfields {
+		// The mask fields of the longer headers are only valid for
+		// BI_BITFIELDS and must be ignored otherwise.
+		d.red_mask = 0
+		d.green_mask = 0
+		d.blue_mask = 0
+		d.alpha_mask = 0
+	}
 	d.top_down = d.height < 0
 	if d.height < 0 {
 		d.height = -d.height
@@ -630,8 +646,10 @@ fn (mut d BmpDecoder) decode_rle(bits int) ![]u8 {
 			if pos + 1 >= data.len {
 				return error('Truncated BMP RLE delta')
 			}
-			dx := int(i8(data[pos]))
-			dy := int(i8(data[pos + 1]))
+			// The delta bytes are unsigned: the position can only move
+			// right and towards the following rows.
+			dx := int(data[pos])
+			dy := int(data[pos + 1])
 			pos += 2
 			x += dx
 			y += dy
@@ -682,9 +700,11 @@ fn (mut d BmpDecoder) decode_rle(bits int) ![]u8 {
 		sy := if !d.top_down { d.height - 1 - oy } else { oy }
 		base := sy * d.width
 		for xx in 0 .. d.width {
-			idx := rows[base + xx]
+			mut idx := rows[base + xx]
 			if idx < 0 {
-				return error('BMP RLE data did not fill the image')
+				// Pixels left out by a delta, an early end of line or an
+				// early end of bitmap get palette entry 0.
+				idx = 0
 			}
 			if idx * 4 >= d.palette.len {
 				return error('BMP RLE palette index out of range')

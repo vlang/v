@@ -2414,6 +2414,13 @@ fn upsample_plane(plane []i16, src_w int, src_h int, mut result []i16, dst_w int
 					cp[c] = i16(3 * int(plane[cy * src_w + c]) + int(plane[adj * src_w + c]))
 				}
 				base := y * dst_w
+				if src_w == 1 {
+					// Only one source column: replicate it to both outputs.
+					v := i16(upsample_2x2_left(int(cp[0]), 0, true))
+					rp[base] = v
+					rp[base + 1] = v
+					continue
+				}
 				rp[base] = i16(upsample_2x2_left(int(cp[0]), 0, true))
 				rp[base + 1] = i16(upsample_2x2_right(int(cp[0]), int(cp[1]), false))
 				for c in 1 .. src_w - 1 {
@@ -2428,6 +2435,12 @@ fn upsample_plane(plane []i16, src_w int, src_h int, mut result []i16, dst_w int
 		} else if scale_x == 2 && scale_y == 1 {
 			for y in 0 .. src_h {
 				base := y * dst_w
+				if src_w == 1 {
+					// Only one source column: replicate it to both outputs.
+					rp[base] = plane[y * src_w]
+					rp[base + 1] = plane[y * src_w]
+					continue
+				}
 				rp[base] = plane[y * src_w]
 				rp[base + 1] = i16((int(plane[y * src_w]) * 3 + int(plane[y * src_w + 1]) + 2) >> 2)
 				for c in 1 .. src_w - 1 {
@@ -2758,6 +2771,76 @@ fn ycbcr_worker_fused(d &JpegDecoder, p32 &u32, yp &i16, cb &i16, cr &i16, lp &u
 	stdatomic.add_u64(cnt, 1)
 }
 
+// rgb_rows writes output rows [y0, y1) of the 3-component RGB path, copying
+// the three planes directly without YCbCr conversion.
+fn rgb_rows(d &JpegDecoder, p32 &u32, p0 &i16, p1 &i16, p2 &i16, lp &u8, w0 int,
+	w1 int, w2 int, out_w int, ms int, y0 int, y1 int) {
+	_ = d
+	unsafe {
+		for y in y0 .. y1 {
+			for x in 0 .. out_w {
+				mut r := int(p0[y * w0 + x])
+				mut g := int(p1[y * w1 + x])
+				mut b := int(p2[y * w2 + x])
+				if r < 0 {
+					r = 0
+				} else if r > ms {
+					r = ms
+				}
+				if g < 0 {
+					g = 0
+				} else if g > ms {
+					g = ms
+				}
+				if b < 0 {
+					b = 0
+				} else if b > ms {
+					b = ms
+				}
+				p32[y * out_w + x] = u32(lp[r]) | (u32(lp[g]) << 8) | (u32(lp[b]) << 16) |
+					0xFF000000
+			}
+		}
+	}
+}
+
+// rgb_worker is the spawned form of rgb_rows.
+fn rgb_worker(d &JpegDecoder, p32 &u32, p0 &i16, p1 &i16, p2 &i16, lp &u8, w0 int,
+	w1 int, w2 int, out_w int, ms int, y0 int, y1 int, cnt &u64) {
+	rgb_rows(d, p32, p0, p1, p2, lp, w0, w1, w2, out_w, ms, y0, y1)
+	stdatomic.add_u64(cnt, 1)
+}
+
+// upsample_first_plane scales plane 0 to full resolution when its sampling
+// factors are below the maximum, returning the (possibly new) plane and its
+// dimensions. Sampling factors are relative to the largest, which need not
+// belong to the first component.
+fn (mut d JpegDecoder) upsample_first_plane(plane []i16, comp Component, max_h int,
+	max_v int) !([]i16, int, int) {
+	hf := max_h / comp.h_samp
+	vf := max_v / comp.v_samp
+	if hf == 1 && vf == 1 {
+		return plane, d.width, d.height
+	}
+	src_w := (d.width * comp.h_samp + max_h - 1) / max_h
+	src_h := (d.height * comp.v_samp + max_v - 1) / max_v
+	mut up := d.arena.alloc_i16(src_w * hf * (src_h * vf))!
+	mut cs := d.arena.alloc_i16(src_w)!
+	upsample_plane(plane, src_w, src_h, mut up, src_w * hf, src_h * vf, hf, vf,
+		mut cs)
+	return up, src_w * hf, src_h * vf
+}
+
+// is_rgb_components reports whether a 3-component image carries RGB samples:
+// an Adobe APP14 transform of 0, or component IDs R, G, B.
+fn is_rgb_components(comps []Component, adobe_transform int) bool {
+	if adobe_transform == 0 {
+		return true
+	}
+	return comps.len == 3 && comps[0].id == `R` && comps[1].id == `G`
+		&& comps[2].id == `B`
+}
+
 // ============================================================================
 // RENDER
 // ============================================================================
@@ -2869,8 +2952,8 @@ fn (mut d JpegDecoder) render() !common.Image {
 	if d.ch_count == 4 {
 		mut cmyk_planes := [4][]i16{}
 		mut cmyk_widths := [4]int{}
-		cmyk_planes[0] = planes[0]
-		cmyk_widths[0] = dims[0]
+		cmyk_planes[0], cmyk_widths[0], _ = d.upsample_first_plane(planes[0], comps[0],
+			max_h, max_v)!
 		for i in 1 .. 4 {
 			hf := max_h / comps[i].h_samp
 			vf := max_v / comps[i].v_samp
@@ -2903,6 +2986,49 @@ fn (mut d JpegDecoder) render() !common.Image {
 		} else {
 			cmyk_rows(dptr, p32, cmyk_ptrs[0], cmyk_ptrs[1], cmyk_ptrs[2], cmyk_ptrs[3],
 				cmyk_widths[0], cmyk_widths[1], cmyk_widths[2], cmyk_widths[3], out_w, 0, out_h)
+		}
+		return common.Image{ width: out_w, height: out_h, rgba: rgba }
+	}
+	// The first component may be undersampled relative to the others;
+	// scale it up before any path that reads it at full resolution.
+	planes[0], dims[0], dims[1] = d.upsample_first_plane(planes[0], comps[0],
+		max_h, max_v)!
+	if is_rgb_components(comps, d.adobe_transform) {
+		// RGB: upsample the other two planes and copy directly.
+		mut rgb_planes := [3][]i16{}
+		mut rgb_widths := [3]int{}
+		rgb_planes[0] = planes[0]
+		rgb_widths[0] = dims[0]
+		for i in 1 .. 3 {
+			hf := max_h / comps[i].h_samp
+			vf := max_v / comps[i].v_samp
+			mut up := d.arena.alloc_i16(dims[2 * i] * hf * (dims[2 * i + 1] * vf))!
+			mut cs := d.arena.alloc_i16(dims[2 * i])!
+			upsample_plane(planes[i], dims[2 * i], dims[2 * i + 1], mut up,
+				dims[2 * i] * hf, dims[2 * i + 1] * vf, hf, vf, mut cs)
+			rgb_planes[i] = up
+			rgb_widths[i] = dims[2 * i] * hf
+		}
+		rp0 := unsafe { &rgb_planes[0][0] }
+		rp1 := unsafe { &rgb_planes[1][0] }
+		rp2 := unsafe { &rgb_planes[2][0] }
+		lp := unsafe { &lut[0] }
+		if nthreads > 1 {
+			done := new_barrier_counter()
+			mut tasks := 0
+			for k in 0 .. nthreads {
+				y0, y1 := band_range(out_h, k, nthreads)
+				if y1 > y0 {
+					spawn rgb_worker(dptr, p32, rp0, rp1, rp2, lp, rgb_widths[0],
+						rgb_widths[1], rgb_widths[2], out_w, ms, y0, y1, done)
+					tasks++
+				}
+			}
+			barrier_wait(done, u64(tasks))
+			free_barrier_counter(done)
+		} else {
+			rgb_rows(dptr, p32, rp0, rp1, rp2, lp, rgb_widths[0], rgb_widths[1],
+				rgb_widths[2], out_w, ms, 0, out_h)
 		}
 		return common.Image{ width: out_w, height: out_h, rgba: rgba }
 	}
