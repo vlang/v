@@ -368,23 +368,50 @@ fn test_generic_inferred_anonymous_struct_is_materialized_after_specialization()
 	assert out.split_into_lines() == ['41', 'ok']
 }
 
-// A non-capturing fn literal passed to an imported generic must remain a cgen root.
-// The large-project failure called this as `__anon_fn_0` without emitting its body.
-fn test_imported_generic_keeps_non_capturing_fn_literal() {
-	out := selfhost_regression_run('generic_fn_literal_root', 'import arrays
+// Use distinct element types so each callback requires its own find_first specialization.
+const imported_generic_program = 'import arrays
 
 struct Table {
 	name string
 }
 
-fn main() {
+fn concrete_callback() {
 	tables := [Table{name: "users"}, Table{name: "posts"}]
 	result := arrays.find_first(tables, fn (table Table) bool {
 		return table.name == "posts"
 	}) or { panic("missing") }
 	println(result.name)
 }
-')
+
+struct View {
+	name string
+}
+
+fn generic_callback() {
+	views := [View{name: "users"}, View{name: "posts"}]
+	result := arrays.find_first(views, fn [T](view T) bool {
+		return view.name == "posts"
+	}) or { panic("missing") }
+	println(result.name)
+}
+
+fn main() {
+	match arguments()[1] {
+		"concrete_callback" { concrete_callback() }
+		"generic_callback" { generic_callback() }
+		else { panic("unknown imported generic case") }
+	}
+}
+'
+
+fn run_imported_generic_case(name string) string {
+	return run_selfhost_regression_case('imported_generic', imported_generic_program, name)
+}
+
+// A non-capturing fn literal passed to an imported generic must remain a cgen root.
+// The large-project failure called this as `__anon_fn_0` without emitting its body.
+fn test_imported_generic_keeps_non_capturing_fn_literal() {
+	out := run_imported_generic_case('concrete_callback')
 	assert out == 'posts'
 }
 
@@ -392,20 +419,7 @@ fn main() {
 // while its parameter types still need contextual specialization. Lift the
 // concrete callback, not the unresolved template name left on the call.
 fn test_imported_generic_specializes_generic_fn_literal() {
-	out := selfhost_regression_run('generic_generic_fn_literal_root', 'import arrays
-
-struct Table {
-	name string
-}
-
-fn main() {
-	tables := [Table{name: "users"}, Table{name: "posts"}]
-	result := arrays.find_first(tables, fn [T](table T) bool {
-		return table.name == "posts"
-	}) or { panic("missing") }
-	println(result.name)
-}
-')
+	out := run_imported_generic_case('generic_callback')
 	assert out == 'posts'
 }
 
