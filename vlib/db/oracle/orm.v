@@ -121,8 +121,8 @@ fn create_statements(table orm.Table, fields []orm.TableField, sequence string) 
 	if sequence != '' {
 		for f in fields {
 			if field_is_serial(f) {
-				needle := '"${f.name}" NUMBER'
-				replacement := '"${f.name}" NUMBER DEFAULT "${sequence}".NEXTVAL'
+				needle := '"${field_sql_name(f)}" NUMBER'
+				replacement := '${needle} DEFAULT "${sequence}".NEXTVAL'
 				query = query.replace(needle, replacement)
 				break
 			}
@@ -210,6 +210,20 @@ fn oracle_select_query(config orm.SelectConfig, where orm.QueryData) string {
 		}
 	}
 	return '${base} FETCH FIRST ${rest} ROWS ONLY'
+}
+
+fn field_sql_name(field orm.TableField) string {
+	for attr in field.attrs {
+		if attr.name == 'sql' && attr.has_arg && attr.kind == .string {
+			out := attr.arg.trim_space()
+			if out.len >= 2 && ((out.starts_with("'") && out.ends_with("'"))
+				|| (out.starts_with('"') && out.ends_with('"'))) {
+				return out[1..out.len - 1].trim_space()
+			}
+			return out
+		}
+	}
+	return field.name
 }
 
 fn field_is_serial(f orm.TableField) bool {

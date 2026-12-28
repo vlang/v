@@ -191,3 +191,18 @@ fn test_create_statements_keep_quoted_semicolons() {
 		'CREATE TABLE "notes" ("id" NUMBER DEFAULT "notes_id_SEQ".NEXTVAL NOT NULL, "a;b" VARCHAR2(4000) NOT NULL, PRIMARY KEY("id"))',
 	]
 }
+
+fn test_serial_default_uses_sql_column_name() {
+	mut conn := Connection{ record_calls: true }
+	conn.create(orm.Table{ name: 'users' }, [
+		orm.TableField{
+			name:  'id'
+			typ:   orm.serial
+			attrs: [
+				VAttribute{ name: 'sql', has_arg: true, arg: 'user_id', kind: .string },
+				VAttribute{ name: 'primary' },
+			]
+		},
+	])!
+	assert conn.calls[1].query.contains('"user_id" NUMBER DEFAULT "users_id_SEQ".NEXTVAL'), conn.calls[1].query
+}

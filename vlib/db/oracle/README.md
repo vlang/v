@@ -113,6 +113,8 @@ Identifiers are quoted with `"`. Types map to `NUMBER` for integers,
 `NUMBER` for floats, and `VARCHAR2(4000)` for strings. A `serial` field gets a
 named sequence (`<table>_<field>_SEQ`) used as the column default, and
 `last_id()` reads that sequence's `CURRVAL`.
+A custom SQL column name changes where the default is applied. The sequence name still uses
+the V field name.
 
 ## Limitations
 
