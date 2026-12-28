@@ -706,11 +706,11 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mu
 			// The first element was evaluated; the others are forgotten too.
 			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 			g.escape_value(value, state)
-			if local != '' && value.typ == .record && value.interface_name == '' {
+			if value.typ == .record && value.interface_name == '' {
 				// The element type survives even when writes or the size limit
 				// prevent us from saving the fields. Evaluate each element once.
 				element := g.record_literal_element(node)
-				capture := children.len <= max_copied_elements
+				capture := local != '' && children.len <= max_copied_elements
 					&& !g.record_carries_pointers(value.record_name, 0)
 					&& g.stable_record_elements(children, before, state)
 				if capture { values << value }

@@ -404,11 +404,15 @@ fn (g &Generator) mutable_array(owner &flat.Node, state State) !Value {
 
 // The C backend saves the index before the right-hand call for these
 // built-in stores. Fixed arrays can evaluate the call first.
-fn (array Value) saves_store_index(op flat.Op) bool {
+fn (g &Generator) saves_store_index(array Value, op flat.Op) bool {
 	if array.fixed_length >= 0 || array.alias_name != '' { return false }
 	if array.element_type == .opaque {
-		// A string array retains its type even though its contents are unknown.
-		return op in [.assign, .plus_assign] && container_text(array.type_name) == '[]string'
+		// String and struct arrays retain their type even when their contents are unknown.
+		name := container_text(array.type_name)
+		if name == '[]string' { return op in [.assign, .plus_assign] }
+		if op != .assign || !name.starts_with('[]') { return false }
+		element := element_type_name(array.type_name)
+		return element in g.structs && element !in g.interfaces
 	}
 	if op == .assign { return true }
 	if array.element_type.is_float() {
@@ -669,7 +673,7 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 	rhs_id := g.a.child(node, 1)
 	active := g.can_change(rhs_id)
 	split := g.can_change(g.a.child(lhs, 1))
-	saved_index := active && !split && array.saves_store_index(node.op)
+	saved_index := active && !split && g.saves_store_index(array, node.op)
 		&& g.simple_array_call(g.a.node(rhs_id), state) != none
 		&& !g.array_overrides_method('[]=')
 	begin := g.order_mark(active && !saved_index, state)
