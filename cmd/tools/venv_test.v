@@ -51,7 +51,7 @@ fn test_env_json_values_match_the_single_setting_output() {
 	all := os.exec([@VEXE, ...env_args, '--json'])
 	assert all.exit_code == 0, all.output
 	reported := json2.decode[map[string]string](all.output) or { panic(err) }
-	for name in ['VROOT', 'VMODULES', 'VTMP', 'VOS', 'VARCH'] {
+	for name in ['VROOT', 'VMODULES', 'VTMP', 'VOS', 'VARCH', 'CC'] {
 		one := os.exec([@VEXE, ...env_args, '${name}'])
 		assert one.exit_code == 0, one.output
 		value := one.output.trim_space()
@@ -65,6 +65,21 @@ fn test_env_json_values_match_the_single_setting_output() {
 			assert !one.output.contains('"')
 		}
 	}
+}
+
+fn test_env_cc_default_and_override() {
+	previous := os.getenv_opt('CC')
+	defer {
+		if old := previous { os.setenv('CC', old, true) } else { os.unsetenv('CC') }
+	}
+	os.unsetenv('CC')
+	default_cc := os.exec([@VEXE, ...env_args, 'CC'])
+	assert default_cc.exit_code == 0, default_cc.output
+	assert default_cc.output.trim_space() == 'cc'
+	os.setenv('CC', 'custom-cc', true)
+	override_cc := os.exec([@VEXE, ...env_args, 'CC'])
+	assert override_cc.exit_code == 0, override_cc.output
+	assert override_cc.output.trim_space() == 'custom-cc'
 }
 
 fn cached_venv_executable(output string) ?string {
