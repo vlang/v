@@ -571,7 +571,7 @@ fn (mut d PngDecoder) parse_plte(data []u8) ! {
 	if data.len % 3 != 0 {
 		return error('PLTE chunk length must be a multiple of 3')
 	}
-	if data.len < 6 || data.len > 768 {
+	if data.len < 3 || data.len > 768 {
 		return error('PLTE chunk has invalid size: ${data.len}')
 	}
 	d.palette = data.clone()
