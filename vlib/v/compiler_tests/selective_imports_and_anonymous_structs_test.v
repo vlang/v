@@ -906,24 +906,6 @@ fn main() {
 // `v quest`.
 const vexe = @VEXE
 
-// compiles reports whether `main_source` builds against a local module holding
-// `mod_source`, returning the compiler output so a failure names the error rather
-// than just the exit code.
-fn compiles(name string, mod_source string, main_source string) (bool, string) {
-	dir := os.join_path(os.vtmp_dir(), 'v_anon_struct_${name}_${os.getpid()}')
-	os.rmdir_all(dir) or {}
-	os.mkdir_all(os.join_path(dir, 'holder')) or { panic(err) }
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	os.write_file(os.join_path(dir, 'holder', 'holder.v'), mod_source) or { panic(err) }
-	src := os.join_path(dir, 'm.v')
-	os.write_file(src, main_source) or { panic(err) }
-	out := os.join_path(dir, 'm.exe')
-	res := os.exec([vexe, '-o', '${out}', '${src}'])
-	return res.exit_code == 0, res.output
-}
-
 // naming_generated_types_is_rejected builds `mod_source` once to read back the names
 // the compiler made up for its anonymous fields, then tries to name each of them from
 // another module. Both steps share one directory because the generated names encode
@@ -1066,41 +1048,106 @@ fn test_anonymous_struct_field_of_a_public_struct_is_initializable() {
 	check_anonymous_struct_case('field', 'true')
 }
 
-// The exemption is for anonymous structs only: a named struct without `pub` stays
-// private to the module that declares it.
-fn test_a_named_private_struct_is_still_rejected() {
-	ok, output := compiles('private', holder_module, 'module main
+// Compile on first use and keep the diagnostics alongside this suite's fixtures.
+fn anonymous_struct_rejections() string {
+	dir := os.join_path(anonymous_struct_dir, 'rejections')
+	log := os.join_path(dir, 'errors.txt')
+	if output := os.read_file(log) {
+		return output
+	}
+	selective_import_write_file(dir, 'holder/holder.v', holder_module + '
+pub fn consume(s AnonStruct_Secret) int {
+	return s.x
+}
+
+pub struct Settings {
+pub:
+	cfg struct {
+		secret int
+	pub:
+		on bool
+	}
+}
+')
+	selective_import_write_file(dir, 'hidden.v', 'module main
 
 import holder
 
-fn main() {
+fn case_hidden() {
 	h := holder.Hidden{
 		x: 1
 	}
 	println(h.x)
 }
 ')
-	assert !ok, 'a private struct of another module was accepted'
-	assert output.contains('declared as private to module `holder`'), output
-}
-
-// The exemption belongs to declarations the compiler synthesized, not to a name
-// that looks like one. Nothing stops a module from declaring `AnonStruct_Secret`
-// itself, and such a declaration is as private as it was written.
-fn test_a_private_struct_named_like_a_synthesized_one_is_still_rejected() {
-	ok, output := compiles('named_like_anon', holder_module, 'module main
+	selective_import_write_file(dir, 'named_like_anon.v', 'module main
 
 import holder
 
-fn main() {
+fn case_named_like_anon() {
 	s := holder.AnonStruct_Secret{
 		x: 1
 	}
 	println(s.x)
 }
 ')
-	assert !ok, 'a private struct of another module was accepted'
-	assert output.contains('declared as private to module `holder`'), output
+	selective_import_write_file(dir, 'adopt_private.v', 'module main
+
+import holder
+
+fn case_adopt_private() {
+	println(holder.consume(struct {
+		x: 42
+	}))
+}
+')
+	selective_import_write_file(dir, 'private_anon_field.v', 'module main
+
+import holder
+
+fn case_private_anon_field() {
+	v := holder.Settings{
+		cfg: struct {
+			secret: 42
+			on: true
+		}
+	}
+	println(v.cfg.on)
+}
+')
+	selective_import_write_file(dir, 'main.v', 'module main
+
+fn main() {
+	case_hidden()
+	case_named_like_anon()
+	case_adopt_private()
+	case_private_anon_field()
+}
+')
+	res := os.exec([vexe, '-nocolor', '-o', os.join_path(dir, 'm.exe'), dir])
+	assert res.exit_code == 1, res.output
+	os.write_file(log, res.output) or { panic(err) }
+	return res.output
+}
+
+// Both the direct use and the literal passed to consume mention holder.AnonStruct_Secret.
+fn assert_anonymous_struct_rejected(location string, message string) {
+	output := anonymous_struct_rejections()
+	errors := output.split_into_lines().filter(it.contains('${location}: error: '))
+	assert errors.any(it.contains(message)), '${location}: expected ${message} in\n${output}'
+}
+
+// The exemption is for anonymous structs only: a named struct without `pub` stays
+// private to the module that declares it.
+fn test_a_named_private_struct_is_still_rejected() {
+	assert_anonymous_struct_rejected('hidden.v:6:7', 'declared as private to module `holder`')
+}
+
+// The exemption belongs to declarations the compiler synthesized, not to a name
+// that looks like one. Nothing stops a module from declaring `AnonStruct_Secret`
+// itself, and such a declaration is as private as it was written.
+fn test_a_private_struct_named_like_a_synthesized_one_is_still_rejected() {
+	assert_anonymous_struct_rejected('named_like_anon.v:6:7', 'declared as private to module `holder`')
 }
 
 // The exemption belongs to the literal, not to the declaration. Publishing the
@@ -1153,29 +1200,7 @@ fn main() {
 // have named - and the privacy check was then skipped because the literal's own
 // generated name is a contextual one.
 fn test_a_literal_cannot_stand_in_for_a_private_type_named_like_a_synthesized_one() {
-	ok, output := compiles('adopt_private', 'module holder
-
-// Named the way the compiler names what it synthesizes, but an ordinary private type.
-struct AnonStruct_Secret {
-pub mut:
-	x int
-}
-
-pub fn consume(s AnonStruct_Secret) int {
-	return s.x
-}
-', 'module main
-
-import holder
-
-fn main() {
-	println(holder.consume(struct {
-		x: 42
-	}))
-}
-')
-	assert !ok, "a literal stood in for another module's private type"
-	assert output.contains('holder.AnonStruct_Secret'), output
+	assert_anonymous_struct_rejected('adopt_private.v:6:25', 'holder.AnonStruct_Secret')
 }
 
 // The genuine case still has to work: a parameter whose type really is an anonymous
@@ -1189,30 +1214,5 @@ fn test_anonymous_parameter_fields_are_available_among_other_parameters() {
 }
 
 fn test_a_literal_still_cannot_set_a_private_anonymous_struct_field() {
-	ok, output := compiles('private_anon_field', 'module holder
-
-pub struct Visible {
-pub:
-	cfg struct {
-		secret int
-	pub:
-		on bool
-	}
-}
-', 'module main
-
-import holder
-
-fn main() {
-	v := holder.Visible{
-		cfg: struct {
-			secret: 42
-			on: true
-		}
-	}
-	println(v.cfg.on)
-}
-')
-	assert !ok, 'a private anonymous field of another module was accepted'
-	assert output.contains('cannot access private field `secret` of an anonymous struct'), output
+	assert_anonymous_struct_rejected('private_anon_field.v:8:4', 'cannot access private field `secret` of an anonymous struct')
 }
