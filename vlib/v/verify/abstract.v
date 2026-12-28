@@ -2030,10 +2030,7 @@ fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state 
 
 fn (g &Generator) array_method_target(element string, method string) ?string {
 	if method !in ['first', 'last'] || element !in builtin_type_names {
-		layout := g.receiver_owner(element, '')
-		if element.starts_with('&') || layout !in g.structs || layout in g.interfaces {
-			return none
-		}
+		if !g.is_struct_array_element(element) { return none }
 	}
 	mut target := ''
 	for name, signature in g.signatures {
