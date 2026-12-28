@@ -193,8 +193,8 @@ fn test_module_qualified_call_with_branch_argument() {
 }
 
 // Keep the @LOCATION check on line 10 of the generated source.
-const static_method_source_path = (selfhost_regression_bin('static_method') + '.v').replace('\\', '\\\\')
-const static_method_program = 'struct Cache__static__State {}
+const local_source_path = (selfhost_regression_bin('local') + '.v').replace('\\', '\\\\')
+const static_method_cases = 'struct Cache__static__State {}
 
 fn Cache__static__State.report__static__now() {
 	\$if @FN != \'report__static__now\' {
@@ -203,7 +203,7 @@ fn Cache__static__State.report__static__now() {
 	\$if @METHOD != \'Cache__static__State.report__static__now\' {
 		\$compile_error(\'incorrect @METHOD\')
 	}
-	\$if @LOCATION != \'${static_method_source_path}:10, main.Cache__static__State.report__static__now (static)\' {
+	\$if @LOCATION != \'${local_source_path}:10, main.Cache__static__State.report__static__now (static)\' {
 		\$compile_error(\'incorrect @LOCATION\')
 	}
 	println(@FN)
@@ -286,30 +286,16 @@ fn Box.new[T](value T) Box[T] {
 
 fn generic_static_assoc_declaration() {
 	explicit := Box.new[int](41)
-	inferred := Box.new("ok")
+	inferred_box := Box.new("ok")
 	println(explicit.value + 1)
-	println(inferred.value)
-}
-
-fn main() {
-	match arguments()[1] {
-		"static_instance_same_name" { static_instance_same_name() }
-		"generic_static_assoc_call" { generic_static_assoc_call() }
-		"generic_static_assoc_declaration" { generic_static_assoc_declaration() }
-		"static_method_pseudo_vars" { Cache__static__State.report__static__now() }
-		else { panic("unknown static method case") }
-	}
+	println(inferred_box.value)
 }
 '
-
-fn run_static_method_case(name string) string {
-	return run_selfhost_regression_case('static_method', static_method_program, name)
-}
 
 // A static associated function and an instance method may intentionally share
 // their source-level name. Their internal symbols and ABIs must remain distinct.
 fn test_static_and_instance_method_with_same_name() {
-	out := run_static_method_case('static_instance_same_name')
+	out := run_local_case('static_instance_same_name')
 	assert out.split_into_lines() == ['static:7:edit', 'static:9:new', 'ordinary', 'reversible',
 		'ordinary-int']
 }
@@ -317,17 +303,17 @@ fn test_static_and_instance_method_with_same_name() {
 // A static call through a generic type parameter is resolved only after the
 // generic body is cloned. Retarget it to the concrete encoded declaration.
 fn test_generic_static_assoc_call_retargets_encoded_declaration() {
-	out := run_static_method_case('generic_static_assoc_call')
+	out := run_local_case('generic_static_assoc_call')
 	assert out == 'parsed'
 }
 
 fn test_generic_static_assoc_declaration_uses_encoded_lookup_key() {
-	out := run_static_method_case('generic_static_assoc_declaration')
+	out := run_local_case('generic_static_assoc_declaration')
 	assert out.split_into_lines() == ['42', 'ok']
 }
 
 fn test_static_method_pseudo_variables_use_source_name() {
-	out := run_static_method_case('static_method_pseudo_vars')
+	out := run_local_case('static_method_pseudo_vars')
 	lines := out.split_into_lines()
 	assert lines[0] == 'report__static__now'
 	assert lines[1] == 'Cache__static__State.report__static__now'
@@ -335,7 +321,7 @@ fn test_static_method_pseudo_variables_use_source_name() {
 }
 
 // Use distinct field names so declared types cannot satisfy the inference checks.
-const anonymous_struct_program = 'fn produce_string() string {
+const anonymous_struct_cases = 'fn produce_string() string {
 	return "contextual"
 }
 
@@ -377,32 +363,19 @@ fn generic_inferred() {
 	println(wrap(41))
 	println(wrap("ok"))
 }
-
-fn main() {
-	match arguments()[1] {
-		"contextual" { contextual() }
-		"inferred" { inferred() }
-		"generic_inferred" { generic_inferred() }
-		else { panic("unknown anonymous struct case") }
-	}
-}
 '
-
-fn run_anonymous_struct_case(name string) string {
-	return run_selfhost_regression_case('anonymous_struct', anonymous_struct_program, name)
-}
 
 // An unresolved literal field shape may be shared by several declared anonymous
 // structs. Keep the exact type selected from the call parameter context.
 fn test_contextual_anonymous_struct_call_field_keeps_declared_type() {
-	out := run_anonymous_struct_case('contextual')
+	out := run_local_case('contextual')
 	assert out == 'contextual'
 }
 
 // Literals whose call-valued fields resolve to the same semantic shape must
 // share a concrete anonymous type when an enclosing expression unifies them.
 fn test_inferred_anonymous_struct_call_fields_reuse_semantic_shape() {
-	out := run_anonymous_struct_case('inferred')
+	out := run_local_case('inferred')
 	assert out == '2'
 }
 
@@ -410,7 +383,7 @@ fn test_inferred_anonymous_struct_call_fields_reuse_semantic_shape() {
 // transformed. Revisit the literal after monomorphization gives the cloned
 // call a concrete result type.
 fn test_generic_inferred_anonymous_struct_is_materialized_after_specialization() {
-	out := run_anonymous_struct_case('generic_inferred')
+	out := run_local_case('generic_inferred')
 	assert out.split_into_lines() == ['41', 'ok']
 }
 
@@ -469,7 +442,7 @@ fn test_imported_generic_specializes_generic_fn_literal() {
 	assert out == 'posts'
 }
 
-const reference_program = 'struct Data {
+const reference_cases = 'struct Data {
 	value int
 }
 
@@ -565,41 +538,54 @@ fn for_in_map_reference() {
 	println(counts["a"])
 	println(counts["b"])
 }
+'
 
+// Share a build across cases without imports. The static methods come first
+// so the source line used by @LOCATION stays fixed.
+const local_program = '${static_method_cases}
+${anonymous_struct_cases}
+${reference_cases}
 fn main() {
 	match arguments()[1] {
+		"static_instance_same_name" { static_instance_same_name() }
+		"generic_static_assoc_call" { generic_static_assoc_call() }
+		"generic_static_assoc_declaration" { generic_static_assoc_declaration() }
+		"static_method_pseudo_vars" { Cache__static__State.report__static__now() }
+		"contextual" { contextual() }
+		"inferred" { inferred() }
+		"generic_inferred" { generic_inferred() }
 		"generic_literal" { generic_literal() }
 		"aliased_literal" { aliased_literal() }
 		"aliased_parameters" { aliased_parameters() }
 		"for_in_map_reference" { for_in_map_reference() }
-		else { panic("unknown reference case") }
+		else { panic("unknown local case") }
 	}
 }
 '
 
-fn run_reference_case(name string) string {
-	return run_selfhost_regression_case('reference', reference_program, name)
+fn run_local_case(name string) string {
+	return run_selfhost_regression_case('local', local_program, name)
 }
 
 // A generic fn literal with explicit reference parameters keeps pointer identity after its
 // parameters are specialized to the concrete callback signature. Only inferred pipe-lambda
 // pointer parameters use auto-dereferenced value equality.
 fn test_generic_fn_literal_reference_params_keep_identity() {
-	out := run_reference_case('generic_literal')
+	out := run_local_case('generic_literal')
 	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
 }
 
 // Resolve every hop in a function literal parameter alias before deciding whether the parameter
 // has explicit reference semantics.
 fn test_fn_literal_chained_pointer_alias_params_keep_identity() {
-	out := run_reference_case('aliased_literal')
+	out := run_local_case('aliased_literal')
 	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
 }
 
 // Regular function parameters need the same complete alias resolution as lifted literals before
 // deciding whether equality has explicit reference semantics.
 fn test_regular_param_chained_pointer_aliases_keep_identity() {
-	out := run_reference_case('aliased_parameters')
+	out := run_local_case('aliased_parameters')
 	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
 }
 
@@ -607,7 +593,7 @@ fn test_regular_param_chained_pointer_aliases_keep_identity() {
 // `for _, mut v` must update the original map. The generated code once
 // dereferenced a non-pointer local when reading the boolean.
 fn test_for_in_over_map_reference_binds_value() {
-	out := run_reference_case('for_in_map_reference')
+	out := run_local_case('for_in_map_reference')
 	assert out.split_into_lines() == ['2', '2', '4']
 }
 
