@@ -9,23 +9,40 @@ fn testsuite_begin() {
 }
 
 fn socket_is_nonblocking(handle int) bool {
-	return C.fcntl(handle, C.F_GETFL, 0) & C.O_NONBLOCK != 0
+	flags := C.fcntl(handle, C.F_GETFL, 0)
+	assert flags >= 0
+	return flags & C.O_NONBLOCK != 0
 }
 
 // close_peer_if_stuck closes the peer when a timed write ignores its timeout, so the test ends.
-fn close_peer_if_stuck(mut server unix.StreamConn, done chan bool) {
+fn close_peer_if_stuck(mut server unix.StreamConn, done chan bool, handle int) !bool {
+	server.set_read_timeout(time.second)
+	server.wait_for_read() or {
+		server.close() or {}
+		return err
+	}
+	// Observe the client once its large write has started, before the peer drains it.
+	nonblocking := socket_is_nonblocking(handle)
 	select {
 		_ := <-done {
-			return
+			return nonblocking
 		}
 		3 * time.second {
 		}
 	}
 	server.close() or {}
+	return nonblocking
 }
 
-// A timed write leaves a blocking socket in blocking mode, whether it times out or completes.
-fn test_a_timed_write_restores_blocking_mode() ! {
+fn test_timed_write_preserves_socket_mode() ! {
+	check_timed_write(false)!
+}
+
+fn test_timed_write_preserves_caller_set_mode() ! {
+	check_timed_write(true)!
+}
+
+fn check_timed_write(change_mode bool) ! {
 	path := 'v_unix_timed_write_mode_${os.getpid()}.sock'
 	mut listener := unix.listen_stream(path)!
 	defer {
@@ -41,12 +58,22 @@ fn test_a_timed_write_restores_blocking_mode() ! {
 	defer {
 		server.close() or {}
 	}
-	assert !socket_is_nonblocking(client.sock.handle)
+	mut nonblocking := false
+	$if net_nonblocking_sockets ? {
+		nonblocking = true
+	}
+	assert socket_is_nonblocking(client.sock.handle) == nonblocking
+	if change_mode {
+		nonblocking = !nonblocking
+		net.set_blocking(client.sock.handle, !nonblocking)!
+	}
 	client.set_write_timeout(25 * time.millisecond)
-	assert client.write_string('small')! == 5
-	assert !socket_is_nonblocking(client.sock.handle), 'a completed timed write left the socket nonblocking'
+	assert client.write_string('x')! == 1
+	mut buf := []u8{len: 1}
+	assert server.read(mut buf)! == 1
+	assert socket_is_nonblocking(client.sock.handle) == nonblocking
 	done := chan bool{cap: 1}
-	watchdog := spawn close_peer_if_stuck(mut server, done)
+	watchdog := spawn close_peer_if_stuck(mut server, done, client.sock.handle)
 	data := []u8{len: 2 * 1024 * 1024}
 	timed_out := if _ := client.write(data) {
 		false
@@ -54,7 +81,10 @@ fn test_a_timed_write_restores_blocking_mode() ! {
 		err.code() == net.err_timed_out_code
 	}
 	done <- true
-	watchdog.wait()
+	during_write := watchdog.wait()!
+	$if !macos {
+		assert during_write == nonblocking
+	}
 	assert timed_out, 'expected write() to time out'
-	assert !socket_is_nonblocking(client.sock.handle), 'a timed-out write left the socket nonblocking'
+	assert socket_is_nonblocking(client.sock.handle) == nonblocking
 }
