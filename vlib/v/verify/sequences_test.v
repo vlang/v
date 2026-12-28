@@ -3602,6 +3602,80 @@ fn after_call() {
 	}
 }
 
+fn test_array_field_lengths_after_scalar_stores() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn local(i int, x int) {
+	mut b := Book{page: Page{ids: [1,2]}}
+	if i < 0 || i >= b.page.ids.len { return }
+	b.page.ids[i] = x
+	assert b.page.ids.len == 2
+	b.page.ids[b.page.ids.len - 1] = 8
+	_ = b.page.ids.last()
+}
+fn shared(mut src Page) {
+	mut dst := src
+	if src.ids.len > 0 && src.ids[0] == 1 {
+		dst.ids[0] = 9
+		assert src.ids.len == dst.ids.len
+		assert src.ids[0] == 1
+	}
+}
+fn replaced() {
+	mut p := Page{ids: [1,2]}
+	p.ids[1] = 2
+	p.ids = []int{}
+	_ = p.ids.first()
+}
+fn wrong() {
+	mut p := Page{ids: [1]}
+	p.ids[0] = 2
+	_ = p.ids[1]
+}
+fn clear(mut p Page) int {
+	p.ids = []int{}
+	return 0
+}
+fn guard(flag bool) {
+	mut p := Page{ids: [1]}
+	if flag && clear(mut p) == 0 {
+		_ = p.ids.first()
+	}
+}
+fn rhs() {
+	mut p := Page{ids: [1]}
+	p.ids[0] = clear(mut p)
+	_ = p.ids.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('scalar_stores.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('element index is in bounds:')) == 9
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 4
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 3
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['guard array is not empty: p.ids.first()',
+			'replaced array is not empty: p.ids.first()', 'rhs array is not empty: p.ids.first()',
+			'rhs element index is in bounds after the call: p.ids[0] = clear(mut p)',
+			'shared assertion: assert src.ids[0] == 1', 'wrong element index is in bounds: p.ids[1]'], failures.str()
+	}
+}
+
 fn test_array_field_lengths_in_parameter_copies() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Page {
