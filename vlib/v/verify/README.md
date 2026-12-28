@@ -147,10 +147,9 @@ of a built-in `first()` or `last()` on an array field. For example,
 `page.ids[0] = page.ids.last()` checks both accesses and keeps the length.
 In `dst.ids[i] = f(mut src)`, a direct call that cannot reach the local
 destination's array header can preserve its length for the bounds check
-and later reads. For an index such as `dst.ids.len - 1`, the verifier
-uses the same length in the index. It checks each array field in the
-index separately, since the call can resize one array and leave another
-unchanged.
+and later reads. For a scalar field store, the C backend saves `i`
+before evaluating the right side. The verifier can use this saved
+index even when `f` changes an array length used to compute it.
 For a scalar field access such as `page.ids[f(mut other)]`, the verifier
 checks the index against the saved length if the call cannot reach the
 array header. It reads the element from the snapshot after the call
@@ -158,8 +157,8 @@ because the two records can share storage.
 A direct call in the index of a scalar store, as in
 `page.ids[f(mut other)] = 9`, can preserve the length for later reads.
 When the call is in the source index, as in `dst.ids[i] = page.ids[f(mut other)]`,
-the verifier also checks whether the call changes the destination length
-or a length used in `i`.
+the verifier also checks the saved index against the destination length
+after the call.
 A mutable local can keep those lengths across a direct function call
 when its address has stayed local and the call omits the struct or takes
 it by value. Arguments can include variables, scalar literals and array

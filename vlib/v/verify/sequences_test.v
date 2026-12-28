@@ -3864,6 +3864,8 @@ fn mixed() {
 		assert program.skipped.len == 0, program.skipped.str()
 		assert program.obligations.count(it.description.starts_with('assertion:')) == 7
 		assert program.obligations.count(it.description.starts_with('element index is in bounds after the call:')) == 4
+		assert program.obligations.any(it.function_name == 'mixed'
+			&& it.description == 'element index is in bounds after the call: dst.ids[dst.ids.len - p.ids.len] = src.ids[take(mut p)]')
 		mut failures := []string{}
 		for goal in program.obligations {
 			result := check(goal, config)!
@@ -3875,7 +3877,6 @@ fn mixed() {
 		failures.sort()
 		assert failures == [
 			'hidden element index is in bounds after the call: p.ids[0] = src.ids[take(mut p)]',
-			'mixed element index is in bounds after the call: dst.ids[dst.ids.len - p.ids.len] = src.ids[take(mut p)]',
 			'replaced array is not empty: p.ids.first()',
 			'same array is not empty: p.ids.first()',
 			'same value does not depend on the evaluation order: p.ids',
@@ -3951,6 +3952,8 @@ fn past() {
 		assert program.skipped.len == 0, program.skipped.str()
 		assert program.obligations.count(it.description.starts_with('element index is in bounds after the call:')) == 9
 		assert program.obligations.count(it.description.starts_with('element index is in bounds:')) == 11
+		assert program.obligations.any(it.function_name == 'mixed'
+			&& it.description == 'element index is in bounds after the call: dst.ids[dst.ids.len - src.ids.len] = clear(mut src)')
 		mut failures := []string{}
 		for goal in program.obligations {
 			result := check(goal, config)!
@@ -3962,10 +3965,67 @@ fn past() {
 		failures.sort()
 		assert failures == [
 			'empty element index is in bounds: dst.ids[dst.ids.len - 1]',
-			'mixed element index is in bounds after the call: dst.ids[dst.ids.len - src.ids.len] = clear(mut src)',
 			'past element index is in bounds: dst.ids[dst.ids.len]',
 			'shared assertion: assert dst.ids[1] == old',
 			'shrink element index is in bounds after the call: dst.ids[dst.ids.len - 1] = clear(mut dst)',
+		], failures.str()
+	}
+}
+
+fn test_array_field_saved_store_index() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn clear(mut src Page) int {
+	src.ids = []int{}
+	return 7
+}
+fn guarded(ids []int) {
+	mut src := Page{ids: ids}
+	mut dst := Book{page: Page{ids: [0,1,2]}}
+	if src.ids.len > 0 && src.ids.len <= dst.page.ids.len {
+		dst.page.ids[dst.page.ids.len - src.ids.len] = clear(mut src)
+		assert dst.page.ids.len == 3
+		_ = src.ids.first()
+	}
+}
+fn outside() {
+	mut src := Page{ids: [1]}
+	mut dst := Page{ids: [4]}
+	dst.ids[src.ids.len] = clear(mut src)
+}
+fn shared() {
+	mut src := Page{ids: [1]}
+	mut dst := src
+	old := dst.ids[0]
+	dst.ids[src.ids.len - 1] = clear(mut src)
+	assert dst.ids.len == 1
+	assert dst.ids[0] == old
+}'
+	for bits in [32, 64] {
+		program := generate_partial('saved_store_index.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('element index is in bounds after the call:')) == 3
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 3
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'guarded array is not empty: src.ids.first()',
+			'outside element index is in bounds: dst.ids[src.ids.len]',
+			'shared assertion: assert dst.ids[0] == old',
 		], failures.str()
 	}
 }
@@ -4051,6 +4111,8 @@ fn affected() {
 		assert program.skipped.len == 0, program.skipped.str()
 		assert program.obligations.count(it.description.starts_with('element index is in bounds after the call:')) == 8
 		assert program.obligations.count(it.description.starts_with('assertion:')) == 4
+		assert program.obligations.any(it.function_name == 'changed'
+			&& it.description == 'element index is in bounds after the call: p.ids[1 - q.ids.len] = clear(mut q)')
 		mut failures := []string{}
 		for goal in program.obligations {
 			result := check(goal, config)!
@@ -4061,7 +4123,6 @@ fn affected() {
 		}
 		failures.sort()
 		assert failures == ['affected array is not empty',
-			'changed element index is in bounds after the call',
 			'pointer element index is in bounds after the call',
 			'same element index is in bounds after the call', 'shared assertion',
 			'stale element index is in bounds', 'stale element index is in bounds after the call'], failures.str()
