@@ -41,9 +41,9 @@ pub fn (mut ctx Context) write(s string) {
 fn write_to_stdout(s string) {
 	$if windows {
 		print(s)
-		return
+	} $else {
+		write_terminal_frame(C.STDOUT_FILENO, s)
 	}
-	C.write(1, s.str, s.len)
 }
 
 // flush displays the accumulated print buffer to the screen.

@@ -37,46 +37,34 @@ pub fn regex_base(pattern string) (RE, int, int) {
 * Utilities
 *
 ******************************************************************************/
-// get_group_bounds_by_name get a group boundaries by its name
+// get_group_bounds_by_name returns the named group's bounds or (-1, -1) if unavailable.
 pub fn (re &RE) get_group_bounds_by_name(group_name string) (int, int) {
-	if group_name in re.group_map {
-		tmp_index := re.group_map[group_name] - 1
-		start := re.groups[tmp_index * 2]
-		end := re.groups[tmp_index * 2 + 1]
-		return start, end
+	if id := re.group_map[group_name] {
+		return re.get_group_bounds_by_id(id - 1)
 	}
 	return -1, -1
 }
 
-// get_group_by_name get a group string by its name
+// get_group_by_name returns the named group's text or an empty string if unavailable.
 pub fn (re &RE) get_group_by_name(in_txt string, group_name string) string {
-	if group_name in re.group_map {
-		tmp_index := re.group_map[group_name] - 1
-		start := re.groups[tmp_index * 2]
-		end := re.groups[tmp_index * 2 + 1]
-		if start >= 0 && end > start {
-			return in_txt[start..end]
-		}
+	if id := re.group_map[group_name] {
+		return re.get_group_by_id(in_txt, id - 1)
 	}
 	return ''
 }
 
-// get_group_by_id get a group string by its id
+// get_group_by_id returns the group's text or an empty string if unavailable.
 pub fn (re &RE) get_group_by_id(in_txt string, group_id int) string {
-	if group_id < (re.groups.len >> 1) {
-		index := group_id * 2
-		start := re.groups[index]
-		end := re.groups[index + 1]
-		if start >= 0 && end > start {
-			return in_txt[start..end]
-		}
+	start, end := re.get_group_bounds_by_id(group_id)
+	if start >= 0 && end > start {
+		return in_txt[start..end]
 	}
 	return ''
 }
 
-// get_group_bounds_by_id get a group boundaries by its id
+// get_group_bounds_by_id returns the group's bounds or (-1, -1) if unavailable.
 pub fn (re &RE) get_group_bounds_by_id(group_id int) (int, int) {
-	if group_id < re.group_count {
+	if group_id >= 0 && group_id < re.group_count && group_id < re.groups.len / 2 {
 		index := group_id * 2
 		return re.groups[index], re.groups[index + 1]
 	}
@@ -189,17 +177,18 @@ pub fn (re &RE) matches_string(in_txt string) bool {
 ******************************************************************************/
 @[direct_array_access; inline]
 fn (re &RE) check_anchors(in_txt string, start int, end int) (bool, bool) {
+	flags := re.flag | re.pattern_anchors
 	// `^` means start of the source string.
-	if (re.flag & f_ms) != 0 && start > 0 {
+	if (flags & f_ms) != 0 && start > 0 {
 		return false, true
 	}
 	// `$` means end of the source string, or right before a newline.
-	if (re.flag & f_me) != 0 && end < in_txt.len {
+	if (flags & f_me) != 0 && end < in_txt.len {
 		if in_txt[end] in new_line_list {
 			return true, false
 		}
 		// When `^` is also present, scanning forward can never recover.
-		return false, (re.flag & f_ms) != 0
+		return false, (flags & f_ms) != 0
 	}
 	return true, false
 }
@@ -234,7 +223,7 @@ fn (mut re RE) scan_from(in_txt string, i int) (int, int, bool, bool) {
 			return -1, -1, false, false
 		}
 		abs_start := i + s
-		abs_end := i + e
+		abs_end := if e > in_txt.len - i { in_txt.len } else { i + e }
 		ok, stop_scan := re.check_anchors(in_txt, abs_start, abs_end)
 		if !ok {
 			return -1, -1, false, stop_scan
@@ -243,93 +232,70 @@ fn (mut re RE) scan_from(in_txt string, i int) (int, int, bool, bool) {
 	}
 }
 
-// find try to find the first match in the input string
-@[direct_array_access]
-pub fn (mut re RE) find(in_txt string) (int, int) {
-	if re.literal_fastpath_ok() {
-		return re.find_literal(in_txt, 0)
+// scan_boundary skips UTF-8 continuation bytes, including when the caller
+// supplied an offset in the middle of a character.
+@[inline]
+fn (re &RE) scan_boundary(text string, start int) int {
+	mut i := start
+	if (re.flag & f_bin) == 0 {
+		for i < text.len && (text[i] & 0xc0) == 0x80 {
+			i++
+		}
 	}
-	mut i := 0
+	return i
+}
+
+// find returns the first match's byte offsets in the input string.
+pub fn (mut re RE) find(in_txt string) (int, int) {
+	return re.find_from(in_txt, 0)
+}
+
+// find_from returns the first match at or after the given byte offset.
+pub fn (mut re RE) find_from(in_txt string, start int) (int, int) {
+	if start < 0 || start > in_txt.len {
+		return -1, -1
+	}
+	if re.literal_fastpath_ok() {
+		return re.find_literal(in_txt, start)
+	}
+	mut i := re.scan_boundary(in_txt, start)
 	for i <= in_txt.len {
 		abs_start, abs_end, ok, stop_scan := re.scan_from(in_txt, i)
 		if ok {
-			unsafe {
-				mut gi := 0
-				for gi < re.groups.len {
-					if re.groups[gi] >= 0 {
-						re.groups[gi] += i
-					}
-					gi++
-				}
+			if i > 0 {
+				re.offset_captures(i)
 			}
 			return abs_start, abs_end
 		}
 		if stop_scan {
 			break
 		}
-		i++
+		i = re.scan_boundary(in_txt, i + 1)
 	}
 	return -1, -1
 }
 
-// find_from try to find the first match in the input string starting from start index
-@[direct_array_access]
-pub fn (mut re RE) find_from(in_txt string, start int) (int, int) {
-	if start < 0 {
-		return -1, -1
-	}
-	if re.literal_fastpath_ok() {
-		return re.find_literal(in_txt, start)
-	}
-	old_flag := re.flag
-	// re.flag |= f_src // enable search mode
-
-	mut i := start
-	if i < 0 {
-		return -1, -1
-	}
-	for i <= in_txt.len {
-		//--- speed references ---
-
-		mut s := -1
-		mut e := -1
-
-		unsafe {
-			tmp_str := tos(in_txt.str + i, in_txt.len - i)
-			s, e = re.match_string(tmp_str)
-		}
-		//------------------------
-		//------------------------
-		if s >= 0 && e >= s {
-			abs_start := i + s
-			abs_end := i + e
-			ok, stop_scan := re.check_anchors(in_txt, abs_start, abs_end)
-			if !ok {
-				if stop_scan {
-					break
-				}
-				i++
-				continue
-			}
-			// println("find match in: ${i+s},${i+e} [${in_txt[i+s..i+e]}]")
-			re.flag = old_flag
-			mut gi := 0
-			for gi < re.groups.len {
-				if re.groups[gi] >= 0 {
-					re.groups[gi] += i
-				}
-				gi++
-			}
-			return abs_start, abs_end
-		} else {
-			i++
+// offset_captures translates the match attempt's offsets to source byte positions.
+fn (mut re RE) offset_captures(offset int) {
+	for i in 0 .. re.groups.len {
+		if re.groups[i] >= 0 {
+			re.groups[i] += offset
 		}
 	}
-	re.flag = old_flag
-	return -1, -1
+	if re.group_csave_flag {
+		// Each record after the count is [group id, start, end].
+		for i := 2; i + 1 < re.group_csave.len; i += 3 {
+			if re.group_csave[i] >= 0 {
+				re.group_csave[i] += offset
+			}
+			if re.group_csave[i + 1] >= 0 {
+				re.group_csave[i + 1] += offset
+			}
+		}
+	}
 }
 
-// find_all find all the non overlapping occurrences of the match pattern and return the start and end index of the match
+// find_all returns byte offsets for all non-overlapping matches.
 //
 // Usage:
 // ```v
@@ -350,14 +316,14 @@ pub fn (mut re RE) find_all(in_txt string) []int {
 			if abs_end > abs_start {
 				i = abs_end
 			} else {
-				i++
+				i = re.scan_boundary(in_txt, abs_end + 1)
 			}
 			continue
 		}
 		if stop_scan {
 			break
 		}
-		i++
+		i = re.scan_boundary(in_txt, i + 1)
 	}
 	return res
 }
@@ -392,7 +358,7 @@ pub fn (mut re RE) split(in_txt string) []string {
 	return sections
 }
 
-// find_all_str find all the non overlapping occurrences of the match pattern, return a string list
+// find_all_str returns all non-overlapping matches as strings.
 @[direct_array_access]
 pub fn (mut re RE) find_all_str(in_txt string) []string {
 	mut i := 0
@@ -401,19 +367,18 @@ pub fn (mut re RE) find_all_str(in_txt string) []string {
 	for i <= in_txt.len {
 		abs_start, abs_end, ok, stop_scan := re.scan_from(in_txt, i)
 		if ok {
-			end := if abs_end > in_txt.len { in_txt.len } else { abs_end }
-			res << in_txt[abs_start..end]
+			res << in_txt[abs_start..abs_end]
 			if abs_end > abs_start {
 				i = abs_end
 			} else {
-				i++
+				i = re.scan_boundary(in_txt, abs_end + 1)
 			}
 			continue
 		}
 		if stop_scan {
 			break
 		}
-		i++
+		i = re.scan_boundary(in_txt, i + 1)
 	}
 	return res
 }
@@ -454,44 +419,31 @@ pub fn (mut re RE) replace_simple(in_txt string, repl string) string {
 // the match is in in_txt[start..end]
 pub type FnReplace = fn (re RE, in_txt string, start int, end int) string
 
-// replace_by_fn return a string where the matches are replaced with the string from the repl_fn callback function
+// replace_by_fn calls repl_fn for every match, including empty matches.
 pub fn (mut re RE) replace_by_fn(in_txt string, repl_fn FnReplace) string {
-	mut i := 0
+	return re.replace_matches(in_txt, '', repl_fn)
+}
+
+fn (mut re RE) replace_matches(in_txt string, repl_str string, repl_fn ?FnReplace) string {
 	mut res := strings.new_builder(in_txt.len)
 	mut last_end := 0
-
-	for i < in_txt.len {
-		// println("Find Start. ${i} [${in_txt[i..]}]")
+	mut i := 0
+	for i <= in_txt.len {
 		s, e := re.find_from(in_txt, i)
-		// println("Find End.")
-		if s >= 0 && e > s {
-			// println("find match in: ${s},${e} [${in_txt[s..e]}]")
-
-			if last_end < s {
-				res.write_string(in_txt[last_end..s])
-			}
-			/*
-			for g_i in 0 .. re.group_count {
-				re.groups[g_i * 2] += i
-				re.groups[(g_i * 2) + 1] += i
-			}
-			*/
-			repl := repl_fn(re, in_txt, s, e)
-			// println("repl res: ${repl}")
-			res.write_string(repl)
-			// res.write_string("[[${in_txt[s..e]}]]")
-
-			last_end = e
-			i = e
-		} else {
+		if s < 0 {
 			break
-			// i++
 		}
-		// println(i)
+		res.write_string(in_txt[last_end..s])
+		if callback := repl_fn {
+			res.write_string(callback(re, in_txt, s, e))
+		} else {
+			res.write_string(re.parsed_replace_string(in_txt, repl_str))
+		}
+		last_end = e
+		// Advance the scan only. The next unmatched slice keeps the character.
+		i = if e == s { e + 1 } else { e }
 	}
-	if last_end >= 0 && last_end < in_txt.len {
-		res.write_string(in_txt[last_end..])
-	}
+	res.write_string(in_txt[last_end..])
 	return res.str()
 }
 
@@ -515,8 +467,8 @@ fn (re &RE) parsed_replace_string(in_txt string, repl string) string {
 	return res
 }
 
-// replace return a string where the matches are replaced with the repl_str string,
-// this function supports groups in the replace string
+// replace substitutes repl_str for every match, including empty matches.
+// The replacement can refer to captured groups.
 pub fn (re &RE) replace(in_txt string, repl_str string) string {
 	// Matching updates counters, captures, and backtracking state. Keep those changes local so
 	// replace can also be used with shared or constant compiled regular expressions.
@@ -527,45 +479,7 @@ pub fn (re &RE) replace(in_txt string, repl_str string) string {
 	worker.group_csave = re.group_csave.clone()
 	worker.group_stack = re.group_stack.clone()
 	worker.group_data = re.group_data.clone()
-
-	mut i := 0
-	mut res := strings.new_builder(in_txt.len)
-	mut last_end := 0
-
-	for i < in_txt.len {
-		// println("Find Start. ${i} [${in_txt[i..]}]")
-		s, e := worker.find_from(in_txt, i)
-		// println("Find End.")
-		if s >= 0 && e > s {
-			// println("find match in: ${s},${e} [${in_txt[s..e]}]")
-
-			if last_end < s {
-				res.write_string(in_txt[last_end..s])
-			}
-			/*
-			for g_i in 0 .. re.group_count {
-				re.groups[g_i * 2] += i
-				re.groups[(g_i * 2) + 1] += i
-			}
-			*/
-			// repl := repl_fn(re, in_txt, s, e)
-			repl := worker.parsed_replace_string(in_txt, repl_str)
-			// println("repl res: ${repl}")
-			res.write_string(repl)
-			// res.write_string("[[${in_txt[s..e]}]]")
-
-			last_end = e
-			i = e
-		} else {
-			break
-			// i++
-		}
-		// println(i)
-	}
-	if last_end >= 0 && last_end < in_txt.len {
-		res.write_string(in_txt[last_end..])
-	}
-	return res.str()
+	return worker.replace_matches(in_txt, repl_str, none)
 }
 
 // replace_n return a string where the first count matches are replaced with the repl_str string,

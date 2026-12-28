@@ -412,3 +412,29 @@ fn test_js_backend_sourcemap_embeds_the_source() {
 	assert !os.exists(no_map + '.map')
 	assert !os.read_file(no_map)!.contains('sourceMappingURL')
 }
+
+fn test_js_backend_calls_imported_receiver_method() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('imported_method')!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'test' }")!
+	sub := os.join_path(root, 'helper')
+	os.mkdir_all(sub)!
+	os.write_file(os.join_path(sub, 'helper.v'), 'module helper
+pub struct Counter {
+mut:
+	value int
+}
+pub fn (mut c Counter) answer() int {
+	c.value = 42
+	return c.value
+}
+')!
+	run := js_run_program(root, 'main.v', 'import helper
+fn main() {
+	mut c := helper.Counter{}
+	println(c.answer())
+}', [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '42', run.output
+}

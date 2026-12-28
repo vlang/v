@@ -14,6 +14,10 @@ to detect this overflow; `factorial(170)` remains finite. The gamma extension al
 returns positive infinity at the pole `n = -1`, so infinity alone does not indicate
 overflow for arbitrary inputs.
 
+`log_factorial(n)` computes the natural logarithm of `n!` without forming the factorial.
+Its large-argument expansion uses `f64` even when `n` or its square exceeds the platform's
+`int` range.
+
 For floating point values, `math.abs` maps both signs of zero to positive zero.
 `math.expm1` preserves its input's zero sign, so `math.expm1(-0.0)` returns negative zero.
 `math.min` and `math.max` return NaN when either floating point argument is NaN.

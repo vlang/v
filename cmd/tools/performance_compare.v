@@ -192,8 +192,6 @@ fn (c Context) compare_v_performance(label string, commands []string) string {
 fn main() {
 	// allow for `v run cmd/tools/performance_compare.v`, see oldv.v
 	os.setenv('VEXE', '', true)
-	scripting.used_tools_must_exist(['cp', 'rm', 'strip', 'make', 'git', 'upx', 'cc', 'wc', 'tail',
-		'find', 'xargs', 'hyperfine'])
 	mut context := new_context()
 	mut fp := flag.new_flag_parser(os.args)
 	fp.application(os.file_name(os.executable()))
@@ -216,8 +214,10 @@ ${flag.space}--hyperfine_options "--prepare \'sync; echo 3 | sudo tee /proc/sys/
 	context.a = vgit.normalized_workpath_for_commit(context.vgo.workdir, context.commit_after)
 	context.vc = vgit.normalized_workpath_for_commit(context.vgo.workdir, 'vc')
 	if !os.is_dir(context.vgo.workdir) {
-		eprintln('Work folder: `{context.vgo.workdir}` , does not exist. Use `--workdir /some/path` to set it.')
+		eprintln('Work folder `${context.vgo.workdir}` does not exist. Use `--workdir /some/path` to set it.')
 		exit(2)
 	}
+	scripting.used_tools_must_exist(['cp', 'rm', 'strip', 'make', 'git', 'upx', 'cc', 'wc', 'tail',
+		'find', 'xargs', 'hyperfine'])
 	context.compare_versions()
 }

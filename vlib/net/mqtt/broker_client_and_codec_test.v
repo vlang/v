@@ -1330,3 +1330,36 @@ fn test_binary_property_roundtrip_and_invalid_types() ! {
 		assert false, 'accepted MQTT 5 subscription options under 3.1.1'
 	}
 }
+
+fn test_broker_accept_delay_is_bounded() {
+	mut delay := time.Duration(0)
+	for _ in 0 .. 20 {
+		next := accept_backoff(delay)
+		assert next > 0 && next >= delay && next <= 200 * time.millisecond
+		delay = next
+	}
+	assert delay == 200 * time.millisecond
+}
+
+fn test_failed_pubrec_releases_delivery_without_pubrel() ! {
+	mut b := new_broker(address: '127.0.0.1:0')!
+	defer { b.stop() }
+	session := open_test_session(mut b, 'subscriber')!
+	b.deliver_to(session.client_id, session.generation, Publish{ topic: 'x' }, .exactly_once, false)
+	assert session.outgoing.len == 1
+	id := session.outgoing.keys()[0]
+	b.handle_pubrec(session.client_id, session.generation, PubRec{ packet_id: id, reason_code: 0x80 })
+	assert session.outgoing.len == 0
+	assert session.outbox.len == 1
+}
+
+fn test_server_keep_alive_overrides_connect() {
+	opts := ClientOptions{ connect: ConnectOptions{ keep_alive: 60 * time.second } }
+	assert negotiated_ping_interval(opts, ConnAck{}) == 30 * time.second
+	explicit := ClientOptions{ ...opts, ping_interval: 60 * time.second }
+	assert negotiated_ping_interval(explicit, ConnAck{}) == 60 * time.second
+	for seconds in [u16(0), 1, 4, 120] {
+		ack := ConnAck{ properties: [Property{ id: .server_keep_alive, value: seconds }] }
+		assert negotiated_ping_interval(opts, ack) == time.Duration(seconds) * time.second / 2
+	}
+}

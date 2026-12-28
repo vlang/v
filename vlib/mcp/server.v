@@ -881,12 +881,12 @@ pub:
 	model_preferences ModelPreferences @[json: modelPreferences]
 	system_prompt     string           @[json: systemPrompt; omitempty]
 	max_tokens        int              @[json: maxTokens]
-	temperature       f64              @[omitempty]
-	stop_sequences    []string         @[json: stopSequences; omitempty]
-	metadata          string           @[omitempty; raw]
-	tools             []Tool           @[omitempty]
-	tool_choice       ToolChoice       @[json: toolChoice; omitempty]
-	include_context   string           @[json: includeContext; omitempty]
+	temperature       ?f64
+	stop_sequences    []string   @[json: stopSequences; omitempty]
+	metadata          string     @[omitempty; raw]
+	tools             []Tool     @[omitempty]
+	tool_choice       ToolChoice @[json: toolChoice; omitempty]
+	include_context   string     @[json: includeContext; omitempty]
 }
 
 // CreateMessageResult is the typed payload returned by the client.
@@ -949,10 +949,8 @@ mut:
 	next_event_id       int = 1
 	next_request_seq    int = 1
 	pending_responses   map[string]Response
-	// progress_seen tracks the last progress value emitted for a given
-	// `progressToken`. The MCP spec requires `progress` values to be strictly
-	// monotonically increasing, so we silently drop any non-increasing call
-	// rather than send an out-of-order notification on the wire.
+	// Track strictly increasing progress by active request ID. A later
+	// request can reuse the same progress token and start over.
 	progress_seen map[string]f64
 	// ephemeral marks the synthetic per-request session of the 2026-07-28
 	// stateless path. It is never handed to a client and never outlives the
@@ -1492,8 +1490,7 @@ fn encode_elicit_params(params ElicitParams) string {
 	if params.elicitation_id != '' {
 		fields << '"elicitationId":${json.encode(params.elicitation_id)}'
 	}
-	if params.requested_schema.properties.trim_space() != ''
-		|| params.requested_schema.required.len > 0 {
+	if params.mode != 'url' {
 		fields << '"requestedSchema":${encode_elicit_schema(params.requested_schema)}'
 	}
 	return '{${fields.join(',')}}'
@@ -1502,9 +1499,8 @@ fn encode_elicit_params(params ElicitParams) string {
 fn encode_elicit_schema(schema ElicitSchema) string {
 	type_value := if schema.type_.trim_space() == '' { 'object' } else { schema.type_ }
 	mut fields := ['"type":${json.encode(type_value)}']
-	if schema.properties.trim_space() != '' {
-		fields << '"properties":${schema.properties.trim_space()}'
-	}
+	properties := schema.properties.trim_space()
+	fields << '"properties":${if properties == '' { '{}' } else { properties }}'
 	if schema.required.len > 0 {
 		fields << '"required":[${schema.required.map(json.encode(it)).join(',')}]'
 	}
@@ -2799,7 +2795,7 @@ fn (mut s Server) dispatch_envelope_on(envelope MessageEnvelope, session_id stri
 
 fn (mut s Server) handle_request(req Request, scope RequestScope) HandledRequest {
 	defer {
-		s.clear_cancelled(scope.session_id, req.id)
+		s.clear_request_state(scope.session_id, req.id)
 	}
 	return s.handle_request_impl(req, scope) or {
 		if scope.is_2026() && err is InputRequired {
@@ -3537,11 +3533,12 @@ fn (s &Server) is_request_cancelled(session_id string, request_id string) bool {
 	return cancelled
 }
 
-fn (mut s Server) clear_cancelled(session_id string, request_id string) {
+fn (mut s Server) clear_request_state(session_id string, request_id string) {
 	lock s.state {
 		if session_id in s.state.sessions {
 			mut session := s.state.sessions[session_id]
 			session.cancelled_requests = session.cancelled_requests.filter(it != request_id)
+			session.progress_seen.delete(request_id)
 			s.state.sessions[session_id] = session
 		}
 	}
@@ -3574,12 +3571,12 @@ fn (s &Server) notify_progress_for(session_id string, request_id string, progres
 	lock s.state {
 		mut session := s.state.sessions[session_id] or { return }
 		// MCP 2025-11-25 mandates `progress` strictly increases per token.
-		if last := session.progress_seen[progress_token] {
+		if last := session.progress_seen[request_id] {
 			if progress <= last {
 				return
 			}
 		}
-		session.progress_seen[progress_token] = progress
+		session.progress_seen[request_id] = progress
 		if session.transport == .stdio && !isnil(output) {
 			s.state.sessions[session_id] = session
 			messages = take_stdio_request_messages(mut s.state, session_id, request_id,

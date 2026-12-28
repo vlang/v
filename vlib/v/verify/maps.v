@@ -200,6 +200,9 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 	if g.a.child_node(node, 1).kind == .array_literal {
 		return g.literal_membership(node, mut state)
 	}
+	if items := g.searchable_records(g.a.child_node(node, 1), g.a.child(node, 0), state) {
+		return g.search_records(node, items, g.a.child(node, 0), 'contains', mut state)
+	}
 	// Membership in an unmodeled map or array is a fresh Boolean; the key is
 	// still checked.
 	if owner := g.opaque_operand(g.a.child(node, 1), state) {
@@ -226,7 +229,7 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 	if !local_map {
 		writes := g.memory_writes
 		operands := [g.a.child(node, 0), g.a.child(node, 1)]
-		active := operands.any(g.can_change(it))
+		active := g.can_change(operands[1]) || g.search_key_can_change(operands[0], state)
 		mut marks := [g.order_mark(active, state)]
 		needle := g.forgotten_value(operands[0], mut state)!
 		if active {
@@ -246,7 +249,9 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 			&& element_type_name(values.type_name) != 'string') {
 			g.unseen_effect(node, true, mut state)!
 		} else if !active && writes == g.memory_writes && !g.numbers_overload(.eq) {
-			if matched := g.array_search(node, owner, needle, values, 'contains') { return matched }
+			if matched := g.array_search(node, owner, operands[0], needle, values, 'contains', state) {
+				return matched
+			}
 		}
 		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
@@ -326,9 +331,10 @@ fn (mut g Generator) merge_map(node &flat.Node, condition string, original Value
 // Each immutable array term has a possible first occurrence for every key.
 // A last occurrence also depends on the logical length of the array.
 struct ArraySearch {
-	symbol string
-	slot   int
-	length string // empty for a forward search
+	element Scalar
+	symbol  string
+	slot    int
+	length  string // empty for a forward search
 }
 
 struct ArrayCell {
@@ -351,9 +357,20 @@ fn (g &Generator) live_array_search(id string) ?ArraySearch {
 // Measure from the end for last_index. With zero offsets the loop expansion
 // search can try a uniform array whose matches span the whole length.
 fn (search ArraySearch) position(key string, bits int) string {
-	offset := '(${search.symbol} ${key})'
+	// SMT functions distinguish the signs of zero, while V compares them equal.
+	arg := if search.element.is_float() {
+		'(ite (fp.isZero ${key}) (_ +zero ${search.element.fp_format()}) ${key})'
+	} else {
+		key
+	}
+	offset := '(${search.symbol} ${arg})'
 	if search.length == '' { return offset }
 	return '(bvsub (bvsub ${search.length} (_ bv1 ${bits})) ${offset})'
+}
+
+fn (element Scalar) search_equal(left string, right string) string {
+	op := if element.is_float() { 'fp.eq' } else { '=' }
+	return '(${op} ${left} ${right})'
 }
 
 // An observed cell bounds the first match from above and the last from below.
@@ -365,7 +382,20 @@ fn (mut g Generator) link_array_cell(search ArraySearch, array string, index str
 		g.definitions << '(assert (=> (bvult ${index} ${search.length}) (bvule ${index} ${position})))'
 		return
 	}
-	g.definitions << '(assert (and (bvule ${position} ${index}) (= (select ${array} ${position}) ${cell})))'
+	// The first cell's own first occurrence can only be zero. For NaN
+	// the position is unused, so choosing zero is also valid.
+	if index == g.zero_term(.integer) {
+		g.definitions << '(assert (= ${position} ${index}))'
+		return
+	}
+	equal := search.element.search_equal('(select ${array} ${position})', cell)
+	match_cell := '(and (bvule ${position} ${index}) ${equal})'
+	// A NaN cell cannot witness a match, even for a search for itself.
+	if search.element.is_float() {
+		g.definitions << '(assert (=> (not (fp.isNaN ${cell})) ${match_cell}))'
+	} else {
+		g.definitions << '(assert ${match_cell})'
+	}
 }
 
 // Missing a cell before the first search only loses precision.
@@ -401,7 +431,7 @@ fn (mut g Generator) array_search_function(values Value, last bool) ArraySearch 
 	}
 	symbol := 'find${g.next_symbol}'
 	g.next_symbol++
-	search := ArraySearch{ symbol: symbol, slot: g.definitions.len, length: length }
+	search := ArraySearch{ element: values.element_type, symbol: symbol, slot: g.definitions.len, length: length }
 	g.array_searches[id] = search
 	g.definitions << '(declare-fun ${symbol} (${g.sort(values.element_type)}) ${g.sort(.integer)})'
 	// Include the corresponding end of a nonempty uniform array.
@@ -416,19 +446,118 @@ fn (mut g Generator) array_search_function(values Value, last bool) ArraySearch 
 	return search
 }
 
+// can_change conservatively counts even an unrelated overload (such as
+// string addition). Only exempt arithmetic on known numbers, checking
+// inside casts too, since their operands can have effects.
+fn (g &Generator) search_key_can_change(id flat.NodeId, state State) bool {
+	return g.can_change(id) && !g.builtin_search_number(id, state)
+}
+
+fn (g &Generator) builtin_search_number(id flat.NodeId, state State) bool {
+	node := g.a.node(id)
+	return match node.kind {
+		.ident, .int_literal, .float_literal { g.is_known_number(id, state) }
+		.index { g.float_search_index(node, state) }
+		.selector { g.float_search_field(node, state) }
+		.cast_expr {
+			node.value_text() in ['f32', 'f64'] && node.children_count == 1
+				&& g.builtin_search_number(g.a.child(node, 0), state)
+		}
+		.paren, .prefix, .infix {
+			(node.kind == .paren || (node.op in [.plus, .minus, .mul, .div]
+				&& !g.numbers_overload(node.op)))
+				&& g.a.children_of(node).all(g.builtin_search_number(it, state))
+		}
+		else { false }
+	}
+}
+
+// A field selected from a named struct stays inline, like a local.
+fn (g &Generator) float_search_field(node &flat.Node, state State) bool {
+	if node.kind != .selector || node.children_count != 1 { return false }
+	owner := g.record_path(g.a.child(node, 0), state) or { return false }
+	field := g.structs[owner.record_name][node.value] or { return false }
+	return owner.interface_name == '' && field.typ.is_float()
+}
+
+// Limit indexed search keys to named arrays and subscripts whose lowering
+// is known. Check the subscript for calls and overloaded arithmetic too.
+fn (g &Generator) float_search_index(node &flat.Node, state State) bool {
+	if node.kind != .index || node.children_count != 2 || node.op != .none || node.value != '' {
+		return false
+	}
+	base := g.a.child_node(node, 0)
+	if base.kind != .ident { return false }
+	binding := state.bindings[base.value] or { return false }
+	index := g.a.child(node, 1)
+	return binding.value.typ == .array && binding.value.element_type.is_float()
+		&& g.a.node(index).kind in [.ident, .int_literal, .paren, .infix]
+		&& g.builtin_search_number(index, state)
+}
+
+fn (mut g Generator) float_search_key(node &flat.Node, owner &flat.Node, id flat.NodeId, needle Value, element Scalar, state State) ?Value {
+	if needle.unknown_literal { return none }
+	if needle.typ.is_integer() {
+		return g.integer_as_float(needle, element)
+	}
+	if !needle.typ.is_float() { return none }
+	key := g.coerce(node, needle, element, false) or { return none }
+	if needle.typ != .float64 || element != .float32 {
+		return key
+	}
+	// A decimal literal takes the element type, including under unary minus.
+	mut inner := g.a.node(id)
+	wrapped := inner.kind in [.paren, .prefix]
+	for inner.kind == .paren || (inner.kind == .prefix && inner.op in [.plus, .minus]) {
+		inner = g.a.child_node(inner, 0)
+	}
+	if inner.kind == .float_literal { return key }
+	if owner.kind != .ident { return none }
+	// stable_membership_needle stores arithmetic, parentheses and unary
+	// signs in an element-typed temporary. Round the completed expression.
+	if inner.kind == .infix && inner.op in [.plus, .minus, .mul, .div] {
+		return key
+	}
+	if g.float_search_index(inner, state) {
+		// is_stable_expr_for_reuse leaves b[i] inline, but a computed
+		// subscript makes V store the whole read in an f32 temporary.
+		if g.a.child_node(inner, 1).kind in [.paren, .infix] {
+			return key
+		}
+	} else if inner.kind == .cast_expr && inner.value_text() == 'f64' && inner.children_count == 1 {
+		arg := g.a.child_node(inner, 0)
+		if arg.kind !in [.ident, .float_literal, .int_literal] && !g.float_search_index(arg, state)
+			&& !g.float_search_field(arg, state) {
+			return none
+		}
+	} else if (inner.kind != .ident || inner.value !in state.bindings)
+		&& !g.float_search_field(inner, state) {
+		return none
+	}
+	if wrapped { return key }
+	// A direct read or an explicit f64 cast stays wide.
+	// An f64 outside the f32 value set cannot match any element. Use NaN
+	// as the search key in that case, since IEEE equality always rejects it.
+	wide := g.coerce(node, key, .float64, true) or { return none }
+	exact := '(fp.eq ${needle.term} ${wide.term})'
+	return g.define('(ite ${exact} ${key.term} (_ NaN 8 24))', .float32)
+}
+
 // All searches agree on presence. A successful last_index must also point
 // to the key and cannot precede the first match.
 fn (mut g Generator) symbolic_array_search(node &flat.Node, key string, values Value, method string) Value {
 	first := g.array_search_function(values, false).position(key, g.word_bits)
 	element := g.read_named_element('', values, first)
-	found := g.define('(and (bvult ${first} ${values.length}) (= ${element.term} ${key}))', .boolean)
+	equal := values.element_type.search_equal(element.term, key)
+	found := g.define('(and (bvult ${first} ${values.length}) ${equal})', .boolean)
 	mut result := found
 	if method != 'contains' {
 		mut index := first
 		if method == 'last_index' {
 			index = g.array_search_function(values, true).position(key, g.word_bits)
 			last := g.read_named_element('', values, index)
-			valid := '(and (bvule ${first} ${index}) (bvult ${index} ${values.length}) (= ${last.term} ${key}))'
+			last_equal := values.element_type.search_equal(last.term, key)
+			valid := '(and (bvule ${first} ${index}) (bvult ${index} ${values.length}) ${last_equal})'
 			g.definitions << '(assert (=> ${found.term} ${valid}))'
 		}
 		result = g.define('(ite ${found.term} ${index} (bvnot (_ bv0 ${g.word_bits})))', .integer)
@@ -439,9 +568,9 @@ fn (mut g Generator) symbolic_array_search(node &flat.Node, key string, values V
 
 // Expand short searches. A branch can select a shorter array, so only cells
 // below the current length participate in the search.
-fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle Value, values Value, method string) ?Value {
-	if !values.element_type.is_scalar() || !needle.typ.is_scalar() || needle.promoted
-		|| needle.term == '' {
+fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle_id flat.NodeId, needle Value, values Value, method string, state State) ?Value {
+	if needle.promoted || needle.term == '' { return none }
+	if !values.element_type.is_float() && (!values.element_type.is_scalar() || !needle.typ.is_scalar()) {
 		return none
 	}
 	bound := g.sequence_bound(values)
@@ -449,8 +578,11 @@ fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle Valu
 		if method == 'contains' { return Value{ typ: .boolean, term: 'false' } }
 		return g.define('(bvnot (_ bv0 ${g.word_bits}))', .integer)
 	}
-	// Use only conversions that preserve the value being compared.
-	key := g.coerce(node, needle, values.element_type, true) or { return none }
+	key := if values.element_type.is_float() {
+		g.float_search_key(node, owner, needle_id, needle, values.element_type, state)?
+	} else {
+		g.coerce(node, needle, values.element_type, true) or { return none }
+	}
 	if bound < 0 || bound > max_copied_elements {
 		return g.symbolic_array_search(node, key.term, values, method)
 	}
@@ -462,7 +594,7 @@ fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle Valu
 		// Never print a possibly absent cell as a counterexample input.
 		label := if exact { '${name}[${i}]' } else { '' }
 		element := g.read_named_element(label, values, index)
-		equal := '(= ${element.term} ${key.term})'
+		equal := values.element_type.search_equal(element.term, key.term)
 		matches << if exact { equal } else { '(and (bvult ${index} ${values.length}) ${equal})' }
 	}
 	if method == 'contains' {
@@ -477,14 +609,129 @@ fn (mut g Generator) array_search(node &flat.Node, owner &flat.Node, needle Valu
 	return g.define(result, .integer)
 }
 
+fn (g &Generator) searchable_records(owner &flat.Node, key flat.NodeId, state State) ?RecordArray {
+	records := g.local_records(owner, state)?
+	if !g.stable_record_operand(key, state) { return none }
+	return records
+}
+
+// Named arrays compare the element on the left. Membership visits every
+// element, while index and last_index bypass comparisons after a match.
+fn (mut g Generator) search_records(node &flat.Node, records RecordArray, key flat.NodeId, method string, mut state State) !Value {
+	items := records.items
+	record := items[0].record_name
+	target := '${record}.=='
+	writes := g.memory_writes
+	needle := g.forgotten_value(key, mut state)!
+	overloaded := target in g.signatures
+	mut known := writes == g.memory_writes && needle.typ == .record
+		&& needle.record_name == record && needle.interface_name == ''
+	fields := if overloaded {
+		known = known && g.can_inline_equality(record) && g.inline_steps_left >= items.len
+		[]RecordLeaf{}
+	} else {
+		g.comparison_fields(record, '', 0) or {
+			known = false
+			[]RecordLeaf{}
+		}
+	}
+	if !known || !g.can_compare_fields(fields, items.len) {
+		g.unseen_effect(node, true, mut state)!
+		return g.fresh_scalar(g.source_text(node), if method == 'contains' {
+			Scalar.boolean
+		} else {
+			Scalar.integer
+		})
+	}
+	mut matched := 'false'
+	mut result := '(bvnot (_ bv0 ${g.word_bits}))'
+	for offset in 0 .. items.len {
+		i := if method == 'last_index' { items.len - 1 - offset } else { offset }
+		// For a symbolic slice, a source index below the start wraps to
+		// a large unsigned position. Compare only elements in the slice.
+		position := if records.start == '' {
+			'(_ bv${i} ${g.word_bits})'
+		} else {
+			'(bvsub (_ bv${i} ${g.word_bits}) ${records.start})'
+		}
+		inside := if records.start == '' { 'true' } else { '(bvult ${position} ${records.length})' }
+		active := if method == 'contains' { inside } else { g.path_and(inside, negate(matched)) }
+		before := state.path
+		state.path = g.path_and(before, active)
+		same := if overloaded {
+			g.inline_operator(g.functions[target], .eq, items[i], needle, mut state)!
+		} else {
+			g.compare_fields(node, .eq, items[i], needle, fields, mut state)!
+		}
+		state.path = g.path_or(g.path_and(before, negate(active)), state.path)
+		hit := g.path_and(active, same.term)
+		if method != 'contains' {
+			result = g.define('(ite ${hit} ${position} ${result})', .integer).term
+		}
+		matched = g.path_or(matched, hit)
+	}
+	if method == 'contains' { return Value{ typ: .boolean, term: matched } }
+	return Value{ typ: .integer, term: result }
+}
+
+// Struct literals can have effectful defaults. Allow explicit construction
+// here and check for unseen writes during evaluation as well.
+fn (g &Generator) stable_record_operand(id flat.NodeId, state State) bool {
+	node := g.a.node(id)
+	if node.kind in [.struct_init, .assoc, .field_init, .paren]
+		|| (node.kind == .postfix && node.op == .not && node.children_count == 1
+			&& g.a.child_node(node, 0).kind == .array_literal) {
+		return g.a.children_of(node).all(g.stable_record_operand(it, state))
+	}
+	return !g.search_key_can_change(id, state)
+}
+
+fn (mut g Generator) record_literal_membership(node &flat.Node, needle Value, mut state State) !Value {
+	entry := state.path
+	mut matched := 'false'
+	for id in g.a.children_of(g.a.child_node(node, 1)) {
+		if !g.stable_record_operand(id, state) {
+			return g.failure(node, 'struct membership with effectful elements is unsupported')
+		}
+		// Lowering can hoist struct temporaries ahead of the entire chain.
+		// Check every initializer on entry, even after a guaranteed match.
+		mut item := State{ bindings: state.bindings.clone(), path: entry }
+		writes := g.memory_writes
+		element := g.expression(id, mut item)!
+		if writes != g.memory_writes || element.typ != .record || element.record_name != needle.record_name
+			|| element.interface_name != '' {
+			return g.failure(node, 'expected a side-effect-free element of the same struct type')
+		}
+		// Only the comparison is guaranteed to short-circuit. Keep facts
+		// about this element conditional on reaching its comparison.
+		item.path = g.path_and(item.path, g.path_and(state.path, negate(matched)))
+		// A checked overload can contain a panic. Only unseen effects
+		// would make it unsafe to discard the temporary bindings.
+		effects := g.memory_effects
+		equal := g.binary(node, .eq, needle, element, mut item)!
+		if effects != g.memory_effects {
+			return g.failure(node, 'struct membership requires a side-effect-free comparison')
+		}
+		state.path = g.path_and(state.path, g.path_or(matched, item.path))
+		matched = g.path_or(matched, equal.term)
+	}
+	return Value{ typ: .boolean, term: matched }
+}
+
 // literal_membership translates `x in [a, b, c]` as `x == a || x == b || x == c`.
-// Like `||`, V stops at the first match, so an element is only evaluated when
-// no earlier one matched. An enum shorthand such as `.ok` takes `x`'s enum.
+// An enum shorthand such as `.ok` takes `x`'s enum.
 fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value {
 	needle_id := g.a.child(node, 0)
 	active := g.can_change(needle_id)
 	before := g.order_mark(active, state)
+	writes := g.memory_writes
 	needle := g.expression(needle_id, mut state)!
+	if needle.typ == .record {
+		if needle.interface_name != '' || writes != g.memory_writes || !g.stable_record_operand(needle_id, state) {
+			return g.failure(node, 'expected a side-effect-free struct value for membership')
+		}
+		return g.record_literal_membership(node, needle, mut state)
+	}
 	if active {
 		effects := g.effects_since(before, state)
 		for id in g.a.children_of(g.a.child_node(node, 1)) { g.check_order(id, effects, state)! }
@@ -506,7 +753,7 @@ fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value
 		if active { state.path = g.path_and(established, state.path) }
 		return g.fresh_scalar(g.source_text(node), .boolean)
 	}
-	if !needle.typ.is_scalar() && needle.typ !in [.text, .opaque] {
+	if !needle.typ.is_scalar() && !needle.typ.is_float() && needle.typ !in [.text, .opaque] {
 		return g.failure(node, 'membership in an array literal requires a scalar value')
 	}
 	if !g.in_contract && g.constant_stack.len == 0

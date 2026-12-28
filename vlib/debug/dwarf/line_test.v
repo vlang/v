@@ -137,6 +137,31 @@ fn test_line_truncated_header_params() {
 	}
 }
 
+fn test_line_skips_unknown_extended_opcode() {
+	mut b := v4_line_header(68)
+	b << set_address_4000
+	b << v4_line_rows[..3]
+	// A vendor extension whose operand would emit a row if read as an opcode.
+	b << [u8(0), 2, 0x80, 1]
+	b << v4_line_rows[3..]
+	b << end_sequence_bytes
+	b[0] = u8(b.len - 4)
+	table := parse_line_table(b, 8, [], [])!
+	expected := parse_line_table(line_fixture(), 8, [], [])!
+	assert table.rows == expected.rows
+}
+
+fn test_line_rejects_truncated_unknown_extended_opcode() {
+	mut b := v4_line_header(47)
+	b << [u8(0), 2, 0x80]
+	b[0] = u8(b.len - 4)
+	if _ := parse_line_table(b, 8, [], []) {
+		assert false, 'expected missing extension operand'
+	} else {
+		assert err.msg().contains('truncated extended opcode')
+	}
+}
+
 fn test_line_truncated_extended_leb() {
 	mut b := v4_line_header(46)
 	b << [u8(0), 0x80]

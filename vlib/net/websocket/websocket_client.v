@@ -164,7 +164,7 @@ pub fn (mut ws Client) connect_with_dialer(dialer fn (string) !&net.TcpConn) ! {
 	ws.read_start = 0
 	ws.read_end = 0
 	ws.set_state(.connecting)
-	mut tcp := dialer('${ws.uri.hostname}:${ws.uri.port}')!
+	mut tcp := dialer(ws.uri.authority())!
 	ws.conn = ws.configure_socket(mut tcp)!
 	ws.handshake()!
 	ws.set_state(.open)
@@ -255,13 +255,14 @@ pub fn (mut ws Client) listen() ! {
 			}
 			.close {
 				ws.debug_log('read: close')
+				defer { msg.free() }
 				if msg.payload.len > 0 {
 					if msg.payload.len == 1 {
 						ws.close(1002, 'close payload cannot be 1 byte')!
 						return error('close payload cannot be 1 byte')
 					}
-					code := u16(msg.payload[0]) << 8 | u16(msg.payload[1])
-					if code in invalid_close_codes {
+					code := (int(msg.payload[0]) << 8) | int(msg.payload[1])
+					if !frame_close_code_valid(code) {
 						ws.close(1002, 'invalid close code: ${code}')!
 						return error('invalid close code: ${code}')
 					}
@@ -275,14 +276,12 @@ pub fn (mut ws Client) listen() ! {
 						r := reason.bytestr()
 						ws.close(code, r)!
 					}
-					msg.free()
 				} else {
 					if ws.get_state() !in [.closing, .closed] {
 						ws.debug_log('close with reason, no code')
 						// sending close back according to spec
 						ws.close(1000, 'normal')!
 					}
-					msg.free()
 				}
 				return
 			}
@@ -566,7 +565,7 @@ fn (mut ws Client) send_control_frame(code OPCode, frame_typ string, payload []u
 fn parse_uri(url string) !&Uri {
 	u := urllib.parse(url)!
 	request_uri := u.request_uri()
-	v := request_uri.split('?')
+	v := request_uri.split_nth('?', 2)
 	mut port := u.port()
 	uri := u.str()
 	if port == '' {

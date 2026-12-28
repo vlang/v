@@ -44,8 +44,14 @@ fn test_return_array_noreturn_branches() {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, return_array_noreturn_source)!
-	for flags in [[]string{}, ['-autofree'], ['-ownership']] {
-		out := os.exec([@VEXE, '-nocache', '-gc', 'none', ...flags, 'run', source])
-		assert out.exit_code == 0, '${flags}: ${out.output}'
+	modes := [[]string{}, ['-autofree'], ['-ownership']]
+	mut jobs := []thread os.Result{}
+	for i, flags in modes {
+		output := os.join_path(root, 'program_${i}')
+		jobs << spawn os.exec([@VEXE, '-nocache', '-gc', 'none', ...flags, '-o', output, 'run',
+			source])
+	}
+	for i, out in jobs.wait() {
+		assert out.exit_code == 0, '${modes[i]}: ${out.output}'
 	}
 }

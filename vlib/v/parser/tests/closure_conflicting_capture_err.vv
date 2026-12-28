@@ -1,0 +1,12 @@
+fn main() {
+	mut a := 1
+	f := fn [a, mut a] () int {
+		a++
+		return a
+	}
+	g := fn [mut a, a] () int {
+		a++
+		return a
+	}
+	println([f(), f(), g(), g()])
+}

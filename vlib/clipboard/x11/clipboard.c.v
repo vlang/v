@@ -174,8 +174,10 @@ mut:
 	atoms     []Atom
 	mutex     &sync.Mutex = sync.new_mutex()
 	text      string // text data sent or received
-	got_text  bool   // used to confirm that we have got the text
-	is_owner  bool   // to save selection owner state
+	got_text  bool
+	requested Atom
+	paste_mu  &sync.Mutex = sync.new_mutex()
+	is_owner  bool // to save selection owner state
 }
 
 struct Property {
@@ -275,30 +277,37 @@ pub fn (mut cb Clipboard) set_text(text string) bool {
 	return cb.is_owner
 }
 
-// get_text returns the current entry as a `string` from the clipboard.
+// get_text returns the current selection or an empty string on timeout or conversion failure.
 pub fn (mut cb Clipboard) get_text() string {
-	if cb.window == Window(0) {
-		return ''
-	}
-	if cb.is_owner {
-		return cb.text
+	cb.paste_mu.lock()
+	defer { cb.paste_mu.unlock() }
+	cb.mutex.lock()
+	if cb.window == Window(0) || cb.is_owner {
+		result := if cb.is_owner && cb.window != Window(0) { cb.text } else { '' }
+		cb.mutex.unlock()
+		return result
 	}
 	cb.got_text = false
-
-	// Request a list of possible conversions, if we're pasting.
-	C.XConvertSelection(cb.display, cb.selection, cb.get_atom(.targets), cb.selection, cb.window,
+	cb.text = ''
+	cb.requested = cb.get_atom(.targets)
+	C.XConvertSelection(cb.display, cb.selection, cb.requested, cb.selection, cb.window,
 		Time(C.CurrentTime))
-
-	// wait for the text to arrive
-	mut retries := 5
-	for {
-		if cb.got_text || retries == 0 {
-			break
-		}
+	C.XFlush(cb.display)
+	cb.mutex.unlock()
+	for _ in 0 .. 5 {
 		time.sleep(50 * time.millisecond)
-		retries--
+		cb.mutex.lock()
+		if cb.got_text || cb.requested == Atom(0) {
+			result := if cb.got_text { cb.text } else { '' }
+			cb.mutex.unlock()
+			return result
+		}
+		cb.mutex.unlock()
 	}
-	return cb.text
+	cb.mutex.lock()
+	cb.requested = Atom(0)
+	cb.mutex.unlock()
+	return ''
 }
 
 // transmit_selection is crucial to handling all the different data types.
@@ -323,8 +332,6 @@ fn (mut cb Clipboard) transmit_selection(xse &C.XSelectionEvent) bool {
 
 fn (mut cb Clipboard) start_listener() {
 	event := C.XEvent{}
-	mut sent_request := false
-	mut to_be_requested := Atom(0)
 	for {
 		time.sleep(1 * time.millisecond)
 		C.XNextEvent(cb.display, &event)
@@ -367,41 +374,15 @@ fn (mut cb Clipboard) start_listener() {
 						if !cb.transmit_selection(&xse) {
 							xse.property = Atom(0)
 						}
-						C.XSendEvent(cb.display, xse.requestor, 0, C.PropertyChangeMask,
+						C.XSendEvent(cb.display, xse.requestor, 0, 0,
 							voidptr(&xse))
 						C.XFlush(cb.display)
 					}
 				}
 			}
 			C.SelectionNotify {
-				unsafe {
-					if event.xselection.selection == cb.selection
-						&& event.xselection.property != Atom(0) {
-						if event.xselection.target == cb.get_atom(.targets) && !sent_request {
-							sent_request = true
-							prop := read_property(cb.display, cb.window, cb.selection)
-							to_be_requested = cb.pick_target(prop)
-							if to_be_requested != Atom(0) {
-								C.XConvertSelection(cb.display, cb.selection, to_be_requested,
-									cb.selection, cb.window, Time(C.CurrentTime))
-							}
-						} else if event.xselection.target == to_be_requested {
-							sent_request = false
-							to_be_requested = Atom(0)
-							cb.mutex.lock()
-							prop := read_property(event.xselection.display,
-								event.xselection.requestor, event.xselection.property)
-							C.XDeleteProperty(event.xselection.display, event.xselection.requestor,
-								event.xselection.property)
-							if cb.is_supported_target(prop.actual_type) {
-								cb.got_text = true
-								cb.text =
-									prop.data.vstring() // TODO: return byteptr to support other mimetypes
-							}
-							cb.mutex.unlock()
-						}
-					}
-				}
+				// The event type selects this member of the XEvent union.
+				cb.receive_selection(unsafe { event.xselection })
 			}
 			C.PropertyNotify {}
 			else {}
@@ -424,6 +405,35 @@ fn (mut cb Clipboard) intern_atoms() {
 			atom = cb.get_atom(.xa_string)
 		}
 		cb.atoms << atom
+	}
+}
+
+fn (mut cb Clipboard) receive_selection(event C.XSelectionEvent) {
+	cb.mutex.lock()
+	defer { cb.mutex.unlock() }
+	if event.selection != cb.selection || cb.requested == Atom(0) || event.target != cb.requested {
+		return
+	}
+	cb.requested = Atom(0)
+	if event.property == Atom(0) || cb.is_owner {
+		return
+	}
+	prop := read_property(cb.display, cb.window, event.property)
+	defer {
+		if prop.data != 0 { C.XFree(prop.data) }
+	}
+	C.XDeleteProperty(cb.display, cb.window, event.property)
+	if event.target == cb.get_atom(.targets) {
+		cb.requested = cb.pick_target(prop)
+		if cb.requested != Atom(0) {
+			C.XConvertSelection(cb.display, cb.selection, cb.requested, cb.selection, cb.window,
+				Time(C.CurrentTime))
+			C.XFlush(cb.display)
+		}
+	} else if prop.data != 0 && prop.actual_format == 8 && cb.is_supported_target(prop.actual_type) {
+		// XFree releases the property on return, so copy the bytes into V storage.
+		cb.text = unsafe { prop.data.vstring_with_len(int(prop.nitems)).clone() }
+		cb.got_text = true
 	}
 }
 

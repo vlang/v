@@ -11,7 +11,9 @@ choose another delimiter.
 base64, 7bit, 8bit, or binary attachments. Delimiters match complete lines; preamble and
 epilogue are ignored. Attachment bytes are preserved. Body text is normalized to LF; a single
 final line ending on a plain single-part body is omitted. Multipart body text and decoded base64
-text retain their payload line endings after normalization. Missing closing delimiters,
+text retain their payload line endings after normalization. The first nonempty inline part of
+each type fills `text_body` or `html_body`. Later parts of that type are kept in `attachments`
+with their decoded bytes and MIME type. Missing closing delimiters,
 malformed base64, unsupported transfer encodings, and nesting beyond 32 levels return errors.
 Quoted-printable and RFC 2047 encoded words are not decoded; header values pass through
 unchanged. Recipient lists use comma-separated addresses and do not implement quoted

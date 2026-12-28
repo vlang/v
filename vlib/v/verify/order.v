@@ -259,7 +259,13 @@ fn (g &Generator) can_panic(id flat.NodeId) bool {
 		return g.can_panic(g.a.child(node, 0))
 	}
 	match node.kind {
-		.ident, .selector, .paren, .call, .int_literal, .bool_literal, .string_literal,
+		.call {
+			if node.children_count == 1 {
+				callee := g.a.child_node(node, 0)
+				if callee.kind == .selector && callee.value in ['first', 'last'] { return true }
+			}
+		}
+		.ident, .selector, .paren, .int_literal, .bool_literal, .string_literal,
 		.char_literal,
 		.float_literal, .enum_val, .empty, .string_interp, .directive {
 		}

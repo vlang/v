@@ -3621,6 +3621,10 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			has_return_cleanup := g.has_pending_defers() || g.active_locks.len > 0
 				|| g.profile_fn_active || g.cur_return_drops.len > 0
 				|| g.loop_control_copybacks.len > 0 || g.loop_early_exit_cleanups.len > 0
+			if node.children_count == 0 && g.cur_fn_ret is types.Void && g.can_jump_to_return_defers() {
+				g.jump_to_return_defers()
+				return
+			}
 			if node.children_count > 0 && has_return_cleanup {
 				g.gen_return_with_defers(node)
 				g.expected_enum = 0
@@ -6375,6 +6379,19 @@ fn (g &FlatGen) return_children_all_none(node flat.Node) bool {
 	return true
 }
 
+// Exits with additional cleanup must keep their local order and bindings.
+fn (g &FlatGen) can_jump_to_return_defers() bool {
+	return g.shared_defer_depth > 0 && g.shared_defer_depth == g.defers.len
+		&& g.defer_cleanup_stack.len == 0 && g.active_locks.len == 0
+		&& g.cur_return_drops.len == 0 && g.loop_control_copybacks.len == 0
+		&& g.loop_early_exit_cleanups.len == 0
+}
+
+fn (mut g FlatGen) jump_to_return_defers() {
+	g.shared_defer_used = true
+	g.writeln('goto __v_defer_return;')
+}
+
 // gen_return_with_defers emits return with defers output for c.
 fn (mut g FlatGen) gen_return_with_defers(node flat.Node) {
 	ret_id := g.a.child(&node, 0)
@@ -6419,6 +6436,11 @@ fn (mut g FlatGen) gen_return_with_defers(node flat.Node) {
 		}
 	}
 	expr := g.return_expr_string(node, ret_id, ret_node, ct)
+	if g.shared_defer_tmp != '' && g.can_jump_to_return_defers() {
+		g.writeln('${g.shared_defer_tmp} = ${expr};')
+		g.jump_to_return_defers()
+		return
+	}
 	tmp := g.tmp_name()
 	g.gen_return_expr_loop_control_copybacks()
 	g.writeln('${ct} ${tmp} = ${expr};')

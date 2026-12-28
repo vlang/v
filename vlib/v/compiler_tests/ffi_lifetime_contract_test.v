@@ -3,6 +3,7 @@ import os
 
 struct FfiLifetimeCase {
 	name     string
+	batch    string
 	accepted bool
 	source   string
 }
@@ -14,11 +15,13 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 	cases := [
 		FfiLifetimeCase{
 			name:     'valid_pointer_args'
+			batch:    'valid_pointers'
 			accepted: true
 			source:   "@[nonnull: 'p']\nfn C.check_ptr(p &u8) int\nfn main() { s := 'hello'\n\tn := C.check_ptr(s.str)\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'checked_optional'
+			batch:    'valid_optionals'
 			accepted: true
 			source:   "@[nonnull: 'p']\nfn C.check_ptr(p ?&u8) int\nfn maybe() ?&u8 {\n\treturn none\n}\nfn main() { s := 'hi'\n\tval := maybe()\n\tn := C.check_ptr(val or { s.str })\n\tprintln(n) }\n"
 		}
@@ -39,31 +42,37 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		}
 		FfiLifetimeCase{
 			name:     'comma_list'
+			batch:    'valid_pointers'
 			accepted: true
 			source:   "@[nonnull: 'a, b']\nfn C.two(a &u8, b &u8) int\nfn main() { s := 'hi'\n\tn := C.two(s.str, s.str)\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'len_of_valid'
+			batch:    'valid_pointers'
 			accepted: true
 			source:   "@[len_of: 'buf=n']\nfn C.copy_data(buf &u8, n int) int\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'returns_owned_valid'
+			batch:    'valid_pointers'
 			accepted: true
 			source:   "fn my_free(p voidptr) {\n\tunsafe { C.free(p) }\n}\n@[returns_owned: 'my_free']\nfn C.my_alloc(n int) voidptr\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'returns_borrowed_valid'
+			batch:    'valid_pointers'
 			accepted: true
 			source:   "@[returns_borrowed: 'p']\nfn C.get_str(p &u8) &u8\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'method_valid'
+			batch:    'valid_pointers'
 			accepted: true
 			source:   "struct Buf {\n\tmut:\n\t\tn int\n}\n@[nonnull: 'p']\nfn (b &Buf) write(p &u8) int {\n\treturn 0\n}\nfn main() { mut b := Buf{}\n\ts := 'hi'\n\tprintln(b.write(s.str)) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'nil_literal'
+			batch:    'invalid_calls'
 			accepted: false
 			source:   "@[nonnull: 'p']\nfn C.check_ptr(p &u8) int\nfn main() { val := unsafe { C.check_ptr(nil) }\n\tprintln(val) }\n"
 		}
@@ -74,66 +83,79 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		}
 		FfiLifetimeCase{
 			name:     'unchecked_optional'
+			batch:    'invalid_optionals'
 			accepted: false
 			source:   "@[nonnull: 'p']\nfn C.check_ptr(p ?&u8) int\nfn maybe() ?&u8 {\n\treturn none\n}\nfn main() { val := maybe()\n\tn := C.check_ptr(val)\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'unknown_param'
+			batch:    'invalid_declarations'
 			accepted: false
 			source:   "@[nonnull: 'q']\nfn C.check_ptr(p &u8) int\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'bad_len_of'
+			batch:    'invalid_declarations'
 			accepted: false
 			source:   "@[len_of: 'buf']\nfn C.copy_data(buf &u8, n int) int\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'unknown_releaser'
+			batch:    'invalid_declarations'
 			accepted: false
 			source:   "@[returns_owned: 'C.free_value']\nfn C.my_alloc(n int) voidptr\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'noescape_nil'
+			batch:    'valid_pointers'
 			accepted: true
 			source:   "@[noescape: 'p']\nfn C.use_ptr(p &u8) int\nfn main() { m := unsafe { C.use_ptr(nil) }\n\tprintln(m) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'noescape_optional'
+			batch:    'valid_optionals'
 			accepted: true
 			source:   "@[noescape: 'p']\nfn use_ptr(p ?&u8) int {\n\treturn if p == none { 0 } else { 1 }\n}\nfn main() {\n\tprintln(use_ptr(none))\n\tp := ?&u8(none)\n\tprintln(use_ptr(p))\n}\n"
 		}
 		FfiLifetimeCase{
 			name:     'noescape_nonnull_nil'
+			batch:    'invalid_calls'
 			accepted: false
 			source:   "@[noescape: 'p']\n@[nonnull: 'p']\nfn C.use_ptr(p &u8) int\nfn main() { println(unsafe { C.use_ptr(nil) }) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'noescape_unknown_param'
+			batch:    'invalid_declarations'
 			accepted: false
 			source:   "@[noescape: 'missing']\nfn C.use_ptr(p &u8) int\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'closure_shadows_annotated_function'
+			batch:    'valid_pointers'
 			accepted: true
 			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { return 1 }\nfn main() {\n\tcallback := fn (p ?&u8) int { return if p == none { 0 } else { 1 } }\n\tprintln(callback(none))\n}\n"
 		}
 		FfiLifetimeCase{
 			name:     'parameter_shadows_annotated_function'
+			batch:    'valid_optionals'
 			accepted: true
 			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { return 1 }\nfn invoke(callback fn (?&u8) int) int { return callback(none) }\nfn main() {\n\tprintln(invoke(fn (p ?&u8) int { return if p == none { 0 } else { 1 } }))\n}\n"
 		}
 		FfiLifetimeCase{
 			name:     'direct_annotated_function_none'
+			batch:    'invalid_calls'
 			accepted: false
 			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { return 1 }\nfn main() { println(callback(none)) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'generic_annotated_function_none'
+			batch:    'invalid_optionals'
 			accepted: false
 			source:   "@[nonnull: 'p']\nfn callback[T](p ?&u8, value T) int { return 1 }\nfn main() { println(callback[int](none, 1)) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'non_fn_target'
+			batch:    'invalid_declarations'
 			accepted: false
 			source:   "@[nonnull: 'p']\nstruct Foo {\n\tn int\n}\nfn main() { println(1) }\n"
 		}
@@ -144,6 +166,7 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		}
 		FfiLifetimeCase{
 			name:     'method_nil'
+			batch:    'invalid_calls'
 			accepted: false
 			source:   "struct Buf {\n\tmut:\n\t\tn int\n}\n@[nonnull: 'p']\nfn (b &Buf) write(p &u8) int {\n\treturn 0\n}\nfn main() { mut b := Buf{}\n\tm := unsafe { b.write(nil) }\n\tprintln(m) }\n"
 		}
@@ -158,27 +181,56 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		assert fastc_result.exit_code != 0 && fastc_result.output.contains('ffi'), fastc_result.output
 	}
 
+	// Only group compatible declarations. Keep the unannotated programs independent.
+	// Custom flags may limit diagnostics or change how a directory is compiled.
+	batch := os.getenv('VFLAGS').trim_space() in ['', '-gc none']
+	mut groups := map[string][]FfiLifetimeCase{}
 	for case in cases {
-		source := os.join_path(root, '${case.name}.c.v')
-		os.write_file(source, case.source) or { panic(err) }
+		name := if batch && case.batch != '' { case.batch } else { case.name }
+		groups[name] << case
+	}
+	names := groups.keys()
+	mut sources := []string{}
+	for name in names {
+		sources << write_ffi_lifetime_cases(root, name, groups[name])!
 	}
 	for mode in ['build', 'check'] {
-		results := parallel.amap(cases, fn [root, mode] (case FfiLifetimeCase) os.Result {
-			source := os.join_path(root, '${case.name}.c.v')
+		results := parallel.amap(sources, fn [mode] (source string) os.Result {
 			if mode == 'check' {
 				return os.exec([@VEXE, '-gc', 'none', '-check', source])
 			}
-			output := os.join_path(root, '${case.name}.c')
-			return os.exec([@VEXE, '-gc', 'none', '-o', output, source])
+			return os.exec([@VEXE, '-gc', 'none', '-o', source + '.c', source])
 		}, workers: 4)
 		for i, result in results {
-			case := cases[i]
-			assert (result.exit_code == 0) == case.accepted, '${case.name} ${mode}: ${result.output}'
-			if !case.accepted {
-				assert result.output.contains('ffi'), '${case.name} ${mode}: ${result.output}'
+			group := groups[names[i]]
+			diagnostics := result.output.split_into_lines().filter(it.contains('@[ffi]'))
+			for case in group {
+				assert (result.exit_code == 0) == case.accepted, '${case.name} ${mode}: ${result.output}'
+				if !case.accepted {
+					// A rejection in another file must not satisfy this case.
+					assert diagnostics.any(group.len == 1 || it.contains('${case.name}.c.v:')), '${case.name} ${mode}: ${result.output}'
+				}
 			}
 		}
 	}
+}
+
+fn write_ffi_lifetime_cases(root string, name string, cases []FfiLifetimeCase) !string {
+	if cases.len == 1 {
+		path := os.join_path(root, '${name}.c.v')
+		os.write_file(path, cases[0].source)!
+		return path
+	}
+	dir := os.join_path(root, name)
+	os.mkdir_all(dir)!
+	mut calls := []string{}
+	for case in cases {
+		source := case.source.replace('fn main()', 'fn ${case.name}()')
+		os.write_file(os.join_path(dir, '${case.name}.c.v'), 'module main\n${source}')!
+		calls << '\t${case.name}()'
+	}
+	os.write_file(os.join_path(dir, 'main.v'), 'module main\nfn main() {\n${calls.join('\n')}\n}\n')!
+	return dir
 }
 
 fn check_ffi_lifetime_modes(label string, flags []string, source string, output string) {

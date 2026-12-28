@@ -6,6 +6,9 @@ Usage:
 Supported shells:
   bash, fish, zsh, powershell
 
+File suggestions match the typed prefix, even in a directory with one file.
+They retain the directory path and end with a separator for subdirectories.
+
 Examples:
   Echo auto-detected shell install script to STDOUT
     v complete

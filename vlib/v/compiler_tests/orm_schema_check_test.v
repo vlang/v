@@ -23,13 +23,10 @@ fn schema_text(table string, columns []string) string {
 	return lines.join('\n') + '\n'
 }
 
-fn orm_schema_test_dir() !string {
+fn orm_schema_check(schema string, source string) !os.Result {
 	dir := os.join_path(os.vtmp_dir(), 'v_orm_schema_check_${tempname.unique_token()}')
 	os.mkdir_all(dir)!
-	return dir
-}
-
-fn orm_schema_check(dir string, schema string, source string) !os.Result {
+	defer { os.rmdir_all(dir) or {} }
 	schema_path := os.join_path(dir, 'schema.txt')
 	source_path := os.join_path(dir, 'main.v')
 	os.write_file(schema_path, schema)!
@@ -38,11 +35,7 @@ fn orm_schema_check(dir string, schema string, source string) !os.Result {
 }
 
 fn test_orm_schema_check_accepts_matching_schema() ! {
-	dir := orm_schema_test_dir()!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	result := orm_schema_check(dir, schema_text('user', [
+	result := orm_schema_check(schema_text('user', [
 		'id\tINTEGER\t0\t1\t0\t',
 		'name\tTEXT\t0\t0\t0\t',
 		'age\tINTEGER\t0\t0\t0\t',
@@ -52,30 +45,22 @@ fn test_orm_schema_check_accepts_matching_schema() ! {
 }
 
 fn test_orm_schema_check_reports_missing_table_and_column() ! {
-	dir := orm_schema_test_dir()!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	result := orm_schema_check(dir, schema_text('other', [
+	missing_table_job := spawn orm_schema_check(schema_text('other', [
 		'id\tINTEGER\t0\t1\t0\t',
-	]), orm_schema_model_source)!
-	assert result.exit_code != 0
-	assert result.output.contains('table `user` does not exist in the database schema')
-
-	result2 := orm_schema_check(dir, schema_text('user', [
+	]), orm_schema_model_source)
+	missing_column := orm_schema_check(schema_text('user', [
 		'id\tINTEGER\t0\t1\t0\t',
 		'name\tTEXT\t0\t0\t0\t',
 	]), orm_schema_model_source)!
-	assert result2.exit_code != 0
-	assert result2.output.contains('column `user.age`')
+	missing_table := missing_table_job.wait()!
+	assert missing_table.exit_code != 0
+	assert missing_table.output.contains('table `user` does not exist in the database schema')
+	assert missing_column.exit_code != 0
+	assert missing_column.output.contains('column `user.age`')
 }
 
 fn test_orm_schema_check_warns_about_nullable_and_mistyped_columns() ! {
-	dir := orm_schema_test_dir()!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	result := orm_schema_check(dir, schema_text('user', [
+	result := orm_schema_check(schema_text('user', [
 		'id\tINTEGER\t0\t1\t0\t',
 		'name\tTEXT\t1\t0\t0\t',
 		'age\tTEXT\t0\t0\t0\t',
@@ -86,10 +71,6 @@ fn test_orm_schema_check_warns_about_nullable_and_mistyped_columns() ! {
 }
 
 fn test_orm_schema_check_uses_the_table_attribute() ! {
-	dir := orm_schema_test_dir()!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
 	source := "import db.sqlite
 @[table: 'customers']
 struct User {
@@ -103,7 +84,7 @@ fn main() {
 	} or {}
 }
 "
-	result := orm_schema_check(dir, schema_text('customers', [
+	result := orm_schema_check(schema_text('customers', [
 		'id\tINTEGER\t0\t1\t0\t',
 		'name\tTEXT\t0\t0\t0\t',
 	]), source)!
@@ -111,11 +92,7 @@ fn main() {
 }
 
 fn test_orm_schema_check_rejects_an_invalid_schema_file() ! {
-	dir := orm_schema_test_dir()!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	result := orm_schema_check(dir, 'not a schema\n', orm_schema_model_source)!
+	result := orm_schema_check('not a schema\n', orm_schema_model_source)!
 	assert result.exit_code != 0
 	assert result.output.contains('invalid ORM schema file')
 }
@@ -150,35 +127,31 @@ fn orm_schema_sub_struct_schema(user_columns []string) string {
 }
 
 fn test_orm_schema_check_uses_the_field_name_for_sub_struct_columns() ! {
-	dir := orm_schema_test_dir()!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
 	// The columns `v orm dump` reports for a database created by the ORM: a
 	// sub-struct field is stored in a column named after the field (or its
 	// `@[sql: 'name']` override), not `<field>_id`.
-	result := orm_schema_check(dir, orm_schema_sub_struct_schema([
+	aliased_job := spawn orm_schema_check(orm_schema_sub_struct_schema([
 		'id\tINTEGER\t0\t1\t0\t',
 		'name\tTEXT\t0\t0\t0\t',
 		'home\tINTEGER\t0\t0\t0\t',
-	]), orm_schema_sub_struct_source)!
-	assert result.exit_code == 0, result.output
-	assert !result.output.contains('ORM:')
-
+	]), orm_schema_sub_struct_source)
 	plain_source := orm_schema_sub_struct_source.replace("addr Addr   @[sql: 'home']",
 		'addr Addr')
-	result2 := orm_schema_check(dir, orm_schema_sub_struct_schema([
+	plain_job := spawn orm_schema_check(orm_schema_sub_struct_schema([
 		'id\tINTEGER\t0\t1\t0\t',
 		'name\tTEXT\t0\t0\t0\t',
 		'addr\tINTEGER\t0\t0\t0\t',
-	]), plain_source)!
-	assert result2.exit_code == 0, result2.output
-	assert !result2.output.contains('ORM:')
-
-	result3 := orm_schema_check(dir, orm_schema_sub_struct_schema([
+	]), plain_source)
+	missing := orm_schema_check(orm_schema_sub_struct_schema([
 		'id\tINTEGER\t0\t1\t0\t',
 		'name\tTEXT\t0\t0\t0\t',
 	]), plain_source)!
-	assert result3.exit_code != 0
-	assert result3.output.contains('column `user.addr` (field `addr`)')
+	aliased := aliased_job.wait()!
+	plain := plain_job.wait()!
+	assert aliased.exit_code == 0, aliased.output
+	assert !aliased.output.contains('ORM:')
+	assert plain.exit_code == 0, plain.output
+	assert !plain.output.contains('ORM:')
+	assert missing.exit_code != 0
+	assert missing.output.contains('column `user.addr` (field `addr`)')
 }

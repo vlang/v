@@ -402,6 +402,25 @@ fn (g &Generator) mutable_array(owner &flat.Node, state State) !Value {
 	return binding.value
 }
 
+// The C backend saves the index before the right-hand call for these
+// built-in stores. Fixed arrays can evaluate the call first.
+fn (g &Generator) saves_store_index(array Value, op flat.Op) bool {
+	if array.fixed_length >= 0 || array.alias_name != '' { return false }
+	if array.element_type == .opaque {
+		// String and struct arrays retain their type even when their contents are unknown.
+		name := container_text(array.type_name)
+		if name == '[]string' { return op in [.assign, .plus_assign] }
+		if op != .assign || !name.starts_with('[]') { return false }
+		element := element_type_name(array.type_name)
+		return element in g.structs && element !in g.interfaces
+	}
+	if op == .assign { return true }
+	if array.element_type.is_float() {
+		return op in [.plus_assign, .minus_assign, .mul_assign, .div_assign]
+	}
+	return array.element_type.is_integer() && infix_operator(op) != .none
+}
+
 // settle_target checks the index of `p[10 / x] = f(mut x)`, which can be evaluated on
 // either side of the call. `indexed` is what its first check established.
 fn (mut g Generator) settle_target(id flat.NodeId, goals OperandGoals, indexed string, active bool, split bool, mark OrderMark, mut state State) ! {
@@ -415,8 +434,8 @@ fn (mut g Generator) settle_target(id flat.NodeId, goals OperandGoals, indexed s
 	if split && !changed { state.path = g.path_and(indexed, state.path) }
 }
 
-// settle_index returns the index of `a[x] = f(mut x)`, which C can read on either side
-// of the call: any index then, whose goals hold for both.
+// For stores without a known evaluation order, check both possible
+// index values when the right side changes an operand of the index.
 fn (mut g Generator) settle_index(element flat.NodeId, index string, goals OperandGoals, effects OrderEffects, length string, mut state State) !string {
 	id := g.a.child(g.a.node(element), 1)
 	if (effects.changed.len == 0 && !effects.memory) || !g.reads_changed(id, effects, state) {
@@ -440,6 +459,59 @@ fn (g &Generator) assigns_map_element(node &flat.Node, state State) bool {
 	if owner.kind != .ident { return false }
 	binding := state.bindings[owner.value] or { return false }
 	return binding.value.typ == .dictionary
+}
+
+fn (g &Generator) plain_store_value(rhs &flat.Node, state State) bool {
+	if rhs.kind == .paren && rhs.children_count == 1 && rhs.value == '' {
+		return g.plain_store_value(g.a.child_node(rhs, 0), state)
+	}
+	if rhs.kind in [.selector, .index, .call] {
+		return g.array_field_scalar_type(rhs, state, false) != none
+	}
+	if rhs.children_count != 0 { return false }
+	if rhs.kind == .ident {
+		local := state.bindings[rhs.value] or { return false }
+		return local.value.typ.is_scalar()
+	}
+	return rhs.kind in [.int_literal, .float_literal, .bool_literal, .char_literal]
+}
+
+// Keep the refreshed bindings from unmodeled_write. Only carry their
+// lengths into the epoch that translate_statement starts after the store.
+fn (g &Generator) keep_lengths_after_store(before int, start OrderMark, mut state State) {
+	for name, old in start.bindings {
+		if !old.is_mut || old.array_lengths.len == 0 || old.array_epoch != before
+			|| g.escaped[name] || g.escaped_headers[name] {
+			continue
+		}
+		current := state.bindings[name] or { continue }
+		state.bindings[name] = Binding{
+			...current
+			array_lengths: old.array_lengths
+			array_epoch:   g.memory_epoch + 1
+		}
+	}
+}
+
+// A call on the right can replace the destination even though the
+// index has already been evaluated. Only keep a length valid on entry.
+fn (g &Generator) keep_store_target_length(lhs &flat.Node, call &flat.Node, before int, mut state State) bool {
+	if g.unsafe_depth > 0 || g.shares_locals { return false }
+	root := g.cache_root(g.a.child(lhs, 0)) or { return false }
+	if root !in g.mutable_array_roots || root in g.entry_bindings { return false }
+	binding := state.bindings[root] or { return false }
+	if !binding.is_mut || binding.array_epoch != before { return false }
+	g.keep_lengths_across_call(call, before, g.memory_epoch + 1, mut state)
+	return state.bindings[root].array_epoch == g.memory_epoch + 1
+}
+
+// Only used for a direct call with simple arguments. A local copy may
+// share elements with a mutable argument while keeping its own lengths.
+fn (g &Generator) call_preserves_local_record(call &flat.Node, root string, state State) bool {
+	if root in g.entry_bindings || g.escaped[root] || g.escaped_headers[root] { return false }
+	binding := state.bindings[root] or { return false }
+	target := g.a.child_node(call, 0).value
+	return g.call_preserves_record(target, g.a.children_of(call)[1..], root, binding.value)
 }
 
 fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
@@ -478,22 +550,47 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 						length: g.unmodeled_length(lhs, unmodeled, state)!
 					}
 				}
-				mut index := g.checked_index(lhs, snapshot, mut state)!
 				rhs_id := g.a.child(node, 1)
+				epoch := g.memory_epoch
+				rhs := g.a.node(rhs_id)
+				// Classify the target before a call on the right can invalidate
+				// a field length used to compute the index.
+				plain_target := g.unsafe_depth == 0 && !g.shares_locals
+					&& g.array_field_scalar_type(lhs, state, true) != none
+				plain := plain_target && g.plain_store_value(rhs, state)
+				mut index := g.checked_index(lhs, snapshot, mut state)!
+				after_index := g.memory_epoch
 				active := g.can_change(rhs_id)
 				mark := g.order_mark(active, state)
 				indexed := state.path
 				if split { state.path = before }
 				g.unmodeled_write(node, mut state)!
+				call := g.array_field_index_call(rhs, state) or { rhs }
+				stable := plain_target && call.kind == .call
+					&& g.keep_store_target_length(lhs, call, epoch, mut state)
+				if plain && g.memory_epoch == epoch + 1 {
+					g.keep_lengths_after_store(epoch, start, mut state)
+				} else if split && g.memory_epoch == after_index + 1 && g.plain_store_value(rhs, state) {
+					// In dst.ids[f(mut src)] = x, only the index can resize an array.
+					if index_call := g.array_field_index_call(lhs, state) {
+						g.keep_lengths_across_call(index_call, epoch, g.memory_epoch + 1, mut state)
+					}
+				}
 				if split { state.path = g.path_and(indexed, state.path) }
 				effects := g.order_effects(mark, g.written_value)
-				if active && g.reads_changed(g.a.child(lhs, 1), effects, state) {
-					// The index can also be evaluated after the call.
-					index = g.fresh_scalar(g.source_text(g.a.child_node(lhs, 1)), .integer).term
-				}
 				if active && (effects.memory || effects.changed.len > 0) {
+					index_id := g.a.child(lhs, 1)
+					// The C backend saves a scalar store's index before evaluating
+					// the right side. Keep the saved index for this direct call.
+					if !stable && g.reads_changed(index_id, effects, state) {
+						index = g.fresh_scalar(g.source_text(g.a.node(index_id)), .integer).term
+					}
 					// V checks the bounds after the call, which can shrink the array.
-					length := g.fresh_length('${g.source_text(g.a.node(g.a.child(lhs, 0)))}.len after the call')
+					length := if stable {
+						snapshot.length
+					} else {
+						g.fresh_length('${g.source_text(g.a.node(g.a.child(lhs, 0)))}.len after the call')
+					}
 					bounds := '(bvult ${index} ${length})'
 					g.safety(node, 'element index is in bounds after the call', bounds, mut state)
 				}
@@ -573,23 +670,28 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 	}
 	mut array := g.mutable_array(owner, state)!
 	before := state.path
-	begin := g.order_mark(g.can_change(g.a.child(node, 1)), state)
+	rhs_id := g.a.child(node, 1)
+	active := g.can_change(rhs_id)
+	split := g.can_change(g.a.child(lhs, 1))
+	saved_index := active && !split && g.saves_store_index(array, node.op)
+		&& g.simple_array_call(g.a.node(rhs_id), state) != none
+		&& !g.array_overrides_method('[]=')
+	begin := g.order_mark(active && !saved_index, state)
 	mut index := g.checked_index(lhs, array, mut state)!
 	indexed := state.path
-	split := g.can_change(g.a.child(lhs, 1))
-	// The right side can also run before the index.
+	// The right side can also run before a call in the index.
 	if split { state.path = before }
 	// A call in the index can write elements.
 	array = g.mutable_array(owner, state)!
-	rhs_id := g.a.child(node, 1)
-	active := g.can_change(rhs_id)
 	mark := g.order_mark(active, state)
 	rhs := g.expression(rhs_id, mut state)!
 	if split { state.path = g.path_and(indexed, state.path) }
 	if active {
 		effects := g.effects_since(mark, state)
-		index = g.settle_index(g.a.child(node, 0), index, OperandGoals{begin, begin, mark}, effects, array.length, mut
-			state)!
+		if !saved_index {
+			index = g.settle_index(g.a.child(node, 0), index, OperandGoals{begin, begin, mark}, effects, array.length, mut
+				state)!
+		}
 		if effects.changed[owner.value] {
 			// `a[i] += f(mut a)` can read the element on either side of the call.
 			if node.op != .assign { g.check_order(g.a.child(lhs, 0), effects, state)! }
@@ -704,7 +806,7 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 		}
 		if g.escaped_terms[array.term] { g.escaped_terms[term] = true }
 		if known >= 0 {
-			if array.element_type.is_scalar() {
+			if array.element_type.is_scalar() || array.element_type.is_float() {
 				for index in 0 .. known {
 					g.record_array_cell(term, '(bvadd ${array.length} (_ bv${index} ${g.word_bits}))')
 				}
@@ -857,7 +959,9 @@ fn (mut g Generator) store_element(name string, array Value, index string, term 
 		return
 	}
 	updated := g.array_term(array.element_type, '(store ${array.term} ${index} ${term})')
-	if array.element_type.is_scalar() { g.record_array_cell(updated, index) }
+	if array.element_type.is_scalar() || array.element_type.is_float() {
+		g.record_array_cell(updated, index)
+	}
 	// The array still shares the buffer it shared before.
 	if g.escaped_terms[array.term] { g.escaped_terms[updated] = true }
 	if origin := g.array_copies[array.term] { g.array_copies[updated] = origin }
@@ -867,7 +971,15 @@ fn (mut g Generator) store_element(name string, array Value, index string, term 
 fn (mut g Generator) grown_length(node &flat.Node, left string, right string, text bool, mut state State) string {
 	// Both lengths are nonnegative signed ints. Their sum fits in an unsigned
 	// word. The string allocator also needs one byte for its trailing zero.
-	length := g.define('(bvadd ${left} ${right})', .integer).term
+	// Preserve small exact lengths so searches can still inspect every cell
+	// after an append and a subsequent write.
+	a := if text { -1 } else { constant_length(left) }
+	b := if a < 0 { -1 } else { constant_length(right) }
+	length := if b >= 0 && a + b <= max_copied_elements {
+		'(_ bv${a + b} ${g.word_bits})'
+	} else {
+		g.define('(bvadd ${left} ${right})', .integer).term
+	}
 	limit := g.maximum(.integer) - if text { u64(1) } else { u64(0) }
 	g.safety(node, 'sequence length is in range', '(bvule ${length} (_ bv${limit} ${g.word_bits}))', mut state)
 	return length

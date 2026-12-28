@@ -736,12 +736,26 @@ exact. The contents stay known when `b` has at most 16 elements and a known leng
 the elements of `a` become unknown. When the types do not decide whether `x` is one element or
 an array of them, as for the result of a generic call, the function is skipped.
 
-V evaluates the right side of `a[i] = f(mut a)` and `a << f(mut a)` before it stores, so the
-index is checked against the length after the call. C leaves the order of other operands open:
-in `p.x + f(mut p)`, `a[f(mut a)]` or `g(p.x, f(mut p))` one compiler reads `p.x` before the
-call and another one after it. Such an operand has an unknown value when a call in another
-operand can change it. A check of such an operand must hold in both orders: `10 / p.x + f(mut
-p)` has to prove that `p.x` is not zero before the call and for any value after it. The
+For a local dynamic array, the C backend saves the index in `a[p.x] = f(mut p)` before
+calling `f`. The verifier uses that index for a direct call with simple arguments, so
+changing `p.x` in the call does not redirect the write. The same rule applies to
+compound integer updates, including bitwise operations, shifts, division and remainder.
+For `f32` and `f64` elements, `+=`, `-=`, `*=` and `/=` also use the saved index.
+The verifier still checks the shift count or divisor returned by the call.
+For `[]string`, both `=` and `+=` use the saved index. String contents remain unknown,
+so the verifier can still report that the result of concatenation might be too large.
+For dynamic arrays of structs, plain assignment uses the saved index for bounds checks.
+The verifier tracks the length but leaves the written element's fields unknown.
+Fixed arrays can evaluate the call first.
+In `a[i] = f(mut a)`, the saved index must still fit the array after the call.
+Similarly, `a << f(mut a)` appends to the array left by `f`.
+
+C leaves the order of other operands open. In `p.x + f(mut p)` or `g(p.x, f(mut p))`,
+one compiler can read `p.x` before the call and another after it. Similarly, the read
+in `a[f(mut a)]` can use the length from either side of the call. An operand has an
+unknown value when a call in another operand can change it. A check of such an operand
+must hold in both orders. In `10 / p.x + f(mut p)`, the verifier must prove that `p.x`
+is nonzero before the call and for any value after it. The
 precondition of `needs(p.x)` in `needs(p.x) + f(mut p)` is checked for both too. When such an
 operand can leave the function, or its checks differ after the call, the goal `value does not
 depend on the evaluation order` is reported, which is never proved: evaluate the operands in
@@ -851,17 +865,50 @@ the verifier tracks its length and treats its elements as unknown. A loop that i
 slice directly can also track its elements. Allocation and capacity management are outside
 the proof.
 
-For integer and Boolean arrays, the verifier checks `x in values`, `x !in values` and
-`values.contains(x)`. It also tracks the first match with `values.index(x)` and the last
-with `values.last_index(x)`. Both methods return `-1` when the value is absent.
-The search requires side-effect-free operands and built-in equality without a narrowing
-conversion. With a known upper bound of at most 16 elements, the verifier compares each
-element. If branches select arrays of different lengths, only the selected elements count.
+The built-in methods `a.first()` and `a.last()` require a nonempty array. The verifier
+checks this at each call on a modeled array. For tracked scalar elements, it reads
+`a[0]` or `a[a.len - 1]` from the current array. The same limits apply as for indexing.
+Each read from a string array gives a fresh string.
+
+The verifier tracks the elements of fixed and dynamic floating-point array literals.
+For example, `[1, 0.25]` stores two `f64` values. In `[0.1, f32(1)]`, the decimal rounds
+to `f32` on storage. An explicit `f64` element makes the array `[]f64` even when another
+element is `f32`. If the verifier cannot determine the precision or the elements can
+interact through side effects, it keeps the length and leaves the values unknown.
+
+For integer, Boolean and floating-point arrays, the verifier checks `x in values`,
+`x !in values` and `values.contains(x)`. It tracks the first match with `values.index(x)`
+and the last with `values.last_index(x)`. Both methods return `-1` when the value is absent.
+The search requires side-effect-free operands and built-in equality. Integer array
+searches require a value-preserving conversion.
+
+When searching a floating-point array, integer values and decimal literals convert to
+the element precision. An `f32` search value widens exactly for an `f64` array. For a
+named `f32` array, a plain `f64` variable can match only if its value is representable
+as `f32`. For example, if `a := [f32(0.1)]` and `x := 0.1`, then `a.contains(0.1)` is
+true and `a.contains(x)` is false. V stores a parenthesized variable, a negated
+variable or the result of `+`, `-`, `*` or `/` in an `f32` temporary before the search.
+Thus `a.contains((x))` and `a.contains(x + 0.0)` are both true. The conversion happens
+after evaluating the expression. Prefer `a.contains(f32(x))` to make the conversion
+explicit, since `v fmt` can remove parentheses.
+
+The subscript can also affect precision. With the same `a`, let `b := [0.1, 0.1]`
+and `i := 0`. V compares `b[i]` directly as an `f64`, so `a.index(b[i])` returns `-1`.
+For `a.index(b[i + 1])`, V stores the element in an `f32` temporary and finds it at
+index zero. An explicit `f64(b[i + 1])` keeps the full precision. The verifier checks
+the source index bounds in each case. It may leave search results unknown when it
+cannot determine the comparison precision.
+Both signs of zero match each other. A NaN matches nothing, including another NaN.
+
+With a known upper bound of at most 16 elements, the verifier compares each element.
+It retains small exact lengths across appends. If branches select arrays of different
+lengths, only the selected elements count.
 Membership directly in a literal such as `x in [1, 2, 3]` is checked separately.
 
 For larger arrays and runtime lengths, a successful search requires an in-bounds index
 whose element equals `x`. The verifier uses reads and writes to identify matches, so it
-can prove `values[i] in values` after checking the index. If `x !in values`, a later
+can prove `values[i] in values` after checking the index and ruling out NaN for a
+floating-point element. If `x !in values`, a later
 read from the same array state must differ from `x`. If `values[i] == x` at a checked
 index, the first match is at or before `i` and the last is at or after `i`.
 Writes produce a new array state.
@@ -1061,9 +1108,10 @@ or an interpolation of a struct, whose `str` method can run any code; each loop 
 over. `s.items << x`, `s.items[i] = x`, `s.items[i]++` and `m[key] << x` write to places like
 these: the index is checked, `x++` of an unknown number can overflow, and unknown lengths and
 values follow. Sending to or receiving from a channel in a struct runs like an abstract call.
-Operator overloads, `in` on opaque arrays or maps of struct elements, reads of missing struct
-values and `str` methods run like abstract calls, and so does a comparison of opaque values that
-are not both pointers. `p + i` and `p - i` of an opaque pointer are opaque pointers again; a
+Operator overloads on opaque values, `in` on opaque arrays or maps of struct elements,
+reads of missing struct values and `str` methods run like abstract calls, and so does a
+comparison of opaque values that are not both pointers.
+`p + i` and `p - i` of an opaque pointer are opaque pointers again; a
 write through them reaches only memory that already escaped. A struct literal whose omitted
 fields have defaults that run code, also inside nested, embedded or generic field types, runs
 that code like an abstract call before and after its explicit initializers; `[]T{len: n}` with
@@ -1264,8 +1312,9 @@ global or macro such as `C.stdout` is an opaque value, and a cast such as `int(C
 fresh value. `_ = x` checks `x` and drops it, `sizeof(T)` of a struct is a fresh `u32`, and an
 opaque parameter of a checked callee accepts any value, such as `none`, after checking it.
 `a.sort()`, `a.sort_with_compare(f)` and `a.reverse_in_place()` give a mutable local array fresh
-elements of the same length, and `a.sorted()` and `a.reverse()` return such an array; a
-comparison that can call code runs like an abstract call, and so does a closure as the
+elements of the same length. The built-in `a.sorted()` and `a.reverse()` return such an array,
+except that `reverse()` preserves the fields of tracked struct elements in reverse order.
+A comparison that can call code runs like an abstract call, and so does a closure as the
 comparator of `sort_with_compare`. When element equality is unknown, as for `[]string`,
 `a.contains(x)` is a fresh Boolean and `a.index(x)` and `a.last_index(x)` are `-1` or
 an unknown index inside the array.
@@ -1371,9 +1420,20 @@ over an enum can omit `else`: a value outside the listed members runs no arm, as
 with computed member values, such as `ip = C.AF_INET`, stay opaque, and so do their members.
 
 A string interpolation such as `'${n + 1}'` checks every interpolated expression and gives a
-fresh string. An operator on two structs of the same type, such as `a + b` or `a < b`, is an
-abstract call to the struct's operator overload; V derives `!=` from `==` and `>`, `<=` and
-`>=` from `<`.
+fresh string.
+
+For two values of the same declared struct or struct alias, the verifier can expand a
+directly declared operator such as `a + b` or `a < b`. It evaluates each operand once.
+The overload must take both operands by value and return a Boolean comparison or a
+record with the same layout. A local assignment such as `a += b` can use the same
+overload as `a + b` when evaluating `b` has no side effects.
+
+V derives `a != b` from `!(a == b)`, `a > b` from `b < a`, `a <= b` from `!(b < a)`
+and `a >= b` from `!(a < b)`. Each comparison uses the overload declared on the
+operand type. The verifier does not assume that an alias inherits the underlying
+struct's equality operator. It leaves results unknown when it cannot resolve the
+overload or safely expand its body, including calls through references or calls
+that may write shared memory.
 
 ### Scalar matches
 
@@ -1718,14 +1778,357 @@ fn read(value int) int
 }
 ```
 
-Structs can be parameters, results and local values. Their integer, Boolean, string, fixed
-scalar array and nested struct fields are modeled; fields of other types are opaque. A field
-can be read, replaced as a whole and, for scalars, updated in place; elements of an array
-field can be assigned with a bounds check, as in `s.items[i] = 1`; `s.inner.x = 1` is
-skipped. Named literals use literal scalar defaults such as `y int = 3` and zero-initialize
-other omitted fields; fixed arrays longer than 64 elements start with unknown contents. A
-copy keeps its own values when a mutable field of the original changes.
-Ordinary function contracts can read fields of parameters and `result`.
+Structs can be parameters, results and local values. The verifier models integer, Boolean,
+floating-point, string, fixed scalar array and nested struct fields. Other fields are opaque.
+You can read and replace whole fields, update scalar fields in place and assign array
+elements with a bounds check, as in `s.items[i] = 1`. Named literals use literal scalar
+defaults such as `y int = 3` and zero-initialize other omitted fields. Fixed arrays longer
+than 64 elements start with unknown contents. A copy keeps its own values when a mutable
+field of the original changes. Ordinary function contracts can read fields of parameters
+and `result`.
+
+The verifier checks built-in `==` and `!=` field by field, including in contracts.
+For example, `a == b` implies `a.pos.x == b.pos.x` when `pos` is a plain struct.
+Strings compare by length and contents. Fixed scalar arrays of up to 64 elements
+compare at each index. Floating-point fields and array elements follow IEEE equality,
+so signed zeros compare equal and a struct containing NaN can differ from itself.
+
+In function bodies, built-in equality compares fields in declaration order and stops
+at the first mismatch. A nested struct can define its own `==`. The verifier checks
+that operator as a dependency and can expand it on the two field values. For example,
+if `Key.==` compares only `id`, two entries can be equal even when their keys differ
+in another field. If the field type is an alias of `Key`, the enclosing comparison
+uses the underlying struct's equality. Comparing the fields directly can instead
+use the alias's own [operator](#enums-interpolation-and-struct-operators).
+
+For struct values, `x in [a, b]` compares `x` with `a` first and stops at the first
+match. `x !in [a, b]` negates the result. Both use the underlying struct's equality,
+including for aliases. V can construct a later struct before the first comparison,
+so the verifier checks each initializer for safety even after a guaranteed match.
+Use side-effect-free operands and an equality operator the verifier can expand.
+
+For immutable locals initialized with up to 16 struct values, such as
+`items := [a, b, a]` or `items := [a, b, a]!`, the verifier saves each value when
+the array is built. Changing a source variable later leaves the copy unchanged.
+`items[i]` checks the index and selects all fields of the same element, even
+when `i` is a function parameter. The built-in `items.first()` and `items.last()`
+check that the array is nonempty and return the corresponding saved values.
+
+In `for i, item in items`, the verifier binds `item` to the saved value at index
+`i`. It also tracks short struct literals directly in the loop header, such as
+`for item in [a, b]` and `for item in [a, b]!`. V builds the literal once, so
+assigning to `b` in the first iteration leaves the second element unchanged.
+For a checked slice like `items[lo..]`, the first iteration uses the element at
+the original `lo`. A fixed array slice copies its elements. The verifier treats
+elements of a dynamic slice as unknown if the body might write shared memory.
+
+For an immutable fixed array of up to 16 saved structs, the verifier also
+tracks a copy stored in a local such as `part := items[lo..hi]`. It checks the
+bounds and captures them when the slice is made. Indexing, endpoint reads,
+loops and searches use the copied values. Search results are relative to
+`part`, so a match at `items[lo]` gives index zero. An empty slice has no
+matches and still requires a nonempty check before an endpoint read.
+
+For a tracked dynamic array of structs, `saved := items.clone()` keeps the
+fields in an independent buffer. The verifier also tracks clones of inline
+literals and checked slices such as `part := items[lo..hi].clone()`.
+A search in `part` returns an index relative to `lo`. A loop over
+`items.clone()` sees the copied values even if the body writes to `items`.
+This applies to the built-in method. A user-defined `clone` can return
+different elements.
+
+The built-in `reverse()` copies a tracked dynamic array of structs in reverse
+order. For example, `part := items[lo..hi].reverse()` checks the slice bounds
+and keeps the length `hi - lo`. If the slice is nonempty, `part.first()`
+has the fields of `items[hi - 1]` at the time of the call. Searches and loops
+use the reversed order. A user-defined `reverse` can change the length or
+return different elements.
+
+For a dynamic array of structs, the verifier can resolve a custom
+`clone()` or `reverse()` from the element type. It uses the declared result
+type. If the method returns a dynamic array, the result has its own unknown
+nonnegative length. A guard such as `if part.len > 0` justifies `part[0]`
+and `part.first()`. Checking the source length alone is insufficient.
+
+The declared element type determines which array method runs. With
+`type Draft = Entry`, a method on `[]Draft` does not override the built-in
+method on `[]Entry`. The verifier keeps this distinction for array parameters
+and tracked literals. For example, `[Entry{1}, Draft{2}]` has type `[]Entry`,
+while `[Draft{1}, Entry{2}]` has type `[]Draft`. A leading spread supplies
+the element type even when it contributes no elements. An explicit fixed
+array type takes precedence. Fixed array slices and built-in copies keep
+the element type. If the type is ambiguous, the call can remain unknown.
+
+The same rules apply to a call directly on a literal or its slice. For
+example, `[Entry{1}, Draft{2}].reverse()` uses the method on `[]Entry`,
+while `[...[]Draft{}, Entry{2}].clone()` uses the method on `[]Draft`.
+The empty spread determines the element type before any elements are copied.
+
+In a chain such as `items.reverse().clone()`, the return type of
+`reverse()` selects the next method. Built-in copies preserve the element
+type. If a custom `reverse()` on `[]Draft` returns `[]Entry`, the next call
+uses `clone()` on `[]Entry`. Check the final result's length before reading
+an element when a custom method can change the length.
+
+A call can also start the chain. If `drafts()` returns `[]Draft`,
+`drafts().clone()` uses the custom method on `[]Draft`. The verifier
+uses the declared return type of a known function or method, even when
+it cannot prove how many elements the call returns.
+
+When a local struct literal stores an array in a dynamic array field,
+the verifier tracks the initializer's length by field path. For example,
+`book.left.ids` and `book.right.ids` can have different lengths even
+when both inner structs have the same type. An immutable local can keep
+these lengths across calls that receive it by value. Passing its address
+can invalidate them. Shared elements can change even when the length stays
+the same.
+
+Copying a local struct by value preserves the known lengths of its array
+fields. For example, if `page.ids` has two elements, then after
+`book := Book{left: page}` and `saved := book.left`, the verifier can
+prove that `saved.ids.len == 2`. Replacing `page.ids` later leaves the
+lengths in `book` and `saved` unchanged.
+
+A copy of a struct parameter can also use a length that is unknown on
+entry. For example, after `saved := src`, a guard on `src.ids.len > 0`
+can prove that `saved.ids.last()` is safe. The guard can also precede
+the copy if nothing changes the source in between.
+
+After `mut dst := src`, a guard such as `src.ids.len > 0 && src.ids[0] == 1`
+can protect a write to `dst.ids[0]`. Assigning a scalar literal or local
+variable to an element preserves the lengths of both arrays. The verifier
+discards earlier element values because the two arrays can share storage.
+The same length tracking applies when the assigned value comes from
+another array field. For example, `dst.ids[0] = src.ids[i]` checks
+both indices. A read of `src.ids.len` or a built-in scalar read such
+as `src.ids.last()` also preserves the destination length. The latter
+still requires a nonempty source.
+
+In `page.ids[take(mut other)]`, the verifier can use the saved length
+of a local scalar array field when the direct call cannot replace it.
+For example, if `take` returns a `u8`, a length of 256 covers every
+possible index. The call can still change elements through a shared
+array. Passing `mut page` or `&page` can also change the length, making
+the order of evaluation matter.
+
+The same check applies to writes such as `page.ids[take(mut other)] = 9`.
+When the call cannot replace `page.ids`, later reads can still use its
+length. In `dst.ids[0] = page.ids[take(mut other)]`, the verifier checks
+whether the call can resize the source and destination separately.
+
+In `dst.ids[0] = clear(mut src)`, a direct call that only
+clears another local's array leaves the length of `dst.ids` unchanged.
+The verifier can use that length to check the write and later reads.
+Passing `mut dst` instead can empty the destination before the write.
+
+For a scalar array field write, the C backend saves the destination
+index before evaluating the right side. In
+`dst.ids[dst.ids.len - src.ids.len] = clear(mut src)`, the verifier
+uses the original length of `src.ids` in the index. If the lengths
+start at two and one, the write uses index one even when the call
+empties `src.ids`. The saved index must still fit the destination
+after the call.
+
+In `dst := Page{ids: src.ids}`, the verifier uses the current length of
+`src.ids` for `dst.ids`. A guard on `src.ids.len` can prove that
+`dst.ids.first()` is safe. Replacing `src.ids` later leaves the copied
+length unchanged. A write to a shared element can affect both arrays.
+
+A mutable local can also keep these lengths across a direct function
+call with simple arguments that leave the struct unexposed. For example,
+after `mut page := Page{ids: ids}`, a call to `touch(mut ids)` can
+change the elements that `page.ids` shares with `ids`. The length of
+`page.ids` stays the same.
+
+Passing `page.ids.len` to an `int` parameter by value also preserves
+the known length. For example, after `mut page := Page{ids: [1, 2]}`
+and `println(page.ids.len)`, the verifier can prove that `page.ids[1]`
+is in bounds. Printing `page.ids[0]` also preserves the length. The verifier
+checks the index before the call. For scalar elements passed by value,
+the index can use built-in integer arithmetic on literals, local integers
+and array lengths. For example, after `println(page.ids[page.ids.len - 1])`,
+the verifier still knows that `page.ids` has two elements. A call inside
+the index or a `mut page` argument can invalidate the length.
+
+Passing the scalar result of a built-in `first()` or `last()` by value
+also preserves the length. For example, `println(page.ids.first())`
+checks that the array is nonempty and leaves its length available for
+`println(page.ids.last())`. This works with nested fields such as
+`book.page.ids`. A custom method can change its receiver.
+
+A call to `inspect(page)` with a parameter declared as `page Page`
+also preserves the length. The callee receives its own copy of the
+array header, even when the caller declared `mut page`. A write to a
+shared element can still reach the caller. Passing `mut page` or taking
+its address can invalidate the length.
+
+Slicing a dynamic array field of an immutable local preserves the
+field's known length. For example, if `book.left.ids` has three elements,
+`tail := book.left.ids[1..].clone()` gives `tail` two elements and
+`book.left.ids.last()` remains safe. A slice can share elements with its
+source, so a write through another name can still change their values.
+
+The initializer can also be a slice. After checking
+`0 <= i && i <= items.len`, the field in `box := Box{ items: items[i..] }`
+has length `items.len - i`. The elements can still be shared with `items`.
+
+An omitted dynamic array field starts empty unless it has a declared
+default. If `Book` declares `left Page` without an initializer, `Book{}`
+uses the array defaults from `Page` for `left`. Supplying `left` explicitly
+leaves the defaults of an omitted `right Page` unchanged.
+
+The verifier counts ordinary list elements and adds the length of each
+spread. For example, `[0, ...[1, 2]]` has three elements.
+The spread can also use a fixed array literal, a constant declared with
+one in the same module, or an array initializer with a constant length.
+`[]int{len: 3}` contributes three elements and `[]int{cap: 3}` contributes
+none. A spread of unknown length contributes at least zero elements.
+For example, `[0, ...load_ids(), ...[1, 2]]` has at least three elements.
+This lower bound applies to field defaults and explicit initializers.
+The exact length still depends on what `load_ids()` returns.
+
+In a local struct literal, `p := Page{ids: [...ids]}` copies the current
+length of the local array or parameter `ids`. A later append to `ids`
+leaves `p.ids.len` unchanged. The verifier can also add lengths from several
+spreads, including nested lists. For `[7, ...ids, 8]`, a guard such as
+`ids.len < 100` lets it prove that the length is `ids.len + 2`.
+If an initializer can change the source or the sum might overflow, only
+the lower bound is guaranteed.
+
+A struct literal alongside a spread contributes one element. For example,
+if `Entry` has a single integer field and `xs.len < 100`, the verifier can
+prove that `Page{items: [...xs, Entry{7}]}` has `xs.len + 1` items.
+If an entry calls a function or has a default that can run code, the
+verifier may only know the minimum length.
+
+A spread can also use an array initializer. For example,
+`p := Page{ids: [...ids, ...[]int{len: n}]}` gives `p.ids.len == ids.len + n`
+when the length is valid and the sum fits. A capacity-only initializer such
+as `[]int{cap: n}` adds no elements. The verifier still checks the capacity.
+
+When a local struct literal initializes several fields, the verifier can keep
+each array length if the initializers cannot change the inputs of other fields.
+For example, in `Page{ids: [...xs], spare: []int{len: n}}`, the two lengths
+are `xs.len` and `n`. The verifier still checks that `n` is valid. A call
+that might clear `xs` in another field can make the copied length unknown.
+
+The source can also be a dynamic array field. For example,
+`p := Page{ids: [...source.ids]}` copies the current length of `source.ids`.
+A guard on `source.ids.len` can then prove that `p.ids.first()` is safe.
+This also works for nested fields such as `book.page.ids`. Replacing the
+source field later leaves the copy's length unchanged.
+
+A checked slice such as `...ids[lo..hi]` contributes `hi - lo` elements.
+For example, with `0 <= start && start < ids.len`, the field in
+`p := Page{ids: [...ids[start..]]}` has a first element. The verifier
+checks the slice bounds even when another spread has an unknown length.
+
+Parentheses around a spread operand preserve its length. For example,
+`[...(ids), ...([7, ...(more)])]` contributes one element plus the lengths
+of `ids` and `more`. If nested lists exceed the verifier's depth limit,
+it keeps a lower bound and discards the incomplete sum.
+
+An explicit field initializer replaces the default, even if it is empty.
+A default such as `items []Item = [Item{1}, Item{2}]` can leave another
+field's length known. If `Item` has only an integer field and `ids` is a
+mutable array with two elements, `p := Page{ids: ids}` still gives
+`p.ids.len == 2`. Calls in the list or in an omitted field of `Item`
+can change shared data.
+The built-in `box.items.first()` and `box.items.last()` check that the
+field is nonempty. A guard such as `if box.items.len > 0` can prove this
+even when the length is unknown.
+
+The same check applies to temporary records, as in `page().ids.last()`.
+If `page` consists of `return Page{ids: [...[7, 8], ...[9, 10]!]}`, the
+verifier counts four elements. It follows nested literals, known field
+defaults and spreads of array initializers such as `...[]int{len: 6}`.
+On 64-bit targets, a length such as `2 * 3` also works. On 32-bit targets,
+the usual restriction on literal-only arithmetic still applies.
+A field initialized with `[7, ...ids]` is nonempty even when `ids` is empty.
+For `[...ids]`, save the result in a local and guard the read.
+Calling `page()` again can return a different array.
+
+The declared field type determines which method runs. For example,
+a custom `first()` on `[]Draft` can handle an empty array. A field of
+type `[]Entry` still needs a nonempty check for its built-in `first()`.
+Likewise, a method on `type Numbers = []int` leaves the built-in methods
+on `[]int` unchanged.
+
+For a dynamic array field such as `box.items`, the declared element
+type selects the copy method. Built-in copies keep the field's length
+at the time of the call. A custom method can return an empty array
+even when the field is nonempty, so check the copy's own length.
+
+For an immutable local initialized with an array of structs, the verifier
+can use the element type even when it cannot save the fields. For example,
+if an initializer changes a local or the array exceeds 16 elements, a
+built-in copy still has the source length. A custom copy still needs its
+own length check. Neither case implies a particular field value.
+
+A spread such as `joined := [a, ...items, b]` copies the elements of `items`
+into a new array. Changing the source later leaves the copied fields unchanged.
+The verifier can combine multiple tracked arrays and checked slices. In
+`[...items[lo..hi], b]`, the index of the appended element is `hi - lo`, even
+when the slice is empty. For symbolic bounds the verifier uses the source
+length as an upper bound. It keeps the fields when the combined upper bound
+is at most 16 and the operands have no unmodeled effects.
+
+A spread or built-in copy can also use a slice of a literal, a previous
+copy or another slice. For example, `items[1..][..2].clone()` copies the
+second and third elements. The verifier checks the first range against
+`items.len` and the second against the remaining length.
+
+A slice of a fixed array uses the dynamic array's copy methods. For example,
+if `items` has type `[3]Draft`, then `items[1..].clone()` calls the same
+method on `[]Draft` as saving the slice in a local and cloning it. A custom
+`clone()` can return an empty array even when the slice has two elements.
+
+A spread known to be empty counts as zero towards this limit. For example,
+`joined := [a, ...items[i..i], b]` keeps the fields of `a` and `b` even
+when `items` is a parameter with unknown contents. The verifier still
+checks that `0 <= i && i <= items.len`. A leading empty spread still
+determines the element type.
+
+For an immutable local, the verifier can still add up the lengths of
+struct arrays and checked slices when the sources are parameters or the
+result exceeds 16 elements. It checks that the sum fits in an `int`.
+For example, after `if items.len > 1000 { return }`, it can prove that
+`joined := [...items, b]` has length `items.len + 1`. The first operand
+still determines which copy methods run, even when the fields are unknown.
+
+For a named array, `x in items`, `x !in items` and `items.contains(x)`
+compare each element with `x` on the right, even after a match. `items.index(x)`
+and `items.last_index(x)` stop comparing at the first match from the respective
+end and return `-1` on a miss. Mutable arrays, escaped storage and comparisons
+with unknown effects remain conservative.
+
+An opaque field, a longer array or a nested overload that cannot be expanded can
+leave the comparison unknown. Contracts support built-in field comparisons only.
+
+A plain struct alias such as `type Sample = Reading` uses the fields, defaults and
+invariant of `Reading`. The verifier follows alias chains across imports and checks
+literals, updates, nested fields and result contracts using the underlying struct.
+It resolves methods on the declared alias first. For example, `s.or_default(0)`
+on a `Sample` calls `Reading.or_default` unless `Sample` defines its own
+`or_default`.
+
+A floating-point field stores values at its declared precision, including numeric literal
+defaults. For example, if `s.x` is an `f32` and `s.y` is an `f64`, storing `0.1` in both
+makes `f64(s.x) != s.y` true. Searching a named `f32` array for `s.y` compares the full
+`f64` value. Use `f32(s.y)` to round it first.
+
+For floating-point field defaults, the verifier also accepts parentheses, negation,
+`f32` and `f64` casts and basic arithmetic on numeric literals. Each `+`, `-`, `*` or `/`
+needs a floating-point operand. With an `f32` operand, a decimal literal or an untyped
+decimal expression rounds to `f32` before the operation. An explicit `f64` operand
+widens the operation instead. For example, `f32(16777216) + 1.0` gives `16777216`,
+while `f32(16777216) + f64(1)` gives `16777217` before storage.
+
+The field type determines the final rounding step.
+For example, `x f32 = 16777217.0 - 16777216.0` stores `1`. Casting both operands to
+`f32` before subtraction stores `0`. The verifier checks division by zero when the
+literal uses the default. An explicit initializer replaces that default, including
+when it supplies an entire nested struct. Defaults that call functions stay opaque.
 
 For scalar structs, the verifier assumes the declared invariant on entry. It checks
 construction, direct arguments, ordinary struct returns and mutable parameters after
@@ -1737,7 +2140,7 @@ The `heap`, `params`, `noinit`, `markused`, `deprecated`, `aligned`, `_pack` and
 struct attributes and field attributes such as `required` or `json` leave field values
 unchanged and are accepted. Structs of imported modules, as in `t time.Time`, are modeled
 too. The verifier skips other defaults, unions, generic, C and `typedef` structs, embedded
-structs and aggregate comparisons. A positional literal such as `Size{w, h}` sets the fields
+structs. A positional literal such as `Size{w, h}` sets the fields
 in declaration order. `Size{ ...base, h: v }` copies `base`, a value of the same type, before
 it evaluates `v`; the literal must satisfy the struct's `invariant`. Use a separate
 local for an `if` or `match` value in a field initializer or in a call that takes a struct.
@@ -1812,10 +2215,148 @@ dispatch through parameters and contracts on interface consumers are unsupported
 
 The verifier models `f32` and `f64` using IEEE 754 binary32 and binary64 with round-to-nearest,
 ties-to-even. It supports unary minus, `+`, `-`, `*`, `/`, comparisons and explicit conversions
-between these formats. Binary operands must have the same floating-point type; an integer
-operand is converted to it first, as in C. Decimal literals use `f64`. Literals with an
-exponent or more than 15 digits are rounded once from their exact rational value. Use
-`f32(0.5)` for a binary32 value.
+between these formats. An integer operand converts to the floating-point type, as in C.
+Decimal literals start as `f64`. Literals with an exponent or more than 15 digits are
+rounded once from their exact rational value.
+
+In arithmetic and comparisons with an `f32`, an untyped decimal expression rounds to
+`f32` as a whole. An `f64` variable or cast widens the operation to `f64`. For example,
+with `x := f32(0.1)` and `y := 0.1`, both `x == 0.1` and `x != y` hold. The verifier
+checks the divisor after conversion. For an `f32` parameter `x`, the divisor in
+`x / 1.0e-50` rounds to zero, while the one in `x / f64(1.0e-50)` stays nonzero.
+
+A named decimal constant can also take the precision of its `f32` operand. With
+`const tenth = 0.1`, `const wide = f64(0.1)` and `x := f32(0.1)`, the verifier proves
+both `x == tenth` and `x != wide`. It follows plain aliases and looks up imported
+constants in their declaring module.
+
+Where you compute a constant can affect rounding on the C backend. With
+`const derived = tenth + 0.0`, the comparison `x == derived` uses `f64` and is false.
+Writing `x == (tenth + 0.0)` directly rounds the sum to `f32` and is true. The same
+distinction matters for division. Given `const tiny = 1.0e-50` and `const small = -tiny`,
+`x / small` uses a nonzero divisor, while `x / -tiny` divides by negative zero.
+The verifier checks the divisor even when it cannot determine how the quotient
+will round on storage.
+
+For arithmetic with a computed constant, the verifier tracks the precision of a
+direct assignment, return or cast. With the same `x` and `derived`, `sum := x + derived`
+adds in `f64` and rounds the result to `f32` on storage. This makes `sum == f32(0.2)`
+true. `f64(x + derived)` preserves the sum in `f64` and equals
+`f64(x) + 0.1`.
+
+Unary `+` and `-` preserve these rounding rules. With the same constants,
+`negated := -(x + derived)` stores `-0.2` in `f32`, while `f64(-(x + derived))`
+keeps the full negated sum. In a comparison such as
+`exact := -(x + derived) == -(f64(x) + 0.1)`, the sum stays in `f64` and
+`exact` is true. An ordinary assertion can still round a signed operand
+when it stores the value for diagnostics.
+
+For a call with a known floating-point parameter, the verifier tracks the
+precision at which the function receives the argument. Passing `x + derived`
+directly to an `f64` parameter keeps the full sum. An `f32` parameter receives
+the rounded sum. This applies when checking preconditions as well.
+
+Argument order can affect the result. Suppose `first(v f64, tag int)` returns
+`v`. In `first(x + derived, 0)`, the function receives the full sum. In
+`first(x + derived, if flag { 0 } else { 1 })`, V saves the sum in an inferred
+`f32` temporary before evaluating the branch. The function receives that
+rounded value widened to `f64`. A later `match` expression or a nested call
+with a `mut` argument can also cause this early rounding. To keep the full
+sum in either call, pass `f64(x + derived)` explicitly.
+
+The same distinction applies to fields in named and positional struct literals.
+Suppose `Reading` has fields `value f64` and `tag int`. With the same `x` and
+`derived`, `Reading{value: x + derived}` stores the full sum. In
+`Reading{value: x + derived, tag: if flag { 1 } else { 0 }}`, V first saves
+the sum in an `f32` temporary. An explicit `f64(x + derived)` keeps the full
+sum. A direct assignment to `r.value` or a struct update such as
+`Reading{...r, value: x + derived, tag: if flag { 1 } else { 0 }}` writes
+the sum directly to the `f64` field.
+
+For an imported constant, the verifier reads the value in its declaring module.
+When V infers the type of a local, it looks up bare names inside the initializer
+in the module declaring the local. This can affect rounding. For example, with
+`import math` and no local declaration of `pi`, V stores `f32(1) + math.pi_2` in
+an inferred `f64` local. The initializer of `math.pi_2` refers to `pi`.
+
+The same lookup affects comparisons with a plain alias. Suppose `amounts`
+declares `const unit = 0.1` and `pub const copied = unit`. In `main`, with
+`x := f32(0.1)` and no `unit` in scope, `x + amounts.copied > 0.2` holds.
+The addition rounds in `f32` and the comparison widens the sum to `f64`.
+If `main` declares `const unit = 0.3`, the comparison stays in `f32` and
+`x + amounts.copied == 0.2` holds. The addition still uses the value from
+`amounts`.
+
+When the caller has no matching declaration, V also checks builtin constants.
+For example, replace `unit` in both declarations in `amounts` with `max_load_factor`.
+The builtin declaration uses a decimal literal, so the comparison and the
+inferred local `sum := x + amounts.copied` both use `f32`. The addition still
+uses `0.1` from `amounts`. A builtin integer literal instead gives an `f64`
+comparison and local.
+
+The verifier also follows signs, parentheses and arithmetic on numeric literals.
+For example, suppose `amounts` declares `const offset = 0.1` and
+`pub const mixed = offset + 0.0`. With `const offset = -3` in the caller,
+`sum := x + amounts.mixed` stores an `f32`. With `const offset = u32(3)` or
+`const offset = 1 << 2`, the cast or shift makes V infer `f64`. In each case
+the arithmetic uses the value from `amounts`.
+
+Conditional and duplicate builtin declarations remain unresolved. If `main`
+shadows a builtin name that another module uses in a constant initializer,
+V can infer the builtin type for the alias. For example, storing a decimal in
+an inferred integer local can truncate it. The verifier leaves the value
+unknown when it cannot rule out this type mismatch. When the numeric types
+agree, the verifier keeps the declaring module's value. For example, if the
+builtin and the module both use `u32` casts, an alias of the module constant
+keeps its `u32` value even when `main` declares the same name with a different type.
+
+An ordinary `assert` can store an arithmetic operand in a temporary before
+comparing it. Suppose `amounts` declares `const max_load_factor = f64(0.1)` and
+`pub const rate = max_load_factor`, while `main` declares `const max_load_factor = 0.3`.
+With `x := f32(0.1)`, the C backend evaluates `x + amounts.rate` in `f64`.
+In `assert x + amounts.rate == 0.2`, the temporary rounds the sum to `f32`.
+In `exact := x + amounts.rate == f64(x) + 0.1`, the comparison uses the full
+sum and `exact` is true. Use an explicit cast to choose where rounding occurs.
+
+The temporary can also affect arithmetic with a constant in the same module.
+Given `const tenth = 0.1`, `const derived = tenth + 0.0` and `x := f32(0.1)`,
+the C backend adds `x + derived` in `f64`. In a library module, the temporary
+rounds this sum to `f32`, so `assert x + derived == 0.2` passes. In `main` with
+no matching names in other modules, the temporary keeps the full sum and
+`assert x + derived > 0.2` passes. If an unconditional import supplies both
+names, `derived` and `tenth`, the temporary rounds to `f32` in `main` too.
+The values still come from `main`.
+
+In a condition or a Boolean assignment such as `below := x + derived < 0.2`,
+the sum stays in `f64`. In the library example, V rounds the literal `0.2`
+to `f32`, so `below` is true. In `main` without matching names, the literal
+stays in `f64` and `below` is false. To compare the full sum against a fixed
+threshold in either module, write `f64(x + derived) < f32(0.2)` or
+`f64(x + derived) < f64(0.2)`.
+
+For comparisons and assertion temporaries, V qualifies names inside imported
+arithmetic initializers. If `amounts` declares `const tenth = 0.1` and
+`pub const derived = tenth + 0.0`, the type of `tenth` comes from `amounts`.
+Even if `main` has no `tenth`, both `below := x + amounts.derived < 0.2` and
+`assert x + amounts.derived == 0.2` succeed. A plain alias such as
+`pub const copied = derived` still uses the caller's lookup for the bare target
+when determining precision.
+
+Comparing an expression directly can also differ from comparing a stored result.
+In `module main`, with `const tenth = 0.1` and `x := f32(0.1)`, the C backend adds
+`x + tenth` in `f32`, then widens the rounded sum for comparison with `0.2`. This
+makes `x + tenth > 0.2` true. With `sum := x + tenth`, the comparison `sum == 0.2`
+rounds the literal to `f32` and is also true. An imported decimal constant can keep
+the direct comparison in `f32`.
+
+A matching constant name in another module can also affect this comparison.
+Suppose `main` imports `amounts`, which declares its own `tenth`. The C backend
+still reads the value from `main`, but now rounds the comparison literal to
+`f32`, so `x + tenth == 0.2` holds. The same rule applies if `main` imports
+`prices` and `prices` imports `amounts`. The verifier follows unconditional
+imports across files and modules. It stays conservative if every path to the
+matching constant includes a conditional import or the declaration is unresolved.
+Use an explicit cast such as `x + tenth == f32(0.2)` to specify the comparison precision.
 
 Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can fail for a
 floating-point parameter. Counterexamples include the input bit pattern. Division must exclude both

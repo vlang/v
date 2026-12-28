@@ -684,7 +684,7 @@ fn run_line_program(prog []u8, s LineSetup) ![]LineRow {
 					discriminator = disc
 				}
 				else {
-					return error('dwarf: unsupported extended opcode ${sub}')
+					// The validated length already advanced pos past the unknown instruction.
 				}
 			}
 			continue

@@ -1,14 +1,31 @@
 # Parsing
 
+A module declaration must precede imports and other statements. A script may start with a shebang.
+
 Main-module functions cannot be named `dump`, `sizeof`, `typeof`, or `isreftype`.
 These names have builtin syntax, so the compiler reports a redefinition error at the function
 declaration. Methods, C declarations, and qualified functions in other modules can use these names.
 
+Multiple assignment rejects extra values on the right of `:=` or `=`.
+A single function call may return values for several variables.
+
+A constant needs a value or a declared type. A bare `const aa` is a parse error.
+
+A stray `)` at the start of a statement is a parse error.
+
 Parenthesized expressions may span lines, including a line break before the closing `)`.
 Line comments in a multiline condition preserve its grouping and any following `&&` or `||`.
 
+Close a `sizeof` argument before the array size ends, as in `[64 - sizeof(u64)]u8`.
+
+Fixed array field types require a closing `]` after the size, as in `[n]int`.
+
+The parser reports a missing `)` when a struct ends inside a parenthesized field type.
+
 A struct initializer may put its opening `{` on the next line after the type name,
 including qualified names and generic types. An explicit `;` still ends the preceding statement.
+
+A mutable struct section starts with `mut:` or `pub mut:`. The parser rejects `mut mut:`.
 
 `Parser.preload_source(path, source)` supplies a source snapshot for subsequent parsing and
 sibling declaration scans. `clear_preloaded_sources()` restores disk reads for those paths.
@@ -23,5 +40,15 @@ and on diagnostic exits.
 The compiler driver preloads module-validation reads only when the module cache is disabled;
 cache-enabled builds retain disk reads so parsing and cache signatures use the existing flow.
 
+A number cannot name an interface member. Array lengths in method signatures can be numeric.
+
+A fixed array literal takes a single trailing `!`, as in `[1, 2]!`.
+
+Enum fields require names. To give a field a numeric value, write `one = 1`.
+
 Bare builtin compile-time flags, such as `$if windows`, retain their compile-time meaning
 even when a local variable has the same name. This applies to `$if` statements and expressions.
+
+A `$if` expression needs a selected branch. Use `$else` to supply a fallback value.
+
+A struct field can escape a keyword with `@`, as in `@type int`. A bare `@` is invalid.

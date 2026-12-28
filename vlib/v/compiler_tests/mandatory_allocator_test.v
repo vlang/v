@@ -26,95 +26,104 @@ fn test_mandatory_allocator_contracts_in_build_and_check() {
 fn main() { if sum(5) != 15 { panic("wrong sum") } }
 '
 		},
+		// Check the valid forwarding forms together. Keep every rejected program isolated.
 		MandatoryAllocatorCase{
-			name:     'explicit_and_forwarded'
+			name:     'allocator_forwarding'
 			accepted: true
 			source:   'import arena
+
 @[allocator]
 fn leaf(n int) int { assert allocator.is_current(); return [n, n + 1].len }
 @[allocator]
 fn middle(n int) int { return leaf(n) }
 @[allocator]
 fn outer(n int) int { return middle(n) }
-fn main() { if outer(arena.heap_allocator(), 7) != 2 { panic("wrong count") } }
-'
-		},
-		MandatoryAllocatorCase{
-			name:     'generic_forwarding'
-			accepted: true
-			source:   'import arena
+
 @[allocator]
-fn leaf[T](value T) int { assert allocator.is_current(); return [value].len }
+fn generic_leaf[T](value T) int { assert allocator.is_current(); return [value].len }
 @[allocator]
-fn outer[T](value T) int { return leaf[T](value) }
-fn main() { if outer[int](arena.heap_allocator(), 7) != 1 { panic("wrong count") } }
-'
-		},
-		MandatoryAllocatorCase{
-			name:     'method_forwarding'
-			accepted: true
-			source:   'import arena
+fn generic_outer[T](value T) int { return generic_leaf[T](value) }
+
 struct Writer { base int }
 @[allocator]
 fn (w Writer) leaf(n int) int { assert allocator.is_current(); return [w.base, n].len }
 @[allocator]
 fn (w Writer) outer(n int) int { return w.leaf(n) }
-fn main() { w := Writer{base: 3}; if w.outer(arena.heap_allocator(), 7) != 2 { panic("wrong count") } }
-'
-		},
-		MandatoryAllocatorCase{
-			name:     'explicit_override'
-			accepted: true
-			source:   'import arena
+
 @[allocator]
-fn leaf() int { assert allocator.is_current(); return [1].len }
+fn override_leaf() int { assert allocator.is_current(); return [1].len }
 @[allocator]
-fn outer() int { return leaf(arena.heap_allocator()) }
-fn main() { if outer(arena.heap_allocator()) != 1 { panic("wrong count") } }
-'
-		},
-		MandatoryAllocatorCase{
-			name:     'explicit_allocator_from_multiple_return'
-			accepted: true
-			source:   'import arena
+fn explicit_override() int { return override_leaf(arena.heap_allocator()) }
+
 fn allocator_pair() (arena.Allocator, int) { return arena.heap_allocator(), 7 }
 @[allocator]
-fn leaf(n int) int { return [n].len }
+fn pair_leaf(n int) int { return [n].len }
 @[allocator]
-fn exercise() { assert leaf(allocator_pair()) == 1 }
-fn main() { exercise(arena.heap_allocator()) }
-'
-		},
-		MandatoryAllocatorCase{
-			name:     'mutable_receiver'
-			accepted: true
-			source:   'import arena
+fn explicit_allocator_from_multiple_return() { assert pair_leaf(allocator_pair()) == 1 }
+
 struct Counter { mut: count int }
 @[allocator]
 fn (mut c Counter) leaf(n int) { c.count += [n].len }
 @[allocator]
 fn (mut c Counter) outer(n int) { c.leaf(n) }
 @[allocator]
-fn exercise() { mut c := Counter{}; c.outer(9); assert c.count == 1 }
-fn main() { exercise(arena.heap_allocator()) }
-'
-		},
-		MandatoryAllocatorCase{
-			name:     'explicit_closure_capture'
-			accepted: true
-			source:   'import arena
+fn mutable_receiver() { mut c := Counter{}; c.outer(9); assert c.count == 1 }
+
 @[allocator]
-fn leaf() int { return [1].len }
+fn closure_leaf() int { return [1].len }
 @[allocator]
-fn exercise() {
-	callback := fn [allocator] () int { return leaf() }
+fn explicit_closure_capture() {
+	callback := fn [allocator] () int { return closure_leaf() }
 	assert callback() == 1
 }
-fn main() { exercise(arena.heap_allocator()) }
+
+struct Item { first int; second int }
+@[allocator]
+fn field_leaf() int { return [1].len }
+@[allocator]
+fn comptime_field_body_forwarding() {
+	mut field_count := 0
+	$for field in Item.fields { field_count += field_leaf() }
+	assert field_count == 2
+}
+
+@[allocator]
+fn count(values ...int) int { assert allocator.is_current(); return values.len }
+@[allocator]
+fn variadic_forwarding() int {
+	assert count() == 0
+	assert count(1) == 1
+	assert count(1, 2, 3) == 3
+	values := [4, 5]
+	assert count(...values) == 2
+	assert count(arena.heap_allocator(), 6, 7) == 2
+	assert allocator.is_current()
+	return count(8)
+}
+
+@[allocator]
+fn (w Writer) count(values ...int) int { assert allocator.is_current(); return w.base + values.len }
+@[allocator]
+fn variadic_method_forwarding(w Writer) int { return w.count(1, 2) }
+
+fn main() {
+	if outer(arena.heap_allocator(), 7) != 2 { panic("wrong count") }
+	if generic_outer[int](arena.heap_allocator(), 7) != 1 { panic("wrong count") }
+	w := Writer{base: 3}
+	if w.outer(arena.heap_allocator(), 7) != 2 { panic("wrong count") }
+	if explicit_override(arena.heap_allocator()) != 1 { panic("wrong count") }
+	explicit_allocator_from_multiple_return(arena.heap_allocator())
+	mutable_receiver(arena.heap_allocator())
+	explicit_closure_capture(arena.heap_allocator())
+	comptime_field_body_forwarding(arena.heap_allocator())
+	if variadic_forwarding(arena.heap_allocator()) != 1 { panic("wrong count") }
+	if variadic_method_forwarding(arena.heap_allocator(), Writer{base: 1}) != 3 { panic("wrong count") }
+}
 '
 		},
+		// Neither specialization should make the allocator-dependent leaf reachable.
 		MandatoryAllocatorCase{
-			name:     'dead_generic_branch'
+			name:     'dead_generic_branches'
 			accepted: true
 			source:   'import arena
 @[allocator]
@@ -122,38 +131,16 @@ fn leaf() int { return [1].len }
 fn choose[T](value T) int {
 	$if T is int { return 0 } $else { return leaf() }
 }
-fn main() { _ = choose[int](1) }
-'
-		},
-		MandatoryAllocatorCase{
-			name:     'dead_generic_spawn_branch'
-			accepted: true
-			source:   'import arena
-@[allocator]
-fn leaf() int { return [1].len }
-fn choose[T](value T) int {
+fn choose_spawn[T](value T) int {
 	$if T is int { return 0 } $else {
 		task := spawn leaf()
 		return task.wait()
 	}
 }
-fn main() { _ = choose[int](1) }
-'
-		},
-		MandatoryAllocatorCase{
-			name:     'comptime_field_body_forwarding'
-			accepted: true
-			source:   'import arena
-struct Item { first int; second int }
-@[allocator]
-fn leaf() int { return [1].len }
-@[allocator]
-fn exercise() {
-	mut count := 0
-	$for field in Item.fields { count += leaf() }
-	assert count == 2
+fn main() {
+	_ = choose[int](1)
+	_ = choose_spawn[int](1)
 }
-fn main() { exercise(arena.heap_allocator()) }
 '
 		},
 		MandatoryAllocatorCase{
@@ -326,38 +313,6 @@ fn main() { _ = leaf(arena.heap_allocator()) }
 			source:   'import arena
 @[allocator]
 fn main() {}
-'
-		},
-		MandatoryAllocatorCase{
-			name:     'variadic_forwarding'
-			accepted: true
-			source:   'import arena
-@[allocator]
-fn count(values ...int) int { assert allocator.is_current(); return values.len }
-@[allocator]
-fn exercise() int {
-	assert count() == 0
-	assert count(1) == 1
-	assert count(1, 2, 3) == 3
-	values := [4, 5]
-	assert count(...values) == 2
-	assert count(arena.heap_allocator(), 6, 7) == 2
-	assert allocator.is_current()
-	return count(8)
-}
-fn main() { if exercise(arena.heap_allocator()) != 1 { panic("wrong count") } }
-'
-		},
-		MandatoryAllocatorCase{
-			name:     'variadic_method_forwarding'
-			accepted: true
-			source:   'import arena
-struct Writer { base int }
-@[allocator]
-fn (w Writer) count(values ...int) int { assert allocator.is_current(); return w.base + values.len }
-@[allocator]
-fn exercise(w Writer) int { return w.count(1, 2) }
-fn main() { if exercise(arena.heap_allocator(), Writer{base: 1}) != 3 { panic("wrong count") } }
 '
 		},
 		MandatoryAllocatorCase{

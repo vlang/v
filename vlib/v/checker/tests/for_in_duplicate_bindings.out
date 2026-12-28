@@ -1,0 +1,20 @@
+vlib/v/checker/tests/for_in_duplicate_bindings.vv:2:12: error: redefinition of value iteration variable `item`
+    1 | fn main() {
+    2 |     for item, item in [5] {
+      |               ~~~~
+    3 |         println(item)
+    4 |     }
+vlib/v/checker/tests/for_in_duplicate_bindings.vv:5:13: error: redefinition of value iteration variable `entry`
+    3 |         println(item)
+    4 |     }
+    5 |     for entry, entry in {'x': 1} {
+      |                ~~~~~
+    6 |         println(entry)
+    7 |     }
+vlib/v/checker/tests/for_in_duplicate_bindings.vv:9:13: error: redefinition of value iteration variable `i`
+    7 |     }
+    8 |     mut items := [5]
+    9 |     for i, mut i in items {
+      |                ^
+   10 |         i++
+   11 |     }

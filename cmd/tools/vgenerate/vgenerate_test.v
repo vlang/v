@@ -150,3 +150,27 @@ fn test_snake_case_converts_camel_names() {
 	assert snake_case('UserProfile') == 'user_profile'
 	assert snake_case('API') == 'a_p_i'
 }
+
+fn test_generated_models_avoid_conditional_filenames() {
+	old_wd := gen_setup()
+	defer {
+		gen_teardown(old_wd)
+	}
+	names := ['LoadTest', 'UserWindows', 'UserNix', 'ServiceArm64', 'AppDFlag', 'AppNotdFlag',
+		'UserDefault']
+	mut lines := ['module main', 'import models', 'fn main() {']
+	for name in names {
+		generate_model([name, 'name:string'])!
+		lines << '_ := models.${name}{}'
+	}
+	lines << '}'
+	os.write_file('gen_check_main.v', lines.join('\n'))!
+	res := os.exec([@VEXE, '-check', 'gen_check_main.v'])
+	assert res.exit_code == 0, res.output
+	for name in names {
+		snake := snake_case(name)
+		path := os.join_path('models', snake.replace('_', '-') + '.v')
+		content := os.read_file(path)!
+		assert content.contains("@[table: '${snake}s']")
+	}
+}

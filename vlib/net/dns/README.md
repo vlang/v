@@ -27,6 +27,8 @@ fn main() {
 }
 ```
 
+TCP retries share a timeout across connecting, sending the query and reading the reply.
+
 ## Configuration
 
 `new_resolver` reads `/etc/resolv.conf`: its `nameserver` entries, and the `timeout:n` and

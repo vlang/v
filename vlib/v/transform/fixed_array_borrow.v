@@ -558,6 +558,9 @@ fn (t &Transformer) fixed_array_arg_hands_param_storage(arg_id NodeId, param str
 	mut cur := t.fixed_array_unwrap_arg(arg_id)
 	if arg.kind == .prefix && arg.op == .amp && arg.children_count == 1 {
 		cur = t.fixed_array_unwrap_arg(t.first_child(arg))
+		// &p exposes the pointer value itself. A borrowing callee can still
+		// copy that value elsewhere, even through another wrapper.
+		if t.a.node(cur).kind == .ident { return false }
 	}
 	for {
 		node := t.a.node(cur)
@@ -763,6 +766,13 @@ fn (t &Transformer) fixed_array_storage_arg_borrows(name string, call Node, para
 		return true
 	}
 	dependency := t.fixed_array_call_param_ref(name, call, index) or { return false }
+	// A direct source pointer is read by the byte copy, never retained.
+	if index == 1 && arg.kind == .ident && !arg.is_mut && name in ['vmemcpy', 'vmemmove']
+		&& t.first_child_node(call).kind == .ident {
+		if decl := t.call_param_types_decl_index[name] {
+			if decl.module == 'builtin' { return true }
+		}
+	}
 	dependencies << dependency
 	return true
 }

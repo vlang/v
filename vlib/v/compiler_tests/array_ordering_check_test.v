@@ -20,44 +20,67 @@ struct OrderingErrorCase {
 }
 
 fn test_unordered_elements_fail_in_the_checker() {
-	cases := [
+	// Each batch needs distinct diagnostics. Errors in less can also prevent
+	// the checker from reaching the sorted_copy specialization.
+	check_ordering_errors('sorted', [
 		OrderingErrorCase{'sorted_arrays', 'println([[3, 1], [0]].sorted())', 'custom sorting condition must be supplied for type `[]int`'},
 		OrderingErrorCase{'sorted_structs', 'println([Point{2}, Point{1}].sorted())', 'custom sorting condition must be supplied for type `Point`'},
+	])!
+	check_ordering_errors('sort', [
 		OrderingErrorCase{'sort_sum_types', 'mut values := [Value(1), Value(0)]\nvalues.sort()', 'custom sorting condition must be supplied for type `Value`'},
 		OrderingErrorCase{'sort_arrays', 'mut values := [[2], [1]]\nvalues.sort()', 'custom sorting condition must be supplied for type `[]int`'},
+	])!
+	check_ordering_errors('library', [
 		OrderingErrorCase{'max_arrays', 'println(arrays.max([[1, 2], [0]]) or { [0] })', 'only `==` and `!=` are defined on arrays'},
 		OrderingErrorCase{'min_sum_types', "println(arrays.min([Value(1), Value('a')]) or { Value(0) })", 'cannot use operator `<` with `Value`'},
+	])!
+	check_ordering_errors('generic_less', [
 		OrderingErrorCase{'generic_sum_types', 'println(less(Value(1), Value(2)))', 'cannot use operator `<` with `Value`'},
 		OrderingErrorCase{'generic_arrays', 'println(less([1], [2]))', 'only `==` and `!=` are defined on arrays'},
+	])!
+	check_ordering_errors('generic_sorted', [
 		OrderingErrorCase{'generic_sorted', 'println(sorted_copy([Value(1), Value(0)]))', 'custom sorting condition must be supplied for type `Value`'},
-	]
-	for test_case in cases {
-		dir := os.join_path(ordering_work_dir, test_case.name)
-		os.mkdir_all(dir)!
-		imports := if test_case.body.contains('arrays.') { 'import arrays\n' } else { '' }
-		source := 'module main\n${imports}
+	])!
+}
+
+fn check_ordering_errors(name string, cases []OrderingErrorCase) ! {
+	dir := os.join_path(ordering_work_dir, name)
+	os.mkdir_all(dir)!
+	uses_arrays := cases.any(it.body.contains('arrays.'))
+	imports := if uses_arrays { 'import arrays\n' } else { '' }
+	mut functions := []string{}
+	mut calls := []string{}
+	for c in cases {
+		functions << 'fn ${c.name}() { ${c.body} }'
+		calls << '${c.name}()'
+	}
+	source := 'module main\n${imports}
 type Value = int | string
 struct Point { x int }
 fn less[T](a T, b T) bool { return a < b }
 fn sorted_copy[T](values []T) []T { return values.sorted() }
-fn main() { ${test_case.body} }
+${functions.join('\n')}
+fn main() {
+${calls.join('\n')}
+}
 '
-		os.write_file(os.join_path(dir, 'main.v'), source)!
-		for flags in [['-check'], ['-o', 'probe.c']] {
-			result := cmdexec.run_in(@VEXE, ['-nocolor', '-nocache', ...flags, 'main.v'], dir)
-			assert result.exit_code != 0, '${test_case.name}: ${result.output}'
-			assert result.output.contains(': error: ${test_case.expected}'), '${test_case.name}: ${result.output}'
-			assert !result.output.contains('C compilation failed'), result.output
-		}
-		// Windows checks generic instances in a fresh process. Library ordering
-		// must also be diagnosed when that process omits library body checking.
-		if test_case.body.contains('arrays.') {
-			result := cmdexec.run_in_merged_with_env(@VEXE, ['-nocolor', '-nocache', '-o', 'process.c',
-				'main.v'], dir, {
-				'V_CHECK_INSTANCES_IN_BUILD': 'process'
-			})
-			assert result.exit_code != 0, '${test_case.name}: ${result.output}'
-			assert result.output.contains(': error: ${test_case.expected}'), '${test_case.name}: ${result.output}'
+	os.write_file(os.join_path(dir, 'main.v'), source)!
+	check := spawn cmdexec.run_in(@VEXE, ['-nocolor', '-nocache', '-check', 'main.v'], dir)
+	build := cmdexec.run_in(@VEXE, ['-nocolor', '-nocache', '-o', 'probe.c', 'main.v'], dir)
+	mut results := [check.wait(), build]
+	// Windows checks generic instances in a fresh process. Library ordering
+	// must also be diagnosed when that process omits library body checking.
+	if uses_arrays {
+		results << cmdexec.run_in_merged_with_env(@VEXE, ['-nocolor', '-nocache', '-o', 'process.c',
+			'main.v'], dir, {
+			'V_CHECK_INSTANCES_IN_BUILD': 'process'
+		})
+	}
+	for result in results {
+		assert result.exit_code != 0, '${name}: ${result.output}'
+		assert !result.output.contains('C compilation failed'), result.output
+		for c in cases {
+			assert result.output.contains(': error: ${c.expected}'), '${c.name}: ${result.output}'
 		}
 	}
 }
@@ -143,9 +166,10 @@ fn main() {
 	assert !local_smartcast_less(Value("x"), Value(2))
 }
 ')!
-	checked := cmdexec.run_in(@VEXE, ['-nocolor', '-check', 'main.v'], dir)
-	assert checked.exit_code == 0, checked.output
+	check := spawn cmdexec.run_in(@VEXE, ['-nocolor', '-check', 'main.v'], dir)
 	built := cmdexec.run_in(@VEXE, ['-nocolor', '-gc', 'none', '-o', 'probe', 'run', 'main.v'], dir)
+	checked := check.wait()
+	assert checked.exit_code == 0, checked.output
 	assert built.exit_code == 0, built.output
 }
 

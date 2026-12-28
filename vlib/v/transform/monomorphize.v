@@ -2263,6 +2263,13 @@ fn (mut t Transformer) collect_interface_boxed_types_range(start int, end int) {
 			t.box_type_text_cache = unsafe { nil }
 		}
 	}
+	mut parents := &BoxScanParents{}
+	outer_parents := t.box_scan_parents
+	t.box_scan_parents = parents
+	defer {
+		t.box_scan_parents = outer_parents
+		unsafe { parents.ids.free() }
+	}
 	for idx in start .. limit {
 		if idx < t.interface_boxed_skip_nodes.len && t.interface_boxed_skip_nodes[idx] { continue }
 		// Most nodes are of a kind this scan does nothing with.
@@ -2399,7 +2406,7 @@ fn (t &Transformer) interface_box_declared_type(id NodeId) ?types.Type {
 	if source.kind == .ident {
 		mut cursor := int(source_id)
 		for _ in 0 .. t.a.nodes.len {
-			parent_id := t.source_parent_id(cursor)
+			parent_id := t.interface_box_parent_id(cursor)
 			if parent_id < 0 { break }
 			parent := t.a.nodes[parent_id]
 			mut previous := 0
@@ -2821,7 +2828,7 @@ fn (t &Transformer) interface_box_template_type_id(id NodeId) u32 {
 fn (t &Transformer) interface_box_template_ident_type_id(id NodeId, name string) u32 {
 	mut cursor := int(id)
 	for _ in 0 .. t.a.nodes.len {
-		parent_id := t.source_parent_id(cursor)
+		parent_id := t.interface_box_parent_id(cursor)
 		if parent_id < 0 { break }
 		parent := t.a.nodes[parent_id]
 		mut previous := 0
@@ -2861,7 +2868,7 @@ fn (t &Transformer) interface_box_template_ident_type_id(id NodeId, name string)
 fn (t &Transformer) interface_box_in_generic_body(id NodeId) bool {
 	mut cursor := int(id)
 	for _ in 0 .. t.a.nodes.len {
-		parent_id := t.source_parent_id(cursor)
+		parent_id := t.interface_box_parent_id(cursor)
 		if parent_id < 0 { return false }
 		parent := t.a.nodes[parent_id]
 		if parent.kind == .fn_decl { return parent.generic_params().len > 0 }
@@ -2877,12 +2884,6 @@ fn (t &Transformer) interface_box_in_generic_body(id NodeId) bool {
 // interface `expected` names is marked as boxing every one. It returns whether `id` was
 // such a value.
 fn (mut t Transformer) interface_box_template_value(id NodeId, expected types.Type) bool {
-	declared := t.interface_box_template_type_id(id)
-	if declared != 0 {
-		if !t.interface_box_type_parameter(declared) { return false }
-	} else if !t.interface_box_in_generic_body(id) {
-		return false
-	}
 	mut target := expected
 	for _ in 0 .. 8 {
 		match target {
@@ -2893,6 +2894,12 @@ fn (mut t Transformer) interface_box_template_value(id NodeId, expected types.Ty
 		}
 	}
 	if target !is types.Interface { return false }
+	declared := t.interface_box_template_type_id(id)
+	if declared != 0 {
+		if !t.interface_box_type_parameter(declared) { return false }
+	} else if !t.interface_box_in_generic_body(id) {
+		return false
+	}
 	iface_name_id := t.resolve_interface_type_name(target.source_type_id())
 	if iface_name_id == 0 { return false }
 	t.mark_interface_boxed_type(iface_name_id, flat.source_type_generic)
@@ -3012,6 +3019,44 @@ struct BoxTypeTextCache {
 mut:
 	ids     []u32
 	results []bool
+}
+
+// BoxScanParents holds the parents of the nodes that were made after source_parent_ids.
+// A box scan does not change the AST, so one pass over it answers every lookup of the scan.
+@[heap]
+struct BoxScanParents {
+mut:
+	ready bool
+	start int // the id of the first node in `ids`
+	ids   []i32
+}
+
+// interface_box_parent_id returns what source_parent_id does. During a box scan it does not
+// search the whole AST for each node that source_parent_ids does not have.
+@[direct_array_access]
+fn (t &Transformer) interface_box_parent_id(child_id int) int {
+	if child_id < t.source_parent_ids.len || isnil(t.box_scan_parents) {
+		return t.source_parent_id(child_id)
+	}
+	mut parents := t.box_scan_parents
+	if !parents.ready {
+		parents.ready = true
+		parents.start = t.source_parent_ids.len
+		parents.ids = []i32{len: t.a.nodes.len - parents.start, init: -1}
+		for parent_id in 0 .. t.a.nodes.len {
+			// This scan does not modify the AST arena.
+			node := unsafe { &t.a.nodes[parent_id] }
+			for i in 0 .. node.children_count {
+				idx := int(t.child(node, i)) - parents.start
+				// The last parent wins, as in the backward search of source_parent_id.
+				if idx >= 0 && idx < parents.ids.len && idx + parents.start != parent_id {
+					parents.ids[idx] = parent_id
+				}
+			}
+		}
+	}
+	idx := child_id - parents.start
+	return if idx < parents.ids.len { int(parents.ids[idx]) } else { t.source_parent_id(child_id) }
 }
 
 fn (t &Transformer) interface_box_type_text_maybe(raw_type_id u32) bool {

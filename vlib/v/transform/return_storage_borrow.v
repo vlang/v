@@ -66,3 +66,19 @@ fn (t &Transformer) escape_call_storage_borrow(id NodeId, call Node) EscapeCallS
 fn (t &Transformer) escape_storage_borrow_ident(id NodeId) bool {
 	return t.a.node(t.fixed_array_unwrap_arg(id)).kind == .ident
 }
+
+// A fixed array stores its elements inline. Keep the root's complete payload
+// provenance, even when the callee only receives one element's address.
+fn (t &Transformer) escape_storage_borrow_root(id NodeId) ?NodeId {
+	operand := t.fixed_array_unwrap_arg(id)
+	node := t.a.node(operand)
+	if node.kind == .ident { return operand }
+	if node.kind != .index || node.children_count != 2 || node.value == 'range' || isnil(t.tc) {
+		return none
+	}
+	root := t.fixed_array_unwrap_arg(t.first_child(node))
+	if t.a.node(root).kind != .ident || types.unalias_type(t.tc.resolve_type(root)) !is types.ArrayFixed {
+		return none
+	}
+	return root
+}
