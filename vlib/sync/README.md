@@ -162,6 +162,10 @@ park's permit, so another unpark may permit the next park even before the worker
 Each thread's permits and waits are independent. Keep a Parker scoped to the workers
 using it: permits for exited threads are not automatically removed.
 
+With `-ownership`, use `owner := sync.new_owned_parker()` and borrow the Parker with
+`mut p := owner.get()`. Wake and join all workers before the owner leaves scope.
+The owner releases the mutex, both registries and the Parker allocation.
+
 ## OnceLock and LazyLock
 
 `new_once_lock[T]()` creates an initially empty cell. `set(value)` stores the first value
