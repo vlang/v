@@ -77,6 +77,52 @@ fn (mut t Transformer) materialize_autofree_temporary(value NodeId, typ u32, mut
 	return owner
 }
 
+// materialize_guarded_value keeps `value` in a temporary that is only dropped if a later operand
+// leaves the function. The statement in `guards` passes the value on to its new owner.
+fn (mut t Transformer) materialize_guarded_value(value NodeId, typ u32, mut guards []NodeId) NodeId {
+	mut drops := []NodeId{}
+	owner := t.materialize_autofree_temporary(value, typ, mut drops)
+	// The first statement drops the value on the normal path, where it has a new owner.
+	guards << drops[1..]
+	return owner
+}
+
+// operand_leaves_early reports an operand that can leave the function, or the enclosing block,
+// before the operands after it are evaluated, such as `f()!`.
+fn (t &Transformer) operand_leaves_early(id NodeId) bool {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || !t.valid_node_id(id) {
+		return false
+	}
+	node := t.node_value(id)
+	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr] { return false }
+	if node.kind == .or_expr && node.value in ['!', '?'] { return true }
+	if node.kind in [.return_stmt, .break_stmt, .continue_stmt] { return true }
+	for i in 0 .. node.children_count {
+		if t.operand_leaves_early(t.child(node, i)) { return true }
+	}
+	return false
+}
+
+// field_value_is_owned reports that only the struct literal owns `value`, the lowered form of the
+// field value `source`: it is a copy that the literal made, or a new value.
+fn (mut t Transformer) field_value_is_owned(source NodeId, value NodeId, typ u32) bool {
+	if is_pointer_type(t.trimmed_type_id(typ))
+		|| !t.tc.ownership_type_requires_destruction(t.tc.parse_type(typ)) {
+		return false
+	}
+	lowered := t.node_value(t.unwrap_parens(value))
+	if lowered.kind == .call && lowered.children_count > 0
+		&& t.first_child_node(lowered).value in ['string__clone', 'string__clone_static'] {
+		return true
+	}
+	if lowered.kind == .ident && lowered.value.starts_with('__derived_clone') { return true }
+	if t.autofree_operand_is_fresh(source) { return true }
+	if t.a.node(t.unwrap_parens(source)).kind == .struct_init {
+		return t.tc.ownership_independent_literal(source, typ)
+	}
+	return t.owned_temporary_call_id(source) != none && t.expr_is_owned_temporary(source)
+}
+
 fn (mut t Transformer) materialize_autofree_projection_borrow(id NodeId, mut drops []NodeId) ?NodeId {
 	root := t.autofree_temporary_projection_root(id) or { return none }
 	typ := t.tc.resolve_type(root).source_type_id()
