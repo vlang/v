@@ -2420,8 +2420,10 @@ fn (t &Transformer) or_err_is_fresh(body_id flat.NodeId) bool {
 	call := t.first_child_node(or_node)
 	if call.kind != .call || call.children_count == 0 { return false }
 	callee := t.a.child_node(call, 0)
-	// A function value can be any function.
-	if callee.kind == .ident && t.var_type(callee.value) != 0 { return false }
+	// A function value can be any function of its type.
+	if callee.kind == .ident && t.var_type(callee.value) != 0 {
+		return t.tc.ownership_fn_value_returns_fresh_errors(t.tc.parse_type(t.var_type(callee.value)))
+	}
 	if !(callee.kind == .ident && t.fresh_error_fns[callee.pos.id][callee.value])
 		&& !t.tc.ownership_call_returns_fresh_errors(t.first_child(or_node)) {
 		return false
