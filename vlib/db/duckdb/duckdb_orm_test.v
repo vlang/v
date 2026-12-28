@@ -276,3 +276,36 @@ fn test_duckdb_orm_low_level_connection() {
 		assert name == 'Carol'
 	}
 }
+
+fn test_duckdb_recreated_serial_table_starts_at_one() ! {
+	mut db := new_duckdb_orm_db()
+	defer { db.close() or {} }
+	person := DuckdbPerson{ name: 'A' }
+	for _ in 0 .. 2 {
+		sql db {create table DuckdbPerson}!
+		id := sql db {insert person into DuckdbPerson}!
+		assert id == 1
+		sql db {drop table DuckdbPerson}!
+		assert db.last_id() == 0
+	}
+}
+
+fn test_duckdb_drop_keeps_unrelated_sequence() ! {
+	mut db := new_duckdb_orm_db()
+	defer { db.close() or {} }
+	db.exec('CREATE SEQUENCE seq_plain')!
+	db.exec('CREATE TABLE plain(id INTEGER)')!
+	db.drop(orm.new_table('plain', []))!
+	db.drop(orm.new_table('plain', []))!
+	assert db.q_int("SELECT nextval('seq_plain')")! == 1
+}
+
+fn test_duckdb_drop_keeps_shared_sequence() ! {
+	mut db := new_duckdb_orm_db()
+	defer { db.close() or {} }
+	sql db { create table DuckdbPerson }!
+	db.exec("CREATE TABLE other(id BIGINT DEFAULT nextval('seq_duckdbperson'))")!
+	sql db {drop table DuckdbPerson}!
+	db.exec('INSERT INTO other DEFAULT VALUES')!
+	assert db.q_int('SELECT id FROM other')! == 1
+}
