@@ -18,27 +18,28 @@ fn compile_selfhost_regression(source string, output string) os.Result {
 	})
 }
 
-fn build_selfhost_regression_program(bin string, source string) {
-	src := bin + '.v'
-	os.write_file(src, source) or { panic(err) }
-	compile := compile_selfhost_regression(src, bin)
+fn build_selfhost_regression_program(bin string) {
+	write_shapes_module(selfhost_regression_dir)
+	os.write_file(os.join_path(selfhost_regression_dir, 'main.v'), main_source) or { panic(err) }
+	os.write_file(types_path, types_source) or { panic(err) }
+	compile := compile_selfhost_regression(selfhost_regression_dir, bin)
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 }
 
-fn selfhost_regression_bin(group string) string {
-	return os.join_path(selfhost_regression_dir, group + $if windows { '.exe' } $else { '' })
-}
-
-// Build each program on first use so tests can run individually. Run each
+// Build the program on first use so tests can run individually. Run each
 // case in a separate process to isolate runtime failures.
-fn run_selfhost_regression_case(bin string, name string) string {
+fn run_selfhost_regression_case(name string) string {
+	bin := os.join_path(selfhost_regression_dir, 'regression' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		build_selfhost_regression_program(bin)
+	}
 	run := os.exec([bin, name])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
 }
 
-const imported_program = 'module main
+const main_source = 'module main
 
 import arrays
 import os
@@ -162,7 +163,18 @@ fn main() {
 		"imported_module_call" { imported_module_call() }
 		"concrete_callback" { concrete_callback() }
 		"generic_callback" { generic_callback() }
-		else { panic("unknown imported case") }
+		"static_instance_same_name" { static_instance_same_name() }
+		"generic_static_assoc_call" { generic_static_assoc_call() }
+		"generic_static_assoc_declaration" { generic_static_assoc_declaration() }
+		"static_method_pseudo_vars" { Cache__static__State.report__static__now() }
+		"contextual" { contextual() }
+		"inferred" { inferred() }
+		"generic_inferred" { generic_inferred() }
+		"generic_literal" { generic_literal() }
+		"aliased_literal" { aliased_literal() }
+		"aliased_parameters" { aliased_parameters() }
+		"for_in_map_reference" { for_in_map_reference() }
+		else { panic("unknown transform regression case") }
 	}
 }
 '
@@ -189,23 +201,13 @@ pub fn Box.make(w int) Box {
 ') or { panic(err) }
 }
 
-fn run_imported_case(name string) string {
-	group := os.join_path('v_selfhost_regression_static_assoc', 'main')
-	bin := selfhost_regression_bin(group)
-	if !os.is_file(bin) {
-		write_shapes_module(os.dir(bin))
-		build_selfhost_regression_program(bin, imported_program)
-	}
-	return run_selfhost_regression_case(bin, name)
-}
-
 // A value `if`/`match` call argument is materialized into a value temp, and the call is rebuilt
 // over the materialized operands and re-dispatched. In a generic clone the checker has no
 // recorded type for an enum-shorthand `if`, so the materialization falls back to plain
 // `transform_expr`, which rebuilds the branch unchanged in shape. The re-dispatch used to see a
 // changed-but-still-a-branch operand and recurse forever, overflowing the stack.
 fn test_untyped_enum_branch_argument_in_generic_clone_terminates() {
-	out := run_imported_case('enum_in_generic')
+	out := run_selfhost_regression_case('enum_in_generic')
 	assert out.split_into_lines() == ['1-1-x1-arrow', '2-s-xs-dot']
 }
 
@@ -213,12 +215,12 @@ fn test_untyped_enum_branch_argument_in_generic_clone_terminates() {
 // value. When a later argument hoists a value branch, the source-order guards used to snapshot
 // that base into a temp, emitting `unknown __order_snapshot_0 = os;`.
 fn test_module_qualified_call_with_branch_argument() {
-	out := run_imported_case('module_call')
+	out := run_selfhost_regression_case('module_call')
 	assert out.split_into_lines() == ['true', 'true']
 }
 
-// Keep the @LOCATION check on line 10 of the generated source.
-const local_source_path = (selfhost_regression_bin('local') + '.v').replace('\\', '\\\\')
+const types_path = os.join_path(selfhost_regression_dir, 'types.v')
+const types_path_literal = types_path.replace('\\', '\\\\')
 const static_method_cases = 'struct Cache__static__State {}
 
 fn Cache__static__State.report__static__now() {
@@ -228,7 +230,7 @@ fn Cache__static__State.report__static__now() {
 	\$if @METHOD != \'Cache__static__State.report__static__now\' {
 		\$compile_error(\'incorrect @METHOD\')
 	}
-	\$if @LOCATION != \'${local_source_path}:10, main.Cache__static__State.report__static__now (static)\' {
+	\$if @LOCATION != \'${types_path_literal}:10, main.Cache__static__State.report__static__now (static)\' {
 		\$compile_error(\'incorrect @LOCATION\')
 	}
 	println(@FN)
@@ -320,7 +322,7 @@ fn generic_static_assoc_declaration() {
 // A static associated function and an instance method may intentionally share
 // their source-level name. Their internal symbols and ABIs must remain distinct.
 fn test_static_and_instance_method_with_same_name() {
-	out := run_local_case('static_instance_same_name')
+	out := run_selfhost_regression_case('static_instance_same_name')
 	assert out.split_into_lines() == ['static:7:edit', 'static:9:new', 'ordinary', 'reversible',
 		'ordinary-int']
 }
@@ -328,17 +330,17 @@ fn test_static_and_instance_method_with_same_name() {
 // A static call through a generic type parameter is resolved only after the
 // generic body is cloned. Retarget it to the concrete encoded declaration.
 fn test_generic_static_assoc_call_retargets_encoded_declaration() {
-	out := run_local_case('generic_static_assoc_call')
+	out := run_selfhost_regression_case('generic_static_assoc_call')
 	assert out == 'parsed'
 }
 
 fn test_generic_static_assoc_declaration_uses_encoded_lookup_key() {
-	out := run_local_case('generic_static_assoc_declaration')
+	out := run_selfhost_regression_case('generic_static_assoc_declaration')
 	assert out.split_into_lines() == ['42', 'ok']
 }
 
 fn test_static_method_pseudo_variables_use_source_name() {
-	out := run_local_case('static_method_pseudo_vars')
+	out := run_selfhost_regression_case('static_method_pseudo_vars')
 	lines := out.split_into_lines()
 	assert lines[0] == 'report__static__now'
 	assert lines[1] == 'Cache__static__State.report__static__now'
@@ -393,14 +395,14 @@ fn generic_inferred() {
 // An unresolved literal field shape may be shared by several declared anonymous
 // structs. Keep the exact type selected from the call parameter context.
 fn test_contextual_anonymous_struct_call_field_keeps_declared_type() {
-	out := run_local_case('contextual')
+	out := run_selfhost_regression_case('contextual')
 	assert out == 'contextual'
 }
 
 // Literals whose call-valued fields resolve to the same semantic shape must
 // share a concrete anonymous type when an enclosing expression unifies them.
 fn test_inferred_anonymous_struct_call_fields_reuse_semantic_shape() {
-	out := run_local_case('inferred')
+	out := run_selfhost_regression_case('inferred')
 	assert out == '2'
 }
 
@@ -408,14 +410,14 @@ fn test_inferred_anonymous_struct_call_fields_reuse_semantic_shape() {
 // transformed. Revisit the literal after monomorphization gives the cloned
 // call a concrete result type.
 fn test_generic_inferred_anonymous_struct_is_materialized_after_specialization() {
-	out := run_local_case('generic_inferred')
+	out := run_selfhost_regression_case('generic_inferred')
 	assert out.split_into_lines() == ['41', 'ok']
 }
 
 // A non-capturing fn literal passed to an imported generic must remain a cgen root.
 // The large-project failure called this as `__anon_fn_0` without emitting its body.
 fn test_imported_generic_keeps_non_capturing_fn_literal() {
-	out := run_imported_case('concrete_callback')
+	out := run_selfhost_regression_case('concrete_callback')
 	assert out == 'posts'
 }
 
@@ -423,7 +425,7 @@ fn test_imported_generic_keeps_non_capturing_fn_literal() {
 // while its parameter types still need contextual specialization. Lift the
 // concrete callback, not the unresolved template name left on the call.
 fn test_imported_generic_specializes_generic_fn_literal() {
-	out := run_imported_case('generic_callback')
+	out := run_selfhost_regression_case('generic_callback')
 	assert out == 'posts'
 }
 
@@ -525,56 +527,31 @@ fn for_in_map_reference() {
 }
 '
 
-// Share a build across cases without imports. The static methods come first
-// so the source line used by @LOCATION stays fixed.
-const local_program = '${static_method_cases}
+// Keep the static methods first so the @LOCATION check stays on line 10.
+const types_source = '${static_method_cases}
 ${anonymous_struct_cases}
 ${reference_cases}
-fn main() {
-	match arguments()[1] {
-		"static_instance_same_name" { static_instance_same_name() }
-		"generic_static_assoc_call" { generic_static_assoc_call() }
-		"generic_static_assoc_declaration" { generic_static_assoc_declaration() }
-		"static_method_pseudo_vars" { Cache__static__State.report__static__now() }
-		"contextual" { contextual() }
-		"inferred" { inferred() }
-		"generic_inferred" { generic_inferred() }
-		"generic_literal" { generic_literal() }
-		"aliased_literal" { aliased_literal() }
-		"aliased_parameters" { aliased_parameters() }
-		"for_in_map_reference" { for_in_map_reference() }
-		else { panic("unknown local case") }
-	}
-}
 '
-
-fn run_local_case(name string) string {
-	bin := selfhost_regression_bin('local')
-	if !os.is_file(bin) {
-		build_selfhost_regression_program(bin, local_program)
-	}
-	return run_selfhost_regression_case(bin, name)
-}
 
 // A generic fn literal with explicit reference parameters keeps pointer identity after its
 // parameters are specialized to the concrete callback signature. Only inferred pipe-lambda
 // pointer parameters use auto-dereferenced value equality.
 fn test_generic_fn_literal_reference_params_keep_identity() {
-	out := run_local_case('generic_literal')
+	out := run_selfhost_regression_case('generic_literal')
 	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
 }
 
 // Resolve every hop in a function literal parameter alias before deciding whether the parameter
 // has explicit reference semantics.
 fn test_fn_literal_chained_pointer_alias_params_keep_identity() {
-	out := run_local_case('aliased_literal')
+	out := run_selfhost_regression_case('aliased_literal')
 	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
 }
 
 // Regular function parameters need the same complete alias resolution as lifted literals before
 // deciding whether equality has explicit reference semantics.
 fn test_regular_param_chained_pointer_aliases_keep_identity() {
-	out := run_local_case('aliased_parameters')
+	out := run_selfhost_regression_case('aliased_parameters')
 	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
 }
 
@@ -582,7 +559,7 @@ fn test_regular_param_chained_pointer_aliases_keep_identity() {
 // `for _, mut v` must update the original map. The generated code once
 // dereferenced a non-pointer local when reading the boolean.
 fn test_for_in_over_map_reference_binds_value() {
-	out := run_local_case('for_in_map_reference')
+	out := run_selfhost_regression_case('for_in_map_reference')
 	assert out.split_into_lines() == ['2', '2', '4']
 }
 
@@ -592,7 +569,7 @@ fn test_for_in_over_map_reference_binds_value() {
 // method and a value-branch argument makes the ordering guards snapshot the type name as a
 // receiver (`void __order_snapshot_0 = shapes__Box;`).
 fn test_module_qualified_static_assoc_call_with_branch_argument() {
-	out := run_imported_case('static_assoc_call')
+	out := run_selfhost_regression_case('static_assoc_call')
 	assert out.split_into_lines() == ['3-6', '7-14']
 }
 
@@ -605,6 +582,6 @@ fn test_module_qualified_static_assoc_call_with_branch_argument() {
 // resolves this shape. The backstop behind the classifier is covered directly by
 // vlib/v/transform/ordering_guard_test.v.
 fn test_module_qualified_call_with_branch_argument_in_imported_module() {
-	out := run_imported_case('imported_module_call')
+	out := run_selfhost_regression_case('imported_module_call')
 	assert out.split_into_lines() == ['aaa 3.141516', 'bbb 0003.142']
 }
