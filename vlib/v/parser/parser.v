@@ -8958,6 +8958,25 @@ fn (mut p Parser) skip_parens() {
 	}
 }
 
+// Consume a complete literal name. Reject partial names such as 'a' + 'b'.
+fn (mut p Parser) parse_comptime_literal_name(caller string) ?string {
+	start := p.tok_pos
+	end := p.tok_end
+	if p.tok == .string {
+		name := strip_quotes(p.lit)
+		p.next()
+		if p.current_token_is_newline_semicolon() && p.peek_is(.rpar) {
+			p.next()
+		}
+		if p.tok in [.rpar, .comma, .eof] {
+			return name
+		}
+	}
+	p.record_diagnostic_span('`${caller}` expects a string literal name', start, end)
+	p.skip_defer_result_arguments()
+	return none
+}
+
 fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	if p.peek() == .key_for {
 		return p.parse_comptime_if()
@@ -9058,16 +9077,22 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	if p.tok == .name && p.lit == 'd' {
 		p.next()
 		if p.tok != .lpar {
-			return flat.empty_node
+			p.record_diagnostic('`$d` requires a name and a default value', dollar_pos)
+			return p.add(flat.NodeKind.empty)
 		}
 		p.next()
-		define_name := if p.tok == .string { strip_quotes(p.lit) } else { '' }
-		// The first argument is the compile-time define name.
-		if p.tok != .comma && p.tok != .rpar && p.tok != .eof {
-			p.expr(.lowest)
+		define_name := if p.tok in [.rpar, .eof] {
+			''
+		} else {
+			p.parse_comptime_literal_name('$d') or { return p.add(flat.NodeKind.empty) }
 		}
 		if p.tok == .comma {
 			p.next()
+			if p.tok in [.rpar, .eof] {
+				p.record_diagnostic('`$d` requires a name and a default value', dollar_pos)
+				p.check(.rpar)
+				return p.add(flat.NodeKind.empty)
+			}
 			mut value_expr := p.expr(.lowest)
 			default := p.a.node(value_expr)
 			if value := p.prefs.compile_values[define_name] {
@@ -9092,8 +9117,9 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 				pos:            p.span_to(dollar_pos)
 			})
 		}
+		p.record_diagnostic('`$d` requires a name and a default value', dollar_pos)
 		p.check(.rpar)
-		return flat.empty_node
+		return p.add(flat.NodeKind.empty)
 	}
 	if p.tok == .name && p.lit == 'res' {
 		p.next()
@@ -9147,10 +9173,8 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 		mut env_val := ''
 		if p.tok == .lpar {
 			p.next() // skip (
-			if p.tok == .string {
-				env_val = pref.macos_v_caller_env_value(strip_quotes(p.lit))
-				p.next()
-			}
+			name := p.parse_comptime_literal_name('$env') or { return p.add(flat.NodeKind.empty) }
+			env_val = pref.macos_v_caller_env_value(name)
 			for p.tok != .rpar && p.tok != .eof {
 				p.next()
 			}
@@ -9749,13 +9773,19 @@ fn (mut p Parser) parse_comptime_if_expr_after_if(dollar_start int) flat.NodeId 
 		}
 	}
 	taken := p.eval_comptime_cond(cond)
-	if taken {
-		result := p.parse_comptime_expr_block()
+	result := if taken {
+		selected := p.parse_comptime_expr_block()
 		p.skip_comptime_else()
-		return result
+		selected
+	} else {
+		p.skip_comptime_block()
+		p.parse_comptime_else_expr()
 	}
-	p.skip_comptime_block()
-	return p.parse_comptime_else_expr()
+	if result == flat.empty_node {
+		p.record_diagnostic_span('`$if` expression needs a value in the selected branch or an `$else` fallback', dollar_start, dollar_start + 3)
+		return p.add(flat.NodeKind.empty)
+	}
+	return result
 }
 
 fn (mut p Parser) parse_comptime_else_expr() flat.NodeId {
@@ -17035,11 +17065,17 @@ fn (mut p Parser) fn_literal() flat.NodeId {
 	param_list_end := p.tok_pos
 	mut capture_names := map[string]bool{}
 	for capture_id in capture_ids {
-		capture_names[p.a.node(capture_id).value] = true
+		capture := p.a.node(capture_id)
+		if !p.prefs.is_fmt && capture.value in capture_names
+			&& capture_names[capture.value] != capture.is_mut {
+			p.record_diagnostic_span('cannot capture `${capture.value}` as both mutable and immutable',
+				capture.pos.offset, capture.pos.end)
+		}
+		capture_names[capture.value] = capture.is_mut
 	}
 	for param_id in param_ids {
 		param := p.a.node(param_id)
-		if !p.prefs.is_fmt && param.kind == .param && capture_names[param.value] {
+		if !p.prefs.is_fmt && param.kind == .param && param.value in capture_names {
 			p.record_diagnostic_span('the parameter name `${param.value}` conflicts with the captured value name',
 				param.pos.offset, param.pos.offset + param.value.len)
 		}

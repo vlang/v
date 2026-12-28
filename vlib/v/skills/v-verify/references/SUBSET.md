@@ -1010,6 +1010,34 @@ fn main() {
 }
 ```
 
+A mutable local can keep its array field's length across a call that
+takes only the source array. Here `touch` writes a shared element,
+and the verifier can still prove that index zero is in bounds.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn touch(mut ids []int) {
+	if ids.len > 0 {
+		ids[0] = 7
+	}
+}
+
+fn main() {
+	mut ids := [1, 2]
+	mut page := Page{ ids: ids }
+	touch(mut ids)
+	assert page.ids.len == 2
+	_ = page.ids[0]
+	page.ids = []int{}
+}
+```
+
 A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
 field still uses the built-in method, so guard the read with a length check.
 

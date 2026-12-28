@@ -89,8 +89,15 @@ All of these fields may be omitted, in which case, the default value will be use
 In the case of the various callbacks, they will not be fired if a handler has not been specified.
 
 
+On Unix, an unsuccessful read leaves buffered input intact. `flush()` resumes
+short writes and retries interruptions. When nonblocking output is temporarily
+full, it waits for space before continuing the frame.
+
 On Unix, the default `SIGTSTP` handler restores the terminal and suspends the process.
 `SIGCONT` reapplies terminal settings without registering extra cleanup handlers.
+
+On Windows, the context reports window dimensions at initialization. Key events leave
+`width` and `height` at zero. Resize events carry the updated dimensions.
 
 On Unix, `term.ui` recognizes the Home and End sequences sent by rxvt (`ESC [ 7 ~` and
 `ESC [ 8 ~`) and their variants with modifier parameters.

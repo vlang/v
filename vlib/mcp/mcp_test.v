@@ -2185,6 +2185,62 @@ fn test_http_client_listen_reports_a_json_error_answer() {
 	server.wait()
 }
 
+struct ExpiringSessionHandler {}
+
+fn (_ ExpiringSessionHandler) handle(req http.Request) http.Response {
+	envelope := decode_envelope(req.data) or { MessageEnvelope{} }
+	session := req.header.get_custom(mcp_session_id_header) or { '' }
+	if envelope.method == 'initialize' {
+		if session != '' || (req.header.get_custom(mcp_protocol_version_header) or { '' }) != '' {
+			return http.new_response(status: .bad_request)
+		}
+		mut resp := http.new_response(
+			body: '{"jsonrpc":"2.0","id":${envelope.id},${scripted_initialize}}'
+		)
+		resp.header.set(.content_type, 'application/json')
+		resp.header.set_custom(mcp_session_id_header, 'S${envelope.id}') or {}
+		return resp
+	}
+	if is_notification_id(envelope.id) {
+		return http.new_response(status: .accepted)
+	}
+	if session == 'S1' {
+		return http.new_response(status: .not_found)
+	}
+	if session == '' {
+		return http.new_response(status: .bad_request)
+	}
+	mut resp := http.new_response(
+		body: '{"jsonrpc":"2.0","id":${envelope.id},"result":{"tools":[]}}'
+	)
+	resp.header.set(.content_type, 'application/json')
+	return resp
+}
+
+fn test_http_client_reinitializes_after_session_expires_without_replaying_request() {
+	mut host := &http.Server{
+		addr:                 '127.0.0.1:0'
+		handler:              ExpiringSessionHandler{}
+		accept_timeout:       100 * time.millisecond
+		show_startup_message: false
+	}
+	spawn host.listen_and_serve()
+	host.wait_till_running(max_retries: 500, retry_period_ms: 10)!
+	defer {
+		host.close()
+	}
+	mut client := connect('http://${host.addr}/mcp')!
+	client.initialize()!
+	if _ := client.request_message('tools/list', empty) {
+		assert false, 'expected the first session to expire'
+	} else {
+		assert err is HttpStatusError, err.msg()
+		assert err.code() == 404
+	}
+	reply := client.request_message('tools/list', empty)!
+	assert reply.result == '{"tools":[]}'
+}
+
 // SessionHandler is a 2025-11-25 server that records the notifications it
 // gets and answers `tools/list` late.
 struct SessionHandler {

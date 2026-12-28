@@ -168,18 +168,30 @@ fn run_shell(command string) {
 }
 
 fn (mut r Repl) checks() bool {
-	mut in_string := false
+	mut quote := u8(0)
+	mut raw := false
 	was_indent := r.indent > 0
 	for i := 0; i < r.line.len; i++ {
-		if r.line[i] == `'` && (i == 0 || r.line[i - 1] != `\\`) {
-			in_string = !in_string
+		ch := r.line[i]
+		if quote != 0 {
+			if !raw && ch == `\\` {
+				i++
+			} else if ch == quote {
+				quote = 0
+			}
+			continue
 		}
-		if r.line[i] == `{` && !in_string {
+		if ch in [`'`, `"`, `\``] {
+			raw = i > 0 && r.line[i - 1] == `r` && (i == 1 || !is_repl_ident_char(r.line[i - 2]))
+			quote = ch
+			continue
+		}
+		if r.line[i] == `{` {
 			r.line = r.line[..i + 1] + '\n' + r.line[i + 1..]
 			i++
 			r.indent++
 		}
-		if r.line[i] == `}` && !in_string {
+		if r.line[i] == `}` {
 			r.line = r.line[..i] + '\n' + r.line[i..]
 			i++
 			r.indent--
@@ -959,7 +971,11 @@ fn run_repl(workdir string, vrepl_prefix string) int {
 		starts_with_fn := starts_with_type_decl(r.line, 'fn')
 		if starts_with_fn {
 			r.in_func = true
-			r.functions_name << r.line.all_after('fn').all_before('(').trim_space()
+			// Methods start with their receiver. Dotted calls are recognized separately.
+			name := r.line.all_after('fn').all_before('(').trim_space()
+			if name != '' {
+				r.functions_name << name
+			}
 		}
 		was_func := r.in_func
 

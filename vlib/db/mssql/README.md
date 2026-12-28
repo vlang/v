@@ -8,6 +8,9 @@
   `Connection.connect(...)` receives a valid ODBC connection string.
 * `Config` can build connection strings from `driver`, `server`, `port`, `uid`/`user`,
   `pwd`/`password`, `dbname`, `dsn`, and extra ODBC options.
+  For Microsoft SQL Server drivers, a positive port is included in `Server=host,port`.
+  A port already in the server address takes precedence. FreeTDS uses a separate `Port` field.
+* Failed connection attempts release their ODBC handles before returning an error.
 * For non-MSSQL ODBC sources, pass a DSN or raw ODBC string directly.
 
 ## Dependencies

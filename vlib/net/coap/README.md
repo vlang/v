@@ -48,6 +48,8 @@ requests with exponential backoff and accepts both piggybacked and separate
 responses. It matches empty ACKs and resets by peer and message ID, and matches
 responses by peer and token. The server replies to an empty confirmable message
 (a CoAP ping) with an empty Reset carrying the same message ID.
+An unencodable handler response produces a 5.00 reply and the server keeps running.
+The server caches up to 1024 replies for 247 seconds, evicting the oldest first.
 
 ## Block-wise transfer
 
@@ -105,3 +107,7 @@ response omits Observe and leaves no registration for that resource and token.
 The server drops a registration on Observe=1 or when the client resets a
 notification, and each notification carries an increasing Observe sequence
 number.
+
+The server retries the latest unacknowledged notification up to four times with exponential
+backoff. A newer value supersedes it. Large notifications use Block2. The built-in observer
+assembles up to 1 MiB before dispatching a value, discarding incomplete older values.

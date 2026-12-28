@@ -1,0 +1,14 @@
+vlib/v/parser/tests/closure_conflicting_capture_err.vv:3:18: error: cannot capture `a` as both mutable and immutable
+    1 | fn main() {
+    2 |     mut a := 1
+    3 |     f := fn [a, mut a] () int {
+      |                     ^
+    4 |         a++
+    5 |         return a
+vlib/v/parser/tests/closure_conflicting_capture_err.vv:7:18: error: cannot capture `a` as both mutable and immutable
+    5 |         return a
+    6 |     }
+    7 |     g := fn [mut a, a] () int {
+      |                     ^
+    8 |         a++
+    9 |         return a

@@ -34,6 +34,10 @@ rows := sql db {
 }!
 ```
 
+`orm.sql_query_from_select` converts a legacy `SelectConfig` to a plan, preserving explicit
+joins and aggregate projections. A count selects `COUNT(*)` directly. Other aggregates apply
+to `aggregate_field` using the renderer's identifier quotes.
+
 When converting legacy filters, `orm.sql_expr_from_data` preserves parentheses and applies
 `AND` before `OR`. Null checks consume no bind values. Integer `NOT IN` lists retain negation.
 
@@ -46,6 +50,9 @@ interface; `db.sqlite`, `db.pg` and `db.mysql` do so. For MySQL and MariaDB, `ra
 is written as `RAND()`, and an `IN`/`NOT IN` subquery with `LIMIT` or `OFFSET` is wrapped
 in a derived table, since they reject `LIMIT` there. The plan types live in
 `vlib/orm/sqlplan.v`, the renderer in `vlib/orm/sqlrender.v`.
+
+For compound queries, the outer plan’s `ORDER BY`, `LIMIT` and `OFFSET` apply to the combined
+result after all set operations.
 
 With a current tenant and global tenant filtering enabled, these drivers apply the filter
 to a copy of each single-table plan. They reject joins, set operations, CTEs and subqueries
@@ -784,6 +791,9 @@ For a full-record update without spelling out each `set(...)` clause, use `orm.s
 	assert first_name.as_string()? == 'Alice'
 	assert latest_created_at.as_time()? == created_at
 ```
+
+Query builder aggregates use all matching rows. They keep filters and joins and ignore
+`order`, `limit`, and `offset`.
 
 `sum`, `avg`, `min`, and `max` return an `AggregateValue`. Use
 `as_int()`, `as_f64()`, `as_string()`, or `as_time()` to unwrap the typed

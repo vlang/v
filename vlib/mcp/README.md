@@ -202,6 +202,8 @@ fn main() {
 
 Tool/resource/prompt handlers receive a `Context`. When the client supplies a
 `_meta.progressToken`, the handler can call `ctx.notify_progress(progress, total, message)`.
+Progress must increase within each request. A client can reuse a token after the request
+finishes and start progress from a lower value.
 For long-running work, poll `ctx.is_cancelled()` regularly — when the client
 sends `notifications/cancelled`, the flag flips to `true` until the request
 completes. On stdio the cancellation is applied as soon as it is read, even
@@ -551,6 +553,10 @@ does a 401 or 403 whatever its body, `listen` included: the error holds the
 `WWW-Authenticate` challenge, and the JSON-RPC error of the body, if any, in
 `rpc_error`. OAuth is not implemented, so pass credentials through
 `ClientConfig.headers`.
+
+If the server returns HTTP 404 for a request carrying `MCP-Session-Id`, the client
+discards the expired session and returns the error without replaying the request.
+The next request or explicit `initialize()` starts a fresh handshake.
 
 The stdio client drains server logs from stderr during large writes, while
 waiting for responses, and during shutdown. If the server exits before sending a
