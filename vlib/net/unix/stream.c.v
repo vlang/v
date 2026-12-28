@@ -96,18 +96,15 @@ pub fn (mut c StreamConn) write_ptr(b &u8, len int) !int {
 		deadline = time.now().add(c.write_timeout)
 	}
 	timed := deadline_set(deadline)
-	flags := if timed { net.msg_nosignal | net.msg_dontwait } else { net.msg_nosignal }
-	$if windows {
-		// Winsock has no per-call MSG_DONTWAIT.
-		if timed && c.is_blocking {
-			net.set_blocking(c.sock.handle, false)!
-		}
+	// A timed write switches a blocking socket to nonblocking mode for its duration.
+	// MSG_DONTWAIT is not enough: Winsock has no such flag, and macOS ignores it on
+	// Unix stream sockets, so send blocks there once the peer's buffer is full.
+	if timed && c.is_blocking {
+		net.set_blocking(c.sock.handle, false)!
 	}
 	defer {
-		$if windows {
-			if timed && c.is_blocking {
-				net.set_blocking(c.sock.handle, true) or {}
-			}
+		if timed && c.is_blocking {
+			net.set_blocking(c.sock.handle, true) or {}
 		}
 	}
 	mut total_sent := 0
@@ -118,7 +115,7 @@ pub fn (mut c StreamConn) write_ptr(b &u8, len int) !int {
 		// total_sent is within the caller-provided buffer of len bytes.
 		ptr := unsafe { b + total_sent }
 		remaining := len - total_sent
-		sent := C.send(c.sock.handle, ptr, remaining, i32(flags))
+		sent := C.send(c.sock.handle, ptr, remaining, i32(net.msg_nosignal))
 		$if trace_unix_data_write ? {
 			eprintln('>>> UnixConn.write_ptr | data chunk, total_sent: ${total_sent:6}, remaining: ${remaining:6}, ptr: ${voidptr(ptr):x} => sent: ${sent:6}')
 		}
