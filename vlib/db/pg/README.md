@@ -363,6 +363,9 @@ values before relying on SQL ordering or writing values above the old signed lim
 
 Table creation preserves semicolons inside quoted defaults and comments.
 Notification channel names are case-sensitive in `listen`, `unlisten` and `notify`.
+On a pinned connection, `last_id()` returns zero when no sequence has been used.
+This lookup leaves an active transaction usable.
+
 Closing a pooled connection with an open or failed transaction discards that connection.
 
 `commit()` returns an error if PostgreSQL rolls back an aborted transaction.
