@@ -46,6 +46,10 @@ fn main() {
 }
 ```
 
+`c.clone()` copies the current stream position and any buffered bytes, just like `*c`.
+Both forms work with `-autofree`. Never use the copies to encrypt different messages
+with the same key and nonce.
+
 ## Wiping the key
 
 `Cipher.wipe` overwrites the key, the nonce and the buffered key stream with zeros. `Cipher.free`

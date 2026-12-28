@@ -90,6 +90,15 @@ pub fn new_cipher(key []u8, nonce []u8, opt Options) !&Cipher {
 	}
 }
 
+// clone returns an independent copy of the cipher at its current stream position.
+pub fn (c &Cipher) clone() Cipher {
+	return Cipher{
+		Stream: c.Stream
+		block:  c.block
+		length: c.length
+	}
+}
+
 // xor_key_stream xors each byte in the given slice in the src with a byte from the
 // cipher's key stream. It fulfills `cipher.Stream` interface. It encrypts the plaintext message
 // in src and stores the ciphertext result in dst in a key stream fashion.

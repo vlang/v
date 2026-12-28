@@ -34,47 +34,38 @@ fn test_wipe_clears_the_state_and_stops_the_cipher() ! {
 }
 
 fn test_a_copy_keeps_its_key_stream_when_the_original_goes_on() ! {
-	$if autofree {
-		// the ownership checker refuses a copy of a Cipher value
-		return
-	} $else {
-		key := []u8{len: key_size, init: u8(index + 1)}
-		nonce := []u8{len: nonce_size, init: u8(index + 100)}
-		msg := []u8{len: 200, init: u8(index)}
-		expected := encrypt(key, nonce, msg)!
-		mut c := new_cipher(key, nonce)!
-		mut start := []u8{len: 10}
-		c.xor_key_stream(mut start, msg[..10])
-		assert start == expected[..10]
-		mut other := *c
-		mut rest := []u8{len: 190}
-		c.xor_key_stream(mut rest, msg[10..])
-		assert rest == expected[10..]
-		mut other_rest := []u8{len: 190}
-		other.xor_key_stream(mut other_rest, msg[10..])
-		assert other_rest == expected[10..]
-	}
+	key := []u8{len: key_size, init: u8(index + 1)}
+	nonce := []u8{len: nonce_size, init: u8(index + 100)}
+	msg := []u8{len: 200, init: u8(index)}
+	expected := encrypt(key, nonce, msg)!
+	mut c := new_cipher(key, nonce)!
+	mut start := []u8{len: 10}
+	c.xor_key_stream(mut start, msg[..10])
+	assert start == expected[..10]
+	mut other := *c
+	mut rest := []u8{len: 190}
+	c.xor_key_stream(mut rest, msg[10..])
+	assert rest == expected[10..]
+	mut other_rest := []u8{len: 190}
+	other.xor_key_stream(mut other_rest, msg[10..])
+	assert other_rest == expected[10..]
 }
 
 fn test_wiping_a_copy_leaves_the_original_working() ! {
-	$if autofree {
-		// the ownership checker refuses a copy of a Cipher value
-		return
-	} $else {
-		key := []u8{len: key_size, init: u8(index + 1)}
-		nonce := []u8{len: nonce_size, init: u8(index + 100)}
-		msg := []u8{len: 200, init: u8(index)}
-		expected := encrypt(key, nonce, msg)!
-		mut c := new_cipher(key, nonce)!
-		mut start := []u8{len: 10}
-		c.xor_key_stream(mut start, msg[..10])
-		mut other := *c
-		other.wipe()
-		// 54 bytes of the first key stream block are still in the buffer of `c`
-		mut rest := []u8{len: 190}
-		c.xor_key_stream(mut rest, msg[10..])
-		assert rest == expected[10..]
-	}
+	key := []u8{len: key_size, init: u8(index + 1)}
+	nonce := []u8{len: nonce_size, init: u8(index + 100)}
+	msg := []u8{len: 200, init: u8(index)}
+	expected := encrypt(key, nonce, msg)!
+	mut c := new_cipher(key, nonce)!
+	mut start := []u8{len: 10}
+	c.xor_key_stream(mut start, msg[..10])
+	mut other := c.clone()
+	assert other == *c
+	other.wipe()
+	// 54 bytes of the first key stream block are still in the buffer of `c`
+	mut rest := []u8{len: 190}
+	c.xor_key_stream(mut rest, msg[10..])
+	assert rest == expected[10..]
 }
 
 fn test_a_failed_rekey_leaves_the_cipher_wiped() ! {
