@@ -34,6 +34,18 @@ fn selfhost_regression_run(name string, source string) string {
 	return run.output.trim_space()
 }
 
+// Build on first use so each test can also run alone. Keep the cases in
+// separate processes to isolate runtime failures.
+fn run_selfhost_regression_case(group string, source string, name string) string {
+	bin := os.join_path(selfhost_regression_dir, group + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		build_selfhost_regression_program(bin, source)
+	}
+	run := os.exec([bin, name])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
 // A value `if`/`match` call argument is materialized into a value temp, and the call is rebuilt
 // over the materialized operands and re-dispatched. In a generic clone the checker has no
 // recorded type for an enum-shorthand `if`, so the materialization falls back to plain
@@ -106,10 +118,7 @@ fn main() {
 	assert out.split_into_lines() == ['true', 'true']
 }
 
-// A static associated function and an instance method may intentionally share
-// their source-level name. Their internal symbols and ABIs must remain distinct.
-fn test_static_and_instance_method_with_same_name() {
-	out := selfhost_regression_run('static_instance_same_name', 'struct Form {
+const static_method_program = 'struct Form {
 	value string
 }
 
@@ -152,22 +161,15 @@ fn int__static__tag__static__3() string {
 	return "ordinary-int"
 }
 
-fn main() {
+fn static_instance_same_name() {
 	println(Post{7}.form_for("edit").value)
 	println(Post.form_for(id: 9, action: "new").value)
 	println(cache__static__reset())
 	println(Cache__static__State.reset__static__now())
 	println(int__static__tag__static__3())
 }
-')
-	assert out.split_into_lines() == ['static:7:edit', 'static:9:new', 'ordinary', 'reversible',
-		'ordinary-int']
-}
 
-// A static call through a generic type parameter is resolved only after the
-// generic body is cloned. Retarget it to the concrete encoded declaration.
-fn test_generic_static_assoc_call_retargets_encoded_declaration() {
-	out := selfhost_regression_run('generic_static_assoc_call', 'struct Parser {}
+struct Parser {}
 
 fn Parser.parse() string {
 	return "parsed"
@@ -177,15 +179,11 @@ fn read[T]() string {
 	return T.parse()
 }
 
-fn main() {
+fn generic_static_assoc_call() {
 	println(read[Parser]())
 }
-')
-	assert out == 'parsed'
-}
 
-fn test_generic_static_assoc_declaration_uses_encoded_lookup_key() {
-	out := selfhost_regression_run('generic_static_assoc_declaration', 'struct Box[T] {
+struct Box[T] {
 	value T
 }
 
@@ -195,13 +193,44 @@ fn Box.new[T](value T) Box[T] {
 	}
 }
 
-fn main() {
+fn generic_static_assoc_declaration() {
 	explicit := Box.new[int](41)
 	inferred := Box.new("ok")
 	println(explicit.value + 1)
 	println(inferred.value)
 }
-')
+
+fn main() {
+	match arguments()[1] {
+		"static_instance_same_name" { static_instance_same_name() }
+		"generic_static_assoc_call" { generic_static_assoc_call() }
+		"generic_static_assoc_declaration" { generic_static_assoc_declaration() }
+		else { panic("unknown static method case") }
+	}
+}
+'
+
+fn run_static_method_case(name string) string {
+	return run_selfhost_regression_case('static_method', static_method_program, name)
+}
+
+// A static associated function and an instance method may intentionally share
+// their source-level name. Their internal symbols and ABIs must remain distinct.
+fn test_static_and_instance_method_with_same_name() {
+	out := run_static_method_case('static_instance_same_name')
+	assert out.split_into_lines() == ['static:7:edit', 'static:9:new', 'ordinary', 'reversible',
+		'ordinary-int']
+}
+
+// A static call through a generic type parameter is resolved only after the
+// generic body is cloned. Retarget it to the concrete encoded declaration.
+fn test_generic_static_assoc_call_retargets_encoded_declaration() {
+	out := run_static_method_case('generic_static_assoc_call')
+	assert out == 'parsed'
+}
+
+fn test_generic_static_assoc_declaration_uses_encoded_lookup_key() {
+	out := run_static_method_case('generic_static_assoc_declaration')
 	assert out.split_into_lines() == ['42', 'ok']
 }
 
@@ -339,9 +368,7 @@ fn main() {
 	assert out == 'posts'
 }
 
-const pointer_identity_program = 'import os
-
-struct Data {
+const pointer_identity_program = 'struct Data {
 	value int
 }
 
@@ -406,7 +433,7 @@ fn aliased_parameters() {
 }
 
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 		"generic_literal" { generic_literal() }
 		"aliased_literal" { aliased_literal() }
 		"aliased_parameters" { aliased_parameters() }
@@ -415,16 +442,8 @@ fn main() {
 }
 '
 
-// Build on first use so each test can also run alone. Keep the cases in
-// separate processes to isolate runtime failures.
 fn run_pointer_identity_case(name string) string {
-	bin := os.join_path(selfhost_regression_dir, 'pointer_identity' + $if windows { '.exe' } $else { '' })
-	if !os.is_file(bin) {
-		build_selfhost_regression_program(bin, pointer_identity_program)
-	}
-	run := os.exec([bin, name])
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
+	return run_selfhost_regression_case('pointer_identity', pointer_identity_program, name)
 }
 
 // A generic fn literal with explicit reference parameters keeps pointer identity after its
