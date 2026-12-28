@@ -423,7 +423,7 @@ fn test_imported_generic_specializes_generic_fn_literal() {
 	assert out == 'posts'
 }
 
-const pointer_identity_program = 'struct Data {
+const reference_program = 'struct Data {
 	value int
 }
 
@@ -487,47 +487,7 @@ fn aliased_parameters() {
 	println(different(&a, &a))
 }
 
-fn main() {
-	match arguments()[1] {
-		"generic_literal" { generic_literal() }
-		"aliased_literal" { aliased_literal() }
-		"aliased_parameters" { aliased_parameters() }
-		else { panic("unknown pointer identity case") }
-	}
-}
-'
-
-fn run_pointer_identity_case(name string) string {
-	return run_selfhost_regression_case('pointer_identity', pointer_identity_program, name)
-}
-
-// A generic fn literal with explicit reference parameters keeps pointer identity after its
-// parameters are specialized to the concrete callback signature. Only inferred pipe-lambda
-// pointer parameters use auto-dereferenced value equality.
-fn test_generic_fn_literal_reference_params_keep_identity() {
-	out := run_pointer_identity_case('generic_literal')
-	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
-}
-
-// Resolve every hop in a function literal parameter alias before deciding whether the parameter
-// has explicit reference semantics.
-fn test_fn_literal_chained_pointer_alias_params_keep_identity() {
-	out := run_pointer_identity_case('aliased_literal')
-	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
-}
-
-// Regular function parameters need the same complete alias resolution as lifted literals before
-// deciding whether equality has explicit reference semantics.
-fn test_regular_param_chained_pointer_aliases_keep_identity() {
-	out := run_pointer_identity_case('aliased_parameters')
-	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
-}
-
-// Only `for k, mut v in m` binds the map value by reference. A container that is merely a map
-// reference (`m &map[string]bool`) still binds a plain value copy, so the binding must not be
-// typed `&V` — that made every use of it emit a dereference of a non-pointer local.
-fn test_for_in_over_map_reference_binds_value() {
-	out := selfhost_regression_run('for_in_map_reference', 'fn count_used(used &map[string]bool) int {
+fn count_used(used &map[string]bool) int {
 	mut n := 0
 	for name, is_used in used {
 		if !is_used || name.len == 0 {
@@ -544,7 +504,7 @@ fn double_values(mut m map[string]int) {
 	}
 }
 
-fn main() {
+fn for_in_map_reference() {
 	flags := {
 		"a": true
 		"b": false
@@ -559,7 +519,49 @@ fn main() {
 	println(counts["a"])
 	println(counts["b"])
 }
-')
+
+fn main() {
+	match arguments()[1] {
+		"generic_literal" { generic_literal() }
+		"aliased_literal" { aliased_literal() }
+		"aliased_parameters" { aliased_parameters() }
+		"for_in_map_reference" { for_in_map_reference() }
+		else { panic("unknown reference case") }
+	}
+}
+'
+
+fn run_reference_case(name string) string {
+	return run_selfhost_regression_case('reference', reference_program, name)
+}
+
+// A generic fn literal with explicit reference parameters keeps pointer identity after its
+// parameters are specialized to the concrete callback signature. Only inferred pipe-lambda
+// pointer parameters use auto-dereferenced value equality.
+fn test_generic_fn_literal_reference_params_keep_identity() {
+	out := run_reference_case('generic_literal')
+	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
+}
+
+// Resolve every hop in a function literal parameter alias before deciding whether the parameter
+// has explicit reference semantics.
+fn test_fn_literal_chained_pointer_alias_params_keep_identity() {
+	out := run_reference_case('aliased_literal')
+	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
+}
+
+// Regular function parameters need the same complete alias resolution as lifted literals before
+// deciding whether equality has explicit reference semantics.
+fn test_regular_param_chained_pointer_aliases_keep_identity() {
+	out := run_reference_case('aliased_parameters')
+	assert out.split_into_lines() == ['false', 'true', 'true', 'false']
+}
+
+// A loop over a map reference must be able to read a boolean value, while
+// `for _, mut v` must update the original map. The generated code once
+// dereferenced a non-pointer local when reading the boolean.
+fn test_for_in_over_map_reference_binds_value() {
+	out := run_reference_case('for_in_map_reference')
 	assert out.split_into_lines() == ['2', '2', '4']
 }
 
