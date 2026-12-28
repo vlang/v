@@ -1048,6 +1048,30 @@ fn main() {
 }
 ```
 
+The index can use the destination's length when the call leaves that
+length unchanged. This writes the last element of a nonempty array.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn clear(mut src Page) int {
+	src.ids = []int{}
+	return 7
+}
+
+fn main() {
+	mut src := Page{ ids: [1] }
+	mut dst := Page{ ids: [2, 3] }
+	dst.ids[dst.ids.len - 1] = clear(mut src)
+	assert dst.ids.len == 2
+}
+```
+
 An omitted dynamic array field starts empty unless the declaration sets
 a default. The verifier distinguishes length from capacity. An explicit
 empty array replaces a nonempty default. A spread of a two-element

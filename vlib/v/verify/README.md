@@ -144,8 +144,10 @@ can preserve tracked lengths. The store invalidates previous element
 values, including reads through other structs that share the array.
 In `dst.ids[i] = f(mut src)`, a direct call that cannot reach the local
 destination's array header can preserve its length for the bounds check
-and later reads. The verifier still checks whether the call can change
-the index.
+and later reads. For an index such as `dst.ids.len - 1`, the verifier
+uses the same length in the index. It checks each array field in the
+index separately, since the call can resize one array and leave another
+unchanged.
 A mutable local can keep those lengths across a direct function call
 when its address has stayed local and the call omits the struct or takes
 it by value. Arguments can include variables, scalar literals and array

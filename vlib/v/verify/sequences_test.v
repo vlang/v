@@ -3602,6 +3602,92 @@ fn after_call() {
 	}
 }
 
+fn test_array_field_lengths_in_store_indices() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	left Page
+	right Page
+}
+fn clear(mut src Page) int {
+	src.ids = []int{}
+	return 7
+}
+fn nested() {
+	mut b := Book{left: Page{ids: [1, 2]}, right: Page{ids: [3]}}
+	mut src := Page{ids: [4]}
+	b.left.ids[b.right.ids.len] = clear(mut src)
+	b.left.ids[b.left.ids.len - 1] = clear(mut src)
+	assert b.left.ids.len == 2
+}
+fn guarded(ids []int, offset int) {
+	mut dst := Page{ids: ids}
+	mut src := Page{ids: [8]}
+	if offset > 0 && offset <= dst.ids.len {
+		dst.ids[(dst.ids.len - offset)] = clear(mut src)
+	}
+}
+fn mixed() {
+	mut src := Page{ids: [9]}
+	mut dst := Page{ids: [2, 3]}
+	dst.ids[dst.ids.len - src.ids.len] = clear(mut src)
+}
+fn independent() {
+	mut src := Page{ids: [9]}
+	mut dst := Page{ids: [2, 3]}
+	third := Page{ids: [1]}
+	dst.ids[third.ids.len] = clear(mut src)
+}
+fn shared() {
+	mut src := Page{ids: [9, 8]}
+	mut dst := src
+	old := src.ids[1]
+	dst.ids[dst.ids.len - 1] = clear(mut src)
+	assert dst.ids.len == 2
+	assert dst.ids[1] == old
+}
+fn shrink() {
+	mut dst := Page{ids: [1,2]}
+	dst.ids[dst.ids.len - 1] = clear(mut dst)
+}
+fn empty() {
+	mut dst := Page{}
+	mut src := Page{}
+	dst.ids[dst.ids.len - 1] = clear(mut src)
+}
+fn past() {
+	mut dst := Page{ids: [2,3]}
+	mut src := Page{}
+	dst.ids[dst.ids.len] = clear(mut src)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('store_indices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('element index is in bounds after the call:')) == 9
+		assert program.obligations.count(it.description.starts_with('element index is in bounds:')) == 11
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'empty element index is in bounds: dst.ids[dst.ids.len - 1]',
+			'mixed element index is in bounds after the call: dst.ids[dst.ids.len - src.ids.len] = clear(mut src)',
+			'past element index is in bounds: dst.ids[dst.ids.len]',
+			'shared assertion: assert dst.ids[1] == old',
+			'shrink element index is in bounds after the call: dst.ids[dst.ids.len - 1] = clear(mut dst)',
+		], failures.str()
+	}
+}
+
 fn test_array_field_store_from_unrelated_call() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Page {

@@ -481,18 +481,40 @@ fn (g &Generator) keep_store_target_length(lhs &flat.Node, call &flat.Node, befo
 		return false
 	}
 	root := g.cache_root(g.a.child(lhs, 0)) or { return false }
-	if root !in g.mutable_array_roots || root in g.entry_bindings || g.escaped[root]
-		|| g.escaped_headers[root] {
-		return false
-	}
+	if root !in g.mutable_array_roots { return false }
 	binding := state.bindings[root] or { return false }
 	if !binding.is_mut || binding.array_epoch != before { return false }
-	target := g.simple_array_call(call, state) or { return false }
-	if !g.call_preserves_record(target, g.a.children_of(call)[1..], root, binding.value) {
+	if g.simple_array_call(call, state) == none || !g.store_call_preserves_record(call, root, state) {
 		return false
 	}
 	state.bindings[root] = Binding{ ...binding, array_epoch: g.memory_epoch + 1 }
 	return true
+}
+
+// Only used for a direct call with simple arguments. A local copy may
+// share elements with a mutable argument while keeping its own lengths.
+fn (g &Generator) store_call_preserves_record(call &flat.Node, root string, state State) bool {
+	if root in g.entry_bindings || g.escaped[root] || g.escaped_headers[root] { return false }
+	binding := state.bindings[root] or { return false }
+	target := g.a.child_node(call, 0).value
+	return g.call_preserves_record(target, g.a.children_of(call)[1..], root, binding.value)
+}
+
+// For a plain index, check each length separately. The destination
+// can stay the same while another field used in the index changes.
+fn (g &Generator) store_index_changes(id flat.NodeId, call &flat.Node, effects OrderEffects, state State) bool {
+	node := g.a.node(id)
+	if node.kind in [.paren, .prefix, .infix] {
+		return g.a.children_of(node).any(g.store_index_changes(it, call, effects, state))
+	}
+	if node.kind == .selector && node.value == 'len' && node.children_count == 1 {
+		field := g.a.child(node, 0)
+		if g.tracks_array_field(field, state) {
+			root := g.cache_root(field) or { return true }
+			return !g.store_call_preserves_record(call, root, state)
+		}
+	}
+	return g.reads_changed(id, effects, state)
 }
 
 fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
@@ -547,11 +569,17 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 				}
 				if split { state.path = g.path_and(indexed, state.path) }
 				effects := g.order_effects(mark, g.written_value)
-				if active && g.reads_changed(g.a.child(lhs, 1), effects, state) {
-					// The index can also be evaluated after the call.
-					index = g.fresh_scalar(g.source_text(g.a.child_node(lhs, 1)), .integer).term
-				}
 				if active && (effects.memory || effects.changed.len > 0) {
+					index_id := g.a.child(lhs, 1)
+					changed := if stable {
+						g.store_index_changes(index_id, rhs, effects, state)
+					} else {
+						g.reads_changed(index_id, effects, state)
+					}
+					if changed {
+						// The index can also be evaluated after the call.
+						index = g.fresh_scalar(g.source_text(g.a.node(index_id)), .integer).term
+					}
 					// V checks the bounds after the call, which can shrink the array.
 					length := if stable {
 						snapshot.length
