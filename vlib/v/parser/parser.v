@@ -11714,6 +11714,12 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 		rhs := p.expr(.lowest)
 		p.forget_comptime_lhs_value(lhs)
 		lhs_node := p.a.nodes[int(lhs)]
+		if lhs_node.kind in [.array_init, .array_literal, .map_init, .struct_init, .int_literal,
+			.float_literal, .string_literal, .char_literal, .bool_literal, .if_expr, .match_stmt,
+			.call, .infix, .cast_expr, .typeof_expr, .sizeof_expr] && !p.prefs.is_fmt {
+			p.record_diagnostic_span('cannot assign to a literal or expression', lhs_node.pos.offset,
+				lhs_node.pos.end)
+		}
 		kind := if lhs_node.kind == .selector {
 			flat.NodeKind.selector_assign
 		} else if lhs_node.kind == .index {
@@ -11732,8 +11738,9 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 		return p.finish_assignment_stmt(id)
 	}
 
-	if p.tok == .rpar {
-		p.record_diagnostic_span('invalid expression: unexpected token `)`', p.tok_pos, p.tok_end)
+	if p.tok in [.rpar, .rsbr] {
+		p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`', p.tok_pos,
+			p.tok_end)
 		for p.tok !in [.semicolon, .rcbr, .eof] {
 			p.next()
 		}
@@ -11752,6 +11759,13 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 
 fn (mut p Parser) finish_assignment_stmt(id flat.NodeId) flat.NodeId {
 	if token_is_assignment(p.tok) {
+		p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`', p.tok_pos,
+			p.tok_end)
+		for p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof {
+			p.next()
+		}
+	}
+	if p.tok in [.rpar, .rsbr] && !p.prefs.is_fmt {
 		p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`', p.tok_pos,
 			p.tok_end)
 		for p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof {
@@ -14986,8 +15000,16 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				// `f(, b)`. Without this, the empty node is later emitted as `0`.
 				p.record_diagnostic_span('invalid expression: unexpected token `,`', p.tok_pos,
 					p.tok_end)
+			} else if p.tok != .semicolon {
+				p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`',
+					p.tok_pos, p.tok_end)
 			}
-			p.next()
+			// Do not consume block/statement terminators; enclosing parsers handle them.
+			// Consume other stray tokens (including `)`/`]`) to avoid infinite loops
+			// when expression parsing is used in statement recovery.
+			if p.tok !in [.rcbr, .semicolon, .eof] {
+				p.next()
+			}
 			return p.add(flat.NodeKind.empty)
 		}
 	}
@@ -15019,7 +15041,12 @@ fn (mut p Parser) map_init_body(map_type_id u32, map_start int) flat.NodeId {
 			}
 			continue
 		}
-		p.check(.colon)
+		if p.tok == .colon {
+			p.next()
+		} else {
+			p.record_diagnostic_span('unexpected token `${p.tok.str()}`, expecting `:`', p.tok_pos,
+				p.tok_end)
+		}
 		p.in_map_value++
 		v := p.expr(.lowest)
 		p.in_map_value--
