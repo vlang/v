@@ -1,6 +1,5 @@
 module main
 
-import arrays
 import os
 import sync
 
@@ -465,18 +464,23 @@ fn test_an_instance_asked_for_by_a_smartcast_receiver_is_reported() {
 		'not_is_guard':  "fn f(s Sum) string {\n\tif s !is Box[int] {\n\t\treturn ''\n\t}\n\treturn s.label()\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
 		'closure':       "fn f(s Sum) string {\n\tif s is Box[int] {\n\t\tg := fn [s] () string {\n\t\t\treturn s.label()\n\t\t}\n\t\treturn g()\n\t}\n\treturn ''\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
 	}
-	// Limit concurrent compilers and report failures in fixture order.
-	for batch in arrays.chunk(bodies.keys(), 3) {
-		mut checks := []thread os.Result{}
-		for name in batch {
-			checks << spawn check_program('smartcast_${name}', box_with_label + bodies[name])
-		}
-		for i, res in checks.wait() {
-			name := batch[i]
-			assert res.exit_code == 1, '${name}: ${res.output}'
-			assert error_lines(res.output) == ['15:13: `int` has no property `name`'], '${name}: ${res.output}'
-		}
+	dir := os.join_path(os.vtmp_dir(), 'v_smartcast_receivers_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	// Each receiver must request its own label specialization. Sharing Box[int]
+	// would let one successful narrowing hide a missed instance in another file.
+	mut sources := map[string]string{}
+	for i, name in bodies.keys() {
+		sources[name] = (box_with_label + bodies[name]).replace_each(['Box', 'Box${i}', 'Sum',
+			'Sum${i}', 'Holder', 'Holder${i}', 'f(', 'f${i}('])
 	}
+	write_concrete_instance_fixtures(dir, sources, 'fn main() {\n}\n')
+	res := os.exec([@VEXE, '-nocolor', '-check', '-message-limit', '100', dir])
+	assert res.exit_code == 1, res.output
+	for name, _ in bodies {
+		assert error_lines(res.output, '${name}.v') == ['15:13: `int` has no property `name`'], '${name}: ${res.output}'
+	}
+	assert error_lines(res.output).len == bodies.len, res.output
 }
 
 fn test_a_method_with_its_own_parameter_on_a_smartcast_receiver_is_reported() {
