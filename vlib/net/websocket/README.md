@@ -66,6 +66,11 @@ A `Server` listens on every address of its family unless `ServerOpt.host` names 
 `websocket.new_server(.ip, 8080, '', host: '127.0.0.1')` accepts connections from the
 local machine only. The host must be an address of the server's family (`'::1'` for `.ip6`).
 
+The third argument to `new_server` sets the exact path for `listen()`. An empty path accepts
+all paths. A listener on `/chat` accepts `/chat?room=1` and returns HTTP 404 for `/other`.
+HTTP handlers that perform their own upgrades remain responsible for routing.
+Repeated accept failures pause the listener for 5 ms, doubling up to 200 ms until success.
+
 ## Owning a client connection
 
 Each connection emits one close event. The listener preserves a peer's valid close code
