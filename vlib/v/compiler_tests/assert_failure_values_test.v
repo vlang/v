@@ -95,25 +95,28 @@ fn main() {
 	assert output.contains('calls: 4\n'), output
 }
 
-const operator_assert_dir = os.join_path(os.vtmp_dir(), 'v_operator_assert_${os.getpid()}')
-const operator_assert_bin = os.join_path(operator_assert_dir, 'program' + $if windows { '.exe' } $else { '' })
+const assert_cases_dir = os.join_path(os.vtmp_dir(), 'v_assert_cases_${os.getpid()}')
 
 fn testsuite_begin() {
-	os.mkdir(operator_assert_dir) or { panic(err) }
+	os.mkdir(assert_cases_dir) or { panic(err) }
 }
 
 fn testsuite_end() {
-	os.rmdir_all(operator_assert_dir) or {}
+	os.rmdir_all(assert_cases_dir) or {}
 }
 
-// Compile once and start each comparison with fresh global state.
-fn run_operator_assert_case(name string) os.Result {
-	if os.is_file(operator_assert_bin) {
-		return os.exec([operator_assert_bin, name])
+// Compile each fixture once and run each case in a separate process.
+fn run_assert_case(fixture string, name string, flags ...string) os.Result {
+	bin := os.join_path(assert_cases_dir, fixture + $if windows { '.exe' } $else { '' })
+	if os.is_file(bin) {
+		return os.exec([bin, name])
 	}
-	source := os.join_path(os.dir(@FILE), 'testdata', 'assert_operator_values.v')
-	return os.exec([@VEXE, '-no-memory-limit', '-enable-globals', '-o', operator_assert_bin, 'run',
-		source, name])
+	source := os.join_path(os.dir(@FILE), 'testdata', '${fixture}.v')
+	return os.exec([@VEXE, '-no-memory-limit', ...flags, '-o', bin, 'run', source, name])
+}
+
+fn run_operator_assert_case(name string) os.Result {
+	return run_assert_case('assert_operator_values', name, '-enable-globals')
 }
 
 // test_failed_assert_reports_operands_compared_by_operator_methods checks that a failed
@@ -148,12 +151,8 @@ fn test_failed_assert_reports_no_shared_operands_changed_by_operator_methods() {
 // failed assert prints its value when it is 128-bit. Those types have no `(u)64`
 // spelling to fall back on, so they came out as the `<value>` placeholder.
 fn test_failed_assert_reports_wide_integer_operands() {
-	result := run_assert_failure_source('wide_integer.v', 'fn main() {
-	a := u128(18446744073709551616)
-	b := u128(340282366920938463463374607431768211455)
-	assert a == b
-}
-')
+	// Keep the unsigned assertion on line 4 of wide_integer.v.
+	result := run_assert_case('wide_integer', 'unsigned')
 	assert result.exit_code == 1, result.output
 	lines := result.output.trim_space().split_into_lines()
 	assert lines.len == 4, result.output
@@ -166,12 +165,7 @@ fn test_failed_assert_reports_wide_integer_operands() {
 // test_failed_assert_reports_signed_wide_integer_operands covers the same report
 // for `i128`, where a value can be negative.
 fn test_failed_assert_reports_signed_wide_integer_operands() {
-	result := run_assert_failure_source('wide_integer_signed.v', 'fn main() {
-	a := i128(-170141183460469231731687303715884105728)
-	b := i128(7)
-	assert a == b
-}
-')
+	result := run_assert_case('wide_integer', 'signed')
 	assert result.exit_code == 1, result.output
 	lines := result.output.trim_space().split_into_lines()
 	assert lines.len == 4, result.output
@@ -183,26 +177,7 @@ fn test_failed_assert_reports_signed_wide_integer_operands() {
 // operand prints the shortest digits of its own precision. Widened to `f64`, it
 // printed the rounding error of the `f32` value (`1.2000000476837158`).
 fn test_failed_assert_reports_f32_operands_with_f32_digits() {
-	result := run_assert_failure_source('f32_operands.v', 'struct Sx {
-	x f32
-}
-
-@[assert_continues]
-fn check() {
-	p := f32(1.2)
-	assert p == 1.3
-	s := Sx{-0.1}
-	assert s.x == 1.3
-	arr := [f32(2.2)]
-	assert arr[0] == 1.3
-	q := f32(1.2)
-	assert p != q
-}
-
-fn main() {
-	check()
-}
-')
+	result := run_assert_case('wide_integer', 'f32')
 	lines := result.output.trim_space().split_into_lines()
 	assert lines.len >= 12, result.output
 	assert lines[1] == '   left value: p = 1.2', result.output
