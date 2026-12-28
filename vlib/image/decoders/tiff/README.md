@@ -2,7 +2,7 @@
 
 `image.decoders.tiff` decodes TIFF images. `decode(data)` returns the first
 page as a `common.Image`, and `decode_pages(data)` returns every page as a
-`common.Animation`.
+`common.Animation`. If a page omits `BitsPerSample`, each sample uses one bit.
 
 ```v
 import image.decoders.tiff
