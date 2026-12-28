@@ -104,13 +104,15 @@ Oracle keeps savepoints until the transaction ends or the name is reused.
 
 ## SQL generation
 
-The driver reuses the `.default` dialect in `vlib/orm` and rewrites only the
-`LIMIT/OFFSET` tail into Oracle's standard form:
+The driver uses the ORM's standard pagination syntax. An offset without a limit
+produces `OFFSET :1 ROWS` when there are no preceding parameters. With a limit
+and offset the placeholders retain their original numbering.
 
 ```sql
 OFFSET :2 ROWS FETCH FIRST :1 ROWS ONLY
 ```
 
+The ORM reads `u32` and `u64` columns as unsigned values across their full ranges.
 Identifiers are quoted with `"`. Types map to `NUMBER` for integers,
 `NUMBER` for floats, and `VARCHAR2(4000)` for strings. A `serial` field gets a
 named sequence (`<table>_<field>_SEQ`) used as the column default, and

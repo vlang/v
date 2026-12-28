@@ -225,3 +225,23 @@ fn test_nested_savepoint_release_does_not_send_sql() ! {
 	}
 	assert false
 }
+
+fn test_offset_without_limit_uses_rows() ! {
+	mut conn := Connection{ record_calls: true }
+	config := orm.SelectConfig{
+		table:      orm.Table{ name: 'users' }
+		fields:     ['id']
+		types:      [typeof[int]().idx]
+		has_offset: true
+	}
+	conn.select(config, orm.QueryData{ data: [orm.Primitive(20)] }, orm.QueryData{})!
+	assert conn.calls.len == 1
+	assert conn.calls[0].query.ends_with(' OFFSET :1 ROWS')
+	assert conn.calls[0].params.map(it.value) == ['20']
+}
+
+fn test_unsigned_values_are_decoded_without_signed_narrowing() {
+	assert primitive_from_text('4294967295', typeof[u32]().idx) == orm.Primitive(u32(4294967295))
+	assert primitive_from_text('18446744073709551615', typeof[u64]().idx) == orm.Primitive(u64(18446744073709551615))
+	assert primitive_from_text('-42', typeof[i64]().idx) == orm.Primitive(i64(-42))
+}
