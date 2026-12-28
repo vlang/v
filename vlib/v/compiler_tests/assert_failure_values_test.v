@@ -95,58 +95,32 @@ fn main() {
 	assert output.contains('calls: 4\n'), output
 }
 
+const operator_assert_dir = os.join_path(os.vtmp_dir(), 'v_operator_assert_${os.getpid()}')
+const operator_assert_bin = os.join_path(operator_assert_dir, 'program' + $if windows { '.exe' } $else { '' })
+
+fn testsuite_begin() {
+	os.mkdir(operator_assert_dir) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(operator_assert_dir) or {}
+}
+
+// Compile once and start each comparison with fresh global state.
+fn run_operator_assert_case(name string) os.Result {
+	if os.is_file(operator_assert_bin) {
+		return os.exec([operator_assert_bin, name])
+	}
+	source := os.join_path(os.dir(@FILE), 'testdata', 'assert_operator_values.v')
+	return os.exec([@VEXE, '-no-memory-limit', '-enable-globals', '-o', operator_assert_bin, 'run',
+		source, name])
+}
+
 // test_failed_assert_reports_operands_compared_by_operator_methods checks that a failed
 // assert reports the values that were compared, also when the `==` or `<` method that
 // compared them changes what the operands read.
 fn test_failed_assert_reports_operands_compared_by_operator_methods() {
-	result := run_assert_failure_source_with_flags('operator_methods.v', "struct Item {
-	n int
-}
-
-struct Outer {
-	inner Item
-}
-
-__global current = Item{}
-__global outer = Outer{}
-__global items = []Item{len: 1}
-
-fn (a Item) == (b Item) bool {
-	current = Item{
-		n: current.n + 1
-	}
-	outer = Outer{
-		inner: Item{
-			n: outer.inner.n + 1
-		}
-	}
-	items = [Item{
-		n: items[0].n + 1
-	}]
-	return false
-}
-
-fn (a Item) < (b Item) bool {
-	current = Item{
-		n: current.n + 10
-	}
-	return false
-}
-
-@[assert_continues]
-fn check() {
-	assert current == Item{}
-	assert Item{} == current
-	assert current > Item{}
-	assert outer == Outer{}
-	assert items == [Item{}]
-}
-
-fn main() {
-	check()
-	println('current: \${current.n}, outer: \${outer.inner.n}, items: \${items[0].n}')
-}
-", '-enable-globals')
+	result := run_operator_assert_case('values')
 	assert result.exit_code == 0, result.output
 	output := result.output
 	assert output.contains(': assert current == Item{}\n   left value: current = Item{\n    n: 0\n}\n'), output
@@ -161,32 +135,7 @@ fn main() {
 // failed assert reports no values, when the `==` method, that compared them, could change
 // storage that a copy of an operand still shares, like the elements of an array field.
 fn test_failed_assert_reports_no_shared_operands_changed_by_operator_methods() {
-	result := run_assert_failure_source_with_flags('operator_shared_storage.v', "struct Bag {
-mut:
-	items []int
-}
-
-__global bag = Bag{
-	items: [0]
-}
-
-fn (a Bag) == (b Bag) bool {
-	bag.items[0]++
-	return false
-}
-
-@[assert_continues]
-fn check() {
-	assert bag == Bag{
-		items: [0]
-	}
-}
-
-fn main() {
-	check()
-	println('items: \${bag.items[0]}')
-}
-", '-enable-globals')
+	result := run_operator_assert_case('shared')
 	assert result.exit_code == 0, result.output
 	output := result.output
 	assert output.contains(': assert bag == Bag{'), output
