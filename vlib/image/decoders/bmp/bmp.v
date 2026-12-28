@@ -611,10 +611,10 @@ fn (mut d BmpDecoder) decode_rle(bits int) ![]u8 {
 			x = d.rle_fill(mut rows, y, x, pixels)!
 			continue
 		}
-		if value == 0x00 {
+		if value == 0x01 {
 			break
 		}
-		if value == 0x01 {
+		if value == 0x00 {
 			x = 0
 			y += 1
 			if y > d.height {
