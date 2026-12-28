@@ -12,7 +12,7 @@ pub fn (mut db Connection) select(config orm.SelectConfig, data orm.QueryData, w
 	for v in where_with_tenant.data {
 		append_params(mut params, v)
 	}
-	// The rewritten tail is `OFFSET ... ROWS FETCH FIRST ... ROWS ONLY`, and
+	// The pagination tail is `OFFSET ... ROWS FETCH FIRST ... ROWS ONLY`, and
 	// OCI binds by textual position. Bind the offset value before the limit
 	// value so the positional binds match the statement (e.g. [20, 10] for
 	// limit 10 / offset 20), mirroring the SQL produced by oracle_select_query.
@@ -187,29 +187,9 @@ pub fn (mut db Connection) orm_release_savepoint(name string) ! {
 	db.release_savepoint(name)!
 }
 
-// oracle_select_query rewrites the `.default` dialect LIMIT/OFFSET tail into
-// the standard syntax Oracle uses (`OFFSET ... ROWS FETCH FIRST ... ROWS ONLY`).
-// Oracle SQL submitted through OCI (OCIStmtPrepare) must not end with a `;`
-// client terminator, so all returned statements omit it.
+// oracle_select_query uses standard pagination and omits the OCI client terminator.
 fn oracle_select_query(config orm.SelectConfig, where orm.QueryData) string {
-	q := orm.orm_select_gen(config, '"', true, ':', 1, where)
-	mut s := q.trim_space()
-	if s.ends_with(';') {
-		s = s[..s.len - 1]
-	}
-	if !config.has_limit {
-		return s
-	}
-	idx := s.index(' LIMIT ') or { return s }
-	base := s[..idx]
-	rest := s[idx + ' LIMIT '.len..]
-	if config.has_offset {
-		parts := rest.split(' OFFSET ')
-		if parts.len == 2 {
-			return '${base} OFFSET ${parts[1]} ROWS FETCH FIRST ${parts[0]} ROWS ONLY'
-		}
-	}
-	return '${base} FETCH FIRST ${rest} ROWS ONLY'
+	return orm.orm_select_gen_with_dialect(.vsql, config, '"', true, ':', 1, where).trim_string_right(';')
 }
 
 fn field_is_serial(f orm.TableField) bool {
@@ -328,6 +308,12 @@ fn append_array[T](mut params []Param, values []T) {
 }
 
 fn primitive_from_text(s string, typ int) orm.Primitive {
+	if typ == typeof[u32]().idx {
+		return orm.Primitive(s.u32())
+	}
+	if typ == typeof[u64]().idx {
+		return orm.Primitive(s.u64())
+	}
 	if typ in orm.nums {
 		return orm.Primitive(s.int())
 	}
