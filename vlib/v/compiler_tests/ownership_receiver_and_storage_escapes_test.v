@@ -1,5 +1,4 @@
 import arrays.parallel
-import json2
 import os
 
 const mut_receiver_escape_args = [@VEXE, '-nocache', '-ownership', '-d', 'ownership']
@@ -31,6 +30,8 @@ ${binding}\treturn ${expression}
 '
 }
 
+// A batch can exceed the default limit of 20 errors.
+const receiver_batch_flags = ['-nocolor', '-message-limit', '1000']
 const receiver_modes = ['-no-parallel', '']
 
 const receiver_safe_root = os.join_path(os.vtmp_dir(), 'ownership_receiver_safe_${os.getpid()}')
@@ -66,6 +67,16 @@ fn check_receiver_modes(source string, flags ...string) []os.Result {
 		return os.exec([...mut_receiver_escape_args, ...(os.split_args(mode) or { panic(err) }),
 			...flags, '-check', source])
 	}, workers: 2)
+}
+
+fn receiver_errors_by_file(output string) map[string]string {
+	mut errors := map[string]string{}
+	for line in output.split_into_lines() {
+		location, message := line.split_once(': error: ') or { continue }
+		file := location.all_before_last(':').all_before_last(':')
+		errors[os.file_name(file)] += message + '\n'
+	}
+	return errors
 }
 
 fn test_ownership_mut_receiver_returns_keep_local_storage_checks() {
@@ -236,12 +247,6 @@ struct WrappedReceiverReturnCase {
 	binding    string
 }
 
-struct WrappedReceiverEscapeDiagnostic {
-	file     string
-	severity string
-	message  string
-}
-
 const wrapped_receiver_escape_declarations = 'struct Builder implements Drop {
 mut:
 	value int
@@ -344,23 +349,12 @@ fn check_wrapped_receiver_escape_batch(root string, cases []WrappedReceiverRetur
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n' +
 		wrapped_receiver_escape_declarations + '\nfn main() {\n${calls.join('\n')}\n}\n')!
-	// JSON diagnostics include every error, even above the text diagnostic limit.
-	for index, out in check_receiver_modes(root, '-json-errors') {
+	for index, out in check_receiver_modes(root, ...receiver_batch_flags) {
 		mode := receiver_modes[index]
 		assert out.exit_code != 0, '${mode}: ${out.output}'
-		mut rejected := map[string]bool{}
-		for line in out.output.split_into_lines() {
-			if !line.starts_with('{') {
-				continue
-			}
-			diagnostic := json2.decode[WrappedReceiverEscapeDiagnostic](line)!
-			if diagnostic.severity == 'error'
-				&& diagnostic.message.contains('cannot return a reference to local storage') {
-				rejected[os.file_name(diagnostic.file)] = true
-			}
-		}
+		errors := receiver_errors_by_file(out.output)
 		for i, case in cases {
-			assert 'escape_case_${i}.v' in rejected, '${mode}: ${case.typ}: ${case.expression}: ${out.output}'
+			assert errors['escape_case_${i}.v'].contains(mut_receiver_escape_error), '${mode}: ${case.typ}: ${case.expression}: ${out.output}'
 		}
 	}
 }
@@ -469,12 +463,6 @@ const local_storage_return_error = 'cannot return a reference to local storage `
 struct OwnedStorageRejection {
 	fixture  string
 	expected []string
-}
-
-struct OwnedStorageDiagnostic {
-	file     string
-	severity string
-	message  string
 }
 
 fn owned_storage_compile_check_fixtures() (string, string) {
@@ -924,20 +912,11 @@ fn check_owned_storage_rejections(root string, cases []OwnedStorageRejection) ! 
 		imports << 'import ${name} as _'
 	}
 	os.write_file(os.join_path(batch, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
-	for index, result in check_receiver_modes(batch, '-no-retry-compilation', '-json-errors') {
+	for index, result in check_receiver_modes(batch, ...['-no-retry-compilation',
+		...receiver_batch_flags]) {
 		mode := receiver_modes[index]
 		assert result.exit_code != 0, '${mode}: ${result.output}'
-		mut errors := map[string]string{}
-		for line in result.output.split_into_lines() {
-			if !line.starts_with('{') {
-				continue
-			}
-			diagnostic := json2.decode[OwnedStorageDiagnostic](line)!
-			if diagnostic.severity == 'error' {
-				filename := os.file_name(diagnostic.file)
-				errors[filename] += diagnostic.message + '\n'
-			}
-		}
+		errors := receiver_errors_by_file(result.output)
 		for i, case in cases {
 			messages := errors['storage_case_${i}.v']
 			assert case.expected.any(messages.contains(it)), '${mode}: ${case.fixture}\n${result.output}'
