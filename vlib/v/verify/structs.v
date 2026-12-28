@@ -781,8 +781,8 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 			mut parts := []string{}
 			array := if field.type_text.starts_with('[]') && list.kind == .array_literal && !list.is_mut
 				&& g.a.children_of(list).any(g.is_spread(it)) && !uncertain && !active
-				&& !runs_code && !g.can_change(source_id) && !g.in_contract
-				&& g.constant_stack.len == 0 && !g.declares_checked_types() {
+				&& !runs_code && !g.in_contract && g.constant_stack.len == 0
+				&& !g.declares_checked_types() && g.a.children_of(list).all(g.stable_field_spread(it, state)) {
 				// Capture checked slice lengths while evaluating the list. If a
 				// sibling can change the bounds, keep only the literal minimum.
 				if !g.local_spread_lengths(list, 0, mut parts, mut state)! { parts.clear() }
@@ -1040,6 +1040,39 @@ fn (g &Generator) field_spread_operand(id flat.NodeId) flat.NodeId {
 	return operand
 }
 
+// Array initializers normally count as calls because the element defaults
+// can run code. For a spread, check the defaults and operands separately.
+fn (g &Generator) stable_field_spread(id flat.NodeId, state State) bool {
+	if !g.is_spread(id) { return !g.can_change(id) }
+	operand := g.field_spread_operand(id)
+	part := g.a.node(operand)
+	if part.is_mut { return false }
+	if part.kind == .array_literal {
+		return g.a.children_of(part).all(g.stable_field_spread(it, state))
+	}
+	if part.kind != .array_init { return !g.can_change(operand) }
+	if !part.typ_text().starts_with('[]') { return false }
+	for child in g.a.children_of(part) {
+		field := g.a.node(child)
+		if field.value in ['len', 'cap'] && field.children_count == 1 {
+			if !g.stable_spread_size(g.a.child(field, 0), state) { return false }
+		} else if g.can_change(child) {
+			return false
+		}
+	}
+	file, _ := g.node_source(part)
+	return !g.type_runs_code(g.modules[file], part.value_text(), 0)
+}
+
+// An unrelated overload can make can_change flag integer arithmetic.
+// A numeric operand can still contain a call, as in load().len + 1.
+fn (g &Generator) stable_spread_size(id flat.NodeId, state State) bool {
+	if !g.can_change(id) { return true }
+	node := g.a.node(id)
+	return node.kind in [.infix, .paren] && g.is_known_number(id, state)
+		&& g.a.children_of(node).all(g.stable_spread_size(it, state))
+}
+
 // Evaluate a field spread once, keeping the normal escape and bounds checks.
 // Even after losing the exact length, check every remaining operand.
 fn (mut g Generator) local_spread_lengths(value &flat.Node, depth int, mut parts []string, mut state State) !bool {
@@ -1072,7 +1105,13 @@ fn (mut g Generator) local_spread_lengths(value &flat.Node, depth int, mut parts
 				continue
 			}
 		} else if value_part.typ == .array && value_part.length != ''
-			&& ((part.kind == .ident && part.value in state.bindings) || is_plain_slice(part)) {
+			&& ((part.kind == .ident && part.value in state.bindings) || is_plain_slice(part)
+				|| part.kind == .array_init) {
+			// Literal lengths and capacity-only initializers already contribute
+			// to the minimum. Only add the evaluated length for a variable size.
+			if part.kind == .array_init {
+				if _, _ := g.literal_array_length(part, '', depth + 1) { continue }
+			}
 			parts << value_part.length
 			continue
 		}
@@ -1132,6 +1171,9 @@ fn (g &Generator) literal_array_length(value &flat.Node, module_name string, dep
 			if g.is_spread(id) {
 				part := g.a.node(g.field_spread_operand(id))
 				part_length, known := g.literal_array_length(part, module_name, depth + 1) or {
+					// A nested list within the depth limit failed to fit in an int.
+					// Dropping just that list would leave a partial sum.
+					if part.kind == .array_literal && depth < max_field_spread_depth { return none }
 					exact = false
 					continue
 				}

@@ -3719,6 +3719,85 @@ fn wrong(xs []int) {
 	}
 }
 
+fn test_array_field_spreads_with_array_initializers() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Point { x int }
+fn (a Point) + (b Point) Point { return Point{ x: a.x ^ b.x } }
+fn sizes(xs []int, n int) {
+	if n >= 0 && n < 100 && xs.len < 100 {
+		p := Page{ids: [...[]int{len: n + 1, cap: n + 3}, ...xs, ...[]int{cap: n}]}
+		assert p.ids.len == n + 1 + xs.len
+	}
+}
+fn checked(xs []int, n int) {
+	if n >= 0 && n < 100 && xs.len < 100 {
+		p := Page{ids: [...xs, ...[]int{len: n}, ...[]int{len: 2}, ...[]int{cap: 5}]}
+		assert p.ids.len == xs.len + n + 2
+	}
+}
+fn mixed(src Page, n int) {
+	if n > 0 && n <= src.ids.len && src.ids.len < 100 {
+		p := Page{ids: [7, ...[...src.ids[n..], ...[]int{len: n, init: 3}]]}
+		assert p.ids.len == src.ids.len + 1
+	}
+}
+fn saved() {
+	mut n := 2
+	p := Page{ids: [...[]int{len: n}]}
+	n = 0
+	assert p.ids.len == 2
+}
+fn empty(xs []int) {
+	p := Page{ids: [...xs[..0], ...[]int{cap: 4}]}
+	_ = p.ids.last()
+}
+fn invalid(n int) {
+	_ = Page{ids: [...[]int{len: n}]}
+}
+fn past(n int) {
+	if n >= 0 && n < 100 {
+		p := Page{ids: [...[]int{len: n}]}
+		_ = p.ids[n]
+	}
+}
+fn wrong(xs []int) {
+	if xs.len < 100 {
+		p := Page{ids: [...xs, ...[]int{len: 2}]}
+		assert p.ids.len == xs.len + 4
+	}
+}
+fn divided(xs []int, d int) {
+	_ = Page{ids: [...xs, ...[]int{len: 1, init: 1 / d}]}
+}
+struct Bytes { ids []u8 }
+fn oversized(xs []u8) {
+	p := Bytes{ids: [...xs, ...[...[]u8{len: 2147483647}, u8(7)]]}
+	assert p.ids.len == xs.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_initializers.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array length or capacity')) == 14
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 6
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['divided division divisor is nonzero', 'empty array is not empty',
+			'invalid array length or capacity is not negative and below 2^31', 'oversized assertion',
+			'past element index is in bounds', 'wrong assertion'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

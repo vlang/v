@@ -162,8 +162,10 @@ array fields preserve their lengths at the time of the copy. For example,
 `[...source.ids]` uses the same length as a guard on `source.ids.len`.
 Counterexamples report the nonnegative field length used in the proof.
 A checked slice contributes its length, including when the bounds are
-variables. The verifier can add the lengths of several spreads when the
-operands are stable and the sum fits in an `int`. Parentheses around a
+variables. Spreading `[]int{len: n}` adds `n` elements, while spreading
+`[]int{cap: n}` adds none. The verifier checks both sizes and any element
+initializer. It can add the lengths of several spreads when the operands
+are stable and the sum fits in an `int`. Parentheses around a
 spread operand do not count toward the nesting limit. If a nested list
 exceeds the limit, only the lower bound is retained.
 An immutable record whose address stays local keeps the same array lengths after an

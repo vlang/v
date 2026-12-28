@@ -1183,6 +1183,29 @@ fn main() {
 }
 ```
 
+Spreading an array initialized with `len: n` adds `n` elements to the
+field. Here a positive `n` guarantees a first element even if `xs` is empty.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(xs []int, n int) {
+	if xs.len < 100 && n > 0 && n < 100 {
+		p := Page{ ids: [...xs, ...[]int{len: n}] }
+		assert p.ids.len == xs.len + n
+		_ = p.ids.first()
+	}
+}
+
+fn main() {
+	checked([3, 5], 2)
+}
+```
+
 A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
 field still uses the built-in method, so guard the read with a length check.
 
