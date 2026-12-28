@@ -1709,6 +1709,10 @@ fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type
 		|| (name == 'hash.sum64' && unalias_type(typ) is Array)) {
 		return tc.ownership_fn_declared_in_stdlib_module(name, 'hash')
 	}
+	// `b.hex()` only gives the address of the bytes to a function that reads them.
+	if index == 0 && name in ['array.hex', '[]u8.hex'] && unalias_type(typ) is Array {
+		return tc.ownership_fn_declared_in_builtin('[]u8.hex')
+	}
 	// The bodies of these are not compiled: a call stores the message in the new error without
 	// a copy.
 	if index == 0 && name in ['error', 'builtin.error', 'error_with_code', 'builtin.error_with_code']
@@ -1729,7 +1733,9 @@ fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type
 		template
 	} else {
 		target := tc.visible_mutation_fn_decl(name, '') or {
-			return tc.ownership_interface_parameter_borrow(name, index, typ, walk)
+			tc.ownership_array_method_decl(name, index, typ) or {
+				return tc.ownership_interface_parameter_borrow(name, index, typ, walk)
+			}
 		}
 		flat.NodeId(target.idx)
 	}
@@ -1752,6 +1758,14 @@ fn (tc &TypeChecker) ownership_parameter_borrow(name string, index int, typ Type
 		return false
 	}
 	return tc.ownership_decl_parameter_does_not_escape(decl, index, typ, walk)
+}
+
+// ownership_array_method_decl finds the declaration of a method of one array type. A call of
+// `bytestr` on a `[]u8` has the name `array.bytestr`, but the method is `[]u8.bytestr`.
+fn (tc &TypeChecker) ownership_array_method_decl(name string, index int, typ Type) ?VisibleMutationFnDecl {
+	clean := unalias_type(typ)
+	if index != 0 || clean !is Array || !name.starts_with('array.') { return none }
+	return tc.visible_mutation_fn_decl('${clean.name()}.${name.all_after_first('.')}', '')
 }
 
 // ownership_reference_param_value returns the type `T` of a `&T` parameter, if a `T` owns
@@ -2662,11 +2676,14 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 		}
 	}
 	// An index or a slice bound of another array or string, such as `counts[p.n]`, is only a number.
+	// So is an index of a pointer to numbers, such as `buf[p.len]` for a `&u8`.
 	// An alias can have its own `[]` method, so it is not accepted.
 	if node.kind == .index && node.children_count > 1 {
 		base_id := tc.a.child(node, 0)
-		base := unwrap_pointer(tc.resolve_type(base_id))
-		if (base is Array || base is ArrayFixed || base is String)
+		base_type := tc.resolve_type(base_id)
+		base := unwrap_pointer(base_type)
+		if (base is Array || base is ArrayFixed || base is String
+			|| (base_type is Pointer && (base is Primitive || base is Char)))
 			&& !tc.ownership_expr_mentions_name(base_id, parameter) {
 			for i in 1 .. node.children_count {
 				if !tc.ownership_param_does_not_escape(tc.a.child(node, i), parameter, param_type,
