@@ -1,4 +1,5 @@
 // vtest build: !sanitized_job? && !use_openssl?
+import io
 import net.http
 import net.mbedtls
 import os
@@ -121,26 +122,45 @@ fn test_veb_answers_400_to_unparsable_https_form_body() ! {
 	assert res.status_code == 400
 }
 
-fn test_veb_warns_on_manual_https_takeover_without_tls_handle() ! {
-	res := http.fetch(
-		url:                      'https://127.0.0.1:${https_port}/manual_takeover'
-		validate:                 false
-		disable_connection_reuse: true
-	)!
-	assert res.status_code == 200
-	assert res.body == 'manual'
+fn https_request_until_eof(path string) !(string, string) {
+	mut conn := mbedtls.new_ssl_conn(mbedtls.SSLConnectConfig{})!
+	defer { conn.shutdown() or {} }
+	conn.dial('127.0.0.1', https_port)!
+	// A keep-alive connection must close before the server's idle timeout.
+	conn.set_read_timeout(https_timeout_seconds * time.second / 2)
+	mut capture := os.stdio_capture()!
+	defer {
+		capture.stop()
+		capture.close()
+	}
+	conn.write_string('GET /${path} HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n')!
+	mut response := []u8{}
+	mut buf := []u8{len: 1024}
+	for {
+		n := conn.read(mut buf) or {
+			if err is io.Eof {
+				break
+			}
+			return err
+		}
+		response << buf[..n]
+	}
+	capture.stop()
+	return response.bytestr(), capture.stderr.slurp().join('\n')
 }
 
-fn test_veb_closes_https_connection_when_handler_returns_no_result() {
-	if _ := http.fetch(
-		url:                      'https://127.0.0.1:${https_port}/silent'
-		validate:                 false
-		disable_connection_reuse: true
-	) {
-		assert false, 'a silent HTTPS handler must close the connection without a response'
-	} else {
-		assert err.msg() != ''
-	}
+fn test_veb_warns_on_manual_https_takeover_without_tls_handle() ! {
+	raw, stderr := https_request_until_eof('manual_takeover')!
+	res := http.parse_response(raw)!
+	assert res.status_code == 200
+	assert res.body == 'manual'
+	assert stderr.contains('use Context.takeover_tls_conn() to take over an HTTPS connection')
+}
+
+fn test_veb_closes_https_connection_when_handler_returns_no_result() ! {
+	raw, stderr := https_request_until_eof('silent')!
+	assert raw == ''
+	assert stderr.contains('context did not send a response')
 }
 
 fn test_veb_answers_431_to_an_https_request_with_too_many_header_fields() ! {
