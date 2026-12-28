@@ -59,7 +59,7 @@ fn enum_from_arity_run_good_batch(cases []EnumFromRuntimeCase) {
 		os.write_file(os.join_path(module_dir, '${case.name}.v'), source.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
-	os.write_file(os.join_path(dir, 'main.v'), "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
+	os.write_file(os.join_path(dir, 'main.v'), "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
 		panic(err)
 	}
 	bin := os.join_path(dir, 'program')

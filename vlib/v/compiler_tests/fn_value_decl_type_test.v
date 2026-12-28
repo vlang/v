@@ -51,7 +51,7 @@ fn fn_value_compile_good_batch(fixture_dir string, name string, cases []FnValueR
 		source := 'module ${module_name}\n\n' + case.source
 		files['${module_name}/fixture.v'] = source.replace_once('\nfn main()', '\npub fn exercise()')
 	}
-	files['main.v'] = "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
+	files['main.v'] = "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
 	return fn_value_compile_good_project(fixture_dir, name, 'main.v', files)
 }
 
