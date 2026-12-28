@@ -1312,24 +1312,31 @@ fn (g &Generator) reads_field_endpoint(node &flat.Node, state State) bool {
 		call := g.a.child_node(node, 1)
 		return call.kind == .call && g.reads_field_endpoint(call, state)
 	}
-	if node.kind != .call || node.children_count != 1 { return false }
+	return g.scalar_field_endpoint_type(node, state) != none
+}
+
+// Only built-in first and last on a plain local field path copy a scalar
+// without calling user code. An override can change the receiver.
+fn (g &Generator) scalar_field_endpoint_type(node &flat.Node, state State) ?string {
+	if node.kind != .call || node.children_count != 1 { return none }
 	id := g.a.child(node, 0)
 	callee := g.a.node(id)
 	if callee.kind != .selector || callee.children_count != 1 || int(id) in g.method_targets
 		|| callee.value !in ['first', 'last']
 		|| g.conditional_functions.keys().any(it.ends_with('.${callee.value}')) {
-		return false
+		return none
 	}
-	receiver := g.a.child_node(callee, 0)
-	if receiver.kind != .selector || receiver.children_count != 1 { return false }
-	root := g.a.child_node(receiver, 0)
-	if root.kind != .ident || root.value !in state.bindings || g.smart_cast_roots[root.value] {
-		return false
-	}
-	field := g.opaque_operand(g.a.child(callee, 0), state) or { return false }
+	receiver := g.a.child(callee, 0)
+	if g.field_key(receiver) == none { return none }
+	root := g.cache_root(receiver) or { return none }
+	if root !in state.bindings || g.smart_cast_roots[root] { return none }
+	field := g.opaque_operand(receiver, state) or { return none }
 	text := container_text(field.type_name)
-	return text.starts_with('[]') && text[2..] in snapshot_element_names
-		&& g.builtin_field_endpoint(callee.value, field.type_name)
+	if !text.starts_with('[]') || text[2..] !in snapshot_element_names
+		|| !g.builtin_field_endpoint(callee.value, field.type_name) {
+		return none
+	}
+	return text[2..]
 }
 
 // abstract_method_call resolves `receiver.method(...)` by the receiver's type and

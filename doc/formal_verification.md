@@ -1885,6 +1885,12 @@ and array lengths. For example, after `println(page.ids[page.ids.len - 1])`,
 the verifier still knows that `page.ids` has two elements. A call inside
 the index or a `mut page` argument can invalidate the length.
 
+Passing the scalar result of a built-in `first()` or `last()` by value
+also preserves the length. For example, `println(page.ids.first())`
+checks that the array is nonempty and leaves its length available for
+`println(page.ids.last())`. This works with nested fields such as
+`book.page.ids`. A custom method can change its receiver.
+
 A call to `inspect(page)` with a parameter declared as `page Page`
 also preserves the length. The callee receives its own copy of the
 array header, even when the caller declared `mut page`. A write to a

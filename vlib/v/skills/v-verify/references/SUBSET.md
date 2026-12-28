@@ -1014,9 +1014,9 @@ A mutable local can keep its array field's length across a call that
 takes only the source array. Here `touch` writes a shared element,
 and the verifier can still prove that index zero is in bounds.
 Passing `page` by value to `inspect` also preserves the length, even
-though `page` is mutable in the caller. Printing the length, the first
-element and the element at `page.ids.len - 1` leaves the length available
-for the next bounds check.
+though `page` is mutable in the caller. The verifier keeps the length
+when printing it or an indexed element. It also keeps the length when
+printing the result of the built-in `first()` or `last()` on `page.ids`.
 
 ```v compile
 module main
@@ -1047,6 +1047,8 @@ fn main() {
 	println(page.ids.len)
 	println(page.ids[0])
 	println(page.ids[page.ids.len - 1])
+	println(page.ids.first())
+	println(page.ids.last())
 	_ = page.ids[1]
 	page.ids = []int{}
 }

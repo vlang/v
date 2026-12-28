@@ -3188,6 +3188,86 @@ fn hidden() {
 	}
 }
 
+fn test_mutable_array_field_lengths_after_endpoint_arguments() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+fn take(n int) int { return n }
+fn pair(x int, y int) { _ = x; _ = y }
+fn consecutive() {
+	mut p := Page{ids: [1,2]}
+	_ = take(p.ids.first())
+	_ = take(p.ids.last())
+	assert p.ids.len == 2
+	_ = p.ids[1]
+	p.ids = []int{}
+}
+struct Book {
+mut:
+	page Page
+}
+fn checked(ids []int, i int) {
+	if i < 0 || i >= ids.len { return }
+	mut b := Book{page: Page{ids: ids[i..]}}
+	pair(b.page.ids.first(), b.page.ids.last())
+	assert b.page.ids.len == ids.len - i
+	_ = b.page.ids[0]
+	b.page.ids = []int{}
+}
+fn empty() {
+	mut p := Page{}
+	_ = take(p.ids.last())
+	p.ids = [1]
+}
+fn reset(n int, mut p Page) {
+	_ = n
+	p.ids = []int{}
+}
+fn passed() {
+	mut p := Page{ids: [1,2]}
+	reset(p.ids.first(), mut p)
+	_ = p.ids.last()
+}
+fn replaced() {
+	mut p := Page{ids: [1]}
+	_ = take(p.ids.last())
+	p.ids = []int{}
+	_ = take(p.ids.first())
+}
+fn (mut p Page) first() int {
+	p.ids = []int{}
+	return 9
+}
+fn custom() {
+	mut p := Page{ids: [1]}
+	_ = take(p.first())
+	_ = p.ids[0]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('endpoint_arguments.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 2
+		assert program.obligations.any(it.function_name == 'checked'
+			&& it.description == 'array is not empty: b.page.ids.first()')
+		assert program.obligations.any(it.function_name == 'checked'
+			&& it.description == 'array is not empty: b.page.ids.last()')
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['custom element index is in bounds: p.ids[0]',
+			'empty array is not empty: p.ids.last()', 'passed array is not empty: p.ids.last()',
+			'replaced array is not empty: p.ids.first()'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
