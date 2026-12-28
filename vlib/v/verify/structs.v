@@ -780,15 +780,16 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 			// The field copies the array header. Its elements can still be
 			// written through either name, so keep the normal escape handling.
 			source_id := g.unwrap_value(g.a.child(init, 0))
-			list := g.a.node(source_id)
-			mut parts := []string{}
-			array := if field.type_text.starts_with('[]') && list.kind == .array_literal && !list.is_mut
-				&& g.a.children_of(list).any(g.is_spread(it)) && !uncertain_lengths
+			operand := g.a.node(source_id)
+			stable_source := field.type_text.starts_with('[]') && !operand.is_mut && !uncertain_lengths
 				&& !runs_code && !g.in_contract && g.constant_stack.len == 0
-				&& !g.declares_checked_types() && g.a.children_of(list).all(g.stable_field_spread(it, state)) {
+			mut parts := []string{}
+			array := if stable_source && operand.kind == .array_literal
+				&& g.a.children_of(operand).any(g.is_spread(it)) && !g.declares_checked_types()
+				&& g.a.children_of(operand).all(g.stable_field_spread(it, state)) {
 				// Capture checked slice lengths while evaluating the list. If a
 				// sibling can change the bounds, keep only the literal minimum.
-				if !g.local_spread_lengths(list, 0, mut parts, mut state)! { parts.clear() }
+				if !g.local_spread_lengths(operand, 0, mut parts, mut state)! { parts.clear() }
 				Value{ typ: .opaque }
 			} else {
 				g.forgotten_value(g.a.child(init, 0), mut state)!
@@ -809,8 +810,15 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 					|| (source.kind in [.array_literal, .array_init] && constant_length(array.length) >= 0))) {
 					array_lengths << ArrayFieldLength{ name: prefix + field_name, length: array.length }
 				}
-			} else if field.type_text.starts_with('[]') && array.typ == .opaque && list.kind == .array_literal {
-				if length := g.literal_array_length_term(list, '', parts) {
+			} else if stable_source && array.typ == .opaque && operand.kind == .selector
+				&& !g.declares_checked_types() {
+				// A direct field copy shares the buffer. Only the length at the
+				// time of the copy belongs to the new header.
+				if snapshot := g.snapshot(source_id, state) {
+					array_lengths << ArrayFieldLength{ name: prefix + field_name, length: snapshot.length }
+				}
+			} else if field.type_text.starts_with('[]') && array.typ == .opaque && operand.kind == .array_literal {
+				if length := g.literal_array_length_term(operand, '', parts) {
 					array_lengths << ArrayFieldLength{ name: prefix + field_name, length: length }
 				}
 			}

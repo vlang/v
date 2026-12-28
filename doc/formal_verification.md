@@ -1869,6 +1869,11 @@ these lengths across calls that receive it by value. Passing its address
 can invalidate them. Shared elements can change even when the length stays
 the same.
 
+In `dst := Page{ids: src.ids}`, the verifier uses the current length of
+`src.ids` for `dst.ids`. A guard on `src.ids.len` can prove that
+`dst.ids.first()` is safe. Replacing `src.ids` later leaves the copied
+length unchanged. A write to a shared element can affect both arrays.
+
 A mutable local can also keep these lengths across a direct function
 call with simple arguments that leave the struct unexposed. For example,
 after `mut page := Page{ids: ids}`, a call to `touch(mut ids)` can

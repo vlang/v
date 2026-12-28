@@ -1111,8 +1111,9 @@ fn main() {
 }
 ```
 
-A spread can also copy a dynamic array field. Here the guard on
-`source.ids.len` proves that the copy has a first element.
+A local struct can take an array field directly or spread its elements
+into a new array. Both fields start with the source length, so the same
+guard protects both reads.
 
 ```v compile
 module main
@@ -1122,9 +1123,12 @@ struct Page {
 }
 
 fn checked(source Page) {
+	shared_ids := Page{ ids: source.ids }
 	copy := Page{ ids: [...source.ids] }
+	assert shared_ids.ids.len == source.ids.len
 	assert copy.ids.len == source.ids.len
 	if source.ids.len > 0 {
+		_ = shared_ids.ids.first()
 		_ = copy.ids.first()
 	}
 }

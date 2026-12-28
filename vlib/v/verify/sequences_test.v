@@ -3500,6 +3500,110 @@ fn changed() {
 	}
 }
 
+fn test_array_field_lengths_copied_directly_between_structs() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book { page Page }
+fn checked(src Book) {
+	dst := Page{ids: src.page.ids}
+	assert dst.ids.len == src.page.ids.len
+	if src.page.ids.len > 0 { _ = dst.ids.first() }
+}
+fn saved() {
+	mut src := Page{ids: [3, 5]}
+	dst := Page{ids: (src.ids)}
+	src.ids = []int{}
+	assert dst.ids.len == 2
+	_ = dst.ids.last()
+}
+fn chain(src Page) {
+	mid := Page{src.ids}
+	dst := Book{page: Page{ids: mid.ids}}
+	assert dst.page.ids.len == src.ids.len
+}
+fn empty(src Page) {
+	dst := Page{ids: src.ids}
+	_ = dst.ids.last()
+}
+fn replaced(src Page) {
+	mut dst := Page{ids: src.ids}
+	dst.ids = []int{}
+	if src.ids.len > 0 { _ = dst.ids.first() }
+}
+fn distinct(a Page, b Page) {
+	dst := Page{ids: a.ids}
+	assert dst.ids.len == b.ids.len
+}
+fn reported(src Page) {
+	dst := Page{ids: src.ids}
+	if src.ids.len == 1 { assert dst.ids.len != 1 }
+}
+fn stale() {
+	src := Page{ids: [1, 2]}
+	mut dst := Page{ids: src.ids}
+	if src.ids[0] == 1 {
+		dst.ids[0] = 9
+		assert src.ids[0] == 1
+	}
+}
+struct Pair {
+	ids []int
+	more []int
+}
+fn clear(mut src Page) int {
+	src.ids = []int{}
+	return 1
+}
+fn changed() {
+	mut src := Page{ids: [1, 2]}
+	dst := Pair{more: []int{len: clear(mut src)}, ids: src.ids}
+	assert dst.ids.len == 2
+}
+fn last(src Page) {
+	if src.ids.len > 0 {
+		dst := Page{ids: src.ids}
+		_ = dst.ids.last()
+	}
+}
+fn refilled() {
+	mut src := Page{ids: []int{}}
+	dst := Page{ids: src.ids}
+	src.ids = [7]
+	_ = dst.ids.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_copies.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 6
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 7
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				if goal.function_name == 'reported' {
+					assert result.counterexample.any(it.name == 'src.ids.len' && it.value == '1')
+				}
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'changed array length or capacity is not negative and below 2^31',
+			'changed assertion',
+			'distinct assertion',
+			'empty array is not empty',
+			'refilled array is not empty',
+			'replaced array is not empty',
+			'reported assertion',
+			'stale assertion',
+		], failures.str()
+	}
+}
+
 fn test_array_field_spreads_copy_field_lengths() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Page {
