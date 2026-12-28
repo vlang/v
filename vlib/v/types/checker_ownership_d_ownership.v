@@ -6354,7 +6354,7 @@ fn (mut tc TypeChecker) ownership_array_uses_only_append(node flat.Node, name st
 		value := tc.a.child(&node, 0)
 		return tc.ownership_prescan_array_is_empty(value)
 			|| (tc.ownership_array_uses_only_append(*tc.a.node(value), name, false, false, local_types)
-			&& tc.ownership_prescan_fresh_array_value(value, local_types))
+				&& tc.ownership_prescan_fresh_array_value(value, local_types))
 	}
 	if node.kind in [.ident, .param] && node.value == name {
 		return false
@@ -15257,7 +15257,9 @@ fn (tc &TypeChecker) ownership_multi_return_alias_sources(fn_name string, index 
 		}
 	}
 	for desc in tc.ownership.ownership_fn_return_param_descs[fn_name] {
-		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow { sources << desc }
+		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow {
+			sources << desc
+		}
 	}
 	return sources
 }
@@ -16587,8 +16589,10 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	}
 	lhs_owned := tc.ownership_type_is_owned(lhs_type)
 	if rhs_name.len > 0 {
-		if returned_value_is_scalar_copy(lhs_type) {
-			// A read of a scalar copies its value even when the source is borrowed.
+		lhs_unaliased := unalias_type(lhs_type)
+		if returned_value_is_scalar_copy(lhs_type) || lhs_unaliased is Pointer
+			|| lhs_unaliased is FnType {
+			// A read of a scalar, pointer, or function value copies it even when the source is borrowed.
 			st.owned_vars.delete(lhs_name)
 			st.owned_var_types.delete(lhs_name)
 			return
@@ -29320,9 +29324,9 @@ fn (mut tc TypeChecker) ownership_add_boxed_borrow(target string, source string,
 		return
 	}
 	tc.ownership_add_borrow_info(source, BorrowInfo{
-		borrower:       target
-		pos:            pos
-		boxed_borrow:   true
+		borrower:     target
+		pos:          pos
+		boxed_borrow: true
 	})
 }
 
