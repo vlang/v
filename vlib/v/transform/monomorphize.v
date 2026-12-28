@@ -12447,11 +12447,13 @@ fn (mut t Transformer) validate_concrete_map_key(map_type_id u32) {
 	key_type_source_id, value_type := t.map_type_parts(map_type_id)
 
 	if t.generic_arg_is_unresolved(key_type_source_id) { return }
-	resolved_key := types.unalias_type(t.tc.parse_type(key_type_source_id))
-	if resolved_key is types.Struct && resolved_key.source_type_id() != semantic_map_key_any_type_id
-		&& (resolved_key.source_type_id() in t.tc.structs || resolved_key.source_type_id() in t.structs) {
-		t.record_monomorph_error('map key type `${resolved_key.name()}` not supported')
-		return
+	if key := types.unsupported_map_key_type(t.tc.parse_type(key_type_source_id)) {
+		is_struct := key is types.Struct && key.source_type_id() != semantic_map_key_any_type_id
+			&& (key.source_type_id() in t.tc.structs || key.source_type_id() in t.structs)
+		if is_struct || key is types.Array || key is types.Map {
+			t.record_monomorph_error('map key type `${key.name()}` not supported')
+			return
+		}
 	}
 	// A value such as `datatypes.Set[T]` with `T = S` stores a map with a struct key.
 	if value_type != 0 && !t.generic_arg_is_unresolved(value_type) {

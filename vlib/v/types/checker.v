@@ -13301,6 +13301,7 @@ pub fn (mut tc TypeChecker) check_semantics() {
 		}
 	}
 	tc.check_test_file_has_test_fn()
+	tc.check_duplicate_labels()
 	tc.check_selective_builtin_import_diagnostics()
 	tc.check_unused_import_diagnostics()
 	tc.discard_cascading_fn_redefinition_diagnostics()
@@ -13828,6 +13829,51 @@ fn (mut tc TypeChecker) check_goto_labels() {
 			tc.check_goto_boundary(flat.NodeId(index))
 		}
 	}
+}
+
+// check_duplicate_labels reports label redefinitions within one function or
+// script before code generation emits duplicate C labels.
+fn (mut tc TypeChecker) check_duplicate_labels() {
+	if !tc.node_indexes_trusted || tc.preflight_index_nodes_len != tc.a.nodes.len {
+		return
+	}
+	mut seen := map[string]bool{}
+	for i in tc.a.user_code_start .. tc.a.nodes.len {
+		node := tc.a.nodes[i]
+		if node.kind != .label_stmt || node.value.len == 0 {
+			continue
+		}
+		owner := tc.enclosing_label_owner(flat.NodeId(i))
+		key := '${int(owner)}:${node.value}'
+		if seen[key] {
+			// Diagnostic filtering is keyed on `cur_file`, which at this point
+			// may still name the last parsed library file.
+			prev_file := tc.cur_file
+			if src := tc.a.source_files[node.pos.id] {
+				tc.cur_file = src.name
+			}
+			tc.record_error_at(.unknown_ident, 'label `${node.value}` is already defined',
+				flat.NodeId(i), node.pos)
+			tc.cur_file = prev_file
+		} else {
+			seen[key] = true
+		}
+	}
+}
+
+fn (tc &TypeChecker) enclosing_label_owner(id flat.NodeId) flat.NodeId {
+	mut current := id
+	for tc.valid_node_id(current) {
+		if tc.a.nodes[int(current)].kind in [.fn_decl, .file] {
+			return current
+		}
+		parent := tc.direct_parent_id(current)
+		if parent == current {
+			break
+		}
+		current = parent
+	}
+	return flat.NodeId(0)
 }
 
 fn (mut tc TypeChecker) check_goto_boundary(id flat.NodeId) {
@@ -19925,8 +19971,22 @@ fn (mut tc TypeChecker) check_targeted_builtin_attribute_uses(node_id flat.NodeI
 			} else if piece != 'no_trace' {
 				tc.record_error_at(.assignment_mismatch, 'attribute `no_trace` does not accept arguments', node_id, pos)
 			}
+		} else if attribute_name_is(piece, 'deprecated') || attribute_name_is(piece, 'deprecated_after') {
+			attr_name := piece.all_before(':').trim_space()
+			if piece.contains(':') && !attribute_string_literal(piece.all_after(':').trim_space()) {
+				tc.record_error_at(.assignment_mismatch, '`@[${attr_name}]` message must be a string literal',
+					node_id, tc.attribute_use_pos(node, attr_name, lo, hi))
+			}
 		}
 	}
+}
+
+fn attribute_string_literal(value string) bool {
+	mut s := value
+	if s.len > 1 && s[0] in [`r`, `c`, `b`] {
+		s = s[1..]
+	}
+	return s.len >= 2 && (s[0] == `'` || s[0] == `"`) && s[s.len - 1] == s[0]
 }
 
 // check_attribute_use_pieces validates the attribute `pieces` on one

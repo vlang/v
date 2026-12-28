@@ -4675,6 +4675,37 @@ fn (mut tc TypeChecker) nocopy_fresh_initializer(id flat.NodeId) bool {
 	return tc.a.node(tc.unwrap_paren_expr_id(tc.a.child(ret, 0))).kind == .struct_init
 }
 
+// check_channel_init_fields validates a `chan T{cap: ...}` initializer. Only
+// `cap` is accepted, and its value must be a non-negative integer.
+fn (mut tc TypeChecker) check_channel_init_fields(node flat.Node) {
+	for i in 0 .. node.children_count {
+		field_id := tc.a.child(&node, i)
+		field := tc.a.node(field_id)
+		if field.kind != .field_init {
+			continue
+		}
+		if field.value != 'cap' {
+			tc.record_value_error(.unknown_field, 'wrong field `${field.value}`, expecting `cap`', field_id)
+			continue
+		}
+		if field.children_count == 0 {
+			tc.check_node(field_id)
+			continue
+		}
+		value_id := tc.a.child(field, 0)
+		tc.check_node_with_expected_context(value_id, builtin_int_type)
+		value := tc.resolve_expr(value_id, builtin_int_type)
+		if value is Unknown || !tc.expr_compatible(value_id, value, builtin_int_type) {
+			continue
+		}
+		if cap_value := tc.const_int_expr(value_id, tc.cur_module, []string{}) {
+			if cap_value < 0 {
+				tc.record_error(.assignment_mismatch, 'channel cap can not be negative', value_id)
+			}
+		}
+	}
+}
+
 // check_struct_init validates check struct init state for types.
 fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 	if flat.source_type_syntax(node.source_value_id()).named_variant() && !tc.check_named_variant_init(id, node) {
@@ -4697,6 +4728,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		if flat.source_type_syntax(elem_id).named_type() && !tc.type_name_known(elem_id) {
 			tc.record_unknown_decl_type_id(elem_id, id)
 		}
+		tc.check_channel_init_fields(node)
 		tc.remember_expr_type(id, tc.parse_type(node.source_value_id()))
 		return
 	}
@@ -8139,11 +8171,31 @@ fn (mut tc TypeChecker) check_generic_fn_struct_init_type_args(node flat.Node) {
 	}
 }
 
-// unsupported_struct_map_key returns the struct key of the first map in `typ`
-// that uses one, looking through containers and into the substituted fields of
-// generic struct instances: `Set[S]` stores `map[S]u8` without spelling it.
-// Struct keys are not supported, and C code generation would hash and compare
-// only the first bytes of such a key.
+// unsupported_map_key_type returns the first map key type in `key` that the
+// generated map implementation cannot hash and compare: struct, dynamic array
+// and map keys. Fixed arrays of supported element types remain valid keys.
+pub fn unsupported_map_key_type(key Type) ?Type {
+	clean := unalias_type(&key)
+	match clean {
+		Struct {
+			if key.source_type_id() != comptime_source_type_any {
+				return key
+			}
+		}
+		Array, Map {
+			return key
+		}
+		ArrayFixed {
+			return unsupported_map_key_type(clean.elem_type)
+		}
+		else {}
+	}
+	return none
+}
+
+// unsupported_struct_map_key returns the unsupported key of the first map in
+// `typ`, looking through containers and into the substituted fields of generic
+// struct instances: `Set[S]` stores `map[S]u8` without spelling it.
 fn (tc &TypeChecker) unsupported_struct_map_key(typ Type, mut seen []u32, depth int) ?Type {
 	if depth > 16 {
 		return none
@@ -8151,9 +8203,8 @@ fn (tc &TypeChecker) unsupported_struct_map_key(typ Type, mut seen []u32, depth 
 	clean := unalias_type(typ)
 	match clean {
 		Map {
-			key := unalias_type(clean.key_type)
-			if key is Struct && clean.key_type.source_type_id() != comptime_source_type_any {
-				return *clean.key_type
+			if key := unsupported_map_key_type(clean.key_type) {
+				return key
 			}
 			return tc.unsupported_struct_map_key(clean.value_type, mut seen, depth + 1)
 		}
@@ -8408,7 +8459,11 @@ fn (tc &TypeChecker) is_namespace_selector(node flat.Node, base flat.Node) bool 
 	}
 	qbase_id := tc.qualify_type_name(flat.source_type_id(base.value))
 	if qbase_id in tc.structs || qbase_id in tc.enum_names || tc.sum_types.contains(qbase_id)
-		|| qbase_id in tc.interface_names || tc.type_aliases.contains(qbase_id) {
+		|| qbase_id in tc.interface_names {
+		return true
+	}
+	// A function type alias has no static methods or enum members.
+	if tc.type_aliases.contains(qbase_id) && !(unalias_type(tc.parse_type(qbase_id)) is FnType) {
 		return true
 	}
 	// An alias of an enum (`type Col = Color`) is a namespace for its members: `Col.member`.
