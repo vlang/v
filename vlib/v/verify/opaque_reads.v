@@ -843,7 +843,7 @@ fn (mut g Generator) array_field_snapshot(node &flat.Node, type_name string, kno
 
 // Inspect the syntax of a temporary after evaluating it. Never run a
 // receiver, an argument or an initializer again to learn its length.
-fn (g &Generator) temporary_array_field_length(id flat.NodeId, state State) ?string {
+fn (mut g Generator) temporary_array_field_length(id flat.NodeId, state State) ?string {
 	mut path := []string{}
 	mut current := id
 	for g.a.node(current).kind == .selector {
@@ -894,8 +894,7 @@ fn (g &Generator) temporary_array_field_length(id flat.NodeId, state State) ?str
 		path.pop()
 	}
 	// A local or parameter can shadow a module constant in a spread or len.
-	length := g.literal_array_length(g.a.node(current), '', 0)?
-	return '(_ bv${length} ${g.word_bits})'
+	return g.literal_array_length_term(g.a.node(current), '')
 }
 
 const snapshot_element_names = ['u8', 'byte', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'int',

@@ -793,6 +793,15 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 					|| (source.kind in [.array_literal, .array_init] && constant_length(array.length) >= 0))) {
 					array_lengths << ArrayFieldLength{ name: prefix + field_name, length: array.length }
 				}
+			} else if field.type_text.starts_with('[]') && array.typ == .opaque {
+				// A spread may lose its elements. Count only slots guaranteed by
+				// the literal, even if a sibling changes a spread operand.
+				source := g.a.node(g.unwrap_value(g.a.child(init, 0)))
+				if source.kind == .array_literal {
+					if length := g.literal_array_length_term(source, '') {
+						array_lengths << ArrayFieldLength{ name: prefix + field_name, length: length }
+					}
+				}
 			}
 			initialized[field_name] = true
 			values << Value{ typ: .opaque }
@@ -939,7 +948,7 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 // collect_field_defaults records known lengths of omitted array fields and
 // reports whether any default can run code. A known length does not imply
 // that evaluating the elements is free of side effects.
-fn (g &Generator) collect_field_defaults(record string, initialized map[string]bool, prefix string, depth int, mut lengths []ArrayFieldLength) bool {
+fn (mut g Generator) collect_field_defaults(record string, initialized map[string]bool, prefix string, depth int, mut lengths []ArrayFieldLength) bool {
 	if depth > 8 { return true }
 	layout := g.structs[record]
 	decl_id := g.struct_nodes[record] or { return true }
@@ -962,7 +971,7 @@ fn (g &Generator) collect_field_defaults(record string, initialized map[string]b
 		}
 		if field.typ_text().starts_with('[]') {
 			if length := g.default_array_length(field, module_name) {
-				lengths << ArrayFieldLength{ name: prefix + field.value, length: '(_ bv${length} ${g.word_bits})' }
+				lengths << ArrayFieldLength{ name: prefix + field.value, length: length }
 			}
 		}
 		if !runs_code {
@@ -1003,16 +1012,34 @@ fn (g &Generator) plain_struct_array_default(field &flat.Node, module_name strin
 	return true
 }
 
-fn (g &Generator) default_array_length(field &flat.Node, module_name string) ?int {
-	if field.children_count == 0 { return 0 }
+fn (mut g Generator) default_array_length(field &flat.Node, module_name string) ?string {
+	if field.children_count == 0 { return g.zero_term(.integer) }
 	if field.children_count != 1 { return none }
-	return g.literal_array_length(g.a.child_node(field, 0), module_name, 0)
+	return g.literal_array_length_term(g.a.child_node(field, 0), module_name)
 }
 
+// An unknown spread can add any number of elements, including zero.
+// Keep every possible length at or above the minimum without adding in
+// machine arithmetic, which could wrap.
+fn (mut g Generator) literal_array_length_term(value &flat.Node, module_name string) ?string {
+	minimum, exact := g.literal_array_length(value, module_name, 0)?
+	bound := '(_ bv${minimum} ${g.word_bits})'
+	if exact { return bound }
+	if minimum == 0 { return none }
+	// Report the bounded length in counterexamples.
+	symbol := 'v${g.next_symbol}'
+	g.next_symbol++
+	g.definitions << '(declare-fun ${symbol} () ${g.sort(.integer)})'
+	length := g.define('(ite (bvslt ${symbol} ${bound}) ${bound} ${symbol})', .integer).term
+	g.inputs << Input{ name: '${g.source_text(value)}.len', symbol: length, type_name: 'int' }
+	return length
+}
+
+// literal_array_length returns a lower bound and whether it is exact.
 // Only a spread contributes its operand's length. An ordinary element,
 // including one that is itself an array, always occupies one slot.
 // An empty module name disables constant lookup for local expressions.
-fn (g &Generator) literal_array_length(value &flat.Node, module_name string, depth int) ?int {
+fn (g &Generator) literal_array_length(value &flat.Node, module_name string, depth int) ?(int, bool) {
 	if depth > 16 { return none }
 	if value.kind == .paren && value.children_count == 1 {
 		return g.literal_array_length(g.a.child_node(value, 0), module_name, depth + 1)
@@ -1023,32 +1050,38 @@ fn (g &Generator) literal_array_length(value &flat.Node, module_name string, dep
 		if int(id) < 0 || int(id) >= g.a.nodes.len { return none }
 		fixed := g.a.node(id)
 		if !g.is_fixed_literal(fixed) { return none }
-		return g.a.child_node(fixed, 0).children_count
+		return g.a.child_node(fixed, 0).children_count, true
 	}
-	if g.is_fixed_literal(value) { return g.a.child_node(value, 0).children_count }
+	if g.is_fixed_literal(value) { return g.a.child_node(value, 0).children_count, true }
 	if value.kind == .array_literal {
 		mut length := 0
+		mut exact := true
 		for id in g.a.children_of(value) {
 			mut count := 1
 			if g.is_spread(id) {
 				part := g.a.child_node(g.a.node(id), 0)
-				count = g.literal_array_length(part, module_name, depth + 1)?
+				part_length, known := g.literal_array_length(part, module_name, depth + 1) or {
+					exact = false
+					continue
+				}
+				count = part_length
+				exact = exact && known
 			}
 			if count > max_i32 - length { return none }
 			length += count
 		}
-		return length
+		return length, exact
 	}
 	if value.kind != .array_init || !value.typ_text().starts_with('[]') { return none }
 	for id in g.a.children_of(value) {
 		init := g.a.node(id)
 		if init.kind != .field_init || init.children_count != 1 { return none }
 		if init.value == 'len' {
-			return int(g.static_integer(g.a.child(init, 0), module_name, 0)?)
+			return int(g.static_integer(g.a.child(init, 0), module_name, 0)?), true
 		}
 	}
 	// A capacity on its own reserves storage for an empty array.
-	return 0
+	return 0, true
 }
 
 fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {

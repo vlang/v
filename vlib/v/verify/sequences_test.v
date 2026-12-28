@@ -3364,6 +3364,63 @@ fn divisor(i int) { _ = Page{ids: [...[1 / i]]}.ids.last() }'
 	}
 }
 
+fn test_array_field_spreads_preserve_minimum_length() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+fn page(ids []int) Page { return Page{ids: [...ids, 7]} }
+fn load_ids() []int { return []int{} }
+struct Book {
+	ids []int = [1, ...load_ids()]
+}
+fn checked(ids []int) {
+	_ = page(ids).ids.first()
+	_ = Page{ids: [...[1, ...ids]]}.ids.last()
+	p := Page{ids: [...ids, ...[2, 3]!, ...[]int{len: 1}]}
+	assert p.ids.len >= 3
+	_ = p.ids[2]
+	_ = Book{}.ids.last()
+}
+fn exact(ids []int) {
+	p := Page{ids: [1, ...ids]}
+	assert p.ids.len == 1
+}
+fn short(ids []int) {
+	p := Page{ids: [1, ...ids]}
+	_ = p.ids[1]
+}
+fn empty(ids []int) { _ = Page{ids: [...ids, ...[]int{cap: 4}]}.ids.first() }
+fn replaced(ids []int) {
+	mut p := Page{ids: [1, ...ids]}
+	_ = p.ids.first()
+	p.ids = []int{}
+	_ = p.ids.last()
+}
+fn divisor(ids []int, i int) { _ = Page{ids: [...ids, 1 / i]}.ids.last() }'
+	for bits in [32, 64] {
+		program := generate_partial('minimum_length.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 7
+		assert program.obligations.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				if goal.function_name == 'short' {
+					assert result.counterexample.any(it.name == '[1, ...ids].len' && it.value == '1')
+				}
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['divisor division divisor is nonzero', 'empty array is not empty',
+			'exact assertion', 'replaced array is not empty', 'short element index is in bounds'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
