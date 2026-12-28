@@ -373,21 +373,42 @@ fn test_a_generic_struct_method_without_a_return_is_reported() {
 	assert error_lines(res.output) == ['14:1: missing return at end of function `label`'], res.output
 }
 
+// Use distinct receivers so each test requires its own method instance.
+// Keep the missing return above separate: a declaration error stops instance checking.
+const invalid_method_programs = {
+	'method_immutable_receiver': 'struct SetterBox[T] {\nmut:\n\tv T\n}\n\nfn (b &SetterBox[T]) set(v T) {\n\tb.v = v\n}\n\nfn main() {\n\tmut b := SetterBox[int]{}\n\tb.set(1)\n\tprintln(b.v)\n}\n'
+	'method_arg_count':          'struct ShowBox[T] {\n\tv T\n}\n\nfn (b ShowBox[T]) show(n int, rest []int) {\n\tprintln(n)\n\tprintln(rest.len)\n}\n\nfn call[T](b ShowBox[T]) {\n\tb.show()\n}\n\nfn main() {\n\tcall(ShowBox[int]{ v: 1 })\n}\n'
+	'smartcast_method_param':    "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label[U](u U) string {\n\treturn u.name + b.v.str()\n}\n\ntype Sum = Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label(1) }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
+}
+
+const generic_method_check = sync.new_lazy_lock[os.Result](fn () os.Result {
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_method_errors_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	write_concrete_instance_fixtures(dir, invalid_method_programs, 'fn main() {\n}\n')
+	return os.exec([@VEXE, '-nocolor', '-check', dir])
+})
+
+fn assert_generic_method_error(file string, expected string) {
+	mut check := generic_method_check
+	res := check.get()
+	assert res.exit_code == 1, res.output
+	assert error_lines(res.output, file) == [expected], res.output
+	files := invalid_method_programs.keys().map(it + '.v')
+	assert error_lines(res.output) == error_lines(res.output, ...files), res.output
+}
+
 // Assigning through the immutable receiver of a method of a generic struct is
 // reported for the instance: the receiver is immutable whatever `T` is.
 fn test_a_generic_struct_method_assigning_through_an_immutable_receiver_is_reported() {
-	res := check_program('method_immutable_receiver', 'struct Box[T] {\nmut:\n\tv T\n}\n\nfn (b &Box[T]) set(v T) {\n\tb.v = v\n}\n\nfn main() {\n\tmut b := Box[int]{}\n\tb.set(1)\n\tprintln(b.v)\n}\n')
-	assert res.exit_code == 1, res.output
-	assert error_lines(res.output) == ['16:2: `b` is immutable, declare it with `mut` to make it mutable'], res.output
+	assert_generic_method_error('method_immutable_receiver.v', '16:2: `b` is immutable, declare it with `mut` to make it mutable')
 }
 
 // Calling a method of a generic struct with fewer arguments than it takes is
 // reported where the generic caller does so: the missing arguments are not
 // zeroes.
 fn test_a_generic_struct_method_called_with_fewer_arguments_is_reported() {
-	res := check_program('method_arg_count', 'struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) show(n int, rest []int) {\n\tprintln(n)\n\tprintln(rest.len)\n}\n\nfn call[T](b Box[T]) {\n\tb.show()\n}\n\nfn main() {\n\tcall(Box[int]{ v: 1 })\n}\n')
-	assert res.exit_code == 1, res.output
-	assert error_lines(res.output) == ['20:4: expected 2 arguments, but got 0'], res.output
+	assert_generic_method_error('method_arg_count.v', '20:4: expected 2 arguments, but got 0')
 }
 
 // Methods of a generic struct that return, mutate through a `mut` receiver,
@@ -504,9 +525,7 @@ fn test_an_instance_asked_for_by_a_smartcast_receiver_is_reported() {
 }
 
 fn test_a_method_with_its_own_parameter_on_a_smartcast_receiver_is_reported() {
-	res := check_program('smartcast_method_param', "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label[U](u U) string {\n\treturn u.name + b.v.str()\n}\n\ntype Sum = Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label(1) }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n")
-	assert res.exit_code == 1, res.output
-	assert error_lines(res.output) == ['15:11: `int` has no property `name`'], res.output
+	assert_generic_method_error('smartcast_method_param.v', '15:11: `int` has no property `name`')
 }
 
 // Only the variant that the arm narrows to is asked for: `Box[int]` has no arm
