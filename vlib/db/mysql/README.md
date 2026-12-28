@@ -161,6 +161,11 @@ The server has to allow it as well (`local_infile=ON`).
 
 ## Transaction
 
+`db.begin()!` keeps the session isolation level or a pending setting from
+`db.set_transaction_level()`. To override isolation for one transaction, use
+`db.begin(transaction_level: .repeatable_read)!`. Calling `begin` during an active
+transaction returns an error so the existing work can still be rolled back.
+
 ```v oksyntax
 import db.mysql
 
