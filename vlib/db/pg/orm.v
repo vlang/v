@@ -71,13 +71,6 @@ pub fn (mut c Conn) delete(table orm.Table, where orm.QueryData) ! {
 	pg_stmt_worker(mut c, query, orm.QueryData{}, where_with_tenant)!
 }
 
-// last_id is used internally by V's ORM for post-processing `INSERT ` queries.
-pub fn (mut c Conn) last_id() int {
-	query := 'SELECT LASTVAL();'
-
-	return c.q_int(query) or { 0 }
-}
-
 // create is used internally by V's ORM for processing table creation queries (DDL).
 pub fn (mut c Conn) create(table orm.Table, fields []orm.TableField) ! {
 	statements := orm.orm_table_statements(.pg, table, '"', true, 0, fields, pg_type_from_v, false)!
