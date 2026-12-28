@@ -16,6 +16,7 @@ import encoding.utf8.east_asian
 // Action defines what actions to be executed.
 enum Action {
 	eof
+	interrupt
 	nothing
 	insert_character
 	commit_line
@@ -101,10 +102,10 @@ pub fn (r Readline) read_char() !int {
 }
 
 // read_line_utf8 blocks execution in a loop and awaits user input
-// characters from a terminal until `EOF` or `Enter` key is encountered
+// characters from a terminal until `EOF`, `Ctrl+C` or `Enter` is encountered
 // in the input stream.
 // read_line_utf8 returns the complete UTF-8 input line as an UTF-32 encoded `[]rune` or
-// an error if the line is empty.
+// an error if the line is empty or Ctrl+C interrupts input.
 // The `prompt` `string` is output as a prefix text for the input capturing.
 // read_line_utf8 is the main method of the `readline` module and `Readline` struct.
 pub fn (mut r Readline) read_line_utf8(prompt string) ![]rune {
@@ -123,20 +124,24 @@ pub fn (mut r Readline) read_line_utf8(prompt string) ![]rune {
 		r.enable_raw_mode()
 	}
 	print(r.prompt)
+	mut action := Action.nothing
 	for {
 		flush_stdout()
 		c := r.read_char() or {
 			r.disable_raw_mode()
 			return err
 		}
-		a := r.analyse(c)
-		if r.execute(a, c) {
+		action = r.analyse(c)
+		if r.execute(action, c) {
 			break
 		}
 	}
 	r.previous_lines[0] = []rune{}
 	r.search_index = 0
 	r.disable_raw_mode()
+	if action == .interrupt {
+		return error('interrupted')
+	}
 	if r.current.len == 0 {
 		return error('empty line')
 	}
@@ -152,10 +157,10 @@ pub fn (mut r Readline) read_line(prompt string) !string {
 }
 
 // read_line_utf8 blocks execution in a loop and awaits user input
-// characters from a terminal until `EOF` or `Enter` key is encountered
+// characters from a terminal until `EOF`, `Ctrl+C` or `Enter` is encountered
 // in the input stream.
 // read_line_utf8 returns the complete UTF-8 input line as an UTF-32 encoded `[]rune` or
-// an error if the line is empty.
+// an error if the line is empty or Ctrl+C interrupts input.
 // The `prompt` `string` is output as a prefix text for the input capturing.
 // read_line_utf8 is the main method of the `readline` module and `Readline` struct.
 // NOTE that this version of `read_line_utf8` is a standalone function without
@@ -182,9 +187,12 @@ fn (mut r Readline) analyse(c int) Action {
 		return Action.insert_character
 	}
 	match u8(c) {
-		`\0`, 0x3, 0x4 {
+		`\0`, 0x4 {
 			return .eof
-		} // NUL, End of Text, End of Transmission
+		} // NUL, End of Transmission
+		0x3 {
+			return .interrupt
+		} // Ctrl+C
 		`\n`, `\r` {
 			return .commit_line
 		}
@@ -299,6 +307,7 @@ fn (mut r Readline) execute(a Action, c int) bool {
 	}
 	match a {
 		.eof { return r.eof() }
+		.interrupt { return r.interrupt() }
 		.insert_character { r.insert_character(c) }
 		.commit_line { return r.commit_line() }
 		.delete_left { r.delete_character() }
@@ -428,6 +437,17 @@ fn (r Readline) display_text() string {
 		return text
 	}
 	return r.highlight_callback(text)
+}
+
+// interrupt discards the unfinished line without recording it in history.
+fn (mut r Readline) interrupt() bool {
+	r.current = []rune{}
+	r.cursor = 0
+	if r.is_tty {
+		r.refresh_line()
+		println('')
+	}
+	return true
 }
 
 // eof ends the line *without* a newline.

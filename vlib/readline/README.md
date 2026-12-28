@@ -8,6 +8,10 @@ questions or even make a REPL or an embedded console.
 
 On Unix, `read_char()` returns a `failed to read character` error when input is unavailable.
 
+On Unix, Ctrl+C discards the current line without adding it to history. Both `read_line()` and
+`read_line_utf8()` return an `interrupted` error. Ctrl+D returns any text already entered or
+an `empty line` error if there is none.
+
 Unix line input accepts `ÿ` (U+00FF) as a character. Ctrl+W deletes the word to the left of the
 cursor, including on one-character lines, and has no effect on an empty line.
 
