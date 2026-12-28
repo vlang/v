@@ -474,6 +474,13 @@ fn (mut g Generator) spread_part(id flat.NodeId, spread bool, mut state State) !
 	return RecordArray{}
 }
 
+// Resolve aliases for the layout check only. Method lookup still needs the declared type.
+fn (g &Generator) is_struct_array_element(element string) bool {
+	if element.starts_with('&') { return false }
+	layout := g.receiver_owner(element, '')
+	return layout in g.structs && layout !in g.interfaces
+}
+
 // A spread of a parameter or a large literal has a known length and
 // element type even when there is no snapshot of its fields.
 fn (g &Generator) spread_shape(value Value) RecordArray {
@@ -481,10 +488,7 @@ fn (g &Generator) spread_shape(value Value) RecordArray {
 		return RecordArray{}
 	}
 	element := element_type_name(value.type_name)
-	layout := g.receiver_owner(element, '')
-	if element.starts_with('&') || layout !in g.structs || layout in g.interfaces {
-		return RecordArray{}
-	}
+	if !g.is_struct_array_element(element) { return RecordArray{} }
 	return RecordArray{ element: element, length: value.length }
 }
 

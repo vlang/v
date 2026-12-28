@@ -354,6 +354,12 @@ fn test_struct_array_store_uses_the_saved_index() ! {
 	source := order_helpers + 'struct Item {
 	id int
 }
+type Draft = Item
+type Copy = Draft
+fn advance(mut p P) Copy {
+	p.x = 100
+	return Copy{9}
+}
 fn reset(mut p P) Item {
 	p.x = 0
 	return Item{9}
@@ -369,6 +375,13 @@ fn replace() {
 	assert a.len == 2
 	assert a[1].id == 2
 }
+fn replace_alias() {
+	mut p := P{x: 1}
+	mut a := [Copy{1}, Copy{2}]
+	a[p.x] = advance(mut p)
+	assert a.len == 2
+	assert a[1].id == 2
+}
 fn shrink() {
 	mut a := []Item{len: 2}
 	a[a.len - 1] = empty(mut a)
@@ -376,21 +389,22 @@ fn shrink() {
 	for bits in [32, 64] {
 		program := generate_partial('struct_store.v', source, bits)!
 		assert program.skipped.len == 0, program.skipped.str()
-		goals := program.obligations.filter(it.function_name in ['replace', 'shrink'])
-		assert goals.count(it.description.starts_with('element index is in bounds:')) == 3
+		goals := program.obligations.filter(it.function_name in ['replace', 'replace_alias', 'shrink'])
+		assert goals.count(it.description.starts_with('element index is in bounds:')) == 5
 		assert goals.count(it.description.starts_with('division divisor is nonzero:')) == 1
 		mut failures := []string{}
 		for goal in goals {
 			result := check(goal, config)!
 			assert result.status in [.proved, .disproved], goal.description
 			if result.status == .disproved {
-				failures << goal.description
+				failures << goal.function_name + ' ' + goal.description
 			}
 		}
 		failures.sort()
 		assert failures == [
-			'assertion: assert a[1].id == 2',
-			'element index is in bounds after the call: a[a.len - 1] = empty(mut a)',
+			'replace assertion: assert a[1].id == 2',
+			'replace_alias assertion: assert a[1].id == 2',
+			'shrink element index is in bounds after the call: a[a.len - 1] = empty(mut a)',
 		], failures.str()
 	}
 }

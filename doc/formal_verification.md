@@ -745,6 +745,7 @@ The verifier still checks the shift count or divisor returned by the call.
 For `[]string`, both `=` and `+=` use the saved index. String contents remain unknown,
 so the verifier can still report that the result of concatenation might be too large.
 For dynamic arrays of structs, plain assignment uses the saved index for bounds checks.
+This also applies when the element type is an alias of a struct.
 The verifier tracks the length but leaves the written element's fields unknown.
 Fixed arrays can evaluate the call first.
 In `a[i] = f(mut a)`, the saved index must still fit the array after the call.
