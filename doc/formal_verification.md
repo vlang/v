@@ -1878,7 +1878,10 @@ change the elements that `page.ids` shares with `ids`. The length of
 Passing `page.ids.len` to an `int` parameter by value also preserves
 the known length. For example, after `mut page := Page{ids: [1, 2]}`
 and `println(page.ids.len)`, the verifier can prove that `page.ids[1]`
-is in bounds. Passing `mut page` in the same call can invalidate the length.
+is in bounds. Printing `page.ids[0]` also preserves the length. The verifier
+checks the index before the call. This works for scalar elements passed
+by value with an integer literal or local integer as the index. Passing
+`mut page` in the same call can invalidate the length.
 
 A call to `inspect(page)` with a parameter declared as `page Page`
 also preserves the length. The callee receives its own copy of the

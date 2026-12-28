@@ -3011,6 +3011,105 @@ fn replaced() {
 	}
 }
 
+fn test_mutable_array_field_lengths_after_element_arguments() ! {
+	config := sequence_solver() or { return }
+	printing := SourceFile{
+		file:            'builtin/printing.v'
+		module_name:     'builtin'
+		signatures_only: true
+		source:          'module builtin
+pub fn println(s string) {}'
+	}
+	source := SourceFile{
+		file:        'element_arguments.v'
+		module_name: 'main'
+		source:      'module main
+struct Page {
+mut:
+	ids []int
+}
+fn printed() {
+	mut p := Page{ids: [1,2]}
+	println(p.ids[0])
+	println(p.ids[1])
+	assert p.ids.len == 2
+	p.ids = []int{}
+}
+struct Book {
+mut:
+	page Page
+}
+fn use_id(n int) int { return n }
+fn checked(ids []int, i int) {
+	if i < 0 || i >= ids.len { return }
+	mut b := Book{page: Page{ids: ids}}
+	n := use_id(b.page.ids[i])
+	_ = b.page.ids[0]
+	assert b.page.ids.len == ids.len
+	b.page.ids = [n]
+}
+fn touch(n int, mut ids []int) {
+	_ = n
+	if ids.len > 0 { ids[0] = 8 }
+}
+fn changed() {
+	mut ids := [1,2]
+	mut p := Page{ids: ids}
+	old := p.ids[0]
+	touch(p.ids[1], mut ids)
+	assert p.ids.len == 2
+	assert p.ids[0] == old
+	p.ids = []int{}
+}
+fn reset(n int, mut p Page) {
+	_ = n
+	p.ids = []int{}
+}
+fn passed() {
+	mut p := Page{ids: [1]}
+	reset(p.ids[0], mut p)
+	_ = p.ids.first()
+}
+fn empty() {
+	mut p := Page{}
+	println(p.ids[0])
+	p.ids = [1]
+}
+fn replace(mut p Page) int {
+	p.ids = []int{}
+	return 0
+}
+fn computed() {
+	mut p := Page{ids: [1]}
+	println(p.ids[replace(mut p)])
+	_ = p.ids.last()
+}'
+	}
+	for bits in [32, 64] {
+		program := generate_sources([printing, source], bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 4
+		assert program.obligations.any(it.function_name == 'printed'
+			&& it.description == 'element index is in bounds: p.ids[1]')
+		assert program.obligations.any(it.function_name == 'checked'
+			&& it.description == 'element index is in bounds: b.page.ids[i]')
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['changed assertion: assert p.ids[0] == old',
+			'computed array is not empty: p.ids.last()',
+			'computed element index is in bounds: p.ids[replace(mut p)]',
+			'computed value does not depend on the evaluation order: p.ids',
+			'empty element index is in bounds: p.ids[0]', 'passed array is not empty: p.ids.first()'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
