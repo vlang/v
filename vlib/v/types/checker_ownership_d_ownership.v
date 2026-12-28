@@ -8909,6 +8909,21 @@ fn (tc &TypeChecker) ownership_autofree_copies_value_parameter(id flat.NodeId, t
 	return tc.ownership_autofree_copies_parameter_storage(fn_name, param_idx, id, typ)
 }
 
+// ownership_autofree_copies_assoc_param_base is ownership_autofree_copies_value_parameter
+// for the base of a returned struct update. A reference field stays shared with the
+// argument, but dropping the copy never frees what it points to.
+fn (tc &TypeChecker) ownership_autofree_copies_assoc_param_base(id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || !tc.ownership_reads_visible_value_parameter(id) {
+		return false
+	}
+	fn_name := tc.ownership.cur_fn
+	name := tc.a.node(tc.ownership_unwrap_expr(id)).value
+	param_idx := tc.ownership_param_index(fn_name, name) or { return false }
+	mut seen := map[u32]bool{}
+	return tc.ownership_autofree_copies_parameter(fn_name, param_idx, id, typ)
+		&& tc.ownership_copy_drop_is_independent(typ, mut seen)
+}
+
 // ownership_param_index returns the declaration index of the parameter `name` of
 // `fn_name`. A fn literal or lambda has no separate declaration, so its parameters
 // are read from the literal node itself.
@@ -27757,7 +27772,7 @@ fn (mut tc TypeChecker) ownership_mark_returned_assoc_param_base(id flat.NodeId)
 	}
 	typ := tc.resolve_type(base_id)
 	if !tc.ownership_type_requires_destruction(typ)
-		|| !tc.ownership_autofree_copies_value_parameter(base_id, typ) {
+		|| !tc.ownership_autofree_copies_assoc_param_base(base_id, typ) {
 		return false
 	}
 	mut st := tc.ownership_state()
