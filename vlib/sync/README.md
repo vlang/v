@@ -24,6 +24,18 @@ Function channels support explicit capacities and default initialization in stru
 and globals. Arrays of channels can use an explicit `init` expression to initialize
 each channel. A received function value can be called normally.
 
+## Checking mutex use
+
+Put `@[guarded_by: 'mu']` on a struct field to require holding the same instance's
+`sync.Mutex` or `sync.RwMutex` field named `mu`. Use `mu.lock()` before access and
+`mu.unlock()` afterwards. A read lock on an `RwMutex` permits reads only.
+A method annotated with `@[requires_lock: 'mu']` expects its caller to hold the
+receiver's write lock.
+
+For an indexed receiver such as `items[idx.value]`, keep the index stable while
+holding the lock. Passing `mut idx` to a function can change which item the index
+selects, so the compiler stops treating that path as locked.
+
 ## Task groups
 
 Use `with_task_group[T](body)` for a scope that joins every spawned task before

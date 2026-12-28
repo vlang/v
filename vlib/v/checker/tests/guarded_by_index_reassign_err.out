@@ -1,0 +1,7 @@
+vlib/v/checker/tests/guarded_by_index_reassign_err.vv:21:16: error: `h.stores[idx].value` is guarded by `mu` and needs explicit lock `h.stores[idx].mu`
+   19 |     h.stores[idx].mu.lock()
+   20 |     idx = 1
+   21 |     h.stores[idx].value = 42
+      |                   ~~~~~
+   22 |     h.stores[0].mu.unlock()
+   23 | }

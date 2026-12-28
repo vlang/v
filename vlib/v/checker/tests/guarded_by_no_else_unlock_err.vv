@@ -1,0 +1,20 @@
+import sync
+
+struct Store {
+mut:
+	mu    sync.RwMutex
+	value int @[guarded_by: 'mu']
+}
+
+fn f(release bool) {
+	mut s := Store{}
+	s.mu.lock()
+	if release {
+		s.mu.unlock()
+	}
+	s.value = 42
+}
+
+fn main() {
+	f(true)
+}
