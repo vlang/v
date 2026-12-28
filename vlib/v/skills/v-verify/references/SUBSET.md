@@ -1135,6 +1135,29 @@ fn main() {
 }
 ```
 
+Spreading a checked slice into a field copies just the selected range.
+A guard on the start index can prove that the copy is nonempty.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(ids []int, start int) {
+	if start >= 0 && start < ids.len {
+		p := Page{ ids: [...ids[start..]] }
+		assert p.ids.len == ids.len - start
+		_ = p.ids.first()
+	}
+}
+
+fn main() {
+	checked([3, 5, 8], 1)
+}
+```
+
 A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
 field still uses the built-in method, so guard the read with a length check.
 

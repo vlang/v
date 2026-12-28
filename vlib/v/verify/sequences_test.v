@@ -3564,6 +3564,74 @@ fn reported(src Page) {
 	}
 }
 
+fn test_array_field_spreads_copy_slice_lengths() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+fn checked(src Page, lo int, hi int) {
+	if lo >= 0 && lo < hi && hi <= src.ids.len {
+		p := Page{ids: [...src.ids[lo..hi]]}
+		assert p.ids.len == hi - lo
+		_ = p.ids.last()
+	}
+}
+fn mixed(xs []int, i int) {
+	if i >= 0 && i <= xs.len && xs.len < 100 {
+		p := Page{ids: [7, ...xs[..i], ...[...xs[i..], 9]]}
+		assert p.ids.len == xs.len + 2
+	}
+}
+fn saved() {
+	mut src := Page{ids: [1, 2, 3]}
+	dst := Page{ids: [...src.ids[1..]]}
+	src.ids = []int{}
+	assert dst.ids.len == 2
+}
+fn empty(xs []int) {
+	p := Page{ids: [...xs[..0]]}
+	_ = p.ids.first()
+}
+fn past(xs []int) {
+	if xs.len > 0 {
+		p := Page{ids: [...xs[1..]]}
+		_ = p.ids[xs.len - 1]
+	}
+}
+fn invalid(xs []int) {
+	_ = Page{ids: [...xs[1..]]}
+}
+fn later(xs []int) {
+	p := Page{ids: [...[]int{len: 1}, ...xs[1..], 7]}
+	assert p.ids.len >= 2
+}
+fn tail(xs []int) {
+	if xs.len >= 2 {
+		dst := Page{ids: [...xs[1..]]}
+		_ = dst.ids.last()
+	}
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_slices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('slice bounds are in range:')) == 9
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 3
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 4
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['empty array is not empty', 'invalid slice bounds are in range',
+			'later slice bounds are in range', 'past element index is in bounds'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

@@ -776,7 +776,20 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 		if field.typ == .opaque {
 			// The field copies the array header. Its elements can still be
 			// written through either name, so keep the normal escape handling.
-			array := g.forgotten_value(g.a.child(init, 0), mut state)!
+			source_id := g.unwrap_value(g.a.child(init, 0))
+			list := g.a.node(source_id)
+			mut parts := []string{}
+			array := if field.type_text.starts_with('[]') && list.kind == .array_literal && !list.is_mut
+				&& g.a.children_of(list).any(g.is_spread(it)) && !uncertain && !active
+				&& !runs_code && !g.can_change(source_id) && !g.in_contract
+				&& g.constant_stack.len == 0 && !g.declares_checked_types() {
+				// Capture checked slice lengths while evaluating the list. If a
+				// sibling can change the bounds, keep only the literal minimum.
+				if !g.local_spread_lengths(list, 0, mut parts, mut state)! { parts.clear() }
+				Value{ typ: .opaque }
+			} else {
+				g.forgotten_value(g.a.child(init, 0), mut state)!
+			}
 			if field.type_text.starts_with('[]') && array.typ == .array
 				&& array.fixed_length < 0 && array.length != '' {
 				source := g.a.child_node(init, 0)
@@ -793,20 +806,9 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 					|| (source.kind in [.array_literal, .array_init] && constant_length(array.length) >= 0))) {
 					array_lengths << ArrayFieldLength{ name: prefix + field_name, length: array.length }
 				}
-			} else if field.type_text.starts_with('[]') && array.typ == .opaque {
-				source_id := g.unwrap_value(g.a.child(init, 0))
-				source := g.a.node(source_id)
-				if source.kind == .array_literal {
-					// Only read local headers when neither the list nor a sibling
-					// can change them. Otherwise keep the literal lower bound.
-					mut parts := []string{}
-					if !uncertain && !active && !runs_code && !g.can_change(source_id)
-						&& !g.local_spread_lengths(source, state, 0, mut parts) {
-						parts.clear()
-					}
-					if length := g.literal_array_length_term(source, '', parts) {
-						array_lengths << ArrayFieldLength{ name: prefix + field_name, length: length }
-					}
+			} else if field.type_text.starts_with('[]') && array.typ == .opaque && list.kind == .array_literal {
+				if length := g.literal_array_length_term(list, '', parts) {
+					array_lengths << ArrayFieldLength{ name: prefix + field_name, length: length }
 				}
 			}
 			initialized[field_name] = true
@@ -1024,31 +1026,43 @@ fn (mut g Generator) default_array_length(field &flat.Node, module_name string) 
 	return g.literal_array_length_term(g.a.child_node(field, 0), module_name, [])
 }
 
-// Collect every variable contribution or discard the entire sum. Ordinary
-// elements and literal sublists are counted by literal_array_length.
-fn (mut g Generator) local_spread_lengths(value &flat.Node, state State, depth int, mut parts []string) bool {
-	if depth > 16 { return false }
+// Evaluate a field spread once, keeping the normal escape and bounds checks.
+// Even after losing the exact length, check every remaining operand.
+fn (mut g Generator) local_spread_lengths(value &flat.Node, depth int, mut parts []string, mut state State) !bool {
+	mut known := depth <= 16
 	for id in g.a.children_of(value) {
-		if !g.is_spread(id) { continue }
-		part_id := g.a.child(g.a.node(id), 0)
+		spread := g.is_spread(id)
+		part_id := if spread { g.a.child(g.a.node(id), 0) } else { id }
 		part := g.a.node(part_id)
-		if part.kind == .selector {
-			// Use the same snapshot as a guard on the source field. Only
-			// the length transfers to the new array, never the buffer.
-			array := g.snapshot(part_id, state) or { return false }
-			parts << array.length
+		if !known || !spread || part.is_mut {
+			g.hand_over(part_id, mut state)!
+			if spread { known = false }
 			continue
 		}
 		if part.kind == .array_literal {
-			if !g.local_spread_lengths(part, state, depth + 1, mut parts) { return false }
+			// Ordinary sublists are already counted by literal_array_length.
+			if g.a.children_of(part).any(g.is_spread(it)) {
+				known = g.local_spread_lengths(part, depth + 1, mut parts, mut state)!
+			} else {
+				g.hand_over(part_id, mut state)!
+			}
 			continue
 		}
-		if part.kind != .ident || part.children_count != 0 { return false }
-		binding := state.bindings[part.value] or { return false }
-		if binding.value.typ != .array || binding.value.length == '' { return false }
-		parts << binding.value.length
+		value_part := g.forgotten_value(part_id, mut state)!
+		if part.kind == .selector {
+			// Use the same snapshot as a guard on the source field.
+			if array := g.snapshot(part_id, state) {
+				parts << array.length
+				continue
+			}
+		} else if value_part.typ == .array && value_part.length != ''
+			&& ((part.kind == .ident && part.value in state.bindings) || is_plain_slice(part)) {
+			parts << value_part.length
+			continue
+		}
+		known = false
 	}
-	return true
+	return known
 }
 
 fn (mut g Generator) literal_array_length_term(value &flat.Node, module_name string, parts []string) ?string {
