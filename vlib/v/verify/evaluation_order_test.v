@@ -300,6 +300,55 @@ fn check() {
 	}
 }
 
+fn test_string_array_store_uses_the_saved_index() ! {
+	config := order_config() or { return }
+	source := order_helpers + 'fn reset(mut p P) string {
+	p.x = 0
+	return "new"
+}
+fn empty(mut a []string) string {
+	a.clear()
+	return "new"
+}
+fn replace() {
+	mut p := P{x: 2}
+	mut a := ["a", "b"]
+	a[2 / p.x] = reset(mut p)
+	assert a.len == 2
+	assert a[1] == "b"
+}
+fn append_text() {
+	mut p := P{x: 1}
+	mut a := []string{len: 2}
+	a[p.x] += reset(mut p)
+}
+fn shrink() {
+	mut a := ["a", "b"]
+	a[a.len - 1] = empty(mut a)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('string_store.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.function_name in ['replace', 'append_text', 'shrink'])
+		assert goals.count(it.description.starts_with('element index is in bounds:')) == 4
+		assert goals.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		mut failures := []string{}
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'assertion: assert a[1] == "b"',
+			'element index is in bounds after the call: a[a.len - 1] = empty(mut a)',
+			'the result fits its type: a[p.x] += reset(mut p)',
+		], failures.str()
+	}
+}
+
 fn test_operands_that_calls_do_not_change_keep_their_values() ! {
 	config := order_config() or { return }
 	for body in [

@@ -260,6 +260,8 @@ For a local dynamic array of scalars, `a[p.x] = f(mut p)` saves the index before
 the direct call. Compound integer and floating-point updates also use the saved index
 to identify which elements remain unchanged. The verifier still checks shift counts
 and divisors, including floating-point divisors.
+For a local `[]string`, assignment and concatenation use the saved index for bounds
+checks. The verifier tracks the array length but leaves the strings unknown.
 A call that can resize the destination still requires a bounds check after the call.
 For fixed arrays, the call can run before the index is read.
 On modeled arrays, `a.first()` and `a.last()` check that the array is nonempty

@@ -1136,6 +1136,30 @@ fn main() {
 }
 ```
 
+For a local `[]string`, the bounds check also uses the original index.
+Here `reset` sets the divisor to zero after the index has been computed.
+
+```v compile
+module main
+
+struct Cursor {
+mut:
+	pos int
+}
+
+fn reset(mut c Cursor) string {
+	c.pos = 0
+	return 'new'
+}
+
+fn main() {
+	mut c := Cursor{ pos: 2 }
+	mut names := ['a', 'b']
+	names[2 / c.pos] = reset(mut c)
+	assert names.len == 2
+}
+```
+
 An array field's destination index is saved before the call. Here the original
 length of `src.ids` selects index one even though the call clears
 `src.ids`.

@@ -742,6 +742,8 @@ changing `p.x` in the call does not redirect the write. The same rule applies to
 compound integer updates, including bitwise operations, shifts, division and remainder.
 For `f32` and `f64` elements, `+=`, `-=`, `*=` and `/=` also use the saved index.
 The verifier still checks the shift count or divisor returned by the call.
+For `[]string`, both `=` and `+=` use the saved index. String contents remain unknown,
+so the verifier can still report that the result of concatenation might be too large.
 Fixed arrays can evaluate the call first.
 In `a[i] = f(mut a)`, the saved index must still fit the array after the call.
 Similarly, `a << f(mut a)` appends to the array left by `f`.

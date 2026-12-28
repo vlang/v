@@ -402,6 +402,21 @@ fn (g &Generator) mutable_array(owner &flat.Node, state State) !Value {
 	return binding.value
 }
 
+// The C backend saves the index before the right-hand call for these
+// built-in stores. Fixed arrays can evaluate the call first.
+fn (array Value) saves_store_index(op flat.Op) bool {
+	if array.fixed_length >= 0 || array.alias_name != '' { return false }
+	if array.element_type == .opaque {
+		// A string array retains its type even though its contents are unknown.
+		return op in [.assign, .plus_assign] && container_text(array.type_name) == '[]string'
+	}
+	if op == .assign { return true }
+	if array.element_type.is_float() {
+		return op in [.plus_assign, .minus_assign, .mul_assign, .div_assign]
+	}
+	return array.element_type.is_integer() && infix_operator(op) != .none
+}
+
 // settle_target checks the index of `p[10 / x] = f(mut x)`, which can be evaluated on
 // either side of the call. `indexed` is what its first check established.
 fn (mut g Generator) settle_target(id flat.NodeId, goals OperandGoals, indexed string, active bool, split bool, mark OrderMark, mut state State) ! {
@@ -654,15 +669,7 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 	rhs_id := g.a.child(node, 1)
 	active := g.can_change(rhs_id)
 	split := g.can_change(g.a.child(lhs, 1))
-	// Both the scalar store and the array__set fallback save the dynamic
-	// array index before the call. Fixed arrays can evaluate the call first.
-	compound := if array.element_type.is_float() {
-		node.op in [.plus_assign, .minus_assign, .mul_assign, .div_assign]
-	} else {
-		array.element_type.is_integer() && infix_operator(node.op) != .none
-	}
-	saved_index := active && !split && (node.op == .assign || compound) && array.fixed_length < 0
-		&& array.alias_name == '' && array.element_type != .opaque
+	saved_index := active && !split && array.saves_store_index(node.op)
 		&& g.simple_array_call(g.a.node(rhs_id), state) != none
 		&& !g.array_overrides_method('[]=')
 	begin := g.order_mark(active && !saved_index, state)
