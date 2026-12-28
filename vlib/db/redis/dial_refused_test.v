@@ -29,7 +29,8 @@ fn test_dial_connection_with_timeout_reports_a_refused_connect() {
 }
 
 // A refused first address must leave the deadline to the next one: `localhost` can resolve
-// to `[::1]` before `127.0.0.1`, and here only the IPv4 address listens.
+// to `[::1]` before `127.0.0.1`, and here only the IPv4 address listens. The connection
+// must reach this listener, not another program listening on `[::1]` at the same port.
 fn test_dial_connection_with_timeout_tries_the_next_address_after_a_refusal() {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	defer {
@@ -44,5 +45,13 @@ fn test_dial_connection_with_timeout_tries_the_next_address_after_a_refusal() {
 		assert false, 'localhost:${port} did not connect: ${err.msg()}'
 		return
 	}
-	conn.close() or {}
+	defer {
+		conn.close() or {}
+	}
+	listener.set_accept_timeout(refused_connect_timeout)
+	mut accepted := listener.accept() or {
+		assert false, 'localhost:${port} connected, but not to the IPv4 listener: ${err.msg()}'
+		return
+	}
+	accepted.close() or {}
 }
