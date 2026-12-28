@@ -25,15 +25,18 @@ fn test_dispose_releases_only_initialized_tls_contexts() {
 
 fn test_dispose_releases_failed_custom_dial_initial_context() {
 	mut client := new_client('wss://127.0.0.1:1') or { panic(err) }
-	mut rejected := false
-	client.connect_with_dialer(fn (_ string) !&net.TcpConn {
-		return error('injected dial failure')
-	}) or {
-		rejected = true
-		assert err.msg() == 'injected dial failure'
+	for _ in 0 .. 2 {
+		mut rejected := false
+		client.connect_with_dialer(fn (_ string) !&net.TcpConn {
+			return error('injected dial failure')
+		}) or {
+			rejected = true
+			assert err.msg() == 'injected dial failure'
+		}
+		assert rejected
+		assert isnil(client.conn)
+		assert client.get_state() == .closed
 	}
-	assert rejected
-	assert isnil(client.conn)
 	client.dispose()
 	client.dispose()
 	$if use_openssl ? {
@@ -200,4 +203,60 @@ fn test_client_scheme_is_case_insensitive() ! {
 		assert client.is_ssl == !address.starts_with('Ws://')
 		assert client.uri.str() == address
 	}
+}
+
+fn test_client_retries_failed_dial() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	address := listener.addr()!.str()
+	listener.close()!
+	mut client := new_client('ws://${address}')!
+	defer { client.dispose() }
+	for _ in 0 .. 2 {
+		client.connect() or {
+			assert !err.msg().contains('websocket is connecting')
+			assert client.get_state() == .closed
+			continue
+		}
+		assert false, 'unexpected connection to closed listener'
+	}
+}
+
+fn reject_upgrade_peer(mut listener net.TcpListener) ! {
+	mut peer := listener.accept()!
+	defer { peer.close() or {} }
+	peer.set_read_timeout(2 * time.second)
+	mut buf := []u8{len: 4096}
+	mut head := ''
+	for !head.contains('\r\n\r\n') {
+		n := peer.read(mut buf)!
+		head += buf[..n].bytestr()
+	}
+	peer.write_string('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nBad header\r\n\r\n')!
+	peer.read(mut buf) or {
+		assert err is io.Eof
+		return
+	}
+	assert false, 'failed upgrade should close TCP without a WebSocket close frame'
+}
+
+fn test_retry_after_rejected_upgrade() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	mut client := new_client('ws://${listener.addr()!}', read_timeout: time.second)!
+	defer { client.dispose() }
+	rejected := spawn reject_upgrade_peer(mut listener)
+	client.connect() or {
+		assert err.code() == 9
+		assert client.get_state() == .closed
+		assert !client.has_socket()
+		assert client.flags.len == 0
+		rejected.wait()!
+		peer := spawn owner_upgrade_peer(mut listener)
+		client.connect()!
+		assert client.get_state() == .open
+		client.dispose()
+		peer.wait()
+		return
+	}
+	assert false, 'expected invalid handshake to fail'
 }
