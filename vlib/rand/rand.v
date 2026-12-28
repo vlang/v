@@ -771,13 +771,21 @@ fn os_random_u64_pair() (u64, u64) {
 // users or business transactions.
 // (https://news.ycombinator.com/item?id=14526173)
 pub fn ulid() string {
-	return ulid_at_millisecond(u64(time.utc().unix_milli()))
+	$if @BACKEND == 'js' || @BACKEND == 'ts' {
+		return ulid_at_millisecond(js_unix_milli())
+	} $else {
+		return ulid_at_millisecond(u64(time.utc().unix_milli()))
+	}
 }
 
 // ulid_at_millisecond does the same as `ulid` but takes a custom Unix millisecond timestamp via `unix_milli`.
 pub fn ulid_at_millisecond(unix_time_milli u64) string {
-	rand_1, rand_2 := os_random_u64_pair()
-	return internal_ulid(unix_time_milli, rand_1, rand_2)
+	$if @BACKEND == 'js' || @BACKEND == 'ts' {
+		return internal_ulid(unix_time_milli, js_ulid_random(), js_ulid_random())
+	} $else {
+		rand_1, rand_2 := os_random_u64_pair()
+		return internal_ulid(unix_time_milli, rand_1, rand_2)
+	}
 }
 
 // string_from_set returns a string of length `len` containing random characters sampled from the given `charset`.
