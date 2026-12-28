@@ -157,7 +157,7 @@ fn test_psiv_one_shot_functions_leave_no_key() ! {
 }
 
 // The first 8 bytes of a PSIV tag are the block counter, so a forged tag can make it overflow.
-fn test_psiv_counter_overflow_leaves_no_plaintext() ! {
+fn test_psiv_counter_overflow_leaves_no_plaintext_and_no_key() ! {
 	if skip_prealloc() {
 		return
 	}
@@ -175,6 +175,8 @@ fn test_psiv_counter_overflow_leaves_no_plaintext() ! {
 	forged << tag
 	C.key_scan_reset()
 	add_pattern(opened)
+	// the half of the one-time key that Poly1305 stores as it is
+	C.key_scan_add(&c.poly1305_key[16], part_size)
 	C.key_scan_begin()
 	if _ := c.decrypt(forged, nonce, []) {
 		assert false, 'a forged tag must not decrypt'
@@ -244,5 +246,5 @@ fn test_functions_release_their_memory() ! {
 	assert a >= 0 && a <= 6, 'psiv_encrypt: ${a} blocks left'
 	assert b >= 0 && b <= 7, 'psiv_decrypt: ${b} blocks left'
 	assert c >= 0 && c <= 6, 'psiv forged: ${c} blocks left'
-	assert d >= 0 && d <= 4, 'psiv overflow: ${d} blocks left'
+	assert d >= 0 && d <= 3, 'psiv overflow: ${d} blocks left'
 }

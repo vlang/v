@@ -175,6 +175,16 @@ pub fn (c &Chacha20Poly1305RE) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]
 	enc := ciphertext[0..ciphertext.len - c.overhead()]
 	tag := ciphertext[ciphertext.len - c.overhead()..]
 
+	// generates authenticated encrypted plaintext with associated mac
+	mut out := []u8{len: enc.len}
+	psiv_encrypt_internal(mut out, enc, c.enc_key, tag, nonce) or {
+		// a forged tag can make the counter overflow, and `out` is not authenticated
+		subtle.secure_zero(mut out)
+		unsafe { out.free() }
+		return err
+	}
+
+	// made only now, so the error return above leaves no key of it behind
 	mut po := c.new_mac(ad)!
 	defer {
 		$if !autofree {
@@ -183,15 +193,6 @@ pub fn (c &Chacha20Poly1305RE) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]
 				free(po)
 			}
 		}
-	}
-
-	// generates authenticated encrypted plaintext with associated mac
-	mut out := []u8{len: enc.len}
-	psiv_encrypt_internal(mut out, enc, c.enc_key, tag, nonce) or {
-		// a forged tag can make the counter overflow, and `out` is not authenticated
-		subtle.secure_zero(mut out)
-		unsafe { out.free() }
-		return err
 	}
 
 	mut mac := []u8{len: tag_size}

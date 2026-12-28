@@ -685,3 +685,17 @@ fn main() {
 		}
 	}
 }
+
+// Some of the code runs only with `-autofree`, and no other test run uses that flag.
+fn test_key_wipe_tests_pass_with_autofree() {
+	$if autofree {
+		return
+	}
+	dir := os.join_path(@VEXEROOT, 'vlib', 'x', 'crypto')
+	mut args := [@VEXE, '-autofree', 'test']
+	for name in ['chacha20', 'poly1305', 'chacha20poly1305'] {
+		args << os.join_path(dir, name, 'key_wipe_test.c.v')
+	}
+	res := os.exec(args)
+	assert res.exit_code == 0, res.output
+}
