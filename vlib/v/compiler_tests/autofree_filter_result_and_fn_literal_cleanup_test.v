@@ -4,19 +4,6 @@ import v.tempname
 
 const autofree_modes = [['-no-parallel'], []string{}]
 
-fn run_autofree_modes(source string, flags []string, args ...string) []os.Result {
-	return parallel.amap(autofree_modes, fn [source, flags, args] (mode []string) os.Result {
-		name := if mode.len > 0 { 'serial' } else { 'parallel' }
-		output := os.join_path(os.dir(source), name + $if windows { '.exe' } $else { '' })
-		// The cleanup cases share a build per mode but need separate free traces.
-		if args.len > 0 && os.is_file(output) {
-			return os.exec([output, ...args])
-		}
-		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			...flags, ...mode, '-o', output, 'run', source, ...args])
-	}, workers: 2)
-}
-
 const autofree_filter_result_source = r"fn plain(keys []int) int {
  nums := keys.filter(it < 100)
  return nums.len
@@ -146,13 +133,7 @@ fn test_autofree_releases_filter_results_and_preserves_sources() {
 	}
 }
 
-fn test_autofree_filter_clones_owned_elements_and_rejects_missing_clone() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_filter_elements_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, '@[has_globals]
-module main
+const autofree_filter_elements_source = '
 __global clones int
 __global frees int
 struct Tracked { id int data []int }
@@ -169,7 +150,7 @@ fn filtered(values []Tracked) {
  assert selected[0].data[0] == 11
  assert selected[1].data[0] == 22
 }
-fn main() {
+fn check_filter_elements() {
  values := [Tracked{1, [11]}, Tracked{2, [22]}, Tracked{3, [33]}]
  filtered(values)
  assert unsafe { clones } == 2
@@ -178,11 +159,17 @@ fn main() {
  assert values[1].data[0] == 22
  assert values[2].data[0] == 33
 }
-')!
-	for i, out in run_autofree_modes(source, []string{}) {
+'
+
+fn test_autofree_filter_clones_owned_elements_and_rejects_missing_clone() {
+	for i, out in run_autofree_cleanup_case('elements')! {
 		mode := autofree_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
+	root := os.join_path(os.vtmp_dir(), 'autofree_filter_elements_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'interface Resource {
  data []int
 }
@@ -206,15 +193,24 @@ fn testsuite_end() {
 	os.rmdir_all(autofree_cleanup_root) or {}
 }
 
-fn run_autofree_cleanup_case(name string) ![]os.Result {
+fn run_autofree_cleanup_case(case_name string) ![]os.Result {
 	source := os.join_path(autofree_cleanup_root, 'main.v')
 	if !os.is_file(source) {
 		os.mkdir_all(autofree_cleanup_root)!
 		cases := autofree_fn_literal_cleanup_source + autofree_array_append_branch_source +
-			autofree_filter_result_source
+			autofree_filter_result_source + autofree_filter_elements_source
 		os.write_file(source, cases)!
 	}
-	return run_autofree_modes(source, ['-no-memory-limit', '-d', 'trace_free'], name)
+	// Share a build per mode, but keep free traces and clone counters process-local.
+	return parallel.amap(autofree_modes, fn [source, case_name] (mode []string) os.Result {
+		name := if mode.len > 0 { 'serial' } else { 'parallel' }
+		output := os.join_path(autofree_cleanup_root, name + $if windows { '.exe' } $else { '' })
+		if os.is_file(output) {
+			return os.exec([output, case_name])
+		}
+		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+			'-no-memory-limit', '-d', 'trace_free', ...mode, '-o', output, 'run', source, case_name])
+	}, workers: 2)
 }
 
 const autofree_array_append_branch_source = '
@@ -600,6 +596,7 @@ fn check_paths() {
 fn main() {
  match arguments()[1] {
   'filter' { check_filter_results() }
+  'elements' { check_filter_elements() }
   'append' { check_append_branches() }
   'literal' {
    check_original()
