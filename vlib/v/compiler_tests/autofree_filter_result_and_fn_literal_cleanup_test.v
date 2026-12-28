@@ -1,14 +1,19 @@
 import arrays.parallel
 import os
+import v.tempname
 
 const autofree_modes = [['-no-parallel'], []string{}]
 
-fn run_autofree_modes(source string, flags []string) []os.Result {
-	return parallel.amap(autofree_modes, fn [source, flags] (mode []string) os.Result {
+fn run_autofree_modes(source string, flags []string, args ...string) []os.Result {
+	return parallel.amap(autofree_modes, fn [source, flags, args] (mode []string) os.Result {
 		name := if mode.len > 0 { 'serial' } else { 'parallel' }
-		output := os.join_path(os.dir(source), name)
+		output := os.join_path(os.dir(source), name + $if windows { '.exe' } $else { '' })
+		// The cleanup cases share a build per mode but need separate free traces.
+		if args.len > 0 && os.is_file(output) {
+			return os.exec([output, ...args])
+		}
 		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			...flags, ...mode, '-o', output, 'run', source])
+			...flags, ...mode, '-o', output, 'run', source, ...args])
 	}, workers: 2)
 }
 
@@ -200,10 +205,22 @@ fn main() {
 	assert bad.output.contains('has no `clone()` method'), bad.output
 }
 
-const autofree_array_append_branch_source = 'fn make(n int) []string {
-	return ["a".repeat(n), "b".repeat(n)]
+const autofree_cleanup_root = os.join_path(os.vtmp_dir(), 'autofree_cleanup_cases_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(autofree_cleanup_root) or {}
 }
 
+fn run_autofree_cleanup_case(name string) ![]os.Result {
+	source := os.join_path(autofree_cleanup_root, 'main.v')
+	if !os.is_file(source) {
+		os.mkdir_all(autofree_cleanup_root)!
+		os.write_file(source, autofree_fn_literal_cleanup_source + autofree_array_append_branch_source)!
+	}
+	return run_autofree_modes(source, ['-no-memory-limit', '-d', 'trace_free'], name)
+}
+
+const autofree_array_append_branch_source = '
 fn check_if() {
 	mut values := []string{cap: 6}
 	eprintln("BEGIN if")
@@ -356,7 +373,7 @@ fn check_mixed_borrowed(flag bool) {
 	assert values == [1, 2, 3, 4]
 }
 
-fn main() {
+fn check_append_branches() {
 	check_if()
 	check_else_if()
 	check_match()
@@ -369,12 +386,7 @@ fn main() {
 '
 
 fn test_autofree_releases_array_buffers_from_append_branches() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_array_append_branch_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_array_append_branch_source)!
-	for i, out in run_autofree_modes(source, ['-no-memory-limit', '-d', 'trace_free']) {
+	for i, out in run_autofree_cleanup_case('append')! {
 		mode := autofree_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		// Capacity is reserved before each region, so each append frees exactly the
@@ -589,18 +601,19 @@ fn check_paths() {
 }
 
 fn main() {
- check_original()
- check_paths()
+ match arguments()[1] {
+  'append' { check_append_branches() }
+  'literal' {
+   check_original()
+   check_paths()
+  }
+  else { panic('unknown cleanup case') }
+ }
 }
 "
 
 fn test_autofree_preserves_literal_cleanup_identity() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_fn_literal_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_fn_literal_cleanup_source)!
-	for i, out in run_autofree_modes(source, ['-no-memory-limit', '-d', 'trace_free']) {
+	for i, out in run_autofree_cleanup_case('literal')! {
 		mode := autofree_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
