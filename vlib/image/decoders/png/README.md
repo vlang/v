@@ -8,6 +8,7 @@ Indexed images can have a palette with just one color.
   animated PNGs. A zero frame delay denominator defaults to 100 (hundredths of a second).
 - `decode_color_corrected(data, target_gamma)` applies gamma correction for a
   target display gamma.
+  Chromaticity coordinates in `cHRM` may sum to exactly 1 (zero z component).
 
 ```v
 import image.decoders.png
