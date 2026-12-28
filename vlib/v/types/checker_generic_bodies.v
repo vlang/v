@@ -183,6 +183,9 @@ fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx 
 		}
 		if is_visibility_error(err.msg)
 			|| is_generic_return_arity_error(err)
+			|| (err.kind == .unknown_type && tc.valid_node_id(err.node)
+				&& tc.a.node(err.node).kind == .comptime_if
+				&& comptime_cond_has_type_test(tc.a.node(err.node).value))
 			|| (is_concrete_return_error(err) && !type_id_names_any(node.typ, params)
 				&& tc.operand_is_plain(err.node)
 				&& !tc.value_is_type_tested(err.node, fn_idx)
