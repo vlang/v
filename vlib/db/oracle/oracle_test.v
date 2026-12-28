@@ -191,3 +191,8 @@ fn test_create_statements_keep_quoted_semicolons() {
 		'CREATE TABLE "notes" ("id" NUMBER DEFAULT "notes_id_SEQ".NEXTVAL NOT NULL, "a;b" VARCHAR2(4000) NOT NULL, PRIMARY KEY("id"))',
 	]
 }
+
+fn test_primitive_from_text_preserves_64_bit_integers() {
+	assert primitive_from_text('18446744073709551615', typeof[u64]().idx) == orm.Primitive(max_u64)
+	assert primitive_from_text('-42', typeof[i64]().idx) == orm.Primitive(i64(-42))
+}

@@ -331,7 +331,10 @@ fn primitive_from_text(s string, typ int) orm.Primitive {
 	if typ in orm.nums {
 		return orm.Primitive(s.int())
 	}
-	if typ in orm.num64 {
+	if typ == typeof[u64]().idx {
+		return orm.Primitive(s.u64())
+	}
+	if typ == typeof[i64]().idx {
 		return orm.Primitive(s.i64())
 	}
 	if typ in orm.float {

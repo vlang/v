@@ -110,7 +110,8 @@ OFFSET :2 ROWS FETCH FIRST :1 ROWS ONLY
 ```
 
 Identifiers are quoted with `"`. Types map to `NUMBER` for integers,
-`NUMBER` for floats, and `VARCHAR2(4000)` for strings. A `serial` field gets a
+`NUMBER` for floats, and `VARCHAR2(4000)` for strings. The ORM reads `u64`
+fields as unsigned integers across their full range. A `serial` field gets a
 named sequence (`<table>_<field>_SEQ`) used as the column default, and
 `last_id()` reads that sequence's `CURRVAL`.
 
