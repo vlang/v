@@ -25,15 +25,26 @@ Generate client-ready API specifications with [typed OpenAPI documents](OPENAPI.
 and `app.mount_static_fs_at(filesystem, '/assets')` mounts it under a prefix.
 `app.serve_static_fs(url, filesystem, path)` maps one URL to one file.
 
-```v
-import v.embed_file
+This example embeds the static website bundled with V. For your own site, replace
+the path with a directory relative to your V source file, such as `web/dist`.
 
-const web = $embed_dir('web/dist')
+```v
+import veb
+
+const web = $embed_dir('@VEXEROOT/examples/veb/static_website/dist')
+
+pub struct App {
+	veb.StaticHandler
+}
+
+pub struct Context {
+	veb.Context
+}
 
 fn main() {
-	mut app := App{}
-	app.handle_static_fs(web, true) or { panic(err) }
-	app.run()
+	mut app := &App{}
+	app.handle_static_fs(web, true)!
+	veb.run[App, Context](mut app, 8080)
 }
 ```
 
