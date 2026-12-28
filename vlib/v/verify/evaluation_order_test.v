@@ -221,6 +221,43 @@ fn shrink() {
 	}
 }
 
+fn test_integer_array_updates_keep_the_index_and_check_the_operand() ! {
+	config := order_config() or { return }
+	for op in ['&=', '|=', '^=', '<<=', '>>=', '>>>=', '/=', '%='] {
+		update := 'a[p.x] ${op} bump(mut p)'
+		source := order_helpers + 'fn check() {
+	mut p := P{x: 1}
+	mut a := [5, 12]
+	${update}
+	assert a[0] == 5
+}'
+		// The call changes p.x, but only its return value is unknown
+		// to the operation at the saved index.
+		expected := match op {
+			'/=' { ['division divisor is nonzero: ${update}'] }
+			'%=' { ['remainder divisor is nonzero: ${update}'] }
+			'<<=', '>>=', '>>>=' { ['shift count is within the operand width: ${update}'] }
+			else { []string{} }
+		}
+		for bits in [32, 64] {
+			program := generate_partial('integer_update.v', source, bits)!
+			assert program.skipped.len == 0, program.skipped.str()
+			goals := program.obligations.filter(it.function_name == 'check')
+			assert goals.count(it.description.starts_with('element index is in bounds:')) == 2, update
+			assert goals.count(it.description == 'assertion: assert a[0] == 5') == 1, update
+			mut failures := []string{}
+			for goal in goals {
+				result := check(goal, config)!
+				assert result.status in [.proved, .disproved], goal.description
+				if result.status == .disproved {
+					failures << goal.description
+				}
+			}
+			assert failures == expected, '${update}: ${failures}'
+		}
+	}
+}
+
 fn test_operands_that_calls_do_not_change_keep_their_values() ! {
 	config := order_config() or { return }
 	for body in [
