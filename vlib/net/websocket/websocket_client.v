@@ -116,10 +116,10 @@ pub:
 	proxy_url         string // optional proxy URL used to open the websocket TCP tunnel
 }
 
-// new_client instance a new websocket client
+// new_client creates a client and selects TLS for the case-insensitive wss scheme.
 pub fn new_client(address string, opt ClientOpt) !&Client {
 	uri := parse_uri(address)!
-	is_ssl := address.starts_with('wss')
+	is_ssl := uri.scheme == 'wss'
 	return &Client{
 		conn:              unsafe { nil }
 		is_server:         false
@@ -582,18 +582,16 @@ fn parse_uri(url string) !&Uri {
 	request_uri := u.request_uri()
 	v := request_uri.split_nth('?', 2)
 	mut port := u.port()
-	uri := u.str()
 	if port == '' {
-		port = if uri.starts_with('ws://') {
-			'80'
-		} else if uri.starts_with('wss://') {
-			'443'
-		} else {
-			u.port()
+		port = match u.scheme {
+			'ws' { '80' }
+			'wss' { '443' }
+			else { port }
 		}
 	}
 	querystring := if v.len > 1 { '?' + v[1] } else { '' }
 	return &Uri{
+		scheme:      u.scheme
 		url:         url
 		hostname:    u.hostname()
 		port:        port

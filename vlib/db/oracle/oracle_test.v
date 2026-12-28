@@ -191,3 +191,37 @@ fn test_create_statements_keep_quoted_semicolons() {
 		'CREATE TABLE "notes" ("id" NUMBER DEFAULT "notes_id_SEQ".NEXTVAL NOT NULL, "a;b" VARCHAR2(4000) NOT NULL, PRIMARY KEY("id"))',
 	]
 }
+
+fn test_serial_default_uses_sql_column_name() {
+	fields := [
+		orm.TableField{
+			name:  'id'
+			typ:   typeof[int]().idx
+			attrs: [
+				VAttribute{ name: 'primary' },
+				VAttribute{ name: 'serial' },
+				VAttribute{ name: 'sql', has_arg: true, arg: 'user_id', kind: .string },
+			]
+		},
+	]
+	statements := create_statements(orm.Table{ name: 'users' }, fields, 'users_id_SEQ')!
+	assert statements == [
+		'CREATE TABLE "users" ("user_id" NUMBER DEFAULT "users_id_SEQ".NEXTVAL NOT NULL, PRIMARY KEY("user_id"))',
+	]
+}
+
+fn test_nested_savepoint_release_does_not_send_sql() ! {
+	mut conn := Connection{ record_calls: true }
+	conn.orm_savepoint('nested')!
+	conn.orm_release_savepoint('nested')!
+	conn.orm_savepoint('nested')!
+	conn.orm_rollback_to('nested')!
+	conn.orm_release_savepoint('nested')!
+	assert conn.calls.map(it.query) == ['SAVEPOINT nested', 'SAVEPOINT nested',
+		'ROLLBACK TO SAVEPOINT nested']
+	conn.release_savepoint('bad name') or {
+		assert err.msg().contains('invalid savepoint')
+		return
+	}
+	assert false
+}

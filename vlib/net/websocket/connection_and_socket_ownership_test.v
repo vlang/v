@@ -189,6 +189,22 @@ fn test_direct_ipv6_loopback_handshake() ! {
 	assert head.starts_with('GET / HTTP/1.1\r\nHost: [::1]:${port}\r\n')
 }
 
+fn test_client_scheme_is_case_insensitive() ! {
+	for address, port in {
+		'WSS://localhost':      '443'
+		'Wss://localhost:8443': '8443'
+		'Ws://localhost':       '80'
+		'Ws://localhost:443':   '443'
+		'WSS://localhost:80':   '80'
+	} {
+		mut client := new_client(address)!
+		defer { client.dispose() }
+		assert client.uri.port == port
+		assert client.is_ssl == !address.starts_with('Ws://')
+		assert client.uri.str() == address
+	}
+}
+
 fn test_client_retries_failed_dial() ! {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	address := listener.addr()!.str()

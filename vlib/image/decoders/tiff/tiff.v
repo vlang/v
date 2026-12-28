@@ -492,7 +492,7 @@ fn (d &TiffDecoder) validate_page(page []IfdEntry) ! {
 	if !(eff_len == 1 || eff_len == spp) {
 		return error('TIFF BitsPerSample count ${bps.len} != SamplesPerPixel ${spp}')
 	}
-	first_bps := if bps.len == 0 { 8 } else { bps[0] }
+	first_bps := if bps.len == 0 { 1 } else { bps[0] }
 	for depth in bps {
 		if !supported_bit_depth(depth) {
 			return error('Unsupported TIFF BitsPerSample: ${depth}')
@@ -1040,7 +1040,7 @@ fn (mut d TiffDecoder) decode_page(page []IfdEntry) ![]int {
 	height := get_short(page, tag_image_length, 0)
 	spp := get_short(page, tag_samples_per_pixel, 1)
 	bps := get_tag(page, tag_bits_per_sample) or { []int{} }
-	bits := if bps.len == 0 { 8 } else { bps[0] }
+	bits := if bps.len == 0 { 1 } else { bps[0] }
 	photometric := get_short(page, tag_photometric, 0)
 	compression := get_short(page, tag_compression, compression_none)
 	planar := get_short(page, tag_planar_config, planar_chunky)

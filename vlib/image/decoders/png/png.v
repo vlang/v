@@ -571,7 +571,7 @@ fn (mut d PngDecoder) parse_plte(data []u8) ! {
 	if data.len % 3 != 0 {
 		return error('PLTE chunk length must be a multiple of 3')
 	}
-	if data.len < 6 || data.len > 768 {
+	if data.len < 3 || data.len > 768 {
 		return error('PLTE chunk has invalid size: ${data.len}')
 	}
 	d.palette = data.clone()
@@ -628,8 +628,8 @@ fn (mut d PngDecoder) parse_chrm(data []u8) ! {
 		if y <= 0.0 {
 			return error('cHRM y coordinate must be positive')
 		}
-		if x + y >= 1.0 {
-			return error('cHRM x + y must be less than 1')
+		if x + y > 1.0 {
+			return error('cHRM x + y must not exceed 1')
 		}
 		i += 2
 	}
@@ -1958,10 +1958,8 @@ fn (mut d PngDecoder) decode_animation(apply_cc bool, target_gamma f64) ![]commo
 		}
 		img := native_to_image(display, d.width, d.height, ms)
 		unsafe { display.free() }
-		mut delay := 0
-		if frame.delay_den != 0 {
-			delay = int(round_half_even(f64(frame.delay_num) * 1000.0 / f64(frame.delay_den)))
-		}
+		den := if frame.delay_den == 0 { 100 } else { frame.delay_den }
+		delay := int(round_half_even(f64(frame.delay_num) * 1000.0 / f64(den)))
 		out[i] = common.Frame{
 			image:    img
 			delay_ms: delay

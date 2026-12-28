@@ -20,24 +20,20 @@ struct OrderingErrorCase {
 }
 
 fn test_unordered_elements_fail_in_the_checker() {
-	// Each batch needs distinct diagnostics. Errors in less can also prevent
-	// the checker from reaching the sorted_copy specialization.
-	check_ordering_errors('sorted', [
+	// Both array cases report the same []int error, so check the direct calls by line.
+	check_ordering_errors('direct', [
 		OrderingErrorCase{'sorted_arrays', 'println([[3, 1], [0]].sorted())', 'custom sorting condition must be supplied for type `[]int`'},
 		OrderingErrorCase{'sorted_structs', 'println([Point{2}, Point{1}].sorted())', 'custom sorting condition must be supplied for type `Point`'},
-	])!
-	check_ordering_errors('sort', [
 		OrderingErrorCase{'sort_sum_types', 'mut values := [Value(1), Value(0)]\nvalues.sort()', 'custom sorting condition must be supplied for type `Value`'},
 		OrderingErrorCase{'sort_arrays', 'mut values := [[2], [1]]\nvalues.sort()', 'custom sorting condition must be supplied for type `[]int`'},
 	])!
 	check_ordering_errors('library', [
 		OrderingErrorCase{'max_arrays', 'println(arrays.max([[1, 2], [0]]) or { [0] })', 'only `==` and `!=` are defined on arrays'},
 		OrderingErrorCase{'min_sum_types', "println(arrays.min([Value(1), Value('a')]) or { Value(0) })", 'cannot use operator `<` with `Value`'},
-	])!
-	check_ordering_errors('generic_less', [
 		OrderingErrorCase{'generic_sum_types', 'println(less(Value(1), Value(2)))', 'cannot use operator `<` with `Value`'},
 		OrderingErrorCase{'generic_arrays', 'println(less([1], [2]))', 'only `==` and `!=` are defined on arrays'},
 	])!
+	// Comparison errors can prevent the checker from reaching sorted_copy.
 	check_ordering_errors('generic_sorted', [
 		OrderingErrorCase{'generic_sorted', 'println(sorted_copy([Value(1), Value(0)]))', 'custom sorting condition must be supplied for type `Value`'},
 	])!
@@ -79,8 +75,19 @@ ${calls.join('\n')}
 	for result in results {
 		assert result.exit_code != 0, '${name}: ${result.output}'
 		assert !result.output.contains('C compilation failed'), result.output
-		for c in cases {
-			assert result.output.contains(': error: ${c.expected}'), '${c.name}: ${result.output}'
+		errors := result.output.split_into_lines().filter(it.contains(': error: '))
+		for i, c in cases {
+			location := if name == 'direct' {
+				// The last line of each wrapper contains its sort or sorted call.
+				line := source.all_before(functions[i]).count('\n') + c.body.count('\n') + 1
+				'main.v:${line}:'
+			} else if c.body.contains('arrays.') {
+				// The library and local comparisons produce identical messages.
+				'arrays.v:'
+			} else {
+				'main.v:'
+			}
+			assert errors.any(it.contains(location) && it.ends_with(': error: ${c.expected}')), '${c.name}: ${result.output}'
 		}
 	}
 }

@@ -99,6 +99,8 @@ fn main() {
 Transactions are available through both the explicit methods
 (`begin`, `commit`, `rollback`, `savepoint`, `rollback_to`,
 `release_savepoint`) and the ORM transaction helpers.
+Oracle keeps savepoints until the transaction ends or the name is reused.
+`release_savepoint` checks the name and connection without sending SQL.
 
 ## SQL generation
 
@@ -112,7 +114,8 @@ OFFSET :2 ROWS FETCH FIRST :1 ROWS ONLY
 Identifiers are quoted with `"`. Types map to `NUMBER` for integers,
 `NUMBER` for floats, and `VARCHAR2(4000)` for strings. A `serial` field gets a
 named sequence (`<table>_<field>_SEQ`) used as the column default, and
-`last_id()` reads that sequence's `CURRVAL`.
+`last_id()` reads that sequence's `CURRVAL`. For `id int @[primary; serial; sql: 'user_id']`,
+the default applies to the `user_id` column and the sequence name still uses `id`.
 
 ## Limitations
 

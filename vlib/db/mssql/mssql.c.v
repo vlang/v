@@ -216,7 +216,7 @@ fn (mut conn Connection) exec_with_pagination(q string, params []?string, pagina
 	capture_id := is_insert_stmt(q)
 	batch_q := if capture_id { insert_batch_query(q) } else { q }
 
-	if params.len > 0 {
+	has_result := if params.len > 0 {
 		hstmt.prepare(batch_q)!
 		// Preallocate the indicator storage before binding: ODBC retains each
 		// indicator address until SQLExecute, so the array must not move while
@@ -228,6 +228,12 @@ fn (mut conn Connection) exec_with_pagination(q string, params []?string, pagina
 		hstmt.execute()!
 	} else {
 		hstmt.exec(batch_q)!
+	}
+	if !has_result {
+		if capture_id {
+			conn.last_insert_id = 0
+		}
+		return Result{}
 	}
 
 	affected := hstmt.retrieve_affected_rows()!

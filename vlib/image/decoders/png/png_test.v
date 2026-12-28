@@ -11,6 +11,7 @@
 module png
 
 import os
+import encoding.binary
 import hash.crc32
 
 fn golden_path(name string, ext string) string {
@@ -222,6 +223,21 @@ fn test_cc_gamma_gray() ! { check_color_corrected('real_gamma_1_0_gray_8')! }
 
 fn test_cc_gamma_rgb() ! { check_color_corrected('real_gamma_2_2_rgb_8')! }
 
+fn test_chrm_primary_on_boundary() ! {
+	mut data := read_golden('real_wide_gamut_rgb_8_cc', 'png')!
+	tag := data.bytestr().index('cHRM') or { return error('missing cHRM') }
+	mut coords := data[tag + 4..tag + 36].clone()
+	// A red primary with z = 0 is valid.
+	binary.big_endian_put_u32(mut coords[8..], 73470)
+	binary.big_endian_put_u32(mut coords[12..], 26530)
+	copy(mut data[tag - 4..tag + 40], make_chunk('cHRM', coords))
+	decode(data)!
+	decode_color_corrected(data, 2.2)!
+	binary.big_endian_put_u32(mut coords[12..], 26531)
+	copy(mut data[tag - 4..tag + 40], make_chunk('cHRM', coords))
+	expect_fail('negative z', data)!
+}
+
 fn test_cc_wide_gamut() ! { check_color_corrected('real_wide_gamut_rgb_8')! }
 
 fn test_cc_apng_gamma() ! { check_color_corrected('apng_gamma_over_rgba_8')! }
@@ -280,6 +296,17 @@ fn ihdr_payload(w int, h int, bd int, ct int, interlace int) []u8 {
 fn expect_fail(name string, data []u8) ! {
 	got := decode(data) or { return }
 	return error('${name}: expected decode to fail, but it succeeded (${got.width}x${got.height})')
+}
+
+fn test_single_entry_palette() ! {
+	mut data := png_sig()
+	data << make_chunk('IHDR', ihdr_payload(1, 1, 1, 3, 0))
+	data << make_chunk('PLTE', [u8(255), 0, 0])
+	// A zlib stream containing filter byte 0 and palette index 0.
+	data << make_chunk('IDAT', [u8(0x78), 0x9c, 0x63, 0x60, 0, 0, 0, 2, 0, 1])
+	data << make_chunk('IEND', []u8{})
+	img := decode(data)!
+	assert img.rgba == [u8(255), 0, 0, 255]
 }
 
 fn test_malformed_bad_signature() ! {
@@ -356,4 +383,18 @@ fn test_malformed_dimensions_do_not_overflow_decode_buffers() ! {
 		return
 	}
 	assert false, 'oversized dimensions must return a decode error'
+}
+
+fn test_apng_zero_delay_denominator() ! {
+	mut data := read_golden('apng_two_frames_rgba_8', 'png')!
+	tag := data.bytestr().index('fcTL') or { return error('missing fcTL') }
+	start := tag + 4
+	mut control := data[start..start + 26].clone()
+	// Keep the first frame's numerator of 10 and set its denominator to zero.
+	control[22] = 0
+	control[23] = 0
+	copy(mut data[start - 8..start + 30], make_chunk('fcTL', control))
+	anim := decode_animation(data)!
+	assert anim.frames[0].delay_ms == 100
+	assert anim.frames[1].delay_ms == 200
 }
