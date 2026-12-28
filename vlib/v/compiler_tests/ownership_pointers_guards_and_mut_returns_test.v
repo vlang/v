@@ -673,26 +673,26 @@ fn interface_pointer_args_compiler(work_dir string) string {
 
 fn test_interface_pointer_arguments_preserve_value_and_storage_types() {
 	work_dir := os.join_path(os.temp_dir(), 'v_interface_pointer_args_${os.getpid()}')
-	os.mkdir_all(work_dir) or { panic(err) }
+	os.mkdir_all(work_dir)!
 	defer {
 		os.rmdir_all(work_dir) or {}
 	}
 	v_bin := interface_pointer_args_compiler(work_dir)
 
 	// #28734: a value cast passed to &Iface must not gain an extra address-of.
-	interface_pointer_args_run(v_bin, work_dir, 'value_cast', "interface Widget {
+	os.write_file(os.join_path(work_dir, 'value_cast.v'), "interface ValueWidget {
 	x int
 }
 
-struct Label {
+struct ValueLabel {
 	x int
 }
 
-fn addr(w &Widget) voidptr {
+fn addr(w &ValueWidget) voidptr {
 	return voidptr(w)
 }
 
-fn read_x(w &Widget) int {
+fn read_x(w &ValueWidget) int {
 	return w.x
 }
 
@@ -701,28 +701,28 @@ mut:
 	calls int
 }
 
-fn make_label(mut counter Counter) &Label {
+fn make_label(mut counter Counter) &ValueLabel {
 	counter.calls++
-	return &Label{ x: 42 }
+	return &ValueLabel{ x: 42 }
 }
 
-fn main() {
-	probe := &Label{ x: 42 }
-	assert addr(Widget(probe)) != unsafe { nil }
-	assert read_x(Widget(probe)) == 42
-	assert read_x(&Widget(probe)) == 42
+fn check_value_cast() {
+	probe := &ValueLabel{ x: 42 }
+	assert addr(ValueWidget(probe)) != unsafe { nil }
+	assert read_x(ValueWidget(probe)) == 42
+	assert read_x(&ValueWidget(probe)) == 42
 	assert read_x(probe) == 42
-	value := Widget(probe)
+	value := ValueWidget(probe)
 	assert read_x(value) == 42
 	mut counter := Counter{}
-	assert read_x(Widget(make_label(mut counter))) == 42
+	assert read_x(ValueWidget(make_label(mut counter))) == 42
 	assert counter.calls == 1
 	println('ok')
 }
-")
+")!
 
 	// #28733: the loop binding has &&Widget storage, but reads as &Widget.
-	interface_pointer_args_run(v_bin, work_dir, 'mutable_pointer_loop', "interface Widget {
+	os.write_file(os.join_path(work_dir, 'mutable_pointer_loop.v'), "interface Widget {
 mut:
 	draw()
 }
@@ -753,7 +753,7 @@ fn forward(mut w &Widget, n int) {
 	resize(mut w, n)
 }
 
-fn main() {
+fn check_mutable_pointer_loop() {
 	mut widgets := []&Widget{}
 	mut first := &Label{}
 	mut second := &Label{}
@@ -770,11 +770,11 @@ fn main() {
 	assert second.size == 5
 	println('ok')
 }
-")
+")!
 
 	// Keep module-qualified interface types and struct-field array iteration covered.
-	module_dir := os.join_path(work_dir, 'qualified', 'widgets')
-	os.mkdir_all(module_dir) or { panic(err) }
+	module_dir := os.join_path(work_dir, 'widgets')
+	os.mkdir_all(module_dir)!
 	os.write_file(os.join_path(module_dir, 'widgets.v'), 'module widgets
 
 pub interface Widget {
@@ -818,14 +818,13 @@ pub fn (mut window Window) arrange(n int) {
 		resize(mut child, n)
 	}
 }
-') or {
-		panic(err)
-	}
-	interface_pointer_args_run(v_bin, work_dir, 'qualified', "module main
+')!
+	os.write_file(os.join_path(work_dir, 'v.mod'), "Module { name: 'interface_pointer_arguments' }\n")!
+	os.write_file(os.join_path(work_dir, 'main.v'), "module main
 
 import widgets
 
-fn main() {
+fn check_qualified() {
 	mut label := &widgets.Label{}
 	mut window := widgets.Window{}
 	window.children << label
@@ -840,26 +839,27 @@ fn main() {
 	assert widgets.addr(widgets.Widget(label)) != unsafe { nil }
 	println('ok')
 }
-")
-}
 
-fn interface_pointer_args_run(v_bin string, work_dir string, name string, source string) {
-	project := os.join_path(work_dir, name)
-	os.mkdir_all(project) or { panic(err) }
-	os.write_file(os.join_path(project, 'v.mod'), "Module { name: 'interface_pointer_arguments' }\n") or {
-		panic(err)
+fn main() {
+	match arguments()[1] {
+		'value_cast' { check_value_cast() }
+		'mutable_pointer_loop' { check_mutable_pointer_loop() }
+		'qualified' { check_qualified() }
+		else { panic('unknown fixture') }
 	}
-	main_file := os.join_path(project, 'main.v')
-	os.write_file(main_file, source) or { panic(err) }
-	output := os.join_path(project, 'program')
+}
+")!
+	output := os.join_path(work_dir, 'program')
 	compile := cmdexec.run_in_merged_with_env(v_bin, ['-ownership', '-d', 'ownership', '-nocache',
-		'-no-parallel', '-o', output, main_file], '', {
+		'-no-parallel', '-o', output, work_dir], '', {
 		'VFLAGS': ''
 	})
-	assert compile.exit_code == 0, '${name}: ${compile.output}'
-	run := os.exec([output])
-	assert run.exit_code == 0, '${name}: ${run.output}'
-	assert run.output.trim_space() == 'ok', '${name}: ${run.output}'
+	assert compile.exit_code == 0, compile.output
+	for name in ['value_cast', 'mutable_pointer_loop', 'qualified'] {
+		run := os.exec([output, name])
+		assert run.exit_code == 0, '${name}: ${run.output}'
+		assert run.output.trim_space() == 'ok', '${name}: ${run.output}'
+	}
 }
 
 fn test_borrowed_string_iteration_and_mut_interface_pointer_field_call() {
