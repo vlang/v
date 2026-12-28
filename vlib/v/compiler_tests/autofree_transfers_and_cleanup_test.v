@@ -692,7 +692,7 @@ fn reversed(n int) ?(string, Entry) {
 	return (e.cat), e
 }
 
-fn guards() {
+fn struct_guards() {
 	if c, e := reversed(2) {
 		assert c == 'yy' && e.name == 'xx'
 	}
@@ -731,10 +731,10 @@ fn escaping() []string {
 	return out
 }
 
-fn main() {
+fn check_struct_guards() {
 	C.big_heap_start()
 	for _ in 0 .. 3 {
-		guards()
+		struct_guards()
 		assert value_guard() == 2
 	}
 	assert_no_allocations('struct guards')
@@ -763,7 +763,7 @@ fn borrowed(s string) ?(string, string) {
 	return s, 'b'.repeat(2)
 }
 
-fn guards() {
+fn summary_guards() {
 	if s, a := pair(7) {
 		assert s.len == 7
 		assert a.len == 7
@@ -791,43 +791,50 @@ fn guards() {
 	assert src == 'kkk'
 }
 
-fn main() {
+fn check_summary_guards() {
 	C.big_heap_start()
 	for _ in 0 .. 3 {
-		guards()
+		summary_guards()
 	}
 	assert_no_allocations('summary guards')
 }
 "
 
-fn run_autofree_heap_source(name string, source_text string, modes [][]string) {
-	root := os.join_path(os.vtmp_dir(), 'autofree_if_guard_multi_return_${name}_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
+// Both cases use the serial build. Only the struct case runs in parallel mode.
+fn run_autofree_guard_case(name string, modes [][]string) ! {
+	root := os.join_path(autofree_transfer_root, 'guards')
 	source := os.join_path(root, 'main.c.v')
-	os.write_file(source, autofree_if_guard_multi_return_header + source_text) or { panic(err) }
+	if !os.is_file(source) {
+		os.mkdir_all(root)!
+		cases := autofree_if_guard_multi_return_header + autofree_if_guard_multi_return_struct_source +
+			autofree_if_guard_multi_return_summary_source
+		os.write_file(source, cases + '
+fn main() {
+	match arguments()[1] {
+		"struct" { check_struct_guards() }
+		"summary" { check_summary_guards() }
+		else { panic("unknown guard case") }
+	}
+}
+')!
+	}
 	compiler := os.getenv('VTEST_CC')
 	compiler_flags := if compiler == '' { []string{} } else { ['-cc', compiler] }
 	cflags := os.getenv('VTEST_CFLAGS')
 	cflags_args := if cflags == '' { []string{} } else { ['-cflags', cflags] }
 	for i, out in run_autofree_modes(root, source, modes, ['-no-memory-limit', '-d', 'track_heap',
-		...compiler_flags, ...cflags_args]) {
+		...compiler_flags, ...cflags_args], name) {
 		mode := modes[i]
 		assert out.exit_code == 0, '${name} ${mode}: ${out.output}'
 	}
 }
 
 fn test_autofree_releases_if_guard_struct_slots() {
-	run_autofree_heap_source('struct', autofree_if_guard_multi_return_struct_source, [
-		['-no-parallel'],
-		[]string{},
-	])
+	run_autofree_guard_case('struct', [['-no-parallel'], []string{}])!
 }
 
 fn test_autofree_releases_if_guard_slots_owned_by_return_summaries() {
-	run_autofree_heap_source('summary', autofree_if_guard_multi_return_summary_source, [
-		['-no-parallel'],
-	])
+	run_autofree_guard_case('summary', [['-no-parallel']])!
 }
 
 const autofree_owned_aggregate_source = r"struct Box {
