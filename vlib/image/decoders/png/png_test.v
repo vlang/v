@@ -357,3 +357,17 @@ fn test_malformed_dimensions_do_not_overflow_decode_buffers() ! {
 	}
 	assert false, 'oversized dimensions must return a decode error'
 }
+
+fn test_apng_zero_delay_denominator() ! {
+	mut data := read_golden('apng_two_frames_rgba_8', 'png')!
+	tag := data.bytestr().index('fcTL') or { return error('missing fcTL') }
+	start := tag + 4
+	mut control := data[start..start + 26].clone()
+	// Keep the first frame's numerator of 10 and set its denominator to zero.
+	control[22] = 0
+	control[23] = 0
+	copy(mut data[start - 8..start + 30], make_chunk('fcTL', control))
+	anim := decode_animation(data)!
+	assert anim.frames[0].delay_ms == 100
+	assert anim.frames[1].delay_ms == 200
+}
