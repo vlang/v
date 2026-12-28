@@ -148,6 +148,8 @@ A default list of plain struct literals preserves the known length of a
 sibling array initializer. Calls inside the literals or their field defaults
 can still change shared data. Built-in `first()` and
 `last()` on an array field check that its current length is positive.
+Passing a scalar result by value, as in `println(page.ids.first())`,
+preserves the known length for later reads, including on nested fields.
 An override on another array element type or on an alias of the array
 leaves these checks in place.
 For dynamic array fields, including nested fields, built-in copies use

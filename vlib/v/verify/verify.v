@@ -767,12 +767,12 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 	if callee.kind != .ident || callee.value in state.bindings || !g.is_function_name(callee) {
 		return
 	}
-	// Restrict this to simple arguments. A nested call or a method receiver
-	// could expose a field, even when the outer function takes a scalar.
+	// Restrict this to simple arguments and built-in scalar reads. A
+	// user-defined method could expose a field even when it returns a scalar.
 	args := g.a.children_of(call)[1..]
 	for i, id in args {
 		arg := g.a.node(id)
-		if arg.kind in [.selector, .index] && g.copies_array_field_scalar(callee.value, args, i, state) {
+		if arg.kind in [.selector, .index, .call] && g.copies_array_field_scalar(callee.value, args, i, state) {
 			continue
 		}
 		if arg.kind !in [.ident, .int_literal, .float_literal, .bool_literal, .char_literal,
@@ -840,12 +840,6 @@ fn (g &Generator) is_plain_array_index(id flat.NodeId, state State) bool {
 fn (g &Generator) copies_array_field_scalar(target string, args []flat.NodeId, index int, state State) bool {
 	arg := g.a.node(args[index])
 	if arg.is_mut { return false }
-	if arg.kind == .index {
-		if arg.value != '' || arg.op != .none || arg.children_count != 2 { return false }
-		if !g.is_plain_array_index(g.a.child(arg, 1), state) { return false }
-	} else if arg.value != 'len' || arg.children_count != 1 {
-		return false
-	}
 	signature := g.signatures[target] or { return false }
 	if signature.ambiguous || signature.parameters.len != args.len || target in g.override_groups
 		|| g.conditional_functions[target] {
@@ -853,18 +847,27 @@ fn (g &Generator) copies_array_field_scalar(target string, args []flat.NodeId, i
 	}
 	parameter := signature.parameters[index]
 	if parameter.is_mut { return false }
-	field := g.a.child(arg, 0)
-	if !g.tracks_array_field(field, state) { return false }
-	mut scalar_type := 'int'
-	if arg.kind == .index {
-		owner := g.opaque_operand(field, state) or { return false }
-		text := container_text(owner.type_name)
-		if !text.starts_with('[]') || text[2..] !in snapshot_element_names { return false }
-		scalar_type = text[2..]
-	}
+	scalar_type := g.array_field_scalar_type(arg, state) or { return false }
 	// The built-in print functions convert a copied scalar to a string.
 	return parameter.typ == scalar_type || (signature.module_name == 'builtin'
 		&& parameter.typ == 'string' && target in ['print', 'println', 'eprint', 'eprintln'])
+}
+
+fn (g &Generator) array_field_scalar_type(arg &flat.Node, state State) ?string {
+	if arg.kind == .call { return g.scalar_field_endpoint_type(arg, state) }
+	if arg.kind == .index {
+		if arg.value != '' || arg.op != .none || arg.children_count != 2 { return none }
+		if !g.is_plain_array_index(g.a.child(arg, 1), state) { return none }
+	} else if arg.value != 'len' || arg.children_count != 1 {
+		return none
+	}
+	field := g.a.child(arg, 0)
+	if !g.tracks_array_field(field, state) { return none }
+	if arg.kind == .selector { return 'int' }
+	owner := g.opaque_operand(field, state) or { return none }
+	text := container_text(owner.type_name)
+	if !text.starts_with('[]') || text[2..] !in snapshot_element_names { return none }
+	return text[2..]
 }
 
 // Check every occurrence, including a second argument that may be mutable.
