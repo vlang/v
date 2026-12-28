@@ -50,7 +50,8 @@ The names follow a few rules, so a reader can predict them:
   `color_red`. A V keyword gets a trailing `_`, as `type_`. Message fields named
   `encode` or `encode_with` also get this suffix to avoid generated methods.
 - Each gRPC path uses the package that declares its service. Service interfaces
-  must have distinct V names from messages, enums and other services.
+  must have distinct V names from messages, enums and other services, and the
+  snake_case path constants of services and rpcs must be distinct too.
 - A one-letter capital name is refused, because V reserves those for generic
   template types.
 
