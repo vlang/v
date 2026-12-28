@@ -658,6 +658,8 @@ fn main() {
 }
 '
 
+const named_generic_cast_check = imported_stats_named_cast_fixture.replace_once('fn main()', 'fn check_named_generic_type_cast()')
+
 const alias_call_returns_fixture = 'import time
 
 type Span = i64
@@ -678,16 +680,23 @@ fn total[T](value T) f64 {
  return span.seconds() + copied.seconds() + optional.seconds() + result.seconds()
 }
 
-fn main() {
+fn check_generic_alias_call_returns() {
  assert total(1) == 18
  assert total(true) == 18
 }
 '
 
-fn check_and_run_generic_fixture(compiler string, dir string, input string, ownership []string) {
+struct GenericFixtureBuild {
+	commands [][]string
+	results  []os.Result
+	outputs  []string
+}
+
+fn build_generic_fixture(compiler string, input string, ownership []string) GenericFixtureBuild {
+	dir := if os.is_dir(input) { input } else { os.dir(input) }
 	mut commands := [][]string{}
 	mut outputs := []string{}
-	for mode in [['-no-parallel'], []string{}] {
+	for mode in ownership_check_modes {
 		flags := ['-no-memory-limit', '-nocache', '-gc', 'none', ...ownership, ...mode]
 		output := os.join_path(dir, 'program_${mode.len}')
 		outputs << output
@@ -697,29 +706,56 @@ fn check_and_run_generic_fixture(compiler string, dir string, input string, owne
 	results := parallel.amap(commands, fn (args []string) os.Result {
 		return os.exec(args)
 	}, workers: 4)
-	for i, result in results {
-		assert result.exit_code == 0, '${commands[i]}: ${result.output}'
-	}
-	for output in outputs {
-		run := os.exec([output])
-		assert run.exit_code == 0, '${output}: ${run.output}'
+	return GenericFixtureBuild{
+		commands: commands
+		results:  results
+		outputs:  outputs
 	}
 }
 
+fn (build GenericFixtureBuild) run(args ...string) {
+	for i, result in build.results {
+		assert result.exit_code == 0, '${build.commands[i]}: ${result.output}'
+	}
+	for output in build.outputs {
+		run := os.exec([output, ...args])
+		assert run.exit_code == 0, '${output} ${args}: ${run.output}'
+	}
+}
+
+const regular_generic_source = alias_call_returns_fixture + '\n' + named_generic_cast_check + "
+fn main() {
+	match arguments()[1] {
+		'alias' { check_generic_alias_call_returns() }
+		'cast' { check_named_generic_type_cast() }
+		else { panic('unknown generic fixture') }
+	}
+}
+"
+
+const regular_generic_dir = os.join_path(os.vtmp_dir(), 'regular_generic_returns_${os.getpid()}')
+
+const regular_generic_build = sync.new_once_lock[GenericFixtureBuild]()
+
+fn build_regular_generic_fixture() GenericFixtureBuild {
+	os.mkdir_all(regular_generic_dir) or { panic(err) }
+	source := os.join_path(regular_generic_dir, 'main.v')
+	os.write_file(source, regular_generic_source) or { panic(err) }
+	return build_generic_fixture(@VEXE, source, []string{})
+}
+
+fn testsuite_end() {
+	os.rmdir_all(regular_generic_dir) or {}
+}
+
 fn test_generic_call_returns_keep_borrowed_and_nominal_types() {
-	root := os.join_path(os.vtmp_dir(), 'generic_call_returns_${os.getpid()}')
-	defer { os.rmdir_all(root) or {} }
-	for ownership in [[]string{}, ['-ownership']] {
-		dir := os.join_path(root, if ownership.len > 0 { 'ownership' } else { 'regular' })
-		os.mkdir_all(dir)!
-		source := os.join_path(dir, 'main.v')
-		mut input := source
-		mut compiler := @VEXE
-		if ownership.len > 0 {
-			compiler = imported_stats_fixture_vexe()
-			input = dir
-			write_imported_stats_fixture(dir, 'implements IClone')
-			os.write_file(source, 'import model
+	mut regular := regular_generic_build
+	regular.get_or_init(build_regular_generic_fixture).run('alias')
+
+	dir := os.join_path(os.vtmp_dir(), 'generic_call_returns_${os.getpid()}')
+	defer { os.rmdir_all(dir) or {} }
+	write_imported_stats_fixture(dir, 'implements IClone')
+	os.write_file(os.join_path(dir, 'main.v'), 'import model
 
 struct Stats {
  unrelated bool
@@ -743,13 +779,9 @@ fn main() {
  check_generic_alias_call_returns()
 }
 
-' + imported_stats_named_cast_fixture.replace_once('fn main()', 'fn check_named_generic_type_cast()'))!
-			os.write_file(os.join_path(dir, 'alias_returns.v'), alias_call_returns_fixture.replace_once('fn main()', 'fn check_generic_alias_call_returns()'))!
-		} else {
-			os.write_file(source, alias_call_returns_fixture)!
-		}
-		check_and_run_generic_fixture(compiler, dir, input, ownership)
-	}
+' + named_generic_cast_check)!
+	os.write_file(os.join_path(dir, 'alias_returns.v'), alias_call_returns_fixture)!
+	build_generic_fixture(imported_stats_fixture_vexe(), dir, ['-ownership']).run()
 }
 
 fn test_imported_generic_borrowed_return_rejects_missing_method_and_clone() {
@@ -781,12 +813,17 @@ fn check_missing_method() { owner := marked_model.new_sink(7); _ = invalid_missi
 }
 
 fn test_named_generic_type_cast_retains_cast_behavior() {
+	if regular := regular_generic_build.get() {
+		regular.run('cast')
+		return
+	}
+	// When selected alone, the cast needs neither the alias fixture nor its time import.
 	root := os.join_path(os.vtmp_dir(), 'named_generic_cast_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, imported_stats_named_cast_fixture)!
-	check_and_run_generic_fixture(@VEXE, root, source, []string{})
+	build_generic_fixture(@VEXE, source, []string{}).run()
 }
 
 struct BorrowedViewCase {
