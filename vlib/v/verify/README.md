@@ -131,6 +131,8 @@ A local struct literal can preserve an array initializer's length for
 each field path, including nested literals. Immutable locals can keep
 those lengths across calls that receive the struct by value. A write or
 an escaped address can invalidate them. Shared elements remain opaque.
+A direct initializer such as `Page{ids: book.page.ids}` copies the length
+of the source field at that point. The two arrays can share elements.
 A mutable local can keep those lengths across a direct function call
 when its address has stayed local and the call omits the struct or takes
 it by value. Arguments can include variables, scalar literals and array
