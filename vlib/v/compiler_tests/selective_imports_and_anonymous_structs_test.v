@@ -929,28 +929,34 @@ fn naming_generated_types_is_rejected(mod_source string, reader_source string) (
 	}
 	text := os.read_file(c_out) or { return 0, ['the generated C could not be read'] }
 	mut names := []string{}
-	mut rest := text
+	mut pos := 0
 	for {
-		at := rest.index('holder__AnonStruct_') or { break }
-		rest = rest[at + 'holder__'.len..].clone()
-		mut end := 0
-		for end < rest.len && (rest[end].is_alnum() || rest[end] == `_`) {
-			end++
+		at := text.index_after('holder__AnonStruct_', pos) or { break }
+		start := at + 'holder__'.len
+		pos = start
+		for pos < text.len && (text[pos].is_alnum() || text[pos] == `_`) {
+			pos++
 		}
-		candidate := 'holder.' + rest[..end].clone()
+		candidate := 'holder.' + text[start..pos]
 		if candidate !in names {
 			names << candidate
 		}
-		rest = rest[end..].clone()
 	}
+	if names.len == 0 {
+		return 0, []string{}
+	}
+	// Try every generated name in one build. Each must have its own privacy error.
+	mut lines := ['module main', '', 'import holder', '', 'fn main() {']
+	for i, generated in names {
+		lines << '\ts${i} := ${generated}{}'
+		lines << '\tprintln(s${i})'
+	}
+	lines << '}'
+	os.write_file(src, lines.join('\n') + '\n') or { panic(err) }
+	res := os.exec([vexe, '-nocolor', '-o', os.join_path(dir, 'm.exe'), src])
 	mut accepted := []string{}
-	exe := os.join_path(dir, 'm.exe')
 	for generated in names {
-		attempt := 'module main\n\nimport holder\n\nfn main() {\n\ts := ' + generated +
-			'{}\n\tprintln(s)\n}\n'
-		os.write_file(src, attempt) or { panic(err) }
-		res := os.exec([vexe, '-o', exe, '${src}'])
-		if res.exit_code == 0 || !res.output.contains('declared as private to module `holder`') {
+		if res.exit_code != 1 || !res.output.contains('`${generated}` was declared as private to module `holder`') {
 			accepted << '${generated}: ${res.output}'
 		}
 	}
