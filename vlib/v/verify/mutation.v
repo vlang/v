@@ -445,10 +445,20 @@ fn (g &Generator) assigns_map_element(node &flat.Node, state State) bool {
 // A plain scalar store can change shared elements without resizing any
 // array. Calls in the index or value could replace a field instead.
 fn (g &Generator) plain_array_field_store(lhs &flat.Node, rhs &flat.Node, state State) bool {
-	if g.unsafe_depth > 0 || g.shares_locals || rhs.children_count != 0
-		|| g.array_field_scalar_type(lhs, state) == none {
+	if g.unsafe_depth > 0 || g.shares_locals || g.array_field_scalar_type(lhs, state, true) == none {
 		return false
 	}
+	return g.plain_store_value(rhs, state)
+}
+
+fn (g &Generator) plain_store_value(rhs &flat.Node, state State) bool {
+	if rhs.kind == .paren && rhs.children_count == 1 && rhs.value == '' {
+		return g.plain_store_value(g.a.child_node(rhs, 0), state)
+	}
+	if rhs.kind in [.selector, .index, .call] {
+		return g.array_field_scalar_type(rhs, state, false) != none
+	}
+	if rhs.children_count != 0 { return false }
 	if rhs.kind == .ident {
 		local := state.bindings[rhs.value] or { return false }
 		return local.value.typ.is_scalar()
@@ -477,7 +487,7 @@ fn (g &Generator) keep_lengths_after_store(before int, start OrderMark, mut stat
 // leaves its length valid for the bounds check and subsequent reads.
 // The index and shared elements may still change.
 fn (g &Generator) keep_store_target_length(lhs &flat.Node, call &flat.Node, before int, mut state State) bool {
-	if g.unsafe_depth > 0 || g.shares_locals || g.array_field_scalar_type(lhs, state) == none {
+	if g.unsafe_depth > 0 || g.shares_locals || g.array_field_scalar_type(lhs, state, true) == none {
 		return false
 	}
 	root := g.cache_root(g.a.child(lhs, 0)) or { return false }

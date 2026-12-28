@@ -1019,6 +1019,26 @@ fn main() {
 }
 ```
 
+Assigning the last element or the length of an array field to one of
+its elements keeps the array length unchanged.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn main() {
+	mut page := Page{ ids: [2, 3] }
+	page.ids[0] = page.ids.last()
+	page.ids[1] = page.ids.len
+	assert page.ids.len == 2
+	_ = page.ids[1]
+}
+```
+
 A call on the right side can clear a separate local's array while the
 destination keeps its length.
 

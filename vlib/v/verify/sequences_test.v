@@ -3602,6 +3602,114 @@ fn after_call() {
 	}
 }
 
+fn test_array_field_lengths_after_storing_field_reads() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn nested() {
+	mut b := Book{page: Page{ids: [1, 2, 3]}}
+	b.page.ids[0] = b.page.ids[b.page.ids.len - 1]
+	assert b.page.ids.len == 3
+	b.page.ids[1] = (b.page.ids.first())
+	assert b.page.ids.len == 3
+	b.page.ids[2] = b.page.ids.len
+	assert b.page.ids.len == 3
+	b.page.ids[0] = b.page.ids.last()
+	assert b.page.ids.len == 3
+}
+fn guarded(ids []int, i int) {
+	if i < 0 || i >= ids.len { return }
+	mut p := Page{ids: ids}
+	p.ids[i] = p.ids.first()
+	assert p.ids.len == ids.len
+	p.ids[0] = p.ids[i]
+	assert p.ids.len == ids.len
+}
+fn shared(mut src Page) {
+	mut dst := src
+	if src.ids.len == 2 {
+		old := src.ids[0]
+		dst.ids[0] = src.ids[1]
+		assert dst.ids.len == 2
+		assert src.ids.len == 2
+		assert src.ids[0] == old
+	}
+}
+fn take(src Page, i int) {
+	mut dst := Page{ids: [0, 0]}
+	if i >= 0 && i < src.ids.len {
+		dst.ids[0] = src.ids[i]
+		assert dst.ids.len == 2
+		dst.ids[1] = src.ids.len
+		assert dst.ids.len == 2
+	}
+}
+fn (mut p Page) last() int {
+	p.ids = []int{}
+	return 9
+}
+fn custom() {
+	mut p := Page{ids: [1]}
+	p.ids[0] = p.last()
+}
+fn empty() {
+	src := Page{}
+	mut p := Page{ids: [1]}
+	p.ids[0] = src.ids.first()
+}
+fn outside() {
+	mut p := Page{ids: [1]}
+	p.ids[0] = p.ids[1]
+}
+fn replaced() {
+	mut p := Page{ids: [1,2]}
+	p.ids[0] = p.ids[1]
+	p.ids = []int{}
+	_ = p.ids.first()
+}
+fn clear(mut p Page) int {
+	p.ids = []int{}
+	return 0
+}
+fn hidden() {
+	mut p := Page{ids: [1]}
+	src := Page{ids: [2]}
+	p.ids[0] = src.ids[clear(mut p)]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_read_stores.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 11
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 5
+		assert program.obligations.count(it.description.starts_with('element index is in bounds after the call:')) == 2
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'custom element index is in bounds after the call: p.ids[0] = p.last()',
+			'empty array is not empty: src.ids.first()',
+			'hidden element index is in bounds after the call: p.ids[0] = src.ids[clear(mut p)]',
+			'hidden element index is in bounds: src.ids[clear(mut p)]',
+			'hidden value does not depend on the evaluation order: src.ids',
+			'outside element index is in bounds: p.ids[1]',
+			'replaced array is not empty: p.ids.first()',
+			'shared assertion: assert src.ids[0] == old',
+		], failures.str()
+	}
+}
+
 fn test_array_field_lengths_in_store_indices() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Page {

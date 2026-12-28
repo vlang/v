@@ -142,6 +142,9 @@ copies of nested records such as `saved := src.left`.
 A short-circuit guard and a simple scalar store such as `dst.ids[i] = 9`
 can preserve tracked lengths. The store invalidates previous element
 values, including reads through other structs that share the array.
+The assigned value can also be a length, an indexed scalar or the result
+of a built-in `first()` or `last()` on an array field. For example,
+`page.ids[0] = page.ids.last()` checks both accesses and keeps the length.
 In `dst.ids[i] = f(mut src)`, a direct call that cannot reach the local
 destination's array header can preserve its length for the bounds check
 and later reads. For an index such as `dst.ids.len - 1`, the verifier
