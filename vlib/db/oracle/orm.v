@@ -49,7 +49,15 @@ pub fn (mut db Connection) insert(table orm.Table, data orm.QueryData) ! {
 	for v in converted.data {
 		append_params(mut params, v)
 	}
-	db.exec(query, params)!
+	db.exec(query.trim_string_right(';'), params)!
+	// The original insert data still includes serial fields omitted from the SQL.
+	if table.name !in db.sequences {
+		for index in data.auto_fields {
+			field := data.fields[index] or { continue }
+			db.sequences[table.name] = serial_sequence_name(table.name, field)
+			break
+		}
+	}
 	// Remember which table was inserted into so last_id() resolves that
 	// table's sequence rather than the last-created table's.
 	db.last_insert_table = table.name

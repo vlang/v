@@ -191,3 +191,19 @@ fn test_create_statements_keep_quoted_semicolons() {
 		'CREATE TABLE "notes" ("id" NUMBER DEFAULT "notes_id_SEQ".NEXTVAL NOT NULL, "a;b" VARCHAR2(4000) NOT NULL, PRIMARY KEY("id"))',
 	]
 }
+
+struct ExistingUser {
+	user_key int @[primary; sql: serial]
+	name     string
+}
+
+fn test_last_id_after_insert_without_create() {
+	mut conn := Connection{ record_calls: true }
+	user := ExistingUser{ name: 'V' }
+	sql conn {
+		insert user into ExistingUser
+	}!
+	assert !conn.calls[0].query.ends_with(';')
+	_ = conn.last_id()
+	assert conn.calls.last().query == 'SELECT "existinguser_user_key_SEQ".CURRVAL FROM DUAL'
+}
