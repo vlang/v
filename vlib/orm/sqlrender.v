@@ -12,6 +12,9 @@ mut:
 }
 
 fn render_qname(name string, q string) string {
+	if name.contains(table_qualified_field_separator) {
+		return gen_qualified_field(name, q)
+	}
 	// The common case is a plain identifier with no qualification; avoid the
 	// split + join allocations (same output as the dotted path for one part).
 	if !name.contains('.') {
@@ -223,7 +226,11 @@ fn render_query_inner(dialect SQLDialect, q string, num bool, qm string, mut c R
 	} else {
 		mut items := []string{cap: query.items.len}
 		for item in query.items {
-			mut text := if item.star {
+			mut text := if item.aggregate_kind == .count {
+				item.aggregate_kind.to_str()
+			} else if item.aggregate_kind != .none {
+				'${item.aggregate_kind.to_str()}(${gen_qualified_field(item.field, q)})'
+			} else if item.star {
 				'*'
 			} else if expr := item.expr {
 				render_expr(dialect, q, num, qm, mut c, expr)

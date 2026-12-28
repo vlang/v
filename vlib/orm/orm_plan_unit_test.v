@@ -455,3 +455,54 @@ fn test_sql_expr_from_data_preserves_not_in() {
 	assert sql.contains('NOT ("id" IN (?, ?))'), sql
 	assert params == [Primitive(1), Primitive(2)]
 }
+
+fn test_sql_query_from_select_preserves_joins_and_aggregates() {
+	where := QueryData{
+		fields: [table_qualified_field('orders', 'id')]
+		kinds:  [.gt]
+		data:   [Primitive(7)]
+	}
+	for kind in [AggregateKind.none, .count, .sum, .avg, .min, .max] {
+		cfg := SelectConfig{
+			table:           new_table('items', [])
+			fields:          ['price']
+			select_exprs:    [table_qualified_field('items', 'price')]
+			aggregate_kind:  kind
+			aggregate_field: table_qualified_field('items', 'price')
+			joins:           [
+				JoinConfig{
+					kind:         .left
+					table:        new_table('orders', [])
+					on_left_col:  'order_id'
+					on_right_col: 'id'
+				},
+				JoinConfig{
+					kind:          .full_outer
+					table:         new_table('customers', [])
+					on_left_table: 'orders'
+					on_left_col:   'customer_id'
+					on_right_col:  'id'
+				},
+			]
+			has_where:       true
+		}
+		plan := sql_query_from_select(cfg, where, QueryData{})
+		assert plan.joins.len == 2
+		assert plan.items.len == 1
+		for quote in ['"', '`'] {
+			sql, params := render_sql_query(.default, quote, true, '?', 1, plan)
+			assert sql == orm_select_gen(cfg, quote, true, '?', 1, where).trim_right(';')
+			assert params == where.data
+		}
+	}
+}
+
+fn test_sql_query_from_select_counts_without_fields() {
+	plan := sql_query_from_select(SelectConfig{
+		table:          new_table('items', [])
+		aggregate_kind: .count
+	}, QueryData{}, QueryData{})
+	sql, params := render_sql_query(.pg, '"', false, '?', 0, plan)
+	assert sql == 'SELECT COUNT(*) FROM "items"'
+	assert params.len == 0
+}

@@ -34,6 +34,10 @@ rows := sql db {
 }!
 ```
 
+`orm.sql_query_from_select` converts a legacy `SelectConfig` to a plan, preserving explicit
+joins and aggregate projections. A count selects `COUNT(*)` directly. Other aggregates apply
+to `aggregate_field` using the renderer's identifier quotes.
+
 When converting legacy filters, `orm.sql_expr_from_data` preserves parentheses and applies
 `AND` before `OR`. Null checks consume no bind values. Integer `NOT IN` lists retain negation.
 

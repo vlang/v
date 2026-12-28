@@ -164,17 +164,38 @@ pub fn (mut q SqlQuery) join_from(kind SqlJoinKind, from SqlFromItem, on SqlExpr
 }
 
 // sql_query_from_select converts a legacy SelectConfig/QueryData pair into a
-// plan. It is used by drivers that have not yet switched to native plans.
+// plan, preserving explicit joins and aggregate projections.
 pub fn sql_query_from_select(cfg SelectConfig, where QueryData, data QueryData) SqlQuery {
 	mut q := new_sql_query(cfg.table.name)
 	q.distinct = cfg.has_distinct
-	for i, field in cfg.fields {
-		mut item := SqlSelectItem{ field: field }
-		if i < cfg.select_exprs.len && cfg.select_exprs[i] != '' && cfg.select_exprs[i] != field {
-			item.expr = sql_raw(cfg.select_exprs[i])
-			item.field = ''
+	if cfg.aggregate_kind != .none {
+		q.items << SqlSelectItem{ aggregate_kind: cfg.aggregate_kind, field: cfg.aggregate_field }
+	} else {
+		for i, field in cfg.fields {
+			mut item := SqlSelectItem{ field: field }
+			if i < cfg.select_exprs.len && cfg.select_exprs[i] != '' && cfg.select_exprs[i] != field {
+				expr := cfg.select_exprs[i]
+				if expr.contains(table_qualified_field_separator) {
+					item.field = expr
+				} else {
+					item.expr = sql_raw(expr)
+					item.field = ''
+				}
+			}
+			q.items << item
 		}
-		q.items << item
+	}
+	for join in cfg.joins {
+		kind := match join.kind {
+			.inner { SqlJoinKind.inner }
+			.left { SqlJoinKind.left }
+			.right { SqlJoinKind.right }
+			.full_outer { SqlJoinKind.full }
+		}
+		left_table := if join.on_left_table == '' { cfg.table.name } else { join.on_left_table }
+		left := table_qualified_field(left_table, join.on_left_col)
+		right := table_qualified_field(join.table.name, join.on_right_col)
+		q.join_from(kind, SqlFromItem{ table: join.table.name }, sql_field_eq(left, right))
 	}
 	if cfg.has_where {
 		q.where = sql_expr_from_data(where)
