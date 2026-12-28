@@ -894,7 +894,7 @@ fn (mut g Generator) temporary_array_field_length(id flat.NodeId, state State) ?
 		path.pop()
 	}
 	// A local or parameter can shadow a module constant in a spread or len.
-	return g.literal_array_length_term(g.a.node(current), '')
+	return g.literal_array_length_term(g.a.node(current), '', [])
 }
 
 const snapshot_element_names = ['u8', 'byte', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'int',

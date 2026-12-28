@@ -1922,6 +1922,14 @@ For example, `[0, ...load_ids(), ...[1, 2]]` has at least three elements.
 This lower bound applies to field defaults and explicit initializers.
 The exact length still depends on what `load_ids()` returns.
 
+In a local struct literal, `p := Page{ids: [...ids]}` copies the current
+length of the local array or parameter `ids`. A later append to `ids`
+leaves `p.ids.len` unchanged. The verifier can also add lengths from several
+spreads, including nested lists. For `[7, ...ids, 8]`, a guard such as
+`ids.len < 100` lets it prove that the length is `ids.len + 2`.
+If an initializer can change the source or the sum might overflow, only
+the lower bound is guaranteed.
+
 An explicit field initializer replaces the default, even if it is empty.
 A default such as `items []Item = [Item{1}, Item{2}]` can leave another
 field's length known. If `Item` has only an integer field and `ids` is a

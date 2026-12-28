@@ -3421,6 +3421,85 @@ fn divisor(ids []int, i int) { _ = Page{ids: [...ids, 1 / i]}.ids.last() }'
 	}
 }
 
+fn test_array_field_spreads_copy_local_lengths() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+fn checked(ids []int, more []int) {
+	p := Page{ids: [...ids]}
+	if ids.len > 0 { _ = p.ids.first() }
+	assert p.ids.len == ids.len
+	if ids.len < 100 && more.len < 100 {
+		q := Page{ids: [7, ...ids, ...[8, ...more], ...ids]}
+		assert q.ids.len == 2 + ids.len * 2 + more.len
+		_ = q.ids[ids.len + more.len]
+	}
+}
+fn minimum(ids []int) {
+	p := Page{ids: [1, ...ids, ...ids, ...ids, 2]}
+	assert p.ids.len >= 2
+}
+fn saved() {
+	mut ids := [1, 2]
+	p := Page{ids: [...ids, 3]}
+	ids << 4
+	assert p.ids.len == 3
+}
+fn empty(ids []int) {
+	p := Page{ids: [...ids]}
+	_ = p.ids.first()
+}
+fn wrong(ids []int) {
+	p := Page{ids: [7, ...ids]}
+	assert p.ids.len == ids.len
+}
+fn replaced(ids []int) {
+	mut p := Page{ids: [...ids]}
+	p.ids = []int{}
+	if ids.len > 0 { _ = p.ids.last() }
+}
+fn branch(ids []int, flag bool) {
+	mut p := Page{ids: [1, ...ids]}
+	if flag { p.ids = []int{} }
+	_ = p.ids.last()
+}
+fn mixed(ids []int, other Page) {
+	p := Page{ids: [...ids, ...other.ids]}
+	assert p.ids.len == ids.len
+}
+fn clear(mut ids []int) int {
+	ids.clear()
+	return 7
+}
+fn changed() {
+	mut ids := [1, 2]
+	p := Page{ids: [clear(mut ids), ...ids]}
+	assert p.ids.len == 3
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_lengths.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 4
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 7
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				if goal.function_name == 'mixed' {
+					assert result.counterexample.any(it.name == '[...ids, ...other.ids].len' && it.value.i64() >= 0)
+				}
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['branch array is not empty', 'changed assertion', 'empty array is not empty',
+			'mixed assertion', 'replaced array is not empty', 'wrong assertion'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

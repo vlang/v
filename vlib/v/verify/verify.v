@@ -1909,6 +1909,14 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 				alias_name: original.value.alias_name
 			}
 		}
+		// A guard can read a field without changing its copied array header.
+		// Keep the original epoch and only facts retained on both paths.
+		if node.kind == .if_expr && original.array_lengths.len > 0 && !original.is_mut
+			&& !g.escaped[name] && !g.escaped_headers[name]
+			&& left.array_lengths == original.array_lengths && right.array_lengths == original.array_lengths {
+			state.bindings[name] = Binding{ ...original, value: value }
+			continue
+		}
 		state.bindings[name] = Binding{
 			value:  value
 			is_mut: original.is_mut
