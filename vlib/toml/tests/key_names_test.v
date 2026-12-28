@@ -25,7 +25,7 @@ fn test_an_index_after_an_index() {
 // see https://github.com/vlang/v/issues/37473
 fn test_an_invalid_index_finds_nothing() {
 	doc := toml.parse_text(nested)!
-	for index in ['[-1]', '[x]', '[]', '[0', '[0]x', '[1x]', '[+1]', '[99999999999999999999]',
+	for index in ['[-1]', '[x]', '[]', '[0', '[0]x', '[0]]', '[1x]', '[+1]', '[99999999999999999999]',
 		'[2]', '[0][2]', '[0][0][0]'] {
 		for v in both('data${index}') {
 			assert v == toml.null, index

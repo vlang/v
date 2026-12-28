@@ -819,8 +819,11 @@ fn parse_value_path(path string) ![]PathStep {
 		mut indexes := part.name[key.len..]
 		for indexes != '' {
 			end := indexes.index(']') or { return error('missing `]` in `${part.name}`') }
+			if indexes[0] != `[` || end <= 1 {
+				return error('invalid array index in `${part.name}`')
+			}
 			digits := indexes[1..end]
-			if indexes[0] != `[` || digits == '' || !digits.bytes().all(it.is_digit()) {
+			if !digits.bytes().all(it.is_digit()) {
 				return error('invalid array index in `${part.name}`')
 			}
 			steps << PathStep{
