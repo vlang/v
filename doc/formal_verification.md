@@ -1897,7 +1897,12 @@ possible index. The call can still change elements through a shared
 array. Passing `mut page` or `&page` can also change the length, making
 the order of evaluation matter.
 
-For example, in `dst.ids[0] = clear(mut src)`, a direct call that only
+The same check applies to writes such as `page.ids[take(mut other)] = 9`.
+When the call cannot replace `page.ids`, later reads can still use its
+length. In `dst.ids[0] = page.ids[take(mut other)]`, the verifier checks
+whether the call can resize the source and destination separately.
+
+In `dst.ids[0] = clear(mut src)`, a direct call that only
 clears another local's array leaves the length of `dst.ids` unchanged.
 The verifier can use that length to check the write and later reads.
 Passing `mut dst` instead can empty the destination before the write.

@@ -767,6 +767,11 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 	} else {
 		expr
 	}
+	g.keep_lengths_across_call(call, before, g.memory_epoch, mut state)
+}
+
+// Indexed stores also advance the memory epoch at the end of the statement.
+fn (g &Generator) keep_lengths_across_call(call &flat.Node, before int, after int, mut state State) {
 	target := g.simple_array_call(call, state) or { return }
 	args := g.a.children_of(call)[1..]
 	for name, _ in g.mutable_array_roots {
@@ -778,7 +783,7 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 		}
 		state.bindings[name] = Binding{
 			...binding
-			array_epoch: g.memory_epoch
+			array_epoch: after
 		}
 	}
 }
