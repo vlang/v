@@ -8958,6 +8958,25 @@ fn (mut p Parser) skip_parens() {
 	}
 }
 
+// Consume a complete literal name. Reject partial names such as 'a' + 'b'.
+fn (mut p Parser) parse_comptime_literal_name(caller string) ?string {
+	start := p.tok_pos
+	end := p.tok_end
+	if p.tok == .string {
+		name := strip_quotes(p.lit)
+		p.next()
+		if p.current_token_is_newline_semicolon() && p.peek_is(.rpar) {
+			p.next()
+		}
+		if p.tok in [.rpar, .comma, .eof] {
+			return name
+		}
+	}
+	p.record_diagnostic_span('`${caller}` expects a string literal name', start, end)
+	p.skip_defer_result_arguments()
+	return none
+}
+
 fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	if p.peek() == .key_for {
 		return p.parse_comptime_if()
@@ -9062,10 +9081,10 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 			return p.add(flat.NodeKind.empty)
 		}
 		p.next()
-		define_name := if p.tok == .string { strip_quotes(p.lit) } else { '' }
-		// The first argument is the compile-time define name.
-		if p.tok != .comma && p.tok != .rpar && p.tok != .eof {
-			p.expr(.lowest)
+		define_name := if p.tok in [.rpar, .eof] {
+			''
+		} else {
+			p.parse_comptime_literal_name('$d') or { return p.add(flat.NodeKind.empty) }
 		}
 		if p.tok == .comma {
 			p.next()
@@ -9154,10 +9173,8 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 		mut env_val := ''
 		if p.tok == .lpar {
 			p.next() // skip (
-			if p.tok == .string {
-				env_val = pref.macos_v_caller_env_value(strip_quotes(p.lit))
-				p.next()
-			}
+			name := p.parse_comptime_literal_name('$env') or { return p.add(flat.NodeKind.empty) }
+			env_val = pref.macos_v_caller_env_value(name)
 			for p.tok != .rpar && p.tok != .eof {
 				p.next()
 			}
