@@ -191,3 +191,19 @@ fn test_create_statements_keep_quoted_semicolons() {
 		'CREATE TABLE "notes" ("id" NUMBER DEFAULT "notes_id_SEQ".NEXTVAL NOT NULL, "a;b" VARCHAR2(4000) NOT NULL, PRIMARY KEY("id"))',
 	]
 }
+
+fn test_nested_savepoint_release_does_not_send_sql() ! {
+	mut conn := Connection{ record_calls: true }
+	conn.orm_savepoint('nested')!
+	conn.orm_release_savepoint('nested')!
+	conn.orm_savepoint('nested')!
+	conn.orm_rollback_to('nested')!
+	conn.orm_release_savepoint('nested')!
+	assert conn.calls.map(it.query) == ['SAVEPOINT nested', 'SAVEPOINT nested',
+		'ROLLBACK TO SAVEPOINT nested']
+	conn.release_savepoint('bad name') or {
+		assert err.msg().contains('invalid savepoint')
+		return
+	}
+	assert false
+}
