@@ -381,16 +381,20 @@ const invalid_method_programs = {
 	'smartcast_method_param':    "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label[U](u U) string {\n\treturn u.name + b.v.str()\n}\n\ntype Sum = Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[int] { s.label(1) }\n\t\tstring { s }\n\t}\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n}\n"
 }
 
-const generic_method_check = sync.new_lazy_lock[os.Result](fn () os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v_generic_method_errors_${os.getpid()}')
+fn check_generic_methods(group string, programs map[string]string) os.Result {
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_method_${group}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
-	write_concrete_instance_fixtures(dir, invalid_method_programs, 'fn main() {\n}\n')
+	write_concrete_instance_fixtures(dir, programs, 'fn main() {\n}\n')
 	return os.exec([@VEXE, '-nocolor', '-check', dir])
+}
+
+const invalid_method_check = sync.new_lazy_lock[os.Result](fn () os.Result {
+	return check_generic_methods('errors', invalid_method_programs)
 })
 
 fn assert_generic_method_error(file string, expected string) {
-	mut check := generic_method_check
+	mut check := invalid_method_check
 	res := check.get()
 	assert res.exit_code == 1, res.output
 	assert error_lines(res.output, file) == [expected], res.output
@@ -411,12 +415,35 @@ fn test_a_generic_struct_method_called_with_fewer_arguments_is_reported() {
 	assert_generic_method_error('method_arg_count.v', '20:4: expected 2 arguments, but got 0')
 }
 
+const valid_method_programs = {
+	'struct_methods':    'struct MethodBox[T] {\nmut:\n\tv T\n}\n\nfn (b &MethodBox[T]) get() T {\n\treturn b.v\n}\n\nfn (mut b MethodBox[T]) set(v T) {\n\tb.v = v\n}\n\nfn (b MethodBox[T]) show(n int, rest []int) int {\n\tif rest.len > 0 {\n\t\treturn n + rest[0]\n\t}\n\treturn n\n}\n\nfn call_show[T](b MethodBox[T]) int {\n\treturn b.show(1, [2])\n}\n\nfn main() {\n\tmut b := MethodBox[int]{\n\t\tv: 3\n\t}\n\tprintln(b.get())\n\tb.set(10)\n\tprintln(b.get())\n\tprintln(call_show(b))\n}\n'
+	'smartcast_variant': "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label() string {\n\treturn b.v.name\n}\n\ntype Sum = Box[User] | Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[User] { s.label() }\n\t\tBox[int] { 'int' }\n\t\tstring { s }\n\t}\n}\n\nfn g(s Sum) string {\n\tif s is Box[User] {\n\t\treturn s.label()\n\t}\n\treturn ''\n}\n\nfn h(s Sum) string {\n\tif s !is Box[User] {\n\t\treturn ''\n\t}\n\treturn s.label()\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n\tprintln(g(Sum('a')))\n\tprintln(h(Sum('a')))\n}\n"
+	'member_access':     "fn show[T](x T) string {\n\treturn x.name\n}\n\nfn call[T](x T) string {\n\treturn x.greet()\n}\n\nfn main() {\n\tprintln(show(User{ name: 'a' }))\n\tprintln(call(User{ name: 'b' }))\n}\n"
+}
+
+const valid_method_check = sync.new_lazy_lock[os.Result](fn () os.Result {
+	return check_generic_methods('valid', valid_method_programs)
+})
+
+fn assert_valid_generic_method(name string) {
+	mut check := valid_method_check
+	mut res := check.get()
+	// An error in another file can stop the checker before it reaches this case.
+	if res.exit_code == 1 {
+		others := valid_method_programs.keys().filter(it != name).map(it + '.v')
+		errors := error_lines(res.output)
+		if errors.len > 0 && error_lines(res.output, ...others) == errors {
+			res = check_program(name, valid_method_programs[name])
+		}
+	}
+	assert res.exit_code == 0, res.output
+	assert error_lines(res.output) == [], res.output
+}
+
 // Methods of a generic struct that return, mutate through a `mut` receiver,
 // and are called with the right number of arguments stay valid.
 fn test_valid_generic_struct_methods_stay_valid() {
-	res := check_program('methods_valid', 'struct Box[T] {\nmut:\n\tv T\n}\n\nfn (b &Box[T]) get() T {\n\treturn b.v\n}\n\nfn (mut b Box[T]) set(v T) {\n\tb.v = v\n}\n\nfn (b Box[T]) show(n int, rest []int) int {\n\tif rest.len > 0 {\n\t\treturn n + rest[0]\n\t}\n\treturn n\n}\n\nfn call[T](b Box[T]) int {\n\treturn b.show(1, [2])\n}\n\nfn main() {\n\tmut b := Box[int]{\n\t\tv: 3\n\t}\n\tprintln(b.get())\n\tb.set(10)\n\tprintln(b.get())\n\tprintln(call(b))\n}\n')
-	assert res.exit_code == 0, res.output
-	assert error_lines(res.output) == [], res.output
+	assert_valid_generic_method('struct_methods')
 }
 
 // A generic function or method that ends in a user-defined `@[noreturn]` call
@@ -531,15 +558,11 @@ fn test_a_method_with_its_own_parameter_on_a_smartcast_receiver_is_reported() {
 // Only the variant that the arm narrows to is asked for: `Box[int]` has no arm
 // that calls `label` here, and must not be reported.
 fn test_a_smartcast_receiver_asks_only_for_the_variant_of_its_arm() {
-	res := check_program('smartcast_variant', "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label() string {\n\treturn b.v.name\n}\n\ntype Sum = Box[User] | Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[User] { s.label() }\n\t\tBox[int] { 'int' }\n\t\tstring { s }\n\t}\n}\n\nfn g(s Sum) string {\n\tif s is Box[User] {\n\t\treturn s.label()\n\t}\n\treturn ''\n}\n\nfn h(s Sum) string {\n\tif s !is Box[User] {\n\t\treturn ''\n\t}\n\treturn s.label()\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n\tprintln(g(Sum('a')))\n\tprintln(h(Sum('a')))\n}\n")
-	assert res.exit_code == 0, res.output
-	assert error_lines(res.output) == [], res.output
+	assert_valid_generic_method('smartcast_variant')
 }
 
 fn test_instances_that_have_what_the_body_uses_stay_valid() {
-	res := check_program('valid', "fn show[T](x T) string {\n\treturn x.name\n}\n\nfn call[T](x T) string {\n\treturn x.greet()\n}\n\nfn main() {\n\tprintln(show(User{ name: 'a' }))\n\tprintln(call(User{ name: 'b' }))\n}\n")
-	assert res.exit_code == 0, res.output
-	assert error_lines(res.output) == [], res.output
+	assert_valid_generic_method('member_access')
 }
 
 // The shadowing is found in the clone of `m`, which has to exist in a check too.
