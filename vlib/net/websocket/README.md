@@ -86,6 +86,8 @@ synchronously. Pending frame writes finish before the socket is released.
 Winsock does not wake a blocked wait when another thread shuts the socket down, so on
 Windows a plain socket reader rechecks for `close()` every 100 ms while it waits.
 
+The client treats schemes case-insensitively. For example, `WSS://` selects TLS and defaults to
+port 443.
 Plain `ws://` clients and accepted server connections do not create TLS contexts.
 Only `wss://` clients allocate them, including the fresh context retained for reconnection
 after `close`.
