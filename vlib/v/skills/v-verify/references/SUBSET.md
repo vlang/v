@@ -1234,6 +1234,34 @@ fn main() {
 }
 ```
 
+A plain struct literal alongside a spread adds one element. Here the
+guard ensures that the sum fits in an `int`.
+
+```v compile
+module main
+
+struct Entry {
+	id int
+}
+
+struct Page {
+	items []Entry
+}
+
+fn checked(xs []Entry) {
+	if xs.len < 100 {
+		p := Page{
+			items: [...xs, Entry{7}]
+		}
+		assert p.items.len == xs.len + 1
+	}
+}
+
+fn main() {
+	checked([Entry{1}, Entry{2}])
+}
+```
+
 A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
 field still uses the built-in method, so guard the read with a length check.
 

@@ -160,6 +160,9 @@ elements. This also applies to local struct literals and field defaults.
 In local struct literals, spreads of local arrays, parameters and dynamic
 array fields preserve their lengths at the time of the copy. For example,
 `[...source.ids]` uses the same length as a guard on `source.ids.len`.
+Struct literals such as `Entry{7}` can appear alongside spreads or in
+`[]Entry{len: n, init: Entry{7}}`. The verifier checks the fields and
+defaults for possible side effects before using the spread lengths.
 Counterexamples report the nonnegative field length used in the proof.
 A checked slice contributes its length, including when the bounds are
 variables. Spreading `[]int{len: n}` adds `n` elements, while spreading
