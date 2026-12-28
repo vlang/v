@@ -23,6 +23,8 @@ pub:
 	client_secret string
 	code          string
 	state         string
+	grant_type    string
+	redirect_uri  string
 }
 
 // get_token exchanges an authorization code and returns an empty string on a request error.
@@ -41,7 +43,8 @@ pub fn (ctx &Context) try_get_token(code string) !string {
 		client_id:     ctx.client_id
 		client_secret: ctx.client_secret
 		code:          code
-		//        state: csrf
+		grant_type:    'authorization_code'
+		redirect_uri:  ctx.redirect_uri
 	}
 
 	js := json.encode(oauth_request)
