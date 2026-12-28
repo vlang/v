@@ -359,3 +359,9 @@ fn test_get_location_with_lf_crlf_and_cr() ! {
 	multi := Source{ body: 'a\nb\nc' }
 	assert get_location(multi, 4)! == SourceLocation{ line: 3, column: 1 }
 }
+
+fn test_dedent_preserves_only_the_first_lines_indent() {
+	assert dedent_block_string_lines(['first', '  second']) == ['first', 'second']
+	assert dedent_block_string_lines(['  same', '', '  same']) == ['  same', '', 'same']
+	assert dedent_block_string_lines(['', '   ']) == []
+}

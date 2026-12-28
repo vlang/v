@@ -33,11 +33,31 @@ ${binding}\treturn ${expression}
 
 const receiver_modes = ['-no-parallel', '']
 
-fn run_receiver_modes(source string) []os.Result {
-	return parallel.amap(receiver_modes, fn [source] (mode string) os.Result {
-		output := os.join_path(os.dir(source), 'program${mode}')
+const receiver_safe_root = os.join_path(os.vtmp_dir(), 'ownership_receiver_safe_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir(receiver_safe_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(receiver_safe_root) or {}
+}
+
+// Compile once per mode, but run each receiver case in its own process.
+fn run_receiver_modes(name string) []os.Result {
+	source := os.join_path(receiver_safe_root, 'main.v')
+	if !os.is_file(source) {
+		os.write_file(source, direct_receiver_fixture +
+			mut_receiver_deep_alias_functions('Builder', 'deep_heap_reference', true) +
+			wrapped_receiver_fixture) or { panic(err) }
+	}
+	return parallel.amap(receiver_modes, fn [source, name] (mode string) os.Result {
+		output := os.join_path(receiver_safe_root, 'program${mode}' + $if windows { '.exe' } $else { '' })
+		if os.is_file(output) {
+			return os.exec([output, name])
+		}
 		return os.exec([...mut_receiver_escape_args, '-cc', 'clang',
-			...(os.split_args(mode) or { panic(err) }), '-o', output, 'run', source])
+			...(os.split_args(mode) or { panic(err) }), '-o', output, 'run', source, name])
 	}, workers: 2)
 }
 
@@ -119,12 +139,7 @@ fn (mut builder ${typ}) reference() &${typ} {
 '
 }
 
-fn test_ownership_mut_receiver_reference_can_return_caller_or_heap_storage() {
-	root := os.join_path(os.vtmp_dir(), 'ownership_mut_receiver_safe_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'struct Builder {
+const direct_receiver_fixture = 'struct Builder {
 mut:
 	value int
 }
@@ -161,7 +176,7 @@ fn heap_branch_reference(choose bool) &Builder {
 	}
 }
 
-fn main() {
+fn check_direct() {
 	mut builder := Builder{}
 	reference := caller_reference(mut builder)
 	assert voidptr(reference) == voidptr(&builder)
@@ -173,8 +188,10 @@ fn main() {
 	assert heap_branch_reference(false).value == 41
 	assert deep_heap_reference().value == 42
 }
-' + mut_receiver_deep_alias_functions('Builder', 'deep_heap_reference', true))!
-	for i, result in run_receiver_modes(source) {
+'
+
+fn test_ownership_mut_receiver_reference_can_return_caller_or_heap_storage() {
+	for i, result in run_receiver_modes('direct') {
 		mode := receiver_modes[i]
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 	}
@@ -348,16 +365,9 @@ fn check_wrapped_receiver_escape_batch(root string, cases []WrappedReceiverRetur
 	}
 }
 
-fn test_ownership_wrapped_receiver_references_keep_caller_and_heap_storage() {
-	root := os.join_path(os.vtmp_dir(), 'ownership_wrapped_receiver_safe_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'struct Builder { mut: value int }
-struct Holder { target &Builder value int }
+const wrapped_receiver_fixture = 'struct Holder { target &Builder value int }
 struct Outer { holder Holder value int }
 struct TextHolder { text string }
-fn (mut builder Builder) set(value int) &Builder { builder.value = value; return builder }
 fn optional_reference(builder &Builder) ?&Builder { return builder }
 fn result_reference(builder &Builder) !&Builder { return builder }
 fn make_holder(mut builder Builder) Holder { return Holder{target: builder.set(44)} }
@@ -411,7 +421,7 @@ fn heap_forwarded_wrapper() &Holder {
 }
 fn local_value() Builder { builder := Builder{value: 51}; return identity_value(builder) }
 fn local_text() TextHolder { text := "keep me".clone(); return TextHolder{text: text} }
-fn main() {
+fn check_wrapped() {
 	mut builder := Builder{}
 	assert voidptr(caller_option(mut builder) or { panic("none") }) == voidptr(&builder)
 	assert builder.value == 42
@@ -437,8 +447,18 @@ fn main() {
 	assert local_value().value == 51
 	assert local_text().text == "keep me"
 }
-')!
-	for i, out in run_receiver_modes(source) {
+
+fn main() {
+	match arguments()[1] {
+		"direct" { check_direct() }
+		"wrapped" { check_wrapped() }
+		else { panic("unknown receiver case") }
+	}
+}
+'
+
+fn test_ownership_wrapped_receiver_references_keep_caller_and_heap_storage() {
+	for i, out in run_receiver_modes('wrapped') {
 		mode := receiver_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}

@@ -302,7 +302,7 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	sh_datagram := build_fake_long_header_packet(.initial, c.scid, server_initial_scid, 0, sh_payload, initial_server_keys)!
 	result1 := c.poll(sh_datagram.bytes, now)!
 	assert result1.events.len == 0
-	assert c.handshake.state() == .wait_encrypted_extensions
+	assert c.client_handshake().state() == .wait_encrypted_extensions
 	now += 10
 
 	hs_keys_server := derive_packet_protection_keys(server_handshake_secrets.server_secret)!
@@ -314,18 +314,19 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	ee_datagram := build_fake_long_header_packet(.handshake, c.scid, server_initial_scid, 0, ee_payload, hs_keys_server)!
 	result2 := c.poll(ee_datagram.bytes, now)!
 	assert result2.events.len == 0
-	assert c.handshake.state() == .wait_certificate
+	assert c.client_handshake().state() == .wait_certificate
 	now += 10
 
 	// Install the self-signed fixture after recording Certificate, as a
 	// successful trust check would. Each connection owns its chain.
 	real_chain := mbedtls.build_certificate_chain([conn_test_cert_der])!
-	c.handshake.accumulate(conn_test_cert_framed)
-	c.handshake.verified_chain = &VerifiedCertificateChain{
+	mut client_hs := c.client_handshake()
+	client_hs.accumulate(conn_test_cert_framed)
+	client_hs.verified_chain = &VerifiedCertificateChain{
 		chain: real_chain
 	}
-	c.handshake.certificate_transcript_hash = c.handshake.transcript_hash()
-	c.handshake.state = .wait_certificate_verify
+	client_hs.certificate_transcript_hash = client_hs.transcript_hash()
+	client_hs.state = .wait_certificate_verify
 
 	server_transcript << ee_framed
 	server_transcript << conn_test_cert_framed
@@ -333,8 +334,8 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	sig := conn_test_sign_certificate_verify(signed_content)!
 	cv_framed := conn_test_build_fake_certificate_verify(sig_scheme_rsa_pss_rsae_sha256, sig)!
 	cv_msg, _ := parse_handshake_message(cv_framed)!
-	c.handshake.process_certificate_verify(cv_msg, cv_framed)!
-	assert c.handshake.state() == .wait_finished
+	client_hs.process_certificate_verify(cv_msg, cv_framed)!
+	assert c.client_handshake().state() == .wait_finished
 
 	server_transcript << cv_framed
 	finished_verify_data := compute_finished_verify_data(server_handshake_secrets.server_secret, sha256.sum256(server_transcript))!
@@ -343,7 +344,7 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	finished_datagram := build_fake_long_header_packet(.handshake, c.scid, server_initial_scid, 1, finished_payload, hs_keys_server)!
 	result3 := c.poll(finished_datagram.bytes, now)!
 	assert result3.events.len == 0
-	assert c.handshake.state() == .connected
+	assert c.client_handshake().state() == .connected
 	now += 10
 
 	server_transcript << finished_framed
@@ -378,6 +379,10 @@ fn h3_test_conn() !(&QuicConn, &H3Conn, QuicPacketProtectionKeys, u64) {
 			H3Setting{
 				identifier: qpack_settings_max_table_capacity_id
 				value:      4096
+			},
+			H3Setting{
+				identifier: qpack_settings_blocked_streams_id
+				value:      1
 			},
 		]
 		own_qpack_max_table_capacity: 4096
@@ -432,7 +437,7 @@ fn (mut e QpackEncoder) encode_h3_test_field(stream_id u64, name string, value s
 fn test_h3_conn_stream_setup_and_duplicate_settings() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	assert h.established()
 	opened := h.poll(none, now)!
@@ -539,7 +544,7 @@ fn check_interim_response(mut h H3Conn, mut peer_encoder QpackEncoder, server_ke
 fn test_h3_conn_request_cleanup_and_cancel_push_error() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	failed := h.open_request_stream()!
 	active := h.open_request_stream()!
@@ -608,7 +613,7 @@ fn test_h3_conn_request_cleanup_and_cancel_push_error() {
 fn test_h3_conn_blocked_headers_retry_after_delayed_encoder_instruction() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	mut peer_encoder := new_qpack_encoder()
 	set_cap_instr := peer_encoder.set_capacity(4096, 4096)!
@@ -699,7 +704,7 @@ fn h3_test_frame_header(frame_type u64, length u64) ![]u8 {
 fn test_h3_conn_server_opened_bidirectional_stream_is_a_connection_error() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	// Stream 1 is the first server-initiated bidirectional stream (RFC 9000 §2.1).
 	h3_test_request_bytes(mut c, mut h, server_keys, 1, 0, [u8(0x21), 0], false, now) or {
@@ -722,7 +727,7 @@ fn h3_test_append_response_data(mut dst []u8, events []H3Event) {
 fn test_h3_conn_data_frame_payload_is_handed_on_as_it_arrives() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
@@ -756,7 +761,7 @@ fn test_h3_conn_data_frame_payload_is_handed_on_as_it_arrives() {
 fn test_h3_conn_unknown_frame_payload_is_discarded_as_it_arrives() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
@@ -790,10 +795,10 @@ fn test_h3_conn_forbidden_frame_type_on_request_stream_is_rejected_before_its_pa
 		bytes << [u8(1), 2, 3, 4]
 		h3_test_request_bytes(mut c, mut h, server_keys, stream_id, 0, bytes, false, now) or {
 			assert err.code() == int(H3ErrorCode.frame_unexpected), 'type 0x${frame_type.hex()}: ${err.msg()}'
-			c.handshake.free()
+			c.free()
 			continue
 		}
-		c.handshake.free()
+		c.free()
 		assert false, 'type 0x${frame_type.hex()} on a request stream must close the connection at once'
 	}
 }
@@ -803,7 +808,7 @@ fn test_h3_conn_forbidden_frame_type_on_request_stream_is_rejected_before_its_pa
 fn test_h3_conn_oversized_headers_frame_fails_the_request_before_buffering() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
@@ -821,7 +826,7 @@ fn test_h3_conn_oversized_headers_frame_fails_the_request_before_buffering() {
 fn test_h3_conn_fin_inside_a_data_frame_does_not_end_the_response() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
@@ -842,7 +847,7 @@ fn test_h3_conn_fin_inside_a_data_frame_does_not_end_the_response() {
 fn test_h3_conn_empty_data_frame_gives_no_data_event() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
@@ -860,7 +865,7 @@ fn test_h3_conn_empty_data_frame_gives_no_data_event() {
 fn test_h3_conn_fin_inside_a_trailing_headers_frame_does_not_end_the_response() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
@@ -882,7 +887,7 @@ fn test_h3_conn_fin_inside_a_trailing_headers_frame_does_not_end_the_response() 
 fn test_h3_conn_fin_inside_a_frame_header_does_not_end_the_response() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
@@ -906,7 +911,7 @@ fn test_h3_conn_fin_inside_a_frame_header_does_not_end_the_response() {
 fn test_h3_conn_fin_inside_an_unknown_frame_payload_does_not_end_the_response() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
@@ -928,7 +933,7 @@ fn test_h3_conn_fin_inside_an_unknown_frame_payload_does_not_end_the_response() 
 fn test_h3_conn_empty_data_frame_before_headers_fails_the_request() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
@@ -944,7 +949,7 @@ fn test_h3_conn_empty_data_frame_before_headers_fails_the_request() {
 fn test_h3_conn_data_events_carry_their_stream_id() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	first_id := h.open_request_stream()!
 	second_id := h.open_request_stream()!
@@ -964,7 +969,7 @@ fn test_h3_conn_data_events_carry_their_stream_id() {
 fn test_h3_conn_fin_before_missing_stream_data_waits_for_reassembly() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
@@ -1925,7 +1930,7 @@ fn test_h3_request_stream_reader_bounds_headers_and_push_promise() {
 fn test_h3_conn_classifies_uni_stream_header_when_combined_with_large_payload() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	mut buf := encode_h3_control_stream_header()!
 	mut settings := []H3Setting{}
@@ -1954,7 +1959,7 @@ fn test_h3_conn_classifies_uni_stream_header_when_combined_with_large_payload() 
 fn test_h3_conn_buffers_encoder_instruction_before_own_encoder_stream_opened() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
-		c.handshake.free()
+		c.free()
 	}
 	mut h := new_h3_conn(mut c, H3ConnParams{
 		settings:                     [

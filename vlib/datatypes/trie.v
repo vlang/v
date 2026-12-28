@@ -19,7 +19,12 @@ mut:
 }
 
 // new_trie creates an empty Trie.
+// With -gc none, ownership and autofree cannot reclaim the nodes and values.
+// The compiler warns about this when creating the tree.
 pub fn new_trie[V]() &Trie[V] {
+	$if ownership ?&& !gcboehm ?&& !vgc ?&& !prealloc {
+		$compile_warn('datatypes.Trie nodes and values are not released automatically with -gc none')
+	}
 	return &Trie[V]{
 		root: &TrieNode[V]{}
 	}

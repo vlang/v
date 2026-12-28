@@ -79,6 +79,11 @@ fn v_gc_is_disabled(building_v bool, cross_output bool, target_os string, target
 	if building_v || cross_output {
 		return true
 	}
+	if backend in ['js', 'ts'] {
+		// The JS/TS backends emit host-garbage-collected JavaScript: the C
+		// collector never applies and must not be built or linked.
+		return true
+	}
 	if backend in ['amd64', 'x64'] {
 		return true
 	}
@@ -169,8 +174,9 @@ fn apply_v_gc_mode(gc_mode string, disable_gc bool, mut user_defines []string, m
 		record_user_define(mut user_defines, mut compile_values, define)
 	}
 	if v_gc_prefers_platform_cc(user_defines) {
-		// The prebuilt archives already enable thread-local allocation. Omitting
-		// THREAD_LOCAL_ALLOC only affects a collector compiled from source.
+		// Omitting THREAD_LOCAL_ALLOC only affects a collector compiled from source,
+		// so build that one. The prebuilt archives keep whatever they were built with
+		// (Linux and macOS with thread-local allocation, Windows without).
 		record_user_define(mut user_defines, mut compile_values, 'use_bundled_libgc')
 	}
 }

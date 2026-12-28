@@ -1,0 +1,5 @@
+fn main() {
+	println($d('foo'))
+	println($d('foo',))
+	println($d())
+}

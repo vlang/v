@@ -2,13 +2,17 @@ import arrays.parallel
 import os
 import v.tempname
 
-fn run_autofree_modes(root string, source string, modes [][]string, flags []string) []os.Result {
-	return parallel.amap(modes, fn [root, source, flags] (mode []string) os.Result {
+fn run_autofree_modes(root string, source string, modes [][]string, flags []string, args ...string) []os.Result {
+	return parallel.amap(modes, fn [root, source, flags, args] (mode []string) os.Result {
 		// Both compilers read the same fixture but must write separate executables.
 		name := if '-no-parallel' in mode { 'serial' } else { 'parallel' }
-		output := os.join_path(root, name)
+		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
+		// Cases sharing a fixture reuse the executable for this mode only.
+		if args.len > 0 && os.is_file(output) {
+			return os.exec([output, ...args])
+		}
 		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			...flags, ...mode, '-o', output, 'run', source])
+			...flags, ...mode, '-o', output, 'run', source, ...args])
 	}, workers: 2)
 }
 
@@ -80,7 +84,7 @@ fn pop_into_builder() {
 	unsafe { builder.free() }
 }
 
-fn main() {
+fn check_array_pop() {
 	eprintln("BEGIN temporary")
 	pop_temporary()
 	eprintln("END temporary")
@@ -105,14 +109,32 @@ fn main() {
 }
 '
 
+const autofree_transfer_root = os.join_path(os.vtmp_dir(), 'autofree_transfer_cases_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(autofree_transfer_root) or {}
+}
+
+fn run_autofree_transfer_case(name string, modes [][]string) ![]os.Result {
+	source := os.join_path(autofree_transfer_root, 'main.v')
+	if !os.is_file(source) {
+		os.mkdir_all(autofree_transfer_root)!
+		os.write_file(source, autofree_array_pop_source + autofree_outer_scope_string_copy_source + '
+fn main() {
+	match arguments()[1] {
+		"pop" { check_array_pop() }
+		"copies" { check_outer_copies() }
+		else { panic("unknown transfer case") }
+	}
+}
+')!
+	}
+	return run_autofree_modes(autofree_transfer_root, source, modes, ['-b', 'c', '-d', 'trace_free'], name)
+}
+
 fn test_autofree_array_pop_transfers_the_removed_element() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_array_pop_${tempname.unique_token()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_array_pop_source)!
 	modes := [[]string{}, ['-no-parallel']]
-	for i, result in run_autofree_modes(root, source, modes, ['-b', 'c', '-d', 'trace_free']) {
+	for i, result in run_autofree_transfer_case('pop', modes)! {
 		mode := modes[i]
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		for region, expected in {
@@ -277,10 +299,7 @@ fn test_autofree_fixed_array_slice_transfers_owned_copy() {
 }
 
 // Each nested-scope owner of an outer string gets its own copy, so the source stays readable.
-const autofree_outer_scope_string_copy_source = "struct Item {
-	name string
-}
-
+const autofree_outer_scope_string_copy_source = "
 fn plain_in_block() {
 	source := 'plain'.clone()
 	{
@@ -326,7 +345,7 @@ fn same_scope_alias() {
 	assert source == 'alias'
 }
 
-fn main() {
+fn check_outer_copies() {
 	eprintln('BEGIN plain')
 	plain_in_block()
 	eprintln('END plain')
@@ -346,13 +365,8 @@ fn main() {
 "
 
 fn test_autofree_copies_outer_strings_into_nested_scope_owners() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_outer_scope_string_copy_${tempname.unique_token()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_outer_scope_string_copy_source)!
 	modes := [[]string{}, ['-no-parallel']]
-	for i, result in run_autofree_modes(root, source, modes, ['-b', 'c', '-d', 'trace_free']) {
+	for i, result in run_autofree_transfer_case('copies', modes)! {
 		mode := modes[i]
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		// Nested copies are released with their scope; the source is released once.

@@ -7,6 +7,8 @@ struct StructField {
 	is_mut bool
 	// Term of a literal default value; empty for the zero value.
 	default_term string
+	// Floating-point constants need definitions in the current function.
+	float_default flat.NodeId = flat.empty_node
 	// A nested struct field names its record; an array field has a fixed
 	// length and scalar elements. `type_text` resolves nested structs.
 	record_name  string
@@ -19,8 +21,8 @@ struct StructField {
 	has_default bool
 }
 
-// RecordLeaf is one stored component of a record value: a scalar or fixed
-// array field, possibly inside nested struct fields (`inner.x`).
+// RecordLeaf names a stored component or a whole nested field compared
+// by a custom equality operator. Its key includes the path, as in `inner.x`.
 struct RecordLeaf {
 	key   string
 	field StructField
@@ -121,7 +123,7 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 		mut resolved := fields.clone()
 		for key, field in fields {
 			if field.typ != .opaque || field.type_text == '' || field.has_default { continue }
-			record := qualified_function(field.module_name, field.type_text)
+			record := g.record_type(g.a.node(g.struct_nodes[name]), field.type_text)
 			if record in g.structs && record !in g.interfaces && record != name {
 				resolved[key] = StructField{
 					...field
@@ -178,6 +180,113 @@ fn (g &Generator) record_leaves(record string, prefix string, depth int) []Recor
 	return leaves
 }
 
+// Built-in equality compares fields in declaration order, unlike the sorted
+// storage leaves. A nested == compares its whole field and can short-circuit
+// later calls. The compiler resolves aliases to their layout for this lookup.
+fn (g &Generator) comparison_fields(record string, prefix string, depth int) ?[]RecordLeaf {
+	if depth > 8 || record !in g.structs || record in g.interfaces
+		|| record in g.ambiguous_structs || record in g.nested_structs {
+		return none
+	}
+	// Strict generation collects functions without the project signature table.
+	if '${record}.==' in g.functions || '${record}.==' in g.signatures { return none }
+	mut fields := []RecordLeaf{}
+	for name, field in g.structs[record] {
+		key := prefix + name
+		match field.typ {
+			.opaque { return none }
+			.record {
+				if '${field.record_name}.==' !in g.signatures {
+					fields << g.comparison_fields(field.record_name, '${key}.', depth + 1)?
+					continue
+				}
+				// The full receiver must fit in the enclosing record's storage.
+				if g.record_carries_pointers(field.record_name, depth + 1) { return none }
+			}
+			.array {
+				if field.fixed_length < 0 || field.fixed_length > max_zero_elements { return none }
+			}
+			else {
+				if field.enum_name != '' && '${field.enum_name}.==' in g.signatures { return none }
+			}
+		}
+		fields << RecordLeaf{ key: key, field: field }
+	}
+	return fields
+}
+
+fn (g &Generator) can_inline_equality(record string) bool {
+	name := '${record}.=='
+	signature := g.signatures[name] or { return false }
+	receiver := Value{ typ: .record, record_name: record }
+	return !signature.ambiguous && !signature.has_requires && !g.takes_checked_type(signature)
+		&& g.can_inline_operator(name, .eq, receiver)
+}
+
+// Check every implicit call before expanding any of them. If a body is
+// unavailable or can affect shared memory the entire comparison stays abstract.
+fn (g &Generator) can_compare_fields(fields []RecordLeaf, count int) bool {
+	mut remaining := g.inline_steps_left
+	for leaf in fields {
+		if leaf.field.typ != .record { continue }
+		if remaining < count || !g.can_inline_equality(leaf.field.record_name) { return false }
+		remaining -= count
+	}
+	return true
+}
+
+// Compare only stored fields and in-bounds elements. Even a copy can compare
+// unequal to the original when a floating-point component is NaN.
+fn (mut g Generator) compare_fields(node &flat.Node, op flat.Op, left Value, right Value, fields []RecordLeaf, mut state State) !Value {
+	mut equal := 'true'
+	for leaf in fields {
+		match leaf.field.typ {
+			.record {
+				// A mismatch bypasses the call, even if it would panic.
+				skipped := g.path_and(state.path, negate(equal))
+				state.path = g.path_and(state.path, equal)
+				x := g.sub_record(left, leaf.key, leaf.field.record_name)
+				y := g.sub_record(right, leaf.key, leaf.field.record_name)
+				function := g.functions['${leaf.field.record_name}.==']
+				same := g.inline_operator(function, .eq, x, y, mut state)!
+				state.path = g.path_or(skipped, state.path)
+				equal = g.path_and(equal, same.term)
+			}
+			.text {
+				x := g.string_field(left, leaf.key)
+				y := g.string_field(right, leaf.key)
+				same := g.string_equality(node, .eq, x, y, -1, leaf.key)
+				equal = g.path_and(equal, same.term)
+			}
+			.array {
+				a := left.fields[leaf.key]
+				b := right.fields[leaf.key]
+				for i in 0 .. leaf.field.fixed_length {
+					index := '(_ bv${i} ${g.word_bits})'
+					same := leaf.field.element_type.search_equal('(select ${a} ${index})', '(select ${b} ${index})')
+					equal = g.path_and(equal, same)
+				}
+			}
+			else {
+				same := leaf.field.typ.search_equal(left.fields[leaf.key], right.fields[leaf.key])
+				equal = g.path_and(equal, same)
+			}
+		}
+	}
+	return g.define(if op == .eq { equal } else { negate(equal) }, .boolean)
+}
+
+fn (g &Generator) string_field(owner Value, key string) Value {
+	return Value{
+		typ:          .text
+		element_type: .unsigned8
+		fixed_length: -1
+		term:         owner.fields[key]
+		text_parts:   g.text_function_parts[owner.fields[key]]
+		length:       owner.fields['${key}#len']
+	}
+}
+
 // sub_record extracts the value of a nested struct field from a flat record.
 fn (g &Generator) sub_record(owner Value, key string, record string) Value {
 	mut fields := map[string]string{}
@@ -188,6 +297,66 @@ fn (g &Generator) sub_record(owner Value, key string, record string) Value {
 		}
 	}
 	return Value{ typ: .record, record_name: record, fields: fields }
+}
+
+// A by-value record copy keeps the current array headers. For a nested
+// source such as book.left, only copy lengths below that field.
+fn (mut g Generator) copy_record_array_lengths(id flat.NodeId, prefix string, mut state State, mut lengths []ArrayFieldLength) {
+	source := g.unwrap_value(id)
+	node := g.a.node(source)
+	if node.is_mut || node.kind !in [.ident, .selector] { return }
+	root := g.cache_root(source) or { return }
+	mut binding := state.bindings[root] or { return }
+	if binding.value.typ != .record { return }
+	mut path := ''
+	if node.kind == .selector {
+		key := g.field_key(source) or { return }
+		path = key + '.'
+	}
+	if !g.has_current_array_lengths(root, binding) {
+		// A parameter has no literal initializer. Bind the source lengths
+		// on its first copy so a subsequent guard sees the same headers.
+		if root !in g.entry_bindings || g.read_scope != '' || g.in_contract || g.constant_stack.len > 0 {
+			return
+		}
+		mut fields := []ArrayFieldLength{}
+		g.parameter_array_lengths(node, binding.value.record_name, root, '', 0, mut fields)
+		if fields.len == 0 { return }
+		g.snapshot_root(root, state)
+		binding = Binding{ ...binding, array_lengths: fields, array_epoch: g.memory_epoch }
+		state.bindings[root] = binding
+	}
+	for field in binding.array_lengths {
+		if path != '' && !field.name.starts_with(path) { continue }
+		lengths << ArrayFieldLength{ name: prefix + field.name[path.len..], length: field.length }
+	}
+}
+
+// A guard before the copy may already have read a field. Reuse its
+// length without carrying the source's element values to the copy.
+fn (mut g Generator) parameter_array_lengths(node &flat.Node, record string, root string, prefix string, depth int, mut lengths []ArrayFieldLength) {
+	if depth > 8 || record in g.interfaces || record !in g.structs { return }
+	layout := g.structs[record]
+	mut names := layout.keys()
+	names.sort()
+	for name in names {
+		field := layout[name]
+		if field.typ == .record {
+			g.parameter_array_lengths(node, field.record_name, root, prefix + name + '.', depth + 1,
+				mut lengths)
+			continue
+		}
+		if field.typ != .opaque || !field.type_text.starts_with('[]') { continue }
+		path := root + '.' + prefix + name
+		type_name := g.type_name_in(field.module_name, field.type_text)
+		key := g.path_read_key(node, type_name, path)
+		length := if array := g.snapshots[key] {
+			array.length
+		} else {
+			g.fresh_length(path + '.len')
+		}
+		lengths << ArrayFieldLength{ name: prefix + name, length: length }
+	}
 }
 
 // store_zero_leaf stores the zero value, or the literal default, of a leaf.
@@ -236,8 +405,64 @@ fn (mut g Generator) zero_leaf(field StructField) string {
 		}
 		return term
 	}
+	if field.typ.is_float() { g.uses_floats = true }
 	if field.default_term != '' { return field.default_term }
-	return if field.typ == .boolean { 'false' } else { '(_ bv0 ${g.width(field.typ)})' }
+	return g.zero_term(field.typ)
+}
+
+// Evaluate only omitted defaults, on the path that constructs the struct.
+// This keeps division checks out of literals that override the field.
+fn (mut g Generator) float_field_default(field StructField, mut state State) !string {
+	value := g.expression(field.float_default, mut state)!
+	return g.coerce(g.a.node(field.float_default), value, field.typ, false)!.term
+}
+
+// Recognize closed numeric expressions without calls, overloads or integer-only arithmetic.
+fn (g &Generator) numeric_literal_type(id flat.NodeId) Scalar {
+	node := g.a.node(id)
+	match node.kind {
+		.int_literal { return .integer }
+		.float_literal { return .float64 }
+		.paren, .prefix {
+			if node.children_count == 1 && (node.kind == .paren || node.op in [.plus, .minus]) {
+				return g.numeric_literal_type(g.a.child(node, 0))
+			}
+		}
+		.cast_expr {
+			if node.children_count == 1 && node.value_text() in ['f32', 'f64']
+				&& g.numeric_literal_type(g.a.child(node, 0)) != .opaque {
+				return if node.value_text() == 'f32' { Scalar.float32 } else { Scalar.float64 }
+			}
+		}
+		.infix {
+			if node.children_count == 2 && node.op in [.plus, .minus, .mul, .div] {
+				left := g.numeric_literal_type(g.a.child(node, 0))
+				right := g.numeric_literal_type(g.a.child(node, 1))
+				if left.is_float() && right.is_float() && left != right {
+					wide := g.a.child(node, if left == .float64 { 0 } else { 1 })
+					return if g.untyped_float_operand(wide, 0) {
+						Scalar.float32
+					} else {
+						Scalar.float64
+					}
+				}
+				if left.is_float() && (left == right || right == .integer) { return left }
+				if left == .integer && right.is_float() { return right }
+			}
+		}
+		else {}
+	}
+	return .opaque
+}
+
+// The C backend rounds an untyped operand as a whole when paired with f32.
+// Within a recognized numeric expression, a cast makes the operand typed.
+// Match the depth limit of untyped_numeric_literal_info_in in the C backend.
+fn (g &Generator) untyped_float_operand(id flat.NodeId, depth int) bool {
+	if depth > 16 { return false }
+	node := g.a.node(id)
+	if node.kind == .cast_expr { return false }
+	return g.a.children_of(node).all(g.untyped_float_operand(it, depth + 1))
 }
 
 fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
@@ -285,6 +510,19 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 			}
 			continue
 		}
+		if typ.is_float() && (field.children_count == 0
+			|| (field.children_count == 1 && g.numeric_literal_type(g.a.child(field, 0)) != .opaque)) {
+			fields[field.value] = StructField{
+				typ:           typ
+				is_mut:        flags.contains('m')
+				float_default: if field.children_count == 0 {
+					flat.empty_node
+				} else {
+					g.a.child(field, 0)
+				}
+			}
+			continue
+		}
 		if !typ.is_integer() && typ != .boolean {
 			fields[field.value] = StructField{
 				typ:         .opaque
@@ -312,7 +550,16 @@ fn (g &Generator) record_type(node &flat.Node, name string) string {
 	// `builtin` declares `string` as a struct; it is still the string type.
 	if name == 'string' { return '' }
 	key := g.type_key_at(node, name)
-	return if key in g.structs { key } else { '' }
+	if key in g.structs { return key }
+	// A struct alias keeps its layout even when it overloads an operator.
+	// The scalar alias resolver must still reject such aliases.
+	if key in g.aliases {
+		layout := g.receiver_owner(key, '')
+		if layout.all_after_last('.') != 'string' && layout in g.structs && layout !in g.interfaces {
+			return layout
+		}
+	}
+	return ''
 }
 
 // qualified_alias gives the qualified type that the alias `key` names in its declaration.
@@ -466,7 +713,71 @@ fn (mut g Generator) adopt_shape(node &flat.Node, value Value, target Scalar, re
 	}
 }
 
+enum FieldSnapshot {
+	none
+	possible
+	required
+}
+
+// Match transform_struct_fields. A later value branch forces preceding fields
+// into temporaries. A nested call only does so when it saves an earlier
+// operand before a write. Keep uncertain index and call spills conservative.
+fn (g &Generator) field_snapshot(id flat.NodeId, state &State) FieldSnapshot {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return .none }
+	node := g.a.node(id)
+	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr] { return .none }
+	if node.kind in [.if_expr, .match_stmt, .or_expr] { return .required }
+	mut result := FieldSnapshot.none
+	if node.kind == .index && ((node.value == 'range' && node.children_count < 3)
+		|| g.snapshots_earlier_arguments(id)) {
+		result = .possible
+	}
+	if node.kind == .call && node.children_count > 2 {
+		mut earlier := FieldSnapshot.none
+		for i in 1 .. node.children_count {
+			if earlier != .none && g.snapshots_earlier_arguments(g.a.child(node, i)) {
+				if earlier == .required { return .required }
+				result = .possible
+			}
+			arg := g.a.child_node(node, i)
+			if arg.kind == .ident && arg.value in state.bindings {
+				earlier = .required
+				continue
+			}
+			match arg.kind {
+				.index, .selector, .call { earlier = .required }
+				.int_literal, .float_literal, .char_literal, .bool_literal, .string_literal,
+				.nil_literal, .none_expr, .enum_val, .sizeof_expr, .typeof_expr, .field_init {
+				}
+				else {
+					if earlier == .none { earlier = .possible }
+				}
+			}
+		}
+	}
+	for child in g.a.children_of(node) {
+		match g.field_snapshot(child, state) {
+			.required { return .required }
+			.possible { result = .possible }
+			.none {}
+		}
+	}
+	return result
+}
+
+fn (mut g Generator) field_initializer(id flat.NodeId, field StructField, snapshot FieldSnapshot, mut state State) !Value {
+	if field.typ == .float32 || (field.typ == .float64 && snapshot != .possible) {
+		return g.float_initializer(id, field.typ, snapshot == .required, mut state)
+	}
+	return g.expecting_enum(id, field.enum_name, mut state)
+}
+
 fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
+	mut ignored := []ArrayFieldLength{}
+	return g.struct_literal_with_lengths(node, '', false, mut state, mut ignored)
+}
+
+fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string, uncertain bool, mut state State, mut array_lengths []ArrayFieldLength) !Value {
 	name := g.record_type(node, node.value_text())
 	if name == '' && node.op == .none {
 		return g.unmodeled_struct_literal(node, mut state)
@@ -476,23 +787,42 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	}
 	layout := g.structs[name]
 	mut fields := map[string]string{}
-	for leaf in g.record_leaves(name, '', 0) {
-		g.store_zero_leaf(mut fields, leaf)
-	}
-	// Omitted fields take their defaults, which can run code, also inside
-	// unmodeled field types. That code is unseen and can run before or after
-	// the explicit initializers. The modeled leaves of such fields only have
-	// literal defaults; the code creates their unmodeled parts.
 	mut explicit := map[string]bool{}
 	children := g.a.children_of(node)
 	names := g.initialized_fields(name, children)
 	for field_name in names { explicit[field_name] = true }
-	runs_code := g.omitted_fields_run_code(name, explicit)
+	for leaf in g.record_leaves(name, '', 0) {
+		if leaf.field.float_default == flat.empty_node {
+			g.store_zero_leaf(mut fields, leaf)
+		} else if leaf.key.all_before('.') !in explicit {
+			fields[leaf.key] = g.float_field_default(leaf.field, mut state) or {
+				g.fresh_scalar('field default', leaf.field.typ).term
+			}
+		}
+	}
+	// Other omitted defaults can run unseen code before or after the
+	// explicit initializers, including inside nested structs.
+	runs_code := g.collect_field_defaults(name, explicit, prefix, 0, mut array_lengths)
 	if runs_code { g.unseen_effect(node, true, mut state)! }
 	mut initialized := map[string]bool{}
+	mut snapshots := []FieldSnapshot{}
+	if children.len > 1 && names.any(layout[it].typ == .float64) {
+		snapshots = []FieldSnapshot{len: children.len}
+		mut snapshot := FieldSnapshot.none
+		for i := children.len - 1; i > 0; i-- {
+			if snapshot != .required {
+				next := g.field_snapshot(children[i], state)
+				if next != .none { snapshot = next }
+			}
+			snapshots[i - 1] = snapshot
+		}
+	}
 	start := g.order_mark(children.any(g.can_change(it)) || runs_code, state)
 	active := children.len > 1 && children.any(g.can_change(it))
 		&& !g.writes_fields_in_order(name, names, children)
+	// Keep checking each operand independently. The copied lengths can
+	// survive unordered evaluation if no initializer can change their inputs.
+	uncertain_lengths := uncertain || (active && !children.all(g.stable_field_initializer(it, state)))
 	mut marks := [g.order_mark(active, state)]
 	mut values := []Value{}
 	for index, id in children {
@@ -507,18 +837,74 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 		}
 		field := layout[field_name] or { return g.failure(init, 'unknown struct field `${field_name}`') }
 		if field.typ == .opaque {
-			g.forget_value(g.a.child(init, 0), mut state)!
+			// The field copies the array header. Its elements can still be
+			// written through either name, so keep the normal escape handling.
+			source_id := g.unwrap_value(g.a.child(init, 0))
+			operand := g.a.node(source_id)
+			stable_source := field.type_text.starts_with('[]') && !operand.is_mut && !uncertain_lengths
+				&& !runs_code && !g.in_contract && g.constant_stack.len == 0
+			mut parts := []string{}
+			array := if stable_source && operand.kind == .array_literal
+				&& g.a.children_of(operand).any(g.is_spread(it)) && !g.declares_checked_types()
+				&& g.a.children_of(operand).all(g.stable_field_spread(it, state)) {
+				// Capture checked slice lengths while evaluating the list. If a
+				// sibling can change the bounds, keep only the literal minimum.
+				if !g.local_spread_lengths(operand, 0, mut parts, mut state)! { parts.clear() }
+				Value{ typ: .opaque }
+			} else {
+				g.forgotten_value(g.a.child(init, 0), mut state)!
+			}
+			if field.type_text.starts_with('[]') && array.typ == .array
+				&& array.fixed_length < 0 && array.length != '' {
+				source := g.a.child_node(init, 0)
+				// An unordered sibling can even take the address of an immutable
+				// source. A plain list has a fixed slot count, and an array
+				// initializer without a length stays empty regardless of capacity.
+				fixed_count := (source.kind == .array_literal
+					&& !g.a.children_of(source).any(g.is_spread(it)))
+					|| (source.kind == .array_init
+						&& !g.a.children_of(source).any(g.a.node(it).value == 'len'))
+				if fixed_count || (!uncertain_lengths && (!runs_code
+					|| (source.kind == .ident && source.value in state.bindings
+						&& !state.bindings[source.value].is_mut && !g.escaped_header(source.value))
+					|| (source.kind in [.array_literal, .array_init] && constant_length(array.length) >= 0))) {
+					array_lengths << ArrayFieldLength{ name: prefix + field_name, length: array.length }
+				}
+			} else if stable_source && array.typ == .opaque && operand.kind == .selector
+				&& !g.declares_checked_types() {
+				// A direct field copy shares the buffer. Only the length at the
+				// time of the copy belongs to the new header.
+				if snapshot := g.snapshot(source_id, state) {
+					array_lengths << ArrayFieldLength{ name: prefix + field_name, length: snapshot.length }
+				}
+			} else if field.type_text.starts_with('[]') && array.typ == .opaque && operand.kind == .array_literal {
+				if length := g.literal_array_length_term(operand, '', parts) {
+					array_lengths << ArrayFieldLength{ name: prefix + field_name, length: length }
+				}
+			}
 			initialized[field_name] = true
 			values << Value{ typ: .opaque }
 			continue
 		}
-		mut value := g.expecting_enum(g.a.child(init, 0), field.enum_name, mut state)!
+		value_id := g.a.child(init, 0)
+		snapshot := if snapshots.len > 0 { snapshots[index] } else { FieldSnapshot.none }
+		source := g.a.node(value_id)
+		mut value := if field.typ == .record && source.kind == .struct_init && !source.is_mut {
+			// Collect the copied headers while evaluating the nested literal once.
+			g.struct_literal_with_lengths(source, prefix + field_name + '.', uncertain_lengths
+				|| runs_code, mut state, mut array_lengths)!
+		} else {
+			g.field_initializer(value_id, field, snapshot, mut state)!
+		}
 		if value.promoted && g.contains_value_branch(id) {
 			return g.failure(init, 'promoted narrow initializers beside value branches require explicit typed variables')
 		}
 		value = g.adopt_shape(init, value, field.typ, field.record_name, field.element_type,
 			field.fixed_length, '', state)!
 		g.set_field(init, mut fields, field_name, field, value)!
+		if field.typ == .record && source.kind != .struct_init && !uncertain_lengths && !runs_code {
+			g.copy_record_array_lengths(value_id, prefix + field_name + '.', mut state, mut array_lengths)
+		}
 		initialized[field_name] = true
 		values << value
 	}
@@ -621,7 +1007,8 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 			g.forget_value(value_id, mut state)!
 			continue
 		}
-		value := g.expecting_enum(value_id, field.enum_name, mut state)!
+		// A struct update assigns directly to each field of the copy.
+		value := g.field_initializer(value_id, field, .none, mut state)!
 		g.set_field(init, mut fields, init.value, field, g.adopt_field(init, value, field, state)!)!
 	}
 	result = Value{
@@ -640,21 +1027,291 @@ fn (mut g Generator) struct_update(node &flat.Node, mut state State) !Value {
 	return result
 }
 
-// omitted_fields_run_code reports whether a literal of `record` that leaves out
-// the fields not in `initialized` runs code to create their defaults.
-fn (g &Generator) omitted_fields_run_code(record string, initialized map[string]bool) bool {
+// collect_field_defaults records known lengths of omitted array fields and
+// reports whether any default can run code. A known length does not imply
+// that evaluating the elements is free of side effects.
+fn (mut g Generator) collect_field_defaults(record string, initialized map[string]bool, prefix string, depth int, mut lengths []ArrayFieldLength) bool {
+	if depth > 8 { return true }
+	layout := g.structs[record]
 	decl_id := g.struct_nodes[record] or { return true }
 	decl := g.a.node(decl_id)
 	file, _ := g.node_source(decl)
+	module_name := g.modules[file]
+	mut runs_code := false
 	for field_id in g.a.children_of(decl) {
 		field := g.a.node(field_id)
 		if field.kind != .field_decl || initialized[field.value] { continue }
-		for child in g.a.children_of(field) {
-			if !g.is_plain_default(child) { return true }
+		nested := layout[field.value]
+		if nested.typ == .record {
+			// An omitted record with no initializer uses its own field defaults.
+			// Visit every sibling even after finding a default that runs code.
+			if g.collect_field_defaults(nested.record_name, map[string]bool{}, prefix + field.value + '.',
+				depth + 1, mut lengths) {
+				runs_code = true
+			}
+			continue
 		}
-		if g.type_runs_code(g.modules[file], field.typ_text(), 1) { return true }
+		if field.typ_text().starts_with('[]') {
+			if length := g.default_array_length(field, module_name) {
+				lengths << ArrayFieldLength{ name: prefix + field.value, length: length }
+			}
+		}
+		if !runs_code {
+			runs_code = (g.a.children_of(field).any(!g.is_plain_default(it))
+				&& !g.plain_struct_array_default(field, module_name))
+				|| g.type_runs_code(module_name, field.typ_text(), depth + 1)
+		}
 	}
-	return false
+	return runs_code
+}
+
+// A list of struct literals can be as simple as a list of integers.
+// Check the element type too, since even Item{} can run a field default.
+fn (g &Generator) plain_struct_array_default(field &flat.Node, module_name string) bool {
+	if field.children_count != 1 || !field.typ_text().starts_with('[]') { return false }
+	list := g.a.child_node(field, 0)
+	if list.kind != .array_literal { return false }
+	element := field.typ_text()[2..]
+	record := g.record_type(field, element)
+	if record == '' || g.record_holds_invariant(record, 0)
+		|| g.type_runs_code(module_name, element, 0) {
+		return false
+	}
+	for id in g.a.children_of(list) {
+		item := g.a.node(id)
+		if item.kind != .struct_init || item.op != .none || item.value_text() != element {
+			return false
+		}
+		for child in g.a.children_of(item) {
+			init := g.a.node(child)
+			if init.kind != .field_init || init.children_count != 1
+				|| g.a.child_node(init, 0).kind !in [.int_literal, .float_literal, .bool_literal,
+					.char_literal, .string_literal] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+fn (mut g Generator) default_array_length(field &flat.Node, module_name string) ?string {
+	if field.children_count == 0 { return g.zero_term(.integer) }
+	if field.children_count != 1 { return none }
+	return g.literal_array_length_term(g.a.child_node(field, 0), module_name, [])
+}
+
+const max_field_spread_depth = 16
+
+// Both length passes must see the same list nesting. Parentheses do not
+// contribute elements or consume a level of the spread budget.
+fn (g &Generator) field_spread_operand(id flat.NodeId) flat.NodeId {
+	mut operand := g.a.child(g.a.node(id), 0)
+	mut node := g.a.node(operand)
+	for node.kind == .paren && node.value == '' && node.children_count == 1 && !node.is_mut {
+		operand = g.a.child(node, 0)
+		node = g.a.node(operand)
+	}
+	return operand
+}
+
+// Allocating an array or building a nested struct counts as a possible
+// call in can_change. Check their defaults and explicit operands separately.
+fn (g &Generator) stable_field_initializer(id flat.NodeId, state State) bool {
+	init := g.a.node(id)
+	if init.kind != .field_init || init.children_count != 1 { return false }
+	operand := g.a.child(init, 0)
+	part := g.a.node(operand)
+	if part.is_mut { return false }
+	if part.kind in [.array_literal, .array_init] {
+		return g.stable_field_array(part, state)
+	}
+	if part.kind != .struct_init { return g.stable_field_operand(operand, state) }
+	return g.stable_field_struct(part, state)
+}
+
+fn (g &Generator) stable_field_struct(part &flat.Node, state State) bool {
+	name := g.record_type(part, part.value_text())
+	if part.op != .none || name == '' || name in g.interfaces || g.record_holds_invariant(name, 0) {
+		return false
+	}
+	file, _ := g.node_source(part)
+	return !g.type_runs_code(g.modules[file], part.value_text(), 0)
+		&& g.a.children_of(part).all(g.stable_field_initializer(it, state))
+}
+
+// A struct element occupies one slot, but its fields and defaults can
+// change the length of a neighboring spread before the array is copied.
+fn (g &Generator) stable_field_element(id flat.NodeId, state State) bool {
+	part := g.a.node(id)
+	if part.is_mut { return false }
+	if part.kind == .paren && part.value == '' && part.children_count == 1 {
+		return g.stable_field_element(g.a.child(part, 0), state)
+	}
+	if part.kind == .struct_init { return g.stable_field_struct(part, state) }
+	return !g.can_change(id)
+}
+
+fn (g &Generator) stable_field_spread(id flat.NodeId, state State) bool {
+	if !g.is_spread(id) { return g.stable_field_element(id, state) }
+	operand := g.field_spread_operand(id)
+	part := g.a.node(operand)
+	if part.is_mut { return false }
+	if part.kind in [.array_literal, .array_init] {
+		return g.stable_field_array(part, state)
+	}
+	return !g.can_change(operand)
+}
+
+fn (g &Generator) stable_field_array(part &flat.Node, state State) bool {
+	if part.kind == .array_literal {
+		return g.a.children_of(part).all(g.stable_field_spread(it, state))
+	}
+	if !part.typ_text().starts_with('[]') { return false }
+	for child in g.a.children_of(part) {
+		field := g.a.node(child)
+		if field.value in ['len', 'cap'] && field.children_count == 1 {
+			if !g.stable_field_operand(g.a.child(field, 0), state) { return false }
+		} else if field.value == 'init' && field.children_count == 1 {
+			if !g.stable_field_element(g.a.child(field, 0), state) { return false }
+		} else if g.can_change(child) {
+			return false
+		}
+	}
+	file, _ := g.node_source(part)
+	return !g.type_runs_code(g.modules[file], part.value_text(), 0)
+}
+
+// An unrelated overload can make can_change flag integer arithmetic.
+// A numeric operand can still contain a call, as in load().len + 1.
+fn (g &Generator) stable_field_operand(id flat.NodeId, state State) bool {
+	if !g.can_change(id) { return true }
+	node := g.a.node(id)
+	return node.kind in [.infix, .paren] && g.is_known_number(id, state)
+		&& g.a.children_of(node).all(g.stable_field_operand(it, state))
+}
+
+// Evaluate a field spread once, keeping the normal escape and bounds checks.
+// Even after losing the exact length, check every remaining operand.
+fn (mut g Generator) local_spread_lengths(value &flat.Node, depth int, mut parts []string, mut state State) !bool {
+	// Each spread operand is counted at depth + 1. If the literal pass
+	// stops there, a partial sum could omit an entire sublist.
+	mut known := depth < max_field_spread_depth
+	for id in g.a.children_of(value) {
+		spread := g.is_spread(id)
+		part_id := if spread { g.field_spread_operand(id) } else { id }
+		part := g.a.node(part_id)
+		if !known || !spread || part.is_mut {
+			g.hand_over(part_id, mut state)!
+			if spread { known = false }
+			continue
+		}
+		if part.kind == .array_literal {
+			// Ordinary sublists are already counted by literal_array_length.
+			if g.a.children_of(part).any(g.is_spread(it)) {
+				known = g.local_spread_lengths(part, depth + 1, mut parts, mut state)!
+			} else {
+				g.hand_over(part_id, mut state)!
+			}
+			continue
+		}
+		value_part := g.forgotten_value(part_id, mut state)!
+		if part.kind == .selector {
+			// Use the same snapshot as a guard on the source field.
+			if array := g.snapshot(part_id, state) {
+				parts << array.length
+				continue
+			}
+		} else if value_part.typ == .array && value_part.length != ''
+			&& ((part.kind == .ident && part.value in state.bindings) || is_plain_slice(part)
+				|| part.kind == .array_init) {
+			// Literal lengths and capacity-only initializers already contribute
+			// to the minimum. Only add the evaluated length for a variable size.
+			if part.kind == .array_init {
+				if _, _ := g.literal_array_length(part, '', depth + 1) { continue }
+			}
+			parts << value_part.length
+			continue
+		}
+		known = false
+	}
+	return known
+}
+
+fn (mut g Generator) literal_array_length_term(value &flat.Node, module_name string, parts []string) ?string {
+	minimum, exact := g.literal_array_length(value, module_name, 0)?
+	bound := '(_ bv${minimum} ${g.word_bits})'
+	if exact { return bound }
+	if minimum == 0 && parts.len == 1 { return parts[0] }
+	// Report the bounded length even when the minimum is zero.
+	symbol := 'v${g.next_symbol}'
+	g.next_symbol++
+	g.definitions << '(declare-fun ${symbol} () ${g.sort(.integer)})'
+	mut length := g.define('(ite (bvslt ${symbol} ${bound}) ${bound} ${symbol})', .integer).term
+	if parts.len > 0 {
+		// The first overflowing sum of nonnegative lengths is negative.
+		// Check every step since another addition could wrap it back.
+		mut sum := bound
+		mut fits := []string{cap: parts.len}
+		for part in parts {
+			sum = g.define('(bvadd ${sum} ${part})', .integer).term
+			fits << '(bvsge ${sum} ${g.zero_term(.integer)})'
+		}
+		length = g.define('(ite (and ${fits.join(' ')}) ${sum} ${length})', .integer).term
+	}
+	g.inputs << Input{ name: '${g.source_text(value)}.len', symbol: length, type_name: 'int' }
+	return length
+}
+
+// literal_array_length returns a lower bound and whether it is exact.
+// Only a spread contributes its operand's length. An ordinary element,
+// including one that is itself an array, always occupies one slot.
+// An empty module name disables constant lookup for local expressions.
+fn (g &Generator) literal_array_length(value &flat.Node, module_name string, depth int) ?(int, bool) {
+	if depth > max_field_spread_depth { return none }
+	if value.kind == .paren && value.children_count == 1 {
+		return g.literal_array_length(g.a.child_node(value, 0), module_name, depth + 1)
+	}
+	if value.kind == .ident {
+		// Only resolve named fixed literals, whose size is part of the type.
+		id := g.module_constants[module_name][value.value] or { return none }
+		if int(id) < 0 || int(id) >= g.a.nodes.len { return none }
+		fixed := g.a.node(id)
+		if !g.is_fixed_literal(fixed) { return none }
+		return g.a.child_node(fixed, 0).children_count, true
+	}
+	if g.is_fixed_literal(value) { return g.a.child_node(value, 0).children_count, true }
+	if value.kind == .array_literal {
+		mut length := 0
+		mut exact := true
+		for id in g.a.children_of(value) {
+			mut count := 1
+			if g.is_spread(id) {
+				part := g.a.node(g.field_spread_operand(id))
+				part_length, known := g.literal_array_length(part, module_name, depth + 1) or {
+					// A nested list within the depth limit failed to fit in an int.
+					// Dropping just that list would leave a partial sum.
+					if part.kind == .array_literal && depth < max_field_spread_depth { return none }
+					exact = false
+					continue
+				}
+				count = part_length
+				exact = exact && known
+			}
+			if count > max_i32 - length { return none }
+			length += count
+		}
+		return length, exact
+	}
+	if value.kind != .array_init || !value.typ_text().starts_with('[]') { return none }
+	for id in g.a.children_of(value) {
+		init := g.a.node(id)
+		if init.kind != .field_init || init.children_count != 1 { return none }
+		if init.value == 'len' {
+			return int(g.static_integer(g.a.child(init, 0), module_name, 0)?), true
+		}
+	}
+	// A capacity on its own reserves storage for an empty array.
+	return 0, true
 }
 
 fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {
@@ -682,13 +1339,7 @@ fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {
 		return g.sub_record(owner, node.value, field.record_name)
 	}
 	if field.typ == .text {
-		return Value{
-			typ:          .text
-			element_type: .unsigned8
-			fixed_length: -1
-			term:         owner.fields[node.value]
-			length:       owner.fields['${node.value}#len']
-		}
+		return g.string_field(owner, node.value)
 	}
 	if field.typ == .array {
 		return Value{
@@ -784,7 +1435,13 @@ fn (mut g Generator) assign_nested_field(node &flat.Node, mut state State) ! {
 	rhs_id := if step { flat.empty_node } else { g.a.child(node, 1) }
 	active := !step && node.op != .assign && g.can_change(rhs_id)
 	mark := g.order_mark(active, state)
-	rhs := if step { Value{} } else { g.expression(rhs_id, mut state)! }
+	rhs := if step {
+		Value{}
+	} else if node.op == .assign && field.typ.is_float() {
+		g.expression_for_storage(rhs_id, field.typ, mut state)!
+	} else {
+		g.expression(rhs_id, mut state)!
+	}
 	mut old := g.field_value(lhs, g.record_path(g.a.child(lhs, 0), state) or {
 		return g.failure(lhs, 'field assignment requires a mutable local struct')
 	})!
@@ -902,7 +1559,12 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 	rhs_id := g.a.child(node, 1)
 	active := node.op != .assign && g.can_change(rhs_id)
 	mark := g.order_mark(active, state)
-	rhs := g.expression(rhs_id, mut state)!
+	typ := g.structs[state.bindings[name].value.record_name][lhs.value].typ
+	rhs := if node.op == .assign && typ.is_float() {
+		g.expression_for_storage(rhs_id, typ, mut state)!
+	} else {
+		g.expression(rhs_id, mut state)!
+	}
 	value, mut old := g.mutable_field(lhs, name, state)!
 	if active {
 		// `s.x += f(mut s)` can read `s.x` on either side of the call.
@@ -1037,6 +1699,19 @@ fn (mut g Generator) merge_record(condition string, left Value, right Value) Val
 			if length != other_length {
 				fields['${leaf.key}#len'] = g.define('(ite ${condition} ${length} ${other_length})',
 					.integer).term
+			}
+			// A concatenation or slice is a function. Select its byte at
+			// the requested index instead of merging it as an SMT array.
+			if term in g.text_function_parts || other in g.text_function_parts {
+				a := g.string_field(left, leaf.key)
+				b := g.string_field(right, leaf.key)
+				parts := a.text_parts + b.text_parts + 1
+				fields[leaf.key] = if parts > max_text_parts {
+					g.fresh_array(.unsigned8)
+				} else {
+					g.text_function('(ite ${condition} ${a.element_at('i')} ${b.element_at('i')})', parts)
+				}
+				continue
 			}
 		}
 		fields[leaf.key] = if leaf.field.typ in [.array, .text] {

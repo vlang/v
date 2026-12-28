@@ -4,9 +4,28 @@
 Distinguished Encoding Rules (DER) encoding and decoding.
 
 `decode` and `decode_with_options` consume exactly one element and reject trailing bytes.
+`UtcTime.into_utctime()` uses the fixed year range 1950–2049. Years 50–99 map to 1950–1999
+and 00–49 map to 2000–2049.
+`IA5String` and the supported `GeneralString` subset accept all seven-bit ASCII values,
+including control characters and DEL.
 `GeneralizedTime` currently accepts the `YYYYMMDDhhmmssZ` form, with `Z` terminating the value.
 Decoding limits nested `SEQUENCE` and `SET` values to 128 levels. Deeper input returns an error.
 These containers are decoded with an explicit stack, including on fixed-size goroutine stacks.
+
+`INTEGER` and `ENUMERATED` require minimal signed two's complement encodings.
+`Integer.as_i64()` accepts any value that fits in a signed 64-bit integer. Decoded
+`INTEGER` values with eight or more content bytes remain available through `as_bigint()`.
+`Integer.equal` compares signed values across both representations.
+`ENUMERATED` values must fit in V's `int` type.
+
+`decode_with_field_options` decodes a single plain element when no wrapper class is set.
+A present `Optional` encodes its underlying element. An absent one emits no bytes.
+`Sequence.into_sequence_of[T]()` preserves order and accepts empty sequences. It returns
+an error if any element has a different type.
+
+`Sequence.set_size` and `Set.set_size` limit later additions. Setting a limit below the
+current field count returns an error and preserves the previous limit.
+`SetOf.add_element` accepts repeated values of the declared type.
 
 `FieldOptions.install_default` requires `has_default` to be set. It returns success after
 installing a default value; replacing an existing default also requires `force` to be `true`.

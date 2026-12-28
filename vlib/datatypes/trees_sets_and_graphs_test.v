@@ -96,7 +96,7 @@ fn test_bloom_filter_int_hash_callback() {
 	assert b.exists(7)
 	// With one hash, these inputs have distinct bit positions modulo 64.
 	assert !b.exists(42)
-	index := int((bloom_filter_int_hash_func(7) ^ salts[0]) % u32(64))
+	index := bloom_index(bloom_filter_int_hash_func(7), salts[0], 64)
 	assert b.table[index / 8] == u8(1 << (index % 8))
 
 	b.add(42)
@@ -956,9 +956,7 @@ fn test_a_straddling_particle_is_stored_in_each_quadrant_it_touches() {
 	assert quadtree_count_particles(&tree) == 4
 }
 
-// NOTE: a zero-sized particle sitting exactly on both midpoints matches no
-// quadrant at all, so it is dropped rather than stored.
-fn test_a_particle_exactly_on_a_midpoint_is_dropped() {
+fn test_a_particle_exactly_on_a_midpoint_is_stored_once() {
 	mut qt := Quadtree{}
 	mut tree := qt.create(0, 0, 100, 100, 0, 4, 0)
 	tree.insert(AABB{
@@ -969,7 +967,7 @@ fn test_a_particle_exactly_on_a_midpoint_is_dropped() {
 	})
 	assert tree.nodes.len == 4
 	assert tree.particles.len == 0
-	assert quadtree_count_particles(&tree) == 0
+	assert quadtree_count_particles(&tree) == 1
 }
 
 // NOTE: nothing checks a particle against the perimeter, so a point far
@@ -1400,5 +1398,42 @@ fn test_bloom_filter_free() {
 	mut b := new_bloom_filter_fast[string](hash_func)
 	b.add('hello')
 	assert b.exists('hello')
-	b.free()
+	unsafe { b.free() }
+}
+
+fn test_bloom_filter_uses_high_hash_bits() {
+	mut b := new_bloom_filter_fast[int](bloom_filter_int_hash_func)
+	b.add(7)
+	assert b.exists(7)
+	assert !b.exists(7 + 16384)
+}
+
+fn test_bst_remove_preserves_descendants_and_reuses_root() {
+	mut tree := BSTree[int]{}
+	for n in [8, 3, 10, 1, 6, 4, 14, 13] {
+		assert tree.insert(n)
+	}
+	assert !tree.remove(0)
+	assert tree.remove(8)
+	assert tree.in_order_traversal() == [1, 3, 4, 6, 10, 13, 14]
+	assert tree.remove(10)
+	assert tree.in_order_traversal() == [1, 3, 4, 6, 13, 14]
+	for n in [1, 3, 4, 6, 13, 14] {
+		assert tree.remove(n)
+	}
+	assert tree.is_empty()
+	assert !tree.remove(14)
+	assert tree.insert(14)
+	assert tree.contains(14)
+}
+
+fn test_quadtree_midpoint_particles() {
+	mut q := Quadtree{}
+	mut tree := q.create(0, 0, 100, 100, 1, 3, 0)
+	points := [AABB{ x: 50, y: 50 }, AABB{ x: 50, y: 10 }, AABB{ x: 10, y: 50 }]
+	for point in points { tree.insert(point) }
+	assert quadtree_count_particles(tree) == points.len
+	for point in points {
+		assert point in tree.retrieve(point)
+	}
 }

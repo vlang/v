@@ -5,32 +5,47 @@ Usage:
   v -b js [-options] ['run'] <target.v|target_directory> [run options]
 
 
-Note that `js` defaults to the `node` codegen backend but it's also possible to
-pick another:
+Note that `js` targets nodejs by default (`v run` executes the output with
+`node`). The historical names `js_node` and `js_browser` are still accepted,
+but both are normalized to `js` and select the same V3 emitter:
 
-* `js_browser`        - V outputs JS source code ready for the browser.
 * `js_node`           - V outputs JS source code to run with nodejs.
-* `js_freestanding`   - V outputs JS source code with no hard runtime dependency.
+* `js_browser`        - V outputs JS source code for the browser.
 
 For more general build help, see also `v help build`.
 
 # Interfacing the Javascript Backend code generation, passing options to it:
-   -es5  Compile V to ES5 compatible code possibly shrinking output.
-         Note that this flag might limit some types capabilities.
+   -es <version>
+      Select the ECMAScript target of the generated code.
+      Accepted values: 5, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022,
+      or latest. The `es`-prefixed spellings (es5, es2015, ...) are also
+      accepted, and es6 means 2015. Default: latest.
+      ES5 emits `var` instead of let/const, function expressions instead of
+      arrow functions, and index loops instead of for-of. ES2015 and later
+      keep the modern syntax. `**` and Array.includes require 2016,
+      Object.values requires 2017.
+      The flag only affects js/ts output; other backends accept and ignore
+      it. ES5 output can still need polyfills for builtins implemented with
+      Map/Set/Promise, and raw JS.eval payloads are never downgraded.
+
    -prod
-      Do not create any JS Doc comments
+      Do not create any JS Doc comments.
 
-   -sourcemap
-      Create a source map for debugging
+   -d no_jsdoc
+      Do not create any JS Doc comments (same effect as -prod for the
+      generated documentation, without the other production options).
 
-   -sourcemap-inline       Embed the source map directly into the
-                           JavaScript source file
-                           (currently default,
-                           external source map files not implemented)
+   -d no_sourcemap
+      Do not create a source map. By default a `.map` file is written next
+      to the output, together with a sourceMappingURL comment, mapping
+      generated lines back to the original V source.
 
-   -sourcemap-src-include  Include the original V source files into the
-                           generated source map
-   (default false, all files in the source map are currently referenced by
-   their absolute system file path)
+   -d js_debug
+      When the output is run with `v run`, start node with --inspect-brk so
+      a debugger can attach before the program runs.
 
-The supported targets for the JS backend are: ES6 strict
+The JS backend supports plain functions over ints, floats, bools and
+strings, println/print/eprintln, verbatim JS.eval payloads, module-qualified
+calls, and basic structs and enums. Generics, sum types, interfaces, methods
+and C interop are not supported yet; unsupported constructs emit `undefined`
+with a `js:` warning.

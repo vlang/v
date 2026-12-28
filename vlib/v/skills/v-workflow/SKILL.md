@@ -58,6 +58,9 @@ fails with *"project must include a `main` module or be a shared library"*:
 v -check -shared vlib/v/skills/
 ```
 
+For stdin, `v fmt -verify` exits 1 and `v fmt -c` exits 2 when formatting would change the input.
+`v fmt -l` lists stdin when it needs formatting and exits successfully.
+
 **Validation**: `v fmt -verify` and `v -check` are the two that gate everything
 else. Run them on every file you touched before reporting the change done. A
 green test run does not imply a formatted file, and a formatted file does not

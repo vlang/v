@@ -99,7 +99,7 @@ fn test_platform_and_bare_builtin_dir_conflict() ! {
 	res := os.exec([platform_contract_vexe, '-cc', 'gcc', '-freestanding', '-platform', platform,
 		'-bare-builtin-dir', platform, '-o', os.join_path(root, 'main.c'), program])
 	assert res.exit_code != 0, '`-platform` and `-bare-builtin-dir` must not combine'
-	assert res.output.contains('`-platform` and `-bare-builtin-dir`'), res.output
+	assert res.output.contains('`-platform` (or a manifest `platform_dir`) and `-bare-builtin-dir`'), res.output
 }
 
 fn test_bare_builtin_dir_still_selects_a_custom_runtime() ! {

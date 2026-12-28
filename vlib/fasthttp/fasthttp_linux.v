@@ -37,10 +37,11 @@ pub struct Server {
 pub:
 	family                  net.AddrFamily = .ip6
 	host                    string
-	port                    int = 3000
-	max_request_buffer_size int = 8192
-	max_request_body_size   int = default_max_request_body_size
-	timeout_in_seconds      int = 30
+	port                    int  = 3000
+	max_request_buffer_size int  = 8192
+	max_request_body_size   int  = default_max_request_body_size
+	timeout_in_seconds      int  = 30
+	show_startup_message    bool = true
 	user_data               voidptr
 mut:
 	listen_fds      []int                          = []int{len: max_thread_pool_size, cap: max_thread_pool_size, init: -1}
@@ -78,6 +79,7 @@ pub fn new_server(config ServerConfig) !&Server {
 		max_request_buffer_size: config.max_request_buffer_size
 		max_request_body_size:   config.max_request_body_size
 		timeout_in_seconds:      config.timeout_in_seconds
+		show_startup_message:    config.show_startup_message
 		user_data:               config.user_data
 		request_handler:         config.handler
 		append_handler:          config.append_handler
@@ -1183,7 +1185,9 @@ pub fn (mut server Server) run() ! {
 	}
 
 	server.mark_running()
-	println('listening on http://${listen_host_display(server.host, server.family)}:${server.port}/')
+	if server.show_startup_message {
+		println('listening on http://${listen_host_display(server.host, server.family)}:${server.port}/')
+	}
 	// Main thread waits for workers; accepts are handled in worker epoll loops
 	for i in 0 .. max_thread_pool_size {
 		server.threads[i].wait()

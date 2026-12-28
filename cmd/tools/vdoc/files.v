@@ -1,6 +1,7 @@
 module main
 
 import os
+import path as slashpath
 import document as doc
 import v.vmod
 
@@ -139,15 +140,18 @@ fn (ignore_rules IgnoreRules) is_ignored(fp string) bool {
 	if fp in ignore_rules.paths {
 		return true
 	}
-	p := os.file_name(fp)
-	is_dir := os.is_dir(fp)
-	for ignore_path, patterns in ignore_rules.patterns {
-		if fp.starts_with(ignore_path) {
-			if patterns.any(p == it
-				|| (it.contains('*') && p.ends_with(it.all_after('*')))
-				|| (is_dir && it.ends_with('/') && fp.ends_with(it.trim_right('/')))
-				|| (!it.ends_with('/') && it.contains('/') && fp.contains(it)))
-			{
+	name := os.file_name(fp)
+	full := os.to_slash(fp)
+	for base, patterns in ignore_rules.patterns {
+		prefix := if base == '' { '' } else { os.to_slash(base).trim_right('/') + '/' }
+		if !full.starts_with(prefix) { continue }
+		relative := full[prefix.len..]
+		for rule in patterns {
+			if rule.ends_with('/') && !os.is_dir(fp) { continue }
+			pattern := rule.trim_right('/')
+			if pattern.contains('/') {
+				if relative == pattern || relative.ends_with('/' + pattern) { return true }
+			} else if pattern == name || (pattern.contains('*') && (slashpath.match(pattern, name) or { false })) {
 				return true
 			}
 		}
@@ -194,11 +198,11 @@ fn IgnoreRules.get(path string) IgnoreRules {
 			if rule.starts_with('#') {
 				continue
 			}
-			if rule.contains('*.') || rule.contains('**') {
+			if rule.contains('**') || (rule.contains('/') && rule.contains('*')) {
 				// Skip wildcards that are defined in an ignore file.
 				// For now, only add a basic implementation in `get_paths`
 				// that can handle the default `*_test.v` pattern.
-				eprintln('vdoc: Wildcards in ignore rules are not yet supported.')
+				eprintln('vdoc: Wildcards spanning directories are not supported.')
 				continue
 			}
 			p := os.dir(ignore_path)

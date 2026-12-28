@@ -82,15 +82,15 @@ pub fn multi_reader(readers []Reader) MultiReader {
 	}
 }
 
-// read implements Reader for MultiReader. Only Eof advances to the next reader;
-// other errors and zero-byte reads leave the current reader in place.
+// read implements Reader for MultiReader. Only io.Eof or os.Eof advances to the next reader.
+// Other errors and zero-byte reads leave the current reader in place.
 pub fn (mut m MultiReader) read(mut buf []u8) !int {
 	if buf.len == 0 {
 		return 0
 	}
 	for m.readers.len > 0 {
 		n := m.readers[0].read(mut buf) or {
-			if err is Eof {
+			if err is Eof || err is os.Eof {
 				m.readers.delete(0)
 				continue
 			}

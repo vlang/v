@@ -63,6 +63,24 @@ s := db.schema('users')!
 size := db.db_size()!
 ```
 
+# Query results
+
+Pass one statement per `exec` call. It rejects additional SQL before stepping the statement.
+Trailing comments and extra semicolons are allowed.
+
+`exec_with_columns` follows the same rules and returns both column names and rows.
+An empty query result retains its column names. Statements without result columns
+return two empty arrays.
+
+`exec`, `exec_map`, `q_string` and parameterized queries preserve embedded zero bytes in
+text and blob values. SQL NULL values are returned as empty strings.
+For query results returned as rows, `row.is_null(i)` distinguishes SQL NULL from empty
+text at zero-based column index `i`. It returns false for invalid indexes.
+
+`exec_param_many` returns no rows for empty or comment-only SQL, including when called on
+a prepared statement. When passing multiple parameter rows to `DB.exec_param_many`, each
+row starts with all placeholders set to SQL NULL.
+
 # In-Memory Images
 
 `to_bytes()` serializes the main database to a detached byte image, and

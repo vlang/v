@@ -147,6 +147,20 @@ fn collect_v_files(path string, recursive bool) ![]string {
 }
 
 fn resolve_module(path string) !string {
+	// Preserve literal directory names, including paths that contain dots.
+	if dir := resolve_dir(path) {
+		return dir
+	}
+	parts := path.split('.')
+	if parts.len > 1 && parts.all(it.is_identifier()) {
+		if dir := resolve_dir(parts.join(os.path_separator)) {
+			return dir
+		}
+	}
+	return error('Path: ${path} not found')
+}
+
+fn resolve_dir(path string) !string {
 	return match true {
 		os.is_dir(path) { path }
 		os.is_dir(os.join_path(vmod_dir, path)) { os.join_path(vmod_dir, path) }

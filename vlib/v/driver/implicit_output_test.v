@@ -1042,7 +1042,7 @@ fn js_test_skip_root() !string {
 	return root
 }
 
-fn test_js_test_selection_is_disabled_on_every_target() {
+fn test_js_test_selection_follows_the_backend() {
 	root := js_test_skip_root()!
 	defer {
 		os.rmdir_all(root) or { panic(err) }
@@ -1058,12 +1058,15 @@ fn test_js_test_selection_is_disabled_on_every_target() {
 		arch := if target_os == 'wasm32_emscripten' { 'wasm32' } else { 'amd64' }
 		target := pref.target_from(target_os, arch)!
 		for backend in ['c', 'fastc', 'arm64', 'wasm', 'eval', 'js'] {
-			assert !pref.is_test_file_for_backend(js_test, backend)
-			assert !pref.is_test_file_for_platform(js_test, backend, target)
-			assert pref.get_test_v_files_from_dir_for_target(root, [], backend, target) == [native_test]
+			// The JS backend selects JS tests; every other backend skips them.
+			is_js := backend == 'js'
+			assert pref.is_test_file_for_backend(js_test, backend) == is_js
+			assert pref.is_test_file_for_platform(js_test, backend, target) == is_js
+			expected := if is_js { [js_test, native_test] } else { [native_test] }
+			assert pref.get_test_v_files_from_dir_for_target(root, [], backend, target) == expected
 			for is_test_command in [false, true] {
 				assert v_direct_test_input_is_incompatible(is_test_command, js_test, backend,
-					target, 'clang', false, [])
+					target, 'clang', false, []) == !is_js
 			}
 			assert !v_direct_test_input_is_incompatible(false, native_test, backend, target,
 				'clang', false, [])
@@ -1106,8 +1109,10 @@ fn test_direct_js_test_commands_skip_before_parsing() {
 	vexe := @VEXE
 	cc := $if windows { 'gcc' } $else { 'cc' }
 	for backend in ['c', 'js'] {
-		// The explicit JS backend returns before the normal backend test filter.
-		// `test` is covered by vtest_test.v, since the launcher dispatches it to vtest.
+		is_js := backend == 'js'
+		// The JS backend parses JS test files; other backends skip them before
+		// parsing. `test` is covered by vtest_test.v, since the launcher
+		// dispatches it to vtest.
 		for command in ['', 'run'] {
 			mut args := ['-no-retry-compilation', '-nocache', '-cc', cc, '-b', backend]
 			if command.len > 0 {
@@ -1115,24 +1120,32 @@ fn test_direct_js_test_commands_skip_before_parsing() {
 			}
 			args << source
 			result := cmdexec.run_with_timeout(vexe, args, 120_000)
-			assert result.exit_code == 0, result.output
-			assert result.output.trim_space() == 'SKIP ${source}', result.output
+			if is_js {
+				// The deliberately invalid source is a compile error for js.
+				assert result.exit_code != 0, result.output
+			} else {
+				assert result.exit_code == 0, result.output
+				assert result.output.trim_space() == 'SKIP ${source}', result.output
+			}
 		}
 		quiet := cmdexec.run_with_timeout(vexe, ['-no-retry-compilation', '-silent', '-cc', cc,
 			'-b', backend, source], 120_000)
-		assert quiet.exit_code == 0, quiet.output
-		assert quiet.output == '', quiet.output
+		if is_js {
+			assert quiet.exit_code != 0, quiet.output
+		} else {
+			assert quiet.exit_code == 0, quiet.output
+			assert quiet.output == '', quiet.output
+		}
 	}
 	// Match the command emitted by testing.TestSession, including an output path.
 	output := os.join_path(root, 'unexpected.js')
 	result := cmdexec.run_with_timeout(vexe, ['-no-retry-compilation', '-skip-running', '-b', 'js',
 		'-o', output, source], 120_000)
-	assert result.exit_code == 0, result.output
-	assert result.output.trim_space() == 'SKIP ${source}', result.output
+	assert result.exit_code != 0, result.output
 	assert !os.exists(output)
 	assert !os.exists(source[..source.len - 2])
 	assert !os.exists(source[..source.len - 2] + '.js')
-	// Do not disable the limited compatibility generator for non-test programs.
+	// A plain program still compiles to JavaScript.
 	program := os.join_path(root, 'literal.v')
 	os.write_file(program, "fn main() { println('still supported') }\n")!
 	compiled := cmdexec.run_with_timeout(vexe, ['-no-retry-compilation', '-b', 'js', '-o', output,

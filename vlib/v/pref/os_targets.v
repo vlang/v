@@ -99,7 +99,7 @@ fn os_is_bsd_target(this_os string) bool {
 // split. Reading it as an architecture instead both hides the file from `-b wasm` and makes
 // every native host skip it as foreign. `arm64` is deliberately absent: `foo_test.arm64.v`
 // names an architecture, while the native backend is spelled `native` in a file name.
-pub const known_backend_suffixes = ['c', 'js', 'native', 'wasm']
+pub const known_backend_suffixes = ['c', 'js', 'ts', 'native', 'wasm']
 
 // suffix_is_backend_name reports whether a `.<name>.v` suffix names a backend.
 pub fn suffix_is_backend_name(name string) bool {

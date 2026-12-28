@@ -376,6 +376,8 @@ pub:
 	// source_is_prefix reports that the result aliases storage at or below `source_suffix`
 	// of the argument, but not a known exact path (a path widened through recursion).
 	source_is_prefix bool
+	// An interface result can borrow from a source through its hidden payload.
+	boxed_borrow bool
 }
 
 // LocalBinding represents local binding data used by types.
@@ -5198,6 +5200,34 @@ fn (tc &TypeChecker) pass2_fn_name_registered(name string) bool {
 	return name in tc.fn_param_types
 }
 
+// Check before recording the edge so recursive method lookup sees an acyclic graph.
+fn (tc &TypeChecker) interface_embedding_closes_cycle(embed_id u32, owner_id u32) bool {
+	start := tc.interface_metadata_name(embed_id)
+	if start == owner_id {
+		return true
+	}
+	if !tc.interface_embeds.contains(start) {
+		return false
+	}
+	mut pending := [start]
+	mut seen := map[u32]bool{}
+	for pending.len > 0 {
+		current := pending.pop()
+		if seen[current] {
+			continue
+		}
+		seen[current] = true
+		for next in tc.interface_embeds.type_ids(current) or { continue } {
+			name := tc.interface_metadata_name(next)
+			if name == owner_id {
+				return true
+			}
+			pending << name
+		}
+	}
+	return false
+}
+
 // collect_pass2 collects the struct fields and function signatures of the
 // top-level declarations `entries`, in their order, and returns the time it
 // took on functions and on structs when the checker is verbose. `pass2_preps`
@@ -5593,9 +5623,12 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 						}
 						tc.interface_fields[iface_type_id] = fields
 					} else if f.value.len > 0 {
-						tc.interface_embeds.append_ids(iface_type_id, [
-							tc.qualify_type_name(f.source_value_id()),
-						])
+						embed_id := tc.qualify_type_name(f.source_value_id())
+						if tc.interface_embedding_closes_cycle(embed_id, iface_type_id) {
+							tc.record_value_error(.unknown_type, 'invalid recursive interface embedding of `${f.value}`', a.child(node_ref, i))
+							continue
+						}
+						tc.interface_embeds.append_ids(iface_type_id, [embed_id])
 					}
 				}
 			}
@@ -7830,6 +7863,12 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
 			}
 			if candidates.len == 1 {
 				return candidates[0]
+			}
+			// A nested import records its path and its file-local spelling for
+			// the same symbol. Before that type is collected, resolve the
+			// spelling just like an explicit `shape.Value` in this file.
+			if !resolution && candidates.len == 2 {
+				return tc.resolve_imported_type_text(candidates[1])
 			}
 		}
 	}
@@ -10989,10 +11028,9 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 				if base_id := tc.first_child_id(&node) {
 					base_type := tc.resolve_type(base_id)
 					if type_contains_unknown(base_type)
-						|| ((base_type is OptionType || base_type is ResultType)
-							&& node.value !in ['ok', 'value', 'err'])
-						|| (tc.fn_context.generic_params.len > 0 && (base_type is OptionType
-							|| base_type is ResultType)) {
+						|| base_type is OptionType
+						|| (base_type is ResultType && (node.value !in ['ok', 'value', 'err']
+							|| tc.fn_context.generic_params.len > 0)) {
 						tc.annotate_node(base_id)
 						continue
 					}
@@ -13446,6 +13484,7 @@ fn (mut tc TypeChecker) check_c_js_generic_declarations() {
 				continue
 			}
 			if !node.value.starts_with('C.') && !node.value.starts_with('JS.')
+				&& !node.value.starts_with('TS.')
 				&& !tc.file_declares_c_js_fn(node.pos.id, mut c_js_fn_files) {
 				continue
 			}
@@ -13492,6 +13531,9 @@ fn (tc &TypeChecker) c_js_declaration_namespace(id flat.NodeId, node &flat.Node)
 	if node.value.starts_with('JS.') {
 		return 'JS'
 	}
+	if node.value.starts_with('TS.') {
+		return 'TS'
+	}
 	pos := tc.source_line_declaration_pos(id)
 	source := tc.source_for_span(pos)?
 	line := source[pos.offset..pos.end]
@@ -13501,19 +13543,22 @@ fn (tc &TypeChecker) c_js_declaration_namespace(id flat.NodeId, node &flat.Node)
 	if line.starts_with('fn JS.') {
 		return 'JS'
 	}
+	if line.starts_with('fn TS.') {
+		return 'TS'
+	}
 	return none
 }
 
 // file_declares_c_js_fn reports whether the source of the file `file_id` has a
-// `fn C.` or `fn JS.` in it: without one, no line of the file starts with them
-// (see c_js_declaration_namespace). `files` keeps the answers.
+// `fn C.`, `fn JS.` or `fn TS.` in it: without one, no line of the file starts
+// with them (see c_js_declaration_namespace). `files` keeps the answers.
 fn (tc &TypeChecker) file_declares_c_js_fn(file_id int, mut files map[int]bool) bool {
 	if declares := files[file_id] {
 		return declares
 	}
 	file := tc.a.source_files[file_id] or { return false }
 	source := tc.source_texts_by_file[file.name] or { '' }
-	declares := source.contains('fn C.') || source.contains('fn JS.')
+	declares := source.contains('fn C.') || source.contains('fn JS.') || source.contains('fn TS.')
 	files[file_id] = declares
 	return declares
 }
@@ -13972,7 +14017,7 @@ fn (tc &TypeChecker) should_check_type_declaration_name(id flat.NodeId, node fla
 }
 
 fn snake_case_name_is_valid(name string) bool {
-	if name.starts_with('C.') || name.starts_with('JS.') {
+	if name.starts_with('C.') || name.starts_with('JS.') || name.starts_with('TS.') {
 		return true
 	}
 	// Names with `__` are valid in ordinary files, but `check_snake_case_name` rejects
@@ -13982,7 +14027,7 @@ fn snake_case_name_is_valid(name string) bool {
 }
 
 fn pascal_case_name_is_valid(name string) bool {
-	if name.starts_with('C.') || name.starts_with('JS.') {
+	if name.starts_with('C.') || name.starts_with('JS.') || name.starts_with('TS.') {
 		return true
 	}
 	short_name := name.all_after_last('.')
@@ -17295,8 +17340,14 @@ fn (mut tc TypeChecker) check_struct_implements(node_id flat.NodeId, node flat.N
 		$if ownership ? {
 			// Ownership markers carry checker metadata without an interface declaration.
 			// A declared type with the same name still follows normal implements checking.
-			if !is_generic && flat.source_type_name(lookup_id) in ['Owned', 'Copy', 'Drop']
+			if !is_generic && flat.source_type_name(lookup_id) in ['Owned', 'Copy', 'Drop',
+				'MustConsume']
 				&& !tc.is_known_type_text(lookup_id) {
+				if lookup_id == ownership_source_must_consume && !tc.is_known_type_text(ownership_source_copy)
+					&& ownership_source_copy in struct_decl_implements_ids(node.typ) {
+					tc.record_error_at(.assignment_mismatch, 'a struct cannot implement both `Copy` and `MustConsume`',
+						node_id, diagnostic_pos)
+				}
 				continue
 			}
 		}
@@ -18059,7 +18110,8 @@ fn (mut tc TypeChecker) record_invalid_type_module_qualifier(name string, node_i
 }
 
 fn (tc &TypeChecker) unknown_type_module_qualifier(name string, node_id flat.NodeId) ?string {
-	if !name.contains('.') || name.starts_with('C.') || name.starts_with('JS.') {
+	if !name.contains('.') || name.starts_with('C.') || name.starts_with('JS.')
+		|| name.starts_with('TS.') {
 		return none
 	}
 	// Dots in generic arguments belong to their types, not to the module
@@ -18838,6 +18890,16 @@ fn (tc &TypeChecker) recursive_struct_lookup_name(name_id u32) u32 {
 	return if qualified_id in tc.structs { qualified_id } else { name_id }
 }
 
+// Fixed arrays store their elements inline, unlike dynamic arrays and pointers.
+@[inline]
+fn inline_field_base_type(t &Type) &Type {
+	mut current := t
+	for current is ArrayFixed {
+		current = unalias_type(current.elem_type)
+	}
+	return current
+}
+
 fn (tc &TypeChecker) struct_value_path_reaches(current_name_id u32, target_name_id u32, owner_decl int, mut seen map[u32]bool) bool {
 	current_id := tc.recursive_struct_lookup_name(current_name_id)
 	target_id := tc.recursive_struct_lookup_name(target_name_id)
@@ -18854,7 +18916,7 @@ fn (tc &TypeChecker) struct_value_path_reaches(current_name_id u32, target_name_
 		}
 	}
 	for field in tc.structs[current_id] or { []StructField{} } {
-		field_type := unalias_type(field.typ)
+		field_type := inline_field_base_type(unalias_type(field.typ))
 		if field_type is Struct
 			&& tc.struct_value_path_reaches(field_type.source_type_id(), target_id, owner_decl, mut seen) {
 			return true
@@ -20484,6 +20546,13 @@ fn attribute_kind_word(kind AttributeFieldKind) string {
 	}
 }
 
+fn (tc &TypeChecker) struct_array_bound_pos(pos token.Pos, name string) token.Pos {
+	text, start := tc.source_view(pos) or { return pos }
+	index := text.index('[${name}]') or { return pos }
+	offset := start + index + 1
+	return token.new_span(pos.id, offset, offset + name.len)
+}
+
 // check_struct_field_defaults validates check struct field defaults state for types.
 fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node flat.Node) {
 	node_name_id := node.source_value_id()
@@ -20500,14 +20569,27 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		field_type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
 		field_type_text := flat.source_type_name(field_type_id)
 		clean_field_type_id := trimmed_source_type_id(field_type_id)
-		if flat.source_type_shape(clean_field_type_id).has(.leading_bracket) {
-			syntax := flat.source_type_syntax(clean_field_type_id)
-			if syntax.bracket_closed() && syntax.bracket_inner() != 0 {
-				bound := flat.source_type_syntax(syntax.bracket_inner())
-				if bound.dollar_prefix() && !bound.define_prefix() {
-					tc.record_error_at(.assignment_mismatch, 'only \$d() is supported as fixed array size quantifier at compile time', field_id, tc.fixed_array_bound_pos(*field, flat.source_type_name(syntax.bracket_inner())))
+		mut dimension := clean_field_type_id
+		for flat.source_type_shape(dimension).has(.leading_bracket) {
+			syntax := flat.source_type_syntax(dimension)
+			if !syntax.bracket_closed() {
+				break
+			}
+			bound_id := syntax.bracket_inner()
+			if bound_id != 0 {
+				bound := flat.source_type_syntax(bound_id)
+				if dimension == clean_field_type_id && bound.dollar_prefix() && !bound.define_prefix() {
+					tc.record_error_at(.assignment_mismatch, 'only \$d() is supported as fixed array size quantifier at compile time', field_id, tc.fixed_array_bound_pos(*field, flat.source_type_name(bound_id)))
+					break
+				} else if bound.named_type() {
+					name := flat.source_type_name(bound_id)
+					if message := tc.fixed_array_bound_type_diagnostic(name, bound_id) {
+						tc.record_error_at(.assignment_mismatch, message, field_id, tc.struct_array_bound_pos(field.pos, name))
+						break
+					}
 				}
 			}
+			dimension = syntax.bracket_suffix()
 		}
 		field_type_raw := tc.parse_type(field_type_id)
 		field_type := unalias_type(field_type_raw)
@@ -20532,9 +20614,10 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		is_embed := source_field_decl_is_embed(field, field_type_id)
 		direct_recursive_default := !is_embed && field.children_count > 0 && field_type is Struct
 			&& flat.source_type_syntax(field_type.source_type_id()).unqualified() == node_short_id
-		if !recursive_struct_reported && field_type is Struct && !direct_recursive_default {
+		inline_type := inline_field_base_type(field_type)
+		if !recursive_struct_reported && inline_type is Struct && !direct_recursive_default {
 			mut seen := map[u32]bool{}
-			if tc.struct_value_path_reaches(field_type.source_type_id(), node_name_id, int(node_id), mut seen) {
+			if tc.struct_value_path_reaches(inline_type.source_type_id(), node_name_id, int(node_id), mut seen) {
 				pos := if is_embed {
 					tc.recursive_struct_declaration_pos(node)
 				} else {
@@ -21682,7 +21765,7 @@ fn (tc &TypeChecker) type_declaration_name_pos(node_id flat.NodeId) token.Pos {
 fn qualify_decl_name_in_module(name string, module_name string) string {
 	if module_name == '' || module_name == 'main' || module_name == 'builtin'
 		|| name.starts_with('${module_name}.') || name.starts_with('C.')
-		|| name.starts_with('JS.') {
+		|| name.starts_with('JS.') || name.starts_with('TS.') {
 		return name
 	}
 	return '${module_name}.${name}'
@@ -23021,6 +23104,9 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		ComptimeStaticValueCases{}
 	}
 	match parts[1] {
+		'methods' {
+			tc.check_comptime_members(body_id, parts[0], parts[1], 'FunctionData')
+		}
 		'fields' {
 			tc.check_comptime_members(body_id, parts[0], parts[1], 'FieldData')
 		}

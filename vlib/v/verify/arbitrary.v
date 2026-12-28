@@ -340,7 +340,7 @@ fn (mut g Generator) arbitrary_iteration(node &flat.Node, loop ArbitraryLoop, ch
 				high = value.term
 			}
 			.snapshot {
-				array = g.snapshot(loop.source, current) or {
+				array = g.iteration_sequence(loop.source, current) or {
 					return g.failure(node, 'array iteration requires an immutable array binding')
 				}
 				high = array.length
@@ -857,7 +857,7 @@ fn (mut g Generator) check_paces(node &flat.Node, outcome LoopOutcome) {
 // surely_ends reports whether it is plain to see that a loop stops: a range whose bound the
 // body does not write, or a condition on a local that every iteration steps towards it.
 fn (g &Generator) surely_ends(loop ArbitraryLoop) bool {
-	if loop.form == .reread_range {
+	if loop.form == .reread_range || (loop.form == .snapshot && g.a.node(loop.source).kind == .ident) {
 		return !g.writes_operand(loop, loop.source)
 	}
 	return loop.form != .conditional || g.steps_to_exit(loop, loop.condition)

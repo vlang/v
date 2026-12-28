@@ -84,9 +84,9 @@ const order_unsound = {
 	a[0] = clear(mut a)
 	assert a[1] == 2
 }'
-	'store at an index that changes': 'fn check() {
+	'fixed array with changed index': 'fn check() {
 	mut p := P{x: 0}
-	mut a := [5, 6, 7]
+	mut a := [5, 6, 7]!
 	a[p.x] = bump(mut p)
 	assert a[1] == 6
 }'
@@ -94,6 +94,10 @@ const order_unsound = {
 	mut a := [1, 2, 3]
 	a << clear(mut a)
 	assert a.len == 4
+}'
+	'results of a branch':            'fn check(c bool) (int, int) {
+	mut a := [1]
+	return if c { a[0], clear(mut a) } else { 0, 0 }
 }'
 	'compound assignment':            'fn check() {
 	mut p := P{x: 0}
@@ -106,6 +110,114 @@ fn test_values_changed_by_another_operand_are_not_proved() ! {
 	config := order_config() or { return }
 	for label, body in order_unsound {
 		assert !all_proved(body, config)!, label
+	}
+}
+
+fn test_dynamic_array_saved_store_index() ! {
+	config := order_config() or { return }
+	source := order_helpers + 'fn check() {
+	mut p := P{x: 0}
+	mut a := [5, 6, 7]
+	a[p.x] = bump(mut p)
+	assert a[1] == 6
+	assert a[0] == 5
+}
+fn zero(mut p P) int {
+	p.x = 0
+	return 9
+}
+fn divide() {
+	mut p := P{x: 2}
+	mut a := [5, 6, 7]
+	a[2 / p.x] = zero(mut p)
+	assert a[0] == 5
+	assert a[2] == 7
+}
+fn outside() {
+	mut p := P{x: 3}
+	mut a := [5, 6, 7]
+	a[p.x] = zero(mut p)
+}
+fn shrink() {
+	mut a := [1, 2]
+	a[a.len - 1] = clear(mut a)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('saved_index.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.function_name in ['check', 'divide', 'outside',
+			'shrink'])
+		assert goals.count(it.description.starts_with('element index is in bounds:')) == 8
+		assert goals.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		assert goals.count(it.description.starts_with('assertion:')) == 4
+		mut failures := []string{}
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'check assertion: assert a[0] == 5',
+			'outside element index is in bounds: a[p.x]',
+			'shrink element index is in bounds after the call: a[a.len - 1] = clear(mut a)',
+		], failures.str()
+	}
+}
+
+fn test_dynamic_array_compound_store_index() ! {
+	config := order_config() or { return }
+	// These starting values keep the arithmetic in range for any return
+	// value, even though the call has no contract.
+	source := order_helpers + 'fn add() {
+	mut p := P{x: 0}
+	mut a := [0, 6]
+	a[p.x] += bump(mut p)
+	assert a[1] == 6
+	assert a[0] == 0
+}
+fn subtract(mut p P) {
+	mut a := [5, -1, -1]
+	if p.x > 0 && p.x < a.len {
+		a[p.x] -= bump(mut p)
+		assert a[0] == 5
+	}
+}
+fn multiply() {
+	mut p := P{x: 2}
+	mut a := [5, 1]
+	a[2 / p.x] *= bump(mut p)
+	assert a[0] == 5
+}
+fn shrink() {
+	mut a := [1, 2]
+	a[a.len - 1] -= clear(mut a)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('compound_index.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.function_name in ['add', 'subtract', 'multiply',
+			'shrink'])
+		assert goals.count(it.description.starts_with('element index is in bounds:')) == 8
+		assert goals.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		assert goals.count(it.description.starts_with('assertion:')) == 4
+		mut failures := []string{}
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'assertion: assert a[0] == 0',
+			'element index is in bounds after the call: a[a.len - 1] -= clear(mut a)',
+			'subtraction does not overflow: a[a.len - 1] -= clear(mut a)',
+			'value does not depend on the evaluation order: a',
+		], failures.str()
 	}
 }
 

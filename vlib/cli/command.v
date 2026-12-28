@@ -234,8 +234,13 @@ fn (mut cmd Command) parse_defaults() {
 	cmd.add_default_commands()
 }
 
-// parse parses the flags and commands from the given `args` into the `Command`.
+// parse parses command arguments and checks required flags along the selected command path.
+// Local flags shadow same-named globals. Required shadowed flags belong before the subcommand.
 pub fn (mut cmd Command) parse(args []string) {
+	cmd.parse_path(args, [])
+}
+
+fn (mut cmd Command) parse_path(args []string, required []string) {
 	cmd.parse_defaults()
 	if cmd.sort_flags {
 		cmd.flags.sort(a.name < b.name)
@@ -247,7 +252,7 @@ pub fn (mut cmd Command) parse(args []string) {
 	if !cmd.disable_flags {
 		cmd.parse_flags()
 	}
-	cmd.parse_commands()
+	cmd.parse_commands(required)
 }
 
 // add_default_flags adds the commonly used `-h`/`--help`, `--man`,  and
@@ -303,8 +308,7 @@ fn (mut cmd Command) parse_flags() {
 	}
 }
 
-fn (mut cmd Command) parse_commands() {
-	global_flags := cmd.flags.filter(it.global)
+fn (mut cmd Command) parse_commands(parent_required []string) {
 	cmd.check_help_flag()
 	cmd.check_version_flag()
 	cmd.check_man_flag()
@@ -313,10 +317,17 @@ fn (mut cmd Command) parse_commands() {
 		for j in 0 .. cmd.commands.len {
 			mut command := cmd.commands[j]
 			if command.matches(arg) {
-				for flag in global_flags {
-					command.add_flag(flag)
+				mut required := parent_required.clone()
+				for flag in cmd.flags {
+					if flag.global && !command.flags.contains(flag.name) {
+						command.add_flag(flag)
+						continue
+					}
+					if flag.required && flag.value.len == 0 {
+						required << 'Flag `${flag.name}` is required by `${cmd.full_name()}`'
+					}
 				}
-				command.parse(cmd.args[i..])
+				command.parse_path(cmd.args[i..], required)
 				return
 			}
 		}
@@ -327,6 +338,12 @@ fn (mut cmd Command) parse_commands() {
 			return
 		}
 	}
+	// Help, version and man commands can run without application flags.
+	builtin_command := cmd.execute == print_help_for_command
+		|| cmd.execute == print_version_for_command || cmd.execute == print_manpage_for_command
+	if !builtin_command && parent_required.len > 0 {
+		eprintln_exit(parent_required[0])
+	}
 	// if no further command was found, execute current command
 	if cmd.required_args > 0 {
 		if cmd.required_args > cmd.args.len {
@@ -334,7 +351,9 @@ fn (mut cmd Command) parse_commands() {
 			eprintln_exit('Command `${cmd.name}` needs at least ${cmd.required_args} ${descriptor}')
 		}
 	}
-	cmd.check_required_flags()
+	if !builtin_command {
+		cmd.check_required_flags()
+	}
 
 	cmd.handle_cb(cmd.pre_execute, 'preexecution')
 	cmd.handle_cb(cmd.execute, 'execution')

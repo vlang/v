@@ -56,19 +56,343 @@ the compiler check use the standard C backend, and FastC, the native backends
 and alternative modes that change semantics are outside it.
 
 String slices check that their bounds are in order and within the string, and
-read the same bytes. Array slices share their buffer: the length is known, the
-elements are not.
+read the same bytes. With known bounds, the verifier can compare all bytes of
+a slice up to 256 bytes long. The verifier can prove string equality for symbolic
+lengths by checking whether any in-bounds byte can differ. A mismatch at a checked index
+can prove that two strings differ. The verifier also follows chains of string
+equalities that include string literals. With a literal of at most 256 bytes,
+string ordering compares unsigned bytes and puts a shorter prefix first.
+Ordering contracts can also relate strings of unknown length. The verifier can
+combine bounds on different strings by comparing their literal bounds.
+A checked slice of a fixed scalar array copies the selected elements. With
+side-effect-free bounds, the verifier tracks their values even after writes to the
+original array. For a dynamic array slice stored in a local, the verifier tracks
+its length and leaves its elements unknown.
+Struct fields store floating-point values at their declared precision. Defaults can
+use numeric literals, float casts and arithmetic such as `1.0 / 4.0`. Cast operands to
+`f32` before subtraction to round them individually. Adding a decimal literal to
+an `f32` uses `f32` precision. Cast the other operand to `f64` to add in `f64`.
+In comparisons with an `f32`, a decimal literal rounds to `f32`. An `f64` variable
+keeps its precision in both comparisons and arithmetic. A constant such as
+`const tenth = 0.1` rounds like the literal when compared with an `f32`.
+In the `properties` module below, `const copy_tenth = tenth` keeps the comparison
+`x + copy_tenth == 0.2` in `f32` for `x := f32(0.1)`.
+Avoid reusing a builtin name for the target of a constant alias across modules.
+For a fixed decimal value, you can use `const tenth = 0.1` directly. To choose
+the comparison precision, compare the rounded sum with `f32(0.2)` or `f64(0.2)`.
+On the C backend, `const derived = tenth + 0.0` keeps the comparison in `f64`.
+Writing `tenth + 0.0` directly in the comparison rounds the sum to `f32`.
+With `x := f32(0.1)`, `sum := x + derived` rounds the sum to `f32` on storage.
+In the `properties` module below, `assert x + derived == 0.2` also rounds the
+sum to `f32` before comparison. In `below := x + derived < 0.2`, the sum stays in
+`f64` and only the literal `0.2` rounds to `f32`, so `below` is true.
+Use `f64(x + derived)` to retain the sum in `f64` inside an assertion.
+The same rounding rules apply through unary `+` and `-`. In `properties`,
+`assert -(x + derived) == -0.2` rounds the negated sum to `f32`, while
+`f64(-(x + derived))` keeps the full negated sum.
+In `same_sum(x + derived, full)` below, the first `f64` parameter receives the
+full sum. If the second argument is an `if` expression, V first saves the sum
+in an `f32` temporary. Pass `f64(x + derived)` to keep the full sum in both calls.
+A later `if` in a struct literal can also round the sum before it reaches an
+`f64` field. In the `Measurement` example, the struct update and the direct
+assignment to `value` both preserve the full sum.
+Use `const wide_tenth = f64(0.1)` to keep the comparison in `f64`.
+For an assertion about a sum, make the rounding point explicit. Store
+`f64(x) + wide_tenth` for the full sum or cast that sum to `f32` to round it.
+With `import math` and no declaration of `pi` in your module, the inferred local
+`sum := f32(1) + math.pi_2` retains the sum in `f64`.
+When searching a named `f32` array for an `f64` field, use
+`f32(s.value)` if you want the field rounded before comparison.
+For floating-point array literals, an `f32` element makes decimal literals round
+to `f32` on storage. An explicit `f64` element takes precedence.
+Guard `a.first()` and `a.last()` with a nonempty check. On integer arrays the
+verifier reads the same elements as `a[0]` and `a[a.len - 1]`, respectively.
+For integer, Boolean and floating-point arrays, use side-effect-free operands and
+built-in equality with `in` and `!in`. When searching a named `f32` array, decimal
+literals and integers round to `f32`. A plain `f64` variable keeps its precision.
+V rounds a negated variable and the result of basic arithmetic to `f32` before
+searching that array. Use `f32(x)` to request rounding explicitly.
+For an `f64` array `b` and a local integer `i`, searching for `b[i]` keeps full precision.
+Searching for `b[i + 1]` rounds the element to `f32`. Use `f64(b[i + 1])` to keep it wide.
+Both signs of zero match.
+A NaN never matches, so rule out NaN before asserting that a value read from a
+floating-point array occurs in it. For arrays bounded by 16 elements the
+verifier compares each element. With larger arrays or runtime lengths, a checked
+read can establish membership and a negative search can rule out a value at a
+later read of the unchanged array. For these arrays, `a.contains(x)` agrees with
+`x in a`. The methods `a.index(x)` and `a.last_index(x)` return the first and last
+matching indices, or `-1` if the value is absent.
 
 ```v shared
 module properties
 
+import math
+
 pub fn check_slice(s string) {
+	assert s[..] == s
 	if s.len < 3 {
 		return
 	}
 	middle := s[1..3]
 	assert middle.len == 2
 	assert middle[0] == s[1]
+}
+
+pub fn check_byte(a string, b string, i int) {
+	if a.len >= 5 && b.len >= 5 && a[2] != b[2] {
+		assert a[1..5] != b[1..5]
+	}
+	if i >= 0 && i < a.len && i < b.len && a[i] != b[i] {
+		assert a != b
+	}
+}
+
+pub fn check_chain(a string, b string, c string) {
+	if a == b && b == c {
+		assert c == a
+	}
+	if a == b && b == 'abc' {
+		assert a == 'abc'
+	}
+	if a <= 'abc' && 'adc' <= b {
+		assert a < b
+	}
+}
+
+pub fn check_order(s string) {
+	if s == 'ab' {
+		assert s < 'abc'
+		assert s > 'aa'
+	}
+}
+
+pub fn ordered(a string, b string, c string) bool
+	requires
+		a < b && b <= c
+	ensures
+		result
+{
+	return a < c
+}
+
+pub fn check_membership(flags [16]bool) {
+	assert flags[15] in flags
+	mut values := [1, 2, 3]
+	values[1] = 5
+	assert 5 in values
+	assert 2 !in values
+}
+
+pub fn check_dynamic_membership(values []int, i int, x int) {
+	if i < 0 || i >= values.len {
+		return
+	}
+	assert values[i] in values
+	if x !in values {
+		assert values[i] != x
+	}
+}
+
+struct Measurement {
+mut:
+	narrow f32 = 0.1
+	value  f64
+	step   f64 = 1.0 / 4.0
+	diff   f32 = 16777217.0 - 16777216.0
+	early  f32 = f32(16777217.0) - f32(16777216.0)
+	small  f64 = f32(16777216) + 1.0
+	large  f64 = f32(16777216) + f64(1)
+}
+
+pub fn check_float_fields() {
+	mut s := Measurement{ value: 0.1 }
+	assert s.step == 0.25
+	assert s.diff == f32(1)
+	assert s.early == f32(0)
+	assert s.small == 16777216.0
+	assert s.large == 16777217.0
+	saved := s
+	a := [s.narrow]
+	assert s.value !in a
+	assert f32(s.value) in a
+	s.value = 0.25
+	assert s.value == 0.25
+	assert saved.value == 0.1
+}
+
+const tenth = 0.1
+const copy_tenth = tenth
+const wide_tenth = f64(0.1)
+const derived = tenth + 0.0
+
+fn same_sum(value f64, expected f64) bool
+	ensures
+		result == (value == expected)
+{
+	return value == expected
+}
+
+pub fn check_float_precision() {
+	x := f32(0.1)
+	y := 0.1
+	assert x == 0.1
+	assert x != y
+	assert x == tenth
+	assert x + tenth == f32(0.2)
+	assert x + copy_tenth == 0.2
+	assert x + copy_tenth == f32(0.2)
+	assert x + copy_tenth > f64(0.2)
+	assert x != wide_tenth
+	full := f64(x) + wide_tenth
+	rounded := f32(full)
+	assert rounded == 0.2
+	assert f64(rounded) != full
+	assert same_sum(x + derived, full)
+	saved := same_sum(x + derived, if x > 0 { f64(rounded) } else { full })
+	kept := same_sum(f64(x + derived), if x > 0 { full } else { 0.0 })
+	assert saved
+	assert kept
+	mut m := Measurement{
+		value: x + derived
+		step:  if x > 0 { 1.0 } else { 0.0 }
+	}
+	assert m.value == f64(rounded)
+	updated := Measurement{
+		...m
+		value: x + derived
+		step:  if x > 0 { 1.0 } else { 0.0 }
+	}
+	assert updated.value == full
+	m.value = x + derived
+	assert m.value == full
+	assert x != derived
+	assert x + derived == 0.2
+	assert x + derived != full
+	assert +(x + derived) == 0.2
+	assert -(x + derived) == -0.2
+	assert f64(-(x + derived)) == -full
+	below := x + derived < 0.2
+	exact := x + derived == full
+	assert below
+	assert exact
+	sum := x + derived
+	assert sum == f32(0.2)
+	assert f64(x + derived) == f64(x) + 0.1
+	assert f64(sum) != f64(x + derived)
+	assert x == (tenth + 0.0)
+	assert x - 0.1 == f32(0)
+	assert x - y > 0.0
+}
+
+pub fn check_imported_precision() {
+	x := f32(1)
+	sum := x + math.pi_2
+	assert sum == f64(x) + math.pi_2
+	assert sum != f64(f32(sum))
+}
+
+pub fn check_float_arrays() {
+	narrow := [16777217.0, f32(1)]
+	assert f64(narrow[0]) == 16777216.0
+	wide := [f32(1), f64(16777217.0)]!
+	assert wide.last() == 16777217.0
+}
+
+pub fn check_endpoints(a []int) {
+	if a.len == 0 {
+		return
+	}
+	assert a.first() == a[0]
+	assert a.last() == a[a.len - 1]
+}
+
+pub fn check_float_search(a []f64, x f64) {
+	zeros := [-0.0, 1.0, 0.0]
+	assert zeros.index(0.0) == 0
+	assert zeros.last_index(-0.0) == 2
+	if x != x {
+		assert x !in a
+		assert !a.contains(x)
+	}
+	if a.len > 0 && a[0] == a[0] {
+		assert a[0] in a
+	}
+}
+
+pub fn check_search_precision() {
+	a := [f32(0.1), 16777216.0]
+	x := 0.1
+	assert a.contains(0.1)
+	assert x !in a
+	assert a.contains(x + 0.0)
+	assert -x !in a
+	assert a.index(16777217) == 1
+	assert a.last_index(f32(x)) == 0
+	b := [0.1, 0.1]
+	i := 0
+	assert b[i] !in a
+	assert a.index(b[i + 1]) == 0
+	assert a.index(f64(b[i + 1])) == -1
+}
+
+pub fn check_search(a []int, x int) {
+	first := a.index(x)
+	last := a.last_index(x)
+	assert a.contains(x) == (x in a)
+	if !a.contains(x) {
+		assert first == -1 && last == -1
+		return
+	}
+	assert first >= 0 && first <= last && last < a.len
+	assert a[first] == x && a[last] == x
+}
+
+pub fn check_fixed_slice() {
+	mut a := [10, 20, 30, 40]!
+	mut part := a[1..3]
+	a[1] = 0
+	part[1] = 7
+	assert part[0] == 20
+	assert a[2] == 30
+	assert part[1] == 7
+}
+```
+
+In this standalone program, V adds in `f32` and widens the rounded sum for the
+first comparison. Cast the literal to `f32` or store the sum in a local to compare
+in `f32`.
+
+```v compile
+module main
+
+const tenth = 0.1
+
+fn main() {
+	x := f32(0.1)
+	assert x + tenth > 0.2
+	assert x + tenth == f32(0.2)
+	sum := x + tenth
+	assert sum == 0.2
+}
+```
+
+An indirect import can affect comparison precision. Here `math.vec` imports
+`math`, which also declares `pi`. V uses the local value for `pi` and compares
+in `f32`. The explicit `f64` cast keeps the last comparison wide.
+
+```v compile
+module main
+
+import math.vec
+
+const pi = 0.1
+
+fn main() {
+	x := f32(0.1)
+	assert vec.vec_epsilon > 0.0
+	assert x + pi == 0.2
+	assert pi + x == 0.2
+	assert x + pi > f64(0.2)
 }
 ```
 
@@ -80,7 +404,21 @@ When it finds inputs that exceed the expansion budget, it can check one arbitrar
 iteration, as in `matching` below. A local that the loop changes is then unknown
 after it, apart from simple bounds on counters.
 Here the first loop visits a fixed array. The second exits on its first iteration
-even when the upper bound is large.
+even when the upper bound is large. Loops over string literals and checked string
+slices visit bytes, with indices starting at zero. A loop over a mutable string
+reads its current length and bytes on each iteration. In `check_reassigned_string`,
+the loop visits `a`, then `y` and `z` from the replacement string.
+A loop over `a + b` captures the joined bytes once. Parentheses around the
+expression preserve that behavior, as shown in `check_joined_string`.
+An `if` or `match` expression selects a string once before the loop. Changing the
+condition in the body leaves the selected string unchanged.
+The same selection rule applies to arrays. The loop gets a copy of a fixed array.
+A dynamic array can share its elements with the source, so the verifier keeps the
+length but treats elements as unknown when the loop might write shared memory.
+
+When a loop iterates `a[lo..hi]` directly, index zero refers to the original `a[lo]`.
+A dynamic array slice shares its buffer, so the same rule for writes applies.
+A fixed array slice copies the selected elements before the loop.
 
 ```v shared
 module properties
@@ -95,6 +433,92 @@ pub fn check_loops(values [2]int, n int) {
 	for i in 0 .. n {
 		assert i == 0
 		break
+	}
+}
+
+pub fn check_string_loops(s string) {
+	for i, c in 'ab' {
+		assert c == 'ab'[i]
+	}
+	if s.len >= 4 {
+		for i, c in s[1..4] {
+			assert c == s[i + 1]
+		}
+	}
+}
+
+pub fn check_reassigned_string() {
+	mut s := 'ab'
+	mut last := u8(0)
+	for i, c in s {
+		last = c
+		if i == 0 {
+			s = 'xyz'
+		}
+	}
+	assert last == u8(122)
+}
+
+pub fn check_joined_string() {
+	mut suffix := 'cd'
+	for i, c in ('ab' + suffix) {
+		suffix = 'xy'
+		assert c == 'abcd'[i]
+	}
+}
+
+pub fn check_selected_string(flag bool) {
+	mut take := flag
+	for i, c in if take { 'ab' } else { 'xy' } {
+		take = !take
+		if flag {
+			assert c == 'ab'[i]
+		} else {
+			assert c == 'xy'[i]
+		}
+	}
+	mut count := 0
+	for _ in match flag {
+		true { 'ab' }
+		else { '' }
+	} {
+		count++
+	}
+	assert count == if flag { 2 } else { 0 }
+}
+
+pub fn check_selected_arrays(flag bool, a []int, b []int) {
+	mut left := [1, 2]!
+	right := [3, 4]!
+	for i, x in if flag { left } else { right } {
+		left[1] = 9
+		if i == 1 {
+			assert x == if flag { 2 } else { 4 }
+		}
+	}
+	for i, x in match flag {
+		true { a }
+		else { b }
+	} {
+		if flag {
+			assert x == a[i]
+		} else {
+			assert x == b[i]
+		}
+	}
+}
+
+pub fn check_array_slice(a []int, lo int, hi int) {
+	if lo < 0 || lo > hi || hi > a.len {
+		return
+	}
+	for i, x in a[lo..hi] {
+		assert x == a[lo + i]
+	}
+	mut fixed := [1, 2, 3]!
+	for i, x in fixed[1..] {
+		fixed[2] = 9
+		assert x == i + 2
 	}
 }
 ```
@@ -138,6 +562,34 @@ pub fn check_typed_range(n u32, mut items []Item) {
 }
 ```
 
+A loop can do all its work in the condition. The verifier checks one arbitrary
+iteration of this loop, including the fallible call, without proving termination.
+
+```v shared
+module properties
+
+struct Reader {
+mut:
+	left int
+}
+
+fn (mut r Reader) next() !bool {
+	if r.left < 0 {
+		return error('invalid count')
+	}
+	if r.left == 0 {
+		return false
+	}
+	r.left--
+	return true
+}
+
+pub fn drain(mut r Reader) ! {
+	for r.next()! {
+	}
+}
+```
+
 `break` and `continue` can end a branch that gives a value, and `match true`
 checks its conditions in order:
 
@@ -158,6 +610,41 @@ pub fn check_branches(limit int) {
 		else { 1 }
 	}
 	assert kind != 1 || limit > 0
+}
+```
+
+An `if` or `match` can return several unnamed values. The verifier checks each
+expression under the condition for its branch.
+
+```v shared
+module properties
+
+pub fn divide(n u32, d u32) (u32, u32) {
+	return if d == 0 { 0, 0 } else { n / d, n % d }
+}
+
+pub fn describe(s string) (int, string) {
+	return match s {
+		'' { 0, 'empty' }
+		else { int(s[0]), 'first byte' }
+	}
+}
+```
+
+An assignment can take several values from an `if` or `match`. The verifier uses
+the branch condition for each scalar or string value.
+
+```v shared
+module properties
+
+pub fn check_pairs(a int, b int) {
+	lo, hi := if a > b { b, a } else { a, b }
+	assert lo <= hi
+	label, same := match lo == hi {
+		true { 'equal', true }
+		else { 'different', false }
+	}
+	assert (label == 'equal') == same
 }
 ```
 
@@ -249,6 +736,947 @@ fn digit(c u8) int {
 		`1` { 1 }
 		else { -1 }
 	}
+}
+```
+
+## Struct equality
+
+For plain structs, `==` compares fields and `!=` tests whether any field
+differs. Here the verifier checks a nested point, a string and a fixed array.
+
+```v compile
+module main
+
+struct Point {
+	x int
+	y int
+}
+
+struct Marker {
+	pos   Point
+	label string
+	color [2]u8
+}
+
+fn main() {
+	a := Marker{Point{2, 3}, 'top', [u8(1), 2]!}
+	b := Marker{Point{2, 3}, 'top', [u8(1), 2]!}
+	assert a == b
+	assert a != Marker{ ...b, label: 'end' }
+	assert a != Marker{ ...b, pos: Point{2, 4} }
+	assert a != Marker{ ...b, color: [u8(1), 3]! }
+}
+```
+
+## Nested equality operators
+
+When comparing two `Entry` values, V resolves the `Code` field to its underlying
+struct and uses `Key.==`. Comparing `a.key` and `b.key` directly uses `Code.==`.
+In `a.key in [b.key]`, V uses `Key.==` again. The verifier also checks `in` and
+`!in` on the complete entries, including the other field, `rev`. For immutable
+local arrays like `items` and `fixed` below, it can also check `contains`, the
+first and last matching indices and the `-1` result for a missing entry.
+Indexing, `first()` and `last()` expose the stored fields, including `tag` even
+though `Key.==` ignores it. Loop variables keep these fields when iterating
+over a local array, an inline literal or a checked slice as shown below.
+An immutable local holding a slice of a fixed array keeps the copied fields.
+Search indices start at zero in the slice.
+Cloning a tracked dynamic array or a checked slice with the built-in
+`clone()` also preserves the fields and the relative search indices.
+With the built-in `reverse()`, fields and search indices follow the reversed
+order, including when the receiver is a checked slice.
+A spread copies the saved entries into the new array in order. An empty
+slice contributes no entries. A copy can use a slice of a literal or of
+another copy. In chained slices, each range is relative to the previous slice.
+
+```v compile
+module main
+
+struct Key {
+	id  int
+	tag int
+}
+
+fn (a Key) == (b Key) bool {
+	return a.id == b.id
+}
+
+type Code = Key
+
+fn (a Code) == (b Code) bool {
+	return a.tag == b.tag
+}
+
+struct Entry {
+	key Code
+	rev int
+}
+
+fn main() {
+	a := Entry{Code{1, 2}, 0}
+	b := Entry{Code{1, 3}, 0}
+	assert a == b
+	assert a.key != b.key
+	assert a.key in [b.key]
+	assert a in [b]
+	assert a != Entry{ ...b, rev: 1 }
+	assert a !in [Entry{ ...b, rev: 1 }]
+
+	other := Entry{ ...b, rev: 1 }
+	items := [a, other, b]
+	assert b in items
+	assert items.contains(b)
+	assert items.index(b) == 0
+	assert items.last_index(b) == 2
+	assert items[items.index(b)].key.tag == 2
+	assert items.last().key.tag == 3
+	fixed := [a, b]!
+	assert fixed.first().key.tag == 2
+	assert fixed[1].key.tag == 3
+	assert other !in fixed
+	assert fixed.index(other) == -1
+
+	for i, entry in items {
+		assert entry.key.tag == items[i].key.tag
+	}
+	for entry in [a, b] {
+		assert entry.rev == 0
+	}
+	for entry in fixed[1..] {
+		assert entry.key.tag == 3
+	}
+
+	part := fixed[1..]
+	assert part.first().key.tag == 3
+	assert part.index(b) == 0
+	assert part[0].key.tag == 3
+
+	saved := items.clone()
+	assert saved[1].rev == 1
+	tail := items[1..].clone()
+	assert tail[0].rev == 1
+	assert tail.index(b) == 1
+	assert tail.last().key.tag == 3
+
+	reversed := items.reverse()
+	assert reversed.first().key.tag == 3
+	assert reversed.last().key.tag == 2
+	back := items[1..].reverse()
+	assert back.index(b) == 0
+	assert back.index(other) == 1
+
+	joined := [other, ...fixed, ...items[1..]]
+	assert joined.len == 5
+	assert joined[2].key.tag == 3
+	assert joined.last_index(other) == 3
+	middle := items[1..][..1].clone()
+	assert middle.first().rev == 1
+	suffix := [...items.reverse()[1..], ...[a, b][1..]]
+	assert suffix[0].rev == 1
+	assert suffix.last().key.tag == 3
+
+	empty := [...items[1..1], b]
+	assert empty.len == 1
+	assert empty.first().key.tag == 3
+}
+```
+
+## Custom array copies
+
+A custom `reverse()` or `clone()` on a struct array can return a
+different number of elements. Guard reads with the returned array's length.
+An override on `[]Draft` applies to that alias. In a mixed literal, the first
+element sets the array type. A leading spread of `Entry` values selects the
+built-in methods here even if the spread is empty. An empty slice such
+as `entries[i..i]` still needs valid bounds. The verifier keeps the fields
+of the other elements even when `entries` is a parameter.
+
+Calling a copy method directly on a literal uses the same element type as
+saving the literal first. In `[...[]Draft{}, Entry{2}].clone()`, the empty
+spread selects the custom method on `[]Draft`.
+
+A fixed array slice has a dynamic array type. In the example below,
+`fixed[1..].reverse()` uses the built-in method on `[]Entry`, while
+`drafts[..].clone()` calls the custom method on `[]Draft`.
+
+In `items.reverse().clone()`, the custom `reverse()` on `[]Draft` returns
+`[]Entry`, so the second call uses the built-in `clone()` on `[]Entry`.
+Guard the final read because the custom method can change the length.
+
+The return type of a function also selects the copy method. Here
+`load_drafts().clone()` calls the custom method on `[]Draft`.
+
+For a dynamic array field, the declared element type selects the method.
+Below, `box.entries.reverse()` uses the built-in copy and
+`box.drafts.clone()` calls the custom method, which returns an empty array.
+
+A local struct literal can keep a checked slice's length. In `copy_tail`,
+the field and its built-in copy both have length `entries.len - i`.
+
+Copying a local struct by value keeps the known lengths of its array fields.
+Here `book.left` gets the length from `page`, and `right := saved.right`
+keeps the length of the other page. Passing the immutable `book` by value
+to `inspect` preserves both lengths. When `Book` omits a page, its `ids`
+use the default declared in `Page`. Cloning a slice preserves the original
+field's length, so the final `last()` is safe.
+
+```v compile
+module main
+
+struct Page {
+	ids []int = [4, 5, 6]
+}
+
+struct Book {
+	left  Page
+	right Page
+}
+
+fn inspect(book Book) {
+	_ = book.left.ids.len
+}
+
+fn main() {
+	page := Page{ ids: [1, 2] }
+	book := Book{
+		left:  page
+		right: Page{ ids: [3] }
+	}
+	inspect(book)
+	assert book.left.ids.len == 2
+	assert book.right.ids.len == 1
+	_ = book.left.ids[1]
+	_ = book.right.ids.last()
+
+	saved := book
+	right := saved.right
+	assert right.ids.len == 1
+
+	partial := Book{ left: Page{ ids: []int{} } }
+	assert partial.left.ids.len == 0
+	assert partial.right.ids.len == 3
+	_ = partial.right.ids[2]
+
+	tail := partial.right.ids[1..].clone()
+	assert tail.len == 2
+	assert partial.right.ids.len == 3
+	_ = partial.right.ids.last()
+}
+```
+
+A guard on a struct parameter's array length can protect reads through
+a local copy and a copy stored in another struct.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+struct Book {
+	page Page
+}
+
+fn checked(src Page) {
+	book := Book{ page: src }
+	saved := src
+	if src.ids.len > 0 {
+		_ = book.page.ids.first()
+		_ = saved.ids.last()
+	}
+}
+
+fn main() {
+	checked(Page{})
+	checked(Page{ ids: [3, 5] })
+}
+```
+
+A short-circuit guard can protect a write through a copy. Assigning a
+scalar literal to an element preserves both array lengths.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn update(mut src Page) {
+	mut dst := src
+	if src.ids.len > 0 && src.ids[0] == 1 {
+		dst.ids[0] = 9
+		assert src.ids.len == dst.ids.len
+		_ = src.ids[0]
+	}
+}
+
+fn main() {
+	mut page := Page{ ids: [1, 2] }
+	update(mut page)
+}
+```
+
+Assigning the last element or the length of an array field to one of
+its elements keeps the array length unchanged.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn main() {
+	mut page := Page{ ids: [2, 3] }
+	page.ids[0] = page.ids.last()
+	page.ids[1] = page.ids.len
+	assert page.ids.len == 2
+	_ = page.ids[1]
+}
+```
+
+A call in the index can clear a different local's array. Here the
+256 elements of `page.ids` cover every possible `u8` index for both
+reads and writes. The write keeps the length for the next read.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn take(mut other Page) u8 {
+	other.ids = []int{}
+	return 7
+}
+
+fn main() {
+	mut other := Page{ ids: [1] }
+	mut page := Page{ ids: []int{len: 256} }
+	_ = page.ids[take(mut other)]
+	page.ids[take(mut other)] = 9
+	assert page.ids.len == 256
+	_ = page.ids.last()
+}
+```
+
+A call on the right side can clear a separate local's array while the
+destination keeps its length.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn clear(mut p Page) int {
+	p.ids = []int{}
+	return 7
+}
+
+fn update() {
+	mut src := Page{ ids: [1] }
+	mut dst := Page{ ids: [2] }
+	dst.ids[0] = clear(mut src)
+	assert dst.ids.len == 1
+	_ = dst.ids.last()
+}
+
+fn main() {
+	update()
+}
+```
+
+A local dynamic array also uses the index saved before a direct call.
+Here `advance` changes the cursor, but both `=` and `+=` still target
+index zero and leave the second element unchanged. Adding to zero
+keeps the result in range for any `int` returned by `advance`.
+
+```v compile
+module main
+
+struct Cursor {
+mut:
+	pos int
+}
+
+fn advance(mut c Cursor) int {
+	c.pos = 100
+	return 1
+}
+
+fn main() {
+	mut c := Cursor{ pos: 0 }
+	mut a := [5, 6, 7]
+	a[c.pos] = advance(mut c)
+	assert a[1] == 6
+
+	c.pos = 0
+	mut b := [0, 6, 7]
+	b[c.pos] += advance(mut c)
+	assert b[1] == 6
+}
+```
+
+An array field's destination index is saved before the call. Here the original
+length of `src.ids` selects index one even though the call clears
+`src.ids`.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn clear(mut src Page) int {
+	src.ids = []int{}
+	return 7
+}
+
+fn main() {
+	mut src := Page{ ids: [1] }
+	mut dst := Page{ ids: [2, 3] }
+	dst.ids[dst.ids.len - src.ids.len] = clear(mut src)
+	assert dst.ids.len == 2
+}
+```
+
+An omitted dynamic array field starts empty unless the declaration sets
+a default. The verifier distinguishes length from capacity. An explicit
+empty array replaces a nonempty default. A spread of a two-element
+literal contributes two elements. The resulting length lets the verifier
+prove that the built-in `first()` and `last()` calls are safe.
+
+```v compile
+struct Batch {
+	pending []int
+	ids     []int = [0, ...[1, 2]]
+	slots   []int = []int{len: 3}
+	spare   []int = []int{cap: 4}
+}
+
+fn main() {
+	b := Batch{}
+	assert b.pending.len == 0
+	assert b.ids.len == 3
+	_ = b.ids.first()
+	_ = b.ids.last()
+	assert b.slots.len == 3
+	assert b.spare.len == 0
+	reset := Batch{ ids: []int{} }
+	assert reset.ids.len == 0
+}
+```
+
+A default list of plain struct literals lets the verifier keep the
+length copied from a mutable array into another field. Clearing the
+source array leaves the field's length unchanged.
+
+```v compile
+module main
+
+struct Item {
+	id int
+}
+
+struct Page {
+	items []Item = [Item{1}, Item{2}]
+	ids   []int
+}
+
+fn main() {
+	mut ids := [1, 2]
+	p := Page{ ids: ids }
+	assert p.ids.len == 2
+	assert p.items.len == 2
+	ids.clear()
+	assert p.ids.len == 2
+}
+```
+
+A mutable local can keep its array field's length across a call that
+takes only the source array. Here `touch` writes a shared element,
+and the verifier can still prove that index zero is in bounds.
+Passing `page` by value to `inspect` also preserves the length, even
+though `page` is mutable in the caller. The verifier keeps the length
+when printing it or an indexed element. It also keeps the length when
+printing the result of the built-in `first()` or `last()` on `page.ids`.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn touch(mut ids []int) {
+	if ids.len > 0 {
+		ids[0] = 7
+	}
+}
+
+fn inspect(page Page) {
+	_ = page.ids.len
+}
+
+fn main() {
+	mut ids := [1, 2]
+	mut page := Page{ ids: ids }
+	touch(mut ids)
+	assert page.ids.len == 2
+	_ = page.ids[0]
+	inspect(page)
+	assert page.ids.len == 2
+	println(page.ids.len)
+	println(page.ids[0])
+	println(page.ids[page.ids.len - 1])
+	println(page.ids.first())
+	println(page.ids.last())
+	_ = page.ids[1]
+	page.ids = []int{}
+}
+```
+
+The verifier checks that a temporary array field is nonempty before
+`first()` or `last()`. Here the two ordinary elements guarantee a length
+of at least two, even when the spread is empty.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn page(ids []int) Page {
+	return Page{ ids: [7, ...ids, 8] }
+}
+
+fn checked(ids []int) {
+	_ = page(ids).ids.first()
+	_ = page(ids).ids.last()
+	p := Page{ ids: [7, ...ids, 8] }
+	assert p.ids.len >= 2
+}
+
+fn main() {
+	checked([]int{})
+	checked([9])
+}
+```
+
+A spread in a local struct literal copies the source array's length.
+A guard on the source can prove a read from the copy is safe. When the
+length fits in an `int`, the verifier also counts surrounding elements.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(ids []int) {
+	p := Page{ ids: [...ids] }
+	assert p.ids.len == ids.len
+	if ids.len > 0 {
+		_ = p.ids.first()
+	}
+	if ids.len < 100 {
+		q := Page{ ids: [7, ...ids, 8] }
+		assert q.ids.len == ids.len + 2
+	}
+}
+
+fn main() {
+	checked([]int{})
+	checked([9])
+}
+```
+
+A local struct can take an array field directly or spread its elements
+into a new array. Both fields start with the source length, so the same
+guard protects both reads.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(source Page) {
+	shared_ids := Page{ ids: source.ids }
+	copy := Page{ ids: [...source.ids] }
+	assert shared_ids.ids.len == source.ids.len
+	assert copy.ids.len == source.ids.len
+	if source.ids.len > 0 {
+		_ = shared_ids.ids.first()
+		_ = copy.ids.first()
+	}
+}
+
+fn main() {
+	checked(Page{})
+	checked(Page{ ids: [3, 5] })
+}
+```
+
+Spreading a checked slice into a field copies just the selected range.
+A guard on the start index can prove that the copy is nonempty.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(ids []int, start int) {
+	if start >= 0 && start < ids.len {
+		p := Page{ ids: [...ids[start..]] }
+		assert p.ids.len == ids.len - start
+		_ = p.ids.first()
+	}
+}
+
+fn main() {
+	checked([3, 5, 8], 1)
+}
+```
+
+Parentheses around a spread operand preserve the length of an array or
+a checked slice.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(src Page) {
+	p := Page{ ids: [...(src.ids)] }
+	assert p.ids.len == src.ids.len
+	if src.ids.len > 0 {
+		q := Page{ ids: [...(p.ids[1..])] }
+		assert q.ids.len == src.ids.len - 1
+	}
+}
+
+fn main() {
+	checked(Page{})
+	checked(Page{ ids: [4, 5] })
+}
+```
+
+Spreading an array initialized with `len: n` adds `n` elements to the
+field. Here a positive `n` guarantees a first element even if `xs` is empty.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(xs []int, n int) {
+	if xs.len < 100 && n > 0 && n < 100 {
+		p := Page{ ids: [...xs, ...[]int{len: n}] }
+		assert p.ids.len == xs.len + n
+		_ = p.ids.first()
+	}
+}
+
+fn main() {
+	checked([3, 5], 2)
+}
+```
+
+A spread and a sized array can initialize separate fields of the same
+local struct. Here neither initializer changes the other's inputs, so
+the verifier can prove both lengths.
+
+```v compile
+module main
+
+struct Page {
+	ids   []int
+	spare []int
+}
+
+fn checked(xs []int, n int) {
+	if n >= 0 && n < 100 {
+		p := Page{
+			ids:   [...xs]
+			spare: []int{len: n}
+		}
+		assert p.ids.len == xs.len
+		assert p.spare.len == n
+	}
+}
+
+fn main() {
+	checked([3, 5], 1)
+}
+```
+
+A plain struct literal alongside a spread adds one element. Here the
+guard ensures that the sum fits in an `int`.
+
+```v compile
+module main
+
+struct Entry {
+	id int
+}
+
+struct Page {
+	items []Entry
+}
+
+fn checked(xs []Entry) {
+	if xs.len < 100 {
+		p := Page{
+			items: [...xs, Entry{7}]
+		}
+		assert p.items.len == xs.len + 1
+	}
+}
+
+fn main() {
+	checked([Entry{1}, Entry{2}])
+}
+```
+
+A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
+field still uses the built-in method, so guard the read with a length check.
+
+```v compile
+module main
+
+struct Draft {
+	id int
+}
+
+fn (drafts []Draft) first() Draft {
+	return Draft{0}
+}
+
+struct Page {
+	ids    []int
+	drafts []Draft
+}
+
+fn check(page Page) {
+	if page.ids.len > 0 {
+		id := page.ids.first()
+		assert id == page.ids[0]
+	}
+	_ = page.drafts.first()
+}
+
+fn main() {
+	check(Page{})
+	check(Page{ ids: [7, 8] })
+}
+```
+
+When an initializer changes a local, the verifier can still prove the length
+of a built-in copy without relying on the field values. For a spread of a
+struct array parameter, bound the input length so that the total fits in an `int`.
+
+```v compile
+module main
+
+struct Entry {
+mut:
+	id int
+}
+
+type Draft = Entry
+
+fn (items []Draft) reverse() []Entry {
+	return [Entry{9}]
+}
+
+fn (items []Draft) clone() []Entry {
+	return []Entry{}
+}
+
+struct Box {
+	entries []Entry
+	drafts  []Draft
+}
+
+fn copy_tail(entries []Entry, i int) {
+	if i < 0 || i > entries.len {
+		return
+	}
+	box := Box{ entries: entries[i..] }
+	assert box.entries.len == entries.len - i
+	tail := box.entries.clone()
+	assert tail.len == entries.len - i
+}
+
+fn copy_fields(box Box) {
+	back := box.entries.reverse()
+	if back.len > 0 {
+		_ = back.first()
+	}
+	cloned := box.drafts.clone()
+	if cloned.len > 0 {
+		_ = cloned.last()
+	}
+}
+
+fn load_drafts() []Draft {
+	return [Draft{1}]
+}
+
+fn next_entry(mut entry Entry) Entry {
+	entry.id = 3
+	return entry
+}
+
+fn append_entry(entries []Entry) {
+	if entries.len > 1000 {
+		return
+	}
+	joined := [...entries, Draft{3}]
+	assert joined.len == entries.len + 1
+	back := joined.reverse()
+	assert back.len == joined.len
+	_ = back[entries.len]
+}
+
+fn empty_slice(entries []Entry, i int) {
+	if i < 0 || i > entries.len {
+		return
+	}
+	joined := [Entry{1}, ...entries[i..i], Entry{2}]
+	assert joined[1].id == 2
+}
+
+fn main() {
+	entries := [Entry{1}, Draft{2}]
+	copy_tail([Entry{1}, Entry{2}], 1)
+	copy_fields(Box{ entries: [Entry{2}], drafts: [Draft{1}] })
+	loaded := load_drafts().clone()
+	if loaded.len > 0 {
+		_ = loaded.first()
+	}
+	chained := entries.clone().reverse()
+	assert chained.first().id == 2
+	back := entries.reverse()
+	assert back[0].id == 2
+	cloned := entries.clone()
+	assert cloned.len == 2
+	head := entries[..1][..1].reverse()
+	assert head.first().id == 1
+	append_entry(entries)
+	empty_slice(entries, 1)
+
+	direct := [Entry{1}, Draft{2}].reverse()
+	assert direct.first().id == 2
+	custom := [...[]Draft{}, Entry{2}].clone()
+	if custom.len > 0 {
+		_ = custom.first()
+	}
+
+	fixed := [Entry{1}, Draft{2}]!
+	tail := fixed[1..].reverse()
+	assert tail.first().id == 2
+	drafts := [Draft{1}, Draft{2}]!
+	draft_copy := drafts[..].clone()
+	if draft_copy.len > 0 {
+		_ = draft_copy.first()
+	}
+
+	joined := [...entries[..0], Draft{3}, Draft{4}]
+	flipped := joined.reverse()
+	assert flipped[0].id == 4
+
+	mut entry := Entry{2}
+	more := [Entry{1}, next_entry(mut entry)]
+	reversed := more.reverse()
+	assert reversed.len == 2
+
+	items := [Draft{1}, Entry{2}]
+	result := items.reverse().clone()
+	if result.len > 0 {
+		_ = result.first()
+	}
+	part := items.reverse()
+	if part.len > 0 {
+		_ = part[0]
+	}
+	saved := items.clone()
+	if saved.len > 0 {
+		_ = saved.first()
+	}
+}
+```
+
+## Struct aliases
+
+A plain struct alias keeps the original fields and defaults. When an alias
+declares its own method, the verifier uses that method on values of the alias.
+Here `Quoted` inherits `amount` and overrides `is_free`. The verifier uses
+the alias's own `==` and `<` operators for comparisons, including `!=` and `>=`.
+
+```v compile
+module main
+
+struct Price {
+	cents int = 10
+}
+
+type Quoted = Price
+
+fn (p Price) amount() int {
+	return p.cents
+}
+
+fn (p Price) is_free() bool {
+	return p.cents == 0
+}
+
+fn (q Quoted) is_free() bool {
+	return q.cents <= 0
+}
+
+fn (a Quoted) == (b Quoted) bool {
+	return a.cents == b.cents
+}
+
+fn (a Quoted) < (b Quoted) bool {
+	return a.cents < b.cents
+}
+
+fn main() {
+	q := Quoted{}
+	assert q.amount() == 10
+	discount := Quoted{
+		...q
+		cents: -1
+	}
+	assert discount.is_free()
+	assert discount != q
+	assert discount < q
+	assert q >= discount
+	assert !Price{ cents: -1 }.is_free()
 }
 ```
 

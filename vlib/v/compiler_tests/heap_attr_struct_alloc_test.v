@@ -11,19 +11,28 @@ import v.tempname
 // escape-analysis heap-promotion path (heap_escaping_source_decl)
 // unconditionally for such types.
 
-fn heap_attr_run_good(name string, src string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v_heap_attr_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
-	defer {
-		os.rmdir_all(dir) or {}
+const heap_attr_root = os.join_path(os.vtmp_dir(), 'v_heap_attr_runtime_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(heap_attr_root) or {}
+}
+
+// Each runtime case has its own Test struct. Compile the modules together on
+// first use, then run each case in its own process.
+fn heap_attr_run_good(name string) !string {
+	root := heap_attr_root
+	out := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(out) {
+		for path, source in heap_attr_files {
+			file := os.join_path(root, path)
+			os.mkdir_all(os.dir(file))!
+			os.write_file(file, source)!
+		}
+		compile := cmdexec.run(@VEXE, [os.join_path(root, 'main.v'), '-b', 'c', '-o', out])
+		assert compile.exit_code == 0, '${name}: compile failed\n${compile.output}'
+		assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed\n${compile.output}'
 	}
-	out := os.join_path(dir, 'v_${name}')
-	src_path := out + '.v'
-	os.write_file(src_path, src) or { panic(err) }
-	compile := cmdexec.run(@VEXE, [src_path, '-b', 'c', '-o', out])
-	assert compile.exit_code == 0, '${name}: compile failed\n${compile.output}'
-	assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed\n${compile.output}'
-	run := cmdexec.run(out, []string{})
+	run := cmdexec.run(out, [name])
 	assert run.exit_code == 0, '${name}: run failed\n${run.output}'
 	return run.output.trim_space()
 }
@@ -62,8 +71,7 @@ fn test_heap_attr_struct_decl_is_heap_allocated() {
 // not a second reference to the same heap block - mutating the copy must
 // not be visible through the original.
 fn test_heap_attr_struct_assign_is_deep_copy() {
-	out := heap_attr_run_good('heap_attr_deep_copy',
-		'@[heap]\nstruct Test {\nmut:\n\tval int\n}\n\nfn main() {\n\tt := Test{val: 1}\n\tmut y := t\n\ty.val = 99\n\tprintln(t.val)\n\tprintln(y.val)\n}\n')
+	out := heap_attr_run_good('deep_copy')!
 	assert out == '1\n99'
 }
 
@@ -71,8 +79,7 @@ fn test_heap_attr_struct_assign_is_deep_copy() {
 // value, not print pointer/nil-check machinery - a heap-promoted local is
 // still read as a plain value everywhere else (pointer_value_rvalues).
 fn test_heap_attr_struct_string_interpolation() {
-	out := heap_attr_run_good('heap_attr_string_interp',
-		"@[heap]\nstruct Test {\nmut:\n\tname string\n\tval  int\n}\n\nfn main() {\n\tt := Test{name: 'x', val: 7}\n\tprintln('\${t.val}')\n\tprintln(t)\n}\n")
+	out := heap_attr_run_good('string_interp')!
 	assert out.starts_with('7\n')
 	assert out.contains('name:')
 	assert out.contains('val: 7')
@@ -83,8 +90,7 @@ fn test_heap_attr_struct_string_interpolation() {
 // its enclosing scope has returned, matching the escape-safety guarantee
 // documented for `@[heap]`.
 fn test_heap_attr_struct_pointer_survives_declaring_scope() {
-	out := heap_attr_run_good('heap_attr_escape_safety',
-		'@[heap]\nstruct Test {\nmut:\n\tval int\n\tpad [256]u8\n}\n\nfn make(v int) &Test {\n\tt := Test{val: v}\n\treturn &t\n}\n\nfn other_work() int {\n\tmut junk := [256]u8{}\n\tfor i in 0 .. junk.len {\n\t\tjunk[i] = u8(i)\n\t}\n\treturn int(junk[255])\n}\n\nfn main() {\n\tr := make(42)\n\t_ = other_work()\n\tprintln(r.val)\n}\n')
+	out := heap_attr_run_good('escape_safety')!
 	assert out == '42'
 }
 
@@ -92,7 +98,108 @@ fn test_heap_attr_struct_pointer_survives_declaring_scope() {
 // large fixed-array field, declared with a plain `t := Test{}`, then summed
 // via `for i in &t.buf` - both fixes together must compile and run correctly.
 fn test_heap_attr_issue_28084_exact_repro() {
-	out := heap_attr_run_good('heap_attr_28084_repro',
-		'struct Item {\nmut:\n\tx f32\n}\n\n@[heap]\nstruct Test {\nmut:\n\tbuf [100000]Item\n}\n\nfn main() {\n\tmut t := Test{}\n\tfor i in 0 .. 100000 {\n\t\tt.buf[i] = Item{x: f32(i)}\n\t}\n\tmut sum := f32(0)\n\tfor i in &t.buf {\n\t\tsum += i.x\n\t}\n\tprintln(sum > f32(4_999_000_000))\n}\n')
+	out := heap_attr_run_good('issue_28084')!
 	assert out == 'true'
+}
+
+// Keep the interpolated Test in main so its printed name stays unqualified.
+const heap_attr_files = {
+	'main.v':               r"module main
+
+import deep_copy
+import escape_safety
+import issue_28084
+
+@[heap]
+struct Test {
+mut:
+	name string
+	val  int
+}
+
+fn string_interp() {
+	t := Test{name: 'x', val: 7}
+	println('${t.val}')
+	println(t)
+}
+
+fn main() {
+	match arguments()[1] {
+		'deep_copy' { deep_copy.exercise() }
+		'string_interp' { string_interp() }
+		'escape_safety' { escape_safety.exercise() }
+		'issue_28084' { issue_28084.exercise() }
+		else { panic('unknown heap case') }
+	}
+}
+"
+	'deep_copy/case.v':     'module deep_copy
+
+@[heap]
+struct Test {
+mut:
+	val int
+}
+
+pub fn exercise() {
+	t := Test{val: 1}
+	mut y := t
+	y.val = 99
+	println(t.val)
+	println(y.val)
+}
+'
+	'escape_safety/case.v': 'module escape_safety
+
+@[heap]
+struct Test {
+mut:
+	val int
+	pad [256]u8
+}
+
+fn make(v int) &Test {
+	t := Test{val: v}
+	return &t
+}
+
+fn other_work() int {
+	mut junk := [256]u8{}
+	for i in 0 .. junk.len {
+		junk[i] = u8(i)
+	}
+	return int(junk[255])
+}
+
+pub fn exercise() {
+	r := make(42)
+	_ = other_work()
+	println(r.val)
+}
+'
+	'issue_28084/case.v':   'module issue_28084
+
+struct Item {
+mut:
+	x f32
+}
+
+@[heap]
+struct Test {
+mut:
+	buf [100000]Item
+}
+
+pub fn exercise() {
+	mut t := Test{}
+	for i in 0 .. 100000 {
+		t.buf[i] = Item{x: f32(i)}
+	}
+	mut sum := f32(0)
+	for i in &t.buf {
+		sum += i.x
+	}
+	println(sum > f32(4_999_000_000))
+}
+'
 }

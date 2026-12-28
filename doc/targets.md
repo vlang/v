@@ -9,8 +9,12 @@ The manifest is contract 1 of the pluggable targets proposal. The platform
 module and backend contracts are later phases. Tracking issue:
 [vlang/v#35055](https://github.com/vlang/v/issues/35055).
 
-Status: experimental (Phase B). Only the OS and architecture are applied to a
-build; the remaining fields are validated, defaulted and printed.
+Status: experimental (Phase B). A manifest supplies the OS and architecture and
+pairs with a platform module: `platform_dir` (or `-platform`) supplies the
+runtime, `libc: none` selects the freestanding profile, and `defines`,
+`preludes`, `linker_script`, `entry` and `threads` reach the build. The pointer
+width of the data model and `endian` reach it too; `long`, `int`, `char_signed`
+and `suffixes` are still printed only.
 
 ## CLI
 
@@ -29,8 +33,8 @@ v -dump-target
 - A manifest OS or architecture that conflicts with an explicitly passed
   `-os`/`-arch` is an error. The two must agree.
 - When the manifest names an OS or architecture this compiler does not know,
-  the build is refused. Custom targets need the platform contract, which is
-  not part of this phase; see
+  the build needs a platform directory (`-platform <dir>`, or `platform_dir`
+  in the manifest) that supplies the runtime. Without one it is refused; see
   [vlang/v#35055](https://github.com/vlang/v/issues/35055).
 
 ## Schema v1
@@ -48,12 +52,12 @@ compatibility.
 | `arch` | string | - | Architecture name |
 | `triple` | string | derived | Canonical triple, `${arch}-${os}` when omitted |
 | `aliases` | []string | `[]` | Accepted spellings |
-| `data_model` | object | host | `pointer`, `long`, `int` in bytes, `char_signed` |
-| `endian` | string | `little` | `little` or `big` |
+| `data_model` | object | Known architecture or host | `pointer`, `long`, `int` in bytes, `char_signed` |
+| `endian` | string | Architecture or `little` | `little` or `big` |
 | `float_abi` | string | `hard` | `hard`, `soft` or `softfp` |
 | `libc` | string | `hosted` | `hosted`, `none` or `custom` |
 | `threads` | bool | `true` | Thread support |
-| `object_format` | string | `elf` | `elf`, `macho`, `coff` or `raw` |
+| `object_format` | string | Known target or `elf` | `elf`, `macho`, `coff` or `raw` |
 | `entry` | string | `main` | Entry symbol |
 | `linker_script` | string | `` | Path, relative to the manifest |
 | `platform_dir` | string | `` | Path, relative to the manifest |
@@ -82,8 +86,12 @@ The data model is a nested object:
   `object_format` is `elf`, `macho`, `coff` or `raw`; `float_abi` is `hard`,
   `soft` or `softfp`.
 - The widths of a given `data_model` must be greater than 0.
-- `linker_script` and `platform_dir` must be relative paths that stay inside
-  the manifest's directory. Absolute paths and `..` escapes are rejected.
+- For a known OS and architecture, explicit `data_model.pointer` and `endian`
+  values must agree with the compiler's target. Both `-dump-target` and
+  compilation report conflicts.
+- `linker_script`, `platform_dir` and every `preludes` entry must be relative
+  paths that stay inside the manifest's directory. Absolute paths and `..`
+  escapes are rejected.
 
 ## Resolution order
 
@@ -112,10 +120,107 @@ spells out every field of a Linux amd64 target. A minimal manifest only needs:
 }
 ```
 
+## Integration with a platform module
+
+A target manifest alone can describe a platform; paired with a platform
+module it can compile for a target the compiler does not know. The platform
+module is the runtime contract described in [bare_metal.md](bare_metal.md): a
+directory of V files, normally `module builtin`, providing the hooks the
+freestanding `builtin` expects.
+
+A board directory:
+
+```text
+myboard/
+  target.json
+  link.ld
+  board_prelude.v
+  platform/
+    start.v
+    runtime.v
+    allocator.v
+```
+
+`myboard/target.json`:
+
+```json
+{
+  "schema": 1,
+  "name": "myboard",
+  "os": "none",
+  "family": "bare",
+  "arch": "arm32",
+  "libc": "none",
+  "threads": false,
+  "entry": "_start",
+  "linker_script": "link.ld",
+  "platform_dir": "platform",
+  "defines": ["myboard"],
+  "preludes": ["board_prelude.v"]
+}
+```
+
+Build with the manifest, override the runtime, or inspect the result:
+
+```sh
+v -target myboard/target.json -o firmware.elf src/main.v
+v -target myboard/target.json -platform other_runtime/ src/main.v
+v -target myboard/target.json -dump-target
+```
+
+What each field does in a build:
+
+| Field | Applied as |
+| --- | --- |
+| `os`, `arch` | The resolved target; an unknown pair needs a platform directory |
+| `data_model.pointer` | The pointer width of the resolved target |
+| `endian` | The byte order of the resolved target |
+| `platform_dir` | The runtime directory, overridden by `-platform` |
+| `libc: none` | The freestanding profile (like `-freestanding`); needs a platform directory |
+| `defines` | Added to the user defines, like `-d` |
+| `preludes` | Parsed as program sources before the input files |
+| `linker_script` | `-Wl,-T,<path>` at the final link, never for `-o file.c` or object output |
+| `entry` | `-Wl,-e,<entry>` at the final link, never for `-o file.c` or object output |
+| `threads: false` | The `no_threads` define; see below |
+
+CLI flags win over the manifest: `-platform` overrides `platform_dir`, and an
+explicit `-os`/`-arch` must agree with the manifest.
+
+`threads: false` only records the `no_threads` define. v1 has no threadless
+runtime of its own, so the platform module supplies thread stubs, and `spawn`
+is not rejected yet. The linker-script and entry flags use the GNU spelling
+and are refused with the MSVC toolchain, which has no linker-script
+equivalent. External backend protocol v1 has no linker arguments, so an external
+link rejects a manifest that requests a linker script or entry symbol.
+
+## What is still missing
+
+- A custom C toolchain and sysroot: #32356 owns triples, toolchains and
+  sysroots; this integration only consumes the host C compiler.
+- The rest of the data model and the suffix families: `long`, `int`,
+  `char_signed` and `suffixes` are validated, defaulted and printed by
+  `-dump-target`, but not yet applied to code generation.
+- A contract test for the required platform declarations: a missing hook is
+  reported by the linker today, not by the compiler.
+
+## Known limits
+
+- `libc: custom` selects no runtime by itself: without a platform directory it
+  builds like `hosted`, and with one it still needs `-freestanding` or
+  `-syscalls`. Only the `hosted` and `none` modes are wired.
+- `libc: hosted` does not disable the platform directory: the platform module
+  supplies the runtime when a profile flag is given, and that flag decides
+  whether the C library is linked (`-syscalls` links it, plain
+  `-freestanding` does not).
+- `threads: false` only records the `no_threads` define (see above).
+- `data_model.long`, `data_model.int` and `char_signed` are not consumed: the C
+  backend keeps its own target tables. `data_model.pointer` and `endian` are.
+- `$if unix` and `$if posix` answer from `os != windows`, so a manifest OS such
+  as `none` counts as unix.
+
 ## Limitation
 
-This phase applies only the OS and architecture of a manifest. A target the
-compiler already knows compiles as before; a target it does not know is
-refused, because the runtime and platform module that would make it buildable
-are the next contracts. Follow
+`data_model.long`, `data_model.int`, `char_signed` and `suffixes` are not
+consumed yet: they are validated, defaulted and printed, while the C backend
+keeps its own target tables. Follow
 [vlang/v#35055](https://github.com/vlang/v/issues/35055) for progress.

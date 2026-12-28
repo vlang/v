@@ -12,8 +12,14 @@ pub mut:
 	conn_str string
 }
 
-// connect to db
+// connect opens an ODBC connection and releases allocated handles on failure.
 pub fn (mut conn Connection) connect(conn_str string) !bool {
+	mut connected := false
+	defer {
+		if !connected {
+			conn.close()
+		}
+	}
 	conn_str_c := &C.SQLCHAR(conn_str.str)
 	mut retcode := C.SQLRETURN(C.SQL_SUCCESS)
 	// Allocate environment handle
@@ -49,6 +55,7 @@ pub fn (mut conn Connection) connect(conn_str string) !bool {
 	check_error(retcode, 'SQLDriverConnect()', C.SQLHANDLE(conn.hdbc),
 		C.SQLSMALLINT(C.SQL_HANDLE_DBC))!
 	conn.conn_str = conn_str
+	connected = true
 	return true
 }
 

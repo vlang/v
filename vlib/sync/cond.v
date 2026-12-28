@@ -15,13 +15,14 @@ mut:
 	waiters []chan bool
 }
 
-// new_cond creates new condition variable associated with given mutex
+// new_cond creates a condition variable associated with the given mutex.
 pub fn new_cond(m &Mutex) &Cond {
-	return &Cond{
-		mutex:       m
-		inner_mutex: new_mutex()
-		waiters:     []chan bool{}
+	mut c := &Cond{
+		mutex: m
 	}
+	// Initialize the embedded lock in place. Native mutexes must not be copied.
+	c.inner_mutex.init()
+	return c
 }
 
 // wait waits for condition notification.

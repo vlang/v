@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V browser VM adapter</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; }
+pre { background: #111; color: #eee; padding: 1rem; border-radius: 6px; }
+#screen { min-height: 2rem; }
+</style>
+</head>
+<body>
+<h1>V browser VM adapter</h1>
+<p>Mock v86 and QEMU-WASM objects verify backend selection for 32-bit x86,
+x86_64, and ARM64. Replace them with real libraries and images to boot an OS.</p>
+<div id="screen"></div>
+<pre id="out"></pre>
+<script>
+const out = document.getElementById('out');
+function log(line) { out.textContent += line + '\n'; }
+function makeHandle(kind) {
+	return {
+		run() { log(kind + ' run'); },
+		stop() { log(kind + ' stop'); },
+		restart() { log(kind + ' restart'); },
+		destroy() { log(kind + ' destroy'); },
+		keyboard_send_scancodes(codes) { log(kind + ' keys ' + codes.join(',')); },
+		serial0_send(text) { log(kind + ' serial-in ' + text); this.listeners['serial0-output-byte']?.(65); },
+		add_listener(name, cb) { this.listeners[name] = cb; },
+		save_state() { return Promise.resolve(kind + '-state'); },
+		restore_state(state) { log(kind + ' restore ' + state); },
+		listeners: {},
+	};
+}
+class MockV86 {
+	constructor(options) {
+		log('v86 create ' + JSON.stringify({ memory_size: options.memory_size, disk: Object.keys(options).filter((k) => k === 'cdrom' || k === 'hda') }));
+		return makeHandle('v86');
+	}
+}
+window.V86 = MockV86;
+window.QemuWasm = {
+	create(options) {
+		log('qemu create ' + JSON.stringify({ architecture: options.architecture, machine: options.machine, memory_mb: options.memory_mb }));
+		return makeHandle('qemu');
+	},
+};
+</script>
+<script src="vm_probe.js"></script>
+</body>
+</html>

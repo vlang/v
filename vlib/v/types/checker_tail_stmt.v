@@ -633,6 +633,9 @@ fn (tc &TypeChecker) expr_is_nested_value_tail(stmt_id flat.NodeId) bool {
 		parent := tc.checked_node(parent_id) or { return false }
 		match parent.kind {
 			.block, .match_branch {
+				if parent.kind == .block && parent.value == 'unsafe' {
+					passed_branch = true
+				}
 				if parent.children_count == 0
 					|| tc.a.child(parent, parent.children_count - 1) != current {
 					return false
@@ -7727,7 +7730,8 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
-	if base_type is OptionType && node.value !in ['ok', 'value'] {
+	method_receiver := unalias_and_unwrap_pointer_type(base_type)
+	if method_receiver is OptionType {
 		tc.record_value_error(.unknown_field, 'cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`', id)
 		tc.register_synth_type(id, builtin_void_type)
 		return
@@ -7736,7 +7740,6 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		tc.register_synth_type(id, smart_type)
 		return
 	}
-	method_receiver := unalias_and_unwrap_pointer_type(base_type)
 	if method_receiver is Map && unwrap_all_pointers(base_type) !is Alias
 		&& !tc.ident_is_call_callee_or_generic_base(id) {
 		method_name := 'map.${node.value}'
@@ -8719,7 +8722,7 @@ fn typeof_selector_type(field string) ?Type {
 }
 
 fn (tc &TypeChecker) builtin_selector_field_type(typ &Type, field string) ?Type {
-	if typ is OptionType || typ is ResultType {
+	if typ is ResultType {
 		return match field {
 			'ok' { builtin_bool_type }
 			'value' { unwrap_option_or_result(typ) }
@@ -9416,6 +9419,13 @@ fn (t &Type) is_meta_type() bool {
 fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	name := node.value_text()
 	if name.len == 0 {
+		return
+	}
+	if name in ['JS', 'TS'] && tc.is_js_backend {
+		// Interop namespace roots resolve without declarations on the JS/TS
+		// backends. Calls through them are checked loosely by
+		// check_js_call_on_non_js_backend; other uses keep a void type.
+		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
 	if tc.ravenscar_modules.len > 0 && tc.ravenscar_modules[tc.cur_module]

@@ -6,6 +6,7 @@
 // the meaning of a Context field changes in an incompatible way.
 module backend
 
+import v.flat
 import v.pref
 
 // api_version is the version of the Backend interface.
@@ -44,6 +45,16 @@ pub:
 	// output_path is where the user asked the final artifact to go. It is the
 	// `-o` value when given, and a default derived from the input otherwise.
 	output_path string
+	// ast is the program's flat AST after parsing, import resolution, type
+	// checking, reachability analysis, transformation and monomorphization:
+	// the same tree the built-in C generator receives. The driver owns it and
+	// keeps it alive for the whole call; the backend must only read it.
+	ast &flat.FlatAst
+	// user_files are the V sources the request compiles: the entry file, extra
+	// test inputs and the files a directory input lists. They tell the
+	// program's own code apart from builtin, prelude and imported code in
+	// `ast`. The driver owns the list and keeps it alive for the whole call.
+	user_files []string
 }
 
 // Backend is implemented by an in-process code generator.

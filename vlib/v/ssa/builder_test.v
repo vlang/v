@@ -1529,3 +1529,47 @@ fn main() {}
 	}
 	assert checked > 0
 }
+
+fn test_arm64_map_callbacks_require_matching_runtime_pair_and_key_size() {
+	mut b := Builder{ m: Module.new() }
+	b.m.target = TargetData{ arch: 'arm64' }
+	word := b.m.type_store.get_int(64)
+	b.i64_type = word
+	b.str_type = b.m.type_store.register(Type{
+		kind:   .struct_t
+		fields: [word, word, word]
+	})
+	mut refs := map[string]ValueID{}
+	for name in ['new_map', 'v_new_map_bytes', 'map_hash_string', 'map_eq_string', 'map_hash_int_4',
+		'map_eq_int_4', 'map_hash_int_8', 'map_eq_int_8'] {
+		id := b.m.new_function(name, word)
+		b.runtime_fn_ids[name] = id
+		refs[name] = b.m.add_value(.func_ref, word, name, id)
+	}
+	zero := b.m.get_or_add_const(word, '0')
+	custom := b.m.add_value(.argument, word, 'callback', 0)
+	for suffix, width in {
+		'int_4':  '4'
+		'int_8':  '8'
+		'string': '24'
+	} {
+		size := b.m.get_or_add_const(word, width)
+		hash := refs['map_hash_${suffix}']
+		equal := refs['map_eq_${suffix}']
+		original := [refs['new_map'], size, size, hash, equal, custom, custom]
+		mut args := original.clone()
+		b.fold_arm64_map_callbacks(mut args)
+		assert args == [refs['new_map'], size, size, zero, zero, custom, custom]
+		for index in [0, 1, 3, 4] {
+			args = original.clone()
+			args[index] = match index {
+				0 { refs['v_new_map_bytes'] }
+				1 { b.m.get_or_add_const(word, '2') }
+				else { custom }
+			}
+			expected := args.clone()
+			b.fold_arm64_map_callbacks(mut args)
+			assert args == expected
+		}
+	}
+}

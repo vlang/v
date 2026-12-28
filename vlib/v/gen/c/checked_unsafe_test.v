@@ -1,6 +1,13 @@
 module main
 
 import os
+import v.tempname
+
+const checked_unsafe_root = os.join_path(os.vtmp_dir(), 'checked_unsafe_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(checked_unsafe_root) or {}
+}
 
 const unsafe_array_read_source = '
 fn main() {
@@ -12,8 +19,17 @@ fn main() {
 }
 '
 
-const unsafe_array_store_source = '
-fn main() {
+const unsafe_array_cases = 'import os
+' + unsafe_array_read_source.replace_once('fn main()', 'fn read_array()') + '
+fn read_in_bounds() {
+	my_unique_arr := [1, 2, 3]
+	my_unique_idx := 1
+	unsafe {
+		println(my_unique_arr[my_unique_idx])
+	}
+}
+
+fn store_array() {
 	mut a := [1, 2, 3]
 	i := 3
 	unsafe {
@@ -21,33 +37,45 @@ fn main() {
 	}
 	println(a)
 }
-'
 
-const unsafe_fixed_array_read_source = '
-fn main() {
+fn read_fixed_array() {
 	a := [1, 2, 3]!
 	i := 3
 	unsafe {
 		println(a[i])
 	}
 }
+
+fn main() {
+	match os.args[1] {
+		"read" { read_array() }
+		"read_ok" { read_in_bounds() }
+		"store" { store_array() }
+		"fixed" { read_fixed_array() }
+		else { panic("unknown array case") }
+	}
+}
 '
 
-fn checked_unsafe_compile_and_run(source string, flags []string, tag string) !os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'checked_unsafe_${tag}_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
+// Build once per flag combination, but run every case in its own process so
+// a panic in one case cannot prevent the others from running.
+fn checked_unsafe_program(tag string, source string, flags []string) !string {
+	dir := os.join_path(checked_unsafe_root, tag)
+	exe := os.join_path(dir, 'main' + $if windows { '.exe' } $else { '' })
+	if os.is_file(exe) {
+		return exe
 	}
+	os.mkdir_all(dir)!
 	path := os.join_path(dir, 'main.v')
 	os.write_file(path, source)!
-	exe := os.join_path(dir, 'main' + if os.user_os() == 'windows' { '.exe' } else { '' })
-	mut args := [@VEXE, '-o', exe]
-	args << flags
-	args << path
-	compile := os.exec(args)
+	compile := os.exec([@VEXE, '-o', exe, ...flags, path])
 	assert compile.exit_code == 0, compile.output
-	return os.exec([exe])
+	return exe
+}
+
+fn checked_array_case(name string) !os.Result {
+	exe := checked_unsafe_program('arrays', unsafe_array_cases, ['-checked-unsafe'])!
+	return os.exec([exe, name])
 }
 
 fn checked_unsafe_c_output(source string, flags []string, tag string) !string {
@@ -68,28 +96,25 @@ fn checked_unsafe_c_output(source string, flags []string, tag string) !string {
 }
 
 fn test_checked_unsafe_keeps_dynamic_array_read_bounds() {
-	res := checked_unsafe_compile_and_run(unsafe_array_read_source, ['-checked-unsafe'], 'read')!
+	res := checked_array_case('read')!
 	assert res.exit_code != 0
 	assert res.output.contains('index out of range'), res.output
 }
 
 fn test_checked_unsafe_allows_in_bounds_dynamic_array_read() {
-	source := unsafe_array_read_source.replace('my_unique_idx := 3', 'my_unique_idx := 1')
-	res := checked_unsafe_compile_and_run(source, ['-checked-unsafe'], 'read_ok')!
+	res := checked_array_case('read_ok')!
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '2'
 }
 
 fn test_checked_unsafe_keeps_dynamic_array_store_bounds() {
-	res := checked_unsafe_compile_and_run(unsafe_array_store_source, ['-checked-unsafe'],
-		'store')!
+	res := checked_array_case('store')!
 	assert res.exit_code != 0
 	assert res.output.contains('index out of range'), res.output
 }
 
 fn test_checked_unsafe_keeps_fixed_array_read_bounds() {
-	res := checked_unsafe_compile_and_run(unsafe_fixed_array_read_source, ['-checked-unsafe'],
-		'fixed')!
+	res := checked_array_case('fixed')!
 	assert res.exit_code != 0
 	assert res.output.contains('index out of range'), res.output
 }
@@ -102,10 +127,11 @@ fn test_checked_unsafe_forces_checked_codegen() {
 }
 
 fn test_checked_unsafe_overrides_no_bounds_checking() {
-	res := checked_unsafe_compile_and_run(unsafe_array_read_source, [
+	exe := checked_unsafe_program('override', unsafe_array_read_source, [
 		'-checked-unsafe',
 		'-no-bounds-checking',
-	], 'override')!
+	])!
+	res := os.exec([exe])
 	assert res.exit_code != 0
 	assert res.output.contains('index out of range'), res.output
 }
@@ -148,7 +174,7 @@ fn test_checked_unsafe_disables_the_scalar_store_fast_path() {
 	assert unchecked.contains('__internal_symbol_scalar_store(i64,'), 'unchecked store lost its fast path'
 }
 
-const field_access_prelude = '
+const field_access_valid_source = '
 struct FieldFoo {
 mut:
 	x int
@@ -163,9 +189,6 @@ struct FieldOuter {
 	FieldInner
 }
 
-'
-
-const field_access_valid_source = field_access_prelude + '
 fn (mut f FieldFoo) bump() {
 	f.x++
 }
@@ -186,84 +209,75 @@ fn main() {
 }
 '
 
-const field_access_after_free_source = field_access_prelude + '
-fn main() {
+const field_access_cases = 'import os
+' + field_access_valid_source.replace_once('fn main()', 'fn valid_access()') + '
+fn read_after_free() {
 	p := &FieldFoo{x: 7, y: 8}
 	unsafe { free(p) }
 	println(p.x)
 }
-'
 
-const field_access_write_after_free_source = field_access_prelude + '
-fn main() {
+fn write_after_free() {
 	mut p := &FieldFoo{x: 7, y: 8}
 	unsafe { free(p) }
 	p.x = 2
 }
-'
 
-const field_access_promoted_after_free_source = field_access_prelude + '
-fn main() {
+fn promoted_after_free() {
 	o := &FieldOuter{FieldInner: FieldInner{v: 5}}
 	unsafe { free(o) }
 	println(o.v)
 }
-'
 
-const field_access_out_of_bounds_source = field_access_prelude + '
-fn main() {
+fn out_of_bounds() {
 	raw := unsafe { malloc(sizeof(int)) }
 	p := unsafe { &FieldFoo(raw) }
 	println(p.y)
 }
+
+fn main() {
+	match os.args[1] {
+		"read" { read_after_free() }
+		"write" { write_after_free() }
+		"promoted" { promoted_after_free() }
+		"bounds" { out_of_bounds() }
+		"valid" { valid_access() }
+		else { panic("unknown field case") }
+	}
+}
 '
 
+fn checked_field_case(name string) !os.Result {
+	exe := checked_unsafe_program('fields', field_access_cases, ['-checked-unsafe', '-gc', 'none'])!
+	return os.exec([exe, name])
+}
+
 fn test_checked_field_read_after_free_panics() {
-	res := checked_unsafe_compile_and_run(field_access_after_free_source, [
-		'-checked-unsafe',
-		'-gc',
-		'none',
-	], 'field_uaf')!
+	res := checked_field_case('read')!
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('checked-unsafe: use of freed memory'), res.output
 }
 
 fn test_checked_field_write_after_free_panics() {
-	res := checked_unsafe_compile_and_run(field_access_write_after_free_source, [
-		'-checked-unsafe',
-		'-gc',
-		'none',
-	], 'field_uaf_write')!
+	res := checked_field_case('write')!
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('checked-unsafe: use of freed memory'), res.output
 }
 
 fn test_checked_promoted_field_after_free_panics() {
-	res := checked_unsafe_compile_and_run(field_access_promoted_after_free_source, [
-		'-checked-unsafe',
-		'-gc',
-		'none',
-	], 'field_uaf_promoted')!
+	res := checked_field_case('promoted')!
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('checked-unsafe: use of freed memory'), res.output
 }
 
 fn test_checked_field_out_of_bounds_panics() {
-	res := checked_unsafe_compile_and_run(field_access_out_of_bounds_source, [
-		'-checked-unsafe',
-		'-gc',
-		'none',
-	], 'field_oob')!
+	res := checked_field_case('bounds')!
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('checked-unsafe: out of bounds pointer access'), res.output
 }
 
 fn test_checked_field_access_keeps_lvalues_and_valid_bases() {
-	res := checked_unsafe_compile_and_run(field_access_valid_source, [
-		'-checked-unsafe',
-		'-gc',
-		'none',
-	], 'field_valid')!
+	res := checked_field_case('valid')!
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '12'
 }

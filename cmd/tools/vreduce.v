@@ -66,17 +66,16 @@ fn main() {
 	os.mkdir(tmp_folder)!
 	if copy_project {
 		mut vmod_cacher := vmod.new_mod_file_cacher()
-		project_folder := vmod_cacher.get_by_file(file_path).vmod_folder
+		absolute := os.real_path(file_path)
+		project_folder := vmod_cacher.get_by_file(absolute).vmod_folder
 		os.cp_all('${project_folder}/.', tmp_folder + '/', true)!
-		// the path of the target file from the project folder
-		file_path = os.walk_ext(project_folder, os.file_name(file_path))[0] or {
-			panic('File not found in the project folder')
-		}
-		file_path = file_path[project_folder.len + 1..] // will remove the / too
+		file_path = absolute[project_folder.len..].trim_left('/\\')
+	} else {
+		file_path = os.file_name(file_path)
 	}
-	full_file_path := '${tmp_folder}/${file_path}'
+	full_file_path := os.join_path(tmp_folder, file_path)
 	if command == default_command {
-		command = '${default_command} ${full_file_path}'
+		command = '${default_command} ${os.quoted_path(full_file_path)}'
 	} else {
 		command = command.replace('PATH', '${tmp_folder}/')
 	}
@@ -107,7 +106,7 @@ fn string_reproduces(file_content string, pattern string, command string, file_p
 		res := os.exec(os.split_args(command) or { panic(err) })
 		output = res.output
 	} else {
-		split := command.split(' ')
+		split := os.split_args(command) or { panic(err) }
 		mut prog := os.new_process(split[0])
 		prog.use_pgroup = true
 		prog.set_args(split[1..])
@@ -142,14 +141,20 @@ fn string_reproduces(file_content string, pattern string, command string, file_p
 					println('Timeout')
 				}
 				prog.signal_pgkill()
-				prog.close()
 				prog.wait()
+				prog.close()
 				return false
 			}
 		}
-		prog.signal_pgkill()
-		prog.close()
 		prog.wait()
+		// A fast command can exit before the first is_alive check.
+		for {
+			output += prog.pipe_read(.stdout) or { break }
+		}
+		for {
+			output += prog.pipe_read(.stderr) or { break }
+		}
+		prog.close()
 	}
 	if output.contains(pattern) {
 		// println('reproduces')
@@ -185,15 +190,15 @@ fn parse(file_content string) Scope { // The parser is surely incomplete for the
 	mut current_string := ''
 	for i < file_content.len {
 		top = stack[stack.len - 1] // the element on the top of the stack
-		if file_content[i] == `/` && file_content[i + 1] == `/` {
-			for file_content[i] != `\n` { // comment -> skip until newline
+		if i + 1 < file_content.len && file_content[i] == `/` && file_content[i + 1] == `/` {
+			for i < file_content.len && file_content[i] != `\n` { // comment -> skip until newline
 				i++
 			}
-		} else if file_content[i] == `\n` && file_content[i - 1] == `\n` {
+		} else if i > 0 && file_content[i] == `\n` && file_content[i - 1] == `\n` {
 			i++ // remove excess newlines
 		} else if file_content[i] == `\t` {
 			i++ // remove tabs for easier processing
-		} else if file_content[i] == `f` && file_content[i + 1] == `n` && file_content[i + 2] == ` ` && file_content[i - 1] or {
+		} else if i + 2 < file_content.len && file_content[i] == `f` && file_content[i + 1] == `n` && file_content[i + 2] == ` ` && file_content[i - 1] or {
 			`\n`
 		} == `\n` {
 			top.children << current_string
@@ -207,44 +212,24 @@ fn parse(file_content string) Scope { // The parser is surely incomplete for the
 			i++
 			current_string += file_content[i].ascii_str() // n
 			i++
-		} else if file_content[i] == `/` && file_content[i + 1] == `*` {
-			i++
-			i++
-			i++
-			for !(file_content[i - 1] == `*` && file_content[i] == `/`) { // multiline comment -> skip next multiline end sequence
+		} else if i + 1 < file_content.len && file_content[i] == `/` && file_content[i + 1] == `*` {
+			i += 2
+			for i + 1 < file_content.len && !(file_content[i] == `*` && file_content[i + 1] == `/`) {
 				i++
 			}
+			i += 2
+		} else if file_content[i] in [`'`, `"`, `\``] {
+			quote := file_content[i]
+			raw := quote != `\`` && i > 0 && file_content[i - 1] == `r`
+			start := i
 			i++
-		} else if file_content[i] == `\`` && file_content[i - 1] != `\\` {
-			current_string += file_content[i].ascii_str()
-			i++
-			for file_content[i] != `\``
-				|| (file_content[i - 1] == `\\` && file_content[i - 2] != `\\`) { // string -> skip until next `
-				current_string += file_content[i].ascii_str()
+			for i < file_content.len {
+				ch := file_content[i]
 				i++
+				if ch == quote { break }
+				if !raw && ch == `\\` && i < file_content.len { i++ }
 			}
-			current_string += file_content[i].ascii_str() // `
-			i++
-		} else if file_content[i] == `'` {
-			current_string += file_content[i].ascii_str() // '
-			i++
-			for file_content[i] != `'`
-				|| (file_content[i - 1] == `\\` && file_content[i - 2] != `\\`) { // string -> skip until next '
-				current_string += file_content[i].ascii_str()
-				i++
-			}
-			current_string += file_content[i].ascii_str() // '
-			i++
-		} else if file_content[i] == `"` {
-			current_string += file_content[i].ascii_str() // "
-			i++
-			for file_content[i] != `"`
-				|| (file_content[i - 1] == `\\` && file_content[i - 2] != `\\`) { // string -> skip until next "
-				current_string += file_content[i].ascii_str()
-				i++
-			}
-			current_string += file_content[i].ascii_str() // "
-			i++
+			current_string += file_content[start..i]
 		} else if file_content[i] == `{` {
 			current_string += file_content[i].ascii_str()
 			i++

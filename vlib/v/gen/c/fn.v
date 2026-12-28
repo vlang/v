@@ -6387,20 +6387,41 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.gen_profile_fn_begin(generated_fn_name, module_name, node.value, profile_inline,
 		skip_profile)
 
+	fn_drops := g.tc.ownership_drop_entries_at_fn_exit(ownership_cleanup_fn_name(module_name, node.value), g.cur_fn_source_file)
 	for i in 0 .. node.children_count {
 		id := g.a.child(&node, i)
 		child := g.a.node(id)
 		if child.kind != .param {
 			g.tc.cur_module = module_name
 			g.gen_node(id)
+			if child.kind == .defer_stmt && !is_entry_main && fn_drops.len == 0
+				&& g.can_share_return_defers(node, i) {
+				g.shared_defer_depth = g.defers.len
+				if g.cur_fn_ret !is types.Void {
+					g.shared_defer_tmp = g.tmp_name()
+					g.writeln('${g.return_c_type()} ${g.shared_defer_tmp};')
+				}
+			}
 		}
 	}
 	g.cur_fn_is_naked = false
-	g.gen_all_defers()
-	if !is_naked_fn {
-		g.gen_profile_fn_exit()
+	// Keep later locals alive until the deferred blocks finish.
+	g.shared_defer_depth = 0
+	if g.shared_defer_used {
+		g.writeln('__v_defer_return: ;')
+		g.gen_return_cleanup_with_result(g.shared_defer_tmp)
+		if g.shared_defer_tmp != '' {
+			g.writeln('return ${g.shared_defer_tmp};')
+		}
+		g.shared_defer_used = false
+	} else {
+		g.gen_all_defers()
+		if !is_naked_fn {
+			g.gen_profile_fn_exit()
+		}
 	}
-	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(ownership_cleanup_fn_name(module_name, node.value), g.cur_fn_source_file))
+	g.shared_defer_tmp = ''
+	g.gen_ownership_drops(fn_drops)
 	if is_entry_main {
 		g.writeln('return 0;')
 	} else if g.cur_fn_ret_is_optional {
@@ -7732,6 +7753,43 @@ fn (mut g FlatGen) gen_compiler_vexe_env_setup() {
 	g.writeln('#endif')
 	g.writeln('\t\t}')
 	g.writeln('\t}')
+}
+
+// Only share the final function-level defer stack. A value-returning function
+// must end in an explicit return so fallthrough cannot read an unset result.
+fn (g &FlatGen) can_share_return_defers(node flat.Node, start int) bool {
+	// C++ forbids jumps past the initialization of later locals.
+	if g.ccompiler == 'cplusplus' || g.defers.len == 0 || g.fn_defer_counts.len != 0 || g.cur_fn_panic_owner
+		|| g.tc.autofree_mode || g.cur_fn_is_naked || fixed_array_is_return_wrapped(g.cur_fn_ret)
+		|| start + 1 >= node.children_count {
+		return false
+	}
+	if g.cur_fn_ret !is types.Void && g.a.child_node(&node, node.children_count - 1).kind != .return_stmt {
+		return false
+	}
+	mut returns := 0
+	for i in start + 1 .. node.children_count {
+		child := g.a.child_node(&node, i)
+		if child.kind == .defer_stmt { return false }
+		if returns < 2 {
+			returns += g.count_defer_returns(child)
+		}
+	}
+	return returns >= 2
+}
+
+fn (g &FlatGen) count_defer_returns(node &flat.Node) int {
+	if node.kind == .return_stmt { return 1 }
+	if node.kind in [.fn_decl, .fn_literal, .defer_stmt] { return 0 }
+	mut n := 0
+	for i in 0 .. node.children_count {
+		id := g.a.child(node, i)
+		if g.valid_node_id(id) {
+			n += g.count_defer_returns(g.a.node(id))
+			if n >= 2 { break }
+		}
+	}
+	return n
 }
 
 // gen_defers emits defers output for c.

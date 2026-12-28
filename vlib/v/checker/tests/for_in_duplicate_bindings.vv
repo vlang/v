@@ -1,0 +1,12 @@
+fn main() {
+	for item, item in [5] {
+		println(item)
+	}
+	for entry, entry in {'x': 1} {
+		println(entry)
+	}
+	mut items := [5]
+	for i, mut i in items {
+		i++
+	}
+}

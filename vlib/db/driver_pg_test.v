@@ -3,6 +3,14 @@ module db
 
 import db.pg
 
+fn test_pg_driver_supports_prepared_statements() {
+	// No live server is needed to check that the adapter satisfies the
+	// interface; the zero connection is never used for I/O here.
+	mut concrete := PgDriver{}
+	mut driver := Driver(concrete)
+	assert driver is PrepareDriver, 'the built-in pg driver must prepare statements'
+}
+
 fn test_pg_config_from_driver_config_leaves_host_port_unset() {
 	config := pg_config_from_driver_config(DriverConfig{})!
 	assert config.host == ''

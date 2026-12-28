@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V hybrid WASM + JS + WebGPU</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; }
+pre { background: #111; color: #eee; padding: 1rem; border-radius: 6px; }
+</style>
+</head>
+<body>
+<h1>V hybrid WASM + JS + WebGPU</h1>
+<p>The WASM part owns the buffer, JavaScript connects it to a WebGPU compute pass, and the result goes back into WASM memory.</p>
+<pre id="out"></pre>
+<script type="module" src="main.js"></script>
+</body>
+</html>

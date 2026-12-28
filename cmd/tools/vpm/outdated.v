@@ -157,11 +157,8 @@ fn project_constraints() map[string][]string {
 		vpm_error(err.msg())
 		exit(1)
 	} {
-		name := if dep.starts_with('git@') && dep.count('@') == 1 {
-			dep.trim_space()
-		} else {
-			dep.all_before_last('@').trim_space()
-		}
+		ident, _ := split_module_version(dep)
+		name := ident.trim_space()
 		range_str := requirement_version(dep).trim_space()
 		if name != '' {
 			constraints[name] << range_str
@@ -210,12 +207,11 @@ fn is_outdated(path string) bool {
 	// which is where `v update` moves such a checkout. A clone made at a tag has
 	// no such branch, and stays pinned, the same as before.
 	steps := if vcs == .git && head_is_detached(path) {
-		['fetch', 'rev-parse HEAD', 'rev-parse origin/HEAD']
+		['fetch', 'rev-list -1 HEAD..origin/HEAD']
 	} else {
 		args.outdated
 	}
-	mut outputs := []string{}
-	for step in steps {
+	for i, step in steps {
 		cmd := [vcs.str(), args.path, os.quoted_path(path), step].join(' ')
 		vpm_log(@FILE_LINE, @FN, 'cmd: ${cmd}')
 		res := os.exec([vcs.str(), args.path, path, ...(os.split_args(step) or { panic(err) })])
@@ -227,8 +223,10 @@ fn is_outdated(path string) bool {
 			// HG uses only one outdated step. If it has not failed, the module is outdated.
 			return true
 		}
-		outputs << res.output
+		if i == steps.len - 1 {
+			// rev-list prints one upstream commit missing from HEAD, or nothing when ahead.
+			return res.output.trim_space() != ''
+		}
 	}
-	// Compare the current and latest origin commit sha.
-	return outputs[1] != outputs[2]
+	return false
 }

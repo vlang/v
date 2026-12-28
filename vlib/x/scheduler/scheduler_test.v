@@ -130,3 +130,12 @@ fn test_a_live_loop_runs_an_interval_job() {
 		}
 	}
 }
+
+fn test_daily_clock_bounds() {
+	assert valid_daily_time(0, 0)
+	assert valid_daily_time(23, 59)
+	assert !valid_daily_time(-1, 0)
+	assert !valid_daily_time(24, 0)
+	assert !valid_daily_time(12, -1)
+	assert !valid_daily_time(12, 60)
+}

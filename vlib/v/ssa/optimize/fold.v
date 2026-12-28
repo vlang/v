@@ -20,17 +20,20 @@ fn constant_fold(mut m ssa.Module) bool {
 					}
 					continue
 				}
-				// Mixed signed/unsigned comparisons select on a sign test that
-				// can become constant earlier in this pass.
+				// Inlining a map constructor can expose a constant key-kind test
+				// or identical callback values on both sides of a select.
 				if instr.op == .select && instr.operands.len == 3 && m.target.uses_native_ssa() {
-					cond := m.values[instr.operands[0]]
-					if cond.kind != .constant || cond.name !in ['0', '1'] {
-						continue
+					result := m.values[val_id].typ
+					if m.type_store.types[result].kind != .int_t { continue }
+					mut selected := instr.operands[1]
+					if selected != instr.operands[2] {
+						cond := m.values[instr.operands[0]]
+						if cond.kind != .constant || cond.name !in ['0', '1'] { continue }
+						typ := m.type_store.types[cond.typ]
+						if typ.kind != .int_t || typ.width != 1 { continue }
+						if cond.name == '0' { selected = instr.operands[2] }
 					}
-					typ := m.type_store.types[cond.typ]
-					selected := instr.operands[if cond.name == '1' { 1 } else { 2 }]
-					if typ.kind == .int_t && typ.width == 1 && m.values[selected].typ == cond.typ
-						&& m.values[val_id].typ == cond.typ {
+					if m.values[selected].typ == result {
 						m.replace_uses(val_id, selected)
 						changed = true
 					}

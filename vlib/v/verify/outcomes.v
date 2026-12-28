@@ -116,7 +116,7 @@ fn (g &Generator) returns_several() bool {
 	return node.typ_text().trim_left('?!').starts_with('(')
 }
 
-// return_several translates `return a, b` and `return f()` of such a function.
+// return_several checks explicit results, value branches and forwarded calls.
 fn (mut g Generator) return_several(node &flat.Node, mut state State) ! {
 	function := g.a.node(g.functions[g.function_name].node)
 	file, _ := g.node_source(function)
@@ -126,33 +126,56 @@ fn (mut g Generator) return_several(node &flat.Node, mut state State) ! {
 	children := g.a.children_of(node)
 	mut present := if g.return_mode == '' { '' } else { 'true' }
 	if children.len == 1 {
-		call := g.a.node(children[0])
-		if g.returns_error(call) || (g.return_mode == '!' && g.returns_error_struct(call)) {
+		expr := g.a.node(children[0])
+		if expr.kind in [.if_expr, .match_stmt, .comptime_if] {
+			g.expression(children[0], mut state)!
+		} else if expr.kind != .call {
+			return g.failure(node, 'unsupported return of several values')
+		} else if g.returns_error(expr) || (g.return_mode == '!' && g.returns_error_struct(expr)) {
 			g.expression(children[0], mut state)!
 			present = 'false'
 		} else {
 			mut outputs := []Value{}
 			g.abstract_present = ''
-			g.call_with_results(call, mut state, true, false, mut outputs)!
+			g.call_with_results(expr, mut state, true, false, mut outputs)!
 			if g.abstract_present != '' { present = g.abstract_present }
 			g.abstract_present = ''
 		}
 	} else {
-		active := children.any(g.can_change(it))
-		mut marks := [g.order_mark(active, state)]
-		for id in children {
-			g.forget_value(id, mut state)!
-			if active {
-				marks << g.order_mark(true, state)
-				restart_operand(marks, mut state)
+		g.result_operands(children, false, mut state)!
+	}
+	g.check_return(node, Value{ typ: .opaque, present: present }, state)!
+}
+
+// result_operands checks each result without assuming any evaluation order.
+// Keep scalar and string results for branch assignments. Other slots remain unknown.
+fn (mut g Generator) result_operands(children []flat.NodeId, keep bool, mut state State) ![]Value {
+	active := children.any(g.can_change(it))
+	mut marks := [g.order_mark(active, state)]
+	mut values := []Value{}
+	for id in children {
+		value := g.forgotten_value(id, mut state)!
+		if keep {
+			known := value.typ.is_scalar() || value.typ.is_float()
+				|| (value.typ == .text && value.length != '')
+			values << if known && value.term != '' && value.present == '' && !value.pointer
+				&& value.interface_name == '' && !value.promoted && !value.unknown_literal {
+				g.stored_value(value)
+			} else {
+				Value{ typ: .opaque }
 			}
 		}
 		if active {
-			g.join_operands(children, marks, mut state)
-			g.check_operand_goals(children, marks, state)!
+			marks << g.order_mark(true, state)
+			restart_operand(marks, mut state)
 		}
 	}
-	g.check_return(node, Value{ typ: .opaque, present: present }, state)!
+	if active {
+		g.join_operands(children, marks, mut state)
+		if keep { return g.settle_operands(children, values, marks, state) }
+		g.check_operand_goals(children, marks, state)!
+	}
+	return values
 }
 
 // payload_presence tells whether returning `value` from a fallible function is

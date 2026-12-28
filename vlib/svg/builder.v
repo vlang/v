@@ -63,14 +63,14 @@ fn align_str(a Align) string {
 
 // add appends a child element to the root and returns the document for chaining.
 pub fn (mut d Document) add(e Element) &Document {
-	d.root.children << e
+	d.root.add(e)
 	return d
 }
 
 // group adds a group and returns it for further chaining.
 pub fn (mut d Document) group() &Element {
 	mut g := elem('g')
-	d.root.children << g
+	d.root.add(g)
 	return &d.root.children[d.root.children.len - 1]
 }
 
@@ -81,7 +81,7 @@ pub fn (mut d Document) circle(cx f64, cy f64, r f64, opts ...StyleProp) &Docume
 	e.set_attr('cy', fmt_num(cy))
 	e.set_attr('r', fmt_num(r))
 	apply_props(mut e, opts)
-	d.root.children << e
+	d.root.add(e)
 	return d
 }
 
@@ -93,7 +93,7 @@ pub fn (mut d Document) ellipse(cx f64, cy f64, rx f64, ry f64, opts ...StylePro
 	e.set_attr('rx', fmt_num(rx))
 	e.set_attr('ry', fmt_num(ry))
 	apply_props(mut e, opts)
-	d.root.children << e
+	d.root.add(e)
 	return d
 }
 
@@ -105,7 +105,7 @@ pub fn (mut d Document) rect(x f64, y f64, w f64, h f64, opts ...StyleProp) &Doc
 	e.set_attr('width', fmt_num(w))
 	e.set_attr('height', fmt_num(h))
 	apply_props(mut e, opts)
-	d.root.children << e
+	d.root.add(e)
 	return d
 }
 
@@ -117,7 +117,7 @@ pub fn (mut d Document) line(x1 f64, y1 f64, x2 f64, y2 f64, opts ...StyleProp) 
 	e.set_attr('x2', fmt_num(x2))
 	e.set_attr('y2', fmt_num(y2))
 	apply_props(mut e, opts)
-	d.root.children << e
+	d.root.add(e)
 	return d
 }
 
@@ -126,7 +126,7 @@ pub fn (mut d Document) polyline(points []Vec2, opts ...StyleProp) &Document {
 	mut e := elem('polyline')
 	e.set_attr('points', points_str(points))
 	apply_props(mut e, opts)
-	d.root.children << e
+	d.root.add(e)
 	return d
 }
 
@@ -135,7 +135,7 @@ pub fn (mut d Document) polygon(points []Vec2, opts ...StyleProp) &Document {
 	mut e := elem('polygon')
 	e.set_attr('points', points_str(points))
 	apply_props(mut e, opts)
-	d.root.children << e
+	d.root.add(e)
 	return d
 }
 
@@ -155,7 +155,7 @@ pub fn (mut d Document) path(data string, opts ...StyleProp) &Document {
 	mut e := elem('path')
 	e.set_attr('d', data)
 	apply_props(mut e, opts)
-	d.root.children << e
+	d.root.add(e)
 	return d
 }
 
@@ -166,7 +166,7 @@ pub fn (mut d Document) text(x f64, y f64, content string, opts ...StyleProp) &D
 	e.set_attr('y', fmt_num(y))
 	e.text = content
 	apply_props(mut e, opts)
-	d.root.children << e
+	d.root.add(e)
 	return d
 }
 
@@ -180,10 +180,10 @@ pub fn (mut d Document) defs(e Element) &Document {
 		}
 	}
 	if idx < 0 {
-		d.root.children << elem('defs')
+		d.root.add(elem('defs'))
 		idx = d.root.children.len - 1
 	}
-	d.root.children[idx].children << e
+	d.root.children[idx].add(e)
 	return d
 }
 

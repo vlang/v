@@ -238,3 +238,55 @@ fn reset_ncalls() {
 	calls_of_on_test_without_receiver = 0
 	call_of_on_test_with_receiver = 0
 }
+
+__global dispatch_order = ''
+
+fn first_handler(_ voidptr, _ voidptr, _ voidptr) {
+	dispatch_order += 'a'
+}
+
+fn second_handler(_ voidptr, _ voidptr, _ voidptr) {
+	dispatch_order += 'b'
+}
+
+fn test_distinct_handlers_share_a_receiver() {
+	dispatch_order = ''
+	mut eb := eventbus.new[string]()
+	eb.subscriber.subscribe('x', first_handler)
+	eb.subscriber.subscribe('x', second_handler)
+	eb.subscriber.subscribe('x', first_handler)
+	eb.publish('x', eb, &EventData{})
+	assert dispatch_order == 'ab'
+	dispatch_order = ''
+	receiver := FakeReceiver{}
+	eb.subscriber.subscribe_method('y', first_handler, &receiver)
+	eb.subscriber.subscribe_method('y', second_handler, &receiver)
+	eb.publish('y', eb, &EventData{})
+	assert dispatch_order == 'ab'
+}
+
+fn test_once_and_persistent_handlers() {
+	dispatch_order = ''
+	mut eb := eventbus.new[string]()
+	eb.subscriber.subscribe('x', first_handler)
+	eb.subscriber.subscribe_once('x', second_handler)
+	eb.publish('x', eb, &EventData{})
+	eb.publish('x', eb, &EventData{})
+	assert dispatch_order == 'aba'
+}
+
+fn publish_again(_ voidptr, ev &EventData, bus &eventbus.EventBus[string]) {
+	calls_of_on_test_without_receiver++
+	if calls_of_on_test_without_receiver == 1 {
+		bus.publish('x', bus, ev)
+	}
+}
+
+fn test_once_handler_can_publish_the_same_event() {
+	reset_ncalls()
+	mut eb := eventbus.new[string]()
+	eb.subscriber.subscribe_once('x', publish_again)
+	eb.publish('x', eb, &EventData{})
+	assert calls_of_on_test_without_receiver == 1
+	assert !eb.has_subscriber('x')
+}

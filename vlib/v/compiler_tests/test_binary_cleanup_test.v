@@ -1,6 +1,8 @@
+import arrays.parallel
 import os
 import time
 import v.cmdexec
+import v.tempname
 
 fn binary_cleanup_root(name string) !string {
 	root := os.join_path(os.vtmp_dir(), 'test binary cleanup ${name} ${os.getpid()}')
@@ -41,17 +43,41 @@ fn binary_cleanup_compile(root string, args []string) os.Result {
 	})
 }
 
+struct BinaryCleanupJob {
+	dir  string
+	args []string
+}
+
+// Each compiler needs its own working directory, VTMP, and binary_path marker.
+fn binary_cleanup_sample(root string, body string) !string {
+	dir := os.join_path(root, tempname.unique_token())
+	os.mkdir(dir)!
+	os.write_file(os.join_path(dir, 'sample_test.v'), binary_cleanup_source(body))!
+	return dir
+}
+
+fn binary_cleanup_batch(jobs []BinaryCleanupJob) []os.Result {
+	return parallel.amap(jobs, fn (job BinaryCleanupJob) os.Result {
+		return binary_cleanup_compile(job.dir, job.args)
+	}, workers: 4)
+}
+
 fn test_implicit_test_binaries_are_removed_after_success_and_failure() {
 	root := binary_cleanup_root('exit')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	source := os.join_path(root, 'sample_test.v')
-	marker := os.join_path(root, 'binary_path')
-	for body in ['assert true', 'assert false', 'panic("cleanup panic")', 'exit(23)'] {
-		text := binary_cleanup_source(body)
-		os.write_file(source, text)!
-		result := binary_cleanup_compile(root, ['sample_test.v'])
+	bodies := ['assert true', 'assert false', 'panic("cleanup panic")', 'exit(23)']
+	mut jobs := []BinaryCleanupJob{}
+	for body in bodies {
+		dir := binary_cleanup_sample(root, body)!
+		jobs << BinaryCleanupJob{dir, ['sample_test.v']}
+	}
+	for i, result in binary_cleanup_batch(jobs) {
+		body := bodies[i]
+		dir := jobs[i].dir
+		source := os.join_path(dir, 'sample_test.v')
+		marker := os.join_path(dir, 'binary_path')
 		if body == 'assert true' {
 			assert result.exit_code == 0, result.output
 		} else if body == 'exit(23)' {
@@ -62,7 +88,7 @@ fn test_implicit_test_binaries_are_removed_after_success_and_failure() {
 		binary := os.read_file(marker)!.trim_space()
 		assert !os.exists(binary), 'test binary remains after ${body}: ${binary}'
 		assert !os.exists(binary + '.dSYM')
-		assert os.read_file(source)! == text
+		assert os.read_file(source)! == binary_cleanup_source(body)
 		os.rm(marker)!
 	}
 }
@@ -72,26 +98,46 @@ fn test_implicit_test_binary_cleanup_with_run_stats_keepc_and_debug() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	source := os.join_path(root, 'sample_test.v')
-	marker := os.join_path(root, 'binary_path')
-	os.write_file(source, binary_cleanup_source('assert false'))!
-	for flags in [['-stats'], ['-keepc'], ['-g'], ['run'], ['-keepc', 'run'], ['crun']] {
-		c_files_before := os.ls(root)!.filter(it.ends_with('.tmp.c')).len
+	variants := [['-stats'], ['-keepc'], ['-g'], ['run'], ['-keepc', 'run'], ['crun']]
+	mut jobs := []BinaryCleanupJob{}
+	for flags in variants {
+		dir := binary_cleanup_sample(root, 'assert false')!
 		// A previous implicit test executable is still a compiler-owned artifact.
-		os.write_file(os.join_path(root, 'sample_test' + $if windows { '.exe' } $else { '' }),
+		os.write_file(os.join_path(dir, 'sample_test' + $if windows { '.exe' } $else { '' }),
 			'old test artifact')!
-		mut args := flags.clone()
-		args << 'sample_test.v'
-		result := binary_cleanup_compile(root, args)
+		jobs << BinaryCleanupJob{dir, [...flags, 'sample_test.v']}
+	}
+	for i, result in binary_cleanup_batch(jobs) {
+		flags := variants[i]
+		dir := jobs[i].dir
+		marker := os.join_path(dir, 'binary_path')
 		assert result.exit_code != 0, result.output
 		binary := os.read_file(marker)!.trim_space()
 		assert !os.exists(binary), 'test binary remains with ${flags}: ${binary}'
 		assert !os.exists(binary + '.dSYM')
 		if '-keepc' in flags {
-			assert os.ls(root)!.filter(it.ends_with('.tmp.c')).len > c_files_before
+			assert os.ls(dir)!.any(it.ends_with('.tmp.c'))
 		}
 		os.rm(marker)!
 	}
+}
+
+fn binary_cleanup_output(dir string) string {
+	return os.join_path(dir, 'chosen output' + $if windows { '.exe' } $else { '' })
+}
+
+fn binary_cleanup_explicit_jobs(root string, body string, variants [][]string, skip_running bool) ![]BinaryCleanupJob {
+	mut jobs := []BinaryCleanupJob{}
+	for flags in variants {
+		dir := binary_cleanup_sample(root, body)!
+		mut args := []string{}
+		if skip_running {
+			args << '-skip-running'
+		}
+		args << ['-o', binary_cleanup_output(dir), ...flags, os.join_path(dir, 'sample_test.v')]
+		jobs << BinaryCleanupJob{dir, args}
+	}
+	return jobs
 }
 
 fn test_compile_only_test_outputs_are_preserved() {
@@ -105,25 +151,23 @@ fn test_compile_only_test_outputs_are_preserved() {
 		}
 		os.rmdir_all(root) or {}
 	}
-	source := os.join_path(root, 'sample_test.v')
-	marker := os.join_path(root, 'binary_path')
-	binary := os.join_path(root, 'chosen output' + $if windows { '.exe' } $else { '' })
-	os.write_file(source, binary_cleanup_source('assert true'))!
+	variants := [[]string{}, ['-stats'], ['-stats', 'run'], ['-stats', 'crun']]
 	for show_asserts in [false, true] {
 		if show_asserts {
 			os.setenv('VTEST_SHOW_ASSERTS', '1', true)
 		} else {
 			os.unsetenv('VTEST_SHOW_ASSERTS')
 		}
-		for flags in [[]string{}, ['-stats'], ['-stats', 'run'], ['-stats', 'crun']] {
-			mut args := ['-skip-running', '-o', binary]
-			args << flags
-			args << source
-			build := binary_cleanup_compile(root, args)
+		jobs := binary_cleanup_explicit_jobs(root, 'assert true', variants, true)!
+		for i, build in binary_cleanup_batch(jobs) {
+			flags := variants[i]
+			dir := jobs[i].dir
+			binary := binary_cleanup_output(dir)
+			marker := os.join_path(dir, 'binary_path')
 			assert build.exit_code == 0, build.output
 			assert !os.exists(marker), 'compile-only test ran with ${flags}, show_asserts=${show_asserts}'
 			assert os.is_file(binary)
-			run := cmdexec.run_in(binary, [], root)
+			run := cmdexec.run_in(binary, [], dir)
 			assert run.exit_code == 0, run.output
 			assert os.read_file(marker)!.trim_space() == os.real_path(binary)
 			os.rm(marker)!
@@ -149,20 +193,17 @@ fn test_executed_explicit_test_outputs_are_removed() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	source := os.join_path(root, 'sample_test.v')
-	marker := os.join_path(root, 'binary_path')
-	binary := os.join_path(root, 'chosen output' + $if windows { '.exe' } $else { '' })
-	for flags in [['-stats'], ['run'], ['-keepc', 'run'], ['crun']] {
-		for body in ['assert true', 'assert false'] {
-			os.write_file(source, binary_cleanup_source(body))!
-			mut args := ['-o', binary]
-			args << flags
-			args << source
-			result := binary_cleanup_compile(root, args)
+	variants := [['-stats'], ['run'], ['-keepc', 'run'], ['crun']]
+	for body in ['assert true', 'assert false'] {
+		jobs := binary_cleanup_explicit_jobs(root, body, variants, false)!
+		for i, result in binary_cleanup_batch(jobs) {
+			dir := jobs[i].dir
+			binary := binary_cleanup_output(dir)
+			marker := os.join_path(dir, 'binary_path')
 			assert (result.exit_code == 0) == (body == 'assert true'), result.output
-			assert os.read_file(marker)!.trim_space() == os.join_path(os.real_path(root),
+			assert os.read_file(marker)!.trim_space() == os.join_path(os.real_path(dir),
 				os.file_name(binary))
-			assert !os.exists(binary), 'explicit test binary remains with ${flags}: ${binary}'
+			assert !os.exists(binary), 'explicit test binary remains with ${variants[i]}: ${binary}'
 			assert !os.exists(binary + '.dSYM')
 			os.rm(marker)!
 		}

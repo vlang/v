@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V browser v86 boot</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; }
+#screen { border: 1px solid #333; min-height: 240px; background: #000; color: #eee; }
+</style>
+</head>
+<body>
+<h1>V browser v86 boot</h1>
+<p>A real 32-bit Linux boots under v86, driven by <code>browser.virtual</code>.
+Serial output is logged to the browser console.</p>
+<div id="screen"><div style="white-space: pre; font: 14px monospace; line-height: 14px"></div><canvas style="display: none"></canvas></div>
+<script src="libv86.js"></script>
+<script src="v86_boot.js"></script>
+</body>
+</html>

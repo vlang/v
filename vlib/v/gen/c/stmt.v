@@ -3621,6 +3621,10 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			has_return_cleanup := g.has_pending_defers() || g.active_locks.len > 0
 				|| g.profile_fn_active || g.cur_return_drops.len > 0
 				|| g.loop_control_copybacks.len > 0 || g.loop_early_exit_cleanups.len > 0
+			if node.children_count == 0 && g.cur_fn_ret is types.Void && g.can_jump_to_return_defers() {
+				g.jump_to_return_defers()
+				return
+			}
 			if node.children_count > 0 && has_return_cleanup {
 				g.gen_return_with_defers(node)
 				g.expected_enum = 0
@@ -5580,7 +5584,8 @@ fn is_c_inline_asm_x86_port_io_instruction(instruction string) bool {
 
 // lower_c_inline_asm_intel_template keeps V's destination-first structured syntax as
 // written, since the block is wrapped in `.intel_syntax noprefix`. Only the operand
-// aliases become GNU placeholders.
+// aliases become GNU placeholders. Extension moves to a named destination
+// also need an explicit source width on older GNU assemblers.
 fn lower_c_inline_asm_intel_template(source string, aliases map[string]bool, is_extended bool) string {
 	line := source.trim_space()
 	if line.len == 0 || line.ends_with(':') {
@@ -5609,6 +5614,27 @@ fn lower_c_inline_asm_intel_template(source string, aliases map[string]bool, is_
 	mut lowered := []string{cap: operands.len}
 	for operand in operands {
 		lowered << lower_c_inline_asm_intel_operand(operand, aliases, is_extended)
+	}
+	// GNU as 2.34 can reject the suffix alone as ambiguous, or conflict with
+	// an explicit size. A checked named destination supplies its register width.
+	if operands.len == 2 && operands[1].starts_with('[') && operands[0] in aliases {
+		name := instruction.to_lower_ascii()
+		width := match name {
+			'movzbw', 'movzbl', 'movzbq', 'movsbw', 'movsbl', 'movsbq' { 'byte ptr ' }
+			'movzwl', 'movzwq', 'movswl', 'movswq' { 'word ptr ' }
+			'movslq' { 'dword ptr ' }
+			else { '' }
+		}
+		if width != '' {
+			instruction = if name == 'movslq' {
+				'movsxd'
+			} else if name.starts_with('movz') {
+				'movzx'
+			} else {
+				'movsx'
+			}
+			lowered[1] = width + lowered[1]
+		}
 	}
 	return line[..instruction_start] + instruction + ' ' + lowered.join(', ')
 }
@@ -6353,6 +6379,19 @@ fn (g &FlatGen) return_children_all_none(node flat.Node) bool {
 	return true
 }
 
+// Exits with additional cleanup must keep their local order and bindings.
+fn (g &FlatGen) can_jump_to_return_defers() bool {
+	return g.shared_defer_depth > 0 && g.shared_defer_depth == g.defers.len
+		&& g.defer_cleanup_stack.len == 0 && g.active_locks.len == 0
+		&& g.cur_return_drops.len == 0 && g.loop_control_copybacks.len == 0
+		&& g.loop_early_exit_cleanups.len == 0
+}
+
+fn (mut g FlatGen) jump_to_return_defers() {
+	g.shared_defer_used = true
+	g.writeln('goto __v_defer_return;')
+}
+
 // gen_return_with_defers emits return with defers output for c.
 fn (mut g FlatGen) gen_return_with_defers(node flat.Node) {
 	ret_id := g.a.child(&node, 0)
@@ -6397,6 +6436,11 @@ fn (mut g FlatGen) gen_return_with_defers(node flat.Node) {
 		}
 	}
 	expr := g.return_expr_string(node, ret_id, ret_node, ct)
+	if g.shared_defer_tmp != '' && g.can_jump_to_return_defers() {
+		g.writeln('${g.shared_defer_tmp} = ${expr};')
+		g.jump_to_return_defers()
+		return
+	}
 	tmp := g.tmp_name()
 	g.gen_return_expr_loop_control_copybacks()
 	g.writeln('${ct} ${tmp} = ${expr};')

@@ -1101,6 +1101,9 @@ mut:
 	enum_value_exprs               map[string]string
 	enum_values_from_c             map[string]bool // C names of members valued from C (`a = C.FOO`); 0 in enum_vals
 	enum_modules                   map[u32]string
+	shared_defer_depth             int
+	shared_defer_tmp               string
+	shared_defer_used              bool
 	defers                         []flat.NodeId
 	defer_cleanup_stack            []flat.NodeId // already emitted by the active cleanup path
 	scope_defer_starts             []int

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V browser QEMU-WASM boot</title>
+<link rel="stylesheet" href="xterm.css">
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; }
+#screen { min-height: 20rem; background: #111; padding: 0.5rem; }
+</style>
+</head>
+<body>
+<h1>V browser QEMU-WASM boot</h1>
+<p>A 64-bit Linux boots under QEMU compiled to WebAssembly and is controlled by
+<code>browser.virtual</code>. Serial output is shown in the terminal and logged
+to the browser console.</p>
+<div id="screen"></div>
+<script src="xterm.js"></script>
+<script src="xterm-pty.js"></script>
+<script>
+window.Module = {
+  locateFile: (path) => './' + path,
+  mainScriptUrlOrBlob: new URL('out.js', location.href).href,
+  print: (text) => console.log(text),
+  printErr: (text) => console.error(text),
+};
+</script>
+<script src="qemu_wasm.js"></script>
+<!-- qemu-loaders -->
+<script src="qemu_boot.js"></script>
+</body>
+</html>

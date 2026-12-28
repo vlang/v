@@ -476,11 +476,9 @@ pub fn (mut p Parser) find_in_table(mut table map[string]ast.Value, key DottedKe
 fn (mut p Parser) find_table_view() !map[string]ast.Value {
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 		'locating "${p.root_map_key}" in map ${ptr_str(p.root_map)}')
+	// Also walk the empty path. Returning a local map directly makes
+	// autofree clone the root, so top-level values never reach the AST.
 	mut t := unsafe { p.root_map }
-	if p.root_map_key.len == 0 {
-		return t
-	}
-
 	return p.find_in_table_view(mut t, p.root_map_key)
 }
 
@@ -644,13 +642,14 @@ pub fn (mut p Parser) dotted_key() !DottedKey {
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'parsing dotted key...')
 	key := p.key()!
 	p.ignore_while_peek(space_formatting)!
-	mut dotted_key := DottedKey([key.text])
+	// Each component outlives the temporary ast.Key that produced it.
+	mut dotted_key := DottedKey([key.str()])
 	for p.peek_tok.kind == .period {
 		p.next()! // .
 		p.check(.period)!
 		p.ignore_while(space_formatting)!
 		next_key := p.key()!
-		dotted_key << next_key.text
+		dotted_key << next_key.str()
 		p.ignore_while_peek(space_formatting)!
 	}
 	p.next()!

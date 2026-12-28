@@ -42,13 +42,12 @@ struct Pet {
 const first_line = 28
 
 // check_program checks `source` after the prelude, and its method form too (see
-// same_with_methods).
+// check_with_methods).
 fn check_program(name string, source string, flags ...string) os.Result {
 	check := fn [flags] (name string, source string) os.Result {
 		return check_program_form(name, source, flags)
 	}
-	res := check(name, source)
-	same_with_methods(name, source, first_line, res, check)
+	res, _ := check_with_methods(name, source, first_line, check)
 	return res
 }
 
@@ -69,8 +68,8 @@ struct ConstraintDiagnosticCase {
 	expected []string
 }
 
-fn constraint_diagnostic_batch(name string, sources map[string]string) map[string][]string {
-	dir := os.join_path(os.vtmp_dir(), 'v_generic_constraints_${name}_${os.getpid()}')
+fn constraint_diagnostic_batch(sources map[string]string) map[string][]string {
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_constraints_batch_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -92,7 +91,7 @@ fn constraint_diagnostic_batch(name string, sources map[string]string) map[strin
 		panic(err)
 	}
 	// The batch contains more errors than the default diagnostic limit.
-	res := cmdexec.run_in(@VEXE, ['-check', '-nocolor', '-message-limit', '300', '.'], dir)
+	res := cmdexec.run_in(@VEXE, ['-check', '-nocolor', '-message-limit', '600', '.'], dir)
 	assert res.exit_code == 1, res.output
 	project := os.file_name(dir)
 	for line in res.output.split_into_lines() {
@@ -122,22 +121,18 @@ fn test_generic_constraint_function_and_method_diagnostics() {
 		constraint_propagation_case(),
 	]
 	mut sources := map[string]string{}
-	for case in cases {
-		sources[case.name] = case.source
-	}
-	function_errors := constraint_diagnostic_batch('batch_functions', sources)
-
 	mut forms := map[string]method_form.MethodForm{}
 	for case in cases {
 		form := method_form.of(case.source) or { panic('missing method form for ${case.name}') }
 		forms[case.name] = form
-		sources[case.name] = form.source
+		sources[case.name] = case.source
+		sources['${case.name}_methods'] = form.source
 	}
-	method_errors := constraint_diagnostic_batch('batch_methods', sources)
+	errors := constraint_diagnostic_batch(sources)
 	for case in cases {
-		original := function_errors[case.name]
+		original := errors[case.name]
 		assert original == case.expected, '${case.name}: ${original}'
-		difference := forms[case.name].differences(original, method_errors[case.name])
+		difference := forms[case.name].differences(original, errors['${case.name}_methods'])
 		assert difference == '', 'the method form of `${case.name}`: ${difference}'
 	}
 }
@@ -146,8 +141,7 @@ fn test_generic_constraint_function_and_method_diagnostics() {
 // checked, `-checker-fixture`, where each concrete instance of a generic
 // function is checked in full.
 fn check_fixture(name string, source string) os.Result {
-	res := check_fixture_form(name, source)
-	same_with_methods(name, source, first_line, res, check_fixture_form)
+	res, _ := check_with_methods(name, source, first_line, check_fixture_form)
 	return res
 }
 
@@ -162,27 +156,25 @@ fn check_fixture_form(name string, source string) os.Result {
 	return os.exec([@VEXE, '-checker-fixture', '-check', '-nocolor', path])
 }
 
-// same_with_methods checks, with `check`, the method form of `source`: its generic
-// functions written as methods of a struct without type parameters, whose own
-// type parameters have to behave as those of the functions, with their
-// constraints. It has to report the errors that `res` reports, where it moves
-// them (see method_form.MethodForm). `first` is the line of the checked file
-// where `source` starts. It returns false when `source` has no method form.
-fn same_with_methods(name string, source string, first int, res os.Result, check fn (string, string) os.Result) bool {
-	form := method_form.of(source) or { return false }
+// check_with_methods checks the program and its method form in separate directories.
+// Both forms must report the same errors at the corresponding source locations.
+// first is the line where source starts. The bool indicates whether a method form exists.
+fn check_with_methods(name string, source string, first int, check fn (string, string) os.Result) (os.Result, bool) {
+	form := method_form.of(source) or { return check(name, source), false }
+	original := spawn check(name, source)
 	method_res := check('${name}_methods', form.source)
+	res := original.wait()
 	assert method_res.exit_code == res.exit_code, 'the method form of `${name}`:\n${method_res.output}'
 	difference := form.differences(error_lines_from(res.output, first), error_lines_from(method_res.output,
 		first))
 	assert difference == '', 'the method form of `${name}`: ${difference}\n${method_res.output}'
-	return true
+	return res, true
 }
 
 // check_whole checks `source`, a whole program without the prelude, and its
-// method form too (see same_with_methods).
+// method form too (see check_with_methods).
 fn check_whole(name string, source string) os.Result {
-	res := check_whole_form(name, source)
-	checked := same_with_methods(name, source, 1, res, check_whole_form)
+	res, checked := check_with_methods(name, source, 1, check_whole_form)
 	assert checked, '`${name}` declares no generic function'
 	return res
 }
@@ -201,9 +193,10 @@ fn check_whole_form(name string, source string) os.Result {
 // run_program builds and runs `source`, a whole program without the prelude,
 // and its method form too, which has to print what the program prints.
 fn run_program(name string, source string) os.Result {
-	res := run_program_form(name, source)
 	form := method_form.of(source) or { panic('`${name}` declares no generic function') }
+	original := spawn run_program_form(name, source)
 	method_res := run_program_form('${name}_methods', form.source)
+	res := original.wait()
 	assert method_res.exit_code == res.exit_code, 'the method form of `${name}`:\n${method_res.output}'
 	assert method_res.output == res.output, 'the method form of `${name}`:\n${method_res.output}'
 	return res

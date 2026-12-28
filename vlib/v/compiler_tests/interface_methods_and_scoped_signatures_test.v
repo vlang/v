@@ -99,21 +99,37 @@ fn main() {
 	assert result.exit_code == 0, result.output
 }
 
+fn check_private_methods(name string, cases map[string]string) ! {
+	// Each receiver and method has a distinct diagnostic. Custom flags can limit
+	// the number of messages, so keep those checks separate.
+	flags := os.getenv('VFLAGS')
+	if flags.contains('-message-limit') || flags.contains('-Wfatal-errors') {
+		mut jobs := []thread !os.Result{}
+		for i, source in cases.values() {
+			jobs << spawn compile_interface_visibility_case('${name}_${i}', source + '\nfn main() {}', false)
+		}
+		methods := cases.keys()
+		for i, result in jobs.wait()! {
+			assert result.exit_code != 0, result.output
+			assert result.output.contains('method `${methods[i]}` is private'), result.output
+		}
+		return
+	}
+	source := cases.values().join('\n') + '\nfn main() {}'
+	result := compile_interface_visibility_case(name, source, false)!
+	assert result.exit_code != 0, result.output
+	for method, _ in cases {
+		assert result.output.contains('method `${method}` is private'), result.output
+	}
+}
+
 fn test_concrete_private_methods_remain_private_through_values_and_pointers() {
-	mut jobs := []thread !os.Result{}
-	for i, source in [
-		'fn main() { r := holder.Record{}; println(r.read()) }',
-		'fn main() { r := &holder.Record{}; println(r.read()) }',
-		'fn main() { mut r := holder.Record{}; println(r.change()) }',
-		'fn main() { mut r := &holder.Record{}; println(r.change()) }',
-	] {
-		jobs << spawn compile_interface_visibility_case('private_${i}', source, false)
-	}
-	for result in jobs.wait()! {
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('is private'), result.output
-		assert result.output.contains('Record.'), result.output
-	}
+	check_private_methods('private', {
+		'holder.Record.read':    'pub fn read_value() { r := holder.Record{}; println(r.read()) }'
+		'&holder.Record.read':   'pub fn read_pointer() { r := &holder.Record{}; println(r.read()) }'
+		'holder.Record.change':  'pub fn change_value() { mut r := holder.Record{}; println(r.change()) }'
+		'&holder.Record.change': 'pub fn change_pointer() { mut r := &holder.Record{}; println(r.change()) }'
+	})!
 }
 
 fn test_private_interface_type_remains_private() {
@@ -126,19 +142,10 @@ fn main() { println(holder.consume_hidden(Reader{})) }
 }
 
 fn test_private_interface_default_methods_remain_private() {
-	mut jobs := []thread !os.Result{}
-	for i, name in ['Downloader', 'InheritedDownloader'] {
-		jobs << spawn compile_interface_visibility_case('private_default_${i}', 'fn inspect(r holder.${name}) int {
- return r.hidden_default()
-}
-fn main() {}
-', false)
-	}
-	for result in jobs.wait()! {
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('is private'), result.output
-		assert result.output.contains('hidden_default'), result.output
-	}
+	check_private_methods('private_default', {
+		'holder.Downloader.hidden_default':          'pub fn inspect(r holder.Downloader) int { return r.hidden_default() }'
+		'holder.InheritedDownloader.hidden_default': 'pub fn inspect_inherited(r holder.InheritedDownloader) int { return r.hidden_default() }'
+	})!
 }
 
 fn test_interface_dispatch_uses_promoted_receivers() {

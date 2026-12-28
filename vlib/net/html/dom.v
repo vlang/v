@@ -209,11 +209,26 @@ fn (mut dom DocumentObjectModel) add_tag_by_attribute(tag &Tag) {
 	}
 }
 
-fn (mut dom DocumentObjectModel) construct(tag_list []&Tag) {
+fn (mut dom DocumentObjectModel) construct(tokens []&Tag) {
 	dom.constructed = true
 
-	// If there are no tags, accessing `tag_list` below does panic.
+	mut first := 0
+	for first < tokens.len && (is_doctype(tokens[first]) || is_close_tag(tokens[first])
+		|| tokens[first].name.starts_with('?')) {
+		if !is_close_tag(tokens[first]) && tokens[first].content.trim_space() != '' {
+			mut leading := tokens[first]
+			leading.name = 'text'
+			leading.is_text_node = true
+			leading.is_element_node = false
+			leading.closed = true
+			break
+		}
+		first++
+	}
+	tag_list := tokens[first..]
+
 	if tag_list.len == 0 {
+		dom.root = &Tag{}
 		return
 	}
 
@@ -225,7 +240,7 @@ fn (mut dom DocumentObjectModel) construct(tag_list []&Tag) {
 	dom.root = tag_list[0]
 	dom.all_tags = [tag_list[0]]
 	temp_map['0'] = dom.btree.add_children(tag_list[0])
-	stack.push(0)
+	if !tag_list[0].closed { stack.push(0) }
 	root_index := 0
 	// the root never passes through the loop below, so index it like
 	// every other tag, or no lookup can ever find it
@@ -237,6 +252,30 @@ fn (mut dom DocumentObjectModel) construct(tag_list []&Tag) {
 
 	for index := 1; index < tag_list.len; index++ {
 		mut tag := tag_list[index]
+		if is_doctype(tag) || tag.name.starts_with('?') {
+			if tag.content == '' { continue }
+			tag = &Tag{
+				name:         'text'
+				content:      tag.content
+				is_text_node: true
+				closed:       true
+			}
+		}
+		if tag.name in ['tr', 'td', 'th'] {
+			// A new row closes the previous row. Cells close within their own row.
+			for i := stack.size - 1; i >= 0; i-- {
+				name := tag_list[stack.elements[i]].name
+				if name == 'table' { break }
+				if name == 'tr' {
+					if tag.name == 'tr' { stack.size = i }
+					break
+				}
+				if tag.name != 'tr' && name in ['td', 'th'] {
+					stack.size = i
+					break
+				}
+			}
+		}
 		dom.print_debug(tag.str())
 		if is_close_tag(tag) {
 			temp_int = stack.peek()
@@ -290,11 +329,11 @@ fn (mut dom DocumentObjectModel) construct(tag_list []&Tag) {
 				*/
 				dom.print_debug("Added ${tag.name} as child of '" + temp_tag.name +
 					"' which now has ${temp_tag.children.len} childrens")
-			} else { // dom.new_root(tag)
-				stack.push(root_index)
+			} else {
+				temp_map[index.str()] = dom.btree.add_children(tag)
 			}
 			temp_string = '/' + tag.name
-			if temp_string in dom.close_tags && !tag.closed && is_element_tag(tag) {
+			if (temp_string in dom.close_tags || tag.name in ['tr', 'td', 'th']) && !tag.closed && is_element_tag(tag) {
 				dom.print_debug('Pushed ' + temp_string)
 				stack.push(index)
 			}
@@ -306,8 +345,10 @@ fn (mut dom DocumentObjectModel) construct(tag_list []&Tag) {
 		dom.reject_parse('HTML normalized content exceeds the maximum size allowed for this input.')
 		return
 	}
-	mut root := dom.root
-	dom.normalize_tag_content(mut root, normalized_sizes)
+	for i in 0 .. dom.all_tags.len {
+		mut root := dom.all_tags[i]
+		if isnil(root.parent) { dom.normalize_tag_content(mut root, normalized_sizes) }
+	}
 }
 
 fn (mut dom DocumentObjectModel) normalize_tag_content(mut tag &Tag, sizes map[&Tag]NormalizedContentSize) {
@@ -327,7 +368,7 @@ fn (mut dom DocumentObjectModel) normalize_tag_content(mut tag &Tag, sizes map[&
 	tag.content = inner_html.str()
 }
 
-// get_root returns the root of the document.
+// get_root returns the first root in a fragment, skipping declarations and unmatched closing tags.
 pub fn (dom &DocumentObjectModel) get_root() &Tag {
 	return dom.root
 }
@@ -340,11 +381,12 @@ pub fn (dom &DocumentObjectModel) parse_error() ?string {
 	return dom.parse_error_msg
 }
 
-// get_tags returns all tags stored in the document.
+// get_tags returns all tags or filters by a case-insensitive HTML element name.
 pub fn (dom &DocumentObjectModel) get_tags(options GetTagsOptions) []&Tag {
 	if options.name != '' {
-		return if options.name in dom.tag_type {
-			unsafe { dom.tag_type[options.name] }
+		name := options.name.trim_string_right('/').to_lower()
+		return if name in dom.tag_type {
+			unsafe { dom.tag_type[name] }
 		} else {
 			[]&Tag{}
 		}
@@ -352,24 +394,22 @@ pub fn (dom &DocumentObjectModel) get_tags(options GetTagsOptions) []&Tag {
 	return dom.all_tags
 }
 
-// get_tags_by_class_name retrieves all tags recursively in the document root that have the given class name(s).
+// get_tags_by_class_name retrieves all tags in document order that have the given class name(s).
 pub fn (dom &DocumentObjectModel) get_tags_by_class_name(names ...string) []&Tag {
 	if names.len == 0 || dom.all_tags.len == 0 {
 		return []&Tag{}
 	}
 	mut res := []&Tag{}
-	// the tag level search only looks at children, so consider the root itself here
-	mut matched := true
-	for name in names {
-		matched = dom.root.class_set.exists(name)
-		if !matched {
-			break
+	for tag in dom.all_tags {
+		mut matched := true
+		for name in names {
+			if !tag.class_set.exists(name) {
+				matched = false
+				break
+			}
 		}
+		if matched { res << tag }
 	}
-	if matched {
-		res << dom.root
-	}
-	res << dom.root.get_tags_by_class_name(...names)
 	return res
 }
 

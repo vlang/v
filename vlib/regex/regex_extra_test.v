@@ -225,3 +225,140 @@ fn test_repeated_group_without_a_final_match() {
 		assert start == regex.no_match_found, pattern
 	}
 }
+
+fn test_escaped_dollar_matches_literal() ! {
+	mut price := regex.regex_opt(r'^\d+\$')!
+	assert price.matches_string(r'15$')
+	assert !price.matches_string('15')
+	mut literal := regex.regex_opt(r'\$5')!
+	assert literal.matches_string(r'$5')
+	mut anchored := regex.regex_opt(r'\$$')!
+	assert anchored.find_all_str(r'$x$') == [r'$']
+}
+
+fn test_recompile_clears_pattern_anchors_but_keeps_caller_flags() ! {
+	mut re := regex.new()
+	re.compile_opt(r'^a$')!
+	re.compile_opt('b')!
+	start, end := re.find('abc')
+	assert start == 1 && end == 2
+	re.flag = regex.f_ms | regex.f_ci
+	re.compile_opt(r'^a$')!
+	re.compile_opt('b')!
+	assert re.flag == regex.f_ms | regex.f_ci
+	assert re.matches_string('B')
+}
+
+fn test_recompile_resets_captures_and_token_state() ! {
+	mut re := regex.new()
+	re.compile_opt(r'(?P<old>[a])')!
+	assert re.matches_string('a')
+	re.compile_opt(r'(?P<new>[b])([c])')!
+	assert 'old' !in re.group_map
+	assert re.matches_string('bc')
+	assert re.get_group_by_name('bc', 'new') == 'b'
+	assert re.get_group_by_id('bc', 1) == 'c'
+	re.compile_opt('x')!
+	assert re.groups.len == 0
+	assert re.group_map.len == 0
+	assert re.matches_string('x')
+}
+
+fn test_unbalanced_nested_groups_report_compile_errors() {
+	for pattern in ['((a', '(((a', '('] {
+		if _ := regex.regex_opt(pattern) {
+			assert false, 'accepted ${pattern}'
+		} else {
+			assert err.code() == regex.err_group_not_balanced
+		}
+		_, code, _ := regex.regex_base(pattern)
+		assert code == regex.err_group_not_balanced
+	}
+}
+
+fn test_recompile_grows_pattern_storage() ! {
+	mut re := regex.new()
+	long := 'a'.repeat(300)
+	re.compile_opt(long)!
+	assert re.matches_string(long)
+	re.compile_opt('[ab]'.repeat(140))!
+	assert re.matches_string('b'.repeat(140))
+	mut short := regex.regex_opt('x')!
+	short.compile_opt('((ab))')!
+	assert short.matches_string('ab')
+}
+
+fn test_recompile_after_error_preserves_custom_nesting_limit() ! {
+	mut re := regex.new()
+	re.group_max_nested = 1
+	if _ := re.compile_opt('^(?P<old>(ab))' + 'x'.repeat(300)) {
+		assert false
+	} else {
+		assert err.code() == regex.err_groups_max_nested
+	}
+	re.compile_opt('(b)')!
+	assert re.group_map.len == 0
+	start, end := re.find('abc')
+	assert start == 1 && end == 2
+}
+
+fn test_custom_group_count_survives_multiple_growths() ! {
+	mut re := regex.new()
+	re.group_max = 150
+	re.compile_opt('x'.repeat(300))!
+	if _ := re.compile_opt('(x)'.repeat(151)) {
+		assert false
+	} else {
+		assert err.code() == regex.err_groups_overflow
+	}
+	assert re.group_max == 150
+}
+
+fn test_custom_nesting_limit_survives_multiple_growths() ! {
+	mut re := regex.new()
+	re.group_max_nested = 150
+	re.compile_opt('x'.repeat(300))!
+	if _ := re.compile_opt('('.repeat(151) + 'x' + ')'.repeat(151)) {
+		assert false
+	} else {
+		assert err.code() == regex.err_groups_max_nested
+	}
+	assert re.group_max_nested == 150
+}
+
+fn test_default_group_limits_grow_repeatedly() ! {
+	mut re := regex.new()
+	re.compile_opt('x'.repeat(300))!
+	re.compile_opt('('.repeat(151) + 'x' + ')'.repeat(151))!
+	assert re.group_count == 151
+}
+
+fn test_named_groups_require_brackets_and_a_name() {
+	for pattern in [r'(?P<>abc)', r'(?Pabc)'] {
+		regex.regex_opt(pattern) or {
+			assert err.code() == regex.err_group_qm_notation
+			continue
+		}
+		assert false, '${pattern} unexpectedly compiled'
+	}
+	mut re := extra_regex(r'(?P<n>abc)')
+	assert re.matches_string('abc')
+	assert re.get_group_by_name('abc', 'n') == 'abc'
+}
+
+fn test_leading_closing_bracket_requires_an_escape() {
+	for pattern in [r'[^]a]', r'[]a]'] {
+		regex.regex_opt(pattern) or {
+			assert err.code() == regex.err_syntax_error
+			continue
+		}
+		assert false, '${pattern} unexpectedly compiled'
+	}
+	mut positive := extra_regex(r'[\]a]')
+	assert positive.matches_string(']')
+	assert positive.matches_string('a')
+	mut negative := extra_regex(r'[^\]a]')
+	assert !negative.matches_string(']')
+	assert !negative.matches_string('a')
+	assert negative.matches_string('b')
+}

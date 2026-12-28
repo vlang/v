@@ -128,7 +128,14 @@ pub fn closure_init() {
 	assert ran.output.trim_space() == 'once', ran.output
 }
 
-fn test_project_closure_module_keeps_implicit_runtime_symbols_distinct() {
+const implicit_closure_binary = os.join_path(os.vtmp_dir(), 'v_implicit_closure_${tempname.unique_token()}' +
+	$if windows { '.exe' } $else { '' })
+
+// Both cases need the project module to shadow the implicitly loaded closure runtime.
+fn run_implicit_closure_case(name string) os.Result {
+	if os.is_file(implicit_closure_binary) {
+		return os.exec([implicit_closure_binary, name])
+	}
 	main_file := implicit_closure_shadow_program('module_collision', r'module main
 import closure
 
@@ -140,7 +147,7 @@ fn (item Item) read() int {
 	return item.value
 }
 
-fn main() {
+fn check_symbols() {
 	seed := closure.sample()
 	assert closure.closure_init() == 21
 	callback := fn [seed] () int {
@@ -163,11 +170,50 @@ fn main() {
 	assert owned() == 15
 	println("ok")
 }
+
+fn check_callback() {
+	seed := closure.sample()
+	mut lifetime := closure.Lifetime{}
+	lifetime.frame(fn [seed] () int {
+		return seed
+	})
+	other_seed := seed + 100
+	other := fn [other_seed] () int {
+		return other_seed
+	}
+	assert other() == 107
+	// The user API retains its callback; it is not the runtime borrowing API.
+	assert lifetime.value() == 7
+	mut recursive := fn (n int) int {
+		return n
+	}
+	recursive = fn [recursive, seed] (n int) int {
+		if n == 0 {
+			return seed
+		}
+		return recursive(n - 1) + 1
+	}
+	assert recursive(3) == 10
+	println("ok")
+}
+
+fn main() {
+	match arguments()[1] {
+		"symbols" { check_symbols() }
+		"callback" { check_callback() }
+		else { panic("unknown closure case") }
+	}
+}
 ')
 	defer {
 		os.rmdir_all(os.dir(main_file)) or {}
 	}
-	ran := os.exec([implicit_closure_vexe, '-nocache', 'run', main_file])
+	return os.exec([implicit_closure_vexe, '-nocache', '-o', implicit_closure_binary, 'run', main_file,
+		name])
+}
+
+fn test_project_closure_module_keeps_implicit_runtime_symbols_distinct() {
+	ran := run_implicit_closure_case('symbols')
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.trim_space() == 'ok', ran.output
 }
@@ -197,39 +243,7 @@ fn main() {
 }
 
 fn test_project_closure_module_keeps_callback_ownership_and_self_capture() {
-	main_file := implicit_closure_shadow_program('callback_collision', r'module main
-import closure
-
-fn main() {
-	seed := closure.sample()
-	mut lifetime := closure.Lifetime{}
-	lifetime.frame(fn [seed] () int {
-		return seed
-	})
-	other_seed := seed + 100
-	other := fn [other_seed] () int {
-		return other_seed
-	}
-	assert other() == 107
-	// The user API retains its callback; it is not the runtime borrowing API.
-	assert lifetime.value() == 7
-	mut recursive := fn (n int) int {
-		return n
-	}
-	recursive = fn [recursive, seed] (n int) int {
-		if n == 0 {
-			return seed
-		}
-		return recursive(n - 1) + 1
-	}
-	assert recursive(3) == 10
-	println("ok")
-}
-')
-	defer {
-		os.rmdir_all(os.dir(main_file)) or {}
-	}
-	ran := os.exec([implicit_closure_vexe, '-nocache', 'run', main_file])
+	ran := run_implicit_closure_case('callback')
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.trim_space() == 'ok', ran.output
 }
@@ -559,14 +573,18 @@ fn compile(name string, command string, modules map[string]string, main_source s
 	defer {
 		os.rmdir_all(dir) or {}
 	}
+	write_noreturn_project(dir, name, modules, main_source)
+	res := os.exec([vexe, '${command}', dir])
+	return res.exit_code, res.output
+}
+
+fn write_noreturn_project(dir string, name string, modules map[string]string, main_source string) {
 	for mod, source in modules {
 		os.mkdir_all(os.join_path(dir, mod)) or { panic(err) }
 		os.write_file(os.join_path(dir, mod, '${mod}.v'), source) or { panic(err) }
 	}
 	os.write_file(os.join_path(dir, 'v.mod'), "Module{ name: '${name}' }\n") or { panic(err) }
 	os.write_file(os.join_path(dir, 'main.v'), main_source) or { panic(err) }
-	res := os.exec([vexe, '${command}', dir])
-	return res.exit_code, res.output
 }
 
 const logger_source = "module logger
@@ -595,33 +613,54 @@ pub fn in_or_block() Logger {
 }
 "
 
-fn test_module_fn_named_like_a_noreturn_builtin_returns_normally() {
-	code, output := build('panic_fn', {
+const runner_source = "module runner
+
+pub fn exit() int {
+	return 4
+}
+
+pub fn same_module() int {
+	return exit()
+}
+
+fn may() !int {
+	return error('no')
+}
+
+pub fn in_or_block() int {
+	return may() or { exit() }
+}
+"
+
+const noreturn_runtime_dir = os.join_path(os.vtmp_dir(), 'v_noreturn_runtime_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir(noreturn_runtime_dir) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rm(implicit_closure_binary) or {}
+	os.rmdir_all(noreturn_runtime_dir) or {}
+}
+
+// Share the successful build while running each name collision in its own process.
+fn run_noreturn_case(name string) (int, string) {
+	output := os.join_path(noreturn_runtime_dir, 'program' + $if windows { '.exe' } $else { '' })
+	if os.is_file(output) {
+		res := os.exec([output, name])
+		return res.exit_code, res.output
+	}
+	write_noreturn_project(noreturn_runtime_dir, 'runtime_cases', {
 		'logger': logger_source
-	}, 'module main
-
-import logger
-
-fn main() {
-	println(logger.panic().level)
-	println(logger.same_module().level)
-	println(logger.in_or_block().level)
-}
-')
-	assert code == 0, output
-	assert output.trim_space().split_into_lines() == ['5', '5', '5'], output
-}
-
-fn test_noreturn_attrib_does_not_leak_to_same_named_functions() {
-	code, output := build('leak', {
-		'a': 'module a
+		'runner': runner_source
+		'a':      'module a
 
 @[noreturn]
 pub fn fail() {
 	exit(3)
 }
 '
-		'b': 'module b
+		'b':      'module b
 
 pub fn fail() int {
 	return 1
@@ -631,18 +670,53 @@ pub fn fail() int {
 
 import a
 import b
+import logger
+import runner
 
 fn fail() int {
 	return 2
 }
 
-fn main() {
+fn check_panic() {
+	println(logger.panic().level)
+	println(logger.same_module().level)
+	println(logger.in_or_block().level)
+}
+
+fn check_leak() {
 	println(b.fail() + fail())
 	if b.fail() > 1 {
 		a.fail()
 	}
 }
+
+fn check_exit() {
+	println(runner.exit())
+	println(runner.same_module())
+	println(runner.in_or_block())
+}
+
+fn main() {
+	match arguments()[1] {
+		"panic_fn" { check_panic() }
+		"leak" { check_leak() }
+		"exit_fn" { check_exit() }
+		else { panic("unknown noreturn case") }
+	}
+}
 ')
+	res := os.exec([vexe, '-o', output, 'run', noreturn_runtime_dir, name])
+	return res.exit_code, res.output
+}
+
+fn test_module_fn_named_like_a_noreturn_builtin_returns_normally() {
+	code, output := run_noreturn_case('panic_fn')
+	assert code == 0, output
+	assert output.trim_space().split_into_lines() == ['5', '5', '5'], output
+}
+
+fn test_noreturn_attrib_does_not_leak_to_same_named_functions() {
+	code, output := run_noreturn_case('leak')
 	assert code == 0, output
 	assert output.trim_space() == '3', output
 }
@@ -674,35 +748,7 @@ fn main() {
 }
 
 fn test_module_fn_named_exit_returns_normally() {
-	code, output := build('exit_fn', {
-		'runner': "module runner
-
-pub fn exit() int {
-	return 4
-}
-
-pub fn same_module() int {
-	return exit()
-}
-
-fn may() !int {
-	return error('no')
-}
-
-pub fn in_or_block() int {
-	return may() or { exit() }
-}
-"
-	}, 'module main
-
-import runner
-
-fn main() {
-	println(runner.exit())
-	println(runner.same_module())
-	println(runner.in_or_block())
-}
-')
+	code, output := run_noreturn_case('exit_fn')
 	assert code == 0, output
 	assert output.trim_space().split_into_lines() == ['4', '4', '4'], output
 }

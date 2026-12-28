@@ -35,7 +35,7 @@ fn test_linux_freestanding_local_timezone() ! {
 	os.mkdir_all(os.join_path(root, 'Custom'))!
 	os.cp(zone_file, os.join_path(root, 'Custom/NewYork'))!
 	for prod in [false, true] {
-		for name in ['main', 'arena', 'prealloc', 'registry', 'concurrent'] {
+		for name in ['main', 'prealloc', 'concurrent'] {
 			output := os.join_path(root, '${name}_${prod}')
 			mut command := [@VEXE, '-no-retry-compilation', '-freestanding', '-gc', 'none', '-cc',
 				'clang', '-o', output]
@@ -106,16 +106,20 @@ fn test_linux_freestanding_local_timezone() ! {
 					ran := local_time_run([output], variables)
 					assert ran.exit_code == 0 && ran.output.trim_space() == 'freestanding local time ok', '${setting}: ${ran.output}'
 				}
-			} else {
+			}
+			// Each loader check needs a fresh process with an empty timezone cache.
+			modes := if name == 'main' { ['arena', 'registry'] } else { [name] }
+			for mode in modes {
 				ran := local_time_run([output], {
-					'TZ':       'Custom/Persistent'
-					'ZONEINFO': zip
+					'TZ':             'Custom/Persistent'
+					'ZONEINFO':       zip
+					'TIME_TEST_MODE': mode
 				})
-				expected := match name {
+				expected := match mode {
 					'registry' { 'timezone registry ok' }
-					else { '${name} local time ok' }
+					else { '${mode} local time ok' }
 				}
-				assert ran.exit_code == 0 && ran.output.trim_space() == expected, '${name} prod=${prod} exit=${ran.exit_code}: ${ran.output}'
+				assert ran.exit_code == 0 && ran.output.trim_space() == expected, '${mode} prod=${prod} exit=${ran.exit_code}: ${ran.output}'
 			}
 		}
 	}

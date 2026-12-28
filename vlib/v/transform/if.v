@@ -1742,12 +1742,14 @@ fn (t &Transformer) merge_if_expr_types(current_id u32, next_id u32) u32 {
 		&& t.array_elem_type(next_id) == fixed_array_elem_type(current_id) {
 		return next_id
 	}
+	// In a recursive sum such as Value = []Value | string, the array is
+	// itself a variant. Keep the common sum in either branch order.
 	if current_shape.has(.array_type) && !next_shape.has(.array_type)
-		&& raw_base(current_id) == next_id {
+		&& raw_base(current_id) == next_id && !t.sum_target_accepts_variant_type(next_id, current_id) {
 		return current_id
 	}
 	if next_shape.has(.array_type) && !current_shape.has(.array_type)
-		&& raw_base(next_id) == current_id {
+		&& raw_base(next_id) == current_id && !t.sum_target_accepts_variant_type(current_id, next_id) {
 		return next_id
 	}
 	if t.is_optional_type_name(current_id) && !t.is_optional_type_name(next_id) {

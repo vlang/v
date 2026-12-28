@@ -1253,6 +1253,26 @@ fn (mut ts TestSession) prepare_worker_args() {
 	ts.batch_args = ts.worker_args.filter(it != '-silent')
 }
 
+// session_vargs_select_js_backend reports whether the session explicitly
+// targets the JS backend (`v -b js test`). Only then are JS tests compiled;
+// file-driven `*.js.v` handling alone must not opt whole sessions (including
+// `v test-self`) into compiling JS tests.
+fn session_vargs_select_js_backend(vargs string) bool {
+	args := os.split_args(vargs) or { return false }
+	for i, opt in args {
+		clean := opt.trim_space()
+		if clean in ['-b', '-backend'] && i + 1 < args.len {
+			if args[i + 1].trim_space() in ['js', 'js_node', 'js_browser'] {
+				return true
+			}
+		}
+		if clean in ['-b=js', '-backend=js', '--backend=js', '-b=js_node', '-b=js_browser'] {
+			return true
+		}
+	}
+	return false
+}
+
 fn worker_trunner(mut p pool.PoolProcessor, idx int, thread_id int) voidptr {
 	mut ts := unsafe { &TestSession(p.get_shared_context()) }
 	if ts.fail_fast {
@@ -1405,10 +1425,12 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 
 	ts.benchmark_step()
 	tls_bench.step()
-	// Keep JS tests disabled for every session caller, including v test-self.
-	// Formatting and vetting still process these sources without compiling them.
+	// Keep JS tests disabled unless the session explicitly targets the JS
+	// backend (`v -b js test`). Formatting and vetting still process these
+	// sources without compiling them.
 	if produces_file_output && !ts.build_tools
-		&& (!should_be_built || abs_path in ts.skip_files || abs_path.ends_with('_test.js.v')) {
+		&& (!should_be_built || abs_path in ts.skip_files
+			|| (abs_path.ends_with('_test.js.v') && !session_vargs_select_js_backend(ts.vargs))) {
 		ts.benchmark_skip()
 		tls_bench.skip()
 		if !hide_skips {

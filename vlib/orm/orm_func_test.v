@@ -78,6 +78,38 @@ fn test_orm_func_field_attribute_argument_with_colon() {
 	assert ddl.contains('https://example.test')
 }
 
+fn test_query_builder_pagination_order_and_replacement() ! {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	mut qb := orm.new_query[UrlDefaultAttr](db)
+	qb.create()!
+	for name in ['a', 'b', 'c', 'd'] {
+		qb.insert(UrlDefaultAttr{ url: name })!
+	}
+	page := qb.order(.asc, 'id')!.offset(2)!.limit(1)!.query()!
+	assert page.map(it.url) == ['c']
+	next := qb.order(.asc, 'id')!.limit(3)!.offset(2)!.limit(2)!.offset(0)!.query()!
+	assert next.map(it.url) == ['a', 'b']
+}
+
+fn test_chained_where_groups_disjunctions() ! {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	mut qb := orm.new_query[UrlDefaultAttr](db)
+	qb.create()!
+	qb.insert_many([UrlDefaultAttr{ url: 'a' }, UrlDefaultAttr{ url: 'b' }])!
+
+	left := qb.where('url = ? OR url = ?', 'a', 'b')!.where('id = ?', 2)!.query()!
+	assert left.map(it.url) == ['b']
+	right := qb.where('id = ?', 1)!.where('url = ? || url = ?', 'a', 'b')!.query()!
+	assert right.map(it.url) == ['a']
+	mixed := qb.where('url = ?', 'a')!.or_where('url = ?', 'b')!.where('id = ?', 3)!.query()!
+	assert mixed.len == 0
+
+	qb.where('(url = ? OR url = ?)', 'a', 'b')!.where('id > ?', 0)!.where('id < ?', 3)!
+	assert qb.where.parentheses == [[0, 1]]
+}
+
 fn test_orm_func_where() {
 	mut db := sqlite.connect(':memory:')!
 	defer { db.close() or {} }

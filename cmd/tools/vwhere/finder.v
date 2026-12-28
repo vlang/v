@@ -65,11 +65,14 @@ fn (mut fdr Finder) search_for_matches() {
 	mut recursive := true
 	mut paths_to_search := []string{}
 	if fdr.dirs.len == 0 && fdr.modul == '' {
-		paths_to_search << [current_dir, vmod_dir]
+		paths_to_search << current_dir
+		if os.is_dir(vmod_dir) {
+			paths_to_search << vmod_dir
+		}
 		if vlib_dir !in paths_to_search && paths_to_search.all(!vlib_dir.starts_with(it)) {
 			paths_to_search << vlib_dir
 		}
-		paths_to_search << vmod_paths
+		paths_to_search << vmod_paths.filter(os.is_dir(it))
 	} else if fdr.dirs.len == 0 && fdr.modul != '' {
 		paths_to_search << if fdr.modul == 'main' {
 			current_dir
@@ -79,7 +82,7 @@ fn (mut fdr Finder) search_for_matches() {
 			}
 		}
 	} else if fdr.dirs.len != 0 && fdr.modul == '' {
-		paths_to_search << fdr.dirs.map(resolve_module(it) or { panic(err) })
+		paths_to_search << fdr.dirs.map(resolve_dir(it) or { panic(err) })
 	} else {
 		recursive = false
 		paths_to_search << if fdr.modul == 'main' {
@@ -89,7 +92,7 @@ fn (mut fdr Finder) search_for_matches() {
 				panic(err)
 			}
 		}
-		paths_to_search << fdr.dirs.map(resolve_module(it) or { panic(err) })
+		paths_to_search << fdr.dirs.map(resolve_dir(it) or { panic(err) })
 	}
 
 	// dump(paths_to_search)
@@ -104,22 +107,27 @@ fn (mut fdr Finder) search_for_matches() {
 	op := r'\('
 	cp := r'\)'
 
+	generics := r'(?:\[[^\]]+\])?'
+	separator := r'\s+'
+
 	// Build regex query
 	sy := '${fdr.symbol}'
 	st := if fdr.receiver != '' {
-		'${sp}${op}${sp}[a-z].*${sp}${fdr.receiver}${cp}${sp}'
+		'${sp}${op}${sp}[a-z].*${separator}&?${fdr.receiver}${generics}${cp}${sp}'
 	} else {
 		'.*'
 	}
-	na := '${fdr.name}'
+	na := fdr.name
+	before_name := r'(?:.*[^a-zA-Z0-9_])?'
+	after_name := r'(?![a-zA-Z0-9_])'
 
 	query := match fdr.symbol {
-		.fn { '.*${sy}${sp}${na}${sp}${op}.*${cp}.*' }
-		.method { '.*fn${st}${na}${sp}${op}.*${cp}.*' }
-		.var { '.*${na}${sp}:=.*' }
-		.const { '.*${na}${sp} = .*' }
+		.fn { '.*${sy}${separator}${na}${generics}${sp}${op}.*${cp}.*' }
+		.method { '.*fn${st}${na}${generics}${sp}${op}.*${cp}.*' }
+		.var { '${before_name}${na}${sp}:=.*' }
+		.const { '${before_name}${na}${sp} = .*' }
 		.regexp { '${na}' }
-		else { '.*${sy}${sp}${na}${sp}.*' }
+		else { '.*${sy}${separator}${na}${after_name}.*' }
 	}
 
 	// struct, enum, interface
@@ -134,8 +142,7 @@ fn (mut fdr Finder) search_within_file(file string, query string) {
 	mut re := regex.regex_opt(query) or { panic(err) }
 	lines := os.read_lines(file) or { panic(err) }
 	mut const_found := if fdr.symbol == .const { false } else { true }
-	mut n_line := 1
-	for line in lines {
+	for i, line in lines {
 		match fdr.visib {
 			.all {
 				if line.contains('const (') {
@@ -184,12 +191,11 @@ fn (mut fdr Finder) search_within_file(file string, query string) {
 				}
 			}
 
-			fdr.matches << Match{file, n_line, words.join(' ').trim(' {')}
+			fdr.matches << Match{file, i + 1, words.join(' ').trim(' {')}
 		}
 		if line.starts_with(')') && fdr.symbol == .const {
 			const_found = false
 		}
-		n_line++
 	}
 }
 

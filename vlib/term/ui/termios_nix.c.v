@@ -69,8 +69,10 @@ fn get_terminal_size() (u16, u16) {
 	return winsz.ws_row, winsz.ws_col
 }
 
-fn restore_terminal_state_signal(_ os.Signal) {
+fn suspend_terminal(_ os.Signal) {
 	restore_terminal_state()
+	// Catching SIGTSTP replaces its default stop action. SIGCONT resumes the UI.
+	C.raise(C.SIGSTOP)
 }
 
 fn restore_terminal_state() {
@@ -83,7 +85,7 @@ fn restore_terminal_state() {
 	os.flush()
 }
 
-fn (mut ctx Context) termios_setup() ! {
+fn (mut ctx Context) apply_terminal_mode() ! {
 	// store the current title, so restore_terminal_state can get it back
 	save_title()
 
@@ -122,19 +124,7 @@ fn (mut ctx Context) termios_setup() ! {
 		tios.c_cc[C.VTIME] = 1
 		tios.c_cc[C.VMIN] = 0
 		termios.tcsetattr(C.STDIN_FILENO, C.TCSAFLUSH, mut tios)
-		// feature-test the SU spec
-		sx, sy := get_cursor_position()
-		print('${bsu}${esu}')
-		flush_stdout()
-		ex, ey := get_cursor_position()
-		if sx == ex && sy == ey {
-			// the terminal either ignored or handled the sequence properly, enable SU
-			ctx.enable_su = true
-		} else {
-			ctx.draw_line(sx, sy, ex, ey)
-			ctx.set_cursor_position(sx, sy)
-			ctx.flush()
-		}
+		ctx.check_sync_updates()
 		// feature-test rgb (truecolor) support
 		ctx.enable_rgb = supports_truecolor()
 	}
@@ -161,15 +151,22 @@ fn (mut ctx Context) termios_setup() ! {
 		flush_stdout()
 	}
 	ctx.window_height, ctx.window_width = get_terminal_size()
+	os.flush()
+}
+
+fn (mut ctx Context) termios_setup() ! {
+	ctx.apply_terminal_mode()!
 
 	// Reset console on exit
 	at_exit(restore_terminal_state) or {}
-	os.signal_opt(.tstp, restore_terminal_state_signal) or {}
-	os.signal_opt(.cont, fn (_ os.Signal) {
+	// Native signal numbers can differ from os.Signal values on BSD.
+	suspend_sig := unsafe { os.Signal(C.SIGTSTP) }
+	resume_sig := unsafe { os.Signal(C.SIGCONT) }
+	os.signal_opt(suspend_sig, suspend_terminal) or {}
+	os.signal_opt(resume_sig, fn (_ os.Signal) {
 		mut c := ctx_ptr
 		if unsafe { c != 0 } {
-			c.termios_setup() or { panic(err) }
-			c.window_height, c.window_width = get_terminal_size()
+			c.apply_terminal_mode() or { panic(err) }
 			mut event := &Event{
 				typ:    .resized
 				width:  c.window_width
@@ -191,7 +188,7 @@ fn (mut ctx Context) termios_setup() ! {
 			}
 			restore_terminal_state()
 			// Stop-default signals would suspend instead of terminating if re-raised
-			// under SIG_DFL (and SIGCONT would re-enter termios_setup before `_exit`),
+			// under SIG_DFL (and SIGCONT would reapply terminal mode before `_exit`),
 			// so exit immediately with `128 + sig`. Use native C constants so BSD
 			// signal numbers match even where `os.Signal` uses Linux numbering.
 			if sig_num == i32(C.SIGTSTP) || sig_num == i32(C.SIGTTIN) || sig_num == i32(C.SIGTTOU) {
@@ -221,28 +218,57 @@ fn (mut ctx Context) termios_setup() ! {
 			c.event(event)
 		}
 	}) or {}
-
-	os.flush()
 }
 
+fn (mut ctx Context) check_sync_updates() {
+	ctx.enable_su = false
+	sx, sy := get_cursor_position()
+	if sx < 0 {
+		return
+	}
+	print('${bsu}${esu}')
+	flush_stdout()
+	ex, ey := get_cursor_position()
+	if ex < 0 {
+		return
+	}
+	if sx == ex && sy == ey {
+		// The terminal either ignored or handled the sequence.
+		ctx.enable_su = true
+	} else {
+		ctx.draw_line(sx, sy, ex, ey)
+		ctx.set_cursor_position(sx, sy)
+		ctx.flush()
+	}
+}
+
+fn read_terminal_reply() string {
+	mut buf := [24]u8{}
+	n := int(C.read(C.STDIN_FILENO, &buf[0], sizeof(buf)))
+	if n <= 0 {
+		return ''
+	}
+	return buf[..n].bytestr()
+}
+
+// get_cursor_position converts the terminal's row and column to drawing coordinates (x, y).
 fn get_cursor_position() (int, int) {
 	print('\033[6n')
 	flush_stdout()
-	mut s := ''
-	unsafe {
-		buf := malloc_noscan(25)
-		len := C.read(C.STDIN_FILENO, buf, 24)
-		buf[len] = 0
-		s = tos(buf, len)
-	}
-	if s.len == 0 {
+	s := read_terminal_reply()
+	if s.len < 6 || !s.starts_with('\x1b[') || !s.ends_with('R') {
 		return -1, -1
 	}
-	a := s[2..].split(';')
-	if a.len != 2 {
+	parts := s[2..s.len - 1].split(';')
+	if parts.len != 2 {
 		return -1, -1
 	}
-	return a[0].int(), a[1].int()
+	row := parts[0].parse_uint(10, 16) or { return -1, -1 }
+	col := parts[1].parse_uint(10, 16) or { return -1, -1 }
+	if row == 0 || col == 0 {
+		return -1, -1
+	}
+	return int(col), int(row)
 }
 
 fn supports_truecolor() bool {
@@ -256,14 +282,7 @@ fn supports_truecolor() bool {
 	// andquery the current color
 	print('\x1bP\$qm\x1b\\')
 	flush_stdout()
-	mut s := ''
-	unsafe {
-		buf := malloc_noscan(25)
-		len := C.read(C.STDIN_FILENO, buf, 24)
-		buf[len] = 0
-		s = tos(buf, len)
-	}
-	return s.contains('1:2:3')
+	return read_terminal_reply().contains('1:2:3')
 }
 
 fn termios_reset() {
@@ -302,11 +321,7 @@ fn (mut ctx Context) termios_loop() {
 		if !ctx.paused {
 			sw.restart()
 			if ctx.cfg.event_fn != none {
-				unsafe {
-					len := C.read(C.STDIN_FILENO, &u8(ctx.read_buf.data) + ctx.read_buf.len,
-						ctx.read_buf.cap - ctx.read_buf.len)
-					ctx.resize_arr(ctx.read_buf.len + len)
-				}
+				ctx.read_terminal_input(C.STDIN_FILENO)
 				if ctx.read_buf.len > 0 {
 					ctx.parse_events()
 				}
@@ -318,6 +333,42 @@ fn (mut ctx Context) termios_loop() {
 
 			ctx.frame_count++
 		}
+	}
+}
+
+fn write_terminal_frame(fd int, s string) {
+	mut offset := 0
+	for offset < s.len {
+		// Only pass the unwritten suffix of the frame to write.
+		n := unsafe { int(C.write(fd, s.str + offset, s.len - offset)) }
+		if n > 0 {
+			offset += n
+			continue
+		}
+		if n == 0 {
+			return
+		}
+		errno := C.errno
+		if errno == C.EINTR {
+			continue
+		}
+		if errno == C.EAGAIN || errno == C.EWOULDBLOCK {
+			time.sleep(time.millisecond)
+			continue
+		}
+		return
+	}
+}
+
+fn (mut ctx Context) read_terminal_input(fd int) {
+	remaining := ctx.read_buf.cap - ctx.read_buf.len
+	if remaining <= 0 {
+		return
+	}
+	// Read only into the unused part of the input buffer.
+	n := unsafe { C.read(fd, &u8(ctx.read_buf.data) + ctx.read_buf.len, remaining) }
+	if n > 0 {
+		ctx.resize_arr(ctx.read_buf.len + n)
 	}
 }
 
@@ -374,6 +425,9 @@ fn single_char(buf string) &Event {
 }
 
 fn multi_char(buf string) (&Event, int) {
+	// Leave the next key or mouse report for escape_sequence.
+	esc := buf.index_u8(0x1b)
+	text := if esc < 0 { buf } else { buf[..esc] }
 	ch := buf[0]
 	code, modifiers := key_code_and_modifiers(ch)
 	return &Event{
@@ -381,8 +435,8 @@ fn multi_char(buf string) (&Event, int) {
 		ascii:     ch
 		code:      code
 		modifiers: modifiers
-		utf8:      buf
-	}, buf.len
+		utf8:      text
+	}, text.len
 }
 
 // Gets an entire, independent escape sequence from the buffer
@@ -563,8 +617,10 @@ fn key_code_from_csi_final(final u8) KeyCode {
 @[inline]
 fn key_code_from_tilde_param(param string) KeyCode {
 	return match param {
+		'1', '7' { .home }
 		'2' { .insert }
 		'3' { .delete }
+		'4', '8' { .end }
 		'5' { .page_up }
 		'6' { .page_down }
 		'11' { .f1 }
@@ -688,7 +744,12 @@ fn escape_sequence(buf_ string) (&Event, int) {
 				}, end
 			}
 			64...95 {
-				direction := if typ & 1 == 0 { Direction.down } else { Direction.up }
+				direction := match lo {
+					0 { Direction.down }
+					1 { Direction.up }
+					2 { Direction.left }
+					else { Direction.right }
+				}
 				return &Event{
 					typ:       .mouse_scroll
 					x:         x
@@ -729,8 +790,8 @@ fn escape_sequence(buf_ string) (&Event, int) {
 		'[D', 'OD' { code = .left }
 		'[5~', '[[5~' { code = .page_up }
 		'[6~', '[[6~' { code = .page_down }
-		'[F', 'OF', '[4~', '[[8~' { code = .end }
-		'[H', 'OH', '[1~', '[[7~' { code = .home }
+		'[F', 'OF', '[4~', '[8~', '[[8~' { code = .end }
+		'[H', 'OH', '[1~', '[7~', '[[7~' { code = .home }
 		'[2~' { code = .insert }
 		'[3~' { code = .delete }
 		'OP', '[11~' { code = .f1 }

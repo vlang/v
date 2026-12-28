@@ -31,6 +31,16 @@ fn test_str_of_a_user_defined_context_names_its_concrete_type() {
 	assert ctx.str() == 'UserContext'
 }
 
+fn test_timer_context_str_shows_remaining_duration() {
+	mut bg := background()
+	future, cancel_future := with_timeout(mut bg, time.hour)
+	defer { cancel_future() }
+	expired, cancel_expired := with_timeout(mut bg, -time.hour)
+	defer { cancel_expired() }
+	assert !future.str().contains(' [-')
+	assert expired.str().contains(' [-')
+}
+
 // a reasonable duration to block in an example
 const short_duration = 1 * time.millisecond
 

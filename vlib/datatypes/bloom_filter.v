@@ -30,9 +30,16 @@ const salts = [
 	// vfmt on
 ]
 
-fn (b &BloomFilter[T]) free() {
+// free releases the filter and its bit table. With manual memory management,
+// call it exactly once on each pointer returned by new_bloom_filter_fast,
+// new_bloom_filter, union or intersection. No alias may be used afterwards.
+// Never call free on a copy of the filter.
+@[unsafe]
+pub fn (b &BloomFilter[T]) free() {
+	// Each constructor allocates the table separately from its heap wrapper.
 	unsafe {
 		b.table.free()
+		free(b)
 	}
 }
 
@@ -63,24 +70,30 @@ pub fn new_bloom_filter[T](hash_func fn (T) u32, table_size int, num_functions i
 	}
 }
 
-// adds the element to bloom filter.
+// Mix high bits into the low bits used by power-of-two tables (MurmurHash3 fmix32).
+fn bloom_index(hash u32, salt u32, size int) int {
+	mut h := hash ^ salt
+	h = (h ^ (h >> 16)) * u32(0x85ebca6b)
+	h = (h ^ (h >> 13)) * u32(0xc2b2ae35)
+	return int((h ^ (h >> 16)) % u32(size))
+}
+
+// add marks the element's positions in the filter.
 pub fn (mut b BloomFilter[T]) add(element T) {
 	hash := b.hash_func(element)
 
 	for i in 0 .. b.num_functions {
-		subhash := hash ^ salts[i]
-		index := int(subhash % u32(b.table_size))
+		index := bloom_index(hash, salts[i], b.table_size)
 		bb := u8((1 << (index % 8)))
 		b.table[index / 8] |= bb
 	}
 }
 
-// checks the element is exists.
+// exists reports whether the element may be in the filter.
 pub fn (b &BloomFilter[T]) exists(element T) bool {
 	hash := b.hash_func(element)
 	for i in 0 .. b.num_functions {
-		subhash := hash ^ salts[i]
-		index := int(subhash % u32(b.table_size))
+		index := bloom_index(hash, salts[i], b.table_size)
 		bb := b.table[index / 8]
 		bit := 1 << (index % 8)
 		if bb & bit == 0 {

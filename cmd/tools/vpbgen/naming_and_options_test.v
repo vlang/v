@@ -200,34 +200,43 @@ fn test_parse_options_rejects_non_identifier_module_name() {
 	// A module name that is a V keyword, or one containing a path separator,
 	// would produce a file V cannot import. An empty name is *not* rejected
 	// here: it means "derive the module name from the package".
-	for bad in ['type', 'match', 'google.rpc', 'a/b', 'a-b'] {
+	for bad in ['type', 'match', 'google.rpc', 'a/b', 'a-b', '3d', 'MyApi', 'myApi', '_api'] {
 		msg := option_error(['-m', bad, 'a.proto'])
 		assert msg.contains('cannot be a V module name'), 'for module name `${bad}`: ${msg}'
 	}
+}
+
+fn test_check_module_name_rejects_a_digit_prefixed_filename_default() {
+	f := parse_text('3d.proto', 'syntax = "proto3"; message Shape {}')!
+	res := resolve_files([f], '')!
+	if _ := check_module_name(res.module, res) {
+		assert false, 'a numeric prefix cannot start a generated module name'
+	} else {
+		assert err.msg().contains('3d')
+		assert err.msg().contains('`-m`')
+	}
+	check_module_name('shapes', res)!
 }
 
 fn test_is_v_module_name() {
 	for good in ['kv', 'google_rpc', 'a', 'module_v1', 'bool', 'kv1'] {
 		assert is_v_module_name(good), 'expected `${good}` to be a usable module name'
 	}
-	for bad in ['', 'type', 'fn', 'google.rpc', 'a/b', 'a-b', 'my mod'] {
+	for bad in ['', 'type', 'fn', 'google.rpc', 'a/b', 'a-b', 'my mod', '3d', 'MyApi', 'myApi',
+		'_api'] {
 		assert !is_v_module_name(bad), 'expected `${bad}` not to be a usable module name'
 	}
 }
 
-// NOTE: current behaviour, and a real gap. `v_keywords` in namer.v omits names
-// that `token.is_keyword()` does treat as keywords, so neither is_v_keyword nor
-// safe_field_name/safe_type_name escape them. The compiler rejects
-// `true := 5` with "non-name `true` on left side of `:=`", so a proto field or
-// message named after one of them yields generated V that does not compile.
-// These assertions record today's answers so the list can be extended and this
-// test updated when it is.
-fn test_names_missing_from_v_keywords() {
-	missing := ['true', 'nil', 'union', 'dump', 'global', 'shared', 'isreftype', 'likely', 'unlikely',
-		'offsetof']
-	for name in missing {
-		assert !is_v_keyword(name), '`${name}` is expected to be missing from v_keywords today'
-		assert safe_field_name(name) == name, '`${name}` is expected not to be escaped today'
+fn test_keywords_use_their_exact_v_spellings() {
+	for name in ['true', 'nil', 'union', 'dump', 'shared', 'isreftype', '__offsetof', '_likely_',
+		'_unlikely_'] {
+		assert is_v_keyword(name)
+		assert safe_field_name(name) == '${name}_'
+	}
+	for name in ['share', 'null', 'global', 'likely', 'unlikely', 'offsetof'] {
+		assert !is_v_keyword(name)
+		assert safe_field_name(name) == name
 	}
 }
 

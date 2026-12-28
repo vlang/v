@@ -278,6 +278,14 @@ through `os.start_new_command` or `os.Command.start` is also deprecated; use
 `os.start_new_command_args(args)` instead. It returns a `CommandArgs` stream with
 `read_line()`, `eof`, `close()`, and `exit_code`. `read_line()` waits for a complete
 line or the end of the output pipe, including when the child pauses between writes.
+
+With the C backend and `-ownership`, `os.new_owned_process(program)` creates a synchronous
+descriptor that takes ownership of the executable name. Use `set_args(args)` to transfer
+literal arguments before calling `wait()`. The first wait runs the child and returns its
+exit code. Further waits return the same code. The descriptor releases its resources at
+scope exit, including when the child was never started. The path returned by `filename()`
+borrows from the descriptor.
+
 For more control, use `os.new_process(program)` and `process.set_args(args)`.
 These arguments are literal on Windows too: `%PATH%` stays `%PATH%`, and quotes
 and trailing backslashes are preserved. Expand environment variables explicitly

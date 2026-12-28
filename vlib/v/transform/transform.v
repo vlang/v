@@ -330,6 +330,7 @@ mut:
 	temp_counter                        int
 	global_temp_counter                 int
 	pending_stmts                       []NodeId
+	partial_field_copies                []PartialFieldCopy
 	clone_shares_literals               bool // see make_borrowed_read_clone
 	smartcast_stack                     []SmartcastContext
 	generic_typeof_smartcasts           []SmartcastContext // narrowings of the generic body being cloned, for its `typeof` fold
@@ -800,6 +801,8 @@ mut:
 	generic_arithmetic_operators_known int
 	// box_type_text_cache is set while a box scan runs.
 	box_type_text_cache &BoxTypeTextCache = unsafe { nil }
+	// box_scan_parents is set while a box scan runs.
+	box_scan_parents &BoxScanParents = unsafe { nil }
 	// match_holders is the last match_holding_fns result, for the nodes below
 	// match_holders_scanned.
 	match_holders         []bool
@@ -12596,14 +12599,15 @@ fn (t &Transformer) escape_aggregate_address_sources(id NodeId, amp_sources map[
 				// A borrowed address cannot be returned, but pointers held inside the
 				// addressed value may still be copied into the result.
 				mut payload_id := arg_id
-				if arg.kind == .prefix && arg.op == .amp && arg.children_count == 1
-					&& t.escape_storage_borrow_ident(t.first_child(arg)) {
-					if !storage_borrow_ready {
-						storage_borrow = t.escape_call_storage_borrow(id, *node)
-						storage_borrow_ready = true
-					}
-					if storage_borrow.borrows(i) {
-						payload_id = t.first_child(arg)
+				if arg.kind == .prefix && arg.op == .amp && arg.children_count == 1 {
+					if root := t.escape_storage_borrow_root(t.first_child(arg)) {
+						if !storage_borrow_ready {
+							storage_borrow = t.escape_call_storage_borrow(id, *node)
+							storage_borrow_ready = true
+						}
+						if storage_borrow.borrows(i) {
+							payload_id = root
+						}
 					}
 				}
 				if returning_pointer && arg.kind == .ident
@@ -19988,6 +19992,9 @@ fn (mut t Transformer) coerce_transformed_expr_to_type(expr NodeId, source_id No
 					return addr
 				}
 				return t.heap_value(expr, target_value_type)
+			}
+			if projected := t.sum_variant_pointer_expr(source_id, expr_type_id, target_value_type) {
+				return projected
 			}
 			source := t.node_value(source_id)
 			wrap_id := if source.kind == .prefix && source.op == .amp
@@ -28565,6 +28572,13 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 				child := t.node_value(child_id)
 				if child.kind == .nil_literal {
 					return t.make_cast(node.source_value_id(), t.transform_expr(child_id), node.source_value_id())
+				}
+				// A smartcast hides the pointer that holds the sum, so the
+				// projection is decided from the declared storage type.
+				if projected := t.sum_variant_pointer_expr(child_id, t.original_expr_type(child_id),
+					target_value_type)
+				{
+					return projected
 				}
 				wrapped := t.wrap_sum_value(child_id, target_value_type)
 				return t.heap_value(wrapped, target_value_type)

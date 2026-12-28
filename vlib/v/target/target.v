@@ -153,6 +153,11 @@ pub fn (t &TargetSpec) validate(base_dir string) []string {
 			problems << problem
 		}
 	}
+	for prelude in t.preludes {
+		if problem := validate_manifest_path(base_dir, 'preludes', prelude) {
+			problems << problem
+		}
+	}
 	return problems
 }
 

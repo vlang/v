@@ -25,6 +25,8 @@ mut:
 	mod             string
 	filtered_lines  FilteredLines
 	fn_attrs        map[int][]string
+	fn_lines        map[int]bool
+	inline_fns      map[int]bool
 	analyze         VetAnalyze
 	regex_vars      map[string]bool
 	string_vars     map[string]bool
@@ -134,6 +136,7 @@ fn main() {
 // vet_file vets the file read from `path`.
 fn (mut vt Vet) vet_file(path string) {
 	vt.file = path
+	vt.opt.is_vfmt_off = false
 	vt.vprintln("vetting file '${path}'...")
 	vt.source = os.read_file(path) or { return }
 	prefs := vt.prefs or {
@@ -160,22 +163,30 @@ fn (mut vt Vet) vet_file(path string) {
 		vt.filtered_lines.comments(is_multi, start, end)
 	}
 	vt.fn_attrs.clear()
+	vt.fn_lines.clear()
+	vt.inline_fns.clear()
 	// Use the parser's attribute text so brackets and blank lines inside a
 	// multiline string cannot be mistaken for declaration boundaries.
 	for id, source in vt.a.formatter_sources {
-		if !source.starts_with('@[') || !source.contains('\n') {
+		if !source.starts_with('@[') {
 			continue
 		}
 		directive := vt.a.nodes[id]
 		if directive.kind != .directive || !directive.value.starts_with('@attributes:') {
 			continue
 		}
-		decl := vt.a.nodes[directive.value.all_after('@attributes:').int()]
+		decl_id := directive.value.all_after('@attributes:').int()
+		decl := vt.a.nodes[decl_id]
 		if decl.kind != .fn_decl {
 			continue
 		}
-		line, _ := vt.span_lines(decl.pos)
-		vt.fn_attrs[line] = source.split_into_lines()
+		if vt.opt.fn_inlining && 'inline' in directive.generic_params() {
+			vt.inline_fns[decl_id] = true
+		}
+		if source.contains('\n') {
+			line, _ := vt.span_lines(decl.pos)
+			vt.fn_attrs[line] = source.split_into_lines()
+		}
 	}
 	vt.regex_vars = map[string]bool{}
 	vt.string_vars = map[string]bool{}
@@ -206,7 +217,9 @@ fn (mut vt Vet) vet_line(lines []string, line string, lnumber int) {
 	if line == '' {
 		return
 	}
-	vt.vet_fn_documentation(lines, line, lnumber)
+	if lnumber in vt.fn_lines {
+		vt.vet_fn_documentation(lines, line, lnumber)
+	}
 	vt.vet_space_usage(line, lnumber)
 }
 
@@ -347,6 +360,7 @@ fn (mut vt Vet) vet_fn_documentation(lines []string, line string, lnumber int) {
 fn (mut vt Vet) visit(id flat.NodeId) {
 	node := vt.a.node(id)
 	if node.kind == .fn_decl {
+		vt.fn_lines[vt.node_line(node) - 1] = true
 		old_fn := vt.analyze.cur_fn
 		old_regex_vars := vt.regex_vars.clone()
 		old_string_vars := vt.string_vars.clone()
@@ -577,18 +591,18 @@ fn (mut vt Vet) vet_empty_str(expr &flat.Node) {
 	right := vt.a.child_node(expr, 1)
 	if right.kind == .int_literal && right.value in ['0', '1'] {
 		name := vt.string_len_name(left) or { return }
-		if right.value == '0' && expr.op != .lt {
+		if right.value == '0' && expr.op in [.eq, .ne, .gt, .le] {
 			op := flat_op_string(expr.op)
-			replacement_op := if expr.op == .gt { '!=' } else { op }
+			replacement_op := if expr.op in [.gt, .ne] { '!=' } else { '==' }
 			vt.notice("Use `${name} ${replacement_op} ''` instead of `${name}.len ${op} 0`", vt.node_line(expr) - 1, .unknown)
 		} else if right.value == '1' && expr.op == .lt {
 			vt.notice("Use `${name} == ''` instead of `${name}.len < 1`", vt.node_line(expr) - 1, .unknown)
 		}
 	} else if left.kind == .int_literal && left.value in ['0', '1'] {
 		name := vt.string_len_name(right) or { return }
-		if left.value == '0' && expr.op != .gt {
+		if left.value == '0' && expr.op in [.eq, .ne, .lt, .ge] {
 			op := flat_op_string(expr.op)
-			replacement_op := if expr.op == .lt { '!=' } else { op }
+			replacement_op := if expr.op in [.lt, .ne] { '!=' } else { '==' }
 			vt.notice("Use `'' ${replacement_op} ${name}` instead of `0 ${op} ${name}.len`", vt.node_line(expr) - 1, .unknown)
 		} else if left.value == '1' && expr.op == .gt {
 			vt.notice("Use `'' == ${name}` instead of `1 > ${name}.len`", vt.node_line(expr) - 1, .unknown)
@@ -611,6 +625,8 @@ fn flat_op_string(op flat.Op) string {
 	return match op {
 		.lt { '<' }
 		.gt { '>' }
+		.le { '<=' }
+		.ge { '>=' }
 		.eq { '==' }
 		.ne { '!=' }
 		else { '${op}' }

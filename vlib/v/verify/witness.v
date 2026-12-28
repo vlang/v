@@ -619,9 +619,20 @@ fn (mut w Witness) assign(index int, wanted Word) bool {
 		w.values[node.op] = wanted
 		return true
 	}
+	// A 32-bit slice length takes the low bits of a 64-bit difference.
+	// Try zero for the discarded bits and check the full condition as usual.
+	if node.op == 'extract' && node.second == 0 {
+		inner := w.value(children[0])
+		return w.assign(children[0], wanted.extended(inner.width, false))
+	}
 	match node.op {
 		'ite' {
-			return w.assign(if w.holds(children[0]) { children[1] } else { children[2] }, wanted)
+			// A loop bound may select a literal length or an input length.
+			// If the active arm is fixed, try the other arm and its guard.
+			taken := w.holds(children[0])
+			if w.assign(if taken { children[1] } else { children[2] }, wanted) { return true }
+			return w.assign(if taken { children[2] } else { children[1] }, wanted)
+				&& w.repair(children[0], !taken)
 		}
 		'select' {
 			stored, name, _ := w.cell(children[0], w.value(children[1]))

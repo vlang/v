@@ -13,18 +13,23 @@ fn test_freestanding_bare_process_syscalls_and_child_lifetimes() ! {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(@VEXEROOT, 'vlib/os/testdata/freestanding_process/main.v')
+	modes := ['bare', 'autofree']
 	for optimized in [false, true] {
-		for mode in ['bare', 'autofree'] {
-			binary := os.join_path(root, '${mode}_${optimized}')
+		binaries := modes.map(os.join_path(root, '${it}_${optimized}'))
+		mut jobs := []thread os.Result{}
+		for i, mode in modes {
 			mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', 'clang']
 			if optimized { command << '-prod' }
 			command << '-freestanding'
 			if mode == 'autofree' { command << '-autofree' }
-			command << ['-o', binary, source]
-			built := os.exec(command)
+			command << ['-o', binaries[i], source]
+			jobs << spawn os.exec(command)
+		}
+		for i, built in jobs.wait() {
+			mode := modes[i]
 			assert built.exit_code == 0, '${mode}/${optimized}: ${built.output}'
 			// Keep a sparse inherited descriptor open, as a test runner can.
-			ran := os.exec(['sh', '-c', 'exec "\$1" 9</dev/null', 'sh', binary])
+			ran := os.exec(['sh', '-c', 'exec "\$1" 9</dev/null', 'sh', binaries[i]])
 			assert ran.exit_code == 0, '${mode}/${optimized}: ${ran.output}'
 			assert ran.output.trim_space() == 'freestanding Process passed', ran.output
 		}

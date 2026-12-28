@@ -499,6 +499,9 @@ mut:
 	previous       &VMemoryBlock   = 0 // 8
 	next           &VMemoryBlock   = 0 // 8
 	scope          &VPreallocScope = 0
+	// Independent of the active scope chain. Protected by g_prealloc_live.lock.
+	live_prev &VMemoryBlock = 0
+	live_next &VMemoryBlock = 0
 	min_block_size int
 	// Runtime bookkeeping can temporarily bypass this thread's arena. Keep the
 	// state on its TLS root so bootstrap compilers need no additional TLS global.
@@ -823,6 +826,7 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 		unsafe { C.memset(v.start, int($d('prealloc_memset_value', 0)), block_size) }
 	}
 	v.stop = unsafe { &u8(i64(v.start) + block_size) }
+	unsafe { prealloc_register_block(v) }
 	v.current = v.start
 	v.zero_until = if fresh_mmap { v.stop } else { v.start }
 	$if prealloc_memset ? {
@@ -1004,6 +1008,7 @@ fn vmemory_block_malloc_aligned(n int, align int) &u8 {
 
 @[unsafe]
 fn vmemory_block_free(mb &VMemoryBlock) {
+	unsafe { prealloc_unregister_block(mb) }
 	if C.v_prealloc_atomic_load_i32(&g_prealloc_keep_freed) != 0 {
 		// The process is about to end (see prealloc_keep_freed_memory): keep the
 		// block mapped. Its header is still released: nothing refers to it once
@@ -1799,21 +1804,77 @@ pub fn prealloc_scope_free_after(scope_ptr voidptr) {
 	}
 }
 
-// prealloc_block_available returns the bytes from `ptr` to the end of the
-// block of this thread's current block chain that holds it, or -1 when no such
-// block holds it. It bounds copies when the caller does not know the old size.
+// A suspended or retained scope can outlive its link to the active thread.
+// Index live blocks independently so v_realloc can distinguish them from
+// ordinary heap allocations. Only block creation, release and lookup take the
+// lock. Bump allocation and scope switches do not touch the index.
+struct VPreallocLiveBlocks {
+mut:
+	lock i32
+	head &VMemoryBlock = 0
+}
+
+__global g_prealloc_live VPreallocLiveBlocks
+
+@[inline]
+fn prealloc_live_lock() {
+	for C.v_prealloc_atomic_cas_i32(&g_prealloc_live.lock, 0, 1) == 0 {
+	}
+}
+
+@[inline]
+fn prealloc_live_unlock() {
+	// The GCC store fallback is acquire-only. A successful CAS also releases.
+	C.v_prealloc_atomic_cas_i32(&g_prealloc_live.lock, 1, 0)
+}
+
 @[unsafe]
-fn prealloc_block_available(ptr &u8) int {
+fn prealloc_register_block(mb &VMemoryBlock) {
+	prealloc_live_lock()
 	unsafe {
-		mut mb := g_memory_block
-		for mb != nil {
-			if uint(ptr) >= uint(mb.start) && uint(ptr) < uint(mb.stop) {
-				return int(i64(mb.stop) - i64(ptr))
-			}
-			mb = mb.previous
+		mb.live_next = g_prealloc_live.head
+		if mb.live_next != nil {
+			mb.live_next.live_prev = mb
+		}
+		g_prealloc_live.head = mb
+	}
+	prealloc_live_unlock()
+}
+
+@[unsafe]
+fn prealloc_unregister_block(mb &VMemoryBlock) {
+	prealloc_live_lock()
+	unsafe {
+		if mb.live_prev == nil {
+			g_prealloc_live.head = mb.live_next
+		} else {
+			mb.live_prev.live_next = mb.live_next
+		}
+		if mb.live_next != nil {
+			mb.live_next.live_prev = mb.live_prev
 		}
 	}
-	return -1
+	prealloc_live_unlock()
+}
+
+// The caller keeps the allocation alive. Only the range, not the block
+// pointer, may escape the lock. -1 denotes memory outside every live block.
+@[unsafe]
+fn prealloc_block_available(ptr &u8) int {
+	mut available := -1
+	prealloc_live_lock()
+	unsafe {
+		mut mb := g_prealloc_live.head
+		for mb != nil {
+			if uint(ptr) >= uint(mb.start) && uint(ptr) < uint(mb.stop) {
+				available = int(uint(mb.stop) - uint(ptr))
+				break
+			}
+			mb = mb.live_next
+		}
+	}
+	prealloc_live_unlock()
+	return available
 }
 
 @[inline; unsafe]

@@ -3201,6 +3201,14 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec Owners
 	if tc.ownership_unwrapped_fresh_string(id) || tc.ownership_fresh_operator_result(id) {
 		return true
 	}
+	// An explicit sum constructor shares its payload's storage just like an implicit
+	// conversion. Only drop the temporary when the payload owns that storage.
+	if payload := tc.ownership_innermost_sum_payload(id) {
+		typ := unalias_type(tc.resolve_type(payload))
+		if typ is Struct || typ is String {
+			return tc.ownership_fresh_argument(payload, spec)
+		}
+	}
 	mut source := id
 	for tc.valid_node_id(source) {
 		node := tc.a.node(source)
@@ -3733,7 +3741,9 @@ fn (mut tc TypeChecker) ownership_returned_errors_are_fresh(id flat.NodeId, retu
 	// The type here is the declared one. After a smartcast such as `if o != none`, or `if s is
 	// MyErr`, an option or a sum type can hold an error that someone else owns.
 	if tc.ownership_type_can_hold_error(typ) { return false }
-	if returns_error || tc.ownership_type_is_error(typ) {
+	// `return TextErr(s)` returns an error, though `s` itself is only a string.
+	if returns_error || tc.ownership_type_is_error(typ)
+		|| tc.ownership_type_is_error(tc.resolve_type(id)) {
 		return tc.ownership_error_value_is_fresh(value, path, mut memo)
 	}
 	if type_contains_unknown(&typ) || tc.type_text_has_generic_placeholder(typ.source_type_id()) {

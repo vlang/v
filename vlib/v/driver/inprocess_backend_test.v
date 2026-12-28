@@ -18,6 +18,19 @@ fn inprocess_backend_args(backend_dir string, output string, source string, extr
 	return args
 }
 
+// inprocess_backend_functions_file writes a V program with `functions`
+// top-level function declarations and returns its path.
+fn inprocess_backend_functions_file(root string, functions int) !string {
+	mut source := ''
+	for i in 0 .. functions - 1 {
+		source += 'fn helper${i}() int {\n\treturn ${i}\n}\n'
+	}
+	source += 'fn main() {\n\tprintln(helper0())\n}\n'
+	path := os.join_path(root, 'functions_${functions}.v')
+	os.write_file(path, source)!
+	return path
+}
+
 fn test_inprocess_backend_registry() {
 	$if inprocess_backend ? {
 		// A compiler built for one backend cannot switch sources at runtime.
@@ -45,9 +58,29 @@ fn test_inprocess_backend_registry() {
 	assert first.output.trim_space() == 'hello from the in-process demo backend', first.output
 
 	// `v run` executes the artifact instead of only building it.
-	run := cmdexec.run(@VEXE, ['-backend-source', backend_dir, '-b', 'demo', 'run', hello])
+	// Flags passed to the program must not select a different helper.
+	run := cmdexec.run(@VEXE, ['-backend-source', backend_dir, '-b', 'demo', 'run', hello,
+		'-backend-source', os.join_path(root, 'missing'), '-path', 'ignored'])
 	assert run.exit_code == 0, run.output
 	assert run.output.contains('hello from the in-process demo backend'), run.output
+
+	// The backend receives the parsed AST: the demo reports how many top-level
+	// functions the input declares, so the count follows the V source.
+	for functions in [2, 3] {
+		functions_source := inprocess_backend_functions_file(root, functions)!
+		c_output := os.join_path(root, 'functions_${functions}.c')
+		count_build := cmdexec.run(@VEXE, inprocess_backend_args(backend_dir, c_output,
+			functions_source, []))
+		assert count_build.exit_code == 0, count_build.output
+		generated := os.read_file(c_output)!
+		assert generated.contains('V input functions: ${functions}'), generated
+	}
+
+	// The driver rewrites output_file to a C intermediate before dispatch.
+	// Validation must still see the original stdout request.
+	stdout := cmdexec.run(@VEXE, inprocess_backend_args(backend_dir, '-', hello, []))
+	assert stdout.exit_code != 0, stdout.output
+	assert stdout.output.contains('does not support writing to stdout'), stdout.output
 
 	// A target the backend does not support is refused before generation.
 	other_os := if pref.host_target().os == 'windows' { 'linux' } else { 'windows' }

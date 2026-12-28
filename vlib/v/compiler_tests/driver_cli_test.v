@@ -190,9 +190,8 @@ fn main() {
 	selective_profile := os.join_path(root, 'profile_selective.txt')
 
 	api_binary := os.join_path(root, 'profile_api')
-	api_profile := os.join_path(root, 'profile_api.txt')
-	missing_profile := os.join_path(root, 'missing', 'profile.txt')
-	missing_profile_binary := os.join_path(root, 'missing_profile')
+	api_report_dir := os.join_path(root, 'reports')
+	api_profile := os.join_path(api_report_dir, 'profile_api.txt')
 	no_main_source := os.join_path(root, 'profile_no_main.v')
 	os.write_file(no_main_source, "@[export: 'profiled_answer']
 pub fn profiled_answer() int {
@@ -201,6 +200,9 @@ pub fn profiled_answer() int {
 ")!
 	no_main_c := os.join_path(root, 'profile_no_main.c')
 	no_main_profile := os.join_path(root, 'profile_no_main.txt')
+	shared_c := os.join_path(root, 'profile_shared.c')
+	shared_profile := os.join_path(root, 'profile_shared.txt')
+	synthetic_main_c := os.join_path(root, 'profile_synthetic_main.c')
 	// The C is linked by a plain `cc` below, without the runtime objects that V links in
 	// itself: the Boehm GC (the default since 02ab53a091) and the native segfault handler
 	// object (aae3f51f7d).
@@ -208,15 +210,25 @@ pub fn profiled_answer() int {
 		'-d', 'no_main', '-profile', no_main_profile, '-o', no_main_c, no_main_source])
 	selective_build := spawn cmdexec.run(v_bin, ['-silent', '-profile-fns', 'main__selected',
 		'-profile-no-inline', '-profile', selective_profile, '-o', selective_binary, selective_source])
-	api_build := spawn cmdexec.run(v_bin, ['-silent', '-profile', api_profile, '-o', api_binary,
+	shared_build := spawn cmdexec.run(v_bin, ['-silent', '-shared', '-profile', shared_profile,
+		'-o', shared_c, no_main_source])
+	synthetic_main_build := spawn cmdexec.run(v_bin, ['-silent', '-profile', no_main_profile, '-o',
+		synthetic_main_c, no_main_source])
+	api_compile := cmdexec.run(v_bin, ['-silent', '-profile', api_profile, '-o', api_binary,
 		api_source])
-	missing_profile_compile := cmdexec.run(v_bin, ['-silent', '-profile', missing_profile, '-o',
-		missing_profile_binary, api_source])
 	no_main_compile := no_main_build.wait()
-	api_compile := api_build.wait()
 	selective_compile := selective_build.wait()
+	synthetic_main_compile := synthetic_main_build.wait()
+	shared_compile := shared_build.wait()
 
 	assert api_compile.exit_code == 0, api_compile.output
+	// The profiler opens its report at runtime. Exercise both paths with the same binary.
+	assert !os.exists(api_report_dir)
+	missing_profile_run := cmdexec.run(api_binary, [])
+	assert missing_profile_run.exit_code == 0, missing_profile_run.output
+	assert !os.exists(api_profile)
+
+	os.mkdir_all(api_report_dir)!
 	api_run := cmdexec.run(api_binary, [])
 	assert api_run.exit_code == 0, api_run.output
 	api_output := os.read_file(api_profile)!
@@ -225,10 +237,21 @@ pub fn profiled_answer() int {
 	assert v_profile_counter(api_output, 'main__abc') == 1, api_output
 	assert v_profile_counter(api_output, 'v__profile__on') == -1, api_output
 
-	assert missing_profile_compile.exit_code == 0, missing_profile_compile.output
-	missing_profile_run := cmdexec.run(missing_profile_binary, [])
-	assert missing_profile_run.exit_code == 0, missing_profile_run.output
-	assert !os.exists(missing_profile)
+	assert no_main_compile.exit_code == 0, no_main_compile.output
+	no_main_c_source := os.read_file(no_main_c)!
+	no_main_init_body :=
+		no_main_c_source.all_after('static void _vno_main_init_caller(void) {').all_before('\n}')
+	assert no_main_init_body.contains('atexit(vprint_profile_stats);'), no_main_init_body
+	no_main_host_source := os.join_path(root, 'profile_no_main_host.c')
+	no_main_host := os.join_path(root, 'profile_no_main_host')
+	mut no_main_host_compile := os.Result{}
+	$if !windows {
+		os.write_file(no_main_host_source, 'extern int profiled_answer(void);
+int main(void) {
+	return profiled_answer() == 42 ? 0 : 1;
+}
+')!
+	}
 
 	user_profile_module := os.join_path(root, 'profile')
 	os.mkdir_all(user_profile_module)!
@@ -292,8 +315,15 @@ fn main() {
 	// With no output path, the following source remains the compiler input and
 	// the V1 `-prof` alias writes its report to stdout.
 	stdout_build := spawn cmdexec.run(v_bin, ['-silent', '-prof', '-o', stdout_binary, api_source])
-	reset_compile := cmdexec.run(v_bin, ['-silent', '-d', 'no_profile_startup', '-profile',
-		reset_profile, '-o', reset_binary, api_source])
+	// Retain the C used for the reset executable so we can check its counters below.
+	reset_build := spawn cmdexec.run(v_bin, ['-silent', '-b', 'c', '-d', 'no_profile_startup',
+		'-profile', reset_profile, '-o', reset_binary, api_source])
+	$if !windows {
+		cc := os.getenv_opt('CC') or { 'cc' }
+		no_main_host_compile = cmdexec.run(cc, ['-std=gnu11', '-w', no_main_c, no_main_host_source,
+			'-lpthread', '-lm', '-o', no_main_host])
+	}
+	reset_compile := reset_build.wait()
 	user_profile_compile := user_profile_build.wait()
 	operator_profile_compile := operator_profile_build.wait()
 	stdout_compile := stdout_build.wait()
@@ -328,42 +358,10 @@ fn main() {
 	assert v_profile_counter(reset_output, 'main__main') == 1, reset_output
 	assert v_profile_counter(reset_output, 'main__abc') == 1, reset_output
 
-	assert no_main_compile.exit_code == 0, no_main_compile.output
-	no_main_c_source := os.read_file(no_main_c)!
-	no_main_init_body :=
-		no_main_c_source.all_after('static void _vno_main_init_caller(void) {').all_before('\n}')
-	assert no_main_init_body.contains('atexit(vprint_profile_stats);'), no_main_init_body
-	no_main_host_source := os.join_path(root, 'profile_no_main_host.c')
-	no_main_host := os.join_path(root, 'profile_no_main_host')
-	mut no_main_host_compile := os.Result{}
-	$if !windows {
-		os.write_file(no_main_host_source, 'extern int profiled_answer(void);
-int main(void) {
-	return profiled_answer() == 42 ? 0 : 1;
-}
-')!
-	}
-	shared_c := os.join_path(root, 'profile_shared.c')
-	shared_profile := os.join_path(root, 'profile_shared.txt')
-	synthetic_main_c := os.join_path(root, 'profile_synthetic_main.c')
-	reset_c := os.join_path(root, 'profile_reset.c')
-	reset_c_build := spawn cmdexec.run(v_bin, ['-silent', '-d', 'no_profile_startup', '-profile',
-		reset_profile, '-o', reset_c, api_source])
-	shared_build := spawn cmdexec.run(v_bin, ['-silent', '-shared', '-profile', shared_profile,
-		'-o', shared_c, no_main_source])
-	synthetic_main_build := spawn cmdexec.run(v_bin, ['-silent', '-profile', no_main_profile, '-o',
-		synthetic_main_c, no_main_source])
-	$if !windows {
-		cc := os.getenv_opt('CC') or { 'cc' }
-		no_main_host_compile = cmdexec.run(cc, ['-std=gnu11', '-w', no_main_c, no_main_host_source,
-			'-lpthread', '-lm', '-o', no_main_host])
-	}
-	synthetic_main_compile := synthetic_main_build.wait()
-	shared_compile := shared_build.wait()
-	reset_c_compile := reset_c_build.wait()
-	assert reset_c_compile.exit_code == 0, reset_c_compile.output
-	reset_c_source := os.read_file(reset_c)!
-	reset_body := reset_c_source.all_after('void vreset_profile_stats(void) {').all_before('\n}')
+	reset_c_source := os.read_file(reset_binary + '.c')!
+	reset_header := 'void vreset_profile_stats(void) {'
+	assert reset_c_source.contains(reset_header)
+	reset_body := reset_c_source.all_after(reset_header).all_before('\n}')
 	assert reset_body.contains('_only_current = 0.0;'), reset_body
 
 	$if !windows {
