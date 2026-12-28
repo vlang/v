@@ -138,3 +138,33 @@ fn test_try_get_token_propagates_request_errors() {
 		assert false, '${post_type}: expected try_get_token to return an error'
 	}
 }
+
+fn test_token_endpoint_http_errors() ! {
+	for post_type in [TokenPostType.form, TokenPostType.json] {
+		for status in [400, 500] {
+			mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+			defer { listener.close() or {} }
+			port := listener.addr()!.port()!
+			spawn fn [mut listener, status] () {
+				for _ in 0 .. 2 {
+					mut conn := listener.accept() or { return }
+					mut req := []u8{len: 4096}
+					conn.read(mut req) or { return }
+					conn.write_string('HTTP/1.1 ${status} Error\r\nContent-Length: ${secret_probe.len}\r\nConnection: close\r\n\r\n${secret_probe}') or { return }
+					conn.close() or {}
+				}
+			}()
+			ctx := Context{
+				token_url:       'http://127.0.0.1:${port}/token'
+				token_post_type: post_type
+			}
+			assert ctx.get_token('bad') == ''
+			ctx.try_get_token('bad') or {
+				assert err.msg().contains(status.str())
+				assert !err.msg().contains(secret_probe)
+				continue
+			}
+			assert false, 'expected HTTP ${status} to fail for ${post_type}'
+		}
+	}
+}
