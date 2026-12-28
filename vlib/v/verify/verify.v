@@ -794,6 +794,47 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 	}
 }
 
+fn (g &Generator) tracks_array_field(field flat.NodeId, state State) bool {
+	path := g.field_key(field) or { return false }
+	root := g.cache_root(field) or { return false }
+	binding := state.bindings[root] or { return false }
+	return binding.array_lengths.any(it.name == path)
+}
+
+// Index evaluation has already generated its safety checks. Only carry
+// lengths across the call if the index itself cannot change the array.
+fn (g &Generator) is_plain_array_index(id flat.NodeId, state State) bool {
+	node := g.a.node(id)
+	return match node.kind {
+		.int_literal { node.children_count == 0 }
+		.ident {
+			local := state.bindings[node.value] or { return false }
+			node.children_count == 0 && local.value.typ.is_integer()
+		}
+		.selector {
+			// A call hidden behind .len can replace a field.
+			if node.value != 'len' || node.children_count != 1 { return false }
+			owner := g.a.child(node, 0)
+			base := g.a.node(owner)
+			if base.kind == .ident && base.children_count == 0 {
+				local := state.bindings[base.value] or { return false }
+				return local.value.typ == .array
+			}
+			g.tracks_array_field(owner, state)
+		}
+		.paren, .prefix {
+			node.children_count == 1 && (node.kind == .paren || node.op in [.plus, .minus])
+				&& g.is_plain_array_index(g.a.child(node, 0), state)
+		}
+		.infix {
+			node.children_count == 2 && node.op in [.plus, .minus, .mul, .div, .mod]
+				&& !g.numbers_overload(node.op)
+				&& g.a.children_of(node).all(g.is_plain_array_index(it, state))
+		}
+		else { false }
+	}
+}
+
 // A length or scalar element can be copied without exposing the field.
 // Check the signature too, since V can pass an argument by address.
 fn (g &Generator) copies_array_field_scalar(target string, args []flat.NodeId, index int, state State) bool {
@@ -801,13 +842,7 @@ fn (g &Generator) copies_array_field_scalar(target string, args []flat.NodeId, i
 	if arg.is_mut { return false }
 	if arg.kind == .index {
 		if arg.value != '' || arg.op != .none || arg.children_count != 2 { return false }
-		// Evaluating a computed index could replace the array.
-		position := g.a.child_node(arg, 1)
-		if position.kind !in [.int_literal, .ident] || position.children_count != 0 { return false }
-		if position.kind == .ident {
-			local := state.bindings[position.value] or { return false }
-			if !local.value.typ.is_integer() { return false }
-		}
+		if !g.is_plain_array_index(g.a.child(arg, 1), state) { return false }
 	} else if arg.value != 'len' || arg.children_count != 1 {
 		return false
 	}
@@ -819,10 +854,7 @@ fn (g &Generator) copies_array_field_scalar(target string, args []flat.NodeId, i
 	parameter := signature.parameters[index]
 	if parameter.is_mut { return false }
 	field := g.a.child(arg, 0)
-	path := g.field_key(field) or { return false }
-	root := g.cache_root(field) or { return false }
-	binding := state.bindings[root] or { return false }
-	if !binding.array_lengths.any(it.name == path) { return false }
+	if !g.tracks_array_field(field, state) { return false }
 	mut scalar_type := 'int'
 	if arg.kind == .index {
 		owner := g.opaque_operand(field, state) or { return false }

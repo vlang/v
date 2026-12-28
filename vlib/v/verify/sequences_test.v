@@ -3110,6 +3110,84 @@ fn computed() {
 	}
 }
 
+fn test_mutable_array_field_lengths_after_index_arithmetic() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+fn use_id(n int) int { return n }
+fn last_id() {
+	mut p := Page{ids: [1,2]}
+	_ = use_id(p.ids[p.ids.len - 1])
+	_ = p.ids[0]
+	assert p.ids.len == 2
+	p.ids = []int{}
+}
+struct Book {
+mut:
+	page Page
+}
+fn checked(ids []int, i int) {
+	if i < 0 || i >= ids.len { return }
+	mut b := Book{page: Page{ids: ids}}
+	n := use_id(b.page.ids[(b.page.ids.len - 1) - i])
+	_ = b.page.ids[i]
+	assert b.page.ids.len == ids.len
+	b.page.ids = [n]
+}
+fn empty() {
+	mut p := Page{}
+	_ = use_id(p.ids[p.ids.len - 1])
+	p.ids = [1]
+}
+fn reset(n int, mut p Page) {
+	_ = n
+	p.ids = []int{}
+}
+fn passed() {
+	mut p := Page{ids: [1,2]}
+	reset(p.ids[p.ids.len - 1], mut p)
+	_ = p.ids.last()
+}
+fn divisor(i int) {
+	mut p := Page{ids: [1]}
+	_ = use_id(p.ids[0 / i])
+	_ = p.ids[0]
+	p.ids = []int{}
+}
+fn clear(mut p Page) []int {
+	p.ids = []int{}
+	return []int{}
+}
+fn hidden() {
+	mut p := Page{ids: [1]}
+	_ = use_id(p.ids[0 * clear(mut p).len])
+	_ = p.ids.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('index_arithmetic.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 2
+		assert program.obligations.any(it.function_name == 'last_id'
+			&& it.description == 'element index is in bounds: p.ids[p.ids.len - 1]')
+		assert program.obligations.any(it.function_name == 'checked'
+			&& it.description == 'element index is in bounds: b.page.ids[i]')
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['divisor division divisor is nonzero', 'empty element index is in bounds',
+			'hidden array is not empty', 'hidden value does not depend on the evaluation order',
+			'passed array is not empty'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
