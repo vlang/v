@@ -10,9 +10,7 @@ fn testsuite_end() {
 	os.rmdir_all(paren_type_root) or {}
 }
 
-const paren_type_source = "import os
-
-fn give_option() ?([]u64) {
+const paren_type_source = "fn give_option() ?([]u64) {
 	return [u64(1), 2]
 }
 
@@ -29,7 +27,7 @@ fn give_multi() (int, string) {
 }
 
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 		'option_array' {
 			xs := give_option() or { return }
 			println(int_str(xs.len))
