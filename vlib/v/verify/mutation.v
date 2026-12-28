@@ -415,8 +415,8 @@ fn (mut g Generator) settle_target(id flat.NodeId, goals OperandGoals, indexed s
 	if split && !changed { state.path = g.path_and(indexed, state.path) }
 }
 
-// settle_index returns the index of `a[x] = f(mut x)`, which C can read on either side
-// of the call: any index then, whose goals hold for both.
+// For stores without a known evaluation order, check both possible
+// index values when the right side changes an operand of the index.
 fn (mut g Generator) settle_index(element flat.NodeId, index string, goals OperandGoals, effects OrderEffects, length string, mut state State) !string {
 	id := g.a.child(g.a.node(element), 1)
 	if (effects.changed.len == 0 && !effects.memory) || !g.reads_changed(id, effects, state) {
@@ -651,23 +651,31 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 	}
 	mut array := g.mutable_array(owner, state)!
 	before := state.path
-	begin := g.order_mark(g.can_change(g.a.child(node, 1)), state)
+	rhs_id := g.a.child(node, 1)
+	active := g.can_change(rhs_id)
+	split := g.can_change(g.a.child(lhs, 1))
+	// The C backend saves the index of a dynamic array before a direct
+	// call on the right. Fixed arrays can evaluate the call first.
+	saved_index := active && !split && node.op == .assign && array.fixed_length < 0
+		&& array.alias_name == '' && array.element_type != .opaque
+		&& g.simple_array_call(g.a.node(rhs_id), state) != none
+		&& !g.array_overrides_method('[]=')
+	begin := g.order_mark(active && !saved_index, state)
 	mut index := g.checked_index(lhs, array, mut state)!
 	indexed := state.path
-	split := g.can_change(g.a.child(lhs, 1))
-	// The right side can also run before the index.
+	// The right side can also run before a call in the index.
 	if split { state.path = before }
 	// A call in the index can write elements.
 	array = g.mutable_array(owner, state)!
-	rhs_id := g.a.child(node, 1)
-	active := g.can_change(rhs_id)
 	mark := g.order_mark(active, state)
 	rhs := g.expression(rhs_id, mut state)!
 	if split { state.path = g.path_and(indexed, state.path) }
 	if active {
 		effects := g.effects_since(mark, state)
-		index = g.settle_index(g.a.child(node, 0), index, OperandGoals{begin, begin, mark}, effects, array.length, mut
-			state)!
+		if !saved_index {
+			index = g.settle_index(g.a.child(node, 0), index, OperandGoals{begin, begin, mark}, effects, array.length, mut
+				state)!
+		}
 		if effects.changed[owner.value] {
 			// `a[i] += f(mut a)` can read the element on either side of the call.
 			if node.op != .assign { g.check_order(g.a.child(lhs, 0), effects, state)! }

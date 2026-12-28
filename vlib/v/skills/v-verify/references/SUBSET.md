@@ -1095,7 +1095,32 @@ fn main() {
 }
 ```
 
-The destination index is saved before the call. Here the original
+A local dynamic array also uses the index saved before a direct call.
+Here `advance` changes the cursor, but the write still targets index
+zero and leaves the second element unchanged.
+
+```v compile
+module main
+
+struct Cursor {
+mut:
+	pos int
+}
+
+fn advance(mut c Cursor) int {
+	c.pos = 100
+	return 1
+}
+
+fn main() {
+	mut c := Cursor{ pos: 0 }
+	mut a := [5, 6, 7]
+	a[c.pos] = advance(mut c)
+	assert a[1] == 6
+}
+```
+
+An array field's destination index is saved before the call. Here the original
 length of `src.ids` selects index one even though the call clears
 `src.ids`.
 
