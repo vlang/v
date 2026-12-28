@@ -16,6 +16,10 @@ pub mut:
 	path        string
 	headers     [max_headers]Header
 	num_headers int
+	// max_headers is the largest number of headers parse_request accepts;
+	// picoev sets it from Config.max_headers. The parser clamps it to the
+	// size of the headers array.
+	max_headers int = 100
 	body        string
 }
 

@@ -187,7 +187,14 @@ fn (mut r Request) parse_headers(buf_start &u8, buf_end &u8, mut pret Pret) &u8 
 
 	mut i := 0
 
-	for i = r.num_headers; i < max_headers; i++ {
+	// never run past the headers array, however large r.max_headers is
+	mut limit := if r.max_headers > max_headers || r.max_headers < 0 {
+		max_headers
+	} else {
+		r.max_headers
+	}
+
+	for i = r.num_headers; i < limit; i++ {
 		// CHECK_EOF
 		if buf == buf_end {
 			pret.ret = -2
@@ -282,7 +289,7 @@ fn (mut r Request) parse_headers(buf_start &u8, buf_end &u8, mut pret Pret) &u8 
 		}
 	}
 
-	if i == max_headers {
+	if i == limit {
 		// too many headers
 		eprintln('Too many headers!')
 		pret.ret = -1
