@@ -71,6 +71,8 @@ const last_event_id_header = 'Last-Event-ID'
 const default_protocol_version = '2025-03-26'
 const process_poll_interval = 5 * time.millisecond
 const stderr_tail_bytes = 4096
+// POSIX guarantees at least 512 bytes of pipe capacity.
+const short_write_limit = 512
 const default_client_name = 'v.mcp'
 const default_client_version = 'dev'
 // stdio_shutdown_grace is how long `close` waits for a stdio server to exit
@@ -1628,6 +1630,10 @@ fn (mut c Client) wait_for_response(expected_id string) !Response {
 			error:  envelope.error
 		}
 		if response.id == expected_id {
+			// A matching response confirms the server consumed our request.
+			if mut c.transport is ProcessTransport {
+				c.transport.sent_bytes = 0
+			}
 			return response
 		}
 		if response.id in c.timed_out {
@@ -2071,6 +2077,7 @@ mut:
 	process     &os.Process
 	framer      StdioFramer
 	stderr_tail string
+	sent_bytes  int
 	// deadline is the time.sys_mono_now() value after which `receive` gives up
 	// waiting for the current request; 0 means no deadline.
 	deadline u64
@@ -2091,7 +2098,39 @@ fn new_process_transport(command string, args []string, max_frame_bytes int) !Pr
 }
 
 fn (mut transport ProcessTransport) send(message string) ! {
-	transport.process.stdin_write(encode_stdio_message(message))
+	frame := encode_stdio_message(message)
+	// A short request fits in an empty pipe. Count consecutive sends too,
+	// since notifications can accumulate before the next response.
+	if frame.len <= short_write_limit - transport.sent_bytes {
+		transport.sent_bytes += frame.len
+		transport.process.stdin_write(frame)
+		return
+	}
+	transport.sent_bytes = short_write_limit
+	// The server may be logging before it reads this frame. Use a separate
+	// view that borrows the stdin handle. Only the transport closes pipes,
+	// and the writer finishes before send returns.
+	mut writer := &os.Process{
+		...transport.process
+	}
+	done := chan bool{cap: 1}
+	worker := spawn write_stdio_frame(mut writer, frame, done)
+	for {
+		wait := if transport.drain_stderr() { time.Duration(0) } else { process_poll_interval }
+		select {
+			_ := <-done {
+				worker.wait()
+				return
+			}
+			wait {
+			}
+		}
+	}
+}
+
+fn write_stdio_frame(mut writer os.Process, frame string, done chan bool) {
+	writer.stdin_write(frame)
+	done <- true
 }
 
 // Read one available block per iteration so a busy stderr cannot starve

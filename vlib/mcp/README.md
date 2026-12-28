@@ -552,9 +552,11 @@ does a 401 or 403 whatever its body, `listen` included: the error holds the
 `rpc_error`. OAuth is not implemented, so pass credentials through
 `ClientConfig.headers`.
 
-The stdio client drains server logs from stderr while it waits for responses and
-during shutdown. If the server exits before sending a complete message, the error
-includes up to the last 4 KiB of stderr.
+The stdio client drains server logs from stderr during large writes, while
+waiting for responses, and during shutdown. If the server exits before sending a
+complete message, the error includes up to the last 4 KiB of stderr.
+The response deadline does not interrupt a blocking write to a server that never
+reads its input.
 
 `client.close()` on a stdio client closes the server's input first and waits up
 to 1 s for it to exit, then sends SIGTERM, and SIGKILL after another second.

@@ -17,6 +17,22 @@ fn testsuite_begin() {
 	match os.args[2] {
 		'server' { serve_stdio_listen_probe() or { panic(err) } }
 		'client' { run_stdio_listen_probe() or { panic(err) } }
+		'noisy-before-read' {
+			logged := chan bool{cap: 1}
+			spawn write_probe_log(logged)
+			// Release a blocked parent write even if stderr is never drained.
+			mut ready := false
+			select {
+				_ := <-logged {
+					ready = true
+				}
+				3 * time.second {
+				}
+			}
+			request := os.get_raw_line()
+			println(if ready { request.trim_space().len.str() } else { 'stderr blocked' })
+			flush_stdout()
+		}
 		'noisy' {
 			eprintln('start-of-log' + 'x'.repeat(2 * 1024 * 1024) + 'end-of-log')
 			println(graceful_exit_probe_ready)
@@ -30,6 +46,11 @@ fn testsuite_begin() {
 		else { panic('expected server or client mode') }
 	}
 	exit(0)
+}
+
+fn write_probe_log(logged chan bool) {
+	eprintln('x'.repeat(2 * 1024 * 1024) + 'end-of-log')
+	logged <- true
 }
 
 // graceful_exit_probe_ready is the message of a probe that has started.
@@ -1156,6 +1177,15 @@ fn test_stdio_handler_drains_the_queue_when_a_write_fails() {
 		return
 	}
 	assert false, 'a failed write must end the stdio handler'
+}
+
+fn test_process_transport_drains_stderr_while_sending_a_large_frame() ! {
+	mut transport := new_process_transport(os.executable(), [stdio_listen_probe, 'noisy-before-read'], 0)!
+	defer { transport.close() }
+	transport.deadline = time.sys_mono_now() + u64(8 * time.second)
+	message := 'x'.repeat(2 * 1024 * 1024)
+	transport.send(message)!
+	assert transport.receive()! == message.len.str()
 }
 
 fn test_process_transport_drains_stderr_and_keeps_recent_diagnostics() ! {
