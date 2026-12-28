@@ -71,6 +71,7 @@ const diagnostic_v_src = os.join_path(diagnostic_v_dir, 'v.v')
 const wasm_compiler_dir = os.join_path(os.vtmp_dir(), 'v_wasm_compiler_${tempname.unique_token()}')
 
 fn testsuite_end() {
+	os.rmdir_all(match_tail_dir) or {}
 	os.rmdir_all(wasm_compiler_dir) or {}
 }
 
@@ -171,35 +172,24 @@ fn test_wasm_unsupported_map_helpers_report_errors() {
 	}
 }
 
-// Three things a match branch and a rune literal have to be read correctly for.
-//
-// A rune names its code point in hex, in 16- or 32-bit unicode, or in octal. The
-// duplicate-case check read only the letter after the backslash, so a line separator
-// and a form feed written as unicode escapes both came out as the letter `u`, and a
-// match over them was rejected as handling the same case twice.
-//
-// A match returned as several values can hand the whole tuple over in one branch --
-// a call that returns it -- and list the parts in another. Only the listing form was
-// recognised, so the mixture was reported as returning the type of the last element.
+const match_tail_dir = os.join_path(os.vtmp_dir(), 'v_match_tail_${tempname.unique_token()}')
 
-fn match_tail_build_and_run(root string, source string) os.Result {
-	main_v := os.join_path(root, 'main.v')
-	os.write_file(main_v, source) or { panic(err) }
-	exe := os.join_path(root, 'prog')
-	compile := os.exec([@VEXE, '-nocache', main_v, '-b', 'c', '-o', exe])
-	if compile.exit_code != 0 {
-		return compile
+// Compile on first use so either match test can run on its own.
+fn run_match_tail_case(name string) os.Result {
+	exe := os.join_path(match_tail_dir, 'prog' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(exe) {
+		os.mkdir_all(match_tail_dir) or { panic(err) }
+		main_v := os.join_path(match_tail_dir, 'main.v')
+		os.write_file(main_v, match_tail_source) or { panic(err) }
+		compile := os.exec([@VEXE, '-nocache', main_v, '-b', 'c', '-o', exe])
+		if compile.exit_code != 0 {
+			return compile
+		}
 	}
-	return os.exec([exe])
+	return os.exec([exe, name])
 }
 
-fn test_runes_spelled_as_escapes_are_distinct_match_cases() {
-	root := os.join_path(os.vtmp_dir(), 'v_rune_escape_cases_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	res := match_tail_build_and_run(root, r'const soft_break = `\u2028`
+const match_tail_source = r'const soft_break = `\u2028`
 const page_break = `\u000c`
 const column_break = `\u000b`
 const wide = `\U0001F600`
@@ -217,7 +207,7 @@ fn classify(ch rune) string {
 	}
 }
 
-fn main() {
+fn runes() {
 	println(classify(`\t`))
 	println(classify(soft_break))
 	println(classify(page_break))
@@ -229,19 +219,8 @@ fn main() {
 	println(int(octal))
 	println(int(`\e`))
 }
-')
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space().split('\n').map(it.trim_space()) == ['tab', 'br', 'page', 'column',
-		'wide', 'octal', '8232', '128512', '65', '27'], res.output
-}
 
-fn test_a_match_returning_a_tuple_may_mix_a_call_with_a_listed_pair() {
-	root := os.join_path(os.vtmp_dir(), 'v_tuple_match_tail_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	res := match_tail_build_and_run(root, 'fn stepped(a int, b f64) (int, f64) {
+fn stepped(a int, b f64) (int, f64) {
 	return a + 1, b + 1.0
 }
 
@@ -252,7 +231,7 @@ fn pick(kind int, a int, b f64) (int, f64) {
 	}
 }
 
-fn main() {
+fn tuples() {
 	x, y := pick(1, 3, 4.0)
 	println(x)
 	println(y)
@@ -260,7 +239,32 @@ fn main() {
 	println(p)
 	println(q)
 }
-')
+
+fn main() {
+	match arguments()[1] {
+		"runes" { runes() }
+		"tuples" { tuples() }
+		else { panic("unknown match case") }
+	}
+}
+'
+
+// A rune names its code point in hex, in 16- or 32-bit unicode, or in octal. The
+// duplicate-case check read only the letter after the backslash, so a line separator
+// and a form feed written as unicode escapes both came out as the letter `u`, and a
+// match over them was rejected as handling the same case twice.
+fn test_runes_spelled_as_escapes_are_distinct_match_cases() {
+	res := run_match_tail_case('runes')
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space().split('\n').map(it.trim_space()) == ['tab', 'br', 'page', 'column',
+		'wide', 'octal', '8232', '128512', '65', '27'], res.output
+}
+
+// A match returned as several values can hand the whole tuple over in one branch --
+// a call that returns it -- and list the parts in another. Only the listing form was
+// recognised, so the mixture was reported as returning the type of the last element.
+fn test_a_match_returning_a_tuple_may_mix_a_call_with_a_listed_pair() {
+	res := run_match_tail_case('tuples')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space().split('\n').map(it.trim_space()) == ['4', '5.0', '3', '4.0'], res.output
 }
