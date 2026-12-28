@@ -1936,6 +1936,11 @@ A guard on `source.ids.len` can then prove that `p.ids.first()` is safe.
 This also works for nested fields such as `book.page.ids`. Replacing the
 source field later leaves the copy's length unchanged.
 
+A checked slice such as `...ids[lo..hi]` contributes `hi - lo` elements.
+For example, with `0 <= start && start < ids.len`, the field in
+`p := Page{ids: [...ids[start..]]}` has a first element. The verifier
+checks the slice bounds even when another spread has an unknown length.
+
 An explicit field initializer replaces the default, even if it is empty.
 A default such as `items []Item = [Item{1}, Item{2}]` can leave another
 field's length known. If `Item` has only an integer field and `ids` is a

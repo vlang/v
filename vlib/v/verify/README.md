@@ -161,8 +161,9 @@ In local struct literals, spreads of local arrays, parameters and dynamic
 array fields preserve their lengths at the time of the copy. For example,
 `[...source.ids]` uses the same length as a guard on `source.ids.len`.
 Counterexamples report the nonnegative field length used in the proof.
-The verifier can add the lengths of several spreads
-when the operands are stable and the sum fits in an `int`. An immutable
+A checked slice contributes its length, including when the bounds are
+variables. The verifier can add the lengths of several spreads when the
+operands are stable and the sum fits in an `int`. An immutable
 record whose address stays local keeps the same array lengths after an
 `if` when both branches preserve them.
 Separate calls have independent snapshots.
