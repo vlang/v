@@ -263,6 +263,28 @@ fn test_reset_clears_state_but_keeps_table() {
 	assert q.include_paths.len == 0
 }
 
+struct QbSmallNumbers {
+	id       int @[primary]
+	small    i16
+	quantity u8
+	amount   f32
+}
+
+fn test_sum_widens_small_fields_only_for_the_aggregate() ! {
+	mut conn := &QbFakeConn{}
+	q := new_query[QbSmallNumbers](conn)
+	for field in ['small', 'quantity'] {
+		cfg := q.build_aggregate_config(.sum, field)!
+		assert cfg.types == [type_idx['i64']]
+	}
+	total := q.build_aggregate_config(.sum, 'amount')!
+	assert total.types == [type_idx['f64']]
+	minimum := q.build_aggregate_config(.min, 'small')!
+	assert minimum.types == [type_idx['i16']]
+	maximum := q.build_aggregate_config(.max, 'quantity')!
+	assert maximum.types == [type_idx['u8']]
+}
+
 fn test_aggregate_config_and_aggregate_values() {
 	mut conn := &QbFakeConn{}
 	q := new_query[QbParent](conn)

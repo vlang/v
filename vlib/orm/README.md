@@ -779,6 +779,9 @@ For a full-record update without spelling out each `set(...)` clause, use `orm.s
 
 9. Query aggregate values​​:
 
+For `sum`, the query builder requests `i64` results for `i8`, `i16`, `u8`, `u16` and `u32` fields.
+It requests `f64` for `f32` fields. Minimum and maximum values retain the field type.
+
 ```v ignore
 	total_age := qb.sum('age')!
 	average_score := qb.avg('score')!
