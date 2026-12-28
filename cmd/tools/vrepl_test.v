@@ -84,3 +84,14 @@ fn test_input_after_nested_block_comment() {
 	output := repl_shell("println(/* outer /* inner */ os.input('unused') */ os.input('actual'))\nanswer")
 	assert output.trim_space() == 'answer', output
 }
+
+fn test_repl_preserves_braces_in_double_quotes() {
+	output := repl_shell('println("{a}")\nprintln("{")\nprintln("done")')
+	assert output.trim_space().split_into_lines() == ['{a}', '{', 'done'], output
+}
+
+fn test_repl_methods_do_not_register_empty_function_names() {
+	output := repl_shell('struct Point {}\nfn (p Point) hi() int { return 42 }\ndebug_repl\n1 + 1')
+	assert output.contains('functions_name: []'), output
+	assert output.trim_space().ends_with('2'), output
+}
