@@ -2,6 +2,7 @@ module main
 
 import os
 import v.cmdexec
+import v.tempname
 
 fn test_arm64_linux_constants_and_c_helpers() ! {
 	$if linux && arm64 {
@@ -337,10 +338,7 @@ fn test_a_program_that_imports_v_workers_declares_the_functions_of_its_thread_he
 // Channels and `select` go through vlib/sync on arm64, as they do through C. The
 // program also passes a local function value to a C callback parameter.
 
-const channels_program = "import time
-
-fn C.alarm(u32) u32
-fn C.qsort(voidptr, uint, uint, voidptr)
+const channels_source = "fn C.qsort(voidptr, uint, uint, voidptr)
 
 struct Job {
 	value int
@@ -433,16 +431,16 @@ fn test_payloads() {
 	assert destination == first
 }
 
-fn main() {
+fn check_channels() {
 	C.alarm(20)
 	test_payloads()
 	mut q := &Queue{
 		jobs: chan Job{cap: 8}
 	}
 	done := chan int{cap: 8}
-	mut workers := []thread{}
+	mut threads := []thread{}
 	for _ in 0 .. 3 {
-		workers << spawn work(q, done)
+		threads << spawn work(q, done)
 	}
 	for i in 1 .. 7 {
 		q.jobs <- Job{
@@ -458,7 +456,7 @@ fn main() {
 			stop: true
 		}
 	}
-	workers.wait()
+	threads.wait()
 	println('sum \${sum}')
 
 	rendezvous := chan int{}
@@ -600,26 +598,7 @@ fn main() {
 }
 
 fn test_channels_and_select_work_on_arm64() {
-	$if macos && arm64 {
-		root := os.join_path(os.vtmp_dir(), 'arm64_channels_${os.getpid()}')
-		os.rmdir_all(root) or {}
-		os.mkdir_all(root) or { panic(err) }
-		defer {
-			os.rmdir_all(root) or {}
-		}
-		source := os.join_path(root, 'main.v')
-		os.write_file(source, channels_program) or { panic(err) }
-		for index, flags in [['-b', 'arm64'], ['-prod', '-b', 'arm64']] {
-			output := os.join_path(root, 'main_${index}')
-			mut build := flags.clone()
-			build << ['-w', '-nocache', '-o', output, source]
-			compiled := cmdexec.run(@VEXE, build)
-			assert compiled.exit_code == 0, compiled.output
-			run := cmdexec.run(output, []string{})
-			assert run.exit_code == 0, run.output
-			assert run.output.trim_space() == channels_output
-		}
-	}
+	check_arm64_channel_atomic_case('channels', channels_output)
 }
 
 // Programs built with `-b arm64` must get real atomic operations: the counters
@@ -627,10 +606,7 @@ fn test_channels_and_select_work_on_arm64() {
 // is a load and a store. They run with and without the optimizer, which must keep
 // these operations and must not move memory accesses across them.
 
-const atomics_program = "import sync.stdatomic as _
-
-fn C.alarm(u32) u32
-fn C.v_prealloc_atomic_load_i32(voidptr) int
+const atomics_source = "fn C.v_prealloc_atomic_load_i32(voidptr) int
 fn C.v_prealloc_atomic_add_i32(voidptr, int) int
 fn C.v_prealloc_atomic_store_i32(voidptr, int) int
 fn C.v_prealloc_atomic_cas_i32(voidptr, int, int) int
@@ -681,7 +657,7 @@ fn wait_for_gate(mut s Shared) {
 	C.atomic_store_u32(&s.seen, 1)
 }
 
-fn main() {
+fn check_atomics() {
 	C.alarm(30)
 	mut s := &Shared{}
 	mut counters := []thread{}
@@ -745,24 +721,48 @@ store 2 cas 1 0
 ints 4 77'
 
 fn test_atomic_operations_are_atomic_on_arm64() {
+	check_arm64_channel_atomic_case('atomics', atomics_output)
+}
+
+const channel_atomic_program = "import time
+import sync.stdatomic as _
+
+fn C.alarm(u32) u32
+
+${channels_source}
+${atomics_source}
+fn main() {
+	match arguments()[1] {
+		'channels' { check_channels() }
+		'atomics' { check_atomics() }
+		else { panic('unknown case') }
+	}
+}
+"
+
+const channel_atomic_root = os.join_path(os.vtmp_dir(), 'arm64_channel_atomic_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(channel_atomic_root) or {}
+}
+
+// Share one build per mode. Each case runs with its own threads and alarm.
+fn check_arm64_channel_atomic_case(name string, expected string) {
 	$if macos && arm64 {
-		root := os.join_path(os.vtmp_dir(), 'arm64_atomics_${os.getpid()}')
-		os.rmdir_all(root) or {}
-		os.mkdir_all(root) or { panic(err) }
-		defer {
-			os.rmdir_all(root) or {}
+		source := os.join_path(channel_atomic_root, 'main.v')
+		if !os.is_file(source) {
+			os.mkdir(channel_atomic_root) or { panic(err) }
+			os.write_file(source, channel_atomic_program) or { panic(err) }
 		}
-		source := os.join_path(root, 'main.v')
-		os.write_file(source, atomics_program) or { panic(err) }
 		for index, flags in [['-b', 'arm64'], ['-prod', '-b', 'arm64']] {
-			output := os.join_path(root, 'main_${index}')
-			mut build := flags.clone()
-			build << ['-w', '-nocache', '-o', output, source]
-			compiled := cmdexec.run(@VEXE, build)
-			assert compiled.exit_code == 0, compiled.output
-			run := cmdexec.run(output, []string{})
-			assert run.exit_code == 0, run.output
-			assert run.output.trim_space() == atomics_output
+			output := os.join_path(channel_atomic_root, 'main_${index}')
+			if !os.is_file(output) {
+				compiled := cmdexec.run(@VEXE, [...flags, '-w', '-nocache', '-o', output, source])
+				assert compiled.exit_code == 0, compiled.output
+			}
+			run := cmdexec.run(output, [name])
+			assert run.exit_code == 0, '${name} ${flags}: ${run.output}'
+			assert run.output.trim_space() == expected, '${name} ${flags}: ${run.output}'
 		}
 	}
 }
