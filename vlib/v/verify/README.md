@@ -163,8 +163,10 @@ array fields preserve their lengths at the time of the copy. For example,
 Counterexamples report the nonnegative field length used in the proof.
 A checked slice contributes its length, including when the bounds are
 variables. The verifier can add the lengths of several spreads when the
-operands are stable and the sum fits in an `int`. An immutable
-record whose address stays local keeps the same array lengths after an
+operands are stable and the sum fits in an `int`. Parentheses around a
+spread operand do not count toward the nesting limit. If a nested list
+exceeds the limit, only the lower bound is retained.
+An immutable record whose address stays local keeps the same array lengths after an
 `if` when both branches preserve them.
 Separate calls have independent snapshots.
 An override on another array element type or on an alias of the array
