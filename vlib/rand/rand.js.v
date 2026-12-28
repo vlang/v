@@ -1,12 +1,8 @@
 module rand
 
-import rand.wyrand
-
-// init initializes the default RNG.
-fn init() {
-	// Avoid passing an implicit config object with missing fields in JavaScript.
-	default_rng = &PRNG(&wyrand.WyRandRNG{})
-}
+// The JS backend cannot initialize the global PRNG interface yet (#38166).
+// Avoid creating an undeclared global on import. ULIDs use Web Crypto directly.
+fn init() {}
 
 fn internal_fill_buffer_from_set(mut _ PRNG, _ string, mut _ []u8) {
 	panic('todo')
