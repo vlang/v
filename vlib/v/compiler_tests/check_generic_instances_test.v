@@ -2,6 +2,7 @@ module main
 
 import arrays
 import os
+import sync
 
 // A generic function is checked with its type parameters left open, where
 // `x.name` cannot be judged. A check also has to check each concrete instance,
@@ -382,27 +383,54 @@ fn test_valid_generic_struct_methods_stay_valid() {
 // does not fall through: no `return` is missing. The builtin `panic`/`exit`
 // and an infinite loop terminate the same way.
 fn test_generic_noreturn_terminated_functions_stay_valid() {
-	source := "@[noreturn]\nfn die() { panic('expected') }\n\nfn fail[T]() T { die() }\n\nstruct NBox[T] {\n\tv T\n}\n\nfn (b NBox[T]) fail() T { die() }\n\nfn panic_fail[T]() T { panic('boom') }\n\nfn exit_fail[T]() T { exit(1) }\n\nfn loop_fail[T]() T { for {} }\n\nfn main() {\n\tif false { _ = fail[int]() }\n\tif false { _ = NBox[int]{}.fail() }\n\tif false { _ = panic_fail[int]() }\n\tif false { _ = exit_fail[int]() }\n\tif false { _ = loop_fail[int]() }\n\tprintln('ok')\n}\n"
-	check := spawn check_program('noreturn_valid_check', source)
-	build := build_program_with_env('noreturn_valid_build', source, [])
-	for res in [check.wait(), build] {
-		assert res.exit_code == 0, res.output
-		assert error_lines(res.output) == [], res.output
-	}
+	assert_valid_instances('noreturn')
 }
+
+const noreturn_program = "@[noreturn]
+fn die() { panic('expected') }
+
+fn fail[T]() T { die() }
+
+struct NBox[T] {
+	v T
+}
+
+fn (b NBox[T]) fail() T { die() }
+
+fn panic_fail[T]() T { panic('boom') }
+
+fn exit_fail[T]() T { exit(1) }
+
+fn loop_fail[T]() T { for {} }
+
+fn main() {
+	if false { _ = fail[int]() }
+	if false { _ = NBox[int]{}.fail() }
+	if false { _ = panic_fail[int]() }
+	if false { _ = exit_fail[int]() }
+	if false { _ = loop_fail[int]() }
+	println('ok')
+}
+"
 
 // Calling a capturing closure through another local bound to it passes no
 // arguments either: the clone counts the captures as parameters for the alias
 // as it does for the original.
 fn test_generic_closure_alias_calls_stay_valid() {
-	source := 'fn apply[T](value T) {\n\tread := fn [value] [T]() { println(value) }\n\talias := read\n\talias()\n\tread()\n}\n\nfn main() {\n\tapply(3)\n}\n'
-	check := spawn check_program('closure_alias_check', source)
-	build := build_program_with_env('closure_alias_build', source, [])
-	for res in [check.wait(), build] {
-		assert res.exit_code == 0, res.output
-		assert error_lines(res.output) == [], res.output
-	}
+	assert_valid_instances('closure_alias')
 }
+
+const closure_alias_program = 'fn apply[T](value T) {
+	read := fn [value] [T]() { println(value) }
+	alias := read
+	alias()
+	read()
+}
+
+fn main() {
+	apply(3)
+}
+'
 
 const box_with_label = 'struct Box[T] {
 	v T
@@ -1735,23 +1763,66 @@ fn write_concrete_instance_fixtures(dir string, sources map[string]string, main_
 	os.write_file(os.join_path(dir, 'main.v'), generic_prelude + main_body) or { panic(err) }
 }
 
-fn test_instances_accept_valid_concrete_types() {
+fn valid_instance_programs() map[string]string {
+	return {
+		'main':          valid_return_program
+		'members':       valid_member_program
+		'operators':     valid_operator_program
+		'arguments':     valid_argument_program
+		'layouts':       valid_layout_program()
+		'noreturn':      noreturn_program
+		'closure_alias': closure_alias_program
+	}
+}
+
+fn check_valid_instances(programs map[string]string) []os.Result {
 	dir := os.join_path(os.vtmp_dir(), 'v_concrete_instance_success_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	// The callback assertions propagate Results from main.
-	write_concrete_instance_fixtures(dir, {
-		'members':   valid_member_program
-		'operators': valid_operator_program
-		'arguments': valid_argument_program
-		'layouts':   valid_layout_program()
-	}, valid_return_program)
+	main_source := programs['main'] or { 'fn main() {\n}\n' }
+	mut sources := programs.clone()
+	sources.delete('main')
+	write_concrete_instance_fixtures(dir, sources, main_source)
 	check := spawn os.exec([@VEXE, '-nocolor', '-check', dir])
 	build := os.exec([@VEXE, '-nocolor', '-o', os.join_path(dir, 'main'), dir])
-	for res in [check.wait(), build] {
+	return [check.wait(), build]
+}
+
+const valid_instance_results = sync.new_lazy_lock[[]os.Result](fn () []os.Result {
+	return check_valid_instances(valid_instance_programs())
+})
+
+fn assert_valid_instances(names ...string) {
+	mut checks := valid_instance_results
+	mut single := []os.Result{}
+	for i, result in checks.get() {
+		mut res := result
+		// Retry only when diagnostics in other fixtures could have stopped this check.
+		if result.exit_code == 1 {
+			mut programs := valid_instance_programs()
+			mut other_files := []string{}
+			for name in programs.keys() {
+				if name !in names {
+					other_files << name + '.v'
+					programs.delete(name)
+				}
+			}
+			errors := error_lines(result.output)
+			if other_files.len > 0 && errors.len > 0 && error_lines(result.output, ...other_files) == errors {
+				if single.len == 0 {
+					single = check_valid_instances(programs)
+				}
+				res = single[i]
+			}
+		}
 		assert res.exit_code == 0, res.output
 		assert error_lines(res.output) == [], res.output
 	}
+}
+
+fn test_instances_accept_valid_concrete_types() {
+	assert_valid_instances('main', 'members', 'operators', 'arguments', 'layouts')
 }
 
 fn run_concrete_instance_rejections(check bool) os.Result {
