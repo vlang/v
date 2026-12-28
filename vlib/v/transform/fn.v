@@ -16241,7 +16241,10 @@ fn (t &Transformer) raw_selector_field_type(id NodeId) ?u32 {
 		}
 		cur_module := if t.cur_module.len > 0 { t.cur_module } else { 'main' }
 		if owner_module != source_type_id(cur_module)
-			|| source_type_syntax(t.trim_pointer_type(canonical_id)).unqualified() == source_type_syntax(t.trim_pointer_type(raw_type_id)).unqualified() {
+			|| (canonical_id != raw_type_id
+				&& !source_type_name(raw_type_id).contains('shared ')
+				&& !source_type_name(raw_type_id).contains('atomic ')
+				&& source_type_syntax(t.trim_pointer_type(canonical_id)).unqualified() == source_type_syntax(t.trim_pointer_type(raw_type_id)).unqualified()) {
 			return canonical_id
 		}
 	}
