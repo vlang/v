@@ -1,7 +1,6 @@
 module h2
 
 import os
-import time
 
 @[heap]
 struct H2State {
@@ -28,7 +27,7 @@ pub fn connect(path string) !H2Connection {
 		return error('h2: H2_JAR environment variable must point to the h2 jar')
 	}
 	url := if path == '' || path == ':memory:' {
-		'jdbc:h2:mem:v_${os.getpid()}_${time.now().unix_milli()};DB_CLOSE_DELAY=-1'
+		'jdbc:h2:mem:'
 	} else {
 		'jdbc:h2:${path}'
 	}
