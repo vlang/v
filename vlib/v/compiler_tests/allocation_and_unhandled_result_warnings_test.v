@@ -1,5 +1,4 @@
 import arrays.parallel
-import json2
 import math
 import os
 import runtime
@@ -737,14 +736,6 @@ struct CaseResult {
 	at      []string
 }
 
-struct ResultDiagnostic {
-	file     string
-	line     int
-	col      int
-	severity string
-	message  string
-}
-
 const cases = [
 	// the call as a statement: its error is dropped
 	Case{'stmt', '«fails()»', '', .warning},
@@ -841,14 +832,17 @@ fn build_program(dir string, env map[string]string, flags ...string) os.Result {
 		'-o', os.join_path(dir, 'prog'), os.join_path(dir, 'main.v')], '', env)
 }
 
-// diagnostics_at returns the diagnostics reported on `line` of main.v.
-fn diagnostics_at(output string, line int) []string {
-	mut found := []string{}
-	for l in output.split_into_lines() {
-		parts := l.split_nth(':', 4)
-		if parts.len == 4 && parts[0].ends_with('main.v') && parts[1].int() == line {
-			found << '${parts[2]}:${parts[3].trim_space()}'
+// Index by filename and line, keeping the column, severity and message for each call.
+fn diagnostics_by_line(output string) map[string][]string {
+	mut found := map[string][]string{}
+	for line in output.split_into_lines() {
+		location, message := line.split_once(': ') or { continue }
+		if !location.contains('.v:') {
+			continue
 		}
+		key := os.file_name(location.all_before_last(':'))
+		column := location.all_after_last(':')
+		found[key] << '${column}:${message}'
 	}
 	return found
 }
@@ -859,7 +853,6 @@ fn build_case_batch(name string, batch []Case, compiler_env map[string]string, e
 	calls := modules.map('\t${it}.exercise()').join('\n')
 	dir := write_program(name, 'module main\n\n${imports}\n\nfn main() {\n${calls}\n}\n')
 	defer { os.rmdir_all(dir) or {} }
-	mut line_by_file := map[string]int{}
 	for i, c in batch {
 		module_name := modules[i]
 		module_dir := os.join_path(dir, module_name)
@@ -869,25 +862,15 @@ fn build_case_batch(name string, batch []Case, compiler_env map[string]string, e
 		source := program(c).replace_once('module main\n', 'module ${module_name}\n').replace_once('\nfn main()',
 			'\npub fn exercise()')
 		os.write_file(os.join_path(module_dir, filename), source) or { panic(err) }
-		line, _ := call_position(c)
-		line_by_file[filename] = line
 	}
-	result := build_program(dir, compiler_env, '-json-errors')
+	// A batch can exceed the default diagnostic limit.
+	result := build_program(dir, compiler_env, '-message-limit', '1000')
 	assert result.exit_code == expected_exit, result.output
-	mut diagnostics := map[string][]string{}
-	for line in result.output.split_into_lines() {
-		if !line.starts_with('{') {
-			continue
-		}
-		diagnostic := json2.decode[ResultDiagnostic](line) or { panic(err) }
-		filename := os.file_name(diagnostic.file)
-		if filename in line_by_file && diagnostic.line == line_by_file[filename] {
-			diagnostics[filename] << '${diagnostic.col}:${diagnostic.severity}: ${diagnostic.message.all_before('\n')}'
-		}
-	}
+	diagnostics := diagnostics_by_line(result.output)
 	mut results := map[string]CaseResult{}
 	for i, c in batch {
-		results[c.name] = CaseResult{result, diagnostics['${modules[i]}.v']}
+		line, _ := call_position(c)
+		results[c.name] = CaseResult{result, diagnostics['${modules[i]}.v:${line}']}
 	}
 	return results
 }
@@ -905,7 +888,7 @@ fn build_case_matrix(compiler_env map[string]string, workers int) []CaseResult {
 		defer { os.rmdir_all(dir) or {} }
 		result := build_program(dir, compiler_env)
 		line, _ := call_position(c)
-		return CaseResult{result, diagnostics_at(result.output, line)}
+		return CaseResult{result, diagnostics_by_line(result.output)['main.v:${line}']}
 	}, workers: workers)
 }
 
