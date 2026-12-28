@@ -1,0 +1,17 @@
+interface Wrapper {
+	Alpha
+}
+
+interface Alpha {
+	Beta
+}
+
+interface Beta {
+	Gamma
+}
+
+interface Gamma {
+	Alpha
+}
+
+fn main() {}

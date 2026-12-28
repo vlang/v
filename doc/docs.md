@@ -5864,6 +5864,7 @@ a scalar, including `char`, `rune`, `int`, `uint`, or an enum.
 Receiver methods are also available through embedded interfaces. A mutable receiver method
 updates the underlying concrete object's mutable fields, including when called through an
 interface pointer or multiple levels of interface embedding.
+An interface cannot embed itself directly or through other interfaces.
 
 > [!NOTE]
 > This feature is NOT a "default implementation" like in C#.

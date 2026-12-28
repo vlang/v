@@ -5939,18 +5939,24 @@ pub fn (mut tc TypeChecker) check_interface_embedding_limits() bool {
 			embedded[tc.interface_metadata_name(embed_id)] = true
 		}
 	}
+	mut cycle_path := map[u32]bool{}
+	mut cycle_stack := []u32{}
+	mut done := map[u32]bool{}
 	for idx in tc.top_level_idx {
 		node := tc.a.nodes[idx]
 		if node.kind != .interface_decl {
 			continue
 		}
 		iface_name_id := tc.interface_metadata_name(node.source_value_id())
-		mut cycle_path := map[u32]bool{}
-		mut cycle_stack := []u32{}
-		if cycle := tc.interface_embedding_cycle_chain(iface_name_id, 0, mut cycle_path, mut cycle_stack) {
-			decl_id, decl_pos := tc.interface_declaration_diagnostic(flat.source_type_name(iface_name_id))
-			origin := flat.source_type_name(cycle[0]).all_after_last('.')
-			message := if cycle.len > 2 {
+		if cycle := tc.interface_embedding_cycle_chain(iface_name_id, mut cycle_path, mut cycle_stack, mut done) {
+			owner := if cycle.len == 0 { iface_name_id } else { cycle[0] }
+			decl_id, decl_pos := tc.interface_declaration_diagnostic(flat.source_type_name(owner))
+			origin := flat.source_type_name(owner).all_after_last('.')
+			message := if cycle.len == 0 {
+				'too many interface embedding levels: 101, for interface `${origin}`'
+			} else if cycle.len > 3 {
+				'cyclic interface embedding: interface `${origin}` indirectly embeds itself'
+			} else if cycle.len == 3 {
 				'cyclic interface embedding: interface `${origin}` embeds `${flat.source_type_name(cycle[1]).all_after_last('.')}`, which embeds it again'
 			} else {
 				'cyclic interface embedding: interface `${origin}` cannot embed itself'
@@ -5975,18 +5981,21 @@ pub fn (mut tc TypeChecker) check_interface_embedding_limits() bool {
 
 // interface_embedding_cycle_chain follows the embedding chain from `iface_name_id`
 // and returns the cycle as a closed name sequence when an interface embeds one
-// that is already on the current path.
-fn (tc &TypeChecker) interface_embedding_cycle_chain(iface_name_id u32, depth int, mut path map[u32]bool, mut stack []u32) ?[]u32 {
-	if depth > 200 {
-		return none
+// that is already on the current path. An empty result signals excessive depth.
+fn (tc &TypeChecker) interface_embedding_cycle_chain(iface_name_id u32, mut path map[u32]bool, mut stack []u32, mut done map[u32]bool) ?[]u32 {
+	if stack.len > 100 {
+		return []u32{}
 	}
 	name_id := tc.interface_metadata_name(iface_name_id)
+	if done[name_id] {
+		return none
+	}
 	if path[name_id] {
 		pos := stack.index(name_id)
 		if pos < 0 {
 			return none
 		}
-		mut cycle := stack[pos..]
+		mut cycle := stack[pos..].clone()
 		cycle << name_id
 		return cycle
 	}
@@ -5997,10 +6006,11 @@ fn (tc &TypeChecker) interface_embedding_cycle_chain(iface_name_id u32, depth in
 		stack.pop()
 	}
 	for embed_source_id in tc.interface_embeds.type_ids(name_id) or { []u32{} } {
-		if cycle := tc.interface_embedding_cycle_chain(embed_source_id, depth + 1, mut path, mut stack) {
+		if cycle := tc.interface_embedding_cycle_chain(embed_source_id, mut path, mut stack, mut done) {
 			return cycle
 		}
 	}
+	done[name_id] = true
 	return none
 }
 
