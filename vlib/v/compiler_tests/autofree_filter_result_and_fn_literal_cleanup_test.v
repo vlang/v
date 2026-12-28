@@ -63,7 +63,7 @@ fn filtered_strings(words []string) {
  assert chosen[0] == 'ab'
  assert chosen[1] == 'cd'
 }
-fn borrowed(keys []int) int {
+fn borrowed_length(keys []int) int {
  nums := &keys
  return nums.len
 }
@@ -82,7 +82,7 @@ fn custom_filter(values NumberList) {
  { alias := values.filter(true) assert alias[0] == 3 }
  assert values[0] == 3
 }
-fn main() {
+fn check_filter_results() {
  keys := [3, 1, 200]
  eprintln('BEGIN plain')
  assert plain(keys) == 2
@@ -106,7 +106,7 @@ fn main() {
  assert chained(keys) == 1
  eprintln('END chained')
  eprintln('BEGIN borrowed')
- assert borrowed(keys) == 3
+ assert borrowed_length(keys) == 3
  eprintln('END borrowed')
  eprintln('BEGIN manual')
  manual(keys)
@@ -125,12 +125,7 @@ fn main() {
 "
 
 fn test_autofree_releases_filter_results_and_preserves_sources() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_filter_result_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_filter_result_source)!
-	for i, out in run_autofree_modes(source, ['-d', 'trace_free']) {
+	for i, out in run_autofree_cleanup_case('filter')! {
 		mode := autofree_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
@@ -215,7 +210,9 @@ fn run_autofree_cleanup_case(name string) ![]os.Result {
 	source := os.join_path(autofree_cleanup_root, 'main.v')
 	if !os.is_file(source) {
 		os.mkdir_all(autofree_cleanup_root)!
-		os.write_file(source, autofree_fn_literal_cleanup_source + autofree_array_append_branch_source)!
+		cases := autofree_fn_literal_cleanup_source + autofree_array_append_branch_source +
+			autofree_filter_result_source
+		os.write_file(source, cases)!
 	}
 	return run_autofree_modes(source, ['-no-memory-limit', '-d', 'trace_free'], name)
 }
@@ -602,6 +599,7 @@ fn check_paths() {
 
 fn main() {
  match arguments()[1] {
+  'filter' { check_filter_results() }
   'append' { check_append_branches() }
   'literal' {
    check_original()
