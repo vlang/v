@@ -772,7 +772,7 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 	args := g.a.children_of(call)[1..]
 	for i, id in args {
 		arg := g.a.node(id)
-		if arg.kind == .selector && g.copies_array_field_length(callee.value, args, i, state) {
+		if arg.kind in [.selector, .index] && g.copies_array_field_scalar(callee.value, args, i, state) {
 			continue
 		}
 		if arg.kind !in [.ident, .int_literal, .float_literal, .bool_literal, .char_literal,
@@ -794,26 +794,45 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 	}
 }
 
-// A plain field path ending in an array's .len reads an int. Check the
-// signature too, since V can implicitly pass an argument by address.
-fn (g &Generator) copies_array_field_length(target string, args []flat.NodeId, index int, state State) bool {
+// A length or scalar element can be copied without exposing the field.
+// Check the signature too, since V can pass an argument by address.
+fn (g &Generator) copies_array_field_scalar(target string, args []flat.NodeId, index int, state State) bool {
 	arg := g.a.node(args[index])
-	if arg.value != 'len' || arg.is_mut || arg.children_count != 1 { return false }
+	if arg.is_mut { return false }
+	if arg.kind == .index {
+		if arg.value != '' || arg.op != .none || arg.children_count != 2 { return false }
+		// Evaluating a computed index could replace the array.
+		position := g.a.child_node(arg, 1)
+		if position.kind !in [.int_literal, .ident] || position.children_count != 0 { return false }
+		if position.kind == .ident {
+			local := state.bindings[position.value] or { return false }
+			if !local.value.typ.is_integer() { return false }
+		}
+	} else if arg.value != 'len' || arg.children_count != 1 {
+		return false
+	}
 	signature := g.signatures[target] or { return false }
 	if signature.ambiguous || signature.parameters.len != args.len || target in g.override_groups
 		|| g.conditional_functions[target] {
 		return false
 	}
 	parameter := signature.parameters[index]
-	// The built-in print functions convert a copied length to a string.
-	prints := signature.module_name == 'builtin' && parameter.typ == 'string'
-		&& target in ['print', 'println', 'eprint', 'eprintln']
-	if parameter.is_mut || (parameter.typ != 'int' && !prints) { return false }
+	if parameter.is_mut { return false }
 	field := g.a.child(arg, 0)
 	path := g.field_key(field) or { return false }
 	root := g.cache_root(field) or { return false }
 	binding := state.bindings[root] or { return false }
-	return binding.array_lengths.any(it.name == path)
+	if !binding.array_lengths.any(it.name == path) { return false }
+	mut scalar_type := 'int'
+	if arg.kind == .index {
+		owner := g.opaque_operand(field, state) or { return false }
+		text := container_text(owner.type_name)
+		if !text.starts_with('[]') || text[2..] !in snapshot_element_names { return false }
+		scalar_type = text[2..]
+	}
+	// The built-in print functions convert a copied scalar to a string.
+	return parameter.typ == scalar_type || (signature.module_name == 'builtin'
+		&& parameter.typ == 'string' && target in ['print', 'println', 'eprint', 'eprintln'])
 }
 
 // Check every occurrence, including a second argument that may be mutable.
