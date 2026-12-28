@@ -1019,6 +1019,35 @@ fn main() {
 }
 ```
 
+A call on the right side can clear a separate local's array while the
+destination keeps its length.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn clear(mut p Page) int {
+	p.ids = []int{}
+	return 7
+}
+
+fn update() {
+	mut src := Page{ ids: [1] }
+	mut dst := Page{ ids: [2] }
+	dst.ids[0] = clear(mut src)
+	assert dst.ids.len == 1
+	_ = dst.ids.last()
+}
+
+fn main() {
+	update()
+}
+```
+
 An omitted dynamic array field starts empty unless the declaration sets
 a default. The verifier distinguishes length from capacity. An explicit
 empty array replaces a nonempty default. A spread of a two-element

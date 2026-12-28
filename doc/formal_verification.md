@@ -1887,6 +1887,11 @@ discards earlier element values because the two arrays can share storage.
 A call in the index or assigned expression can replace an array, so its
 length may need a new guard.
 
+For example, in `dst.ids[0] = clear(mut src)`, a direct call that only
+clears another local's array leaves the length of `dst.ids` unchanged.
+The verifier can use that length to check the write and later reads.
+Passing `mut dst` instead can empty the destination before the write.
+
 In `dst := Page{ids: src.ids}`, the verifier uses the current length of
 `src.ids` for `dst.ids`. A guard on `src.ids.len` can prove that
 `dst.ids.first()` is safe. Replacing `src.ids` later leaves the copied

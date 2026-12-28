@@ -142,6 +142,10 @@ copies of nested records such as `saved := src.left`.
 A short-circuit guard and a simple scalar store such as `dst.ids[i] = 9`
 can preserve tracked lengths. The store invalidates previous element
 values, including reads through other structs that share the array.
+In `dst.ids[i] = f(mut src)`, a direct call that cannot reach the local
+destination's array header can preserve its length for the bounds check
+and later reads. The verifier still checks whether the call can change
+the index.
 A mutable local can keep those lengths across a direct function call
 when its address has stayed local and the call omits the struct or takes
 it by value. Arguments can include variables, scalar literals and array

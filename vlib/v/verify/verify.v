@@ -762,10 +762,29 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 		return
 	}
 	call := g.a.child_node(node, node.children_count - 1)
-	if call.kind != .call || call.children_count == 0 { return }
+	target := g.simple_array_call(call, state) or { return }
+	args := g.a.children_of(call)[1..]
+	for name, _ in g.mutable_array_roots {
+		binding := state.bindings[name] or { continue }
+		if !binding.is_mut || binding.array_lengths.len == 0 || binding.array_epoch != before
+			|| g.escaped[name] || g.escaped_headers[name]
+			|| !g.call_preserves_record(target, args, name, binding.value) {
+			continue
+		}
+		state.bindings[name] = Binding{
+			...binding
+			array_epoch: g.memory_epoch
+		}
+	}
+}
+
+// A direct call with simple arguments can be checked for access to
+// each record separately, including when the result is stored in a field.
+fn (g &Generator) simple_array_call(call &flat.Node, state State) ?string {
+	if call.kind != .call || call.children_count == 0 { return none }
 	callee := g.a.child_node(call, 0)
 	if callee.kind != .ident || callee.value in state.bindings || !g.is_function_name(callee) {
-		return
+		return none
 	}
 	// Restrict this to simple arguments and built-in scalar reads. A
 	// user-defined method could expose a field even when it returns a scalar.
@@ -777,21 +796,10 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 		}
 		if arg.kind !in [.ident, .int_literal, .float_literal, .bool_literal, .char_literal,
 			.string_literal] || arg.children_count != 0 || runs_type_defaults(arg) {
-			return
+			return none
 		}
 	}
-	for name, _ in g.mutable_array_roots {
-		binding := state.bindings[name] or { continue }
-		if !binding.is_mut || binding.array_lengths.len == 0 || binding.array_epoch != before
-			|| g.escaped[name] || g.escaped_headers[name]
-			|| !g.call_preserves_record(callee.value, args, name, binding.value) {
-			continue
-		}
-		state.bindings[name] = Binding{
-			...binding
-			array_epoch: g.memory_epoch
-		}
-	}
+	return callee.value
 }
 
 fn (g &Generator) tracks_array_field(field flat.NodeId, state State) bool {

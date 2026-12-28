@@ -3602,6 +3602,104 @@ fn after_call() {
 	}
 }
 
+fn test_array_field_store_from_unrelated_call() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn clear(mut p Page) int {
+	p.ids = []int{}
+	return 7
+}
+fn update() {
+	mut src := Page{ ids: [1] }
+	mut dst := Page{ ids: [2] }
+	dst.ids[0] = clear(mut src)
+	assert dst.ids.len == 1
+	_ = dst.ids.last()
+}
+fn nested(i int) {
+	mut src := Page{ ids: [1] }
+	mut b := Book{ page: Page{ ids: [2, 3] } }
+	if i < 0 || i >= b.page.ids.len { return }
+	b.page.ids[i] = clear(mut src)
+	assert b.page.ids.len == 2
+	_ = b.page.ids[i]
+}
+fn reset(p &Page) int {
+	// Exercise a write through the saved address of the destination.
+	unsafe {
+		mut q := p
+		q.ids = []int{}
+	}
+	return 9
+}
+fn same() {
+	mut p := Page{ids: [1]}
+	p.ids[0] = clear(mut p)
+}
+fn pointer() {
+	mut p := Page{ids: [2]}
+	ptr := &p
+	p.ids[0] = reset(ptr)
+}
+fn changed() {
+	mut p := Page{ids: [2]}
+	mut q := Page{ids: [3]}
+	p.ids[1 - q.ids.len] = clear(mut q)
+}
+fn stale() {
+	mut p := Page{ids: [1]}
+	mut q := Page{ids: [2]}
+	clear(mut q)
+	q.ids[0] = clear(mut p)
+}
+fn change(mut p Page) int {
+	if p.ids.len > 0 { p.ids[0] = 8 }
+	p.ids = []int{}
+	return 9
+}
+fn shared() {
+	mut p := Page{ids: [1,2]}
+	mut q := p
+	old := q.ids[0]
+	q.ids[1] = change(mut p)
+	assert q.ids.len == 2
+	assert q.ids[0] == old
+}
+fn affected() {
+	mut src := Page{ids: [1]}
+	mut dst := Page{ids: [2]}
+	dst.ids[0] = clear(mut src)
+	_ = src.ids.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_store_call.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('element index is in bounds after the call:')) == 8
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 4
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['affected array is not empty',
+			'changed element index is in bounds after the call',
+			'pointer element index is in bounds after the call',
+			'same element index is in bounds after the call', 'shared assertion',
+			'stale element index is in bounds', 'stale element index is in bounds after the call'], failures.str()
+	}
+}
+
 fn test_array_field_lengths_after_scalar_stores() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Page {
