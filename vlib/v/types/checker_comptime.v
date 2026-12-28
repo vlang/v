@@ -6849,8 +6849,13 @@ fn (tc &TypeChecker) integer_literal_source(id flat.NodeId) ?string {
 		return if text.len > 0 && !text.starts_with('bitsof') { text } else { node.value }
 	}
 	if node.kind == .prefix && node.op in [.plus, .minus] && node.children_count == 1 {
-		if tc.a.nodes[int(tc.a.child(&node, 0))].kind == .int_literal {
-			return tc.source_text_for_node(id)
+		mut child := tc.a.child(&node, 0)
+		for tc.a.node(child).kind == .paren && tc.a.node(child).children_count == 1 {
+			child = tc.a.child(tc.a.node(child), 0)
+		}
+		if tc.a.node(child).kind == .int_literal {
+			magnitude := tc.integer_literal_source(child)?
+			return if node.op == .minus { '-' + magnitude } else { '+' + magnitude }
 		}
 	}
 	if node.kind in [.expr_stmt, .paren] && node.children_count == 1 {
