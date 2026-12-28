@@ -93,6 +93,12 @@ fn check_borrow_cases(group string, cases map[string]string) ![]os.Result {
 	mut calls := []string{}
 	for name, body in cases {
 		file := os.join_path(root, 'borrow_${name}.v')
+		if name == 'smartcast' {
+			// The smartcast case borrows from a local Plan.
+			os.write_file(file, 'module main\n\n${smartcast_types}\nfn borrow_smartcast() {\n${body}\n}\n')!
+			calls << '\tborrow_smartcast()'
+			continue
+		}
 		os.write_file(file, 'module main\n\nfn borrow_${name}(mut conn Conn) {\n${body}\n}\n')!
 		calls << '\tborrow_${name}(mut conn)'
 	}
@@ -100,6 +106,22 @@ fn check_borrow_cases(group string, cases map[string]string) ![]os.Result {
 		'\nfn start(mut conn Conn) {\n${calls.join('\n')}\n}\n')!
 	return check_borrow_modes(root)
 }
+
+const smartcast_types = 'struct A {
+	x int
+}
+
+struct B {
+	y int
+}
+
+type Op = A | B
+
+struct Plan {
+mut:
+	operations []Op
+}
+'
 
 const accepted_borrows = {
 	'struct':     '	s := Stmt{
@@ -114,6 +136,18 @@ const accepted_borrows = {
 	l := s.label(2)
 	conn.in_work = false
 	println(n + l)'
+	'smartcast':  '	mut plan := Plan{
+		operations: [Op(A{1})]
+	}
+	mut operation := &plan.operations[0]
+	if mut operation is A {
+		println(operation.x)
+	}
+	plan.operations[0] = B{2}
+	mut again := &plan.operations[0]
+	if mut again is B {
+		println(again.y)
+	}'
 	'loop_decl':  '	for _ in 0 .. 2 {
 		s := Stmt{
 			c: &conn
@@ -131,6 +165,9 @@ const accepted_borrow_checks = sync.new_lazy_lock[[]os.Result](fn () []os.Result
 })
 
 fn check_single_borrow(name string, body string) []os.Result {
+	if name == 'smartcast' {
+		return borrow_last_use_check(name, '${smartcast_types}\nfn main() {\n${body}\n}\n')
+	}
 	code := borrow_last_use_types + '\nfn start(mut conn Conn) {\n${body}\n}\n'
 	return borrow_last_use_check(name, code)
 }
@@ -186,38 +223,7 @@ fn test_a_value_read_through_a_method_or_field_ends_the_borrow() {
 }
 
 fn test_a_smartcast_reference_ends_after_its_last_use() {
-	for out in borrow_last_use_check('smartcast', 'struct A {
-	x int
-}
-
-struct B {
-	y int
-}
-
-type Op = A | B
-
-struct Plan {
-mut:
-	operations []Op
-}
-
-fn main() {
-	mut plan := Plan{
-		operations: [Op(A{1})]
-	}
-	mut operation := &plan.operations[0]
-	if mut operation is A {
-		println(operation.x)
-	}
-	plan.operations[0] = B{2}
-	mut again := &plan.operations[0]
-	if mut again is B {
-		println(again.y)
-	}
-}
-') {
-		assert out.exit_code == 0, out.output
-	}
+	check_accepted_borrow('smartcast')
 }
 
 fn test_a_borrow_declared_in_a_loop_ends_each_iteration() {
