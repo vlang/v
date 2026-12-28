@@ -1,6 +1,12 @@
 import os
 import v.tempname
 
+const generic_cross_root = os.join_path(os.vtmp_dir(), 'v_generic_cross_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(generic_cross_root) or {}
+}
+
 fn generic_cross_write_file(root string, rel string, source string) {
 	path := os.join_path(root, rel)
 	os.mkdir_all(os.dir(path)) or { panic(err) }
@@ -8,14 +14,20 @@ fn generic_cross_write_file(root string, rel string, source string) {
 }
 
 fn generic_cross_project_dir(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: '${name}' }\n") or { panic(err) }
+	root := os.join_path(generic_cross_root, name)
+	if !os.is_dir(root) {
+		os.mkdir_all(root) or { panic(err) }
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: '${name}' }\n") or { panic(err) }
+	}
 	return root
 }
 
+fn generic_cross_bin(root string) string {
+	return os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+}
+
 fn generic_cross_compile(root string, flags ...string) string {
-	bin := os.join_path(root, 'app')
+	bin := generic_cross_bin(root)
 	mut args := [@VEXE]
 	args << flags
 	args << ['-b', 'c', '-o', bin, os.join_path(root, 'main.v')]
@@ -25,14 +37,17 @@ fn generic_cross_compile(root string, flags ...string) string {
 	return bin
 }
 
-fn generic_cross_run_project(name string, files map[string]string, flags ...string) string {
+// Build on first use for -run-only and isolate each case in its own process.
+fn generic_cross_run_project(name string, files map[string]string, args []string, flags ...string) string {
 	root := generic_cross_project_dir(name)
-	defer { os.rmdir_all(root) or {} }
-	for rel, source in files {
-		generic_cross_write_file(root, rel, source)
+	bin := generic_cross_bin(root)
+	if !os.is_file(bin) {
+		for rel, source in files {
+			generic_cross_write_file(root, rel, source)
+		}
+		generic_cross_compile(root, ...flags)
 	}
-	bin := generic_cross_compile(root, ...flags)
-	run := os.exec([bin])
+	run := os.exec([bin, ...args])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
 }
@@ -187,28 +202,80 @@ fn test_generic_builders_and_receivers() {
 	])
 }
 
+// Keep the caller's types in main and the nested import in user.
+const generic_cross_main_files = {
+	'wrap/wrap.v':     'module wrap\n\npub struct Wrapper[T] {\npub:\n\tvalues []T\n}\n\npub fn make[T]() Wrapper[T] {\n\treturn Wrapper[T]{}\n}\n'
+	'vsl/la/matrix.v': 'module la\n\npub struct Matrix[T] {\npub:\n\tn int\n}\n\npub fn Matrix.new[T](n int) Matrix[T] {\n\treturn Matrix[T]{\n\t\tn: n\n\t}\n}\n'
+	'user/user.v':     'module user\n\nimport vsl.la\n\npub fn run() int {\n\tmatrix := la.Matrix.new[f64](37)\n\treturn matrix.n\n}\n'
+	'store/store.v':   'module store\n\npub interface Store[T] {\nmut:\n\tget() !T\n}\n\npub struct Sessions[T] {\npub mut:\n\tstore Store[T]\n}\n\npub fn (mut sessions Sessions[T]) get[X](_ X) !T {\n\treturn sessions.store.get()!\n}\n'
+	'main.v':          'module main
+
+import wrap
+import user
+import store
+
+struct User {
+	n int
+}
+
+struct Box[T] {
+	value T
+}
+
+fn application_arg() {
+	wrapped := wrap.make[Box[User]]()
+	println(int_str(wrapped.values.len))
+}
+
+fn nested_import() {
+	println(int_str(user.run()))
+}
+
+struct StoreUser {
+	name string
+}
+
+struct MemoryStore {}
+
+fn (mut memory MemoryStore) get() !StoreUser {
+	_ = memory
+	return StoreUser{
+		name: "ok"
+	}
+}
+
+fn main() {
+	match arguments()[1] {
+		"application_arg" { application_arg() }
+		"nested_import" { nested_import() }
+		"interface_result" {
+			mut sessions := store.Sessions[StoreUser]{
+				store: MemoryStore{}
+			}
+			println(sessions.get(0)!.name)
+		}
+		else { panic("unknown generic cross-module case") }
+	}
+}
+'
+}
+
+fn generic_cross_run_main_case(name string) string {
+	return generic_cross_run_project('generic_cross_main', generic_cross_main_files, [name])
+}
+
 fn test_imported_generic_application_arg_keeps_caller_base_module() {
-	out := generic_cross_run_project('generic_cross_module_application_arg', {
-		'wrap/wrap.v': 'module wrap\n\npub struct Wrapper[T] {\npub:\n\tvalues []T\n}\n\npub fn make[T]() Wrapper[T] {\n\treturn Wrapper[T]{}\n}\n'
-		'main.v':      'module main\n\nimport wrap\n\nstruct User {\n\tn int\n}\n\nstruct Box[T] {\n\tvalue T\n}\n\nfn main() {\n\twrapped := wrap.make[Box[User]]()\n\tprintln(int_str(wrapped.values.len))\n}\n'
-	})
+	out := generic_cross_run_main_case('application_arg')
 	assert out == '0'
 }
 
 fn test_static_generic_call_uses_declared_module_name_for_nested_import_path() {
-	out := generic_cross_run_project('generic_static_nested_import_path', {
-		'vsl/la/matrix.v': 'module la\n\npub struct Matrix[T] {\npub:\n\tn int\n}\n\npub fn Matrix.new[T](n int) Matrix[T] {\n\treturn Matrix[T]{\n\t\tn: n\n\t}\n}\n'
-		'user/user.v':     'module user\n\nimport vsl.la\n\npub fn run() int {\n\tmatrix := la.Matrix.new[f64](37)\n\treturn matrix.n\n}\n'
-		'main.v':          'module main\n\nimport user\n\nfn main() {\n\tprintln(int_str(user.run()))\n}\n'
-	})
+	out := generic_cross_run_main_case('nested_import')
 	assert out == '37'
 }
 
 fn test_generic_interface_result_call_keeps_specialized_symbol_and_wrapper() {
-	out := generic_cross_run_project('generic_interface_result_call', {
-		'store/store.v': 'module store\n\npub interface Store[T] {\nmut:\n\tget() !T\n}\n\npub struct Sessions[T] {\npub mut:\n\tstore Store[T]\n}\n\npub fn (mut sessions Sessions[T]) get[X](_ X) !T {\n\treturn sessions.store.get()!\n}\n'
-		'main.v':        'module main\n\nimport store\n\nstruct User {\n\tname string\n}\n\nstruct MemoryStore {}\n\nfn (mut memory MemoryStore) get() !User {\n\t_ = memory\n\treturn User{\n\t\tname: "ok"\n\t}\n}\n\nfn main() {\n\tmut sessions := store.Sessions[User]{\n\t\tstore: MemoryStore{}\n\t}\n\tprintln(sessions.get(0)!.name)\n}\n'
-	})
+	out := generic_cross_run_main_case('interface_result')
 	assert out == 'ok'
 }
 
@@ -270,6 +337,6 @@ fn test_generic_receiver_boxes_lifetime_struct_for_interface_dispatch() {
 	out := generic_cross_run_project('generic_receiver_lifetime_interface_dispatch', {
 		'sink/sink.v': "module sink\n\npub interface Sink {\nmut:\n\tbegin() !bool\n\tmatched['b](event &Event['b]) !bool\n}\n\npub struct Event['b] {\npub:\n\ttext &'b string\n}\n\npub struct Box['p, 's, W] {\n\tpath &'p string\n\ttag &'s int\n\tvalue W\nmut:\n\tcount int\n}\n\npub fn (mut b Box['p, 's, W]) begin['p, 's]() !bool {\n\tb.count++\n\treturn true\n}\n\npub fn (mut b Box['p, 's, W]) matched['b, 'p, 's](event &Event['b]) !bool {\n\tb.count += event.text.len\n\treturn true\n}\n\npub fn use_sink(mut value Sink) !int {\n\tif !value.begin()! {\n\t\treturn 0\n\t}\n\ttext := 'ok'\n\tevent := Event{\n\t\ttext: &text\n\t}\n\tif !value.matched(&event)! {\n\t\treturn 0\n\t}\n\treturn 43\n}\n\npub struct Driver[W] {\npub:\n\tvalue W\n}\n\npub fn (mut driver Driver[W]) run['p, 's](path &'p string, tag &'s int) !int {\n\tmut boxed := Box['p, 's, W]{\n\t\tpath: path\n\t\ttag: tag\n\t\tvalue: driver.value\n\t}\n\treturn use_sink(&boxed)\n}\n"
 		'main.v':      "module main\n\nimport sink\n\nstruct Local {}\n\nfn main() {\n\tpath := 'x'\n\ttag := 1\n\tmut driver := sink.Driver[Local]{\n\t\tvalue: Local{}\n\t}\n\tprintln(int_str(driver.run(&path, &tag) or { 0 }))\n}\n"
-	}, '-ownership')
+	}, [], '-ownership')
 	assert out == '43'
 }
