@@ -3702,10 +3702,88 @@ fn hidden() {
 			'empty array is not empty: src.ids.first()',
 			'hidden element index is in bounds after the call: p.ids[0] = src.ids[clear(mut p)]',
 			'hidden element index is in bounds: src.ids[clear(mut p)]',
-			'hidden value does not depend on the evaluation order: src.ids',
 			'outside element index is in bounds: p.ids[1]',
 			'replaced array is not empty: p.ids.first()',
 			'shared assertion: assert src.ids[0] == old',
+		], failures.str()
+	}
+}
+
+fn test_array_field_index_calls() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn change(mut p Page) u8 {
+	if p.ids.len > 0 { p.ids[0] = 8 }
+	p.ids = []int{}
+	return 0
+}
+fn guarded(ids []int) {
+	mut p := Page{ids: [1]}
+	mut b := Book{page: Page{ids: ids}}
+	if b.page.ids.len > 255 {
+		_ = b.page.ids[change(mut p)]
+		assert b.page.ids.len == ids.len
+		_ = p.ids.first()
+	}
+}
+fn store() {
+	mut p := Page{ids: [1]}
+	mut q := Page{ids: []int{len: 256}}
+	q.ids[change(mut p)] = 9
+}
+fn shared() {
+	mut p := Page{ids: [1]}
+	dst := p
+	old := dst.ids[0]
+	now := dst.ids[change(mut p)]
+	assert now == old
+}
+fn same() {
+	mut p := Page{ids: []int{len: 256}}
+	_ = p.ids[change(mut p)]
+	_ = p.ids.last()
+}
+fn reset(input &Page) u8 {
+	unsafe {
+		mut p := input
+		p.ids = []int{}
+	}
+	return 0
+}
+fn pointer() {
+	mut p := Page{ids: []int{len: 256}}
+	_ = p.ids[reset(&p)]
+	_ = p.ids.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_index_calls.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('element index is in bounds:')) == 7
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 2
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'guarded array is not empty: p.ids.first()',
+			'pointer array is not empty: p.ids.first()',
+			'pointer value does not depend on the evaluation order: p.ids',
+			'same array is not empty: p.ids.last()',
+			'same value does not depend on the evaluation order: p.ids',
+			'shared assertion: assert now == old',
+			'shared element index is in bounds: dst.ids[change(mut p)]',
 		], failures.str()
 	}
 }

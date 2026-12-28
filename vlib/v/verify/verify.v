@@ -761,7 +761,12 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 	} else if node.kind != .expr_stmt || node.children_count != 1 {
 		return
 	}
-	call := g.a.child_node(node, node.children_count - 1)
+	expr := g.a.child_node(node, node.children_count - 1)
+	call := if expr.kind == .index {
+		g.array_field_index_call(expr, state) or { return }
+	} else {
+		expr
+	}
 	target := g.simple_array_call(call, state) or { return }
 	args := g.a.children_of(call)[1..]
 	for name, _ in g.mutable_array_roots {
@@ -776,6 +781,23 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 			array_epoch: g.memory_epoch
 		}
 	}
+}
+
+// For a scalar read such as page.ids[f(mut other)], only the index
+// can run code. Check the call separately for each local record.
+fn (g &Generator) array_field_index_call(node &flat.Node, state State) ?&flat.Node {
+	if g.unsafe_depth > 0 || g.shares_locals || node.kind != .index || node.value != ''
+		|| node.op != .none || node.children_count != 2 {
+		return none
+	}
+	call := g.a.child_node(node, 1)
+	if call.kind != .call { return none }
+	field := g.a.child(node, 0)
+	if !g.tracks_array_field(field, state) { return none }
+	owner := g.opaque_operand(field, state) or { return none }
+	text := container_text(owner.type_name)
+	if !text.starts_with('[]') || text[2..] !in snapshot_element_names { return none }
+	return call
 }
 
 // A direct call with simple arguments can be checked for access to

@@ -1890,8 +1890,12 @@ both indices. A read of `src.ids.len` or a built-in scalar read such
 as `src.ids.last()` also preserves the destination length. The latter
 still requires a nonempty source.
 
-A call in the index or assigned expression can replace an array, so its
-length may need a new guard.
+In `page.ids[take(mut other)]`, the verifier can use the saved length
+of a local scalar array field when the direct call cannot replace it.
+For example, if `take` returns a `u8`, a length of 256 covers every
+possible index. The call can still change elements through a shared
+array. Passing `mut page` or `&page` can also change the length, making
+the order of evaluation matter.
 
 For example, in `dst.ids[0] = clear(mut src)`, a direct call that only
 clears another local's array leaves the length of `dst.ids` unchanged.

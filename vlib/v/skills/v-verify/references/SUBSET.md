@@ -1039,6 +1039,30 @@ fn main() {
 }
 ```
 
+A call in the index can clear a different local's array. Here the
+256 elements of `page.ids` cover every possible `u8` index.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn take(mut other Page) u8 {
+	other.ids = []int{}
+	return 7
+}
+
+fn main() {
+	mut other := Page{ ids: [1] }
+	mut page := Page{ ids: []int{len: 256} }
+	_ = page.ids[take(mut other)]
+	assert page.ids.len == 256
+}
+```
+
 A call on the right side can clear a separate local's array while the
 destination keeps its length.
 
