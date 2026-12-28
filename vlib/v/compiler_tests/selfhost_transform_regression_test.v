@@ -46,13 +46,10 @@ fn run_selfhost_regression_case(group string, source string, name string) string
 	return run.output.trim_space()
 }
 
-// A value `if`/`match` call argument is materialized into a value temp, and the call is rebuilt
-// over the materialized operands and re-dispatched. In a generic clone the checker has no
-// recorded type for an enum-shorthand `if`, so the materialization falls back to plain
-// `transform_expr`, which rebuilds the branch unchanged in shape. The re-dispatch used to see a
-// changed-but-still-a-branch operand and recurse forever, overflowing the stack.
-fn test_untyped_enum_branch_argument_in_generic_clone_terminates() {
-	out := selfhost_regression_run('untyped_enum_branch_arg', 'enum Op {
+const branch_argument_program = 'import os
+import strconv
+
+enum Op {
 	dot
 	arrow
 }
@@ -78,20 +75,11 @@ fn (mut s Sel) wrap[U](v U, expr_type string) string {
 	})
 }
 
-fn main() {
+fn enum_in_generic() {
 	mut s := Sel{}
 	println(s.wrap(1, "&int"))
 	println(s.wrap("s", "int"))
 }
-')
-	assert out.split_into_lines() == ['1-1-x1-arrow', '2-s-xs-dot']
-}
-
-// A module-qualified callee (`os.abs_path(...)`) is a selector whose base names an import, not a
-// value. When a later argument hoists a value branch, the source-order guards used to snapshot
-// that base into a temp, emitting `unknown __order_snapshot_0 = os;`.
-fn test_module_qualified_call_with_branch_argument() {
-	out := selfhost_regression_run('module_qualified_branch_arg', 'import os
 
 fn pick(name string) !string {
 	if name.len == 0 {
@@ -110,11 +98,46 @@ fn base_dir(name string) string {
 	})
 }
 
-fn main() {
+fn module_call() {
 	println(base_dir("") == os.abs_path("/tmp/b"))
 	println(base_dir("/tmp/c") == os.abs_path("/tmp/c"))
 }
-')
+
+fn imported_module_call() {
+	x := 3.141516
+	println(unsafe { strconv.v_sprintf("aaa %G", x) })
+	println(unsafe { strconv.v_sprintf("bbb %08.3f", x) })
+}
+
+fn main() {
+	match arguments()[1] {
+		"enum_in_generic" { enum_in_generic() }
+		"module_call" { module_call() }
+		"imported_module_call" { imported_module_call() }
+		else { panic("unknown branch argument case") }
+	}
+}
+'
+
+fn run_branch_argument_case(name string) string {
+	return run_selfhost_regression_case('branch_argument', branch_argument_program, name)
+}
+
+// A value `if`/`match` call argument is materialized into a value temp, and the call is rebuilt
+// over the materialized operands and re-dispatched. In a generic clone the checker has no
+// recorded type for an enum-shorthand `if`, so the materialization falls back to plain
+// `transform_expr`, which rebuilds the branch unchanged in shape. The re-dispatch used to see a
+// changed-but-still-a-branch operand and recurse forever, overflowing the stack.
+fn test_untyped_enum_branch_argument_in_generic_clone_terminates() {
+	out := run_branch_argument_case('enum_in_generic')
+	assert out.split_into_lines() == ['1-1-x1-arrow', '2-s-xs-dot']
+}
+
+// A module-qualified callee (`os.abs_path(...)`) is a selector whose base names an import, not a
+// value. When a later argument hoists a value branch, the source-order guards used to snapshot
+// that base into a temp, emitting `unknown __order_snapshot_0 = os;`.
+fn test_module_qualified_call_with_branch_argument() {
+	out := run_branch_argument_case('module_call')
 	assert out.split_into_lines() == ['true', 'true']
 }
 
@@ -599,13 +622,6 @@ fn main() {
 // resolves this shape. The backstop behind the classifier is covered directly by
 // vlib/v/transform/ordering_guard_test.v.
 fn test_module_qualified_call_with_branch_argument_in_imported_module() {
-	out := selfhost_regression_run('module_qualified_branch_arg_imported', 'import strconv
-
-fn main() {
-	x := 3.141516
-	println(unsafe { strconv.v_sprintf("aaa %G", x) })
-	println(unsafe { strconv.v_sprintf("bbb %08.3f", x) })
-}
-')
+	out := run_branch_argument_case('imported_module_call')
 	assert out.split_into_lines() == ['aaa 3.141516', 'bbb 0003.142']
 }
