@@ -1096,7 +1096,7 @@ fn main() {
 ```
 
 A local dynamic array also uses the index saved before a direct call.
-Here `advance` changes the cursor, but both `=` and `+=` still target
+Here `advance` changes the cursor, but `=`, `+=` and `^=` all target
 index zero and leave the second element unchanged. Adding to zero
 keeps the result in range for any `int` returned by `advance`.
 
@@ -1122,6 +1122,10 @@ fn main() {
 	c.pos = 0
 	mut b := [0, 6, 7]
 	b[c.pos] += advance(mut c)
+	assert b[1] == 6
+
+	c.pos = 0
+	b[c.pos] ^= advance(mut c)
 	assert b[1] == 6
 }
 ```
