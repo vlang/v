@@ -59,20 +59,32 @@ struct GenericCrossFixture {
 	ownership bool
 }
 
-fn generic_cross_check_batch(name string, cases []GenericCrossFixture) {
-	ordinary := cases.filter(!it.ownership)
-	if ordinary.len > 0 {
-		generic_cross_check_batch_with_flags(name, ordinary)
-	}
-	lifetimes := cases.filter(it.ownership)
-	if lifetimes.len > 0 {
-		generic_cross_check_batch_with_flags(name + '_ownership', lifetimes, '-ownership')
+fn generic_cross_check_batch(cases []GenericCrossFixture) {
+	for ownership in [false, true] {
+		selected := cases.filter(it.ownership == ownership)
+		if selected.len == 0 {
+			continue
+		}
+		bin := generic_cross_batch_bin(ownership)
+		for case in selected {
+			run := os.exec([bin, case.name])
+			assert run.exit_code == 0, '${case.name}: ${run.output}'
+			assert run.output.trim_space() == case.expected, '${case.name}: expected `${case.expected}` in\n${run.output}'
+		}
 	}
 }
 
-fn generic_cross_check_batch_with_flags(name string, cases []GenericCrossFixture, flags ...string) {
+// Build both groups together on first use, keeping lifetime syntax in -ownership builds.
+fn generic_cross_batch_bin(ownership bool) string {
+	name := if ownership { 'generic_cross_cases_ownership' } else { 'generic_cross_cases' }
 	root := generic_cross_project_dir(name)
-	defer { os.rmdir_all(root) or {} }
+	bin := generic_cross_bin(root)
+	if os.is_file(bin) {
+		return bin
+	}
+	mut all_cases := generic_cross_builder_cases()
+	all_cases << generic_cross_interface_cases()
+	cases := all_cases.filter(it.ownership == ownership)
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}
 	for case in cases {
@@ -84,16 +96,18 @@ fn generic_cross_check_batch_with_flags(name string, cases []GenericCrossFixture
 		calls << "\t\t'${case.name}' { ${case.name}.exercise() }"
 	}
 	generic_cross_write_file(root, 'main.v', "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n")
-	bin := generic_cross_compile(root, ...flags)
-	for case in cases {
-		run := os.exec([bin, case.name])
-		assert run.exit_code == 0, '${case.name}: ${run.output}'
-		assert run.output.trim_space() == case.expected, '${case.name}: expected `${case.expected}` in\n${run.output}'
+	if ownership {
+		return generic_cross_compile(root, '-ownership')
 	}
+	return generic_cross_compile(root)
 }
 
 fn test_generic_builders_and_receivers() {
-	generic_cross_check_batch('generic_builders_and_receivers', [
+	generic_cross_check_batch(generic_cross_builder_cases())
+}
+
+fn generic_cross_builder_cases() []GenericCrossFixture {
+	return [
 		GenericCrossFixture{
 			name:     'signature'
 			files:    {
@@ -199,7 +213,7 @@ fn test_generic_builders_and_receivers() {
 			}
 			expected: '47'
 		},
-	])
+	]
 }
 
 // Keep the caller's types in main and the nested import in user.
@@ -280,7 +294,11 @@ fn test_generic_interface_result_call_keeps_specialized_symbol_and_wrapper() {
 }
 
 fn test_generic_interfaces_and_lifetimes() {
-	generic_cross_check_batch('generic_interfaces_and_lifetimes', [
+	generic_cross_check_batch(generic_cross_interface_cases())
+}
+
+fn generic_cross_interface_cases() []GenericCrossFixture {
+	return [
 		GenericCrossFixture{
 			name:     'comptime_iface'
 			files:    {
@@ -330,7 +348,7 @@ fn test_generic_interfaces_and_lifetimes() {
 			}
 			expected: '29'
 		},
-	])
+	]
 }
 
 fn test_generic_receiver_boxes_lifetime_struct_for_interface_dispatch() {
