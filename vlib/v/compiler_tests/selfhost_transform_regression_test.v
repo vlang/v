@@ -30,20 +30,17 @@ fn selfhost_regression_bin(group string) string {
 	return os.join_path(selfhost_regression_dir, group + $if windows { '.exe' } $else { '' })
 }
 
-// Build on first use so each test can also run alone. Keep the cases in
-// separate processes to isolate runtime failures.
-fn run_selfhost_regression_case(group string, source string, name string) string {
-	bin := selfhost_regression_bin(group)
-	if !os.is_file(bin) {
-		build_selfhost_regression_program(bin, source)
-	}
+// Build each program on first use so tests can run individually. Run each
+// case in a separate process to isolate runtime failures.
+fn run_selfhost_regression_case(bin string, name string) string {
 	run := os.exec([bin, name])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
 }
 
-const branch_argument_program = 'module main
+const imported_program = 'module main
 
+import arrays
 import os
 import shapes
 import strconv
@@ -132,18 +129,45 @@ fn imported_module_call() {
 	println(unsafe { strconv.v_sprintf("bbb %08.3f", x) })
 }
 
+// Use distinct element types so each callback requires its own find_first specialization.
+struct Table {
+	name string
+}
+
+fn concrete_callback() {
+	tables := [Table{name: "users"}, Table{name: "posts"}]
+	result := arrays.find_first(tables, fn (table Table) bool {
+		return table.name == "posts"
+	}) or { panic("missing") }
+	println(result.name)
+}
+
+struct View {
+	name string
+}
+
+fn generic_callback() {
+	views := [View{name: "users"}, View{name: "posts"}]
+	result := arrays.find_first(views, fn [T](view T) bool {
+		return view.name == "posts"
+	}) or { panic("missing") }
+	println(result.name)
+}
+
 fn main() {
 	match arguments()[1] {
 		"enum_in_generic" { enum_in_generic() }
 		"module_call" { module_call() }
 		"static_assoc_call" { static_assoc_call() }
 		"imported_module_call" { imported_module_call() }
-		else { panic("unknown branch argument case") }
+		"concrete_callback" { concrete_callback() }
+		"generic_callback" { generic_callback() }
+		else { panic("unknown imported case") }
 	}
 }
 '
 
-fn write_branch_argument_module(root string) {
+fn write_shapes_module(root string) {
 	os.mkdir_all(os.join_path(root, 'shapes')) or { panic(err) }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'selfhost_regression_static_assoc' }\n") or {
 		panic(err)
@@ -165,13 +189,14 @@ pub fn Box.make(w int) Box {
 ') or { panic(err) }
 }
 
-fn run_branch_argument_case(name string) string {
+fn run_imported_case(name string) string {
 	group := os.join_path('v_selfhost_regression_static_assoc', 'main')
 	bin := selfhost_regression_bin(group)
 	if !os.is_file(bin) {
-		write_branch_argument_module(os.dir(bin))
+		write_shapes_module(os.dir(bin))
+		build_selfhost_regression_program(bin, imported_program)
 	}
-	return run_selfhost_regression_case(group, branch_argument_program, name)
+	return run_selfhost_regression_case(bin, name)
 }
 
 // A value `if`/`match` call argument is materialized into a value temp, and the call is rebuilt
@@ -180,7 +205,7 @@ fn run_branch_argument_case(name string) string {
 // `transform_expr`, which rebuilds the branch unchanged in shape. The re-dispatch used to see a
 // changed-but-still-a-branch operand and recurse forever, overflowing the stack.
 fn test_untyped_enum_branch_argument_in_generic_clone_terminates() {
-	out := run_branch_argument_case('enum_in_generic')
+	out := run_imported_case('enum_in_generic')
 	assert out.split_into_lines() == ['1-1-x1-arrow', '2-s-xs-dot']
 }
 
@@ -188,7 +213,7 @@ fn test_untyped_enum_branch_argument_in_generic_clone_terminates() {
 // value. When a later argument hoists a value branch, the source-order guards used to snapshot
 // that base into a temp, emitting `unknown __order_snapshot_0 = os;`.
 fn test_module_qualified_call_with_branch_argument() {
-	out := run_branch_argument_case('module_call')
+	out := run_imported_case('module_call')
 	assert out.split_into_lines() == ['true', 'true']
 }
 
@@ -387,50 +412,10 @@ fn test_generic_inferred_anonymous_struct_is_materialized_after_specialization()
 	assert out.split_into_lines() == ['41', 'ok']
 }
 
-// Use distinct element types so each callback requires its own find_first specialization.
-const imported_generic_program = 'import arrays
-
-struct Table {
-	name string
-}
-
-fn concrete_callback() {
-	tables := [Table{name: "users"}, Table{name: "posts"}]
-	result := arrays.find_first(tables, fn (table Table) bool {
-		return table.name == "posts"
-	}) or { panic("missing") }
-	println(result.name)
-}
-
-struct View {
-	name string
-}
-
-fn generic_callback() {
-	views := [View{name: "users"}, View{name: "posts"}]
-	result := arrays.find_first(views, fn [T](view T) bool {
-		return view.name == "posts"
-	}) or { panic("missing") }
-	println(result.name)
-}
-
-fn main() {
-	match arguments()[1] {
-		"concrete_callback" { concrete_callback() }
-		"generic_callback" { generic_callback() }
-		else { panic("unknown imported generic case") }
-	}
-}
-'
-
-fn run_imported_generic_case(name string) string {
-	return run_selfhost_regression_case('imported_generic', imported_generic_program, name)
-}
-
 // A non-capturing fn literal passed to an imported generic must remain a cgen root.
 // The large-project failure called this as `__anon_fn_0` without emitting its body.
 fn test_imported_generic_keeps_non_capturing_fn_literal() {
-	out := run_imported_generic_case('concrete_callback')
+	out := run_imported_case('concrete_callback')
 	assert out == 'posts'
 }
 
@@ -438,7 +423,7 @@ fn test_imported_generic_keeps_non_capturing_fn_literal() {
 // while its parameter types still need contextual specialization. Lift the
 // concrete callback, not the unresolved template name left on the call.
 fn test_imported_generic_specializes_generic_fn_literal() {
-	out := run_imported_generic_case('generic_callback')
+	out := run_imported_case('generic_callback')
 	assert out == 'posts'
 }
 
@@ -564,7 +549,11 @@ fn main() {
 '
 
 fn run_local_case(name string) string {
-	return run_selfhost_regression_case('local', local_program, name)
+	bin := selfhost_regression_bin('local')
+	if !os.is_file(bin) {
+		build_selfhost_regression_program(bin, local_program)
+	}
+	return run_selfhost_regression_case(bin, name)
 }
 
 // A generic fn literal with explicit reference parameters keeps pointer identity after its
@@ -603,7 +592,7 @@ fn test_for_in_over_map_reference_binds_value() {
 // method and a value-branch argument makes the ordering guards snapshot the type name as a
 // receiver (`void __order_snapshot_0 = shapes__Box;`).
 fn test_module_qualified_static_assoc_call_with_branch_argument() {
-	out := run_branch_argument_case('static_assoc_call')
+	out := run_imported_case('static_assoc_call')
 	assert out.split_into_lines() == ['3-6', '7-14']
 }
 
@@ -616,6 +605,6 @@ fn test_module_qualified_static_assoc_call_with_branch_argument() {
 // resolves this shape. The backstop behind the classifier is covered directly by
 // vlib/v/transform/ordering_guard_test.v.
 fn test_module_qualified_call_with_branch_argument_in_imported_module() {
-	out := run_branch_argument_case('imported_module_call')
+	out := run_imported_case('imported_module_call')
 	assert out.split_into_lines() == ['aaa 3.141516', 'bbb 0003.142']
 }
