@@ -788,6 +788,9 @@ For a full-record update without spelling out each `set(...)` clause, use `orm.s
 	assert latest_created_at.as_time()? == created_at
 ```
 
+Query builder aggregates use all matching rows. They keep filters and joins and ignore
+`order`, `limit`, and `offset`.
+
 `sum`, `avg`, `min`, and `max` return an `AggregateValue`. Use
 `as_int()`, `as_f64()`, `as_string()`, or `as_time()` to unwrap the typed
 value, or check `has_value` for empty result sets. `count` returns `int`.
