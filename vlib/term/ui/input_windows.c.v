@@ -5,6 +5,7 @@
 module ui
 
 import os
+import term
 import time
 
 const buf_size = 64
@@ -40,7 +41,7 @@ fn restore_terminal_state() {
 	os.flush()
 }
 
-// init initializes the context of a windows console given the `cfg`.
+// init initializes the Windows console and records its current window dimensions.
 pub fn init(cfg Config) &Context {
 	mut ctx := &Context{
 		cfg: cfg
@@ -102,7 +103,12 @@ pub fn init(cfg Config) &Context {
 
 	ctx.stdin_handle = stdin_handle
 	ctx.stdout_handle = stdout_handle
+	ctx.init_window_size()
 	return ctx
+}
+
+fn (mut ctx Context) init_window_size() {
+	ctx.window_width, ctx.window_height = term.get_terminal_size()
 }
 
 // run starts the windows console or restarts if it was paused.
@@ -174,6 +180,10 @@ fn (mut ctx Context) parse_events() {
 	if !C.ReadConsoleInput(ctx.stdin_handle, &ctx.read_buf[0], buf_size, unsafe { &C.DWORD(&nr_events) }) {
 		panic('could not read from stdin')
 	}
+	ctx.dispatch_events(nr_events)
+}
+
+fn (mut ctx Context) dispatch_events(nr_events u32) {
 	for i in 0 .. nr_events {
 		// print('E ')
 		match int(ctx.read_buf[i].EventType) {
@@ -229,8 +239,6 @@ fn (mut ctx Context) parse_events() {
 						modifiers: modifiers
 						code:      code
 						ascii:     ascii
-						width:     int(e.dwControlKeyState)
-						height:    int(e.wVirtualKeyCode)
 						utf8:      unsafe { e.uChar.UnicodeChar.str() }
 					}
 					ctx.event(event)
