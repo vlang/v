@@ -1055,6 +1055,10 @@ fn (g &Generator) stable_field_initializer(id flat.NodeId, state State) bool {
 		return g.stable_field_array(part, state)
 	}
 	if part.kind != .struct_init { return g.stable_field_operand(operand, state) }
+	return g.stable_field_struct(part, state)
+}
+
+fn (g &Generator) stable_field_struct(part &flat.Node, state State) bool {
 	name := g.record_type(part, part.value_text())
 	if part.op != .none || name == '' || name in g.interfaces || g.record_holds_invariant(name, 0) {
 		return false
@@ -1064,8 +1068,20 @@ fn (g &Generator) stable_field_initializer(id flat.NodeId, state State) bool {
 		&& g.a.children_of(part).all(g.stable_field_initializer(it, state))
 }
 
+// A struct element occupies one slot, but its fields and defaults can
+// change the length of a neighboring spread before the array is copied.
+fn (g &Generator) stable_field_element(id flat.NodeId, state State) bool {
+	part := g.a.node(id)
+	if part.is_mut { return false }
+	if part.kind == .paren && part.value == '' && part.children_count == 1 {
+		return g.stable_field_element(g.a.child(part, 0), state)
+	}
+	if part.kind == .struct_init { return g.stable_field_struct(part, state) }
+	return !g.can_change(id)
+}
+
 fn (g &Generator) stable_field_spread(id flat.NodeId, state State) bool {
-	if !g.is_spread(id) { return !g.can_change(id) }
+	if !g.is_spread(id) { return g.stable_field_element(id, state) }
 	operand := g.field_spread_operand(id)
 	part := g.a.node(operand)
 	if part.is_mut { return false }
@@ -1084,6 +1100,8 @@ fn (g &Generator) stable_field_array(part &flat.Node, state State) bool {
 		field := g.a.node(child)
 		if field.value in ['len', 'cap'] && field.children_count == 1 {
 			if !g.stable_field_operand(g.a.child(field, 0), state) { return false }
+		} else if field.value == 'init' && field.children_count == 1 {
+			if !g.stable_field_element(g.a.child(field, 0), state) { return false }
 		} else if g.can_change(child) {
 			return false
 		}

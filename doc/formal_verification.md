@@ -1930,6 +1930,12 @@ spreads, including nested lists. For `[7, ...ids, 8]`, a guard such as
 If an initializer can change the source or the sum might overflow, only
 the lower bound is guaranteed.
 
+A struct literal alongside a spread contributes one element. For example,
+if `Entry` has a single integer field and `xs.len < 100`, the verifier can
+prove that `Page{items: [...xs, Entry{7}]}` has `xs.len + 1` items.
+If an entry calls a function or has a default that can run code, the
+verifier may only know the minimum length.
+
 A spread can also use an array initializer. For example,
 `p := Page{ids: [...ids, ...[]int{len: n}]}` gives `p.ids.len == ids.len + n`
 when the length is valid and the sum fits. A capacity-only initializer such

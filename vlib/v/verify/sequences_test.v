@@ -3885,6 +3885,85 @@ fn changed() {
 	}
 }
 
+fn test_array_field_spreads_with_struct_elements() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Entry { id int }
+struct Page {
+mut:
+	items []Entry
+	more []Entry
+}
+fn checked(xs []Entry, n int) {
+	if xs.len < 100 {
+		p := Page{items: [Entry{n}, ...xs, Entry{id: 8}]}
+		assert p.items.len == xs.len + 2
+		_ = p.items[xs.len + 1]
+	}
+}
+fn pair(xs []Entry, n int) {
+	if n >= 0 && n <= xs.len && xs.len < 100 {
+		p := Page{items: [...xs[n..]], more: [Entry{n}, ...[...xs[..n], Entry{0}]]}
+		assert p.items.len == xs.len - n
+		assert p.more.len == n + 2
+	}
+}
+fn saved() {
+	mut xs := [Entry{1}, Entry{2}]
+	p := Page{items: [...xs, Entry{3}]}
+	xs.clear()
+	assert p.items.len == 3
+}
+fn wrong(xs []Entry) {
+	p := Page{items: [...xs, Entry{7}]}
+	assert p.items.len == xs.len
+}
+fn invalid(xs []Entry, n int, d int) {
+	_ = Page{items: [Entry{10 / d}, ...xs[n..]]}
+}
+fn empty(xs []Entry) {
+	p := Page{items: [...xs[..0]], more: [Entry{1}]}
+	_ = p.items.last()
+}
+fn clear(mut xs []Entry) int {
+	xs.clear()
+	return 1
+}
+fn changed() {
+	mut xs := [Entry{2}]
+	p := Page{items: [Entry{clear(mut xs)}, ...xs]}
+	assert p.items.len == 2
+}
+fn sized(xs []Entry, n int) {
+	if xs.len < 100 && n >= 0 && n < 100 {
+		p := Page{items: [(Entry{1}), ...xs, ...[]Entry{len: n, init: Entry{index}}]}
+		assert p.items.len == 1 + xs.len + n
+	}
+}
+fn divided(xs []Entry, d int) {
+	_ = Page{items: [...xs, ...[]Entry{len: 2, init: Entry{1 / d}}]}
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_entries.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('slice bounds are in range:')) == 4
+		assert program.obligations.count(it.description.starts_with('array length or capacity')) == 2
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 7
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['changed assertion', 'divided division divisor is nonzero',
+			'empty array is not empty', 'invalid division divisor is nonzero',
+			'invalid slice bound is not negative', 'invalid slice bounds are in range',
+			'wrong assertion'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
