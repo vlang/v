@@ -279,7 +279,14 @@ fn render_query_inner(dialect SQLDialect, q string, num bool, qm string, mut c R
 			.intersect { 'INTERSECT' }
 			.except { 'EXCEPT' }
 		}
-		out += ' ${op} ${render_query_inner(dialect, q, num, qm, mut c, set_op.query)}'
+		sub := set_op.query
+		inner := render_query_inner(dialect, q, num, qm, mut c, sub)
+		if sub.limit >= 0 || sub.offset >= 0 || sub.order_by.len > 0 {
+			// SQLite requires a simple SELECT here. Keep local clauses in a derived table.
+			out += ' ${op} SELECT * FROM (${inner}) AS ${q}v_orm_operand${q}'
+		} else {
+			out += ' ${op} ${inner}'
+		}
 	}
 	// Ordering and pagination apply to the entire compound query.
 	if query.order_by.len > 0 {
