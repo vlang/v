@@ -3,6 +3,8 @@
 `image.decoders.tiff` decodes TIFF images. `decode(data)` returns the first
 page as a `common.Image`, and `decode_pages(data)` returns every page as a
 `common.Animation`. If a page omits `BitsPerSample`, each sample uses one bit.
+The decoder skips unused metadata tags. It treats unsigned and undefined samples as
+unsigned integers and returns an error for signed and floating-point samples.
 
 ```v
 import image.decoders.tiff
