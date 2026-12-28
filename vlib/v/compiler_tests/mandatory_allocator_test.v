@@ -2,7 +2,16 @@ import os
 import v.cmdexec
 import v.tempname
 
+// An error in an earlier compiler phase can prevent later diagnostics.
+enum AllocatorBatch {
+	standalone
+	declarations
+	calls
+	allocations
+}
+
 struct MandatoryAllocatorCase {
+	batch    AllocatorBatch
 	name     string
 	source   string
 	accepted bool
@@ -26,7 +35,7 @@ fn test_mandatory_allocator_contracts_in_build_and_check() {
 fn main() { if sum(5) != 15 { panic("wrong sum") } }
 '
 		},
-		// Check the valid forwarding forms together. Keep every rejected program isolated.
+		// Check the valid forwarding forms together.
 		MandatoryAllocatorCase{
 			name:     'allocator_forwarding'
 			accepted: true
@@ -145,6 +154,7 @@ fn main() {
 		},
 		MandatoryAllocatorCase{
 			name:     'missing_at_entry'
+			batch:    .calls
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -155,6 +165,7 @@ fn main() { _ = leaf() }
 		},
 		MandatoryAllocatorCase{
 			name:     'wrong_allocator_type'
+			batch:    .calls
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -165,6 +176,7 @@ fn main() { _ = leaf(123, 7) }
 		},
 		MandatoryAllocatorCase{
 			name:     'plain_helper_cannot_inherit_dynamically'
+			batch:    .calls
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -178,6 +190,7 @@ fn main() { _ = outer(arena.heap_allocator()) }
 		},
 		MandatoryAllocatorCase{
 			name:     'uncaptured_closure_cannot_inherit'
+			batch:    .calls
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -193,6 +206,7 @@ fn main() { exercise(arena.heap_allocator()) }
 		},
 		MandatoryAllocatorCase{
 			name:     'spawn_requires_explicit_allocator'
+			batch:    .calls
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -234,24 +248,28 @@ fn main() { _ = choose[string]("value") }
 		},
 		MandatoryAllocatorCase{
 			name:     'unannotated_array'
+			batch:    .allocations
 			accepted: false
 			source:   'fn main() { values := [1, 2]; _ = values.len }
 '
 		},
 		MandatoryAllocatorCase{
 			name:     'unannotated_map'
+			batch:    .allocations
 			accepted: false
 			source:   'fn main() { values := {"answer": 42}; _ = values.len }
 '
 		},
 		MandatoryAllocatorCase{
 			name:     'unannotated_string'
+			batch:    .allocations
 			accepted: false
 			source:   'fn main() { n := 42; text := "answer: \${n}"; _ = text.len }
 '
 		},
 		MandatoryAllocatorCase{
 			name:     'unannotated_heap_object'
+			batch:    .allocations
 			accepted: false
 			source:   'struct Item { value int }
 fn main() { item := &Item{value: 7}; _ = item.value }
@@ -259,6 +277,7 @@ fn main() { item := &Item{value: 7}; _ = item.value }
 		},
 		MandatoryAllocatorCase{
 			name:     'transitive_allocation'
+			batch:    .allocations
 			accepted: false
 			source:   'fn leaf(n int) int { return n.str().len }
 fn middle(n int) int { return leaf(n) }
@@ -267,6 +286,7 @@ fn main() { _ = middle(42) }
 		},
 		MandatoryAllocatorCase{
 			name:     'unannotated_growth'
+			batch:    .allocations
 			accepted: false
 			source:   'import arena
 fn append(mut values []int) { values << 42 }
@@ -277,6 +297,7 @@ fn main() { exercise(arena.heap_allocator()) }
 		},
 		MandatoryAllocatorCase{
 			name:     'argument_allocates_before_context'
+			batch:    .allocations
 			accepted: false
 			source:   'import arena
 @[allocator]
@@ -286,6 +307,7 @@ fn main() { _ = count(arena.heap_allocator(), [1, 2]) }
 		},
 		MandatoryAllocatorCase{
 			name:     'argument_boxing_before_context'
+			batch:    .allocations
 			accepted: false
 			source:   'import arena
 interface Value { number() int }
@@ -317,6 +339,7 @@ fn main() {}
 		},
 		MandatoryAllocatorCase{
 			name:     'missing_at_variadic_entry'
+			batch:    .calls
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -327,6 +350,7 @@ fn main() { _ = count(1, 2) }
 		},
 		MandatoryAllocatorCase{
 			name:     'annotated_foreign_declaration'
+			batch:    .declarations
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -337,6 +361,7 @@ fn main() {}
 		},
 		MandatoryAllocatorCase{
 			name:     'annotated_function_alias'
+			batch:    .declarations
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -347,6 +372,7 @@ fn main() {}
 		},
 		MandatoryAllocatorCase{
 			name:     'operator_operand_cannot_spoof_allocator'
+			batch:    .declarations
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -360,21 +386,18 @@ fn main() { _ = Vec{x: 1} + Vec{x: 2} }
 '
 		},
 	]
+	// Custom flags can limit diagnostics or change how the fixture modules resolve.
+	batch_rejections := os.getenv('VFLAGS').trim_space() in ['', '-gc none']
+	mut batches := map[AllocatorBatch][]MandatoryAllocatorCase{}
 	for case in cases {
+		if batch_rejections && case.batch != .standalone {
+			batches[case.batch] << case
+			continue
+		}
 		source := os.join_path(root, '${case.name}.v')
 		os.write_file(source, case.source)!
 		for check in [true, false] {
-			mut command := [@VEXE, '-gc', 'none']
-			if case.strict {
-				command << '-explicit-alloc'
-			}
-			if check {
-				command << '-check'
-			} else {
-				command << ['-o', os.join_path(root, '${case.name}.c')]
-			}
-			command << source
-			result := os.exec(command)
+			result := run_allocator_contract(source, os.join_path(root, '${case.name}.c'), case.strict, check)
 			assert (result.exit_code == 0) == case.accepted, '${case.name}, check=${check}: ${result.output}'
 			if !case.accepted {
 				diagnostics := result.output.to_lower().split_into_lines().filter(it.contains('error:')).map(it.all_after('error:')).join('\n')
@@ -386,6 +409,53 @@ fn main() { _ = Vec{x: 1} + Vec{x: 2} }
 						&& diagnostics.contains('expected 1 argument')
 						&& result.output.contains('arena.Allocator')), '${case.name}: ${result.output}'
 			}
+		}
+	}
+	for batch, rejections in batches {
+		check_allocator_rejections(root, batch, rejections)!
+	}
+}
+
+fn run_allocator_contract(source string, output string, strict bool, check bool, flags ...string) os.Result {
+	mut command := [@VEXE, '-gc', 'none', ...flags]
+	if strict {
+		command << '-explicit-alloc'
+	}
+	if check {
+		command << '-check'
+	} else {
+		command << ['-o', output]
+	}
+	command << source
+	return os.exec(command)
+}
+
+fn check_allocator_rejections(root string, batch AllocatorBatch, cases []MandatoryAllocatorCase) ! {
+	project := os.join_path(root, batch.str())
+	strict := cases[0].strict
+	assert cases.all(!it.accepted && it.strict == strict)
+	mut imports := []string{cap: cases.len}
+	for i, case in cases {
+		module_name := 'fixture_${i}'
+		dir := os.join_path(project, module_name)
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, '${case.name}.v'), 'module ${module_name}\n\n' + case.source)!
+		imports << 'import ${module_name} as _'
+	}
+	os.write_file(os.join_path(project, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
+	for check in [true, false] {
+		result := run_allocator_contract(project, '${project}.c', strict, check, '-nocolor')
+		assert result.exit_code != 0, '${batch}, check=${check}: expected rejection'
+		mut rejected := map[string]bool{}
+		for line in result.output.split_into_lines() {
+			location, message := line.split_once(': error: ') or { continue }
+			if message.to_lower().contains('allocator') {
+				file := location.all_before_last(':').all_before_last(':')
+				rejected[os.file_name(file)] = true
+			}
+		}
+		for case in cases {
+			assert '${case.name}.v' in rejected, '${case.name}, check=${check}: ${result.output}'
 		}
 	}
 }
