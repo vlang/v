@@ -179,10 +179,15 @@ fn test_decode_empty_array() {
 }
 
 fn test_decode_fixed_array_keeps_length() {
-	got := json2.decode_json5[[2]int]('[1, 2, 3]')!
+	got := json2.decode_json5[[2]int]('[1, 2]')!
 	assert got == [1, 2]
 	got2 := json2.decode_json5[[3]int]('[1]')!
 	assert got2 == [1, 0, 0]
+	json2.decode_json5[[2]int]('[1, 2, 3]') or {
+		assert err.msg().contains('expected 2 elements but got 3')
+		return
+	}
+	assert false
 }
 
 fn test_decode_array_of_structs() {

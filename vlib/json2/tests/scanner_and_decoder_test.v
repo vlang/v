@@ -840,11 +840,25 @@ fn test_fixed_array_null_in_strict_mode() {
 	assert false
 }
 
+fn test_fixed_array_rejects_extra_elements_by_default() {
+	for input in ['[1,2,3]', '[1,2,3,{"extra":[4]}]'] {
+		json.decode[[2]int](input) or {
+			assert err.msg().contains('Fixed size array expected 2 elements')
+			continue
+		}
+		assert false, input
+	}
+	json.decode[FixedFields]('{"grid":[[1],[2,3,4]]}') or {
+		assert err.msg().contains('expected 2 elements but got 3')
+		return
+	}
+	assert false
+}
+
 fn test_fixed_array_lenient_lengths() {
 	assert json.decode[[4]int]('[1, 2, 3]')! == [1, 2, 3, 0]!
-	assert json.decode[[2]int]('[1, 2, 3, {"skipped": [4]}]')! == [1, 2]!
 
-	short := json.decode[FixedFields]('{"nums":[9],"elems":[{"value":4}],"ptrs":[{"value":5}],"grid":[[1],[2,3,4]]}')!
+	short := json.decode[FixedFields]('{"nums":[9],"elems":[{"value":4}],"ptrs":[{"value":5}],"grid":[[1],[2,3]]}')!
 	assert short.nums == [9, 2, 3]!
 	assert short.elems[0].value == 4
 	assert short.elems[1].value == 7

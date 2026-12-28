@@ -102,7 +102,7 @@ pub:
 	// but will succeed in default mode.
 	// Strict mode also requires a fixed size array to get a JSON array with exactly
 	// as many elements. By default, `null` or missing trailing elements keep their
-	// default values, and extra elements are ignored.
+	// default values. Extra elements cause an error in either mode.
 	// Strict mode also rejects `null` for a value that is not an option. By default,
 	// like in the removed `json` module, `null` is the zero value of a number, bool,
 	// string, enum or time, an empty array or map, and a nested struct with its
@@ -1592,9 +1592,8 @@ fn (mut decoder Decoder) decode_element[E](mut element E) ! {
 }
 
 // decode_fixed_array decodes a JSON array into the elements of a fixed size array.
-// Outside of strict mode it behaves like the removed `json` module: `null` keeps the
-// default elements, a shorter array only replaces the leading elements, and extra
-// elements are skipped.
+// Outside strict mode, null and missing trailing elements keep their defaults.
+// Count excess elements without decoding them to report the full input length.
 fn (mut decoder Decoder) decode_fixed_array[T](mut val T) ! {
 	array_info := decoder.current_value()
 	if array_info.value_kind == .null && !decoder.strict {
@@ -1616,7 +1615,7 @@ fn (mut decoder Decoder) decode_fixed_array[T](mut val T) ! {
 		}
 		idx++
 	}
-	if decoder.strict && idx != val.len {
+	if idx > val.len || (decoder.strict && idx < val.len) {
 		decoder.decode_error('Fixed size array expected ${val.len} elements but got ${idx} elements')!
 	}
 }
