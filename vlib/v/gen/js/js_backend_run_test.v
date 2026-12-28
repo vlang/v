@@ -438,3 +438,34 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '42', run.output
 }
+
+fn test_js_backend_fills_lowered_array_literals() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('lowered_array_literal')!
+	defer { os.rmdir_all(root) or {} }
+	run := js_run_program(root, 'main.v', "fn first(a []u32) int {
+	println(a.len)
+	return int(a[0])
+}
+
+fn append(mut a []string, s string) {
+	a << s
+}
+
+fn main() {
+	println(first([u32(42)]))
+	println(first([u32(7), 8]))
+	nested := [[1, 2], [3]]
+	println(nested.len)
+	println(nested[0].len)
+	println(nested[1][0])
+	mut names := []string{}
+	names << 'a'
+	append(mut names, 'b')
+	println(names.len)
+	println(names[1])
+}
+", [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.split_into_lines() == ['1', '42', '2', '7', '2', '2', '3', '2', 'b'], run.output
+}
