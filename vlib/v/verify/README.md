@@ -168,6 +168,9 @@ initializer. It can add the lengths of several spreads when the operands
 are stable and the sum fits in an `int`. Parentheses around a
 spread operand do not count toward the nesting limit. If a nested list
 exceeds the limit, only the lower bound is retained.
+The verifier tracks lengths across fields of the same literal, including
+nested struct literals, when their initializers cannot change each other's
+inputs. It checks slice bounds and allocation sizes independently.
 An immutable record whose address stays local keeps the same array lengths after an
 `if` when both branches preserve them.
 Separate calls have independent snapshots.

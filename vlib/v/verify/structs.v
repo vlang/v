@@ -760,6 +760,9 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 	start := g.order_mark(children.any(g.can_change(it)) || runs_code, state)
 	active := children.len > 1 && children.any(g.can_change(it))
 		&& !g.writes_fields_in_order(name, names, children)
+	// Keep checking each operand independently. The copied lengths can
+	// survive unordered evaluation if no initializer can change their inputs.
+	uncertain_lengths := uncertain || (active && !children.all(g.stable_field_initializer(it, state)))
 	mut marks := [g.order_mark(active, state)]
 	mut values := []Value{}
 	for index, id in children {
@@ -780,7 +783,7 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 			list := g.a.node(source_id)
 			mut parts := []string{}
 			array := if field.type_text.starts_with('[]') && list.kind == .array_literal && !list.is_mut
-				&& g.a.children_of(list).any(g.is_spread(it)) && !uncertain && !active
+				&& g.a.children_of(list).any(g.is_spread(it)) && !uncertain_lengths
 				&& !runs_code && !g.in_contract && g.constant_stack.len == 0
 				&& !g.declares_checked_types() && g.a.children_of(list).all(g.stable_field_spread(it, state)) {
 				// Capture checked slice lengths while evaluating the list. If a
@@ -800,7 +803,7 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 					&& !g.a.children_of(source).any(g.is_spread(it)))
 					|| (source.kind == .array_init
 						&& !g.a.children_of(source).any(g.a.node(it).value == 'len'))
-				if fixed_count || (!uncertain && !active && (!runs_code
+				if fixed_count || (!uncertain_lengths && (!runs_code
 					|| (source.kind == .ident && source.value in state.bindings
 						&& !state.bindings[source.value].is_mut && !g.escaped_header(source.value))
 					|| (source.kind in [.array_literal, .array_init] && constant_length(array.length) >= 0))) {
@@ -820,7 +823,7 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 		source := g.a.node(value_id)
 		mut value := if field.typ == .record && source.kind == .struct_init && !source.is_mut {
 			// Collect the copied headers while evaluating the nested literal once.
-			g.struct_literal_with_lengths(source, prefix + field_name + '.', uncertain || active
+			g.struct_literal_with_lengths(source, prefix + field_name + '.', uncertain_lengths
 				|| runs_code, mut state, mut array_lengths)!
 		} else {
 			g.field_initializer(value_id, field, snapshot, mut state)!
@@ -1040,22 +1043,47 @@ fn (g &Generator) field_spread_operand(id flat.NodeId) flat.NodeId {
 	return operand
 }
 
-// Array initializers normally count as calls because the element defaults
-// can run code. For a spread, check the defaults and operands separately.
+// Allocating an array or building a nested struct counts as a possible
+// call in can_change. Check their defaults and explicit operands separately.
+fn (g &Generator) stable_field_initializer(id flat.NodeId, state State) bool {
+	init := g.a.node(id)
+	if init.kind != .field_init || init.children_count != 1 { return false }
+	operand := g.a.child(init, 0)
+	part := g.a.node(operand)
+	if part.is_mut { return false }
+	if part.kind in [.array_literal, .array_init] {
+		return g.stable_field_array(part, state)
+	}
+	if part.kind != .struct_init { return g.stable_field_operand(operand, state) }
+	name := g.record_type(part, part.value_text())
+	if part.op != .none || name == '' || name in g.interfaces || g.record_holds_invariant(name, 0) {
+		return false
+	}
+	file, _ := g.node_source(part)
+	return !g.type_runs_code(g.modules[file], part.value_text(), 0)
+		&& g.a.children_of(part).all(g.stable_field_initializer(it, state))
+}
+
 fn (g &Generator) stable_field_spread(id flat.NodeId, state State) bool {
 	if !g.is_spread(id) { return !g.can_change(id) }
 	operand := g.field_spread_operand(id)
 	part := g.a.node(operand)
 	if part.is_mut { return false }
+	if part.kind in [.array_literal, .array_init] {
+		return g.stable_field_array(part, state)
+	}
+	return !g.can_change(operand)
+}
+
+fn (g &Generator) stable_field_array(part &flat.Node, state State) bool {
 	if part.kind == .array_literal {
 		return g.a.children_of(part).all(g.stable_field_spread(it, state))
 	}
-	if part.kind != .array_init { return !g.can_change(operand) }
 	if !part.typ_text().starts_with('[]') { return false }
 	for child in g.a.children_of(part) {
 		field := g.a.node(child)
 		if field.value in ['len', 'cap'] && field.children_count == 1 {
-			if !g.stable_spread_size(g.a.child(field, 0), state) { return false }
+			if !g.stable_field_operand(g.a.child(field, 0), state) { return false }
 		} else if g.can_change(child) {
 			return false
 		}
@@ -1066,11 +1094,11 @@ fn (g &Generator) stable_field_spread(id flat.NodeId, state State) bool {
 
 // An unrelated overload can make can_change flag integer arithmetic.
 // A numeric operand can still contain a call, as in load().len + 1.
-fn (g &Generator) stable_spread_size(id flat.NodeId, state State) bool {
+fn (g &Generator) stable_field_operand(id flat.NodeId, state State) bool {
 	if !g.can_change(id) { return true }
 	node := g.a.node(id)
 	return node.kind in [.infix, .paren] && g.is_known_number(id, state)
-		&& g.a.children_of(node).all(g.stable_spread_size(it, state))
+		&& g.a.children_of(node).all(g.stable_field_operand(it, state))
 }
 
 // Evaluate a field spread once, keeping the normal escape and bounds checks.
