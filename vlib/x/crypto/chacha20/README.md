@@ -46,6 +46,30 @@ fn main() {
 }
 ```
 
+## Wiping the key
+
+`Cipher.wipe` overwrites the key, the nonce and the buffered key stream with zeros. `Cipher.free`
+does the same, and the one-shot `encrypt` and `decrypt` functions wipe their own copies. Every
+copy of a `Cipher` value has its own key and buffer, so wipe each copy. The key that you pass in
+is yours to wipe, with `crypto.subtle.secure_zero`. Values that the compiler keeps on the stack or
+in registers are not wiped.
+
+```v
+import crypto.rand
+import crypto.subtle
+import x.crypto.chacha20
+
+fn main() {
+	mut key := rand.bytes(32)!
+	mut c := chacha20.new_cipher(key, rand.bytes(12)!)!
+	// the cipher has its own copy of the key
+	subtle.secure_zero(mut key)
+	mut out := []u8{len: 5}
+	c.xor_key_stream(mut out, 'hello'.bytes())
+	c.wipe()
+}
+```
+
 ## Complete example
 
 ```v
