@@ -2913,6 +2913,104 @@ fn exposed() {
 	}
 }
 
+fn test_mutable_array_field_lengths_after_length_arguments() ! {
+	config := sequence_solver() or { return }
+	// Include the built-in signature as the CLI does. An unresolved call
+	// could receive an argument by address.
+	printing := SourceFile{
+		file:            'builtin/printing.v'
+		module_name:     'builtin'
+		signatures_only: true
+		source:          'module builtin
+pub fn println(s string) {}'
+	}
+	source := SourceFile{
+		file:        'length_arguments.v'
+		module_name: 'main'
+		source:      'module main
+struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn count(n int) int { return n }
+fn checked(ids []int, i int) {
+	if i < 0 || i >= ids.len { return }
+	mut b := Book{page: Page{ids: ids[i..]}}
+	n := count(b.page.ids.len)
+	_ = b.page.ids[0]
+	println(b.page.ids.len)
+	assert b.page.ids.len == ids.len - i
+	_ = b.page.ids.last()
+	b.page.ids = [n]
+}
+fn printed() {
+	mut p := Page{ids: [1,2]}
+	println(p.ids.len)
+	_ = p.ids[1]
+	p.ids = []int{}
+}
+fn touch(n int, mut ids []int) {
+	_ = n
+	if ids.len > 0 { ids[0] = 8 }
+}
+fn changed() {
+	mut ids := [1,2]
+	mut p := Page{ids: ids}
+	old := p.ids[0]
+	touch(p.ids.len, mut ids)
+	assert p.ids.len == 2
+	assert p.ids[0] == old
+	p.ids = []int{}
+}
+fn reset(n int, mut p Page) {
+	_ = n
+	p.ids = []int{}
+}
+fn passed() {
+	mut p := Page{ids: [1]}
+	reset(p.ids.len, mut p)
+	_ = p.ids.first()
+}
+fn empty() {
+	mut p := Page{}
+	println(p.ids.len)
+	_ = p.ids.first()
+	p.ids = [1]
+}
+fn replaced() {
+	mut p := Page{ids: [1]}
+	p.ids = []int{}
+	println(p.ids.len)
+	_ = p.ids.last()
+}'
+	}
+	for bits in [32, 64] {
+		program := generate_sources([printing, source], bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 3
+		assert program.obligations.any(it.function_name == 'printed'
+			&& it.description == 'element index is in bounds: p.ids[1]')
+		assert program.obligations.any(it.function_name == 'checked'
+			&& it.description == 'array is not empty: b.page.ids.last()')
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['changed assertion: assert p.ids[0] == old',
+			'empty array is not empty: p.ids.first()', 'passed array is not empty: p.ids.first()',
+			'replaced array is not empty: p.ids.last()'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

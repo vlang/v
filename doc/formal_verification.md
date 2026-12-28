@@ -1875,6 +1875,11 @@ after `mut page := Page{ids: ids}`, a call to `touch(mut ids)` can
 change the elements that `page.ids` shares with `ids`. The length of
 `page.ids` stays the same.
 
+Passing `page.ids.len` to an `int` parameter by value also preserves
+the known length. For example, after `mut page := Page{ids: [1, 2]}`
+and `println(page.ids.len)`, the verifier can prove that `page.ids[1]`
+is in bounds. Passing `mut page` in the same call can invalidate the length.
+
 A call to `inspect(page)` with a parameter declared as `page Page`
 also preserves the length. The callee receives its own copy of the
 array header, even when the caller declared `mut page`. A write to a

@@ -132,8 +132,9 @@ each field path, including nested literals. Immutable locals can keep
 those lengths across calls that receive the struct by value. A write or
 an escaped address can invalidate them. Shared elements remain opaque.
 A mutable local can keep those lengths across a direct function call
-with variables or scalar literals as arguments when its address has stayed
-local and the call omits the struct or takes it by value. A `mut` parameter
+when its address has stayed local and the call omits the struct or takes
+it by value. Arguments can include variables, scalar literals and array
+field lengths passed by value, as in `println(page.ids.len)`. A `mut` parameter
 can replace the array. Shared elements can change even with a value parameter.
 The verifier follows defaults through omitted nested structs, so `Book{}`
 and `Book{ page: Page{} }` use the same array lengths for a field declared
