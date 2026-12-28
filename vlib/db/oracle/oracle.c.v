@@ -388,12 +388,15 @@ pub fn (mut conn Connection) rollback_to(name string) ! {
 	conn.exec('ROLLBACK TO SAVEPOINT ${name}', [])!
 }
 
-// release_savepoint releases a named savepoint.
+// release_savepoint validates the name and leaves cleanup to the transaction.
+// Oracle has no RELEASE SAVEPOINT statement.
 pub fn (mut conn Connection) release_savepoint(name string) ! {
 	if !valid_savepoint(name) {
 		return error('oracle: invalid savepoint name')
 	}
-	conn.exec('RELEASE SAVEPOINT ${name}', [])!
+	if !conn.is_open && !conn.record_calls {
+		return error('oracle: connection is not open')
+	}
 }
 
 // last_id returns CURRVAL of the sequence backing the most recent `insert`,
