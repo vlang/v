@@ -385,7 +385,9 @@ fn main() {
 `.to_bytes()` for the contents. With `-prod` the bytes are inlined into the binary.
 Without it, the program reads the file from disk when the contents are first
 asked for, so a development build fails at run time if the file has moved. This
-bites people who test one build and ship the other.
+bites people who test one build and ship the other. Android and `wasm32` builds
+inline the bytes even without `-prod`, since neither can read the build
+machine's file system at run time.
 
 ```v ignore
 const help = $embed_file('help.txt')

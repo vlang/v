@@ -9599,14 +9599,17 @@ fn (mut p Parser) parse_embed_file_expr(embed_start int) flat.NodeId {
 // that it copies into every program, and its source tree changes under it: after
 // a `git pull`, the executable that has to rebuild V would otherwise generate C
 // from the new headers.
+// Android and wasm32 builds embed them too: neither can read the build
+// machine's file system at run time.
 fn (p &Parser) embed_file_payload_is_embedded() bool {
 	mut embed := p.prefs.is_prod || p.prefs.output_cross_c || p.prefs.building_v
 		|| 'freestanding' in p.prefs.user_defines
-	if p.prefs.target.os == 'android' {
-		// An Android app cannot read the compile-time file system: `path` and
-		// `apath` name locations on the machine that compiled the program, and
-		// the panic in `reload_from_file_at_runtime` would abort the app at
-		// startup. Embed the bytes, like a portable `-os cross` snapshot does.
+	if p.prefs.target.os == 'android' || p.prefs.target.arch == 'wasm32' {
+		// An Android app or a wasm32 program cannot read the compile-time file
+		// system: `path` and `apath` name locations on the machine that
+		// compiled the program, and the panic in
+		// `reload_from_file_at_runtime` would abort it at startup. Embed the
+		// bytes, like a portable `-os cross` snapshot does.
 		embed = true
 	}
 	return embed
