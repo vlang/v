@@ -155,6 +155,11 @@ For a scalar field access such as `page.ids[f(mut other)]`, the verifier
 checks the index against the saved length if the call cannot reach the
 array header. It reads the element from the snapshot after the call
 because the two records can share storage.
+A direct call in the index of a scalar store, as in
+`page.ids[f(mut other)] = 9`, can preserve the length for later reads.
+When the call is in the source index, as in `dst.ids[i] = page.ids[f(mut other)]`,
+the verifier also checks whether the call changes the destination length
+or a length used in `i`.
 A mutable local can keep those lengths across a direct function call
 when its address has stayed local and the call omits the struct or takes
 it by value. Arguments can include variables, scalar literals and array

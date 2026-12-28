@@ -483,22 +483,19 @@ fn (g &Generator) keep_lengths_after_store(before int, start OrderMark, mut stat
 	}
 }
 
-// In dst.ids[i] = f(mut src), a call that cannot reach dst's header
-// leaves its length valid for the bounds check and subsequent reads.
-// The index and shared elements may still change.
+// In dst.ids[i] = f(mut src) or dst.ids[i] = a.ids[f(mut src)],
+// the call can change the index and shared elements independently
+// of the destination length.
 fn (g &Generator) keep_store_target_length(lhs &flat.Node, call &flat.Node, before int, mut state State) bool {
 	if g.unsafe_depth > 0 || g.shares_locals || g.array_field_scalar_type(lhs, state, true) == none {
 		return false
 	}
 	root := g.cache_root(g.a.child(lhs, 0)) or { return false }
-	if root !in g.mutable_array_roots { return false }
+	if root !in g.mutable_array_roots || root in g.entry_bindings { return false }
 	binding := state.bindings[root] or { return false }
 	if !binding.is_mut || binding.array_epoch != before { return false }
-	if g.simple_array_call(call, state) == none || !g.call_preserves_local_record(call, root, state) {
-		return false
-	}
-	state.bindings[root] = Binding{ ...binding, array_epoch: g.memory_epoch + 1 }
-	return true
+	g.keep_lengths_across_call(call, before, g.memory_epoch + 1, mut state)
+	return state.bindings[root].array_epoch == g.memory_epoch + 1
 }
 
 // Only used for a direct call with simple arguments. A local copy may
@@ -568,21 +565,28 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 				rhs := g.a.node(rhs_id)
 				plain := g.plain_array_field_store(lhs, rhs, state)
 				mut index := g.checked_index(lhs, snapshot, mut state)!
+				after_index := g.memory_epoch
 				active := g.can_change(rhs_id)
 				mark := g.order_mark(active, state)
 				indexed := state.path
 				if split { state.path = before }
 				g.unmodeled_write(node, mut state)!
-				stable := rhs.kind == .call && g.keep_store_target_length(lhs, rhs, epoch, mut state)
+				call := g.array_field_index_call(rhs, state) or { rhs }
+				stable := call.kind == .call && g.keep_store_target_length(lhs, call, epoch, mut state)
 				if plain && g.memory_epoch == epoch + 1 {
 					g.keep_lengths_after_store(epoch, start, mut state)
+				} else if split && g.memory_epoch == after_index + 1 && g.plain_store_value(rhs, state) {
+					// In dst.ids[f(mut src)] = x, only the index can resize an array.
+					if index_call := g.array_field_index_call(lhs, state) {
+						g.keep_lengths_across_call(index_call, epoch, g.memory_epoch + 1, mut state)
+					}
 				}
 				if split { state.path = g.path_and(indexed, state.path) }
 				effects := g.order_effects(mark, g.written_value)
 				if active && (effects.memory || effects.changed.len > 0) {
 					index_id := g.a.child(lhs, 1)
 					changed := if stable {
-						g.store_index_changes(index_id, rhs, effects, state)
+						g.store_index_changes(index_id, call, effects, state)
 					} else {
 						g.reads_changed(index_id, effects, state)
 					}

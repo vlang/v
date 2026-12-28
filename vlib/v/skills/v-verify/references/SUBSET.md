@@ -1040,7 +1040,8 @@ fn main() {
 ```
 
 A call in the index can clear a different local's array. Here the
-256 elements of `page.ids` cover every possible `u8` index.
+256 elements of `page.ids` cover every possible `u8` index for both
+reads and writes. The write keeps the length for the next read.
 
 ```v compile
 module main
@@ -1059,7 +1060,9 @@ fn main() {
 	mut other := Page{ ids: [1] }
 	mut page := Page{ ids: []int{len: 256} }
 	_ = page.ids[take(mut other)]
+	page.ids[take(mut other)] = 9
 	assert page.ids.len == 256
+	_ = page.ids.last()
 }
 ```
 
