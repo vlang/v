@@ -27,14 +27,24 @@ fn build_program(name string, source string) os.Result {
 	return compile_generic_program(name, source, [])
 }
 
-fn check_and_build_generic_literal(name string, source string) []os.Result {
-	check := spawn check_program(name, source)
-	build := build_program_with_env(name, source, ['V_CHECK_INSTANCES_IN_BUILD=0'])
+// Check and build once on first use. Keep each case in its own file because
+// the literal and spread tests both expect an unknown field named `missing`.
+const generic_literal_checks = sync.new_lazy_lock[[]os.Result](fn () []os.Result {
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_literal_errors_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	write_concrete_instance_fixtures(dir, {
+		'required_field': required_field_program
+		'literal_fields': literal_fields_program
+		'spread_fields':  spread_fields_program
+	}, 'fn main() {\n}\n')
+	check := spawn os.exec([@VEXE, '-nocolor', '-check', dir])
+	build := os.exec(['env', 'V_CHECK_INSTANCES_IN_BUILD=0', @VEXE, '-nocolor', '-o',
+		os.join_path(dir, 'main'), dir])
 	return [check.wait(), build]
-}
+})
 
-fn test_required_fields_in_empty_generic_struct_literals() {
-	source := '
+const required_field_program = '
 struct Config {
 	name string @[required]
 	count int = 42
@@ -49,20 +59,23 @@ fn main() {
 	assert make_default[Config]().count == 42
 }
 '
-	zero_source := source.replace('return T{}', 'return $zero(T)')
+
+fn test_required_fields_in_empty_generic_struct_literals() {
+	mut checks := generic_literal_checks
+	zero_source := required_field_program.replace('return T{}', 'return $zero(T)')
 	zero := spawn compile_generic_program('explicit_generic_zero', zero_source, ['run'])
-	results := check_and_build_generic_literal('missing_required_generic_field', source)
+	results := checks.get()
 	valid := zero.wait()
 	for result in results {
 		assert result.exit_code != 0, result.output
-		assert result.output.contains('field `Config.name` must be initialized'), result.output
+		errors := error_lines(result.output, 'required_field.v').join('\n')
+		assert errors.contains('field `Config.name` must be initialized'), result.output
 	}
 	assert valid.exit_code == 0, valid.output
 }
 
-fn test_specialized_struct_literals_check_fields_like_concrete_literals() {
-	source := '
-struct Config {
+const literal_fields_program = '
+struct LiteralConfig {
 	name string @[required]
 	count int = 42
 }
@@ -104,35 +117,38 @@ fn generic_default[T]() T {
 }
 
 fn main() {
-	_ = partial[Config]()
-	_ = typo[Config]()
-	_ = duplicate[Config]()
-	_ = mismatch[Config](1)
-	_ = wrap[Config]()
-	_ = optional[Config]()
+	_ = partial[LiteralConfig]()
+	_ = typo[LiteralConfig]()
+	_ = duplicate[LiteralConfig]()
+	_ = mismatch[LiteralConfig](1)
+	_ = wrap[LiteralConfig]()
+	_ = optional[LiteralConfig]()
 	_ = generic_default[Reference]()
 }
 '
-	for result in check_and_build_generic_literal('struct_literal_parity', source) {
+
+fn test_specialized_struct_literals_check_fields_like_concrete_literals() {
+	mut checks := generic_literal_checks
+	for result in checks.get() {
 		assert result.exit_code != 0, result.output
-		assert result.output.count('field `Config.name` must be initialized') == 3, result.output
-		assert result.output.contains('unknown field `missing`'), result.output
-		assert result.output.contains('field `name` initialized more than once'), result.output
-		assert result.output.contains('cannot assign to field `name`: expected `string`, not `int`'), result.output
-		assert result.output.contains('reference field `Reference.value` must be initialized'), result.output
+		errors := error_lines(result.output, 'literal_fields.v').join('\n')
+		assert errors.count('field `LiteralConfig.name` must be initialized') == 3, result.output
+		assert errors.contains('unknown field `missing`'), result.output
+		assert errors.contains('field `name` initialized more than once'), result.output
+		assert errors.contains('cannot assign to field `name`: expected `string`, not `int`'), result.output
+		assert errors.contains('reference field `Reference.value` must be initialized'), result.output
 	}
 }
 
-fn test_specialized_struct_spreads_reject_invalid_overrides_and_sources() {
-	source := '
-struct Config {
+const spread_fields_program = '
+struct SpreadConfig {
 	name string
 	count int
 }
 struct Wrong {
 	name int
 }
-fn typo[T](base T) T {
+fn spread_typo[T](base T) T {
 	return T{...base, missing: 4}
 }
 fn bad_count[T](base T) T {
@@ -142,16 +158,20 @@ fn bad_base[T](base Wrong) T {
 	return T{...base, count: 3}
 }
 fn main() {
-	_ = typo(Config{})
-	_ = bad_count(Config{})
-	_ = bad_base[Config](Wrong{})
+	_ = spread_typo(SpreadConfig{})
+	_ = bad_count(SpreadConfig{})
+	_ = bad_base[SpreadConfig](Wrong{})
 }
 '
-	for result in check_and_build_generic_literal('generic_spread_errors', source) {
+
+fn test_specialized_struct_spreads_reject_invalid_overrides_and_sources() {
+	mut checks := generic_literal_checks
+	for result in checks.get() {
 		assert result.exit_code != 0, result.output
-		assert result.output.contains('unknown field `missing`'), result.output
-		assert result.output.contains('cannot assign to field `count`: expected `int`, not `string`'), result.output
-		assert result.output.contains('struct `Wrong` is not compatible with struct `Config`'), result.output
+		errors := error_lines(result.output, 'spread_fields.v').join('\n')
+		assert errors.contains('unknown field `missing`'), result.output
+		assert errors.contains('cannot assign to field `count`: expected `int`, not `string`'), result.output
+		assert errors.contains('struct `Wrong` is not compatible with struct `SpreadConfig`'), result.output
 	}
 }
 
