@@ -36,6 +36,11 @@ fn (mut ws Client) handshake() ! {
 fn (mut s Server) handle_server_handshake(mut c Client) !(string, &ServerClient) {
 	msg := c.read_handshake_str()!
 	handshake_response, client := s.parse_client_handshake(msg, mut c)!
+	if s.route != '' && client.resource_name.all_before('?') != s.route {
+		c.socket_write('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'.bytes()) or {}
+		c.shutdown_socket() or {}
+		return error_with_code('websocket route not found', 404)
+	}
 	return handshake_response, client
 }
 

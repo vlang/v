@@ -15,6 +15,7 @@ pub mut:
 
 // Server represents a websocket server connection
 pub struct Server {
+	route string
 mut:
 	logger                  &log.Logger      = default_logger
 	ls                      &net.TcpListener = unsafe { nil } // listener used to get incoming connection to socket
@@ -54,11 +55,13 @@ pub:
 	host string
 }
 
-// new_server instance a new websocket server on provided port and route
+// new_server creates a server whose listener accepts the exact path in route.
+// An empty route accepts every path. Query strings do not affect matching.
 pub fn new_server(family net.AddrFamily, port int, route string, opt ServerOpt) &Server {
 	return &Server{
 		ls:                unsafe { nil }
 		family:            family
+		route:             route
 		host:              opt.host
 		port:              port
 		logger:            opt.logger
@@ -93,15 +96,31 @@ fn (s &Server) listen_address() string {
 	return '${s.host}:${s.port}'
 }
 
-// listen start listen and process to incoming connections from websocket clients
+fn accept_backoff(previous time.Duration) time.Duration {
+	if previous == 0 {
+		return 5 * time.millisecond
+	}
+	if previous >= 100 * time.millisecond {
+		return 200 * time.millisecond
+	}
+	return 2 * previous
+}
+
+// listen accepts WebSocket connections and backs off on repeated accept errors.
 pub fn (mut s Server) listen() ! {
 	listening_on := if s.host == '' { 'port ${s.port}' } else { s.listen_address() }
 	s.logger.info('websocket server: start listen on ${listening_on}')
 	s.ls = net.listen_tcp(s.family, s.listen_address())!
 	s.set_state(.open)
 	s.start_ping_loop()
+	mut delay := time.Duration(0)
 	for {
-		mut c := s.accept_new_client() or { continue }
+		mut c := s.accept_new_client() or {
+			delay = accept_backoff(delay)
+			time.sleep(delay)
+			continue
+		}
+		delay = 0
 		spawn s.serve_client(mut c)
 	}
 	s.logger.info('websocket server: end listen on ${listening_on}')
