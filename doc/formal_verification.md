@@ -1875,6 +1875,11 @@ fields. For example, if `page.ids` has two elements, then after
 prove that `saved.ids.len == 2`. Replacing `page.ids` later leaves the
 lengths in `book` and `saved` unchanged.
 
+A copy of a struct parameter can also use a length that is unknown on
+entry. For example, after `saved := src`, a guard on `src.ids.len > 0`
+can prove that `saved.ids.last()` is safe. The guard can also precede
+the copy if nothing changes the source in between.
+
 In `dst := Page{ids: src.ids}`, the verifier uses the current length of
 `src.ids` for `dst.ids`. A guard on `src.ids.len` can prove that
 `dst.ids.first()` is safe. Replacing `src.ids` later leaves the copied

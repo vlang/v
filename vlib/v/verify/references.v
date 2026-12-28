@@ -158,7 +158,7 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State, mut arra
 		return g.failure(node, 'channel and thread aliases are unsupported')
 	}
 	if node.kind == .decl_assign && value.typ == .record {
-		g.copy_record_array_lengths(id, '', state, mut array_lengths)
+		g.copy_record_array_lengths(id, '', mut state, mut array_lengths)
 	}
 	return value
 }

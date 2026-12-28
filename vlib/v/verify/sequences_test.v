@@ -3602,6 +3602,100 @@ fn after_call() {
 	}
 }
 
+fn test_array_field_lengths_in_parameter_copies() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	left Page
+	right Page
+}
+fn checked(src Page) {
+	dst := src
+	if src.ids.len > 0 { _ = dst.ids.first() }
+	assert dst.ids.len == src.ids.len
+}
+fn guarded(src Page) {
+	if src.ids.len > 0 {
+		b := Book{left: src}
+		_ = b.left.ids.last()
+	}
+}
+fn swapped(src Book) {
+	b := Book{left: src.right, right: (src.left)}
+	assert b.left.ids.len == src.right.ids.len
+	assert b.right.ids.len == src.left.ids.len
+}
+fn chain(src Book) {
+	dst := src
+	page := dst.left
+	assert page.ids.len == src.left.ids.len
+}
+fn distinct(a Page, b Page) {
+	p := a
+	assert p.ids.len == b.ids.len
+}
+fn empty(src Page) {
+	dst := src
+	_ = dst.ids.first()
+}
+fn replaced(src Page) {
+	mut dst := src
+	dst.ids = []int{}
+	if src.ids.len > 0 { _ = dst.ids.last() }
+}
+fn reported(src Page) {
+	p := src
+	if src.ids.len == 2 { assert p.ids.len != 2 }
+}
+fn clear(mut src Page) {
+	src.ids = []int{}
+}
+fn changed(mut src Page) {
+	if src.ids.len == 2 {
+		clear(mut src)
+		q := src
+		_ = q.ids.last()
+	}
+}
+fn saved(mut src Page) {
+	if src.ids.len == 2 {
+		q := src
+		clear(mut src)
+		assert q.ids.len == 2
+	}
+}
+fn stale(mut src Page) {
+	dst := src
+	src.ids = []int{}
+	assert dst.ids.len == src.ids.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('parameter_copies.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 5
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 8
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				if goal.function_name == 'reported' {
+					assert result.counterexample.any(it.name == 'src.ids.len' && it.value == '2')
+				}
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['changed array is not empty', 'distinct assertion',
+			'empty array is not empty', 'replaced array is not empty', 'reported assertion',
+			'stale assertion'], failures.str()
+	}
+}
+
 fn test_array_field_lengths_copied_directly_between_structs() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Page {

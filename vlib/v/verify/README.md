@@ -136,6 +136,9 @@ of the source field at that point. The two arrays can share elements.
 A new local or a struct field initialized from a local record keeps its
 known array lengths. Selecting a nested record, as in `page := book.left`,
 keeps only the lengths under that field.
+For a struct parameter, a copy uses the same array lengths as a direct
+read of the source fields at the time of the copy. This also applies to
+copies of nested records such as `saved := src.left`.
 A mutable local can keep those lengths across a direct function call
 when its address has stayed local and the call omits the struct or takes
 it by value. Arguments can include variables, scalar literals and array

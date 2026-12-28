@@ -964,6 +964,35 @@ fn main() {
 }
 ```
 
+A guard on a struct parameter's array length can protect reads through
+a local copy and a copy stored in another struct.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+struct Book {
+	page Page
+}
+
+fn checked(src Page) {
+	book := Book{ page: src }
+	saved := src
+	if src.ids.len > 0 {
+		_ = book.page.ids.first()
+		_ = saved.ids.last()
+	}
+}
+
+fn main() {
+	checked(Page{})
+	checked(Page{ ids: [3, 5] })
+}
+```
+
 An omitted dynamic array field starts empty unless the declaration sets
 a default. The verifier distinguishes length from capacity. An explicit
 empty array replaces a nonempty default. A spread of a two-element
