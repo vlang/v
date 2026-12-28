@@ -3500,6 +3500,108 @@ fn changed() {
 	}
 }
 
+fn test_array_field_lengths_in_record_copies() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	left Page
+	right Page
+}
+fn checked(xs []int) {
+	p := Page{ids: xs}
+	b := Book{left: p, right: Page{ids: [7]}}
+	if xs.len > 0 { _ = b.left.ids.last() }
+	assert b.left.ids.len == xs.len
+	assert b.right.ids.len == 1
+}
+fn selected() {
+	b := Book{left: Page{ids: [1, 2]}, right: Page{}}
+	dst := Book{left: b.right, right: (b.left)}
+	assert dst.left.ids.len == 0
+	assert dst.right.ids.len == 2
+	_ = dst.right.ids[1]
+}
+fn saved() {
+	mut p := Page{ids: [1, 2]}
+	b := Book{left: p}
+	p.ids = []int{}
+	assert b.left.ids.len == 2
+}
+fn local() {
+	b := Book{left: Page{ids: [7, 9]}, right: Page{}}
+	dst := b
+	p := dst.left
+	assert p.ids.len == 2
+	_ = dst.left.ids.first()
+}
+fn empty() {
+	b := Book{left: Page{ids: [3]}, right: Page{}}
+	dst := Book{left: b.right}
+	_ = dst.left.ids.first()
+}
+fn replaced() {
+	mut p := Page{ids: [1, 2]}
+	p.ids = []int{}
+	b := Book{left: p}
+	_ = b.left.ids.last()
+}
+fn changed() {
+	p := Page{ids: [1, 2]}
+	mut b := Book{left: p}
+	b.left.ids = []int{}
+	_ = b.left.ids.last()
+}
+fn stale() {
+	p := Page{ids: [1, 2]}
+	mut b := Book{left: p}
+	if p.ids[0] == 1 {
+		b.left.ids[0] = 9
+		assert p.ids[0] == 1
+	}
+}
+struct Pair {
+	page Page
+	more []int
+}
+fn clear(mut src Page) int {
+	src.ids = []int{}
+	return 1
+}
+fn unordered() {
+	mut src := Page{ids: [1, 2]}
+	dst := Pair{more: []int{len: clear(mut src)}, page: src}
+	assert dst.page.ids.len == 2
+}
+fn after_call() {
+	mut p := Page{ids: [7]}
+	clear(mut p)
+	q := p
+	_ = q.ids.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('record_copies.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 6
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 8
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['after_call array is not empty', 'changed array is not empty',
+			'empty array is not empty', 'replaced array is not empty', 'stale assertion',
+			'unordered array length or capacity is not negative and below 2^31', 'unordered assertion'], failures.str()
+	}
+}
+
 fn test_array_field_lengths_copied_directly_between_structs() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Page {

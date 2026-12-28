@@ -784,6 +784,13 @@ fn (mut g Generator) snapshot_root(root string, state State) {
 	}
 }
 
+// Calls can change shared elements, but the copied array header belongs
+// to the local record until its address is exposed.
+fn (g &Generator) has_current_array_lengths(root string, binding Binding) bool {
+	return binding.array_lengths.len > 0 && (binding.array_epoch == g.memory_epoch
+		|| (!binding.is_mut && !g.escaped[root] && !g.escaped_headers[root]))
+}
+
 fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 	node := g.a.node(id)
 	if node.kind != .selector { return none }
@@ -795,10 +802,7 @@ fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 	if cached := g.snapshots[key] { return cached }
 	mut length := ''
 	binding := state.bindings[root]
-	// Calls can change shared elements, but the copied array header belongs
-	// to the local record until its address is exposed.
-	if binding.array_lengths.len > 0 && (binding.array_epoch == g.memory_epoch
-		|| (!binding.is_mut && !g.escaped[root] && !g.escaped_headers[root])) {
+	if g.has_current_array_lengths(root, binding) {
 		path := g.field_key(id) or { '' }
 		for field in binding.array_lengths {
 			if field.name == path {
