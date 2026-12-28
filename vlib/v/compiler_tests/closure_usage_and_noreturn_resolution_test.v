@@ -128,7 +128,14 @@ pub fn closure_init() {
 	assert ran.output.trim_space() == 'once', ran.output
 }
 
-fn test_project_closure_module_keeps_implicit_runtime_symbols_distinct() {
+const implicit_closure_binary = os.join_path(os.vtmp_dir(), 'v_implicit_closure_${tempname.unique_token()}' +
+	$if windows { '.exe' } $else { '' })
+
+// Both cases need the project module to shadow the implicitly loaded closure runtime.
+fn run_implicit_closure_case(name string) os.Result {
+	if os.is_file(implicit_closure_binary) {
+		return os.exec([implicit_closure_binary, name])
+	}
 	main_file := implicit_closure_shadow_program('module_collision', r'module main
 import closure
 
@@ -140,7 +147,7 @@ fn (item Item) read() int {
 	return item.value
 }
 
-fn main() {
+fn check_symbols() {
 	seed := closure.sample()
 	assert closure.closure_init() == 21
 	callback := fn [seed] () int {
@@ -163,11 +170,50 @@ fn main() {
 	assert owned() == 15
 	println("ok")
 }
+
+fn check_callback() {
+	seed := closure.sample()
+	mut lifetime := closure.Lifetime{}
+	lifetime.frame(fn [seed] () int {
+		return seed
+	})
+	other_seed := seed + 100
+	other := fn [other_seed] () int {
+		return other_seed
+	}
+	assert other() == 107
+	// The user API retains its callback; it is not the runtime borrowing API.
+	assert lifetime.value() == 7
+	mut recursive := fn (n int) int {
+		return n
+	}
+	recursive = fn [recursive, seed] (n int) int {
+		if n == 0 {
+			return seed
+		}
+		return recursive(n - 1) + 1
+	}
+	assert recursive(3) == 10
+	println("ok")
+}
+
+fn main() {
+	match arguments()[1] {
+		"symbols" { check_symbols() }
+		"callback" { check_callback() }
+		else { panic("unknown closure case") }
+	}
+}
 ')
 	defer {
 		os.rmdir_all(os.dir(main_file)) or {}
 	}
-	ran := os.exec([implicit_closure_vexe, '-nocache', 'run', main_file])
+	return os.exec([implicit_closure_vexe, '-nocache', '-o', implicit_closure_binary, 'run', main_file,
+		name])
+}
+
+fn test_project_closure_module_keeps_implicit_runtime_symbols_distinct() {
+	ran := run_implicit_closure_case('symbols')
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.trim_space() == 'ok', ran.output
 }
@@ -197,39 +243,7 @@ fn main() {
 }
 
 fn test_project_closure_module_keeps_callback_ownership_and_self_capture() {
-	main_file := implicit_closure_shadow_program('callback_collision', r'module main
-import closure
-
-fn main() {
-	seed := closure.sample()
-	mut lifetime := closure.Lifetime{}
-	lifetime.frame(fn [seed] () int {
-		return seed
-	})
-	other_seed := seed + 100
-	other := fn [other_seed] () int {
-		return other_seed
-	}
-	assert other() == 107
-	// The user API retains its callback; it is not the runtime borrowing API.
-	assert lifetime.value() == 7
-	mut recursive := fn (n int) int {
-		return n
-	}
-	recursive = fn [recursive, seed] (n int) int {
-		if n == 0 {
-			return seed
-		}
-		return recursive(n - 1) + 1
-	}
-	assert recursive(3) == 10
-	println("ok")
-}
-')
-	defer {
-		os.rmdir_all(os.dir(main_file)) or {}
-	}
-	ran := os.exec([implicit_closure_vexe, '-nocache', 'run', main_file])
+	ran := run_implicit_closure_case('callback')
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.trim_space() == 'ok', ran.output
 }
@@ -625,6 +639,7 @@ fn testsuite_begin() {
 }
 
 fn testsuite_end() {
+	os.rm(implicit_closure_binary) or {}
 	os.rmdir_all(noreturn_runtime_dir) or {}
 }
 
