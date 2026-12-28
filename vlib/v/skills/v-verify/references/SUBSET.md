@@ -1013,6 +1013,8 @@ fn main() {
 A mutable local can keep its array field's length across a call that
 takes only the source array. Here `touch` writes a shared element,
 and the verifier can still prove that index zero is in bounds.
+Passing `page` by value to `inspect` also preserves the length, even
+though `page` is mutable in the caller.
 
 ```v compile
 module main
@@ -1028,12 +1030,18 @@ fn touch(mut ids []int) {
 	}
 }
 
+fn inspect(page Page) {
+	_ = page.ids.len
+}
+
 fn main() {
 	mut ids := [1, 2]
 	mut page := Page{ ids: ids }
 	touch(mut ids)
 	assert page.ids.len == 2
 	_ = page.ids[0]
+	inspect(page)
+	assert page.ids.len == 2
 	page.ids = []int{}
 }
 ```

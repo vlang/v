@@ -1873,8 +1873,13 @@ A mutable local can also keep these lengths across a direct function
 call with simple arguments that leave the struct unexposed. For example,
 after `mut page := Page{ids: ids}`, a call to `touch(mut ids)` can
 change the elements that `page.ids` shares with `ids`. The length of
-`page.ids` stays the same. Passing `mut page` or taking its address
-can invalidate the length.
+`page.ids` stays the same.
+
+A call to `inspect(page)` with a parameter declared as `page Page`
+also preserves the length. The callee receives its own copy of the
+array header, even when the caller declared `mut page`. A write to a
+shared element can still reach the caller. Passing `mut page` or taking
+its address can invalidate the length.
 
 Slicing a dynamic array field of an immutable local preserves the
 field's known length. For example, if `book.left.ids` has three elements,
