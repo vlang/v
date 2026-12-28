@@ -26,18 +26,14 @@ fn build_selfhost_regression_program(bin string, source string) {
 	assert !compile.output.contains('C compilation failed'), compile.output
 }
 
-fn selfhost_regression_run(name string, source string) string {
-	bin := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_${name}')
-	build_selfhost_regression_program(bin, source)
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
+fn selfhost_regression_bin(group string) string {
+	return os.join_path(selfhost_regression_dir, group + $if windows { '.exe' } $else { '' })
 }
 
 // Build on first use so each test can also run alone. Keep the cases in
 // separate processes to isolate runtime failures.
 fn run_selfhost_regression_case(group string, source string, name string) string {
-	bin := os.join_path(selfhost_regression_dir, group + $if windows { '.exe' } $else { '' })
+	bin := selfhost_regression_bin(group)
 	if !os.is_file(bin) {
 		build_selfhost_regression_program(bin, source)
 	}
@@ -141,7 +137,26 @@ fn test_module_qualified_call_with_branch_argument() {
 	assert out.split_into_lines() == ['true', 'true']
 }
 
-const static_method_program = 'struct Form {
+// Keep the @LOCATION check on line 10 of the generated source.
+const static_method_source_path = (selfhost_regression_bin('static_method') + '.v').replace('\\', '\\\\')
+const static_method_program = 'struct Cache__static__State {}
+
+fn Cache__static__State.report__static__now() {
+	\$if @FN != \'report__static__now\' {
+		\$compile_error(\'incorrect @FN\')
+	}
+	\$if @METHOD != \'Cache__static__State.report__static__now\' {
+		\$compile_error(\'incorrect @METHOD\')
+	}
+	\$if @LOCATION != \'${static_method_source_path}:10, main.Cache__static__State.report__static__now (static)\' {
+		\$compile_error(\'incorrect @LOCATION\')
+	}
+	println(@FN)
+	println(@METHOD)
+	println(@LOCATION)
+}
+
+struct Form {
 	value string
 }
 
@@ -168,8 +183,6 @@ fn (post Post) form_for(action string) Form {
 fn cache__static__reset() string {
 	return "ordinary"
 }
-
-struct Cache__static__State {}
 
 fn Cache__static__State.reset__static__now() string {
 	return "reversible"
@@ -228,6 +241,7 @@ fn main() {
 		"static_instance_same_name" { static_instance_same_name() }
 		"generic_static_assoc_call" { generic_static_assoc_call() }
 		"generic_static_assoc_declaration" { generic_static_assoc_declaration() }
+		"static_method_pseudo_vars" { Cache__static__State.report__static__now() }
 		else { panic("unknown static method case") }
 	}
 }
@@ -258,30 +272,7 @@ fn test_generic_static_assoc_declaration_uses_encoded_lookup_key() {
 }
 
 fn test_static_method_pseudo_variables_use_source_name() {
-	name := 'static_method_pseudo_vars'
-	src := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_${name}.v')
-	source_path_literal := src.replace('\\', '\\\\')
-	out := selfhost_regression_run(name, 'struct Cache__static__State {}
-
-fn Cache__static__State.report__static__now() {
-	\$if @FN != \'report__static__now\' {
-		\$compile_error(\'incorrect @FN\')
-	}
-	\$if @METHOD != \'Cache__static__State.report__static__now\' {
-		\$compile_error(\'incorrect @METHOD\')
-	}
-	\$if @LOCATION != \'${source_path_literal}:10, main.Cache__static__State.report__static__now (static)\' {
-		\$compile_error(\'incorrect @LOCATION\')
-	}
-	println(@FN)
-	println(@METHOD)
-	println(@LOCATION)
-}
-
-fn main() {
-	Cache__static__State.report__static__now()
-}
-')
+	out := run_static_method_case('static_method_pseudo_vars')
 	lines := out.split_into_lines()
 	assert lines[0] == 'report__static__now'
 	assert lines[1] == 'Cache__static__State.report__static__now'
