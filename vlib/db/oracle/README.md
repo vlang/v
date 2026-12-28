@@ -99,6 +99,8 @@ fn main() {
 Transactions are available through both the explicit methods
 (`begin`, `commit`, `rollback`, `savepoint`, `rollback_to`,
 `release_savepoint`) and the ORM transaction helpers.
+Oracle keeps savepoints until the transaction ends or the name is reused.
+`release_savepoint` checks the name and connection without sending SQL.
 
 ## SQL generation
 
