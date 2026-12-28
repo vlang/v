@@ -15,8 +15,9 @@ pub struct Context {
 
 pub struct App {
 	veb.Middleware[Context]
-	started  chan bool
-	activity chan string = chan string{cap: 16}
+	started   chan bool
+	activity  chan string = chan string{cap: 64}
+	file_path string
 }
 
 // before_handle_request records entry into TLS dispatch.
@@ -41,10 +42,25 @@ pub fn (app &App) index(mut ctx Context) veb.Result {
 	return ctx.text('secure')
 }
 
+pub fn (app &App) file(mut ctx Context) veb.Result {
+	return ctx.file(app.file_path)
+}
+
+pub fn (app &App) silent(mut ctx Context) veb.Result {
+	return veb.no_result()
+}
+
+pub fn (app &App) manual_takeover(mut ctx Context) veb.Result {
+	ctx.takeover_conn()
+	return ctx.text('manual')
+}
+
 fn test_veb_serves_https_requests() ! {
 	cert_path := os.join_path(@VMODROOT, 'vlib', 'net', 'testdata', 'localhost_test_cert.pem')
 	key_path := os.join_path(@VMODROOT, 'vlib', 'net', 'testdata', 'localhost_test_key.pem')
-	mut app := &App{}
+	mut app := &App{
+		file_path: cert_path
+	}
 	app.use(handler: passthrough_middleware)
 	spawn veb.run_at[App, Context](mut app,
 		host:               '127.0.0.1'
@@ -78,6 +94,52 @@ fn test_veb_serves_https_requests() ! {
 				return error('missing TLS activity hook: ${expected}')
 			}
 		}
+	}
+}
+
+fn test_veb_serves_https_file_response() ! {
+	file_path := os.join_path(@VMODROOT, 'vlib', 'net', 'testdata', 'localhost_test_cert.pem')
+	res := http.fetch(
+		url:      'https://127.0.0.1:${https_port}/file'
+		validate: false
+	)!
+	assert res.status_code == 200
+	assert res.body == os.read_file(file_path)!
+}
+
+fn test_veb_answers_400_to_unparsable_https_form_body() ! {
+	res := http.fetch(
+		url:                      'https://127.0.0.1:${https_port}/'
+		method:                   .post
+		header:                   http.new_header_from_map({
+			http.CommonHeader.content_type: 'application/json'
+		})
+		data:                     '{'
+		validate:                 false
+		disable_connection_reuse: true
+	)!
+	assert res.status_code == 400
+}
+
+fn test_veb_warns_on_manual_https_takeover_without_tls_handle() ! {
+	res := http.fetch(
+		url:                      'https://127.0.0.1:${https_port}/manual_takeover'
+		validate:                 false
+		disable_connection_reuse: true
+	)!
+	assert res.status_code == 200
+	assert res.body == 'manual'
+}
+
+fn test_veb_closes_https_connection_when_handler_returns_no_result() {
+	if _ := http.fetch(
+		url:                      'https://127.0.0.1:${https_port}/silent'
+		validate:                 false
+		disable_connection_reuse: true
+	) {
+		assert false, 'a silent HTTPS handler must close the connection without a response'
+	} else {
+		assert err.msg() != ''
 	}
 }
 
