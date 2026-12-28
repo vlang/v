@@ -1917,8 +1917,10 @@ spread. For example, `[0, ...[1, 2]]` has three elements.
 The spread can also use a fixed array literal, a constant declared with
 one in the same module, or an array initializer with a constant length.
 `[]int{len: 3}` contributes three elements and `[]int{cap: 3}` contributes
-none. If a spread has an unknown length, as in `[0, ...load_ids()]`,
-the total stays unknown.
+none. A spread of unknown length contributes at least zero elements.
+For example, `[0, ...load_ids(), ...[1, 2]]` has at least three elements.
+This lower bound applies to field defaults and explicit initializers.
+The exact length still depends on what `load_ids()` returns.
 
 An explicit field initializer replaces the default, even if it is empty.
 A default such as `items []Item = [Item{1}, Item{2}]` can leave another
@@ -1936,8 +1938,8 @@ verifier counts four elements. It follows nested literals, known field
 defaults and spreads of array initializers such as `...[]int{len: 6}`.
 On 64-bit targets, a length such as `2 * 3` also works. On 32-bit targets,
 the usual restriction on literal-only arithmetic still applies.
-In a temporary struct literal, a spread of a variable has unknown length.
-For an unknown length, save the result in a local and guard the read.
+A field initialized with `[7, ...ids]` is nonempty even when `ids` is empty.
+For `[...ids]`, save the result in a local and guard the read.
 Calling `page()` again can return a different array.
 
 The declared field type determines which method runs. For example,

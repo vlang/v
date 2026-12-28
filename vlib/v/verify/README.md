@@ -154,6 +154,9 @@ The nonempty check also covers temporary records such as `page().ids.last()`.
 A single return of a struct literal can supply the length from a list or a
 field default. The list can spread nested lists, fixed array literals and
 array initializers with literal lengths such as `[]int{len: 6}`.
+If a spread has unknown length, the other elements still give a lower bound.
+For example, a field initialized with `[1, ...ids, 2]` has at least two
+elements. This also applies to local struct literals and field defaults.
 Separate calls have independent snapshots.
 An override on another array element type or on an alias of the array
 leaves these checks in place.

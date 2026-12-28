@@ -1055,8 +1055,8 @@ fn main() {
 ```
 
 The verifier checks that a temporary array field is nonempty before
-`first()` or `last()`. Here the two spreads contribute two elements each,
-so both reads are safe.
+`first()` or `last()`. Here the two ordinary elements guarantee a length
+of at least two, even when the spread is empty.
 
 ```v compile
 module main
@@ -1065,13 +1065,20 @@ struct Page {
 	ids []int
 }
 
-fn page() Page {
-	return Page{ ids: [...[7, 8], ...[9, 10]!] }
+fn page(ids []int) Page {
+	return Page{ ids: [7, ...ids, 8] }
+}
+
+fn checked(ids []int) {
+	_ = page(ids).ids.first()
+	_ = page(ids).ids.last()
+	p := Page{ ids: [7, ...ids, 8] }
+	assert p.ids.len >= 2
 }
 
 fn main() {
-	_ = page().ids.first()
-	_ = page().ids.last()
+	checked([]int{})
+	checked([9])
 }
 ```
 
