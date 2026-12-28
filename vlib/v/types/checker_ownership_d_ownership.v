@@ -442,6 +442,9 @@ mut:
 	// replaced_fields has the names of the fields that an assignment to a field replaces (see
 	// ownership_prepare_replaced_fields).
 	replaced_fields map[string]bool
+	// field_drop_owned has the assignments to a field that is the only owner of its value (see
+	// ownership_prepare_field_owners).
+	field_drop_owned map[int]bool
 	// owned_swaps has the first target of each assignment that only permutes locals which own
 	// their values (see ownership_prepare_swaps).
 	owned_swaps map[int]bool

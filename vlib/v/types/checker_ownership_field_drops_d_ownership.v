@@ -114,32 +114,7 @@ fn (mut tc TypeChecker) ownership_prepare_field_drops() {
 		}
 	}
 	tc.field_drop_add_error_holders(mut scan)
-	for i, name in scan.types {
-		tc.field_drop_note_name(mut scan, flat.source_type_name(name), u64(1) << u32(i))
-	}
-	for name, _ in tc.global_names {
-		scan.global_names[name.all_after_last('.')] = true
-	}
-	for name, fields in tc.structs {
-		for field in fields {
-			mask := tc.field_drop_reached(mut scan, field.typ)
-			if mask != 0 {
-				tc.field_drop_note_name(mut scan, flat.source_type_name(name), mask)
-				scan.generic_names[field.name] |= mask
-			}
-		}
-	}
-	for name, typ in tc.fn_ret_types {
-		tc.field_drop_note_name(mut scan, name, tc.field_drop_reached(mut scan, typ))
-	}
-	for name, typ in tc.const_types {
-		mask := tc.field_drop_reached(mut scan, typ)
-		tc.field_drop_note_name(mut scan, name, mask)
-		if mask & tc.field_drop_outside(mut scan, typ, 0) != 0 {
-			// `unsafe` code can replace a value through a pointer in a constant.
-			scan.global_names[name.all_after_last('.')] = true
-		}
-	}
+	tc.field_drop_note_declarations(mut scan)
 	saved_file := tc.cur_file
 	saved_module := tc.cur_module
 	defer {
@@ -169,6 +144,37 @@ fn (mut tc TypeChecker) ownership_prepare_field_drops() {
 		if index < 0 || scan.error_holders & (u64(1) << u32(index)) == 0
 			|| tc.field_drop_held(mut scan, tc.parse_type(name)) & scan.blocked != 0 {
 			tc.ownership.error_field_assigns.delete(id)
+		}
+	}
+	tc.ownership_prepare_field_owners()
+}
+
+// field_drop_note_declarations records the names that give access to the types of `scan`.
+fn (tc &TypeChecker) field_drop_note_declarations(mut scan FieldDropScan) {
+	for i, name in scan.types {
+		tc.field_drop_note_name(mut scan, flat.source_type_name(name), u64(1) << u32(i))
+	}
+	for name, _ in tc.global_names {
+		scan.global_names[name.all_after_last('.')] = true
+	}
+	for name, fields in tc.structs {
+		for field in fields {
+			mask := tc.field_drop_reached(mut scan, field.typ)
+			if mask != 0 {
+				tc.field_drop_note_name(mut scan, flat.source_type_name(name), mask)
+				scan.generic_names[field.name] |= mask
+			}
+		}
+	}
+	for name, typ in tc.fn_ret_types {
+		tc.field_drop_note_name(mut scan, name, tc.field_drop_reached(mut scan, typ))
+	}
+	for name, typ in tc.const_types {
+		mask := tc.field_drop_reached(mut scan, typ)
+		tc.field_drop_note_name(mut scan, name, mask)
+		if mask & tc.field_drop_outside(mut scan, typ, 0) != 0 {
+			// `unsafe` code can replace a value through a pointer in a constant.
+			scan.global_names[name.all_after_last('.')] = true
 		}
 	}
 }
@@ -367,7 +373,8 @@ fn (tc &TypeChecker) field_drop_module_sees(scan &FieldDropScan, node &flat.Node
 // in the program can share the storage of such a value.
 pub fn (tc &TypeChecker) ownership_field_assign_drops_previous(id flat.NodeId, typ Type) bool {
 	return tc.ownership != unsafe { nil } && ((int(id) in tc.ownership.field_drop_assigns
-		&& tc.ownership.field_drop_types[unalias_type(typ).source_type_id()])
+		&& (tc.ownership.field_drop_types[unalias_type(typ).source_type_id()]
+			|| tc.ownership.field_drop_owned[int(id)]))
 		|| int(id) in tc.ownership.error_field_assigns)
 }
 
@@ -619,9 +626,11 @@ fn (tc &TypeChecker) field_drop_type_mask(scan &FieldDropScan, typ Type, pointer
 			}
 			seen[name] = true
 			mut mask := u64(0)
-			index := scan.types.index(name)
-			if index >= 0 {
-				mask |= u64(1) << u32(index)
+			// FieldOwnerScan has one entry per field, so an owner can occur more than once.
+			for i, owner in scan.types {
+				if owner == name {
+					mask |= u64(1) << u32(i)
+				}
 			}
 			for field in tc.struct_fields_for_type(name) {
 				mask |= tc.field_drop_type_mask(scan, field.typ, pointers, mut seen)
