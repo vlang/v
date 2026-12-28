@@ -1884,6 +1884,12 @@ After `mut dst := src`, a guard such as `src.ids.len > 0 && src.ids[0] == 1`
 can protect a write to `dst.ids[0]`. Assigning a scalar literal or local
 variable to an element preserves the lengths of both arrays. The verifier
 discards earlier element values because the two arrays can share storage.
+The same length tracking applies when the assigned value comes from
+another array field. For example, `dst.ids[0] = src.ids[i]` checks
+both indices. A read of `src.ids.len` or a built-in scalar read such
+as `src.ids.last()` also preserves the destination length. The latter
+still requires a nonempty source.
+
 A call in the index or assigned expression can replace an array, so its
 length may need a new guard.
 

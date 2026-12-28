@@ -855,13 +855,15 @@ fn (g &Generator) copies_array_field_scalar(target string, args []flat.NodeId, i
 	}
 	parameter := signature.parameters[index]
 	if parameter.is_mut { return false }
-	scalar_type := g.array_field_scalar_type(arg, state) or { return false }
+	scalar_type := g.array_field_scalar_type(arg, state, true) or { return false }
 	// The built-in print functions convert a copied scalar to a string.
 	return parameter.typ == scalar_type || (signature.module_name == 'builtin'
 		&& parameter.typ == 'string' && target in ['print', 'println', 'eprint', 'eprintln'])
 }
 
-fn (g &Generator) array_field_scalar_type(arg &flat.Node, state State) ?string {
+// A scalar read on the right of a store cannot resize the destination,
+// even when the source field has no saved length (e.g. a parameter).
+fn (g &Generator) array_field_scalar_type(arg &flat.Node, state State, tracked_only bool) ?string {
 	if arg.kind == .call { return g.scalar_field_endpoint_type(arg, state) }
 	if arg.kind == .index {
 		if arg.value != '' || arg.op != .none || arg.children_count != 2 { return none }
@@ -870,11 +872,17 @@ fn (g &Generator) array_field_scalar_type(arg &flat.Node, state State) ?string {
 		return none
 	}
 	field := g.a.child(arg, 0)
-	if !g.tracks_array_field(field, state) { return none }
-	if arg.kind == .selector { return 'int' }
+	if tracked_only {
+		if !g.tracks_array_field(field, state) { return none }
+		if arg.kind == .selector { return 'int' }
+	} else if g.field_key(field) == none {
+		return none
+	}
 	owner := g.opaque_operand(field, state) or { return none }
 	text := container_text(owner.type_name)
-	if !text.starts_with('[]') || text[2..] !in snapshot_element_names { return none }
+	if !text.starts_with('[]') { return none }
+	if arg.kind == .selector { return 'int' }
+	if text[2..] !in snapshot_element_names { return none }
 	return text[2..]
 }
 
