@@ -176,6 +176,13 @@ fn write_outputs(opts PbgenOptions, res &ResolvedFile) ! {
 		}
 	}
 	if grpc_source != '' {
+		// Two spellings can name one file, through a relative part, a link or a
+		// case-insensitive file system. The codec exists by now, so the file system
+		// can tell, and the file gets the output of a shared destination.
+		if opts.codec_out != '' && os.same_file(opts.codec_out, opts.grpc_out) or { false } {
+			write_outputs(PbgenOptions{ ...opts, grpc_out: '' }, res)!
+			return
+		}
 		write_generated(opts.grpc_out, grpc_source)!
 		if opts.verbose {
 			eprintln('pbgen: wrote ${opts.grpc_out}')
