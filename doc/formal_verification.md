@@ -738,8 +738,9 @@ an array of them, as for the result of a generic call, the function is skipped.
 
 For a local dynamic array, the C backend saves the index in `a[p.x] = f(mut p)` before
 calling `f`. The verifier uses that index for a direct call with simple arguments, so
-changing `p.x` in the call does not redirect the write. Fixed arrays can evaluate the call
-first. In `a[i] = f(mut a)`, the saved index must still fit the array after the call.
+changing `p.x` in the call does not redirect the write. The same rule applies to
+`+=`, `-=` and `*=` on integer elements. Fixed arrays can evaluate the call first.
+In `a[i] = f(mut a)`, the saved index must still fit the array after the call.
 Similarly, `a << f(mut a)` appends to the array left by `f`.
 
 C leaves the order of other operands open. In `p.x + f(mut p)` or `g(p.x, f(mut p))`,

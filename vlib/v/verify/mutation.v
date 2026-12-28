@@ -654,9 +654,12 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 	rhs_id := g.a.child(node, 1)
 	active := g.can_change(rhs_id)
 	split := g.can_change(g.a.child(lhs, 1))
-	// The C backend saves the index of a dynamic array before a direct
-	// call on the right. Fixed arrays can evaluate the call first.
-	saved_index := active && !split && node.op == .assign && array.fixed_length < 0
+	// The C backend saves the dynamic array index before the right-hand
+	// call for both plain and scalar compound stores. Fixed arrays can
+	// evaluate the call first.
+	compound := node.op in [.plus_assign, .minus_assign, .mul_assign]
+		&& array.element_type.is_integer()
+	saved_index := active && !split && (node.op == .assign || compound) && array.fixed_length < 0
 		&& array.alias_name == '' && array.element_type != .opaque
 		&& g.simple_array_call(g.a.node(rhs_id), state) != none
 		&& !g.array_overrides_method('[]=')
