@@ -47,8 +47,9 @@ fn test_handle_raw_breaks_on_eof_after_keep_alive_response() {
 	mut app := RawKeepAliveApp{}
 	out := handle_raw[RawKeepAliveApp, RawKeepAliveContext](mut app,
 		'GET / HTTP/1.1\r\nHost: localhost\r\n\r\n'.bytes()).bytestr()
-	assert out.contains('HTTP/1.1 200')
-	assert out.contains('ok')
+	assert out.starts_with('HTTP/1.1 200 ')
+	assert out.count('HTTP/') == 1
+	assert out.all_after('\r\n\r\n') == 'ok'
 }
 
 struct RawDupLeaf {}
