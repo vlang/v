@@ -18,6 +18,8 @@ build first and retry a plain build if production compilation fails. The `v self
 this extra attempt because replacing the compiler invalidates its cache key. An explicit
 `v -prod self` still builds a production compiler.
 
+In the REPL, braces inside quoted strings and rune literals leave block indentation unchanged.
+
 On Unix, `v symlink` leaves the destination in place when it already names the running compiler.
 
 `v quest solve` saves one report to `bug-<issue_id>.md` or the path given by `--output`.
