@@ -1,6 +1,9 @@
 module oauth
 
+import io
 import net
+import net.http
+import json2 as json
 import os
 
 fn test_context_posts_a_form_by_default() {
@@ -73,13 +76,19 @@ fn run_token_probe(post_type string) ! {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	addr := listener.addr()!
 	port := addr.port()!
-	spawn fn [mut listener] () {
+	spawn fn [mut listener, post_type] () {
 		mut conn := listener.accept() or { return }
 		defer {
 			conn.close() or {}
 		}
-		mut req := []u8{len: 4096}
-		_ := conn.read(mut req) or { 0 }
+		mut reader := io.new_buffered_reader(reader: conn)
+		defer { reader.free() }
+		req := http.parse_request(mut reader) or { panic(err) }
+		if post_type == 'json' {
+			fields := json.decode[map[string]string](req.data) or { panic(err) }
+			assert fields['grant_type'] == 'authorization_code'
+			assert fields['redirect_uri'] == 'http://127.0.0.1/callback'
+		}
 		response := 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${expected_body.len}\r\nConnection: close\r\n\r\n${expected_body}'
 		conn.write_string(response) or {}
 	}()

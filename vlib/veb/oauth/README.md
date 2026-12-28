@@ -8,12 +8,12 @@ for an access token.
   `token_url` and returns the response body (usually JSON containing the
   access token), or an error when the request fails.
   `get_token(code)` returns an empty string on request errors.
-- `Request{client_id, client_secret, code, state}` describes an incoming
-  callback request.
+- Both formats send `grant_type=authorization_code` and the configured `redirect_uri`.
+- `Request` holds the JSON token request fields.
 - `TokenPostType` selects whether the token request is sent as `.form`
   (the default) or `.json`.
 
-```v
+```v norun
 import veb.oauth
 
 fn main() {
