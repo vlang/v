@@ -3500,6 +3500,70 @@ fn changed() {
 	}
 }
 
+fn test_array_field_spreads_copy_field_lengths() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+	page Page
+}
+fn checked(src Book) {
+	p := Page{ids: [...src.page.ids]}
+	if src.page.ids.len > 0 { _ = p.ids.first() }
+}
+fn mixed(src Page, xs []int) {
+	if src.ids.len < 100 && xs.len < 100 {
+		p := Page{ids: [1, ...xs, ...[...src.ids, 2], ...src.ids]}
+		assert p.ids.len == 2 + xs.len + 2 * src.ids.len
+	}
+}
+fn saved() {
+	mut src := Page{ids: [1, 2]}
+	dst := Page{ids: [...src.ids]}
+	src.ids = []int{}
+	assert dst.ids.len == 2
+}
+fn replaced(src Page) {
+	mut dst := Page{ids: [...src.ids]}
+	dst.ids = []int{}
+	if src.ids.len > 0 { _ = dst.ids.last() }
+}
+fn empty(src Page) {
+	p := Page{ids: [...src.ids]}
+	_ = p.ids.last()
+}
+fn distinct(a Page, b Page) {
+	p := Page{ids: [...a.ids]}
+	assert p.ids.len == b.ids.len
+}
+fn reported(src Page) {
+	p := Page{ids: [...src.ids]}
+	if src.ids.len == 1 { assert p.ids.len != 1 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_spreads.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 3
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 4
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				if goal.function_name == 'reported' {
+					assert result.counterexample.any(it.name == 'src.ids.len' && it.value == '1')
+				}
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['distinct assertion', 'empty array is not empty',
+			'replaced array is not empty', 'reported assertion'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

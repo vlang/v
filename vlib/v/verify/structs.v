@@ -1026,11 +1026,19 @@ fn (mut g Generator) default_array_length(field &flat.Node, module_name string) 
 
 // Collect every variable contribution or discard the entire sum. Ordinary
 // elements and literal sublists are counted by literal_array_length.
-fn (g &Generator) local_spread_lengths(value &flat.Node, state State, depth int, mut parts []string) bool {
+fn (mut g Generator) local_spread_lengths(value &flat.Node, state State, depth int, mut parts []string) bool {
 	if depth > 16 { return false }
 	for id in g.a.children_of(value) {
 		if !g.is_spread(id) { continue }
-		part := g.a.child_node(g.a.node(id), 0)
+		part_id := g.a.child(g.a.node(id), 0)
+		part := g.a.node(part_id)
+		if part.kind == .selector {
+			// Use the same snapshot as a guard on the source field. Only
+			// the length transfers to the new array, never the buffer.
+			array := g.snapshot(part_id, state) or { return false }
+			parts << array.length
+			continue
+		}
 		if part.kind == .array_literal {
 			if !g.local_spread_lengths(part, state, depth + 1, mut parts) { return false }
 			continue

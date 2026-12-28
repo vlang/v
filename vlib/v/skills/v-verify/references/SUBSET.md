@@ -1111,6 +1111,30 @@ fn main() {
 }
 ```
 
+A spread can also copy a dynamic array field. Here the guard on
+`source.ids.len` proves that the copy has a first element.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(source Page) {
+	copy := Page{ ids: [...source.ids] }
+	assert copy.ids.len == source.ids.len
+	if source.ids.len > 0 {
+		_ = copy.ids.first()
+	}
+}
+
+fn main() {
+	checked(Page{})
+	checked(Page{ ids: [3, 5] })
+}
+```
+
 A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
 field still uses the built-in method, so guard the read with a length check.
 

@@ -1930,6 +1930,12 @@ spreads, including nested lists. For `[7, ...ids, 8]`, a guard such as
 If an initializer can change the source or the sum might overflow, only
 the lower bound is guaranteed.
 
+The source can also be a dynamic array field. For example,
+`p := Page{ids: [...source.ids]}` copies the current length of `source.ids`.
+A guard on `source.ids.len` can then prove that `p.ids.first()` is safe.
+This also works for nested fields such as `book.page.ids`. Replacing the
+source field later leaves the copy's length unchanged.
+
 An explicit field initializer replaces the default, even if it is empty.
 A default such as `items []Item = [Item{1}, Item{2}]` can leave another
 field's length known. If `Item` has only an integer field and `ids` is a
