@@ -499,7 +499,11 @@ fn (mut g Gen) collect_exported_global(idx int, node flat.Node) {
 			if init.kind != .ident {
 				continue
 			}
-			alias := if attr.contains(':') { attr.all_after(':').trim_space().trim('\'"') } else { field.value }
+			alias := if attr.contains(':') {
+				attr.all_after(':').trim_space().trim('\'"')
+			} else {
+				field.value
+			}
 			g.exported_globals[field.value] = ExportedGlobal{
 				alias:   alias
 				fn_name: g.fn_js_name('', init.value)
@@ -681,6 +685,13 @@ fn (g &Gen) resolve_ident_call(name string, cur_mod string) ?string {
 	k2 := fn_key('', name)
 	if k2 in g.candidates {
 		return k2
+	}
+	// Lowered calls to methods from imported modules arrive as mod.Type.method.
+	if name.contains('.') {
+		receiver := name.all_before_last('.')
+		if receiver.contains('.') {
+			return g.resolve_struct_method(receiver, name.all_after_last('.'), cur_mod)
+		}
 	}
 	for key in g.cand_order {
 		if key.ends_with('::${name}') && !key.all_after('::').contains('.') {
@@ -1602,12 +1613,12 @@ fn (mut g Gen) gen_call(node flat.Node) string {
 			return "'undefined'"
 		}
 		if key := g.resolve_ident_call(callee.value, g.cur_module) {
-			if g.fn_js_name(key.all_before('::'), callee.value) in g.emitted {
+			name := g.fn_js_name(key.all_before('::'), key.all_after('::'))
+			if name in g.emitted {
 				mut args := []string{}
 				for i in 1 .. node.children_count {
 					args << g.gen_expr(g.a.child(&node, i))
 				}
-				name := g.fn_js_name(key.all_before('::'), callee.value)
 				return '${name}(${args.join(', ')})'
 			}
 		}
@@ -1624,8 +1635,12 @@ fn (mut g Gen) gen_call(node flat.Node) string {
 // print_call keeps V's distinction between writing a value and writing a line.
 fn print_call(name string, value string) string {
 	return match name {
-		'print' { '(typeof process !== "undefined" && process.stdout ? process.stdout.write(String(${value})) : console.log(${value}))' }
-		'eprint' { '(typeof process !== "undefined" && process.stderr ? process.stderr.write(String(${value})) : console.error(${value}))' }
+		'print' {
+			'(typeof process !== "undefined" && process.stdout ? process.stdout.write(String(${value})) : console.log(${value}))'
+		}
+		'eprint' {
+			'(typeof process !== "undefined" && process.stderr ? process.stderr.write(String(${value})) : console.error(${value}))'
+		}
 		'eprintln' { 'console.error(${value})' }
 		else { 'console.log(${value})' }
 	}
