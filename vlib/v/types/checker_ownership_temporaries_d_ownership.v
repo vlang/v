@@ -3135,6 +3135,7 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 			// the temporary look borrowed from its receiver (#34974).
 			return true
 		}
+		if tc.ownership_call_result_owned_as_local(source, name) { return true }
 		return (tc.ownership_fn_returns_fresh_owned(name)
 			|| tc.ownership_expr_creates_owned_value(source)
 			|| tc.ownership_fn_returns_fresh_string(name))
@@ -3144,6 +3145,20 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 				|| tc.ownership_call_result_copies_params(source, name))
 	}
 	return false
+}
+
+// ownership_call_result_owned_as_local reports a call whose whole result `x := f()` owns without a
+// copy, because the summaries of the function name no parameter and no single part of the result.
+// `f()` that is used directly gives the same value, so the caller can free it too.
+fn (tc &TypeChecker) ownership_call_result_owned_as_local(id flat.NodeId, name string) bool {
+	if !tc.autofree_mode || isnil(tc.ownership) { return false }
+	st := tc.ownership
+	owner := tc.fn_ownership_names[name] or { name }
+	return owner in st.ownership_fns && tc.ownership_fn_returns_fresh_owned(name)
+		&& st.ownership_fn_return_shared_descs[owner].len == 0
+		&& st.ownership_fn_return_descs[owner].len == 0
+		&& tc.ownership_type_requires_destruction(tc.resolve_type(id))
+		&& tc.ownership_call_result_source_args(id).len == 0
 }
 
 // The transformer supplies the exact specialization identity, never an inferred
