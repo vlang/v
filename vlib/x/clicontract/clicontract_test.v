@@ -72,3 +72,19 @@ fn test_error_envelope_optional_members_and_details_redaction() {
 		'[REDACTED]',
 	]
 }
+
+fn test_redact_common_credentials() {
+	for input, expected in {
+		'token: Bearer sample':                      'token: [REDACTED]'
+		'password=sample':                           'password=[REDACTED]'
+		'Password: sample failed':                   'Password: [REDACTED] failed'
+		r'{"api_key":"abc\" def", "token" : "xyz"}': '{"api_key":"[REDACTED]", "token" : "[REDACTED]"}'
+		'Authorization: Basic Zm9vOmJhcg==':         'Authorization: Basic [REDACTED]'
+		'https://user:sample@example.com/path':      'https://[REDACTED]@example.com/path'
+		'https://example.com/path@here':             'https://example.com/path@here'
+		'Basic diagnostics':                         'Basic diagnostics'
+	} {
+		assert redact_secrets(input) == expected
+		assert redact_secrets(expected) == expected
+	}
+}

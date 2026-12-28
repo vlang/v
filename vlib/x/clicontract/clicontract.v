@@ -81,33 +81,41 @@ pub fn (e ErrorEnvelope) to_json() string {
 	return out.str()
 }
 
-// redact_secrets replaces Bearer credentials, sk- and ghp_ keys, and
-// api_key=... style values with `[REDACTED]`.
+// redact_secrets replaces Bearer and Basic credentials, URL userinfo,
+// sk- and ghp_ keys, and named secret values with `[REDACTED]`.
 pub fn redact_secrets(s string) string {
 	mut out := strings.new_builder(s.len + 16)
 	mut i := 0
 	for i < s.len {
-		mut n := key_value_token_len(s, i)
-		if n > 0 {
-			mut eq := i
-			for eq < i + n && s[eq..eq + 1] != '=' {
-				eq++
+		if s[i] == `:` && s[i..].starts_with('://') {
+			mut end := i + 3
+			for end < s.len && !s[end].is_space() && s[end] !in [`/`, `?`, `#`, `@`] {
+				end++
 			}
-			out.write_string(s[i..eq + 1])
+			if end < s.len && s[end] == `@` {
+				out.write_string('://[REDACTED]')
+				i = end
+				continue
+			}
+		}
+		start, end := key_value_bounds(s, i)
+		if end > i {
+			out.write_string(s[i..start])
 			out.write_string('[REDACTED]')
+			i = end
+			continue
+		}
+		scheme, n := auth_token(s, i)
+		if n > 0 {
+			out.write_string(scheme)
+			out.write_string(' [REDACTED]')
 			i += n
 			continue
 		}
-		n = bearer_token_len(s, i)
-		if n > 0 {
-			out.write_string('Bearer [REDACTED]')
-			i += n
-			continue
-		}
-		n = secret_token_len(s, i)
-		if n > 0 {
+		key_len := secret_token_len(s, i)
+		if key_len > 0 {
 			out.write_string('[REDACTED]')
-			i += n
+			i += key_len
 			continue
 		}
 		out.write_u8(s[i])
@@ -152,13 +160,28 @@ fn is_token_byte(s string, i int) bool {
 	return s[i].is_alnum() || s[i..i + 1] in ['_', '-', '.', '~', '+', '/', '=']
 }
 
-fn bearer_token_len(s string, i int) int {
-	if !at_word_start(s, i) || !match_ascii_prefix_ignore_case(s, i, 'bearer') {
-		return 0
+fn auth_token(s string, i int) (string, int) {
+	if !at_word_start(s, i) {
+		return '', 0
 	}
-	mut j := i + 'bearer'.len
+	mut scheme := 'Bearer'
+	if match_ascii_prefix_ignore_case(s, i, 'basic') {
+		// Only redact Basic in a header, since it is also a common adjective.
+		header := 'authorization:'
+		mut end := i
+		for end > 0 && s[end - 1] in [` `, `\t`] {
+			end--
+		}
+		if end < header.len || !match_ascii_prefix_ignore_case(s, end - header.len, header) {
+			return '', 0
+		}
+		scheme = 'Basic'
+	} else if !match_ascii_prefix_ignore_case(s, i, 'bearer') {
+		return '', 0
+	}
+	mut j := i + scheme.len
 	if j >= s.len || (s[j..j + 1] != ' ' && s[j..j + 1] != '\t') {
-		return 0
+		return '', 0
 	}
 	for j < s.len && (s[j..j + 1] == ' ' || s[j..j + 1] == '\t') {
 		j++
@@ -168,9 +191,9 @@ fn bearer_token_len(s string, i int) int {
 		j++
 	}
 	if j - start < 4 {
-		return 0
+		return '', 0
 	}
-	return j - i
+	return scheme, j - i
 }
 
 fn secret_token_len(s string, i int) int {
@@ -201,34 +224,43 @@ fn secret_token_len(s string, i int) int {
 	return 0
 }
 
-fn key_value_token_len(s string, i int) int {
+fn key_value_bounds(s string, i int) (int, int) {
 	if !at_word_start(s, i) {
-		return 0
+		return 0, 0
 	}
-	keys := ['api_key', 'api-key', 'apikey', 'token', 'secret']
-	mut eq := -1
-	for key in keys {
-		if match_ascii_prefix_ignore_case(s, i, key) {
-			j := i + key.len
-			if j < s.len && s[j..j + 1] == '=' {
-				eq = j
-				break
-			}
+	for key in ['api_key', 'api-key', 'apikey', 'token', 'secret', 'password'] {
+		if !match_ascii_prefix_ignore_case(s, i, key) {
+			continue
 		}
-	}
-	if eq < 0 {
-		return 0
-	}
-	mut j := eq + 1
-	for j < s.len && s[j] in [` `, `\t`] {
+		mut j := i + key.len
+		if i > 0 && s[i - 1] == `"` && j < s.len && s[j] == `"` {
+			j++
+		}
+		for j < s.len && s[j] in [` `, `\t`] {
+			j++
+		}
+		if j >= s.len || s[j] !in [`=`, `:`] {
+			continue
+		}
+		colon := s[j] == `:`
 		j++
+		for j < s.len && s[j].is_space() {
+			j++
+		}
+		return value_bounds(s, j, colon)
 	}
+	return 0, 0
+}
+
+fn value_bounds(s string, start int, colon bool) (int, int) {
+	mut j := start
 	if j < s.len && s[j] in [`"`, `'`] {
 		quote := s[j]
 		j++
 		for j < s.len {
 			if s[j] == quote {
-				return j + 1 - i
+				if colon { return start + 1, j }
+				return start, j + 1
 			}
 			if s[j] == `\\` && j + 1 < s.len {
 				j++
@@ -236,11 +268,22 @@ fn key_value_token_len(s string, i int) int {
 			j++
 		}
 		// An incomplete quoted value may still contain sensitive text.
-		return s.len - i
+		return start, s.len
+	}
+	// A named value can itself include an authentication scheme.
+	for scheme in ['bearer', 'basic'] {
+		end := j + scheme.len
+		if end < s.len && s[end] in [` `, `\t`] && match_ascii_prefix_ignore_case(s, j, scheme) {
+			j = end
+			for j < s.len && s[j] in [` `, `\t`] {
+				j++
+			}
+			break
+		}
 	}
 	// Unquoted values may contain punctuation or percent-encoded bytes.
 	for j < s.len && !s[j].is_space() {
 		j++
 	}
-	return j - i
+	return start, j
 }
