@@ -7982,9 +7982,14 @@ fn (mut tc TypeChecker) check_comptime_condition_diagnostics(id flat.NodeId, nod
 			return true
 		}
 		right_base_id := comptime_static_unwrap_type_id(flat.source_type_id(right))
+		// A reflected operand such as T.pointee_type is resolved during specialization.
+		if flat.source_type_shape(right_base_id).has(.dotted)
+			&& tc.active_generic_param(right.all_before('.')) && comptime_cond_has_type_metadata(right) {
+			return has_error
+		}
 		// A pointer pattern such as T is &V binds V to the pointee type.
-		if root_is_generic_type && right.starts_with('&')
-			&& flat.source_type_syntax(right_base_id).bare_generic() {
+		if op == ' is ' && tc.fn_context.generic_params.len > 0 && right.starts_with('&')
+			&& flat.source_type_syntax(flat.source_type_id(right[1..])).bare_generic() {
 			return has_error
 		}
 		if !right.starts_with('$') && flat.source_type_syntax(right_base_id).named_type()
