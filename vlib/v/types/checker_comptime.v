@@ -2308,6 +2308,7 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		.return_stmt { tc.check_return(id, node) }
 		.call {
 			tc.check_call(id, node)
+			tc.ownership_note_called_value(id)
 			if tc.errors.len > 0 {
 				tc.mark_unresolved_receiver_call(id, node)
 			}

@@ -22677,6 +22677,9 @@ fn (mut t Transformer) build_source_parent_index() {
 				}
 			}
 		}
+		if collect_fresh_errors && node.kind in [.fn_literal, .lambda_expr, .cast_expr] {
+			t.tc.ownership_collect_fresh_errors(NodeId(parent_id))
+		}
 		if node.kind == .fn_decl && node.pos.is_valid() {
 			fn_offsets[node.pos.id] << node.pos.offset
 			if !isnil(t.tc) && t.tc.autofree_mode && source_type_name(node.typ).starts_with('!')

@@ -387,6 +387,13 @@ pub fn (tc &TypeChecker) ownership_fresh_errors_ready() bool {
 	return true
 }
 
+fn (mut tc TypeChecker) ownership_note_called_value(_ flat.NodeId) {}
+
+// ownership_fn_value_returns_fresh_errors requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_fn_value_returns_fresh_errors(_ Type) bool {
+	return false
+}
+
 // ownership_call_returns_fresh_errors requires ownership analysis.
 pub fn (tc &TypeChecker) ownership_call_returns_fresh_errors(_ flat.NodeId) bool {
 	return false
