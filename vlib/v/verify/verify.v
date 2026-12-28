@@ -770,8 +770,11 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 	// Restrict this to simple arguments. A nested call or a method receiver
 	// could expose a field, even when the outer function takes a scalar.
 	args := g.a.children_of(call)[1..]
-	for id in args {
+	for i, id in args {
 		arg := g.a.node(id)
+		if arg.kind == .selector && g.copies_array_field_length(callee.value, args, i, state) {
+			continue
+		}
 		if arg.kind !in [.ident, .int_literal, .float_literal, .bool_literal, .char_literal,
 			.string_literal] || arg.children_count != 0 || runs_type_defaults(arg) {
 			return
@@ -789,6 +792,28 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 			array_epoch: g.memory_epoch
 		}
 	}
+}
+
+// A plain field path ending in an array's .len reads an int. Check the
+// signature too, since V can implicitly pass an argument by address.
+fn (g &Generator) copies_array_field_length(target string, args []flat.NodeId, index int, state State) bool {
+	arg := g.a.node(args[index])
+	if arg.value != 'len' || arg.is_mut || arg.children_count != 1 { return false }
+	signature := g.signatures[target] or { return false }
+	if signature.ambiguous || signature.parameters.len != args.len || target in g.override_groups
+		|| g.conditional_functions[target] {
+		return false
+	}
+	parameter := signature.parameters[index]
+	// The built-in print functions convert a copied length to a string.
+	prints := signature.module_name == 'builtin' && parameter.typ == 'string'
+		&& target in ['print', 'println', 'eprint', 'eprintln']
+	if parameter.is_mut || (parameter.typ != 'int' && !prints) { return false }
+	field := g.a.child(arg, 0)
+	path := g.field_key(field) or { return false }
+	root := g.cache_root(field) or { return false }
+	binding := state.bindings[root] or { return false }
+	return binding.array_lengths.any(it.name == path)
 }
 
 // Check every occurrence, including a second argument that may be mutable.
