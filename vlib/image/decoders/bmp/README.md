@@ -13,3 +13,5 @@ fn main() {
 	println('${img.width}x${img.height}')
 }
 ```
+
+For RLE4 and RLE8 images, `00 00` advances to the next row and `00 01` ends the bitmap.
