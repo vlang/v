@@ -473,6 +473,28 @@ fn (g &Generator) keep_lengths_after_store(before int, start OrderMark, mut stat
 	}
 }
 
+// In dst.ids[i] = f(mut src), a call that cannot reach dst's header
+// leaves its length valid for the bounds check and subsequent reads.
+// The index and shared elements may still change.
+fn (g &Generator) keep_store_target_length(lhs &flat.Node, call &flat.Node, before int, mut state State) bool {
+	if g.unsafe_depth > 0 || g.shares_locals || g.array_field_scalar_type(lhs, state) == none {
+		return false
+	}
+	root := g.cache_root(g.a.child(lhs, 0)) or { return false }
+	if root !in g.mutable_array_roots || root in g.entry_bindings || g.escaped[root]
+		|| g.escaped_headers[root] {
+		return false
+	}
+	binding := state.bindings[root] or { return false }
+	if !binding.is_mut || binding.array_epoch != before { return false }
+	target := g.simple_array_call(call, state) or { return false }
+	if !g.call_preserves_record(target, g.a.children_of(call)[1..], root, binding.value) {
+		return false
+	}
+	state.bindings[root] = Binding{ ...binding, array_epoch: g.memory_epoch + 1 }
+	return true
+}
+
 fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 	if node.children_count != 2 || node.value != '' {
 		return g.failure(node, 'unsupported indexed assignment')
@@ -511,13 +533,15 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 				}
 				rhs_id := g.a.child(node, 1)
 				epoch := g.memory_epoch
-				plain := g.plain_array_field_store(lhs, g.a.node(rhs_id), state)
+				rhs := g.a.node(rhs_id)
+				plain := g.plain_array_field_store(lhs, rhs, state)
 				mut index := g.checked_index(lhs, snapshot, mut state)!
 				active := g.can_change(rhs_id)
 				mark := g.order_mark(active, state)
 				indexed := state.path
 				if split { state.path = before }
 				g.unmodeled_write(node, mut state)!
+				stable := rhs.kind == .call && g.keep_store_target_length(lhs, rhs, epoch, mut state)
 				if plain && g.memory_epoch == epoch + 1 {
 					g.keep_lengths_after_store(epoch, start, mut state)
 				}
@@ -529,7 +553,11 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 				}
 				if active && (effects.memory || effects.changed.len > 0) {
 					// V checks the bounds after the call, which can shrink the array.
-					length := g.fresh_length('${g.source_text(g.a.node(g.a.child(lhs, 0)))}.len after the call')
+					length := if stable {
+						snapshot.length
+					} else {
+						g.fresh_length('${g.source_text(g.a.node(g.a.child(lhs, 0)))}.len after the call')
+					}
 					bounds := '(bvult ${index} ${length})'
 					g.safety(node, 'element index is in bounds after the call', bounds, mut state)
 				}
