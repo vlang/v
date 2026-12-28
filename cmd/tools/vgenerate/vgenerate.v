@@ -5,6 +5,7 @@ module main
 
 import os
 import v.pref
+import v.token
 
 // field_types maps the `v generate model` field vocabulary to V types. It is
 // deliberately small: a generated model is a starting point, and anything
@@ -109,7 +110,7 @@ fn valid_field_name(name string) bool {
 			return false
 		}
 	}
-	return true
+	return !token.Token.from_string_tinyv(name).is_keyword()
 }
 
 // write_new_file writes `content` to `path`, refusing when the file exists:
