@@ -256,6 +256,10 @@ copy the selected elements. A dynamic array slice stored in a local keeps its
 length, but its elements are unknown because the buffer can be shared.
 For fixed and dynamic floating-point array literals, the verifier converts each
 element to the inferred `f32` or `f64` precision before storing it.
+For a local dynamic array of scalars, `a[p.x] = f(mut p)` saves the index before
+the direct call. The verifier uses it to identify which elements remain unchanged.
+A call that can resize the destination still requires a bounds check after the call.
+For fixed arrays, the call can run before the index is read.
 On modeled arrays, `a.first()` and `a.last()` check that the array is nonempty
 and read tracked scalar elements at index zero and `a.len - 1`, respectively.
 For integer, Boolean and floating-point arrays, the verifier checks `in`, `!in`,

@@ -736,12 +736,18 @@ exact. The contents stay known when `b` has at most 16 elements and a known leng
 the elements of `a` become unknown. When the types do not decide whether `x` is one element or
 an array of them, as for the result of a generic call, the function is skipped.
 
-V evaluates the right side of `a[i] = f(mut a)` and `a << f(mut a)` before it stores, so the
-index is checked against the length after the call. C leaves the order of other operands open:
-in `p.x + f(mut p)`, `a[f(mut a)]` or `g(p.x, f(mut p))` one compiler reads `p.x` before the
-call and another one after it. Such an operand has an unknown value when a call in another
-operand can change it. A check of such an operand must hold in both orders: `10 / p.x + f(mut
-p)` has to prove that `p.x` is not zero before the call and for any value after it. The
+For a local dynamic array, the C backend saves the index in `a[p.x] = f(mut p)` before
+calling `f`. The verifier uses that index for a direct call with simple arguments, so
+changing `p.x` in the call does not redirect the write. Fixed arrays can evaluate the call
+first. In `a[i] = f(mut a)`, the saved index must still fit the array after the call.
+Similarly, `a << f(mut a)` appends to the array left by `f`.
+
+C leaves the order of other operands open. In `p.x + f(mut p)` or `g(p.x, f(mut p))`,
+one compiler can read `p.x` before the call and another after it. Similarly, the read
+in `a[f(mut a)]` can use the length from either side of the call. An operand has an
+unknown value when a call in another operand can change it. A check of such an operand
+must hold in both orders. In `10 / p.x + f(mut p)`, the verifier must prove that `p.x`
+is nonzero before the call and for any value after it. The
 precondition of `needs(p.x)` in `needs(p.x) + f(mut p)` is checked for both too. When such an
 operand can leave the function, or its checks differ after the call, the goal `value does not
 depend on the evaluation order` is reported, which is never proved: evaluate the operands in
