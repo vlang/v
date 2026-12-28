@@ -301,21 +301,61 @@ fn (g &Generator) sub_record(owner Value, key string, record string) Value {
 
 // A by-value record copy keeps the current array headers. For a nested
 // source such as book.left, only copy lengths below that field.
-fn (g &Generator) copy_record_array_lengths(id flat.NodeId, prefix string, state State, mut lengths []ArrayFieldLength) {
+fn (mut g Generator) copy_record_array_lengths(id flat.NodeId, prefix string, mut state State, mut lengths []ArrayFieldLength) {
 	source := g.unwrap_value(id)
 	node := g.a.node(source)
 	if node.is_mut || node.kind !in [.ident, .selector] { return }
 	root := g.cache_root(source) or { return }
-	binding := state.bindings[root] or { return }
-	if binding.value.typ != .record || !g.has_current_array_lengths(root, binding) { return }
+	mut binding := state.bindings[root] or { return }
+	if binding.value.typ != .record { return }
 	mut path := ''
 	if node.kind == .selector {
 		key := g.field_key(source) or { return }
 		path = key + '.'
 	}
+	if !g.has_current_array_lengths(root, binding) {
+		// A parameter has no literal initializer. Bind the source lengths
+		// on its first copy so a subsequent guard sees the same headers.
+		if root !in g.entry_bindings || g.read_scope != '' || g.in_contract || g.constant_stack.len > 0 {
+			return
+		}
+		mut fields := []ArrayFieldLength{}
+		g.parameter_array_lengths(node, binding.value.record_name, root, '', 0, mut fields)
+		if fields.len == 0 { return }
+		g.snapshot_root(root, state)
+		binding = Binding{ ...binding, array_lengths: fields, array_epoch: g.memory_epoch }
+		state.bindings[root] = binding
+	}
 	for field in binding.array_lengths {
 		if path != '' && !field.name.starts_with(path) { continue }
 		lengths << ArrayFieldLength{ name: prefix + field.name[path.len..], length: field.length }
+	}
+}
+
+// A guard before the copy may already have read a field. Reuse its
+// length without carrying the source's element values to the copy.
+fn (mut g Generator) parameter_array_lengths(node &flat.Node, record string, root string, prefix string, depth int, mut lengths []ArrayFieldLength) {
+	if depth > 8 || record in g.interfaces || record !in g.structs { return }
+	layout := g.structs[record]
+	mut names := layout.keys()
+	names.sort()
+	for name in names {
+		field := layout[name]
+		if field.typ == .record {
+			g.parameter_array_lengths(node, field.record_name, root, prefix + name + '.', depth + 1,
+				mut lengths)
+			continue
+		}
+		if field.typ != .opaque || !field.type_text.starts_with('[]') { continue }
+		path := root + '.' + prefix + name
+		type_name := g.type_name_in(field.module_name, field.type_text)
+		key := g.path_read_key(node, type_name, path)
+		length := if array := g.snapshots[key] {
+			array.length
+		} else {
+			g.fresh_length(path + '.len')
+		}
+		lengths << ArrayFieldLength{ name: prefix + name, length: length }
 	}
 }
 
@@ -863,7 +903,7 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 			field.fixed_length, '', state)!
 		g.set_field(init, mut fields, field_name, field, value)!
 		if field.typ == .record && source.kind != .struct_init && !uncertain_lengths && !runs_code {
-			g.copy_record_array_lengths(value_id, prefix + field_name + '.', state, mut array_lengths)
+			g.copy_record_array_lengths(value_id, prefix + field_name + '.', mut state, mut array_lengths)
 		}
 		initialized[field_name] = true
 		values << value

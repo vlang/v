@@ -275,8 +275,12 @@ fn (mut g Generator) unknown_length(node &flat.Node, owner Value, state State) s
 // read_key names a read of unmodeled memory. The same spelling reads the same
 // value until the next write, within one function and one element `it`.
 fn (g &Generator) read_key(owner Value, node &flat.Node) string {
+	return g.path_read_key(node, owner.type_name, g.source_text(node))
+}
+
+fn (g &Generator) path_read_key(node &flat.Node, type_name string, path string) string {
 	it_scope := if g.it_scope != '' && g.names_element(node) { g.it_scope } else { '' }
-	return '${g.memory_epoch}|${g.read_scope}|${it_scope}|${owner.type_name}|${g.source_text(node)}'
+	return '${g.memory_epoch}|${g.read_scope}|${it_scope}|${type_name}|${path}'
 }
 
 fn (g &Generator) names_element(node &flat.Node) bool {
