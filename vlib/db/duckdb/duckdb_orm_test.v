@@ -309,3 +309,16 @@ fn test_duckdb_drop_keeps_shared_sequence() ! {
 	db.exec('INSERT INTO other DEFAULT VALUES')!
 	assert db.q_int('SELECT id FROM other')! == 1
 }
+
+fn test_duckdb_drop_respects_temporary_shadows() ! {
+	mut db := new_duckdb_orm_db()
+	defer { db.close() or {} }
+	sql db {create table DuckdbPerson}!
+	db.exec('CREATE TEMP TABLE duckdbperson (n INT)')!
+	sql db {drop table DuckdbPerson}!
+	assert db.q_int('SELECT count(*) FROM duckdbperson')! == 0
+	db.exec('CREATE TEMP SEQUENCE seq_duckdbperson START 99')!
+	sql db {drop table DuckdbPerson}!
+	assert db.q_int("SELECT nextval('temp.main.seq_duckdbperson')")! == 99
+	assert db.q_int("SELECT count(*) FROM duckdb_sequences() WHERE sequence_name = 'seq_duckdbperson' AND NOT temporary")! == 0
+}
