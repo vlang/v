@@ -111,9 +111,15 @@ pub fn (mut conn Connection) connect(cfg Config) ! {
 		return error('oracle: config needs a user')
 	}
 
+	mut attached := false
+	mut started := false
+	defer {
+		if !conn.is_open {
+			conn.release_handles(attached, started)
+		}
+	}
 	mut rc := C.OCIEnvCreate(&conn.env, u32(oci_threaded), 0, 0, 0, 0, 0, 0)
 	conn.check(rc, 'OCIEnvCreate')!
-	conn.is_open = true
 
 	rc = C.OCIHandleAlloc(conn.env, voidptr(&conn.err), u32(htype_error), 0, 0)
 	conn.check(rc, 'OCIHandleAlloc(error)')!
@@ -123,6 +129,7 @@ pub fn (mut conn Connection) connect(cfg Config) ! {
 
 	rc = C.OCIServerAttach(conn.srv, conn.err, voidptr(dsn.str), dsn.len, u32(oci_default))
 	conn.check(rc, 'OCIServerAttach')!
+	attached = true
 
 	rc = C.OCIHandleAlloc(conn.env, voidptr(&conn.svc), u32(htype_svcctx), 0, 0)
 	conn.check(rc, 'OCIHandleAlloc(svcctx)')!
@@ -145,11 +152,13 @@ pub fn (mut conn Connection) connect(cfg Config) ! {
 
 	rc = C.OCISessionBegin(conn.svc, conn.err, conn.usr, u32(oci_cred_rdbms), u32(oci_default))
 	conn.check(rc, 'OCISessionBegin')!
+	started = true
 
 	rc = C.OCIAttrSet(conn.svc, u32(htype_svcctx), conn.usr, 0, u32(attr_session), conn.err)
 	conn.check(rc, 'OCIAttrSet(session)')!
 
 	conn.dsn = dsn
+	conn.is_open = true
 }
 
 // close releases every OCI handle owned by this connection. It is safe to call
@@ -158,13 +167,21 @@ pub fn (mut conn Connection) close() {
 	if !conn.is_open {
 		return
 	}
-	if conn.usr != voidptr(0) {
+	conn.release_handles(true, true)
+}
+
+fn (mut conn Connection) release_handles(attached bool, started bool) {
+	if started {
 		C.OCISessionEnd(conn.svc, conn.err, conn.usr, u32(oci_default))
+	}
+	if conn.usr != voidptr(0) {
 		C.OCIHandleFree(conn.usr, u32(htype_session))
 		conn.usr = voidptr(0)
 	}
-	if conn.srv != voidptr(0) {
+	if attached {
 		C.OCIServerDetach(conn.srv, conn.err, u32(oci_default))
+	}
+	if conn.srv != voidptr(0) {
 		C.OCIHandleFree(conn.srv, u32(htype_server))
 		conn.srv = voidptr(0)
 	}

@@ -79,6 +79,8 @@ fn main() {
 }
 ```
 
+A failed connection attempt releases its OCI handles. You can retry `connect` on the same object.
+
 Raw SQL uses positional binds (`:1`, `:2`, ...):
 
 ```v oksyntax

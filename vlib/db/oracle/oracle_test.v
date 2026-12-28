@@ -191,3 +191,19 @@ fn test_create_statements_keep_quoted_semicolons() {
 		'CREATE TABLE "notes" ("id" NUMBER DEFAULT "notes_id_SEQ".NEXTVAL NOT NULL, "a;b" VARCHAR2(4000) NOT NULL, PRIMARY KEY("id"))',
 	]
 }
+
+fn test_failed_connect_releases_handles_and_allows_retry() {
+	mut conn := Connection{}
+	for _ in 0 .. 2 {
+		conn.connect(dsn: '//127.0.0.1:1/NONE', user: 'a', password: 'b') or {
+			assert err.msg().starts_with('OCIServerAttach:'), err.msg()
+			assert !conn.is_connected()
+			assert conn.env == voidptr(0)
+			assert conn.err == voidptr(0)
+			assert conn.srv == voidptr(0)
+			continue
+		}
+		conn.close()
+		assert false
+	}
+}
