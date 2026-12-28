@@ -198,7 +198,7 @@ fn oracle_select_query(config orm.SelectConfig, where orm.QueryData) string {
 		s = s[..s.len - 1]
 	}
 	if !config.has_limit {
-		return s
+		return if config.has_offset { '${s} ROWS' } else { s }
 	}
 	idx := s.index(' LIMIT ') or { return s }
 	base := s[..idx]

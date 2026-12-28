@@ -191,3 +191,16 @@ fn test_create_statements_keep_quoted_semicolons() {
 		'CREATE TABLE "notes" ("id" NUMBER DEFAULT "notes_id_SEQ".NEXTVAL NOT NULL, "a;b" VARCHAR2(4000) NOT NULL, PRIMARY KEY("id"))',
 	]
 }
+
+fn test_offset_without_limit() {
+	mut conn := Connection{ record_calls: true }
+	cfg := orm.SelectConfig{
+		table:      orm.Table{ name: 'users' }
+		fields:     ['id']
+		types:      [typeof[int]().idx]
+		has_offset: true
+	}
+	conn.select(cfg, orm.QueryData{ data: [orm.Primitive(10)] }, orm.QueryData{})!
+	assert conn.calls[0].query.ends_with(' OFFSET :1 ROWS'), conn.calls[0].query
+	assert conn.calls[0].params.map(it.value) == ['10']
+}

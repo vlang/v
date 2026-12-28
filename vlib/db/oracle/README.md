@@ -109,6 +109,8 @@ The driver reuses the `.default` dialect in `vlib/orm` and rewrites only the
 OFFSET :2 ROWS FETCH FIRST :1 ROWS ONLY
 ```
 
+With an offset alone, the query ends in `OFFSET :1 ROWS` when there are no earlier binds.
+
 Identifiers are quoted with `"`. Types map to `NUMBER` for integers,
 `NUMBER` for floats, and `VARCHAR2(4000)` for strings. A `serial` field gets a
 named sequence (`<table>_<field>_SEQ`) used as the column default, and
