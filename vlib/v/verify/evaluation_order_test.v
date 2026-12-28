@@ -258,6 +258,48 @@ fn test_integer_array_updates_keep_the_index_and_check_the_operand() ! {
 	}
 }
 
+fn test_float_array_updates_keep_the_index_and_check_the_divisor() ! {
+	config := order_config() or { return }
+	for typ in ['f32', 'f64'] {
+		source := order_helpers + 'fn advance(mut p P) ${typ} {
+	p.x = 100
+	return 2.0
+}
+fn check() {
+	mut p := P{x: 1}
+	mut a := [${typ}(5.0), 12.0]
+	a[p.x] += advance(mut p)
+	assert a[0] == 5.0
+	p.x = 1
+	a[p.x] -= advance(mut p)
+	assert a[0] == 5.0
+	p.x = 1
+	a[p.x] *= advance(mut p)
+	assert a[0] == 5.0
+	p.x = 1
+	a[p.x] /= advance(mut p)
+	assert a[0] == 5.0
+}'
+		for bits in [32, 64] {
+			program := generate_partial('float_update.v', source, bits)!
+			assert program.skipped.len == 0, program.skipped.str()
+			goals := program.obligations.filter(it.function_name == 'check')
+			assert goals.count(it.description.starts_with('element index is in bounds:')) == 8
+			assert goals.count(it.description.starts_with('assertion:')) == 4
+			mut failures := []string{}
+			for goal in goals {
+				result := check(goal, config)!
+				assert result.status in [.proved, .disproved], goal.description
+				if result.status == .disproved {
+					failures << goal.description
+				}
+			}
+			// A call without a contract can return zero.
+			assert failures == ['floating-point divisor is nonzero: a[p.x] /= advance(mut p)'], failures.str()
+		}
+	}
+}
+
 fn test_operands_that_calls_do_not_change_keep_their_values() ! {
 	config := order_config() or { return }
 	for body in [

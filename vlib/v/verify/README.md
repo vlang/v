@@ -257,9 +257,9 @@ length, but its elements are unknown because the buffer can be shared.
 For fixed and dynamic floating-point array literals, the verifier converts each
 element to the inferred `f32` or `f64` precision before storing it.
 For a local dynamic array of scalars, `a[p.x] = f(mut p)` saves the index before
-the direct call. Compound integer updates such as `a[p.x] ^= f(mut p)` also use
-the saved index to identify which elements remain unchanged. The verifier still
-checks shift counts and divisors.
+the direct call. Compound integer and floating-point updates also use the saved index
+to identify which elements remain unchanged. The verifier still checks shift counts
+and divisors, including floating-point divisors.
 A call that can resize the destination still requires a bounds check after the call.
 For fixed arrays, the call can run before the index is read.
 On modeled arrays, `a.first()` and `a.last()` check that the array is nonempty
