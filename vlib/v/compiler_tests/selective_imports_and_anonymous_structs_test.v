@@ -1000,23 +1000,70 @@ pub mut:
 }
 '
 
-fn test_anonymous_struct_field_of_a_public_struct_is_initializable() {
-	ok, output := compiles('public', holder_module, 'module main
+const anonymous_struct_dir = os.join_path(os.vtmp_dir(), 'v_anon_struct_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(anonymous_struct_dir) or {}
+}
+
+// Compile the valid cross-module literals on first use and run each in its own process.
+fn check_anonymous_struct_case(name string, expected string) {
+	bin := os.join_path(anonymous_struct_dir, 'm.exe')
+	if !os.is_file(bin) {
+		selective_import_write_file(anonymous_struct_dir, 'holder/holder.v', holder_module + '
+pub fn consume(s struct {
+	x int
+}) int {
+	return s.x
+}
+
+pub fn consume_multiple(n int, s struct {
+	x, y int
+}, label string) int {
+	return n + s.x + s.y + label.len
+}
+')
+		selective_import_write_file(anonymous_struct_dir, 'm.v', 'module main
 
 import holder
 
 fn main() {
-	v := holder.Visible{
-		x:   1
-		cfg: struct {
-			on: true
+	match arguments()[1] {
+		"field" {
+			v := holder.Visible{
+				x:   1
+				cfg: struct {
+					on: true
+				}
+			}
+			println(v.cfg.on)
 		}
+		"parameter" {
+			println(holder.consume(struct {
+				x: 42
+			}))
+		}
+		"multiple" {
+			println(holder.consume_multiple(1, struct {
+				x: 2
+				y: 3
+			}, "ok"))
+		}
+		else { panic("unknown anonymous struct case") }
 	}
-	println(v.cfg.on)
 }
 ')
-	assert ok, output
-	assert !output.contains('declared as private'), output
+		build := os.exec([vexe, '-o', bin, os.join_path(anonymous_struct_dir, 'm.v')])
+		assert build.exit_code == 0, build.output
+		assert !build.output.contains('declared as private'), build.output
+	}
+	run := os.exec([bin, name])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == expected, run.output
+}
+
+fn test_anonymous_struct_field_of_a_public_struct_is_initializable() {
+	check_anonymous_struct_case('field', 'true')
 }
 
 // The exemption is for anonymous structs only: a named struct without `pub` stays
@@ -1134,46 +1181,11 @@ fn main() {
 // The genuine case still has to work: a parameter whose type really is an anonymous
 // struct the parser synthesized takes a literal from another module.
 fn test_a_literal_still_fills_a_genuinely_anonymous_parameter() {
-	ok, output := compiles('adopt_anon', 'module holder
-
-pub fn consume(s struct {
-	x int
-}) int {
-	return s.x
-}
-', 'module main
-
-import holder
-
-fn main() {
-	println(holder.consume(struct {
-		x: 42
-	}))
-}
-')
-	assert ok, output
+	check_anonymous_struct_case('parameter', '42')
 }
 
 fn test_anonymous_parameter_fields_are_available_among_other_parameters() {
-	ok, output := compiles('adopt_anon_multiple', 'module holder
-
-pub fn consume(n int, s struct {
-	x, y int
-}, label string) int {
-	return n + s.x + s.y + label.len
-}
-', 'module main
-
-import holder
-
-fn main() {
-	println(holder.consume(1, struct {
-		x: 2
-		y: 3
-	}, "ok"))
-}
-')
-	assert ok, output
+	check_anonymous_struct_case('multiple', '8')
 }
 
 fn test_a_literal_still_cannot_set_a_private_anonymous_struct_field() {
