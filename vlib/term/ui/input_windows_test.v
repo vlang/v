@@ -55,16 +55,16 @@ fn test_windows_key_events_have_no_resize_dimensions() {
 		}
 	}
 	for i in 0 .. 2 {
-		ctx.read_buf[i] = C.INPUT_RECORD{
-			EventType: u16(C.KEY_EVENT)
-			Event:     C.Event{
-				KeyEvent: C.KEY_EVENT_RECORD{
-					bKeyDown:          1 - i
-					wVirtualKeyCode:   65
-					dwControlKeyState: 0x10
-				}
+		mut record := C.INPUT_RECORD{ EventType: u16(C.KEY_EVENT) }
+		// KEY_EVENT selects the key member of the Windows input record union.
+		unsafe {
+			record.Event.KeyEvent = C.KEY_EVENT_RECORD{
+				bKeyDown:          1 - i
+				wVirtualKeyCode:   65
+				dwControlKeyState: 0x10
 			}
 		}
+		ctx.read_buf[i] = record
 	}
 	ctx.dispatch_events(2)
 	assert events.items.map(it.typ) == [EventType.key_down, .key_up]
