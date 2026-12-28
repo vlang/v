@@ -1026,13 +1026,29 @@ fn (mut g Generator) default_array_length(field &flat.Node, module_name string) 
 	return g.literal_array_length_term(g.a.child_node(field, 0), module_name, [])
 }
 
+const max_field_spread_depth = 16
+
+// Both length passes must see the same list nesting. Parentheses do not
+// contribute elements or consume a level of the spread budget.
+fn (g &Generator) field_spread_operand(id flat.NodeId) flat.NodeId {
+	mut operand := g.a.child(g.a.node(id), 0)
+	mut node := g.a.node(operand)
+	for node.kind == .paren && node.value == '' && node.children_count == 1 && !node.is_mut {
+		operand = g.a.child(node, 0)
+		node = g.a.node(operand)
+	}
+	return operand
+}
+
 // Evaluate a field spread once, keeping the normal escape and bounds checks.
 // Even after losing the exact length, check every remaining operand.
 fn (mut g Generator) local_spread_lengths(value &flat.Node, depth int, mut parts []string, mut state State) !bool {
-	mut known := depth <= 16
+	// Each spread operand is counted at depth + 1. If the literal pass
+	// stops there, a partial sum could omit an entire sublist.
+	mut known := depth < max_field_spread_depth
 	for id in g.a.children_of(value) {
 		spread := g.is_spread(id)
-		part_id := if spread { g.a.child(g.a.node(id), 0) } else { id }
+		part_id := if spread { g.field_spread_operand(id) } else { id }
 		part := g.a.node(part_id)
 		if !known || !spread || part.is_mut {
 			g.hand_over(part_id, mut state)!
@@ -1095,7 +1111,7 @@ fn (mut g Generator) literal_array_length_term(value &flat.Node, module_name str
 // including one that is itself an array, always occupies one slot.
 // An empty module name disables constant lookup for local expressions.
 fn (g &Generator) literal_array_length(value &flat.Node, module_name string, depth int) ?(int, bool) {
-	if depth > 16 { return none }
+	if depth > max_field_spread_depth { return none }
 	if value.kind == .paren && value.children_count == 1 {
 		return g.literal_array_length(g.a.child_node(value, 0), module_name, depth + 1)
 	}
@@ -1114,7 +1130,7 @@ fn (g &Generator) literal_array_length(value &flat.Node, module_name string, dep
 		for id in g.a.children_of(value) {
 			mut count := 1
 			if g.is_spread(id) {
-				part := g.a.child_node(g.a.node(id), 0)
+				part := g.a.node(g.field_spread_operand(id))
 				part_length, known := g.literal_array_length(part, module_name, depth + 1) or {
 					exact = false
 					continue

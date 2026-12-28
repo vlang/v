@@ -3632,6 +3632,93 @@ fn tail(xs []int) {
 	}
 }
 
+fn test_array_field_spreads_with_parentheses() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+fn checked(src Page) {
+	p := Page{ids: [...(src.ids)]}
+	if src.ids.len > 0 { _ = p.ids.first() }
+}
+fn mixed(xs []int, i int) {
+	if i >= 0 && i <= xs.len && xs.len < 100 {
+		p := Page{ids: [...(xs[..i]), ...([7, ...((xs[i..]))]), ...((xs))]}
+		assert p.ids.len == 1 + 2 * xs.len
+	}
+}
+fn saved() {
+	mut src := Page{ids: [1, 2]}
+	p := Page{ids: [...((src.ids))]}
+	src.ids = []int{}
+	assert p.ids.len == 2
+}
+fn empty(xs []int) {
+	p := Page{ids: [...(xs[..0])]}
+	_ = p.ids.last()
+}
+fn invalid(xs []int) {
+	_ = Page{ids: [...([7, ...(xs[1..])])]}
+}
+fn different(xs []int, ys []int) {
+	p := Page{ids: [...(xs)]}
+	assert p.ids.len == ys.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_parens.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('slice bounds are in range:')) == 4
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 2
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 3
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['different assertion', 'empty array is not empty',
+			'invalid slice bounds are in range'], failures.str()
+	}
+}
+
+fn test_array_field_spreads_at_depth_limit() ! {
+	config := sequence_solver() or { return }
+	// One more list hides the literal [7] beyond the counting limit.
+	depth := max_field_spread_depth - 1
+	near := '[...'.repeat(depth) + '[...xs, ...[7]]' + ']'.repeat(depth)
+	grouped := '('.repeat(depth + 2) + '[1, ...xs]' + ')'.repeat(depth + 2)
+	source := 'struct Page { ids []int }
+fn checked(xs []int) {
+	if xs.len < 100 {
+		a := Page{ids: ${near}}
+		assert a.ids.len == xs.len + 1
+		b := Page{ids: [...${grouped}]}
+		assert b.ids.len == xs.len + 1
+	}
+}
+fn wrong(xs []int) {
+	p := Page{ids: [...${near}]}
+	assert p.ids.len == xs.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_depth.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 3
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if goal.function_name == 'wrong' {
+				assert result.status == .disproved, goal.description
+			} else {
+				assert result.status == .proved, goal.description
+			}
+		}
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

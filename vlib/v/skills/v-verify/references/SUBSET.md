@@ -1158,6 +1158,31 @@ fn main() {
 }
 ```
 
+Parentheses around a spread operand preserve the length of an array or
+a checked slice.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(src Page) {
+	p := Page{ ids: [...(src.ids)] }
+	assert p.ids.len == src.ids.len
+	if src.ids.len > 0 {
+		q := Page{ ids: [...(p.ids[1..])] }
+		assert q.ids.len == src.ids.len - 1
+	}
+}
+
+fn main() {
+	checked(Page{})
+	checked(Page{ ids: [4, 5] })
+}
+```
+
 A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
 field still uses the built-in method, so guard the read with a length check.
 

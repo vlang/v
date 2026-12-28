@@ -1941,6 +1941,11 @@ For example, with `0 <= start && start < ids.len`, the field in
 `p := Page{ids: [...ids[start..]]}` has a first element. The verifier
 checks the slice bounds even when another spread has an unknown length.
 
+Parentheses around a spread operand preserve its length. For example,
+`[...(ids), ...([7, ...(more)])]` contributes one element plus the lengths
+of `ids` and `more`. If nested lists exceed the verifier's depth limit,
+it keeps a lower bound and discards the incomplete sum.
+
 An explicit field initializer replaces the default, even if it is empty.
 A default such as `items []Item = [Item{1}, Item{2}]` can leave another
 field's length known. If `Item` has only an integer field and `ids` is a
