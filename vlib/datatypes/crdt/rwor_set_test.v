@@ -172,3 +172,33 @@ fn test_rwor_set_generic_int_keys() {
 	assert !b.lookup(1)
 	assert a == b
 }
+
+fn test_rwor_set_reused_tag_survives_stale_merge_in_both_orders() {
+	mut a := new_rwor_set_with_id[string]('a')
+	mut stale := new_rwor_set_with_id[string]('stale')
+	assert a.add_with_tag('x', 'tag')
+	stale.merge(&a)
+	a.remove('x')
+	assert a.add_with_tag('x', 'tag')
+
+	mut fresh_first := new_rwor_set_with_id[string]('fresh_first')
+	fresh_first.merge(&a)
+	fresh_first.merge(&stale)
+	stale.merge(&a)
+	assert fresh_first == a
+	assert stale.lookup('x')
+	assert stale.add_tags('x') == ['tag']
+	assert stale == fresh_first
+}
+
+fn test_rwor_set_same_tag_after_concurrent_removals() {
+	mut a := new_rwor_set_with_id[string]('a')
+	mut b := new_rwor_set_with_id[string]('b')
+	a.remove('x')
+	b.remove('x')
+	assert a.add_with_tag('x', 'tag')
+	assert b.add_with_tag('x', 'tag')
+	a.merge(&b)
+	assert !a.lookup('x')
+	assert a.add_tags('x').len == 0
+}

@@ -141,7 +141,8 @@ pub fn (s &RWORSet[T]) add_tags(elem T) []string {
 
 // merge combines another RWORSet into this one by merging per-element removal
 // clocks and unioning addition records, then pruning additions that no longer
-// observe every removal. Merge is commutative, associative, and idempotent.
+// observe every removal. For a reused tag, the later snapshot takes precedence.
+// Merge is commutative, associative, and idempotent.
 pub fn (mut s RWORSet[T]) merge(other &RWORSet[T]) {
 	mut merged_removes := map[T]VClock{}
 	for elem, _ in s.removes {
@@ -172,9 +173,12 @@ pub fn (mut s RWORSet[T]) merge(other &RWORSet[T]) {
 			merged_adds[elem] = map[string]VClock{}
 		}
 		for tag, snapshot in records {
-			if tag !in merged_adds[elem] {
-				merged_adds[elem][tag] = rwor_clone_clock(snapshot)
+			if existing := merged_adds[elem][tag] {
+				if !snapshot.happens_after(&existing) {
+					continue
+				}
 			}
+			merged_adds[elem][tag] = rwor_clone_clock(snapshot)
 		}
 	}
 	s.removes = merged_removes
