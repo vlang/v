@@ -1160,6 +1160,34 @@ fn main() {
 }
 ```
 
+A plain assignment to a local dynamic array of structs also uses the original index.
+Here the write uses index one even though `advance` moves the cursor past the end.
+
+```v compile
+module main
+
+struct Cursor {
+mut:
+	pos int
+}
+
+struct Item {
+	id int
+}
+
+fn advance(mut c Cursor) Item {
+	c.pos = 100
+	return Item{9}
+}
+
+fn main() {
+	mut c := Cursor{ pos: 1 }
+	mut items := [Item{1}, Item{2}]
+	items[c.pos] = advance(mut c)
+	assert items.len == 2
+}
+```
+
 An array field's destination index is saved before the call. Here the original
 length of `src.ids` selects index one even though the call clears
 `src.ids`.

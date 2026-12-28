@@ -262,6 +262,8 @@ to identify which elements remain unchanged. The verifier still checks shift cou
 and divisors, including floating-point divisors.
 For a local `[]string`, assignment and concatenation use the saved index for bounds
 checks. The verifier tracks the array length but leaves the strings unknown.
+Plain assignment to a local dynamic array of structs also uses the saved index.
+The verifier tracks the array length and leaves the stored fields unknown.
 A call that can resize the destination still requires a bounds check after the call.
 For fixed arrays, the call can run before the index is read.
 On modeled arrays, `a.first()` and `a.last()` check that the array is nonempty

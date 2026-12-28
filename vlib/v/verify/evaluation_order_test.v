@@ -349,6 +349,52 @@ fn shrink() {
 	}
 }
 
+fn test_struct_array_store_uses_the_saved_index() ! {
+	config := order_config() or { return }
+	source := order_helpers + 'struct Item {
+	id int
+}
+fn reset(mut p P) Item {
+	p.x = 0
+	return Item{9}
+}
+fn empty(mut a []Item) Item {
+	a.clear()
+	return Item{9}
+}
+fn replace() {
+	mut p := P{x: 2}
+	mut a := [Item{1}, Item{2}]
+	a[2 / p.x] = reset(mut p)
+	assert a.len == 2
+	assert a[1].id == 2
+}
+fn shrink() {
+	mut a := []Item{len: 2}
+	a[a.len - 1] = empty(mut a)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('struct_store.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.function_name in ['replace', 'shrink'])
+		assert goals.count(it.description.starts_with('element index is in bounds:')) == 3
+		assert goals.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		mut failures := []string{}
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'assertion: assert a[1].id == 2',
+			'element index is in bounds after the call: a[a.len - 1] = empty(mut a)',
+		], failures.str()
+	}
+}
+
 fn test_operands_that_calls_do_not_change_keep_their_values() ! {
 	config := order_config() or { return }
 	for body in [
