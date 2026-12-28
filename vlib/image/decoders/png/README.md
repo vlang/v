@@ -2,6 +2,7 @@
 
 `image.decoders.png` decodes PNG images.
 Indexed images can have a palette with just one color.
+RGB and RGBA images may include a suggested palette, which the decoder ignores.
 
 - `decode(data)` returns the image as a `common.Image`.
 - `decode_animation(data)` returns all frames as a `common.Animation` for
