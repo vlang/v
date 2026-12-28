@@ -79,7 +79,10 @@ pub mut:
 	checked_unsafe bool
 	check_overflow bool // require panic-on-overflow semantics for integer arithmetic
 	// static_analysis enables the opt-in `-static-analysis` constant-integer lint pass.
-	static_analysis     bool
+	static_analysis bool
+	// fastdfa enables the opt-in, conservative data flow lint for definite
+	// uninitialized local reads and definite none/null dereferences.
+	fastdfa bool
 	enable_globals      bool
 	vroot               string = detect_vroot()
 	vexe                string = detect_vexe()

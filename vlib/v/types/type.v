@@ -456,6 +456,8 @@ pub:
 	is_embed    bool
 	is_mut      bool
 	is_volatile bool
+	// bit_width is the declared C bitfield width in bits; 0 for ordinary fields.
+	bit_width u16
 }
 
 // unwrap_pointer transforms unwrap pointer data for types.

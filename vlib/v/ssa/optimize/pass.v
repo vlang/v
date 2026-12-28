@@ -1,5 +1,6 @@
 module optimize
 
+import time
 import v.ssa
 
 // Pass is a single optimizer step. Implementations are stateless; shared
@@ -23,11 +24,21 @@ mut:
 	dom  DomInfo
 }
 
+// PassTiming records the elapsed wall time of one labeled optimizer pass.
+pub struct PassTiming {
+pub:
+	name    string
+	time_us i64
+}
+
 // PassManager runs an ordered list of passes with optional structured
 // verification after every labeled pass.
 pub struct PassManager {
 pub mut:
-	passes []Pass
+	passes          []Pass
+	collect_timings bool
+mut:
+	pass_timings []PassTiming
 }
 
 // new creates a PassManager value for optimize.
@@ -42,18 +53,32 @@ pub fn (mut pm PassManager) add(p Pass) {
 	pm.passes << p
 }
 
+// timings returns the labeled pass durations collected when collect_timings was set.
+pub fn (pm &PassManager) timings() []PassTiming {
+	return pm.pass_timings
+}
+
 // run executes every pass in order. When verification is requested it runs
 // the structured verifier after each labeled pass, exactly where the
-// previous handwritten pipeline put its checkpoints.
+// previous handwritten pipeline put its checkpoints. Labeled pass timings
+// are recorded only when collect_timings is set.
 pub fn (mut pm PassManager) run(mut m ssa.Module, opts OptimizeOptions) {
 	mut ctx := PassContext{
 		opts: opts
 	}
 	for i in 0 .. pm.passes.len {
 		mut p := pm.passes[i]
+		label := p.label()
+		started := if pm.collect_timings && label != '' { time.sys_mono_now() } else { u64(0) }
 		p.run(mut m, mut ctx)
-		if p.label() != '' && (opts.verify_each_pass || opts.strict_verify) {
-			verify_and_panic_with_options(m, p.label(), VerifyPanicOptions{
+		if started != 0 {
+			pm.pass_timings << PassTiming{
+				name:    label
+				time_us: i64((time.sys_mono_now() - started) / 1000)
+			}
+		}
+		if label != '' && (opts.verify_each_pass || opts.strict_verify) {
+			verify_and_panic_with_options(m, label, VerifyPanicOptions{
 				allow_noncritical: !opts.strict_verify
 			})
 		}
