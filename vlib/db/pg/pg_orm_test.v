@@ -451,3 +451,30 @@ fn test_pg_orm() {
 	}
 	assert information_schema_table_comment_result == ['This is a table comment']
 }
+
+fn test_last_id_preserves_transaction_without_sequence() ! {
+	$if !network ? {
+		return
+	}
+	mut db := pg.connect(
+		host:     $d('pg_test_host', 'localhost')
+		user:     'postgres'
+		password: '12345678'
+		dbname:   'postgres'
+	)!
+	defer { db.close() or {} }
+	mut c := db.conn()!
+	defer { c.close() or {} }
+	c.exec('CREATE TEMP TABLE tags (name text)')!
+	c.exec('BEGIN')!
+	c.exec("INSERT INTO tags VALUES ('first')")!
+	c.savepoint('v_orm_last_id')!
+	assert c.last_id() == 0
+	c.exec("INSERT INTO tags VALUES ('second')")!
+	c.release_savepoint('v_orm_last_id')!
+	c.exec('CREATE TEMP SEQUENCE tag_ids START 42')!
+	c.exec("SELECT nextval('tag_ids')")!
+	assert c.last_id() == 42
+	c.exec('COMMIT')!
+	assert c.q_int('SELECT count(*) FROM tags')! == 2
+}
