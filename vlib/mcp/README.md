@@ -554,6 +554,10 @@ does a 401 or 403 whatever its body, `listen` included: the error holds the
 `rpc_error`. OAuth is not implemented, so pass credentials through
 `ClientConfig.headers`.
 
+If the server returns HTTP 404 for a request carrying `MCP-Session-Id`, the client
+discards the expired session and returns the error without replaying the request.
+The next request or explicit `initialize()` starts a fresh handshake.
+
 `client.close()` on a stdio client closes the server's input first and waits up
 to 1 s for it to exit, then sends SIGTERM, and SIGKILL after another second.
 

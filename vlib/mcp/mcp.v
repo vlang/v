@@ -844,6 +844,21 @@ fn (mut c Client) renew_request(request Request, params string) Request {
 	}
 }
 
+// send_message invalidates the cached handshake even when an expired session
+// returns a JSON-RPC answer instead of a transport error.
+fn (mut c Client) send_message(message string) ! {
+	if mut c.transport is HttpTransport {
+		had_session := c.transport.session_id != ''
+		defer {
+			if had_session && c.transport.session_id == '' {
+				c.initialized = false
+			}
+		}
+		return c.transport.send(message)
+	}
+	return c.transport.send(message)
+}
+
 // exchange sends `request` and waits for its response. On the built-in
 // transports the wait is bounded by `timeout`, after which the request is
 // cancelled (see `timeout_error`).
@@ -852,7 +867,7 @@ fn (mut c Client) exchange(request Request, timeout time.Duration) !Response {
 	defer {
 		c.disarm_timeout()
 	}
-	c.transport.send(request.encode()) or { return c.timeout_error(err, request, timeout) }
+	c.send_message(request.encode()) or { return c.timeout_error(err, request, timeout) }
 	return c.wait_for_response(request.id) or { return c.timeout_error(err, request, timeout) }
 }
 
@@ -888,7 +903,7 @@ fn (mut c Client) timeout_error(err IError, request Request, timeout time.Durati
 	if cancel {
 		// The cancellation gets a deadline of its own.
 		c.arm_timeout(cancel_timeout)
-		c.transport.send(Notification{
+		c.send_message(Notification{
 			method: 'notifications/cancelled'
 			params: '{"requestId":${request.id},"reason":"Request timed out"}'
 		}.encode()) or {}
@@ -919,7 +934,7 @@ pub fn (mut c Client) send_notification(notification Notification) ! {
 		return error('notifications/initialized is sent automatically after initialization')
 	}
 	c.ensure_initialized()!
-	c.transport.send(notification.encode())!
+	c.send_message(notification.encode())!
 }
 
 // notify sends a method notification with a typed params payload.
@@ -1019,7 +1034,7 @@ fn (mut c Client) initialize_with_raw(capabilities string, client_info Implement
 		// negotiated, whether or not the server uses sessions.
 		c.transport.protocol_version = normalize_protocol_version(result.protocol_version)
 	}
-	c.transport.send(new_notification('notifications/initialized', empty).encode())!
+	c.send_message(new_notification('notifications/initialized', empty).encode())!
 	c.initialized = true
 	c.init_result = result
 	return result
@@ -1470,7 +1485,7 @@ pub fn (mut c Client) listen[P](filter P) !SubscriptionFilter {
 			c.transport.awaiting = unsafe { nil }
 		}
 	}
-	c.transport.send(request.encode()) or { return c.timeout_error(err, request, timeout) }
+	c.send_message(request.encode()) or { return c.timeout_error(err, request, timeout) }
 	return c.wait_for_listen_ack(request.id) or {
 		if mut c.transport is HttpTransport {
 			if !isnil(c.transport.awaiting) {
@@ -1754,7 +1769,13 @@ fn (mut transport HttpTransport) send(message string) ! {
 		}
 	}
 	response := transport.post(message, header)!
-	if session_id := response.header.get_custom(mcp_session_id_header) {
+	if response.status_code == 404 && !transport.stateless_2026 && transport.session_id != '' {
+		transport.session_id = ''
+		transport.protocol_version = ''
+		if is_notification_id(envelope.id) {
+			return HttpStatusError{ status: 404 }
+		}
+	} else if session_id := response.header.get_custom(mcp_session_id_header) {
 		transport.session_id = session_id
 	}
 	if transport.protocol_version == '' && transport.session_id != '' {
