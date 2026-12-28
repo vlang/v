@@ -191,3 +191,20 @@ fn test_create_statements_keep_quoted_semicolons() {
 		'CREATE TABLE "notes" ("id" NUMBER DEFAULT "notes_id_SEQ".NEXTVAL NOT NULL, "a;b" VARCHAR2(4000) NOT NULL, PRIMARY KEY("id"))',
 	]
 }
+
+fn test_long_column_buffers_and_fetch_errors() {
+	assert column_buffer_size(0, sqlt_clob) > 8000
+	assert column_buffer_size(0, sqlt_lng) > 8000
+	assert column_buffer_size(10, 1) == 4096
+	assert column_buffer_size(40000, sqlt_lng) == 40001
+	for col in [Column{ rcode: 1406 }, Column{ ind: 8000 }, Column{ ind: -2 },
+		Column{ rlen: 2, buf: [u8(1)] }] {
+		col.check_fetch(2) or {
+			assert err.msg().contains('column 2 truncated')
+			continue
+		}
+		assert false
+	}
+	Column{ ind: -1 }.check_fetch(1)!
+	Column{ buf: [u8(1), 0], rlen: 2 }.check_fetch(1)!
+}

@@ -117,6 +117,8 @@ named sequence (`<table>_<field>_SEQ`) used as the column default, and
 ## Limitations
 
 - No connection pooling; each `Connection` owns one OCI session.
+- LONG and CLOB fetch buffers hold at least 32,767 bytes of text. If OCI reports truncation,
+  `exec` returns an error. The driver does not stream larger values.
 - All bind and result values cross the OCI boundary as strings and are
   converted by Oracle. Very large `NUMBER` values may lose precision.
 - `CREATE TABLE IF NOT EXISTS` is stripped; `ORA-00955` (existing object) is
