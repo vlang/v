@@ -265,10 +265,8 @@ fn main() {
 	assert lines[2].ends_with(', main.Cache__static__State.report__static__now (static)')
 }
 
-// An unresolved literal field shape may be shared by several declared anonymous
-// structs. Keep the exact type selected from the call parameter context.
-fn test_contextual_anonymous_struct_call_field_keeps_declared_type() {
-	out := selfhost_regression_run('contextual_anonymous_struct_call_field', 'fn produce() string {
+// Use distinct field names so declared types cannot satisfy the inference checks.
+const anonymous_struct_program = 'fn produce_string() string {
 	return "contextual"
 }
 
@@ -284,25 +282,58 @@ fn take_string(value struct {
 	return value.item
 }
 
-fn main() {
-	println(take_string(struct { item: produce() }))
+fn contextual() {
+	println(take_string(struct { item: produce_string() }))
 }
-')
+
+fn produce_int(n int) int {
+	return n
+}
+
+fn inferred() {
+	values := [struct { number: produce_int(1) }, struct { number: produce_int(2) }]
+	println(int_str(values.len))
+}
+
+fn produce[T](value T) T {
+	return value
+}
+
+fn wrap[T](value T) T {
+	result := struct { payload: produce(value) }
+	return result.payload
+}
+
+fn generic_inferred() {
+	println(wrap(41))
+	println(wrap("ok"))
+}
+
+fn main() {
+	match arguments()[1] {
+		"contextual" { contextual() }
+		"inferred" { inferred() }
+		"generic_inferred" { generic_inferred() }
+		else { panic("unknown anonymous struct case") }
+	}
+}
+'
+
+fn run_anonymous_struct_case(name string) string {
+	return run_selfhost_regression_case('anonymous_struct', anonymous_struct_program, name)
+}
+
+// An unresolved literal field shape may be shared by several declared anonymous
+// structs. Keep the exact type selected from the call parameter context.
+fn test_contextual_anonymous_struct_call_field_keeps_declared_type() {
+	out := run_anonymous_struct_case('contextual')
 	assert out == 'contextual'
 }
 
 // Literals whose call-valued fields resolve to the same semantic shape must
 // share a concrete anonymous type when an enclosing expression unifies them.
 fn test_inferred_anonymous_struct_call_fields_reuse_semantic_shape() {
-	out := selfhost_regression_run('inferred_anonymous_struct_shape_reuse', 'fn produce(n int) int {
-	return n
-}
-
-fn main() {
-	values := [struct { item: produce(1) }, struct { item: produce(2) }]
-	println(int_str(values.len))
-}
-')
+	out := run_anonymous_struct_case('inferred')
 	assert out == '2'
 }
 
@@ -310,20 +341,7 @@ fn main() {
 // transformed. Revisit the literal after monomorphization gives the cloned
 // call a concrete result type.
 fn test_generic_inferred_anonymous_struct_is_materialized_after_specialization() {
-	out := selfhost_regression_run('generic_inferred_anonymous_struct', 'fn produce[T](value T) T {
-	return value
-}
-
-fn wrap[T](value T) T {
-	result := struct { item: produce(value) }
-	return result.item
-}
-
-fn main() {
-	println(wrap(41))
-	println(wrap("ok"))
-}
-')
+	out := run_anonymous_struct_case('generic_inferred')
 	assert out.split_into_lines() == ['41', 'ok']
 }
 
