@@ -1577,7 +1577,14 @@ fn (qb &QueryBuilder[T]) build_aggregate_config(kind AggregateKind, field string
 		field
 	}
 	cfg.fields = [field]
-	cfg.types = [if kind == .avg { type_idx['f64'] } else { meta_field.typ }]
+	mut result_type := meta_field.typ
+	if kind == .avg || (kind == .sum && result_type == type_idx['f32']) {
+		result_type = type_idx['f64']
+	} else if kind == .sum && result_type in [type_idx['i8'], type_idx['i16'], type_idx['u8'],
+		type_idx['u16'], type_idx['u32']] {
+		result_type = type_idx['i64']
+	}
+	cfg.types = [result_type]
 	return cfg
 }
 
