@@ -1060,6 +1060,69 @@ fn keep_in_receiver(mut target Box, value &Item) []Item {
 	return [*value]
 }
 
+fn keep_in_wrapped(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_printed(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_closure(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_second(mut count Item, mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn (mut target Box) keep_in_method(value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_const(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_global(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_field(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+const const_texts = [Item{}].map(fn (x Item) string {
+	mut target := Box{
+		value: unsafe { nil }
+	}
+	return keep_in_const(mut target, &x)
+})
+
+__global global_texts = [Item{}].map(fn (x Item) string {
+	mut target := Box{
+		value: unsafe { nil }
+	}
+	return keep_in_global(mut target, &x)
+})
+
+struct Defaults {
+	texts []string = [Item{}].map(fn (x Item) string {
+		mut target := Box{
+			value: unsafe { nil }
+		}
+		return keep_in_field(mut target, &x)
+	})
+}
+
 fn keep_in_filter(mut target Box, value &Item) bool {
 	target.value = value
 	return true
@@ -1080,6 +1143,16 @@ fn main() {
 	}
 	keep_before(mut box, &item)
 	_ = [item].map(keep_in_arg(mut box, &it))
+	_ = [item].map(keep_in_arg(mut box, &it))
+	_ = [item].map(keep_in_wrapped(mut box, &it).to_upper())
+	println([item].map(keep_in_printed(mut box, &it)))
+	closure := fn [mut box, item] () []string {
+		return [item].map(keep_in_closure(mut box, &it))
+	}
+	_ = closure()
+	mut count := Item{}
+	_ = [item].map(keep_in_second(mut count, mut box, &it))
+	_ = [item].map(box.keep_in_method(&it))
 	_ = [item].map(fn [mut box] (x Item) string {
 		return keep_in_literal(mut box, x)
 	})
@@ -1097,19 +1170,56 @@ fn main() {
 	mut a := p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := TypeChecker.new(a)
+	tc.enable_globals = true
 	tc.collect(a)
 	_ = tc.check_semantics_opt(false)
 	assert tc.errors.len == 0, tc.errors.str()
 	tc.prepare_callback_param_flows(map[string]bool{})
-	// Only the `.map()` arguments are lowered with these summaries, and computing one for
-	// every other callee made builds with large recursive call graphs never finish.
-	mut recorded := []string{}
+	// Only the `.map()` arguments are lowered with these summaries. Computing one for every
+	// other callee can take exponential time in a group of functions that call each other.
+	mut recorded := map[string]map[int][]int{}
 	for i, node in a.nodes {
 		if node.kind == .fn_decl && i in tc.callback_param_flows.storage_sources {
-			recorded << node.value
-			assert tc.callback_param_flows.storage_sources[i][0] == [1], node.value
+			recorded[node.value] = tc.callback_param_flows.storage_sources[i].clone()
 		}
 	}
-	recorded.sort()
-	assert recorded == ['keep_in_arg', 'keep_in_chained', 'keep_in_literal', 'keep_in_nested']
+	assert recorded == {
+		'keep_in_arg':        {
+			0: [1]
+		}
+		'keep_in_chained':    {
+			0: [1]
+		}
+		'keep_in_closure':    {
+			0: [1]
+		}
+		'keep_in_const':      {
+			0: [1]
+		}
+		'keep_in_field':      {
+			0: [1]
+		}
+		'keep_in_global':     {
+			0: [1]
+		}
+		'keep_in_literal':    {
+			0: [1]
+		}
+		'Box.keep_in_method': {
+			0: [1]
+		}
+		'keep_in_nested':     {
+			0: [1]
+		}
+		'keep_in_printed':    {
+			0: [1]
+		}
+		'keep_in_second':     {
+			0: []int{}
+			1: [2]
+		}
+		'keep_in_wrapped':    {
+			0: [1]
+		}
+	}
 }

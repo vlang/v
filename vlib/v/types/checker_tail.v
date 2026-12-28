@@ -13203,7 +13203,8 @@ fn callback_param_flow_key(callback_param_idx int, source_param_idx int) u32 {
 // parameter through a rebound `mut` alias no longer shows that store, and lowering a
 // `.map()` then frees a source whose element address the helper kept. Only functions in
 // `used_fns` are summarized when it is not empty: the queries come from calls in
-// reachable bodies.
+// reachable bodies. Initializers of constants, globals and struct fields are always
+// searched for `.map()` calls.
 // Queries for other pairs and functions, such as generic specializations created
 // later, still walk the body.
 pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]bool) {
@@ -13261,6 +13262,9 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 					summary.flows[i] = pairs.move()
 				}
 			}
+			.const_decl, .global_decl, .struct_decl {
+				tc.prepare_array_map_callee_storage_sources(flat.NodeId(i), mut summary)
+			}
 			else {}
 		}
 	}
@@ -13270,20 +13274,20 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 }
 
 // prepare_array_map_callee_storage_sources records call_param_storage_source_params for
-// the callees in the arguments of the `.map()` calls of a function. Transform asks about
-// them only while it lowers such an argument, to learn whether a callee keeps the address
-// of a mapped element. Callees elsewhere in the function are left out: one summary can
-// take exponential time in a group of functions that call each other.
-fn (mut tc TypeChecker) prepare_array_map_callee_storage_sources(fn_id flat.NodeId, mut summary CallbackParamFlows) {
-	mut stack := [fn_id]
+// the callees in the arguments of the `.map()` calls of a function, or of an initializer in
+// a constant, global or struct declaration. Transform asks about them only while it lowers
+// such an argument, to learn whether a callee keeps the address of a mapped element.
+// Callees elsewhere in the declaration are left out: one summary can take exponential time
+// in a group of functions that call each other.
+fn (mut tc TypeChecker) prepare_array_map_callee_storage_sources(decl_id flat.NodeId, mut summary CallbackParamFlows) {
+	mut stack := [decl_id]
 	mut mapper_stack := []flat.NodeId{}
 	for stack.len > 0 {
 		node := *(tc.checked_node(stack.pop()) or { continue })
 		if node.kind == .call && node.children_count > 0 {
-			callee_id := tc.a.child(&node, 0)
-			callee := tc.a.nodes[int(callee_id)]
+			callee := tc.a.child_node(&node, 0)
 			if callee.kind == .selector && callee.value == 'map' {
-				stack << callee_id
+				stack << tc.a.child(&node, 0)
 				mapper_stack << tc.children_from(&node, 1)
 				continue
 			}
