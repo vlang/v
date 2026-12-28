@@ -283,6 +283,9 @@ fn (mut h HStmt) prepare_read() ! {
 fn (h HStmt) read_cell(column int, mut buf []u8) !(string, bool) {
 	mut data := []u8{}
 	for {
+		// Mark unused bytes so the last NUL is the driver's terminator, even
+		// when a short UTF-8 chunk contains embedded NULs. buf is a byte slice.
+		unsafe { vmemset(buf.data, 1, buf.len) }
 		length := C.SQLLEN(0)
 		ret := C.SQLGetData(h.hstmt, C.SQLUSMALLINT(column), C.SQLSMALLINT(C.SQL_C_CHAR),
 			C.SQLPOINTER(buf.data), C.SQLLEN(buf.len), voidptr(&length))
@@ -297,7 +300,7 @@ fn (h HStmt) read_cell(column int, mut buf []u8) !(string, bool) {
 		// call, not the number of bytes copied. Drivers may stop before a rune.
 		more := ret == C.SQLRETURN(C.SQL_SUCCESS_WITH_INFO)
 			&& (length == C.SQLLEN(C.SQL_NO_TOTAL) || i64(length) >= buf.len)
-		n := if i64(length) < 0 || i64(length) >= buf.len { buf.index(0) } else { int(length) }
+		n := if i64(length) < 0 || i64(length) >= buf.len { buf.last_index(0) } else { int(length) }
 		if n < 0 {
 			return error('mssql: unterminated SQLGetData text buffer')
 		}

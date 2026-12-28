@@ -3,7 +3,7 @@ module mssql
 
 #include "@VEXEROOT/vlib/db/mssql/testdata/text_driver.h"
 
-fn C.test_cell(value &u8, width i32, unknown i32)
+fn C.test_cell(value &u8, length i32, width i32, unknown i32)
 fn C.test_parameter_type() i32
 
 fn test_unicode_parameter_type() ! {
@@ -17,7 +17,7 @@ fn test_unicode_parameter_type() ! {
 }
 
 fn read_test_cell(value string, width int, unknown bool) !Row {
-	C.test_cell(value.str, i32(width), i32(unknown))
+	C.test_cell(value.str, i32(value.len), i32(width), i32(unknown))
 	mut h := HStmt{}
 	h.prepare_read()!
 	rows := h.read_rows()!
@@ -42,9 +42,19 @@ fn test_max_columns_return_all_chunks() ! {
 	assert !empty.is_null(0)
 }
 
+fn test_embedded_nul_in_truncated_text() ! {
+	for text in ['a\x00' + 'b'.repeat(5000), 'a\x00' + '日本'.repeat(2000)] {
+		for unknown in [false, true] {
+			got := read_test_cell(text, 0, unknown)!.val(0)
+			assert got.len == text.len
+			assert got == text
+		}
+	}
+}
+
 fn test_get_data_null_does_not_use_buffer_contents() ! {
 	// The fixture represents SQL NULL by a null pointer.
-	C.test_cell(unsafe { nil }, 0, 0)
+	C.test_cell(unsafe { nil }, 0, 0, 0)
 	mut h := HStmt{}
 	h.prepare_read()!
 	rows := h.read_rows()!

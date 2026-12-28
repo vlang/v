@@ -14,9 +14,9 @@ static SQLLEN test_width, test_bound_len;
 static void *test_bound;
 static SQLLEN *test_indicator;
 
-static void test_cell(const unsigned char *value, int width, int unknown) {
+static void test_cell(const unsigned char *value, int length, int width, int unknown) {
     test_value = value;
-    test_remaining = value ? (SQLLEN)strlen((const char *)value) : SQL_NULL_DATA;
+    test_remaining = value ? (SQLLEN)length : SQL_NULL_DATA;
     test_fetched = 0;
     test_unknown = unknown;
     test_width = width;
