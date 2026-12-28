@@ -790,14 +790,6 @@ fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 	owner := g.opaque_operand(id, state) or { return none }
 	text := container_text(owner.type_name)
 	if !text.starts_with('[]') { return none }
-	element_name := text[2..]
-	// Elements of other types, such as structs or `T`, are opaque values that
-	// keep their type for field reads.
-	element := if element_name in snapshot_element_names {
-		g.scalar(node, element_name) or { return none }
-	} else {
-		Scalar.opaque
-	}
 	root := g.cache_root(id) or { return none }
 	key := g.read_key(owner, node)
 	if cached := g.snapshots[key] { return cached }
@@ -815,7 +807,25 @@ fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 			}
 		}
 	}
+	value := g.array_field_snapshot(node, owner.type_name, length)?
 	g.snapshot_root(root, state)
+	g.snapshots[key] = value
+	return value
+}
+
+// Only local paths can reuse a snapshot. Each evaluation of a temporary
+// record gets fresh elements, even if the literal fixes its field length.
+fn (mut g Generator) array_field_snapshot(node &flat.Node, type_name string, known_length string) ?Value {
+	text := container_text(type_name)
+	element_name := text[2..]
+	// Elements of other types, such as structs or `T`, are opaque values that
+	// keep their type for field reads.
+	element := if element_name in snapshot_element_names {
+		g.scalar(node, element_name) or { return none }
+	} else {
+		Scalar.opaque
+	}
+	mut length := known_length
 	g.uses_arrays = true
 	term := g.fresh_array(element)
 	if length == '' { length = g.fresh_length('${g.source_text(node)}.len') }
@@ -825,11 +835,83 @@ fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 		term:         term
 		length:       length
 		fixed_length: -1
-		type_name:    owner.type_name
+		type_name:    type_name
 	}
 	g.escaped_terms[term] = true
-	g.snapshots[key] = value
 	return value
+}
+
+// Inspect the syntax of a temporary after evaluating it. Never run a
+// receiver, an argument or an initializer again to learn its length.
+fn (g &Generator) temporary_array_field_length(id flat.NodeId, state State) ?string {
+	mut path := []string{}
+	mut current := id
+	for g.a.node(current).kind == .selector {
+		field := g.a.node(current)
+		if field.children_count != 1 { return none }
+		path << field.value
+		current = g.unwrap_value(g.a.child(field, 0))
+	}
+	owner := g.a.node(current)
+	if owner.kind == .call && owner.children_count > 0 {
+		callee_id := g.a.child(owner, 0)
+		callee := g.a.node(callee_id)
+		target := if callee.kind == .ident && callee.children_count == 0
+			&& callee.value !in state.bindings {
+			callee.value
+		} else {
+			g.method_targets[int(callee_id)] or { return none }
+		}
+		function := g.functions[target] or { return none }
+		if function.result_type != .record || function.body.len != 1 || function.return_mode != ''
+			|| target in g.override_groups || g.conditional_functions[target] {
+			return none
+		}
+		ret := g.a.node(function.body[0])
+		if ret.kind != .return_stmt || ret.children_count != 1 { return none }
+		current = g.unwrap_value(g.a.child(ret, 0))
+	}
+	for path.len > 0 {
+		literal := g.a.node(current)
+		if literal.kind != .struct_init || literal.op != .none { return none }
+		record := g.record_type(literal, literal.value_text())
+		if record == '' { return none }
+		children := g.a.children_of(literal)
+		names := g.initialized_fields(record, children)
+		index := names.index(path.last())
+		if index < 0 {
+			mut defaults := []ArrayFieldLength{}
+			g.collect_field_defaults(record, map[string]bool{}, '', 0, mut defaults)
+			key := path.reverse().join('.')
+			for field in defaults {
+				if field.name == key { return field.length }
+			}
+			return none
+		}
+		init := g.a.node(children[index])
+		if init.kind != .field_init || init.children_count != 1 { return none }
+		current = g.unwrap_value(g.a.child(init, 0))
+		path.pop()
+	}
+	// A list has a fixed number of slots even when its elements call code.
+	// A spread or a named source can have a different length on each call.
+	value := g.a.node(current)
+	if value.kind == .array_literal && !g.a.children_of(value).any(g.is_spread(it)) {
+		return '(_ bv${value.children_count} ${g.word_bits})'
+	}
+	if value.kind != .array_init || !value.typ_text().starts_with('[]') { return none }
+	for child in g.a.children_of(value) {
+		init := g.a.node(child)
+		if init.value == 'len' {
+			// A local can shadow a module constant in this expression.
+			if init.children_count != 1 || g.a.child_node(init, 0).kind != .int_literal {
+				return none
+			}
+			length := g.static_integer(g.a.child(init, 0), '', 0)?
+			return '(_ bv${length} ${g.word_bits})'
+		}
+	}
+	return g.zero_term(.integer)
 }
 
 const snapshot_element_names = ['u8', 'byte', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'int',

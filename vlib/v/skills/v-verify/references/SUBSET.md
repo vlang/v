@@ -1054,6 +1054,26 @@ fn main() {
 }
 ```
 
+The verifier checks that a temporary array field is nonempty before
+`first()` or `last()`. Here the returned list has two elements.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn page() Page {
+	return Page{ ids: [7, 8] }
+}
+
+fn main() {
+	_ = page().ids.first()
+	_ = page().ids.last()
+}
+```
+
 A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
 field still uses the built-in method, so guard the read with a length check.
 

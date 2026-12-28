@@ -1930,6 +1930,12 @@ The built-in `box.items.first()` and `box.items.last()` check that the
 field is nonempty. A guard such as `if box.items.len > 0` can prove this
 even when the length is unknown.
 
+The same check applies to temporary records, as in `page().ids.last()`.
+If `page` consists of `return Page{ids: [7, 8]}`, the verifier can use the
+list length. It also follows nested literals and known field defaults.
+For an unknown length, save the result in a local and guard the read.
+Calling `page()` again can return a different array.
+
 The declared field type determines which method runs. For example,
 a custom `first()` on `[]Draft` can handle an empty array. A field of
 type `[]Entry` still needs a nonempty check for its built-in `first()`.

@@ -3268,6 +3268,50 @@ fn custom() {
 	}
 }
 
+fn test_array_field_endpoints_on_temporary_records() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+	ids []int
+}
+struct Book {
+	page Page
+}
+fn page(n int) Page { return Page{ids: [n, 2]} }
+fn book() Book { return Book{page: Page{ids: [7]}} }
+fn checked() {
+	_ = page(3).ids.first()
+	_ = page(4).ids.last()
+	_ = book().page.ids.first()
+	_ = Page{ids: [1]}.ids.last()
+}
+fn empty() Page { return Page{} }
+fn blank() Book { return Book{page: Page{ids: []int{}}} }
+fn missing() { _ = empty().ids.first() }
+fn nested() { _ = blank().page.ids.last() }
+fn literal() { _ = Page{}.ids.last() }
+fn wrap(ids []int) Page { return Page{ids: ids} }
+fn unknown(ids []int) { _ = wrap(ids).ids.first() }
+fn divisor(i int) { _ = page(1 / i).ids.last() }'
+	for bits in [32, 64] {
+		program := generate_partial('temporary_records.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 9
+		// Looking up the returned literal must not evaluate its argument again.
+		assert program.obligations.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['divisor division divisor is nonzero', 'literal array is not empty',
+			'missing array is not empty', 'nested array is not empty', 'unknown array is not empty'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
