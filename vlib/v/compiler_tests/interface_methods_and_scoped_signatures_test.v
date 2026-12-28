@@ -60,42 +60,76 @@ pub fn exercise_inherited() int {
 }
 '
 
-fn compile_interface_visibility_case(name string, source string, run bool) !os.Result {
-	root := os.join_path(os.vtmp_dir(), 'interface_method_visibility_${name}_${os.getpid()}')
+fn write_interface_visibility_case(root string, source string) !string {
 	os.mkdir_all(os.join_path(root, 'holder'))!
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	os.write_file(os.join_path(root, 'holder', 'holder.v'), interface_visibility_module)!
 	file := os.join_path(root, 'main.v')
 	os.write_file(file, 'import holder\n' + source)!
-	mode := if run { 'run' } else { '-check' }
-	return cmdexec.run(@VEXE, ['-nocache', mode, file])
+	return file
 }
 
-fn test_interface_methods_ignore_private_concrete_short_name_collisions() {
-	result := compile_interface_visibility_case('collision', 'struct Downloader {}
+fn check_interface_visibility_case(name string, source string) !os.Result {
+	root := os.join_path(os.vtmp_dir(), 'interface_method_visibility_${name}_${os.getpid()}')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	file := write_interface_visibility_case(root, source)!
+	return cmdexec.run(@VEXE, ['-nocache', '-check', file])
+}
+
+const interface_collision_dir = os.join_path(os.vtmp_dir(), 'v_interface_collision_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(interface_collision_dir) or {}
+}
+
+// Build on first use so either collision test can also run on its own.
+fn run_interface_collision_case(name string) !os.Result {
+	exe := os.join_path(interface_collision_dir, 'collision' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(exe) {
+		file := write_interface_visibility_case(interface_collision_dir, "struct Downloader {}
 fn (d &Downloader) read() int { return 7 }
 fn (mut d Downloader) change() int { return 8 }
-fn main() {
+fn direct() {
  assert holder.exercise() == 11
  mut own := Downloader{}
  assert own.read() == 7
  assert own.change() == 8
-}', true)!
-	assert result.exit_code == 0, result.output
 }
 
-fn test_inherited_interface_methods_ignore_private_concrete_short_name_collisions() {
-	result := compile_interface_visibility_case('inherited_collision', 'struct InheritedDownloader {}
+struct InheritedDownloader {}
 fn (d &InheritedDownloader) read() int { return 7 }
 fn (mut d InheritedDownloader) change() int { return 8 }
-fn main() {
+fn inherited() {
  assert holder.exercise_inherited() == 11
  mut own := InheritedDownloader{}
  assert own.read() == 7
  assert own.change() == 8
-}', true)!
+}
+
+fn main() {
+ match arguments()[1] {
+  'direct' { direct() }
+  'inherited' { inherited() }
+  else { panic('unknown interface collision case') }
+ }
+}
+")!
+		build := cmdexec.run(@VEXE, ['-nocache', '-o', exe, file])
+		if build.exit_code != 0 {
+			return build
+		}
+	}
+	return cmdexec.run(exe, [name])
+}
+
+fn test_interface_methods_ignore_private_concrete_short_name_collisions() {
+	result := run_interface_collision_case('direct')!
+	assert result.exit_code == 0, result.output
+}
+
+fn test_inherited_interface_methods_ignore_private_concrete_short_name_collisions() {
+	result := run_interface_collision_case('inherited')!
 	assert result.exit_code == 0, result.output
 }
 
@@ -106,7 +140,7 @@ fn check_private_methods(name string, cases map[string]string) ! {
 	if flags.contains('-message-limit') || flags.contains('-Wfatal-errors') {
 		mut jobs := []thread !os.Result{}
 		for i, source in cases.values() {
-			jobs << spawn compile_interface_visibility_case('${name}_${i}', source + '\nfn main() {}', false)
+			jobs << spawn check_interface_visibility_case('${name}_${i}', source + '\nfn main() {}')
 		}
 		methods := cases.keys()
 		for i, result in jobs.wait()! {
@@ -116,7 +150,7 @@ fn check_private_methods(name string, cases map[string]string) ! {
 		return
 	}
 	source := cases.values().join('\n') + '\nfn main() {}'
-	result := compile_interface_visibility_case(name, source, false)!
+	result := check_interface_visibility_case(name, source)!
 	assert result.exit_code != 0, result.output
 	for method, _ in cases {
 		assert result.output.contains('method `${method}` is private'), result.output
@@ -133,10 +167,10 @@ fn test_concrete_private_methods_remain_private_through_values_and_pointers() {
 }
 
 fn test_private_interface_type_remains_private() {
-	result := compile_interface_visibility_case('private_interface', 'struct Reader {}
+	result := check_interface_visibility_case('private_interface', 'struct Reader {}
 fn (r Reader) read() int { return 1 }
 fn main() { println(holder.consume_hidden(Reader{})) }
-', false)!
+')!
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('cannot implement private interface'), result.output
 }
