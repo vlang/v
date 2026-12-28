@@ -13203,8 +13203,8 @@ fn callback_param_flow_key(callback_param_idx int, source_param_idx int) u32 {
 // parameter through a rebound `mut` alias no longer shows that store, and lowering a
 // `.map()` then frees a source whose element address the helper kept. Only functions in
 // `used_fns` are summarized when it is not empty: the queries come from calls in
-// reachable bodies. Initializers of constants, globals and struct fields are always
-// searched for `.map()` calls.
+// reachable bodies. Code outside functions, such as the top-level statements of a script and
+// the initializers of constants, globals and struct fields, is always searched for `.map()`.
 // Queries for other pairs and functions, such as generic specializations created
 // later, still walk the body.
 pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]bool) {
@@ -13218,6 +13218,7 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 			.file {
 				tc.cur_file = node.value
 				cur_mod = tc.file_modules[node.value] or { '' }
+				tc.prepare_array_map_callee_storage_sources(flat.NodeId(i), mut summary)
 			}
 			.module_decl {
 				cur_mod = node.value
@@ -13263,6 +13264,7 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 				}
 			}
 			.const_decl, .global_decl, .struct_decl {
+				// The parser can store one, such as an anonymous struct, outside its file node.
 				tc.prepare_array_map_callee_storage_sources(flat.NodeId(i), mut summary)
 			}
 			else {}
@@ -13274,16 +13276,20 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 }
 
 // prepare_array_map_callee_storage_sources records call_param_storage_source_params for
-// the callees in the arguments of the `.map()` calls of a function, or of an initializer in
-// a constant, global or struct declaration. Transform asks about them only while it lowers
-// such an argument, to learn whether a callee keeps the address of a mapped element.
-// Callees elsewhere in the declaration are left out: one summary can take exponential time
+// the callees in the arguments of the `.map()` calls below root, which is a function, a
+// declaration, or a file, whose functions are left out. Transform asks about them only while
+// it lowers such an argument, to learn whether a callee keeps the address of a mapped
+// element. Callees elsewhere below root are left out: one summary can take exponential time
 // in a group of functions that call each other.
-fn (mut tc TypeChecker) prepare_array_map_callee_storage_sources(decl_id flat.NodeId, mut summary CallbackParamFlows) {
-	mut stack := [decl_id]
+fn (mut tc TypeChecker) prepare_array_map_callee_storage_sources(root flat.NodeId, mut summary CallbackParamFlows) {
+	mut stack := [root]
 	mut mapper_stack := []flat.NodeId{}
 	for stack.len > 0 {
-		node := *(tc.checked_node(stack.pop()) or { continue })
+		id := stack.pop()
+		node := *(tc.checked_node(id) or { continue })
+		if node.kind == .fn_decl && id != root {
+			continue
+		}
 		if node.kind == .call && node.children_count > 0 {
 			callee := tc.a.child_node(&node, 0)
 			if callee.kind == .selector && callee.value == 'map' {
