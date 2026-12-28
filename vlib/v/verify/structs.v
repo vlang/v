@@ -794,11 +794,17 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 					array_lengths << ArrayFieldLength{ name: prefix + field_name, length: array.length }
 				}
 			} else if field.type_text.starts_with('[]') && array.typ == .opaque {
-				// A spread may lose its elements. Count only slots guaranteed by
-				// the literal, even if a sibling changes a spread operand.
-				source := g.a.node(g.unwrap_value(g.a.child(init, 0)))
+				source_id := g.unwrap_value(g.a.child(init, 0))
+				source := g.a.node(source_id)
 				if source.kind == .array_literal {
-					if length := g.literal_array_length_term(source, '') {
+					// Only read local headers when neither the list nor a sibling
+					// can change them. Otherwise keep the literal lower bound.
+					mut parts := []string{}
+					if !uncertain && !active && !runs_code && !g.can_change(source_id)
+						&& !g.local_spread_lengths(source, state, 0, mut parts) {
+						parts.clear()
+					}
+					if length := g.literal_array_length_term(source, '', parts) {
 						array_lengths << ArrayFieldLength{ name: prefix + field_name, length: length }
 					}
 				}
@@ -1015,22 +1021,49 @@ fn (g &Generator) plain_struct_array_default(field &flat.Node, module_name strin
 fn (mut g Generator) default_array_length(field &flat.Node, module_name string) ?string {
 	if field.children_count == 0 { return g.zero_term(.integer) }
 	if field.children_count != 1 { return none }
-	return g.literal_array_length_term(g.a.child_node(field, 0), module_name)
+	return g.literal_array_length_term(g.a.child_node(field, 0), module_name, [])
 }
 
-// An unknown spread can add any number of elements, including zero.
-// Keep every possible length at or above the minimum without adding in
-// machine arithmetic, which could wrap.
-fn (mut g Generator) literal_array_length_term(value &flat.Node, module_name string) ?string {
+// Collect every variable contribution or discard the entire sum. Ordinary
+// elements and literal sublists are counted by literal_array_length.
+fn (g &Generator) local_spread_lengths(value &flat.Node, state State, depth int, mut parts []string) bool {
+	if depth > 16 { return false }
+	for id in g.a.children_of(value) {
+		if !g.is_spread(id) { continue }
+		part := g.a.child_node(g.a.node(id), 0)
+		if part.kind == .array_literal {
+			if !g.local_spread_lengths(part, state, depth + 1, mut parts) { return false }
+			continue
+		}
+		if part.kind != .ident || part.children_count != 0 { return false }
+		binding := state.bindings[part.value] or { return false }
+		if binding.value.typ != .array || binding.value.length == '' { return false }
+		parts << binding.value.length
+	}
+	return true
+}
+
+fn (mut g Generator) literal_array_length_term(value &flat.Node, module_name string, parts []string) ?string {
 	minimum, exact := g.literal_array_length(value, module_name, 0)?
 	bound := '(_ bv${minimum} ${g.word_bits})'
 	if exact { return bound }
-	if minimum == 0 { return none }
-	// Report the bounded length in counterexamples.
+	if minimum == 0 && parts.len == 1 { return parts[0] }
+	// Report the bounded length even when the minimum is zero.
 	symbol := 'v${g.next_symbol}'
 	g.next_symbol++
 	g.definitions << '(declare-fun ${symbol} () ${g.sort(.integer)})'
-	length := g.define('(ite (bvslt ${symbol} ${bound}) ${bound} ${symbol})', .integer).term
+	mut length := g.define('(ite (bvslt ${symbol} ${bound}) ${bound} ${symbol})', .integer).term
+	if parts.len > 0 {
+		// The first overflowing sum of nonnegative lengths is negative.
+		// Check every step since another addition could wrap it back.
+		mut sum := bound
+		mut fits := []string{cap: parts.len}
+		for part in parts {
+			sum = g.define('(bvadd ${sum} ${part})', .integer).term
+			fits << '(bvsge ${sum} ${g.zero_term(.integer)})'
+		}
+		length = g.define('(ite (and ${fits.join(' ')}) ${sum} ${length})', .integer).term
+	}
 	g.inputs << Input{ name: '${g.source_text(value)}.len', symbol: length, type_name: 'int' }
 	return length
 }

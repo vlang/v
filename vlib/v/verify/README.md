@@ -157,6 +157,11 @@ array initializers with literal lengths such as `[]int{len: 6}`.
 If a spread has unknown length, the other elements still give a lower bound.
 For example, a field initialized with `[1, ...ids, 2]` has at least two
 elements. This also applies to local struct literals and field defaults.
+In local struct literals, spreads of local arrays and parameters preserve
+their lengths at the time of the copy. The verifier can add those lengths
+when the operands are stable and the sum fits in an `int`. An immutable
+record whose address stays local keeps the same array lengths after an
+`if` when both branches preserve them.
 Separate calls have independent snapshots.
 An override on another array element type or on an alias of the array
 leaves these checks in place.

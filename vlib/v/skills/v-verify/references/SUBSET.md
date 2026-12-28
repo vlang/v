@@ -1082,6 +1082,35 @@ fn main() {
 }
 ```
 
+A spread in a local struct literal copies the source array's length.
+A guard on the source can prove a read from the copy is safe. When the
+length fits in an `int`, the verifier also counts surrounding elements.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(ids []int) {
+	p := Page{ ids: [...ids] }
+	assert p.ids.len == ids.len
+	if ids.len > 0 {
+		_ = p.ids.first()
+	}
+	if ids.len < 100 {
+		q := Page{ ids: [7, ...ids, 8] }
+		assert q.ids.len == ids.len + 2
+	}
+}
+
+fn main() {
+	checked([]int{})
+	checked([9])
+}
+```
+
 A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
 field still uses the built-in method, so guard the read with a length check.
 
