@@ -913,10 +913,12 @@ Below, `box.entries.reverse()` uses the built-in copy and
 A local struct literal can keep a checked slice's length. In `copy_tail`,
 the field and its built-in copy both have length `entries.len - i`.
 
-Nested array fields keep separate lengths. Passing the immutable `book`
-by value to `inspect` preserves both lengths. When `Book` omits a page,
-its `ids` use the default declared in `Page`. Cloning a slice preserves
-the original field's length, so the final `last()` is safe.
+Copying a local struct by value keeps the known lengths of its array fields.
+Here `book.left` gets the length from `page`, and `right := saved.right`
+keeps the length of the other page. Passing the immutable `book` by value
+to `inspect` preserves both lengths. When `Book` omits a page, its `ids`
+use the default declared in `Page`. Cloning a slice preserves the original
+field's length, so the final `last()` is safe.
 
 ```v compile
 module main
@@ -935,8 +937,9 @@ fn inspect(book Book) {
 }
 
 fn main() {
+	page := Page{ ids: [1, 2] }
 	book := Book{
-		left:  Page{ ids: [1, 2] }
+		left:  page
 		right: Page{ ids: [3] }
 	}
 	inspect(book)
@@ -944,6 +947,10 @@ fn main() {
 	assert book.right.ids.len == 1
 	_ = book.left.ids[1]
 	_ = book.right.ids.last()
+
+	saved := book
+	right := saved.right
+	assert right.ids.len == 1
 
 	partial := Book{ left: Page{ ids: []int{} } }
 	assert partial.left.ids.len == 0

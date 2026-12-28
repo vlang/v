@@ -1869,6 +1869,12 @@ these lengths across calls that receive it by value. Passing its address
 can invalidate them. Shared elements can change even when the length stays
 the same.
 
+Copying a local struct by value preserves the known lengths of its array
+fields. For example, if `page.ids` has two elements, then after
+`book := Book{left: page}` and `saved := book.left`, the verifier can
+prove that `saved.ids.len == 2`. Replacing `page.ids` later leaves the
+lengths in `book` and `saved` unchanged.
+
 In `dst := Page{ids: src.ids}`, the verifier uses the current length of
 `src.ids` for `dst.ids`. A guard on `src.ids.len` can prove that
 `dst.ids.first()` is safe. Replacing `src.ids` later leaves the copied

@@ -299,6 +299,26 @@ fn (g &Generator) sub_record(owner Value, key string, record string) Value {
 	return Value{ typ: .record, record_name: record, fields: fields }
 }
 
+// A by-value record copy keeps the current array headers. For a nested
+// source such as book.left, only copy lengths below that field.
+fn (g &Generator) copy_record_array_lengths(id flat.NodeId, prefix string, state State, mut lengths []ArrayFieldLength) {
+	source := g.unwrap_value(id)
+	node := g.a.node(source)
+	if node.is_mut || node.kind !in [.ident, .selector] { return }
+	root := g.cache_root(source) or { return }
+	binding := state.bindings[root] or { return }
+	if binding.value.typ != .record || !g.has_current_array_lengths(root, binding) { return }
+	mut path := ''
+	if node.kind == .selector {
+		key := g.field_key(source) or { return }
+		path = key + '.'
+	}
+	for field in binding.array_lengths {
+		if path != '' && !field.name.starts_with(path) { continue }
+		lengths << ArrayFieldLength{ name: prefix + field.name[path.len..], length: field.length }
+	}
+}
+
 // store_zero_leaf stores the zero value, or the literal default, of a leaf.
 fn (mut g Generator) store_zero_leaf(mut fields map[string]string, leaf RecordLeaf) {
 	if leaf.field.typ == .text {
@@ -842,6 +862,9 @@ fn (mut g Generator) struct_literal_with_lengths(node &flat.Node, prefix string,
 		value = g.adopt_shape(init, value, field.typ, field.record_name, field.element_type,
 			field.fixed_length, '', state)!
 		g.set_field(init, mut fields, field_name, field, value)!
+		if field.typ == .record && source.kind != .struct_init && !uncertain_lengths && !runs_code {
+			g.copy_record_array_lengths(value_id, prefix + field_name + '.', state, mut array_lengths)
+		}
 		initialized[field_name] = true
 		values << value
 	}
