@@ -1,6 +1,7 @@
 ## Description
 
 `image.decoders.png` decodes PNG images.
+Indexed images can have a palette with just one color.
 
 - `decode(data)` returns the image as a `common.Image`.
 - `decode_animation(data)` returns all frames as a `common.Animation` for

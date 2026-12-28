@@ -282,6 +282,17 @@ fn expect_fail(name string, data []u8) ! {
 	return error('${name}: expected decode to fail, but it succeeded (${got.width}x${got.height})')
 }
 
+fn test_single_entry_palette() ! {
+	mut data := png_sig()
+	data << make_chunk('IHDR', ihdr_payload(1, 1, 1, 3, 0))
+	data << make_chunk('PLTE', [u8(255), 0, 0])
+	// A zlib stream containing filter byte 0 and palette index 0.
+	data << make_chunk('IDAT', [u8(0x78), 0x9c, 0x63, 0x60, 0, 0, 0, 2, 0, 1])
+	data << make_chunk('IEND', []u8{})
+	img := decode(data)!
+	assert img.rgba == [u8(255), 0, 0, 255]
+}
+
 fn test_malformed_bad_signature() ! {
 	expect_fail('bad_signature', [u8(0), 0, 0, 0, 0, 0, 0, 0])!
 }
