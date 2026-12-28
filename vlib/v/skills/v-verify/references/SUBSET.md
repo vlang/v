@@ -993,6 +993,32 @@ fn main() {
 }
 ```
 
+A short-circuit guard can protect a write through a copy. Assigning a
+scalar literal to an element preserves both array lengths.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn update(mut src Page) {
+	mut dst := src
+	if src.ids.len > 0 && src.ids[0] == 1 {
+		dst.ids[0] = 9
+		assert src.ids.len == dst.ids.len
+		_ = src.ids[0]
+	}
+}
+
+fn main() {
+	mut page := Page{ ids: [1, 2] }
+	update(mut page)
+}
+```
+
 An omitted dynamic array field starts empty unless the declaration sets
 a default. The verifier distinguishes length from capacity. An explicit
 empty array replaces a nonempty default. A spread of a two-element

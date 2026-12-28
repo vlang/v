@@ -1880,6 +1880,13 @@ entry. For example, after `saved := src`, a guard on `src.ids.len > 0`
 can prove that `saved.ids.last()` is safe. The guard can also precede
 the copy if nothing changes the source in between.
 
+After `mut dst := src`, a guard such as `src.ids.len > 0 && src.ids[0] == 1`
+can protect a write to `dst.ids[0]`. Assigning a scalar literal or local
+variable to an element preserves the lengths of both arrays. The verifier
+discards earlier element values because the two arrays can share storage.
+A call in the index or assigned expression can replace an array, so its
+length may need a new guard.
+
 In `dst := Page{ids: src.ids}`, the verifier uses the current length of
 `src.ids` for `dst.ids`. A guard on `src.ids.len` can prove that
 `dst.ids.first()` is safe. Replacing `src.ids` later leaves the copied

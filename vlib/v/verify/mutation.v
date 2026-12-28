@@ -442,6 +442,37 @@ fn (g &Generator) assigns_map_element(node &flat.Node, state State) bool {
 	return binding.value.typ == .dictionary
 }
 
+// A plain scalar store can change shared elements without resizing any
+// array. Calls in the index or value could replace a field instead.
+fn (g &Generator) plain_array_field_store(lhs &flat.Node, rhs &flat.Node, state State) bool {
+	if g.unsafe_depth > 0 || g.shares_locals || rhs.children_count != 0
+		|| g.array_field_scalar_type(lhs, state) == none {
+		return false
+	}
+	if rhs.kind == .ident {
+		local := state.bindings[rhs.value] or { return false }
+		return local.value.typ.is_scalar()
+	}
+	return rhs.kind in [.int_literal, .float_literal, .bool_literal, .char_literal]
+}
+
+// Keep the refreshed bindings from unmodeled_write. Only carry their
+// lengths into the epoch that translate_statement starts after the store.
+fn (g &Generator) keep_lengths_after_store(before int, start OrderMark, mut state State) {
+	for name, old in start.bindings {
+		if !old.is_mut || old.array_lengths.len == 0 || old.array_epoch != before
+			|| g.escaped[name] || g.escaped_headers[name] {
+			continue
+		}
+		current := state.bindings[name] or { continue }
+		state.bindings[name] = Binding{
+			...current
+			array_lengths: old.array_lengths
+			array_epoch:   g.memory_epoch + 1
+		}
+	}
+}
+
 fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 	if node.children_count != 2 || node.value != '' {
 		return g.failure(node, 'unsupported indexed assignment')
@@ -478,13 +509,18 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 						length: g.unmodeled_length(lhs, unmodeled, state)!
 					}
 				}
-				mut index := g.checked_index(lhs, snapshot, mut state)!
 				rhs_id := g.a.child(node, 1)
+				epoch := g.memory_epoch
+				plain := g.plain_array_field_store(lhs, g.a.node(rhs_id), state)
+				mut index := g.checked_index(lhs, snapshot, mut state)!
 				active := g.can_change(rhs_id)
 				mark := g.order_mark(active, state)
 				indexed := state.path
 				if split { state.path = before }
 				g.unmodeled_write(node, mut state)!
+				if plain && g.memory_epoch == epoch + 1 {
+					g.keep_lengths_after_store(epoch, start, mut state)
+				}
 				if split { state.path = g.path_and(indexed, state.path) }
 				effects := g.order_effects(mark, g.written_value)
 				if active && g.reads_changed(g.a.child(lhs, 1), effects, state) {
