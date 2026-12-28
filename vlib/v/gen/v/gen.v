@@ -1756,13 +1756,27 @@ fn (mut g Gen) call_expr(id flat.NodeId) {
 		g.write(')')
 		return
 	}
+	mark := g.output_mark()
+	mut named_mark := mark
+	mut has_named_args := false
 	for i, aid in args {
+		if !has_named_args && g.a.node(aid).kind == .field_init {
+			has_named_args = true
+			named_mark = g.output_mark()
+		}
 		g.call_arg(aid)
 		if i < args.len - 1 {
 			g.write(', ')
 		}
 	}
 	g.write(')')
+	// As in `write_inline_body`, the printed line decides: the map in `f(widths: {0: 1})` is
+	// printed on several lines, and the next run would then expand the named arguments.
+	if has_named_args && !g.printed_on_one_line(named_mark) {
+		g.rollback_to(mark)
+		g.expanded_call_args(id, args)
+		g.write(')')
+	}
 }
 
 fn (mut g Gen) regular_call_args(args []flat.NodeId) {

@@ -2038,6 +2038,28 @@ fn test_formatter_writes_embed_defaults_without_an_empty_type_column() {
 	assert vfmt('embed_default_twice', formatted) == formatted
 }
 
+// A map literal is always printed on several lines, so a named argument holding one must move the
+// named arguments onto their own lines in the same run, not in the next one.
+fn test_formatter_expands_named_args_with_map_literals_in_one_run() {
+	fixture_dir := os.join_path(@VEXEROOT, 'vlib/v/fmt/tests')
+	input := os.read_file(os.join_path(fixture_dir, 'fn_trailing_arg_map_literal_input.vv')) or {
+		panic(err)
+	}
+	expected := os.read_file(os.join_path(fixture_dir, 'fn_trailing_arg_map_literal_expected.vv')) or {
+		panic(err)
+	}
+	assert vfmt('named_arg_map_literal', input) == expected
+	assert vfmt('named_arg_map_literal_expected', expected) == expected
+	// Other values printed on several lines expand the call too, one-line values do not.
+	for value in ['match n { 1 { 2 } else { 3 } }', '[{0: 1}]', 'n or { a() b() }'] {
+		out := vfmt('named_arg_multiline', 'fn main() {\n\trender(1, value: ${value})\n}\n')
+		assert out.contains('render(1,\n\t\tvalue: '), out
+		assert vfmt('named_arg_multiline_twice', out) == out
+	}
+	inline := 'fn main() {\n\trender(1, value: \$if linux { 1 } \$else { 2 })\n}\n'
+	assert vfmt('named_arg_inline', inline) == inline
+}
+
 // An imported embed is stored as an embed, not as a field without a type, and must keep its
 // default too.
 fn test_formatter_keeps_imported_embed_defaults() {

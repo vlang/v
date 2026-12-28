@@ -1,0 +1,15 @@
+@[params]
+struct Options {
+	headers bool
+	widths  map[int]int
+}
+
+fn render(n int, opts Options) {}
+
+fn main() {
+	render(1, headers: false, widths: {0: 1, 1: 2, 2: 2})
+	render(1, widths: {10: 1, 1: 2})
+	render(1, headers: true, widths: {})
+	render({0: 1}.len, headers: true)
+	render(1, widths: widths_from({0: 1}))
+}
