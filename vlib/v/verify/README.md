@@ -150,6 +150,9 @@ can still change shared data. Built-in `first()` and
 `last()` on an array field check that its current length is positive.
 Passing a scalar result by value, as in `println(page.ids.first())`,
 preserves the known length for later reads, including on nested fields.
+The nonempty check also covers temporary records such as `page().ids.last()`.
+A single return of a struct literal can supply the length from a list or a
+field default. Separate calls have independent snapshots.
 An override on another array element type or on an alias of the array
 leaves these checks in place.
 For dynamic array fields, including nested fields, built-in copies use
