@@ -42,7 +42,10 @@ fn run_selfhost_regression_case(group string, source string, name string) string
 	return run.output.trim_space()
 }
 
-const branch_argument_program = 'import os
+const branch_argument_program = 'module main
+
+import os
+import shapes
 import strconv
 
 enum Op {
@@ -99,6 +102,30 @@ fn module_call() {
 	println(base_dir("/tmp/c") == os.abs_path("/tmp/c"))
 }
 
+fn pick_width(n int) !int {
+	if n < 0 {
+		return error("neg")
+	}
+	return n
+}
+
+fn build(n int) shapes.Box {
+	return shapes.Box.make(pick_width(n) or {
+		if n == -1 {
+			7
+		} else {
+			9
+		}
+	})
+}
+
+fn static_assoc_call() {
+	b := build(3)
+	println("\${b.w}-\${b.h}")
+	c := build(-1)
+	println("\${c.w}-\${c.h}")
+}
+
 fn imported_module_call() {
 	x := 3.141516
 	println(unsafe { strconv.v_sprintf("aaa %G", x) })
@@ -109,14 +136,42 @@ fn main() {
 	match arguments()[1] {
 		"enum_in_generic" { enum_in_generic() }
 		"module_call" { module_call() }
+		"static_assoc_call" { static_assoc_call() }
 		"imported_module_call" { imported_module_call() }
 		else { panic("unknown branch argument case") }
 	}
 }
 '
 
+fn write_branch_argument_module(root string) {
+	os.mkdir_all(os.join_path(root, 'shapes')) or { panic(err) }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'selfhost_regression_static_assoc' }\n") or {
+		panic(err)
+	}
+	os.write_file(os.join_path(root, 'shapes/shapes.v'), 'module shapes
+
+pub struct Box {
+pub:
+	w int
+	h int
+}
+
+pub fn Box.make(w int) Box {
+	return Box{
+		w: w
+		h: w * 2
+	}
+}
+') or { panic(err) }
+}
+
 fn run_branch_argument_case(name string) string {
-	return run_selfhost_regression_case('branch_argument', branch_argument_program, name)
+	group := os.join_path('v_selfhost_regression_static_assoc', 'main')
+	bin := selfhost_regression_bin(group)
+	if !os.is_file(bin) {
+		write_branch_argument_module(os.dir(bin))
+	}
+	return run_selfhost_regression_case(group, branch_argument_program, name)
 }
 
 // A value `if`/`match` call argument is materialized into a value temp, and the call is rebuilt
@@ -562,62 +617,8 @@ fn test_for_in_over_map_reference_binds_value() {
 // method and a value-branch argument makes the ordering guards snapshot the type name as a
 // receiver (`void __order_snapshot_0 = shapes__Box;`).
 fn test_module_qualified_static_assoc_call_with_branch_argument() {
-	root := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_static_assoc')
-	os.mkdir_all(os.join_path(root, 'shapes')) or { panic(err) }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'selfhost_regression_static_assoc' }\n") or {
-		panic(err)
-	}
-	os.write_file(os.join_path(root, 'shapes/shapes.v'), 'module shapes
-
-pub struct Box {
-pub:
-	w int
-	h int
-}
-
-pub fn Box.make(w int) Box {
-	return Box{
-		w: w
-		h: w * 2
-	}
-}
-') or { panic(err) }
-	main_path := os.join_path(root, 'main.v')
-	os.write_file(main_path, 'module main
-
-import shapes
-
-fn pick(n int) !int {
-	if n < 0 {
-		return error("neg")
-	}
-	return n
-}
-
-fn build(n int) shapes.Box {
-	return shapes.Box.make(pick(n) or {
-		if n == -1 {
-			7
-		} else {
-			9
-		}
-	})
-}
-
-fn main() {
-	b := build(3)
-	println("\${b.w}-\${b.h}")
-	c := build(-1)
-	println("\${c.w}-\${c.h}")
-}
-') or { panic(err) }
-	bin := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_static_assoc_bin')
-	compile := compile_selfhost_regression(main_path, bin)
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space().split_into_lines() == ['3-6', '7-14']
+	out := run_branch_argument_case('static_assoc_call')
+	assert out.split_into_lines() == ['3-6', '7-14']
 }
 
 // `strings.new_builder(if cond { a } else { b })` — the shape `strconv.format_es_old` uses — is a
