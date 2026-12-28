@@ -980,8 +980,9 @@ mut:
 	value &Item
 }
 
-fn store(mut target PointerBox, value &Item) {
+fn store(mut target PointerBox, value &Item) string {
 	target.value = value
+	return value.text
 }
 
 fn main() {
@@ -989,8 +990,7 @@ fn main() {
 	mut box := PointerBox{
 		value: unsafe { nil }
 	}
-	store(mut box, &item)
-	_ = [item].map(it.text)
+	_ = [item].map(store(mut box, &it))
 	_ = box
 }
 ') or { panic(err) }
@@ -1020,4 +1020,96 @@ fn main() {
 	tc.prepare_callback_param_flows(map[string]bool{})
 	a.nodes[store_write] = flat.Node{}
 	assert tc.call_param_storage_source_params(store_call, 0) == [1]
+}
+
+fn test_prepared_param_storage_sources_cover_only_array_map_arguments() {
+	path := os.join_path(os.vtmp_dir(), 'v_prepared_param_storage_scope_${os.getpid()}.v')
+	os.write_file(path, 'module main
+
+struct Item {
+	text string
+}
+
+struct Box {
+mut:
+	value &Item
+}
+
+fn keep_in_arg(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_literal(mut target Box, value Item) string {
+	target.value = &value
+	return value.text
+}
+
+fn keep_in_nested(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_chained(mut target Box, value &Item) string {
+	target.value = value
+	return value.text
+}
+
+fn keep_in_receiver(mut target Box, value &Item) []Item {
+	target.value = value
+	return [*value]
+}
+
+fn keep_in_filter(mut target Box, value &Item) bool {
+	target.value = value
+	return true
+}
+
+fn keep_before(mut target Box, value &Item) {
+	target.value = value
+}
+
+fn keep_after(mut target Box, value &Item) {
+	target.value = value
+}
+
+fn main() {
+	item := Item{}
+	mut box := Box{
+		value: unsafe { nil }
+	}
+	keep_before(mut box, &item)
+	_ = [item].map(keep_in_arg(mut box, &it))
+	_ = [item].map(fn [mut box] (x Item) string {
+		return keep_in_literal(mut box, x)
+	})
+	_ = [[item]].map(it.map(keep_in_nested(mut box, &it)))
+	_ = [item].map(keep_in_chained(mut box, &it)).map(it.len)
+	_ = keep_in_receiver(mut box, &item).map(it.text)
+	_ = [item].filter(keep_in_filter(mut box, &it))
+	keep_after(mut box, &item)
+}
+') or { panic(err) }
+	defer {
+		os.rm(path) or {}
+	}
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := TypeChecker.new(a)
+	tc.collect(a)
+	_ = tc.check_semantics_opt(false)
+	assert tc.errors.len == 0, tc.errors.str()
+	tc.prepare_callback_param_flows(map[string]bool{})
+	// Only the `.map()` arguments are lowered with these summaries, and computing one for
+	// every other callee made builds with large recursive call graphs never finish.
+	mut recorded := []string{}
+	for i, node in a.nodes {
+		if node.kind == .fn_decl && i in tc.callback_param_flows.storage_sources {
+			recorded << node.value
+			assert tc.callback_param_flows.storage_sources[i][0] == [1], node.value
+		}
+	}
+	recorded.sort()
+	assert recorded == ['keep_in_arg', 'keep_in_chained', 'keep_in_literal', 'keep_in_nested']
 }
