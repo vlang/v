@@ -13,6 +13,13 @@
 * Failed connection attempts release their ODBC handles before returning an error.
 * For non-MSSQL ODBC sources, pass a DSN or raw ODBC string directly.
 
+## Text parameters and results
+
+Text parameters use the Unicode SQL type `SQL_WVARCHAR`. For UTF-8 text, configure the ODBC
+driver to use UTF-8 as its client encoding and choose a column that can store those characters.
+Results are read in chunks, including `VARCHAR(MAX)` and `NVARCHAR(MAX)` values. Use
+`row.is_null(index)` to distinguish SQL NULL from an empty string.
+
 ## Dependencies
 * ODBC driver manager development headers/libraries (`sql.h`, `sqlext.h`).
   * Linux:
