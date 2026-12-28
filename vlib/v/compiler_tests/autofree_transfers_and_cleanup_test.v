@@ -119,11 +119,14 @@ fn run_autofree_transfer_case(name string, modes [][]string) ![]os.Result {
 	source := os.join_path(autofree_transfer_root, 'main.v')
 	if !os.is_file(source) {
 		os.mkdir_all(autofree_transfer_root)!
-		os.write_file(source, autofree_array_pop_source + autofree_outer_scope_string_copy_source + '
+		cases := autofree_array_pop_source + autofree_outer_scope_string_copy_source +
+			autofree_owned_aggregate_source
+		os.write_file(source, cases + '
 fn main() {
 	match arguments()[1] {
 		"pop" { check_array_pop() }
 		"copies" { check_outer_copies() }
+		"aggregates" { check_owned_aggregates() }
 		else { panic("unknown transfer case") }
 	}
 }
@@ -889,7 +892,7 @@ fn borrowed_pointer(n int) {
  }
  assert a.text == 'pp'
 }
-fn main() {
+fn check_owned_aggregates() {
  eprintln('BEGIN directnested')
  direct_nested_alias(2)
  eprintln('END directnested')
@@ -918,13 +921,8 @@ fn main() {
 "
 
 fn test_autofree_drops_owned_aggregate_storage_and_retains_aliases() {
-	root := os.join_path(os.vtmp_dir(), 'autofree_owned_aggregates_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_owned_aggregate_source)!
 	modes := [['-no-parallel'], []string{}]
-	for i, out in run_autofree_modes(root, source, modes, ['-d', 'trace_free']) {
+	for i, out in run_autofree_transfer_case('aggregates', modes)! {
 		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
