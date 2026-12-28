@@ -559,14 +559,18 @@ fn compile(name string, command string, modules map[string]string, main_source s
 	defer {
 		os.rmdir_all(dir) or {}
 	}
+	write_noreturn_project(dir, name, modules, main_source)
+	res := os.exec([vexe, '${command}', dir])
+	return res.exit_code, res.output
+}
+
+fn write_noreturn_project(dir string, name string, modules map[string]string, main_source string) {
 	for mod, source in modules {
 		os.mkdir_all(os.join_path(dir, mod)) or { panic(err) }
 		os.write_file(os.join_path(dir, mod, '${mod}.v'), source) or { panic(err) }
 	}
 	os.write_file(os.join_path(dir, 'v.mod'), "Module{ name: '${name}' }\n") or { panic(err) }
 	os.write_file(os.join_path(dir, 'main.v'), main_source) or { panic(err) }
-	res := os.exec([vexe, '${command}', dir])
-	return res.exit_code, res.output
 }
 
 const logger_source = "module logger
@@ -595,33 +599,53 @@ pub fn in_or_block() Logger {
 }
 "
 
-fn test_module_fn_named_like_a_noreturn_builtin_returns_normally() {
-	code, output := build('panic_fn', {
+const runner_source = "module runner
+
+pub fn exit() int {
+	return 4
+}
+
+pub fn same_module() int {
+	return exit()
+}
+
+fn may() !int {
+	return error('no')
+}
+
+pub fn in_or_block() int {
+	return may() or { exit() }
+}
+"
+
+const noreturn_runtime_dir = os.join_path(os.vtmp_dir(), 'v_noreturn_runtime_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir(noreturn_runtime_dir) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(noreturn_runtime_dir) or {}
+}
+
+// Share the successful build while running each name collision in its own process.
+fn run_noreturn_case(name string) (int, string) {
+	output := os.join_path(noreturn_runtime_dir, 'program' + $if windows { '.exe' } $else { '' })
+	if os.is_file(output) {
+		res := os.exec([output, name])
+		return res.exit_code, res.output
+	}
+	write_noreturn_project(noreturn_runtime_dir, 'runtime_cases', {
 		'logger': logger_source
-	}, 'module main
-
-import logger
-
-fn main() {
-	println(logger.panic().level)
-	println(logger.same_module().level)
-	println(logger.in_or_block().level)
-}
-')
-	assert code == 0, output
-	assert output.trim_space().split_into_lines() == ['5', '5', '5'], output
-}
-
-fn test_noreturn_attrib_does_not_leak_to_same_named_functions() {
-	code, output := build('leak', {
-		'a': 'module a
+		'runner': runner_source
+		'a':      'module a
 
 @[noreturn]
 pub fn fail() {
 	exit(3)
 }
 '
-		'b': 'module b
+		'b':      'module b
 
 pub fn fail() int {
 	return 1
@@ -631,18 +655,53 @@ pub fn fail() int {
 
 import a
 import b
+import logger
+import runner
 
 fn fail() int {
 	return 2
 }
 
-fn main() {
+fn check_panic() {
+	println(logger.panic().level)
+	println(logger.same_module().level)
+	println(logger.in_or_block().level)
+}
+
+fn check_leak() {
 	println(b.fail() + fail())
 	if b.fail() > 1 {
 		a.fail()
 	}
 }
+
+fn check_exit() {
+	println(runner.exit())
+	println(runner.same_module())
+	println(runner.in_or_block())
+}
+
+fn main() {
+	match arguments()[1] {
+		"panic_fn" { check_panic() }
+		"leak" { check_leak() }
+		"exit_fn" { check_exit() }
+		else { panic("unknown noreturn case") }
+	}
+}
 ')
+	res := os.exec([vexe, '-o', output, 'run', noreturn_runtime_dir, name])
+	return res.exit_code, res.output
+}
+
+fn test_module_fn_named_like_a_noreturn_builtin_returns_normally() {
+	code, output := run_noreturn_case('panic_fn')
+	assert code == 0, output
+	assert output.trim_space().split_into_lines() == ['5', '5', '5'], output
+}
+
+fn test_noreturn_attrib_does_not_leak_to_same_named_functions() {
+	code, output := run_noreturn_case('leak')
 	assert code == 0, output
 	assert output.trim_space() == '3', output
 }
@@ -674,35 +733,7 @@ fn main() {
 }
 
 fn test_module_fn_named_exit_returns_normally() {
-	code, output := build('exit_fn', {
-		'runner': "module runner
-
-pub fn exit() int {
-	return 4
-}
-
-pub fn same_module() int {
-	return exit()
-}
-
-fn may() !int {
-	return error('no')
-}
-
-pub fn in_or_block() int {
-	return may() or { exit() }
-}
-"
-	}, 'module main
-
-import runner
-
-fn main() {
-	println(runner.exit())
-	println(runner.same_module())
-	println(runner.in_or_block())
-}
-')
+	code, output := run_noreturn_case('exit_fn')
 	assert code == 0, output
 	assert output.trim_space().split_into_lines() == ['4', '4', '4'], output
 }
