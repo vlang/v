@@ -1,10 +1,10 @@
 module datatypes
 
 // GapBuffer is a mutable text buffer stored as a contiguous byte array with a
-// movable gap at the cursor position. Insertions and deletions at the cursor
-// take amortized O(1) time (apart from occasional buffer growth), while moving
-// the cursor takes O(distance moved). Positions are byte offsets matching V
-// string indexing.
+// movable gap at the cursor position. Inserting k bytes takes amortized O(k)
+// time (O(1) per byte). Deleting bytes at the cursor takes O(1) time, while
+// moving the cursor takes O(distance moved). Positions are byte offsets
+// matching V string indexing.
 pub struct GapBuffer {
 mut:
 	buf  []u8

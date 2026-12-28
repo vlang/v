@@ -201,9 +201,10 @@ the cursor position. `move_cursor(pos)` moves the cursor and errors when `pos`
 is outside `[0, len()]`. `insert(text)` inserts at the cursor and advances it;
 `delete(count)` removes bytes after the cursor, while `backspace(count)` removes
 bytes before it and moves the cursor left; both error when the range is out of
-bounds. `to_string()` returns the contents as a contiguous string. Edits at the
-cursor take amortized O(1) time (apart from occasional buffer growth), cursor
-moves take O(distance moved), and converting to a string takes O(n).
+bounds. `to_string()` returns the contents as a contiguous string. Inserting
+k bytes takes amortized O(k) time (O(1) per byte). `delete` and `backspace`
+take O(1) time, cursor moves take O(distance moved), and converting to a
+string takes O(n).
 
 ## Ordered B-trees
 
