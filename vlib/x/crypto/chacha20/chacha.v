@@ -173,7 +173,8 @@ pub fn (mut c Cipher) encrypt(mut dst []u8, src []u8) ! {
 }
 
 // wipe overwrites the key, the nonce and the buffered key stream with zeros. Afterward `encrypt`
-// returns an error and `xor_key_stream` panics, until `rekey` sets a new key.
+// returns an error and `xor_key_stream` panics for any message that is not empty, until `rekey`
+// sets a new key.
 // Every copy of a Cipher value has its own key and buffer: wipe each copy.
 // It does not reach what the compiler keeps on the stack.
 pub fn (mut c Cipher) wipe() {
