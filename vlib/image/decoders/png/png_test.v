@@ -11,6 +11,7 @@
 module png
 
 import os
+import encoding.binary
 import hash.crc32
 
 fn golden_path(name string, ext string) string {
@@ -221,6 +222,21 @@ fn test_apng_gamma_over() ! { check_animation('apng_gamma_over_rgba_8')! }
 fn test_cc_gamma_gray() ! { check_color_corrected('real_gamma_1_0_gray_8')! }
 
 fn test_cc_gamma_rgb() ! { check_color_corrected('real_gamma_2_2_rgb_8')! }
+
+fn test_chrm_primary_on_boundary() ! {
+	mut data := read_golden('real_wide_gamut_rgb_8_cc', 'png')!
+	tag := data.bytestr().index('cHRM') or { return error('missing cHRM') }
+	mut coords := data[tag + 4..tag + 36].clone()
+	// A red primary with z = 0 is valid.
+	binary.big_endian_put_u32(mut coords[8..], 73470)
+	binary.big_endian_put_u32(mut coords[12..], 26530)
+	copy(mut data[tag - 4..tag + 40], make_chunk('cHRM', coords))
+	decode(data)!
+	decode_color_corrected(data, 2.2)!
+	binary.big_endian_put_u32(mut coords[12..], 26531)
+	copy(mut data[tag - 4..tag + 40], make_chunk('cHRM', coords))
+	expect_fail('negative z', data)!
+}
 
 fn test_cc_wide_gamut() ! { check_color_corrected('real_wide_gamut_rgb_8')! }
 

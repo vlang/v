@@ -7,6 +7,7 @@
   animated PNGs.
 - `decode_color_corrected(data, target_gamma)` applies gamma correction for a
   target display gamma.
+  Chromaticity coordinates in `cHRM` may sum to exactly 1 (zero z component).
 
 ```v
 import image.decoders.png

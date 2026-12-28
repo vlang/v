@@ -628,8 +628,8 @@ fn (mut d PngDecoder) parse_chrm(data []u8) ! {
 		if y <= 0.0 {
 			return error('cHRM y coordinate must be positive')
 		}
-		if x + y >= 1.0 {
-			return error('cHRM x + y must be less than 1')
+		if x + y > 1.0 {
+			return error('cHRM x + y must not exceed 1')
 		}
 		i += 2
 	}
