@@ -276,3 +276,30 @@ fn test_duckdb_orm_low_level_connection() {
 		assert name == 'Carol'
 	}
 }
+
+fn test_duckdb_serial_restarts_after_drop() {
+	mut db := new_duckdb_orm_db()
+	defer { db.close() or { panic(err) } }
+	person := DuckdbPerson{ name: 'Alice' }
+	for _ in 0 .. 2 {
+		sql db {
+			create table DuckdbPerson
+		}!
+		sql db {
+			insert person into DuckdbPerson
+		}!
+		assert db.last_id() == 1
+		sql db {
+			drop table DuckdbPerson
+		}!
+	}
+}
+
+fn test_duckdb_drop_preserves_unrelated_sequence() {
+	mut db := new_duckdb_orm_db()
+	defer { db.close() or { panic(err) } }
+	db.exec('CREATE SEQUENCE seq_notes')!
+	db.exec('CREATE TABLE notes (body TEXT)')!
+	db.drop(orm.new_table('notes', []))!
+	assert db.q_int("SELECT nextval('seq_notes')")! == 1
+}

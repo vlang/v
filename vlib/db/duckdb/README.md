@@ -119,7 +119,10 @@ this driver:
 1. creates a sequence named `seq_<table_name>` (`IF NOT EXISTS`), and
 2. injects `DEFAULT nextval('seq_<table_name>')` into that column's DDL.
 
-`last_id()` then returns `currval()` of the sequence used by the most recent
+Dropping the table through the ORM also drops its serial sequence, so IDs restart at 1
+when the table is recreated.
+
+`last_id()` returns `currval()` of the sequence used by the most recent
 insert on the connection. Consequences:
 
 - it only works for tables created by this driver with a serial primary key;
