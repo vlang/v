@@ -65,7 +65,8 @@ fn dial_connection(config Config) !&net.TcpConn {
 			}
 			mut code := i32(0)
 			mut length := u32(sizeof(code))
-			if ready <= 0 || C.getsockopt(socket.handle, C.SOL_SOCKET, C.SO_ERROR, &code, &length) != 0 || code != 0 {
+			// voidptr: Windows declares the option value as `char *`, which clang 23 enforces.
+			if ready <= 0 || C.getsockopt(socket.handle, C.SOL_SOCKET, C.SO_ERROR, voidptr(&code), &length) != 0 || code != 0 {
 				conn.close() or {}
 				last_error = if ready == 0 {
 					'connect timeout'
