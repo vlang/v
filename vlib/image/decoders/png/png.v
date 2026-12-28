@@ -565,8 +565,8 @@ fn (mut d PngDecoder) parse_ihdr(data []u8) ! {
 }
 
 fn (mut d PngDecoder) parse_plte(data []u8) ! {
-	if d.color_type != color_palette {
-		return error('PLTE chunk is only valid for palette color type')
+	if d.color_type in [color_gray, color_gray_alpha] {
+		return error('PLTE chunk is not valid for grayscale images')
 	}
 	if data.len % 3 != 0 {
 		return error('PLTE chunk length must be a multiple of 3')
@@ -574,7 +574,9 @@ fn (mut d PngDecoder) parse_plte(data []u8) ! {
 	if data.len < 3 || data.len > 768 {
 		return error('PLTE chunk has invalid size: ${data.len}')
 	}
-	d.palette = data.clone()
+	if d.color_type == color_palette {
+		d.palette = data.clone()
+	}
 }
 
 fn (mut d PngDecoder) parse_trns(data []u8) ! {

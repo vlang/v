@@ -282,6 +282,20 @@ fn expect_fail(name string, data []u8) ! {
 	return error('${name}: expected decode to fail, but it succeeded (${got.width}x${got.height})')
 }
 
+fn test_suggested_palette() ! {
+	for name in ['test_rgb_8', 'test_rgba_8', 'test_gray_8', 'test_gray_alpha_8'] {
+		mut data := read_golden(name, 'png')!
+		// Insert a suggested palette immediately after the signature and IHDR.
+		data.insert(33, make_chunk('PLTE', [u8(255), 0, 0]))
+		if name.starts_with('test_gray') {
+			expect_fail(name, data)!
+		} else {
+			img := decode(data)!
+			assert img.rgba == read_golden(name, 'rgba')!
+		}
+	}
+}
+
 fn test_single_entry_palette() ! {
 	mut data := png_sig()
 	data << make_chunk('IHDR', ihdr_payload(1, 1, 1, 3, 0))
