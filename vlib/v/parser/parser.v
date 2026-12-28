@@ -17065,11 +17065,17 @@ fn (mut p Parser) fn_literal() flat.NodeId {
 	param_list_end := p.tok_pos
 	mut capture_names := map[string]bool{}
 	for capture_id in capture_ids {
-		capture_names[p.a.node(capture_id).value] = true
+		capture := p.a.node(capture_id)
+		if !p.prefs.is_fmt && capture.value in capture_names
+			&& capture_names[capture.value] != capture.is_mut {
+			p.record_diagnostic_span('cannot capture `${capture.value}` as both mutable and immutable',
+				capture.pos.offset, capture.pos.end)
+		}
+		capture_names[capture.value] = capture.is_mut
 	}
 	for param_id in param_ids {
 		param := p.a.node(param_id)
-		if !p.prefs.is_fmt && param.kind == .param && capture_names[param.value] {
+		if !p.prefs.is_fmt && param.kind == .param && param.value in capture_names {
 			p.record_diagnostic_span('the parameter name `${param.value}` conflicts with the captured value name',
 				param.pos.offset, param.pos.offset + param.value.len)
 		}
