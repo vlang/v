@@ -94,21 +94,27 @@ fn duckdb_type_from_v(typ int) !string {
 
 // create is used internally by V's ORM for table creation (DDL).
 pub fn (mut db DB) create(table orm.Table, fields []orm.TableField) ! {
-	mut query := orm.orm_table_gen(.sqlite, table, '`', true, 0, fields, duckdb_type_from_v,
-		false) or {
-		return err
+	for stmt in create_statements(table, fields)! {
+		db.exec(stmt)!
 	}
+}
+
+// create_statements returns the DDL that creates `table`, one statement per element,
+// starting with the sequences that its serial columns take their defaults from.
+fn create_statements(table orm.Table, fields []orm.TableField) ![]string {
+	mut statements := orm.orm_table_statements(.sqlite, table, '`', true, 0, fields,
+		duckdb_type_from_v, false)!
+	mut sequences := []string{}
 	for field in fields {
 		if !is_serial(field) {
 			continue
 		}
 		seq := sequence_name(table.name)
-		db.exec('CREATE SEQUENCE IF NOT EXISTS ${seq};')!
-		query = inject_default(query, field_sql_name(field), seq)
+		sequences << 'CREATE SEQUENCE IF NOT EXISTS ${seq};'
+		statements[0] = inject_default(statements[0], field_sql_name(field), seq)
 	}
-	for stmt in split_statements(query) {
-		db.exec(stmt)!
-	}
+	sequences << statements
+	return sequences
 }
 
 // drop is used internally by V's ORM for table destruction (DDL).
@@ -374,7 +380,7 @@ fn field_sql_name(field orm.TableField) string {
 }
 
 // inject_default adds `DEFAULT nextval('<seq>')` to a serial column definition
-// produced by orm.orm_table_gen.
+// produced by orm.orm_table_statements.
 fn inject_default(query string, col string, seq string) string {
 	needle := '`${col}` '
 	idx := query.index(needle) or { return query }
@@ -388,18 +394,4 @@ fn inject_default(query string, col string, seq string) string {
 		end++
 	}
 	return query[..end] + " DEFAULT nextval('${seq}')" + query[end..]
-}
-
-// split_statements splits generated DDL, which may contain several semicolon
-// separated statements (CREATE TABLE followed by CREATE INDEX), so that each
-// is sent to duckdb_query on its own.
-fn split_statements(query string) []string {
-	mut out := []string{}
-	for part in query.split(';') {
-		s := part.trim_space()
-		if s != '' {
-			out << s + ';'
-		}
-	}
-	return out
 }

@@ -101,10 +101,23 @@ pub fn (mut db Connection) create(table orm.Table, fields []orm.TableField) ! {
 		}
 	}
 
-	mut query := orm.orm_table_gen(.default, table, '"', false, 0, fields, oracle_type_from_v, false) or {
-		return err
+	for stmt in create_statements(table, fields, sequence)! {
+		_ = db.exec(stmt, []) or {
+			if !err.msg().contains('ORA-00955') {
+				return err
+			}
+			Result{}
+		}
 	}
-	query = query.replace('CREATE TABLE IF NOT EXISTS ', 'CREATE TABLE ')
+}
+
+// create_statements returns the DDL that creates `table`, one statement per element,
+// without the `;` client terminator that OCI rejects. The serial column, if any,
+// takes its default from `sequence`.
+fn create_statements(table orm.Table, fields []orm.TableField, sequence string) ![]string {
+	mut statements := orm.orm_table_statements(.default, table, '"', false, 0, fields,
+		oracle_type_from_v, false)!
+	mut query := statements[0].replace_once('CREATE TABLE IF NOT EXISTS ', 'CREATE TABLE ')
 	if sequence != '' {
 		for f in fields {
 			if field_is_serial(f) {
@@ -115,16 +128,8 @@ pub fn (mut db Connection) create(table orm.Table, fields []orm.TableField) ! {
 			}
 		}
 	}
-	for stmt in query.split(';') {
-		if stmt.trim_space() != '' {
-			_ = db.exec(stmt.trim_space(), []) or {
-				if !err.msg().contains('ORA-00955') {
-					return err
-				}
-				Result{}
-			}
-		}
-	}
+	statements[0] = query
+	return statements.map(it.trim_string_right(';'))
 }
 
 // drop is used internally by V's ORM for table destroying queries (DDL).

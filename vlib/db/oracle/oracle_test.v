@@ -167,3 +167,27 @@ fn test_append_params_preserves_u64_max() {
 	append_params(mut params, orm.Primitive(u32(4294967295)))
 	assert params[0].value == '4294967295', params[0].value
 }
+
+fn test_create_statements_keep_quoted_semicolons() {
+	fields := [
+		orm.TableField{
+			name:  'id'
+			typ:   orm.serial
+			attrs: [VAttribute{ name: 'primary' }]
+		},
+		orm.TableField{
+			name:  'note'
+			typ:   typeof[string]().idx
+			attrs: [
+				VAttribute{ name: 'sql', has_arg: true, arg: 'a;b', kind: .string },
+				VAttribute{ name: 'default', has_arg: true, arg: '`x; y`', kind: .string },
+				VAttribute{ name: 'index' },
+			]
+		},
+	]
+	statements := create_statements(orm.Table{ name: 'notes' }, fields, 'notes_id_SEQ')!
+	// OCI takes a single statement without the `;` terminator.
+	assert statements == [
+		'CREATE TABLE "notes" ("id" NUMBER DEFAULT "notes_id_SEQ".NEXTVAL NOT NULL, "a;b" VARCHAR2(4000) NOT NULL, PRIMARY KEY("id"))',
+	]
+}
