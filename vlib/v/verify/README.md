@@ -135,9 +135,10 @@ A mutable local can keep those lengths across a direct function call
 when its address has stayed local and the call omits the struct or takes
 it by value. Arguments can include variables, scalar literals and array
 field lengths passed by value, as in `println(page.ids.len)`. The same holds
-for scalar elements such as `page.ids[i]` passed by value when the index
-is an integer literal or a local integer. A `mut` parameter
-can replace the array. Shared elements can change even with a value parameter.
+for scalar elements passed by value, such as `page.ids[page.ids.len - 1]`.
+The index can use built-in arithmetic on integer literals, local integers
+and array lengths. A `mut` parameter can replace the array. Shared elements
+can change even with a value parameter.
 The verifier follows defaults through omitted nested structs, so `Book{}`
 and `Book{ page: Page{} }` use the same array lengths for a field declared
 as `page Page`. For omitted dynamic array fields, it tracks the empty default,
