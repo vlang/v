@@ -192,6 +192,24 @@ fn test_create_statements_keep_quoted_semicolons() {
 	]
 }
 
+fn test_serial_default_uses_sql_column_name() {
+	fields := [
+		orm.TableField{
+			name:  'id'
+			typ:   typeof[int]().idx
+			attrs: [
+				VAttribute{ name: 'primary' },
+				VAttribute{ name: 'serial' },
+				VAttribute{ name: 'sql', has_arg: true, arg: 'user_id', kind: .string },
+			]
+		},
+	]
+	statements := create_statements(orm.Table{ name: 'users' }, fields, 'users_id_SEQ')!
+	assert statements == [
+		'CREATE TABLE "users" ("user_id" NUMBER DEFAULT "users_id_SEQ".NEXTVAL NOT NULL, PRIMARY KEY("user_id"))',
+	]
+}
+
 fn test_nested_savepoint_release_does_not_send_sql() ! {
 	mut conn := Connection{ record_calls: true }
 	conn.orm_savepoint('nested')!
