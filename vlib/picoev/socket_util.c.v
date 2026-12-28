@@ -96,6 +96,8 @@ fn fatal_socket_error(fd int) bool {
 
 // listen creates a listening tcp socket and returns its file descriptor.
 fn listen(config Config) !int {
+	saddr := '${config.host}:${config.port}'
+	addrs := net.resolve_addrs(saddr, config.family, .tcp)!
 	// not using `net.TcpSocket`, because not all socket options are defined
 	fd := net.new_socket_handle(config.family, .tcp, 0) or {
 		return error('Failed to create socket')
@@ -126,11 +128,6 @@ fn listen(config Config) !int {
 			net.socket_error(C.setsockopt(fd, C.IPPROTO_TCP, C.TCP_FASTOPEN, &queue_len,
 				sizeof(i32)))!
 		}
-	}
-	// addr settings
-	saddr := '${config.host}:${config.port}'
-	addrs := net.resolve_addrs(saddr, config.family, .tcp) or {
-		panic('Error while resolving `${saddr}`, err: ${err}')
 	}
 	addr := addrs[0]
 	alen := addr.len()
