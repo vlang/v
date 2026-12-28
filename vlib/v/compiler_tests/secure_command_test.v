@@ -1,5 +1,4 @@
 import os
-import time
 import v.cmdexec
 import v.tempname
 
@@ -241,6 +240,10 @@ fn main() { println(int_str(C.cached_value())) }
 	assert cmdexec.run(fourth_out, []string{}).output.trim_space() == '9'
 }
 
+// Compiler wrappers bypass the cache before file timestamps matter.
+// Check helper.o specifically since runtime objects also bypass the cache.
+const helper_object_cache_bypass = 'C object cache bypass: key=helper.o reason='
+
 fn test_c_object_cache_bypasses_failed_dependency_scan() {
 	$if windows {
 		return
@@ -279,22 +282,20 @@ fn main() { println(int_str(C.fallback_value())) }
 ') or {
 		panic(err)
 	}
-	// Preprocessing sharing requires source and header metadata to be settled.
-	time.sleep(4 * time.second)
 	os.setenv('V3_CACHE_TRACE', '1', true)
 	first_out := os.join_path(root, 'first')
 	first := run_secure_compiler([v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
 		first_out])
 	assert first.exit_code == 0, first.output
 	assert cmdexec.run(first_out, []string{}).output.trim_space() == '7'
-	assert first.output.contains('C object cache bypass:'), first.output
+	assert first.output.contains(helper_object_cache_bypass), first.output
 	os.write_file(header, '#define FALLBACK_VALUE 9\n') or { panic(err) }
 	second_out := os.join_path(root, 'second')
 	second := run_secure_compiler([v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
 		second_out])
 	assert second.exit_code == 0, second.output
 	assert cmdexec.run(second_out, []string{}).output.trim_space() == '9'
-	assert second.output.contains('C object cache bypass:'), second.output
+	assert second.output.contains(helper_object_cache_bypass), second.output
 }
 
 // A dependency scan that succeeds but emits no `-MT` target marker must not be accepted
@@ -352,15 +353,13 @@ fn main() { println(int_str(C.marker_value())) }
 ') or {
 		panic(err)
 	}
-	// Preprocessing sharing requires source and header metadata to be settled.
-	time.sleep(4 * time.second)
 	os.setenv('V3_CACHE_TRACE', '1', true)
 	first_out := os.join_path(root, 'first')
 	first := run_secure_compiler([v_source, '-cc', compiler, '-prod', '-no-prod-options', '-o',
 		first_out])
 	assert first.exit_code == 0, first.output
 	assert cmdexec.run(first_out, []string{}).output.trim_space() == '7'
-	assert first.output.contains('C object cache bypass:'), first.output
+	assert first.output.contains(helper_object_cache_bypass), first.output
 	// The header change must be reflected because the object was never cached.
 	os.write_file(header, '#define MARKER_VALUE 9\n') or { panic(err) }
 	second_out := os.join_path(root, 'second')
@@ -368,7 +367,7 @@ fn main() { println(int_str(C.marker_value())) }
 		second_out])
 	assert second.exit_code == 0, second.output
 	assert cmdexec.run(second_out, []string{}).output.trim_space() == '9'
-	assert second.output.contains('C object cache bypass:'), second.output
+	assert second.output.contains(helper_object_cache_bypass), second.output
 }
 
 // A compiler wrapper can change an input during compilation. Its object stays
