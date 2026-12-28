@@ -387,9 +387,14 @@ pub fn (mut p Parser) parse_oneof(mut msg Message) !Oneof {
 			p.skip_option()!
 			continue
 		}
+		before := p.cur.pos
 		f := p.parse_field(comments, group.name)!
 		if f.name != '' {
 			msg.fields << f
+		}
+		if p.cur.kind != .eof && p.cur.pos == before {
+			p.fail('could not parse a statement in oneof `${group.name}`')
+			p.advance()
 		}
 	}
 	p.expect('}')!
@@ -564,9 +569,12 @@ fn (mut p Parser) parse_field_options() !string {
 		if name == 'packed' {
 			packed = value
 		}
-		if p.is_cur(',') {
-			p.advance()
+		// Only a comma continues the list. Going on without one would never end
+		// when the closing bracket is missing, since a failed read consumes nothing.
+		if !p.is_cur(',') {
+			break
 		}
+		p.advance()
 	}
 	p.expect(']')!
 	return packed
@@ -638,6 +646,7 @@ pub fn (mut p Parser) parse_enum(comments []string) !EnumDecl {
 			p.parse_reservations(mut e.reserved_names, mut e.reserved_ranges, int(max_i32))!
 			continue
 		}
+		before := p.cur.pos
 		name := p.expect_ident('an enum value name')!
 		// proto3 lets a value omit its number, in which case it continues from
 		// the previous one. The generated enum always spells every value out, so
@@ -656,6 +665,10 @@ pub fn (mut p Parser) parse_enum(comments []string) !EnumDecl {
 			comments: value_comments
 		}
 		last_value = number + 1
+		if p.cur.kind != .eof && p.cur.pos == before {
+			p.fail('could not parse a statement in enum `${e.name}`')
+			p.advance()
+		}
 	}
 	p.expect('}')!
 	return e
