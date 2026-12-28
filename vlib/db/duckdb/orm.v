@@ -117,9 +117,25 @@ fn create_statements(table orm.Table, fields []orm.TableField) ![]string {
 	return sequences
 }
 
-// drop is used internally by V's ORM for table destruction (DDL).
+// drop removes a table and its unshared serial sequence.
 pub fn (mut db DB) drop(table orm.Table) ! {
+	seq := sequence_name(table.name)
+	// The name alone does not establish ownership. Only remove the sequence if
+	// this table uses the generated default and no other object depends on it.
+	owned := db.exec_param('SELECT 1 FROM duckdb_columns() c
+		JOIN duckdb_sequences() s ON s.schema_oid = c.schema_oid AND s.database_oid = c.database_oid
+		WHERE c.database_name = current_database() AND c.schema_name = current_schema()
+		AND c.table_name = ? AND c.column_default = ? AND s.sequence_name = ?
+		AND NOT EXISTS (SELECT 1 FROM duckdb_dependencies() d
+			WHERE d.objid = s.sequence_oid AND d.refobjid <> c.table_oid)',
+		[table.name, "nextval('${seq}')", seq])!
 	db.exec('DROP TABLE IF EXISTS `${table.name}`;')!
+	if db.last_seq == seq {
+		db.last_seq = ''
+	}
+	if owned.len > 0 {
+		db.exec('DROP SEQUENCE IF EXISTS `${seq}`;')!
+	}
 }
 
 // execute runs a raw SQL query and returns driver-agnostic ORM rows.
