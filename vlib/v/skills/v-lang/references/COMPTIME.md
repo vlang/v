@@ -195,6 +195,20 @@ fn main() {
 `ios`, `js`, `wasm32`, `tinyc`, `gc_boehm`, `gcc`, `clang`, `msvc`, `tcc`,
 `debug`, `prod`, and their negations with `!`.
 
+A type name on the right of `$if T is ...` must resolve even inside a generic function.
+
+```v failcompile
+fn check[T](value T) {
+	$if T is MissingType {
+		println(value)
+	}
+}
+
+fn main() {
+	check(1)
+}
+```
+
 ## Struct type checks
 
 Use `$if T is $struct` to select a concrete struct value. A pointer to a struct and an

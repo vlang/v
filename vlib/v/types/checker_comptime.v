@@ -7982,6 +7982,11 @@ fn (mut tc TypeChecker) check_comptime_condition_diagnostics(id flat.NodeId, nod
 			return true
 		}
 		right_base_id := comptime_static_unwrap_type_id(flat.source_type_id(right))
+		// A pointer pattern such as T is &V binds V to the pointee type.
+		if root_is_generic_type && right.starts_with('&')
+			&& flat.source_type_syntax(right_base_id).bare_generic() {
+			return has_error
+		}
 		if !right.starts_with('$') && flat.source_type_syntax(right_base_id).named_type()
 			&& !tc.type_name_known(right_base_id) {
 			if has_error {
