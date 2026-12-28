@@ -304,6 +304,14 @@ fn test_malformed_truncated_header() ! {
 	expect_fail('truncated_header', data)!
 }
 
+fn test_stored_block_after_dynamic_huffman_block() ! {
+	// A 15-bit lookup for the one-bit end code reads ahead into the stored
+	// block length. The first block emits 0 and the stored block emits 127.
+	stream := [u8(120), 1, 4, 224, 1, 130, 36, 73, 146, 36, 73, 34, 177, 168, 121, 100, 245, 236,
+		221, 255, 159, 11, 144, 0, 1, 0, 254, 255, 127, 0, 129, 0, 128]
+	assert inflate_zlib(stream, 2)! == [u8(0), 127]
+}
+
 fn test_malformed_bad_crc() ! {
 	mut data := png_sig()
 	mut chunk := make_chunk('IHDR', ihdr_payload(1, 1, 8, 0, 0))

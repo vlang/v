@@ -1052,6 +1052,8 @@ fn (mut r InfBitReader) read_bits(n int) !u32 {
 
 @[inline]
 fn (mut r InfBitReader) align_byte() {
+	// Return whole bytes prefetched by Huffman decoding before switching to raw reads.
+	r.pos -= r.nbits >> 3
 	r.bits = 0
 	r.nbits = 0
 }
