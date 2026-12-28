@@ -1206,6 +1206,34 @@ fn main() {
 }
 ```
 
+A spread and a sized array can initialize separate fields of the same
+local struct. Here neither initializer changes the other's inputs, so
+the verifier can prove both lengths.
+
+```v compile
+module main
+
+struct Page {
+	ids   []int
+	spare []int
+}
+
+fn checked(xs []int, n int) {
+	if n >= 0 && n < 100 {
+		p := Page{
+			ids:   [...xs]
+			spare: []int{len: n}
+		}
+		assert p.ids.len == xs.len
+		assert p.spare.len == n
+	}
+}
+
+fn main() {
+	checked([3, 5], 1)
+}
+```
+
 A custom `first()` on `[]Draft` can run on an empty field. The `[]int`
 field still uses the built-in method, so guard the read with a length check.
 

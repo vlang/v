@@ -1935,6 +1935,12 @@ A spread can also use an array initializer. For example,
 when the length is valid and the sum fits. A capacity-only initializer such
 as `[]int{cap: n}` adds no elements. The verifier still checks the capacity.
 
+When a local struct literal initializes several fields, the verifier can keep
+each array length if the initializers cannot change the inputs of other fields.
+For example, in `Page{ids: [...xs], spare: []int{len: n}}`, the two lengths
+are `xs.len` and `n`. The verifier still checks that `n` is valid. A call
+that might clear `xs` in another field can make the copied length unknown.
+
 The source can also be a dynamic array field. For example,
 `p := Page{ids: [...source.ids]}` copies the current length of `source.ids`.
 A guard on `source.ids.len` can then prove that `p.ids.first()` is safe.

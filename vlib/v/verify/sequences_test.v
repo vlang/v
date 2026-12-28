@@ -3798,6 +3798,93 @@ fn oversized(xs []u8) {
 	}
 }
 
+fn test_array_field_lengths_with_stable_siblings() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+	more []int
+	count int
+}
+fn checked(xs []int, n int) {
+	if n >= 0 && n < 100 && xs.len < 100 {
+		p := Page{ids: [...xs, ...[]int{len: n}], count: n + 1}
+		assert p.ids.len == xs.len + n
+		assert p.count == n + 1
+	}
+}
+fn pair(xs []int, n int) {
+	if n > 0 && n < 100 && n <= xs.len {
+		p := Page{more: []int{len: n}, ids: [...xs[n..]]}
+		assert p.ids.len == xs.len - n
+		assert p.more.len == n
+		_ = p.more.last()
+	}
+}
+fn saved() {
+	mut xs := [4, 5]
+	p := Page{ids: [...xs], more: []int{cap: 3}}
+	xs.clear()
+	assert p.ids.len == 2
+}
+fn empty(xs []int) {
+	p := Page{ids: [...xs[..0]], more: []int{len: 2}}
+	_ = p.ids.first()
+}
+fn distinct(xs []int, n int) {
+	if n >= 0 && n < 100 {
+		p := Page{ids: [...xs], more: []int{len: n}}
+		assert p.ids.len == p.more.len
+	}
+}
+fn invalid(xs []int, n int) {
+	_ = Page{ids: [...xs[n..]], more: []int{len: n}}
+}
+struct Book {
+	left Page
+	right Page
+}
+fn nested(xs []int, ys []int) {
+	b := Book{left: Page{ids: [...xs]}, right: Page{ids: [...ys]}}
+	assert b.left.ids.len == xs.len
+	assert b.right.ids.len == ys.len
+}
+fn clear(mut xs []int) int {
+	xs.clear()
+	return 1
+}
+fn changed() {
+	mut xs := [1, 2]
+	p := Page{more: []int{len: clear(mut xs)}, ids: [...xs]}
+	assert p.ids.len == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('sibling_lengths.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('slice bounds are in range:')) == 3
+		assert program.obligations.count(it.description.starts_with('array length or capacity')) == 7
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 9
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'changed array length or capacity is not negative and below 2^31',
+			'changed assertion',
+			'distinct assertion',
+			'empty array is not empty',
+			'invalid array length or capacity is not negative and below 2^31',
+			'invalid slice bound is not negative',
+			'invalid slice bounds are in range',
+		], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
