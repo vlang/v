@@ -266,7 +266,9 @@ fn test_reset_clears_state_but_keeps_table() {
 fn test_aggregate_config_and_aggregate_values() {
 	mut conn := &QbFakeConn{}
 	q := new_query[QbParent](conn)
+	q.order(.asc, 'id')!.limit(1)!.offset(2)!
 	count := q.build_aggregate_config(.count, '')!
+	assert !count.has_order && !count.has_limit && !count.has_offset
 	assert count.aggregate_kind == .count
 	assert count.types == [type_idx['int']]
 	assert count.fields.len == 0

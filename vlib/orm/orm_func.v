@@ -1557,6 +1557,10 @@ fn (qb &QueryBuilder[T]) validate_aggregate_field(kind AggregateKind, field stri
 
 fn (qb &QueryBuilder[T]) build_aggregate_config(kind AggregateKind, field string) !SelectConfig {
 	mut cfg := qb.config
+	// A scalar aggregate returns one row. Pagination would apply to that row.
+	cfg.has_order = false
+	cfg.has_limit = false
+	cfg.has_offset = false
 	cfg.aggregate_kind = kind
 	cfg.aggregate_field = ''
 	cfg.fields = []
@@ -1671,7 +1675,7 @@ pub fn (qb_ &QueryBuilder[T]) query() ![]T {
 	return result
 }
 
-// count start a count query and return result
+// count returns the number of matching rows.
 pub fn (qb_ &QueryBuilder[T]) count() !int {
 	mut qb := unsafe { qb_ }
 	defer {
@@ -1692,7 +1696,7 @@ pub fn (qb_ &QueryBuilder[T]) count() !int {
 			return error('orm: full-SQL plan requires a PlanConnection (connection does not support select_plan)')
 		}
 	} else {
-		result = qb.conn.select(count_config, qb.data, qb.where)!
+		result = qb.conn.select(count_config, QueryData{}, qb.where)!
 	}
 
 	if result.len == 0 || result[0].len == 0 {
@@ -1716,7 +1720,7 @@ pub fn (qb_ &QueryBuilder[T]) sum(field string) !AggregateValue {
 	qb.prepare()!
 	qb.validate_aggregate_field(.sum, field)!
 	cfg := qb.build_aggregate_config(.sum, field)!
-	result := qb.conn.select(cfg, qb.data, qb.where)!
+	result := qb.conn.select(cfg, QueryData{}, qb.where)!
 	if result.len == 0 || result[0].len == 0 {
 		return AggregateValue{}
 	}
@@ -1732,7 +1736,7 @@ pub fn (qb_ &QueryBuilder[T]) min(field string) !AggregateValue {
 	qb.prepare()!
 	qb.validate_aggregate_field(.min, field)!
 	cfg := qb.build_aggregate_config(.min, field)!
-	result := qb.conn.select(cfg, qb.data, qb.where)!
+	result := qb.conn.select(cfg, QueryData{}, qb.where)!
 	if result.len == 0 || result[0].len == 0 {
 		return AggregateValue{}
 	}
@@ -1748,7 +1752,7 @@ pub fn (qb_ &QueryBuilder[T]) max(field string) !AggregateValue {
 	qb.prepare()!
 	qb.validate_aggregate_field(.max, field)!
 	cfg := qb.build_aggregate_config(.max, field)!
-	result := qb.conn.select(cfg, qb.data, qb.where)!
+	result := qb.conn.select(cfg, QueryData{}, qb.where)!
 	if result.len == 0 || result[0].len == 0 {
 		return AggregateValue{}
 	}
@@ -1764,7 +1768,7 @@ pub fn (qb_ &QueryBuilder[T]) avg(field string) !AggregateValue {
 	qb.prepare()!
 	qb.validate_aggregate_field(.avg, field)!
 	cfg := qb.build_aggregate_config(.avg, field)!
-	result := qb.conn.select(cfg, qb.data, qb.where)!
+	result := qb.conn.select(cfg, QueryData{}, qb.where)!
 	if result.len == 0 || result[0].len == 0 {
 		return AggregateValue{}
 	}
