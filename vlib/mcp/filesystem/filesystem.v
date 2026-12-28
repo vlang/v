@@ -16,7 +16,7 @@ pub:
 	// max_file_size is the largest file, in bytes, the provider reads.
 	max_file_size i64 = 16 << 20
 	// follow_symlinks allows relative paths to resolve outside root through a
-	// symlink.
+	// symlink. Absolute file URIs are listed and read only if they resolve inside root.
 	follow_symlinks bool
 }
 
