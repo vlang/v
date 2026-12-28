@@ -191,3 +191,18 @@ fn test_create_statements_keep_quoted_semicolons() {
 		'CREATE TABLE "notes" ("id" NUMBER DEFAULT "notes_id_SEQ".NEXTVAL NOT NULL, "a;b" VARCHAR2(4000) NOT NULL, PRIMARY KEY("id"))',
 	]
 }
+
+fn test_orm_release_savepoint_sends_no_sql() {
+	mut conn := Connection{ record_calls: true }
+	conn.orm_savepoint('a')!
+	conn.orm_release_savepoint('a')!
+	conn.orm_savepoint('b')!
+	conn.orm_rollback_to('b')!
+	conn.orm_release_savepoint('b')!
+	assert conn.calls.map(it.query) == ['SAVEPOINT a', 'SAVEPOINT b', 'ROLLBACK TO SAVEPOINT b']
+	conn.release_savepoint('bad name') or {
+		assert err.msg() == 'oracle: invalid savepoint name'
+		return
+	}
+	assert false
+}
