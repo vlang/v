@@ -1930,6 +1930,11 @@ spreads, including nested lists. For `[7, ...ids, 8]`, a guard such as
 If an initializer can change the source or the sum might overflow, only
 the lower bound is guaranteed.
 
+A spread can also use an array initializer. For example,
+`p := Page{ids: [...ids, ...[]int{len: n}]}` gives `p.ids.len == ids.len + n`
+when the length is valid and the sum fits. A capacity-only initializer such
+as `[]int{cap: n}` adds no elements. The verifier still checks the capacity.
+
 The source can also be a dynamic array field. For example,
 `p := Page{ids: [...source.ids]}` copies the current length of `source.ids`.
 A guard on `source.ids.len` can then prove that `p.ids.first()` is safe.
