@@ -739,7 +739,7 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	before := g.memory_epoch
 	g.translate_statement(id, mut state)!
 	if before != g.memory_epoch && g.mutable_array_roots.len > 0 {
-		g.keep_unpassed_array_lengths(g.a.node(id), before, mut state)
+		g.keep_array_lengths_after_call(g.a.node(id), before, mut state)
 	}
 	for name, uses in g.element_names {
 		if uses > 0 && g.a.node(id).kind in [.assign, .postfix] && g.assigns_name(id, name) {
@@ -751,10 +751,10 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	}
 }
 
-// An unrelated call can change shared elements without reaching a local
-// record's array headers. Carry only lengths valid on entry to this statement.
+// Carry only lengths valid on entry to the statement, and only when the
+// call cannot reach the local record's array headers.
 // The new memory epoch still invalidates every element snapshot.
-fn (g &Generator) keep_unpassed_array_lengths(node &flat.Node, before int, mut state State) {
+fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut state State) {
 	if node.kind in [.decl_assign, .assign] && node.children_count == 2 {
 		lhs := g.a.child_node(node, 0)
 		if lhs.kind != .ident || (node.kind == .assign && lhs.value != '_') { return }
@@ -780,8 +780,8 @@ fn (g &Generator) keep_unpassed_array_lengths(node &flat.Node, before int, mut s
 	for name, _ in g.mutable_array_roots {
 		binding := state.bindings[name] or { continue }
 		if !binding.is_mut || binding.array_lengths.len == 0 || binding.array_epoch != before
-			|| g.escaped[name] || g.escaped_headers[name] || args.any(g.a.node(it).kind == .ident
-			&& g.a.node(it).value == name) {
+			|| g.escaped[name] || g.escaped_headers[name]
+			|| !g.call_preserves_record(callee.value, args, name, binding.value) {
 			continue
 		}
 		state.bindings[name] = Binding{
@@ -789,6 +789,21 @@ fn (g &Generator) keep_unpassed_array_lengths(node &flat.Node, before int, mut s
 			array_epoch: g.memory_epoch
 		}
 	}
+}
+
+// Check every occurrence, including a second argument that may be mutable.
+fn (g &Generator) call_preserves_record(target string, args []flat.NodeId, name string, value Value) bool {
+	for i, id in args {
+		arg := g.a.node(id)
+		if arg.kind != .ident || arg.value != name { continue }
+		function := g.functions[target] or { return false }
+		if target in g.override_groups || target in g.abstract_targets
+			|| g.conditional_functions[target] || function.parameters.len != args.len
+			|| !g.copies_record_argument(arg, function.parameters[i], value) {
+			return false
+		}
+	}
+	return true
 }
 
 fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {

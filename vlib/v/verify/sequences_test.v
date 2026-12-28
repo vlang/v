@@ -2818,6 +2818,101 @@ fn exposed() {
 	}
 }
 
+fn test_mutable_array_field_lengths_after_value_arguments() ! {
+	config := sequence_solver() or { return }
+	// The unsafe write through &Page tests that a later value argument
+	// cannot restore the length lost when the caller's field was replaced.
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn inspect(p Page) { _ = p.ids.len }
+fn count(i int, b Book) int { _ = i; return b.page.ids.len }
+fn compare(a Book, b Book) bool { return a.page.ids.len == b.page.ids.len }
+fn nested(ids []int, i int) {
+	if i < 0 || i >= ids.len { return }
+	mut b := Book{page: Page{ids: ids[i..]}}
+	n := count(i, b)
+	_ = compare(b, b)
+	assert b.page.ids.len == ids.len - i
+	_ = b.page.ids[0]
+	b.page.ids = [n]
+}
+fn rewrite(p Page, mut ids []int) {
+	_ = p.ids.len
+	if ids.len > 0 { ids[0] = 8 }
+}
+fn shared() {
+	mut ids := [1,2]
+	mut p := Page{ids: ids}
+	old := p.ids[0]
+	rewrite(p, mut ids)
+	assert p.ids.len == 2
+	assert p.ids[0] == old
+	p.ids = []int{}
+}
+fn clear_other(source Page, mut dest Page) {
+	_ = source.ids.len
+	dest.ids = []int{}
+}
+fn mixed() {
+	mut a := Page{ids: [1,2]}
+	mut b := Page{ids: [3]}
+	clear_other(a, mut b)
+	assert a.ids.len == 2
+	inspect(b)
+	_ = b.ids.first()
+	a.ids = []int{}
+}
+fn repeated() {
+	mut p := Page{ids: [1]}
+	clear_other(p, mut p)
+	_ = p.ids.first()
+}
+fn replaced() {
+	mut p := Page{ids: [1]}
+	p.ids = []int{}
+	inspect(p)
+	_ = p.ids[0]
+}
+fn by_address(p &Page) {
+	unsafe {
+		mut ptr := p
+		ptr.ids = []int{}
+	}
+}
+fn exposed() {
+	mut p := Page{ids: [1,2]}
+	by_address(&p)
+	inspect(p)
+	_ = p.ids.last()
+	p.ids = [1]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('value_arguments.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 4
+		assert program.obligations.any(it.function_name == 'nested'
+			&& it.description == 'element index is in bounds: b.page.ids[0]')
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['exposed array is not empty: p.ids.last()',
+			'mixed array is not empty: b.ids.first()', 'repeated array is not empty: p.ids.first()',
+			'replaced element index is in bounds: p.ids[0]', 'shared assertion: assert p.ids[0] == old'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {
