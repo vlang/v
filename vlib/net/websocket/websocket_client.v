@@ -139,12 +139,24 @@ pub fn new_client(address string, opt ClientOpt) !&Client {
 	}
 }
 
-// connect connects to remote websocket server
-pub fn (mut ws Client) connect() ! {
-	ws.assert_not_connected()!
+fn (mut ws Client) begin_connect() {
+	// A previous attempt may have left a closed TCP handle. Only the new
+	// socket belongs to this attempt, and dialing may fail before assignment.
+	ws.conn = unsafe { nil }
 	ws.read_start = 0
 	ws.read_end = 0
 	ws.set_state(.connecting)
+}
+
+// connect connects to a remote WebSocket server. A failed attempt can be retried.
+pub fn (mut ws Client) connect() ! {
+	ws.assert_not_connected()!
+	ws.begin_connect()
+	defer {
+		if ws.get_state() == .connecting {
+			ws.release_closed_socket()
+		}
+	}
 	ws.logger.info('connecting to host ${ws.uri}')
 	ws.conn = ws.dial_socket()!
 	ws.handshake()!
@@ -161,9 +173,12 @@ pub fn (mut ws Client) connect() ! {
 pub fn (mut ws Client) connect_with_dialer(dialer fn (string) !&net.TcpConn) ! {
 	ws.assert_not_connected()!
 	if ws.proxy_url != '' { return error('custom websocket dialer cannot use proxy_url') }
-	ws.read_start = 0
-	ws.read_end = 0
-	ws.set_state(.connecting)
+	ws.begin_connect()
+	defer {
+		if ws.get_state() == .connecting {
+			ws.release_closed_socket()
+		}
+	}
 	mut tcp := dialer(ws.uri.authority())!
 	ws.conn = ws.configure_socket(mut tcp)!
 	ws.handshake()!

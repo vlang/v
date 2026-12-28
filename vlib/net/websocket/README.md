@@ -20,6 +20,9 @@ Use brackets around IPv6 literals, for example `ws://[::1]:8080/chat?next=/a?b=1
 The dial address and HTTP `Host` header use `[::1]:8080`. The request target keeps
 the complete query, including additional question marks.
 
+If dialing or the opening handshake fails, `connect()` and `connect_with_dialer()`
+return the error and leave the client closed. You can retry on the same client.
+
 ## Explicit write batching
 
 Opening handshakes reject empty input and malformed header lines with an error.
