@@ -33,7 +33,7 @@ fn calculate_iterations_for(bits_ int) int {
 	return base + extra
 }
 
-// SysRNG is the PRNG provided by default in the libc implementiation that V uses.
+// SysRNG uses the system PRNG on native targets and WyRand for JavaScript draws.
 pub struct SysRNG {
 	buffer.PRNGBuffer
 mut:
@@ -49,17 +49,22 @@ pub fn (mut r SysRNG) seed(seed_data []u32) {
 	r.seed = seed_data[0]
 	r.buffer = 0
 	r.bytes_left = 0
-	C.srand(r.seed)
+	$if @BACKEND == 'js' || @BACKEND == 'ts' {
+		js_seed(r, r.seed)
+	} $else {
+		C.srand(r.seed)
+	}
 }
 
-// r.default_rand() exposes the default behavior of the system's RNG
-// (equivalent to calling C.rand()). Recommended for testing/comparison
-// b/w V and other languages using libc and not for regular use.
-// This is also a one-off feature of SysRNG, similar to the global seed
-// situation. Other generators will not have this.
+// default_rand returns a draw from libc's rand() on native targets or WyRand on JavaScript.
+// Use this method to compare native results with other programs that call libc.
 @[inline]
 pub fn (r SysRNG) default_rand() int {
-	return C.rand()
+	$if @BACKEND == 'js' || @BACKEND == 'ts' {
+		return js_default_rand(r)
+	} $else {
+		return C.rand()
+	}
 }
 
 // u8 returns a uniformly distributed pseudorandom 8-bit unsigned positive `u8`.
