@@ -134,3 +134,32 @@ fn test_remove_reports_missing_modules_and_continues() ! {
 	assert success.exit_code == 0, success.output
 	assert !os.exists(present), success.output
 }
+
+fn test_outdated_omits_only_local_commits() ! {
+	root := os.join_path(os.vtmp_dir(), 'v_package_outdated_${os.getpid()}')
+	store := os.join_path(root, 'modules')
+	origin := os.join_path(root, 'origin')
+	checkout := os.join_path(store, 'sample')
+	os.mkdir_all(store)!
+	defer { os.rmdir_all(root) or {} }
+	os.exec_opt(['git', 'init', '-q', origin])!
+	os.write_file(os.join_path(origin, 'v.mod'), "Module { name: 'sample' }\n")!
+	os.exec_opt(['git', '-C', origin, 'add', 'v.mod'])!
+	commit := ['-c', 'user.name=V CI', '-c', 'user.email=ci@vlang.io', 'commit', '-q', '--allow-empty',
+		'-m']
+	os.exec_opt(['git', '-C', origin, ...commit, 'initial'])!
+	os.exec_opt(['git', 'clone', '-q', origin, checkout])!
+	os.exec_opt(['git', '-C', checkout, ...commit, 'local'])!
+	env := {
+		'VMODULES': store
+	}
+	args := ['-no-prod-options', 'outdated']
+	ahead := cmdexec.run_in_merged_with_env(@VEXE, args, root, env)
+	assert ahead.exit_code == 0, ahead.output
+	assert ahead.output.contains('Modules are up to date.'), ahead.output
+	assert !ahead.output.contains('sample'), ahead.output
+	os.exec_opt(['git', '-C', origin, ...commit, 'remote'])!
+	diverged := cmdexec.run_in_merged_with_env(@VEXE, args, root, env)
+	assert diverged.exit_code == 0, diverged.output
+	assert diverged.output.contains('sample'), diverged.output
+}
