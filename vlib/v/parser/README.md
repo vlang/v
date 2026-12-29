@@ -11,6 +11,9 @@ A single function call may return values for several variables.
 
 In V function definitions, `struct` cannot name a parameter, even in a grouped list.
 
+An anonymous struct return type consumes its own braces. A V function definition still needs
+a separate body. Both `is` and `!is` require a type on the right.
+
 Separate each map key from its value with `:`. A map spread such as `...other` needs no colon.
 
 Specify a key type between the brackets of a map type, as in `map[string]int`.

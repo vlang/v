@@ -823,6 +823,27 @@ fn test_unclosed_sizeof_in_array_size() {
 	parse_unit_source('struct Aa { x [64 - sizeof(u64)]u8\n y [sizeof([3]u8)]u8 }')
 }
 
+fn test_anonymous_struct_return_requires_function_body() {
+	diags := parse_unit_errors('fn f() struct {\n}\nfn main() {}')
+	assert diags.len == 1
+	assert diags[0].message == 'expected function body after anonymous struct return type'
+	parse_unit_source("fn f() struct { x int } { panic('unused') }")
+	parse_unit_source('fn C.f() struct { x int }')
+	parse_unit_source('comptime fn point() type { return struct { x int } }')
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('module.vh', 'module example\nfn f() struct { x int }')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+}
+
+fn test_missing_is_operand_type() {
+	for op in ['is', '!is'] {
+		diags := parse_unit_errors('fn main() { println(a ${op} ) }')
+		assert diags.len == 1
+		assert diags[0].message == 'expected type after `${op}`'
+		parse_unit_source('fn main() { println(a ${op} int) }')
+	}
+}
+
 fn test_unclosed_fixed_array_field_type() {
 	for source in ['struct Aa { y [nint\n}', 'struct Aa { y [nint }', 'struct Aa { y [n int }'] {
 		diags := parse_unit_errors(source)
