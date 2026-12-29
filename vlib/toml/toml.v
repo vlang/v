@@ -785,19 +785,37 @@ fn parse_key_parts(key string) ![]KeyPart {
 	return out
 }
 
-// parse_array_key separates an unquoted array index from the key.
-fn parse_array_key(key KeyPart) (string, int) {
-	mut index := -1
-	mut k := key.name
-	if !key.quoted && k.contains('[') {
-		index = k.all_after('[').all_before(']').int()
-		if k.starts_with('[') {
-			k = '' // k.all_after(']')
-		} else {
-			k = k.all_before('[')
-		}
+// parse_array_key separates a name from its consecutive decimal indices.
+fn parse_array_key(key KeyPart) ?(string, []int) {
+	if key.quoted {
+		return key.name, []int{}
 	}
-	return k, index
+	name := key.name
+	start := name.index('[') or { return name, []int{} }
+	mut indices := []int{}
+	mut pos := start
+	for pos < name.len {
+		if name[pos] != `[` {
+			return none
+		}
+		pos++
+		digits := pos
+		mut index := 0
+		for pos < name.len && name[pos].is_digit() {
+			digit := int(name[pos] - `0`)
+			if index > (max_int - digit) / 10 {
+				return none
+			}
+			index = index * 10 + digit
+			pos++
+		}
+		if pos == digits || pos == name.len || name[pos] != `]` {
+			return none
+		}
+		indices << index
+		pos++
+	}
+	return name[..start], indices
 }
 
 // decode decodes a TOML `string` into the target struct type `T`.
@@ -825,7 +843,7 @@ pub fn (d &Doc) reflect[T]() T {
 // `key` supports a small query syntax scheme:
 // Maps can be queried in "dotted" form e.g. `a.b.c`.
 // quoted keys are supported as `a."b.c"` or `a.'b.c'`.
-// Arrays can be queried with `a[0].b[1].[2]`.
+// Arrays accept consecutive non-negative decimal indices, as in `a[0].b[1][2]`.
 pub fn (d &Doc) value(key string) Any {
 	key_split := parse_key_parts(key) or { return null }
 	return d.value_(d.ast.table, key_split)
@@ -849,28 +867,22 @@ fn (d &Doc) value_(value ast.Value, key []KeyPart) Any {
 	if key.len == 0 {
 		return null
 	}
-	mut ast_value := ast.Value(ast.Null{})
-	k, index := parse_array_key(key[0])
-
-	if k == '' {
-		if value is []ast.Value {
-			ast_value = value[index] or { return null }
+	k, indices := parse_array_key(key[0]) or { return null }
+	mut ast_value := value
+	if k != '' {
+		if value is map[string]ast.Value {
+			ast_value = value[k] or { return null }
 		} else {
 			return null
 		}
 	}
-
-	if value is map[string]ast.Value {
-		ast_value = value[k] or { return null }
-		if index > -1 {
-			if ast_value is []ast.Value {
-				ast_value = ast_value[index] or { return null }
-			} else {
-				return null
-			}
+	for index in indices {
+		if ast_value is []ast.Value {
+			ast_value = ast_value[index] or { return null }
+		} else {
+			return null
 		}
 	}
-
 	if key.len <= 1 {
 		return ast_to_any(ast_value)
 	}
