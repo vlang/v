@@ -893,12 +893,10 @@ fn extract_decorators(s string) Decorators {
 	mut alias := ''
 	mut string_tag := false
 	mut out := s.trim_left(' \t')
-	for {
-		if out.len < 2 {
-			break
-		}
+	// A non-specific tag can be a single !. Anchors and aliases need a name.
+	for out.len > 0 {
 		c := out[0]
-		if (c == `&` || c == `*`) && out[1] != ` ` && out[1] != `\t` {
+		if out.len > 1 && (c == `&` || c == `*`) && out[1] != ` ` && out[1] != `\t` {
 			mut i := 1
 			for i < out.len && out[i] != ` ` && out[i] != `\t` {
 				i++
