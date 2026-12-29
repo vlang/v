@@ -16,11 +16,6 @@ fn enum_from_arity_compile_bad(name string, source string) string {
 	return compile.output
 }
 
-fn enum_from_arity_run_bad(name string, source string, expected string) {
-	output := enum_from_arity_compile_bad(name, source)
-	assert output.contains(expected), output
-}
-
 fn enum_from_arity_run_good(name string, source string) string {
 	dir := os.join_path(os.vtmp_dir(), 'v_enum_from_arity_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
@@ -72,8 +67,64 @@ fn enum_from_arity_run_good_batch(cases []EnumFromRuntimeCase) {
 	}
 }
 
-fn enum_from_arity_check_errors(name string, source string, missing_arg string, extra_arg string) {
-	output := enum_from_arity_compile_bad(name, source)
+const direct_enum_from = 'struct Foo {}
+
+enum Color {
+	red
+}
+
+fn main() {
+	_ := Color.from()
+	_ := Color.from(0, 1)
+	_ := Color.from(Foo{})
+}
+'
+
+// Direct errors prevent the checker from checking generic instances.
+const generic_enum_from = 'struct Foo {}
+
+enum Color {
+	red
+}
+
+fn parse_missing[T]() {
+	_ := T.from()
+}
+
+fn parse_extra[T](s string) {
+	_ := T.from(s, 1)
+}
+
+fn parse[T]() {
+	_ := T.from(Foo{})
+}
+
+fn main() {
+	parse_missing[Color]()
+	parse_extra[Color]("red")
+	parse[Color]()
+}
+'
+
+struct EnumFromDiagnostics {
+mut:
+	direct  string
+	generic string
+}
+
+const enum_from_diagnostics = &EnumFromDiagnostics{}
+
+// Both tests need these diagnostics, and either can run on its own.
+fn enum_from_errors() &EnumFromDiagnostics {
+	mut errors := enum_from_diagnostics
+	if errors.direct == '' {
+		errors.direct = enum_from_arity_compile_bad('bad_enum_from_direct', direct_enum_from)
+		errors.generic = enum_from_arity_compile_bad('bad_enum_from_generic', generic_enum_from)
+	}
+	return errors
+}
+
+fn enum_from_arity_check_errors(output string, source string, missing_arg string, extra_arg string) {
 	lines := source.split_into_lines()
 	errors := output.split_into_lines().filter(it.contains(': error: '))
 	for count, statement in {
@@ -88,67 +139,17 @@ fn enum_from_arity_check_errors(name string, source string, missing_arg string, 
 }
 
 fn test_enum_from_rejects_wrong_arity() {
-	direct := 'enum Color {
-	red
-}
-
-fn main() {
-	_ := Color.from()
-	_ := Color.from(0, 1)
-}
-'
-	enum_from_arity_check_errors('bad_enum_from_direct_arity', direct, '\t_ := Color.from()',
+	errors := enum_from_errors()
+	enum_from_arity_check_errors(errors.direct, direct_enum_from, '\t_ := Color.from()',
 		'\t_ := Color.from(0, 1)')
-
-	// Check generic instantiations in a program whose direct calls pass checking.
-	generic := 'enum Color {
-	red
-}
-
-fn parse_missing[T]() {
-	_ := T.from()
-}
-
-fn parse_extra[T](s string) {
-	_ := T.from(s, 1)
-}
-
-fn main() {
-	parse_missing[Color]()
-	parse_extra[Color]("red")
-}
-'
-	enum_from_arity_check_errors('bad_enum_from_generic_arity', generic, '\t_ := T.from()',
+	enum_from_arity_check_errors(errors.generic, generic_enum_from, '\t_ := T.from()',
 		'\t_ := T.from(s, 1)')
 }
 
 fn test_enum_from_validates_input_type_and_numeric_error() {
-	enum_from_arity_run_bad('bad_enum_from_struct', 'struct Foo {}
-
-enum Color {
-	red
-}
-
-fn main() {
-	_ := Color.from(Foo{})
-}
-',
-		'cannot use `Foo` as argument 1 to `Color.from`; expected string or integer')
-	enum_from_arity_run_bad('bad_generic_enum_from_struct', 'struct Foo {}
-
-enum Color {
-	red
-}
-
-fn parse[T]() {
-	_ := T.from(Foo{})
-}
-
-fn main() {
-	parse[Color]()
-}
-',
-		'cannot use `Foo` as argument 1 to `T.from`; expected string or integer')
+	input := enum_from_errors()
+	assert input.direct.contains(': error: cannot use `Foo` as argument 1 to `Color.from`; expected string or integer'), input.direct
+	assert input.generic.contains(': error: cannot use `Foo` as argument 1 to `T.from`; expected string or integer'), input.generic
 
 	// These diagnostics are reported when the generic functions are specialized.
 	specialized := 'struct Foo {}
