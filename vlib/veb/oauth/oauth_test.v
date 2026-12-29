@@ -69,27 +69,32 @@ fn testsuite_begin() {
 	}
 }
 
-fn run_token_probe(post_type string) ! {
+fn token_endpoint(post_type TokenPostType, status string) !Context {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	addr := listener.addr()!
 	port := addr.port()!
-	spawn fn [mut listener] () {
+	spawn fn [mut listener, status] () {
+		defer { listener.close() or {} }
 		mut conn := listener.accept() or { return }
 		defer {
 			conn.close() or {}
 		}
 		mut req := []u8{len: 4096}
 		_ := conn.read(mut req) or { 0 }
-		response := 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${expected_body.len}\r\nConnection: close\r\n\r\n${expected_body}'
+		response := 'HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${expected_body.len}\r\nConnection: close\r\n\r\n${expected_body}'
 		conn.write_string(response) or {}
 	}()
-	ctx := Context{
+	return Context{
 		token_url:       'http://127.0.0.1:${port}/token'
 		client_id:       'client-id'
 		client_secret:   secret_probe
 		redirect_uri:    'http://127.0.0.1/callback'
-		token_post_type: if post_type == 'json' { .json } else { .form }
+		token_post_type: post_type
 	}
+}
+
+fn run_token_probe(post_type string) ! {
+	ctx := token_endpoint(if post_type == 'json' { TokenPostType.json } else { TokenPostType.form }, '200 OK')!
 	token := ctx.get_token('authorization-code')
 	assert token == expected_body
 	// Deliberately print only the length: any token rendering on stdout fails
@@ -136,5 +141,22 @@ fn test_try_get_token_propagates_request_errors() {
 			continue
 		}
 		assert false, '${post_type}: expected try_get_token to return an error'
+	}
+}
+
+fn test_token_endpoint_http_status() ! {
+	for post_type in [TokenPostType.form, TokenPostType.json] {
+		success := token_endpoint(post_type, '201 Created')!
+		assert success.try_get_token('authorization-code')! == expected_body
+		for status in ['400 Bad Request', '500 Internal Server Error'] {
+			ctx := token_endpoint(post_type, status)!
+			if _ := ctx.try_get_token('authorization-code') {
+				assert false, '${post_type} accepted HTTP ${status}'
+			} else {
+				assert err.msg() == 'oauth: token endpoint returned HTTP ${status.all_before(' ')}'
+			}
+			fallback := token_endpoint(post_type, status)!
+			assert fallback.get_token('authorization-code') == ''
+		}
 	}
 }

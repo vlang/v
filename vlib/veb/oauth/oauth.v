@@ -25,7 +25,7 @@ pub:
 	state         string
 }
 
-// get_token exchanges an authorization code and returns an empty string on a request error.
+// get_token exchanges an authorization code and returns an empty string on request or HTTP errors.
 // Use try_get_token to handle the error explicitly.
 pub fn (ctx &Context) get_token(code string) string {
 	return ctx.try_get_token(code) or { return '' }
@@ -33,9 +33,8 @@ pub fn (ctx &Context) get_token(code string) string {
 
 // try_get_token exchanges an authorization `code` for a token by posting to
 // `token_url` with the client credentials and redirect URI from the context.
-// It returns the response body (usually JSON containing the access token), or
-// an error when the request fails. The response body is never logged, because
-// it carries the access token.
+// It returns the response body for HTTP 2xx responses. Other statuses produce
+// an error with the status code, omitting the potentially sensitive response body.
 pub fn (ctx &Context) try_get_token(code string) !string {
 	oauth_request := Request{
 		client_id:     ctx.client_id
@@ -45,11 +44,10 @@ pub fn (ctx &Context) try_get_token(code string) !string {
 	}
 
 	js := json.encode(oauth_request)
-	if ctx.token_post_type == .json {
-		resp := http.post_json(ctx.token_url, js)!
-		return resp.body
+	resp := if ctx.token_post_type == .json {
+		http.post_json(ctx.token_url, js)!
 	} else {
-		resp := http.post_form(ctx.token_url, {
+		http.post_form(ctx.token_url, {
 			'client_id':     ctx.client_id
 			'client_secret': ctx.client_secret
 			'code':          code
@@ -57,6 +55,9 @@ pub fn (ctx &Context) try_get_token(code string) !string {
 			//'scope':         bot
 			'redirect_uri':  ctx.redirect_uri
 		})!
-		return resp.body
 	}
+	if resp.status_code < 200 || resp.status_code >= 300 {
+		return error('oauth: token endpoint returned HTTP ${resp.status_code}')
+	}
+	return resp.body
 }

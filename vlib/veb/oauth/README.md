@@ -6,14 +6,15 @@ for an access token.
 - `Context{token_url, client_id, client_secret, redirect_uri, token_post_type}`
   describes the OAuth provider. `try_get_token(code)` posts the code to
   `token_url` and returns the response body (usually JSON containing the
-  access token), or an error when the request fails.
-  `get_token(code)` returns an empty string on request errors.
+  access token) for HTTP 2xx responses. It returns an error if the request fails
+  or the endpoint returns another status. HTTP errors include the status code
+  and omit the response body. `get_token(code)` returns an empty string on either error.
 - `Request{client_id, client_secret, code, state}` describes an incoming
   callback request.
 - `TokenPostType` selects whether the token request is sent as `.form`
   (the default) or `.json`.
 
-```v
+```v norun
 import veb.oauth
 
 fn main() {
