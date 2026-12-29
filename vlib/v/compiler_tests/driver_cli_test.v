@@ -676,27 +676,25 @@ fn test_driver_ldflags_are_appended_to_the_link_command() {
 	os.mkdir_all(library_dir) or { panic(err) }
 	environment_library_dir := os.join_path(root, 'env libs')
 	os.mkdir_all(environment_library_dir) or { panic(err) }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'module main
-
-fn main() {
-	println(73)
-}
-') or { panic(err) }
+	// Literal output keeps the uncached links small but bypasses the executable cache.
+	link_source := os.join_path(root, 'link.v')
+	os.write_file(link_source, "fn main() { println('73') }\n")!
+	run_source := os.join_path(root, 'main.v')
+	os.write_file(run_source, 'fn main() { println(73) }\n')!
 	output := os.join_path(root, 'ldflags_program')
 	mut environment := os.environ()
 	environment['LDFLAGS'] = '-L "${environment_library_dir}"'
 	missing_output := os.join_path(root, 'ldflags_missing_library')
 	missing_build := spawn cmdexec.run(v_bin, ['-silent', '-nocache', '-ldflags',
-		'-lv_missing_link_library', '-o', missing_output, source])
+		'-lv_missing_link_library', '-o', missing_output, link_source])
 	build := spawn run_driver_with_environment(v_bin, ['-silent', '-showcc', '-nocache', '-ldflags',
-		'-L "${library_dir}"', '-o', output, source], environment)
+		'-L "${library_dir}"', '-o', output, link_source], environment)
 
 	// A cached `run` (no `-o`) links through its own path on macOS, so the flags
 	// have to reach that link command and its executable cache key as well.
-	warm_run := cmdexec.run(v_bin, ['-silent', 'run', source])
+	warm_run := cmdexec.run(v_bin, ['-silent', 'run', run_source])
 	cached_missing := cmdexec.run(v_bin, ['-silent', '-ldflags', '-lv_missing_link_library', 'run',
-		source])
+		run_source])
 	missing := missing_build.wait()
 	compile := build.wait()
 	assert compile.exit_code == 0, compile.output
