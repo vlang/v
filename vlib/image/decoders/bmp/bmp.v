@@ -579,10 +579,8 @@ fn (mut d BmpDecoder) decode_rle(bits int) ![]u8 {
 	data := d.data
 	mut pos := d.pixel_data_offset
 	rows_len := d.width * d.height
+	// The zeroed arena leaves skipped pixels at palette index zero.
 	mut rows := d.arena.alloc_ints(rows_len)!
-	for i in 0 .. rows_len {
-		rows[i] = -1
-	}
 	mut x := 0
 	mut y := 0
 	for {
@@ -626,8 +624,8 @@ fn (mut d BmpDecoder) decode_rle(bits int) ![]u8 {
 			if pos + 1 >= data.len {
 				return error('Truncated BMP RLE delta')
 			}
-			dx := int(i8(data[pos]))
-			dy := int(i8(data[pos + 1]))
+			dx := int(data[pos])
+			dy := int(data[pos + 1])
 			pos += 2
 			x += dx
 			y += dy
@@ -679,9 +677,6 @@ fn (mut d BmpDecoder) decode_rle(bits int) ![]u8 {
 		base := sy * d.width
 		for xx in 0 .. d.width {
 			idx := rows[base + xx]
-			if idx < 0 {
-				return error('BMP RLE data did not fill the image')
-			}
 			if idx * 4 >= d.palette.len {
 				return error('BMP RLE palette index out of range')
 			}
