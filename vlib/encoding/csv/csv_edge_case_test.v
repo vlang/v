@@ -279,7 +279,11 @@ fn test_final_cell_boundaries_and_comment_at_eof() ! {
 fn test_random_access_counts_respect_eof_and_end_index() ! {
 	for mapped in [true, false] {
 		for text in ['one\ntwo', 'one\ntwo\n', 'one\ntwo\n# ignored'] {
-			mut reader := csv_reader(scr_buf: text.str, scr_buf_len: text.len, create_map_csv: mapped)!
+			mut reader := csv_reader(
+				scr_buf:        text.str
+				scr_buf_len:    text.len
+				create_map_csv: mapped
+			)!
 			defer { reader.dispose_csv_reader() }
 			assert reader.rows_count()! == 2
 		}
@@ -296,4 +300,19 @@ fn test_random_access_counts_respect_eof_and_end_index() ! {
 			assert reader.get_row(1)! == ['two']
 		}
 	}
+}
+
+fn test_rebuilding_header_replaces_labels_and_column_types() ! {
+	mut reader := csv_reader_from_string('title,x\nname,age\nbob,42\n')!
+	defer {
+		reader.dispose_csv_reader()
+	}
+	reader.build_header_dict()!
+	reader.build_header_dict(header_row: 1)!
+	assert reader.header_list.map(it.label) == ['name', 'age']
+	assert reader.header_map == {
+		'name': 0
+		'age':  1
+	}
+	assert reader.get_cellt(x: 1, y: 2)! == CellValue(42)
 }
