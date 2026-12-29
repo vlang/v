@@ -93,6 +93,12 @@ fn check_borrow_cases(group string, cases map[string]string) ![]os.Result {
 	mut calls := []string{}
 	for name, body in cases {
 		file := os.join_path(root, 'borrow_${name}.v')
+		if name == 'smartcast' {
+			// The smartcast case borrows from a local Plan.
+			os.write_file(file, 'module main\n\n${smartcast_types}\nfn borrow_smartcast() {\n${body}\n}\n')!
+			calls << '\tborrow_smartcast()'
+			continue
+		}
 		os.write_file(file, 'module main\n\nfn borrow_${name}(mut conn Conn) {\n${body}\n}\n')!
 		calls << '\tborrow_${name}(mut conn)'
 	}
@@ -100,6 +106,22 @@ fn check_borrow_cases(group string, cases map[string]string) ![]os.Result {
 		'\nfn start(mut conn Conn) {\n${calls.join('\n')}\n}\n')!
 	return check_borrow_modes(root)
 }
+
+const smartcast_types = 'struct A {
+	x int
+}
+
+struct B {
+	y int
+}
+
+type Op = A | B
+
+struct Plan {
+mut:
+	operations []Op
+}
+'
 
 const accepted_borrows = {
 	'struct':     '	s := Stmt{
@@ -114,6 +136,18 @@ const accepted_borrows = {
 	l := s.label(2)
 	conn.in_work = false
 	println(n + l)'
+	'smartcast':  '	mut plan := Plan{
+		operations: [Op(A{1})]
+	}
+	mut operation := &plan.operations[0]
+	if mut operation is A {
+		println(operation.x)
+	}
+	plan.operations[0] = B{2}
+	mut again := &plan.operations[0]
+	if mut again is B {
+		println(again.y)
+	}'
 	'loop_decl':  '	for _ in 0 .. 2 {
 		s := Stmt{
 			c: &conn
@@ -131,6 +165,9 @@ const accepted_borrow_checks = sync.new_lazy_lock[[]os.Result](fn () []os.Result
 })
 
 fn check_single_borrow(name string, body string) []os.Result {
+	if name == 'smartcast' {
+		return borrow_last_use_check(name, '${smartcast_types}\nfn main() {\n${body}\n}\n')
+	}
 	code := borrow_last_use_types + '\nfn start(mut conn Conn) {\n${body}\n}\n'
 	return borrow_last_use_check(name, code)
 }
@@ -154,7 +191,15 @@ fn check_accepted_borrow(name string) {
 	}
 }
 
-fn check_rejected_borrows(cases map[string]string, borrower string) ! {
+const rejected_borrow_checks = sync.new_lazy_lock[[]os.Result](fn () []os.Result {
+	mut cases := rejected_field_borrows.clone()
+	for name, body in rejected_mutable_borrows {
+		cases[name] = body
+	}
+	return check_borrow_cases('rejected', cases) or { panic(err) }
+})
+
+fn check_rejected_borrows(cases map[string]string, borrower string) {
 	expected := 'because `conn` is borrowed by `${borrower}`'
 	// Custom flags can limit the number of diagnostics per compilation.
 	if os.getenv('VFLAGS').trim_space() !in ['', '-gc none'] {
@@ -166,10 +211,11 @@ fn check_rejected_borrows(cases map[string]string, borrower string) ! {
 		}
 		return
 	}
-	for i, out in check_borrow_cases('rejected_${borrower}', cases)! {
+	mut checks := rejected_borrow_checks
+	for i, out in checks.get() {
 		flags := borrow_last_use_flags[i]
 		assert out.exit_code != 0, '${flags}: ${out.output}'
-		// Each case must report its own error, even though the borrower is shared.
+		// Match the borrower and source file on the same diagnostic line.
 		errors := out.output.split_into_lines().filter(it.contains(expected))
 		for name, _ in cases {
 			assert errors.any(it.contains('borrow_${name}.v:')), '${flags} ${name}: ${out.output}'
@@ -186,66 +232,34 @@ fn test_a_value_read_through_a_method_or_field_ends_the_borrow() {
 }
 
 fn test_a_smartcast_reference_ends_after_its_last_use() {
-	for out in borrow_last_use_check('smartcast', 'struct A {
-	x int
-}
-
-struct B {
-	y int
-}
-
-type Op = A | B
-
-struct Plan {
-mut:
-	operations []Op
-}
-
-fn main() {
-	mut plan := Plan{
-		operations: [Op(A{1})]
-	}
-	mut operation := &plan.operations[0]
-	if mut operation is A {
-		println(operation.x)
-	}
-	plan.operations[0] = B{2}
-	mut again := &plan.operations[0]
-	if mut again is B {
-		println(again.y)
-	}
-}
-') {
-		assert out.exit_code == 0, out.output
-	}
+	check_accepted_borrow('smartcast')
 }
 
 fn test_a_borrow_declared_in_a_loop_ends_each_iteration() {
 	check_accepted_borrow('loop_decl')
 }
 
-fn test_a_borrow_still_used_later_is_rejected() {
-	cases := {
-		'later':               '	s := Stmt{
+const rejected_field_borrows = {
+	'later':               '	s := Stmt{
 		c: &conn
 	}
 	conn.in_work = false
 	s.run()'
-		'loop':                '	s := Stmt{
+	'loop':                '	s := Stmt{
 		c: &conn
 	}
 	for _ in 0 .. 2 {
 		s.run()
 		conn.in_work = false
 	}'
-		'defer':               '	s := Stmt{
+	'defer':               '	s := Stmt{
 		c: &conn
 	}
 	defer {
 		s.run()
 	}
 	conn.in_work = false'
-		'closure':             '	s := Stmt{
+	'closure':             '	s := Stmt{
 		c: &conn
 	}
 	f := fn [s] () {
@@ -253,50 +267,50 @@ fn test_a_borrow_still_used_later_is_rejected() {
 	}
 	conn.in_work = false
 	f()'
-		'copy':                '	s := Stmt{
+	'copy':                '	s := Stmt{
 		c: &conn
 	}
 	t := s
 	conn.in_work = false
 	t.run()'
-		'same_stmt':           '	s := Stmt{
+	'same_stmt':           '	s := Stmt{
 		c: &conn
 	}
 	conn.name = s.c.name'
-		'method_returns_ref':  '	s := Stmt{
+	'method_returns_ref':  '	s := Stmt{
 		c: &conn
 	}
 	p := s.get_conn()
 	conn.in_work = false
 	println(p.name)'
-		'method_stores_mut':   '	mut k := Keeper{}
+	'method_stores_mut':   '	mut k := Keeper{}
 	s := Stmt{
 		c: &conn
 	}
 	s.stash(mut k)
 	conn.in_work = false
 	println(k.c.name)'
-		'method_stores_ref':   '	k := Keeper{}
+	'method_stores_ref':   '	k := Keeper{}
 	s := Stmt{
 		c: &conn
 	}
 	s.stash_ref(&k)
 	conn.in_work = false
 	println(k.c.name)'
-		'field_ref_to_fn':     '	mut k := Keeper{}
+	'field_ref_to_fn':     '	mut k := Keeper{}
 	s := Stmt{
 		c: &conn
 	}
 	keep(mut k, s.c)
 	conn.in_work = false
 	println(k.c.name)'
-		'field_ref_to_local':  '	s := Stmt{
+	'field_ref_to_local':  '	s := Stmt{
 		c: &conn
 	}
 	p := s.c
 	conn.in_work = false
 	println(p.name)'
-		'method_body_stores':  '	mut k := Keeper{}
+	'method_body_stores':  '	mut k := Keeper{}
 	s := Stmt{
 		c: &conn
 	}
@@ -304,40 +318,43 @@ fn test_a_borrow_still_used_later_is_rejected() {
 	conn.in_work = false
 	println(k.c.name)
 	println(n)'
-		'method_returns_copy': '	s := Stmt{
+	'method_returns_copy': '	s := Stmt{
 		c: &conn
 	}
 	t := s.wrap()
 	conn.in_work = false
 	println(t.c.name)'
-		'recursive_method':    '	s := Stmt{
+	'recursive_method':    '	s := Stmt{
 		c: &conn
 	}
 	l := s.self_label()
 	conn.in_work = false
 	println(l)'
-		'loop_later':          '	for _ in 0 .. 2 {
+	'loop_later':          '	for _ in 0 .. 2 {
 		s := Stmt{
 			c: &conn
 		}
 		conn.in_work = false
 		println(s.c.name)
 	}'
-	}
-	check_rejected_borrows(cases, 's.c')!
 }
 
-fn test_a_mutable_borrow_ends_after_its_last_use() {
-	check_accepted_borrow('mut_read')
-	cases := {
-		'mut_later': '	mut p := &conn
+const rejected_mutable_borrows = {
+	'mut_later': '	mut p := &conn
 	conn.in_work = true
 	p.in_work = false'
-		'mut_loop':  '	mut p := &conn
+	'mut_loop':  '	mut p := &conn
 	for _ in 0 .. 2 {
 		println(p.name)
 		conn.in_work = true
 	}'
-	}
-	check_rejected_borrows(cases, 'p')!
+}
+
+fn test_a_borrow_still_used_later_is_rejected() {
+	check_rejected_borrows(rejected_field_borrows, 's.c')
+}
+
+fn test_a_mutable_borrow_ends_after_its_last_use() {
+	check_accepted_borrow('mut_read')
+	check_rejected_borrows(rejected_mutable_borrows, 'p')
 }

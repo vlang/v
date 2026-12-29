@@ -1161,7 +1161,8 @@ fn main() {
 ```
 
 A plain assignment to a local dynamic array of structs also uses the original index.
-Here the write uses index one even though `advance` moves the cursor past the end.
+The element type can be an alias such as `Draft` below. The write uses index one
+even though `advance` moves the cursor past the end.
 
 ```v compile
 module main
@@ -1175,14 +1176,16 @@ struct Item {
 	id int
 }
 
-fn advance(mut c Cursor) Item {
+type Draft = Item
+
+fn advance(mut c Cursor) Draft {
 	c.pos = 100
-	return Item{9}
+	return Draft{9}
 }
 
 fn main() {
 	mut c := Cursor{ pos: 1 }
-	mut items := [Item{1}, Item{2}]
+	mut items := [Draft{1}, Draft{2}]
 	items[c.pos] = advance(mut c)
 	assert items.len == 2
 }

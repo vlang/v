@@ -172,6 +172,66 @@ fn expect_fail(name string, data []u8) ! {
 	return error('${name}: expected decode to fail, but it succeeded (${got.width}x${got.height})')
 }
 
+fn grayscale_tiff_with_entry(entry []u8) []u8 {
+	mut data := [u8(0x49), 0x49]
+	data << le16(42)
+	data << le32(18)
+	data << le16(0xffff)
+	data << le32(0)
+	data << le32(0) // Space for an out-of-line DOUBLE at offset 10.
+	data << build_ifd([
+		entry_short(tag_image_width, 1),
+		entry_short(tag_image_length, 1),
+		entry_short(tag_bits_per_sample, 16),
+		entry_short(tag_photometric, 1),
+		entry_short(tag_strip_offsets, 8),
+		entry_short(tag_rows_per_strip, 1),
+		entry_short(tag_strip_byte_counts, 2),
+		entry,
+	], 0)
+	return data
+}
+
+fn test_ignores_unused_metadata_types() ! {
+	for field_type in [6, 8, 11, 12] {
+		mut entry := entry_short(65000, 10)
+		entry[2] = u8(field_type)
+		img := decode(grayscale_tiff_with_entry(entry))!
+		assert img.rgba == [u8(255), 255, 255, 255]
+	}
+}
+
+fn test_sample_format() ! {
+	for format in [1, 4] {
+		img := decode(grayscale_tiff_with_entry(entry_short(339, format)))!
+		assert img.rgba == [u8(255), 255, 255, 255]
+	}
+	for format in [2, 3] {
+		decode(grayscale_tiff_with_entry(entry_short(339, format))) or {
+			assert err.msg() == 'Unsupported TIFF SampleFormat: ${format}'
+			continue
+		}
+		assert false
+	}
+}
+
+fn test_missing_bits_per_sample() ! {
+	mut data := [u8(0x49), 0x49]
+	data << le16(42)
+	data << le32(10)
+	data << [u8(0x80), 0] // One white and one black pixel, then padding.
+	data << build_ifd([
+		entry_short(tag_image_width, 2),
+		entry_short(tag_image_length, 1),
+		entry_short(tag_photometric, 1),
+		entry_short(tag_strip_offsets, 8),
+		entry_short(tag_rows_per_strip, 1),
+		entry_short(tag_strip_byte_counts, 1),
+	], 0)
+	img := decode(data)!
+	assert img.rgba == [u8(255), 255, 255, 255, 0, 0, 0, 255]
+}
+
 fn test_malformed_bad_byte_order() ! {
 	mut data := [u8(0x00), 0x00]
 	data << le16(42)

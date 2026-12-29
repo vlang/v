@@ -259,3 +259,26 @@ fn test_failed_connect_releases_handles() {
 		assert conn.henv == empty.henv
 	}
 }
+
+fn test_create_statements_keep_quoted_semicolons() {
+	fields := [
+		orm.TableField{
+			name:  'id'
+			typ:   typeof[int]().idx
+			attrs: [VAttribute{ name: 'primary' }]
+		},
+		orm.TableField{
+			name:  'note'
+			typ:   typeof[string]().idx
+			attrs: [
+				VAttribute{ name: 'sql', has_arg: true, arg: 'a;b', kind: .string },
+				VAttribute{ name: 'default', has_arg: true, arg: '`x; y`', kind: .string },
+				VAttribute{ name: 'index' },
+			]
+		},
+	]
+	statements := create_statements(orm.Table{ name: 'notes' }, fields)!
+	assert statements == [
+		'IF NOT EXISTS (SELECT * FROM sysobjects WHERE name=\'notes\' and xtype=\'U\') CREATE TABLE "notes" ("id" INT NOT NULL, "a;b" NVARCHAR(450) DEFAULT \'x; y\' NOT NULL, PRIMARY KEY("id"));',
+	]
+}

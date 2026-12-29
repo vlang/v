@@ -194,7 +194,7 @@ fn run_good_module_batch(compiler string, name string, cases []TypeCheckerRuntim
 		source := 'module ${module_name}\n\n' + case.source
 		files['${module_name}/${case.name}.v'] = source.replace_once('\nfn main()', '\npub fn exercise()')
 	}
-	files['main.v'] = "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
+	files['main.v'] = "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
 	run_good_batch_cases(compiler, name, cases, files)
 }
 
@@ -2152,33 +2152,28 @@ fn generic_array_return_error(actual string, expected string) string {
 // unlisted value would otherwise run whichever branch the generated code reaches.
 fn test_plain_enum_match_must_be_exhaustive() {
 	enum_kind := 'enum Kind {\n\ta\n\tb\n\tc\n}\n'
-	run_bad(v_bin, 'bad_enum_match_expr_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.c)))\n}\n', 'match must be exhaustive (add match branches for: `.c` or `else {}` at the end)')
-	run_bad(v_bin, 'bad_enum_match_stmt_missing_fields', enum_kind + "fn main() {\n\tk := Kind.c\n\tmatch k {\n\t\t.a {\n\t\t\tprintln('a')\n\t\t}\n\t}\n}\n", 'match must be exhaustive (add match branches for: `.b`, `.c` or `else {}` at the end)')
-	run_bad(v_bin, 'bad_enum_match_qualified_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\tKind.a, Kind.c { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.b)))\n}\n', 'match must be exhaustive (add match branches for: `.b` or `else {}` at the end)')
-	run_bad(v_bin, 'bad_enum_alias_match_missing_field', enum_kind + 'type Kind2 = Kind\nfn f(k Kind2) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.b)))\n}\n', 'match must be exhaustive (add match branches for: `.b` or `else {}` at the end)')
-	run_bad(v_bin, 'bad_enum_match_many_missing_fields', 'enum Big {\n\tf0\n\tf1\n\tf2\n\tf3\n\tf4\n\tf5\n\tf6\n\tf7\n\tf8\n\tf9\n\tf10\n\tf11\n\tf12\n}\nfn f(k Big) int {\n\treturn match k {\n\t\t.f0 { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.f1)))\n}\n', 'match must be exhaustive (add match branches for: `.f1`, `.f2`, `.f3`, `.f4`, `.f5`, `.f6`, `.f7`, `.f8`, `.f9`, `.f10`, and 2 others ... or `else {}` at the end)')
-	all := run_good(v_bin, 'good_enum_match_all_fields', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c)))\n}\n')
-	assert all == '6'
-	multi := run_good(v_bin, 'good_enum_match_several_per_branch', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a, Kind.b { 1 }\n\t\tKind.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c)))\n}\n')
-	assert multi == '5'
-	with_else := run_good(v_bin, 'good_enum_match_else', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\telse { 9 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.c)))\n}\n')
-	assert with_else == '10'
-	alias_all := run_good(v_bin, 'good_enum_alias_match_all_fields', enum_kind + 'type Kind2 = Kind\nfn f(k Kind2) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b, .c { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.c)))\n}\n')
-	assert alias_all == '3'
-	stmt_all := run_good(v_bin, 'good_enum_match_stmt_all_fields', enum_kind + "fn main() {\n\tk := Kind.b\n\tmatch k {\n\t\t.a {\n\t\t\tprintln('a')\n\t\t}\n\t\t.b, .c {\n\t\t\tprintln('bc')\n\t\t}\n\t}\n}\n")
-	assert stmt_all == 'bc'
-	// A constant condition leaves the covered fields unknown, so it is not diagnosed.
-	by_const := run_good(v_bin, 'good_enum_match_const_condition', enum_kind + 'const first = Kind.a\nfn f(k Kind) int {\n\treturn match k {\n\t\tfirst { 1 }\n\t\t.b, .c { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.c)))\n}\n')
-	assert by_const == '3'
 	// Under @[_allow_multiple_values] naming one field covers every field of its value.
 	multi_enum := '@[_allow_multiple_values]\nenum Mv {\n\ta\n\tb = 9\n\tc = 9\n\td\n}\n'
-	shared := run_good(v_bin, 'good_enum_match_shared_value', multi_enum + 'fn f(k Mv) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.c { 9 }\n\t\t.d { 4 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.d)))\n}\n')
-	assert shared == '14'
-	run_bad(v_bin, 'bad_enum_match_shared_value_missing_field', multi_enum + 'fn f(k Mv) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 9 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.d` or `else {}` at the end)')
+	run_bad_module_batch(v_bin, [
+		TypeCheckerRejection{'bad_enum_match_expr_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.c)))\n}\n', 'match must be exhaustive (add match branches for: `.c` or `else {}` at the end)'},
+		TypeCheckerRejection{'bad_enum_match_stmt_missing_fields', enum_kind + "fn main() {\n\tk := Kind.c\n\tmatch k {\n\t\t.a {\n\t\t\tprintln('a')\n\t\t}\n\t}\n}\n", 'match must be exhaustive (add match branches for: `.b`, `.c` or `else {}` at the end)'},
+		TypeCheckerRejection{'bad_enum_match_qualified_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\tKind.a, Kind.c { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.b)))\n}\n', 'match must be exhaustive (add match branches for: `.b` or `else {}` at the end)'},
+		TypeCheckerRejection{'bad_enum_alias_match_missing_field', enum_kind + 'type Kind2 = Kind\nfn f(k Kind2) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.b)))\n}\n', 'match must be exhaustive (add match branches for: `.b` or `else {}` at the end)'},
+		TypeCheckerRejection{'bad_enum_match_many_missing_fields', 'enum Big {\n\tf0\n\tf1\n\tf2\n\tf3\n\tf4\n\tf5\n\tf6\n\tf7\n\tf8\n\tf9\n\tf10\n\tf11\n\tf12\n}\nfn f(k Big) int {\n\treturn match k {\n\t\t.f0 { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.f1)))\n}\n', 'match must be exhaustive (add match branches for: `.f1`, `.f2`, `.f3`, `.f4`, `.f5`, `.f6`, `.f7`, `.f8`, `.f9`, `.f10`, and 2 others ... or `else {}` at the end)'},
+		TypeCheckerRejection{'bad_enum_match_shared_value_missing_field', multi_enum + 'fn f(k Mv) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 9 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.d` or `else {}` at the end)'},
+	])
+	run_good_module_batch(v_bin, 'exhaustive_enum_matches', [
+		TypeCheckerRuntimeCase{'good_enum_match_all_fields', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c)))\n}\n', '6'},
+		TypeCheckerRuntimeCase{'good_enum_match_several_per_branch', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a, Kind.b { 1 }\n\t\tKind.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c)))\n}\n', '5'},
+		TypeCheckerRuntimeCase{'good_enum_match_else', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\telse { 9 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.c)))\n}\n', '10'},
+		TypeCheckerRuntimeCase{'good_enum_alias_match_all_fields', enum_kind + 'type Kind2 = Kind\nfn f(k Kind2) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b, .c { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.c)))\n}\n', '3'},
+		TypeCheckerRuntimeCase{'good_enum_match_stmt_all_fields', enum_kind + "fn main() {\n\tk := Kind.b\n\tmatch k {\n\t\t.a {\n\t\t\tprintln('a')\n\t\t}\n\t\t.b, .c {\n\t\t\tprintln('bc')\n\t\t}\n\t}\n}\n", 'bc'},
+		// A constant condition leaves the covered fields unknown, so it is not diagnosed.
+		TypeCheckerRuntimeCase{'good_enum_match_const_condition', enum_kind + 'const first = Kind.a\nfn f(k Kind) int {\n\treturn match k {\n\t\tfirst { 1 }\n\t\t.b, .c { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.c)))\n}\n', '3'},
+		TypeCheckerRuntimeCase{'good_enum_match_shared_value', multi_enum + 'fn f(k Mv) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.c { 9 }\n\t\t.d { 4 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.d)))\n}\n', '14'},
+	])
 }
 
-// A match nested in a branch of another match on the same immutable enum value
-// only has to list the fields that branch named (vsl and vtl quantile methods).
 fn test_plain_enum_match_parenthesized_fields_must_be_exhaustive() {
 	enum_kind := 'enum Kind {\n\ta\n\tb\n\tc\n}\n'
 	run_bad(v_bin, 'bad_enum_match_parenthesized_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t(Kind.a) { 1 }\n\t\t((Kind.b)) { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.c)))\n}\n', 'match must be exhaustive (add match branches for: `.c` or `else {}` at the end)')
@@ -2189,28 +2184,33 @@ fn test_plain_enum_match_parenthesized_fields_must_be_exhaustive() {
 fn test_plain_enum_match_unknown_discriminants() {
 	// A character initializer is valid even when the static enum evaluator cannot fold it.
 	letters := '@[_allow_multiple_values]\nenum Letter {\n\talias = `a`\n\ta = 97\n\tb = 98\n\tc = 99\n}\n'
-	unnamed_unknown := run_good(v_bin, 'good_enum_match_unnamed_unknown_value', letters + 'fn f(k Letter) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.alias) + f(.a) + f(.b) + f(.c)))\n}\n')
-	assert unnamed_unknown == '7'
-	named_unknown := run_good(v_bin, 'good_enum_match_named_unknown_value', letters + 'fn f(k Letter) int {\n\treturn match k {\n\t\t.alias { 1 }\n\t\t.b { 2 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.alias) + f(.a) + f(.b) + f(.c)))\n}\n')
-	assert named_unknown == '7'
 	// Unknown unnamed values do not hide a known value missing from known conditions.
 	run_bad(v_bin, 'bad_enum_match_unknown_and_known_missing_values', letters + 'fn f(k Letter) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.c)))\n}\n', 'match must be exhaustive (add match branches for: `.c` or `else {}` at the end)')
-	conditional := run_good(v_bin, 'good_enum_match_conditional_duplicate_value', '@[_allow_multiple_values]\nenum Choice {\n\talias = if true { 9 } else { 10 }\n\ta = 9\n\tb = 10\n}\nfn f(k Choice) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.alias) + f(.a) + f(.b)))\n}\n')
-	assert conditional == '4'
+	run_good_module_batch(v_bin, 'unknown_enum_discriminants', [
+		TypeCheckerRuntimeCase{'good_enum_match_unnamed_unknown_value', letters + 'fn f(k Letter) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.alias) + f(.a) + f(.b) + f(.c)))\n}\n', '7'},
+		TypeCheckerRuntimeCase{'good_enum_match_named_unknown_value', letters + 'fn f(k Letter) int {\n\treturn match k {\n\t\t.alias { 1 }\n\t\t.b { 2 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.alias) + f(.a) + f(.b) + f(.c)))\n}\n', '7'},
+		TypeCheckerRuntimeCase{'good_enum_match_conditional_duplicate_value', '@[_allow_multiple_values]\nenum Choice {\n\talias = if true { 9 } else { 10 }\n\ta = 9\n\tb = 10\n}\nfn f(k Choice) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.alias) + f(.a) + f(.b)))\n}\n', '4'},
+	])
 }
 
 fn test_plain_enum_match_unknown_values_without_multiple_values_attribute() {
 	// Without @[_allow_multiple_values] field values are distinct, so a value
 	// that V cannot fold never covers another field.
-	run_bad(v_bin, 'bad_enum_match_c_values_missing_fields', '#include <errno.h>\nenum Er {\n\ta = C.EPERM\n\tb = C.ENOENT\n\tc = C.ESRCH\n}\nfn f(k Er) int {\n\treturn match k {\n\t\t.a { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.c)))\n}\n', 'match must be exhaustive (add match branches for: `.b`, `.c` or `else {}` at the end)')
-	run_bad(v_bin, 'bad_enum_match_char_values_missing_fields', 'enum Ch {\n\tx = `x`\n\ty = `y`\n\tz = `z`\n}\nfn f(k Ch) int {\n\treturn match k {\n\t\t.x { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.z)))\n}\n', 'match must be exhaustive (add match branches for: `.y`, `.z` or `else {}` at the end)')
+	run_bad_module_batch(v_bin, [
+		TypeCheckerRejection{'bad_enum_match_c_values_missing_fields', '#include <errno.h>\nenum Er {\n\ta = C.EPERM\n\tb = C.ENOENT\n\tc = C.ESRCH\n}\nfn f(k Er) int {\n\treturn match k {\n\t\t.a { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.c)))\n}\n', 'match must be exhaustive (add match branches for: `.b`, `.c` or `else {}` at the end)'},
+		TypeCheckerRejection{'bad_enum_match_char_values_missing_fields', 'enum Ch {\n\tx = `x`\n\ty = `y`\n\tz = `z`\n}\nfn f(k Ch) int {\n\treturn match k {\n\t\t.x { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.z)))\n}\n', 'match must be exhaustive (add match branches for: `.y`, `.z` or `else {}` at the end)'},
+	])
 }
 
+// A match nested in a branch of another match on the same immutable enum value
+// only has to list the fields that branch named (vsl and vtl quantile methods).
 fn test_nested_enum_match_is_narrowed_by_outer_branch() {
 	enum_kind := 'enum Kind {\n\ta\n\tb\n\tc\n\td\n}\n'
 	nested := run_good(v_bin, 'good_enum_match_nested_narrowed', enum_kind + 'fn f(k Kind) int {\n\tmut x := 0\n\tmatch k {\n\t\t.a { x = 1 }\n\t\t.b, .c, .d {\n\t\t\tx = match k {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t\t.d { 4 }\n\t\t\t}\n\t\t}\n\t}\n\treturn x\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c) + f(.d)))\n}\n')
 	assert nested == '10'
-	run_bad(v_bin, 'bad_enum_match_nested_narrowed_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b, .c, .d {\n\t\t\tmatch k {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t}\n\t\t}\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.d` or `else {}` at the end)')
-	// A mutable binding can change inside the branch, so it is not narrowed.
-	run_bad(v_bin, 'bad_enum_match_nested_mut_not_narrowed', enum_kind + 'fn f(k Kind) int {\n\tmut m := k\n\treturn match m {\n\t\t.a { 1 }\n\t\t.b, .c, .d {\n\t\t\tm = .a\n\t\t\tmatch m {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t\t.d { 4 }\n\t\t\t}\n\t\t}\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.a` or `else {}` at the end)')
+	run_bad_module_batch(v_bin, [
+		TypeCheckerRejection{'bad_enum_match_nested_narrowed_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b, .c, .d {\n\t\t\tmatch k {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t}\n\t\t}\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.d` or `else {}` at the end)'},
+		// A mutable binding can change inside the branch, so it is not narrowed.
+		TypeCheckerRejection{'bad_enum_match_nested_mut_not_narrowed', enum_kind + 'fn f(k Kind) int {\n\tmut m := k\n\treturn match m {\n\t\t.a { 1 }\n\t\t.b, .c, .d {\n\t\t\tm = .a\n\t\t\tmatch m {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t\t.d { 4 }\n\t\t\t}\n\t\t}\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.a` or `else {}` at the end)'},
+	])
 }

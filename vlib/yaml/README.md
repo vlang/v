@@ -9,6 +9,7 @@ The parser reads one document, with optional `---` and `...` markers.
 Unquoted `.inf`, `-.inf` and `.nan` are floating-point values. JSON output uses quoted
 YAML spellings for nonfinite numbers.
 Block scalars accept a single indentation digit from 1 to 9 and an optional chomping indicator.
+Tabs after the required spaces in a block scalar are part of the content.
 Folded scalars preserve line breaks next to more-indented content.
 It rejects additional documents, content after `...`, undefined aliases, and
 duplicate keys within a mapping.

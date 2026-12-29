@@ -20,6 +20,9 @@ Use brackets around IPv6 literals, for example `ws://[::1]:8080/chat?next=/a?b=1
 The dial address and HTTP `Host` header use `[::1]:8080`. The request target keeps
 the complete query, including additional question marks.
 
+If dialing or the opening handshake fails, `connect()` and `connect_with_dialer()`
+return the error and leave the client closed. You can retry on the same client.
+
 ## Explicit write batching
 
 Opening handshakes reject empty input and malformed header lines with an error.
@@ -86,6 +89,8 @@ synchronously. Pending frame writes finish before the socket is released.
 Winsock does not wake a blocked wait when another thread shuts the socket down, so on
 Windows a plain socket reader rechecks for `close()` every 100 ms while it waits.
 
+The client treats schemes case-insensitively. For example, `WSS://` selects TLS and defaults to
+port 443.
 Plain `ws://` clients and accepted server connections do not create TLS contexts.
 Only `wss://` clients allocate them, including the fresh context retained for reconnection
 after `close`.

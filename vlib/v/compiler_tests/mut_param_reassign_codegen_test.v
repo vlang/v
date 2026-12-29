@@ -1,4 +1,3 @@
-import json2
 import os
 import v.tempname
 
@@ -31,12 +30,6 @@ struct MutParamReassignCase {
 	expected string
 }
 
-struct MutParamReassignDiagnostic {
-	file     string
-	severity string
-	message  string
-}
-
 fn mut_param_reassign_write_module(dir string, module_name string, name string, source string) {
 	module_dir := os.join_path(dir, module_name)
 	os.mkdir(module_dir) or { panic(err) }
@@ -57,7 +50,7 @@ fn mut_param_reassign_run_good_batch(cases []MutParamReassignCase) {
 		source := case.source.replace_once('\nfn main()', '\npub fn exercise()')
 		mut_param_reassign_write_module(dir, module_name, case.name, source)
 	}
-	os.write_file(os.join_path(dir, 'main.v'), "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
+	os.write_file(os.join_path(dir, 'main.v'), "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
 		panic(err)
 	}
 	bin := os.join_path(dir, 'program')
@@ -83,18 +76,14 @@ fn mut_param_reassign_run_bad_batch(cases []MutParamReassignCase) {
 	os.write_file(os.join_path(dir, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n') or {
 		panic(err)
 	}
-	compile := os.exec([@VEXE, '-json-errors', '-b', 'c', '-o', os.join_path(dir, 'program'), dir])
+	compile := os.exec([@VEXE, '-nocolor', '-b', 'c', '-o', os.join_path(dir, 'program'), dir])
 	assert compile.exit_code != 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 	mut errors := map[string][]string{}
 	for line in compile.output.split_into_lines() {
-		if !line.starts_with('{') {
-			continue
-		}
-		diagnostic := json2.decode[MutParamReassignDiagnostic](line) or { panic(err) }
-		if diagnostic.severity == 'error' {
-			errors[os.file_name(diagnostic.file)] << diagnostic.message
-		}
+		location, message := line.split_once(': error: ') or { continue }
+		file := location.all_before_last(':').all_before_last(':')
+		errors[os.file_name(file)] << message
 	}
 	for case in cases {
 		assert errors['${case.name}.v'].any(it.contains(case.expected)), '${case.name}: expected `${case.expected}` in\n${compile.output}'

@@ -13,6 +13,9 @@
 * Failed connection attempts release their ODBC handles before returning an error.
 * For non-MSSQL ODBC sources, pass a DSN or raw ODBC string directly.
 
+When an `UPDATE` or `DELETE` matches no rows, `query`, `exec` and prepared statements
+return an empty result with `num_rows_affected` set to zero.
+
 ## Text parameters and results
 
 Text parameters use the Unicode SQL type `SQL_WVARCHAR`. For UTF-8 text, configure the ODBC

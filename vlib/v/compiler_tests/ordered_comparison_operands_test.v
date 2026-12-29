@@ -5,10 +5,10 @@
 // The expected messages are the ones V1 reports for the same code, except for
 // the comparisons marked below that V1 let through to the C compiler.
 import os
-import rand
 import v.cmdexec
+import v.tempname
 
-const ordered_test_dir = os.join_path(os.vtmp_dir(), 'v_ordered_comparison_${rand.ulid()}')
+const ordered_test_dir = os.join_path(os.vtmp_dir(), 'v_ordered_comparison_${tempname.unique_token()}')
 
 const ordered_ops = ['<', '>', '<=', '>=']
 
@@ -338,19 +338,17 @@ fn run_ordered_comparison_compiler(args []string) os.Result {
 	})
 }
 
-fn unique_temp_path(name string) string {
-	return os.join_path(ordered_test_dir, '${name}_${rand.ulid()}')
-}
-
 fn check_errors(name string, src string) []ErrorAt {
-	path := unique_temp_path(name) + '.v'
+	path := os.join_path(ordered_test_dir, '${name}.v')
 	os.write_file(path, src) or { panic(err) }
 	defer {
 		os.rm(path) or {}
 	}
 	errors := check_file_errors(path)
+	// The matrix reports thousands of errors for the same file.
+	expected_path := os.real_path(path)
 	for err in errors {
-		assert os.real_path(err.file) == os.real_path(path), 'error in another file: ${err}'
+		assert err.file == expected_path || os.real_path(err.file) == expected_path, 'error in another file: ${err}'
 	}
 	return errors
 }
@@ -382,7 +380,7 @@ fn check_file_errors(path string) []ErrorAt {
 }
 
 fn run_good(name string, src string) string {
-	out := unique_temp_path(name)
+	out := os.join_path(ordered_test_dir, name)
 	good_src := out + '.v'
 	os.write_file(good_src, src) or { panic(err) }
 	defer {
@@ -989,7 +987,7 @@ fn main() {}
 fn test_ordered_comparisons_in_templates() {
 	// The code of a template is checked as part of the function that renders
 	// it, with positions that belong to the template rather than to the V file.
-	dir := unique_temp_path('templates')
+	dir := os.join_path(ordered_test_dir, 'templates')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}

@@ -28,8 +28,6 @@ fn test_dump_expr_codegen_and_output() {
 	src := bin + '.v'
 	source := "module main
 
-import os
-
 fn f() int {
 	return dump(3)
 }
@@ -71,7 +69,7 @@ fn check_pointer() {
 }
 
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 		'transparent' { check_transparent() }
 		'stderr' { check_stderr() }
 		'pointer' { check_pointer() }

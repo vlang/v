@@ -1,3 +1,5 @@
+import hidden_calls
+
 struct Item {
 	n int
 }
@@ -64,6 +66,7 @@ fn check_shared_storage() {
 
 fn main() {
 	match arguments()[1] {
+		'hidden' { hidden_calls.run() }
 		'values' {
 			check_values()
 			println('current: ${current.n}, outer: ${outer.inner.n}, items: ${items[0].n}')

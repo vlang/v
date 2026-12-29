@@ -12,47 +12,28 @@ import v.tempname
 // unconditionally for such types.
 
 const heap_attr_root = os.join_path(os.vtmp_dir(), 'v_heap_attr_runtime_${tempname.unique_token()}')
+const heap_attr_bin = os.join_path(heap_attr_root, 'app' + $if windows { '.exe' } $else { '' })
 
 fn testsuite_end() {
 	os.rmdir_all(heap_attr_root) or {}
 }
 
-// Each runtime case has its own Test struct. Compile the modules together on
-// first use, then run each case in its own process.
+// Compile on first use and keep the generated C for the allocation checks.
 fn heap_attr_run_good(name string) !string {
 	root := heap_attr_root
-	out := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
-	if !os.is_file(out) {
+	if !os.is_file(heap_attr_bin) {
 		for path, source in heap_attr_files {
 			file := os.join_path(root, path)
 			os.mkdir_all(os.dir(file))!
 			os.write_file(file, source)!
 		}
-		compile := cmdexec.run(@VEXE, [os.join_path(root, 'main.v'), '-b', 'c', '-o', out])
+		compile := cmdexec.run(@VEXE, [os.join_path(root, 'main.v'), '-b', 'c', '-o', heap_attr_bin])
 		assert compile.exit_code == 0, '${name}: compile failed\n${compile.output}'
 		assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed\n${compile.output}'
 	}
-	run := cmdexec.run(out, [name])
+	run := cmdexec.run(heap_attr_bin, [name])
 	assert run.exit_code == 0, '${name}: run failed\n${run.output}'
 	return run.output.trim_space()
-}
-
-// heap_attr_generated_c translates `src` to C only (no cc invocation), so
-// tests can inspect the generated storage/allocation shape directly instead
-// of inferring it indirectly from runtime behavior.
-fn heap_attr_generated_c(name string, src string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v_heap_attr_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	base := os.join_path(dir, 'v_${name}')
-	src_path := base + '.v'
-	c_path := base + '.c'
-	os.write_file(src_path, src) or { panic(err) }
-	translate := cmdexec.run(@VEXE, [src_path, '-b', 'c', '-o', c_path])
-	assert translate.exit_code == 0, '${name}: translate to C failed\n${translate.output}'
-	return os.read_file(c_path) or { panic(err) }
 }
 
 // A plain `t := Test{}` declaration of a `@[heap]`-tagged struct must
@@ -60,8 +41,9 @@ fn heap_attr_generated_c(name string, src string) string {
 // allocation), while an otherwise-identical non-tagged struct keeps its
 // ordinary stack-value declaration.
 fn test_heap_attr_struct_decl_is_heap_allocated() {
-	c_src := heap_attr_generated_c('heap_attr_decl_shape',
-		'@[heap]\nstruct Tagged {\nmut:\n\tval int\n}\n\nstruct Plain {\nmut:\n\tval int\n}\n\nfn main() {\n\ttagged := Tagged{val: 5}\n\tplain := Plain{val: 5}\n\tprintln(tagged.val + plain.val)\n}\n')
+	out := heap_attr_run_good('decl_shape')!
+	assert out == '10'
+	c_src := os.read_file(heap_attr_bin + '.c')!
 	assert c_src.contains('main__Tagged* tagged = (main__Tagged*)memdup_noscan('), 'expected heap allocation for @[heap]-tagged struct decl, got:\n${c_src}'
 
 	assert c_src.contains('main__Plain plain = (main__Plain){'), 'expected plain stack-value decl for untagged struct, got:\n${c_src}'
@@ -111,6 +93,23 @@ import escape_safety
 import issue_28084
 
 @[heap]
+struct Tagged {
+mut:
+	val int
+}
+
+struct Plain {
+mut:
+	val int
+}
+
+fn decl_shape() {
+	tagged := Tagged{val: 5}
+	plain := Plain{val: 5}
+	println(tagged.val + plain.val)
+}
+
+@[heap]
 struct Test {
 mut:
 	name string
@@ -125,6 +124,7 @@ fn string_interp() {
 
 fn main() {
 	match arguments()[1] {
+		'decl_shape' { decl_shape() }
 		'deep_copy' { deep_copy.exercise() }
 		'string_interp' { string_interp() }
 		'escape_safety' { escape_safety.exercise() }

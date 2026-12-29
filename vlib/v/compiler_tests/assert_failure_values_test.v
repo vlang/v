@@ -2,31 +2,16 @@ module v3tests
 
 import os
 
-fn run_assert_failure_source(name string, src string) os.Result {
-	return run_assert_failure_source_with_flags(name, src, '')
-}
-
-fn run_assert_failure_source_with_flags(name string, src string, flags string) os.Result {
-	tmp := os.join_path(os.vtmp_dir(), 'v3_assert_failure_values')
-	os.mkdir_all(tmp) or { panic(err) }
-	source := os.join_path(tmp, name)
-	os.write_file(source, src) or { panic(err) }
-	return os.exec([@VEXE, '-no-memory-limit', ...(os.split_args(flags) or { panic(err) }), 'run',
-		source])
+fn run_assert_failure_source(name string, flags ...string) os.Result {
+	source := os.join_path(os.dir(@FILE), 'testdata', 'assert_failure', name)
+	bin := os.join_path(assert_cases_dir, name.all_before_last('.'))
+	return os.exec([@VEXE, '-no-memory-limit', ...flags, '-o', bin, 'run', source])
 }
 
 // test_failed_assert_reports_operand_values checks the report of a failed assert
 // outside of test files, see https://github.com/vlang/v/issues/28901 .
 fn test_failed_assert_reports_operand_values() {
-	result := run_assert_failure_source('main.v', "fn foo() string {
-	return 'zzz'
-}
-
-fn main() {
-	assert foo() == 'www'
-	println('unreachable')
-}
-")
+	result := run_assert_failure_source('main.v')
 	assert result.exit_code == 1, result.output
 	lines := result.output.trim_space().split_into_lines()
 	assert lines.len == 4, result.output
@@ -37,55 +22,7 @@ fn main() {
 }
 
 fn test_failed_assert_reports_operands_with_hidden_calls_once() {
-	result := run_assert_failure_source_with_flags('hidden_calls.v', "__global calls = 0
-
-fn next_id() int {
-	calls++
-	return calls
-}
-
-struct Item {
-	id int = next_id()
-}
-
-struct Outer {
-	inner Item
-}
-
-struct Gen[T] {
-	val T
-	id  int = next_id()
-}
-
-struct Embed {
-	Item
-}
-
-struct Getter {
-	base int
-}
-
-fn (g Getter) [] (i int) int {
-	calls++
-	return g.base + i + calls * 100
-}
-
-@[assert_continues]
-fn check() {
-	assert Outer{}.inner.id == 50
-	assert Gen[int]{}.id == 50
-	assert Embed{}.id == 50
-	g := Getter{
-		base: 1
-	}
-	assert g[0] == 50
-}
-
-fn main() {
-	check()
-	println('calls: \${calls}')
-}
-", '-enable-globals')
+	result := run_operator_assert_case('hidden')
 	assert result.exit_code == 0, result.output
 	output := result.output
 	assert output.contains('   left value: Outer{}.inner.id = 1\n'), output
@@ -202,106 +139,8 @@ fn assert_failure_reports(output string) map[string]string {
 }
 
 fn test_failed_asserts_in_test_files_report_case_values() {
-	result := run_assert_failure_source('assert_reports_test.v', "struct Point {
-	x int
-	y int
-}
-
-fn next(mut calls []string) string {
-	calls << 'next'
-	return 'call \${calls.len}'
-}
-
-fn check_answer(x int) {
-	assert x == 42
-}
-
-fn test_call_operand() {
-	mut calls := []string{}
-	assert next(mut calls) == 'call 2', 'calls: \${calls}'
-}
-
-fn test_struct_operands() {
-	assert Point{1, 2} == Point{1, 3}
-}
-
-fn test_string_order() {
-	assert 'abc' > 'xyz'
-}
-
-fn test_array_operands() {
-	values := [3]
-	assert values == [1, 2]
-}
-
-fn test_message_without_values() {
-	ok := false
-	assert ok, 'ok is false'
-}
-
-fn test_assert_in_helper() {
-	check_answer(1)
-}
-
-struct Box {
-mut:
-	n int
-	s string
-}
-
-fn bump(mut b Box) int {
-	b.n++
-	return b.n
-}
-
-fn grow(mut b Box) string {
-	b.s += 'b'
-	return b.s
-}
-
-fn test_int_operands() {
-	mut b := Box{}
-	assert b.n == bump(mut b)
-}
-
-fn test_string_operands() {
-	mut b := Box{
-		s: 'a'
-	}
-	assert b.s == grow(mut b)
-}
-
-fn test_f32() {
-	p := f32(1.2)
-	assert p + 1 == 1.3
-}
-
-fn start(mut calls []int) int {
-	calls[0]++
-	return 1
-}
-
-fn test_slice_equal() {
-	mut calls := [0]
-	value := 'This is an example string'
-	assert value[start(mut calls)..4] == 'abcdef', 'calls: \${calls[0]}'
-}
-
-fn test_slice_equal_reversed() {
-	value := 'This is an example string'
-	assert 'abcdef' == (value[1..4])
-}
-
-fn test_slice_unequal() {
-	value := 'This is an example string'
-	assert value[1..4] != 'his'
-}
-
-fn test_slice_unequal_reversed() {
-	value := 'This is an example string'
-	assert 'his' != value[1..4]
-}
-")
+	// The outer test's VTEST_ONLY_FN filter must not skip the child assertions.
+	result := run_assert_failure_source('assert_reports_test.v', '-run-only', '*')
 	assert result.exit_code == 1, result.output
 	output := result.output.replace('\r\n', '\n')
 	reports := assert_failure_reports(output)

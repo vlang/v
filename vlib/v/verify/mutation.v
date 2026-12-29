@@ -411,8 +411,7 @@ fn (g &Generator) saves_store_index(array Value, op flat.Op) bool {
 		name := container_text(array.type_name)
 		if name == '[]string' { return op in [.assign, .plus_assign] }
 		if op != .assign || !name.starts_with('[]') { return false }
-		element := element_type_name(array.type_name)
-		return element in g.structs && element !in g.interfaces
+		return g.is_struct_array_element(element_type_name(array.type_name))
 	}
 	if op == .assign { return true }
 	if array.element_type.is_float() {

@@ -1,5 +1,4 @@
 import arrays.parallel
-import json2
 import os
 import v.cmdexec
 import v.tempname
@@ -294,14 +293,6 @@ struct Case {
 	ok   bool   // whether `err` is defined at the marked use
 }
 
-struct ErrScopeDiagnostic {
-	file     string
-	line     int
-	col      int
-	severity string
-	message  string
-}
-
 const undefined_err_messages = ['undefined ident: `err`', 'undefined variable: `err`']
 
 // option_err_hint follows the message when the block handles a failed Option.
@@ -412,26 +403,29 @@ fn run_err_scope_batch(name string, batch []Case) os.Result {
 	os.write_file(main_path, 'module main\n\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n') or {
 		panic(err)
 	}
-	return check_err_scope_source(main_path, '-json-errors')
+	// A batch can exceed the default limit of 20 errors.
+	return check_err_scope_source(main_path, '-message-limit', '1000')
+}
+
+// Group errors by fixture, retaining the line, column and first line of the message.
+fn err_scope_errors(output string) map[string][]string {
+	mut errors := map[string][]string{}
+	for line in output.split_into_lines() {
+		location, message := line.split_once(': error: ') or { continue }
+		position := os.file_name(location)
+		errors[position.all_before(':')] << position.all_after(':') + ': ' + message
+	}
+	return errors
 }
 
 // wrong_in_batch reports a wrong exit code, any error when `expected_exit` is 0, and otherwise each case of
-// `batch` without its expected error. Other errors are not reported. `result` has JSON diagnostics.
+// `batch` without its expected error. Other errors are not reported.
 fn wrong_in_batch(batch []Case, result os.Result, expected_exit int) []string {
 	mut wrong := []string{}
 	if result.exit_code != expected_exit {
 		wrong << 'exit code: expected ${expected_exit}, got ${result.exit_code}\n${result.output}'
 	}
-	mut errors := map[string][]ErrScopeDiagnostic{}
-	for line in result.output.split_into_lines() {
-		if !line.starts_with('{') {
-			continue
-		}
-		diagnostic := json2.decode[ErrScopeDiagnostic](line) or { panic(err) }
-		if diagnostic.severity == 'error' {
-			errors[os.file_name(diagnostic.file)] << diagnostic
-		}
-	}
+	errors := err_scope_errors(result.output)
 	if expected_exit == 0 {
 		wrong << errors.keys().map('${it}: expected no errors, got: ${errors[it]}')
 		return wrong
@@ -440,7 +434,7 @@ fn wrong_in_batch(batch []Case, result os.Result, expected_exit int) []string {
 		line, col := marked_position(c)
 		expected := expected_err_messages(c)
 		found := errors['err_scope_${c.name}.v']
-		if !found.any(it.line == line && it.col == col && it.message.all_before('\n') in expected) {
+		if !expected.any('${line}:${col}: ${it}' in found) {
 			wrong << '${c.name}: expected one of ${expected} at ${line}:${col}, got: ${found}'
 		}
 	}
@@ -450,7 +444,7 @@ fn wrong_in_batch(batch []Case, result os.Result, expected_exit int) []string {
 // wrong_in_program reports an accepted case that fails or prints an error, and a rejected case without its
 // expected error. Other errors of a rejected case are not reported.
 fn wrong_in_program(c Case, result os.Result) []string {
-	errors := result.output.split_into_lines().filter(it.contains(': error: '))
+	errors := err_scope_errors(result.output)
 	if c.ok {
 		if result.exit_code != 0 || errors.len > 0 {
 			return ['${c.name}: expected a successful check\n${result.output}']
@@ -459,7 +453,7 @@ fn wrong_in_program(c Case, result os.Result) []string {
 	}
 	line, col := marked_position(c)
 	expected := expected_err_messages(c)
-	if errors.any(it.all_after('main.v:${line}:${col}: error: ') in expected) {
+	if expected.any('${line}:${col}: ${it}' in errors['main.v']) {
 		return []
 	}
 	return ['${c.name}: expected one of ${expected} at ${line}:${col}, got: ${errors}']
@@ -495,25 +489,19 @@ fn wrong_names(wrong []string) []string {
 	return wrong.map(it.all_before(':'))
 }
 
-// json_diagnostic returns a line of `-json-errors` output about the file `name`.
-fn json_diagnostic(name string, line int, col int, severity string, message string) string {
-	return '{"file":"/tmp/${name}","line":${line},"col":${col},"severity":"${severity}","message":"${message}"}'
-}
-
 fn test_wrong_batch_diagnostics_are_noticed() {
 	rejected := cases.filter(it.name in ['after_guard', 'option_or'])
-	plain := json_diagnostic('err_scope_after_guard.v', 19, 10, 'error', plain_err_message)
-	option := json_diagnostic('err_scope_option_or.v', 16, 11, 'error', option_err_message +
-		'\\nmore details')
-	right := ['a line that is not JSON', plain, option].join('\n')
+	plain := '/tmp/err_scope_after_guard.v:19:10: error: ${plain_err_message}'
+	option := '/tmp/err_scope_option_or.v:16:11: error: ${option_err_message}\nmore details'
+	right := ['unrelated output', plain, option].join('\n')
 	assert wrong_in_batch(rejected, os.Result{1, right}, 1) == []
 	assert wrong_names(wrong_in_batch(rejected, os.Result{0, right}, 1)) == ['exit code']
 	wrong_lines := [
-		json_diagnostic('err_scope_option_or.v', 17, 11, 'error', option_err_message),
-		json_diagnostic('err_scope_option_or.v', 16, 12, 'error', option_err_message),
-		json_diagnostic('err_scope_option_or.v', 16, 11, 'warning', option_err_message),
-		json_diagnostic('err_scope_option_or.v', 16, 11, 'error', plain_err_message),
-		json_diagnostic('main.v', 16, 11, 'error', option_err_message),
+		option.replace('16:11', '17:11'),
+		option.replace('16:11', '16:12'),
+		option.replace('error:', 'warning:'),
+		option.replace(option_err_message, plain_err_message),
+		option.replace('err_scope_option_or.v', 'main.v'),
 	]
 	assert wrong_lines.filter(wrong_names(wrong_in_batch(rejected, os.Result{1, plain + '\n' + it}, 1)) != [
 		'option_or',
@@ -525,7 +513,7 @@ fn test_wrong_batch_diagnostics_are_noticed() {
 	assert wrong_names(wrong_in_batch(rejected, os.Result{1, ''}, 1)) == ['after_guard', 'option_or']
 
 	accepted := cases.filter(it.name in ['or_block', 'guard_else'])
-	warning := json_diagnostic('err_scope_or_block.v', 15, 11, 'warning', 'unused')
+	warning := '/tmp/err_scope_or_block.v:15:11: warning: unused'
 	assert wrong_in_batch(accepted, os.Result{0, warning}, 0) == []
 	assert wrong_names(wrong_in_batch(accepted, os.Result{0, right}, 0)) == [
 		'err_scope_after_guard.v',

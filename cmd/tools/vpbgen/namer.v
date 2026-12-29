@@ -222,6 +222,20 @@ pub fn map_entry_read_fn_name(v_name string, field string) string {
 	return 'read_${method_name(v_name)}_map_${field}_entry'
 }
 
+// The path constants of the services are named here for the same reason.
+
+// service_path_const_name returns the constant holding the path of service
+// `service`, e.g. `kv_service_path`.
+pub fn service_path_const_name(service string) string {
+	return '${snake_case(service)}_service_path'
+}
+
+// method_path_const_name returns the constant holding the path of rpc `rpc_name`
+// of service `service`, e.g. `kv_method_get`.
+pub fn method_path_const_name(service string, rpc_name string) string {
+	return '${snake_case(service)}_method_${snake_case(rpc_name)}'
+}
+
 // zero_value returns an expression for the zero value of a V type, in the form
 // that can be assigned to a `mut` local.
 //

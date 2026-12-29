@@ -42,7 +42,7 @@ fn close_socket(fd int) {
 @[inline]
 fn setup_sock(fd int) ! {
 	flag := i32(1)
-	if C.setsockopt(fd, C.IPPROTO_TCP, C.TCP_NODELAY, &flag, sizeof(i32)) < 0 {
+	if C.setsockopt(fd, C.IPPROTO_TCP, C.TCP_NODELAY, voidptr(&flag), sizeof(i32)) < 0 {
 		return error('setup_sock.setup_sock failed')
 	}
 	$if freebsd || macos || ios || netbsd || dragonfly {
@@ -55,17 +55,13 @@ fn setup_sock(fd int) ! {
 			return error('setup_sock: SO_NOSIGPIPE failed')
 		}
 	}
-	$if freebsd {
-		if C.fcntl(fd, C.F_SETFL, C.SOCK_NONBLOCK) != 0 {
-			return error('fcntl failed')
-		}
-	} $else $if windows {
+	$if windows {
 		non_blocking_mode := u32(1)
 		if C.ioctlsocket(fd, C.FIONBIO, voidptr(&non_blocking_mode)) == C.SOCKET_ERROR {
 			return error('icotlsocket failed')
 		}
 	} $else {
-		// linux and macos
+		// F_SETFL takes O_NONBLOCK; SOCK_NONBLOCK is a socket() type flag, not a file status flag.
 		if C.fcntl(fd, C.F_SETFL, C.O_NONBLOCK) != 0 {
 			return error('fcntl failed')
 		}
@@ -100,6 +96,8 @@ fn fatal_socket_error(fd int) bool {
 
 // listen creates a listening tcp socket and returns its file descriptor.
 fn listen(config Config) !int {
+	saddr := '${config.host}:${config.port}'
+	addrs := net.resolve_addrs(saddr, config.family, .tcp)!
 	// not using `net.TcpSocket`, because not all socket options are defined
 	fd := net.new_socket_handle(config.family, .tcp, 0) or {
 		return error('Failed to create socket')
@@ -116,7 +114,7 @@ fn listen(config Config) !int {
 	if config.family == .ip6 {
 		// set socket to dualstack so connections to both ipv4 and ipv6 addresses
 		// can be accepted
-		net.socket_error(C.setsockopt(fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, &flag_zero, sizeof(i32)))!
+		net.socket_error(C.setsockopt(fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, voidptr(&flag_zero), sizeof(i32)))!
 	}
 	$if linux || termux {
 		// epoll socket options
@@ -130,11 +128,6 @@ fn listen(config Config) !int {
 			net.socket_error(C.setsockopt(fd, C.IPPROTO_TCP, C.TCP_FASTOPEN, &queue_len,
 				sizeof(i32)))!
 		}
-	}
-	// addr settings
-	saddr := '${config.host}:${config.port}'
-	addrs := net.resolve_addrs(saddr, config.family, .tcp) or {
-		panic('Error while resolving `${saddr}`, err: ${err}')
 	}
 	addr := addrs[0]
 	alen := addr.len()

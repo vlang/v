@@ -62,3 +62,13 @@ fn test_get_data_null_does_not_use_buffer_contents() ! {
 	assert rows[0].is_null(0)
 	assert rows[0].val(0) == ''
 }
+
+fn test_no_matching_rows_with_and_without_parameters() ! {
+	mut conn := Connection{}
+	direct := conn.query('DELETE FROM items WHERE id = 0')!
+	assert direct.num_rows_affected == 0
+	assert direct.rows.len == 0 && direct.names.len == 0
+	bound := conn.exec('UPDATE items SET n = 1 WHERE id = ?', ['0'])!
+	assert bound.num_rows_affected == 0
+	assert bound.rows.len == 0 && bound.names.len == 0
+}

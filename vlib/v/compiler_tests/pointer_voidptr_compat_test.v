@@ -32,8 +32,8 @@ fn pointer_voidptr_run_good_batch(dir string, entry PointerReturnCase, cases []P
 		os.write_file(os.join_path(module_dir, 'v_${case.name}.v'), fixture.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
-	main := entry.source.replace_once('\nfn main() {\n', "\nfn main() {\n\tmatch os.args[1] {\n\t\t'${entry.name}' {}\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n")
-	os.write_file(os.join_path(root, 'main.v'), 'module main\n\nimport os\n${imports.join('\n')}\n\n' + main) or {
+	main := entry.source.replace_once('\nfn main() {\n', "\nfn main() {\n\tmatch arguments()[1] {\n\t\t'${entry.name}' {}\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n")
+	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\n' + main) or {
 		panic(err)
 	}
 	bin := os.join_path(root, 'program')

@@ -1165,3 +1165,13 @@ fn test_yaml_collection_properties() ! {
 fn test_empty_tagged_anchor_and_alias() ! {
 	assert parse_text('k:\n  &x !!str\nother: *x')!.to_json() == '{"k":"","other":""}'
 }
+
+fn test_tabs_in_block_scalar_content() ! {
+	assert parse_text('a: |2\n  \t\n  y')!.value('a').string() == '\t\ny\n'
+	assert parse_text('a: |\n  x\n  \ty')!.value('a').string() == 'x\n\ty\n'
+	assert parse_text('a: |\n  \tx\n  y')!.value('a').string() == '\tx\ny\n'
+	assert parse_text('a: >2\n  \tx\n  y')!.value('a').string() == '\tx\ny\n'
+	if _ := parse_text('a: |2\n \tx') {
+		assert false, 'a tab cannot replace required indentation'
+	}
+}
