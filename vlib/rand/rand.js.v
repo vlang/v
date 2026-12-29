@@ -8,19 +8,15 @@ fn internal_fill_buffer_from_set(mut _ PRNG, _ string, mut _ []u8) {
 	panic('todo')
 }
 
-// fn internal_string_from_set(mut rng PRNG, charset string, len int) string {
+// internal_string_from_set samples `len` characters from `charset`.
 fn internal_string_from_set(mut _ PRNG, charset string, len int) string {
-	result := ''
-	#
-	#const characters = charset.str;
-	#const charactersLength = characters.length;
-	#for (let i = 0;i < len.val;i++)
-	#result.str += characters.charAt(Math.random() * charactersLength);
-
-	_ = charset
-	_ = len
-
-	return result
+	return string(JS.eval('(() => {
+		let result = "";
+		for (let i = 0; i < len; i++) {
+			result += charset.charAt(Math.floor(Math.random() * charset.length));
+		}
+		return result;
+	})()'))
 }
 
 fn js_unix_milli() u64 {
