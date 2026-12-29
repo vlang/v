@@ -28,10 +28,13 @@ fn test_unsigned_right_shift_expr() {
 	assert i8(-5) >>> 1 == answer_u8
 }
 
+const shifted_literal = -1 >>> 60
+
 fn test_unsigned_right_shift_literal_uses_int_width() {
 	count := 60
 	shifted := -1 >>> count
 	assert shifted == (int(-1) >>> count)
+	assert shifted_literal == shifted
 	assert typeof(shifted).name == typeof(int(-1) >>> count).name
 	if sizeof(int) == 8 {
 		assert -1 >>> 60 == 15
