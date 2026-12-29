@@ -1361,16 +1361,13 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 
 	internal_define_source := os.join_path(root, 'internal_define.v')
 	os.write_file(internal_define_source, "fn main() {\n\tmessage := 'runtime'\n\tprintln(message)\n\t\$if v3_backend ? {\n\t\tprintln('v3_backend_leaked_to_user')\n\t} \$else {\n\t\tprintln('v3_backend_stays_internal')\n\t}\n}\n")!
-	internal_define_c := os.join_path(root, 'internal_define.c')
 	c_output := os.join_path(root, 'hello.c')
-	c_build := spawn cmdexec.run(v_bin, ['-no-memory-limit', '-o', c_output, source])
-	internal_define_build := spawn cmdexec.run(v_bin, ['-prealloc', '-o', internal_define_c,
+	c_build := spawn cmdexec.run(v_bin, ['-no-memory-limit', '-prealloc', '-o', c_output,
 		internal_define_source])
 	path_output := os.join_path(root, 'hello_path')
 	path_compile := cmdexec.run(v_bin, ['-path', '${driver_cli_vlib_dir}|@vlib|@vmodules', '-o',
 		path_output, source])
 	c_compile := c_build.wait()
-	internal_define_compile := internal_define_build.wait()
 	assert path_compile.exit_code == 0, path_compile.output
 	mut expected_path_output := path_output
 	$if windows {
@@ -1393,14 +1390,12 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	// The Windows builtin includes <io.h> and <fcntl.h>, so C for Windows takes the system
 	// libc preamble, which names the fixed-width types of <stdint.h> (see cgen `preamble`).
 	assert c_source.contains($if windows { 'typedef int8_t i8;' } $else { 'typedef signed char i8;' })
-	assert internal_define_compile.exit_code == 0, internal_define_compile.output
-	internal_define_output := os.read_file(internal_define_c)!
 	// builtin_init starts the arena under `prealloc && v3_backend`, except on Windows, whose
 	// builtin_init does not: there the arena takes its first block on the first allocation.
 	arena_start := $if windows { 'return prealloc_malloc(' } $else { 'prealloc_vinit();' }
-	assert internal_define_output.contains(arena_start)
-	assert internal_define_output.contains('v3_backend_stays_internal')
-	assert !internal_define_output.contains('v3_backend_leaked_to_user')
+	assert c_source.contains(arena_start)
+	assert c_source.contains('v3_backend_stays_internal')
+	assert !c_source.contains('v3_backend_leaked_to_user')
 	debug_source := os.join_path(root, 'debug_comptime.v')
 	os.write_file(debug_source, "fn main() {\n\t\$if debug {\n\t\tprintln('debug')\n\t} \$else {\n\t\tprintln('release')\n\t}\n}\n") or {
 		panic(err)
