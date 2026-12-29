@@ -220,6 +220,8 @@ fn perform_test(mut csvr csv.RandomAccessReader) ! {
 	// test the get cell behaviour
 	assert csvr.get_cell(x: csvr.header_map['b'], y: 1)! == 'dario', 'get_cell failed 1'
 	assert csvr.get_cell(x: csvr.header_map['g'], y: 5)! == csvr.default_cell, 'get_cell out of data failed 2'
+	assert csvr.get_cell(x: 0, y: -1)! == csvr.default_cell
+	assert csvr.get_cell(x: -1, y: 0)! == csvr.default_cell
 	assert csvr.get_cellt(x: 0, y: 1)! == csv.CellValue(0), 'get_cellt [int] failed'
 	assert csvr.get_cellt(x: 1, y: 1)! == csv.CellValue('dario'), 'get_cellt [string] failed'
 	assert csvr.get_cellt(x: 2, y: 1)! == csv.CellValue(f32(.2)), 'get_cell [f32] failed'
