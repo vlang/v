@@ -110,6 +110,9 @@ generic conversion.
 Partial tables preserve the existing defaults inside a present optional struct.
 When that optional field is `none`, a table initializes it from the struct's own defaults.
 
+When encoding a struct, `time.Time` fields become UTC date-times with nanosecond precision.
+Empty `toml.Date`, `toml.Time` and `toml.DateTime` fields are omitted.
+
 TOML has no struct embedding, so the fields of an embedded struct are read from and
 written to the same table as the fields of the embedding struct. When decoding, a
 table named after the embedded struct (e.g. `[Db]`) is accepted too and takes
