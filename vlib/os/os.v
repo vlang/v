@@ -229,6 +229,31 @@ fn read_lines_from_open_file(mut file File) ![]string {
 	return lines
 }
 
+// remove_partial_file removes `path` after a failed write, but only when it
+// is a regular file: a device such as /dev/full must never be unlinked.
+fn remove_partial_file(path string) {
+	$if !js {
+		if inode(path).typ == .regular {
+			rm(path) or {}
+		}
+	} $else {
+		rm(path) or {}
+	}
+}
+
+// finish_written_file flushes `f` and closes it, reporting a flush error
+// instead of discarding it, and removes the partial file on failure. A
+// buffered write can only report an error such as ENOSPC at the flush, so
+// callers that own the file must check it here rather than in `close`.
+fn finish_written_file(mut f File, path string) ! {
+	f.flush_checked() or {
+		f.close()
+		remove_partial_file(path)
+		return err
+	}
+	f.close()
+}
+
 // write_lines writes the given array of `lines` to `path`.
 // The lines are separated by `\n` .
 pub fn write_lines(path string, lines []string) ! {
@@ -237,8 +262,13 @@ pub fn write_lines(path string, lines []string) ! {
 		f.close()
 	}
 	for line in lines {
-		f.writeln(line)!
+		f.writeln(line) or {
+			f.close()
+			remove_partial_file(path)
+			return err
+		}
 	}
+	finish_written_file(mut f, path)!
 }
 
 // sigint_to_signal_name will translate `si` signal integer code to it's string code representation.
@@ -726,7 +756,12 @@ pub fn write_file(path string, text string) ! {
 			defer {
 				f.close()
 			}
-			unsafe { f.write_full_buffer(text.str, uint(text.len))! }
+			unsafe { f.write_full_buffer(text.str, uint(text.len)) } or {
+				f.close()
+				remove_partial_file(path)
+				return err
+			}
+			finish_written_file(mut f, path)!
 		}
 	}
 }

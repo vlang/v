@@ -323,14 +323,41 @@ pub fn (mut c TcpConn) write_ptr(b &u8, len int) !int {
 		eprintln('>>> TcpConn.write_ptr | data.len: ${len:6} | hex: ${unsafe { b.vbytes(len) }.hex()} | data: ' +
 			unsafe { b.vstring_with_len(len) })
 	}
+	// Keep one deadline across partial sends. Even a writable socket can
+	// block on a large send, so only the readiness wait may block on a timed
+	// write: send non-blocking and wait_for_write against the same deadline.
+	// A blocking send here would outlast the configured timeout whenever the
+	// peer stops reading and the send buffer fills.
+	mut deadline := c.write_deadline
+	if !deadline_set(deadline) && c.write_timeout > 0 && c.write_timeout != infinite_timeout {
+		deadline = time.now().add(c.write_timeout)
+	}
+	timed := deadline_set(deadline)
+	flags := if timed { msg_nosignal | msg_dontwait } else { msg_nosignal }
+	$if windows {
+		// Winsock has no per-call MSG_DONTWAIT.
+		if timed && c.is_blocking {
+			set_blocking(c.sock.handle, false)!
+		}
+	}
+	defer {
+		$if windows {
+			if timed && c.is_blocking {
+				set_blocking(c.sock.handle, true) or {}
+			}
+		}
+	}
 	c.last_write_sent = 0
 	unsafe {
 		mut ptr_base := &u8(b)
 		mut total_sent := 0
 		for total_sent < len {
+			if timed && time.now() >= deadline {
+				return error_with_code(err_timed_out.msg(), err_timed_out.code())
+			}
 			ptr := ptr_base + total_sent
 			remaining := len - total_sent
-			mut sent := C.send(c.sock.handle, ptr, remaining, msg_nosignal)
+			mut sent := C.send(c.sock.handle, ptr, remaining, flags)
 			code := error_code()
 			$if trace_tcp_data_write ? {
 				eprintln('>>> TcpConn.write_ptr | data chunk, total_sent: ${total_sent:6}, remaining: ${remaining:6}, ptr: ${voidptr(ptr):x} => sent: ${sent:6}')
@@ -340,7 +367,7 @@ pub fn (mut c TcpConn) write_ptr(b &u8, len int) !int {
 					eprintln('>>> TcpConn.write_ptr | send_failure, data.len: ${len:6}, total_sent: ${total_sent:6}, remaining: ${remaining:6}, ptr: ${voidptr(ptr):x}, c.write_timeout: ${c.write_timeout:3} => sent: ${sent:6}, error code: ${code:3}')
 				}
 				if code in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
-					c.wait_for_write()!
+					wait_for_write(c.sock.handle, deadline, no_timeout)!
 					continue
 				} else {
 					wrap_error(code)!

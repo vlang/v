@@ -138,6 +138,11 @@ pub fn (mut f File) close() {
 	#$fs.closeSync(f.valueOf().fd.valueOf())
 }
 
+// flush_checked flushes any buffered unwritten data left in the file stream,
+// reporting an error when the flush fails. JS writes are unbuffered, so this
+// has nothing to flush.
+pub fn (mut f File) flush_checked() ! {}
+
 // write_full_buffer writes buffer_len bytes from s to the file.
 pub fn (mut f File) write_full_buffer(s voidptr, buffer_len uint) ! {}
 

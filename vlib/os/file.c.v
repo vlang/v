@@ -817,6 +817,33 @@ pub fn (mut f File) flush() {
 	}
 }
 
+// flush_checked flushes any buffered unwritten data left in the file stream,
+// reporting an error when the flush fails. Unlike `flush`, it surfaces the
+// error a buffered write can only produce at this point (for example ENOSPC
+// on a full disk), instead of discarding it.
+pub fn (mut f File) flush_checked() ! {
+	if !f.is_opened {
+		return
+	}
+	$if freestanding || syscalls {
+		// there is no stdio stream buffer to flush
+		return
+	}
+	$if !freestanding && !syscalls {
+		unsafe {
+			C.errno = 0
+			if C.fflush(f.cfile) != 0 {
+				cerror := int(C.errno)
+				if cerror != 0 {
+					return error_with_code('could not flush file: ' +
+						posix_get_error_msg(cerror), cerror)
+				}
+				return error('could not flush file')
+			}
+		}
+	}
+}
+
 pub struct FileNotOpenedError {
 	Error
 }

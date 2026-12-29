@@ -192,8 +192,12 @@ pub fn glob(patterns ...string) ![]string {
 
 pub fn write_file_array(path string, buffer array) ! {
 	mut f := create(path)!
-	f.write_array(buffer)!
-	f.close()
+	f.write_array(buffer) or {
+		f.close()
+		remove_partial_file(path)
+		return err
+	}
+	finish_written_file(mut f, path)!
 }
 
 pub fn chdir(s string) ! {

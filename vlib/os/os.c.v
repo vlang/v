@@ -1990,13 +1990,19 @@ pub fn is_atty(fd int) int {
 }
 
 // write_file_array writes the data in `buffer` to a file in `path`.
-// The file is closed on both success and write failure.
+// The file is closed on both success and write failure, and a failed write
+// or flush removes the partial file instead of leaving it behind.
 pub fn write_file_array(path string, buffer array) ! {
 	mut f := create(path)!
 	defer {
 		f.close()
 	}
-	unsafe { f.write_full_buffer(buffer.data, uint(buffer.len * buffer.element_size))! }
+	unsafe { f.write_full_buffer(buffer.data, uint(buffer.len * buffer.element_size)) } or {
+		f.close()
+		remove_partial_file(path)
+		return err
+	}
+	finish_written_file(mut f, path)!
 }
 
 // glob function searches for all the pathnames matching patterns and returns a
