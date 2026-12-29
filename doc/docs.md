@@ -1119,7 +1119,8 @@ Arithmetic wraps at the declared width. Signed division truncates toward zero.
 `>>` preserves the sign of a signed value. `>>>` fills with zeros and returns the unsigned
 type of the same width. An explicit cast can narrow a runtime value. Use `-check-casts` to
 trap lossy conversions and `-check-overflow` to trap arithmetic overflow on the C backend.
-Out-of-range positive literal casts such as `u7(128)` are compile-time errors.
+The compiler rejects out-of-range integer literal casts such as `u7(128)`, `i8(200)`
+and `i8(-129)`. To narrow a typed value explicitly, use a cast such as `i8(u8(200))`.
 Direct casts between floating-point values and custom integers wider than 64 bits
 are unsupported. The standard `i128` and `u128` types retain their numeric casts.
 
@@ -1685,8 +1686,9 @@ and the corresponding remainder is `0`. Integer division and remainder by zero p
 These rules also apply to `/=` and `%=`.
 String interpolation preserves that integer width before formatting a wrapped result.
 
-An integer literal used with an arithmetic or bitwise compound assignment must fit the target
-type. For example, the compiler rejects `n += 256` when `n` is a `u8`.
+For arithmetic and bitwise compound assignments other than shifts, an integer literal
+must fit the target type. For example, the compiler rejects both `n += 256` and `n += -1`
+when `n` is a `u8`.
 
 Known excessive literal counts for `<<` and `>>` are rejected at compile time. For a direct
 integer-literal left operand, these operators reject literal counts of 64 or more. Use a wider left
