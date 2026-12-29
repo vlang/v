@@ -128,6 +128,17 @@ pub fn (mut g TaskGroup[T]) spawn(f fn () !T) ! {
 	g.mu.unlock()
 	spawn fn [T](group &TaskGroup[T], idx int, f fn () !T) {
 		mut gg := group
+		defer {
+			// An owner can destroy the wait group as soon as wait returns.
+			// Serialize teardown with the last semaphore post in done.
+			$if ownership ? {
+				gg.mu.lock()
+				gg.wg.done()
+				gg.mu.unlock()
+			} $else {
+				gg.wg.done()
+			}
+		}
 		value := f() or {
 			// Record the error and cancel before the (possibly blocking)
 			// channel send, so siblings observing cancellation are woken
@@ -137,14 +148,12 @@ pub fn (mut g TaskGroup[T]) spawn(f fn () !T) ! {
 				idx: idx
 				err: err
 			}
-			gg.wg.done()
 			return
 		}
 		gg.outcomes <- TaskOutcome[T]{
 			idx:   idx
 			value: value
 		}
-		gg.wg.done()
 	}(mut g, idx, f)
 }
 

@@ -56,6 +56,12 @@ helper returns. Neither cancellation nor normal scope completion forcibly stops 
 once, including on early and error return paths. Dropping the group or calling `cancel()`
 does not join its tasks. Spawning after `wait()` starts or calling it twice returns an error.
 
+With `-ownership`, use `owner := sync.new_owned_task_group[int]()` and borrow
+`mut group := owner.get()`. Keep every group reference and task context within
+the owner's lifetime. Call `wait()` for results and errors. If omitted, scope
+exit cancels the group and waits for all children, discarding results and errors.
+A child that ignores cancellation can delay scope exit indefinitely.
+
 ## parallel_for
 
 `sync.parallel_for(start, end, f, workers: n)` calls `f(i)` once for every index in
