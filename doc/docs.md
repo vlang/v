@@ -6543,6 +6543,9 @@ fn main() {
 
 ### Generics
 
+An explicit cast to a type parameter converts the operand to the concrete type.
+For example, when `T` is `f32`, `T(text.f64())` converts the method's `f64` result to `f32`.
+
 Generic callback parameters retain their declared return shape while inferring element types.
 For example, `maps.flat_map` requires a callback returning an array, even when its element type
 is inferred from the callback.
