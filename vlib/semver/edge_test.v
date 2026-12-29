@@ -72,3 +72,10 @@ fn test_core_numbers_must_fit_int() ! {
 	assert !semver.is_valid_range('^${large}.0.0')
 	assert semver.is_valid('1.0.0-${large}+${large}')
 }
+
+fn test_coerce_checks_only_numeric_prefix_for_overflow() ! {
+	assert semver.coerce('1.2.3abcdefghijklmnopqrst')!.str() == '1.2.3'
+	if _ := semver.coerce('1.2.99999999999999999999abc') {
+		assert false, 'overflow before trailing text should fail'
+	}
+}

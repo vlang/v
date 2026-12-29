@@ -1,5 +1,7 @@
 module semver
 
+import strconv
+
 // * Private structs and functions.
 struct RawVersion {
 	prerelease     string
@@ -41,17 +43,12 @@ fn parse(input string) RawVersion {
 	}
 }
 
-const max_component = max_int.str()
-
-// Only the numeric core is stored as ints. Prerelease identifiers stay strings.
+// Only the numeric core is stored as ints. Coercion accepts trailing text,
+// so check the value of the parsed prefix even when parsing stops early.
 fn (ver RawVersion) components_fit() bool {
 	for index in versions {
-		part := ver.raw_ints[index]
-		if part.len < max_component.len {
-			continue
-		}
-		digits := part.trim_left('0')
-		if digits.len > max_component.len || (digits.len == max_component.len && digits > max_component) {
+		value, status := strconv.common_parse_uint2(ver.raw_ints[index], 10, 0)
+		if status < 0 || value > u64(max_int) {
 			return false
 		}
 	}
