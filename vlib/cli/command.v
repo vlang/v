@@ -287,7 +287,11 @@ fn (mut cmd Command) add_default_commands() {
 
 fn (mut cmd Command) parse_flags() {
 	for cmd.args.len > 0 {
-		if !cmd.args[0].starts_with('-') {
+		if cmd.args[0] == '--' {
+			cmd.args = cmd.args[1..]
+			return
+		}
+		if !cmd.args[0].starts_with('-') || cmd.args[0] == '-' {
 			return
 		}
 		mut found := false

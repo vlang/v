@@ -20,6 +20,23 @@ fn test_if_command_parses_empty_args() {
 	assert cmd.name == 'command' && cmd.args == []
 }
 
+fn test_double_dash_stops_flag_parsing() {
+	mut cmd := cli.Command{
+		name:       'command'
+		posix_mode: true
+		execute:    empty_func
+	}
+	cmd.parse(['command', '--', '-file', '--other'])
+	assert cmd.args == ['-file', '--other']
+
+	mut dash_cmd := cli.Command{
+		name:    'command'
+		execute: empty_func
+	}
+	dash_cmd.parse(['command', '-', '-5'])
+	assert dash_cmd.args == ['-', '-5']
+}
+
 fn test_if_command_parses_args() {
 	mut cmd := cli.Command{
 		name:    'command'
