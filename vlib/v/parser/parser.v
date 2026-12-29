@@ -3571,6 +3571,10 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 			}
 			embedding_allowed = false
 		} else {
+			if p.tok in [.plus, .minus, .mul, .div, .mod, .power] {
+				p.record_diagnostic_span('unexpected operator `${p.tok.str()}` in struct field declaration',
+					p.tok_pos, p.tok_end)
+			}
 			p.next()
 		}
 	}
