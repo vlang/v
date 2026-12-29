@@ -4,6 +4,7 @@
 It supports nested mappings, sequences, flow-style collections, block scalars,
 tree access through `yaml.Any`, and generic struct encode/decode.
 The parser reads one document, with optional `---` and `...` markers.
+A tag after `---` can precede a root mapping or sequence on the following lines.
 Unquoted `.inf`, `-.inf` and `.nan` are floating-point values. JSON output uses quoted
 YAML spellings for nonfinite numbers.
 Block scalars accept a single indentation digit from 1 to 9 and an optional chomping indicator.
