@@ -115,6 +115,10 @@ struct Round4RuntimeCase {
 }
 
 fn round4_check_runtime(name string, cases []Round4RuntimeCase) {
+	round4_check_runtime_outputs(round4_compile_runtime(name, cases), cases)
+}
+
+fn round4_compile_runtime(name string, cases []Round4RuntimeCase) string {
 	mut files := map[string]string{}
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}
@@ -126,7 +130,7 @@ fn round4_check_runtime(name string, cases []Round4RuntimeCase) {
 		files['${module_name}/${case.name}.v'] = source.replace_once('\nfn main()', '\npub fn exercise()')
 	}
 	files['main.v'] = "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
-	round4_check_runtime_outputs(name, cases, files)
+	return round4_compile_good_project(v_bin, name, files, '')
 }
 
 fn round4_check_main_runtime(name string, cases []Round4RuntimeCase, extra_files map[string]string) {
@@ -138,11 +142,11 @@ fn round4_check_main_runtime(name string, cases []Round4RuntimeCase, extra_files
 		calls << "\t\t'${case.name}' { ${case.name}() }"
 	}
 	files['main.v'] = "module main\n\nimport os\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
-	round4_check_runtime_outputs(name, cases, files)
+	bin_path := round4_compile_good_project(v_bin, name, files, '')
+	round4_check_runtime_outputs(bin_path, cases)
 }
 
-fn round4_check_runtime_outputs(name string, cases []Round4RuntimeCase, files map[string]string) {
-	bin_path := round4_compile_good_project(v_bin, name, files, '')
+fn round4_check_runtime_outputs(bin_path string, cases []Round4RuntimeCase) {
 	for case in cases {
 		out := round4_run_binary(case.name, bin_path, case.name)
 		assert out == case.expected, '${case.name}: expected ${case.expected}\n${out}'
@@ -2123,8 +2127,25 @@ fn test_selective_imported_enum_alias_resolves_underlying_enum() {
 	assert out == 'red', out
 }
 
+// Each case keeps its own module. Share the build, then run only the selected test's cases.
+fn round4_branch_bin() string {
+	name := 'comptime_branches' + $if windows { '.exe' } $else { '' }
+	bin := round4_tmp_path(name)
+	if os.is_file(bin) {
+		return bin
+	}
+	mut cases := round4_type_group_cases()
+	cases << round4_shadowing_cases()
+	cases << round4_pruning_cases()
+	return round4_compile_runtime(name, cases)
+}
+
 fn test_shared_and_voidptr_type_groups() {
-	round4_check_runtime('shared_and_voidptr_type_groups', [
+	round4_check_runtime_outputs(round4_branch_bin(), round4_type_group_cases())
+}
+
+fn round4_type_group_cases() []Round4RuntimeCase {
+	return [
 		Round4RuntimeCase{'shared_type_group', "struct Counter {}
 
 fn main() {
@@ -2160,7 +2181,7 @@ fn main() {
 	println(classify(S{}))
 }
 ', 'int\nstruct'},
-	])
+	]
 }
 
 fn test_comptime_method_and_attribute_metadata() {
@@ -2864,7 +2885,11 @@ fn attribute_line_pseudo_token_positions_source(name string) string {
 }
 
 fn test_comptime_pseudo_values_and_define_shadowing() {
-	round4_check_runtime('comptime_pseudo_values_and_define_shadowing', [
+	round4_check_runtime_outputs(round4_branch_bin(), round4_shadowing_cases())
+}
+
+fn round4_shadowing_cases() []Round4RuntimeCase {
+	return [
 		Round4RuntimeCase{'pseudo_value_cached_local', "fn main() {
 	c := 'js'
 	_ = c
@@ -2898,7 +2923,7 @@ fn test_comptime_pseudo_values_and_define_shadowing() {
 	}
 }
 ", 'ok'},
-	])
+	]
 }
 
 fn test_raw_string_comptime_match_literals_are_normalized() {
@@ -3168,7 +3193,11 @@ fn main() {
 }
 
 fn test_deferred_reflection_branch_pruning() {
-	round4_check_runtime('deferred_reflection_branch_pruning', [
+	round4_check_runtime_outputs(round4_branch_bin(), round4_pruning_cases())
+}
+
+fn round4_pruning_cases() []Round4RuntimeCase {
+	return [
 		Round4RuntimeCase{
 			name:     'deferred_loop_unselected_metadata_branches'
 			source:   '@[get]
@@ -3270,7 +3299,7 @@ fn main() {
 	println('ok')
 }
 ", 'ok'},
-	])
+	]
 }
 
 fn test_empty_deferred_reflection_loops_skip_static_body_checks() {
