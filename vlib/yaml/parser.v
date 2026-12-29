@@ -466,7 +466,7 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 		full := p.collect_flow_continuation(d.rest)!
 		parse_flow_value(full, mut p)!
 	} else {
-		entry := split_mapping_entry(if d.alias != '' { rest_in } else { d.rest })
+		entry := split_mapping_entry(rest_in)
 		if entry.ok {
 			p.depth = increment_nesting_depth(p.depth)!
 			defer {
@@ -500,7 +500,8 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 				p.idx++
 				result[key] = p.entry_value(next_entry, child_indent)!
 			}
-			Any(result)
+			// A leading anchor belongs to the compact key, not the mapping.
+			return Any(result)
 		} else if d.rest.len > 0 && (d.rest[0] == `"` || d.rest[0] == `'`) {
 			quoted := p.gather_quoted_continuation(d.rest)!
 			parse_scalar(quoted)!
