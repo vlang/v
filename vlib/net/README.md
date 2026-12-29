@@ -31,9 +31,13 @@ the timestamp, including when it has already expired.
 Far-future deadlines, including dates in year 9999, remain finite and retain their full timestamp.
 Waits use bounded intervals internally so the remaining time cannot overflow a duration.
 
-A deadline applies where an operation waits before its system call: the
+TCP writes share a single deadline across partial sends and readiness waits.
+Unless an explicit deadline is set, the write timeout starts when the write begins.
+A timed-out write can already have sent part of its data.
+
+For other operations, a deadline applies where an operation waits before its system call: the
 `wait_for_read`/`wait_for_write`/`wait_for_accept` methods, and in the default build TCP reads and
-accepts and UDP reads. In the default build, writes (TCP, UDP and Unix) and Unix stream reads and
+accepts and UDP reads. In the default build, UDP and Unix writes and Unix stream reads and
 accepts call `send`/`recv`/`accept` first and block there, where no deadline reaches them. Builds
 with `-d net_nonblocking_sockets` or `-use-coroutines` wait first instead, so deadlines apply
 there too. `-use-coroutines` builds enable `net_nonblocking_sockets` from the driver: sockets
