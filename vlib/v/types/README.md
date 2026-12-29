@@ -3,6 +3,9 @@
 Label names must be unique within a function or script, including labels on loops.
 A nested function can use the same label as its enclosing function.
 
+A field default such as `callback FnPtr = FnPtr.nop` requires a declared static method
+when `FnPtr` is a function type alias. The checker reports an unknown method at the selector.
+
 The `@[deprecated]` attribute accepts an optional string literal message.
 For example, `@[deprecated: 'use new_fn()']` is valid and `@[deprecated: 5]` is rejected.
 
