@@ -948,6 +948,27 @@ fn (mut t Transformer) make_interface_literal_from_expr(id NodeId, iface_name_id
 				}
 			}
 		}
+		if node.kind == .index && node.children_count > 0 && !isnil(t.tc) {
+			// Index typing normalizes the container's element alias away
+			// (`[]Text` reads as `string`), but `_typ` must keep the declared
+			// alias so the element's own methods are dispatched. Restore it
+			// from the checker's recorded container type, as for idents.
+			raw_container := t.raw_checker_node_type(t.first_child(node))
+			if raw_container != 0 {
+				declared := t.trim_all_pointer_type(raw_container)
+				elem := if source_type_shape(declared).has(.array_type) {
+					raw_base(declared)
+				} else if t.is_fixed_array_type(declared) {
+					t.for_in_fixed_array_elem_type(declared)
+				} else {
+					u32(0)
+				}
+				if elem != 0 && t.normalize_type_alias(elem) == source_type
+					&& t.tc.parse_type(elem) is types.Alias {
+					source_type = elem
+				}
+			}
+		}
 	}
 	if adjusted_id := t.mut_param_address_source_type(id) {
 		source_type = adjusted_id

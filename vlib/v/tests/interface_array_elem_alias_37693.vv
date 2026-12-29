@@ -1,0 +1,26 @@
+// An element of an array of an alias type must keep the alias when it is
+// converted to an interface, so the alias's methods are dispatched.
+type Text = string
+
+fn (t Text) size() int {
+	return string(t).len
+}
+
+interface Sized {
+	size() int
+}
+
+struct Holder {
+	list []Text
+}
+
+fn first(h &Holder) Sized {
+	return h.list[0]
+}
+
+fn main() {
+	h := Holder{
+		list: [Text('b'.repeat(4))]
+	}
+	println(first(&h).size())
+}
