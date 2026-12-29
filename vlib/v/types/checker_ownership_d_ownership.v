@@ -17916,7 +17916,7 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 		param_idx := tc.ownership_call_arg_decl_param_idx(info, i) +
 			tc.ownership_call_arg_shift(node, info)
 		if is_aggregate {
-			tc.ownership_autofree_copy_generic_aggregate_arg(value_id, decl.idx, param_idx)
+			tc.ownership_autofree_copy_generic_aggregate_arg(id, value_id, decl.idx, param_idx)
 		}
 		if param := tc.ownership_checked_param(decl.idx, param_idx) {
 			tc.ownership_autofree_copy_retained_value(arg_id, OwnershipCheckedArg{
@@ -17961,7 +17961,7 @@ fn (tc &TypeChecker) ownership_autofree_reads_borrowed_value(id flat.NodeId) boo
 // owner (see ownership_autofree_reads_borrowed_value). Like a string, the callee stores it as a
 // `T` without a copy, while its owner still frees the original. ownership_prepare_temporaries
 // makes the copy only when the callee may keep the argument (see ownership_generic_arg_is_copied).
-fn (mut tc TypeChecker) ownership_autofree_copy_generic_aggregate_arg(id flat.NodeId, decl int, param_idx int) {
+fn (mut tc TypeChecker) ownership_autofree_copy_generic_aggregate_arg(call_id flat.NodeId, id flat.NodeId, decl int, param_idx int) {
 	param := tc.ownership_checked_param(decl, param_idx) or { return }
 	if !tc.ownership_checked_param_is_generic(decl, param) {
 		return
@@ -17980,7 +17980,7 @@ fn (mut tc TypeChecker) ownership_autofree_copy_generic_aggregate_arg(id flat.No
 				} else {
 					tc.branch_tail_expr_id(branch_id)
 				}
-				tc.ownership_autofree_copy_generic_aggregate_arg(value_id, decl, param_idx)
+				tc.ownership_autofree_copy_generic_aggregate_arg(call_id, value_id, decl, param_idx)
 			}
 		}
 		.ident, .selector, .index, .dump_expr {
@@ -18009,13 +18009,14 @@ fn (mut tc TypeChecker) ownership_autofree_copy_generic_aggregate_arg(id flat.No
 					decl:         decl
 					param:        param
 					is_aggregate: true
+					call:         int(call_id)
 				}
 			}
 		}
 		else {
 			// `Sum(x)` is lowered from the cast, which takes the copy.
 			payload_id := tc.ownership_sum_constructor_payload(clean_id) or { return }
-			tc.ownership_autofree_copy_generic_aggregate_arg(payload_id, decl, param_idx)
+			tc.ownership_autofree_copy_generic_aggregate_arg(call_id, payload_id, decl, param_idx)
 		}
 	}
 }
@@ -26704,6 +26705,16 @@ pub fn (tc &TypeChecker) generated_read_shares_literals(id flat.NodeId) bool {
 	copies := tc.type_cache.generated_ownership_copies
 	return copies.literal_sharing_reads.len > 0 && (copies.literal_sharing_reads[int(id)]
 		|| copies.literal_sharing_reads[int(tc.ownership_unwrap_expr(id))])
+}
+
+// ownership_generic_result_is_copied reports whether a generic instance with a result of type
+// `typ` copies each part of a parameter that it returns (see note_generic_result_copies).
+fn (tc &TypeChecker) ownership_generic_result_is_copied(typ Type) bool {
+	if !tc.ownership_type_is_owned(typ) { return false }
+	value := sum_escape_success_type(typ)
+	mut seen := map[u32]bool{}
+	return !tc.ownership_type_has_drop_without_clone(value, mut seen)
+		&& tc.ownership_default_clone_missing_method(value) == none
 }
 
 // ownership_type_result_is_owned reports whether the caller owns each result of type `typ`, such
