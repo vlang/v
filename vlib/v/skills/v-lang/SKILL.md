@@ -209,6 +209,12 @@ fn main() {
 }
 ```
 
+## Fixed arrays returned by generic callbacks
+
+When an imported generic struct stores a callback returning a fixed array, the array element
+keeps its original module even if the struct's module declares a type with the same name.
+See `generic_fixed_array_module_test.v`.
+
 ## Raw pointers passed to generic callbacks
 
 `array.pointers()` requires `unsafe` and returns raw pointers. A callback taking `T`

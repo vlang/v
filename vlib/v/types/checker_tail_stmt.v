@@ -22470,18 +22470,20 @@ fn (tc &TypeChecker) c_generic_struct_fixed_array_arg_name(arg_id u32) ?string {
 	if !flat.source_type_shape(clean_id).has(.leading_bracket) {
 		return none
 	}
-	typ := tc.parse_type(clean_id)
-	match typ {
-		ArrayFixed {
-			len_text := if typ.len_expr.len > 0 { typ.len_expr } else { typ.len.str() }
-			len_name := naming.type_name_part(len_text)
-			elem_name := naming.type_name_part(tc.c_type(typ.elem_type))
-			return '${elem_name}_${len_name}'
-		}
-		else {
-			return none
-		}
+	syntax := flat.source_type_syntax(clean_id)
+	if !syntax.first_bracket_closed() || syntax.first_bracket_length() == 0 {
+		return none
 	}
+	// Specializations carry canonical type arguments. Resolving a bare element
+	// in the current worker's module can capture a same-named local declaration.
+	elem := tc.parse_canonical_type_cached(syntax.first_bracket_base())
+	length := flat.source_type_syntax(syntax.first_bracket_length())
+	len_text := if length.decimal() {
+		length.decimal_value().str()
+	} else {
+		flat.source_type_name(syntax.first_bracket_length())
+	}
+	return '${naming.type_name_part(tc.c_type(elem))}_${naming.type_name_part(len_text)}'
 }
 
 fn (tc &TypeChecker) fixed_array_elem_c_type(t &Type) string {
