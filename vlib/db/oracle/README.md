@@ -102,6 +102,10 @@ Transactions are available through both the explicit methods
 Oracle keeps savepoints until the transaction ends or the name is reused.
 `release_savepoint` checks the name and connection without sending SQL.
 
+A failed connection attempt releases partially allocated handles and leaves
+the connection ready for another attempt. Fetching a truncated column reports
+an error with the column position.
+
 ## SQL generation
 
 The driver uses the ORM's standard pagination syntax. An offset without a limit
