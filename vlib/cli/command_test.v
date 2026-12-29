@@ -29,6 +29,16 @@ fn test_if_command_parses_args() {
 	assert cmd.name == 'command' && cmd.args == ['arg0', 'arg1']
 }
 
+fn test_subcommand_name_only_matches_the_first_argument() {
+	mut cmd := cli.Command{
+		name:    'search'
+		version: '1.0.0'
+		execute: empty_func
+	}
+	cmd.parse(['search', 'file.txt', 'version'])
+	assert cmd.args == ['file.txt', 'version']
+}
+
 fn test_if_subcommands_parse_args() {
 	mut cmd := cli.Command{
 		name: 'command'

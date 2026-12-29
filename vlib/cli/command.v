@@ -312,8 +312,8 @@ fn (mut cmd Command) parse_commands(parent_required []string) {
 	cmd.check_help_flag()
 	cmd.check_version_flag()
 	cmd.check_man_flag()
-	for i in 0 .. cmd.args.len {
-		arg := cmd.args[i]
+	if cmd.args.len > 0 {
+		arg := cmd.args[0]
 		for j in 0 .. cmd.commands.len {
 			mut command := cmd.commands[j]
 			if command.matches(arg) {
@@ -327,7 +327,7 @@ fn (mut cmd Command) parse_commands(parent_required []string) {
 						required << 'Flag `${flag.name}` is required by `${cmd.full_name()}`'
 					}
 				}
-				command.parse_path(cmd.args[i..], required)
+				command.parse_path(cmd.args, required)
 				return
 			}
 		}
