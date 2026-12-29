@@ -244,13 +244,15 @@ fn (mut p Parser) parse_node(indent int) !Any {
 		return p.parse_mapping(current_indent)
 	}
 	d := extract_decorators(content)
-	if d.rest == '' && d.anchor != '' && d.alias == '' {
+	// A tag on the document marker can describe the root node on the next line.
+	root_tag := p.idx == p.inline_document_line && content.starts_with('!')
+	if d.rest == '' && d.alias == '' && (d.anchor != '' || root_tag) {
 		p.idx++
 		p.skip_trivia(false)
 		if p.idx >= p.lines.len || p.at_document_boundary(p.idx) || p.line_indent(p.idx)! < current_indent {
 			return p.register_anchor(d.anchor, if d.string_tag { Any('') } else { Any(null) })
 		}
-		if extract_decorators(p.current_content()!).anchor != '' {
+		if d.anchor != '' && extract_decorators(p.current_content()!).anchor != '' {
 			return error('yaml: duplicate anchor property')
 		}
 		value := p.parse_node(current_indent)!

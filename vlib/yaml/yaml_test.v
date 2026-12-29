@@ -1153,6 +1153,17 @@ fn test_flow_scalar_alias_keys() ! {
 	}
 }
 
+fn test_tag_on_document_start_before_collection() ! {
+	assert parse_text('--- !mytag\nk: v')!.to_json() == '{"k":"v"}'
+	assert parse_text('--- !!seq # items\n\n- one\n- two\n...')!.to_json() == '["one","two"]'
+	assert parse_text('--- !mytag &root\nk: v')!.value('k').string() == 'v'
+	assert parse_text('--- !!map\n&root\nk: v')!.value('k').string() == 'v'
+	assert parse_text('--- !!str\n...')!.to_json() == '""'
+	if _ := parse_text('--- *missing\nk: v') {
+		assert false, 'an alias cannot be skipped as a tag'
+	}
+}
+
 fn test_yaml_collection_properties() ! {
 	assert parse_text('&x\n- a\n- b')!.to_json() == '["a","b"]'
 	assert parse_text('k:\n  &x\n  a: b\nother: *x')!.value('other.a').string() == 'b'
