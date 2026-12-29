@@ -965,24 +965,54 @@ fn test_v_run_warns_and_runs_the_program() {
 	assert res.output.contains('after the call'), res.output
 }
 
+const strict_calls = {
+	'werror':          '«fails()»'
+	'discarded_match': '_ = match 1 {\n\t\t1 { «fails()» }\n\t\telse { error("other") }\n\t}'
+}
+
+struct StrictCallCheck {
+mut:
+	result os.Result
+}
+
+const strict_call_check = &StrictCallCheck{}
+
+fn check_strict_call(name string) {
+	flags := os.getenv('VFLAGS')
+	limited := flags.contains('-message-limit') || flags.contains('-Wfatal-errors')
+	// Both calls produce the same error. Mark only the call this test expects.
+	mut statements := []string{}
+	for key, code in strict_calls {
+		if key == name {
+			statements << code
+		} else if !limited {
+			statements << unmarked(code)
+		}
+	}
+	c := Case{ code: statements.join('\n\t') }
+	mut check := strict_call_check
+	if limited || check.result.output == '' {
+		// Keep unrelated notices and the unused import out of the message limit.
+		dir := write_program(name, program(c).replace_once('import os', 'import os as _'))
+		defer { os.rmdir_all(dir) or {} }
+		check.result = os.exec([@VEXE, '-nocache', '-W', '-check', '-nocolor', '-n',
+			os.join_path(dir, 'main.v')])
+	}
+	result := check.result
+	assert result.exit_code != 0, result.output
+	line, col := call_position(c)
+	at := diagnostics_by_line(result.output)['main.v:${line}']
+	assert '${col}:error: fails() returns `!int`, ${either_hint}' in at, '${name} at ${line}:${col}\n${result.output}'
+}
+
 // With -W, warnings are errors: this one too.
 fn test_the_warning_is_an_error_with_w() {
-	dir := write_program('werror', prelude + '\nfn main() {\n\tfails()\n}\n')
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	res := os.exec([@VEXE, '-nocache', '-W', '-check', '-nocolor', os.join_path(dir, 'main.v')])
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('error: fails() returns `!int`, ${either_hint}'), res.output
+	check_strict_call('werror')
 }
 
 // Discarding a match result must not gain the returned-branch exemption.
 fn test_a_discarded_match_result_is_an_error_with_w() {
-	dir := write_program('discarded_match', prelude + '\nfn main() {\n\t_ = match 1 {\n\t\t1 { fails() }\n\t\telse { error("other") }\n\t}\n}\n')
-	defer { os.rmdir_all(dir) or {} }
-	res := os.exec([@VEXE, '-nocache', '-W', '-check', '-nocolor', os.join_path(dir, 'main.v')])
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('error: fails() returns `!int`, ${either_hint}'), res.output
+	check_strict_call('discarded_match')
 }
 
 fn test_handled_branch_results_compile_with_w() {
