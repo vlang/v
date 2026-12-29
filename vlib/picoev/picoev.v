@@ -70,6 +70,7 @@ mut:
 	loop             &LoopType = unsafe { nil }
 	file_descriptors [4096]&Target // TODO: use max_fds here, instead of the hardcoded size, when the compiler allows it
 	timeouts         map[int]i64
+	pending_writes   map[int]pico_http_parser.Response
 	num_loops        int
 
 	buf &u8 = unsafe { nil }
@@ -98,6 +99,7 @@ pub fn (mut pv Picoev) add(fd int, events int, timeout int, callback voidptr) in
 	}
 	mut target := pv.file_descriptors[fd]
 	pv.idx[fd] = 0
+	pv.pending_writes.delete(fd)
 	target.fd = fd
 	unsafe {
 		target.cb = callback
@@ -122,6 +124,7 @@ pub fn (mut pv Picoev) delete(fd int) int {
 	}
 	mut target := pv.file_descriptors[fd]
 	trace_fd('remove ${fd}')
+	pv.pending_writes.delete(fd)
 	if pv.update_events(fd, picoev_del) != 0 {
 		elog('Error during update_events. event: `picoev.picoev_del`')
 		return -1
@@ -260,6 +263,20 @@ fn request_complete(mut req pico_http_parser.Request, data string, limit int) !b
 	return false
 }
 
+// finish_response keeps the descriptor's output buffer reserved until all
+// bytes have been sent. Reading the next request would reuse that buffer.
+fn (mut pv Picoev) finish_response(res pico_http_parser.Response) {
+	fd := res.fd
+	if res.pending_bytes() < 0 {
+		pv.close_conn(fd)
+	} else if res.pending_bytes() > 0 {
+		pv.pending_writes[fd] = res
+		if pv.update_events(fd, picoev_write) != 0 {
+			pv.close_conn(fd)
+		}
+	}
+}
+
 // raw_callback handles raw events (read, write, timeout) for a file descriptor.
 @[direct_array_access]
 fn raw_callback(fd int, events int, context voidptr) {
@@ -271,6 +288,27 @@ fn raw_callback(fd int, events int, context voidptr) {
 			return
 		}
 		pv.close_conn(fd)
+		return
+	} else if isnil(pv.raw_callback) && fd in pv.pending_writes {
+		if events & picoev_write != 0 {
+			mut res := pv.pending_writes[fd] or { return }
+			remaining := res.pending_bytes()
+			if res.end() < 0 {
+				pv.close_conn(fd)
+				return
+			}
+			if res.pending_bytes() < remaining {
+				pv.set_timeout(fd, pv.timeout_secs)
+			}
+			if res.pending_bytes() == 0 {
+				pv.pending_writes.delete(fd)
+				if pv.update_events(fd, picoev_read) != 0 {
+					pv.close_conn(fd)
+				}
+			} else {
+				pv.pending_writes[fd] = res
+			}
+		}
 		return
 	} else if events & picoev_read != 0 {
 		pv.set_timeout(fd, pv.timeout_secs)
@@ -318,11 +356,13 @@ fn raw_callback(fd int, events int, context voidptr) {
 			complete := request_complete(mut req, data, pv.max_read) or {
 				pv.idx[fd] = 0
 				pv.error_callback(pv.user_data, req, mut &res, err)
+				pv.finish_response(res)
 				return
 			}
 			if complete {
 				pv.idx[fd] = 0
 				pv.cb(pv.user_data, req, mut &res)
+				pv.finish_response(res)
 				return
 			}
 		}
