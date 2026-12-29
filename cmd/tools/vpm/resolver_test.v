@@ -506,6 +506,10 @@ fn test_joint_vendor_copies_transitive_graph_from_project_root_and_preserves_des
 	vendor := os.join_path(project, 'vendor')
 	assert os.is_file(os.join_path(vendor, 'leaf', 'v.mod'))
 	assert os.is_file(os.join_path(vendor, 'parent', 'v.mod'))
+	// The modules were installed as git clones; their metadata must not turn
+	// them into embedded repositories when the project is committed.
+	assert !os.exists(os.join_path(vendor, 'leaf', '.git'))
+	assert !os.exists(os.join_path(vendor, 'parent', '.git'))
 	os.write_file(os.join_path(vendor, 'keep'), 'existing destination')!
 	failed := cmd_fail_args(@LOCATION, [joint_tool, 'vendor']).output
 	assert failed.contains('refusing to replace'), failed

@@ -52,6 +52,7 @@ fn vendor_project() ! {
 		}
 		os.mkdir_all(os.dir(dest))!
 		os.cp_all(names[name], dest, false)!
+		remove_vcs_dirs(dest)!
 	}
 	// Publish only a complete graph; every error before this point leaves vendor absent.
 	if os.exists(vendor_path) || os.is_link(vendor_path) {
@@ -59,4 +60,21 @@ fn vendor_project() ! {
 	}
 	os.rename(stage, vendor_path)!
 	println('Vendored ${names.len} module(s) to `${vendor_dir}/`.')
+}
+
+// remove_vcs_dirs strips the version-control metadata of a vendored module. The
+// module was installed as a clone, but `vendor/` is meant to be committed as
+// plain source: a nested `.git` would make git treat it as an embedded
+// repository and record only a commit link.
+fn remove_vcs_dirs(root string) ! {
+	for name in os.ls(root)! {
+		if name in ['.git', '.hg', '.svn'] {
+			os.rmdir_all(os.join_path(root, name))!
+			continue
+		}
+		path := os.join_path(root, name)
+		if !os.is_link(path) && os.is_dir(path) {
+			remove_vcs_dirs(path)!
+		}
+	}
 }
