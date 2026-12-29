@@ -585,6 +585,11 @@ fn (d &TiffDecoder) validate_page(page []IfdEntry) ! {
 // Sample unpacking
 // ============================================================================
 
+// Each TIFF row starts on a byte boundary, including inside compressed blocks.
+fn row_bytes(samples int, bits int) int {
+	return int((i64(samples) * bits + 7) / 8)
+}
+
 fn (mut d TiffDecoder) unpack_samples(raw []u8, bits int, samples_per_row int, rows int) ![]int {
 	total := samples_per_row * rows
 	if bits == 8 {
@@ -611,7 +616,7 @@ fn (mut d TiffDecoder) unpack_samples(raw []u8, bits int, samples_per_row int, r
 		return error('Unsupported TIFF BitsPerSample: ${bits}')
 	}
 	mask := (1 << bits) - 1
-	bytes_per_row := (samples_per_row * bits + 7) / 8
+	bytes_per_row := row_bytes(samples_per_row, bits)
 	if raw.len < bytes_per_row * rows {
 		return error('TIFF sub-byte sample data is truncated')
 	}
@@ -863,7 +868,7 @@ fn (mut d TiffDecoder) decode_strips(page []IfdEntry, width int, height int, spp
 				rows_in_strip = height - row_start
 			}
 			d.arena.reset_strip()
-			expected := (samples_per_row * rows_in_strip * bits + 7) / 8
+			expected := row_bytes(samples_per_row, bits) * rows_in_strip
 			mut raw := d.read_block(offsets[s], byte_counts[s])!
 			raw = d.decompress(raw, compression, expected)!
 			vals := d.unpack_samples(raw, bits, samples_per_row, rows_in_strip)!
@@ -895,7 +900,7 @@ fn (mut d TiffDecoder) decode_strips(page []IfdEntry, width int, height int, spp
 					rows_in_strip = height - row_start
 				}
 				d.arena.reset_strip()
-				expected := (samples_per_row * rows_in_strip * bits + 7) / 8
+				expected := row_bytes(samples_per_row, bits) * rows_in_strip
 				mut raw := d.read_block(offsets[arr_idx], byte_counts[arr_idx])!
 				raw = d.decompress(raw, compression, expected)!
 				vals := d.unpack_samples(raw, bits, samples_per_row, rows_in_strip)!
@@ -927,7 +932,7 @@ fn (mut d TiffDecoder) decode_tiles(page []IfdEntry, width int, height int, spp 
 
 	if planar == planar_chunky {
 		samples_per_row := tile_w * spp
-		expected := (samples_per_row * tile_h * bits + 7) / 8
+		expected := row_bytes(samples_per_row, bits) * tile_h
 		for ty in 0 .. tiles_down {
 			for tx in 0 .. tiles_across {
 				tidx := ty * tiles_across + tx
@@ -940,7 +945,7 @@ fn (mut d TiffDecoder) decode_tiles(page []IfdEntry, width int, height int, spp 
 		}
 	} else {
 		samples_per_row := tile_w
-		expected := (samples_per_row * tile_h * bits + 7) / 8
+		expected := row_bytes(samples_per_row, bits) * tile_h
 		for plane in 0 .. spp {
 			for ty in 0 .. tiles_down {
 				for tx in 0 .. tiles_across {
@@ -1063,7 +1068,16 @@ fn (mut d TiffDecoder) decode_page(page []IfdEntry) ![]int {
 	compression := get_short(page, tag_compression, compression_none)
 	planar := get_short(page, tag_planar_config, planar_chunky)
 
-	d.init_arena(width, height, spp, bits, max_block_samples(width, height, spp, page))!
+	block_width := get_short(page, tag_tile_width, width)
+	rows := get_short(page, tag_rows_per_strip, height)
+	strip_height := if rows > 0 && rows < height { rows } else { height }
+	block_height := if has_tag(page, tag_tile_width) {
+		get_short(page, tag_tile_length, 0)
+	} else {
+		strip_height
+	}
+	samples_per_row := if planar == planar_separate { block_width } else { block_width * spp }
+	d.init_arena(width, height, spp, bits, samples_per_row, block_height)!
 	mut planes := []int{}
 	if has_tag(page, tag_tile_width) {
 		planes = d.decode_tiles(page, width, height, spp, bits, planar, compression)!
@@ -1073,31 +1087,15 @@ fn (mut d TiffDecoder) decode_page(page []IfdEntry) ![]int {
 	return d.photometric_to_rgba(planes, page, width, height, spp, bits, photometric)!
 }
 
-// max_block_samples returns the largest single strip/tile sample count for the
-// page, so the per-strip scratch/byte regions are sized to cover an overhanging
-// edge tile (whose full-tile sample count can exceed the image area).
-fn max_block_samples(width int, height int, spp int, page []IfdEntry) int {
-	mut m := spp * width * height
-	if has_tag(page, tag_tile_width) {
-		tile_w := get_short(page, tag_tile_width, 0)
-		tile_h := get_short(page, tag_tile_length, 0)
-		tile_samples := tile_w * spp * tile_h
-		if tile_samples > m {
-			m = tile_samples
-		}
-	}
-	return m
-}
-
 // init_arena sizes the decode scratch regions from the page geometry. It frees
 // any previous page's arena first so multi-page decode reuses one arena.
-fn (mut d TiffDecoder) init_arena(width int, height int, spp int, bits int, max_block_samples int) !void {
+fn (mut d TiffDecoder) init_arena(width int, height int, spp int, bits int, samples_per_row int, rows int) !void {
 	d.arena.free_all()
 	plane_total := spp * width * height
 	native_total := width * height * 4
 	d.arena.ints = []int{len: plane_total + native_total + 16}
-	d.arena.bytes = []u8{len: (max_block_samples * bits + 7) / 8 + 16}
-	d.arena.scratch = []int{len: max_block_samples + 16}
+	d.arena.bytes = []u8{len: row_bytes(samples_per_row, bits) * rows + 16}
+	d.arena.scratch = []int{len: samples_per_row * rows + 16}
 }
 
 // free_owned releases the parse-time owned arrays: every page's entry value

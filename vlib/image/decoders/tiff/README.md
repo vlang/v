@@ -3,6 +3,7 @@
 `image.decoders.tiff` decodes TIFF images. `decode(data)` returns the first
 page as a `common.Image`, and `decode_pages(data)` returns every page as a
 `common.Animation`. If a page omits `BitsPerSample`, each sample uses one bit.
+PackBits and LZW blocks support byte-padded rows of 1-, 2- and 4-bit samples.
 The decoder skips unused metadata tags. It treats unsigned and undefined samples as
 unsigned integers and returns an error for signed and floating-point samples.
 
