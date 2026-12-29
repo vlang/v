@@ -53,7 +53,8 @@ in a derived table, since they reject `LIMIT` there. The plan types live in
 
 For compound queries, the outer plan’s `ORDER BY`, `LIMIT` and `OFFSET` apply to the combined
 result after all set operations. Ordering and pagination on a right-hand query apply only to
-that query before combining rows.
+that query before combining rows. For SQLite, an offset without a limit renders as
+`LIMIT -1 OFFSET ?` so only the offset needs a bind parameter.
 
 With a current tenant and global tenant filtering enabled, these drivers apply the filter
 to a copy of each single-table plan. They reject joins, set operations, CTEs and subqueries
