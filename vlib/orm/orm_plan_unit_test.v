@@ -78,7 +78,8 @@ fn test_sql_query_from_select_converts_legacy_config() {
 	assert q.items[0].field == 'id'
 	assert q.items[1].field == ''
 	assert q.items[1].expr != none
-	assert q.order_by[0].expr == '"id"'
+	assert q.order_by[0].expr == 'id'
+	assert q.order_by[0].column == 'id'
 	assert q.order_by[0].desc
 	assert q.limit == 10
 	assert q.offset == 5
@@ -96,6 +97,7 @@ fn test_sql_query_from_select_converts_legacy_config() {
 		order_type: .asc
 	}, QueryData{}, QueryData{})
 	assert raw_order.order_by[0].expr == 'random()'
+	assert raw_order.order_by[0].column == ''
 	assert !raw_order.order_by[0].desc
 	assert raw_order.limit == -1
 	assert raw_order.offset == -1
@@ -302,6 +304,16 @@ fn test_render_order_and_vsql_limits() {
 	other.order_by = [SqlOrderItem{ expr: 'random()' }]
 	sql, _ = render_sql_query(.sqlite, '"', false, '?', 1, other)
 	assert sql.ends_with('ORDER BY random()'), sql
+
+	mut mysql := sql_query_from_select(SelectConfig{
+		table:      new_table('users', [])
+		fields:     ['id']
+		has_order:  true
+		order:      'id'
+		order_type: .desc
+	}, QueryData{}, QueryData{})
+	mysql_sql, _ := render_sql_query(.mysql, '`', false, '?', 1, mysql)
+	assert mysql_sql == 'SELECT `id` FROM `users` ORDER BY `id` DESC', mysql_sql
 
 	mut offset_only := new_sql_query('t')
 	offset_only.items = [SqlSelectItem{ field: 'id' }]
