@@ -41,3 +41,7 @@ fn test_empty_table_below_an_array_of_tables() {
 	assert json_of('[[a.b]]\n[a.b.c]\n[z]') == '{ "a": { "b": [ { "c": { } } ] }, "z": { } }'
 	assert_refused(['[[a.b]] x = 1'])
 }
+
+fn test_dotted_assignment_cannot_extend_explicit_array_child() {
+	assert_refused(['[[a]]\n[a.b.c]\n[a.b]\nc.d = 1', '[[a.b]]\n[a.b.c.d]\n[a.b.c]\nd.e = 1'])
+}
