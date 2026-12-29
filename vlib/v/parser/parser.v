@@ -14440,9 +14440,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			}
 			// map init: map[K]V{} or map[K]V{k1: v1, ...}
 			if name == 'map' && p.tok == .lsbr {
-				p.next() // skip [
-				key_type := p.parse_type_name_bytes()
-				p.check(.rsbr)
+				key_type := p.parse_map_key_type()
 				p.diagnose_map_second_key(key_type)
 				if !p.can_start_type_name() {
 					p.record_diagnostic('map value type is missing: use `map[KeyType]ValueType`',
@@ -15093,6 +15091,19 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			return p.add(flat.NodeKind.empty)
 		}
 	}
+}
+
+fn (mut p Parser) parse_map_key_type() string {
+	p.next() // skip [
+	if p.tok == .rsbr {
+		p.record_diagnostic_span('map key type is missing: use `map[KeyType]ValueType`',
+			p.tok_pos, p.tok_end)
+		p.next()
+		return ''
+	}
+	key := p.parse_type_name_bytes()
+	p.check(.rsbr)
+	return key
 }
 
 fn (mut p Parser) map_literal() flat.NodeId {
@@ -16700,9 +16711,7 @@ fn (mut p Parser) parse_fixed_array_literal_type_name() string {
 		p.next()
 		if name == 'map' {
 			if p.tok == .lsbr {
-				p.next()
-				key := p.parse_type_name_bytes()
-				p.check(.rsbr)
+				key := p.parse_map_key_type()
 				val := p.parse_fixed_array_literal_type_name()
 				return 'map[${key}]${val}'
 			}
@@ -19417,9 +19426,7 @@ fn (mut p Parser) parse_type_name_bytes() string {
 		// map[K]V
 		if name == 'map' {
 			if p.tok == .lsbr {
-				p.next()
-				key := p.parse_type_name_bytes()
-				p.check(.rsbr)
+				key := p.parse_map_key_type()
 				if !p.can_start_type_name() {
 					p.record_diagnostic('expecting type declaration', p.tok_pos)
 				}

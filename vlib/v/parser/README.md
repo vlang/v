@@ -13,6 +13,8 @@ In V function definitions, `struct` cannot name a parameter, even in a grouped l
 
 Separate each map key from its value with `:`. A map spread such as `...other` needs no colon.
 
+Specify a key type between the brackets of a map type, as in `map[string]int`.
+
 A constant needs a value or a declared type. A bare `const aa` is a parse error.
 
 A stray `)` at the start of a statement is a parse error.
