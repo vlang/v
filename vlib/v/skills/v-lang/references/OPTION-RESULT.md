@@ -26,25 +26,25 @@ in both cases.
 
 ```v
 struct Entry {
-    id int
+	id int
 }
 
 fn first(entries []Entry) (?&Entry, int) {
-    if entries.len == 0 {
-        return none, 404
-    }
-    return &entries[0], 200
+	if entries.len == 0 {
+		return none, 404
+	}
+	return &entries[0], 200
 }
 
 fn main() {
-    entries := [Entry{7}]
-    found, status := first(entries)
-    assert status == 200
-    entry := found or { panic('missing entry') }
-    assert entry.id == 7
-    missing, code := first([])
-    assert missing == none
-    assert code == 404
+	entries := [Entry{7}]
+	found, status := first(entries)
+	assert status == 200
+	entry := found or { panic('missing entry') }
+	assert entry.id == 7
+	missing, code := first([])
+	assert missing == none
+	assert code == 404
 }
 ```
 
