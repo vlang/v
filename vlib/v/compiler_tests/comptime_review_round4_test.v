@@ -2045,10 +2045,16 @@ fn main() {
 	])
 }
 
-fn test_cross_module_dynamic_field_selector_uses_qualified_type() {
-	out := round4_run_good_project(v_bin, 'cross_module_dynamic_field_selector_type', {
-		'v.mod':     "Module { name: 'cross_module_dynamic_field_selector_type' }\n"
-		'pkg/pkg.v': 'module pkg
+// Both tests compile a single main.v with imports. Build it on first use.
+fn round4_imported_types_bin() string {
+	name := 'imported_types' + $if windows { '.exe' } $else { '' }
+	bin := round4_tmp_path(name)
+	if os.is_file(bin) {
+		return bin
+	}
+	return round4_compile_good_project(v_bin, name, {
+		'v.mod':           "Module { name: 'imported_types' }\n"
+		'pkg/pkg.v':       'module pkg
 
 pub struct Child {
 pub:
@@ -2064,30 +2070,6 @@ pub:
 	child Child
 }
 '
-		'main.v':    'module main
-
-import pkg
-
-fn main() {
-	outer := pkg.Outer{
-		child: pkg.Child{
-			value: 9
-		}
-	}
-	mut rows := []string{}
-	$for field in pkg.Outer.fields {
-		rows << outer.$(field.name).str()
-	}
-	println(rows.join("|"))
-}
-'
-	}, 'main.v')
-	assert out == 'child:9'
-}
-
-fn test_selective_imported_enum_alias_resolves_underlying_enum() {
-	out := round4_run_good_project(v_bin, 'selective_enum_alias', {
-		'v.mod':           "Module { name: 'selective_enum_alias' }\n"
 		'colors/colors.v': 'module colors
 
 pub enum Color {
@@ -2100,14 +2082,45 @@ pub type Tint = Shade
 '
 		'main.v':          'module main
 
+import pkg
 import colors { Tint }
 
-fn main() {
+fn check_selector() {
+	outer := pkg.Outer{
+		child: pkg.Child{
+			value: 9
+		}
+	}
+	mut rows := []string{}
+	$for field in pkg.Outer.fields {
+		rows << outer.$(field.name).str()
+	}
+	println(rows.join("|"))
+}
+
+fn check_alias() {
 	println(Tint.red.str())
+}
+
+fn main() {
+	match arguments()[1] {
+		"selector" { check_selector() }
+		"alias" { check_alias() }
+		else { panic("unknown imported type case") }
+	}
 }
 '
 	}, 'main.v')
-	assert out == 'red'
+}
+
+fn test_cross_module_dynamic_field_selector_uses_qualified_type() {
+	out := round4_run_binary('cross_module_dynamic_field_selector_type', round4_imported_types_bin(), 'selector')
+	assert out == 'child:9', out
+}
+
+fn test_selective_imported_enum_alias_resolves_underlying_enum() {
+	out := round4_run_binary('selective_enum_alias', round4_imported_types_bin(), 'alias')
+	assert out == 'red', out
 }
 
 fn test_shared_and_voidptr_type_groups() {
