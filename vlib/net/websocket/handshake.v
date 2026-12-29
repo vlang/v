@@ -34,7 +34,10 @@ fn (mut ws Client) handshake() ! {
 
 // handle_server_handshake manages websocket server handshake process
 fn (mut s Server) handle_server_handshake(mut c Client) !(string, &ServerClient) {
-	msg := c.read_handshake_str()!
+	msg := c.read_handshake_str() or {
+		c.shutdown_socket() or {}
+		return err
+	}
 	handshake_response, client := s.parse_client_handshake(msg, mut c) or {
 		if err.code() in [400, 426] {
 			status := if err.code() == 426 {
@@ -43,8 +46,8 @@ fn (mut s Server) handle_server_handshake(mut c Client) !(string, &ServerClient)
 				'400 Bad Request'
 			}
 			c.socket_write('HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'.bytes()) or {}
-			c.shutdown_socket() or {}
 		}
+		c.shutdown_socket() or {}
 		return err
 	}
 	if s.route != '' && client.resource_name.all_before('?') != s.route {

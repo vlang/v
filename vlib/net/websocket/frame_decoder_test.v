@@ -1828,15 +1828,32 @@ fn test_accept_backoff_is_bounded() {
 
 fn test_handshake_requires_each_header() ! {
 	mut s := new_server(.ip, 0, '')
-	mut c := Client{}
+	mut c, mut sender := handshake_test_pair()!
+	defer {
+		c.shutdown_socket() or {}
+		sender.close() or {}
+	}
+	sender.set_read_timeout(2 * time.second)
 	headers := 'Upgrade: websocket\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
 	request := 'GET / HTTP/1.1\r\nHost: x\r\nSec-WebSocket-Version: 13\r\n${headers}\r\n'
-	if _, _ := s.parse_client_handshake(request, mut c) {
+	handshake_test_write(mut sender, request.bytes())!
+	if _, _ := s.handle_server_handshake(mut c) {
 		assert false, 'missing Sec-WebSocket-Key'
+	} else {
+		assert err.code() == 4
 	}
+	mut buf := []u8{len: 1}
+	if _ := sender.read(mut buf) {
+		assert false, 'expected the rejected connection to close'
+	} else {
+		assert err is io.Eof
+	}
+	mut ws := Client{}
 	response := 'HTTP/1.1 101 Switching Protocols\r\n${headers}\r\n'
-	if _ := c.check_handshake_response(response, 'key') {
+	if _ := ws.check_handshake_response(response, 'key') {
 		assert false, 'missing Sec-WebSocket-Accept'
+	} else {
+		assert err.code() == 8
 	}
 }
 
