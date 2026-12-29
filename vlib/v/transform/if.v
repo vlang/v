@@ -1663,6 +1663,13 @@ fn (t &Transformer) infix_type_with_context_bindings(node Node, contexts []Smart
 		return none
 	}
 	left_type := t.node_type_with_smartcasts(left_id, contexts)
+	// Equal operands can still produce a different type, e.g. Time - Time returns Duration.
+	if is_known_type(left_type) {
+		result_type := t.infix_struct_operator_result_type(node, left_type)
+		if result_type != 0 {
+			return result_type
+		}
+	}
 	if node.op in [.left_shift, .right_shift, .right_shift_unsigned] {
 		if is_known_type(left_type) {
 			return left_type

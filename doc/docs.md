@@ -6288,6 +6288,10 @@ After `call()?`, the expression has the payload type, so an expression such as
 An optional pointer can hold a present nil pointer. Printing it displays `&nil`
 as the payload without reading the pointed-to value.
 
+An `if` guard can produce a value of a different type from the unwrapped payload.
+For example, subtracting two `time.Time` values in the success branch and returning
+`time.second` in the fallback branch gives a `time.Duration`.
+
 An option array initializer with fields, such as `?[]int{len: 2, init: 3}`,
 creates a present array. The empty option initializer `?[]int{}` creates `none`.
 
