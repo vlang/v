@@ -813,6 +813,9 @@ fn (mut re RE) parse_char_class(in_txt string, in_i int) (int, int, u32) {
 				endpoint = escaped
 				i += length
 			}
+			if endpoint < re.cc[tmp_index - 1].ch0 {
+				return err_syntax_error, 0, u32(0)
+			}
 			status = .in_char
 			re.cc[tmp_index - 1].cc_type = cc_int
 			re.cc[tmp_index - 1].ch1 = endpoint
