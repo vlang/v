@@ -10006,10 +10006,13 @@ fn (t &Transformer) generic_arg_for_decl_module(arg_id u32, module_name string) 
 
 fn (t &Transformer) inherited_generic_arg_for_decl_module(arg_id u32, module_name string, outer_args_ids []u32) u32 {
 	clean := t.trimmed_type_id(arg_id)
-	normalized := t.normalize_type_in_module(clean, module_name)
 	for outer_arg in outer_args_ids {
 		outer_clean := t.trimmed_type_id(outer_arg)
-		if outer_clean == clean || t.normalize_type_in_module(outer_clean, module_name) == normalized {
+		// Only an exact spelling match inherits the outer argument. A
+		// normalized match would turn a nested `kind(1)` (plain `int`) into
+		// the enclosing instance's alias (`Id`), because both normalize to
+		// `int`; the nested call's own type must win (#37825).
+		if outer_clean == clean {
 			return outer_arg
 		}
 	}

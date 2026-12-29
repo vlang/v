@@ -15694,7 +15694,12 @@ fn (t &Transformer) return_child_target_type(child_index int, total_children int
 	if total_children > 1 && !isnil(t.tc) && t.cur_fn_ret_type != 0 {
 		if items := multi_return_types_from_type(t.tc.parse_type(t.cur_fn_ret_type), total_children) {
 			if child_index >= 0 && child_index < items.len {
-				return items[child_index].source_type_id()
+				// parse_type + source_type_id() renders a program-module type
+				// bare (`[]Loop`), which the current module then rebinds to its
+				// own same-named type. Re-lock a colliding main type to
+				// `main.` so validation compares against the intended type.
+				return t.lock_colliding_main_generic_type_text(items[child_index].source_type_id(),
+					t.cur_module)
 			}
 		}
 	}
@@ -28701,7 +28706,14 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 	mut new_children := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
-		if is_float_type(target_type) {
+		if is_float_type(target_type) && t.node_value(child_id).kind == .call {
+			// A call's return type is fixed (e.g. `text.f64()` is `f64`);
+			// propagating the cast target as its expected type would make
+			// specialized validation reject the numeric conversion the
+			// cast itself performs (`f32(f64)`). Lower the call on its
+			// own type and let the cast convert it.
+			new_children << t.transform_expr(child_id)
+		} else if is_float_type(target_type) {
 			new_children << t.transform_expr_for_type(child_id, target_type)
 		} else if is_builtin_pointer(target_type) {
 			new_children << t.transform_opaque_pointer_value(child_id)
