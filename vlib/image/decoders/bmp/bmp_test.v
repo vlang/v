@@ -11,6 +11,7 @@
 module bmp
 
 import os
+import encoding.binary
 
 fn fixture_dir() string {
 	return @DIR + '/testdata'
@@ -73,5 +74,27 @@ fn test_dimensions_do_not_overflow_decode_buffers() ! {
 			continue
 		}
 		assert false, 'oversized dimensions must return a decode error'
+	}
+}
+
+fn test_unsigned_core_dimensions() ! {
+	for width in [40000, 1] {
+		height := 40000 / width
+		stride := (width * 3 + 3) & ~3
+		mut data := []u8{len: 26 + stride * height}
+		data[0] = `B`
+		data[1] = `M`
+		binary.little_endian_put_u32(mut data[2..], u32(data.len))
+		data[10] = 26 // Pixel offset
+		data[14] = 12 // BITMAPCOREHEADER
+		binary.little_endian_put_u16(mut data[18..], u16(width))
+		binary.little_endian_put_u16(mut data[20..], u16(height))
+		data[22] = 1
+		data[24] = 24
+		data[28] = 255 // Red at the bottom left
+		img := decode(data)!
+		assert img.width == width
+		assert img.height == height
+		assert img.rgba[(height - 1) * width * 4] == 255
 	}
 }

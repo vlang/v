@@ -46,6 +46,7 @@ const tag_tile_length = 323
 const tag_tile_offsets = 324
 const tag_tile_byte_counts = 325
 const tag_extra_samples = 338
+const tag_sample_format = 339
 
 const photometric_white_is_zero = 0
 const photometric_black_is_zero = 1
@@ -363,11 +364,20 @@ fn (mut d TiffDecoder) parse_header() ! {
 
 fn (mut d TiffDecoder) parse_ifd(offset int) !([]IfdEntry, int) {
 	count := d.read_u16(offset)!
-	mut entries := []IfdEntry{len: count}
+	mut entries := []IfdEntry{cap: count}
 	mut pos := offset + 2
-	for i in 0 .. count {
+	for _ in 0 .. count {
 		d.require(pos, 12)!
 		tag := d.read_u16(pos)!
+		// Skip unrelated metadata without interpreting its type or following its offset.
+		if tag !in [tag_image_width, tag_image_length, tag_bits_per_sample, tag_compression,
+			tag_photometric, tag_fill_order, tag_strip_offsets, tag_samples_per_pixel,
+			tag_rows_per_strip, tag_strip_byte_counts, tag_planar_config, tag_color_map,
+			tag_tile_width, tag_tile_length, tag_tile_offsets, tag_tile_byte_counts, tag_extra_samples,
+			tag_sample_format] {
+			pos += 12
+			continue
+		}
 		ftype := d.read_u16(pos + 2)!
 		value_count := d.read_u32(pos + 4)!
 		if type_size(ftype) == 0 {
@@ -385,7 +395,7 @@ fn (mut d TiffDecoder) parse_ifd(offset int) !([]IfdEntry, int) {
 			d.require(value_offset, total)!
 			values = d.read_values_at(value_offset, ftype, value_count)!
 		}
-		entries[i] = IfdEntry{
+		entries << IfdEntry{
 			tag:    tag
 			ftype:  ftype
 			count:  value_count
@@ -482,6 +492,14 @@ fn (d &TiffDecoder) validate_page(page []IfdEntry) ! {
 	if spp < 1 || spp > 4 {
 		return error('Unsupported TIFF SamplesPerPixel: ${spp}')
 	}
+	if formats := get_tag(page, tag_sample_format) {
+		for format in formats {
+			// Unsigned integers and undefined samples retain their raw values.
+			if format !in [1, 4] {
+				return error('Unsupported TIFF SampleFormat: ${format}')
+			}
+		}
+	}
 	// Check the byte size of both planar samples and the native RGBA arena.
 	limit := max_int / int(sizeof(int)) - 16
 	if width > limit / height / (spp + 4) {
@@ -492,7 +510,7 @@ fn (d &TiffDecoder) validate_page(page []IfdEntry) ! {
 	if !(eff_len == 1 || eff_len == spp) {
 		return error('TIFF BitsPerSample count ${bps.len} != SamplesPerPixel ${spp}')
 	}
-	first_bps := if bps.len == 0 { 8 } else { bps[0] }
+	first_bps := if bps.len == 0 { 1 } else { bps[0] }
 	for depth in bps {
 		if !supported_bit_depth(depth) {
 			return error('Unsupported TIFF BitsPerSample: ${depth}')
@@ -1040,7 +1058,7 @@ fn (mut d TiffDecoder) decode_page(page []IfdEntry) ![]int {
 	height := get_short(page, tag_image_length, 0)
 	spp := get_short(page, tag_samples_per_pixel, 1)
 	bps := get_tag(page, tag_bits_per_sample) or { []int{} }
-	bits := if bps.len == 0 { 8 } else { bps[0] }
+	bits := if bps.len == 0 { 1 } else { bps[0] }
 	photometric := get_short(page, tag_photometric, 0)
 	compression := get_short(page, tag_compression, compression_none)
 	planar := get_short(page, tag_planar_config, planar_chunky)

@@ -272,10 +272,6 @@ fn (mut d BmpDecoder) read_u16() !u16 {
 	return v
 }
 
-fn (mut d BmpDecoder) read_i16() !int {
-	return int(i16(d.read_u16()!))
-}
-
 fn (mut d BmpDecoder) read_u32() !u32 {
 	d.require(4)!
 	v := read_u32_at(d.data, d.pos)
@@ -316,8 +312,8 @@ fn (mut d BmpDecoder) parse_dib_header() !void {
 	dib_start := d.pos
 	d.dib_header_size = int(d.read_u32()!)
 	if d.dib_header_size == bmp_core_header_size {
-		d.width = d.read_i16()!
-		d.height = d.read_i16()!
+		d.width = int(d.read_u16()!)
+		d.height = int(d.read_u16()!)
 		d.planes = int(d.read_u16()!)
 		d.bit_count = int(d.read_u16()!)
 		d.compression = bi_rgb
@@ -615,10 +611,10 @@ fn (mut d BmpDecoder) decode_rle(bits int) ![]u8 {
 			x = d.rle_fill(mut rows, y, x, pixels)!
 			continue
 		}
-		if value == 0x00 {
+		if value == 0x01 {
 			break
 		}
-		if value == 0x01 {
+		if value == 0x00 {
 			x = 0
 			y += 1
 			if y > d.height {

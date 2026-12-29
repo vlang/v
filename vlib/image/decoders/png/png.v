@@ -565,16 +565,18 @@ fn (mut d PngDecoder) parse_ihdr(data []u8) ! {
 }
 
 fn (mut d PngDecoder) parse_plte(data []u8) ! {
-	if d.color_type != color_palette {
-		return error('PLTE chunk is only valid for palette color type')
+	if d.color_type in [color_gray, color_gray_alpha] {
+		return error('PLTE chunk is not valid for grayscale images')
 	}
 	if data.len % 3 != 0 {
 		return error('PLTE chunk length must be a multiple of 3')
 	}
-	if data.len < 6 || data.len > 768 {
+	if data.len < 3 || data.len > 768 {
 		return error('PLTE chunk has invalid size: ${data.len}')
 	}
-	d.palette = data.clone()
+	if d.color_type == color_palette {
+		d.palette = data.clone()
+	}
 }
 
 fn (mut d PngDecoder) parse_trns(data []u8) ! {
@@ -628,8 +630,8 @@ fn (mut d PngDecoder) parse_chrm(data []u8) ! {
 		if y <= 0.0 {
 			return error('cHRM y coordinate must be positive')
 		}
-		if x + y >= 1.0 {
-			return error('cHRM x + y must be less than 1')
+		if x + y > 1.0 {
+			return error('cHRM x + y must not exceed 1')
 		}
 		i += 2
 	}
@@ -1052,6 +1054,8 @@ fn (mut r InfBitReader) read_bits(n int) !u32 {
 
 @[inline]
 fn (mut r InfBitReader) align_byte() {
+	// Return whole bytes prefetched by Huffman decoding before switching to raw reads.
+	r.pos -= r.nbits >> 3
 	r.bits = 0
 	r.nbits = 0
 }
@@ -1958,10 +1962,8 @@ fn (mut d PngDecoder) decode_animation(apply_cc bool, target_gamma f64) ![]commo
 		}
 		img := native_to_image(display, d.width, d.height, ms)
 		unsafe { display.free() }
-		mut delay := 0
-		if frame.delay_den != 0 {
-			delay = int(round_half_even(f64(frame.delay_num) * 1000.0 / f64(frame.delay_den)))
-		}
+		den := if frame.delay_den == 0 { 100 } else { frame.delay_den }
+		delay := int(round_half_even(f64(frame.delay_num) * 1000.0 / f64(den)))
 		out[i] = common.Frame{
 			image:    img
 			delay_ms: delay

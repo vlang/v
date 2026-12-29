@@ -64,14 +64,28 @@ fn generate_token() string {
 	return '${bytes[0..4].hex()}-${bytes[4..6].hex()}-${bytes[6..8].hex()}-${bytes[8..10].hex()}-${bytes[10..16].hex()}'
 }
 
+// find_token returns none for a missing token or a database error.
+// Use lookup_token to handle database errors separately.
 pub fn (app &Auth[T]) find_token(value string) ?Token {
-	tokens := sql app.db {
-		select from Token where value == value limit 1
-	} or { []Token{} }
-	if tokens.len == 0 {
+	token, found := app.lookup_token(value) or {
+		eprintln('veb.auth: token lookup failed')
 		return none
 	}
-	return tokens.first()
+	if !found {
+		return none
+	}
+	return token
+}
+
+// lookup_token returns the token and whether it was found, or a database error.
+pub fn (app &Auth[T]) lookup_token(value string) !(Token, bool) {
+	tokens := sql app.db {
+		select from Token where value == value limit 1
+	}!
+	if tokens.len == 0 {
+		return Token{}, false
+	}
+	return tokens.first(), true
 }
 
 pub fn (mut app Auth[T]) delete_tokens(user_id int) ! {

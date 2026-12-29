@@ -42,10 +42,14 @@ fn (mut h HStmt) close() {
 	}
 }
 
-// exec executes a Sql statement. Result is stored in odbc driver, and not yet read.
-fn (h HStmt) exec(sql_ string) ! {
+// exec returns false for SQL_NO_DATA, which leaves no cursor or row count to read.
+fn (h HStmt) exec(sql_ string) !bool {
 	retcode := C.SQLExecDirect(h.hstmt, sql_.str, C.SQLINTEGER(C.SQL_NTS))
+	if retcode == C.SQLRETURN(C.SQL_NO_DATA) {
+		return false
+	}
 	check_error(retcode, 'SQLExecDirect()', C.SQLHANDLE(h.hstmt), C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
+	return true
 }
 
 // prepare compiles a statement that has parameter markers.
@@ -156,16 +160,9 @@ pub fn (mut stmt PreparedStmt) exec(params []?string) !Result {
 	for i, param in params {
 		stmt.hstmt.bind_parameter(i + 1, param, false)!
 	}
-	retcode := C.SQLExecute(stmt.hstmt.hstmt)
-	// ODBC 3 returns SQL_NO_DATA when a searched update or delete affects
-	// no rows. In that case there is no open cursor to read or row count to query.
-	if retcode == C.SQLRETURN(C.SQL_NO_DATA) {
-		return Result{
-			num_rows_affected: 0
-		}
+	if !stmt.hstmt.execute()! {
+		return Result{}
 	}
-	check_error(retcode, 'SQLExecute()', C.SQLHANDLE(stmt.hstmt.hstmt),
-		C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
 	affected := stmt.hstmt.retrieve_affected_rows()!
 	stmt.hstmt.prepare_read()!
 	names := stmt.hstmt.read_column_names()!
@@ -228,10 +225,14 @@ fn indicator_is_null_32(cell i64) bool {
 	return i32(cell & 0xffff_ffff) == i32(C.SQL_NULL_DATA)
 }
 
-// execute runs a previously prepared statement with its bound parameters.
-fn (h HStmt) execute() ! {
+// execute runs a prepared statement and returns false for SQL_NO_DATA.
+fn (h HStmt) execute() !bool {
 	retcode := C.SQLExecute(h.hstmt)
+	if retcode == C.SQLRETURN(C.SQL_NO_DATA) {
+		return false
+	}
 	check_error(retcode, 'SQLExecute()', C.SQLHANDLE(h.hstmt), C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
+	return true
 }
 
 // retrieve_affected_rows returns number of rows affected/modified by the last operation. -1 if not applicable.

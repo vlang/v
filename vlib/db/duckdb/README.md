@@ -127,6 +127,9 @@ insert on the connection. Consequences:
 - the sequence is per table, so concurrent inserts from other connections to
   the same table are not reflected in this connection's `last_id()`.
 
+Dropping a table through the ORM removes its unshared serial sequence, so a
+recreated table starts at 1. The driver keeps sequences used by other tables.
+
 If you need the exact generated key for an arbitrary insert, add a `RETURNING`
 clause to your own SQL instead.
 
