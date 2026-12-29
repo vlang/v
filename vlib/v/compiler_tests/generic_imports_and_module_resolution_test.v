@@ -1343,31 +1343,56 @@ fn test_generic_struct_field_through_dotted_and_aliased_imports() {
 	root := os.join_path(os.vtmp_dir(), 'v_generic_struct_field_import_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	variants := {
-		'submodule': {
-			'ext/cache/cache.v': 'module cache\n\npub struct Cache[T] {\npub mut:\n\tval T\n}\n'
-			'main.v':            "module main\n\nimport ext.cache\n\nstruct Key {\n\tid u64\n}\n\nstruct Holder {\n\tl0 cache.Cache[Key]\n}\n\nfn main() {\n\tprintln('ok')\n}\n"
-		}
-		'aliased':   {
-			'ext/ext.v': 'module ext\n\npub struct Cache[T] {\npub mut:\n\tval T\n}\n'
-			'main.v':    "module main\n\nimport ext as e\n\nstruct Key {\n\tid u64\n}\n\nstruct Holder {\n\tl0 e.Cache[Key]\n}\n\nfn main() {\n\tprintln('ok')\n}\n"
-		}
+	// Keep the qualifiers file-local and use distinct keys so neither field
+	// can supply the other's specialization.
+	files := {
+		'v.mod':             "Module {\n\tname: 'repro'\n}\n"
+		'ext/cache/cache.v': 'module cache\n\npub struct Cache[T] {\npub mut:\n\tval T\n}\n'
+		'ext/ext.v':         'module ext\n\npub struct Cache[T] {\npub mut:\n\tval T\n}\n'
+		'main.v':            "module main
+
+import ext.cache
+
+struct Key {
+	id u64
+}
+
+struct Holder {
+	l0 cache.Cache[Key]
+}
+
+fn main() {
+	println('ok')
+}
+"
+		'aliased.v':         'module main
+
+import ext as e
+
+struct AliasKey {
+	id u64
+}
+
+struct AliasHolder {
+	l0 e.Cache[AliasKey]
+}
+'
 	}
-	for name, files in variants {
-		project := os.join_path(root, name)
-		os.mkdir_all(project)!
-		os.write_file(os.join_path(project, 'v.mod'), "Module {\n\tname: 'repro'\n}\n")!
-		for relative, source in files {
-			path := os.join_path(project, relative)
-			os.mkdir_all(os.dir(path))!
-			os.write_file(path, source)!
-		}
-		exe := os.join_path(project, 'repro')
-		compile := os.exec([@VEXE, '-nocache', '-o', exe, project])
-		assert compile.exit_code == 0, '${name}: ${compile.output}'
-		assert !compile.output.contains('C compilation failed'), '${name}: ${compile.output}'
-		run := os.exec([exe])
-		assert run.exit_code == 0, '${name}: ${run.output}'
-		assert run.output.trim_space() == 'ok', '${name}: ${run.output}'
+	for relative, source in files {
+		path := os.join_path(root, relative)
+		os.mkdir_all(os.dir(path))!
+		os.write_file(path, source)!
 	}
+	exe := os.join_path(root, 'repro')
+	compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', exe, root])
+	assert compile.exit_code == 0, compile.output
+	assert !compile.output.contains('C compilation failed'), compile.output
+	generated := os.read_file(exe + '.c')!
+	for specialization in ['ext__cache__Cache_Key', 'ext__Cache_AliasKey'] {
+		assert generated.contains('struct ${specialization} {'), 'missing definition of ${specialization}'
+		assert generated.contains('${specialization} l0;'), 'missing field of type ${specialization}'
+	}
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'ok', run.output
 }
