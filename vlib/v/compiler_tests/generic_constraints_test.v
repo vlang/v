@@ -105,7 +105,7 @@ fn constraint_diagnostic_batch(sources map[string]string) map[string][]string {
 	defer { os.rmdir_all(dir) or {} }
 	write_constraint_modules(dir, sources)
 	// The batch contains more errors than the default diagnostic limit.
-	res := cmdexec.run_in(@VEXE, ['-check', '-nocolor', '-message-limit', '600', '.'], dir)
+	res := os.exec([@VEXE, '-check', '-nocolor', '-message-limit', '600', dir])
 	assert res.exit_code == 1, res.output
 	project := os.file_name(dir)
 	mut errors := map[string][]string{}
@@ -127,7 +127,7 @@ fn constraint_diagnostic_batch(sources map[string]string) map[string][]string {
 }
 
 fn test_generic_constraint_function_and_method_diagnostics() {
-	cases := [
+	check_constraint_diagnostics(
 		constraint_operations_case(),
 		interface_calls_case(),
 		generic_type_arguments_case(),
@@ -137,7 +137,10 @@ fn test_generic_constraint_function_and_method_diagnostics() {
 		body_members_case(),
 		constraint_type_checks_case(),
 		constraint_propagation_case(),
-	]
+	)
+}
+
+fn check_constraint_diagnostics(cases ...ConstraintDiagnosticCase) {
 	mut sources := map[string]string{}
 	mut forms := map[string]method_form.MethodForm{}
 	for case in cases {
@@ -1913,18 +1916,21 @@ fn main() {
 
 fn test_a_constraint_is_a_type_name_alone() {
 	// V3 used to skip what follows the name of a type parameter: this compiled.
-	res := check_program('not_a_type', 'fn id[T Foo + 42](x T) T {
+	source := 'fn id[T Foo + 42](x T) T {
 	return x
 }
 
 fn main() {}
-')
-	assert res.exit_code == 1, res.output
-	assert error_lines(res.output) == ['1:13: unexpected token `+`, expecting `,` or `]`'], res.output
+'
+	check_constraint_diagnostics(ConstraintDiagnosticCase{
+		name:     'not_a_type'
+		source:   source
+		expected: ['1:13: unexpected token `+`, expecting `,` or `]`']
+	})
 }
 
 fn test_an_unconstrained_generic_works_as_before() {
-	res := check_program('unconstrained', "fn show[T](x T) string {
+	source := "fn show[T](x T) string {
 	return x.name
 }
 
@@ -1932,10 +1938,13 @@ fn main() {
 	println(show(User{ name: 'a' }))
 	println(show(1))
 }
-")
-	assert res.exit_code == 1, res.output
+"
 	// The error of the instance for `int`, in the body, as without constraints.
-	assert error_lines(res.output) == ['2:11: `int` has no property `name`'], res.output
+	check_constraint_diagnostics(ConstraintDiagnosticCase{
+		name:     'unconstrained'
+		source:   source
+		expected: ['2:11: `int` has no property `name`']
+	})
 }
 
 // check_shapes checks a program of a module `shapes`, with its interface `Named`
