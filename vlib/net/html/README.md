@@ -9,7 +9,7 @@ Void elements such as `img` and `br` serialize without a closing tag.
 Text after a void element is a sibling. A `br` contributes a newline to `text()`.
 
 Text extraction and attribute values decode HTML character references once.
-Script and style contents and CDATA payloads stay literal. Serialization escapes
+Script, style, custom code tags and CDATA payloads stay literal. Serialization escapes
 attribute values and preserves the source spelling of character references in text.
 
 ## Usage
