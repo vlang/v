@@ -7023,7 +7023,8 @@ channels simultaneously.
 #### Syntax and Usage
 
 Channels are declared with the type `chan objtype`.
-You can optionally specify a buffer length using the `cap` field:
+The only supported initializer field is `cap`, which sets the buffer capacity.
+It takes an integer expression. A negative constant is a compile-time error.
 
 ```v
 ch := chan int{} // unbuffered - "synchronous"
