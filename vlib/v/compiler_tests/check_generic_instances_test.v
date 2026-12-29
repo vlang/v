@@ -948,10 +948,20 @@ fn guard[T](a T) {
 	}
 }
 
+fn shift_value[T](a T) T {
+	return a << 1
+}
+
+fn shift_count[T](a T) int {
+	return 1 >> a
+}
+
 fn main() {
 	println(show_misspelled_field(User{ name: 'a' }))
 	println(add(1))
 	guard(User{ name: 'a' })
+	println(shift_value(2.5))
+	println(shift_count(2.5))
 }
 "
 
@@ -1079,6 +1089,10 @@ const valid_operator_program = "fn join[T](a T, b T) T {
 	return a + b
 }
 
+fn shift_integer[T](a T) T {
+	return a << 1
+}
+
 fn inc[T](a T) T {
 	\$if T is int {
 		return a + 1
@@ -1165,6 +1179,7 @@ fn (b Box[T]) get() string {
 fn main() {
 	println(join(1, 2))
 	println(join('a', 'b'))
+	println(shift_integer(2))
 	println(inc(1))
 	println(inc('s'))
 
@@ -1946,10 +1961,12 @@ fn test_instances_reject_invalid_concrete_types() {
 		assert !res.output.contains('C compilation error'), res.output
 
 		expressions := error_lines(res.output, 'instance_expr.v')
-		assert expressions.len == 3, res.output
+		assert expressions.len == 5, res.output
 		assert expressions.any(it.starts_with('11:11: type `User` has no field named `nme`')), res.output
 		assert '15:9: operator `+` cannot concatenate `int` and `string`' in expressions, res.output
 		assert '19:10: expression should either return an Option or a Result' in expressions, res.output
+		assert '25:9: invalid operation: shift on type `f64`' in expressions, res.output
+		assert expressions.any(it.starts_with('29:14: cannot shift non-integer type `f64`')), res.output
 		assert error_lines(res.output, 'wrong_returns.v') == return_errors, res.output
 		assert error_lines(res.output, 'wrong_arguments.v') == call_arg_errors, res.output
 		assert error_lines(res.output, 'map_and_comptime_for.v') == map_errors, res.output
