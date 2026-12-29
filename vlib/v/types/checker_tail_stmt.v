@@ -4710,7 +4710,7 @@ fn (mut tc TypeChecker) check_channel_init_fields(node flat.Node) {
 		}
 		// The signed evaluator preserves division but ignores integer cast widths.
 		// Require a lossless conversion before trusting a cast expression.
-		if tc.int_constant_has_explicit_cast(value_id) {
+		if !tc.attribute_schema_int_default_is_faithful(value_id, tc.cur_module, []) {
 			mut budget := ConstIntBudget{
 				left: const_int_max_work
 			}
