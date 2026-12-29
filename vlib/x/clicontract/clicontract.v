@@ -244,7 +244,7 @@ fn key_value_bounds(s string, i int) (int, int) {
 		}
 		colon := s[j] == `:`
 		j++
-		for j < s.len && s[j].is_space() {
+		for j < s.len && (s[j] in [` `, `\t`] || (colon && s[j].is_space())) {
 			j++
 		}
 		return value_bounds(s, j, colon)

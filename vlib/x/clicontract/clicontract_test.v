@@ -88,3 +88,9 @@ fn test_redact_common_credentials() {
 		assert redact_secrets(expected) == expected
 	}
 }
+
+fn test_empty_assignment_preserves_next_line() {
+	assert redact_secrets('token=\nstatus: failed') == 'token=[REDACTED]\nstatus: failed'
+	assert redact_secrets('secret= \t\r\nnext') == 'secret= \t[REDACTED]\r\nnext'
+	assert redact_secrets('{"password":\n "sample"}') == '{"password":\n "[REDACTED]"}'
+}
