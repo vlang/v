@@ -370,6 +370,15 @@ fn test_parse_type_aliases() {
 	}
 }
 
+fn test_array_literal_assignment_target() {
+	for target in ["['a']", '[1, 2]', '[]int{}'] {
+		diags := parse_unit_errors('fn main() { ${target} = [1] }')
+		assert diags.len == 1
+		assert diags[0].message == 'cannot assign to an array literal'
+	}
+	parse_unit_source('fn main() { mut a := [1]\n a = [2]\n a[0] = 3 }')
+}
+
 fn test_duplicate_fixed_array_marker() {
 	for expr in ['[1, 2]! !', '[1, 2]!!', '[1]! !'] {
 		diags := parse_unit_errors('fn main() { println(a == ${expr}) }')

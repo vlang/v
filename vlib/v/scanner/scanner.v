@@ -1586,9 +1586,10 @@ fn (mut s Scanner) number() {
 			return
 		}
 	}
+	// For a leading-dot float such as .5, scan() already consumed the dot.
+	mut has_fraction := s.pos < s.offset
 	s.consume_digits(10)
-	mut has_fraction := false
-	if s.offset < s.src.len && s.src[s.offset] == `.` && s.peek_byte(1) != `.` {
+	if !has_fraction && s.offset < s.src.len && s.src[s.offset] == `.` && s.peek_byte(1) != `.` {
 		next := s.peek_byte(1)
 		if (next >= `0` && next <= `9`) || next == `e` || next == `E` {
 			has_fraction = true

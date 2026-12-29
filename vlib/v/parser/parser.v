@@ -11824,6 +11824,10 @@ fn (mut p Parser) assign_or_expr_stmt() flat.NodeId {
 		rhs := p.expr(.lowest)
 		p.forget_comptime_lhs_value(lhs)
 		lhs_node := p.a.nodes[int(lhs)]
+		if lhs_node.kind in [.array_literal, .array_init] && !p.prefs.is_fmt {
+			p.record_diagnostic_span('cannot assign to an array literal', lhs_node.pos.offset,
+				lhs_node.pos.end)
+		}
 		kind := if lhs_node.kind == .selector {
 			flat.NodeKind.selector_assign
 		} else if lhs_node.kind == .index {
