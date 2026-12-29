@@ -245,3 +245,16 @@ fn test_unsigned_values_are_decoded_without_signed_narrowing() {
 	assert primitive_from_text('18446744073709551615', typeof[u64]().idx) == orm.Primitive(u64(18446744073709551615))
 	assert primitive_from_text('-42', typeof[i64]().idx) == orm.Primitive(i64(-42))
 }
+
+fn test_fetch_checks_column_status_and_length() ! {
+	Column{ ind: -1 }.check_fetch(1)!
+	Column{ buf: [u8(65), 0], rlen: 1 }.check_fetch(1)!
+	for col in [Column{ ind: -2 }, Column{ ind: 5000 }, Column{ rcode: 1406 },
+		Column{ rlen: 2, buf: [u8(65)] }, Column{ rcode: 1722 }] {
+		col.check_fetch(2) or {
+			assert err.msg().contains('column 2')
+			continue
+		}
+		assert false
+	}
+}
