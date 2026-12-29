@@ -7,8 +7,9 @@ import os
 // marked `@[markused]`, is used although no V code names it; a function passed
 // as a value is used when the code passing it is, and a function called only
 // by an unused one is not reported.
+// Pair the cases with unused declarations and keep the notice-free cases together.
 const build_parity_programs = {
-	'mixed':         "module main
+	'mixed_and_dead_callback': "module main
 
 const limit = 3
 
@@ -40,44 +41,6 @@ pub fn public_helper() int {
 	return 7
 }
 
-fn main() {
-	println(helper())
-}
-"
-	'kept_only':     "module main
-
-@[export: 'exported_helper']
-fn exported_helper() int {
-	return 5
-}
-
-@[markused]
-fn kept_helper() int {
-	return 6
-}
-
-fn main() {
-	println('hi')
-}
-"
-	'callbacks':     "module main
-
-type Visit = fn (name string) string
-
-fn shout(name string) string {
-	return name.to_upper()
-}
-
-fn visit_all(names []string, visit Visit) []string {
-	return names.map(visit(it))
-}
-
-fn main() {
-	println(visit_all(['a'], shout))
-}
-"
-	'dead_callback': "module main
-
 type Visit = fn (name string) string
 
 fn shout(name string) string {
@@ -93,9 +56,37 @@ fn unused_setup() {
 }
 
 fn main() {
+	println(helper())
 	register(fn (name string) string {
 		return name
 	})
+}
+"
+	'kept_and_live_callback':  "module main
+
+@[export: 'exported_helper']
+fn exported_helper() int {
+	return 5
+}
+
+@[markused]
+fn kept_helper() int {
+	return 6
+}
+
+type Visit = fn (name string) string
+
+fn shout(name string) string {
+	return name.to_upper()
+}
+
+fn visit_all(names []string, visit Visit) []string {
+	return names.map(visit(it))
+}
+
+fn main() {
+	println('hi')
+	println(visit_all(['a'], shout))
 }
 "
 }
@@ -123,9 +114,11 @@ fn check_and_build_notices(name string, source string) ([]string, []string) {
 	defer {
 		os.rmdir_all(os.dir(path)) or {}
 	}
-	check_task := spawn os.exec([@VEXE, '-check', '-nocolor', path])
+	// Compare all notices even when VFLAGS limits the number of diagnostics.
+	args := [@VEXE, '-nocolor', '-message-limit', '-1']
+	check_task := spawn os.exec([...args, '-check', path])
 	exe := path.all_before_last('.v')
-	build := os.exec([@VEXE, '-nocache', '-gc', 'none', '-nocolor', '-o', exe, path])
+	build := os.exec([...args, '-nocache', '-gc', 'none', '-o', exe, path])
 	check := check_task.wait()
 	assert check.exit_code == 0, check.output
 	assert build.exit_code == 0, build.output
