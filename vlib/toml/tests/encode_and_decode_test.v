@@ -1008,17 +1008,19 @@ name = "second one"'
 }
 
 fn test_decode_doc() {
-	doc := toml.parse_text('name = "Peter"
+	text := 'name = "Peter"
 age = 28
 is_human = true
 salary = 100000.5
-title = 2')!
+title = 2'
+	doc := toml.parse_text(text)!
 	e := doc.decode[Employee]()!
 	assert e.name == 'Peter'
 	assert e.age == 28
-	assert e.salary == 100000.5
+	assert e.salary == 85000.5
 	assert e.is_human == true
-	assert e.title == .manager
+	assert e.title == .worker
+	assert e == toml.decode[Employee](text)!
 }
 
 fn test_unsupported_type() {
@@ -1656,4 +1658,20 @@ fn test_array_table_depth_is_not_limited_to_two_components() {
 	assert entries.len == 1
 	value := entries[0].as_map()['value'] or { panic('missing value') }
 	assert value.int() == 7
+}
+
+struct LiteralConfigKeys {
+	app  string @[toml: 'app.name']
+	item string @[toml: 'items[0]']
+}
+
+fn test_struct_keys_are_literal_even_when_a_path_exists() {
+	config := LiteralConfigKeys{'V', 'first'}
+	text := toml.encode(config)
+	assert text.contains('"app.name" = ')
+	assert toml.decode[LiteralConfigKeys](text)! == config
+	doc := toml.parse_text(text + '\nitems = ["second"]\n[app]\nname = "other"')!
+	assert doc.decode[LiteralConfigKeys]()! == config
+	assert doc.value('app.name').string() == 'other'
+	assert doc.value('items[0]').string() == 'second'
 }
