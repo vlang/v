@@ -2090,3 +2090,16 @@ pub:
 	available u64
 	used      u64
 }
+
+// set_noslices lets `a` free each buffer that it outgrows. Only use it while nothing
+// else refers to the buffer of `a`, and call clear_noslices after.
+fn set_noslices(mut a []string) {
+	// The callers only append to `a` before they return it.
+	unsafe { a.flags.set(.noslices) }
+}
+
+// clear_noslices undoes set_noslices, so that slices of a returned `a` stay valid.
+fn clear_noslices(mut a []string) {
+	// `.noslices` is the only flag that changes back.
+	unsafe { a.flags.clear(.noslices) }
+}
