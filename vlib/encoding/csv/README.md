@@ -19,6 +19,8 @@ the default comment marker.
 
 The random access reader includes single-row inputs and the last cell without a final newline.
 A comment marker starts a comment only at the start of a row. Quotes in comments are ignored.
+Both mapped and unmapped row counts include an unterminated final record and respect
+the exclusive `end_index`.
 Header inference keeps a column as a string when its first sample is empty.
 
 ## Reader example
