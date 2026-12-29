@@ -13849,6 +13849,16 @@ fn (mut tc TypeChecker) check_goto_boundary(id flat.NodeId) {
 
 fn (mut tc TypeChecker) collect_goto_boundary_labels(id flat.NodeId, mut labels map[string]bool) {
 	node := tc.a.node(id)
+	if node.kind == .comptime_if && node.children_count == 2 {
+		// Either branch can see prior labels, but only one branch is emitted.
+		mut alternate := labels.clone()
+		tc.collect_goto_boundary_labels(tc.a.child(node, 0), mut labels)
+		tc.collect_goto_boundary_labels(tc.a.child(node, 1), mut alternate)
+		for name, _ in alternate {
+			labels[name] = true
+		}
+		return
+	}
 	for child_id in tc.a.children_of(node) {
 		child := tc.a.node(child_id)
 		if child.kind in [.fn_decl, .fn_literal, .lambda_expr] {

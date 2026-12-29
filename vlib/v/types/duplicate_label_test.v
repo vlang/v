@@ -42,3 +42,35 @@ fn main() {
 		assert errors.len == 0, errors.str()
 	}
 }
+
+fn test_labels_in_mutually_exclusive_comptime_branches() {
+	source := 'fn run[T]() {
+	\$if T is int {
+		outer: for { break outer }
+	} \$else {
+		outer: for { break outer }
+	}
+}
+fn main() {
+	run[int]()
+	run[string]()
+}'
+	errors := check_label_source(source, false)
+	assert errors.len == 0, errors.str()
+}
+
+fn test_conditional_label_still_conflicts_with_later_label() {
+	source := 'fn run[T]() {
+	\$if T is int {
+		first: for { break first }
+	} \$else {
+		second: for { break second }
+	}
+	second: for { break second }
+}
+fn main() {
+	run[string]()
+}'
+	errors := check_label_source(source, false)
+	assert errors.any(it.msg == 'label `second` is already defined'), errors.str()
+}
