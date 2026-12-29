@@ -529,7 +529,11 @@ fn (mut p Parser) parse_block_scalar(parent_indent int, header string) !string {
 	for p.idx < p.lines.len {
 		line := p.lines[p.idx]
 		if line.trim(' ') == '' {
-			lines << ''
+			if style == `|` && min_indent >= 0 && line.len > min_indent {
+				lines << line[min_indent..]
+			} else {
+				lines << ''
+			}
 			p.idx++
 			continue
 		}
