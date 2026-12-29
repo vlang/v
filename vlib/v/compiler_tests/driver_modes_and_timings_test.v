@@ -294,21 +294,17 @@ fn main() {
 }
 ')!
 	printfn_output := os.join_path(root, 'printfn.c')
-	main_printfn_output := os.join_path(root, 'printfn_main.c')
 
 	// These uncached builds write separate outputs. Join them before checking results.
 	cross_c_job := spawn run_driver_review_process(v_bin, ['-nocache', '-os', cross_target_os,
 		'-o', cross_c_output, cross_c_source], driver_review_environment())
 	printfn_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-printfn',
-		'main__selected', '-o', printfn_output, printfn_source], driver_review_environment())
-	main_printfn_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-printfn',
-		'main__main', '-o', main_printfn_output, printfn_source], driver_review_environment())
+		'main__selected,main__main', '-o', printfn_output, printfn_source], driver_review_environment())
 	path_compile := run_driver_review_process(v_bin, ['-nocache', '-path',
 		'${second_root}|${first_root}|@vlib', '-o', path_output, path_source],
 		driver_review_environment())
 	cross_c_compile := cross_c_job.wait()
 	printfn_compile := printfn_job.wait()
-	main_printfn_compile := main_printfn_job.wait()
 
 	assert cross_c_compile.exit_code == 0, cross_c_compile.output
 	assert os.is_file(cross_c_output)
@@ -328,18 +324,20 @@ fn main() {
 	assert path_run.output == '82\n', path_run.output
 
 	assert printfn_compile.exit_code == 0, printfn_compile.output
-	assert printfn_compile.output.contains('selected('), printfn_compile.output
-	assert !printfn_compile.output.contains('ignored('), printfn_compile.output
+	// main calls both helpers, so check for their definitions.
+	selected_definition := 'selected(void) {'
+	ignored_definition := 'ignored(void) {'
+	assert printfn_compile.output.contains(selected_definition), printfn_compile.output
+	assert !printfn_compile.output.contains(ignored_definition), printfn_compile.output
 	generated_c := os.read_file(printfn_output)!
-	assert generated_c.contains('selected(')
-	assert generated_c.contains('ignored(')
-	assert main_printfn_compile.exit_code == 0, main_printfn_compile.output
+	assert generated_c.contains(selected_definition)
+	assert generated_c.contains(ignored_definition)
 	host_entry_point := $if windows {
 		'int wmain(int argc, wchar_t** argv)'
 	} $else {
 		'int main(int argc, char** argv)'
 	}
-	assert main_printfn_compile.output.contains(host_entry_point), main_printfn_compile.output
+	assert printfn_compile.output.contains(host_entry_point), printfn_compile.output
 
 	js_source := os.join_path(root, 'alias.v')
 	os.write_file(js_source, "fn main() {\n\tprintln('js alias')\n}\n")!
