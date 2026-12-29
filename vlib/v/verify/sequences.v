@@ -671,7 +671,9 @@ fn (g &Generator) record_literal_element(node &flat.Node) string {
 	return g.literal_elements[int(g.a.child(node, 0))]
 }
 
-fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mut state State) !Value {
+fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local string, mut state State) !Value {
+	// Both [a, b]! and [2]T[a, b] are fixed arrays.
+	fixed := postfix_fixed || node.typ != 0
 	if node.children_count == 0 {
 		if fixed || g.in_contract || g.constant_stack.len > 0 {
 			return g.failure(node, 'empty inferred array literals require a supported element type')
@@ -722,7 +724,7 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mu
 					item := g.forgotten_value(id, mut state)!
 					if capture { values << item }
 				}
-				array := g.unmodeled_array_literal_from(node, fixed || node.typ != 0,
+				array := g.unmodeled_array_literal_from(node, fixed,
 					[]flat.NodeId{}, false, mut state)!
 				if capture && writes == g.memory_writes && values.all(it.typ == .record
 					&& it.interface_name == '' && it.record_name == value.record_name) {
@@ -738,8 +740,10 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mu
 				size := if array.fixed_length >= 0 { children.len.str() } else { '' }
 				return Value{ ...array, type_name: '[${size}]${element}' }
 			}
-			return g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
-				state)
+			array := g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
+				state)!
+			// Keep the store order separate from the type needed to check writes into a row.
+			return Value{ ...array, inferred_rows: !fixed && value.typ == .array && value.alias_name == '' }
 		}
 		values << value
 	}

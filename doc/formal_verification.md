@@ -747,7 +747,10 @@ so the verifier can still report that the result of concatenation might be too l
 For dynamic arrays of structs, plain assignment uses the saved index for bounds checks.
 This also applies when the element type is an alias of a struct.
 The verifier tracks the length but leaves the written element's fields unknown.
-Fixed arrays can evaluate the call first.
+When replacing a row of a dynamic array such as `[][]int` or `[][2]int`, the verifier
+also checks the original index against the outer length. The new row's contents are unknown.
+If the outer array is fixed, the call can run first. This applies to both `[a, b]!` and
+explicitly typed literals such as `[2]int[1, 2]`.
 In `a[i] = f(mut a)`, the saved index must still fit the array after the call.
 Similarly, `a << f(mut a)` appends to the array left by `f`.
 

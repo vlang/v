@@ -90,6 +90,16 @@ const order_unsound = {
 	a[p.x] = bump(mut p)
 	assert a[1] == 6
 }'
+	'typed fixed array':              'fn reset(mut p P) int {
+	p.x = 0
+	return 9
+}
+fn check() {
+	mut p := P{x: 1}
+	mut a := [2]int[5, 6]
+	a[p.x] = reset(mut p)
+	assert a[0] == 5
+}'
 	'append to a cleared array':      'fn check() {
 	mut a := [1, 2, 3]
 	a << clear(mut a)
@@ -407,6 +417,92 @@ fn shrink() {
 			'shrink element index is in bounds after the call: a[a.len - 1] = empty(mut a)',
 		], failures.str()
 	}
+}
+
+fn test_row_assignment_uses_the_index_of_the_outer_array() ! {
+	config := order_config() or { return }
+	source := order_helpers + 'fn advance(mut p P) []int {
+	p.x = 100
+	return [9]
+}
+fn reset(mut p P) []int {
+	p.x = 0
+	return [9]
+}
+fn fixed_row(mut p P) [1]int {
+	p.x = 100
+	return [9]!
+}
+fn empty(mut rows [][]int) []int {
+	rows.clear()
+	return [9]
+}
+fn replace() {
+	mut p := P{x: 1}
+	mut rows := [[1], [2]]
+	rows[p.x] = advance(mut p)
+	assert rows.len == 2
+	assert p.x == 1
+}
+fn divide() {
+	mut p := P{x: 2}
+	mut rows := [][]int{len: 2}
+	rows[2 / p.x] = reset(mut p)
+	assert rows.len == 2
+}
+fn fixed_inner() {
+	mut p := P{x: 1}
+	mut rows := [[1]!, [2]!]
+	rows[p.x] = fixed_row(mut p)
+}
+fn fixed_outer() {
+	mut p := P{x: 1}
+	mut rows := [2][]int[[1], [2]]
+	rows[p.x] = advance(mut p)
+}
+fn outside() {
+	mut p := P{x: 2}
+	mut rows := [[1], [2]]
+	rows[p.x] = reset(mut p)
+}
+fn shrink() {
+	mut rows := [[1], [2]]
+	rows[rows.len - 1] = empty(mut rows)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('row_store.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.function_name in ['replace', 'divide', 'fixed_inner',
+			'fixed_outer', 'outside', 'shrink'])
+		// Only a fixed outer array can read the index again after the call.
+		assert goals.count(it.description.starts_with('element index is in bounds:')) == 7
+		assert goals.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		mut failures := []string{}
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'fixed_outer element index is in bounds: rows[p.x]',
+			'outside element index is in bounds: rows[p.x]',
+			'replace assertion: assert p.x == 1',
+			'shrink element index is in bounds after the call: rows[rows.len - 1] = empty(mut rows)',
+		], failures.str()
+	}
+}
+
+fn test_inferred_rows_keep_range_checks_on_appends() ! {
+	program := generate_partial('row_append.v', 'type Percent = int in 0..100
+fn check(n int) {
+	mut rows := [[Percent(1)]]
+	rows[0] << n
+}', 64)!
+	assert program.skipped.len == 1
+	assert program.skipped[0].reason.contains('range type'), program.skipped[0].reason
 }
 
 fn test_operands_that_calls_do_not_change_keep_their_values() ! {

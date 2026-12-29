@@ -163,11 +163,13 @@ struct Value {
 	// methods take the place of the builtin array methods.
 	alias_name string
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
-	promoted     bool
-	element_type Scalar
-	length       string
-	fixed_length int = -1
-	text_parts   int
+	promoted bool
+	// A nested literal can have array elements without a known row type.
+	inferred_rows bool
+	element_type  Scalar
+	length        string
+	fixed_length  int = -1
+	text_parts    int
 }
 
 struct ArrayFieldLength {

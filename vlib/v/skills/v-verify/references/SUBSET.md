@@ -1191,6 +1191,30 @@ fn main() {
 }
 ```
 
+When replacing a row of a local dynamic array, the bounds check uses the original
+index. Here `advance` changes `c.pos` after the write has selected the second row.
+
+```v compile
+module main
+
+struct Cursor {
+mut:
+	pos int
+}
+
+fn advance(mut c Cursor) []int {
+	c.pos = 100
+	return [9]
+}
+
+fn main() {
+	mut c := Cursor{ pos: 1 }
+	mut rows := [[1], [2]]
+	rows[c.pos] = advance(mut c)
+	assert rows.len == 2
+}
+```
+
 An array field's destination index is saved before the call. Here the original
 length of `src.ids` selects index one even though the call clears
 `src.ids`.

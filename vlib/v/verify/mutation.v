@@ -407,11 +407,12 @@ fn (g &Generator) mutable_array(owner &flat.Node, state State) !Value {
 fn (g &Generator) saves_store_index(array Value, op flat.Op) bool {
 	if array.fixed_length >= 0 || array.alias_name != '' { return false }
 	if array.element_type == .opaque {
-		// String and struct arrays retain their type even when their contents are unknown.
+		// The outer array determines the evaluation order, even for fixed-size rows.
 		name := container_text(array.type_name)
 		if name == '[]string' { return op in [.assign, .plus_assign] }
-		if op != .assign || !name.starts_with('[]') { return false }
-		return g.is_struct_array_element(element_type_name(array.type_name))
+		if op != .assign { return false }
+		if array.inferred_rows || name.starts_with('[][') { return true }
+		return name.starts_with('[]') && g.is_struct_array_element(element_type_name(array.type_name))
 	}
 	if op == .assign { return true }
 	if array.element_type.is_float() {
@@ -1036,6 +1037,7 @@ fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut s
 		fixed_length:   if value.typ == .text { -1 } else { value.fixed_length }
 		// The element type of an array of unmodeled elements stays known.
 		type_name:      value.type_name
+		inferred_rows:  value.inferred_rows
 		// So do the methods of an alias such as `strings.Builder`.
 		alias_name:     value.alias_name
 	}

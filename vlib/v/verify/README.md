@@ -265,8 +265,11 @@ checks. The verifier tracks the array length but leaves the strings unknown.
 Plain assignment to a local dynamic array of structs also uses the saved index,
 including when the element type is a struct alias.
 The verifier tracks the array length and leaves the stored fields unknown.
+For `rows[p.x] = f(mut p)`, a dynamic outer array saves the index whether its rows
+are dynamic or fixed. The verifier tracks the outer length and leaves row contents unknown.
 A call that can resize the destination still requires a bounds check after the call.
-For fixed arrays, the call can run before the index is read.
+For fixed arrays, including explicitly typed literals such as `[2]int[1, 2]`, the call
+can run before the index is read.
 On modeled arrays, `a.first()` and `a.last()` check that the array is nonempty
 and read tracked scalar elements at index zero and `a.len - 1`, respectively.
 For integer, Boolean and floating-point arrays, the verifier checks `in`, `!in`,
