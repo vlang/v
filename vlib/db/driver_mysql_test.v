@@ -75,3 +75,12 @@ fn test_mysql_stmt_reset_and_multi_result_reuse() {
 	assert statement.exec_one(['5'])!.val(0) == '5'
 	assert database.stats().open_connections == 1
 }
+
+fn test_mysql_driver_preserves_null_flags() {
+	row := mysql_row_to_row(mysql.Row{ vals: ['', ''], nulls: [true, false] }, [
+		'missing',
+		'present',
+	])
+	assert row.val_opt(0) == none
+	assert row.val_opt(1)? == ''
+}

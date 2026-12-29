@@ -10,10 +10,12 @@ import time
 @[heap]
 struct BudgetTestState {
 mut:
-	mu     &sync.Mutex = sync.new_mutex()
-	opened int
-	closed int
-	delay  time.Duration
+	mu            &sync.Mutex = sync.new_mutex()
+	opened        int
+	closed        int
+	delay         time.Duration
+	block_close   bool
+	release_close chan bool
 }
 
 struct BudgetTestFactory {
@@ -59,6 +61,7 @@ fn (mut driver BudgetTestDriver) reset() ! {
 
 fn (mut driver BudgetTestDriver) close() ! {
 	mut state := driver.state
+	if state.block_close { _ := <-state.release_close }
 	state.mu.lock()
 	state.closed++
 	state.mu.unlock()
@@ -341,4 +344,24 @@ fn test_new_connection_expiring_during_handoff_does_not_spin() {
 	}
 	assert state.opened == 1
 	assert state.closed == 1
+}
+
+fn test_close_ctx_waits_for_physical_close_after_idle_detach() {
+	state := &BudgetTestState{ block_close: true, release_close: chan bool{cap: 1} }
+	mut pool := new_pool(BudgetTestFactory{ state: state }, max_idle_conns: 1)
+	mut conn := pool.acquire()!
+	conn.close()!
+	assert pool.stats().idle == 1
+	mut bg := context.background()
+	mut ctx, cancel := context.with_timeout(mut bg, 50 * time.millisecond)
+	defer { cancel() }
+	pool.close_ctx(mut ctx) or {
+		assert err.msg().contains('deadline')
+		assert pool.stats().open_connections == 0
+		state.release_close <- true
+		pool.close_ctx(mut bg)!
+		assert state.closed == 1
+		return
+	}
+	assert false, 'the idle driver is still closing'
 }

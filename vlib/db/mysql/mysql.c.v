@@ -791,7 +791,7 @@ pub fn (db &DB) exec_one(query string) !Row {
 	mut row := Row{}
 	for i in 0 .. num_cols {
 		if unsafe { row_vals[i] == nil } {
-			row.vals << ''
+			row.append_null(int(num_cols))
 		} else {
 			row.vals << mystring(unsafe { &u8(row_vals[i]) })
 		}
@@ -991,7 +991,7 @@ fn (stmt &StmtHandle) read_first_result() !RowSet {
 		for i in 0 .. num_cols {
 			l := lengths[i]
 			if is_null[i] != 0 {
-				row.vals << ''
+				row.append_null(int(num_cols))
 				continue
 			}
 			if l == 0 {

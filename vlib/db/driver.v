@@ -26,6 +26,19 @@ pub struct DriverRow {
 pub mut:
 	vals  []string
 	names []string
+	// Drivers may leave nulls empty when all columns are non-NULL.
+	nulls []bool
+}
+
+// is_null reports whether the driver marked a column as SQL NULL.
+pub fn (row DriverRow) is_null(index int) bool {
+	return index >= 0 && index < row.vals.len && index < row.nulls.len && row.nulls[index]
+}
+
+// val_opt returns none for SQL NULL or a missing column, preserving empty strings.
+pub fn (row DriverRow) val_opt(index int) ?string {
+	if index < 0 || index >= row.vals.len || row.is_null(index) { return none }
+	return row.vals[index]
 }
 
 // val returns the value at `index`.
@@ -160,7 +173,15 @@ fn open_sqlite(config DriverConfig) !&Driver {
 }
 
 fn sqlite_row_to_row(row sqlite.Row) DriverRow {
+	mut nulls := []bool{}
+	for i in 0 .. row.vals.len {
+		if row.is_null(i) {
+			if nulls.len == 0 { nulls = []bool{len: row.vals.len} }
+			nulls[i] = true
+		}
+	}
 	return DriverRow{
+		nulls: nulls
 		vals:  row.vals.clone()
 		names: row.names.clone()
 	}
@@ -306,6 +327,7 @@ $if db_mysql ? {
 
 	fn mysql_row_to_row(row mysql.Row, names []string) DriverRow {
 		return DriverRow{
+			nulls: row.nulls.clone()
 			vals:  row.vals.clone()
 			names: names.clone()
 		}
@@ -492,7 +514,15 @@ $if db_pg ? {
 	}
 
 	fn pg_row_to_row(row pg.Row, names []string) DriverRow {
+		mut nulls := []bool{}
+		for i in 0 .. row.vals.len {
+			if row.vals[i] == none {
+				if nulls.len == 0 { nulls = []bool{len: row.vals.len} }
+				nulls[i] = true
+			}
+		}
 		return DriverRow{
+			nulls: nulls
 			vals:  row.values()
 			names: names.clone()
 		}
@@ -616,6 +646,7 @@ $if db_mssql ? {
 
 	fn mssql_row_to_row(row mssql.Row, names []string) DriverRow {
 		return DriverRow{
+			nulls: row.nulls.clone()
 			vals:  row.vals.clone()
 			names: names.clone()
 		}

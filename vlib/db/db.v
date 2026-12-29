@@ -128,6 +128,12 @@ pub fn (mut database DB) close() ! {
 	database.pool.close()
 }
 
+// close_ctx stops acquisition and waits for all physical connections to close.
+// A canceled wait can be retried with another context.
+pub fn (mut database DB) close_ctx(mut ctx context.Context) ! {
+	database.pool.close_ctx(mut ctx)!
+}
+
 // stats returns a consistent snapshot of pool counters.
 pub fn (mut database DB) stats() PoolStats {
 	return database.pool.stats()

@@ -82,6 +82,12 @@ Implement `DriverFactory.connect() !&Driver` to use a third-party driver with `n
 `new_db`, or the named registry described below. The factory must support concurrent calls
 and return an independent physical connection each time. `Pool.acquire()` and `DB.acquire()`
 return fresh `Conn` handles;
+`DB.close()` and `Pool.close()` stop acquisition and close idle connections. Borrowed
+connections close when released. To wait for all physical closes, call
+`database.close_ctx(mut ctx)!` or `pool.close_ctx(mut ctx)!`. Release your own connections
+first. Cancellation ends the wait and leaves the pool closed. Another call with a fresh
+context can wait for shutdown to finish.
+
 `Conn.close()` returns the physical connection. A released handle remains invalid even
 when another caller acquires the same physical connection. Copies of a `Conn` share the same
 checkout: releasing any copy invalidates every copy and returns the physical connection once.
@@ -216,10 +222,12 @@ differ. Every field must have a matching column, and extra columns are ignored. 
 supports `string`, `int`, `i64`, `f64`, `bool`, `time.Time`, and their `?T` forms;
 other types are reported as unsupported.
 
-`DriverRow.vals` contains only strings, so SQL `NULL` and an empty string are
-indistinguishable. Both become `''` in non-optional fields and `none` in optional ones.
-Backends that preserve NULL (such as `db.pg`'s `Row.val_opt`) are more precise, but that
-information is lost when a query goes through the shared `Driver` interface.
+`DriverRow.val()` and `values()` still return `''` for SQL `NULL`. Use `row.is_null(i)` or
+`row.val_opt(i)` to distinguish SQL `NULL` from empty text. The latter returns `none` for
+a missing column as well. SQLite, PostgreSQL, MySQL and MSSQL preserve this information.
+Custom drivers can mark null columns in `DriverRow.nulls`. Missing flags mean non-NULL.
+Scanning into `?string` preserves empty text. Other optional fields continue to treat
+empty input as `none`.
 
 ## Driver registration and raw connections
 

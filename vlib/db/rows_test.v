@@ -163,8 +163,7 @@ fn test_rows_null_handling() {
 	assert null_row.active == none
 	assert null_row.created == none
 
-	// An empty string is indistinguishable from NULL: text columns scan as none,
-	// while numeric columns parse their stored zero values.
+	// Empty text stays present. Empty dates still scan as none.
 	mut empty_rows := database.query('select name, age, score, active, created from people where id = 4')!
 	defer {
 		empty_rows.close()
@@ -172,7 +171,7 @@ fn test_rows_null_handling() {
 	assert empty_rows.next()
 	mut empty_row := RowsNullable{}
 	empty_rows.scan(mut empty_row)!
-	assert empty_row.name == none
+	assert empty_row.name? == ''
 	assert empty_row.age? == 0
 	assert empty_row.score? == f64(0.0)
 	assert empty_row.active? == false
@@ -319,4 +318,20 @@ fn test_rows_typed_accessor_errors() {
 		assert err.msg().contains('as time.Time')
 	}
 	assert rows.get_time(2)!.unix() == i64(1700000000)
+}
+
+fn test_rows_preserve_sql_null_in_driver_row_copies() {
+	mut database := rows_test_db()!
+	defer { database.close() or {} }
+	mut rows := database.query("select NULL as missing, '' as present")!
+	defer { rows.close() }
+	assert rows.next()
+	row := rows.row()!
+	assert row.values() == ['', '']
+	assert row.is_null(0)
+	assert row.val_opt(0) == none
+	assert !row.is_null(1)
+	assert row.val_opt(1)? == ''
+	assert !row.is_null(-1)
+	assert row.val_opt(2) == none
 }

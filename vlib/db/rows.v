@@ -73,14 +73,14 @@ pub fn (r &Rows) row() !DriverRow {
 	r.ensure_current()!
 	current := r.rows[r.index]
 	return DriverRow{
+		nulls: current.nulls.clone()
 		vals:  current.vals.clone()
 		names: current.names.clone()
 	}
 }
 
 // get_string returns the current row value at `index`.
-// SQL NULL is already flattened to '' by Driver implementations, so it cannot
-// be distinguished from an empty string here.
+// Use row().val_opt(index) to distinguish SQL NULL from an empty string.
 pub fn (r &Rows) get_string(index int) !string {
 	r.ensure_current()!
 	current := r.rows[r.index]
@@ -157,10 +157,8 @@ pub fn (r &Rows) get_time(index int) !time.Time {
 // columns are ignored.
 //
 // Supported field types are string, int, i64, f64, bool, time.Time, and the
-// optional forms ?string, ?int, ?i64, ?f64, ?bool, ?time.Time. An empty value is
-// none for optional fields. Because DriverRow only carries strings, SQL NULL and
-// an empty string are indistinguishable: both become '' in a non-optional field
-// and none in an optional one. Unsupported field types are reported as an error.
+// optional forms. Optional strings preserve empty text. Other optional
+// fields continue to treat empty input as none.
 pub fn (r &Rows) scan[T](mut out T) ! {
 	r.ensure_current()!
 	$for field in T.fields {
@@ -171,7 +169,7 @@ pub fn (r &Rows) scan[T](mut out T) ! {
 		$if field.typ is string {
 			out.$(field.name) = value
 		} $else $if field.typ is ?string {
-			if value == '' {
+			if r.rows[r.index].is_null(column) {
 				out.$(field.name) = none
 			} else {
 				out.$(field.name) = value
