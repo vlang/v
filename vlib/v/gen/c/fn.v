@@ -11257,7 +11257,17 @@ fn (g &FlatGen) receiver_base_type(base_id flat.NodeId) types.Type {
 			return typ
 		}
 	}
-	return g.body_resolve_type(base_id)
+	resolved := g.body_resolve_type(base_id)
+	// Generic specialization can cache the runtime helper's erased array
+	// result. The lowered call still records the concrete element type.
+	if base.kind == .call && runtime_array_struct_type(resolved)
+		&& flat.source_type_shape(base.typ).has(.array_type) {
+		declared := g.parse_node_type(base_ref)
+		if declared is types.Array && !cgen_type_contains_unknown(declared) {
+			return declared
+		}
+	}
+	return resolved
 }
 
 fn (g &FlatGen) global_type_for_ident(name string) ?types.Type {
