@@ -141,3 +141,32 @@ fn test_rle_skipped_pixels_and_unsigned_deltas() ! {
 		assert false, 'out-of-bounds delta was accepted'
 	}
 }
+
+fn test_info_header_external_masks() ! {
+	mut data := os.read_bytes(os.join_path(fixture_dir(), 'bitfields_565.bmp'))!
+	// The masks stay in place but now follow the 40-byte header.
+	data[14] = 40
+	img := decode(data)!
+	assert img.rgba == os.read_bytes(os.join_path(fixture_dir(), 'bitfields_565.rgba'))!
+	data[10] = 62 // Only two masks fit before the pixels.
+	decode(data) or {
+		assert err.msg().contains('masks overlap pixel data')
+		return
+	}
+	assert false, 'incomplete masks were accepted'
+}
+
+fn test_rgb_ignores_extended_header_masks() ! {
+	for name in ['rgb24', 'rgb32'] {
+		for size in [108, 124] {
+			mut data := os.read_bytes(os.join_path(fixture_dir(), name + '.bmp'))!
+			data.insert(54, []u8{len: size - 40})
+			binary.little_endian_put_u32(mut data[2..], u32(data.len))
+			data[10] = u8(14 + size)
+			data[14] = u8(size)
+			data[69] = 0xff // An unused alpha mask must not change BI_RGB pixels.
+			img := decode(data)!
+			assert img.rgba == os.read_bytes(os.join_path(fixture_dir(), name + '.rgba'))!
+		}
+	}
+}
