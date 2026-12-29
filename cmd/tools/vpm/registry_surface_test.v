@@ -507,6 +507,39 @@ fn test_search() {
 	assert results[0].name == 'testmod'
 }
 
+fn test_search_matches_a_version_description() {
+	mut r := new_registry()
+	r.add_module(ModuleInfo{
+		name:         'foomod'
+		version:      '1.0.0'
+		description:  'A JSON parser'
+		license:      ''
+		dependencies: map[string]string{}
+		checksum:     ''
+		published_at: ''
+		features:     map[string][]string{}
+	})
+	results := r.search('JSON')
+	assert results.len == 1
+	assert results[0].name == 'foomod'
+}
+
+fn test_search_does_not_duplicate_a_module_matching_name_and_description() {
+	mut r := new_registry()
+	r.add_module(ModuleInfo{
+		name:         'jsonmod'
+		version:      '1.0.0'
+		description:  'A JSON parser'
+		license:      ''
+		dependencies: map[string]string{}
+		checksum:     ''
+		published_at: ''
+		features:     map[string][]string{}
+	})
+	results := r.search('json')
+	assert results.len == 1
+}
+
 fn test_search_no_match() {
 	mut r := new_registry()
 	r.add_module(ModuleInfo{
