@@ -1215,6 +1215,8 @@ fn test_parse_set_with_explicit_keys() ! {
 }
 
 fn test_anchored_mapping_keys_and_duplicate_explicit_keys() ! {
+	assert parse_text('- &k key: *k')!.value('[0].key').string() == 'key'
+	assert parse_text('- &k key: value\n- *k')!.value('[1]').string() == 'key'
 	assert parse_text('&x a: b\nc: *x')!.to_json() == '{"a":"b","c":"a"}'
 	assert parse_text('? &name key\n: *name')!.to_json() == '{"key":"key"}'
 	assert parse_text('- first: 1\n  &k second: *k')!.value('[0].second').string() == 'second'
