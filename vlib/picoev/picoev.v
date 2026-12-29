@@ -2,6 +2,8 @@ module picoev
 
 import net
 import pico_http_parser
+import strconv
+import strings
 import time
 
 // maximum size of the event queue.
@@ -95,6 +97,7 @@ pub fn (mut pv Picoev) add(fd int, events int, timeout int, callback voidptr) in
 		return -1 // Invalid arguments
 	}
 	mut target := pv.file_descriptors[fd]
+	pv.idx[fd] = 0
 	target.fd = fd
 	unsafe {
 		target.cb = callback
@@ -125,6 +128,7 @@ pub fn (mut pv Picoev) delete(fd int) int {
 	}
 	pv.set_timeout(fd, 0)
 	target.loop_id = -1
+	pv.idx[fd] = 0
 	target.fd = 0
 	target.cb = unsafe { nil } // Clear callback to prevent accidental invocations
 	return 0
@@ -223,13 +227,43 @@ pub fn (mut pv Picoev) close_conn(fd int) {
 	close_socket(fd)
 }
 
+// request_complete checks the full buffered request on every read. The parser
+// reports the end of the headers even when only part of the body is available.
+fn request_complete(mut req pico_http_parser.Request, data string, limit int) !bool {
+	header_len := req.parse_request(data)!
+	if header_len > 0 {
+		mut length := -1
+		for i in 0 .. req.num_headers {
+			h := req.headers[i]
+			if !strings.equal_fold(h.name, 'Content-Length') {
+				continue
+			}
+			n := strconv.parse_uint(h.value, 10, 64) or { return error('Invalid Content-Length') }
+			if n > u64(limit - header_len) {
+				return error('RequestIsTooLongError')
+			}
+			if length >= 0 && length != int(n) {
+				return error('Conflicting Content-Length headers')
+			}
+			length = int(n)
+		}
+		if length <= req.body.len {
+			if length >= 0 && length < req.body.len {
+				req.body = req.body[..length]
+			}
+			return true
+		}
+	}
+	if data.len >= limit {
+		return error('RequestIsTooLongError')
+	}
+	return false
+}
+
 // raw_callback handles raw events (read, write, timeout) for a file descriptor.
 @[direct_array_access]
 fn raw_callback(fd int, events int, context voidptr) {
 	mut pv := &Picoev(context)
-	defer {
-		pv.idx[fd] = 0
-	}
 	if events & picoev_timeout != 0 {
 		trace_fd('timeout ${fd}')
 		if !isnil(pv.raw_callback) {
@@ -248,7 +282,6 @@ fn raw_callback(fd int, events int, context voidptr) {
 		unsafe {
 			request_buffer += fd * pv.max_read // pointer magic
 		}
-		mut req := pico_http_parser.Request{}
 		// Response init
 		mut response_buffer := pv.out
 		unsafe {
@@ -277,24 +310,22 @@ fn raw_callback(fd int, events int, context voidptr) {
 				return
 			}
 			pv.idx[fd] += r
-			mut s := unsafe { tos(request_buffer, pv.idx[fd]) }
-			pret := req.parse_request(s) or {
-				// Parse error
+			// The request borrows this descriptor's buffer for the callback.
+			data := unsafe { tos(request_buffer, pv.idx[fd]) }
+			mut req := pico_http_parser.Request{
+				max_headers: pv.max_headers
+			}
+			complete := request_complete(mut req, data, pv.max_read) or {
+				pv.idx[fd] = 0
 				pv.error_callback(pv.user_data, req, mut &res, err)
 				return
 			}
-			if pret > 0 { // Success
-				break
-			}
-			assert pret == -2
-			// request is incomplete, continue the loop
-			if pv.idx[fd] == sizeof(request_buffer) {
-				pv.error_callback(pv.user_data, req, mut &res, error('RequestIsTooLongError'))
+			if complete {
+				pv.idx[fd] = 0
+				pv.cb(pv.user_data, req, mut &res)
 				return
 			}
 		}
-		// Callback (should call .end() itself)
-		pv.cb(pv.user_data, req, mut &res)
 	} else if events & picoev_write != 0 {
 		pv.set_timeout(fd, pv.timeout_secs)
 		if !isnil(pv.raw_callback) {

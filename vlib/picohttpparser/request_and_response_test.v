@@ -31,18 +31,26 @@ fn test_parse_request_accepts_99_headers() {
 	assert r.headers[0].value == 'v'
 }
 
-fn test_parse_request_rejects_100_headers() {
+fn test_parse_request_accepts_exact_header_limit() ! {
+	for count in [0, 2, 100] {
+		mut r := Request{
+			max_headers: count
+		}
+		s := request_with_headers(count)
+		assert r.parse_request(s)! == s.len
+		assert r.num_headers == count
+	}
+}
+
+fn test_parse_request_rejects_101_headers() {
 	mut r := Request{}
 	mut got_err := ''
-	n := r.parse_request(request_with_headers(100)) or {
+	n := r.parse_request(request_with_headers(101)) or {
 		got_err = err.msg()
 		-99
 	}
 	assert n == -99, 'ret ${n}'
 	assert got_err == 'error parsing request: too many headers!', got_err
-	// NOTE: max_headers is 100, but the counter is incremented before the end
-	// of headers is seen, so 100 header lines is already one too many: the
-	// 100th header is stored and the loop then reports the overflow.
 	assert r.num_headers == 100, 'num_headers ${r.num_headers}'
 	assert r.headers[0].name == 'aa'
 	assert r.headers[99].name == 'dv'

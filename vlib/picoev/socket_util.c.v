@@ -75,18 +75,12 @@ fn req_read(fd int, buffer &u8, max_len int, offset int) int {
 }
 
 fn fatal_socket_error(fd int) bool {
-	if C.errno == C.EAGAIN {
-		// try again later
-		return false
-	}
 	$if windows {
-		if C.errno == C.WSAEWOULDBLOCK {
-			// try again later
+		if C.WSAGetLastError() == C.WSAEWOULDBLOCK {
 			return false
 		}
 	} $else {
-		if C.errno == C.EWOULDBLOCK {
-			// try again later
+		if C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK {
 			return false
 		}
 	}

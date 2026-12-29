@@ -16,3 +16,5 @@ Header names accept ASCII letters, digits, and the HTTP token punctuation
 and non-ASCII bytes are rejected. A colon separates the header name from its value.
 
 Request parsing accepts one leading CRLF and counts it in the consumed byte total.
+`Request.max_headers` is an inclusive limit. Zero accepts only requests without
+headers. The default is 100, which is also the fixed header array capacity.
