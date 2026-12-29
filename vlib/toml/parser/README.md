@@ -15,3 +15,7 @@ and optional after the final value.
 
 The public entry points are in the `toml` module (`toml.parse_text` and
 `toml.parse_file`); this submodule is their implementation.
+
+A parent table can be declared after a child header. Its existing children are preserved,
+including in the current array entry. Dotted assignments define their parent tables.
+Each key may be assigned only once per table, including in nested arrays of tables.
