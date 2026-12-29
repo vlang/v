@@ -481,15 +481,21 @@ fn test_in_expands_an_array_of_primitives() {
 	assert query == "DELETE FROM 'Test' WHERE 'ids' IN (?0, ?1);"
 }
 
-fn test_an_empty_array_expands_to_an_empty_placeholder_list() {
-	// NOTE: `IN ()` is not valid on most engines. Measured current behaviour:
-	// the guard in `gen_where_clause` only checks the *kind*, not that the array
-	// has members, so an empty `[]int` still expands.
+fn test_an_empty_in_array_matches_no_rows() {
 	query := wcc_delete("'", true, '?', 0, orm.QueryData{
 		...wcc_ids_in
 		data: [orm.Primitive([]int{})]
 	})
-	assert query == "DELETE FROM 'Test' WHERE 'ids' IN ();"
+	assert query == "DELETE FROM 'Test' WHERE 1 = 0;"
+}
+
+fn test_an_empty_not_in_array_matches_every_row() {
+	query := wcc_delete("'", true, '?', 0, orm.QueryData{
+		...wcc_ids_in
+		kinds: [.not_in]
+		data:  [orm.Primitive([]int{})]
+	})
+	assert query == "DELETE FROM 'Test' WHERE 1 = 1;"
 }
 
 fn test_in_with_a_scalar_value_emits_a_bare_placeholder() {
