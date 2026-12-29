@@ -1556,6 +1556,9 @@ fn (qb &QueryBuilder[T]) validate_aggregate_field(kind AggregateKind, field stri
 }
 
 fn (qb &QueryBuilder[T]) build_aggregate_config(kind AggregateKind, field string) !SelectConfig {
+	if qb.config.has_distinct && kind != .count {
+		return error('${@FN}(): aggregate `${kind.to_str()}` with `distinct()` is not supported; use `count()` or `distinct()!.query()`')
+	}
 	mut cfg := qb.config
 	// A scalar aggregate returns one row. Pagination would apply to that row.
 	cfg.has_order = false
@@ -1701,6 +1704,21 @@ pub fn (qb_ &QueryBuilder[T]) count() !int {
 			result = pc.select_plan(count_config, count_plan)!
 		} else {
 			return error('orm: full-SQL plan requires a PlanConnection (connection does not support select_plan)')
+		}
+	} else if qb.config.has_distinct {
+		mut distinct_config := qb.config
+		// count() ignores ordering and pagination, like the non-distinct path.
+		distinct_config.has_order = false
+		distinct_config.has_limit = false
+		distinct_config.has_offset = false
+		mut distinct_plan := sql_query_from_select(distinct_config, qb.where, QueryData{})
+		distinct_plan.count_rows = true
+		if qb.conn is PlanConnection {
+			mut pc := qb.conn as PlanConnection
+			result = pc.select_plan(count_config, distinct_plan)!
+		} else {
+			rows := qb.conn.select(distinct_config, QueryData{}, qb.where)!
+			result = [[Primitive(rows.len)]]
 		}
 	} else {
 		result = qb.conn.select(count_config, QueryData{}, qb.where)!
