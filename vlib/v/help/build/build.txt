@@ -203,6 +203,12 @@ NB: the build flags are shared with the run command too:
        `v -prod -O2 -no-lto program.v`
     Without -prod it changes nothing: there is no automatic LTO flag to remove.
 
+  -pgo <file>
+    Read profile data from a file written by a previous `-profile` run and use it
+    to guide the native `-prod` optimizer (hot functions get a larger inlining
+    budget). Requires `-prod`; the profile file must exist and be a `-profile`
+    report.
+
   -O0 | -O1 | -O2 | -O3 | -Os | -Oz
     Pass an explicit C optimization level to the C compiler: `-O0` disables most
     optimizations (fastest C compile, slowest program), `-O3` enables aggressive

@@ -133,7 +133,7 @@ fn (p InlinePass) label() string {
 }
 
 fn (p InlinePass) run(mut m ssa.Module, mut ctx PassContext) {
-	inline_functions(mut m)
+	inline_functions_with_pgo(mut m, ctx.opts.pgo_data)
 	rebuild_use_lists(mut m)
 	// Folding reads instruction operands. BranchPass rebuilds the CFG before
 	// the next edge consumer unless the inline checkpoint needs it first.

@@ -6529,7 +6529,8 @@ fn v_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, use
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|js|ts|eval> backend\n' + '  -b ext:<command>             external backend over the generated C; <command> is one executable path\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -target <file>              target manifest (JSON) selecting the platform\n' + '  -dump-target                print the resolved target specification and exit\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|js|ts|eval> backend\n' + '  -b ext:<command>             external backend over the generated C; <command> is one executable path\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -target <file>              target manifest (JSON) selecting the platform\n' + '  -dump-target                print the resolved target specification and exit\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data
+  -pgo <file>                  use a `-profile` report to guide native -prod optimization\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
@@ -12058,12 +12059,12 @@ fn parse_memory_limit(value string) !i64 {
 }
 
 fn v_driver_option_requires_value(option string) bool {
-	return option in ['-e', '-o', '-output', '-b', '-backend', '-es', '--es', '-os', '-arch', '-target', '-platform',
-		'-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size',
-		'-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit', '-printfn',
-		'-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem',
-		'-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon', '-line-info',
-		'-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
+	return option in ['-e', '-o', '-output', '-b', '-backend', '-es', '--es', '-os', '-arch', '-target',
+		'-platform', '-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc',
+		'-thread-stack-size', '-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit',
+		'-printfn', '-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns',
+		'-subsystem', '-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon',
+		'-line-info', '-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
 		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std']
 }
 
@@ -12182,15 +12183,16 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 			i += 2
 			continue
 		}
-		if arg in ['-prod', '-no-prod-options', '-no-lto', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
-			'--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated', '-O0',
-			'-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow', '-check-casts',
-			'-force-bounds-checking', '-checked-unsafe', '-static-analysis', '-static-analysis=no',
-			'-static-analysis=yes', '-no-bounds-checking', '-nofloat', '-autofree', '-manualfree',
-			'-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent', '-W', '-w',
-			'-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl', '-glibc',
-			'-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict', '-building-v',
-			'-building_v', '-strict-c', '-error-c-std-downgrade', macos_v_compat_c99_flag]
+		if arg in ['-prod', '-no-prod-options', '-no-lto', '-no-closures', '-g', '-cg', '-cdebug',
+			'-shared', '--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated',
+			'-O0', '-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow',
+			'-check-casts', '-force-bounds-checking', '-checked-unsafe', '-static-analysis',
+			'-static-analysis=no', '-static-analysis=yes', '-no-bounds-checking', '-nofloat',
+			'-autofree', '-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes',
+			'-silent', '-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit',
+			'-musl', '-glibc', '-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict',
+			'-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
+			macos_v_compat_c99_flag]
 			|| arg.starts_with('-std=') || arg.starts_with('-c-extensions=')
 			|| arg.starts_with('-cxx-std=') || (arg.starts_with('-d') && arg.len > 2) {
 			flags << arg
@@ -13183,6 +13185,9 @@ pub fn run(args []string) {
 	mut profile_file := ''
 	mut profile_no_inline := false
 	mut profile_fns := []string{}
+	mut pgo_file := ''
+	mut pgo_calls := map[string]u64{}
+	mut pgo_self_ns := map[string]f64{}
 	mut is_trace_calls := false
 	mut trace_fns := []string{}
 	mut race := false
@@ -13631,6 +13636,10 @@ pub fn run(args []string) {
 		} else if args[i] == '-profile-no-inline' {
 			profile_no_inline = true
 			i++
+		} else if args[i] == '-pgo' && i + 1 < args.len {
+			pgo_file = args[i + 1]
+			no_cache = true
+			i += 2
 		} else if args[i] == '-backend-source' && i + 1 < args.len {
 			backend_source = args[i + 1]
 			i += 2
@@ -15173,6 +15182,25 @@ pub fn run(args []string) {
 	prefs.selfhost = is_selfhost || fastc_selfhost_build
 	prefs.building_v = building_v
 	prefs.is_prod = is_prod
+	if pgo_file != '' {
+		if !is_prod {
+			eprintln('option `-pgo` is only supported with `-prod`')
+			exit(1)
+		}
+		pgo_text := os.read_file(pgo_file) or {
+			eprintln('cannot read profile data from `${pgo_file}`: ${err.msg()}')
+			exit(1)
+		}
+		for line in pgo_text.split_into_lines() {
+			fields := line.split(' ').filter(it != '')
+			if fields.len < 5 {
+				continue
+			}
+			calls := strconv.parse_uint(fields[0], 10, 64) or { continue }
+			pgo_calls[fields[4]] = calls
+			pgo_self_ns[fields[4]] = fields[2].f64() * 1_000_000.0
+		}
+	}
 	prefs.warn_about_allocs = warn_about_allocs
 	prefs.is_debug = is_debug
 	prefs.is_livemain = is_livemain
@@ -18856,7 +18884,7 @@ pub fn run(args []string) {
 			if is_prod {
 				wasmgen.mark_noinline_intrinsics(mut m, config.bits_intrinsics)
 				m.fallbacks.enabled = report_native_fallbacks
-				optimize.optimize(mut m)
+				optimize.optimize_with_pgo(mut m, pgo_data_from_maps(pgo_calls, pgo_self_ns))
 				native_optimizer_ran = true
 				if report_native_fallbacks {
 					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
@@ -19038,7 +19066,7 @@ pub fn run(args []string) {
 				}
 				exit(1)
 			}
-			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
+			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts, pgo_data_from_maps(pgo_calls, pgo_self_ns))
 			native_optimizer_ran = is_prod
 
 			mut g := amd64.Gen.new_with_options(m, amd64.GenOptions{
@@ -19304,7 +19332,7 @@ pub fn run(args []string) {
 				}
 				exit(1)
 			}
-			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
+			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts, pgo_data_from_maps(pgo_calls, pgo_self_ns))
 			native_optimizer_ran = is_prod
 
 			mut g := arm64.Gen.new(m)
@@ -33299,7 +33327,22 @@ fn print_native_fallbacks(lines []string, counts map[string]int, show_stats bool
 }
 
 $if !skip_ssa ? {
-	fn optimize_native_ssa(mut m ssa.Module, mut b bench.Bench, is_prod bool, report bool, mut lines []string, mut counts map[string]int) {
+	// pgo_data_from_maps converts the driver-parsed `-pgo` report maps into
+	// the optimizer's PgoData, or none when no profile data was supplied.
+	fn pgo_data_from_maps(calls map[string]u64, self_ns map[string]f64) ?optimize.PgoData {
+		if calls.len == 0 {
+			return none
+		}
+		mut max := u64(0)
+		for _, c in calls {
+			if c > max {
+				max = c
+			}
+		}
+		return ?optimize.PgoData{ calls: calls, self_ns: self_ns, max_calls: max }
+	}
+
+	fn optimize_native_ssa(mut m ssa.Module, mut b bench.Bench, is_prod bool, report bool, mut lines []string, mut counts map[string]int, pgo_data ?optimize.PgoData) {
 		b.step('ssa build')
 		b.metric('SSA values before optimize', m.values.len, 'values')
 		b.metric('SSA instructions before optimize', m.instrs.len, 'instructions')
@@ -33307,7 +33350,7 @@ $if !skip_ssa ? {
 
 		if is_prod {
 			m.fallbacks.enabled = report
-			optimize.optimize(mut m)
+			optimize.optimize_with_pgo(mut m, pgo_data)
 			if report {
 				record_native_fallbacks(m.fallbacks, mut lines, mut counts)
 			}
