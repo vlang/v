@@ -154,7 +154,7 @@ fn (tag &Tag) plain_text() string {
 	if tag.cdata_end >= 12 && tag.cdata_end <= raw.len {
 		return raw[9..tag.cdata_end - 3] + decode_references(raw[tag.cdata_end..])
 	}
-	if tag.name in ['script', 'style'] { return raw }
+	if tag.close_type == .new_tag || tag.name in ['script', 'style'] { return raw }
 	return decode_references(raw)
 }
 
