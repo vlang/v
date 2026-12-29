@@ -8,6 +8,7 @@ import toml.input
 import toml.scanner
 import toml.parser
 import strconv
+import time
 
 // Null is used in sumtype checks as a "default" value when nothing else is possible.
 pub struct Null {
@@ -551,6 +552,18 @@ fn get_option_payload[T](val ?T) T {
 	return val or { T{} }
 }
 
+fn put_encoded_field(mut fields map[string]Any, key string, value Any) {
+	match value {
+		DateTime, Date, Time {
+			if value.str() == '' {
+				return
+			}
+		}
+		else {}
+	}
+	fields[key] = value
+}
+
 fn encode_struct[T](typ T) map[string]Any {
 	mut mp := map[string]Any{}
 	$for field in T.fields {
@@ -580,16 +593,16 @@ fn encode_struct[T](typ T) map[string]Any {
 				} else {
 					// Scalar embeds (`DateTime`, `Date`, `Time`) and embedded types with a
 					// custom `to_toml` method are kept as one value under the field name.
-					mp[field_name] = embedded_any
+					put_encoded_field(mut mp, field_name, embedded_any)
 				}
 			} $else $if field.typ is $option {
 				// TOML has no null, so a `none` field is left out of the table.
 				opt_value := typ.$(field.name)
 				if opt_value != none {
-					mp[field_name] = to_any(get_option_payload(opt_value))
+					put_encoded_field(mut mp, field_name, to_any(get_option_payload(opt_value)))
 				}
 			} $else {
-				mp[field_name] = to_any(typ.$(field.name))
+				put_encoded_field(mut mp, field_name, to_any(typ.$(field.name)))
 			}
 		}
 	}
@@ -602,7 +615,10 @@ fn voidptr_to_toml_string[T](value T) string {
 }
 
 fn to_any[T](value T) Any {
-	$if T is $enum {
+	$if T is time.Time {
+		stamp := value.format_rfc3339_nano()
+		return Any(DateTime{stamp.replace('.000000000Z', 'Z')})
+	} $else $if T is $enum {
 		return Any(int(value))
 	} $else $if T is Date {
 		return Any(value)
