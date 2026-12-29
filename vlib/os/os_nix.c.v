@@ -177,12 +177,31 @@ fn glob_match(dir string, pattern string, next_pattern string, is_last bool, mut
 				if is_last {
 					matches << '${fpath}${path_separator}'
 				}
-			} else {
+			} else if is_last {
 				matches << fpath
 			}
 		}
 	}
 	return subdirs
+}
+
+fn glob_subdirs(dir string) []string {
+	mut dirs := [dir]
+	mut stack := [dir]
+	for stack.len > 0 {
+		current := stack.pop()
+		for entry in ls(current) or { continue } {
+			if entry == '.' || entry == '..' || entry == '' {
+				continue
+			}
+			path := if current == '.' { entry } else { '${current}/${entry}' }
+			if is_dir(path) {
+				dirs << path
+				stack << path
+			}
+		}
+	}
+	return dirs
 }
 
 fn native_glob_pattern(pattern string, mut matches []string) ! {
@@ -208,21 +227,25 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 		if step == '' {
 			continue
 		}
-		if is_dir('${cwd}${path_separator}${step}') {
-			dd := if cwd == '/' {
-				step
-			} else {
-				if cwd == '.' || cwd == '' {
-					step
-				} else {
-					if step == '.' || step == '/' { cwd } else { '${cwd}/${step}' }
+		if step == '.' || step == '..' {
+			mut next := []string{}
+			for sd in subdirs {
+				next << if sd == '.' { step } else { '${sd}/${step}' }
+			}
+			subdirs = next.clone()
+			continue
+		}
+		if step == '**' && !is_last {
+			mut next := []string{}
+			for sd in subdirs {
+				for dir in glob_subdirs(sd) {
+					if dir !in next {
+						next << dir
+					}
 				}
 			}
-			if !is_last {
-				if dd !in subdirs {
-					subdirs << dd
-				}
-			}
+			subdirs = next.clone()
+			continue
 		}
 		mut subs := []string{}
 		for sd in subdirs {
