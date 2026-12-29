@@ -1,4 +1,4 @@
-import cli
+import flag as cli
 struct Foo2 {
 mut:
 	cli.Command

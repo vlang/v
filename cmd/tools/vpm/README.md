@@ -6,6 +6,9 @@ Install a package from VPM with:
 v install ui
 ```
 
+With the default VPM servers, `v install cli` installs the official
+[`cli` module](https://github.com/vlang/cli) for use with `import cli`.
+
 Trailing slashes on repository URLs do not change the inferred module name.
 In an HTTP or HTTPS repository URL, the `@` after a username belongs to the URL.
 Append a version after the repository path, as in `https://user@git.example.test/team/pkg@v1.2.3`.

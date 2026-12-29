@@ -3,7 +3,7 @@
 module main
 
 import os
-import cli { Command, Flag }
+import flag { Command, CommandOption }
 import v.token
 import v.vmod
 
@@ -35,22 +35,22 @@ enum Template {
 
 fn main() {
 	flags := [
-		Flag{
+		CommandOption{
 			flag:        .bool
 			name:        'bin'
 			description: 'Use the template for an executable application [default].'
 		},
-		Flag{
+		CommandOption{
 			flag:        .bool
 			name:        'lib'
 			description: 'Use the template for a library project.'
 		},
-		Flag{
+		CommandOption{
 			flag:        .bool
 			name:        'web'
 			description: 'Use the template for a veb project.'
 		},
-		Flag{
+		CommandOption{
 			flag:        .bool
 			name:        'agents-md'
 			description: 'Generate an `AGENTS.md` contributor contract for AI agents.'
@@ -58,7 +58,7 @@ fn main() {
 	]
 	mut cmd := Command{
 		flags:      [
-			Flag{
+			CommandOption{
 				flag:        .bool
 				name:        'help'
 				description: 'Print help information.'
