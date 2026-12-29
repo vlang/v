@@ -209,6 +209,26 @@ fn main() {
 }
 ```
 
+## Returning a generic struct with another value
+
+Use concrete type arguments in the return signature.
+
+```v
+struct Box[T] {
+    value T
+}
+
+fn pair(n int) (Box[int], int) {
+    return Box[int]{n}, n + 1
+}
+
+fn main() {
+    box, next := pair(4)
+    assert box.value == 4
+    assert next == 5
+}
+```
+
 ## Raw pointers passed to generic callbacks
 
 `array.pointers()` requires `unsafe` and returns raw pointers. A callback taking `T`
