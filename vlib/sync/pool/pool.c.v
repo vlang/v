@@ -38,6 +38,7 @@ pub:
 }
 
 // new_pool_processor returns a new PoolProcessor instance.
+// For scope cleanup under -ownership, use new_owned_pool_processor instead.
 // The parameters of new_pool_processor are:
 // - `context.maxjobs`: when 0 (the default), the PoolProcessor will use a
 //   number of threads, that is optimal for your system to process your items.
@@ -81,15 +82,31 @@ pub fn (mut pool PoolProcessor) set_max_jobs(njobs int) {
 // by the number of available cores on the system.
 // work_on_items returns *after* all threads finish.
 // You can optionally call get_results after that.
+@[manualfree]
 pub fn (mut pool PoolProcessor) work_on_items[T](items []T) {
-	pool.work_on_pointers(unsafe { items.pointers() })
+	pointers := unsafe { items.pointers() }
+	pool.work_on_pointers(pointers)
+	// work_on_pointers copies the pointers into the processor's own buffer.
+	unsafe { pointers.free() }
 }
 
+fn (pool &PoolProcessor) free_buffers() {
+	// Only the pointer arrays belong to the processor, never their pointees.
+	unsafe {
+		pool.items.free()
+		pool.results.free()
+		pool.thread_contexts.free()
+	}
+}
+
+// work_on_pointers processes caller-owned pointers and waits for all workers.
+@[manualfree]
 pub fn (mut pool PoolProcessor) work_on_pointers(items []voidptr) {
 	mut njobs := runtime.nr_jobs()
 	if pool.njobs > 0 {
 		njobs = pool.njobs
 	}
+	pool.free_buffers()
 	unsafe {
 		pool.ntask = 0
 		pool.thread_contexts = []voidptr{len: items.len}
