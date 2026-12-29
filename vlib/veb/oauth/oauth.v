@@ -23,6 +23,13 @@ pub:
 	client_secret string
 	code          string
 	state         string
+}
+
+struct JsonTokenRequest {
+	client_id     string
+	client_secret string
+	code          string
+	state         string
 	grant_type    string
 	redirect_uri  string
 }
@@ -39,17 +46,15 @@ pub fn (ctx &Context) get_token(code string) string {
 // an error for transport failures and non-2xx responses. Errors omit the body
 // because it may contain credentials.
 pub fn (ctx &Context) try_get_token(code string) !string {
-	oauth_request := Request{
-		client_id:     ctx.client_id
-		client_secret: ctx.client_secret
-		code:          code
-		grant_type:    'authorization_code'
-		redirect_uri:  ctx.redirect_uri
-	}
-
-	js := json.encode(oauth_request)
 	resp := if ctx.token_post_type == .json {
-		http.post_json(ctx.token_url, js)!
+		request := JsonTokenRequest{
+			client_id:     ctx.client_id
+			client_secret: ctx.client_secret
+			code:          code
+			grant_type:    'authorization_code'
+			redirect_uri:  ctx.redirect_uri
+		}
+		http.post_json(ctx.token_url, json.encode(request))!
 	} else {
 		http.post_form(ctx.token_url, {
 			'client_id':     ctx.client_id
