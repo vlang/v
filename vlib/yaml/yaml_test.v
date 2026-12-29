@@ -1154,6 +1154,9 @@ fn test_flow_scalar_alias_keys() ! {
 }
 
 fn test_tag_on_document_start_before_collection() ! {
+	assert parse_text('--- !\nk: v')!.to_json() == '{"k":"v"}'
+	assert parse_text('--- ! # non-specific\n- one')!.to_json() == '["one"]'
+	assert parse_text('--- "!"')!.to_json() == '"!"'
 	assert parse_text('--- !mytag\nk: v')!.to_json() == '{"k":"v"}'
 	assert parse_text('--- !!seq # items\n\n- one\n- two\n...')!.to_json() == '["one","two"]'
 	assert parse_text('--- !mytag &root\nk: v')!.value('k').string() == 'v'

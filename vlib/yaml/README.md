@@ -6,7 +6,7 @@ tree access through `yaml.Any`, and generic struct encode/decode.
 Literal blocks (`|`) preserve whitespace beyond the content indentation, even on
 lines containing only whitespace.
 The parser reads one document, with optional `---` and `...` markers.
-A tag after `---` can precede a root mapping or sequence on the following lines.
+A tag after `---`, including a bare `!`, can precede a root mapping or sequence on the next lines.
 Unquoted `.inf`, `-.inf` and `.nan` are floating-point values. JSON output uses quoted
 YAML spellings for nonfinite numbers.
 Block scalars accept a single indentation digit from 1 to 9 and an optional chomping indicator.
