@@ -11392,14 +11392,14 @@ fn (mut t Transformer) clone_generic_root(node Node, args_ids []u32) NodeId {
 // result makes the caller its owner. The check of the generic body doesn't know
 // `T`, so it can't decide this. A returned local that is bound to such a read, or gets it from an
 // assignment, gets its copy there: a later statement can free the element, as `delete_last()`
-// does in a `pop` method. A read can also go through a local, as in `list := x.list`.
+// does in a `pop` method. A read can also go through a local, as in `list := x.list`. A caller only
+// owns some of the other results, so of these only a local with a read of a changed parameter
+// gets a copy (see ownership_generic_returns_removed_value).
 fn (mut t Transformer) note_generic_result_copies(fn_id NodeId) {
 	if isnil(t.tc) || !t.tc.autofree_mode || !t.valid_node_id(fn_id) { return }
 	node := t.node_value(fn_id)
-	if node.kind != .fn_decl || node.typ == 0
-		|| !t.tc.ownership_type_result_is_owned(t.tc.parse_type(node.typ)) {
-		return
-	}
+	if node.kind != .fn_decl || node.typ == 0 { return }
+	is_owned := t.tc.ownership_type_result_is_owned(t.tc.parse_type(node.typ))
 	mut roots := map[string]bool{}
 	mut returned := []NodeId{}
 	mut stores := []NodeId{}
@@ -11408,10 +11408,14 @@ fn (mut t Transformer) note_generic_result_copies(fn_id NodeId) {
 		if !t.valid_node_id(child_id) { continue }
 		child := t.node_value(child_id)
 		if child.kind == .param {
-			roots[child.value_text()] = true
+			if is_owned { roots[child.value_text()] = true }
 		} else {
 			t.collect_returns_and_stores(child_id, mut returned, mut stores)
 		}
+	}
+	if !is_owned {
+		for name in t.tc.generic_changed_params(fn_id) { roots[name] = true }
+		if roots.len == 0 { return }
 	}
 	for store_id in stores {
 		store := t.node_value(store_id)
@@ -11428,7 +11432,7 @@ fn (mut t Transformer) note_generic_result_copies(fn_id NodeId) {
 		value := t.node_value(value_id)
 		if value.kind == .ident {
 			locals[value.value_text()] = true
-		} else if t.generic_result_read_root(value_id) in roots {
+		} else if is_owned && t.generic_result_read_root(value_id) in roots {
 			t.tc.note_generated_result_copy(value_id)
 		}
 	}

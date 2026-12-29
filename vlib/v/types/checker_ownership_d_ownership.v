@@ -5654,6 +5654,10 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 	}
 	st.prescan_map_returns = saved_map_returns
 	st.prescan_map_locals = saved_map_locals
+	if tc.autofree_mode && tc.ownership_generic_returns_removed_value(fn_node) {
+		st.mark_fn_return_owned(fn_name)
+		tc.ownership_add_fn_return_slot(fn_name, 0)
+	}
 	if return_params := st.ownership_fn_returns_param[fn_name] {
 		mut array_headers_only := true
 		for i in 0 .. fn_node.children_count {
@@ -23331,6 +23335,7 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 	// Autofree calls borrow their arguments. Copy a returned alias before treating
 	// the destination as an independent owner of the same storage.
 	if tc.autofree_mode {
+		if tc.ownership_generic_result_has_no_copy(call_id, fn_name) { return false }
 		if tc.ownership_builtin_fresh_copy_call(node, fn_name) {
 			tc.ownership_mark_owned(lhs_name, tc.resolve_type(call_id), pos)
 			return true
@@ -26478,6 +26483,18 @@ fn (tc &TypeChecker) ownership_generic_result_is_copied(typ Type) bool {
 	mut seen := map[u32]bool{}
 	return !tc.ownership_type_has_drop_without_clone(value, mut seen)
 		&& tc.ownership_default_clone_missing_method(value) == none
+}
+
+// ownership_generic_result_has_no_copy reports whether the generic function `name` returns a value
+// that it removes from its argument, but the type of the value has no copy, so this result is
+// not independent (see ownership_generic_returns_removed_value).
+fn (mut tc TypeChecker) ownership_generic_result_has_no_copy(call_id flat.NodeId, name string) bool {
+	result := sum_escape_success_type(tc.resolve_type(call_id))
+	if unalias_type(result) !is SumType || tc.ownership_default_clone_missing_method(result) == none {
+		return false
+	}
+	decl := tc.visible_mutation_fn_decl(name, '') or { return false }
+	return tc.ownership_generic_returns_removed_value(tc.a.nodes[decl.idx])
 }
 
 // ownership_type_result_is_owned reports whether the caller owns each result of type `typ`, such

@@ -293,6 +293,8 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		if key in tc.ownership.temporary_generic_results { continue }
 		independent, _ := tc.ownership_return_storage(flat.NodeId(decl.idx), typ, []flat.NodeId{})
 		tc.ownership.temporary_generic_results[key] = independent
+			|| (tc.ownership_default_clone_missing_method(sum_escape_success_type(result)) == none
+				&& tc.ownership_generic_returns_removed_value(tc.a.nodes[decl.idx]))
 	}
 	// The checker decided from the source body of each free() whether a struct is cloned
 	// structurally. Lowering rewrites those bodies, so later queries must get the same
