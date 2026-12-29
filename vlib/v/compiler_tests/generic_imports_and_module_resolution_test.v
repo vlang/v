@@ -658,7 +658,7 @@ fn testsuite_end() {
 }
 
 // Build each project on first use, then run each case in its own process.
-fn alias_shadow_build_and_run(name string, files map[string]string, input string, args ...string) os.Result {
+fn alias_shadow_build_and_run(name string, files map[string]string, input string, case_name string) os.Result {
 	root := os.join_path(alias_shadow_root, name)
 	exe := os.join_path(root, 'prog' + $if windows { '.exe' } $else { '' })
 	if !os.is_file(exe) {
@@ -673,7 +673,7 @@ fn alias_shadow_build_and_run(name string, files map[string]string, input string
 			return compile
 		}
 	}
-	return os.exec([exe, ...args])
+	return os.exec([exe, case_name])
 }
 
 fn run_direct_alias_shadow_case(name string) os.Result {
@@ -753,12 +753,7 @@ fn test_a_shadowed_module_keeps_its_own_type_through_a_pointer() {
 // The module that owns the canonical annotation need not be imported by the
 // current file. A public signature can carry it across a transitive dependency.
 fn test_a_transitive_shadowed_module_keeps_its_own_type() {
-	res := alias_shadow_build_and_run('transitive', {
-		'bench/bench.v':   'module bench\n\npub struct Thing {\npub mut:\n\tn int\n}\n'
-		'bridge/bridge.v': 'module bridge\n\nimport bench\n\npub fn start() bench.Thing {\n\treturn bench.Thing{\n\t\tn: 17\n\t}\n}\n'
-		'x/bench/bench.v': 'module bench\n\npub struct Thing {\npub mut:\n\tm int\n}\n'
-		'main.v':          'module main\n\nimport bridge\nimport x.bench\n\nfn main() {\n\tb := bridge.start()\n\tprintln(b.n)\n\tprintln(bench.Thing{\n\t\tm: 3\n\t}.m)\n}\n'
-	}, 'main.v')
+	res := run_shadowed_import_case('transitive')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space().split('\n').map(it.trim_space()) == ['17', '3'], res.output
 }
@@ -769,8 +764,13 @@ fn test_a_shadowed_module_keeps_its_declared_alias() {
 	assert res.output.trim_space() == '23', res.output
 }
 
-fn test_shadowed_imports() {
-	res := alias_shadow_build_and_run('shadowed_imports', {
+fn run_shadowed_import_case(name string) os.Result {
+	// Only bridge imports bench directly. Keep the direct alias cases in their own project.
+	return alias_shadow_build_and_run('shadowed_imports', {
+		'bench/bench.v':   'module bench\n\npub struct Thing {\npub mut:\n\tn int\n}\n'
+		'bridge/bridge.v': 'module bridge\n\nimport bench\n\npub fn start() bench.Thing {\n\treturn bench.Thing{\n\t\tn: 17\n\t}\n}\n'
+		'x/bench/bench.v': 'module bench\n\npub struct Thing {\npub mut:\n\tm int\n}\n'
+		'transitive.v':    'module main\n\nimport bridge\nimport x.bench\n\nfn check_transitive() {\n\tb := bridge.start()\n\tprintln(b.n)\n\tprintln(bench.Thing{\n\t\tm: 3\n\t}.m)\n}\n'
 		'foo/bar/bar.v':   'module bar\n\npub struct Thing {\npub mut:\n\tn int\n}\n\npub fn start() Thing {\n\treturn Thing{\n\t\tn: 42\n\t}\n}\n'
 		'x/foo/foo.v':     'module foo\n\npub fn ping() int {\n\treturn 0\n}\n'
 		'x/foo/bar/bar.v': 'module bar\n\npub struct Thing {\npub mut:\n\tm int\n}\n'
@@ -790,8 +790,25 @@ fn test_shadowed_imports() {
 		// arguments. Re-entering the source parser for `foo.Box[int]` would otherwise
 		// bind `foo` to the colliding `x.foo` import.
 		'generic.v':       'module main\n\nimport x.foo\nimport foo as jj\n\nfn check_generic() {\n\tb := jj.start()\n\tprintln(b.value)\n}\n'
-		'main.v':          'module main\n\nfn main() {\n\tcheck_nested()\n\tcheck_source_cast()\n\tcheck_generic()\n}\n'
-	}, '.')
+		'main.v':          "module main
+
+fn main() {
+	match arguments()[1] {
+		'transitive' { check_transitive() }
+		'nested' {
+			check_nested()
+			check_source_cast()
+			check_generic()
+		}
+		else { panic('unknown shadowed import case') }
+	}
+}
+"
+	}, '.', name)
+}
+
+fn test_shadowed_imports() {
+	res := run_shadowed_import_case('nested')
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space().split('\n').map(it.trim_space()) == ['42', '7', '0', '44', '31'], res.output
 }
