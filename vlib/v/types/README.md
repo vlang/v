@@ -3,6 +3,9 @@
 Label names must be unique within a function or script, including labels on loops.
 A nested function can use the same label as its enclosing function.
 
+A field default such as `callback FnPtr = FnPtr.nop` requires a declared static method
+when `FnPtr` is a function type alias. The checker reports an unknown method at the selector.
+
 A local declaration cannot reuse an imported module name or its alias. This also applies
 to each name in a multi-return declaration such as `dir, file := split(path)`. Choose
 a different local name or use `_` to discard a value. The checker also reports conflicts
