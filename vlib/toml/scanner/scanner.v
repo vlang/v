@@ -19,11 +19,11 @@ pub:
 	config Config
 	text   string // the input TOML text
 mut:
-	col        int // current column number (x coordinate)
-	line_nr    int = 1 // current line number (y coordinate)
-	pos        int // current flat/index position in the `text` field
-	header_len int // Length, how many bytes of header was found
-	// Quirks
+	col               int // current column number (x coordinate)
+	line_nr           int = 1 // current line number (y coordinate)
+	pos               int // current flat/index position in the `text` field
+	header_len        int // Length, how many bytes of header was found
+	array_depth       int
 	is_left_of_assign bool = true // indicates if the scanner is on the *left* side of an assignment
 }
 
@@ -236,11 +236,17 @@ pub fn (mut s Scanner) scan() !token.Token {
 				return s.new_token(.rcbr, ascii, ascii.len)
 			}
 			`[` {
+				if !s.is_left_of_assign {
+					s.array_depth++
+				}
 				util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 					'identified left square bracket "${ascii}" (${ascii.len})')
 				return s.new_token(.lsbr, ascii, ascii.len)
 			}
 			`]` {
+				if s.array_depth > 0 {
+					s.array_depth--
+				}
 				util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 					'identified right square bracket "${ascii}" (${ascii.len})')
 				return s.new_token(.rsbr, ascii, ascii.len)
@@ -351,6 +357,8 @@ pub fn (mut s Scanner) reset() {
 	s.col = 0
 	s.line_nr = 1
 	s.header_len = 0
+	s.array_depth = 0
+	s.is_left_of_assign = true
 }
 
 // new_token returns a new `token.Token`.
@@ -392,7 +400,7 @@ fn (mut s Scanner) ignore_line() !string {
 fn (mut s Scanner) inc_line_number() {
 	s.col = 0
 	s.line_nr++
-	s.is_left_of_assign = true
+	s.is_left_of_assign = s.array_depth == 0
 }
 
 // extract_key parses and returns a TOML key as a string.
@@ -632,21 +640,6 @@ fn (mut s Scanner) extract_number() !string {
 	s.col++
 	for s.pos < s.text.len {
 		c = s.at()
-		// Adjust scanner position to floating point numbers
-		mut float_precision := 0
-		if c == `.` {
-			mut i := 1
-			for c_ := u8(s.peek(i)); c_ != end_of_text && c_ != `\n`; c_ = u8(s.peek(i)) {
-				if !c_.is_digit() && c_ != `,` {
-					float_precision = 0
-					break
-				}
-				float_precision++
-				i++
-			}
-		}
-		s.pos += float_precision
-		s.col += float_precision
 		// Handle signed exponent notation. I.e.: 3e2, 3E2, 3e-2, 3E+2, 3e0, 3.1e2, 3.1E2, -1E-1
 		if c in [`e`, `E`] && s.peek(1) in [`+`, `-`] && u8(s.peek(2)).is_digit() {
 			s.pos += 2
