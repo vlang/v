@@ -273,6 +273,20 @@ fn test_live_patch_rebuilds_only_the_edited_function() {
 	assert binary.little_endian_u32_at(image, 76) == u32(patch.live_entries[slot42])
 	assert image.len == 80 + int(binary.little_endian_u32_at(image, 64) - 1)
 	assert binary.little_endian_u32_at(same, 68) == 0
+	// The warm worker must produce the same relocations and dispatch slots,
+	// even after emitting another function in between.
+	mut session := Gen.new(m)
+	session.prepare_live_session(manifest)
+	edited_id := patch.live_functions[slot42]
+	assert session.live_function(edited_id)! == image
+	other := session.live_function(1)!
+	assert other[..64] == image[..64]
+	assert session.live_function(edited_id)! == image
+	mut missing := Gen.new(m)
+	missing.prepare_live_session(manifest.filter(it != '_consume'))
+	if _ := missing.live_function(edited_id) {
+		assert false, 'a patch must not use an unbound import'
+	}
 	// Hosts without sparse support still receive a full table.
 	patch.live_sparse = false
 	_, dense := patch.live_program(true)!

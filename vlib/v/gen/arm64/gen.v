@@ -7,6 +7,7 @@ import v.ssa
 pub struct Gen {
 mut:
 	live_sparse       bool
+	live_session      LiveLayout
 	live_reuse        []bool
 	live_local        []bool
 	live_entries      []int

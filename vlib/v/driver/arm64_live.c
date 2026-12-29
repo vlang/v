@@ -51,6 +51,8 @@ static int content_changed(void) {
     return dirty;
 }
 
+static size_t latest = LIVE_FILES;
+
 static int changed(void) {
     int dirty = 0;
     for (size_t i = 0; i < LIVE_FILES; ++i) {
@@ -65,6 +67,7 @@ static int changed(void) {
             now.st_mtimespec.tv_nsec != old->st_mtimespec.tv_nsec ||
             now.st_ctimespec.tv_sec != old->st_ctimespec.tv_sec ||
             now.st_ctimespec.tv_nsec != old->st_ctimespec.tv_nsec) {
+            latest = i;
             *old = now;
             touched[i] = 1;
             dirty = 1;
@@ -372,6 +375,42 @@ static int incremental(void) {
     return ok;
 }
 
+// Follow the last edited file without holding a descriptor for every source.
+// Keep polling for edits elsewhere and for missed events during replacement.
+static void wait_for_save(void) {
+    static int queue = -1, fd = -1;
+    static size_t watched = LIVE_FILES;
+    static ino_t inode;
+    if (fd >= 0 && (watched != latest || inode != stamps[latest].st_ino)) {
+        close(fd);
+        fd = -1;
+    }
+    if (latest < LIVE_FILES && stamps[latest].st_ino && fd < 0) {
+        if (queue < 0) queue = kqueue();
+        if (queue >= 0) fd = open(live_files[latest], O_EVTONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            struct kevent event;
+            EV_SET(&event, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR,
+                   NOTE_WRITE | NOTE_RENAME | NOTE_DELETE | NOTE_REVOKE, 0, NULL);
+            if (kevent(queue, &event, 1, NULL, 0, NULL) < 0) {
+                close(fd);
+                fd = -1;
+            } else {
+                watched = latest;
+                inode = stamps[latest].st_ino;
+            }
+        }
+    }
+    if (fd >= 0) {
+        const struct timespec timeout = {0, 16000000};
+        struct kevent event;
+        if (kevent(queue, NULL, 0, &event, 1, &timeout) >= 0) return;
+        close(fd);
+        fd = -1;
+    }
+    usleep(16000);
+}
+
 static void *watch_sources(void *unused) {
     (void)unused;
     start_worker();
@@ -386,7 +425,7 @@ static void *watch_sources(void *unused) {
             worker = 0;
         }
         if (!pending) {
-            usleep(16000);
+            wait_for_save();
             if (!changed()) continue;
         }
         // Wait for stable contents, even if an editor keeps replacing files.
@@ -499,6 +538,7 @@ __attribute__((constructor)) static void start_live(void) {
         original[i] = v_arm64_live_text + live_offsets[i];
     remember(&recent[0], original);
     changed();
+    latest = LIVE_FILES;
     pthread_t thread;
     if (pthread_create(&thread, NULL, watch_sources, NULL)) {
         fprintf(stderr, "[live] watcher creation failed\n");

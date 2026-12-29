@@ -5,6 +5,16 @@ import encoding.binary
 import strings
 import v.ssa
 
+// Only body edits are admitted by the resident compiler. Keep the sorted
+// dispatch slots and the ABI computed from its own checked module.
+struct LiveLayout {
+mut:
+	digest  string
+	imports map[string]int
+	slots   []int
+	params  [][]ssa.TypeID
+}
+
 struct LiveEntry {
 	name string
 	fi   int
@@ -191,6 +201,10 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 		refs.writeln('};')
 		return refs.str(), []u8{}
 	}
+	return '', g.live_patch_image(digest, imports)!
+}
+
+fn (g &Gen) live_patch_image(digest string, imports map[string]int) ![]u8 {
 	// The image starts on a page boundary. All references to host storage
 	// use nearby pointer slots, even if mmap placed us beyond ADRP range.
 	base := (g.macho.text_data.len + g.macho.str_data.len + 15) & ~15
@@ -231,6 +245,7 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 	for r in g.macho.relocs {
 		s := g.macho.symbols[r.sym_idx]
 		host := s.sect in [0, 3] || s.name in force_external_syms
+		if host && s.name !in imports { return error('new live import ${s.name}') }
 		target := if host { base + imports[s.name] * 16 } else { int(s.value) }
 		at := r.addr
 		mut word := binary.little_endian_u32_at(image, header + at)
@@ -253,11 +268,21 @@ pub fn (mut g Gen) live_program(patch bool) !(string, []u8) {
 		}
 		binary.little_endian_put_u32_at(mut image, word, header + at)
 	}
-	return '', image
+	return image
 }
 
 // live_function emits a sparse image from the newly lowered function.
 pub fn (g &Gen) live_function(fi int) ![]u8 {
+	if fi < 0 || fi >= g.live_reuse.len || !g.live_reuse[fi]
+		|| g.m.funcs.len != g.live_reuse.len || g.live_functions.len > 65536 {
+		return error('unexpected live function')
+	}
+	params := g.m.funcs[fi].params
+	expected := g.live_session.params[fi]
+	if expected.len != params.len { return error('changed live parameters') }
+	for i, arg in params {
+		if g.m.values[arg].typ != expected[i] { return error('changed live parameter type') }
+	}
 	mut patch := Gen.new(g.m)
 	patch.live_image = true
 	patch.live_sparse = true
@@ -271,8 +296,19 @@ pub fn (g &Gen) live_function(fi int) ![]u8 {
 	patch.emit_live_references()
 	patch.materialize_text()
 	patch.gen_post_pass()
-	_, image := patch.live_program(true)!
-	return image
+	// Place the generated entries in the same slots as a full image, without
+	// sorting every function or serializing the entire type graph on each save.
+	if patch.live_entries.len != g.live_functions.len { return error('changed live slots') }
+	mut offsets := []int{len: g.live_functions.len, init: -1}
+	for i, body in patch.live_entries {
+		if body < 0 { continue }
+		slot := g.live_session.slots[patch.live_functions[i]]
+		offsets[slot] = body
+		binary.little_endian_put_u32(mut patch.macho.text_data[body - 12..], 0xd2800011 | (u32(slot) << 5))
+	}
+	patch.live_functions = g.live_functions
+	patch.live_entries = offsets
+	return patch.live_patch_image(g.live_session.digest, g.live_session.imports)!
 }
 
 // prepare_live_session binds the host imports. The watcher verifies the entire
@@ -281,8 +317,24 @@ pub fn (mut g Gen) prepare_live_session(manifest []string) {
 	for line in manifest {
 		if !line.starts_with('@') { g.live_host_imports << line }
 	}
+	g.live_session.slots = []int{len: g.m.funcs.len}
+	g.live_session.params = [][]ssa.TypeID{len: g.m.funcs.len}
 	g.live_reuse = []bool{len: g.m.funcs.len}
 	for i, f in g.m.funcs {
-		g.live_reuse[i] = !f.is_c_extern && f.blocks.len > 0
+		if f.is_c_extern || f.blocks.len == 0 { continue }
+		g.live_reuse[i] = true
+		g.live_functions << i
+		g.live_entries << -1
+		for arg in f.params { g.live_session.params[i] << g.m.values[arg].typ }
 	}
+	g.assign_live_slots()
+	for slot, fi in g.live_functions { g.live_session.slots[fi] = slot }
+	mut abi := strings.new_builder(1024)
+	g.live_host_imports.sort()
+	for i, name in g.live_host_imports {
+		g.live_session.imports[name] = i
+		abi.writeln(name)
+	}
+	g.live_layout(g.live_functions, mut abi)
+	g.live_session.digest = sha256.hexhash(abi.str())
 }
