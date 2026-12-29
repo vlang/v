@@ -79,21 +79,26 @@ pub fn (mut s Server) respond() ! {
 		}
 	}
 
-	defer {
-		if rw.is_batch {
-			rw.close_batch()
-		}
-	}
+	mut first_error := ?IError(none)
 	for rq in req_batch {
 		rw.req_id = rq.id
 		rw.is_notification = rq.id.len == 0
 
 		intercept_request(s.interceptors.request, &rq) or {
 			rw.write_error(response_error(error: err))
-			return err
+			if first_error == none {
+				first_error = err
+			}
+			continue
 		}
 
 		s.handler(&rq, mut rw)
+	}
+	if rw.is_batch {
+		rw.close_batch()
+	}
+	if failure := first_error {
+		return failure
 	}
 }
 
