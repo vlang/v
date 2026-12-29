@@ -41,8 +41,25 @@ fn parse(input string) RawVersion {
 	}
 }
 
+const max_component = max_int.str()
+
+// Only the numeric core is stored as ints. Prerelease identifiers stay strings.
+fn (ver RawVersion) components_fit() bool {
+	for index in versions {
+		part := ver.raw_ints[index]
+		if part.len < max_component.len {
+			continue
+		}
+		digits := part.trim_left('0')
+		if digits.len > max_component.len || (digits.len == max_component.len && digits > max_component) {
+			return false
+		}
+	}
+	return true
+}
+
 fn (ver RawVersion) is_valid() bool {
-	if ver.raw_ints.len != 3 {
+	if ver.raw_ints.len != 3 || !ver.components_fit() {
 		return false
 	}
 	return is_valid_number(ver.raw_ints[ver_major]) && is_valid_number(ver.raw_ints[ver_minor])
@@ -61,6 +78,9 @@ fn (raw_ver RawVersion) coerce() !Version {
 	ver := raw_ver.complete()
 	if !is_valid_number(ver.raw_ints[ver_major]) {
 		return error('Invalid major version: ${ver.raw_ints}[ver_major]')
+	}
+	if !ver.components_fit() {
+		return error('Version component exceeds int range')
 	}
 	return ver.to_version()
 }

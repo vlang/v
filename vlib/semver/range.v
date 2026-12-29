@@ -519,7 +519,8 @@ fn expand_hyphen(raw_range string) ?ComparatorSet {
 	min_ver := coerce_version(raw_versions[0]) or { return none }
 	if is_major_only(raw_versions[1]) {
 		// `1.2.3 - 2` runs to the end of major 2, not to 2.0.0
-		next := numeric_core(raw_versions[1]).int() + 1
+		upper := coerce_version(raw_versions[1]) or { return none }
+		next := upper.major + 1
 		return make_comparator_set_ge_lt(min_ver, Version{next, 0, 0, '', ''})
 	}
 	if first_wildcard_index(raw_versions[1]) == 0 {
@@ -531,7 +532,8 @@ fn expand_hyphen(raw_range string) ?ComparatorSet {
 	if first_wildcard_index(raw_versions[1]) == 1 && !has_prerelease(raw_versions[1]) {
 		// `1.2 - 2.x` runs to the end of major 2 rather than to 2.0.0: a wildcard
 		// minor means the whole series, the same reading `2 - 3.*` gets.
-		next := numeric_core(raw_versions[1]).int() + 1
+		upper := coerce_version(raw_versions[1]) or { return none }
+		next := upper.major + 1
 		return make_comparator_set_ge_lt(min_ver, Version{next, 0, 0, '', ''})
 	}
 	raw_max_ver := parse(raw_versions[1])

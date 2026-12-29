@@ -2,6 +2,9 @@
 
 `semver` is a library for processing versions, that use the [semver][semver] format.
 
+Major, minor and patch numbers must fit in a V `int`. This limit does not apply to
+numeric identifiers in prerelease or build metadata.
+
 ## Examples
 
 ```v

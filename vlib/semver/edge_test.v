@@ -53,3 +53,22 @@ fn test_ranges_with_more_than_three_components_are_rejected() {
 		assert !ver.satisfies(rng), rng
 	}
 }
+
+fn test_core_numbers_must_fit_int() ! {
+	maximum := '${max_int}.${max_int}.${max_int}'
+	assert semver.from(maximum)!.str() == maximum
+	large := (u64(max_int) + 1).str()
+	for input in ['${large}.0.0', '0.${large}.0', '0.0.${large}', '99999999999999999999.0.0'] {
+		assert !semver.is_valid(input)
+		if _ := semver.from(input) {
+			assert false, 'accepted oversized version ${input}'
+		}
+		if _ := semver.coerce(input) {
+			assert false, 'coerced oversized version ${input}'
+		}
+		assert !semver.is_valid_range(input)
+	}
+	assert !semver.is_valid_range('1.0.0 - ${large}')
+	assert !semver.is_valid_range('^${large}.0.0')
+	assert semver.is_valid('1.0.0-${large}+${large}')
+}
