@@ -1652,6 +1652,8 @@ f2 := f32(3.14)
 
 If you do not specify the type explicitly, by default float literals
 will have the type of `f64`.
+A float literal may start with a decimal point, as in `.5`. A second decimal point,
+as in `.1.2`, is an error.
 
 Integer literals can be assigned to `f32` and `f64` variables without a cast.
 Unary `+`, unary `-`, parentheses, and arithmetic on integer literals and on the
@@ -1735,6 +1737,8 @@ Chained array methods also use the concrete result type of a generic mapper, as 
 An array is a collection of data elements of the same type. An array literal is a
 list of expressions surrounded by square brackets. An individual element can be
 accessed using an *index* expression. Indexing starts from `0`.
+An array literal cannot be an assignment target. Store the array in a mutable variable
+to replace the array or update its elements.
 
 Array elements must have a value type: `void` is not allowed, including through aliases or
 nested arrays. Arrays of `voidptr` or functions returning `void` are allowed.
