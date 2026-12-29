@@ -7671,7 +7671,8 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		if deprecation := tc.deprecated_symbols['${module_name}.${node.value}'] {
 			tc.record_deprecation(id, 'const', deprecation, tc.node_value_diagnostic_pos(id))
 		}
-		if !tc.register_selector_fn_value(id, node) && !tc.has_active_import(base.value) {
+		if !tc.register_selector_fn_value(id, node) && tc.ident_may_be_type_id(base.source_value_id())
+			&& !tc.has_active_import(base.value) {
 			alias_id := tc.qualify_type_name(base.source_value_id())
 			if tc.type_aliases.contains(alias_id) && unalias_type(tc.parse_type(alias_id)) is FnType {
 				tc.record_value_error(.unknown_fn, 'unknown method: `${base.value}.${node.value}`', id)
