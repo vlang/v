@@ -1794,7 +1794,9 @@ fn (mut tc TypeChecker) ownership_file_keeps_value_semantics(file string) bool {
 	}
 	vlib := tc.memo_real_path(tc.compiler_vroot.trim_right('/\\') + '/vlib').replace('\\',
 		'/').trim_right('/')
-	path := tc.a.real_source_path(file).replace('\\', '/')
+	// The bodies of a cached module come from a header in the cache folder.
+	source := tc.a.cached_header_sources[file] or { file }
+	path := tc.a.real_source_path(source).replace('\\', '/')
 	keeps := vlib.len > 0 && path.starts_with(vlib + '/') && !path.starts_with(vlib + '/builtin/')
 	st.library_files[file] = keeps
 	return keeps
@@ -6363,7 +6365,7 @@ fn (mut tc TypeChecker) ownership_array_uses_only_append(node flat.Node, name st
 		value := tc.a.child(&node, 0)
 		return tc.ownership_prescan_array_is_empty(value)
 			|| (tc.ownership_array_uses_only_append(*tc.a.node(value), name, false, false, local_types)
-			&& tc.ownership_prescan_fresh_array_value(value, local_types))
+				&& tc.ownership_prescan_fresh_array_value(value, local_types))
 	}
 	if node.kind in [.ident, .param] && node.value == name {
 		return false
@@ -15266,7 +15268,9 @@ fn (tc &TypeChecker) ownership_multi_return_alias_sources(fn_name string, index 
 		}
 	}
 	for desc in tc.ownership.ownership_fn_return_param_descs[fn_name] {
-		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow { sources << desc }
+		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow {
+			sources << desc
+		}
 	}
 	return sources
 }
@@ -29384,9 +29388,9 @@ fn (mut tc TypeChecker) ownership_add_boxed_borrow(target string, source string,
 		return
 	}
 	tc.ownership_add_borrow_info(source, BorrowInfo{
-		borrower:       target
-		pos:            pos
-		boxed_borrow:   true
+		borrower:     target
+		pos:          pos
+		boxed_borrow: true
 	})
 }
 
