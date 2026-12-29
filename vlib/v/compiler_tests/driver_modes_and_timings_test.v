@@ -49,7 +49,7 @@ fn test_show_timings_reports_stages_without_verbose_output() {
 	// Literal-only programs bypass the cache. Reuse the argument-forwarding
 	// program for the cold and warm builds so the run checks can reuse it too.
 	run_source := os.join_path(root, 'forward_args.v')
-	os.write_file(run_source, "import os\nfn main() {\n\tprintln('hello timings')\n\tif os.args.len > 1 {\n\t\tprintln(os.args[1..].join('|'))\n\t}\n}\n")!
+	os.write_file(run_source, "fn main() {\n\targs := arguments()\n\tprintln('hello timings')\n\tif args.len > 1 {\n\t\tprintln(args[1..].join('|'))\n\t}\n}\n")!
 	output := run_source.all_before_last('.v')
 
 	// Finish the cold build before reusing its output for the warm build and runs.
