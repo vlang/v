@@ -1263,42 +1263,29 @@ fn test_a_modules_directory_is_not_a_lookup_root_for_the_files_in_it() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	// A bare import reaches the neighbouring project. Only the dotted name
-	// reaches the module alongside foo in the modules directory.
-	imports := ['bar', 'modules.bar']
-	expected := ['from the neighbour project', 'from the modules directory']
-	mut roots := []string{}
-	for name in imports {
-		dir := os.join_path(root, 'case_${name}')
-		write_modules_lookup_project(dir, name)
-		roots << dir
-	}
-	builds := parallel.amap(roots, fn (dir string) os.Result {
-		empty_modules := os.join_path(dir, 'emptymodules')
-		return os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules',
-			os.join_path(dir, 'app'), '-b', 'c', '-o', os.join_path(dir, 'modules_root_prog')])
-	})
-	for i, build in builds {
-		assert build.exit_code == 0, build.output
-		run := os.exec([os.join_path(roots[i], 'modules_root_prog')])
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == expected[i], '${imports[i]}: ${run.output}'
-	}
+	write_modules_lookup_project(root)
+	empty_modules := os.join_path(root, 'emptymodules')
+	exe := os.join_path(root, 'modules_root_prog')
+	build := os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules',
+		os.join_path(root, 'app'), '-b', 'c', '-o', exe])
+	assert build.exit_code == 0, build.output
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
+	lines := run.output.trim_space().split_into_lines()
+	assert lines.len == 2, run.output
+	assert lines[0] == 'from the neighbour project', 'bar: ${run.output}'
+	assert lines[1] == 'from the modules directory', 'modules.bar: ${run.output}'
 }
 
-fn write_modules_lookup_project(root string, name string) {
+fn write_modules_lookup_project(root string) {
 	project_dir := os.join_path(root, 'app')
-	foo_dir := os.join_path(project_dir, 'modules', 'foo')
 	nested_bar_dir := os.join_path(project_dir, 'modules', 'bar')
 	neighbour_bar_dir := os.join_path(root, 'bar')
-	os.mkdir_all(foo_dir) or { panic(err) }
 	os.mkdir_all(nested_bar_dir) or { panic(err) }
 	os.mkdir_all(neighbour_bar_dir) or { panic(err) }
 	os.write_file(os.join_path(project_dir, 'v.mod'), "Module {\n\tname: 'app'\n\tversion: '0.0.1'\n}\n") or {
 		panic(err)
 	}
-	// Two modules a file in `modules/foo` could mean by `bar`: its neighbour in
-	// that directory, and the project checked out beside the one being built.
 	os.write_file(os.join_path(nested_bar_dir, 'bar.v'), 'module bar
 
 pub fn value() string {
@@ -1316,16 +1303,26 @@ pub fn value() string {
 ') or { panic(err) }
 	os.write_file(os.join_path(project_dir, 'main.v'), 'module main
 
-import modules.foo
+import modules.bare
+import modules.dotted
 
 fn main() {
-	println(foo.value())
+	println(bare.value())
+	println(dotted.value())
 }
 ') or { panic(err) }
 
 	empty_modules := os.join_path(root, 'emptymodules')
 	os.mkdir_all(empty_modules) or { panic(err) }
-	os.write_file(os.join_path(foo_dir, 'foo.v'), 'module foo
+	// Both importers live under modules/ and call bar.value(). Only the dotted
+	// import should reach the bar alongside them.
+	for label, name in {
+		'bare':   'bar'
+		'dotted': 'modules.bar'
+	} {
+		dir := os.join_path(project_dir, 'modules', label)
+		os.mkdir(dir) or { panic(err) }
+		os.write_file(os.join_path(dir, '${label}.v'), 'module ${label}
 
 import ${name}
 
@@ -1333,6 +1330,7 @@ pub fn value() string {
 	return bar.value()
 }
 ') or { panic(err) }
+	}
 }
 
 // A generic struct field spelled through a dotted submodule or an import alias
