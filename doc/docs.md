@@ -13354,6 +13354,11 @@ a dynamic array's `.data`. Ordinary V fixed-array parameters still require array
 Typed pointers must use the C element representation. For a C `int` array declared as
 `fn C.sum(values [2]int) int`, use `i32` storage such as `values := [i32(10), 20]` and
 pass `&values[0]`; V's platform-width `int` storage is incompatible on 64-bit targets.
+
+When a matching `fn C.` declaration calls a V function exported in the same program,
+pass a V `[N]int` value directly. The export wrapper keeps the V element width for both
+fixed-array literals and variables. Scalar `int` parameters still use C `int`.
+
 Safe C calls also check explicitly sized numeric pointer types. An `&i32` cannot be passed
 where `&i64` is declared: create an `i64` value and pass its address. The pointed-to values
 must have the same storage width and integer or floating-point representation.
