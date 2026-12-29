@@ -10009,7 +10009,12 @@ fn (t &Transformer) inherited_generic_arg_for_decl_module(arg_id u32, module_nam
 	normalized := t.normalize_type_in_module(clean, module_name)
 	for outer_arg in outer_args_ids {
 		outer_clean := t.trimmed_type_id(outer_arg)
-		if outer_clean == clean || t.normalize_type_in_module(outer_clean, module_name) == normalized {
+		if outer_clean == clean { return outer_arg }
+		// An alias and its underlying type need distinct specializations, even
+		// when the nested argument normalizes to the enclosing type.
+		if t.normalize_type_in_module(outer_clean, module_name) == normalized
+			&& !t.generic_arg_is_alias_name_id(outer_clean, module_name)
+			&& !t.generic_arg_is_alias_name_id(clean, module_name) {
 			return outer_arg
 		}
 	}
@@ -10593,7 +10598,17 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		map_type := t.new_map_call_type(node)
 
 		if map_type != 0 { return map_type }
-		if array_type := t.array_call_type_name(id, node) { return array_type }
+		if array_type := t.array_call_type_name(id, node) {
+			// Array accessors can carry the normalized element type. Recover
+			// the alias from the actual receiver, not the enclosing type arguments.
+			if t.cloning_generic_fn_depth > 0 {
+				callee := t.first_child_node(node)
+				if callee.value in ['first', 'last', 'pop', 'pop_left'] {
+					return t.array_receiver_raw_elem_type(*callee, array_type)
+				}
+			}
+			return array_type
+		}
 		// A checked call can carry its base type after lowering. Preserve the
 		// declaration's alias identity when inferring a generic argument.
 		if !isnil(t.tc) {

@@ -6661,6 +6661,10 @@ infers `T` as `int` from the argument, then wraps the result in the destination 
 For a declared optional return such as `fn optional[T](value T) ?T`, a `?f64` destination
 provides `f64` context to untyped numeric literals; typed arguments still determine their own type.
 
+Each nested generic call infers its own type arguments. For example, if `type Id = int`
+and `item` has type `Id`, then `kind(item)` infers `Id` and `kind(1)` infers `int`
+for `fn kind[T](_ T) string`, even inside a generic function specialized for `Id`.
+
 Nested generic calls preserve reference return types when passed directly to another generic
 call, including references stored as map values.
 
