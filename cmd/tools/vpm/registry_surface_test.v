@@ -38,6 +38,20 @@ fn testsuite_end() {
 	os.rmdir_all(surface_root) or {}
 }
 
+// A missing index is a fresh registry; a damaged one must not look like it.
+fn test_load_registry_refuses_a_damaged_index() {
+	os.mkdir_all(os.join_path(surface_root, '.vpm-registry'))!
+	defer { os.rmdir_all(os.join_path(surface_root, '.vpm-registry')) or {} }
+	missing := load_registry()!
+	assert missing.modules.len == 0
+	os.write_file(registry_index_path(), '{"modules":')!
+	if _ := load_registry() {
+		assert false, 'a damaged index must not be loaded as an empty registry'
+	} else {
+		assert err.msg().contains('index.json'), err.msg()
+	}
+}
+
 // publish refuses an archive whose bytes do not match the claimed checksum.
 // A registry that accepted it would hand out sources nobody vouched for.
 fn test_publish_refuses_a_mismatched_checksum() {

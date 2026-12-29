@@ -311,10 +311,21 @@ pub fn (r &Registry) save() ! {
 	}
 }
 
-// load_registry loads the registry from disk, or returns an empty registry.
-pub fn load_registry() Registry {
-	data := os.read_file(registry_index_path()) or { return new_registry() }
-	return import_json(data) or { new_registry() }
+// load_registry loads the registry from disk. A missing index is an empty
+// registry, which is what a fresh installation has; an index that exists but
+// cannot be read or parsed is an error, because serving it as empty would hide
+// a damaged registry from its operator.
+pub fn load_registry() !Registry {
+	index_path := registry_index_path()
+	if !os.exists(index_path) {
+		return new_registry()
+	}
+	data := os.read_file(index_path) or {
+		return error('failed to read registry index `${index_path}`: ${err.msg()}')
+	}
+	return import_json(data) or {
+		return error('failed to parse registry index `${index_path}`: ${err.msg()}')
+	}
 }
 
 // RegistryResponse is one registry answer as it goes over the wire: a status,
