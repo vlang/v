@@ -51,6 +51,11 @@ retain the native socket diagnostics in their messages. When several resolved ad
 the returned code describes the last attempt. Address resolution and local bind errors retain
 their existing error codes. Read timeouts use `err_timed_out_code`, including mbedTLS reads.
 
+With `-ownership` or `-autofree`, `listen_udp` and `dial_udp` return `!UdpConn`. The owning value
+closes its socket when it leaves scope. Store the value itself to transfer ownership. Call
+`close()` explicitly to release the socket early or handle a close error. In default builds
+both functions return `!&UdpConn` and the caller must close the socket.
+
 UDP multicast example:
 
 ```v
