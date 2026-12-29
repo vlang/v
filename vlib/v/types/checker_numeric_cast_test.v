@@ -182,3 +182,29 @@ fn main() {
 		'cannot cast string to `charptr`, use charptr(s.str) instead',
 	], tc.errors.str()
 }
+
+fn test_unsigned_return_literal_overflow() {
+	tc := numeric_cast_checker('return_overflow', 'module main
+fn too_big() u8 { return 300 }
+fn max_byte() u8 { return 255 }
+fn too_wide() u16 { return (0x1_0000) }
+fn main() {}
+')
+	assert tc.errors.len == 2, tc.errors.str()
+	assert tc.errors.any(it.msg == 'value `300` overflows `u8`'), tc.errors.str()
+	assert tc.errors.any(it.msg == 'value `0x10000` overflows `u16`'), tc.errors.str()
+}
+
+fn test_unsigned_field_default_literal_overflow() {
+	tc := numeric_cast_checker('default_overflow', 'module main
+struct Sample {
+	too_big u8 = 300
+	max_byte u8 = 255
+	too_wide u16 = 65_536
+}
+fn main() {}
+')
+	assert tc.errors.len == 2, tc.errors.str()
+	assert tc.errors.any(it.msg == 'value `300` overflows `u8`'), tc.errors.str()
+	assert tc.errors.any(it.msg == 'value `65536` overflows `u16`'), tc.errors.str()
+}

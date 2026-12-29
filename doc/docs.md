@@ -1056,6 +1056,8 @@ voidptr // this one is mostly used for [C interoperability](#v-and-c)
 > `n := i64(2147483648)`.
 > Native ARM64 builds use the same platform width for `int`, `min_int`, and `max_int`.
 > `uint` has the same width and is unsigned.
+> For fixed-width unsigned types, an integer literal used as a direct return value or field
+> default must fit the declared type. For example, `300` exceeds the `u8` maximum of `255`.
 
 `isize` and `usize` are deprecated. Replace `isize` with `int` and `usize` with `uint`.
 Use `uint` for pointer addresses and C `size_t` values to preserve
