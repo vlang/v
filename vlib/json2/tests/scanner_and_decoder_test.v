@@ -1279,3 +1279,83 @@ fn test_sum_type_alias() {
 	assert json.decode[[]SumAlias]('[99, "hi", true, ["bye"]]')! == [SumAlias(99), SumAlias('hi'),
 		SumAlias(true), SumAlias(['bye'])]
 }
+
+fn scanner_number_literals(text string) ![]string {
+	mut scanner := json.new_scanner(text)
+	mut got := []string{}
+	for {
+		token := scanner.next()!
+		if token.is_eof() {
+			break
+		}
+		if token.kind == .int || token.kind == .float {
+			got << token.literal()
+		}
+	}
+	return got
+}
+
+fn reader_scanner_number_literals(text string) ![]string {
+	mut reader := ChunkedReader{
+		data:       scanner_bytes(text)
+		chunk_size: 1
+	}
+	mut scanner := json.new_reader_scanner(reader: reader, buffer_size: 1)
+	defer {
+		scanner.free()
+	}
+	mut got := []string{}
+	for {
+		token := scanner.next()!
+		if token.is_eof() {
+			break
+		}
+		if token.kind == .int || token.kind == .float {
+			got << token.literal()
+		}
+	}
+	return got
+}
+
+fn test_scanner_does_not_join_numbers_across_whitespace() {
+	assert scanner_number_literals('1\n2')! == ['1', '2']
+	assert scanner_number_literals('1\t2')! == ['1', '2']
+	assert scanner_number_literals('1.5\n2')! == ['1.5', '2']
+	assert scanner_number_literals('-3\n4')! == ['-3', '4']
+	assert scanner_number_literals('1e2\n3')! == ['1e2', '3']
+}
+
+fn test_reader_scanner_does_not_join_numbers_across_whitespace() {
+	assert reader_scanner_number_literals('1\n2')! == ['1', '2']
+	assert reader_scanner_number_literals('1\t2')! == ['1', '2']
+	assert reader_scanner_number_literals('1.5\n2')! == ['1.5', '2']
+	assert reader_scanner_number_literals('1e2\n3')! == ['1e2', '3']
+}
+
+fn test_scanner_tab_is_not_a_newline() {
+	mut scanner := json.new_scanner('[\t1]')
+	scanner.next()!
+	token := scanner.next()!
+	assert token.literal() == '1'
+	assert token.line == 1
+	mut scanner2 := json.new_scanner('[\n\t1]')
+	scanner2.next()!
+	token2 := scanner2.next()!
+	assert token2.literal() == '1'
+	assert token2.line == 2
+}
+
+fn test_reader_scanner_tab_is_not_a_newline() {
+	mut reader := ChunkedReader{
+		data:       scanner_bytes('[\t1]')
+		chunk_size: 1
+	}
+	mut scanner := json.new_reader_scanner(reader: reader, buffer_size: 1)
+	defer {
+		scanner.free()
+	}
+	scanner.next()!
+	token := scanner.next()!
+	assert token.literal() == '1'
+	assert token.line == 1
+}
