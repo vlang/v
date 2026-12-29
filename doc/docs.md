@@ -6552,8 +6552,10 @@ in the program's unused generic functions and methods. Accesses that depend on t
 are checked in concrete instances.
 
 Before instantiation, generic declarations check the number of explicit return values and
-compare simple values of known type with the declared concrete return type. Checks that
-depend on a type argument or on selection by `$if` or `$for` are deferred to instantiation.
+compare simple values of known type with the declared concrete return type. In an expression
+such as `return a + missing`, V reports an undeclared `missing` even when `a` has type `T`.
+Checks that depend on a type argument or on selection by `$if` or `$for` are deferred to
+instantiation.
 
 Generic method calls retain the declaring modules of their type arguments when selecting
 the concrete method, including methods returning Result or Option values.

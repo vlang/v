@@ -297,6 +297,19 @@ fn main() {
 }
 ```
 
+## Names in generic return expressions
+
+In an unconditional arithmetic return expression, V reports an undeclared name even if
+the other operand has a generic type and the function is never called.
+
+```v failcompile
+fn add[T](a T) T {
+	return a + missing
+}
+
+fn main() {}
+```
+
 ## Comptime is `$`, and it excludes branches
 
 A generic callback's return type can be `void`. An explicit `call[void]` creates a
