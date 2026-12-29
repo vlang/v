@@ -14443,6 +14443,9 @@ For more examples, see
 
 ### Hot code reloading
 
+On macOS ARM64, see [native hot reload](#native-backend-reloading-experimental-macos-arm64)
+to edit code while preserving application state.
+
 The recommended way to iterate on a running program is `v watch`,
 which rebuilds and re-runs it whenever one of its `.v` files changes:
 
@@ -14508,13 +14511,76 @@ Right now it's not possible to modify types while the program is running.
 
 #### Native backend reloading (experimental, macOS ARM64)
 
-For a game or another event-driven application, build the project directory with
-`v -b arm64 -live -cc clang -o game .` and run `./game`. Keep the compiler available.
+On Apple silicon, use `-b arm64 -live` to update functions while the application
+keeps running. You need Clang and the macOS linker from Xcode or the Command Line Tools.
+The watcher starts automatically. You can use ordinary functions without `@[live]`.
+
+##### Try a live edit
+
+Save this as `main.v` in an empty directory. The counter lives in `main`, which calls
+`advance` on every tick. This gives each tick a chance to run the latest code.
+
+```v
+module main
+
+import time
+
+fn advance(n int) int {
+	step := 1
+	return n + step
+}
+
+fn main() {
+	mut n := 0
+	for {
+		n = advance(n)
+		println(n)
+		time.sleep(500 * time.millisecond)
+	}
+}
+```
+
+Run these commands in the same directory.
+
+```bash
+v -b arm64 -live -cc clang -o counter .
+./counter
+```
+
+1. Look for `[live] watching` and wait for `[live] compiler ready` on standard error.
+2. In your editor, change `step := 1` to `step := 2 * 5` and save `main.v`.
+   After `[live] installed incremental image`, the counter advances by ten from
+   its current value. If it was at 17, the next values are 27, 37 and 47.
+3. Undo the edit and save. The watcher can report `[live] installed cached image
+   without rebuilding`. The counter continues from its current value in steps of one.
+   To test another fresh compilation, try a new expression such as `step := 3 + 4`.
+4. Press Ctrl+C to stop the program.
+
+##### Use hot reload in a project
+
+From the directory containing your main module, keep the flags your project needs
+and add `-b arm64 -live -cc clang`. A game with no extra flags can use these commands.
+
+```bash
+v -b arm64 -live -cc clang -o game .
+./game
+```
+
+Edit a function called on each frame, such as an update or draw callback. A call
+already in progress keeps its old code until it returns. Keep the compiler executable
+available and leave `-prod` off the application build to use the resident compiler.
+
+If you see `[live] rebuilding`, the watcher is compiling the project in the background.
+If a rebuild fails, check the preceding diagnostics, fix the source and save again.
+For `[live] incompatible program layout or imports, restart required`, stop the program,
+**rerun the build command** and launch the new executable. Check for changes in other
+watched files too. Launching the old executable again preserves its old layout.
 
 To include the ARM64 backend in an optimized compiler, run
 `./v -prod -cc clang -compile-backend arm64 -o vprod cmd/v` from the V source tree.
 Use that same `vprod` executable to build the game with `-b arm64 -live`.
-At launch, look for `[live] watching` and the file count on standard error.
+
+##### How reloads work
 
 The running program watches the original V files in the main module. At startup,
 the watcher checks for edits saved between compilation and launch. Those edits
@@ -14581,6 +14647,8 @@ that image. Undo and redo can skip compilation entirely. When all watched files
 match the original executable or one of the last 64 successful rebuilds, the watcher
 restores its function table. The original stays available for the entire session.
 Restart after changing imported modules or other inputs outside the watched files.
+
+##### Reload individual annotated functions
 
 Without `-live`, macOS ARM64 also supports reloading `@[live]` functions by patching
 the running binary instead of loading a shared library. Build with
