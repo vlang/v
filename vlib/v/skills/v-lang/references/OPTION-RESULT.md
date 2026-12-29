@@ -19,6 +19,35 @@
 Prefer `!T` as the default. An option forces every caller to invent a meaning for
 `none`; a result at least makes them read the message.
 
+## Returning a reference and a status
+
+Use an optional reference for the value that may be missing. The status remains available
+in both cases.
+
+```v
+struct Entry {
+    id int
+}
+
+fn first(entries []Entry) (?&Entry, int) {
+    if entries.len == 0 {
+        return none, 404
+    }
+    return &entries[0], 200
+}
+
+fn main() {
+    entries := [Entry{7}]
+    found, status := first(entries)
+    assert status == 200
+    entry := found or { panic('missing entry') }
+    assert entry.id == 7
+    missing, code := first([])
+    assert missing == none
+    assert code == 404
+}
+```
+
 ## Converting strings and numbers
 
 Convert the value before wrapping it in an option.
