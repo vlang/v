@@ -92,8 +92,10 @@ fn (mut checker Decoder) check_string() ! {
 	checker.string_has_escape = false
 	checker.increment('string not closed')!
 
-	// check if the JSON string is a valid escape sequence
 	for checker.json[checker.checker_idx] != `"` {
+		if checker.json[checker.checker_idx] < 0x20 {
+			return checker.checker_error('unescaped control character in string')
+		}
 		if checker.json[checker.checker_idx] == `\\` {
 			checker.string_has_escape = true
 			checker.increment('invalid escape sequence')!
@@ -104,11 +106,12 @@ fn (mut checker Decoder) check_string() ! {
 					// check if the JSON string is a valid unicode escape sequence
 					escaped_char_last_index := checker.checker_idx + 4
 
-					if escaped_char_last_index < checker.json.len {
+					// Four hex digits must leave room for the closing quote.
+					if escaped_char_last_index < checker.json.len - 1 {
 						// 2 bytes for the unicode escape sequence `\u`
 						checker.increment('invalid escape sequence')!
 
-						for checker.checker_idx < escaped_char_last_index {
+						for checker.checker_idx <= escaped_char_last_index {
 							match checker.json[checker.checker_idx] {
 								`0`...`9`, `a`...`f`, `A`...`F` {
 									checker.increment('invalid unicode escape sequence')!

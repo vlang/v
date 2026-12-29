@@ -1071,7 +1071,21 @@ fn test_json_string_invalid_escapes() {
 fn test_json_string_whitespace() {
 	// Test strings with whitespace
 	assert json.decode[string]('"   "')! == '   '
-	assert json.decode[string]('"\t\n\r"')! == '\t\n\r'
+	assert json.decode[string](r'"\t\n\r"')! == '\t\n\r'
+	assert json.decode[string]('\t\n"ok"\r')! == 'ok'
+}
+
+fn test_json_string_rejects_unescaped_controls() ! {
+	for ch in 0 .. 0x20 {
+		value := 'a' + u8(ch).ascii_str() + 'b'
+		if _ := json.decode[string]('"${value}"') {
+			assert false, 'accepted raw control byte ${ch}'
+		}
+		assert json.decode[string](json.encode(value))! == value
+	}
+	if _ := json.decode[json.Any]('{"a\tb":1}') {
+		assert false, 'accepted a raw tab in a key'
+	}
 }
 
 type Prices = Price | []Price
