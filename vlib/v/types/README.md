@@ -1,5 +1,9 @@
 # Type checking
 
+Integer literals in plain assignments and individual `match` cases must fit the unsigned
+target type (`u8`, `u16`, `u32` or `u64`). For example, assigning `256` to a `u8` or
+matching a `u8` against `300` produces an overflow error.
+
 A local declaration cannot reuse an imported module name or its alias. This also applies
 to each name in a multi-return declaration such as `dir, file := split(path)`. Choose
 a different local name or use `_` to discard a value. The checker also reports conflicts
