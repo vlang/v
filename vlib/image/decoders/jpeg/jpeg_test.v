@@ -331,3 +331,86 @@ fn test_malformed_truncated_sof() ! {
 		u8(0x08),
 	])!
 }
+
+fn check_rgb_plane(name string) ! {
+	data := os.read_bytes(golden_path(name, 'jpg')) or {
+		return error('missing fixture ${name}.jpg')
+	}
+	img := decode(data) or {
+		return error('decode failed for ${name}: ${err}')
+	}
+	assert img.width == 8 && img.height == 8, '${name}: ${img.width}x${img.height}'
+	// Planes carry literal R=200, G=100, B=50 and must not be YCbCr-converted.
+	for i in 0 .. img.width * img.height {
+		assert img.rgba[4 * i..4 * i + 4] == [u8(200), 100, 50, 255]
+	}
+}
+
+fn test_rgb_adobe_transform_zero() ! {
+	check_rgb_plane('rgb_adobe')!
+}
+
+fn test_rgb_component_ids() ! {
+	check_rgb_plane('rgb_ids')!
+}
+
+fn test_rgb_ids_do_not_override_adobe_transform() ! {
+	ids := os.read_bytes(golden_path('rgb_ids', 'jpg'))!
+	mut adobe := os.read_bytes(golden_path('rgb_adobe', 'jpg'))!
+	// Give both files the same explicit YCbCr transform.
+	adobe[17] = 1
+	mut combined := adobe[..18].clone()
+	combined << ids[2..]
+	assert decode(combined)!.rgba == decode(adobe)!.rgba
+}
+
+fn test_narrow_422_does_not_panic() ! {
+	for name in ['narrow_422', 'narrow_422_w2'] {
+		data := os.read_bytes(golden_path(name, 'jpg')) or {
+			return error('missing fixture ${name}.jpg')
+		}
+		img := decode(data) or {
+			return error('decode failed for ${name}: ${err}')
+		}
+		assert img.height == 8
+		assert img.width == if name == 'narrow_422' { 1 } else { 2 }
+		for i in 0 .. img.width * img.height {
+			assert img.rgba[4 * i..4 * i + 4] == [u8(128), 128, 128, 255]
+		}
+	}
+}
+
+fn test_first_component_undersampled() ! {
+	data := os.read_bytes(golden_path('chroma_full', 'jpg')) or {
+		return error('missing fixture chroma_full.jpg')
+	}
+	img := decode(data) or {
+		return error('decode failed for chroma_full: ${err}')
+	}
+	assert img.width == 16 && img.height == 8
+	// Chroma is neutral, so output tracks the Y plane: top half 50,
+	// bottom half 200. Reading the undersampled Y plane at full width
+	// would shift rows and leak the bottom half into the top.
+	assert img.rgba[0..4] == [u8(50), 50, 50, 255], '${img.rgba[0..4]}'
+	assert img.rgba[6 * 16 * 4..6 * 16 * 4 + 4] == [u8(200), 200, 200, 255]
+	// Right edge of row 3: reading the undersampled Y plane at full
+	// width would spill into row 4 (value 200) here.
+	assert img.rgba[(3 * 16 + 15) * 4..(3 * 16 + 15) * 4 + 4] == [u8(50), 50, 50, 255], '${img.rgba[(3 * 16 + 15) * 4..(3 * 16 + 15) * 4 + 4]}'
+}
+
+fn test_fractional_first_component_sampling() ! {
+	data := os.read_bytes(golden_path('narrow_422', 'jpg'))!
+	// This fixture ends with four neutral blocks (3 bytes) and EOI.
+	// Double the blocks to make one 24x8 MCU with factors 2:3:3.
+	mut wide := data[..data.len - 2].clone()
+	wide << data[data.len - 5..]
+	wide[79] = 24
+	wide[82] = 0x21
+	wide[85] = 0x31
+	wide[88] = 0x31
+	img := decode(wide)!
+	assert img.width == 24 && img.height == 8
+	for i in 0 .. img.width * img.height {
+		assert img.rgba[4 * i..4 * i + 4] == [u8(128), 128, 128, 255]
+	}
+}
