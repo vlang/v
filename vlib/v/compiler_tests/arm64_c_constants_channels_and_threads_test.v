@@ -72,17 +72,26 @@ fn test_arm64_reports_unresolved_c_constants() {
 		}
 		source := os.join_path(root, 'main.c.v')
 		output := os.join_path(root, 'main')
-		for name in ['THIS_MACRO_DOES_NOT_EXIST', 'HEADER_DEFINED_MACRO'] {
-			for code in [
-				'fn main() { println(int(C.${name})) }',
-				'const number = int(C.${name})\nfn main() { println(number) }',
-			] {
-				os.write_file(source, code)!
-				result := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, source])
-				assert result.exit_code == 1, result.output
-				assert result.output.count('cannot resolve C constant `C.${name}`') == 1, result.output
-				assert !os.exists(output)
+		// Keep direct uses and const initializers separate so each must report both names.
+		for code in [
+			'fn main() {
+	println(int(C.THIS_MACRO_DOES_NOT_EXIST))
+	println(int(C.HEADER_DEFINED_MACRO))
+}',
+			'const first = int(C.THIS_MACRO_DOES_NOT_EXIST)
+const second = int(C.HEADER_DEFINED_MACRO)
+fn main() {
+	println(first)
+	println(second)
+}',
+		] {
+			os.write_file(source, code)!
+			result := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, source])
+			assert result.exit_code == 1, result.output
+			for name in ['THIS_MACRO_DOES_NOT_EXIST', 'HEADER_DEFINED_MACRO'] {
+				assert result.output.count('cannot resolve C constant `C.${name}`') == 1, 'expected one rejection of `C.${name}` in:\n${code}\n${result.output}'
 			}
+			assert !os.exists(output)
 		}
 		os.write_file(source, 'fn unused() { println(int(C.UNUSED_MACRO)) }
 fn C.getpid() int
@@ -160,14 +169,20 @@ fn main() {
 		run := cmdexec.run(output, []string{})
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'pointer and arithmetic constants', run.output
-		for address in ['(&puts)', '"text"'] {
-			os.write_file(source, '#define RELOCATED_POINTER ${address}
-fn main() { println(u64(C.RELOCATED_POINTER)) }
+		os.write_file(source, '#define FUNCTION_POINTER (&puts)
+#define STRING_POINTER "text"
+fn main() {
+	println(u64(C.FUNCTION_POINTER))
+	println(u64(C.STRING_POINTER))
+}
 ')!
-			unresolved := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, source])
-			assert unresolved.exit_code == 1, unresolved.output
-			assert unresolved.output.contains('cannot resolve C constant `C.RELOCATED_POINTER`'), unresolved.output
+		invalid := os.join_path(root, 'invalid')
+		unresolved := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', invalid, source])
+		assert unresolved.exit_code == 1, unresolved.output
+		for name in ['FUNCTION_POINTER', 'STRING_POINTER'] {
+			assert unresolved.output.count('cannot resolve C constant `C.${name}`') == 1, 'expected one rejection of `C.${name}`\n${unresolved.output}'
 		}
+		assert !os.exists(invalid)
 	}
 }
 
