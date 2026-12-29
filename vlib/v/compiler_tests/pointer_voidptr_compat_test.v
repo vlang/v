@@ -47,14 +47,16 @@ fn pointer_voidptr_run_good_batch(dir string, entry PointerReturnCase, cases []P
 	return os.read_file(bin + '.c') or { panic(err) }
 }
 
-fn pointer_voidptr_run_bad(dir string, name string, source string, expected string) {
+fn pointer_voidptr_run_bad(dir string, name string, source string, expected ...string) {
 	src := os.join_path(dir, 'v_${name}.v')
-	os.write_file(src, source) or { panic(err) }
+	os.write_file(src, source + '\nfn main() {}\n') or { panic(err) }
 	bin := os.join_path(dir, 'v_${name}')
-	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
-	assert compile.exit_code != 0, compile.output
-	assert compile.output.contains(expected), compile.output
+	compile := os.exec([@VEXE, '-nocolor', src, '-b', 'c', '-o', bin])
+	assert compile.exit_code == 1, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
+	for message in expected {
+		assert compile.output.contains(message), 'expected ${message}\n${compile.output}'
+	}
 }
 
 fn test_pointer_return_lowering() {
@@ -210,7 +212,8 @@ fn main() {
 	assert c_source.contains('memdup(&maybe.value, sizeof(main__Item))'), c_source
 	assert c_source.count('sizeof(wrapped_multi_return__Item)') >= 2, c_source
 	assert !c_source.contains('return *values;'), c_source
-	pointer_voidptr_run_bad(dir, 'bare_interface_pointer_return', 'interface Reader {
+
+	reader := 'interface Reader {
 	read() int
 }
 
@@ -220,28 +223,32 @@ fn (File) read() int {
 	return 1
 }
 
-fn make() &Reader {
+fn make_reader() &Reader {
 	file := File{}
 	return file
 }
-
-fn main() {}
-',
-		'you are returning `File` instead')
-	pointer_voidptr_run_bad(dir, 'bare_sum_pointer_return', 'struct A {}
+'
+	item := 'struct A {}
 
 struct B {}
 
 type Item = A | B
 
-fn make() &Item {
+fn make_item() &Item {
 	value := A{}
 	return value
 }
-
-fn main() {}
-',
-		'you are returning `A` instead')
+'
+	reader_error := 'fn `make_reader` expects you to return a reference type `&Reader`, but you are returning `File` instead'
+	item_error := 'fn `make_item` expects you to return a reference type `&Item`, but you are returning `A` instead'
+	// A diagnostic limit can hide the second invalid return.
+	flags := os.getenv('VFLAGS')
+	if flags.contains('-Wfatal-errors') || flags.contains('-message-limit') {
+		pointer_voidptr_run_bad(dir, 'bare_interface_pointer_return', reader, reader_error)
+		pointer_voidptr_run_bad(dir, 'bare_sum_pointer_return', item, item_error)
+	} else {
+		pointer_voidptr_run_bad(dir, 'bare_pointer_returns', reader + '\n' + item, reader_error, item_error)
+	}
 }
 
 fn test_c_voidptr_arguments_accept_struct_and_allocated_buffer() {
