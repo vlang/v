@@ -1565,7 +1565,7 @@ fn compare_ownership_source_type_ids(a &u32, b &u32) int {
 }
 
 fn (g &FlatGen) ownership_destructor_method_name() string {
-	return if g.tc.autofree_mode { 'free' } else { 'drop' }
+	return g.tc.destructor_method_name()
 }
 
 // Strict scope cleanup only invokes explicitly declared Drop implementations.

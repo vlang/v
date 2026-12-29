@@ -999,7 +999,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		}
 		// The `_result` destructor names every IError implementer's destructor, with no
 		// source-AST call site to follow. The branch below emits it too, so root them here.
-		ierror_destructor := if seed_tc.autofree_mode { 'free' } else { 'drop' }
+		ierror_destructor := seed_tc.destructor_method_name()
 		for impl_source_id_2 in seed_tc.ierror_impl_names() {
 			for alias in interface_implementer_method_aliases(impl_source_id_2, ierror_destructor, seed_tc) {
 				enqueue(alias, mut used, mut queue)
@@ -3737,7 +3737,7 @@ mut:
 fn enqueue_ownership_drop_roots(tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
 	for type_name_id in tc.ownership_drop_type_names() {
 		type_name := flat.source_type_name(type_name_id)
-		mut methods := [if tc.autofree_mode { '${type_name}.free' } else { '${type_name}.drop' }]
+		mut methods := ['${type_name}.${tc.destructor_method_name()}']
 		if tc.autofree_mode
 			&& tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop')) {
 			// Autofree prefers free(), but the Drop marker's drop() is the fallback

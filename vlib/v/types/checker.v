@@ -21566,6 +21566,13 @@ pub fn (tc &TypeChecker) autofree_enabled() bool {
 	return tc.autofree_mode
 }
 
+// destructor_method_name returns the cleanup method name for owned values:
+// `free` under -autofree, `drop` otherwise. Every pass that roots or emits a
+// destructor uses this single spelling, so the two modes cannot drift apart.
+pub fn (tc &TypeChecker) destructor_method_name() string {
+	return if tc.autofree_mode { 'free' } else { 'drop' }
+}
+
 // struct_module_for_type returns the module that declared the named struct.
 pub fn (tc &TypeChecker) struct_module_for_type(name_id u32) string {
 	syntax := flat.source_type_syntax(name_id)

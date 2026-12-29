@@ -4578,7 +4578,7 @@ fn (mut t Transformer) mark_drop_owned_destructor_used(arg_id NodeId) {
 	if arg_id < 0 || isnil(t.tc) { return }
 	$if ownership ? {
 		typ := t.tc.parse_type(t.node_type(arg_id))
-		method := if t.tc.autofree_mode { 'free' } else { 'drop' }
+		method := t.tc.destructor_method_name()
 		for receiver in t.tc.ownership_drop_methods_for_type(typ) {
 			t.mark_fn_used_name('${flat.source_type_name(receiver)}.${method}')
 		}
