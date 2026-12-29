@@ -517,8 +517,10 @@ fn test_eager_import_resolution_matches_authoritative_resolution() {
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	mut expected := map[string]string{}
-	precedence_root := os.join_path(root, 'precedence')
-	local_arrays_dir := os.join_path(precedence_root, 'arrays')
+	// These imports can share one main file. Keep the manifest-based alias and
+	// the two dotted imports without a plain bar in their own projects.
+	shared_root := os.join_path(root, 'shared')
+	local_arrays_dir := os.join_path(shared_root, 'arrays')
 	os.mkdir_all(local_arrays_dir) or { panic(err) }
 	os.write_file(os.join_path(local_arrays_dir, 'arrays.v'), "module arrays
 
@@ -528,21 +530,9 @@ pub fn eager_local_marker() string {
 ") or {
 		panic(err)
 	}
-	os.write_file(os.join_path(precedence_root, 'main.v'), 'module main
 
-import arrays
-
-fn main() {
-	println(arrays.eager_local_marker())
-}
-') or {
-		panic(err)
-	}
-	expected[precedence_root] = 'local arrays'
-
-	string_root := os.join_path(root, 'string_literal')
-	bridge_dir := os.join_path(string_root, 'eager_string_bridge')
-	trap_dir := os.join_path(string_root, 'eager_string_literal_trap')
+	bridge_dir := os.join_path(shared_root, 'eager_string_bridge')
+	trap_dir := os.join_path(shared_root, 'eager_string_literal_trap')
 	os.mkdir_all(bridge_dir) or { panic(err) }
 	os.mkdir_all(trap_dir) or { panic(err) }
 	os.write_file(os.join_path(bridge_dir, 'bridge.v'), "module eager_string_bridge
@@ -559,22 +549,10 @@ this source must never be parsed
 ') or {
 		panic(err)
 	}
-	os.write_file(os.join_path(string_root, 'main.v'), 'module main
 
-import eager_string_bridge
-
-fn main() {
-	println(eager_string_bridge.text)
-}
-') or {
-		panic(err)
-	}
-	expected[string_root] = 'before\nimport eager_string_literal_trap\nafter'
-
-	collision_root := os.join_path(root, 'suffix_collision')
-	plain_bar_dir := os.join_path(collision_root, 'bar')
-	dotted_bar_dir := os.join_path(collision_root, 'foo', 'bar')
-	user_dir := os.join_path(collision_root, 'user')
+	plain_bar_dir := os.join_path(shared_root, 'bar')
+	dotted_bar_dir := os.join_path(shared_root, 'foo', 'bar')
+	user_dir := os.join_path(shared_root, 'user')
 	os.mkdir_all(plain_bar_dir) or { panic(err) }
 	os.mkdir_all(dotted_bar_dir) or { panic(err) }
 	os.mkdir_all(user_dir) or { panic(err) }
@@ -604,19 +582,23 @@ pub fn value() string {
 ') or {
 		panic(err)
 	}
-	os.write_file(os.join_path(collision_root, 'main.v'), 'module main
+	os.write_file(os.join_path(shared_root, 'main.v'), 'module main
 
+import arrays
+import eager_string_bridge
 import bar
 import user
 
 fn main() {
+	println(arrays.eager_local_marker())
+	println(eager_string_bridge.text)
 	println(bar.value())
 	println(user.value())
 }
 ') or {
 		panic(err)
 	}
-	expected[collision_root] = 'plain bar\ndotted bar'
+	expected[shared_root] = 'local arrays\nbefore\nimport eager_string_literal_trap\nafter\nplain bar\ndotted bar'
 
 	alias_root := os.join_path(root, 'module_alias')
 	legacy_dir := os.join_path(alias_root, 'legacy')
