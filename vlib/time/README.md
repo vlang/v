@@ -9,6 +9,9 @@ V's `time` module, provides utilities for working with time and dates:
 - stop watches for accurately measuring time durations
 - sleeping for a period of time
 
+`Duration.debug()` breaks down the full signed duration range into units. Zero displays as
+`Duration: 0s`.
+
 `time.until(t)` returns `t - time.now()` as a `time.Duration`, complementing
 `time.since(t)`. As with `Time` subtraction, the interval must fit in `Duration`;
 representable intervals are positive for future times and negative for past times.
