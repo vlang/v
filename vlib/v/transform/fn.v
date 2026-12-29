@@ -7970,11 +7970,6 @@ fn (mut t Transformer) struct_field_str_value(expr NodeId, raw_field_type_id u32
 		return t.make_string_literal(t.fn_stringify_display(clean_id))
 	}
 	if clean_shape.has(.option_type) || clean_shape.has(.result_type) || clean_shape.has(.shared_type) {
-		if clean_shape.has(.option_type)
-			&& is_pointer_type(t.qualified_optional_base(field_type_id)) {
-			return t.wrap_optional_string_conversion_with_pointer_none(expr, field_type_id, false,
-				false)
-		}
 		return t.wrap_string_conversion(expr, field_type_id)
 	}
 	if source_type_syntax(clean_id).builtin_prefix() {
@@ -10037,14 +10032,9 @@ fn (t &Transformer) map_str_fixed_len_for_type(typ_id u32) int {
 	return 0
 }
 
-// wrap_optional_string_conversion transforms wrap optional string conversion data for transform.
+// A reference to an option prefixes the wrapper, while an optional reference
+// prefixes only its present payload.
 fn (mut t Transformer) wrap_optional_string_conversion(expr NodeId, typ_id u32, is_ref bool) NodeId {
-	return t.wrap_optional_string_conversion_with_pointer_none(expr, typ_id, is_ref, true)
-}
-
-// wrap_optional_string_conversion_with_pointer_none lets struct auto-str retain
-// `&Option(none)` for an empty pointer field while standalone `?&T` prints `&Option(&nil)`.
-fn (mut t Transformer) wrap_optional_string_conversion_with_pointer_none(expr NodeId, typ_id u32, is_ref bool, pointer_none_as_nil bool) NodeId {
 	opt_type := t.qualify_optional_type(typ_id)
 
 	value_type := t.optional_base_type(opt_type)
@@ -10052,11 +10042,9 @@ fn (mut t Transformer) wrap_optional_string_conversion_with_pointer_none(expr No
 	res_name := t.new_temp('opt_str_text')
 	t.pending_stmts << t.make_decl_assign_typed(opt_name, t.transform_optional_wrapper_expr(expr), opt_type)
 	pointer_payload := is_pointer_type(value_type)
-	option_prefix := if pointer_payload || is_ref { '&Option(' } else { 'Option(' }
-	t.pending_stmts << t.make_decl_assign_typed(res_name, t.make_string_literal('${option_prefix}none)'), flat.source_type_string)
-	if is_ref || (pointer_payload && pointer_none_as_nil) {
-		t.pending_stmts << t.make_assign(t.make_ident(res_name), t.make_string_literal('${option_prefix}&nil)'))
-	}
+	option_prefix := if is_ref { '&Option(' } else { 'Option(' }
+	none_text := if is_ref { '&Option(&nil)' } else { 'Option(none)' }
+	t.pending_stmts << t.make_decl_assign_typed(res_name, t.make_string_literal(none_text), flat.source_type_string)
 	if !is_nonvoid_type(value_type) {
 		ok := t.make_named_selector(opt_name, 'ok', flat.source_type_bool)
 		some := t.make_named_assign(res_name, t.make_string_literal('${option_prefix}0)'))
@@ -10096,7 +10084,8 @@ fn (mut t Transformer) wrap_optional_string_conversion_with_pointer_none(expr No
 				value_str), t.make_string_literal(')'))
 		}
 	}
-	some_str := t.string_plus(t.string_plus(t.make_string_literal(option_prefix), value_str), t.make_string_literal(')'))
+	some_prefix := if pointer_payload { '${option_prefix}&' } else { option_prefix }
+	some_str := t.string_plus(t.string_plus(t.make_string_literal(some_prefix), value_str), t.make_string_literal(')'))
 	mut some_stmts := []NodeId{}
 	t.drain_pending(mut some_stmts)
 	some_stmts << t.make_named_assign(res_name, some_str)
