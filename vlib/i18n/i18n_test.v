@@ -126,6 +126,30 @@ fn test_load_tr_map_from_files_resolves_dot_segments() {
 	assert translations.len == 4
 }
 
+fn test_load_tr_map_from_dir_skips_unreadable_tr_file() {
+	tmp := os.join_path(os.vtmp_dir(), 'i18n_${os.getpid()}_unreadable')
+	os.mkdir_all(tmp)!
+	defer {
+		os.rmdir_all(tmp) or {}
+	}
+	os.write_file(os.join_path(tmp, 'de.tr'), 'hello\nHallo\n-----\n')!
+	$if windows {
+		return
+	}
+	link := os.join_path(tmp, 'en.tr')
+	os.symlink(os.join_path(tmp, 'missing'), link)!
+	assert link in os.walk_ext(tmp, '.tr')
+	translations := load_tr_map_from_dir(tmp)
+	assert translations['de']['hello'] == 'Hallo'
+}
+
+fn test_parse_tr_text_accepts_final_separator_without_newline() {
+	translations := load_tr_map_from_files({
+		'en.tr': 'hello\nHello\n-----'
+	})
+	assert translations['en']['hello'] == 'Hello'
+}
+
 fn test_clean_slash_path_folds_dot_segments_on_every_platform() {
 	assert clean_slash_path('./zh\\dashboard.json') == 'zh/dashboard.json'
 	assert clean_slash_path('locales/../en.json') == 'en.json'
@@ -299,4 +323,17 @@ fn test_collation_latin_accents_and_combining_marks() {
 	assert compare_collated('Þing', 'zebra') < 0
 	assert compare_collated('ápfel', 'apple') < 0
 	assert compare_collated('ẞ', 'street') < 0
+}
+
+fn test_empty_translation_before_final_separator() {
+	assert 'key' in parse_tr_text('key\n-----')
+	assert parse_tr_text('key\n-----') == parse_tr_text('key\n-----\n')
+}
+
+fn test_separator_must_occupy_its_own_line() {
+	assert parse_tr_text('key\nHello-----\nworld\n-----\n')['key'] == 'Hello-----\nworld'
+	assert parse_tr_text('key\r\nHello\r\n-----\r\nother\r\ntext\r\n-----') == {
+		'key':   'Hello'
+		'other': 'text'
+	}
 }

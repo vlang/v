@@ -18,6 +18,9 @@ goods
 goods|item|items
 ```
 
+The separator must occupy its own line. The last separator needs no trailing newline.
+An unreadable translation file is skipped without discarding other translations.
+
 The file name is the language: `translations/en.tr` defines the `en` translations.
 
 ### `.json`
