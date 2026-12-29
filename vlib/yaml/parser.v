@@ -517,8 +517,8 @@ fn (mut p Parser) parse_block_scalar(parent_indent int, header string) !string {
 	if indicator == 0 {
 		for i := p.idx; i < p.lines.len; i++ {
 			if p.at_document_boundary(i) { break }
-			if p.lines[i].trim_space() == '' { continue }
-			indent := p.line_indent(i)!
+			if p.lines[i].trim(' ') == '' { continue }
+			indent := leading_spaces(p.lines[i])
 			if indent > parent_indent || (p.depth == 0 && indent == 0) {
 				min_indent = indent
 			}
@@ -528,12 +528,12 @@ fn (mut p Parser) parse_block_scalar(parent_indent int, header string) !string {
 	mut lines := []string{}
 	for p.idx < p.lines.len {
 		line := p.lines[p.idx]
-		if line.trim_space() == '' {
+		if line.trim(' ') == '' {
 			lines << ''
 			p.idx++
 			continue
 		}
-		if min_indent < 0 || p.at_document_boundary(p.idx) || p.line_indent(p.idx)! < min_indent {
+		if min_indent < 0 || p.at_document_boundary(p.idx) || leading_spaces(line) < min_indent {
 			break
 		}
 		lines << line[min_indent..]
@@ -738,12 +738,18 @@ fn (p &Parser) current_content() !string {
 	return strip_comments(line[indent..]).trim_space()
 }
 
-fn (p &Parser) line_indent(index int) !int {
-	line := p.lines[index]
+// In a block scalar, a tab following the indentation belongs to the content.
+fn leading_spaces(line string) int {
 	mut indent := 0
 	for indent < line.len && line[indent] == ` ` {
 		indent++
 	}
+	return indent
+}
+
+fn (p &Parser) line_indent(index int) !int {
+	line := p.lines[index]
+	indent := leading_spaces(line)
 	if indent < line.len && line[indent] == `\t` {
 		return error('yaml: tabs are not supported for indentation on line ${index + 1}')
 	}
