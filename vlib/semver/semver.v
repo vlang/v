@@ -56,7 +56,7 @@ pub fn build(major int, minor int, patch int) Version {
 	return Version{major, minor, patch, '', ''}
 }
 
-// increment returns a `Version` structure with incremented values.
+// increment increases the selected component and clears prerelease and build metadata.
 pub fn (ver Version) increment(typ Increment) Version {
 	return increment_version(ver, typ)
 }
