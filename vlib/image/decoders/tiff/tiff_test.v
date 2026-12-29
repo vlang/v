@@ -345,6 +345,53 @@ fn test_dimensions_do_not_overflow_decode_buffers() ! {
 	assert false, 'oversized dimensions must return a decode error'
 }
 
+fn test_packbits_row_padding() ! {
+	// Each one-pixel row needs a full byte, even for a single bit per sample.
+	for bits in [1, 2, 4] {
+		for planar in [planar_chunky, planar_separate] {
+			mut data := [u8(0x49), 0x49]
+			data << le16(42)
+			data << le32(8 + 64)
+			for _ in 0 .. 16 {
+				data << [u8(0), 0xff, 0, 0]
+			}
+			data << build_ifd([
+				entry_short(tag_image_width, 1),
+				entry_short(tag_image_length, 32),
+				entry_short(tag_bits_per_sample, bits),
+				entry_short(tag_compression, compression_packbits),
+				entry_short(tag_photometric, photometric_black_is_zero),
+				entry_short(tag_strip_offsets, 8),
+				entry_short(tag_rows_per_strip, 32),
+				entry_short(tag_strip_byte_counts, 64),
+				entry_short(tag_planar_config, planar),
+			], 0)
+			img := decode(data)!
+			assert img.rgba == [u8(255), 255, 255, 255, 0, 0, 0, 255].repeat(16)
+		}
+	}
+}
+
+fn test_lzw_tile_row_padding() ! {
+	mut data := [u8(0x49), 0x49]
+	data << le16(42)
+	data << le32(14)
+	// LZW codes: clear, 0x80, 0x00, end. Pad the IFD to a word boundary.
+	data << [u8(0x80), 0x20, 0x00, 0x10, 0x10, 0]
+	data << build_ifd([
+		entry_short(tag_image_width, 1),
+		entry_short(tag_image_length, 2),
+		entry_short(tag_bits_per_sample, 1),
+		entry_short(tag_compression, compression_lzw),
+		entry_short(tag_photometric, photometric_black_is_zero),
+		entry_short(tag_tile_width, 1),
+		entry_short(tag_tile_length, 2),
+		entry_short(tag_tile_offsets, 8),
+		entry_short(tag_tile_byte_counts, 5),
+	], 0)
+	assert decode(data)!.rgba == [u8(255), 255, 255, 255, 0, 0, 0, 255]
+}
+
 fn test_horizontal_predictor_lzw_rgb() ! {
 	// Nine-bit LZW codes: clear, two rows of RGB differences, end.
 	// The first row is c8 64 32 9c ce e7 00 00 00, the second starts 0a 14 1e 01 02 03.
@@ -389,7 +436,7 @@ fn test_horizontal_predictor_separate_tiles() ! {
 		IfdEntry{ tag: tag_tile_byte_counts, values: [4, 4, 4] },
 		IfdEntry{ tag: tag_predictor, values: [2] },
 	]
-	d.init_arena(2, 1, 3, 16, 6)!
+	d.init_arena(2, 1, 3, 16, 2, 1)!
 	planes := d.decode_tiles(page, 2, 1, 3, 16, planar_separate, compression_none)!
 	assert planes == [65535, 1, 256, 257, 1, 0]
 }

@@ -604,3 +604,13 @@ fn test_short_response_versions_do_not_change_request_parsing() {
 		}
 	}
 }
+
+fn test_parse_response_with_lf_only_line_endings() {
+	resp := parse_response('HTTP/1.1 200 OK\nA: b\n\nhi')!
+	assert resp.status_code == 200
+	assert resp.status_msg == 'OK'
+	assert resp.header.get_custom('A') or { '' } == 'b'
+	assert resp.body == 'hi'
+	// CRLF responses must not retain a trailing CR in the reason phrase.
+	assert parse_response('HTTP/1.1 200 OK\r\nA: b\r\n\r\nhi')!.status_msg == 'OK'
+}
