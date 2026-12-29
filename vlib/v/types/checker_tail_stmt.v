@@ -4675,6 +4675,54 @@ fn (mut tc TypeChecker) nocopy_fresh_initializer(id flat.NodeId) bool {
 	return tc.a.node(tc.unwrap_paren_expr_id(tc.a.child(ret, 0))).kind == .struct_init
 }
 
+// check_channel_init_fields validates a `chan T{cap: ...}` initializer. Only
+// `cap` is accepted, and its value must be a non-negative integer.
+fn (mut tc TypeChecker) check_channel_init_fields(node flat.Node) {
+	for field_id in tc.a.children_of(&node) {
+		field := tc.a.node(field_id)
+		if field.kind != .field_init {
+			continue
+		}
+		if field.value != 'cap' {
+			tc.record_value_error(.unknown_field, 'wrong field `${field.value}`, expecting `cap`', field_id)
+			continue
+		}
+		if field.children_count == 0 {
+			tc.check_node(field_id)
+			continue
+		}
+		value_id := tc.a.child(field, 0)
+		tc.check_node_with_expected_context(value_id, builtin_int_type)
+		value := tc.resolve_expr(value_id, builtin_int_type)
+		typ := unalias_type(tc.mut_param_expr_base(value_id, value) or { value })
+		if !typ.is_integer() {
+			if typ !is Unknown && !tc.type_contains_open_generic_placeholder(typ) {
+				tc.record_error(.assignment_mismatch, 'channel cap must be an integer', value_id)
+			}
+			continue
+		}
+		if type_is_unsigned_integer(typ) || tc.cast_null_expr_has_runtime_ident(value_id) {
+			continue
+		}
+		cap_value := tc.const_int_expr(value_id, tc.cur_module, []string{}) or { continue }
+		if cap_value >= 0 {
+			continue
+		}
+		// The signed evaluator preserves division but ignores integer cast widths.
+		// Require a lossless conversion before trusting a cast expression.
+		if !tc.attribute_schema_int_default_is_faithful(value_id, tc.cur_module, []) {
+			mut budget := ConstIntBudget{
+				left: const_int_max_work
+			}
+			checked := tc.const_int_sure(value_id, true, tc.cur_file, true, mut budget) or { continue }
+			if budget.found || checked.value >= 0 {
+				continue
+			}
+		}
+		tc.record_error(.assignment_mismatch, 'channel cap can not be negative', value_id)
+	}
+}
+
 // check_struct_init validates check struct init state for types.
 fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 	if flat.source_type_syntax(node.source_value_id()).named_variant() && !tc.check_named_variant_init(id, node) {
@@ -4697,6 +4745,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		if flat.source_type_syntax(elem_id).named_type() && !tc.type_name_known(elem_id) {
 			tc.record_unknown_decl_type_id(elem_id, id)
 		}
+		tc.check_channel_init_fields(node)
 		tc.remember_expr_type(id, tc.parse_type(node.source_value_id()))
 		return
 	}
