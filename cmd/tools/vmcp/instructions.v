@@ -41,6 +41,11 @@ pub fn instructions(ws &Workspace) string {
 		'- A language rule: the `v-lang` skill covers the parts agents get wrong,\n' +
 		'  most of all compile-time code and the difference between `?T` and `!T`.\n' +
 		'- What the code looked like: `v_ast`, in the same JSON shape as `v ast -p`.\n' +
+		'- The C-ABI layout of a struct on a target: `v_abi_layout` and `v_abi_diff`.\n' +
+		'  They are static source-level models, not cross-compiled binary checks.\n' +
+		'- A read-only audit checklist: `prompts/list` then `prompts/get` for\n' +
+		'  `audit_noalloc_safety`, `verify_c_abi_layout` or\n' +
+		'  `check_freestanding_compat` (optional `path` argument).\n' +
 		'\n' +
 		'## Changing code\n' +
 		'\n' +

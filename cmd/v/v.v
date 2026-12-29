@@ -27,6 +27,7 @@ const external_commands = [
 	'build-tools',
 	'build-vbinaries',
 	'bump',
+	'cert',
 	'check-md',
 	'clean',
 	'complete',
@@ -695,8 +696,8 @@ fn export_vtest_build_environment(vroot string, prefix_args []string) {
 fn external_tool_runtime_args(command string, prefix_args []string, command_args []string) []string {
 	// These tools consume the same argv as their standalone executable. The launcher owns
 	// the subcommand name, so remove it here without guessing from user arguments.
-	if command in ['cover', 'diff', 'download', 'gret', 'profile', 'repeat', 'retry', 'time', 'timeout',
-		'verify', 'wasm'] {
+	if command in ['cert', 'cover', 'diff', 'download', 'gret', 'profile', 'repeat', 'retry', 'time',
+		'timeout', 'verify', 'wasm'] {
 		return command_args[1..].clone()
 	}
 	mut tool_args := []string{}
