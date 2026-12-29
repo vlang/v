@@ -6848,7 +6848,8 @@ fn (tc &TypeChecker) expr_is_synthetic_embed_file_value(id flat.NodeId) bool {
 }
 
 fn (mut tc TypeChecker) check_unsigned_literal_range(id flat.NodeId, target Type) {
-	if !tc.should_diagnose(id) {
+	clean := unalias_type(target)
+	if clean !is Primitive || is_custom_integer(clean) || !tc.should_diagnose(id) {
 		return
 	}
 	bounds := integer_type_range(target) or { return }
