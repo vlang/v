@@ -5,6 +5,9 @@ until the matching end tag. These end tags and those of `script` and `style` can
 whitespace before `>`.
 CDATA sections contribute their contents as text, including embedded markup.
 
+Void elements such as `img` and `br` serialize without a closing tag.
+Text after a void element is a sibling. A `br` contributes a newline to `text()`.
+
 ## Usage
 
 ```v

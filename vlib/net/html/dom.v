@@ -166,7 +166,7 @@ fn tag_open_size(tag &Tag) i64 {
 			size += i64(value.len) + 3
 		}
 	}
-	if tag.closed && tag.close_type == .in_name {
+	if tag.closed && tag.close_type == .in_name && !is_void_element(tag.name) {
 		size += 2
 	} else {
 		size++
