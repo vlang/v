@@ -11949,7 +11949,9 @@ fn (mut t Transformer) mark_implicit_reference_argument_escapes(call_id NodeId, 
 		// unless that signature resolves to a non-retaining parameter.
 		if arg.is_mut && (param_type is types.Unknown || escape_type_is_interface(param_type)) {
 			if t.fixed_array_call_param_borrows(call_name, call, param_idx) { continue }
-			if param_type is types.Unknown {
+			// A callback can retain a slice of inline storage through a captured
+			// object or global, even when its return value is a scalar.
+			if param_type is types.Unknown && !t.escape_arg_value_contains_fixed_array(arg_id) {
 				if fn_params := t.callee_fn_value_param_types(call) {
 					if param_idx >= 0 && param_idx < fn_params.len {
 						resolved_param := fn_params[param_idx]
@@ -12271,18 +12273,6 @@ fn (mut t Transformer) mark_fixed_array_reference_argument_escapes(call_id NodeI
 		param_idx := t.call_argument_param_index(call, child_idx, offset, params.len, is_variadic)
 		param_type := call_argument_param_type(params, param_idx, variadic_idx) or { continue }
 		if t.fixed_array_call_param_borrows(call_name, call, param_idx) { continue }
-		// A unary mut callback taking a concrete struct borrows its argument.
-		// Keep the owner alive if a view could be returned or passed out through
-		// another parameter.
-		if call.children_count == 2 && t.a.child_node(call, child_idx).is_mut {
-			if callback := t.local_fn_value_callee_type(call) {
-				if callback.params.len == 1 && callback.params[0].is_mut
-					&& escape_type_is_scalar_value(callback.return_type)
-					&& param_type is types.Pointer && escape_type_is_struct_value(param_type.base_type) {
-					continue
-				}
-			}
-		}
 		t.mark_fixed_array_reference_argument_escape(t.child(call, child_idx), param_type, amp_ptrs, amp_sources, ptr_aliases, local_stack_names)
 	}
 }
