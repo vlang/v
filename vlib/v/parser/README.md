@@ -9,7 +9,7 @@ declaration. Methods, C declarations, and qualified functions in other modules c
 Multiple assignment rejects extra values on the right of `:=` or `=`.
 A single function call may return values for several variables.
 
-V parameters cannot be named `struct`, including in grouped parameter lists.
+In V function definitions, `struct` cannot name a parameter, even in a grouped list.
 
 Separate each map key from its value with `:`. A map spread such as `...other` needs no colon.
 
