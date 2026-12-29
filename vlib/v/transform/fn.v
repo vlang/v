@@ -8807,7 +8807,8 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 			flat.source_type_i32, flat.source_type_i64, flat.source_type_isize, flat.source_type_rune,
 			flat.source_type_u8, flat.source_type_u16, flat.source_type_u32, flat.source_type_u64,
 			flat.source_type_uint, transform_source_type_i128, transform_source_type_u128]
-		if is_integer || (is_float && (plus_format.width > 0 || plus_format.core.starts_with('.'))) {
+		if is_integer || (is_float && (plus_format.width > 0 || plus_format.core.starts_with('.')
+			|| plus_format.core in ['e', 'E'])) {
 			// A rune's ordinary str() returns a character; numeric flags need its code point.
 			converted := if clean_typ_id == flat.source_type_rune {
 				t.wrap_formatted_string_conversion(t.cast_to(flat.source_type_i64, expr), flat.source_type_i64,
@@ -9273,7 +9274,7 @@ fn string_repeat_format(format string) ?(int, bool) {
 }
 
 fn decimal_format(format string) ?DecimalFormat {
-	if format.len < 2 { return none }
+	if format.len == 0 { return none }
 	mut i := 0
 	mut left := false
 	if i < format.len && format[i] == `-` {
@@ -9289,6 +9290,15 @@ fn decimal_format(format string) ?DecimalFormat {
 	for i < format.len && format[i] >= `0` && format[i] <= `9` {
 		width = width * 10 + int(format[i] - `0`)
 		i++
+	}
+	if i + 1 == format.len && format[i] in [`e`, `E`] {
+		return DecimalFormat{
+			width:     width
+			precision: 6
+			zero:      zero
+			left:      left
+			suffix:    format[i]
+		}
 	}
 	if i >= format.len || format[i] != `.` { return none }
 	i++
