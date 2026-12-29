@@ -402,7 +402,13 @@ fn parse_status_line(line string) !(string, int, string) {
 	if data.len < 2 {
 		return error('expected at least 2 tokens, but found: ${data.len}')
 	}
-	version := data[0].substr(5, data[0].len)
+	// curl prints HTTP/2 and HTTP/3 without a minor version.
+	raw_version := data[0].substr(5, data[0].len)
+	version := match raw_version {
+		'2' { '2.0' }
+		'3' { '3.0' }
+		else { raw_version }
+	}
 	// validate version is 1*DIGIT "." 1*DIGIT
 	digits := version.split_nth('.', 3)
 	if digits.len != 2 {
