@@ -9602,7 +9602,8 @@ fn (mut t Transformer) make_string_free_stmt(value NodeId) NodeId {
 
 // lower_array_str expands `${arr}` for a `[]T` into a runtime loop that formats each element
 // via wrap_string_conversion, so nested arrays, structs with `str`, enums, etc. all recurse
-// correctly. Produces `[e0, e1, ...]`; string elements are wrapped in single quotes to match V.
+// correctly. Recursive sum elements are checked by address so only active cycles print
+// `<circular>`. String elements are wrapped in single quotes to match V.
 fn (mut t Transformer) lower_array_str(arr_expr NodeId, base_type_id u32) NodeId {
 	return t.lower_array_str_impl(arr_expr, base_type_id, false)
 }
@@ -9687,9 +9688,13 @@ fn (mut t Transformer) lower_array_str_impl(arr_expr NodeId, base_type_id u32, f
 	post := t.make_increment(idx_name)
 	elem_name := t.new_temp('arr_str_it')
 	elem_expr := t.array_get_value(base, t.make_ident(idx_name), elem_type)
-	elem_decl := t.make_decl_assign_typed(elem_name, elem_expr, elem_type)
+	direct_cycle := t.array_elem_str_is_direct_circular(elem_type)
+	guard_sum := direct_cycle && !fixed_pointer_style && !is_pointer_type(elem_type)
+		&& t.is_sum_type_name(elem_type)
 	mut loop_body := []NodeId{}
-	loop_body << elem_decl
+	if !guard_sum {
+		loop_body << t.make_decl_assign_typed(elem_name, elem_expr, elem_type)
+	}
 	// `if idx > 0 { result = result + ', ' }`. The checker has no scope slot for
 	// this generated branch, so it must not consume the next source block's cleanup.
 	sep_cond := t.make_infix(.gt, t.make_ident(idx_name), t.make_int_literal(0))
@@ -9699,7 +9704,12 @@ fn (mut t Transformer) lower_array_str_impl(arr_expr NodeId, base_type_id u32, f
 	]), t.make_empty())
 	// element text (recurses; may push its own statements for nested arrays/optionals)
 	t.set_var_type(elem_name, elem_type)
-	elem_str := if t.array_elem_str_is_direct_circular(elem_type) {
+	elem_str := if guard_sum {
+		// The element may hold another variant of the same sum. Guard its
+		// address in array storage, since a loop local is reused for siblings.
+		address := t.make_address(elem_expr, pointer_to(elem_type))
+		t.lower_ref_str_guarded(address, elem_type, false, '', 'nil')
+	} else if direct_cycle {
 		t.make_string_literal('<circular>')
 	} else if fixed_pointer_style && is_pointer_type(t.normalize_type_alias(elem_type)) {
 		pointer_type := t.normalize_type_alias(elem_type)
