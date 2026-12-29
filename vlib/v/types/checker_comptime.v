@@ -6888,8 +6888,13 @@ fn (tc &TypeChecker) integer_literal_source(id flat.NodeId) ?string {
 		return if text.len > 0 && !text.starts_with('bitsof') { text } else { node.value }
 	}
 	if node.kind == .prefix && node.op in [.plus, .minus] && node.children_count == 1 {
-		if tc.a.nodes[int(tc.a.child(&node, 0))].kind == .int_literal {
-			return tc.source_text_for_node(id)
+		mut child := tc.a.child(&node, 0)
+		for tc.a.node(child).kind == .paren && tc.a.node(child).children_count == 1 {
+			child = tc.a.child(tc.a.node(child), 0)
+		}
+		if tc.a.node(child).kind == .int_literal {
+			magnitude := tc.integer_literal_source(child)?
+			return if node.op == .minus { '-' + magnitude } else { '+' + magnitude }
 		}
 	}
 	if node.kind in [.expr_stmt, .paren] && node.children_count == 1 {
@@ -20963,6 +20968,16 @@ fn (mut tc TypeChecker) record_compound_assignment_operand_errors(op flat.Op, lh
 			.right_shift_assign, .right_shift_unsigned_assign]
 			&& translated_integer_type(lhs_type) && translated_integer_type(rhs_type) {
 			return
+		}
+	}
+	// an integer literal used in a compound assignment must fit the left type,
+	// like `T(lit)` does
+	lhs_for_literal := unalias_type(lhs_type)
+	if op in [.plus_assign, .minus_assign, .mul_assign, .div_assign, .mod_assign, .amp_assign,
+		.pipe_assign, .xor_assign] && lhs_for_literal is Primitive && lhs_for_literal.props.has(.integer) {
+		rhs_literal_node := tc.a.node(rhs_id)
+		if rhs_literal_node.kind in [.int_literal, .prefix, .paren] {
+			tc.check_integer_literal_cast_overflow(rhs_id, *rhs_literal_node, rhs_id, lhs_type)
 		}
 	}
 	if op == .minus_assign && (array_type_from_receiver(lhs_type) != none

@@ -1685,6 +1685,9 @@ and the corresponding remainder is `0`. Integer division and remainder by zero p
 These rules also apply to `/=` and `%=`.
 String interpolation preserves that integer width before formatting a wrapped result.
 
+An integer literal used with an arithmetic or bitwise compound assignment must fit the target
+type. For example, the compiler rejects `n += 256` when `n` is a `u8`.
+
 Known excessive literal counts for `<<` and `>>` are rejected at compile time. For a direct
 integer-literal left operand, these operators reject literal counts of 64 or more. Use a wider left
 operand, such as `u128(1) << 100`, when a 128-bit shift is intended. These compile-time checks are
