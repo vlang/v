@@ -14701,7 +14701,7 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 		if node.op in [.left_shift, .right_shift, .right_shift_unsigned]
 			&& b.is_int_type(b.value_type(lhs)) && b.is_int_type(b.value_type(rhs)) {
 			// The left operand determines the shift width. The checker also gives
-			// `>>>` its unsigned type and keeps untyped literals at 32 bits.
+			// `>>>` its unsigned result type at that width.
 			lhs_name := b.checked_expr_type_name(lhs_id)
 			shift_op := if node.op == .left_shift {
 				OpCode.shl

@@ -14756,7 +14756,7 @@ comparisons between generic operands specialized to `bool` or its aliases.
 
 <<   left shift             integer << unsigned integer
 >>   right shift            integer >> unsigned integer
->>>  unsigned right shift   integer >> unsigned integer
+>>>  unsigned right shift   integer >>> unsigned integer
 
 
 Precedence    Operator
@@ -14774,6 +14774,10 @@ Assignment Operators
 >>=  <<=  >>>=
 &&= ||=
 ```
+
+The unsigned right shift (`>>>`) fills with zeros and uses the width of its left operand.
+An untyped integer literal has the width of `int`, so `-1 >>> 60` is `15` on a 64-bit target
+and `0` on a 32-bit target. Use `i64(-1) >>> 60` for the same result on both targets.
 
 Note: in V, `assert -10 % 7 == -3` passes. In programming, the sign of the remainder
 depends upon the signs of divisor and dividend.

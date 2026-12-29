@@ -21349,11 +21349,6 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if tc.node_is_in_translated_file(id) {
 					return unsigned_shift_result_type(tc.translated_promoted_shift_type(lt))
 				}
-				// Untyped integer literals retain the language's 32-bit default. An
-				// explicit `int(...)` uses the target-width `int` instead.
-				if tc.integer_literal_source(lhs_id) != none {
-					return builtin_u32_type
-				}
 				return unsigned_shift_result_type(lt)
 			}
 			if node.op in [.left_shift, .right_shift] {

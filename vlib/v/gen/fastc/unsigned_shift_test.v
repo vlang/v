@@ -29,3 +29,18 @@ fn main() {
 	assert c_source.contains('__vf_shift_count >= 64 ? (u64)0'), c_source
 	assert c_source.contains('__vf_shift_count >= 32 ? (u32)0'), c_source
 }
+
+fn test_unsigned_right_shift_literal_uses_int_width() {
+	mut prefs := pref.new_preferences()
+	prefs.building_v = true
+	c_source := generate('module main
+fn shift(count int) u64 {
+	return -1 >>> count
+}
+fn main() {
+	println(shift(60))
+}
+', 'literal_unsigned_shift.v', prefs) or { panic(err) }
+	bits := prefs.target.pointer_bits
+	assert c_source.contains('__vf_shift_count >= ${bits} ? (u${bits})0'), c_source
+}
