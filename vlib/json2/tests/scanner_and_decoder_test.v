@@ -1041,6 +1041,14 @@ fn test_utf8_strings_are_not_modified() {
 	assert json.decode[string]('"Schilddrüsenerkrankungen"')! == 'Schilddrüsenerkrankungen'
 }
 
+fn test_complete_unicode_escape_missing_closing_quote() {
+	json.decode[string](r'"\u1234') or {
+		assert err.msg().contains('EOF: string not closed')
+		return
+	}
+	assert false
+}
+
 fn test_json_string_invalid_escapes() {
 	mut has_error := false
 

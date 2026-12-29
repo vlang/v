@@ -103,27 +103,17 @@ fn (mut checker Decoder) check_string() ! {
 			match escaped_char {
 				`/`, `b`, `f`, `n`, `r`, `t`, `"`, `\\` {}
 				`u` {
-					// check if the JSON string is a valid unicode escape sequence
-					escaped_char_last_index := checker.checker_idx + 4
-
-					// Four hex digits must leave room for the closing quote.
-					if escaped_char_last_index < checker.json.len - 1 {
-						// 2 bytes for the unicode escape sequence `\u`
-						checker.increment('invalid escape sequence')!
-
-						for checker.checker_idx <= escaped_char_last_index {
-							match checker.json[checker.checker_idx] {
-								`0`...`9`, `a`...`f`, `A`...`F` {
-									checker.increment('invalid unicode escape sequence')!
-								}
-								else {
-									return checker.checker_error('invalid unicode escape sequence')
-								}
-							}
+					start := checker.checker_idx
+					end := int_min(start + 5, checker.json.len)
+					if end < start + 5 || checker.json[end - 1] == `"` {
+						stop := if checker.json[end - 1] == `"` { end - 1 } else { end }
+						return checker.checker_error('short unicode escape sequence ${checker.json[start - 1..stop]}')
+					}
+					for _ in 0 .. 4 {
+						checker.increment('invalid unicode escape sequence')!
+						if !checker.json[checker.checker_idx].is_hex_digit() {
+							return checker.checker_error('invalid unicode escape sequence')
 						}
-						continue
-					} else {
-						return checker.checker_error('short unicode escape sequence ${checker.json[checker.checker_idx - 1..checker.json.len - 1]}')
 					}
 				}
 				else {
