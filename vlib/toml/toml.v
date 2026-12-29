@@ -785,13 +785,13 @@ fn parse_key_parts(key string) ![]KeyPart {
 	return out
 }
 
-// parse_array_key separates a name from its consecutive decimal indices.
-fn parse_array_key(key KeyPart) ?(string, []int) {
+// parse_array_key returns the name length and any consecutive decimal indices.
+fn parse_array_key(key KeyPart) ?(int, []int) {
 	if key.quoted {
-		return key.name, []int{}
+		return key.name.len, []int{}
 	}
 	name := key.name
-	start := name.index('[') or { return name, []int{} }
+	start := name.index('[') or { return name.len, []int{} }
 	mut indices := []int{}
 	mut pos := start
 	for pos < name.len {
@@ -815,7 +815,7 @@ fn parse_array_key(key KeyPart) ?(string, []int) {
 		indices << index
 		pos++
 	}
-	return name[..start], indices
+	return start, indices
 }
 
 // decode decodes a TOML `string` into the target struct type `T`.
@@ -867,11 +867,11 @@ fn (d &Doc) value_(value ast.Value, key []KeyPart) Any {
 	if key.len == 0 {
 		return null
 	}
-	k, indices := parse_array_key(key[0]) or { return null }
+	name_len, indices := parse_array_key(key[0]) or { return null }
 	mut ast_value := value
-	if k != '' {
+	if name_len > 0 {
 		if value is map[string]ast.Value {
-			ast_value = value[k] or { return null }
+			ast_value = value[key[0].name[..name_len]] or { return null }
 		} else {
 			return null
 		}
