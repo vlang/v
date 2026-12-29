@@ -537,13 +537,12 @@ pub fn exercise() {
 	write_generics_project_file(root, 'main.v', "module main
 
 import arrays { sum }
-import os
 import selector_infer
 import explicit_args
 import array_for_in
 
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 		'selector_method_arg_infer' {
 			selector_infer.exercise()
 			return
