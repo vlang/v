@@ -63,13 +63,45 @@ fn test_arm64_object_resolves_c_header_constants() ! {
 	}
 }
 
+const arm64_constants_program = '#define POINTER_SENTINEL ((void*)-42)
+#define FLOAT_CONSTANT 3.125
+#define UNSIGNED_CONSTANT 18446744073709551615ULL
+
+fn unused() { println(int(C.UNUSED_MACRO)) }
+fn C.getpid() int
+
+fn check_platform_constants() {
+	println([int(C.F_SETFD), int(C.FD_CLOEXEC), int(C.SIGKILL), int(C.SIGTERM), int(C.SIGSTOP), int(C.BRKINT)])
+	assert C.getpid() > 0
+}
+
+fn check_pointer_constants() {
+	assert voidptr(C.SIG_ERR) == voidptr(-1)
+	assert voidptr(C.SIG_DFL) == voidptr(0)
+	assert voidptr(C.SIG_IGN) == voidptr(1)
+	assert voidptr(C.POINTER_SENTINEL) == voidptr(-42)
+	assert f64(C.FLOAT_CONSTANT) == 3.125
+	assert u64(C.UNSIGNED_CONSTANT) == u64(18446744073709551615)
+	println("pointer and arithmetic constants")
+}
+
+fn main() {
+	match arguments()[1] {
+		"platform" { check_platform_constants() }
+		"pointers" { check_pointer_constants() }
+		else { panic("unknown case") }
+	}
+}
+'
+
+fn run_arm64_constant_case(name string) string {
+	return run_arm64_fixture('constants', 'main.c.v', arm64_constants_program, ['-b', 'arm64'], [name])
+}
+
 fn test_arm64_reports_unresolved_c_constants() {
 	$if macos && arm64 {
-		root := os.join_path(os.vtmp_dir(), 'arm64_c_constants_${os.getpid()}')
+		root := os.join_path(arm64_fixture_root, 'unresolved_constants')
 		os.mkdir_all(root)!
-		defer {
-			os.rmdir_all(root) or {}
-		}
 		source := os.join_path(root, 'main.c.v')
 		output := os.join_path(root, 'main')
 		// Keep direct uses and const initializers separate so each must report both names.
@@ -93,18 +125,8 @@ fn main() {
 			}
 			assert !os.exists(output)
 		}
-		os.write_file(source, 'fn unused() { println(int(C.UNUSED_MACRO)) }
-fn C.getpid() int
-fn main() {
-    println([int(C.F_SETFD), int(C.FD_CLOEXEC), int(C.SIGKILL), int(C.SIGTERM), int(C.SIGSTOP), int(C.BRKINT)])
-    assert C.getpid() > 0
-}
-')!
-		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, source])
-		assert compiled.exit_code == 0, compiled.output
-		run := cmdexec.run(output, []string{})
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '[2, 1, 9, 15, 17, 2]', run.output
+		actual := run_arm64_constant_case('platform')
+		assert actual == '[2, 1, 9, 15, 17, 2]', actual
 	}
 }
 
@@ -146,29 +168,12 @@ fn main() {
 
 fn test_arm64_c_pointer_sentinels_and_arithmetic_constants() {
 	$if macos && arm64 {
-		root := os.join_path(os.vtmp_dir(), 'arm64_pointer_constants_${os.getpid()}')
+		actual := run_arm64_constant_case('pointers')
+		assert actual == 'pointer and arithmetic constants', actual
+
+		root := os.join_path(arm64_fixture_root, 'relocated_pointers')
 		os.mkdir_all(root)!
-		defer { os.rmdir_all(root) or {} }
 		source := os.join_path(root, 'main.c.v')
-		output := os.join_path(root, 'main')
-		os.write_file(source, '#define POINTER_SENTINEL ((void*)-42)
-#define FLOAT_CONSTANT 3.125
-#define UNSIGNED_CONSTANT 18446744073709551615ULL
-fn main() {
-	assert voidptr(C.SIG_ERR) == voidptr(-1)
-	assert voidptr(C.SIG_DFL) == voidptr(0)
-	assert voidptr(C.SIG_IGN) == voidptr(1)
-	assert voidptr(C.POINTER_SENTINEL) == voidptr(-42)
-	assert f64(C.FLOAT_CONSTANT) == 3.125
-	assert u64(C.UNSIGNED_CONSTANT) == u64(18446744073709551615)
-	println("pointer and arithmetic constants")
-}
-')!
-		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-o', output, source])
-		assert compiled.exit_code == 0, compiled.output
-		run := cmdexec.run(output, []string{})
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'pointer and arithmetic constants', run.output
 		os.write_file(source, '#define FUNCTION_POINTER (&puts)
 #define STRING_POINTER "text"
 fn main() {
@@ -755,21 +760,25 @@ fn main() {
 }
 "
 
-const arm64_threads_root = os.join_path(os.vtmp_dir(), 'arm64_threads_${tempname.unique_token()}')
+const arm64_fixture_root = os.join_path(os.vtmp_dir(), 'arm64_fixtures_${tempname.unique_token()}')
 const arm64_threads_flags = ['-b', 'arm64', '-w', '-nocache']
 
 fn testsuite_end() {
-	os.rmdir_all(arm64_threads_root) or {}
+	os.rmdir_all(arm64_fixture_root) or {}
+}
+
+fn run_arm64_threads(group string, source string, flags []string, args ...string) string {
+	return run_arm64_fixture(group, 'main.v', source, flags, args)
 }
 
 // Each group has one source and flag set. Run its cases in separate processes
 // so their threads and alarms cannot interfere.
-fn run_arm64_threads(group string, source string, flags []string, args ...string) string {
-	root := os.join_path(arm64_threads_root, group)
+fn run_arm64_fixture(group string, filename string, source string, flags []string, args []string) string {
+	root := os.join_path(arm64_fixture_root, group)
 	output := os.join_path(root, 'main')
 	if !os.is_file(output) {
 		os.mkdir_all(root) or { panic(err) }
-		path := os.join_path(root, 'main.v')
+		path := os.join_path(root, filename)
 		os.write_file(path, source) or { panic(err) }
 		compiled := cmdexec.run(@VEXE, [...flags, '-o', output, path])
 		assert compiled.exit_code == 0, compiled.output
