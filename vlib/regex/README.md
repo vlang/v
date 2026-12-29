@@ -102,7 +102,8 @@ It is possible to mix all the properties of the char class together.
 > - `\d` numeric chars,
 > - `\a` lower case chars.
 
-A minus immediately after a completed range is also literal. For example,
+A minus immediately after a shorthand class or a completed range is also literal.
+For example, `[\d-z]` matches a digit, a minus, or `z`.
 `[a-z-0-9]` matches lowercase letters, digits, and a minus; the `a-z` range remains intact.
 
 ### Meta-chars
