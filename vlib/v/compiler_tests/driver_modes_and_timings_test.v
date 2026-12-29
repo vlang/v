@@ -268,7 +268,8 @@ pub fn value() int {
 	return 82
 }
 ')!
-	path_source := os.join_path(root, 'path_order.v')
+	// Omit -o to also check the default executable name for a .c.v source.
+	path_source := os.join_path(root, 'path_order.c.v')
 	os.write_file(path_source, 'module main
 
 import chosen
@@ -277,7 +278,7 @@ fn main() {
 	println(chosen.value())
 }
 ')!
-	path_output := os.join_path(root, 'path_order')
+	path_output := os.join_path(root, $if windows { 'path_order.exe' } $else { 'path_order' })
 	printfn_source := os.join_path(root, 'printfn.v')
 	os.write_file(printfn_source, 'module main
 
@@ -301,7 +302,7 @@ fn main() {
 	printfn_job := spawn run_driver_review_process(v_bin, ['-silent', '-nocache', '-printfn',
 		'main__selected,main__main', '-o', printfn_output, printfn_source], driver_review_environment())
 	path_compile := run_driver_review_process(v_bin, ['-nocache', '-path',
-		'${second_root}|${first_root}|@vlib', '-o', path_output, path_source],
+		'${second_root}|${first_root}|@vlib', path_source],
 		driver_review_environment())
 	cross_c_compile := cross_c_job.wait()
 	printfn_compile := printfn_job.wait()
@@ -319,9 +320,11 @@ fn main() {
 	assert cross_c_text.contains(cross_entry_point), cross_entry_point
 
 	assert path_compile.exit_code == 0, path_compile.output
+	assert os.is_file(path_output)
 	path_run := cmdexec.run(path_output, [])
 	assert path_run.exit_code == 0, path_run.output
 	assert path_run.output == '82\n', path_run.output
+	assert !os.exists(os.join_path(root, 'path_order.c'))
 
 	assert printfn_compile.exit_code == 0, printfn_compile.output
 	// main calls both helpers, so check for their definitions.
@@ -342,14 +345,6 @@ fn main() {
 	js_source := os.join_path(root, 'alias.v')
 	os.write_file(js_source, "fn main() {\n\tprintln('js alias')\n}\n")!
 	js_output := os.join_path(root, 'alias.js')
-	multi_extension_source := os.join_path(root, 'multi_extension.c.v')
-	mut multi_extension_output := os.join_path(root, 'multi_extension')
-	// A default Windows build appends .exe; the multi-extension source
-	// still produces one binary, not a stray .c intermediate.
-	$if windows {
-		multi_extension_output += '.exe'
-	}
-	os.write_file(multi_extension_source, 'fn main() {}\n')!
 	bounds_source := os.join_path(root, 'forced_bounds.v')
 	bounds_output := os.join_path(root, 'forced_bounds')
 	os.write_file(bounds_source, '@[direct_array_access]
@@ -364,21 +359,12 @@ fn main() {
 
 	js_job := spawn run_driver_review_process(v_bin, ['-b', 'js_node', '-o', js_output, js_source],
 		driver_review_environment())
-	multi_extension_job := spawn run_driver_review_process(v_bin,
-		['-nocache', multi_extension_source], driver_review_environment())
 	bounds_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-force-bounds-checking',
 		'-o', bounds_output, bounds_source], driver_review_environment())
 	js_compile := js_job.wait()
-	multi_extension_compile := multi_extension_job.wait()
 
 	assert js_compile.exit_code == 0, js_compile.output
 	assert os.is_file(js_output)
-
-	assert multi_extension_compile.exit_code == 0, multi_extension_compile.output
-	assert os.is_file(multi_extension_output)
-	multi_extension_run := cmdexec.run(multi_extension_output, [])
-	assert multi_extension_run.exit_code == 0, multi_extension_run.output
-	assert !os.exists(os.join_path(root, 'multi_extension.c'))
 
 	assert bounds_compile.exit_code == 0, bounds_compile.output
 	bounds_run := cmdexec.run(bounds_output, [])
