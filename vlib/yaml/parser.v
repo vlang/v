@@ -1034,6 +1034,9 @@ fn parse_scalar(text string) !Any {
 			return Any(false)
 		}
 	}
+	if value.starts_with('_') || value.starts_with('-_') || value.starts_with('+_') {
+		return Any(value)
+	}
 	numeric := strip_underscores(value)
 	if is_integer(numeric) {
 		if numeric.starts_with('-') {
