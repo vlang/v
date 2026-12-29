@@ -47,3 +47,17 @@ fn test_live_exec_and_orm() {
 	conn.exec('DELETE FROM "v_oracle_users"', [])!
 	conn.drop(orm.new_table('v_oracle_users', [])) or {}
 }
+
+fn test_failed_connection_can_retry() ! {
+	mut conn := Connection{}
+	conn.connect(Config{ user: 'test', dsn: '//127.0.0.1:1/unavailable' }) or {
+		assert !conn.is_connected()
+		assert conn.env == voidptr(0) && conn.err == voidptr(0) && conn.srv == voidptr(0)
+		assert conn.svc == voidptr(0) && conn.usr == voidptr(0)
+		conn.connect(live_config())!
+		defer { conn.close() }
+		assert conn.is_connected()
+		return
+	}
+	assert false
+}
