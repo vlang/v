@@ -122,6 +122,10 @@ Identifiers are quoted with `"`. Types map to `NUMBER` for integers,
 named sequence (`<table>_<field>_SEQ`) used as the column default, and
 `last_id()` reads that sequence's `CURRVAL`. For `id int @[primary; serial; sql: 'user_id']`,
 the default applies to the `user_id` column and the sequence name still uses `id`.
+An ORM insert uses the serial field metadata to resolve that sequence even
+when a different connection created the table.
+Generated `INSERT`, `UPDATE` and `DELETE` statements omit the client terminator.
+Raw SQL supplied to `exec` is passed through unchanged.
 
 ## Limitations
 

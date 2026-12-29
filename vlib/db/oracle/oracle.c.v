@@ -73,7 +73,8 @@ mut:
 	sequences map[string]string
 	// last_insert_table is the table targeted by the most recent `insert`,
 	// used by `last_id` to pick the right sequence.
-	last_insert_table string
+	last_insert_table    string
+	last_insert_sequence string
 	// record_calls/calls are a test-only boundary: when enabled, `exec`
 	// records its arguments and returns an empty result instead of calling OCI.
 	record_calls bool
@@ -170,6 +171,7 @@ pub fn (mut conn Connection) close() {
 	conn.free_handles(true, true)
 	conn.is_open = false
 	conn.last_insert_table = ''
+	conn.last_insert_sequence = ''
 	conn.sequences.clear()
 }
 
@@ -420,7 +422,7 @@ pub fn (mut conn Connection) release_savepoint(name string) ! {
 // or 0 when that table had no serial field. The sequence is resolved per table
 // so inserting into one table never reads another table's sequence.
 pub fn (mut conn Connection) last_id() int {
-	sequence := conn.sequences[conn.last_insert_table]
+	sequence := conn.last_insert_sequence
 	if sequence == '' {
 		return 0
 	}

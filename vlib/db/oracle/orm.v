@@ -49,10 +49,20 @@ pub fn (mut db Connection) insert(table orm.Table, data orm.QueryData) ! {
 	for v in converted.data {
 		append_params(mut params, v)
 	}
-	db.exec(query, params)!
-	// Remember which table was inserted into so last_id() resolves that
-	// table's sequence rather than the last-created table's.
+	db.exec(query.trim_string_right(';'), params)!
 	db.last_insert_table = table.name
+	db.last_insert_sequence = db.sequences[table.name]
+	// A different connection may have created the table. The original insert
+	// still carries the serial field, before orm_stmt_gen omits its value.
+	if db.last_insert_sequence == '' {
+		for index in data.auto_fields {
+			column := data.fields[index] or { continue }
+			i := table.columns.index(column)
+			field := if i >= 0 && i < table.fields.len { table.fields[i] } else { column }
+			db.last_insert_sequence = serial_sequence_name(table.name, field)
+			break
+		}
+	}
 }
 
 // update is used internally by V's ORM for processing `UPDATE` queries.
@@ -66,7 +76,7 @@ pub fn (mut db Connection) update(table orm.Table, data orm.QueryData, where orm
 	for v in where_with_tenant.data {
 		append_params(mut params, v)
 	}
-	db.exec(query, params)!
+	db.exec(query.trim_string_right(';'), params)!
 }
 
 // delete is used internally by V's ORM for processing `DELETE` queries.
@@ -78,7 +88,7 @@ pub fn (mut db Connection) delete(table orm.Table, where orm.QueryData) ! {
 	for v in where_with_tenant.data {
 		append_params(mut params, v)
 	}
-	db.exec(query, params)!
+	db.exec(query.trim_string_right(';'), params)!
 }
 
 // create is used internally by V's ORM for table creation (DDL). Oracle has no
@@ -137,6 +147,10 @@ fn create_statements(table orm.Table, fields []orm.TableField, sequence string) 
 // other tables stay recorded so last_id() keeps resolving correctly.
 pub fn (mut db Connection) drop(table orm.Table) ! {
 	db.exec('DROP TABLE "${table.name}"', [])!
+	if table.name == db.last_insert_table {
+		db.last_insert_table = ''
+		db.last_insert_sequence = ''
+	}
 	sequence := db.sequences[table.name]
 	if sequence != '' {
 		_ = db.exec('DROP SEQUENCE "${sequence}"', []) or { Result{} }
