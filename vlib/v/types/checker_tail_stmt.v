@@ -4701,8 +4701,15 @@ fn (mut tc TypeChecker) check_channel_init_fields(node flat.Node) {
 			}
 			continue
 		}
-		if cap_value := tc.const_int_expr(value_id, tc.cur_module, []string{}) {
-			if cap_value < 0 {
+		if type_is_unsigned_integer(typ) {
+			continue
+		}
+		// Confirm the sign after integer casts and width-dependent bit operations.
+		cap_value := tc.const_int_expr(value_id, tc.cur_module, []string{}) or { continue }
+		if cap_value < 0 {
+			bits := const_integer_bit_width(typ) or { continue }
+			raw := tc.const_uint_expr(value_id, tc.cur_module, []string{}) or { continue }
+			if i64(sign_extend_uint(raw & const_uint_width_mask(bits), bits)) < 0 {
 				tc.record_error(.assignment_mismatch, 'channel cap can not be negative', value_id)
 			}
 		}
