@@ -252,6 +252,14 @@ fn (mut cr RandomAccessReader) fill_buffer(i i64) !i64 {
 	return i64(-1)
 }
 
+fn (mut cr RandomAccessReader) scan_buffer(i i64) !i64 {
+	n := cr.fill_buffer(i)!
+	if n <= 0 {
+		return error('CSV input ended before the configured end index')
+	}
+	return if n > cr.end_index - i { cr.end_index - i } else { n }
+}
+
 // copy_configuration copies the configuration from another csv RandomAccessReader
 // this function is a helper for using the RandomAccessReader in multi threaded applications
 // pay attention to the free process
@@ -289,7 +297,7 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 
 		// mut counter := i64(0)
 		for i < cr.end_index {
-			read_bytes_count := cr.fill_buffer(i)!
+			read_bytes_count := cr.scan_buffer(i)!
 
 			// DEBUG print
 			// perc := f32(counter) / f32(cr.end_index) * 100.0
@@ -600,7 +608,7 @@ pub fn (mut cr RandomAccessReader) rows_count() !i64 {
 	unsafe {
 		p := &u8(cr.mem_buf)
 		for i < cr.end_index {
-			read_bytes_count := cr.fill_buffer(i)!
+			read_bytes_count := cr.scan_buffer(i)!
 			// println("${i:-12d} of ${cr.f_len:-12d} readed: ${read_bytes_count}")
 			mut p1 := p
 			mut i1 := 0
@@ -634,6 +642,8 @@ pub fn (mut cr RandomAccessReader) rows_count() !i64 {
 	if cr.mem_buf_type == file_csv {
 		cr.f.seek(cr.start_index, .start)!
 	}
-	// println("rows_count Done!")
+	if !at_start && !comment && !quoted {
+		count++
+	}
 	return count
 }
