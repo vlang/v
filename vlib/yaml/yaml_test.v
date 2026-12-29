@@ -1234,3 +1234,10 @@ fn test_anchored_mapping_keys_and_duplicate_explicit_keys() ! {
 		assert err.msg().contains('duplicate mapping key')
 	}
 }
+
+fn test_sequence_mapping_uses_first_key_column() ! {
+	doc := parse_text('items:\n  -   name: x\n      port: 1\n  - name: y\n    port: 2\n')!
+	assert doc.value('items[0].name').string() == 'x'
+	assert doc.value('items[0].port').int() == 1
+	assert doc.value('items[1].port').int() == 2
+}

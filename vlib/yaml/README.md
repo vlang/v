@@ -11,6 +11,7 @@ Unquoted `.inf`, `-.inf` and `.nan` are floating-point values. JSON output uses 
 YAML spellings for nonfinite numbers.
 Block mappings support anchored scalar keys and explicit `? key` entries.
 A following `: value` line supplies the value. An omitted value becomes null.
+When a mapping starts after a sequence dash, align its other keys with the first key.
 Spaces establish indentation. A tab can separate those spaces from a scalar.
 
 Block scalars accept a single indentation digit from 1 to 9 and an optional chomping indicator.
