@@ -115,6 +115,8 @@ v git-fmt-hook install  # format on commit
 ```
 
 `v bump` preserves LF and CRLF line endings and does not add a missing final newline.
+It clears prerelease and build metadata when incrementing a version. For example,
+`v bump --minor` changes `1.2.3-beta+build` to `1.3.0`.
 
 `v check-md` is worth knowing about specifically: it compiles the V examples in a
 markdown file, which catches a snippet that stopped compiling long after anyone

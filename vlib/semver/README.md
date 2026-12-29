@@ -80,3 +80,6 @@ fn main() {
 	assert !semver.is_valid_range('not-a-version')
 }
 ```
+
+`Version.increment` clears the prerelease and build metadata when increasing the major,
+minor or patch number. For example, a minor increment of `1.2.3-beta+build` gives `1.3.0`.
