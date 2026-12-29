@@ -349,6 +349,14 @@ fn test_literal_block_preserves_spaces_after_indentation() ! {
 	assert doc.value('b').string() == 'ok'
 }
 
+fn test_folded_block_preserves_spaces_after_indentation() ! {
+	doc := parse_text('a: >\n  x\n     \n  y\nb: ok\n')!
+	assert doc.value('a').string() == 'x\n   \ny\n'
+	assert doc.value('b').string() == 'ok'
+	assert parse_text('a: >2-\n  x\n   \n')!.value('a').string() == 'x\n '
+	assert parse_text('a: >\n  x\n  \n  y\n')!.value('a').string() == 'x\ny\n'
+}
+
 fn test_literal_block_without_detected_indentation() ! {
 	doc := parse_text('a: |\n\nb: ok')!
 	assert doc.value('a').string() == ''
