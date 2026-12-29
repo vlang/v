@@ -404,13 +404,13 @@ fn main() {
 // An argument of the program that `v run` starts is not a compiler option.
 fn test_json_errors_after_a_run_input_belongs_to_the_program() {
 	dir := write_project('run', {
-		'main.v': 'module main\n\nimport os\n\nfn main() {\n\tunused := 1\n\tprintln(os.args[1..])\n}\n'
+		'main.v': 'module main\n\nfn main() {\n\tunused := 1\n\tprintln(arguments()[1..])\n}\n'
 	})
 	defer {
 		os.rmdir_all(dir) or {}
 	}
 	res := run_in(dir, ['-nocolor', 'run', 'main.v', '-json-errors'])
 	assert res.exit_code == 0, res.output
-	assert res.output.contains('main.v:6:2: warning: unused variable: `unused`'), res.output
+	assert res.output.contains('main.v:4:2: warning: unused variable: `unused`'), res.output
 	assert res.output.contains("['-json-errors']"), res.output
 }
