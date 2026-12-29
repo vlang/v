@@ -186,9 +186,14 @@ fn render_limit_offset(dialect SQLDialect, num bool, qm string, mut c RowRenderS
 		out += ' LIMIT ${render_bind(query.limit, num, qm, mut c)}'
 	}
 	if query.offset >= 0 {
-		if dialect == .mysql && query.limit < 0 {
-			// MySQL has no OFFSET without LIMIT; its manual uses the largest u64 for "no limit".
-			out += ' LIMIT 18446744073709551615'
+		if query.limit < 0 {
+			// MySQL and SQLite have no OFFSET without LIMIT; use each engine's
+			// documented "no limit" spelling.
+			if dialect == .mysql {
+				out += ' LIMIT 18446744073709551615'
+			} else if dialect == .sqlite {
+				out += ' LIMIT -1'
+			}
 		}
 		out += ' OFFSET ${render_bind(query.offset, num, qm, mut c)}'
 	}
