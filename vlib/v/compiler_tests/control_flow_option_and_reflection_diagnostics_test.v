@@ -276,7 +276,7 @@ fn test_a_match_returning_a_tuple_may_mix_a_call_with_a_listed_pair() {
 // passed `v -check` and then failed in the C compiler, where no `err` exists.
 const prelude = "module main
 
-import os
+// Both calls fail, but only the Result binds err in the handler.
 
 fn fails() !int {
 	return error('x')
@@ -310,17 +310,17 @@ const cases = [
 	Case{'after_or', '', 'x := fails() or { 0 }\n\tprintln(x)\n\tprintln(«err»)', false},
 	Case{'after_nested_or', '', 'x := fails() or {\n\t\ty := fails() or { 1 }\n\t\ty\n\t}\n\tprintln(x)\n\tprintln(«err»)', false},
 	Case{'guard_then', '', 'if x := fails() {\n\t\tprintln(«err»)\n\t\tprintln(x)\n\t}', false},
-	Case{'guard_else_if', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if os.args.len > 5 {\n\t\tprintln(«err»)\n\t}', false},
-	Case{'guard_else_after_else_if', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if os.args.len > 5 {\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
-	Case{'plain_if_else', '', 'if os.args.len > 0 {\n\t\tprintln(1)\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
-	Case{'match_branch', '', 'match os.args.len {\n\t\t0 { println(«err») }\n\t\telse {}\n\t}', false},
+	Case{'guard_else_if', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if arguments().len > 5 {\n\t\tprintln(«err»)\n\t}', false},
+	Case{'guard_else_after_else_if', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if arguments().len > 5 {\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
+	Case{'plain_if_else', '', 'if arguments().len > 0 {\n\t\tprintln(1)\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
+	Case{'match_branch', '', 'match arguments().len {\n\t\t0 { println(«err») }\n\t\telse {}\n\t}', false},
 	Case{'interpolation', '', "if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t}\n\tprintln('error: \${«err»}')", false},
 	// inside the blocks that name the error
 	Case{'or_block', '', 'x := fails() or {\n\t\tprintln(«err»)\n\t\t0\n\t}\n\tprintln(x)', true},
-	Case{'or_nested_block', '', 'x := fails() or {\n\t\tif os.args.len > 0 {\n\t\t\tprintln(«err»)\n\t\t}\n\t\t0\n\t}\n\tprintln(x)', true},
+	Case{'or_nested_block', '', 'x := fails() or {\n\t\tif arguments().len > 0 {\n\t\t\tprintln(«err»)\n\t\t}\n\t\t0\n\t}\n\tprintln(x)', true},
 	Case{'or_closure_capture', '', 'x := fails() or {\n\t\tf := fn [err] () {\n\t\t\tprintln(«err»)\n\t\t}\n\t\tf()\n\t\t0\n\t}\n\tprintln(x)', true},
 	Case{'guard_else', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t\tprintln(«err»)\n\t}', true},
-	Case{'guard_else_nested', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t\tif os.args.len > 0 {\n\t\t\tprintln(«err»)\n\t\t}\n\t}', true},
+	Case{'guard_else_nested', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t\tif arguments().len > 0 {\n\t\t\tprintln(«err»)\n\t\t}\n\t}', true},
 	Case{'second_guard_else', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if y := maybe() {\n\t\tprintln(y)\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
 	Case{'option_guard_else', '', 'if x := maybe() {\n\t\tprintln(x)\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
 	Case{'option_or', '', 'x := maybe() or {\n\t\tprintln(«err»)\n\t\t0\n\t}\n\tprintln(x)', false},
