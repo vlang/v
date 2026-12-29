@@ -199,6 +199,15 @@ Keys must have consistent equality and a total order; floating-point NaN keys ar
 and `delete(key)` reports whether it removed an entry. `len()` and `is_empty()` describe its size.
 `min_key()` and `max_key()` return optional bounds; `keys()` returns all keys in ascending order.
 
+Pages have a fixed payload of 512 bytes by default, enlarged when necessary to fit
+three entries and four child pointers. Use `new_btree_with_page_size[K, V](bytes)!`
+to select a payload size. Sizes below this aligned minimum return an error.
+Leaves store only entries. Internal pages reserve space for child pointers.
+Each page uses the largest odd entry count that fits so it can split around a median.
+The budget excludes node metadata and data referenced by entries, such as string contents.
+The tree retains references according to normal V assignment rules. With `-gc none`,
+nodes and page buffers are not reclaimed automatically.
+
 `range_keys(lo, hi)` and `iterate(lo, hi)` include both bounds.
 `iterate` returns `BTreeIter[BTreeEntry[K, V]]`, with `next()` returning an optional entry.
 The iterator captures entries when it is created; subsequent insertion or removal does not
