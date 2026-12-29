@@ -915,7 +915,7 @@ pub fn (mut p Parser) table_contents(mut tbl map[string]ast.Value) ! {
 					'skipping formatting "${p.tok.kind}" "${p.tok.lit}"')
 				continue
 			}
-			.bare, .quoted, .number, .minus, .underscore {
+			.bare, .boolean, .quoted, .number, .minus, .underscore {
 				// Peek forward as far as we can skipping over space formatting tokens.
 				peek_tok, _ := p.peek_over(1, keys_and_space_formatting)!
 
@@ -996,7 +996,7 @@ pub fn (mut p Parser) inline_table(mut tbl map[string]ast.Value) ! {
 				// '}' bracket
 				return
 			}
-			.bare, .quoted, .number, .minus, .underscore {
+			.bare, .boolean, .quoted, .number, .minus, .underscore {
 				if p.inline_table_key_is_dotted()! {
 					p.inline_dotted_key_value(mut tbl)!
 				} else {
@@ -1748,19 +1748,20 @@ pub fn (mut p Parser) number_or_date() !ast.Value {
 	return ast.Value(p.number())
 }
 
-// bare parse and returns an `ast.Bare` type.
+// bare joins adjacent tokens into a bare key without converting numeric suffixes.
 pub fn (mut p Parser) bare() !ast.Bare {
 	mut lits := p.tok.lit
 	pos := p.tok.pos()
 	for p.peek_tok.kind != .assign && p.peek_tok.kind != .period && p.peek_tok.kind != .rsbr
 		&& p.peek_tok.kind !in space_formatting {
 		p.next()!
-		if p.tok.kind == .bare || p.tok.kind == .minus || p.tok.kind == .underscore {
+		if p.tok.kind in [.bare, .minus, .underscore, .boolean]
+			|| (p.tok.kind == .number && !p.tok.lit.contains_any('+.')) {
 			lits += p.tok.lit
 			continue
 		}
 		return error(@MOD + '.' + @STRUCT + '.' + @FN +
-			' bare key expected .bare, .minus, or .underscore but got "${p.tok.kind}"')
+			' bare key expected .bare, .minus, .underscore, .number or .boolean but got "${p.tok.kind}"')
 	}
 	return ast.Bare{
 		text: lits

@@ -60,6 +60,29 @@ fn test_quoted_brackets_are_part_of_the_key() ! {
 	assert toml.parse_dotted_key('t."a.b[1]"[0]')! == ['t', 'a.b[1]', '[0]']
 }
 
+fn test_bare_key_numeric_suffixes() ! {
+	for key in ['_1', '_01', '_2024', '_1st', '_1_2', '--1', '--123abc', '_1e-2'] {
+		doc := toml.parse_text('${key} = 42')!
+		assert doc.value(key).int() == 42, key
+	}
+	assert toml.parse_text('_1.2 = 3')!.value('_1.2').int() == 3
+	for input in ['_+1 = 1', '_1e+2 = 1', 'value = _1'] {
+		if _ := toml.parse_text(input) {
+			assert false, input
+		}
+	}
+}
+
+fn test_boolean_names_in_tables() ! {
+	for space in ['', ' ', '  ', '\t'] {
+		doc := toml.parse_text('a = { true${space}=false, false${space}=true }\n[[b]]\nfalse${space}=true\ntrue${space}=false')!
+		for table in ['a', 'b[0]'] {
+			assert doc.value_opt('${table}.true')! == toml.Any(false)
+			assert doc.value_opt('${table}.false')! == toml.Any(true)
+		}
+	}
+}
+
 fn test_spaced_keys() {
 	str_value := 'V rocks!'
 
