@@ -1199,6 +1199,17 @@ fn test_char_class_literal_hyphens() {
 	assert !negated.matches_string('abc')
 }
 
+fn test_char_class_minus_after_shorthand() ! {
+	re := regex.regex_opt(r'^[\d-z]+$')!
+	assert re.matches_string('5-z')
+	assert !re.matches_string('m')
+	negated := regex.regex_opt(r'^[^\d-a]$')!
+	assert negated.matches_string('m')
+	assert !negated.matches_string('5')
+	assert !negated.matches_string('-')
+	assert !negated.matches_string('a')
+}
+
 fn test_char_class_minus_after_range() {
 	patterns := ['^[a-z-0-9]+$', '^[0-9-a-z]+$', '^[a-b-c-d]+$', '^[a-z-A-Z]+$']
 	matching := [
