@@ -15,12 +15,14 @@ fn channel_init_errors(source string) []TypeError {
 
 fn test_channel_initializer_checks_fields_and_capacity() {
 	for field, expected in {
-		'len: 3':       'wrong field `len`, expecting `cap`'
-		'cap: i16(-1)': 'channel cap can not be negative'
-		'cap: -1':      'channel cap can not be negative'
-		'cap: 1-2':     'channel cap can not be negative'
-		'cap: true':    'channel cap must be an integer'
-		'cap: 1.5':     'channel cap must be an integer'
+		'len: 3':            'wrong field `len`, expecting `cap`'
+		'cap: (-4) / 2':     'channel cap can not be negative'
+		'cap: int(i16(-1))': 'channel cap can not be negative'
+		'cap: i16(-1)':      'channel cap can not be negative'
+		'cap: -1':           'channel cap can not be negative'
+		'cap: 1-2':          'channel cap can not be negative'
+		'cap: true':         'channel cap must be an integer'
+		'cap: 1.5':          'channel cap must be an integer'
 	} {
 		errors := channel_init_errors('module main
 fn main() {

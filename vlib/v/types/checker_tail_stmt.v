@@ -4704,15 +4704,22 @@ fn (mut tc TypeChecker) check_channel_init_fields(node flat.Node) {
 		if type_is_unsigned_integer(typ) {
 			continue
 		}
-		// Confirm the sign after integer casts and width-dependent bit operations.
 		cap_value := tc.const_int_expr(value_id, tc.cur_module, []string{}) or { continue }
-		if cap_value < 0 {
-			bits := const_integer_bit_width(typ) or { continue }
-			raw := tc.const_uint_expr(value_id, tc.cur_module, []string{}) or { continue }
-			if i64(sign_extend_uint(raw & const_uint_width_mask(bits), bits)) < 0 {
-				tc.record_error(.assignment_mismatch, 'channel cap can not be negative', value_id)
+		if cap_value >= 0 {
+			continue
+		}
+		// The signed evaluator preserves division but ignores integer cast widths.
+		// Require a lossless conversion before trusting a cast expression.
+		if tc.int_constant_has_explicit_cast(value_id) {
+			mut budget := ConstIntBudget{
+				left: const_int_max_work
+			}
+			checked := tc.const_int_sure(value_id, true, tc.cur_file, true, mut budget) or { continue }
+			if budget.found || checked.value >= 0 {
+				continue
 			}
 		}
+		tc.record_error(.assignment_mismatch, 'channel cap can not be negative', value_id)
 	}
 }
 
