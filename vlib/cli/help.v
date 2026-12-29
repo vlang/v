@@ -235,24 +235,27 @@ fn pretty_description_width(s string, indent_len int, width int) string {
 		if k != 0 {
 			acc.write_string('\n${indent}')
 		}
-		mut i := chars_per_line - 2
-		mut j := 0
-		for ; i < line.len; i += chars_per_line - 2 {
-			for j > 0 && line[j] != ` ` {
-				j--
+		mut rest := line.trim_space()
+		mut first := true
+		for rest.len > 0 {
+			if !first {
+				acc.write_string('\n${indent}')
 			}
-			// indent was already done the first iteration
-			if j != 0 {
-				acc.write_string(indent)
+			if rest.len <= chars_per_line {
+				acc.write_string(rest)
+				break
 			}
-			acc.writeln(line[j..i].trim_space())
-			j = i
+			mut cut := chars_per_line
+			for idx := chars_per_line; idx > 0; idx-- {
+				if rest[idx] == ` ` {
+					cut = idx
+					break
+				}
+			}
+			acc.write_string(rest[..cut].trim_space())
+			rest = rest[cut..].trim_left(' ')
+			first = false
 		}
-		// We need this even though it should never happen
-		if j != 0 {
-			acc.write_string(indent)
-		}
-		acc.write_string(line[j..].trim_space())
 	}
 	return acc.str()
 }

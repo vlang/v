@@ -1,5 +1,20 @@
 module cli
 
+fn test_pretty_description_breaks_at_word_boundaries() {
+	s := 'Compare the generated documentation with the committed documentation, and report differences.'
+	out := pretty_description_width(s, 22, 50)
+	lines := out.split_into_lines().map(it.trim_space())
+	assert lines == ['Compare the generated', 'documentation with the', 'committed documentation, and',
+		'report differences.']
+}
+
+fn test_pretty_description_hard_cuts_a_long_word() {
+	s := 'a'.repeat(60)
+	out := pretty_description_width(s, 22, 50)
+	lines := out.split_into_lines().map(it.trim_space())
+	assert lines == ['a'.repeat(28), 'a'.repeat(28), 'a'.repeat(4)]
+}
+
 fn test_pretty_description_handles_narrow_terminals() {
 	s := 'a long description that would otherwise be wrapped'
 	for width in [20, 21, 22, 25, 29] {
