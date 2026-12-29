@@ -379,10 +379,43 @@ struct Loop {
 	fd int
 mut:
 	last_watched int = -1
+	pad [8]int
 }
 type Cont = fn (mut el Loop) int
 struct Slot {
 	cont Cont = unsafe { nil }
+}
+struct Reactor {
+	slots []Slot
+}
+type View = fn (mut el Loop) []int
+fn via_view(h View) []int {
+	mut el := Loop{fd: 3}
+	return h(mut el)
+}
+fn via_copy(r &Reactor) int {
+	slot := r.slots[0]
+	mut el := Loop{fd: 3}
+	return slot.cont(mut el) + el.last_watched
+}
+fn via_ref(r &Reactor) int {
+	slot := &r.slots[0]
+	mut el := Loop{fd: 3}
+	return slot.cont(mut el) + el.last_watched
+}
+fn via_loop(r &Reactor) int {
+	mut n := 0
+	for slot in r.slots {
+		mut el := Loop{fd: 3}
+		n += slot.cont(mut el) + el.last_watched
+	}
+	return n
+}
+fn via_cast(r &Reactor) int {
+	mut cont := Cont(unsafe { nil })
+	cont = r.slots[0].cont
+	mut el := Loop{fd: 3}
+	return cont(mut el) + el.last_watched
 }
 fn cont_impl(mut el Loop) int {
 	el.last_watched = el.fd
@@ -407,13 +440,23 @@ fn via_local(slot &Slot) int {
 	cont := slot.cont
 	return cont(mut el) + el.last_watched
 }
+fn get_view(mut el Loop) []int {
+	el.pad[0] = el.fd
+	return el.pad[..]
+}
 fn main() {
+	assert via_view(get_view)[0] == 3
 	slot := &Slot{
 		cont: cont_impl
 	}
 	assert via_param(slot.cont) == 4
 	assert via_field(slot) == 4
 	assert via_local(slot) == 4
+	r := &Reactor{slots: [Slot{cont: cont_impl}]}
+	assert via_copy(r) == 4
+	assert via_ref(r) == 4
+	assert via_loop(r) == 4
+	assert via_cast(r) == 4
 }
 '
 
@@ -445,7 +488,10 @@ fn test_fn_value_callee_borrows_mut_argument() {
 		assert t.monomorph_errors.len == 0, t.monomorph_errors.str()
 		mut gen := cgen.FlatGen.new()
 		generated := gen.gen_with_used(a, used, &tc)
-		for name in ['via_param', 'via_field', 'via_local'] {
+		view_body := call_storage_borrow_function_body(generated, 'via_view')
+		assert view_body.contains('memdup'), view_body
+		for name in ['via_param', 'via_field', 'via_local', 'via_copy', 'via_ref', 'via_loop',
+			'via_cast'] {
 			body := call_storage_borrow_function_body(generated, name)
 			assert !body.contains('memdup'), '${name}: ${body}'
 		}

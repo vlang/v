@@ -12033,9 +12033,28 @@ fn (t &Transformer) expr_fn_value_param_types(id NodeId, depth int) ?[]types.Typ
 		}
 		return none
 	}
+	// A cast initializer supplies the signature even before a later assignment.
+	if node.kind in [.cast_expr, .call] {
+		fn_type := transform_fn_type(t.tc.parse_type(t.node_type(id)))?
+		return fn_type.params.map(*it.typ)
+	}
 	if node.kind == .selector && node.children_count > 0 {
 		base_id := t.first_child(node)
-		base_type := t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id)))
+		mut typ := t.lvalue_type(base_id)
+		base := t.node_value(base_id)
+		if !is_known_type(typ) && base.kind == .ident {
+			// The selector base may not be typed until lowering. Use the lexical
+			// binding, including a for-in element, rather than a same-named local.
+			flags := t.local_binding_flags_before(base.value_text(), base_id)?
+			if flags.decl_id == 0 { return none }
+			decl := t.a.nodes[flags.decl_id]
+			if decl.kind == .decl_assign && decl.children_count == 2 {
+				typ = t.lvalue_type(t.first_child(decl))
+			} else if decl.kind == .ident {
+				typ = t.lvalue_type(NodeId(flags.decl_id))
+			}
+		}
+		base_type := t.normalize_type_alias(t.trim_pointer_type(typ))
 		if base_type == 0 { return none }
 		field_type := t.lookup_struct_field_type(base_type, node.value_text())?
 		fn_type := transform_fn_type(t.tc.parse_type(t.normalize_type_alias(field_type)))?
@@ -12252,6 +12271,18 @@ fn (mut t Transformer) mark_fixed_array_reference_argument_escapes(call_id NodeI
 		param_idx := t.call_argument_param_index(call, child_idx, offset, params.len, is_variadic)
 		param_type := call_argument_param_type(params, param_idx, variadic_idx) or { continue }
 		if t.fixed_array_call_param_borrows(call_name, call, param_idx) { continue }
+		// A unary mut callback taking a concrete struct borrows its argument.
+		// Keep the owner alive if a view could be returned or passed out through
+		// another parameter.
+		if call.children_count == 2 && t.a.child_node(call, child_idx).is_mut {
+			if callback := t.local_fn_value_callee_type(call) {
+				if callback.params.len == 1 && callback.params[0].is_mut
+					&& escape_type_is_scalar_value(callback.return_type)
+					&& param_type is types.Pointer && escape_type_is_struct_value(param_type.base_type) {
+					continue
+				}
+			}
+		}
 		t.mark_fixed_array_reference_argument_escape(t.child(call, child_idx), param_type, amp_ptrs, amp_sources, ptr_aliases, local_stack_names)
 	}
 }
