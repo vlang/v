@@ -35,7 +35,13 @@ fn (mut ws Client) handshake() ! {
 // handle_server_handshake manages websocket server handshake process
 fn (mut s Server) handle_server_handshake(mut c Client) !(string, &ServerClient) {
 	msg := c.read_handshake_str()!
-	handshake_response, client := s.parse_client_handshake(msg, mut c)!
+	handshake_response, client := s.parse_client_handshake(msg, mut c) or {
+		if err.code() == 426 {
+			c.socket_write('HTTP/1.1 426 Upgrade Required\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'.bytes()) or {}
+			c.shutdown_socket() or {}
+		}
+		return err
+	}
 	if s.route != '' && client.resource_name.all_before('?') != s.route {
 		c.socket_write('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'.bytes()) or {}
 		c.shutdown_socket() or {}
@@ -61,6 +67,7 @@ fn (mut s Server) parse_client_handshake(client_handshake string, mut c Client) 
 	if get_tokens[2].trim_space() != 'HTTP/1.1' {
 		return error_with_code("unexpected request ${get_tokens}, expected 'HTTP/1.1'", 3)
 	}
+	mut has_version := false
 	mut seckey := ''
 	mut flags := []Flag{}
 	mut key := ''
@@ -80,6 +87,12 @@ fn (mut s Server) parse_client_handshake(client_handshake string, mut c Client) 
 			'connection' {
 				flags << .has_connection
 			}
+			'sec-websocket-version' {
+				if has_version || keys[1] != '13' {
+					return error_with_code('expected a single Sec-WebSocket-Version: 13', 426)
+				}
+				has_version = true
+			}
 			'sec-websocket-key' {
 				key = keys[1]
 				s.logger.debug('server-> got key: ${key}')
@@ -91,6 +104,9 @@ fn (mut s Server) parse_client_handshake(client_handshake string, mut c Client) 
 				// we ignore other headers like protocol for now
 			}
 		}
+	}
+	if !has_version {
+		return error_with_code('missing Sec-WebSocket-Version', 426)
 	}
 	if flags.len < 3 {
 		return error_with_code('invalid client handshake, ${client_handshake}', 4)

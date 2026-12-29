@@ -24,6 +24,8 @@ the complete query, including additional question marks.
 
 Opening handshakes reject empty input and malformed header lines with an error.
 Each nonempty header line needs a name followed by a colon; values may contain further colons.
+The listener requires a single `Sec-WebSocket-Version: 13` header. It returns HTTP 426 and
+advertises version 13 if the header is missing, repeated, or unsupported.
 
 `client.write_messages([]websocket.Message)` sends the supplied complete frames
 in order without waiting to collect more traffic. It uses one socket write and
