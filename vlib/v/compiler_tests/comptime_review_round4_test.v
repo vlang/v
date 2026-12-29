@@ -129,7 +129,7 @@ fn round4_compile_runtime(name string, cases []Round4RuntimeCase) string {
 		source := 'module ${module_name}\n\n' + case.source
 		files['${module_name}/${case.name}.v'] = source.replace_once('\nfn main()', '\npub fn exercise()')
 	}
-	files['main.v'] = "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
+	files['main.v'] = "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
 	return round4_compile_good_project(v_bin, name, files, '')
 }
 
@@ -141,7 +141,7 @@ fn round4_check_main_runtime(name string, cases []Round4RuntimeCase, extra_files
 		files['${case.name}.v'] = case.source.replace_once('fn main() {', 'fn ${case.name}() {')
 		calls << "\t\t'${case.name}' { ${case.name}() }"
 	}
-	files['main.v'] = "module main\n\nimport os\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
+	files['main.v'] = "module main\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
 	bin_path := round4_compile_good_project(v_bin, name, files, '')
 	round4_check_runtime_outputs(bin_path, cases)
 }
