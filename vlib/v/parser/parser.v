@@ -17066,10 +17066,13 @@ fn (mut p Parser) fn_literal() flat.NodeId {
 	mut capture_names := map[string]bool{}
 	for capture_id in capture_ids {
 		capture := p.a.node(capture_id)
-		if !p.prefs.is_fmt && capture.value in capture_names
-			&& capture_names[capture.value] != capture.is_mut {
-			p.record_diagnostic_span('cannot capture `${capture.value}` as both mutable and immutable',
-				capture.pos.offset, capture.pos.end)
+		if !p.prefs.is_fmt && capture.value in capture_names {
+			message := if capture_names[capture.value] != capture.is_mut {
+				'cannot capture `${capture.value}` as both mutable and immutable'
+			} else {
+				'duplicate capture variable `${capture.value}`'
+			}
+			p.record_diagnostic_span(message, capture.pos.offset, capture.pos.end)
 		}
 		capture_names[capture.value] = capture.is_mut
 	}

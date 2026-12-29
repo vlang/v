@@ -956,6 +956,8 @@ fn main() {
 
 The values of multiple variables can be changed in one line.
 In this way, their values can be swapped without an intermediary variable.
+The compiler warns if the same variable name appears more than once on the left of `=`.
+You can repeat `_` to discard several values.
 
 ```v
 mut a := 0
@@ -4700,7 +4702,7 @@ functions referenced only from the callback body.
 
 V supports closures too.
 This means that anonymous functions can inherit variables from the scope they were created in.
-They must do so explicitly by listing all variables that are inherited.
+List each inherited variable exactly once in the capture list, even when using `mut`.
 
 Each anonymous function has its own local scope. Locals, including `for` iteration variables,
 may reuse names of enclosing variables that are not captured.

@@ -19663,6 +19663,36 @@ fn (mut tc TypeChecker) apply_assignment_smartcasts(updates &AssignmentSmartcast
 	}
 }
 
+fn (mut tc TypeChecker) warn_repeated_assignment_targets(node flat.Node) {
+	lhs_count := tc.multi_assign_lhs_count(node)
+	rhs_count := int(node.children_count) - lhs_count
+	// Swaps and pairs returned by calls need no map.
+	if lhs_count == 2 {
+		first := tc.a.node(tc.unwrap_paren_expr_id(tc.a.child(&node, 0)))
+		id := tc.unwrap_paren_expr_id(tc.a.child(&node, multi_assign_lhs_index(1, rhs_count)))
+		second := tc.a.node(id)
+		if first.kind == .ident && second.kind == .ident && first.value !in ['', '_']
+			&& first.value == second.value {
+			tc.record_warning_at(.assignment_mismatch, 'repeated assignment to `${second.value}` in the same statement',
+				id, second.pos)
+		}
+		return
+	}
+	mut seen := map[string]bool{}
+	for i in 0 .. lhs_count {
+		id := tc.unwrap_paren_expr_id(tc.a.child(&node, multi_assign_lhs_index(i, rhs_count)))
+		target := tc.a.node(id)
+		if target.kind != .ident || target.value in ['', '_'] {
+			continue
+		}
+		if seen[target.value] {
+			tc.record_warning_at(.assignment_mismatch, 'repeated assignment to `${target.value}` in the same statement',
+				id, target.pos)
+		}
+		seen[target.value] = true
+	}
+}
+
 // check_assign validates check assign state for types.
 fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 	if node.children_count < 2 {
@@ -19691,6 +19721,9 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		rhs_id := tc.a.child(&node, 1)
 		tc.record_error_at(.assignment_mismatch, 'expecting `:=` (e.g. `mut x :=`)', id, tc.assignment_operator_pos(node, lhs_id, rhs_id))
 		return
+	}
+	if node.op == .assign && node.children_count > 2 && !tc.node_is_from_translated_file(node) {
+		tc.warn_repeated_assignment_targets(node)
 	}
 	if tc.check_multi_return_assign(id, node, false) {
 		return
