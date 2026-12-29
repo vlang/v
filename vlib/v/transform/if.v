@@ -1654,6 +1654,13 @@ fn (t &Transformer) node_type_with_smartcasts(id NodeId, contexts []SmartcastCon
 // is an identifier bound by `contexts` (e.g. an if-guard binding). The plain node type
 // would resolve that identifier through the function-wide bindings, where a stale
 // homonym from an earlier scope may still be recorded.
+//
+// The result type is taken from an operand only when the operator cannot be
+// overloaded for that operand type and the operand is a primitive scalar (or a
+// string on `+`), where the result keeps the operand type. An overloaded
+// operator may return a different type (`time.Time - time.Time` is a
+// `time.Duration`), so for those the caller falls back to the checker's
+// per-node type, which was computed with the guard binding in scope.
 fn (t &Transformer) infix_type_with_context_bindings(node Node, contexts []SmartcastContext) ?u32 {
 	if node.children_count < 2 || node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor,
 		.left_shift, .right_shift, .right_shift_unsigned] {
@@ -1666,17 +1673,32 @@ fn (t &Transformer) infix_type_with_context_bindings(node Node, contexts []Smart
 	}
 	left_type := t.node_type_with_smartcasts(left_id, contexts)
 	if node.op in [.left_shift, .right_shift, .right_shift_unsigned] {
-		if is_known_type(left_type) {
+		if is_known_type(left_type) && t.is_scalar_select_type(t.normalize_type_alias(left_type)) {
 			return left_type
 		}
 		return none
 	}
 	right_type := t.node_type_with_smartcasts(right_id, contexts)
-	if is_known_type(left_type)
+	if !isnil(t.tc) {
+		if op_name := struct_operator_symbol(node.op) {
+			for operand_type in [left_type, right_type] {
+				if operand_type != 0 && _ := t.struct_operator_fn_name_any(t.trim_pointer_type(operand_type),
+					op_name) {
+					return none
+				}
+			}
+		}
+	}
+	if is_known_type(left_type) && t.is_scalar_select_type(t.normalize_type_alias(left_type))
 		&& (left_type == right_type || t.is_untyped_number_literal_for(right_id, left_type)) {
 		return left_type
 	}
-	if is_known_type(right_type) && t.is_untyped_number_literal_for(left_id, right_type) {
+	if node.op == .plus && left_type == flat.source_type_string
+		&& right_type == flat.source_type_string {
+		return left_type
+	}
+	if is_known_type(right_type) && t.is_scalar_select_type(t.normalize_type_alias(right_type))
+		&& t.is_untyped_number_literal_for(left_id, right_type) {
 		return right_type
 	}
 	return none
