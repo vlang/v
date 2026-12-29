@@ -4701,7 +4701,7 @@ fn (mut tc TypeChecker) check_channel_init_fields(node flat.Node) {
 			}
 			continue
 		}
-		if type_is_unsigned_integer(typ) {
+		if type_is_unsigned_integer(typ) || tc.cast_null_expr_has_runtime_ident(value_id) {
 			continue
 		}
 		cap_value := tc.const_int_expr(value_id, tc.cur_module, []string{}) or { continue }

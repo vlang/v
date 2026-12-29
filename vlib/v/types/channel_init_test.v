@@ -37,11 +37,13 @@ fn main() {
 fn test_channel_initializer_accepts_integer_capacities() {
 	errors := channel_init_errors('module main
 type Capacity = int
+const n = -10
 const slots = int(~u32(0xfffffffe))
 fn make_channels(n int) {
  _ = chan int{}
  _ = chan string{cap: 0}
  _ = chan int{cap: n + 1}
+ _ = chan int{cap: n}
  _ = chan int{cap: Capacity(2)}
  _ = chan int{cap: slots}
  _ = chan int{cap: int(~u32(0xfffffffe))}
