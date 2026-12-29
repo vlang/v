@@ -600,7 +600,20 @@ fn test_if_int_flag_accepts_values_beyond_32_bits() {
 	}
 }
 
+fn test_duplicate_flag_abbreviation_is_rejected() {
+	exe := os.executable()
+	result := os.exec([exe, '--duplicate-abbrev-probe'])
+	assert result.exit_code != 0
+	assert result.output.contains('Flag with the abbreviation `f` already exists')
+}
+
 fn testsuite_begin() {
+	if os.args.len >= 2 && os.args[1] == '--duplicate-abbrev-probe' {
+		mut cmd := cli.Command{ name: 'app' }
+		cmd.add_flag(cli.Flag{ flag: .bool, name: 'force', abbrev: 'f' })
+		cmd.add_flag(cli.Flag{ flag: .string, name: 'file', abbrev: 'f' })
+		exit(0)
+	}
 	if os.args.len < 2 || os.args[1] != '--required-probe' { return }
 	mut root := cli.Command{ name: 'app' }
 	root.add_flag(cli.Flag{ name: 'config', flag: .string, required: true })

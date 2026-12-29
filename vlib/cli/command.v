@@ -197,6 +197,9 @@ pub fn (mut cmd Command) add_flag(flag Flag) {
 	if cmd.flags.contains(flag.name) {
 		eprintln_exit('Flag with the name `${flag.name}` already exists')
 	}
+	if flag.abbrev != '' && cmd.flags.any(it.abbrev == flag.abbrev) {
+		eprintln_exit('Flag with the abbreviation `${flag.abbrev}` already exists')
+	}
 	cmd.flags << flag
 }
 
