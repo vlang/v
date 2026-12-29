@@ -392,6 +392,71 @@ fn test_lzw_tile_row_padding() ! {
 	assert decode(data)!.rgba == [u8(255), 255, 255, 255, 0, 0, 0, 255]
 }
 
+fn alpha_tiff(photo int, extra int, bits int, samples []int) []u8 {
+	spp := if photo == photometric_rgb { 4 } else { 2 }
+	mut data := [u8(0x49), 0x49]
+	data << le16(42)
+	data << le32(8 + samples.len * (bits / 8))
+	for sample in samples {
+		if bits == 16 {
+			data << le16(sample)
+		} else {
+			data << u8(sample)
+		}
+	}
+	data << build_ifd([
+		entry_short(tag_image_width, samples.len / spp),
+		entry_short(tag_image_length, 1),
+		entry_short(tag_bits_per_sample, bits),
+		entry_short(tag_photometric, photo),
+		entry_short(tag_strip_offsets, 8),
+		entry_short(tag_samples_per_pixel, spp),
+		entry_short(tag_rows_per_strip, 1),
+		entry_short(tag_strip_byte_counts, data.len - 8),
+		entry_short(tag_extra_samples, extra),
+	], 0)
+	return data
+}
+
+fn test_rgb_alpha() ! {
+	samples := [128, 64, 0, 128, 0, 0, 0, 0, 50, 40, 30, 255]
+	assert decode(alpha_tiff(photometric_rgb, 1, 8, samples))!.rgba == [u8(255), 128, 0, 128, 0,
+		0, 0, 0, 50, 40, 30, 255]
+	assert decode(alpha_tiff(photometric_rgb, 2, 8, samples))!.rgba == samples.map(u8(it))
+	wide := alpha_tiff(photometric_rgb, 1, 16, [60000, 30000, 50000, 60000])
+	assert decode_pages(wide)!.frames[0].image.rgba == [u8(255), 128, 213, 234]
+}
+
+fn test_grayscale_alpha() ! {
+	assert decode(alpha_tiff(photometric_black_is_zero, 2, 8, [80, 128]))!.rgba == [
+		u8(80),
+		80,
+		80,
+		128,
+	]
+	assert decode(alpha_tiff(photometric_white_is_zero, 2, 8, [80, 128]))!.rgba == [
+		u8(175),
+		175,
+		175,
+		128,
+	]
+	assert decode(alpha_tiff(photometric_black_is_zero, 1, 8, [64, 128]))!.rgba == [
+		u8(128),
+		128,
+		128,
+		128,
+	]
+}
+
+fn test_unspecified_extra_sample() ! {
+	assert decode(alpha_tiff(photometric_rgb, 0, 8, [10, 20, 30, 0]))!.rgba == [
+		u8(10),
+		20,
+		30,
+		255,
+	]
+}
+
 fn test_horizontal_predictor_lzw_rgb() ! {
 	// Nine-bit LZW codes: clear, two rows of RGB differences, end.
 	// The first row is c8 64 32 9c ce e7 00 00 00, the second starts 0a 14 1e 01 02 03.

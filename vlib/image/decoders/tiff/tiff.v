@@ -1053,33 +1053,51 @@ fn (mut d TiffDecoder) photometric_to_rgba(planes []int, page []IfdEntry, width 
 	max_sample := (1 << bits) - 1
 	d.max_sample = max_sample
 
-	if photometric == photometric_white_is_zero {
-		for i in 0 .. n {
-			gray := max_sample - planes[i]
-			rgba[i * 4] = gray
-			rgba[i * 4 + 1] = gray
-			rgba[i * 4 + 2] = gray
-			rgba[i * 4 + 3] = max_sample
+	color_channels := if photometric == photometric_rgb { 3 } else { 1 }
+	mut alpha_plane := -1
+	mut associated := false
+	if extra := get_tag(page, tag_extra_samples) {
+		for index, kind in extra {
+			if color_channels + index >= spp {
+				break
+			}
+			if kind in [1, 2] {
+				alpha_plane = (color_channels + index) * plane_size
+				associated = kind == 1
+				break
+			}
 		}
-	} else if photometric == photometric_black_is_zero {
-		for i in 0 .. n {
-			gray := planes[i]
-			rgba[i * 4] = gray
-			rgba[i * 4 + 1] = gray
-			rgba[i * 4 + 2] = gray
-			rgba[i * 4 + 3] = max_sample
-		}
-	} else if photometric == photometric_rgb {
-		extra := get_tag(page, tag_extra_samples) or { [] }
-		has_alpha := spp >= 4 && extra.len >= 1
-		for i in 0 .. n {
+	}
+	for i in 0 .. n {
+		alpha := if alpha_plane >= 0 { planes[alpha_plane + i] } else { max_sample }
+		if photometric == photometric_rgb {
 			rgba[i * 4] = planes[i]
 			rgba[i * 4 + 1] = planes[plane_size + i]
 			rgba[i * 4 + 2] = planes[2 * plane_size + i]
-			rgba[i * 4 + 3] = if has_alpha { planes[3 * plane_size + i] } else { max_sample }
+		} else {
+			gray := if photometric == photometric_white_is_zero {
+				max_sample - planes[i]
+			} else {
+				planes[i]
+			}
+			rgba[i * 4] = gray
+			rgba[i * 4 + 1] = gray
+			rgba[i * 4 + 2] = gray
 		}
-	} else {
-		return error('Unsupported TIFF PhotometricInterpretation: ${photometric}')
+		if associated && alpha < max_sample {
+			// Unpremultiply before reducing 16-bit samples to RGBA8.
+			for c in 0 .. 3 {
+				value := rgba[i * 4 + c]
+				rgba[i * 4 + c] = if alpha == 0 {
+					0
+				} else if value >= alpha {
+					max_sample
+				} else {
+					int((i64(value) * max_sample + alpha / 2) / alpha)
+				}
+			}
+		}
+		rgba[i * 4 + 3] = alpha
 	}
 	return rgba
 }

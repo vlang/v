@@ -102,6 +102,12 @@ fn listen(config Config) !int {
 	fd := net.new_socket_handle(config.family, .tcp, 0) or {
 		return error('Failed to create socket')
 	}
+	mut listening := false
+	defer {
+		if !listening {
+			close_socket(fd)
+		}
+	}
 	trace_fd('listen: ${fd}')
 	// Setting flags for socket
 	// The options take a C `int`: with a V `int` of 64 bits, macOS rejects IPV6_V6ONLY.
@@ -137,6 +143,8 @@ fn listen(config Config) !int {
 	setup_sock(fd) or {
 		config.err_cb(config.user_data, pico_http_parser.Request{}, mut
 			&pico_http_parser.Response{}, err)
+		return err
 	}
+	listening = true
 	return fd
 }
