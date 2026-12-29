@@ -20,11 +20,13 @@ pub fn (owner &'a OwnedConcurrentMap[K, V]) get['a]() &'a ConcurrentMap[K, V] {
 }
 
 // drop releases the ConcurrentMap and its synchronization resources.
+@[manualfree]
 pub fn (mut owner OwnedConcurrentMap[K, V]) drop() {
 	if isnil(owner.inner) { return }
 	for shard in owner.inner.shards {
 		dispose_mutex(shard.mutex)
-		// The map owns the shard storage and keys. Values can be shared with callers.
+		// manualfree prevents autofree from replacing the map just before freeing the shard.
+		// The map releases its keys and storage. Values can be shared with callers.
 		unsafe {
 			shard.items.free()
 			free(shard)
