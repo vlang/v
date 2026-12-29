@@ -387,50 +387,40 @@ fn main() {
 	assert bounds_run.exit_code != 0, bounds_run.output
 	assert bounds_run.output.contains('index out of range'), bounds_run.output
 
-	overflow_cases := {
-		'add': 'fn checked(a i8, b i8) i8 { return a + b }\nfn main() { println(checked(i8(127), i8(1))) }\n'
-		'sub': 'fn checked(a i8, b i8) i8 { return a - b }\nfn main() { println(checked(i8(-128), i8(1))) }\n'
-		'mul': 'fn checked(a i8, b i8) i8 { return a * b }\nfn main() { println(checked(i8(64), i8(2))) }\n'
-	}
-	operations := overflow_cases.keys()
-	mut overflow_outputs := []string{}
-	for operation in operations {
-		output := os.join_path(root, 'overflow_${operation}')
-		os.write_file(output + '.v', overflow_cases[operation])!
-		overflow_outputs << output
-	}
-	ignored_overflow_source := os.join_path(root, 'ignored_overflow.v')
-	ignored_overflow_output := os.join_path(root, 'ignored_overflow')
-	os.write_file(ignored_overflow_source, '@[ignore_overflow]
+	overflow_source := os.join_path(root, 'overflow.v')
+	overflow_output := os.join_path(root, 'overflow')
+	os.write_file(overflow_source, '@[ignore_overflow]
 fn wrapping_add(value u32) u32 {
 	return value + 1
 }
 
+fn checked_add(a i8, b i8) i8 { return a + b }
+fn checked_sub(a i8, b i8) i8 { return a - b }
+fn checked_mul(a i8, b i8) i8 { return a * b }
+
 fn main() {
-	println(wrapping_add(u32(0xffffffff)))
+	match arguments()[1] {
+		"add" { println(checked_add(i8(127), i8(1))) }
+		"sub" { println(checked_sub(i8(-128), i8(1))) }
+		"mul" { println(checked_mul(i8(64), i8(2))) }
+		"wrap" { println(wrapping_add(u32(0xffffffff))) }
+		else { panic("unknown overflow operation") }
+	}
 }
 ')!
 
 	// The arithmetic probes do not need the GC runtime.
-	mut overflow_jobs := []thread os.Result{}
-	for output in overflow_outputs {
-		overflow_jobs << spawn run_driver_review_process(v_bin, ['-silent', '-nocache',
-			'-check-overflow', '-gc', 'none', '-o', output, output + '.v'], driver_review_environment())
-	}
-	ignored_overflow_compile := run_driver_review_process(v_bin, ['-silent', '-nocache',
-		'-check-overflow', '-gc', 'none', '-o', ignored_overflow_output, ignored_overflow_source],
+	overflow_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-check-overflow',
+		'-gc', 'none', '-o', overflow_output, overflow_source],
 		driver_review_environment())
-	overflow_results := overflow_jobs.wait()
-	for i, overflow_compile in overflow_results {
-		operation := operations[i]
-		assert overflow_compile.exit_code == 0, '${operation}: ${overflow_compile.output}'
-		overflow_run := cmdexec.run(overflow_outputs[i], [])
+	assert overflow_compile.exit_code == 0, overflow_compile.output
+	// Run each operation separately because the builtin.overflow helpers panic.
+	for operation in ['add', 'sub', 'mul'] {
+		overflow_run := cmdexec.run(overflow_output, [operation])
 		assert overflow_run.exit_code != 0, '${operation}: ${overflow_run.output}'
-		// The checks call the `builtin.overflow` helpers, which panic like V does.
 		assert overflow_run.output.contains('attempt to ${operation} with overflow'), '${operation}: ${overflow_run.output}'
 	}
-	assert ignored_overflow_compile.exit_code == 0, ignored_overflow_compile.output
-	ignored_overflow_run := cmdexec.run(ignored_overflow_output, [])
+	ignored_overflow_run := cmdexec.run(overflow_output, ['wrap'])
 	assert ignored_overflow_run.exit_code == 0, ignored_overflow_run.output
 	assert ignored_overflow_run.output.trim_space() == '0', ignored_overflow_run.output
 
