@@ -108,6 +108,16 @@ select {
 }
 ```
 
+With `-ownership`, use `owner := sync.new_owned_timer(duration)` for scope cleanup.
+Borrow the timer with `timer := owner.get()`. At scope exit the owner stops the timer,
+joins its worker and releases all three channels and the timer allocation. This also
+works after the timer fires or you call `timer.stop()` yourself.
+
+The timer and any copies of `timer.c` are valid only while the owner is alive.
+Finish all receives and join any borrowing threads before dropping the owner.
+Do not close the channel yourself. The pointer returned by `sync.new_timer` has
+no scope cleanup, and `stop()` alone does not release its storage.
+
 ### Concurrent maps
 
 `sync.new_concurrent_map[K, V]()` creates a map with 32 independently locked shards.
