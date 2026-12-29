@@ -1366,14 +1366,11 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	c_build := spawn cmdexec.run(v_bin, ['-no-memory-limit', '-o', c_output, source])
 	internal_define_build := spawn cmdexec.run(v_bin, ['-prealloc', '-o', internal_define_c,
 		internal_define_source])
-	verbose_output := os.join_path(root, 'hello_verbose.c')
-	verbose_build := spawn cmdexec.run(v_bin, ['-nocache', '-v', '-o', verbose_output, source])
 	path_output := os.join_path(root, 'hello_path')
 	path_compile := cmdexec.run(v_bin, ['-path', '${driver_cli_vlib_dir}|@vlib|@vmodules', '-o',
 		path_output, source])
 	c_compile := c_build.wait()
 	internal_define_compile := internal_define_build.wait()
-	verbose_compile := verbose_build.wait()
 	assert path_compile.exit_code == 0, path_compile.output
 	mut expected_path_output := path_output
 	$if windows {
@@ -1404,8 +1401,6 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	assert internal_define_output.contains(arena_start)
 	assert internal_define_output.contains('v3_backend_stays_internal')
 	assert !internal_define_output.contains('v3_backend_leaked_to_user')
-	assert verbose_compile.exit_code == 0, verbose_compile.output
-	assert verbose_compile.output.contains('[ttime]'), verbose_compile.output
 	debug_source := os.join_path(root, 'debug_comptime.v')
 	os.write_file(debug_source, "fn main() {\n\t\$if debug {\n\t\tprintln('debug')\n\t} \$else {\n\t\tprintln('release')\n\t}\n}\n") or {
 		panic(err)
@@ -1479,7 +1474,7 @@ fn main() {
 	// vab passes `-dump-modules <file>`; the value must not become a second input path.
 	dump_modules_file := os.join_path(root, 'dump.modules')
 	dump_defines_file := os.join_path(root, 'dump.defines')
-	dump_build := spawn cmdexec.run(v_bin, ['-nocache', '-dump-modules', dump_modules_file,
+	dump_build := spawn cmdexec.run(v_bin, ['-nocache', '-v', '-dump-modules', dump_modules_file,
 		'-dump-defines', dump_defines_file, '-d', 'dump_probe', '-o', c_output, bits_source])
 	file_list_output := os.join_path(root, 'file_list_output')
 	file_list_compile := cmdexec.run(v_bin, ['-nocache', '-o', file_list_output, file_list_main,
@@ -1502,6 +1497,7 @@ fn main() {
 	assert file_list_run.output.trim_space() == '42'
 
 	assert dump_compile.exit_code == 0, dump_compile.output
+	assert dump_compile.output.contains('[ttime]'), dump_compile.output
 	dumped_modules := os.read_lines(dump_modules_file)!
 	assert 'main' in dumped_modules, dumped_modules.str()
 	assert 'builtin' in dumped_modules, dumped_modules.str()
