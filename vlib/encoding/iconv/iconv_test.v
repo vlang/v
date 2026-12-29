@@ -127,6 +127,22 @@ fn test_remove_utf_string_with_bom() {
 	// vfmt on
 }
 
+fn test_remove_utf_string_with_bom_only() {
+	assert iconv.remove_utf_string_with_bom([u8(0xEF), 0xBB, 0xBF], 'UTF-8') == []
+	assert iconv.remove_utf_string_with_bom([u8(0xFF), 0xFE], 'UTF-16LE') == []
+	assert iconv.remove_utf_string_with_bom([u8(0xFE), 0xFF], 'UTF-16BE') == []
+	assert iconv.remove_utf_string_with_bom([u8(0xFF), 0xFE, 0, 0], 'UTF-32LE') == []
+	assert iconv.remove_utf_string_with_bom([u8(0), 0, 0xFE, 0xFF], 'UTF-32BE') == []
+}
+
+fn test_read_file_encoding_missing_file() {
+	if _ := iconv.read_file_encoding('/no/such/file_iconv_missing', 'UTF-8') {
+		assert false, 'missing file should return error'
+	} else {
+		assert err.msg().len > 0
+	}
+}
+
 fn my_test_read_file_encoding_write_file_encoding(txt string, encoding string, bom bool, bytes []u8) ! {
 	iconv.write_file_encoding('iconv_tmp.txt', txt, encoding, bom)!
 	// read bytes directly from file
