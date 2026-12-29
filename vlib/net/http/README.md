@@ -340,8 +340,7 @@ and sanitizes and quotes values using the same rules as `Request.cookie_header_v
 
 ## Parsing HTTP text
 
-`parse_response` reads status lines ending in LF or CRLF. It normalizes the textual
-versions `HTTP/2` and `HTTP/3` to `2.0` and `3.0`. This applies to text dumps of responses.
+`parse_response` reads status lines ending in LF or CRLF.
 `parse_request_str` decodes chunked transfer framing before returning the request body.
 
 ## Cookies, headers and multipart
@@ -379,6 +378,9 @@ Uploaded file names are untrusted input. `http.safe_filename(name)` returns the 
 component, treating both `/` and `\` as separators, and returns an error for an empty
 component, `.`, `..`, or a component containing NUL. Check the returned name against your
 destination directory and platform's file naming rules before writing the upload.
+
+When reading textual responses such as those printed by `curl -i`, `http.parse_response`
+accepts `HTTP/2` and `HTTP/3` status lines and reports versions `2.0` and `3.0` respectively.
 
 A `Header` holds at most `http.max_headers` (50) fields. `add_custom` and `set_custom`
 return an `http.HeaderLimitError` for a field that does not fit, and so do

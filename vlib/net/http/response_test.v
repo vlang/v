@@ -105,9 +105,9 @@ fn test_parse_response_http2_status_line() {
 	assert x.status_msg == ''
 	assert x.body == 'hi'
 	assert x.version() == .v2_0
-	assert version_from_str('HTTP/2') == .v2_0
-	assert version_from_str('HTTP/3') == .v3_0
-	assert parse_response('HTTP/3 200\r\n\r\n')!.http_version == '3.0'
+	h3 := parse_response('HTTP/3 200\r\n\r\nhi')!
+	assert h3.http_version == '3.0'
+	assert h3.version() == .v3_0
 	// without the trailing SP, and with a reason phrase
 	y := parse_response('HTTP/2 404\r\n\r\nnope')!
 	assert y.http_version == '2.0'
@@ -120,9 +120,10 @@ fn test_parse_response_http2_status_line() {
 }
 
 fn test_parse_response_rejects_malformed_versionless_status_line() {
-	// Only HTTP/2 and HTTP/3 have a short form.
+	// Only the curl spellings for HTTP/2 and HTTP/3 may omit the minor version.
 	malformed := [
 		'HTTP/1 200 \r\n\r\n',
+		'HTTP/9 200 \r\n\r\n',
 		'HTTP/2x 200 \r\n\r\n',
 		'HTTP/22 200 \r\n\r\n',
 		'HTTP/ 200 \r\n\r\n',
@@ -588,6 +589,18 @@ fn test_proxy_response_parsing_preserves_encoded_representations() {
 			assert parse_response(wire)!.body == 'encoded upstream body'
 			assert parse_received_response(wire, ReceivedResponseInfo{ raw_body: true })!.body == encoded
 			assert vschannel_parse_response(wire, 0, raw_body: true)!.body == encoded
+		}
+	}
+}
+
+fn test_short_response_versions_do_not_change_request_parsing() {
+	for version in ['2', '3'] {
+		line := 'GET / HTTP/${version}\r\n\r\n'
+		if req := parse_request_str(line) {
+			assert false, 'unexpected request version ${req.version}'
+		}
+		if req := parse_request_head_str(line) {
+			assert false, 'unexpected request version ${req.version}'
 		}
 	}
 }
