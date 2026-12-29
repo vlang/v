@@ -1358,6 +1358,7 @@ mut:
 	cur_c_fn_calls                  map[string]bool
 	cur_fn_ret                      types.Type = cgen_void_type
 	cur_fn_ret_is_optional          bool
+	cur_fn_ret_is_result            bool // return type is !T, not ?T: errdefers run only on these
 	cur_fn_ret_base                 types.Type = cgen_void_type
 	defer_return_tmp_var            string
 	in_contract_return_cleanup      bool // emit postconditions only on ordinary returns

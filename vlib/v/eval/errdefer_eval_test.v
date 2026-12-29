@@ -44,17 +44,16 @@ const answer = fail() or { 0 }
 	assert false, 'errdefer must run on an error return'
 }
 
-fn test_comptime_errdefer_runs_on_option_propagation() {
-	comptime_errdefer_eval('
+fn test_comptime_errdefer_skipped_on_option_propagation() {
+	// `?` propagation of `none` is absence, not failure: errdefers must not
+	// run, and the `none` exit reaches the `or` fallback normally.
+	value := comptime_errdefer_eval('
 fn inner() ?int { return none }
 fn outer() ?int {
 	errdefer { panic("errdefer ran") }
 	return inner()?
 }
 const answer = outer() or { 0 }
-') or {
-		assert err.msg().starts_with('errdefer ran'), err.msg()
-		return
-	}
-	assert false, 'errdefer must run on `?` propagation'
+')!
+	assert value == Value(i64(0))
 }

@@ -10203,9 +10203,10 @@ fn (mut p Parser) stmt() flat.NodeId {
 		}
 		.name {
 			// `errdefer` is a contextual keyword: it stays a valid identifier,
-			// and only a following `{` (or the `(mode) {` of `defer`) makes it
-			// the statement form.
-			if p.lit == 'errdefer' && p.peek() in [.lcbr, .lpar] {
+			// and only a following `{` makes it the statement form. A following
+			// `(` is an ordinary call, so an existing function named `errdefer`
+			// keeps its meaning.
+			if p.lit == 'errdefer' && p.peek() == .lcbr {
 				return p.defer_stmt(true)
 			}
 			// label: name followed by ':'

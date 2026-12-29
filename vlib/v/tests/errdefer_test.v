@@ -156,10 +156,24 @@ fn test_errdefer_runs_on_result_propagation() {
 	assert log == [], '! propagation success: ${log}'
 }
 
-fn test_errdefer_runs_on_option_propagation() {
+fn errdefer(mut log []string) {
+	log << 'called'
+}
+
+fn test_errdefer_identifier_call() {
+	// `errdefer` stays a valid identifier: a call at statement start is an
+	// ordinary call, not a defer statement.
+	mut log := []string{}
+	errdefer(mut log)
+	assert log == ['called'], 'errdefer call: ${log}'
+}
+
+fn test_errdefer_skipped_on_option_propagation() {
+	// `?` propagation of `none` is absence, not failure: errdefers must not
+	// run on either the `none` exit or the successful exit.
 	mut log := []string{}
 	_ = option_propagation(false, mut log) or { 0 }
-	assert log == ['errdefer'], '? propagation failure: ${log}'
+	assert log == [], '? propagation none: ${log}'
 	log = []
 	assert option_propagation(true, mut log) or { -1 } == 1
 	assert log == [], '? propagation success: ${log}'

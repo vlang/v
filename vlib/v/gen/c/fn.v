@@ -6409,7 +6409,14 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.shared_defer_depth = 0
 	if g.shared_defer_used {
 		g.writeln('__v_defer_return: ;')
+		// Returns that jumped here carry their result in the shared temp,
+		// so the error-exit condition for errdefers is read from it here.
+		old_error_exit := g.defer_error_exit
+		if g.cur_fn_ret_is_result && g.shared_defer_tmp != '' {
+			g.defer_error_exit = '!${g.shared_defer_tmp}.ok'
+		}
 		g.gen_return_cleanup_with_result(g.shared_defer_tmp)
+		g.defer_error_exit = old_error_exit
 		if g.shared_defer_tmp != '' {
 			g.writeln('return ${g.shared_defer_tmp};')
 		}
@@ -7698,12 +7705,14 @@ fn (mut g FlatGen) set_cur_fn_ret(ret_type types.Type) {
 	ret_abi_type := optional_result_unalias_type(ret_type)
 	g.cur_fn_ret = ret_abi_type
 	g.cur_fn_ret_is_optional = false
+	g.cur_fn_ret_is_result = false
 	g.cur_fn_ret_base = cgen_void_type
 	if ret_abi_type is types.OptionType {
 		g.cur_fn_ret_is_optional = true
 		g.cur_fn_ret_base = ret_abi_type.base_type
 	} else if ret_abi_type is types.ResultType {
 		g.cur_fn_ret_is_optional = true
+		g.cur_fn_ret_is_result = true
 		g.cur_fn_ret_base = ret_abi_type.base_type
 	}
 }

@@ -1737,17 +1737,14 @@ fn (mut e Eval) register_defer_stmt(id flat.NodeId) {
 }
 
 // signal_is_error_exit reports whether a function's flow signal is a failing
-// `!T` / `?T` return, which is the condition that runs `errdefer` blocks.
+// `!T` return, which is the condition that runs `errdefer` blocks. A `?T`
+// `none` exit is absence, not failure, and does not run errdefers.
 fn (e &Eval) signal_is_error_exit(signal FlowSignal, return_type u32) bool {
 	if signal.kind != .return_ || signal.values.len == 0 || return_type == 0 {
 		return false
 	}
 	shape := flat.source_type_shape(return_type)
 	value := signal.values[0]
-	if shape.has(.option_type) {
-		// `none` is represented by a void value; successful values are payloads.
-		return value is VoidValue
-	}
 	if shape.has(.result_type) {
 		if value is StructValue && value.wrapper == .result {
 			is_error := value.fields['is_error'] or { void_value() }
