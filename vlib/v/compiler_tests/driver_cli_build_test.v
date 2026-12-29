@@ -990,13 +990,9 @@ fn main() {
 	// The isolated module build can overlap both builds of implicit_program.
 	module_job := spawn run_driver_with_environment(v_bin, ['-silent', '-no-parallel', '-keepc',
 		keep_c_module_program], module_environment)
-	dispatcher_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-cstrict', '-skip-running',
-		'build', '-o', binary, program])
 	implicit_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', implicit_program])
-	showcc_binary := os.join_path(root, 'showcc_build')
-	showcc_build := cmdexec.run(v_bin, ['-silent', '-showcc', '-no-parallel', '-o', showcc_binary,
-		implicit_program])
-	build := dispatcher_job.wait()
+	build := cmdexec.run(v_bin, ['-silent', '-showcc', '-no-parallel', '-cstrict', '-skip-running',
+		'build', '-o', binary, program])
 	implicit_build := implicit_job.wait()
 	// Check the implicit output before -keepc reuses its path.
 	implicit_exists := os.is_file(implicit_binary)
@@ -1011,6 +1007,9 @@ fn main() {
 	keep_c_module_build := module_job.wait()
 
 	assert build.exit_code == 0, build.output
+	assert build.output.contains('  > '), build.output
+	assert !build.output.contains('=== V compiler benchmark ==='), build.output
+	assert !build.output.contains('MB RSS'), build.output
 	assert !os.exists(binary + '.c')
 	built := cmdexec.run(binary, [])
 	assert built.exit_code == 0, built.output
@@ -1018,10 +1017,6 @@ fn main() {
 	assert implicit_build.exit_code == 0, implicit_build.output
 	assert implicit_exists
 	assert original_c == 'existing C source'
-	assert showcc_build.exit_code == 0, showcc_build.output
-	assert showcc_build.output.contains('  > '), showcc_build.output
-	assert !showcc_build.output.contains('=== V compiler benchmark ==='), showcc_build.output
-	assert !showcc_build.output.contains('MB RSS'), showcc_build.output
 	assert keep_c_build.exit_code == 0, keep_c_build.output
 	assert os.read_file(implicit_c)! == 'existing C source'
 	kept_files := kept_c_files(keep_c_dir)
