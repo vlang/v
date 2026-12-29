@@ -7,7 +7,8 @@ Nested nullability assertions use `ListNullabilityOperatorNode.nullability_asser
 an optional pointer to `NullabilityAssertionNode`, to keep recursive AST nodes finite in size.
 `ListTypeNode.node_type` likewise points to its nested `TypeNode`.
 
-The parser retains schema directives and distinguishes scalar definitions from extensions.
+The parser retains schema directives and labels scalar definitions with
+`Kind.scalar_type_definition`.
 Selection sets require at least one selection. The names `true`, `false` and `null` are
 reserved for enum values only, so they can still name enum types.
 
