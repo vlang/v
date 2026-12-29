@@ -61,10 +61,8 @@ fn test_driver_n_hides_notices() {
 	// as in V1, so `-n` keeps it.)
 	os.write_file(source, r'module main
 
-import os
-
 fn show(notice_only int) {
-	println(os.args[1..].join("|"))
+	println(arguments()[1..].join("|"))
 }
 
 fn main() {
