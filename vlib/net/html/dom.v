@@ -164,6 +164,14 @@ fn tag_open_size(tag &Tag) i64 {
 		size += i64(key.len) + 1
 		if value != '' {
 			size += i64(value.len) + 3
+			// Match encoding.html.escape without allocating the serialized value.
+			for c in value {
+				size += match c {
+					`&`, `"`, `'` { 4 }
+					`<`, `>` { 3 }
+					else { 0 }
+				}
+			}
 		}
 	}
 	if tag.closed && tag.close_type == .in_name && !is_void_element(tag.name) {
