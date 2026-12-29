@@ -971,7 +971,6 @@ pub fn (mut p Parser) inline_table(mut tbl map[string]ast.Value) ! {
 
 		if previous_token_was_value {
 			p.inline_table_value_separator()!
-			previous_token_was_value = false
 		}
 
 		match p.tok.kind {
@@ -986,6 +985,10 @@ pub fn (mut p Parser) inline_table(mut tbl map[string]ast.Value) ! {
 				continue
 			}
 			.comma {
+				if !previous_token_was_value {
+					return p.inline_table_token_error()
+				}
+				previous_token_was_value = false
 				p.inline_table_comma()!
 				continue
 			}
@@ -1381,11 +1384,9 @@ fn (mut p Parser) array_into(mut arr []ast.Value) ! {
 
 		if previous_token_was_value {
 			p.array_value_separator()!
-			previous_token_was_value = false
-		} else if p.tok.kind == .comma {
-			p.array_leading_comma()!
+		} else {
+			p.ignore_while(all_formatting)!
 		}
-		p.ignore_while(all_formatting)!
 		match p.tok.kind {
 			.boolean, .lcbr, .number, .quoted, .lsbr {
 				arr << ast.Value(ast.Null{})
@@ -1393,6 +1394,10 @@ fn (mut p Parser) array_into(mut arr []ast.Value) ! {
 				previous_token_was_value = true
 			}
 			.comma {
+				if !previous_token_was_value {
+					return p.array_empty_value_error()
+				}
+				previous_token_was_value = false
 				p.array_comma()!
 				continue
 			}
@@ -1424,14 +1429,11 @@ fn (mut p Parser) array_value_separator() ! {
 	}
 }
 
-// array_leading_comma rejects a comma that does not follow a value in an array.
+// array_empty_value_error reports a comma that does not follow a value.
 @[noinline]
-fn (mut p Parser) array_leading_comma() ! {
-	p.ignore_while_peek(space_formatting)!
-	if p.peek_tok.kind == .rsbr {
-		return error(@MOD + '.' + @STRUCT + '.array' +
-			' unexpected empty value in array "${p.tok.kind}" "${p.tok.lit}" at this (excerpt): "...${p.excerpt()}..."')
-	}
+fn (p &Parser) array_empty_value_error() IError {
+	return error(@MOD + '.' + @STRUCT + '.array' +
+		' unexpected empty value in array "${p.tok.kind}" "${p.tok.lit}" at this (excerpt): "...${p.excerpt()}..."')
 }
 
 // array_comma skips a comma value separator in an array.
