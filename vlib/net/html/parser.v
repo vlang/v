@@ -121,9 +121,10 @@ fn (mut parser Parser) set_attribute_value(value string) {
 		parser.lexical_attributes.pending_attribute = ''
 		return
 	}
-	parser.lexical_attributes.current_tag.attributes[name] = value
+	decoded := decode_references(value)
+	parser.lexical_attributes.current_tag.attributes[name] = decoded
 	if name == 'class' {
-		for class_name in value.split_any('\t\r\n \f') {
+		for class_name in decoded.split_any('\t\r\n \f') {
 			if class_name != '' {
 				parser.lexical_attributes.current_tag.class_set.add(class_name)
 			}
@@ -383,6 +384,9 @@ pub fn (mut parser Parser) finalize() {
 		parser.lexical_attributes.pending_lt = false
 	}
 	if parser.lexical_attributes.open_code {
+		if parser.lexical_attributes.opened_code_type !in ['title', 'textarea'] {
+			parser.lexical_attributes.current_tag.close_type = .new_tag
+		}
 		parser.lexical_attributes.current_tag.content = parser.builder_str()
 		parser.lexical_attributes.lexeme_builder.go_back_to(0)
 		parser.lexical_attributes.open_code = false
