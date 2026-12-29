@@ -197,7 +197,9 @@ fn C.sqlite3_free(voidptr)
 
 fn C.sqlite3_malloc64(i64) voidptr
 
-fn C.sqlite3_serialize(&C.sqlite3, &char, &i64, u32) &u8
+type C.sqlite3_int64 = i64
+
+fn C.sqlite3_serialize(&C.sqlite3, &char, &C.sqlite3_int64, u32) &u8
 
 fn C.sqlite3_deserialize(&C.sqlite3, &char, &u8, i64, i64, u32) i32
 
@@ -290,8 +292,9 @@ pub fn (db &DB) to_bytes() ![]u8 {
 			code: sqlite_error
 		}
 	}
-	mut size := i64(0)
-	ptr := C.sqlite3_serialize(db.conn, 0, &size, 0)
+	mut native_size := C.sqlite3_int64(0)
+	ptr := C.sqlite3_serialize(db.conn, 0, &native_size, 0)
+	size := i64(native_size)
 	if ptr == nil {
 		return &SQLError{
 			msg:  unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db.conn))) }
