@@ -116,14 +116,18 @@ pub fn (d Duration) str() string {
 	return sign + ns.str() + 'ns'
 }
 
-// debug returns a detailed breakdown of the Duration, as: 'Duration: - 50days, 4h, 3m, 7s, 541ms, 78us, 9ns'.
+// debug returns a signed breakdown of the duration, or 'Duration: 0s' for zero.
 pub fn (d Duration) debug() string {
+	if d == 0 {
+		return 'Duration: 0s'
+	}
 	mut res := []string{}
-	mut x := i64(d)
+	mut x := u64(d)
 	mut sign := ''
-	if x < 0 {
+	if d < 0 {
 		sign = '- '
-		x = -x
+		// The magnitude of min_i64 only fits in an unsigned integer.
+		x = u64(-(i64(d) + 1)) + 1
 	}
 	for label, v in {
 		'days': 24 * hour
@@ -133,9 +137,10 @@ pub fn (d Duration) debug() string {
 		'ms':   millisecond
 		'us':   microsecond
 	} {
-		if x >= v {
-			xx := x / v
-			x = x % v
+		unit := u64(v)
+		if x >= unit {
+			xx := x / unit
+			x = x % unit
 			res << xx.str() + label
 		}
 	}

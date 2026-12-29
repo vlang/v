@@ -41,6 +41,9 @@ fn test_negative_duration() {
 }
 
 fn test_duration_debug() {
+	assert time.Duration(0).debug() == 'Duration: 0s'
+	assert time.Duration(min_i64).debug() == 'Duration: - 106751days, 23h, 47m, 16s, 854ms, 775us, 808ns'
+	assert time.Duration(max_i64).debug() == 'Duration: 106751days, 23h, 47m, 16s, 854ms, 775us, 807ns'
 	assert time.Duration(1 * time.nanosecond).debug() == 'Duration: 1ns'
 	assert time.Duration(169 * time.hour + 5 * time.minute + 7 * time.second).debug() == 'Duration: 7days, 1h, 5m, 7s'
 	assert (-time.Duration(169 * time.hour + 5 * time.minute + 7 * time.second)).debug() == 'Duration: - 7days, 1h, 5m, 7s'

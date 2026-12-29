@@ -23,6 +23,23 @@ fn test_comment_inside_an_array() {
 	assert doc.value('a').array().map(it.int()) == [1, 2]
 }
 
+fn test_array_separators_across_comments() ! {
+	for input in ['[1 # first\n, 2]', '[1, # first\n2,]', '[1, 2 # last\n]'] {
+		doc := toml.parse_text('a = ${input}')!
+		assert doc.value('a').array().map(it.int()) == [1, 2]
+		assert doc.ast.comments.len == 1
+	}
+}
+
+fn test_invalid_array_and_inline_table_separators() {
+	for input in ['[,1]', '[ ,1]', '[1,\n,2]', '[1, # c\n,2]', '[1 # c\n2]', '[[1] # c\n[2]]',
+		'{, a = 1}', '{ , a = 1}'] {
+		if _ := toml.parse_text('a = ${input}') {
+			assert false, input
+		}
+	}
+}
+
 fn test_comment_with_a_control_character_is_rejected() {
 	if _ := toml.parse_text('# bad \x01 comment\n') {
 		assert false

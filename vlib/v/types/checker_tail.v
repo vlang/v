@@ -3831,6 +3831,9 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 				tc.record_notice_at(.return_mismatch, 'cannot use a negative value as value of type `${expected.name()}` in return argument', child_id, tc.a.node(child_id).pos)
 				return
 			}
+			if !is_custom_integer(expected) {
+				tc.check_integer_literal_cast_overflow(child_id, *child_value, child_id, expected)
+			}
 		}
 	}
 	source_actual := tc.resolve_type(child_id)

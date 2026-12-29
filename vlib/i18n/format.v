@@ -77,10 +77,14 @@ pub fn (f &Formatter) number_int[T](x T) string {
 // NaN and infinities pass through without grouping.
 pub fn (f &Formatter) number(x f64, decimals int) string {
 	assert decimals >= 0 && decimals <= 9, 'i18n: decimals must be 0..9'
+	return f.scaled_number(x, decimals, 0)
+}
+
+fn (f &Formatter) scaled_number(x f64, decimals int, shift int) string {
 	if !math.is_finite(x) {
 		return x.str()
 	}
-	fixed := fixed_float(x, decimals)
+	fixed := fixed_float(x, decimals, shift)
 	neg := fixed.starts_with('-')
 	body := if neg { fixed[1..] } else { fixed }
 	dot := body.index('.') or { -1 }
@@ -114,9 +118,9 @@ pub fn (f &Formatter) currency(x f64, code string) string {
 	return sym + sep + amount
 }
 
-// percent formats a ratio: 0.123 -> '12.3%' (en), '12,3 %' (de/fr).
+// percent formats a ratio as a percentage, rounding decimal ties away from zero.
 pub fn (f &Formatter) percent(x f64) string {
-	amount := f.number(x * 100.0, 1)
+	amount := f.scaled_number(x, 1, 2)
 	sep := if f.percent_space { ' ' } else { '' }
 	return amount + sep + '%'
 }
@@ -176,13 +180,8 @@ fn pad2(n int) string {
 	return n.str()
 }
 
-// fixed_float renders x with exactly decimals fractional digits, rounded
-// half away from zero in the decimal domain (no binary float dust), with a
-// '.' separator. decimals must be 0..9. NaN/Inf pass through as-is.
-fn fixed_float(x f64, decimals int) string {
-	if !math.is_finite(x) {
-		return x.str()
-	}
+// fixed_float shifts the decimal point of a finite number before rounding.
+fn fixed_float(x f64, decimals int, shift int) string {
 	if x == 0 {
 		return if decimals == 0 { '0' } else { '0.' + '0'.repeat(decimals) }
 	}
@@ -194,7 +193,7 @@ fn fixed_float(x f64, decimals int) string {
 	exponent_start := s.index('e') or { return s }
 	exponent := s[exponent_start + 1..].int()
 	digits := s[..exponent_start].replace('.', '')
-	decimal_position := exponent + 1
+	decimal_position := exponent + 1 + shift
 	mut int_part := '0'
 	mut frac := ''
 	if decimal_position <= 0 {

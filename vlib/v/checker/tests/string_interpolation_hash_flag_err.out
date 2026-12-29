@@ -1,0 +1,5 @@
+vlib/v/checker/tests/string_interpolation_hash_flag_err.vv:2:17: error: unknown character `#` in the format of a string interpolation
+    1 | fn main() {
+    2 |     println('${255:#x}')
+      |                    ^
+    3 | }

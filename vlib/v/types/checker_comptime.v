@@ -6887,17 +6887,12 @@ fn (mut tc TypeChecker) check_integer_literal_cast_overflow(id flat.NodeId, node
 	if parse_error != 0 || clean_target.props.has(.unsigned) {
 		return
 	}
-	unsigned_max := if bit_size >= 64 {
-		max_u64
-	} else {
-		(u64(1) << bit_size) - 1
-	}
 	signed_max := (u64(1) << (bit_size - 1)) - 1
-	overflows_sign_bit := value == unsigned_max
-		|| (is_negative && value == signed_max + 2)
-		|| (!is_negative && value == signed_max + 1)
-	if overflows_sign_bit {
-		tc.record_warning_at(.assignment_mismatch, 'value `${literal}` overflows `${target_name}`, this will be considered hard error soon', id, node.pos)
+	// a negative magnitude of signed_max + 1 is the type's minimum (e.g. i8(-128))
+	overflows := (!is_negative && value > signed_max)
+		|| (is_negative && value > signed_max + 1)
+	if overflows {
+		tc.record_error_at(.assignment_mismatch, 'value `${literal}` overflows `${target_name}`', id, node.pos)
 	}
 }
 
@@ -6908,8 +6903,13 @@ fn (tc &TypeChecker) integer_literal_source(id flat.NodeId) ?string {
 		return if text.len > 0 && !text.starts_with('bitsof') { text } else { node.value }
 	}
 	if node.kind == .prefix && node.op in [.plus, .minus] && node.children_count == 1 {
-		if tc.a.nodes[int(tc.a.child(&node, 0))].kind == .int_literal {
-			return tc.source_text_for_node(id)
+		mut child := tc.a.child(&node, 0)
+		for tc.a.node(child).kind == .paren && tc.a.node(child).children_count == 1 {
+			child = tc.a.child(tc.a.node(child), 0)
+		}
+		if tc.a.node(child).kind == .int_literal {
+			magnitude := tc.integer_literal_source(child)?
+			return if node.op == .minus { '-' + magnitude } else { '+' + magnitude }
 		}
 	}
 	if node.kind in [.expr_stmt, .paren] && node.children_count == 1 {
@@ -14936,7 +14936,7 @@ fn (mut tc TypeChecker) check_lambda_expr(id flat.NodeId, node flat.Node) {
 	if node.children_count == 0 {
 		return
 	}
-	if tc.lambda_is_uncontextualized_if_branch_value(id) {
+	if tc.lambda_lacks_callback_context(id, node) {
 		tc.record_error_at(.call_arg_mismatch, 'lambda expressions are allowed only in places expecting function callbacks', id, node.pos)
 	}
 	expected_fn := tc.lambda_expected_fn_type(id)
@@ -15049,12 +15049,21 @@ fn (tc &TypeChecker) lambda_invalid_value_name(id flat.NodeId) ?string {
 	return none
 }
 
-fn (tc &TypeChecker) lambda_is_uncontextualized_if_branch_value(id flat.NodeId) bool {
+fn (tc &TypeChecker) lambda_lacks_callback_context(id flat.NodeId, node flat.Node) bool {
 	mut branch_id := tc.direct_parent_id(id)
 	if !tc.valid_node_id(branch_id) {
 		return false
 	}
 	mut branch := tc.a.node(branch_id)
+	for branch.kind == .paren {
+		branch_id = tc.direct_parent_id(branch_id)
+		branch = tc.checked_node(branch_id) or { return false }
+	}
+	if branch.kind == .decl_assign {
+		// A standalone declaration supplies no parameter types. A zero-argument
+		// lambda has only its body as a child and can infer its result directly.
+		return branch.typ == 0 && node.children_count > 1
+	}
 	if branch.kind == .expr_stmt {
 		branch_id = tc.direct_parent_id(branch_id)
 		if !tc.valid_node_id(branch_id) {
@@ -19678,6 +19687,36 @@ fn (mut tc TypeChecker) apply_assignment_smartcasts(updates &AssignmentSmartcast
 	}
 }
 
+fn (mut tc TypeChecker) warn_repeated_assignment_targets(node flat.Node) {
+	lhs_count := tc.multi_assign_lhs_count(node)
+	rhs_count := int(node.children_count) - lhs_count
+	// Swaps and pairs returned by calls need no map.
+	if lhs_count == 2 {
+		first := tc.a.node(tc.unwrap_paren_expr_id(tc.a.child(&node, 0)))
+		id := tc.unwrap_paren_expr_id(tc.a.child(&node, multi_assign_lhs_index(1, rhs_count)))
+		second := tc.a.node(id)
+		if first.kind == .ident && second.kind == .ident && first.value !in ['', '_']
+			&& first.value == second.value {
+			tc.record_warning_at(.assignment_mismatch, 'repeated assignment to `${second.value}` in the same statement',
+				id, second.pos)
+		}
+		return
+	}
+	mut seen := map[string]bool{}
+	for i in 0 .. lhs_count {
+		id := tc.unwrap_paren_expr_id(tc.a.child(&node, multi_assign_lhs_index(i, rhs_count)))
+		target := tc.a.node(id)
+		if target.kind != .ident || target.value in ['', '_'] {
+			continue
+		}
+		if seen[target.value] {
+			tc.record_warning_at(.assignment_mismatch, 'repeated assignment to `${target.value}` in the same statement',
+				id, target.pos)
+		}
+		seen[target.value] = true
+	}
+}
+
 // check_assign validates check assign state for types.
 fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 	if node.children_count < 2 {
@@ -19706,6 +19745,9 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		rhs_id := tc.a.child(&node, 1)
 		tc.record_error_at(.assignment_mismatch, 'expecting `:=` (e.g. `mut x :=`)', id, tc.assignment_operator_pos(node, lhs_id, rhs_id))
 		return
+	}
+	if node.op == .assign && node.children_count > 2 && !tc.node_is_from_translated_file(node) {
+		tc.warn_repeated_assignment_targets(node)
 	}
 	if tc.check_multi_return_assign(id, node, false) {
 		return
@@ -20988,6 +21030,16 @@ fn (mut tc TypeChecker) record_compound_assignment_operand_errors(op flat.Op, lh
 			.right_shift_assign, .right_shift_unsigned_assign]
 			&& translated_integer_type(lhs_type) && translated_integer_type(rhs_type) {
 			return
+		}
+	}
+	// an integer literal used in a compound assignment must fit the left type,
+	// like `T(lit)` does
+	lhs_for_literal := unalias_type(lhs_type)
+	if op in [.plus_assign, .minus_assign, .mul_assign, .div_assign, .mod_assign, .amp_assign,
+		.pipe_assign, .xor_assign] && lhs_for_literal is Primitive && lhs_for_literal.props.has(.integer) {
+		rhs_literal_node := tc.a.node(rhs_id)
+		if rhs_literal_node.kind in [.int_literal, .prefix, .paren] {
+			tc.check_integer_literal_cast_overflow(rhs_id, *rhs_literal_node, rhs_id, lhs_type)
 		}
 	}
 	if op == .minus_assign && (array_type_from_receiver(lhs_type) != none

@@ -22,6 +22,7 @@ const words = [[u64(0xffffffffffffffff), u64(1)]!, [u64(2), u64(3)]!]!
 fn main() {
  _ = int(2147483647)
  _ = i8(127)
+ _ = i8(u8(200))
  _ = i16(32767)
  _ = i32(2147483647)
  _ = i64(9223372036854775807)
@@ -39,17 +40,23 @@ fn main() {
 	assert tc.checking_nodes.all(!it)
 }
 
-fn test_numeric_literal_cast_preserves_overflow_errors_and_warnings() {
+fn test_numeric_literal_cast_preserves_overflow_errors() {
 	tc := numeric_cast_checker('overflow', 'module main
 fn main() {
  _ = u8(256)
  _ = u64(18446744073709551616)
+ mut n := u8(1)
+ n += -1
+ _ = i8(200)
  _ = i16(32768)
 }
 ')
 	assert tc.errors.any(it.msg == 'value `256` overflows `u8`'), tc.errors.str()
 	assert tc.errors.any(it.msg == 'value `18446744073709551616` overflows `u64`'), tc.errors.str()
-	assert tc.notices.any(it.msg == 'value `32768` overflows `i16`, this will be considered hard error soon' && it.severity == 'warning:'), tc.notices.str()
+	assert tc.errors.any(it.msg == 'cannot assign negative value to unsigned integer type'), tc.errors.str()
+	assert tc.errors.any(it.msg == 'value `200` overflows `i8`'), tc.errors.str()
+	assert tc.errors.any(it.msg == 'value `32768` overflows `i16`'), tc.errors.str()
+	assert tc.notices.len == 0, tc.notices.str()
 	assert tc.checking_nodes.all(!it)
 }
 
@@ -181,4 +188,30 @@ fn main() {
 		'cannot cast string to `byteptr`, use byteptr(s.str) instead',
 		'cannot cast string to `charptr`, use charptr(s.str) instead',
 	], tc.errors.str()
+}
+
+fn test_unsigned_return_literal_overflow() {
+	tc := numeric_cast_checker('return_overflow', 'module main
+fn too_big() u8 { return 300 }
+fn max_byte() u8 { return 255 }
+fn too_wide() u16 { return (0x1_0000) }
+fn main() {}
+')
+	assert tc.errors.len == 2, tc.errors.str()
+	assert tc.errors.any(it.msg == 'value `300` overflows `u8`'), tc.errors.str()
+	assert tc.errors.any(it.msg == 'value `0x10000` overflows `u16`'), tc.errors.str()
+}
+
+fn test_unsigned_field_default_literal_overflow() {
+	tc := numeric_cast_checker('default_overflow', 'module main
+struct Sample {
+	too_big u8 = 300
+	max_byte u8 = 255
+	too_wide u16 = 65_536
+}
+fn main() {}
+')
+	assert tc.errors.len == 2, tc.errors.str()
+	assert tc.errors.any(it.msg == 'value `300` overflows `u8`'), tc.errors.str()
+	assert tc.errors.any(it.msg == 'value `65536` overflows `u16`'), tc.errors.str()
 }

@@ -110,6 +110,9 @@ generic conversion.
 Partial tables preserve the existing defaults inside a present optional struct.
 When that optional field is `none`, a table initializes it from the struct's own defaults.
 
+When encoding a struct, `time.Time` fields become UTC date-times with nanosecond precision.
+Empty `toml.Date`, `toml.Time` and `toml.DateTime` fields are omitted.
+
 TOML has no struct embedding, so the fields of an embedded struct are read from and
 written to the same table as the fields of the embedding struct. When decoding, a
 table named after the embedded struct (e.g. `[Db]`) is accepted too and takes
@@ -167,6 +170,9 @@ uses `[<int>]`. Quoted keys are also supported by using
 the delimiters `"` or `'`. Brackets inside quotes are part of the key.
 For example, `doc.value('"list[0]"')` looks up the literal key `list[0]`,
 while `doc.value('list[0]')` selects the first item in `list`.
+For nested arrays, `data[1][0]` and `data[1].[0]` both select the first item in the second array.
+Indices must be non-negative decimal integers. Invalid or out-of-range indices return
+`toml.null` from `value` and an error from `value_opt`.
 
 `doc.value('table.array[0].a."b.c"')`
 

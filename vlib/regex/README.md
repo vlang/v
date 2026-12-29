@@ -75,6 +75,7 @@ but it doesn't match `C` or `z`.
 Inside a cc, it is possible to specify a "range" of characters, for example
 `[ad-h]` is equivalent to writing `[adefgh]`.
 
+A range can have equal endpoints, but a reversed range such as `[z-a]` is invalid.
 An escaped literal can end a range. For example, `[!-\]]` includes characters
 from `!` through `]`. A shorthand class such as `\d` cannot end a range.
 When rebuilding a pattern, `get_query()` escapes literal metacharacters both inside
@@ -101,7 +102,8 @@ It is possible to mix all the properties of the char class together.
 > - `\d` numeric chars,
 > - `\a` lower case chars.
 
-A minus immediately after a completed range is also literal. For example,
+A minus immediately after a shorthand class or a completed range is also literal.
+For example, `[\d-z]` matches a digit, a minus, or `z`.
 `[a-z-0-9]` matches lowercase letters, digits, and a minus; the `a-z` range remains intact.
 
 ### Meta-chars

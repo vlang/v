@@ -8,6 +8,7 @@ import toml.input
 import toml.scanner
 import toml.parser
 import strconv
+import time
 
 // Null is used in sumtype checks as a "default" value when nothing else is possible.
 pub struct Null {
@@ -551,6 +552,18 @@ fn get_option_payload[T](val ?T) T {
 	return val or { T{} }
 }
 
+fn put_encoded_field(mut fields map[string]Any, key string, value Any) {
+	match value {
+		DateTime, Date, Time {
+			if value.str() == '' {
+				return
+			}
+		}
+		else {}
+	}
+	fields[key] = value
+}
+
 fn encode_struct[T](typ T) map[string]Any {
 	mut mp := map[string]Any{}
 	$for field in T.fields {
@@ -580,16 +593,16 @@ fn encode_struct[T](typ T) map[string]Any {
 				} else {
 					// Scalar embeds (`DateTime`, `Date`, `Time`) and embedded types with a
 					// custom `to_toml` method are kept as one value under the field name.
-					mp[field_name] = embedded_any
+					put_encoded_field(mut mp, field_name, embedded_any)
 				}
 			} $else $if field.typ is $option {
 				// TOML has no null, so a `none` field is left out of the table.
 				opt_value := typ.$(field.name)
 				if opt_value != none {
-					mp[field_name] = to_any(get_option_payload(opt_value))
+					put_encoded_field(mut mp, field_name, to_any(get_option_payload(opt_value)))
 				}
 			} $else {
-				mp[field_name] = to_any(typ.$(field.name))
+				put_encoded_field(mut mp, field_name, to_any(typ.$(field.name)))
 			}
 		}
 	}
@@ -602,7 +615,10 @@ fn voidptr_to_toml_string[T](value T) string {
 }
 
 fn to_any[T](value T) Any {
-	$if T is $enum {
+	$if T is time.Time {
+		stamp := value.format_rfc3339_nano()
+		return Any(DateTime{stamp.replace('.000000000Z', 'Z')})
+	} $else $if T is $enum {
 		return Any(int(value))
 	} $else $if T is Date {
 		return Any(value)
@@ -785,19 +801,37 @@ fn parse_key_parts(key string) ![]KeyPart {
 	return out
 }
 
-// parse_array_key separates an unquoted array index from the key.
-fn parse_array_key(key KeyPart) (string, int) {
-	mut index := -1
-	mut k := key.name
-	if !key.quoted && k.contains('[') {
-		index = k.all_after('[').all_before(']').int()
-		if k.starts_with('[') {
-			k = '' // k.all_after(']')
-		} else {
-			k = k.all_before('[')
-		}
+// parse_array_key returns the name length and any consecutive decimal indices.
+fn parse_array_key(key KeyPart) ?(int, []int) {
+	if key.quoted {
+		return key.name.len, []int{}
 	}
-	return k, index
+	name := key.name
+	start := name.index('[') or { return name.len, []int{} }
+	mut indices := []int{}
+	mut pos := start
+	for pos < name.len {
+		if name[pos] != `[` {
+			return none
+		}
+		pos++
+		digits := pos
+		mut index := 0
+		for pos < name.len && name[pos].is_digit() {
+			digit := int(name[pos] - `0`)
+			if index > (max_int - digit) / 10 {
+				return none
+			}
+			index = index * 10 + digit
+			pos++
+		}
+		if pos == digits || pos == name.len || name[pos] != `]` {
+			return none
+		}
+		indices << index
+		pos++
+	}
+	return start, indices
 }
 
 // decode decodes a TOML `string` into the target struct type `T`.
@@ -825,7 +859,7 @@ pub fn (d &Doc) reflect[T]() T {
 // `key` supports a small query syntax scheme:
 // Maps can be queried in "dotted" form e.g. `a.b.c`.
 // quoted keys are supported as `a."b.c"` or `a.'b.c'`.
-// Arrays can be queried with `a[0].b[1].[2]`.
+// Arrays accept consecutive non-negative decimal indices, as in `a[0].b[1][2]`.
 pub fn (d &Doc) value(key string) Any {
 	key_split := parse_key_parts(key) or { return null }
 	return d.value_(d.ast.table, key_split)
@@ -849,28 +883,22 @@ fn (d &Doc) value_(value ast.Value, key []KeyPart) Any {
 	if key.len == 0 {
 		return null
 	}
-	mut ast_value := ast.Value(ast.Null{})
-	k, index := parse_array_key(key[0])
-
-	if k == '' {
-		if value is []ast.Value {
-			ast_value = value[index] or { return null }
+	name_len, indices := parse_array_key(key[0]) or { return null }
+	mut ast_value := value
+	if name_len > 0 {
+		if value is map[string]ast.Value {
+			ast_value = value[key[0].name[..name_len]] or { return null }
 		} else {
 			return null
 		}
 	}
-
-	if value is map[string]ast.Value {
-		ast_value = value[k] or { return null }
-		if index > -1 {
-			if ast_value is []ast.Value {
-				ast_value = ast_value[index] or { return null }
-			} else {
-				return null
-			}
+	for index in indices {
+		if ast_value is []ast.Value {
+			ast_value = ast_value[index] or { return null }
+		} else {
+			return null
 		}
 	}
-
 	if key.len <= 1 {
 		return ast_to_any(ast_value)
 	}

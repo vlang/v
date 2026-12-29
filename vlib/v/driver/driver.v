@@ -28454,7 +28454,7 @@ fn implicit_import_file_flags(a &flat.FlatAst, first int, end int) u8 {
 			flags |= implicit_file_needs_debugger
 		}
 		if flags & implicit_file_needs_sync == 0 {
-			if node.kind == .lock_expr
+			if node.kind in [.lock_expr, .select_stmt]
 				|| (node.kind in [.field_decl, .param, .array_init, .array_literal]
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
@@ -28551,7 +28551,7 @@ fn scan_implicit_imports(a &flat.FlatAst, end_node int, mut scan ImplicitImportS
 			scan.needs_debugger = true
 		}
 		if !scan.needs_sync {
-			if node.kind == .lock_expr
+			if node.kind in [.lock_expr, .select_stmt]
 				|| (node.kind in [.field_decl, .param, .array_init, .array_literal]
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))

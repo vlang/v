@@ -4,6 +4,9 @@ Integer literals in plain assignments and individual `match` cases must fit the 
 target type (`u8`, `u16`, `u32` or `u64`). For example, assigning `256` to a `u8` or
 matching a `u8` against `300` produces an overflow error.
 
+Label names must be unique within a function or script, including labels on loops.
+A nested function can use the same label as its enclosing function.
+
 A local declaration cannot reuse an imported module name or its alias. This also applies
 to each name in a multi-return declaration such as `dir, file := split(path)`. Choose
 a different local name or use `_` to discard a value. The checker also reports conflicts
@@ -183,6 +186,9 @@ inside parentheses or a collapsed struct literal. Bare `nil` still requires an u
 
 Calls inferred inside a comptime sum-type branch use that branch's concrete variant type.
 Explicit generic arguments retain the types written at the call site.
+
+Checking and building a concrete generic instance report non-integer shift operands.
+For example, `fn twice[T](x T) T { return x << 1 }` accepts `twice(2)` and rejects `twice(2.5)`.
 
 Concrete generic instances report incompatible returned names and fields during checking and
 building, including generic closures and methods. For example, `fn flag[T](value T) bool`

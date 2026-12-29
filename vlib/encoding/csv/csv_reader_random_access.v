@@ -252,6 +252,14 @@ fn (mut cr RandomAccessReader) fill_buffer(i i64) !i64 {
 	return i64(-1)
 }
 
+fn (mut cr RandomAccessReader) scan_buffer(i i64) !i64 {
+	n := cr.fill_buffer(i)!
+	if n <= 0 {
+		return error('CSV input ended before the configured end index')
+	}
+	return if n > cr.end_index - i { cr.end_index - i } else { n }
+}
+
 // copy_configuration copies the configuration from another csv RandomAccessReader
 // this function is a helper for using the RandomAccessReader in multi threaded applications
 // pay attention to the free process
@@ -289,7 +297,7 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 
 		// mut counter := i64(0)
 		for i < cr.end_index {
-			read_bytes_count := cr.fill_buffer(i)!
+			read_bytes_count := cr.scan_buffer(i)!
 
 			// DEBUG print
 			// perc := f32(counter) / f32(cr.end_index) * 100.0
@@ -300,14 +308,20 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 			mut i1 := i64(0)
 			for i1 < read_bytes_count {
 				// println("loop char: ${*&u8(p1):c}")
+				if drop_row && *p1 != cr.end_line {
+					p1++
+					i1++
+					continue
+				}
 				// manage quote char
 				if *p1 == cr.quote {
 					quote_flag = !quote_flag
 					p1++
 					i1++
 				}
-				// manage comment line
-				else if !quote_flag && *p1 == cr.comment && cr.csv_map[cr.csv_map.len - 1].len <= 1 {
+				// manage comment line (only at the start of a row)
+				else if !quote_flag && *p1 == cr.comment && cr.csv_map[cr.csv_map.len - 1].len == 1
+					&& (i + i1) == cr.csv_map[cr.csv_map.len - 1][0] {
 					drop_row = true
 					p1++
 					i1++
@@ -364,9 +378,12 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 	if quote_flag {
 		return error('ERROR: quote not closed at row ${count}!')
 	}
-	// remove last row if it is not a valid one
-	if cr.csv_map[cr.csv_map.len - 1].len < 2 {
-		cr.csv_map.delete(cr.csv_map.len - 1)
+	// EOF is the last cell boundary, including for an empty trailing cell.
+	last := cr.csv_map.len - 1
+	if drop_row || cr.csv_map[last][0] >= i {
+		cr.csv_map.delete(last)
+	} else {
+		cr.csv_map[last] << i
 	}
 
 	// if File return to the start of the file
@@ -377,10 +394,10 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 	// println("map_csv Done! ${count}")
 }
 
-// get_row get a row from the CSV file as a string array
+// get_row returns the cells of row y, or an empty array for an out-of-range index.
 pub fn (mut cr RandomAccessReader) get_row(y int) ![]string {
 	mut h := []string{}
-	if cr.csv_map.len > 1 {
+	if y >= 0 && y < cr.csv_map.len {
 		for x in 0 .. (cr.csv_map[y].len - 1) {
 			h << cr.get_cell(x: x, y: y)!
 		}
@@ -508,11 +525,10 @@ pub:
 	header_row int // row where to inspect the header
 }
 
-// build_header_dict infer the header, it use the first available row in not row number is passesd
-// it try to infer the type of column using the first available row after the header
-// By default all the column are of the string type
+// build_header_dict infers column types from the first row after the header.
+// Columns with empty samples default to strings.
 pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
-	if cr.csv_map.len > 1 && cfg.header_row >= 0 && cfg.header_row < cr.csv_map.len {
+	if cr.csv_map.len > 0 && cfg.header_row >= 0 && cfg.header_row < cr.csv_map.len {
 		cr.header_row = cfg.header_row
 		for col in 0 .. (cr.csv_map[cfg.header_row].len - 1) {
 			// fill the base struct
@@ -554,7 +570,7 @@ pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
 				}
 
 				// if no alpha_c can be and int or a float
-				if alpha_c == 0 {
+				if alpha_c == 0 && int_c > 0 {
 					if float_c > 0 {
 						htype = .f32
 					} else {
@@ -592,7 +608,7 @@ pub fn (mut cr RandomAccessReader) rows_count() !i64 {
 	unsafe {
 		p := &u8(cr.mem_buf)
 		for i < cr.end_index {
-			read_bytes_count := cr.fill_buffer(i)!
+			read_bytes_count := cr.scan_buffer(i)!
 			// println("${i:-12d} of ${cr.f_len:-12d} readed: ${read_bytes_count}")
 			mut p1 := p
 			mut i1 := 0
@@ -626,6 +642,8 @@ pub fn (mut cr RandomAccessReader) rows_count() !i64 {
 	if cr.mem_buf_type == file_csv {
 		cr.f.seek(cr.start_index, .start)!
 	}
-	// println("rows_count Done!")
+	if !at_start && !comment && !quoted {
+		count++
+	}
 	return count
 }

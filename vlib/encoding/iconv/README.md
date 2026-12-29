@@ -10,7 +10,9 @@
 - `read_file_encoding(path, encoding) !string` and
   `write_file_encoding(path, text, encoding, bom) !` read and write files.
 - `create_utf_string_with_bom` and `remove_utf_string_with_bom` add or strip
-  UTF byte order marks.
+  UTF byte order marks. Stripping a mark from a BOM-only input returns an empty array.
+
+`read_file_encoding` returns a read error when the file cannot be opened.
 
 Use an encoding name supported by the system, such as `UTF-8` or
 `ISO-8859-1`. For UTF-16 and UTF-32, specify the byte order explicitly,

@@ -956,6 +956,8 @@ fn main() {
 
 The values of multiple variables can be changed in one line.
 In this way, their values can be swapped without an intermediary variable.
+The compiler warns if the same variable name appears more than once on the left of `=`.
+You can repeat `_` to discard several values.
 
 ```v
 mut a := 0
@@ -1056,6 +1058,8 @@ voidptr // this one is mostly used for [C interoperability](#v-and-c)
 > `n := i64(2147483648)`.
 > Native ARM64 builds use the same platform width for `int`, `min_int`, and `max_int`.
 > `uint` has the same width and is unsigned.
+> For fixed-width unsigned types, an integer literal used as a direct return value or field
+> default must fit the declared type. For example, `300` exceeds the `u8` maximum of `255`.
 
 `isize` and `usize` are deprecated. Replace `isize` with `int` and `usize` with `uint`.
 Use `uint` for pointer addresses and C `size_t` values to preserve
@@ -1117,7 +1121,8 @@ Arithmetic wraps at the declared width. Signed division truncates toward zero.
 `>>` preserves the sign of a signed value. `>>>` fills with zeros and returns the unsigned
 type of the same width. An explicit cast can narrow a runtime value. Use `-check-casts` to
 trap lossy conversions and `-check-overflow` to trap arithmetic overflow on the C backend.
-Out-of-range positive literal casts such as `u7(128)` are compile-time errors.
+The compiler rejects out-of-range integer literal casts such as `u7(128)`, `i8(200)`
+and `i8(-129)`. To narrow a typed value explicitly, use a cast such as `i8(u8(200))`.
 Direct casts between floating-point values and custom integers wider than 64 bits
 are unsupported. The standard `i128` and `u128` types retain their numeric casts.
 
@@ -1429,7 +1434,7 @@ To use a format specifier, follow this pattern:
   Runtime precisions use the same parenthesized form, for example `${value:(width).(precision)f}`.
   Negative zero keeps its sign when formatted, including when trailing zeros are omitted.
 - type: `f` and `F` specify the input is a float and should be rendered as such, `e` and `E` specify
-  the input is a float and should be rendered as an exponent (partially broken), `g` and `G` specify
+  scientific notation with a default of six digits after the decimal point. `g` and `G` specify
   the input is a float--the renderer will use floating point notation for small values and exponent
   notation for large values, `d` specifies the input is an integer and should be rendered in base-10
   digits, `x` and `X` require an integer and will render it as hexadecimal digits, `o` requires an
@@ -1647,6 +1652,8 @@ f2 := f32(3.14)
 
 If you do not specify the type explicitly, by default float literals
 will have the type of `f64`.
+A float literal may start with a decimal point, as in `.5`. A second decimal point,
+as in `.1.2`, is an error.
 
 Integer literals can be assigned to `f32` and `f64` variables without a cast.
 Unary `+`, unary `-`, parentheses, and arithmetic on integer literals and on the
@@ -1682,6 +1689,10 @@ By default, dividing the minimum signed integer by `-1` returns that minimum val
 and the corresponding remainder is `0`. Integer division and remainder by zero panic at runtime.
 These rules also apply to `/=` and `%=`.
 String interpolation preserves that integer width before formatting a wrapped result.
+
+For arithmetic and bitwise compound assignments other than shifts, an integer literal
+must fit the target type. For example, the compiler rejects both `n += 256` and `n += -1`
+when `n` is a `u8`.
 
 Known excessive literal counts for `<<` and `>>` are rejected at compile time. For a direct
 integer-literal left operand, these operators reject literal counts of 64 or more. Use a wider left
@@ -1726,6 +1737,8 @@ Chained array methods also use the concrete result type of a generic mapper, as 
 An array is a collection of data elements of the same type. An array literal is a
 list of expressions surrounded by square brackets. An individual element can be
 accessed using an *index* expression. Indexing starts from `0`.
+An array literal cannot be an assignment target. Store the array in a mutable variable
+to replace the array or update its elements.
 
 Array elements must have a value type: `void` is not allowed, including through aliases or
 nested arrays. Arrays of `voidptr` or functions returning `void` are allowed.
@@ -4653,8 +4666,10 @@ fn main() {
 ### Lambda expressions
 
 Lambda expressions in V are small anonymous functions, defined using
-the `|variables| expression` syntax. Note: this syntax is valid only inside calls to higher
-order functions.
+the `|variables| expression` syntax. V infers parameter types from the expected callback type,
+for example in a call to a higher-order function or when initializing a function field.
+A declaration like `f := |x| x + 1` gives V no type for `x`. Use an anonymous function
+with explicit types instead, such as `f := fn (x int) int { return x + 1 }`.
 
 An array method's lambda parameter has its own scope. Reusing an enclosing local's name in
 `map`, `filter`, `any`, `all`, or `count` does not change that local's value or type.
@@ -4695,7 +4710,7 @@ functions referenced only from the callback body.
 
 V supports closures too.
 This means that anonymous functions can inherit variables from the scope they were created in.
-They must do so explicitly by listing all variables that are inherited.
+List each inherited variable exactly once in the capture list, even when using `mut`.
 
 Each anonymous function has its own local scope. Locals, including `for` iteration variables,
 may reuse names of enclosing variables that are not captured.
@@ -6285,8 +6300,9 @@ Compare an option with `none` before unwrapping it: `value == none` or `value !=
 Options do not expose `.ok` or `.value`. Use an `if` guard, `or` block, or `?` to get the payload.
 After `call()?`, the expression has the payload type, so an expression such as
 `call()? == none` is a type error when the payload is not itself an option.
-An optional pointer can hold a present nil pointer. Printing it displays `&nil`
-as the payload without reading the pointed-to value.
+An optional pointer such as `?&int` prints the reference marker inside the option,
+for example `Option(&1)`. An absent pointer prints as `Option(none)`. A present nil pointer
+prints as `Option(&nil)` without reading the pointed-to value.
 
 An option array initializer with fields, such as `?[]int{len: 2, init: 3}`,
 creates a present array. The empty option initializer `?[]int{}` creates `none`.
@@ -6552,8 +6568,10 @@ in the program's unused generic functions and methods. Accesses that depend on t
 are checked in concrete instances.
 
 Before instantiation, generic declarations check the number of explicit return values and
-compare simple values of known type with the declared concrete return type. Checks that
-depend on a type argument or on selection by `$if` or `$for` are deferred to instantiation.
+compare simple values of known type with the declared concrete return type. In an expression
+such as `return a + missing`, V reports an undeclared `missing` even when `a` has type `T`.
+Checks that depend on a type argument or on selection by `$if` or `$for` are deferred to
+instantiation.
 
 Generic method calls retain the declaring modules of their type arguments when selecting
 the concrete method, including methods returning Result or Option values.
@@ -7011,7 +7029,8 @@ channels simultaneously.
 #### Syntax and Usage
 
 Channels are declared with the type `chan objtype`.
-You can optionally specify a buffer length using the `cap` field:
+The only supported initializer field is `cap`, which sets the buffer capacity.
+It takes an integer expression. A negative constant is a compile-time error.
 
 ```v
 ch := chan int{} // unbuffered - "synchronous"
@@ -7085,6 +7104,8 @@ When a receive is used as a value, its `or {}` block must provide a default of t
 element type or exit the enclosing scope with `return`, `break`, `continue`, or a nonreturning call.
 An optional `IError` can be passed to `close(err)` so receive operations that use
 `or {}` or `?` can distinguish an error termination from a normal close.
+In `if value := <-ch { ... } else { ... }`, the `else` branch receives the close error as
+`err`. After a plain `ch.close()`, `err.msg()` returns `channel closed`.
 
 ```v wip
 ch := chan int{}
@@ -14753,7 +14774,7 @@ comparisons between generic operands specialized to `bool` or its aliases.
 
 <<   left shift             integer << unsigned integer
 >>   right shift            integer >> unsigned integer
->>>  unsigned right shift   integer >> unsigned integer
+>>>  unsigned right shift   integer >>> unsigned integer
 
 
 Precedence    Operator
@@ -14771,6 +14792,10 @@ Assignment Operators
 >>=  <<=  >>>=
 &&= ||=
 ```
+
+The unsigned right shift (`>>>`) fills with zeros and uses the width of its left operand.
+An untyped integer literal has the width of `int`, so `-1 >>> 60` is `15` on a 64-bit target
+and `0` on a 32-bit target. Use `i64(-1) >>> 60` for the same result on both targets.
 
 Note: in V, `assert -10 % 7 == -3` passes. In programming, the sign of the remainder
 depends upon the signs of divisor and dividend.
