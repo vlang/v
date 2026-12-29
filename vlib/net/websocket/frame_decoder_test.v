@@ -1354,7 +1354,7 @@ fn test_parse_client_handshake_rejects_colon_less_header() {
 		assert false, 'server must reject a colon-less header line'
 	}
 	// a well-formed handshake still parses
-	good := 'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n'
+	good := 'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
 	_, _ := s.parse_client_handshake(good, mut c) or {
 		assert false, 'server must accept a well-formed handshake: ${err}'
 		return
@@ -1392,7 +1392,7 @@ fn test_handshake_preserves_colons_in_values() ! {
 	mut c := Client{}
 	key := 'dGhlIHNhbXBsZSBub25jZQ=='
 	challenge := create_key_challenge_response(key)!
-	request := 'GET / HTTP/1.1\r\nHost: localhost:8080\r\nX-URL: https://example.com:443/path\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\n\r\n'
+	request := 'GET / HTTP/1.1\r\nHost: localhost:8080\r\nX-URL: https://example.com:443/path\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n'
 	_, client := s.parse_client_handshake(request, mut c)!
 	assert client.client_key == key
 	mut ws := Client{}
@@ -1453,7 +1453,7 @@ fn test_read_handshake_str_reads_requests_longer_than_1_kib() ! {
 		lines << 'X-Padding-${i}: ${line_value}\r\n'
 	}
 	padding := lines.join('')
-	request := 'GET /?token=abc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${padding}\r\n'
+	request := 'GET /?token=abc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n${padding}\r\n'
 	assert request.len > 2048
 	payload := fixture_bytes('hello')
 	mut wire := request.bytes()
@@ -1823,5 +1823,45 @@ fn test_accept_backoff_is_bounded() {
 	for ms in [5, 10, 20, 40, 80, 160, 200, 200] {
 		delay = accept_backoff(delay)
 		assert delay == ms * time.millisecond
+	}
+}
+
+fn test_handshake_requires_each_header() ! {
+	mut s := new_server(.ip, 0, '')
+	mut c := Client{}
+	headers := 'Upgrade: websocket\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+	request := 'GET / HTTP/1.1\r\nHost: x\r\nSec-WebSocket-Version: 13\r\n${headers}\r\n'
+	if _, _ := s.parse_client_handshake(request, mut c) {
+		assert false, 'missing Sec-WebSocket-Key'
+	}
+	response := 'HTTP/1.1 101 Switching Protocols\r\n${headers}\r\n'
+	if _ := c.check_handshake_response(response, 'key') {
+		assert false, 'missing Sec-WebSocket-Accept'
+	}
+}
+
+fn test_listener_requires_websocket_version_13() ! {
+	for version in ['', 'Sec-WebSocket-Version: 8\r\n'] {
+		mut s := new_server(.ip, 0, '')
+		mut c, mut sender := handshake_test_pair()!
+		defer {
+			c.shutdown_socket() or {}
+			sender.close() or {}
+		}
+		sender.set_read_timeout(2 * time.second)
+		request := 'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${version}\r\n'
+		handshake_test_write(mut sender, request.bytes())!
+		if _, _ := s.handle_server_handshake(mut c) {
+			assert false, 'expected version negotiation to fail'
+		} else {
+			if version == '' {
+				assert err.code() == 400
+				assert sender.read_line().trim_space() == 'HTTP/1.1 400 Bad Request'
+			} else {
+				assert err.code() == 426
+				assert sender.read_line().trim_space() == 'HTTP/1.1 426 Upgrade Required'
+				assert sender.read_line().trim_space() == 'Sec-WebSocket-Version: 13'
+			}
+		}
 	}
 }

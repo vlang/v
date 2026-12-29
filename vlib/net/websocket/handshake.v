@@ -35,7 +35,18 @@ fn (mut ws Client) handshake() ! {
 // handle_server_handshake manages websocket server handshake process
 fn (mut s Server) handle_server_handshake(mut c Client) !(string, &ServerClient) {
 	msg := c.read_handshake_str()!
-	handshake_response, client := s.parse_client_handshake(msg, mut c)!
+	handshake_response, client := s.parse_client_handshake(msg, mut c) or {
+		if err.code() in [400, 426] {
+			status := if err.code() == 426 {
+				'426 Upgrade Required\r\nSec-WebSocket-Version: 13\r\nUpgrade: websocket'
+			} else {
+				'400 Bad Request'
+			}
+			c.socket_write('HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'.bytes()) or {}
+			c.shutdown_socket() or {}
+		}
+		return err
+	}
 	if s.route != '' && client.resource_name.all_before('?') != s.route {
 		c.socket_write('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'.bytes()) or {}
 		c.shutdown_socket() or {}
@@ -63,6 +74,7 @@ fn (mut s Server) parse_client_handshake(client_handshake string, mut c Client) 
 	}
 	mut seckey := ''
 	mut flags := []Flag{}
+	mut version := ''
 	mut key := ''
 	for i in 1 .. lines.len {
 		if lines[i].len <= 0 || lines[i] == '\r\n' {
@@ -80,6 +92,12 @@ fn (mut s Server) parse_client_handshake(client_handshake string, mut c Client) 
 			'connection' {
 				flags << .has_connection
 			}
+			'sec-websocket-version' {
+				if version != '' || keys[1] == '' {
+					return error_with_code('invalid Sec-WebSocket-Version', 400)
+				}
+				version = keys[1]
+			}
 			'sec-websocket-key' {
 				key = keys[1]
 				s.logger.debug('server-> got key: ${key}')
@@ -92,8 +110,14 @@ fn (mut s Server) parse_client_handshake(client_handshake string, mut c Client) 
 			}
 		}
 	}
-	if flags.len < 3 {
+	if .has_upgrade !in flags || .has_connection !in flags || .has_accept !in flags {
 		return error_with_code('invalid client handshake, ${client_handshake}', 4)
+	}
+	if version == '' {
+		return error_with_code('missing Sec-WebSocket-Version', 400)
+	}
+	if version != '13' {
+		return error_with_code('unsupported Sec-WebSocket-Version', 426)
 	}
 	server_handshake := 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${seckey}\r\n\r\n'
 	server_client := &ServerClient{
@@ -139,6 +163,7 @@ fn (mut ws Client) read_handshake(seckey string) ! {
 // check_handshake_response checks the response from handshake and returns
 // the response and secure key provided by the websocket client
 fn (mut ws Client) check_handshake_response(handshake_response string, seckey string) ! {
+	ws.flags.clear()
 	ws.debug_log('handshake response:\n${handshake_response}')
 	lines := handshake_response.split_into_lines()
 	if lines.len == 0 {
@@ -177,8 +202,7 @@ fn (mut ws Client) check_handshake_response(handshake_response string, seckey st
 			else {}
 		}
 	}
-	if ws.flags.len < 3 {
-		ws.close(1002, 'invalid websocket HTTP headers')!
+	if .has_upgrade !in ws.flags || .has_connection !in ws.flags || .has_accept !in ws.flags {
 		return error_with_code('invalid websocket HTTP headers', 8)
 	}
 }
