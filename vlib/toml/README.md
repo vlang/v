@@ -167,6 +167,9 @@ uses `[<int>]`. Quoted keys are also supported by using
 the delimiters `"` or `'`. Brackets inside quotes are part of the key.
 For example, `doc.value('"list[0]"')` looks up the literal key `list[0]`,
 while `doc.value('list[0]')` selects the first item in `list`.
+For nested arrays, `data[1][0]` and `data[1].[0]` both select the first item in the second array.
+Indices must be non-negative decimal integers. Invalid or out-of-range indices return
+`toml.null` from `value` and an error from `value_opt`.
 
 `doc.value('table.array[0].a."b.c"')`
 
