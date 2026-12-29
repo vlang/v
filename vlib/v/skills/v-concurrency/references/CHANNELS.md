@@ -91,7 +91,17 @@ Rules that prevent the usual bugs:
   `push on closed channel`.
 - **`for x in ch` does not compile.** Loop on `<-ch or { break }`, as above.
 - **`ch.close(err)` carries a reason**, which the receiver gets as `err` in its
-  `or` block, so a consumer can see why the producer stopped.
+  `or` block or the `else` branch of a receive guard.
+
+```v
+ch := chan int{}
+ch.close(error('worker stopped'))
+if value := <-ch {
+	println(value)
+} else {
+	assert err.msg() == 'worker stopped'
+}
+```
 
 ## Worker pool
 
