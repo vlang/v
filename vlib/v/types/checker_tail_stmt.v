@@ -8199,11 +8199,31 @@ fn (mut tc TypeChecker) check_generic_fn_struct_init_type_args(node flat.Node) {
 	}
 }
 
-// unsupported_struct_map_key returns the struct key of the first map in `typ`
-// that uses one, looking through containers and into the substituted fields of
-// generic struct instances: `Set[S]` stores `map[S]u8` without spelling it.
-// Struct keys are not supported, and C code generation would hash and compare
-// only the first bytes of such a key.
+// unsupported_map_key_type returns the first map key type in `key` that the
+// generated map implementation cannot hash and compare: struct, dynamic array
+// and map keys. Fixed arrays of supported element types remain valid keys.
+pub fn unsupported_map_key_type(key Type) ?Type {
+	clean := *unalias_type(&key)
+	match clean {
+		Struct {
+			if clean.source_type_id() != comptime_source_type_any {
+				return clean
+			}
+		}
+		Array, Map {
+			return clean
+		}
+		ArrayFixed {
+			return unsupported_map_key_type(clean.elem_type)
+		}
+		else {}
+	}
+	return none
+}
+
+// unsupported_struct_map_key returns the unsupported key of the first map in
+// `typ`, looking through containers and into the substituted fields of generic
+// struct instances: `Set[S]` stores `map[S]u8` without spelling it.
 fn (tc &TypeChecker) unsupported_struct_map_key(typ Type, mut seen []u32, depth int) ?Type {
 	if depth > 16 {
 		return none
@@ -8211,9 +8231,8 @@ fn (tc &TypeChecker) unsupported_struct_map_key(typ Type, mut seen []u32, depth 
 	clean := unalias_type(typ)
 	match clean {
 		Map {
-			key := unalias_type(clean.key_type)
-			if key is Struct && clean.key_type.source_type_id() != comptime_source_type_any {
-				return *clean.key_type
+			if key := unsupported_map_key_type(clean.key_type) {
+				return key
 			}
 			return tc.unsupported_struct_map_key(clean.value_type, mut seen, depth + 1)
 		}

@@ -443,3 +443,9 @@ clang 24 and tcc 0.9.28rc (x86-64) did, at `-O2` unless named:
 * GCC spreads `=abcd` outputs over the four registers and refuses a fifth. clang puts all of them in
   the first one listed, so it accepts any number, and two of them already overwrite each other. It
   does the same with literal inputs of `abcd`.
+
+### Map key validation
+
+The checker rejects structs, dynamic arrays and maps as keys, including through aliases and
+generic substitutions. Fixed arrays can serve as keys when their elements support map key
+comparison. These restrictions do not apply to map values.
