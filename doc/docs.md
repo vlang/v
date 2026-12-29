@@ -4660,8 +4660,10 @@ fn main() {
 ### Lambda expressions
 
 Lambda expressions in V are small anonymous functions, defined using
-the `|variables| expression` syntax. Note: this syntax is valid only inside calls to higher
-order functions.
+the `|variables| expression` syntax. V infers parameter types from the expected callback type,
+for example in a call to a higher-order function or when initializing a function field.
+A declaration like `f := |x| x + 1` gives V no type for `x`. Use an anonymous function
+with explicit types instead, such as `f := fn (x int) int { return x + 1 }`.
 
 An array method's lambda parameter has its own scope. Reusing an enclosing local's name in
 `map`, `filter`, `any`, `all`, or `count` does not change that local's value or type.
