@@ -2,35 +2,9 @@ import arrays.parallel
 import os
 import v.tempname
 
-fn test_generic_struct_literal_with_qualified_type_argument() {
-	root := os.join_path(os.vtmp_dir(), 'v_generic_struct_literal_qualified_type_${os.getpid()}')
-	os.rmdir_all(root) or {}
-	os.mkdir_all(os.join_path(root, 'record')) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'record', 'record.v'), 'module record
-
-pub struct Collection {}
-') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-
-import record
-
-struct List[T] {
-	items []T
-}
-
-fn collection_list() !List[record.Collection] {
-	return List[record.Collection]{}
-}
-
-fn main() {
-	list := collection_list()!
-	assert list.items.len == 0
-}
-') or { panic(err) }
-	result := os.exec([@VEXE, '-nocache', 'run', root])
+fn test_generic_struct_literal_with_qualified_type_argument() ! {
+	exe := generic_import_executable()!
+	result := os.exec([exe, 'literal'])
 	assert result.exit_code == 0, result.output
 }
 
@@ -299,8 +273,6 @@ fn main() {
 	}
 }
 
-// This fixture has its own build because its imported T can collide with generic types in TOML.
-//
 // A generic parameter is lexical: inside `fn outer[T]`, the `T` in
 // `inner[T](...)` is the parameter even when the file that writes the call also
 // does `import pkg { T }`. The checker resolves the parameter first, so the
@@ -311,54 +283,9 @@ fn main() {
 // A captured generic function value (`f := add[T]`) must also substitute the
 // caller's type. That path uses a separate generic callee so neither case can
 // supply the other's specialization.
-fn test_generic_parameter_wins_over_same_named_selective_import() {
-	dir := os.join_path(os.vtmp_dir(), 'v_generic_param_shadow_${tempname.unique_token()}')
-	os.mkdir(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	os.mkdir_all(os.join_path(dir, 'pkg')) or { panic(err) }
-	os.write_file(os.join_path(dir, 'v.mod'), 'Module{\n\tname: "generic_param_shadow"\n}\n') or {
-		panic(err)
-	}
-	os.write_file(os.join_path(dir, 'pkg', 't.v'), 'module pkg
-
-pub struct T {
-pub mut:
-	id int
-}
-') or { panic(err) }
-	os.write_file(os.join_path(dir, 'main.v'), 'module main
-
-import pkg { T }
-
-fn inner[X](a X, b X) X {
-	return a + b
-}
-
-fn outer[T](a T, b T) T {
-	return inner[T](a, b)
-}
-
-fn add[X](a X, b X) X {
-	return a + b
-}
-
-fn outer_fn_value[T](a T, b T) T {
-	f := add[T]
-	return f(a, b)
-}
-
-fn main() {
-	println(outer[int](2, 3))
-	println(outer_fn_value[int](4, 5))
-}
-') or { panic(err) }
-	out := os.join_path(dir, 'app')
-	compile := os.exec([@VEXE, '-nocache', '-o', '${out}', dir])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-	run := os.exec([out])
+fn test_generic_parameter_wins_over_same_named_selective_import() ! {
+	exe := generic_import_executable()!
+	run := os.exec([exe, 'shadow'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '5\n9', run.output
 }
@@ -1315,21 +1242,82 @@ pub fn value() string {
 	}
 }
 
-// A generic struct field spelled through a dotted submodule or an import alias
-// must still materialize its concrete C specialization when the field is its
-// only use; the qualifier is local to the file, while the declaration is keyed
-// by its full module path (#35422).
-fn test_generic_struct_field_through_dotted_and_aliased_imports() {
-	root := os.join_path(os.vtmp_dir(), 'v_generic_struct_field_import_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
+// Keep these imports in separate files and away from the TOML fixture,
+// where the selectively imported T can collide with TOML's generic types.
+fn generic_import_executable() !string {
+	root := os.join_path(alias_shadow_root, 'generic_imports')
+	exe := os.join_path(root, 'repro' + $if windows { '.exe' } $else { '' })
+	if os.is_file(exe) {
+		return exe
+	}
 	// Keep the qualifiers file-local and use distinct keys so neither field
 	// can supply the other's specialization.
 	files := {
 		'v.mod':             "Module {\n\tname: 'repro'\n}\n"
 		'ext/cache/cache.v': 'module cache\n\npub struct Cache[T] {\npub mut:\n\tval T\n}\n'
 		'ext/ext.v':         'module ext\n\npub struct Cache[T] {\npub mut:\n\tval T\n}\n'
+		'record/record.v':   'module record
+
+pub struct Collection {}
+'
 		'main.v':            "module main
+
+import record
+
+struct List[T] {
+	items []T
+}
+
+fn collection_list() !List[record.Collection] {
+	return List[record.Collection]{}
+}
+
+fn main() {
+	match arguments()[1] {
+		'literal' {
+			list := collection_list()!
+			assert list.items.len == 0
+		}
+		'shadow' { check_shadow() }
+		'fields' { check_fields() }
+		else { panic('unknown fixture') }
+	}
+}
+"
+		'pkg/t.v':           'module pkg
+
+pub struct T {
+pub mut:
+	id int
+}
+'
+		'shadow.v':          'module main
+
+import pkg { T }
+
+fn inner[X](a X, b X) X {
+	return a + b
+}
+
+fn outer[T](a T, b T) T {
+	return inner[T](a, b)
+}
+
+fn add[X](a X, b X) X {
+	return a + b
+}
+
+fn outer_fn_value[T](a T, b T) T {
+	f := add[T]
+	return f(a, b)
+}
+
+fn check_shadow() {
+	println(outer[int](2, 3))
+	println(outer_fn_value[int](4, 5))
+}
+'
+		'dotted.v':          "module main
 
 import ext.cache
 
@@ -1341,7 +1329,7 @@ struct Holder {
 	l0 cache.Cache[Key]
 }
 
-fn main() {
+fn check_fields() {
 	println('ok')
 }
 "
@@ -1363,16 +1351,24 @@ struct AliasHolder {
 		os.mkdir_all(os.dir(path))!
 		os.write_file(path, source)!
 	}
-	exe := os.join_path(root, 'repro')
 	compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', exe, root])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
+	return exe
+}
+
+// A generic struct field spelled through a dotted submodule or an import alias
+// must still materialize its concrete C specialization when the field is its
+// only use; the qualifier is local to the file, while the declaration is keyed
+// by its full module path (#35422).
+fn test_generic_struct_field_through_dotted_and_aliased_imports() ! {
+	exe := generic_import_executable()!
 	generated := os.read_file(exe + '.c')!
 	for specialization in ['ext__cache__Cache_Key', 'ext__Cache_AliasKey'] {
 		assert generated.contains('struct ${specialization} {'), 'missing definition of ${specialization}'
 		assert generated.contains('${specialization} l0;'), 'missing field of type ${specialization}'
 	}
-	run := os.exec([exe])
+	run := os.exec([exe, 'fields'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'ok', run.output
 }
