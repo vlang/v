@@ -530,23 +530,19 @@ fn test_standard_v_excludes_ownership_checker() {
 		os.rmdir_all(root) or {}
 	}
 	v_bin := build_driver_cli_v3()
-	source := os.join_path(root, 'main.v')
+	source := os.join_path(root, 'main.c.v')
+	// C.stat must be available from the C preamble without importing os.
 	os.write_file(source, "fn main() {
+	_ := C.stat{}
 	println('no ownership')
 }
 ")!
 	output := os.join_path(root, 'no_ownership')
-	c_stat_source := os.join_path(root, 'c_stat.v')
-	os.write_file(c_stat_source, 'fn main() {\n\t_ := C.stat{}\n}\n')!
-	c_stat_output := os.join_path(root, 'c_stat')
-	c_stat_build := spawn cmdexec.run(v_bin, ['-o', c_stat_output, c_stat_source])
 	compile := cmdexec.run(v_bin, ['-o', output, source])
-	c_stat_compile := c_stat_build.wait()
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, [])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'no ownership\n'
-	assert c_stat_compile.exit_code == 0, c_stat_compile.output
 	assert_driver_cli_failure(v_bin, ['-ownership', source], 'ownership support is not compiled into this v3 executable')
 	assert_driver_cli_failure(v_bin, ['-d', 'ownership', source], 'ownership support is not compiled into this v3 executable')
 	assert_driver_cli_failure(v_bin, ['-downership', source], 'ownership support is not compiled into this v3 executable')
