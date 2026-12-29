@@ -3338,43 +3338,48 @@ fn test_a_branch_that_the_parse_left_out_answers_as_the_others_do() {
 	then_line := '\t\t\treturn number.str() + sep'
 	else_line := "\t\t\treturn number.str() + sep + '.'"
 	condition := '\t\t\$if T is f32 || T is f64 {'
-	answers := ask_answers(dir, [
+	joined_line := '\t\treturn parts.join(separator.integer)'
+	flag_line := '\t\treturn doubled + count'
+	doubled_line := '\t\tdoubled := total * 2'
+	questions := [
 		skipped_question('hv^', then_line, 'number', 0),
 		skipped_question('hv^', else_line, 'number', 0),
 		skipped_question('gd^', then_line, 'number', 0),
 		// A type parameter in the condition of a `$if` of that branch.
 		skipped_question('hv^', condition, 'T', 0),
 		skipped_question('gd^', condition, 'T', 0),
-	])
-	assert answers[0] == hover_of('number T\\nT: f32 | f64')
-	assert answers[1] == hover_of('number T\\nT: int | i64')
-	assert answers[2] == 'main.v:9:20'
-	assert answers[3] == hover_of('[T Number]\\nT: int | i64 | f32 | f64')
-	assert answers[4] == 'main.v:9:10'
-	// A local of the code that is checked, a field of its type, and a parameter.
-	joined_line := '\t\treturn parts.join(separator.integer)'
-	joined_hovers := ask_answers(dir, [
+		// A local of the code that is checked, a field of its type, and a parameter.
 		skipped_question('hv^', joined_line, 'separator', 0),
 		skipped_question('hv^', joined_line, 'integer', 0),
 		skipped_question('hv^', joined_line, 'parts', 0),
-	])
-	assert joined_hovers == [
-		hover_of('separator main.Separator'),
-		hover_of('integer string'),
-		hover_of('parts []string'),
-	]
-	assert ask_at(dir, skipped_question('gd^', joined_line, 'separator', 0)) == 'main.v:24:1'
-	// The branch of a flag that is not defined: a parameter, a local declared
-	// before it, and one declared in it.
-	flag_line := '\t\treturn doubled + count'
-	doubled_line := '\t\tdoubled := total * 2'
-	flag_answers := ask_answers(dir, [
+		skipped_question('gd^', joined_line, 'separator', 0),
+		// The branch of a flag that is not defined: a parameter, a local declared
+		// before it, and one declared in it.
 		skipped_question('hv^', flag_line, 'count', 0),
 		skipped_question('hv^', doubled_line, 'total', 0),
 		skipped_question('gd^', doubled_line, 'total', 0),
 		skipped_question('gd^', flag_line, 'doubled', 0),
-	])
-	assert flag_answers == [hover_of('count int'), hover_of('total int'), 'main.v:34:1', 'main.v:36:2']
+	]
+	answers := ask_answers(dir, questions)
+	expected := [
+		hover_of('number T\\nT: f32 | f64'),
+		hover_of('number T\\nT: int | i64'),
+		'main.v:9:20',
+		hover_of('[T Number]\\nT: int | i64 | f32 | f64'),
+		'main.v:9:10',
+		hover_of('separator main.Separator'),
+		hover_of('integer string'),
+		hover_of('parts []string'),
+		'main.v:24:1',
+		hover_of('count int'),
+		hover_of('total int'),
+		'main.v:34:1',
+		'main.v:36:2',
+	]
+	assert answers.len == expected.len
+	for i, want in expected {
+		assert answers[i] == want, questions[i]
+	}
 	// The code that is checked answers as before, also in a process that added
 	// the nodes of the left-out branches for an earlier question: its own nodes
 	// come first.
