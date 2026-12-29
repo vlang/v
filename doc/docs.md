@@ -11109,10 +11109,10 @@ the file in an external editor without recompiling your program.
 `embedded_file.len` is the size of the file when the program was compiled, until
 the file is loaded. After that it is the size of what was loaded.
 
-If the program loads the file from disk, it uses the path on the build machine.
-It panics if the file is missing at that path, for example
-on another computer, or after cross compiling for another OS. Use `-prod` for
-anything you distribute.
+When loading from disk, the program first checks the resource path returned by
+`os.resource_abs_path(embedded_file.path)`. If there is no file there, it tries
+the absolute path recorded at build time. It panics if
+neither path points to a file. Use `-prod` for anything you distribute.
 
 Embedding a file inside your executable, will increase its size, but
 it will make it more self contained and thus easier to distribute.

@@ -12,13 +12,14 @@ fn test_embed_file_materialization_requires_a_self_contained_payload() {
 	os.write_file_array(path, payload) or { panic(err) }
 	for mode in ['development', 'production', 'cross', 'compiler', 'android', 'wasm32', 'freestanding'] {
 		preferences := pref.Preferences{
-			target:         pref.Target{ os: if mode == 'android' {
-				'android'
-			} else if mode == 'wasm32' {
-				'wasi'
-			} else {
-				'linux'
-			}, arch: if mode == 'wasm32' { 'wasm32' } else { 'amd64' } }
+			target:         pref.Target{
+				os:   if mode == 'android' {
+					'android'
+				} else {
+					'linux'
+				}
+				arch: if mode == 'wasm32' { 'wasm32' } else { 'amd64' }
+			}
 			is_prod:        mode == 'production'
 			output_cross_c: mode == 'cross'
 			building_v:     mode == 'compiler'
