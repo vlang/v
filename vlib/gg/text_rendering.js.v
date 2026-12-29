@@ -15,10 +15,18 @@ pub enum VerticalAlign {
 
 // draw_text draws text at the configured alignment relative to (x, y).
 pub fn (mut ctx Context) draw_text(x int, y int, text_ string, cfg TextCfg) {
-	ctx.context.fillStyle = cfg.color.to_css_string().str
-	ctx.context.font = cfg.to_css_string().str
-	align, baseline := cfg.canvas_alignment()
-	ctx.context.textAlign = align.str
-	ctx.context.textBaseline = baseline.str
-	ctx.context.fillText(text_.str, JS.Number(x), JS.Number(y))
+	canvas := ctx.context
+	align := cfg.align.str()
+	vertical := cfg.vertical_align.str()
+	// Canvas accepts native JS strings and numbers. Avoid the legacy boxed values.
+	JS.eval('(() => {
+		const c = cfg.color;
+		const style = (cfg.bold ? "bold " : "") + (cfg.italic ? "italic " : "");
+		const family = cfg.mono ? "monospace" : cfg.family || "sans-serif";
+		canvas.fillStyle = c ? "rgba(" + [c.r, c.g, c.b, c.a].join(",") + ")" : "black";
+		canvas.font = style + (cfg.size || 16) + "px " + family;
+		canvas.textAlign = align || "left";
+		canvas.textBaseline = vertical === "baseline" ? "alphabetic" : vertical || "top";
+		canvas.fillText(text_, x, y);
+	})()')
 }

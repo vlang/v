@@ -83,10 +83,13 @@ fn test_other_backends_get_the_file_list_they_had_before() {
 			after := get_v_files_from_dir_for_backend_target(dir, [], backend, target)
 			assert after == before, '${backend} on ${target.os}/${target.arch}'
 		}
-		// The JS backend adds its own `.js.v` source to the shared list.
-		js_files := get_v_files_from_dir_for_backend_target(dir, [], 'js', target).map(os.base(it))
-		assert js_files.len == before.len + 1, '${target.os}/${target.arch}: ${js_files}'
-		assert 'feature.js.v' in js_files, '${target.os}/${target.arch}: ${js_files}'
+		for backend in ['js', 'ts'] {
+			files := get_v_files_from_dir_for_backend_target(dir, [], backend, target).map(os.base(it))
+			assert files.len == before.len, '${backend} ${target.os}/${target.arch}: ${files}'
+			assert 'feature.js.v' in files
+			assert 'feature.c.v' !in files
+			assert 'promo_notd_wasm32_emscripten.c.v' in files
+		}
 	}
 	assert get_v_files_from_dir_for_backend_target(dir, [], 'c', linux_amd64).map(os.base(it)) == [
 		'feature.native.v',

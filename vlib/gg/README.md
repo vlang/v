@@ -13,6 +13,9 @@ With `ui_mode: true`, call `context.refresh_ui()` to request a redraw. The C bac
 requests from any thread and preserves requests made while a frame is being drawn. Drawing and
 the trailing frames after a refresh are handled by the frame thread.
 
+JavaScript and TypeScript builds use the canvas `Context` from `gg.js.v` when drawing text.
+When a module contains both `name.js.v` and `name.c.v`, these builds select `name.js.v`.
+
 On JavaScript canvases, `draw_text` applies both alignments at the supplied coordinates.
 The default CSS family is `sans-serif`, and `mono: true` selects `monospace`.
 
