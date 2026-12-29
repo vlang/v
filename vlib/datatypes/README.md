@@ -35,6 +35,7 @@ println(stack)
 - [x] Fenwick tree (binary indexed tree)
 - [x] Interval tree (overlapping interval queries)
 - [x] Rope (balanced text buffer)
+- [x] GapBuffer (cursor-local text buffer)
 - [x] BiMap (bidirectional map)
 - [x] MultiMap (ordered values per key)
 - [x] SlotMap (generational arena)
@@ -190,6 +191,21 @@ augmented AVL tree, so insertions, removals and queries take O(log n + k) for
 the end. `delete(pos, length)` removes bytes and errors when the range is
 outside the buffer. `to_string()` returns the current contents as one string.
 Edits take expected O(log n) time using a balanced tree of string chunks.
+
+## Gap buffer
+
+`new_gap_buffer(initial)` creates a cursor-based text buffer containing a copy
+of `initial` with the cursor at the end. Positions are byte offsets matching V
+string indexing; `len()`, `is_empty()`, and `cursor()` inspect the buffer and
+the cursor position. `move_cursor(pos)` moves the cursor and errors when `pos`
+is outside `[0, len()]`. `insert(text)` inserts at the cursor and advances it;
+`delete(count)` removes bytes after the cursor, while `backspace(count)` removes
+bytes before it and moves the cursor left; both error when the range is out of
+bounds. `to_string()` returns the contents as a contiguous string. Inserting
+k bytes takes amortized O(k) time (O(1) per byte). `delete` and `backspace`
+take O(1) time, cursor moves take O(distance moved), and converting to a
+string takes O(n). Construction and insertion panic if the resulting text
+would exceed `max_int - 64` bytes.
 
 ## Ordered B-trees
 
