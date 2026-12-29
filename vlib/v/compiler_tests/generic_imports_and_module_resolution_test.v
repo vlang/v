@@ -994,31 +994,50 @@ pub fn greeting() string {
 	return importer_dir
 }
 
-fn test_a_module_checked_out_beside_the_project_is_found() {
-	root := os.join_path(os.vtmp_dir(), 'v_sibling_module_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
+// These three cases use the same search path and start at the app root.
+// Build on first use so each test can also run on its own.
+fn sibling_module_executable() !string {
+	root := os.join_path(alias_shadow_root, 'siblings')
+	exe := os.join_path(root, 'app_prog' + $if windows { '.exe' } $else { '' })
+	if os.is_file(exe) {
+		return exe
 	}
-	importer_dir := sibling_module_write_projects(root, 'neighbourlib', 'module main
+	importer_dir := sibling_module_write_projects(root, 'neighbourlib', "module main
 
 import neighbourlib
+import dottedlib.inner
+import modules.bare
+import modules.dotted
 
 fn main() {
-	println(neighbourlib.greeting())
+	match arguments()[1] {
+		'direct' { println(neighbourlib.greeting()) }
+		'submodule' { println(inner.deeper()) }
+		'modules' {
+			println(bare.value())
+			println(dotted.value())
+		}
+		else { panic('unknown fixture') }
+	}
 }
-')
+")
+	write_dotted_sibling(root)
+	write_modules_lookup_files(root)
 	// A module directory that carries the name but holds no sources -- an install that
 	// was removed, or a symlink whose target is gone -- is what the project really has
 	// to get past: it is searched before any neighbour, and finding nothing usable
 	// there is not the end of the search.
 	empty_modules := os.join_path(root, 'emptymodules')
-	os.mkdir_all(os.join_path(empty_modules, 'neighbourlib')) or { panic(err) }
-	exe := os.join_path(root, 'app_prog')
+	os.mkdir_all(os.join_path(empty_modules, 'neighbourlib'))!
 	compile := os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules',
 		importer_dir, '-b', 'c', '-o', exe])
 	assert compile.exit_code == 0, compile.output
-	res := os.exec([exe])
+	return exe
+}
+
+fn test_a_module_checked_out_beside_the_project_is_found() ! {
+	exe := sibling_module_executable()!
+	res := os.exec([exe, 'direct'])
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'from neighbourlib', res.output
 }
@@ -1056,19 +1075,13 @@ fn main() {
 	assert res.output.trim_space() == 'from neighbourlib', res.output
 }
 
-// An import written `foo.bar` is the directory `foo/bar`, and the manifest naming the
-// project sits above it in `foo`. Asking only the leaf directory for a manifest finds
-// none, which would make a submodule of a neighbour look like a stranger.
-fn test_a_dotted_submodule_of_a_neighbour_is_found() {
-	root := os.join_path(os.vtmp_dir(), 'v_sibling_module_dotted_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	dependency_dir := os.join_path(root, 'neighbourlib')
+// Keep dottedlib separate from neighbourlib so the direct import cannot
+// resolve the parent of the dotted import.
+fn write_dotted_sibling(root string) {
+	dependency_dir := os.join_path(root, 'dottedlib')
 	submodule_dir := os.join_path(dependency_dir, 'inner')
 	os.mkdir_all(submodule_dir) or { panic(err) }
-	os.write_file(os.join_path(dependency_dir, 'v.mod'), "Module {\n\tname: 'neighbourlib'\n\tversion: '0.0.1'\n}\n") or {
+	os.write_file(os.join_path(dependency_dir, 'v.mod'), "Module {\n\tname: 'dottedlib'\n\tversion: '0.0.1'\n}\n") or {
 		panic(err)
 	}
 	os.write_file(os.join_path(submodule_dir, 'inner.v'), 'module inner
@@ -1077,28 +1090,14 @@ pub fn deeper() string {
 	return "from the submodule"
 }
 ') or { panic(err) }
-
-	importer_dir := os.join_path(root, 'app')
-	os.mkdir_all(importer_dir) or { panic(err) }
-	os.write_file(os.join_path(importer_dir, 'v.mod'), "Module {\n\tname: 'app'\n\tversion: '0.0.1'\n}\n") or {
-		panic(err)
-	}
-	os.write_file(os.join_path(importer_dir, 'main.v'), 'module main
-
-import neighbourlib.inner
-
-fn main() {
-	println(inner.deeper())
 }
-') or { panic(err) }
 
-	empty_modules := os.join_path(root, 'emptymodules')
-	os.mkdir_all(empty_modules) or { panic(err) }
-	exe := os.join_path(root, 'dotted_prog')
-	compile := os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules',
-		importer_dir, '-b', 'c', '-o', exe])
-	assert compile.exit_code == 0, compile.output
-	res := os.exec([exe])
+// An import written `foo.bar` is the directory `foo/bar`, and the manifest naming the
+// project sits above it in `foo`. Asking only the leaf directory for a manifest finds
+// none, which would make a submodule of a neighbour look like a stranger.
+fn test_a_dotted_submodule_of_a_neighbour_is_found() ! {
+	exe := sibling_module_executable()!
+	res := os.exec([exe, 'submodule'])
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'from the submodule', res.output
 }
@@ -1166,19 +1165,9 @@ fn main() {
 // it holds is `modules.<name>`, so a file in one looks past it for a bare name --
 // out to the project and its neighbours, as any other file would. The old layout
 // does not survive between the very modules that have to move out of it.
-fn test_a_modules_directory_is_not_a_lookup_root_for_the_files_in_it() {
-	root := os.join_path(os.vtmp_dir(), 'v_modules_not_a_root_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	write_modules_lookup_project(root)
-	empty_modules := os.join_path(root, 'emptymodules')
-	exe := os.join_path(root, 'modules_root_prog')
-	build := os.exec([@VEXE, '-nocache', '-path', '${empty_modules}' + '|@vlib|@vmodules',
-		os.join_path(root, 'app'), '-b', 'c', '-o', exe])
-	assert build.exit_code == 0, build.output
-	run := os.exec([exe])
+fn test_a_modules_directory_is_not_a_lookup_root_for_the_files_in_it() ! {
+	exe := sibling_module_executable()!
+	run := os.exec([exe, 'modules'])
 	assert run.exit_code == 0, run.output
 	lines := run.output.trim_space().split_into_lines()
 	assert lines.len == 2, run.output
@@ -1186,15 +1175,12 @@ fn test_a_modules_directory_is_not_a_lookup_root_for_the_files_in_it() {
 	assert lines[1] == 'from the modules directory', 'modules.bar: ${run.output}'
 }
 
-fn write_modules_lookup_project(root string) {
+fn write_modules_lookup_files(root string) {
 	project_dir := os.join_path(root, 'app')
 	nested_bar_dir := os.join_path(project_dir, 'modules', 'bar')
 	neighbour_bar_dir := os.join_path(root, 'bar')
 	os.mkdir_all(nested_bar_dir) or { panic(err) }
 	os.mkdir_all(neighbour_bar_dir) or { panic(err) }
-	os.write_file(os.join_path(project_dir, 'v.mod'), "Module {\n\tname: 'app'\n\tversion: '0.0.1'\n}\n") or {
-		panic(err)
-	}
 	os.write_file(os.join_path(nested_bar_dir, 'bar.v'), 'module bar
 
 pub fn value() string {
@@ -1210,19 +1196,6 @@ pub fn value() string {
 	return "from the neighbour project"
 }
 ') or { panic(err) }
-	os.write_file(os.join_path(project_dir, 'main.v'), 'module main
-
-import modules.bare
-import modules.dotted
-
-fn main() {
-	println(bare.value())
-	println(dotted.value())
-}
-') or { panic(err) }
-
-	empty_modules := os.join_path(root, 'emptymodules')
-	os.mkdir_all(empty_modules) or { panic(err) }
 	// Both importers live under modules/ and call bar.value(). Only the dotted
 	// import should reach the bar alongside them.
 	for label, name in {
@@ -1230,7 +1203,7 @@ fn main() {
 		'dotted': 'modules.bar'
 	} {
 		dir := os.join_path(project_dir, 'modules', label)
-		os.mkdir(dir) or { panic(err) }
+		os.mkdir_all(dir) or { panic(err) }
 		os.write_file(os.join_path(dir, '${label}.v'), 'module ${label}
 
 import ${name}
