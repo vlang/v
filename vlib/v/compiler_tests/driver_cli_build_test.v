@@ -1713,8 +1713,9 @@ fn test_driver_cli_opt_level_flags() {
 	assert_driver_cli_failure(v_bin, ['-cflags', '-O3', '-O2', '-o', output, source],
 		'conflicting optimization levels')
 	if false_exe := os.find_abs_path_of_executable('false') {
-		// Exercise the final C compiler command without needing runtime objects
-		// to be built by the deliberately failing compiler first.
+		// -cflags also applies to runtime objects. Skip those builds so the failing
+		// compiler reaches the final command and the real build only compiles hello.v.
+		runtime_flags := ['-gc', 'none', '-d', 'no_segfault_handler', '-d', 'no_backtrace']
 		probes := [
 			// An explicit level travels verbatim and never enables LTO on its own.
 			OptLevelProbe{'speed', ['-O2'], ['-O2'], ['-O3', '-flto']},
@@ -1730,17 +1731,16 @@ fn test_driver_cli_opt_level_flags() {
 			// An explicit -O level composes with -no-lto: the level stays, LTO does not.
 			OptLevelProbe{'no_lto_explicit', ['-prod', '-O2', '-no-lto'], ['-O2'], ['-O3', '-flto']},
 			// An explicit -flto from -cflags still wins over -no-lto.
-			OptLevelProbe{'no_lto_cflags', ['-prod', '-no-lto', '-cflags', '-flto'], ['-O3', '-flto'], []},
+			OptLevelProbe{'no_lto_cflags', [...runtime_flags, '-prod', '-no-lto', '-cflags', '-flto'], ['-O3',
+				'-flto'], []},
 		]
-		// The same level through -cflags agrees with the explicit one: a real
-		// build succeeds. (showcc with a deliberately failing -cc cannot be
-		// used here: runtime objects under novel user flags miss the object
-		// cache and would be built with the failing compiler.)
+		// Matching levels through -cflags and the explicit option must build and run.
 		mut same_output := os.join_path(root, 'opt_same')
 		$if windows {
 			same_output += '.exe'
 		}
-		same_build := spawn cmdexec.run(v_bin, ['-O2', '-cflags', '-O2', '-o', same_output, source])
+		same_build := spawn cmdexec.run(v_bin, [...runtime_flags, '-O2', '-cflags', '-O2', '-o',
+			same_output, source])
 		// A CFLAGS-carried level composes the same way: differing refuses,
 		// agreeing reaches the C command.
 		mut cflags_conflict := os.environ()
