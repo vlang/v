@@ -12,6 +12,10 @@
 - Client to work with any io.ReaderWriter
 - Interceptors for custom events, raw Request, Request, Response, raw Response
 
+A single request in a batch still receives an array response. An empty batch
+receives one invalid request error. Notifications produce no response, even
+when a handler reports an error. String parameters and results use JSON escaping.
+
 ## Usage
 ### Request/Response operations
 For both Request/Response constructors are provided and must be used for initialization.

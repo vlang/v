@@ -31,13 +31,8 @@ pub fn new_server(cfg ServerConfig) Server {
 	}
 }
 
-// respond reads one complete request or batch, passes it to the encoded request interceptor,
-// tries to decode into `jsonrpc.Request` and pass to `interceptors.request`
-// and on fail it responds with `jsonrpc.parse_error` after that it calls handlers
-// (batch requests are handled automatically as well as writing batch response)
-// and passes recieved `jsonrpc.Response` into `interceptors.response` and the
-// last step is to encode `jsonrpc.Response`, pass it into `interceptors.encoded_response`
-// and write to stream
+// respond processes one request or batch. Notifications produce no response,
+// and an empty batch returns a single invalid request error.
 pub fn (mut s Server) respond() ! {
 	mut rw := s.writer()
 	rx := read_message(mut s.stream, mut s.pending) or {
@@ -65,6 +60,10 @@ pub fn (mut s Server) respond() ! {
 				rw.write_error(response_error(error: parse_error))
 				return err
 			}
+			if req_batch.len == 0 {
+				rw.write_error(invalid_request)
+				return invalid_request
+			}
 			rw.start_batch()
 		}
 		'{' {
@@ -80,8 +79,14 @@ pub fn (mut s Server) respond() ! {
 		}
 	}
 
+	defer {
+		if rw.is_batch {
+			rw.close_batch()
+		}
+	}
 	for rq in req_batch {
 		rw.req_id = rq.id
+		rw.is_notification = rq.id.len == 0
 
 		intercept_request(s.interceptors.request, &rq) or {
 			rw.write_error(response_error(error: err))
@@ -89,10 +94,6 @@ pub fn (mut s Server) respond() ! {
 		}
 
 		s.handler(&rq, mut rw)
-	}
-
-	if req_batch.len > 1 {
-		rw.close_batch()
 	}
 }
 
@@ -154,9 +155,10 @@ pub fn (mut r Router) register(method string, handler Handler) bool {
 
 pub struct ResponseWriter {
 mut:
-	sb       strings.Builder
-	is_batch bool
-	server   &Server
+	sb              strings.Builder
+	is_batch        bool
+	is_notification bool
+	server          &Server
 pub mut:
 	req_id string
 	writer io.ReaderWriter
@@ -169,6 +171,10 @@ fn (mut rw ResponseWriter) start_batch() {
 
 fn (mut rw ResponseWriter) close_batch() {
 	rw.is_batch = false
+	if rw.sb.len <= 1 {
+		rw.sb.go_back_to(0)
+		return
+	}
 	rw.sb.go_back(2)
 	rw.sb.write_string(']')
 	rw.close()
@@ -208,7 +214,7 @@ pub fn (mut rw ResponseWriter) write_empty() {
 	rw.write[Null](null)
 }
 
-// write_error into the `jsonrpc.Response` of current request
+// write_error reports a request error without replying to notifications.
 pub fn (mut rw ResponseWriter) write_error(err IError) {
 	mut res_err := err
 	if err !is ResponseError {
@@ -225,6 +231,10 @@ pub fn (mut rw ResponseWriter) write_error(err IError) {
 	}
 
 	intercept_response(rw.server.interceptors.response, final_resp)
+
+	if rw.is_notification {
+		return
+	}
 
 	rw.sb.write_string(final_resp.encode())
 	if rw.is_batch {

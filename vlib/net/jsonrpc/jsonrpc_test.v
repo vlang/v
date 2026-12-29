@@ -365,3 +365,131 @@ fn test_rejected_headers_do_not_repeat() ! {
 	server.respond()!
 	assert decode_response(stream.output.bytestr())!.decode_result[KVItem]()! == item
 }
+
+fn test_internal_error_code() {
+	assert internal_error.code() == -32603
+}
+
+fn test_request_string_params_escaped() {
+	req := new_request('m', 'say "hi"\n', '1')
+	enc := req.encode()
+	assert enc.contains('"params":"say \\"hi\\"\\n"')
+	dec := decode_request(enc)!
+	assert dec.decode_params[string]()! == 'say "hi"\n'
+}
+
+fn test_response_string_result_unescaped() {
+	resp := new_response('a\n"b"', ResponseError{}, '1')
+	enc := resp.encode()
+	dec := decode_response(enc)!
+	assert dec.decode_result[string]()! == 'a\n"b"'
+}
+
+fn handle_echo(req &Request, mut wr ResponseWriter) {
+	p := req.decode_params[string]() or {
+		wr.write_error(invalid_params)
+		return
+	}
+	wr.write(p)
+}
+
+fn test_server_single_item_batch() {
+	mut stream := StringRW{}
+	batch := '[{"jsonrpc":"2.0","method":"m","params":"hi","id":"1"}]'
+	stream.write(batch.bytes())!
+	mut srv := new_server(ServerConfig{
+		stream:  stream
+		handler: handle_echo
+	})
+	srv.respond()!
+	mut enc_resp := []u8{len: 4096}
+	srv.stream.read(mut enc_resp)!
+	resp_str := enc_resp.bytestr().trim_right('\0')
+	assert resp_str.starts_with('[')
+	assert resp_str.ends_with(']')
+	resps := decode_batch_response(resp_str)!
+	assert resps.len == 1
+	assert resps[0].id == '1'
+	assert resps[0].decode_result[string]()! == 'hi'
+}
+
+fn test_server_empty_batch_returns_invalid_request() {
+	mut stream := StringRW{}
+	stream.write('[]'.bytes())!
+	mut srv := new_server(ServerConfig{
+		stream:  stream
+		handler: handle_echo
+	})
+	srv.respond() or {}
+	mut enc_resp := []u8{len: 4096}
+	srv.stream.read(mut enc_resp)!
+	resp := decode_response(enc_resp.bytestr())!
+	assert resp.error.code == invalid_request.code
+	assert resp.id == ''
+}
+
+fn test_server_notification_batch_no_response() {
+	mut stream := StringRW{}
+	batch := '[{"jsonrpc":"2.0","method":"m","params":"a"},{"jsonrpc":"2.0","method":"m","params":"b"}]'
+	stream.write(batch.bytes())!
+	mut srv := new_server(ServerConfig{
+		stream:  stream
+		handler: handle_echo
+	})
+	srv.respond()!
+	mut enc_resp := []u8{len: 4096}
+	n := srv.stream.read(mut enc_resp)!
+	assert n == 0
+}
+
+fn handle_error(_ &Request, mut wr ResponseWriter) {
+	wr.write_error(method_not_found)
+}
+
+fn test_server_notification_error_no_response() {
+	mut stream := StringRW{}
+	req := '{"jsonrpc":"2.0","method":"missing","params":"x"}'
+	stream.write(req.bytes())!
+	mut srv := new_server(ServerConfig{
+		stream:  stream
+		handler: handle_error
+	})
+	srv.respond()!
+	mut enc_resp := []u8{len: 4096}
+	n := srv.stream.read(mut enc_resp)!
+	assert n == 0
+}
+
+fn test_mixed_batch_omits_notification_errors() ! {
+	mut stream := &ChunkStream{
+		input: '[{"jsonrpc":"2.0","method":"m","params":"a","id":"1"},{"jsonrpc":"2.0","method":"m"},{"jsonrpc":"2.0","method":"m","params":"b","id":"2"}]'.bytes()
+		chunk: 64
+	}
+	mut server := new_server(stream: stream, handler: handle_echo)
+	server.respond()!
+	responses := decode_batch_response(stream.output.bytestr())!
+	assert responses.map(it.id) == ['1', '2']
+}
+
+fn reject_second_request(req &Request) ! {
+	if req.id == '2' { return invalid_params }
+}
+
+fn test_interceptor_error_flushes_batch() ! {
+	mut stream := &ChunkStream{
+		input: '[{"jsonrpc":"2.0","method":"m","params":"a","id":"1"},{"jsonrpc":"2.0","method":"m","id":"2"}]'.bytes()
+		chunk: 64
+	}
+	mut server := new_server(
+		stream:       stream
+		handler:      handle_echo
+		interceptors: Interceptors{ request: [RequestInterceptor(reject_second_request)] }
+	)
+	server.respond() or {
+		responses := decode_batch_response(stream.output.bytestr())!
+		assert responses.map(it.id) == ['1', '2']
+		assert responses[1].error.code == invalid_params.code
+		return
+	}
+	assert false
+}
