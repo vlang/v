@@ -839,6 +839,19 @@ fn (mut t SplitHeaderTransport) close() ! {
 	t.conn.close()!
 }
 
+fn test_server_rejects_unmasked_client_frames() ! {
+	for opcode in [u8(0x81), 0x89] {
+		mut client, mut sender := header_test_pair(true)!
+		defer { sender.close() or {} }
+		sender.write(header_test_frame('hi'.bytes(), false, opcode))!
+		if _ := client.read_next_message() {
+			assert false, 'unmasked client frame was delivered'
+		}
+		assert client.get_state() == .closed
+		header_test_assert_close_code(mut sender, true, 1002)!
+	}
+}
+
 fn test_header_reads_with_split_and_coalesced_frames() ! {
 	lengths := [0, 1, 124, 125, 126, 127, 255, 256, 65535, 65536, 0, 1]!
 	mut expected := [][]u8{cap: lengths.len}

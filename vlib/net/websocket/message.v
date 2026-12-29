@@ -47,7 +47,7 @@ mut:
 	masking_key [4]u8  // all frames from client to server is masked with this key
 }
 
-// validate_client validates client frame rules from RFC6455
+// validate_frame checks incoming frames, including RFC 6455 masking rules.
 pub fn (mut ws Client) validate_frame(frame &Frame) ! {
 	if frame.rsv1 || frame.rsv2 || frame.rsv3 {
 		ws.close(1002, 'rsv cannot be other than 0, not negotiated')!
@@ -57,6 +57,10 @@ pub fn (mut ws Client) validate_frame(frame &Frame) ! {
 		|| (int(frame.opcode) >= 11 && int(frame.opcode) <= 15) {
 		ws.close(1002, 'use of reserved opcode')!
 		return error('use of reserved opcode')
+	}
+	if ws.is_server && !frame.has_mask {
+		ws.close(1002, 'server got unmasked frame')!
+		return error('server got unmasked frame')
 	}
 	if frame.has_mask && !ws.is_server {
 		// server should never send masked frames
