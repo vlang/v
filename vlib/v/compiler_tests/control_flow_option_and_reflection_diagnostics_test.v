@@ -813,6 +813,12 @@ fn main() { mut app := sample.App{}; f := sample.App.add; _ = f(&app, 1) }'
 	}
 }
 
+struct ReflectedMutCase {
+	name    string
+	calls   string
+	targets []string
+}
+
 fn test_unbound_reflected_values_enforce_privacy_and_mut_arguments() {
 	root := os.join_path(os.vtmp_dir(), 'unbound_value_contract_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'sample'))!
@@ -846,48 +852,51 @@ fn main() { app := sample.App{}; println(reflected[sample.App](&app)) }
 	assert private_result.output.contains('method `sample.App.secret` is private'), private_result.output
 
 	check_direct_unbound_values_require_mut(root, source_path, c_path)!
-	mut commands := [][]string{}
-	for body in [
-		'import sample
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   f := T.\$method
+
+	// These diagnostics have no source locations. Only group calls with distinct
+	// targets so that each missing mut argument must produce its own error.
+	reflected_cases := [
+		ReflectedMutCase{
+			name:    'array'
+			calls:   'f := T.\$method
    _ = f(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'import sample
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
    _ = (T.\$method)(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'import sample
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
    fs := [T.\$method]
-   _ = fs[0](&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'import sample
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   fs := {"add": T.\$method}
-   _ = (fs["add"] or { panic("missing") })(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'import sample
+   _ = fs[0](&app, 1)'
+			targets: ['`f`', '`sample.App.add`', 'value']
+		},
+		ReflectedMutCase{
+			name:    'parenthesized_array'
+			calls:   'f := T.\$method
+   _ = (f)(&app, 1)
+   fs := [T.\$method]
+   _ = (fs[0])(&app, 1)'
+			targets: ['`f`', 'value']
+		},
+		ReflectedMutCase{
+			name:    'map'
+			calls:   'fs := {"add": T.\$method}
+   _ = (fs["add"] or { panic("missing") })(&app, 1)'
+			targets: ['value']
+		},
+		ReflectedMutCase{
+			name:    'field'
+			calls:   'holder := Holder[T]{f: T.\$method}
+   _ = holder.f(&app, 1)'
+			targets: ['value']
+		},
+		ReflectedMutCase{
+			name:    'parenthesized_field'
+			calls:   'holder := Holder[T]{f: T.\$method}
+   _ = (holder.f)(&app, 1)'
+			targets: ['value']
+		},
+	]
+	mut commands := [][]string{}
+	for c in reflected_cases {
+		path := os.join_path(root, 'missing_mut_${c.name}.v')
+		output := os.join_path(root, 'missing_mut_${c.name}.c')
+		os.write_file(path, 'import sample
 struct Holder[T] {
  @[required]
  f fn (mut T, int) int
@@ -895,36 +904,26 @@ struct Holder[T] {
 fn reflected[T](mut app T) {
  \$for method in T.methods {
   \$if method.name == "add" {
-   holder := Holder[T]{f: T.\$method}
-   _ = holder.f(&app, 1)
+   ${c.calls}
   }
  }
 }
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-	] {
-		invocations := if body.contains('_ = f(') {
-			[body, body.replace('_ = f(', '_ = (f)(')]
-		} else if body.contains('_ = fs[0](') {
-			[body, body.replace('_ = fs[0](', '_ = (fs[0])(')]
-		} else if body.contains('_ = holder.f(') {
-			[body, body.replace('_ = holder.f(', '_ = (holder.f)(')]
-		} else {
-			[body]
-		}
-		for invocation in invocations {
-			path := os.join_path(root, 'missing_mut_${commands.len}.v')
-			output := os.join_path(root, 'missing_mut_${commands.len}.c')
-			os.write_file(path, invocation + '\n')!
-			commands << [@VEXE, '-no-retry-compilation', '-nocache', '-o', output, path]
-		}
+fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }
+')!
+		commands << [@VEXE, '-no-retry-compilation', '-nocache', '-o', output, path]
 	}
 	results := parallel.amap(commands, fn (args []string) os.Result {
 		return os.exec(args)
 	}, workers: 4)
-	for i, missing_mut in results {
-		assert missing_mut.exit_code != 0, '${commands[i].last()}: ${missing_mut.output}'
-		assert missing_mut.output.contains('is `mut`, so use'), missing_mut.output
+	for i, result in results {
+		c := reflected_cases[i]
+		assert result.exit_code != 0, '${c.name}: expected missing mut argument error\n${result.output}'
+		for target in c.targets {
+			message := 'function ${target} parameter 1 is `mut`, so use'
+			assert result.output.count(message) == 1, '${c.name}: expected ${message}\n${result.output}'
+		}
 	}
+
 	os.write_file(source_path, 'import sample
 struct Holder[T] {
  @[required]
