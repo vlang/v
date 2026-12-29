@@ -133,11 +133,56 @@ fn test_inherited_interface_methods_ignore_private_concrete_short_name_collision
 	assert result.exit_code == 0, result.output
 }
 
-fn check_private_methods(name string, cases map[string]string) ! {
-	// Each receiver and method has a distinct diagnostic. Custom flags can limit
-	// the number of messages, so keep those checks separate.
+const private_concrete_methods = {
+	'holder.Record.read':    'pub fn read_value() { r := holder.Record{}; println(r.read()) }'
+	'&holder.Record.read':   'pub fn read_pointer() { r := &holder.Record{}; println(r.read()) }'
+	'holder.Record.change':  'pub fn change_value() { mut r := holder.Record{}; println(r.change()) }'
+	'&holder.Record.change': 'pub fn change_pointer() { mut r := &holder.Record{}; println(r.change()) }'
+}
+
+const private_default_methods = {
+	'holder.Downloader.hidden_default':          'pub fn inspect(r holder.Downloader) int { return r.hidden_default() }'
+	'holder.InheritedDownloader.hidden_default': 'pub fn inspect_inherited(r holder.InheritedDownloader) int { return r.hidden_default() }'
+}
+
+const private_interface_program = 'struct Reader {}
+fn (r Reader) read() int { return 1 }
+fn main() { println(holder.consume_hidden(Reader{})) }
+'
+
+struct InterfaceVisibilityDiagnostics {
+mut:
+	output string
+}
+
+const interface_visibility_diagnostics = &InterfaceVisibilityDiagnostics{}
+
+fn visibility_messages_limited() bool {
 	flags := os.getenv('VFLAGS')
-	if flags.contains('-message-limit') || flags.contains('-Wfatal-errors') {
+	return flags.contains('-message-limit') || flags.contains('-Wfatal-errors')
+}
+
+// Each receiver has a distinct diagnostic. Share the check on first use unless
+// compiler flags limit messages, in which case the methods are checked separately.
+fn private_interface_diagnostics() !string {
+	mut diagnostics := interface_visibility_diagnostics
+	if diagnostics.output == '' {
+		mut source := private_interface_program
+		if !visibility_messages_limited() {
+			mut cases := private_concrete_methods.values()
+			cases << private_default_methods.values()
+			cases << private_interface_program
+			source = cases.join('\n')
+		}
+		result := check_interface_visibility_case('private_interface', source)!
+		assert result.exit_code != 0, result.output
+		diagnostics.output = result.output
+	}
+	return diagnostics.output
+}
+
+fn check_private_methods(name string, cases map[string]string) ! {
+	if visibility_messages_limited() {
 		mut jobs := []thread !os.Result{}
 		for i, source in cases.values() {
 			jobs << spawn check_interface_visibility_case('${name}_${i}', source + '\nfn main() {}')
@@ -149,37 +194,24 @@ fn check_private_methods(name string, cases map[string]string) ! {
 		}
 		return
 	}
-	source := cases.values().join('\n') + '\nfn main() {}'
-	result := check_interface_visibility_case(name, source)!
-	assert result.exit_code != 0, result.output
+	output := private_interface_diagnostics()!
 	for method, _ in cases {
-		assert result.output.contains('method `${method}` is private'), result.output
+		expected := 'method `${method}` is private'
+		assert output.contains(expected), 'expected ${expected}\n${output}'
 	}
 }
 
 fn test_concrete_private_methods_remain_private_through_values_and_pointers() {
-	check_private_methods('private', {
-		'holder.Record.read':    'pub fn read_value() { r := holder.Record{}; println(r.read()) }'
-		'&holder.Record.read':   'pub fn read_pointer() { r := &holder.Record{}; println(r.read()) }'
-		'holder.Record.change':  'pub fn change_value() { mut r := holder.Record{}; println(r.change()) }'
-		'&holder.Record.change': 'pub fn change_pointer() { mut r := &holder.Record{}; println(r.change()) }'
-	})!
+	check_private_methods('private', private_concrete_methods)!
 }
 
 fn test_private_interface_type_remains_private() {
-	result := check_interface_visibility_case('private_interface', 'struct Reader {}
-fn (r Reader) read() int { return 1 }
-fn main() { println(holder.consume_hidden(Reader{})) }
-')!
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('cannot implement private interface'), result.output
+	output := private_interface_diagnostics()!
+	assert output.contains('cannot implement private interface'), 'expected private interface rejection\n${output}'
 }
 
 fn test_private_interface_default_methods_remain_private() {
-	check_private_methods('private_default', {
-		'holder.Downloader.hidden_default':          'pub fn inspect(r holder.Downloader) int { return r.hidden_default() }'
-		'holder.InheritedDownloader.hidden_default': 'pub fn inspect_inherited(r holder.InheritedDownloader) int { return r.hidden_default() }'
-	})!
+	check_private_methods('private_default', private_default_methods)!
 }
 
 fn test_interface_dispatch_uses_promoted_receivers() {
