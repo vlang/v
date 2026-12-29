@@ -171,10 +171,17 @@ fn (t &Transformer) fn_value_call_return_type(node Node) ?u32 {
 				// use it when the raw return still contains a placeholder.
 				if t.generic_arg_is_unresolved(ret) {
 					if concrete_ret := fn_type_return_type_text(callee.typ) {
-						if !t.generic_arg_is_unresolved(concrete_ret) { return concrete_ret }
+						if !t.generic_arg_is_unresolved(concrete_ret) {
+							return t.lock_colliding_main_generic_type_text(concrete_ret,
+								t.cur_module)
+						}
 					}
 				}
-				return ret
+				// The field type's spelling is the declaration's: a generic
+				// substitution from `main` (`[]Loop`) is spelled bare and would
+				// rebind to the current module's own `Loop`. Lock a colliding
+				// main type to `main.` before it is read in this module.
+				return t.lock_colliding_main_generic_type_text(ret, t.cur_module)
 			}
 		}
 	}

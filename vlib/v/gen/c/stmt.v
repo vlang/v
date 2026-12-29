@@ -6298,7 +6298,12 @@ fn (mut g FlatGen) write_pointer_value_return_expr(ret_id flat.NodeId, expected 
 	}
 	actual := unalias_type(g.usable_expr_type(source_id))
 	expected0 := unalias_type(expected)
-	if expected0 is types.Pointer {
+	// An option/result slot wraps the pointer (`?&T` from `&T`); it is never
+	// filled by dereferencing it. The short-name comparison below would
+	// otherwise match `&m.Item` with `?&m.Item` and emit `*p` for a
+	// `__Vo_*ptr` field (see gen_pointer_value_struct_field).
+	if expected0 is types.Pointer || expected0 is types.OptionType
+		|| expected0 is types.ResultType {
 		return false
 	}
 	if actual is types.Pointer {
