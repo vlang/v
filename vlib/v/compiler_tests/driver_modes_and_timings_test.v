@@ -345,35 +345,14 @@ fn main() {
 	js_source := os.join_path(root, 'alias.v')
 	os.write_file(js_source, "fn main() {\n\tprintln('js alias')\n}\n")!
 	js_output := os.join_path(root, 'alias.js')
-	bounds_source := os.join_path(root, 'forced_bounds.v')
-	bounds_output := os.join_path(root, 'forced_bounds')
-	os.write_file(bounds_source, '@[direct_array_access]
+	checks_source := os.join_path(root, 'runtime_checks.v')
+	checks_output := os.join_path(root, 'runtime_checks')
+	os.write_file(checks_source, '@[direct_array_access]
 fn unchecked_at(values []int, index int) int {
 	return values[index]
 }
 
-fn main() {
-	println(unchecked_at([1], 1))
-}
-')!
-
-	js_job := spawn run_driver_review_process(v_bin, ['-b', 'js_node', '-o', js_output, js_source],
-		driver_review_environment())
-	bounds_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-force-bounds-checking',
-		'-o', bounds_output, bounds_source], driver_review_environment())
-	js_compile := js_job.wait()
-
-	assert js_compile.exit_code == 0, js_compile.output
-	assert os.is_file(js_output)
-
-	assert bounds_compile.exit_code == 0, bounds_compile.output
-	bounds_run := cmdexec.run(bounds_output, [])
-	assert bounds_run.exit_code != 0, bounds_run.output
-	assert bounds_run.output.contains('index out of range'), bounds_run.output
-
-	overflow_source := os.join_path(root, 'overflow.v')
-	overflow_output := os.join_path(root, 'overflow')
-	os.write_file(overflow_source, '@[ignore_overflow]
+@[ignore_overflow]
 fn wrapping_add(value u32) u32 {
 	return value + 1
 }
@@ -384,27 +363,38 @@ fn checked_mul(a i8, b i8) i8 { return a * b }
 
 fn main() {
 	match arguments()[1] {
+		"bounds" { println(unchecked_at([1], 1)) }
 		"add" { println(checked_add(i8(127), i8(1))) }
 		"sub" { println(checked_sub(i8(-128), i8(1))) }
 		"mul" { println(checked_mul(i8(64), i8(2))) }
 		"wrap" { println(wrapping_add(u32(0xffffffff))) }
-		else { panic("unknown overflow operation") }
+		else { panic("unknown operation") }
 	}
 }
 ')!
 
-	// The arithmetic probes do not need the GC runtime.
-	overflow_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-check-overflow',
-		'-gc', 'none', '-o', overflow_output, overflow_source],
+	js_job := spawn run_driver_review_process(v_bin, ['-b', 'js_node', '-o', js_output, js_source],
 		driver_review_environment())
-	assert overflow_compile.exit_code == 0, overflow_compile.output
-	// Run each operation separately because the builtin.overflow helpers panic.
+	checks_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-force-bounds-checking',
+		'-check-overflow', '-gc', 'none', '-o', checks_output, checks_source],
+		driver_review_environment())
+	js_compile := js_job.wait()
+
+	assert js_compile.exit_code == 0, js_compile.output
+	assert os.is_file(js_output)
+
+	assert checks_compile.exit_code == 0, checks_compile.output
+	// Run each check in a fresh process because the failing operations panic.
+	bounds_run := cmdexec.run(checks_output, ['bounds'])
+	assert bounds_run.exit_code != 0, bounds_run.output
+	assert bounds_run.output.contains('index out of range'), bounds_run.output
+
 	for operation in ['add', 'sub', 'mul'] {
-		overflow_run := cmdexec.run(overflow_output, [operation])
+		overflow_run := cmdexec.run(checks_output, [operation])
 		assert overflow_run.exit_code != 0, '${operation}: ${overflow_run.output}'
 		assert overflow_run.output.contains('attempt to ${operation} with overflow'), '${operation}: ${overflow_run.output}'
 	}
-	ignored_overflow_run := cmdexec.run(overflow_output, ['wrap'])
+	ignored_overflow_run := cmdexec.run(checks_output, ['wrap'])
 	assert ignored_overflow_run.exit_code == 0, ignored_overflow_run.output
 	assert ignored_overflow_run.output.trim_space() == '0', ignored_overflow_run.output
 
