@@ -1836,7 +1836,7 @@ fn test_a_cursor_right_after_a_type_name_that_ends_a_comment_names_no_type() {
 	// A cursor right after a name is on that name: after the last word of a
 	// line comment, before its newline or at the end of the file, it is still
 	// in the comment. In a declaration, the same cursor names the type.
-	before_newline := program_dir('type_word_ends_comment', 'module main
+	dir := program_dir('type_word_ends_comment', 'module main
 
 struct Marker {}
 
@@ -1847,21 +1847,13 @@ struct Holder {
 fn main() {
 // Marker
 }
-')
-	at_end := program_dir('type_word_ends_file', 'module main
-
-struct Marker {}
-
-fn main() {}
 
 // Marker')
-	assert ask_answers(before_newline, ['10:gd^9', '10:hv^9', '6:gd^9', '6:hv^9']) == [
-		'',
-		'',
-		'main.v:3:7',
-		hover_of('struct Marker'),
-	]
-	assert ask_answers(at_end, ['7:gd^9', '7:hv^9']) == ['', '']
+	questions := ['10:gd^9', '10:hv^9', '6:gd^9', '6:hv^9', '13:gd^9', '13:hv^9']
+	answers := ask_answers(dir, questions)
+	assert answers[..2] == ['', ''], 'before the newline'
+	assert answers[2..4] == ['main.v:3:7', hover_of('struct Marker')]
+	assert answers[4..] == ['', ''], 'at the end of the file'
 }
 
 // not_array_methods_program calls methods of a struct named like the array
