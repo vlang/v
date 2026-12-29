@@ -1606,16 +1606,23 @@ fn (mut decoder Decoder) decode_fixed_array[T](mut val T) ! {
 	decoder.current_idx++
 	array_end := array_info.position + array_info.length
 	mut idx := 0
+	mut first_excess := -1
 	for decoder.current_idx < decoder.values_info.len
 		&& decoder.current_value().position < array_end {
 		if idx < val.len {
 			decoder.decode_fixed_array_element(&val[idx])!
 		} else {
+			if idx == val.len {
+				first_excess = decoder.current_idx
+			}
 			decoder.skip_current_value()
 		}
 		idx++
 	}
 	if idx > val.len || (decoder.strict && idx < val.len) {
+		if first_excess >= 0 {
+			decoder.current_idx = first_excess
+		}
 		decoder.decode_error('Fixed size array expected ${val.len} elements but got ${idx} elements')!
 	}
 }

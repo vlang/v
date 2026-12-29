@@ -855,6 +855,24 @@ fn test_fixed_array_rejects_extra_elements_by_default() {
 	assert false
 }
 
+fn test_fixed_array_overflow_location() {
+	json.decode[FixedFields]('{"nums":[1,2,3,44,{"more":[5]}],\n"next":42}') or {
+		assert err.msg().contains('1:16: Invalid json: Data: Fixed size array expected 3 elements but got 5')
+		assert err.msg().contains('\\e[31m44\\e[0m')
+		return
+	}
+	assert false
+}
+
+fn test_json5_fixed_array_overflow_location() {
+	json.decode_json5[FixedFields]('{nums:[1,2,3,/*extra*/0x2a,5],\nnext:42}') or {
+		assert err.msg().contains('1:23: Invalid json: Data: Fixed size array expected 3 elements but got 5')
+		assert err.msg().contains('\\e[31m0x2a\\e[0m')
+		return
+	}
+	assert false
+}
+
 fn test_fixed_array_lenient_lengths() {
 	assert json.decode[[4]int]('[1, 2, 3]')! == [1, 2, 3, 0]!
 

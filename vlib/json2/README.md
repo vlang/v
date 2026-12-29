@@ -138,7 +138,8 @@ numbers have the usual floating-point precision limits.
 
 `strict: true` controls type conversion independently of the dialect: it still rejects
 quoted numbers, non-optional `null` values and fixed arrays of the wrong length.
-In both modes, decoding more elements than a fixed array can hold returns an error.
+In both modes, decoding more elements than a fixed array can hold returns an error
+that highlights the first excess element.
 By default, missing trailing elements keep their initial values.
 `encode_append` and `decode_reuse` accept the same JSON5 options as `encode` and
 `decode_json5`.
