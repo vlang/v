@@ -40,6 +40,7 @@ const tag_samples_per_pixel = 277
 const tag_rows_per_strip = 278
 const tag_strip_byte_counts = 279
 const tag_planar_config = 284
+const tag_predictor = 317
 const tag_color_map = 320
 const tag_tile_width = 322
 const tag_tile_length = 323
@@ -374,7 +375,7 @@ fn (mut d TiffDecoder) parse_ifd(offset int) !([]IfdEntry, int) {
 			tag_photometric, tag_fill_order, tag_strip_offsets, tag_samples_per_pixel,
 			tag_rows_per_strip, tag_strip_byte_counts, tag_planar_config, tag_color_map,
 			tag_tile_width, tag_tile_length, tag_tile_offsets, tag_tile_byte_counts, tag_extra_samples,
-			tag_sample_format] {
+			tag_sample_format, tag_predictor] {
 			pos += 12
 			continue
 		}
@@ -530,6 +531,10 @@ fn (d &TiffDecoder) validate_page(page []IfdEntry) ! {
 	if !(compression == compression_none || compression == compression_lzw || compression == compression_packbits) {
 		return error('Unsupported TIFF compression: ${compression}')
 	}
+	predictor := get_short(page, tag_predictor, 1)
+	if predictor !in [1, 2] {
+		return error('Unsupported TIFF Predictor: ${predictor}')
+	}
 	planar := get_short(page, tag_planar_config, planar_chunky)
 	if planar != planar_chunky && planar != planar_separate {
 		return error('Unsupported TIFF PlanarConfiguration: ${planar}')
@@ -584,6 +589,30 @@ fn (d &TiffDecoder) validate_page(page []IfdEntry) ! {
 // ============================================================================
 // Sample unpacking
 // ============================================================================
+
+// predictor_stride is the distance to the same component of the previous pixel.
+// A separate plane stores only one component per pixel.
+fn predictor_stride(page []IfdEntry, planar int, spp int) int {
+	if get_short(page, tag_predictor, 1) != 2 {
+		return 0
+	}
+	return if planar == planar_chunky { spp } else { 1 }
+}
+
+fn (mut d TiffDecoder) decode_samples(raw []u8, bits int, samples_per_row int, rows int, stride int) ![]int {
+	mut values := d.unpack_samples(raw, bits, samples_per_row, rows)!
+	if stride > 0 {
+		// Horizontal differencing resets on each row and wraps at the sample depth.
+		mask := (1 << bits) - 1
+		for row in 0 .. rows {
+			base := row * samples_per_row
+			for i in base + stride .. base + samples_per_row {
+				values[i] = (values[i] + values[i - stride]) & mask
+			}
+		}
+	}
+	return values
+}
 
 fn (mut d TiffDecoder) unpack_samples(raw []u8, bits int, samples_per_row int, rows int) ![]int {
 	total := samples_per_row * rows
@@ -848,6 +877,7 @@ fn (mut d TiffDecoder) decode_strips(page []IfdEntry, width int, height int, spp
 		rows_per_strip = height
 	}
 
+	stride := predictor_stride(page, planar, spp)
 	plane_size := width * height
 	mut planes := d.arena.alloc_ints(spp * plane_size)!
 
@@ -866,7 +896,7 @@ fn (mut d TiffDecoder) decode_strips(page []IfdEntry, width int, height int, spp
 			expected := (samples_per_row * rows_in_strip * bits + 7) / 8
 			mut raw := d.read_block(offsets[s], byte_counts[s])!
 			raw = d.decompress(raw, compression, expected)!
-			vals := d.unpack_samples(raw, bits, samples_per_row, rows_in_strip)!
+			vals := d.decode_samples(raw, bits, samples_per_row, rows_in_strip, stride)!
 			need := rows_in_strip * samples_per_row
 			for idx in 0 .. need {
 				row_local := idx / samples_per_row
@@ -898,7 +928,7 @@ fn (mut d TiffDecoder) decode_strips(page []IfdEntry, width int, height int, spp
 				expected := (samples_per_row * rows_in_strip * bits + 7) / 8
 				mut raw := d.read_block(offsets[arr_idx], byte_counts[arr_idx])!
 				raw = d.decompress(raw, compression, expected)!
-				vals := d.unpack_samples(raw, bits, samples_per_row, rows_in_strip)!
+				vals := d.decode_samples(raw, bits, samples_per_row, rows_in_strip, stride)!
 				base := row_start * width
 				for j in 0 .. rows_in_strip * samples_per_row {
 					planes[plane * plane_size + base + j] = vals[j]
@@ -922,6 +952,7 @@ fn (mut d TiffDecoder) decode_tiles(page []IfdEntry, width int, height int, spp 
 	tiles_down := (height + tile_h - 1) / tile_h
 	tiles_total := tiles_across * tiles_down
 
+	stride := predictor_stride(page, planar, spp)
 	plane_size := width * height
 	mut planes := d.arena.alloc_ints(spp * plane_size)!
 
@@ -934,7 +965,7 @@ fn (mut d TiffDecoder) decode_tiles(page []IfdEntry, width int, height int, spp 
 				d.arena.reset_strip()
 				mut raw := d.read_block(offsets[tidx], byte_counts[tidx])!
 				raw = d.decompress(raw, compression, expected)!
-				vals := d.unpack_samples(raw, bits, samples_per_row, tile_h)!
+				vals := d.decode_samples(raw, bits, samples_per_row, tile_h, stride)!
 				place_tile(mut planes, vals, width, height, spp, tx, ty, tile_w, tile_h, true, 0)
 			}
 		}
@@ -951,7 +982,7 @@ fn (mut d TiffDecoder) decode_tiles(page []IfdEntry, width int, height int, spp 
 					d.arena.reset_strip()
 					mut raw := d.read_block(offsets[arr_idx], byte_counts[arr_idx])!
 					raw = d.decompress(raw, compression, expected)!
-					vals := d.unpack_samples(raw, bits, samples_per_row, tile_h)!
+					vals := d.decode_samples(raw, bits, samples_per_row, tile_h, stride)!
 					place_tile(mut planes, vals, width, height, spp, tx, ty, tile_w, tile_h, false, plane)
 				}
 			}
