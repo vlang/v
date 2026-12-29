@@ -1431,7 +1431,7 @@ To use a format specifier, follow this pattern:
   Runtime precisions use the same parenthesized form, for example `${value:(width).(precision)f}`.
   Negative zero keeps its sign when formatted, including when trailing zeros are omitted.
 - type: `f` and `F` specify the input is a float and should be rendered as such, `e` and `E` specify
-  the input is a float and should be rendered as an exponent (partially broken), `g` and `G` specify
+  scientific notation with a default of six digits after the decimal point. `g` and `G` specify
   the input is a float--the renderer will use floating point notation for small values and exponent
   notation for large values, `d` specifies the input is an integer and should be rendered in base-10
   digits, `x` and `X` require an integer and will render it as hexadecimal digits, `o` requires an

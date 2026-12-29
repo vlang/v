@@ -62,6 +62,7 @@ fn test_eval_float_precision_and_padding_match_compiled_execution() {
 	println("[\${value:-+010.2f}][\${negative:.2f}][\${negative:.2}]")
 	println("[\${small:.2e}][\${large:.3G}][\${small:.3}]")
 	println("[\${value:+014.2e}][\${value:014.2e}]")
+	println("[\${value:e}][\${value:+14E}]")
 	println("[\${0.125:.2f}][\${2.5:.0f}][\${f32(0.1):.8f}]")
 }
 ')
