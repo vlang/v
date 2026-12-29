@@ -2,6 +2,7 @@ import arrays.parallel
 import os
 import v.cmdexec
 import v.tempname
+import v.compiler_tests.unbound_method_fixture
 
 fn test_production_if_conditions_keep_required_conditional_groups() {
 	root := os.join_path(os.temp_dir(), 'if_conditional_group_${os.getpid()}')
@@ -813,27 +814,13 @@ fn main() { mut app := sample.App{}; f := sample.App.add; _ = f(&app, 1) }'
 	}
 }
 
-struct ReflectedMutCase {
-	name    string
-	calls   string
-	targets []string
-}
-
 fn test_unbound_reflected_values_enforce_privacy_and_mut_arguments() {
 	root := os.join_path(os.vtmp_dir(), 'unbound_value_contract_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'sample'))!
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
 	c_path := os.join_path(root, 'main.c')
-	os.write_file(os.join_path(root, 'sample', 'sample.v'), 'module sample
-pub struct App {
-pub mut:
- base int
-}
-pub fn (app &App) one(x int) int { return app.base + x }
-pub fn (mut app App) add(x int) int { app.base += x; return app.base }
-fn (app &App) secret(x int) int { return app.base - x }
-')!
+	os.write_file(os.join_path(root, 'sample', 'sample.v'), unbound_method_fixture.sample)!
 	os.write_file(source_path, 'import sample
 fn reflected[T](app &T) int {
  mut result := 0
@@ -853,76 +840,11 @@ fn main() { app := sample.App{}; println(reflected[sample.App](&app)) }
 
 	check_direct_unbound_values_require_mut(root, source_path, c_path)!
 
-	// These diagnostics have no source locations. Only group calls with distinct
-	// targets so that each missing mut argument must produce its own error.
-	reflected_cases := [
-		ReflectedMutCase{
-			name:    'array'
-			calls:   'f := T.\$method
-   _ = f(&app, 1)
-   _ = (T.\$method)(&app, 1)
-   fs := [T.\$method]
-   _ = fs[0](&app, 1)'
-			targets: ['`f`', '`sample.App.add`', 'value']
-		},
-		ReflectedMutCase{
-			name:    'parenthesized_array'
-			calls:   'f := T.\$method
-   _ = (f)(&app, 1)
-   fs := [T.\$method]
-   _ = (fs[0])(&app, 1)'
-			targets: ['`f`', 'value']
-		},
-		ReflectedMutCase{
-			name:    'map'
-			calls:   'fs := {"add": T.\$method}
-   _ = (fs["add"] or { panic("missing") })(&app, 1)'
-			targets: ['value']
-		},
-		ReflectedMutCase{
-			name:    'field'
-			calls:   'holder := Holder[T]{f: T.\$method}
-   _ = holder.f(&app, 1)'
-			targets: ['value']
-		},
-		ReflectedMutCase{
-			name:    'parenthesized_field'
-			calls:   'holder := Holder[T]{f: T.\$method}
-   _ = (holder.f)(&app, 1)'
-			targets: ['value']
-		},
-	]
-	mut commands := [][]string{}
-	for c in reflected_cases {
-		path := os.join_path(root, 'missing_mut_${c.name}.v')
-		output := os.join_path(root, 'missing_mut_${c.name}.c')
-		os.write_file(path, 'import sample
-struct Holder[T] {
- @[required]
- f fn (mut T, int) int
-}
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   ${c.calls}
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }
-')!
-		commands << [@VEXE, '-no-retry-compilation', '-nocache', '-o', output, path]
-	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
-	for i, result in results {
-		c := reflected_cases[i]
-		assert result.exit_code != 0, '${c.name}: expected missing mut argument error\n${result.output}'
-		for target in c.targets {
-			message := 'function ${target} parameter 1 is `mut`, so use'
-			assert result.output.count(message) == 1, '${c.name}: expected ${message}\n${result.output}'
-		}
-	}
+	failures := unbound_method_fixture.missing_mut_failures(root, [
+		'-no-retry-compilation',
+		'-nocache',
+	])!
+	assert failures.len == 0, failures.join('\n')
 
 	os.write_file(source_path, 'import sample
 struct Holder[T] {
