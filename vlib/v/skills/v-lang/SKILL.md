@@ -215,17 +215,17 @@ Use concrete type arguments in the return signature.
 
 ```v
 struct Box[T] {
-    value T
+	value T
 }
 
 fn pair(n int) (Box[int], int) {
-    return Box[int]{n}, n + 1
+	return Box[int]{n}, n + 1
 }
 
 fn main() {
-    box, next := pair(4)
-    assert box.value == 4
-    assert next == 5
+	box, next := pair(4)
+	assert box.value == 4
+	assert next == 5
 }
 ```
 
