@@ -31,7 +31,8 @@ diagnostic, since fields supplied directly can contain unfiltered text.
 `redact_secrets` masks Bearer tokens, Basic authorization headers, URL userinfo,
 `sk-` and `ghp_` keys with `[REDACTED]`. It also masks values named `api_key`,
 `api-key`, `apikey`, `token`, `secret` or `password` in assignments, colon-separated
-pairs and JSON strings. Quoted values can contain escaped
+pairs and JSON strings. The name can follow a prefix that ends in `_` or `-`, as in
+`--password`, `DB_PASSWORD` or `access_token`. Quoted values can contain escaped
 quotes. An unquoted value extends to the next whitespace. The serializer
 filters all string fields. Keep sensitive data out of diagnostics, since
 unrecognized formats can still appear in the output.
