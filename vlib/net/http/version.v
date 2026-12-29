@@ -22,13 +22,14 @@ pub fn (v Version) str() string {
 	}
 }
 
+// version_from_str recognizes HTTP version strings including HTTP/2 and HTTP/3.
 pub fn version_from_str(v string) Version {
 	// println('VERSION FROM STR v="${v.to_lower()}"')
 	return match v.to_lower() {
 		'http/1.1' { Version.v1_1 }
-		'http/2.0' { Version.v2_0 }
+		'http/2', 'http/2.0' { Version.v2_0 }
 		'http/1.0' { Version.v1_0 }
-		'http/3.0' { Version.v3_0 }
+		'http/3', 'http/3.0' { Version.v3_0 }
 		else { Version.unknown }
 	}
 }

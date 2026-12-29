@@ -338,11 +338,18 @@ the response URL's directory. `Max-Age` takes precedence over `Expires`, expired
 excluded, and `Secure` cookies are returned only for HTTPS. Header generation validates names
 and sanitizes and quotes values using the same rules as `Request.cookie_header_value()`.
 
+## Parsing HTTP text
+
+`parse_response` reads status lines ending in LF or CRLF. It normalizes the textual
+versions `HTTP/2` and `HTTP/3` to `2.0` and `3.0`. This applies to text dumps of responses.
+`parse_request_str` decodes chunked transfer framing before returning the request body.
+
 ## Cookies, headers and multipart
 
 Header value validation also works in `-check-overflow` builds: permitted TAB bytes are kept.
 
 `Request.add_cookie`/`Request.cookie` and `Response.cookies` handle cookies.
+`Response.cookies` trims whitespace around the equals sign in cookie and attribute pairs.
 `Response.cookies` reads `Max-Age` as a decimal integer: a positive number of seconds is
 stored in `Cookie.max_age`, zero or a negative number as `-1` (delete now). Any other value
 remains in `Cookie.unparsed`, which holds only the attributes that were not read.

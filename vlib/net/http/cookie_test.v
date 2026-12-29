@@ -617,3 +617,16 @@ fn test_response_cookies_read_back_path_domain_and_expires_written_by_str() {
 		assert parsed.expires.unix() == 1257894000, line
 	}
 }
+
+fn test_response_cookie_whitespace_around_equals_is_trimmed() {
+	mut h := http.new_header()
+	h.add(.set_cookie, 'a = b; path = /x')
+	resp := http.Response{
+		header: h
+	}
+	cookies := resp.cookies()
+	assert cookies.len == 1
+	assert cookies[0].name == 'a'
+	assert cookies[0].value == 'b'
+	assert cookies[0].path == '/x'
+}
