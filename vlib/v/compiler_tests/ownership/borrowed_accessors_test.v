@@ -58,6 +58,21 @@ fn (mut r Resource) drop() {
 }
 "
 	cases := {
+		'user_slotmap_get':    resource + r"struct SlotMap {}
+
+fn (m SlotMap) get() Resource {
+	return Resource{id: 7, ptr: unsafe { malloc(64) }}
+}
+
+fn main() {
+	{
+		m := SlotMap{}
+		got := m.get()
+		println(got.id)
+	}
+	println('after')
+}
+"
 		'slotmap_get':         r"import datatypes
 
 " + resource + r"fn main() {
@@ -214,6 +229,7 @@ fn main() {
 "
 	}
 	expected := {
+		'user_slotmap_get':    '7\ndrop 7\nafter'
 		'slotmap_get':         '7\ndrop 7\nafter'
 		'ipq_priority':        '7\ndrop 7\nafter'
 		'oncelock_get':        '7\n7\nafter'

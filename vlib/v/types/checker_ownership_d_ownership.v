@@ -25329,9 +25329,8 @@ fn (tc &TypeChecker) ownership_call_receiver_id(node flat.Node) ?flat.NodeId {
 // copy: doing so frees storage the container also releases. The checker
 // otherwise marks every such result as an owner, either through the
 // owned-type fallback or through a param-descendant return summary (the
-// accessor returns a field of its receiver). Matching by receiver/method
-// suffix keeps generic specializations working without depending on their
-// exact symbol spelling.
+// accessor returns a field of its receiver). Match the qualified receiver so unrelated
+// methods with the same name can still return owned values.
 fn (tc &TypeChecker) ownership_call_is_borrowed_accessor(id flat.NodeId) bool {
 	if !tc.valid_node_id(id) || tc.a.nodes[int(id)].kind != .call {
 		return false
@@ -25361,18 +25360,15 @@ fn (tc &TypeChecker) ownership_call_is_borrowed_accessor(id flat.NodeId) bool {
 	} else {
 		type_id
 	}
-	type_text := flat.source_type_name(base_id)
-	for pair in ['SlotMap.get', 'IndexedPriorityQueue.priority', 'OnceLock.get',
-		'OnceLock.get_or_init', 'LazyLock.get', 'Lru.get', 'Ttl.get', 'Map.load',
-		'ConcurrentMap.load', 'RefCell.try_borrow', 'DefaultMap.get',
-		'DefaultMap.get_opt'] {
-		recv_name := pair.all_before_last('.')
-		if pair.all_after_last('.') == method
-			&& (type_text == recv_name || type_text.ends_with('.${recv_name}')) {
-			return true
-		}
+	return match flat.source_type_name(base_id) {
+		'datatypes.SlotMap', 'sync.LazyLock', 'cache.Lru', 'cache.Ttl' { method == 'get' }
+		'datatypes.IndexedPriorityQueue' { method == 'priority' }
+		'sync.OnceLock' { method in ['get', 'get_or_init'] }
+		'sync.Map', 'sync.ConcurrentMap' { method == 'load' }
+		'cell.RefCell' { method == 'try_borrow' }
+		'maps.DefaultMap' { method in ['get', 'get_opt'] }
+		else { false }
 	}
-	return false
 }
 
 // ownership_expr_is_borrowed_accessor_result reports an expression whose
