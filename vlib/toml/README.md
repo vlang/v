@@ -105,7 +105,9 @@ fn main() {
 as TOML. A field maps to the key of the same name; `@[toml: <name>]` changes the key
 and `@[skip]` ignores the field. Fields missing from the document keep their default
 values. A `from_toml(toml.Any)` or `to_toml() string` method on `T` replaces the
-generic conversion.
+generic conversion. Both `toml.decode[T](text)` and `doc.decode[T]()` call `from_toml`.
+A field tagged `@[toml: 'app.name']` reads the literal key `"app.name"`. To query a nested
+key by path, use `doc.value('app.name')`.
 
 Partial tables preserve the existing defaults inside a present optional struct.
 When that optional field is `none`, a table initializes it from the struct's own defaults.

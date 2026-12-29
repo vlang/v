@@ -18,31 +18,43 @@ pub struct Null {
 // If `T` has a custom `.from_toml()` method, it will be used instead of the default.
 pub fn decode[T](toml_txt string) !T {
 	doc := parse_text(toml_txt)!
+	return decode_with[T](doc.to_any())
+}
+
+fn decode_with[T](doc Any) !T {
 	mut typ := T{}
 	$for method in T.methods {
 		$if method.name == 'from_toml' {
-			typ.$method(doc.to_any())
+			typ.$method(doc)
 			return typ
 		}
 	}
 	$if T !is $struct {
 		return error('toml.decode: expected struct, found ${T.name}')
 	}
-	decode_struct[T](doc.to_any(), mut typ)
+	decode_struct[T](doc, mut typ)
 	return typ
+}
+
+// A field tag is a single table key, even when it contains dots or brackets.
+fn field_value(doc Any, name string) Any {
+	if doc is map[string]Any {
+		return doc[name] or { null }
+	}
+	return null
 }
 
 fn decode_struct[T](doc Any, mut typ T) {
 	$for field in T.fields {
 		mut field_name := field.name
 		mut skip := false
-		for attr in field.attrs {
-			if attr == 'skip' {
+		for attr in field.attributes {
+			if attr.name == 'skip' {
 				skip = true
 				break
 			}
-			if attr.starts_with('toml:') {
-				field_name = attr.all_after(':').trim_space()
+			if attr.name == 'toml' && attr.has_arg && attr.arg != '' {
+				field_name = attr.arg
 			}
 		}
 		$if field.is_embed && field.typ !is DateTime && field.typ !is Date && field.typ !is Time {
@@ -53,7 +65,7 @@ fn decode_struct[T](doc Any, mut typ T) {
 			// `Time` are TOML scalars, so they are decoded below like other fields.
 			if !skip {
 				mut embedded := typ.$(field.name)
-				value := doc.value(field_name)
+				value := field_value(doc, field_name)
 				if value is map[string]Any {
 					decode_struct(value, mut embedded)
 				} else {
@@ -62,7 +74,7 @@ fn decode_struct[T](doc Any, mut typ T) {
 				typ.$(field.name) = embedded
 			}
 		} $else {
-			value := doc.value(field_name)
+			value := field_value(doc, field_name)
 			// only set the field's value when value != null and !skip, else field got it's default value
 			if !skip && value != null {
 				$if field.typ is $option {
@@ -569,13 +581,13 @@ fn encode_struct[T](typ T) map[string]Any {
 	$for field in T.fields {
 		mut skip := false
 		mut field_name := field.name
-		for attr in field.attrs {
-			if attr == 'skip' {
+		for attr in field.attributes {
+			if attr.name == 'skip' {
 				skip = true
 				break
 			}
-			if attr.starts_with('toml:') {
-				field_name = attr.all_after(':').trim_space()
+			if attr.name == 'toml' && attr.has_arg && attr.arg != '' {
+				field_name = attr.arg
 			}
 		}
 		if !skip {
@@ -834,14 +846,12 @@ fn parse_array_key(key KeyPart) ?(int, []int) {
 	return start, indices
 }
 
-// decode decodes a TOML `string` into the target struct type `T`.
+// decode converts the document to a struct using its from_toml method when present.
 pub fn (d &Doc) decode[T]() !T {
 	$if T !is $struct {
 		return error('Doc.decode: expected struct, found ${T.name}')
 	}
-	mut typ := T{}
-	decode_struct(d.to_any(), mut typ)
-	return typ
+	return decode_with[T](d.to_any())
 }
 
 // to_any converts the `Doc` to toml.Any type.
