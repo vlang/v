@@ -9,6 +9,10 @@ declaration. Methods, C declarations, and qualified functions in other modules c
 Multiple assignment rejects extra values on the right of `:=` or `=`.
 A single function call may return values for several variables.
 
+V parameters cannot be named `struct`, including in grouped parameter lists.
+
+Separate each map key from its value with `:`. A map spread such as `...other` needs no colon.
+
 A constant needs a value or a declared type. A bare `const aa` is a parse error.
 
 A stray `)` at the start of a statement is a parse error.

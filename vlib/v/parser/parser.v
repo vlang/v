@@ -2898,6 +2898,17 @@ fn (mut p Parser) register_pending_export(name string, disabled bool) {
 	p.pending_export = ''
 }
 
+fn (mut p Parser) check_parameter_name_keyword(is_c_decl bool) {
+	if p.prefs.is_fmt {
+		return
+	}
+	if p.tok == .key_struct && !is_c_decl {
+		p.record_diagnostic_span('unexpected keyword `struct`, expecting name', p.tok_pos, p.tok_end)
+	} else if p.tok == .name && p.lit == 'sql' {
+		p.record_diagnostic_span('unexpected keyword `sql`, expecting name', p.tok_pos, p.tok_end)
+	}
+}
+
 fn (mut p Parser) parse_param_group(is_c_decl bool) []flat.NodeId {
 	param_start := p.current_pos()
 	mut ids := []flat.NodeId{}
@@ -2972,9 +2983,7 @@ fn (mut p Parser) parse_param_group(is_c_decl bool) []flat.NodeId {
 		}
 		return ids
 	}
-	if p.tok == .name && p.lit == 'sql' && !p.prefs.is_fmt {
-		p.record_diagnostic_span('unexpected keyword `sql`, expecting name', p.tok_pos, p.tok_end)
-	}
+	p.check_parameter_name_keyword(is_c_decl)
 	name_positions << p.current_pos()
 	names << p.expect_name_or_keyword()
 	name_mutabilities << is_mut
@@ -2986,10 +2995,7 @@ fn (mut p Parser) parse_param_group(is_c_decl bool) []flat.NodeId {
 			p.next()
 		}
 		if p.tok_can_be_decl_name() {
-			if p.tok == .name && p.lit == 'sql' && !p.prefs.is_fmt {
-				p.record_diagnostic_span('unexpected keyword `sql`, expecting name', p.tok_pos,
-					p.tok_end)
-			}
+			p.check_parameter_name_keyword(is_c_decl)
 			name_positions << p.current_pos()
 			names << p.expect_name_or_keyword()
 			name_mutabilities << name_is_mut
@@ -15115,7 +15121,12 @@ fn (mut p Parser) map_init_body(map_type_id u32, map_start int) flat.NodeId {
 			}
 			continue
 		}
-		p.check(.colon)
+		if p.tok == .colon {
+			p.next()
+		} else {
+			// Leave the value in place so recovery can parse the next entry.
+			p.record_diagnostic_span('expected `:` after map key', p.tok_pos, p.tok_end)
+		}
 		p.in_map_value++
 		v := p.expr(.lowest)
 		p.in_map_value--
