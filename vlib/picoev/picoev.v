@@ -161,7 +161,9 @@ fn (mut pv Picoev) set_timeout(fd int, secs int) {
 	if secs == 0 {
 		pv.timeouts.delete(fd)
 	} else {
-		pv.timeouts[fd] = pv.loop.now + secs
+		// Before the first poll there is no cached loop time.
+		now := if pv.loop.now == 0 { get_time() } else { pv.loop.now }
+		pv.timeouts[fd] = now + secs
 	}
 }
 
