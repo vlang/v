@@ -111,9 +111,15 @@ pub fn (mut conn Connection) connect(cfg Config) ! {
 		return error('oracle: config needs a user')
 	}
 
+	mut attached := false
+	mut started := false
+	defer {
+		if !conn.is_open {
+			conn.free_handles(attached, started)
+		}
+	}
 	mut rc := C.OCIEnvCreate(&conn.env, u32(oci_threaded), 0, 0, 0, 0, 0, 0)
 	conn.check(rc, 'OCIEnvCreate')!
-	conn.is_open = true
 
 	rc = C.OCIHandleAlloc(conn.env, voidptr(&conn.err), u32(htype_error), 0, 0)
 	conn.check(rc, 'OCIHandleAlloc(error)')!
@@ -123,6 +129,7 @@ pub fn (mut conn Connection) connect(cfg Config) ! {
 
 	rc = C.OCIServerAttach(conn.srv, conn.err, voidptr(dsn.str), dsn.len, u32(oci_default))
 	conn.check(rc, 'OCIServerAttach')!
+	attached = true
 
 	rc = C.OCIHandleAlloc(conn.env, voidptr(&conn.svc), u32(htype_svcctx), 0, 0)
 	conn.check(rc, 'OCIHandleAlloc(svcctx)')!
@@ -145,11 +152,13 @@ pub fn (mut conn Connection) connect(cfg Config) ! {
 
 	rc = C.OCISessionBegin(conn.svc, conn.err, conn.usr, u32(oci_cred_rdbms), u32(oci_default))
 	conn.check(rc, 'OCISessionBegin')!
+	started = true
 
 	rc = C.OCIAttrSet(conn.svc, u32(htype_svcctx), conn.usr, 0, u32(attr_session), conn.err)
 	conn.check(rc, 'OCIAttrSet(session)')!
 
 	conn.dsn = dsn
+	conn.is_open = true
 }
 
 // close releases every OCI handle owned by this connection. It is safe to call
@@ -158,13 +167,24 @@ pub fn (mut conn Connection) close() {
 	if !conn.is_open {
 		return
 	}
-	if conn.usr != voidptr(0) {
+	conn.free_handles(true, true)
+	conn.is_open = false
+	conn.last_insert_table = ''
+	conn.sequences.clear()
+}
+
+fn (mut conn Connection) free_handles(attached bool, started bool) {
+	if started {
 		C.OCISessionEnd(conn.svc, conn.err, conn.usr, u32(oci_default))
+	}
+	if conn.usr != voidptr(0) {
 		C.OCIHandleFree(conn.usr, u32(htype_session))
 		conn.usr = voidptr(0)
 	}
-	if conn.srv != voidptr(0) {
+	if attached {
 		C.OCIServerDetach(conn.srv, conn.err, u32(oci_default))
+	}
+	if conn.srv != voidptr(0) {
 		C.OCIHandleFree(conn.srv, u32(htype_server))
 		conn.srv = voidptr(0)
 	}
@@ -180,7 +200,6 @@ pub fn (mut conn Connection) close() {
 		C.OCIHandleFree(conn.env, u32(htype_env))
 		conn.env = voidptr(0)
 	}
-	conn.is_open = false
 }
 
 // exec prepares and executes `query`, binds `params` by position (`:1`, `:2`,
@@ -302,16 +321,14 @@ pub fn (mut conn Connection) exec(query string, params []Param) !Result {
 		}
 		conn.check(rc, 'OCIStmtFetch2')!
 		mut row := Row{}
-		for col in cols {
+		for i, col in cols {
+			col.check_fetch(i + 1)!
 			if col.ind == -1 {
 				row.vals << ''
 				row.nulls << true
 				continue
 			}
 			mut n := int(col.rlen)
-			if n > col.buf.len {
-				n = col.buf.len
-			}
 			// SQLT_STR is NUL terminated; trim the terminator and any padding.
 			for k in 0 .. n {
 				if col.buf[k] == 0 {
@@ -436,4 +453,16 @@ pub fn (conn &Connection) error_message() string {
 	}
 	text := unsafe { (&msg[0]).vstring() }
 	return 'ORA-${code}: ${text}'
+}
+
+fn (col &Column) check_fetch(position int) ! {
+	if col.ind == -1 {
+		return
+	}
+	if col.ind > 0 || col.ind == -2 || col.rcode == 1406 || int(col.rlen) > col.buf.len {
+		return error('oracle: truncated value in column ${position}')
+	}
+	if col.rcode != 0 {
+		return error('oracle: fetch error in column ${position} (OCI code ${col.rcode})')
+	}
 }
