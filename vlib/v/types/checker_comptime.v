@@ -14921,7 +14921,7 @@ fn (mut tc TypeChecker) check_lambda_expr(id flat.NodeId, node flat.Node) {
 	if node.children_count == 0 {
 		return
 	}
-	if tc.lambda_is_uncontextualized_if_branch_value(id) {
+	if tc.lambda_lacks_callback_context(id, node) {
 		tc.record_error_at(.call_arg_mismatch, 'lambda expressions are allowed only in places expecting function callbacks', id, node.pos)
 	}
 	expected_fn := tc.lambda_expected_fn_type(id)
@@ -15034,12 +15034,21 @@ fn (tc &TypeChecker) lambda_invalid_value_name(id flat.NodeId) ?string {
 	return none
 }
 
-fn (tc &TypeChecker) lambda_is_uncontextualized_if_branch_value(id flat.NodeId) bool {
+fn (tc &TypeChecker) lambda_lacks_callback_context(id flat.NodeId, node flat.Node) bool {
 	mut branch_id := tc.direct_parent_id(id)
 	if !tc.valid_node_id(branch_id) {
 		return false
 	}
 	mut branch := tc.a.node(branch_id)
+	for branch.kind == .paren {
+		branch_id = tc.direct_parent_id(branch_id)
+		branch = tc.checked_node(branch_id) or { return false }
+	}
+	if branch.kind == .decl_assign {
+		// A standalone declaration supplies no parameter types. A zero-argument
+		// lambda has only its body as a child and can infer its result directly.
+		return branch.typ == 0 && node.children_count > 1
+	}
 	if branch.kind == .expr_stmt {
 		branch_id = tc.direct_parent_id(branch_id)
 		if !tc.valid_node_id(branch_id) {
