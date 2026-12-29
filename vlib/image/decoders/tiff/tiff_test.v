@@ -344,3 +344,50 @@ fn test_dimensions_do_not_overflow_decode_buffers() ! {
 	}
 	assert false, 'oversized dimensions must return a decode error'
 }
+
+fn test_packbits_row_padding() ! {
+	// Each one-pixel row needs a full byte, even for a single bit per sample.
+	for bits in [1, 2, 4] {
+		for planar in [planar_chunky, planar_separate] {
+			mut data := [u8(0x49), 0x49]
+			data << le16(42)
+			data << le32(8 + 64)
+			for _ in 0 .. 16 {
+				data << [u8(0), 0xff, 0, 0]
+			}
+			data << build_ifd([
+				entry_short(tag_image_width, 1),
+				entry_short(tag_image_length, 32),
+				entry_short(tag_bits_per_sample, bits),
+				entry_short(tag_compression, compression_packbits),
+				entry_short(tag_photometric, photometric_black_is_zero),
+				entry_short(tag_strip_offsets, 8),
+				entry_short(tag_rows_per_strip, 32),
+				entry_short(tag_strip_byte_counts, 64),
+				entry_short(tag_planar_config, planar),
+			], 0)
+			img := decode(data)!
+			assert img.rgba == [u8(255), 255, 255, 255, 0, 0, 0, 255].repeat(16)
+		}
+	}
+}
+
+fn test_lzw_tile_row_padding() ! {
+	mut data := [u8(0x49), 0x49]
+	data << le16(42)
+	data << le32(14)
+	// LZW codes: clear, 0x80, 0x00, end. Pad the IFD to a word boundary.
+	data << [u8(0x80), 0x20, 0x00, 0x10, 0x10, 0]
+	data << build_ifd([
+		entry_short(tag_image_width, 1),
+		entry_short(tag_image_length, 2),
+		entry_short(tag_bits_per_sample, 1),
+		entry_short(tag_compression, compression_lzw),
+		entry_short(tag_photometric, photometric_black_is_zero),
+		entry_short(tag_tile_width, 1),
+		entry_short(tag_tile_length, 2),
+		entry_short(tag_tile_offsets, 8),
+		entry_short(tag_tile_byte_counts, 5),
+	], 0)
+	assert decode(data)!.rgba == [u8(255), 255, 255, 255, 0, 0, 0, 255]
+}
