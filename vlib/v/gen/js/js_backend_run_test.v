@@ -438,3 +438,85 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '42', run.output
 }
+
+fn test_js_backend_module_globals_in_strict_scripts() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('module_globals')!
+	defer { os.rmdir_all(root) or {} }
+	js_write_fixture(root, 'v.mod', "Module { name: 'test' }")!
+	sub := os.join_path(root, 'counter')
+	os.mkdir_all(sub)!
+	js_write_fixture(sub, 'counter.v', '@[has_globals]
+module counter
+
+__global (
+	count int
+	step = 2
+)
+
+fn init() {
+	count = 40
+}
+
+pub fn next() int {
+	count += step
+	return count
+}
+')!
+	program := js_write_fixture(root, 'main.v', '@[has_globals]
+module main
+import counter
+
+__global count int
+
+fn main() {
+	println(count)
+	println(counter.next())
+	println(counter.next())
+	println(count)
+}')!
+	for target in ['latest', '5'] {
+		output := os.join_path(root, 'counter.js')
+		code, message, _ := js_compile_extra(program, output, ['-es', target])
+		assert code == 0, message
+		strict := js_write_fixture(root, 'counter.mjs', os.read_file(output)!)!
+		run := js_run_java_script(strict, [])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n42\n44\n0', run.output
+	}
+}
+
+fn test_js_backend_warns_for_unsupported_interface_initializer() {
+	root := js_new_fixture_root('interface_global')!
+	defer { os.rmdir_all(root) or {} }
+	js_write_fixture(root, 'v.mod', "Module { name: 'test' }")!
+	sub := os.join_path(root, 'counter')
+	os.mkdir_all(sub)!
+	js_write_fixture(sub, 'counter.v', '@[has_globals]
+module counter
+
+interface Reader {
+	read() int
+}
+
+struct Number {}
+
+fn (n Number) read() int { return 42 }
+
+__global reader &Reader
+
+fn init() {
+	reader = &Reader(&Number{})
+}
+
+pub fn next() int { return 1 }
+')!
+	program := js_write_fixture(root, 'main.v', 'import counter
+fn main() { println(counter.next()) }')!
+	output := os.join_path(root, 'counter.js')
+	code, message, _ := js_compile(program, output)
+	assert code == 0, message
+	assert message.contains('unsupported interface initializer: counter.Reader'), message
+	js := os.read_file(output)!
+	assert js.contains('counter__reader = undefined;'), js
+}

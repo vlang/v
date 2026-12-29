@@ -78,6 +78,9 @@ mut:
 	emitted  map[string]bool
 	done     map[string]bool
 	has_main bool
+	// Only emit storage referenced by reachable functions.
+	globals      map[string]flat.NodeId
+	used_globals map[string]flat.NodeId
 	// Main-module global callbacks backed by hoisted function declarations.
 	exported_globals map[string]ExportedGlobal
 	// for_temp numbers generated temporaries (`__for_it0`, `__match1`, …).
@@ -176,6 +179,7 @@ pub fn (mut g Gen) gen() {
 		g.emit_struct_interfaces()
 	}
 	g.emit_enums()
+	g.emit_globals()
 	g.emit_exported_globals()
 	for name in g.init_calls {
 		g.writeln('${name}();')
@@ -409,6 +413,12 @@ fn (mut g Gen) collect_candidates() {
 				if norm_mod_key(cur_module) == '' {
 					g.collect_exported_global(i, node)
 				}
+				for id in g.a.children_of(&node) {
+					field := g.a.node(id)
+					if field.kind == .field_decl {
+						g.globals[fn_key(norm_mod_key(cur_module), field.value)] = id
+					}
+				}
 			}
 			.fn_decl {
 				if node.value == '' {
@@ -510,6 +520,36 @@ fn (mut g Gen) collect_exported_global(idx int, node flat.Node) {
 				line:    g.source_line(field.pos)
 			}
 		}
+	}
+}
+
+fn (mut g Gen) ident_name(name string) string {
+	if g.cur_module == '' && name in g.exported_globals {
+		return '\$global.${name}'
+	}
+	if id := g.globals[fn_key(g.cur_module, name)] {
+		storage := g.fn_js_name(g.cur_module, js_name(name))
+		g.used_globals[storage] = id
+		return storage
+	}
+	return js_name(name)
+}
+
+// Declare storage before any module init runs, including globals first
+// referenced by an assignment in init itself.
+fn (mut g Gen) emit_globals() {
+	for name, id in g.used_globals {
+		field := g.a.node(id)
+		g.current_src_line = g.source_line(field.pos)
+		typ := flat.source_type_name(field.typ)
+		value := if field.children_count > 0 {
+			g.gen_expr(g.a.child(field, 0))
+		} else if typ.starts_with('&') || typ.ends_with('ptr') {
+			'null'
+		} else {
+			g.zero_value_of(typ, 0)
+		}
+		g.writeln('${g.decl_keyword(false)} ${name} = ${value};')
 	}
 }
 
@@ -965,7 +1005,7 @@ fn (mut g Gen) assign_str(node &flat.Node, declare bool) string {
 		return 'undefined = undefined'
 	}
 	value := g.gen_expr(g.a.child(node, node.children_count - 1))
-	name := js_name(target.value)
+	name := if declare { js_name(target.value) } else { g.ident_name(target.value) }
 	if node.op == .div_assign && g.tc.resolve_type(g.a.child(node, 0)).is_integer() {
 		return '${name} = ${integer_quotient(name, value)}'
 	}
@@ -1446,7 +1486,7 @@ fn (mut g Gen) gen_expr(id flat.NodeId) string {
 			return 'undefined'
 		}
 		.ident {
-			return js_name(node.value)
+			return g.ident_name(node.value)
 		}
 		.infix {
 			return g.gen_infix(id, node)
@@ -2172,8 +2212,12 @@ fn (mut g Gen) struct_default(tname string, depth int) string {
 // gen_struct_init renders `Type{...}` as an object literal, filling omitted
 // fields with their zero values from the struct registry.
 fn (mut g Gen) gen_struct_init(node flat.Node) string {
-	fields := g.resolve_struct(node.value, g.cur_module) or {
-		g.warn('unsupported struct init: ${node.value}')
+	if node.source_value_id() in g.tc.interface_names {
+		g.warn('unsupported interface initializer: ${node.value_text()}')
+		return 'undefined'
+	}
+	fields := g.resolve_struct(node.value_text(), g.cur_module) or {
+		g.warn('unsupported struct init: ${node.value_text()}')
 		return '{}'
 	}
 	mut provided := map[string]string{}
