@@ -18,6 +18,7 @@ Specify a key type between the brackets of a map type, as in `map[string]int`.
 A constant needs a value or a declared type. A bare `const aa` is a parse error.
 
 A stray `)` at the start of a statement is a parse error.
+Where an expression is required, a stray `=`, `:=`, `:`, `==`, `]` or `)` is reported at that token.
 
 Parenthesized expressions may span lines, including a line break before the closing `)`.
 Line comments in a multiline condition preserve its grouping and any following `&&` or `||`.
@@ -59,6 +60,5 @@ A `$if` expression needs a selected branch. Use `$else` to supply a fallback val
 
 A struct field can escape a keyword with `@`, as in `@type int`. A bare `@` is invalid.
 
-An expression needs an operand before a closing parenthesis or bracket. Assignment and
-comparison operators cannot start an expression. Use a complete comparison in a
-`match true` branch.
+Map values cannot start with `)` or `]`. A comparison operator such as `==` cannot start a
+`match` pattern. Use a complete comparison in a `match true` branch.

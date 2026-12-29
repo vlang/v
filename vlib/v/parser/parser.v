@@ -15083,14 +15083,8 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					p.tok_pos, p.tok_end)
 			} else if p.tok == .comma || (p.in_map_value > 0 && p.tok in [.rpar, .rsbr])
 				|| (p.in_match_branch_condition > 0 && p.tok in [.eq, .ne, .lt, .le, .gt, .ge])
-				|| (p.tok in [.rpar, .rsbr, .colon, .assign, .decl_assign, .eq, .ne, .lt, .le,
-					.gt, .ge]
-					&& !p.diagnostics.any(it.file == p.cur_file && it.severity !in [
-						'warning:',
-						'notice:',
-					])) {
-				// A previous syntax error can leave a delimiter from a malformed declaration
-				// in expression position. Keep the original diagnostic during recovery.
+				|| (!p.is_translated && p.diagnostics.len == 0 && p.tok in [.assign, .decl_assign,
+					.colon, .eq, .rsbr, .rpar]) {
 				// Diagnose the missing operand before recovery consumes the token.
 				p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`',
 					p.tok_pos, p.tok_end)

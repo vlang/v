@@ -6564,8 +6564,10 @@ in the program's unused generic functions and methods. Accesses that depend on t
 are checked in concrete instances.
 
 Before instantiation, generic declarations check the number of explicit return values and
-compare simple values of known type with the declared concrete return type. Checks that
-depend on a type argument or on selection by `$if` or `$for` are deferred to instantiation.
+compare simple values of known type with the declared concrete return type. In an expression
+such as `return a + missing`, V reports an undeclared `missing` even when `a` has type `T`.
+Checks that depend on a type argument or on selection by `$if` or `$for` are deferred to
+instantiation.
 
 Generic method calls retain the declaring modules of their type arguments when selecting
 the concrete method, including methods returning Result or Option values.
@@ -7097,6 +7099,8 @@ When a receive is used as a value, its `or {}` block must provide a default of t
 element type or exit the enclosing scope with `return`, `break`, `continue`, or a nonreturning call.
 An optional `IError` can be passed to `close(err)` so receive operations that use
 `or {}` or `?` can distinguish an error termination from a normal close.
+In `if value := <-ch { ... } else { ... }`, the `else` branch receives the close error as
+`err`. After a plain `ch.close()`, `err.msg()` returns `channel closed`.
 
 ```v wip
 ch := chan int{}

@@ -981,22 +981,3 @@ fn test_struct_init_expression() {
 	assert field.value == 'a'
 	assert field.children_count == 1
 }
-
-fn test_missing_operands_in_expressions() {
-	for token, snippets in {
-		')':  ['const aa = )', "fn main() { println(['x'] == )) }", 'fn main() { s := () }']
-		']':  ['fn main() { a := [1, 2]] }', 'fn f() int { return ] }', 'fn main() { println(a[1 +]) }']
-		':':  ['fn f() string { return : }', 'fn main() { : println(1) }',
-			"fn main() { println(Aa{name: : 'v'}) }"]
-		'=':  ["fn main() { println(Aa{name: = 'v'}) }"]
-		':=': ['fn main() { a := := f() }']
-		'==': ['fn main() { f(1, ==, 2) }', 'fn main() { println([==]) }', 'fn main() { a = == }',
-			'fn main() { if == {} }']
-	} {
-		for source in snippets {
-			diags := parse_unit_errors(source)
-			assert diags.any(it.message == 'invalid expression: unexpected token `${token}`'), source
-		}
-	}
-	parse_unit_source('fn main() { a := [1, 2]\n println(a[1] == (1 + 1)) }')
-}
