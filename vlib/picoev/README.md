@@ -7,3 +7,5 @@ which in turn is "A tiny, lightning fast event loop for network applications".
 If socket setup, binding or listening fails, the newly opened socket is closed.
 
 A timeout passed to `add` before `serve` starts counting when the descriptor is registered.
+
+On kqueue platforms, `picoev_readwrite` registers both read and write notifications.
