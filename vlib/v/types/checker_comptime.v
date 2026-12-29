@@ -6847,6 +6847,22 @@ fn (tc &TypeChecker) expr_is_synthetic_embed_file_value(id flat.NodeId) bool {
 	return false
 }
 
+fn (mut tc TypeChecker) check_unsigned_literal_range(id flat.NodeId, target Type) {
+	clean := unalias_type(target)
+	if clean !is Primitive || is_custom_integer(clean) || !tc.should_diagnose(id) {
+		return
+	}
+	bounds := integer_type_range(target) or { return }
+	if bounds.bits !in [8, 16, 32, 64] {
+		return
+	}
+	source := tc.integer_literal_source(id) or { return }
+	literal := source.replace('_', '')
+	if integer_literal_outside_range(literal, bounds) {
+		tc.record_error_at(.assignment_mismatch, 'value `${literal}` overflows `${target.name()}`', id, tc.a.nodes[int(id)].pos)
+	}
+}
+
 fn (mut tc TypeChecker) check_integer_literal_cast_overflow(id flat.NodeId, node flat.Node, child_id flat.NodeId, target Type) {
 	clean_target := unalias_type(target)
 	if clean_target !is Primitive || !clean_target.props.has(.integer) {
@@ -19940,11 +19956,16 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 				continue
 			}
 		}
-		if !tc.node_is_in_translated_file(rhs_id) && type_is_unsigned_integer(expected_type)
-			&& tc.expr_is_negative_integer_literal(rhs_id) {
-			tc.record_error_at(.assignment_mismatch, 'cannot assign negative value to unsigned integer type', rhs_id, rhs_node.pos)
-			i += 2
-			continue
+		if rhs_node.kind in [.int_literal, .prefix, .paren] && type_is_unsigned_integer(expected_type)
+			&& !tc.node_is_in_translated_file(rhs_id) {
+			if tc.expr_is_negative_integer_literal(rhs_id) {
+				tc.record_error_at(.assignment_mismatch, 'cannot assign negative value to unsigned integer type', rhs_id, rhs_node.pos)
+				i += 2
+				continue
+			}
+			if node.op == .assign {
+				tc.check_unsigned_literal_range(rhs_id, expected_type)
+			}
 		}
 		if dynamic_array_to_fixed {
 			lhs_name := tc.source_text_for_node(lhs_id)

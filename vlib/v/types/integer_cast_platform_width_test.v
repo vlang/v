@@ -105,3 +105,15 @@ fn main() { _ = int(1) << 32 }')
 		assert translated.errors.any(it.msg.contains('maximum: 31 bits')), translated.errors.str()
 	}
 }
+
+fn test_unsigned_assignment_and_match_literal_bounds() {
+	for statement in ['a = 255', 'match a { 0, 255 {} else {} }'] {
+		result := check_integer_cast_platform_source('fn main() { mut a := u8(1)\n${statement}\nprintln(a) }')
+		assert result.errors.len == 0, result.errors.str()
+	}
+	for statement in ['a = 256', 'a = (2_56)', 'match a { 0, 256 {} else {} }'] {
+		result := check_integer_cast_platform_source('fn main() { mut a := u8(1)\n${statement}\nprintln(a) }')
+		assert result.errors.len == 1, '${statement}: ${result.errors}'
+		assert result.errors[0].msg == 'value `256` overflows `u8`'
+	}
+}

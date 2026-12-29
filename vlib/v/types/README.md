@@ -1,5 +1,9 @@
 # Type checking
 
+Integer literals in plain assignments and individual `match` cases must fit the unsigned
+target type (`u8`, `u16`, `u32` or `u64`). For example, assigning `256` to a `u8` or
+matching a `u8` against `300` produces an overflow error.
+
 Label names must be unique within a function or script, including labels on loops.
 A nested function can use the same label as its enclosing function.
 

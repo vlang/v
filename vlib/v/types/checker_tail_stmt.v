@@ -2523,6 +2523,10 @@ fn (mut tc TypeChecker) check_match_condition_type(subject_type Type, cond_id fl
 	if clean_subject is OptionType {
 		return
 	}
+	if cond.kind in [.int_literal, .prefix, .paren] && type_is_unsigned_integer(clean_subject)
+		&& !tc.node_is_in_translated_file(cond_id) {
+		tc.check_unsigned_literal_range(cond_id, subject_type)
+	}
 	// Qualified enum values are names, so the expression-condition pass skips
 	// them. Validate their selector before accepting a compatible enum type.
 	if clean_subject is Enum && cond.kind == .selector
