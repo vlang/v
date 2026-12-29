@@ -18,3 +18,8 @@ and non-ASCII bytes are rejected. A colon separates the header name from its val
 Request parsing accepts one leading CRLF and counts it in the consumed byte total.
 `Request.max_headers` is an inclusive limit. Zero accepts only requests without
 headers. The default is 100, which is also the fixed header array capacity.
+
+On a nonblocking socket, `Response.end()` returns the cumulative byte count,
+or `-1` on failure. If `pending_bytes()` is positive, keep the response and
+its buffer intact and call `end()` again when the socket is writable.
+The built-in HTTP handler in `picoev` schedules these retries automatically.
