@@ -1190,16 +1190,15 @@ os.write_file('${run_marker}', 'ran')!
 	warm_cache_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', source, 'warm'])
 	assert warm_cache_run.exit_code == 0, warm_cache_run.output
 	assert warm_cache_run.output == 'false\ncached module\nwarm\n', warm_cache_run.output
-	other_source := os.join_path(root, 'different_script_binary.v')
-	os.write_file(other_source, "fn main() {
-	println('different binary')
-}
-")!
-	other_build := cmdexec.run(v_bin, ['-o', script_binary, other_source])
-	assert other_build.exit_code == 0, other_build.output
+	// Reuse the earlier binary and preserve the script's timestamp so the cache
+	// must detect the replacement by its contents.
+	script_stamp := os.file_last_mod_unix(script_binary)
+	os.mv(implicit_binary, script_binary)!
+	os.utime(script_binary, script_stamp, script_stamp)!
+	assert os.file_last_mod_unix(script_binary) == script_stamp
 	other_run := cmdexec.run(script_binary, [])
 	assert other_run.exit_code == 0, other_run.output
-	assert other_run.output == 'different binary\n', other_run.output
+	assert other_run.output == 'implicit\n', other_run.output
 	rebound_v_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', source, 'after-replacement'])
 	assert rebound_v_run.exit_code == 0, rebound_v_run.output
 	assert rebound_v_run.output == 'false\ncached module\nafter-replacement\n', rebound_v_run.output
