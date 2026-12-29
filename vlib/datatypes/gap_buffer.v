@@ -12,11 +12,25 @@ mut:
 	glen int // number of unused bytes in the gap
 }
 
+// Leave room for the array header, optional grow link and alignment padding
+// (16 + 32 + 15 bytes), and for the terminator when converting to a string.
+fn gap_buffer_capacity(current int, required u64) !int {
+	limit := u64(max_int - 64)
+	if required > limit {
+		return error('datatypes: GapBuffer length exceeds ${limit} bytes')
+	}
+	doubled := if current == 0 { u64(16) } else { u64(current) * 2 }
+	if doubled > limit {
+		return int(limit)
+	}
+	return int(if doubled < required { required } else { doubled })
+}
+
 // new_gap_buffer creates a GapBuffer containing a copy of initial with the
-// cursor at the end of the text.
+// cursor at the end of the text. It panics if initial exceeds max_int - 64 bytes.
 pub fn new_gap_buffer(initial string) GapBuffer {
 	initial_len := initial.len
-	capacity := if initial_len == 0 { 16 } else { initial_len * 2 }
+	capacity := gap_buffer_capacity(initial_len, u64(initial_len)) or { panic(err) }
 	mut buf := []u8{len: capacity}
 	for i, b in initial.bytes() {
 		buf[i] = b
@@ -63,10 +77,7 @@ pub fn (mut g GapBuffer) move_cursor(pos int) ! {
 // grow enlarges the backing array so that at least need bytes fit in the gap.
 fn (mut g GapBuffer) grow(need int) {
 	text_len := g.len()
-	mut new_capacity := if g.buf.len == 0 { 16 } else { g.buf.len * 2 }
-	if new_capacity < text_len + need + 1 {
-		new_capacity = text_len + need + 1
-	}
+	new_capacity := gap_buffer_capacity(g.buf.len, u64(text_len) + u64(need)) or { panic(err) }
 	new_glen := new_capacity - text_len
 	mut next := []u8{len: new_capacity}
 	for i in 0 .. g.gap {
@@ -82,7 +93,7 @@ fn (mut g GapBuffer) grow(need int) {
 }
 
 // insert inserts text at the cursor and advances the cursor past the inserted
-// bytes.
+// bytes. It panics if the resulting text would exceed max_int - 64 bytes.
 pub fn (mut g GapBuffer) insert(text string) {
 	if text.len == 0 {
 		return
@@ -101,6 +112,9 @@ pub fn (mut g GapBuffer) insert(text string) {
 // or exceeds the number of bytes between the cursor and the end of the text.
 pub fn (mut g GapBuffer) delete(count int) ! {
 	total := g.len()
+	if count > max_int - g.gap {
+		return error('datatypes: GapBuffer delete count ${count} is out of bounds at cursor ${g.gap}')
+	}
 	if count < 0 || count > total - g.gap {
 		return error('datatypes: GapBuffer delete range [${g.gap}, ${g.gap + count}) is out of bounds for length ${total}')
 	}
@@ -113,6 +127,9 @@ pub fn (mut g GapBuffer) delete(count int) ! {
 // backspace removes count bytes before the cursor and moves the cursor left. It
 // errors when count is negative or exceeds the current cursor position.
 pub fn (mut g GapBuffer) backspace(count int) ! {
+	if count < g.gap - max_int {
+		return error('datatypes: GapBuffer backspace count ${count} is out of bounds at cursor ${g.gap}')
+	}
 	if count < 0 || count > g.gap {
 		return error('datatypes: GapBuffer backspace range [${g.gap - count}, ${g.gap}) is out of bounds for cursor position ${g.gap}')
 	}

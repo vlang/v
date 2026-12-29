@@ -194,3 +194,30 @@ fn test_gap_buffer_insert_large_text_into_middle() ! {
 	assert gb.to_string() == 'A'.repeat(5000)
 	assert gb.cursor() == 2500
 }
+
+fn test_gap_buffer_capacity_bounds() ! {
+	limit := max_int - 64
+	half := max_int / 2 + 1
+	assert gap_buffer_capacity(half, u64(half))! == limit
+	assert gap_buffer_capacity(half, u64(half) + 1)! == limit
+	assert gap_buffer_capacity(16, u64(limit))! == limit
+	if _ := gap_buffer_capacity(16, u64(limit) + 1) {
+		return error('expected excessive text length to fail')
+	}
+}
+
+fn test_gap_buffer_extreme_ranges() ! {
+	mut gb := new_gap_buffer('a')
+	if _ := gb.delete(max_int) {
+		return error('expected excessive delete count to fail')
+	} else {
+		assert err.msg() == 'datatypes: GapBuffer delete count ${max_int} is out of bounds at cursor 1'
+	}
+	if _ := gb.backspace(min_int) {
+		return error('expected negative backspace count to fail')
+	} else {
+		assert err.msg() == 'datatypes: GapBuffer backspace count ${min_int} is out of bounds at cursor 1'
+	}
+	assert gb.to_string() == 'a'
+	assert gb.cursor() == 1
+}

@@ -204,7 +204,8 @@ bytes before it and moves the cursor left; both error when the range is out of
 bounds. `to_string()` returns the contents as a contiguous string. Inserting
 k bytes takes amortized O(k) time (O(1) per byte). `delete` and `backspace`
 take O(1) time, cursor moves take O(distance moved), and converting to a
-string takes O(n).
+string takes O(n). Construction and insertion panic if the resulting text
+would exceed `max_int - 64` bytes.
 
 ## Ordered B-trees
 
