@@ -14,7 +14,9 @@
 
 A single request in a batch still receives an array response. An empty batch
 receives one invalid request error. Notifications produce no response, even
-when a handler reports an error. String parameters and results use JSON escaping.
+when a handler reports an error. If a request interceptor rejects a batch member,
+the server processes the remaining requests before returning the first error.
+String parameters and results use JSON escaping.
 
 ## Usage
 ### Request/Response operations
