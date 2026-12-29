@@ -209,27 +209,6 @@ fn main() {
 }
 ```
 
-## Type aliases in nested generic calls
-
-An alias passed to a generic function keeps its identity. A separate call with a
-plain integer inside the same function infers `int`.
-
-```v
-type Id = int
-
-fn kind[T](_ T) string {
-	return T.name
-}
-
-fn describe[T](item T) string {
-	return kind(item) + ' ' + kind(1)
-}
-
-fn main() {
-	assert describe(Id(7)) == 'Id int'
-}
-```
-
 ## Raw pointers passed to generic callbacks
 
 `array.pointers()` requires `unsafe` and returns raw pointers. A callback taking `T`
@@ -283,6 +262,27 @@ hierarchy — the directory nesting supplies it.
 
 This is why a file named after a directory does not make a module: the
 directory does.
+
+## Type aliases in nested generic calls
+
+An alias passed to a generic function keeps its identity. A separate call with a
+plain integer inside the same function infers `int`.
+
+```v
+type Id = int
+
+fn kind[T](_ T) string {
+	return T.name
+}
+
+fn describe[T](item T) string {
+	return kind(item) + ' ' + kind(1)
+}
+
+fn main() {
+	assert describe(Id(7)) == 'Id int'
+}
+```
 
 ## Generic pointer comparisons
 
