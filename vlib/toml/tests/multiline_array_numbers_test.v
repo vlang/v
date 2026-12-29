@@ -15,3 +15,11 @@ fn test_multiline_array_numbers() {
 		assert doc.value('1.2').int() == 4
 	}
 }
+
+fn test_inline_numeric_keys_inside_arrays() {
+	doc := toml.parse_text('a = [\n{ 1.2 = 4, b = [2.5, 3.5], 3.4 = 5.5 },\n6.5 ]')!
+	assert doc.value('a[0].1.2').int() == 4
+	assert doc.value('a[0].b[1]').f64() == 3.5
+	assert doc.value('a[0].3.4').f64() == 5.5
+	assert doc.value('a[1]').f64() == 6.5
+}
