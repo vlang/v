@@ -59,5 +59,6 @@ A `$if` expression needs a selected branch. Use `$else` to supply a fallback val
 
 A struct field can escape a keyword with `@`, as in `@type int`. A bare `@` is invalid.
 
-Map values cannot start with `)` or `]`. A comparison operator such as `==` cannot start a
-`match` pattern. Use a complete comparison in a `match true` branch.
+An expression needs an operand before a closing parenthesis or bracket. Assignment and
+comparison operators cannot start an expression. Use a complete comparison in a
+`match true` branch.
