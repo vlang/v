@@ -353,9 +353,26 @@ fn (mut p Parser) parse_mapping(indent int) !Any {
 			return error("yaml: duplicate mapping key '${key}' on line ${p.idx + 1}")
 		}
 		p.idx++
-		result[key] = p.parse_mapping_value(entry.rest, indent)!
+		result[key] = p.entry_value(entry, indent)!
 	}
 	return Any(result)
+}
+
+fn (mut p Parser) entry_value(entry MappingEntry, indent int) !Any {
+	if !entry.explicit_key {
+		return p.parse_mapping_value(entry.rest, indent)
+	}
+	// Explicit scalar keys may omit the value line (e.g. a set).
+	p.skip_trivia(false)
+	if p.idx >= p.lines.len || p.at_document_boundary(p.idx) || p.line_indent(p.idx)! != indent {
+		return null
+	}
+	line := p.current_content()!
+	if !line.starts_with(':') || (line.len > 1 && !line[1].is_space()) {
+		return null
+	}
+	p.idx++
+	return p.parse_mapping_value(line[1..].trim_space(), indent)
 }
 
 fn (mut p Parser) parse_mapping_value(rest_in string, indent int) !Any {
@@ -457,7 +474,8 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 			}
 			mut result := map[string]Any{}
 			child_indent := indent + 2
-			result[p.mapping_key(entry)!] = p.parse_mapping_value(entry.rest, child_indent)!
+			first_key := p.mapping_key(entry)!
+			result[first_key] = p.entry_value(entry, child_indent)!
 			for p.idx < p.lines.len {
 				p.skip_trivia(false)
 				if p.idx >= p.lines.len || p.at_document_boundary(p.idx) {
@@ -480,7 +498,7 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 					return error("yaml: duplicate mapping key '${key}' on line ${p.idx + 1}")
 				}
 				p.idx++
-				result[key] = p.parse_mapping_value(next_entry.rest, child_indent)!
+				result[key] = p.entry_value(next_entry, child_indent)!
 			}
 			Any(result)
 		} else if d.rest.len > 0 && (d.rest[0] == `"` || d.rest[0] == `'`) {
@@ -757,20 +775,34 @@ fn (p &Parser) line_indent(index int) !int {
 	line := p.lines[index]
 	indent := leading_spaces(line)
 	if indent < line.len && line[indent] == `\t` {
+		// A tab can separate an indented scalar from its leading spaces.
+		if indent > 0 {
+			content := line[indent..].trim_space()
+			if !is_sequence_entry(content) && !split_mapping_entry(content).ok {
+				return indent
+			}
+		}
 		return error('yaml: tabs are not supported for indentation on line ${index + 1}')
 	}
 	return indent
 }
 
 struct MappingEntry {
-	key   string
-	alias string
-	rest  string
-	ok    bool
+	anchor       string
+	explicit_key bool
+	key          string
+	alias        string
+	rest         string
+	ok           bool
 }
 
 fn (mut p Parser) mapping_key(entry MappingEntry) !string {
-	if entry.alias == '' { return entry.key }
+	if entry.alias == '' {
+		if entry.anchor != '' {
+			p.register_anchor(entry.anchor, Any(entry.key))
+		}
+		return entry.key
+	}
 	value := p.resolve_alias(entry.alias)!
 	if value is []Any || value is map[string]Any {
 		return error('yaml: expected a scalar mapping key')
@@ -779,13 +811,29 @@ fn (mut p Parser) mapping_key(entry MappingEntry) !string {
 }
 
 fn split_mapping_entry(content string) MappingEntry {
+	if content.len > 1 && content[0] == `?` && content[1].is_space() {
+		key_text := content[1..].trim_space()
+		decorators := extract_decorators(key_text)
+		return MappingEntry{
+			explicit_key: true
+			anchor:       decorators.anchor
+			alias:        decorators.alias
+			key:          parse_key(key_text) or { return MappingEntry{} }
+			ok:           true
+		}
+	}
 	plain := content.len > 0 && content[0] !in [`"`, `'`, `{`, `[`, `&`, `!`]
 	mut in_single := false
 	mut in_double := false
 	mut escape := false
 	mut bracket_depth := 0
 	mut brace_depth := 0
-	mut i := 0
+	// Colons in an anchor name belong to the anchor, not the key separator.
+	mut i := if content.starts_with('&') || content.starts_with('!') {
+		content.len - extract_decorators(content).rest.len
+	} else {
+		0
+	}
 	for i < content.len {
 		ch := content[i]
 		if plain && ch != `:` {
@@ -844,15 +892,17 @@ fn split_mapping_entry(content string) MappingEntry {
 					if key_text == '' {
 						return MappingEntry{}
 					}
+					decorators := extract_decorators(key_text)
 					return MappingEntry{
-						alias: extract_decorators(key_text).alias
-						key:   parse_key(key_text) or { return MappingEntry{} }
-						rest:  if i + 1 < content.len {
+						anchor: decorators.anchor
+						alias:  decorators.alias
+						key:    parse_key(key_text) or { return MappingEntry{} }
+						rest:   if i + 1 < content.len {
 							content[i + 1..].trim_space()
 						} else {
 							''
 						}
-						ok:    true
+						ok:     true
 					}
 				}
 			}

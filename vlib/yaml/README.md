@@ -9,6 +9,10 @@ The parser reads one document, with optional `---` and `...` markers.
 A tag after `---`, including a bare `!`, can precede a root mapping or sequence on the next lines.
 Unquoted `.inf`, `-.inf` and `.nan` are floating-point values. JSON output uses quoted
 YAML spellings for nonfinite numbers.
+Block mappings support anchored scalar keys and explicit `? key` entries.
+A following `: value` line supplies the value. An omitted value becomes null.
+Spaces establish indentation. A tab can separate those spaces from a scalar.
+
 Block scalars accept a single indentation digit from 1 to 9 and an optional chomping indicator.
 Tabs after the required spaces in a block scalar are part of the content.
 Folded scalars preserve line breaks next to more-indented content.

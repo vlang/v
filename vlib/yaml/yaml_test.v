@@ -1189,3 +1189,38 @@ fn test_tabs_in_block_scalar_content() ! {
 		assert false, 'a tab cannot replace required indentation'
 	}
 }
+
+fn test_parse_anchor_name_with_colon() ! {
+	doc := parse_text('&a: key: value\nfoo: *a:')!
+	assert doc.to_json() == '{"key":"value","foo":"key"}'
+}
+
+fn test_parse_tab_as_separation_in_continuation_line() ! {
+	doc := parse_text('foo:\n \tbar')!
+	assert doc.to_json() == '{"foo":"bar"}'
+	// A leading tab is still rejected as indentation.
+	if _ := parse_text('a:\n\tb: 1\n') {
+		assert false, 'tab indentation must be rejected'
+	} else {
+		assert err.msg().contains('tabs are not supported')
+	}
+}
+
+fn test_parse_set_with_explicit_keys() ! {
+	doc := parse_text('--- !!set\n? a\n? b')!
+	assert doc.to_json() == '{"a":null,"b":null}'
+	// Explicit key followed by an explicit value line.
+	explicit := parse_text('? a\n: 1\n')!
+	assert explicit.to_json() == '{"a":1}'
+}
+
+fn test_anchored_mapping_keys_and_duplicate_explicit_keys() ! {
+	assert parse_text('&x a: b\nc: *x')!.to_json() == '{"a":"b","c":"a"}'
+	assert parse_text('? &name key\n: *name')!.to_json() == '{"key":"key"}'
+	assert parse_text('- first: 1\n  &k second: *k')!.value('[0].second').string() == 'second'
+	if _ := parse_text('? a\n: 1\na: 2') {
+		assert false
+	} else {
+		assert err.msg().contains('duplicate mapping key')
+	}
+}
