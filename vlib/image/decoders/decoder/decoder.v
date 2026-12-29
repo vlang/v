@@ -93,8 +93,8 @@ pub fn decode_animation(data []u8) !common.Animation {
 		'tiff' { return tiff.decode_pages(data) }
 		'webp' {
 			// Only extended WebP with the VP8X animation flag has animation frames.
-			if data.len > 20 && data[12..16].bytestr() == 'VP8X' && data[20] & 0x02 != 0 {
-				anim := webp.decode_animation(data)!
+			if data.len > 20 && data[12] == `V` && data[13] == `P` && data[14] == `8` && data[15] == `X` && data[20] & 0x02 != 0 {
+				mut anim := webp.decode_animation(data)!
 				mut frames := []common.Frame{cap: anim.frames.len}
 				for frame in anim.frames {
 					frames << common.Frame{
@@ -107,6 +107,8 @@ pub fn decode_animation(data []u8) !common.Animation {
 						disposal: int(frame.dispose_bg)
 					}
 				}
+				// The new frames own the RGBA buffers. Release only the WebP frame array.
+				unsafe { anim.frames.free() }
 				return common.Animation{
 					frames:     frames
 					loop_count: anim.loop_count
