@@ -222,6 +222,12 @@ pub fn (tc &TypeChecker) ownership_type_can_be_copied_in_generic(_ Type) bool { 
 // generated_read_shares_literals reports no clone metadata without ownership checking.
 pub fn (tc &TypeChecker) generated_read_shares_literals(_ flat.NodeId) bool { return false }
 
+// ownership_type_result_is_owned reports no owned results without ownership checking.
+pub fn (tc &TypeChecker) ownership_type_result_is_owned(_ Type) bool { return false }
+
+// generated_projection_index_needs_clone reports no copied index reads without ownership checking.
+pub fn (tc &TypeChecker) generated_projection_index_needs_clone(_ flat.NodeId) bool { return false }
+
 // note_generated_result_copy needs no clone metadata without ownership checking.
 pub fn (tc &TypeChecker) note_generated_result_copy(_ flat.NodeId) {}
 

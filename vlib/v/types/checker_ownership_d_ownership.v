@@ -22902,6 +22902,9 @@ fn (mut tc TypeChecker) ownership_mark_from_return_param_descendant(target_name 
 			}
 		}
 	}
+	if tc.ownership_generic_result_borrows_argument(fn_name, call_id, arg_id, source_suffix) {
+		return false
+	}
 	arg_name := tc.ownership_expr_ident_name(arg_id)
 	if source_suffix.len == 0 {
 		if tc.ownership_mark_cloned_return_source(target_name, arg_id, pos) {
@@ -26466,7 +26469,34 @@ pub fn (tc &TypeChecker) generated_read_shares_literals(id flat.NodeId) bool {
 		|| copies.literal_sharing_reads[int(tc.ownership_unwrap_expr(id))])
 }
 
-// note_generated_result_copy makes the read `id`, which a generic instance returns as its `!T`,
+// ownership_type_result_is_owned reports whether the caller owns each result of type `typ`, such
+// as a `!T` or a struct, whatever the function returns.
+pub fn (tc &TypeChecker) ownership_type_result_is_owned(typ Type) bool {
+	return !isnil(tc.ownership) && tc.ownership_type_is_owned(typ)
+}
+
+// ownership_generic_result_borrows_argument reports whether the result of `call_id` shares the
+// storage of `suffix` in the argument `arg_id` of the generic function `name`. An instance only
+// copies it for a result type that the caller always owns, or if it is a string that is not in
+// a map.
+fn (tc &TypeChecker) ownership_generic_result_borrows_argument(name string, call_id flat.NodeId, arg_id flat.NodeId, suffix string) bool {
+	if !tc.autofree_mode || tc.fn_generic_params[name].len == 0 { return false }
+	declared := tc.fn_ret_types[name] or { return false }
+	result := sum_escape_success_type(tc.resolve_type(call_id))
+	if unalias_type(declared) is ResultType || tc.ownership_type_is_owned(result) { return false }
+	if result !is String { return true }
+	container := suffix.all_before_last('[')
+	if container == suffix { return false }
+	arg_type := unwrap_pointer(tc.resolve_type(arg_id))
+	container_type := if container == '' {
+		arg_type
+	} else {
+		tc.returned_receiver_projection_type(arg_type, container) or { return false }
+	}
+	return unalias_type(unwrap_pointer(container_type)) is Map
+}
+
+// note_generated_result_copy makes the read `id`, which a generic instance returns to an owner,
 // a copy of the storage that its argument still owns.
 pub fn (tc &TypeChecker) note_generated_result_copy(id flat.NodeId) {
 	if !tc.autofree_mode || isnil(tc.ownership) || isnil(tc.type_cache) || !tc.valid_node_id(id) {
@@ -26493,7 +26523,7 @@ pub fn (tc &TypeChecker) note_generated_result_copy(id flat.NodeId) {
 // generated_projection_index_needs_clone covers generic template clones whose map or
 // array index read lost its checked borrowed-projection action when node types were
 // substituted. Such a read must acquire independent container storage under autofree.
-fn (tc &TypeChecker) generated_projection_index_needs_clone(generated flat.NodeId) bool {
+pub fn (tc &TypeChecker) generated_projection_index_needs_clone(generated flat.NodeId) bool {
 	if !tc.autofree_mode || !tc.valid_node_id(generated) {
 		return false
 	}
