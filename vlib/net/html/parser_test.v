@@ -97,6 +97,11 @@ fn test_parse_html_reuse_preserves_custom_code_tags() {
 	assert second_root.children.len == 0
 	assert second_root.content == 'second <i>raw'
 	assert second_root.str() == second_input
+	for input in ['<sample-code>&amp;</sample-code>', '<sample-code>&amp;'] {
+		parser.parse_html(input)
+		assert parser.get_dom().get_root().text() == '&amp;'
+	}
+	assert parse('<textarea>&amp;</textarea>').get_root().text() == '&'
 }
 
 fn test_split_parse() {
