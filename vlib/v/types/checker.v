@@ -1788,6 +1788,7 @@ mut:
 	source_index              SourceWork
 	node_indexes_trusted      bool
 	has_goto_nodes            bool
+	label_count               int
 	// Memo of comptime_methods_loop_exists for the AST at comptime_methods_scan_ast.
 	comptime_methods_scan_ast   voidptr
 	comptime_methods_scan_len   int
@@ -2122,6 +2123,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		preflight_node_ids:                    tc.preflight_node_ids
 		preflight_index_nodes_len:             tc.preflight_index_nodes_len
 		has_goto_nodes:                        tc.has_goto_nodes
+		label_count:                           tc.label_count
 		comptime_methods_scan_ast:             tc.comptime_methods_scan_ast
 		comptime_methods_scan_len:             tc.comptime_methods_scan_len
 		comptime_methods_loop_found:           tc.comptime_methods_loop_found
@@ -2748,6 +2750,7 @@ fn (mut tc TypeChecker) reserve_node_indexes(a &flat.FlatAst) {
 	tc.strings_builder_candidates = []i32{cap: 1024}
 	tc.synthetic_top_level_type_ids = []i32{cap: 2048}
 	tc.has_goto_nodes = false
+	tc.label_count = 0
 	tc.preflight_node_ids = []i32{}
 	tc.preflight_index_nodes_len = -1
 	tc.comptime_methods_scan_ast = unsafe { nil }
@@ -2774,6 +2777,7 @@ mut:
 	metadata_node_ids   []i32
 	synthetic_type_ids  []i32
 	has_goto_nodes      bool
+	label_count         int
 }
 
 fn (mut tc TypeChecker) fill_node_indexes(a &flat.FlatAst) {
@@ -2818,8 +2822,11 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 			chunk.metadata_node_ids << parent_idx
 		}
 		if node.kind in [.postfix, .for_in_stmt, .comptime_for, .break_stmt, .continue_stmt,
-			.goto_stmt] {
+			.goto_stmt, .label_stmt] {
 			chunk.preflight_node_ids << parent_idx
+			if node.kind == .label_stmt {
+				chunk.label_count++
+			}
 		}
 		if profile_fn_costs {
 			// Node count alone severely underestimates index-heavy and control-flow
@@ -2925,6 +2932,7 @@ fn (mut tc TypeChecker) merge_node_index_chunk(chunk NodeIndexChunk) {
 	tc.preflight_node_ids << chunk.preflight_node_ids
 	tc.synthetic_top_level_type_ids << chunk.synthetic_type_ids
 	tc.has_goto_nodes = tc.has_goto_nodes || chunk.has_goto_nodes
+	tc.label_count += chunk.label_count
 }
 
 fn (mut tc TypeChecker) publish_parsed_parents(a &flat.FlatAst) {
@@ -13789,15 +13797,18 @@ fn (tc &TypeChecker) fn_declaration_source_signature(node flat.Node, pos token.P
 }
 
 fn (mut tc TypeChecker) check_goto_labels() {
-	if !tc.has_goto_nodes {
+	if !tc.has_goto_nodes && tc.label_count < 2 {
 		return
 	}
-	// A goto only depends on labels in its enclosing function or script. Find
+	// Gotos and duplicate labels are scoped to a function or script. Find
 	// those roots through the parsed parent index instead of walking every body.
 	indexed := tc.node_indexes_trusted && tc.preflight_index_nodes_len == tc.a.nodes.len
 	mut roots := map[int]bool{}
 	if indexed {
-		for index in tc.preflight_nodes(.goto_stmt) {
+		for index in tc.preflight_node_ids {
+			if tc.a.nodes[index].kind !in [.goto_stmt, .label_stmt] {
+				continue
+			}
 			mut current := flat.NodeId(index)
 			for tc.valid_node_id(current) {
 				if tc.a.node(current).kind in [.fn_decl, .file] {
@@ -13836,14 +13847,17 @@ fn (mut tc TypeChecker) check_goto_boundary(id flat.NodeId) {
 	tc.validate_goto_boundary_nodes(id, false, labels)
 }
 
-fn (tc &TypeChecker) collect_goto_boundary_labels(id flat.NodeId, mut labels map[string]bool) {
+fn (mut tc TypeChecker) collect_goto_boundary_labels(id flat.NodeId, mut labels map[string]bool) {
 	node := tc.a.node(id)
 	for child_id in tc.a.children_of(node) {
 		child := tc.a.node(child_id)
 		if child.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 			continue
 		}
-		if child.kind == .label_stmt {
+		if child.kind == .label_stmt && child.value != '' {
+			if child.value in labels {
+				tc.record_goto_diagnostic(child_id, false, 'label `${child.value}` is already defined')
+			}
 			labels[child.value] = true
 		}
 		tc.collect_goto_boundary_labels(child_id, mut labels)
