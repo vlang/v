@@ -846,6 +846,22 @@ fn test_unfinished_string_diagnostic() {
 	assert diags.any(it.message == 'unfinished string literal')
 }
 
+fn test_invalid_map_values_and_match_patterns() {
+	for closer in [')', ']'] {
+		diags := parse_unit_errors("fn main() { println({'a': ${closer}, 'b': 2}) }")
+		assert diags.len == 1
+		assert diags[0].message == 'invalid expression: unexpected token `${closer}`'
+	}
+	for op in ['==', '!=', '<', '<=', '>', '>='] {
+		diags := parse_unit_errors('fn main() { match 1 { 0, ${op} {} else {} } }')
+		assert diags.len == 1
+		assert diags[0].message == 'invalid expression: unexpected token `${op}`'
+	}
+	parse_unit_source("fn main() { println({'a': int(1), 'b': [2][0]}) }")
+	parse_unit_source('fn main() { match true { 1 == 1 {} else {} } }')
+	parse_unit_source('fn main() { match 1 { -1, 2 {} else {} } }')
+}
+
 fn test_stray_closing_parenthesis_at_statement_start() {
 	for source in ['fn main() { ).foo()\n println(1) }', 'fn main() { ) }',
 		'fn main() { println(1)\n ).foo() }'] {

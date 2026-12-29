@@ -15077,11 +15077,11 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			if p.tok.is_keyword() {
 				p.record_diagnostic_span('invalid expression: unexpected keyword `${p.tok.str()}`',
 					p.tok_pos, p.tok_end)
-			} else if p.tok == .comma {
-				// A comma never starts an expression, e.g. the missing argument in
-				// `f(, b)`. Without this, the empty node is later emitted as `0`.
-				p.record_diagnostic_span('invalid expression: unexpected token `,`', p.tok_pos,
-					p.tok_end)
+			} else if p.tok == .comma || (p.in_map_value > 0 && p.tok in [.rpar, .rsbr])
+				|| (p.in_match_branch_condition > 0 && p.tok in [.eq, .ne, .lt, .le, .gt, .ge]) {
+				// Diagnose the missing operand before recovery consumes the token.
+				p.record_diagnostic_span('invalid expression: unexpected token `${p.tok.str()}`',
+					p.tok_pos, p.tok_end)
 			}
 			p.next()
 			return p.add(flat.NodeKind.empty)
