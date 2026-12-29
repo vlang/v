@@ -98,8 +98,22 @@ pub fn redact_secrets(s string) string {
 				continue
 			}
 		}
-		start, end := key_value_bounds(s, i)
-		if end > i {
+		value, colon, json_field := key_value_start(s, i)
+		if value > i {
+			// Let the inner assignment consume its entire value, including spaces.
+			nested, _, _ := key_value_start(s, value)
+			if nested > value {
+				out.write_string(s[i..value])
+				i = value
+				continue
+			}
+			if json_field && starts_json_non_string(s, value) {
+				out.write_string(s[i..value])
+				out.write_string('"[REDACTED]"')
+				i = json_value_end(s, value)
+				continue
+			}
+			start, end := value_bounds(s, value, colon)
 			out.write_string(s[i..start])
 			out.write_string('[REDACTED]')
 			i = end
@@ -224,16 +238,17 @@ fn secret_token_len(s string, i int) int {
 	return 0
 }
 
-fn key_value_bounds(s string, i int) (int, int) {
+fn key_value_start(s string, i int) (int, bool, bool) {
 	if !at_word_start(s, i) {
-		return 0, 0
+		return 0, false, false
 	}
 	for key in ['api_key', 'api-key', 'apikey', 'token', 'secret', 'password'] {
 		if !match_ascii_prefix_ignore_case(s, i, key) {
 			continue
 		}
 		mut j := i + key.len
-		if i > 0 && s[i - 1] == `"` && j < s.len && s[j] == `"` {
+		quoted := i > 0 && s[i - 1] == `"` && j < s.len && s[j] == `"`
+		if quoted {
 			j++
 		}
 		for j < s.len && s[j] in [` `, `\t`] {
@@ -247,9 +262,9 @@ fn key_value_bounds(s string, i int) (int, int) {
 		for j < s.len && (s[j] in [` `, `\t`] || (colon && s[j].is_space())) {
 			j++
 		}
-		return value_bounds(s, j, colon)
+		return j, colon, quoted && colon
 	}
-	return 0, 0
+	return 0, false, false
 }
 
 fn value_bounds(s string, start int, colon bool) (int, int) {
@@ -286,4 +301,41 @@ fn value_bounds(s string, start int, colon bool) (int, int) {
 		j++
 	}
 	return start, j
+}
+
+// Keep diagnostic forms such as Bearer tokens and single-quoted values on the text path.
+fn starts_json_non_string(s string, i int) bool {
+	if i >= s.len || s[i..].starts_with('[REDACTED]') {
+		return false
+	}
+	return s[i].is_digit() || s[i] in [`-`, `[`, `{`] || s[i..].starts_with('null')
+		|| s[i..].starts_with('true') || s[i..].starts_with('false')
+}
+
+// Stop at the end of one JSON value, ignoring delimiters inside nested strings.
+fn json_value_end(s string, start int) int {
+	mut depth := 0
+	mut i := start
+	for i < s.len {
+		if depth == 0 && (s[i].is_space() || s[i] in [`,`, `}`, `]`]) {
+			break
+		}
+		match s[i] {
+			`"` {
+				_, end := value_bounds(s, i, false)
+				i = end
+				continue
+			}
+			`{`, `[` { depth++ }
+			`}`, `]` {
+				depth--
+				if depth == 0 {
+					return i + 1
+				}
+			}
+			else {}
+		}
+		i++
+	}
+	return i
 }

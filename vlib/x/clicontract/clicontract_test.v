@@ -94,3 +94,28 @@ fn test_empty_assignment_preserves_next_line() {
 	assert redact_secrets('secret= \t\r\nnext') == 'secret= \t[REDACTED]\r\nnext'
 	assert redact_secrets('{"password":\n "sample"}') == '{"password":\n "[REDACTED]"}'
 }
+
+fn test_redact_nested_credentials() {
+	for input, expected in {
+		'invalid token: api_key="sample value"':    'invalid token: api_key=[REDACTED]'
+		'secret: Password = "sample value" failed': 'secret: Password = [REDACTED] failed'
+		'"token": Bearer sample':                   '"token": [REDACTED]'
+		'"token": \'sample value\'':                '"token": \'[REDACTED]\''
+		'password=sample,more':                     'password=[REDACTED]'
+	} {
+		assert redact_secrets(input) == expected
+		assert redact_secrets(expected) == expected
+	}
+}
+
+fn test_redact_compact_json_credentials() {
+	for input, expected in {
+		'{"token":0,"ok":true}':                                 '{"token":"[REDACTED]","ok":true}'
+		'{"token":null,"password":"sample value"}':              '{"token":"[REDACTED]","password":"[REDACTED]"}'
+		'{"secret":false,"api_key":"sample value","token":123}': '{"secret":"[REDACTED]","api_key":"[REDACTED]","token":"[REDACTED]"}'
+		'{"token":[1, {"key":"}"}],"password":"sample value"}':  '{"token":"[REDACTED]","password":"[REDACTED]"}'
+	} {
+		assert redact_secrets(input) == expected
+		assert redact_secrets(expected) == expected
+	}
+}
