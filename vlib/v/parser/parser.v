@@ -2443,6 +2443,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	// return type
 	mut ret_type := 'void'
 	ret_type_start := p.tok_pos
+	anonymous_struct_return := p.tok == .key_struct
 	mut named_returns := []flat.NodeId{}
 	if p.is_named_contract_return_list() {
 		ret_type, named_returns = p.parse_named_contract_returns()
@@ -2544,6 +2545,12 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		}
 		start := p.add_children(param_ids)
 		is_v_header_decl := !is_c_decl && p.cur_file.ends_with('.vh')
+		// In `fn f() struct {}` the braces were consumed as part of the return type.
+		if anonymous_struct_return && !is_c_decl && !is_v_header_decl && !p.is_translated
+			&& contract_ids.len == 0 {
+			p.record_diagnostic('expected function body after anonymous struct return type',
+				ret_type_start)
+		}
 		is_trusted_c_decl := is_c_decl
 			&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'trusted')
 		if disable_body && is_v_header_decl {
@@ -13214,7 +13221,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 			}
 			is_negated := p.tok == .not_is
 			p.next()
-			type_name := p.is_expr_type_name()
+			type_name := p.is_expr_type_name(is_negated)
 			istart := p.add_child(lhs)
 			// Span operand..type like `in_expr` does. A default (point) span would sit on the
 			// *next* token, which for `if x is T { // c` is the `{`, and the formatter would
@@ -13245,7 +13252,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 			}
 			p.next() // skip !
 			p.next() // skip is
-			type_name := p.is_expr_type_name()
+			type_name := p.is_expr_type_name(true)
 			istart := p.add_child(lhs)
 			is_node := p.add_node_from(flat.Node{
 				kind:           .is_expr
