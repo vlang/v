@@ -7099,6 +7099,8 @@ When a receive is used as a value, its `or {}` block must provide a default of t
 element type or exit the enclosing scope with `return`, `break`, `continue`, or a nonreturning call.
 An optional `IError` can be passed to `close(err)` so receive operations that use
 `or {}` or `?` can distinguish an error termination from a normal close.
+In `if value := <-ch { ... } else { ... }`, the `else` branch receives the close error as
+`err`. After a plain `ch.close()`, `err.msg()` returns `channel closed`.
 
 ```v wip
 ch := chan int{}
