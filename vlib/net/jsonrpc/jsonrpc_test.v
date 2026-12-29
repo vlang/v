@@ -477,7 +477,7 @@ fn reject_second_request(req &Request) ! {
 
 fn test_interceptor_error_flushes_batch() ! {
 	mut stream := &ChunkStream{
-		input: '[{"jsonrpc":"2.0","method":"m","params":"a","id":"1"},{"jsonrpc":"2.0","method":"m","id":"2"}]'.bytes()
+		input: '[{"jsonrpc":"2.0","method":"m","params":"a","id":"1"},{"jsonrpc":"2.0","method":"m","id":"2"},{"jsonrpc":"2.0","method":"m","params":"c","id":"3"}]'.bytes()
 		chunk: 64
 	}
 	mut server := new_server(
@@ -487,8 +487,9 @@ fn test_interceptor_error_flushes_batch() ! {
 	)
 	server.respond() or {
 		responses := decode_batch_response(stream.output.bytestr())!
-		assert responses.map(it.id) == ['1', '2']
+		assert responses.map(it.id) == ['1', '2', '3']
 		assert responses[1].error.code == invalid_params.code
+		assert responses[2].decode_result[string]()! == 'c'
 		return
 	}
 	assert false
