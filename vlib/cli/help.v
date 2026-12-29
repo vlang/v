@@ -5,6 +5,7 @@ import strings
 
 const base_indent_len = 2
 const min_description_indent_len = 20
+const min_description_width = 10
 const spacing = 2
 
 fn help_flag(with_abbrev bool) Flag {
@@ -218,8 +219,12 @@ fn render_command_section(title string, commands []Command, name_len int) string
 // Essentially, smart wrap-around
 fn pretty_description(s string, indent_len int) string {
 	width, _ := term.get_terminal_size()
+	return pretty_description_width(s, indent_len, width)
+}
+
+fn pretty_description_width(s string, indent_len int, width int) string {
 	// Don't prettify if the terminal is that small, it won't be pretty anyway.
-	if indent_len > width {
+	if width - indent_len < min_description_width {
 		return s
 	}
 	indent := ' '.repeat(indent_len)

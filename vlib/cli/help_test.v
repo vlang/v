@@ -1,5 +1,13 @@
 module cli
 
+fn test_pretty_description_handles_narrow_terminals() {
+	s := 'a long description that would otherwise be wrapped'
+	for width in [20, 21, 22, 25, 29] {
+		assert pretty_description_width(s, 20, width) == s
+	}
+	assert pretty_description_width(s, 20, 30).contains('\n')
+}
+
 fn test_help_message() {
 	mut cmd := Command{
 		name:        'command'
