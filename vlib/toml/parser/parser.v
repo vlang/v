@@ -396,9 +396,10 @@ fn (p &Parser) build_abs_dotted_key(key DottedKey) DottedKey {
 }
 
 // Dotted assignments define their parents, while a child header only creates them.
-fn (mut p Parser) register_dotted_parents(path DottedKey) {
+fn (mut p Parser) register_dotted_parents(path DottedKey) ! {
 	for end in 1 .. path.len + 1 {
 		key := p.build_abs_dotted_key(todo_msvc_astring2dkey(path[..end]))
+		p.check_explicitly_declared(key)!
 		if !p.implicit_declared.has(key) {
 			p.implicit_declared.add(key)
 		}
@@ -705,17 +706,7 @@ pub fn (mut p Parser) root_table() ! {
 
 					sub_table, key := p.sub_table_key(dotted_key)
 
-					absolute_key := p.build_abs_dotted_key(sub_table)
-					if p.explicit_declared.has(absolute_key) {
-						return error(@MOD + '.' + @STRUCT + '.' + @FN +
-							' key `${sub_table}` has already been explicitly declared. Unexpected redeclaration at "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
-					}
-					if p.explicit_declared.has_parent(absolute_key, p.root_map_key) {
-						return error(@MOD + '.' + @STRUCT + '.' + @FN +
-							' key `${dotted_key}` has already been explicitly declared. Unexpected redeclaration at "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
-					}
-
-					p.register_dotted_parents(sub_table)
+					p.register_dotted_parents(sub_table)!
 
 					// Both views borrow storage owned by the parser.
 					mut parent := unsafe { p.find_table_view()! }
@@ -892,7 +883,7 @@ pub fn (mut p Parser) table_contents(mut tbl map[string]ast.Value) ! {
 
 					sub_table, key := p.sub_table_key(dotted_key)
 
-					p.register_dotted_parents(sub_table)
+					p.register_dotted_parents(sub_table)!
 					mut t := p.find_key_table_view(mut tbl, sub_table)!
 					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 						'setting "${key}" = ${val} in table ${ptr_str(t)}')
@@ -1334,7 +1325,7 @@ fn (mut p Parser) array_table_entry(mut table map[string]ast.Value, context Dott
 		target = p.find_in_table_view(mut target, context)!
 	}
 	if path.len > 0 {
-		p.register_dotted_parents(path)
+		p.register_dotted_parents(path)!
 		target = p.find_key_table_view(mut target, path)!
 	}
 	if name in target {
