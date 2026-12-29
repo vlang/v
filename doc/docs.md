@@ -2390,6 +2390,9 @@ This also applies to reference receivers and implicitly referenced arguments whe
 calls a Result-returning function. Handling that Result with `!` or `or` does not itself
 require heap storage for a borrowed local. Pointers carried inside an aggregate still retain
 their original storage when the callee saves or returns them.
+A method can also copy a pointer field into a local and increment a scalar through it
+(e.g. `mut w := unsafe { c.w }` followed by `w.n++`) without moving the receiver to the heap.
+Returning a pointer into the receiver's fixed array still requires durable storage.
 Calls through local function values remain conservative, including values that shadow
 function names.
 Explicitly destroying owned source elements invalidates views of those elements, as with other
