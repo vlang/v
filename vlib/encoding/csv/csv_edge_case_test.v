@@ -275,3 +275,25 @@ fn test_final_cell_boundaries_and_comment_at_eof() ! {
 	defer { reader.dispose_csv_reader() }
 	assert reader.get_row(1)! == ['1', '']
 }
+
+fn test_random_access_counts_respect_eof_and_end_index() ! {
+	for mapped in [true, false] {
+		for text in ['one\ntwo', 'one\ntwo\n', 'one\ntwo\n# ignored'] {
+			mut reader := csv_reader(scr_buf: text.str, scr_buf_len: text.len, create_map_csv: mapped)!
+			defer { reader.dispose_csv_reader() }
+			assert reader.rows_count()! == 2
+		}
+		text := 'one\ntwo,extra\nthird\n'
+		mut reader := csv_reader(
+			scr_buf:        text.str
+			scr_buf_len:    text.len
+			end_index:      7
+			create_map_csv: mapped
+		)!
+		defer { reader.dispose_csv_reader() }
+		assert reader.rows_count()! == 2
+		if mapped {
+			assert reader.get_row(1)! == ['two']
+		}
+	}
+}
