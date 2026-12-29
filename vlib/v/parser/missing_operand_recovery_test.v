@@ -4,6 +4,8 @@ import v.pref
 
 fn test_stray_tokens_cannot_fill_a_missing_operand() {
 	for token, statement in {
+		'=':  "println(Aa{name: = 'v'})"
+		':=': 'a := := f()'
 		':':  'a := :\nprintln(a)'
 		'==': 'if == { println(1) }'
 		']':  'return ]'

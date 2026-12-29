@@ -21,7 +21,7 @@ Specify a key type between the brackets of a map type, as in `map[string]int`.
 A constant needs a value or a declared type. A bare `const aa` is a parse error.
 
 A stray `)` at the start of a statement is a parse error.
-Where an expression is required, a stray `:`, `==`, `]` or `)` is reported at that token.
+Where an expression is required, a stray `=`, `:=`, `:`, `==`, `]` or `)` is reported at that token.
 
 Parenthesized expressions may span lines, including a line break before the closing `)`.
 Line comments in a multiline condition preserve its grouping and any following `&&` or `||`.
