@@ -3261,25 +3261,29 @@ fn main() {
 }
 
 fn test_empty_deferred_reflection_loops_skip_static_body_checks() {
-	round4_check_runtime('empty_deferred_and_interface_attribute_loops', [
-		Round4RuntimeCase{'empty_deferred_reflection_loops', 'struct Empty {}
+	round4_check_main_runtime('empty_reflection_loops', [
+		Round4RuntimeCase{'empty_deferred_reflection_loops', 'module main
 
-fn no_params() {}
+struct LocalEmpty {}
+
+fn local_no_params() {}
 
 fn main() {
-	$for method in Empty.methods {
+	$for method in LocalEmpty.methods {
 		missing_empty_method_fn()
 	}
-	$for param in no_params.params {
+	$for param in local_no_params.params {
 		missing_empty_param_fn()
 	}
-	$for attr in Empty.attributes {
+	$for attr in LocalEmpty.attributes {
 		missing_empty_attribute_fn()
 	}
 	println("ok")
 }
 ', 'ok'},
-		Round4RuntimeCase{'empty_interface_attribute_loop', 'interface EmptyInterface {}
+		Round4RuntimeCase{'empty_interface_attribute_loop', 'module main
+
+interface EmptyInterface {}
 
 fn main() {
 	$for attr in EmptyInterface.attributes {
@@ -3289,22 +3293,7 @@ fn main() {
 	println("ok")
 }
 ', 'ok'},
-	])
-	imported_out := round4_run_good_project(v_bin, 'empty_imported_deferred_reflection_loops', {
-		'v.mod':            "Module { name: 'empty_imported_deferred_reflection_loops' }\n"
-		'pkg/pkg.v':        'module pkg
-
-pub struct Empty {}
-
-pub fn no_params() {}
-'
-		'selected/types.v': 'module selected
-
-pub struct EmptySelected {}
-
-pub fn no_params_selected() {}
-'
-		'main.v':           'module main
+		Round4RuntimeCase{'empty_imported_deferred_reflection_loops', 'module main
 
 import pkg as p
 import selected { EmptySelected, no_params_selected }
@@ -3330,7 +3319,20 @@ fn main() {
 	}
 	println("imported ok")
 }
+', 'imported ok'},
+	], {
+		'v.mod':            "Module { name: 'empty_imported_deferred_reflection_loops' }\n"
+		'pkg/pkg.v':        'module pkg
+
+pub struct Empty {}
+
+pub fn no_params() {}
 '
-	}, '')
-	assert imported_out == 'imported ok'
+		'selected/types.v': 'module selected
+
+pub struct EmptySelected {}
+
+pub fn no_params_selected() {}
+'
+	})
 }
