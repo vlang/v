@@ -262,6 +262,7 @@ mut:
 	stream_send_windows  map[u64]&FlowControlWindow
 	stream_recv_windows  map[u64]&ReceiveWindow
 	pending_stream_write map[u64]PendingStreamWrite
+	pending_stop_sending map[u64][]u8
 	pending_stream_reset map[u64]u64 // stream_id -> error_code, queued RESET_STREAM frames
 	conn_bytes_read      u64
 	// Every peer-initiated stream ID a peer_stream_opened event has already
@@ -465,6 +466,23 @@ pub fn (mut c QuicConn) write_stream(stream_id u64, data []u8, fin bool) ! {
 	c.pending_stream_write[stream_id] = pending
 }
 
+// stop_sending abandons the receive side of a stream. Queue STOP_SENDING
+// for the next poll and return discarded bytes to the connection window.
+pub fn (mut c QuicConn) stop_sending(stream_id u64, error_code u64) ! {
+	mut stream := c.streams.get(stream_id) or { return error('quic: unknown stream ${stream_id}') }
+	if !stream.has_recv() { return error('quic: stream ${stream_id} has no receive side') }
+	if stream.recv.stopped { return }
+	if stream.recv.state in [.recv, .size_known] {
+		c.pending_stop_sending[stream_id] = encode_stop_sending_frame(stream_id, error_code)!
+	}
+	stream.recv.stopped = true
+	stream.recv.reassembler = new_stream_reassembler()
+	if w := c.stream_recv_windows[stream_id] {
+		c.conn_bytes_read += w.received - w.read
+		c.conn_recv_window.note_read(c.conn_bytes_read)
+	}
+}
+
 // read_stream returns and consumes whatever new bytes have arrived on
 // `stream_id` since the last read_stream() call (an empty slice if
 // nothing new has arrived). Advances the stream's own read-side
@@ -483,6 +501,7 @@ pub fn (mut c QuicConn) read_stream(stream_id u64) ![]u8 {
 	c.ensure_stream_windows(StreamId{
 		value: stream_id
 	})
+	if stream.recv.stopped { return []u8{} }
 	data := stream.recv.reassembler.data().clone()
 	if data.len == 0 {
 		return data
@@ -1357,7 +1376,7 @@ pub fn (c &QuicConn) stream_recv_status(stream_id u64) ?StreamRecvStatus {
 
 // Check final sizes before charging either receive window. After a reset
 // the receive half ignores reordered data, so reassembly cannot check it.
-fn (mut c QuicConn) account_stream_offset(id u64, end u64, final bool, known_size ?u64) ! {
+fn (mut c QuicConn) account_stream_offset(id u64, end u64, final bool, known_size ?u64, stopped bool) ! {
 	mut window := c.stream_recv_windows[id] or {
 		panic('unreachable: ensure_stream_windows just created it')
 	}
@@ -1379,6 +1398,12 @@ fn (mut c QuicConn) account_stream_offset(id u64, end u64, final bool, known_siz
 	delta := end - window.received
 	c.conn_recv_window.note_received(c.conn_recv_window.received + delta)!
 	window.received = end
+	if stopped {
+		// Charge late data and RESET_STREAM final size, then immediately
+		// release connection credit without extending this stream's limit.
+		c.conn_bytes_read += delta
+		c.conn_recv_window.note_read(c.conn_bytes_read)
+	}
 }
 
 fn (mut c QuicConn) handle_stream_frame(frame StreamFrame, mut result PollResult) ! {
@@ -1398,8 +1423,8 @@ fn (mut c QuicConn) handle_stream_frame(frame StreamFrame, mut result PollResult
 	c.ensure_stream_windows(id)
 
 	frame_end := frame.offset + u64(frame.data.len)
-	c.account_stream_offset(frame.stream_id, frame_end, frame.fin, stream.recv.final_size)!
-	stream.recv.note_data(frame.offset, frame.data)!
+	c.account_stream_offset(frame.stream_id, frame_end, frame.fin, stream.recv.final_size, stream.recv.stopped)!
+	if !stream.recv.stopped { stream.recv.note_data(frame.offset, frame.data)! }
 	if frame.fin {
 		stream.recv.note_size_known(frame_end)!
 	}
@@ -1421,7 +1446,7 @@ fn (mut c QuicConn) handle_reset_stream_frame(frame ResetStreamFrame, mut result
 	}
 	c.ensure_stream_windows(id)
 
-	c.account_stream_offset(frame.stream_id, frame.final_size, true, stream.recv.final_size)!
+	c.account_stream_offset(frame.stream_id, frame.final_size, true, stream.recv.final_size, stream.recv.stopped)!
 	stream.recv.mark_reset_recvd(frame.error_code, frame.final_size)!
 }
 
@@ -1748,6 +1773,11 @@ fn (mut c QuicConn) drain_outgoing(now u64, mut result PollResult) ! {
 		c.drain_pending_cid_and_path_frames(now, mut result)!
 		c.drain_pending_stream_writes(now, mut result)!
 		c.drain_pending_stream_resets(now, mut result)!
+		for id, frame in c.pending_stop_sending {
+			if !c.one_rtt_packet_fits(frame.len) { continue }
+			result.outgoing << c.send_frames(.application_data, [&SentFrame{ bytes: frame }], now)!
+			c.pending_stop_sending.delete(id)
+		}
 		c.drain_pending_streams_blocked(now, mut result)!
 		c.drain_flow_control_raises(now, mut result)!
 	}
@@ -2206,7 +2236,7 @@ fn (c &QuicConn) is_obsolete(frame &SentFrame) bool {
 		.max_stream_data {
 			window := c.stream_recv_windows[frame.id] or { return true }
 			stream := c.streams.get(frame.id) or { return true }
-			return !stream.has_recv() || stream.recv.state != .recv
+			return !stream.has_recv() || stream.recv.stopped || stream.recv.state != .recv
 				|| frame.limit != window.advertised_limit()
 		}
 		.streams_blocked_bidi {
@@ -2316,7 +2346,7 @@ fn (mut c QuicConn) drain_flow_control_raises(now u64, mut result PollResult) ! 
 		// and the peer would answer its limit with STREAM_STATE_ERROR.
 		stream := c.streams.get(stream_id) or { continue }
 		// Once the final size is known, the peer needs no more stream credit.
-		if !stream.has_recv() || stream.recv.state != .recv {
+		if !stream.has_recv() || stream.recv.stopped || stream.recv.state != .recv {
 			continue
 		}
 		if recv_window.should_advertise_more() {

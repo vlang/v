@@ -42,6 +42,10 @@ FIN accompanies the last chunk. A peer's STOP_SENDING discards the unsent suffix
 The connection permits up to twice its advertised active connection ID limit in unacknowledged
 retirements. Exceeding that bound raises `CONNECTION_ID_LIMIT_ERROR`.
 
+Use `QuicConn.stop_sending(stream_id, error_code)` to abandon incoming stream data.
+For HTTP/3, `H3Conn.cancel_request(stream_id)` queues STOP_SENDING with H3_REQUEST_CANCELLED
+and releases the response decoder. Continue polling to send queued frames.
+
 ## HTTP/3 response events
 
 A DATA frame can produce several `response_data` events as its bytes arrive. Empty DATA

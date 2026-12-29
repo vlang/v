@@ -86,12 +86,15 @@ mut:
 // to/from it).
 pub struct H3ClientRequest {
 pub:
-	method    string = 'GET'
-	scheme    string = 'https'
-	authority string
-	path      string = '/'
-	headers   []quic.QpackFieldLine
-	body      []u8
+	method               string = 'GET'
+	scheme               string = 'https'
+	authority            string
+	path                 string = '/'
+	headers              []quic.QpackFieldLine
+	body                 []u8
+	on_data              H2DataFn = nil
+	stop_copying_limit   i64      = -1
+	stop_receiving_limit i64      = -1
 }
 
 // H3ClientResponse is one HTTP/3 response at the wire level. `headers`
@@ -99,9 +102,10 @@ pub:
 // (mirrors H2ClientResponse's identical split).
 pub struct H3ClientResponse {
 pub mut:
-	status  int
-	headers []quic.QpackFieldLine
-	body    []u8
+	status         int
+	headers        []quic.QpackFieldLine
+	body           []u8
+	body_truncated bool
 }
 
 // H3MuxStream is one request's response-side state, filled in by the
@@ -196,6 +200,7 @@ mut:
 	// --- guarded by qmu ---
 	qmu             &sync.Mutex = sync.new_mutex()
 	pending         []PendingH3Request
+	cancellations   []u64
 	streams         map[u64]&H3MuxStream // keyed by the real quic stream_id, once start_request assigns one
 	active_streams  int                  // admitted (pending or dispatched) requests not yet finished
 	closed          bool
@@ -392,13 +397,22 @@ fn h3_field_value_has_invalid_char(value string) bool {
 	return false
 }
 
-// wait_response blocks until `s` has a complete response or a terminal
-// failure, assembling one H3ClientResponse from the headers/data/trailers
-// dispatch_h3_event delivers. Deliberately minimal versus H2MuxConn's own
-// wait_response: H3ClientRequest carries no on_data/stop_*_limit knobs at
-// this layer (those belong to net.http's own Request, layered on top in
-// 12d's do_h3) and, per this file's module doc comment, needs no
-// flow-control credit-back of its own.
+// cancel_response is called with s.mu held. Only the driver can touch h3.
+fn (mut c H3MuxConn) cancel_response(mut s H3MuxStream) {
+	id := s.quic_stream_id
+	ended := s.ended
+	s.ended = true
+	s.mu.unlock()
+	if stream_id := id {
+		if !ended {
+			c.qmu.lock()
+			c.cancellations << stream_id
+			c.qmu.unlock()
+		}
+	}
+}
+
+// wait_response drains DATA on the requester thread, outside the driver loop.
 fn (mut c H3MuxConn) wait_response(mut s H3MuxStream, req H3ClientRequest) !H3ClientResponse {
 	mut resp := H3ClientResponse{}
 	mut body_expected := u64(0)
@@ -484,7 +498,30 @@ fn (mut c H3MuxConn) wait_response(mut s H3MuxStream, req H3ClientRequest) !H3Cl
 			chunk := s.chunks[0]
 			s.chunks.delete(0)
 			body_so_far += u64(chunk.len)
-			resp.body << chunk
+			mut take := chunk.len
+			if req.stop_copying_limit >= 0 {
+				remaining := req.stop_copying_limit - resp.body.len
+				if remaining < take {
+					take = int(remaining)
+					resp.body_truncated = true
+				}
+			}
+			resp.body << chunk[..take]
+			if req.on_data != nil {
+				s.mu.unlock()
+				req.on_data(chunk, body_so_far, body_expected, resp.status) or {
+					s.mu.lock()
+					c.cancel_response(mut s)
+					return err
+				}
+				s.mu.lock()
+			}
+			if req.stop_receiving_limit >= 0 && body_so_far >= u64(req.stop_receiving_limit) {
+				resp.body_truncated = true
+				c.cancel_response(mut s)
+				if !got_headers { return error('h3: stream cancelled before a response arrived') }
+				return resp
+			}
 		}
 		ended := s.ended
 		serr := s.err
@@ -584,10 +621,15 @@ fn (mut c H3MuxConn) driver_loop() {
 		should_exit := c.shutting_down && c.active_streams == 0
 		mut to_open := c.pending.clone()
 		c.pending.clear()
+		cancellations := c.cancellations.clone()
+		c.cancellations.clear()
 		c.qmu.unlock()
 		if should_exit {
 			c.fail_conn('connection retired while idle')
 			return
+		}
+		for id in cancellations {
+			c.h3.cancel_request(id) or { continue }
 		}
 		for mut p in to_open {
 			c.start_request(mut p)

@@ -1992,3 +1992,26 @@ fn test_h3_conn_buffers_encoder_instruction_before_own_encoder_stream_opened() {
 	result := h.poll(none, now + 10)!
 	assert result.outgoing.len > 0
 }
+
+fn test_h3_cancel_request_keeps_other_responses_live() {
+	mut c, mut h, keys, now := h3_test_conn()!
+	defer { c.free() }
+	id := h.open_request_stream()!
+	other := h.open_request_stream()!
+	h.poll(none, now)!
+	h.cancel_request(id)!
+	h.cancel_request(id)!
+	assert id !in h.request_decoders
+	assert other in h.request_decoders
+	assert c.pending_stop_sending[id] == encode_stop_sending_frame(id, H3ErrorCode.request_cancelled.code())!
+	sent := h.poll(none, now)!
+	assert sent.outgoing.len > 0
+	assert c.pending_stop_sending.len == 0
+	before := c.conn_bytes_read
+	late := h3_test_request_bytes(mut c, mut h, keys, id, 0, h3_test_data_frame, true, now)!
+	assert late.events.filter(it.kind == .response_data).len == 0
+	assert c.conn_bytes_read == before + u64(h3_test_data_frame.len)
+	assert c.read_stream(id)!.len == 0
+	response := h3_test_request_bytes(mut c, mut h, keys, other, 0, h3_test_status_200_headers_frame(other)!, true, now)!
+	assert response.events.filter(it.kind == .response_headers).len == 1
+}

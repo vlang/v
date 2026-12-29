@@ -797,3 +797,70 @@ fn test_wait_response_never_propagates_a_non_positive_cast_error_code() {
 	}
 	assert false, 'expected an error'
 }
+
+fn h3_progress_stream() &H3MuxStream {
+	mut s := new_h3_mux_stream()
+	s.quic_stream_id = u64(0)
+	s.headers_done = true
+	s.resp_headers = [
+		quic.QpackFieldLine{ name: ':status', value: '206' },
+		quic.QpackFieldLine{ name: 'content-length', value: '6' },
+	]
+	s.chunks = ['abc'.bytes(), 'def'.bytes()]
+	return s
+}
+
+fn test_h3_copy_limit_keeps_both_progress_callbacks() ! {
+	mut c := new_test_h3_mux_conn_no_driver()
+	mut s := h3_progress_stream()
+	s.ended = true
+	progress := chan string{cap: 4}
+	req := Request{
+		stop_copying_limit: 4
+		on_progress:        fn [progress] (_ &Request, chunk []u8, total u64) ! {
+			progress <- '${chunk.bytestr()}:${total}'
+		}
+		on_progress_body:   fn [progress] (_ &Request, chunk []u8, total u64, expected u64, status int) ! {
+			progress <- '${chunk.bytestr()}:${total}/${expected}:${status}'
+		}
+	}
+	resp := c.wait_response(mut s, req.to_h3_request(.get, 'example.com', '/', '', new_header()))!
+	assert resp.body.bytestr() == 'abcd'
+	assert resp.body_truncated
+	assert progress.len == 4
+	assert <-progress == 'abc:3'
+	assert <-progress == 'abc:3/6:206'
+	assert <-progress == 'def:6'
+	assert <-progress == 'def:6/6:206'
+	assert c.cancellations.len == 0
+}
+
+fn test_h3_receive_limit_cancels_only_one_stream() ! {
+	mut c := new_test_h3_mux_conn_no_driver()
+	mut s := h3_progress_stream()
+	req := Request{ stop_receiving_limit: 2 }
+	resp := c.wait_response(mut s, req.to_h3_request(.get, 'example.com', '/', '', new_header()))!
+	assert resp.body.bytestr() == 'abc'
+	assert resp.body_truncated
+	assert s.ended
+	assert c.cancellations == [u64(0)]
+	assert c.can_take_new_request()
+}
+
+fn test_h3_progress_error_cancels_stream() {
+	mut c := new_test_h3_mux_conn_no_driver()
+	mut s := h3_progress_stream()
+	req := Request{
+		on_progress: fn (_ &Request, _ []u8, _ u64) ! {
+			return error_with_code('abort', h3_err_retryable_code)
+		}
+	}
+	c.wait_response(mut s, req.to_h3_request(.get, 'example.com', '/', '', new_header())) or {
+		assert is_no_need_retry(err)
+		assert err.msg() == 'abort'
+		assert c.cancellations == [u64(0)]
+		assert c.can_take_new_request()
+		return
+	}
+	assert false
+}

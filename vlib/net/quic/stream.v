@@ -156,6 +156,8 @@ pub fn (mut h StreamSendHalf) mark_reset_sent(error_code u64) {
 // receive on (present on every bidi stream, and on uni streams the PEER
 // opened).
 pub struct StreamRecvHalf {
+mut:
+	stopped bool
 pub mut:
 	state       RecvStreamState
 	reassembler &StreamReassembler = unsafe { nil }
