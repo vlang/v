@@ -347,6 +347,10 @@ println(d.to_string())          // 2024-03-20[u-ca=persian]
 while `month` is the position inside the year. `era` and `era_year` are
 optional, because not every calendar uses eras.
 
+`CalendarKind.in_leap_year` takes a year in that calendar. Buddhist year 2567 and
+Republic of China year 113 both correspond to Gregorian 2024. Julian leap years
+occur every four years, including 1900.
+
 The main types are `PlainDate`, `PlainTime`, `PlainDateTime`, `Instant`,
 `ZonedDateTime`, `CalendarDuration`, `PlainYearMonth` and `PlainMonthDay`.
 `PlainDate`, `PlainDateTime` and `ZonedDateTime` carry a `CalendarKind`;

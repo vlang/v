@@ -360,7 +360,11 @@ pub fn (k CalendarKind) days_in_year(year int) int {
 // in_leap_year reports whether a year has an extra day or month.
 pub fn (k CalendarKind) in_leap_year(year int) bool {
 	return match k {
-		.iso8601, .gregory, .julian, .buddhist, .roc, .japanese { is_leap_year(year) }
+		.iso8601, .gregory, .japanese { is_leap_year(year) }
+		.julian { julian_days_in_month(year, 2) == 29 }
+		// Reduce by the Gregorian cycle before shifting to avoid integer overflow.
+		.buddhist { is_leap_year(year % 400 - 543) }
+		.roc { is_leap_year(year % 400 + 1911) }
 		.persian {
 			r := jal_cal(year, true) or { return false }
 			r.leap == 0
