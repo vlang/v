@@ -19988,6 +19988,12 @@ fn (mut tc TypeChecker) check_attribute_use_pieces(node_id flat.NodeId, node fla
 			}
 			continue
 		}
+		if base == 'deprecated' && pieces[start].contains(':') && start < kinds.len
+			&& kinds[start] & flat.attribute_kind_mask != 1 {
+			tc.record_error_at(.assignment_mismatch, '`@[deprecated]` message must be a string literal',
+				node_id, tc.attribute_use_pos(node, base, lo, hi))
+			continue
+		}
 		if base == 'repeatable' && node.kind == .struct_decl && start < kinds.len
 			&& kinds[start] == 0 && tc.declaration_has_attribute(node_id, 'attribute') {
 			matched[base] = true

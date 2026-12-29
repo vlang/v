@@ -3,6 +3,9 @@
 Label names must be unique within a function or script, including labels on loops.
 A nested function can use the same label as its enclosing function.
 
+The `@[deprecated]` attribute accepts an optional string literal message.
+For example, `@[deprecated: 'use new_fn()']` is valid and `@[deprecated: 5]` is rejected.
+
 A local declaration cannot reuse an imported module name or its alias. This also applies
 to each name in a multi-return declaration such as `dir, file := split(path)`. Choose
 a different local name or use `_` to discard a value. The checker also reports conflicts
