@@ -153,7 +153,7 @@ pub fn read_bytes(path string) ![]u8 {
 	}
 }
 
-// write_bytes writes all the `bytes` to `path`.
+// write_bytes writes all the `bytes` to `path` and reports buffered write failures.
 @[manualfree]
 pub fn write_bytes(path string, bytes []u8) ! {
 	$if freestanding || syscalls {
@@ -1989,14 +1989,29 @@ pub fn is_atty(fd int) int {
 	}
 }
 
+// fclose flushes the stream and consumes it even on error. Mark it closed
+// first so the deferred close only handles failures during the write.
+fn (mut f File) close_after_write() ! {
+	$if !freestanding && !syscalls {
+		cfile := f.cfile
+		f.is_opened = false
+		// The stream cannot be used again after fclose.
+		f.cfile = unsafe { nil }
+		if C.fclose(cfile) != 0 {
+			return error_posix()
+		}
+	}
+}
+
 // write_file_array writes the data in `buffer` to a file in `path`.
-// The file is closed on both success and write failure.
+// The file is closed on both success and write failure. Buffered write errors are returned.
 pub fn write_file_array(path string, buffer array) ! {
 	mut f := create(path)!
 	defer {
 		f.close()
 	}
 	unsafe { f.write_full_buffer(buffer.data, uint(buffer.len * buffer.element_size))! }
+	f.close_after_write()!
 }
 
 // glob function searches for all the pathnames matching patterns and returns a

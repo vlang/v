@@ -482,7 +482,11 @@ On Windows, `os.exec()` captures bytes from successful child-pipe reads only. Cl
 pipe does not append a previous chunk again. Commands with no output return an empty output string.
 Both capture-pipe handles are released after execution, including when starting the child fails.
 
-### Writing arrays
+### Writing files
+
+`os.write_file`, `os.write_bytes`, `os.write_file_array` and `os.write_lines` report errors
+that occur when closing a buffered output stream, including a full disk. A failed write can
+leave a partial file. Successful close does not guarantee persistence across a power loss.
 
 `os.write_file_array()` closes its file even when writing fails, including when a device is full
 or a pipe reader closes. The write error is still returned to the caller.
