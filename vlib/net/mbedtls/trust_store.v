@@ -144,10 +144,10 @@ pub fn probe_ca_directories(dir_list string) CaStoreProbe {
 }
 
 // probe_system_ca_store probes $SSL_CERT_FILE, then $SSL_CERT_DIR, then the
-// Windows ROOT store on Windows, and otherwise the well-known OS CA bundle
-// paths. Environment overrides are
-// authoritative: a path they name that is missing or unusable is reported as
-// unreadable, never skipped in favour of another store or embedded roots.
+// Windows ROOT store on Windows, the Keychain on macOS, and otherwise the
+// well-known OS CA bundle paths. Environment overrides are authoritative: a
+// path they name that is missing or unusable is reported as unreadable, never
+// skipped in favour of another store or embedded roots.
 pub fn probe_system_ca_store() CaStoreProbe {
 	env_file := os.getenv('SSL_CERT_FILE')
 	if env_file != '' {
@@ -168,6 +168,12 @@ pub fn probe_system_ca_store() CaStoreProbe {
 		native := probe_native_ca_store()
 		if native.state != .absent {
 			return native
+		}
+	}
+	$if macos {
+		probe := probe_macos_keychain()
+		if probe.state != .absent {
+			return probe
 		}
 	}
 	return probe_ca_candidates(system_ca_files)
