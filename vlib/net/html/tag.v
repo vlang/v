@@ -8,6 +8,11 @@ pub enum CloseTagType {
 	new_tag
 }
 
+fn is_void_element(name string) bool {
+	return name in ['area', 'base', 'br', 'br/', 'col', 'embed', 'hr', 'img', 'input', 'link',
+		'meta', 'param', 'source', 'track', 'wbr']
+}
+
 // Tag holds the information of an HTML tag.
 @[heap]
 pub struct Tag {
@@ -221,11 +226,18 @@ fn (tag &Tag) write_opening(mut html_str strings.Builder) {
 			html_str.write_string('="${value}"')
 		}
 	}
+	if is_void_element(tag.name) {
+		html_str.write_string('>')
+		return
+	}
 	html_str.write_string(if tag.closed && tag.close_type == .in_name { '/>' } else { '>' })
 	html_str.write_string(tag.content)
 }
 
 fn (tag &Tag) write_closing(mut html_str strings.Builder) {
+	if is_void_element(tag.name) {
+		return
+	}
 	if !tag.closed || tag.close_type == .new_tag {
 		html_str.write_string('</${tag.name}>')
 	}

@@ -731,3 +731,29 @@ fn test_cdata_serialization_preserves_markup_as_text() {
 		assert again.get_root().text() == root.text()
 	}
 }
+
+fn test_void_elements_do_not_consume_following_text() {
+	mut parser := Parser{}
+	parser.parse_html('<body><p>a<br>b</p><img src="x"> hi <b>y</b></body>')
+	dom := parser.get_dom()
+	p := dom.get_tags(name: 'p')[0]
+	assert p.text() == 'a\nb'
+	assert dom.get_root().str() == '<body><p>a<br>b</p><img src="x"> hi <b>y</b></body>'
+	images := dom.get_tags(name: 'img')
+	assert images.len == 1
+	assert images[0].children.len == 0
+}
+
+fn test_void_element_followed_by_text_at_eof() {
+	for name in ['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param',
+		'source', 'track', 'wbr'] {
+		mut parser := Parser{}
+		parser.split_parse('<body><${name}>')
+		parser.split_parse('tail')
+		root := parser.get_dom().get_root()
+		assert root.str() == '<body><${name}>tail</body>'
+		assert root.children.len == 2
+		assert root.children[0].content == ''
+		assert root.children[1].text() == 'tail'
+	}
+}

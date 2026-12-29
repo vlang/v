@@ -136,8 +136,8 @@ fn (mut parser Parser) set_attribute_value(value string) {
 fn (mut parser Parser) start_tag() {
 	temp_string := parser.builder_str()
 	if parser.lexical_attributes.lexeme_builder.len >= 1 {
-		if parser.lexical_attributes.current_tag.name.len > 1
-			&& parser.lexical_attributes.current_tag.name[0] == 47 {
+		name := parser.lexical_attributes.current_tag.name
+		if name.starts_with('/') || is_void_element(name) {
 			parser.lexical_attributes.text_after_tag = true
 		} else {
 			if parser.lexical_attributes.current_tag.name == '' {
@@ -276,6 +276,10 @@ pub fn (mut parser Parser) split_parse(data string) {
 					parser.begin_attribute(complete_lexeme.to_lower())
 				}
 				parser.lexical_attributes.pending_attribute = ''
+				if is_void_element(parser.lexical_attributes.current_tag.name) {
+					parser.lexical_attributes.current_tag.closed = true
+					parser.lexical_attributes.current_tag.close_type = .in_name
+				}
 				parser.lexical_attributes.open_tag = false
 				parser.lexical_attributes.lexeme_builder.go_back_to(0) // if tag name is code
 				if !parser.lexical_attributes.current_tag.closed && parser.lexical_attributes.current_tag.name in parser.lexical_attributes.code_tags {
@@ -390,7 +394,8 @@ pub fn (mut parser Parser) finalize() {
 	if !parser.lexical_attributes.open_code && !parser.lexical_attributes.open_tag
 		&& parser.lexical_attributes.lexeme_builder.len > 0 {
 		if parser.lexical_attributes.current_tag.name == ''
-			|| parser.lexical_attributes.current_tag.name[0] == `/` {
+			|| parser.lexical_attributes.current_tag.name[0] == `/`
+			|| is_void_element(parser.lexical_attributes.current_tag.name) {
 			// trailing text after the last tag (or with no tags at all):
 			// it belongs to a new text node. Flush the closing tag first
 			// so construction attaches the text to the surrounding element.
