@@ -191,6 +191,30 @@ fn test_render_basic_and_edge_expressions() {
 	assert params.len == 0
 }
 
+fn test_sql_expr_from_data_expands_non_int_arrays() {
+	where := QueryData{
+		fields: ['name']
+		data:   [Primitive(['a', 'b'])]
+		kinds:  [.in]
+	}
+	mut q := new_sql_query('t')
+	q.where = sql_expr_from_data(where)
+	sql, params := render_sql_query(.sqlite, '"', false, '?', 1, q)
+	assert sql == 'SELECT * FROM "t" WHERE "name" IN (?, ?)', sql
+	assert params.len == 2
+
+	not_where := QueryData{
+		fields: ['name']
+		data:   [Primitive([Primitive('a'), Primitive('b')])]
+		kinds:  [.not_in]
+	}
+	mut not_q := new_sql_query('t')
+	not_q.where = sql_expr_from_data(not_where)
+	not_sql, not_params := render_sql_query(.sqlite, '"', false, '?', 1, not_q)
+	assert not_sql == 'SELECT * FROM "t" WHERE NOT ("name" IN (?, ?))', not_sql
+	assert not_params.len == 2
+}
+
 fn test_render_expr_without_subquery_falls_back() {
 	mut q := new_sql_query('t')
 	mut sql := ''
