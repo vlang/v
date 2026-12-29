@@ -456,3 +456,52 @@ fn test_unspecified_extra_sample() ! {
 		255,
 	]
 }
+
+fn test_horizontal_predictor_lzw_rgb() ! {
+	// Nine-bit LZW codes: clear, two rows of RGB differences, end.
+	// The first row is c8 64 32 9c ce e7 00 00 00, the second starts 0a 14 1e 01 02 03.
+	strip := [u8(128), 50, 12, 131, 36, 227, 57, 206, 0, 0, 0, 1, 65, 64, 240, 4, 4, 3, 0, 0, 0,
+		16, 16]
+	mut data := [u8(0x49), 0x49]
+	data << le16(42)
+	data << le32(32)
+	data << strip
+	data << u8(0) // Align the directory to a word boundary.
+	data << build_ifd([
+		entry_short(tag_image_width, 3),
+		entry_short(tag_image_length, 2),
+		entry_short(tag_bits_per_sample, 8),
+		entry_short(tag_compression, compression_lzw),
+		entry_short(tag_photometric, photometric_rgb),
+		entry_short(tag_strip_offsets, 8),
+		entry_short(tag_samples_per_pixel, 3),
+		entry_short(tag_rows_per_strip, 2),
+		entry_short(tag_strip_byte_counts, strip.len),
+		entry_short(tag_predictor, 2),
+	], 0)
+	img := decode(data)!
+	assert img.rgba == [u8(200), 100, 50, 255, 100, 50, 25, 255, 100, 50, 25, 255, 10, 20, 30,
+		255, 11, 22, 33, 255, 11, 22, 33, 255]
+}
+
+fn test_unsupported_predictor() ! {
+	expect_fail('unknown predictor', grayscale_tiff_with_entry(entry_short(tag_predictor, 3)))!
+}
+
+fn test_horizontal_predictor_separate_tiles() ! {
+	// One big-endian 16-bit tile per channel. Each difference follows its own sample.
+	mut d := TiffDecoder{
+		data: [u8(255), 255, 0, 2, 1, 0, 0, 1, 0, 1, 255, 255]
+	}
+	defer { d.cleanup() }
+	page := [
+		IfdEntry{ tag: tag_tile_width, values: [2] },
+		IfdEntry{ tag: tag_tile_length, values: [1] },
+		IfdEntry{ tag: tag_tile_offsets, values: [0, 4, 8] },
+		IfdEntry{ tag: tag_tile_byte_counts, values: [4, 4, 4] },
+		IfdEntry{ tag: tag_predictor, values: [2] },
+	]
+	d.init_arena(2, 1, 3, 16, 2, 1)!
+	planes := d.decode_tiles(page, 2, 1, 3, 16, planar_separate, compression_none)!
+	assert planes == [65535, 1, 256, 257, 1, 0]
+}
