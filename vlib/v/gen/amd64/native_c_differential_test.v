@@ -112,6 +112,15 @@ fn main() {
 	println(s == "hello world")
 	println(s[6])
 	println("abc" < "abd")
+	mut out := ""
+	for i in 0 .. 4 {
+		out += match i {
+			0 { "a" }
+			1 { "b" }
+			2 { "c" }
+		}
+	}
+	println(out)
 }
 ')
 }

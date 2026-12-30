@@ -11868,7 +11868,7 @@ fn (mut b Builder) activate_if_guard(guard IfGuardState) {
 
 // build_if_value builds if value data for ssa.
 fn (mut b Builder) build_if_value(id flat.NodeId, node flat.Node) ValueID {
-	if node.children_count < 3 {
+	if node.children_count < 2 || (node.children_count == 2 && b.a.child_node(&node, 0).kind == .decl_assign) {
 		b.build_if(node)
 		return b.default_value_for_type(b.if_value_result_type(id, []ValueID{}))
 	}
@@ -11901,6 +11901,13 @@ fn (mut b Builder) build_if_value(id flat.NodeId, node flat.Node) ValueID {
 	}
 
 	b.cur_block = else_block
+	// The last arm of a lowered match can have no explicit fallback.
+	// Keep its value and supply the same type on the unmatched path.
+	if node.children_count == 2 {
+		incoming_values << b.default_value_for_type(b.if_value_result_type(id, incoming_values))
+		incoming_blocks << b.cur_block
+		return b.merge_branch_values(id, merge_block, incoming_values, incoming_blocks)
+	}
 	b.push_defer_scope()
 	else_value := b.build_branch_value(b.a.child(&node, 2), b.a.child_node(&node, 2))
 	b.pop_defer_scope(!b.current_block_terminated())
