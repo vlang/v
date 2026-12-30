@@ -149,9 +149,9 @@ fn (mut g FlatGen) msvc_wide_plain_enum_members(node_ref &flat.Node, cur_module 
 			expr_id := g.a.child(f, 0)
 			mut resolving := map[string]bool{}
 			if enum_val := g.enum_field_expr_value_with_enum(expr_id, cur_module, enum_name, mut field_values, field_exprs, mut resolving) {
-				value = enum_val
+				value = g.enum_int_storage_value(expr_id, enum_val)
 				value_known = true
-				value_expr = enum_val.str()
+				value_expr = value.str()
 			} else {
 				value_known = false
 				value_expr = g.enum_field_expr_to_string_with_enum(expr_id, cur_module, enum_name, cn, field_names) or {
@@ -2420,9 +2420,9 @@ fn (mut g FlatGen) enum_decls() {
 							expr_id := g.a.child(f, 0)
 							mut resolving := map[string]bool{}
 							if enum_val := g.enum_field_expr_value_with_enum(expr_id, cur_module, enum_name, mut field_values, field_exprs, mut resolving) {
-								value = enum_val
+								value = g.enum_int_storage_value(expr_id, enum_val)
 								value_known = true
-								value_expr = enum_val.str()
+								value_expr = value.str()
 							} else {
 								value_known = false
 								value_expr = g.enum_field_expr_to_string_with_enum(expr_id, cur_module, enum_name, cn, field_names) or {
@@ -2891,21 +2891,6 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
 			}
 			mut left := g.enum_field_expr_value_with_enum(g.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
 			mut right := g.enum_field_expr_value_with_enum(g.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
-			// Same-typed sized integer operands wrap in their own type, like the
-			// run-time arithmetic, before any widening cast or wider outer operand.
-			if node.op in [.plus, .minus, .mul] && !isnil(g.tc) {
-				left_typ := types.unalias_type(g.usable_expr_type(g.a.child(&node, 0))).source_type_id()
-				right_typ := types.unalias_type(g.usable_expr_type(g.a.child(&node, 1))).source_type_id()
-				if left_typ == right_typ && types.comptime_enum_arith_wraps_in_type(left_typ) {
-					if node.op == .plus {
-						return g.enum_comptime_integer_cast(left + right, left_typ)
-					}
-					if node.op == .minus {
-						return g.enum_comptime_integer_cast(left - right, left_typ)
-					}
-					return g.enum_comptime_integer_cast(left * right, left_typ)
-				}
-			}
 			if node.op in [.div, .mod] && !isnil(g.tc) {
 				typ := types.unalias_type(g.usable_expr_type(id)).source_type_id()
 				left = g.enum_comptime_integer_cast(left, typ)
@@ -2918,7 +2903,7 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
 				|| node.op == .right_shift_unsigned) && (right < 0 || right >= 64) {
 				return none
 			}
-			return match node.op {
+			result := match node.op {
 				.plus { left + right }
 				.minus { left - right }
 				.mul { left * right }
@@ -2960,8 +2945,14 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
 						types.comptime_enum_unsigned_right_shift(left, right, types.unalias_type(g.usable_expr_type(g.a.child(&node, 0))).source_type_id())
 					}
 				}
-				else { none }
+				else { return none }
 			}
+			if isnil(g.tc) {
+				return result
+			}
+			left_type := g.usable_expr_type(g.a.child(&node, 0))
+			right_type := g.usable_expr_type(g.a.child(&node, 1))
+			return g.tc.comptime_enum_infix_result(&node, result, left_type, right_type, g.usable_expr_type(id))
 		}
 		.selector {
 			if field := g.enum_decl_selector_ref_field(id, enum_module, enum_name) {
@@ -2987,6 +2978,15 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
 			return none
 		}
 	}
+}
+
+// enum_int_storage_value converts the value of a member of a plain enum to its int storage.
+fn (g &FlatGen) enum_int_storage_value(expr_id flat.NodeId, value i64) i64 {
+	if value <= max_i32 || isnil(g.tc) {
+		return value
+	}
+	typ := types.unalias_type(g.usable_expr_type(expr_id)).source_type_id()
+	return types.comptime_enum_int_storage_value(value, typ)
 }
 
 fn (g &FlatGen) enum_comptime_call_value(id flat.NodeId, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {

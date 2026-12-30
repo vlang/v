@@ -21357,6 +21357,7 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 			field_exprs[field.value] = tc.a.child(field, 0)
 		}
 	}
+	is_int_enum := node.enum_backing_type_id() == 0 && node.typ_text() != 'flag'
 	mut seen_names := map[string]bool{}
 	mut seen_values := map[int]bool{}
 	mut field_values := map[string]i64{}
@@ -21447,6 +21448,9 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 					value_known = false
 					value
 				}
+				if value_known && is_int_enum {
+					value = tc.comptime_enum_int_storage_value(value_id, value)
+				}
 				if !value_known {
 					tc.check_symbolic_enum_exprs(value_id, node.source_value_id(), mut field_values, field_exprs)
 				}
@@ -21456,19 +21460,25 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 				tc.record_error_at(.assignment_mismatch, 'flag enum values must be known at compile time', value_id, value_pos)
 			}
 		}
-		if value_known && !value_overflows_backing && seen_values[value] && !allow_multiple {
+		// Members that differ only as a signed and an unsigned 32-bit value are equal in an `int`.
+		stored_value := if is_int_enum && value > max_i32 && value <= max_u32 {
+			int(i32(value))
+		} else {
+			value
+		}
+		if value_known && !value_overflows_backing && seen_values[stored_value] && !allow_multiple {
 			detail := if field.children_count > 0
 				&& tc.a.node(tc.a.child(field, 0)).kind == .enum_val {
 				'use `@[_allow_multiple_values]` attribute to allow multiple enum values. Use only when needed'
 			} else {
 				'use `@[_allow_multiple_values]` attribute to allow multiple enum values. Use only when it is needed'
 			}
-			tc.record_error_with_details_at(.duplicate_decl, 'enum value `${value}` already exists', field_id, value_pos, [
+			tc.record_error_with_details_at(.duplicate_decl, 'enum value `${stored_value}` already exists', field_id, value_pos, [
 				detail,
 			])
 		}
 		if value_known {
-			seen_values[value] = true
+			seen_values[stored_value] = true
 			field_values[field.value] = value
 			next_value = value + 1
 		}

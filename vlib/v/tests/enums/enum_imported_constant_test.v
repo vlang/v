@@ -111,3 +111,116 @@ fn test_import_alias_of_the_declaring_file() {
 	assert int(enumlimitsuser.Level.a) == 40
 	assert int(enumlimitsuser.Level.b) == 41
 }
+
+const own_all_u16 = ~u16(0)
+
+enum IntStorage {
+	ok
+	all  = enumlimits.all_u32
+	top  = u32(1) << 31
+	next
+	wide = 1099511627776
+}
+
+enum IntStorageNext {
+	first = ~u32(0)
+	second
+}
+
+enum Wrapped16 as u16 {
+	own        = own_all_u16 + 1
+	imported   = enumlimits.all_u16 + 2
+	complement = ~u16(0) + 3
+	below      = ~u16(0) - 1
+	shifted    = u16(0xff01) << 8
+	promoted   = u8(200) + u16(100)
+}
+
+enum Wrapped8 as u8 {
+	negated = -u8(16) + 16
+	sum     = 100 + u8(200)
+	product = u8(100) * 4
+}
+
+enum WrappedInt {
+	zero   = ~u8(0) + 1
+	signed = i8(127) + 1
+	halved = (~u8(0) + 11) / 2
+}
+
+enum Wrapped32 as i64 {
+	zero   = ~u32(0) + 1
+	below  = ~u32(0) - 1
+	sum    = u32(4000000000) + u16(60000)
+	or_neg = u8(16) | i8(-100)
+	typed  = u32(11) - int(70000)
+	mixed  = i32(13) + u32(4000000000)
+}
+
+fn int_storage_index(e IntStorage) int {
+	return match e {
+		.ok { 1 }
+		.all { 2 }
+		.top { 3 }
+		.next { 4 }
+		.wide { 5 }
+	}
+}
+
+fn test_int_enum_member_has_the_value_of_its_storage() {
+	assert i64(IntStorage.all) == -1
+	assert i64(IntStorage.top) == -2147483648
+	assert i64(IntStorage.next) == -2147483647
+	assert i64(IntStorage.wide) == 1099511627776
+	all := IntStorage.all
+	next := IntStorage.next
+	assert i64(all) == i64(IntStorage.all)
+	assert i64(next) == i64(IntStorage.next)
+	assert all.str() == 'all'
+	assert next.str() == 'next'
+	assert int_storage_index(all) == 2
+	assert int_storage_index(.top) == 3
+	assert int_storage_index(next) == 4
+	assert i64(IntStorageNext.first) == -1
+	assert i64(IntStorageNext.second) == 0
+	mut values := []i64{}
+	$for item in IntStorageNext.values {
+		values << i64(item.value)
+	}
+	assert values == [i64(-1), 0]
+}
+
+fn test_enum_value_wraps_in_the_promoted_type_like_the_run_time_value() {
+	mut all_u16 := ~u16(0)
+	mut c16 := u16(0xff01)
+	mut a8, mut b8, mut c8 := u8(16), u8(200), u8(100)
+	mut zero8, mut signed8 := u8(0), i8(127)
+	mut small16 := u16(100)
+	assert u16(Wrapped16.own) == all_u16 + 1
+	assert u16(Wrapped16.own) == 0
+	assert u16(Wrapped16.imported) == all_u16 + 2
+	assert u16(Wrapped16.complement) == all_u16 + 3
+	assert u16(Wrapped16.below) == all_u16 - 1
+	assert u16(Wrapped16.shifted) == c16 << 8
+	assert u16(Wrapped16.promoted) == b8 + small16
+	assert u8(Wrapped8.negated) == -a8 + 16
+	assert u8(Wrapped8.sum) == 100 + b8
+	assert u8(Wrapped8.product) == c8 * 4
+	assert int(WrappedInt.zero) == int(~zero8 + 1)
+	assert int(WrappedInt.signed) == int(signed8 + 1)
+	assert int(WrappedInt.halved) == int((~zero8 + 11) / 2)
+}
+
+fn test_32_bit_enum_value_wraps_like_the_run_time_value() {
+	mut zero32, mut big32, mut small32 := u32(0), u32(4000000000), u32(11)
+	mut word := u16(60000)
+	mut thirteen := i32(13)
+	mut a8, mut neg8 := u8(16), i8(-100)
+	mut typed := int(70000)
+	assert i64(Wrapped32.zero) == i64(~zero32 + 1)
+	assert i64(Wrapped32.below) == i64(~zero32 - 1)
+	assert i64(Wrapped32.sum) == i64(big32 + word)
+	assert i64(Wrapped32.or_neg) == i64(a8 | neg8)
+	assert i64(Wrapped32.typed) == i64(small32 - typed)
+	assert i64(Wrapped32.mixed) == i64(thirteen + big32)
+}
