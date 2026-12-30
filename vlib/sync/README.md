@@ -58,9 +58,10 @@ does not join its tasks. Spawning after `wait()` starts or calling it twice retu
 
 With `-ownership`, use `owner := sync.new_owned_task_group[int]()` and borrow
 `mut group := owner.get()`. Keep every group reference and task context within
-the owner's lifetime. If a child fails, `wait()` drops each successful result
-before returning the first error. If you skip `wait()`, scope exit cancels the
-group, waits for all children, and drops successful results.
+the owner's lifetime. If a child fails, `wait()` transfers the first error to
+the caller and drops all other errors and successful results. If you skip
+`wait()`, scope exit cancels the group, waits for all children, and drops all
+results and errors.
 A child that ignores cancellation can delay scope exit indefinitely.
 
 ## parallel_for

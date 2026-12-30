@@ -30,7 +30,11 @@ pub fn (mut owner OwnedTaskGroup[T]) drop() {
 		group.closed = true
 		for _ in 0 .. group.count {
 			outcome := <-group.outcomes
-			if outcome.err is none { drop_owned(outcome.value) }
+			if outcome.err is none {
+				drop_owned(outcome.value)
+			} else {
+				drop_owned(outcome.err)
+			}
 		}
 		group.wg.wait()
 	}
