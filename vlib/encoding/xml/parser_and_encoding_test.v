@@ -1332,3 +1332,10 @@ fn test_dtd_skips_unmodeled_declarations() ! {
 	assert doc.root.attributes['id'] == '1'
 	assert doc.root.children[0] as string == 'ok'
 }
+
+fn test_unicode_dtd_element_names() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE straße [<!ELEMENT straße (猫)><!ELEMENT 猫 (#PCDATA)>]><straße><猫>x</猫></straße>')!
+	assert doc.root.name == 'straße'
+	doc.validate()!
+	assert parse_error('<!DOCTYPE r [<!ELEMENT 猫! EMPTY>]><r/>').contains('Invalid character')
+}
