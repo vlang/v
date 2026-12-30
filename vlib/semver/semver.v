@@ -84,7 +84,7 @@ pub fn is_valid_range(input string) bool {
 	return true
 }
 
-// == checks if `v1` and `v2` are equal.
+// == checks if `v1` is equal to `v2`.
 pub fn (v1 Version) == (v2 Version) bool {
 	return compare_eq(v1, v2)
 }
