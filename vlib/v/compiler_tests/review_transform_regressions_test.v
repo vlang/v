@@ -1933,12 +1933,27 @@ struct ArrayMapEscapeCase {
 	map_function string
 }
 
-fn run_array_map_escape_batch(cases []ArrayMapEscapeCase) {
-	v_bin := build_v_review_transform_ownership()
-	mut files := map[string]string{}
-	mut runtime_cases := []TransformFixture{cap: cases.len}
-	for i, case in cases {
-		module_name := 'fixture_${i}'
+struct ArrayMapEscapeProject {
+mut:
+	bin        string
+	fixtures   []TransformFixture
+	call_count int
+	escapes    []ArrayMapEscapeCase
+}
+
+const array_map_escape_project = &ArrayMapEscapeProject{}
+
+fn build_array_map_escape_project() &ArrayMapEscapeProject {
+	mut project := array_map_escape_project
+	if project.bin != '' {
+		return project
+	}
+	project.fixtures = array_map_call_and_return_cases()
+	project.call_count = project.fixtures.len
+	mut files := array_map_call_and_return_files(project.fixtures)
+	project.escapes = array_map_escape_cases()
+	for case in project.escapes {
+		module_name := 'fixture_${project.fixtures.len}'
 		api_module := '${module_name}_api'
 		entry := case.files['main.v']
 			.replace_once('module main\n', 'module ${module_name}\n')
@@ -1949,24 +1964,11 @@ fn run_array_map_escape_batch(cases []ArrayMapEscapeCase) {
 				files['${api_module}/${file}'] = body.replace_once('module api\n', 'module ${api_module}\n')
 			}
 		}
-		runtime_cases << TransformFixture{case.name, entry, case.expected}
+		project.fixtures << TransformFixture{case.name, entry, case.expected}
 	}
-	good_bin := run_good_module_fixture_project(v_bin, 'array_map_escape_sinks', '-ownership',
-		runtime_cases, mut files)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	for i, case in cases {
-		mut signature := 'void fixture_${i}__exercise(void) {'
-		if case.map_function != '' {
-			prefix := 'Array fixture_${i}__${case.map_function}('
-			definitions := c_source.split_into_lines().filter(it.starts_with(prefix) && it.ends_with(' {'))
-			assert definitions.len == 1, '${case.name}: missing definition for ${case.map_function}'
-			signature = definitions[0]
-		}
-		body := c_fn_body(c_source, signature)
-		assert body.contains('__map_source_'), '${case.name}: map source missing from generated C'
-		compact := body.replace(' ', '').replace('\t', '').replace('\n', '')
-		assert !compact.contains('array__free(&(__map_source_'), '${case.name}: ${body}'
-	}
+	project.bin = compile_good_module_fixture_project(build_v_review_transform_ownership(),
+		'array_map_escape_sinks', '-ownership', project.fixtures, mut files)
+	return project
 }
 
 fn gen_c_from_main_fixtures(v_bin string, name string, sources map[string]string, mut files map[string]string) string {
@@ -10753,9 +10755,8 @@ fn main() {
 	}
 }
 
-fn test_array_map_retained_call_and_return_sources() {
-	v_bin := build_v_review_transform_ownership()
-	cases := [
+fn array_map_call_and_return_cases() []TransformFixture {
+	return [
 		TransformFixture{'array_map_global_pointer_call_result', '@[has_globals]
 module main
 
@@ -10864,7 +10865,7 @@ fn main() {
 ', '0\nsource'},
 		TransformFixture{'array_map_callback_alias_scope', 'module main
 
-import api
+import call_api as api
 
 fn make_items() []api.Item {
 	return [api.Item{
@@ -10990,9 +10991,13 @@ fn main() {
 }
 ', '0\nsource'},
 	]
+}
+
+fn array_map_call_and_return_files(cases []TransformFixture) map[string]string {
+	// A module named api would collide with the api aliases in the escape fixtures.
 	mut files := {
-		'api/store.v':          '@[has_globals]
-module api
+		'call_api/store.v':     '@[has_globals]
+module call_api
 
 pub struct Item {
 pub:
@@ -11009,7 +11014,7 @@ pub fn retained_text() string {
 	return retained_api_item.text
 }
 '
-		'api/invoke.v':         'module api
+		'call_api/invoke.v':    'module call_api
 
 pub fn invoke(callback fn (&Item), value &Item) {
 	alias := unsafe { value }
@@ -11044,9 +11049,14 @@ static void* get_retained_item(void) {
 		}
 		files['${module_name}/${case.name}.v'] = src.replace_once('\nfn main()', '\npub fn exercise()')
 	}
-	good_bin := run_good_module_fixture_project(v_bin, 'array_map_retained_call_and_return_sources',
-		'-ownership', cases, mut files)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
+	return files
+}
+
+fn test_array_map_retained_call_and_return_sources() {
+	project := build_array_map_escape_project()
+	cases := project.fixtures[..project.call_count]
+	run_module_cases(project.bin, cases)
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
 	for i, case in cases {
 		functions := fixture_c_functions(c_source, 'fixture_${i}')
 		name := match case.name {
@@ -11062,7 +11072,27 @@ static void* get_retained_item(void) {
 }
 
 fn test_array_map_retains_temporary_sources_that_escape() {
-	run_array_map_escape_batch([
+	project := build_array_map_escape_project()
+	run_module_cases(project.bin, project.fixtures[project.call_count..])
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
+	for i, case in project.escapes {
+		module_name := 'fixture_${project.call_count + i}'
+		mut signature := 'void ${module_name}__exercise(void) {'
+		if case.map_function != '' {
+			prefix := 'Array ${module_name}__${case.map_function}('
+			definitions := c_source.split_into_lines().filter(it.starts_with(prefix) && it.ends_with(' {'))
+			assert definitions.len == 1, '${case.name}: missing definition for ${case.map_function}'
+			signature = definitions[0]
+		}
+		body := c_fn_body(c_source, signature)
+		assert body.contains('__map_source_'), '${case.name}: map source missing from generated C'
+		compact := body.replace(' ', '').replace('\t', '').replace('\n', '')
+		assert !compact.contains('array__free(&(__map_source_'), '${case.name}: ${body}'
+	}
+}
+
+fn array_map_escape_cases() []ArrayMapEscapeCase {
+	return [
 		ArrayMapEscapeCase{
 			name:     'array_map_global_call_sink'
 			files:    {
@@ -11717,7 +11747,7 @@ fn main() {
 			expected:     '0\nsource'
 			map_function: 'map_with'
 		},
-	])
+	]
 }
 
 fn array_map_defer_cases() []TransformFixture {
