@@ -540,6 +540,7 @@ GPU_NOINLINE uint string_constant(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &
     if (qualified && !is_exported(f)) return 9;
     if (f.kind != ConstantDecl || f.result != Str) return 15;
     value = b.tokens[f.body];
+    if (value.kind == '$') return 15; // embedded strings are not source literals
     if (value.kind == '@') value = path_literal(b, f.body, f.end-1);
     else next = next_literal(b.tokens, f.body);
     return 0;
@@ -1522,6 +1523,19 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 ops[depth++] = Operator{UnsafeExpr, 0, 0};
                 c.unsafe_depth++;
                 c.i += 2;
+                continue;
+            }
+            if (k == '$' && word(c.b, c.i+1, "embed_file")) {
+                EmbedPath path = embed_path(c.b.src, t, c.i);
+                if (!path.len) return invalid_embed;
+                uint offset = embed_offset(c.b.files, c.b.state->file_count, path.start);
+                if (offset == ~0u) return embed_request;
+                ArrayCode a = array_code(c);
+                embed_address(a, offset);
+                finish_array(c, a);
+                c.type = Str;
+                c.i += 9;
+                operand = false;
                 continue;
             }
             if (k == '$') {
@@ -4212,7 +4226,8 @@ GPU void compile_body(Input b, uint id) {
         uint tuple = f.kind != ModuleInit && f.second ? f.name + f.second : 0;
         f.error = statements(c, f.end, f.result, tuple, (f.attributes & NoReturn) != 0);
     }
-    f.pos = b.tokens[c.i].start;
+    // The layout worker serializes file requests after body workers finish.
+    f.pos = f.error == embed_request ? c.i : b.tokens[c.i].start;
     f.words = c.pc - f.base;
     f.reloc_count = c.reloc_count;
 }

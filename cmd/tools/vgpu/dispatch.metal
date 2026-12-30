@@ -43,5 +43,7 @@ kernel void layout_object(ARGS) {
 }
 
 kernel void write_object(ARGS) {
-    if (!state->error && id < state->count) write_function(INPUT, id);
+    if (state->error) return;
+    if (id < state->count) write_function(INPUT, id);
+    write_embeds(files, state->file_count, object, HeaderWords + object[36]/4, id, state->capacity);
 }

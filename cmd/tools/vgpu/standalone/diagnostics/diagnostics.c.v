@@ -27,4 +27,6 @@ pub fn diagnose(code int, pos int) {
 	if code == 21 { C.vg_report(pos, c'call requires an unsafe block') }
 	if code == 22 { C.vg_report(pos, c'unsupported floating-point literal') }
 	if code == 23 { C.vg_report(pos, c'cannot redeclare a built-in type') }
+	if code == 24 { C.vg_report(pos, c'cannot load embedded file') }
+	if code == 25 { C.vg_report(pos, c'unsupported embedded string') }
 }

@@ -184,6 +184,12 @@ GPU void layout_macho(Input b) {
         if (f.error) {
             st.error = f.error;
             st.pos = f.pos;
+            if (f.error == embed_request) {
+                EmbedPath path = embed_path(b.src, b.tokens, f.pos);
+                st.pos = path.start;
+                st.size = path.len;
+                st.count = path.root ? st.file_count : f.file;
+            }
             return;
         }
         f.offset = words;
@@ -191,6 +197,7 @@ GPU void layout_macho(Input b) {
         f.reloc_start = nrel;
         nrel += f.reloc_count;
     }
+    words += b.files[2*st.file_count + 2]; // padded opaque string data
     // BL immediates are signed 26-bit word offsets.
     if (words > (1u << 25)) { st.error = 11; return; }
     uint rel = (HeaderWords + words + 1) & ~1u;
@@ -288,7 +295,9 @@ GPU void write_function(Input b, uint id) {
         uint v = b.code[f.base+j], pc = f.offset + j;
         if (skip) skip--;
         else if (v == Literal) skip = b.code[f.base+j+1] & 0x3ffffff;
-        else if ((v & 0xffff0000) == AddressLow || (v & 0xffff0000) == AddressHigh) {
+        else if ((v & 0xff000000) == embed_low || (v & 0xff000000) == embed_high) {
+            v = embed_fixup(v, pc, out[36]/4 - b.files[2*b.state->file_count + 2]);
+        } else if ((v & 0xffff0000) == AddressLow || (v & 0xffff0000) == AddressHigh) {
             bool high = (v & 0xffff0000) == AddressHigh;
             uint adr = pc - (high ? 2u : 1u);
             uint delta = (b.functions[v & 65535].offset - adr) * 4;

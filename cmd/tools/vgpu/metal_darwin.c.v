@@ -19,6 +19,7 @@ fn generate_device_kernel() string {
 		kernel_source('generics.v', $embed_file('device/generics.v').to_string()) or { panic(err) } +
 		kernel_source('arrays.v', $embed_file('device/arrays.v').to_string()) or { panic(err) } +
 		kernel_source('arm64.v', $embed_file('device/arm64.v').to_string()) or { panic(err) } +
+		kernel_source('embed.v', $embed_file('device/embed.v').to_string()) or { panic(err) } +
 		kernel_source('pthread.v', $embed_file('device/pthread.v').to_string()) or { panic(err) } +
 		kernel_source('atomics.v', $embed_file('device/atomics.v').to_string()) or { panic(err) }
 }
@@ -34,6 +35,10 @@ fn dispatch_metal(batch Batch, mut job Dispatch) ! {
 	mut message := [4096]u8{}
 	mut files := batch.offsets.clone()
 	files << batch.modules
+	files << u32(batch.embed_index.len / 2)
+	files << u32(batch.embed_data.len)
+	files << batch.embed_index
+	files << batch.embed_data
 	root := @VMODROOT
 	if C.vgpu_dispatch(&char(shader.str), &char(root.str), batch.bytes.data, files.data, &job.sizes[0],
 		&job.threads[0], &job.state[0], job.object.data, &char(&message[0])) == 0 {

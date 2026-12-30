@@ -75,6 +75,59 @@ fn twice(n int) int { return if n > 0 { n * 2 } else { 0 } }
 	}
 }
 
+fn test_metal_embedded_strings() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_embeds_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'lib'))!
+		defer { os.rmdir_all(dir) or {} }
+		source := os.join_path(dir, 'main.v')
+		data := os.join_path(dir, 'data.txt')
+		program := os.join_path(dir, 'program')
+		os.write_file(source, r"module main
+import lib
+const table = $embed_file('data.txt').to_string()
+fn main() {
+	$if windows { println($embed_file('missing').to_string()) }
+	println(table.len)
+	println(int(table[0]))
+	println(int(table[table.len - 1]))
+	println(lib.text())
+	println($embed_file('empty file').to_string().len)
+	println($embed_file('@VEXEROOT/v.mod').to_string().len)
+}
+")!
+		os.write_file(os.join_path(dir, 'lib', 'lib.v'), r"module lib
+pub fn text() string { return $embed_file('data.txt').to_string() }")!
+		os.write_file(os.join_path(dir, 'lib', 'data.txt'), 'abcd')!
+		os.write_file(os.join_path(dir, 'empty file'), '')!
+		// Exercise distances beyond ADR range and bytes that resemble fixups.
+		mut bytes := []u8{len: 1048580, init: 0xfc}
+		bytes[bytes.len - 1] = 0xff
+		os.write_file_array(data, bytes)!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1048580\n252\n255\nabcd\n0\n${os.file_size(os.join_path(@VMODROOT, 'v.mod'))}'
+		os.write_file(source, r"fn main() { println($embed_file('data.txt').to_string()) }")!
+		os.write_file(data, 'keep')!
+		expect_embed_error(source, data, 'input and output must be different')!
+		assert os.read_file(data)! == 'keep'
+		os.write_file_array(data, [u8(97), 0, 98])!
+		expect_embed_error(source, program, 'unsupported embedded string')!
+		os.rm(data)!
+		expect_embed_error(source, program, 'cannot load embedded file')!
+		assert os.exec([program]).output == run.output
+	}
+}
+
+fn expect_embed_error(source string, output string, message string) ! {
+	build(source, output) or {
+		assert err.msg().contains(message), err.msg()
+		return
+	}
+	return error('expected ${message}')
+}
+
 fn test_metal_grouped_conditions_and_signed_literals() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_expr_${os.getpid()}')
@@ -364,6 +417,21 @@ fn test_metal_self_rebuilds_from_source() ! {
 		hello := os.exec([second, '-o', 'hello', 'hello.v'])
 		assert hello.exit_code == 0, hello.output
 		assert os.exec(['./hello']).output.trim_space() == 'compiled by generation three'
+		os.write_file('data.txt', 'standalone')!
+		os.write_file('embed.v', r"module main
+const text = $embed_file('data.txt').to_string()
+fn main() { println(text) }")!
+		build('embed.v', 'boot.o')!
+		embedded := os.exec([second, '-o', 'embed.o', 'embed.v'])
+		assert embedded.exit_code == 0, embedded.output
+		assert os.read_bytes('embed.o')! == os.read_bytes('boot.o')!
+		alias := os.exec([second, '-o', 'data.txt', 'embed.v'])
+		assert alias.exit_code != 0 && alias.output.contains('input and output must be different')
+		assert os.read_file('data.txt')! == 'standalone'
+		os.rm('data.txt')!
+		missing_embed := os.exec([second, '-o', 'embed.o', 'embed.v'])
+		assert missing_embed.exit_code != 0 && missing_embed.output.contains('cannot load embedded file')
+		assert os.read_bytes('embed.o')! == os.read_bytes('boot.o')!
 		// The device uses this checkout's declaration, including explicit values.
 		os.mkdir_all('vlib/builtin')!
 		os.write_file('vlib/builtin/chan_option_result.v', 'module builtin

@@ -1,5 +1,6 @@
 module main
 
+import arrays
 import encoding.binary
 import os
 import standalone.builtinfiles
@@ -21,11 +22,14 @@ const max_functions = 65536
 
 struct Batch {
 mut:
-	paths   []string
-	bytes   []u8
-	offsets []u32
-	modules []u32
-	objects []string
+	paths       []string
+	bytes       []u8
+	offsets     []u32
+	modules     []u32
+	objects     []string
+	embed_paths []string
+	embed_index []u32
+	embed_data  []u32
 }
 
 fn load_sources(path string) !Batch {
@@ -102,6 +106,8 @@ fn (batch Batch) diagnostic(code u32, pos u32) IError {
 		'call requires an unsafe block',
 		'unsupported floating-point literal',
 		'cannot redeclare a built-in type',
+		'cannot load embedded file',
+		'unsupported embedded string',
 	]
 	message := if code < messages.len { messages[code] } else { 'unknown GPU error ${code}' }
 	if pos >= batch.bytes.len {
@@ -125,9 +131,40 @@ mut:
 	object []u8
 }
 
+// The device supplies the literal path span and owning source file. Keep
+// payloads separate from lexed input, including when more imports follow.
+fn (mut batch Batch) load_embed(start u32, length u32, owner u32) ! {
+	if length == 0 || start >= batch.bytes.len || length > batch.bytes.len - start
+		|| owner > batch.paths.len {
+		return error('invalid GPU embed request')
+	}
+	base := if owner == batch.paths.len { @VMODROOT } else { os.dir(batch.paths[owner]) }
+	path := os.join_path(base, batch.bytes[start..start + length].bytestr())
+	remaining := max_source - batch.embed_data.len * 4
+	if !os.is_file(path) || os.file_size(path) >= remaining {
+		return batch.diagnostic(24, start)
+	}
+	mut data := os.read_bytes(path) or { return batch.diagnostic(24, start) }
+	if data.len >= remaining { return batch.diagnostic(24, start) }
+	if u8(0) in data { return batch.diagnostic(25, start) }
+	batch.embed_paths << path
+	batch.embed_index << start
+	batch.embed_index << u32(batch.embed_data.len)
+	// Include at least one terminator byte even for word-aligned files.
+	data << []u8{len: 4 - data.len % 4}
+	for i := 0; i < data.len; i += 4 {
+		batch.embed_data << binary.little_endian_u32_at(data, i)
+	}
+}
+
 fn compile(mut batch Batch) ![]u8 {
 	mut job := dispatch(batch)!
-	for job.state[0] == 16 {
+	for job.state[0] == 16 || job.state[0] == 24 {
+		if job.state[0] == 24 {
+			batch.load_embed(job.state[1], job.state[2], job.state[3])!
+			job = dispatch(batch)!
+			continue
+		}
 		// A built-in request carries a file mask instead of an import span.
 		if job.state[3] == builtinfiles.scope {
 			for group := 1; group <= builtinfiles.last_group; group *= 2 {
@@ -193,7 +230,7 @@ fn dispatch(batch Batch) !Dispatch {
 	// Mach-O headers, relocations and the symbol table.
 	mut sizes := [7]u32{}
 	sizes[Buffer.source] = n
-	sizes[Buffer.files] = u32((batch.offsets.len + batch.modules.len) * 4)
+	sizes[Buffer.files] = u32((batch.offsets.len + batch.modules.len + 2 + batch.embed_index.len + batch.embed_data.len) * 4)
 	sizes[Buffer.result] = 32
 	sizes[Buffer.tokens] = 12 * n
 	// Every function needs at least eight source bytes. Avoid launching
@@ -201,7 +238,7 @@ fn dispatch(batch Batch) !Dispatch {
 	capacity := if n / 8 < max_functions { n / 8 + 1 } else { u32(max_functions) }
 	sizes[Buffer.functions] = capacity * 64
 	sizes[Buffer.code] = 32 * n
-	sizes[Buffer.object] = 48 * n + 512
+	sizes[Buffer.object] = 48 * n + 512 + u32(batch.embed_data.len * 4)
 	if sizes[Buffer.object] > 256 * 1024 * 1024 {
 		sizes[Buffer.object] = 256 * 1024 * 1024
 	}
@@ -226,7 +263,7 @@ fn compile_input(input string, output string) !([]u8, []string) {
 	mut batch := load_sources(input)!
 	object := compile(mut batch)!
 	if os.exists(output) {
-		for file in batch.paths {
+		for file in arrays.append(batch.paths, batch.embed_paths) {
 			if os.same_file(file, output)! {
 				return error('input and output must be different')
 			}

@@ -128,6 +128,11 @@ build selectors are needed.
   `@VEXEROOT` yields the directory used to resolve `vlib` at compile time. The bootstrap tool
   uses its V repository root. The standalone compiler uses its working directory.
   Append a literal suffix as in `@VEXEROOT + '/vlib/time/tzdata/zoneinfo.zip'`.
+  Use `$embed_file('data.txt').to_string()` as an expression or a string constant.
+  Paths are relative to the declaring file or start with `@VEXEROOT/`. Use a literal
+  path without escapes or interpolation. Files must contain no NUL bytes. Together the
+  embedded strings, including terminators and padding to four bytes, can occupy up to 32 MiB.
+  Compression, `.to_bytes()` and interpolation of embedded constants are unsupported.
   String constants can join literals with `+` across lines. The device emits a single
   literal for the whole sum, including when it appears in a braced interpolation.
   Braced interpolation accepts string constants such as `${module_name.flag}`.
@@ -473,10 +478,13 @@ compiles the compute kernels at runtime and submits five ordered dispatches.
    Missing imports request a path by source span. The host appends the files and resubmits.
 3. One worker per function parses statements, resolves locals and calls, and emits arm64
    instructions. The expression parser uses an explicit operator stack.
+   When a selected expression needs an embedded file, the device requests its path by
+   source span. The host supplies opaque bytes separately from source files and resubmits.
 4. A single worker keeps generic instances referenced by emitted calls, computes text and
    relocation offsets, orders startup calls and writes Mach-O metadata.
 5. One worker per function resolves calls and callback addresses and writes instructions
-   and relocations directly into the object. The host receives the final object or a diagnostic.
+   and relocations directly into the object. Workers also copy embedded data to the end of
+   the text section. The host receives the final object or a diagnostic.
 
 The host writes the object and invokes Apple's `ld` with libSystem when linking is requested.
 No host compiler processes the input program. The V functions in `device/` and the device

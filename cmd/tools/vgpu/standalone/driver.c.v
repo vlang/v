@@ -11,6 +11,8 @@ fn C.vg_message(message &char)
 fn C.vg_load_arg(index int) int
 fn C.vg_load_file(path &char) int
 fn C.vg_append_file(path &u8, tag int) int
+fn C.vg_load_embed(start int, length int, owner int) int
+fn C.vg_embed_size() int
 fn C.vg_source_size() int
 fn C.vg_buffer(slot int, size int)
 fn C.vg_state(index int, value int)
@@ -24,10 +26,11 @@ fn C.exit(code int)
 fn compile_program(files int, rebuild int) int {
 	n := C.vg_source_size()
 	capacity := if n / 8 < 65536 { n / 8 + 1 } else { 65536 }
-	requested := n * 48 + 512
+	embedded := C.vg_embed_size()
+	requested := n * 48 + 512 + embedded
 	object_bytes := if requested < 268435456 { requested } else { 268435456 }
 	C.vg_buffer(0, n)
-	C.vg_buffer(1, (files * 2 + 1) * 4)
+	C.vg_buffer(1, (files * 2 + 1) * 4 + embedded)
 	C.vg_buffer(2, 32)
 	C.vg_buffer(3, n * 12)
 	C.vg_buffer(4, capacity * 64)
@@ -43,7 +46,7 @@ fn compile_program(files int, rebuild int) int {
 	C.vg_pass(4, c'write_object', capacity)
 	if C.vg_execute(rebuild) == 0 { return 1 }
 	err := C.vg_result(0)
-	if err == 16 { return 16 }
+	if err == 16 || err == 24 { return err }
 	if err != 0 {
 		diagnostics.diagnose(err, C.vg_result(1))
 		return 1
@@ -65,6 +68,14 @@ fn run(input int, output int) int {
 	for files > 0 {
 		status := compile_program(files, rebuild)
 		if status == 0 { return C.vg_finish(output, rebuild) }
+		if status == 24 {
+			code := C.vg_load_embed(C.vg_result(1), C.vg_result(2), C.vg_result(3))
+			if code != 0 {
+				diagnostics.diagnose(code, C.vg_result(1))
+				return 1
+			}
+			continue
+		}
 		if status != 16 { return 1 }
 		pos := C.vg_result(1)
 		mod_id := C.vg_result(3)

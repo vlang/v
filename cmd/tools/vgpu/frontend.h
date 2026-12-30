@@ -2082,13 +2082,17 @@ GPU void index_program(Input b) {
                         i += 5;
                         close = i+1;
                         resume = close+1;
-                    } else if (t[i].kind == '$') {
+                    } else if (t[i].kind == '$' && !word(b, i+1, "embed_file")) {
                         uint err = select_branch(b, i, close, resume);
                         if (err || !close) return fail(b, i, err ? err : 18);
                     }
                     f.body = i;
                     uint transformed = storage ? 0 : string_transform_end(b, i);
-                    if (transformed) {
+                    if (t[i].kind == '$' && word(b, i+1, "embed_file")) {
+                        if (storage || !embed_path(b.src, t, i).len) return fail(b, i, invalid_embed);
+                        f.result = Str;
+                        i += 8;
+                    } else if (transformed) {
                         if (initializers == 255) return fail(b, i, 11);
                         f.kind = StartupDecl;
                         f.second = uchar(initializers++);

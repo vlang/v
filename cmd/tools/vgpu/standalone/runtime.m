@@ -8,6 +8,8 @@
 
 static NSMutableData *source, *offsets, *modules, *object;
 static NSData *device_source;
+static NSMutableData *embed_index, *embed_data;
+static NSMutableArray<NSString *> *embed_paths;
 static NSMutableArray<NSString *> *paths;
 static unsigned sizes[7], threads[5], state[8];
 static const char *passes[5];
@@ -114,6 +116,9 @@ int vg_load_file(const char *input) {
         offsets = [NSMutableData data];
         modules = [NSMutableData data];
         paths = [NSMutableArray array];
+        embed_index = [NSMutableData data];
+        embed_data = [NSMutableData data];
+        embed_paths = [NSMutableArray array];
         int count = load_sources(@(input), 0, YES);
         if (!count) vg_message("no V sources");
         return count;
@@ -142,6 +147,36 @@ int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
         return load_sources(path, module_id, NO);
     }
 }
+
+// The Metal worker selected the source span and resolved the path prefix.
+// Deliver opaque bytes outside the source ranges, in the same layout as Batch.
+int vg_load_embed(unsigned start, unsigned length, unsigned owner) {
+    @autoreleasepool {
+        if (!length || start >= source.length || length > source.length-start || owner > paths.count)
+            return 24;
+        NSString *name = [[NSString alloc] initWithBytes:(const char *)source.bytes + start
+                                                  length:length encoding:NSUTF8StringEncoding];
+        if (!name.length) return 24;
+        NSString *base = owner == paths.count ? NSFileManager.defaultManager.currentDirectoryPath
+                                             : paths[owner].stringByDeletingLastPathComponent;
+        NSString *path = [base stringByAppendingPathComponent:name];
+        NSUInteger remaining = 32*1024*1024 - embed_data.length;
+        struct stat info;
+        if (stat(path.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) ||
+            info.st_size >= remaining) return 24;
+        NSData *bytes = [NSData dataWithContentsOfFile:path];
+        if (!bytes || bytes.length >= remaining) return 24;
+        if (bytes.length && memchr(bytes.bytes, 0, bytes.length)) return 25;
+        unsigned record[] = {start, (unsigned)(embed_data.length / 4)};
+        [embed_index appendBytes:record length:sizeof record];
+        [embed_data appendData:bytes];
+        [embed_data increaseLengthBy:4 - bytes.length % 4];
+        [embed_paths addObject:path];
+        return 0;
+    }
+}
+
+int vg_embed_size(void) { return (int)(8 + embed_index.length + embed_data.length); }
 
 int vg_load_arg(int i) { return i > 0 && i < vg_argc() ? vg_load_file((*_NSGetArgv())[i]) : 0; }
 int vg_source_size(void) { return (int)source.length; }
@@ -178,7 +213,7 @@ int vg_execute(int rebuild) {
         if (!device_source) device_source = rebuild ? read_device_source() : section("__vgpu_source");
         if (!device_source) return 0;
         NSString *shader = [[NSString alloc] initWithData:device_source encoding:NSUTF8StringEncoding];
-        if (!shader || sizes[0] != source.length || sizes[1] != offsets.length + modules.length ||
+        if (!shader || sizes[0] != source.length || sizes[1] != offsets.length + modules.length + vg_embed_size() ||
             sizes[2] != sizeof state || sizes[6] != state[6]) {
             vg_message("invalid compiler image or buffer configuration");
             return 0;
@@ -188,6 +223,10 @@ int vg_execute(int rebuild) {
         char message[4096];
         NSMutableData *files = [offsets mutableCopy];
         [files appendData:modules];
+        unsigned header[] = {(unsigned)embed_paths.count, (unsigned)(embed_data.length / 4)};
+        [files appendBytes:header length:sizeof header];
+        [files appendData:embed_index];
+        [files appendData:embed_data];
         memset(state, 0, 4 * sizeof(unsigned));
         // Standalone imports and linker inputs resolve from the working tree.
         NSString *root = NSFileManager.defaultManager.currentDirectoryPath;
@@ -277,7 +316,7 @@ int vg_finish(int index, int rebuild) {
         }
         struct stat dst, src;
         if (stat(output.fileSystemRepresentation, &dst) == 0) {
-            for (NSString *file in [paths arrayByAddingObjectsFromArray:inputs.array]) {
+            for (NSString *file in [[paths arrayByAddingObjectsFromArray:embed_paths] arrayByAddingObjectsFromArray:inputs.array]) {
                 if (!stat(file.fileSystemRepresentation, &src) && src.st_dev == dst.st_dev &&
                     src.st_ino == dst.st_ino) {
                     vg_message("input and output must be different");
