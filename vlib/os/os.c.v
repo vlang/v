@@ -452,6 +452,9 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 		if is_dir(w_dst) {
 			w_dst = join_path_single(w_dst, file_name(w_src))
 		}
+		if exists(w_dst) && same_file(w_src, w_dst)! {
+			return error('cp: source and destination are the same file')
+		}
 		wide_src := w_src.to_wide()
 		// to_wide allocates a buffer that nothing else holds, so it is freed here.
 		defer { unsafe { free(wide_src) } }
@@ -470,6 +473,9 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 		mut w_dst := dst
 		if is_dir(dst) {
 			w_dst = join_path_single(w_dst, file_name(src))
+		}
+		if exists(w_dst) && same_file(src, w_dst)! {
+			return error('cp: source and destination are the same file')
 		}
 		fp_from := C.open(&char(src.str), C.O_RDONLY | C.O_CLOEXEC, 0)
 		if fp_from < 0 { // Check if file opened

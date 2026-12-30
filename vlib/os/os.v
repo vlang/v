@@ -86,6 +86,9 @@ pub fn cp_all(src string, dst string, overwrite bool) ! {
 		} else {
 			dest_path
 		}
+		if exists(adjusted_path) && same_file(source_path, adjusted_path)! {
+			return error('cp_all: source and destination are the same file')
+		}
 		if exists(adjusted_path) {
 			if overwrite {
 				rm(adjusted_path)!
