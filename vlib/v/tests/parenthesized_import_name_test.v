@@ -55,3 +55,66 @@ fn test_parenthesized_local_name() {
 		assert (time).first == 7
 	}
 }
+
+struct Sizes {
+mut:
+	paren      [(time).seconds_per_minute + 1]u8
+	plain      [time.seconds_per_minute + 1]u8
+	spaced     [time . seconds_per_minute + 1]u8
+	second     [1 + ((time)).seconds_per_minute]u8
+	precedence [2 * ((time).seconds_per_minute - (3 - 1))]u8
+	nested     [(time).http_date_len - 27][(time).http_date_len * (time).http_date_len]u8
+	cast       [int((time).http_date_len) + 1]u8
+	shift      [1 << ((time).http_date_len - 24)]u8
+	negated    [-(-(time).http_date_len)]u8
+	enum_value [int((time).FormatDelimiter.dot) + 1]u8
+}
+
+type Line = [(time).http_date_len + 1]int
+
+struct GenericSizes[T] {
+	items [(time).http_date_len + 1]T
+}
+
+fn line_len(line [(time).http_date_len + 1]int) int {
+	return line.len
+}
+
+fn new_line() [time.http_date_len + 1]int {
+	return [(time).http_date_len + 1]int{init: index}
+}
+
+fn test_parenthesized_import_name_in_compound_array_length() {
+	mut sizes := Sizes{}
+	assert sizes.paren.len == 61
+	assert sizes.spaced.len == 61
+	assert sizes.second.len == 61
+	assert sizes.precedence.len == 116
+	assert sizes.nested.len == 2
+	assert sizes.nested[0].len == 841
+	assert sizes.cast.len == 30
+	assert sizes.shift.len == 32
+	assert sizes.negated.len == 29
+	assert sizes.enum_value.len == int(time.FormatDelimiter.dot) + 1
+	// Both spellings are the same type.
+	sizes.plain[60] = 5
+	sizes.paren = sizes.plain
+	assert sizes.paren[60] == 5
+	assert typeof(sizes.paren).name == typeof(sizes.plain).name
+	assert GenericSizes[u8]{}.items.len == 30
+}
+
+fn test_parenthesized_import_name_in_compound_array_length_of_literals() {
+	a := [(time).http_date_len + 1]int{}
+	assert a.len == 30
+	assert [(time).http_date_len - 1 - 1]int{}.len == 27
+	assert [(time).http_date_len - (1 - 1)]int{}.len == 29
+	assert [((time).http_date_len + 1) * 2]int{}.len == 60
+	assert [((time).http_date_len)]int{}.len == 29
+	matrix := [(time).http_date_len + 1][2 * (time).http_date_len]int{}
+	assert matrix.len == 30
+	assert matrix[0].len == 58
+	line := Line(new_line())
+	assert line[29] == 29
+	assert line_len(new_line()) == 30
+}

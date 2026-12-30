@@ -16714,9 +16714,41 @@ fn (mut p Parser) fixed_array_size_text(size_node flat.NodeId, size_start int, s
 		} else {
 			size_end
 		}
-		return p.s.src[size_start..end].trim_space()
+		if p.prefs.is_fmt {
+			return p.s.src[size_start..end].trim_space()
+		}
+		mut size := ''
+		mut copied := size_start
+		for selector in p.fixed_array_size_selectors(size_node) {
+			pos := p.a.nodes[int(selector)].pos
+			name := p.fixed_array_const_name(p.a.node(selector)) or { continue }
+			if pos.offset < copied || pos.end > end || p.s.src[pos.offset..pos.end] == name {
+				continue
+			}
+			size += p.s.src[copied..pos.offset] + name
+			copied = pos.end
+		}
+		return (size + p.s.src[copied..end]).trim_space()
 	}
 	return node.value_text()
+}
+
+// fixed_array_size_selectors returns the names like `mod.name` in a size expression in source
+// order. The later passes read the size from its text, so a spelling such as `(mod).name + 1`,
+// whose parentheses are not in the tree, must have the text `mod.name + 1`.
+fn (p &Parser) fixed_array_size_selectors(id flat.NodeId) []flat.NodeId {
+	if int(id) < 0 {
+		return []
+	}
+	node := p.a.node(id)
+	if node.kind == .selector && p.fixed_array_const_name(node) != none {
+		return [id]
+	}
+	mut selectors := []flat.NodeId{}
+	for i in 0 .. node.children_count {
+		selectors << p.fixed_array_size_selectors(p.a.child(node, i))
+	}
+	return selectors
 }
 
 fn (p &Parser) fixed_array_const_name(node &flat.Node) ?string {
