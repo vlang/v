@@ -339,6 +339,14 @@ fn test_render_order_and_vsql_limits() {
 	assert sql.ends_with('OFFSET ?1 ROWS'), sql
 	assert params.len == 1
 
+	sql, params = render_sql_query(.sqlite, '"', false, '?', 1, offset_only)
+	assert sql.ends_with('LIMIT -1 OFFSET ?'), sql
+	assert params.len == 1
+
+	sql, params = render_sql_query(.mysql, '`', false, '?', 1, offset_only)
+	assert sql.ends_with('LIMIT 18446744073709551615 OFFSET ?'), sql
+	assert params.len == 1
+
 	mut limit_only := new_sql_query('t')
 	limit_only.items = [SqlSelectItem{ field: 'id' }]
 	limit_only.limit = 4

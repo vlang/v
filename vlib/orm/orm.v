@@ -1346,6 +1346,13 @@ pub fn orm_select_gen_with_dialect(sql_dialect SQLDialect, cfg SelectConfig, q s
 			str += ' LIMIT ${limit_qm}'
 		}
 		if cfg.has_offset {
+			if !cfg.has_limit {
+				if sql_dialect == .sqlite {
+					str += ' LIMIT -1'
+				} else if sql_dialect == .mysql {
+					str += ' LIMIT 18446744073709551615'
+				}
+			}
 			str += ' OFFSET ${offset_qm}'
 		}
 	}

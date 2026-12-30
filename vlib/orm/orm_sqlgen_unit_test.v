@@ -248,6 +248,10 @@ fn test_orm_select_gen_vsql_and_mssql_limit_spellings() {
 	}
 	assert orm_select_gen_with_dialect(.mssql, offset_only, '"', false, '?', 1,
 		QueryData{}) == 'SELECT "id" FROM "users" ORDER BY (SELECT NULL) OFFSET ? ROWS;'
+	assert orm_select_gen_with_dialect(.sqlite, offset_only, '"', false, '?', 1,
+		QueryData{}) == 'SELECT "id" FROM "users" LIMIT -1 OFFSET ?;'
+	assert orm_select_gen_with_dialect(.mysql, offset_only, '"', false, '?', 1,
+		QueryData{}) == 'SELECT "id" FROM "users" LIMIT 18446744073709551615 OFFSET ?;'
 
 	mut distinct_limit := SelectConfig{
 		table:        sqlgen_test_table()

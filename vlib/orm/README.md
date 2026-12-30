@@ -6,6 +6,11 @@ regardless of the DB driver you decide to use.
 Driver authors using the shared SQL generators can target SQLite, PostgreSQL, MySQL, SQL Server
 (T-SQL), H2 and [vsql](https://github.com/elliotchance/vsql) connections with the built-in ORM
 dialect helpers.
+
+For an offset without a limit, use `orm.orm_select_gen_with_dialect` with `.sqlite` or `.mysql`.
+It inserts `LIMIT -1` for SQLite or `LIMIT 18446744073709551615` for MySQL before `OFFSET`.
+The inserted limit needs no bind parameter.
+
 For `.vsql`, use `orm.orm_select_gen_with_dialect`, which spells a limit and an offset as
 `OFFSET n ROWS FETCH FIRST n ROWS ONLY`, and number the placeholders (`num: true`).
 `orm.orm_table_gen` then leaves out `IF NOT EXISTS` and indexes, which vsql does not have,
