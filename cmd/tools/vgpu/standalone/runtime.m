@@ -56,7 +56,9 @@ static NSArray *source_files(NSString *path) {
     for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
         if (![name hasSuffix:@".v"] || [name containsString:@"_test."] ||
             [name hasSuffix:@".js.v"] || [name hasSuffix:@".ts.v"] ||
-            [name hasSuffix:@".wasm.v"]) continue;
+            [name hasSuffix:@".wasm.v"] || [name hasSuffix:@".native.v"] ||
+            [name hasSuffix:@".arm64.v"] || [name hasSuffix:@".amd64.v"] ||
+            [name hasSuffix:@".rv64.v"]) continue;
         if (![name containsString:@"_notd_"]) {
             if ([name containsString:@"_d_"]) continue;
             BOOL skip = NO;

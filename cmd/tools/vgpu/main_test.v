@@ -2,6 +2,15 @@ module main
 
 import os
 
+fn test_gpu_uses_portable_bits_sources() ! {
+	batch := load_sources(os.join_path(@VMODROOT, 'vlib', 'math', 'bits'))!
+	names := batch.paths.map(os.file_name(it))
+	assert 'bits.v' in names
+	assert 'bits.c.v' in names
+	assert 'bits.arm64.v' !in names
+	assert 'bits.amd64.v' !in names
+}
+
 fn test_batch_file_boundaries() ! {
 	dir := os.join_path(os.temp_dir(), 'vgpu_batch_${os.getpid()}')
 	os.mkdir(dir)!
@@ -310,7 +319,8 @@ fn test_metal_self_rebuilds_from_source() ! {
 		os.write_file('platform/target_darwin.c.v', 'module main\nfn target() int { return 1 }')!
 		os.write_file('platform/fallback_default.v', 'module main\nfn fallback() int { return 2 }')!
 		for file in ['target_default.v', 'target_linux.c.v', 'target_freebsd.v', 'target_amd64.v',
-			'optional_d_linux.v', 'fallback_windows.c.v'] {
+			'optional_d_linux.v', 'fallback_windows.c.v', 'target.arm64.v', 'target.amd64.v',
+			'target.rv64.v', 'target.native.v', 'target.wasm.v'] {
 			os.write_file('platform/${file}', 'must be excluded')!
 		}
 		selected := os.exec([second, '-o', 'platform.o', 'platform'])

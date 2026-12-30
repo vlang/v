@@ -33,10 +33,18 @@ fn load_sources(path string) !Batch {
 	return batch
 }
 
+// GPU programs use the portable definitions. Architecture-specific assembly
+// files can redeclare those functions, for example math.bits.mul_64.
+fn gpu_source_file(path string) bool {
+	return !path.ends_with('.arm64.v') && !path.ends_with('.amd64.v')
+		&& !path.ends_with('.rv64.v') && !path.ends_with('.native.v')
+		&& !path.ends_with('.wasm.v')
+}
+
 fn (mut batch Batch) append_sources(path string, module_id u32) ! {
 	mut paths := [path]
 	if os.is_dir(path) {
-		paths = pref.get_v_files_from_dir(path, [], 'macos')
+		paths = pref.get_v_files_from_dir(path, [], 'macos').filter(gpu_source_file(it))
 	}
 	if paths.len == 0 {
 		return error('no V sources in ${path}')

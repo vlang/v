@@ -61,8 +61,10 @@ With no `-o`, both self commands write `v_gpu` in the repository root and leave 
 Use `/tmp/v_gpu self -o /tmp/driver.o` to inspect the GPU-generated driver without linking.
 The standalone reader groups ordinary V files before `.c.v` files. It selects macOS, Darwin
 and Unix sources over matching `_default` files and skips tests, `_d_` files, other operating
-systems, common incompatible architectures and JS, TS and WASM files. It assumes no optional
-build defines. Use explicit input files when other build selectors are needed.
+systems, common incompatible architectures and JS, TS and WASM files. Both directory readers
+use portable definitions and skip `.native.v`, `.arm64.v`, `.amd64.v` and `.rv64.v` files.
+The standalone reader assumes no optional build defines. Use explicit input files when other
+build selectors are needed.
 
 ## Supported subset
 
