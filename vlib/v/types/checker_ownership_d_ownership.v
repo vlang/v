@@ -403,7 +403,7 @@ mut:
 	// literal_sharing_args holds the string locals and parameters that are copied because a call
 	// stores them. The copy shares string literals: a generic callee can return a stored string
 	// and then free its slot, which is safe for a literal but not for a copy of it. The copy that
-	// `x := storage as T` makes shares them too.
+	// `x := storage as T` makes of an interface, or through a pointer, shares them too.
 	literal_sharing_args map[int]bool
 	// field_drop_assigns maps each assignment to a field that the ownership analysis saw to
 	// the type of the field, a struct with its own destructor. The bodies of generic functions
@@ -26655,9 +26655,11 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 		tc.record_error(.assignment_mismatch, 'cannot copy borrowed `${typ.name()}` value: `${bad_type}` requires ownership destruction but has no compatible `clone()` method; implement `IClone` or use a pointer', pos)
 		action = .reject_copy
 	}
-	if action == .clone_value && tc.ownership_autofree_cast_reads_storage(clean_id) {
+	if action == .clone_value && tc.ownership_autofree_cast_reads_storage(clean_id)
+		&& !tc.ownership_cast_copies_named_source(tc.a.child(tc.a.node(clean_id), 0)) {
 		// Freeing a string literal does nothing, so a reader that keeps a literal field of
-		// `x := storage as T` without a copy is safe only as long as `x` shares the literal.
+		// `x := pointer as T` without a copy is safe only as long as `x` shares the literal.
+		// A cast of an owned value always copied it.
 		st.literal_sharing_args[int(id)] = true
 		st.literal_sharing_args[int(clean_id)] = true
 	}
@@ -27481,21 +27483,10 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 	} else {
 		flat.empty_node
 	}
-	mut is_variant_cast := variant_source_id != flat.empty_node
-		&& tc.ownership_expr_ident_name(variant_source_id).len > 0
-		&& unwrap_pointer(tc.resolve_type(variant_source_id)) == tc.resolve_type(variant_source_id)
-	if variant_source_id != flat.empty_node && tc.ownership_autofree_cast_reads_storage(clean_id)
-		&& tc.ownership_borrowed_copy_missing_clone(clean_id, tc.ownership_projection_value_type(clean_id)) == none {
-		is_variant_cast = true
-	} else if is_variant_cast {
-		source_name := tc.ownership_expr_ident_name(variant_source_id)
-		if source_name.len > 0 && source_name !in tc.ownership.owned_vars
-			&& unalias_type(tc.resolve_type(variant_source_id)) is Interface {
-			// Casting an interface view to another interface only relabels the shared
-			// heap box: there is no owner to copy or move.
-			return false
-		}
-	}
+	is_variant_cast := variant_source_id != flat.empty_node
+		&& (tc.ownership_cast_copies_named_source(variant_source_id)
+			|| (tc.ownership_autofree_cast_reads_storage(clean_id)
+				&& tc.ownership_borrowed_copy_missing_clone(clean_id, tc.ownership_projection_value_type(clean_id)) == none))
 	// A global retains its string until the next assignment. A return or
 	// aggregate that takes ownership must receive its own buffer. A local
 	// shadowing a global still follows the usual move rules.
@@ -27544,6 +27535,16 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		|| tc.ownership_autofree_temporary_projection_copy(clean_id, typ)
 		|| tc.ownership_projection_reads_through_pointer(clean_id)
 		|| tc.ownership_autofree_owned_array_element_read(clean_id, typ)
+}
+
+// ownership_cast_copies_named_source reports whether a cast of the variable, field or element
+// that `source_id` names copies its payload. Casting an interface that the function doesn't own
+// only relabels the shared heap box: there is no owner to copy or move.
+fn (tc &TypeChecker) ownership_cast_copies_named_source(source_id flat.NodeId) bool {
+	name := tc.ownership_expr_ident_name(source_id)
+	typ := tc.resolve_type(source_id)
+	return name.len > 0 && unwrap_pointer(typ) == typ
+		&& (name in tc.ownership.owned_vars || unalias_type(typ) !is Interface)
 }
 
 // ownership_autofree_cast_reads_storage reports whether the value of the cast `source as T` at

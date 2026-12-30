@@ -10465,7 +10465,10 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 		&& t.tc.ownership_default_clone_missing_method(t.tc.parse_type(clean_id)) != none) {
 		return source
 	}
-	if clean_id in t.default_clone_expansion_stack {
+	// A cast clones at each of its uses, so it calls a helper for a struct that is nested deeper
+	// than the fields of its own type. Inlining those would repeat them for every path to them.
+	if clean_id in t.default_clone_expansion_stack
+		|| (t.clone_shares_literals && t.default_clone_expansion_stack.len > 1) {
 		return t.request_default_clone_helper(source, clean_id)
 	}
 	t.default_clone_expansion_stack << clean_id
@@ -10477,10 +10480,6 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 		// site: a recursive sum type such as `toml.Any` would otherwise expand a large switch
 		// (one arm per variant, recursively) at each site and overflow the AST. The helper body
 		// is synthesized exactly once (see build_default_clone_helper_fn).
-		// The helper copies string literals, so a clone that shares them can't use it.
-		if t.clone_shares_literals {
-			return t.make_compiler_default_sum_clone_value(source, clean_id)
-		}
 		return t.request_default_clone_helper(source, clean_id)
 	}
 	info := t.lookup_struct_info(clean_id) or { return source }
@@ -10578,14 +10577,43 @@ fn (mut t Transformer) make_compiler_default_sum_clone_value(source NodeId, sum_
 	return t.make_ident_typed(out_name, sum_type_id)
 }
 
+// default_clone_shares_literals_bit marks the key of a clone helper that shares string literals.
+const default_clone_shares_literals_bit = u64(1) << 32
+
+// default_clone_key identifies the clone helper of the type `typ_id`. A clone that shares string
+// literals (see make_borrowed_read_clone) has a helper of its own.
+fn default_clone_key(typ_id u32, shares_literals bool) u64 {
+	return if shares_literals {
+		u64(typ_id) | default_clone_shares_literals_bit
+	} else {
+		u64(typ_id)
+	}
+}
+
+fn default_clone_key_shares_literals(key u64) bool {
+	return key & default_clone_shares_literals_bit != 0
+}
+
+fn default_clone_key_helper_name(key u64) string {
+	name := default_clone_helper_name(u32(key))
+	return if default_clone_key_shares_literals(key) { '${name}__shares_literals' } else { name }
+}
+
+fn compare_default_clone_keys(a &u64, b &u64) int {
+	by_type := source_type_name(u32(*a)).compare(source_type_name(u32(*b)))
+	if by_type != 0 { return by_type }
+	return int(default_clone_key_shares_literals(*a)) - int(default_clone_key_shares_literals(*b))
+}
+
 fn default_clone_helper_name(typ_id u32) string {
 	return '__v_default_clone_${c_name(flat.source_type_name(typ_id))}'
 }
 
 fn (mut t Transformer) request_default_clone_helper(source NodeId, typ_id u32) NodeId {
-	helper := default_clone_helper_name(typ_id)
-	if typ_id !in t.default_clone_types {
-		t.default_clone_types[typ_id] = DefaultCloneRequest{
+	key := default_clone_key(typ_id, t.clone_shares_literals)
+	helper := default_clone_key_helper_name(key)
+	if key !in t.default_clone_types {
+		t.default_clone_types[key] = DefaultCloneRequest{
 			module: t.cur_module
 			file:   t.cur_file
 		}
@@ -10630,20 +10658,20 @@ fn (mut t Transformer) synthesize_default_clone_helpers() []string {
 	log_start := t.used_fns_log.len
 	t.used_fns_log_active = true
 	for {
-		mut pending := []u32{}
-		for name, _ in t.default_clone_types {
-			if name in t.default_clone_synthesized { continue }
-			if default_clone_helper_name(name) in t.fn_ret_types.ids {
-				t.default_clone_synthesized[name] = true
+		mut pending := []u64{}
+		for key, _ in t.default_clone_types {
+			if key in t.default_clone_synthesized { continue }
+			if default_clone_key_helper_name(key) in t.fn_ret_types.ids {
+				t.default_clone_synthesized[key] = true
 				continue
 			}
-			pending << name
+			pending << key
 		}
 		if pending.len == 0 { break }
-		pending.sort_with_compare(compare_helper_source_types)
-		for name in pending {
-			t.default_clone_synthesized[name] = true
-			req := t.default_clone_types[name] or { DefaultCloneRequest{} }
+		pending.sort_with_compare(compare_default_clone_keys)
+		for key in pending {
+			t.default_clone_synthesized[key] = true
+			req := t.default_clone_types[key] or { DefaultCloneRequest{} }
 			t.cur_module = req.module
 			t.cur_file = req.file
 			if !isnil(t.tc) {
@@ -10653,7 +10681,7 @@ fn (mut t Transformer) synthesize_default_clone_helpers() []string {
 			// A helper is a function of its own: number its temporaries from zero,
 			// not from whatever the transform lowered before it.
 			t.temp_counter = 0
-			t.build_default_clone_helper_fn(name)
+			t.build_default_clone_helper_fn(key)
 		}
 	}
 	new_names := t.finish_helper_log(log_start, was_log_active)
@@ -10667,8 +10695,11 @@ fn (mut t Transformer) synthesize_default_clone_helpers() []string {
 	return new_names
 }
 
-fn (mut t Transformer) build_default_clone_helper_fn(typ_id u32) {
-	helper := default_clone_helper_name(typ_id)
+fn (mut t Transformer) build_default_clone_helper_fn(key u64) {
+	typ_id := u32(key)
+	helper := default_clone_key_helper_name(key)
+	saved_shares_literals := t.clone_shares_literals
+	t.clone_shares_literals = default_clone_key_shares_literals(key)
 	saved_pending := t.pending_stmts
 	saved_vars := t.var_types.clone()
 	saved_fn_name := t.cur_fn_name
@@ -10700,6 +10731,7 @@ fn (mut t Transformer) build_default_clone_helper_fn(typ_id u32) {
 	t.pending_stmts = saved_pending
 	t.restore_var_types(saved_vars)
 	t.default_clone_expansion_stack = saved_expansion_stack
+	t.clone_shares_literals = saved_shares_literals
 	t.cur_fn_name = saved_fn_name
 	t.set_cur_fn_ret_type(saved_ret_type)
 	helper_module := if t.cur_module.len > 0 { t.cur_module } else { 'main' }

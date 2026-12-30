@@ -192,6 +192,42 @@ fn check_plain_literal() {
 	assert (node as Plain).name == 'literal'
 }
 
+struct Tree {
+	name string
+	kids []Tree
+}
+
+fn (t &Tree) pos() int {
+	return t.kids.len
+}
+
+// The copy of a nested value of a recursive type shares its literals too.
+fn return_nested_tree(node Node) !int {
+	tree := node as Tree
+	return fail_generic(tree.kids[0].kids[0])
+}
+
+fn check_tree() {
+	node := Node(Tree{'root', [Tree{'kid', [Tree{'literal', []}]}]})
+	return_nested_tree(node) or {
+		reuse(7)
+		assert err.msg() == 'literal'
+	}
+	assert (node as Tree).kids[0].kids[0].name == 'literal'
+}
+
+type Value = Name | int
+
+// A cast of a sum type variable copies a literal too, which can be a view of a buffer.
+fn check_literal_view(n int) {
+	buffer := 'v'.repeat(n).bytes()
+	value := Value(Name{unsafe { (&u8(buffer.data)).vstring_literal_with_len(n) }})
+	name := value as Name
+	unsafe { buffer.free() }
+	reuse(n)
+	assert name.text == 'v'.repeat(n)
+}
+
 // The copy shares only literals, so it keeps its strings when the source is replaced.
 fn check_replaced_source(n int) {
 	mut nodes := [Node(new_ident(n))]
@@ -280,6 +316,8 @@ fn main() {
 	expected := 'n'.repeat(n)
 	for _ in 0 .. 3 {
 		check_plain_literal()
+		check_tree()
+		check_literal_view(n)
 		check_replaced_source(n)
 		check(Node(Ident{'literal', Name{'literal'}, ['literal'], 'literal'}), 'literal')
 		check(Node(new_ident(n)), expected)
@@ -472,4 +510,67 @@ fn test_autofree_interface_cast_retained() {
 
 fn test_autofree_interface_cast_view() {
 	run_autofree('view', autofree_interface_cast_view_source)
+}
+
+struct RecursiveSumsCast {
+	param string // the type of the parameter that has the value
+	cast  string
+	arg   string
+}
+
+// recursive_sums_source declares sum types that contain each other, and casts one value of them.
+fn recursive_sums_source(value RecursiveSumsCast, has_cast bool) string {
+	mut code := 'interface Named { name() string }\n'
+	for i in 0 .. 6 {
+		code += 'type Sum${i} = Node${i}a | Node${i}b | Node${i}c | string\n'
+		for j, variant in ['a', 'b', 'c'] {
+			code += 'struct Node${i}${variant} { text string'
+			for k in 0 .. 4 {
+				code += ' list${k} []Sum${(i + j + k) % 6}'
+			}
+			code += ' }\n'
+		}
+	}
+	cast := if has_cast { 'node := ${value.cast} return node.text' } else { "return ''" }
+	return code + 'fn (n &Node0a) name() string { return n.text }
+fn text(source ${value.param}) string { ${cast} }
+fn main() {
+	node := Node0a{ text: "a" list0: [Sum0("b")] }
+	sum := Sum0(node)
+	names := [Named(Node0a{ text: "a" })]
+	println(sum.type_name().len + names.len + text(${value.arg}).len)
+}
+'
+}
+
+fn test_autofree_cast_of_recursive_sums_has_small_c_code() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_cast_recursive_sums_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	c_file := os.join_path(root, 'main.c')
+	for value in [
+		RecursiveSumsCast{'Sum0', 'source as Node0a', 'sum'},
+		RecursiveSumsCast{'&Sum0', 'source as Node0a', '&sum'},
+		RecursiveSumsCast{'&Named', 'source as Node0a', '&names[0]'},
+		RecursiveSumsCast{'[]Named', 'source[0] as Node0a', 'names'},
+	] {
+		mut lines := []int{}
+		for has_cast in [false, true] {
+			os.write_file(source, recursive_sums_source(value, has_cast)) or { panic(err) }
+			mut outputs := []string{}
+			for jobs in ['1', '4'] {
+				os.setenv('VJOBS', jobs, true)
+				out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
+					'-autofree', '-gc', 'none', '-o', c_file, source])
+				assert out.exit_code == 0, '${value}: ${out.output}'
+				outputs << os.read_file(c_file) or { panic(err) }
+			}
+			assert outputs[0] == outputs[1], '${value}: the C code depends on VJOBS'
+			lines << outputs[0].count('\n')
+		}
+		// Each type needs one clone function. When every use wrote out the copy of each type
+		// that it can reach, this was more than a million lines.
+		assert lines[1] - lines[0] < 5000, '${value}: ${lines}'
+	}
 }

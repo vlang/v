@@ -526,8 +526,8 @@ mut:
 	auto_str_synthesized          map[u32]bool
 	auto_str_helper_module        string
 	auto_str_synthesis_type       u32
-	default_clone_types           map[u32]DefaultCloneRequest
-	default_clone_synthesized     map[u32]bool
+	default_clone_types           map[u64]DefaultCloneRequest // see default_clone_key
+	default_clone_synthesized     map[u64]bool
 	default_clone_expansion_stack []u32
 	interface_boxed_types         map[u64]bool
 	interface_boxed_skip_nodes    []bool
@@ -6806,7 +6806,7 @@ fn (mut t Transformer) clone_auto_str_types_owned() {
 }
 
 fn (mut t Transformer) clone_default_clone_types_owned() {
-	mut cloned := map[u32]DefaultCloneRequest{}
+	mut cloned := map[u64]DefaultCloneRequest{}
 	for name, req in t.default_clone_types {
 		cloned[name] = DefaultCloneRequest{
 			module: req.module.clone()
