@@ -1037,6 +1037,8 @@ fn main() {
 	assert implicit_run.output == 'ran once\n', implicit_run.output
 	assert !os.exists(run_binary + $if windows { '.exe' } $else { '' })
 	assert !os.exists(run_binary + '.c')
+	// Only implicit_script.vsh needs to populate and reuse the cache below.
+	uncached_args := ['-silent', '-no-parallel', '-nocache']
 	$if !windows {
 		interrupted_program := os.join_path(root, 'interrupted_run.v')
 		interrupted_binary := interrupted_program.all_before_last('.v')
@@ -1049,7 +1051,7 @@ fn main() {
 		mut interrupted_run := os.new_process(v_bin)
 		interrupted_run.use_pgroup = true
 		interrupted_run.set_redirect_stdio_merged()
-		interrupted_run.set_args(['-silent', '-no-parallel', 'run', interrupted_program])
+		interrupted_run.set_args([...uncached_args, 'run', interrupted_program])
 		// A test runner started as a background job of a non-interactive shell
 		// ignores SIGINT, and the driver keeps an inherited ignore for the program
 		// it runs, as nohup expects, so the interrupt below would never reach it.
@@ -1157,13 +1159,10 @@ println(os.args[1..].join('|'))
 os.write_file('${run_marker}', 'ran')!
 ")!
 
-	debug_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-d', 'debug', 'run',
+	debug_job := spawn cmdexec.run(v_bin, [...uncached_args, '-d', 'debug', 'run',
 		debug_define_program])
-	// Only the implicit script below needs to populate and reuse the cache.
-	explicit_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-nocache', 'run',
-		explicit_run_source])
-	skip_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-nocache', '-skip-running',
-		compile_only_source])
+	explicit_job := spawn cmdexec.run(v_bin, [...uncached_args, 'run', explicit_run_source])
+	skip_job := spawn cmdexec.run(v_bin, [...uncached_args, '-skip-running', compile_only_source])
 	run := cmdexec.run(v_bin, ['-silent', '-no-parallel', source, 'one', '--two'])
 	debug_define_run := debug_job.wait()
 	explicit_run := explicit_job.wait()
@@ -1211,8 +1210,7 @@ pub fn message() string {
 	return 'rebuilt module'
 }
 ")!
-	build_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-nocache', 'build',
-		compile_only_source])
+	build_job := spawn cmdexec.run(v_bin, [...uncached_args, 'build', compile_only_source])
 	rebuilt_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', source, 'new'])
 	build_script := build_job.wait()
 	assert rebuilt_run.exit_code == 0, rebuilt_run.output
