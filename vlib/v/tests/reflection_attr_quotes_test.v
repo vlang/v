@@ -21,7 +21,7 @@ fn test_main() {
 }
 
 struct QuotedField {
-	value int @['key: value'; 'tag'; description: 'a: b']
+	value int @['key: value'; 'tag'; description: 'a: b'; 'a\x00:b']
 }
 
 fn test_quoted_field_attributes_match_comptime() {
@@ -32,6 +32,7 @@ fn test_quoted_field_attributes_match_comptime() {
 	assert attrs[0].kind == .string
 	assert attrs[2].name == 'description'
 	assert attrs[2].arg == 'a: b'
+	assert attrs[3].name == 'a\x00:b'
 	$for field in QuotedField.fields {
 		assert attrs == field.attributes
 	}

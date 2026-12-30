@@ -248,7 +248,7 @@ fn reflection_attributes_with_kinds(raw_attrs []string, kinds_id u32) string {
 		} else {
 			reflection_attribute_info(raw)
 		}
-		items << '(VAttribute){.name = _S("${reflection_c_string(attr.name)}"), .has_arg = ${attr.has_arg}, .arg = _S("${reflection_c_string(attr.arg)}"), .kind = ${attr.kind}}'
+		items << '(VAttribute){.name = _S("${c_byte_string_escape(attr.name)}"), .has_arg = ${attr.has_arg}, .arg = _S("${c_byte_string_escape(attr.arg)}"), .kind = ${attr.kind}}'
 	}
 	return 'new_array_from_c_array(${items.len}, ${items.len}, sizeof(VAttribute), (VAttribute[]){${items.join(', ')}})'
 }
