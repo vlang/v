@@ -2180,15 +2180,8 @@ fn (mut g Gen) store_tc_struct(key string, qid u32) {
 	g.struct_order << key
 }
 
-// resolve_struct maps a struct type spelling to its registry fields.
-fn (g &Gen) resolve_struct(tname string, cur_mod string) ?[]DocField {
-	key := g.resolve_struct_key(tname, cur_mod) or { return none }
-	return g.structs[key]
-}
-
-// zero_value_of renders the V zero value of a type spelling for struct
-// literals. Unknown and deeply nested types fall back to `null`.
-fn (mut g Gen) zero_value_of(vtyp string, depth int) string {
+// Track enclosing structs so only recursive defaults stop at null.
+fn (mut g Gen) zero_value_of(vtyp string, parents []string) string {
 	clean := vtyp.trim_space().trim_string_left('&').trim_string_left('?').trim_string_left('!')
 	if clean == '' {
 		return 'null'
@@ -2215,31 +2208,27 @@ fn (mut g Gen) zero_value_of(vtyp string, depth int) string {
 	if clean.starts_with('map[') {
 		return '{}'
 	}
-	if depth > 1 {
-		return 'null'
-	}
-	if _ := g.resolve_struct(clean, g.cur_module) {
-		return g.struct_default(clean, depth + 1)
+	if key := g.resolve_struct_key(clean, parents.last().all_before('::')) {
+		if key in parents {
+			return 'null'
+		}
+		mut path := parents.clone()
+		path << key
+		mut parts := []string{}
+		for f in g.structs[key] {
+			parts << '${f.name}: ${g.field_default(f, path)}'
+		}
+		return '{${parts.join(', ')}}'
 	}
 	g.warn('unsupported zero value for type `${vtyp}`')
 	return 'null'
 }
 
-fn (mut g Gen) field_default(field DocField, depth int) string {
+fn (mut g Gen) field_default(field DocField, parents []string) string {
 	if field.default_value != '' {
 		return field.default_value
 	}
-	return g.zero_value_of(field.typ, depth)
-}
-
-// struct_default renders a default literal for a known struct.
-fn (mut g Gen) struct_default(tname string, depth int) string {
-	fields := g.resolve_struct(tname, g.cur_module) or { return 'null' }
-	mut parts := []string{}
-	for f in fields {
-		parts << '${f.name}: ${g.field_default(f, depth)}'
-	}
-	return '{${parts.join(', ')}}'
+	return g.zero_value_of(field.typ, parents)
 }
 
 // Resolve a qualified struct spelling in the file where it was written.
@@ -2257,7 +2246,7 @@ fn (g &Gen) imported_type(file int, typ string) string {
 // fields using the struct registry.
 fn (mut g Gen) gen_struct_init(node flat.Node) string {
 	tname := g.imported_type(node.pos.id, node.value_text())
-	fields := g.resolve_struct(tname, g.cur_module) or {
+	key := g.resolve_struct_key(tname, g.cur_module) or {
 		g.warn('unsupported struct init: ${tname}')
 		return '{}'
 	}
@@ -2274,11 +2263,12 @@ fn (mut g Gen) gen_struct_init(node flat.Node) string {
 		provided[js_name(child.value)] = g.gen_expr(g.a.child(child, child.children_count - 1))
 	}
 	mut parts := []string{}
-	for f in fields {
+	path := [key]
+	for f in g.structs[key] {
 		if v := provided[f.name] {
 			parts << '${f.name}: ${v}'
 		} else {
-			parts << '${f.name}: ${g.field_default(f, 0)}'
+			parts << '${f.name}: ${g.field_default(f, path)}'
 		}
 	}
 	return '{${parts.join(', ')}}'

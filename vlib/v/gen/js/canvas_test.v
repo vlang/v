@@ -16,6 +16,15 @@ pub struct Paint {
 pub mut:
 	color gg.Color
 }
+pub struct Layer {
+pub mut:
+	paint Paint
+}
+pub struct Theme {
+pub mut:
+	layer Layer
+}
+pub const theme = Theme{}
 pub const paint = Paint{color: gg.red}
 ')!
 	// Only the palette file imports gg by that name.
@@ -30,6 +39,11 @@ fn alpha(gg Pixel) int {
 import palette
 fn main() {
 	assert alpha(Pixel{a: 12}) == 12
+	mut theme := palette.theme
+	assert theme.layer.paint.color.r == 0
+	assert theme.layer.paint.color.a == 255
+	theme.layer.paint.color.a = 64
+	assert palette.theme.layer.paint.color.a == 255
 	mut shade := palette.paint
 	shade.color.a = 64
 	assert shade.color.a == 64
