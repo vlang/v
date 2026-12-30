@@ -202,6 +202,10 @@ pub fn (r &Registry) search(query string) []RegistryEntry {
 	for _, entry in r.modules {
 		if entry.name.contains(query) {
 			results << entry
+			continue
+		}
+		if entry.versions.any(it.description.contains(query)) {
+			results << entry
 		}
 	}
 	return results
