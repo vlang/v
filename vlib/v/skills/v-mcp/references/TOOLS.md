@@ -127,7 +127,17 @@ The documentation of a standard library module or one of its symbols.
 {"symbol": "strings.Builder"}
 ```
 
-A bare module lists its documented symbols. A dotted name returns one member with
+Use `net.http` to list the documented symbols of this import.
+
+```v
+import net.http
+
+fn fetch(url string) !http.Response {
+	return http.get(url)
+}
+```
+
+A member query such as `net.http.get` returns one member with
 its signature, source file and line. An undocumented member reports `found: false`
 with a hint rather than an empty object.
 

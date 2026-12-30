@@ -213,9 +213,9 @@ fn stdlib_doc_json(ws &Workspace, symbol string, limit int, offset int) string {
 	trimmed := symbol.trim_space()
 	mut name := trimmed
 	mut member := ''
-	// `strings.Builder` splits at the last dot, so a nested type name survives.
+	// Prefer a complete module name such as `net.http` over a member of `net`.
 	dot := name.last_index('.') or { -1 }
-	if dot > 0 {
+	if dot > 0 && module_path(ws, name) == none {
 		member = name[dot + 1..]
 		name = name[..dot]
 	}
