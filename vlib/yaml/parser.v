@@ -1291,6 +1291,7 @@ fn strip_comments(line string) string {
 	mut escape := false
 	mut bracket_depth := 0
 	mut brace_depth := 0
+	mut at_scalar_start := true
 	mut i := 0
 	for i < line.len {
 		ch := line[i]
@@ -1303,6 +1304,7 @@ fn strip_comments(line string) string {
 				in_double = false
 			}
 			i++
+			at_scalar_start = false
 			continue
 		}
 		if in_single {
@@ -1314,40 +1316,79 @@ fn strip_comments(line string) string {
 				in_single = false
 			}
 			i++
+			at_scalar_start = false
 			continue
 		}
-		match ch {
-			`"` {
-				in_double = true
-			}
-			`'` {
-				in_single = true
-			}
-			`[` {
-				bracket_depth++
-			}
-			`]` {
-				if bracket_depth > 0 {
-					bracket_depth--
+		if at_scalar_start {
+			match ch {
+				`"` {
+					in_double = true
 				}
-			}
-			`{` {
-				brace_depth++
-			}
-			`}` {
-				if brace_depth > 0 {
-					brace_depth--
+				`'` {
+					in_single = true
 				}
-			}
-			`#` {
-				// a comment starts at a `#` that begins the line or follows white space;
-				// elsewhere (`a#b`, `file.arxml#Cluster`) it is part of the scalar
-				if bracket_depth == 0 && brace_depth == 0
-					&& (i == 0 || line[i - 1] == ` ` || line[i - 1] == `\t`) {
+				`[` {
+					bracket_depth++
+				}
+				`{` {
+					brace_depth++
+				}
+				`]` {
+					if bracket_depth > 0 {
+						bracket_depth--
+					}
+					at_scalar_start = false
+				}
+				`}` {
+					if brace_depth > 0 {
+						brace_depth--
+					}
+					at_scalar_start = false
+				}
+				`#` {
 					return line[..i].trim_right(' \t')
 				}
+				` `, `\t` {}
+				`-` {
+					if i + 1 >= line.len || line[i + 1] !in [` `, `\t`] {
+						at_scalar_start = false
+					}
+				}
+				else {
+					at_scalar_start = false
+				}
 			}
-			else {}
+		} else {
+			match ch {
+				`]` {
+					if bracket_depth > 0 {
+						bracket_depth--
+					}
+				}
+				`}` {
+					if brace_depth > 0 {
+						brace_depth--
+					}
+				}
+				`,` {
+					if bracket_depth > 0 || brace_depth > 0 {
+						at_scalar_start = true
+					}
+				}
+				`:`, ` `, `\t` {
+					if ch == `:` && (i + 1 >= line.len || line[i + 1] in [` `, `\t`]) {
+						at_scalar_start = true
+					}
+				}
+				`#` {
+					// A comment starts at a `#` that begins a scalar or follows white space.
+					// Quote and flow indicators inside a plain scalar are ordinary characters.
+					if i == 0 || line[i - 1] == ` ` || line[i - 1] == `\t` {
+						return line[..i].trim_right(' \t')
+					}
+				}
+				else {}
+			}
 		}
 
 		i++
@@ -1470,3 +1511,4 @@ fn strip_underscores(value string) string {
 	}
 	return out.bytestr()
 }
+
