@@ -8782,6 +8782,10 @@ fn (tc &TypeChecker) ownership_returns_copied_param(fn_name string, id flat.Node
 	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
 	decl_id := flat.NodeId(decl.idx)
 	fn_node := tc.a.node(decl_id)
+	// Receiver copies require an exact return type (ownership_autofree_copies_returned_receiver).
+	if param_idx == 0 && fn_node.value.contains('.') && !fn_node.is_static_type_method() {
+		return false
+	}
 	param := tc.visible_mutation_fn_param(decl, param_idx) or { return false }
 	typ := tc.parse_type(param.typ)
 	declared := unalias_type(tc.parse_type(fn_node.typ))
@@ -8827,13 +8831,17 @@ fn (tc &TypeChecker) ownership_return_may_pass_argument(decl VisibleMutationFnDe
 	}
 	if node.kind == .ident {
 		key := '${decl.idx}:${node.value}'
-		if key in visiting || tc.ownership_declared_param_type(decl, node.value) != none { return false }
+		if key in visiting || tc.ownership_declared_param_type(decl, node.value) != none {
+			return false
+		}
 		next := [...visiting, key]
 		return tc.ownership_local_values(flat.NodeId(decl.idx), node.value).any(tc.ownership_return_may_pass_argument(decl,
 			it, next))
 	}
 	for i in 0 .. node.children_count {
-		if tc.ownership_return_may_pass_argument(decl, tc.a.child(node, i), visiting) { return true }
+		if tc.ownership_return_may_pass_argument(decl, tc.a.child(node, i), visiting) {
+			return true
+		}
 	}
 	return false
 }

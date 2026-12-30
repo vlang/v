@@ -131,7 +131,8 @@ fn test_autofree_prescan_parameter_copy_preserves_wrapped_field_aliases() {
 
 fn test_autofree_prescan_direct_receiver_copy_requires_independent_exact_return_type() {
 	$if ownership ? {
-		for index, target in ['Cell', '?Cell', 'CellAlias', 'Cell', 'Cell', 'Cell'] {
+		for index, target in ['Cell', '?Cell', 'CellAlias', 'Cell', 'Cell', 'Cell', '!Cell',
+			'?CellAlias', '!CellAlias'] {
 			mut a := flat.FlatAst.new()
 			param := a.add_node(flat.Node{
 				kind:  .param
@@ -168,7 +169,7 @@ fn test_autofree_prescan_direct_receiver_copy_requires_independent_exact_return_
 				name: 'text'
 				typ:  *tc.parse_type(flat.source_type_string)
 			}]
-			if index >= 3 {
+			if index >= 3 && target == 'Cell' {
 				// Default cloning skips pointer fields, including those inside a
 				// plain-data field with no destructor. Recursive value arrays can
 				// instead acquire independent storage at every level.
