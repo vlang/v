@@ -392,3 +392,17 @@ fn store_slot(mut a ArrayCode, layout u32) {
 	if width == 4 { op = 0xb9000020 }
 	put(mut a, op)
 }
+
+// Update the existing header so references follow reassignment of a map.
+// x0 holds the new map, x1 the address already visible to borrowers.
+fn replace_map(mut a ArrayCode) {
+	put(mut a, 0xa9400c02) // ldp x2, x3, [x0]
+	put(mut a, 0xa9000c22) // stp x2, x3, [x1]
+}
+
+fn pointer_is_nil(mut a ArrayCode) {
+	put(mut a, pop)
+	put(mut a, 0xf100001f) // cmp x0, #0
+	put(mut a, 0x1a9f17e0) // cset w0, eq
+	put(mut a, push)
+}

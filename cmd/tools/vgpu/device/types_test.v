@@ -78,3 +78,13 @@ fn test_inner_map_keeps_element_and_key_types_separate() {
 		assert inner_map_offset(flags | 0xffff) == flags | 0xffff
 	}
 }
+
+fn test_map_reference_preserves_map_type() {
+	assert !map_reference(alias_pointer_limit - 1)
+	assert !map_reference(map_ref_limit)
+	for value in [u32(2) * map_key_unit + 1, 6 * map_key_unit + 65535] {
+		assert map_reference(map_ref_base + value)
+		assert map_read_type(map_ref_base + value) == value
+		assert map_read_type(value) == value
+	}
+}

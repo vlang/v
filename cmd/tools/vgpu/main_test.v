@@ -3651,6 +3651,98 @@ fn main() {
 	}
 }
 
+fn test_metal_map_reference_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_map_refs_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'refs')
+		os.write_file(input, "module main
+struct Cache {
+mut:
+	items &map[u32]string = unsafe { nil }
+}
+fn count(values &map[u32]string) int {
+	if isnil(values) { return -1 }
+	return values.len
+}
+fn read(values &map[u32]string) string {
+	return (*values)[7]
+}
+fn main() {
+	mut cache := Cache{}
+	println(isnil(cache.items))
+	println(count(cache.items))
+	mut names := map[u32]string{}
+	cache.items = &names
+	names[7] = 'first'
+	println(count(cache.items))
+	println(read(cache.items))
+	for key, value in *cache.items {
+		println(key)
+		println(value)
+	}
+	names = map[u32]string{}
+	println(cache.items.len)
+	names[7] = 'again'
+	println((*cache.items)[7])
+	cache.items = unsafe { nil }
+	println(isnil(cache.items))
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\n-1\n1\nfirst\n7\nfirst\n0\nagain\ntrue'
+		os.write_file(input, "module main
+struct State {
+mut:
+	names &map[string]bool = unsafe { nil }
+}
+fn borrowed(values &map[string]bool) &map[string]bool {
+	return values
+}
+fn main() {
+	mut state := State{}
+	println(state.names == unsafe { nil })
+	mut active := map[string]bool{}
+	state.names = &active
+	active['go'] = true
+	println((*state.names)['go'])
+	println('go' in *state.names)
+	println(borrowed(state.names).len)
+	active.delete('go')
+	println(state.names.len)
+	another := &map[string]bool{}
+	state.names = another
+	println(state.names != unsafe { nil })
+}
+")!
+		build(input, program)!
+		second := os.exec([program])
+		assert second.exit_code == 0, second.output
+		assert second.output.trim_space() == 'true\ntrue\ntrue\n1\n0\ntrue'
+		for invalid in ['s.names = &map[int]bool{}', 's.names = &map[string]int{}',
+			's.names = map[string]bool{}', 'println(isnil(42))'] {
+			os.write_file(input, 'module main
+struct State {
+mut:
+	names &map[string]bool = unsafe { nil }
+}
+fn main() {
+	mut s := State{}
+	${invalid}
+}')!
+			build(input, program + '.o') or {
+				assert err.msg().contains('type mismatch'), err.msg()
+				continue
+			}
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_nested_maps_and_integral_keys() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_keys_${os.getpid()}')

@@ -173,6 +173,10 @@ build selectors are needed.
   membership and deletion by key. Values can be integers, booleans, strings, enums, structs
   or dynamic arrays of these types. Maps also store channels carrying integers, strings
   or booleans, such as `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
+  A field such as `used_fns &map[string]bool = unsafe { nil }` can borrow a local map
+  with `state.used_fns = &names`. Check `isnil(state.used_fns)` before reading `.len` or
+  looking up an entry with `(*state.used_fns)['main']`. Reassigning the original map
+  updates the borrowed view. Functions can also return a map reference.
   The value can also be a string-keyed map of these types,
   as in `map[u32]map[string]bool`. Inner maps with `int`, `u32` or `u64` keys can hold
   built-in integers, booleans, strings or dynamic arrays of those values.

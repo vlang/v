@@ -190,3 +190,17 @@ const alias_pointer_limit = alias_pointer_base + ((alias_last + 1) << 16)
 fn alias_pointer(t u32) bool {
 	return t >= alias_pointer_base && t < alias_pointer_limit
 }
+
+// Keep a complete map type in a separate pointer range. References share
+// the heap header, so dereferencing changes only the static type.
+const map_ref_base = alias_pointer_limit
+const map_ref_limit = map_ref_base + record_ref_base
+
+fn map_reference(t u32) bool {
+	return t >= map_ref_base && t < map_ref_limit
+}
+
+fn map_read_type(t u32) u32 {
+	if map_reference(t) { return t - map_ref_base }
+	return t
+}

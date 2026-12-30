@@ -226,7 +226,7 @@ enum ValueType {
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = fixed_base,
     FixedUnit = fixed_unit,
-    Opaque = 1 << 30, IntPointer, I32Pointer, I64Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, OpaquePointer, StringPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer = alias_pointer_limit
+    Opaque = 1 << 30, IntPointer, I32Pointer, I64Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, OpaquePointer, StringPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer = map_ref_limit
 };
 
 GPU bool interface_type(uint type) { return type >= InterfaceBase && type < ThreadBase; }
@@ -299,6 +299,7 @@ GPU uint optional_payload(uint type) {
 GPU bool callback_type(uint type) { return type >= CallbackBase && type < HandlerBase; }
 // Native handler results carry their signature but require an explicit cast before use.
 GPU bool handler_type(uint type) { return type >= HandlerBase && type < OptionalEnum; }
+static_assert(AliasBase <= map_ref_limit - map_ref_base, "map reference range");
 static_assert(alias_pointer_limit - alias_pointer_base == Record - AliasBase, "alias pointer range");
 GPU uint slot_value(uint type) {
     if (alias_pointer(type)) return AliasBase + (type-alias_pointer_base);
@@ -776,6 +777,13 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
 
 GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint start = i, j = i;
+    if (!external && b.tokens[i].kind == '&' && word(b, i+1, "map")) {
+        j++;
+        uint value = plain_type(b, j, false, file);
+        if (!map_type(value)) return Void;
+        i = j;
+        return map_ref_base + value;
+    }
     if (!external && b.tokens[j].kind == '[' && b.tokens[j+1].kind == ']') j += 2;
     if (!external && (word(b, j, "chan") || word(b, j, "thread"))) {
         bool channel = word(b, j, "chan");
@@ -896,9 +904,6 @@ GPU uint field_default(Input b, uint i, uint type) {
 // A generic's parameter name follows the opening bracket. Its template
 // keeps TypeParam in the signature until an explicit call supplies a type.
 GPU uint signature_type(Input b, LOCAL uint &i, Function f) {
-    // Map slots already hold a pointer to the node list. A read-only
-    // argument can use that pointer directly, including when forwarded.
-    if (!f.external && b.tokens[i].kind == '&' && word(b, i+1, "map")) i++;
     if (f.kind == SignalBinding && word(b, i, "SignalHandler"))
         return read_type(b, i, false, f.file);
     if (!f.external && word(b, i, "array")) {
