@@ -1224,7 +1224,7 @@ fn quoted_terminated(s string, quote u8) bool {
 					i += 2
 					continue
 				}
-				return i == s.len - 1
+				return s[i + 1..].trim_space().len == 0 || s[i + 1..].trim_space().starts_with("#")
 			}
 			i++
 		}
@@ -1244,7 +1244,7 @@ fn quoted_terminated(s string, quote u8) bool {
 			continue
 		}
 		if ch == `"` {
-			return i == s.len - 1
+			return s[i + 1..].trim_space().len == 0 || s[i + 1..].trim_space().starts_with("#")
 		}
 		i++
 	}
