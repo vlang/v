@@ -14,8 +14,9 @@ fn test_owned_concurrent_map_releases_container_storage() {
 		// Exclude runtime startup and shutdown from the allocation balance.
 		trace := result.output.all_after('begin maps').all_before('end maps')
 		lines := trace.split_into_lines()
+		// With -gc none, vcalloc_noscan also traces the underlying vcalloc call.
 		allocs := lines.filter(it.starts_with('_v_malloc')
-			|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc')).len
+			|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc ')).len
 		// Empty maps call free(nil) for unallocated metadata. Ignore null pointers.
 		frees := lines.filter(it.starts_with('free ptr: ')
 			&& it.all_after('free ptr: ').trim_left('0x') !in ['', '(nil)']).len
