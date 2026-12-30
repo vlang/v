@@ -49,7 +49,10 @@ pub mut:
 	name           string
 	// source is the backend-specific program source for the job (for example,
 	// a Metal shader). It is consumed by backends that execute source directly.
-	source                string
+	source string
+	// Target profile or architecture hint (for example 'sm_80' or 'spirv1.6');
+	// empty means backend default.
+	profile               string
 	buffers               []BufferSpec
 	passes                []PassDesc
 	required_capabilities []string
