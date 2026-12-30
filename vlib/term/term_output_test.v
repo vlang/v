@@ -267,7 +267,7 @@ fn test_strip_ansi_leaves_an_unterminated_osc_nothing_to_emit() {
 
 fn test_strip_ansi_consumes_charset_selection_and_keeps_unknown_escape_payload() {
 	assert strip_ansi('\x1b(Babc') == 'abc'
-	assert strip_ansi('\x1bXabc') == 'abc'
+	assert strip_ansi('\x1bZabc') == 'abc'
 }
 
 fn test_strip_ansi_leaves_plain_text_alone() {
@@ -524,4 +524,13 @@ fn test_strip_ansi_parameters_and_intermediate_bytes() {
 	assert strip_ansi('a\x1b[>4mb\x1b[1 qc') == 'abc'
 	assert strip_ansi('\x1b(B\x1b[mplain') == 'plain'
 	assert strip_ansi('π\x1b%Gλ') == 'πλ'
+}
+
+fn test_strip_ansi_removes_control_strings() {
+	for intro in ['P', 'X', '^', '_'] {
+		text := 'a\x1b${intro}Gi=1;AAAA\x07more\x1b\\b'
+		assert strip_ansi(text) == 'ab'
+		assert printable_len(text) == 2
+		assert strip_ansi('a\x1b${intro}unfinished') == 'a'
+	}
 }
