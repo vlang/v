@@ -576,6 +576,14 @@ fn test_orm_func_stmts() {
 	assert distinct_roles.map(it.role) == ['admin', 'employee', 'employer']
 	assert distinct_roles[0].id == 0
 	assert distinct_roles[0].name == ''
+	assert qb.select('role')!.distinct()!.count()! == 3
+	filtered_count := qb.select('role')!.distinct()!.where('role IN ?', ['admin', 'employer'])!.count()!
+	assert filtered_count == 2
+	if _ := qb.select('role')!.distinct()!.sum('age') {
+		assert false, 'sum with distinct() should return an error'
+	} else {
+		assert err.msg().contains('distinct()')
+	}
 
 	// update with single `set()`
 	qb.set('age = ?, title = ?', 71, 'boss')!.where('name = ?', 'John')!.update()!
