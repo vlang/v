@@ -19931,10 +19931,6 @@ fn (tc &TypeChecker) array_literal_child_fn_value_type(child_id flat.NodeId) ?Ty
 	if tc.fn_value_shadowed_by_value(child) {
 		return none
 	}
-	if child.kind == .cast_expr && unalias_type(tc.parse_type(child.source_value_id())) is OptionType {
-		// `?Fn(f)` is an option, not the function in it.
-		return none
-	}
 	key := tc.fn_value_key(child) or { return none }
 	return tc.fn_type_from_key(key)
 }

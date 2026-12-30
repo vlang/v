@@ -171,8 +171,8 @@ fn call_generic_optional[T](f ?T, x int) int {
 
 fn test_for_mut_optional_function() {
 	c := Caller{}
-	mut functions := [?IntFn(inc)]
-	assert typeof(functions).name == '[]?IntFn'
+	mut functions := []?IntFn{}
+	functions << ?IntFn(inc)
 	functions << none
 	mut results := []int{}
 	for mut f in functions {
@@ -186,4 +186,21 @@ fn test_for_mut_optional_function() {
 		assert call_optional(f, 3) == 4
 	}
 	assert call_optional(functions[0], 3) == 4
+}
+
+fn call_first_optional[T](list []T, x int) int {
+	f := list[0] or { return -1 }
+	return f(x)
+}
+
+// Array literals of optional functions.
+fn test_array_literal_of_optional_functions() {
+	fixed := [?IntFn(inc), ?IntFn(twice)]!
+	assert typeof(fixed).name == '[2]?IntFn'
+	f := fixed[1] or { inc }
+	assert f(5) == 10
+	other := [?fn (int) int(inc), ?fn (int) int(twice)]!
+	g := other[1] or { inc }
+	assert g(5) == 10
+	assert call_first_optional([?IntFn(inc)], 5) == 6
 }
