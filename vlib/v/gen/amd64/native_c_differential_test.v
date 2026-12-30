@@ -85,6 +85,11 @@ fn main() {
 		t.hits = 17
 	}) or { panic(err) }
 	println(target.hits)
+	step := 5
+	update(mut target, fn [step] (mut t Target) {
+		t.hits += step
+	}) or { panic(err) }
+	println(target.hits)
 	invoke(fail) or { println(err.msg()) }
 }
 ')
