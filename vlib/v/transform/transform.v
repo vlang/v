@@ -2130,6 +2130,7 @@ pub fn transform_selected_functions(mut a flat.FlatAst, tc &types.TypeChecker, s
 	t.skip_generics = true
 	t.materialize_inferred_anonymous_structs()
 	t.prepare()
+	t.qualify_struct_default_names()
 	t.collect_exclusive_closure_return_fns()
 	base_node_count := t.a.nodes.len
 	t.transformed_fns = []bool{len: t.a.nodes.len}
@@ -5486,6 +5487,7 @@ struct DeferredBaseWrite {
 // Returns whether function bodies were actually transformed in parallel.
 fn (mut t Transformer) transform_all_dispatch(want_parallel bool) bool {
 	mut dpsw := time.new_stopwatch()
+	t.qualify_struct_default_names()
 	t.collect_exclusive_closure_return_fns()
 	t.timing_profile('  [ttime]   dsp closure ret  ${f64(dpsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	dpsw.restart()
