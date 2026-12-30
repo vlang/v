@@ -1537,6 +1537,24 @@ fn (mut t Transformer) has_generic_index_operators() bool {
 	return t.generic_index_operators_known > 0
 }
 
+// has_index_operators tells whether the program declares a `[]` or `[]=` method.
+fn (mut t Transformer) has_index_operators() bool {
+	if t.index_operators_known == 0 {
+		t.index_operators_known = -1
+		// The suffix index has the bare name of every receiver method. It is not
+		// complete without the list of top level declarations.
+		if !t.tc.method_suffix_prescreen || t.tc.top_level_idx.len == 0 {
+			t.index_operators_known = 1
+		}
+		for method in ['[]', '[]=', '@[]', '@[]='] {
+			if t.tc.has_receiver_method_suffix(method) {
+				t.index_operators_known = 1
+			}
+		}
+	}
+	return t.index_operators_known > 0
+}
+
 // unignored_nodes lists in order the nodes below `end` that `old` flags and
 // `new` does not, testing eight flags at a time: they are bytes of 0 or 1.
 @[direct_array_access]
@@ -5735,10 +5753,85 @@ fn (mut t Transformer) collect_generated_fn_body_call_names(id NodeId, candidate
 		{
 			t.push_generated_used_name(fn_value_name, candidate_names, filter_candidates, mut names, mut seen)
 		}
+	} else if node.kind in [.index, .assign, .selector_assign, .index_assign] {
+		t.collect_generated_operator_names(node, candidate_names, filter_candidates, mut names, mut seen)
+		if node.kind != .index && node.op == .assign {
+			t.collect_generated_store_call_names(node, candidate_names, filter_candidates, mut names, mut seen)
+			return
+		}
 	}
 	for i in 0 .. node.children_count {
 		t.collect_generated_fn_body_call_names(t.child(node, i), candidate_names, filter_candidates, mut names, mut seen)
 	}
+}
+
+// collect_generated_store_call_names walks a plain assignment. `x[i] = v` calls `[]=` and not `[]`,
+// so of an element that is written only its parts are visited.
+fn (mut t Transformer) collect_generated_store_call_names(node &Node, candidate_names &map[string]bool, filter_candidates bool, mut names []string, mut seen map[string]bool) {
+	for i in 0 .. node.children_count {
+		child_id := t.child(node, i)
+		if i % 2 == 0 && t.valid_node_id(child_id) {
+			target := t.a.node(child_id)
+			if target.kind == .index {
+				for j in 0 .. target.children_count {
+					t.collect_generated_fn_body_call_names(t.child(target, j), candidate_names, filter_candidates, mut names, mut seen)
+				}
+				continue
+			}
+		}
+		t.collect_generated_fn_body_call_names(child_id, candidate_names, filter_candidates, mut names, mut seen)
+	}
+}
+
+// collect_generated_operator_names adds the overloaded operators that cgen calls for `node`: `[]`,
+// `[]=`, and the operator of a compound assignment to an element, a field or a reference. The
+// lowering keeps these nodes, so no call node names the operator.
+fn (mut t Transformer) collect_generated_operator_names(node &Node, candidate_names &map[string]bool, filter_candidates bool, mut names []string, mut seen map[string]bool) {
+	if isnil(t.tc) { return }
+	if node.kind == .index {
+		name := t.generated_index_operator_name(node, '[]')
+		t.push_generated_operator_name(name, candidate_names, filter_candidates, mut names, mut seen)
+		return
+	}
+	mut op_name := compound_assign_struct_operator_symbol(node.op) or { '' }
+	if op_name.len > 0 && filter_candidates {
+		if t.late_scan_gate_rejects(op_name, candidate_names) {
+			op_name = ''
+		}
+	}
+	for i := 0; i + 1 < node.children_count; i += 2 {
+		lhs_id := t.child(node, i)
+		if !t.valid_node_id(lhs_id) { continue }
+		lhs := t.a.node(lhs_id)
+		if lhs.kind == .index {
+			name := t.generated_index_operator_name(lhs, '[]=')
+			t.push_generated_operator_name(name, candidate_names, filter_candidates, mut names, mut seen)
+		}
+		if op_name.len == 0 { continue }
+		lhs_type := t.lvalue_type(lhs_id)
+		receiver := t.compound_assign_operator_type(lhs_id, lhs_type, op_name) or { continue }
+		name := t.struct_operator_fn_name(receiver, op_name) or { continue }
+		t.push_generated_operator_name(name, candidate_names, filter_candidates, mut names, mut seen)
+	}
+}
+
+// push_generated_operator_name leaves out the operators of a generic struct: the generic pass finds
+// them on its own (see record_index_operator_fn_name).
+fn (mut t Transformer) push_generated_operator_name(name string, candidate_names &map[string]bool, filter_candidates bool, mut names []string, mut seen map[string]bool) {
+	if name.len == 0 || name.all_before_last('.').contains('[') { return }
+	t.push_generated_used_name(name, candidate_names, filter_candidates, mut names, mut seen)
+}
+
+// generated_index_operator_name names the `[]` or `[]=` method that `index` calls, or is empty.
+fn (mut t Transformer) generated_index_operator_name(index &Node, method string) string {
+	if index.children_count == 0 || !t.has_index_operators() { return '' }
+	base_id := t.first_child(index)
+	if !t.valid_node_id(base_id) { return '' }
+	name := t.resolve_receiver_method_name(base_id, method)
+	if name.len > 0 { return name }
+	base_type := *t.tc.parse_type(t.node_type(base_id))
+	info := t.tc.index_operator_call_info(base_type, method) or { return '' }
+	return info.name
 }
 
 fn (mut t Transformer) seed_generated_decl_assign_binding(node Node) {

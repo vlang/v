@@ -799,6 +799,8 @@ mut:
 	// generic_arithmetic_operators_known caches has_generic_arithmetic_operators,
 	// with the same values.
 	generic_arithmetic_operators_known int
+	// index_operators_known caches has_index_operators, with the same values.
+	index_operators_known int
 	// box_type_text_cache is set while a box scan runs.
 	box_type_text_cache &BoxTypeTextCache = unsafe { nil }
 	// box_scan_parents is set while a box scan runs.
