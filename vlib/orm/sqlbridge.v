@@ -201,7 +201,8 @@ pub fn sql_query_from_select(cfg SelectConfig, where QueryData, data QueryData) 
 		q.where = sql_expr_from_data(where)
 	}
 	if cfg.has_order {
-		normalized := if cfg.preloads.len > 0
+		is_function := cfg.order.contains('(')
+		normalized := if !is_function && cfg.preloads.len > 0 && !cfg.order.contains('.')
 			&& !cfg.order.contains(table_qualified_field_separator) {
 			table_qualified_field(cfg.table.name, cfg.order)
 		} else {
@@ -210,7 +211,7 @@ pub fn sql_query_from_select(cfg SelectConfig, where QueryData, data QueryData) 
 		q.order_by << SqlOrderItem{
 			expr:   normalized
 			desc:   cfg.order_type == .desc
-			column: if normalized.contains('(') { '' } else { normalized }
+			column: if is_function { '' } else { normalized }
 		}
 	}
 	// LIMIT/OFFSET values live in data.data after the where params in the
