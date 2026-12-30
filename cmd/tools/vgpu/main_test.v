@@ -986,6 +986,42 @@ fn main() ! {
 	}
 }
 
+fn test_metal_nil_sum_reference_field() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_sum_ref_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'kinds'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'kinds', 'values.v'), 'module kinds
+pub type Value = int | string')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'query')
+		source := 'module main
+import kinds
+struct Query {
+mut:
+	canonical &kinds.Value = unsafe { nil }
+}
+fn main() {
+	mut query := Query{}
+	println(query.canonical == unsafe { nil })
+	value := kinds.Value(7)
+	query.canonical = &value
+	println(query.canonical != unsafe { nil })
+	query.canonical = unsafe { nil }
+	println(query.canonical == unsafe { nil })
+}
+'
+		os.write_file(input, source)!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\ntrue'
+		os.write_file(input, source.replace('&kinds.Value = unsafe { nil }', '&kinds.Value = nil'))!
+		build(dir, program + '.o') or { return }
+		assert false, 'accepted a bare nil default outside a .c.v file'
+	}
+}
+
 fn test_metal_required_fields_and_c_pointer_defaults() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_required_${os.getpid()}')

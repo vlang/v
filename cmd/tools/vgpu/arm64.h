@@ -388,6 +388,9 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         if (op == Ne || op == Le || op == Ge) emit(c, 0x52000000); // eor w0, w0, #1
         c.type = c.b.functions[fn].result;
     } else if (pointer_type(pending.target) || pointer_type(c.type)) {
+        // Comparing two boxed sums would need value equality, not an address test.
+        if ((sum_ref(pending.target) || sum_ref(c.type)) && pending.target != Nil && c.type != Nil)
+            return 18;
         bool sentinel = (handler_type(pending.target) && c.type == SignalError) ||
                         (pending.target == SignalError && handler_type(c.type));
         if ((op != Eq && op != Ne) || (!sentinel && !assignable(c.b, pending.target, c.type) &&

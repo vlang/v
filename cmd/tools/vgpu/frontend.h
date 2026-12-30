@@ -313,7 +313,7 @@ GPU bool record_value(uint type) { return type >= Record && type < Reference; }
 GPU bool record_ref(uint type) { return type >= Reference && type < ArrayUnit; }
 GPU bool pointer_type(uint type) {
     return type == CStr || callback_type(type) || handler_type(type) || type == SignalError ||
-           record_ref(type) || type >= Opaque;
+           record_ref(type) || sum_ref(type) || type >= Opaque;
 }
 GPU uint record_id(uint type) { return type - (record_ref(type) ? Reference : Record); }
 GPU bool enum_type(uint type) { return type >= EnumBase && type < EnumBase + 65536; }
@@ -980,7 +980,7 @@ GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
     if (expected == actual || (expected == Int && actual == I32)) return true;
     if (sum_ref(expected) && sum_value(actual)) return sum_id(expected) == sum_id(actual);
     if (optional_payload(expected)) return actual == NoneValue || actual == optional_payload(expected);
-    if (record_ref(expected) || expected == CStr) return actual == Nil;
+    if (record_ref(expected) || sum_ref(expected) || expected == CStr) return actual == Nil;
     if (expected >= Opaque)
         return actual == Nil || same_c_type(b, expected, actual);
     if (!callback_type(expected)) return false;

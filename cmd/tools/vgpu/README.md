@@ -222,6 +222,8 @@ build selectors are needed.
   structs and arrays. Wrap values explicitly with `Value(item)` or pass a variant where a
   sum is expected in an argument, return, assignment or field. Each box contains a tag
   and one payload slot. An immutable `&Value` borrows the box.
+  A sum reference field can default to `unsafe { nil }`. Check the reference against
+  `unsafe { nil }` before dereferencing it.
   Test a variant with `is` or `!is`. A failed `as` cast traps at runtime.
   For an immutable local, `if x is Leaf && x.value > 0` narrows `x` in the right operand
   and the true branch.
