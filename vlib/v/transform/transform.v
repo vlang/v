@@ -16733,7 +16733,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				if fallback > 0 {
 					result << t.make_if_with_skip_ownership_drops(t.make_ident('__map_fallback_${fallback}'), t.make_block(drops), t.make_empty())
 					result << t.make_named_assign('__map_fallback_${fallback}', t.make_bool_literal(true))
-				} else if custom_drop_field {
+				} else if custom_drop_field && types.unalias_type(lhs_type) is types.Struct {
 					result << t.make_if_with_skip_ownership_drops(t.make_value_is_set_check(lvalue,
 						tmp_type), t.make_block(drops), t.make_empty())
 				} else {
@@ -16827,18 +16827,20 @@ fn (t &Transformer) autofree_index_has_custom_drop(typ types.Type) bool {
 }
 
 // autofree_field_assign_drops_previous reports whether `id`, the assignment of a `typ` to the
-// field `lhs_id`, releases the previous value. That needs a struct (not an option, interface or
-// container) whose own destructor is its only one, such as a struct with a `free` method.
+// field `lhs_id`, releases the previous value. That needs a struct (not an option or interface)
+// whose own destructor is its only one, such as a struct with a `free` method, or an array or map
+// of such structs.
 // The value leaks instead when something may share its storage (see
 // ownership_prepare_field_drops), in a destructor, and for a type that is converted to an
 // interface, which shares the storage of the converted value.
 fn (t &Transformer) autofree_field_assign_drops_previous(id NodeId, lhs_id NodeId, typ types.Type) bool {
 	$if ownership ? {
-		if !t.tc.ownership_field_assign_drops_previous(id, typ) { return false }
-		value := types.unalias_type(typ)
+		dropped := types.ownership_field_drop_type(typ)
+		if !t.tc.ownership_field_assign_drops_previous(id, dropped) { return false }
+		value := types.unalias_type(dropped)
 		if value !is types.Struct || t.cur_fn_name.ends_with('.free') || t.cur_fn_name.ends_with('.drop')
 			|| t.tc.ownership_drop_methods_for_type(typ) != [value.source_type_id()]
-			|| t.type_is_boxed(typ) {
+			|| t.type_is_boxed(dropped) {
 			return false
 		}
 		mut base_id := lhs_id

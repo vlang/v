@@ -664,6 +664,85 @@ fn (tc &TypeChecker) field_drop_effects(mut scan FieldDropScan, id flat.NodeId) 
 	return mask
 }
 
+// field_drop_loop_effects returns the mask of the types whose values the body `id` of a loop may
+// free, or keep a pointer to. It tells apart what an assignment replaces: `count = 1` frees
+// nothing.
+fn (tc &TypeChecker) field_drop_loop_effects(mut scan FieldDropScan, id flat.NodeId) u64 {
+	if !tc.valid_node_id(id) {
+		return 0
+	}
+	node := tc.a.node(id)
+	mut mask := u64(0)
+	match node.kind {
+		.call {
+			if node.children_count > 0 {
+				mask |= tc.field_drop_call_effects(mut scan, id, node)
+			}
+		}
+		.assign, .selector_assign, .index_assign {
+			for i := 0; i < node.children_count; i += 2 {
+				typ := tc.field_drop_type(tc.a.child(node, i))
+				mask |= tc.field_drop_reached(mut scan, typ) | tc.field_drop_outside(mut scan, typ, 0)
+			}
+		}
+		.lock_expr {
+			return field_drop_all_types
+		}
+		.prefix {
+			if node.op == .arrow {
+				return field_drop_all_types
+			}
+			if node.op == .amp {
+				child := tc.a.child(node, 0)
+				_, through, _ := tc.field_drop_place(scan, child)
+				mask |= through | tc.field_drop_reached(mut scan, tc.field_drop_type(child))
+			}
+		}
+		else {}
+	}
+	for child in tc.a.children_of(node) {
+		mask |= tc.field_drop_loop_effects(mut scan, child)
+	}
+	return mask
+}
+
+// field_drop_element_mask returns the mask of the types that the storage `id` is part of or
+// holds, if that storage is in an array or map: `x.items[0]` or `x.items[0].name`. A new value of
+// `x.items` frees it.
+fn (tc &TypeChecker) field_drop_element_mask(mut scan FieldDropScan, id flat.NodeId) u64 {
+	mut cur := id
+	mut is_element := false
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.children_count == 0 || node.kind !in [.selector, .index, .paren, .as_expr, .prefix] {
+			break
+		}
+		is_element = is_element || node.kind == .index
+		cur = tc.a.child(node, 0)
+	}
+	if !is_element {
+		return 0
+	}
+	_, through, _ := tc.field_drop_place(scan, id)
+	return through | tc.field_drop_held(mut scan, tc.field_drop_type(id))
+}
+
+// field_drop_element_use returns how an array keeps the element `id`: as a copy if lowering
+// makes a clone of it.
+fn (tc &TypeChecker) field_drop_element_use(scan &FieldDropScan, id flat.NodeId, elem Type) FieldDropUse {
+	source := tc.ownership_unwrap_expr(id)
+	if scan.is_manualfree || !tc.valid_node_id(source) {
+		return .keep
+	}
+	typ := tc.field_drop_type(source)
+	return if semantic_types_equal(unalias_type(elem), unalias_type(typ))
+		&& tc.field_drop_is_cloned(source, typ) {
+		.copy
+	} else {
+		.keep
+	}
+}
+
 fn (tc &TypeChecker) field_drop_call_effects(mut scan FieldDropScan, id flat.NodeId, node &flat.Node) u64 {
 	callee := tc.a.child_node(node, 0)
 	name := tc.resolved_call_name(id) or { return field_drop_all_types }
@@ -1053,10 +1132,26 @@ fn (mut tc TypeChecker) field_drop_walk(mut scan FieldDropScan, id flat.NodeId, 
 				if i >= header {
 					tc.field_drop_walk(mut scan, child, .stmt)
 				} else if i >= 2 {
-					// The loop variables share the elements of the container.
+					// The loop variables share the elements of the container, so the body
+					// must not replace them.
 					container_type := tc.field_drop_type(child)
-					scan.blocked |= tc.field_drop_held(mut scan, unwrap_all_pointers(container_type))
-					tc.field_drop_walk(mut scan, child, .keep)
+					held := tc.field_drop_held(mut scan, unwrap_all_pointers(container_type))
+					if held != 0 {
+						mut effects := u64(0)
+						for j in header .. node.children_count {
+							effects |= tc.field_drop_loop_effects(mut scan, tc.a.child(node, j))
+						}
+						if scan.is_manualfree || tc.a.child_node(node, 0).is_mut
+							|| tc.a.child_node(node, 1).is_mut {
+							effects = held
+						}
+						scan.blocked |= held & effects
+					}
+					tc.field_drop_walk(mut scan, child, if held != 0 {
+						.read
+					} else {
+						.keep
+					})
 				}
 			}
 		}
@@ -1096,7 +1191,12 @@ fn (mut tc TypeChecker) field_drop_walk(mut scan FieldDropScan, id flat.NodeId, 
 					scan.blocked |= through
 				}
 				tc.field_drop_walk(mut scan, lhs, .read)
-				tc.field_drop_walk(mut scan, rhs, .keep)
+				lhs_type := unalias_type(tc.field_drop_type(lhs))
+				tc.field_drop_walk(mut scan, rhs, if node.op == .left_shift && lhs_type is Array {
+					tc.field_drop_element_use(scan, rhs, lhs_type.elem_type)
+				} else {
+					.keep
+				})
 				return
 			}
 			tc.field_drop_walk_operands(mut scan, tc.a.children_of(node), .read)
@@ -1108,6 +1208,9 @@ fn (mut tc TypeChecker) field_drop_walk(mut scan FieldDropScan, id flat.NodeId, 
 				_, through, in_heap := tc.field_drop_place(scan, child)
 				if in_heap && use != .read {
 					scan.blocked |= through
+				}
+				if use != .read {
+					scan.blocked |= tc.field_drop_element_mask(mut scan, child)
 				}
 				kind := tc.a.node(tc.ownership_unwrap_expr(child)).kind
 				tc.field_drop_walk(mut scan, child, if kind in [.ident, .selector, .index] {
@@ -1171,6 +1274,16 @@ fn (mut tc TypeChecker) field_drop_walk(mut scan FieldDropScan, id flat.NodeId, 
 			tc.field_drop_note_type(mut scan, typ)
 			tc.field_drop_struct_defaults(mut scan, typ, set, mask)
 			tc.field_drop_walk_children(mut scan, node, 0, .keep)
+		}
+		.array_literal {
+			typ := unalias_type(tc.field_drop_type(id))
+			for child in tc.a.children_of(node) {
+				tc.field_drop_walk(mut scan, child, if typ is Array {
+					tc.field_drop_element_use(scan, child, typ.elem_type)
+				} else {
+					.keep
+				})
+			}
 		}
 		.call {
 			tc.field_drop_walk_call(mut scan, id, node)
@@ -1361,7 +1474,11 @@ fn (mut tc TypeChecker) field_drop_walk_call(mut scan FieldDropScan, id flat.Nod
 				&& int(operand) in tc.ownership.field_drop_assigns) {
 			typ := tc.field_drop_type(operand)
 			param := if is_known { params[i] } else { Type(Unknown{}) }
-			if !is_known {
+			if i == 0 && has_receiver && !scan.is_manualfree
+				&& tc.ownership_array_filter_call_is_fresh(id) {
+				// The new array has clones of the elements.
+				scan.blocked |= mask & tc.field_drop_loop_effects(mut scan, operands.last())
+			} else if !is_known {
 				scan.blocked |= mask
 			} else if unalias_type(param) is Pointer && unalias_type(typ) !is Pointer {
 				// The callee gets the address of the storage.
@@ -1370,6 +1487,8 @@ fn (mut tc TypeChecker) field_drop_walk_call(mut scan FieldDropScan, id flat.Nod
 					scan.blocked |= mask
 				} else if in_heap {
 					scan.blocked |= through
+				} else {
+					scan.blocked |= tc.field_drop_element_mask(mut scan, operand) & tc.field_drop_call_effects(mut scan, id, node)
 				}
 			} else if unalias_type(typ) is Pointer
 				|| !tc.field_drop_param_is_safe(mut scan, name, i, param, typ) {
