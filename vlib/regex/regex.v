@@ -701,7 +701,7 @@ fn (mut re RE) parse_char_class(in_txt string, in_i int) (int, int, u32) {
 		// println("CC #${i:3d} ch: ${ch:c}")
 
 		// negation
-		if status == .start && ch == `^` {
+		if i == in_i && ch == `^` {
 			cc_type = u32(ist_char_class_neg)
 			i += char_len
 			continue

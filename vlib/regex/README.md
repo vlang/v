@@ -86,7 +86,8 @@ matches all the latin lowercase, uppercase and numeric characters.
 
 It is possible to negate the meaning of a cc, using the caret char at the
 start of the cc like this: `[^abc]` . That matches every char that is NOT
-`a` or `b` or `c`.
+`a` or `b` or `c`. Only the first `^` immediately after `[` negates the class.
+A second `^` is literal, so `[^^]` matches any character except `^`.
 
 A cc can contain meta-chars like: `[a-z\d]`, that match all the lowercase
 latin chars `a-z` and all the digits `\d`.
