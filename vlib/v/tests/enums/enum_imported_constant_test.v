@@ -142,6 +142,19 @@ enum Wrapped8 as u8 {
 	product = u8(100) * 4
 }
 
+const low_bits = -8
+
+enum Bitwise32 as u32 {
+	literal  = ~u32(5) ^ ~0
+	imported = enumlimits.all_u32 ^ low_bits
+	or_neg   = u32(3) | low_bits
+	and_neg  = enumlimits.all_u32 & low_bits - 1
+}
+
+enum BitwiseTyped as i64 {
+	typed = u32(5) ^ int(-1)
+}
+
 enum WrappedInt {
 	zero   = ~u8(0) + 1
 	signed = i8(127) + 1
@@ -209,6 +222,18 @@ fn test_enum_value_wraps_in_the_promoted_type_like_the_run_time_value() {
 	assert int(WrappedInt.zero) == int(~zero8 + 1)
 	assert int(WrappedInt.signed) == int(signed8 + 1)
 	assert int(WrappedInt.halved) == int((~zero8 + 11) / 2)
+}
+
+fn test_bitwise_enum_value_with_a_negative_operand_equals_the_run_time_value() {
+	mut five, mut three, mut all_u32 := u32(5), u32(3), ~u32(0)
+	mut minus_one := int(-1)
+	assert u32(Bitwise32.literal) == ~five ^ ~0
+	assert u32(Bitwise32.literal) == 5
+	assert u32(Bitwise32.imported) == all_u32 ^ low_bits
+	assert u32(Bitwise32.imported) == 7
+	assert u32(Bitwise32.or_neg) == three | low_bits
+	assert u32(Bitwise32.and_neg) == all_u32 & low_bits - 1
+	assert i64(BitwiseTyped.typed) == i64(five ^ minus_one)
 }
 
 fn test_32_bit_enum_value_wraps_like_the_run_time_value() {

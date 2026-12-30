@@ -789,6 +789,20 @@ mut:
 	recent_unscoped      &TypeChecker = unsafe { nil }
 	recent_scoped_file   string
 	recent_scoped        &TypeChecker = unsafe { nil }
+	// Views that evaluate constant initializers, valid while const_view_state is unchanged.
+	const_by_file    map[string]&TypeChecker
+	const_view_state ConstViewState
+}
+
+// ConstViewState identifies the declarations and AST that a constant evaluation view copied.
+struct ConstViewState {
+	ast        voidptr
+	nodes      int
+	expr_types voidptr
+	consts     int
+	const_typs int
+	imports    int
+	enums      int
 }
 
 // TypeCacheStats reports semantic cache effectiveness for compiler telemetry.
@@ -7745,6 +7759,38 @@ fn (tc &TypeChecker) type_parse_view_in_file(file string) &TypeChecker {
 	}
 	module_name := tc.file_modules[file] or { '' }
 	return tc.fork_type_parse_view(file, module_name)
+}
+
+// const_eval_view_in_file returns a view that evaluates the constants of `file`. An enum can read
+// thousands of them, so the views are reused. Like the other lookup views, they belong to one
+// worker. Unlike type lookup, evaluation also reads the constants and the types of expressions,
+// so the views are discarded when those tables have grown.
+fn (tc &TypeChecker) const_eval_view_in_file(file string, module_name string) &TypeChecker {
+	if isnil(tc.resolution_type_views) {
+		return tc.fork_type_parse_view(file, module_name)
+	}
+	state := ConstViewState{
+		ast:        voidptr(tc.a)
+		nodes:      tc.a.nodes.len
+		expr_types: tc.expr_type_values.data
+		consts:     tc.const_exprs.len
+		const_typs: tc.const_types.len
+		imports:    tc.file_imports.len
+		enums:      tc.enum_names.len
+	}
+	mut views := unsafe { tc.resolution_type_views }
+	if views.const_view_state != state {
+		views.const_by_file = map[string]&TypeChecker{}
+		views.const_view_state = state
+	}
+	if cached := views.const_by_file[file] {
+		if cached.cur_module == module_name {
+			return tc.refresh_resolution_type_view(cached)
+		}
+	}
+	view := tc.fork_type_parse_view(file, module_name)
+	views.const_by_file[file] = view
+	return view
 }
 
 // Primitive payloads and their exact wrappers cannot refer to declaration imports.
