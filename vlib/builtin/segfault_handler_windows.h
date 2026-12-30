@@ -13,7 +13,9 @@
 #endif
 #endif
 
-typedef BOOL (WINAPI *v_windows_stack_guarantee_fn)(PULONG);
+/* SetThreadStackGuarantee returns a Win32 BOOL, which is an int. An Objective-C
+ * build does not get BOOL from MinGW's <windows.h>. */
+typedef int (WINAPI *v_windows_stack_guarantee_fn)(PULONG);
 
 static inline void v_windows_set_stack_guarantee(void) {
 	/* Bundled TCC's kernel32 import library omits this API even though its Windows */
