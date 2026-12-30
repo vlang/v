@@ -784,9 +784,7 @@ fn parse_key_parts(key string) ![]KeyPart {
 			}
 			in_string = !in_string
 			if !in_string {
-				if buf != '' && buf != ' ' {
-					out << KeyPart{ name: buf, quoted: true }
-				}
+				out << KeyPart{ name: buf, quoted: true }
 				buf = ''
 				delim = ` `
 			}
