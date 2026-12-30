@@ -311,16 +311,25 @@ pub fn (r &Registry) save() ! {
 	}
 }
 
+// Check the directory entry itself so a dangling link is not mistaken for a missing file.
+fn registry_path_missing(path string) bool {
+	os.lstat(path) or { return os.is_not_exist(err) }
+	return false
+}
+
 // load_registry loads the registry from disk. A missing index is an empty
 // registry, which is what a fresh installation has; an index that exists but
 // cannot be read or parsed is an error, because serving it as empty would hide
 // a damaged registry from its operator.
 pub fn load_registry() !Registry {
 	index_path := registry_index_path()
-	if !os.exists(index_path) {
-		return new_registry()
-	}
 	data := os.read_file(index_path) or {
+		if os.is_not_exist(err) {
+			dir := os.dir(index_path)
+			if registry_path_missing(dir) || (os.is_dir(dir) && registry_path_missing(index_path)) {
+				return new_registry()
+			}
+		}
 		return error('failed to read registry index `${index_path}`: ${err.msg()}')
 	}
 	return import_json(data) or {
