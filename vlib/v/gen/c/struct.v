@@ -950,6 +950,18 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
 			g.write('(${name}){.ok = false}')
 			return
 		}
+		// A present generic ?T{} can lower to just the success flag. A map
+		// needs its key operations and element size even before its first insert.
+		if node.children_count == 1 && g.a.child_node(&node, 0).value == 'ok' {
+			if payload := g.optional_struct_init_payload_type(init_type) {
+				if unalias_type(payload) is types.Map {
+					g.write('(${name}){.ok = true, .value = ')
+					g.gen_default_value_for_type(payload)
+					g.write('}')
+					return
+				}
+			}
+		}
 		if g.gen_optional_fixed_array_struct_init(node, name, init_type) {
 			return
 		}
