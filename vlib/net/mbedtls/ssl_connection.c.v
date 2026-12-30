@@ -1004,11 +1004,8 @@ fn (mut s SSLConn) init() ! {
 		C.mbedtls_pk_init(&s.certs.client_key)
 	}
 	if default_ca_pem != '' {
-		ret = C.mbedtls_x509_crt_parse(&s.certs.cacert, default_ca_pem.str,
-			uint(default_ca_pem.len + 1))
-		if ret != 0 {
-			return error_with_code('net.mbedtls SSLConn.init, failed to parse the default CA bundle, ret: ${ret}',
-				net.err_tls_certificate_invalid_code)
+		parse_default_ca_bundle(&s.certs.cacert, default_ca_pem) or {
+			return error_with_code('net.mbedtls SSLConn.init, ${err.msg()}', err.code())
 		}
 	}
 
