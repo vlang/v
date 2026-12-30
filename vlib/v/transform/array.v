@@ -1960,7 +1960,18 @@ fn (mut t Transformer) clone_borrowed_storage_projection(source_id NodeId, value
 		return t.clone_owned_array_storage_value_with_pointer_borrow(value, typ_id,
 			t.array_storage_source_is_mut_param(source_id), true)
 	}
-	return t.clone_owned_array_storage_value(value, typ_id, t.array_storage_source_is_mut_param(source_id))
+	copy_value := t.array_storage_source_is_mut_param(source_id)
+		|| t.autofree_copies_borrowed_storage(source_id, typ_id)
+	return t.clone_owned_array_storage_value(value, typ_id, copy_value)
+}
+
+// autofree_copies_borrowed_storage reports whether autofree must copy a borrowed element that
+// the checker marked, such as `old` in `if old := m[1] { m[2] = old }`. A copy of only the slice
+// views would share its buffer. A type without a compatible clone keeps sharing it.
+fn (t &Transformer) autofree_copies_borrowed_storage(source_id NodeId, typ_id u32) bool {
+	return !isnil(t.tc) && t.tc.autofree_mode && t.tc.ownership_expr_clones_borrowed_storage(source_id)
+		&& !is_pointer_type(t.comptime_normalize_type_alias_chain(typ_id))
+		&& t.tc.ownership_default_clone_missing_method(t.tc.parse_type(typ_id)) == none
 }
 
 // Mutable array parameters also borrow through option/result and sum wrappers,
