@@ -247,8 +247,9 @@ build selectors are needed.
   its largest member. Field defaults, embedding and fixed arrays of unions are unsupported.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
-  Struct literals must supply each field marked `@[required]`. In a `.c.v` file a reference
-  field can default to `nil`. In other files use `unsafe { nil }`.
+  Struct literals must supply each field marked `@[required]`. In a `.c.v` file, struct
+  references and pointer fields such as `&u32` and `voidptr` can default to `nil`. In other
+  files use `unsafe { nil }`.
   Floating-point fields accept decimal literals, including negative values. Callback fields
   accept local or imported functions with matching signatures as defaults.
   Field defaults may call a zero-argument function in the same or an imported module.

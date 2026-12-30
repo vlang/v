@@ -821,7 +821,7 @@ GPU uint field_default(Input b, uint i, uint type) {
         if (b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) i += 2;
         return b.tokens[i].kind == '{' && b.tokens[i+1].kind == '}' ? i+2 : 0;
     }
-    if (record_ref(type) && word(b, i, "nil")) return i+1; // .c.v checked during indexing
+    if ((record_ref(type) || type >= Opaque) && word(b, i, "nil")) return i+1; // .c.v checked during indexing
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if (optional_payload(type) && word(b, i, "none")) return i+1;
@@ -1916,7 +1916,7 @@ GPU void index_program(Input b) {
                         if (!next) return fail(b, i, 3);
                         if (next != i || (!signed_type(type) && !unsigned_type(type) &&
                             type != Bool && !float_type(type))) f.attributes |= NeedsConstructor;
-                        if (record_ref(type) && next == i+2 && word(b, i+1, "nil") &&
+                        if (pointer_type(type) && next == i+2 && word(b, i+1, "nil") &&
                             !(file_tag(b, file) >> 31)) return fail(b, i+1, 21);
                         if (required_field(b, next)) {
                             // Constructors have no mutable arguments. Before layout,

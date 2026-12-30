@@ -763,6 +763,8 @@ struct Pair {
 	node ZoneinfoLoaderNode @[required]
 	${padding}
 	value int @[required]
+	state &u32 = nil
+	prev voidptr = nil
 }
 fn load(name string) ![]u8 {
 	return [u8(42)]
@@ -773,12 +775,14 @@ fn main() {
 	pair := Pair{value: 3, node: ZoneinfoLoaderNode{loader: load}}
 	println(pair.value)
 	println(pair.node.next == unsafe { nil })
+	println(pair.state == unsafe { nil })
+	println(pair.prev == unsafe { nil })
 }
 ')!
 		build(input, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '3\ntrue'
+		assert run.output.trim_space() == '3\ntrue\ntrue\ntrue'
 		for expr in ['ZoneinfoLoaderNode{}', 'Pair{value: 3}',
 			'Pair{node: ZoneinfoLoaderNode{loader: load}}', 'Pair{value: 3, node: ZoneinfoLoaderNode{}}'] {
 			os.write_file(input, decl + 'fn main() { x := ${expr} }')!
@@ -786,9 +790,11 @@ fn main() {
 			assert false, 'missing required field in ${expr}'
 		}
 		plain := os.join_path(dir, 'plain.v')
-		os.write_file(plain, 'struct Node { next &Node = nil } fn main() {}')!
-		build(plain, program) or { return }
-		assert false, 'accepted bare nil outside a .c.v file'
+		for typ in ['&Node', '&u32', 'voidptr'] {
+			os.write_file(plain, 'struct Node { next ${typ} = nil } fn main() {}')!
+			build(plain, program) or { continue }
+			assert false, 'accepted bare nil for ${typ} outside a .c.v file'
+		}
 	}
 }
 
