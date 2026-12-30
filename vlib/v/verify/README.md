@@ -302,6 +302,9 @@ When `Scores` defines both operators with an `int` key and value, the verifier
 can also check compound assignments such as `a[i] += x`. The getter must simply
 return the key, the receiver's `len` or an `int` literal. The verifier evaluates
 `i` and `x` once each and checks the addition even if the setter ignores the sum.
+For `a[a.pop()] += a.last()`, the key is saved first, so `last()` requires
+at least one element to remain after the pop. A right operand such as an
+`if` expression can run earlier and still requires an order check.
 For both forms of assignment, an empty setter preserves the array and shared
 views after argument evaluation. Other custom setters have the effects of
 an abstract call.

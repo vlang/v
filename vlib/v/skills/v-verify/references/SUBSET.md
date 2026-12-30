@@ -371,7 +371,9 @@ When a local array alias defines both operators with an `int` key and value,
 a compound assignment such as `b[i] += x` can use a getter that simply returns
 its key. The verifier evaluates the key and right operand once each and checks
 the addition even when the setter ignores the sum. Use `b.last()` to check
-the stored value when `b[1]` calls the getter.
+the stored value when `b[1]` calls the getter. In `b[b.pop()] += b.pop()`,
+the C backend saves the first pop as the key. The second pop uses the
+shortened array, so the operation needs at least two elements.
 
 ```v compile
 module main
@@ -396,6 +398,8 @@ fn main() {
 	b[keys.pop()] += values.pop()
 	assert keys.len == 1 && values.len == 1
 	assert b[1] == 1 && b.last() == 7
+	b[b.pop()] += b.pop()
+	assert b.len == 0
 }
 ```
 

@@ -177,6 +177,88 @@ fn shrink() {
 	}
 }
 
+fn test_array_alias_compound_assignment_saves_key_before_array_reads() ! {
+	config := order_config() or { return }
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) int { return i }
+fn (mut a Scores) []= (i int, x int) {}
+fn shortened(x int) {
+	mut a := Scores{len: 1, init: x}
+	a[a.pop()] += a.len
+	assert a.len == 0
+}
+fn main() {
+	mut a := Scores{len: 3, init: 4}
+	a[a.len] += a.pop()
+	a[a.pop()] += a.pop()
+	assert a.len == 0
+	mut b := [1, 2, 3]
+	a[b.pop()] /= b.last()
+	a[b.pop()] += b[b.len - 1]
+	assert b.len == 1 && b.first() == 1
+	shortened(8)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('saved_key.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 3
+		assert program.obligations.count(it.description.starts_with('addition does not overflow')) == 4
+		assert program.obligations.count(it.description.starts_with('array is not empty')) == 8
+		assert program.obligations.count(it.description.starts_with('element index')) == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_array_alias_saved_key_keeps_operand_failures_and_hoisted_branches() ! {
+	config := order_config() or { return }
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) int { return i }
+fn (mut a Scores) []= (i int, x int) {}
+fn once() {
+	mut a := Scores{len: 1, init: 4}
+	a[a.pop()] += a.pop()
+}
+fn index() {
+	mut a := Scores{}
+	mut b := [1, 2]
+	a[b.pop()] += b[1]
+}
+fn divide() {
+	mut a := Scores{len: 1, init: 4}
+	a[a.pop()] /= a.len
+}
+fn branch() {
+	mut a := Scores{len: 2, init: 4}
+	a[a.len] += if a.len > 0 { a.pop() } else { 1 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('saved_key.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				// Only the second pop can fail on a one-element array.
+				if goal.function_name == 'once' {
+					assert goal.column == 16
+				}
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'branch value does not depend on the evaluation order: a.len',
+			'divide division divisor is nonzero: a[a.pop()] /= a.len',
+			'index element index is in bounds: b[1]',
+			'once array is not empty: a.pop()',
+		], failures.str()
+	}
+}
+
 fn test_dynamic_array_compound_store_index() ! {
 	config := order_config() or { return }
 	// These starting values keep the arithmetic in range for any return

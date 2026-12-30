@@ -1044,6 +1044,13 @@ key, the receiver's length or an `int` literal. It evaluates the key and right
 operand once each, without requiring the key to be in bounds. Even an empty
 setter requires the sum to fit in `int`.
 
+In `a[a.pop()] += a.pop()`, the C backend saves the key before the second
+call to `pop()`. The verifier checks the second call against the shortened
+array. For a one-element array, the first pop succeeds and the second fails.
+The verifier still checks for order dependence when the right operand can
+run earlier, as with an `if` expression. The getter itself can read the
+receiver's length before or after a call on the right.
+
 For both forms of assignment, a known empty setter preserves the array's
 length, elements and shared views after the arguments have run. If the alias
 defines a getter, subsequent indexed reads still call it.

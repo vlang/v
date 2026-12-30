@@ -877,6 +877,33 @@ fn (g &Generator) empty_array_setter(target string, binding Binding) bool {
 		&& f.parameters[1].typ == .integer && f.parameters[2].typ == binding.value.element_type
 }
 
+// The C backend saves the key in its own statement before these operands.
+// Lowering can move other expressions, such as a value branch, ahead of it.
+fn (g &Generator) follows_compound_key(id flat.NodeId, state State) bool {
+	if g.is_plain_array_index(id, state) { return true }
+	rhs := g.a.node(g.unparenthesized(id))
+	if rhs.kind == .index && rhs.value == '' && rhs.op == .none && rhs.children_count == 2 {
+		owner := g.a.child_node(rhs, 0)
+		if owner.kind != .ident || owner.children_count != 0 { return false }
+		binding := state.bindings[owner.value] or { return false }
+		return binding.value.typ == .array && binding.value.element_type == .integer
+			&& g.array_index_method(binding, '[]') == ''
+			&& g.is_plain_array_index(g.a.child(rhs, 1), state)
+	}
+	if rhs.kind != .call || rhs.children_count != 1 { return false }
+	if g.is_local_array_pop(rhs, state) { return true }
+	method := g.a.child_node(rhs, 0)
+	if method.kind != .selector || method.children_count != 1
+		|| method.value !in ['first', 'last'] {
+		return false
+	}
+	owner := g.a.child_node(method, 0)
+	if owner.kind != .ident || owner.children_count != 0 { return false }
+	binding := state.bindings[owner.value] or { return false }
+	return binding.value.typ == .array && binding.value.element_type == .integer
+		&& g.abstract_method_target(binding.value, method.value) == 'array.${method.value}'
+}
+
 // The backend saves the key once for both calls in a[key] += rhs. Check
 // the operation on the getter's result even when the setter ignores it.
 fn (mut g Generator) compound_array_setter(node &flat.Node, owner string, binding Binding, setter Signature, mut state State) ! {
@@ -894,7 +921,7 @@ fn (mut g Generator) compound_array_setter(node &flat.Node, owner string, bindin
 	}
 	key_id := g.a.child(g.a.child_node(node, 0), 1)
 	rhs_id := g.a.child(node, 1)
-	active := g.can_change(key_id) || g.can_change(rhs_id)
+	active := (g.can_change(key_id) || g.can_change(rhs_id)) && !g.follows_compound_key(rhs_id, state)
 	mut marks := [g.order_mark(active, state)]
 	key := g.position(key_id, mut state)!
 	if key.typ != .integer { return g.failure(node, 'expected an int key') }
