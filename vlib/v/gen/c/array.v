@@ -487,11 +487,9 @@ fn (mut g FlatGen) gen_fixed_array_data_arg(id flat.NodeId, arr types.ArrayFixed
 					continue
 				}
 			}
-			if types.is_custom_integer(arr.elem_type) {
-				g.gen_expr_with_expected_type(child_id, arr.elem_type)
-			} else {
-				g.gen_expr(child_id)
-			}
+			// The copy source must already contain the destination's element
+			// representation, including the tag and payload of each sum value.
+			g.gen_expr_with_expected_type(child_id, arr.elem_type)
 		}
 		g.write('}')
 		return
