@@ -148,7 +148,7 @@ fn (mut app App) interactive_mode() {
 			break
 		}
 		trimmed := line.trim_space()
-		if trimmed == '' {
+		if buf.len == 0 && trimmed == '' {
 			continue
 		}
 		if buf.len == 0 {

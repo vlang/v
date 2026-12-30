@@ -116,6 +116,7 @@ Features include a full readline REPL with history and tab
 completion, 9 output modes (`table`, `box`, `markdown`, `csv`,
 `json`, `line`, `html`, `insert`, `quote`), `.dump`,
 `.import`/`.export`, `.backup`, session control, and schema tools.
+The prompt preserves blank lines and spaces inside multiline SQL string literals.
 Run `.help` inside the REPL for the full command list.
 
 # Performance Tips

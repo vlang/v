@@ -24,3 +24,23 @@ fn test_sqlite_script_remembers_failure_and_continues() ! {
 	ok := os.exec([...sqlite_cmd, '-f', path])
 	assert ok.exit_code == 0, ok.output
 }
+
+fn test_interactive_multiline_literal() {
+	home := os.join_path(os.vtmp_dir(), 'vsqlite-repl-${os.getpid()}')
+	os.mkdir(home)!
+	defer { os.rmdir_all(home) or {} }
+	mut env := os.environ()
+	env['HOME'] = home
+	env['USERPROFILE'] = home
+	mut p := os.new_process(@VEXE)
+	p.set_args(sqlite_cmd[1..])
+	p.set_environment(env)
+	p.set_redirect_stdio()
+	p.set_stdin_path(os.join_path(home, 'input.sql'))
+	os.write_file(os.join_path(home, 'input.sql'), "\n.mode csv\nselect hex('first\n\n  \nthird');\n.quit\n")!
+	p.wait()
+	defer { p.close() }
+	assert p.code == 0, p.stderr_slurp()
+	output := p.stdout_slurp()
+	assert output.contains('66697273740A0A20200A7468697264'), output
+}
