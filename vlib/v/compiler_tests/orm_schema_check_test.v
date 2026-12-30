@@ -40,14 +40,35 @@ fn orm_schema_check(schema string, source string) !os.Result {
 	return os.exec([@VEXE, '-check', '-orm-schema', schema_path, source_path])
 }
 
-fn test_orm_schema_check_accepts_matching_schema() ! {
-	result := orm_schema_check(schema_text('user', [
+fn test_orm_schema_check_accepts_matching_schema_and_uses_the_table_attribute() ! {
+	// Only the explicit table name exists for Account.
+	source := orm_schema_user + "@[table: 'customers']
+struct Account {
+	id    int    @[primary; sql: serial]
+	email string
+}
+fn main() {
+	db := sqlite.connect(':memory:')!
+	sql db {
+		select from User where name == 'x'
+	} or {}
+	sql db {
+		select from Account where email == 'x'
+	} or {}
+}
+"
+	users := schema_text('user', [
 		'id\tINTEGER\t0\t1\t0\t',
 		'name\tTEXT\t0\t0\t0\t',
 		'age\tINTEGER\t0\t0\t0\t',
-	]), orm_schema_model_source)!
+	])
+	customers := schema_table('customers', [
+		'id\tINTEGER\t0\t1\t0\t',
+		'email\tTEXT\t0\t0\t0\t',
+	])
+	result := orm_schema_check(users + customers, source)!
 	assert result.exit_code == 0, result.output
-	assert !result.output.contains('ORM:')
+	assert !result.output.contains('ORM:'), result.output
 }
 
 fn test_orm_schema_check_reports_missing_table_and_column() ! {
@@ -95,27 +116,6 @@ fn test_orm_schema_check_warns_about_nullable_and_mistyped_columns() ! {
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('`user.name` is nullable, but `name` is not an option')
 	assert result.output.contains('column `age` has type `TEXT`')
-}
-
-fn test_orm_schema_check_uses_the_table_attribute() ! {
-	source := "import db.sqlite
-@[table: 'customers']
-struct User {
-	id   int    @[primary; sql: serial]
-	name string
-}
-fn main() {
-	db := sqlite.connect(':memory:')!
-	sql db {
-		select from User where name == 'x'
-	} or {}
-}
-"
-	result := orm_schema_check(schema_text('customers', [
-		'id\tINTEGER\t0\t1\t0\t',
-		'name\tTEXT\t0\t0\t0\t',
-	]), source)!
-	assert result.exit_code == 0, result.output
 }
 
 fn test_orm_schema_check_rejects_an_invalid_schema_file() ! {
