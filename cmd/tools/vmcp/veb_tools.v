@@ -147,6 +147,10 @@ fn route_from_attributes(attributes []string, decl astquery.Declaration) Route {
 			}
 			continue
 		}
+		attr_name := entry.all_before(':').all_after_last('.').to_lower()
+		if attr_name == 'mcptool' || attr_name.starts_with('mcptool_') {
+			continue
+		}
 		if lower == 'unsafe' || entry.contains(': ') {
 			continue
 		}
