@@ -38,6 +38,26 @@ fn test_vstring_to_encoding() {
 	}
 }
 
+fn test_vstring_to_encoding_stateful_reset() {
+	// Stateful target encodings must end in their initial state: the
+	// final reset sequence is only emitted by flushing iconv after the
+	// input is exhausted. The Windows converter already emits it, so
+	// this pins the POSIX path.
+	$if !windows {
+		jis := iconv.vstring_to_encoding('あ', 'ISO-2022-JP')!
+		assert jis == [u8(0x1b), 0x24, 0x42, 0x24, 0x22, 0x1b, 0x28, 0x42]
+		utf7 := iconv.vstring_to_encoding('あ', 'UTF-7')!
+		assert utf7 == [u8(0x2b), 0x4d, 0x45, 0x49, 0x2d]
+		// Both outputs round-trip, and ASCII after a shifted character
+		// stays ASCII because the reset preceded it.
+		assert iconv.encoding_to_vstring(jis, 'ISO-2022-JP')! == 'あ'
+		assert iconv.encoding_to_vstring(utf7, 'UTF-7')! == 'あ'
+		ascii_after := iconv.vstring_to_encoding('あa', 'ISO-2022-JP')!
+		assert ascii_after.len == 9
+		assert ascii_after[ascii_after.len - 1] == u8('a')
+	}
+}
+
 fn test_encoding_to_vstring() {
 	empty_utf8 := iconv.encoding_to_vstring([], 'UTF-8')!
 	assert empty_utf8 == ''
