@@ -405,7 +405,12 @@ shortens the array by one. Earlier elements keep their values. In a literal such
 as `[...nums, nums.pop()]` appended to `[]Entry`, the spread uses the original length.
 For `type Values = []int`, `Values([])`, `Values([1, 2])` and `Values{len: 2, init: 1}`
 create fresh arrays. A bare `[]` gets the element type even through a qualified
-or chained alias. The verifier retains the alias to resolve user methods,
+or chained alias. A direct alias such as `type Bytes = []u8` also determines
+the width of numeric literals in `main.Bytes([1, 255])` or an imported
+`pkg.Bytes([1, 255])`. A chain, parentheses around the list or an alias with
+`callconv` can leave the storage width uncertain. An empty `Bytes{}` initializer
+on an alias with `callconv` can also lack an element size.
+The verifier retains the alias to resolve user methods,
 including inherited overrides of `pop()`. A cast of an existing array can share its buffer.
 On an array alias parameter or a local created with a fresh alias constructor,
 a method with no other arguments can return an `int` or `bool` literal or the

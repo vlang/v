@@ -276,6 +276,125 @@ fn once() {
 	}
 }
 
+fn test_qualified_array_casts_use_the_declared_numeric_width() ! {
+	config := appends_config() or { return }
+	source := 'module main
+type Bytes = []u8
+type Samples = []f32
+fn main() {
+	mut a := main.Bytes([1, 255])
+	assert a[1] == 255
+	a[0] = 7
+	x := a.pop()
+	assert x == 255 && a.len == 1 && a[0] == 7
+	a << u8(4)
+	assert a.last() == 4
+	mut b := main.Samples([16777217.0, 2.5])
+	y := b.pop()
+	assert y == 2.5 && f64(b[0]) == 16777216.0
+}'
+	for bits in [32, 64] {
+		program := generate_partial('qualified.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 4
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, goal.description
+		}
+	}
+}
+
+fn test_array_casts_resolve_the_imported_alias_before_selecting_width() ! {
+	config := appends_config() or { return }
+	program := generate_sources([
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'data': 'samples'
+			}
+			source:      'module main
+import samples as data
+type Values = []f64
+type Readings = []f32
+fn local() {
+	mut a := main.Readings([1.5, 2.5])
+	assert a.pop() == 2.5
+}
+fn main() {
+	mut a := data.Values([16777217.0, 2.5])
+	assert f64(a[0]) == 16777216.0
+	assert a.pop() == 2.5
+	local()
+}'
+		},
+		SourceFile{
+			file:          'samples/types.v'
+			module_name:   'samples'
+			is_dependency: true
+			source:        'module samples
+pub type Values = []f32
+@[callconv: "cdecl"]
+pub type Readings = []f32'
+		},
+	], 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.count(it.description.starts_with('assertion:')) == 3
+	for goal in program.obligations {
+		// The checker can find the imported calling convention by short name.
+		expected := if goal.function_name == 'local' && goal.description.starts_with('assertion:') {
+			Status.disproved
+		} else {
+			Status.proved
+		}
+		assert check(goal, config)!.status == expected, goal.description
+	}
+}
+
+fn test_array_casts_preserve_uncertain_storage_widths() ! {
+	config := appends_config() or { return }
+	// The C backend leaves these literals at double precision. A zero
+	// header can also lack an element size after an append.
+	source := 'module main
+type Values = []f32
+type More = Values
+@[callconv: "cdecl"]
+type Samples = []f32
+fn chained() {
+	mut a := main.More([1.5, 2.5])
+	assert a.pop() == 2.5
+}
+fn wrapped() {
+	mut a := main.Values(([1.5, 2.5]))
+	assert a[1] == 2.5
+}
+fn attributed() {
+	mut a := Samples([1.5, 2.5])
+	assert a.last() == 2.5
+}
+fn qualified() {
+	mut a := main.Samples([1.5, 2.5])
+	assert a.pop() == 2.5
+}
+fn empty() {
+	mut a := Samples{}
+	a << f32(2.5)
+	assert a.pop() == 2.5
+}'
+	for bits in [32, 64] {
+		program := generate_partial('storage.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 5
+		for goal in program.obligations {
+			expected := if goal.description.starts_with('assertion:') {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert check(goal, config)!.status == expected, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
 fn test_empty_array_alias_casts_keep_the_element_type() ! {
 	config := appends_config() or { return }
 	source := 'module main

@@ -298,6 +298,26 @@ fn main() {
 }
 ```
 
+For a qualified alias declared directly as a numeric array, pass the list of
+literals directly to the cast. The verifier uses the declared element width,
+including the rounding of a stored `f32`.
+
+```v compile
+module main
+
+type Bytes = []u8
+type Samples = []f32
+
+fn main() {
+	mut a := main.Bytes([1, 255])
+	assert a.pop() == 255
+	assert a.len == 1 && a[0] == 1
+
+	b := main.Samples([16777217.0])
+	assert f64(b[0]) == 16777216.0
+}
+```
+
 In an assertion, a direct `a.pop()` on the right runs after V captures `a.len`.
 When the pop supplies an element of a dynamic literal, V builds the literal
 first. The verifier then compares the shortened length with the selected element.

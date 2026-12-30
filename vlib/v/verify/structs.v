@@ -44,6 +44,12 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 			node := g.a.node(id)
 			if node.kind != .type_decl { continue }
 			key := qualified_function(g.modules[file.value], node.value)
+			if attributes[int(id)].any(attribute_name(it) == 'callconv') {
+				// The checker indexes declarations under both names. Looking
+				// up a main-module alias can see an imported attribute too.
+				g.callconv_aliases[key] = true
+				g.callconv_aliases[node.value] = true
+			}
 			if node.children_count == 0 && node.typ_text() != '' {
 				g.aliases[key] = node.typ_text()
 				g.alias_nodes[key] = id

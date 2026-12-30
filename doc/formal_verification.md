@@ -1012,6 +1012,15 @@ For `type Values = []int`, the verifier tracks a fresh array created with
 the built-in `pop()` returns `2` and leaves `[1]`. An alias can define or inherit
 its own `pop()`, so the verifier checks which method runs before applying this rule.
 
+For a nonempty list of numeric literals, a direct array alias supplies the element
+type even when the name is qualified or imported. With `type Bytes = []u8`,
+`main.Bytes([1, 255])` stores two bytes. With `type Samples = []f32`,
+`main.Samples([16777217.0])` stores the rounded value `16777216.0`.
+The C backend can retain the original width of the literal through a second
+alias, with extra parentheses around the list, or with a `callconv` attribute.
+For types in `main`, V can also find this attribute on a same-named type in an
+imported module. The verifier leaves element values unknown when the widths differ.
+
 For an array alias parameter or a local initialized with a fresh alias constructor,
 the verifier can use a method's single unconditional return. The method must take
 no arguments beyond the receiver and return an `int` literal, a `bool` literal or

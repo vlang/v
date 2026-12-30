@@ -238,6 +238,8 @@ mut:
 	aliases map[string]string
 	// The declaration of each alias; its target is resolved in that module.
 	alias_nodes map[string]flat.NodeId
+	// The transformer preserves aliases carrying calling convention metadata.
+	callconv_aliases map[string]bool
 	// Array elements that can hold an entire array as one value. Sums and
 	// empty interfaces keep their declaration, ambiguous types use empty_node.
 	boxed_types map[string]flat.NodeId

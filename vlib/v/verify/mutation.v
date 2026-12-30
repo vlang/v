@@ -553,11 +553,13 @@ fn (g &Generator) array_alias_shape(node &flat.Node) ?Value {
 	} else {
 		return none
 	}
+	// An unexpanded alias can produce a zero header with no element size.
+	unexpanded := node.kind == .struct_init && g.callconv_aliases[alias]
 	return Value{
 		typ:          .array
 		type_name:    type_name
 		alias_name:   alias
-		element_type: element
+		element_type: if unexpanded { Scalar.opaque } else { element }
 		fixed_length: -1
 	}
 }

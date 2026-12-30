@@ -874,10 +874,11 @@ fn (mut g Generator) array_alias_cast(node &flat.Node, shape Value, mut state St
 	} else if g.a.children_of(source).any(g.is_spread(it)) {
 		g.boxed_array_literal(source, mut state)!
 	} else {
-		// The checker gives a bare [] the resolved element type even for a
-		// qualified or chained alias. A nonempty list can keep its own width.
-		expected := if id == g.a.child(node, 0)
-			&& (source.children_count == 0 || g.direct_array_alias(node, shape.alias_name)) {
+		// A direct array alias supplies the width of an immediate numeric
+		// literal even when qualified. Chained and unexpanded aliases can
+		// keep the operand's width. A bare [] always takes the resolved type.
+		direct := g.direct_array_type(shape.alias_name) && !g.callconv_aliases[shape.alias_name]
+		expected := if id == g.a.child(node, 0) && (source.children_count == 0 || direct) {
 			shape.element_type
 		} else {
 			Scalar.opaque
