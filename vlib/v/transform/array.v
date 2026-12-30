@@ -1899,6 +1899,13 @@ fn (mut t Transformer) clone_borrowed_projection(source_id NodeId, value NodeId,
 			value_id = projected
 		}
 	}
+	// `x.err = m` converts the struct `m` to an `IError` after this copy, so copy the struct.
+	struct_type_id := t.trim_pointer_type(source_type_id)
+	if t.is_ierror_type(typ_id)
+		&& t.tc.parse_type(struct_type_id) is types.Struct && t.node_type(value_id) == source_type_id {
+		if !t.compiler_default_clone_type_needs_work(struct_type_id) { return value }
+		return t.make_borrowed_read_clone(source_id, value_id, struct_type_id, true)
+	}
 	if cloned := t.clone_fixed_array_slice_projection(source_id, value_id, typ_id) { return cloned }
 	if source_base_id := t.owned_rvalue_slice_source(source_id) {
 		if cloned := t.clone_owned_rvalue_slice_projection(value_id, source_base_id, typ_id) {
