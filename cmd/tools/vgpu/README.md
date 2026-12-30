@@ -3,7 +3,8 @@
 Experimental standalone V compiler for Apple Silicon with Metal, inspired by
 [gpucc](https://github.com/kklemon/gpucc). It accepts a small subset of V.
 The standalone compiler can rebuild itself. The full `cmd/v` compiler is still outside
-this subset. Its entry files use types such as `[]string` that vgpu cannot yet compile.
+this subset. The Metal tests compile individual launcher functions from `cmd/v`,
+including the code that builds compiler options and selects shared compiler arguments.
 
 Build the driver with Clang for the Objective-C Metal bridge. Run these commands from the
 repository root on an arm64 Mac with the command line tools installed.
@@ -52,16 +53,23 @@ JS and WASM files. Use explicit input files when other build selectors are neede
 
 ## Supported subset
 
-- Functions with up to eight named `int` parameters and a single `int` result or no result.
-  Forward calls and recursion work. Integer functions need a top-level return.
-- Decimal integers from `-2147483648` through `2147483647`, parentheses, unary minus,
-  arithmetic, local variables, assignment, `+=`, `-=`, `++` and `--`.
-- Each condition requires a single comparison. Parentheses can group the entire comparison
-  or either operand. Comparisons cannot serve as integer operands or function arguments.
-- `if` with an optional `else`, integer-valued `if` expressions in returns and assignments,
-  and condition-controlled `for` loops.
-- `println` with a signed integer expression or a plain string literal without escapes
-  or interpolation.
+- Functions with up to eight named parameters including the receiver, mutable arguments,
+  and up to two results. Forward calls and recursion work. Value-returning functions need a
+  top-level return. Two results require a two-variable declaration at the call site.
+- `int`, `i64`, `bool`, plain strings without interpolation or escapes, and ASCII rune literals.
+  Decimal literals range from `-2147483648` through `2147483647`. Use `i64(n)` to widen an
+  integer. Arithmetic, comparisons, `!`, short-circuit `&&` and `||` are supported.
+- Local declarations, assignment, integer updates, `if` with an optional `else`, and
+  `if` expressions in assignments and returns. Loops support conditions, integer ranges,
+  and array iteration with an optional index, including `break` and `continue`.
+- String comparisons, `.len` and `.starts_with()`. Array literals, indexing, slicing,
+  `.len`, `.clone()`, append, nested arrays, and `in` and `!in` for string arrays.
+  Boolean maps with string keys support lookup, assignment, length and membership.
+- Literal constants, structs with immutable fields, named field initialization, field
+  access and methods with immutable value receivers.
+- Single-value options and results with `none`, `error(message)`, matching propagation
+  and single-expression `or` fallbacks. Array indexing also accepts a fallback.
+- `println` with integer, boolean or string values.
 - Simple imports such as `import lib.maths` with calls to public functions like
   `maths.product()`. The host looks under the program directory, then `vlib` (relative to
   the working directory for the standalone compiler). Imported files must declare the
@@ -70,12 +78,16 @@ JS and WASM files. Use explicit input files when other build selectors are neede
   optional `int` return. An `&char` argument must be a plain C string literal such as `c'abc'`.
   The object contains external branch relocations. The caller must declare the correct ABI.
 
-Global declarations, collections, structs, methods, generics, compile-time constructs
-and the V runtime are outside this subset. Use valid V code. Syntax and type
-checks are incomplete and the tool does not provide runtime safety checks. Limits include
-4 MiB of padded input, 4096 functions, 64 locals per function including parameters, 32 nested
-statement blocks and 64 pending expression operators. Device compilation errors stop the build.
-There is no fallback to the standard compiler.
+The compiler still lacks general support for generics, compile-time constructs, interfaces,
+complex constant expressions and the standard library. Syntax and type checks are partial.
+The native subset uses its own internal calling convention and process-lifetime storage.
+Arrays and structs use pointer-sized slots. Appending copies the array. Flag maps use a
+linear search. An out-of-bounds array access without a fallback traps.
+
+The limits are 32 MiB of padded input, 65536 declarations, 64 locals per function including
+parameters and loop temporaries, 32 nested statement blocks and 64 expression operators.
+The text section must fit the signed arm64 branch range of 128 MiB. Device compilation
+errors stop the build. There is no fallback to the standard compiler.
 
 ## Execution
 
@@ -83,8 +95,9 @@ The V driver reads files and passes the bytes and offsets to Metal. The Objectiv
 compiles the compute kernels at runtime and submits five ordered dispatches.
 
 1. One worker per file tokenizes its own byte range.
-2. A single worker resolves imports and indexes signatures and body spans. On a missing
-   module it requests the path by source span. The host appends the files and resubmits.
+2. A single worker reserves struct identities, resolves imports and indexes signatures
+   and body spans. It uses the object buffer as a temporary name table until layout starts.
+   Missing imports request a path by source span. The host appends the files and resubmits.
 3. One worker per function parses statements, resolves locals and calls, and emits arm64
    instructions. The expression parser uses an explicit operator stack.
 4. A single worker computes text and relocation offsets and writes Mach-O metadata.
