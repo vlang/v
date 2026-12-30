@@ -512,14 +512,15 @@ fn caret_ceiling(raw_version string, min_ver Version) Version {
 }
 
 fn expand_hyphen(raw_range string) ?ComparatorSet {
-	raw_versions := raw_range.split(hyphen_range_sep)
+	raw_versions := raw_range.split(hyphen_range_sep).map(it.trim_space())
 	if raw_versions.len != 2 {
 		return none
 	}
-	min_ver := coerce_version(raw_versions[0]) or { return none }
-		if raw_versions[0].contains(' ') || raw_versions[1].contains(' ') {
-			  return none
-		}
+	// The grammar is exactly `partial - partial`. Coercion reads only the numeric
+	// prefix of a component, so it would drop the ` <1.5.0` of `1.0.0 - 2.0.0 <1.5.0`.
+	// parse_xrange checks each whole operand instead.
+	min_ver := parse_xrange(raw_versions[0]) or { return none }
+	parse_xrange(raw_versions[1]) or { return none }
 	if is_major_only(raw_versions[1]) {
 		// `1.2.3 - 2` runs to the end of major 2, not to 2.0.0
 		upper := coerce_version(raw_versions[1]) or { return none }
