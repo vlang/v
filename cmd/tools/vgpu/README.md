@@ -70,8 +70,9 @@ build defines. Use explicit input files when other build selectors are needed.
   a bounded FIFO. Send with `jobs <- job` and receive with `job := <-jobs`. The generated
   program uses libdispatch semaphores for blocking and synchronization. Channel payloads
   and thread results support integers, strings, booleans, enums, structs, struct references
-  and one-dimensional arrays of these types except enums. Channel closing and `select`
-  are unsupported. An array initializer such as `[]thread int{cap: n}` evaluates the
+  and one-dimensional arrays of these types except enums. A channel can carry a reply
+  channel of integers, strings or booleans, as in `chan chan bool`. Channel closing and
+  `select` are unsupported. An array initializer such as `[]thread int{cap: n}` evaluates the
   capacity hint but still copies the array on append.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
   arguments, omit the tail or supply a single array with `...parts`.
@@ -88,19 +89,26 @@ build defines. Use explicit input files when other build selectors are needed.
   including `!` and `?` returns. Interface fields, embedding and mutable methods are unsupported.
 - Named V functions as values, including callback parameters and struct fields.
   Named callback types such as `type Handler = fn (string) bool` work across modules. Callbacks
-  accept immutable arguments and return zero or one ordinary value. Their signatures must
-  match. Check nullable callbacks against `unsafe { nil }` before calling them.
+  accept immutable arguments and return zero or one value. Their signatures must match,
+  including any `?` or `!` marker. Guards, propagation and `or` work as for direct calls.
+  Check nullable callbacks against `unsafe { nil }` before calling them.
 - `int`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `uint`, `u64`, `bool`, strings and ASCII runes.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
   Raw strings such as `r'abc'` preserve newlines, backslashes and dollar signs literally.
   Braced interpolation accepts plain string constants such as `${module_name.flag}`.
-  Decimal, octal and hexadecimal literals default to signed 64-bit `int` on Darwin arm64.
+  Decimal, octal and hexadecimal integers default to signed 64-bit `int` on Darwin arm64.
   Decimal literals may use underscores between digits, as in `1_000_000`.
   Use a cast such as `i32(-2147483648)`, `u32(0o700)` or `u8(0xff)` for other widths or
   signedness. The types `i64`, `uint` and `u64` also use 64 bits. Byte, 16-bit and `i32`
   arithmetic wrap at the selected width. Mixed `int` and `i32` operations widen to `int`.
   Arithmetic, bitwise `&`, `|` and `^`, comparisons, `!`, short-circuit `&&` and `||` are supported.
   Use `|=` for bit masks and `<<` with a literal shift count below the 32- or 64-bit width.
+- `f32` and `f64` support casts, unary minus, `+`, `-`, `*`, `/` and comparisons.
+  The GPU rounds decimal literals such as `0.5` and `1.25e-2` to the nearest binary value.
+  The digits before scaling and the scaled numerator and denominator must fit in `u64`.
+  The compiler reports `unsupported floating-point literal` for malformed or larger values.
+  Generated arm64 code performs the arithmetic. Native C float arguments and results are
+  unsupported.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
   `if` expressions in assignments and returns. Loops support conditions, integer ranges,
   and array or string iteration with an optional index, including `break` and `continue`.
@@ -123,10 +131,11 @@ build defines. Use explicit input files when other build selectors are needed.
   value, a reference to a sum or a reference to a struct. The guard checks key presence
   even when the stored value is zero. A loop like `for key, value in items { ... }` visits
   entries in insertion order. Updating an existing key preserves its position.
-- Literal constants and arithmetic on integer constants, including forward references
-  and imported constants. Constant arrays accept integer literals or strings, including
+- Literal constants and arithmetic on numeric constants, including forward references
+  and imported constants. Integer constants can use `<<` with a literal shift count.
+  Constant arrays accept integer expressions starting with a literal, string literals and
   named string constants. Add `!` after the closing bracket for fixed literal arrays.
-  Dynamic constant arrays also accept integer casts such as `u16(0x0AAA)`.
+  An initial integer cast sets the element width, including for fixed arrays of ASCII runes.
   A constant array starting with a function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.
   Constant maps accept string literal keys and values of one kind
@@ -138,7 +147,8 @@ build defines. Use explicit input files when other build selectors are needed.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
   through direct calls. The dependency check includes calls in conditional branches.
   Indirect calls are checked at runtime.
-  Integer aliases such as `type NodeId = i32` use the underlying integer representation.
+  Integer aliases such as `type Duration = i64` support methods. The compiler uses the
+  declared alias for method lookup and the underlying integer width for arithmetic.
   Named byte arrays such as `type Builder = []u8` support conversion from `[]u8`,
   array operations and methods, including mutable receivers.
   Enums count from zero unless a member specifies an integer literal or a local integer
@@ -196,15 +206,20 @@ build defines. Use explicit input files when other build selectors are needed.
   leaves wrapping integer arithmetic unchanged.
 - In files with a module declaration, `$if` and `$else` can select imports and declarations.
   They also select constant initializers, statements and single expressions.
-  The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `amd64`, `prod`,
-  `test`, `native`, `prealloc`, `freestanding`, `syscalls` and optional defines are false.
+  The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `amd64`, `i386`,
+  `prod`, `test`, `native`, `prealloc`, `freestanding`, `syscalls` and optional defines are false.
   Conditions can use parentheses, `!`, `&&` and `||`. The compiler omits calls marked
   `@[if flag ?]` for functions and immutable methods without explicit arguments or
   return values. It accepts the
   `no_profile` and `no_trace` attributes. This target emits no profiling or tracing hooks.
+- Call non-generic static struct methods with `Time.new(t)` or `time.Time.new(t)`.
+  Static methods have a separate scope from module functions and instance methods.
 - Struct values with a declared equality method like `fn (a Pair) == (b Pair) bool`
-  use it for both `==` and `!=`.
-- Optional `?int`, `?i64` and `?string` fields and locals support guards, comparison to `none` and
+  use it for both `==` and `!=`. A declared `<` method supplies all four ordering comparisons.
+  A binary `-` method can return an integer or integer alias such as `time.Duration`.
+  The compiler accepts `@[deprecated_after: '...']` and `@[json: '...']` metadata without
+  emitting deprecation warnings or generating serialization code.
+- Optional integers (`?int`, `?i64`), strings and enums support guards, comparison to `none` and
   single-expression `or` fallbacks. A present zero or empty string passes the guard.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
@@ -216,7 +231,8 @@ build defines. Use explicit input files when other build selectors are needed.
   The `else` arm of a result guard can inspect `err`. Optional error and struct fields
   and locals support `?IError(none)` or `?Item(none)`, comparison with `none`, guards
   and `or` fallbacks.
-- `println` with integer, boolean or string values.
+- `println` with integer, floating-point, boolean or string values. Float formatting uses
+  Darwin `printf` and can differ from the standard compiler in precision and exponent notation.
 - Simple imports such as `import lib.maths` with calls to public functions like
   `maths.product()`. The host looks under the program directory, then `vlib` (relative to
   the working directory for the standalone compiler). Imported files must declare the
@@ -258,7 +274,8 @@ build defines. Use explicit input files when other build selectors are needed.
   converts a `voidptr` to a named C pointer.
 - Darwin `C.timespec{}` and `C.timespec{seconds, nanoseconds}` locals occupy two adjacent
   64-bit slots. Read `.tv_sec` and `.tv_nsec`, assign a new value, or pass the address to
-  `C.nanosleep`. The target recognizes `<time.h>` and `C.EINTR`.
+  `C.nanosleep`. The target recognizes `<time.h>`, `C.EINTR` and `type C.time_t = i64`.
+  A literal zero can supply a null pointer for a named C pointer argument as in `C.time(0)`.
 - Darwin mapping calls use explicit V declarations. The target recognizes the
   `<sys/mman.h>` directive, signed 64-bit `C.ptrdiff_t`, `C.MS_SYNC`, `C.PROT_READ`,
   `C.PROT_WRITE`, `C.MAP_SHARED`, `C.MAP_PRIVATE`, `C.MAP_ANON` and `C.MAP_FAILED`.

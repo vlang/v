@@ -33,7 +33,7 @@ struct Input {
 };
 
 enum Kind {
-    Eof = 0, Name = 256, Number, StringLit, RuneLit, Bad, Declare, Eq, Ne, Le, Ge,
+    Eof = 0, Name = 256, Number, FloatLit, StringLit, RuneLit, Bad, Declare, Eq, Ne, Le, Ge,
     Inc, Dec, AddAssign, SubAssign, OrAssign, And, Or, Append, Arrow
 };
 
@@ -79,14 +79,26 @@ GPU bool tokenize(Input b, uint begin, uint end) {
             while (letter(s[p]) || digit(s[p])) p++;
             k = Name;
         } else if (digit(c)) {
+            k = Number;
             if (c == '0' && s[p] == 'x') {
                 p++;
                 while (hex_digit(s[p]) < 16) p++;
             } else {
-                if (c == '0' && s[p] == 'o') p++;
+                bool octal = c == '0' && s[p] == 'o';
+                if (octal) p++;
                 while (digit(s[p]) || s[p] == '_') p++;
+                if (!octal && s[p] == '.' && digit(s[p+1])) {
+                    k = FloatLit;
+                    p++;
+                    while (digit(s[p]) || s[p] == '_') p++;
+                }
+                if (!octal && (s[p] == 'e' || s[p] == 'E')) {
+                    k = FloatLit;
+                    p++;
+                    if (s[p] == '+' || s[p] == '-') p++;
+                    while (digit(s[p])) p++;
+                }
             }
-            k = Number;
         } else if (c == '\'' || c == '"' || c == '`') {
             while (p < end && s[p] != c) {
                 if (s[p] == '\\' && p + 1 < end) p++;
@@ -159,7 +171,8 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
                 if (t[cursor].kind == '?') cursor++;
                 else if (word(b, key, "macos") || word(b, key, "arm64")) enabled = true;
                 else if (!word(b, key, "windows") && !word(b, key, "linux") && !word(b, key, "ios") &&
-                         !word(b, key, "amd64") && !word(b, key, "test") && !word(b, key, "native") &&
+                         !word(b, key, "amd64") && !word(b, key, "i386") &&
+                         !word(b, key, "test") && !word(b, key, "native") &&
                          !word(b, key, "freestanding") && !word(b, key, "syscalls") &&
                          !word(b, key, "prod") && !word(b, key, "prealloc")) return 9;
                 take = take && (enabled != negate);
@@ -312,14 +325,17 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "dispatch_semaphore_signal";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString,
+    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
+    OptionalEnum = HandlerBase + SumBase,
     EnumBase = 1 << 20, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
     MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
     SumRefMap = MapBase + 4 * MapKeyUnit, RecordRefMap = SumRefMap + 4 * SumBase,
-    Record = RecordRefMap + 4 * SumBase, Reference = 1 << 23, ArrayUnit = 1 << 24,
+    AliasMap = RecordRefMap + 4 * SumBase, AliasBase = AliasMap + 4 * SumBase,
+    Record = AliasBase + (U64 + 1) * SumBase, Reference = 1 << 23, ArrayUnit = 1 << 24,
+    StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
     Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, NamedPointer
 };
@@ -376,9 +392,13 @@ GPU uint element_type(uint type) {
     }
     return named_bytes(type) ? U8 : type - ArrayUnit;
 }
-GPU bool optional_integer(uint type) { return type == OptionalInt || type == OptionalWide; }
+GPU bool optional_enum(uint type) { return type >= OptionalEnum && type < OptionalEnum + SumBase; }
+GPU bool boxed_optional(uint type) {
+    return type == OptionalInt || type == OptionalWide || optional_enum(type);
+}
 // All optional values use a null pointer for none.
 GPU uint optional_payload(uint type) {
+    if (optional_enum(type)) return EnumBase + (type - OptionalEnum);
     if (type == OptionalInt) return Int;
     if (type == OptionalWide) return Wide;
     if (type == OptionalString) return Str;
@@ -387,7 +407,7 @@ GPU uint optional_payload(uint type) {
 }
 GPU bool callback_type(uint type) { return type >= CallbackBase && type < HandlerBase; }
 // Native handler results carry their signature but require an explicit cast before use.
-GPU bool handler_type(uint type) { return type >= HandlerBase && type < EnumBase; }
+GPU bool handler_type(uint type) { return type >= HandlerBase && type < OptionalEnum; }
 GPU bool record_ref(uint type) { return type >= Reference && type < ArrayUnit; }
 GPU bool pointer_type(uint type) {
     return type == CStr || callback_type(type) || handler_type(type) || type == SignalError ||
@@ -395,9 +415,23 @@ GPU bool pointer_type(uint type) {
 }
 GPU uint record_id(uint type) { return type - (record_ref(type) ? Reference : Record); }
 GPU bool enum_type(uint type) { return type >= EnumBase && type < EnumBase + 65536; }
-GPU bool unsigned_type(uint type) { return type == U8 || type == U16 || type == U32 || type == U64; }
-GPU bool signed_type(uint type) { return type == Int || type == I32 || type == Wide || type == I16; }
-GPU bool is_wide(uint type) { return type == Int || type == Wide || type == U64; }
+// An alias retains its receiver id in the low 16 bits. Arithmetic can
+// recover the scalar width without reading the declaration table.
+GPU bool integer_alias(uint type) { return type >= AliasBase && type < Record; }
+GPU uint underlying_integer(uint type) { return integer_alias(type) ? (type - AliasBase) >> 16 : type; }
+GPU bool float_type(uint type) { return type == F32 || type == F64; }
+GPU bool unsigned_type(uint type) {
+    type = underlying_integer(type);
+    return type == U8 || type == U16 || type == U32 || type == U64;
+}
+GPU bool signed_type(uint type) {
+    type = underlying_integer(type);
+    return type == Int || type == I32 || type == Wide || type == I16;
+}
+GPU bool is_wide(uint type) {
+    type = underlying_integer(type);
+    return type == Int || type == Wide || type == U64 || type == F64;
+}
 
 // Keep the low 16 bits for a declaration id or scalar tag. Both handles
 // occupy one slot and can themselves be stored in ordinary V arrays.
@@ -407,6 +441,7 @@ GPU uint handle_type(uint base, uint payload) {
     if (!payload) return base == ThreadBase ? base : Void;
     bool array = array_type(payload);
     if (array) payload -= ArrayUnit;
+    payload = underlying_integer(payload);
     uint kind = 0;
     if (payload >= Record && payload < Record + 65536) kind = 1;
     else if (record_ref(payload)) kind = 2;
@@ -417,6 +452,8 @@ GPU uint handle_type(uint base, uint payload) {
 }
 
 GPU uint handle_payload(uint t) {
+    if (t >= NestedChannelBase && t < NestedChannelBase + 256)
+        return ChannelBase + (t - NestedChannelBase);
     uint value = t - (thread_type(t) ? ThreadBase : ChannelBase);
     uint kind = (value >> 16) & 3;
     uint base = kind == 1 ? Record : kind == 2 ? Reference : kind == 3 ? EnumBase : 0;
@@ -432,8 +469,10 @@ GPU uint map_key(uint type) {
     return key == 0 ? Str : key == 1 ? Int : key == 2 ? U32 : U64;
 }
 
-GPU uint map_value(uint type) {
-    if (type < MapBase || type >= Record) return Void;
+GPU bool map_type(uint type) { return type >= MapBase && type < AliasBase; }
+GPU uint map_value(Input b, uint type) {
+    if (!map_type(type)) return Void;
+    if (type >= AliasMap) return b.functions[type & 65535].result;
     if (type >= RecordRefMap) return Reference + (type - RecordRefMap) % SumBase;
     if (type >= SumRefMap) return SumRef + sum_id(type);
     uint value = (type - MapBase) % MapKeyUnit;
@@ -464,10 +503,12 @@ GPU uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const 
         bool matches = external == bool(f.external);
         if (!external && matches) {
             if (mod >= ArrayUnit) {
-                Function owner = b.functions[mod - ArrayUnit];
-                matches = f.kind == Method && file_module(b, owner.file) == file_module(b, f.file)
-                       && same(b, f.name-2, owner.name);
-            } else matches = f.kind != Method && file_module(b, f.file) == mod;
+                bool is_static = mod >= StaticScope;
+                Function owner = b.functions[mod - (is_static ? StaticScope : ArrayUnit)];
+                matches = f.kind == (is_static ? StaticMethod : Method) &&
+                          file_module(b, owner.file) == file_module(b, f.file) &&
+                          same(b, f.name-2, owner.name);
+            } else matches = f.kind != Method && f.kind != StaticMethod && file_module(b, f.file) == mod;
         }
         if (matches && (method ? word(b, f.name, method) : same_name(b, t, f.name))) return slot;
         if (++slot == n) slot = 0;
@@ -489,6 +530,12 @@ GPU uint integer_type(Input b, uint i) {
     if (word(b, i, "u32")) return U32;
     if (word(b, i, "u64") || word(b, i, "uint")) return U64;
     return Void;
+}
+
+GPU uint numeric_type(Input b, uint i) {
+    if (word(b, i, "f32")) return F32;
+    if (word(b, i, "f64")) return F64;
+    return integer_type(b, i);
 }
 
 GPU uint fixed_element(Input b, uint i) {
@@ -548,7 +595,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             i += 2;
         }
     }
-    uint type = integer_type(b, i);
+    uint type = external ? integer_type(b, i) : numeric_type(b, i);
     if (type) {
         i++;
         return (map ? MapBase + flags + type : type) + rank * ArrayUnit;
@@ -593,6 +640,9 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         }
         if (external || b.tokens[i+1].kind != Name) return Void;
         i++;
+    } else if (word(b, i, "C") && b.tokens[i+1].kind == '.' && word(b, i+2, "time_t")) {
+        i += 3;
+        return rank * ArrayUnit + (map ? MapBase + flags : 0) + Wide;
     } else if (external) {
         if (word(b, i, "bool")) { i++; return Bool; }
         if (!word(b, i, "C") || b.tokens[i+1].kind != '.' || !word(b, i+2, "ptrdiff_t")) return Void;
@@ -628,13 +678,16 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         }
     }
     if (optional) {
-        if (type < Record || type >= Reference) { i = start; return Void; }
-        type = OptionalRecord + (type - Record);
+        if (enum_type(type)) type = OptionalEnum + (type - EnumBase);
+        else if (type >= Record && type < Reference) type = OptionalRecord + (type - Record);
+        else { i = start; return Void; }
     }
     if (map) {
-        if (sum_ref(type) || record_ref(type)) {
+        if (integer_alias(type) && flags % MapKeyUnit) type = underlying_integer(type);
+        if (sum_ref(type) || record_ref(type) || integer_alias(type)) {
             i++;
-            uint group = sum_ref(type) ? SumRefMap + sum_id(type) : RecordRefMap + record_id(type);
+            uint group = integer_alias(type) ? AliasMap + (type & 65535) :
+                         sum_ref(type) ? SumRefMap + sum_id(type) : RecordRefMap + record_id(type);
             return group + (flags / MapKeyUnit) * SumBase + rank * ArrayUnit;
         }
         if (type >= Record && type < Reference) type = MapRecordFlag + (type - Record);
@@ -654,8 +707,13 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     if (!external && (word(b, j, "chan") || word(b, j, "thread"))) {
         bool channel = word(b, j, "chan");
         i = j+1;
+        // A reply channel is itself a single pointer in the outer queue.
+        bool nested = channel && word(b, i, "chan");
+        if (nested) i++;
         uint payload = plain_type(b, i, false, file);
         uint type = handle_type(channel ? ChannelBase : ThreadBase, payload);
+        if (nested) type = type > ChannelBase && type < ChannelBase + 256 ?
+                           NestedChannelBase + (type - ChannelBase) : Void;
         if (!type) { i = start; return Void; }
         return type + (j == start ? 0 : ArrayUnit);
     }
@@ -688,6 +746,7 @@ GPU_NOINLINE uint declared_type(Input b, LOCAL uint &i, uint file, uint reserved
         i++;
     }
     i++;
+    if (t[i].kind == '!' || t[i].kind == '?') sig.modifiers |= t[i++].kind;
     sig.result = read_type(b, i, false, file);
     sig.end = i;
     if (!reserved && b.state->count == b.state->capacity) return Void;
@@ -708,6 +767,14 @@ GPU uint factory_end(Input b, uint i) {
     if (t[i].kind != Name) return 0;
     if (t[i+1].kind == '.' && t[i+2].kind == Name) i += 2;
     return t[i+1].kind == '(' && t[i+2].kind == ')' ? i+3 : 0;
+}
+
+// JSON serialization metadata has no effect on field storage or defaults.
+GPU uint after_field(Input b, uint i) {
+    GLOBAL Token *t = b.tokens;
+    if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "json") &&
+        t[i+3].kind == ':' && t[i+4].kind == StringLit && t[i+5].kind == ']') return i+6;
+    return i;
 }
 
 // The indexer, field lookup and constructor must advance over the same tokens.
@@ -804,6 +871,8 @@ GPU_NOINLINE bool same_c_signature(Input b, Function a, Function z) {
 }
 
 GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
+    expected = underlying_integer(expected);
+    actual = underlying_integer(actual);
     if (expected == actual || (expected == Int && actual == I32)) return true;
     if (sum_ref(expected) && sum_value(actual)) return sum_id(expected) == sum_id(actual);
     if (optional_payload(expected)) return actual == NoneValue || actual == optional_payload(expected);
@@ -815,7 +884,8 @@ GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
     if (!callback_type(actual)) return false;
     Function left = b.functions[expected - CallbackBase];
     Function right = b.functions[actual - CallbackBase];
-    if (left.result != right.result || left.argc != right.argc) return false;
+    if (left.result != right.result || left.argc != right.argc ||
+        error_kind(left) != error_kind(right)) return false;
     for (uint j = 0; j < left.argc; j++)
         if (param_type(b, left, j) != param_type(b, right, j)) return false;
     return true;
@@ -843,7 +913,7 @@ GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offse
         uint key = i;
         if (offset || !(f.attributes & EmbedsRecord)) i++;
         uint value = read_type(b, i, false, f.file);
-        i = field_default(b, i, value);
+        i = after_field(b, field_default(b, i, value));
         if (same(b, key, name)) return writing && !writable ? Void : value;
     }
     return Void;
@@ -901,7 +971,8 @@ GPU_NOINLINE void declare_types(Input b) {
             f.name = i+1;
             f.file = file;
             if (i > first && word(b, i-1, "pub")) f.modifiers |= Exported;
-            f.result = sum ? SumBase + st.count : bytes ? ByteArrayBase + st.count : alias ? integer :
+            f.result = sum ? SumBase + st.count : bytes ? ByteArrayBase + st.count :
+                       integer ? AliasBase + (integer << 16) + st.count : signature ? Void :
                        (iface ? InterfaceBase : enumeration ? EnumBase : Record) + st.count;
             b.functions[st.count++] = f;
             b.object[slot] = st.count;
@@ -1006,11 +1077,12 @@ GPU uint numeric_end(Input b, uint i) {
             i++;
             if (t[i].kind == '.' && t[i+1].kind == Name) i += 2;
             if (t[i].kind == '(') continue;
-        } else if (t[i].kind == Number || t[i].kind == RuneLit) i++;
+        } else if (t[i].kind == Number || t[i].kind == FloatLit || t[i].kind == RuneLit) i++;
         else return 0;
         while (depth && t[i].kind == ')') { depth--; i++; }
         uint k = t[i].kind;
-        if (k != '+' && k != '-' && k != '*' && k != '/' && k != '%' && k != '&' && k != '|' && k != '^') return depth ? 0 : i;
+        if (k != '+' && k != '-' && k != '*' && k != '/' && k != '%' &&
+            k != '&' && k != '|' && k != '^' && k != Append) return depth ? 0 : i;
         i++;
     }
 }
@@ -1028,9 +1100,10 @@ GPU_NOINLINE void resolve_constants(Input b) {
             uint type = frame[2];
             uint i = frame[1];
             for (; i < f.end; i++) {
+                if (b.tokens[i].kind == FloatLit && !float_type(type)) type = F64;
                 if (b.tokens[i].kind != Name) continue;
-                if (b.tokens[i+1].kind == '(' && integer_type(b, i)) {
-                    type = integer_type(b, i);
+                if (b.tokens[i+1].kind == '(' && numeric_type(b, i)) {
+                    type = numeric_type(b, i);
                     continue;
                 }
                 if (word(b, i, "C") && b.tokens[i+1].kind == '.' && darwin_constant(b, i+2) != ~0u) {
@@ -1063,13 +1136,18 @@ GPU_NOINLINE void resolve_constants(Input b) {
                     id = target;
                     break;
                 }
-                if (!signed_type(dep.result) && !unsigned_type(dep.result)) return fail(b, i, 18);
-                if (dep.result != Int) type = dep.result;
+                if (!signed_type(dep.result) && !unsigned_type(dep.result) && !float_type(dep.result))
+                    return fail(b, i, 18);
+                if (dep.result != Int && (!float_type(type) || dep.result == F64))
+                    type = start == f.body && i+1 == f.end ? dep.result : underlying_integer(dep.result);
             }
             if (i < f.end) continue;
             // The enclosing cast determines the result, even for a forward
             // reference whose initializer has a different integer width.
-            uint cast = b.tokens[f.body+1].kind == '(' ? integer_type(b, f.body) : Void;
+            uint name = f.body;
+            uint cast = b.tokens[name].kind == Name && (b.tokens[name+1].kind == '(' ||
+                        (b.tokens[name+1].kind == '.' && b.tokens[name+3].kind == '('))
+                        ? plain_type(b, name, false, f.file) : Void;
             f.result = cast ? cast : type;
             if (id == root) break;
             id = frame[0]-1;
@@ -1077,9 +1155,75 @@ GPU_NOINLINE void resolve_constants(Input b) {
     }
 }
 
+// Metal has no native double. Keep the decimal as an exact ratio of two
+// unsigned words and round the binary significand once, directly to its
+// destination precision. This range contains only normal values and zero.
+GPU_NOINLINE uint float_bits(Input b, uint i, uint type, LOCAL ulong &bits) {
+    Token t = b.tokens[i];
+    ulong n = 0, d = 1;
+    bool fraction = false;
+    int scale = 0;
+    uint p = t.start;
+    for (; p < t.end; p++) {
+        uint ch = b.src[p];
+        if (ch == '.') { fraction = true; continue; }
+        if (ch == '_') {
+            if (!digit(b.src[p-1]) || p+1 == t.end || !digit(b.src[p+1])) return 22;
+            continue;
+        }
+        if (!digit(ch)) break;
+        uint v = ch - '0';
+        if (n > (~0ul - v) / 10) return 22;
+        n = n * 10 + v;
+        if (fraction) scale--;
+    }
+    if (p < t.end) {
+        p++;
+        bool negative = b.src[p] == '-';
+        if (negative || b.src[p] == '+') p++;
+        if (p == t.end) return 22;
+        int exponent = 0;
+        for (; p < t.end; p++) {
+            if (exponent > 100000000) return 22;
+            exponent = exponent * 10 + int(b.src[p] - '0');
+        }
+        scale += negative ? -exponent : exponent;
+    }
+    bits = 0;
+    if (!n) return 0;
+    while (scale < 0 && n % 10 == 0) { n /= 10; scale++; }
+    if (scale < -19 || scale > 19) return 22;
+    for (; scale < 0; scale++) d *= 10;
+    for (; scale > 0; scale--) {
+        if (n > ~0ul / 10) return 22;
+        n *= 10;
+    }
+    // Normalize n/d to [1,2) and subtract the implicit leading bit.
+    // Compare n with d-n to avoid overflow when doubling a remainder.
+    uint width = type == F32 ? 23 : 52;
+    int bias = type == F32 ? 127 : 1023;
+    if (n >= d) {
+        while (n - d >= d) { d += d; bias++; }
+        n -= d;
+    } else {
+        while (n < d - n) { n += n; bias--; }
+        n -= d - n;
+        bias--;
+    }
+    bits = ulong(bias);
+    for (uint j = 0; j < width; j++) {
+        bits <<= 1;
+        if (n >= d - n) { n -= d - n; bits++; }
+        else n += n;
+    }
+    if (n > d - n || (n == d - n && (bits & 1))) bits++;
+    return 0;
+}
+
 // Fold the sign in unsigned arithmetic so both signed minima are representable.
 GPU_NOINLINE uint parse_integer(Input b, uint i, uint type, bool negative, LOCAL ulong &value) {
     Token token = b.tokens[i];
+    type = underlying_integer(type);
     bool wide = is_wide(type);
     ulong limit = wide ? 0x7ffffffffffffffful : 0x7ffffffful;
     limit = unsigned_type(type) ? limit * 2 + 1 : limit + negative;
@@ -1242,7 +1386,7 @@ GPU uint scalar_type(Input b, uint i, Function caller) {
     if (caller.specialization && same(b, i, caller.name+2)) return caller.specialization;
     if (word(b, i, "bool")) return Bool;
     if (word(b, i, "string")) return Str;
-    return integer_type(b, i);
+    return numeric_type(b, i);
 }
 
 // The offset field is free until object layout. Use it for a one-based
@@ -1261,7 +1405,8 @@ GPU_NOINLINE void specialize_calls(Input b, uint templates) {
     for (uint id = 0; id < st.count; id++) {
         Function caller = b.functions[id];
         if (caller.specialization == TypeParam || caller.external ||
-            (caller.kind != Plain && caller.kind != Method && caller.kind != ModuleInit)) continue;
+            (caller.kind != Plain && caller.kind != Method &&
+             caller.kind != StaticMethod && caller.kind != ModuleInit)) continue;
         for (uint i = caller.body; i+4 < caller.end; i++) {
             if (t[i].kind != Name || !generic_call(b, i)) continue;
             uint type = scalar_type(b, i+2, caller);
@@ -1411,8 +1556,8 @@ GPU void index_program(Input b) {
                         f.attributes |= Disabled;
                         attr += 2;
                     }
-                    else if ((word(b, attr, "deprecated") || word(b, attr, "noescape")) &&
-                             t[attr+1].kind == ':' &&
+                    else if ((word(b, attr, "deprecated") || word(b, attr, "deprecated_after") ||
+                              word(b, attr, "noescape")) && t[attr+1].kind == ':' &&
                              t[attr+2].kind == StringLit) attr += 2;
                     // Optimization hints do not change the subset's checked accesses.
                     else if (!word(b, attr, "direct_array_access") && !word(b, attr, "manualfree") &&
@@ -1478,6 +1623,12 @@ GPU void index_program(Input b) {
                 continue;
             }
             if (word(b, i, "type")) {
+                // Check the explicit V binding against the Darwin arm64 ABI.
+                if (word(b, i+1, "C") && t[i+2].kind == '.' && word(b, i+3, "time_t") &&
+                    t[i+4].kind == '=' && word(b, i+5, "i64")) {
+                    i += 6;
+                    continue;
+                }
                 if (t[i+1].kind != Name || t[i+2].kind != '=') return fail(b, i, 3);
                 if (sum_definition(b, i+3)) {
                     uint slot = function_slot(b, i+1, mod, false);
@@ -1563,6 +1714,7 @@ GPU void index_program(Input b) {
                     uint type = read_type(b, i, false, file);
                     if (enum_type(type)) scope = ArrayUnit + (type - EnumBase);
                     else if (sum_value(type)) scope = ArrayUnit + sum_id(type);
+                    else if (integer_alias(type)) scope = ArrayUnit + (type & 65535);
                     else if (named_bytes(type)) scope = ArrayUnit + (type - ByteArrayBase);
                     else if (type >= Record && type < ArrayUnit) scope = ArrayUnit + (type - Record);
                     else return fail(b, i, 3);
@@ -1575,9 +1727,16 @@ GPU void index_program(Input b) {
                     if (next_symbol > 65535) return fail(b, i, 11);
                     f.external = ushort(next_symbol++);
                     i += 2;
+                } else if (f.kind == Plain && t[i].kind == Name && t[i+1].kind == '.') {
+                    uint owner = function_slot(b, i, mod, false);
+                    if (owner == table_size(b) || !b.object[owner] ||
+                        b.functions[b.object[owner]-1].kind != StructDecl) return fail(b, i, 3);
+                    f.kind = StaticMethod;
+                    scope = StaticScope + b.object[owner]-1;
+                    i += 2;
                 }
-                bool equality = f.kind == Method && t[i].kind == Eq;
-                if (!equality && t[i].kind != Name) return fail(b, i, 3);
+                bool overload = f.kind == Method && (t[i].kind == Eq || t[i].kind == '<' || t[i].kind == '-');
+                if (!overload && t[i].kind != Name) return fail(b, i, 3);
                 bool typed_global = storage && t[i+1].kind != '=';
                 if (!f.external && (f.kind == Plain || f.kind == Method) && t[i+1].kind == '[') {
                     if (!generic_call(b, i) || word(b, i, "main") || word(b, i, "init")) return fail(b, i, 3);
@@ -1619,7 +1778,7 @@ GPU void index_program(Input b) {
                         if (!type) return fail(b, i, 3);
                         uint next = field_default(b, i, type);
                         if (!next) return fail(b, i, 3);
-                        i = next;
+                        i = after_field(b, next);
                         f.argc++;
                     }
                     f.end = i++;
@@ -1721,6 +1880,20 @@ GPU void index_program(Input b) {
                             if (t[i].kind == '[') depth++;
                             if (t[i].kind == ']') depth--;
                         }
+                        if (t[i+1].kind == '!') {
+                            // A leading integer cast fixes the width of a literal table.
+                            uint element = integer_type(b, f.body+1);
+                            if (element != Int && !fixed_tag(element)) return fail(b, f.body+1, 18);
+                            uint count = 0, at = f.body+1;
+                            while (at < i) {
+                                if (++count > 4095) return fail(b, at, 11);
+                                uint end = numeric_end(b, at);
+                                if (!end || (end != i && t[end].kind != ',')) return fail(b, at, 18);
+                                at = end+1;
+                            }
+                            f.result = FixedBase + fixed_tag(element) + count-1;
+                            i++;
+                        }
                     } else if (t[i].kind == '[') {
                         // The expression pass checks named string constants and literal ranges.
                         uint element = t[i+1].kind == Number || t[i+1].kind == '-' ? Int : Str;
@@ -1732,6 +1905,9 @@ GPU void index_program(Input b) {
                             if (element == Int) {
                                 if (t[i].kind == '-') i++;
                                 if (t[i].kind != Number) return fail(b, i, 18);
+                                uint end = numeric_end(b, i);
+                                if (!end) return fail(b, i, 18);
+                                i = end-1;
                             } else if (t[i].kind != StringLit && t[i].kind != Name)
                                 return fail(b, i, 18);
                             i++;
@@ -1819,10 +1995,12 @@ GPU void index_program(Input b) {
                     }
                     i++;
                 } else f.result = signature_type(b, i, f);
-                if (equality) {
+                if (overload) {
                     uint owner = scope - ArrayUnit;
+                    bool valid_result = t[f.name].kind == '-' ?
+                        signed_type(f.result) || unsigned_type(f.result) : f.result == Bool;
                     if (b.functions[owner].kind != StructDecl || f.argc != 2 || f.mut_args ||
-                        f.specialization || f.attributes || f.second || error_kind(f) || f.result != Bool ||
+                        f.specialization || f.attributes || f.second || error_kind(f) || !valid_result ||
                         param_type(b, f, 1) != Record + owner) return fail(b, f.name, 3);
                 }
                 if ((f.attributes & NoReturn) && f.result) return fail(b, i, 3);
@@ -1916,7 +2094,7 @@ GPU void index_program(Input b) {
         GLOBAL Function &f = b.functions[signal_id-1];
         uint id = param_type(b, f, 1) - CallbackBase;
         Function sig = b.functions[id];
-        if (sig.argc != 1 || sig.result) return fail(b, f.name, 3);
+        if (sig.argc != 1 || sig.result || error_kind(sig)) return fail(b, f.name, 3);
         uint arg = param_type(b, sig, 0);
         if (!enum_type(arg) || !word(b, b.functions[arg-EnumBase].name, "Signal"))
             return fail(b, f.name, 3);

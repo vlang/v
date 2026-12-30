@@ -25,4 +25,5 @@ pub fn diagnose(code int, pos int) {
 	if code == 19 { C.vg_report(pos, c'expected matching propagation or an or block') }
 	if code == 20 { C.vg_report(pos, c'cyclic constant initializer') }
 	if code == 21 { C.vg_report(pos, c'call requires an unsafe block') }
+	if code == 22 { C.vg_report(pos, c'unsupported floating-point literal') }
 }

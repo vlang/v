@@ -86,6 +86,7 @@ fn (batch Batch) diagnostic(code u32, pos u32) IError {
 		'expected matching propagation or an or block',
 		'cyclic constant initializer',
 		'call requires an unsafe block',
+		'unsupported floating-point literal',
 	]
 	message := if code < messages.len { messages[code] } else { 'unknown GPU error ${code}' }
 	if pos >= batch.bytes.len {

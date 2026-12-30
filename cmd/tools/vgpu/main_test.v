@@ -171,8 +171,17 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'const a = b + 1 const b = a fn main() {}':                                   'cyclic constant initializer'
 			'println(i64(9223372036854775808))':                                          'integer literal out of range'
 			'println(i64(-9223372036854775809))':                                         'integer literal out of range'
+			'println(1e+)':                                                               'unsupported floating-point literal'
+			'println(1.2__3)':                                                            'unsupported floating-point literal'
+			'println(1e-20)':                                                             'unsupported floating-point literal'
+			'println(18446744073709551616.0)':                                            'unsupported floating-point literal'
+			'println(1.5 % 1.0)':                                                         'type mismatch'
+			'println(f64(true))':                                                         'type mismatch'
+			'type Millis = i64 fn main() { println(Millis(1).missing()) }':               'unknown name'
 			'println(i32(2147483648))':                                                   'integer literal out of range'
 			'println(i32(-2147483649))':                                                  'integer literal out of range'
+			'type C.time_t = u32 fn main() {}':                                           'unsupported signature'
+			'fn C.time(&C.time_t) i64 fn main() { C.time(1) }':                           'invalid call arguments'
 			'fn C.a(&i32) fn main() { mut a := 0 C.a(&a) }':                              'invalid call arguments'
 			'fn f(n &int) { *n = 1 } fn main() {}':                                       'call requires an unsafe block'
 			'println(i16(-32769))':                                                       'integer literal out of range'
@@ -553,6 +562,9 @@ fn main() ! {
 			'fn main() { e := ?IError(none) println(e.msg()) }',
 			'fn main() { e := ?IError(none) if x := e {} println(x.msg()) }',
 			'fn main() { mut e := ?IError(none) e = 1 }',
+			'fn f() !int { return 1 } fn use(cb fn () int) {} fn main() { use(f) }',
+			'fn f() ?int { return 1 } fn use(cb fn () !int) {} fn main() { use(f) }',
+			'fn use(cb fn () !int) int { return cb() } fn main() {}',
 			'type Handler = fn (string) fn use(f Handler) {} fn cb(n int) {} fn main() { use(cb) }',
 			'fn f(a [2]int) {} fn main() { f([1, 2, 3]!) }',
 			'fn f(a [2]int) {} fn main() { f([1, 2]) }',
@@ -893,6 +905,45 @@ fn main() {
 			'busy',
 			'true',
 		]
+	}
+}
+
+fn test_metal_fallible_callbacks() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_loader_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		zoneinfo := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'zoneinfo_types.v'))!
+		loaders := zoneinfo.split_into_lines().filter(it.starts_with('pub type ZoneinfoLoaderFn ='))
+		assert loaders.len == 1
+		os.write_file(os.join_path(dir, 'main.v'), loaders[0] + "
+
+fn load(name string) ![]u8 {
+	if name == '' { return error('missing') }
+	return [u8(7), u8(9)]
+}
+fn forward(loader ZoneinfoLoaderFn, name string) ![]u8 {
+	return loader(name)!
+}
+fn empty() ?int { return none }
+fn read(cb fn () ?int) int {
+	return cb() or { -1 }
+}
+fn run_loader(loader ZoneinfoLoaderFn) ! {
+	data := forward(loader, 'UTC')!
+	println(data[1])
+	bad := forward(loader, '') or { [u8(42)] }
+	println(bad[0])
+	if v := loader('UTC') { println(v.len) }
+	println(read(empty))
+}
+fn main() { run_loader(load) or {} }
+")!
+		program := os.join_path(dir, 'loader')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '9\n42\n2\n-1'
 	}
 }
 
@@ -1687,6 +1738,155 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 	}
 }
 
+fn test_metal_duration_alias_methods() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_duration_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'units'))!
+		defer { os.rmdir_all(dir) or {} }
+		source := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'duration.v'))!
+		start := source.index('pub type Duration =') or { return error('missing Duration') }
+		end := source.index('fn duration_pad2(') or { return error('missing duration_pad2') }
+		os.write_file(os.join_path(dir, 'units', 'units.v'), 'module units\n' + source[start..end] +
+			source_block(source, 'pub fn (d Duration) times(')!)!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import units
+
+type Count = i64
+fn (n Count) seconds() int { return int(n) + 5 }
+fn main() {
+	a := units.second.times(-1.25)
+	println(a.nanoseconds())
+	println(a.microseconds())
+	println(a.milliseconds())
+	println(a.seconds())
+	println(units.hour.times(0.5).minutes())
+	println(units.hour.times(3.5).hours())
+	println(units.hour.times(36.0).days())
+	println(units.infinite.nanoseconds())
+	println(Count(7).seconds())
+	mut lookup := map[string]units.Duration{}
+	lookup['a'] = a
+	println(lookup['a'].milliseconds())
+	durations := [a, units.hour]
+	println(durations[1].seconds())
+	println(units.Duration(units.minute * 2).seconds())
+}
+")!
+		program := os.join_path(dir, 'durations')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['-1250000000', '-1250000', '-1250',
+			'-1.25', '30.0', '3.5', '1.5', '9223372036854775807', '12', '-1250', '3600.0', '120.0']
+	}
+}
+
+fn test_metal_float_arithmetic() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_float_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'main.v'), 'module main
+const duration_parse_limit = u64(1) << 63
+const fraction = 1.25e-2
+const approximate = f32(1.1)
+fn single(x f32) f32 { return -x * 1.5 }
+fn divide(x f64, y f64) f64 { return x / y }
+fn main() {
+	println(fraction * 80.0)
+	println(single(0.25))
+	println(approximate > f32(1.0))
+	println(0.1 + 0.2 == 0.3)
+	println(0.1 + 0.2 == 0.30000000000000004)
+	println(i32(-12.99))
+	println(u64(9.5))
+	println(f64(duration_parse_limit) > 0.0)
+	println(f64(i32(-3)) / 2.0)
+	println(f64(f32(16777217)) == 16777216.0)
+	println(0.25 < 0.5)
+	println(1.0 <= 1.0)
+	println(2.0 >= 2.5)
+	println(1e-19 == 0.0000000000000000001)
+	println(1e19 == f64(u64(10000000000000000000)))
+	println(-0.0)
+	nan_value := divide(0.0, 0.0)
+	println(nan_value != nan_value)
+	println(nan_value == nan_value)
+	println(nan_value < 0.0)
+	println(nan_value <= 0.0)
+	println(nan_value > 0.0)
+	println(nan_value >= 0.0)
+}
+')!
+		program := os.join_path(dir, 'numbers')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['1.0', '-0.375', 'true', 'false',
+			'true', '-12', '9', 'true', '-1.5', 'true', 'true', 'true', 'false', 'true', 'true',
+			'-0.0', 'true', 'false', 'false', 'false', 'false', 'false']
+	}
+}
+
+fn test_metal_time_comparison_and_subtraction() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_time_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		time := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'time.v'))!
+		operators := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'operator.v'))!
+		start := time.index('pub const days_before =') or { return error('missing days_before') }
+		end := time.index_after(']!', start) or { return error('missing end of days_before') }
+		source := time[start..end + 2] + '\n' + source_block(time, 'pub struct Time {')! +
+			source_block(time, 'pub fn Time.new(')! +
+			source_block(time, 'pub fn new(t Time)')! +
+			source_block(operators, 'pub fn (t1 Time) <')! +
+			source_block(operators, 'pub fn (lhs Time) -')!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+
+type Duration = i64
+const second = Duration(1000000000)
+
+struct Location {}
+
+fn normalize_new_time(t Time) Time { return t }
+fn time_with_unix(t Time) Time { return t }
+fn (t Time) unix() i64 { return t.unix }
+
+@[deprecated: 'use unix() instead']
+@[deprecated_after: '2026-09-30']
+fn (t Time) old_unix() i64 { return t.unix() }
+
+fn (d Duration) nanoseconds() i64 { return i64(d) }
+fn main() {
+	a := Time.new(Time{unix: 5 nanosecond: 4})
+	b := new(Time{unix: 5 nanosecond: 6})
+	c := Time{unix: 7 nanosecond: 2}
+	println(a < b)
+	println(a > b)
+	println(b >= a)
+	println(c <= b)
+	println(c >= c)
+	println(a <= a)
+	println((c - b).nanoseconds())
+	println((a - b).nanoseconds())
+	println(days_before[12])
+	mut t := Time{}
+	t.local_offset_known = true
+	t.local_offset_seconds = i32(-3600)
+	println(t.local_offset_known)
+	println(t.local_offset_seconds)
+}
+" + source)!
+		program := os.join_path(dir, 'clock')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['true', 'false', 'true', 'false',
+			'true', 'true', '1999999996', '-2', '365', 'true', '-3600']
+	}
+}
+
 fn test_metal_calendar_equality_and_optional_fields() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_calendar_${os.getpid()}')
@@ -1700,7 +1900,11 @@ fn test_metal_calendar_equality_and_optional_fields() ! {
 		mask_start := islamic.index('const umalqura_month_masks = [') or { return error('missing masks') }
 		table_end := islamic.index('fn umalqura_year_start(') or { return error('missing table end') }
 		metadata := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'calendar_metadata.v'))!
+		temporal := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'temporal_parse.v'))!
 		source := chinese[year_start..year_end] + islamic[mask_start..table_end] +
+			source_block(calendar, 'pub enum CalendarKind {')! +
+			source_block(temporal, 'struct ParsedAnnotations {')! +
+			source_block(temporal, 'fn calendar_or_default(')! +
 			source_block(metadata, 'pub struct CalendarEra {')! +
 			source_block(calendar, 'pub struct MonthCode {')! +
 			source_block(calendar, 'pub fn (a MonthCode) == (b MonthCode) bool {')! +
@@ -1737,13 +1941,20 @@ fn main() {
 	println(n == none)
 	n = 0
 	println(year(n))
+	missing_cal := ParsedAnnotations{}
+	println(calendar_or_default(missing_cal.calendar) == .iso8601)
+	first := ParsedAnnotations{calendar: .iso8601}
+	println(first.calendar != none)
+	println((first.calendar or { CalendarKind.julian }) == .iso8601)
+	if cal := first.calendar { println(cal == .iso8601) }
+	println(calendar_or_default(.julian) == .julian)
 }
 ")!
 		program := os.join_path(dir, 'calendar')
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '4294967296\n0\n203\ntrue\n2730\n-31826\ntrue\ntrue\nce\n0\n0\ntrue\n-1\n99\n-7\ntrue\n0'
+		assert run.output.trim_space() == '4294967296\n0\n203\ntrue\n2730\n-31826\ntrue\ntrue\nce\n0\n0\ntrue\n-1\n99\n-7\ntrue\n0\ntrue\ntrue\ntrue\ntrue\ntrue'
 	}
 }
 
@@ -2146,6 +2357,7 @@ fn main() {
 	mut nodes := []flat.NodeId{}
 	nodes << advance(flat.empty_node)
 	println(int(nodes[0]))
+	println(int(nodes[flat.NodeId(0)]))
 	mut texts := map[string]flat.TextId{}
 	texts['last'] = flat.TextId(4294967295)
 	println(u32(texts['last']))
@@ -2176,7 +2388,7 @@ fn check_storage() {
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '0\n0\ntrue\ncached\n65535\n0\n-1\n0\n4294967295'
+		assert run.output.trim_space() == '0\n0\ntrue\ncached\n65535\n0\n-1\n0\n0\n4294967295'
 	}
 }
 
@@ -2200,6 +2412,11 @@ __global tasks [2]thread
 
 fn publish(job Job) {
 	job.done <- job.value
+}
+
+fn respond(requests chan chan bool) {
+	reply := <-requests
+	reply <- true
 }
 
 fn send_many(out chan Job, done chan int, start int) int {
@@ -2234,13 +2451,19 @@ fn main() {
 	pending[0].wait()
 	spawn publish(Job{value: 456, done: done})
 	println(<-done)
+	requests := chan chan bool{}
+	reply := chan bool{cap: 1}
+	worker := spawn respond(requests)
+	requests <- reply
+	println(<-reply)
+	worker.wait()
 }
 ')!
 		program := os.join_path(dir, 'workers')
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '42\n79800\n0\n100\n200\n300\n123\n456'
+		assert run.output.trim_space() == '42\n79800\n0\n100\n200\n300\n123\n456\ntrue'
 	}
 }
 
@@ -2626,7 +2849,10 @@ fn test_metal_constant_tables() ! {
 		dir := os.join_path(os.temp_dir(), 'vgpu_tables_${os.getpid()}')
 		os.mkdir(dir)!
 		defer { os.rmdir_all(dir) or {} }
-		os.write_file(os.join_path(dir, 'main.v'), "
+		parse := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'parse.c.v'))!
+		buffers := parse.split_into_lines().filter(it.contains('_format_buffer = ['))
+		assert buffers.len == 2
+		os.write_file(os.join_path(dir, 'main.v'), buffers.join('\n') + "
 const flags = {'a': true, 'b': false}
 const offsets = [-7, 0, 0xffffffff,]
 struct Item { size int = -2 * 3 }
@@ -2636,6 +2862,9 @@ fn main() {
 	println(flags['b'])
 	println(offsets[0])
 	println(offsets[2])
+	println(date_format_buffer.len)
+	println(date_format_buffer[4])
+	println(time_format_buffer[2])
 	mut items := map[string]Item{}
 	println(items['missing'].size)
 	println(items.len)
@@ -2648,7 +2877,7 @@ fn main() {
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'true\nfalse\n-7\n4294967295\n-6\n0\n42'
+		assert run.output.trim_space() == 'true\nfalse\n-7\n4294967295\n10\n45\n58\n-6\n0\n42'
 	}
 }
 
@@ -2658,8 +2887,14 @@ fn test_metal_darwin_sleep_and_timespec() ! {
 		os.mkdir(dir)!
 		defer { os.rmdir_all(dir) or {} }
 		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'sleeping.c.v'))!
-		os.write_file(os.join_path(dir, 'main.c.v'), src.replace_once('module os', 'module main') + '
+		clock := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'time.c.v'))!
+		binding := clock.split_into_lines().filter(it.starts_with('type C.time_t =')
+			|| it.starts_with('fn C.time('))
+		assert binding.len == 2
+		os.write_file(os.join_path(dir, 'main.c.v'), src.replace_once('module os', 'module main') +
+			'\n' + binding.join('\n') + '\n' + source_block(clock, 'pub fn unix_now(')! + '
 fn main() {
+	println(unix_now() > 0)
 	sleep_ms(i64(1))
 	mut req := C.timespec{}
 	rem := C.timespec{4_294_967_298, 123_456}
@@ -2679,7 +2914,7 @@ fn main() {
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '4294967298\n123456\n4294967298\n4294967298\n-1\ntrue\n4'
+		assert run.output.trim_space() == 'true\n4294967298\n123456\n4294967298\n4294967298\n-1\ntrue\n4'
 	}
 }
 
