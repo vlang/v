@@ -6620,20 +6620,75 @@ fn main() {
 	]
 }
 
+const json2_array_and_callback_fixtures = &TransformRuntimeFixtures{}
+
+fn run_json2_array_or_callback_case(name string) string {
+	mut fixtures := json2_array_and_callback_fixtures
+	if fixtures.bin == '' {
+		fixtures.bin = compile_good_project(build_v_review_transform(), 'json2_array_and_callback',
+			'', json2_array_and_callback_files(), 'main.v')
+	}
+	return run_good_binary(fixtures.bin, name, name)
+}
+
 fn test_json2_encode_keeps_independent_array_element_specializations() {
-	v_bin := build_v_review_transform()
-	out := run_good(v_bin, 'json2_independent_array_element_specializations', 'import x.json2\n\nstruct Event {\n\tvalue int\n}\n\nstruct Payload {\n\tflags [][]bool\n\tevents []Event\n}\n\nfn main() {\n\tpayload := Payload{\n\t\tflags: [[true]]\n\t\tevents: [Event{\n\t\t\tvalue: 42\n\t\t}]\n\t}\n\tencoded := json2.encode(payload)\n\tprintln(json2.decode[Payload](encoded)!.events[0].value)\n}\n')
+	out := run_json2_array_or_callback_case('array')
 	assert out == '42'
 }
 
 fn test_json2_callback_field_keeps_declaring_module_and_pointer_depth() {
-	v_bin := build_v_review_transform()
-	out := run_good_project(v_bin, 'json2_callback_field_module', {
+	out := run_json2_array_or_callback_case('callback')
+	assert out == 'true'
+}
+
+fn json2_array_and_callback_files() map[string]string {
+	return {
 		'v.mod':         "Module { name: 'json2_callback_field_module' }\n"
 		'model/model.v': 'module model\n\npub struct Event {}\n\npub type Callback = fn (voidptr, &Event)\n\npub struct Config {\npub:\n\tcallback Callback\n}\n'
-		'main.v':        'module main\n\nimport model\nimport x.json2\n\nstruct Event {}\n\ntype Callback = fn (voidptr, &Event)\n\nstruct Config {\n\tcallback Callback\n}\n\nfn main() {\n\t_ := json2.decode[Config]("{}") or { Config{} }\n\tconfig := json2.decode[model.Config]("{}") or { model.Config{} }\n\tprintln(config.callback == unsafe { nil })\n}\n'
-	}, 'main.v')
-	assert out == 'true'
+		'main.v':        'module main
+
+import model
+import x.json2
+
+struct Event {}
+
+type Callback = fn (voidptr, &Event)
+
+struct Config {
+	callback Callback
+}
+
+struct PayloadEvent {
+	value int
+}
+
+struct Payload {
+	flags [][]bool
+	events []PayloadEvent
+}
+
+fn main() {
+	match arguments()[1] {
+		"array" {
+			payload := Payload{
+				flags: [[true]]
+				events: [PayloadEvent{
+					value: 42
+				}]
+			}
+			encoded := json2.encode(payload)
+			println(json2.decode[Payload](encoded)!.events[0].value)
+		}
+		"callback" {
+			_ := json2.decode[Config]("{}") or { Config{} }
+			config := json2.decode[model.Config]("{}") or { model.Config{} }
+			println(config.callback == unsafe { nil })
+		}
+		else { panic("unknown fixture") }
+	}
+}
+'
+	}
 }
 
 fn test_parallel_json2_specializations_emit_registered_bodies() {
