@@ -12488,7 +12488,8 @@ fn (mut t Transformer) try_lower_channel_method_call(call_id NodeId, node Node) 
 fn (mut t Transformer) lower_copied_channel_try_push(call_id NodeId, node Node, elem_type_id u32) ?NodeId {
 	if node.children_count != 2 { return none }
 	value_id := t.child(node, 1)
-	if t.node_value(t.unwrap_parens(value_id)).kind != .ident
+	kind := t.node_value(t.unwrap_parens(value_id)).kind
+	if (kind != .ident && !(kind in [.selector, .index] && t.tc.autofree_enabled()))
 		|| !t.borrowed_projection_clone_required(value_id, elem_type_id) {
 		return none
 	}
