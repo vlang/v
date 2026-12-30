@@ -161,3 +161,82 @@ fn test_autofree_guard_array_store() {
 		assert frees == allocations, '${jobs}: ${frees} of ${allocations} freed'
 	}
 }
+
+// An interface value has no clone, so an array that reaches one is stored without a copy.
+const autofree_guard_uncloneable_array_store_source = "import os
+
+interface Named {
+	name() string
+}
+
+struct Dog {
+	n string
+}
+
+fn (d Dog) name() string {
+	return d.n
+}
+
+struct Wrap {
+	id   int
+	item Named
+}
+
+struct App {
+mut:
+	groups map[string][]Named
+	wraps  map[string][]Wrap
+	nested map[string][][]Named
+	list   [][]Named
+	cur    []Named
+	wrap   []Wrap
+	deep   [][]Named
+	slots  [][]Named
+}
+
+fn (mut a App) choose(k string) {
+	if x := a.groups[k] {
+		a.cur = x
+		a.slots[0] = x
+	}
+	if x := a.wraps[k] {
+		a.wrap = x
+	}
+	if x := a.nested[k] {
+		a.deep = x
+	}
+	if x := a.list[1] {
+		a.slots[1] = x
+	}
+}
+
+fn main() {
+	n := os.args.len + 2
+	mut a := &App{
+		slots: [][]Named{len: 2}
+	}
+	a.groups['x'] = [Named(Dog{'r'.repeat(n)})]
+	a.wraps['x'] = [Wrap{7, Dog{'w'.repeat(n)}}]
+	a.nested['x'] = [[Named(Dog{'d'.repeat(n)})]]
+	a.list = [[Named(Dog{'0'})], [Named(Dog{'l'.repeat(n)})]]
+	a.choose('x')
+	println(a.cur[0].name())
+	println(a.slots[0][0].name())
+	println(a.wrap[0].id)
+	println(a.wrap[0].item.name())
+	println(a.deep[0][0].name())
+	println(a.slots[1][0].name())
+}
+"
+
+fn test_autofree_guard_uncloneable_array_store() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_guard_uncloneable_array_store_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_guard_uncloneable_array_store_source) or { panic(err) }
+	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+		'-gc', 'none', 'run', source])
+	assert out.exit_code == 0, out.output
+	assert out.output.trim_space().split_into_lines() == ['rrr', 'rrr', '7', 'www', 'ddd', 'lll'], out.output
+}
