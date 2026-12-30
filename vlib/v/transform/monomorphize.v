@@ -12170,7 +12170,10 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 			} else {
 				u32(0)
 			}
-			mut rhs_typ := (if rhs_raw_typ != 0 {
+			// The annotation of a function literal is its return type, not its own type.
+			mut rhs_typ := (if rhs_node.kind == .fn_literal {
+				t.fn_literal_type_text(rhs_node)
+			} else if rhs_raw_typ != 0 {
 				rhs_raw_typ
 			} else if decl_type_is_usable(rhs_node.typ)
 				&& !t.generic_arg_is_unresolved(rhs_node.typ) {
