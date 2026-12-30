@@ -14645,6 +14645,14 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
 			if owner := tc.cur_scope.lookup_owner_id(child.name_id()) {
 				tc.prepare_mut_local_owner_write()
 				tc.fn_context.mut_local_owners[child.value] = owner
+				if source := saved_fn_context.mut_local_owners[child.value] {
+					if source.is_reference_element {
+						tc.fn_context.mut_local_owners[child.value] = ScopeBindingOwner{
+							...owner
+							is_reference_element: true
+						}
+					}
+				}
 				if base := captured_mut_params[child.value] {
 					// A captured mutable parameter retains its caller-owned reference.
 					tc.fn_context.mut_param_base_types[child.value] = base
@@ -15935,12 +15943,14 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 		} else if array_elem := for_in_array_element(clean) {
 			tc.check_for_in_mutable_container(node, key_id, val_id, container_id, clean)
 			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, for_in_ref_binding_type(array_elem, yields_ref), node.op == .amp, source_yields_ref)
+			tc.mark_reference_element(&node, array_elem)
 		} else if clean is Map {
 			tc.check_for_in_mutable_container(node, key_id, val_id, container_id, clean)
 			if !has_val {
 				tc.record_value_error(.cannot_index, 'declare a key and a value variable when ranging a map: `for key, val in map {`\nuse `_` if you do not need the variable', key_id)
 			}
 			tc.insert_for_in_bindings(key_id, val_id, clean.key_type, for_in_ref_binding_type(clean.value_type, yields_ref), node.op == .amp, source_yields_ref)
+			tc.mark_reference_element(&node, clean.value_type)
 		} else if clean is String {
 			tc.check_for_in_mutable_container(node, key_id, val_id, container_id, clean)
 			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, builtin_u8_type, false, false)

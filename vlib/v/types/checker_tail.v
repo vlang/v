@@ -4812,6 +4812,27 @@ fn (tc &TypeChecker) mut_param_expr_base(expr_id flat.NodeId, typ Type) ?Type {
 	return none
 }
 
+// mutable_value_type returns the type of the value that `id` reads when it names a mutable
+// variable, also in `dump()`. Its own type `typ` can be the pointer that stores the variable:
+// `x` is a `&int` in `for mut x in [1, 2]`, but its value is an `int`.
+fn (tc &TypeChecker) mutable_value_type(id flat.NodeId, typ Type) Type {
+	if typ !is Pointer || tc.fn_context.mut_param_base_types.len == 0 {
+		return typ
+	}
+	mut value_id := tc.unwrap_value_expr_id(id)
+	for {
+		dumped := tc.nonempty_node_of_kind(value_id, .dump_expr) or { break }
+		value_id = tc.unwrap_value_expr_id(tc.a.child(dumped, 0))
+	}
+	variable := tc.node_of_kind(value_id, .ident) or { return typ }
+	if owner := tc.fn_context.mut_local_owners[variable.value] {
+		if owner.is_reference_element {
+			return typ
+		}
+	}
+	return tc.mut_param_base_for_current_ident(variable.value, typ) or { return typ }
+}
+
 fn (tc &TypeChecker) current_checked_fn_qname() ?string {
 	if tc.fn_context.node_id < 0 || tc.fn_context.node_id >= tc.a.nodes.len {
 		return none
@@ -6557,7 +6578,7 @@ fn (mut tc TypeChecker) record_uninferred_generic_method_type(id flat.NodeId, no
 		arg_id := tc.call_arg_value(tc.a.child(&node, arg_idx))
 		arg_node := tc.a.node(arg_id)
 		mut actual := tc.short_struct_call_arg_type(raw_arg) or {
-			tc.resolve_generic_call_arg_type(arg_id)
+			tc.generic_call_arg_value_type(arg_id)
 		}
 		if arg_node.kind == .lambda_expr && param_idx < info.params.len {
 			actual = tc.contextual_generic_lambda_type(arg_id, info.params[param_idx], generic_params, inferred_types) or { actual }
@@ -16441,7 +16462,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			continue
 		}
 		if expected_value is OptionType && actual is Pointer
-			&& unalias_type(expected_value.base_type) !is Pointer && !compatible_interface_value_arg {
+			&& unalias_type(expected_value.base_type) !is Pointer && !compatible_interface_value_arg
+			&& tc.mutable_value_type(arg_id, actual) is Pointer {
 			tc.record_argument_error(.call_arg_mismatch, 'cannot use `&${actual.base_type.name()}` as `?${expected_value.base_type.name()}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			continue
 		}
@@ -18374,7 +18396,7 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info 
 					tc.infer_generic_type_text_from_type(param_texts[param_idx], actual, generic_params, mut inferred)
 					continue
 				}
-				actual := tc.resolve_generic_call_arg_type(arg_id)
+				actual := tc.generic_call_arg_value_type(arg_id)
 				tc.infer_generic_type_text_from_type(elem_text, actual, generic_params, mut inferred)
 			}
 			break
@@ -18383,7 +18405,7 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info 
 		arg_id := tc.call_arg_value(tc.a.child(&node, arg_idx))
 		arg_node := tc.a.node(arg_id)
 		mut actual := tc.short_struct_call_arg_type(raw_arg) or {
-			tc.resolve_generic_call_arg_type(arg_id)
+			tc.generic_call_arg_value_type(arg_id)
 		}
 		if arg_node.kind == .lambda_expr && param_idx < info.params.len {
 			actual = tc.contextual_generic_lambda_type(arg_id, info.params[param_idx], generic_params, inferred_types) or { actual }
@@ -18413,7 +18435,7 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info 
 					// A shorthand with a literal value is parsed as an anonymous
 					// aggregate. The initialized field takes its type from the
 					// value, not from that aggregate type.
-					actual = tc.resolve_generic_call_arg_type(arg_id)
+					actual = tc.generic_call_arg_value_type(arg_id)
 				}
 				param_type_id = field_type_id
 			}
@@ -18552,6 +18574,12 @@ fn (tc &TypeChecker) generic_signature_arg_text(fn_name string, arg_id u32, arg_
 		return locked_id
 	}
 	return arg_id
+}
+
+// generic_call_arg_value_type returns the type from which a generic call infers a type
+// parameter: the type of the argument's value, not of the pointer that stores a variable.
+fn (mut tc TypeChecker) generic_call_arg_value_type(id flat.NodeId) Type {
+	return tc.mutable_value_type(id, tc.resolve_generic_call_arg_type(id))
 }
 
 fn (mut tc TypeChecker) resolve_generic_call_arg_type(id flat.NodeId) Type {

@@ -14671,7 +14671,7 @@ fn (mut t Transformer) dump_value_string(expr NodeId, typ_id u32) NodeId {
 
 fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 	if node.children_count == 0 { return t.make_empty() }
-	child_id := t.first_child(node)
+	child_id := t.unwrap_parens(t.first_child(node))
 	mut typ := t.node_type(child_id)
 	mut has_active_smartcast := false
 	dump_smartcasts := t.smartcasts_for_expr(child_id)
@@ -14761,6 +14761,13 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 	} else {
 		t.transform_expr(child_id)
 	}
+	if child_node.kind == .dump_expr {
+		// The inner dump already read a variable through the pointer that stores it.
+		inner_type := t.node_type(child)
+		if is_known_type(inner_type) {
+			typ = inner_type
+		}
+	}
 	if dump_mut_param {
 		child = t.make_prefix(.mul, child)
 		t.annotate(child, typ)
@@ -14795,6 +14802,24 @@ fn (mut t Transformer) transform_dump_expr(node Node) NodeId {
 		t.pending_stmts << t.make_expr_stmt(t.make_call('eprintln', [message]))
 	}
 	return t.make_ident(temp_name)
+}
+
+// dumped_value_type returns the type `T` of `id`, a `dump(x)` of a mutable capture or parameter `x`
+// that is stored as a `&T`. For a `for mut` variable the checker takes `dump(x)` as a `&T` too.
+fn (t &Transformer) dumped_value_type(id NodeId) ?u32 {
+	mut value_id := id
+	for {
+		node := t.checked_node(value_id) or { return none }
+		if node.kind !in [.paren, .dump_expr] || node.children_count != 1 { break }
+		value_id = t.first_child(node)
+	}
+	if value_id == id || isnil(t.tc) { return none }
+	value_type := t.pointer_value_expr_type(value_id) or { return none }
+	checked := t.tc.expr_type(id) or { return none }
+	if t.normalize_type_alias(checked.source_type_id()) != t.normalize_type_alias(value_type) {
+		return none
+	}
+	return value_type
 }
 
 fn (t &Transformer) dump_expr_display_text(source string, child Node) string {
@@ -31322,6 +31347,7 @@ fn (t &Transformer) array_literal_pointer_value_elem_type(node Node) ?u32 {
 
 fn (t &Transformer) array_literal_child_value_type(id NodeId) u32 {
 	if typ := t.pointer_value_expr_type(id) { return typ }
+	if typ := t.dumped_value_type(id) { return typ }
 	return t.node_type(id)
 }
 
