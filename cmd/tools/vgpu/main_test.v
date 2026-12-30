@@ -396,6 +396,12 @@ fn main() ! {
 			'fn main() { e := ?IError(none) if x := e {} println(x.msg()) }',
 			'fn main() { mut e := ?IError(none) e = 1 }',
 			'type Handler = fn (string) fn use(f Handler) {} fn cb(n int) {} fn main() { use(cb) }',
+			'fn f(a [2]int) {} fn main() { f([1, 2, 3]!) }',
+			'fn f(a [2]int) {} fn main() { f([1, 2]) }',
+			'fn main() { mut a := [1, 2]! a << 3 }',
+			'enum Bad { a = missing } fn main() {}',
+			'enum Bad { a = 2147483647 b } fn main() {}',
+			'enum Bad { a = 1 a = 2 } fn main() {}',
 			'struct Plain {} fn f() IError { return Plain{} } fn main() {}',
 			'struct Bad { Error } pub fn (b Bad) msg() int { return 0 } fn f() ! { return Bad{} } fn main() {}',
 			'fn f(n int) int { return n } fn g(cb fn (string) int) {} fn main() { g(f) }',
@@ -1152,6 +1158,65 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == 'true\ndir\nf\nfalse\ntrue\ndir\nmissing\n2\ntrue\n0\nelse\nguard\n2\n511'
+	}
+}
+
+fn test_metal_process_descriptors_and_signals() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_process_${os.getpid()}')
+		lib := os.join_path(dir, 'os')
+		os.mkdir_all(lib)!
+		defer { os.rmdir_all(dir) or {} }
+		osdir := os.join_path(@VMODROOT, 'vlib', 'os')
+		src := os.read_file(os.join_path(osdir, 'process.v'))!
+		realpath := os.read_file(os.join_path(osdir, 'realpath.v'))!
+		os.cp(os.join_path(osdir, 'signal.v'), os.join_path(lib, 'signal.v'))!
+		os.write_file(os.join_path(lib, 'process.v'), 'module os\n' +
+			source_block(src, 'pub enum ProcessState {')! +
+			source_block(src, '@[heap]\npub struct Process {')! +
+			source_block(src, 'pub fn new_process(')! +
+			source_block(src, 'pub fn (mut p Process) set_args(')! +
+			source_block(src, 'pub fn (mut p Process) set_stdin_path(')! +
+			source_block(realpath, 'fn fsys_realpath_readlink(')! + "
+pub fn readlink_test() int {
+	n, code := fsys_realpath_readlink('x', unsafe { nil }, 0)
+	return n + code
+}")!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import os
+fn show(fd [3]int) {
+	println(fd.len)
+	for i in fd { println(i) }
+}
+fn main() {
+	invoke(handle)
+	println(int(os.Signal.stkflt))
+	println(int(os.Signal.hup))
+	println(int(os.Signal.sys))
+	println(os.readlink_test())
+	p := os.new_process('v')
+	println(p.filename)
+	println(p.code)
+	println(p.status == .not_started)
+	show(p.stdio_fd)
+	mut plain := os.Process{}
+	plain.set_args(['run'])
+	plain.set_stdin_path('input')
+	println(plain.args[0])
+	println(plain.stdin_path)
+	println(plain.stdio_fd[2])
+	data := [256]u8{}
+	println(data.len)
+	println(data[255])
+	println(data[253..].len)
+}
+fn handle(signal os.Signal) { println(int(signal)) }
+fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '30\n-1\n1\n12\n0\nv\n-1\ntrue\n3\n-1\n-1\n-1\nrun\ninput\n0\n256\n0\n3'
 	}
 }
 

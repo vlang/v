@@ -92,7 +92,11 @@ build defines. Use explicit input files when other build selectors are needed.
   Types defined with `type Name = i64` share the `i64` representation.
   Named byte arrays such as `type Builder = []u8` support conversion from `[]u8`,
   array operations and methods, including mutable receivers.
-  Simple enums use consecutive values starting at zero.
+  Enums count from zero unless a member specifies an integer literal or a local integer
+  constant initialized with a literal. The next member continues from that value.
+  Enum fields accept defaults such as `status State = .ready`.
+- Fixed `int` and `u8` arrays accept decimal lengths from 1 to 4095. Use `[3]int{}` to
+  zero-initialize an array or `[-1, -1, -1]!` for a literal. Slicing produces a dynamic array.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, boolean or nil defaults. Methods accept value,
   read-only reference and mutable receivers. Call mutable methods on mutable variables.
@@ -122,7 +126,7 @@ build defines. Use explicit input files when other build selectors are needed.
 - Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
   Calls support up to eight arguments including an optional
   `...int` tail. The Darwin arm64 backend places variadic integers on the stack.
-  Arguments and results may be integers or opaque pointers (`&C.Name`, `voidptr`, `&u16`,
+  Arguments and results may be integers or opaque pointers (`&C.Name`, `voidptr`, `&u8`, `&u16`,
   `&&u16`). An `&char` argument must be a plain C string literal such as `c'abc'`.
   The compiler uses only the V declarations. It cannot access fields of opaque C types.
   The caller must declare the correct ABI. The target defines the Darwin error numbers

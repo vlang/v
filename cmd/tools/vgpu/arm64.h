@@ -443,6 +443,18 @@ GPU_NOINLINE void make_array(LOCAL Builder &c, uint count) {
     }
 }
 
+// Fixed arrays share the count-prefixed layout. Zero their slots at runtime
+// so the instruction budget is independent of the declared length.
+GPU void zero_array(LOCAL Builder &c, uint count) {
+    emit(c, 0x52800000 | ((count+1) << 8));
+    library_call(c, CallMalloc);
+    emit(c, 0x52800001 | (count << 5));
+    emit(c, 0xf9000001);
+    emit(c, 0xf821781f); // str xzr, [x0, x1, lsl #3]
+    emit(c, 0x71000421); // subs w1, w1, #1
+    emit(c, 0x54ffffc1); // b.ne loop
+}
+
 GPU void copy_elements(LOCAL Builder &c, uint src) {
     emit(c, 0x340000a4); // cbz w4, done
     emit(c, 0xf8408c05 | (src << 5)); // ldr x5, [src, #8]!
@@ -467,6 +479,7 @@ GPU void sequence_bounds(LOCAL Builder &c, bool bytes, bool explicit_end) {
 // Unsigned comparisons reject negative bounds. Strings need a fresh terminator
 // because the end of the slice can be in the middle of the source.
 GPU_NOINLINE void slice_sequence(LOCAL Builder &c, bool bytes, bool explicit_end) {
+    if (fixed_length(c.type)) c.type = ArrayUnit + element_type(c.type);
     sequence_bounds(c, bytes, explicit_end);
     if (explicit_end) {
         emit(c, 0x6b03005f); // cmp w2, w3
@@ -527,35 +540,11 @@ GPU_NOINLINE void append_strings(LOCAL Builder &c, uint slot) {
     c.type = c.types[slot];
 }
 
-// Fold the sign in unsigned arithmetic so both signed minima are representable.
 GPU_NOINLINE uint integer_literal(LOCAL Builder &c, uint type, bool negative) {
-    Token token = c.b.tokens[c.i];
-    bool wide = is_wide(type);
-    ulong limit = wide ? 0x7ffffffffffffffful : 0x7ffffffful;
-    limit = unsigned_type(type) ? limit * 2 + 1 : limit + negative;
-    if (type == U8) limit = 255;
-    uint p = token.start;
-    bool octal = c.b.src[p+1] == 'o';
-    bool hex = c.b.src[p+1] == 'x';
-    if (octal || hex) p += 2;
-    if (p >= token.end) return 17;
     ulong value = 0;
-    for (; p < token.end; p++) {
-        uint d = c.b.src[p] - '0';
-        if (hex) {
-            d = hex_digit(c.b.src[p]);
-            if (d > 15 || value > ((limit - d) >> 4)) return 17;
-            value = (value << 4) + d;
-        } else if (octal) {
-            if (d > 7 || value > ((limit - d) >> 3)) return 17;
-            value = (value << 3) + d;
-        } else {
-            if (value > (limit - d) / 10) return 17;
-            value = value * 10 + d;
-        }
-    }
-    if (negative) value = 0ul - value;
-    if (type == U8) value &= 255;
+    uint err = parse_integer(c.b, c.i, type, negative, value);
+    if (err) return err;
+    bool wide = is_wide(type);
     emit(c, (wide ? 0xd2800000 : 0x52800000) | ((uint(value) & 65535) << 5));
     for (uint j = 1; j < (wide ? 4u : 2u); j++) {
         uint part = uint(value >> (16*j)) & 65535;
@@ -569,8 +558,11 @@ GPU uint enum_member(LOCAL Builder &c, uint type) {
     if (!enum_type(type)) return 18;
     Function decl = c.b.functions[type - EnumBase];
     for (uint j = decl.body; j < decl.end; j++) {
-        if (!same(c.b, c.i, j)) continue;
-        emit(c, 0x52800000 | ((j-decl.body) << 5));
+        uint member = decl.base + 2*(j-decl.body);
+        if (!same(c.b, c.i, c.b.code[member])) continue;
+        uint value = c.b.code[member+1];
+        emit(c, 0x52800000 | ((value & 65535) << 5));
+        if (value >> 16) emit(c, 0x72a00000 | ((value >> 16) << 5));
         c.type = type;
         return c.error;
     }
@@ -719,11 +711,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == '[') {
-                if (t[c.i+1].kind == ']') {
+                if (t[c.i+1].kind == ']' || (t[c.i+1].kind == Number && t[c.i+2].kind == ']' &&
+                    (word(c.b, c.i+3, "int") || word(c.b, c.i+3, "u8")))) {
                     c.type = read_type(c.b, c.i, false, c.file);
                     if (c.type < ArrayUnit || t[c.i].kind != '{' || t[c.i+1].kind != '}') return 18;
                     c.i += 2;
-                    make_array(c, 0);
+                    if (fixed_length(c.type)) zero_array(c, fixed_length(c.type));
+                    else make_array(c, 0);
                     emit(c, Push);
                     operand = false;
                 } else {
@@ -811,7 +805,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             } else if (k == Number) {
                 bool negative = depth && ops[depth-1].kind == Negate;
                 if (negative) depth--;
-                uint type = !depth && expected == U8 && !negative ? U8 : Int;
+                uint type = !depth && unsigned_type(expected) && !negative ? expected : Int;
                 if (depth) {
                     Operator op = ops[depth-1];
                     if (op.kind == CastValue && !named_bytes(op.target) &&
@@ -1165,6 +1159,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (k == ',') c.i++;
                 make_array(c, array.commas);
                 c.type = array.target + ArrayUnit;
+                if (t[c.i+1].kind == '!') {
+                    if (array.target != Int && array.target != U8) return 18;
+                    c.type = FixedBase + (array.target == U8 ? 4096 : 0) + array.commas;
+                    c.i++;
+                }
                 emit(c, Push);
                 depth--;
             }
@@ -1285,6 +1284,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i++;
                 continue;
             }
+            if (enum_type(c.type)) c.type = Int;
             if (c.type != Int && c.type != Wide && !unsigned_type(c.type)) return 18;
             pop_value(c, 0);
             if (is_wide(dest) && c.type == Int) emit(c, 0x93407c00);
@@ -1790,7 +1790,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             c.i++;
             if (op == Append) {
                 uint dest = c.types[slot];
-                if (!array_type(dest)) return 18;
+                if (!array_type(dest) || fixed_length(dest)) return 18;
                 uint err = expression(c, false, false, 1, element_type(dest));
                 if (err) return err;
                 if (c.type != dest && c.type != element_type(dest)) return 18;
@@ -1835,7 +1835,11 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
         c.i++;
         uint type = read_type(c.b, c.i, false, f.file);
         uint next = field_default(c.b, c.i, type);
-        if (next != c.i && type == Bool) {
+        if (next != c.i && enum_type(type)) {
+            c.i += 2;
+            uint err = enum_member(c, type);
+            if (err) return err;
+        } else if (next != c.i && type == Bool) {
             emit(c, word(c.b, c.i+1, "true") ? 0x52800020 : 0x52800000);
         } else if (next != c.i && (type == Int || type == Wide || unsigned_type(type))) {
             c.i++;
@@ -1849,6 +1853,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             emit(c, 0);
         } else if (map_value(type)) empty_map(c);
         else if (pointer_type(type)) emit(c, 0xd2800000);
+        else if (fixed_length(type)) zero_array(c, fixed_length(type));
         else if (type >= ArrayUnit) make_array(c, 0);
         else if (type >= Record) emit_call(c, type - Record);
         else emit(c, 0x52800000);

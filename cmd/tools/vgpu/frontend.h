@@ -261,14 +261,22 @@ enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArra
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, CallbackBase = 1 << 18,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
-    ByteArrayBase = ArrayUnit + (1 << 19), Opaque = 1 << 30, U16Pointer, U16PointerPointer, NamedPointer
+    ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
+    Opaque = 1 << 30, U8Pointer, U16Pointer, U16PointerPointer, NamedPointer
 };
 
 GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
 // A named byte array keeps its declaration id for method lookup while
 // using ordinary array slots for elements, length and iteration.
 GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArrayBase + 65536; }
-GPU uint element_type(uint type) { return named_bytes(type) ? U8 : type - ArrayUnit; }
+GPU uint fixed_length(uint type) {
+    return type >= FixedBase && type < FixedBase + 8192 ? type & 4095 : 0;
+}
+
+GPU uint element_type(uint type) {
+    if (fixed_length(type)) return type & 4096 ? U8 : Int;
+    return named_bytes(type) ? U8 : type - ArrayUnit;
+}
 GPU bool callback_type(uint type) { return type >= CallbackBase && type < EnumBase; }
 GPU bool record_ref(uint type) { return type >= Reference && type < ArrayUnit; }
 GPU bool pointer_type(uint type) {
@@ -330,6 +338,20 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (++rank > 32) return Void;
         i += 2;
     }
+    if (!external && b.tokens[i].kind == '[' && b.tokens[i+1].kind == Number &&
+        b.tokens[i+2].kind == ']' && (word(b, i+3, "int") || word(b, i+3, "u8"))) {
+        Token n = b.tokens[i+1];
+        uint count = 0;
+        for (uint p = n.start; p < n.end; p++) {
+            if (!digit(b.src[p])) { i = start; return Void; }
+            count = count * 10 + b.src[p] - '0';
+            if (count > 4095) { i = start; return Void; }
+        }
+        if (!count || rank == 32) { i = start; return Void; }
+        bool bytes = word(b, i+3, "u8");
+        i += 4;
+        return rank*ArrayUnit + FixedBase + (bytes ? 4096 : 0) + count;
+    }
     bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
                word(b, i+2, "string") && b.tokens[i+3].kind == ']';
     if (map) i += 4;
@@ -344,6 +366,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         i += 2;
         return U16PointerPointer;
     } else if (!rank && !map && b.tokens[i].kind == '&') {
+        if (word(b, i+1, "u8")) { i += 2; return U8Pointer; }
         if (word(b, i+1, "u16")) { i += 2; return U16Pointer; }
         if (external && word(b, i+1, "char")) { i += 2; return CStr; }
         // Only the V declaration names the pointee. Never inspect its C layout.
@@ -433,6 +456,7 @@ GPU uint field_default(Input b, uint i, uint type) {
     if (b.tokens[i].kind != '=') return i;
     i++;
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
+    if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if (type == OptionalError && word(b, i, "none")) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
     if (type == Int || type == Wide || unsigned_type(type)) {
@@ -633,6 +657,71 @@ GPU_NOINLINE void resolve_constants(Input b) {
     }
 }
 
+// Fold the sign in unsigned arithmetic so both signed minima are representable.
+GPU_NOINLINE uint parse_integer(Input b, uint i, uint type, bool negative, LOCAL ulong &value) {
+    Token token = b.tokens[i];
+    bool wide = is_wide(type);
+    ulong limit = wide ? 0x7ffffffffffffffful : 0x7ffffffful;
+    limit = unsigned_type(type) ? limit * 2 + 1 : limit + negative;
+    if (type == U8) limit = 255;
+    uint p = token.start;
+    bool octal = b.src[p+1] == 'o';
+    bool hex = b.src[p+1] == 'x';
+    if (octal || hex) p += 2;
+    if (p >= token.end) return 17;
+    value = 0;
+    for (; p < token.end; p++) {
+        uint d = b.src[p] - '0';
+        if (hex) {
+            d = hex_digit(b.src[p]);
+            if (d > 15 || value > ((limit - d) >> 4)) return 17;
+            value = (value << 4) + d;
+        } else if (octal) {
+            if (d > 7 || value > ((limit - d) >> 3)) return 17;
+            value = (value << 3) + d;
+        } else {
+            if (value > (limit - d) / 10) return 17;
+            value = value * 10 + d;
+        }
+    }
+    if (negative) value = 0ul - value;
+    if (type == U8) value &= 255;
+    return 0;
+}
+
+// Enum declarations emit no text. Their reserved code words initially hold
+// initializer token indices. Resolve these after forward constants are known.
+GPU_NOINLINE void resolve_enums(Input b) {
+    for (uint id = 0; id < b.state->count; id++) {
+        Function f = b.functions[id];
+        if (f.kind != EnumDecl) continue;
+        uint value = 0;
+        for (uint j = f.body; j < f.end; j++) {
+            uint slot = f.base + 2*(j - f.body) + 1;
+            uint i = b.code[slot];
+            if (i) {
+                if (b.tokens[i].kind == Name) {
+                    uint pos = function_slot(b, i, file_module(b, f.file), false);
+                    if (pos == table_size(b) || !b.object[pos]) return fail(b, i, 9);
+                    Function dep = b.functions[b.object[pos]-1];
+                    if (dep.kind != ConstantDecl || dep.result != Int ||
+                        dep.end != dep.body + 1 + uint(b.tokens[dep.body].kind == '-'))
+                        return fail(b, i, 18);
+                    i = dep.body;
+                }
+                bool negative = b.tokens[i].kind == '-';
+                if (negative) i++;
+                if (b.tokens[i].kind != Number) return fail(b, i, 18);
+                ulong literal = 0;
+                uint err = parse_integer(b, i, Int, negative, literal);
+                if (err) return fail(b, i, err);
+                value = uint(literal);
+            } else if (value == 0x80000000u) return fail(b, b.code[slot-1], 17);
+            b.code[slot] = value++;
+        }
+    }
+}
+
 // Resolve signatures before launching body workers, including forward calls.
 GPU void index_program(Input b) {
     GLOBAL Token *t = b.tokens;
@@ -714,15 +803,28 @@ GPU void index_program(Input b) {
                 if (slot == table_size(b) || !b.object[slot]) return fail(b, i, 3);
                 GLOBAL Function &decl = b.functions[b.object[slot]-1];
                 i += 3;
-                decl.body = i;
+                decl.body = decl.end = i;
+                decl.base = f.base;
                 while (t[i].kind == Name) {
-                    if (i-decl.body >= 65536) return fail(b, i, 11);
-                    for (uint j = decl.body; j < i; j++)
-                        if (same(b, i, j)) return fail(b, i, 4);
-                    i++;
+                    if (decl.end-decl.body >= 65536) return fail(b, i, 11);
+                    for (uint j = decl.body; j < decl.end; j++)
+                        if (same(b, i, b.code[decl.base + 2*(j-decl.body)])) return fail(b, i, 4);
+                    uint name = i++;
+                    uint init = 0;
+                    if (t[i].kind == '=') {
+                        init = ++i;
+                        if (t[i].kind == '-') i++;
+                        if (t[i].kind != Number && !(i == init && t[i].kind == Name))
+                            return fail(b, i, 18);
+                        i++;
+                    }
+                    uint member = decl.base + 2*(decl.end - decl.body);
+                    b.code[member] = name;
+                    b.code[member+1] = init;
+                    decl.end++;
                 }
-                if (i == decl.body || t[i].kind != '}') return fail(b, i, 3);
-                decl.end = i++;
+                if (decl.end == decl.body || t[i].kind != '}') return fail(b, i, 3);
+                i++;
                 continue;
             }
             uint id = st.count;
@@ -934,4 +1036,5 @@ GPU void index_program(Input b) {
     // The object size slot is free until layout computes the final byte count.
     st.size = initializers;
     resolve_constants(b);
+    if (!st.error) resolve_enums(b);
 }
