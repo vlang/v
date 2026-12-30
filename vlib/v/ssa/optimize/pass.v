@@ -1,5 +1,6 @@
 module optimize
 
+import os
 import v.ssa
 
 // Pass is a single optimizer step. Implementations are stateless; shared
@@ -49,8 +50,12 @@ pub fn (mut pm PassManager) run(mut m ssa.Module, opts OptimizeOptions) {
 	mut ctx := PassContext{
 		opts: opts
 	}
+	disabled_parts := os.getenv('V3_SSA_O3_DISABLE').split(',').map(it.trim_space())
 	for i in 0 .. pm.passes.len {
 		mut p := pm.passes[i]
+		if p.label() != '' && p.label() in disabled_parts {
+			continue
+		}
 		p.run(mut m, mut ctx)
 		if p.label() != '' && (opts.verify_each_pass || opts.strict_verify) {
 			verify_and_panic_with_options(m, p.label(), VerifyPanicOptions{
@@ -70,15 +75,33 @@ pub fn default_pipeline(opts OptimizeOptions) []Pass {
 		passes << InlinePass{}
 	}
 	passes << FoldPass{}
+	if opts.o3 {
+		passes << SccpPass{}
+		passes << SpecializePass{}
+	}
 	passes << BranchPass{}
 	if opts.mem2reg {
 		passes << PreSsaPass{}
 		passes << DominatorsPass{}
 		passes << Mem2regPass{}
 		passes << SimplifyPhiPass{}
+		if opts.o3 {
+			passes << LoopPass{}
+			passes << SroaPass{}
+		}
 		passes << CsePass{}
+		if opts.o3 {
+			passes << GvnPass{}
+		}
 		passes << MemoryPass{}
+		if opts.o3 {
+			passes << MemoryO3Pass{}
+		}
 		passes << SimplifyPhi2Pass{}
+		if opts.o3 {
+			passes << VrangePass{}
+			passes << JumpThreadPass{}
+		}
 	}
 	if opts.eliminate_phis {
 		passes << EliminatePhiPass{}
@@ -313,4 +336,114 @@ fn (p FinalizePass) label() string {
 fn (p FinalizePass) run(mut m ssa.Module, mut _ctx PassContext) {
 	order_blocks_rpo(mut m)
 	verify_ssa(m, 'optimization')
+}
+
+// o3_refresh restores the use lists and CFG after a pass that rewrote the IR.
+fn o3_refresh(mut m ssa.Module) {
+	rebuild_use_lists(mut m)
+	build_cfg(mut m)
+}
+
+// SccpPass propagates constants and CFG reachability across phis and branches.
+struct SccpPass {}
+
+fn (p SccpPass) label() string {
+	return 'sccp'
+}
+
+fn (p SccpPass) run(mut m ssa.Module, mut _ctx PassContext) {
+	if sccp_optimize(mut m) {
+		o3_refresh(mut m)
+	}
+}
+
+// SpecializePass clones small callees for call sites with constant arguments.
+struct SpecializePass {}
+
+fn (p SpecializePass) label() string {
+	return 'specialize'
+}
+
+fn (p SpecializePass) run(mut m ssa.Module, mut _ctx PassContext) {
+	if specialize_constant_args(mut m) {
+		o3_refresh(mut m)
+	}
+}
+
+// LoopPass hoists loop-invariant code and reduces invariant induction arithmetic.
+struct LoopPass {}
+
+fn (p LoopPass) label() string {
+	return 'loops'
+}
+
+fn (p LoopPass) run(mut m ssa.Module, mut _ctx PassContext) {
+	if optimize_loops(mut m) {
+		o3_refresh(mut m)
+	}
+}
+
+// SroaPass replaces scalar-accessed non-escaping aggregates with scalars.
+struct SroaPass {}
+
+fn (p SroaPass) label() string {
+	return 'sroa'
+}
+
+fn (p SroaPass) run(mut m ssa.Module, mut _ctx PassContext) {
+	if sroa(mut m) {
+		o3_refresh(mut m)
+	}
+}
+
+// GvnPass eliminates globally equivalent pure expressions.
+struct GvnPass {}
+
+fn (p GvnPass) label() string {
+	return 'gvn'
+}
+
+fn (p GvnPass) run(mut m ssa.Module, mut _ctx PassContext) {
+	if gvn_optimize(mut m) {
+		o3_refresh(mut m)
+	}
+}
+
+// MemoryO3Pass forwards loads and removes dead stores across basic blocks.
+struct MemoryO3Pass {}
+
+fn (p MemoryO3Pass) label() string {
+	return 'memory_o3'
+}
+
+fn (p MemoryO3Pass) run(mut m ssa.Module, mut _ctx PassContext) {
+	if memory_o3(mut m) {
+		o3_refresh(mut m)
+	}
+}
+
+// VrangePass simplifies branches and comparisons using integer range bounds.
+struct VrangePass {}
+
+fn (p VrangePass) label() string {
+	return 'vrange'
+}
+
+fn (p VrangePass) run(mut m ssa.Module, mut _ctx PassContext) {
+	if vrange_simplify(mut m) {
+		o3_refresh(mut m)
+	}
+}
+
+// JumpThreadPass redirects edges whose outcome is implied by a predecessor.
+struct JumpThreadPass {}
+
+fn (p JumpThreadPass) label() string {
+	return 'thread_jumps'
+}
+
+fn (p JumpThreadPass) run(mut m ssa.Module, mut _ctx PassContext) {
+	if thread_jumps(mut m) {
+		o3_refresh(mut m)
+	}
 }
