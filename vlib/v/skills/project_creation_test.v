@@ -82,3 +82,18 @@ fn test_library_imports_survive_special_filename_markers() {
 		assert os.read_file(os.join_path(dir, 'AGENTS.md'))!.contains('`${filename}` is the module root')
 	}
 }
+
+fn test_init_web_preserves_existing_files_and_creates_missing_ones() {
+	for keep in ['assets/main.css', 'templates/index.html'] {
+		dir := os.join_path(project_root, 'web_' + os.file_ext(keep).trim_left('.'))
+		path := os.join_path(dir, keep)
+		os.mkdir_all(os.dir(path))!
+		os.write_file(path, 'custom content')!
+		result := cmdexec.run_in_merged(creator, ['init', '--web'], dir)
+		assert result.exit_code == 0, result.output
+		assert os.read_file(path)! == 'custom content'
+		for file in ['main.v', 'assets/main.css', 'templates/index.html'] {
+			assert os.read_file(os.join_path(dir, file))!.len > 0
+		}
+	}
+}
