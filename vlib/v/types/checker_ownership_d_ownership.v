@@ -402,7 +402,8 @@ mut:
 	autofree_sum_results map[int]OwnershipSumResult
 	// literal_sharing_args holds the string locals and parameters that are copied because a call
 	// stores them. The copy shares string literals: a generic callee can return a stored string
-	// and then free its slot, which is safe for a literal but not for a copy of it.
+	// and then free its slot, which is safe for a literal but not for a copy of it. The copy that
+	// `x := storage as T` makes shares them too.
 	literal_sharing_args map[int]bool
 	// field_drop_assigns maps each assignment to a field that the ownership analysis saw to
 	// the type of the field, a struct with its own destructor. The bodies of generic functions
@@ -17742,9 +17743,10 @@ fn (mut tc TypeChecker) ownership_autofree_copy_retained_args(id flat.NodeId, no
 		return
 	}
 	if tc.ownership_call_is_builtin_error_ctor(id, tc.cur_module) {
-		// The error keeps its message, while the local that has it frees it. Only
-		// `return error(s)` moves the local `s` into the error.
-		if !tc.ownership_expr_is_returned_value(id) {
+		// The error keeps its message, while the local that has it, or the caller that passed
+		// it, frees it. Only `return error(s)` moves the local `s` into the error.
+		if !tc.ownership_expr_is_returned_value(id)
+			|| tc.ownership_expr_ident_name(tc.a.child(&node, 1)) !in tc.ownership_state().owned_vars {
 			tc.ownership_autofree_copy_retained_value(tc.a.child(&node, 1), none)
 		}
 		tc.ownership_autofree_copy_retained_projection(tc.a.child(&node, 1))
@@ -26652,6 +26654,12 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 	} else if bad_type := tc.ownership_borrowed_copy_missing_clone(clean_id, typ) {
 		tc.record_error(.assignment_mismatch, 'cannot copy borrowed `${typ.name()}` value: `${bad_type}` requires ownership destruction but has no compatible `clone()` method; implement `IClone` or use a pointer', pos)
 		action = .reject_copy
+	}
+	if action == .clone_value && tc.ownership_autofree_cast_reads_storage(clean_id) {
+		// Freeing a string literal does nothing, so a reader that keeps a literal field of
+		// `x := storage as T` without a copy is safe only as long as `x` shares the literal.
+		st.literal_sharing_args[int(id)] = true
+		st.literal_sharing_args[int(clean_id)] = true
 	}
 	st.borrowed_projection_actions[int(id)] = action
 	if clean_id != id {

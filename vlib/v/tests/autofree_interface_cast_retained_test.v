@@ -17,6 +17,7 @@ struct Ident {
 	name  string
 	inner Name
 	parts []string
+	alias ?string
 }
 
 fn (i &Ident) pos() int {
@@ -95,6 +96,113 @@ fn return_stored(node Node) !int {
 	return keeper.err
 }
 
+fn fail(message string) !int {
+	return error(message)
+}
+
+fn return_from_helper(node Node) !int {
+	ident := node as Ident
+	return fail(ident.name)
+}
+
+fn return_nested_from_helper(node Node) !int {
+	ident := node as Ident
+	return fail(ident.inner.text)
+}
+
+fn return_option_from_helper(node Node) !int {
+	ident := node as Ident
+	return fail(ident.alias or { 'empty' })
+}
+
+fn fail_generic[T](value T) !int {
+	return error(value.name)
+}
+
+fn return_from_generic(node Node) !int {
+	plain := node as Plain
+	return fail_generic(plain)
+}
+
+// This type has its own `clone()`, which also copies string literals.
+struct Label {
+	text string
+}
+
+fn (l &Label) pos() int {
+	return l.text.len
+}
+
+fn (l &Label) clone() Label {
+	return Label{l.text.clone()}
+}
+
+fn return_custom_clone(node Node) !int {
+	ident := node as Ident
+	labels := [Node(Label{ident.name.clone()})]
+	label := labels[0] as Label
+	return fail(label.text)
+}
+
+struct CustomError {
+	Error
+	message string
+}
+
+fn (e CustomError) msg() string {
+	return e.message
+}
+
+struct Plain {
+	name  string
+	inner Name
+}
+
+fn (p &Plain) pos() int {
+	return p.name.len
+}
+
+fn return_custom_error(node Node) !int {
+	plain := node as Plain
+	return CustomError{
+		message: plain.name
+	}
+}
+
+fn insert_plain(mut list []Plain, node Node) {
+	plain := node as Plain
+	list.insert(0, plain)
+}
+
+fn check_plain_literal() {
+	node := Node(Plain{'literal', Name{'inner'}})
+	for f in [return_custom_error, return_from_generic] {
+		f(node) or {
+			reuse(7)
+			assert err.msg() == 'literal'
+			continue
+		}
+		assert false
+	}
+	mut list := []Plain{}
+	insert_plain(mut list, node)
+	reuse(7)
+	assert list[0].name == 'literal'
+	assert list[0].inner.text == 'inner'
+	assert (node as Plain).name == 'literal'
+}
+
+// The copy shares only literals, so it keeps its strings when the source is replaced.
+fn check_replaced_source(n int) {
+	mut nodes := [Node(new_ident(n))]
+	ident := nodes[0] as Ident
+	nodes[0] = Node(new_ident(1))
+	reuse(n)
+	assert ident.name == 'n'.repeat(n)
+	assert ident.inner.text == ident.name
+	assert ident.parts == [ident.name]
+}
+
 fn return_field_without_cast(node Node) !int {
 	ident := new_ident(node.pos())
 	return error(ident.name)
@@ -130,7 +238,7 @@ fn insert(mut names []string, node Node) {
 
 fn new_ident(n int) Ident {
 	name := 'n'.repeat(n)
-	return Ident{name.clone(), Name{name.clone()}, [name.clone()]}
+	return Ident{name.clone(), Name{name.clone()}, [name.clone()], name.clone()}
 }
 
 // This reuses storage that was freed by mistake.
@@ -143,7 +251,9 @@ fn check(node Node, expected string) {
 	n := expected.len
 	for f in [return_error, return_code, return_nested, return_element, return_interpolation,
 		return_branch, return_error_local, return_string_local, return_error_of_string_local,
-		return_in_or, return_stored, return_element_or_default] {
+		return_in_or, return_stored, return_element_or_default, return_from_helper,
+		return_nested_from_helper, return_option_from_helper,
+		return_custom_clone] {
 		f(node) or {
 			reuse(n)
 			assert err.msg() == expected
@@ -169,7 +279,9 @@ fn main() {
 	n := os.args.len + 4
 	expected := 'n'.repeat(n)
 	for _ in 0 .. 3 {
-		check(Node(Ident{'literal', Name{'literal'}, ['literal']}), 'literal')
+		check_plain_literal()
+		check_replaced_source(n)
+		check(Node(Ident{'literal', Name{'literal'}, ['literal'], 'literal'}), 'literal')
 		check(Node(new_ident(n)), expected)
 		return_field_without_cast(Node(new_ident(n))) or {
 			reuse(n)
