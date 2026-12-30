@@ -1061,8 +1061,7 @@ fn parse_quoted_string(src string) !string {
 		return error('yaml: invalid quoted string')
 	}
 	quote := src[0]
-	end := if quoted_terminated(src, quote) { quoted_content_end(src, quote) } else { src.len }
-	body := src[1..end - 1]
+	body := src[1..src.len - 1]
 	inner := fold_quoted_inner(if quote == `"` { join_escaped_lines(body) } else { body })
 	if quote == `'` {
 		// Single-quoted strings only undouble `''`. When the body has no
@@ -1210,86 +1209,32 @@ fn fold_quoted_inner(inner string) string {
 	return sb.str()
 }
 
-fn quoted_content_end(s string, quote u8) int {
-	mut i := 1
-	if quote == `'` {
-		for i < s.len {
-			if s[i] == `'` {
-				if i + 1 < s.len && s[i + 1] == `'` {
-					i += 2
-					continue
-				}
-				return i + 1
-			}
-			i++
-		}
-	} else {
-		mut esc := false
-		for i < s.len {
-			ch := s[i]
-			if esc {
-				esc = false
-				i++
-				continue
-			}
-			if ch == `\\` {
-				esc = true
-				i++
-				continue
-			}
-			if ch == `"` {
-				return i + 1
-			}
-			i++
-		}
-	}
-	return s.len
-}
-
-// quoted_terminated reports whether `s` (which starts with a `quote` byte)
-// ends with the matching closing quote, taking single-quote `''` doubling and
-// double-quote `\` escapes into account.
-fn quoted_terminated(s string, quote u8) bool {
-	if s.len < 2 || s[0] != quote {
-		return false
-	}
-	mut i := 1
-	if quote == `'` {
-		for i < s.len {
-			if s[i] == `'` {
-				if i + 1 < s.len && s[i + 1] == `'` {
-					i += 2
-					continue
-				}
-				return s[i + 1..].trim_space().len == 0 || s[i + 1..].trim_space().starts_with("#")
-			}
-			i++
-		}
-		return false
-	}
-	mut esc := false
-	for i < s.len {
-		ch := s[i]
-		if esc {
-			esc = false
-			i++
+// closing_quote_index returns the index of the first unescaped `quote` in
+// `line` at or after `start`, or -1 if there is none. Single quotes are escaped
+// by doubling, double quotes by `\`. No escape spans a line break, so each line
+// of a scalar can be searched on its own.
+fn closing_quote_index(line string, start int, quote u8) int {
+	mut i := start
+	for i < line.len {
+		if line[i] == `\\` && quote == `"` {
+			i += 2
 			continue
 		}
-		if ch == `\\` {
-			esc = true
-			i++
-			continue
-		}
-		if ch == `"` {
-			return s[i + 1..].trim_space().len == 0 || s[i + 1..].trim_space().starts_with("#")
+		if line[i] == quote {
+			if quote == `'` && i + 1 < line.len && line[i + 1] == `'` {
+				i += 2
+				continue
+			}
+			return i
 		}
 		i++
 	}
-	return false
+	return -1
 }
 
 // gather_quoted_continuation accumulates subsequent lines into a quoted scalar
-// that doesn't terminate on its first line. The returned string still wraps
+// that doesn't terminate on its first line. The returned string ends with the
+// closing quote, which only white space and a comment may follow. It still wraps
 // the original line breaks; `fold_quoted_inner` collapses them later.
 fn (mut p Parser) gather_quoted_continuation(initial string) !string {
 	if initial == '' {
@@ -1299,23 +1244,29 @@ fn (mut p Parser) gather_quoted_continuation(initial string) !string {
 	if quote != `"` && quote != `'` {
 		return initial
 	}
-	if quoted_terminated(initial, quote) {
-		return initial
-	}
-	mut buf := initial.bytes()
-	for p.idx < p.lines.len {
-		if p.at_document_boundary(p.idx) {
-			break
+	mut line := initial
+	mut end := closing_quote_index(line, 1, quote)
+	mut buf := []u8{}
+	for end < 0 {
+		if p.idx >= p.lines.len || p.at_document_boundary(p.idx) {
+			return error('yaml: unterminated quoted string')
 		}
+		buf << line.bytes()
 		buf << `\n`
-		buf << p.lines[p.idx].bytes()
+		line = p.lines[p.idx]
 		p.idx++
-		snap := buf.bytestr()
-		if quoted_terminated(snap, quote) {
-			return snap
-		}
+		end = closing_quote_index(line, 0, quote)
 	}
-	return error('yaml: unterminated quoted string')
+	// A comment needs white space before its `#`.
+	trailing := line[end + 1..]
+	if trailing.starts_with('#') || strip_comments(trailing) != '' {
+		return error('yaml: unexpected text after quoted string')
+	}
+	if buf.len == 0 {
+		return line[..end + 1]
+	}
+	buf << line[..end + 1].bytes()
+	return buf.bytestr()
 }
 
 fn strip_comments(line string) string {
