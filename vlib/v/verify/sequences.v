@@ -473,6 +473,89 @@ fn (g &Generator) is_spread(id flat.NodeId) bool {
 	return node.kind == .prefix && node.value == '...' && node.children_count == 1
 }
 
+fn (g &Generator) plain_spread_array(array Value) bool {
+	if array.typ != .array || array.fixed_length >= 0 || !array.element_type.is_scalar()
+		|| array.alias_name != '' || array.element_bounds != '' {
+		return false
+	}
+	if array.type_name != '' { return array.type_name == '[]${array.element_type.name()}' }
+	// Inferred literals can lose the declared element name. A method on
+	// []Score can override a builtin even though Score has int storage.
+	for name, signature in g.signatures {
+		if !name.contains('[]') || signature.parameters.len == 0 { continue }
+		receiver := signature.parameters[0].typ.trim_left('&')
+		if !receiver.starts_with('[]') || receiver[2..] in builtin_type_names { continue }
+		if signature.decl == flat.empty_node { return false }
+		element := g.scalar(g.a.node(signature.decl), receiver[2..]) or { continue }
+		if element == array.element_type { return false }
+	}
+	return true
+}
+
+// A leading spread copies bytes at the destination element width. Check the
+// source and destination before evaluating anything so other literals still
+// use the usual operand ordering and effect checks.
+fn (g &Generator) scalar_spread_source(assignment &flat.Node, state State) ?Value {
+	literal := g.a.child_node(assignment, 1)
+	if literal.kind != .array_literal || literal.typ != 0 || literal.is_mut
+		|| literal.children_count == 0 || !g.is_spread(g.a.child(literal, 0))
+		|| g.in_contract || g.constant_stack.len > 0 || g.declares_checked_types() {
+		return none
+	}
+	spread := g.a.child_node(literal, 0)
+	owner := g.a.child_node(spread, 0)
+	if spread.is_mut || owner.kind != .ident || owner.children_count != 0 || owner.is_mut
+		|| g.smart_cast_roots[owner.value] {
+		return none
+	}
+	binding := state.bindings[owner.value] or { return none }
+	source := binding.value
+	element := source.element_type
+	if !g.plain_spread_array(source) { return none }
+	if assignment.kind != .decl_assign {
+		lhs := g.a.child_node(assignment, 0)
+		target := state.bindings[lhs.value] or { return none }
+		if assignment.op != .assign || g.smart_cast_roots[lhs.value]
+			|| !g.plain_spread_array(target.value) || target.value.element_type != element {
+			return none
+		}
+	}
+	for id in g.a.children_of(literal)[1..] {
+		item := g.a.node(id)
+		if item.is_mut || item.children_count != 0 { return none }
+		if item.kind == .bool_literal && element == .boolean { continue }
+		if item.kind == .int_literal && element.is_integer() { continue }
+		if item.kind != .ident || g.smart_cast_roots[item.value] { return none }
+		local := state.bindings[item.value] or { return none }
+		if local.value.typ != element || local.value.enum_name != '' { return none }
+	}
+	return source
+}
+
+// Start with the source's current cells, even for a symbolic length. Give
+// the result its own buffer and retain lazy reads through a saved slice.
+fn (mut g Generator) scalar_spread_literal(node &flat.Node, source Value, mut state State) !Value {
+	items := g.a.children_of(node)[1..]
+	element := source.element_type
+	mut stored := source.term
+	mut length := source.length
+	if items.len > 0 {
+		length = g.grown_length(node, length, '(_ bv${items.len} ${g.word_bits})', false, mut state)
+	}
+	for i, id in items {
+		item := g.expression(id, mut state)!
+		value := g.stored_value(g.coerce(node, item, element, false)!)
+		index := '(bvadd ${source.length} (_ bv${i} ${g.word_bits}))'
+		stored = '(store ${stored} ${index} ${value.term})'
+	}
+	term := g.array_term(element, stored)
+	if origin := g.array_copies[source.term] { g.array_copies[term] = origin }
+	for i in 0 .. items.len {
+		g.record_array_cell(term, '(bvadd ${source.length} (_ bv${i} ${g.word_bits}))')
+	}
+	return Value{ typ: .array, element_type: element, term: term, length: length }
+}
+
 // A spread copies the source elements into a new buffer. Reading a tracked
 // local here does not expose its buffer to subsequent writes. A temporary
 // uses its own fresh term, as in a loop over a literal.

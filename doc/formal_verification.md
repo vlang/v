@@ -960,6 +960,17 @@ reaches that view on either path. If both paths then execute a built-in
 `pop()`, the shortened array separates from all these views. This requires
 known managed buffers on both paths and an intact header.
 
+A local declaration or reassignment such as `a = [...part, 6]` copies the
+current elements of `part` into a new buffer and puts `6` at index `part.len`.
+Even `a = [...a]` leaves existing slices on the old buffer. The verifier
+tracks one leading spread of a named dynamic array of integers or Booleans,
+including a saved slice. The remaining items can be plain literals or local
+variables of the element type. The source and destination must have matching
+element types. If an inferred element type could hide a custom array method
+on an alias such as `[]Score`, the verifier leaves the spread abstract.
+For a symbolic length, it checks that the extra items fit within the range
+of `int`.
+
 The built-in methods `a.first()` and `a.last()` require a nonempty array. The verifier
 checks this at each call on a modeled array. For tracked scalar elements, it reads
 `a[0]` or `a[a.len - 1]` from the current array. The same limits apply as for indexing.

@@ -278,6 +278,16 @@ indexed writes on the path that kept the original buffer. A view saved after
 the branches rejoin follows writes on either path. A further built-in `pop()`
 separates the array from both sets of views when the verifier can identify
 both managed buffers and the header is intact.
+
+For a direct local declaration or reassignment, `[...part, 6]` copies the
+current elements of a named dynamic integer array and stores `6` at index
+`part.len`. A saved slice can supply the spread. Even `[...part]` gets its
+own buffer. The verifier tracks one leading spread of an integer or Boolean
+array followed by plain literals or same-typed locals. It checks length
+growth and requires matching source and destination element types.
+When an inferred element type could hide an array method on a scalar
+alias, the spread stays abstract.
+
 In `[N]T[...]`, the verifier stores scalar elements at the declared width of `T`.
 For example, `[1]f32[16777217]` rounds the integer to `16777216.0` on storage.
 In `[...]` and `[...]!`, it infers the floating-point precision from the elements.

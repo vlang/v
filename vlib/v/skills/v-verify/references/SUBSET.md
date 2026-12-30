@@ -86,6 +86,30 @@ The view keeps writes made before that `pop()`. A view saved after the
 branches rejoin follows writes on either path until a further `pop()`
 separates the shortened array from both views.
 
+To copy a named dynamic integer or Boolean array, put a single spread first
+in a local declaration or reassignment. You can follow it with plain literals
+or local variables of the element type. A spread copies the current elements
+of a saved slice. Later writes to the new array leave the slice unchanged.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	a[1] = 8
+	a = [...part, 6]
+	a[1] = 9
+	assert a.len == 4 && a[0] == 8 && a[3] == 6
+	assert part[1] == 3 && a[1] == 9
+
+	flags := [true, false]
+	last := true
+	more := [...flags, last]
+	assert more.len == 3 && !more[1] && more[2]
+}
+```
+
 ```v compile
 module main
 

@@ -358,6 +358,9 @@ fn (g &Generator) replacement_array_term(node &flat.Node, state State) string {
 	id := g.unwrap_value(g.a.child(node, 1))
 	if g.has_index(id) && g.is_method_name('[]') { return '' }
 	source := g.a.node(id)
+	if source.kind == .array_literal && g.scalar_spread_source(node, state) != none {
+		return array.term
+	}
 	if source.kind == .array_literal && g.a.children_of(source).all(!g.a.node(it).is_mut
 		&& !g.is_spread(it) && g.is_stable_operand(it, state)) {
 		return array.term
@@ -434,6 +437,13 @@ fn (mut g Generator) refresh_after_write(node &flat.Node, previous string, updat
 			before, after := g.array_write_for_view(value.term, previous, updated)
 			written := g.array_buffers[after]
 			if g.view_is_disjoint(value.term, written) { continue }
+			// The caller's original array cannot share an allocation made
+			// in this function, even if the parameters alias one another.
+			if written != '' && value.typ == .array && !binding.is_mut {
+				if entry := g.entry_bindings[name] {
+					if entry.value.term == value.term { continue }
+				}
+			}
 			fresh := g.loop_sequence('${name} after write', value, false, mut state)
 			if g.escaped_terms[value.term] { g.escaped_terms[fresh.term] = true }
 			// A matching buffer alone is insufficient: an append can detach

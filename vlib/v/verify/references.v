@@ -94,6 +94,11 @@ fn (g &Generator) check_local_effect(node &flat.Node) ! {
 fn (mut g Generator) assignment_value(node &flat.Node, mut state State, mut array_lengths []ArrayFieldLength) !Value {
 	id := g.a.child(node, 1)
 	expr := g.a.node(id)
+	if expr.kind == .array_literal {
+		if source := g.scalar_spread_source(node, state) {
+			return g.scalar_spread_literal(expr, source, mut state)
+		}
+	}
 	if node.kind == .decl_assign {
 		if value := g.forwarded_opaque(id, state) { return value }
 		lhs := g.a.child_node(node, 0)

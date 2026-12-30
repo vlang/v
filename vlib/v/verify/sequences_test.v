@@ -6194,6 +6194,129 @@ fn conditional_copy(flag bool) {
 	}
 }
 
+fn test_scalar_spreads_copy_the_current_elements() ! {
+	config := sequence_solver() or { return }
+	source := 'fn replaced() {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	tail := part[1..]
+	a[1] = 8
+	a = [...part, 6]
+	next := (a[1..])
+	a[1] = 9
+	assert part[0] == 8 && tail[0] == 3 && next[0] == 9
+	assert a.len == 4 && a[0] == 8 && a[1] == 9 && a[3] == 6
+}
+fn independent() {
+	mut a := [false, true]
+	part := (a[..])
+	a = [...a]
+	a[0] = true
+	assert !part[0] && a[0] && a[1]
+}
+fn symbolic(xs []int, lo int, n int) {
+	if lo < 0 || lo >= xs.len || xs.len > 100 { return }
+	part := xs[lo..]
+	mut b := [...part, n, 6]
+	assert b.len == part.len + 2 && b[0] == xs[lo]
+	assert b[part.len] == n && b.last() == 6
+	b[part.len] = 7
+	assert b[0] == xs[lo] && b[part.len] == 7
+}
+fn narrow() {
+	a := [u8(2), 3]
+	x := u8(8)
+	mut b := [...a, x]
+	b[1] = 7
+	assert a[1] == 3 && b[0] == 2 && b[1] == 7 && b[2] == 8
+}'
+	for bits in [32, 64] {
+		program := generate_partial('scalar_spreads.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 7
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_scalar_spreads_check_bounds_and_sharing() ! {
+	config := sequence_solver() or { return }
+	source := 'fn separate() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a = [...part, 7]
+	a[0] = 9
+	assert part[0] == a[0]
+}
+fn empty() {
+	a := []int{}
+	mut b := [...a]
+	b.pop()
+}
+fn past() {
+	a := [2, 3]
+	b := [...a, 4]
+	_ = b[3]
+}
+fn growth(a []int) {
+	b := [...a, 1]
+	assert b.len != a.len
+}
+fn effect() {
+	mut a := [1, 2, 3]
+	b := [...a, a.pop()]
+	assert b.len == 3
+}'
+	expected := {
+		'separate': 'assertion'
+		'empty':    'array is not empty'
+		'past':     'element index is in bounds'
+		'growth':   'sequence length is in range'
+		'effect':   'assertion'
+	}
+	for bits in [32, 64] {
+		program := generate_partial('spread_bounds.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failed := map[string]string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				assert goal.function_name !in failed, goal.description
+				failed[goal.function_name] = goal.description.all_before(':')
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		assert failed == expected
+	}
+}
+
+fn test_scalar_spread_with_custom_array_method() ! {
+	config := sequence_solver() or { return }
+	source := 'type Score = int
+fn (a []Score) first() Score { return Score(9) }
+fn custom() {
+	a := [Score(1)]
+	b := [...a]
+	assert b.first() == Score(1)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_method.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if goal.description.starts_with('assertion') {
+				assert result.status == .disproved, result.detail
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+	}
+}
+
 fn test_saved_dynamic_array_slices_across_branch_writes_and_pop() ! {
 	config := sequence_solver() or { return }
 	source := 'fn mixed(flag bool) {

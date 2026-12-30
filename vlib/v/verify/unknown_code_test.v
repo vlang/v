@@ -2328,13 +2328,14 @@ fn check(b P) {
 }
 
 fn test_literals_spread_other_values() ! {
+	// An unconstrained array can already have the maximum length.
 	expect('fn check(a []int) {
 	b := [...a, 3]
 	k := 1
 	assert k == 1
 	assert b.len == 1
 }',
-		['k == 1'], ['b.len == 1'])!
+		['k == 1'], ['sequence length is in range: [...a, 3]', 'b.len == 1'])!
 	expect('struct Opts { a int b int }
 type Alias = Opts
 fn check(o Opts) {
