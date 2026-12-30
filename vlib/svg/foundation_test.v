@@ -42,12 +42,6 @@ fn test_transform() {
 	assert back.x == 1 && back.y == 1
 }
 
-fn test_length_units_are_case_insensitive() {
-	assert parse_length('40Q')! == Length{ val: 40, unit: .q }
-	assert parse_length('10PX')! == Length{ val: 10, unit: .px }
-	assert parse_length('2Em')! == Length{ val: 2, unit: .em }
-}
-
 fn test_length_angle_viewbox() {
 	l := parse_length('50%')!
 	assert l.to_px(96, 16, 200) == 100
@@ -56,6 +50,12 @@ fn test_length_angle_viewbox() {
 	vb := parse_viewbox('0 0 100 50')!
 	m := vb.matrix_for(rect(0, 0, 200, 200), AspectRatio{})
 	assert m.apply(vec2(100, 50)).x == 200
+}
+
+fn test_length_units_are_case_insensitive() {
+	assert parse_length('40Q')! == Length{ val: 40, unit: .q }
+	assert parse_length('10PX')! == Length{ val: 10, unit: .px }
+	assert parse_length('2Em')! == Length{ val: 2, unit: .em }
 }
 
 fn test_viewbox_none_uses_independent_scales() {
