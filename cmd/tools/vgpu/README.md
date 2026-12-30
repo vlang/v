@@ -105,9 +105,9 @@ build defines. Use explicit input files when other build selectors are needed.
   (strings, nonnegative integers or booleans). The entry point builds these maps and
   references such as `const settings = &Settings{}` once.
   Constants may call a zero-argument function in the same module returning one ordinary value.
-  The generated entry point evaluates these
-  calls once before `main`, ordering dependencies through direct calls. The dependency
-  check includes calls in conditional branches. Indirect calls are checked at runtime.
+  The generated entry point evaluates these calls once before `main`, ordering dependencies
+  through direct calls. The dependency check includes calls in conditional branches.
+  Indirect calls are checked at runtime.
   Types defined with `type Name = i64` share the `i64` representation.
   Named byte arrays such as `type Builder = []u8` support conversion from `[]u8`,
   array operations and methods, including mutable receivers.
@@ -136,9 +136,9 @@ build defines. Use explicit input files when other build selectors are needed.
   Field defaults may call a zero-argument function in the same or an imported module.
   A reference default such as `memo &Memo = &Memo{}` allocates a new record per instance.
   Integer defaults may name a local `int` constant or multiply integer literals.
-  A struct may embed one
-  leading local struct. Its fields support initialization and read access through the outer
-  struct. Use the embedded name to call its methods, for example `info.FileMode.bitmask()`.
+  A struct may embed one leading local struct. Its fields support initialization and read
+  access through the outer struct. Use the embedded name to call its methods, for example
+  `info.FileMode.bitmask()`.
   Methods accept value, read-only reference and mutable receivers.
   Call mutable methods on mutable variables. A struct marked `@[noinit]` can only be
   constructed in its defining module.
@@ -223,7 +223,8 @@ The compiler still lacks general support for generics, compile-time constructs, 
 complex constant expressions and the standard library. Syntax and type checks are partial.
 The native subset uses its own internal calling convention and process-lifetime storage.
 Dynamic arrays and structs use pointer-sized slots. Appending copies the array.
-Comparing two struct references checks address equality, even for equal field values.
+Comparing two struct references checks field values for nonempty structs containing only
+integer, boolean and enum fields. Other struct references compare by address.
 Maps use a linear search. Out-of-bounds array or string access without a fallback traps.
 
 The limits are 32 MiB of padded input, 65536 declarations, 64 locals per function including

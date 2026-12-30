@@ -1819,7 +1819,10 @@ fn test_metal_nested_maps_and_integral_keys() ! {
 		os.mkdir(dir)!
 		defer { os.rmdir_all(dir) or {} }
 		os.write_file(os.join_path(dir, 'main.v'), "module main
-struct Memo { count int = 5 }
+struct Memo {
+	count int = 5
+	enabled bool = true
+}
 struct State {
 	memo &Memo = &Memo{}
 mut:
@@ -1835,6 +1838,9 @@ fn main() {
 	mut a := State{}
 	b := State{}
 	println(a.memo.count)
+	println(a.memo == b.memo)
+	other := &Memo{enabled: false}
+	println(a.memo != other)
 	println(unsafe { voidptr(a.memo) == voidptr(b.memo) })
 	mut names := map[string]bool{}
 	names['build'] = true
@@ -1862,7 +1868,7 @@ fn main() {
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '5\nfalse\ntrue\nfalse\n1\n0\n9\n11\nfalse\n5\nupdated\nsecond\n2'
+		assert run.output.trim_space() == '5\ntrue\ntrue\nfalse\ntrue\nfalse\n1\n0\n9\n11\nfalse\n5\nupdated\nsecond\n2'
 	}
 }
 

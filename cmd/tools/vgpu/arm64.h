@@ -187,6 +187,32 @@ GPU void narrow_integer(LOCAL Builder &c, uint type) {
     if (type == U16) emit(c, 0x53003c00); // uxth w0, w0
 }
 
+// Plain scalar fields have canonical eight-byte slots. A reference comparison
+// can compare their contents directly without following nested pointers.
+GPU_NOINLINE void compare_record_fields(LOCAL Builder &c, Function f) {
+    if (!f.argc || (f.attributes & (EmbedsRecord | EmbedsError))) return;
+    uint i = f.body;
+    for (uint j = 0; j < f.argc; j++) {
+        field_section(c.b, i, false);
+        i++;
+        uint type = read_type(c.b, i, false, f.file);
+        if (!signed_type(type) && !unsigned_type(type) && type != Bool && !enum_type(type)) return;
+        i = field_default(c.b, i, type);
+    }
+    // The caller compared the addresses. Preserve those flags for aliases
+    // and nil. Otherwise leave Z set only if every pair of fields matched.
+    emit(c, 0x54000140); // b.eq done
+    emit(c, 0xb4000120); // cbz x0, done
+    emit(c, 0xb4000101); // cbz x1, done
+    emit(c, 0x52800002 | (uint(f.argc) << 5));
+    emit(c, 0xf8408403); // loop: ldr x3, [x0], #8
+    emit(c, 0xf8408424); // ldr x4, [x1], #8
+    emit(c, 0xeb04007f); // cmp x3, x4
+    emit(c, 0x54000061); // b.ne done
+    emit(c, 0x71000442); // subs w2, w2, #1
+    emit(c, 0x54ffff61); // b.ne loop
+}
+
 GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
     uint op = pending.kind;
     if (op == Negate || op == Not) {
@@ -210,6 +236,8 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         pop_value(c, 1);
         pop_value(c, 0);
         emit(c, 0xeb01001f); // cmp x0, x1
+        if (record_ref(c.type) && pending.target == c.type)
+            compare_record_fields(c, c.b.functions[c.type - Reference]);
         emit(c, op == Eq ? 0x1a9f17e0 : 0x1a9f07e0);
         c.type = Bool;
     } else if (op == Contains || op == NotContains) {
