@@ -26,6 +26,7 @@ mut:
 	failed   bool
 	eof      bool
 	reserved bool
+	blocked  time.StopWatch
 	released chan bool
 }
 
@@ -115,6 +116,9 @@ fn (mut d DuplexConn) step(buf &u8, len int, writing bool) !(DuplexStep, int) {
 // rechecks TLS buffers if a writer consumed incoming protocol records.
 const duplex_poll = 20 * time.millisecond
 
+// Both peers may be waiting to flush a record before either can read.
+const duplex_contention_timeout = time.second
+
 fn (mut d DuplexConn) transfer(buf &u8, len int, writing bool) !int {
 	sw := time.new_stopwatch()
 	d.mu.lock()
@@ -148,8 +152,16 @@ fn (mut d DuplexConn) transfer(buf &u8, len int, writing bool) !int {
 		if !writing && !d.conn.read_deadline.is_zero() && d.conn.read_deadline.unix() != 0 {
 			wait = math.min(wait, d.conn.read_deadline - time.now())
 		}
+		if d.reserved && !reserved {
+			// Interleaving another TLS call can violate the pending retry.
+			// Bound contention even when socket deadlines are disabled.
+			if d.blocked.start == 0 {
+				d.blocked.start()
+			}
+			wait = math.min(wait, duplex_contention_timeout - d.blocked.elapsed())
+		}
 		if wait <= 0 {
-			if writing || reserved {
+			if writing || d.reserved {
 				d.failed = true
 			}
 			return error_with_code('TLS operation timed out', net.err_timed_out_code)
@@ -204,6 +216,7 @@ fn (mut d DuplexConn) transfer(buf &u8, len int, writing bool) !int {
 				// flushing protocol data must finish its retry first.
 				if (writing || step == .write) && !reserved {
 					d.reserved = true
+					d.blocked = time.StopWatch{}
 					reserved = true
 					d.released = chan bool{}
 				}

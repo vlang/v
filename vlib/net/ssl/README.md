@@ -42,8 +42,11 @@ closes a borrowed socket. If construction fails, the caller retains the connecti
 One thread can call `d.read(mut buf)!` while another calls `d.write(data)!`. Keep each
 buffer valid and exclusive until its call returns. The adapter serializes TLS operations,
 checks for buffered data before waiting, and releases its mutex during socket waits.
-An idle read allows writes to proceed. A pending TLS write can delay reads until its
-retry completes or the write deadline expires.
+An idle read allows writes to proceed. A pending TLS retry may need exclusive access.
+If it blocks the opposite direction for one second, the adapter fails both operations,
+even with socket timeouts disabled. This prevents two peers with full send buffers from
+waiting indefinitely for each other. A shorter timeout while waiting for that retry
+also fails the connection.
 
 - A peer's `close_notify` produces `io.Eof`. Transport EOF without the alert produces
   a truncation error. Fatal errors stop further I/O in both directions.

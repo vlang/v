@@ -245,3 +245,75 @@ fn test_duplex_accepts_completed_write() ! {
 	assert server.read(mut buf)! == 1
 	assert buf[0] == `x`
 }
+
+fn duplex_backpressure_write(mut d ssl.DuplexConn, data []u8, results chan string) {
+	n := d.write(data) or {
+		results <- err.msg()
+		return
+	}
+	results <- if n == data.len { 'ok' } else { 'short write' }
+}
+
+fn duplex_backpressure_read(mut d ssl.DuplexConn, expected []u8, results chan string) {
+	mut buf := []u8{len: 16384}
+	mut received := 0
+	for received < expected.len {
+		n := d.read(mut buf) or {
+			results <- err.msg()
+			return
+		}
+		if n <= 0 || buf[..n] != expected[received..received + n] {
+			results <- 'invalid data'
+			return
+		}
+		received += n
+	}
+	results <- 'ok'
+}
+
+fn test_duplex_bidirectional_backpressure_without_socket_timeouts() ! {
+	mut listener, mut client, mut server := duplex_pair()!
+	defer { listener.shutdown() or {} }
+	client.set_read_timeout(net.infinite_timeout)
+	client.set_write_timeout(net.infinite_timeout)
+	server.set_read_timeout(net.no_timeout)
+	server.set_write_timeout(net.no_timeout)
+	mut a := ssl.new_duplex_conn(mut client)!
+	mut b := ssl.new_duplex_conn(mut server)!
+	defer {
+		a.close() or {}
+		b.close() or {}
+	}
+	left := []u8{len: 16 * 1024 * 1024, init: u8(index)}
+	right := []u8{len: left.len, init: u8(index + 1)}
+	results := chan string{cap: 4}
+	wa := spawn duplex_backpressure_write(mut a, left, results)
+	wb := spawn duplex_backpressure_write(mut b, right, results)
+	// Let both send buffers fill before either reader starts draining.
+	time.sleep(150 * time.millisecond)
+	ra := spawn duplex_backpressure_read(mut a, right, results)
+	rb := spawn duplex_backpressure_read(mut b, left, results)
+	mut outcomes := []string{}
+	for _ in 0 .. 4 {
+		select {
+			result := <-results {
+				outcomes << result
+			}
+			5 * time.second {
+				break
+			}
+		}
+	}
+	a.close()!
+	b.close()!
+	wa.wait()
+	wb.wait()
+	ra.wait()
+	rb.wait()
+	assert outcomes.len == 4, 'stalled duplex operations: ${outcomes}'
+	if outcomes.all(it == 'ok') {
+		return
+	}
+	assert outcomes.any(it.contains('timed out')), outcomes.str()
+	assert outcomes.all(it.contains('timed out') || it.contains('failed')), outcomes.str()
+}
