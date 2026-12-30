@@ -178,3 +178,17 @@ fn test_render_union_all_right_offset_without_limit() {
 	assert (params[0] as int) == 1
 	assert (params[1] as int) == 3
 }
+
+fn test_render_mysql_union_all_right_limit_with_duplicate_columns() {
+	id := orm.SqlSelectItem{ field: 'id' }
+	mut a := orm.new_sql_query('a')
+	a.items = [id, id]
+	mut b := orm.new_sql_query_heap('b')
+	b.items = [id, id]
+	b.limit = 1
+	a.union(b, true)
+	a.limit = 3
+	sql, params := orm.render_sql_query(.mysql, '`', false, '?', 1, a)
+	assert sql == 'SELECT `id`, `id` FROM `a` UNION ALL (SELECT `id`, `id` FROM `b` LIMIT ?) LIMIT ?', sql
+	assert params == [orm.Primitive(1), orm.Primitive(3)]
+}
