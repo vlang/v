@@ -33,9 +33,10 @@ diagnostic, since fields supplied directly can contain unfiltered text.
 `api-key`, `apikey`, `token`, `secret` or `password` in assignments, colon-separated
 pairs and JSON fields. Quoted values can contain escaped quotes, including in
 nested assignments such as `token: api_key="sample value"` or `token: "password": "sample value"`.
-Quoted keys accept both `=` and `:`. Nested assignments stay on the same line. The filter masks
-suffixes attached to quoted strings, arrays and objects in diagnostics, as in
-`token="password":[1]suffix`. It also masks padding such as `abc,def==`. After a comma, an
+Quoted keys accept both `=` and `:`. Nested assignment keys stay on the same line. Arrays and
+objects after either separator can contain spaces, line breaks and nested values. The filter
+masks attached suffixes too, so `password=["a", "sample value"]suffix ok` becomes
+`password=[REDACTED] ok`. It also masks padding such as `abc,def==`. After a comma, an
 unknown fragment ending in `=` before whitespace stays masked, as in `token=abc,def= failed`.
 Named secrets such as `secret= "sample value"` still start a separate assignment.
 

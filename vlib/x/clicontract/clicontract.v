@@ -129,10 +129,10 @@ fn redact_text(s string, scan_json bool) string {
 				continue
 			}
 			json_field := quoted_key && colon
-			if json_field && starts_json_non_string(s, value) {
+			if starts_structured_value(s, value, json_field) {
 				out.write_string(s[i..value])
-				out.write_string('"[REDACTED]"')
-				i = text_value_end(s, json_value_end(s, value), true)
+				out.write_string(if json_field { '"[REDACTED]"' } else { '[REDACTED]' })
+				i = text_value_end(s, structured_value_end(s, value), true)
 				continue
 			}
 			nested_text := i == nested_key && !json_field
@@ -414,17 +414,21 @@ fn json_string_value_end(s string, start int) int {
 	return close + 1
 }
 
-// Keep diagnostic forms such as Bearer tokens and single-quoted values on the text path.
-fn starts_json_non_string(s string, i int) bool {
-	if i >= s.len || s[i..].starts_with('[REDACTED]') {
+// Arrays and objects can span whitespace in both diagnostics and JSON.
+// Only JSON fields need special handling for numbers, booleans and null.
+fn starts_structured_value(s string, i int, json_field bool) bool {
+	if i >= s.len {
 		return false
 	}
-	return s[i].is_digit() || s[i] in [`-`, `[`, `{`] || s[i..].starts_with('null')
-		|| s[i..].starts_with('true') || s[i..].starts_with('false')
+	if s[i] in [`[`, `{`] {
+		return !json_field || !s[i..].starts_with('[REDACTED]')
+	}
+	return json_field && (s[i].is_digit() || s[i] == `-` || s[i..].starts_with('null')
+		|| s[i..].starts_with('true') || s[i..].starts_with('false'))
 }
 
-// Stop at the end of one JSON value, ignoring delimiters inside nested strings.
-fn json_value_end(s string, start int) int {
+// Stop at the end of one value, ignoring delimiters inside quoted strings.
+fn structured_value_end(s string, start int) int {
 	mut depth := 0
 	mut i := start
 	for i < s.len {
@@ -432,7 +436,7 @@ fn json_value_end(s string, start int) int {
 			break
 		}
 		match s[i] {
-			`"` {
+			`"`, `'` {
 				_, end := value_bounds(s, i, false)
 				i = end
 				continue

@@ -156,16 +156,25 @@ fn test_json_diagnostic_suffixes() {
 	}
 }
 
-fn test_quoted_key_diagnostic_boundaries() {
+fn test_structured_diagnostic_boundaries() {
 	for input, expected in {
-		'token="password":[1]suffix ok':                   'token="password":"[REDACTED]" ok'
-		'token="password":{"a": [1, 2]}suffix,ok=true':    'token="password":"[REDACTED]",ok=true'
-		'secret: "token":[{"a":"}"}]suffix&status=failed': 'secret: "token":"[REDACTED]"&status=failed'
-		'invalid "password": "sample value"suffix ok':     'invalid "password": "[REDACTED]" ok'
-		'"password":{"a":1}suffix;status=ok':              '"password":"[REDACTED]";status=ok'
-		'"password":[1]suffix,"ordinary field":42':        '"password":"[REDACTED]","ordinary field":42'
-		'"password":"abc"suffix, "ok":true':               '"password":"[REDACTED]", "ok":true'
-		'"password":false;status=ok':                      '"password":"[REDACTED]";status=ok'
+		'password=["a", "sample value"]suffix ok':                'password=[REDACTED] ok'
+		'password: ["a", "sample value"]suffix,ok=true':          'password: [REDACTED],ok=true'
+		'api_key = {"a": [1, 2], "b": "x y"}suffix&status=ok':    'api_key = [REDACTED]&status=ok'
+		'secret: {"a": "x y"}suffix;status=ok':                   'secret: [REDACTED];status=ok'
+		'token=password: [1,\n {"a": "x y"}]suffix\nnext':        'token=password: [REDACTED]\nnext'
+		r'"password"=[{"x": "\"}]"}, "sample value"], "ok":true': '"password"=[REDACTED], "ok":true'
+		'token={"a": 1},secret=["a", "b"],ok=1':                  'token=[REDACTED],secret=[REDACTED],ok=1'
+		"secret=['a] b', 'x y']suffix ok":                        'secret=[REDACTED] ok'
+		'status=[1, 2] password={"a": 1},"ordinary field":42':    'status=[1, 2] password=[REDACTED],"ordinary field":42'
+		'token="password":[1]suffix ok':                          'token="password":"[REDACTED]" ok'
+		'token="password":{"a": [1, 2]}suffix,ok=true':           'token="password":"[REDACTED]",ok=true'
+		'secret: "token":[{"a":"}"}]suffix&status=failed':        'secret: "token":"[REDACTED]"&status=failed'
+		'invalid "password": "sample value"suffix ok':            'invalid "password": "[REDACTED]" ok'
+		'"password":{"a":1}suffix;status=ok':                     '"password":"[REDACTED]";status=ok'
+		'"password":[1]suffix,"ordinary field":42':               '"password":"[REDACTED]","ordinary field":42'
+		'"password":"abc"suffix, "ok":true':                      '"password":"[REDACTED]", "ok":true'
+		'"password":false;status=ok':                             '"password":"[REDACTED]";status=ok'
 	} {
 		once := redact_secrets(input)
 		assert once == expected
