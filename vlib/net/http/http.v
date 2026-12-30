@@ -278,11 +278,7 @@ fn build_url_from_fetch(config FetchConfig) !string {
 	if config.params.len == 0 {
 		return url.str()
 	}
-	mut pieces := []string{cap: config.params.len}
-	for key, val in config.params {
-		pieces << '${key}=${val}'
-	}
-	mut query := pieces.join('&')
+	mut query := url_encode_form_data(config.params)
 	if url.raw_query.len > 0 {
 		query = url.raw_query + '&' + query
 	}
