@@ -89,6 +89,9 @@ build defines. Use explicit input files when other build selectors are needed.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.
+  Internal `array` parameters in `builtin`, `os`, `strconv` and `sync` accept dynamic arrays of
+  integers and booleans. They receive a packed copy with `.len`, `.element_size` and
+  `.data` (in an `unsafe` block). Changes to the copy do not affect the source array.
   Maps with string keys and boolean, string or enum values support lookup, assignment,
   length, membership and deletion by key.
 - Literal constants and arithmetic on integer constants, including forward references
@@ -157,7 +160,10 @@ build defines. Use explicit input files when other build selectors are needed.
   Pass C literals such as `c'abc'` to `&char` parameters.
   In an `unsafe` block, `&char(s.str)` borrows a V string's bytes and
   `cstring_to_vstring(ptr)` copies a non-null C string into new storage.
-  V declarations of `struct C.Name` may have `@[typedef]` and scalar or pointer fields.
+  Append C string pointers to `[]&char{}` and terminate the vector with `&char(unsafe { nil })`.
+  Its `.data` supplies a native `&&char` argument.
+  V declarations of `struct C.Name` may have `@[typedef]`, scalar or pointer fields, named
+  callback fields and fixed arrays of integers or `char`. The compiler accepts `<dirent.h>`.
   These types remain opaque. Only pointers can be used, without field access.
   The caller must declare the correct ABI. The target defines the Darwin error numbers
   `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`, plus the `C.FIONREAD`

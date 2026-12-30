@@ -511,6 +511,10 @@ fn main() ! {
 			'fn f() int { return 1 } fn main() { cb := f println(cb(1)) }',
 			'struct S {} fn (mut s S) reset() {} fn main() { s := S{} s.reset() }',
 			'fn C.first() &C.File fn C.close(fd &C.Dir) int fn main() { C.close(C.first()) }',
+			'fn bad(buffer array) {} fn main() {}',
+			'struct C.Bad { a [0]char } fn main() {}',
+			'struct C.Bad { a [2]string } fn main() {}',
+			'fn C.use(&&char) fn main() { a := []&char{} C.use(a) }',
 			'fn C.first() &C.File fn main() { println(C.first().len) }',
 			'fn init(n int) {} fn main() {}',
 			'fn id[T](x T) T { return x } fn main() { println(id[int](true)) }',
@@ -1541,6 +1545,101 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '7\n488\ntrue\n23\n5\n1099511627776'
+	}
+}
+
+fn test_metal_native_array_buffers() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_buffer_${os.getpid()}')
+		lib := os.join_path(dir, 'os')
+		os.mkdir_all(lib)!
+		defer { os.rmdir_all(dir) or {} }
+		// The same len * element_size contract is used by os.write_file_array.
+		os.write_file(os.join_path(lib, 'send.c.v'), 'module os
+fn C.write(i32, voidptr, u64) i64
+fn send(fd int, buffer array) i64 {
+	unsafe { return C.write(fd, buffer.data, uint(buffer.len * buffer.element_size)) }
+}
+pub fn relay(buffer array) {
+	send(1, buffer)
+}
+')!
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main
+import os
+fn main() {
+	os.relay([]u8{})
+	os.relay([u8(65), 66])
+	os.relay([u16(0x4443), u16(0x4645)])
+	os.relay([i32(0x4a494847)])
+	os.relay([0x5251504f4e4d4c4b])
+	os.relay([u64(0x5a59585756555453)])
+}
+')!
+		program := os.join_path(dir, 'buffer')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+		os.write_file(input, "module main\nimport os\nfn main() { os.relay(['bad']) }")!
+		build(dir, program) or {
+			assert err.msg().contains('invalid call arguments'), err.msg()
+			return
+		}
+		assert false, 'string arrays do not have a packed native layout'
+	}
+}
+
+fn test_metal_darwin_capture_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_capture_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'os')
+		for file in ['os_structs_dirent_default.c.v', 'os_structs_stat_darwin.c.v',
+			'os_structs_sigaction_default.c.v', 'os_structs_utsname_default.c.v'] {
+			src := os.read_file(os.join_path(lib, file))!
+			os.write_file(os.join_path(dir, file), src.replace_once('module os', 'module main'))!
+		}
+		src := os.read_file(os.join_path(lib, 'os_nix.c.v'))!
+		decl := src.split_into_lines().filter(it.starts_with('fn C.v_os_exec_capture_start('))
+		assert decl.len == 1
+		os.write_file(os.join_path(dir, 'main.c.v'), 'module main\n' + decl[0] + "
+fn C.read(i32, voidptr, u64) i64
+fn C.close(i32) i32
+fn C.waitpid(i32, &i32, i32) i32
+fn main() {
+	args := ['/usr/bin/printf', 'A']
+	mut cargs := []&char{}
+	for i in 0 .. args.len {
+		cargs << unsafe { &char(args[i].str) }
+	}
+	cargs << &char(unsafe { nil })
+	mut pid := i32(0)
+	mut read_fd := i32(-1)
+	rc := C.v_os_exec_capture_start(cargs.data, &pid, &read_fd)
+	println(rc)
+	if rc != 0 { return }
+	words := [1]u64{}
+	println(C.read(read_fd, unsafe { voidptr(&words[0]) }, u64(8)))
+	println(words[0])
+	C.close(read_fd)
+	mut status := i32(-1)
+	println(C.waitpid(pid, &status, 0) == pid)
+	println(status)
+}
+")!
+		obj := os.join_path(dir, 'main.o')
+		build(dir, obj)!
+		support := os.join_path(dir, 'capture.o')
+		native := os.exec(['xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-c',
+			os.join_path(lib, 'execute_capture_nix.c'), '-o', support])
+		assert native.exit_code == 0, native.output
+		program := os.join_path(dir, 'capture')
+		link_object(obj, program, [support])!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n1\n65\ntrue\n0'
 	}
 }
 

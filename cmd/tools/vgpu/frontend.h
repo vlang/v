@@ -285,10 +285,10 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // index, so equal spellings in different modules remain distinct.
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, StructDecl };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, CallbackBase = 1 << 18,
+    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, CallbackBase = 1 << 18,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
-    Opaque = 1 << 30, IntPointer, I32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, NamedPointer
+    Opaque = 1 << 30, IntPointer, I32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, NamedPointer
 };
 
 GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
@@ -400,8 +400,15 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         i++;
         return type + rank * ArrayUnit;
     }
+    if (rank == 1 && !map && b.tokens[i].kind == '&' && word(b, i+1, "char")) {
+        i += 2;
+        return ArrayUnit + CStr;
+    }
     if (!rank && !map && word(b, i, "voidptr")) type = Opaque;
-    else if (!rank && !map && b.tokens[i].kind == And && word(b, i+1, "u16")) {
+    else if (!rank && !map && b.tokens[i].kind == And && word(b, i+1, "char")) {
+        i += 2;
+        return CStrPointer;
+    } else if (!rank && !map && b.tokens[i].kind == And && word(b, i+1, "u16")) {
         i += 2;
         return U16PointerPointer;
     } else if (!rank && !map && b.tokens[i].kind == '&') {
@@ -517,6 +524,15 @@ GPU uint field_default(Input b, uint i, uint type) {
 // A generic's parameter name follows the opening bracket. Its template
 // keeps TypeParam in the signature until an explicit call supplies a type.
 GPU uint signature_type(Input b, LOCAL uint &i, Function f) {
+    if (!f.external && word(b, i, "array")) {
+        // Match the parser's internal_collection_types_allowed module list.
+        uint mod = file_module(b, f.file);
+        if (!mod || import_end(b, mod) != mod ||
+            !(word(b, mod, "builtin") || word(b, mod, "os") ||
+              word(b, mod, "strconv") || word(b, mod, "sync"))) return Void;
+        i++;
+        return RawArray;
+    }
     if (f.specialization) {
         uint name = f.name+2;
         if (same(b, i, name)) { i++; return f.specialization; }
@@ -988,8 +1004,14 @@ GPU void index_program(Input b) {
                 if (err) return fail(b, i, err);
                 continue;
             }
-            // The mapped-file ABI below is defined by the target and explicit
-            // V declarations. No preprocessing or header lookup is needed.
+            // These system directives accompany explicit V declarations.
+            // No preprocessing or header lookup is needed.
+            if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<' &&
+                word(b, i+3, "dirent") && t[i+4].kind == '.' && word(b, i+5, "h") &&
+                t[i+6].kind == '>') {
+                i += 7;
+                continue;
+            }
             if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<' &&
                 word(b, i+3, "sys") && t[i+4].kind == '/' && word(b, i+5, "mman") &&
                 t[i+6].kind == '.' && word(b, i+7, "h") && t[i+8].kind == '>') {
@@ -1050,7 +1072,15 @@ GPU void index_program(Input b) {
                     field_section(b, i, false);
                     if (t[i].kind != Name) return fail(b, i, 3);
                     i++;
-                    if (!read_type(b, i, true, file)) return fail(b, i, 3);
+                    if (t[i].kind == '[' && t[i+1].kind == Number && t[i+2].kind == ']') {
+                        ulong count = 0;
+                        if (parse_integer(b, i+1, U32, false, count) || !count ||
+                            !(word(b, i+3, "char") || integer_type(b, i+3))) return fail(b, i, 3);
+                        i += 4;
+                    } else if (!read_type(b, i, true, file)) {
+                        if (t[i].kind != Name || !callback_type(read_type(b, i, false, file)))
+                            return fail(b, i, 3);
+                    }
                 }
                 i++;
                 continue;
@@ -1256,7 +1286,10 @@ GPU void index_program(Input b) {
                             i += 3;
                             f.attributes |= PackedArgs;
                         }
-                        type = f.external || f.specialization ? signature_type(b, i, f) : declared_type(b, i, file);
+                        type = f.external || f.specialization || word(b, i, "array") ?
+                            signature_type(b, i, f) : declared_type(b, i, file);
+                        if (type == RawArray && ((f.mut_args & (1u << f.argc)) ||
+                            (f.attributes & PackedArgs))) return fail(b, i, 3);
                         if ((f.attributes & PackedArgs) && (t[i].kind != ')' || type >= 32*ArrayUnit))
                             return fail(b, i, 3);
                     }

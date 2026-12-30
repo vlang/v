@@ -456,6 +456,36 @@ GPU_NOINLINE void make_array(LOCAL Builder &c, uint count) {
     }
 }
 
+// Internal array parameters expose a contiguous native buffer. Ordinary
+// arrays keep eight-byte slots, so pack the elements only at this boundary.
+// The snapshot holds len and element_size followed by the payload.
+GPU_NOINLINE uint pack_array(LOCAL Builder &c) {
+    if (!array_type(c.type) || fixed_length(c.type)) return 10;
+    uint elem = element_type(c.type);
+    if (!signed_type(elem) && !unsigned_type(elem) && elem != Bool) return 10;
+    uint shift = is_wide(elem) ? 3 : elem == I32 || elem == U32 ? 2 :
+                 elem == I16 || elem == U16 ? 1 : 0;
+    // Keep the original array on the expression stack across malloc.
+    emit(c, 0xf94003e0); // ldr x0, [sp]
+    emit(c, 0xf9400001); // ldr x1, [x0]
+    emit(c, 0xd2800200); // mov x0, #16
+    emit(c, 0x8b010000 | (shift << 10)); // add x0, x0, x1, lsl #shift
+    library_call(c, CallMalloc);
+    emit(c, Pop | 1);
+    emit(c, 0xf8408422); // ldr x2, [x1], #8
+    emit(c, 0xd2800003 | (32u << shift)); // mov x3, #element_size
+    emit(c, 0xa9000c02); // stp x2, x3, [x0]
+    emit(c, 0x91004003); // add x3, x0, #16
+    emit(c, 0xf1000442); // loop: subs x2, x2, #1
+    emit(c, 0x54000083); // b.lo done
+    emit(c, 0xf8627824); // ldr x4, [x1, x2, lsl #3]
+    emit(c, shift ? 0x38227864 | (shift << 30) : 0x38226864); // str[b/h] [x3, x2, lsl #shift]
+    emit(c, 0x17fffffc); // b loop
+    emit(c, Push);
+    c.type = RawArray;
+    return c.error;
+}
+
 // Fixed arrays share the count-prefixed layout. Zero their slots at runtime
 // so the instruction budget is independent of the declared length.
 GPU void zero_array(LOCAL Builder &c, uint count) {
@@ -815,7 +845,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == '&' && word(c.b, c.i+1, "char") && t[c.i+2].kind == '(') {
-                if (!c.unsafe_depth) return 21;
+                if (!c.unsafe_depth && !nil_literal(c.b, c.i+3)) return 21;
                 ops[depth++] = Operator{CastValue, CStr, 0};
                 c.i += 3;
                 continue;
@@ -1185,6 +1215,29 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i += 2;
             continue;
         }
+        if (k == '.' && c.type == ArrayUnit + CStr && word(c.b, c.i+1, "data")) {
+            // The pointer slots already have the native argv layout.
+            pop_value(c, 0);
+            emit(c, 0x91002000); // add x0, x0, #8
+            emit(c, Push);
+            c.type = CStrPointer;
+            c.i += 2;
+            continue;
+        }
+        if (k == '.' && c.type == RawArray) {
+            pop_value(c, 0);
+            c.type = Int;
+            if (word(c.b, c.i+1, "len")) emit(c, 0xf9400000);
+            else if (word(c.b, c.i+1, "element_size")) emit(c, 0xf9400400);
+            else if (word(c.b, c.i+1, "data")) {
+                if (!c.unsafe_depth) return 21;
+                emit(c, 0x91004000); // add x0, x0, #16
+                c.type = Opaque;
+            } else return 9;
+            emit(c, Push);
+            c.i += 2;
+            continue;
+        }
         if (k == '.' && word(c.b, c.i+1, "len")) {
             pop_value(c, 0);
             if (c.type == Str) library_call(c, CallStrlen);
@@ -1411,6 +1464,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (k != ')') return 10;
                 param += ArrayUnit;
             }
+            if (param == RawArray && c.type != RawArray) {
+                uint err = pack_array(c);
+                if (err) return err;
+            }
             bool native_arg = f.external && ((param == I32 && c.type == Int) ||
                 (param == Opaque && (c.type == IntPointer || c.type == I32Pointer)));
             if (!native_arg && !assignable(c.b, param, c.type))
@@ -1469,7 +1526,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     emit(c, Push);
                     slice_sequence(c, true, false);
                     emit(c, Push);
-                } else if (c.type != U8Pointer) return 18;
+                } else if (c.type != U8Pointer && c.type != Nil) return 18;
                 c.type = dest;
                 c.i++;
                 continue;
