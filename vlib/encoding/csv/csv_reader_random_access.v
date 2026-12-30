@@ -414,7 +414,7 @@ pub:
 
 // get_cell read a single cel nd return a string
 pub fn (mut cr RandomAccessReader) get_cell(cfg GetCellConfig) !string {
-	if cfg.y < cr.csv_map.len && cfg.x < (cr.csv_map[cfg.y].len - 1) {
+	if cfg.y >= 0 && cfg.y < cr.csv_map.len && cfg.x >= 0 && cfg.x < (cr.csv_map[cfg.y].len - 1) {
 		mut start := cr.csv_map[cfg.y][cfg.x]
 		mut end := cr.csv_map[cfg.y][cfg.x + 1]
 
