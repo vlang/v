@@ -26,7 +26,6 @@ pub fn (mut owner OwnedPoolProcessor) drop() {
 	if isnil(owner.inner) {
 		return
 	}
-	owner.inner.waitgroup.destroy()
 	owner.inner.free_buffers()
 	// Only this owner holds the allocation returned by new_pool_processor.
 	unsafe { free(owner.inner) }

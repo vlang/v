@@ -23,6 +23,16 @@ fn test_owned_pool_processor_reuse() {
 		p.set_max_jobs(2)
 		p.work_on_items(unsafe { data.vbytes(items.len) })
 		assert p.get_result[u8](2) == 33
+		p.set_max_jobs(4)
+		p.work_on_items(unsafe { data.vbytes(1) })
+		assert p.get_result[u8](0) == 11
+		mut used := 0
+		for id in 0 .. 4 {
+			if p.get_thread_context(id) == data {
+				used++
+			}
+		}
+		assert used == 1
 	}
 	assert items[0] == 11
 }

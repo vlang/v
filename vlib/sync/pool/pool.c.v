@@ -1,6 +1,5 @@
 module pool
 
-import sync
 import runtime
 
 @[noalloc; trusted]
@@ -14,11 +13,10 @@ mut:
 	njobs int
 	items []voidptr
 	// results is written by the workers at disjoint indices, each obtained
-	// once from ntask, and read by the main thread only after waitgroup.wait(),
+	// once from ntask, and read by the main thread only after all workers finish,
 	// so no lock is needed on it.
 	results         []voidptr
 	ntask           u32 // reading/writing to this should be atomic
-	waitgroup       sync.WaitGroup
 	shared_context  voidptr
 	thread_contexts []voidptr
 }
@@ -64,7 +62,6 @@ pub fn new_pool_processor(context PoolProcessorConfig) &PoolProcessor {
 		ntask:           0
 		thread_cb:       voidptr(context.callback)
 	}
-	pool.waitgroup.init()
 	return &pool
 }
 
@@ -107,23 +104,27 @@ pub fn (mut pool PoolProcessor) work_on_pointers(items []voidptr) {
 		njobs = pool.njobs
 	}
 	pool.free_buffers()
+	pool.ntask = 0
+	// Callbacks use worker IDs, and existing callers also use item indices.
+	ncontexts := if njobs > items.len { njobs } else { items.len }
+	// Unused contexts and pending results start as nil pointers.
 	unsafe {
-		pool.ntask = 0
-		pool.thread_contexts = []voidptr{len: items.len}
+		pool.thread_contexts = []voidptr{len: ncontexts}
 		pool.results = []voidptr{len: items.len}
-		pool.items = []voidptr{cap: items.len}
-		pool.items << items
-		pool.waitgroup.add(njobs)
-		for i := 0; i < njobs; i++ {
-			if njobs > 1 {
-				spawn process_in_thread(mut pool, i)
-			} else {
-				// do not run concurrently, just use the same thread:
-				process_in_thread(mut pool, i)
-			}
-		}
 	}
-	pool.waitgroup.wait()
+	pool.items = []voidptr{cap: items.len}
+	pool.items << items
+	if njobs == 1 {
+		process_in_thread(mut pool, 0)
+		return
+	}
+	mut workers := []thread{cap: njobs}
+	for i in 0 .. njobs {
+		workers << spawn process_in_thread(mut pool, i)
+	}
+	workers.wait()
+	// The batch owns the handle array until all workers have joined.
+	unsafe { workers.free() }
 }
 
 // process_in_thread does the actual work of worker thread.
@@ -142,7 +143,6 @@ fn process_in_thread(mut pool PoolProcessor, task_id int) {
 		// cannot race with another worker's write.
 		pool.results[idx] = res
 	}
-	pool.waitgroup.done()
 }
 
 // get_item - called by the worker callback.
