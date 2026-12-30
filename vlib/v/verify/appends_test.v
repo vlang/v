@@ -79,6 +79,82 @@ fn nested(b [][]int) {
 		.proved, .proved, .proved, .proved, .disproved, .proved, .proved, .disproved]
 }
 
+fn test_appending_a_scalar_row_grows_an_inferred_matrix_by_one() ! {
+	config := appends_config() or { return }
+	source := 'fn inferred(row []int) {
+	mut rows := [[1], [2]]
+	rows << [3, 4]
+	rows << []int{}
+	rows << row
+	assert rows.len == 5
+}
+fn sliced(flag bool, a [2][]int) {
+	src := if flag { [[1], [2]]! } else { a }
+	mut rows := src[..].clone()
+	rows << [3, 4]
+	assert rows.len == 3
+}
+fn selected(key int) {
+	mut rows := match key {
+		0 { [][]int{len: 2} }
+		else { [[1], [2]] }
+	}
+	rows << [3, 4]
+	assert rows.len == 3
+}
+fn reassigned() {
+	mut rows := [][]int{}
+	rows = [[1], [2]]
+	rows << [3, 4]
+	assert rows.len == 3
+}'
+	for bits in [32, 64] {
+		program := generate_partial('rows.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 4
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, goal.function_name + ' ' + goal.description
+		}
+	}
+}
+
+fn test_nested_literals_do_not_force_single_element_appends() ! {
+	config := appends_config() or { return }
+	assert append_statuses('type Item = []int | bool
+fn batch() {
+	mut rows := [[1], [2]]
+	rows << [[3], [4]]
+	assert rows.len == 3
+}
+fn assigned() {
+	mut items := []Item{}
+	items = [[1, 2]]
+	items << [true, false]
+	assert items.len == 2
+}
+fn converted() {
+	mut items := []Item{}
+	items = [][]int{len: 1}
+	items << [true, false]
+	assert items.len == 2
+}
+fn multiple() {
+	mut items := []Item{}
+	mut n := 0
+	items, n = [[1, 2]], 2
+	items << [true, false]
+	assert items.len == n
+}
+interface Entry {}
+fn twice() {
+	mut items := []Entry{}
+	items = [][]int{len: 1}
+	items = [[1, 2]]
+	items << [true, false]
+	assert items.len == 2
+}', config)! == [Status.disproved, .disproved, .disproved, .disproved, .disproved]
+}
+
 fn test_appends_in_generic_code() ! {
 	config := appends_config() or { return }
 	assert append_statuses('struct Node[T] { value T }

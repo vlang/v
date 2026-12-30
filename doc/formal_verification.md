@@ -731,10 +731,12 @@ not be negative; `[N]T{init: v}` fills a fixed array. The elements are unknown w
 follows the same rules. Fixed arrays support element updates and
 copies of the same shape.
 
-`a << x` appends one element, and `a << b` every element of an array `b`. The new length is
-exact. The contents stay known when `b` has at most 16 elements and a known length; otherwise
-the elements of `a` become unknown. When the types do not decide whether `x` is one element or
-an array of them, as for the result of a generic call, the function is skipped.
+For a scalar array, `a << x` appends one scalar and `a << b` appends every element of
+an array `b` of the same type as `a`. The verifier tracks the new length and keeps the
+contents when `b` has a known length of at most 16 elements.
+For `mut rows := [[1], [2]]`, both `rows << [3, 4]` and `rows << []int{}` add one row.
+The same rule applies to a cloned slice of a fixed array of rows. When the verifier
+cannot tell whether an array is one element or a batch, it allows both lengths.
 
 For a local dynamic array, the C backend saves the index in `a[p.x] = f(mut p)` before
 calling `f`. The verifier uses that index for a direct call with simple arguments, so

@@ -268,6 +268,9 @@ The verifier tracks the array length and leaves the stored fields unknown.
 For `rows[p.x] = f(mut p)`, a dynamic outer array saves the index for both dynamic
 and fixed rows, including aliases such as `type Row = []int` and `type Pair = [2]int`.
 The verifier tracks the outer length and leaves row contents unknown.
+Appending a dynamic array of scalars to an inferred matrix adds one row, even
+when the row is empty. For example, after `mut rows := [[1]]` and `rows << [2, 3]`,
+`rows.len` is two.
 When an `if` or `match` selects between dynamic arrays of rows, the bounds check
 uses the selected length even if only one branch names its row type explicitly.
 A call that can resize the destination still requires a bounds check after the call.

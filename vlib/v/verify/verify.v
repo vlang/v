@@ -1499,7 +1499,7 @@ fn (mut g Generator) assignment(assignment_id flat.NodeId, mut state State) ! {
 		if value.fixed_length < 0 { g.check_array_source(g.a.child(node, 1), value, true, state)! }
 		bounds := previous.value.element_bounds
 		g.check_range_elements(node, bounds, value, 'assigned', bounds, mut state)
-		state.bindings[lhs.value] = Binding{ value: Value{ ...value, element_bounds: bounds }, is_mut: true }
+		state.bindings[lhs.value] = Binding{ value: previous.value.reassigned_array(value), is_mut: true }
 		return
 	}
 	if previous.value.typ == .record {
@@ -1676,7 +1676,7 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 			&& previous.value.element_type == value.element_type
 			&& previous.value.fixed_length == value.fixed_length
 			&& previous.value.element_bounds == '' {
-			state.bindings[lhs.value] = Binding{ value: value, is_mut: true }
+			state.bindings[lhs.value] = Binding{ value: previous.value.reassigned_array(value), is_mut: true }
 			continue
 		}
 		if previous.value.typ == .opaque && previous.value.fn_type == '' && value.typ != .opaque {

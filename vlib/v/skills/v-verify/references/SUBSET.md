@@ -1235,6 +1235,24 @@ fn main() {
 }
 ```
 
+Appending a row to an inferred matrix increases its length by one, even for
+an empty `[]int{}`. This also works after cloning a slice of a fixed array.
+
+```v compile
+module main
+
+fn main() {
+	mut rows := [[1], [2]]
+	rows << [3, 4]
+	assert rows.len == 3
+
+	source := [[1], [2]]!
+	mut cloned := source[..].clone()
+	cloned << []int{}
+	assert cloned.len == 3
+}
+```
+
 An array field's destination index is saved before the call. Here the original
 length of `src.ids` selects index one even though the call clears
 `src.ids`.

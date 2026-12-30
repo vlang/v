@@ -402,6 +402,18 @@ fn (g &Generator) mutable_array(owner &flat.Node, state State) !Value {
 	return binding.value
 }
 
+// Reassignment keeps the destination's element type. An array of sums or
+// interfaces can accept a matrix without becoming an array of rows.
+fn (target Value) reassigned_array(value Value) Value {
+	return Value{
+		...value
+		element_bounds: target.element_bounds
+		type_name:      target.type_name
+		alias_name:     target.alias_name
+		inferred_rows:  target.inferred_rows
+	}
+}
+
 // A dynamic array can have rows even when a literal leaves their type unknown.
 fn (g &Generator) is_dynamic_row_array(array Value) bool {
 	if array.typ != .array || array.fixed_length >= 0 || array.alias_name != ''
@@ -888,8 +900,8 @@ fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value) !st
 	}
 	if value.typ == .array {
 		if value.fixed_length < 0 && g.is_plain_element(element) { return value.length }
+		nested := container_text(element)
 		if value.fixed_length < 0 && value.type_name != '' {
-			nested := container_text(element)
 			if nested != '' && !has_unknown_name(nested) && container_text(value.type_name) == nested {
 				return ''
 			}
@@ -901,10 +913,10 @@ fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value) !st
 				return g.one_or_all(node, value.length)
 			}
 		}
-		// `[][]int << []int`: an array of scalars is one element.
+		// A scalar array is one row, even when a literal left its type unnamed.
 		if value.fixed_length < 0 && value.element_type != .opaque
-			&& container_text(element).starts_with('[]')
-			&& container_text(element)[2..] in builtin_type_names {
+			&& ((array.type_name == '' && array.inferred_rows)
+				|| (nested.starts_with('[]') && nested[2..] in builtin_type_names)) {
 			return ''
 		}
 		return g.one_or_all(node, count)
