@@ -672,7 +672,8 @@ fn (mut t Transformer) expand_map_index_if_guard(node Node, lhs_name string, inf
 	// never read, so skip the value dereference. If the value type is unresolved, the
 	// dereference would emit an invalid `void __discard = *(void*)ptr`.
 	if lhs_name != '_' {
-		then_children << t.make_guard_value_decls(lhs_name, value_expr, guard_value_type)
+		value := t.clone_map_guard_value(node, value_expr, guard_value_type, mut then_children)
+		then_children << t.make_guard_value_decls(lhs_name, value, guard_value_type)
 	}
 	t.preserve_guard_binding_mutability(node, then_children)
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, [lhs_name]))
@@ -693,6 +694,22 @@ fn (mut t Transformer) expand_map_index_if_guard(node Node, lhs_name string, inf
 	expanded << prelude
 	expanded << t.make_if(found_cond, then_block, else_block)
 	return expanded
+}
+
+// clone_map_guard_value copies the value that the guard `if mut v := m[k] {` reads if its block
+// changes `v` (see ownership_copy_changed_guard). The map still owns the original value.
+fn (mut t Transformer) clone_map_guard_value(if_node Node, value NodeId, typ u32, mut result []NodeId) NodeId {
+	guard := t.child_value(if_node, 0)
+	if guard.kind != .decl_assign || guard.children_count != 2 {
+		return value
+	}
+	source_id := t.child(guard, 1)
+	if !t.borrowed_projection_clone_required(source_id, typ) {
+		return value
+	}
+	cloned := t.make_borrowed_read_clone(source_id, value, typ, true)
+	t.drain_pending(mut result)
+	return cloned
 }
 
 fn (mut t Transformer) transform_map_index_if_guard_else_block(else_id NodeId, ptr_name string, value_type_id u32, tail GuardReturnTail) NodeId {
@@ -1963,7 +1980,8 @@ fn (mut t Transformer) build_map_index_if_value_guard_chain(if_node Node, lhs_na
 	mut then_children := []NodeId{}
 	if lhs_name != '_' {
 		ptr_value := t.make_prefix(.mul, t.make_cast(pointer_to(info.value_type), t.make_ident(ptr_name), pointer_to(info.value_type)))
-		then_children << t.make_guard_value_decls(lhs_name, ptr_value, info.value_type)
+		value := t.clone_map_guard_value(if_node, ptr_value, info.value_type, mut then_children)
+		then_children << t.make_guard_value_decls(lhs_name, value, info.value_type)
 	}
 	t.preserve_guard_binding_mutability(if_node, then_children)
 	then_block0 := t.if_value_branch_block(t.child(if_node, 1), target_name, target_type_id)
