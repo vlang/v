@@ -36,9 +36,8 @@ fn test_mandatory_allocator_contracts_in_build_and_check() {
 fn main() { if sum(5) != 15 { panic("wrong sum") } }
 '
 		},
-		// Check the valid forwarding forms together.
 		MandatoryAllocatorCase{
-			name:     'allocator_forwarding'
+			name:     'allocator_forwarding_and_dead_branches'
 			accepted: true
 			source:   'import arena
 
@@ -116,6 +115,19 @@ fn (w Writer) count(values ...int) int { assert allocator.is_current(); return w
 @[allocator]
 fn variadic_method_forwarding(w Writer) int { return w.count(1, 2) }
 
+// Neither specialization should make the allocator-dependent leaf reachable.
+@[allocator]
+fn dead_leaf() int { return [1].len }
+fn choose[T](value T) int {
+	$if T is int { return 0 } $else { return dead_leaf() }
+}
+fn choose_spawn[T](value T) int {
+	$if T is int { return 0 } $else {
+		task := spawn dead_leaf()
+		return task.wait()
+	}
+}
+
 fn main() {
 	if outer(arena.heap_allocator(), 7) != 2 { panic("wrong count") }
 	if generic_outer[int](arena.heap_allocator(), 7) != 1 { panic("wrong count") }
@@ -128,26 +140,6 @@ fn main() {
 	comptime_field_body_forwarding(arena.heap_allocator())
 	if variadic_forwarding(arena.heap_allocator()) != 1 { panic("wrong count") }
 	if variadic_method_forwarding(arena.heap_allocator(), Writer{base: 1}) != 3 { panic("wrong count") }
-}
-'
-		},
-		// Neither specialization should make the allocator-dependent leaf reachable.
-		MandatoryAllocatorCase{
-			name:     'dead_generic_branches'
-			accepted: true
-			source:   'import arena
-@[allocator]
-fn leaf() int { return [1].len }
-fn choose[T](value T) int {
-	$if T is int { return 0 } $else { return leaf() }
-}
-fn choose_spawn[T](value T) int {
-	$if T is int { return 0 } $else {
-		task := spawn leaf()
-		return task.wait()
-	}
-}
-fn main() {
 	_ = choose[int](1)
 	_ = choose_spawn[int](1)
 }
