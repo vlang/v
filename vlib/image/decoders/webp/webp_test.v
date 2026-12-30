@@ -1119,3 +1119,45 @@ fn test_vp8x_canvas_size_mismatch_lossy_alpha() ! {
 	modified[24] += 4
 	expect_fail(modified, 'vp8x canvas wider than lossy frame with alpha')!
 }
+
+// The lossless frame must match the VP8X canvas in both dimensions too (#38707).
+fn test_vp8x_canvas_size_mismatch_lossless() ! {
+	original := decode(solid_input)!
+	matching := chunk_bytes('VP8X', vp8x_bytes(0x00, 8, 8))
+	img := decode(riff_wrap('WEBP', [matching, solid_vp8l_chunk]))!
+	assert img.width == 8 && img.height == 8
+	assert img.rgba == original.rgba
+	for size in [[12, 8], [4, 8], [8, 12], [8, 4]] {
+		header := chunk_bytes('VP8X', vp8x_bytes(0x00, size[0], size[1]))
+		decode(riff_wrap('WEBP', [header, solid_vp8l_chunk])) or {
+			assert err.msg().contains('does not match VP8L frame'), 'canvas ${size}: ${err}'
+			continue
+		}
+		assert false, 'canvas ${size} must not match an 8x8 lossless frame'
+	}
+}
+
+// check_unfiltered_inner_edges decodes a 32x16 frame without the skip flag whose second
+// 16x16 macroblock has no coefficients. Its inner edges, such as the one at row 8 of
+// column 20, must not be filtered (#38705). The expected values come from libwebp.
+fn check_unfiltered_inner_edges(data []u8) ! {
+	img := decode(data)!
+	assert img.width == 32 && img.height == 16
+	red := []u8{len: 16, init: img.rgba[(index * 32 + 20) * 4]}
+	assert red == [u8(139), 139, 139, 139, 139, 139, 139, 139, 122, 122, 122, 122, 122, 122, 122,
+		122]
+}
+
+fn test_lossy_inner_edges_without_coefficients_normal_filter() ! {
+	check_unfiltered_inner_edges([u8(0x52), 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45,
+		0x42, 0x50, 0x56, 0x50, 0x38, 0x20, 0x17, 0x00, 0x00, 0x00, 0x30, 0x01, 0x00, 0x9d, 0x01,
+		0x2a, 0x20, 0x00, 0x10, 0x00, 0x0f, 0xc0, 0xfe, 0x00, 0x00, 0x0f, 0x9d, 0x00, 0x00, 0xc7,
+		0x58, 0x00, 0x00, 0x00])!
+}
+
+fn test_lossy_inner_edges_without_coefficients_simple_filter() ! {
+	check_unfiltered_inner_edges([u8(0x52), 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45,
+		0x42, 0x50, 0x56, 0x50, 0x38, 0x20, 0x17, 0x00, 0x00, 0x00, 0x32, 0x01, 0x00, 0x9d, 0x01,
+		0x2a, 0x20, 0x00, 0x10, 0x00, 0x1f, 0xc0, 0xfe, 0x00, 0x00, 0x0f, 0x9d, 0x00, 0x00, 0xc7,
+		0x58, 0x00, 0x00, 0x00])!
+}
