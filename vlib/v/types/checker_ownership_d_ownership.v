@@ -274,6 +274,7 @@ struct OwnershipState {
 mut:
 	// defer_lexical_scopes lists the scopes around each registered `defer`, innermost first.
 	defer_lexical_scopes map[int][]OwnershipLexicalScope
+	defer_cleanup_stack  []flat.NodeId
 	// Completed before lowering and shared read-only by code generation forks.
 	temporary_summaries       map[int]OwnershipTemporarySummary
 	temporary_generic_results map[u64]bool
@@ -2175,65 +2176,94 @@ fn (mut tc TypeChecker) ownership_run_scope_defers() {
 	if tc.ownership_checks_suppressed() {
 		return
 	}
-	mut defer_stmts := []flat.NodeId{}
-	{
-		mut st := tc.ownership_state()
-		if st.scope_frames.len == 0 {
-			return
-		}
-		scope_idx := st.scope_frames.len - 1
-		defer_stmts = st.scope_frames[scope_idx].defer_stmts.clone()
-		st.scope_frames[scope_idx].defer_stmts = []flat.NodeId{}
+	mut st := tc.ownership_state()
+	if st.scope_frames.len == 0 {
+		return
 	}
+	defer_stmts := st.scope_frames.last().defer_stmts.clone()
+	cleanup_start := st.defer_cleanup_stack.len
 	for i := defer_stmts.len; i > 0; i-- {
 		defer_id := defer_stmts[i - 1]
 		if !tc.valid_node_id(defer_id) {
 			continue
 		}
-		defer_node := tc.a.nodes[int(defer_id)]
-		tc.ownership_check_defer_body_at_exit(defer_id, defer_node)
+		st.defer_cleanup_stack << defer_id
+		tc.ownership_check_defer_body_at_exit(defer_id, tc.a.nodes[int(defer_id)])
 	}
+	st.defer_cleanup_stack.trim(cleanup_start)
 }
 
 // ownership_live_drop_entries_after_return_defers checks the defers that run at a return
 // and returns the drops that are still live after them. The defers run before those
 // drops, so a local that a defer moves (`conn.s = saved`) is not dropped there too.
 fn (mut tc TypeChecker) ownership_live_drop_entries_after_return_defers() []OwnershipDropEntry {
-	if tc.ownership_checks_suppressed() {
+	if tc.ownership_checks_suppressed() || tc.ownership_state().cur_fn.len == 0 {
 		return tc.ownership_live_drop_entries()
 	}
-	st := tc.ownership_state()
-	cur_fn := st.cur_fn
-	if cur_fn.len == 0 {
-		return tc.ownership_live_drop_entries()
-	}
-	mut defer_stmts := []flat.NodeId{}
-	for scope_idx := st.scope_frames.len; scope_idx > 0; scope_idx-- {
-		scope := st.scope_frames[scope_idx - 1]
-		if scope.cur_fn != cur_fn {
-			continue
-		}
-		for i := scope.defer_stmts.len; i > 0; i-- {
-			defer_stmts << scope.defer_stmts[i - 1]
-		}
-	}
-	if defer_stmts.len == 0 {
+	frame := tc.ownership_check_exit_defers() or {
 		tc.ownership_check_return_thread_borrows()
 		return tc.ownership_live_drop_entries()
-	}
-	frame := tc.ownership_snapshot_frame()
-	for defer_id in defer_stmts {
-		if !tc.valid_node_id(defer_id) {
-			continue
-		}
-		defer_node := tc.a.nodes[int(defer_id)]
-		tc.ownership_check_defer_body_at_exit(defer_id, defer_node)
 	}
 	// A defer can join the thread before the borrowed local goes out of scope.
 	tc.ownership_check_return_thread_borrows()
 	entries := tc.ownership_live_drop_entries()
 	tc.ownership_restore_frame(frame)
 	return entries
+}
+
+// Record cleanup for this exit and let the caller restore the continuing path.
+fn (mut tc TypeChecker) ownership_check_exit_defers() ?OwnershipFrame {
+	mut st := tc.ownership_state()
+	cur_fn := st.cur_fn
+	if cur_fn.len == 0 {
+		return none
+	}
+	mut defer_stmts := []flat.NodeId{}
+	mut fn_defers := []flat.NodeId{}
+	for scope_idx := st.scope_frames.len; scope_idx > 0; scope_idx-- {
+		scope := st.scope_frames[scope_idx - 1]
+		if scope.cur_fn != cur_fn {
+			continue
+		}
+		for i := scope.defer_stmts.len; i > 0; i-- {
+			// Like cgen, a nested assertion runs only defers still pending on this exit.
+			defer_id := scope.defer_stmts[i - 1]
+			if defer_id in st.defer_cleanup_stack || !tc.valid_node_id(defer_id) {
+				continue
+			}
+			if tc.a.nodes[int(defer_id)].value == 'function' {
+				fn_defers << defer_id
+			} else {
+				defer_stmts << defer_id
+			}
+		}
+	}
+	if defer_stmts.len == 0 && fn_defers.len == 0 {
+		return none
+	}
+	frame := tc.ownership_snapshot_frame()
+	cleanup_start := st.defer_cleanup_stack.len
+	// Merge the two reverse declaration orders like FlatGen.gen_all_defers_range.
+	mut i := 0
+	mut j := 0
+	for i < defer_stmts.len || j < fn_defers.len {
+		mut take_block := j == fn_defers.len
+		if !take_block && i < defer_stmts.len {
+			block_pos := tc.a.nodes[int(defer_stmts[i])].pos
+			fn_pos := tc.a.nodes[int(fn_defers[j])].pos
+			take_block = block_pos.id == fn_pos.id && block_pos.offset > fn_pos.offset
+		}
+		defer_id := if take_block { defer_stmts[i] } else { fn_defers[j] }
+		if take_block {
+			i++
+		} else {
+			j++
+		}
+		st.defer_cleanup_stack << defer_id
+		tc.ownership_check_defer_body_at_exit(defer_id, tc.a.nodes[int(defer_id)])
+	}
+	st.defer_cleanup_stack.trim(cleanup_start)
+	return frame
 }
 
 fn (mut tc TypeChecker) ownership_pop_scope() {
