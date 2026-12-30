@@ -796,8 +796,25 @@ fn (mut t Transformer) lower_array_literal_to_runtime(id NodeId, node Node) Node
 	if !is_array_type(array_type) { return id }
 	elem_type := raw_base(array_type)
 	if t.array_literal_can_emit_direct(node) { return id }
+	return t.build_runtime_array_literal(node, array_type, elem_type)
+}
+
+fn (mut t Transformer) build_runtime_array_literal(node Node, array_type u32, elem_type u32) NodeId {
 	tmp_name := t.new_temp(arr_lit_temp_prefix)
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, t.make_array_new_call(elem_type, t.make_int_literal(0), t.make_int_literal(node.children_count)), array_type)
+	// Propagation can leave the literal partially filled. Use the same cleanup
+	// order as struct field copies, including when the two literals nest.
+	copy_start := t.partial_field_copies.len
+	track := !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+		&& t.fixed_array_literal_needs_ordered_temps(node)
+	if track {
+		t.partial_field_copies << PartialFieldCopy{
+			fn_name:      t.cur_fn_name
+			name:         tmp_name
+			typ:          array_type
+			array_buffer: true
+		}
+	}
 	for i in 0 .. node.children_count {
 		elem_id := t.child(node, i)
 		elem := t.node_value(elem_id)
@@ -808,11 +825,25 @@ fn (mut t Transformer) lower_array_literal_to_runtime(id NodeId, node Node) Node
 		value_name := t.new_temp(arr_val_temp_prefix)
 		value := t.transform_array_literal_element_isolated(elem_id, elem_type)
 		t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type)
+		// An earlier local is still cleaned up by its own propagation snapshot.
+		// Only independent temporaries need a separate element drop.
+		if track && i + 1 < node.children_count
+			&& (t.borrowed_projection_clone_required(elem_id, elem_type)
+				|| t.tc.ownership_fresh_argument(elem_id, t.autofree_generic_return_spec(elem_id, false))) {
+			t.partial_field_copies << PartialFieldCopy{
+				fn_name: t.cur_fn_name
+				name:    value_name
+				typ:     elem_type
+			}
+		}
 		call := t.make_call_typed('array_push', [
 			t.make_prefix(.amp, t.make_ident(tmp_name)),
 			t.make_prefix(.amp, t.make_ident(value_name)),
 		], flat.source_type_void)
 		t.pending_stmts << t.make_expr_stmt(call)
+	}
+	if track {
+		t.partial_field_copies.trim(copy_start)
 	}
 	return t.make_ident_typed(tmp_name, array_type)
 }
@@ -1090,25 +1121,7 @@ fn (mut t Transformer) transform_array_literal_for_type(id NodeId, node Node, ta
 		}
 		return t.make_array_literal_typed(values, array_type)
 	}
-	tmp_name := t.new_temp(arr_lit_temp_prefix)
-	t.pending_stmts << t.make_decl_assign_typed(tmp_name, t.make_array_new_call(elem_type, t.make_int_literal(0), t.make_int_literal(node.children_count)), array_type)
-	for i in 0 .. node.children_count {
-		elem_id := t.child(node, i)
-		elem := t.node_value(elem_id)
-		if elem.kind == .prefix && elem.value == '...' && elem.children_count > 0 {
-			t.append_array_literal_spread(tmp_name, t.first_child(elem), array_type, elem_type)
-			continue
-		}
-		value_name := t.new_temp(arr_val_temp_prefix)
-		value := t.transform_array_literal_element_isolated(elem_id, elem_type)
-		t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type)
-		call := t.make_call_typed('array_push', [
-			t.make_prefix(.amp, t.make_ident(tmp_name)),
-			t.make_prefix(.amp, t.make_ident(value_name)),
-		], flat.source_type_void)
-		t.pending_stmts << t.make_expr_stmt(call)
-	}
-	return t.make_ident_typed(tmp_name, array_type)
+	return t.build_runtime_array_literal(node, array_type, elem_type)
 }
 
 fn (mut t Transformer) transform_fixed_array_literal_for_type(_id NodeId, node Node, target_type_id u32) ?NodeId {

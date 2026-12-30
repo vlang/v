@@ -1591,7 +1591,13 @@ fn (mut t Transformer) propagation_return_stmts(ret NodeId) []NodeId {
 	for i := t.partial_field_copies.len - 1; i >= 0; i-- {
 		field := t.partial_field_copies[i]
 		if field.fn_name != t.cur_fn_name { break }
-		stmts << t.make_call_stmt('drop_owned', [t.make_ident_typed(field.name, field.typ)])
+		value := t.make_ident_typed(field.name, field.typ)
+		if field.array_buffer {
+			t.mark_fn_used('array.free')
+			stmts << t.make_call_stmt('array__free', [t.make_prefix(.amp, value)])
+		} else {
+			stmts << t.make_call_stmt('drop_owned', [value])
+		}
 	}
 	stmts << ret
 	return stmts
