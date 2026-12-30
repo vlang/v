@@ -2,13 +2,11 @@ module main
 
 import os
 import rand
-import v.help
 import v.vmod
 
 const vendor_dir = 'vendor'
 
 fn vpm_vendor() {
-	if settings.is_help { help.print_and_exit('vendor') }
 	vendor_project() or {
 		vpm_error(err.msg())
 		exit(1)

@@ -2,7 +2,6 @@ module main
 
 import os
 import sync.pool
-import v.help
 import v.vmod
 
 struct UpdateSession {
@@ -18,9 +17,6 @@ mut:
 }
 
 fn vpm_update(query []string) {
-	if settings.is_help {
-		help.print_and_exit('update')
-	}
 	if settings.is_locked {
 		vpm_error('`v update` changes resolution; use `v install --locked` to preserve it.')
 		exit(1)

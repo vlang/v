@@ -1,13 +1,9 @@
 module main
 
 import os
-import v.help
 
 fn vpm_search(keywords []string) {
 	search_keys := keywords.map(it.replace('_', '-'))
-	if settings.is_help {
-		help.print_and_exit('search')
-	}
 	if search_keys.len == 0 {
 		vpm_error('specify at least one keyword to search for.')
 		exit(2)

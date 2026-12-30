@@ -1,7 +1,6 @@
 module main
 
 import os
-import v.help
 import v.vmod
 
 enum InstallResult {
@@ -11,9 +10,6 @@ enum InstallResult {
 }
 
 fn vpm_install(query []string) {
-	if settings.is_help {
-		help.print_and_exit('install')
-	}
 	if settings.is_adopt {
 		vpm_adopt(query)
 		return

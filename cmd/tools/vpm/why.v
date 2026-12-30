@@ -1,7 +1,6 @@
 module main
 
 import os
-import v.help
 import v.vmod
 
 // DepGraph is the dependency graph of what is installed right now.
@@ -32,9 +31,6 @@ mut:
 // never installs, updates or removes a module, so it works in a build with no
 // network.
 fn vpm_why(query []string) {
-	if settings.is_help {
-		help.print_and_exit('why')
-	}
 	if query.len > 1 {
 		vpm_error('`v why` expects at most one module name.')
 		exit(2)

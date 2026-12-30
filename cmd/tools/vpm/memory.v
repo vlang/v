@@ -1,7 +1,6 @@
 module main
 
 import os
-import v.help
 import v.vmod
 
 const non_gc_memory_models = ['none', 'nogc', 'freestanding']
@@ -21,9 +20,6 @@ struct MemoryNode {
 // dependencies. With `--strict-memory`, a non-GC root rejects dependencies that
 // declare `gc` or omit a compatible model.
 fn vpm_memory(query []string) {
-	if settings.is_help || '-h' in os.args[1..] || '--help' in os.args[1..] {
-		help.print_and_exit('memory')
-	}
 	if query.len > 1 {
 		vpm_error('`v memory` expects at most one directory.')
 		exit(2)
