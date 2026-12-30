@@ -41,6 +41,15 @@ caller's allocator and survive later updates. These syscall-only environment ope
 serialized across V threads. Ignored or unchanged updates do not allocate, and a failed
 allocation leaves the old value intact. macOS ARM64 uses libSystem's environment services.
 
+### File lifetimes
+
+With the C backend and `-ownership`, a file returned by `os.open_file`, `os.open` or
+`os.create` closes when its owner leaves scope. Assignment and return transfer ownership.
+Use a reference to borrow the file. Keep the owner alive and open while using the reference
+or the underlying descriptor. Calling `close()` early is safe, including before scope exit.
+The streams returned by `os.stdin()`, `os.stdout()` and `os.stderr()` are borrowed and stay
+open at scope exit. Without ownership checking, close files explicitly.
+
 ### Temporary files
 
 `os.create_temp_file(dir)!` creates a new file exclusively and returns its path and open
