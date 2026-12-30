@@ -2656,6 +2656,55 @@ fn main() {
 	assert !ok.output.contains('unsafe'), ok.output
 }
 
+// A `defer(fn)` that reads a pointer local declared in an inner unsafe block still
+// sees that pointer at function exit, and its loan keeps the caller's buffer borrowed
+// until the function ends.
+fn test_ownership_function_defer_keeps_inner_pointer_borrow() {
+	v_bin := ownership_compiler
+	ok := run_ownership_check_with_flags(v_bin, 'function_defer_inner_pointer', '
+fn f(mut buf []u8, n int) {
+	if n > 0 {
+		unsafe {
+			p := &buf[0]
+			defer(fn) {
+				p[1] = 21
+			}
+		}
+	}
+	buf[1] = 99
+}
+fn main() {
+	mut b := [u8(1), 2, 3]
+	f(mut b, 1)
+	assert b[1] == 21
+}
+', ['-ownership', '-gc', 'none'])
+	assert ok.exit_code == 0, ok.output
+	run := os.exec([os.join_path(ownership_work_dir, 'function_defer_inner_pointer', 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '', run.output
+	check_ownership_module_rejections('function_defer_inner_pointer_borrow', [
+		OwnershipModuleRejection{'inner_pointer_blocks_buffer_reassign', '
+fn f(mut buf []u8, n int) {
+	if n > 0 {
+		unsafe {
+			p := &buf[0]
+			defer(fn) {
+				p[1] = 21
+			}
+		}
+	}
+	buf = [u8(7), 8, 9]
+	println(buf)
+}
+fn main() {
+	mut b := [u8(1), 2, 3]
+	f(mut b, 1)
+}
+', 'buf = [u8(7), 8, 9]', 'cannot assign to `buf` because `buf[0]` is borrowed by `p`'},
+	])
+}
+
 struct OwnershipOutputCase {
 	name     string
 	code     string

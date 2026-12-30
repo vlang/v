@@ -222,6 +222,9 @@ struct OwnershipFrame {
 	pointer_aliases map[string]string
 	scope_frames    []OwnershipScopeFrame
 	path_active     bool
+	// defer_borrows are the declaration node ids of pointer loans kept
+	// past their block because a function defer reads them.
+	defer_borrows map[int]bool
 }
 
 struct OwnershipBranchGroup {
@@ -264,7 +267,7 @@ mut:
 	scope_id     flat.NodeId = flat.NodeId(-1)
 }
 
-struct OwnershipDeferScalar {
+struct OwnershipDeferBinding {
 	id   u32
 	name string
 	typ  Type
@@ -274,7 +277,7 @@ struct OwnershipDeferScalar {
 struct OwnershipLexicalScope {
 	scope    &Scope = unsafe { nil }
 	lifetime int
-	scalars  []OwnershipDeferScalar
+	bindings []OwnershipDeferBinding
 }
 
 struct OwnershipState {
@@ -282,6 +285,9 @@ mut:
 	// defer_lexical_scopes lists the scopes around each registered `defer`, innermost first.
 	defer_lexical_scopes map[int][]OwnershipLexicalScope
 	defer_cleanup_stack  []flat.NodeId
+	// defer_borrows holds the declaration node ids of pointer loans that
+	// a function defer reads; their loans outlive the block that declares them.
+	defer_borrows map[int]bool
 	// Completed before lowering and shared read-only by code generation forks.
 	temporary_summaries       map[int]OwnershipTemporarySummary
 	temporary_generic_results map[u64]bool
@@ -604,6 +610,7 @@ fn new_ownership_state() &OwnershipState {
 		owned_var_types:                  flat.TypeTextBindings{}
 		moved_vars:                       map[string]MovedVar{}
 		borrowed_vars:                    map[string][]BorrowInfo{}
+		defer_borrows:                    map[int]bool{}
 		thread_borrows:                   map[string][]ThreadHandleBorrow{}
 		thread_handles:                   map[string]flat.NodeId{}
 		ownership_fns:                    map[string]bool{}
@@ -798,6 +805,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		owned_var_types:                  flat.TypeTextBindings{}
 		moved_vars:                       map[string]MovedVar{}
 		borrowed_vars:                    map[string][]BorrowInfo{}
+		defer_borrows:                    map[int]bool{}
 		ownership_fns:                    src.ownership_fns
 		prescan_return_slots:             src.prescan_return_slots
 		settled_return_fns:               src.settled_return_fns
@@ -1146,6 +1154,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.moved_vars = src.moved_vars.clone()
 	result.leaked_strings = src.leaked_strings.clone()
 	result.borrowed_vars = ownership_clone_borrows(src.borrowed_vars)
+	result.defer_borrows = src.defer_borrows.clone()
 	result.ownership_fn_literal_ret_types = src.ownership_fn_literal_ret_types.clone()
 	for key, values in src.ownership_fn_literal_param_types {
 		result.ownership_fn_literal_param_types[key] = values.clone()
@@ -2210,18 +2219,30 @@ fn (mut tc TypeChecker) ownership_register_defer_stmt(id flat.NodeId) {
 	mut lexical_scopes := []OwnershipLexicalScope{}
 	mut scope := tc.cur_scope
 	for scope != unsafe { nil } {
-		// Function defers can outlive pooled block scopes. Keep scalar types only,
-		// since owned locals still have their normal block cleanup.
-		mut scalars := []OwnershipDeferScalar{}
+		// Function defers can outlive pooled block scopes. Keep scalar and pointer
+		// bindings, since owned locals still have their normal block cleanup.
+		mut bindings := []OwnershipDeferBinding{}
 		if defer_is_function && lexical_scopes.len < st.scope_frames.len - 1 - scope_idx {
+			defer_node := tc.a.nodes[int(id)]
+			body_id := tc.a.child(&defer_node, 0)
 			for i, typ in scope.types {
-				if ownership_is_scalar_type(typ) {
-					scalars << OwnershipDeferScalar{scope.ids[i], scope.names[i], typ}
+				if ownership_is_scalar_type(typ) || unalias_type(typ) is Pointer {
+					bindings << OwnershipDeferBinding{scope.ids[i], scope.names[i], typ}
+					if unalias_type(typ) is Pointer && tc.valid_node_id(body_id)
+						&& tc.ownership_expr_mentions_name(body_id, scope.names[i]) {
+						for _, borrows in st.borrowed_vars {
+							for borrow in borrows {
+								if borrow.borrower == scope.names[i] && tc.valid_node_id(borrow.pos) {
+									st.defer_borrows[int(borrow.pos)] = true
+								}
+							}
+						}
+					}
 				}
 			}
 		}
 		lexical_scopes << OwnershipLexicalScope{
-			scalars:  scalars
+			bindings: bindings
 			scope:    scope
 			lifetime: scope.lifetime
 		}
@@ -2253,11 +2274,11 @@ fn ownership_open_lexical_scope(lexical_scopes []OwnershipLexicalScope, exit_sco
 				// Restore closed blocks from outermost to innermost, leaving the
 				// original exit scope and its live bindings untouched.
 				for i := depth; i > 0; i-- {
-					if lexical_scopes[i - 1].scalars.len == 0 {
+					if lexical_scopes[i - 1].bindings.len == 0 {
 						continue
 					}
 					scope = new_scope(scope)
-					for binding in lexical_scopes[i - 1].scalars {
+					for binding in lexical_scopes[i - 1].bindings {
 						scope.insert_id(binding.id, binding.name, binding.typ)
 					}
 				}
@@ -2419,7 +2440,9 @@ fn (mut tc TypeChecker) ownership_pop_scope() {
 		tc.ownership_record_scope_drops(frame)
 	}
 	for name, snap in frame.names {
-		tc.ownership_release_borrower(name)
+		if !tc.ownership_defer_keeps_pointer_borrower(name) {
+			tc.ownership_release_borrower(name)
+		}
 		mut st := tc.ownership_state()
 		mut saved_children := map[string]OwnershipKeySnapshot{}
 		for child in snap.children {
@@ -13481,6 +13504,7 @@ fn (mut tc TypeChecker) ownership_begin_fn(node flat.Node) {
 		pointer_aliases: st.pointer_index_aliases.clone()
 		scope_frames:    ownership_share_scope_frames(mut st.scope_frames)
 		path_active:     st.path_active
+		defer_borrows:   st.defer_borrows.clone()
 	}
 	st.cur_fn = fn_name
 	st.own_drop_records()
@@ -13493,6 +13517,7 @@ fn (mut tc TypeChecker) ownership_begin_fn(node flat.Node) {
 	st.owned_var_types = flat.TypeTextBindings{}
 	st.moved_vars = map[string]MovedVar{}
 	st.borrowed_vars = map[string][]BorrowInfo{}
+	st.defer_borrows = map[int]bool{}
 	st.array_lengths = map[string]int{}
 	st.ownership_fn_value_vars = map[string]string{}
 	st.pointer_index_aliases = map[string]string{}
@@ -13548,6 +13573,7 @@ fn (mut tc TypeChecker) ownership_begin_fn_literal(id flat.NodeId, node flat.Nod
 		pointer_aliases: st.pointer_index_aliases.clone()
 		scope_frames:    ownership_share_scope_frames(mut st.scope_frames)
 		path_active:     st.path_active
+		defer_borrows:   st.defer_borrows.clone()
 	}
 	st.cur_fn = fn_name
 	st.own_drop_records()
@@ -13560,6 +13586,7 @@ fn (mut tc TypeChecker) ownership_begin_fn_literal(id flat.NodeId, node flat.Nod
 	st.owned_var_types = flat.TypeTextBindings{}
 	st.moved_vars = map[string]MovedVar{}
 	st.borrowed_vars = map[string][]BorrowInfo{}
+	st.defer_borrows = map[int]bool{}
 	st.array_lengths = map[string]int{}
 	st.ownership_fn_value_vars = map[string]string{}
 	st.pointer_index_aliases = captured_pointer_aliases.clone()
@@ -13805,12 +13832,14 @@ fn (mut tc TypeChecker) ownership_begin_lambda_expr(id flat.NodeId, node flat.No
 		pointer_aliases: st.pointer_index_aliases.clone()
 		scope_frames:    ownership_share_scope_frames(mut st.scope_frames)
 		path_active:     st.path_active
+		defer_borrows:   st.defer_borrows.clone()
 	}
 	st.cur_fn = fn_name
 	st.owned_vars = map[string]flat.NodeId{}
 	st.owned_var_types = flat.TypeTextBindings{}
 	st.moved_vars = map[string]MovedVar{}
 	st.borrowed_vars = map[string][]BorrowInfo{}
+	st.defer_borrows = map[int]bool{}
 	st.array_lengths = map[string]int{}
 	st.ownership_fn_value_vars = map[string]string{}
 	st.pointer_index_aliases = captured_pointer_aliases.clone()
@@ -14135,6 +14164,7 @@ fn (mut tc TypeChecker) ownership_end_fn() {
 	st.pointer_index_aliases = frame.pointer_aliases.clone()
 	st.scope_frames = ownership_alias_scope_frames(frame.scope_frames)
 	st.path_active = frame.path_active
+	st.defer_borrows = frame.defer_borrows.clone()
 }
 
 fn (mut tc TypeChecker) ownership_snapshot_frame() OwnershipFrame {
@@ -14150,6 +14180,7 @@ fn (mut tc TypeChecker) ownership_snapshot_frame() OwnershipFrame {
 		pointer_aliases: st.pointer_index_aliases.clone()
 		scope_frames:    ownership_share_scope_frames(mut st.scope_frames)
 		path_active:     st.path_active
+		defer_borrows:   st.defer_borrows.clone()
 	}
 }
 
@@ -14165,6 +14196,7 @@ fn (mut tc TypeChecker) ownership_restore_frame(frame OwnershipFrame) {
 	st.pointer_index_aliases = frame.pointer_aliases.clone()
 	st.scope_frames = ownership_alias_scope_frames(frame.scope_frames)
 	st.path_active = frame.path_active
+	st.defer_borrows = frame.defer_borrows.clone()
 }
 
 fn (mut tc TypeChecker) ownership_begin_branch_group() {
@@ -14627,6 +14659,7 @@ fn ownership_frame_without_loop_locals(base OwnershipFrame, snapshot OwnershipFr
 		pointer_aliases: pointer_aliases
 		scope_frames:    ownership_alias_scope_frames(base.scope_frames)
 		path_active:     snapshot.path_active
+		defer_borrows:   snapshot.defer_borrows.clone()
 	}
 }
 
@@ -14648,8 +14681,9 @@ fn ownership_loop_borrows_without_locals(base OwnershipFrame, snapshot Ownership
 				borrows := borrowed_vars[source] or { continue }
 				mut remaining := []BorrowInfo{}
 				for borrow in borrows {
-					if borrow.borrower != name
-						&& !ownership_storage_key_is_descendant(borrow.borrower, name) {
+					if (borrow.borrower != name
+						&& !ownership_storage_key_is_descendant(borrow.borrower, name))
+						|| snapshot.defer_borrows[int(borrow.pos)] {
 						remaining << borrow
 					}
 				}
@@ -15511,8 +15545,15 @@ fn (mut tc TypeChecker) ownership_merge_branch_moved(group OwnershipBranchGroup)
 fn (mut tc TypeChecker) ownership_merge_branch_borrows(group OwnershipBranchGroup) {
 	mut st := tc.ownership_state()
 	for branch in group.branches {
+		for key, _ in branch.defer_borrows {
+			st.defer_borrows[key] = true
+		}
+	}
+	for branch in group.branches {
 		for name, borrows in branch.borrowed_vars {
-			if name !in group.base.owned_vars && name !in group.base.borrowed_vars && !tc.ownership_storage_participates(name) {
+			if name !in group.base.owned_vars && name !in group.base.borrowed_vars
+				&& !tc.ownership_storage_participates(name)
+				&& !tc.ownership_defer_keeps_pointer_loans(borrows) {
 				continue
 			}
 			mut merged := st.borrowed_vars[name] or { []BorrowInfo{} }
@@ -29209,6 +29250,9 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, loans []Borro
 	if !tc.valid_node_id(borrow.pos) || !tc.valid_node_id(pos) {
 		return false
 	}
+	if tc.ownership_defer_keeps_pointer_borrow(borrow) {
+		return false
+	}
 	decl := tc.a.node(borrow.pos)
 	if decl.kind != .decl_assign || decl.children_count != 2 || decl.value == 'static' {
 		return false
@@ -29712,6 +29756,35 @@ fn ownership_storage_keys_dynamic_overlap(pattern string, key string) bool {
 		return true
 	}
 	return ownership_storage_keys_overlap(pattern_after, key_after)
+}
+
+// ownership_defer_keeps_pointer_borrow reports whether `borrow` is a pointer loan that
+// a function defer reads at function exit, so it outlives the block declaring it.
+fn (tc &TypeChecker) ownership_defer_keeps_pointer_borrow(borrow BorrowInfo) bool {
+	return tc.ownership != unsafe { nil } && tc.valid_node_id(borrow.pos)
+		&& tc.ownership.defer_borrows[int(borrow.pos)]
+}
+
+// ownership_defer_keeps_pointer_loans reports whether any of `borrows` belongs to a
+// pointer local that a function defer reads at function exit.
+fn (tc &TypeChecker) ownership_defer_keeps_pointer_loans(borrows []BorrowInfo) bool {
+	return borrows.any(tc.ownership_defer_keeps_pointer_borrow(it))
+}
+
+// ownership_defer_keeps_pointer_borrower reports whether `name` holds a pointer loan that
+// a function defer reads at function exit, so popping the block must keep it.
+fn (tc &TypeChecker) ownership_defer_keeps_pointer_borrower(name string) bool {
+	if tc.ownership == unsafe { nil } || tc.ownership.defer_borrows.len == 0 {
+		return false
+	}
+	for _, borrows in tc.ownership.borrowed_vars {
+		for borrow in borrows {
+			if borrow.borrower == name && tc.ownership_defer_keeps_pointer_borrow(borrow) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) ownership_add_borrow(var_name string, borrower string, pos flat.NodeId, is_mut bool) {
