@@ -268,8 +268,13 @@ GPU void fail(Input b, uint i, uint error) {
 // After the file offsets and sentinel, each file has a module ID. Zero
 // denotes main. Other IDs are the first token of the import that requested
 // the module. Appending files preserves token indices across dispatches.
-GPU uint file_module(Input b, uint file) {
+// The high bit marks a .c.v input in both source readers.
+GPU uint file_tag(Input b, uint file) {
     return b.files[b.state->file_count + 1 + file];
+}
+
+GPU uint file_module(Input b, uint file) {
+    return file_tag(b, file) & 0x7fffffffu;
 }
 
 GPU uint import_end(Input b, uint first) {
@@ -825,9 +830,15 @@ GPU uint factory_end(Input b, uint i) {
     return t[i+1].kind == '(' && t[i+2].kind == ')' ? i+3 : 0;
 }
 
-// JSON serialization metadata has no effect on field storage or defaults.
+GPU bool required_field(Input b, uint i) {
+    return b.tokens[i].kind == '@' && b.tokens[i+1].kind == '[' &&
+           word(b, i+2, "required") && b.tokens[i+3].kind == ']';
+}
+
+// Field attributes do not change storage or defaults.
 GPU uint after_field(Input b, uint i) {
     GLOBAL Token *t = b.tokens;
+    if (required_field(b, i)) return i+4;
     if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "json") &&
         t[i+3].kind == ':' && t[i+4].kind == StringLit && t[i+5].kind == ']') return i+6;
     return i;
@@ -844,6 +855,7 @@ GPU uint field_default(Input b, uint i, uint type) {
         if (b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) i += 2;
         return b.tokens[i].kind == '{' && b.tokens[i+1].kind == '}' ? i+2 : 0;
     }
+    if (record_ref(type) && word(b, i, "nil")) return i+1; // .c.v checked during indexing
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if (optional_payload(type) && word(b, i, "none")) return i+1;
@@ -1849,6 +1861,14 @@ GPU void index_program(Input b) {
                         if (!type) return fail(b, i, 3);
                         uint next = field_default(b, i, type);
                         if (!next) return fail(b, i, 3);
+                        if (record_ref(type) && next == i+2 && word(b, i+1, "nil") &&
+                            !(file_tag(b, file) >> 31)) return fail(b, i+1, 21);
+                        if (required_field(b, next)) {
+                            // Constructors have no mutable arguments. Before layout,
+                            // these two words hold a bit for each required field.
+                            if (f.argc < 32) f.mut_args |= 1u << f.argc;
+                            else f.offset |= 1u << (f.argc-32);
+                        }
                         i = after_field(b, next);
                         f.argc++;
                     }

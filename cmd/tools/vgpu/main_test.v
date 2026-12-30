@@ -706,6 +706,54 @@ fn main() ! {
 	}
 }
 
+fn test_metal_required_fields_and_c_pointer_defaults() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_required_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'time')
+		src := os.read_file(os.join_path(lib, 'zoneinfo.c.v'))!
+		types := os.read_file(os.join_path(lib, 'zoneinfo_types.v'))!
+		signature := types.split_into_lines().filter(it.starts_with('pub type ZoneinfoLoaderFn'))
+		assert signature.len == 1
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'required')
+		// Exercise required fields on both sides of the 32-field boundary.
+		padding := []string{len: 31, init: 'padding${index} int'}.join('\n')
+		decl := 'module main\n' + signature[0] + '\n' + source_block(src, 'struct ZoneinfoLoaderNode')! + '
+struct Pair {
+	node ZoneinfoLoaderNode @[required]
+	${padding}
+	value int @[required]
+}
+fn load(name string) ![]u8 {
+	return [u8(42)]
+}
+'
+		os.write_file(input, decl + '
+fn main() {
+	pair := Pair{value: 3, node: ZoneinfoLoaderNode{loader: load}}
+	println(pair.value)
+	println(pair.node.next == unsafe { nil })
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '3\ntrue'
+		for expr in ['ZoneinfoLoaderNode{}', 'Pair{value: 3}',
+			'Pair{node: ZoneinfoLoaderNode{loader: load}}', 'Pair{value: 3, node: ZoneinfoLoaderNode{}}'] {
+			os.write_file(input, decl + 'fn main() { x := ${expr} }')!
+			build(input, program) or { continue }
+			assert false, 'missing required field in ${expr}'
+		}
+		plain := os.join_path(dir, 'plain.v')
+		os.write_file(plain, 'struct Node { next &Node = nil } fn main() {}')!
+		build(plain, program) or { return }
+		assert false, 'accepted bare nil outside a .c.v file'
+	}
+}
+
 fn test_metal_cross_module_records_and_methods() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_records_${os.getpid()}')

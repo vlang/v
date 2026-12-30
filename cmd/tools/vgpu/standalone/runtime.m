@@ -97,7 +97,10 @@ static int load_sources(NSString *path, unsigned module_id) {
         }
     } else if (module_id || !append_file(path)) return 0;
     if (before == paths.count) return 0;
-    for (NSUInteger i = before; i < paths.count; i++) [modules appendBytes:&module_id length:4];
+    for (NSUInteger i = before; i < paths.count; i++) {
+        unsigned tag = module_id | ([paths[i] hasSuffix:@".c.v"] ? 0x80000000u : 0);
+        [modules appendBytes:&tag length:4];
+    }
     unsigned end = (unsigned)source.length;
     [offsets appendBytes:&end length:4];
     return (int)paths.count;

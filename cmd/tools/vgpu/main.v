@@ -46,7 +46,12 @@ fn (mut batch Batch) append_sources(path string, module_id u32) ! {
 	}
 	for file in paths {
 		batch.paths << file
-		batch.modules << module_id
+		// The token index fits in 25 bits. Match the standalone reader's file flag.
+		batch.modules << if file.ends_with('.c.v') {
+			module_id | u32(0x80000000)
+		} else {
+			module_id
+		}
 		if os.file_size(file) > max_source {
 			return error('file exceeds GPU input limit: ${file}')
 		}

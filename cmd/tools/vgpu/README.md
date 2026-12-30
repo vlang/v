@@ -189,6 +189,8 @@ build defines. Use explicit input files when other build selectors are needed.
   `[2]i32{}` can receive two descriptors from `C.pipe(&fds[0])`.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, string, boolean or nil defaults.
+  Struct literals must supply each field marked `@[required]`. In a `.c.v` file a reference
+  field can default to `nil`. In other files use `unsafe { nil }`.
   Field defaults may call a zero-argument function in the same or an imported module.
   A reference default such as `memo &Memo = &Memo{}` allocates a new record per instance.
   Integer defaults may name a local `int` constant or multiply integer literals.

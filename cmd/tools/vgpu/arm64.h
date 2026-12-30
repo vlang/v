@@ -67,7 +67,7 @@ GPU void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, DerefSum, Receive, Capacity, Group, Selected, UnsafeExpr, TakeAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, Instance, CastValue, Contains, NotContains };
+enum { Negate = 512, Not, DerefSum, Receive, Capacity, Group, Selected, UnsafeExpr, TakeAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, RequiredFields, Instance, CastValue, Contains, NotContains };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -1163,6 +1163,14 @@ GPU uint begin_instance(LOCAL Builder &c, LOCAL Operator *ops, LOCAL uint &depth
     GLOBAL Token *t = c.b.tokens;
     emit(c, Push);
     c.i += 2;
+    if (!native_record(c.type)) {
+        Function decl = c.b.functions[record_id(c.type)];
+        if (decl.mut_args || decl.offset) {
+            if (t[c.i].kind == '}') return 18;
+            if (depth >= 63) return 11;
+            ops[depth++] = Operator{RequiredFields, decl.mut_args, decl.offset};
+        }
+    }
     if (t[c.i].kind == '}') {
         c.i++;
         operand = false;
@@ -2115,6 +2123,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             LOCAL Operator &instance = ops[depth-1];
             uint offset = 0;
             uint expected = field_type(c.b, instance.target, instance.commas, offset);
+            bool required = depth >= 2 && ops[depth-2].kind == RequiredFields;
+            if (required && offset < EmbeddedOffset) {
+                if (offset < 32) ops[depth-2].target &= ~(1u << offset);
+                else ops[depth-2].commas &= ~(1u << (offset-32));
+            }
             if (box_value(c, expected, true)) return 18;
             if (!assignable(c.b, expected, c.type)) return 18;
             pop_value(c, 1);
@@ -2140,6 +2153,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (t[c.i].kind == '}') {
                 c.type = instance.target;
                 depth--;
+                if (required) {
+                    Operator missing = ops[--depth];
+                    if (missing.target || missing.commas) return 18;
+                }
             } else {
                 if (t[c.i].kind != Name || t[c.i+1].kind != ':') return 18;
                 instance.commas = c.i;
@@ -3488,6 +3505,7 @@ GPU void compile_body(Input b, uint id) {
     emit(c, 0xd10803ff); // sub sp, sp, #512
     emit(c, 0x910003fd); // mov x29, sp
     if (f.kind == StructDecl) {
+        c.mut_args = 0;
         f.error = constructor(c, f);
         f.words = c.pc - f.base;
         f.reloc_count = c.reloc_count;
