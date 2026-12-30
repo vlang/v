@@ -43,7 +43,7 @@ fn parse_dotted_key(key string) ![]string {
 			if ch == delimiter {
 				in_string = false
 				if buf != '' {
-					out << buf
+					out << rune(1).str() + buf
 				}
 				buf = ''
 				delimiter = ` `
@@ -71,6 +71,9 @@ fn parse_dotted_key(key string) ![]string {
 // parse_array_key separates the array indices from the key, `servers[0][1]` gives `servers` and `[0, 1]`.
 fn parse_array_key(key string) (string, []int) {
 	mut indices := []int{}
+	if key.starts_with(rune(1).str()) {
+		return key[1..], indices
+	}
 	mut rest := key
 	for rest.contains('[') {
 		rest = rest.all_after('[')
