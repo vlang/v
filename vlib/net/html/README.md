@@ -1,9 +1,15 @@
 net/html is an **HTML Parser** written in pure V.
 
 Text between inline tags retains its spaces. Inside `title` and `textarea`, markup stays text
-until the matching end tag. These end tags and those of `script` and `style` can include
-whitespace before `>`.
+until the matching end tag. End tags can include whitespace before `>`.
 CDATA sections contribute their contents as text, including embedded markup.
+
+Void elements such as `img` and `br` serialize without a closing tag.
+Text after a void element is a sibling. A `br` contributes a newline to `text()`.
+
+Text extraction and attribute values decode HTML character references once.
+Script, style, custom code tags and CDATA payloads stay literal. Serialization escapes
+attribute values and preserves the source spelling of character references in text.
 
 ## Usage
 

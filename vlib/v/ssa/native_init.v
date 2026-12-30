@@ -144,7 +144,7 @@ fn (mut b Builder) build_native_global_initializers(node flat.Node) {
 }
 
 fn (mut b Builder) build_native_global_initializer(field flat.Node) {
-	if field.children_count == 0 {
+	if field.children_count == 0 && !flat.source_type_shape(field.typ).has(.array_type) {
 		return
 	}
 	name := native_global_name(b.cur_module, field.value)
@@ -153,6 +153,14 @@ fn (mut b Builder) build_native_global_initializer(field flat.Node) {
 		return
 	}
 	addr := b.global_vars[name] or { return }
+	if field.children_count == 0 {
+		// A zero-filled header lacks the element stride needed by the first append.
+		elem := flat.source_type_syntax(field.typ).raw_base()
+		zero := b.m.get_or_add_const(b.i64_type, '0')
+		value := b.build_dynamic_array_init(elem, zero, zero, ValueID(0))
+		b.emit2(.store, b.void_type, value, addr)
+		return
+	}
 	expr_id := b.a.child(&field, 0)
 	expr := b.a.node(expr_id)
 	if expr.kind == .selector && b.selector_qualified_name(*expr) == 'C.PTHREAD_MUTEX_INITIALIZER' {

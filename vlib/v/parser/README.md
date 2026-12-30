@@ -9,9 +9,19 @@ declaration. Methods, C declarations, and qualified functions in other modules c
 Multiple assignment rejects extra values on the right of `:=` or `=`.
 A single function call may return values for several variables.
 
+In V function definitions, `struct` cannot name a parameter, even in a grouped list.
+
+An anonymous struct return type consumes its own braces. A V function definition still needs
+a separate body. Both `is` and `!is` require a type on the right.
+
+Separate each map key from its value with `:`. A map spread such as `...other` needs no colon.
+
+Specify a key type between the brackets of a map type, as in `map[string]int`.
+
 A constant needs a value or a declared type. A bare `const aa` is a parse error.
 
 A stray `)` at the start of a statement is a parse error.
+Where an expression is required, a stray `=`, `:=`, `:`, `==`, `]` or `)` is reported at that token.
 
 Parenthesized expressions may span lines, including a line break before the closing `)`.
 Line comments in a multiline condition preserve its grouping and any following `&&` or `||`.
@@ -24,6 +34,9 @@ The parser reports a missing `)` when a struct ends inside a parenthesized field
 
 A struct initializer may put its opening `{` on the next line after the type name,
 including qualified names and generic types. An explicit `;` still ends the preceding statement.
+
+A field type cannot end with an arithmetic operator. Write a default value after `=`,
+as in `count int = 1 + 2`.
 
 A mutable struct section starts with `mut:` or `pub mut:`. The parser rejects `mut mut:`.
 
@@ -52,3 +65,6 @@ even when a local variable has the same name. This applies to `$if` statements a
 A `$if` expression needs a selected branch. Use `$else` to supply a fallback value.
 
 A struct field can escape a keyword with `@`, as in `@type int`. A bare `@` is invalid.
+
+Map values cannot start with `)` or `]`. A comparison operator such as `==` cannot start a
+`match` pattern. Use a complete comparison in a `match true` branch.

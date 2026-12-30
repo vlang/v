@@ -279,7 +279,11 @@ fn test_final_cell_boundaries_and_comment_at_eof() ! {
 fn test_random_access_counts_respect_eof_and_end_index() ! {
 	for mapped in [true, false] {
 		for text in ['one\ntwo', 'one\ntwo\n', 'one\ntwo\n# ignored'] {
-			mut reader := csv_reader(scr_buf: text.str, scr_buf_len: text.len, create_map_csv: mapped)!
+			mut reader := csv_reader(
+				scr_buf:        text.str
+				scr_buf_len:    text.len
+				create_map_csv: mapped
+			)!
 			defer { reader.dispose_csv_reader() }
 			assert reader.rows_count()! == 2
 		}
@@ -296,4 +300,33 @@ fn test_random_access_counts_respect_eof_and_end_index() ! {
 			assert reader.get_row(1)! == ['two']
 		}
 	}
+}
+
+fn test_header_inference_requires_complete_numbers() ! {
+	text := 'day,phone,version,sign,exp,dot,integer,decimal,scientific\n2024-01-31,555-1234,1.2.3,++2,1e-,1e2.3,-42,+.5,2E-2\n'
+	mut reader := csv_reader_from_string(text)!
+	defer { reader.dispose_csv_reader() }
+	reader.build_header_dict()!
+	for i, sample in ['2024-01-31', '555-1234', '1.2.3', '++2', '1e-', '1e2.3'] {
+		assert reader.header_list[i].htype == .string
+		assert reader.get_cellt(x: i, y: 1)! == CellValue(sample)
+	}
+	assert reader.get_cellt(x: 6, y: 1)! == CellValue(-42)
+	assert reader.get_cellt(x: 7, y: 1)! == CellValue(f32(0.5))
+	assert reader.get_cellt(x: 8, y: 1)! == CellValue(f32(0.02))
+}
+
+fn test_rebuilding_header_replaces_labels_and_column_types() ! {
+	mut reader := csv_reader_from_string('title,x\nname,age\nbob,42\n')!
+	defer {
+		reader.dispose_csv_reader()
+	}
+	reader.build_header_dict()!
+	reader.build_header_dict(header_row: 1)!
+	assert reader.header_list.map(it.label) == ['name', 'age']
+	assert reader.header_map == {
+		'name': 0
+		'age':  1
+	}
+	assert reader.get_cellt(x: 1, y: 2)! == CellValue(42)
 }

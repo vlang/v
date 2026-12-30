@@ -22,26 +22,29 @@ pub fn new_psiv(key []u8) !&Chacha20Poly1305RE {
 		return error('new_psiv: bad key size')
 	}
 	// derives and initializes the new key for later purposes
-	pol_key := fk_k(key)
-	mac_key := fm_k(key)
-	enc_key := fe_k(key)
+	mut pol_key := fk_k(key)
+	mut c := &Chacha20Poly1305RE{
+		mac_key: fm_k(key)
+		enc_key: fe_k(key)
+	}
 
 	mut s := chacha20.State{}
 	mut x64 := [64]u8{}
 	unsafe { vmemcpy(x64, pol_key[0], 36) }
 	unpack_into_state(mut s, x64)
-	ws := chacha20_core(s)
+	mut ws := chacha20_core(s)
 
 	// For poly1305 mac, we only take a first 32-bytes of the state as a key
-	mut poly1305_key := []u8{len: 32}
+	// unsafe: borrow the field to fill it in place.
+	mut poly1305_key := unsafe { (&c.poly1305_key[0]).vbytes(c.poly1305_key.len) }
 	pack32_from_state(mut poly1305_key, ws)
-	po := poly1305.new(poly1305_key)!
 
-	// set the values
-	c := &Chacha20Poly1305RE{
-		mac_key: mac_key
-		enc_key: enc_key
-		po:      po
+	// unsafe: these are local fixed arrays.
+	unsafe {
+		subtle.secure_zero_memory(&pol_key[0], pol_key.len)
+		subtle.secure_zero_memory(&x64[0], x64.len)
+		subtle.secure_zero_memory(&s[0], int(sizeof(s)))
+		subtle.secure_zero_memory(&ws[0], int(sizeof(ws)))
 	}
 	return c
 }
@@ -52,9 +55,10 @@ pub fn new_psiv(key []u8) !&Chacha20Poly1305RE {
 @[direct_array_access]
 pub fn psiv_encrypt(plaintext []u8, key []u8, nonce []u8, ad []u8) ![]u8 {
 	mut c := new_psiv(key)!
-	out := c.encrypt(plaintext, nonce, ad)!
-	unsafe { c.free() }
-	return out
+	defer {
+		unsafe { c.free() }
+	}
+	return c.encrypt(plaintext, nonce, ad)!
 }
 
 // psiv_decrypt decrypts the ciphertext with provided key, nonce and additional data in ad.
@@ -63,9 +67,10 @@ pub fn psiv_encrypt(plaintext []u8, key []u8, nonce []u8, ad []u8) ![]u8 {
 @[direct_array_access]
 pub fn psiv_decrypt(ciphertext []u8, key []u8, nonce []u8, ad []u8) ![]u8 {
 	mut c := new_psiv(key)!
-	out := c.decrypt(ciphertext, nonce, ad)!
-	unsafe { c.free() }
-	return out
+	defer {
+		unsafe { c.free() }
+	}
+	return c.decrypt(ciphertext, nonce, ad)!
 }
 
 // Chacha20Poly1305RE is a Chacha20Poly1305 opaque with nonce-misuse resistent
@@ -76,12 +81,21 @@ mut:
 	// flag that marked this instance should not be used again, set on .free call
 	done bool
 	// underlying derived keys, set on instance creation with new_psiv.
-	mac_key [36]u8
-	enc_key [36]u8
-	po      &poly1305.Poly1305 = unsafe { nil }
+	mac_key      [36]u8
+	enc_key      [36]u8
+	poly1305_key [32]u8
 }
 
-// free releases resources taken by c. Dont use c after `.free` call.
+// new_mac returns a new Poly1305 instance that holds the additional data `ad`.
+fn (c &Chacha20Poly1305RE) new_mac(ad []u8) !&poly1305.Poly1305 {
+	// unsafe: borrow the key for the call; `poly1305.new` does not keep it.
+	mut po := poly1305.new(unsafe { (&c.poly1305_key[0]).vbytes(c.poly1305_key.len) })!
+	update_with_padding(mut po, ad)
+	return po
+}
+
+// free wipes the keys in c. Dont use c after `.free` call.
+// Every copy of a Chacha20Poly1305RE value has its own keys: free each copy.
 @[unsafe]
 pub fn (mut c Chacha20Poly1305RE) free() {
 	// if it already marked as done, just return
@@ -90,9 +104,9 @@ pub fn (mut c Chacha20Poly1305RE) free() {
 	}
 	unsafe {
 		// we reset derived keys
-		vmemset(c.mac_key, 0, c.mac_key.len)
-		vmemset(c.enc_key, 0, c.enc_key.len)
-		c.po = nil
+		subtle.secure_zero_memory(&c.mac_key[0], c.mac_key.len)
+		subtle.secure_zero_memory(&c.enc_key[0], c.enc_key.len)
+		subtle.secure_zero_memory(&c.poly1305_key[0], c.poly1305_key.len)
 	}
 	// mark this instance as done, no longer usable
 	c.done = true
@@ -114,7 +128,7 @@ pub fn (c &Chacha20Poly1305RE) overhead() int {
 // to be authenticated additional data in `ad`. It returns a ciphertext with message authenticated
 // code stored within the end of ciphertext.
 @[direct_array_access]
-pub fn (c Chacha20Poly1305RE) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
+pub fn (c &Chacha20Poly1305RE) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8 {
 	if c.done {
 		return error('Chacha20Poly1305RE.encrypt: instance marked as done, no longer usable')
 	}
@@ -122,16 +136,20 @@ pub fn (c Chacha20Poly1305RE) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8
 		return error('Chacha20Poly1305RE.encrypt: bad nonce length, only support 12-bytes nonce')
 	}
 
-	// clone the initial poly1305 state and updates it with additional data ad
-	mut po_ad := c.po.clone()
-	update_with_padding(mut po_ad, ad)
-	// make a clone of updated poly1305
-	mut po_ad_clone := po_ad.clone()
+	mut po := c.new_mac(ad)!
+	defer {
+		$if !autofree {
+			unsafe {
+				po.free()
+				free(po)
+			}
+		}
+	}
 
 	// setup output buffer
 	mut out := []u8{len: plaintext.len + tag_size}
 	// write out an authentication tag into the last tag_size bytes of output
-	psiv_gen_tag(mut out[plaintext.len..], mut po_ad_clone, plaintext, ad.len, c.mac_key, nonce)
+	psiv_gen_tag(mut out[plaintext.len..], mut po, plaintext, ad.len, c.mac_key, nonce)
 	// write out authenticated encrypted plaintext into the first plaintext.len bytes of output
 	psiv_encrypt_internal(mut out[0..plaintext.len], plaintext, c.enc_key, out[plaintext.len..],
 		nonce)!
@@ -144,7 +162,7 @@ pub fn (c Chacha20Poly1305RE) encrypt(plaintext []u8, nonce []u8, ad []u8) ![]u8
 // It also tries to validate message authenticated code within ciphertext compared with
 // calculated tag. It returns successfully decrypted message or error on fails.
 @[direct_array_access]
-pub fn (c Chacha20Poly1305RE) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
+pub fn (c &Chacha20Poly1305RE) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
 	if c.done {
 		return error('Chacha20Poly1305RE.decrypt: instance marked as done, no longer usable')
 	}
@@ -157,20 +175,34 @@ pub fn (c Chacha20Poly1305RE) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u
 	enc := ciphertext[0..ciphertext.len - c.overhead()]
 	tag := ciphertext[ciphertext.len - c.overhead()..]
 
-	// updates a clone of poly1305 with additional data
-	mut po_with_ad := c.po.clone()
-	update_with_padding(mut po_with_ad, ad)
-	mut poad_clone := po_with_ad.clone()
-
 	// generates authenticated encrypted plaintext with associated mac
 	mut out := []u8{len: enc.len}
-	psiv_encrypt_internal(mut out, enc, c.enc_key, tag, nonce)!
+	psiv_encrypt_internal(mut out, enc, c.enc_key, tag, nonce) or {
+		// a forged tag can make the counter overflow, and `out` is not authenticated
+		subtle.secure_zero(mut out)
+		unsafe { out.free() }
+		return err
+	}
+
+	// made only now, so the error return above leaves no key of it behind
+	mut po := c.new_mac(ad)!
+	defer {
+		$if !autofree {
+			unsafe {
+				po.free()
+				free(po)
+			}
+		}
+	}
 
 	mut mac := []u8{len: tag_size}
-	psiv_gen_tag(mut mac, mut poad_clone, out, ad.len, c.mac_key, nonce)
+	psiv_gen_tag(mut mac, mut po, out, ad.len, c.mac_key, nonce)
 
 	// check if authentication tag was matching or error on fails.
 	if subtle.constant_time_compare(mac, tag) != 1 {
+		// `out` is not authenticated, and `mac` is the tag that a forger needs
+		subtle.secure_zero(mut out)
+		subtle.secure_zero(mut mac)
 		unsafe {
 			out.free()
 			mac.free()
@@ -196,6 +228,14 @@ fn psiv_encrypt_internal(mut dst []u8, plaintext []u8, dkey [36]u8, tag []u8, no
 	mut s := chacha20.State{}
 	mut b64 := [64]u8{} // state buffer
 	mut tt := merge_drv_key(dkey, nonce, tag[0..8], tag[8..16])
+	defer {
+		unsafe {
+			tc.free()
+			subtle.secure_zero_memory(&s[0], int(sizeof(s)))
+			subtle.secure_zero_memory(&b64[0], b64.len)
+			subtle.secure_zero_memory(&tt[0], tt.len)
+		}
+	}
 
 	mut j := 0
 	mut n := 0
@@ -226,13 +266,6 @@ fn psiv_encrypt_internal(mut dst []u8, plaintext []u8, dkey [36]u8, tag []u8, no
 		}
 		n += want_len
 	}
-	// explicitly reset (release) temporary allocated resources and return the result.
-	unsafe {
-		tc.free()
-		s.reset()
-		vmemset(b64, 0, b64.len)
-		vmemset(tt, 0, tt.len)
-	}
 }
 
 // psiv_gen_tag computes a tag from the key, nonce, and Poly1305 tag of the associated data
@@ -248,10 +281,10 @@ fn psiv_gen_tag(mut out []u8, mut po poly1305.Poly1305, input []u8, ad_len int, 
 
 	// The tag was produced from derived key scrambled with chacha20 quarter round routine,
 	// and then truncating the output into 16-bytes tag.
-	drv_key := merge_drv_key(mac_key, nonce, out[0..8], out[8..16])
+	mut drv_key := merge_drv_key(mac_key, nonce, out[0..8], out[8..16])
 	mut x := chacha20.State{}
 	unpack_into_state(mut x, drv_key)
-	ws := chacha20_core(x)
+	mut ws := chacha20_core(x)
 
 	// truncating state output into tag_sized bytes. As a note, we reuse buffer previously allocated
 	// to store the result.
@@ -259,9 +292,9 @@ fn psiv_gen_tag(mut out []u8, mut po poly1305.Poly1305, input []u8, ad_len int, 
 
 	// explicitly releases (reset) temporary allocated resources
 	unsafe {
-		vmemset(drv_key, 0, drv_key.len)
-		ws.reset()
-		x.reset()
+		subtle.secure_zero_memory(&drv_key[0], drv_key.len)
+		subtle.secure_zero_memory(&ws[0], int(sizeof(ws)))
+		subtle.secure_zero_memory(&x[0], int(sizeof(x)))
 	}
 }
 

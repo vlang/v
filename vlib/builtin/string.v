@@ -3786,17 +3786,18 @@ pub fn (s string) wrap(config WrapConfig) string {
 	}
 	mut sb := strings.new_builder(s.len)
 	sb.write_string(words[0])
-	mut space_left := config.width - words[0].len
+	mut space_left := config.width - words[0].len_utf8()
 	for i in 1 .. words.len {
 		word := words[i]
-		if word.len + 1 > space_left {
+		word_len := word.len_utf8()
+		if word_len + 1 > space_left {
 			sb.write_string(config.end)
 			sb.write_string(word)
-			space_left = config.width - word.len
+			space_left = config.width - word_len
 		} else {
 			sb.write_string(' ')
 			sb.write_string(word)
-			space_left -= 1 + word.len
+			space_left -= 1 + word_len
 		}
 	}
 	return sb.str()

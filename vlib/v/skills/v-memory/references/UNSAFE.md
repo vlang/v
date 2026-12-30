@@ -210,6 +210,28 @@ fn C.strlen(const_s &char) uint
 fn C.memcmp(const_a voidptr, const_b voidptr, n uint) int
 ```
 
+## Fixed arrays passed to V exports
+
+A matching `fn C.` declaration can call a V export in the same program with a V fixed
+array. Pass the array directly so the exported function receives V-width `int` elements.
+
+```v
+module main
+
+@[export: 'v_total']
+fn total(values [3]int) int {
+	return values[0] + values[1] + values[2]
+}
+
+fn C.v_total(values [3]int) int
+
+fn main() {
+	values := [2, 3, 4]!
+	assert total(values) == 9
+	assert C.v_total(values) == 9
+}
+```
+
 ## Checked unsafe mode
 
 `-checked-unsafe` turns the unchecked accesses back into checked ones for a

@@ -530,9 +530,23 @@ fn test_min_v_violation_refuses_a_malformed_value() {
 	// the alternative is a module on disk that nothing can check later.
 	if viol := min_v_violation(manifest_with_min_v('not-a-version'), 'example') {
 		assert viol.required == 'not-a-version'
+		assert viol.malformed
+		msg := viol.msg()
+		assert msg.contains('malformed'), msg
+		assert !msg.contains('requires V'), msg
 		return
 	}
 	assert false, 'a malformed min_v must be refused, got none'
+}
+
+fn test_min_v_violation_reports_an_incomplete_version_as_malformed() {
+	if viol := min_v_violation(manifest_with_min_v('0.5'), 'example') {
+		assert viol.malformed
+		assert viol.required == '0.5'
+		assert viol.msg().contains('malformed'), viol.msg()
+		return
+	}
+	assert false, 'an incomplete min_v must be refused, got none'
 }
 
 fn test_min_v_violation_compares_numerically_not_lexically() {

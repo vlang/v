@@ -1,8 +1,8 @@
 module sync
 
-// concurrent_map_shards is the default shard count: a power of two so the
-// shard index is one mask operation.
-const concurrent_map_shards = 32
+// Use five hash bits to select one of 32 shards.
+const concurrent_map_shard_bits = 5
+const concurrent_map_shards = 1 << concurrent_map_shard_bits
 
 // shard is one independently locked partition of a ConcurrentMap.
 @[heap]
@@ -26,7 +26,9 @@ mut:
 
 // new_concurrent_map creates an empty ConcurrentMap.
 pub fn new_concurrent_map[K, V]() &ConcurrentMap[K, V] {
-	mut m := &ConcurrentMap[K, V]{}
+	mut m := &ConcurrentMap[K, V]{
+		shards: []&ConcurrentShard[K, V]{cap: concurrent_map_shards}
+	}
 	for _ in 0 .. concurrent_map_shards {
 		m.shards << &ConcurrentShard[K, V]{
 			mutex: new_mutex()
@@ -35,14 +37,21 @@ pub fn new_concurrent_map[K, V]() &ConcurrentMap[K, V] {
 	return m
 }
 
-// shard_for maps a key to its partition. String keys use their first byte
-// mixed with their length; pointer keys use their stable address, while
-// other scalar key types hash through their string form.
+// shard_for maps pointers by address, strings by length and boundary bytes,
+// and built-in integers by value. Other keys keep their str() behavior.
 fn (m &ConcurrentMap[K, V]) shard_for(key K) &ConcurrentShard[K, V] {
 	$if K is $pointer {
 		address := u64(uint(key))
 		h := address ^ (address >> 5) ^ (address >> 17)
 		return m.shards[h % u64(concurrent_map_shards)]
+	} $else $if K is $int && K !is $alias && K !is rune {
+		mut bits := u64(key)
+		$if K is u128 || K is i128 {
+			bits ^= u64(u128(key) >> 64)
+		}
+		// Take the high bits of a Fibonacci hash so aligned keys spread across shards.
+		h := bits * u64(0x9e3779b97f4a7c15)
+		return m.shards[h >> (64 - concurrent_map_shard_bits)]
 	} $else $if K is string {
 		s := key
 		mut h := u64(s.len)

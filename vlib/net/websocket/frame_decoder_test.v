@@ -852,6 +852,19 @@ fn test_server_rejects_unmasked_client_frames() ! {
 	}
 }
 
+fn test_server_rejects_unmasked_frame_before_reading_extended_length() ! {
+	// A valid 64-bit length that exceeds the range of a 32-bit int.
+	header := frame_length_header(u64(max_i32) + 1, false)
+	for n in [2, header.len] {
+		mut ws, mut peer := header_test_pair(true)!
+		defer { peer.close() or {} }
+		peer.set_read_timeout(2 * time.second)
+		assert peer.write(header[..n])! == n
+		ws.listen()!
+		header_test_assert_close_code(mut peer, true, 1002)!
+	}
+}
+
 fn test_header_reads_with_split_and_coalesced_frames() ! {
 	lengths := [0, 1, 124, 125, 126, 127, 255, 256, 65535, 65536, 0, 1]!
 	mut expected := [][]u8{cap: lengths.len}

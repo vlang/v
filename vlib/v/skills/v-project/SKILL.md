@@ -22,6 +22,8 @@ you are already in.
 Both take the same three template flags. Both create a `v.mod`, except that
 `v init` keeps one that already exists and reuses its name.
 
+`v init --web` preserves existing `assets/main.css` and `templates/index.html` files.
+
 ## Put template flags before the project name
 
 Template flags belong to the `new` or `init` subcommand. For `new`, put them
@@ -52,8 +54,9 @@ the module name it derives from the directory. With `v init --lib`
 in a directory whose name differs from the module name, the library goes into a
 `<name>/` subdirectory, because imports resolve directories.
 
-For `v new --lib`, use a lowercase letter first, then lowercase letters, digits
-or underscores. Avoid V keywords such as `match`.
+For `v new --lib` and directory names used by `v init --lib`, start the normalized
+name with a lowercase letter, then use lowercase letters, digits or underscores.
+Avoid V keywords such as `match`.
 When V would treat the source as a test or conditional file, the template uses
 hyphens in its filename. For example, `load_test/load-test.v` declares
 `module load_test`.

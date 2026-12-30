@@ -667,17 +667,23 @@ fn (mut encoder Encoder) encode_sumtype[T](val &T) {
 						encoder.encode_sumtype_time_variant(time.Time(val), 'Time')
 					}
 				} $else $if variant.typ is $struct {
-					if T.name in ['x.json2.Any', 'json2.Any', 'Any'] {
+					// A struct variant with its own `to_json` or `json_str` is written
+					// through it, like a direct value or an array element.
+					$if variant.typ is JsonEncoder || variant.typ is Encodable {
 						variant_value := val
 						encoder.encode_value(variant_value)
-					} else {
-						// A struct alias variant is tagged with the struct's name, like in the
-						// removed module (`Foo` for `type Alias = Foo`).
-						encoder.encode_sumtype_struct_variant(val,
-							sumtype_variant_name(typeof(variant.typ.unaliased_typ).name))
+					} $else {
+						if T.name in ['x.json2.Any', 'json2.Any', 'Any'] {
+							variant_value := val
+							encoder.encode_value(variant_value)
+						} else {
+							// A struct alias variant is tagged with the struct's name, like in the
+							// removed module (`Foo` for `type Alias = Foo`).
+							encoder.encode_sumtype_struct_variant(val,
+								sumtype_variant_name(typeof(variant.typ.unaliased_typ).name))
+						}
 					}
-				} $else $if variant.typ is $map {
-					encoder.encode_value(val)
+					''
 				} $else $if variant.typ is $array_dynamic {
 					if T.name in ['x.json2.Any', 'json2.Any', 'Any'] {
 						variant_value := val
@@ -711,6 +717,10 @@ fn (mut encoder Encoder) encode_sumtype_option_payload[P](payload P) {
 		encoder.encode_null()
 	} $else $if P.unaliased_typ is time.Time {
 		encoder.encode_sumtype_time_variant(time.Time(payload), 'Time')
+	} $else $if P is JsonEncoder || P is Encodable {
+		// Like a struct variant, a set option payload with its own `to_json` or
+		// `json_str` is written through it instead of with a `_type`.
+		encoder.encode_value(payload)
 	} $else $if P.unaliased_typ is $struct {
 		encoder.encode_sumtype_struct_variant(payload, struct_variant_tag[P]())
 	} $else $if P is $array_dynamic {
@@ -1162,14 +1172,16 @@ fn (mut encoder Encoder) encode_struct_field[F](val F, field_info EncoderFieldIn
 @[unsafe]
 fn (mut encoder Encoder) encode_struct_with_embeds[T](val T) {
 	encoder.output << `{`
-	is_first := encoder.encode_embedded_struct_fields[T](val, true, [], [], '')
+	mut used_keys := []string{}
+	is_first := encoder.encode_embedded_struct_fields[T](val, true, mut used_keys, [], '')
 	encoder.close_object(!is_first)
 }
 
 @[unsafe]
 fn (mut encoder Encoder) encode_sumtype_struct_variant_with_embeds[T](val T, variant_name string) {
 	encoder.output << `{`
-	mut is_first := encoder.encode_embedded_struct_fields[T](val, true, [], [], '')
+	mut used_keys := []string{}
+	mut is_first := encoder.encode_embedded_struct_fields[T](val, true, mut used_keys, [], '')
 	is_first = encoder.encode_object_key(is_first, '_type')
 	encoder.encode_string(variant_name)
 	encoder.close_object(!is_first)
@@ -1208,10 +1220,9 @@ fn (mut encoder Encoder) encode_plain_struct_fields[T](val T, was_first bool) bo
 }
 
 @[unsafe]
-fn (mut encoder Encoder) encode_embedded_struct_fields[T](val T, was_first bool, old_used_keys []string, reserved_keys []string, prefix string) bool {
+fn (mut encoder Encoder) encode_embedded_struct_fields[T](val T, was_first bool, mut used_keys []string, reserved_keys []string, prefix string) bool {
 	field_info_cache := encoder.cached_field_infos[T]()
 	mut is_first := was_first
-	mut used_keys := old_used_keys.clone()
 	mut i := 0
 
 	$for field in T.fields {
@@ -1232,11 +1243,11 @@ fn (mut encoder Encoder) encode_embedded_struct_fields[T](val T, was_first bool,
 				shared field_value := unsafe { val.$(field.name) }
 				rlock field_value {
 					is_first = encoder.encode_embedded_struct_fields(field_value, is_first,
-						used_keys, child_reserved_keys, new_prefix)
+						mut used_keys, child_reserved_keys, new_prefix)
 				}
 			} $else {
 				is_first = encoder.encode_embedded_struct_fields(val.$(field.name), is_first,
-					used_keys, child_reserved_keys, new_prefix)
+					mut used_keys, child_reserved_keys, new_prefix)
 			}
 		} $else {
 			if !field.attributes.any(it.name == 'skip') {

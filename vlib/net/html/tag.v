@@ -1,11 +1,17 @@
 module html
 
+import encoding.html as ehtml
 import strings
 import datatypes
 
 pub enum CloseTagType {
 	in_name
 	new_tag
+}
+
+fn is_void_element(name string) bool {
+	return name in ['area', 'base', 'br', 'br/', 'col', 'embed', 'hr', 'img', 'input', 'link',
+		'meta', 'param', 'source', 'track', 'wbr']
 }
 
 // Tag holds the information of an HTML tag.
@@ -103,7 +109,8 @@ struct TagSerializationEvent {
 	is_closing bool
 }
 
-// text returns the text contents of the tag and its children.
+// text returns the text of the tag and its children, decoding character
+// references outside raw text elements and CDATA.
 // A br element (including the parser's br/ form) contributes a newline.
 pub fn (tag &Tag) text() string {
 	if tag.is_synthetic_text() {
@@ -136,13 +143,19 @@ pub fn (tag &Tag) text() string {
 	return text_str.str()
 }
 
+fn decode_references(value string) string {
+	if !value.contains('&') { return value }
+	return ehtml.unescape(value, all: true)
+}
+
 fn (tag &Tag) plain_text() string {
 	raw := tag.leading_text()
 	// Keep delimiters in serialized HTML, but omit them from text extraction.
 	if tag.cdata_end >= 12 && tag.cdata_end <= raw.len {
-		return raw[9..tag.cdata_end - 3] + raw[tag.cdata_end..]
+		return raw[9..tag.cdata_end - 3] + decode_references(raw[tag.cdata_end..])
 	}
-	return raw
+	if tag.close_type == .new_tag || tag.name in ['script', 'style'] { return raw }
+	return decode_references(raw)
 }
 
 fn (tag &Tag) leading_text() string {
@@ -218,14 +231,21 @@ fn (tag &Tag) write_opening(mut html_str strings.Builder) {
 	for key, value in tag.attributes {
 		html_str.write_string(' ${key}')
 		if value != '' {
-			html_str.write_string('="${value}"')
+			html_str.write_string('="${ehtml.escape(value)}"')
 		}
+	}
+	if is_void_element(tag.name) {
+		html_str.write_string('>')
+		return
 	}
 	html_str.write_string(if tag.closed && tag.close_type == .in_name { '/>' } else { '>' })
 	html_str.write_string(tag.content)
 }
 
 fn (tag &Tag) write_closing(mut html_str strings.Builder) {
+	if is_void_element(tag.name) {
+		return
+	}
 	if !tag.closed || tag.close_type == .new_tag {
 		html_str.write_string('</${tag.name}>')
 	}

@@ -103,17 +103,26 @@ is closed, so the source bytes need not outlive the call.
 
 # Interactive CLI
 
+A dot command passed on the command line exits with status 1 on error.
+In interactive mode, the prompt remains available after a failed dot command.
+
 V includes a built-in SQLite CLI as a replacement for `sqlite3`:
 
 ```sh
 v sqlite mydb.db
 ```
 
+Opening a database at startup or with `.open` preserves its journal mode.
+Run `PRAGMA journal_mode=WAL;` to enable write-ahead logging explicitly.
+
 Features include a full readline REPL with history and tab
 completion, 9 output modes (`table`, `box`, `markdown`, `csv`,
 `json`, `line`, `html`, `insert`, `quote`), `.dump`,
 `.import`/`.export`, `.backup`, session control, and schema tools.
+The prompt preserves blank lines and spaces inside multiline SQL string literals.
 Run `.help` inside the REPL for the full command list.
+
+`.dump` preserves AUTOINCREMENT counters even when the highest numbered rows were deleted.
 
 # Performance Tips
 

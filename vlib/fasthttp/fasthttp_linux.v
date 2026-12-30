@@ -299,42 +299,41 @@ fn clear_active(mut w Worker, mut cs ConnState) {
 // the next connection that reuses this slot.
 @[direct_array_access]
 fn close_conn(mut w Worker, fd int) {
-	if fd <= 0 {
+	if fd <= 0 || fd >= w.conns.len {
 		return
 	}
-	if fd < w.conns.len {
-		mut cs := w.conns[fd]
-		if unsafe { cs != nil } {
-			clear_active(mut w, mut cs)
-			// A connection can have BOTH deadlines armed (leftover read bytes while a
-			// write is parked); decrement once per armed deadline so w.parked stays exact.
-			if cs.read_start_ns != 0 {
-				w.parked--
-			}
-			if cs.write_start_ns != 0 {
-				w.parked--
-			}
-			if cs.file_fd != -1 {
-				C.close(cs.file_fd)
-			}
-			$if prealloc {
-				if cs.request_arena != unsafe { nil } {
-					unsafe { prealloc_scope_free_after(cs.request_arena) }
-				}
-			}
-			cs.write_off = 0
-			cs.file_fd = -1
-			cs.file_off = 0
-			cs.file_remaining = 0
-			cs.should_close = false
-			cs.read_eof = false
-			cs.read_start_ns = 0
-			cs.write_start_ns = 0
-			cs.request_arena = unsafe { nil }
-			w.conns[fd] = unsafe { nil }
-			recycle_conn_state(mut w, mut cs)
+	mut cs := w.conns[fd]
+	if unsafe { cs == nil } {
+		return
+	}
+	clear_active(mut w, mut cs)
+	// A connection can have BOTH deadlines armed (leftover read bytes while a
+	// write is parked); decrement once per armed deadline so w.parked stays exact.
+	if cs.read_start_ns != 0 {
+		w.parked--
+	}
+	if cs.write_start_ns != 0 {
+		w.parked--
+	}
+	if cs.file_fd != -1 {
+		C.close(cs.file_fd)
+	}
+	$if prealloc {
+		if cs.request_arena != unsafe { nil } {
+			unsafe { prealloc_scope_free_after(cs.request_arena) }
 		}
 	}
+	cs.write_off = 0
+	cs.file_fd = -1
+	cs.file_off = 0
+	cs.file_remaining = 0
+	cs.should_close = false
+	cs.read_eof = false
+	cs.read_start_ns = 0
+	cs.write_start_ns = 0
+	cs.request_arena = unsafe { nil }
+	w.conns[fd] = unsafe { nil }
+	recycle_conn_state(mut w, mut cs)
 	remove_fd_from_epoll(w.epoll_fd, fd)
 	close_socket(fd)
 }
@@ -1081,9 +1080,11 @@ fn process_events(server &Server, epoll_fd int, listen_fd int) {
 				continue
 			}
 			if ev & u32(C.EPOLLHUP | C.EPOLLERR) != 0 {
-				if fd > 0 {
-					has_pending := fd < w.conns.len && unsafe { w.conns[fd] != nil }
-						&& has_pending_response(w.conns[fd])
+				// Ignore hangup/error edges for fds this worker no longer owns
+				// (already closed or detached via .manual takeover), so we never
+				// write to or close an unrelated descriptor that reused the fd.
+				if fd > 0 && fd < w.conns.len && unsafe { w.conns[fd] != nil } {
+					has_pending := has_pending_response(w.conns[fd])
 					if !has_pending {
 						C.send(fd, status_444_response.data, status_444_response.len, C.MSG_NOSIGNAL)
 					}

@@ -78,3 +78,18 @@ fn test_the_descriptor_table_is_at_least_as_large_as_the_fd_ceiling() {
 	assert unsafe { sizeof([4096]&Target) } > 0
 	assert max_fds <= 4096
 }
+
+fn test_timeout_before_first_poll() {
+	mut pv := &Picoev{
+		loop: &LoopType{}
+	}
+	before := get_time()
+	pv.set_timeout(1, 30)
+	assert pv.timeouts[1] >= before + 30
+	assert pv.timeouts[1] <= get_time() + 30
+	pv.loop.now = 123
+	pv.set_timeout(1, 30)
+	assert pv.timeouts[1] == 153
+	pv.set_timeout(1, 0)
+	assert 1 !in pv.timeouts
+}

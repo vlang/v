@@ -234,6 +234,62 @@
         : "rax", "rdx", "r8"                                         \
     );
 
+#if defined(__ADX__) && defined(__BMI2__)
+
+/*
+ * Eight limbs with two carry chains: CF adds the high half of the previous
+ * product, OF adds the accumulator. xorl clears r8 and both flags.
+ */
+#define MULADDC_X8_INIT                            \
+    asm(                                           \
+        "xorl   %%r8d, %%r8d\n"
+
+#define MULADDC_X8_CORE                            \
+        "mulxq  (%%rsi), %%rax, %%r9\n"            \
+        "adcxq  %%rcx, %%rax\n"                    \
+        "adoxq  (%%rdi), %%rax\n"                  \
+        "movq   %%rax, (%%rdi)\n"                  \
+        "mulxq  8(%%rsi), %%rax, %%rcx\n"          \
+        "adcxq  %%r9, %%rax\n"                     \
+        "adoxq  8(%%rdi), %%rax\n"                 \
+        "movq   %%rax, 8(%%rdi)\n"                 \
+        "mulxq  16(%%rsi), %%rax, %%r9\n"          \
+        "adcxq  %%rcx, %%rax\n"                    \
+        "adoxq  16(%%rdi), %%rax\n"                \
+        "movq   %%rax, 16(%%rdi)\n"                \
+        "mulxq  24(%%rsi), %%rax, %%rcx\n"         \
+        "adcxq  %%r9, %%rax\n"                     \
+        "adoxq  24(%%rdi), %%rax\n"                \
+        "movq   %%rax, 24(%%rdi)\n"                \
+        "mulxq  32(%%rsi), %%rax, %%r9\n"          \
+        "adcxq  %%rcx, %%rax\n"                    \
+        "adoxq  32(%%rdi), %%rax\n"                \
+        "movq   %%rax, 32(%%rdi)\n"                \
+        "mulxq  40(%%rsi), %%rax, %%rcx\n"         \
+        "adcxq  %%r9, %%rax\n"                     \
+        "adoxq  40(%%rdi), %%rax\n"                \
+        "movq   %%rax, 40(%%rdi)\n"                \
+        "mulxq  48(%%rsi), %%rax, %%r9\n"          \
+        "adcxq  %%rcx, %%rax\n"                    \
+        "adoxq  48(%%rdi), %%rax\n"                \
+        "movq   %%rax, 48(%%rdi)\n"                \
+        "mulxq  56(%%rsi), %%rax, %%rcx\n"         \
+        "adcxq  %%r9, %%rax\n"                     \
+        "adoxq  56(%%rdi), %%rax\n"                \
+        "movq   %%rax, 56(%%rdi)\n"                \
+        "adcxq  %%r8, %%rcx\n"                     \
+        "adoxq  %%r8, %%rcx\n"                     \
+        "leaq   64(%%rsi), %%rsi\n"                \
+        "leaq   64(%%rdi), %%rdi\n"
+
+#define MULADDC_X8_STOP                                              \
+        : "+c" (c), "+D" (d), "+S" (s), "+m" (*(uint64_t (*)[16]) d) \
+        : "d" (b), "m" (*(const uint64_t (*)[16]) s)                 \
+        : "rax", "r8", "r9", "cc"                                    \
+    );
+
+#endif /* ADX && BMI2 */
+
 #endif /* AMD64 */
 
 // The following assembly code assumes that a pointer will fit in a 64-bit register
