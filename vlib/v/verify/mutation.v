@@ -819,7 +819,7 @@ fn (g &Generator) array_setter(array Value) string {
 	return target
 }
 
-fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
+fn (mut g Generator) write_element(node &flat.Node, mut state State, mut shared []SharedArrayStore) ! {
 	if node.children_count != 2 || node.value != '' {
 		return g.failure(node, 'unsupported indexed assignment')
 	}
@@ -1059,6 +1059,62 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 		g.assignment_result(node, old, rhs, mut state)!
 	}
 	g.store_element(owner.value, array, index, value.term, array.length, mut state)
+	if g.aliases_memory && g.array_copies.len > 0 && g.is_scalar_write(node, state)
+		&& !g.escaped_header(owner.value) {
+		g.save_shared_store(owner.value, array, index, value.term, mut state, mut shared)
+	}
+}
+
+struct SharedArrayStore {
+	name string
+	term string
+}
+
+// A direct store through a live slice also writes the owner's cell at
+// the captured offset. Preserve only the owner and views still tied to
+// that exact source. A clone can have the same origin but a different buffer.
+fn (mut g Generator) save_shared_store(name string, array Value, index string, value string, mut state State, mut shared []SharedArrayStore) {
+	buffer := g.array_buffers[array.term] or { return }
+	if !g.escaped_terms[array.term] || array.fixed_length >= 0 { return }
+	mut owner := name
+	mut source := array.term
+	if view := g.array_copies[array.term] {
+		if view.base == array.term && g.array_buffers[view.source] == buffer {
+			source = view.source
+			owner = ''
+			for key, binding in state.bindings {
+				if binding.value.term != source || binding.value.typ != .array
+					|| binding.value.element_type != array.element_type || g.escaped_header(key) {
+					continue
+				}
+				// Do not choose between several names for the same source.
+				if owner != '' { return }
+				owner = key
+			}
+			if owner == '' { return }
+			root := state.bindings[owner].value
+			g.store_element(owner, root, '(bvadd ${view.start} ${index})', value, root.length, mut state)
+		}
+	}
+	updated := state.bindings[owner].value.term
+	for key, binding in state.bindings {
+		if key == owner || binding.value.typ != .array || binding.value.element_type != array.element_type
+			|| g.escaped_header(key) {
+			continue
+		}
+		term := if key == name { array.term } else { binding.value.term }
+		view := g.array_copies[term] or { continue }
+		if view.base != term || view.source != source || !g.escaped_terms[term]
+			|| g.array_buffers[term] != buffer {
+			continue
+		}
+		fresh := g.fresh_array(array.element_type)
+		g.escaped_terms[fresh] = true
+		g.inherit_array_buffer(fresh, updated)
+		g.record_slice(fresh, updated, view.start, binding.value.length)
+		shared << SharedArrayStore{key, fresh}
+	}
+	if shared.len > 0 { shared << SharedArrayStore{owner, updated} }
 }
 
 fn is_append(node &flat.Node) bool {

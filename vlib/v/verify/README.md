@@ -271,6 +271,10 @@ Two immutable arrays can share storage. With `part := (a[1..])` or
 `part := unsafe { a[1..] }`, a direct write such as `a[1] = 9` also sets
 `part[0]` to `9`. The verifier follows indexed writes with side-effect-free
 operands through nested views while it can identify the source and offset.
+This includes a slice declared inside an `unsafe` block. With a mutable view
+such as `mut part := unsafe { a[1..] }`, writing `part[0] = 7` also updates
+`a[1]` when the verifier can still identify the same local buffer and source.
+The index must be in bounds for the view itself.
 For a local scalar array, a plain literal starts full and an initializer with
 literal sizes reserves the larger of `len` and `cap`. When an append fits,
 later writes still reach shared views. When it exceeds the available slots,

@@ -383,7 +383,10 @@ fn (g &Generator) replacement_array_term(node &flat.Node, state State) string {
 
 // Identify the array after a local replacement, scalar store or append.
 fn (g &Generator) written_array_term(node &flat.Node, state State) string {
-	if g.aliases_memory || g.unsafe_depth > 0 || g.array_buffers.len == 0 { return '' }
+	if g.aliases_memory || g.array_buffers.len == 0
+		|| (g.unsafe_depth > 0 && node.kind != .index_assign) {
+		return ''
+	}
 	if node.kind == .assign { return g.replacement_array_term(node, state) }
 	if node.kind == .expr_stmt && node.children_count == 1 {
 		expr := g.a.child_node(node, 0)

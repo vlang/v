@@ -6136,6 +6136,108 @@ fn conditional(flag bool) {
 	}
 }
 
+fn test_shared_scalar_slices_follow_writes_in_both_directions() ! {
+	config := sequence_solver() or { return }
+	source := 'fn scoped() {
+	mut a := [1, 2, 3]
+	// Share the buffer instead of making an implicit copy.
+	unsafe {
+		part := a[1..]
+		saved := part.clone()
+		a[1] = 8
+		assert part[0] == 8 && saved[0] == 2
+	}
+}
+fn updates() {
+	mut a := [1, 2, 3, 4, 5]
+	sibling := (a[2..])
+	// The nested slices deliberately share storage with a.
+	mut part := unsafe { a[1..4] }
+	mut tail := unsafe { part[1..] }
+	old := tail[0]
+	tail[0] += 7
+	assert a[2] == 10 && part[1] == 10 && sibling[0] == 10
+	a[3] = 6
+	part[0] = tail[0] + tail[1]
+	assert old == 3 && a[1] == 16 && a[0] == 1 && a[4] == 5
+	assert tail[1] == 6 && part.len == 3 && a.len == 5
+}
+fn symbolic(lo int, i int) {
+	if lo < 0 || lo > 2 || i < 0 || i >= 4 - lo { return }
+	mut a := [u8(1), 2, 3, 4]
+	// Keep a writable view with a symbolic offset.
+	unsafe {
+		mut part := a[lo..]
+		part[i] = 9
+		assert a[lo + i] == 9
+		a[lo + i] = 7
+		assert part[i] == 7
+	}
+}
+fn copied() {
+	mut a := [1, 2, 3, 4]
+	mut b := a[1..]
+	mut part := (b[1..])
+	part[0] = 7
+	assert b[1] == 7
+}'
+	for bits in [32, 64] {
+		program := generate_partial('shared.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 7
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_shared_scalar_slices_require_the_live_source_and_checked_index() ! {
+	config := sequence_solver() or { return }
+	source := 'fn copied() {
+	mut a := [1, 2, 3, 4]
+	mut b := a[1..]
+	mut part := (b[1..])
+	part[0] = 7
+	assert a[2] == 7
+}
+fn replaced() {
+	mut a := [1, 2, 3]
+	// The view stays on the original allocation.
+	mut part := unsafe { a[1..] }
+	a = [4, 5, 6]
+	part[0] = 7
+	assert a[1] == 7
+}
+fn stale() {
+	mut a := [1, 2, 3]
+	mut part := (a[1..])
+	part[0] = 7
+	assert a[1] == 2
+}
+fn past() {
+	mut a := [1, 2, 3]
+	mut part := (a[1..2])
+	part[1] = 7
+}'
+	for bits in [32, 64] {
+		program := generate_partial('shared.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['copied assertion', 'past element index is in bounds', 'replaced assertion',
+			'stale assertion'], failures.str()
+	}
+}
+
 fn test_saved_dynamic_array_slices_across_appends() ! {
 	config := sequence_solver() or { return }
 	source := 'fn full() {

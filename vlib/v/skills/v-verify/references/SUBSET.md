@@ -86,6 +86,27 @@ The view keeps writes made before that `pop()`. A view saved after the
 branches rejoin follows writes on either path until a further `pop()`
 separates the shortened array from both views.
 
+A slice declared inside an `unsafe` block can share its local array's buffer.
+For a mutable view, the verifier follows direct indexed writes in both
+directions while the source and offset remain known. Keep the index within
+the bounds of the view.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [1, 2, 3]
+	// Share the buffer so writes through either name reach the same cells.
+	unsafe {
+		mut part := a[1..]
+		part[0] += 5
+		assert a[1] == 7
+		a[2] = 9
+		assert part[1] == 9
+	}
+}
+```
+
 To check a shared slice after an append, use a plain array literal or literal
 `len` and `cap` values. A plain literal starts full. An append that fits exactly
 keeps the buffer shared. Once an append exceeds capacity, the saved slice

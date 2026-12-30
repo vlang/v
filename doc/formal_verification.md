@@ -895,9 +895,10 @@ value can be a number, a string, a struct or an opaque value. A `match` over an 
 gives an unknown value for a subject outside the members, which a cast can produce.
 
 The verifier tracks lengths and contents across branches, loop iterations and deferred blocks.
-Two names of one array, as after `mut b := unsafe { a }`, can both be mutable. From then on
-every direct write in the function counts as a write by unseen code: it keeps array lengths,
-unless it can change one, and forgets the elements of every array and string. String byte writes
+Two names of one array, as after `mut b := unsafe { a }`, can both be mutable. When the verifier
+cannot identify the affected cells, it treats a direct write as a write by unseen code.
+It keeps array lengths unless the write can change them and forgets the elements of exposed
+arrays and strings. String byte writes
 such as `s.str[i] = b` in `unsafe` forget the bytes too. Array mutation inside value branches is
 skipped; a string variable can get a new value there.
 
@@ -932,6 +933,13 @@ For example, given `mut a := [1, 2, 3]` and either `part := (a[1..])` or
 The verifier follows direct indexed writes with side-effect-free operands while
 it can identify the source array and the slice's offset. This also works for
 nested slices and for branches that preserve the same relationship.
+
+Inside an `unsafe` block, a direct slice declaration also shares the buffer.
+For a mutable view such as `mut part := unsafe { a[1..] }`, the verifier follows
+indexed writes in both directions while it can identify the same local buffer
+and the exact source of the view. Given `mut a := [1, 2, 3]`, `part[0] += 5`
+sets `a[1]` to `7`, and then `a[2] = 9` sets `part[1]` to `9`. The verifier
+checks each index against the length of the array being indexed.
 
 An append can move the source to a new buffer. A plain array literal starts
 full. With `mut a := [1, 2, 3]` and `part := (a[1..])`, appending `a << 4`

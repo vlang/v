@@ -768,7 +768,8 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	} else {
 		''
 	}
-	g.translate_statement(id, node, mut state)!
+	mut shared := []SharedArrayStore{}
+	g.translate_statement(id, node, mut state, mut shared)!
 	if before != g.memory_epoch && g.mutable_array_roots.len > 0 {
 		g.keep_array_lengths_after_call(node, before, mut state)
 	}
@@ -782,6 +783,14 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		// Only an append known to fit keeps the old views tied to the owner.
 		in_place := node.kind == .index_assign || updated in g.array_spare
 		g.refresh_after_write(node, if in_place { previous } else { '' }, updated, mut state)!
+		// A mutable alias still invalidates every other exposed value.
+		for saved in shared {
+			binding := state.bindings[saved.name]
+			state.bindings[saved.name] = Binding{
+				...binding
+				value: Value{ ...binding.value, term: saved.term }
+			}
+		}
 	}
 }
 
@@ -961,7 +970,7 @@ fn (g &Generator) call_preserves_record(target string, args []flat.NodeId, name 
 	return true
 }
 
-fn (mut g Generator) translate_statement(id flat.NodeId, node &flat.Node, mut state State) ! {
+fn (mut g Generator) translate_statement(id flat.NodeId, node &flat.Node, mut state State, mut shared []SharedArrayStore) ! {
 	// Only writes and calls change memory, so a guard such as
 	// `if b.buf.len < 1 { return }` and the next statement share an epoch.
 	defer {
@@ -974,7 +983,7 @@ fn (mut g Generator) translate_statement(id flat.NodeId, node &flat.Node, mut st
 			if g.assigns_map_element(node, state) {
 				g.map_assignment(node, mut state)!
 			} else {
-				g.write_element(node, mut state)!
+				g.write_element(node, mut state, mut shared)!
 			}
 		}
 		.decl_assign, .assign, .selector_assign {

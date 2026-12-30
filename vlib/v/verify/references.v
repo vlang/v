@@ -104,11 +104,16 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State, mut arra
 		lhs := g.a.child_node(node, 0)
 		// Match the checker's implicit slice clone on direct declarations.
 		// An unsafe block opts into sharing even if both locals are mutable.
-		if expr.kind == .index && lhs.value != '_' {
-			if source := g.scalar_slice_source(expr, state) {
-				if (node.is_mut || lhs.is_mut || source.is_mut) && g.safe_slice_declaration(id) {
-					return g.array_view(expr, source.value, '', true, mut state)
+		if expr.kind in [.index, .paren, .block] && lhs.value != '_' {
+			slice := g.a.node(g.unwrap_value(id))
+			if source := g.scalar_slice_source(slice, state) {
+				if expr.kind == .index && (node.is_mut || lhs.is_mut || source.is_mut)
+					&& g.safe_slice_declaration(id) {
+					return g.array_view(slice, source.value, '', true, mut state)
 				}
+				// Parentheses and a single-expression unsafe block can also
+				// suppress the implicit clone. Keep the offset for later stores.
+				return g.array_view(slice, source.value, lhs.value, false, mut state)
 			}
 		}
 		// Save the destination of an immutable slice or literal. Copies
@@ -116,14 +121,6 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State, mut arra
 		if !node.is_mut && !lhs.is_mut && !expr.is_mut {
 			if expr.kind == .index && expr.value == 'range' {
 				return g.string_slice(expr, lhs.value, mut state)
-			}
-			// Parentheses and a single-expression unsafe block can suppress
-			// the implicit clone. Keep the initial cells as a shared view.
-			if expr.kind in [.paren, .block] {
-				inner := g.a.node(g.unwrap_value(id))
-				if source := g.scalar_slice_source(inner, state) {
-					return g.array_view(inner, source.value, lhs.value, false, mut state)
-				}
 			}
 			if expr.kind == .array_literal {
 				return g.array_literal(expr, false, lhs.value, mut state)
