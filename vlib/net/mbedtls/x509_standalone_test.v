@@ -233,3 +233,69 @@ fn test_validate_without_verify_uses_the_system_ca_bundle() ! {
 		server.wait()
 	}
 }
+
+// A well-formed PEM block, whose content is not a certificate that mbedTLS can parse.
+const unsupported_test_cert = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n'
+
+fn with_default_ca_file(name string, pem string, check fn () !) ! {
+	path := os.join_path(os.vtmp_dir(), '${name}_${os.getpid()}.pem')
+	os.write_file(path, pem)!
+	previous := os.getenv_opt('SSL_CERT_FILE')
+	os.setenv('SSL_CERT_FILE', path, true)
+	defer {
+		if value := previous {
+			os.setenv('SSL_CERT_FILE', value, true)
+		} else {
+			os.unsetenv('SSL_CERT_FILE')
+		}
+		os.rm(path) or {}
+	}
+	check()!
+}
+
+fn test_default_ca_store_skips_unsupported_certificates() ! {
+	cert_dir := os.join_path(@VMODROOT, 'examples', 'ssl_server', 'cert')
+	ca_cert := os.read_file(os.join_path(cert_dir, 'ca.crt'))!
+	server_cert := os.read_file(os.join_path(cert_dir, 'server.crt'))!.find_between('-----BEGIN CERTIFICATE-----',
+		'-----END CERTIFICATE-----')
+	pem := unsupported_test_cert + ca_cert + '\n' + unsupported_test_cert
+	with_default_ca_file('partly_unsupported_ca', pem, fn [server_cert] () ! {
+		mut conn := new_ssl_conn(validate: true)!
+		conn.shutdown()!
+
+		chain := build_certificate_chain([pem_to_der(server_cert)])!
+		defer {
+			free_certificate_chain(chain)
+		}
+		verify_certificate_chain(chain, '', 'localhost')!
+	})!
+}
+
+fn test_default_ca_store_without_usable_certificates_is_an_error() ! {
+	with_default_ca_file('unsupported_ca', unsupported_test_cert, fn () ! {
+		if mut conn := new_ssl_conn(validate: true) {
+			conn.shutdown()!
+			assert false, 'expected an error for a store without usable certificates'
+		} else {
+			assert err.code() == net.err_tls_certificate_invalid_code
+			assert err.msg().contains('failed to parse the default CA bundle')
+		}
+	})!
+}
+
+fn test_explicit_ca_bundle_with_an_unsupported_certificate_is_rejected() ! {
+	pem := standalone_test_cert + unsupported_test_cert
+	if mut conn := new_ssl_conn(validate: true, verify: pem, in_memory_verification: true) {
+		conn.shutdown()!
+		assert false, 'expected an error for a partly malformed explicit bundle'
+	}
+	chain := build_certificate_chain([pem_to_der(standalone_test_cert)])!
+	defer {
+		free_certificate_chain(chain)
+	}
+	if _ := verify_certificate_chain(chain, pem, 'localhost') {
+		assert false, 'expected an error for a partly malformed explicit bundle'
+	} else {
+		assert err.msg().contains('failed to parse CA bundle')
+	}
+}

@@ -89,7 +89,7 @@ mut:
 	all      []TaskDescription
 }
 
-fn test_all() {
+fn test_all() ! {
 	vroot := os.dir(vexe)
 	os.chdir(vroot) or {}
 	checker_dir := 'vlib/v/checker/tests'
@@ -151,7 +151,7 @@ fn test_all() {
 			label: '-skip-unused tests'
 		}
 		su_tasks.add('', su_dir, ' run ', '.run.out', su_dir_tests, false)
-		su_tasks.run()
+		su_tasks.run()!
 	}
 
 	if github_job == 'ubuntu-tcc' {
@@ -172,7 +172,7 @@ fn test_all() {
 		cte_tasks.add_evars('VAR=/opt/invalid/path', '', cte_dir, '-no-retry-compilation run', '.var_invalid.run.out', [
 			'using_comptime_env.vv',
 		], false)
-		cte_tasks.run()
+		cte_tasks.run()!
 	}
 	// Several variants run the same fixture. Give each its own executable so
 	// the worker pool can compile and run them independently.
@@ -193,7 +193,7 @@ fn test_all() {
 	ct_tasks.add('', checker_dir, '-cg run', '.cg.run.out', [debug_fixture], false)
 	ct_tasks.add_checked_run('-d debug run', '.debug.run.out', debug_fixture)
 	ct_tasks.add_checked_run('-d debug -d bar run', '.debug.bar.run.out', debug_fixture)
-	ct_tasks.run()
+	ct_tasks.run()!
 
 	mut tasks := Tasks{
 		vexe:  vexe
@@ -222,7 +222,7 @@ fn test_all() {
 	tasks.add('', checker_dir, '-disable-explicit-mutability run', '.disable_explicit_mutability.run.out', disable_explicit_mutability_tests, false)
 	tasks.add('', checker_with_check_option_dir, '-check', '.out', checker_with_check_option_tests, false)
 	tasks.add('', no_closures_dir, '-no-closures run', '.out', no_closures_tests, false)
-	tasks.run()
+	tasks.run()!
 }
 
 fn (mut tasks Tasks) add_checked_run(voptions string, result_extension string, test string) {
@@ -268,7 +268,7 @@ fn fixture_compiler_jobs(available_cpus int, fixture_jobs int, configured_jobs i
 }
 
 // process an array of tasks in parallel, using no more than vjobs worker threads
-fn (mut tasks Tasks) run() {
+fn (mut tasks Tasks) run() ! {
 	if tasks.all.len == 0 {
 		return
 	}
@@ -402,7 +402,7 @@ fn (mut tasks Tasks) run() {
 		os.rmdir_all(tasks.output_dir) or { panic(err) }
 	}
 	if total_errors != 0 {
-		exit(1)
+		return error('${tasks.label}: ${total_errors} failed')
 	}
 }
 

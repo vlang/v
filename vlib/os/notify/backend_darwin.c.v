@@ -114,6 +114,22 @@ fn (mut kn KqueueNotifier) remove(fd int) ! {
 	kn.ctl(fd, filter, flags)!
 }
 
+// kqueue_max_timeout is the longest timeout that kevent accepts; it fails with EINVAL
+// when tv_sec is above max i32. Longer timeouts, like time.infinite, wait forever.
+const kqueue_max_timeout = 2147483647 * time.second
+
+// kevent_timespec converts timeout to a relative timespec. Negative timeouts become 0,
+// like in Duration.sys_milliseconds, since kevent rejects them with EINVAL.
+fn kevent_timespec(timeout time.Duration) C.timespec {
+	if timeout <= 0 {
+		return C.timespec{}
+	}
+	return C.timespec{
+		tv_sec:  int(timeout / time.second)
+		tv_nsec: int(timeout % time.second)
+	}
+}
+
 // wait waits to be notified of events on the watch list,
 // returns at most 512 events
 fn (mut kn KqueueNotifier) wait(timeout time.Duration) []FdEvent {
@@ -123,7 +139,9 @@ fn (mut kn KqueueNotifier) wait(timeout time.Duration) []FdEvent {
 	//       the added bonus of making KqueueNotifier thread safe
 	events := [512]C.kevent{}
 	// populate events with the new events
-	to := &C.timespec{0, timeout.nanoseconds()}
+	ts := kevent_timespec(timeout)
+	// without a timespec, kevent blocks until an event arrives
+	to := if timeout > kqueue_max_timeout { unsafe { nil } } else { &ts }
 	count := C.__kevent__(kn.kqueue_fd, unsafe { nil }, 0, &events[0], events.len, to)
 
 	if count > 0 {

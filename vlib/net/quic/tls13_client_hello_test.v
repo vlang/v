@@ -448,8 +448,10 @@ fn test_parse_client_hello_rejects_nonempty_session_id() {
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
 	body << u8(1)
 	body << u8(0)
-	body << u8(0)
-	body << u8(0)
+	versions := encode_supported_versions_extension()!
+	body << u8(versions.len >> 8)
+	body << u8(versions.len)
+	body << versions
 	parse_client_hello(body) or {
 		assert err.msg().contains('legacy_session_id')
 		assert err.code() == int(quic_error_protocol_violation)
@@ -470,10 +472,13 @@ fn test_parse_client_hello_rejects_wrong_legacy_version() {
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
 	body << u8(1)
 	body << u8(0)
-	body << u8(0)
-	body << u8(0)
+	versions := encode_supported_versions_extension()!
+	body << u8(versions.len >> 8)
+	body << u8(versions.len)
+	body << versions
 	parse_client_hello(body) or {
 		assert err.msg().contains('legacy_version')
+		assert err.code() == int(tls_alert_to_quic_error(.protocol_version))
 		return
 	}
 	assert false, 'expected an error for a wrong legacy_version'
@@ -492,13 +497,156 @@ fn test_parse_client_hello_rejects_wrong_compression_methods() {
 	body << u8(2) // wrong: must be exactly [0]
 	body << u8(0)
 	body << u8(1)
-	body << u8(0)
-	body << u8(0)
+	versions := encode_supported_versions_extension()!
+	body << u8(versions.len >> 8)
+	body << u8(versions.len)
+	body << versions
 	parse_client_hello(body) or {
 		assert err.msg().contains('legacy_compression_methods')
+		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter))
 		return
 	}
 	assert false, 'expected an error for a malformed legacy_compression_methods'
+}
+
+// client_hello_test_body returns a ClientHello body made of the fixed prefix (legacy_version
+// and random) followed by `after`, the raw bytes of everything after the random.
+fn client_hello_test_body(after []u8) []u8 {
+	mut body := [u8(0x03), 0x03]
+	body << []u8{len: 32}
+	body << after
+	return body
+}
+
+struct MalformedClientHello {
+	name   string
+	after  []u8
+	reason string
+}
+
+fn test_parse_client_hello_rejects_malformed_shapes() {
+	suite := [u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8), u8(cipher_suite_tls_aes_128_gcm_sha256)]
+	versions := encode_supported_versions_extension()!
+	mut with_versions := [u8(versions.len >> 8), u8(versions.len)]
+	with_versions << versions
+	mut too_long := [u8((versions.len + 1) >> 8), u8(versions.len + 1)]
+	too_long << versions
+	mut too_short := [u8((versions.len - 1) >> 8), u8(versions.len - 1)]
+	too_short << versions
+	mut after_suites := [u8(0), 0, 2]
+	after_suites << suite
+	mut rows := [
+		MalformedClientHello{'no session id length', []u8{}, 'need at least 35 bytes'},
+		MalformedClientHello{'session id length is the last byte', [u8(0)], 'after legacy_session_id'},
+		MalformedClientHello{'session id runs past the end', [u8(5), 1, 2, 3], 'after legacy_session_id'},
+		MalformedClientHello{'cipher_suites length is the last thing', [u8(0), 0, 2], 'cipher_suites: declares'},
+		MalformedClientHello{'cipher_suites longer than the body', [u8(0), 0, 8, 0x13, 0x01], 'cipher_suites: declares'},
+		MalformedClientHello{'compression vector missing', after_suites, 'missing legacy_compression_methods'},
+		MalformedClientHello{'compression longer than the body', [u8(0), 0, 2, 0x13, 0x01, 5, 0], 'truncated ClientHello legacy_compression_methods'},
+	]
+	mut no_suites := [u8(0), 0, 0, 1, 0]
+	no_suites << with_versions
+	rows << MalformedClientHello{'no cipher suites', no_suites, 'non-zero, even'}
+	mut odd_suites := [u8(0), 0, 3, 0x13, 0x01, 0xaa, 1, 0]
+	odd_suites << with_versions
+	rows << MalformedClientHello{'odd cipher_suites length', odd_suites, 'non-zero, even'}
+	mut empty_compression := after_suites.clone()
+	empty_compression << u8(0)
+	rows << MalformedClientHello{'compression of length 0 ends the body', empty_compression, 'no supported_versions'}
+	mut exact_compression := after_suites.clone()
+	exact_compression << [u8(1), 0]
+	rows << MalformedClientHello{'compression ends the body', exact_compression, 'no supported_versions'}
+	mut half_length := exact_compression.clone()
+	half_length << u8(0)
+	rows << MalformedClientHello{'one byte of extensions length', half_length, 'missing extensions length'}
+	mut empty_block := exact_compression.clone()
+	empty_block << [u8(0), 0]
+	rows << MalformedClientHello{'empty extension block', empty_block, 'no supported_versions'}
+	mut long_block := exact_compression.clone()
+	long_block << too_long
+	rows << MalformedClientHello{'extensions length larger than the body', long_block, 'does not match'}
+	mut short_block := exact_compression.clone()
+	short_block << too_short
+	rows << MalformedClientHello{'extensions length smaller than the body', short_block, 'does not match'}
+	for row in rows {
+		parse_client_hello(client_hello_test_body(row.after)) or {
+			assert err.msg().contains(row.reason), '${row.name}: ${err.msg()}'
+			continue
+		}
+		assert false, '${row.name}: no error'
+	}
+}
+
+fn test_parse_client_hello_rejects_either_byte_of_a_wrong_legacy_version() {
+	// 0x0203 and 0x0403 differ from 0x0303 in the high byte only.
+	for high in [u8(0x02), 0x04] {
+		mut body := client_hello_test_body([u8(0)])
+		body[0] = high
+		parse_client_hello(body) or {
+			assert err.code() == int(tls_alert_to_quic_error(.protocol_version)), 'high byte ${high}: ${err.msg()}'
+			continue
+		}
+		assert false, 'high byte ${high}: no error'
+	}
+}
+
+struct ServerNameRefusal {
+	data   []u8
+	reason string
+}
+
+fn test_parse_server_name_extension_client_framing() {
+	refusals := [
+		ServerNameRefusal{[u8(0)], 'missing ServerNameList length'},
+		ServerNameRefusal{[u8(0), 0], 'ServerNameList must not be empty'},
+		ServerNameRefusal{[u8(0), 5, 0, 0, 1, 0x61], 'does not match'},
+		ServerNameRefusal{[u8(0), 2, 0, 0, 1, 0x61], 'does not match'},
+		ServerNameRefusal{[u8(0), 2, 0, 0], 'truncated ServerName entry'},
+		ServerNameRefusal{[u8(0), 3, 0, 0, 0], 'name must not be empty'},
+		ServerNameRefusal{[u8(0), 4, 0, 0, 5, 0x61], 'exceeding the remaining list'},
+		ServerNameRefusal{[u8(0), 8, 0, 0, 1, 0x61, 0, 0, 1, 0x62], 'duplicate name type'},
+	]
+	for row in refusals {
+		parse_server_name_extension_client(row.data) or {
+			assert err.msg().contains(row.reason), '${row.data}: ${err.msg()}'
+			continue
+		}
+		assert false, '${row.data}: no error'
+	}
+	// A host_name is reported; a name of another type is accepted and not reported.
+	assert parse_server_name_extension_client([u8(0), 4, 0, 0, 1, 0x61])! == true
+	assert parse_server_name_extension_client([u8(0), 4, 1, 0, 1, 0x61])! == false
+}
+
+// test_parse_server_name_extension_client_names_illegal_parameter_for_a_repeated_type: a name
+// type given twice is semantically invalid, RFC 9846 section 6, and carries that alert's code.
+fn test_parse_server_name_extension_client_names_illegal_parameter_for_a_repeated_type() {
+	// host_name (0), an unknown type, and the largest type a one-byte name type can hold.
+	for name_type in [u8(0), 1, 7, 199, 200, 255] {
+		parse_server_name_extension_client([u8(0), 8, name_type, 0, 1, 0x61, name_type, 0, 1, 0x62]) or {
+			assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter)), 'type ${name_type}: ${err.code()}: ${err.msg()}'
+			continue
+		}
+		assert false, 'expected an error for the repeated name type ${name_type}'
+	}
+}
+
+// A name that is malformed is a plain error, whether or not its type was given before: the
+// name is read before the type is looked up, so a repeated type with an empty or an overlong
+// second name is not the repeat that illegal_parameter names.
+fn test_parse_server_name_extension_client_reads_a_name_before_it_looks_for_a_repeat() {
+	rows := [
+		ServerNameRefusal{[u8(0), 7, 0, 0, 1, 0x61, 0, 0, 0], 'name must not be empty'},
+		ServerNameRefusal{[u8(0), 8, 0, 0, 1, 0x61, 0, 0, 5, 0x62], 'exceeding the remaining list'},
+	]
+	for row in rows {
+		parse_server_name_extension_client(row.data) or {
+			assert err.msg().contains(row.reason), '${row.data}: ${err.msg()}'
+			assert err.code() == 0, '${row.data}: ${err.code()}: ${err.msg()}'
+			continue
+		}
+		assert false, '${row.data}: no error'
+	}
 }
 
 fn test_decode_alpn_offer_rejects_empty_entry() {

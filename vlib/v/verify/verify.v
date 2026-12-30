@@ -761,11 +761,57 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 	} else if node.kind != .expr_stmt || node.children_count != 1 {
 		return
 	}
-	call := g.a.child_node(node, node.children_count - 1)
-	if call.kind != .call || call.children_count == 0 { return }
+	expr := g.a.child_node(node, node.children_count - 1)
+	call := if expr.kind == .index {
+		g.array_field_index_call(expr, state) or { return }
+	} else {
+		expr
+	}
+	g.keep_lengths_across_call(call, before, g.memory_epoch, mut state)
+}
+
+// Indexed stores also advance the memory epoch at the end of the statement.
+fn (g &Generator) keep_lengths_across_call(call &flat.Node, before int, after int, mut state State) {
+	target := g.simple_array_call(call, state) or { return }
+	args := g.a.children_of(call)[1..]
+	for name, _ in g.mutable_array_roots {
+		binding := state.bindings[name] or { continue }
+		if !binding.is_mut || binding.array_lengths.len == 0 || binding.array_epoch != before
+			|| g.escaped[name] || g.escaped_headers[name]
+			|| !g.call_preserves_record(target, args, name, binding.value) {
+			continue
+		}
+		state.bindings[name] = Binding{
+			...binding
+			array_epoch: after
+		}
+	}
+}
+
+// For a scalar read such as page.ids[f(mut other)], only the index
+// can run code. Check the call separately for each local record.
+fn (g &Generator) array_field_index_call(node &flat.Node, state State) ?&flat.Node {
+	if g.unsafe_depth > 0 || g.shares_locals || node.kind != .index || node.value != ''
+		|| node.op != .none || node.children_count != 2 {
+		return none
+	}
+	call := g.a.child_node(node, 1)
+	if call.kind != .call { return none }
+	field := g.a.child(node, 0)
+	if !g.tracks_array_field(field, state) { return none }
+	owner := g.opaque_operand(field, state) or { return none }
+	text := container_text(owner.type_name)
+	if !text.starts_with('[]') || text[2..] !in snapshot_element_names { return none }
+	return call
+}
+
+// A direct call with simple arguments can be checked for access to
+// each record separately, including when the result is stored in a field.
+fn (g &Generator) simple_array_call(call &flat.Node, state State) ?string {
+	if call.kind != .call || call.children_count == 0 { return none }
 	callee := g.a.child_node(call, 0)
 	if callee.kind != .ident || callee.value in state.bindings || !g.is_function_name(callee) {
-		return
+		return none
 	}
 	// Restrict this to simple arguments and built-in scalar reads. A
 	// user-defined method could expose a field even when it returns a scalar.
@@ -777,21 +823,10 @@ fn (g &Generator) keep_array_lengths_after_call(node &flat.Node, before int, mut
 		}
 		if arg.kind !in [.ident, .int_literal, .float_literal, .bool_literal, .char_literal,
 			.string_literal] || arg.children_count != 0 || runs_type_defaults(arg) {
-			return
+			return none
 		}
 	}
-	for name, _ in g.mutable_array_roots {
-		binding := state.bindings[name] or { continue }
-		if !binding.is_mut || binding.array_lengths.len == 0 || binding.array_epoch != before
-			|| g.escaped[name] || g.escaped_headers[name]
-			|| !g.call_preserves_record(callee.value, args, name, binding.value) {
-			continue
-		}
-		state.bindings[name] = Binding{
-			...binding
-			array_epoch: g.memory_epoch
-		}
-	}
+	return callee.value
 }
 
 fn (g &Generator) tracks_array_field(field flat.NodeId, state State) bool {
@@ -847,13 +882,15 @@ fn (g &Generator) copies_array_field_scalar(target string, args []flat.NodeId, i
 	}
 	parameter := signature.parameters[index]
 	if parameter.is_mut { return false }
-	scalar_type := g.array_field_scalar_type(arg, state) or { return false }
+	scalar_type := g.array_field_scalar_type(arg, state, true) or { return false }
 	// The built-in print functions convert a copied scalar to a string.
 	return parameter.typ == scalar_type || (signature.module_name == 'builtin'
 		&& parameter.typ == 'string' && target in ['print', 'println', 'eprint', 'eprintln'])
 }
 
-fn (g &Generator) array_field_scalar_type(arg &flat.Node, state State) ?string {
+// A scalar read on the right of a store cannot resize the destination,
+// even when the source field has no saved length (e.g. a parameter).
+fn (g &Generator) array_field_scalar_type(arg &flat.Node, state State, tracked_only bool) ?string {
 	if arg.kind == .call { return g.scalar_field_endpoint_type(arg, state) }
 	if arg.kind == .index {
 		if arg.value != '' || arg.op != .none || arg.children_count != 2 { return none }
@@ -862,11 +899,17 @@ fn (g &Generator) array_field_scalar_type(arg &flat.Node, state State) ?string {
 		return none
 	}
 	field := g.a.child(arg, 0)
-	if !g.tracks_array_field(field, state) { return none }
-	if arg.kind == .selector { return 'int' }
+	if tracked_only {
+		if !g.tracks_array_field(field, state) { return none }
+		if arg.kind == .selector { return 'int' }
+	} else if g.field_key(field) == none {
+		return none
+	}
 	owner := g.opaque_operand(field, state) or { return none }
 	text := container_text(owner.type_name)
-	if !text.starts_with('[]') || text[2..] !in snapshot_element_names { return none }
+	if !text.starts_with('[]') { return none }
+	if arg.kind == .selector { return 'int' }
+	if text[2..] !in snapshot_element_names { return none }
 	return text[2..]
 }
 
@@ -1908,6 +1951,16 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 				enum_name:  original.value.enum_name
 				alias_name: original.value.alias_name
 			}
+		}
+		// A guard joins paths both at a short-circuit operator and at
+		// the end of the branch. Mutable lengths require the same epoch.
+		if original.array_lengths.len > 0 && (node.kind == .if_expr
+			|| (node.kind == .infix && node.op in [.logical_and, .logical_or]))
+			&& (!original.is_mut || original.array_epoch == g.memory_epoch)
+			&& !g.escaped[name] && !g.escaped_headers[name]
+			&& left.array_lengths == original.array_lengths && right.array_lengths == original.array_lengths {
+			state.bindings[name] = Binding{ ...original, value: value }
+			continue
 		}
 		state.bindings[name] = Binding{
 			value:  value

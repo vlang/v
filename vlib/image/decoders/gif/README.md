@@ -1,6 +1,7 @@
 ## Description
 
 `image.decoders.gif` decodes GIF images, including animated ones.
+When restoring the background, both animation APIs use the disposed frame's transparency.
 
 - `decode(data)` returns the first frame as a `common.Image`.
 - `decode_animation(data)` returns all frames as a `common.Animation`.

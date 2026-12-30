@@ -172,6 +172,66 @@ fn expect_fail(name string, data []u8) ! {
 	return error('${name}: expected decode to fail, but it succeeded (${got.width}x${got.height})')
 }
 
+fn grayscale_tiff_with_entry(entry []u8) []u8 {
+	mut data := [u8(0x49), 0x49]
+	data << le16(42)
+	data << le32(18)
+	data << le16(0xffff)
+	data << le32(0)
+	data << le32(0) // Space for an out-of-line DOUBLE at offset 10.
+	data << build_ifd([
+		entry_short(tag_image_width, 1),
+		entry_short(tag_image_length, 1),
+		entry_short(tag_bits_per_sample, 16),
+		entry_short(tag_photometric, 1),
+		entry_short(tag_strip_offsets, 8),
+		entry_short(tag_rows_per_strip, 1),
+		entry_short(tag_strip_byte_counts, 2),
+		entry,
+	], 0)
+	return data
+}
+
+fn test_ignores_unused_metadata_types() ! {
+	for field_type in [6, 8, 11, 12] {
+		mut entry := entry_short(65000, 10)
+		entry[2] = u8(field_type)
+		img := decode(grayscale_tiff_with_entry(entry))!
+		assert img.rgba == [u8(255), 255, 255, 255]
+	}
+}
+
+fn test_sample_format() ! {
+	for format in [1, 4] {
+		img := decode(grayscale_tiff_with_entry(entry_short(339, format)))!
+		assert img.rgba == [u8(255), 255, 255, 255]
+	}
+	for format in [2, 3] {
+		decode(grayscale_tiff_with_entry(entry_short(339, format))) or {
+			assert err.msg() == 'Unsupported TIFF SampleFormat: ${format}'
+			continue
+		}
+		assert false
+	}
+}
+
+fn test_missing_bits_per_sample() ! {
+	mut data := [u8(0x49), 0x49]
+	data << le16(42)
+	data << le32(10)
+	data << [u8(0x80), 0] // One white and one black pixel, then padding.
+	data << build_ifd([
+		entry_short(tag_image_width, 2),
+		entry_short(tag_image_length, 1),
+		entry_short(tag_photometric, 1),
+		entry_short(tag_strip_offsets, 8),
+		entry_short(tag_rows_per_strip, 1),
+		entry_short(tag_strip_byte_counts, 1),
+	], 0)
+	img := decode(data)!
+	assert img.rgba == [u8(255), 255, 255, 255, 0, 0, 0, 255]
+}
+
 fn test_malformed_bad_byte_order() ! {
 	mut data := [u8(0x00), 0x00]
 	data << le16(42)
@@ -283,4 +343,165 @@ fn test_dimensions_do_not_overflow_decode_buffers() ! {
 		return
 	}
 	assert false, 'oversized dimensions must return a decode error'
+}
+
+fn test_packbits_row_padding() ! {
+	// Each one-pixel row needs a full byte, even for a single bit per sample.
+	for bits in [1, 2, 4] {
+		for planar in [planar_chunky, planar_separate] {
+			mut data := [u8(0x49), 0x49]
+			data << le16(42)
+			data << le32(8 + 64)
+			for _ in 0 .. 16 {
+				data << [u8(0), 0xff, 0, 0]
+			}
+			data << build_ifd([
+				entry_short(tag_image_width, 1),
+				entry_short(tag_image_length, 32),
+				entry_short(tag_bits_per_sample, bits),
+				entry_short(tag_compression, compression_packbits),
+				entry_short(tag_photometric, photometric_black_is_zero),
+				entry_short(tag_strip_offsets, 8),
+				entry_short(tag_rows_per_strip, 32),
+				entry_short(tag_strip_byte_counts, 64),
+				entry_short(tag_planar_config, planar),
+			], 0)
+			img := decode(data)!
+			assert img.rgba == [u8(255), 255, 255, 255, 0, 0, 0, 255].repeat(16)
+		}
+	}
+}
+
+fn test_lzw_tile_row_padding() ! {
+	mut data := [u8(0x49), 0x49]
+	data << le16(42)
+	data << le32(14)
+	// LZW codes: clear, 0x80, 0x00, end. Pad the IFD to a word boundary.
+	data << [u8(0x80), 0x20, 0x00, 0x10, 0x10, 0]
+	data << build_ifd([
+		entry_short(tag_image_width, 1),
+		entry_short(tag_image_length, 2),
+		entry_short(tag_bits_per_sample, 1),
+		entry_short(tag_compression, compression_lzw),
+		entry_short(tag_photometric, photometric_black_is_zero),
+		entry_short(tag_tile_width, 1),
+		entry_short(tag_tile_length, 2),
+		entry_short(tag_tile_offsets, 8),
+		entry_short(tag_tile_byte_counts, 5),
+	], 0)
+	assert decode(data)!.rgba == [u8(255), 255, 255, 255, 0, 0, 0, 255]
+}
+
+fn alpha_tiff(photo int, extra int, bits int, samples []int) []u8 {
+	spp := if photo == photometric_rgb { 4 } else { 2 }
+	mut data := [u8(0x49), 0x49]
+	data << le16(42)
+	data << le32(8 + samples.len * (bits / 8))
+	for sample in samples {
+		if bits == 16 {
+			data << le16(sample)
+		} else {
+			data << u8(sample)
+		}
+	}
+	data << build_ifd([
+		entry_short(tag_image_width, samples.len / spp),
+		entry_short(tag_image_length, 1),
+		entry_short(tag_bits_per_sample, bits),
+		entry_short(tag_photometric, photo),
+		entry_short(tag_strip_offsets, 8),
+		entry_short(tag_samples_per_pixel, spp),
+		entry_short(tag_rows_per_strip, 1),
+		entry_short(tag_strip_byte_counts, data.len - 8),
+		entry_short(tag_extra_samples, extra),
+	], 0)
+	return data
+}
+
+fn test_rgb_alpha() ! {
+	samples := [128, 64, 0, 128, 0, 0, 0, 0, 50, 40, 30, 255]
+	assert decode(alpha_tiff(photometric_rgb, 1, 8, samples))!.rgba == [u8(255), 128, 0, 128, 0,
+		0, 0, 0, 50, 40, 30, 255]
+	assert decode(alpha_tiff(photometric_rgb, 2, 8, samples))!.rgba == samples.map(u8(it))
+	wide := alpha_tiff(photometric_rgb, 1, 16, [60000, 30000, 50000, 60000])
+	assert decode_pages(wide)!.frames[0].image.rgba == [u8(255), 128, 213, 234]
+}
+
+fn test_grayscale_alpha() ! {
+	assert decode(alpha_tiff(photometric_black_is_zero, 2, 8, [80, 128]))!.rgba == [
+		u8(80),
+		80,
+		80,
+		128,
+	]
+	assert decode(alpha_tiff(photometric_white_is_zero, 2, 8, [80, 128]))!.rgba == [
+		u8(175),
+		175,
+		175,
+		128,
+	]
+	assert decode(alpha_tiff(photometric_black_is_zero, 1, 8, [64, 128]))!.rgba == [
+		u8(128),
+		128,
+		128,
+		128,
+	]
+}
+
+fn test_unspecified_extra_sample() ! {
+	assert decode(alpha_tiff(photometric_rgb, 0, 8, [10, 20, 30, 0]))!.rgba == [
+		u8(10),
+		20,
+		30,
+		255,
+	]
+}
+
+fn test_horizontal_predictor_lzw_rgb() ! {
+	// Nine-bit LZW codes: clear, two rows of RGB differences, end.
+	// The first row is c8 64 32 9c ce e7 00 00 00, the second starts 0a 14 1e 01 02 03.
+	strip := [u8(128), 50, 12, 131, 36, 227, 57, 206, 0, 0, 0, 1, 65, 64, 240, 4, 4, 3, 0, 0, 0,
+		16, 16]
+	mut data := [u8(0x49), 0x49]
+	data << le16(42)
+	data << le32(32)
+	data << strip
+	data << u8(0) // Align the directory to a word boundary.
+	data << build_ifd([
+		entry_short(tag_image_width, 3),
+		entry_short(tag_image_length, 2),
+		entry_short(tag_bits_per_sample, 8),
+		entry_short(tag_compression, compression_lzw),
+		entry_short(tag_photometric, photometric_rgb),
+		entry_short(tag_strip_offsets, 8),
+		entry_short(tag_samples_per_pixel, 3),
+		entry_short(tag_rows_per_strip, 2),
+		entry_short(tag_strip_byte_counts, strip.len),
+		entry_short(tag_predictor, 2),
+	], 0)
+	img := decode(data)!
+	assert img.rgba == [u8(200), 100, 50, 255, 100, 50, 25, 255, 100, 50, 25, 255, 10, 20, 30,
+		255, 11, 22, 33, 255, 11, 22, 33, 255]
+}
+
+fn test_unsupported_predictor() ! {
+	expect_fail('unknown predictor', grayscale_tiff_with_entry(entry_short(tag_predictor, 3)))!
+}
+
+fn test_horizontal_predictor_separate_tiles() ! {
+	// One big-endian 16-bit tile per channel. Each difference follows its own sample.
+	mut d := TiffDecoder{
+		data: [u8(255), 255, 0, 2, 1, 0, 0, 1, 0, 1, 255, 255]
+	}
+	defer { d.cleanup() }
+	page := [
+		IfdEntry{ tag: tag_tile_width, values: [2] },
+		IfdEntry{ tag: tag_tile_length, values: [1] },
+		IfdEntry{ tag: tag_tile_offsets, values: [0, 4, 8] },
+		IfdEntry{ tag: tag_tile_byte_counts, values: [4, 4, 4] },
+		IfdEntry{ tag: tag_predictor, values: [2] },
+	]
+	d.init_arena(2, 1, 3, 16, 2, 1)!
+	planes := d.decode_tiles(page, 2, 1, 3, 16, planar_separate, compression_none)!
+	assert planes == [65535, 1, 256, 257, 1, 0]
 }

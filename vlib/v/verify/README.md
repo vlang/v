@@ -131,6 +131,34 @@ A local struct literal can preserve an array initializer's length for
 each field path, including nested literals. Immutable locals can keep
 those lengths across calls that receive the struct by value. A write or
 an escaped address can invalidate them. Shared elements remain opaque.
+A direct initializer such as `Page{ids: book.page.ids}` copies the length
+of the source field at that point. The two arrays can share elements.
+A new local or a struct field initialized from a local record keeps its
+known array lengths. Selecting a nested record, as in `page := book.left`,
+keeps only the lengths under that field.
+For a struct parameter, a copy uses the same array lengths as a direct
+read of the source fields at the time of the copy. This also applies to
+copies of nested records such as `saved := src.left`.
+A short-circuit guard and a simple scalar store such as `dst.ids[i] = 9`
+can preserve tracked lengths. The store invalidates previous element
+values, including reads through other structs that share the array.
+The assigned value can also be a length, an indexed scalar or the result
+of a built-in `first()` or `last()` on an array field. For example,
+`page.ids[0] = page.ids.last()` checks both accesses and keeps the length.
+In `dst.ids[i] = f(mut src)`, a direct call that cannot reach the local
+destination's array header can preserve its length for the bounds check
+and later reads. For a scalar field store, the C backend saves `i`
+before evaluating the right side. The verifier can use this saved
+index even when `f` changes an array length used to compute it.
+For a scalar field access such as `page.ids[f(mut other)]`, the verifier
+checks the index against the saved length if the call cannot reach the
+array header. It reads the element from the snapshot after the call
+because the two records can share storage.
+A direct call in the index of a scalar store, as in
+`page.ids[f(mut other)] = 9`, can preserve the length for later reads.
+When the call is in the source index, as in `dst.ids[i] = page.ids[f(mut other)]`,
+the verifier also checks the saved index against the destination length
+after the call.
 A mutable local can keep those lengths across a direct function call
 when its address has stayed local and the call omits the struct or takes
 it by value. Arguments can include variables, scalar literals and array
@@ -150,6 +178,33 @@ can still change shared data. Built-in `first()` and
 `last()` on an array field check that its current length is positive.
 Passing a scalar result by value, as in `println(page.ids.first())`,
 preserves the known length for later reads, including on nested fields.
+The nonempty check also covers temporary records such as `page().ids.last()`.
+A single return of a struct literal can supply the length from a list or a
+field default. The list can spread nested lists, fixed array literals and
+array initializers with literal lengths such as `[]int{len: 6}`.
+If a spread has unknown length, the other elements still give a lower bound.
+For example, a field initialized with `[1, ...ids, 2]` has at least two
+elements. This also applies to local struct literals and field defaults.
+In local struct literals, spreads of local arrays, parameters and dynamic
+array fields preserve their lengths at the time of the copy. For example,
+`[...source.ids]` uses the same length as a guard on `source.ids.len`.
+Struct literals such as `Entry{7}` can appear alongside spreads or in
+`[]Entry{len: n, init: Entry{7}}`. The verifier checks the fields and
+defaults for possible side effects before using the spread lengths.
+Counterexamples report the nonnegative field length used in the proof.
+A checked slice contributes its length, including when the bounds are
+variables. Spreading `[]int{len: n}` adds `n` elements, while spreading
+`[]int{cap: n}` adds none. The verifier checks both sizes and any element
+initializer. It can add the lengths of several spreads when the operands
+are stable and the sum fits in an `int`. Parentheses around a
+spread operand do not count toward the nesting limit. If a nested list
+exceeds the limit, only the lower bound is retained.
+The verifier tracks lengths across fields of the same literal, including
+nested struct literals, when their initializers cannot change each other's
+inputs. It checks slice bounds and allocation sizes independently.
+An immutable record whose address stays local keeps the same array lengths after an
+`if` when both branches preserve them.
+Separate calls have independent snapshots.
 An override on another array element type or on an alias of the array
 leaves these checks in place.
 For dynamic array fields, including nested fields, built-in copies use
@@ -201,6 +256,17 @@ copy the selected elements. A dynamic array slice stored in a local keeps its
 length, but its elements are unknown because the buffer can be shared.
 For fixed and dynamic floating-point array literals, the verifier converts each
 element to the inferred `f32` or `f64` precision before storing it.
+For a local dynamic array of scalars, `a[p.x] = f(mut p)` saves the index before
+the direct call. Compound integer and floating-point updates also use the saved index
+to identify which elements remain unchanged. The verifier still checks shift counts
+and divisors, including floating-point divisors.
+For a local `[]string`, assignment and concatenation use the saved index for bounds
+checks. The verifier tracks the array length but leaves the strings unknown.
+Plain assignment to a local dynamic array of structs also uses the saved index,
+including when the element type is a struct alias.
+The verifier tracks the array length and leaves the stored fields unknown.
+A call that can resize the destination still requires a bounds check after the call.
+For fixed arrays, the call can run before the index is read.
 On modeled arrays, `a.first()` and `a.last()` check that the array is nonempty
 and read tracked scalar elements at index zero and `a.len - 1`, respectively.
 For integer, Boolean and floating-point arrays, the verifier checks `in`, `!in`,

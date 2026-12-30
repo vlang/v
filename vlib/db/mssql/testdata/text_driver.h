@@ -55,3 +55,11 @@ static int test_parameter_type(void) { return test_type; }
 #define SQLBindCol(h,i,t,p,b,n) (test_bound = (p), test_bound_len = (b), test_indicator = (n), SQL_SUCCESS)
 #define SQLFetch(h) test_fetch()
 #define SQLGetData(h,i,t,p,b,n) test_read((p),(b),(n))
+
+// Simulate a searched update or delete with no matching rows.
+#define SQLAllocHandle(t,h,p) SQL_SUCCESS
+#undef SQLExecDirect
+#define SQLExecDirect(h,s,n) SQL_NO_DATA
+#undef SQLPrepare
+#define SQLPrepare(h,s,n) SQL_SUCCESS
+#define SQLExecute(h) SQL_NO_DATA

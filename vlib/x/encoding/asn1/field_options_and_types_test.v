@@ -1494,3 +1494,12 @@ fn test_raw_element_new_rejects_a_constructed_universal_tag_that_is_not_a_sequen
 		return
 	}
 }
+
+fn test_utctime_from_time_rejects_unrepresentable_years() {
+	for year in [1949, 2050] {
+		t := time.new(year: year, month: 6, day: 1)
+		if value := UtcTime.from_time(t) {
+			assert false, 'encoded ${year} as ${value.value}'
+		}
+	}
+}

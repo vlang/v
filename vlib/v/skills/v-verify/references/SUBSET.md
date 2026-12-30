@@ -913,10 +913,12 @@ Below, `box.entries.reverse()` uses the built-in copy and
 A local struct literal can keep a checked slice's length. In `copy_tail`,
 the field and its built-in copy both have length `entries.len - i`.
 
-Nested array fields keep separate lengths. Passing the immutable `book`
-by value to `inspect` preserves both lengths. When `Book` omits a page,
-its `ids` use the default declared in `Page`. Cloning a slice preserves
-the original field's length, so the final `last()` is safe.
+Copying a local struct by value keeps the known lengths of its array fields.
+Here `book.left` gets the length from `page`, and `right := saved.right`
+keeps the length of the other page. Passing the immutable `book` by value
+to `inspect` preserves both lengths. When `Book` omits a page, its `ids`
+use the default declared in `Page`. Cloning a slice preserves the original
+field's length, so the final `last()` is safe.
 
 ```v compile
 module main
@@ -935,8 +937,9 @@ fn inspect(book Book) {
 }
 
 fn main() {
+	page := Page{ ids: [1, 2] }
 	book := Book{
-		left:  Page{ ids: [1, 2] }
+		left:  page
 		right: Page{ ids: [3] }
 	}
 	inspect(book)
@@ -944,6 +947,10 @@ fn main() {
 	assert book.right.ids.len == 1
 	_ = book.left.ids[1]
 	_ = book.right.ids.last()
+
+	saved := book
+	right := saved.right
+	assert right.ids.len == 1
 
 	partial := Book{ left: Page{ ids: []int{} } }
 	assert partial.left.ids.len == 0
@@ -954,6 +961,258 @@ fn main() {
 	assert tail.len == 2
 	assert partial.right.ids.len == 3
 	_ = partial.right.ids.last()
+}
+```
+
+A guard on a struct parameter's array length can protect reads through
+a local copy and a copy stored in another struct.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+struct Book {
+	page Page
+}
+
+fn checked(src Page) {
+	book := Book{ page: src }
+	saved := src
+	if src.ids.len > 0 {
+		_ = book.page.ids.first()
+		_ = saved.ids.last()
+	}
+}
+
+fn main() {
+	checked(Page{})
+	checked(Page{ ids: [3, 5] })
+}
+```
+
+A short-circuit guard can protect a write through a copy. Assigning a
+scalar literal to an element preserves both array lengths.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn update(mut src Page) {
+	mut dst := src
+	if src.ids.len > 0 && src.ids[0] == 1 {
+		dst.ids[0] = 9
+		assert src.ids.len == dst.ids.len
+		_ = src.ids[0]
+	}
+}
+
+fn main() {
+	mut page := Page{ ids: [1, 2] }
+	update(mut page)
+}
+```
+
+Assigning the last element or the length of an array field to one of
+its elements keeps the array length unchanged.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn main() {
+	mut page := Page{ ids: [2, 3] }
+	page.ids[0] = page.ids.last()
+	page.ids[1] = page.ids.len
+	assert page.ids.len == 2
+	_ = page.ids[1]
+}
+```
+
+A call in the index can clear a different local's array. Here the
+256 elements of `page.ids` cover every possible `u8` index for both
+reads and writes. The write keeps the length for the next read.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn take(mut other Page) u8 {
+	other.ids = []int{}
+	return 7
+}
+
+fn main() {
+	mut other := Page{ ids: [1] }
+	mut page := Page{ ids: []int{len: 256} }
+	_ = page.ids[take(mut other)]
+	page.ids[take(mut other)] = 9
+	assert page.ids.len == 256
+	_ = page.ids.last()
+}
+```
+
+A call on the right side can clear a separate local's array while the
+destination keeps its length.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn clear(mut p Page) int {
+	p.ids = []int{}
+	return 7
+}
+
+fn update() {
+	mut src := Page{ ids: [1] }
+	mut dst := Page{ ids: [2] }
+	dst.ids[0] = clear(mut src)
+	assert dst.ids.len == 1
+	_ = dst.ids.last()
+}
+
+fn main() {
+	update()
+}
+```
+
+A local dynamic array also uses the index saved before a direct call.
+Here `advance` changes the cursor, but each write targets index zero
+and leaves the second element unchanged. This also holds for the
+floating-point update to `weights`. Adding to zero keeps the integer
+sum in range for any `int` returned by `advance`.
+
+```v compile
+module main
+
+struct Cursor {
+mut:
+	pos int
+}
+
+fn advance(mut c Cursor) int {
+	c.pos = 100
+	return 1
+}
+
+fn main() {
+	mut c := Cursor{ pos: 0 }
+	mut a := [5, 6, 7]
+	a[c.pos] = advance(mut c)
+	assert a[1] == 6
+
+	c.pos = 0
+	mut b := [0, 6, 7]
+	b[c.pos] += advance(mut c)
+	assert b[1] == 6
+
+	c.pos = 0
+	b[c.pos] ^= advance(mut c)
+	assert b[1] == 6
+
+	c.pos = 0
+	mut weights := [1.0, 2.0]
+	weights[c.pos] *= advance(mut c)
+	assert weights[1] == 2.0
+}
+```
+
+For a local `[]string`, the bounds check also uses the original index.
+Here `reset` sets the divisor to zero after the index has been computed.
+
+```v compile
+module main
+
+struct Cursor {
+mut:
+	pos int
+}
+
+fn reset(mut c Cursor) string {
+	c.pos = 0
+	return 'new'
+}
+
+fn main() {
+	mut c := Cursor{ pos: 2 }
+	mut names := ['a', 'b']
+	names[2 / c.pos] = reset(mut c)
+	assert names.len == 2
+}
+```
+
+A plain assignment to a local dynamic array of structs also uses the original index.
+The element type can be an alias such as `Draft` below. The write uses index one
+even though `advance` moves the cursor past the end.
+
+```v compile
+module main
+
+struct Cursor {
+mut:
+	pos int
+}
+
+struct Item {
+	id int
+}
+
+type Draft = Item
+
+fn advance(mut c Cursor) Draft {
+	c.pos = 100
+	return Draft{9}
+}
+
+fn main() {
+	mut c := Cursor{ pos: 1 }
+	mut items := [Draft{1}, Draft{2}]
+	items[c.pos] = advance(mut c)
+	assert items.len == 2
+}
+```
+
+An array field's destination index is saved before the call. Here the original
+length of `src.ids` selects index one even though the call clears
+`src.ids`.
+
+```v compile
+module main
+
+struct Page {
+mut:
+	ids []int
+}
+
+fn clear(mut src Page) int {
+	src.ids = []int{}
+	return 7
+}
+
+fn main() {
+	mut src := Page{ ids: [1] }
+	mut dst := Page{ ids: [2, 3] }
+	dst.ids[dst.ids.len - src.ids.len] = clear(mut src)
+	assert dst.ids.len == 2
 }
 ```
 
@@ -1051,6 +1310,218 @@ fn main() {
 	println(page.ids.last())
 	_ = page.ids[1]
 	page.ids = []int{}
+}
+```
+
+The verifier checks that a temporary array field is nonempty before
+`first()` or `last()`. Here the two ordinary elements guarantee a length
+of at least two, even when the spread is empty.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn page(ids []int) Page {
+	return Page{ ids: [7, ...ids, 8] }
+}
+
+fn checked(ids []int) {
+	_ = page(ids).ids.first()
+	_ = page(ids).ids.last()
+	p := Page{ ids: [7, ...ids, 8] }
+	assert p.ids.len >= 2
+}
+
+fn main() {
+	checked([]int{})
+	checked([9])
+}
+```
+
+A spread in a local struct literal copies the source array's length.
+A guard on the source can prove a read from the copy is safe. When the
+length fits in an `int`, the verifier also counts surrounding elements.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(ids []int) {
+	p := Page{ ids: [...ids] }
+	assert p.ids.len == ids.len
+	if ids.len > 0 {
+		_ = p.ids.first()
+	}
+	if ids.len < 100 {
+		q := Page{ ids: [7, ...ids, 8] }
+		assert q.ids.len == ids.len + 2
+	}
+}
+
+fn main() {
+	checked([]int{})
+	checked([9])
+}
+```
+
+A local struct can take an array field directly or spread its elements
+into a new array. Both fields start with the source length, so the same
+guard protects both reads.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(source Page) {
+	shared_ids := Page{ ids: source.ids }
+	copy := Page{ ids: [...source.ids] }
+	assert shared_ids.ids.len == source.ids.len
+	assert copy.ids.len == source.ids.len
+	if source.ids.len > 0 {
+		_ = shared_ids.ids.first()
+		_ = copy.ids.first()
+	}
+}
+
+fn main() {
+	checked(Page{})
+	checked(Page{ ids: [3, 5] })
+}
+```
+
+Spreading a checked slice into a field copies just the selected range.
+A guard on the start index can prove that the copy is nonempty.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(ids []int, start int) {
+	if start >= 0 && start < ids.len {
+		p := Page{ ids: [...ids[start..]] }
+		assert p.ids.len == ids.len - start
+		_ = p.ids.first()
+	}
+}
+
+fn main() {
+	checked([3, 5, 8], 1)
+}
+```
+
+Parentheses around a spread operand preserve the length of an array or
+a checked slice.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(src Page) {
+	p := Page{ ids: [...(src.ids)] }
+	assert p.ids.len == src.ids.len
+	if src.ids.len > 0 {
+		q := Page{ ids: [...(p.ids[1..])] }
+		assert q.ids.len == src.ids.len - 1
+	}
+}
+
+fn main() {
+	checked(Page{})
+	checked(Page{ ids: [4, 5] })
+}
+```
+
+Spreading an array initialized with `len: n` adds `n` elements to the
+field. Here a positive `n` guarantees a first element even if `xs` is empty.
+
+```v compile
+module main
+
+struct Page {
+	ids []int
+}
+
+fn checked(xs []int, n int) {
+	if xs.len < 100 && n > 0 && n < 100 {
+		p := Page{ ids: [...xs, ...[]int{len: n}] }
+		assert p.ids.len == xs.len + n
+		_ = p.ids.first()
+	}
+}
+
+fn main() {
+	checked([3, 5], 2)
+}
+```
+
+A spread and a sized array can initialize separate fields of the same
+local struct. Here neither initializer changes the other's inputs, so
+the verifier can prove both lengths.
+
+```v compile
+module main
+
+struct Page {
+	ids   []int
+	spare []int
+}
+
+fn checked(xs []int, n int) {
+	if n >= 0 && n < 100 {
+		p := Page{
+			ids:   [...xs]
+			spare: []int{len: n}
+		}
+		assert p.ids.len == xs.len
+		assert p.spare.len == n
+	}
+}
+
+fn main() {
+	checked([3, 5], 1)
+}
+```
+
+A plain struct literal alongside a spread adds one element. Here the
+guard ensures that the sum fits in an `int`.
+
+```v compile
+module main
+
+struct Entry {
+	id int
+}
+
+struct Page {
+	items []Entry
+}
+
+fn checked(xs []Entry) {
+	if xs.len < 100 {
+		p := Page{
+			items: [...xs, Entry{7}]
+		}
+		assert p.items.len == xs.len + 1
+	}
+}
+
+fn main() {
+	checked([Entry{1}, Entry{2}])
 }
 ```
 
@@ -1336,6 +1807,14 @@ may constrain inputs, and each assertion is proved before its condition is
 assumed by later checks.
 
 ## Integer literal restrictions
+
+For `>>>`, the compiler shifts an untyped left operand at the width of `int`.
+Use an explicit cast such as `i64(-1)` to fix the width for verification.
+
+```v
+assert (-1 >>> 1) == (int(-1) >>> 1)
+assert i64(-1) >>> 60 == 15
+```
 
 Some C-backend constant expressions use narrower or unsigned intermediate
 types. The verifier rejects ambiguous cases rather than proving a different

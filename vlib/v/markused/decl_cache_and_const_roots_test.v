@@ -264,6 +264,55 @@ fn cleanup_helper() {}
 	assert !used['cleanup_helper']
 }
 
+fn test_dump_reaches_the_custom_str_method_of_its_value() {
+	declarations := 'module main
+struct Version {
+	n int
+}
+struct Release {
+	version Version
+}
+fn show[T](value T) string {
+	return "show \${value}"
+}
+fn (v Version) str() string {
+	return show(v.n)
+}
+fn pair() (Version, int) {
+	return Version{1}, 2
+}
+fn find() ?Version {
+	return Version{1}
+}
+'
+	for i, statements in [
+		'dump(Version{1})',
+		'dump([Version{1}])',
+		'dump({"a": Version{1}})',
+		'dump(Release{Version{1}})',
+		'version := &Version{1}\n\tlink := &version\n\tdump(link)',
+		'found := find()\n\tlink := &found\n\tdump(link)',
+		'dump(pair())',
+		'dump([pair()])',
+	] {
+		source := declarations + 'fn main() {\n\t${statements}\n}\n'
+		a, tc := checked_entry_source('dump_str_${i}', source)
+		used, uses_generics := mark_used_with_generic_usage(a, tc)
+		assert used['Version.str'], statements
+		assert uses_generics, statements
+	}
+	script_source := declarations + 'version := Version{1}\ndump(version)\n'
+	script, script_tc := checked_entry_source('dump_str_script', script_source)
+	script_used, script_uses_generics := mark_used_with_generic_usage(script, script_tc)
+	assert script_used['Version.str']
+	assert script_uses_generics
+	silent_source := declarations + 'fn main() {\n\tdump(Version{1})\n}\n'
+	silent, mut silent_tc := checked_entry_source('dump_str_silent', silent_source)
+	silent_tc.suppress_dump_output = true
+	silent_used := mark_used(silent, silent_tc)
+	assert !silent_used['Version.str']
+}
+
 fn test_exported_functions_are_roots_only_when_listed_for_export() {
 	mut a, tc := checked_entry_files('export_roots', {
 		'main.v': 'module main

@@ -52,7 +52,7 @@ pub fn (g &Gen) c_extern_call_names() []string {
 	return names
 }
 
-fn (g &Gen) c_extern_signatures() map[string]CExternSignature {
+fn (g &Gen) c_extern_signatures(kinds map[string]CFunctionKind, bindings_only bool) map[string]CExternSignature {
 	mut result := map[string]CExternSignature{}
 	for instr in g.m.instrs {
 		if instr.op != .call || instr.operands.len == 0 {
@@ -67,7 +67,11 @@ fn (g &Gen) c_extern_signatures() map[string]CExternSignature {
 			continue
 		}
 		name := function.name.trim_string_left('C.')
-		if name in result {
+		if name !in kinds || name in result {
+			continue
+		}
+		if bindings_only {
+			result[name] = CExternSignature{ is_variadic: function.is_variadic }
 			continue
 		}
 		mut params := []ssa.TypeID{}
@@ -83,6 +87,19 @@ fn (g &Gen) c_extern_signatures() map[string]CExternSignature {
 	return result
 }
 
+// bind_live_wrappers binds direct calls to the wrappers already linked
+// into the host. A patch needs neither the C source nor its type declarations.
+pub fn (mut g Gen) bind_live_wrappers(kinds map[string]CFunctionKind) {
+	if kinds.len == 0 {
+		return
+	}
+	for name, signature in g.c_extern_signatures(kinds, true) {
+		if !signature.is_variadic {
+			g.m.c_extern_symbols[name] = '__v_cfn_${name}'
+		}
+	}
+}
+
 // c_function_wrappers returns the C source of the wrappers for `kinds` and
 // binds the generator's calls to them. Functions whose calls cannot be
 // spelled in C (variadic ones, or ones V code never calls directly) are left
@@ -91,7 +108,7 @@ pub fn (mut g Gen) c_function_wrappers(kinds map[string]CFunctionKind) string {
 	if kinds.len == 0 {
 		return ''
 	}
-	signatures := g.c_extern_signatures()
+	signatures := g.c_extern_signatures(kinds, false)
 	mut types := CShimTypes{}
 	mut bodies := []string{}
 	mut names := kinds.keys()

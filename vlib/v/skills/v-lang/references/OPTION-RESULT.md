@@ -19,6 +19,35 @@
 Prefer `!T` as the default. An option forces every caller to invent a meaning for
 `none`; a result at least makes them read the message.
 
+## Returning a reference and a status
+
+Use an optional reference for the value that may be missing. The status remains available
+in both cases.
+
+```v
+struct Entry {
+	id int
+}
+
+fn first(entries []Entry) (?&Entry, int) {
+	if entries.len == 0 {
+		return none, 404
+	}
+	return &entries[0], 200
+}
+
+fn main() {
+	entries := [Entry{7}]
+	found, status := first(entries)
+	assert status == 200
+	entry := found or { panic('missing entry') }
+	assert entry.id == 7
+	missing, code := first([])
+	assert missing == none
+	assert code == 404
+}
+```
+
 ## Converting strings and numbers
 
 Convert the value before wrapping it in an option.
@@ -53,6 +82,17 @@ number := ?int(42)
 if value := number {
 	assert value == 42
 }
+```
+
+The branches determine the type of a guard expression. Here `limit` is a `time.Time`,
+and subtracting another `time.Time` gives a `time.Duration`.
+
+```v
+import time
+
+deadline := ?time.Time(time.unix(15))
+delay := if limit := deadline { limit - time.unix(10) } else { time.second }
+assert delay == 5 * time.second
 ```
 
 ## Taking the address of an option field
@@ -290,6 +330,18 @@ fn main() {
 	assert !exceeds(2, 3)
 	assert with_default(none) == 0
 	assert with_default(5) == 5
+}
+```
+
+An optional pointer prints the reference marker inside the option.
+
+```v
+fn main() {
+	x := 1
+	pointer := ?&int(&x)
+	missing := ?&int(none)
+	assert '${pointer}' == 'Option(&1)'
+	assert '${missing}' == 'Option(none)'
 }
 ```
 

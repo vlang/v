@@ -1153,8 +1153,8 @@ fn resolve_static_file(static_handler StaticHandler, accept_header string, path 
 		}
 	}
 
-	base_path := os.base(asked_path)
-	if !base_path.contains('.') && !asked_path.ends_with('/') {
+	// A directory name can contain dots, as in /docs/v1.2.
+	if !asked_path.ends_with('/') && !static_handler.has_static_file(asked_path) {
 		asked_path += '/'
 	}
 

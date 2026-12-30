@@ -1434,6 +1434,14 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		}
 		evaluated
 	}
+	// A field on a call result or struct literal has no local snapshot.
+	// Resolve the method from the evaluated field before checking its length.
+	if !peeked && receiver.kind == .selector && value.typ == .opaque && !named
+		&& node.children_count == 1 && g.builtin_field_endpoint(method, value.type_name) {
+		field_endpoint = true
+		length := g.temporary_array_field_length(receiver_id, state) or { '' }
+		value = g.array_field_snapshot(receiver, value.type_name, length) or { value }
+	}
 	if receiver.kind == .cast_expr && value.alias_name == '' && value.enum_name == ''
 		&& (value.typ.is_scalar() || value.typ.is_float()) {
 		// `time.Duration(n).seconds()` calls the method of the alias.
@@ -2022,10 +2030,7 @@ fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state 
 
 fn (g &Generator) array_method_target(element string, method string) ?string {
 	if method !in ['first', 'last'] || element !in builtin_type_names {
-		layout := g.receiver_owner(element, '')
-		if element.starts_with('&') || layout !in g.structs || layout in g.interfaces {
-			return none
-		}
+		if !g.is_struct_array_element(element) { return none }
 	}
 	mut target := ''
 	for name, signature in g.signatures {

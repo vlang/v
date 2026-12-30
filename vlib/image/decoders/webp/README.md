@@ -1,6 +1,8 @@
 ## Description
 
 `image.decoders.webp` decodes WebP images.
+The decoder ignores reserved bits and bytes in VP8X and ALPH headers.
+A lossy VP8 image without an ALPH chunk is opaque even if VP8X sets the alpha flag.
 
 - `decode(data)` returns the image as a `common.Image`.
 - `decode_with(data, options)` scales and crops: `Options{scale_w, scale_h,

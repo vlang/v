@@ -1,5 +1,18 @@
 # Type checking
 
+Integer literals in plain assignments and individual `match` cases must fit the unsigned
+target type (`u8`, `u16`, `u32` or `u64`). For example, assigning `256` to a `u8` or
+matching a `u8` against `300` produces an overflow error.
+
+Label names must be unique within a function or script, including labels on loops.
+A nested function can use the same label as its enclosing function.
+
+A field default such as `callback FnPtr = FnPtr.nop` requires a declared static method
+when `FnPtr` is a function type alias. The checker reports an unknown method at the selector.
+
+The `@[deprecated]` attribute accepts an optional string literal message.
+For example, `@[deprecated: 'use new_fn()']` is valid and `@[deprecated: 5]` is rejected.
+
 A local declaration cannot reuse an imported module name or its alias. This also applies
 to each name in a multi-return declaration such as `dir, file := split(path)`. Choose
 a different local name or use `_` to discard a value. The checker also reports conflicts
@@ -179,6 +192,9 @@ inside parentheses or a collapsed struct literal. Bare `nil` still requires an u
 
 Calls inferred inside a comptime sum-type branch use that branch's concrete variant type.
 Explicit generic arguments retain the types written at the call site.
+
+Checking and building a concrete generic instance report non-integer shift operands.
+For example, `fn twice[T](x T) T { return x << 1 }` accepts `twice(2)` and rejects `twice(2.5)`.
 
 Concrete generic instances report incompatible returned names and fields during checking and
 building, including generic closures and methods. For example, `fn flag[T](value T) bool`
@@ -427,3 +443,9 @@ clang 24 and tcc 0.9.28rc (x86-64) did, at `-O2` unless named:
 * GCC spreads `=abcd` outputs over the four registers and refuses a fifth. clang puts all of them in
   the first one listed, so it accepts any number, and two of them already overwrite each other. It
   does the same with literal inputs of `abcd`.
+
+### Map key validation
+
+The checker rejects structs, dynamic arrays and maps as keys, including through aliases and
+generic substitutions. Fixed arrays can serve as keys when their elements support map key
+comparison. These restrictions do not apply to map values.

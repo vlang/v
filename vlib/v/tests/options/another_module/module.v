@@ -15,3 +15,11 @@ pub enum Mode as u8 {
 	normal
 	compact
 }
+
+// find_first returns a reference to the first item and its lookup status.
+pub fn find_first(items []SomeStruct) (?&SomeStruct, int) {
+	if items.len == 0 {
+		return none, 404
+	}
+	return &items[0], 200
+}

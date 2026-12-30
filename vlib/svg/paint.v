@@ -101,6 +101,7 @@ fn attr_units(e &Element, name string) Units {
 
 // gradient_from_element builds a Gradient from a <linearGradient> or
 // <radialGradient> element, including inherited stops via xlink:href.
+// Stop offsets accept numbers or percentages and are clamped to 0..1.
 pub fn gradient_from_element(e &Element) !Gradient {
 	kind := if e.tag == 'radialGradient' { GradientKind.radial } else { GradientKind.linear }
 	mut g := Gradient{
@@ -135,7 +136,12 @@ pub fn gradient_from_element(e &Element) !Gradient {
 		if child.tag != 'stop' {
 			continue
 		}
-		offset := attr_f(&child, 'offset', 0)
+		raw := child.get_attr('offset').trim_space()
+		offset := if raw.ends_with('%') {
+			(parse_number(raw[..raw.len - 1]) or { 0.0 }) / 100
+		} else {
+			parse_number(raw) or { 0.0 }
+		}
 		st := cascade_style(&child, [])
 		mut col := st.color('stop-color', rgb(0, 0, 0))
 		mut op := st.number('stop-opacity', 1)

@@ -442,6 +442,19 @@ fn test_indented_list_item_is_not_nested() {
 	assert to_html('  - outer\n    - inner') == '<ul>\n<li>outer\n<ul>\n<li>inner</li>\n</ul>\n</li>\n</ul>\n'
 }
 
+fn test_line_that_starts_with_inline_code_in_three_backticks_continues_a_block() {
+	// The info string of a backtick fence cannot contain a backtick.
+	line := '```x``` y'
+	assert to_html('a\n${line}\nb') == '<p>a\n<code>x</code> y\nb</p>\n'
+	assert to_html('1. a\n${line}\nb\n2. c') == '<ol>\n<li>a\n<code>x</code> y\nb</li>\n<li>c</li>\n</ol>\n'
+	assert to_html('> a\n${line}\nb') == '<blockquote>\n<p>a\n<code>x</code> y\nb</p>\n</blockquote>\n'
+	assert to_html('- ${line}\n\n  b') == '<ul>\n<li>\n<p><code>x</code> y</p>\n<p>b</p>\n</li>\n</ul>\n'
+	table := to_html('| a | b |\n|---|---|\n${line} | 2', tables: true)
+	assert table.contains('<tr>\n<td><code>x</code> y</td>\n<td>2</td>\n</tr>'), table
+	// That of a tilde fence can.
+	assert to_html('a\n~~~ x`y`\nb\n~~~') == '<p>a</p>\n<pre><code class="language-x`y`">b\n</code></pre>\n'
+}
+
 fn test_expand_tabs_preserves_interior_tabs() {
 	// leading tabs expand to the next tab stop; tabs elsewhere are literal
 	// content (notably inside code blocks) and must survive byte for byte.
@@ -457,11 +470,14 @@ fn test_expand_tabs_preserves_interior_tabs() {
 }
 
 fn test_fenced_code_preserves_literal_tabs() {
-	// a tab inside a code line is literal content and must survive byte
-	// for byte; only leading tabs expand (see test_expand_tabs_...).
 	html := to_html('```\na\tb\n```\n')
 	assert html.contains('a\tb')
 	assert to_html('    a\tb\n').contains('a\tb')
+	assert to_html('```make\nall:\n\techo hi\n```').contains('all:\n\techo hi\n')
+	// Remove two columns, preserving each tab beyond the opening fence's indent.
+	assert to_html('  ~~~\n  \tx\n\t\ty\n  ~~~') == '<pre><code>\tx\n  \ty\n</code></pre>\n'
+	// A tab puts this apparent closing fence at column four.
+	assert to_html('~~~\n\t~~~\n~~~') == '<pre><code>\t~~~\n</code></pre>\n'
 }
 
 fn test_linkify_leaves_out_a_closing_parenthesis_that_is_not_part_of_the_url() {

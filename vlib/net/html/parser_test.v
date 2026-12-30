@@ -97,6 +97,11 @@ fn test_parse_html_reuse_preserves_custom_code_tags() {
 	assert second_root.children.len == 0
 	assert second_root.content == 'second <i>raw'
 	assert second_root.str() == second_input
+	for input in ['<sample-code>&amp;</sample-code>', '<sample-code>&amp;'] {
+		parser.parse_html(input)
+		assert parser.get_dom().get_root().text() == '&amp;'
+	}
+	assert parse('<textarea>&amp;</textarea>').get_root().text() == '&'
 }
 
 fn test_split_parse() {
@@ -730,4 +735,61 @@ fn test_cdata_serialization_preserves_markup_as_text() {
 		assert again.get_tags(name: 'g').len == 0
 		assert again.get_root().text() == root.text()
 	}
+}
+
+fn test_void_elements_do_not_consume_following_text() {
+	mut parser := Parser{}
+	parser.parse_html('<body><p>a<br>b</p><img src="x"> hi <b>y</b></body>')
+	dom := parser.get_dom()
+	p := dom.get_tags(name: 'p')[0]
+	assert p.text() == 'a\nb'
+	assert dom.get_root().str() == '<body><p>a<br>b</p><img src="x"> hi <b>y</b></body>'
+	images := dom.get_tags(name: 'img')
+	assert images.len == 1
+	assert images[0].children.len == 0
+}
+
+fn test_void_element_followed_by_text_at_eof() {
+	for name in ['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param',
+		'source', 'track', 'wbr'] {
+		mut parser := Parser{}
+		parser.split_parse('<body><${name}>')
+		parser.split_parse('tail')
+		root := parser.get_dom().get_root()
+		assert root.str() == '<body><${name}>tail</body>'
+		assert root.children.len == 2
+		assert root.children[0].content == ''
+		assert root.children[1].text() == 'tail'
+	}
+}
+
+fn test_text_decodes_character_references() {
+	doc := parse('<body><p>1 &lt; 2 &amp; 3 &#65; &copy;</p></body>')
+	p := doc.get_tags(name: 'p')[0]
+	assert p.text() == '1 < 2 & 3 A ©'
+	// Serialization keeps the original source markup.
+	assert p.str() == '<p>1 &lt; 2 &amp; 3 &#65; &copy;</p>'
+	// Raw text elements do not interpret character references.
+	assert parse('<script>1 &lt; 2</script>').get_tags(name: 'script')[0].text() == '1 &lt; 2'
+}
+
+fn test_attribute_values_decode_character_references() {
+	doc := parse('<body><a href="/?a=1&amp;b=2" title="&lt;b&gt;&#39;" data-x=1&amp;2>x</a></body>')
+	a := doc.get_tags(name: 'a')[0]
+	assert a.attributes['href'] == '/?a=1&b=2'
+	assert a.attributes['title'] == "<b>'"
+	assert a.attributes['data-x'] == '1&2'
+	// Serialization escapes the decoded values again.
+	assert a.str().contains('href="/?a=1&amp;b=2"')
+}
+
+fn test_reference_decoding_preserves_cdata_and_decodes_once() {
+	assert parse('<body><![CDATA[&amp;]]>&amp;</body>').get_root().text() == '&amp;&'
+	assert parse('<p>&amp;lt;</p>').get_root().text() == '&lt;'
+	assert parse('<style>&lt;</style>').get_root().text() == '&lt;'
+	a := parse('<a class="a&#32;b" CLASS="c" title="&quot;&amp;">x</a>').get_root()
+	assert a.attributes['class'] == 'a b'
+	assert a.attributes['title'] == '"&'
+	assert parse(a.str()).get_root().attributes == a.attributes
+	assert tag_open_size(a) == a.str().len - '</a>x'.len
 }

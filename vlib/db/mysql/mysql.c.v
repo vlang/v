@@ -422,22 +422,38 @@ pub fn (db &DB) commit() ! {
 
 @[params]
 pub struct MySQLTransactionParam {
-	transaction_level MySQLTransactionLevel = .repeatable_read
+pub:
+	transaction_level ?MySQLTransactionLevel
 }
 
-// begin begins a new transaction.
+// begin starts a transaction using the session isolation level unless explicitly overridden.
 pub fn (db &DB) begin(param MySQLTransactionParam) ! {
-	db.check_connection_is_established()!
-	db.set_transaction_level(param.transaction_level)!
-	result := db.exec_none('START TRANSACTION')
-	if result != 0 {
-		db.throw_mysql_error()!
+	mut guard := db.acquire_connection_guard()!
+	defer {
+		guard.release()
+	}
+	// START TRANSACTION implicitly commits any active transaction.
+	if C.v_mysql_in_transaction(guard.conn) != 0 {
+		return error('db.mysql: a transaction is already active')
+	}
+	if level := param.transaction_level {
+		set_transaction_level_for_conn(guard.conn, level)!
+	}
+	if C.mysql_query(guard.conn, c'START TRANSACTION') != 0 {
+		throw_mysql_error_for_conn(guard.conn)!
 	}
 }
 
-// set_transaction_level set level for the transaction
+// set_transaction_level sets the isolation level for the next transaction.
 pub fn (db &DB) set_transaction_level(level MySQLTransactionLevel) ! {
-	db.check_connection_is_established()!
+	mut guard := db.acquire_connection_guard()!
+	defer {
+		guard.release()
+	}
+	set_transaction_level_for_conn(guard.conn, level)!
+}
+
+fn set_transaction_level_for_conn(conn &C.MYSQL, level MySQLTransactionLevel) ! {
 	mut sql_stmt := 'SET TRANSACTION ISOLATION LEVEL '
 	match level {
 		.read_uncommitted { sql_stmt += 'READ UNCOMMITTED' }
@@ -446,9 +462,8 @@ pub fn (db &DB) set_transaction_level(level MySQLTransactionLevel) ! {
 		.serializable { sql_stmt += 'SERIALIZABLE' }
 	}
 
-	result := db.exec_none(sql_stmt)
-	if result != 0 {
-		db.throw_mysql_error()!
+	if C.mysql_query(conn, charptr(sql_stmt.str)) != 0 {
+		throw_mysql_error_for_conn(conn)!
 	}
 }
 

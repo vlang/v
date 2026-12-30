@@ -729,3 +729,38 @@ fn test_openapi_rejects_multiple_shared_metadata_methods() {
 		assert false, 'multiple shared metadata methods must be rejected'
 	}
 }
+
+struct HostApiApp {}
+
+@['/info'; host: 'a.test']
+fn (app &HostApiApp) info_a(mut ctx DescribedApiContext) Result {
+	return ctx.text('a')
+}
+
+@['/info'; host: 'b.test']
+fn (app &HostApiApp) info_b(mut ctx DescribedApiContext) Result {
+	return ctx.text('b')
+}
+
+struct DuplicateHostApiApp {}
+
+@['/info'; host: 'b.test']
+fn (app &DuplicateHostApiApp) repeated(mut ctx DescribedApiContext) Result {
+	return ctx.text('duplicate')
+}
+
+fn test_openapi_distinguishes_hosts_on_the_same_path() ! {
+	app := &HostApiApp{}
+	mut doc := new_openapi(title: 'Hosts')!
+	doc.add_app[HostApiApp, DescribedApiContext](app)!
+	raw := json2.decode[json2.Any](doc.json(false)!)!
+	op := raw.as_map()['paths']!.as_map()['/info']!.as_map()['get']!.as_map()
+	assert op['x-veb-host']!.str() == 'a.test'
+	assert op['summary']!.str() == 'info_a'
+	assert op['x-veb-additional-hosts']!.as_array().map(it.str()) == ['b.test']
+	doc.add_app[DuplicateHostApiApp, DescribedApiContext](&DuplicateHostApiApp{}) or {
+		assert err.msg() == 'duplicate OpenAPI operation: GET /info'
+		return
+	}
+	assert false, 'same-host duplicates must fail'
+}

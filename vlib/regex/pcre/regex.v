@@ -911,6 +911,9 @@ fn parse_nodes(pattern string, pos_start int, in_group bool, group_counter_start
 							class.char_set << `-`
 							continue
 						}
+						if ec < c {
+							return error('Invalid character class range')
+						}
 						for r := c; r <= ec; r++ {
 							class.char_set << r
 						}

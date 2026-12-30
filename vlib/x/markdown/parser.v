@@ -310,25 +310,20 @@ fn (mut p BlockParser) try_fenced_code(line string, indent int) ?&Node {
 	p.pos++
 	mut code_lines := []string{}
 	for p.pos < p.lines.len {
-		raw := expand_tabs(p.lines[p.pos])
-		stripped := trim_indent(raw, indent)
+		raw := p.lines[p.pos]
+		stripped := trim_fence_indent(raw, indent)
 		// Check for closing fence (up to 3 spaces of indentation allowed).
 		close_offset := leading_spaces(stripped)
-		if close_offset > 3 {
-			code_lines << trim_indent(stripped, fence_offset)
-			p.pos++
-			continue
-		}
-		close_line := trim_indent(stripped, close_offset)
-		close_char, close_len := detect_fence(close_line)
-		if close_char == fence_char && close_len >= fence_len {
-			rest := close_line[close_len..].trim_space()
-			if rest.len == 0 {
+		if close_offset <= 3 {
+			close_line := stripped[close_offset..]
+			close_char, close_len := detect_fence(close_line)
+			if close_char == fence_char && close_len >= fence_len
+				&& close_line[close_len..].trim_space() == '' {
 				p.pos++
 				break
 			}
 		}
-		code_lines << trim_indent(stripped, fence_offset)
+		code_lines << trim_fence_indent(raw, indent + fence_offset)
 		p.pos++
 	}
 	mut node := new_node(.fenced_code)
@@ -339,6 +334,24 @@ fn (mut p BlockParser) try_fenced_code(line string, indent int) ?&Node {
 	}
 	node.literal = literal
 	return node
+}
+
+// Remove only the opening indent. A tab crossing its boundary leaves spaces,
+// but subsequent tabs are literal code (for example, a Makefile recipe).
+fn trim_fence_indent(line string, columns int) string {
+	if columns == 0 {
+		return line
+	}
+	mut i := 0
+	mut col := 0
+	for col < columns && i < line.len && (line[i] == ` ` || line[i] == `\t`) {
+		col += if line[i] == `\t` { 4 - col % 4 } else { 1 }
+		i++
+	}
+	if col > columns {
+		return ' '.repeat(col - columns) + line[i..]
+	}
+	return line[i..]
 }
 
 // detect_fence returns (fence_char, fence_length) if line starts with a valid
@@ -359,6 +372,14 @@ fn detect_fence(line string) (u8, int) {
 		return c, n
 	}
 	return 0, 0
+}
+
+// opens_code_fence reports whether line, without its indentation, opens a fenced
+// code block. A line such as `` ```a``` b `` is inline code: the info string of a
+// backtick fence cannot contain a backtick.
+fn opens_code_fence(line string) bool {
+	fence_char, fence_len := detect_fence(line)
+	return fence_len >= 3 && !(fence_char == `\`` && line[fence_len..].contains('`'))
 }
 
 // parse_indented_code collects lines that are indented by at least (indent+4)
@@ -855,7 +876,7 @@ fn is_para_text_line(s string) bool {
 	if ls <= 3 && s[ls..].starts_with('>') {
 		return true
 	}
-	if t.starts_with('```') || t.starts_with('~~~') {
+	if opens_code_fence(t) {
 		return false
 	}
 	if t[0] == `#` && atx_heading_level(t) > 0 {
@@ -1371,8 +1392,10 @@ fn (mut p BlockParser) parse_list_item(base_indent int) (&Node, bool) {
 						n++
 					}
 					if fence_ch == 0 {
-						fence_ch = c
-						fence_len = n
+						if opens_code_fence(rest) {
+							fence_ch = c
+							fence_len = n
+						}
 					} else if c == fence_ch && n >= fence_len
 						&& rest[n..].trim_space().len == 0 {
 						fence_ch = 0
@@ -1722,7 +1745,7 @@ fn interrupts_paragraph(stripped string) bool {
 		// Only a valid ATX heading start interrupts.
 		return atx_heading_level(t) > 0
 	}
-	if t.starts_with('```') || t.starts_with('~~~') {
+	if opens_code_fence(t) {
 		return true
 	}
 	if t[0] == `>` {

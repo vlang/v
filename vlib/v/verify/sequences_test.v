@@ -3268,6 +3268,1603 @@ fn custom() {
 	}
 }
 
+fn test_array_field_endpoints_on_temporary_records() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+	ids []int
+}
+struct Book {
+	page Page
+}
+fn page(n int) Page { return Page{ids: [n, 2]} }
+fn book() Book { return Book{page: Page{ids: [7]}} }
+fn checked() {
+	_ = page(3).ids.first()
+	_ = page(4).ids.last()
+	_ = book().page.ids.first()
+	_ = Page{ids: [1]}.ids.last()
+}
+fn empty() Page { return Page{} }
+fn blank() Book { return Book{page: Page{ids: []int{}}} }
+fn missing() { _ = empty().ids.first() }
+fn nested() { _ = blank().page.ids.last() }
+fn literal() { _ = Page{}.ids.last() }
+fn wrap(ids []int) Page { return Page{ids: ids} }
+fn unknown(ids []int) { _ = wrap(ids).ids.first() }
+fn divisor(i int) { _ = page(1 / i).ids.last() }'
+	for bits in [32, 64] {
+		program := generate_partial('temporary_records.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 9
+		// Looking up the returned literal must not evaluate its argument again.
+		assert program.obligations.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['divisor division divisor is nonzero', 'literal array is not empty',
+			'missing array is not empty', 'nested array is not empty', 'unknown array is not empty'], failures.str()
+	}
+}
+
+fn test_array_field_endpoints_on_temporary_spreads() ! {
+	config := sequence_solver() or { return }
+	source := 'const values = [1, 2]!
+const width = 4
+struct Page {
+	ids []int
+}
+fn page(n int) Page { return Page{ids: [...[n, ...[2, 3]], ...[4, 5]!]} }
+fn checked() {
+	_ = page(1).ids.first()
+	_ = Page{ids: [...[2, 3]!]}.ids.last()
+	_ = Page{ids: [...[]int{cap: 2}, ...[]int{len: 2 * (1 + 1)}]}.ids.first()
+	_ = Page{ids: [...[]int{}, 7]}.ids.last()
+}
+fn empty() { _ = Page{ids: [...[]int{cap: 2}, ...[]int{}]}.ids.first() }
+fn zero() { _ = Page{ids: [...[]int{len: 2 - 2}]}.ids.last() }
+fn wrap(values []int) Page { return Page{ids: [...values]} }
+fn unknown(values []int) { _ = wrap(values).ids.last() }
+fn shadow(width int) {
+	if width == 0 { _ = Page{ids: [...[]int{len: width * 2}]}.ids.first() }
+}
+fn divisor(i int) { _ = Page{ids: [...[1 / i]]}.ids.last() }'
+	for bits in [32, 64] {
+		program := generate_partial('temporary_spreads.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 9
+		assert program.obligations.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		mut expected := ['divisor division divisor is nonzero', 'empty array is not empty',
+			'shadow array is not empty', 'unknown array is not empty', 'zero array is not empty']
+		if bits == 32 {
+			// Literal-only arithmetic still opens a goal on 32-bit targets.
+			// Its unknown result also affects multiplication and allocation.
+			expected << ['checked the literal result fits its type',
+				'checked multiplication does not overflow',
+				'checked array length or capacity is not negative and below 2^31',
+				'zero the literal result fits its type',
+				'zero array length or capacity is not negative and below 2^31']
+		}
+		failures.sort()
+		expected.sort()
+		assert failures == expected, failures.str()
+	}
+}
+
+fn test_array_field_spreads_preserve_minimum_length() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+fn page(ids []int) Page { return Page{ids: [...ids, 7]} }
+fn load_ids() []int { return []int{} }
+struct Book {
+	ids []int = [1, ...load_ids()]
+}
+fn checked(ids []int) {
+	_ = page(ids).ids.first()
+	_ = Page{ids: [...[1, ...ids]]}.ids.last()
+	p := Page{ids: [...ids, ...[2, 3]!, ...[]int{len: 1}]}
+	assert p.ids.len >= 3
+	_ = p.ids[2]
+	_ = Book{}.ids.last()
+}
+fn exact(ids []int) {
+	p := Page{ids: [1, ...ids]}
+	assert p.ids.len == 1
+}
+fn short(ids []int) {
+	p := Page{ids: [1, ...ids]}
+	_ = p.ids[1]
+}
+fn empty(ids []int) { _ = Page{ids: [...ids, ...[]int{cap: 4}]}.ids.first() }
+fn replaced(ids []int) {
+	mut p := Page{ids: [1, ...ids]}
+	_ = p.ids.first()
+	p.ids = []int{}
+	_ = p.ids.last()
+}
+fn divisor(ids []int, i int) { _ = Page{ids: [...ids, 1 / i]}.ids.last() }'
+	for bits in [32, 64] {
+		program := generate_partial('minimum_length.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 7
+		assert program.obligations.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				if goal.function_name == 'short' {
+					assert result.counterexample.any(it.name == '[1, ...ids].len' && it.value == '1')
+				}
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['divisor division divisor is nonzero', 'empty array is not empty',
+			'exact assertion', 'replaced array is not empty', 'short element index is in bounds'], failures.str()
+	}
+}
+
+fn test_array_field_spreads_copy_local_lengths() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+fn checked(ids []int, more []int) {
+	p := Page{ids: [...ids]}
+	if ids.len > 0 { _ = p.ids.first() }
+	assert p.ids.len == ids.len
+	if ids.len < 100 && more.len < 100 {
+		q := Page{ids: [7, ...ids, ...[8, ...more], ...ids]}
+		assert q.ids.len == 2 + ids.len * 2 + more.len
+		_ = q.ids[ids.len + more.len]
+	}
+}
+fn minimum(ids []int) {
+	p := Page{ids: [1, ...ids, ...ids, ...ids, 2]}
+	assert p.ids.len >= 2
+}
+fn saved() {
+	mut ids := [1, 2]
+	p := Page{ids: [...ids, 3]}
+	ids << 4
+	assert p.ids.len == 3
+}
+fn empty(ids []int) {
+	p := Page{ids: [...ids]}
+	_ = p.ids.first()
+}
+fn wrong(ids []int) {
+	p := Page{ids: [7, ...ids]}
+	assert p.ids.len == ids.len
+}
+fn replaced(ids []int) {
+	mut p := Page{ids: [...ids]}
+	p.ids = []int{}
+	if ids.len > 0 { _ = p.ids.last() }
+}
+fn branch(ids []int, flag bool) {
+	mut p := Page{ids: [1, ...ids]}
+	if flag { p.ids = []int{} }
+	_ = p.ids.last()
+}
+fn mixed(ids []int, other Page) {
+	p := Page{ids: [...ids, ...other.ids]}
+	assert p.ids.len == ids.len
+}
+fn clear(mut ids []int) int {
+	ids.clear()
+	return 7
+}
+fn changed() {
+	mut ids := [1, 2]
+	p := Page{ids: [clear(mut ids), ...ids]}
+	assert p.ids.len == 3
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_lengths.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 4
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 7
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				if goal.function_name == 'mixed' {
+					assert result.counterexample.any(it.name == '[...ids, ...other.ids].len' && it.value.i64() >= 0)
+				}
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['branch array is not empty', 'changed assertion', 'empty array is not empty',
+			'mixed assertion', 'replaced array is not empty', 'wrong assertion'], failures.str()
+	}
+}
+
+fn test_array_field_lengths_in_record_copies() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	left Page
+	right Page
+}
+fn checked(xs []int) {
+	p := Page{ids: xs}
+	b := Book{left: p, right: Page{ids: [7]}}
+	if xs.len > 0 { _ = b.left.ids.last() }
+	assert b.left.ids.len == xs.len
+	assert b.right.ids.len == 1
+}
+fn selected() {
+	b := Book{left: Page{ids: [1, 2]}, right: Page{}}
+	dst := Book{left: b.right, right: (b.left)}
+	assert dst.left.ids.len == 0
+	assert dst.right.ids.len == 2
+	_ = dst.right.ids[1]
+}
+fn saved() {
+	mut p := Page{ids: [1, 2]}
+	b := Book{left: p}
+	p.ids = []int{}
+	assert b.left.ids.len == 2
+}
+fn local() {
+	b := Book{left: Page{ids: [7, 9]}, right: Page{}}
+	dst := b
+	p := dst.left
+	assert p.ids.len == 2
+	_ = dst.left.ids.first()
+}
+fn empty() {
+	b := Book{left: Page{ids: [3]}, right: Page{}}
+	dst := Book{left: b.right}
+	_ = dst.left.ids.first()
+}
+fn replaced() {
+	mut p := Page{ids: [1, 2]}
+	p.ids = []int{}
+	b := Book{left: p}
+	_ = b.left.ids.last()
+}
+fn changed() {
+	p := Page{ids: [1, 2]}
+	mut b := Book{left: p}
+	b.left.ids = []int{}
+	_ = b.left.ids.last()
+}
+fn stale() {
+	p := Page{ids: [1, 2]}
+	mut b := Book{left: p}
+	if p.ids[0] == 1 {
+		b.left.ids[0] = 9
+		assert p.ids[0] == 1
+	}
+}
+struct Pair {
+	page Page
+	more []int
+}
+fn clear(mut src Page) int {
+	src.ids = []int{}
+	return 1
+}
+fn unordered() {
+	mut src := Page{ids: [1, 2]}
+	dst := Pair{more: []int{len: clear(mut src)}, page: src}
+	assert dst.page.ids.len == 2
+}
+fn after_call() {
+	mut p := Page{ids: [7]}
+	clear(mut p)
+	q := p
+	_ = q.ids.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('record_copies.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 6
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 8
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['after_call array is not empty', 'changed array is not empty',
+			'empty array is not empty', 'replaced array is not empty', 'stale assertion',
+			'unordered array length or capacity is not negative and below 2^31', 'unordered assertion'], failures.str()
+	}
+}
+
+fn test_array_field_lengths_after_storing_field_reads() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn nested() {
+	mut b := Book{page: Page{ids: [1, 2, 3]}}
+	b.page.ids[0] = b.page.ids[b.page.ids.len - 1]
+	assert b.page.ids.len == 3
+	b.page.ids[1] = (b.page.ids.first())
+	assert b.page.ids.len == 3
+	b.page.ids[2] = b.page.ids.len
+	assert b.page.ids.len == 3
+	b.page.ids[0] = b.page.ids.last()
+	assert b.page.ids.len == 3
+}
+fn guarded(ids []int, i int) {
+	if i < 0 || i >= ids.len { return }
+	mut p := Page{ids: ids}
+	p.ids[i] = p.ids.first()
+	assert p.ids.len == ids.len
+	p.ids[0] = p.ids[i]
+	assert p.ids.len == ids.len
+}
+fn shared(mut src Page) {
+	mut dst := src
+	if src.ids.len == 2 {
+		old := src.ids[0]
+		dst.ids[0] = src.ids[1]
+		assert dst.ids.len == 2
+		assert src.ids.len == 2
+		assert src.ids[0] == old
+	}
+}
+fn take(src Page, i int) {
+	mut dst := Page{ids: [0, 0]}
+	if i >= 0 && i < src.ids.len {
+		dst.ids[0] = src.ids[i]
+		assert dst.ids.len == 2
+		dst.ids[1] = src.ids.len
+		assert dst.ids.len == 2
+	}
+}
+fn (mut p Page) last() int {
+	p.ids = []int{}
+	return 9
+}
+fn custom() {
+	mut p := Page{ids: [1]}
+	p.ids[0] = p.last()
+}
+fn empty() {
+	src := Page{}
+	mut p := Page{ids: [1]}
+	p.ids[0] = src.ids.first()
+}
+fn outside() {
+	mut p := Page{ids: [1]}
+	p.ids[0] = p.ids[1]
+}
+fn replaced() {
+	mut p := Page{ids: [1,2]}
+	p.ids[0] = p.ids[1]
+	p.ids = []int{}
+	_ = p.ids.first()
+}
+fn clear(mut p Page) int {
+	p.ids = []int{}
+	return 0
+}
+fn hidden() {
+	mut p := Page{ids: [1]}
+	src := Page{ids: [2]}
+	p.ids[0] = src.ids[clear(mut p)]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_read_stores.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 11
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 5
+		assert program.obligations.count(it.description.starts_with('element index is in bounds after the call:')) == 2
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'custom element index is in bounds after the call: p.ids[0] = p.last()',
+			'empty array is not empty: src.ids.first()',
+			'hidden element index is in bounds after the call: p.ids[0] = src.ids[clear(mut p)]',
+			'hidden element index is in bounds: src.ids[clear(mut p)]',
+			'outside element index is in bounds: p.ids[1]',
+			'replaced array is not empty: p.ids.first()',
+			'shared assertion: assert src.ids[0] == old',
+		], failures.str()
+	}
+}
+
+fn test_array_field_index_calls() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn change(mut p Page) u8 {
+	if p.ids.len > 0 { p.ids[0] = 8 }
+	p.ids = []int{}
+	return 0
+}
+fn guarded(ids []int) {
+	mut p := Page{ids: [1]}
+	mut b := Book{page: Page{ids: ids}}
+	if b.page.ids.len > 255 {
+		_ = b.page.ids[change(mut p)]
+		assert b.page.ids.len == ids.len
+		_ = p.ids.first()
+	}
+}
+fn store() {
+	mut p := Page{ids: [1]}
+	mut q := Page{ids: []int{len: 256}}
+	q.ids[change(mut p)] = 9
+}
+fn shared() {
+	mut p := Page{ids: [1]}
+	dst := p
+	old := dst.ids[0]
+	now := dst.ids[change(mut p)]
+	assert now == old
+}
+fn same() {
+	mut p := Page{ids: []int{len: 256}}
+	_ = p.ids[change(mut p)]
+	_ = p.ids.last()
+}
+fn reset(input &Page) u8 {
+	unsafe {
+		mut p := input
+		p.ids = []int{}
+	}
+	return 0
+}
+fn pointer() {
+	mut p := Page{ids: []int{len: 256}}
+	_ = p.ids[reset(&p)]
+	_ = p.ids.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_index_calls.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('element index is in bounds:')) == 7
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 2
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'guarded array is not empty: p.ids.first()',
+			'pointer array is not empty: p.ids.first()',
+			'pointer value does not depend on the evaluation order: p.ids',
+			'same array is not empty: p.ids.last()',
+			'same value does not depend on the evaluation order: p.ids',
+			'shared assertion: assert now == old',
+			'shared element index is in bounds: dst.ids[change(mut p)]',
+		], failures.str()
+	}
+}
+
+fn test_array_field_lengths_after_index_call_stores() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn take(mut other Page) u8 {
+	if other.ids.len > 0 { other.ids[0] = 8 }
+	other.ids = []int{}
+	return 7
+}
+fn guarded(ids []int, value int) {
+	mut p := Page{ids: [1]}
+	mut b := Book{page: Page{ids: ids}}
+	if b.page.ids.len > 255 {
+		b.page.ids[take(mut p)] = value
+		assert b.page.ids.len == ids.len
+		_ = b.page.ids[255]
+	}
+}
+fn source() {
+	mut p := Page{ids: [1]}
+	mut dst := Page{ids: [4,5]}
+	mut src := Page{ids: []int{len: 256}}
+	dst.ids[dst.ids.len - 1] = src.ids[take(mut p)]
+	assert dst.ids.len == 2
+	assert src.ids.len == 256
+	_ = dst.ids.first()
+}
+fn reuse() {
+	mut other := Page{ids: [1]}
+	mut page := Page{ids: []int{len: 256}}
+	page.ids[take(mut other)] = page.ids.len
+	assert page.ids.len == 256
+	page.ids[0] = page.ids[take(mut other)]
+	assert page.ids.len == 256
+}
+fn same() {
+	mut p := Page{ids: []int{len: 256}}
+	p.ids[take(mut p)] = 9
+	_ = p.ids.first()
+}
+fn replaced() {
+	mut p := Page{ids: [1]}
+	mut dst := Page{ids: []int{len: 256}}
+	dst.ids[take(mut p)] = 9
+	_ = p.ids.first()
+}
+fn shared() {
+	mut p := Page{ids: []int{len: 256}}
+	mut dst := p
+	old := dst.ids[0]
+	dst.ids[take(mut p)] = 9
+	assert dst.ids.len == 256
+	assert dst.ids[0] == old
+}
+fn hidden() {
+	mut p := Page{ids: [1]}
+	src := Page{ids: []int{len: 256}}
+	p.ids[0] = src.ids[take(mut p)]
+}
+fn mixed() {
+	mut p := Page{ids: [1]}
+	mut dst := Page{ids: [4]}
+	src := Page{ids: []int{len: 256}}
+	dst.ids[dst.ids.len - p.ids.len] = src.ids[take(mut p)]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_index_stores.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 7
+		assert program.obligations.count(it.description.starts_with('element index is in bounds after the call:')) == 4
+		assert program.obligations.any(it.function_name == 'mixed'
+			&& it.description == 'element index is in bounds after the call: dst.ids[dst.ids.len - p.ids.len] = src.ids[take(mut p)]')
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'hidden element index is in bounds after the call: p.ids[0] = src.ids[take(mut p)]',
+			'replaced array is not empty: p.ids.first()',
+			'same array is not empty: p.ids.first()',
+			'same value does not depend on the evaluation order: p.ids',
+			'shared assertion: assert dst.ids[0] == old',
+		], failures.str()
+	}
+}
+
+fn test_array_field_lengths_in_store_indices() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	left Page
+	right Page
+}
+fn clear(mut src Page) int {
+	src.ids = []int{}
+	return 7
+}
+fn nested() {
+	mut b := Book{left: Page{ids: [1, 2]}, right: Page{ids: [3]}}
+	mut src := Page{ids: [4]}
+	b.left.ids[b.right.ids.len] = clear(mut src)
+	b.left.ids[b.left.ids.len - 1] = clear(mut src)
+	assert b.left.ids.len == 2
+}
+fn guarded(ids []int, offset int) {
+	mut dst := Page{ids: ids}
+	mut src := Page{ids: [8]}
+	if offset > 0 && offset <= dst.ids.len {
+		dst.ids[(dst.ids.len - offset)] = clear(mut src)
+	}
+}
+fn mixed() {
+	mut src := Page{ids: [9]}
+	mut dst := Page{ids: [2, 3]}
+	dst.ids[dst.ids.len - src.ids.len] = clear(mut src)
+}
+fn independent() {
+	mut src := Page{ids: [9]}
+	mut dst := Page{ids: [2, 3]}
+	third := Page{ids: [1]}
+	dst.ids[third.ids.len] = clear(mut src)
+}
+fn shared() {
+	mut src := Page{ids: [9, 8]}
+	mut dst := src
+	old := src.ids[1]
+	dst.ids[dst.ids.len - 1] = clear(mut src)
+	assert dst.ids.len == 2
+	assert dst.ids[1] == old
+}
+fn shrink() {
+	mut dst := Page{ids: [1,2]}
+	dst.ids[dst.ids.len - 1] = clear(mut dst)
+}
+fn empty() {
+	mut dst := Page{}
+	mut src := Page{}
+	dst.ids[dst.ids.len - 1] = clear(mut src)
+}
+fn past() {
+	mut dst := Page{ids: [2,3]}
+	mut src := Page{}
+	dst.ids[dst.ids.len] = clear(mut src)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('store_indices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('element index is in bounds after the call:')) == 9
+		assert program.obligations.count(it.description.starts_with('element index is in bounds:')) == 11
+		assert program.obligations.any(it.function_name == 'mixed'
+			&& it.description == 'element index is in bounds after the call: dst.ids[dst.ids.len - src.ids.len] = clear(mut src)')
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'empty element index is in bounds: dst.ids[dst.ids.len - 1]',
+			'past element index is in bounds: dst.ids[dst.ids.len]',
+			'shared assertion: assert dst.ids[1] == old',
+			'shrink element index is in bounds after the call: dst.ids[dst.ids.len - 1] = clear(mut dst)',
+		], failures.str()
+	}
+}
+
+fn test_array_field_saved_store_index() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn clear(mut src Page) int {
+	src.ids = []int{}
+	return 7
+}
+fn guarded(ids []int) {
+	mut src := Page{ids: ids}
+	mut dst := Book{page: Page{ids: [0,1,2]}}
+	if src.ids.len > 0 && src.ids.len <= dst.page.ids.len {
+		dst.page.ids[dst.page.ids.len - src.ids.len] = clear(mut src)
+		assert dst.page.ids.len == 3
+		_ = src.ids.first()
+	}
+}
+fn outside() {
+	mut src := Page{ids: [1]}
+	mut dst := Page{ids: [4]}
+	dst.ids[src.ids.len] = clear(mut src)
+}
+fn shared() {
+	mut src := Page{ids: [1]}
+	mut dst := src
+	old := dst.ids[0]
+	dst.ids[src.ids.len - 1] = clear(mut src)
+	assert dst.ids.len == 1
+	assert dst.ids[0] == old
+}'
+	for bits in [32, 64] {
+		program := generate_partial('saved_store_index.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('element index is in bounds after the call:')) == 3
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 3
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'guarded array is not empty: src.ids.first()',
+			'outside element index is in bounds: dst.ids[src.ids.len]',
+			'shared assertion: assert dst.ids[0] == old',
+		], failures.str()
+	}
+}
+
+fn test_array_field_store_from_unrelated_call() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn clear(mut p Page) int {
+	p.ids = []int{}
+	return 7
+}
+fn update() {
+	mut src := Page{ ids: [1] }
+	mut dst := Page{ ids: [2] }
+	dst.ids[0] = clear(mut src)
+	assert dst.ids.len == 1
+	_ = dst.ids.last()
+}
+fn nested(i int) {
+	mut src := Page{ ids: [1] }
+	mut b := Book{ page: Page{ ids: [2, 3] } }
+	if i < 0 || i >= b.page.ids.len { return }
+	b.page.ids[i] = clear(mut src)
+	assert b.page.ids.len == 2
+	_ = b.page.ids[i]
+}
+fn reset(p &Page) int {
+	// Exercise a write through the saved address of the destination.
+	unsafe {
+		mut q := p
+		q.ids = []int{}
+	}
+	return 9
+}
+fn same() {
+	mut p := Page{ids: [1]}
+	p.ids[0] = clear(mut p)
+}
+fn pointer() {
+	mut p := Page{ids: [2]}
+	ptr := &p
+	p.ids[0] = reset(ptr)
+}
+fn changed() {
+	mut p := Page{ids: [2]}
+	mut q := Page{ids: [3]}
+	p.ids[1 - q.ids.len] = clear(mut q)
+}
+fn stale() {
+	mut p := Page{ids: [1]}
+	mut q := Page{ids: [2]}
+	clear(mut q)
+	q.ids[0] = clear(mut p)
+}
+fn change(mut p Page) int {
+	if p.ids.len > 0 { p.ids[0] = 8 }
+	p.ids = []int{}
+	return 9
+}
+fn shared() {
+	mut p := Page{ids: [1,2]}
+	mut q := p
+	old := q.ids[0]
+	q.ids[1] = change(mut p)
+	assert q.ids.len == 2
+	assert q.ids[0] == old
+}
+fn affected() {
+	mut src := Page{ids: [1]}
+	mut dst := Page{ids: [2]}
+	dst.ids[0] = clear(mut src)
+	_ = src.ids.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_store_call.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('element index is in bounds after the call:')) == 8
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 4
+		assert program.obligations.any(it.function_name == 'changed'
+			&& it.description == 'element index is in bounds after the call: p.ids[1 - q.ids.len] = clear(mut q)')
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['affected array is not empty',
+			'pointer element index is in bounds after the call',
+			'same element index is in bounds after the call', 'shared assertion',
+			'stale element index is in bounds', 'stale element index is in bounds after the call'], failures.str()
+	}
+}
+
+fn test_array_field_lengths_after_scalar_stores() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	page Page
+}
+fn local(i int, x int) {
+	mut b := Book{page: Page{ids: [1,2]}}
+	if i < 0 || i >= b.page.ids.len { return }
+	b.page.ids[i] = x
+	assert b.page.ids.len == 2
+	b.page.ids[b.page.ids.len - 1] = 8
+	_ = b.page.ids.last()
+}
+fn shared(mut src Page) {
+	mut dst := src
+	if src.ids.len > 0 && src.ids[0] == 1 {
+		dst.ids[0] = 9
+		assert src.ids.len == dst.ids.len
+		assert src.ids[0] == 1
+	}
+}
+fn replaced() {
+	mut p := Page{ids: [1,2]}
+	p.ids[1] = 2
+	p.ids = []int{}
+	_ = p.ids.first()
+}
+fn wrong() {
+	mut p := Page{ids: [1]}
+	p.ids[0] = 2
+	_ = p.ids[1]
+}
+fn clear(mut p Page) int {
+	p.ids = []int{}
+	return 0
+}
+fn guard(flag bool) {
+	mut p := Page{ids: [1]}
+	if flag && clear(mut p) == 0 {
+		_ = p.ids.first()
+	}
+}
+fn rhs() {
+	mut p := Page{ids: [1]}
+	p.ids[0] = clear(mut p)
+	_ = p.ids.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('scalar_stores.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('element index is in bounds:')) == 9
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 4
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 3
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['guard array is not empty: p.ids.first()',
+			'replaced array is not empty: p.ids.first()', 'rhs array is not empty: p.ids.first()',
+			'rhs element index is in bounds after the call: p.ids[0] = clear(mut p)',
+			'shared assertion: assert src.ids[0] == 1', 'wrong element index is in bounds: p.ids[1]'], failures.str()
+	}
+}
+
+fn test_array_field_lengths_in_parameter_copies() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+mut:
+	left Page
+	right Page
+}
+fn checked(src Page) {
+	dst := src
+	if src.ids.len > 0 { _ = dst.ids.first() }
+	assert dst.ids.len == src.ids.len
+}
+fn guarded(src Page) {
+	if src.ids.len > 0 {
+		b := Book{left: src}
+		_ = b.left.ids.last()
+	}
+}
+fn swapped(src Book) {
+	b := Book{left: src.right, right: (src.left)}
+	assert b.left.ids.len == src.right.ids.len
+	assert b.right.ids.len == src.left.ids.len
+}
+fn chain(src Book) {
+	dst := src
+	page := dst.left
+	assert page.ids.len == src.left.ids.len
+}
+fn distinct(a Page, b Page) {
+	p := a
+	assert p.ids.len == b.ids.len
+}
+fn empty(src Page) {
+	dst := src
+	_ = dst.ids.first()
+}
+fn replaced(src Page) {
+	mut dst := src
+	dst.ids = []int{}
+	if src.ids.len > 0 { _ = dst.ids.last() }
+}
+fn reported(src Page) {
+	p := src
+	if src.ids.len == 2 { assert p.ids.len != 2 }
+}
+fn clear(mut src Page) {
+	src.ids = []int{}
+}
+fn changed(mut src Page) {
+	if src.ids.len == 2 {
+		clear(mut src)
+		q := src
+		_ = q.ids.last()
+	}
+}
+fn saved(mut src Page) {
+	if src.ids.len == 2 {
+		q := src
+		clear(mut src)
+		assert q.ids.len == 2
+	}
+}
+fn stale(mut src Page) {
+	dst := src
+	src.ids = []int{}
+	assert dst.ids.len == src.ids.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('parameter_copies.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 5
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 8
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				if goal.function_name == 'reported' {
+					assert result.counterexample.any(it.name == 'src.ids.len' && it.value == '2')
+				}
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['changed array is not empty', 'distinct assertion',
+			'empty array is not empty', 'replaced array is not empty', 'reported assertion',
+			'stale assertion'], failures.str()
+	}
+}
+
+fn test_array_field_lengths_copied_directly_between_structs() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book { page Page }
+fn checked(src Book) {
+	dst := Page{ids: src.page.ids}
+	assert dst.ids.len == src.page.ids.len
+	if src.page.ids.len > 0 { _ = dst.ids.first() }
+}
+fn saved() {
+	mut src := Page{ids: [3, 5]}
+	dst := Page{ids: (src.ids)}
+	src.ids = []int{}
+	assert dst.ids.len == 2
+	_ = dst.ids.last()
+}
+fn chain(src Page) {
+	mid := Page{src.ids}
+	dst := Book{page: Page{ids: mid.ids}}
+	assert dst.page.ids.len == src.ids.len
+}
+fn empty(src Page) {
+	dst := Page{ids: src.ids}
+	_ = dst.ids.last()
+}
+fn replaced(src Page) {
+	mut dst := Page{ids: src.ids}
+	dst.ids = []int{}
+	if src.ids.len > 0 { _ = dst.ids.first() }
+}
+fn distinct(a Page, b Page) {
+	dst := Page{ids: a.ids}
+	assert dst.ids.len == b.ids.len
+}
+fn reported(src Page) {
+	dst := Page{ids: src.ids}
+	if src.ids.len == 1 { assert dst.ids.len != 1 }
+}
+fn stale() {
+	src := Page{ids: [1, 2]}
+	mut dst := Page{ids: src.ids}
+	if src.ids[0] == 1 {
+		dst.ids[0] = 9
+		assert src.ids[0] == 1
+	}
+}
+struct Pair {
+	ids []int
+	more []int
+}
+fn clear(mut src Page) int {
+	src.ids = []int{}
+	return 1
+}
+fn changed() {
+	mut src := Page{ids: [1, 2]}
+	dst := Pair{more: []int{len: clear(mut src)}, ids: src.ids}
+	assert dst.ids.len == 2
+}
+fn last(src Page) {
+	if src.ids.len > 0 {
+		dst := Page{ids: src.ids}
+		_ = dst.ids.last()
+	}
+}
+fn refilled() {
+	mut src := Page{ids: []int{}}
+	dst := Page{ids: src.ids}
+	src.ids = [7]
+	_ = dst.ids.first()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_copies.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 6
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 7
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				if goal.function_name == 'reported' {
+					assert result.counterexample.any(it.name == 'src.ids.len' && it.value == '1')
+				}
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'changed array length or capacity is not negative and below 2^31',
+			'changed assertion',
+			'distinct assertion',
+			'empty array is not empty',
+			'refilled array is not empty',
+			'replaced array is not empty',
+			'reported assertion',
+			'stale assertion',
+		], failures.str()
+	}
+}
+
+fn test_array_field_spreads_copy_field_lengths() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Book {
+	page Page
+}
+fn checked(src Book) {
+	p := Page{ids: [...src.page.ids]}
+	if src.page.ids.len > 0 { _ = p.ids.first() }
+}
+fn mixed(src Page, xs []int) {
+	if src.ids.len < 100 && xs.len < 100 {
+		p := Page{ids: [1, ...xs, ...[...src.ids, 2], ...src.ids]}
+		assert p.ids.len == 2 + xs.len + 2 * src.ids.len
+	}
+}
+fn saved() {
+	mut src := Page{ids: [1, 2]}
+	dst := Page{ids: [...src.ids]}
+	src.ids = []int{}
+	assert dst.ids.len == 2
+}
+fn replaced(src Page) {
+	mut dst := Page{ids: [...src.ids]}
+	dst.ids = []int{}
+	if src.ids.len > 0 { _ = dst.ids.last() }
+}
+fn empty(src Page) {
+	p := Page{ids: [...src.ids]}
+	_ = p.ids.last()
+}
+fn distinct(a Page, b Page) {
+	p := Page{ids: [...a.ids]}
+	assert p.ids.len == b.ids.len
+}
+fn reported(src Page) {
+	p := Page{ids: [...src.ids]}
+	if src.ids.len == 1 { assert p.ids.len != 1 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('field_spreads.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 3
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 4
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				if goal.function_name == 'reported' {
+					assert result.counterexample.any(it.name == 'src.ids.len' && it.value == '1')
+				}
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['distinct assertion', 'empty array is not empty',
+			'replaced array is not empty', 'reported assertion'], failures.str()
+	}
+}
+
+fn test_array_field_spreads_copy_slice_lengths() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+fn checked(src Page, lo int, hi int) {
+	if lo >= 0 && lo < hi && hi <= src.ids.len {
+		p := Page{ids: [...src.ids[lo..hi]]}
+		assert p.ids.len == hi - lo
+		_ = p.ids.last()
+	}
+}
+fn mixed(xs []int, i int) {
+	if i >= 0 && i <= xs.len && xs.len < 100 {
+		p := Page{ids: [7, ...xs[..i], ...[...xs[i..], 9]]}
+		assert p.ids.len == xs.len + 2
+	}
+}
+fn saved() {
+	mut src := Page{ids: [1, 2, 3]}
+	dst := Page{ids: [...src.ids[1..]]}
+	src.ids = []int{}
+	assert dst.ids.len == 2
+}
+fn empty(xs []int) {
+	p := Page{ids: [...xs[..0]]}
+	_ = p.ids.first()
+}
+fn past(xs []int) {
+	if xs.len > 0 {
+		p := Page{ids: [...xs[1..]]}
+		_ = p.ids[xs.len - 1]
+	}
+}
+fn invalid(xs []int) {
+	_ = Page{ids: [...xs[1..]]}
+}
+fn later(xs []int) {
+	p := Page{ids: [...[]int{len: 1}, ...xs[1..], 7]}
+	assert p.ids.len >= 2
+}
+fn tail(xs []int) {
+	if xs.len >= 2 {
+		dst := Page{ids: [...xs[1..]]}
+		_ = dst.ids.last()
+	}
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_slices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('slice bounds are in range:')) == 9
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 3
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 4
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['empty array is not empty', 'invalid slice bounds are in range',
+			'later slice bounds are in range', 'past element index is in bounds'], failures.str()
+	}
+}
+
+fn test_array_field_spreads_with_parentheses() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+fn checked(src Page) {
+	p := Page{ids: [...(src.ids)]}
+	if src.ids.len > 0 { _ = p.ids.first() }
+}
+fn mixed(xs []int, i int) {
+	if i >= 0 && i <= xs.len && xs.len < 100 {
+		p := Page{ids: [...(xs[..i]), ...([7, ...((xs[i..]))]), ...((xs))]}
+		assert p.ids.len == 1 + 2 * xs.len
+	}
+}
+fn saved() {
+	mut src := Page{ids: [1, 2]}
+	p := Page{ids: [...((src.ids))]}
+	src.ids = []int{}
+	assert p.ids.len == 2
+}
+fn empty(xs []int) {
+	p := Page{ids: [...(xs[..0])]}
+	_ = p.ids.last()
+}
+fn invalid(xs []int) {
+	_ = Page{ids: [...([7, ...(xs[1..])])]}
+}
+fn different(xs []int, ys []int) {
+	p := Page{ids: [...(xs)]}
+	assert p.ids.len == ys.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_parens.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('slice bounds are in range:')) == 4
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 2
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 3
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['different assertion', 'empty array is not empty',
+			'invalid slice bounds are in range'], failures.str()
+	}
+}
+
+fn test_array_field_spreads_at_depth_limit() ! {
+	config := sequence_solver() or { return }
+	// One more list hides the literal [7] beyond the counting limit.
+	depth := max_field_spread_depth - 1
+	near := '[...'.repeat(depth) + '[...xs, ...[7]]' + ']'.repeat(depth)
+	grouped := '('.repeat(depth + 2) + '[1, ...xs]' + ')'.repeat(depth + 2)
+	source := 'struct Page { ids []int }
+fn checked(xs []int) {
+	if xs.len < 100 {
+		a := Page{ids: ${near}}
+		assert a.ids.len == xs.len + 1
+		b := Page{ids: [...${grouped}]}
+		assert b.ids.len == xs.len + 1
+	}
+}
+fn wrong(xs []int) {
+	p := Page{ids: [...${near}]}
+	assert p.ids.len == xs.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_depth.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 3
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if goal.function_name == 'wrong' {
+				assert result.status == .disproved, goal.description
+			} else {
+				assert result.status == .proved, goal.description
+			}
+		}
+	}
+}
+
+fn test_array_field_spreads_with_array_initializers() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+}
+struct Point { x int }
+fn (a Point) + (b Point) Point { return Point{ x: a.x ^ b.x } }
+fn sizes(xs []int, n int) {
+	if n >= 0 && n < 100 && xs.len < 100 {
+		p := Page{ids: [...[]int{len: n + 1, cap: n + 3}, ...xs, ...[]int{cap: n}]}
+		assert p.ids.len == n + 1 + xs.len
+	}
+}
+fn checked(xs []int, n int) {
+	if n >= 0 && n < 100 && xs.len < 100 {
+		p := Page{ids: [...xs, ...[]int{len: n}, ...[]int{len: 2}, ...[]int{cap: 5}]}
+		assert p.ids.len == xs.len + n + 2
+	}
+}
+fn mixed(src Page, n int) {
+	if n > 0 && n <= src.ids.len && src.ids.len < 100 {
+		p := Page{ids: [7, ...[...src.ids[n..], ...[]int{len: n, init: 3}]]}
+		assert p.ids.len == src.ids.len + 1
+	}
+}
+fn saved() {
+	mut n := 2
+	p := Page{ids: [...[]int{len: n}]}
+	n = 0
+	assert p.ids.len == 2
+}
+fn empty(xs []int) {
+	p := Page{ids: [...xs[..0], ...[]int{cap: 4}]}
+	_ = p.ids.last()
+}
+fn invalid(n int) {
+	_ = Page{ids: [...[]int{len: n}]}
+}
+fn past(n int) {
+	if n >= 0 && n < 100 {
+		p := Page{ids: [...[]int{len: n}]}
+		_ = p.ids[n]
+	}
+}
+fn wrong(xs []int) {
+	if xs.len < 100 {
+		p := Page{ids: [...xs, ...[]int{len: 2}]}
+		assert p.ids.len == xs.len + 4
+	}
+}
+fn divided(xs []int, d int) {
+	_ = Page{ids: [...xs, ...[]int{len: 1, init: 1 / d}]}
+}
+struct Bytes { ids []u8 }
+fn oversized(xs []u8) {
+	p := Bytes{ids: [...xs, ...[...[]u8{len: 2147483647}, u8(7)]]}
+	assert p.ids.len == xs.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_initializers.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array length or capacity')) == 14
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 6
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['divided division divisor is nonzero', 'empty array is not empty',
+			'invalid array length or capacity is not negative and below 2^31', 'oversized assertion',
+			'past element index is in bounds', 'wrong assertion'], failures.str()
+	}
+}
+
+fn test_array_field_lengths_with_stable_siblings() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Page {
+mut:
+	ids []int
+	more []int
+	count int
+}
+fn checked(xs []int, n int) {
+	if n >= 0 && n < 100 && xs.len < 100 {
+		p := Page{ids: [...xs, ...[]int{len: n}], count: n + 1}
+		assert p.ids.len == xs.len + n
+		assert p.count == n + 1
+	}
+}
+fn pair(xs []int, n int) {
+	if n > 0 && n < 100 && n <= xs.len {
+		p := Page{more: []int{len: n}, ids: [...xs[n..]]}
+		assert p.ids.len == xs.len - n
+		assert p.more.len == n
+		_ = p.more.last()
+	}
+}
+fn saved() {
+	mut xs := [4, 5]
+	p := Page{ids: [...xs], more: []int{cap: 3}}
+	xs.clear()
+	assert p.ids.len == 2
+}
+fn empty(xs []int) {
+	p := Page{ids: [...xs[..0]], more: []int{len: 2}}
+	_ = p.ids.first()
+}
+fn distinct(xs []int, n int) {
+	if n >= 0 && n < 100 {
+		p := Page{ids: [...xs], more: []int{len: n}}
+		assert p.ids.len == p.more.len
+	}
+}
+fn invalid(xs []int, n int) {
+	_ = Page{ids: [...xs[n..]], more: []int{len: n}}
+}
+struct Book {
+	left Page
+	right Page
+}
+fn nested(xs []int, ys []int) {
+	b := Book{left: Page{ids: [...xs]}, right: Page{ids: [...ys]}}
+	assert b.left.ids.len == xs.len
+	assert b.right.ids.len == ys.len
+}
+fn clear(mut xs []int) int {
+	xs.clear()
+	return 1
+}
+fn changed() {
+	mut xs := [1, 2]
+	p := Page{more: []int{len: clear(mut xs)}, ids: [...xs]}
+	assert p.ids.len == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('sibling_lengths.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('slice bounds are in range:')) == 3
+		assert program.obligations.count(it.description.starts_with('array length or capacity')) == 7
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 9
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'changed array length or capacity is not negative and below 2^31',
+			'changed assertion',
+			'distinct assertion',
+			'empty array is not empty',
+			'invalid array length or capacity is not negative and below 2^31',
+			'invalid slice bound is not negative',
+			'invalid slice bounds are in range',
+		], failures.str()
+	}
+}
+
+fn test_array_field_spreads_with_struct_elements() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Entry { id int }
+struct Page {
+mut:
+	items []Entry
+	more []Entry
+}
+fn checked(xs []Entry, n int) {
+	if xs.len < 100 {
+		p := Page{items: [Entry{n}, ...xs, Entry{id: 8}]}
+		assert p.items.len == xs.len + 2
+		_ = p.items[xs.len + 1]
+	}
+}
+fn pair(xs []Entry, n int) {
+	if n >= 0 && n <= xs.len && xs.len < 100 {
+		p := Page{items: [...xs[n..]], more: [Entry{n}, ...[...xs[..n], Entry{0}]]}
+		assert p.items.len == xs.len - n
+		assert p.more.len == n + 2
+	}
+}
+fn saved() {
+	mut xs := [Entry{1}, Entry{2}]
+	p := Page{items: [...xs, Entry{3}]}
+	xs.clear()
+	assert p.items.len == 3
+}
+fn wrong(xs []Entry) {
+	p := Page{items: [...xs, Entry{7}]}
+	assert p.items.len == xs.len
+}
+fn invalid(xs []Entry, n int, d int) {
+	_ = Page{items: [Entry{10 / d}, ...xs[n..]]}
+}
+fn empty(xs []Entry) {
+	p := Page{items: [...xs[..0]], more: [Entry{1}]}
+	_ = p.items.last()
+}
+fn clear(mut xs []Entry) int {
+	xs.clear()
+	return 1
+}
+fn changed() {
+	mut xs := [Entry{2}]
+	p := Page{items: [Entry{clear(mut xs)}, ...xs]}
+	assert p.items.len == 2
+}
+fn sized(xs []Entry, n int) {
+	if xs.len < 100 && n >= 0 && n < 100 {
+		p := Page{items: [(Entry{1}), ...xs, ...[]Entry{len: n, init: Entry{index}}]}
+		assert p.items.len == 1 + xs.len + n
+	}
+}
+fn divided(xs []Entry, d int) {
+	_ = Page{items: [...xs, ...[]Entry{len: 2, init: Entry{1 / d}}]}
+}'
+	for bits in [32, 64] {
+		program := generate_partial('spread_entries.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('slice bounds are in range:')) == 4
+		assert program.obligations.count(it.description.starts_with('array length or capacity')) == 2
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 7
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description.all_before(':')
+			}
+		}
+		failures.sort()
+		assert failures == ['changed assertion', 'divided division divisor is nonzero',
+			'empty array is not empty', 'invalid division divisor is nonzero',
+			'invalid slice bound is not negative', 'invalid slice bounds are in range',
+			'wrong assertion'], failures.str()
+	}
+}
+
 fn test_slicing_dynamic_fields_preserves_the_original_length() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Item {

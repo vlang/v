@@ -169,8 +169,12 @@ The XML parser and entity helpers (`XMLDocument.from_string()`, `xml.escape_text
 The `regex_opt()` compiler and `RE.matches_string()` matcher borrow their input strings.
 `net.urllib.parse()` borrows the URL it parses.
 The paths passed to `os.dir()`, `os.write_file()`, `os.rm()`, `os.mv()` and `os.cp()` are borrowed.
-`http.get()` borrows its URL.
-The `term` styling helpers (`bold`, `format`, colors) borrow the strings they style.
+`http.get()` borrows its URL. `http.new_request()` borrows the URL and data and keeps independent
+copies in the returned request.
+The `term` helpers that build fresh ANSI strings, including `italic`, `format`, bright and
+background colors, and RGB and hex colors, borrow the strings they style.
+`term.colorize()` and `term.ecolorize()` can return the original message when colors are disabled,
+so they take ownership of it.
 Compression backends borrow the byte array they compress or decompress.
 The pure `arrays` helpers (`uniq`, `flatten`, `merge`, `binary_search`) borrow their source
 collections and search targets.
@@ -285,6 +289,10 @@ fn main() {
 	println(s) // ok — s was borrowed, not moved
 }
 ```
+
+In builtin array expressions, `sort(a < b)` and `sorted(a > b)` bind `a` and `b` locally.
+Likewise, `filter(it > 1)` binds `it`. A moved outer variable with the same name stays
+moved after the call.
 
 Builtin array methods `contains()`, `index()`, and `last_index()` borrow the array and
 the search value. The builtin `[]string.join()` borrows the array and the separator.

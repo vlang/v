@@ -34,7 +34,7 @@ into string blocks for faster execution.
 | **Anchors** | `^`, `$` | Start/End of string (or line with `(?m)`). |
 | | `\b`, `\B` | Word boundary and Non-word boundary. |
 | **Classes** | `[abc]`, `[^abc]` | Character set and Negated character set. |
-| | `[a-z]` | Range of characters. |
+| | `[a-z]` | Character range. Equal endpoints are valid. Reversed ranges are invalid. |
 | | `\w`, `\W` | Word / Non-word (`[a-zA-Z0-9_]`). |
 | | `\d`, `\D` | Digit / Non-digit. |
 | | `\s`, `\S` | Whitespace / Non-whitespace (` \t\n\r\v\f`). |
