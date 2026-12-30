@@ -12178,6 +12178,40 @@ fn (tc &TypeChecker) const_import_alias_key(alias string, field string) (string,
 	return found, false
 }
 
+// const_int_value_shared_by_alias returns the value of `alias.field` when files import different
+// modules as `alias` and the const has the same value in each of them. Then it does not matter
+// which file the name came from. It returns none when one value differs or cannot be evaluated.
+fn (tc &TypeChecker) const_int_value_shared_by_alias(alias string, field string, seen []string) ?int {
+	mut checked := []string{}
+	mut shared := ?int(none)
+	for _, info in tc.file_imports_by_file {
+		if isnil(info) {
+			continue
+		}
+		module_name := info.imports[alias] or { continue }
+		key := '${module_name}.${field}'
+		if key in checked {
+			continue
+		}
+		expr_id := tc.const_exprs[key] or { continue }
+		if key in seen {
+			return none
+		}
+		checked << key
+		mut next_seen := seen.clone()
+		next_seen << key
+		value := tc.const_int_expr(expr_id, tc.const_modules[key] or { module_name }, next_seen)?
+		if first := shared {
+			if first != value {
+				return none
+			}
+		} else {
+			shared = value
+		}
+	}
+	return shared
+}
+
 // Bare ASCII identifiers cannot be numeric, arithmetic, casts or enum selectors.
 // Keep underscore-prefixed inputs on the fallback: the literal parser accepts `_123`.
 @[inline]
@@ -12198,7 +12232,8 @@ fn const_eval_plain_identifier(name string) bool {
 // const_decl_key_in_module resolves `name` to its const definition key and the
 // module holding the definition, using the same candidate order as
 // const_int_value_in_module. It returns none when no definition is visible;
-// an ambiguous import alias also yields none, like the signed evaluator.
+// an ambiguous import alias also yields none. The signed evaluator does so only when the modules
+// give the const different values, see const_int_value_shared_by_alias.
 fn (tc &TypeChecker) const_decl_key_in_module(name string, module_name string, seen []string) ?(string, string) {
 	has_dot := name.contains('.')
 	if module_name != '' && module_name != 'main' && module_name != 'builtin' && !has_dot {
@@ -12281,6 +12316,7 @@ fn (tc &TypeChecker) const_uint_value_in_module(name string, module_name string,
 }
 
 // const_int_value_in_module supports const int value handling for a specific module.
+// For an ambiguous import alias it returns the value that all modules imported under it share.
 pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name string, seen []string) ?int {
 	if key := tc.main_const_key(name) {
 		return tc.const_int_value_in_module(key, 'main', seen)
@@ -12318,7 +12354,7 @@ pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name stri
 		alias_key, ambiguous := tc.const_import_alias_key(name.all_before_last('.'),
 			name.all_after_last('.'))
 		if ambiguous {
-			return none
+			return tc.const_int_value_shared_by_alias(name.all_before_last('.'), name.all_after_last('.'), seen)
 		}
 		if alias_key.len > 0 {
 			// An import alias takes precedence over a module with the same name.

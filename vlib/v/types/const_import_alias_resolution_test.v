@@ -117,3 +117,52 @@ fn test_const_import_alias_snapshot_falls_back_when_files_are_added_or_cleared()
 	assert key == ''
 	assert !cleared_ambiguous
 }
+
+fn test_const_length_of_an_ambiguous_alias_needs_one_value_in_all_modules() {
+	mut a := flat.FlatAst.new()
+	mut tc := TypeChecker.new(&a)
+	tc.const_exprs['first.limit'] = a.add_val(.int_literal, '32')
+	tc.const_exprs['second.limit'] = a.add_val(.int_literal, '32')
+	tc.const_exprs['third.limit'] = a.add_val(.int_literal, '64')
+	for file, module_name in {
+		'first.v':  'first'
+		'second.v': 'second'
+		'other.v':  'unrelated'
+	} {
+		tc.cur_file = file
+		tc.register_file_import('dep', module_name)
+	}
+	// The files that import another module as `dep` do not declare another value.
+	assert tc.const_int_value('dep.limit', []string{}) or { -1 } == 32
+	assert tc.const_int_value('dep.limit * 2', []string{}) or { -1 } == 64
+	tc.prepare_check_name_filters()
+	assert tc.const_int_value('dep.limit', []string{}) or { -1 } == 32
+	// One module with another value makes the length depend on the file, in any import order.
+	tc.cur_file = 'third.v'
+	tc.register_file_import('dep', 'third')
+	if value := tc.const_int_value('dep.limit', []string{}) {
+		assert false, 'ambiguous alias folded to ${value}'
+	}
+	// A const that is no integer has no length to share.
+	tc.const_exprs['third.limit'] = a.add_val(.string_literal, 'x')
+	if value := tc.const_int_value('dep.limit', []string{}) {
+		assert false, 'a string const folded to ${value}'
+	}
+}
+
+fn test_const_length_of_an_ambiguous_alias_that_refers_to_itself_has_no_value() {
+	mut a := flat.FlatAst.new()
+	mut tc := TypeChecker.new(&a)
+	tc.const_exprs['first.limit'] = a.add_val(.ident, 'dep.limit')
+	tc.const_exprs['second.limit'] = a.add_val(.int_literal, '32')
+	for file, module_name in {
+		'first.v':  'first'
+		'second.v': 'second'
+	} {
+		tc.cur_file = file
+		tc.register_file_import('dep', module_name)
+	}
+	if value := tc.const_int_value('dep.limit', []string{}) {
+		assert false, 'a const that refers to itself folded to ${value}'
+	}
+}
