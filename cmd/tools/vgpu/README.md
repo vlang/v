@@ -43,9 +43,10 @@ The linker combines these two objects, embedding a copy of the native support ob
 and the device sources for reuse.
 The `x2` option runs the newly linked compiler for the second build.
 
-The tokenizer, generic specialization and array instruction emitter live in `device/*.v`.
+The tokenizer, generic specialization, union layout and array emission live in `device/*.v`.
 At bootstrap, `kernel_gen.v` uses the V parser to translate these compiler functions to Metal.
 It accepts a small subset of V with scalar operations, structs and explicit buffer arguments.
+Use `@[noinline]` on device functions to keep Metal from duplicating their bodies at call sites.
 The host parser only reads the embedded compiler sources. Metal tokenizes and compiles user code.
 
 Each subsequent `self` reads the V driver and handwritten Metal kernels from the working tree.
@@ -90,10 +91,15 @@ build selectors are needed.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
   arguments, omit the tail or supply a single array with `...parts`.
 - Single-parameter generic functions and methods accept explicit scalar type arguments,
-  for example `first[int](values)`. Signatures can use `T` or `[]T` with an integer, boolean
-  or string type. Calls inside a generic can forward `[T]`. Integer specializations support
+  for example `first[int](values)`. Signatures can use `T` or `[]T` with integer, floating-point,
+  boolean, string, rune or `voidptr` types. Calls inside a generic can forward `[T]`.
+  Use `${T.name}` inside a string to include the concrete type name. Integer specializations support
   `T(n)`, `T{}` and `sizeof(T)`. Type inference and calls with `&T` are unsupported.
   Instances share the declaration's instruction space and count toward the declaration limit.
+  Compile-time branches can test scalar types with `is`, `!is`, `in` and `!in`, including
+  `$int`, `$float` and `$pointer` categories. For example, `$if T in [u8, u16, $pointer] { ... }`
+  matches either integer width listed or `voidptr`. Exact tests distinguish `uint` from `u64`
+  and `rune` from `int`.
 - Structs with one to nine type parameters and functions with two to nine parameters
   accept explicit lists of simple type names. A single-parameter factory can return a
   generic struct. Methods on ordinary structs can also take explicit type arguments
@@ -235,6 +241,10 @@ build selectors are needed.
   For fixed `u64` arrays, `unsafe { voidptr(&words[0]) }` passes a bounds-checked element
   address to native code. Fixed `i32` arrays use four bytes per element, so a mutable
   `[2]i32{}` can receive two descriptors from `C.pipe(&fds[0])`.
+- Unions of integers, floats, booleans, runes and `voidptr` share one zero-initialized slot.
+  A literal can set one member. A write to a narrower member preserves the remaining bytes.
+  Read union fields inside `unsafe` blocks. `sizeof` on a local union type reports the width of
+  its largest member. Field defaults, embedding and fixed arrays of unions are unsupported.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
   Struct literals must supply each field marked `@[required]`. In a `.c.v` file a reference
@@ -303,6 +313,7 @@ build selectors are needed.
   object to the link. The device selects `darwin` and `macos` and returns path spans alongside
   the Mach-O object. The bootstrap resolves paths under the V source root. The standalone
   compiler uses the current directory, as for `vlib`. Raw `.o` output omits these dependencies.
+  The platform prefix is optional for `#flag @VEXEROOT/path/name.o`.
   Direct `#flag @VMODROOT/...` dependencies accept `.o` and `.c` paths. A C source path
   selects the adjacent prebuilt object, e.g. `run_signals_nix.c` selects `run_signals_nix.o`.
   A quoted `#insert "@VEXEROOT/path/name.h"` requires `path/name.o` to export the functions

@@ -12,7 +12,17 @@ fn kernel_source(name string, source string) !string {
 	if p.diagnostics.len != 0 {
 		return error('${name}: ${p.diagnostics}')
 	}
-	return kernel_node(tree, flat.NodeId(tree.nodes.len - 1))
+	root := flat.NodeId(tree.nodes.len - 1)
+	// Keep large device helpers shared between the Metal entry points.
+	mut no_inline := map[int]bool{}
+	for n in tree.nodes {
+		if n.kind != .directive { continue }
+		if !n.value.starts_with('@attributes:') || n.generic_params() != ['noinline'] {
+			return error('unsupported device directive at byte ${n.pos.offset}')
+		}
+		no_inline[n.value['@attributes:'.len..].int()] = true
+	}
+	return kernel_node(tree, root, no_inline)
 }
 
 fn kernel_type(typ string) !string {
@@ -92,16 +102,16 @@ fn kernel_condition(tree &flat.FlatAst, id flat.NodeId, expr string) string {
 
 // Lower the restricted V syntax used by device kernels. Parenthesize each
 // operator explicitly since Metal and V have different precedence rules.
-fn kernel_node(tree &flat.FlatAst, id flat.NodeId) !string {
+fn kernel_node(tree &flat.FlatAst, id flat.NodeId, no_inline map[int]bool) !string {
 	n := tree.node(id)
 	ids := tree.children_of(n)
 	mut parts := []string{cap: ids.len}
 	for child in ids {
-		parts << kernel_node(tree, child)!
+		parts << kernel_node(tree, child, no_inline)!
 	}
 	match n.kind {
 		.file { return parts.join('\n') + '\n' }
-		.module_decl, .empty { return '' }
+		.module_decl, .directive, .empty { return '' }
 		.const_decl { return parts.join('\n') }
 		.const_field { return 'enum : uint { ${n.value} = ${parts[0]} };' }
 		.struct_decl { return 'struct ${n.value} {\n' + parts.join('\n') + '\n};' }
@@ -127,7 +137,8 @@ fn kernel_node(tree &flat.FlatAst, id flat.NodeId) !string {
 				i++
 			}
 			args := parts[..i].join(', ')
-			return 'GPU ${kernel_type(n.typ_text())!} ${n.value}(${args}) {\n' +
+			prefix := if no_inline[int(id)] { 'GPU_NOINLINE' } else { 'GPU' }
+			return '${prefix} ${kernel_type(n.typ_text())!} ${n.value}(${args}) {\n' +
 				parts[i..].join('\n') + '\n}'
 		}
 		.param {

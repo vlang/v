@@ -253,6 +253,7 @@ fn override_end(src []u8, tokens []Token, start u32, body u32, candidate u32) u3
 	return j
 }
 
+@[noinline]
 fn spelling(src []u8, t Token, text string) bool {
 	if t.kind != u32(Kind.name) || t.end - t.start != u32(text.len) { return false }
 	mut j := u32(0)

@@ -366,6 +366,17 @@ fn main() { println(C.linked_value()) }
 		module_link := os.exec([second, '-o', 'module_flag', 'module_flag.c.v'])
 		assert module_link.exit_code == 0, module_link.output
 		assert os.exec(['./module_flag']).output.trim_space() == '123'
+		os.write_file('root_flag.c.v', 'module main
+#flag @VEXEROOT/vlib/os/execute_capture_nix.o
+fn C.linked_value() int
+fn main() { println(C.linked_value()) }
+')!
+		mut root_flag := load_sources('root_flag.c.v')!
+		compile(mut root_flag)!
+		assert root_flag.objects == flagged.objects
+		root_link := os.exec([second, '-o', 'root_flag', 'root_flag.c.v'])
+		assert root_link.exit_code == 0, root_link.output
+		assert os.exec(['./root_flag']).output.trim_space() == '123'
 		// The program needs only the prebuilt adapter, with no header in this tree.
 		os.mkdir_all('vlib/os/filelock')!
 		adapter := os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'standalone', 'filelock.c')
@@ -3827,6 +3838,10 @@ fn test_device_translation() ! {
 	source := kernel_source('test.v', 'module device
 fn read(a []u32, i u32) u32 { return a[i] }')!
 	assert source.contains('GPU uint read(GLOBAL const uint *a, uint i)')
+	shared := kernel_source('test.v', 'module device
+@[noinline]
+fn predicate(i u32) bool { return i == 1 }')!
+	assert shared.contains('GPU_NOINLINE bool predicate(uint i)')
 	assert source.contains('return a[i];')
 	kernel_source('bad.v', "module device
 fn unsupported() string { return 'text' }") or {
@@ -4285,6 +4300,112 @@ fn main() {
 			'struct Text { x string } fn main() { a := [2]Text{} }',
 		] {
 			os.write_file(input, decl + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, invalid
+		}
+	}
+}
+
+fn test_metal_scalar_unions_and_type_tests() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_union_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, 'module main
+
+union Bits {
+mut:
+	word u64
+	byte u8
+	small i16
+	num i32
+	decimal f32
+}
+union Tiny {
+	short u16
+	byte u8
+}
+fn main() {
+	mut x := Bits{word: u64(0x0102030405060708)}
+	mut y := x
+	y.small = i16(-1)
+	unsafe {
+		println(x.word)
+		println(y.word)
+		println(y.small)
+		println(y.byte)
+	}
+	x.decimal = f32(1.5)
+	unsafe { println(x.num) }
+	println(sizeof(Tiny))
+	println(sizeof(Bits))
+}
+')!
+		build(input, program)!
+		bits := os.exec([program])
+		assert bits.exit_code == 0, bits.output
+		assert bits.output.trim_space() == '72623859790382856\n72623859790446591\n-1\n255\n1069547520\n2\n8'
+		os.write_file(input, "module main
+fn class[T]() int {
+	$if T is $int { return 1 } $else $if T is $float { return 2 } $else $if T is $pointer { return 3 } $else { return 4 }
+}
+fn listed[T]() bool {
+	$if T !in [u64, rune, $pointer] { return false }
+	return true
+}
+fn label[T]() string {
+	return 'value=\${T.name}'
+}
+fn indirect[T]() string { return label[T]() }
+fn main() {
+	println(class[rune]())
+	println(class[int]())
+	println(class[f32]())
+	println(class[voidptr]())
+	println(class[bool]())
+	println(listed[u64]())
+	println(listed[uint]())
+	println(listed[voidptr]())
+	println(indirect[rune]())
+	println(indirect[uint]())
+	println(indirect[u64]())
+}
+")!
+		build(input, program)!
+		categories := os.exec([program])
+		assert categories.exit_code == 0, categories.output
+		assert categories.output.trim_space() == '1\n1\n2\n3\n4\ntrue\nfalse\ntrue\nvalue=rune\nvalue=uint\nvalue=u64'
+		// Exercise both conversion functions and their full compile-time branches.
+		tls := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'tls.v'))!
+		os.write_file(input, tls.replace_once('module sync', 'module main') + '
+fn roundtrip() ! {
+	a := convert_t_to_voidptr[i8](i8(-17))!
+	println(convert_voidptr_to_t[i8](a)!)
+	b := convert_t_to_voidptr[u64](u64(4294967300))!
+	println(convert_voidptr_to_t[u64](b)!)
+	c := convert_t_to_voidptr[f32](f32(1.25))!
+	println(convert_voidptr_to_t[f32](c)! == f32(1.25))
+	p := convert_t_to_voidptr[voidptr](a)!
+	q := convert_voidptr_to_t[voidptr](p)!
+	println(convert_voidptr_to_t[i8](q)!)
+}
+fn main() { roundtrip() or {} }
+')!
+		build(input, program)!
+		roundtrip := os.exec([program])
+		assert roundtrip.exit_code == 0, roundtrip.output
+		assert roundtrip.output.trim_space() == '-17\n4294967300\ntrue\n-17'
+		for invalid in [
+			'union Empty {} fn main() {}',
+			'union Bad { value string } fn main() {}',
+			'union Bad { value int = 1 } fn main() {}',
+			'union Bad { x int y int } fn main() { a := Bad{x:1,y:2} }',
+			'union Frozen { x int } fn main() { mut a := Frozen{} a.x = 1 }',
+			'fn bad[T]() int { $if T is $unknown { return 1 } return 2 } fn main() { println(bad[int]()) }',
+		] {
+			os.write_file(input, invalid)!
 			build(input, program + '.o') or { continue }
 			assert false, invalid
 		}

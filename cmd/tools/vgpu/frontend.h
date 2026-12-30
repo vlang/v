@@ -5,7 +5,7 @@ struct State {
 enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
 // Struct declarations reuse the function-only NoReturn bit. Such records
 // need their normal constructor and cannot be zero-filled as array elements.
-enum { NeedsConstructor = NoReturn };
+enum { NeedsConstructor = NoReturn, UnionStorage = PointerVarargs };
 struct Function {
     uint name, file, body, end;
     uint mut_args;
@@ -43,7 +43,8 @@ GPU_NOINLINE bool word(Input b, uint i, LITERAL const char *s) {
 
 // Target predicates describe the generated program, independently of the
 // compute API. No optional build defines are set by the standalone driver.
-GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL uint &resume) {
+GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL uint &resume,
+                                uint caller = ~0u) {
     GLOBAL Token *t = b.tokens;
     uint cursor = i, first = 0;
     for (;;) {
@@ -69,7 +70,14 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
                 uint key = cursor++;
                 bool enabled = false;
                 if (t[cursor].kind == '?') cursor++;
-                else {
+                else if (caller != ~0u && (t[cursor].kind == '!' || word(b, cursor, "is") ||
+                         word(b, cursor, "in"))) {
+                    Function f = b.functions[caller];
+                    TypeTest test = type_test(b.src, t, key, f.name+2, f.specialization ? f.reloc_start : 0);
+                    if (!test.next) return 9;
+                    cursor = test.next;
+                    enabled = test.enabled;
+                } else {
                     uint flag = target_predicate(b.src, t[key]);
                     if (flag == 2) return 9;
                     enabled = flag == 1;
@@ -427,7 +435,7 @@ GPU uint function_slot(Input b, uint name, uint mod, bool external) {
 }
 
 GPU uint integer_type(Input b, uint i) {
-    if (word(b, i, "int")) return Int;
+    if (word(b, i, "int") || word(b, i, "isize")) return Int;
     if (word(b, i, "i32")) return I32;
     if (word(b, i, "i64")) return Wide;
     if (word(b, i, "u8")) return U8;
@@ -856,7 +864,7 @@ GPU uint signature_type(Input b, LOCAL uint &i, Function f) {
     }
     if (f.specialization) {
         uint name = f.name+2;
-        if (same(b, i, name)) { i++; return f.specialization; }
+        if (same(b, i, name)) { i++; return f.specialization == OpaqueSlot ? Opaque : f.specialization; }
         if (b.tokens[i].kind == '[' && b.tokens[i+1].kind == ']' && same(b, i+2, name)) {
             i += 3;
             return ArrayUnit + f.specialization;
@@ -946,7 +954,10 @@ GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offse
         if (offset || !(f.attributes & EmbedsRecord)) i++;
         uint value = read_type(b, i, false, f.file);
         i = after_field(b, field_default(b, i, value));
-        if (same(b, key, name)) return writing && !writable ? Void : value;
+        if (same(b, key, name)) {
+            if (f.attributes & UnionStorage) offset = union_member | scalar_layout(b.src, b.tokens[key+1]);
+            return writing && !writable ? Void : value;
+        }
     }
     return Void;
 }
@@ -996,7 +1007,7 @@ GPU_NOINLINE void declare_types(Input b) {
             bool alias = sum || signature || bytes || integer;
             bool enumeration = word(b, i, "enum");
             bool iface = word(b, i, "interface") && t[i+2].kind == '{';
-            if (!alias && !enumeration && !iface && !(word(b, i, "struct") && t[i+2].kind == '{')) continue;
+            if (!alias && !enumeration && !iface && !((word(b, i, "struct") || word(b, i, "union")) && t[i+2].kind == '{')) continue;
             if (enumeration && t[i+2].kind != '{' && !word(b, i+2, "as")) continue;
             uint slot = function_slot(b, i+1, file_module(b, file), false);
             if (st.count == st.capacity || slot == table_size(b)) return fail(b, i+1, 11);
@@ -1364,6 +1375,7 @@ GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
     }
     bool insert = word(b, i+1, "insert");
     bool module_file = t[target].kind == '@' && word(b, target+1, "VMODROOT");
+    bool root_file = t[target].kind == '@' && word(b, target+1, "VEXEROOT");
     uint start, next;
     if (insert) {
         // Treat the native implementation as an opaque link dependency.
@@ -1378,8 +1390,8 @@ GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
         if (t[next].kind && t[next].start < line) return 2;
         line = t[target].end-1;
     } else {
-        uint at = module_file ? target : target+1;
-        if ((!module_file && (t[target].kind != Name || !word(b, at+1, "VEXEROOT"))) ||
+        uint at = module_file || root_file ? target : target+1;
+        if ((!module_file && !root_file && (t[target].kind != Name || !word(b, at+1, "VEXEROOT"))) ||
             t[at].kind != '@' || t[at+2].kind != '/' || t[at].end != t[at+1].start ||
             t[at+1].end != t[at+2].start) return 2;
         start = t[at+2].end;
@@ -1403,7 +1415,7 @@ GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
         return 2;
     while (t[next].kind && t[next].start < end) next++;
     if (t[next].kind && t[next].start < line) return 2;
-    if (insert || module_file || word(b, target, "darwin") || word(b, target, "macos")) {
+    if (insert || module_file || root_file || word(b, target, "darwin") || word(b, target, "macos")) {
         if (b.state->count == b.state->capacity) return 11;
         Function input = {};
         input.kind = LinkInput;
@@ -1423,6 +1435,7 @@ GPU bool generic_call(Input b, uint name) {
 
 GPU uint scalar_type(Input b, uint i, Function caller) {
     if (caller.specialization && same(b, i, caller.name+2)) return caller.specialization;
+    if (word(b, i, "voidptr")) return OpaqueSlot;
     if (word(b, i, "bool")) return Bool;
     if (word(b, i, "string")) return Str;
     return numeric_type(b, i);
@@ -1430,9 +1443,15 @@ GPU uint scalar_type(Input b, uint i, Function caller) {
 
 // The offset field is free until object layout. Use it for a one-based
 // list of concrete instances belonging to each generic declaration.
-GPU uint instance_id(Input b, uint id, uint type) {
+// Until object layout, a scalar instance keeps its concrete argument token
+// in reloc_start. Distinct V types can have identical register layouts.
+GPU uint type_argument(Input b, uint i, Function caller) {
+    return caller.specialization && same(b, i, caller.name+2) ? caller.reloc_start : i;
+}
+
+GPU uint instance_id(Input b, uint id, uint arg) {
     for (uint p = b.functions[id].offset; p; p = b.functions[p-1].offset)
-        if (b.functions[p-1].specialization == type) return p-1;
+        if (same(b, b.functions[p-1].reloc_start, arg)) return p-1;
     return b.state->capacity;
 }
 
@@ -1458,12 +1477,14 @@ GPU_NOINLINE void specialize_calls(Input b, uint templates) {
                 if (decl.kind == Method) {
                     if (!qualified) continue;
                 } else if ((qualified && !mod) || file_module(b, decl.file) != mod) continue;
-                if (instance_id(b, p-1, type) != st.capacity) continue;
+                uint arg = type_argument(b, i+2, caller);
+                if (instance_id(b, p-1, arg) != st.capacity) continue;
                 if (st.count == st.capacity) return fail(b, i, 11);
                 Function f = decl;
                 f.specialization = uchar(type);
-                if (f.result == TypeParam || f.result == ArrayUnit + TypeParam)
-                    f.result = f.result - TypeParam + type;
+                f.reloc_start = arg;
+                if (f.result == TypeParam) f.result = type == OpaqueSlot ? Opaque : type;
+                else if (f.result == ArrayUnit + TypeParam) f.result = ArrayUnit + type;
                 f.pos = 0;
                 b.functions[st.count++] = f;
                 decl.offset = st.count;
@@ -1804,8 +1825,9 @@ GPU void index_program(Input b) {
             }
             uint id = st.count;
             bool storage = globals && word(b, i, "__global");
-            if (storage || word(b, i, "fn") || word(b, i, "const") || word(b, i, "struct")) {
-                f.kind = word(b, i, "struct") ? StructDecl :
+            bool is_union = word(b, i, "union");
+            if (storage || word(b, i, "fn") || word(b, i, "const") || word(b, i, "struct") || is_union) {
+                f.kind = is_union || word(b, i, "struct") ? StructDecl :
                          storage || word(b, i, "const") ? ConstantDecl : Plain;
                 i++;
                 uint scope = mod;
@@ -1855,6 +1877,7 @@ GPU void index_program(Input b) {
                 uint slot = function_slot(b, i, scope, f.external != 0);
                 if (slot == table_size(b)) return fail(b, i, 11);
                 if (f.kind == StructDecl) {
+                    if (is_union) f.attributes |= UnionStorage | NeedsConstructor;
                     f.second = uchar(alignment);
                     if (noinit) f.attributes |= NoInit;
                     if (!b.object[slot]) return fail(b, i, 3);
@@ -1881,6 +1904,11 @@ GPU void index_program(Input b) {
                         field_section(b, i, false);
                         if (f.argc == 64 || t[i].kind != Name) return fail(b, i, 3);
                         i++;
+                        if (is_union) {
+                            uint layout = scalar_layout(b.src, t[i]);
+                            if (!layout || t[i+1].kind == '=' || required_field(b, i+1)) return fail(b, i, 3);
+                            f.second = max(f.second, uchar(layout & 15));
+                        }
                         uint type = declared_type(b, i, file);
                         if (!type) return fail(b, i, 3);
                         if (record_array(type)) f.second |= owns_records;
@@ -1898,6 +1926,10 @@ GPU void index_program(Input b) {
                         }
                         i = after_field(b, next);
                         f.argc++;
+                    }
+                    if (is_union) {
+                        if (!f.argc || (f.attributes & (EmbedsRecord | EmbedsError))) return fail(b, f.name, 3);
+                        f.argc = 1; // one shared slot for value copies
                     }
                     f.end = i++;
                     if (!instance) f.limit = t[f.end].end * 8;
@@ -2264,7 +2296,7 @@ GPU void index_program(Input b) {
         Function f = b.functions[j-1];
         uint i = f.body;
         uint inner = read_type(b, i, false, f.file);
-        if (b.functions[inner-Record].attributes & EmbedsRecord) return fail(b, f.body, 3);
+        if (b.functions[inner-Record].attributes & (EmbedsRecord | UnionStorage)) return fail(b, f.body, 3);
     }
     if (templates) {
         specialize_calls(b, templates);

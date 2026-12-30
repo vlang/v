@@ -279,3 +279,33 @@ fn shift_right(mut a ArrayCode, wide bool, arithmetic bool) {
 	put(mut a, 0xd4200020)
 	put(mut a, op)
 }
+
+// All members share a single zero-initialized slot. A narrow write must
+// preserve the other bytes, even when the value is sign-extended in x1.
+fn union_store(mut a ArrayCode, member u32) {
+	width := member & 15
+	if width == 1 {
+		put(mut a, 0x39000001) // strb w1, [x0]
+	} else if width == 2 {
+		put(mut a, 0x79000001)
+	} else if width == 4 {
+		put(mut a, 0xb9000001)
+	} else {
+		put(mut a, 0xf9000001)
+	}
+}
+
+fn union_load(mut a ArrayCode, member u32) {
+	width := member & 15
+	mut op := u32(0xf9400000)
+	if width == 1 { op = 0x39400000 }
+	if width == 2 { op = 0x79400000 }
+	if width == 4 { op = 0xb9400000 }
+	if (member & signed_member) != 0 { op += 0x00400000 }
+	put(mut a, op)
+}
+
+fn union_storage(mut a ArrayCode) {
+	array_alloc(mut a, 8)
+	put(mut a, 0xf900001f) // str xzr, [x0]
+}
