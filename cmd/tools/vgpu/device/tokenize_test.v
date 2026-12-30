@@ -1,0 +1,97 @@
+module device
+
+fn test_tokenize_file_range() {
+	mut src := 'skip /* a /* nested */ b */ value |= 0x2a // ignored\n\$if x'.bytes()
+	end := u32(src.len)
+	src << [u8(0), 0, 0, 0]
+	mut tokens := []Token{len: src.len + 1}
+	assert tokenize(src, mut tokens, 5, end)
+	assert tokens[4] == Token{}
+	assert src[tokens[5].start..tokens[5].end].bytestr() == 'value'
+	assert tokens[5].kind == u32(Kind.name)
+	assert tokens[6].kind == u32(Kind.or_assign)
+	assert tokens[7].kind == u32(Kind.number)
+	assert tokens[8].kind == `$`
+	assert tokens[10].end == end
+	for i in 11 .. 15 {
+		assert tokens[i] == Token{end, end, u32(Kind.eof)}
+	}
+	assert tokens[15] == Token{}
+}
+
+fn test_unterminated_input() {
+	for input in ['/*', '/* /* */', '"', "r'", '`'] {
+		mut src := input.bytes()
+		src << [u8(0), 0, 0, 0]
+		mut tokens := []Token{len: src.len}
+		assert !tokenize(src, mut tokens, 0, u32(input.len))
+		assert tokens[0] == Token{0, u32(input.len), u32(Kind.bad)}
+		assert tokens[1].kind == u32(Kind.eof)
+	}
+}
+
+fn test_matrix_dimensions() {
+	for tag in 0 .. 11 {
+		for cols in [u32(1), 8, 1024] {
+			row := fixed_base + u32(tag) * fixed_unit + cols - 1
+			assert fixed_i32(row) == (tag == 3)
+			for rows in [u32(1), 16, 1024] {
+				t := matrix_of(rows, row)
+				assert matrix_type(t)
+				assert !fixed_i32(t)
+				assert fixed_length(t) == rows
+				assert matrix_row(t) == row
+				assert fixed_length(matrix_row(t)) == cols
+				assert matrix_of(1, t) == 0
+			}
+		}
+	}
+	assert matrix_of(0, fixed_base) == 0
+	assert matrix_of(1025, fixed_base) == 0
+	assert matrix_of(1, fixed_base + 1024) == 0
+	assert matrix_of(1, array_unit) == 0
+	for n in ['0', '32769', '1.2', '0xff'] {
+		assert dimension_value(n.bytes(), Token{0, u32(n.len), u32(Kind.number)}) == 0
+	}
+	assert dimension_value('32768'.bytes(), Token{0, 5, u32(Kind.number)}) == 32768
+}
+
+fn test_array_emission_stays_in_function() {
+	row := fixed_base + 2 * fixed_unit + 7
+	t := matrix_of(16, row)
+	for duplicate in [true, false] {
+		mut a := ArrayCode{ code: []u32{len: 64}, limit: 64 }
+		fixed_storage(mut a, t, row, false, duplicate)
+		assert a.err == 0
+		assert a.relocs == 2
+		assert a.code.filter(it == call_malloc).len == 2
+		for limit in 0 .. int(a.pc) {
+			mut small := ArrayCode{ code: []u32{len: limit + 1, init: 123}, limit: u32(limit) }
+			fixed_storage(mut small, t, row, false, duplicate)
+			assert small.err == 11
+			assert small.pc == limit
+			assert small.code[limit] == 123
+		}
+	}
+}
+
+fn test_rune_value() {
+	for input, expected in {
+		'`x`':                u32(120)
+		r'`\n`':              u32(10)
+		'`é`':                u32(233)
+		'`界`':               u32(0x754c)
+		'`🌊`':               u32(0x1f30a)
+		'``':                 bad_rune
+		'`yz`':               bad_rune
+		r'`\q`':              bad_rune
+		'`\xc0\x80`':         bad_rune
+		'`\xe0\x80\x80`':     bad_rune
+		'`\xed\xa0\x80`':     bad_rune
+		'`\xf4\x90\x80\x80`': bad_rune
+		'`\xe2\x82`':         bad_rune
+		'`\xe2A\xac`':        bad_rune
+	} {
+		assert rune_value(input.bytes(), Token{0, u32(input.len), u32(Kind.rune_lit)}) == expected
+	}
+}

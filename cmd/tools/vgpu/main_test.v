@@ -3812,3 +3812,144 @@ fn test_metal_large_function_index() ! {
 		assert result.output.trim_space() == '5000'
 	}
 }
+
+fn test_device_translation() ! {
+	source := kernel_source('test.v', 'module device
+fn read(a []u32, i u32) u32 { return a[i] }')!
+	assert source.contains('GPU uint read(GLOBAL const uint *a, uint i)')
+	assert source.contains('return a[i];')
+	kernel_source('bad.v', "module device
+fn unsupported() string { return 'text' }") or {
+		assert err.msg().contains('unsupported device')
+		return
+	}
+	assert false
+}
+
+fn test_metal_nested_fixed_arrays() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_matrices_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, 'module main
+const rows = 16
+const lanes = 8
+fn update(mut last [16][8]u64, k int, i int) {
+	last[k][i] = u64(42)
+	last[k][i] += u64(3)
+	last[k][i] |= u64(128)
+}
+fn main() {
+	mut last := [rows][lanes]u64{}
+	update(mut last, 15, 7)
+	println(last.len)
+	println(last[15].len)
+	println(last[15][7])
+	println(last[0][7])
+	mut pos := [16][8]u64{init: [8]u64{init: ~u64(0)}}
+	pos[1][0] = u64(3)
+	println(pos[1][0])
+	println(pos[0][0] == ~u64(0))
+	mut words := [2][3]i32{}
+	words[0][2] = i32(-3)
+	words[0][2] -= i32(7)
+	println(words[0][2])
+	println(words[1][0])
+	mut masks := [][8]u64{len: rows + 1}
+	masks[16][7] = last[15][7]
+	println(masks[16][7])
+	println(masks[0][7])
+	mut grid := [3][2]int{init: [2]int{init: index + 1}}
+	grid[1][0] = 4
+	println(grid[0][0])
+	println(grid[2][1])
+}
+')!
+		build(input, program)!
+		grid := os.exec([program])
+		assert grid.exit_code == 0, grid.output
+		assert grid.output.trim_space() == '16\n8\n173\n0\n3\ntrue\n-10\n0\n173\n0\n1\n2'
+		os.write_file(input, 'module main
+struct Box {
+	cells [2][3]string
+}
+fn main() {
+	mut source := [1, 2, 3]!
+	mut mat := [2][3]int{init: source}
+	source[0] = 7
+	mut other := mat
+	mat[0][0] = 8
+	mat[1] = source
+	source[0] = 9
+	other[1][0] = 10
+	mut row := mat[0]
+	row[0] = 11
+	println(other[0][0])
+	println(other[1][0])
+	println(mat[0][0])
+	println(mat[1][0])
+	println(row[0])
+	println(source[0])
+	item := Box{}
+	println(item.cells[1][2].len)
+	empty := [][3]int{len: 0}
+	println(empty.len)
+	b := [[1, 2]!, [3, 4]!]!
+	println(b[1][1])
+	bad := 4
+	println(b[1][bad] or { -1 })
+}
+')!
+		build(input, program)!
+		copy := os.exec([program])
+		assert copy.exit_code == 0, copy.output
+		assert copy.output.trim_space() == '1\n10\n8\n7\n11\n9\n0\n0\n4\n-1'
+		for invalid in [
+			'a := [1025][1]int{}',
+			'a := [1][1025]int{}',
+			'a := [2][3]int{init: [2]int{}}',
+			'a := [2][3]int{} a[0][0] = 1',
+			'mut a := [2][3]int{} a[0] = [3]u64{}',
+			'mut a := [2][3]int{} a[0][0][0] = 1',
+		] {
+			os.write_file(input, 'fn main() { ${invalid} }')!
+			build(input, program + '.o') or { continue }
+			assert false, invalid
+		}
+	}
+}
+
+fn test_metal_rune_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_runes_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		builder := os.read_file(os.join_path(@VMODROOT, 'vlib', 'strings', 'builder.c.v'))!
+		os.write_file(input, source_block(builder, 'pub struct IndentParam {')! + r'fn same(a rune, b rune) bool { return a == b }
+fn first(chars []rune) rune { return chars[0] }
+fn main() {
+	println(same(`é`, `é`))
+	println(same(`\n`, `x`))
+	println(int(first([`界`])))
+	println(int(`🌊`))
+	param := IndentParam{}
+	println(same(param.block_start, `{`))
+	println(same(param.block_end, `}`))
+	println(int(param.indent_char))
+	println(param.indent_count)
+}')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfalse\n30028\n127754\ntrue\ntrue\n32\n4'
+		for bad in ['`ab`', '`éx`', r'`\q`'] {
+			os.write_file(input, 'fn main() { println(int(${bad})) }')!
+			build(input, program + '.o') or { continue }
+			assert false, bad
+		}
+	}
+}

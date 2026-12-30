@@ -2,9 +2,6 @@
 struct State {
     uint error, pos, size, count, file_count, capacity, object_bytes, entry;
 };
-struct Token {
-    uint start, end, kind;
-};
 enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
 struct Function {
     uint name, file, body, end;
@@ -31,107 +28,6 @@ struct Input {
     GLOBAL uint *code;
     GLOBAL uint *object;
 };
-
-enum Kind {
-    Eof = 0, Name = 256, Number, FloatLit, StringLit, RuneLit, Bad, Declare, Eq, Ne, Le, Ge,
-    Inc, Dec, AddAssign, SubAssign, OrAssign, And, Or, Append, Arrow
-};
-
-GPU bool digit(uint c) { return c >= '0' && c <= '9'; }
-GPU uint hex_digit(uint c) {
-    if (digit(c)) return c - '0';
-    c |= 32;
-    return c >= 'a' && c <= 'f' ? c - 'a' + 10 : 16;
-}
-GPU bool letter(uint c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-}
-
-// A file of n bytes occupies at most n tokens. The host reserves four
-// additional slots for EOF and lookahead, so files can be lexed independently.
-GPU bool tokenize(Input b, uint begin, uint end) {
-    bool conditional = false;
-    GLOBAL uchar *s = b.src;
-    uint out = begin;
-    for (uint p = begin; p < end;) {
-        uint start = p, c = s[p++], k = c;
-        if (c == ' ' || c == '\n' || c == '\t' || c == '\r') continue;
-        if (c == '/' && s[p] == '/') {
-            while (p < end && s[p] != '\n') p++;
-            continue;
-        }
-        if (c == '/' && s[p] == '*') {
-            p++;
-            uint depth = 1;
-            while (p < end && depth) {
-                if (s[p] == '/' && s[p+1] == '*') { depth++; p += 2; }
-                else if (s[p] == '*' && s[p+1] == '/') { depth--; p += 2; }
-                else p++;
-            }
-            if (!depth) continue;
-            k = Bad;
-        } else if (c == 'r' && (s[p] == '\'' || s[p] == '"')) {
-            uint quote = s[p++];
-            while (p < end && s[p] != quote) p++;
-            k = p < end ? StringLit : Bad;
-            if (p < end) p++;
-        } else if (letter(c)) {
-            while (letter(s[p]) || digit(s[p])) p++;
-            k = Name;
-        } else if (digit(c)) {
-            k = Number;
-            if (c == '0' && s[p] == 'x') {
-                p++;
-                while (hex_digit(s[p]) < 16) p++;
-            } else {
-                bool octal = c == '0' && s[p] == 'o';
-                if (octal) p++;
-                while (digit(s[p]) || s[p] == '_') p++;
-                if (!octal && s[p] == '.' && digit(s[p+1])) {
-                    k = FloatLit;
-                    p++;
-                    while (digit(s[p]) || s[p] == '_') p++;
-                }
-                if (!octal && (s[p] == 'e' || s[p] == 'E')) {
-                    k = FloatLit;
-                    p++;
-                    if (s[p] == '+' || s[p] == '-') p++;
-                    while (digit(s[p])) p++;
-                }
-            }
-        } else if (c == '\'' || c == '"' || c == '`') {
-            while (p < end && s[p] != c) {
-                if (s[p] == '\\' && p + 1 < end) p++;
-                p++;
-            }
-            k = p < end ? (c == '`' ? RuneLit : StringLit) : Bad;
-            if (p < end) p++;
-        } else if (c == 0) k = Bad;
-        else if (c == '+' && s[p] == '+') { p++; k = Inc; }
-        else if (c == '-' && s[p] == '-') { p++; k = Dec; }
-        else if (c == '&' && s[p] == '&') { p++; k = And; }
-        else if (c == '|' && s[p] == '|') { p++; k = Or; }
-        else if (c == '<' && s[p] == '-') { p++; k = Arrow; }
-        else if (c == '<' && s[p] == '<') { p++; k = Append; }
-        else if (s[p] == '=') {
-            switch (c) {
-                case ':': k = Declare; break;
-                case '=': k = Eq; break;
-                case '!': k = Ne; break;
-                case '<': k = Le; break;
-                case '>': k = Ge; break;
-                case '+': k = AddAssign; break;
-                case '-': k = SubAssign; break;
-                case '|': k = OrAssign; break;
-            }
-            if (k != c) p++;
-        }
-        if (k == '$') conditional = true;
-        b.tokens[out++] = Token{start, p, k};
-    }
-    for (uint j = 0; j < 4; j++) b.tokens[out+j] = Token{end, end, Eof};
-    return conditional;
-}
 
 // Keep the comparison loop out of the many keyword sites in the Metal kernels.
 GPU_NOINLINE bool word(Input b, uint i, LITERAL const char *s) {
@@ -215,7 +111,7 @@ GPU bool has_globals(Input b, uint i) {
 // Compact only this file's tokens, preserving byte positions for diagnostics.
 // Function bodies keep their original tokens for statement/expression parsing.
 GPU void lex(Input b, uint begin, uint end) {
-    if (!tokenize(b, begin, end)) return;
+    if (!tokenize(b.src, b.tokens, begin, end)) return;
     if (has_globals(b, begin)) begin += 4;
     if (!word(b, begin, "module")) return;
     GLOBAL Token *t = b.tokens;
@@ -340,10 +236,10 @@ enum ValueType {
     MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
     SumRefMap = MapBase + 4 * MapKeyUnit, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasBase = AliasMap + 4 * SumBase,
-    Record = AliasBase + (U64 + 1) * SumBase, Reference = 1 << 23, ArrayUnit = 1 << 24,
+    Record = AliasBase + (U64 + 1) * SumBase, Reference = 1 << 23, ArrayUnit = array_unit,
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
-    ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (10 << 16),
-    FixedUnit = 1 << 15,
+    ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = fixed_base,
+    FixedUnit = fixed_unit,
     Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer
 };
 
@@ -361,11 +257,6 @@ GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArr
 static_assert(FixedBase >= ArrayUnit + OptionalEnum + SumBase &&
               FixedBase + 11 * FixedUnit <= ArrayUnit + EnumBase, "array type overlap");
 
-GPU uint fixed_length(uint type) {
-    // Store length minus one below the element tag.
-    return type >= FixedBase && type < FixedBase + 11 * FixedUnit ? (type & (FixedUnit-1)) + 1 : 0;
-}
-
 GPU uint fixed_tag(uint type) {
     switch (type) {
         case U8: return 1 * FixedUnit;
@@ -382,11 +273,8 @@ GPU uint fixed_tag(uint type) {
     }
 }
 
-GPU bool fixed_i32(uint type) {
-    return fixed_length(type) && (type - FixedBase) / FixedUnit == 3;
-}
-
 GPU uint element_type(uint type) {
+    if (matrix_type(type)) return matrix_row(type);
     if (type == ArrayUnit + OpaqueSlot) return Opaque;
     if (fixed_length(type)) {
         switch ((type - FixedBase) / FixedUnit) {
@@ -597,6 +485,8 @@ GPU_NOINLINE uint native_field(Input b, uint type, uint name, LOCAL uint &offset
 }
 
 GPU uint numeric_type(Input b, uint i) {
+    // Match the code point representation used for V rune literals.
+    if (word(b, i, "rune")) return Int;
     if (word(b, i, "f32")) return F32;
     if (word(b, i, "f64")) return F64;
     return integer_type(b, i);
@@ -615,6 +505,19 @@ GPU bool string_map(Input b, uint i) {
            word(b, i+2, "string") && b.tokens[i+3].kind == ']';
 }
 
+// Dimensions must be available when signatures are indexed.
+GPU uint array_dimension(Input b, uint i, uint file) {
+    Token n = b.tokens[i];
+    if (n.kind == Name) {
+        uint slot = function_slot(b, i, file_module(b, file), false);
+        if (slot == table_size(b) || !b.object[slot]) return 0;
+        Function size = b.functions[b.object[slot]-1];
+        if (size.kind != ConstantDecl || size.end != size.body+1) return 0;
+        n = b.tokens[size.body];
+    }
+    return dimension_value(b.src, n);
+}
+
 GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint marker = b.tokens[i].kind;
     if (!external && callback_type(marker)) {
@@ -626,29 +529,21 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (++rank > 32) return Void;
         i += 2;
     }
-    if (!external && b.tokens[i].kind == '[' && b.tokens[i+2].kind == ']' &&
-        (b.tokens[i+1].kind == Number || b.tokens[i+1].kind == Name)) {
-        uint elem = fixed_element(b, i+3);
-        if (elem != Int && !fixed_tag(elem)) { i = start; return Void; }
-        Token n = b.tokens[i+1];
-        if (n.kind == Name) {
-            // Array dimensions must be available while signatures are indexed.
-            uint slot = function_slot(b, i+1, file_module(b, file), false);
-            if (slot == table_size(b) || !b.object[slot]) { i = start; return Void; }
-            Function size = b.functions[b.object[slot]-1];
-            if (size.kind != ConstantDecl || size.end != size.body+1 ||
-                b.tokens[size.body].kind != Number) { i = start; return Void; }
-            n = b.tokens[size.body];
-        }
-        uint count = 0;
-        for (uint p = n.start; p < n.end; p++) {
-            if (!digit(b.src[p])) { i = start; return Void; }
-            count = count * 10 + b.src[p] - '0';
-            if (count > FixedUnit) { i = start; return Void; }
-        }
+    if (!external && b.tokens[i].kind == '[' && b.tokens[i+2].kind == ']') {
+        uint rows = 0, count = array_dimension(b, i+1, file);
         if (!count || rank == 32) { i = start; return Void; }
-        i += 4;
-        return rank*ArrayUnit + FixedBase + fixed_tag(elem) + count - 1;
+        i += 3;
+        if (!rank && b.tokens[i].kind == '[' && b.tokens[i+2].kind == ']') {
+            rows = count;
+            count = array_dimension(b, i+1, file);
+            if (!count || count > matrix_dim || rows > matrix_dim) { i = start; return Void; }
+            i += 3;
+        }
+        uint elem = fixed_element(b, i);
+        if (elem != Int && !fixed_tag(elem)) { i = start; return Void; }
+        i++;
+        uint row = FixedBase + fixed_tag(elem) + count - 1;
+        return rows ? matrix_of(rows, row) : rank*ArrayUnit + row;
     }
     bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
                b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ']';
@@ -884,7 +779,7 @@ GPU uint field_default(Input b, uint i, uint type) {
         return b.tokens[i].kind == FloatLit ? i+1 : 0;
     }
     if (type == Str && b.tokens[i].kind == StringLit) return i+1;
-    if (type == Int && b.tokens[i].kind == Name) return i+1;
+    if (type == Int && (b.tokens[i].kind == Name || b.tokens[i].kind == RuneLit)) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
     if (signed_type(type) || unsigned_type(type)) {
         if (!unsigned_type(type) && b.tokens[i].kind == '-') i++;

@@ -1,0 +1,215 @@
+module device
+
+// The host reserves four padding bytes and four extra token slots per file.
+struct Token {
+	start u32
+	end   u32
+	kind  u32
+}
+
+// Single-byte punctuation uses its ASCII value.
+enum Kind as u32 {
+	eof
+	name = 256
+	number
+	float_lit
+	string_lit
+	rune_lit
+	bad
+	declare
+	eq
+	ne
+	le
+	ge
+	inc
+	dec
+	add_assign
+	sub_assign
+	or_assign
+	logical_and
+	logical_or
+	append
+	arrow
+}
+
+fn digit(c u32) bool {
+	return c >= `0` && c <= `9`
+}
+
+fn hex_digit(c u32) u32 {
+	if digit(c) {
+		return c - `0`
+	}
+	lower := c | 32
+	if lower >= `a` && lower <= `f` {
+		return lower - `a` + 10
+	}
+	return 16
+}
+
+fn letter(c u32) bool {
+	return (c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || c == `_`
+}
+
+fn pair_kind(c u32, next u32) u32 {
+	if c == `+` && next == `+` { return u32(Kind.inc) }
+	if c == `-` && next == `-` { return u32(Kind.dec) }
+	if c == `&` && next == `&` { return u32(Kind.logical_and) }
+	if c == `|` && next == `|` { return u32(Kind.logical_or) }
+	if c == `<` && next == `-` { return u32(Kind.arrow) }
+	if c == `<` && next == `<` { return u32(Kind.append) }
+	if next == `=` {
+		if c == `:` { return u32(Kind.declare) }
+		if c == `=` { return u32(Kind.eq) }
+		if c == `!` { return u32(Kind.ne) }
+		if c == `<` { return u32(Kind.le) }
+		if c == `>` { return u32(Kind.ge) }
+		if c == `+` { return u32(Kind.add_assign) }
+		if c == `-` { return u32(Kind.sub_assign) }
+		if c == `|` { return u32(Kind.or_assign) }
+	}
+	return c
+}
+
+// Each GPU worker owns [begin, end) and the padding immediately following it.
+// Return whether the file needs the conditional declaration pass.
+fn tokenize(src []u8, mut tokens []Token, begin u32, end u32) bool {
+	mut conditional := false
+	mut cursor := begin
+	mut p := begin
+	for p < end {
+		start := p
+		c := u32(src[p])
+		p++
+		mut kind := c
+		if c == ` ` || c == `\n` || c == `\t` || c == `\r` {
+			continue
+		}
+		if c == `/` && src[p] == `/` {
+			for p < end && src[p] != `\n` { p++ }
+			continue
+		}
+		if c == `/` && src[p] == `*` {
+			p++
+			mut depth := u32(1)
+			for p < end && depth != 0 {
+				if src[p] == `/` && src[p + 1] == `*` {
+					depth++
+					p += 2
+				} else if src[p] == `*` && src[p + 1] == `/` {
+					depth--
+					p += 2
+				} else {
+					p++
+				}
+			}
+			if depth == 0 { continue }
+			kind = u32(Kind.bad)
+		} else if c == `r` && (src[p] == `'` || src[p] == `"`) {
+			quote := src[p]
+			p++
+			for p < end && src[p] != quote { p++ }
+			kind = u32(Kind.bad)
+			if p < end {
+				kind = u32(Kind.string_lit)
+				p++
+			}
+		} else if letter(c) {
+			for letter(src[p]) || digit(src[p]) { p++ }
+			kind = u32(Kind.name)
+		} else if digit(c) {
+			kind = u32(Kind.number)
+			if c == `0` && src[p] == `x` {
+				p++
+				for hex_digit(src[p]) < 16 { p++ }
+			} else {
+				octal := c == `0` && src[p] == `o`
+				if octal { p++ }
+				for digit(src[p]) || src[p] == `_` { p++ }
+				if !octal && src[p] == `.` && digit(src[p + 1]) {
+					kind = u32(Kind.float_lit)
+					p++
+					for digit(src[p]) || src[p] == `_` { p++ }
+				}
+				if !octal && (src[p] == `e` || src[p] == `E`) {
+					kind = u32(Kind.float_lit)
+					p++
+					if src[p] == `+` || src[p] == `-` { p++ }
+					for digit(src[p]) { p++ }
+				}
+			}
+		} else if c == `'` || c == `"` || c == 96 {
+			for p < end && src[p] != c {
+				if src[p] == `\\` && p + 1 < end { p++ }
+				p++
+			}
+			kind = u32(Kind.bad)
+			if p < end {
+				kind = u32(Kind.string_lit)
+				if c == 96 { kind = u32(Kind.rune_lit) }
+				p++
+			}
+		} else if c == 0 {
+			kind = u32(Kind.bad)
+		} else {
+			kind = pair_kind(c, src[p])
+			if kind != c { p++ }
+		}
+		if kind == `$` { conditional = true }
+		tokens[cursor] = Token{start, p, kind}
+		cursor++
+	}
+	mut j := u32(0)
+	for j < 4 {
+		tokens[cursor + j] = Token{end, end, u32(Kind.eof)}
+		j++
+	}
+	return conditional
+}
+
+// A sentinel above the byte range represents an unsupported escape.
+fn escaped_byte(ch u32) u32 {
+	if ch == `n` { return 10 }
+	if ch == `r` { return 13 }
+	if ch == `t` { return 9 }
+	if ch == `\\` || ch == `'` || ch == `"` || ch == 96 || ch == `$` { return ch }
+	return 256
+}
+
+const bad_rune = u32(0x110000)
+
+// Accept exactly one UTF-8 scalar or one of the supported byte escapes.
+fn rune_value(src []u8, token Token) u32 {
+	start := token.start + 1
+	end := token.end - 1
+	if start >= end { return bad_rune }
+	first := u32(src[start])
+	if first == `\\` {
+		if end != start + 2 { return bad_rune }
+		ch := escaped_byte(src[start + 1])
+		if ch > 255 { return bad_rune }
+		return ch
+	}
+	if first < 128 {
+		if end != start + 1 { return bad_rune }
+		return first
+	}
+	if first < 0xc2 || first > 0xf4 { return bad_rune }
+	mut length := u32(2)
+	if first >= 0xe0 { length++ }
+	if first >= 0xf0 { length++ }
+	if end - start != length { return bad_rune }
+	mut value := first & (127 >> length)
+	mut p := start + 1
+	for p < end {
+		next := u32(src[p])
+		if (next & 0xc0) != 0x80 { return bad_rune }
+		value = (value << 6) | (next & 63)
+		p++
+	}
+	if (length == 3 && value < 0x800) || (length == 4 && value < 0x10000)
+		|| (value >= 0xd800 && value <= 0xdfff) || value > 0x10ffff {
+		return bad_rune
+	}
+	return value
+}

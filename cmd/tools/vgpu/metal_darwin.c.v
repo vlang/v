@@ -9,8 +9,16 @@ import os
 
 fn C.vgpu_dispatch(shader &char, root &char, source &u8, files &u32, sizes &u32, threads &u32, result &u32, object &u8, message &char) int
 
+const device_kernel = generate_device_kernel()
+
+fn generate_device_kernel() string {
+	return kernel_source('tokenize.v', $embed_file('device/tokenize.v').to_string()) or { panic(err) } +
+		kernel_source('arrays.v', $embed_file('device/arrays.v').to_string()) or { panic(err) } +
+		kernel_source('arm64.v', $embed_file('device/arm64.v').to_string()) or { panic(err) }
+}
+
 fn metal_source() string {
-	return $embed_file('bindings.metal').to_string() +
+	return $embed_file('bindings.metal').to_string() + device_kernel +
 		$embed_file('frontend.h').to_string() + $embed_file('arm64.h').to_string() +
 		$embed_file('macho.h').to_string() + $embed_file('dispatch.metal').to_string()
 }
@@ -46,6 +54,8 @@ fn bootstrap(output string) ! {
 	shader := os.join_path(dir, 'compiler.metal')
 	os.write_file_array(obj, object)!
 	os.write_file(shader, metal_source())!
+	kernel := os.join_path(dir, 'device.metal')
+	os.write_file(kernel, device_kernel)!
 	native := os.exec(['xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-fobjc-arc',
 		'-c', os.join_path(root, 'standalone', 'runtime.m'), '-o', rt])
 	if native.exit_code != 0 {
@@ -53,7 +63,8 @@ fn bootstrap(output string) ! {
 	}
 	binary := os.join_path(dir, 'v_gpu')
 	objects << [rt, '-framework', 'Foundation', '-framework', 'Metal', '-sectcreate', '__DATA',
-		'__vgpu_runtime', rt, '-sectcreate', '__DATA', '__vgpu_source', shader]
+		'__vgpu_runtime', rt, '-sectcreate', '__DATA', '__vgpu_source', shader, '-sectcreate',
+		'__DATA', '__vgpu_device', kernel]
 	link_object(obj, binary, objects)!
 	os.rename(binary, os.abs_path(output))!
 }

@@ -156,6 +156,11 @@ static NSData *read_device_source(void) {
             return nil;
         }
         [code appendData:bytes];
+        if ([file isEqualToString:@"bindings.metal"]) {
+            NSData *kernel = section("__vgpu_device");
+            if (!kernel) return nil;
+            [code appendData:kernel];
+        }
     }
     return code;
 }
@@ -224,9 +229,12 @@ static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *
         NSString *shader = [dir stringByAppendingPathComponent:@"compiler.metal"];
         if (![section("__vgpu_runtime") writeToFile:rt atomically:NO]) return NO;
         if (![device_source writeToFile:shader atomically:NO]) return NO;
+        NSString *kernel = [dir stringByAppendingPathComponent:@"device.metal"];
+        if (![section("__vgpu_device") writeToFile:kernel atomically:NO]) return NO;
         [args addObjectsFromArray:@[rt, @"-framework", @"Foundation", @"-framework", @"Metal",
             @"-sectcreate", @"__DATA", @"__vgpu_runtime", rt,
-            @"-sectcreate", @"__DATA", @"__vgpu_source", shader]];
+            @"-sectcreate", @"__DATA", @"__vgpu_source", shader,
+            @"-sectcreate", @"__DATA", @"__vgpu_device", kernel]];
     }
     NSTask *ld = [NSTask new];
     ld.launchPath = @"/usr/bin/xcrun";

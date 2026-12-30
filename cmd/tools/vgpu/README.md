@@ -17,6 +17,7 @@ repository root on an arm64 Mac with the command line tools installed.
 /tmp/vgpu -o /tmp/hello.o examples/hello_world.v
 /tmp/vgpu -o /tmp/hello examples/hello_world.v
 /tmp/hello
+./vnew -cc clang cmd/tools/vgpu/device/tokenize_test.v
 ./vnew -cc clang cmd/tools/vgpu/main_test.v
 ```
 
@@ -42,12 +43,19 @@ The linker combines these two objects, embedding a copy of the native support ob
 and the device sources for reuse.
 The `x2` option runs the newly linked compiler for the second build.
 
-Each subsequent `self` uses the V driver and Metal kernels from the working tree.
+The tokenizer, fixed array dimensions and array instruction emitter live in `device/*.v`.
+At bootstrap, `kernel_gen.v` uses the V parser to translate these compiler functions to Metal.
+It accepts a small subset of V with scalar operations, structs and explicit buffer arguments.
+The host parser only reads the embedded compiler sources. Metal tokenizes and compiles user code.
+
+Each subsequent `self` reads the V driver and handwritten Metal kernels from the working tree.
+It reuses the translated functions from the embedded `__vgpu_device` section.
 The system linker links the fresh GPU-generated driver object with the embedded native
 support and packages the same kernels for compiling programs outside the repository.
 A failed compilation or link leaves the previous standalone executable intact.
 These generations need the SDK and linker but can run without the bootstrap V compiler.
-Repeat the initial bootstrap after changes to `metal.m` or `standalone/runtime.m`.
+Repeat the initial bootstrap after changing the device V sources, generator, `metal.m`
+or `standalone/runtime.m`.
 
 With no `-o`, both self commands write `v_gpu` in the repository root and leave `v` alone.
 Use `/tmp/v_gpu self -o /tmp/driver.o` to inspect the GPU-generated driver without linking.
@@ -93,7 +101,8 @@ build defines. Use explicit input files when other build selectors are needed.
   including any `?` or `!` marker. Guards, propagation and `or` work as for direct calls.
   Check nullable callbacks against `unsafe { nil }` before calling them.
 - `int`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `uint`, `u64`, `bool`, strings and
-  ASCII runes.
+  rune literals containing one UTF-8 scalar. The GPU subset represents `rune` arguments
+  and results as integer code points. Printing them directly produces a number.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
   Raw strings such as `r'abc'` preserve newlines, backslashes and dollar signs literally.
   `@VEXEROOT` yields the directory used to resolve `vlib` at compile time. The bootstrap tool
@@ -144,7 +153,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Constant arrays accept integer expressions starting with a literal, string literals and
   local or imported string constants. Add `!` after the closing bracket for fixed literal arrays.
   The driver sets no user defines, so `const limit = $d('limit', 200)` uses the integer literal.
-  An initial integer cast sets the element width, including for fixed arrays of ASCII runes.
+  An initial integer cast sets the element width, including for fixed arrays of rune literals.
   A constant array starting with a function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.
   Constant maps accept string literal keys and values of one kind
@@ -198,11 +207,16 @@ build defines. Use explicit input files when other build selectors are needed.
   Use `unsafe { [4096]voidptr{} }` for null pointers.
   Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
   4095 elements. Slicing produces a dynamic array.
+  Two-dimensional fixed arrays such as `[16][8]u64` accept lengths from 1 to 1024 on each
+  axis. Each index has its own bounds check. Fixed arrays support `init:` with an implicit
+  `index` for the current dimension. For example, `[2][3]int{init: [3]int{init: index}}`
+  creates two independent rows. Use `[][8]u64{len: n}` for a runtime row count.
+  Integer elements support `+=`, `-=` and `|=`. Use `~` for bitwise complement.
   For fixed `u64` arrays, `unsafe { voidptr(&words[0]) }` passes a bounds-checked element
   address to native code. Fixed `i32` arrays use four bytes per element, so a mutable
   `[2]i32{}` can receive two descriptors from `C.pipe(&fds[0])`.
 - Structs with named field initialization, field access, assignment to `mut:` fields
-  on mutable locals or arguments, and integer, string, boolean or nil defaults.
+  on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
   Struct literals must supply each field marked `@[required]`. In a `.c.v` file a reference
   field can default to `nil`. In other files use `unsafe { nil }`.
   Floating-point fields accept decimal literals, including negative values. Callback fields
@@ -364,8 +378,8 @@ compiles the compute kernels at runtime and submits five ordered dispatches.
    and relocations directly into the object. The host receives the final object or a diagnostic.
 
 The host writes the object and invokes Apple's `ld` with libSystem when linking is requested.
-No host compiler processes the input program. The device algorithms in `frontend.h`,
-`arm64.h` and `macho.h` use a shared pointer and buffer layout. Metal address spaces and
+No host compiler processes the input program. The V functions in `device/` and the device
+code in `frontend.h`, `arm64.h` and `macho.h` share the same buffer layout. Metal address spaces and
 entry points live in the two `.metal` files. A future CUDA implementation needs its own
 dispatch bridge, address space definitions and kernels calling the same device routines.
 The target architecture and object format are independent of the compute API.
