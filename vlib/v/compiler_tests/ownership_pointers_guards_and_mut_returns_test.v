@@ -205,7 +205,14 @@ fn main() {
 	assert run.exit_code == 0, run.output
 }
 
-fn test_optional_guard_clears_only_moved_source_wrapper() {
+const ownership_moves_dir = os.join_path(os.vtmp_dir(), 'v_ownership_moves_${tempname.unique_token()}')
+
+// Keep the generated C for the reassignment check even when the guard test runs first.
+fn ownership_moves_binary() !string {
+	output := os.join_path(ownership_moves_dir, 'program') + $if windows { '.exe' } $else { '' }
+	if os.is_file(output) {
+		return output
+	}
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
@@ -214,11 +221,8 @@ fn test_optional_guard_clears_only_moved_source_wrapper() {
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v_optional_guard_move_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v_optional_guard_move_input.v')
-	output := os.join_path(root, 'v_optional_guard_move_program')
+	os.mkdir_all(ownership_moves_dir)!
+	source := os.join_path(ownership_moves_dir, 'main.v')
 	os.write_file(source, "interface Drop {
 mut:
 \tdrop()
@@ -271,7 +275,7 @@ fn (mut h GenericHolder[T]) clear[T]() {
 \t}
 }
 
-fn main() {
+fn check_guard() {
 \tmut holder := Holder{
 \t\tvalue: [u8(1), 2]
 \t}
@@ -294,21 +298,61 @@ fn main() {
 \t\tassert bytes == [u8(5), 6]
 \t}
 \tassert cursor.calls == 1
-\tprintln('ok')
+\tprintln('guard ok')
 }
-") or {
-		panic(err)
+
+struct Owned implements IClone {
+mut:
+	values []int
+}
+
+struct Extender {}
+
+struct Parser {
+	extender Extender
+}
+
+fn (extender Extender) extend(mut value Owned, mut other Owned) Owned {
+	_ = extender
+	_ = other
+	value.values << 2
+	return value
+}
+
+fn check_reassign() {
+	mut value := Owned{
+		values: [1]
 	}
+	mut other := Owned{}
+	parser := Parser{}
+	value = parser.extender.extend(mut value, mut other)
+	assert value.values == [1, 2]
+	println('reassign ok')
+}
+
+fn main() {
+	match arguments()[1] {
+		'guard' { check_guard() }
+		'reassign' { check_reassign() }
+		else { panic('unknown fixture') }
+	}
+}
+")!
 	compile :=
 		cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-nocache',
-			'-no-parallel', '-o', output, source], '', {
+			'-no-parallel', source, '-b', 'c', '-keepc', '-o', output], '', {
 			'VFLAGS':               ''
 			'VTOOLS_CACHE_VERBOSE': ''
 		})
 	assert compile.exit_code == 0, compile.output
-	run := os.exec([output])
+	return output
+}
+
+fn test_optional_guard_clears_only_moved_source_wrapper() {
+	output := ownership_moves_binary()!
+	run := os.exec([output, 'guard'])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok', run.output
+	assert run.output.trim_space() == 'guard ok', run.output
 }
 
 fn test_ownership_arc_optional_guard_and_borrowed_array_fields() {
@@ -564,62 +608,12 @@ fn main() {
 }
 
 fn test_reassign_from_mut_parameter_return_does_not_drop_aliased_storage() {
-	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v_src := os.join_path(os.dir(@FILE), '../v.v')
-	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
-		os.real_path(shared)
-	} else {
-		@VEXE
-	}
-	root := os.join_path(os.vtmp_dir(), 'v_mut_param_return_reassign_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v_mut_param_return_reassign_input.v')
-	output := os.join_path(root, 'v_mut_param_return_reassign_program')
-	os.write_file(source, "struct Owned implements IClone {
-mut:
-	values []int
-}
-
-struct Extender {}
-
-struct Parser {
-	extender Extender
-}
-
-fn (extender Extender) extend(mut value Owned, mut other Owned) Owned {
-	_ = extender
-	_ = other
-	value.values << 2
-	return value
-}
-
-fn main() {
-	mut value := Owned{
-		values: [1]
-	}
-	mut other := Owned{}
-	parser := Parser{}
-	value = parser.extender.extend(mut value, mut other)
-	assert value.values == [1, 2]
-	println('ok')
-}
-") or {
-		panic(err)
-	}
-	compile :=
-		cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-nocache',
-			'-no-parallel', source, '-b', 'c', '-keepc', '-o', output], '', {
-			'VFLAGS':               ''
-			'VTOOLS_CACHE_VERBOSE': ''
-		})
-	assert compile.exit_code == 0, compile.output
+	output := ownership_moves_binary()!
 	c_source := os.read_file(output + '.c') or { panic(err) }
 	assert !c_source.contains('main__Owned __drop_assign'), c_source
-	run := os.exec([output])
+	run := os.exec([output, 'reassign'])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok', run.output
+	assert run.output.trim_space() == 'reassign ok', run.output
 }
 
 const interface_pointer_args_vexe = @VEXE
@@ -650,6 +644,7 @@ fn interface_pointer_args_compiler(work_dir string) string {
 const interface_pointer_args_dir = os.join_path(os.vtmp_dir(), 'v_interface_pointer_args_${tempname.unique_token()}')
 
 fn testsuite_end() {
+	os.rmdir_all(ownership_moves_dir) or {}
 	os.rmdir_all(interface_pointer_args_dir) or {}
 }
 
