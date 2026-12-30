@@ -23053,7 +23053,8 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		}
 		if callee.kind != .selector || callee.value !in ['split', 'split_any', 'fields']
 			|| !tc.comptime_initializer_is_static(source_id) {
-			tc.record_error_at(.condition_mismatch, '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string', source_id, source.pos)
+			pos := if source.kind == .range { tc.range_expr_pos(*source) } else { source.pos }
+			tc.record_error_at(.condition_mismatch, '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string', source_id, pos)
 			return
 		}
 		tc.push_scope()
@@ -23084,7 +23085,8 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		return
 	}
 	if !source_is_type && !source_is_value && !source_is_fn && node.typ != 0
-		&& flat.source_type_syntax(node.typ).first_capital() {
+		&& (flat.source_type_syntax(node.typ).first_capital()
+			|| tc.comptime_for_source_is_constant(node.typ_text())) {
 		tc.record_error_at(.unknown_type, '\$for expects a type name or variable name to be used here, but ${node.typ_text()} is not a type or variable name', _id, tc.comptime_for_source_pos(node))
 		return
 	}
@@ -23434,6 +23436,22 @@ fn (tc &TypeChecker) source_part_pos(pos token.Pos, prefix string, part string) 
 	relative := text.index(needle) or { return pos }
 	offset := start + relative + prefix.len
 	return token.new_span(pos.id, offset, offset + part.len)
+}
+
+// comptime_for_source_is_constant reports whether a `$for` source is a constant or a field of one,
+// from this module or an imported one. Neither a type nor a variable, its loop is never unrolled.
+fn (tc &TypeChecker) comptime_for_source_is_constant(source string) bool {
+	parts := source.split_nth('.', 3)
+	if tc.ident_resolves_to_value(parts[0]) {
+		return false
+	}
+	module_name := if parts.len > 1 { tc.resolve_import_alias(parts[0]) or { '' } } else { '' }
+	if module_name == '' {
+		return tc.const_key_for_name(parts[0]) != none
+	}
+	name := '${module_name}.${parts[1]}'
+	return name in tc.const_types
+		|| (name !in tc.global_names && tc.const_key_for_suffix(name) != none)
 }
 
 fn (tc &TypeChecker) comptime_for_source_pos(node flat.Node) token.Pos {

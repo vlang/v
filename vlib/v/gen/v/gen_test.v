@@ -3214,6 +3214,17 @@ fn test_formatter_keeps_comptime_string_expression_sources() {
 	assert vfmt('comptime_string_sources_twice', out) == out
 }
 
+fn test_formatter_keeps_comptime_for_sources() {
+	source := "fn main() {\n \$for a in ['a', 'b'] { println(a) }\n \$for b in (Point).fields { println(b) }\n \$for c in Box[map[string]int].fields { println(c) }\n \$for d in Box[[3]int].fields { println(d) }\n \$for e in Pair[[]int, map[string][]int].methods { println(e) }\n}\n"
+	out := vfmt('comptime_for_sources', source)
+	assert out.contains("\$for a in ['a', 'b'] {"), out
+	assert out.contains('\$for b in Point.fields {'), out
+	assert out.contains('\$for c in Box[map[string]int].fields {'), out
+	assert out.contains('\$for d in Box[[3]int].fields {'), out
+	assert out.contains('\$for e in Pair[[]int, map[string][]int].methods {'), out
+	assert vfmt('comptime_for_sources_twice', out) == out
+}
+
 // format_text must produce byte-identical output to the file path, or a
 // filesystem-less caller (like the Emscripten build) silently diverges from
 // `v fmt`.
