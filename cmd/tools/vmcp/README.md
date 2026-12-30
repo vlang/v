@@ -60,6 +60,9 @@ the last symbol returns an empty page. `symbol_count` remains the total, while
 that member in full. An undocumented member returns a single `found` field set to
 `false` and a hint.
 
+Function and method signatures include parameter names and types. For example,
+`os.write_file` shows `fn write_file(path string, text string) !`.
+
 `v_files` defaults to 500 entries and caps explicit limits at 2000.
 
 Compiler flags for `v_run`, `v_check` and `v_test_run` are placed before the

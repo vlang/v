@@ -138,14 +138,15 @@ pub:
 pub fn symbol_docs(ws &Workspace, dir string) []SymbolDoc {
 	mut out := []SymbolDoc{}
 	for file in module_files(dir) {
+		lines := os.read_lines(file) or { continue }
 		for decl in astquery.declarations(astquery.parse(file)) {
-			if decl.doc == '' || !is_exported(file, decl) {
+			if decl.doc == '' || !is_exported(lines, decl) {
 				continue
 			}
 			out << SymbolDoc{
 				name:      decl.name
 				kind:      decl.kind.str()
-				signature: signature_of(decl)
+				signature: signature_of(decl, lines)
 				file:      ws.relative(decl.file)
 				line:      decl.line
 				doc:       decl.doc
@@ -159,11 +160,7 @@ pub fn symbol_docs(ws &Workspace, dir string) []SymbolDoc {
 //
 // The flat AST folds the marker into an attribute bitmask rather than keeping it
 // on the node, so the source line is the authority.
-fn is_exported(file string, decl astquery.Declaration) bool {
-	source := os.read_file(file) or {
-		return false
-	}
-	lines := source.split_into_lines()
+fn is_exported(lines []string, decl astquery.Declaration) bool {
 	if decl.line < 1 || decl.line > lines.len {
 		return false
 	}
@@ -181,13 +178,45 @@ fn is_exported(file string, decl astquery.Declaration) bool {
 	return false
 }
 
+// function_header keeps the source spelling of generics, parameters and return types.
+// Stop at the body even for a one-line declaration.
+fn function_header(decl astquery.Declaration, lines []string) ?string {
+	if decl.line < 1 || decl.line > lines.len {
+		return none
+	}
+	mut parts := []string{}
+	// The declaration position can end at the name. Follow nested function
+	// types across lines, stopping at the end of a bodyless declaration too.
+	mut depth := 0
+	for line in lines[decl.line - 1..] {
+		code := line.all_before('//')
+		part := code.all_before('{').trim_space()
+		if part != '' {
+			parts << part
+		}
+		depth += part.count('(') - part.count(')')
+		if code.contains('{') || depth <= 0 {
+			break
+		}
+	}
+	mut header := parts.join(' ').all_after('fn ').trim_space()
+	if header.starts_with('(') {
+		header = header.all_after(')').trim_space()
+	}
+	if !header.contains('(') || !header.contains(')') {
+		return none
+	}
+	return header.replace('( ', '(').replace(' )', ')')
+}
+
 // signature_of renders a declaration the way a caller would write it.
-fn signature_of(decl astquery.Declaration) string {
+fn signature_of(decl astquery.Declaration, lines []string) string {
 	prefix := decl.kind.str()
 	return match decl.kind.str() {
 		'fn', 'method' {
 			receiver := if decl.receiver == '' { '' } else { '${decl.receiver}.' }
-			'fn ${receiver}${decl.name}() ${decl.type_name}'.trim_space()
+			header := function_header(decl, lines) or { '${decl.name}() ${decl.type_name}'.trim_space() }
+			'fn ${receiver}${header}'
 		}
 		'field', 'enum_value' {
 			'${prefix} ${decl.name} ${decl.type_name}'.trim_space()

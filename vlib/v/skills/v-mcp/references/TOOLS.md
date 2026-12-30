@@ -131,6 +131,16 @@ A bare module lists its documented symbols. A dotted name returns one member wit
 its signature, source file and line. An undocumented member reports `found: false`
 with a hint rather than an empty object.
 
+Use the parameter names and types in the signature to check a call like this one.
+
+```v
+import os
+
+fn save(path string, text string) ! {
+	os.write_file(path, text)!
+}
+```
+
 ## Checking
 
 ### `v_check`

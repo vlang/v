@@ -407,6 +407,17 @@ fn test_files_clamps_an_enormous_limit() {
 	assert clamp_file_limit(1) == 1
 }
 
+fn test_stdlib_doc_includes_function_and_method_parameters() {
+	answer := call_tool('v_stdlib_doc', '{"symbol":"os.write_file"}')
+	assert answer.contains('fn write_file(path string, text string) !'), answer
+	ws := probe_workspace()
+	os.write_file(probe_path('sample/api.v'), 'module sample\n\npub struct Item {}\n\n' +
+		'// apply calls f.\npub fn (i Item) apply(\n f fn (int) int,\n x int\n) int { return f(x) }\n')!
+	method := call_tool_on(ws, 'v_stdlib_doc', '{"symbol":"sample.apply"}')
+	assert method.contains('fn Item.apply(f fn (int) int, x int) int'), method
+	assert !method.contains('return f'), method
+}
+
 fn test_stdlib_doc_bounds_large_limits_and_offsets() {
 	max_limit := if sizeof(int) == 8 { int(0x7fffffffffffffff) } else { int(0x7fffffff) }
 	assert max_limit > 0
@@ -597,26 +608,27 @@ fn test_signature_of_renders_the_forms_a_caller_writes() {
 	fn_decl := astquery.Declaration{
 		kind:      .fn
 		name:      'read_file'
+		line:      1
 		type_name: 'string'
 	}
-	assert signature_of(fn_decl) == 'fn read_file() string'
+	assert signature_of(fn_decl, ['pub fn read_file(path string) string {']) == 'fn read_file(path string) string'
 	method := astquery.Declaration{
 		kind:      .method
 		name:      'write'
 		receiver:  'Builder'
 		type_name: 'void'
 	}
-	assert signature_of(method) == 'fn Builder.write() void', signature_of(method)
+	assert signature_of(method, []) == 'fn Builder.write() void', signature_of(method, [])
 	field := astquery.Declaration{
 		kind:      .field
 		name:      'len'
 		type_name: 'int'
 	}
-	assert signature_of(field) == 'field len int', signature_of(field)
+	assert signature_of(field, []) == 'field len int', signature_of(field, [])
 	assert signature_of(astquery.Declaration{
 		kind: .struct
 		name: 'Builder'
-	}) == 'struct Builder'
+	}, []) == 'struct Builder'
 }
 
 fn test_doctor_reports_the_installation() {
