@@ -1376,6 +1376,29 @@ fn test_server_close_waits_for_the_client() {
 	assert c.wbuf.len == 0 && c.close_after && c.live.ws_code == 4000
 }
 
+fn test_ws_subprotocol_is_case_sensitive() {
+	mut seen := &Seen{}
+	mut r := ws_router()
+	r.add(.get, '/room/:room', [up(full_handler(mut seen))]) or { panic(err) }
+	mut w := new_worker(r, Options{ send_date: false }, 0)
+	for offer, expected in {
+		'Chat':          ''
+		'V2.chat, chat': 'chat'
+	} {
+		mut c := new_conn()
+		req := upgrade_req('/room/red', 'sEC-WebSocket-Protocol: ${offer}\r\n')
+		feed_request(mut w, mut c, req.replace('Upgrade: websocket', 'Upgrade: WebSocket'))
+		assert response_view(c).starts_with('HTTP/1.1 101')
+		assert w.ws.protocol() == expected
+		if expected == '' {
+			assert !response_view(c).contains('Sec-WebSocket-Protocol')
+		} else {
+			assert response_view(c).contains('Sec-WebSocket-Protocol: ${expected}\r\n')
+		}
+		w.ws_end(mut c)
+	}
+}
+
 fn test_open_close_params_and_subprotocol() {
 	mut seen := &Seen{}
 	mut r := ws_router()
