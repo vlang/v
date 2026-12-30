@@ -52,7 +52,10 @@ pub mut:
 	source string
 	// Target profile or architecture hint (for example 'sm_80' or 'spirv1.6');
 	// empty means backend default.
-	profile               string
+	profile string
+	// Target format hint (for example 'spirv' or 'wgsl'); empty means backend
+	// default.
+	target                string
 	buffers               []BufferSpec
 	passes                []PassDesc
 	required_capabilities []string
