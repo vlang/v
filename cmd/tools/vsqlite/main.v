@@ -105,7 +105,6 @@ fn main() {
 		eprintln('Error: cannot open "${args[0]}": ${err}')
 		exit(1)
 	}
-	db.exec_none('PRAGMA journal_mode=WAL')
 	db.exec_none('PRAGMA foreign_keys=ON')
 
 	mut app := App{
@@ -663,7 +662,6 @@ fn (mut app App) dot_cmd(cmd string) {
 				eprintln('Error: cannot open "${parts[1]}": ${err}')
 				return
 			}
-			new_db.exec_none('PRAGMA journal_mode=WAL')
 			new_db.exec_none('PRAGMA foreign_keys=ON')
 			app.db.close() or {
 				eprintln('Error closing "${app.db_path}": ${err}')
