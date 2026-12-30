@@ -109,6 +109,9 @@ V includes a built-in SQLite CLI as a replacement for `sqlite3`:
 v sqlite mydb.db
 ```
 
+Opening a database at startup or with `.open` preserves its journal mode.
+Run `PRAGMA journal_mode=WAL;` to enable write-ahead logging explicitly.
+
 Features include a full readline REPL with history and tab
 completion, 9 output modes (`table`, `box`, `markdown`, `csv`,
 `json`, `line`, `html`, `insert`, `quote`), `.dump`,
