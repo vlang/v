@@ -469,7 +469,7 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker) MarkusedDecl
 				result.body_in_cached_header << fn_decl_file.ends_with('.vh')
 			}
 			has_dot := node.value.index_u8(`.`) >= 0
-			can_suffix_match := !markused_fn_decl_is_generic_template(node, a)
+			can_suffix_match := !markused_fn_decl_is_generic_template(node)
 			if trace_markused {
 				result.fn_count++
 				if has_dot {
@@ -1179,7 +1179,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	if all_functions {
 		for index, node_idx in body_ids {
 			node := a.nodes[node_idx]
-			if node.kind != .fn_decl || markused_fn_decl_is_generic_template(node, a) {
+			if node.kind != .fn_decl || markused_fn_decl_is_generic_template(node) {
 				continue
 			}
 			enqueue(qualify_fn(body_modules[index], node.value), mut used, mut queue)
@@ -2286,18 +2286,8 @@ fn add_candidate_suffix(mut suffixes map[string]bool, name string) {
 	suffixes[name.all_after_last('.')] = true
 }
 
-fn markused_fn_decl_is_generic_template(node flat.Node, a &flat.FlatAst) bool {
-	if node.generic_params().len > 0 || node.value.contains('[')
-		|| flat.source_type_query(node.typ).has(.generic_word) {
-		return true
-	}
-	for i in 0 .. node.children_count {
-		child := a.child_node(&node, i)
-		if child.kind == .param && flat.source_type_query(child.typ).has(.generic_word) {
-			return true
-		}
-	}
-	return false
+fn markused_fn_decl_is_generic_template(node flat.Node) bool {
+	return node.generic_params().len > 0 || node.value.contains('[')
 }
 
 // add_fn_decl_info registers `info` under the key `name`. Every key gets a dense
@@ -2343,7 +2333,7 @@ fn fn_decl_infos_for_generic_specialization_name(name string, fn_decl_lists map[
 		mut generic_infos := []FnDeclInfo{}
 		for info in infos {
 			node := a.node(info.node_id)
-			if markused_fn_decl_is_generic_template(node, a) {
+			if markused_fn_decl_is_generic_template(node) {
 				generic_infos << info
 			}
 		}
@@ -3147,7 +3137,7 @@ fn build_prepared_markused_declarations(a &flat.FlatAst, tc &types.TypeChecker) 
 		result.body_modules << fn_decl_module
 		result.body_import_contexts << fn_decl_import_context
 		has_dot := node.value.index_u8(`.`) >= 0
-		can_suffix_match := !markused_fn_decl_is_generic_template(node, a)
+		can_suffix_match := !markused_fn_decl_is_generic_template(node)
 		info := FnDeclInfo{
 			node_id:           flat.NodeId(node_idx)
 			module:            fn_decl_module
