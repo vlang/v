@@ -240,6 +240,12 @@ fn test_parser_rejects_invalid_entity_references() {
 	}
 }
 
+fn test_cdata_requires_opening_bracket() {
+	assert parse_error('<r><![CDATAhello]]></r>') == 'Expected "[" after "<![CDATA".'
+	assert parse_error('<r><![CDATA]]></r>') == 'Expected "[" after "<![CDATA".'
+	assert children_of('<r><![CDATA[ hi ]]></r>')! == [XMLNodeContents(XMLCData{ text: ' hi ' })]
+}
+
 fn test_parser_preserves_cdata_and_decodes_separate_text_runs() {
 	doc := XMLDocument.from_string('<r>a&amp;<!--c-->b&lt;<![CDATA[&amp;]]>c&gt;</r>')!
 	assert doc.root.children == [XMLNodeContents('a&'), XMLComment{ text: 'c' }, 'b<',
