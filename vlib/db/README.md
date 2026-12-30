@@ -82,6 +82,15 @@ Implement `DriverFactory.connect() !&Driver` to use a third-party driver with `n
 `new_db`, or the named registry described below. The factory must support concurrent calls
 and return an independent physical connection each time. `Pool.acquire()` and `DB.acquire()`
 return fresh `Conn` handles;
+`DB.close()` and `Pool.close()` stop acquisition and close idle connections. Borrowed
+connections close when released. To wait for all physical closes, call
+`database.close_ctx(mut ctx)!` or `pool.close_ctx(mut ctx)!`. Release your own connections
+first. Cancellation ends the wait and leaves the pool closed. Another call with a fresh
+context can wait for shutdown to finish. After all close attempts finish, `close_ctx()`
+returns the first `Driver.close()` error recorded during the pool's lifetime, if any.
+Repeated waits report the same error without retrying the driver. As before, `close()`
+does not report physical close errors.
+
 `Conn.close()` returns the physical connection. A released handle remains invalid even
 when another caller acquires the same physical connection. Copies of a `Conn` share the same
 checkout: releasing any copy invalidates every copy and returns the physical connection once.
@@ -216,10 +225,20 @@ differ. Every field must have a matching column, and extra columns are ignored. 
 supports `string`, `int`, `i64`, `f64`, `bool`, `time.Time`, and their `?T` forms;
 other types are reported as unsupported.
 
-`DriverRow.vals` contains only strings, so SQL `NULL` and an empty string are
-indistinguishable. Both become `''` in non-optional fields and `none` in optional ones.
-Backends that preserve NULL (such as `db.pg`'s `Row.val_opt`) are more precise, but that
-information is lost when a query goes through the shared `Driver` interface.
+Legacy queries and `exec` keep the original `DriverRow` layout. SQL `NULL` and empty text
+both read as `''` and scan as `none` into optional fields on legacy cursors.
+
+Use `database.query_nullable(sql, params)!` to preserve SQL `NULL`. Pass `[]` for a plain
+query. After `next()`, `rows.nullable_row()!` returns a copy with `is_null(i)` and
+`val_opt(i)`. The latter returns `none` for SQL `NULL` or a missing column. On this cursor
+`scan` preserves empty text in `?string` fields. Other optional types still treat empty
+input as `none`. The ordinary `row()`, `val()` and `values()` still flatten NULL to `''`.
+
+`conn.exec_nullable(sql, params)!` returns `[]db.NullableRow` directly. SQLite, PostgreSQL
+and MySQL support plain and parameterized queries. MSSQL supports plain queries only.
+Custom drivers may implement `db.NullableDriver` by returning each `DriverRow` with
+parallel `nulls` flags in a `NullableRow`. Missing flags mean non-NULL. Without this
+capability, nullable queries fail before execution. Existing drivers need no changes.
 
 ## Driver registration and raw connections
 
