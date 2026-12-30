@@ -1357,7 +1357,8 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	}
 	v_bin := build_driver_cli_v3()
 	source := os.join_path(root, 'hello.v')
-	os.write_file(source, "fn main() { message := 'ok'; println(message) }\n") or { panic(err) }
+	// Literal output avoids building runtime objects with the deliberately failing C compiler.
+	os.write_file(source, "fn main() { println('ok') }\n")!
 
 	internal_define_source := os.join_path(root, 'internal_define.v')
 	os.write_file(internal_define_source, "fn main() {\n\tmessage := 'runtime'\n\tprintln(message)\n\t\$if v3_backend ? {\n\t\tprintln('v3_backend_leaked_to_user')\n\t} \$else {\n\t\tprintln('v3_backend_stays_internal')\n\t}\n}\n")!
@@ -1415,7 +1416,10 @@ fn main() {
 	release_output := os.join_path(root, 'debug_comptime_release')
 	release_build := spawn cmdexec.run(v_bin, ['-o', release_output, debug_source])
 	debug_output := os.join_path(root, 'debug_comptime_debug')
-	debug_build := spawn cmdexec.run(v_bin, ['-g', '-o', debug_output, debug_source])
+	// Check the compatibility flags and kept C file on the same -g build.
+	kept_before := kept_c_files(os.vtmp_dir())
+	debug_build := spawn cmdexec.run(v_bin, ['-stats', '-show-timings', '-showcc', '-keepc', '-w',
+		'-g', '-cflags', '-w', '-enable-globals', '-o', debug_output, debug_source])
 	wasm_c_output := os.join_path(root, 'hello_emscripten.c')
 	wasm_build := spawn cmdexec.run(v_bin, ['-os', 'wasm32_emscripten', '-o', wasm_c_output, source])
 	// Keep production optimization for mul_64 without linking unrelated runtime support.
@@ -1429,6 +1433,12 @@ fn main() {
 	assert release_run.exit_code == 0, release_run.output
 	assert release_run.output.trim_space() == 'release'
 	assert debug_compile.exit_code == 0, debug_compile.output
+	assert os.is_file(driver_cli_executable(debug_output))
+	assert !os.exists(debug_output + '.c')
+	new_kept_files := kept_c_files(os.vtmp_dir()).filter(it !in kept_before
+		&& os.file_name(it).starts_with('debug_comptime_debug.'))
+	assert new_kept_files.len == 1, new_kept_files.str()
+	os.rm(new_kept_files[0])!
 	debug_run := cmdexec.run(debug_output, [])
 	assert debug_run.exit_code == 0, debug_run.output
 	assert debug_run.output.trim_space() == 'debug'
@@ -1460,10 +1470,6 @@ fn main() {
 	os.write_file(broken_main, '#flag -DDUMP_PROBE_DEFINE\n#flag -I "${dump_include_dir}"\n#flag ${os.join_path(root, 'dump_broken.o')}\n\nfn main() {}\n')!
 	dump_c_flags_file := os.join_path(root, 'dump.cflags')
 	broken_output := os.join_path(root, 'dump_broken_output.c')
-	compat_output := os.join_path(root, 'hello_compat')
-	kept_before := kept_c_files(os.vtmp_dir())
-	compat_build := spawn cmdexec.run(v_bin, ['-stats', '-show-timings', '-showcc', '-keepc', '-w',
-		'-g', '-cflags', '-w', '-enable-globals', '-o', compat_output, source])
 	broken_build := spawn cmdexec.run(v_bin, ['-nocache', '-dump-c-flags', dump_c_flags_file, '-o',
 		broken_output, broken_main])
 	// vab passes `-dump-modules <file>`; the value must not become a second input path.
@@ -1475,16 +1481,7 @@ fn main() {
 	file_list_compile := cmdexec.run(v_bin, ['-nocache', '-o', file_list_output, file_list_main,
 		'-file-list', file_list_dir])
 	dump_compile := dump_build.wait()
-	compat_compile := compat_build.wait()
 	broken_compile := broken_build.wait()
-
-	assert compat_compile.exit_code == 0, compat_compile.output
-	assert os.is_file(driver_cli_executable(compat_output))
-	assert !os.exists(compat_output + '.c')
-	new_kept_files := kept_c_files(os.vtmp_dir()).filter(it !in kept_before
-		&& os.file_name(it).starts_with('hello_compat.'))
-	assert new_kept_files.len == 1, new_kept_files.str()
-	os.rm(new_kept_files[0])!
 
 	assert file_list_compile.exit_code == 0, file_list_compile.output
 	file_list_run := cmdexec.run(file_list_output, [])
@@ -1554,14 +1551,10 @@ pub fn value() int {
 	false_exe := os.find_abs_path_of_executable('false') or { '' }
 	mut cc_builds := []thread os.Result{}
 	if false_exe != '' {
-		// Exercise the final C compiler command without needing runtime objects
-		// to be built by the deliberately failing compiler first.
-		false_cc_source := os.join_path(root, 'false_cc.v')
-		os.write_file(false_cc_source, "fn main() { println('ok') }\n")!
 		cc_builds << spawn cmdexec.run(v_bin, ['-prod', '-no-prod-options', '-showcc', '-cc',
-			false_exe, '-o', os.join_path(root, 'false_cc_custom_prod'), false_cc_source])
+			false_exe, '-o', os.join_path(root, 'false_cc_custom_prod'), source])
 		cc_builds << spawn cmdexec.run(v_bin, ['-prod', '-showcc', '-cc', false_exe, '-o',
-			os.join_path(root, 'false_cc'), false_cc_source])
+			os.join_path(root, 'false_cc'), source])
 	}
 	project_build := spawn cmdexec.run_in(v_bin, [project], work_dir)
 
@@ -1590,14 +1583,15 @@ pub fn value() int {
 		results := cc_builds.wait()
 		custom_prod_result := results[0]
 		cc_result := results[1]
-		assert cc_result.exit_code != 0
 		plain_command := cmdexec.display(false_exe, ['-std=gnu11'])
 		feature_command := cmdexec.display(false_exe, ['-D_GNU_SOURCE', '-std=gnu11'])
-		assert cc_result.output.contains(plain_command) || cc_result.output.contains(feature_command), cc_result.output
+		for result in results {
+			assert result.exit_code != 0
+			assert result.output.contains(plain_command) || result.output.contains(feature_command), result.output
+		}
 		assert cc_result.output.contains('-O3'), cc_result.output
 		assert cc_result.output.contains('-flto'), cc_result.output
 		assert !cc_result.output.contains('-O2'), cc_result.output
-		assert custom_prod_result.exit_code != 0
 		assert !custom_prod_result.output.contains('-O3'), custom_prod_result.output
 		assert !custom_prod_result.output.contains('-flto'), custom_prod_result.output
 	}
