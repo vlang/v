@@ -304,9 +304,7 @@ fn (mut g Generator) array_getter(node &flat.Node, owner &flat.Node, binding Bin
 		return g.failure(node, 'call to `${target}` cannot be abstracted')
 	}
 	array := binding.value
-	if binding.array_alias_decl in [.initializer, .parameter] && g.direct_array_type(array.alias_name)
-		&& target == '${array.alias_name}.[]' && !g.hidden_functions[target]
-		&& !g.conditional_functions[target] {
+	if g.direct_array_index_method(binding, target) {
 		key := g.position(g.a.child(node, 1), mut state)!
 		if !key.typ.is_integer() { return g.failure(node, 'an element index must be an integer') }
 		// A key expression can change the header before the receiver is read.

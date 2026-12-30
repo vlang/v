@@ -1032,9 +1032,14 @@ unsupported calls, including getters that return buffers. If a call can resize
 the array, its length becomes unknown. A copy made before the call keeps its
 own length when only the original header can change.
 
-For indexed assignment, the verifier checks the index and evaluates the right side.
-For a named initializer with a known empty setter and no custom getter,
-the assignment preserves the array's length, elements and shared views.
+For a plain assignment `a[i] = x` that calls a custom setter on a named
+initializer or a `mut` alias parameter, the key need not be in bounds.
+The verifier checks both arguments. For example, `a[6] = values.pop()` still
+requires a nonempty `values`, even when the setter ignores both arguments.
+With a known empty setter and no custom getter, the call preserves the array's
+length, elements and shared views after the arguments have run.
+If dispatch is uncertain, the verifier checks the possible built-in store
+without assuming its bounds hold for subsequent statements.
 For other custom setters, including those on arrays of a local element type,
 the verifier leaves the resulting length and contents unknown and forgets
 the contents of shared views. Compound writes that may also call a custom

@@ -293,9 +293,13 @@ For other getters or uncertain dispatch, the verifier leaves the result unknown
 or skips unsupported calls, including getters with non-scalar results.
 The built-in `first()`, `last()` and `pop()` still read the stored elements.
 
-If the setter has an empty body and there is no custom getter, the verifier
-preserves the array and shared views after checking the index and evaluating
-the right side. Other custom setters still have the effects of an abstract call.
+For a plain assignment to a known setter on a named initializer or a `mut`
+alias parameter, the verifier checks both arguments without requiring the
+key to be in bounds. An empty setter with no custom getter preserves the
+array and shared views after argument evaluation. Other custom setters
+have the effects of an abstract call. If dispatch is uncertain, the verifier
+checks the possible built-in store without assuming its bounds hold.
+
 The built-in `a.pop()` preserves a saved slice. When the verifier can identify
 the managed local buffer, it also preserves the slice across subsequent writes
 to the shortened array. A local reassignment to a fresh array literal,

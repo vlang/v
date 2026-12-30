@@ -852,13 +852,20 @@ fn (g &Generator) array_index_method(binding Binding, method string, simple bool
 	return target
 }
 
+// Only these declarations keep a direct alias for operator dispatch.
+// A possible match by element width alone still needs a storage check.
+fn (g &Generator) direct_array_index_method(binding Binding, target string) bool {
+	return binding.array_alias_decl in [.initializer, .parameter]
+		&& target.all_before_last('.') == binding.value.alias_name
+		&& g.direct_array_type(binding.value.alias_name)
+		&& !g.hidden_functions[target] && !g.conditional_functions[target]
+}
+
 // A known empty setter evaluates its operands but leaves the receiver and
 // any shared slices intact. A custom getter can still change what reads
 // observe, so do not expose the saved elements in that case.
 fn (g &Generator) empty_array_setter(target string, binding Binding) bool {
-	if binding.array_alias_decl != .initializer || target != '${binding.value.alias_name}.[]='
-		|| target in g.abstract_targets || g.hidden_functions[target] || g.conditional_functions[target]
-		|| g.inline_exit.active || g.in_induction || g.is_method_name('[]') {
+	if target in g.abstract_targets || g.inline_exit.active || g.in_induction || g.is_method_name('[]') {
 		return false
 	}
 	f := g.functions[target] or { return false }
@@ -872,6 +879,13 @@ fn (g &Generator) empty_array_setter(target string, binding Binding) bool {
 		&& g.a.node(f.node).children_count == 3 && g.a.node(receiver.node).op == .dot
 		&& receiver.is_mut && receiver.alias_name == binding.value.alias_name
 		&& f.parameters[1].typ == .integer && f.parameters[2].typ == binding.value.element_type
+}
+
+fn (mut g Generator) array_setter_effect(node &flat.Node, owner string, mut state State) ! {
+	g.check_local_effect(node)!
+	g.escape_local(owner, state)
+	g.escaped_headers[owner] = true
+	g.unseen_effect(node, true, mut state)!
 }
 
 struct ArrayStore {
@@ -1035,6 +1049,29 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State, mut store A
 		return
 	}
 	mut array := g.mutable_array(owner, state)!
+	binding := state.bindings[owner.value]
+	setter := g.array_setter(binding, node.op)
+	if setter != '' {
+		signature := g.signatures[setter] or { return g.failure(node, 'ambiguous array index setter') }
+		if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature)
+			|| (node.op != .assign && (array.element_type == .opaque || g.is_method_name('[]'))) {
+			return g.failure(node, 'call to `${setter}` cannot be abstracted')
+		}
+		if node.op == .assign && g.direct_array_index_method(binding, setter) {
+			// The key and value are call arguments. Neither a bounds check
+			// nor an element access precedes the setter.
+			g.forget_element_write(node, mut state)!
+			if g.empty_array_setter(setter, binding) {
+				store.ignored = true
+				return
+			}
+			g.array_setter_effect(node, owner.value, mut state)!
+			return
+		}
+	}
+	// If dispatch is uncertain, check the possible built-in store without
+	// using its bounds to prove anything on the setter path.
+	may_call_setter := setter != '' && node.op == .assign
 	before := state.path
 	rhs_id := g.a.child(node, 1)
 	active := g.can_change(rhs_id)
@@ -1043,7 +1080,7 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State, mut store A
 		&& g.simple_array_call(g.a.node(rhs_id), state) != none
 		&& !g.array_overrides_method('[]=')
 	begin := g.order_mark(active && !saved_index, state)
-	mut index := g.checked_index(lhs, array, mut state)!
+	mut index := g.index_with_bounds(lhs, array, !may_call_setter, mut state)!
 	indexed := state.path
 	// The right side can also run before a call in the index.
 	if split { state.path = before }
@@ -1054,7 +1091,9 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State, mut store A
 	if split { state.path = g.path_and(indexed, state.path) }
 	if active {
 		effects := g.effects_since(mark, state)
-		if !saved_index {
+		if may_call_setter {
+			g.check_order(g.a.child(lhs, 1), effects, state)!
+		} else if !saved_index {
 			index = g.settle_index(g.a.child(node, 0), index, OperandGoals{begin, begin, mark}, effects, array.length, mut
 				state)!
 		}
@@ -1067,32 +1106,16 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State, mut store A
 			if array.length != previous {
 				bounds := '(bvult ${index} ${array.length})'
 				g.safety(node, 'element index is in bounds after the call', bounds, mut state)
-				state.path = g.path_and(state.path, bounds)
+				if !may_call_setter { state.path = g.path_and(state.path, bounds) }
 			}
 		}
 	}
-	// A custom setter can ignore the value, replace the array or write
-	// other cells. Check the operands before discarding the shared state.
-	binding := state.bindings[owner.value]
-	setter := g.array_setter(binding, node.op)
 	if setter != '' {
-		signature := g.signatures[setter] or { return g.failure(node, 'ambiguous array index setter') }
-		if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature)
-			|| (node.op != .assign && (array.element_type == .opaque || g.is_method_name('[]'))) {
-			return g.failure(node, 'call to `${setter}` cannot be abstracted')
-		}
-		if node.op == .assign && g.empty_array_setter(setter, binding) {
-			store.ignored = true
-			return
-		}
 		if node.op != .assign {
 			g.assignment_result(node, g.read_element(lhs, array, index), rhs, mut state)!
 		}
-		g.check_local_effect(node)!
-		g.escape_local(owner.value, state)
-		g.escaped_headers[owner.value] = true
 		g.escape_value(rhs, state)
-		g.unseen_effect(node, true, mut state)!
+		g.array_setter_effect(node, owner.value, mut state)!
 		return
 	}
 	if array.element_type == .opaque {
@@ -1746,8 +1769,8 @@ fn (g &Generator) zero_term(element Scalar) string {
 	return '(_ bv0 ${g.width(element)})'
 }
 
-// forget_element_write checks the index and the value of `p[i] = v` for raw memory, in
-// any order. Neither is used.
+// forget_element_write checks the operands of a raw memory write or a setter
+// call in either order. Neither operation implies a built-in storage bound.
 fn (mut g Generator) forget_element_write(node &flat.Node, mut state State) ! {
 	index_id := g.a.child(g.a.child_node(node, 0), 1)
 	value_id := g.a.child(node, 1)

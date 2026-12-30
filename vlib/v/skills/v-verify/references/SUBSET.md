@@ -331,9 +331,10 @@ fn main() {
 
 When a local scalar array alias defines `[]=`, the declaration matters on the
 C backend. A direct cast of a literal uses the underlying array for indexed
-assignment. A named initializer calls the alias setter. With an empty setter
-and no custom getter, the verifier keeps the elements of the array and its
-shared views. The right side still runs.
+assignment. A named initializer or a `mut` alias parameter calls the alias
+setter. The key can be outside the array bounds. Both arguments still run.
+With an empty setter and no custom getter, the verifier keeps the elements
+of the array and its shared views.
 
 ```v compile
 module main
@@ -341,6 +342,12 @@ module main
 type Scores = []int
 
 fn (mut scores Scores) []= (index int, value int) {
+}
+
+fn set(mut scores Scores) {
+	n := scores.len
+	scores[n] = 9
+	assert scores.len == n
 }
 
 fn main() {
@@ -351,10 +358,12 @@ fn main() {
 
 	mut b := Scores{ len: 2, init: 7 }
 	view := (b[1..])
+	mut keys := [0, 6]
 	mut values := [3, 4]
-	b[1] = values.pop()
-	assert values.len == 1
+	b[keys.pop()] = values.pop()
+	assert keys.len == 1 && values.len == 1
 	assert b[1] == 7 && view[0] == 7
+	set(mut b)
 }
 ```
 

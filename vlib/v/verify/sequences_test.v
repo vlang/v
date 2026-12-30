@@ -6649,6 +6649,93 @@ fn past() {
 	}
 }
 
+fn test_array_alias_setter_evaluates_arguments_without_storage_bounds() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (mut a Scores) []= (i int, x int) {}
+fn set(mut a Scores) {
+	n := a.len
+	a[n] = 9
+	assert a.len == n
+}
+fn main() {
+	mut a := Scores{len: 2, init: 7}
+	part := (a[1..])
+	mut keys := [1, 8]
+	mut values := [3, 4]
+	a[keys.pop()] = values.pop()
+	assert keys.len == 1 && values.len == 1
+	assert a.len == 2 && part[0] == 7
+	a[a.pop()] = 5
+	assert a.len == 1
+	a[0] = a.pop()
+	a[-1] = 8
+	assert a.len == 0
+	set(mut a)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('setter.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 5
+		assert program.obligations.count(it.description.starts_with('array is not empty')) == 4
+		assert program.obligations.count(it.description.starts_with('element index')) == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_array_alias_setter_does_not_hide_operand_or_assertion_failures() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (mut a Scores) []= (i int, x int) {
+	if a.len > 0 { a.pop() }
+}
+fn changed() {
+	mut a := Scores{len: 2, init: 7}
+	a[6] = 9
+	assert a.len == 2
+}
+fn key() {
+	mut a := Scores{}
+	mut keys := []int{}
+	a[keys.pop()] = 8
+}
+fn value() {
+	mut a := Scores{}
+	values := [1]
+	a[6] = values[1]
+}
+fn wrapped() {
+	mut a := (Scores([7, 7]))
+	a[6] = 9
+	assert a.len == 2
+}
+fn direct() {
+	mut a := Scores([7, 7])
+	a[6] = 9
+}'
+	for bits in [32, 64] {
+		program := generate_partial('setter.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['changed assertion: assert a.len == 2',
+			'direct element index is in bounds: a[6]', 'key array is not empty: keys.pop()',
+			'value element index is in bounds: values[1]', 'wrapped assertion: assert a.len == 2',
+			'wrapped element index is in bounds: a[6]'], failures.str()
+	}
+}
+
 fn test_array_alias_getter_uses_the_declaration_and_evaluates_the_key_once() ! {
 	config := sequence_solver() or { return }
 	source := 'type Scores = []int
