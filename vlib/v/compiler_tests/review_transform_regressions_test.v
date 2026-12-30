@@ -6753,9 +6753,30 @@ struct ArrayMapDropCase {
 	result_variable string = 'selected'
 }
 
-fn test_array_map_drops_temporary_sources_before_moving_results() {
-	v_bin := build_v_review_transform_ownership()
-	cases := [
+struct ArrayMapCleanupProject {
+mut:
+	bin        string
+	drop_cases []ArrayMapDropCase
+	fixtures   []TransformFixture
+}
+
+const array_map_cleanup_project = &ArrayMapCleanupProject{}
+
+fn build_array_map_cleanup_project() &ArrayMapCleanupProject {
+	mut project := array_map_cleanup_project
+	if project.bin == '' {
+		project.drop_cases = array_map_drop_cases()
+		project.fixtures = project.drop_cases.map(TransformFixture{it.name, it.source, it.expected})
+		project.fixtures << array_map_defer_cases()
+		mut files := module_fixture_files(project.fixtures)
+		project.bin = compile_good_module_fixture_project(build_v_review_transform_ownership(),
+			'array_map_cleanup', '-ownership', project.fixtures, mut files)
+	}
+	return project
+}
+
+fn array_map_drop_cases() []ArrayMapDropCase {
+	return [
 		ArrayMapDropCase{
 			name:            'array_map_transient_address_drop'
 			source:          'struct Item {
@@ -7167,11 +7188,13 @@ fn main() {
 			expected: 'external'
 		},
 	]
-	fixtures := cases.map(TransformFixture{it.name, it.source, it.expected})
-	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_drop_order', '-ownership',
-		fixtures)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	for i, case in cases {
+}
+
+fn test_array_map_drops_temporary_sources_before_moving_results() {
+	project := build_array_map_cleanup_project()
+	run_module_cases(project.bin, project.fixtures[..project.drop_cases.len])
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
+	for i, case in project.drop_cases {
 		body := c_fn_body(c_source, 'void fixture_${i}__exercise(void) {')
 		compact := body.replace(' ', '').replace('\t', '').replace('\n', '')
 		source_drop_pos := compact.index('array__free(&(__map_source_') or { -1 }
@@ -11667,8 +11690,7 @@ fn main() {
 	])
 }
 
-fn test_array_map_defer_lifetimes_across_exits() {
-	v_bin := build_v_review_transform_ownership()
+fn array_map_defer_cases() []TransformFixture {
 	loop_source := 'struct Item {
 	text string
 }
@@ -11716,7 +11738,7 @@ fn main() {
 	println(saved.value.text)
 }
 '
-	cases := [
+	return [
 		TransformFixture{'array_map_return_before_late_defer', 'struct Item {
 	text string
 }
@@ -11816,10 +11838,17 @@ fn main() {
 }
 ', '7\nsource'},
 	]
-	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_defer_lifetimes', '-ownership', cases)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
+}
+
+fn test_array_map_defer_lifetimes_across_exits() {
+	project := build_array_map_cleanup_project()
+	// Module numbers follow the combined fixture order, even when this test runs alone.
+	offset := project.drop_cases.len
+	cases := project.fixtures[offset..]
+	run_module_cases(project.bin, cases)
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
 	for i, case in cases {
-		functions := fixture_c_functions(c_source, 'fixture_${i}')
+		functions := fixture_c_functions(c_source, 'fixture_${offset + i}')
 		name := if case.name.starts_with('array_map_return_') {
 			'map_or_return'
 		} else {
