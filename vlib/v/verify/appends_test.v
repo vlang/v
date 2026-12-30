@@ -362,27 +362,70 @@ fn spread() {
 		'spread array is not empty', 'twice array is not empty', 'wrong_value assertion'], failures.str()
 }
 
-fn test_wide_literal_fallback_evaluates_pop_once() ! {
+fn test_wide_literal_comparisons_evaluate_pop_once() ! {
 	config := appends_config() or { return }
 	source := 'fn compared() {
 	mut a := [1, 2]
-	_ = a.pop() == 0xffffffffffffffff
+	matched := a.pop() == 0xffffffffffffffff
+	assert !matched
 	assert a.len == 1
 }
 fn captured() {
 	mut a := [1, 2]
 	assert 0xffffffffffffffff != a.pop()
 	assert a.len == 1
+}
+fn main() {
+	compared()
+	captured()
+	mut bytes := [u8(0), 255]
+	assert bytes.pop() < 0x8000_0000
+	assert bytes.len == 1
+	mut numbers := [f64(2), 2147483648.0]
+	assert numbers.pop() == 0x80000000
+	assert 0xffff_ffff != numbers.pop()
+	assert numbers.len == 0
 }'
 	for bits in [32, 64] {
 		program := generate_partial('wide.v', source, bits)!
 		assert program.skipped.len == 0, program.skipped.str()
-		assert program.obligations.count(it.description == 'array is not empty: a.pop()') == 2
-		lengths := program.obligations.filter(it.description == 'assertion: assert a.len == 1')
-		assert lengths.len == 2
-		for goal in lengths {
-			assert check(goal, config)!.status == .proved
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 5
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 9
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, goal.description
 		}
+	}
+}
+
+fn test_wide_literal_fallback_evaluates_pop_once() ! {
+	config := appends_config() or { return }
+	// These literals still have unknown conversions. Both the ordinary
+	// expression and the assertion must preserve the pop and its check.
+	source := 'fn compared() {
+	mut a := [f32(1), f32(2)]
+	_ = a.pop() == 0x80000001
+	assert a.len == 1
+}
+fn captured() {
+	mut a := [f64(1), f64(2)]
+	assert 0xffffffffffffffff != a.pop()
+	assert a.len == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('wide_fallback.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description == 'array is not empty: a.pop()') == 2
+		assert program.obligations.count(it.description == 'assertion: assert a.len == 1') == 2
+		mut failures := []string{}
+		for goal in program.obligations {
+			status := check(goal, config)!.status
+			if status == .disproved {
+				failures << goal.description
+			} else {
+				assert status == .proved, goal.description
+			}
+		}
+		assert failures == ['assertion: assert 0xffffffffffffffff != a.pop()']
 	}
 }
 

@@ -54,6 +54,13 @@ In a condition or Boolean assignment, arithmetic with a computed constant can
 keep its full `f64` result while a decimal on the other side rounds to `f32`.
 The verifier tracks those two precisions separately.
 
+For bare hexadecimal, octal or binary literals above `2147483647`, the verifier
+models C conversions in direct comparisons with integer variables and
+built-in `pop()` results. For example, a stored `i32(-1)` compares equal to
+`0xffffffff`, while a stored `i64(-1)` compares less than it. A stored `f64` or
+an `f64` from `pop()` compares exactly with literals from `0x80000000` through
+`0xffffffff`. Both ordinary comparisons and assertions evaluate the pop once.
+
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,
 limitations, and solver configuration.

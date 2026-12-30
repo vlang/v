@@ -2696,10 +2696,18 @@ magnitudes from `2147483648` through `4294967295` are ambiguous because of compi
 unsigned typing. These restrictions do not restrict values held in named `int` variables.
 Explicit `int(...)` and `u32(...)` casts of literal atoms establish the target width and
 generate a range-check obligation; they can express values excluded by the untyped-literal
-rules. A hexadecimal, octal or binary literal above `2147483647` is accepted as one operand of
-an arithmetic, bitwise or comparison operator, as in `word & 0x8080808080808080`, and in `mask
-&= 0xffffffff`. It takes the type of the other operand, which must be able to hold it. See
-Microsoft's [C4146 explanation][msvc-literals] for the unsigned literal behavior.
+rules. A hexadecimal, octal or binary literal above `2147483647` can take the other operand's
+integer type when it fits. This applies to arithmetic, bitwise operations and comparisons,
+including `word & 0x8080808080808080` and `mask &= 0xffffffff`.
+
+In a function body, a direct comparison of an integer variable or a built-in `a.pop()` result
+with such a bare literal also works when the literal exceeds that type's maximum.
+The verifier follows the C conversion to `u32`, `i64` or `u64` according to the literal's
+value. For example, a local holding `i32(-1)` compares equal to `0xffffffff`. A local
+holding `i64(-1)` compares less than the same literal. The result for an `int` depends on
+the target width. See Microsoft's [C4146 explanation][msvc-literals] for unsigned literals.
+When comparing an `f64` variable or `a.pop()` result with such a literal through `0xffffffff`,
+the conversion to `f64` is exact. The verifier evaluates the pop once in either operand order.
 
 On a 64-bit target, untyped literal-only `+`, `-`, and `*` require operands and results that
 fit a signed 32-bit integer. Negating a composed literal expression has the same restriction.

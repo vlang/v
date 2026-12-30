@@ -2283,6 +2283,28 @@ These rules do not restrict values held in named `int` variables. An explicit
 `int(...)` or `u32(...)` cast establishes the target width and generates a
 range-check obligation.
 
+For a direct comparison with a large hexadecimal literal, the stored integer's
+width affects how C compares a negative value. Use a fixed-width variable when
+the comparison should behave the same on both targets. A built-in `pop()` in
+either operand runs once.
+
+```v compile
+module main
+
+fn main() {
+	small := i32(-1)
+	large := i64(-1)
+	assert small == 0xffffffff
+	assert large < 0xffffffff
+	mut bytes := [u8(1), 2]
+	assert bytes.pop() != 0x80000000
+	assert bytes.len == 1
+	mut numbers := [f64(1), 2147483648.0]
+	assert 0x80000000 == numbers.pop()
+	assert numbers.len == 1
+}
+```
+
 ## What a proof is not
 
 A proof depends on the V parser and checker, the translation to SMT, and the

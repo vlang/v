@@ -26,15 +26,16 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	}
 	for index, literal in [left_id, right_id] {
 		if !g.is_wide_literal(literal) { continue }
-		// The other operand is captured in its storage type, which is also the
-		// type of the literal.
-		captured := g.stored_value(g.assertion_operand(g.a.child(node, 1 - index), mut state)!)
-		// A failed conversion must not evaluate the captured operand again.
-		value := g.wide_literal(literal, captured.typ) or { g.expression(literal, mut state)! }
+		// Capture once in the operand's storage type before comparison conversions.
+		operand := g.a.child(node, 1 - index)
+		captured := g.stored_value(g.assertion_operand(operand, mut state)!)
+		value, converted := g.wide_operands(node, literal, operand, captured, state) or {
+			g.expression(literal, mut state)!, captured
+		}
 		return if index == 0 {
-			g.binary(node, node.op, value, captured, mut state)
+			g.binary(node, node.op, value, converted, mut state)
 		} else {
-			g.binary(node, node.op, captured, value, mut state)
+			g.binary(node, node.op, converted, value, mut state)
 		}
 	}
 	if (left_node.kind == .enum_val && g.assertion_operand_pure(right_id))
