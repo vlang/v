@@ -1213,9 +1213,9 @@ fn (g &Generator) alias_method(alias string, method string) string {
 }
 
 // A method on an array alias can override even a mutating builtin without
-// touching the receiver. Only use a single unconditional return whose value
-// needs no calls, argument evaluation or assumptions about the elements.
-fn (g &Generator) simple_array_method(target string, method string, binding Binding) ?Value {
+// touching the receiver. Only use a single unconditional return that needs
+// no calls or assumptions about the elements. A getter's key is already evaluated.
+fn (g &Generator) simple_array_method(target string, method string, binding Binding, key Value) ?Value {
 	array := binding.value
 	if binding.array_alias_decl == .none || array.typ != .array || array.fixed_length >= 0
 		|| array.alias_name == '' || g.inline_exit.active || g.in_induction
@@ -1225,13 +1225,14 @@ fn (g &Generator) simple_array_method(target string, method string, binding Bind
 		return none
 	}
 	function := g.functions[target] or { return none }
-	if function.node != g.signatures[target].decl || function.parameters.len != 1
+	count := if method == '[]' { 2 } else { 1 }
+	if function.node != g.signatures[target].decl || function.parameters.len != count
 		|| function.body.len != 1 || function.generic_names.len != 0 || function.template_name != '' {
 		return none
 	}
 	decl := g.a.node(function.node)
 	parent := g.a.parent(function.node)
-	if parent == flat.empty_node || g.a.node(parent).kind != .file || decl.children_count != 2 {
+	if parent == flat.empty_node || g.a.node(parent).kind != .file || decl.children_count != count + 1 {
 		return none
 	}
 	param := function.parameters[0]
@@ -1247,6 +1248,11 @@ fn (g &Generator) simple_array_method(target string, method string, binding Bind
 		return Value{ typ: .boolean, term: expr.value }
 	}
 	if decl.typ_text() != 'int' { return none }
+	if method == '[]' && expr.kind == .ident && expr.children_count == 0
+		&& expr.value != '_' && expr.value == function.parameters[1].name
+		&& key.typ == .integer && g.actual_type(key) == .integer {
+		return g.stored_value(key)
+	}
 	if expr.kind == .selector && expr.value == 'len' && expr.children_count == 1 {
 		owner := g.a.child_node(expr, 0)
 		if owner.kind == .ident && owner.children_count == 0 && receiver.value != '_'
@@ -1788,7 +1794,7 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 	}
 	if array_call && peeked && value.alias_name != '' && receiver.kind == .ident
 		&& receiver.children_count == 0 {
-		if result := g.simple_array_method(target, method, state.bindings[receiver.value]) {
+		if result := g.simple_array_method(target, method, state.bindings[receiver.value], Value{}) {
 			return result
 		}
 	}
@@ -2736,12 +2742,14 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 		} else {
 			g.havoc_value(variable, previous.value, mut state)
 		}
-		// An immutable copy of a dynamic array shares its buffer.
+		// Copies share a buffer, but have independent headers. A call
+		// that can resize one of them may also detach its buffer.
 		mut sharing := [variable]
 		if previous.value.typ == .array && previous.value.fixed_length < 0 {
 			for other, binding in state.bindings {
 				if other != variable && binding.value.typ == .array
 					&& binding.value.term == previous.value.term {
+					if (!keep[variable] || !keep[other]) && other in changed { continue }
 					sharing << other
 				}
 			}
@@ -2755,8 +2763,7 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 				array_alias_decl: before.array_alias_decl
 				value:            Value{
 					...before.value
-					term:   fresh.term
-					length: if fresh.length != '' { fresh.length } else { before.value.length }
+					term: fresh.term
 				}
 			}
 			done[name] = true

@@ -991,7 +991,7 @@ of `int`.
 
 The built-in methods `a.first()` and `a.last()` require a nonempty array. The verifier
 checks this at each call on a modeled array. For tracked scalar elements, it reads
-`a[0]` or `a[a.len - 1]` from the current array. The same limits apply as for indexing.
+the stored value at index zero or `a.len - 1`, even if the array has a custom getter.
 Each read from a string array gives a fresh string.
 
 The built-in `a.pop()` also checks that the array is nonempty, even when you
@@ -1016,11 +1016,23 @@ If the body also modifies the receiver, the verifier leaves the result and
 the new receiver value unknown.
 
 For a direct local alias of a scalar array, the declaration determines how
-the C backend handles `a[i] = x`. With `mut a := Values([1, 2])`, the store
-uses the underlying array type. With `mut a := Values{len: 2, init: 7}`,
-the store can call `Values.[]=`. Reassigning `a` does not change this choice.
+the C backend handles `a[i]` and `a[i] = x`. With `mut a := Values([1, 2])`,
+both operations use the underlying array type. With `mut a := Values{len: 2, init: 7}`,
+reads can call `Values.[]` and writes can call `Values.[]=`. Reassigning `a` does
+not change this choice.
 
-The verifier checks the index and evaluates the right side in both cases.
+For a local declared with a named initializer or a parameter of type `Values`,
+a custom getter receives the key without a built-in bounds check. For example, with
+`fn (a Values) [] (i int) int { return i }`, the verifier can prove
+`a[6] == 6` even when `a` is empty. The verifier evaluates the key once.
+For an `int` key, it can use a single unconditional return of the key,
+the receiver's `len` or an `int` or `bool` literal. With a more complex body
+or uncertain dispatch, the verifier leaves the result unknown or skips
+unsupported calls, including getters that return buffers. If a call can resize
+the array, its length becomes unknown. A copy made before the call keeps its
+own length when only the original header can change.
+
+For indexed assignment, the verifier checks the index and evaluates the right side.
 For a named initializer with a known empty setter and no custom getter,
 the assignment preserves the array's length, elements and shared views.
 For other custom setters, including those on arrays of a local element type,

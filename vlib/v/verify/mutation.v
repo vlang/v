@@ -497,17 +497,18 @@ fn (g &Generator) fresh_array_constructor(node &flat.Node) bool {
 enum ArrayAliasDecl {
 	none
 	named
+	parameter
 	direct_cast
 	initializer
 }
 
-// For indexed assignment the C backend uses the underlying array type
+// For indexing the C backend uses the underlying array type
 // of a direct cast, but keeps the alias of a named initializer.
 fn (g &Generator) array_alias_declaration(rhs &flat.Node, value Value) ArrayAliasDecl {
 	if value.typ != .array || value.alias_name == '' || !g.fresh_array_constructor(rhs) {
 		return .none
 	}
-	if !g.overloads['[]='] || value.element_type == .opaque || g.current_generics.len > 0
+	if (!g.overloads['[]='] && !g.overloads['[]']) || value.element_type == .opaque || g.current_generics.len > 0
 		|| !g.direct_array_alias(rhs, value.alias_name) || g.inline_exit.active
 		|| g.current_node == flat.empty_node || g.a.node(g.current_node).generic_params().len > 0 {
 		return .named
@@ -821,18 +822,22 @@ fn (g &Generator) call_preserves_local_record(call &flat.Node, root string, stat
 	return g.call_preserves_record(target, g.a.children_of(call)[1..], root, binding.value)
 }
 
-// An inferred array literal can retain only the scalar width of a local
-// element alias. In that case a setter on []Alias may still apply.
 fn (g &Generator) array_setter(binding Binding, op flat.Op) string {
-	if !g.overloads['[]='] { return '' }
+	return g.array_index_method(binding, '[]=', op == .assign)
+}
+
+// An inferred array literal can retain only the scalar width of a local
+// element alias. In that case an overload on []Alias may still apply.
+fn (g &Generator) array_index_method(binding Binding, method string, simple bool) string {
+	if !g.overloads[method] { return '' }
 	array := binding.value
-	if array.alias_name != '' && !(binding.array_alias_decl == .direct_cast && op == .assign) {
-		method := g.alias_method(array.alias_name, '[]=')
-		if method != '' { return method }
+	if array.alias_name != '' && !(binding.array_alias_decl == .direct_cast && simple) {
+		target := g.alias_method(array.alias_name, method)
+		if target != '' { return target }
 	}
 	mut target := ''
 	for name, signature in g.signatures {
-		if !name.ends_with('.[]=') || signature.parameters.len == 0 { continue }
+		if !name.ends_with('.${method}') || signature.parameters.len == 0 { continue }
 		receiver := signature.parameters[0].typ.trim_left('&')
 		if !receiver.starts_with('[') || receiver.starts_with('[]') != (array.fixed_length < 0) {
 			continue

@@ -6649,6 +6649,138 @@ fn past() {
 	}
 }
 
+fn test_array_alias_getter_uses_the_declaration_and_evaluates_the_key_once() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) int { return i }
+fn check(a Scores) {
+	assert a[6] == 6
+}
+fn main() {
+	mut a := Scores{len: 2, init: 7}
+	mut keys := [0, 4]
+	x := (a)[keys.pop()]
+	assert x == 4 && keys.len == 1
+	assert a.first() == 7 && a.last() == 7
+	last := a.pop()
+	assert last == 7
+	a = Scores([7, 7])
+	assert a[1] == 1
+	check(a)
+	b := Scores([7, 7])
+	assert b[1] == 7
+}'
+	for bits in [32, 64] {
+		program := generate_partial('getter.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 6
+		assert program.obligations.count(it.description.starts_with('element index')) == 1
+		assert program.obligations.count(it.description == 'array is not empty: keys.pop()') == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_array_alias_getters_do_not_assume_storage_bounds_or_contents() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) int { return 111 }
+fn (mut a Scores) []= (i int, value int) {}
+fn wrong() {
+	a := Scores{len: 3, init: 2}
+	assert a[1] == 2
+}
+fn outside() {
+	a := Scores{}
+	assert a[6] != 111
+}
+fn after_set() {
+	mut a := Scores{len: 3, init: 2}
+	a[1] = 9
+	assert a[1] == 111
+}
+fn wrapped() {
+	a := (Scores([1, 2]))
+	assert a[6] == 2
+}
+fn past() {
+	a := Scores([1, 2])
+	_ = a[2]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('getter.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 4
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['outside assertion', 'past element index is in bounds', 'wrapped assertion',
+			'wrapped element index is in bounds', 'wrong assertion'], failures.str()
+	}
+}
+
+fn test_array_getters_with_effects_and_aliased_elements() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (mut a Scores) [] (i int) int {
+	if a.len > 0 { a.pop() }
+	return 111
+}
+type Score = int
+fn (a []Score) [] (i int) int { return 111 }
+fn changed() {
+	mut a := Scores{len: 3, init: 2}
+	_ = a[1]
+	assert a.len == 3
+}
+fn copied() {
+	mut a := Scores{len: 3, init: 2}
+	old := a
+	_ = a[1]
+	assert old.len == 3
+	assert old.len == a.len
+}
+fn elements() {
+	a := [Score(1), Score(2)]
+	assert a[1] == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('getter.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 4
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if goal.description.starts_with('assertion') && !goal.description.ends_with('old.len == 3') {
+				assert result.status == .disproved, result.detail
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+	}
+}
+
+fn test_array_getter_with_buffer_result_requires_sharing_analysis() ! {
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) []int { return [i] }
+fn main() {
+	a := Scores{len: 2, init: 7}
+	_ = a[0]
+}'
+	program := generate_partial('getter.v', source, 64)!
+	assert program.skipped.len == 1, program.skipped.str()
+	assert program.skipped[0].function_name == 'main'
+	assert program.skipped[0].reason.contains('cannot be abstracted'), program.skipped[0].reason
+}
+
 fn test_empty_alias_setter_does_not_expose_elements_through_a_custom_getter() ! {
 	config := sequence_solver() or { return }
 	source := 'type Scores = []int

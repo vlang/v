@@ -493,7 +493,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	}
 	for name, _ in g.signatures {
 		symbol := name.all_after_last('.')
-		if symbol != name && (symbol in overloadable_operators || symbol == '[]=') {
+		if symbol != name && (symbol in overloadable_operators || symbol in ['[]', '[]=']) {
 			g.overloads[symbol] = true
 		}
 	}

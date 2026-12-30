@@ -530,7 +530,7 @@ fn (mut g Generator) check_body(function Function) ! {
 			}
 			is_mut:           parameter.is_mut || moves
 			array_alias_decl: if parameter.typ == .array && parameter.alias_name != '' {
-				.named
+				.parameter
 			} else {
 				.none
 			}

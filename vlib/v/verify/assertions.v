@@ -11,9 +11,11 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	}
 	left_id := g.a.child(node, 0)
 	right_id := g.a.child(node, 1)
-	// Building a container on the right can run calls before V captures
-	// the left operand, as in a.len == [a.pop()][0].
+	// A getter can change the other operand. Building a container on the
+	// right can also run calls before V captures the left operand.
 	if g.contains_value_branch(left_id) || g.contains_value_branch(right_id)
+		|| (g.overloads['[]'] && !g.assertion_operand_constant(left_id)
+			&& !g.assertion_operand_constant(right_id) && g.has_index(id))
 		|| (!g.assertion_operand_constant(left_id) && g.builds_container(right_id)
 			&& g.can_change(right_id)) {
 		return g.expression(id, mut state)

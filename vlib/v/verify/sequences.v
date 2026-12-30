@@ -258,6 +258,16 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	if value.typ !in [.array, .text] {
 		return g.failure(node, 'indexing requires an array or string')
 	}
+	if value.typ == .array && g.overloads['[]'] {
+		owner := g.a.node(g.unparenthesized(g.a.child(node, 0)))
+		binding := if owner.kind == .ident && owner.children_count == 0 && owner.value in state.bindings {
+			state.bindings[owner.value]
+		} else {
+			Binding{ value: value }
+		}
+		target := g.array_index_method(binding, '[]', true)
+		if target != '' { return g.array_getter(node, owner, binding, target, mut state) }
+	}
 	index_bits := g.checked_index(node, value, mut state)!
 	// The element is read after the index was evaluated.
 	current := if g.can_change(g.a.child(node, 1)) {
@@ -276,6 +286,53 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		return g.indexed_record(items, index_bits)
 	}
 	return g.read_element(node, current, index_bits)
+}
+
+// A getter takes a key, which need not be a valid position in the buffer.
+// Only ordinary indexing dispatches here. Methods such as pop read storage.
+fn (mut g Generator) array_getter(node &flat.Node, owner &flat.Node, binding Binding, target string, mut state State) !Value {
+	signature := g.signatures[target] or { return g.failure(node, 'ambiguous array index getter') }
+	if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature)
+		|| signature.decl == flat.empty_node || signature.parameters.len != 2
+		|| signature.parameters[1].typ != 'int' || signature.parameters[1].is_mut
+		|| g.in_contract || g.constant_stack.len > 0 {
+		return g.failure(node, 'call to `${target}` cannot be abstracted')
+	}
+	// A non-scalar result could itself share the receiver's storage.
+	result_type := g.scalar(g.a.node(signature.decl), signature.result) or { Scalar.opaque }
+	if !result_type.is_scalar() && !result_type.is_float() {
+		return g.failure(node, 'call to `${target}` cannot be abstracted')
+	}
+	array := binding.value
+	if binding.array_alias_decl in [.initializer, .parameter] && g.direct_array_type(array.alias_name)
+		&& target == '${array.alias_name}.[]' && !g.hidden_functions[target]
+		&& !g.conditional_functions[target] {
+		key := g.position(g.a.child(node, 1), mut state)!
+		if !key.typ.is_integer() { return g.failure(node, 'an element index must be an integer') }
+		// A key expression can change the header before the receiver is read.
+		if state.bindings[owner.value].value.length == array.length {
+			if result := g.simple_array_method(target, '[]', binding, key) { return result }
+		}
+	} else {
+		// The inferred receiver could also be a built-in array. Check that
+		// access without assuming it succeeded on the overload path.
+		if result_type != array.element_type {
+			return g.failure(node, 'ambiguous array index getter')
+		}
+		g.index_with_bounds(node, array, false, mut state)!
+	}
+	g.check_local_effect(node)!
+	if owner.kind == .ident && owner.children_count == 0 {
+		g.escape_local(owner.value, state)
+		if signature.parameters[0].is_mut || signature.parameters[0].typ.starts_with('&') {
+			g.escaped_headers[owner.value] = true
+		}
+	} else {
+		g.escape_operand_roots(node, state)
+		g.escape_value(array, state)
+	}
+	g.unseen_effect(node, true, mut state)!
+	return g.abstract_value(node, target, signature.result, mut state)
 }
 
 struct RecordArray {
@@ -400,6 +457,10 @@ fn (g &Generator) index_preserves_array_field(node &flat.Node, state State) bool
 }
 
 fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State) !string {
+	return g.index_with_bounds(node, value, true, mut state)
+}
+
+fn (mut g Generator) index_with_bounds(node &flat.Node, value Value, assume bool, mut state State) !string {
 	index_id := g.a.child(node, 1)
 	active := g.can_change(index_id)
 	mark := g.order_mark(active, state)
@@ -422,7 +483,7 @@ fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State
 	g.safety(node, 'element index is in bounds', bounds, mut state)
 	// The select is only used under the checked bound, excluding SMT's otherwise
 	// unconstrained values outside the V container's allocated elements.
-	state.path = g.path_and(state.path, bounds)
+	if assume { state.path = g.path_and(state.path, bounds) }
 	return g.resize(index.term, index_type, .integer)
 }
 

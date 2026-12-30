@@ -928,6 +928,7 @@ fn (g &Generator) may_write(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
 	if runs_type_defaults(node) { return true }
+	if node.kind == .index && node.value == '' && g.overloads['[]'] { return true }
 	match node.kind {
 		.call, .spawn_expr, .index_assign, .selector_assign, .lock_expr, .asm_stmt, .sql_expr,
 		.string_interp, .select_stmt {

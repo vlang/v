@@ -263,8 +263,8 @@ For inferred floating-point array literals, an `f32` element makes decimal liter
 round to `f32` on storage. An explicit `f64` element takes precedence.
 In `[N]T[...]`, the declared type `T` sets the precision. Widening a stored `f32`
 to `f64` preserves the rounded value, as in `check_storage` below.
-Guard `a.first()` and `a.last()` with a nonempty check. On integer arrays the
-verifier reads the same elements as `a[0]` and `a[a.len - 1]`, respectively.
+Guard the built-in `a.first()` and `a.last()` with a nonempty check. On integer
+arrays they read the stored elements at index zero and `a.len - 1`, respectively.
 Guard the built-in `a.pop()` the same way, even if you discard the result. Save the old length
 before the call to check that the array shrinks by one.
 For a dynamic array alias with the built-in `pop()`, construct a fresh array
@@ -295,6 +295,37 @@ fn main() {
 	c << 3
 	c << 257
 	assert c[0] == 3 && c[1] == 257
+}
+```
+
+When a local array alias defines `[]`, use a named initializer or an alias
+parameter to call the getter on the C backend. Here the getter returns its
+`int` key even outside the array bounds. A direct cast of a literal uses the
+underlying array for indexed reads.
+
+```v compile
+module main
+
+type Keys = []int
+
+fn (a Keys) [] (i int) int {
+	return i
+}
+
+fn check(a Keys) {
+	assert a[6] == 6
+}
+
+fn main() {
+	mut a := Keys{ len: 2, init: 7 }
+	assert a[1] == 1
+	assert a.first() == 7 && a.last() == 7
+	x := a.pop()
+	assert x == 7
+	check(a)
+
+	b := Keys([7, 7])
+	assert b[1] == 7
 }
 ```
 
