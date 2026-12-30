@@ -265,6 +265,18 @@ fn spelling(src []u8, t Token, text string) bool {
 	return true
 }
 
+// The driver sets no user defines. Return the token of the integer
+// default so indexing and expression emission accept the same operands.
+fn integer_default(src []u8, tokens []Token, i u32) u32 {
+	if tokens[i].kind == `$` && spelling(src, tokens[i + 1], 'd')
+		&& tokens[i + 2].kind == `(` && tokens[i + 3].kind == u32(Kind.string_lit)
+		&& tokens[i + 4].kind == `,` && tokens[i + 5].kind == u32(Kind.number)
+		&& tokens[i + 6].kind == `)` {
+		return i + 5
+	}
+	return 0
+}
+
 // Evaluate built-in target names separately from optional build defines.
 // Return 2 for unknown names so the caller can report a diagnostic.
 fn target_predicate(src []u8, t Token) u32 {

@@ -186,6 +186,7 @@ build selectors are needed.
   Constant arrays accept integer expressions starting with a literal, string literals and
   local or imported string constants. Add `!` after the closing bracket for fixed literal arrays.
   The driver sets no user defines, so `const limit = $d('limit', 200)` uses the integer literal.
+  The same default works inside casts and arithmetic, as in `int($d('size', 1)) * 1024`.
   An initial integer cast sets the element width, including for fixed arrays of rune literals.
   A constant array starting with a function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.

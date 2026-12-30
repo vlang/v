@@ -1538,6 +1538,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 operand = false;
                 continue;
             }
+            if (k == '$' && word(c.b, c.i+1, "d")) {
+                uint fallback = integer_default(c.b.src, t, c.i);
+                if (!fallback) return 18;
+                ops[depth++] = Operator{Group, 0, 0};
+                c.i = fallback;
+                continue;
+            }
             if (k == '$') {
                 uint close = 0, resume = 0;
                 uint err = select_branch(c.b, c.i, close, resume, c.function_id);

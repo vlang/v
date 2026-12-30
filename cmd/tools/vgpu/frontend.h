@@ -1213,7 +1213,11 @@ GPU uint numeric_end(Input b, uint i) {
         while (t[i].kind == '-' || t[i].kind == '(') {
             if (t[i++].kind == '(') depth++;
         }
-        if (t[i].kind == Name) {
+        if (t[i].kind == '$') {
+            uint fallback = integer_default(b.src, t, i);
+            if (!fallback) return 0;
+            i = fallback + 2;
+        } else if (t[i].kind == Name) {
             i++;
             if (t[i].kind == '.' && t[i+1].kind == Name) i += 2;
             if (t[i].kind == '(') continue;
@@ -1240,6 +1244,8 @@ GPU_NOINLINE void resolve_constants(Input b) {
             uint type = frame[2];
             uint i = frame[1];
             for (; i < f.end; i++) {
+                // numeric_end validated the default. Its name is not a dependency.
+                if (b.tokens[i].kind == '$') { i += 6; continue; }
                 if (b.tokens[i].kind == FloatLit && !float_type(type)) type = F64;
                 if (b.tokens[i].kind != Name) continue;
                 if (b.tokens[i+1].kind == '(' && numeric_type(b, i)) {
@@ -2074,15 +2080,7 @@ GPU void index_program(Input b) {
                 i += f.specialization ? 5 : typed_global ? 1 : 2;
                 if (f.kind == ConstantDecl) {
                     uint close = 0, resume = 0;
-                    if (t[i].kind == '$' && word(b, i+1, "d")) {
-                        // There are no user defines, so use the numeric default.
-                        if (t[i+2].kind != '(' || t[i+3].kind != StringLit ||
-                            t[i+4].kind != ',' || t[i+5].kind != Number || t[i+6].kind != ')')
-                            return fail(b, i, 18);
-                        i += 5;
-                        close = i+1;
-                        resume = close+1;
-                    } else if (t[i].kind == '$' && !word(b, i+1, "embed_file")) {
+                    if (t[i].kind == '$' && !word(b, i+1, "d") && !word(b, i+1, "embed_file")) {
                         uint err = select_branch(b, i, close, resume);
                         if (err || !close) return fail(b, i, err ? err : 18);
                     }
@@ -2255,6 +2253,12 @@ GPU void index_program(Input b) {
                     else {
                         uint end = numeric_end(b, i);
                         if (!end) return fail(b, i, 18);
+                        // Keep a lone default usable as a literal array dimension.
+                        if (t[i].kind == '$' && end == i+7 && !resume) {
+                            resume = end;
+                            f.body = i = i+5;
+                            close = end = i+1;
+                        }
                         b.code[f.base] = 0;
                         b.code[f.base+1] = i;
                         b.code[f.base+2] = Int;

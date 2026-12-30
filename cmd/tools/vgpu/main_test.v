@@ -1874,6 +1874,41 @@ fn main() {
 	}
 }
 
+fn test_metal_integer_define_expressions() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_defines_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'defaults')
+		os.write_file(input, r"module main
+const cgen_chunk_arena_keep_bytes = int($d('cgen_chunk_arena_keep_mb', 1)) * 1024 * 1024
+const width = $d('width', 4)
+const scaled = $d('factor', 2) * later + $d('offset', 3)
+const later = 10
+fn main() {
+	println(cgen_chunk_arena_keep_bytes)
+	println(scaled)
+	values := [width]int{}
+	println(values.len)
+	println(8 / int($d('n', 2)) + 1)
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1048576\n23\n4\n5'
+		for expr in [r"int($d('name', 1, 2))", r"2 * $d('key', 'bad')", r"$d(name, 2) + 1"] {
+			os.write_file(input, 'module main\nconst value = ${expr}\nfn main() { println(value) }')!
+			build(input, program + '.o') or {
+				assert err.msg().contains('type mismatch'), err.msg()
+				continue
+			}
+			assert false, 'accepted ${expr}'
+		}
+	}
+}
+
 fn test_metal_util_constants_and_suggestion_defaults() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_suggest_${os.getpid()}')
