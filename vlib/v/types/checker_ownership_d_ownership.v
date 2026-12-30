@@ -277,6 +277,12 @@ struct OwnershipLexicalScope {
 	scalars  []OwnershipDeferScalar
 }
 
+// OwnershipPropagationSite is the order of a failure return, such as `call()!`, in a function.
+struct OwnershipPropagationSite {
+	fn_name string
+	index   int
+}
+
 struct OwnershipState {
 mut:
 	// defer_lexical_scopes lists the scopes around each registered `defer`, innermost first.
@@ -389,6 +395,7 @@ mut:
 	drop_at_scope_exit             map[string][]OwnershipDropEntry
 	drop_return_counts             map[string]int
 	drop_propagation_counts        map[string]int
+	drop_propagation_sites         map[int]OwnershipPropagationSite
 	drop_loop_control_counts       map[string]int
 	drop_loop_iteration_counts     map[string]int
 	drop_scope_counts              map[string]int
@@ -651,6 +658,7 @@ fn new_ownership_state() &OwnershipState {
 		drop_at_scope_exit:               map[string][]OwnershipDropEntry{}
 		drop_return_counts:               map[string]int{}
 		drop_propagation_counts:          map[string]int{}
+		drop_propagation_sites:           map[int]OwnershipPropagationSite{}
 		drop_loop_control_counts:         map[string]int{}
 		drop_loop_iteration_counts:       map[string]int{}
 		drop_scope_counts:                map[string]int{}
@@ -855,6 +863,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		drop_at_scope_exit:               map[string][]OwnershipDropEntry{}
 		drop_return_counts:               map[string]int{}
 		drop_propagation_counts:          map[string]int{}
+		drop_propagation_sites:           map[int]OwnershipPropagationSite{}
 		drop_loop_control_counts:         map[string]int{}
 		drop_loop_iteration_counts:       map[string]int{}
 		drop_scope_counts:                map[string]int{}
@@ -1065,6 +1074,7 @@ fn (mut st OwnershipState) own_drop_records() {
 	st.drop_at_scope_exit = ownership_clone_drop_lists(st.drop_at_scope_exit)
 	st.drop_return_counts = st.drop_return_counts.clone()
 	st.drop_propagation_counts = st.drop_propagation_counts.clone()
+	st.drop_propagation_sites = st.drop_propagation_sites.clone()
 	st.drop_loop_control_counts = st.drop_loop_control_counts.clone()
 	st.drop_loop_iteration_counts = st.drop_loop_iteration_counts.clone()
 	st.drop_scope_counts = st.drop_scope_counts.clone()
@@ -1161,6 +1171,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.drop_at_scope_exit = src.drop_at_scope_exit
 	result.drop_return_counts = src.drop_return_counts
 	result.drop_propagation_counts = src.drop_propagation_counts
+	result.drop_propagation_sites = src.drop_propagation_sites
 	result.drop_loop_control_counts = src.drop_loop_control_counts
 	result.drop_loop_iteration_counts = src.drop_loop_iteration_counts
 	result.drop_scope_counts = src.drop_scope_counts
@@ -23439,7 +23450,11 @@ fn (mut tc TypeChecker) ownership_autofree_own_named_args(call flat.Node, tmp_na
 	tc.ownership_clear_temp_storage(tmp_name)
 }
 
-fn (mut tc TypeChecker) ownership_record_propagation_drops() {
+// ownership_record_propagation_drops records what the failure return of `id` frees: `call()!`,
+// `call()?` or a fallback that ends in an error. cgen finds the records by their order. A check
+// can visit `id` again, as the receiver of `load()!.items().map(..)`, but cgen writes it once, so
+// it keeps its first index.
+fn (mut tc TypeChecker) ownership_record_propagation_drops(id flat.NodeId) {
 	if tc.ownership_effects_disabled() {
 		return
 	}
@@ -23457,8 +23472,18 @@ fn (mut tc TypeChecker) ownership_record_propagation_drops() {
 	}
 	st = tc.ownership_state()
 	st.own_drop_records()
-	index := st.drop_propagation_counts[st.cur_fn] or { 0 }
-	st.drop_propagation_counts[st.cur_fn] = index + 1
+	count := st.drop_propagation_counts[st.cur_fn] or { 0 }
+	mut index := count
+	site := st.drop_propagation_sites[int(id)] or { OwnershipPropagationSite{} }
+	if site.fn_name == st.cur_fn && site.index < count {
+		index = site.index
+	} else {
+		st.drop_propagation_counts[st.cur_fn] = count + 1
+		st.drop_propagation_sites[int(id)] = OwnershipPropagationSite{
+			fn_name: st.cur_fn
+			index:   index
+		}
+	}
 	if entries.len > 0 {
 		st.drop_at_propagations['${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
 		tc.ownership_note_drop_types(st.cur_fn, entries)

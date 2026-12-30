@@ -11216,7 +11216,7 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 	}
 	$if ownership ? {
 		if node.value in ['!', '?'] {
-			tc.ownership_record_propagation_drops()
+			tc.ownership_record_propagation_drops(id)
 		}
 	}
 	if node.value == '?' {
@@ -14591,7 +14591,7 @@ fn (mut tc TypeChecker) ownership_record_or_fallback_error_return_drops(id flat.
 		if !tc.branch_tail_is_error_literal(tc.branch_tail_expr_id(id)) {
 			return
 		}
-		tc.ownership_record_propagation_drops()
+		tc.ownership_record_propagation_drops(id)
 	}
 }
 
