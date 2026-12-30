@@ -6307,6 +6307,10 @@ An optional pointer such as `?&int` prints the reference marker inside the optio
 for example `Option(&1)`. An absent pointer prints as `Option(none)`. A present nil pointer
 prints as `Option(&nil)` without reading the pointed-to value.
 
+An `if` guard can produce a value of a different type from the unwrapped payload.
+For example, subtracting two `time.Time` values in the success branch and returning
+`time.second` in the fallback branch gives a `time.Duration`.
+
 An option array initializer with fields, such as `?[]int{len: 2, init: 3}`,
 creates a present array. The empty option initializer `?[]int{}` creates `none`.
 

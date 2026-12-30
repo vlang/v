@@ -84,6 +84,17 @@ if value := number {
 }
 ```
 
+The branches determine the type of a guard expression. Here `limit` is a `time.Time`,
+and subtracting another `time.Time` gives a `time.Duration`.
+
+```v
+import time
+
+deadline := ?time.Time(time.unix(15))
+delay := if limit := deadline { limit - time.unix(10) } else { time.second }
+assert delay == 5 * time.second
+```
+
 ## Taking the address of an option field
 
 `&token.letter` points to the whole option, even when it holds `none`. Use `*field` in a guard
