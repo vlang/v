@@ -1,7 +1,7 @@
 @[has_globals]
 module main
 
-import cli
+import flag
 import os
 
 __global (
@@ -12,7 +12,7 @@ __global (
 )
 
 fn test_if_command_parses_empty_args() {
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name:    'command'
 		execute: empty_func
 	}
@@ -21,7 +21,7 @@ fn test_if_command_parses_empty_args() {
 }
 
 fn test_if_command_parses_args() {
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name:    'command'
 		execute: empty_func
 	}
@@ -30,11 +30,11 @@ fn test_if_command_parses_args() {
 }
 
 fn test_if_subcommands_parse_args() {
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name: 'command'
 	}
 	if_subcommands_parse_args_called = false
-	subcmd := cli.Command{
+	subcmd := flag.Command{
 		name:    'subcommand'
 		execute: if_subcommands_parse_args_func
 	}
@@ -44,10 +44,10 @@ fn test_if_subcommands_parse_args() {
 }
 
 fn test_if_subcommand_alias_parses_args() {
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name: 'command'
 	}
-	subcmd := cli.Command{
+	subcmd := flag.Command{
 		name:    'subcommand'
 		alias:   'sc'
 		execute: if_subcommands_parse_args_func
@@ -56,20 +56,20 @@ fn test_if_subcommand_alias_parses_args() {
 	cmd.parse(['command', 'sc', 'arg0', 'arg1'])
 }
 
-fn if_subcommands_parse_args_func(cmd cli.Command) ! {
+fn if_subcommands_parse_args_func(cmd flag.Command) ! {
 	if_subcommands_parse_args_called = true
 	assert cmd.name == 'subcommand' && cmd.args == ['arg0', 'arg1']
 }
 
 fn test_default_subcommands() {
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name: 'command'
 	}
 	cmd.parse(['command'])
 	assert cmd.commands.any(it.name == 'help')
 	assert cmd.commands.any(it.name == 'man')
 
-	cmd = cli.Command{
+	cmd = flag.Command{
 		name:    'command'
 		version: '1.0.0'
 	}
@@ -77,19 +77,19 @@ fn test_default_subcommands() {
 	assert cmd.commands.any(it.name == 'version')
 }
 
-fn flag_should_be_set(cmd cli.Command) ! {
+fn flag_should_be_set(cmd flag.Command) ! {
 	flag_should_be_set_called = true
-	flag := cmd.flags.get_string('flag')!
-	assert flag == 'value'
+	opt := cmd.flags.get_string('flag')!
+	assert opt == 'value'
 }
 
 fn test_if_flag_gets_set() {
 	flag_should_be_set_called = false
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name:    'command'
 		execute: flag_should_be_set
 	}
-	cmd.add_flag(cli.Flag{
+	cmd.add_flag(flag.CommandOption{
 		flag: .string
 		name: 'flag'
 	})
@@ -99,11 +99,11 @@ fn test_if_flag_gets_set() {
 
 fn test_if_flag_gets_set_with_abbrev() {
 	flag_should_be_set_called = false
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name:    'command'
 		execute: flag_should_be_set
 	}
-	cmd.add_flag(cli.Flag{
+	cmd.add_flag(flag.CommandOption{
 		flag:   .string
 		name:   'flag'
 		abbrev: 'f'
@@ -114,12 +114,12 @@ fn test_if_flag_gets_set_with_abbrev() {
 
 fn test_if_flag_gets_set_with_long_arg() {
 	flag_should_be_set_called = false
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name:       'command'
 		execute:    flag_should_be_set
 		posix_mode: true
 	}
-	cmd.add_flag(cli.Flag{
+	cmd.add_flag(flag.CommandOption{
 		flag:   .string
 		name:   'flag'
 		abbrev: 'f'
@@ -128,10 +128,10 @@ fn test_if_flag_gets_set_with_long_arg() {
 	assert flag_should_be_set_called
 }
 
-fn assert_flags(cmd cli.Command) ! {
+fn assert_flags(cmd flag.Command) ! {
 	assert_flags_called = true
-	flag := cmd.flags.get_string('flag')!
-	assert flag == 'value'
+	opt := cmd.flags.get_string('flag')!
+	assert opt == 'value'
 	value := cmd.flags.get_int('value')!
 	assert value == 42
 	flag2 := cmd.flags.get_string('flag-2')!
@@ -140,19 +140,19 @@ fn assert_flags(cmd cli.Command) ! {
 
 fn test_if_multiple_flags_get_set() {
 	assert_flags_called = false
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name:    'command'
 		execute: assert_flags
 	}
-	cmd.add_flag(cli.Flag{
+	cmd.add_flag(flag.CommandOption{
 		flag: .string
 		name: 'flag'
 	})
-	cmd.add_flag(cli.Flag{
+	cmd.add_flag(flag.CommandOption{
 		flag: .string
 		name: 'flag-2'
 	})
-	cmd.add_flag(cli.Flag{
+	cmd.add_flag(flag.CommandOption{
 		flag: .int
 		name: 'value'
 	})
@@ -161,10 +161,10 @@ fn test_if_multiple_flags_get_set() {
 }
 
 fn test_flag_value_keeps_equals_signs_after_the_first_one() {
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name: 'command'
 	}
-	cmd.add_flag(cli.Flag{
+	cmd.add_flag(flag.CommandOption{
 		flag: .string
 		name: 'name'
 	})
@@ -174,19 +174,19 @@ fn test_flag_value_keeps_equals_signs_after_the_first_one() {
 
 fn test_if_required_flags_get_set() {
 	assert_flags_called = false
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name:    'command'
 		execute: assert_flags
 	}
-	cmd.add_flag(cli.Flag{
+	cmd.add_flag(flag.CommandOption{
 		flag: .string
 		name: 'flag'
 	})
-	cmd.add_flag(cli.Flag{
+	cmd.add_flag(flag.CommandOption{
 		flag: .string
 		name: 'flag-2'
 	})
-	cmd.add_flag(cli.Flag{
+	cmd.add_flag(flag.CommandOption{
 		flag:     .int
 		name:     'value'
 		required: true
@@ -195,23 +195,23 @@ fn test_if_required_flags_get_set() {
 	assert assert_flags_called
 }
 
-fn flag_is_set_in_subcommand(cmd cli.Command) ! {
+fn flag_is_set_in_subcommand(cmd flag.Command) ! {
 	flag_is_set_in_subcommand_called = true
-	flag := cmd.flags.get_string('flag') or { panic(err) }
-	assert flag == 'value'
+	opt := cmd.flags.get_string('flag') or { panic(err) }
+	assert opt == 'value'
 }
 
 fn test_if_flag_gets_set_in_subcommand() {
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name:    'command'
 		execute: empty_func
 	}
 	flag_is_set_in_subcommand_called = false
-	mut subcmd := cli.Command{
+	mut subcmd := flag.Command{
 		name:    'subcommand'
 		execute: flag_is_set_in_subcommand
 	}
-	subcmd.add_flag(cli.Flag{
+	subcmd.add_flag(flag.CommandOption{
 		flag: .string
 		name: 'flag'
 	})
@@ -221,17 +221,17 @@ fn test_if_flag_gets_set_in_subcommand() {
 }
 
 fn test_if_global_flag_gets_set_in_subcommand() {
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name:    'command'
 		execute: empty_func
 	}
-	cmd.add_flag(cli.Flag{
+	cmd.add_flag(flag.CommandOption{
 		flag:   .string
 		name:   'flag'
 		global: true
 	})
 	flag_is_set_in_subcommand_called = false
-	subcmd := cli.Command{
+	subcmd := flag.Command{
 		name:    'subcommand'
 		execute: flag_is_set_in_subcommand
 	}
@@ -241,13 +241,13 @@ fn test_if_global_flag_gets_set_in_subcommand() {
 }
 
 fn test_command_setup() {
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name:     'root'
 		commands: [
-			cli.Command{
+			flag.Command{
 				name:     'child'
 				commands: [
-					cli.Command{
+					flag.Command{
 						name: 'child-child'
 					},
 				]
@@ -262,11 +262,11 @@ fn test_command_setup() {
 }
 
 fn test_help_message_lists_command_aliases() {
-	cmd := cli.Command{
+	cmd := flag.Command{
 		name:        'command'
 		description: 'description'
 		commands:    [
-			cli.Command{
+			flag.Command{
 				name:        'sub'
 				alias:       's'
 				description: 'subcommand'
@@ -283,11 +283,11 @@ Commands:
 }
 
 fn test_manpage_lists_command_aliases() {
-	mut cmd := cli.Command{
+	mut cmd := flag.Command{
 		name:        'command'
 		description: 'description'
 		commands:    [
-			cli.Command{
+			flag.Command{
 				name:        'sub'
 				alias:       's'
 				description: 'subcommand'
@@ -318,151 +318,151 @@ subcommand
 }
 
 // helper functions
-fn empty_func(cmd cli.Command) ! {
+fn empty_func(cmd flag.Command) ! {
 }
 
 fn test_if_string_flag_parses() {
-	mut flag := cli.Flag{
+	mut opt := flag.CommandOption{
 		flag: .string
 		name: 'flag'
 	}
-	flag.parse(['-flag', 'value1'], false) or { panic(err) }
-	mut value := flag.get_string() or { panic(err) }
+	opt.parse(['-flag', 'value1'], false) or { panic(err) }
+	mut value := opt.get_string() or { panic(err) }
 	assert value == 'value1'
 
-	flag = cli.Flag{
+	opt = flag.CommandOption{
 		flag: .string
 		name: 'flag'
 	}
-	flag.parse(['-flag=value2'], false) or { panic(err) }
-	value = flag.get_string() or { panic(err) }
+	opt.parse(['-flag=value2'], false) or { panic(err) }
+	value = opt.get_string() or { panic(err) }
 	assert value == 'value2'
 
-	flag = cli.Flag{
+	opt = flag.CommandOption{
 		flag: .string_array
 		name: 'flag'
 	}
-	flag.parse(['-flag=value1'], false) or { panic(err) }
-	flag.parse(['-flag=value2'], false) or { panic(err) }
-	mut values := flag.get_strings() or { panic(err) }
+	opt.parse(['-flag=value1'], false) or { panic(err) }
+	opt.parse(['-flag=value2'], false) or { panic(err) }
+	mut values := opt.get_strings() or { panic(err) }
 	assert values == ['value1', 'value2']
 }
 
 fn test_if_bool_flag_parses() {
-	mut flag := cli.Flag{
+	mut opt := flag.CommandOption{
 		flag: .bool
 		name: 'flag'
 	}
 	mut value := false
-	flag.parse(['-flag'], false) or { panic(err) }
-	value = flag.get_bool() or { panic(err) }
+	opt.parse(['-flag'], false) or { panic(err) }
+	value = opt.get_bool() or { panic(err) }
 	assert value == true
-	flag.parse(['-flag', 'false'], false) or { panic(err) }
-	value = flag.get_bool() or { panic(err) }
+	opt.parse(['-flag', 'false'], false) or { panic(err) }
+	value = opt.get_bool() or { panic(err) }
 	assert value == false
-	flag.parse(['-flag', 'true'], false) or { panic(err) }
-	value = flag.get_bool() or { panic(err) }
+	opt.parse(['-flag', 'true'], false) or { panic(err) }
+	value = opt.get_bool() or { panic(err) }
 	assert value == true
-	flag.parse(['-flag=false'], false) or { panic(err) }
-	value = flag.get_bool() or { panic(err) }
+	opt.parse(['-flag=false'], false) or { panic(err) }
+	value = opt.get_bool() or { panic(err) }
 	assert value == false
-	flag.parse(['-flag=true'], false) or { panic(err) }
-	value = flag.get_bool() or { panic(err) }
+	opt.parse(['-flag=true'], false) or { panic(err) }
+	value = opt.get_bool() or { panic(err) }
 	assert value == true
 }
 
 fn test_if_int_flag_parses() {
-	mut flag := cli.Flag{
+	mut opt := flag.CommandOption{
 		flag: .int
 		name: 'flag'
 	}
 
 	mut value := 0
-	flag.parse(['-flag', '42'], false) or { panic(err) }
-	value = flag.get_int() or { panic(err) }
+	opt.parse(['-flag', '42'], false) or { panic(err) }
+	value = opt.get_int() or { panic(err) }
 	assert value == 42
 
-	flag = cli.Flag{
+	opt = flag.CommandOption{
 		flag: .int
 		name: 'flag'
 	}
 
-	flag.parse(['-flag=45'], false) or { panic(err) }
-	value = flag.get_int() or { panic(err) }
+	opt.parse(['-flag=45'], false) or { panic(err) }
+	value = opt.get_int() or { panic(err) }
 	assert value == 45
 
-	flag = cli.Flag{
+	opt = flag.CommandOption{
 		flag: .int_array
 		name: 'flag'
 	}
 
-	flag.parse(['-flag=42'], false) or { panic(err) }
-	flag.parse(['-flag=45'], false) or { panic(err) }
-	mut values := flag.get_ints() or { panic(err) }
+	opt.parse(['-flag=42'], false) or { panic(err) }
+	opt.parse(['-flag=45'], false) or { panic(err) }
+	mut values := opt.get_ints() or { panic(err) }
 	assert values == [42, 45]
 }
 
 fn test_if_float_flag_parses() {
-	mut flag := cli.Flag{
+	mut opt := flag.CommandOption{
 		flag: .float
 		name: 'flag'
 	}
 	mut value := f64(0)
-	flag.parse(['-flag', '3.14158'], false) or { panic(err) }
-	value = flag.get_float() or { panic(err) }
+	opt.parse(['-flag', '3.14158'], false) or { panic(err) }
+	value = opt.get_float() or { panic(err) }
 	assert value == 3.14158
 
-	flag = cli.Flag{
+	opt = flag.CommandOption{
 		flag: .float
 		name: 'flag'
 	}
 
-	flag.parse(['-flag=3.14159'], false) or { panic(err) }
-	value = flag.get_float() or { panic(err) }
+	opt.parse(['-flag=3.14159'], false) or { panic(err) }
+	value = opt.get_float() or { panic(err) }
 	assert value == 3.14159
 
-	flag = cli.Flag{
+	opt = flag.CommandOption{
 		flag: .float_array
 		name: 'flag'
 	}
 
-	flag.parse(['-flag=3.1'], false) or { panic(err) }
-	flag.parse(['-flag=1.3'], false) or { panic(err) }
-	mut values := flag.get_floats() or { panic(err) }
+	opt.parse(['-flag=3.1'], false) or { panic(err) }
+	opt.parse(['-flag=1.3'], false) or { panic(err) }
+	mut values := opt.get_floats() or { panic(err) }
 	assert values == [3.1, 1.3]
 }
 
 fn test_if_flag_parses_with_abbrev() {
-	mut flag := cli.Flag{
+	mut opt := flag.CommandOption{
 		flag:   .bool
 		name:   'flag'
 		abbrev: 'f'
 	}
 	mut value := false
-	flag.parse(['--flag'], true) or { panic(err) }
-	value = flag.get_bool() or { panic(err) }
+	opt.parse(['--flag'], true) or { panic(err) }
+	value = opt.get_bool() or { panic(err) }
 	assert value == true
 
 	value = false
-	flag = cli.Flag{
+	opt = flag.CommandOption{
 		flag:   .bool
 		name:   'flag'
 		abbrev: 'f'
 	}
-	flag.parse(['-f'], true) or { panic(err) }
-	value = flag.get_bool() or { panic(err) }
+	opt.parse(['-f'], true) or { panic(err) }
+	value = opt.get_bool() or { panic(err) }
 	assert value == true
 }
 
 fn test_if_multiple_value_on_single_value() {
-	mut flag := cli.Flag{
+	mut opt := flag.CommandOption{
 		flag: .float
 		name: 'flag'
 	}
 
-	flag.parse(['-flag', '3.14158'], false) or { panic(err) }
+	opt.parse(['-flag', '3.14158'], false) or { panic(err) }
 
-	if _ := flag.parse(['-flag', '3.222'], false) {
+	if _ := opt.parse(['-flag', '3.222'], false) {
 		panic("No multiple value flag don't raise an error!")
 	} else {
 		assert true
@@ -470,29 +470,29 @@ fn test_if_multiple_value_on_single_value() {
 }
 
 fn test_default_value() {
-	mut flag := cli.Flag{
+	mut opt := flag.CommandOption{
 		flag:          .float
 		name:          'flag'
 		default_value: ['1.234']
 	}
 
-	flag.parse(['-flag', '3.14158'], false) or { panic(err) }
-	mut value := flag.get_float() or { panic(err) }
+	opt.parse(['-flag', '3.14158'], false) or { panic(err) }
+	mut value := opt.get_float() or { panic(err) }
 	assert value == 3.14158
 
-	flag = cli.Flag{
+	opt = flag.CommandOption{
 		flag:          .float
 		name:          'flag'
 		default_value: ['1.234']
 	}
 
-	flag.parse([''], false) or { panic(err) }
-	value = flag.get_float() or { panic(err) }
+	opt.parse([''], false) or { panic(err) }
+	value = opt.get_float() or { panic(err) }
 	assert value == 1.234
 }
 
 fn test_if_abbrev_eq_form_parses_with_short_token() {
-	mut bool_flag := cli.Flag{
+	mut bool_flag := flag.CommandOption{
 		flag:   .bool
 		name:   'filename'
 		abbrev: 'f'
@@ -500,7 +500,7 @@ fn test_if_abbrev_eq_form_parses_with_short_token() {
 	bool_flag.parse(['-f=false'], false) or { panic(err) }
 	assert !(bool_flag.get_bool() or { panic(err) })
 
-	mut string_flag := cli.Flag{
+	mut string_flag := flag.CommandOption{
 		flag:   .string
 		name:   'filename'
 		abbrev: 'f'
@@ -511,7 +511,7 @@ fn test_if_abbrev_eq_form_parses_with_short_token() {
 }
 
 fn test_if_invalid_typed_values_are_rejected() {
-	mut int_flag := cli.Flag{
+	mut int_flag := flag.CommandOption{
 		flag: .int
 		name: 'count'
 	}
@@ -519,7 +519,7 @@ fn test_if_invalid_typed_values_are_rejected() {
 		panic('expected an error for a non-numeric int value')
 	}
 
-	mut float_flag := cli.Flag{
+	mut float_flag := flag.CommandOption{
 		flag: .float
 		name: 'ratio'
 	}
@@ -527,7 +527,7 @@ fn test_if_invalid_typed_values_are_rejected() {
 		panic('expected an error for a non-numeric float value')
 	}
 
-	mut bool_flag := cli.Flag{
+	mut bool_flag := flag.CommandOption{
 		flag: .bool
 		name: 'verbose'
 	}
@@ -537,7 +537,7 @@ fn test_if_invalid_typed_values_are_rejected() {
 }
 
 fn test_if_invalid_default_value_is_reported() {
-	int_flag := cli.Flag{
+	int_flag := flag.CommandOption{
 		flag:          .int
 		name:          'count'
 		default_value: ['abc']
@@ -546,7 +546,7 @@ fn test_if_invalid_default_value_is_reported() {
 		panic('expected an error for a non-numeric default value')
 	}
 
-	float_flag := cli.Flag{
+	float_flag := flag.CommandOption{
 		flag:          .float
 		name:          'ratio'
 		default_value: ['x']
@@ -557,7 +557,7 @@ fn test_if_invalid_default_value_is_reported() {
 }
 
 fn test_if_value_flag_does_not_consume_next_flag() {
-	mut string_flag := cli.Flag{
+	mut string_flag := flag.CommandOption{
 		flag: .string
 		name: 'output'
 	}
@@ -565,7 +565,7 @@ fn test_if_value_flag_does_not_consume_next_flag() {
 		panic('expected an error when the next token is another flag')
 	}
 
-	mut int_flag := cli.Flag{
+	mut int_flag := flag.CommandOption{
 		flag: .int
 		name: 'count'
 	}
@@ -576,14 +576,14 @@ fn test_if_value_flag_does_not_consume_next_flag() {
 
 fn test_if_int_flag_accepts_values_beyond_32_bits() {
 	$if x64 || arm64 {
-		mut int_flag := cli.Flag{
+		mut int_flag := flag.CommandOption{
 			flag: .int
 			name: 'num'
 		}
 		int_flag.parse(['-num', '99999999999'], false) or { panic(err) }
 		assert (int_flag.get_int() or { panic(err) }) == 99999999999
 
-		mut neg_flag := cli.Flag{
+		mut neg_flag := flag.CommandOption{
 			flag: .int
 			name: 'num'
 		}
@@ -591,7 +591,7 @@ fn test_if_int_flag_accepts_values_beyond_32_bits() {
 		assert rest == []
 		assert (neg_flag.get_int() or { panic(err) }) == -3000000000
 
-		mut ints_flag := cli.Flag{
+		mut ints_flag := flag.CommandOption{
 			flag: .int_array
 			name: 'nums'
 		}
@@ -602,11 +602,11 @@ fn test_if_int_flag_accepts_values_beyond_32_bits() {
 
 fn testsuite_begin() {
 	if os.args.len < 2 || os.args[1] != '--required-probe' { return }
-	mut root := cli.Command{ name: 'app' }
-	root.add_flag(cli.Flag{ name: 'config', flag: .string, required: true })
-	root.add_flag(cli.Flag{ name: 'verbose', flag: .string, global: true })
-	root.add_flag(cli.Flag{ name: 'token', flag: .string, required: true, global: true })
-	root.add_command(cli.Command{ name: 'run', flags: [cli.Flag{ name: 'verbose', flag: .bool }], execute: empty_func })
+	mut root := flag.Command{ name: 'app' }
+	root.add_flag(flag.CommandOption{ name: 'config', flag: .string, required: true })
+	root.add_flag(flag.CommandOption{ name: 'verbose', flag: .string, global: true })
+	root.add_flag(flag.CommandOption{ name: 'token', flag: .string, required: true, global: true })
+	root.add_command(flag.Command{ name: 'run', flags: [flag.CommandOption{ name: 'verbose', flag: .bool }], execute: empty_func })
 	mut args := ['app']
 	args << os.args[2..]
 	root.parse(args)
@@ -631,4 +631,22 @@ fn test_local_flag_shadows_parent_global() {
 	help := os.exec([exe, '--required-probe', 'run', '-help'])
 	assert help.exit_code == 0
 	assert help.output.all_before('Inherited flags:').contains('-verbose')
+}
+
+fn test_only_first_positional_can_select_a_subcommand() {
+	for args in [['app', '--', '-x', 'run'], ['app', 'file', 'run']] {
+		mut cmd := flag.Command{
+			name:     'app'
+			execute:  empty_func
+			commands: [flag.Command{
+				name:    'run'
+				execute: fn (_ flag.Command) ! {
+					assert false
+				}
+			}]
+		}
+		cmd.setup()
+		cmd.parse(args)
+		assert cmd.args == args[args.len - 2..]
+	}
 }
