@@ -171,6 +171,20 @@ fn main() {
 }
 ```
 
+## Generic numeric casts
+
+Use an explicit cast to convert a method result to the specialized numeric type.
+
+```v
+fn parse_float[T](text string) T {
+	return T(text.f64())
+}
+
+fn main() {
+	assert parse_float[f32]('2.5') == f32(2.5)
+}
+```
+
 ## Required fields in generic literals
 
 A generic struct literal must satisfy the required fields of the concrete struct type.
@@ -208,6 +222,12 @@ fn main() {
 	assert value.count == 42
 }
 ```
+
+## Fixed arrays returned by generic callbacks
+
+When an imported generic struct stores a callback returning a fixed array, the array element
+keeps its original module even if the struct's module declares a type with the same name.
+See `generic_fixed_array_module_test.v`.
 
 ## Returning a generic struct with another value
 
@@ -283,12 +303,39 @@ hierarchy — the directory nesting supplies it.
 This is why a file named after a directory does not make a module: the
 directory does.
 
+## Type aliases in nested generic calls
+
+An alias passed to a generic function keeps its identity. A separate call with a
+plain integer inside the same function infers `int`.
+
+```v
+type Id = int
+
+fn kind[T](_ T) string {
+	return T.name
+}
+
+fn describe[T](item T) string {
+	return kind(item) + ' ' + kind(1)
+}
+
+fn main() {
+	assert describe(Id(7)) == 'Id int'
+}
+```
+
 ## Generic pointer comparisons
 
 For a generic value parameter `value T`, substituting `T = &Struct` keeps the value
 comparison used by struct pointer locals. Two distinct pointers with equal struct
 contents compare equal. An explicit reference parameter `value &T` keeps its reference
 semantics. `generic_pointer_equality_test.v` checks both forms.
+
+## Function fields in generic structs
+
+Calling a field of type `fn () T` preserves the concrete return type across modules.
+For example, `generic_fn_field_result_test.v` checks arrays of two distinct types named
+`Loop` returned through the same generic method.
 
 ## Generic methods and pointer fields
 

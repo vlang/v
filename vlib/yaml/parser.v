@@ -572,8 +572,16 @@ fn (mut p Parser) parse_block_scalar(parent_indent int, header string) !string {
 	return apply_chomp(body, chomp, stripped_trailing)
 }
 
+// FlowPosition tells whether a quote can open a quoted scalar: only at a node start.
+enum FlowPosition {
+	node_start
+	in_plain
+	after_node // after a quoted scalar or a nested collection
+}
+
 struct FlowBalance {
 mut:
+	position  FlowPosition
 	bracket   int
 	brace     int
 	in_single bool
@@ -587,31 +595,32 @@ mut:
 // anything that wraps. The returned text is what `parse_flow_value` receives.
 fn (mut p Parser) collect_flow_continuation(initial string) !string {
 	mut bal := FlowBalance{}
-	bal.scan(initial)
+	initial_segment := bal.scan(initial)
 	if !bal.unbalanced() {
-		return initial
+		return initial_segment
 	}
 	mut sb := strings.new_builder(initial.len * 2)
-	sb.write_string(initial)
+	sb.write_string(initial_segment)
 	for p.idx < p.lines.len && bal.unbalanced() {
 		if p.at_document_boundary(p.idx) {
 			break
 		}
 		line := p.lines[p.idx]
-		segment := if bal.in_single || bal.in_double { line } else { strip_comments(line) }
-		trimmed := segment.trim_space()
-		if trimmed == '' && !bal.in_single && !bal.in_double {
+		was_quoted := bal.in_single || bal.in_double
+		if was_quoted {
+			bal.escape = false
+		}
+		trimmed := bal.scan(line.trim_space()).trim_space()
+		if trimmed == '' && !was_quoted {
 			p.idx++
 			continue
 		}
-		if bal.in_double || bal.in_single {
+		if was_quoted {
 			sb.write_u8(`\n`)
-			bal.escape = false
 		} else {
 			sb.write_u8(` `)
 		}
 		sb.write_string(trimmed)
-		bal.scan(trimmed)
 		p.idx++
 	}
 	if bal.unbalanced() {
@@ -624,7 +633,9 @@ fn (b &FlowBalance) unbalanced() bool {
 	return b.bracket > 0 || b.brace > 0 || b.in_single || b.in_double
 }
 
-fn (mut b FlowBalance) scan(s string) {
+// scan updates flow balance and returns the text before an unquoted comment.
+// White space is a space or a tab: `is_space` also accepts the last byte of `à`.
+fn (mut b FlowBalance) scan(s string) string {
 	for i := 0; i < s.len; i++ {
 		ch := s[i]
 		if b.in_double {
@@ -647,16 +658,60 @@ fn (mut b FlowBalance) scan(s string) {
 			}
 			continue
 		}
+		if ch == `#` && (i == 0 || s[i - 1] in [` `, `\t`]) {
+			return s[..i].trim_right(' \t')
+		}
 		match ch {
-			`"` { b.in_double = true }
-			`'` { b.in_single = true }
-			`[` { b.bracket++ }
-			`]` { b.bracket-- }
-			`{` { b.brace++ }
-			`}` { b.brace-- }
-			else {}
+			`"`, `'` {
+				if b.position == .node_start {
+					b.in_double = ch == `"`
+					b.in_single = ch == `'`
+					b.position = .after_node
+				}
+			}
+			`[` {
+				b.bracket++
+				b.position = .node_start
+			}
+			`]` {
+				b.bracket--
+				b.position = .after_node
+			}
+			`{` {
+				b.brace++
+				b.position = .node_start
+			}
+			`}` {
+				b.brace--
+				b.position = .after_node
+			}
+			`,` {
+				b.position = .node_start
+			}
+			`:` {
+				// `"a":1` needs no space after the colon, `a:1` is one plain scalar.
+				b.position = if b.position == .after_node || i + 1 == s.len || s[i + 1] in [
+					` `,
+					`\t`,
+				] {
+					.node_start
+				} else {
+					.in_plain
+				}
+			}
+			else {
+				if b.position == .node_start && ch in [`!`, `&`] {
+					// A tag or an anchor comes before its node, see `parse_reference`.
+					for i + 1 < s.len && s[i + 1] !in [` `, `\t`, `,`, `[`, `]`, `{`, `}`] {
+						i++
+					}
+				} else if ch !in [` `, `\t`] {
+					b.position = .in_plain
+				}
+			}
 		}
 	}
+	return s
 }
 
 // parse_block_header accepts one optional indentation digit and one chomping indicator in either order.
@@ -1054,8 +1109,8 @@ fn parse_scalar(text string) !Any {
 
 // parse_quoted_string unquotes a YAML scalar wrapped in matching `"` or `'`
 // quotes. Single-quoted strings only undouble `''` to `'`. Double-quoted
-// strings honor the YAML 1.2 §5.7 escape set (`\b \f \n \r \t \" \\ \/
-// \xXX \uXXXX`), escaped spaces, tabs and line continuations.
+// strings honor the YAML 1.2 §5.7 escape set (`\0 \a \b \t \n \v \f \r \e \" \/
+// \\ \N \_ \L \P \xXX \uXXXX \UXXXXXXXX`), escaped spaces, tabs and line continuations.
 fn parse_quoted_string(src string) !string {
 	if src.len < 2 {
 		return error('yaml: invalid quoted string')
@@ -1109,6 +1164,25 @@ fn parse_quoted_string(src string) !string {
 			}
 			`t` {
 				out << `\t`
+			}
+			`0` { out << rune(0).str().bytes() }
+			`a` { out << `\a` }
+			`v` { out << `\v` }
+			`e` { out << rune(0x1b).str().bytes() }
+			`N` { out << rune(0x85).str().bytes() }
+			`_` { out << rune(0xa0).str().bytes() }
+			`L` { out << rune(0x2028).str().bytes() }
+			`P` { out << rune(0x2029).str().bytes() }
+			`U` {
+				if i + 8 >= inner.len {
+					return error('yaml: invalid unicode escape')
+				}
+				codepoint := u32(inner[i + 1..i + 9].parse_uint(16, 32)!)
+				if codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff) {
+					return error('yaml: invalid unicode code point')
+				}
+				out << rune(codepoint).str().bytes()
+				i += 8
 			}
 			`x` {
 				if i + 2 >= inner.len || !inner[i + 1].is_hex_digit() || !inner[i + 2].is_hex_digit() {
@@ -1209,50 +1283,32 @@ fn fold_quoted_inner(inner string) string {
 	return sb.str()
 }
 
-// quoted_terminated reports whether `s` (which starts with a `quote` byte)
-// ends with the matching closing quote, taking single-quote `''` doubling and
-// double-quote `\` escapes into account.
-fn quoted_terminated(s string, quote u8) bool {
-	if s.len < 2 || s[0] != quote {
-		return false
-	}
-	mut i := 1
-	if quote == `'` {
-		for i < s.len {
-			if s[i] == `'` {
-				if i + 1 < s.len && s[i + 1] == `'` {
-					i += 2
-					continue
-				}
-				return i == s.len - 1
+// closing_quote_index returns the index of the first unescaped `quote` in
+// `line` at or after `start`, or -1 if there is none. Single quotes are escaped
+// by doubling, double quotes by `\`. No escape spans a line break, so each line
+// of a scalar can be searched on its own.
+fn closing_quote_index(line string, start int, quote u8) int {
+	mut i := start
+	for i < line.len {
+		if line[i] == `\\` && quote == `"` {
+			i += 2
+			continue
+		}
+		if line[i] == quote {
+			if quote == `'` && i + 1 < line.len && line[i + 1] == `'` {
+				i += 2
+				continue
 			}
-			i++
-		}
-		return false
-	}
-	mut esc := false
-	for i < s.len {
-		ch := s[i]
-		if esc {
-			esc = false
-			i++
-			continue
-		}
-		if ch == `\\` {
-			esc = true
-			i++
-			continue
-		}
-		if ch == `"` {
-			return i == s.len - 1
+			return i
 		}
 		i++
 	}
-	return false
+	return -1
 }
 
 // gather_quoted_continuation accumulates subsequent lines into a quoted scalar
-// that doesn't terminate on its first line. The returned string still wraps
+// that doesn't terminate on its first line. The returned string ends with the
+// closing quote, which only white space and a comment may follow. It still wraps
 // the original line breaks; `fold_quoted_inner` collapses them later.
 fn (mut p Parser) gather_quoted_continuation(initial string) !string {
 	if initial == '' {
@@ -1262,23 +1318,29 @@ fn (mut p Parser) gather_quoted_continuation(initial string) !string {
 	if quote != `"` && quote != `'` {
 		return initial
 	}
-	if quoted_terminated(initial, quote) {
-		return initial
-	}
-	mut buf := initial.bytes()
-	for p.idx < p.lines.len {
-		if p.at_document_boundary(p.idx) {
-			break
+	mut line := initial
+	mut end := closing_quote_index(line, 1, quote)
+	mut buf := []u8{}
+	for end < 0 {
+		if p.idx >= p.lines.len || p.at_document_boundary(p.idx) {
+			return error('yaml: unterminated quoted string')
 		}
+		buf << line.bytes()
 		buf << `\n`
-		buf << p.lines[p.idx].bytes()
+		line = p.lines[p.idx]
 		p.idx++
-		snap := buf.bytestr()
-		if quoted_terminated(snap, quote) {
-			return snap
-		}
+		end = closing_quote_index(line, 0, quote)
 	}
-	return error('yaml: unterminated quoted string')
+	// A comment needs white space before its `#`.
+	trailing := line[end + 1..]
+	if trailing.starts_with('#') || strip_comments(trailing) != '' {
+		return error('yaml: unexpected text after quoted string')
+	}
+	if buf.len == 0 {
+		return line[..end + 1]
+	}
+	buf << line[..end + 1].bytes()
+	return buf.bytestr()
 }
 
 // strip_comments returns `line` without its trailing comment and white space.

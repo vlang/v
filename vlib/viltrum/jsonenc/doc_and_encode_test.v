@@ -752,6 +752,157 @@ fn test_encoding_allocates_nothing() {
 	assert u64(gc_heap_usage().total_bytes) - before == 0
 }
 
+@[flag]
+enum Perm {
+	read
+	write
+}
+
+struct PermHolder {
+	perm Perm
+}
+
+// An enum value with no single member (several flag bits, or a cast number)
+// must still produce valid JSON: its integer value, not an empty field.
+fn test_flag_enum_without_a_member_encodes_as_number() {
+	check_encoding(PermHolder{ perm: .read | .write }, '{"perm":3}')
+	check_encoding(PermHolder{ perm: unsafe { Perm(0) } }, '{"perm":0}')
+	check_encoding(PermHolder{ perm: .read }, '{"perm":"read"}')
+	check_encoding(PermHolder{ perm: .write }, '{"perm":"write"}')
+	unknown := 7
+	check_encoding(unsafe { Perm(unknown) }, '7')
+}
+
+@[flag]
+enum Wide as u64 {
+	a0
+	a1
+	a2
+	a3
+	a4
+	a5
+	a6
+	a7
+	a8
+	a9
+	a10
+	a11
+	a12
+	a13
+	a14
+	a15
+	a16
+	a17
+	a18
+	a19
+	a20
+	a21
+	a22
+	a23
+	a24
+	a25
+	a26
+	a27
+	a28
+	a29
+	a30
+	a31
+	a32
+	a33
+	a34
+	a35
+	a36
+	a37
+	a38
+	a39
+	a40
+	a41
+	a42
+	a43
+	a44
+	a45
+	a46
+	a47
+	a48
+	a49
+	a50
+	a51
+	a52
+	a53
+	a54
+	a55
+	a56
+	a57
+	a58
+	a59
+	a60
+	a61
+	a62
+	a63
+}
+
+enum SmallUnsigned as u8 {
+	zero
+}
+
+enum MidUnsigned as u32 {
+	zero
+}
+
+enum SmallSigned as i8 {
+	zero
+}
+
+enum PlainSigned {
+	zero
+}
+
+enum BigSigned as i64 {
+	zero
+}
+
+enum BigUnsigned as u64 {
+	zero
+}
+
+// The number has the sign and the width of the enum's backing type.
+fn test_enum_without_a_member_encodes_its_backing_value() {
+	wide := Wide.a0 | .a63
+	check_encoding(wide, '9223372036854775809')
+	check_encoding(wide, json2.encode(wide, enum_as_int: true))
+	check_encoding(Wide.a63, '"a63"')
+	small := u8(200)
+	check_encoding(unsafe { SmallUnsigned(small) }, '200')
+	mid := u32(4294967295)
+	check_encoding(unsafe { MidUnsigned(mid) }, '4294967295')
+	negative := -5
+	check_encoding(unsafe { SmallSigned(negative) }, '-5')
+	check_encoding(unsafe { PlainSigned(negative) }, '-5')
+	big := i64(-5000000000)
+	check_encoding(unsafe { BigSigned(big) }, '-5000000000')
+	check_encoding(unsafe { BigSigned(-big) }, '5000000000')
+	max := u64(18446744073709551615)
+	check_encoding(unsafe { BigUnsigned(max) }, '18446744073709551615')
+}
+
+fn test_enum_numbers_allocate_nothing() {
+	wide := Wide.a0 | .a63
+	negative := -5
+	plain := unsafe { PlainSigned(negative) }
+	mut out := []u8{cap: 4096}
+	encode_into(mut out, wide)
+	encode_into(mut out, plain)
+	before := u64(gc_heap_usage().total_bytes)
+	for _ in 0 .. 10000 {
+		unsafe {
+			out.len = 0
+		}
+		encode_into(mut out, wide)
+		encode_into(mut out, plain)
+	}
+	assert u64(gc_heap_usage().total_bytes) - before == 0
+}
+
 // With .attributes, that is: V 0.5.2's .attrs is an array on every use.
 fn test_attributes_allocate_nothing() {
 	$if new_int ? {

@@ -10,10 +10,9 @@ fn test_windows_root_store_probe_is_available() {
 }
 
 // The bundle SSLConn.init selects must parse in ONE mbedtls_x509_crt_parse
-// call with a return value of exactly 0: init treats any nonzero result as
-// fatal, and a positive result means some certificate in the bundle was
-// rejected. This is the whole-bundle check the per-block test below cannot
-// make.
+// call with a return value of exactly 0: a positive result means that some
+// certificate in the bundle was rejected, but the probe omits those. This is
+// the whole-bundle check the per-block test below cannot make.
 fn test_windows_root_store_pem_parses_as_one_bundle() {
 	probe := probe_native_ca_store()
 	assert probe.state == .available

@@ -333,6 +333,128 @@ fn test_parse_nested_flow_style() ! {
 	assert doc.value('root.g').int() == 4
 }
 
+fn test_apostrophe_in_plain_flow_scalar() ! {
+	doc := parse_text("a: [don't, stop]\nb: {name: O'Brien, quoted: 'it''s ]'}")!
+	assert doc.value('a[0]').string() == "don't"
+	assert doc.value('a[1]').string() == 'stop'
+	assert doc.value('b.name').string() == "O'Brien"
+	assert doc.value('b.quoted').string() == "it's ]"
+}
+
+fn test_quotes_inside_plain_flow_scalars() ! {
+	for src, expected in {
+		"[it's the '90s, x]":                         '["it\'s the \'90s","x"]'
+		"[Guns N' Roses, best of the '80s]":          '["Guns N\' Roses","best of the \'80s"]'
+		"{k: don't, y: class of '99}":                '{"k":"don\'t","y":"class of \'99"}'
+		"[it's the 'x, y]\nb: 'z]'":                  '["it\'s the \'x","y"]'
+		"[rock 'n roll, x]":                          '["rock \'n roll","x"]'
+		"[it 's, x]":                                 '["it \'s","x"]'
+		"{a: b 'c}":                                  '{"a":"b \'c"}'
+		"[a:'b, c]":                                  '["a:\'b","c"]'
+		"[:'b, c]":                                   '[":\'b","c"]'
+		"[one\n  'two, x]":                           '["one \'two","x"]'
+		"[say 'x\n  y', b]":                          '["say \'x y\'","b"]'
+		'[5" disk, x]':                               '["5\\" disk","x"]'
+		'{size: 5", b: 1}':                           '{"size":"5\\"","b":1}'
+		'[x "y, z]':                                  '["x \\"y","z"]'
+		'[one\n  "two, x]':                           '["one \\"two","x"]'
+		'{don\'t: [5", \'x]\'], y: {it\'s: \'z}\'}}': '{"don\'t":["5\\"","x]"],"y":{"it\'s":"z}"}}'
+	} {
+		doc := parse_text('a: ${src}\n')!
+		assert doc.value('a').to_json() == expected, src
+	}
+}
+
+fn test_quoted_flow_scalars_at_node_starts() ! {
+	for src, expected in {
+		'[!!str \'x[\', &k \'y{\', &l !!str "z["]':          '["x[","y{","z["]'
+		'[!!str\n  \'x[\', &k\n  "y{"]':                     '["x[","y{"]'
+		"{&k 'x{': !!str 'y['}":                             '{"x{":"y["}'
+		'{"a":\'b[\', \'c\':"d{", "e" :\'f[\'}':             '{"a":"b[","c":"d{","e":"f["}'
+		'["a":\'b[\', \'c\':"d{"]':                          '[{"a":"b["},{"c":"d{"}]'
+		'{a: \'b[\', c:\n  \'d{\', e: "f["\n  , g: \'h[\'}': '{"a":"b[","c":"d{","e":"f[","g":"h["}'
+		'[plain, \'x[\', [y, \'z{\'], {k: "v["}, \'w[\']':   '["plain","x[",["y","z{"],{"k":"v["},"w["]'
+		'[\'it\'\'s [\', "\\"[", \'x\n  [y\']':              '["it\'s [","\\"[","x [y"]'
+	} {
+		doc := parse_text('a: ${src}\n')!
+		assert doc.value('a').to_json() == expected, src
+	}
+}
+
+fn test_comments_after_quotes_in_multiline_flow_collections() ! {
+	for src, expected in {
+		"[\n  don't, # note\n  can't]":             '["don\'t","can\'t"]'
+		'[\n  5", # "c" d\n  5"]':                  '["5\\"","5\\""]'
+		"[\n  don't, # it's\n  y]":                 '["don\'t","y"]'
+		"[\n  'm\n  n', # it's\n  z]":              '["m n","z"]'
+		"[\n  it's, # ] [ {\n  # it's\n\n  'y']":   '["it\'s","y"]'
+		'[\n  \'a # b\', "c # d", # it\'s\n  e#f]': '["a # b","c # d","e#f"]'
+		'[\n  \'a\n  # b\', "c\n  # d"]':           '["a # b","c # d"]'
+		"{\n  a: don't, # it's\n  b: 'x # y'\n  }": '{"a":"don\'t","b":"x # y"}'
+		// The comment follows the opening line.
+		"[don't, # note\n  can't]":                 '["don\'t","can\'t"]'
+		"[don't, # it's [\n  y, z]":                '["don\'t","y","z"]'
+	} {
+		doc := parse_text('a: ${src}\n')!
+		assert doc.value('a').to_json() == expected, src
+	}
+}
+
+fn test_flow_scalars_with_letters_ending_in_a_space_byte() ! {
+	// The last byte of `à` and `Р` is 0xA0, the last byte of `Å` and `х` is 0x85.
+	for src, expected in {
+		"[à 'n b, c]":                  '["à \'n b","c"]'
+		'[voilà\'x, Å"y, Р\'z, х"]':    '["voilà\'x","Å\\"y","Р\'z","х\\""]'
+		"[\n  à, # it's\n  х'\n  , Р]": '["à","х\'","Р"]'
+		'{à: \'x[\', \'Å{\': "Р #х["}': '{"à":"x[","Å{":"Р #х["}'
+	} {
+		doc := parse_text('a: ${src}\n')!
+		assert doc.value('a').to_json() == expected, src
+	}
+}
+
+fn test_comments_on_the_first_line_of_flow_collections() ! {
+	for src, expected in {
+		'[80, # http\n  443]':                             '[80,443]'
+		'[80,\t# http\n  443] # done':                     '[80,443]'
+		'[ # "one\n  1, 2]':                               '[1,2]'
+		"{ # it's }\n  k: 1, # ] {\n  j: 2}":              '{"k":1,"j":2}'
+		'[{ # ] }\n  k: 1}, [ # [ {\n  2]]':               '[{"k":1},[2]]'
+		'[a # b # c, "]\n  , d]':                          '["a","d"]'
+		'[1, # one\n\n  # two ]\n  \t\n\n  2\n  # end\n]': '[1,2]'
+		'["x # y", \'z # ]\', e#f, # "\n  g]':             '["x # y","z # ]","e#f","g"]'
+		'["x # y\n  z", # w\n  g]':                        '["x # y z","g"]'
+		"[1, 2] # it's [":                                 '[1,2]'
+		'{k: "# 1"} # }':                                  '{"k":"# 1"}'
+	} {
+		assert parse_text('a: ${src}\nb: 1\n')!.to_json() == '{"a":${expected},"b":1}', src
+		assert parse_text('- ${src}\n- k: ${src}\n')!.to_json() == '[${expected},{"k":${expected}}]', src
+		assert parse_text('${src}\n')!.to_json() == expected, src
+	}
+	// A comment does not close the collection.
+	for src in ['[80, # http ]', '{k: 1 # }', '[80, # http ]\n# 443]\n'] {
+		if _ := parse_text(src) {
+			assert false, src
+		}
+	}
+}
+
+fn test_flow_hash_after_letters_ending_in_a_space_byte() ! {
+	// The last byte of `à` and `Р` is 0xA0, the last byte of `Å` is 0x85.
+	for src, expected in {
+		'[à#b]':                             '["à#b"]'
+		'[à#b\n ]':                          '["à#b"]'
+		'[voilà#1, b,\n  c, d]':             '["voilà#1","b","c","d"]'
+		'[Р#1, Å#2, x: à#3]':                '["Р#1","Å#2",{"x":"à#3"}]'
+		'{à#b: 1, Р#: Å#, Å: Р}':            '{"à#b":1,"Р#":"Å#","Å":"Р"}'
+		'{à#b, k: à # c\n  , Å : 2}':        '{"à#b":null,"k":"à","Å":2}'
+		'[&à x, *à, &Р#1 [y], *Р#1 , !Å 3]': '["x","x",["y"],["y"],3]'
+		'{&Å à: 1, k: *Å, &àb "c": 2}':      '{"à":1,"k":"à","c":2}'
+	} {
+		assert parse_text('a: ${src}\n')!.to_json() == '{"a":${expected}}', src
+	}
+}
+
 fn test_parse_block_scalar_literal_and_folded() ! {
 	doc := parse_text('
 literal: |
@@ -822,6 +944,40 @@ fn test_to_yaml_quotes_keys_consistently() ! {
 	assert out.contains('"a.b":')
 }
 
+fn test_value_quoted_key_with_brackets() ! {
+	doc := parse_text('
+"a[0]": 5
+a: [[10, 11], 20]
+"d[0]": [7, {"g[1]": 9}]
+"é[0]": 12
+"é": [13, 14]
+')!
+	assert doc.value('"a[0]"').int() == 5
+	assert doc.value("'a[0]'").int() == 5
+	assert doc.value('"d[0]"[0]').int() == 7
+	assert doc.value('"d[0]".[1]."g[1]"').int() == 9
+	assert doc.value('"é[0]"').int() == 12
+	// Brackets outside of the quotes still select array elements.
+	assert doc.value('a[0][1]').int() == 11
+	assert doc.value('"a"[0][1]').int() == 11
+	assert doc.value('"a".[1]').int() == 20
+	assert doc.value('é[1]').int() == 14
+	assert doc.value('"a[1]"') is Null
+	root := parse_text('[1, 2]')!
+	assert root.value('[0]').int() == 1
+	if value := root.value_opt('"[0]"') {
+		assert false, 'expected an error for a quoted index, got ${value}'
+	}
+}
+
+fn test_value_keys_starting_with_a_control_character() ! {
+	doc := parse_text('"\\x01ctl": 20\n"\\x01l": [21, 22]\nctl: 1\n')!
+	assert doc.value('\x01ctl').int() == 20
+	assert doc.value('"\x01ctl"').int() == 20
+	assert doc.value('\x01l[1]').int() == 22
+	assert doc.value('ctl').int() == 1
+}
+
 fn test_value_returns_null_for_missing_path() ! {
 	doc := parse_text('a: 1\nb:\n  c: 2\n')!
 	assert doc.value('z') is Null
@@ -863,6 +1019,33 @@ fn test_value_opt_errors_on_missing_chained_array_index() ! {
 			assert false, 'expected an error for grid${key}, got ${value}'
 		}
 	}
+}
+
+fn test_value_rejects_invalid_array_indices() ! {
+	doc := parse_text('a: [10, 20, [30, 31]]\nm: {n: [{o: 1}, {o: 2}]}\n')!
+	for key in ['a[x]', 'a[]', 'a[+1]', 'a[-1]', 'a[ 1 ]', 'a[1', 'a[', 'a[0x1]', 'a[0_1]', 'a[1e0]',
+		'a[3]', 'a[4294967296]', 'a[18446744073709551616]', 'a[2][x]', 'a[2][1', 'a[0]z', 'a[1]]',
+		'a[2]z[1]', 'a[2] [1]', 'a[2]][1]', 'a[[1]]', 'm.n[x].o', 'm.n[1]o'] {
+		assert doc.value(key) is Null, key
+		if value := doc.value_opt(key) {
+			assert false, 'expected an error for ${key}, got ${value}'
+		}
+	}
+	root := parse_text('[1, 2]')!
+	for key in ['[x]', '[]', '[0]z'] {
+		assert root.value(key) is Null, key
+		if value := root.value_opt(key) {
+			assert false, 'expected an error for ${key}, got ${value}'
+		}
+	}
+	assert doc.value('a[1]').int() == 20
+	assert doc.value('a[01]').int() == 20
+	assert doc.value('a[2][1]').int() == 31
+	assert doc.value('a[2].[1]').int() == 31
+	assert doc.value('a.[2].[1]').int() == 31
+	assert doc.value('m.n[1].o').int() == 2
+	assert doc.value('m.n[1]..o').int() == 2
+	assert root.value('[0]').int() == 1
 }
 
 fn test_parse_skips_yaml_directives() ! {
@@ -1189,6 +1372,46 @@ fn test_block_scalar_indentation_and_folding() ! {
 	assert parse_text('a: >\n  x\n\n    y\n    z\n\n  w')!.value('a').string() == 'x\n\n  y\n  z\n\nw\n'
 }
 
+fn test_comment_after_quoted_scalar() ! {
+	for quote in ['"', "'"] {
+		x := '${quote}x\n  y${quote}'
+		for trailing in ['', ' ', '\t', ' \t ', ' # c', '\t# c', ' #', ' # say "hi"', " # it's 'c'"] {
+			assert parse_text('a: ${x}${trailing}\nb: 1\n')!.to_json() == '{"a":"x y","b":1}'
+			assert parse_text('a: ${quote}x${quote}${trailing}\nb: 1\n')!.to_json() == '{"a":"x","b":1}'
+		}
+		assert parse_text('- ${x} # c\n- 2\n')!.to_json() == '["x y",2]'
+		assert parse_text('- - ${x} # c\n  - 2\n')!.to_json() == '[["x y",2]]'
+		assert parse_text('- k: ${x} # c\n  j: 2\n')!.to_json() == '[{"k":"x y","j":2}]'
+		assert parse_text('a:\n  ${x} # c\nb: 1\n')!.to_json() == '{"a":"x y","b":1}'
+		assert parse_text('? a\n: ${x} # c\nb: 1\n')!.to_json() == '{"a":"x y","b":1}'
+		assert parse_text('a: &k ${x} # c\nb: *k\n')!.to_json() == '{"a":"x y","b":"x y"}'
+		assert parse_text('a: !!str ${x} # c\nb: 1\n')!.to_json() == '{"a":"x y","b":1}'
+		assert parse_text('${x} # c\n')!.root.string() == 'x y'
+		assert parse_text('--- ${x} # c\n...\n')!.root.string() == 'x y'
+		assert parse_text('a: ${quote}x\r\n  y${quote} # c\r\nb: 1\r\n')!.to_json() == '{"a":"x y","b":1}'
+		// A `#` inside the quotes is text.
+		assert parse_text('a: ${quote}x\n  # y${quote} # c')!.value('a').string() == 'x # y'
+	}
+	// Escaped quotes do not end the scalar.
+	assert parse_text('a: "x\n  y\\" # n\n  z" # c')!.value('a').string() == 'x y" # n z'
+	assert parse_text("a: 'x\n  y'' # n\n  z' # c")!.value('a').string() == "x y' # n z"
+}
+
+fn test_text_after_quoted_scalar_is_rejected() {
+	for quote in ['"', "'"] {
+		for scalar in ['${quote}${quote}', '${quote}x${quote}', '${quote}x\n  y${quote}'] {
+			for trailing in ['#', '#c', '#c${quote}', ' z', 'z', ' z # c', ' ${quote}z${quote}'] {
+				for prefix in ['a: ', '- ', '- k: ', ''] {
+					src := '${prefix}${scalar}${trailing}\n'
+					if _ := parse_text(src) {
+						assert false, 'expected an error for: ${src}'
+					}
+				}
+			}
+		}
+	}
+}
+
 fn test_quoted_line_folding_at_boundaries() ! {
 	assert parse_text('a: "\n\n  x"')!.value('a').string() == '\nx'
 	assert parse_text("a: 'x\n  \n  '")!.value('a').string() == 'x\n'
@@ -1208,6 +1431,44 @@ fn test_double_quoted_yaml_escapes() ! {
 	for input in [r'"\x"', r'"\x0"', r'"\xG1"'] {
 		if _ := parse_text(input) {
 			assert false
+		}
+	}
+}
+
+fn test_double_quoted_control_and_unicode_escapes() ! {
+	for escape, expected in {
+		r'\0':         [u8(0)]
+		r'\a':         [u8(0x07)]
+		r'\v':         [u8(0x0b)]
+		r'\e':         [u8(0x1b)]
+		r'\N':         [u8(0xc2), 0x85]
+		r'\_':         [u8(0xc2), 0xa0]
+		r'\L':         [u8(0xe2), 0x80, 0xa8]
+		r'\P':         [u8(0xe2), 0x80, 0xa9]
+		r'\U00000041': [u8(0x41)]
+		r'\U0000D7FF': [u8(0xed), 0x9f, 0xbf]
+		r'\U0000E000': [u8(0xee), 0x80, 0x80]
+		r'\U0001F600': [u8(0xf0), 0x9f, 0x98, 0x80]
+		r'\U0010FFFF': [u8(0xf4), 0x8f, 0xbf, 0xbf]
+	} {
+		text := expected.bytestr()
+		// The escape ends the first string and is followed by text in the second.
+		assert parse_text('a: "x${escape}"')!.value('a').string().bytes() == 'x${text}'.bytes()
+		assert parse_text('a: "${escape}1"')!.value('a').string().bytes() == '${text}1'.bytes()
+		assert parse_text('a: ["${escape}", b]')!.value('a[0]').string().bytes() == expected
+		doc := parse_text('"k${escape}": "v${escape}"')!
+		assert doc.root.as_map()['k${text}']!.string() == 'v${text}'
+		assert parse_text('{"k${escape}": v}')!.root.as_map()['k${text}']!.string() == 'v'
+		assert parse_text(doc.to_yaml())!.root.as_map()['k${text}']!.string() == 'v${text}'
+		assert parse_text(doc.to_json())!.root.as_map()['k${text}']!.string() == 'v${text}'
+		assert json2.decode[map[string]string](doc.to_json())!['k${text}'] == 'v${text}'
+	}
+	for escape in [r'\U', r'\U0001F60', r'\U0001F60G', r'\U00110000', r'\U80000041', r'\UFFFFFFFF',
+		r'\U0000D800', r'\U0000DFFF'] {
+		for input in ['a: "${escape}"', 'a: ["${escape}"]', '"${escape}": a'] {
+			if _ := parse_text(input) {
+				assert false, input
+			}
 		}
 	}
 }
@@ -1243,6 +1504,29 @@ fn test_flow_mapping_entries_and_separators() ! {
 			assert false
 		}
 	}
+}
+
+// The exact JSON also checks the number of entries in each mapping.
+fn test_colons_in_plain_flow_keys() ! {
+	assert parse_text('m: {http://x: 1}')!.to_json() == '{"m":{"http://x":1}}'
+	assert parse_text('{a::b: 1}')!.to_json() == '{"a::b":1}'
+	assert parse_text('{http://x, y: 1}')!.to_json() == '{"http://x":null,"y":1}'
+	assert parse_text('[http://x: 1]')!.to_json() == '[{"http://x":1}]'
+	// Without white space or a flow indicator after it, the colon belongs to the key.
+	assert parse_text('{a:1}')!.to_json() == '{"a:1":null}'
+}
+
+fn test_flow_indicators_after_key_colons() ! {
+	assert parse_text('{a:[1,2]}')!.to_json() == '{"a":[1,2]}'
+	assert parse_text('{a:{b: 1}}')!.to_json() == '{"a":{"b":1}}'
+	assert parse_text('m: {k:[1, 2], j:{z: 1}}')!.to_json() == '{"m":{"k":[1,2],"j":{"z":1}}}'
+	assert parse_text('{a: {b:[1]}}')!.to_json() == '{"a":{"b":[1]}}'
+	assert parse_text('[a:[1]]')!.to_json() == '[{"a":[1]}]'
+	assert parse_text('[a:{b: 1}]')!.to_json() == '[{"a":{"b":1}}]'
+	assert parse_text('{a:}')!.to_json() == '{"a":null}'
+	assert parse_text('{a:, b: 2}')!.to_json() == '{"a":null,"b":2}'
+	assert parse_text('{"a":1}')!.to_json() == '{"a":1}'
+	assert parse_text("{'a':1}")!.to_json() == '{"a":1}'
 }
 
 fn test_flow_scalar_alias_keys() ! {
