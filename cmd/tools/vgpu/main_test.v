@@ -4104,6 +4104,22 @@ fn main() {
 		forwarded := os.exec([program])
 		assert forwarded.exit_code == 0, forwarded.output
 		assert forwarded.output.trim_space() == 'answer\ntrue\n42\nok'
+		os.write_file(input, "module main
+struct Picker {}
+struct Mirror {}
+fn (p Picker) pick[A,B](a A,b B) A { return a }
+fn (m Mirror) pick[A,B](a A,b B) B { return b }
+fn main(){
+	p := Picker{}
+	m := Mirror{}
+	println(p.pick[int,string](42,'yes'))
+	println(m.pick[int,string](42,'yes'))
+}
+")!
+		build(input, program)!
+		methods := os.exec([program])
+		assert methods.exit_code == 0, methods.output
+		assert methods.output.trim_space() == '42\nyes'
 		for invalid in [
 			'struct Pair[K,V] { x K y V } fn main() { a := Pair[int,string]{x:1,y:2} }',
 			'struct Pair[K,V] { x K y V } fn main() { a := Pair[int,string]{x:1,y:"s"} b := Pair[string,int]{x:"b",y:2} mut c := a c = b }',

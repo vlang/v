@@ -68,6 +68,24 @@ fn generic_module(g Generics, file u32) u32 {
 const decl_words = u32(6)
 const instance_words = u32(11)
 
+// Explicit generic methods with the same name and arity are candidates
+// until the body worker knows the receiver. Give them a shared name and
+// let normal method lookup select by receiver, just as for scalar methods.
+fn method_family(g Generics, name u32, file u32) u32 {
+	mut d := g.first
+	for d < g.instances {
+		candidate := g.work[d + 1]
+		if g.work[d + 4] == d && g.tokens[candidate - 1].kind == `)`
+			&& generic_module(g, g.work[d + 3]) == generic_module(g, file)
+			&& same_spelling(g.src, g.tokens[candidate], g.tokens[name])
+			&& type_arity(g.tokens, candidate) == type_arity(g.tokens, name) {
+			return d
+		}
+		d += decl_words
+	}
+	return 0
+}
+
 fn generic_owner(g Generics, name u32, file u32) u32 {
 	mut mod_id := generic_module(g, file)
 	if name >= g.files[file] + 2 && g.tokens[name - 1].kind == `.` {
@@ -103,11 +121,11 @@ fn generic_owner(g Generics, name u32, file u32) u32 {
 			}
 			i++
 		}
-		if !found { return 0 }
+		if !found { return method_family(g, name, file) }
 	}
 	mut d := g.first
 	for d < g.instances {
-		if g.work[d + 4] == d && generic_module(g, g.work[d + 3]) == mod_id
+		if g.work[d + 4] == d && g.tokens[g.work[d + 1] - 1].kind != `)` && generic_module(g, g.work[d + 3]) == mod_id
 			&& same_spelling(g.src, g.tokens[g.work[d + 1]], g.tokens[name]) {
 			return d
 		}
@@ -128,7 +146,8 @@ fn collect_templates(mut g Generics, file u32) {
 			continue
 		}
 		mut name := i + 1
-		method := g.tokens[name].kind == `(`
+		mut method := g.tokens[name].kind == `(`
+		mut explicit_method := false
 		if method {
 			name++
 			if spelling(g.src, g.tokens[name], 'mut') { name++ }
@@ -138,6 +157,12 @@ fn collect_templates(mut g Generics, file u32) {
 			}
 			name++
 			if g.tokens[name].kind == `&` { name++ }
+			if g.tokens[name].kind == u32(Kind.name) && g.tokens[name + 1].kind == `)`
+				&& type_arity(g.tokens, name + 2) > 1 {
+				name += 2
+				method = false
+				explicit_method = true
+			}
 		}
 		arity := type_arity(g.tokens, name)
 		if arity == 0 {
@@ -218,7 +243,7 @@ fn collect_templates(mut g Generics, file u32) {
 			generic_error(mut g, name, 11)
 			return
 		}
-		if !method && generic_owner(g, name, file) != 0 {
+		if !method && !explicit_method && generic_owner(g, name, file) != 0 {
 			generic_error(mut g, name, 4)
 			return
 		}
@@ -228,6 +253,10 @@ fn collect_templates(mut g Generics, file u32) {
 		g.work[d + 3] = file
 		g.work[d + 4] = d
 		if method { g.work[d + 4] = 0 }
+		if explicit_method {
+			family := method_family(g, name, file)
+			if family != 0 { g.work[d + 4] = family }
+		}
 		g.work[d + 5] = 0
 		g.instances += decl_words
 	}
@@ -300,7 +329,12 @@ fn expand_span(mut g Generics, file u32, start u32, end u32, params u32, inst u3
 		mut token := g.tokens[bound_arg(g, i, params, inst)]
 		arity := application(g.src, g.tokens, i)
 		if arity != 0 {
-			owner := generic_owner(g, i, file)
+			mut owner := u32(0)
+			if inst != 0 && i == params {
+				owner = g.work[inst]
+			} else {
+				owner = generic_owner(g, i, file)
+			}
 			if owner != 0 {
 				p := concrete_instance(mut g, owner, i, arity, params, inst)
 				if g.err != 0 { return }

@@ -96,7 +96,8 @@ build selectors are needed.
   Instances share the declaration's instruction space and count toward the declaration limit.
 - Structs with one to nine type parameters and functions with two to nine parameters
   accept explicit lists of simple type names. A single-parameter factory can return a
-  generic struct.
+  generic struct. Methods on ordinary structs can also take explicit type arguments
+  such as `picker.pick[int, string](42, 'yes')` in the same module.
   For example, `Pair[string, int]` specializes `struct Pair[K, V]` and methods declared on
   `Pair[K, V]`, including mutable and reference receivers. Functions can reorder and forward
   parameters in return types, constructors and calls. The device expands up to four distinct
