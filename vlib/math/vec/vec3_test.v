@@ -162,3 +162,10 @@ fn test_vec3_angle_between_non_unit_vectors() {
 	assert veryclose(b.angle_between(a), math.acos(0.6))
 	assert vec.vec3(2, 0, 0).angle_between(vec.vec3(-3, 0, 0)) == int(math.pi)
 }
+
+fn test_vec3_angle_between_rounding() {
+	a := vec.vec3(5.0, 1.0, 0.0)
+	assert a.angle_between(a) == 0.0
+	assert veryclose(a.angle_between(vec.vec3(-5.0, -1.0, 0.0)), math.pi)
+	assert vec.vec3(5, 1, 0).angle_between(vec.vec3(-5, -1, 0)) == int(math.pi)
+}
