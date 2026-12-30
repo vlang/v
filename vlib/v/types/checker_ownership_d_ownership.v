@@ -4264,7 +4264,7 @@ fn (mut tc TypeChecker) ownership_copy_changed_guard(name string, source_id flat
 		return false
 	}
 	body := tc.a.child(branch, 1)
-	if !tc.ownership_code_replaces_part(body, name, typ, 0)
+	if !tc.ownership_code_replaces_part(body, name, typ)
 		&& !(tc.ownership_code_stores_value(body, name)
 			&& tc.ownership_code_writes_in_place(body, name)) {
 		return false
@@ -4275,73 +4275,117 @@ fn (mut tc TypeChecker) ownership_copy_changed_guard(name string, source_id flat
 	return true
 }
 
+// OwnershipVarCode is code that can change the variable `name`, or a function that gets a part of
+// the variable as its `mut` parameter `name`.
+struct OwnershipVarCode {
+	id   flat.NodeId
+	name string
+	typ  Type
+	mod  string
+}
+
 // ownership_code_replaces_part reports whether the code `id`, or a function that gets the variable
 // as `mut`, assigns to the variable `name` of type `typ`, or to one of its fields that has
-// something to free.
-fn (tc &TypeChecker) ownership_code_replaces_part(id flat.NodeId, name string, typ Type, depth int) bool {
-	if !tc.valid_node_id(id) || depth > 8 {
-		return false
-	}
-	node := tc.a.node(id)
-	if node.kind in [.assign, .selector_assign] {
-		for i := 0; i < node.children_count; i += 2 {
-			if part := tc.ownership_field_path_type(tc.a.child(node, i), name, typ) {
-				if tc.ownership_type_requires_destruction(part) {
-					return true
-				}
-			}
-		}
-	}
-	if node.kind == .call && tc.ownership_callee_replaces_part(node, name, typ, depth) {
-		return true
-	}
-	for child in tc.a.children_of(node) {
-		if tc.ownership_code_replaces_part(child, name, typ, depth) {
+// something to free. It reads each function once for each `mut` parameter and type, so functions
+// that call each other are not read again for every path of calls.
+fn (tc &TypeChecker) ownership_code_replaces_part(id flat.NodeId, name string, typ Type) bool {
+	mut codes := [
+		OwnershipVarCode{
+			id:   id
+			name: name
+			typ:  typ
+			mod:  tc.cur_module
+		},
+	]
+	mut seen := map[u64]bool{}
+	for i := 0; i < codes.len; i++ {
+		code := codes[i]
+		if tc.ownership_code_assigns_part(code.id, code, mut codes, mut seen) {
 			return true
 		}
 	}
 	return false
 }
 
-// ownership_callee_replaces_part is ownership_code_replaces_part for the body of the function that
-// `call` calls with a part of `name` as its receiver or as an argument.
-fn (tc &TypeChecker) ownership_callee_replaces_part(call &flat.Node, name string, typ Type, depth int) bool {
+// ownership_code_assigns_part is ownership_code_replaces_part for only the node `id` of `code`. It
+// adds the functions that the node calls with a part of the variable to `codes`.
+fn (tc &TypeChecker) ownership_code_assigns_part(id flat.NodeId, code OwnershipVarCode, mut codes []OwnershipVarCode, mut seen map[u64]bool) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind in [.assign, .selector_assign] {
+		for i := 0; i < node.children_count; i += 2 {
+			if part := tc.ownership_field_path_type(tc.a.child(node, i), code.name, code.typ) {
+				if tc.ownership_type_requires_destruction(part) {
+					return true
+				}
+			}
+		}
+	}
+	if node.kind == .call {
+		tc.ownership_add_callee_codes(node, code, mut codes, mut seen)
+	}
+	for i in 0 .. node.children_count {
+		if tc.ownership_code_assigns_part(tc.a.child(node, i), code, mut codes, mut seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_add_callee_codes adds the function that `call` calls to `codes` for each part of the
+// variable of `code` that it gets as its `mut` receiver or as a `mut` argument. `seen` has the
+// parameters, with the type of the part, that were added before.
+fn (tc &TypeChecker) ownership_add_callee_codes(call &flat.Node, code OwnershipVarCode, mut codes []OwnershipVarCode, mut seen map[u64]bool) {
+	if call.children_count == 0 {
+		return
+	}
 	callee := tc.a.child_node(call, 0)
 	mut args := []flat.NodeId{}
 	mut fn_name := callee.value
+	mut is_method := false
 	if callee.kind == .selector && callee.children_count > 0 {
 		receiver := tc.a.child(callee, 0)
-		if part := tc.ownership_field_path_type(receiver, name, typ) {
+		if part := tc.ownership_field_path_type(receiver, code.name, code.typ) {
 			fn_name = '${part.name()}.${callee.value}'
 			args << receiver
+			is_method = true
 		}
 	}
 	for i in 1 .. call.children_count {
 		args << tc.a.child(call, i)
 	}
 	for idx, arg in args {
-		part := tc.ownership_field_path_type(tc.call_arg_value(arg), name, typ) or { continue }
-		decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
+		part := tc.ownership_field_path_type(tc.call_arg_value(arg), code.name, code.typ) or {
+			continue
+		}
+		// The type in the name of a method has its module, which can differ from that of the call.
+		decl := tc.visible_mutation_fn_decl(fn_name, code.mod) or {
+			if !is_method {
+				return
+			}
+			tc.visible_mutation_fn_decl(fn_name, '') or { return }
+		}
 		fn_node := tc.a.node(flat.NodeId(decl.idx))
 		mut param_idx := 0
-		mut param_name := ''
 		for i in 0 .. fn_node.children_count {
 			param := tc.child_of_kind(fn_node, i, .param) or { continue }
 			if param_idx == idx && param.is_mut {
-				param_name = param.value
+				key := (u64(tc.a.child(fn_node, i)) << 32) | u64(part.source_type_id())
+				if !seen[key] {
+					seen[key] = true
+					codes << OwnershipVarCode{
+						id:   flat.NodeId(decl.idx)
+						name: param.value
+						typ:  part
+						mod:  decl.mod
+					}
+				}
 			}
 			param_idx++
 		}
-		if param_name == '' {
-			continue
-		}
-		for child in tc.a.children_of(fn_node) {
-			if tc.ownership_code_replaces_part(child, param_name, part, depth + 1) {
-				return true
-			}
-		}
 	}
-	return false
 }
 
 // ownership_field_path_type returns the type of `id` if it is the variable `name`, of type `typ`,
