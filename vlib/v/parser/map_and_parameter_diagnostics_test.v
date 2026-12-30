@@ -15,6 +15,32 @@ fn test_map_key_requires_colon_and_recovers_at_the_value() {
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 
+// An entry that ends with its line has an empty value, which the parser reports only when the
+// braces are surely a map. Otherwise the checker decides: they can be another construct.
+fn test_map_entry_without_colon_that_ends_with_its_line() {
+	for literal in ["{\n'a'\n'b': 2\n}", "{\n'a': 1\n'b'\n}", "map[string]int{\n'a'\n'b': 2\n}",
+		"map[string]int{\n'a'\n}", "{\n...m\n'a'\n}"] {
+		mut p := Parser.new(pref.new_preferences())
+		a := p.parse_text('missing_value.v', 'fn main() { x := ${literal} }')
+		assert p.diagnostics.len == 1, literal + p.diagnostics.str()
+		assert p.diagnostics[0].message == 'expected `:` after map key'
+		assert a.nodes.any(it.kind == .map_init), literal
+	}
+	for literal in ["{\n'a'\n'b'\n}", '{\nf()\nf()\n}', '{\nx == 1\nx == 2\n}'] {
+		mut p := Parser.new(pref.new_preferences())
+		a := p.parse_text('no_values.v', 'fn main() { println(${literal}) }')
+		assert p.diagnostics.len == 0, literal + p.diagnostics.str()
+		assert a.nodes.any(it.kind == .map_init && it.children_count == 4), literal
+	}
+	// The checker does not see the entries of a generic function or method.
+	for head in ['fn f[T](x T)', 'fn (b Box[T]) f()'] {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('generic.v', "${head} { println({\n'a'\n}) }")
+		assert p.diagnostics.len == 1, head + p.diagnostics.str()
+		assert p.diagnostics[0].message == 'expected `:` after map key'
+	}
+}
+
 fn test_struct_keyword_as_parameter_name() {
 	for params in ['struct int', 'a, struct int'] {
 		for is_fmt in [false, true] {

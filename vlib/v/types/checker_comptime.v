@@ -2554,6 +2554,9 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 			tc.check_ownership_array_spread_clone(id, node)
 		}
 	} else if node.kind == .map_init {
+		if tc.check_map_missing_values(node) {
+			return
+		}
 		map_type := unalias_type(tc.parse_type(node.source_value_id()))
 		if map_type is Map {
 			if fn_type := fn_type_from_type(unalias_type(map_type.value_type)) {
@@ -3140,6 +3143,25 @@ fn (mut tc TypeChecker) check_missing_array_init_interface_type_args(id flat.Nod
 	}
 	name := flat.source_type_name(name_id)
 	tc.record_error_at(.unknown_type, 'generic interface `${name}` must specify type parameter, e.g. ${name}[int]', id, tc.type_diagnostic_pos(id, name))
+}
+
+// check_map_missing_values reports the entries of a map literal that end with the line of
+// their key. The parser leaves their values empty when no entry of the literal has a `:`.
+fn (mut tc TypeChecker) check_map_missing_values(node flat.Node) bool {
+	mut found := false
+	for i := 0; i + 1 < node.children_count; i += 2 {
+		if tc.a.child_node(&node, i + 1).kind != .empty {
+			continue
+		}
+		key_id := tc.a.child(&node, i)
+		key := tc.a.node(key_id)
+		if key.kind == .prefix && key.value == '...' {
+			continue
+		}
+		tc.record_error_at(.assignment_mismatch, 'expected `:` after map key', key_id, token.new_span(key.pos.id, key.pos.end, key.pos.end + 1))
+		found = true
+	}
+	return found
 }
 
 fn (mut tc TypeChecker) check_map_none_values(node flat.Node) {
