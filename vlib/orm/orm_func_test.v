@@ -86,6 +86,8 @@ fn test_query_builder_pagination_order_and_replacement() ! {
 	for name in ['a', 'b', 'c', 'd'] {
 		qb.insert(UrlDefaultAttr{ url: name })!
 	}
+	rest := qb.where('id > ?', 1)!.order(.asc, 'id')!.offset(1)!.query()!
+	assert rest.map(it.url) == ['c', 'd']
 	page := qb.order(.asc, 'id')!.offset(2)!.limit(1)!.query()!
 	assert page.map(it.url) == ['c']
 	next := qb.order(.asc, 'id')!.limit(3)!.offset(2)!.limit(2)!.offset(0)!.query()!

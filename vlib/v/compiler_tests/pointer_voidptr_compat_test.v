@@ -1,15 +1,10 @@
 import os
 import v.tempname
 
-fn pointer_voidptr_run_good(dir string, name string, source string) string {
-	src := os.join_path(dir, 'v_${name}.v')
-	os.write_file(src, source) or { panic(err) }
-	bin := os.join_path(dir, 'v_${name}')
-	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
+const pointer_voidptr_dir = os.join_path(os.vtmp_dir(), 'v_pointer_voidptr_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(pointer_voidptr_dir) or {}
 }
 
 struct PointerReturnCase {
@@ -18,33 +13,35 @@ struct PointerReturnCase {
 	expected string
 }
 
-fn pointer_voidptr_run_good_batch(dir string, entry PointerReturnCase, cases []PointerReturnCase) string {
-	root := os.join_path(dir, 'pointer_returns')
+// Build on first use so either test can run independently.
+fn pointer_voidptr_program() !string {
+	root := os.join_path(pointer_voidptr_dir, 'pointer_returns')
+	bin := os.join_path(root, 'program' + $if windows { '.exe' } $else { '' })
+	if os.is_file(bin) {
+		return bin
+	}
+	os.mkdir_all(root)!
+	write_c_voidptr_arguments(root)!
+	// Keep the optional conversion and its type in the main module.
+	entry := pointer_return_entry
+	cases := pointer_return_modules
 	mut imports := []string{cap: cases.len}
-	mut calls := []string{cap: cases.len}
+	mut calls := ["\t\t'c_voidptr_arguments' { check_c_voidptr_arguments(); return }"]
 	for case in cases {
 		module_name := case.name
 		module_dir := os.join_path(root, module_name)
-		os.mkdir_all(module_dir) or { panic(err) }
+		os.mkdir_all(module_dir)!
 		imports << 'import ${module_name}'
 		calls << "\t\t'${case.name}' { ${module_name}.exercise(); return }"
 		fixture := 'module ${module_name}\n\n' + case.source
 		os.write_file(os.join_path(module_dir, 'v_${case.name}.v'), fixture.replace_once('\nfn main()',
-			'\npub fn exercise()')) or { panic(err) }
+			'\npub fn exercise()'))!
 	}
 	main := entry.source.replace_once('\nfn main() {\n', "\nfn main() {\n\tmatch arguments()[1] {\n\t\t'${entry.name}' {}\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n")
-	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\n' + main) or {
-		panic(err)
-	}
-	bin := os.join_path(root, 'program')
+	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\n' + main)!
 	compile := os.exec([@VEXE, '-b', 'c', '-o', bin, root])
 	assert compile.exit_code == 0, compile.output
-	for case in [entry, ...cases] {
-		run := os.exec([bin, case.name])
-		assert run.exit_code == 0, '${case.name}: ${run.output}'
-		assert run.output.trim_space() == case.expected, '${case.name}: expected `${case.expected}` in\n${run.output}'
-	}
-	return os.read_file(bin + '.c') or { panic(err) }
+	return bin
 }
 
 fn pointer_voidptr_run_bad(dir string, name string, source string, expected ...string) {
@@ -59,16 +56,9 @@ fn pointer_voidptr_run_bad(dir string, name string, source string, expected ...s
 	}
 }
 
-fn test_pointer_return_lowering() {
-	dir := os.join_path(os.vtmp_dir(), 'v_pointer_voidptr_${tempname.unique_token()}')
-	os.mkdir(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	// Keep the optional conversion and its type in the main module.
-	optional := PointerReturnCase{
-		name:     'optional_conversion'
-		source:   'struct Item {
+const pointer_return_entry = PointerReturnCase{
+	name:     'optional_conversion'
+	source:   'struct Item {
 	value int
 }
 
@@ -85,12 +75,13 @@ fn main() {
 	println(int_str(item.value))
 }
 '
-		expected: '47'
-	}
-	c_source := pointer_voidptr_run_good_batch(dir, optional, [
-		PointerReturnCase{
-			name:     'bare_pointer_return'
-			source:   'struct Item {
+	expected: '47'
+}
+
+const pointer_return_modules = [
+	PointerReturnCase{
+		name:     'bare_pointer_return'
+		source:   'struct Item {
 	value int
 }
 
@@ -106,11 +97,11 @@ fn main() {
 	println(int_str(item.value))
 }
 '
-			expected: '23'
-		},
-		PointerReturnCase{
-			name:     'bare_optional_pointer_return'
-			source:   'struct Item {
+		expected: '23'
+	},
+	PointerReturnCase{
+		name:     'bare_optional_pointer_return'
+		source:   'struct Item {
 	value int
 }
 
@@ -129,11 +120,11 @@ fn main() {
 	println(int_str(item.value))
 }
 '
-			expected: '29'
-		},
-		PointerReturnCase{
-			name:     'bare_result_pointer_return'
-			source:   'struct Item {
+		expected: '29'
+	},
+	PointerReturnCase{
+		name:     'bare_result_pointer_return'
+		source:   'struct Item {
 	value int
 }
 
@@ -152,11 +143,11 @@ fn main() {
 	println(int_str(item.value))
 }
 '
-			expected: '31'
-		},
-		PointerReturnCase{
-			name:     'wrapped_multi_return'
-			source:   'struct Item {
+		expected: '31'
+	},
+	PointerReturnCase{
+		name:     'wrapped_multi_return'
+		source:   'struct Item {
 	value int
 }
 
@@ -186,11 +177,11 @@ fn main() {
 	println(int_str(result_n))
 }
 '
-			expected: '31\n37\n41\n43'
-		},
-		PointerReturnCase{
-			name:     'voidptr_return'
-			source:   'fn make_values() voidptr {
+		expected: '31\n37\n41\n43'
+	},
+	PointerReturnCase{
+		name:     'voidptr_return'
+		source:   'fn make_values() voidptr {
 	unsafe {
 		values := &voidptr(malloc(64))
 		values[1] = voidptr(17)
@@ -206,9 +197,18 @@ fn main() {
 	}
 }
 '
-			expected: '17'
-		},
-	])
+		expected: '17'
+	},
+]
+
+fn test_pointer_return_lowering() {
+	bin := pointer_voidptr_program()!
+	for case in [pointer_return_entry, ...pointer_return_modules] {
+		run := os.exec([bin, case.name])
+		assert run.exit_code == 0, '${case.name}: ${run.output}'
+		assert run.output.trim_space() == case.expected, '${case.name}: expected `${case.expected}` in\n${run.output}'
+	}
+	c_source := os.read_file(bin + '.c')!
 	assert c_source.contains('memdup(&maybe.value, sizeof(main__Item))'), c_source
 	assert c_source.count('sizeof(wrapped_multi_return__Item)') >= 2, c_source
 	assert !c_source.contains('return *values;'), c_source
@@ -241,6 +241,7 @@ fn make_item() &Item {
 '
 	reader_error := 'fn `make_reader` expects you to return a reference type `&Reader`, but you are returning `File` instead'
 	item_error := 'fn `make_item` expects you to return a reference type `&Item`, but you are returning `A` instead'
+	dir := pointer_voidptr_dir
 	// A diagnostic limit can hide the second invalid return.
 	flags := os.getenv('VFLAGS')
 	if flags.contains('-Wfatal-errors') || flags.contains('-message-limit') {
@@ -251,12 +252,7 @@ fn make_item() &Item {
 	}
 }
 
-fn test_c_voidptr_arguments_accept_struct_and_allocated_buffer() {
-	dir := os.join_path(os.vtmp_dir(), 'v_pointer_voidptr_${tempname.unique_token()}')
-	os.mkdir(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
+fn write_c_voidptr_arguments(dir string) ! {
 	header := os.join_path(dir, 'v_c_voidptr_arguments.h')
 	os.write_file(header, 'static int v_read_cfg(void *ptr) { return *((int *)ptr); }
 static int v_read_byte(void *ptr) { return *((unsigned char *)ptr); }
@@ -270,7 +266,7 @@ struct Cfg {
 fn C.v_read_cfg(voidptr) int
 fn C.v_read_byte(&voidptr) int
 
-fn main() {
+fn check_c_voidptr_arguments() {
 	cfg := Cfg{
 		value: 17
 	}
@@ -286,6 +282,12 @@ fn main() {
 	}
 }
 '
-	out := pointer_voidptr_run_good(dir, 'c_voidptr_arguments', source)
-	assert out == '17\n19', out
+	os.write_file(os.join_path(dir, 'v_c_voidptr_arguments.v'), source)!
+}
+
+fn test_c_voidptr_arguments_accept_struct_and_allocated_buffer() {
+	bin := pointer_voidptr_program()!
+	run := os.exec([bin, 'c_voidptr_arguments'])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '17\n19', run.output
 }

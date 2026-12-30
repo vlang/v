@@ -10,12 +10,12 @@ fn test_fastc_specializes_generic_structs_for_sum_types_of_other_modules() {
 		return
 	}
 	root := os.join_path(os.vtmp_dir(), 'fastc_specializes_generic_structs_for_sum_type_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'cli')) or { panic(err) }
+	os.mkdir_all(os.join_path(root, 'eventapp')) or { panic(err) }
 	os.mkdir_all(os.join_path(root, 'vx')) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	os.write_file(os.join_path(root, 'cli', 'cli.v'), "module cli
+	os.write_file(os.join_path(root, 'eventapp', 'eventapp.v'), "module eventapp
 
 import vx
 
@@ -87,10 +87,10 @@ pub:
 ') or { panic(err) }
 	os.write_file(os.join_path(root, 'main.v'), 'module main
 
-import cli
+import eventapp
 
 fn main() {
-	cli.run() or { panic(err) }
+	eventapp.run() or { panic(err) }
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')

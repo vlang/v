@@ -79,7 +79,10 @@ fn check_interface_visibility_case(name string, source string) !os.Result {
 
 const interface_collision_dir = os.join_path(os.vtmp_dir(), 'v_interface_collision_${tempname.unique_token()}')
 
+const interface_codegen_dir = os.join_path(os.vtmp_dir(), 'v_interface_codegen_${tempname.unique_token()}')
+
 fn testsuite_end() {
+	os.rmdir_all(interface_codegen_dir) or {}
 	os.rmdir_all(interface_collision_dir) or {}
 }
 
@@ -410,12 +413,36 @@ fn main() {
 	assert run.output.trim_space() == 'promoted:42\npointer:7\nnested:8\nembedded:7\n42', run.output
 }
 
-fn test_ierror_embed_compatible_method_dependencies_are_marked_used() {
-	root := os.join_path(os.vtmp_dir(), 'v_ierror_embed_method_deps_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
+// Build both cases on first use and run each in its own process.
+fn interface_codegen_executable() !string {
+	root := interface_codegen_dir
+	bin := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
+	if os.is_file(bin) {
+		return bin
+	}
+	os.mkdir_all(os.join_path(root, 'core'))!
+	os.write_file(os.join_path(root, 'core', 'core.v'), 'module core
+
+pub interface EventData {}
+
+pub interface Connector {
+	connect(handler fn (EventData))
+}
+
+pub fn use_connector(connector Connector) {
+	connector.connect(fn (event EventData) {})
+}
+')!
 	src := os.join_path(root, 'main.v')
-	os.write_file(src, "struct GhostError {
+	os.write_file(src, "module main
+
+import core
+
+struct App {}
+
+fn (app App) connect(handler fn (core.EventData)) {}
+
+struct GhostError {
 	Error
 	text string
 }
@@ -434,30 +461,41 @@ fn fail() !int {
 	}
 }
 
-fn main() {
+fn check_error() {
 	fail() or {
 		println('ok')
 		return
 	}
 	println('bad')
 }
-") or {
-		panic(err)
-	}
 
-	bin := os.join_path(root, 'app')
-	// The assertions below inspect implementation bodies in monolithic C output.
-	compile := os.exec([@VEXE, '-nocache', '${src}', '-b', 'c', '-o', bin])
+fn main() {
+	match arguments()[1] {
+		'error' { check_error() }
+		'connector' {
+			core.use_connector(App{})
+			print('ok')
+		}
+		else { panic('unknown interface case') }
+	}
+}
+")!
+	// The error case inspects implementation bodies in monolithic C output.
+	compile := os.exec([@VEXE, '-nocache', src, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
+	return bin
+}
 
-	c_code := os.read_file('${bin}.c') or { '' }
+fn test_ierror_embed_compatible_method_dependencies_are_marked_used() ! {
+	bin := interface_codegen_executable()!
+	c_code := os.read_file('${bin}.c')!
 	assert c_code.contains('GhostError__msg'), c_code
 	assert c_code.contains('string ghost_msg_part('), c_code
 
-	run := os.exec([bin])
+	run := os.exec([bin, 'error'])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok'
+	assert run.output.replace('\r\n', '\n') == 'ok\n', run.output
 }
 
 fn test_unused_ierror_compatible_method_dependencies_are_marked_used_without_unpruning_dead_fns() {
@@ -664,26 +702,9 @@ fn test_parallel_signature_checks_merge_the_diagnostics_they_replace() {
 }
 
 // https://github.com/vlang/v/issues/28042
-fn test_interface_method_fn_parameter_uses_c_typedef() {
-	root := os.join_path(os.vtmp_dir(), 'v_interface_fn_project_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.mkdir(os.join_path(root, 'core'))!
-	os.write_file(os.join_path(root, 'core', 'core.v'),
-		'module core\n\npub interface EventData {}\n\npub interface Connector {\n\tconnect(handler fn (EventData))\n}\n\npub fn use_connector(connector Connector) {\n\tconnector.connect(fn (event EventData) {})\n}\n') or {
-		panic(err)
-	}
-	os.write_file(os.join_path(root, 'main.v'),
-		'module main\n\nimport core\n\nstruct App {}\n\nfn (app App) connect(handler fn (core.EventData)) {}\n\nfn main() {\n\tcore.use_connector(App{})\n\tprint("ok")\n}\n') or {
-		panic(err)
-	}
-	output := os.join_path(root, 'interface_fn_parameter')
-	compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', output, os.join_path(root, 'main.v')])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-	run := os.exec([output])
+fn test_interface_method_fn_parameter_uses_c_typedef() ! {
+	bin := interface_codegen_executable()!
+	run := os.exec([bin, 'connector'])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'ok'
 }
@@ -707,7 +728,7 @@ fn compile_interface_return_batch(output_path string, cases []InterfaceReturnCas
 		os.write_file(os.join_path(module_dir, '${case.name}.v'), fixture.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
-	os.write_file(os.join_path(root, 'main.v'), "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
+	os.write_file(os.join_path(root, 'main.v'), "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
 		panic(err)
 	}
 	return os.exec([@VEXE, '-nocache', '-b', 'c', '-nocolor', '-o', output_path, root])

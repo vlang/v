@@ -26,7 +26,9 @@ mut:
 
 // new_concurrent_map creates an empty ConcurrentMap.
 pub fn new_concurrent_map[K, V]() &ConcurrentMap[K, V] {
-	mut m := &ConcurrentMap[K, V]{}
+	mut m := &ConcurrentMap[K, V]{
+		shards: []&ConcurrentShard[K, V]{cap: concurrent_map_shards}
+	}
 	for _ in 0 .. concurrent_map_shards {
 		m.shards << &ConcurrentShard[K, V]{
 			mutex: new_mutex()

@@ -14,6 +14,9 @@ letter and contain only lowercase ASCII letters, digits and underscores.
 `pbgen` also rejects V keywords as module names. Use `-m` to override
 an invalid name derived from the package or filename.
 
+Field numbers, enum values and reserved ranges follow protobuf integer syntax.
+A leading zero indicates octal, so `010` means 8 and `-010` means -8.
+
 Run `v help pbgen` for the options.
 
 ## Why generated code

@@ -1,16 +1,16 @@
 import os
-import cli
+import flag
 import net.urllib
 
-pub fn sync() cli.Command {
-	return cli.Command{
+pub fn sync() flag.Command {
+	return flag.Command{
 		name:        'sync'
 		description: 'sync local dens from remote'
 		execute:     execsync
 	}
 }
 
-fn execsync(cmd cli.Command) ! {
+fn execsync(cmd flag.Command) ! {
 	dens := os.read_lines('/etc/fox/dens')!.map(urllib.parse(it)!)
 	mut threads := []thread !{}
 	for den in dens {

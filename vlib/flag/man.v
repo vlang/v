@@ -1,9 +1,9 @@
-module cli
+module flag
 
 import time
 
-fn man_flag() Flag {
-	return Flag{
+fn man_flag() CommandOption {
+	return CommandOption{
 		flag:        .bool
 		name:        'man'
 		description: 'Print the auto-generated manpage'
@@ -57,18 +57,18 @@ pub fn (cmd &Command) manpage() string {
 		}
 		mdoc += '.Ar ${cmd.name}\n'
 	}
-	for flag in cmd.flags {
+	for opt in cmd.flags {
 		mdoc += '.Op'
-		if flag.abbrev != '' {
-			mdoc += ' Fl ${flag.abbrev}'
+		if opt.abbrev != '' {
+			mdoc += ' Fl ${opt.abbrev}'
 		} else {
 			if cmd.posix_mode {
-				mdoc += ' Fl -${flag.name}'
+				mdoc += ' Fl -${opt.name}'
 			} else {
-				mdoc += ' Fl ${flag.name}'
+				mdoc += ' Fl ${opt.name}'
 			}
 		}
-		match flag.flag {
+		match opt.flag {
 			.int, .float, .int_array, .float_array { mdoc += ' Ar num' }
 			.string, .string_array { mdoc += ' Ar string' }
 			else {}
@@ -112,19 +112,19 @@ pub fn (cmd &Command) manpage() string {
 	if local_flags.len > 0 {
 		mdoc += '.Pp\nThe options are as follows:\n'
 		mdoc += '.Bl -tag -width indent\n'
-		for flag in local_flags {
+		for opt in local_flags {
 			mdoc += '.It'
-			if flag.abbrev != '' {
-				mdoc += ' Fl ${flag.abbrev}'
+			if opt.abbrev != '' {
+				mdoc += ' Fl ${opt.abbrev}'
 			}
 			if cmd.posix_mode {
-				mdoc += ' Fl -${flag.name}'
+				mdoc += ' Fl -${opt.name}'
 			} else {
-				mdoc += ' Fl ${flag.name}'
+				mdoc += ' Fl ${opt.name}'
 			}
 			mdoc += '\n'
-			if flag.description != '' {
-				mdoc += '${flag.description}\n'
+			if opt.description != '' {
+				mdoc += '${opt.description}\n'
 			}
 		}
 		mdoc += '.El\n'
@@ -132,19 +132,19 @@ pub fn (cmd &Command) manpage() string {
 	if inherited_flags.len > 0 {
 		mdoc += '.Pp\nThe inherited options are as follows:\n'
 		mdoc += '.Bl -tag -width indent\n'
-		for flag in inherited_flags {
+		for opt in inherited_flags {
 			mdoc += '.It'
-			if flag.abbrev != '' {
-				mdoc += ' Fl ${flag.abbrev}'
+			if opt.abbrev != '' {
+				mdoc += ' Fl ${opt.abbrev}'
 			}
 			if cmd.posix_mode {
-				mdoc += ' Fl -${flag.name}'
+				mdoc += ' Fl -${opt.name}'
 			} else {
-				mdoc += ' Fl ${flag.name}'
+				mdoc += ' Fl ${opt.name}'
 			}
 			mdoc += '\n'
-			if flag.description != '' {
-				mdoc += '${flag.description}\n'
+			if opt.description != '' {
+				mdoc += '${opt.description}\n'
 			}
 		}
 		mdoc += '.El\n'

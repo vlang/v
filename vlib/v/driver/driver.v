@@ -33114,13 +33114,14 @@ fn resolve_module_path_in_roots(prefs &pref.Preferences, mod_name string, mod_pa
 	return ''
 }
 
-// record_missing_import_hint stores the migration hint for an import that a
-// `modules/` directory would have satisfied, so the checker can print it next to
-// the "not found" error. Nothing is stored when no such directory exists.
+// record_missing_import_hint adds migration guidance to an unresolved import.
+// A local module in the old layout takes precedence over installing a package.
 fn record_missing_import_hint(mut a flat.FlatAst, prefs &pref.Preferences, node_idx int, mod_name string, importing_file string) {
 	hint := removed_modules_layout_hint(prefs, mod_name, importing_file)
 	if hint.len > 0 {
 		a.missing_import_hints[node_idx] = hint
+	} else if mod_name == 'cli' {
+		a.missing_import_hints[node_idx] = '\nThe `cli` module moved out of the standard library. Run `v install cli` to install it.'
 	}
 }
 

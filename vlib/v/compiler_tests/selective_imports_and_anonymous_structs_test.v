@@ -918,8 +918,7 @@ fn test_selective_import_type_collisions_and_enum_from() {
 //	error: struct `cli.AnonStruct__..._command_x2e_v_2` was declared as private to
 //	module `cli`, so it can not be used inside module `main`
 //
-// `cli.Command.defaults` is such a field on a public struct, which is what broke
-// `v quest`.
+// The same field is now `flag.Command.defaults`, used by `v quest`.
 const vexe = @VEXE
 
 // naming_generated_types_is_rejected builds `mod_source` once to read back the names

@@ -382,24 +382,35 @@ fn main() {
 ## $embed_file
 
 `$embed_file` returns an `EmbedFileData`, not a string: call `.to_string()` or
-`.to_bytes()` for the contents. With `-prod` the bytes are inlined into the binary.
-Without it, the program reads the file from disk when the contents are first
-asked for, so a development build fails at run time if the file has moved. This
-bites people who test one build and ship the other.
+`.to_bytes()` for the contents. A typical hosted
+development build reads the file from disk on first use. Builds with `-prod`
+embed the bytes. Android and `wasm32` builds embed them even without `-prod`.
 
-```v ignore
-const help = $embed_file('help.txt')
+`$embed_dir` and `$embed_files` follow the same rules and return an
+`EmbeddedFS`, a read-only filesystem that implements the `io.fs` interfaces.
+Names starting with `.` or `_` are skipped unless `all` is passed.
+The file list is fixed at build time. In builds that read from disk, `.live()`
+rescans the directory on each use. When the bytes are embedded, including on
+`wasm32`, `.live()` returns the same static filesystem.
+
+```v
+import io.fs
+import v.embed_file
+
+const file = $embed_file('@VEXEROOT/vlib/v/embed_file/tests/embed_dir/a.txt')
+const assets = $embed_dir('@VEXEROOT/vlib/v/embed_file/tests/embed_dir')
+const texts = $embed_files('@VEXEROOT/vlib/v/embed_file/tests/embed_dir/**/*.txt')
 
 fn main() {
-	println(help.to_string())
+	assert file.to_string() == 'alpha\n'
+	assert fs.read_file(assets.live(), 'a.txt')! == file.to_bytes()
+	assert fs.read_file(texts.live(), 'a.txt')! == file.to_bytes()
+	$if wasm32 || android || prod {
+		assert assets.live() is embed_file.EmbeddedFS
+		assert texts.live() is embed_file.EmbeddedFS
+	}
 }
 ```
-
-`$embed_dir('assets')` and `$embed_files('assets/**/*.png')` return an
-`EmbeddedFS`, a read-only filesystem that implements the `io.fs` interfaces.
-Names starting with `.` or `_` are skipped unless `all` is passed, and `-prod`
-carries the bytes just like `$embed_file`. The file list is fixed at build time;
-in a development build the contents are still read from disk.
 
 ## Verification
 

@@ -42,7 +42,7 @@ pub fn (mut db DB) insert(table orm.Table, data orm.QueryData) ! {
 	query, converted_data := orm.orm_stmt_gen(.sqlite, table, '`', .insert, true, '?', 1, data,
 		orm.QueryData{})
 	stmt_worker(&db, query, converted_data, orm.QueryData{})!
-	db.last_seq = sequence_name(table.name)
+	db.insert_state.last_seq = sequence_name(table.name)
 }
 
 // update is used internally by V's ORM for processing UPDATE queries.
@@ -68,10 +68,10 @@ pub fn (mut db DB) delete(table orm.Table, where orm.QueryData) ! {
 // current value via `currval()`. It therefore only works for serial primary
 // keys created by this module, and returns 0 for other tables. See README.md.
 pub fn (mut db DB) last_id() int {
-	if db.last_seq == '' {
+	if db.insert_state.last_seq == '' {
 		return 0
 	}
-	return db.q_int("SELECT currval('${db.last_seq}')") or { 0 }
+	return db.q_int("SELECT currval('${db.insert_state.last_seq}')") or { 0 }
 }
 
 // duckdb_type_from_v maps V type indices to DuckDB column types.
@@ -144,8 +144,8 @@ pub fn (mut db DB) drop(table orm.Table) ! {
 	} else {
 		db.exec('DROP TABLE IF EXISTS `${table.name}`;')!
 	}
-	if db.last_seq == seq {
-		db.last_seq = ''
+	if db.insert_state.last_seq == seq {
+		db.insert_state.last_seq = ''
 	}
 }
 

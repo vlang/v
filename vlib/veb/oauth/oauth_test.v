@@ -43,6 +43,14 @@ fn test_context_keeps_the_provider_credentials_it_is_given() {
 	assert Context{}.token_url == ''
 }
 
+fn test_request_accepts_four_positional_fields() {
+	req := Request{'id', 'secret', 'code', 'state'}
+	assert req.client_id == 'id'
+	assert req.client_secret == 'secret'
+	assert req.code == 'code'
+	assert req.state == 'state'
+}
+
 fn test_request_keeps_the_authorization_code_it_is_given() {
 	req := Request{
 		client_id:     'client-id'

@@ -195,3 +195,10 @@ each worker. Each owner releases its reference when it is dropped.
 The methods support the same operations and value types as
 `stdatomic.AtomicVal[T]`. Ownership checking validates the type of the stored
 value at thread boundaries.
+
+## Scope-owned ConcurrentMap
+
+With `-ownership`, use `owner := sync.new_owned_concurrent_map[string, string]()`
+and borrow the map with `owner.get()`. Join all users before the owner leaves scope.
+It releases the shards, mutexes, map storage and keys. Values may be shared with
+callers and remain their responsibility. `new_concurrent_map` still returns a raw pointer.

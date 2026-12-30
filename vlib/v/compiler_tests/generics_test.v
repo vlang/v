@@ -47,16 +47,9 @@ fn run_selfhost_bad_batch(root string, cases []SelfhostGenericRejection, importe
 	return errors
 }
 
-// run_no_generic_error supports run no generic error handling for v3 tests.
-fn run_no_generic_error(fixture_dir string, name string, src string) {
-	src_file := os.join_path(fixture_dir, 'v_gen_${name}.v')
-	os.write_file(src_file, src) or { panic(err) }
-	bin_file := os.join_path(fixture_dir, 'v_gen_${name}')
-	result := os.exec([@VEXE, src_file, '-b', 'c', '-o', bin_file])
-	assert !result.output.contains('unsupported generic'), '${name}: should not reject generics without -selfhost, got: ${result.output}'
-}
-
-fn run_generics_codegen_batch(fixture_dir string, cases map[string]string, main_source string) string {
+fn run_generics_codegen_batch(cases map[string]string, main_source string) string {
+	fixture_dir := new_generics_fixture_dir()
+	defer { os.rmdir_all(fixture_dir) or {} }
 	root := os.join_path(fixture_dir, 'codegen_batch')
 	names := cases.keys()
 	mut imports := []string{cap: names.len}
@@ -330,9 +323,7 @@ fn main() {}
 
 // test_generics_allowed_without_building_v validates this v3 regression case.
 fn test_generics_allowed_without_building_v() {
-	fixture_dir := new_generics_fixture_dir()
-	defer { os.rmdir_all(fixture_dir) or {} }
-	run_generics_codegen_batch(fixture_dir, {
+	run_generics_codegen_batch({
 		// generic function — no "unsupported generic" error
 		'allow_generic_fn':        '
 fn id[T](x T) T {
@@ -392,21 +383,28 @@ interface Container[T] {
 }
 fn main() {}
 '
+		// Generic type applications in parameters, fields and return types.
+		'allow_generic_type_app':  '
+struct Box[T] {
+	value T
+}
+struct Wrapper {
+	inner Box[int]
+}
+fn takes_box(x Box[int]) Box[int] {
+	return x
+}
+fn main() {
+	w := Wrapper{inner: takes_box(Box[int]{value: 7})}
+	_ := w.inner.value
+}
+'
 	}, '\nfn main() {\n}\n')
-
-	// generic type in params/fields/returns
-	run_no_generic_error(fixture_dir, 'allow_generic_type_app', '
-fn takes_box(x Box[int]) {}
-fn main() {}
-')
 }
 
 // test_generics_compile_and_run validates generics compile and run behavior in v3 tests.
 fn test_generics_compile_and_run() {
-	fixture_dir := new_generics_fixture_dir()
-	defer { os.rmdir_all(fixture_dir) or {} }
-
-	c_content := run_generics_codegen_batch(fixture_dir, {
+	c_content := run_generics_codegen_batch({
 		// identity function with int and string
 		'run_id_fn':                     '
 fn id[T](x T) T {
@@ -489,6 +487,8 @@ fn main() {
 	// Keep the one-letter concrete argument in main's namespace.
 	assert c_content.contains('struct main__Box_A'), c_content
 
+	fixture_dir := new_generics_fixture_dir()
+	defer { os.rmdir_all(fixture_dir) or {} }
 	root := os.join_path(fixture_dir, 'runtime_batch')
 	write_generics_project_file(root, 'selector_infer/v_gen_selector_method_arg_infer.v', 'module selector_infer
 
@@ -537,13 +537,12 @@ pub fn exercise() {
 	write_generics_project_file(root, 'main.v', "module main
 
 import arrays { sum }
-import os
 import selector_infer
 import explicit_args
 import array_for_in
 
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 		'selector_method_arg_infer' {
 			selector_infer.exercise()
 			return

@@ -21,6 +21,13 @@ fn live_config() Config {
 	}
 }
 
+fn test_live_fetch_8000_byte_clob() ! {
+	mut conn := open(live_config())!
+	defer { conn.close() }
+	res := conn.exec("SELECT TO_CLOB(RPAD('a', 4000, 'a')) || RPAD('b', 4000, 'b') FROM DUAL", [])!
+	assert res.rows[0].vals[0] == 'a'.repeat(4000) + 'b'.repeat(4000)
+}
+
 fn test_live_exec_and_orm() {
 	mut conn := open(live_config())!
 	defer {

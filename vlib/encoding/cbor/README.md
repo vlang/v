@@ -34,6 +34,7 @@ hash/signature stability (§4.2.1, deterministic encoding). Set
 bytes (e.g. `bytestr()`) — the streaming `pack_text` trusts its input
 for performance, but `encode[T]` will then refuse to emit non-UTF-8
 text strings the strict-by-default decoder would reject on the way back.
+This check also applies to `Text` nodes in a `Value` tree, including canonical map keys.
 
 ## Usage
 
