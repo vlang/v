@@ -292,6 +292,18 @@ fn test_metal_self_rebuilds_from_source() ! {
 		hello := os.exec([second, '-o', 'hello', 'hello.v'])
 		assert hello.exit_code == 0, hello.output
 		assert os.exec(['./hello']).output.trim_space() == 'compiled by generation three'
+		// The standalone compiler resolves vlib from its working tree. Exercise
+		// raw path bytes and run the result from a different directory.
+		root_dir := os.join_path(dir, r'root $tree')
+		os.mkdir(root_dir)!
+		os.write_file(os.join_path(root_dir, 'path.v'), "println(@VEXEROOT + '/vlib')")!
+		os.chdir(root_dir)!
+		path_build := os.exec([second, '-o', 'path_program', 'path.v'])
+		os.chdir(dir)!
+		assert path_build.exit_code == 0, path_build.output
+		path_run := os.exec([os.join_path(root_dir, 'path_program')])
+		assert path_run.exit_code == 0, path_run.output
+		assert path_run.output.trim_space() == os.join_path(os.real_path(root_dir), 'vlib')
 		// Compare standalone selection against the regular V directory filter.
 		os.mkdir('platform')!
 		os.write_file('platform/main.v', 'module main\nfn main() { println(target() + fallback()) }')!
@@ -1495,6 +1507,59 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '0\n0\n0\n45\n\nos: failed to find executable\nread message\nproblem\nfallback'
+	}
+}
+
+fn test_metal_time_zone_path_and_mutex() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_zone_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib')
+		src := os.read_file(os.join_path(lib, 'time', 'zoneinfo_files_nix.c.v'))!
+		start := src.index('@[typedef]') or { return error('missing pthread_mutex_t') }
+		end := src.index('// zoneinfo_getenv') or { return error('missing zoneinfo_getenv') }
+		cfns := os.read_file(os.join_path(lib, 'builtin', 'cfns.c.v'))!
+		decls := cfns.split_into_lines().filter(it.starts_with('fn C.pthread_mutex_lock(')
+			|| it.starts_with('fn C.pthread_mutex_unlock('))
+		assert decls.len == 2
+		input := os.join_path(dir, 'zone.c.v')
+		program := os.join_path(dir, 'zone')
+		header := '@[has_globals]\nmodule main\n' + decls.join('\n') + '\n' + src[start..end]
+		os.write_file(input, header + "
+fn C.pthread_mutex_trylock(&C.pthread_mutex_t) i32
+@[cinit]
+__global other C.pthread_mutex_t = C.PTHREAD_MUTEX_INITIALIZER
+const root = @VEXEROOT
+fn init() {
+	zoneinfo_loaders_lock()
+	println(C.pthread_mutex_trylock(&zoneinfo_loaders_mutex) != 0)
+	println(C.pthread_mutex_trylock(&other))
+	C.pthread_mutex_unlock(&other)
+	zoneinfo_loaders_unlock()
+}
+fn main() {
+	println(C.pthread_mutex_trylock(&zoneinfo_loaders_mutex))
+	zoneinfo_loaders_unlock()
+	println(@VEXEROOT)
+	println(zoneinfo_vroot_zip)
+	println('\${root} => \${zoneinfo_vroot_zip}')
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		path := os.join_path(@VMODROOT, 'vlib', 'time', 'tzdata', 'zoneinfo.zip')
+		assert run.output.trim_space() == 'true\n0\n0\n${@VMODROOT}\n${path}\n${@VMODROOT} => ${path}'
+		for invalid in ['@[cinit] __global bad int = 0',
+			'@[cinit] __global bad C.pthread_mutex_t = C.UNKNOWN',
+			'__global bad C.pthread_mutex_t = C.PTHREAD_MUTEX_INITIALIZER',
+			'fn copy() { x := zoneinfo_loaders_mutex }',
+			'fn C.bad(&C.tm) fn wrong() { C.bad(&zoneinfo_loaders_mutex) }'] {
+			os.write_file(input, header + invalid + '\nfn main() {}')!
+			build(input, program) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
 	}
 }
 

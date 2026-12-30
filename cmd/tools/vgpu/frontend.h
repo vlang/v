@@ -319,7 +319,7 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // V strings so a V argument cannot accidentally cross the C boundary.
 // Array depth occupies the high byte. Struct identity is the declaration
 // index, so equal spellings in different modules remain distinct.
-enum { BuiltinSymbols = 13 };
+enum { BuiltinSymbols = 14 };
 GPU LITERAL const char *runtime_symbol(uint j) {
     switch (j) {
         case 7: return "pthread_create";
@@ -327,12 +327,13 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         case 9: return "pthread_detach";
         case 10: return "dispatch_semaphore_create";
         case 11: return "dispatch_semaphore_wait";
-        default: return "dispatch_semaphore_signal";
+        case 12: return "dispatch_semaphore_signal";
+        default: return "pthread_mutex_init";
     }
 }
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase,
+    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase,
     EnumBase = 1 << 20, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
@@ -1520,6 +1521,13 @@ GPU_NOINLINE void specialize_calls(Input b, uint templates) {
     }
 }
 
+// Return the final token of the supported compile-time path expression.
+GPU uint root_path_end(Input b, uint i) {
+    GLOBAL Token *t = b.tokens;
+    if (t[i].kind != '@' || !word(b, i+1, "VEXEROOT")) return 0;
+    return t[i+2].kind == '+' && t[i+3].kind == StringLit ? i+3 : i+1;
+}
+
 // Resolve signatures before launching body workers, including forward calls.
 GPU void index_program(Input b) {
     GLOBAL Token *t = b.tokens;
@@ -1614,6 +1622,15 @@ GPU void index_program(Input b) {
             f.base = t[i].start * 8;
             f.file = file;
             bool flags = false;
+            bool cinit = globals && t[i].kind == '@' && t[i+1].kind == '[' &&
+                         word(b, i+2, "cinit") && t[i+3].kind == ']';
+            if (cinit) {
+                i += 4;
+                if (!word(b, i, "__global") || t[i+1].kind != Name || !word(b, i+2, "C") ||
+                    t[i+3].kind != '.' || !word(b, i+4, "pthread_mutex_t") || t[i+5].kind != '=' ||
+                    !word(b, i+6, "C") || t[i+7].kind != '.' || !word(b, i+8, "PTHREAD_MUTEX_INITIALIZER"))
+                    return fail(b, i, 3);
+            }
             while (t[i].kind == '@' && t[i+1].kind == '[') {
                 uint attr = i+2;
                 if (word(b, attr, "flag") && t[attr+1].kind == ']' &&
@@ -1893,7 +1910,18 @@ GPU void index_program(Input b) {
                         if (err || !close) return fail(b, i, err ? err : 18);
                     }
                     f.body = i;
-                    if (typed_global) {
+                    if (cinit) {
+                        if (initializers == 255) return fail(b, i, 11);
+                        f.result = CMutex;
+                        f.kind = StartupDecl;
+                        f.second = uchar(initializers++);
+                        i += 6;
+                    } else if (!storage && t[i].kind == '@') {
+                        uint last = root_path_end(b, i);
+                        if (!last) return fail(b, i, 18);
+                        f.result = Str;
+                        i = last;
+                    } else if (typed_global) {
                         if (initializers == 255) return fail(b, i, 11);
                         uint type = read_type(b, i, false, file);
                         if (!fixed_length(type) && !signed_type(type) && !unsigned_type(type) &&

@@ -6,7 +6,7 @@ enum Insn : uint {
     Call = 0x94000000, Branch = 0x14000000, Literal = 0x10000040,
     AddressLow = 0xfe000000, AddressHigh = 0xfe010000,
     CallPuts = 0xff000001, CallPrintf, CallMalloc, CallStrcmp, CallStrlen, CallErrno,
-    CallCreate, CallJoin, CallDetach, CallSemaphore, CallWait, CallSignal
+    CallCreate, CallJoin, CallDetach, CallSemaphore, CallWait, CallSignal, CallMutexInit
 };
 
 struct Builder {
@@ -420,6 +420,15 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
     return c.error;
 }
 
+// Keep the original byte span for the optional suffix. Without a suffix,
+// the single '@' token represents just the verbatim compiler root.
+GPU Token path_literal(Input b, uint first, uint last) {
+    Token value = b.tokens[last];
+    if (value.kind != StringLit) return b.tokens[first];
+    value.kind = '@';
+    return value;
+}
+
 // Resolve a braced string constant directly from its source span. A local
 // with the same spelling must never silently interpolate the global value.
 GPU_NOINLINE uint string_constant(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &value) {
@@ -446,6 +455,7 @@ GPU_NOINLINE uint string_constant(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &
     if (qualified && !is_exported(f)) return 9;
     if (f.kind != ConstantDecl || f.result != Str) return 15;
     value = b.tokens[f.body];
+    if (value.kind == '@') value = path_literal(b, f.body, f.end-1);
     return 0;
 }
 
@@ -460,6 +470,24 @@ GPU uint escaped_byte(uint ch) {
     }
 }
 
+GPU void literal_byte(LOCAL Builder &c, uint ch, LOCAL uint &data, LOCAL uint &shift) {
+    data |= ch << shift;
+    shift += 8;
+    if (shift == 32) { emit(c, data); data = shift = 0; }
+}
+
+// Decode escapes only in the source literal. Paths may contain '$' or backslashes.
+GPU uint begin_string(LOCAL Builder &c, Token part, LOCAL bool &raw,
+                      LOCAL uint &data, LOCAL uint &shift) {
+    if (part.kind == '@') {
+        uint root = c.b.files[c.b.state->file_count];
+        while (!c.error && c.b.src[root]) literal_byte(c, c.b.src[root++], data, shift);
+        if (part.end == part.start+1) return part.start;
+    }
+    raw = c.b.src[part.start] == 'r';
+    return part.start+1+uint(raw);
+}
+
 // ADR x0, .+8, followed by a branch over a padded NUL-terminated literal.
 // The object pass recognizes this pair and skips data when resolving BLs.
 GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = true) {
@@ -468,8 +496,9 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
     emit(c, Branch);
     uint data = 0, shift = 0, resume = 0;
     Token part = s;
-    bool raw = c.b.src[s.start] == 'r';
-    for (uint p = s.start+1+uint(raw); !c.error;) {
+    bool raw = false;
+    uint p = begin_string(c, part, raw, data, shift);
+    while (!c.error) {
         if (p == part.end-1) {
             if (!resume) break;
             p = resume;
@@ -488,13 +517,10 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
             uint err = string_constant(c, p, part);
             if (err) return err;
             resume = p+1;
-            raw = c.b.src[part.start] == 'r';
-            p = part.start+1+uint(raw);
+            p = begin_string(c, part, raw, data, shift);
             continue;
         }
-        data |= ch << shift;
-        shift += 8;
-        if (shift == 32) { emit(c, data); data = shift = 0; }
+        literal_byte(c, ch, data, shift);
         p++;
     }
     emit(c, data);
@@ -1524,15 +1550,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     operand = false;
                     continue;
                 }
-                if (c.unsafe_depth && depth && ops[depth-1].kind == Invoke &&
+                if (depth && ops[depth-1].kind == Invoke &&
                     c.b.functions[ops[depth-1].target].external && t[c.i+1].kind == Name) {
                     uint entry = function_slot(c.b, c.i+1, file_module(c.b, c.file), false);
                     if (entry < table_size(c.b) && c.b.object[entry]) {
                         uint id = c.b.object[entry]-1;
                         Function global_value = c.b.functions[id];
-                        if (global_value.kind == StartupDecl && native_record(global_value.result)) {
+                        if (global_value.kind == StartupDecl && (global_value.result == CMutex ||
+                            (c.unsafe_depth && native_record(global_value.result)))) {
+                            if (global_value.result == CMutex) {
+                                Operator call = ops[depth-1];
+                                c.type = param_type(c.b, c.b.functions[call.target], call.commas);
+                                if (c.type != Opaque && !(c.type >= NamedPointer &&
+                                    word(c.b, c.type-NamedPointer, "pthread_mutex_t"))) return 10;
+                            } else c.type = TimespecPointer + (global_value.result - CTimespec);
                             emit_call(c, id);
-                            c.type = TimespecPointer + (global_value.result - CTimespec);
                             c.i += 2;
                             emit(c, Push);
                             operand = false;
@@ -1625,8 +1657,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (!map_type(c.type) || t[c.i].kind != '{' || t[c.i+1].kind != '}') return 18;
                 c.i++;
                 empty_map(c);
-            } else if (k == StringLit) {
-                uint err = string_literal(c, t[c.i]);
+            } else if (k == StringLit || k == '@') {
+                Token literal = t[c.i];
+                if (k == '@') {
+                    uint last = root_path_end(c.b, c.i);
+                    if (!last) return 8;
+                    literal = path_literal(c.b, c.i, last);
+                    c.i = last;
+                }
+                uint err = string_literal(c, literal);
                 if (err) return err;
                 c.type = Str;
             } else if (word(c.b, c.i, "true") || word(c.b, c.i, "false")) {
@@ -1738,6 +1777,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
                 if (c.b.functions[fn].kind == ConstantDecl || c.b.functions[fn].kind == StartupDecl) {
                     if (t[c.i+1].kind == '(') return 9;
+                    if (c.type == CMutex) return 18; // mutex storage cannot be copied
                     emit_call(c, fn);
                     if (native_record(c.type) && t[c.i+1].kind != '.') native_storage(c, c.type, true);
                     emit(c, Push);
@@ -3550,7 +3590,20 @@ GPU void compile_body(Input b, uint id) {
             emit(c, 0xf9000781 | slot);
         }
         if (typed_storage(f)) {
-            if (fixed_length(f.result)) zero_array(c, f.result);
+            if (f.result == CMutex) {
+                // Darwin arm64 pthread_mutex_t occupies 64 bytes. Let libSystem
+                // initialize the opaque state once, before any worker can use it.
+                emit(c, 0x52800800); // mov w0, #64
+                library_call(c, CallMalloc);
+                emit(c, 0xb5000040); // cbnz x0, allocated
+                emit(c, 0xd4200020);
+                emit(c, Push);
+                emit(c, 0xd2800001); // default attributes
+                library_call(c, CallMutexInit);
+                emit(c, 0x34000040); // cbz w0, initialized
+                emit(c, 0xd4200020);
+                emit(c, Pop);
+            } else if (fixed_length(f.result)) zero_array(c, f.result);
             else emit(c, 0xd2800000); // zero or nil
             c.i = f.end;
             c.type = f.result;

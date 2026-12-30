@@ -176,7 +176,9 @@ int vg_execute(int rebuild) {
         NSMutableData *files = [offsets mutableCopy];
         [files appendData:modules];
         memset(state, 0, 4 * sizeof(unsigned));
-        if (!vgpu_submit(shader.UTF8String, passes, source.bytes, files.bytes, sizes,
+        // Standalone imports and linker inputs resolve from the working tree.
+        NSString *root = NSFileManager.defaultManager.currentDirectoryPath;
+        if (!vgpu_submit(shader.UTF8String, passes, root.UTF8String, source.bytes, files.bytes, sizes,
                          threads, state, object.mutableBytes, message)) {
             vg_message(message);
             return 0;

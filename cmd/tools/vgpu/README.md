@@ -95,7 +95,10 @@ build defines. Use explicit input files when other build selectors are needed.
 - `int`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `uint`, `u64`, `bool`, strings and ASCII runes.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
   Raw strings such as `r'abc'` preserve newlines, backslashes and dollar signs literally.
-  Braced interpolation accepts plain string constants such as `${module_name.flag}`.
+  `@VEXEROOT` yields the directory used to resolve `vlib` at compile time. The bootstrap tool
+  uses its V repository root. The standalone compiler uses its working directory.
+  Append a literal suffix as in `@VEXEROOT + '/vlib/time/tzdata/zoneinfo.zip'`.
+  Braced interpolation accepts string constants such as `${module_name.flag}`.
   Decimal, octal and hexadecimal integers default to signed 64-bit `int` on Darwin arm64.
   Decimal literals may use underscores between digits, as in `1_000_000`.
   Use a cast such as `i32(-2147483648)`, `u32(0o700)` or `u8(0xff)` for other widths or
@@ -179,6 +182,10 @@ build defines. Use explicit input files when other build selectors are needed.
   The entry point initializes storage before running each module's `fn init()` once,
   with imported modules first. Globals, call-initialized constants and module initializers
   share a limit of 255 startup slots.
+  For Darwin mutexes, mark `__global lock C.pthread_mutex_t = C.PTHREAD_MUTEX_INITIALIZER`
+  with `@[cinit]`. The generated startup code allocates the storage once and calls
+  `pthread_mutex_init` with default attributes before module initialization.
+  Borrow `&lock` for C calls taking `voidptr` or `&C.pthread_mutex_t`. Mutexes cannot be copied.
 - Fixed arrays of `int`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr` and `thread`
   accept decimal lengths from 1 to 4096. Mutable locals and arguments support checked element
   assignments. String elements start empty. Use `unsafe { [4096]voidptr{} }` for null pointers.
