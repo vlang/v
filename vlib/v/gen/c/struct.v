@@ -4058,7 +4058,7 @@ fn (mut g FlatGen) collect_shared_type_names() {
 	old_module := g.tc.cur_module
 	for _, info in g.struct_decl_infos {
 		g.tc.cur_module = info.module
-		if info.node.generic_params().len > 0 || flat.source_type_query(info.node.typ).has(.generic_word) {
+		if info.node.generic_params().len > 0 || struct_decl_is_generic(info.node) {
 			g.collect_generic_shared_type_names(info)
 			continue
 		}
@@ -8547,13 +8547,19 @@ fn (g &FlatGen) struct_decl_pack_for_name(type_name_id u32) string {
 fn (g &FlatGen) is_generic_struct(name string) bool {
 	name_id := flat.source_type_id(name)
 	if info := g.struct_decl_infos[name_id] {
-		return flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
+		return struct_decl_is_generic(info.node)
 	}
 	short_name_id := flat.source_type_syntax(name_id).unqualified()
 	if info := g.struct_decl_short_infos[short_name_id] {
-		return info.full_name == name_id && flat.source_type_id('generic') in flat.source_type_syntax(info.node.typ).plain_comma_parts()
+		return info.full_name == name_id && struct_decl_is_generic(info.node)
 	}
 	return false
+}
+
+// struct_decl_is_generic reads the flag that the parser sets. The word can also be a part of
+// another flag, as in `implements=generics.Counter`.
+fn struct_decl_is_generic(node flat.Node) bool {
+	return flat.source_type_generic in flat.source_type_syntax(node.typ).plain_comma_parts()
 }
 
 fn (mut g FlatGen) soa_companion_decls() {

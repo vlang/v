@@ -691,6 +691,29 @@ fn test_integer_from_int_matches_integer_from_i64() {
 	}
 }
 
+// `int()` must return the full `int` value, not just the low 31 bits of
+// the first digit: 3_000_000_000 and `min_int` used to come back wrong.
+fn test_integer_int_round_trip() {
+	mut values := [0, 1, -1, int(max_i32), int(min_i32), max_int - 1, max_int, min_int + 1, min_int]
+	if sizeof(int) == sizeof(i64) {
+		digit_boundary := i64(1) << big.digit_bits
+		for value in [i64(max_i32) + 1, i64(min_i32) - 1, i64(max_u32), i64(max_u32) + 1,
+			digit_boundary - 1, digit_boundary, digit_boundary + 1, -(digit_boundary - 1),
+			-digit_boundary, -(digit_boundary + 1), digit_boundary << 1]! {
+			values << int(value)
+		}
+	}
+	for value in values {
+		assert big.integer_from_int(value).int() == value, 'value=${value}'
+		assert big.integer_from_string(value.str())!.int() == value, 'value=${value}'
+	}
+	// Values outside the `int` range clamp to `min_int`/`max_int`.
+	assert big.integer_from_string('99999999999999999999999999')!.int() ==
+		max_int
+	assert big.integer_from_string('-99999999999999999999999999')!.int() ==
+		min_int
+}
+
 fn test_integer_from_string_rejects_no_digits() {
 	// an empty digit sequence is not a number: Go's big.Int.SetString
 	// returns _, false for all three

@@ -5,6 +5,9 @@
 Major, minor and patch numbers must fit in a V `int`. This limit does not apply to
 numeric identifiers in prerelease or build metadata.
 
+A hyphen range ending in `2.3.x` includes all stable releases in the `2.3` series,
+just like a range ending in `2.3`.
+
 ## Examples
 
 ```v
@@ -58,6 +61,10 @@ others. Partial versions and wildcards describe a series: `1.2` and `1.2.x` cove
 versions from `1.2.0` up to `1.3.0`. Operators apply to those series, so `>=1.2` includes
 `1.2.0`, `<=1.2` includes `1.2.9`, and `>1.2` starts at `1.3.0`. A wildcard major with `=`,
 `>=`, or `<=` accepts every stable version; `<*` and `>*` accept none.
+
+A hyphen range such as `1.2.3 - 2.0.0` consists of exactly two complete or partial versions and
+cannot be combined with other comparators, except as one side of `||`. Anything else at either
+end, as in `1.0.0 - 2.0.0 <1.5.0`, makes the range invalid.
 
 Prereleases require an explicit prerelease comparator with the same major, minor, and patch
 in that set. Advanced ranges keep their exclusive ceiling at the next series' `-0` boundary,

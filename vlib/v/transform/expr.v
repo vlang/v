@@ -883,11 +883,6 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 		}
 	}
 	if struct_type == 0 { return none }
-	// V1's concrete generic symbols do not inherit the generic base's equality
-	// method when generating the structural helper used by `!=`. Keep direct
-	// generic `==` overloaded, but let `!=` compare the concrete fields.
-	is_generic_struct_instance := source_type_syntax(struct_type).generic_app_valid()
-	generic_ne_uses_structural_eq := node.op == .ne && is_generic_struct_instance
 	// Skip the checker/transformer agreement guard for generic-struct instances:
 	// they resolve reliably, and an alias name (`SimdFloat4`) vs the resolved form
 	// (`vec.Vec4[f32]`) would otherwise spuriously fail the comparison.
@@ -897,89 +892,86 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 		if checker_struct_type != 0 && checker_struct_type != struct_type { return none }
 		if checker_struct_type == 0 && checker_lhs_type != lhs_type { return none }
 	}
-	if !generic_ne_uses_structural_eq {
-		if call_info := t.struct_operator_call_info_for_operand(struct_type, node.op, is_alias_operator) {
-			if t.is_disabled_fn_name(call_info.name) {
-				ret_type_id := t.struct_operator_return_type(call_info.name)
-
-				if !is_nonvoid_type(ret_type_id) {
-					return t.make_empty()
-				}
-				return t.zero_value_for_type(ret_type_id)
+	if call_info := t.struct_operator_call_info_for_operand(struct_type, node.op, is_alias_operator) {
+		if t.is_disabled_fn_name(call_info.name) {
+			ret_type_id := t.struct_operator_return_type(call_info.name)
+			if !is_nonvoid_type(ret_type_id) {
+				return t.make_empty()
 			}
-			mut lhs := if ordered {
-				t.stable_expr_for_reuse(lhs_id)
-			} else {
-				t.transform_expr(lhs_id)
-			}
-			loaded_heap_value := lhs_node.kind == .ident && lhs_node.value in t.heaped_amp_locals
-				&& !t.infix_operand_is_pointer(lhs)
-			if lhs_is_pointer && !loaded_heap_value {
-				// Ordinary reads already load heap storage. A source-level pointer
-				// still needs its own pointee load before the value operator call.
-				lhs = t.make_prefix(.mul, lhs)
-				t.annotate(lhs, lhs_type)
-			}
-			if is_sum_operator {
-				// Evaluate the dereferenced sum operand once, left to right, before the RHS.
-				lhs_tmp := t.new_temp('sum_op_lhs')
-				t.pending_stmts << t.make_decl_assign_typed(lhs_tmp, lhs, lhs_type)
-				lhs = t.make_ident(lhs_tmp)
-			}
-			mut rhs := if ordered {
-				t.stable_expr_for_reuse(rhs_id)
-			} else {
-				t.transform_expr(t.a.children[node.children_start + 1])
-			}
-			// A by-value operator parameter is owned and dropped by the callee.
-			// When the operand reads storage that stays alive, give the callee an
-			// independent clone (the checker recorded the decision) instead of a
-			// shallow copy that would be freed twice.
-			params := t.call_param_types(call_info.name)
-			if params.len > 0 {
-				op_lhs_param := if call_info.reverse && params.len > 1 {
-					t.semantic_type_name(params[1])
-				} else {
-					t.semantic_type_name(params[0])
-				}
-				op_rhs_param := if call_info.reverse {
-					t.semantic_type_name(params[0])
-				} else if params.len > 1 {
-					t.semantic_type_name(params[1])
-				} else {
-					u32(0)
-				}
-				lhs = t.clone_borrowed_projection(lhs_id, lhs, op_lhs_param)
-				rhs = t.clone_borrowed_projection(rhs_id, rhs, op_rhs_param)
-			}
-			mut call_lhs := lhs
-			mut call_rhs := rhs
-			if is_sum_operator {
-				rhs_tmp := t.new_temp('sum_op_rhs')
-				t.pending_stmts << t.make_decl_assign_typed(rhs_tmp, rhs, t.node_type(rhs_id))
-				call_rhs = t.make_ident(rhs_tmp)
-			} else if call_info.reverse {
-				call_lhs = t.stable_transformed_expr_for_reuse(lhs, lhs_type, 'op_lhs')
-				call_rhs = t.stable_transformed_expr_for_reuse(rhs, t.node_type(t.a.children[node.children_start + 1]), 'op_rhs')
-			}
-			args := if call_info.reverse {
-				[call_rhs, call_lhs]
-			} else {
-				[call_lhs, call_rhs]
-			}
-			t.mark_struct_operator_used_name(call_info.name)
-			ret_type := t.infix_struct_operator_result_type(node, struct_type)
-			call := t.make_call_typed(call_info.name, args, (if ret_type != 0 {
-				ret_type
-			} else {
-				node.typ
-			}))
-			if call_info.negate { return t.make_prefix(.not, call) }
-			return call
+			return t.zero_value_for_type(ret_type_id)
 		}
+		mut lhs := if ordered {
+			t.stable_expr_for_reuse(lhs_id)
+		} else {
+			t.transform_expr(lhs_id)
+		}
+		loaded_heap_value := lhs_node.kind == .ident && lhs_node.value in t.heaped_amp_locals
+			&& !t.infix_operand_is_pointer(lhs)
+		if lhs_is_pointer && !loaded_heap_value {
+			// Ordinary reads already load heap storage. A source-level pointer
+			// still needs its own pointee load before the value operator call.
+			lhs = t.make_prefix(.mul, lhs)
+			t.annotate(lhs, lhs_type)
+		}
+		if is_sum_operator {
+			// Evaluate the dereferenced sum operand once, left to right, before the RHS.
+			lhs_tmp := t.new_temp('sum_op_lhs')
+			t.pending_stmts << t.make_decl_assign_typed(lhs_tmp, lhs, lhs_type)
+			lhs = t.make_ident(lhs_tmp)
+		}
+		mut rhs := if ordered {
+			t.stable_expr_for_reuse(rhs_id)
+		} else {
+			t.transform_expr(t.a.children[node.children_start + 1])
+		}
+		// A by-value operator parameter is owned and dropped by the callee.
+		// When the operand reads storage that stays alive, give the callee an
+		// independent clone (the checker recorded the decision) instead of a
+		// shallow copy that would be freed twice.
+		params := t.call_param_types(call_info.name)
+		if params.len > 0 {
+			op_lhs_param := if call_info.reverse && params.len > 1 {
+				t.semantic_type_name(params[1])
+			} else {
+				t.semantic_type_name(params[0])
+			}
+			op_rhs_param := if call_info.reverse {
+				t.semantic_type_name(params[0])
+			} else if params.len > 1 {
+				t.semantic_type_name(params[1])
+			} else {
+				u32(0)
+			}
+			lhs = t.clone_borrowed_projection(lhs_id, lhs, op_lhs_param)
+			rhs = t.clone_borrowed_projection(rhs_id, rhs, op_rhs_param)
+		}
+		mut call_lhs := lhs
+		mut call_rhs := rhs
+		if is_sum_operator {
+			rhs_tmp := t.new_temp('sum_op_rhs')
+			t.pending_stmts << t.make_decl_assign_typed(rhs_tmp, rhs, t.node_type(rhs_id))
+			call_rhs = t.make_ident(rhs_tmp)
+		} else if call_info.reverse {
+			call_lhs = t.stable_transformed_expr_for_reuse(lhs, lhs_type, 'op_lhs')
+			call_rhs = t.stable_transformed_expr_for_reuse(rhs, t.node_type(t.a.children[node.children_start + 1]), 'op_rhs')
+		}
+		args := if call_info.reverse {
+			[call_rhs, call_lhs]
+		} else {
+			[call_lhs, call_rhs]
+		}
+		t.mark_struct_operator_used_name(call_info.name)
+		ret_type := t.infix_struct_operator_result_type(node, struct_type)
+		call := t.make_call_typed(call_info.name, args, (if ret_type != 0 {
+			ret_type
+		} else {
+			node.typ
+		}))
+		if call_info.negate { return t.make_prefix(.not, call) }
+		return call
 	}
 	if node.op != .eq && node.op != .ne { return none }
-	if generic_ne_uses_structural_eq || !t.has_struct_operator_fn(struct_type, '==') {
+	if !t.has_struct_operator_fn(struct_type, '==') {
 		lhs := t.stable_expr_for_reuse(lhs_id)
 		rhs_expr := t.transform_expr_for_type(rhs_id, lhs_type)
 		rhs := t.stable_transformed_expr_for_reuse(rhs_expr, lhs_type, 'eq_rhs')
@@ -1451,12 +1443,11 @@ fn (t &Transformer) is_type_alias_name_uncached(name_id u32) bool {
 	return false
 }
 
-// Keep generic alias instances and pointer-backed operands on the underlying
+// Keep pointer-backed operands on the underlying
 // equality lowering. Check both type views used by struct operator dispatch,
 // following alias chains so an alias of a pointer cannot evade its exclusions.
 fn (t &Transformer) alias_eq_operator_handles_infix(lhs_id NodeId, rhs_id NodeId, op Op) bool {
-	if alias_type := t.operator_alias_type_for_operand(lhs_id, op) {
-		if source_type_syntax(alias_type).generic_app_valid() { return false }
+	if _ := t.operator_alias_type_for_operand(lhs_id, op) {
 		for operand_id in [lhs_id, rhs_id]! {
 			if operand_id < 0 || t.infix_operand_is_pointer(operand_id)
 				|| is_pointer_type(t.normalize_type_alias_chain(t.node_type(operand_id)))

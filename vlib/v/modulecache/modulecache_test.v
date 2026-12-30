@@ -685,6 +685,78 @@ fn test_source_typedef_identifiers_ignore_comments_and_parse_declarators() {
 	assert !identifiers['StringOnly']
 }
 
+fn test_source_spec_contracts_are_found_as_the_parser_reads_them() {
+	decl := 'spec fn small(x int) bool { return x < 10 }'
+	for source in [
+		decl,
+		'module m\n\n${decl}\n',
+		'// about contracts\r\n${decl}\r\n',
+		'spec /* c */ fn small(x int) bool { return x < 10 }',
+		'spec /* a /* b */ c */ fn small(x int) bool { return x < 10 }',
+		'spec interface Stepper {\n\tstep(x u32) u32\n}\n',
+		"const u = 'http://x' ${decl}",
+		"fn u() string { return 'http://x' } ${decl}",
+		"fn u() string { return r'http://x' } ${decl}",
+		"fn u(h string) string { return 'http://\${h}' } ${decl}",
+		'/* // */ ${decl}',
+		'/* see https://x */ ${decl}',
+		'/* a\n// b */ ${decl}',
+		"const u = 'a\nhttp://x' ${decl}",
+		// The braces of a string or a character inside an interpolation.
+		"fn u(b bool) string { return '\${if b { '{' } else { '' }}' }\n${decl}",
+		"fn u() string { return '\${`{`}' }\n${decl}",
+		// Without `-ownership`, `'a](x) }\n...'` would be a string.
+		"fn m() { f['a](x) }\n${decl}\nfn n() { f['a](x) }",
+	] {
+		assert source_contains_spec_contracts(source), source
+	}
+	for source in [
+		'',
+		'spec',
+		'// see the spec\nfn f() {}',
+		'// see the spec\n// for more\nfn f() {}',
+		'/* see the spec */ fn f() {}',
+		'/* see the spec\n*/\nfn f() {}',
+		'/* see the spec */\nfn f() {}',
+		'// spec fn small(x int) bool',
+		'special fn f() {}',
+		'my_spec fn f() {}',
+		"const a = 'spec fn'",
+		"const a = '\${b} spec fn'",
+		'fn f(spec int) int { return spec }\nfn g() {}',
+		'fn f() { @spec fn }',
+		// Malformed sources.
+		"spec 'fn",
+		'spec /* fn',
+		'spec /* a /* b */ fn',
+		"spec '\${fn",
+		"spec '\${'\${",
+		'spec `',
+		"spec '\\",
+		'spec \xff\x00',
+		'spec    ',
+		'spec // fn',
+	] {
+		assert !source_contains_spec_contracts(source), source
+	}
+}
+
+fn test_only_specification_declarations_disable_module_caching() {
+	root := os.join_path(os.vtmp_dir(), 'v_specification_declarations_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	described := os.join_path(root, 'described.v')
+	os.write_file(described, 'module m\n\n// value is described in the spec\nfn value() int {\n\treturn 1\n}\n')!
+	specified := os.join_path(root, 'specified.v')
+	os.write_file(specified, "module m\n\nconst site = 'https://vlang.io' spec fn small(x int) bool { return x < 10 }\n")!
+	assert source_signature_details([described], '', '').cacheable
+	assert !source_signature_details([specified], '', '').cacheable
+	assert !source_signature_details([described, specified], '', '').cacheable
+}
+
 fn test_source_typedef_identifiers_resume_after_macro_decorated_function() {
 	source := 'SOKOL_API_IMPL void draw(void) { if (1) { while (0) {} } }\ntypedef unsigned AfterBody;\n'
 	identifiers := c_source_typedef_identifiers(source)

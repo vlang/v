@@ -6298,7 +6298,8 @@ fn (mut g FlatGen) write_pointer_value_return_expr(ret_id flat.NodeId, expected 
 	}
 	actual := unalias_type(g.usable_expr_type(source_id))
 	expected0 := unalias_type(expected)
-	if expected0 is types.Pointer {
+	// Let the expected-type path wrap optional references before comparing short type names.
+	if expected0 is types.Pointer || expected0 is types.OptionType || expected0 is types.ResultType {
 		return false
 	}
 	if actual is types.Pointer {
@@ -8286,6 +8287,10 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type 
 				if typ !is types.Void {
 					return g.tc.intern_type_reference(typ)
 				}
+			}
+			// The module in `mod.name` has no type, even if a constant is named `mod`.
+			if !is_local && g.selector_base_names_import(id, node) {
+				return g.tc.intern_type_reference(types.Type(types.Unknown{}))
 			}
 			if is_local {
 				if typ := g.global_type_for_ident(node.value) {

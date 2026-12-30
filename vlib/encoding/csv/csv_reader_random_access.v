@@ -553,12 +553,15 @@ fn infer_column_type(sample string) ColumType {
 	return if decimal || exponent { ColumType.f32 } else { ColumType.int }
 }
 
-// build_header_dict infers column types from the first row after the header.
+// build_header_dict replaces the previous header and infers column types
+// from the first row after the new header.
 // Only complete signed or unsigned decimal numbers, optionally with an exponent,
 // are inferred as numeric. Empty samples and dates remain strings.
 pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
 	if cr.csv_map.len > 0 && cfg.header_row >= 0 && cfg.header_row < cr.csv_map.len {
 		cr.header_row = cfg.header_row
+		cr.header_list = []HeaderItem{}
+		cr.header_map = map[string]int{}
 		for col in 0 .. (cr.csv_map[cfg.header_row].len - 1) {
 			// fill the base struct
 			label := cr.get_cell(x: col, y: cfg.header_row)!

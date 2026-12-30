@@ -72,6 +72,7 @@ const wasm_compiler_dir = os.join_path(os.vtmp_dir(), 'v_wasm_compiler_${tempnam
 
 fn testsuite_end() {
 	os.rmdir_all(match_tail_dir) or {}
+	os.rmdir_all(option_result_dir) or {}
 	os.rmdir_all(wasm_compiler_dir) or {}
 }
 
@@ -569,19 +570,23 @@ fn test_custom_flags_check_each_program_by_itself() {
 	assert wrong_names(one_by_one) == ['after_guard', 'or_block', 'option_or']
 }
 
-// build_program compiles `source` as `main.v` to check instantiated generic function bodies.
-fn build_program(name string, source string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v_err_scope_build_${name}_${os.getpid()}')
-	os.mkdir_all(dir) or { panic(err) }
-	defer {
-		os.rmdir_all(dir) or {}
+const option_result_dir = os.join_path(os.vtmp_dir(), 'v_option_result_${tempname.unique_token()}')
+
+// Compile on first use so either test can run independently.
+fn run_option_result_case(name string) !os.Result {
+	exe := os.join_path(option_result_dir, 'main' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(exe) {
+		os.mkdir_all(option_result_dir)!
+		src := os.join_path(option_result_dir, 'main.v')
+		os.write_file(src, option_result_source)!
+		compile := os.exec([@VEXE, '-nocache', '-gc', 'none', '-nocolor', '-o', exe, src])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains(': error: '), compile.output
 	}
-	os.write_file(os.join_path(dir, 'main.v'), source) or { panic(err) }
-	return os.exec([@VEXE, '-nocache', '-gc', 'none', '-nocolor', '-o', os.join_path(dir, 'main'),
-		os.join_path(dir, 'main.v')])
+	return os.exec([exe, name])
 }
 
-const generic_or_block = "module main
+const option_result_source = "module main
 
 import io
 
@@ -613,17 +618,45 @@ fn (mut app App) handle[T](mut reader T) {
 	}
 }
 
-fn main() {
+fn check_generic_or() {
 	mut app := App{}
 	mut r := Reader{}
 	app.handle(mut r)
+	println(app.id)
+}
+
+fn maybe(present bool) ?int {
+	if present { return 7 }
+	return none
+}
+fn check_options() {
+	assert maybe(false) == none
+	assert none == maybe(false)
+	assert maybe(true) != none
+	assert none != maybe(true)
+	assert maybe(false) == (none)
+	assert (none) != maybe(true)
+	value := maybe(true)
+	if value != none {
+		assert value != none
+		assert value != (none)
+	}
+	println('ok')
+}
+
+fn main() {
+	match arguments()[1] {
+		'generic_or' { check_generic_or() }
+		'options' { check_options() }
+		else { panic('unknown option or result case') }
+	}
 }
 "
 
 fn test_err_in_the_or_block_of_an_instance_of_a_generic_function() {
-	result := build_program('generic_or', generic_or_block)
+	result := run_option_result_case('generic_or')!
 	assert result.exit_code == 0, result.output
-	assert !result.output.contains(': error: '), result.output
+	assert result.output.trim_space() == 'x', result.output
 }
 
 struct UnwrappedNoneCase {
@@ -696,30 +729,9 @@ fn check_unwrapped_none_individually(dir string, statements []string) ! {
 }
 
 fn test_wrapped_options_still_compare_with_none() {
-	dir := os.join_path(os.vtmp_dir(), 'wrapped_none_${tempname.unique_token()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	path := os.join_path(dir, 'main.v')
-	os.write_file(path, 'fn maybe(present bool) ?int {
-	if present { return 7 }
-	return none
-}
-fn main() {
-	assert maybe(false) == none
-	assert none == maybe(false)
-	assert maybe(true) != none
-	assert none != maybe(true)
-	assert maybe(false) == (none)
-	assert (none) != maybe(true)
-	value := maybe(true)
-	if value != none {
-		assert value != none
-		assert value != (none)
-	}
-}
-')!
-	result := cmdexec.run(@VEXE, ['-gc', 'none', '-nocache', 'run', path])
+	result := run_option_result_case('options')!
 	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == 'ok', result.output
 }
 
 fn test_generic_reflection_compile_error_has_position_without_unknown_function() {
