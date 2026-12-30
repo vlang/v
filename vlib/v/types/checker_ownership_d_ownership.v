@@ -8095,10 +8095,11 @@ fn (tc &TypeChecker) ownership_autofree_returns_param_variant_copy(fn_name strin
 
 // Match the independent copy inserted when a by-value parameter is stored in an
 // aggregate (see ownership_clone_autofree_aggregate_alias). Strings acquire their own
-// buffer. A type with an explicit destructor is copied only when it also has a clone.
+// buffer. A type with an explicit destructor is copied only when it also has a clone. A copy can
+// share the value of a `&T` field, because autofree does not free a value through a pointer.
 fn (tc &TypeChecker) ownership_autofree_copies_parameter_storage(fn_name string, param_idx int, id flat.NodeId, typ Type) bool {
 	mut seen := map[u32]bool{}
-	return tc.ownership_copy_has_independent_storage(typ, mut seen)
+	return tc.ownership_copy_drop_is_independent(typ, mut seen)
 		&& tc.ownership_autofree_copies_parameter(fn_name, param_idx, id, typ)
 }
 
