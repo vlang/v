@@ -166,8 +166,9 @@ With `-ownership`, `sync.new_owned_parker()` releases the mutex, both registries
 allocation when its owner leaves scope. The raw `new_parker()` constructor remains unmanaged.
 
 For cross-thread use, wrap the owner in `sync.arc.Arc` and pass a clone to each worker.
-Plain ownership rejects passing a mutable Parker directly to `spawn`. Avoid a `shared OwnedParker`
-parameter because the worker and caller can both release the same allocation.
+Plain ownership rejects passing a mutable Parker directly to `spawn`. A `shared OwnedParker`
+parameter borrows the caller's owner. Join all workers before the owner leaves scope.
+Avoid holding a shared lock across `park()` if the waking thread needs the same lock.
 
 Borrow the Parker separately in each thread. The first `get()` borrows the owner and the
 second borrows the Parker, whose mutex

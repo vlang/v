@@ -54,3 +54,20 @@ fn test_owned_parker_wake_and_join() {
 	weak := run_owned_parker_worker()
 	assert weak.upgrade() == none
 }
+
+fn shared_parker_worker(shared owner sync.OwnedParker, tid u64) {
+	lock owner {
+		mut p := owner.get()
+		p.unpark(tid)
+	}
+}
+
+fn test_shared_parker_survives_worker_exit() {
+	shared owner := sync.new_owned_parker()
+	t := spawn shared_parker_worker(shared owner, sync.thread_id())
+	t.wait()
+	lock owner {
+		mut p := owner.get()
+		p.park()
+	}
+}

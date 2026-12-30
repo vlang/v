@@ -39,3 +39,21 @@ fn test_shared_array_cleanup_after_read_lock() {
 		assert values.filter(it > 1) == [2, 3]
 	}
 }
+
+fn borrow_shared_inner(shared inner SharedInner) {
+	rlock inner {
+		assert inner.released.len == 0
+	}
+}
+
+fn use_shared_inner(released chan int) {
+	shared inner := SharedInner{ released: released }
+	borrow_shared_inner(shared inner)
+	assert released.len == 0
+}
+
+fn test_shared_parameter_leaves_cleanup_to_caller() {
+	released := chan int{cap: 2}
+	use_shared_inner(released)
+	assert released.len == 1
+}
