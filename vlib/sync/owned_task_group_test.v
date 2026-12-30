@@ -32,3 +32,38 @@ fn test_owned_task_group_early_drop() {
 	owner.drop()
 	owner.drop()
 }
+
+struct TaskPayload implements Drop {
+	drops chan bool
+}
+
+fn (mut payload TaskPayload) drop() {
+	payload.drops <- true
+}
+
+fn test_owned_task_group_drops_successes_on_child_error() {
+	first := chan bool{cap: 4}
+	last := chan bool{cap: 4}
+	{
+		owner := sync.new_owned_task_group[TaskPayload]()
+		mut group := owner.get()
+		ctx := group.context()
+		group.spawn(fn [first] () !TaskPayload {
+			return TaskPayload{ drops: first }
+		}) or { panic(err) }
+		group.spawn(fn () !TaskPayload {
+			return error('child failed')
+		}) or { panic(err) }
+		group.spawn(fn [last] () !TaskPayload {
+			return TaskPayload{ drops: last }
+		}) or { panic(err) }
+		if _ := group.wait() {
+			assert false, 'expected child failure'
+		} else {
+			assert err.msg() == 'child failed'
+			assert ctx.is_cancelled()
+		}
+	}
+	assert first.len == 1
+	assert last.len == 1
+}

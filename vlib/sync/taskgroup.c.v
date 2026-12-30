@@ -194,9 +194,16 @@ fn (mut g TaskGroup[T]) join() ![]T {
 	g.mu.unlock()
 	mut values := []T{len: count}
 	mut failed := false
+	mut failed_slots := []bool{}
 	for _ in 0 .. count {
 		outcome := <-g.outcomes
 		if outcome.err !is none {
+			$if ownership ? {
+				if !failed {
+					failed_slots = []bool{len: count}
+				}
+				failed_slots[outcome.idx] = true
+			}
 			failed = true
 		} else {
 			values[outcome.idx] = outcome.value
@@ -205,6 +212,18 @@ fn (mut g TaskGroup[T]) join() ![]T {
 	g.wg.wait()
 	g.cancel()
 	if failed {
+		$if ownership ? {
+			// Failed tasks never initialized their result slots.
+			for i in 0 .. count {
+				if !failed_slots[i] {
+					drop_owned(values[i])
+				}
+			}
+			// Clear the length so array cleanup cannot drop any slot again.
+			values.clear()
+			drop_owned(values)
+			drop_owned(failed_slots)
+		}
 		g.mu.lock()
 		defer {
 			g.mu.unlock()
