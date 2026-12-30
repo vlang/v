@@ -295,6 +295,14 @@ e: -1.0e-5
 	assert doc.value('e').f64() == -1.0e-5
 }
 
+fn test_parse_leading_underscore_as_string() ! {
+	for value in ['_42', '-_1', '+_2', '_1.5'] {
+		doc := parse_text('key: ${value}')!
+		assert doc.value('key') is string
+		assert doc.value('key').string() == value
+	}
+}
+
 fn test_parse_quoted_string_escapes() ! {
 	doc := parse_text('
 a: "line1\\nline2"
