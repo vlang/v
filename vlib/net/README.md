@@ -49,10 +49,14 @@ are nonblocking and waits yield to the coroutine scheduler, so sibling coroutine
 On Linux, `net` waits park the coroutine on the goroutine runtime's epoll poller; other
 platforms and `net.unix` keep polling in 1 ms coroutine slices.
 
-With `-ownership` or `-autofree`, `net.dial_tcp_owned(address)!` returns an `OwnedTcpConn` that
-uses `drop` for scope cleanup. Call `close()!` to release the connection explicitly and handle
+With `-ownership`, `net.dial_tcp_owned(address)!` returns an `OwnedTcpConn` that uses `drop`
+for scope cleanup. Call `close()!` to release the connection explicitly and handle
 close errors. After close, `read`, `write` and `write_string` return an error.
 Repeated closes are harmless. The pointer returned by `net.dial_tcp` still requires explicit close.
+
+Use this owned handle with `-ownership` only. Under `-autofree`, even together with
+`-ownership`, moves are not checked, so the owner must not be copied: a copy keeps pointing
+to the connection after another owner frees it, and using it is not reported as an error.
 
 Networking APIs support `-autofree`. Invalid-port and timeout results own their error values,
 while preserving the messages and codes of the corresponding `net.err_*` constants.

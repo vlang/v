@@ -1,6 +1,8 @@
 module net
 
 // OwnedTcpConn owns a dialed TCP connection until close or scope exit.
+// Use it with `-ownership` only: `-autofree` does not check moves,
+// so there the owner must not be copied.
 @[noinit]
 pub struct OwnedTcpConn implements Drop {
 mut:
