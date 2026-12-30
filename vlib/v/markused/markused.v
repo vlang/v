@@ -2802,12 +2802,15 @@ fn enqueue_top_level_calls(a &flat.FlatAst, collector CallCollector, fn_decls ma
 			}
 			child := a.node(child_id)
 			if !markused_is_top_level_stmt(child) {
+				if child.kind == .comptime_for && collector.detect_generics {
+					uses_generics = true
+				}
 				continue
 			}
 			calls.clear()
 			collector.collect_top_level_stmt_calls(child_id, module_name, file_imports, mut local_values, mut local_types, mut calls)
-			if collector.detect_generics && !uses_generics
-				&& collector.node_tree_uses_generics(child_id, module_name, file_imports) {
+			if collector.detect_generics && !uses_generics && (generic_default_marker in calls
+				|| collector.node_tree_uses_generics(child_id, module_name, file_imports)) {
 				uses_generics = true
 			}
 			for callee in calls {
@@ -5454,6 +5457,11 @@ fn (c &CallCollector) node_tree_uses_generics(root flat.NodeId, cur_module strin
 }
 
 fn (c &CallCollector) node_uses_generics(node &flat.Node, cur_module string, imports map[string]string) bool {
+	// The functions that a `$for` reaches, as in `value.$method()`, are known only once
+	// transform unrolls it, too late to find the generic calls in their bodies here.
+	if node.kind == .comptime_for {
+		return true
+	}
 	if c.type_text_uses_generics(node.typ, cur_module, imports) {
 		return true
 	}
@@ -7060,7 +7068,7 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
 			}
 		}
 	}
-	return uses_generics
+	return uses_generics || (detect_generics && generic_default_marker in calls)
 }
 
 fn (c &CallCollector) call_callee_expr_to_collect(node &flat.Node) ?flat.NodeId {
@@ -7077,7 +7085,7 @@ fn (c &CallCollector) call_callee_expr_to_collect(node &flat.Node) ?flat.NodeId 
 			return none
 		}
 		base_id := c.a.child(callee, 0)
-		if int(base_id) >= 0 && c.expr_contains_call_or_index(base_id) {
+		if int(base_id) >= 0 && c.receiver_expr_has_edges(base_id) {
 			return base_id
 		}
 		return none
@@ -7088,15 +7096,29 @@ fn (c &CallCollector) call_callee_expr_to_collect(node &flat.Node) ?flat.NodeId 
 	if c.expr_contains_call(callee_id) {
 		return callee_id
 	}
+	// `(Hold{}.cb)()` and `Hold{}.cbs[0]()` have their receiver behind parentheses or an index.
+	mut inner_id := callee_id
+	for c.a.node(inner_id).kind in [.paren, .index] {
+		inner_id = c.a.child(c.a.node(inner_id), 0)
+	}
+	inner := c.a.node(inner_id)
+	if inner.kind == .selector && inner.children_count > 0 {
+		base_id := c.a.child(inner, 0)
+		if c.receiver_expr_has_edges(base_id) {
+			return base_id
+		}
+	}
 	return none
 }
 
-fn (c &CallCollector) expr_contains_call_or_index(id flat.NodeId) bool {
+// receiver_expr_has_edges reports whether a receiver needs a visit of its own: it contains a call,
+// an index, or a literal such as `Hold{}`, which brings the default values of its fields.
+fn (c &CallCollector) receiver_expr_has_edges(id flat.NodeId) bool {
 	if int(id) < 0 {
 		return false
 	}
 	root := c.a.node(id)
-	if root.kind in [.call, .index] {
+	if root.kind in [.call, .index, .struct_init, .array_init] {
 		return true
 	}
 	if root.children_count == 0 {
@@ -7109,7 +7131,7 @@ fn (c &CallCollector) expr_contains_call_or_index(id flat.NodeId) bool {
 			continue
 		}
 		node := c.a.node(cur_id)
-		if node.kind in [.call, .index] {
+		if node.kind in [.call, .index, .struct_init, .array_init] {
 			return true
 		}
 		for i in 0 .. node.children_count {
@@ -11891,6 +11913,21 @@ fn (c &CallCollector) collect_struct_default_calls_from_info(info StructDeclInfo
 	c.collect_struct_default_calls_from_info_guarded(info, struct_name_id, provided, mut active_defaults, mut calls)
 }
 
+// generic_default_marker reports in a list of calls that a collected field default uses generics.
+// The lists of defaults are memoized, so the report has to be part of them. No symbol
+// has this name, and none ends in it.
+const generic_default_marker = '@markused.generic_default:'
+
+// collect_default_calls collects the calls of a default value and reports the generic code that
+// only the walk itself finds, as in `Box{v: 4}.v`.
+fn (c &CallCollector) collect_default_calls(node &flat.Node, cur_module string, imports map[string]string, mut calls []string) {
+	if !c.detect_generics {
+		c.collect_calls(node, cur_module, imports, '', u32(0), mut calls)
+	} else if c.collect_calls_with_generic_usage(node, cur_module, imports, '', u32(0), mut calls) {
+		calls << generic_default_marker
+	}
+}
+
 fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info StructDeclInfo, struct_name_id u32, provided map[string]bool, mut active_defaults map[u64]bool, mut calls []string) {
 	node := c.a.node(info.node_id)
 	imports := c.imports(info.import_context)
@@ -11916,6 +11953,9 @@ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info Struct
 			continue
 		}
 		active_defaults[active_key] = true
+		if c.detect_generics && c.node_tree_uses_generics(c.a.child(field, 0), info.module, imports) {
+			calls << generic_default_marker
+		}
 		default := c.a.child_node(field, 0)
 		if default.kind == .struct_init {
 			default_type := c.specialized_struct_default_type(default.source_value_id(), c.a.child(field, 0), info.module, imports, generic_args, generic_params)
@@ -11927,7 +11967,7 @@ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info Struct
 						if explicit_field.kind == .field_init {
 							nested_provided[explicit_field.value] = true
 						}
-						c.collect_calls(explicit_field, info.module, imports, '', u32(0), mut calls)
+						c.collect_default_calls(explicit_field, info.module, imports, mut calls)
 					}
 					c.collect_struct_default_calls_from_info_guarded(default_info, value_struct_default_type_name(default_type), nested_provided, mut active_defaults, mut calls)
 					active_defaults.delete(active_key)
@@ -11935,7 +11975,7 @@ fn (c &CallCollector) collect_struct_default_calls_from_info_guarded(info Struct
 				}
 			}
 		}
-		c.collect_calls(field, info.module, imports, '', u32(0), mut calls)
+		c.collect_default_calls(field, info.module, imports, mut calls)
 		active_defaults.delete(active_key)
 	}
 }
