@@ -121,3 +121,14 @@ fn link_address(tokens []Token, i u32) LinkAddress {
 	}
 	return LinkAddress{0, 0, false}
 }
+
+// Optional flags are unset for this target. Each disjunct must explicitly
+// test an optional flag, including the final one.
+fn optional_guard_end(tokens []Token, first u32) u32 {
+	mut i := first
+	for tokens[i].kind == u32(Kind.name) && tokens[i + 1].kind == `?` {
+		if tokens[i + 2].kind != u32(Kind.logical_or) { return i + 1 }
+		i += 3
+	}
+	return 0
+}

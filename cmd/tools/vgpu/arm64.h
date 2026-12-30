@@ -1346,7 +1346,7 @@ GPU uint literal_context(LOCAL Builder &c, Operator op) {
 GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_statement = false,
                              uint result_count = 1, uint expected = Void, bool borrow_arm = false) {
     GLOBAL Token *t = c.b.tokens;
-    uint first = c.i, locals = c.locals;
+    uint first = c.i, locals = c.locals, start_pc = c.pc, start_relocs = c.reloc_count;
     Operator ops[64];
     uint depth = 0;
     bool operand = true;
@@ -1745,6 +1745,22 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     }
                     bool native_arg = depth && ops[depth-1].kind == Invoke &&
                                       c.b.functions[ops[depth-1].target].external;
+                    if (depth && ops[depth-1].kind == Invoke && c.writable[slot] &&
+                        (local_type == U32 || local_type == U64 || local_type == Wide)) {
+                        Operator call = ops[depth-1];
+                        Function callee = c.b.functions[call.target];
+                        uint ptr = local_type == U32 ? U32Pointer : local_type == U64 ? U64Pointer : I64Pointer;
+                        bool expected = callee.kind == AtomicBinding && (callee.body & 255) == atom_cas &&
+                                        call.commas == 1 && param_type(c.b, callee, 2) == local_type;
+                        if (expected || (!native_arg && param_type(c.b, callee, call.commas) == ptr)) {
+                            local_address(c, uint(slot));
+                            c.type = expected ? Opaque : ptr;
+                            c.i += 2;
+                            emit(c, Push);
+                            operand = false;
+                            continue;
+                        }
+                    }
                     bool mask = local_type == U32 && native_arg;
                     bool clock = local_type == Timespec && native_arg;
                     if (mask && !c.writable[slot]) {
@@ -2673,7 +2689,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (err) return err;
             }
             if (box_value(c, param, true)) return 18;
-            bool native_arg = f.external && ((f.kind == AtomicBinding && param == Wide && c.type == Int) ||
+            bool native_arg = f.external && ((f.kind == AtomicBinding &&
+                ((param == Wide && c.type == Int) || (param == U64 && c.type == Wide))) ||
                 (param == I32 && c.type == Int) ||
                 (param == Opaque && (c.type == IntPointer || c.type == I32Pointer || c.type == U8Pointer)));
             if (!native_arg && !assignable(c.b, param, c.type))
@@ -2693,6 +2710,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     n = f.argc;
                 }
                 if (n < f.argc || (n != f.argc && f.kind != Variadic)) return 10;
+                if (f.attributes & Disabled) {
+                    if (!call_statement || depth || call.kind != Invoke) return 18;
+                    // Check argument types, then discard even their side effects.
+                    c.pc = start_pc;
+                    c.reloc_count = start_relocs;
+                    c.locals = locals;
+                    c.i++;
+                    return c.error;
+                }
                 if (call.kind == SpawnInvoke) {
                     bool detached = call_statement && !depth && t[c.i+1].kind != '.';
                     uint err = spawn_call(c, call.target, detached);

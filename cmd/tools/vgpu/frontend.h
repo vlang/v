@@ -247,7 +247,7 @@ enum ValueType {
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = fixed_base,
     FixedUnit = fixed_unit,
-    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer = record_link_limit
+    Opaque = 1 << 30, IntPointer, I32Pointer, I64Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer = record_link_limit
 };
 
 GPU bool interface_type(uint type) { return type >= InterfaceBase && type < ThreadBase; }
@@ -653,6 +653,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (word(b, i+1, "int")) { i += 2; return IntPointer; }
         if (word(b, i+1, "u32")) { i += 2; return U32Pointer; }
         if (word(b, i+1, "i32")) { i += 2; return I32Pointer; }
+        if (word(b, i+1, "i64")) { i += 2; return I64Pointer; }
         if (word(b, i+1, "u8")) { i += 2; return U8Pointer; }
         if (word(b, i+1, "u64")) { i += 2; return U64Pointer; }
         if (word(b, i+1, "u16")) { i += 2; return U16Pointer; }
@@ -1710,7 +1711,8 @@ GPU void index_program(Input b) {
                     else if (word(b, attr, "if") && t[attr+1].kind == Name && t[attr+2].kind == '?') {
                         // Optional defines are off in this target, just as in $if.
                         f.attributes |= Disabled;
-                        attr += 2;
+                        attr = optional_guard_end(t, attr+1);
+                        if (!attr) return fail(b, i, 2);
                     }
                     else if ((word(b, attr, "deprecated") || word(b, attr, "deprecated_after") ||
                               word(b, attr, "noescape")) && t[attr+1].kind == ':' &&
@@ -2248,7 +2250,7 @@ GPU void index_program(Input b) {
                 }
                 if ((f.attributes & NoReturn) && f.result) return fail(b, i, 3);
                 if (f.attributes & Disabled) {
-                    bool plain = f.kind == Plain && !f.external && !f.argc && !word(b, f.name, "main");
+                    bool plain = f.kind == Plain && !f.external && !f.mut_args && !word(b, f.name, "main");
                     bool method = f.kind == Method && f.argc == 1 && !f.mut_args;
                     if ((!plain && !method) || f.result || error_kind(f) ||
                         f.specialization || f.attributes != Disabled) return fail(b, f.name, 3);

@@ -4614,3 +4614,67 @@ fn main() {
 		}
 	}
 }
+
+fn test_metal_disabled_race_hooks() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_disabled_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'guard')
+		decl := "@[if race ? || vrace ?]
+fn sync_on(addr voidptr) { println('hook') }
+fn side() voidptr {
+	println('argument')
+	return unsafe { nil }
+}
+"
+		os.write_file(input, decl + "fn main() { sync_on(side()) println('done') }")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'done'
+		for invalid in [
+			decl + 'fn main() { sync_on(1) }',
+			decl + 'fn main() { sync_on() }',
+			'@[if race ? || vrace] fn bad() {} fn main() {}',
+			'@[if race ? || ] fn bad() {} fn main() {}',
+		] {
+			os.write_file(input, invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, invalid
+		}
+	}
+}
+
+fn test_metal_stdatomic_integer_wrappers() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_stdatomic_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'integer_wrappers')
+		os.write_file(input, 'module main
+import sync.stdatomic
+fn main() {
+	mut a := u32(42)
+	mut b := u64(4294967301)
+	mut c := i32(-5)
+	mut d := i64(-4294967301)
+	println(stdatomic.compare_and_swap_u32(&a, u32(42), u32(11)))
+	println(stdatomic.compare_and_swap_u64(&b, u64(0), u64(1)))
+	println(stdatomic.compare_and_swap_i32(&c, i32(-5), i32(2)))
+	println(stdatomic.load_u32(&a))
+	println(stdatomic.load_u64(&b))
+	println(stdatomic.load_i32(&c))
+	println(stdatomic.add_i64(&d, 2))
+	stdatomic.store_i64(&d, i64(-99))
+	println(stdatomic.load_i64(&d))
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfalse\ntrue\n11\n4294967301\n2\n-4294967299\n-99'
+	}
+}

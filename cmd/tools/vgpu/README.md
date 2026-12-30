@@ -287,8 +287,9 @@ build selectors are needed.
   `i386`, `prod`, `test`, `native`, `js`, `wasm`, `tinyc`, `freebsd`, `prealloc`, `freestanding`,
   `syscalls` and optional defines are false.
   Conditions can use parentheses, `!`, `&&` and `||`. The compiler omits calls marked
-  `@[if flag ?]` for functions and immutable methods without explicit arguments or
-  return values. It accepts the
+  `@[if flag ?]` or `@[if race ? || vrace ?]` on plain functions with immutable arguments
+  and on immutable methods without explicit arguments. These functions return no value.
+  Arguments to omitted calls are checked but never evaluated. The target accepts the
   `noalloc`, `no_profile` and `no_trace` attributes. It emits no profiling or tracing hooks.
 - Call non-generic static struct methods with `Time.new(t)` or `time.Time.new(t)`.
   Static methods have a separate scope from module functions and instance methods.
@@ -352,7 +353,9 @@ build selectors are needed.
 - The GPU lowers the V declarations of `C.atomic_load_*`, `C.atomic_store_*`, exchange,
   compare-exchange (weak and strong), fetch-add and fetch-subtract directly to ARM64 for
   `byte`, `u16`, `u32`, `u64` and `ptr`. Failed comparisons update the expected value.
-  Both forms retry a lost reservation. The target emits a full barrier for
+  Both forms retry a lost reservation. Mutable `u32`, `u64` and `i64` locals can be borrowed
+  by the corresponding pointer parameters in V wrappers.
+  The target emits a full barrier for
   `C.atomic_thread_fence` and a yield instruction for `C.cpu_relax`. No C header is read.
   A `C.atomic_uintptr_t` field provides zero-initialized storage. Pass its address to an
   atomic operation with `voidptr(&ch.write_adr)` in a `.c.v` file or an `unsafe` block.
