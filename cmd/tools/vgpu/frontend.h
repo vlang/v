@@ -126,9 +126,19 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
             if (!word(b, cursor+1, "if")) return 7;
             cursor += 2;
             bool any = false;
+            uint groups[32], depth = 0;
             for (;;) {
                 bool negate = t[cursor].kind == '!';
                 if (negate) cursor++;
+                if (t[cursor].kind == '(') {
+                    if (depth == 32) return 11;
+                    // Save the outer disjunction, conjunction and group negation.
+                    groups[depth++] = (uint(any) << 2) | (uint(take) << 1) | uint(negate);
+                    any = false;
+                    take = true;
+                    cursor++;
+                    continue;
+                }
                 if (t[cursor].kind != Name) return 7;
                 uint key = cursor++;
                 bool enabled = false;
@@ -139,10 +149,17 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
                          !word(b, key, "freestanding") && !word(b, key, "syscalls") &&
                          !word(b, key, "prod") && !word(b, key, "prealloc")) return 9;
                 take = take && (enabled != negate);
+                while (depth && t[cursor].kind == ')') {
+                    uint outer = groups[--depth];
+                    take = (outer & 2) && ((any || take) != bool(outer & 1));
+                    any = outer & 4;
+                    cursor++;
+                }
                 if (t[cursor].kind == Or) { any = any || take; take = true; }
                 else if (t[cursor].kind != And) break;
                 cursor++;
             }
+            if (depth) return 7;
             take = take || any;
         }
         if (t[cursor].kind != '{') return 7;
@@ -280,7 +297,7 @@ GPU uint element_type(uint type) {
 GPU bool callback_type(uint type) { return type >= CallbackBase && type < EnumBase; }
 GPU bool record_ref(uint type) { return type >= Reference && type < ArrayUnit; }
 GPU bool pointer_type(uint type) {
-    return callback_type(type) || record_ref(type) || type >= Opaque;
+    return type == CStr || callback_type(type) || record_ref(type) || type >= Opaque;
 }
 GPU uint record_id(uint type) { return type - (record_ref(type) ? Reference : Record); }
 GPU bool enum_type(uint type) { return type >= EnumBase && type < MapBase; }
@@ -368,7 +385,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     } else if (!rank && !map && b.tokens[i].kind == '&') {
         if (word(b, i+1, "u8")) { i += 2; return U8Pointer; }
         if (word(b, i+1, "u16")) { i += 2; return U16Pointer; }
-        if (external && word(b, i+1, "char")) { i += 2; return CStr; }
+        if (word(b, i+1, "char")) { i += 2; return CStr; }
         // Only the V declaration names the pointee. Never inspect its C layout.
         if (word(b, i+1, "C") && b.tokens[i+2].kind == '.' && b.tokens[i+3].kind == Name) {
             i += 4;
@@ -487,7 +504,7 @@ GPU_NOINLINE uint param_type(Input b, Function f, uint index) {
 GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
     if (expected == actual) return true;
     if (expected == OptionalError) return actual == NoneValue || actual == ErrorValue;
-    if (record_ref(expected)) return actual == Nil;
+    if (record_ref(expected) || expected == CStr) return actual == Nil;
     if (expected >= Opaque)
         return actual == Nil || (expected >= NamedPointer && actual >= NamedPointer &&
                                  same(b, expected-NamedPointer, actual-NamedPointer));
@@ -980,7 +997,7 @@ GPU void index_program(Input b) {
                     }
                     i++;
                 } else f.result = read_type(b, i, f.external != 0, file);
-                if (f.result == CStr || ((f.attributes & NoReturn) && f.result)) return fail(b, i, 3);
+                if ((f.attributes & NoReturn) && f.result) return fail(b, i, 3);
                 if (f.external) {
                     if (word(b, f.name, "main") || word(b, f.name, "puts") ||
                         word(b, f.name, "printf")) return fail(b, f.name, 4);

@@ -108,7 +108,7 @@ build defines. Use explicit input files when other build selectors are needed.
   They also select constant initializers, statements and single expressions.
   The target is `macos` and `arm64`. The predicates `windows`, `linux`, `amd64`, `prod`,
   `test`, `prealloc`, `freestanding`, `syscalls` and optional defines like `skip_arm64 ?` are false.
-  Conditions can use `!`, `&&` and `||`.
+  Conditions can use parentheses, `!`, `&&` and `||`.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.
@@ -127,7 +127,9 @@ build defines. Use explicit input files when other build selectors are needed.
   Calls support up to eight arguments including an optional
   `...int` tail. The Darwin arm64 backend places variadic integers on the stack.
   Arguments and results may be integers or opaque pointers (`&C.Name`, `voidptr`, `&u8`, `&u16`,
-  `&&u16`). An `&char` argument must be a plain C string literal such as `c'abc'`.
+  `&&u16`, `&char`). Pass C literals such as `c'abc'` to `&char` parameters.
+  In an `unsafe` block, `&char(s.str)` borrows a V string's bytes and
+  `cstring_to_vstring(ptr)` copies a non-null C string into new storage.
   The compiler uses only the V declarations. It cannot access fields of opaque C types.
   The caller must declare the correct ABI. The target defines the Darwin error numbers
   `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`.

@@ -402,6 +402,9 @@ fn main() ! {
 			'enum Bad { a = missing } fn main() {}',
 			'enum Bad { a = 2147483647 b } fn main() {}',
 			'enum Bad { a = 1 a = 2 } fn main() {}',
+			"fn C.atoi(&char) int fn main() { println(C.atoi('123')) }",
+			"fn C.atoi(&char) int fn main() { s := '123' println(C.atoi(&char(s.str))) }",
+			r'fn main() { $if (macos && arm64 { println(1) } }',
 			'struct Plain {} fn f() IError { return Plain{} } fn main() {}',
 			'struct Bad { Error } pub fn (b Bad) msg() int { return 0 } fn f() ! { return Bad{} } fn main() {}',
 			'fn f(n int) int { return n } fn g(cb fn (string) int) {} fn main() { g(f) }',
@@ -1217,6 +1220,34 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '30\n-1\n1\n12\n0\nv\n-1\ntrue\n3\n-1\n-1\n-1\nrun\ninput\n0\n256\n0\n3'
+	}
+}
+
+fn test_metal_hosted_getenv() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_env_${os.getpid()}')
+		lib := os.join_path(dir, 'os')
+		os.mkdir_all(lib)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'environment.c.v'))!
+		decl := src.split_into_lines().filter(it.starts_with('fn C.getenv('))
+		assert decl.len == 1
+		os.write_file(os.join_path(lib, 'environment.c.v'), 'module os\n' + decl[0] + '\n' +
+			source_block(src, 'pub fn getenv(')! +
+			source_block(src, '@[manualfree]\npub fn getenv_opt(')!)!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import os
+fn main() {
+	println(os.getenv('VGPU_TEST_NAME'))
+	println(os.getenv('VGPU_TEST_MISSING').len)
+	println(os.getenv_opt('VGPU_TEST_MISSING') or { 'absent' })
+	println(os.getenv_opt('VGPU_TEST_EMPTY') or { 'absent' }.len)
+}")!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		result := os.exec(['/usr/bin/env', '-i', 'VGPU_TEST_NAME=v GPU', 'VGPU_TEST_EMPTY=', program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == 'v GPU\n0\nabsent\n0'
 	}
 }
 

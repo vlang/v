@@ -631,7 +631,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         uint k = t[c.i].kind;
         if (operand) {
             if (depth == 64) return 11;
-            // Only a complete C string literal can supply an &char argument.
+            // C literals are legal only in an explicit &char argument position.
             if (depth && (ops[depth-1].kind == Invoke || ops[depth-1].kind == InvokePointer)) {
                 Operator call = ops[depth-1];
                 Function target = c.b.functions[call.target];
@@ -656,8 +656,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     operand = false;
                     continue;
                 }
-                if (param_type(c.b, c.b.functions[call.target], call.commas) == CStr) {
-                    if (!word(c.b, c.i, "c") || t[c.i+1].kind != StringLit ||
+                if (word(c.b, c.i, "c") && t[c.i+1].kind == StringLit) {
+                    if (param_type(c.b, target, call.commas) != CStr ||
                         (t[c.i+2].kind != ',' && t[c.i+2].kind != ')')) return 10;
                     uint err = string_literal(c, t[c.i+1], false);
                     if (err) return err;
@@ -739,6 +739,18 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i += 2;
                 continue;
             }
+            if (k == '&' && word(c.b, c.i+1, "char") && t[c.i+2].kind == '(') {
+                if (!c.unsafe_depth) return 21;
+                ops[depth++] = Operator{CastValue, CStr, 0};
+                c.i += 3;
+                continue;
+            }
+            if (word(c.b, c.i, "cstring_to_vstring") && t[c.i+1].kind == '(') {
+                if (!c.unsafe_depth) return 21;
+                ops[depth++] = Operator{CastValue, Str, 0};
+                c.i += 2;
+                continue;
+            }
             bool reference = k == '&';
             if (reference) {
                 uint next = c.i;
@@ -775,6 +787,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (word(c.b, c.i, "none")) {
                 emit(c, 0xd2800000);
                 c.type = NoneValue;
+            } else if (c.unsafe_depth && word(c.b, c.i, "nil")) {
+                emit(c, 0xd2800000);
+                c.type = Nil;
             } else if (nil_literal(c.b, c.i)) {
                 emit(c, 0xd2800000);
                 c.type = Nil;
@@ -1051,6 +1066,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i += 3;
             continue;
         }
+        if (k == '.' && c.type == Str && word(c.b, c.i+1, "str")) {
+            if (!c.unsafe_depth) return 21;
+            c.type = U8Pointer;
+            c.i += 2;
+            continue;
+        }
         if (k == '.' && word(c.b, c.i+1, "len")) {
             pop_value(c, 0);
             if (c.type == Str) library_call(c, CallStrlen);
@@ -1277,6 +1298,19 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
         } else if (k == ')' && depth && ops[depth-1].kind == CastValue) {
             uint dest = ops[--depth].target;
+            if (dest == CStr || dest == Str) {
+                if (dest == Str) {
+                    if (c.type != CStr) return 18;
+                    // Copy borrowed libc storage before another call can change it.
+                    emit(c, 0x52800000);
+                    emit(c, Push);
+                    slice_sequence(c, true, false);
+                    emit(c, Push);
+                } else if (c.type != U8Pointer) return 18;
+                c.type = dest;
+                c.i++;
+                continue;
+            }
             if (named_bytes(dest) || dest == OptionalError) {
                 if (dest == OptionalError ? !assignable(c.b, dest, c.type) :
                     c.type != ArrayUnit + U8 && c.type != dest) return 18;
