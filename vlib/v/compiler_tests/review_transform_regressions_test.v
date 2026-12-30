@@ -2235,9 +2235,23 @@ fn main() {
 	]
 }
 
-fn test_runtime_type_and_value_semantics() {
-	v_bin := build_v_review_transform()
-	cases := [
+const runtime_type_fixtures = &TransformRuntimeFixtures{}
+
+fn runtime_type_fixture_bin() string {
+	mut fixtures := runtime_type_fixtures
+	if fixtures.bin == '' {
+		// Keep the fixture declarations in main so their type names stay unqualified.
+		mut cases := runtime_type_and_value_cases()
+		cases << recursive_interface_auto_str
+		mut files := map[string]string{}
+		fixtures.bin = compile_good_main_fixture_project(build_v_review_transform(),
+			'runtime_type_and_value_semantics', cases, mut files)
+	}
+	return fixtures.bin
+}
+
+fn runtime_type_and_value_cases() []TransformFixture {
+	return [
 		TransformFixture{'auto_str_distinct_struct_depth', 'struct D {
 	value int
 }
@@ -2407,19 +2421,11 @@ fn main() {
 }
 ', 'ok'},
 	]
-	// Keep the fixture declarations in main so their type names stay unqualified.
-	mut files := map[string]string{}
-	mut calls := []string{cap: cases.len}
-	for case in cases {
-		files['${case.name}.v'] = case.source.replace_once('fn main()', 'fn ${case.name}()')
-		calls << "\t\t'${case.name}' { ${case.name}() }"
-	}
-	files['main.v'] = "fn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
-	good_bin := compile_good_project(v_bin, 'runtime_type_and_value_semantics', '', files, '')
-	for case in cases {
-		out := run_good_binary(good_bin, case.name, case.name)
-		assert out == case.expected, '${case.name}: expected `${case.expected}`, got `${out}`'
-	}
+}
+
+fn test_runtime_type_and_value_semantics() {
+	good_bin := runtime_type_fixture_bin()
+	run_module_cases(good_bin, runtime_type_and_value_cases())
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	deref_body := c_fn_body(c_source, 'void explicit_array_deref_equality(void) {')
 	assert deref_body.len > 0, 'missing explicit array dereference fixture'
@@ -2440,9 +2446,9 @@ fn main() {
 		|| set_guard.contains('== V_NULL)'), set_body
 }
 
-fn test_recursive_interface_auto_str_uses_helper() {
-	v_bin := build_v_review_transform()
-	out := run_good(v_bin, 'recursive_interface_auto_str', "interface Entry {
+const recursive_interface_auto_str = TransformFixture{
+	name:   'recursive_interface_auto_str'
+	source: "interface Entry {
 	name() string
 }
 
@@ -2470,7 +2476,12 @@ fn main() {
 	})
 	println(value)
 }
-")
+"
+}
+
+fn test_recursive_interface_auto_str_uses_helper() {
+	name := recursive_interface_auto_str.name
+	out := run_good_binary(runtime_type_fixture_bin(), name, name)
 	assert out.contains('child: Entry(Leaf{'), out
 	assert out.contains('value: 42'), out
 }
