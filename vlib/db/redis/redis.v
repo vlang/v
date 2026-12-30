@@ -3,9 +3,11 @@
 module redis
 
 import io
+import math
 import math.big
 import net
 import net.ssl
+import strconv
 import time
 
 // RESP3 wrapper types
@@ -792,10 +794,20 @@ fn (mut db DB) read_resp3_boolean_payload() !bool {
 	return ProtocolError{ message: '`read_resp3_boolean_payload()`: invalid boolean: ${s}' }
 }
 
+fn parse_redis_float(s string) !f64 {
+	match s.to_lower() {
+		'inf', '+inf' { return math.inf(1) }
+		'-inf' { return math.inf(-1) }
+		'nan', '+nan', '-nan' { return math.nan() }
+		else {}
+	}
+	return strconv.atof64(s) or { return error('invalid float value: `${s}`') }
+}
+
 // read_resp3_double_payload handles RESP3 double (,<double>)
 fn (mut db DB) read_resp3_double_payload() !f64 {
 	s := db.read_header()!
-	return s.f64()
+	return parse_redis_float(s)!
 }
 
 // read_resp3_bignum_payload handles RESP3 big number ((<number>) -> big.Integer)
