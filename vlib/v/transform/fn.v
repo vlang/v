@@ -573,11 +573,11 @@ fn (t &Transformer) resolve_receiver_method_for_type_uncached(receiver_type_id u
 			if matched.len > 0 { return matched }
 		}
 		// A bare (unqualified) receiver type reached through a selective import
-		// (`import cli { Command }`, then `cmd.add_flag()`): the method is registered
-		// under the declaring module's qualified name (`cli.Command.add_flag`). The
+		// (`import flag { Command }`, then `cmd.add_flag()`): the method is registered
+		// under the declaring module's qualified name (`flag.Command.add_flag`). The
 		// selective-import table can be unavailable this late, so scan for the unique
 		// module-qualified struct that both shares the short name AND declares the
-		// method (disambiguating e.g. `cli.Command` from `os.Command`). Only do this
+		// method (disambiguating e.g. `flag.Command` from `os.Command`). Only do this
 		// when the bare name is NOT a locally-declared type: a real local `Command`
 		// that lacks the method is a genuine missing-method error, not an import.
 		if !clean_shape.has(.dotted) && !clean_shape.has(.bracketed) && !isnil(t.tc)
@@ -16773,7 +16773,7 @@ fn (t &Transformer) receiver_method_matches_base_type(method_name string, base_i
 	}
 	// An unqualified base type is the short form of the qualified receiver when their
 	// short names match (a selective import renders the receiver as bare `Command`,
-	// but its method is registered under `cli.Command`). A genuine bare/main receiver
+	// but its method is registered under `flag.Command`). A genuine bare/main receiver
 	// hits the exact-match branch above, so it never reaches here.
 	if !shape.has(.dotted) && is_dotted_type(receiver_type_id)
 		&& unqualified_type(receiver_type_id) == base_type {

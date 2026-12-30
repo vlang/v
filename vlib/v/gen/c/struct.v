@@ -5060,10 +5060,10 @@ fn (g &FlatGen) struct_init_value_c_type(typ &types.Type) string {
 	clean := unalias_type(types.unwrap_all_pointers(typ))
 	if clean is types.Struct && !flat.source_type_query(clean.source_type_id()).has(.c_prefix) {
 		// A bare (unqualified) struct name that is not itself a registered struct is
-		// the short form of a type reached through a selective import (`import cli
+		// the short form of a type reached through a selective import (`import flag
 		// { Command }`, then `Command{...}`). Resolve it to the declaring module's
 		// qualified name so the C declaration type matches the struct initializer
-		// (`cli__Command`), not a bare `Command`.
+		// (`flag__Command`), not a bare `Command`.
 		if !flat.source_type_shape(clean.source_type_id()).has(.dotted) && clean.source_type_id() !in g.tc.structs {
 			if info := g.find_struct_decl(clean.source_type_id()) {
 				if !flat.source_type_query(info.full_name).has(.c_prefix) && info.full_name != clean.source_type_id() {
