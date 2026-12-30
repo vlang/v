@@ -90,3 +90,12 @@ fn test_hyphen_range_with_a_wildcard_upper_patch() ! {
 	assert !inside.satisfies('1.2.3 - 2.3.0')
 	assert !inside.satisfies('1.2.3 - 2.3.0-beta')
 }
+
+fn test_hyphen_range_with_maximum_upper_minor() ! {
+	last := semver.from('2.${max_int}.${max_int}')!
+	next := semver.from('3.0.0')!
+	for upper in ['2.${max_int}.x', '2.${max_int}'] {
+		assert last.satisfies('1.2.3 - ${upper}')
+		assert !next.satisfies('1.2.3 - ${upper}')
+	}
+}
