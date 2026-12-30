@@ -42,11 +42,13 @@ pub fn (ctx &Context) get_token(code string) string {
 
 // try_get_token exchanges an authorization `code` for a token by posting to
 // `token_url` with the client credentials and redirect URI from the context.
+// It does not follow redirects.
 // It returns the response body (usually JSON containing the access token), or
 // an error for transport failures and non-2xx responses. Errors omit the body
 // because it may contain credentials.
 pub fn (ctx &Context) try_get_token(code string) !string {
-	resp := if ctx.token_post_type == .json {
+	is_json := ctx.token_post_type == .json
+	data := if is_json {
 		request := JsonTokenRequest{
 			client_id:     ctx.client_id
 			client_secret: ctx.client_secret
@@ -54,17 +56,25 @@ pub fn (ctx &Context) try_get_token(code string) !string {
 			grant_type:    'authorization_code'
 			redirect_uri:  ctx.redirect_uri
 		}
-		http.post_json(ctx.token_url, json.encode(request))!
+		json.encode(request)
 	} else {
-		http.post_form(ctx.token_url, {
+		http.url_encode_form_data({
 			'client_id':     ctx.client_id
 			'client_secret': ctx.client_secret
 			'code':          code
 			'grant_type':    'authorization_code'
 			//'scope':         bot
 			'redirect_uri':  ctx.redirect_uri
-		})!
+		})
 	}
+	content_type := if is_json { 'application/json' } else { 'application/x-www-form-urlencoded' }
+	resp := http.fetch(
+		method:         .post
+		url:            ctx.token_url
+		data:           data
+		header:         http.new_header(key: .content_type, value: content_type)
+		allow_redirect: false
+	)!
 	if resp.status_code < 200 || resp.status_code >= 300 {
 		return error('OAuth token endpoint returned HTTP ${resp.status_code}')
 	}
