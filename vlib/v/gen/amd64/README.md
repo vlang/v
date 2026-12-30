@@ -39,6 +39,9 @@ Debug, profiling, and object builds retain the ordinary runtime.
 When appending a string with `+= match`, the final matching arm contributes its value
 even without an explicit `else`. An unmatched input appends an empty string.
 
+A callback without a return value can infer `T` as `void` for a parameter of type `fn () T`.
+The inferred call uses the same specialization as an explicit `[void]` call.
+
 Concrete generic sum types retain their variant tags and payload layouts, including recursive
 pointer variants such as `Tree[T] = Empty | &Node[T]`. The binary search tree regression exercises
 insertion, deletion, recursive methods, and floating-point values in normal, production, and
