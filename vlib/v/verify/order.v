@@ -88,6 +88,15 @@ fn (g &Generator) numbers_overload(op flat.Op) bool {
 		&& it.all_before_last('.') in g.aliases)
 }
 
+// An unrelated overload can make can_change flag integer arithmetic.
+// A numeric operand can still contain a call, as in load().len + 1.
+fn (g &Generator) is_stable_operand(id flat.NodeId, state State) bool {
+	if !g.can_change(id) { return true }
+	node := g.a.node(id)
+	return node.kind in [.infix, .paren] && g.is_known_number(id, state)
+		&& g.a.children_of(node).all(g.is_stable_operand(it, state))
+}
+
 // is_steady_place reports whether evaluating the place `s.rows[i + 1]` runs no code. The
 // types of the locals tell that its operators are the builtin ones.
 fn (g &Generator) is_steady_place(id flat.NodeId, state State) bool {

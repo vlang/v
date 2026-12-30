@@ -71,7 +71,8 @@ and declare `part := a[lo..hi]` directly. Outside `unsafe`, if either binding is
 mutable, V copies the elements. The verifier also tracks the built-in `.clone()`
 on a slice. A built-in `a.pop()` preserves the saved slice. A slice of the copy
 can share its buffer. The verifier keeps the nested slice's elements across
-simple indexed writes and appends to the original array.
+simple indexed writes and appends to the original array. The index and the
+value can use built-in integer arithmetic without side effects.
 
 ```v compile
 module main
@@ -81,8 +82,10 @@ fn main() {
 	part := a[1..]
 	tail := part[1..]
 	a[1] = 9
-	a[2] = 8
-	a << 5
+	i := 1
+	a[i + 1] = tail[0] + 5
+	a << tail[0] + 2
+	assert a[2] == 8 && a.last() == 5
 	assert part[0] == 2
 	assert tail[0] == 3
 

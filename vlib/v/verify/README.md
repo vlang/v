@@ -258,7 +258,8 @@ Outside `unsafe`, a direct slice declaration makes an independent copy when
 either binding is mutable. The verifier tracks built-in `a[lo..hi].clone()`
 and `part.clone()`. Nested slices retain intervening stores. With side-effect-free
 operands, indexed writes and appends to a separate local scalar array preserve
-saved elements when the verifier can identify both buffers.
+saved elements when the verifier can identify both buffers. This includes
+built-in integer arithmetic in the index or value, as in `a[i + 1] = part[0] + 6`.
 Two immutable arrays can share storage, as can slices taken in `unsafe` or
 wrapped in parentheses. A possible write to shared storage makes its elements
 unknown. A built-in `a.pop()` preserves a saved slice.

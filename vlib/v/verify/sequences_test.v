@@ -6012,7 +6012,20 @@ fn explicit() {
 
 fn test_saved_dynamic_array_slices_survive_writes_to_other_buffers() ! {
 	config := sequence_solver() or { return }
-	source := 'fn nested(flag bool) {
+	// The unrelated overload must not make builtin integer addition look like a call.
+	source := 'struct Point { x int }
+fn (a Point) + (b Point) Point { return Point{ x: a.x ^ b.x } }
+fn arithmetic(i int) {
+	if i != 0 { return }
+	mut a := [1, 2, 3]
+	b := a[..]
+	c := b[1..]
+	a[i + 1] = c[0] + 6
+	assert c[0] == 2 && a[1] == 8
+	a << (c[0] + 3)
+	assert c[0] == 2 && a[3] == 5
+}
+fn nested(flag bool) {
 	mut a := [1, 2, 3, 4]
 	b := a[1..]
 	c := b[1..]
@@ -6047,7 +6060,7 @@ fn stored() {
 	for bits in [32, 64] {
 		program := generate_partial('buffers.v', source, bits)!
 		assert program.skipped.len == 0, program.skipped.str()
-		assert program.obligations.count(it.description.starts_with('assertion')) == 4
+		assert program.obligations.count(it.description.starts_with('assertion')) == 6
 		for goal in program.obligations {
 			result := check(goal, config)!
 			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
@@ -6104,6 +6117,18 @@ fn wrapped() {
 	part := (a[1..])
 	a[1] = 9
 	assert part[0] == 2
+}
+fn touch(mut a []int) []int {
+	if a.len > 1 { a[1] = 9 }
+	return [0]
+}
+fn hidden_call() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	old := part[0]
+	mut dst := [0]
+	dst[0] = touch(mut a).len + 0
+	assert part[0] == old
 }
 fn hidden_source() {
 	mut a := [1, 2, 3]
@@ -6182,11 +6207,11 @@ fn shared_argument(flag bool) {
 			}
 		}
 		failures.sort()
-		assert failures == ['hidden_source assertion', 'independent assertion', 'nested assertion',
-			'past element index is in bounds', 'rebound assertion', 'shared_argument assertion',
-			'shared_block assertion', 'shared_branch assertion', 'shared_copy assertion',
-			'shared_value assertion', 'shortened element index is in bounds', 'wrapped assertion',
-			'wrong assertion'], failures.str()
+		assert failures == ['hidden_call assertion', 'hidden_source assertion', 'independent assertion',
+			'nested assertion', 'past element index is in bounds', 'rebound assertion',
+			'shared_argument assertion', 'shared_block assertion', 'shared_branch assertion',
+			'shared_copy assertion', 'shared_value assertion', 'shortened element index is in bounds',
+			'wrapped assertion', 'wrong assertion'], failures.str()
 	}
 }
 

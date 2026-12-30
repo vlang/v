@@ -343,7 +343,7 @@ fn (g &Generator) written_array_buffer(node &flat.Node, state State) string {
 	if g.aliases_memory || g.unsafe_depth > 0 || g.array_buffers.len == 0 { return '' }
 	if node.kind == .expr_stmt && node.children_count == 1 {
 		expr := g.a.child_node(node, 0)
-		if !is_append(expr) || g.can_change(g.a.child(expr, 1)) { return '' }
+		if !is_append(expr) || !g.is_stable_operand(g.a.child(expr, 1), state) { return '' }
 	} else if !g.is_scalar_write(node, state) {
 		return ''
 	}
@@ -2477,8 +2477,9 @@ fn (mut g Generator) escape_operand_roots(node &flat.Node, state State) {
 fn (g &Generator) is_scalar_write(node &flat.Node, state State) bool {
 	if node.kind != .index_assign || node.children_count != 2 { return false }
 	target := g.a.child_node(node, 0)
-	if target.kind != .index || target.children_count != 2 || g.can_change(g.a.child(node, 1))
-		|| g.can_change(g.a.child(target, 1)) {
+	if target.kind != .index || target.children_count != 2
+		|| !g.is_stable_operand(g.a.child(node, 1), state)
+		|| !g.is_stable_operand(g.a.child(target, 1), state) {
 		return false
 	}
 	owner := g.a.child_node(target, 0)

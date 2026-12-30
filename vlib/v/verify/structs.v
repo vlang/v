@@ -1150,7 +1150,7 @@ fn (g &Generator) stable_field_initializer(id flat.NodeId, state State) bool {
 	if part.kind in [.array_literal, .array_init] {
 		return g.stable_field_array(part, state)
 	}
-	if part.kind != .struct_init { return g.stable_field_operand(operand, state) }
+	if part.kind != .struct_init { return g.is_stable_operand(operand, state) }
 	return g.stable_field_struct(part, state)
 }
 
@@ -1200,7 +1200,7 @@ fn (g &Generator) stable_field_array(part &flat.Node, state State) bool {
 	for child in g.a.children_of(part) {
 		field := g.a.node(child)
 		if field.value in ['len', 'cap'] && field.children_count == 1 {
-			if !g.stable_field_operand(g.a.child(field, 0), state) { return false }
+			if !g.is_stable_operand(g.a.child(field, 0), state) { return false }
 		} else if field.value == 'init' && field.children_count == 1 {
 			if !g.stable_field_element(g.a.child(field, 0), state) { return false }
 		} else if g.can_change(child) {
@@ -1209,15 +1209,6 @@ fn (g &Generator) stable_field_array(part &flat.Node, state State) bool {
 	}
 	file, _ := g.node_source(part)
 	return !g.type_runs_code(g.modules[file], part.value_text(), 0)
-}
-
-// An unrelated overload can make can_change flag integer arithmetic.
-// A numeric operand can still contain a call, as in load().len + 1.
-fn (g &Generator) stable_field_operand(id flat.NodeId, state State) bool {
-	if !g.can_change(id) { return true }
-	node := g.a.node(id)
-	return node.kind in [.infix, .paren] && g.is_known_number(id, state)
-		&& g.a.children_of(node).all(g.stable_field_operand(it, state))
 }
 
 // Evaluate a field spread once, keeping the normal escape and bounds checks.

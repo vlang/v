@@ -921,7 +921,9 @@ Two immutable bindings can share storage. For example, `tail := part[1..]` can
 share `part`'s buffer. In the example above, both use the copy, so writing to
 `a[2]` leaves `tail[0] == 3`. The verifier keeps these values across an indexed
 write or append to a separate local scalar array when it can identify both buffers
-and the operands have no side effects.
+and the operands have no side effects. The index and the stored or appended value
+can use built-in integer arithmetic. For example, with `i := 1`, both
+`a[i + 1] = tail[0] + 5` and `a << tail[0] + 2` leave `tail[0] == 3`.
 
 An enclosing `unsafe` block or parentheses around the slice expression can also
 leave the buffer shared. After a possible write to shared storage, the verifier
