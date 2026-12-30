@@ -577,10 +577,15 @@ fn (g &Generator) builtin_array_pop(array Value, method string) bool {
 	return target == ''
 }
 
-fn (g &Generator) local_pop_type(owner &flat.Node, array Value, state State) ?Scalar {
-	// Sharing a buffer elsewhere does not expose a fresh local's header.
-	// Two mutable parameters, however, can name the very same array.
-	if g.aliases_memory && (owner.value in g.entry_bindings || g.escaped_terms[array.term]) {
+fn (g &Generator) local_pop_type(owner &flat.Node, array Value, from_left bool, state State) ?Scalar {
+	// Two mutable parameters can name the same header. Local slices have
+	// independent headers, and pop_left only advances the receiver's start.
+	if g.aliases_memory && owner.value in g.entry_bindings { return none }
+	if from_left {
+		if (g.escaped[owner.value] || g.escaped_terms[array.term]) && array.term !in g.array_buffers {
+			return none
+		}
+	} else if g.aliases_memory && g.escaped_terms[array.term] {
 		return none
 	}
 	binding := state.bindings[owner.value] or { return none }
@@ -611,14 +616,7 @@ fn (g &Generator) is_local_array_pop(node &flat.Node, state State) bool {
 	array := (state.bindings[owner.value] or { return false }).value
 	return array.typ == .array && g.builtin_array_pop(array, 'pop')
 		&& (array.element_type != .opaque || element_type_name(array.type_name) == 'string')
-		&& g.local_pop_type(owner, array, state) != none
-}
-
-// An immutable slice can keep the buffer alive without sharing the
-// owner's header. A mutable alias can also write through the slice.
-fn (g &Generator) can_pop_left(name string, array Value) bool {
-	if g.escaped_terms[array.term] { return false }
-	return !g.escaped[name] || (!g.aliases_memory && array.term in g.array_buffers)
+		&& g.local_pop_type(owner, array, false, state) != none
 }
 
 // Read the removed element before shortening the array. The old last
@@ -640,6 +638,7 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 		// pop_left advances the data pointer by one element. Relate each
 		// later read of the tail to its old position in the same buffer.
 		tail := g.fresh_array(array.element_type)
+		if g.escaped_terms[array.term] { g.escaped_terms[tail] = true }
 		g.inherit_array_buffer(tail, array.term)
 		g.record_slice(tail, array.term, '(_ bv1 ${g.word_bits})', length)
 		// Both length and capacity decrease by one.
@@ -1316,6 +1315,20 @@ struct SharedArrayStore {
 	term string
 }
 
+// A mutable view can be taken after the first pop_left. Its source
+// then starts partway through the same allocation as the current tail.
+fn (g &Generator) shared_store_view(term string) ?ArrayCopy {
+	view := g.array_tail(term)?
+	if parent := g.array_tail(view.source) {
+		return ArrayCopy{
+			...view
+			source: parent.source
+			start:  '(bvadd ${parent.start} ${view.start})'
+		}
+	}
+	return view
+}
+
 // A direct store through a live slice also writes the owner's cell at
 // the captured offset. Preserve only the owner and views still tied to
 // that exact source. A clone can have the same origin but a different buffer.
@@ -1324,43 +1337,48 @@ fn (mut g Generator) save_shared_store(name string, array Value, index string, v
 	if !g.escaped_terms[array.term] || array.fixed_length >= 0 { return }
 	mut owner := name
 	mut source := array.term
-	if view := g.array_copies[array.term] {
-		if view.base == array.term && g.array_buffers[view.source] == buffer {
-			source = view.source
-			owner = ''
-			for key, binding in state.bindings {
-				if binding.value.term != source || binding.value.typ != .array
-					|| binding.value.element_type != array.element_type || g.escaped_header(key) {
-					continue
-				}
-				// Do not choose between several names for the same source.
-				if owner != '' { return }
-				owner = key
+	mut updated := state.bindings[name].value.term
+	if view := g.shared_store_view(array.term) {
+		source = view.source
+		owner = ''
+		for key, binding in state.bindings {
+			if binding.value.term != source || binding.value.typ != .array { continue }
+			// Do not choose between several names for the same source.
+			if owner != '' || binding.value.element_type != array.element_type || g.escaped_header(key) {
+				return
 			}
-			if owner == '' { return }
+			owner = key
+		}
+		position := '(bvadd ${view.start} ${index})'
+		if owner != '' {
 			root := state.bindings[owner].value
-			g.store_element(owner, root, '(bvadd ${view.start} ${index})', value, root.length, mut state)
+			g.store_element(owner, root, position, value, root.length, mut state)
+			updated = state.bindings[owner].value.term
+		} else {
+			// After pop_left every live name may be a slice. Update the
+			// original buffer once and keep each slice's own bounds.
+			updated = g.array_term(array.element_type, '(store ${source} ${position} ${value})')
+			g.escaped_terms[updated] = true
+			g.inherit_array_buffer(updated, source)
+			if origin := g.array_copies[source] { g.array_copies[updated] = origin }
 		}
 	}
-	updated := state.bindings[owner].value.term
 	for key, binding in state.bindings {
 		if key == owner || binding.value.typ != .array || binding.value.element_type != array.element_type
 			|| g.escaped_header(key) {
 			continue
 		}
 		term := if key == name { array.term } else { binding.value.term }
-		view := g.array_copies[term] or { continue }
-		if view.base != term || view.source != source || !g.escaped_terms[term]
-			|| g.array_buffers[term] != buffer {
-			continue
-		}
+		if !g.escaped_terms[term] || g.array_buffers[term] != buffer { continue }
+		view := g.shared_store_view(term) or { continue }
+		if view.source != source { continue }
 		fresh := g.fresh_array(array.element_type)
 		g.escaped_terms[fresh] = true
 		g.inherit_array_buffer(fresh, updated)
 		g.record_slice(fresh, updated, view.start, binding.value.length)
 		shared << SharedArrayStore{key, fresh}
 	}
-	if shared.len > 0 { shared << SharedArrayStore{owner, updated} }
+	if owner != '' && shared.len > 0 { shared << SharedArrayStore{owner, updated} }
 }
 
 fn is_append(node &flat.Node) bool {

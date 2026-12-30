@@ -322,6 +322,27 @@ fn main() {
 }
 ```
 
+For a writable view of the same local buffer, `pop_left()` shortens only
+the receiver. Use each array's own bounds when writing a shared element.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7, 11]
+	// Keep a writable view of the original buffer.
+	mut part := unsafe { a[..] }
+	first := a.pop_left()
+	part[1] = 9
+	assert first == 3 && a.len == 2 && part.len == 3
+	assert a[0] == 9
+	x := part.pop_left()
+	a[1] = 12
+	assert x == 3 && part.len == 2 && a.len == 2
+	assert part[0] == 9 && part[1] == 12
+}
+```
+
 For a qualified alias declared directly as a numeric array, pass the list of
 literals directly to the cast. The verifier uses the declared element width,
 including the rounding of a stored `f32`.

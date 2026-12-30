@@ -408,8 +408,11 @@ The built-in `a.pop_left()` also requires a nonempty array. For a mutable local
 array of tracked scalars, it returns the first element and leaves the tail.
 A read of `a[i]` then uses the old element at `i + 1`. If `saved := (a[..])`
 shares the buffer before the call, a later write to `a[i]` updates `saved[i + 1]`.
-The verifier tracks these writes through known offsets until the buffer
-changes. A mutable alias can make the call's effects unknown.
+With a writable view such as `mut part := unsafe { a[..] }`, the verifier
+also follows direct indexed writes from the view to the shortened array.
+Calling `pop_left()` on either local advances only its own start and shortens
+only its own length. This requires a known buffer, known offsets and
+independent array headers.
 
 For `type Values = []int`, `Values([])`, `Values([1, 2])` and `Values{len: 2, init: 1}`
 create fresh arrays. A bare `[]` gets the element type even through a qualified

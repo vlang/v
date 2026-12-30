@@ -1020,8 +1020,15 @@ For example, save `part := (a[..])` before removing `3` above. Then `a[0] = 9`
 changes `part[1]` to `9` and leaves `part[0] == 3`. The verifier follows these
 writes while it can identify the shared buffer and the offsets. Removing the
 first element reduces length and capacity together, so the same number of
-appended elements will still fit. If a mutable alias can also write through
-the slice, the verifier keeps the effects of `pop_left()` abstract.
+appended elements will still fit.
+
+For a writable view such as `mut part := unsafe { a[..] }`, the verifier
+tracks direct indexed writes in both directions while the buffer and offsets
+are known. Starting with `mut a := [3, 7, 11]`, save this view and call
+`a.pop_left()`. Now `part[1] = 9` sets `a[0]` to `9`. Calling `part.pop_left()`
+removes `3` from the view alone. Both arrays now start at `9` and have length
+two. If the array header itself may be shared, the verifier keeps the
+call's effects abstract.
 
 For `type Values = []int`, the verifier tracks a fresh array created with
 `Values{}`, `Values([])`, `Values{len: 2, init: 7}` or `Values([1, 2])`. In the last case,

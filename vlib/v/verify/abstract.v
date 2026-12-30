@@ -1670,10 +1670,11 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		state.path = g.path_and(state.path, nonempty)
 	}
 	// Unknown element copies or shared headers still need the abstract call.
-	if pop && (method == 'pop' || g.can_pop_left(receiver.value, value)) {
-		if result_type := g.local_pop_type(receiver, value, state) {
+	if pop {
+		from_left := method == 'pop_left'
+		if result_type := g.local_pop_type(receiver, value, from_left, state) {
 			g.check_local_effect(node)!
-			return g.pop_element(node, receiver.value, value, result_type, method == 'pop_left', mut state)
+			return g.pop_element(node, receiver.value, value, result_type, from_left, mut state)
 		}
 	}
 	if endpoint {

@@ -401,6 +401,69 @@ fn copied() {
 	}
 }
 
+fn test_pop_left_with_mutable_views_preserves_each_start_and_length() ! {
+	config := appends_config() or { return }
+	source := 'fn shifted() {
+	mut a := [3, 7, 11, 13]
+	// Keep a writable view of the original buffer.
+	mut part := unsafe { a[..] }
+	x := a.pop_left()
+	part[0] = 6
+	part[1] = 8
+	assert x == 3 && a[0] == 8 && part[0] == 6
+	assert a.len == 3 && part.len == 4
+	a[1] += 1
+	assert part[2] == 12 && a[1] == 12
+	y := part.pop_left()
+	a[0] = 9
+	assert y == 6 && part.len == 3 && part[0] == 9
+}
+fn nested() {
+	mut a := [1, 2, 3, 4, 5]
+	sibling := (a[2..])
+	// Both nested views share the original buffer.
+	unsafe {
+		mut b := a[1..]
+		mut c := b[1..]
+		b.pop_left()
+		c[0] = 8
+		assert a[2] == 8 && b[0] == 8 && sibling[0] == 8
+		a.pop_left()
+		b[1] = 9
+		assert a[2] == 9 && c[1] == 9 && sibling[1] == 9
+	}
+}
+fn between() {
+	mut a := [3, 7, 11, 13]
+	a.pop_left()
+	// Capture the current start before the next shift.
+	mut part := unsafe { a[..] }
+	a.pop_left()
+	part[1] = 9
+	assert a[0] == 9 && part[0] == 7
+	a[1] = 10
+	assert part[2] == 10
+}
+fn symbolic(i int) {
+	if i < 0 || i >= 3 { return }
+	mut a := [1, 2, 3, 4]
+	// The write uses a checked index into the unshifted view.
+	mut b := unsafe { a[..] }
+	a.pop_left()
+	b[i + 1] = 8
+	assert a[i] == 8
+}'
+	for bits in [32, 64] {
+		program := generate_partial('mutable_views.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 9
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
 fn test_pop_left_checks_shifted_stores_and_mutable_aliases() ! {
 	config := appends_config() or { return }
 	source := 'fn stale() {
@@ -419,10 +482,20 @@ fn bounds() {
 }
 fn shared() {
 	mut a := [1, 2, 3]
+	// The write reaches the new first element.
 	mut part := unsafe { a[..] }
 	a.pop_left()
 	part[1] = 4
 	assert a[0] == 2
+}
+fn shortened() {
+	mut a := [1, 2, 3]
+	// Only the view loses an element.
+	mut part := unsafe { a[1..] }
+	part.pop_left()
+	a[2] = 6
+	assert part[0] == 6 && a.len == 3
+	_ = part[1]
 }'
 	for bits in [32, 64] {
 		program := generate_partial('live.v', source, bits)!
@@ -437,7 +510,7 @@ fn shared() {
 		}
 		failures.sort()
 		assert failures == ['bounds element index is in bounds: a[0]',
-			'shared assertion: assert a[0] == 2', 'shared element index is in bounds: a[0]',
+			'shared assertion: assert a[0] == 2', 'shortened element index is in bounds: part[1]',
 			'stale assertion: assert part[0] == 2'], failures.str()
 	}
 }
