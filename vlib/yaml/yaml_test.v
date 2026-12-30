@@ -400,6 +400,19 @@ fn test_comments_after_quotes_in_multiline_flow_collections() ! {
 	}
 }
 
+fn test_flow_scalars_with_letters_ending_in_a_space_byte() ! {
+	// The last byte of `à` and `Р` is 0xA0, the last byte of `Å` and `х` is 0x85.
+	for src, expected in {
+		"[à 'n b, c]":                  '["à \'n b","c"]'
+		'[voilà\'x, Å"y, Р\'z, х"]':    '["voilà\'x","Å\\"y","Р\'z","х\\""]'
+		"[\n  à, # it's\n  х'\n  , Р]": '["à","х\'","Р"]'
+		'{à: \'x[\', \'Å{\': "Р #х["}': '{"à":"x[","Å{":"Р #х["}'
+	} {
+		doc := parse_text('a: ${src}\n')!
+		assert doc.value('a').to_json() == expected, src
+	}
+}
+
 fn test_parse_block_scalar_literal_and_folded() ! {
 	doc := parse_text('
 literal: |

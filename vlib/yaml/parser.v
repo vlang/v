@@ -636,6 +636,7 @@ fn (b &FlowBalance) unbalanced() bool {
 }
 
 // scan updates flow balance and returns the text before an unquoted comment.
+// White space is a space or a tab: `is_space` also accepts the last byte of `à`.
 fn (mut b FlowBalance) scan(s string) string {
 	for i := 0; i < s.len; i++ {
 		ch := s[i]
@@ -659,7 +660,7 @@ fn (mut b FlowBalance) scan(s string) string {
 			}
 			continue
 		}
-		if ch == `#` && (i == 0 || s[i - 1].is_space()) {
+		if ch == `#` && (i == 0 || s[i - 1] in [` `, `\t`]) {
 			return s[..i].trim_right(' \t')
 		}
 		match ch {
@@ -691,7 +692,10 @@ fn (mut b FlowBalance) scan(s string) string {
 			}
 			`:` {
 				// `"a":1` needs no space after the colon, `a:1` is one plain scalar.
-				b.position = if b.position == .after_node || i + 1 == s.len || s[i + 1].is_space() {
+				b.position = if b.position == .after_node || i + 1 == s.len || s[i + 1] in [
+					` `,
+					`\t`,
+				] {
 					.node_start
 				} else {
 					.in_plain
@@ -700,11 +704,10 @@ fn (mut b FlowBalance) scan(s string) string {
 			else {
 				if b.position == .node_start && ch in [`!`, `&`] {
 					// A tag or an anchor comes before its node, see `parse_reference`.
-					for i + 1 < s.len && !s[i + 1].is_space()
-						&& s[i + 1] !in [`,`, `[`, `]`, `{`, `}`] {
+					for i + 1 < s.len && s[i + 1] !in [` `, `\t`, `,`, `[`, `]`, `{`, `}`] {
 						i++
 					}
-				} else if !ch.is_space() {
+				} else if ch !in [` `, `\t`] {
 					b.position = .in_plain
 				}
 			}
