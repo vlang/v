@@ -144,7 +144,8 @@ Guard `a.pop()` the same way, even if you discard the result. Save the old lengt
 before the call to check that the array shrinks by one.
 For a dynamic array alias with the built-in `pop()`, construct a fresh array
 from a literal or with `len` and `init`. A bare `[]` takes its element type from
-the alias, including through a chain such as `More` below.
+the alias, including through a chain such as `More` below. You can also slice
+the saved copy again and check its elements after a pop.
 
 ```v compile
 module main
@@ -153,12 +154,13 @@ type Values = []int
 type More = Values
 
 fn main() {
-	mut a := Values([1, 2])
-	part := a[1..]
+	mut a := More([1, 2])
+	part := a[..]
+	tail := part[1..]
 	last := a.pop()
 	assert last == 2
 	assert a.len == 1 && a[0] == 1
-	assert part.len == 1 && part[0] == last
+	assert tail.len == 1 && tail[0] == last
 
 	mut b := Values{ len: 2, init: 7 }
 	item := b.pop()

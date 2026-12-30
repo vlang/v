@@ -16683,13 +16683,14 @@ fn (mut g FlatGen) optional_none_type(id flat.NodeId) types.Type {
 	return types.Type(types.OptionType{})
 }
 
-// array_index_info supports array index info handling for c.
+// Array values can have several layers of aliases. Pointer indexing
+// unwraps just one pointee alias, as in the checker's index_receiver_type.
 fn array_index_info(t types.Type) (bool, bool, types.Array) {
 	if t is types.Array {
 		return true, false, t
 	}
 	if t is types.Alias {
-		base := *t.base_type
+		base := unalias_type(t.base_type)
 		if base is types.Array {
 			return true, false, base
 		}

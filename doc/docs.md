@@ -2190,6 +2190,22 @@ println(nums[..4]) // [0, 10, 20, 30]
 println(nums[1..]) // [10, 20, 30, 40]
 ```
 
+Slicing a dynamic array keeps its declared alias, even through a chain of aliases.
+You can slice the result again using either ordinary or negative indexes.
+
+```v
+type Numbers = []int
+type Scores = Numbers
+
+fn main() {
+	scores := Scores([2, 4, 6, 8])
+	tail := scores[1..]
+	assert typeof(tail).name == 'Scores'
+	assert tail[..2][0] == 4
+	assert tail#[-1..][0] == 8
+}
+```
+
 In V slices are arrays themselves (they are not distinct types). As a result
 all array operations may be performed on them. E.g. they can be pushed onto an
 array of the same type:

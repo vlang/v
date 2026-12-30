@@ -783,14 +783,18 @@ fn (mut g FlatGen) gen_slice_expr(node flat.Node, base_id flat.NodeId, base_type
 	has_start := start_node.kind != .empty
 	has_end := node.children_count > 2
 	base_str := g.expr_to_string(base_id)
+	// A range keeps the outer alias, even through a pointer. Select the
+	// slice helper using the underlying type without changing index semantics.
 	base_unptr := types.unwrap_pointer(base_type)
-	base_is_string := base_unptr is types.String
-	base_value_str := if base_type is types.Pointer && base_is_string {
+	slice_type := unalias_type(base_unptr)
+	base_is_string := slice_type is types.String
+	is_array := slice_type is types.Array
+	is_ptr := base_type is types.Pointer
+	base_value_str := if is_ptr && base_is_string {
 		'*(${base_str})'
 	} else {
 		base_str
 	}
-	is_array, is_ptr, _ := array_index_info(base_type)
 	is_fixed_array, fixed_is_ptr, fixed := fixed_array_index_info(base_type)
 	start_str := if has_start { g.expr_to_string(g.a.child(&node, 1)) } else { '0' }
 	end_str := if has_end {
