@@ -4168,8 +4168,8 @@ fn (tc &TypeChecker) ownership_or_of_error(value flat.NodeId) ?&flat.Node {
 	return none
 }
 
-// ownership_or_error_only_leaves reports whether an `or` block only returns `err`, or reads its
-// message or code. `is_value` is false for the base of a method call.
+// ownership_or_error_only_leaves reports whether an `or` block only returns `err`, reads it, or
+// stores copies of it. `is_value` is false where `err` is only read.
 fn (tc &TypeChecker) ownership_or_error_only_leaves(id flat.NodeId, is_value bool) bool {
 	if !tc.valid_node_id(id) { return true }
 	node := tc.a.node(id)
@@ -4180,11 +4180,48 @@ fn (tc &TypeChecker) ownership_or_error_only_leaves(id flat.NodeId, is_value boo
 	}
 	for i in 0 .. node.children_count {
 		child := tc.a.child(node, i)
-		reads := i == 0 && (node.kind == .is_expr
-			|| (node.kind == .selector && node.value in ['msg', 'code']))
+		reads := match node.kind {
+			.is_expr { i == 0 }
+			.selector { i == 0 && node.value in ['msg', 'code'] }
+			// A string of `err` alone can be its message.
+			.string_interp { node.children_count > 1 }
+			.call { i > 0 && tc.ownership_call_reads_error(id, node, i) }
+			.selector_assign { i == 1 && node.op == .assign && tc.ownership_error_is_copied(child) }
+			.field_init { tc.ownership_error_is_copied(child) }
+			.infix { i == 1 && node.op == .left_shift && tc.ownership_error_is_copied(child) }
+			else { false }
+		}
 		if !tc.ownership_or_error_only_leaves(child, !reads) { return false }
 	}
 	return true
+}
+
+// ownership_error_is_copied reports whether a field or an array gets a copy of the error `id`.
+fn (tc &TypeChecker) ownership_error_is_copied(id flat.NodeId) bool {
+	node := tc.a.node(id)
+	return node.kind == .ident && node.value == 'err' && tc.ownership_expr_is_borrowed_projection(id)
+		&& tc.ownership_default_clone_missing_method(tc.resolve_type(id)) == none
+}
+
+// ownership_call_reads_error reports whether the call `id` only reads its child `i`, the `err` of
+// an `or` block: a print function, or a function that neither keeps nor returns the parameter.
+fn (tc &TypeChecker) ownership_call_reads_error(id flat.NodeId, node &flat.Node, i int) bool {
+	arg := tc.a.child_node(node, i)
+	if arg.kind != .ident || arg.value != 'err' { return false }
+	name := tc.resolved_call_name(id) or { return false }
+	if name in ['print', 'println', 'eprint', 'eprintln'] {
+		return tc.ownership_fn_declared_in_builtin(name)
+	}
+	params := tc.fn_param_types[name] or { return false }
+	// The first parameter of a method is its receiver.
+	index := match params.len {
+		int(node.children_count) { i }
+		int(node.children_count) - 1 { i - 1 }
+		else { return false }
+	}
+	param := params[index]
+	return param is Interface
+		&& tc.ownership_parameter_borrows_temporary(name, index, param, flat.empty_node)
 }
 
 fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []int) bool {
