@@ -410,6 +410,9 @@ the width of numeric literals in `main.Bytes([1, 255])` or an imported
 `pkg.Bytes([1, 255])`. A chain, parentheses around the list or an alias with
 `callconv` can leave the storage width uncertain. An empty `Bytes{}` initializer
 on an alias with `callconv` can also lack an element size.
+Even with uncertain storage width, a built-in `pop()` on a fresh local numeric
+array alias shortens the array by one. The verifier gives the result a fresh
+value of the declared element type and checks later reads against the new length.
 The verifier retains the alias to resolve user methods,
 including inherited overrides of `pop()`. A cast of an existing array can share its buffer.
 On an array alias parameter or a local created with a fresh alias constructor,

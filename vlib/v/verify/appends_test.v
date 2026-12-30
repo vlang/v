@@ -395,6 +395,79 @@ fn empty() {
 	}
 }
 
+fn test_alias_pop_shortens_the_array_with_unknown_storage_width() ! {
+	config := appends_config() or { return }
+	source := 'module main
+type Bytes = []u8
+type More = Bytes
+type Samples = []f32
+fn main() {
+	mut a := main.More([1, 255])
+	part := a[..]
+	x := a.pop()
+	assert int(x) >= 0 && int(x) <= 255
+	assert a.len == 1
+	_ = a[0]
+	a.pop()
+	assert a.len == 0
+	assert part.len == 2
+
+	mut b := Samples(([1.5, 2.5]))
+	b.pop()
+	assert b.len == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('shorten.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 5
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 3
+		assert program.obligations.count(it.description.starts_with('element index is in bounds:')) == 1
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, goal.description
+		}
+	}
+}
+
+fn test_alias_pop_checks_the_shortened_length_and_keeps_unknown_values() ! {
+	config := appends_config() or { return }
+	source := 'module main
+type Samples = []f32
+type More = Samples
+fn read() {
+	mut a := More([1.5, 2.5])
+	a.pop()
+	_ = a[1]
+}
+fn empty() {
+	mut a := More([1.5])
+	a.pop()
+	a.pop()
+}
+fn value() {
+	mut a := More([1.5, 2.5])
+	x := a.pop()
+	assert a.len == 1
+	assert x == 2.5
+}'
+	for bits in [32, 64] {
+		program := generate_partial('shorten.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.len == 7
+		mut failures := []string{}
+		for goal in program.obligations {
+			status := check(goal, config)!.status
+			if status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			} else {
+				assert status == .proved, goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['empty array is not empty: a.pop()', 'read element index is in bounds: a[1]',
+			'value assertion: assert x == 2.5'], failures.str()
+	}
+}
+
 fn test_empty_array_alias_casts_keep_the_element_type() ! {
 	config := appends_config() or { return }
 	source := 'module main

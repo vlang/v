@@ -1020,6 +1020,10 @@ The C backend can retain the original width of the literal through a second
 alias, with extra parentheses around the list, or with a `callconv` attribute.
 For types in `main`, V can also find this attribute on a same-named type in an
 imported module. The verifier leaves element values unknown when the widths differ.
+For a fresh local numeric array alias, each successful built-in `pop()` still
+reduces the length by one. For example, given `type More = Bytes` and
+`mut a := More([1, 255])`, the verifier proves `a.len == 1` after `x := a.pop()`.
+It knows that `x` is a `u8` and leaves its exact value unknown.
 
 For an array alias parameter or a local initialized with a fresh alias constructor,
 the verifier can use a method's single unconditional return. The method must take

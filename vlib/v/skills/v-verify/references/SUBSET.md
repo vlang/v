@@ -318,6 +318,27 @@ fn main() {
 }
 ```
 
+With a second alias, the literal can keep its original storage width.
+For a fresh local numeric array, the verifier still tracks the shorter length
+after a built-in `pop()`. You can use the result's declared range even when
+its exact value is unknown.
+
+```v compile
+module main
+
+type Bytes = []u8
+type More = Bytes
+
+fn main() {
+	mut a := More([1, 255])
+	x := a.pop()
+	assert int(x) >= 0 && int(x) <= 255
+	assert a.len == 1
+	a.pop()
+	assert a.len == 0
+}
+```
+
 In an assertion, a direct `a.pop()` on the right runs after V captures `a.len`.
 When the pop supplies an element of a dynamic literal, V builds the literal
 first. The verifier then compares the shortened length with the selected element.

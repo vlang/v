@@ -577,15 +577,26 @@ fn (g &Generator) builtin_array_pop(array Value) bool {
 	return target == ''
 }
 
-fn (g &Generator) models_pop_receiver(owner &flat.Node, array Value, state State) bool {
+fn (g &Generator) local_pop_type(owner &flat.Node, array Value, state State) ?Scalar {
 	// Sharing a buffer elsewhere does not expose a fresh local's header.
 	// Two mutable parameters, however, can name the very same array.
 	if g.aliases_memory && (owner.value in g.entry_bindings || g.escaped_terms[array.term]) {
-		return false
+		return none
 	}
-	return owner.kind == .ident && owner.children_count == 0 && !g.smart_cast_roots[owner.value]
-		&& state.bindings[owner.value].is_mut && !g.escaped_headers[owner.value]
-		&& (array.element_type != .opaque || element_type_name(array.type_name) == 'string')
+	binding := state.bindings[owner.value] or { return none }
+	if owner.kind != .ident || owner.children_count != 0 || g.smart_cast_roots[owner.value]
+		|| !binding.is_mut || g.escaped_headers[owner.value] {
+		return none
+	}
+	if array.element_type != .opaque { return array.element_type }
+	element := element_type_name(array.type_name)
+	if element == 'string' { return .text }
+	// A fresh numeric alias can retain the literal's storage width. The
+	// built-in pop still returns the declared type and shortens the header.
+	if binding.array_alias_decl != .named { return none }
+	typ := g.scalar(owner, element) or { return none }
+	if typ.is_integer() || typ.is_float() { return typ }
+	return none
 }
 
 fn (g &Generator) is_local_array_pop(node &flat.Node, state State) bool {
@@ -598,12 +609,14 @@ fn (g &Generator) is_local_array_pop(node &flat.Node, state State) bool {
 	}
 	owner := g.a.node(g.unparenthesized(g.a.child(callee, 0)))
 	array := (state.bindings[owner.value] or { return false }).value
-	return array.typ == .array && g.builtin_array_pop(array) && g.models_pop_receiver(owner, array, state)
+	return array.typ == .array && g.builtin_array_pop(array)
+		&& (array.element_type != .opaque || element_type_name(array.type_name) == 'string')
+		&& g.local_pop_type(owner, array, state) != none
 }
 
 // The old last index is the new length. The remaining elements keep
 // their values and a slice of the original array keeps its own length.
-fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, mut state State) Value {
+fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, result_type Scalar, mut state State) Value {
 	// A pop may reuse the term with a shorter length or allocate a smaller buffer.
 	g.array_spare.delete(array.term)
 	count := constant_length(array.length)
@@ -612,7 +625,11 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, mut 
 	} else {
 		g.define('(bvsub ${array.length} (_ bv1 ${g.word_bits}))', .integer).term
 	}
-	last := g.read_element(node, array, length)
+	last := if array.element_type == .opaque && result_type != .text {
+		g.fresh_scalar(g.source_text(node), result_type)
+	} else {
+		g.read_element(node, array, length)
+	}
 	// Built-in pop detaches a managed buffer with outstanding slices.
 	// Keep the old term for the slices and for paths that skipped the pop.
 	term := if g.shares_locals && g.escaped[name] && !g.aliases_memory
