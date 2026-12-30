@@ -113,7 +113,7 @@ fn encode[T](mut out []u8, val T) bool {
 			}
 		}
 		if !matched {
-			_ = write_i64(mut out, i64(int(val)))
+			_ = write_enum_number(mut out, val)
 		}
 	} $else $if T.unaliased_typ is $sumtype {
 		$for variant in T.variants {
@@ -728,6 +728,21 @@ fn write_i64(mut out []u8, n i64) bool {
 		return write_u64(mut out, u64(-(n + 1)) + 1)
 	}
 	return write_u64(mut out, u64(n))
+}
+
+// write_enum_number writes the backing value of an enum, as x.json2 does.
+fn write_enum_number[T](mut out []u8, val T) bool {
+	// The comparison happens in the enum's C type, which is unsigned for an unsigned
+	// backing type.
+	if unsafe { T(-1) } < unsafe { T(0) } {
+		return write_i64(mut out, i64(val))
+	}
+	mut bits := u64(val)
+	if sizeof(T) < 8 {
+		// A narrow enum is passed as an `int`, which sign-extends large values.
+		bits &= (u64(1) << (sizeof(T) * 8)) - 1
+	}
+	return write_u64(mut out, bits)
 }
 
 #include <stdlib.h>
