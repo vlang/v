@@ -6,8 +6,9 @@ Install a package from VPM with:
 v install ui
 ```
 
-With the default VPM servers, `v install cli` installs the official
-[`cli` module](https://github.com/vlang/cli) for use with `import cli`.
+The [`cli` module](https://github.com/vlang/cli) moved out of the standard library.
+If the compiler cannot resolve `import cli`, it suggests running `v install cli`.
+Existing programs can keep their imports.
 
 Trailing slashes on repository URLs do not change the inferred module name.
 In an HTTP or HTTPS repository URL, the `@` after a username belongs to the URL.
