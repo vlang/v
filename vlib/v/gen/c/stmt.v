@@ -10724,7 +10724,11 @@ fn (mut g FlatGen) gen_multi_return_or_rhs(or_node flat.Node, rhs_multi types.Mu
 	g.gen_expr_with_expected_type(expr_id, expr_type)
 	g.writeln(';')
 	g.writeln('${ct} ${tmp} = (${ct}){};')
-	g.writeln('if (${opt_tmp}.ok) {')
+	if or_node.value in ['!', '?'] {
+		g.writeln('if (_likely_(${opt_tmp}.ok)) {')
+	} else {
+		g.writeln('if (${opt_tmp}.ok) {')
+	}
 	g.indent++
 	g.writeln('${tmp} = ${opt_tmp}.value;')
 	g.indent--
@@ -12098,7 +12102,11 @@ fn (mut g FlatGen) gen_assign_or_expr(node flat.Node, lhs_idx int, or_node flat.
 	g.write('${opt_ct} ${tmp} = ')
 	g.gen_expr(expr_id)
 	g.writeln(';')
-	g.writeln('if (${tmp}.ok) {')
+	if or_node.value in ['!', '?'] {
+		g.writeln('if (_likely_(${tmp}.ok)) {')
+	} else {
+		g.writeln('if (${tmp}.ok) {')
+	}
 	g.indent++
 	g.gen_expr(g.a.child(&node, lhs_idx))
 	g.writeln(' = ${tmp}.value;')
@@ -12160,7 +12168,11 @@ fn (mut g FlatGen) gen_decl_or_expr(lhs flat.Node, or_node flat.Node) {
 	g.gen_expr_with_expected_type(expr_id, expr_type)
 	g.writeln(';')
 	g.writeln('${val_ct} ${lhs_name};')
-	g.writeln('if (${tmp}.ok) {')
+	if or_node.value in ['!', '?'] {
+		g.writeln('if (_likely_(${tmp}.ok)) {')
+	} else {
+		g.writeln('if (${tmp}.ok) {')
+	}
 	g.indent++
 	g.writeln('${lhs_name} = ${tmp}.value;')
 	g.indent--
@@ -12367,7 +12379,11 @@ fn (mut g FlatGen) gen_or_expr(node flat.Node) {
 	if !no_value {
 		g.write('${val_ct} ${val}; ')
 	}
-	g.write('if (!${tmp}.ok) { ')
+	if node.value in ['!', '?'] {
+		g.write('if (_unlikely_(!${tmp}.ok)) { ')
+	} else {
+		g.write('if (!${tmp}.ok) { ')
+	}
 	g.push_scope()
 	g.gen_or_error_binding(expr_type, tmp)
 	if node.value in ['!', '?'] {
@@ -12419,7 +12435,11 @@ fn (mut g FlatGen) gen_channel_send_or(channel_id flat.NodeId, channel_type type
 	}
 	g.push_scope()
 	err_name := g.declare_or_err()
-	g.write('; if (sync__Channel__try_push_priv(${channel_tmp}, &${value_tmp}, false) == 2) { IError ${err_name} = sync__Channel__closed_error(${channel_tmp}); (void)${err_name}; ')
+	if or_node.value in ['!', '?'] {
+		g.write('; if (_unlikely_(sync__Channel__try_push_priv(${channel_tmp}, &${value_tmp}, false) == 2)) { IError ${err_name} = sync__Channel__closed_error(${channel_tmp}); (void)${err_name}; ')
+	} else {
+		g.write('; if (sync__Channel__try_push_priv(${channel_tmp}, &${value_tmp}, false) == 2) { IError ${err_name} = sync__Channel__closed_error(${channel_tmp}); (void)${err_name}; ')
+	}
 	if or_node.value in ['!', '?'] {
 		if g.cur_fn_ret_is_optional {
 			fn_opt_ct := g.optional_type_name(g.cur_fn_ret)
@@ -12717,7 +12737,11 @@ fn (mut g FlatGen) gen_or_expr_stmt(node flat.Node) {
 	g.writeln('${opt_ct} ${tmp} = ')
 	g.gen_expr_with_expected_type(expr_id, expr_type)
 	g.writeln(';')
-	g.writeln('if (!${tmp}.ok) {')
+	if node.value in ['!', '?'] {
+		g.writeln('if (_unlikely_(!${tmp}.ok)) {')
+	} else {
+		g.writeln('if (!${tmp}.ok) {')
+	}
 	g.push_scope()
 	g.indent++
 	g.gen_or_error_binding(expr_type, tmp)

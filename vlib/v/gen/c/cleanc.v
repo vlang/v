@@ -19793,6 +19793,12 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 			if node.value == '__v_transferred_sum_value' && g.gen_sum_local_acquisition_expr(node) {
 				return
 			}
+			if node.value in ['_likely_', '_unlikely_'] && node.children_count == 1 {
+				g.write('${node.value}(')
+				g.gen_expr(g.a.child(node, 0))
+				g.write(')')
+				return
+			}
 			g.write('(')
 			g.gen_expr(g.a.child(node, 0))
 			if node.value == ownership_propagation_sync_expr_value {
@@ -22108,6 +22114,21 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#define V_NOINLINE __attribute__((noinline))')
 	g.writeln('#else')
 	g.writeln('#define V_NOINLINE')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// Branch prediction hints for `_likely_()` / `_unlikely_()` and cold error/bounds paths.
+	g.writeln('#if !defined(_likely_)')
+	g.writeln('#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)')
+	g.writeln('#define _likely_(x) __builtin_expect(!!(x), 1)')
+	g.writeln('#else')
+	g.writeln('#define _likely_(x) (x)')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	g.writeln('#if !defined(_unlikely_)')
+	g.writeln('#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)')
+	g.writeln('#define _unlikely_(x) __builtin_expect(!!(x), 0)')
+	g.writeln('#else')
+	g.writeln('#define _unlikely_(x) (x)')
 	g.writeln('#endif')
 	g.writeln('#endif')
 	// The profiler keeps its existing TinyCC fallback; capable compilers use TLS.
@@ -26491,8 +26512,8 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('static inline bool __v_array_contains_string(Array a, string val) { return __v_array_index_string(a, val) >= 0; }')
 	g.writeln('static inline int __v_array_last_index_raw(Array a, const void* val) { for (int i = a.len - 1; i >= 0; i--) if (memcmp((u8*)a.data + (size_t)i * (size_t)a.element_size, val, (size_t)a.element_size) == 0) return i; return -1; }')
 	g.writeln('static inline bool __v_array_eq_raw(Array a, Array b, int elem_size) { return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, (size_t)a.len * elem_size) == 0); }')
-	g.writeln('static inline bool __v_array_eq_string(Array a, Array b) { if (a.len != b.len) return false; string* ad = (string*)a.data; string* bd = (string*)b.data; for (int i = 0; i < a.len; i++) if (ad[i].len != bd[i].len || (ad[i].len > 0 && memcmp(ad[i].str, bd[i].str, ad[i].len) != 0)) return false; return true; }')
-	g.writeln('static inline bool __v_array_eq_array(Array a, Array b, int depth) { if (a.len != b.len || a.element_size != b.element_size) return false; if (depth <= 1 || a.element_size != sizeof(Array)) { if (a.element_size == sizeof(string)) return __v_array_eq_string(a, b); return __v_array_eq_raw(a, b, a.element_size); } Array* ad = (Array*)a.data; Array* bd = (Array*)b.data; for (int i = 0; i < a.len; i++) { if (!__v_array_eq_array(ad[i], bd[i], depth - 1)) return false; } return true; }')
+	g.writeln('static inline bool __v_array_eq_string(Array a, Array b) { if (_unlikely_(a.len != b.len)) return false; string* ad = (string*)a.data; string* bd = (string*)b.data; for (int i = 0; i < a.len; i++) if (ad[i].len != bd[i].len || (ad[i].len > 0 && memcmp(ad[i].str, bd[i].str, ad[i].len) != 0)) return false; return true; }')
+	g.writeln('static inline bool __v_array_eq_array(Array a, Array b, int depth) { if (_unlikely_(a.len != b.len || a.element_size != b.element_size)) return false; if (depth <= 1 || a.element_size != sizeof(Array)) { if (a.element_size == sizeof(string)) return __v_array_eq_string(a, b); return __v_array_eq_raw(a, b, a.element_size); } Array* ad = (Array*)a.data; Array* bd = (Array*)b.data; for (int i = 0; i < a.len; i++) { if (!__v_array_eq_array(ad[i], bd[i], depth - 1)) return false; } return true; }')
 	g.writeln('void* map__get(map* m, void* key, void* zero);')
 	g.writeln('bool map__exists(map* m, void* key);')
 	g.map_equality_fallback_decls()
