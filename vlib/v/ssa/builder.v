@@ -500,7 +500,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 	}
 	// A freestanding program links no libc, so there is no pthread TLS to lower
 	// thread-local variables onto; its single-threaded runtime uses globals.
-	if b.target_lowers_atomics() && !opts.freestanding { b.lower_native_thread_locals() }
+	if b.m.target.arch == 'arm64' && !opts.freestanding { b.lower_native_thread_locals() }
 	if b.m.target.ptr_size == 4 { b.canonicalize_internal_function_refs() }
 	if b.m.target.ptr_size == 8 { b.materialize_native_string_literals() }
 	return b.m
@@ -6854,7 +6854,7 @@ fn (mut b Builder) generate_void_return_body(func_id int) {
 // the atomic operations. The other SSA targets keep plain loads and stores, which
 // are only right for a program that runs on one thread.
 fn (b &Builder) target_lowers_atomics() bool {
-	return b.m.target.arch == 'arm64'
+	return b.m.target.arch == 'arm64' || (b.m.target.arch == 'amd64' && b.m.target.os == 'linux')
 }
 
 fn (mut b Builder) generate_atomic_load_body(func_id int, typ TypeID) {
@@ -7245,11 +7245,11 @@ fn (mut b Builder) register_pthread_compat_stubs() {
 		if zero_id := b.register_runtime_c_function('v_pthread_zero', b.u64_type, []TypeID{}) {
 			b.generate_const_body_with_params(zero_id, b.u64_type, '0', []TypeID{})
 		}
-	} else if b.target_lowers_atomics() {
+	} else if b.m.target.arch == 'arm64' {
 		return
 	}
-	// Without atomic and channel instructions the worker pool must run tasks
-	// synchronously. Keep the fallback private when the real helper is linked.
+	// Keep the worker pool serial on targets without native thread-local storage.
+	// Keep the fallback private when the real helper is linked.
 	params := [ptr_i8, b.i64_type, ptr_i8, ptr_i8]
 	name := 'v_pthread_create_with_stack'
 	create_id := if b.use_native_c_sources {
@@ -7257,7 +7257,7 @@ fn (mut b Builder) register_pthread_compat_stubs() {
 	} else {
 		b.register_runtime_c_function(name, b.i32_type, params) or { return }
 	}
-	if b.target_lowers_atomics() {
+	if b.m.target.arch == 'arm64' {
 		b.generate_pthread_create_body(create_id)
 	} else {
 		b.generate_const_body_with_params(create_id, b.i32_type, '11', params)

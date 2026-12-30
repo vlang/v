@@ -15,8 +15,8 @@ On Linux AMD64, you can test two generations without replacing your current comp
 ./v-stage2 -b native run examples/hello_world.v
 ```
 
-AMD64 self-builds use serial transform and reachability analysis because the native backend
-does not yet support the channels used by the parallel helpers. Recursive compiler passes can
+Linux AMD64 uses the `sync` runtime for buffered channels and emits native atomic operations.
+AMD64 self-builds still use serial transform and reachability analysis. Recursive passes can
 exceed an 8 MiB stack. On Linux, `v self` with the AMD64 backend raises the child compiler's
 soft stack limit to 64 MiB when needed, up to the hard limit. It preserves a larger stack.
 Native failures are reported directly without retrying through the C bootstrap.

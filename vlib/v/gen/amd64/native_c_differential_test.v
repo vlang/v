@@ -207,6 +207,49 @@ fn main() {
 ')
 }
 
+fn test_native_buffered_channels_and_atomics_match_c() {
+	differential_case('channels', r'module main
+
+import sync.stdatomic
+
+fn send(ch chan int) {
+	for i in 0 .. 100 {
+		ch <- i
+	}
+	ch.close()
+}
+
+fn main() {
+	ch := chan int{cap: 2}
+	ch <- 10
+	ch <- 20
+	ch.close()
+	println(<-ch)
+	println(<-ch)
+	println(ch.closed)
+	messages := chan string{cap: 1}
+	messages <- "hello"
+	println(messages.len)
+	println(<-messages)
+	messages.close()
+	values := chan int{cap: 4}
+	t := spawn send(values)
+	mut sum := 0
+	for _ in 0 .. 100 {
+		sum += <-values
+	}
+	t.wait()
+	println(sum)
+	mut n := u32(3)
+	println(stdatomic.fetch_add_u32(&n, 7))
+	println(stdatomic.fetch_sub_u32(&n, 2))
+	println(stdatomic.compare_and_swap_u32(&n, 8, 1))
+	println(stdatomic.swap_u32(&n, 2))
+	println(stdatomic.load_u32(&n))
+}
+')
+}
+
 fn test_native_exit_code_matches_c() {
 	differential_case('exit_code', r'module main
 fn main() {
