@@ -119,6 +119,8 @@ completion, 9 output modes (`table`, `box`, `markdown`, `csv`,
 The prompt preserves blank lines and spaces inside multiline SQL string literals.
 Run `.help` inside the REPL for the full command list.
 
+`.dump` preserves AUTOINCREMENT counters even when the highest numbered rows were deleted.
+
 # Performance Tips
 
 When performing a large amount of database calls (i.e. INSERTS), significant
