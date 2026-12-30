@@ -29172,7 +29172,8 @@ fn (t &Transformer) typeof_expr_is_int_literal(id NodeId) bool {
 
 fn typeof_display_resolved_type_text(typ types.Type) string {
 	if typ is types.ArrayFixed {
-		len_text := if typ.len_expr.len > 0 { typ.len_expr } else { typ.len.str() }
+		// A leading dot only marks a full path (module_length_text_in_file).
+		len_text := if typ.len_expr.len > 0 { typ.len_expr.trim_left('.') } else { typ.len.str() }
 		return '[${len_text}]' + typeof_display_type_text(typ.elem_type.name())
 	}
 	return typeof_display_type_text(typ.name())

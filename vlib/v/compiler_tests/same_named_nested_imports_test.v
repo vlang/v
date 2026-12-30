@@ -340,3 +340,108 @@ pub fn next() int {
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('zone.v:10:2: error: duplicate of an import symbol `zone`'), result.output
 }
+
+// `main` and `dims` import different modules as `units`. One of them can have `units` as its full
+// path: the length of an array still names the module that its own file imports, also where the
+// other file uses the type.
+fn test_an_array_length_names_the_import_of_its_own_file() ! {
+	directory := os.join_path(os.vtmp_dir(), 'array_length_imports_${tempname.unique_token()}')
+	defer { os.rmdir_all(directory) or {} }
+	user := "
+pub struct Holder {
+pub:
+	data [units.width]u8
+	grid [units.width][units.width + 1]u8
+}
+
+pub fn ones() [units.width]int {
+	return [units.width]int{init: 1}
+}
+
+pub fn lengths() string {
+	one := [units.width]int{}
+	sum := [units.width + 1]int{}
+	product := [units.width * more.factor]int{}
+	grid := [units.width][units.width * 2]int{}
+	list := [][units.width]int{len: 1}
+	level := [int(units.Level.high)]int{}
+	mut steps := 0
+	for _ in ones() {
+		steps++
+	}
+	return '\${one.len} \${sum.len} \${product.len} \${grid.len} \${grid[0].len} \${list[0].len} \${level.len} \${steps} \${sizeof(Holder)}'
+}
+"
+	main_body := '
+fn main() {
+	println(dims.lengths())
+	println(lengths())
+	theirs := dims.Holder{}
+	println("\${theirs.data.len} \${theirs.grid.len} \${theirs.grid[0].len} \${dims.ones().len} \${ones().len}")
+	println(dims.ones())
+	println(units.own_width() + int(sizeof(units.Own)))
+}
+'
+	mut sources := {
+		'v.mod':       "Module { name: 'probe' }"
+		'more/more.v': 'module more\n\npub const factor = 2\n'
+	}
+	for path, width in {
+		'lib/units':   5
+		'other/units': 6
+		'units':       7
+		'wide':        8
+	} {
+		name := path.all_after_last('/')
+		sources['${path}/${name}.v'] = 'module ${name}
+
+pub enum Level {
+	low
+	high = ${width - 3}
+}
+
+pub const width = ${width}
+
+pub struct Own {
+pub:
+	data [${name}.width]u8
+}
+
+pub fn own_width() int {
+	return [${name}.width]int{}.len
+}
+'
+	}
+	lengths := fn (width int) string {
+		return '${width} ${width + 1} ${width * 2} ${width} ${width * 2} ${width} ${width - 3} ${width} ${width + width * (width + 1)}'
+	}
+	// The modules that `dims` and `main` import as `units`, and their widths.
+	for case in [
+		['lib.units', '5', 'other.units', '6'],
+		['lib.units', '5', 'units', '7'],
+		['units', '7', 'lib.units', '5'],
+		['lib.units', '5', 'wide as units', '8'],
+	] {
+		theirs, ours := case[1].int(), case[3].int()
+		sources['dims/dims.v'] = 'module dims\n\nimport ${case[0]}\nimport more\n' + user
+		for imports in ['import dims\nimport ${case[2]}', 'import ${case[2]}\nimport dims'] {
+			sources['main.v'] = 'module main\n\n${imports}\nimport more\n' + user + main_body
+			for path, source in sources {
+				file := os.join_path(directory, path.replace('/', os.path_separator))
+				os.mkdir_all(os.dir(file))!
+				os.write_file(file, source)!
+			}
+			result := os.exec([@VEXE, '-nocache', '-gc', 'none', 'run',
+				os.join_path(directory, 'main.v')])
+			assert result.exit_code == 0, '${case} ${imports}: ${result.output}'
+			ones := []int{len: theirs, init: 1}
+			assert result.output.trim_space().split_into_lines() == [
+				lengths(theirs),
+				lengths(ours),
+				'${theirs} ${theirs} ${theirs + 1} ${theirs} ${ours}',
+				'${ones}',
+				'${ours * 2}',
+			], '${case} ${imports}: ${result.output}'
+		}
+	}
+}

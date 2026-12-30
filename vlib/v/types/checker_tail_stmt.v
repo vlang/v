@@ -12289,6 +12289,16 @@ fn (tc &TypeChecker) const_uint_value_in_module(name string, module_name string,
 
 // const_int_value_in_module supports const int value handling for a specific module.
 pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name string, seen []string) ?int {
+	if name.len > 1 && name[0] == `.` && name[1..] in tc.const_exprs {
+		// A path that no import changes (module_length_text_in_file).
+		key := name[1..]
+		if key in seen {
+			return none
+		}
+		mut next_seen := seen.clone()
+		next_seen << key
+		return tc.const_int_expr(tc.const_exprs[key], tc.const_modules[key] or { module_name }, next_seen)
+	}
 	if key := tc.main_const_key(name) {
 		return tc.const_int_value_in_module(key, 'main', seen)
 	}
@@ -19190,10 +19200,7 @@ pub fn (tc &TypeChecker) module_length_text_in_file(length_id u32, file string) 
 	if !flat.source_type_shape(length_id).has(.dotted) {
 		return length_id
 	}
-	info := tc.file_imports_by_file[file] or { return length_id }
-	if isnil(info) {
-		return length_id
-	}
+	info := tc.file_imports_by_file[file] or { unsafe { &FileImportInfo(nil) } }
 	text := flat.source_type_name(length_id)
 	mut resolved := ''
 	mut done := 0
@@ -19212,15 +19219,48 @@ pub fn (tc &TypeChecker) module_length_text_in_file(length_id u32, file string) 
 			// The path of a module. An enum value is `alias.Enum.value`.
 			continue
 		}
-		module_name := info.imports[alias] or {
-			tc.resolve_own_module_alias(info, alias) or { continue }
+		mut module_name := ''
+		if !isnil(info) {
+			module_name = info.imports[alias] or {
+				tc.resolve_own_module_alias(info, alias) or { '' }
+			}
 		}
-		if alias == info.own_module_alias || module_name.ends_with('.' + alias) {
+		if module_name == '' {
+			// A module without a longer path can name its own members too.
+			if tc.file_modules[file] != alias {
+				continue
+			}
+			module_name = alias
+		}
+		if tc.import_alias_has_other_module(alias, module_name) {
+			// Some files read `alias.name` as a member of the other module, also when `alias`
+			// is the full path of this one: a leading dot marks a path that no import changes.
+			resolved += text[done..start] + if module_name.contains('.') {
+				module_name
+			} else {
+				'.' + module_name
+			}
+			done = start + alias.len
+		} else if module_name.ends_with('.' + alias) || (!isnil(info) && alias == info.own_module_alias) {
 			resolved += text[done..start] + module_name
 			done = start + alias.len
 		}
 	}
 	return if done == 0 { length_id } else { flat.source_type_id(resolved + text[done..]) }
+}
+
+// import_alias_has_other_module reports whether a file imports another module than `module_name`
+// under the name `alias`.
+fn (tc &TypeChecker) import_alias_has_other_module(alias string, module_name string) bool {
+	if tc.const_import_files_count == tc.file_imports_by_file.len {
+		return tc.const_import_modules[alias].any(it != module_name)
+	}
+	for _, info in tc.file_imports_by_file {
+		if !isnil(info) && info.imports[alias] or { module_name } != module_name {
+			return true
+		}
+	}
+	return false
 }
 
 // const_length_value evaluates the fixed array length `length_id`, written in `file` of the module
