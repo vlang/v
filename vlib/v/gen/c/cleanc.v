@@ -29463,6 +29463,24 @@ fn (g &FlatGen) const_refs_other_const(val_id flat.NodeId) bool {
 	return false
 }
 
+// Only direct function designators are valid here. A callback returned by a
+// call or loaded from another variable still needs runtime initialization.
+fn (g &FlatGen) is_static_callback_table(node flat.Node) bool {
+	if node.kind == .postfix && node.op == .not && node.children_count == 1 {
+		return g.is_static_callback_table(g.a.child_node(&node, 0))
+	}
+	if node.kind != .array_literal || node.children_count == 0 {
+		return false
+	}
+	for i in 0 .. node.children_count {
+		elem := g.a.child_node(&node, i)
+		if elem.kind != .ident || g.fn_value_type_for_ident(elem.value) == none {
+			return false
+		}
+	}
+	return true
+}
+
 fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 	old_module := g.tc.cur_module
 	old_file := g.tc.cur_file
@@ -29507,8 +29525,9 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 	} else {
 		g.tc.c_type(v_type)
 	}
+	is_callback_ptr := ct.starts_with('fn_ptr:') && fn_ptr_decl_pointer_depth(v_type) > 0
 	if ct.starts_with('fn_ptr:') {
-		ct = g.resolve_fn_ptr_type(ct)
+		ct = g.value_c_type(v_type)
 	}
 	qname := g.const_ident_c_name(name)
 	linkage_attr := g.object_file_variable_linkage()
@@ -29576,6 +29595,9 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 		g.expr_to_string_with_expected_type(val_id, types.Type(types.Array{
 			elem_type: elem_type
 		}))
+	} else if is_callback_ptr {
+		// Preserve the address of a callback slot instead of loading its value.
+		g.expr_to_string_with_expected_type(val_id, v_type)
 	} else if g.is_const_expr(val_id) {
 		g.const_expr_to_string(val_id, []string{})
 	} else if val_node.kind == .struct_init && v_type is types.Struct
@@ -29617,8 +29639,26 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 	}
 	if fixed := array_fixed_type(unalias_type(v_type)) {
 		elem_type := unalias_type(fixed.elem_type)
-		if elem_type is types.ArrayFixed || elem_type is types.Array {
+		if elem_type is types.FnType {
+			is_static_const = g.is_static_callback_table(val_node)
+		} else if elem_type is types.ArrayFixed || elem_type is types.Array {
 			is_static_const = false
+		}
+	}
+	if is_callback_ptr && val_node.kind == .prefix
+		&& val_node.op == .amp {
+		slot := g.a.child_node(&val_node, 0)
+		if slot.kind == .index && slot.children_count == 2
+			&& g.a.child_node(slot, 1).kind == .int_literal {
+			table := g.const_ref_name_from_node(g.a.child_node(slot, 0))
+			if table_id := g.const_vals[table] {
+				if array_fixed_type(unalias_type(g.const_value_type(table, table_id))) != none {
+					// The address is constant even if the table is populated at startup.
+					g.writeln('${linkage_attr}const ${ct} const ${qname} = ${expr_str};')
+					g.tc.cur_module = old_module
+					return
+				}
+			}
 		}
 	}
 	if !is_static_const {
