@@ -96,11 +96,11 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State, mut arra
 	expr := g.a.node(id)
 	if node.kind == .decl_assign {
 		if value := g.forwarded_opaque(id, state) { return value }
-		// Capture only the immutable local which owns the buffer. Copies
+		// Save the destination of an immutable slice or literal. Copies
 		// of mutable fixed arrays can reuse an opaque term after writes.
 		lhs := g.a.child_node(node, 0)
 		if !node.is_mut && !lhs.is_mut && !expr.is_mut {
-			if expr.kind == .index && expr.value == 'range' && g.record_arrays.len > 0 {
+			if expr.kind == .index && expr.value == 'range' {
 				return g.string_slice(expr, lhs.value, mut state)
 			}
 			if expr.kind == .array_literal {

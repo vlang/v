@@ -66,8 +66,10 @@ Ordering contracts can also relate strings of unknown length. The verifier can
 combine bounds on different strings by comparing their literal bounds.
 A checked slice of a fixed scalar array copies the selected elements. With
 side-effect-free bounds, the verifier tracks their values even after writes to the
-original array. For a dynamic array slice stored in a local, the verifier tracks
-its length and leaves its elements unknown.
+original array. Save a checked dynamic scalar slice in an immutable local
+`part := a[lo..hi]` to relate `part[i]` to `a[lo + i]`. Use side-effect-free bounds.
+A built-in `a.pop()` preserves the saved slice. After a possible write to the shared
+buffer, rely only on the slice length.
 Struct fields store floating-point values at their declared precision. Defaults can
 use numeric literals, float casts and arithmetic such as `1.0 / 4.0`. Cast operands to
 `f32` before subtraction to round them individually. Adding a decimal literal to
@@ -112,22 +114,31 @@ verifier reads the same elements as `a[0]` and `a[a.len - 1]`, respectively.
 Guard `a.pop()` the same way, even if you discard the result. Save the old length
 before the call to check that the array shrinks by one.
 For a dynamic array alias with the built-in `pop()`, construct a fresh array
-from a literal or with `len` and `init`.
+from a literal or with `len` and `init`. A bare `[]` takes its element type from
+the alias, including through a chain such as `More` below.
 
 ```v compile
 module main
 
 type Values = []int
+type More = Values
 
 fn main() {
 	mut a := Values([1, 2])
+	part := a[1..]
 	last := a.pop()
 	assert last == 2
 	assert a.len == 1 && a[0] == 1
+	assert part.len == 1 && part[0] == last
 
 	mut b := Values{ len: 2, init: 7 }
 	item := b.pop()
 	assert item == 7 && b.len == 1
+
+	mut c := More([])
+	c << 3
+	c << 257
+	assert c[0] == 3 && c[1] == 257
 }
 ```
 

@@ -252,8 +252,11 @@ their length.
 caller's variable gets a fresh value after the call. Strings and scalar arrays can be
 returned; callers receive a fresh sequence. `for c in s` visits a string's bytes. String
 slices are checked and read the same bytes. Checked slices of fixed scalar arrays
-copy the selected elements. A dynamic array slice stored in a local keeps its
-length, but its elements are unknown because the buffer can be shared.
+copy the selected elements. For a dynamic scalar array, an immutable local
+`part := a[lo..hi]` with side-effect-free bounds keeps the original length and
+relates `part[i]` to `a[lo + i]`. The verifier combines offsets for nested slices.
+A built-in `a.pop()` preserves the saved slice, while a possible write to the
+shared buffer makes its elements unknown.
 In `[N]T[...]`, the verifier stores scalar elements at the declared width of `T`.
 For example, `[1]f32[16777217]` rounds the integer to `16777216.0` on storage.
 In `[...]` and `[...]!`, it infers the floating-point precision from the elements.
@@ -302,8 +305,9 @@ The built-in `a.pop()` checks the same condition even when its result is discard
 For a mutable local array of tracked scalars, it returns the last element and
 shortens the array by one. Earlier elements keep their values. In a literal such
 as `[...nums, nums.pop()]` appended to `[]Entry`, the spread uses the original length.
-For `type Values = []int`, both `Values([1, 2])` and `Values{len: 2, init: 1}`
-create fresh arrays. The verifier retains the alias to resolve user methods,
+For `type Values = []int`, `Values([])`, `Values([1, 2])` and `Values{len: 2, init: 1}`
+create fresh arrays. A bare `[]` gets the element type even through a qualified
+or chained alias. The verifier retains the alias to resolve user methods,
 including inherited overrides of `pop()`. A cast of an existing array can share its buffer.
 For integer, Boolean and floating-point arrays, the verifier checks `in`, `!in`,
 `contains`, `index` and `last_index` using built-in equality. Floating-point searches

@@ -5913,6 +5913,116 @@ pub fn bounds(a [4]int, i int) { assert a[i] in a }'
 	}
 }
 
+fn test_saved_dynamic_array_slices_keep_checked_elements() ! {
+	config := sequence_solver() or { return }
+	// Proving lo + i < a.len with three symbolic 64-bit bounds can exceed
+	// the default solver budget even when the two element reads agree.
+	symbolic_config := SolverConfig{ ...config, resource_limit: 10_000_000 }
+	source := 'fn symbolic(a []int, lo int, hi int, i int) {
+	if lo < 0 || hi < lo || hi > a.len || i < 0 || i >= hi - lo { return }
+	part := a[lo..hi]
+	assert part[i] == a[lo + i]
+}
+fn popped() {
+	mut a := [1, 2, 3, 4]
+	all := a[..]
+	tail := all[1..]
+	part := tail[1..3]
+	x := a.pop()
+	assert a.len == 3 && all.len == 4
+	assert all[3] == x && part[0] == 3 && part.last() == 4
+	mut dest := [0]
+	dest << part
+	assert dest[1] == 3 && dest[2] == 4
+}
+fn stored() {
+	fixed := [1, 2, 3]!
+	mut a := fixed[..]
+	a[1] = 7
+	part := a[1..]
+	assert part[0] == 7
+}
+fn typed() {
+	a := [false, true, false]
+	b := a[..2]
+	assert !b[0] && b[1]
+	values := [f32(1.5), 2.5]
+	last := values[1..]
+	assert last.first() == 2.5
+}'
+	for bits in [32, 64] {
+		program := generate_partial('views.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 7
+		for goal in program.obligations {
+			result := check(goal, if goal.function_name == 'symbolic' {
+				symbolic_config
+			} else {
+				config
+			})!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_saved_dynamic_array_slices_check_bounds_and_forget_shared_writes() ! {
+	config := sequence_solver() or { return }
+	// A buffer write can detach the arrays or change the shared element.
+	// Neither the old nor the new value is guaranteed by the model.
+	source := 'fn wrong() {
+	a := [1, 2, 3]
+	part := a[1..]
+	assert part[0] == 1
+}
+fn past() {
+	a := [1, 2, 3]
+	part := a[1..2]
+	_ = part[1]
+}
+fn shortened() {
+	mut a := [1, 2, 3]
+	part := a[..]
+	a.pop()
+	_ = a[part.len - 1]
+}
+fn changed() {
+	mut a := [1, 2, 3]
+	part := a[1..]
+	a[1] = 9
+	assert part[0] == 2
+}
+fn nested() {
+	mut a := [1, 2, 3]
+	b := a[1..]
+	c := b[1..]
+	a[2] = 9
+	assert c[0] == 9
+}
+fn appended() {
+	mut a := [1, 2, 3]
+	part := a[..]
+	a.pop()
+	a << 4
+	assert part[2] == 3
+}'
+	for bits in [32, 64] {
+		program := generate_partial('views.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['appended assertion', 'changed assertion', 'nested assertion',
+			'past element index is in bounds', 'shortened element index is in bounds', 'wrong assertion'], failures.str()
+	}
+}
+
 fn test_fixed_array_slices_keep_independent_elements() ! {
 	config := sequence_solver() or { return }
 	source := 'pub fn symbolic(a [1000]u8, lo int, hi int, i int) {

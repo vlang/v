@@ -906,10 +906,13 @@ dynamic array. For scalar elements and bounds without side effects, the verifier
 `part[i]` to the value of `a[lo + i]` at the time of the copy. Later writes to either array
 leave the other unchanged. The bounds and index can be symbolic.
 
-A dynamic array slice can share storage with its source. For such a slice stored in a local,
-the verifier tracks its length and treats its elements as unknown. A loop that iterates the
-slice directly can also track its elements. Allocation and capacity management are outside
-the proof.
+A dynamic array slice can share storage with its source. For an immutable local
+`part := a[lo..hi]` with a named scalar array and side-effect-free bounds, the verifier
+relates `part[i]` to `a[lo + i]` at the time of slicing. The bounds and index can be
+symbolic. Slicing `part` again adds the two offsets. A built-in `a.pop()` leaves the
+saved slice's length and elements intact. After a possible write to the shared buffer,
+the verifier keeps the slice's length and forgets its elements. Allocation and capacity
+management are outside the proof.
 
 The built-in methods `a.first()` and `a.last()` require a nonempty array. The verifier
 checks this at each call on a modeled array. For tracked scalar elements, it reads
@@ -924,12 +927,14 @@ a fresh string. It leaves the effects of a call on a potentially shared array he
 or an array of records abstract.
 
 For `type Values = []int`, the verifier tracks a fresh array created with
-`Values{}`, `Values{len: 2, init: 7}` or `Values([1, 2])`. In the last case,
+`Values{}`, `Values([])`, `Values{len: 2, init: 7}` or `Values([1, 2])`. In the last case,
 the built-in `pop()` returns `2` and leaves `[1]`. An alias can define or inherit
 its own `pop()`, so the verifier checks which method runs before applying this rule.
 Casting an existing array can share storage with the original. Use a direct,
 unqualified alias for `Values{}`. The verifier leaves elements unknown when a
-qualified or chained initializer may omit the element size.
+qualified or chained initializer may omit the element size. A bare `[]` inside a cast
+gets its element type from the alias. For example, with `type More = Values`,
+`mut a := More([])` followed by `a << 7` establishes `a[0] == 7`.
 
 In a literal assigned or appended to an array of empty interfaces, each spread uses
 the source length when V evaluates it. If `nums` starts with two integers,

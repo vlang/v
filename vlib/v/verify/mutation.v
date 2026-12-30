@@ -13,7 +13,10 @@ fn (mut g Generator) check_array_source(id flat.NodeId, value Value, mutable boo
 	node := g.a.node(id)
 	if node.kind in [.array_literal, .array_init] { return }
 	if value.alias_name != '' && g.fresh_array_constructor(node) { return }
-	if node.kind == .index && node.value == 'range' && value.term in g.array_copies { return }
+	if node.kind == .index && node.value == 'range' && value.term in g.array_copies
+		&& !g.escaped_terms[value.term] {
+		return
+	}
 	if node.kind == .call && node.children_count == 1 {
 		callee := g.a.child_node(node, 0)
 		if callee.kind == .selector && callee.value == 'clone' { return }

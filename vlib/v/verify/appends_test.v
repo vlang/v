@@ -276,10 +276,54 @@ fn once() {
 	}
 }
 
+fn test_empty_array_alias_casts_keep_the_element_type() ! {
+	config := appends_config() or { return }
+	source := 'module main
+type Values = []int
+type Bytes = []u8
+type Buffer = Bytes
+type Flags = []bool
+type Samples = []f32
+type Readings = Samples
+fn integers() {
+	mut a := Values([])
+	assert a.len == 0
+	a << [3, 257]
+	p := a.pop()
+	assert p == 257 && a.last() == 3
+	mut b := Buffer([])
+	b << u8(2)
+	b << u8(255)
+	assert b[0] == 2 && b[1] == 255
+}
+fn qualified() {
+	mut flags := main.Flags([])
+	flags << false
+	flags << true
+	last := flags.pop()
+	assert last && !flags[0]
+	mut readings := main.Readings([])
+	readings << f32(0.5)
+	readings << f32(2.5)
+	x := readings.pop()
+	assert x == 2.5 && readings[0] == 0.5
+}'
+	for bits in [32, 64] {
+		program := generate_partial('empty_alias.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 5
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
 fn test_pop_checks_empty_arrays_and_uses_the_shortened_length() ! {
 	config := appends_config() or { return }
 	source := 'interface Entry {}
 type Values = []int
+type More = Values
+fn alias_cast() { mut a := More([]); a.pop() }
 fn alias_empty() { mut a := Values{}; a.pop() }
 fn alias_param(mut a Values) { _ = a.pop() }
 fn alias_read() { mut a := Values([1, 2]); a.pop(); _ = a[1] }
@@ -310,12 +354,12 @@ fn spread() {
 		}
 	}
 	failures.sort()
-	assert failures == ['alias_empty array is not empty', 'alias_param array is not empty',
-		'alias_read element index is in bounds', 'alias_spread array is not empty',
-		'alias_twice array is not empty', 'captured assertion', 'empty array is not empty',
-		'guarded_write element index is in bounds after the call', 'old_length assertion',
-		'opaque array is not empty', 'read element index is in bounds', 'spread array is not empty',
-		'twice array is not empty', 'wrong_value assertion'], failures.str()
+	assert failures == ['alias_cast array is not empty', 'alias_empty array is not empty',
+		'alias_param array is not empty', 'alias_read element index is in bounds',
+		'alias_spread array is not empty', 'alias_twice array is not empty', 'captured assertion',
+		'empty array is not empty', 'guarded_write element index is in bounds after the call',
+		'old_length assertion', 'opaque array is not empty', 'read element index is in bounds',
+		'spread array is not empty', 'twice array is not empty', 'wrong_value assertion'], failures.str()
 }
 
 fn test_wide_literal_fallback_evaluates_pop_once() ! {

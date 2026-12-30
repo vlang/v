@@ -689,7 +689,10 @@ fn (mut g Generator) array_alias_cast(node &flat.Node, shape Value, mut state St
 	} else if g.a.children_of(source).any(g.is_spread(it)) {
 		g.boxed_array_literal(source, mut state)!
 	} else {
-		expected := if g.direct_array_alias(node, shape.alias_name) && id == g.a.child(node, 0) {
+		// The checker gives a bare [] the resolved element type even for a
+		// qualified or chained alias. A nonempty list can keep its own width.
+		expected := if id == g.a.child(node, 0)
+			&& (source.children_count == 0 || g.direct_array_alias(node, shape.alias_name)) {
 			shape.element_type
 		} else {
 			Scalar.opaque
@@ -721,13 +724,14 @@ fn (mut g Generator) array_literal_as(node &flat.Node, postfix_fixed bool, local
 		if fixed || g.in_contract || g.constant_stack.len > 0 {
 			return g.failure(node, 'empty inferred array literals require a supported element type')
 		}
-		// The destination decides the element type, see `adopt_shape`.
+		// An alias cast supplies the element type here. Otherwise the
+		// destination decides it later, in `adopt_shape`.
 		g.uses_arrays = true
 		return Value{
 			typ:          .array
-			element_type: .opaque
-			is_literal:   true
-			term:         g.fresh_array(.opaque)
+			element_type: expected
+			is_literal:   expected == .opaque
+			term:         g.fresh_array(expected)
 			length:       '(_ bv0 ${g.word_bits})'
 			fixed_length: -1
 		}
@@ -1145,7 +1149,7 @@ fn (mut g Generator) slice_from(node &flat.Node, value Value, local string, copy
 		return g.unmodeled_slice(node, value, mut state)
 	}
 	if value.typ == .array {
-		return g.array_view(node, value, local, copying && value.element_type == .opaque, mut state)
+		return g.array_view(node, value, local, copying, mut state)
 	}
 	if value.typ != .text { return g.failure(node, 'slicing requires an array or a string') }
 	start, length, known, _ := g.slice_range(node, value, mut state)!
@@ -1206,13 +1210,26 @@ fn (mut g Generator) unmodeled_slice(node &flat.Node, value Value, mut state Sta
 	return g.shared_array_slice(node, value, length, value.type_name, state)
 }
 
-// ArrayCopy describes the initial contents of a fixed array slice before
-// any writes to the new dynamic array or its source.
+// ArrayCopy describes the initial contents of a slice. A shared view
+// loses this relation when a write gives it a fresh term.
 struct ArrayCopy {
 	base   string
 	source string
 	start  string
 	length string
+}
+
+// A store keeps the original base for unchanged cells. Fold a nested
+// slice's offset only if the source still has that original term.
+fn (mut g Generator) record_slice(term string, source string, start string, length string) {
+	origin := g.array_copies[source] or { ArrayCopy{} }
+	nested := origin.base == source
+	g.array_copies[term] = ArrayCopy{
+		base:   term
+		source: if nested { origin.source } else { source }
+		start:  if nested { '(bvadd ${origin.start} ${start})' } else { start }
+		length: length
+	}
 }
 
 // constrain_copied_element relates just the requested cell of the initial
@@ -1238,7 +1255,10 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 	} else {
 		value.type_name
 	}
-	stable := (value.fixed_length >= 0 || cloning) && writes == g.memory_writes
+	save_view := value.fixed_length < 0 && !cloning && local != '' && value.element_type != .opaque
+		&& g.a.child_node(node, 0).kind == .ident
+	stable := (value.fixed_length >= 0 || (cloning && value.element_type == .opaque) || save_view)
+		&& writes == g.memory_writes
 		&& !g.a.children_of(node)[1..].any(g.may_write(it))
 	records := if stable && local != '' && value.element_type == .opaque {
 		// A temporary uses the destination name at each step of the copy.
@@ -1253,15 +1273,17 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 		RecordArray{}
 	}
 	if stable && (value.element_type != .opaque || records.items.len > 0) {
-		term := g.fresh_array(value.element_type)
 		count := if known >= 0 { '(_ bv${known} ${g.word_bits})' } else { length }
+		if save_view {
+			// Pop shortens only the source. A write to the buffer must
+			// still invalidate this view, so keep its own escaped term.
+			view := g.shared_array_slice(node, value, count, type_name, state)!
+			g.record_slice(view.term, value.term, start, count)
+			return view
+		}
+		term := g.fresh_array(value.element_type)
 		if value.element_type != .opaque {
-			g.array_copies[term] = ArrayCopy{
-				base:   term
-				source: value.term
-				start:  start
-				length: count
-			}
+			g.record_slice(term, value.term, start, count)
 		} else if known <= 0 || records.start != '' {
 			// Slicing an earlier symbolic copy adds its captured offset.
 			offset := if records.start == '' { start } else { '(bvadd ${records.start} ${start})' }
