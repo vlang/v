@@ -264,3 +264,111 @@ fn test_a_default_of_a_generic_struct_keeps_a_type_argument_of_main() {
 	assert holder.slot.item is bool
 	assert selecting_mod.code_is_int(struct_mod.Code(1))
 }
+
+const main_part = Part{
+	n: 21
+}
+
+const wanted = 3
+
+// Outer has a namesake sum type in `sum_mod`; Inner has none.
+struct Outer {
+	part Part = Part{}
+}
+
+struct Inner {
+	part Part = Part{}
+}
+
+struct Nested {
+	inner Inner
+	part  Part = Part{}
+}
+
+struct Plain {
+	part Part
+}
+
+struct NestedDefault {
+	outer Outer = Outer{}
+	inner Inner = Inner{}
+}
+
+fn test_a_default_of_a_main_struct_keeps_its_types_in_a_generic_function_of_another_module() {
+	assert selecting_mod.zero[Outer]().part.n == 8
+	assert selecting_mod.filled[Outer]()[1].part.n == 8
+	assert selecting_mod.missing[Outer]()[1].part.n == 8
+	assert selecting_mod.zero[Inner]().part.n == 8
+	assert selecting_mod.filled[Inner]()[1].part.n == 8
+	assert selecting_mod.missing[Inner]()[1].part.n == 8
+}
+
+fn test_a_default_of_a_nested_main_struct_keeps_its_types_in_another_module() {
+	assert selecting_mod.zero[Nested]().inner.part.n == 8
+	assert selecting_mod.zero[Nested]().part.n == 8
+	assert selecting_mod.filled[Nested]()[1].inner.part.n == 8
+	assert selecting_mod.missing[Nested]()[1].inner.part.n == 8
+	assert selecting_mod.zero[Plain]().part.n == 8
+	assert selecting_mod.filled[Plain]()[1].part.n == 8
+	assert selecting_mod.missing[Plain]()[1].part.n == 8
+	assert selecting_mod.zero[NestedDefault]().outer.part.n == 8
+	assert selecting_mod.filled[NestedDefault]()[1].inner.part.n == 8
+}
+
+fn maybe_part() ?Part {
+	return none
+}
+
+struct Lowered {
+	by_match   Part = match wanted {
+		3 { Part{} }
+		else {
+			Part{
+				n: 1
+			}
+		}
+	}
+	by_if      Part = if wanted == 3 { Part{} } else { main_part }
+	by_guard   Part = if part := maybe_part() { part } else { Part{} }
+	by_or      Part = maybe_part() or { Part{} }
+	by_update  Part = Part{
+		...main_part
+	}
+	by_name    map[string]Part = {
+		'a': Part{}
+	}
+	listed     []Part = [Part{}, main_part]
+	filled     []Part = []Part{len: 2, init: Part{}}
+	missing    []Part = []Part{len: 2}
+	optional   ?Part  = Part{}
+	code       Code   = Code('x')
+	empty_code Code   = Code{}
+}
+
+fn check_lowered(value Lowered) {
+	assert value.by_match.n == 8
+	assert value.by_if.n == 8
+	assert value.by_guard.n == 8
+	assert value.by_or.n == 8
+	assert value.by_update.n == 21
+	assert value.by_name['a'].n == 8
+	assert value.listed[0].n == 8
+	assert value.listed[1].n == 21
+	assert value.filled[1].n == 8
+	assert value.missing[1].n == 8
+	optional := value.optional or {
+		Part{
+			n: 0
+		}
+	}
+	assert optional.n == 8
+	assert value.code is string
+	assert value.empty_code is bool
+}
+
+fn test_a_lowered_default_of_a_main_struct_keeps_its_types_in_another_module() {
+	check_lowered(Lowered{})
+	check_lowered(selecting_mod.zero[Lowered]())
+	check_lowered(selecting_mod.filled[Lowered]()[1])
+	check_lowered(selecting_mod.missing[Lowered]()[1])
+}

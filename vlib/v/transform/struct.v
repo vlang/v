@@ -432,9 +432,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id 
 	mut missing_defaults := []NodeId{}
 	old_module := t.cur_module
 	old_file := t.cur_file
-	if info.module.len > 0 {
-		t.cur_module = info.module
-	}
+	t.cur_module = if info.module.len > 0 { info.module } else { 'main' }
 	for i in 0 .. default_init.children_count {
 		field_id := t.child(default_init, i)
 		field := t.node_value(field_id)
@@ -554,9 +552,7 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id NodeId, defau
 	info := t.lookup_struct_info(struct_type_id) or { return init_id }
 	old_module := t.cur_module
 	old_file := t.cur_file
-	if info.module.len > 0 {
-		t.cur_module = info.module
-	}
+	t.cur_module = if info.module.len > 0 { info.module } else { 'main' }
 	if source_file := t.a.source_files[t.node_value(default_id).pos.id] {
 		t.cur_file = source_file.name
 		if !isnil(t.tc) {
@@ -855,6 +851,42 @@ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited 
 	return false
 }
 
+// lower_struct_default lowers the default `id` of a struct field in the module and file that wrote
+// it, `t.cur_module` and `t.cur_file`. `user_module` is the module that creates the struct.
+fn (mut t Transformer) lower_struct_default(id NodeId, field_type u32, enum_type u32, sum_type u32, user_module string) NodeId {
+	node := t.node_value(id)
+	leaves_main := !isnil(t.tc) && !qualifies_names(t.cur_module) && qualifies_names(user_module)
+	mut old_tc_file := ''
+	mut old_tc_module := ''
+	if leaves_main {
+		old_tc_file = t.tc.cur_file
+		old_tc_module = t.tc.cur_module
+		t.tc.cur_file = t.cur_file
+		t.tc.cur_module = t.cur_module
+	}
+	first_node := t.a.nodes.len
+	outer := t.begin_isolated_pending()
+	value := if node.kind == .enum_val && enum_type != 0 {
+		t.transform_enum_shorthand(id, node, enum_type)
+	} else if sum_type != 0 {
+		t.wrap_sum_value(id, sum_type)
+	} else {
+		t.transform_expr_for_type(id, field_type)
+	}
+	if leaves_main {
+		t.tc.cur_file = old_tc_file
+		t.tc.cur_module = old_tc_module
+		if t.selected_main_types.len > 0 {
+			for stmt in t.pending_stmts {
+				t.lock_main_types_of_expr(stmt, first_node)
+			}
+			t.lock_main_types_of_expr(value, first_node)
+		}
+	}
+	t.end_isolated_pending(outer)
+	return value
+}
+
 // add_missing_struct_defaults lowers omitted defaults, including nested generic fields.
 fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId {
 	if node.source_value_id() == 0 { return id }
@@ -891,7 +923,8 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 			}
 			continue
 		}
-		field_type := t.lookup_struct_field_type(node.source_value_id(), field.name) or { field.typ }
+		declared_type := t.lookup_struct_field_type(node.source_value_id(), field.name) or { field.typ }
+		field_type := t.default_field_type(declared_type, info.module, t.cur_module)
 		mut visited := map[u32]bool{}
 		if t.struct_defaults_need_lowering(field_type, mut visited) {
 			normalized_field_type := t.normalize_type_alias(field_type)
@@ -940,9 +973,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 		t.pending_stmts << prelude
 		return id
 	}
-	if info.module.len > 0 {
-		t.cur_module = info.module
-	}
+	t.cur_module = if info.module.len > 0 { info.module } else { 'main' }
 	// Field defaults are declaration-scope expressions. Caller locals with the same
 	// name as an imported module (for example `seed`) must not turn module calls in a
 	// reused default into receiver calls.
@@ -959,7 +990,8 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 	for field in info.fields {
 		if field.name !in missing_defaults { continue }
 		t.cur_file = old_file
-		field_type_id := t.lookup_struct_field_type(node.source_value_id(), field.name) or { field.typ }
+		declared_type := t.lookup_struct_field_type(node.source_value_id(), field.name) or { field.typ }
+		field_type_id := t.default_field_type(declared_type, info.module, old_module)
 
 		default_id := t.specialize_struct_default_expr(resolved_node_type, missing_defaults[field.name])
 		default_node := t.node_value(default_id)
@@ -973,16 +1005,11 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 			continue
 		}
 		enum_field_type := t.enum_type_name_for_expected(field_type_id, info.module)
-		new_val := if default_node.kind == .enum_val && enum_field_type != 0 {
-			t.transform_enum_shorthand(default_id, default_node, enum_field_type)
-		} else if t.is_sum_type_name(field_type_id) {
-			// A sum-type field default (e.g. `typ_expr Expr = EmptyExpr{}`) must be
-			// wrapped into the sum, not emitted as the bare variant. wrap_sum_value
-			// is a no-op when the value already is the sum type.
-			t.wrap_sum_value(default_id, field_type_id)
-		} else {
-			t.transform_expr_for_type(default_id, field_type_id)
-		}
+		// A sum-type field default (e.g. `typ_expr Expr = EmptyExpr{}`) must be
+		// wrapped into the sum, not emitted as the bare variant. wrap_sum_value
+		// is a no-op when the value already is the sum type.
+		sum_field_type := if t.is_sum_type_name(field_type_id) { field_type_id } else { u32(0) }
+		new_val := t.lower_struct_default(default_id, field_type_id, enum_field_type, sum_field_type, old_module)
 		t.drain_pending(mut prelude)
 		field_ids << t.add_unary(new_val, Node{ kind: .field_init, value: field.name, typ: field_type_id })
 		provided[field.name] = true

@@ -32,6 +32,16 @@ pub fn zero[T]() T {
 	return T{}
 }
 
+// filled returns an array of two `T{}`.
+pub fn filled[T]() []T {
+	return []T{len: 2, init: T{}}
+}
+
+// missing returns an array with two missing elements.
+pub fn missing[T]() []T {
+	return []T{len: 2}
+}
+
 // Row is Holder for an array.
 pub struct Row {
 pub:

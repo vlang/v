@@ -33,3 +33,6 @@ pub type Error = string | int
 pub fn new_error() Error {
 	return Error{}
 }
+
+// Outer has a namesake struct in the main module.
+pub type Outer = string | int

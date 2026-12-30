@@ -667,22 +667,21 @@ fn (mut t Transformer) make_struct_runtime_default_value_guarded(struct_type_id 
 	mut needs_literal := false
 	old_module := t.cur_module
 	old_file := t.cur_file
-	if info.module.len > 0 {
-		t.cur_module = info.module
-	}
+	t.cur_module = if info.module.len > 0 { info.module } else { 'main' }
 	defer {
 		t.cur_module = old_module
 		t.cur_file = old_file
 	}
 	for field in info.fields {
 		t.cur_file = old_file
-		field_type := t.lookup_struct_field_type(struct_type_id, field.name) or {
+		declared_type := t.lookup_struct_field_type(struct_type_id, field.name) or {
 			(if field.typ != 0 {
 				field.typ
 			} else {
 				field.raw_typ
 			})
 		}
+		field_type := t.default_field_type(declared_type, info.module, old_module)
 		field_type_shape := source_type_shape(field_type)
 		clean_type := t.normalize_type_alias(field_type)
 		clean_type_shape := source_type_shape(clean_type)
@@ -705,14 +704,7 @@ fn (mut t Transformer) make_struct_runtime_default_value_guarded(struct_type_id 
 			}
 			enum_field_type := t.enum_type_name_for_expected(field_type, info.module)
 			sum_field_type := t.struct_field_sum_type(field_type, info.module)
-
-			value = if default_node.kind == .enum_val && enum_field_type != 0 {
-				t.transform_enum_shorthand(default_id, default_node, enum_field_type)
-			} else if sum_field_type != 0 {
-				t.wrap_sum_value(default_id, sum_field_type)
-			} else {
-				t.transform_expr_for_type(default_id, field_type)
-			}
+			value = t.lower_struct_default(default_id, field_type, enum_field_type, sum_field_type, old_module)
 		} else if clean_type_shape.has(.map_type) || clean_type_shape.has(.array_type) {
 			value = t.zero_value_for_type(clean_type)
 		} else if t.fixed_array_needs_runtime_default(clean_type)
@@ -1258,9 +1250,7 @@ fn (mut t Transformer) struct_type_needs_runtime_default(struct_type_id u32, mut
 	}
 	info := t.lookup_struct_info(struct_type_id) or { return false }
 	old_module := t.cur_module
-	if info.module.len > 0 {
-		t.cur_module = info.module
-	}
+	t.cur_module = if info.module.len > 0 { info.module } else { 'main' }
 	defer {
 		t.cur_module = old_module
 	}
