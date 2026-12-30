@@ -7,6 +7,7 @@ enum AllocatorBatch {
 	standalone
 	declarations
 	calls
+	generic_calls
 	allocations
 }
 
@@ -219,6 +220,7 @@ fn main() { exercise(arena.heap_allocator()) }
 		},
 		MandatoryAllocatorCase{
 			name:     'live_generic_branch_requires_context'
+			batch:    .generic_calls
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -232,6 +234,7 @@ fn main() { _ = choose[string]("value") }
 		},
 		MandatoryAllocatorCase{
 			name:     'live_generic_spawn_requires_allocator'
+			batch:    .generic_calls
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -404,8 +407,7 @@ fn main() { _ = Vec{x: 1} + Vec{x: 2} }
 				assert diagnostics.contains('allocator')
 					|| (case.name == 'noalloc_contract_still_applies'
 						&& diagnostics.contains('noalloc'))
-					|| (case.name in ['live_generic_branch_requires_context',
-						'live_generic_spawn_requires_allocator']
+					|| (case.batch == .generic_calls
 						&& diagnostics.contains('expected 1 argument')
 						&& result.output.contains('arena.Allocator')), '${case.name}: ${result.output}'
 			}
@@ -447,11 +449,21 @@ fn check_allocator_rejections(root string, batch AllocatorBatch, cases []Mandato
 		result := run_allocator_contract(project, '${project}.c', strict, check, '-nocolor')
 		assert result.exit_code != 0, '${batch}, check=${check}: expected rejection'
 		mut rejected := map[string]bool{}
+		mut missing_arg_file := ''
 		for line in result.output.split_into_lines() {
-			location, message := line.split_once(': error: ') or { continue }
+			location, message := line.split_once(': error: ') or {
+				// Generic calls can report the expected allocator type in the error details.
+				if missing_arg_file != '' && line.contains('arena.Allocator') {
+					rejected[missing_arg_file] = true
+				}
+				continue
+			}
+			file := os.file_name(location.all_before_last(':').all_before_last(':'))
+			missing_arg_file = ''
 			if message.to_lower().contains('allocator') {
-				file := location.all_before_last(':').all_before_last(':')
-				rejected[os.file_name(file)] = true
+				rejected[file] = true
+			} else if batch == .generic_calls && message.contains('expected 1 argument') {
+				missing_arg_file = file
 			}
 		}
 		for case in cases {
