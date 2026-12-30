@@ -542,7 +542,7 @@ fn main() ! {
 			"fn main() { mut m := map[string]u32{} m['x'] = 'bad' }",
 			"fn main() { m := map[string][]int{} println(m['x'] or { 'bad' }) }",
 			"fn main() { mut m := map[string][]int{} m['x'] = ['bad'] }",
-			'fn bad(a int,b int,c int,d int,e int,f int,g int,h int,i int,j int,k int,l int,m int,n int,o int,p int,q int) {} fn main() {}',
+			'fn bad(' + []string{len: 33, init: 'a${index} int'}.join(',') + ') {} fn main() {}',
 			'struct Item {} fn main() { mut items := []&Item{} items << Item{} }',
 			"fn main() { mut m := map[int]bool{} m['x'] = true }",
 			'fn main() { m := map[string]int{} println(m[2]) }',
@@ -2076,6 +2076,44 @@ fn build_with_os_support(dir string, file string) !string {
 	program := os.join_path(dir, 'program')
 	link_object(obj, program, [support])!
 	return program
+}
+
+fn test_metal_stacked_v_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_stack_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		names := []string{len: 32, init: 'n${index + 1} int'}
+		args := []string{len: 32, init: (index + 1).str()}
+		types := []string{len: 32, init: 'int'}
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+struct Count { mut: total int }
+type Callback = fn (${types.join(', ')}) int
+fn combine(${names.join(', ')}) int {
+	return n1 * 10000 + n16 * 100 + n32
+}
+fn invoke(cb Callback) int {
+	return 100 + cb(${args.join(', ')})
+}
+fn update(${names[..19].join(', ')}, mut count Count) !int {
+	if count.total != 0 { return error('again') }
+	count.total = n1 + n18 + n19
+	return count.total
+}
+fn main() {
+	println(invoke(combine))
+	mut c := Count{}
+	println(4 + (update(${args[..19].join(', ')}, mut c) or { -5 }))
+	println(c.total)
+	println(4 + (update(${args[..19].join(', ')}, mut c) or { -5 }))
+}
+")!
+		program := os.join_path(dir, 'args')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '11732\n42\n38\n-1'
+	}
 }
 
 fn test_metal_sixteen_v_arguments() ! {

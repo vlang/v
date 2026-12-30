@@ -45,7 +45,7 @@ GPU int lookup(LOCAL Builder &c, uint name) {
 }
 
 GPU bool indirect(LOCAL Builder &c, uint slot) {
-    return slot < 16 && (c.mut_args & (1u << slot));
+    return slot < 32 && (c.mut_args & (1u << slot));
 }
 
 GPU void load_local(LOCAL Builder &c, uint slot, uint reg) {
@@ -667,6 +667,9 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
         emit(c, 0x79c00fe0); // ldrsh w0, [sp, #6]
         emit(c, 0x910043ff); // add sp, sp, #16
     } else emit_call(c, fn);
+    // Release stacked V arguments before branching to a guard or fallback.
+    uint count = c.b.functions[fn].argc;
+    if (count > 16) emit(c, 0x910003ff | (count << 14));
     if (c.b.functions[fn].external) {
         // Darwin C int results occupy w0, including legacy declarations using int.
         uint result = c.b.functions[fn].result;
@@ -753,9 +756,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     c.i += 3;
                     continue;
                 }
-                if (packed ? call.commas >= 4095 : (call.commas >= 16 ||
+                if (packed ? call.commas >= 4095 : (call.commas >= (target.external ? 16 : 32) ||
                     (call.commas >= target.argc && target.kind != Variadic))) return 10;
-                if (call.commas < 16 && (target.mut_args & (1u << call.commas))) {
+                if (call.commas < 32 && (target.mut_args & (1u << call.commas))) {
                     if (!word(c.b, c.i, "mut") || t[c.i+1].kind != Name ||
                         (t[c.i+2].kind != ',' && t[c.i+2].kind != ')')) return 10;
                     int slot = lookup(c, c.i+1);
@@ -1590,13 +1593,18 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     n = f.argc;
                 }
                 if (n < f.argc || (n != f.argc && f.kind != Variadic)) return 10;
-                for (uint j = n; j; j--) pop_value(c, j-1);
-                // V callees spill all sixteen registers before using x8 for an error.
-                // Only native calls require Darwin stack slots for excess arguments.
+                // For long V calls leave the arguments in their expression stack
+                // slots. The last argument is at sp. Short calls use x0..x15.
+                if (n <= 16)
+                    for (uint j = n; j; j--) pop_value(c, j-1);
                 uint bytes = f.external && (n > 8 || n > f.argc) ? stack_arguments(c, f, n) : 0;
                 if (f.second) tuple = call.target+1;
                 uint before = depth;
-                if (call.kind == InvokePointer) call_pointer(c);
+                if (call.kind == InvokePointer && n > 16) {
+                    emit(c, 0xf94003f0 | (n << 11)); // ldr x16, [sp, #n*16]
+                    emit(c, 0xd63f0200); // blr x16
+                    emit(c, 0x910003ff | ((n+1) << 14)); // discard arguments and callback
+                } else if (call.kind == InvokePointer) call_pointer(c);
                 else {
                     uint err = finish_call(c, call.target, ops, depth, call_statement);
                     if (err) return err;
@@ -2416,6 +2424,17 @@ GPU_NOINLINE uint constant_map(LOCAL Builder &c, Function f) {
     return c.error;
 }
 
+GPU void save_argument(LOCAL Builder &c, uint count, uint index) {
+    uint reg = index;
+    if (count > 16) {
+        // The frame has 64 local slots followed by the saved x29 and x30.
+        uint slot = 66 + 2 * (count - 1 - index);
+        emit(c, Load | (slot << 10) | 16);
+        reg = 16;
+    }
+    emit(c, Store | (index << 10) | reg);
+}
+
 GPU void compile_body(Input b, uint id) {
     GLOBAL Function &f = b.functions[id];
     if (f.specialization == TypeParam || f.kind == LinkInput || f.kind == WideAlias || f.kind == ByteArrayAlias ||
@@ -2439,7 +2458,7 @@ GPU void compile_body(Input b, uint id) {
         c.types[0] = read_type(b, receiver, false, f.file);
         c.writable[0] = indirect(c, 0);
         c.names[c.locals++] = b.tokens[f.name-3].kind == '&' ? f.name-4 : f.name-3;
-        emit(c, Store);
+        save_argument(c, f.argc, 0);
     }
     for (uint j = c.locals; j < f.argc; j++) {
         if (indirect(c, j)) { name++; c.writable[j] = true; }
@@ -2452,7 +2471,7 @@ GPU void compile_body(Input b, uint id) {
         c.types[c.locals] = type;
         c.names[c.locals++] = name;
         name = next + 1;
-        emit(c, Store | (j << 10) | j);
+        save_argument(c, f.argc, j);
     }
     if (f.kind == ConstantDecl || f.kind == StartupDecl) {
         // x28 points to the startup frame. A forward read may initialize a

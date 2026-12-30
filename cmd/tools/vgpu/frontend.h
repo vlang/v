@@ -8,10 +8,11 @@ struct Token {
 enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
 struct Function {
     uint name, file, body, end;
-    ushort mut_args;
+    uint mut_args;
+    ushort external;
     uchar argc, second, specialization, modifiers, attributes, kind;
     uint base, limit, words, offset, error, pos, reloc_count, reloc_start;
-    uint external, result;
+    uint result;
 };
 static_assert(sizeof(Token) == 12 && sizeof(Function) <= 64 && sizeof(State) == 32,
               "device buffer layout changed");
@@ -549,7 +550,7 @@ GPU_NOINLINE uint declared_type(Input b, LOCAL uint &i, uint file, uint reserved
     sig.kind = Signature;
     i += 2;
     while (t[i].kind != ')') {
-        if (sig.argc == 16) return Void;
+        if (sig.argc == 32) return Void;
         // Both fn (path string) and fn (string) describe the same input.
         if (!read_type(b, i, false, file)) {
             if (t[i].kind != Name || word(b, i, "mut")) return Void;
@@ -1300,7 +1301,8 @@ GPU void index_program(Input b) {
                 }
                 if (f.kind == Plain && word(b, i, "C") && t[i+1].kind == '.') {
                     if (signal_binding) f.kind = SignalBinding;
-                    f.external = next_symbol++;
+                    if (next_symbol > 65535) return fail(b, i, 11);
+                    f.external = ushort(next_symbol++);
                     i += 2;
                 }
                 if (t[i].kind != Name) return fail(b, i, 3);
@@ -1452,7 +1454,7 @@ GPU void index_program(Input b) {
                     continue;
                 }
                 while (t[i].kind != ')') {
-                    if (f.argc == 16) return fail(b, i, 3);
+                    if (f.argc == (f.external ? 16 : 32)) return fail(b, i, 3);
                     if (!f.external && word(b, i, "mut")) {
                         f.mut_args |= 1u << f.argc;
                         i++;

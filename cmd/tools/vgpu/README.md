@@ -58,7 +58,7 @@ build defines. Use explicit input files when other build selectors are needed.
 
 ## Supported subset
 
-- Functions with up to sixteen named parameters including the receiver, mutable arguments,
+- Functions with up to 32 named parameters including the receiver, mutable arguments,
   and up to eight results. Forward calls and recursion work. Value-returning functions need
   a top-level return. Bind multiple results with a matching declaration, e.g. `a, b := pair()!`.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
