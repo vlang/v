@@ -4,6 +4,8 @@
 for example `v new --lib my_library` or `v new --web my_app`. After normalization, new library names
 must start with a lowercase letter and contain only lowercase letters, digits and underscores.
 V keywords are rejected before any files are written.
+`v init --lib` applies the same checks when deriving a module name from the directory,
+after replacing hyphens with underscores.
 
 `v init` sets up the current directory. If it already contains a valid `v.mod`, its module name
 is used in the completion message and `.gitignore`. Generated library identifiers
