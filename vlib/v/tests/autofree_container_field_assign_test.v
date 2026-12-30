@@ -338,9 +338,9 @@ fn test_autofree_container_field_assign() {
 		lines := out.output.all_after('BEGIN').all_before('END').split_into_lines()
 		allocations := lines.filter(it.starts_with('_v_malloc') || it.starts_with('malloc_noscan')
 			|| it.starts_with('vcalloc ')).len
-		// Freeing nil does nothing.
+		// Freeing nil does nothing. `%p` prints nil as `(nil)` with glibc, and `0x0` or `0` elsewhere.
 		frees := lines.filter(it.contains('free ptr:') && !it.trim_space().ends_with(' 0x0')
-			&& !it.trim_space().ends_with(' 0')).len
+			&& !it.trim_space().ends_with(' 0') && !it.trim_space().ends_with(' (nil)')).len
 		assert allocations > 0, '${jobs}: ${out.output}'
 		assert frees == allocations, '${jobs}: ${frees} of ${allocations} freed'
 	}
