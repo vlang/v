@@ -16480,6 +16480,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 	}
 	mut new_children := []NodeId{cap: node.children_count}
 	mut index_lhs_pending_end := 0
+	mut replaced_option := u32(0)
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		if i % 2 == 0 {
@@ -16494,6 +16495,12 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 			writes_unwrapped_payload := node.op == .assign && i + 1 < node.children_count
 				&& t.a.nodes[child_id].kind != .ident
 				&& t.assignment_keeps_option_unwrap(child_id, t.child(node, i + 1))
+			replaced_option = if node.op == .assign && !writes_unwrapped_payload
+				&& t.a.nodes[child_id].kind == .selector {
+				t.declared_option_type(child_id)
+			} else {
+				u32(0)
+			}
 			new_children << if node.op == .assign && !writes_unwrapped_payload {
 				t.transform_lvalue_without_smartcast(child_id)
 			} else {
@@ -16514,6 +16521,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 			} else {
 				t.original_expr_type(lhs_id)
 			}
+			if replaced_option != 0 { lhs_type_id = replaced_option }
 			if lhs_type_id == 0 {
 				lhs_type_id = t.lvalue_type(lhs_id)
 			}
@@ -16604,6 +16612,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				t.lvalue_type(t.first_child(node))
 			}
 		}
+		if replaced_option != 0 { lhs_type_name = replaced_option }
 		if lhs_type_name == 0 {
 			lhs_type_name = t.lvalue_type(new_children[0])
 		}
@@ -17620,6 +17629,14 @@ fn (t &Transformer) assignment_preserves_smartcast(op Op, lhs_id NodeId, rhs_id 
 	target_variant_id := t.smartcast_target_type(sc)
 	if target_variant_id == 0 { return false }
 	return t.tc.assignment_keeps_narrowing(op, lhs_id, rhs_id, *t.tc.parse_type(target_variant_id))
+}
+
+// declared_option_type returns the type of the field `id` if it is an option, and 0 for another
+// field. In `if x.rec != none {`, `x.rec` reads as its payload, but `x.rec = none` replaces the
+// option.
+fn (t &Transformer) declared_option_type(id NodeId) u32 {
+	declared := t.raw_expr_type_without_smartcast(id)
+	return if t.is_optional_type_name(declared) { declared } else { 0 }
 }
 
 // assignment_keeps_option_unwrap reports whether `lhs_id` is unwrapped by an option
