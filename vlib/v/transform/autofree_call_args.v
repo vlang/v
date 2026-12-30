@@ -249,7 +249,7 @@ fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name st
 			!t.tc.ownership_temporary_call_is_fresh(receiver, t.autofree_generic_return_spec(receiver, false))
 				&& !t.autofree_receiver_is_fresh(receiver)
 				&& !t.tc.ownership_call_literal_borrows_elements(receiver, receiver_type)
-				&& !(receiver_node.kind in [.struct_init, .assoc]
+				&& !(receiver_node.kind in [.struct_init, .assoc, .array_literal, .map_init]
 					&& t.tc.ownership_independent_literal(receiver, receiver_type.source_type_id()))
 				&& t.autofree_temporary_projection_root(receiver) == none && 
 			// A by-value struct literal can borrow some fields while owning the others.
