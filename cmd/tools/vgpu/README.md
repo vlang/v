@@ -199,6 +199,12 @@ build selectors are needed.
   Enum fields accept defaults such as `status State = .ready`. Enums can have methods
   and a byte backing type, as in `enum Kind as u8 { first last }`.
   The members of an `@[flag]` enum have successive power-of-two values (up to 32 bits).
+  Integer fields can use a named constant of the same type, including a `u32` default.
+- The GPU resolves `ChanState`, `AttributeKind`, `VAttribute`, `StrIntpType` and `ArrayFlags`
+  from their public declarations in `vlib/builtin`. The standalone driver reads those files
+  relative to its working directory when the names occur in source. An imported module can
+  declare its own type with the same name. A qualified name only searches the named module.
+  Redeclaring one of these types in `main` reports `cannot redeclare a built-in type`.
 - Sum types with up to 32 distinct variants support integers, booleans, strings, enums,
   structs and arrays. Wrap values explicitly with `Value(item)` or pass a variant where a
   sum is expected in an argument, return, assignment or field. Each box contains a tag
@@ -387,7 +393,8 @@ build selectors are needed.
   checking `C.SIG_ERR`. Signal callbacks must follow POSIX signal safety rules.
   The target supports `C.SIG_BLOCK`, `C.EINVAL`, thread-local `C.errno`, signal masks via
   `&u32` and `#flag -lpthread` through libSystem. Call statements can discard errors with
-  `or {}`. Other C macro definitions remain unsupported.
+  `or {}`. The target accepts `@[trusted]` on explicit `fn C.name(...)` declarations.
+  Other C macro definitions remain unsupported.
 - For the driver's `native_object_cache.h` insert and matching V declaration of
   `C.v_native_object_cache_publish`, the GPU emits a Darwin `link` call. Publication returns
   zero on success and the system error number on failure, preserving an existing destination.

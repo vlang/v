@@ -13,7 +13,7 @@ fn expand_test_file(input string) Generics {
 		n:      n
 	}
 	tokenize(src, mut g.tokens, 0, n - 4)
-	g.work[0] = u32(has_templates(src, g.tokens, 0))
+	g.work[0] = file_features(src, g.tokens, 0) & template_flag
 	specialize_templates(mut g)
 	return g
 }

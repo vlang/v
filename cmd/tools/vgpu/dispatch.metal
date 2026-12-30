@@ -5,11 +5,29 @@
 #define INPUT Input{src, files, state, tokens, functions, code, object}
 
 kernel void lex_files(ARGS) {
-    lex(INPUT, files[id], files[id + 1] - 4);
-    code[files[id]] = has_templates(src, tokens, files[id]);
+    uint begin = files[id], end = files[id+1]-4;
+    uint tag = file_tag(INPUT, id);
+    if (tag & builtin_scope) {
+        tokenize(src, tokens, begin, end);
+        if (!builtin_declarations(src, tokens, begin, end, tag ^ builtin_scope))
+            tokens[begin].kind = Bad;
+        code[begin] = 0;
+        return;
+    }
+    lex(INPUT, begin, end);
+    uint features = file_features(src, tokens, begin);
+    code[begin] = features & template_flag;
+    code[begin+1] = features & ~template_flag;
 }
 
 kernel void index_functions(ARGS) {
+    uint missing = missing_builtins(files, code, state->file_count);
+    if (missing) {
+        state->error = 16;
+        state->count = builtin_scope;
+        state->size = missing;
+        return;
+    }
     Generics g = {src, files, tokens, code, files[state->file_count], state->file_count};
     specialize_templates(g);
     if (g.err) { state->error = g.err; state->pos = g.pos; return; }

@@ -2,6 +2,7 @@ module main
 
 import encoding.binary
 import os
+import standalone.builtinfiles
 import v.pref
 
 // Bindings shared by the GPU passes, in device argument order.
@@ -100,6 +101,7 @@ fn (batch Batch) diagnostic(code u32, pos u32) IError {
 		'cyclic constant initializer',
 		'call requires an unsafe block',
 		'unsupported floating-point literal',
+		'cannot redeclare a built-in type',
 	]
 	message := if code < messages.len { messages[code] } else { 'unknown GPU error ${code}' }
 	if pos >= batch.bytes.len {
@@ -126,6 +128,16 @@ mut:
 fn compile(mut batch Batch) ![]u8 {
 	mut job := dispatch(batch)!
 	for job.state[0] == 16 {
+		// A built-in request carries a file mask instead of an import span.
+		if job.state[3] == builtinfiles.scope {
+			for group := 1; group <= builtinfiles.last_group; group *= 2 {
+				if job.state[2] & u32(group) == 0 { continue }
+				file := os.join_path(@VMODROOT, builtinfiles.path(group))
+				batch.append_sources(file, job.state[3] + u32(group))!
+			}
+			job = dispatch(batch)!
+			continue
+		}
 		// The device identified the import and returns its source span and
 		// token index. Resolve files relative to the program, then vlib.
 		start := job.state[1]

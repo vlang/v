@@ -2,6 +2,7 @@
 // supplies process, file, Metal and linker operations. All sizes are bytes.
 module main
 
+import builtinfiles
 import diagnostics
 
 fn C.vg_argc() int
@@ -9,6 +10,7 @@ fn C.vg_arg_is(index int, value &char) int
 fn C.vg_message(message &char)
 fn C.vg_load_arg(index int) int
 fn C.vg_load_file(path &char) int
+fn C.vg_append_file(path &u8, tag int) int
 fn C.vg_source_size() int
 fn C.vg_buffer(slot int, size int)
 fn C.vg_state(index int, value int)
@@ -65,7 +67,22 @@ fn run(input int, output int) int {
 		if status == 0 { return C.vg_finish(output, rebuild) }
 		if status != 16 { return 1 }
 		pos := C.vg_result(1)
-		files = C.vg_load_module(pos, C.vg_result(2), C.vg_result(3))
+		mod_id := C.vg_result(3)
+		if mod_id == builtinfiles.scope {
+			mask := C.vg_result(2)
+			mut group := 1
+			for group <= builtinfiles.last_group {
+				if (mask & group) != 0 {
+					path := builtinfiles.path(group)
+					// The runtime copies the NUL-terminated file path during this call.
+					unsafe { files = C.vg_append_file(path.str, mod_id + group) }
+					if files <= 0 { return 1 }
+				}
+				group = group * 2
+			}
+			continue
+		}
+		files = C.vg_load_module(pos, C.vg_result(2), mod_id)
 		if files == 0 { diagnostics.diagnose(16, pos) }
 	}
 	return 1

@@ -88,7 +88,7 @@ static NSArray *source_files(NSString *path) {
     return selected;
 }
 
-static int load_sources(NSString *path, unsigned module_id) {
+static int load_sources(NSString *path, unsigned module_id, BOOL allow_file) {
     BOOL directory = NO;
     [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory];
     NSUInteger before = paths.count;
@@ -97,7 +97,7 @@ static int load_sources(NSString *path, unsigned module_id) {
         for (NSString *file in source_files(path)) {
             if (!append_file([path stringByAppendingPathComponent:file])) return 0;
         }
-    } else if (module_id || !append_file(path)) return 0;
+    } else if (!allow_file || !append_file(path)) return 0;
     if (before == paths.count) return 0;
     for (NSUInteger i = before; i < paths.count; i++) {
         unsigned tag = module_id | ([paths[i] hasSuffix:@".c.v"] ? 0x80000000u : 0);
@@ -114,9 +114,15 @@ int vg_load_file(const char *input) {
         offsets = [NSMutableData data];
         modules = [NSMutableData data];
         paths = [NSMutableArray array];
-        int count = load_sources(@(input), 0);
+        int count = load_sources(@(input), 0, YES);
         if (!count) vg_message("no V sources");
         return count;
+    }
+}
+
+int vg_append_file(const char *path, unsigned tag) {
+    @autoreleasepool {
+        return load_sources(@(path), tag, YES);
     }
 }
 
@@ -133,7 +139,7 @@ int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
         BOOL directory = NO;
         if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory] || !directory)
             path = [@"vlib" stringByAppendingPathComponent:relative];
-        return load_sources(path, module_id);
+        return load_sources(path, module_id, NO);
     }
 }
 

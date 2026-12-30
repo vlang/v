@@ -263,6 +263,65 @@ fn main() {
 	}
 }
 
+fn test_metal_builtin_types() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_builtins_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		file := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'program')
+		os.mkdir(os.join_path(dir, 'lib'))!
+		os.mkdir(os.join_path(dir, 'foo'))!
+		os.write_file(os.join_path(dir, 'lib', 'index.v'), 'module lib
+pub fn step(s ChanState) ChanState {
+	if s == .success { return .not_ready }
+	return .closed
+}
+pub fn ready() int { return int(step(.success)) }
+')!
+		os.write_file(os.join_path(dir, 'foo', 'foo.v'), 'module foo
+pub enum ChanState { local = 17 }
+')!
+		os.write_file(file, 'module main
+import lib
+import foo
+@[trusted]
+fn C.abs(n int) int
+const scanning = u32(4294967295)
+struct Waiter { state u32 = scanning }
+fn main() {
+	println(lib.ready())
+	println(int(foo.ChanState.local))
+	println(int(ArrayFlags.noscan_data))
+	println(int(StrIntpType.si_u64))
+	a := VAttribute{kind: .number}
+	println(int(a.kind))
+	println(a.kind == AttributeKind.number)
+	w := Waiter{}
+	println(w.state == scanning)
+	println(C.abs(-3))
+}
+')!
+		build(file, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1\n17\n32\n8\n2\ntrue\ntrue\n3'
+		for input, message in {
+			'enum ChanState { local }\nfn main() {}':                                                          'cannot redeclare a built-in type'
+			'import lib\nfn main() { println(int(lib.ChanState.closed)) }':                                    'unknown name'
+			'@[trusted]\nfn main() {}':                                                                        'invalid module or function declaration'
+			'const x = i32(1)\nstruct Waiter { state u32 = x }\nfn main() { w := Waiter{} println(w.state) }': 'type mismatch'
+		} {
+			os.write_file(file, 'module main\n${input}')!
+			build(file, program) or {
+				assert err.msg().contains(message), err.msg()
+				continue
+			}
+			assert false, 'unexpectedly compiled ${input}'
+		}
+	}
+}
+
 fn test_metal_self_rebuilds_from_source() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu self ${os.getpid()}')
@@ -270,8 +329,10 @@ fn test_metal_self_rebuilds_from_source() ! {
 		defer { os.rmdir_all(dir) or {} }
 		src := os.join_path(dir, 'cmd', 'tools', 'vgpu')
 		os.mkdir_all(os.join_path(src, 'standalone', 'diagnostics'))!
+		os.mkdir_all(os.join_path(src, 'standalone', 'builtinfiles'))!
 		for name in ['bindings.metal', 'frontend.h', 'arm64.h', 'macho.h', 'dispatch.metal',
-			'standalone/driver.c.v', 'standalone/diagnostics/diagnostics.c.v'] {
+			'standalone/driver.c.v', 'standalone/diagnostics/diagnostics.c.v',
+			'standalone/builtinfiles/builtinfiles.v'] {
 			os.cp(os.join_path(@DIR, name), os.join_path(src, name))!
 		}
 		first := os.join_path(dir, 'first')
@@ -301,6 +362,16 @@ fn test_metal_self_rebuilds_from_source() ! {
 		hello := os.exec([second, '-o', 'hello', 'hello.v'])
 		assert hello.exit_code == 0, hello.output
 		assert os.exec(['./hello']).output.trim_space() == 'compiled by generation three'
+		// The device uses this checkout's declaration, including explicit values.
+		os.mkdir_all('vlib/builtin')!
+		os.write_file('vlib/builtin/chan_option_result.v', 'module builtin
+pub enum ChanState { success = 41 closed }
+pub fn unrelated() { panic("unused") }
+')!
+		os.write_file('state.v', 'fn main() { println(int(ChanState.closed)) }')!
+		state_build := os.exec([second, '-o', 'state', 'state.v'])
+		assert state_build.exit_code == 0, state_build.output
+		assert os.exec(['./state']).output.trim_space() == '42'
 		// The standalone compiler resolves vlib from its working tree. Exercise
 		// raw path bytes and run the result from a different directory.
 		root_dir := os.join_path(dir, r'root $tree')

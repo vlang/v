@@ -45,13 +45,19 @@ fn application(src []u8, tokens []Token, i u32) u32 {
 	return n
 }
 
-fn has_templates(src []u8, tokens []Token, begin u32) bool {
+const template_flag = u32(16)
+
+fn file_features(src []u8, tokens []Token, begin u32) u32 {
+	mut features := u32(0)
 	mut i := begin
 	for tokens[i].kind != 0 {
-		if application(src, tokens, i) != 0 { return true }
+		if (features & template_flag) == 0 && application(src, tokens, i) != 0 {
+			features |= template_flag
+		}
+		features |= builtin_source(src, tokens[i])
 		i++
 	}
-	return false
+	return features
 }
 
 fn generic_error(mut g Generics, i u32, err u32) {
@@ -104,7 +110,7 @@ fn generic_owner(g Generics, name u32, file u32) u32 {
 				mut f := u32(0)
 				for f < g.count {
 					id := generic_module(g, f)
-					if id != 0 {
+					if id != 0 && (id & builtin_scope) == 0 {
 						mut j := u32(0)
 						for j <= last - start && same_spelling(g.src, g.tokens[id + j], g.tokens[start + j]) {
 							j++

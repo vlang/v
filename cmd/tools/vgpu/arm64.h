@@ -1958,7 +1958,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint err = enum_member(c, type);
                 if (err) return err;
             } else if (k == Name && (qualified || lookup(c, c.i) < 0)) {
-                uint slot = function_slot(c.b, c.i, mod, external);
+                uint slot = external ? function_slot(c.b, c.i, mod, true) : lookup_slot(c.b, c.i, mod, qualified);
                 if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
                 uint fn = concrete_function(c, c.b.object[slot]-1, c.i);
                 if (fn == c.b.state->capacity) return 10;
@@ -3872,11 +3872,12 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             if (err) return err;
         } else if (next != c.i && type == Bool) {
             emit(c, word(c.b, c.i+1, "true") ? 0x52800020 : 0x52800000);
-        } else if (next != c.i && type == Int && c.b.tokens[c.i+1].kind == Name) {
+        } else if (next != c.i && (signed_type(type) || unsigned_type(type)) &&
+                   c.b.tokens[c.i+1].kind == Name) {
             uint slot = function_slot(c.b, c.i+1, file_module(c.b, f.file), false);
             if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
             uint id = c.b.object[slot]-1;
-            if (c.b.functions[id].kind != ConstantDecl || c.b.functions[id].result != Int) return 18;
+            if (c.b.functions[id].kind != ConstantDecl || c.b.functions[id].result != type) return 18;
             emit_call(c, id);
         } else if (next != c.i && (signed_type(type) || unsigned_type(type))) {
             c.i++;

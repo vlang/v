@@ -177,7 +177,8 @@ GPU uint file_tag(Input b, uint file) {
 }
 
 GPU uint file_module(Input b, uint file) {
-    return file_tag(b, file) & 0x7fffffffu;
+    uint tag = file_tag(b, file);
+    return tag & builtin_scope ? builtin_scope : tag & 0x7fffffffu;
 }
 
 GPU uint import_end(Input b, uint first) {
@@ -194,7 +195,7 @@ GPU uint imported_module(Input b, uint first) {
     uint last = import_end(b, first);
     for (uint file = 0; file < b.state->file_count; file++) {
         uint id = file_module(b, file);
-        if (!id || last-first != import_end(b, id)-id) continue;
+        if (!id || id == builtin_scope || last-first != import_end(b, id)-id) continue;
         uint i = 0;
         while (i <= last-first && same(b, first+i, id+i)) i += 2;
         if (i > last-first) return id;
@@ -416,7 +417,7 @@ GPU uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const 
         Function f = b.functions[entry-1];
         bool matches = external == bool(f.external);
         if (!external && matches) {
-            if (mod >= ArrayUnit) {
+            if (mod >= ArrayUnit && mod != builtin_scope) {
                 bool is_static = mod >= StaticScope;
                 Function owner = b.functions[mod - (is_static ? StaticScope : ArrayUnit)];
                 matches = f.kind == (is_static ? StaticMethod : Method) &&
@@ -432,6 +433,16 @@ GPU uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const 
 
 GPU uint function_slot(Input b, uint name, uint mod, bool external) {
     return function_slot(b, b.tokens[name], mod, external);
+}
+
+// Local declarations take precedence. An explicitly qualified name must
+// resolve within its own module, including when that module is missing it.
+GPU uint lookup_slot(Input b, uint name, uint mod, bool qualified) {
+    uint slot = function_slot(b, name, mod, false);
+    if (!qualified && mod != builtin_scope && slot < table_size(b) && !b.object[slot] &&
+        builtin_source(b.src, b.tokens[name]))
+        return function_slot(b, name, builtin_scope, false);
+    return slot;
 }
 
 GPU uint integer_type(Input b, uint i) {
@@ -690,7 +701,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             if (!mod) { i = start; return Void; }
             i += 2;
         }
-        uint slot = function_slot(b, i, mod, false);
+        uint slot = lookup_slot(b, i, mod, qualified);
         if (slot < table_size(b) && b.object[slot]) {
             uint index = b.object[slot]-1;
             if (index >= b.state->count) { i = start; return Void; }
@@ -840,9 +851,10 @@ GPU uint field_default(Input b, uint i, uint type) {
         return b.tokens[i].kind == FloatLit ? i+1 : 0;
     }
     if (type == Str && b.tokens[i].kind == StringLit) return i+1;
-    if (type == Int && (b.tokens[i].kind == Name || b.tokens[i].kind == RuneLit)) return i+1;
+    if (type == Int && b.tokens[i].kind == RuneLit) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
     if (signed_type(type) || unsigned_type(type)) {
+        if (b.tokens[i].kind == Name) return i+1;
         if (!unsigned_type(type) && b.tokens[i].kind == '-') i++;
         if (b.tokens[i].kind == Number) {
             // Literal products such as the default compiler thread stack size.
@@ -1045,7 +1057,9 @@ GPU_NOINLINE void declare_types(Input b) {
             bool iface = word(b, i, "interface") && t[i+2].kind == '{';
             if (!alias && !enumeration && !iface && !((word(b, i, "struct") || word(b, i, "union")) && t[i+2].kind == '{')) continue;
             if (enumeration && t[i+2].kind != '{' && !word(b, i+2, "as")) continue;
-            uint slot = function_slot(b, i+1, file_module(b, file), false);
+            uint mod = file_module(b, file);
+            if (!mod && builtin_source(b.src, t[i+1])) return fail(b, i+1, 23);
+            uint slot = function_slot(b, i+1, mod, false);
             if (st.count == st.capacity || slot == table_size(b)) return fail(b, i+1, 11);
             if (b.object[slot]) return fail(b, i+1, 4);
             Function f = {};
@@ -1590,7 +1604,7 @@ GPU void index_program(Input b) {
         uint mod = file_module(b, file);
         if (!t[i].kind) continue;
         if (word(b, i, "module")) {
-            if (mod ? !same(b, i+1, import_end(b, mod)) : !word(b, i+1, "main"))
+            if (mod != builtin_scope && (mod ? !same(b, i+1, import_end(b, mod)) : !word(b, i+1, "main")))
                 return fail(b, i+1, 2);
             i += 2;
         } else if (mod) return fail(b, i, 2);
@@ -1691,6 +1705,12 @@ GPU void index_program(Input b) {
             }
             while (t[i].kind == '@' && t[i+1].kind == '[') {
                 uint attr = i+2;
+                // Explicit C declarations already use this calling convention.
+                if (word(b, attr, "trusted") && t[attr+1].kind == ']' &&
+                    word(b, attr+2, "fn") && word(b, attr+3, "C") && t[attr+4].kind == '.') {
+                    i = attr+2;
+                    break;
+                }
                 if (word(b, attr, "flag") && t[attr+1].kind == ']' &&
                     word(b, attr+2+uint(word(b, attr+2, "pub")), "enum")) {
                     i = attr+2;
