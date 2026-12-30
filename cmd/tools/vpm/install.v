@@ -92,7 +92,7 @@ fn vpm_install(query []string) {
 		if modules.len > 0 {
 			mut i_deleted := []int{}
 			for i, m in modules {
-				if m.name in installed_modules {
+				if normalize_mod_path(m.name) in installed_modules {
 					already_installed << m.name
 					i_deleted << i
 				}
