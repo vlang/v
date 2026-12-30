@@ -31,6 +31,9 @@ the timestamp, including when it has already expired.
 Far-future deadlines, including dates in year 9999, remain finite and retain their full timestamp.
 Waits use bounded intervals internally so the remaining time cannot overflow a duration.
 
+TCP `read_line` and `read_line_max` wait for input without changing the socket's blocking mode.
+This lets a concurrent timed write continue to use nonblocking sends on Windows.
+
 TCP writes share a single deadline across partial sends and readiness waits.
 Unless an explicit deadline is set, the write timeout starts when the write begins.
 After a timeout, `last_write_sent` counts the bytes accepted by the local TCP stack.
