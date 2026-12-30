@@ -21,9 +21,9 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		}
 		FfiLifetimeCase{
 			name:     'checked_optional'
-			batch:    'valid_optionals'
+			batch:    'valid_pointers'
 			accepted: true
-			source:   "@[nonnull: 'p']\nfn C.check_ptr(p ?&u8) int\nfn maybe() ?&u8 {\n\treturn none\n}\nfn main() { s := 'hi'\n\tval := maybe()\n\tn := C.check_ptr(val or { s.str })\n\tprintln(n) }\n"
+			source:   "@[nonnull: 'p']\nfn C.check_optional_ptr(p ?&u8) int\nfn maybe() ?&u8 {\n\treturn none\n}\nfn main() { s := 'hi'\n\tval := maybe()\n\tn := C.check_optional_ptr(val or { s.str })\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'unknown_unannotated'
@@ -85,9 +85,9 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		}
 		FfiLifetimeCase{
 			name:     'unchecked_optional'
-			batch:    'invalid_optionals'
+			batch:    'invalid_calls'
 			accepted: false
-			source:   "@[nonnull: 'p']\nfn C.check_ptr(p ?&u8) int\nfn maybe() ?&u8 {\n\treturn none\n}\nfn main() { val := maybe()\n\tn := C.check_ptr(val)\n\tprintln(n) }\n"
+			source:   "@[nonnull: 'p']\nfn C.check_optional_ptr(p ?&u8) int\nfn maybe() ?&u8 {\n\treturn none\n}\nfn main() { val := maybe()\n\tn := C.check_optional_ptr(val)\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'unknown_param'
@@ -115,9 +115,9 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		}
 		FfiLifetimeCase{
 			name:     'noescape_optional'
-			batch:    'valid_optionals'
+			batch:    'valid_pointers'
 			accepted: true
-			source:   "@[noescape: 'p']\nfn use_ptr(p ?&u8) int {\n\treturn if p == none { 0 } else { 1 }\n}\nfn main() {\n\tprintln(use_ptr(none))\n\tp := ?&u8(none)\n\tprintln(use_ptr(p))\n}\n"
+			source:   "@[noescape: 'p']\nfn use_optional_ptr(p ?&u8) int {\n\treturn if p == none { 0 } else { 1 }\n}\nfn main() {\n\tprintln(use_optional_ptr(none))\n\tp := ?&u8(none)\n\tprintln(use_optional_ptr(p))\n}\n"
 		}
 		FfiLifetimeCase{
 			name:     'noescape_nonnull_nil'
@@ -139,21 +139,21 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		}
 		FfiLifetimeCase{
 			name:     'parameter_shadows_annotated_function'
-			batch:    'valid_optionals'
+			batch:    'valid_pointers'
 			accepted: true
-			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { return 1 }\nfn invoke(callback fn (?&u8) int) int { return callback(none) }\nfn main() {\n\tprintln(invoke(fn (p ?&u8) int { return if p == none { 0 } else { 1 } }))\n}\n"
+			source:   "@[nonnull: 'p']\nfn param_callback(p ?&u8) int { return 1 }\nfn invoke(param_callback fn (?&u8) int) int { return param_callback(none) }\nfn main() {\n\tprintln(invoke(fn (p ?&u8) int { return if p == none { 0 } else { 1 } }))\n}\n"
 		}
 		FfiLifetimeCase{
 			name:     'direct_annotated_function_none'
 			batch:    'invalid_calls'
 			accepted: false
-			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { return 1 }\nfn main() { println(callback(none)) }\n"
+			source:   "@[nonnull: 'p']\nfn callback(p ?&u8) int { _ = p; return 1 }\nfn main() { println(callback(none)) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'generic_annotated_function_none'
-			batch:    'invalid_optionals'
+			batch:    'invalid_calls'
 			accepted: false
-			source:   "@[nonnull: 'p']\nfn callback[T](p ?&u8, value T) int { return 1 }\nfn main() { println(callback[int](none, 1)) }\n"
+			source:   "@[nonnull: 'p']\nfn generic_callback[T](p ?&u8, value T) int { _ = p; _ = value; return 1 }\nfn main() { println(generic_callback[int](none, 1)) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'non_fn_target'
@@ -171,7 +171,7 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 			name:     'method_nil'
 			batch:    'invalid_calls'
 			accepted: false
-			source:   "struct Buf {\n\tmut:\n\t\tn int\n}\n@[nonnull: 'p']\nfn (b &Buf) write(p &u8) int {\n\treturn 0\n}\nfn main() { mut b := Buf{}\n\tm := unsafe { b.write(nil) }\n\tprintln(m) }\n"
+			source:   "struct Buf {\n\tmut:\n\t\tn int\n}\n@[nonnull: 'p']\nfn (b &Buf) write(p &u8) int {\n\t_ = p\n\treturn 0\n}\nfn main() { mut b := Buf{}\n\tm := unsafe { b.write(nil) }\n\tprintln(m) }\n"
 		}
 	]
 	// The standalone FastC parser must reject contracts it cannot check.
