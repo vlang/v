@@ -297,7 +297,7 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // index, so equal spellings in different modules remain distinct.
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, SignalBinding, StructDecl };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OptionalRecord = 1 << 17, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
+    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalRecord = 1 << 17, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     EnumBase = 1 << 20, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
     MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
     Record = MapBase + 4 * MapKeyUnit, Reference = 1 << 23, ArrayUnit = 1 << 24,
@@ -318,6 +318,8 @@ GPU bool fixed_i32(uint type) { return fixed_length(type) && (type & 12288) == 1
 GPU uint fixed_tag(uint type) { return type == I32 ? 12288 : type == U64 ? 8192 : type == U8 ? 4096 : 0; }
 
 GPU uint element_type(uint type) {
+    // Opaque is outside the array tag range. Only voidptr uses this slot.
+    if (type == ArrayUnit + OpaqueSlot) return Opaque;
     if (fixed_i32(type)) return I32;
     if (fixed_length(type)) return type & 8192 ? U64 : type & 4096 ? U8 : Int;
     return named_bytes(type) ? U8 : type - ArrayUnit;
@@ -470,7 +472,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     } else if (rank && reference) {
         // Dynamic arrays store record references in ordinary pointer-sized slots.
         i++;
-    } else if (!rank && !map && word(b, i, "voidptr")) type = Opaque;
+    } else if (!map && word(b, i, "voidptr")) type = rank ? OpaqueSlot : Opaque;
     else if (!rank && !map && b.tokens[i].kind == And && word(b, i+1, "char")) {
         i += 2;
         return CStrPointer;

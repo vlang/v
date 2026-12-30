@@ -1601,6 +1601,36 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 	}
 }
 
+fn test_metal_driver_scope_pointers() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_scopes_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		driver := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'driver', 'driver.v'))!
+		os.write_file(os.join_path(dir, 'main.v'), 'module main\n' +
+			source_block(driver, 'fn transform_helper_scopes_fit_retention_budget(')! + '
+struct Scope { id int }
+fn main() {
+	first := &Scope{id: 1}
+	second := &Scope{id: 2}
+	ptr := unsafe { voidptr(first) }
+	mut scopes := []voidptr{}
+	scopes << ptr
+	scopes << unsafe { voidptr(second) }
+	println(transform_helper_scopes_fit_retention_budget(scopes))
+	for scope in scopes { println(scope == ptr) }
+	items := [ptr, scopes[1]]
+	println(items[1] == scopes[1])
+}
+')!
+		program := os.join_path(dir, 'scopes')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'false\ntrue\nfalse\ntrue'
+	}
+}
+
 fn test_metal_driver_optional_flags() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_flags_${os.getpid()}')

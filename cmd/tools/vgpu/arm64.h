@@ -1457,6 +1457,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             emit(c, Push);
         } else if ((k == ',' || k == ']') && depth && ops[depth-1].kind == ArrayLiteral) {
             LOCAL Operator &array = ops[depth-1];
+            if (c.type == Opaque) c.type = OpaqueSlot;
             if (c.type >= 32 * ArrayUnit || !c.type) return 18;
             if (array.target && array.target != c.type) return 18;
             array.target = c.type;
