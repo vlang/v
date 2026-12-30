@@ -195,12 +195,22 @@ fn (mut p FlowParser) read_key() !string {
 	start := p.pos
 	for p.pos < p.src.len {
 		ch := p.src[p.pos]
-		if (ch == `:` && (p.pos + 1 == p.src.len || p.src[p.pos + 1].is_space() || p.src[p.pos + 1] in [`,`, `]`, `}`])) || ch in [`,`, `}`] || (ch == `#` && p.pos > start && p.src[p.pos - 1].is_space()) {
+		if (ch == `:` && p.is_separator_colon()) || ch in [`,`, `}`]
+			|| (ch == `#` && p.pos > start && p.src[p.pos - 1].is_space()) {
 			break
 		}
 		p.pos++
 	}
 	return p.src[start..p.pos].trim_space()
+}
+
+// is_separator_colon reports whether the colon at `p.pos` ends a plain scalar.
+fn (p &FlowParser) is_separator_colon() bool {
+	if p.pos + 1 >= p.src.len {
+		return true
+	}
+	next := p.src[p.pos + 1]
+	return next.is_space() || next in [`,`, `[`, `]`, `{`, `}`]
 }
 
 fn (mut p FlowParser) parse_plain_token() string {
@@ -210,13 +220,7 @@ fn (mut p FlowParser) parse_plain_token() string {
 	for p.pos < p.src.len {
 		ch := p.src[p.pos]
 		if bracket_depth == 0 && brace_depth == 0 {
-			if ch == `:` && (p.pos + 1 == p.src.len || p.src[p.pos + 1].is_space() || p.src[p.pos + 1] in [
-				`,`,
-				`]`,
-				`}`,
-			]) {
-				break
-			}
+			if ch == `:` && p.is_separator_colon() { break }
 			if ch == `#` && p.pos > start && p.src[p.pos - 1].is_space() { break }
 		}
 		if ch == `[` {
