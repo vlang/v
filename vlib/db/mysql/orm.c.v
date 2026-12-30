@@ -24,6 +24,7 @@ pub fn (mut db DB) select_plan(config orm.SelectConfig, plan &orm.SqlQuery) ![][
 fn (db DB) select_query(config orm.SelectConfig, query string, where orm.QueryData, data orm.QueryData) ![][]orm.Primitive {
 	mut result := [][]orm.Primitive{}
 	mut stmt := db.init_stmt(query)
+	defer { stmt.close() or {} }
 	stmt.prepare()!
 
 	mysql_stmt_bind_query_data(mut stmt, where)!
@@ -145,7 +146,7 @@ fn (db DB) select_query(config orm.SelectConfig, query string, where orm.QueryDa
 		result << row
 	}
 
-	stmt.close()!
+	
 
 	return result
 }
@@ -281,6 +282,7 @@ pub fn (mut db DB) orm_release_savepoint(name string) ! {
 // This is commonly used for `INSERT`, `UPDATE`, `CREATE`, `DROP`, and `DELETE` queries.
 fn mysql_stmt_worker(db DB, query string, data orm.QueryData, where orm.QueryData) ! {
 	mut stmt := db.init_stmt(query)
+	defer { stmt.close() or {} }
 	stmt.prepare()!
 
 	mysql_stmt_bind_query_data(mut stmt, data)!
@@ -291,7 +293,7 @@ fn mysql_stmt_worker(db DB, query string, data orm.QueryData, where orm.QueryDat
 	}
 
 	stmt.execute()!
-	stmt.close()!
+	
 }
 
 // mysql_stmt_bind_query_data binds all the fields of `q` to the `stmt`.
