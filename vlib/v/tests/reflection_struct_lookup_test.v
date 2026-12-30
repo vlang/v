@@ -36,4 +36,34 @@ fn test_struct_wrapped_field_types() {
 	assert fields[0].typ.has_flag(.atomic_f)
 	assert fields[1].typ.idx() == typeof[int]().idx
 	assert fields[1].typ.has_flag(.shared_f)
+	$for field in ReflectedWrappedFields.fields {
+		assert field.typ == field.unaliased_typ
+	}
+}
+
+struct Box[T] {
+	item T
+}
+
+fn test_qualified_type_argument() {
+	// The C registry only contains the generic declaration.
+	$if native ? {
+		typ := reflection.type_of(Box[reflection.Type]{})
+		assert typ.name == 'Box[reflection.Type]'
+		assert typ.sym.name == typ.name
+		assert typ.sym.mod == 'main'
+	}
+}
+
+struct ReflectedContainer {
+	ReflectedPoint
+}
+
+fn test_embedded_field() {
+	typ := reflection.type_of(ReflectedContainer{})
+	fields := (typ.sym.info as reflection.Struct).fields
+	assert fields.len == 1
+	assert fields[0].name == 'ReflectedPoint'
+	assert fields[0].typ.idx() == typeof[ReflectedPoint]().idx
+	assert !fields[0].is_pub && !fields[0].is_mut
 }

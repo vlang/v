@@ -5035,7 +5035,7 @@ fn (t &Transformer) field_meta_for(name string, ftyp_id u32, resolved_typ_id u32
 		core_id = t.trimmed_type_id(raw_base(core_id))
 	}
 	// Field flags carry the wrappers separately. Keep explicit pointer depth in the index.
-	index_type := core_id
+	typ_id := t.type_index(core_id, decl_module)
 	for is_pointer_type(core_id) {
 		indir++
 		core_id = raw_base(core_id)
@@ -5054,8 +5054,12 @@ fn (t &Transformer) field_meta_for(name string, ftyp_id u32, resolved_typ_id u32
 		unaliased_typ:       unaliased_type
 		comptime_typ:        t.comptime_field_type_id_key(ftyp_id, decl_module)
 		comptime_unaliased:  t.comptime_field_type_id_key(unaliased_type, decl_module)
-		typ_id:              t.type_index(index_type, decl_module)
-		unaliased_id:        t.type_index(unaliased_type, decl_module)
+		typ_id:              typ_id
+		unaliased_id:        if unaliased_type == ftyp_id {
+			typ_id
+		} else {
+			t.type_index(unaliased_type, decl_module)
+		}
 		is_option:           is_option
 		is_embed:            is_embed
 		is_array:            unaliased_shape.has(.array_type) || t.is_fixed_array_type(unaliased_core_id)

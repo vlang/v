@@ -247,12 +247,10 @@ pub fn type_of[T](val T) Type {
 		$if T is $struct {
 			idx := typeof[T]().idx & 0xff00ffff
 			full_name := typeof[T]().name
-			name := full_name.all_after_last('.')
-			mod_name := if full_name.contains('.') {
-				full_name.all_before_last('.')
-			} else {
-				'main'
-			}
+			// Dots in generic arguments belong to the type name.
+			dot := full_name.all_before('[').last_index_u8(`.`)
+			name := full_name[dot + 1..]
+			mod_name := if dot >= 0 { full_name[..dot] } else { 'main' }
 			mut attrs := []VAttribute{}
 			$for attr in T.attributes {
 				attrs << attr
