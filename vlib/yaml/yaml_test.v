@@ -325,7 +325,14 @@ fn test_parse_comment_inside_quoted_string_is_preserved() ! {
 }
 
 fn test_parse_nested_flow_style() ! {
-	doc := parse_text('root: {a: [1, [2, 3], {b: c, d: [e, f]}], g: 4}\n')!
+	doc := parse_text('root: {a: [1, [2, 3], {b: c, d: [e, f]}], g: 4}\fn test_apostrophe_in_plain_flow_scalar() ! {
+	doc := parse_text("a: [don't, stop]\nb: {name: O'Brien, quoted: 'it''s ]'}")!
+	assert doc.value('a[0]').string() == "don't"
+	assert doc.value('a[1]').string() == 'stop'
+	assert doc.value('b.name').string() == "O'Brien"
+	assert doc.value('b.quoted').string() == "it's ]"
+}
+\nn')!
 	assert doc.value('root.a[0]').int() == 1
 	assert doc.value('root.a[1]').array().len == 2
 	assert doc.value('root.a[2].b').string() == 'c'
