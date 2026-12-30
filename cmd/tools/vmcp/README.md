@@ -53,7 +53,10 @@ come first. Each page contains up to five matching sections with excerpts of up
 to 200 characters. Use `offset` to skip matches and `total` to see how many exist.
 The separate `v mcp search` command still searches catalog metadata.
 
-`v_stdlib_doc` module listings accept `limit` (default 100) and `offset` (default 0).
+`v_stdlib_doc` looks for a complete module name such as `net.http` before splitting
+out a member such as `get` in `net.http.get`.
+
+Module listings accept `limit` (default 100) and `offset` (default 0).
 Nonpositive limits use the default; negative offsets start at zero. An offset past
 the last symbol returns an empty page. `symbol_count` remains the total, while
 `returned` and `truncated` describe the page. Queries for a specific member return

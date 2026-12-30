@@ -358,6 +358,23 @@ fn test_references_does_not_match_text() {
 	assert field(replace_all(answer, '\t', ''), 'count') == '0', answer
 }
 
+fn test_stdlib_doc_lists_a_dotted_module() {
+	page := call_tool('v_stdlib_doc', '{"symbol":"net.http","limit":1}')
+	assert field(page, 'module') == 'net.http', page
+	assert field(page, 'returned') == '1', page
+	member := call_tool('v_stdlib_doc', '{"symbol":"net.http.get"}')
+	assert field(member, 'module') == 'net.http', member
+	assert field(member, 'found') == 'true', member
+}
+
+fn test_stdlib_doc_ignores_non_module_directories() {
+	ws := probe_workspace()
+	os.write_file(probe_path('os/write_file/README.md'), 'Notes')!
+	answer := call_tool_on(ws, 'v_stdlib_doc', '{"symbol":"os.write_file"}')
+	assert field(answer, 'module') == 'os', answer
+	assert field(answer, 'found') == 'true', answer
+}
+
 fn test_stdlib_doc_reports_a_module() {
 	answer := call_tool('v_stdlib_doc', '{"symbol":"strings"}')
 	assert answer.contains('"found":\ttrue') || answer.contains('"found": true'), answer
