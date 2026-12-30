@@ -625,8 +625,9 @@ fn (mut g FlatGen) gen_if_expr_block(block &flat.Node, ret_type types.Type) {
 			g.gen_node(child_id)
 		}
 	}
-	// A block that the compiler makes has no drops of its own.
-	if g.block_consumes_scope_ownership_drops(*block) {
+	// A block that the compiler makes has no drops of its own. Plain -ownership still takes them
+	// here, because its output must not change.
+	if !g.tc.autofree_mode || g.block_consumes_scope_ownership_drops(*block) {
 		g.gen_scope_ownership_drops()
 	}
 	g.leave_conditional_branch()
