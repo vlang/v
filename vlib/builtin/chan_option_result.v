@@ -67,8 +67,10 @@ pub fn (err IError) str() string {
 	}
 	$if autofree ? {
 		// A custom msg() may return a borrowed view. Give the caller its own
-		// string without releasing storage owned by the error.
-		return err.msg().clone()
+		// string without releasing storage owned by the error. -autofree frees the local
+		// if msg() returned a copy.
+		msg := err.msg()
+		return msg.clone()
 	} $else {
 		return err.msg()
 	}

@@ -3443,6 +3443,10 @@ pub fn (tc &TypeChecker) ownership_lowered_string_is_fresh(name string) bool {
 		return tc.ownership_fn_declared_in_big_integer(name)
 	}
 	normalized := name.replace('__', '.')
+	// `println(err)` calls it. With -autofree, it always returns a new string.
+	if normalized in ['IError.str', 'builtin.IError.str'] {
+		return tc.ownership_fn_declared_in_builtin('IError.str')
+	}
 	// `[]string.str` and `v_map_str` (the C helper behind the str() of a map)
 	// build their result in a new string.
 	return normalized in ['string.plus', 'string.clone', 'string.str', 'strconv.format_int',
