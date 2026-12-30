@@ -1,13 +1,12 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn pointer_vbytes_compact_c(c_code string) string {
 	return c_code.replace(' ', '').replace('\t', '')
 }
 
 fn test_u8_pointer_vbytes_uses_byteptr_helper() {
-	dir := os.join_path(os.vtmp_dir(), 'v_pointer_vbytes_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_pointer_vbytes')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
