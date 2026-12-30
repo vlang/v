@@ -95,3 +95,38 @@ fn test_where_const_visibility_uses_declaration_tokens() {
 	check_symbol(grouped, 3, 'const', 'limit', '-vis', 'pri')
 	check_symbol(grouped, 6, 'const', 'limit', '-vis', 'pub')
 }
+
+fn test_where_const_skips_nested_fields() {
+	source := 'module main
+
+struct Point {
+	x int
+	y int
+}
+
+pub const (
+	origin = Point{
+		x: 1
+		y: 2
+	}
+	points = [
+		Point{
+			x: 3
+			y: 4
+		},
+	]
+	y = 5
+)
+
+const\tprivate_limit = 6 // pub
+pub\tconst\tpublic_limit = 7
+
+fn main() {
+	assert origin.y + points[0].y + y + private_limit == 17
+	assert public_limit == 7
+}'
+	check_symbol(source, 19, 'const', 'y', '-vis', 'pub')
+	check_symbol(source, 13, 'const', 'points', '-vis', 'pub')
+	check_symbol(source, 22, 'const', 'private_limit', '-vis', 'pri')
+	check_symbol(source, 23, 'const', 'public_limit', '-vis', 'pub')
+}

@@ -153,26 +153,33 @@ fn (mut fdr Finder) search_constants(file string, re &regex.RE) {
 	mut prev := token.Token.eof
 	mut visibility := Visibility.pri
 	mut group_depth := 0
+	mut candidate_pos := -1
 	for {
 		tok := scan.scan()
 		if tok == .eof {
 			break
 		}
-		if tok == .key_const {
+		// Only a name followed by an assignment declares a constant.
+		if tok == .assign && candidate_pos >= 0 {
+			if info.line_count() == 0 {
+				info.index_line_starts(source)
+			}
+			line := info.find_line(candidate_pos)
+			text := source[info.line_start(line)..].all_before('\n').trim_space()
+			fdr.matches << Match{file, line, text}
+		}
+		candidate_pos = -1
+		if tok == .key_const && group_depth == 0 {
 			visibility = if prev == .key_pub { Visibility.pub } else { Visibility.pri }
-		} else if tok == .lpar && (prev == .key_const || group_depth > 0) {
+		} else if (prev == .key_const && tok == .lpar)
+			|| (group_depth > 0 && tok in [.lpar, .lcbr, .lsbr]) {
 			group_depth++
-		} else if tok == .rpar && group_depth > 0 {
+		} else if group_depth > 0 && tok in [.rpar, .rcbr, .rsbr] {
 			group_depth--
-		} else if tok == .name && (prev == .key_const
+		} else if tok == .name && ((group_depth == 0 && prev == .key_const)
 			|| (group_depth == 1 && prev in [.lpar, .semicolon])) {
 			if (fdr.visib == .all || fdr.visib == visibility) && re.matches_string(scan.lit) {
-				if info.line_count() == 0 {
-					info.index_line_starts(source)
-				}
-				line := info.find_line(scan.pos)
-				text := source[info.line_start(line)..].all_before('\n').trim_space()
-				fdr.matches << Match{file, line, text}
+				candidate_pos = scan.pos
 			}
 		}
 		prev = tok
