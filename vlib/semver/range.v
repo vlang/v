@@ -544,11 +544,13 @@ fn expand_hyphen(raw_range string) ?ComparatorSet {
 	if raw_max_ver.is_missing(ver_major) {
 		return none
 	}
-	if raw_max_ver.is_missing(ver_minor) {
-		max_ver := raw_max_ver.coerce() or { return none }.increment(.minor)
-		return make_comparator_set_ge_lt(min_ver, max_ver)
-	}
+	wildcard_patch := raw_max_ver.raw_ints.len == 3 && !raw_max_ver.has_prerelease
+		&& raw_max_ver.raw_ints[ver_patch] in ['x', 'X', '*']
 	max_ver := raw_max_ver.coerce() or { return none }
+	if raw_max_ver.is_missing(ver_minor) || wildcard_patch {
+		// Include the whole series without incrementing a potentially maximal minor.
+		return make_comparator_set_ge_le(min_ver, build(max_ver.major, max_ver.minor, max_int))
+	}
 	return make_comparator_set_ge_le(min_ver, max_ver)
 }
 

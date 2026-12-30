@@ -142,3 +142,23 @@ fn test_coerce_checks_only_numeric_prefix_for_overflow() ! {
 		assert false, 'overflow before trailing text should fail'
 	}
 }
+
+fn test_hyphen_range_with_a_wildcard_upper_patch() ! {
+	inside := semver.from('2.3.5')!
+	outside := semver.from('2.4.0')!
+	for upper in ['2.3.x', '2.3.X', '2.3.*'] {
+		assert inside.satisfies('1.2.3 - ${upper}')
+		assert !outside.satisfies('1.2.3 - ${upper}')
+	}
+	assert !inside.satisfies('1.2.3 - 2.3.0')
+	assert !inside.satisfies('1.2.3 - 2.3.0-beta')
+}
+
+fn test_hyphen_range_with_maximum_upper_minor() ! {
+	last := semver.from('2.${max_int}.${max_int}')!
+	next := semver.from('3.0.0')!
+	for upper in ['2.${max_int}.x', '2.${max_int}'] {
+		assert last.satisfies('1.2.3 - ${upper}')
+		assert !next.satisfies('1.2.3 - ${upper}')
+	}
+}

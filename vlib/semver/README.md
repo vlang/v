@@ -5,6 +5,9 @@
 Major, minor and patch numbers must fit in a V `int`. This limit does not apply to
 numeric identifiers in prerelease or build metadata.
 
+A hyphen range ending in `2.3.x` includes all stable releases in the `2.3` series,
+just like a range ending in `2.3`.
+
 ## Examples
 
 ```v
