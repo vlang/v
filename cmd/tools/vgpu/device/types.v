@@ -88,7 +88,8 @@ fn type_test(src []u8, tokens []Token, key u32, param u32, binding u32) TypeTest
 
 // Keep the declaration id in a separate range from single references and
 // opaque C pointees. A link addresses a slot containing a struct reference.
-const record_ref_base = u32(1 << 23)
+// Reserve 32 more 16-bit declaration ranges for alias-keyed maps.
+const record_ref_base = u32(10 << 20)
 const record_link_base = u32(1 << 30) + 65536
 const record_link_limit = record_link_base + record_ref_base
 

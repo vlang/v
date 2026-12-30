@@ -3698,6 +3698,97 @@ fn main() {
 	}
 }
 
+fn test_metal_integer_alias_map_keys() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_alias_keys_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'keys')
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat
+pub type NodeId = i32
+type PrivateId = i32
+pub const empty_node = NodeId(-1)')!
+		os.write_file(input, "module main
+import flat
+struct Generator {
+mut:
+	cabi_int_out_args map[flat.NodeId]string
+}
+fn main() {
+	mut g := Generator{}
+	arg_id := flat.empty_node
+	g.cabi_int_out_args[arg_id] = 'tmp'
+	println(arg_id in g.cabi_int_out_args)
+	if sub := g.cabi_int_out_args[arg_id] {
+		println(sub)
+	}
+	for key, value in g.cabi_int_out_args {
+		println(int(key))
+		println(value)
+	}
+	g.cabi_int_out_args.delete(arg_id)
+	println(g.cabi_int_out_args.len)
+	mut m := map[flat.NodeId]string{}
+	m[-1] = 'low'
+	println(m[-1])
+	m.delete(-1)
+	println(m.len)
+}
+")!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntmp\n-1\ntmp\n0\nlow\n0'
+		os.write_file(input, 'module main
+type Ticket = u64
+type Index = i32
+fn (t Ticket) count() int { return 42 }
+fn read(m &map[Ticket][]int, t Ticket) int {
+	return (*m)[t][0]
+}
+fn main() {
+	mut values := map[Ticket][]int{}
+	values[1] = [4]
+	values[4294967297] = [8]
+	println(read(&values, Ticket(4294967297)))
+	for id, item in values {
+		println(id.count())
+		println(item[0])
+	}
+	mut active := map[Index]bool{}
+	active[-2147483648] = true
+	println(active[-2147483648])
+	println(Index(-2147483648) in active)
+	active.delete(Index(-2147483648))
+	println(active.len)
+}
+')!
+		build(input, program)!
+		wide := os.exec([program])
+		assert wide.exit_code == 0, wide.output
+		assert wide.output.trim_space() == '8\n42\n4\n42\n8\ntrue\ntrue\n0'
+		for bad in [
+			"mut m := map[flat.NodeId]string{} m['wrong'] = 'x'",
+			'mut m := map[flat.PrivateId]string{}',
+			'mut m := map[flat.Missing]string{}',
+			'mut m := map[flat.NodeId]string{} m.delete(true)',
+			"mut m := map[flat.NodeId]string{} m[2147483648] = 'x'",
+			'g := Generator{} g.items.delete(flat.empty_node)',
+		] {
+			os.write_file(input, 'module main
+import flat
+struct Generator {
+mut:
+	items map[flat.NodeId]string
+}
+fn main() { ${bad} }')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'accepted ${bad}'
+		}
+	}
+}
+
 fn test_metal_map_reference_fields() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_map_refs_${os.getpid()}')

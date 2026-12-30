@@ -221,7 +221,8 @@ enum ValueType {
     EnumBase = 1 << 20, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
     MapRecordFlag = map_record_flag, MapEnumFlag = map_enum_flag, MapKeyUnit = map_key_unit,
     SumRefMap = MapBase + 4 * MapKeyUnit, RecordRefMap = SumRefMap + 4 * SumBase,
-    AliasMap = RecordRefMap + 4 * SumBase, AliasBase = AliasMap + 4 * SumBase,
+    AliasMap = RecordRefMap + 4 * SumBase, AliasKeyMap = AliasMap + 4 * SumBase,
+    AliasBase = AliasKeyMap + alias_key_slots,
     Record = AliasBase + (U64 + 1) * SumBase, Reference = record_ref_base, ArrayUnit = array_unit,
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = fixed_base,
@@ -299,6 +300,7 @@ GPU uint optional_payload(uint type) {
 GPU bool callback_type(uint type) { return type >= CallbackBase && type < HandlerBase; }
 // Native handler results carry their signature but require an explicit cast before use.
 GPU bool handler_type(uint type) { return type >= HandlerBase && type < OptionalEnum; }
+static_assert(Record + SumBase <= Reference && Reference + SumBase <= ArrayUnit, "record ranges");
 static_assert(AliasBase <= map_ref_limit - map_ref_base, "map reference range");
 static_assert(alias_pointer_limit - alias_pointer_base == Record - AliasBase, "alias pointer range");
 GPU uint slot_value(uint type) {
@@ -365,7 +367,8 @@ GPU uint handle_payload(uint t) {
 
 // Four key kinds share a value layout. The low 16 bits hold the scalar
 // type or declaration id. The next four bits describe the value shape.
-GPU uint map_key(uint type) {
+GPU uint map_key(Input b, uint type) {
+    if (type >= AliasKeyMap) return b.functions[type & 65535].result;
     // Reference maps have no array or nested-map flags. Each group
     // uses just two key bits above the declaration id.
     uint key = type >= SumRefMap ? ((type - SumRefMap) >> 16) & 3 : (type - MapBase) / MapKeyUnit;
@@ -375,6 +378,7 @@ GPU uint map_key(uint type) {
 GPU bool map_type(uint type) { return type >= MapBase && type < AliasBase; }
 GPU uint map_value(Input b, uint type) {
     if (!map_type(type)) return Void;
+    if (type >= AliasKeyMap) return alias_key_value(type - AliasKeyMap);
     if (type >= AliasMap) return b.functions[type & 65535].result;
     if (type >= RecordRefMap) return Reference + (type - RecordRefMap) % SumBase;
     if (type >= SumRefMap) return SumRef + sum_id(type);
@@ -622,6 +626,26 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         return rows ? matrix_of(rows, row) : row;
     }
     uint key = external ? 4 : map_prefix_key(b.src, b.tokens, i);
+    if (!external && key == 4) {
+        uint end = alias_key_end(b.src, b.tokens, i);
+        if (end) {
+            bool qualified = end == i+5;
+            uint mod = qualified ? qualifier_module(b, file, i+2) : file_module(b, file);
+            if (qualified && !mod) { i = start; return Void; }
+            uint slot = lookup_slot(b, end-1, file, mod, qualified);
+            if (slot == table_size(b) || !b.object[slot]) { i = start; return Void; }
+            uint id = b.object[slot]-1;
+            Function decl = b.functions[id];
+            if (decl.kind != IntegerAlias || (qualified && !is_exported(decl))) { i = start; return Void; }
+            i = end+1;
+            bool list = b.tokens[i].kind == '[' && b.tokens[i+1].kind == ']';
+            if (list) i += 2;
+            uint value = word(b, i, "string") ? Str : word(b, i, "bool") ? Bool : integer_type(b, i);
+            if (!value) { i = start; return Void; }
+            i++;
+            return rank * ArrayUnit + AliasKeyMap + alias_key_offset(id, value, list);
+        }
+    }
     bool map = key < 4;
     uint flags = 0;
     if (map) {

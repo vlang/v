@@ -88,3 +88,16 @@ fn test_map_reference_preserves_map_type() {
 		assert map_read_type(value) == value
 	}
 }
+
+fn test_alias_key_keeps_the_declaration_id_and_value_type() {
+	for id in [u32(0), 42, 65535] {
+		for kind in [u32(1), 2, 3, alias_last] {
+			for list in [false, true] {
+				offset := alias_key_offset(id, kind, list)
+				assert offset < alias_key_slots
+				assert offset & 65535 == id
+				assert alias_key_value(offset) == if list { array_unit + kind } else { kind }
+			}
+		}
+	}
+}

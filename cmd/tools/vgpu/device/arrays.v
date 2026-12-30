@@ -204,3 +204,37 @@ fn map_read_type(t u32) u32 {
 	if map_reference(t) { return t - map_ref_base }
 	return t
 }
+
+// An integer alias key needs its declaration id during iteration. Use the
+// high bits for the scalar value type and one more bit for a dynamic array.
+const alias_key_slots = u32(1 << 21)
+const alias_key_array = u32(1 << 20)
+
+fn alias_key_offset(id u32, value u32, list bool) u32 {
+	mut offset := (value << 16) | id
+	if list { offset |= alias_key_array }
+	return offset
+}
+
+fn alias_key_value(offset u32) u32 {
+	value := (offset >> 16) & 15
+	if (offset & alias_key_array) != 0 { return array_unit + value }
+	return value
+}
+
+// Only a single local or qualified declaration can supply a named map key.
+fn alias_key_end(src []u8, tokens []Token, i u32) u32 {
+	if !spelling(src, tokens[i], 'map') || tokens[i + 1].kind != `[` { return 0 }
+	after := name_end(tokens, i + 2)
+	if after == 0 || tokens[after].kind != `]` { return 0 }
+	return after
+}
+
+// Match both local.delete(key) and owner.field.delete(key).
+fn map_delete_start(src []u8, tokens []Token, i u32) u32 {
+	if tokens[i].kind != u32(Kind.name) || tokens[i + 1].kind != `.` { return 0 }
+	mut method := i + 2
+	if tokens[method].kind == u32(Kind.name) && tokens[method + 1].kind == `.` { method += 2 }
+	if !spelling(src, tokens[method], 'delete') || tokens[method + 1].kind != `(` { return 0 }
+	return method + 2
+}

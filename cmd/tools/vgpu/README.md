@@ -173,6 +173,9 @@ build selectors are needed.
   membership and deletion by key. Values can be integers, booleans, strings, enums, structs
   or dynamic arrays of these types. Maps also store channels carrying integers, strings
   or booleans, such as `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
+  Local and imported integer aliases also work as keys, as in `map[flat.NodeId]string`.
+  These maps hold built-in integers, strings, booleans or dynamic arrays of those values.
+  Iteration preserves the key alias. Use `g.items.delete(id)` on a mutable map field.
   A field such as `used_fns &map[string]bool = unsafe { nil }` can borrow a local map
   with `state.used_fns = &names`. Check `isnil(state.used_fns)` before reading `.len` or
   looking up an entry with `(*state.used_fns)['main']`. Reassigning the original map

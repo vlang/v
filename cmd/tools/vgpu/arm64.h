@@ -142,10 +142,11 @@ GPU_NOINLINE void find_key(LOCAL Builder &c, uint key) {
     emit(c, 0x910043ff);
 }
 
-GPU void delete_key(LOCAL Builder &c, uint slot) {
+GPU void delete_key(LOCAL Builder &c, uint slot, uint field, uint key) {
     load_local(c, slot, 1);
+    if (field < EmbeddedOffset) emit(c, 0xf9400021 | (field << 10));
     emit(c, Push | 1);
-    find_key(c, map_key(c.types[slot]));
+    find_key(c, key);
     emit(c, Pop | 3);
     emit(c, 0xb40000c1); // cbz x1, done
     emit(c, 0xf9400820); // ldr x0, [x1, #16]
@@ -199,6 +200,16 @@ GPU void narrow_integer(LOCAL Builder &c, uint type) {
     if (type == I16) emit(c, 0x93403c00); // sxth x0, w0
     if (type == I32) emit(c, 0x93407c00); // sxtw x0, w0
     if (type == U16) emit(c, 0x53003c00); // uxth w0, w0
+}
+
+// All lookup paths put the key in x0. Normalize untyped integers to
+// the declared width before comparing or storing the full eight-byte slot.
+GPU bool prepare_key(LOCAL Builder &c, uint key, uint actual) {
+    if (underlying_integer(actual) == underlying_integer(key)) return true;
+    if (actual != Int || !integer_alias(key)) return false;
+    if (underlying_integer(key) == U32) emit(c, 0x2a0003e0); // mov w0, w0
+    else narrow_integer(c, key);
+    return true;
 }
 
 // Plain scalar fields have canonical eight-byte slots. A reference comparison
@@ -411,11 +422,12 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         uint needle = pending.target;
         // ASCII rune literals use Int slots, including in literal arrays.
         bool rune_list = needle == U8 && c.type == ArrayUnit + Int;
-        if (map_type(c.type) ? underlying_integer(needle) != map_key(c.type) :
-            !array_type(c.type) || (!rune_list && element_type(c.type) != needle)) return 18;
+        if (!map_type(c.type) && (!array_type(c.type) ||
+            (!rune_list && element_type(c.type) != needle))) return 18;
         pop_value(c, 1);
         pop_value(c, 0);
         if (map_type(c.type)) {
+            if (!prepare_key(c, map_key(c.b, c.type), needle)) return 18;
             find_key(c, needle);
             emit(c, 0xf100003f); // cmp x1, #0
             emit(c, 0x1a9f07e0); // cset w0, ne
@@ -2059,8 +2071,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         (hint == U64 && !negative && (op.kind == Instance || op.kind == Invoke)) ||
                         (hint == U32 && !negative && (op.kind == Invoke ||
                          (op.kind == Instance && native_record(op.target))))) type = context;
-                    if (!negative && op.kind == Index && map_type(op.target) &&
-                        unsigned_type(map_key(op.target))) type = map_key(op.target);
+                    if (op.kind == Index && map_type(op.target)) {
+                        uint key = map_key(c.b, op.target);
+                        if (signed_type(key) || (!negative && unsigned_type(key))) type = key;
+                    }
                     uint left = underlying_integer(op.target);
                     if (precedence(op.kind) && (left == U32 || left == U64) && !negative) type = op.target;
                 }
@@ -2723,8 +2737,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i += 2;
         } else if (k == ']' && depth && ops[depth-1].kind == Index) {
             if (map_type(ops[depth-1].target)) {
-                if (underlying_integer(c.type) != map_key(ops[depth-1].target)) return 18;
                 pop_value(c, 0);
+                if (!prepare_key(c, map_key(c.b, ops[depth-1].target), c.type)) return 18;
                 pop_value(c, 1);
                 find_key(c, c.type);
                 c.type = map_value(c.b, ops[depth-1].target);
@@ -3359,9 +3373,10 @@ GPU_NOINLINE uint global_assignment(LOCAL Builder &c, uint name) {
 GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint field) {
     GLOBAL Token *t = c.b.tokens;
     c.i++;
-    uint err = expression(c, false, false, 1, map_key(type));
+    uint key = map_key(c.b, type);
+    uint err = expression(c, false, false, 1, key);
     if (err) return err;
-    if (underlying_integer(c.type) != map_key(type) || t[c.i].kind != ']' || t[c.i+1].kind != '=') return 13;
+    if (!prepare_key(c, key, c.type) || t[c.i].kind != ']' || t[c.i+1].kind != '=') return 13;
     c.i += 2;
     emit(c, Push);
     load_local(c, slot, 1);
@@ -3370,7 +3385,7 @@ GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint fi
     err = value_expression(c, map_value(c.b, type));
     if (err) return err;
     if (!assignable(c.b, map_value(c.b, type), c.type)) return 18;
-    set_key(c, map_key(type));
+    set_key(c, key);
     return c.error;
 }
 
@@ -3464,7 +3479,7 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
         if (!second || t[second].kind != Name || t[c.i].kind != '{') return 7;
         c.i++;
         c.names[base] = first;
-        c.types[base] = map_key(type);
+        c.types[base] = map_key(c.b, type);
         c.names[base+1] = second;
         c.types[base+1] = map_value(c.b, type);
         c.names[base+2] = hidden;
@@ -3900,18 +3915,22 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (err) return err;
             continue;
         }
-        if (t[c.i].kind == Name && t[c.i+1].kind == '.' && word(c.b, c.i+2, "delete") &&
-            t[c.i+3].kind == '(') {
+        uint argument = map_delete_start(c.b.src, t, c.i);
+        if (argument) {
             int slot = lookup(c, c.i);
-            if (slot >= 0 && map_type(c.types[slot])) {
+            uint field = EmbeddedOffset;
+            uint type = slot < 0 ? Void : c.types[slot];
+            if (slot >= 0 && argument == c.i+6)
+                type = field_type(c.b, type, c.i+2, field, true);
+            if (map_type(type)) {
                 if (!c.writable[slot]) return 13;
-                c.i += 4;
-                uint key = map_key(c.types[slot]);
+                c.i = argument;
+                uint key = map_key(c.b, type);
                 uint err = expression(c, false, false, 1, key);
                 if (err) return err;
-                if (underlying_integer(c.type) != key || t[c.i].kind != ')') return 18;
+                if (!prepare_key(c, key, c.type) || t[c.i].kind != ')') return 18;
                 c.i++;
-                delete_key(c, slot);
+                delete_key(c, slot, field, key);
                 continue;
             }
         }
