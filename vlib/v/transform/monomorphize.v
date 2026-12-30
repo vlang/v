@@ -12137,7 +12137,14 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 	}
 	mut cloned_op := node.op
 	if node.kind == .selector && children.len > 0 {
-		base_type := t.node_type(children[0])
+		base := t.first_child_node(node)
+		// The clone of the base has no parent yet, so ask about its source.
+		base_type := if base.kind == .ident && t.current_module_declares_const(base.value_text())
+			&& t.selector_base_names_import(t.first_child(node)) {
+			u32(0)
+		} else {
+			t.node_type(children[0])
+		}
 		base_type_shape_2 := source_type_shape(base_type)
 		if field_type := t.lookup_struct_field_type(base_type, node.value_text()) {
 			cloned_typ = field_type
@@ -16679,6 +16686,29 @@ fn file_import_key(file string, alias string) string {
 fn (t &Transformer) has_file_import(file string, alias string) bool {
 	if _ := t.file_import_module(file, alias) { return true }
 	return false
+}
+
+// selector_base_names_import reports whether `id` is the module in `mod.name`: an ident that
+// names an import of the file it was written in, whatever other files of its module declare
+// with that name.
+fn (t &Transformer) selector_base_names_import(id NodeId) bool {
+	node := t.a.node(id)
+	if node.kind != .ident || t.raw_var_type(node.value_text()) != 0 { return false }
+	// Template code belongs to the file that expands the template.
+	mut file_id := node.pos.id
+	for _ in 0 .. 8 {
+		call_site := t.a.template_call_sites[file_id] or { break }
+		file_id = call_site.id
+	}
+	mut file := t.cur_file
+	if file_id > 0 {
+		if source := t.a.source_files[file_id] {
+			file = source.name
+		}
+	}
+	if !t.has_file_import(file, node.value_text()) { return false }
+	parent := t.checked_node(t.a.parent(id)) or { return false }
+	return is_selector(parent) && t.first_child(parent) == id
 }
 
 // qualified_name_equals reports whether `name` is `owner.member`, without

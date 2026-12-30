@@ -3058,6 +3058,7 @@ fn (t &Transformer) static_assoc_fn_name(base_id NodeId, method string) ?string 
 fn (t &Transformer) static_assoc_ident_is_value(id NodeId) bool {
 	name := t.a.node(id).value
 	if t.var_type(name) != 0 || t.current_module_global_type(name) != none { return true }
+	if t.has_file_import(t.cur_file, name) { return false }
 	const_name := if !qualifies_names(t.cur_module) {
 		name
 	} else {
@@ -11094,7 +11095,11 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 	if (!is_array_type(base_type) && !t.is_fixed_array_type(base_type))
 		|| (base_node.kind == .call && t.generic_arg_is_unresolved_collection_type(base_type)) {
 		if base_node.kind in [.ident, .call, .selector, .as_expr] {
+			// The module in `mod.clone()` must not become a constant or function `mod`.
+			old_in_selector_base := t.in_selector_base
+			t.in_selector_base = old_in_selector_base || t.selector_base_names_import(base_id)
 			new_base := t.transform_expr(base_id)
+			t.in_selector_base = old_in_selector_base
 			new_base_type_id := t.node_type(new_base)
 			new_base_type_shape := source_type_shape(new_base_type_id)
 			if (new_base_type_shape.has(.array_type) || t.is_fixed_array_type(new_base_type_id))

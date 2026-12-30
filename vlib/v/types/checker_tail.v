@@ -1443,6 +1443,9 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
 	if tc.ident_is_mutable_lvalue(root.value) {
 		return
 	}
+	if root_id != id && tc.selector_base_names_import(root_id) {
+		return
+	}
 	// A local shadows a function of the same name (C translated by c2v declares a
 	// local `exp` next to `fn C.exp(f64) f64`).
 	names_fn := !tc.ident_resolves_to_value(root.value) && tc.fn_value_type(root.value) != none
@@ -11944,7 +11947,7 @@ fn (tc &TypeChecker) expr_root_constant_name(id flat.NodeId) ?string {
 	root := tc.lvalue_root_ident(id) or { return none }
 	name := tc.a.node(root).value
 	if tc.qualify_const_name(name) in tc.const_types || name in tc.const_types {
-		return name
+		return if tc.selector_base_names_import(root) { none } else { name }
 	}
 	return none
 }
