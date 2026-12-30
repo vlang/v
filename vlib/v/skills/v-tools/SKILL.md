@@ -243,6 +243,7 @@ They report aggregate stages, not the old detailed parser, checker, or generated
 
 `v watch` rebuilds on source deletions and rapid saves within one second.
 After a change it also watches newly imported modules.
+For veb projects, `-o` and `--only-watch` override the default file filter.
 
 ```sh
 v ls                    # install and run the V language server
