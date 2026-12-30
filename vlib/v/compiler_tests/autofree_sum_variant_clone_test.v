@@ -140,9 +140,14 @@ fn main() {
 const autofree_sum_uncloneable_source = r"
 interface Plan {
 	name() string
+mut:
+	id int
 }
 
-struct PlanImpl {}
+struct PlanImpl {
+mut:
+	id int
+}
 
 fn (p PlanImpl) name() string {
 	return 'plan'
