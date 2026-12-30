@@ -10889,10 +10889,14 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 			call_name := '${flat.source_type_name(type_name)}.${base_node.value}'
 			if call_name in tc.fn_ret_types
 				&& tc.method_can_be_called_on_receiver(base_type, base_node.value, call_name) {
-				if tc.explicit_generic_arg_count_mismatch(call_name, type_args_source_ids, id) {
+				// A receiver spelled like the one of the declaration, `Holder[T]` in a generic
+				// function with its own `T`, is found here too.
+				method_type_args_source_ids := tc.explicit_generic_receiver_method_args(type_name, call_name, type_args_source_ids).clone()
+
+				if tc.explicit_generic_arg_count_mismatch(call_name, method_type_args_source_ids, id) {
 					return tc.call_info(call_name, true)
 				}
-				return tc.explicit_generic_call_info(call_name, true, type_args_source_ids) or { return tc.call_info(call_name, true) }
+				return tc.explicit_generic_call_info(call_name, true, method_type_args_source_ids) or { return tc.call_info(call_name, true) }
 			}
 			if receiver_info := tc.resolve_generic_struct_method(type_name, base_node.value) {
 				method_type_args_source_ids := tc.explicit_generic_receiver_method_args(type_name, receiver_info.name, type_args_source_ids).clone()
