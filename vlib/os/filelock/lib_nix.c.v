@@ -1,13 +1,31 @@
 module filelock
 
+import os
+
 #insert "@VEXEROOT/vlib/os/filelock/filelock_helpers.h"
 
 fn C.unlink(&char) i32
 fn C.open(&char, i32, ...int) i32
 fn C.close(i32) i32
 fn C.flock(i32, i32) i32
+fn C.fstat(fd i32, buf &C.stat) i32
 fn C.v_filelock_lock(i32, i32, i32, u64, u64) i32
 fn C.v_filelock_unlock(i32, u64, u64) i32
+
+// lock_matches_path reports whether the open descriptor still refers to the
+// file that the path names. A lock held on an unlinked file does not protect
+// the name once another process creates a new file there.
+fn (l &FileLock) lock_matches_path(fd int) bool {
+	if l.target != .sidecar {
+		return true
+	}
+	by_path := os.stat(l.name) or { return false }
+	mut by_fd := C.stat{}
+	if C.fstat(fd, &by_fd) != 0 {
+		return false
+	}
+	return u64(by_fd.st_dev) == by_path.dev && by_fd.st_ino == by_path.inode
+}
 
 fn (l &FileLock) open_lock() int {
 	if l.target == .file {
@@ -46,8 +64,12 @@ fn (mut l FileLock) close_lock() {
 		C.v_filelock_unlock(fd, l.start, l.len)
 		C.close(fd)
 	} else {
+		// Remove the name before closing, so a waiter cannot lock the old file
+		// and later release into a name another process has reused.
+		if l.lock_matches_path(fd) {
+			C.unlink(&char(l.name.str))
+		}
 		C.close(fd)
-		C.unlink(&char(l.name.str))
 	}
 	l.fd = -1
 }
@@ -57,20 +79,27 @@ pub fn (mut l FileLock) acquire() ! {
 	if l.fd != -1 {
 		return error_with_code('lock already acquired by this instance', 1)
 	}
-	fd := l.open_lock()
-	if fd == -1 {
-		msg := if l.target == .file {
-			'cannot open file ${l.name}'
-		} else {
-			'cannot create lock file ${l.name}'
+	for {
+		fd := l.open_lock()
+		if fd == -1 {
+			msg := if l.target == .file {
+				'cannot open file ${l.name}'
+			} else {
+				'cannot create lock file ${l.name}'
+			}
+			return error_with_code(msg, -1)
 		}
-		return error_with_code(msg, -1)
+		if !l.lock_fd(fd, false) {
+			C.close(fd)
+			return error_with_code('cannot lock ${l.name}', -2)
+		}
+		if !l.lock_matches_path(fd) {
+			C.close(fd)
+			continue
+		}
+		l.fd = fd
+		return
 	}
-	if !l.lock_fd(fd, false) {
-		C.close(fd)
-		return error_with_code('cannot lock ${l.name}', -2)
-	}
-	l.fd = fd
 }
 
 // try_acquire tries to acquire the lock without blocking.
@@ -78,14 +107,20 @@ pub fn (mut l FileLock) try_acquire() bool {
 	if l.fd != -1 {
 		return true
 	}
-	fd := l.open_lock()
-	if fd == -1 {
-		return false
+	for {
+		fd := l.open_lock()
+		if fd == -1 {
+			return false
+		}
+		if !l.lock_fd(fd, true) {
+			C.close(fd)
+			return false
+		}
+		if !l.lock_matches_path(fd) {
+			C.close(fd)
+			continue
+		}
+		l.fd = fd
+		return true
 	}
-	if !l.lock_fd(fd, true) {
-		C.close(fd)
-		return false
-	}
-	l.fd = fd
-	return true
 }
