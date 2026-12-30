@@ -1407,8 +1407,31 @@ fn main() {
 	])
 }
 
+struct ValueFlowFixtures {
+mut:
+	bin string
+}
+
+const value_flow_fixtures = &ValueFlowFixtures{}
+
+// Share compilation across the three tests, but run each case in its own process.
+fn run_value_flow_cases(cases []TypeCheckerRuntimeCase) {
+	mut fixtures := value_flow_fixtures
+	if fixtures.bin == '' {
+		mut all := conditional_value_cases()
+		all << pointer_assignment_cases()
+		all << for_loop_smartcast_case()
+		fixtures.bin = compile_good_module_batch(v_bin, 'value_flow', all)
+	}
+	run_good_batch_cases(fixtures.bin, cases)
+}
+
 fn test_conditional_values_and_result_paths() {
-	run_good_module_batch(v_bin, 'conditional_values_and_result_paths', [
+	run_value_flow_cases(conditional_value_cases())
+}
+
+fn conditional_value_cases() []TypeCheckerRuntimeCase {
+	return [
 		TypeCheckerRuntimeCase{'statement_if_mixed_tail_exprs', "fn main() {\n\tmut n := 0\n\tmut errors := []string{}\n\tif true {\n\t\tn++\n\t} else {\n\t\terrors << 'bad'\n\t}\n\tprintln(int_str(n + errors.len))\n}\n", '1'},
 		TypeCheckerRuntimeCase{'good_bool_match_single_branch_exhaustive', 'fn f(b bool) int {\n\tmatch b {\n\t\ttrue, false {\n\t\t\treturn 1\n\t\t}\n\t}\n}\n\nfn main() {\n\tprintln(int_str(f(true) + f(false)))\n}\n', '2'},
 		TypeCheckerRuntimeCase{'good_bool_alias_match_single_branch_exhaustive', 'type Flag = bool\nfn f(b Flag) int {\n\tmatch b {\n\t\ttrue, false {\n\t\t\treturn 1\n\t\t}\n\t}\n}\n\nfn main() {\n\tprintln(int_str(f(true) + f(false)))\n}\n', '2'},
@@ -1491,7 +1514,7 @@ fn main() {
 		TypeCheckerRuntimeCase{'good_multi_return_match_tuple_assign', 'fn main() {\n\tflag := true\n\tmut a := 0\n\tmut b := 0\n\ta, b = match flag {\n\t\ttrue { 1, 2 }\n\t\tfalse { 3, 4 }\n\t}\n\tprintln(int_str(a + b))\n}\n', '3'},
 		TypeCheckerRuntimeCase{'good_multi_return_match_call_promoted_numeric_types', 'fn pair_int() (int, int) {\n\treturn 1, 2\n}\nfn pair_f64() (f64, int) {\n\treturn 1.5, 2\n}\nfn main() {\n\tflag := true\n\ta, b := match flag {\n\t\ttrue {\n\t\t\tpair_int()\n\t\t}\n\t\tfalse {\n\t\t\tpair_f64()\n\t\t}\n\t}\n\tprintln(int_str(b))\n\tprintln(a)\n}\n', '2\n1.0'},
 		TypeCheckerRuntimeCase{'good_multi_return_match_call_compatible_alias_assign', "type Count = int\n\nfn pair_alias() (Count, string) {\n\treturn Count(3), 'alias'\n}\n\nfn pair_int() (int, string) {\n\treturn 4, 'int'\n}\n\nfn main() {\n\tflag := false\n\tmut n := Count(0)\n\tmut label := ''\n\tn, label = match flag {\n\t\ttrue {\n\t\t\tpair_alias()\n\t\t}\n\t\tfalse {\n\t\t\tpair_int()\n\t\t}\n\t}\n\tprintln(int_str(n) + ':' + label)\n}\n", '4:int'},
-	])
+	]
 }
 
 fn test_multi_return_if_tail_infers_common_type() {
@@ -1929,8 +1952,12 @@ fn main() {
 }
 
 fn test_pointer_assignments_and_escaping_aliases() {
+	run_value_flow_cases(pointer_assignment_cases())
+}
+
+fn pointer_assignment_cases() []TypeCheckerRuntimeCase {
 	mv := 'struct Counter {\n\tid int\n}\nfn (c Counter) report() int {\n\treturn c.id\n}\nfn plain() int {\n\treturn 0\n}\n'
-	run_good_module_batch(v_bin, 'fixed_array_deferred_returns_and_pointer_aliases', [
+	return [
 		// Correct fixed-array length is accepted and round-trips.
 		TypeCheckerRuntimeCase{'good_fixed_array_arg_len', 'fn take4(a [4]int) int {\n\treturn a[0] + a[1] + a[2] + a[3]\n}\nfn main() {\n\tprintln(int_str(take4([10, 20, 30, 40])))\n}\n', '100'},
 		// Bare array literals are dynamic `[]T`, so different-length branches are fine.
@@ -2146,7 +2173,7 @@ fn test_pointer_assignments_and_escaping_aliases() {
 			source:   'struct Foo {\nmut:\n\tn int\n}\nfn (f &Foo) tick() int {\n\treturn f.n\n}\nfn run(cb fn () int) int {\n\treturn cb()\n}\nfn main() {\n\tprintln(int_str(run(Foo{\n\t\tn: 5\n\t}.tick)))\n}\n'
 			expected: '5'
 		},
-	])
+	]
 }
 
 fn test_pr_review_codegen_batch_twentynine() {
@@ -2180,10 +2207,13 @@ fn test_module_qualified_type_chaining_only_allows_enums() {
 }
 
 fn test_for_loop_smartcast_survives_until_write() {
+	run_value_flow_cases([for_loop_smartcast_case()])
+}
+
+fn for_loop_smartcast_case() TypeCheckerRuntimeCase {
 	// Uses that precede the write stay narrowed, so the fallback must still apply there.
 	good := 'struct Foo {\n\tfoo int\n}\n\nstruct Bar {\n\tbar int\n}\n\ntype FB = Foo | Bar\n\nfn main() {\n\tmut x := FB(Foo{\n\t\tfoo: 7\n\t})\n\tfor x is Foo {\n\t\tprintln(x.foo)\n\t\tx = Bar{}\n\t\tbreak\n\t}\n}\n'
-	output := run_good(v_bin, 'good_for_loop_smartcast_before_write', good)
-	assert output == '7'
+	return TypeCheckerRuntimeCase{'good_for_loop_smartcast_before_write', good, '7'}
 }
 
 // generic_array_return_error is the error for an array of `actual` returned as
