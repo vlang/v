@@ -77,8 +77,11 @@ build defines. Use explicit input files when other build selectors are needed.
   Braced interpolation accepts plain string constants such as `${module_name.flag}`.
   Decimal, octal and hexadecimal literals default to signed 32-bit integers. Use a cast
   such as `i64(9223372036854775807)`, `u32(0o700)` or `u8(0xff)` for other widths or signedness.
+  In this subset `int` and `i32` use 32 bits. The regular V compiler on Darwin arm64 uses
+  64 bits for `int`. Use `i64` for signed 64-bit values. Both `uint` and `u64` use 64 bits.
   Byte and 16-bit arithmetic wrap at the selected width.
   Arithmetic, bitwise `&` and `|`, comparisons, `!`, short-circuit `&&` and `||` are supported.
+  Use `|=` for bit masks and `<<` with a literal shift count below the 32- or 64-bit width.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
   `if` expressions in assignments and returns. Loops support conditions, integer ranges,
   and array or string iteration with an optional index, including `break` and `continue`.
@@ -113,8 +116,11 @@ build defines. Use explicit input files when other build selectors are needed.
   address to native code. Each slot has the native size and alignment of a `u64`.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, string, boolean or nil defaults.
-  Methods accept value,
-  read-only reference and mutable receivers. Call mutable methods on mutable variables.
+  Integer defaults may name an `int` constant in the same module. A struct may embed one
+  leading local struct. Its fields support initialization and read access through the outer
+  struct. Use the embedded name to call its methods, for example `info.FileMode.bitmask()`.
+  Methods accept value, read-only reference and mutable receivers.
+  Call mutable methods on mutable variables.
   Use `&Type{...}` to create a read-only record reference. Structs can carry `@[heap]`.
 - Calls to functions and methods marked `@[unsafe]` require an explicit `unsafe` block.
   The block can contain statements or a single expression. Bounds checks remain active,
@@ -146,8 +152,9 @@ build defines. Use explicit input files when other build selectors are needed.
 - Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
   Calls support up to eight arguments including an optional
   `...int` or `...voidptr` tail. Darwin arm64 passes these arguments on the stack.
-  Arguments and results may be integers or opaque pointers (`&C.Name`, `voidptr`, `&u8`, `&u16`,
-  `&&u16`, `&u64`, `&char`). Pass C literals such as `c'abc'` to `&char` parameters.
+  Arguments and results may be integers, booleans or opaque pointers (`&C.Name`, `voidptr`,
+  `&i32`, `&u8`, `&u16`, `&&u16`, `&u64`, `&char`). A mutable local `i32` can supply an
+  `&i32` output argument. Pass C literals such as `c'abc'` to `&char` parameters.
   In an `unsafe` block, `&char(s.str)` borrows a V string's bytes and
   `cstring_to_vstring(ptr)` copies a non-null C string into new storage.
   V declarations of `struct C.Name` may have `@[typedef]` and scalar or pointer fields.
@@ -156,6 +163,9 @@ build defines. Use explicit input files when other build selectors are needed.
   `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`, plus the `C.FIONREAD`
   request for `C.ioctl`. A C call can borrow a mutable local `int` as a `voidptr` using `&n`.
   Repeated declarations share a symbol when their signatures agree.
+- Darwin mapping calls use explicit V declarations. The target recognizes the
+  `<sys/mman.h>` directive, signed 64-bit `C.ptrdiff_t`, `C.MS_SYNC`, `C.PROT_READ`,
+  `C.PROT_WRITE`, `C.MAP_SHARED`, `C.MAP_PRIVATE`, `C.MAP_ANON` and `C.MAP_FAILED`.
 - For the `@DIR/fd_poll.h` directive and matching `C.v_os_fd_poll_revents` declaration,
   the GPU emits a zero-timeout Darwin `poll` call. The target defines `C.POLLIN`, `C.POLLERR`,
   `C.POLLHUP` and `C.POLLNVAL`. The compiler never opens or preprocesses C headers.

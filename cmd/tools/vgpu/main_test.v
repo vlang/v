@@ -459,6 +459,12 @@ fn main() ! {
 			'fn bad[T](x T) T { return false } fn main() { println(bad[int](1)) }',
 			'fn bad[T](x T) T { return missing() } fn main() { println(bad[int](1)) }',
 			'enum Bad { x = C.unknown } fn main() {}',
+			'struct Loop { Loop } fn main() {}',
+			'struct Outer { Inner } struct Inner { Outer } fn main() {}',
+			'struct Bad { n int = missing } fn main() {}',
+			'fn main() { println(u32(1) << 32) }',
+			'fn main() { println(u64(1) << 64) }',
+			'fn C.test(&i32) fn main() { mut a := u64(0) C.test(&a) }',
 			'fn init() {} fn main() { init() }',
 			'fn main() { a := [2]u8{} p := unsafe { voidptr(&a[0]) } }',
 			'fn main() { a := [2]u64{} p := &a[0] }',
@@ -1446,6 +1452,78 @@ fn main() {
 		result := os.exec(['/usr/bin/env', '-i', 'VGPU_TEST_NAME=v GPU', 'VGPU_TEST_EMPTY=', program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == 'v GPU\n0\nabsent\n0'
+	}
+}
+
+fn test_metal_embedded_file_permissions() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_inode_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'inode.c.v'))!
+		first := src.index('pub struct FileMode {') or { return error('missing FileMode') }
+		last := src.index('pub fn inode(') or { return error('missing inode') }
+		os.write_file(os.join_path(dir, 'main.v'), 'module main\n' + src[first..last] + '
+fn main() {
+	all := FilePermission{read:true,write:true,execute:true}
+	info := FileInfo{typ:.regular,owner:all,group:FilePermission{read:true,execute:true},size:u64(23)}
+	println(info.owner.bitmask())
+	println(info.FileMode.bitmask())
+	println(info.typ == FileType.regular)
+	println(info.size)
+	item := FileInfo{FileMode:info.FileMode}
+	println(item.group.bitmask())
+	println(u64(1) << 40)
+}
+')!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '7\n488\ntrue\n23\n5\n1099511627776'
+	}
+}
+
+fn test_metal_darwin_mapping_and_system_error() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_map_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		cfns := os.read_file(os.join_path(@VMODROOT, 'vlib', 'builtin', 'cfns.c.v'))!
+		map_decls := cfns.split_into_lines().filter(it.starts_with('fn C.mmap(')
+			|| it.starts_with('fn C.munmap('))
+		assert map_decls.len == 2
+		mapping := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'mmap_nix.c.v'))!
+		start := mapping.index('#include <sys/mman.h>') or { return error('missing mman') }
+		end := mapping.index('fn mmap_map_nix(') or { return error('missing mmap_map_nix') }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'os.c.v'))!
+		first := src.index('fn C.wait4(') or { return error('missing wait4') }
+		last := src.index('fn write_file_direct(') or { return error('missing write_file_direct') }
+		source := 'module main\n' + src[first..last] +
+			source_block(src, 'pub const error_code_not_set =')! +
+			mapping[start..end] + map_decls.join('\n') + '\n' +
+			source_block(mapping, 'fn mmap_unmap_nix(')! + source_block(mapping, 'fn mmap_sync_nix(')! + "
+fn C.close(i32) i32
+fn main() ! {
+	println(SystemError{}.code)
+	mut status := 0
+	println(C.wait4(2147483647, &status, 1, unsafe { nil }))
+	fd := C.open(c'.', 0)
+	println(C.close(fd))
+	println(uint(4294967297))
+	addr := C.mmap(unsafe { nil }, uint(16384), C.PROT_READ | C.PROT_WRITE, C.MAP_PRIVATE | C.MAP_ANON, -1, i64(0))
+	println(addr != C.MAP_FAILED)
+	mmap_sync_nix(addr, u64(16384))!
+	mmap_unmap_nix(addr, u64(16384))
+	println('unmapped')
+}
+"
+		os.write_file(os.join_path(dir, 'main.c.v'), source)!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '-1\n-1\n0\n4294967297\ntrue\nunmapped'
 	}
 }
 

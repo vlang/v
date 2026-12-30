@@ -5,7 +5,7 @@ struct State {
 struct Token {
     uint start, end, kind;
 };
-enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16 };
+enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32 };
 struct Function {
     uint name, file, body, end;
     uchar argc, mut_args, fallible, second;
@@ -27,7 +27,7 @@ struct Input {
 
 enum Kind {
     Eof = 0, Name = 256, Number, StringLit, RuneLit, Bad, Declare, Eq, Ne, Le, Ge,
-    Inc, Dec, AddAssign, SubAssign, And, Or, Append
+    Inc, Dec, AddAssign, SubAssign, OrAssign, And, Or, Append
 };
 
 GPU bool digit(uint c) { return c >= '0' && c <= '9'; }
@@ -97,6 +97,7 @@ GPU bool tokenize(Input b, uint begin, uint end) {
                 case '>': k = Ge; break;
                 case '+': k = AddAssign; break;
                 case '-': k = SubAssign; break;
+                case '|': k = OrAssign; break;
             }
             if (k != c) p++;
         }
@@ -287,7 +288,7 @@ enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I16, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, CallbackBase = 1 << 18,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
-    Opaque = 1 << 30, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, NamedPointer
+    Opaque = 1 << 30, I32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, NamedPointer
 };
 
 GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
@@ -358,8 +359,8 @@ GPU uint integer_type(Input b, uint i) {
     if (word(b, i, "u8")) return U8;
     if (word(b, i, "i16")) return I16;
     if (word(b, i, "u16")) return U16;
-    if (word(b, i, "u32") || word(b, i, "uint")) return U32;
-    if (word(b, i, "u64")) return U64;
+    if (word(b, i, "u32")) return U32;
+    if (word(b, i, "u64") || word(b, i, "uint")) return U64;
     return Void;
 }
 
@@ -402,6 +403,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         i += 2;
         return U16PointerPointer;
     } else if (!rank && !map && b.tokens[i].kind == '&') {
+        if (word(b, i+1, "i32")) { i += 2; return I32Pointer; }
         if (word(b, i+1, "u8")) { i += 2; return U8Pointer; }
         if (word(b, i+1, "u64")) { i += 2; return U64Pointer; }
         if (word(b, i+1, "u16")) { i += 2; return U16Pointer; }
@@ -413,8 +415,12 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         }
         if (external || b.tokens[i+1].kind != Name) return Void;
         i++;
-    } else if (external) return Void;
-    else if (b.tokens[i].kind == '?' && word(b, i+1, "IError")) {
+    } else if (external) {
+        if (word(b, i, "bool")) { i++; return Bool; }
+        if (!word(b, i, "C") || b.tokens[i+1].kind != '.' || !word(b, i+2, "ptrdiff_t")) return Void;
+        i += 3;
+        return Wide;
+    } else if (b.tokens[i].kind == '?' && word(b, i+1, "IError")) {
         i++;
         type = OptionalError;
     } else if (word(b, i, "IError")) type = ErrorValue;
@@ -496,6 +502,7 @@ GPU uint field_default(Input b, uint i, uint type) {
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if (type == OptionalError && word(b, i, "none")) return i+1;
     if (type == Str && b.tokens[i].kind == StringLit) return i+1;
+    if (type == Int && b.tokens[i].kind == Name) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
     if (type == Int || type == I16 || type == Wide || unsigned_type(type)) {
         if (!unsigned_type(type) && b.tokens[i].kind == '-') i++;
@@ -583,20 +590,33 @@ GPU bool field_section(Input b, LOCAL uint &i, bool writable) {
     return mut;
 }
 
-GPU_NOINLINE uint field_type(Input b, uint type, uint name, LOCAL uint &offset,
-                             bool writing = false) {
-    if (type < Record || type >= ArrayUnit) return Void;
-    Function f = b.functions[record_id(type)];
+// The first slot of an embedding record holds the embedded value. The
+// declaration spells the field name and type with a single identifier.
+enum { EmbeddedOffset = 64 };
+GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offset, bool writing) {
     uint i = f.body;
     bool writable = false;
     for (offset = 0; i < f.end; offset++) {
         writable = field_section(b, i, writable);
-        uint key = i++;
+        uint key = i;
+        if (offset || !(f.attributes & EmbedsRecord)) i++;
         uint value = read_type(b, i, false, f.file);
         i = field_default(b, i, value);
         if (same(b, key, name)) return writing && !writable ? Void : value;
     }
     return Void;
+}
+
+GPU uint field_type(Input b, uint type, uint name, LOCAL uint &offset, bool writing = false) {
+    if (type < Record || type >= ArrayUnit) return Void;
+    Function f = b.functions[record_id(type)];
+    uint value = direct_field(b, f, name, offset, writing);
+    if (value || writing || !(f.attributes & EmbedsRecord)) return value;
+    uint i = f.body;
+    uint inner = read_type(b, i, false, f.file);
+    value = direct_field(b, b.functions[inner - Record], name, offset, false);
+    offset += EmbeddedOffset;
+    return value;
 }
 
 // Imports append files after their callers. Reserve type identities before
@@ -647,6 +667,12 @@ GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     if (word(b, i, "EACCES")) return 13;
     if (word(b, i, "EEXIST")) return 17;
     if (word(b, i, "ENOTDIR")) return 20;
+    if (word(b, i, "MS_SYNC")) return 16;
+    if (word(b, i, "PROT_READ")) return 1;
+    if (word(b, i, "PROT_WRITE")) return 2;
+    if (word(b, i, "MAP_SHARED")) return 1;
+    if (word(b, i, "MAP_PRIVATE")) return 2;
+    if (word(b, i, "MAP_ANON")) return 4096;
     if (word(b, i, "_IOFBF")) return 0;
     if (word(b, i, "_IOLBF")) return 1;
     if (word(b, i, "_IONBF")) return 2;
@@ -921,7 +947,7 @@ GPU void index_program(Input b) {
     GLOBAL Token *t = b.tokens;
     GLOBAL State &st = *b.state;
     st.entry = st.capacity;
-    uint initializers = 0, templates = 0;
+    uint initializers = 0, templates = 0, embeddings = 0;
     uint next_symbol = 6; // fixed symbols in layout_macho
     for (uint slot = 0; slot < table_size(b); slot++) b.object[slot] = 0;
     declare_types(b);
@@ -956,6 +982,14 @@ GPU void index_program(Input b) {
                 if (err) return fail(b, i, err);
                 continue;
             }
+            // The mapped-file ABI below is defined by the target and explicit
+            // V declarations. No preprocessing or header lookup is needed.
+            if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<' &&
+                word(b, i+3, "sys") && t[i+4].kind == '/' && word(b, i+5, "mman") &&
+                t[i+6].kind == '.' && word(b, i+7, "h") && t[i+8].kind == '>') {
+                i += 9;
+                continue;
+            }
             // This particular V binding has a native Darwin implementation.
             // Match the directive and its declaration without opening the header.
             bool poll_binding = t[i].kind == '#' && word(b, i+1, "include") &&
@@ -976,7 +1010,8 @@ GPU void index_program(Input b) {
                 for (;;) {
                     if (word(b, attr, "unsafe")) f.attributes |= RequiresUnsafe;
                     else if (word(b, attr, "noreturn")) f.attributes |= NoReturn;
-                    else if (word(b, attr, "deprecated") && t[attr+1].kind == ':' &&
+                    else if ((word(b, attr, "deprecated") || word(b, attr, "noescape")) &&
+                             t[attr+1].kind == ':' &&
                              t[attr+2].kind == StringLit) attr += 2;
                     // Optimization hints do not change the subset's checked accesses.
                     else if (!word(b, attr, "direct_array_access") && !word(b, attr, "manualfree") &&
@@ -1108,6 +1143,16 @@ GPU void index_program(Input b) {
                     }
                     f.body = i;
                     f.result = Record + index;
+                    if (t[i].kind == Name && b.src[t[i].start] >= 'A' && b.src[t[i].start] <= 'Z' &&
+                        (t[i+1].kind == '}' || t[i+1].kind == Name)) {
+                        uint inner = read_type(b, i, false, file);
+                        if (inner < Record || inner >= Reference || inner == f.result)
+                            return fail(b, f.body, 3);
+                        f.pos = embeddings;
+                        embeddings = index+1;
+                        f.attributes |= EmbedsRecord;
+                        f.argc++;
+                    }
                     while (t[i].kind != '}') {
                         field_section(b, i, false);
                         if (f.argc == 64 || t[i].kind != Name) return fail(b, i, 3);
@@ -1190,8 +1235,8 @@ GPU void index_program(Input b) {
                     }
                     uint type = f.external ? read_type(b, i, true, file) : Void;
                     if (!type) {
-                        if (t[i].kind != Name) return fail(b, i, 3);
-                        i++;
+                        if (t[i].kind == Name) i++;
+                        else if (!f.external || !f.argc || t[i].kind != '.') return fail(b, i, 3);
                         if (f.external && f.argc && t[i].kind == '.' && t[i+1].kind == '.' &&
                             t[i+2].kind == '.' && (word(b, i+3, "int") || word(b, i+3, "voidptr"))) {
                             f.kind = Variadic;
@@ -1292,6 +1337,14 @@ GPU void index_program(Input b) {
         }
     }
     if (st.entry == st.capacity) return fail(b, 0, 5);
+    // Forward declarations are now complete. Limit promotion to one level
+    // and reject recursive embedding before constructors can call each other.
+    for (uint j = embeddings; j; j = b.functions[j-1].pos) {
+        Function f = b.functions[j-1];
+        uint i = f.body;
+        uint inner = read_type(b, i, false, f.file);
+        if (b.functions[inner-Record].attributes & EmbedsRecord) return fail(b, f.body, 3);
+    }
     if (templates) {
         specialize_calls(b, templates);
         if (st.error) return;
