@@ -1492,6 +1492,24 @@ fn main() {
 }
 ```
 
+For an unshared local `[]int`, a built-in `pop()` in the index runs once.
+A plain store checks the index after the right operand. With `+=`, `-=` or
+`*=`, the verifier also checks the old element before the right operand.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [8, 3, 5, 1]
+	a[a.pop()] += a.pop()
+	assert a.len == 2 && a[1] == 8
+
+	mut b := [3, 6, 0]
+	b[b.pop()] = b.pop()
+	assert b.len == 1 && b[0] == 6
+}
+```
+
 For a local `[]string`, the bounds check also uses the original index.
 Here `reset` sets the divisor to zero after the index has been computed.
 

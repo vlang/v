@@ -177,6 +177,90 @@ fn shrink() {
 	}
 }
 
+fn test_integer_array_store_evaluates_pops_in_order() ! {
+	config := order_config() or { return }
+	source := 'fn main() {
+	mut a := [8, 3, 5, 1]
+	a[a.pop()] += a.pop()
+	assert a.len == 2 && a[1] == 8
+	mut b := [3, 6, 0]
+	b[b.pop()] = b.pop()
+	assert b.len == 1 && b[0] == 6
+	mut c := [7, 2, 4]
+	c[c.len - 2] *= c.pop()
+	assert c[1] == 8
+	mut d := [9, 5, 0]
+	d[d.pop()] -= d.last()
+	assert d[0] == 4
+}'
+	for bits in [32, 64] {
+		program := generate_partial('pop_store.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 4
+		assert program.obligations.count(it.description.starts_with('array is not empty:')
+			&& it.description.ends_with('.pop()')) == 6
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, goal.description
+		}
+	}
+}
+
+fn test_integer_array_store_checks_pops_and_bounds_at_use() ! {
+	config := order_config() or { return }
+	source := 'fn plain() {
+	mut a := [0]
+	a[a.pop()] = a.pop()
+}
+fn compound() {
+	mut a := [0]
+	a[a.pop()] += a.pop()
+}
+fn shortened() {
+	mut a := [1, 1]
+	a[a.pop()] = 4
+}
+fn changed() {
+	mut a := [3, 0]
+	a[a.pop()] += a.pop()
+}
+fn overflow(x int) {
+	mut a := [x]
+	a[0] += a.pop()
+}
+fn wrong() {
+	mut a := [2, 3, 0]
+	a[a.pop()] = a.len
+	assert a[0] == 3
+}'
+	for bits in [32, 64] {
+		program := generate_partial('pop_store.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				// The plain assignment reaches the second pop before the store.
+				if goal.function_name == 'plain' {
+					assert goal.column == 15
+				}
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'changed element index is in bounds after the call: a[a.pop()] += a.pop()',
+			'compound element index is in bounds: a[a.pop()]',
+			'overflow addition does not overflow: a[0] += a.pop()',
+			'overflow element index is in bounds after the call: a[0] += a.pop()',
+			'plain array is not empty: a.pop()',
+			'shortened element index is in bounds: a[a.pop()]',
+			'wrong assertion: assert a[0] == 3',
+		], failures.str()
+	}
+}
+
 fn test_array_alias_compound_assignment_saves_key_before_array_reads() ! {
 	config := order_config() or { return }
 	source := 'type Scores = []int

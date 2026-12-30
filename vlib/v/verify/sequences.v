@@ -477,13 +477,23 @@ fn (mut g Generator) index_with_bounds(node &flat.Node, value Value, assume bool
 		&& !g.index_preserves_array_field(node, state) {
 		g.check_order(g.a.child(node, 0), g.effects_since(mark, state), state)!
 	}
+	return g.check_index_value(node, index, value.length, assume, mut state)
+}
+
+// A saved index can be checked against different lengths without evaluating it again.
+fn (mut g Generator) check_index_value(node &flat.Node, index Value, length string, assume bool, mut state State) !string {
 	if !index.typ.is_integer() { return g.failure(node, 'an element index must be an integer') }
 	index_type := g.actual_type(index)
 	index64 := g.resize(index.term, index_type, .unsigned64)
-	length64 := g.resize(value.length, .integer, .unsigned64)
+	length64 := g.resize(length, .integer, .unsigned64)
 	nonnegative := if index_type.is_unsigned() { 'true' } else { '(bvsge ${index64} (_ bv0 64))' }
 	bounds := '(and ${nonnegative} (bvult ${index64} ${length64}))'
-	g.safety(node, 'element index is in bounds', bounds, mut state)
+	description := if node.kind == .index_assign {
+		'element index is in bounds after the call'
+	} else {
+		'element index is in bounds'
+	}
+	g.safety(node, description, bounds, mut state)
 	// The select is only used under the checked bound, excluding SMT's otherwise
 	// unconstrained values outside the V container's allocated elements.
 	if assume { state.path = g.path_and(state.path, bounds) }

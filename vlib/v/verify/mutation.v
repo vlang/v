@@ -879,7 +879,7 @@ fn (g &Generator) empty_array_setter(target string, binding Binding) bool {
 
 // The C backend saves the key in its own statement before these operands.
 // Lowering can move other expressions, such as a value branch, ahead of it.
-fn (g &Generator) follows_compound_key(id flat.NodeId, state State) bool {
+fn (g &Generator) follows_saved_index(id flat.NodeId, state State) bool {
 	if g.is_plain_array_index(id, state) { return true }
 	rhs := g.a.node(g.unparenthesized(id))
 	if rhs.kind == .index && rhs.value == '' && rhs.op == .none && rhs.children_count == 2 {
@@ -921,7 +921,7 @@ fn (mut g Generator) compound_array_setter(node &flat.Node, owner string, bindin
 	}
 	key_id := g.a.child(g.a.child_node(node, 0), 1)
 	rhs_id := g.a.child(node, 1)
-	active := (g.can_change(key_id) || g.can_change(rhs_id)) && !g.follows_compound_key(rhs_id, state)
+	active := (g.can_change(key_id) || g.can_change(rhs_id)) && !g.follows_saved_index(rhs_id, state)
 	mut marks := [g.order_mark(active, state)]
 	key := g.position(key_id, mut state)!
 	if key.typ != .integer { return g.failure(node, 'expected an int key') }
@@ -965,6 +965,47 @@ struct ArrayStore {
 mut:
 	ignored bool
 	shared  []SharedArrayStore
+}
+
+// Only the checked scalar store helpers sequence the old element read,
+// arithmetic and write in this order. Other operators have their own lowering.
+fn (g &Generator) is_ordered_pop_store(node &flat.Node, lhs &flat.Node, array Value, state State) bool {
+	if g.unsafe_depth != 0 || g.shares_locals || array.fixed_length >= 0
+		|| array.element_type != .integer || array.element_bounds != '' || array.alias_name != ''
+		|| node.op !in [.assign, .plus_assign, .minus_assign, .mul_assign] {
+		return false
+	}
+	index := g.a.child(lhs, 1)
+	rhs := g.a.child(node, 1)
+	if g.is_local_array_pop(g.a.node(g.unparenthesized(index)), state) {
+		return g.follows_saved_index(rhs, state)
+	}
+	return g.is_local_array_pop(g.a.node(g.unparenthesized(rhs)), state)
+		&& g.is_plain_array_index(index, state)
+}
+
+// The index can pop an element itself. A compound store reads the old
+// element now, but a plain store checks bounds only after evaluating the RHS.
+fn (mut g Generator) write_pop_element(node &flat.Node, lhs &flat.Node, owner &flat.Node, mut state State) ! {
+	key := g.expression(g.a.child(lhs, 1), mut state)!
+	before := g.mutable_array(owner, state)!
+	mut index := ''
+	value := if node.op == .assign {
+		rhs := g.expression(g.a.child(node, 1), mut state)!
+		g.stored_value(g.coerce(node, rhs, before.element_type, false)!)
+	} else {
+		index = g.check_index_value(lhs, key, before.length, true, mut state)!
+		old := g.read_element(lhs, before, index)
+		rhs := g.expression(g.a.child(node, 1), mut state)!
+		g.assignment_result(node, old, rhs, mut state)!
+	}
+	current := g.mutable_array(owner, state)!
+	if current.length != before.length {
+		index = g.check_index_value(node, key, current.length, true, mut state)!
+	} else if node.op == .assign {
+		index = g.check_index_value(lhs, key, current.length, true, mut state)!
+	}
+	g.store_element(owner.value, current, index, value.term, current.length, mut state)
 }
 
 fn (mut g Generator) write_element(node &flat.Node, mut state State, mut store ArrayStore) ! {
@@ -1146,6 +1187,9 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State, mut store A
 		if node.op != .assign && (array.element_type == .opaque || g.is_method_name('[]')) {
 			return g.failure(node, 'call to `${setter}` cannot be abstracted')
 		}
+	} else if g.is_ordered_pop_store(node, lhs, array, state) {
+		g.write_pop_element(node, lhs, owner, mut state)!
+		return
 	}
 	// If dispatch is uncertain, check the possible built-in store without
 	// using its bounds to prove anything on the setter path.

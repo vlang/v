@@ -336,6 +336,10 @@ For a local dynamic array of scalars, `a[p.x] = f(mut p)` saves the index before
 the direct call. Compound integer and floating-point updates also use the saved index
 to identify which elements remain unchanged. The verifier still checks shift counts
 and divisors, including floating-point divisors.
+For an unshared local `[]int`, the verifier evaluates the index once in
+`a[a.pop()] = a.pop()` and checks it against the length after both calls.
+With `+=`, `-=` or `*=`, it also checks the index before reading the old
+element, then checks the write again if the right operand changes the length.
 For a local `[]string`, assignment and concatenation use the saved index for bounds
 checks. The verifier tracks the array length but leaves the strings unknown.
 Plain assignment to a local dynamic array of structs also uses the saved index,

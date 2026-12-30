@@ -796,6 +796,12 @@ Slicing a fixed array of rows produces a dynamic array. For example, after
 In `a[i] = f(mut a)`, the saved index must still fit the array after the call.
 Similarly, `a << f(mut a)` appends to the array left by `f`.
 
+For a local, unshared `[]int`, the verifier follows the order of built-in
+`pop()` calls in stores such as `a[a.pop()] = a.pop()`. The first call supplies
+the index and the second supplies the value. The store checks the index against
+the length left by both calls. With `+=`, `-=` or `*=`, the operation also
+checks and reads the old element before evaluating the right operand.
+
 C leaves the order of other operands open. In `p.x + f(mut p)` or `g(p.x, f(mut p))`,
 one compiler can read `p.x` before the call and another after it. Similarly, the read
 in `a[f(mut a)]` can use the length from either side of the call. An operand has an
