@@ -124,6 +124,10 @@ fn test_classify_rejects_array_and_range_types() {
 		assert classify(dialect, 'text[]') == .unknown
 	}
 	assert classify(.pg, 'int4range') == .unknown
+	assert classify(.pg, 'daterange') == .unknown
+	assert classify(.pg, 'numrange') == .unknown
+	assert classify(.pg, '  DateMultiRange  ') == .unknown
+	assert classify(.pg, 'nummultirange') == .unknown
 	assert classify(.pg, 'point') == .unknown
 	assert classify(.mysql, 'point') == .unknown
 	assert classify(.pg, 'timestamp without time zone[]') == .unknown

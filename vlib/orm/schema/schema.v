@@ -93,6 +93,10 @@ fn classify_sqlite(typ string) ColumnKind {
 }
 
 fn classify_pg(typ string) ColumnKind {
+	// PostgreSQL ranges and multiranges do not belong to their scalar subtype's family.
+	if typ.ends_with('range') {
+		return .unknown
+	}
 	if typ.starts_with('timestamp') || typ.starts_with('date') || typ == 'time'
 		|| typ.starts_with('time ') || typ.starts_with('time(') || typ == 'interval' {
 		return .time
