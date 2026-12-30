@@ -11771,7 +11771,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 		}
 		if node.children_count != 2 { return false }
 		if !types.is_builtin_type_name_id(expected) {
-			if _ := t.struct_operator_call_info_any(expected, node.op) { return false }
+			if _ := t.struct_operator_call_info(expected, node.op) { return false }
 		}
 		for i in 0 .. node.children_count {
 			operand_name_id := t.node_type(t.child(node, i))
@@ -11780,7 +11780,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 			// which can differ from the enclosing return type.
 			if operand_type is types.Pointer || operand_type is types.Struct { return false }
 			if !types.is_builtin_type_name_id(operand_name_id) {
-				if _ := t.struct_operator_call_info_any(operand_name_id, node.op) {
+				if _ := t.struct_operator_call_info(operand_name_id, node.op) {
 					return false
 				}
 			}

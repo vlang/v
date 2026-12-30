@@ -7077,7 +7077,7 @@ fn (t &Transformer) array_sort_alias_less(elem_type_id u32, raw_elem_type_id u32
 		|| !t.is_type_alias_name(t.trim_pointer_type(raw_elem_type_id)) {
 		return none
 	}
-	return t.struct_operator_call_info_any(t.trim_pointer_type(raw_elem_type_id), .lt)
+	return t.struct_operator_call_info(t.trim_pointer_type(raw_elem_type_id), .lt)
 }
 
 // struct_operator_call calls the operator `info` on `lhs` and `rhs`.
@@ -7115,7 +7115,7 @@ fn (mut t Transformer) array_sort_simple_operator_expr(node Node, cur NodeId, pr
 	} else if raw_elem_type_id != 0 && raw_elem_type_id != elem_type_id
 		&& t.is_type_alias_name(t.trim_pointer_type(raw_elem_type_id)) {
 		// The elements are an alias, lowered as its base type: `UUID` as `[16]u8`.
-		t.struct_operator_call_info_any(t.trim_pointer_type(raw_elem_type_id), node.op) or {
+		t.struct_operator_call_info(t.trim_pointer_type(raw_elem_type_id), node.op) or {
 			return none
 		}
 	} else {
