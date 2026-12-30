@@ -111,7 +111,7 @@ fn (mut g FlatGen) gen_string_join_parts(parts []flat.NodeId, interpolation bool
 	// independent temporaries; named storage and borrowed call results survive.
 	g.write('string ${name}_result = string_plus_many(${parts.len}, ${name}); ')
 	for i, part in parts {
-		if g.string_join_part_is_owned(part) {
+		if g.string_join_part_is_owned(part) || g.is_string_pad_call(part) {
 			// Numeric conversions can use stack buffers marked as literals.
 			g.write('if (!${name}[${i}].is_lit) v_free(${name}[${i}].str); ')
 		}
@@ -141,6 +141,11 @@ fn (g &FlatGen) string_join_part_is_owned(id flat.NodeId) bool {
 		if node.kind != .call {
 			return false
 		}
+		if g.is_string_pad_call(current) {
+			// Padding gives the string itself if it is wide enough.
+			current = g.a.child(&node, 1)
+			continue
+		}
 		// A function value can shadow a declaration with a fresh-return summary.
 		// Only the resolved callee can establish ownership of the returned buffer.
 		name := g.resolved_call_name(current) or { return g.interface_call_returns_new_string(node) }
@@ -161,6 +166,32 @@ fn (g &FlatGen) interface_call_returns_new_string(call &flat.Node) bool {
 	receiver := types.unalias_type(g.tc.resolve_type(g.a.child(callee, 0)))
 	return receiver is types.Interface
 		&& g.tc.ownership_interface_method_returns_new_value('${receiver.name()}.${callee.value}')
+}
+
+fn (g &FlatGen) is_string_pad_call(id flat.NodeId) bool {
+	name := g.interpolation_buffer_call(id) or { return false }
+	return name == 'v_string_pad' && g.a.nodes[int(id)].children_count == 4
+}
+
+// gen_joined_string_pad writes a padded part of a join that frees its parts. A new padded
+// string replaces its source, which is freed here if it is a temporary. A source that is wide
+// enough is the part itself, and is marked as a literal if another owner keeps it.
+fn (mut g FlatGen) gen_joined_string_pad(id flat.NodeId, name string) {
+	node := g.a.nodes[int(id)]
+	source := g.a.child(&node, 1)
+	g.write('({ string ${name}_source = ')
+	g.gen_expr_as_string(source)
+	g.write('; string ${name}_text = v_string_pad(${name}_source, ')
+	g.gen_expr(g.a.child(&node, 2))
+	g.write(', ')
+	g.gen_expr(g.a.child(&node, 3))
+	g.write('); ')
+	if g.string_join_part_is_owned(source) {
+		g.write('if (${name}_text.str != ${name}_source.str && !${name}_source.is_lit) v_free(${name}_source.str); ')
+	} else {
+		g.write('if (${name}_text.str == ${name}_source.str) ${name}_text.is_lit = 1; ')
+	}
+	g.write('${name}_text; })')
 }
 
 fn (g &FlatGen) can_use_fixed_float_buffer() bool {
