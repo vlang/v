@@ -104,6 +104,9 @@ Interpolation with multiple parts copies their storage. A sole string part can p
 unchanged, and closures retain their captured references.
 Capturing an owned aggregate transfers its root and owned descendants together. Earlier moves
 and active borrows still prevent capture, and the transferred source cannot be reused afterward.
+Capturing a string without an owner, such as an interpolation or a literal, shares it. Nothing
+frees it from then on, so the source, other closures and code that gets it from the closure can
+still use it. With `-gc none` it stays allocated until the program ends.
 Lambdas may capture nested arrays and combine their elements in the same expression.
 Escaped interpolation text stays literal through compile-time reflection and promoted defaults.
 Literal text supplied by reflected attributes or source-location variables follows the same rule.

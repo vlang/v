@@ -404,6 +404,8 @@ mut:
 	// stores them. The copy shares string literals: a generic callee can return a stored string
 	// and then free its slot, which is safe for a literal but not for a copy of it.
 	literal_sharing_args map[int]bool
+	// shared_string_captures: see ownership_closure_shares_string.
+	shared_string_captures map[int]bool
 	// field_drop_assigns maps each assignment to a field that the ownership analysis saw to
 	// the type of the field, a struct with its own destructor. The bodies of generic functions
 	// are not analyzed.
@@ -640,6 +642,7 @@ fn new_ownership_state() &OwnershipState {
 		autofree_checked_args:            map[int]OwnershipCheckedArg{}
 		autofree_sum_results:             map[int]OwnershipSumResult{}
 		literal_sharing_args:             map[int]bool{}
+		shared_string_captures:           map[int]bool{}
 		append_element_move_sources:      map[int]string{}
 		multi_return_owned_slots:         map[u64]bool{}
 		multi_return_clone_slots:         map[u64]bool{}
@@ -839,6 +842,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		autofree_checked_args:            map[int]OwnershipCheckedArg{}
 		autofree_sum_results:             map[int]OwnershipSumResult{}
 		literal_sharing_args:             map[int]bool{}
+		shared_string_captures:           map[int]bool{}
 		append_element_move_sources:      map[int]string{}
 		multi_return_owned_slots:         map[u64]bool{}
 		multi_return_clone_slots:         map[u64]bool{}
@@ -1144,6 +1148,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.autofree_checked_args = src.autofree_checked_args.clone()
 	result.autofree_sum_results = src.autofree_sum_results.clone()
 	result.literal_sharing_args = src.literal_sharing_args.clone()
+	result.shared_string_captures = src.shared_string_captures.clone()
 	result.append_element_move_sources = src.append_element_move_sources.clone()
 	result.multi_return_owned_slots = src.multi_return_owned_slots.clone()
 	result.multi_return_clone_slots = src.multi_return_clone_slots.clone()
@@ -1705,6 +1710,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	}
 	for id, _ in src.literal_sharing_args {
 		dst.literal_sharing_args[id] = true
+	}
+	for id, shared in src.shared_string_captures {
+		dst.shared_string_captures[id] = shared
 	}
 	for id, source in src.append_element_move_sources {
 		dst.append_element_move_sources[id] = source
@@ -12825,6 +12833,12 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
 		tc.ownership_borrowed_projection_action(pos, pos)
 		return captures
 	}
+	// A string without an owner, such as an interpolation, doesn't move: the local and other
+	// closures still use it. A capture of the enclosing closure is copied below instead.
+	if tc.ownership_mode && !tc.autofree_mode {
+		tc.ownership_state().shared_string_captures[int(pos)] = names.len == 0
+			&& !tc.ownership_name_is_closure_capture(name)
+	}
 	// `-autofree` keeps V's aliasing semantics: the local stays usable after the
 	// closure is made, and releasing the closure frees its context. Give the context
 	// its own copy, whether or not the local owns its value, and move nothing.
@@ -12864,6 +12878,12 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
 		tc.ownership_record_var_move(source_name, fn_name, pos, false, '', true)
 	}
 	return captures
+}
+
+// ownership_closure_shares_string reports whether the capture `id` has no owner. When it is a
+// string, the closure must not free it. Lowering ignores the captures of other types.
+pub fn (tc &TypeChecker) ownership_closure_shares_string(id flat.NodeId) bool {
+	return tc.ownership != unsafe { nil } && tc.ownership.shared_string_captures[int(id)]
 }
 
 // ownership_autofree_clone_capture marks the capture at `pos` to be copied into the
