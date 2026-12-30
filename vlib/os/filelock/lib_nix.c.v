@@ -8,6 +8,7 @@ fn C.close(i32) i32
 fn C.flock(i32, i32) i32
 fn C.v_filelock_lock(i32, i32, i32, u64, u64) i32
 fn C.v_filelock_unlock(i32, u64, u64) i32
+fn C.v_filelock_same_file(i32, &char) i32
 
 fn (l &FileLock) open_lock() int {
 	if l.target == .file {
@@ -46,8 +47,8 @@ fn (mut l FileLock) close_lock() {
 		C.v_filelock_unlock(fd, l.start, l.len)
 		C.close(fd)
 	} else {
-		C.close(fd)
 		C.unlink(&char(l.name.str))
+		C.close(fd)
 	}
 	l.fd = -1
 }
@@ -57,20 +58,26 @@ pub fn (mut l FileLock) acquire() ! {
 	if l.fd != -1 {
 		return error_with_code('lock already acquired by this instance', 1)
 	}
-	fd := l.open_lock()
-	if fd == -1 {
-		msg := if l.target == .file {
-			'cannot open file ${l.name}'
-		} else {
-			'cannot create lock file ${l.name}'
+	for {
+		fd := l.open_lock()
+		if fd == -1 {
+			msg := if l.target == .file {
+				'cannot open file ${l.name}'
+			} else {
+				'cannot create lock file ${l.name}'
+			}
+			return error_with_code(msg, -1)
 		}
-		return error_with_code(msg, -1)
-	}
-	if !l.lock_fd(fd, false) {
+		if !l.lock_fd(fd, false) {
+			C.close(fd)
+			return error_with_code('cannot lock ${l.name}', -2)
+		}
+		if l.target == .file || C.v_filelock_same_file(fd, &char(l.name.str)) != 0 {
+			l.fd = fd
+			return
+		}
 		C.close(fd)
-		return error_with_code('cannot lock ${l.name}', -2)
 	}
-	l.fd = fd
 }
 
 // try_acquire tries to acquire the lock without blocking.
@@ -78,14 +85,19 @@ pub fn (mut l FileLock) try_acquire() bool {
 	if l.fd != -1 {
 		return true
 	}
-	fd := l.open_lock()
-	if fd == -1 {
-		return false
-	}
-	if !l.lock_fd(fd, true) {
+	for {
+		fd := l.open_lock()
+		if fd == -1 {
+			return false
+		}
+		if !l.lock_fd(fd, true) {
+			C.close(fd)
+			return false
+		}
+		if l.target == .file || C.v_filelock_same_file(fd, &char(l.name.str)) != 0 {
+			l.fd = fd
+			return true
+		}
 		C.close(fd)
-		return false
 	}
-	l.fd = fd
-	return true
 }

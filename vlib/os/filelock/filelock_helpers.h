@@ -34,7 +34,17 @@ static int v_filelock_unlock(HANDLE handle, unsigned long long start,
 
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+static int v_filelock_same_file(int fd, const char *path) {
+	struct stat st_fd;
+	struct stat st_path;
+	if (fstat(fd, &st_fd) != 0 || stat(path, &st_path) != 0) {
+		return 0;
+	}
+	return st_fd.st_dev == st_path.st_dev && st_fd.st_ino == st_path.st_ino;
+}
 
 static int v_filelock_lock(int fd, int exclusive, int immediate,
 	unsigned long long start, unsigned long long len) {
