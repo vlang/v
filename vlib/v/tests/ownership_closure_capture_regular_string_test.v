@@ -280,6 +280,123 @@ fn test_captured_string_is_returned() {
 	}
 }
 
+fn nested_getter(text string) fn () fn () string {
+	return fn [text] () fn () string {
+		return fn [text] () string {
+			return text
+		}
+	}
+}
+
+fn nested_option_getter(text ?string) fn () fn () string {
+	return fn [text] () fn () string {
+		return fn [text] () string {
+			value := text or { return 'none' }
+			return '<${value}>'
+		}
+	}
+}
+
+fn nested_alias_getter(text Text) fn () fn () string {
+	return fn [text] () fn () string {
+		return fn [text] () string {
+			return '<${text}>'
+		}
+	}
+}
+
+fn deep_getter(text string) fn () fn () fn () string {
+	return fn [text] () fn () fn () string {
+		return fn [text] () fn () string {
+			return fn [text] () string {
+				return text
+			}
+		}
+	}
+}
+
+fn nested_mut_getter(param string) fn () fn () string {
+	mut text := param
+	return fn [mut text] () fn () string {
+		text += '+'
+		return fn [mut text] () string {
+			text += '-'
+			return '<${text}>'
+		}
+	}
+}
+
+// The caller frees its string when it assigns a new one, so a nested closure, which can be used
+// after that, needs a copy of the string.
+fn test_nested_closure_outlives_the_string_of_a_parameter() {
+	for n in 0 .. 3 {
+		mut text := 'r${n}'
+		get := nested_getter(text)()
+		text = 'other${n}'
+		take_freed_storage()
+		mut result := get()
+		assert result == 'r${n}'
+		// The result does not take the string away from the closure.
+		result = 'new${n}'
+		take_freed_storage()
+		assert get() == 'r${n}'
+		assert text == 'other${n}'
+	}
+}
+
+fn test_nested_closure_outlives_the_string_of_a_local_alias() {
+	for n in 0 .. 3 {
+		mut text := 'r${n}'
+		same := text
+		outer := fn [same] () fn () string {
+			return fn [same] () string {
+				return '<${same}>'
+			}
+		}
+		get := outer()
+		text = 'other${n}'
+		take_freed_storage()
+		assert get() == '<r${n}>'
+		assert text == 'other${n}'
+	}
+}
+
+fn test_nested_closure_outlives_an_option_string() {
+	for n in 0 .. 3 {
+		mut text := ?string('r${n}')
+		get := nested_option_getter(text)()
+		get_none := nested_option_getter(?string(none))()
+		text = 'other${n}'
+		take_freed_storage()
+		assert get() == '<r${n}>'
+		assert get() == '<r${n}>'
+		assert get_none() == 'none'
+	}
+}
+
+fn test_nested_closure_outlives_a_string_of_an_alias_type() {
+	for n in 0 .. 3 {
+		mut text := Text('r${n}')
+		get := nested_alias_getter(text)()
+		text = Text('other${n}')
+		take_freed_storage()
+		assert get() == '<r${n}>'
+	}
+}
+
+fn test_deeper_and_mut_nested_closures_outlive_the_string() {
+	for n in 0 .. 3 {
+		mut text := 'r${n}'
+		get := deep_getter(text)()()
+		get_mut := nested_mut_getter(text)()
+		text = 'other${n}'
+		take_freed_storage()
+		assert get() == 'r${n}'
+		assert get_mut() == '<r${n}+->'
+		assert get_mut() == '<r${n}+-->'
+	}
+}
+
 fn store_name(mut holder Holder, n int) {
 	text := 'r${n}'
 	for _ in 0 .. 2 {

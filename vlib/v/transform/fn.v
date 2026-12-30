@@ -13053,35 +13053,33 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 }
 
 // clone_capture_value returns the copy of the captured `value` that the context of a closure
-// needs, or none when the context takes the value as it is. With `-ownership`, the closure shares
-// a string without an owner. The local is marked as a literal, and the context copies the mark:
-// then neither the closure, nor code that gets the string from it, nor an assignment to the local
-// frees the string. The copy for a nested closure shares literals, and so this string too.
+// needs, or none when the context takes the value as it is. With `-ownership`, a string without an
+// owner is marked as a literal, so that neither the closure, nor code that gets the string from it,
+// nor an assignment to the local frees it. The mark covers only the marked variable: the context of
+// an outer closure can hold the string of a caller, which still frees it. So a nested closure gets
+// a marked copy of its own.
 fn (mut t Transformer) clone_capture_value(capture_id NodeId, value NodeId, typ_id u32) ?NodeId {
-	mut is_option := false
-	mut is_string := false
-	if t.tc.ownership_mode && !t.tc.autofree_mode {
-		clean_id := t.trimmed_alias_type(typ_id)
-		is_option = clean_id == source_type_id('?string')
-		is_string = is_option || clean_id == flat.source_type_string
+	needs_clone := t.borrowed_projection_clone_required(capture_id, typ_id)
+	clean_id := t.trimmed_alias_type(typ_id)
+	is_option := clean_id == source_type_id('?string')
+	is_shared := (is_option || clean_id == flat.source_type_string)
+		&& t.tc.ownership_closure_shares_string(capture_id)
+	if !needs_clone && (!is_shared || !t.expr_can_take_address(value)) { return none }
+	mut context_value := value
+	if needs_clone {
+		context_value = t.make_compiler_default_borrowed_clone_value(value, typ_id, true)
+		if !is_shared { return context_value }
+		context_value = t.stable_transformed_expr_for_reuse(context_value, typ_id, 'capture_clone')
 	}
-	if is_string && t.tc.ownership_closure_shares_string(capture_id)
-		&& t.expr_can_take_address(value) {
-		text := if is_option {
-			t.make_selector(value, 'value', flat.source_type_string)
-		} else {
-			value
-		}
-		mark := t.make_selector(text, 'is_lit', flat.source_type_int)
-		t.pending_stmts << t.make_assign_without_ownership_drop(mark, t.make_int_literal(1))
-		return none
+	text := if is_option {
+		t.make_selector(context_value, 'value', flat.source_type_string)
+	} else {
+		context_value
 	}
-	if !t.borrowed_projection_clone_required(capture_id, typ_id) { return none }
-	old_shares_literals := t.clone_shares_literals
-	t.clone_shares_literals = old_shares_literals || is_string
-	cloned := t.make_compiler_default_borrowed_clone_value(value, typ_id, true)
-	t.clone_shares_literals = old_shares_literals
-	return cloned
+	mark := t.make_selector(text, 'is_lit', flat.source_type_int)
+	t.pending_stmts << t.make_assign_without_ownership_drop(mark, t.make_int_literal(1))
+	if needs_clone { return context_value }
+	return none
 }
 
 // fn_literal_return_type_in_scope resolves a lifted literal's return type. A

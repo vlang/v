@@ -12834,10 +12834,9 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_capture(name string, fn_nam
 		return captures
 	}
 	// A string without an owner, such as an interpolation, doesn't move: the local and other
-	// closures still use it. A capture of the enclosing closure is copied below instead.
+	// closures still use it. A capture of the enclosing closure is also copied below.
 	if tc.ownership_mode && !tc.autofree_mode {
 		tc.ownership_state().shared_string_captures[int(pos)] = names.len == 0
-			&& !tc.ownership_name_is_closure_capture(name)
 	}
 	// `-autofree` keeps V's aliasing semantics: the local stays usable after the
 	// closure is made, and releasing the closure frees its context. Give the context
