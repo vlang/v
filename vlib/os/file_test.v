@@ -605,3 +605,59 @@ fn test_open_file_x_needs_w_or_a() {
 	}
 	assert !os.exists(path)
 }
+
+fn test_write_bytes_and_write_all_wrappers() {
+	path := os.join_path_single(tfolder, 'safe_write.bin')
+	mut f := os.create(path)!
+	assert f.write_bytes('abc'.bytes())! == 3
+	assert f.write_all('defgh'.bytes())! == 5
+	assert f.write_bytes([]u8{})! == 0
+	assert f.write_all([]u8{})! == 0
+	f.close()
+	assert os.read_file(path)! == 'abcdefgh'
+
+	// Closed files return an error instead of a silent zero.
+	if _ := f.write_bytes('x'.bytes()) {
+		assert false, 'write_bytes on a closed file must fail'
+	} else {
+		assert err.msg().contains('not opened')
+	}
+	if _ := f.write_all('x'.bytes()) {
+		assert false, 'write_all on a closed file must fail'
+	} else {
+		assert err.msg().contains('not opened')
+	}
+
+	// A read-only file is open, so the write itself must fail.
+	mut ro := os.open(path)!
+	defer { ro.close() }
+	if _ := ro.write_bytes('x'.bytes()) {
+		assert false, 'write_bytes on a read-only file must fail'
+	}
+	if _ := ro.write_all('x'.bytes()) {
+		assert false, 'write_all on a read-only file must fail'
+	}
+}
+
+fn test_write_bytes_at_wrapper() {
+	path := os.join_path_single(tfolder, 'safe_write_at.bin')
+	mut f := os.open_file(path, 'w+')!
+	assert f.write_all('abcdef'.bytes())! == 6
+	assert f.write_bytes_at('XY'.bytes(), 2)! == 2
+	// The seek position is reset to the end, so a subsequent write appends.
+	assert f.write_bytes('!'.bytes())! == 1
+	f.close()
+	assert os.read_file(path)! == 'abXYef!'
+
+	if _ := f.write_bytes_at('z'.bytes(), 0) {
+		assert false, 'write_bytes_at on a closed file must fail'
+	} else {
+		assert err.msg().contains('not opened')
+	}
+
+	mut ro := os.open(path)!
+	defer { ro.close() }
+	if _ := ro.write_bytes_at('z'.bytes(), 0) {
+		assert false, 'write_bytes_at on a read-only file must fail'
+	}
+}

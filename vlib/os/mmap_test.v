@@ -131,3 +131,22 @@ fn test_mmap_unicode_path() {
 	m.close()
 	assert os.read_bytes(path)![0] == 42
 }
+
+fn test_mmap_bytes_copy() {
+	mut m := os.mmap_open(mmap_read_path, .read_only)!
+	copy := m.bytes_copy()!
+	assert copy.bytestr() == 'hello mmap'
+	// Mutating the copy does not touch the read-only mapping.
+	mut edited := copy.clone()
+	edited[0] = `H`
+	assert unsafe { m.bytes() }.bytestr() == 'hello mmap'
+	m.close()
+	// Unlike the unsafe bytes() view, the owned copy stays valid after close.
+	assert edited.bytestr() == 'Hello mmap'
+	assert copy.bytestr() == 'hello mmap'
+	if _ := m.bytes_copy() {
+		assert false, 'bytes_copy on a closed mapping must fail'
+	} else {
+		assert err.msg().contains('mapping is closed')
+	}
+}

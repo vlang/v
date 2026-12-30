@@ -775,3 +775,28 @@ fn test_str_and_free() {
 	assert unsafe { slice_b.str_and_free() } == 'bcd'
 	assert unsafe { parent.str_and_free() } == 'abcdef'
 }
+
+fn test_builder_grow_zeroed() {
+	mut sb := strings.new_builder(4)
+	sb.write_string('ab')
+	sb.grow_zeroed(3)!
+	assert sb.len == 5
+	assert sb.bytestr().bytes() == [u8(`a`), `b`, 0, 0, 0]
+	sb.grow_zeroed(0)!
+	assert sb.len == 5
+	assert sb.bytestr().bytes() == [u8(`a`), `b`, 0, 0, 0]
+
+	// Negative and overflowing growth return errors without changing the builder.
+	if _ := sb.grow_zeroed(-1) {
+		assert false, 'negative growth must fail'
+	} else {
+		assert err.msg().contains('negative length')
+	}
+	if _ := sb.grow_zeroed(max_int) {
+		assert false, 'overflowing growth must fail'
+	} else {
+		assert err.msg().contains('length overflow')
+	}
+	assert sb.len == 5
+	assert sb.bytestr().bytes() == [u8(`a`), `b`, 0, 0, 0]
+}

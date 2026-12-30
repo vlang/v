@@ -44,6 +44,19 @@ pub fn (m &Mmap) bytes() []u8 {
 	return unsafe { voidptr(m.data.data).vbytes(m.data.len) }
 }
 
+// bytes_copy returns an owned copy of the mapped bytes.
+// Unlike the unsafe bytes(), the returned slice remains valid after close() or
+// release() and cannot mutate the mapping, at the cost of one copy.
+// It returns an error if the mapping is closed.
+pub fn (m &Mmap) bytes_copy() ![]u8 {
+	if m.data.len == 0 {
+		return error('os.Mmap.bytes_copy: mapping is closed')
+	}
+	// The mapping is live here; clone the borrowed view so the caller owns the
+	// returned storage rather than borrowing the mapping.
+	return unsafe { m.bytes() }.clone()
+}
+
 // len returns the mapped length in bytes.
 pub fn (m &Mmap) len() u64 {
 	return u64(m.data.len)

@@ -458,6 +458,30 @@ pub fn (mut b Builder) grow_len(n int) {
 	}
 }
 
+// grow_zeroed grows the length of the buffer by `n` bytes and zero-initializes
+// the new bytes. It returns an error if `n` is negative or the resulting length
+// would overflow, unlike the unsafe grow_len which can leave uninitialized bytes
+// and an invalid length.
+pub fn (mut b Builder) grow_zeroed(n int) ! {
+	if n < 0 {
+		return error('strings.Builder.grow_zeroed: negative length')
+	}
+	if n == 0 {
+		return
+	}
+	if n > max_int - b.len {
+		return error('strings.Builder.grow_zeroed: length overflow')
+	}
+	old_len := b.len
+	// grow_len extends len without initializing the added bytes; call it in an
+	// unsafe block and zero the new bytes so safe code cannot observe
+	// uninitialized memory.
+	unsafe {
+		b.grow_len(n)
+		vmemset(&u8(b.data) + old_len, 0, n)
+	}
+}
+
 // free frees the memory block, used for the buffer.
 // Note: do not use the builder, after a call to free().
 @[unsafe]

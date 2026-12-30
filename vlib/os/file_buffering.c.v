@@ -29,6 +29,28 @@ pub fn (mut f File) setvbuf(buffer &char, mode FileBufferMode, size uint) int {
 	}
 }
 
+// set_buffering sets the buffering mode for `f` using a library-managed buffer,
+// returning an error when the mode cannot be honored. Unlike setvbuf, callers do
+// not pass a raw pointer or keep a buffer alive until the file is closed.
+// It may be used only after opening a file stream and before any other operations
+// have been performed on it.
+pub fn (mut f File) set_buffering(mode FileBufferMode) ! {
+	$if freestanding || syscalls {
+		return
+	}
+	$if !freestanding && !syscalls {
+		// The Windows CRT rejects a size below 2 for a buffered mode with a nil
+		// buffer; unbuffered mode requires size 0.
+		default_size := $if windows { uint(C.BUFSIZ) } $else { uint(0) }
+		size := if mode == .not_buffered { uint(0) } else { default_size }
+		// Only a nil buffer pointer is passed, so no caller-owned memory is borrowed.
+		res := unsafe { f.setvbuf(&char(nil), mode, size) }
+		if res != 0 {
+			return error('os.File.set_buffering: setvbuf failed with code ${res}')
+		}
+	}
+}
+
 // set_buffer sets the buffer for the file, and the file buffering mode (see also os.FileBufferMode).
 // Unlike File.setvbuf, it allows you to pass an existing V []u8 array directly.
 // Note: f.set_buffer() may be used only after opening a file stream, and before any other operations have been performed on it.

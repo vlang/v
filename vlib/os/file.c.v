@@ -488,6 +488,40 @@ pub fn (mut f File) write_to(pos u64, buf []u8) !int {
 	}
 }
 
+// write_bytes writes all bytes of `data` to the file with a single write call.
+// It returns `data.len` on success, or an error if the file is closed or fewer
+// bytes than requested were written.
+// Unlike write_ptr, callers cannot pass an invalid pointer.
+pub fn (mut f File) write_bytes(data []u8) !int {
+	if !f.is_opened {
+		return error_file_not_opened()
+	}
+	size := data.len
+	// `data` is a valid V slice; forwarding its backing pointer avoids copying
+	// and keeps a single implementation of raw writes.
+	res := unsafe { f.write_ptr(data.data, size) }
+	if res != size {
+		return error('os.File.write_bytes: short write (${res} of ${size} bytes)')
+	}
+	return res
+}
+
+// write_all writes all bytes of `data` to the file, retrying partial writes.
+// It returns `data.len` on success, or an error if the file is closed or `data`
+// is too large for the full-buffer implementation.
+pub fn (mut f File) write_all(data []u8) !int {
+	if !f.is_opened {
+		return error_file_not_opened()
+	}
+	if u64(data.len) > u64(max_u32) {
+		return error('os.File.write_all: buffer exceeds maximum write size')
+	}
+	// `data` owns a valid buffer for the duration of the call; delegate to the
+	// existing full-buffer implementation instead of duplicating its retry loop.
+	unsafe { f.write_full_buffer(data.data, u32(data.len))! }
+	return data.len
+}
+
 // write_ptr writes `size` bytes to the file, starting from the address in `data`.
 // Note: write_ptr is unsafe and should be used carefully, since if you pass invalid
 // pointers to it, it will cause your programs to segfault.
@@ -560,6 +594,25 @@ pub fn (mut f File) write_full_buffer(buffer voidptr, buffer_len uint) ! {
 			}
 		}
 	}
+}
+
+// write_bytes_at writes all bytes of `data` to the file at byte offset `pos`,
+// counting from the start of the file (pos 0), then resets the seek position to
+// the end of the file. It returns `data.len` on success, or an error if the file
+// is closed or fewer bytes than requested were written.
+// Unlike write_ptr_at, callers cannot pass an invalid pointer.
+pub fn (mut f File) write_bytes_at(data []u8, pos u64) !int {
+	if !f.is_opened {
+		return error_file_not_opened()
+	}
+	size := data.len
+	// `data` is a valid V slice; forwarding its backing pointer keeps one
+	// implementation of positioned writes.
+	res := unsafe { f.write_ptr_at(data.data, size, pos) }
+	if res != size {
+		return error('os.File.write_bytes_at: short write (${res} of ${size} bytes)')
+	}
+	return res
 }
 
 // write_ptr_at writes `size` bytes to the file, starting from the address in `data`,

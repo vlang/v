@@ -87,3 +87,29 @@ fn test_set_unbuffered() {
 	dump(content)
 	assert content == ['S---', 'hello', 'world', 'hi']
 }
+
+fn test_set_buffering_modes() {
+	for mode in [os.FileBufferMode.line_buffered, .fully_buffered, .not_buffered] {
+		path := os.join_path(tfolder, 'set_buffering_${int(mode)}.txt')
+		mut f := os.open_file(path, 'wb', 0o666)!
+		f.set_buffering(mode)!
+		assert f.write_bytes('one\ntwo\n'.bytes())! == 8
+		f.flush()
+		f.close()
+		assert os.read_file(path)! == 'one\ntwo\n'
+	}
+}
+
+fn test_set_buffering_rejects_invalid_mode() {
+	// The Windows CRT's invalid parameter handler can terminate the process.
+	$if !windows {
+		path := os.join_path(tfolder, 'set_buffering_invalid.txt')
+		mut f := os.open_file(path, 'wb', 0o666)!
+		defer { f.close() }
+		if _ := f.set_buffering(os.FileBufferMode(99)) {
+			assert false, 'invalid buffering mode must fail'
+		} else {
+			assert err.msg().contains('setvbuf failed')
+		}
+	}
+}
