@@ -835,7 +835,13 @@ fn test_h3_copy_limit_keeps_both_progress_callbacks() ! {
 	assert <-progress == 'abc:3/6:206'
 	assert <-progress == 'def:6'
 	assert <-progress == 'def:6/6:206'
-	assert c.cancellations.len == 0
+	assert c.pending.len == 0
+}
+
+fn assert_h3_cancellation(pending []PendingH3Request, expected u64) {
+	assert pending.len == 1
+	id := pending[0].cancel_id or { panic('expected a stream cancellation') }
+	assert id == expected
 }
 
 fn test_h3_receive_limit_cancels_only_one_stream() ! {
@@ -847,7 +853,7 @@ fn test_h3_receive_limit_cancels_only_one_stream() ! {
 	assert resp.body.bytestr() == 'abc'
 	assert resp.body_truncated
 	assert s.ended
-	assert c.cancellations == [u64(0)]
+	assert_h3_cancellation(c.pending, 0)
 	assert c.can_take_new_request()
 }
 
@@ -863,7 +869,7 @@ fn test_h3_progress_error_cancels_stream() {
 	c.wait_response(mut s, req.to_h3_request(.get, 'example.com', '/', '', new_header())) or {
 		assert is_no_need_retry(err)
 		assert err.msg() == 'abort'
-		assert c.cancellations == [u64(0)]
+		assert_h3_cancellation(c.pending, 0)
 		assert c.can_take_new_request()
 		return
 	}
@@ -897,7 +903,7 @@ fn test_h3_blocked_progress_applies_backpressure_and_receive_limit() ! {
 		c.dispatch_h3_event(quic.H3Event{ kind: .response_data, stream_id: u64(0), data: []u8{len: 65536} })
 		paused := s.should_pause_reads()
 		queued := s.chunks.len
-		cancelled := c.cancellations.clone()
+		pending := c.pending.clone()
 		c.dispatch_h3_event(quic.H3Event{ kind: .response_ended, stream_id: u64(0) })
 		release <- true
 		resp := t.wait()!
@@ -906,10 +912,10 @@ fn test_h3_blocked_progress_applies_backpressure_and_receive_limit() ! {
 		if limit < 0 {
 			assert paused
 			assert queued == 1
-			assert cancelled.len == 0
+			assert pending.len == 0
 		} else {
 			assert queued == 0
-			assert cancelled == [u64(0)]
+			assert_h3_cancellation(pending, 0)
 		}
 	}
 }

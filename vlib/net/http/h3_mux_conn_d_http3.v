@@ -189,6 +189,8 @@ fn (mut s H3MuxStream) fail_with_code(msg string, retryable bool, local_code int
 // h3.open_request_stream()/send_request_headers().
 struct PendingH3Request {
 	req H3ClientRequest
+	// A cancellation targets an already opened stream and needs no new request.
+	cancel_id ?u64
 mut:
 	stream &H3MuxStream
 }
@@ -206,7 +208,6 @@ mut:
 	// --- guarded by qmu ---
 	qmu             &sync.Mutex = sync.new_mutex()
 	pending         []PendingH3Request
-	cancellations   []u64
 	streams         map[u64]&H3MuxStream // keyed by the real quic stream_id, once start_request assigns one
 	active_streams  int                  // admitted (pending or dispatched) requests not yet finished
 	closed          bool
@@ -420,7 +421,10 @@ fn (mut c H3MuxConn) cancel_response(mut s H3MuxStream) {
 	if stream_id := id {
 		if !ended {
 			c.qmu.lock()
-			c.cancellations << stream_id
+			c.pending << PendingH3Request{
+				cancel_id: stream_id
+				stream:    s
+			}
 			c.qmu.unlock()
 		}
 	}
@@ -640,10 +644,8 @@ fn (mut c H3MuxConn) driver_loop() {
 	for {
 		c.qmu.lock()
 		should_exit := c.shutting_down && c.active_streams == 0
-		mut to_open := c.pending.clone()
+		mut pending := c.pending.clone()
 		c.pending.clear()
-		cancellations := c.cancellations.clone()
-		c.cancellations.clear()
 		for id, mut stream in c.streams {
 			stream.mu.lock()
 			c.h3.set_request_read_paused(id, stream.should_pause_reads())
@@ -654,11 +656,16 @@ fn (mut c H3MuxConn) driver_loop() {
 			c.fail_conn('connection retired while idle')
 			return
 		}
-		for id in cancellations {
-			c.h3.cancel_request(id) or { continue }
+		// Retire cancellations before opening new streams.
+		for p in pending {
+			if id := p.cancel_id {
+				c.h3.cancel_request(id) or { continue }
+			}
 		}
-		for mut p in to_open {
-			c.start_request(mut p)
+		for mut p in pending {
+			if p.cancel_id == none {
+				c.start_request(mut p)
+			}
 		}
 
 		wait := h3_driver_next_wait(next_timeout, h3_now_ns(), h3_driver_poll_interval)
@@ -1031,7 +1038,9 @@ fn (mut c H3MuxConn) fail_conn_with_code(msg string, local_code int) {
 	}
 	c.streams.clear()
 	for p in c.pending {
-		open << p.stream
+		if p.cancel_id == none {
+			open << p.stream
+		}
 	}
 	c.pending.clear()
 	c.qmu.unlock()
