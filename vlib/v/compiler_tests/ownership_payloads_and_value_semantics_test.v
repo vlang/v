@@ -1,5 +1,4 @@
 import arrays
-import arrays.parallel
 import os
 
 // Each fixture already passes the unit runner's -gc none.
@@ -31,15 +30,19 @@ fn testsuite_end() {
 }
 
 fn run_payload_modes(root string, source string, args []string, run_args ...string) []os.Result {
-	return parallel.amap(payload_modes, fn [root, source, args, run_args] (mode []string) os.Result {
+	mut jobs := []thread os.Result{cap: payload_modes.len}
+	for mode in payload_modes {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
 		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
 		// The two payload cases share a build per mode but run in separate processes.
-		if run_args.len > 0 && os.is_file(output) {
-			return os.exec([output, ...run_args])
+		command := if run_args.len > 0 && os.is_file(output) {
+			[output, ...run_args]
+		} else {
+			[...args, ...mode, '-o', output, 'run', source, ...run_args]
 		}
-		return os.exec([...args, ...mode, '-o', output, 'run', source, ...run_args])
-	}, workers: 2)
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 struct InterfaceSumEscapeCase {
@@ -136,10 +139,11 @@ fn escaped_${i}() ${case.typ} {
 }
 ')!
 	}
-	results := parallel.amap(payload_modes, fn [root] (mode []string) os.Result {
-		return os.exec([...interface_sum_args, ...mode, '-check', root])
-	}, workers: 2)
-	for index, out in results {
+	mut jobs := []thread os.Result{cap: payload_modes.len}
+	for mode in payload_modes {
+		jobs << spawn os.exec([...interface_sum_args, ...mode, '-check', root])
+	}
+	for index, out in jobs.wait() {
 		mode := payload_modes[index]
 		// Each file must report its own rejection in the shared compilation.
 		assert out.exit_code != 0, '${mode}: ${out.output}'
@@ -632,20 +636,22 @@ fn check_veb() {
 }
 ')!
 	defer { ownership_value_semantics_cleanup(with_veb) }
-	checks := parallel.amap(value_semantics_modes, fn [source, with_veb] (mode string) os.Result {
+	mut checks := []thread os.Result{cap: value_semantics_modes.len}
+	for mode in value_semantics_modes {
 		check_source := if mode == '' { with_veb } else { source }
-		return ownership_value_semantics_v(mode, ['-check', check_source])
-	}, workers: 2)
-	for i, check in checks {
+		checks << spawn ownership_value_semantics_v(mode, ['-check', check_source])
+	}
+	for i, check in checks.wait() {
 		mode := value_semantics_modes[i]
 		assert check.exit_code == 0, '${mode}: ${check.output}'
 		assert !check.output.contains('error:'), '${mode}: ${check.output}'
 	}
-	results := parallel.amap(value_semantics_modes, fn [source] (mode string) os.Result {
+	mut jobs := []thread os.Result{cap: value_semantics_modes.len}
+	for mode in value_semantics_modes {
 		output := os.join_path(os.dir(source), 'program${mode}')
-		return ownership_value_semantics_v(mode, ['-cc', 'clang', '-o', output, 'run', source])
-	}, workers: 2)
-	for i, out in results {
+		jobs << spawn ownership_value_semantics_v(mode, ['-cc', 'clang', '-o', output, 'run', source])
+	}
+	for i, out in jobs.wait() {
 		mode := value_semantics_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.trim_space() == 'ok', '${mode}: ${out.output}'
@@ -755,10 +761,11 @@ fn main() {
 }
 ')!
 	defer { ownership_value_semantics_cleanup(source) }
-	results := parallel.amap(value_semantics_modes, fn [source] (mode string) os.Result {
-		return ownership_value_semantics_v(mode, ['-check', source])
-	}, workers: 2)
-	for i, out in results {
+	mut jobs := []thread os.Result{cap: value_semantics_modes.len}
+	for mode in value_semantics_modes {
+		jobs << spawn ownership_value_semantics_v(mode, ['-check', source])
+	}
+	for i, out in jobs.wait() {
 		mode := value_semantics_modes[i]
 		assert out.exit_code != 0, '${mode}: ${out.output}'
 		assert out.output.contains('main.v:18:10: error: use of moved value: `value`'), '${mode}: ${out.output}'
