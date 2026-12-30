@@ -1991,3 +1991,18 @@ fn test_fuzz_requests_in_pieces() {
 	}
 	assert served > iters / 4
 }
+
+fn test_ws_close_reason_utf8_boundary() {
+	for suffix in ['é', '€', '😀'] {
+		for split in 0 .. suffix.len + 1 {
+			prefix := 'a'.repeat(123 - split)
+			mut out := []u8{}
+			http1.ws_close_frame(mut out, 1000, prefix + suffix + 'x')
+			frame := single_sframe(out)
+			assert frame.op == http1.ws_close
+			assert frame.data[..2] == [u8(3), 232]
+			expected := if split == suffix.len { prefix + suffix } else { prefix }
+			assert frame.text()[2..] == expected
+		}
+	}
+}

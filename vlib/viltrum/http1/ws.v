@@ -120,6 +120,7 @@ pub fn (mut s Ws) ping(payload []u8) {
 // close starts the closing handshake: it sends a Close with code (1000 is normal)
 // and reason, after which sends are dropped and messages no longer arrive. The
 // connection closes when the client answers, or after the read timeout.
+// The reason is limited to 123 bytes, keeping only complete UTF-8 characters.
 pub fn (mut s Ws) close(code int, reason string) {
 	if s.closing {
 		return
@@ -230,7 +231,8 @@ pub fn ws_frame(mut out []u8, op u8, p &u8, n int) {
 }
 
 // ws_close_frame appends a Close carrying code and as much of reason as fits (a
-// control frame holds 125 bytes). Code 0 sends a Close without a body.
+// control frame holds 125 bytes). Truncation preserves UTF-8 boundaries.
+// Code 0 sends a Close without a body.
 pub fn ws_close_frame(mut out []u8, code int, reason string) {
 	mut b := [125]u8{}
 	mut n := 0
@@ -238,10 +240,14 @@ pub fn ws_close_frame(mut out []u8, code int, reason string) {
 		b[0] = u8(code >> 8)
 		b[1] = u8(code)
 		n = 2
-		for i in 0 .. reason.len {
-			if n == b.len {
-				break
+		mut end := reason.len
+		if end > b.len - n {
+			end = b.len - n
+			for end > 0 && reason[end] & 0xc0 == 0x80 {
+				end--
 			}
+		}
+		for i in 0 .. end {
 			b[n] = reason[i]
 			n++
 		}
