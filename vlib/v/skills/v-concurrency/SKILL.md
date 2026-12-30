@@ -146,7 +146,11 @@ The rules that matter:
   fire-and-forget.
 - **Under `-ownership`, a local thread handle must be waited or passed on.**
   `_ = t` does not release it, and a handle that borrowed a local must be joined
-  before that local dies.
+  before that local dies. A scoped worker can borrow an immutable scalar or a
+  supported `sync.arc` handle with an immediate `defer { worker.wait() }`.
+  For a group, declare an empty local thread array and defer its wait before
+  appending workers. See the scoped worker cases in
+  `vlib/v/compiler_tests/ownership/ownership_test.v`.
 - **Never let a spawned function panic.** It takes the whole process down.
 
 `wg.go(f)` does the `add(1)` and starts the thread, which calls `done()` when `f`
