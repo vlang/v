@@ -149,6 +149,12 @@ borrowed. A new string is released after use, for example after it is cloned
 into a map as a key. A string made over any other pointer, such as a parameter,
 a field or a C string, stays borrowed.
 
+## Nested array initializers
+
+With `-autofree`, an inner array constructor in `init:` allocates a separate buffer for
+each row. The row keeps that buffer directly. An existing array used as the initializer
+is still copied so that changing one row leaves the others unchanged.
+
 ## Cleanup at scope exit
 
 Destructors run in reverse declaration order, at the end of the declaring
