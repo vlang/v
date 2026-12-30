@@ -336,7 +336,7 @@ fn (fm FlagMapper) get_struct_info[T]() !StructInfo {
 			mut short := ''
 			if short_alias := attrs['short'] {
 				if short_alias.len != 1 {
-					return error('attribute @[short: ${short}] on ${struct_name}.${field.name} can only be a single character')
+					return error('attribute @[short: ${short_alias}] on ${struct_name}.${field.name} can only be a single character')
 				}
 				short = short_alias
 

@@ -7,29 +7,14 @@ import v.tempname
 // plain field access, so the generated C did not compile:
 // `error: no member named 'len' in 'struct map'`.
 
-fn map_alias_len_build_and_run(name string, source string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v_map_alias_len_${name}_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	main_v := os.join_path(root, 'main.v')
-	os.write_file(main_v, source) or { panic(err) }
-	exe := os.join_path(root, 'prog')
-	compile := os.exec([@VEXE, '-nocache', main_v, '-b', 'c', '-o', exe])
-	if compile.exit_code != 0 {
-		return compile
-	}
-	return os.exec([exe])
-}
-
-fn test_len_through_a_map_alias() {
-	res := map_alias_len_build_and_run('direct', 'type Ints = []int
+const map_alias_len_source = 'type Ints = []int
 type Simple = map[string]int
 
 fn take(m Simple) int {
 	return m.len
 }
 
-fn main() {
+fn direct_len() {
 	a := Ints([1, 2, 3])
 	println(a.len)
 	mut m := Simple{}
@@ -42,7 +27,18 @@ fn main() {
 	s := "abc"
 	println(s.len)
 }
-')
+
+type Handlers = map[string]fn (Handlers)
+
+fn recursive_len() {
+	handlers := Handlers{}
+	println(handlers.len)
+}
+'
+
+fn test_len_through_a_map_alias() {
+	exe := collection_program()!
+	res := os.exec([exe, 'direct'])
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space().split('\n').map(it.trim_space()) == ['3', '2', '2', '2', '3'], res.output
 }
@@ -50,13 +46,8 @@ fn main() {
 // A map alias whose value type mentions the alias itself has to resolve through
 // the same path without recursing forever.
 fn test_len_through_a_recursive_map_alias() {
-	res := map_alias_len_build_and_run('recursive', 'type Handlers = map[string]fn (Handlers)
-
-fn main() {
-	handlers := Handlers{}
-	println(handlers.len)
-}
-')
+	exe := collection_program()!
+	res := os.exec([exe, 'recursive'])
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '0', res.output
 }
@@ -351,9 +342,8 @@ struct FreshBuiltinRejection {
 	statement string
 }
 
-fn test_collection_copies() {
-	cases := [
-		FreshBuiltinCase{'copied_widths', 'struct Table {
+const collection_copy_cases = [
+	FreshBuiltinCase{'copied_widths', 'struct Table {
 	widths []int
 }
 
@@ -390,9 +380,9 @@ fn main() {
 	println(d[0])
 }
 ', ['[1, 2, 3]', '9', '9', '9', '9']},
-		// The exemption still holds where the elements really do carry nothing shareable.
-		// A string is copied whole and shares nothing that can be written through it.
-		FreshBuiltinCase{'flat_elements', 'enum Colour {
+	// The exemption still holds where the elements really do carry nothing shareable.
+	// A string is copied whole and shares nothing that can be written through it.
+	FreshBuiltinCase{'flat_elements', 'enum Colour {
 	red
 	green
 }
@@ -420,10 +410,10 @@ fn main() {
 	println(n.colours)
 }
 ', ["['a', 'b']", '[red]']},
-		// `map` does not copy the receiver's elements, it makes new ones out of a callback,
-		// so what that callback makes is what decides. Counting the cells of every row hands
-		// back numbers, which carry nothing, however much the rows themselves carry.
-		FreshBuiltinCase{'mapped_counts', 'struct Row {
+	// `map` does not copy the receiver's elements, it makes new ones out of a callback,
+	// so what that callback makes is what decides. Counting the cells of every row hands
+	// back numbers, which carry nothing, however much the rows themselves carry.
+	FreshBuiltinCase{'mapped_counts', 'struct Row {
 mut:
 	cells []int
 }
@@ -444,9 +434,9 @@ fn main() {
 	println(counts)
 }
 ', ['[1, 2, 3]', '[9]']},
-		// `keys` hands back one side of a map, so only that side is in what comes out: the
-		// arrays on the other side never appear in it.
-		FreshBuiltinCase{'map_keys', 'struct Holder {
+	// `keys` hands back one side of a map, so only that side is in what comes out: the
+	// arrays on the other side never appear in it.
+	FreshBuiltinCase{'map_keys', 'struct Holder {
 	m map[string][]int
 }
 
@@ -464,11 +454,11 @@ fn main() {
 	println(k)
 }
 ', ["['a']", "['z']"]},
-		// A callback can be written as an `it` expression, as a lambda, or as a function
-		// value, and what `map` makes is the callback's result in every one of them. Resolving
-		// the argument itself answers `fn (int) int` for the latter two, which carries no
-		// useful answer about the elements, so the callback has to be read for its result.
-		FreshBuiltinCase{'callback_forms', 'struct Table {
+	// A callback can be written as an `it` expression, as a lambda, or as a function
+	// value, and what `map` makes is the callback's result in every one of them. Resolving
+	// the argument itself answers `fn (int) int` for the latter two, which carries no
+	// useful answer about the elements, so the callback has to be read for its result.
+	FreshBuiltinCase{'callback_forms', 'struct Table {
 	widths []int
 }
 
@@ -504,24 +494,53 @@ fn main() {
 	println(c[0])
 }
 ', ['[1, 2, 3]', '9', '9', '9']},
-	]
-	root := fresh_builtin_fixture_dir()
-	defer { os.rmdir_all(root) or {} }
-	mut imports := []string{cap: cases.len}
-	mut calls := []string{cap: cases.len}
-	for case in cases {
+]
+
+const collection_root = os.join_path(os.vtmp_dir(), 'v_collection_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(collection_root) or {}
+}
+
+// Build on first use so any test can run alone. Keep the length checks in main
+// and the copy cases in their own modules, where their type names can overlap.
+fn collection_program() !string {
+	root := collection_root
+	exe := os.join_path(root, 'prog' + $if windows { '.exe' } $else { '' })
+	if os.is_file(exe) {
+		return exe
+	}
+	os.mkdir_all(root)!
+	mut imports := []string{cap: collection_copy_cases.len}
+	mut calls := []string{cap: collection_copy_cases.len}
+	for case in collection_copy_cases {
 		fresh_builtin_write_case(root, case.name, case.source.replace_once('\nfn main()',
 			'\npub fn exercise()'))
 		imports << 'import ${case.name}'
 		calls << "\t\t'${case.name}' { ${case.name}.exercise() }"
 	}
-	os.write_file(os.join_path(root, 'main.v'), "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
-		panic(err)
+	os.write_file(os.join_path(root, 'main.v'), "module main
+
+${imports.join('\n')}
+
+${map_alias_len_source}
+fn main() {
+	match arguments()[1] {
+		'direct' { direct_len() }
+		'recursive' { recursive_len() }
+${calls.join('\n')}
+		else { panic('unknown fixture') }
 	}
+}
+")!
 	compile := fresh_builtin_compile(root)
 	assert compile.exit_code == 0, compile.output
-	exe := os.join_path(root, 'prog')
-	for case in cases {
+	return exe
+}
+
+fn test_collection_copies() {
+	exe := collection_program()!
+	for case in collection_copy_cases {
 		run := os.exec([exe, case.name])
 		assert run.exit_code == 0, '${case.name}: ${run.output}'
 		lines := run.output.trim_space().split('\n').map(it.trim_space())

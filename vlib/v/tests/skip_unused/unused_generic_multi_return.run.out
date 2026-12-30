@@ -1,0 +1,15 @@
+vlib/v/tests/skip_unused/unused_generic_multi_return.vv:6:4: notice: unused function: `unused_pair`
+    4 |
+    5 | // These signatures must compile even when neither specialization is needed.
+    6 | fn unused_pair(n int) (UnusedBox[int], int) {
+      |    ~~~~~~~~~~~
+    7 |     return UnusedBox[int]{n}, n
+    8 | }
+vlib/v/tests/skip_unused/unused_generic_multi_return.vv:10:4: notice: unused function: `unused_result_pair`
+    8 | }
+    9 |
+   10 | fn unused_result_pair(n u8) !(UnusedBox[u8], int) {
+      |    ~~~~~~~~~~~~~~~~~~
+   11 |     return UnusedBox[u8]{n}, int(n)
+   12 | }
+ok

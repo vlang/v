@@ -141,7 +141,7 @@ fn (a SizedOf[int]) == (b SizedOf[int]) bool {
 	return a.len == b.len
 }
 
-fn test_generic_alias_instance_still_compares() {
+fn test_generic_alias_instance_uses_equality_operator() {
 	one := SizedOf[int]({
 		'a': 1
 	})
@@ -149,9 +149,11 @@ fn test_generic_alias_instance_still_compares() {
 		'a': 1
 	})
 	assert one == same_one
-	assert !(one == SizedOf[int]({
+	other := SizedOf[int]({
 		'b': 2
-	}))
+	})
+	assert one == other
+	assert !(one != other)
 	assert !(one != same_one)
 	assert one != SizedOf[int](map[string]int{})
 	assert SizedOf[int]({

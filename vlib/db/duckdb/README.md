@@ -120,12 +120,16 @@ this driver:
 2. injects `DEFAULT nextval('seq_<table_name>')` into that column's DDL.
 
 `last_id()` then returns `currval()` of the sequence used by the most recent
-insert on the connection. Consequences:
+ORM insert on the connection. This includes an insert in the same `sql` block
+as `create table`.
 
 - it only works for tables created by this driver with a serial primary key;
 - for other tables it returns `0`;
 - the sequence is per table, so concurrent inserts from other connections to
   the same table are not reflected in this connection's `last_id()`.
+
+Dropping a table through the ORM removes its unshared serial sequence, so a
+recreated table starts at 1. The driver keeps sequences used by other tables.
 
 If you need the exact generated key for an arbitrary insert, add a `RETURNING`
 clause to your own SQL instead.

@@ -20,6 +20,9 @@ fn test_reset_signals_restore_the_terminal_and_end_by_the_signal() {
 		// os.Signal maps `.urg` and `.tstp` to native signal numbers on Linux and macOS.
 		modes << ['urg', 'tstp']
 	}
+	$if linux {
+		modes << 'suspend'
+	}
 	for mode in modes {
 		mut p := os.new_process(binary)
 		p.set_args([mode])
@@ -27,7 +30,16 @@ fn test_reset_signals_restore_the_terminal_and_end_by_the_signal() {
 		p.set_redirect_stdio()
 		p.run()
 		deadline := time.now().add(5 * time.second)
+		mut resumed := false
 		for p.is_alive() {
+			if mode == 'suspend' && !resumed {
+				state := os.read_file('/proc/${p.pid}/status') or { '' }
+				if state.contains('State:\tT (stopped)') {
+					p.status = .stopped
+					p.signal_continue()
+					resumed = true
+				}
+			}
 			if time.now() >= deadline {
 				p.signal_kill()
 				p.wait()
@@ -41,14 +53,22 @@ fn test_reset_signals_restore_the_terminal_and_end_by_the_signal() {
 		status, code := p.status, p.code
 		p.close()
 		match mode {
+			'suspend' {
+				assert resumed, 'SIGTSTP did not suspend the program'
+				assert output.count(show_cursor) == 2, output
+				assert output.count('\x1b[?1049h') == 2, output
+				assert !output.contains('cleanup'), output
+				assert status == .exited && code == 5, output
+			}
 			'exit' {
 				assert output.count(show_cursor) == 1, '${mode}: ${output}'
 				assert status == .exited, '${mode}: ${output}'
 				assert code == 7, '${mode}: ${output}'
 			}
 			'cont' {
-				// SIGCONT is not a reset signal; the program keeps running
-				assert output.contains(show_cursor), '${mode}: ${output}'
+				// Repeated resumes must not register additional exit handlers.
+				assert output.count('\x1b[?1049h') == 3, '${mode}: ${output}'
+				assert output.count(show_cursor) == 1, '${mode}: ${output}'
 				assert !output.contains('cleanup'), '${mode}: ${output}'
 				assert status == .exited, '${mode}: ${output}'
 				assert code == 5, '${mode}: ${output}'

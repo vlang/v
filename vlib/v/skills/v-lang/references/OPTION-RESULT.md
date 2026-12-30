@@ -19,6 +19,82 @@
 Prefer `!T` as the default. An option forces every caller to invent a meaning for
 `none`; a result at least makes them read the message.
 
+## Returning a reference and a status
+
+Use an optional reference for the value that may be missing. The status remains available
+in both cases.
+
+```v
+struct Entry {
+	id int
+}
+
+fn first(entries []Entry) (?&Entry, int) {
+	if entries.len == 0 {
+		return none, 404
+	}
+	return &entries[0], 200
+}
+
+fn main() {
+	entries := [Entry{7}]
+	found, status := first(entries)
+	assert status == 200
+	entry := found or { panic('missing entry') }
+	assert entry.id == 7
+	missing, code := first([])
+	assert missing == none
+	assert code == 404
+}
+```
+
+## Converting strings and numbers
+
+Convert the value before wrapping it in an option.
+
+```v
+number := ?int('42'.int())
+text := ?string(42.str())
+assert (number or { 0 }) == 42
+assert (text or { '' }) == '42'
+```
+
+```v failcompile
+println(?int('42'))
+```
+
+```v failcompile
+println(?string(42))
+```
+
+## Accessing the payload
+
+An option has no `.ok` or `.value` fields. Use a guard to access the payload.
+
+```v failcompile
+number := ?int(42)
+println(number.ok)
+println(number.value)
+```
+
+```v
+number := ?int(42)
+if value := number {
+	assert value == 42
+}
+```
+
+The branches determine the type of a guard expression. Here `limit` is a `time.Time`,
+and subtracting another `time.Time` gives a `time.Duration`.
+
+```v
+import time
+
+deadline := ?time.Time(time.unix(15))
+delay := if limit := deadline { limit - time.unix(10) } else { time.second }
+assert delay == 5 * time.second
+```
+
 ## Taking the address of an option field
 
 `&token.letter` points to the whole option, even when it holds `none`. Use `*field` in a guard
@@ -209,6 +285,18 @@ fn main() {
 }
 ```
 
+Plain integer and string variables cannot be compared with `none`.
+
+```v failcompile
+number := 1
+println(number == none)
+```
+
+```v failcompile
+text := 'x'
+println(text != none)
+```
+
 A comparison with `none` still checks the original option inside a smart cast, even when
 parentheses surround the variable.
 
@@ -242,6 +330,18 @@ fn main() {
 	assert !exceeds(2, 3)
 	assert with_default(none) == 0
 	assert with_default(5) == 5
+}
+```
+
+An optional pointer prints the reference marker inside the option.
+
+```v
+fn main() {
+	x := 1
+	pointer := ?&int(&x)
+	missing := ?&int(none)
+	assert '${pointer}' == 'Option(&1)'
+	assert '${missing}' == 'Option(none)'
 }
 ```
 

@@ -222,7 +222,10 @@ mut:
 	// incoming carries channels the peer opened.
 	incoming chan &Channel = chan &Channel{cap: 32}
 
-	closed  bool
+	closed bool
+	// ended means the association is gone. It is separate from closed because
+	// close still has to clean up after that.
+	ended   bool
 	threads []thread
 }
 
@@ -242,17 +245,32 @@ pub fn Manager.new(association &sctp.Association, config Config) &Manager {
 	return manager
 }
 
+// check_usable returns an error when no channel can be created any more. The
+// caller must hold the mutex.
+fn (mut m Manager) check_usable() ! {
+	if m.closed {
+		return ChannelError{
+			reason: .closed
+			detail: 'the manager is closed'
+		}
+	}
+	// the routing loop can be late to notice the end, so ended is not enough
+	if m.ended || m.association.state() in [.closed, .aborted] {
+		return ChannelError{
+			reason: .closed
+			detail: 'the SCTP association has ended'
+		}
+	}
+}
+
 // create opens a channel and waits for the peer to acknowledge it.
 pub fn (mut m Manager) create(label string, options ChannelOptions, timeout time.Duration) !&Channel {
 	channel_type := options.channel_type()!
 
 	m.mu.lock()
-	if m.closed {
+	m.check_usable() or {
 		m.mu.unlock()
-		return ChannelError{
-			reason: .closed
-			detail: 'the manager is closed'
-		}
+		return err
 	}
 	if m.channels.len >= m.config.max_channels {
 		m.mu.unlock()
@@ -343,12 +361,7 @@ pub fn (mut m Manager) create_negotiated(stream_identifier u16, label string, op
 	defer {
 		m.mu.unlock()
 	}
-	if m.closed {
-		return ChannelError{
-			reason: .closed
-			detail: 'the manager is closed'
-		}
-	}
+	m.check_usable()!
 	if stream_identifier in m.channels {
 		return ChannelError{
 			reason: .wrong_state

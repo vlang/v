@@ -1,6 +1,6 @@
 module main
 
-import cli { Command, Flag }
+import flag { Command, CommandOption }
 import os
 
 fn main() {
@@ -18,20 +18,20 @@ fn main() {
 		execute:       greet_func
 		post_execute:  greet_post_func
 	}
-	greet_cmd.add_flag(Flag{
+	greet_cmd.add_flag(CommandOption{
 		flag:        .string
 		required:    true
 		name:        'language'
 		abbrev:      'l'
 		description: 'Language of the message.'
 	})
-	greet_cmd.add_flag(Flag{
+	greet_cmd.add_flag(CommandOption{
 		flag:          .int
 		name:          'times'
 		default_value: ['3']
 		description:   'Number of times the message gets printed.'
 	})
-	greet_cmd.add_flag(Flag{
+	greet_cmd.add_flag(CommandOption{
 		flag:        .string_array
 		name:        'fun'
 		description: 'Just a dumby flags to show multiple.'

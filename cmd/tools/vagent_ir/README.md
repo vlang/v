@@ -41,16 +41,28 @@ The document is deterministic: keys follow the struct declaration order, collect
 sorted, paths are the ones given on the command line, and no timestamp or absolute path is
 added. It contains:
 
-- `source`: path, module, sha256 and line count;
+- `source` records the path, module, sha256 and physical line count. A final newline
+  terminates the last line. An empty file has zero lines.
 - `target`: the fully qualified target, whether it was found, and its `params` (name and
   source type), which is what `verify --from-ir` uses to build a typed corpus;
 - `constants`: scalar `const` values rendered as V literals;
-- `imports`: every import with a `used` flag for the reachable subgraph;
+- `imports` lists module paths and a `used` flag for the reachable subgraph. Calls use the
+  local module name or alias, so `http.get` can mark `net.http` as used.
 - `nodes` and `edges`: the call graph with `local`, `external` or `unresolved` resolution;
 - `reachable` and `external`: sorted id lists;
 - `check`: the compiler checker's JSON diagnostics when `--check` is on (the default).
 
+Files without a module declaration use `main`. A bare function call resolves to the package
+function even when a method shares its name. If a receiver type is unknown, the graph keeps
+all local methods with that name. References to functions used as values are conservative
+and may retain a function shadowed by a local variable. Constant and struct initializers
+with dependencies appear as `const` and `struct` nodes and remain reachable for any target.
+
 ## MCP contract
+
+Each request waits for its own numeric response ID. Notifications and unrelated responses
+do not reset the timeout. If the server exits, the client reads any final response before
+reporting the exit code and available error output.
 
 `rewrite` starts the server given by `--mcp-cmd` (with `--mcp-arg` values), performs the
 `initialize` handshake, lists tools, and calls `--mcp-tool` with:
@@ -67,8 +79,10 @@ original on the default argument corpus.
 
 `chop` emits a residual V file. It starts from the target function and, unless `--keep-main=false`
 is given, from `main`, walks the call graph, and removes every function declaration that is not
-reachable, including its doc comments. Single-line imports that the residual text no longer
-mentions are removed too; aliased and grouped imports are kept. The output is type-checked
+reachable, including adjacent doc comments and standalone single-line attributes. Nested
+blocks are removed with their enclosing function. Unused bare imports are removed too.
+The tool keeps aliased, grouped and selective imports.
+The output is type-checked
 (`--check`, the default) and can be differentially tested against the original with `--verify`.
 
 ## Verification
@@ -80,7 +94,8 @@ when exit code and output are identical. `--cases` supplies a nonempty JSON arra
 
 Corpus sources, in order: `--cases`, then `--from-ir` (treats the target's parameters as
 positional argv and takes the cartesian product of boundary values per scalar type plus the
-IR's scalar constants, capped at 64; `--pairwise` varies two parameters at a time instead),
+IR's scalar constants including decoded string literals, capped at 64;
+`--pairwise` varies two parameters at a time instead),
 then the default corpus. `--fuzz=N --seed=S` appends N deterministic random cases; the
 generator is a fixed LCG, so a seed always replays the same corpus. `--mutate` appends
 deterministic mutations of every seed case (one argument deleted, duplicated or replaced).

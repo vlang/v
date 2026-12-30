@@ -275,8 +275,12 @@ fn (mut g Generator) unknown_length(node &flat.Node, owner Value, state State) s
 // read_key names a read of unmodeled memory. The same spelling reads the same
 // value until the next write, within one function and one element `it`.
 fn (g &Generator) read_key(owner Value, node &flat.Node) string {
+	return g.path_read_key(node, owner.type_name, g.source_text(node))
+}
+
+fn (g &Generator) path_read_key(node &flat.Node, type_name string, path string) string {
 	it_scope := if g.it_scope != '' && g.names_element(node) { g.it_scope } else { '' }
-	return '${g.memory_epoch}|${g.read_scope}|${it_scope}|${owner.type_name}|${g.source_text(node)}'
+	return '${g.memory_epoch}|${g.read_scope}|${it_scope}|${type_name}|${path}'
 }
 
 fn (g &Generator) names_element(node &flat.Node) bool {
@@ -784,12 +788,43 @@ fn (mut g Generator) snapshot_root(root string, state State) {
 	}
 }
 
+// Calls can change shared elements, but the copied array header belongs
+// to the local record until its address is exposed.
+fn (g &Generator) has_current_array_lengths(root string, binding Binding) bool {
+	return binding.array_lengths.len > 0 && (binding.array_epoch == g.memory_epoch
+		|| (!binding.is_mut && !g.escaped[root] && !g.escaped_headers[root]))
+}
+
 fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 	node := g.a.node(id)
 	if node.kind != .selector { return none }
 	owner := g.opaque_operand(id, state) or { return none }
 	text := container_text(owner.type_name)
 	if !text.starts_with('[]') { return none }
+	root := g.cache_root(id) or { return none }
+	key := g.read_key(owner, node)
+	if cached := g.snapshots[key] { return cached }
+	mut length := ''
+	binding := state.bindings[root]
+	if g.has_current_array_lengths(root, binding) {
+		path := g.field_key(id) or { '' }
+		for field in binding.array_lengths {
+			if field.name == path {
+				length = field.length
+				break
+			}
+		}
+	}
+	value := g.array_field_snapshot(node, owner.type_name, length)?
+	g.snapshot_root(root, state)
+	g.snapshots[key] = value
+	return value
+}
+
+// Only local paths can reuse a snapshot. Each evaluation of a temporary
+// record gets fresh elements, even if the literal fixes its field length.
+fn (mut g Generator) array_field_snapshot(node &flat.Node, type_name string, known_length string) ?Value {
+	text := container_text(type_name)
 	element_name := text[2..]
 	// Elements of other types, such as structs or `T`, are opaque values that
 	// keep their type for field reads.
@@ -798,26 +833,76 @@ fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 	} else {
 		Scalar.opaque
 	}
-	key := g.read_key(owner, node)
-	if cached := g.snapshots[key] { return cached }
-	root := g.cache_root(id) or { return none }
-	g.snapshot_root(root, state)
+	mut length := known_length
 	g.uses_arrays = true
 	term := g.fresh_array(element)
-	// A fresh length below 2^(w-1) is a nonnegative `int` on every path.
-	half := g.fresh_scalar('${g.source_text(node)}.len', Scalar.integer)
-	length := g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer).term
+	if length == '' { length = g.fresh_length('${g.source_text(node)}.len') }
 	value := Value{
 		typ:          .array
 		element_type: element
 		term:         term
 		length:       length
 		fixed_length: -1
-		type_name:    owner.type_name
+		type_name:    type_name
 	}
 	g.escaped_terms[term] = true
-	g.snapshots[key] = value
 	return value
+}
+
+// Inspect the syntax of a temporary after evaluating it. Never run a
+// receiver, an argument or an initializer again to learn its length.
+fn (mut g Generator) temporary_array_field_length(id flat.NodeId, state State) ?string {
+	mut path := []string{}
+	mut current := id
+	for g.a.node(current).kind == .selector {
+		field := g.a.node(current)
+		if field.children_count != 1 { return none }
+		path << field.value
+		current = g.unwrap_value(g.a.child(field, 0))
+	}
+	owner := g.a.node(current)
+	if owner.kind == .call && owner.children_count > 0 {
+		callee_id := g.a.child(owner, 0)
+		callee := g.a.node(callee_id)
+		target := if callee.kind == .ident && callee.children_count == 0
+			&& callee.value !in state.bindings {
+			callee.value
+		} else {
+			g.method_targets[int(callee_id)] or { return none }
+		}
+		function := g.functions[target] or { return none }
+		if function.result_type != .record || function.body.len != 1 || function.return_mode != ''
+			|| target in g.override_groups || g.conditional_functions[target] {
+			return none
+		}
+		ret := g.a.node(function.body[0])
+		if ret.kind != .return_stmt || ret.children_count != 1 { return none }
+		current = g.unwrap_value(g.a.child(ret, 0))
+	}
+	for path.len > 0 {
+		literal := g.a.node(current)
+		if literal.kind != .struct_init || literal.op != .none { return none }
+		record := g.record_type(literal, literal.value_text())
+		if record == '' { return none }
+		children := g.a.children_of(literal)
+		names := g.initialized_fields(record, children)
+		index := names.index(path.last())
+		if index < 0 {
+			mut defaults := []ArrayFieldLength{}
+			g.collect_field_defaults(record, map[string]bool{}, '', 0, mut defaults)
+			key := path.reverse().join('.')
+			for field in defaults {
+				if field.name == key { return field.length }
+			}
+			return none
+		}
+		init := g.a.node(children[index])
+		if init.kind != .field_init || init.children_count != 1 { return none }
+		current = g.unwrap_value(g.a.child(init, 0))
+		path.pop()
+	}
+	// A local or parameter can shadow a module constant in a spread or len.
+	return g.literal_array_length_term(g.a.node(current), '', [])
 }
 
 const snapshot_element_names = ['u8', 'byte', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'int',
@@ -1467,6 +1552,10 @@ fn (g &Generator) is_plain_default(id flat.NodeId) bool {
 		.ident {
 			true
 		}
+		.array_literal {
+			g.a.children_of(node).all(g.a.node(it).kind in [.int_literal, .float_literal,
+				.bool_literal])
+		}
 		.cast_expr, .infix {
 			g.numeric_literal_type(id).is_float()
 		}
@@ -1601,9 +1690,15 @@ fn (g &Generator) selects_element(id flat.NodeId) bool {
 	}
 }
 
-// assign_element_field translates `t.nodes[i].left = x`. The elements of an array of
-// structs are not modeled, so only the index and the value have goals.
+// assign_element_field checks the index and value of `t.nodes[i].left = x`.
 fn (mut g Generator) assign_element_field(node &flat.Node, owner_id flat.NodeId, mut state State) ! {
+	// An unsafe write can target an immutable array. Forget its snapshot
+	// before evaluating the place, leaving independent fixed-array copies intact.
+	if g.record_arrays.len > 0 {
+		if root := g.address_root(owner_id) {
+			if _ := g.bound_records(root, state) { g.escape_local(root, state) }
+		}
+	}
 	active := node.children_count > 1 && g.can_change(g.a.child(node, 1))
 	if node.op != .assign {
 		g.unmodeled_update(node, mut state)!

@@ -3041,42 +3041,43 @@ fn (mut g FlatGen) gen_select(id flat.NodeId, node flat.Node, is_expr bool) {
 		g.gen_expr(timeout_id)
 		g.writeln(');')
 		g.writeln('int ${select_result} = -1;')
+	} else if cases.len == 0 && int(exception_branch) < 0 {
+		// Empty `select {}` with no timeout/else blocks forever.
+		g.writeln('for (;;) { time__sleep(1000000000LL); }')
+		g.writeln('int ${select_result} = -1;')
+	} else if cases.len == 0 {
+		// Empty select with only an else branch: take the else path.
+		g.writeln('int ${select_result} = -1;')
 	} else {
 		channels := g.tmp_name()
 		directions := g.tmp_name()
 		objects := g.tmp_name()
-		if cases.len == 0 {
-			g.writeln('Array ${channels} = array_new(sizeof(sync__Channel*), 0, 0);')
-			g.writeln('Array ${directions} = array_new(sizeof(int), 0, 0);')
-			g.writeln('Array ${objects} = array_new(sizeof(void*), 0, 0);')
-		} else {
-			g.write('Array ${channels} = new_array_from_c_array(${cases.len}, ${cases.len}, sizeof(sync__Channel*), ${g.cpp_copy_source_prefix()}(sync__Channel*[]){')
-			for i, select_case in cases {
-				if i > 0 {
-					g.write(', ')
-				}
-				g.write('(sync__Channel*)(')
-				g.gen_channel_try_receiver(select_case.channel_id)
-				g.write(')')
+		g.write('Array ${channels} = new_array_from_c_array(${cases.len}, ${cases.len}, sizeof(sync__Channel*), ${g.cpp_copy_source_prefix()}(sync__Channel*[]){')
+		for i, select_case in cases {
+			if i > 0 {
+				g.write(', ')
 			}
-			g.writeln('}${g.cpp_copy_source_suffix()});')
-			g.write('Array ${directions} = new_array_from_c_array(${cases.len}, ${cases.len}, sizeof(int), ${g.cpp_copy_source_prefix()}(int[]){')
-			for i, select_case in cases {
-				if i > 0 {
-					g.write(', ')
-				}
-				g.write(if select_case.is_push { '1' } else { '0' })
-			}
-			g.writeln('}${g.cpp_copy_source_suffix()});')
-			g.write('Array ${objects} = new_array_from_c_array(${cases.len}, ${cases.len}, sizeof(void*), ${g.cpp_copy_source_prefix()}(void*[]){')
-			for i, tmp in temps {
-				if i > 0 {
-					g.write(', ')
-				}
-				g.write('(void*)&${tmp}')
-			}
-			g.writeln('}${g.cpp_copy_source_suffix()});')
+			g.write('(sync__Channel*)(')
+			g.gen_channel_try_receiver(select_case.channel_id)
+			g.write(')')
 		}
+		g.writeln('}${g.cpp_copy_source_suffix()});')
+		g.write('Array ${directions} = new_array_from_c_array(${cases.len}, ${cases.len}, sizeof(int), ${g.cpp_copy_source_prefix()}(int[]){')
+		for i, select_case in cases {
+			if i > 0 {
+				g.write(', ')
+			}
+			g.write(if select_case.is_push { '1' } else { '0' })
+		}
+		g.writeln('}${g.cpp_copy_source_suffix()});')
+		g.write('Array ${objects} = new_array_from_c_array(${cases.len}, ${cases.len}, sizeof(void*), ${g.cpp_copy_source_prefix()}(void*[]){')
+		for i, tmp in temps {
+			if i > 0 {
+				g.write(', ')
+			}
+			g.write('(void*)&${tmp}')
+		}
+		g.writeln('}${g.cpp_copy_source_suffix()});')
 		select_fn := if is_expr { 'sync__channel_select' } else { 'sync__channel_select_lang' }
 		g.write('int ${select_result} = ${select_fn}(&${channels}, ${directions}, &${objects}, ')
 		if int(timeout_id) >= 0 {
@@ -3621,6 +3622,10 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			has_return_cleanup := g.has_pending_defers() || g.active_locks.len > 0
 				|| g.profile_fn_active || g.cur_return_drops.len > 0
 				|| g.loop_control_copybacks.len > 0 || g.loop_early_exit_cleanups.len > 0
+			if node.children_count == 0 && g.cur_fn_ret is types.Void && g.can_jump_to_return_defers() {
+				g.jump_to_return_defers()
+				return
+			}
 			if node.children_count > 0 && has_return_cleanup {
 				g.gen_return_with_defers(node)
 				g.expected_enum = 0
@@ -6293,7 +6298,8 @@ fn (mut g FlatGen) write_pointer_value_return_expr(ret_id flat.NodeId, expected 
 	}
 	actual := unalias_type(g.usable_expr_type(source_id))
 	expected0 := unalias_type(expected)
-	if expected0 is types.Pointer {
+	// Let the expected-type path wrap optional references before comparing short type names.
+	if expected0 is types.Pointer || expected0 is types.OptionType || expected0 is types.ResultType {
 		return false
 	}
 	if actual is types.Pointer {
@@ -6375,6 +6381,19 @@ fn (g &FlatGen) return_children_all_none(node flat.Node) bool {
 	return true
 }
 
+// Exits with additional cleanup must keep their local order and bindings.
+fn (g &FlatGen) can_jump_to_return_defers() bool {
+	return g.shared_defer_depth > 0 && g.shared_defer_depth == g.defers.len
+		&& g.defer_cleanup_stack.len == 0 && g.active_locks.len == 0
+		&& g.cur_return_drops.len == 0 && g.loop_control_copybacks.len == 0
+		&& g.loop_early_exit_cleanups.len == 0
+}
+
+fn (mut g FlatGen) jump_to_return_defers() {
+	g.shared_defer_used = true
+	g.writeln('goto __v_defer_return;')
+}
+
 // gen_return_with_defers emits return with defers output for c.
 fn (mut g FlatGen) gen_return_with_defers(node flat.Node) {
 	ret_id := g.a.child(&node, 0)
@@ -6419,6 +6438,11 @@ fn (mut g FlatGen) gen_return_with_defers(node flat.Node) {
 		}
 	}
 	expr := g.return_expr_string(node, ret_id, ret_node, ct)
+	if g.shared_defer_tmp != '' && g.can_jump_to_return_defers() {
+		g.writeln('${g.shared_defer_tmp} = ${expr};')
+		g.jump_to_return_defers()
+		return
+	}
 	tmp := g.tmp_name()
 	g.gen_return_expr_loop_control_copybacks()
 	g.writeln('${ct} ${tmp} = ${expr};')
@@ -8263,6 +8287,10 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type 
 				if typ !is types.Void {
 					return g.tc.intern_type_reference(typ)
 				}
+			}
+			// The module in `mod.name` has no type, even if a constant is named `mod`.
+			if !is_local && g.selector_base_names_import(id, node) {
+				return g.tc.intern_type_reference(types.Type(types.Unknown{}))
 			}
 			if is_local {
 				if typ := g.global_type_for_ident(node.value) {

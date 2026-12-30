@@ -20,24 +20,20 @@ struct OrderingErrorCase {
 }
 
 fn test_unordered_elements_fail_in_the_checker() {
-	// Each batch needs distinct diagnostics. Errors in less can also prevent
-	// the checker from reaching the sorted_copy specialization.
-	check_ordering_errors('sorted', [
+	// Both array cases report the same []int error, so check the direct calls by line.
+	check_ordering_errors('direct', [
 		OrderingErrorCase{'sorted_arrays', 'println([[3, 1], [0]].sorted())', 'custom sorting condition must be supplied for type `[]int`'},
 		OrderingErrorCase{'sorted_structs', 'println([Point{2}, Point{1}].sorted())', 'custom sorting condition must be supplied for type `Point`'},
-	])!
-	check_ordering_errors('sort', [
 		OrderingErrorCase{'sort_sum_types', 'mut values := [Value(1), Value(0)]\nvalues.sort()', 'custom sorting condition must be supplied for type `Value`'},
 		OrderingErrorCase{'sort_arrays', 'mut values := [[2], [1]]\nvalues.sort()', 'custom sorting condition must be supplied for type `[]int`'},
 	])!
 	check_ordering_errors('library', [
 		OrderingErrorCase{'max_arrays', 'println(arrays.max([[1, 2], [0]]) or { [0] })', 'only `==` and `!=` are defined on arrays'},
 		OrderingErrorCase{'min_sum_types', "println(arrays.min([Value(1), Value('a')]) or { Value(0) })", 'cannot use operator `<` with `Value`'},
-	])!
-	check_ordering_errors('generic_less', [
 		OrderingErrorCase{'generic_sum_types', 'println(less(Value(1), Value(2)))', 'cannot use operator `<` with `Value`'},
 		OrderingErrorCase{'generic_arrays', 'println(less([1], [2]))', 'only `==` and `!=` are defined on arrays'},
 	])!
+	// Comparison errors can prevent the checker from reaching sorted_copy.
 	check_ordering_errors('generic_sorted', [
 		OrderingErrorCase{'generic_sorted', 'println(sorted_copy([Value(1), Value(0)]))', 'custom sorting condition must be supplied for type `Value`'},
 	])!
@@ -79,16 +75,25 @@ ${calls.join('\n')}
 	for result in results {
 		assert result.exit_code != 0, '${name}: ${result.output}'
 		assert !result.output.contains('C compilation failed'), result.output
-		for c in cases {
-			assert result.output.contains(': error: ${c.expected}'), '${c.name}: ${result.output}'
+		errors := result.output.split_into_lines().filter(it.contains(': error: '))
+		for i, c in cases {
+			location := if name == 'direct' {
+				// The last line of each wrapper contains its sort or sorted call.
+				line := source.all_before(functions[i]).count('\n') + c.body.count('\n') + 1
+				'main.v:${line}:'
+			} else if c.body.contains('arrays.') {
+				// The library and local comparisons produce identical messages.
+				'arrays.v:'
+			} else {
+				'main.v:'
+			}
+			assert errors.any(it.contains(location) && it.ends_with(': error: ${c.expected}')), '${c.name}: ${result.output}'
 		}
 	}
 }
 
-fn test_ordered_elements_and_custom_comparisons_remain_valid() {
-	dir := os.join_path(ordering_work_dir, 'valid')
-	os.mkdir_all(dir)!
-	os.write_file(os.join_path(dir, 'main.v'), 'module main
+const valid_ordering_sources = {
+	'ordered':     'module main
 import arrays
 
 type Value = int | string
@@ -165,26 +170,69 @@ fn main() {
 	assert local_smartcast_less(Value(1), Value(2))
 	assert !local_smartcast_less(Value("x"), Value(2))
 }
-')!
-	check := spawn cmdexec.run_in(@VEXE, ['-nocolor', '-check', 'main.v'], dir)
-	built := cmdexec.run_in(@VEXE, ['-nocolor', '-gc', 'none', '-o', 'probe', 'run', 'main.v'], dir)
-	checked := check.wait()
-	assert checked.exit_code == 0, checked.output
-	assert built.exit_code == 0, built.output
-}
-
-fn test_user_array_alias_sort_method_keeps_its_checker_contract() {
-	dir := os.join_path(ordering_work_dir, 'custom_sort_method')
-	os.mkdir_all(dir)!
-	os.write_file(os.join_path(dir, 'main.v'), 'module main
+'
+	// A user method has its own contract, not the builtin comparator's.
+	'custom_sort': 'module main
 type Matrix = [][]int
 fn (mut values Matrix) sort() { values[0] = [9] }
 fn main() {
 	mut values := Matrix([[2], [1]])
 	values.sort()
 }
-')!
-	// A user method has its own contract, not the builtin comparator's.
-	result := cmdexec.run_in(@VEXE, ['-nocolor', '-check', 'main.v'], dir)
+'
+}
+
+struct OrderingCheck {
+mut:
+	result ?os.Result
+}
+
+const ordering_check = &OrderingCheck{}
+
+// Check the two programs together on first use. Keep the runtime build separate.
+fn (mut check OrderingCheck) run() !os.Result {
+	if result := check.result {
+		return result
+	}
+	dir := os.join_path(ordering_work_dir, 'check')
+	os.mkdir_all(dir)!
+	mut calls := []string{}
+	for name, source in valid_ordering_sources {
+		os.write_file(os.join_path(dir, '${name}.v'), source.replace_once('fn main()', 'fn ${name}()'))!
+		calls << '${name}()'
+	}
+	os.write_file(os.join_path(dir, 'main.v'), 'module main\nfn main() {\n${calls.join('\n')}\n}\n')!
+	result := cmdexec.run_in(@VEXE, ['-nocolor', '-check', '.'], dir)
+	check.result = result
+	return result
+}
+
+fn check_valid_ordering(name string) !os.Result {
+	mut check := ordering_check
+	result := check.run()!
+	// An error in the other file may have stopped the checker before this case.
+	if result.exit_code != 0 && !result.output.contains('${name}.v:')
+		&& valid_ordering_sources.keys().any(result.output.contains('${it}.v:')) {
+		dir := os.join_path(ordering_work_dir, name)
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, 'main.v'), valid_ordering_sources[name])!
+		return cmdexec.run_in(@VEXE, ['-nocolor', '-check', 'main.v'], dir)
+	}
+	return result
+}
+
+fn test_ordered_elements_and_custom_comparisons_remain_valid() {
+	dir := os.join_path(ordering_work_dir, 'valid')
+	os.mkdir_all(dir)!
+	os.write_file(os.join_path(dir, 'main.v'), valid_ordering_sources['ordered'])!
+	check := spawn check_valid_ordering('ordered')
+	built := cmdexec.run_in(@VEXE, ['-nocolor', '-gc', 'none', '-o', 'probe', 'run', 'main.v'], dir)
+	checked := check.wait()!
+	assert checked.exit_code == 0, checked.output
+	assert built.exit_code == 0, built.output
+}
+
+fn test_user_array_alias_sort_method_keeps_its_checker_contract() {
+	result := check_valid_ordering('custom_sort')!
 	assert result.exit_code == 0, result.output
 }

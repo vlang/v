@@ -191,7 +191,8 @@ pub fn load_from_memory(buf &u8, bufsize int, params LoadParams) !Image {
 fn C.stbir_resize_uint8_linear(input_pixels &u8, input_w i32, input_h i32, input_stride_in_bytes i32, output_pixels &u8,
 	output_w i32, output_h i32, output_stride_in_bytes i32, num_channels i32) &u8
 
-// resize_uint8 resizes `img` to dimensions of `output_w` and `output_h`
+// resize_uint8 resizes `img` to `output_w` by `output_h` pixels.
+// The caller owns the returned image and should free it when done.
 pub fn resize_uint8(img &Image, output_w int, output_h int) !Image {
 	mut res := Image{
 		ok:                   true
@@ -211,6 +212,7 @@ pub fn resize_uint8(img &Image, output_w int, output_h int) !Image {
 	resized := C.stbir_resize_uint8_linear(img.data, img.width, img.height, 0, res.data, output_w,
 		output_h, 0, img.nr_channels)
 	if isnil(resized) {
+		cb_free(res.data)
 		return error('stbi_image failed to resize file')
 	}
 	return res

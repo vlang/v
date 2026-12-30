@@ -481,15 +481,21 @@ fn test_in_expands_an_array_of_primitives() {
 	assert query == "DELETE FROM 'Test' WHERE 'ids' IN (?0, ?1);"
 }
 
-fn test_an_empty_array_expands_to_an_empty_placeholder_list() {
-	// NOTE: `IN ()` is not valid on most engines. Measured current behaviour:
-	// the guard in `gen_where_clause` only checks the *kind*, not that the array
-	// has members, so an empty `[]int` still expands.
+fn test_an_empty_in_array_matches_no_rows() {
 	query := wcc_delete("'", true, '?', 0, orm.QueryData{
 		...wcc_ids_in
 		data: [orm.Primitive([]int{})]
 	})
-	assert query == "DELETE FROM 'Test' WHERE 'ids' IN ();"
+	assert query == "DELETE FROM 'Test' WHERE 1 = 0;"
+}
+
+fn test_an_empty_not_in_array_matches_every_row() {
+	query := wcc_delete("'", true, '?', 0, orm.QueryData{
+		...wcc_ids_in
+		kinds: [.not_in]
+		data:  [orm.Primitive([]int{})]
+	})
+	assert query == "DELETE FROM 'Test' WHERE 1 = 1;"
 }
 
 fn test_in_with_a_scalar_value_emits_a_bare_placeholder() {
@@ -951,6 +957,7 @@ mut:
 	next_id    int
 	stashed_id int
 	reads      int
+	parent_ids []orm.Primitive
 }
 
 struct Item {
@@ -962,7 +969,10 @@ fn (mut db ConsumingIdDb) select(_ orm.SelectConfig, _ orm.QueryData, _ orm.Quer
 	return [][]orm.Primitive{}
 }
 
-fn (mut db ConsumingIdDb) insert(_ orm.Table, _ orm.QueryData) ! {
+fn (mut db ConsumingIdDb) insert(_ orm.Table, data orm.QueryData) ! {
+	if 'parent_id' in data.fields {
+		db.parent_ids << data.data[data.fields.index('parent_id')]
+	}
 	db.next_id++
 	db.stashed_id = db.next_id
 }
@@ -1006,6 +1016,36 @@ fn test_insert_reads_last_id_once_per_row() {
 		insert items into Item
 	}!
 	assert last_id == 4
+	assert db.reads == 4
+}
+
+struct SerialKeyParent {
+	key      int @[primary; serial; sql: 'record_id']
+	name     string
+	children []SerialKeyChild @[fkey: 'parent_id']
+}
+
+struct SerialKeyChild {
+	id        int @[primary; sql: serial]
+	parent_id int
+}
+
+fn test_insert_uses_supplied_or_generated_serial_parent_key() ! {
+	mut db := ConsumingIdDb{}
+	explicit := SerialKeyParent{ key: 42, name: 'explicit', children: [SerialKeyChild{}] }
+	explicit_id := sql db {
+		insert explicit into SerialKeyParent
+	}!
+	assert db.parent_ids == [orm.Primitive(42)]
+	assert explicit_id == 42
+
+	// The first parent and child consumed IDs 1 and 2 from the fake driver.
+	generated := SerialKeyParent{ key: 0, name: 'generated', children: [SerialKeyChild{}] }
+	generated_id := sql db {
+		insert generated into SerialKeyParent
+	}!
+	assert db.parent_ids == [orm.Primitive(42), orm.Primitive(3)]
+	assert generated_id == 3
 	assert db.reads == 4
 }
 

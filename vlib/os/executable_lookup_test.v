@@ -22,6 +22,12 @@ fn test_missing_executable_is_reported() {
 	assert false, 'a missing executable must fail'
 }
 
+fn test_exists_in_system_path_checks_that_the_file_exists() {
+	missing_abs := join_path(temp_dir(), 'v_no_such_executable_xyz')
+	assert !exists_in_system_path(missing_abs)
+	assert !exists_in_system_path('.' + path_separator + 'v_no_such_executable_xyz')
+}
+
 fn test_find_abs_path_of_executable_searches_path() {
 	known := $if windows { 'cmd.exe' } $else { 'sh' }
 	found := find_abs_path_of_executable(known)!

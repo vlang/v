@@ -5,6 +5,8 @@ Usage:
   v orm check --sqlite <file> [v options] [files]
   v orm check -orm-schema <snapshot> [v options] [files]
 
+Both commands open the SQLite database read-only. The file must already exist.
+
 `dump` reads the tables, columns, nullability and keys of a SQLite database
 and prints a schema snapshot, or writes it to the file after -o.
 

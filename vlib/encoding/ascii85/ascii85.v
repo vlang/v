@@ -72,6 +72,9 @@ pub fn decode(s string) ![]u8 {
 		}
 		idx := int(ch) - int(`!`)
 		if idx < 0 || idx >= 85 {
+			if ch >= 0x20 && ch <= 0x7e {
+				return error('ascii85: invalid character `${ch.ascii_str()}`')
+			}
 			return error('ascii85: invalid character ${ch}')
 		}
 		buf << u8(idx)

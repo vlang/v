@@ -1,0 +1,5 @@
+fn main() {
+	_ = []int{len: 2, len: 3}
+	_ = []int{cap: 4, len: 1, cap: 5}
+	_ = []int{len: 2, init: 1, init: 2}
+}

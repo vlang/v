@@ -29,7 +29,7 @@ v -prod run main.v      # correct: -prod is a compiler option
 v run main.v -prod      # wrong: main.v receives -prod as an argument
 ```
 
-`VFLAGS` sets options for every invocation, which is how CI pins a C compiler:
+CI uses `VFLAGS` to pin a C compiler for builds.
 
 ```bash
 export VFLAGS='-cc gcc'
@@ -57,6 +57,9 @@ fails with *"project must include a `main` module or be a shared library"*:
 ```bash
 v -check -shared vlib/v/skills/
 ```
+
+For stdin, `v fmt -verify` exits 1 and `v fmt -c` exits 2 when formatting would change the input.
+`v fmt -l` lists stdin when it needs formatting and exits successfully.
 
 **Validation**: `v fmt -verify` and `v -check` are the two that gate everything
 else. Run them on every file you touched before reporting the change done. A

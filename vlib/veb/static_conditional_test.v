@@ -477,3 +477,25 @@ fn test_static_takeover_not_modified_keeps_encoding_validator_weak() {
 	assert !ctx.res.header.contains(.content_length)
 	assert ctx.res.body == ''
 }
+
+fn test_parse_range_header_rejects_empty_suffix_bound() {
+	if _ := parse_range_header('bytes=-', 10) {
+		assert false, 'empty suffix range must be ignored'
+	}
+}
+
+fn test_vary_static_encoding_keeps_existing_accept_encoding_or_star() {
+	mut encoded := &Context{
+		req: conditional_test_request({})
+	}
+	encoded.res.header.set(.vary, 'Origin, Accept-Encoding')
+	encoded.vary_static_encoding()
+	assert encoded.res.header.values(.vary).join(',') == 'Origin, Accept-Encoding'
+
+	mut star := &Context{
+		req: conditional_test_request({})
+	}
+	star.res.header.set(.vary, '*')
+	star.vary_static_encoding()
+	assert star.res.header.values(.vary).join(',') == '*'
+}

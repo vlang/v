@@ -77,10 +77,11 @@ fn handle_histogram_click(x f32, y f32, mut app App) {
 
 	if frame_idx >= 0 && frame_idx < frames.len {
 		app.selected_frame = frame_idx
+		app.selected_alloc = -1
 		// Select first allocation in this frame
 		allocs := app.cached_allocs
 		for i, alloc in allocs {
-			if alloc.frame == u64(frame_idx) {
+			if alloc.frame == frames[frame_idx].frame_num && app.matches_filter(alloc) {
 				app.selected_alloc = i
 				break
 			}
@@ -111,6 +112,7 @@ fn handle_controls_click(x f32, y f32, mut app App) {
 
 	if btn_idx >= 0 && btn_idx < modes.len {
 		app.filter_mode = modes[btn_idx]
+		app.clear_hidden_selection()
 	}
 }
 
@@ -153,6 +155,7 @@ fn handle_key_down(e &gg.Event, mut app App) {
 			// Previous frame
 			if app.selected_frame > 0 {
 				app.selected_frame--
+				app.clear_hidden_selection()
 			}
 		}
 		.right {
@@ -160,19 +163,17 @@ fn handle_key_down(e &gg.Event, mut app App) {
 			frames := app.cached_frames
 			if app.selected_frame < frames.len - 1 {
 				app.selected_frame++
+				app.clear_hidden_selection()
 			}
 		}
-		.up {
-			// Previous allocation
-			if app.selected_alloc > 0 {
-				app.selected_alloc--
-			}
-		}
-		.down {
-			// Next allocation
-			allocs := app.cached_allocs
-			if app.selected_alloc < allocs.len - 1 {
-				app.selected_alloc++
+		.up, .down {
+			app.clear_hidden_selection()
+			step := if e.key_code == .up { -1 } else { 1 }
+			for i := app.selected_alloc + step; i >= 0 && i < app.cached_allocs.len; i += step {
+				if app.matches_filter(app.cached_allocs[i]) {
+					app.selected_alloc = i
+					break
+				}
 			}
 		}
 		.enter {
@@ -187,6 +188,7 @@ fn handle_key_down(e &gg.Event, mut app App) {
 				.large { .current_frame }
 				.current_frame { .all }
 			}
+			app.clear_hidden_selection()
 		}
 		.r {
 			// Reset profiler data
@@ -213,16 +215,10 @@ fn handle_key_down(e &gg.Event, mut app App) {
 
 // open_in_editor opens the selected allocation's source file in VS Code
 fn open_in_editor(app &App) {
-	if app.selected_alloc < 0 {
+	if !app.selection_visible() {
 		return
 	}
-
-	allocs := app.cached_allocs
-	if app.selected_alloc >= allocs.len {
-		return
-	}
-
-	alloc := allocs[app.selected_alloc]
+	alloc := app.cached_allocs[app.selected_alloc]
 	if alloc.file.len == 0 {
 		return
 	}

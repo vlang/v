@@ -1094,6 +1094,20 @@ clang -w -fsyntax-only -std=gnu11 -D_GNU_SOURCE -I thirdparty/libgc/include \
   -I thirdparty/stdatomic/nix "$benchmark_out/self.c"
 ```
 
+### Compatibility run for array range helpers
+
+If Clang reports an undeclared `new_array_from_c_array_range` in C generated from the
+`e552c67059` workload, discard those counts. Use an unchanged detached checkout of
+`032b4f1e58befb17b6ae64a0278943525bdeed17` for both compilers. Repeat the inventory and
+Clang check above before running the warmups and alternating pairs. Report a separate
+baseline for this workload. The original instructions per line target does not apply.
+
+On Linux x86-64 the compiler at that commit parsed 670,867 lines in 815 `.v` files and no
+`.vh` files. Using the reference encodings, the SHA-256 digests are
+
+- 11,144-file source manifest `f035e2f3cb76d298c80232b353c62ab59e988ef7fa52c5aacc8a1f065a103f86`
+- Parsed paths `cfb0bc125d62bed3dcdf3e77bb2b0a72f282116fa7aa21ed67e59212b225a3f4`
+
 ## Semantic interning cache comparison
 
 The first source optimization on master `9ca360c4ff` adds an atomic cache of immutable canonical

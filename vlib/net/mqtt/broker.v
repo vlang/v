@@ -158,7 +158,13 @@ pub fn (b &Broker) port() int {
 	return b.bound_port
 }
 
-// serve accepts connections until stop is called.
+fn accept_backoff(previous time.Duration) time.Duration {
+	if previous == 0 { return 5 * time.millisecond }
+	if previous >= 100 * time.millisecond { return 200 * time.millisecond }
+	return 2 * previous
+}
+
+// serve accepts connections until stop is called, backing off on repeated accept errors.
 pub fn (mut b Broker) serve() ! {
 	if isnil(b.listener) {
 		return error('mqtt: broker has no listener')
@@ -167,6 +173,7 @@ pub fn (mut b Broker) serve() ! {
 	// socket does not wake a blocked accept.
 	b.listener.set_accept_timeout(200 * time.millisecond)
 	spawn broker_housekeeping(mut b)
+	mut delay := time.Duration(0)
 	for {
 		if b.is_stopped() {
 			break
@@ -175,8 +182,15 @@ pub fn (mut b Broker) serve() ! {
 			if b.is_stopped() {
 				break
 			}
+			if err.code() == net.err_timed_out_code {
+				delay = 0
+			} else {
+				delay = accept_backoff(delay)
+				time.sleep(delay)
+			}
 			continue
 		}
+		delay = 0
 		spawn handle_connection(mut b, mut conn)
 	}
 }
@@ -706,6 +720,10 @@ fn (mut b Broker) handle_pubrec(client_id string, generation int, p PubRec) {
 	defer { b.mu.unlock() }
 	mut s := b.clients[client_id] or { return }
 	if s.closed || s.generation != generation {
+		return
+	}
+	if p.reason_code >= 0x80 {
+		s.outgoing.delete(p.packet_id)
 		return
 	}
 	data := Packet(PubRel{

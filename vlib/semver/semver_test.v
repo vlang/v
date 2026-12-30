@@ -57,6 +57,7 @@ const coerce_to_test = [
 	TestCoerce{'1.2', '1.2.0'},
 	TestCoerce{'1', '1.0.0'},
 	TestCoerce{'1-alpha', '1.0.0-alpha'},
+	TestCoerce{'1.3-RC1-b2', '1.3.0-RC1-b2'},
 	TestCoerce{'1+meta', '1.0.0+meta'},
 	TestCoerce{'1-alpha+meta', '1.0.0-alpha+meta'},
 ]
@@ -337,4 +338,12 @@ fn test_zero_and_alphanumeric_identifiers_stay_valid() {
 		assert semver.is_valid(input), input
 		semver.from(input) or { assert false, '${input}: ${err}' }
 	}
+}
+
+fn test_increment_clears_prerelease_and_build_metadata() ! {
+	version := semver.from('1.2.3-beta.1+build.7')!
+	assert version.increment(.major).str() == '2.0.0'
+	assert version.increment(.minor).str() == '1.3.0'
+	assert version.increment(.patch).str() == '1.2.4'
+	assert version.str() == '1.2.3-beta.1+build.7'
 }

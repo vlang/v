@@ -473,3 +473,11 @@ fn test_phi_11_digits() {
 fn test_phi_12_digits() {
 	assert fractions.approximate_with_eps(math.phi, 5.0e-13) == fractions.fraction(2178309, 1346269)
 }
+
+fn test_approximate_recovers_from_reciprocal_roundoff() {
+	for input in [0.9536114204363043, -0.9536114204363043, 0.19999999999999998] {
+		for eps in [0.0, 1e-30] {
+			assert fractions.approximate_with_eps(input, eps).f64() == input
+		}
+	}
+}

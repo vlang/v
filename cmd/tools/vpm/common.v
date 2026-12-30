@@ -358,14 +358,14 @@ fn get_ident_from_url(raw_url string) !(string, string) {
 	if os.is_abs_path(raw_url) || raw_url.starts_with('./') || raw_url.starts_with('../')
 		|| raw_url.starts_with('~/') || raw_url.starts_with('.\\') || raw_url.starts_with('..\\')
 		|| raw_url.starts_with('file://') {
-		normalized := raw_url.trim_string_left('file://').replace('\\', '/').trim_left('/')
+		normalized := raw_url.trim_string_left('file://').replace('\\', '/').trim('/')
 		_, name := normalized.rsplit_once('/') or {
 			return '', normalized.trim_string_right('.git')
 		}
 		return '', name.trim_string_right('.git')
 	}
 	url := urllib.parse(raw_url) or { return error('failed to parse module URL `${raw_url}`.') }
-	normalized_path := url.path.trim_left('/').trim_space()
+	normalized_path := url.path.trim_space().trim('/')
 	publisher, mut name := normalized_path.rsplit_once('/') or {
 		if settings.vcs == .hg && raw_url.count(':') > 1 {
 			verbose_println_more(@FILE_LINE, @FN, 'ok, publisher: "", name: "test_module"')
@@ -682,11 +682,20 @@ fn ensure_vmodules_dir_exist() {
 	verbose_println_more(@FILE_LINE, @FN, 'settings.vmodules_path: ${settings.vmodules_path}')
 }
 
-fn increment_module_download_count(name string, preferred_server_url string) ! {
+// Download statistics are best effort and must not fail an install or update.
+fn report_module_download(name string, preferred_server_url string, downloaded bool) {
 	if settings.no_dl_count_increment {
 		println('Skipping download count increment for `${name}`.')
-		return
+	} else if downloaded {
+		increment_module_download_count(name, preferred_server_url) or {
+			if settings.is_verbose {
+				vpm_warn('failed to increment the download count for `${name}`', details: err.msg())
+			}
+		}
 	}
+}
+
+fn increment_module_download_count(name string, preferred_server_url string) ! {
 	server_urls := if preferred_server_url != '' {
 		preferred_server_urls(preferred_server_url, get_server_urls())
 	} else if settings.server_urls.len > 0 {

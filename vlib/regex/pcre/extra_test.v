@@ -18,6 +18,15 @@ fn test_case_insensitive_uppercase_range() {
 	assert m.text == 'abcXYZ'
 }
 
+fn test_reversed_char_class_range_is_rejected() {
+	pcre.compile(r'[a-a]') or { panic(err) }
+	for pattern in [r'[z-a]', r'[^z-a]', r'[9-0]', r'[β-α]', r'[\x62-\x61]'] {
+		if _ := pcre.compile(pattern) {
+			assert false, '${pattern} should be rejected'
+		}
+	}
+}
+
 // In multiline mode a failing `$` assertion backtracks instead of failing the
 // whole search, so `a$` can still match at the very end of the text.
 fn test_multiline_end_anchor_backtracks() {
@@ -149,5 +158,75 @@ fn test_stack_exhaustion_reports_error_on_checked_apis() ! {
 		assert false, 'expected find_checked to report StackOverflowError on the first attempt'
 	} else {
 		assert err is pcre.StackOverflowError
+	}
+}
+
+fn test_dot_rejects_invalid_utf8_without_consuming_a_rune() ! {
+	for input in [[u8(0xff)].bytestr(), [u8(0xc2)].bytestr()] {
+		dot := pcre.compile(r'.')!
+		assert dot.find(input) == none
+		repeat := pcre.compile(r'.*')!
+		m, matched := repeat.find_checked('abc' + input)!
+		assert matched
+		assert m.text == 'abc'
+	}
+}
+
+fn test_long_greedy_single_rune_repeats() ! {
+	text := 'a'.repeat(3000)
+	for pattern in [r'.*', r'\w+', r'a*', r'[a-z]+'] {
+		re := pcre.compile(pattern)!
+		m := re.find(text) or { return error('no match for ${pattern}') }
+		assert m.text.len == text.len
+		checked, matched := re.fullmatch_checked(text)!
+		assert matched
+		assert checked.text == text
+	}
+	// The first failed rune ends the repeat and preserves earlier captures.
+	mixed := 'aé猫😀'.repeat(750)
+	re := pcre.compile(r'(prefix):.*')!
+	m, matched := re.find_checked('prefix:' + mixed + '\nrest')!
+	assert matched
+	assert m.text == 'prefix:' + mixed
+	assert m.groups == ['prefix']
+	lazy := pcre.compile(r'.*?')!
+	assert lazy.find(text)?.text == ''
+}
+
+fn test_rejects_malformed_brace_quantifiers() {
+	for pattern in ['a{x}', 'a{}', 'a{2;3}', 'a{1,2,3}', 'a{,}', 'a{1,x}', 'a{1,-1}', 'a{+2}',
+		'a{1_2}'] {
+		if _ := pcre.compile(pattern) {
+			assert false, '${pattern} was accepted'
+		}
+	}
+	for pattern in ['a{0}', 'a{2}', 'a{,2}', 'a{2,}', 'a{2,3}?', r'a\{x\}'] {
+		pcre.compile(pattern) or { assert false, '${pattern}: ${err}' }
+	}
+}
+
+fn test_rejects_unsupported_group_syntax() {
+	for pattern in ['a(?=b)', '(?!b)', '(?<=b)', '(?<!b)', '(?<n>a)', '(?>a)', '(?#note)', '(?i',
+		'(?ix:a)'] {
+		if _ := pcre.compile(pattern) {
+			assert false, '${pattern} was accepted'
+		}
+	}
+	for pattern in ['(?i)a', '(?im:a)', '(?:abc)', '(?P<n>abc)'] {
+		pcre.compile(pattern) or { assert false, '${pattern}: ${err}' }
+	}
+}
+
+fn test_nul_in_pattern_is_a_literal() ! {
+	re := pcre.compile('abc\x00def')!
+	assert re.fullmatch('abc\x00def') != none
+	assert re.fullmatch('abc') == none
+}
+
+fn test_compile_rejects_invalid_pattern_encoding() {
+	for pattern in ['abc\x80', 'abc\xc3', 'abc\xc3z', '(a\x80)'] {
+		if _ := pcre.compile(pattern) {
+			assert false, 'accepted invalid UTF-8'
+		}
 	}
 }

@@ -17,8 +17,8 @@ RGBA8 pixel buffer, or a `common.Animation` of coalesced frames.
 - `sniff(data)`: format detection by magic bytes (JPEG, PNG, BMP, GIF,
   WEBP, TIFF).
 - `decode(data)`: dispatch to the matching decoder.
-- `decode_animation(data)`: animated formats only (GIF); other formats
-  fall back to the static `decode()` path.
+- `decode_animation(data)` returns GIF, APNG and animated WebP frames, TIFF pages,
+  or one frame for a static image.
 - `decode_file(path)`: read a file from disk and decode it.
 
 ## JPEG (`image.decoders.jpeg`)

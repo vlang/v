@@ -4,6 +4,17 @@ import strconv
 import v.flat
 
 fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
+	return g.expression_for_storage(id, .void, mut state)
+}
+
+// Pass storage precision only to the outer operation, through parentheses
+// and unary signs. Negation commutes with rounding to nearest, ties to even.
+// .void leaves the expression unstored and .opaque infers a local's type.
+fn (mut g Generator) expression_for_storage(id flat.NodeId, storage Scalar, mut state State) !Value {
+	return g.expression_with_storage(id, storage, .ordinary, mut state)
+}
+
+fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, use FloatUse, mut state State) !Value {
 	if int(id) < 0 || int(id) >= g.a.nodes.len {
 		return error('${g.file}: missing or invalid verification expression')
 	}
@@ -51,7 +62,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 1 || node.value !in ['', '_likely_', '_unlikely_'] {
 				return g.failure(node, 'unsupported parenthesized expression')
 			}
-			return g.expression(g.a.child(node, 0), mut state)
+			return g.expression_with_storage(g.a.child(node, 0), storage, use, mut state)
 		}
 		.prefix {
 			if node.children_count != 1 {
@@ -99,13 +110,23 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 					return g.pointer_target(node, pointer)
 				}
 			}
-			value := g.expression(g.a.child(node, 0), mut state)!
+			value := if node.op in [.plus, .minus] {
+				g.expression_with_storage(g.a.child(node, 0), storage, use, mut state)!
+			} else {
+				g.expression(g.a.child(node, 0), mut state)!
+			}
 			if node.op == .mul && value.typ == .opaque { return g.pointer_target(node, value) }
 			if node.op == .mul && value.typ == .reference {
 				return g.dereference(node, value, state)
 			}
-			if value.typ.is_float() && node.op == .minus {
-				return g.define('(fp.neg ${value.term})', value.typ)
+			if value.typ.is_float() && node.op in [.plus, .minus] {
+				if node.op == .plus { return value }
+				negated := g.define('(fp.neg ${value.term})', value.typ)
+				return Value{
+					...negated
+					captured_f32:    value.captured_f32
+					comparison_type: value.comparison_type
+				}
 			}
 			if node.op == .not && value.typ == .boolean {
 				return g.define('(not ${value.term})', .boolean)
@@ -263,13 +284,13 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				right_id := g.a.child(node, 1)
 				active := g.can_change(left_id) || g.can_change(right_id)
 				start := g.order_mark(active, state)
-				mut left := g.size_or_value(left_id, mut state)!
+				mut left := g.expression_with_storage(left_id, .void, .comparison, mut state)!
 				middle := g.order_mark(active, state)
 				if active { state.path = start.path }
 				mut right := if right_node.kind == .enum_val {
 					g.enum_member(right_node, left.enum_name)!
 				} else {
-					g.size_or_value(right_id, mut state)!
+					g.expression_with_storage(right_id, .void, .comparison, mut state)!
 				}
 				last := g.order_mark(active, state)
 				if active {
@@ -312,14 +333,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				left = g.settle_operand(left_id, left, OperandGoals{start, start, middle}, g.effects_since(middle, state), state)!
 				right = g.settle_operand(right_id, right, OperandGoals{start, middle, last}, g.order_effects(start, middle), state)!
 			}
-			// A decimal expression takes the precision of its f32 peer. An
-			// explicit f64 instead widens the operation, even in an f32 field.
-			if left.typ.is_float() && right.typ.is_float() && left.typ != right.typ {
-				precision := g.numeric_literal_type(id)
-				if precision.is_float() {
-					left = g.coerce(node, left, precision, false)!
-					right = g.coerce(node, right, precision, false)!
-				}
+			if (storage != .void || use == .comparison) && left.typ.is_float()
+				&& right.typ.is_float() && left.typ != right.typ {
+				return g.float_binary(node, node.op, left, right, storage, use, mut state)
 			}
 			result := g.binary(node, node.op, left, right, mut state)!
 			// Keep the operands after resolving evaluation order. A loop must
@@ -411,10 +427,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.in_expr { return g.map_contains(node, mut state) }
 		.index { return g.sequence_index(node, mut state) }
 		.array_init { return g.zero_array(node, mut state) }
-		.array_literal { return g.array_literal(node, false, mut state) }
+		.array_literal { return g.array_literal(node, false, '', mut state) }
 		.postfix {
 			if node.op == .not && node.children_count == 1 && g.a.child_node(node, 0).kind == .array_literal {
-				return g.array_literal(g.a.child_node(node, 0), true, mut state)
+				return g.array_literal(g.a.child_node(node, 0), true, '', mut state)
 			}
 			return g.failure(node, 'unsupported postfix expression')
 		}
@@ -898,7 +914,7 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 		}
 	}
 	if left.typ.is_float() || right.typ.is_float() {
-		return g.float_binary(node, op, left, right, mut state)
+		return g.float_binary(node, op, left, right, .void, .ordinary, mut state)
 	}
 	if op in [.left_shift, .right_shift, .right_shift_unsigned] && left.typ == .opaque
 		&& !left.pointer && !g.in_contract && (right.typ.is_integer() || right.typ == .opaque) {
@@ -930,7 +946,7 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 		// An overload assumes the invariant of both operands.
 		g.record_invariant(node, left, mut state, false)!
 		g.record_invariant(node, right, mut state, false)!
-		return g.operator_overload(node, op, left, mut state)
+		return g.operator_overload(node, op, left, right, mut state)
 	}
 	if left.typ == .opaque {
 		// V only adds an integer to a pointer: `p + i` and `p - i` point
@@ -1003,7 +1019,7 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 		// An overload of the declared type of the left operand.
 		record := left.type_name.all_before('[')
 		if g.signatures['${record}.${operator_symbol(op)}'] or { Signature{} }.parameters.len == 2 {
-			return g.operator_overload(node, op, Value{ ...left, record_name: record }, mut state)
+			return g.operator_overload(node, op, Value{ ...left, record_name: record }, right, mut state)
 		}
 	}
 	if op in [.plus, .minus] && left.typ == .reference && right.typ.is_integer() && !g.in_contract {

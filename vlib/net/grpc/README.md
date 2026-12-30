@@ -165,7 +165,7 @@ srv.listen_and_serve()!
   carries every message of the stream in order. True incremental delivery — and
   bidirectional streaming — needs a streaming-handler API in `net.http`.
 * **No compression.** A frame with the compressed flag set is rejected as
-  `unimplemented` rather than decompressed; no `grpc-encoding` is negotiated.
+  `unimplemented`. GrpcServer advertises `grpc-accept-encoding: identity` in that response.
 * **Deadlines are approximate.** `grpc.timeout(d)` always sends the
   `grpc-timeout` header, which is the server's half of the contract. The
   client-side half rides on `FetchConfig.read_timeout`, which `net.http`

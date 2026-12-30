@@ -17,7 +17,7 @@ Options:
   -N, --no_vexe_reset       Do not reset the VEXE env variable at the start. 
                             By default, VEXE will be set to "", to allow for measuring different V executables. Use this option to override it
   -n, --newline             Use \n, do not overwrite the last line. Produces more output, but easier to diagnose.
-  -O, --output              Show command stdout/stderr in the progress indicator for each command. Note: slower, for verbose commands.
+  -O, --output              Show the current run's stdout and stderr in its progress line.
   -v, --verbose             Print each command, its exit code, and its output.
   -m, --max_time <int>      Fail with exit code 2, when first cmd takes above M milliseconds (regression). Default: 60000
   -f, --fail_percent <int>  Fail with exit code 3, when first cmd is X% slower than the fastest of the rest (regression). Default: 100000
@@ -25,6 +25,6 @@ Options:
                             Here is an example, that will produce and run 24 permutations = (3 for opt) x (2 for source) x (4 = v names):
                                v repeat -p opt=-check-syntax,-check,"-o x.c" -p source=examples/hello_world.v,examples/hanoi.v --template "./{T} {opt} {source}" vold vnew vold_prod vnew_prod
   -p, --parameter <multiple strings>
-                            A parameter substitution list. `pp=val1,val2,val2` means that {pp} in the template, will be substituted with *each* of val1, val2, val3.
+                            Use name=value1,value2 to replace {name} with each value. Values may contain =. Other braces stay literal.
   -i, --nmins <int>         Ignore the BOTTOM X results (minimum execution time). Makes the results more robust to performance flukes. Default: 0
   -a, --nmaxs <int>         Ignore the TOP X results (maximum execution time). Makes the results more robust to performance flukes. Default: 0

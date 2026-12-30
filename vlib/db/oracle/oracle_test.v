@@ -167,3 +167,196 @@ fn test_append_params_preserves_u64_max() {
 	append_params(mut params, orm.Primitive(u32(4294967295)))
 	assert params[0].value == '4294967295', params[0].value
 }
+
+fn test_long_column_buffers_and_fetch_errors() {
+	assert column_buffer_size(0, sqlt_clob) > 8000
+	assert column_buffer_size(0, sqlt_lng) > 8000
+	assert column_buffer_size(10, 1) == 4096
+	assert column_buffer_size(40000, sqlt_lng) == 40001
+	for col in [Column{ rcode: 1406 }, Column{ ind: 8000 }, Column{ ind: -2 },
+		Column{ rlen: 2, buf: [u8(1)] }] {
+		col.check_fetch(2) or {
+			assert err.msg().contains('truncated value in column 2')
+			continue
+		}
+		assert false
+	}
+	Column{ ind: -1 }.check_fetch(1)!
+	Column{ buf: [u8(1), 0], rlen: 2 }.check_fetch(1)!
+}
+
+fn test_create_statements_keep_quoted_semicolons() {
+	fields := [
+		orm.TableField{
+			name:  'id'
+			typ:   orm.serial
+			attrs: [VAttribute{ name: 'primary' }]
+		},
+		orm.TableField{
+			name:  'note'
+			typ:   typeof[string]().idx
+			attrs: [
+				VAttribute{ name: 'sql', has_arg: true, arg: 'a;b', kind: .string },
+				VAttribute{ name: 'default', has_arg: true, arg: '`x; y`', kind: .string },
+				VAttribute{ name: 'index' },
+			]
+		},
+	]
+	statements := create_statements(orm.Table{ name: 'notes' }, fields, 'notes_id_SEQ')!
+	// OCI takes a single statement without the `;` terminator.
+	assert statements == [
+		'CREATE TABLE "notes" ("id" NUMBER DEFAULT "notes_id_SEQ".NEXTVAL NOT NULL, "a;b" VARCHAR2(4000) NOT NULL, PRIMARY KEY("id"))',
+	]
+}
+
+fn test_serial_default_uses_sql_column_name() {
+	fields := [
+		orm.TableField{
+			name:  'id'
+			typ:   typeof[int]().idx
+			attrs: [
+				VAttribute{ name: 'primary' },
+				VAttribute{ name: 'serial' },
+				VAttribute{ name: 'sql', has_arg: true, arg: 'user_id', kind: .string },
+			]
+		},
+	]
+	statements := create_statements(orm.Table{ name: 'users' }, fields, 'users_id_SEQ')!
+	assert statements == [
+		'CREATE TABLE "users" ("user_id" NUMBER DEFAULT "users_id_SEQ".NEXTVAL NOT NULL, PRIMARY KEY("user_id"))',
+	]
+}
+
+fn test_nested_savepoint_release_does_not_send_sql() ! {
+	mut conn := Connection{ record_calls: true }
+	conn.orm_savepoint('nested')!
+	conn.orm_release_savepoint('nested')!
+	conn.orm_savepoint('nested')!
+	conn.orm_rollback_to('nested')!
+	conn.orm_release_savepoint('nested')!
+	assert conn.calls.map(it.query) == ['SAVEPOINT nested', 'SAVEPOINT nested',
+		'ROLLBACK TO SAVEPOINT nested']
+	conn.release_savepoint('bad name') or {
+		assert err.msg().contains('invalid savepoint')
+		return
+	}
+	assert false
+}
+
+fn test_offset_without_limit_uses_rows() ! {
+	mut conn := Connection{ record_calls: true }
+	config := orm.SelectConfig{
+		table:      orm.Table{ name: 'users' }
+		fields:     ['id']
+		types:      [typeof[int]().idx]
+		has_offset: true
+	}
+	conn.select(config, orm.QueryData{ data: [orm.Primitive(20)] }, orm.QueryData{})!
+	assert conn.calls.len == 1
+	assert conn.calls[0].query.ends_with(' OFFSET :1 ROWS')
+	assert conn.calls[0].params.map(it.value) == ['20']
+}
+
+fn test_unsigned_values_are_decoded_without_signed_narrowing() {
+	assert primitive_from_text('4294967295', typeof[u32]().idx) == orm.Primitive(u32(4294967295))
+	assert primitive_from_text('18446744073709551615', typeof[u64]().idx) == orm.Primitive(u64(18446744073709551615))
+	assert primitive_from_text('-42', typeof[i64]().idx) == orm.Primitive(i64(-42))
+}
+
+fn test_fetch_checks_column_status_and_length() ! {
+	Column{ ind: -1 }.check_fetch(1)!
+	Column{ buf: [u8(65), 0], rlen: 1 }.check_fetch(1)!
+	for col in [Column{ ind: -2 }, Column{ ind: 5000 }, Column{ rcode: 1406 },
+		Column{ rlen: 2, buf: [u8(65)] }, Column{ rcode: 1722 }] {
+		col.check_fetch(2) or {
+			assert err.msg().contains('column 2')
+			continue
+		}
+		assert false
+	}
+}
+
+struct FreshSerialRecord {
+	id    int @[primary; sql: serial]
+	label string
+}
+
+struct FreshAliasedRecord {
+	key   int @[primary; serial; sql: 'record_id']
+	label string
+}
+
+fn test_insert_resolves_sequence_without_creating_table() ! {
+	mut conn := Connection{ record_calls: true }
+	first := FreshSerialRecord{ label: 'one' }
+	sql conn {insert first into FreshSerialRecord}!
+	assert conn.calls.any(it.query == 'SELECT "freshserialrecord_id_SEQ".CURRVAL FROM DUAL'), conn.calls.str()
+	conn.calls.clear()
+	second := FreshAliasedRecord{ label: 'two' }
+	sql conn {insert second into FreshAliasedRecord}!
+	assert conn.calls.any(it.query == 'SELECT "freshaliasedrecord_key_SEQ".CURRVAL FROM DUAL'), conn.calls.str()
+	assert conn.sequences.len == 0
+	conn.drop(orm.new_table('freshaliasedrecord', []))!
+	assert !conn.calls.any(it.query.starts_with('DROP SEQUENCE'))
+	assert conn.last_id() == 0
+	conn.insert(orm.new_table('plain', []), orm.QueryData{})!
+	conn.calls.clear()
+	assert conn.last_id() == 0
+	assert conn.calls.len == 0
+}
+
+fn test_explicit_serial_id_skips_currval() ! {
+	for create_here in [false, true] {
+		mut conn := Connection{ record_calls: true }
+		if create_here {
+			sql conn {
+				create table FreshAliasedRecord
+			}!
+		}
+		generated := FreshAliasedRecord{ label: 'first' }
+		sql conn {
+			insert generated into FreshAliasedRecord
+		}!
+		assert conn.calls.last().query == 'SELECT "freshaliasedrecord_key_SEQ".CURRVAL FROM DUAL'
+		conn.calls.clear()
+		explicit := FreshAliasedRecord{ key: 42, label: 'second' }
+		sql conn {
+			insert explicit into FreshAliasedRecord
+		}!
+		assert conn.calls[0].query.contains('"record_id"')
+		assert conn.calls[0].params[0].value == '42'
+		assert conn.last_id() == 0
+		assert conn.calls.len == 1
+		assert ('freshaliasedrecord' in conn.sequences) == create_here
+	}
+}
+
+struct ExistingUser {
+	user_key int @[primary; sql: serial]
+	name     string
+}
+
+fn test_last_id_after_insert_without_create() {
+	mut conn := Connection{ record_calls: true }
+	user := ExistingUser{ name: 'V' }
+	sql conn {
+		insert user into ExistingUser
+	}!
+	assert !conn.calls[0].query.ends_with(';')
+	_ = conn.last_id()
+	assert conn.calls.last().query == 'SELECT "existinguser_user_key_SEQ".CURRVAL FROM DUAL'
+}
+
+fn test_generated_update_and_delete_omit_terminators() ! {
+	mut conn := Connection{ record_calls: true }
+	table := orm.new_table('items', [])
+	filter := orm.QueryData{ fields: ['id'], data: [orm.Primitive(1)], kinds: [.eq] }
+	values := orm.QueryData{ fields: ['label'], data: [orm.Primitive('a;b')] }
+	conn.update(table, values, filter)!
+	conn.delete(table, filter)!
+	assert conn.calls.len == 2
+	assert conn.calls[0].params[0].value == 'a;b'
+	for call in conn.calls {
+		assert !call.query.ends_with(';')
+	}
+}

@@ -776,7 +776,14 @@ fn test_detect_documents_and_archives() {
 	assert http.detect_content_type([u8(0), `a`, `s`, `m`, 1, 0, 0, 0]) == 'application/wasm'
 }
 
+fn test_detect_utf16_byte_order_marks() {
+	assert http.detect_content_type([u8(0xFF), 0xFE, `h`, 0, `i`, 0]) == 'text/plain; charset=utf-16le'
+	assert http.detect_content_type([u8(0xFE), 0xFF, 0, `h`, 0, `i`]) == 'text/plain; charset=utf-16be'
+	assert http.detect_content_type([u8(0xFF)]) == 'application/octet-stream'
+}
+
 fn test_detect_audio_video() {
+	assert http.detect_content_type([u8(0xFF), 0xFB, 0x90, 0x64]) == 'audio/mpeg'
 	assert detect_string_content_type('ID3\x04\x00') == 'audio/mpeg'
 	mp4 := [u8(0), 0, 0, 24, `f`, `t`, `y`, `p`, `i`, `s`, `o`, `m`]
 	assert http.detect_content_type(mp4) == 'video/mp4'
@@ -1241,6 +1248,13 @@ fn test_sse_event_all_fields_single_line() {
 		retry: 3000
 	}
 	assert e.encode() == 'id: 1\nevent: update\ndata: payload\nretry: 3000\n\n'
+}
+
+fn test_sse_event_omits_nonpositive_retry() {
+	for retry in [-1, 0] {
+		e := http.SSEEvent{ data: 'ping', retry: retry }
+		assert e.encode() == 'data: ping\n\n'
+	}
 }
 
 fn test_sse_event_multiline_data_splits_per_line() {
