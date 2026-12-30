@@ -263,6 +263,7 @@ build selectors are needed.
   constructed in its defining module.
   Use `&Type{...}` to create a read-only record reference. Dynamic arrays such as
   `[]&module_name.Item` can store these references. Use `[]voidptr` for opaque pointers.
+  Append a null pointer with `ptrs << unsafe { nil }` or `ptrs << unsafe { voidptr(nil) }`.
   Structs can carry `@[heap]` or specify a power-of-two alignment up to 64 bytes with
   `@[aligned: 64]`. Each field still occupies an eight-byte slot.
 - Fixed arrays of 1 to 256 local structs support numeric and boolean fields without explicit

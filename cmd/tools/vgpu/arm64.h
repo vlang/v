@@ -2646,7 +2646,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (dest >= Opaque) {
                 if (dest == Opaque) {
                     if (ops[depth].commas && c.type != Opaque) return 21;
-                    if (!pointer_type(c.type)) return 18;
+                    if (c.type != Nil && !pointer_type(c.type)) return 18;
                 } else if (c.type != Nil && !(dest >= TimespecPointer && c.type == Opaque)) return 18;
                 c.type = dest;
                 c.i++;
@@ -3659,6 +3659,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 if (!array_type(dest) || fixed_length(dest)) return 18;
                 uint err = expression(c, false, false, 1, element_type(dest));
                 if (err) return err;
+                if (c.type == Nil && element_type(dest) == Opaque) c.type = Opaque;
                 if (c.type != dest && c.type != element_type(dest)) return 18;
                 if (fixed_length(c.type)) fixed_storage(c, c.type, true);
                 append_strings(c, uint(slot));

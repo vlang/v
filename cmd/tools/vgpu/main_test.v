@@ -4365,7 +4365,12 @@ fn label[T]() string {
 	return 'value=\${T.name}'
 }
 fn indirect[T]() string { return label[T]() }
+fn first[T](values []T) T { return values[0] }
 fn main() {
+	mut ptrs := []voidptr{}
+	ptrs << unsafe { nil }
+	ptrs << unsafe { voidptr(nil) }
+	println(first[voidptr](ptrs) == ptrs[1])
 	println(class[rune]())
 	println(class[int]())
 	println(class[f32]())
@@ -4382,7 +4387,7 @@ fn main() {
 		build(input, program)!
 		categories := os.exec([program])
 		assert categories.exit_code == 0, categories.output
-		assert categories.output.trim_space() == '1\n1\n2\n3\n4\ntrue\nfalse\ntrue\nvalue=rune\nvalue=uint\nvalue=u64'
+		assert categories.output.trim_space() == 'true\n1\n1\n2\n3\n4\ntrue\nfalse\ntrue\nvalue=rune\nvalue=uint\nvalue=u64'
 		// Exercise both conversion functions and their full compile-time branches.
 		tls := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'tls.v'))!
 		os.write_file(input, tls.replace_once('module sync', 'module main') + '
@@ -4404,6 +4409,8 @@ fn main() { roundtrip() or {} }
 		assert roundtrip.exit_code == 0, roundtrip.output
 		assert roundtrip.output.trim_space() == '-17\n4294967300\ntrue\n-17'
 		for invalid in [
+			'fn main() { mut numbers := []int{} numbers << unsafe { nil } }',
+			'fn main() { p := unsafe { voidptr(42) } }',
 			'union Empty {} fn main() {}',
 			'union Bad { value string } fn main() {}',
 			'union Bad { value int = 1 } fn main() {}',
