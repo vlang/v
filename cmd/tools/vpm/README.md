@@ -6,6 +6,8 @@ Install a package from VPM with:
 v install ui
 ```
 
+Run `v install --help` or `v help install` to see installation options such as `--once` and `--git`.
+
 The [`cli` module](https://github.com/vlang/cli) moved out of the standard library.
 If the compiler cannot resolve `import cli`, it suggests running `v install cli`.
 Existing programs can keep their imports.
