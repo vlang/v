@@ -722,6 +722,26 @@ fn escaped() Holder {
 }
 fn main() {}
 ', [local_storage_return_error]}
+	// Only a `voidptr` or a function field that holds no loan can be copied through a local reference.
+	for copy in [
+		['&Res', '&s', 'out.dst = x.dst'],
+		['voidptr', '&s', 'out.dst = x.dst'],
+		['voidptr', '&s', 'y := x; out.dst = y.dst'],
+	] {
+		cases << OwnedStorageRejection{owned_storage_reference_copy_fixture(copy[0], copy[1], copy[2]), [
+			'because it borrows',
+		]}
+	}
+	cases << OwnedStorageRejection{'struct Buf implements Drop { mut: p &u8 }
+fn (mut b Buf) drop() { unsafe { free(b.p) } }
+struct Keep { mut: p &u8 = unsafe { nil } }
+fn escaped(mut keep Keep) {
+	b := Buf{p: unsafe { malloc(8) }}
+	x := &b
+	keep.p = x.p
+}
+fn main() { mut keep := Keep{}; escaped(mut keep) }
+', ['cannot move `x.p` because it borrows `b.p`; attempted move to `keep.p`']}
 	cases << OwnedStorageRejection{owned_storage_map_source_fixture(true) + 'fn main() { _ = escaped() }\n', [
 		'cannot return a reference to local storage `source`',
 	]}
@@ -730,6 +750,21 @@ fn main() {}
 	cases << OwnedStorageRejection{owned_storage_overwrite_fixture('Holder{target: &Builder{number: 0}}',
 		'store_borrowed(mut holder, local.reference())', 'fn main()'), [local_storage_return_error]}
 	check_owned_storage_rejections(root, cases)!
+}
+
+fn owned_storage_reference_copy_fixture(typ string, value string, copy string) string {
+	return 'struct Res implements Drop { mut: id int }
+fn (mut r Res) drop() { r.id = 0 }
+struct Inner { mut: dst ${typ} = unsafe { nil } }
+struct Outer { inner Inner }
+fn escaped(mut out Inner) {
+	s := Res{id: 1}
+	o := Outer{inner: Inner{dst: ${value}}}
+	x := &o.inner
+	${copy}
+}
+fn main() { mut out := Inner{}; escaped(mut out) }
+'
 }
 
 fn owned_storage_map_source_fixture(borrowed_header bool) string {
