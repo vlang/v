@@ -18634,7 +18634,8 @@ fn (mut tc TypeChecker) ownership_mark_assoc_literal_fields_with_mode(lhs_name s
 		copied := tc.autofree_mode && tc.cur_module != 'builtin'
 			&& tc.ownership_mark_autofree_field_copy(lhs_name, base_id, tc.ownership_unwrap_expr(base_id), pos,
 				tc.ownership_owned_outside_loop(base_name)
-					|| (base_name != lhs_name && tc.ownership_owned_outside_branch(base_name, id))
+					|| (base_name != lhs_name && (tc.ownership_owned_outside_branch(base_name, id)
+					|| tc.ownership_assoc_base_can_change(base_name, id)))
 					|| tc.ownership_assoc_stores_base_part(node, base_name))
 		if copied {
 			marked = true
@@ -19261,6 +19262,47 @@ fn (tc &TypeChecker) ownership_owned_outside_branch(name string, id flat.NodeId)
 		parent = tc.direct_parent_id(child)
 	}
 	return in_branch
+}
+
+// ownership_assoc_base_can_change reports whether the function uses the base `name` of the struct
+// update `id` again, and the base or the result is mutable. `other := T{...h}` and then
+// `h.items = x` would free the array that `other` got from `h`.
+fn (tc &TypeChecker) ownership_assoc_base_can_change(name string, id flat.NodeId) bool {
+	mut used_later := false
+	mut is_mut := false
+	mut child := id
+	mut parent := tc.direct_parent_id(child)
+	for tc.valid_node_id(parent) && parent != child {
+		node := tc.a.node(parent)
+		if child == id {
+			is_mut = node.kind in [.assign, .selector_assign, .index_assign]
+				|| (node.kind == .decl_assign && tc.decl_lhs_is_mut(*node, tc.a.child(node, 0)))
+		}
+		mut is_after := true
+		for i := node.children_count - 1; i >= 0; i-- {
+			sibling := tc.a.child(node, i)
+			if sibling == child {
+				is_after = false
+				continue
+			}
+			if !tc.valid_node_id(sibling) { continue }
+			if is_after {
+				used_later = used_later || tc.ownership_expr_mentions_name(sibling, name)
+				continue
+			}
+			decl := tc.a.node(sibling)
+			if decl.kind == .param && decl.value == name {
+				return used_later && (is_mut || decl.is_mut)
+			}
+			if decl.kind == .decl_assign && decl.children_count > 0
+				&& tc.ownership_expr_ident_name(tc.a.child(decl, 0)) == name {
+				return used_later && (is_mut || tc.decl_lhs_is_mut(*decl, tc.a.child(decl, 0)))
+			}
+		}
+		child = parent
+		parent = tc.direct_parent_id(child)
+	}
+	return false
 }
 
 // ownership_type_has_handle_drop reports whether a compiler-default clone of `typ` would
