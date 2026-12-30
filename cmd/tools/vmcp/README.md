@@ -89,6 +89,9 @@ compatibility compiler. `v_run` continues to request the text form.
 `v_edit_replace` preserves trailing blank lines in `new_text`. For example,
 `"\n"` inserts one blank line and `"// end\n\n"` adds a comment and a blank line.
 
+`v_edit_replace` matches `expected_old` verbatim, including CRLF. Inserted lines
+use the local line ending. Edits and renames preserve untouched line endings.
+
 `v_format` returns parser diagnostics for malformed source and leaves the file
 untouched, including when `write: true` is requested.
 

@@ -59,6 +59,9 @@ argument is the guard, and it is not optional for a file that exists:
 }}
 ```
 
+Keep the original line endings in `expected_old`, including `\r\n` for CRLF.
+Inserted lines use the surrounding line ending.
+
 Read the range first, paste it back exactly, and the write happens only if the
 file still says that. If it does not, the response reports `expected` against
 `actual` and writes nothing.
