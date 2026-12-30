@@ -418,3 +418,8 @@ pub fn (mut tc TypeChecker) ownership_independent_call_result(_ flat.NodeId) boo
 pub fn (tc &TypeChecker) ownership_expr_is_owned_string_range(_ flat.NodeId) bool {
 	return false
 }
+
+// ownership_decl_returns_fresh_errors requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_decl_returns_fresh_errors(_ int) bool {
+	return false
+}
