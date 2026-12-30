@@ -10,3 +10,26 @@ pub fn describe(a Any) string {
 		string { 'string' }
 	}
 }
+
+pub type Choice = string | int
+
+pub type Mixed = string | int
+
+pub type Items = string | int
+
+pub type Box[T] = string | T
+
+pub type Own = string | int
+
+pub type Part = string | int
+
+pub struct Names {
+pub:
+	n int = 3
+}
+
+pub type Error = string | int
+
+pub fn new_error() Error {
+	return Error{}
+}

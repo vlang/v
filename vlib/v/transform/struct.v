@@ -766,11 +766,28 @@ fn (mut t Transformer) specialize_struct_default_expr(struct_type_id u32, defaul
 	params := t.generic_struct_param_names_for_base_id(syntax.generic_app_base())
 	if params.len == 0 || params.len != args.len { return default_id }
 	old_params := t.active_generic_params.clone()
+	mut old_main_types := t.active_specialization_main_types.clone()
+	old_file := t.cur_file
+	old_tc_file := t.tc.cur_file
+	old_tc_module := t.tc.cur_module
+	// The clone resolves the names that the default was written with in its own file. The
+	// callers have set `t.cur_module` to the module of the struct.
+	if source_file := t.a.source_files[t.node_value(default_id).pos.id] {
+		t.cur_file = source_file.name
+		t.tc.cur_file = source_file.name
+		t.tc.cur_module = t.cur_module
+	}
 	t.clear_node_type_memo()
 	t.active_generic_params = params
+	// A type argument of the main module is not a type of that file with the same name.
+	t.active_specialization_main_types = t.specialization_main_type_closure(args)
 	clone_id := t.clone_generic_node(default_id, args)
 	t.clear_node_type_memo()
 	t.active_generic_params = old_params
+	t.active_specialization_main_types = old_main_types.move()
+	t.cur_file = old_file
+	t.tc.cur_file = old_tc_file
+	t.tc.cur_module = old_tc_module
 	return clone_id
 }
 
@@ -1890,7 +1907,7 @@ fn (mut t Transformer) transform_array_init_expr(id NodeId, node Node) NodeId {
 // Recursively transforms all child key/value expressions.
 fn (mut t Transformer) transform_map_init_expr(id NodeId, node Node) NodeId {
 	raw_type := (if node.source_value_id() != 0 {
-		node.source_value_id()
+		t.written_type_name(id, node.source_value_id())
 	} else if node.typ != 0 {
 		node.typ
 	} else {

@@ -1,7 +1,39 @@
 module main
 
+import calling_mod
 import pkg.iface_mod
+import selecting_mod
+import struct_mod { Any, Box, Choice, Items, Level, Names }
 import sum_mod
+
+struct Own {
+	n int = 5
+}
+
+struct Part {
+	n int = 8
+}
+
+type Mixed = bool | string
+
+type Code = bool | string
+
+type Subject = bool | int | string
+
+struct Pair {
+	a int
+	b int
+}
+
+struct Owner {
+	value  Any    = Any{}
+	choice Choice = Choice{}
+}
+
+struct GenericOwner[T] {
+	item   T
+	choice Choice = Choice{}
+}
 
 fn test_an_interface_keeps_its_own_module_when_another_module_has_a_sum_type_of_the_same_name() {
 	holder := iface_mod.Holder{
@@ -11,4 +43,224 @@ fn test_an_interface_keeps_its_own_module_when_another_module_has_a_sum_type_of_
 	assert value is string
 	assert sum_mod.describe(sum_mod.Any('hi')) == 'string'
 	assert sum_mod.describe(sum_mod.Any(1)) == 'int'
+}
+
+fn new_any() Any {
+	return Any{}
+}
+
+fn maybe_any() ?Any {
+	return Any{}
+}
+
+fn any_n(value Any) int {
+	return value.n
+}
+
+fn holds_int(choice Choice) bool {
+	return choice is int
+}
+
+fn test_an_empty_literal_of_a_selected_struct_is_not_a_sum_type_of_the_same_name() {
+	mut value := Any{}
+	assert value.n == 7
+	value = Any{
+		n: 1
+	}
+	assert value.n == 1
+	value = Any{}
+	assert value == Any{}
+	pointer := &Any{}
+	assert pointer.n == 7
+	assert [Any{}].map(it.n) == [7]
+	assert []Any{len: 2, init: Any{}}[1].n == 7
+	assert new_any().n == 7
+	assert any_n(Any{}) == 7
+	optional := maybe_any() or {
+		Any{
+			n: 2
+		}
+	}
+	assert optional.n == 7
+	assert Owner{}.value.n == 7
+	assert selecting_mod.Holder{}.value.n == 7
+	assert selecting_mod.GenericHolder[int]{}.value.n == 7
+	assert []Any{len: 2}[1].n == 7
+	assert $zero(Any).n == 7
+}
+
+fn test_an_empty_literal_of_a_selected_sum_type_keeps_its_own_first_variant() {
+	assert Choice{} is int
+	assert struct_mod.Choice{} is int
+	assert sum_mod.Choice{} is string
+	assert selecting_mod.new_mixed() is int
+	mut choice := Choice('x')
+	choice = Choice{}
+	assert choice is int
+	assert Owner{}.choice is int
+	assert holds_int(GenericOwner[string]{}.choice)
+	assert calling_mod.kept_types()
+}
+
+fn test_a_cast_to_a_selected_sum_type_in_a_branch_keeps_its_own_variants() {
+	for n in 0 .. 2 {
+		by_match := match n {
+			0 { Choice('x') }
+			else { Choice(1) }
+		}
+		by_if := if n == 0 { Choice('x') } else { Choice(1) }
+		if n == 0 {
+			assert by_match is string
+			assert by_if is string
+		} else {
+			assert by_match is int
+			assert by_if is int
+		}
+	}
+}
+
+fn test_an_empty_literal_of_a_selected_alias_or_generic_struct_is_not_a_sum_type() {
+	items := Items{}
+	assert items.len == 0
+	assert []Items{len: 2}[1].len == 0
+	assert Box[int]{}.size == 9
+	assert Box[Any]{}.value.n == 7
+}
+
+fn test_an_empty_literal_of_a_main_type_is_not_a_sum_type_of_the_same_name() {
+	assert Own{}.n == 5
+	assert selecting_mod.zero[Own]().n == 5
+	assert Part{}.n == 8
+	assert selecting_mod.zero[Part]().n == 8
+	assert selecting_mod.new_part().n == 3
+	assert Mixed{} is bool
+	assert selecting_mod.zero[Mixed]() is bool
+	assert selecting_mod.zero[Any]().n == 7
+	assert selecting_mod.zero[Choice]() is int
+	assert selecting_mod.zero[sum_mod.Choice]() is string
+}
+
+fn default_in_a_branch(subject Subject) (int, bool) {
+	match subject {
+		int, string { return Any{}.n, Choice{} is int }
+		bool { return 0, false }
+	}
+}
+
+fn test_the_branch_of_several_types_has_the_same_empty_literal_for_each_one() {
+	for subject in [Subject(1), Subject('a')] {
+		n, first_variant := default_in_a_branch(subject)
+		assert n == 7
+		assert first_variant
+	}
+	assert calling_mod.empty_error_is_string(calling_mod.Input(1))
+	assert calling_mod.empty_error_is_string(calling_mod.Input('a'))
+}
+
+fn sum_of_defaults[T]() int {
+	mut sum := 0
+	$for field in T.fields {
+		if Choice{} is int {
+			sum += Any{}.n
+		}
+	}
+	return sum
+}
+
+fn test_an_empty_literal_in_the_body_of_a_comptime_loop() {
+	mut sum := 0
+	$for field in Pair.fields {
+		if Choice{} is int {
+			sum += Any{}.n
+		}
+	}
+	assert sum == 14
+	assert sum_of_defaults[Pair]() == 14
+}
+
+fn last_n[T](_ T) int {
+	values := []Any{len: 2}
+	by_name := map[string]Any{}
+	mut choices := []Choice{}
+	choices << Choice(3)
+	if choices[0] !is int || []Choice{len: 1, init: Choice{}}[0] !is int { return 0 }
+	return values[1].n + by_name['none'].n
+}
+
+fn test_the_missing_elements_of_a_container_of_a_selected_struct() {
+	assert [1, 2].map([]Any{len: it})[1][1].n == 7
+	assert [][]Any{len: 1, init: []Any{len: 2}}[0][1].n == 7
+	assert [][2]Any{len: 1}[0][1].n == 7
+	by_name := $zero(map[string]Any)
+	assert by_name['none'].n == 7
+	assert last_n(1) == 14
+}
+
+fn test_an_empty_literal_of_a_selected_alias_is_not_a_struct_of_the_same_name() {
+	names := Names{}
+	assert names.len == 0
+}
+
+fn test_a_map_of_a_selected_alias_keeps_the_alias() {
+	mut levels := map[string]Level{}
+	levels['a'] = 3
+	assert levels['a'].str() == 'level 3'
+}
+
+struct DetailedError {
+	Error
+	detail string
+}
+
+fn (e DetailedError) msg() string {
+	return e.detail
+}
+
+fn fail_with_detail() ! {
+	return DetailedError{
+		detail: 'detail'
+	}
+}
+
+fn test_a_sum_type_named_like_a_builtin_struct_does_not_replace_it() {
+	assert Error{}.msg() == ''
+	assert DetailedError{}.code() == 0
+	fail_with_detail() or { assert err.msg() == 'detail' }
+	assert sum_mod.Error{} is string
+	assert sum_mod.new_error() is string
+}
+
+fn test_the_missing_elements_keep_the_types_of_the_file_of_the_struct() {
+	assert calling_mod.kept_types_of_rows()
+}
+
+fn test_a_default_inside_a_default_keeps_the_types_of_its_file() {
+	assert calling_mod.kept_types_of_nested()
+}
+
+fn test_an_option_of_a_selected_sum_type_in_a_container_keeps_its_own_variants() {
+	mut by_name := map[string]?Choice{}
+	by_name['a'] = Choice(1)
+	named := by_name['a'] or { Choice('none') }
+	assert named is int
+	mut values := []?Choice{len: 1}
+	values[0] = Choice(2)
+	value := values[0] or { Choice('none') }
+	assert value is int
+}
+
+fn test_a_field_of_a_generic_struct_keeps_the_selected_type() {
+	owner := GenericOwner[string]{}
+	assert owner.choice is int
+	given := GenericOwner[string]{
+		choice: Choice('x')
+	}
+	assert given.choice is string
+}
+
+fn test_a_default_of_a_generic_struct_keeps_a_type_argument_of_main() {
+	holder := selecting_mod.SlotHolder[Code]{}
+	assert holder.slot.size == 6
+	assert holder.slot.item is bool
+	assert selecting_mod.code_is_int(struct_mod.Code(1))
 }

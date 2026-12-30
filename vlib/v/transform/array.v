@@ -457,13 +457,13 @@ fn (mut t Transformer) lower_array_init_to_runtime(id NodeId, node Node) NodeId 
 	if t.is_fixed_array_type(clean_value_id) && !is_array_type(node.typ) {
 		return id
 	}
-	elem_type := (if is_array_type(node.typ) {
+	elem_type := t.written_type_name(id, (if is_array_type(node.typ) {
 		raw_base(node.typ)
 	} else if !elem_value_shape.has(.array_type) && clean_value_shape.has(.array_type) {
 		raw_base(clean_value_id)
 	} else {
 		elem_value_id
-	})
+	}))
 	mut len_expr := t.make_int_literal(0)
 	mut cap_expr := t.make_int_literal(0)
 	mut init_expr := flat.empty_node

@@ -11381,7 +11381,7 @@ fn (mut t Transformer) clone_generic_fn_node(node Node, args_ids []u32) NodeId {
 fn (mut t Transformer) clone_generic_root(node Node, args_ids []u32) NodeId {
 	outer_smartcasts := t.generic_typeof_smartcasts
 	t.generic_typeof_smartcasts = []SmartcastContext{}
-	cloned := t.clone_generic_node_from(node, args_ids, true, 0)
+	cloned := t.clone_generic_node_from(flat.empty_node, node, args_ids, true, 0)
 	t.generic_typeof_smartcasts = outer_smartcasts
 	t.note_generic_result_copies(cloned)
 	return cloned
@@ -11525,7 +11525,7 @@ fn (t &Transformer) subtree_references_comptime_for_vars(id NodeId) bool {
 @[direct_array_access]
 fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_ids []u32, return_context_id u32) NodeId {
 	node := t.checked_node(id) or { return id }
-	clone_id := t.clone_generic_node_from(node, args_ids, false, return_context_id)
+	clone_id := t.clone_generic_node_from(id, node, args_ids, false, return_context_id)
 	if !isnil(t.tc) && clone_id != id {
 		t.tc.note_generated_ownership_copy(id, clone_id)
 	}
@@ -11805,7 +11805,7 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 }
 
 @[direct_array_access]
-fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_root bool, return_context_id u32) NodeId {
+fn (mut t Transformer) clone_generic_node_from(source_id NodeId, node Node, args_ids []u32, is_root bool, return_context_id u32) NodeId {
 	if node.kind == .string_literal && node.children_count == 1
 		&& node.value_text() in ['__v_comptime_zero', '__v_comptime_new'] {
 		if target_id := t.generic_comptime_type_expr(t.first_child(node), args_ids) {
@@ -12041,6 +12041,8 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 		}
 		array_value := if source_type_syntax(array_locked).main_fragment() {
 			array_locked
+		} else if array_substituted == array_source {
+			t.resolve_substituted_type_text(t.written_type_name(source_id, array_locked))
 		} else {
 			t.resolve_substituted_type_text(array_locked)
 		}
