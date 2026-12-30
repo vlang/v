@@ -64,6 +64,19 @@ fn test_cascade_specificity_per_property() {
 	assert style2.get('stroke-width') == '2'
 }
 
+fn test_gradient_stop_percentages() ! {
+	doc := parse_svg('<svg><linearGradient id="g">
+		<stop offset="0%" stop-color="red"/>
+		<stop offset="0.25"/>
+		<stop offset="50%" stop-color="lime"/>
+		<stop offset="100%" stop-color="blue"/>
+		<stop offset="125%"/>
+	</linearGradient></svg>')!
+	g := gradient_from_element(&doc.root.children[0])!
+	assert g.stops.map(it.offset) == [0.0, 0.25, 0.5, 1.0, 1.0]
+	assert gradient_color(g, 0.5) == rgb(0, 255, 0)
+}
+
 fn test_gradient_midpoint_is_interpolated() {
 	mut g := Gradient{}
 	g.stops << Stop{ offset: 0, color: rgb(255, 0, 0) }
