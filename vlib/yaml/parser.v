@@ -587,12 +587,13 @@ mut:
 // anything that wraps. The returned text is what `parse_flow_value` receives.
 fn (mut p Parser) collect_flow_continuation(initial string) !string {
 	mut bal := FlowBalance{}
-	bal.scan(initial)
+	initial_segment := strip_comments(initial)
+	bal.scan(initial_segment)
 	if !bal.unbalanced() {
 		return initial
 	}
 	mut sb := strings.new_builder(initial.len * 2)
-	sb.write_string(initial)
+	sb.write_string(initial_segment)
 	for p.idx < p.lines.len && bal.unbalanced() {
 		if p.at_document_boundary(p.idx) {
 			break
