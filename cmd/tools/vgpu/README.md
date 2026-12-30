@@ -255,8 +255,8 @@ build selectors are needed.
 - In files with a module declaration, `$if` and `$else` can select imports and declarations.
   They also select constant initializers, statements and single expressions.
   The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `solaris`, `amd64`,
-  `i386`, `prod`, `test`, `native`, `prealloc`, `freestanding`, `syscalls` and optional defines
-  are false.
+  `i386`, `prod`, `test`, `native`, `js`, `wasm`, `prealloc`, `freestanding`, `syscalls` and
+  optional defines are false.
   Conditions can use parentheses, `!`, `&&` and `||`. The compiler omits calls marked
   `@[if flag ?]` for functions and immutable methods without explicit arguments or
   return values. It accepts the

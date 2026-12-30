@@ -1404,8 +1404,8 @@ fn test_metal_conditional_declarations() ! {
 		input := os.join_path(dir, 'main.v')
 		program := os.join_path(dir, 'conditional')
 		os.write_file(input, r"module main
-$if windows { import missing }
-$if !optional_build ? {
+$if windows || js || wasm { import missing }
+$if !js && !wasm && !optional_build ? {
 	$if arm64 {
 		struct Node {
 			child &Node = unsafe { nil }

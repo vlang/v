@@ -250,3 +250,27 @@ fn override_end(src []u8, tokens []Token, start u32, body u32, candidate u32) u3
 	}
 	return j
 }
+
+fn spelling(src []u8, t Token, text string) bool {
+	if t.kind != u32(Kind.name) || t.end - t.start != u32(text.len) { return false }
+	mut j := u32(0)
+	for j < u32(text.len) {
+		if src[t.start + j] != text[j] { return false }
+		j++
+	}
+	return true
+}
+
+// Evaluate built-in target names separately from optional build defines.
+// Return 2 for unknown names so the caller can report a diagnostic.
+fn target_predicate(src []u8, t Token) u32 {
+	if spelling(src, t, 'macos') || spelling(src, t, 'arm64') { return 1 }
+	if spelling(src, t, 'windows') || spelling(src, t, 'linux') || spelling(src, t, 'ios')
+		|| spelling(src, t, 'solaris') || spelling(src, t, 'amd64') || spelling(src, t, 'i386')
+		|| spelling(src, t, 'test') || spelling(src, t, 'native') || spelling(src, t, 'freestanding')
+		|| spelling(src, t, 'syscalls') || spelling(src, t, 'prod') || spelling(src, t, 'prealloc')
+		|| spelling(src, t, 'js') || spelling(src, t, 'wasm') {
+		return 0
+	}
+	return 2
+}

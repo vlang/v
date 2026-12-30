@@ -19,16 +19,6 @@ mut:
 	pos       u32
 }
 
-fn spelling(src []u8, t Token, text string) bool {
-	if t.kind != u32(Kind.name) || t.end - t.start != u32(text.len) { return false }
-	mut j := u32(0)
-	for j < u32(text.len) {
-		if src[t.start + j] != text[j] { return false }
-		j++
-	}
-	return true
-}
-
 // The lexer supplies four EOF tokens. Each successive lookahead is
 // guarded by the preceding token so it never reads into the next file.
 fn type_arity(tokens []Token, i u32) u32 {

@@ -113,3 +113,16 @@ fn test_fixed_alias_identity() {
 		}
 	}
 }
+
+fn test_target_predicate() {
+	for name in ['js', 'wasm', 'native', 'arm64', 'macos', 'unknown'] {
+		expected := if name in ['macos', 'arm64'] {
+			1
+		} else if name == 'unknown' {
+			2
+		} else {
+			0
+		}
+		assert target_predicate(name.bytes(), Token{0, u32(name.len), u32(Kind.name)}) == expected
+	}
+}

@@ -66,12 +66,11 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
                 uint key = cursor++;
                 bool enabled = false;
                 if (t[cursor].kind == '?') cursor++;
-                else if (word(b, key, "macos") || word(b, key, "arm64")) enabled = true;
-                else if (!word(b, key, "windows") && !word(b, key, "linux") && !word(b, key, "ios") &&
-                         !word(b, key, "solaris") && !word(b, key, "amd64") && !word(b, key, "i386") &&
-                         !word(b, key, "test") && !word(b, key, "native") &&
-                         !word(b, key, "freestanding") && !word(b, key, "syscalls") &&
-                         !word(b, key, "prod") && !word(b, key, "prealloc")) return 9;
+                else {
+                    uint flag = target_predicate(b.src, t[key]);
+                    if (flag == 2) return 9;
+                    enabled = flag == 1;
+                }
                 take = take && (enabled != negate);
                 while (depth && t[cursor].kind == ')') {
                     uint outer = groups[--depth];
