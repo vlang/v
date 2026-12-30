@@ -906,13 +906,22 @@ dynamic array. For scalar elements and bounds without side effects, the verifier
 `part[i]` to the value of `a[lo + i]` at the time of the copy. Later writes to either array
 leave the other unchanged. The bounds and index can be symbolic.
 
-A dynamic array slice can share storage with its source. For an immutable local
-`part := a[lo..hi]` with a named scalar array and side-effect-free bounds, the verifier
-relates `part[i]` to `a[lo + i]` at the time of slicing. The bounds and index can be
-symbolic. Slicing `part` again adds the two offsets. A built-in `a.pop()` leaves the
-saved slice's length and elements intact. After a possible write to the shared buffer,
-the verifier keeps the slice's length and forgets its elements. Allocation and capacity
-management are outside the proof.
+For a named dynamic array of scalars, the verifier relates `part[i]` to `a[lo + i]`
+at the time of slicing. The bounds and index can be symbolic. Use side-effect-free
+bounds and put the slice directly on the right of `:=`.
+
+Outside `unsafe`, V copies the selected elements if either binding is mutable.
+For example, after `mut a := [1, 2, 3]` and `part := a[1..]`, setting `a[1] = 9`
+leaves `part[0] == 2`. A write to `mut part := a[1..]` likewise leaves `a` unchanged.
+The verifier also tracks an explicit built-in copy such as `a[1..].clone()`.
+When slicing a copy again, a read uses the values at the time of the second slice,
+including any intervening writes.
+
+Two immutable bindings can share storage. An enclosing `unsafe` block or parentheses
+around the slice expression can also leave the buffer shared. After a possible write to
+shared storage, the verifier keeps the slice's length and forgets its elements.
+The built-in `a.pop()` leaves a saved slice intact. Allocation and capacity management
+are outside the proof.
 
 The built-in methods `a.first()` and `a.last()` require a nonempty array. The verifier
 checks this at each call on a modeled array. For tracked scalar elements, it reads
@@ -1265,9 +1274,9 @@ result are unknown, since its buffer can be shared.
 In `for i, x in a[lo..hi]`, V evaluates the slice once. The verifier checks the bounds,
 which must not write memory. The index starts at zero, and `x` corresponds to `a[lo + i]`
 using the original value of `lo`. A fixed array slice copies its elements, so writes to the
-source leave the loop values unchanged. A dynamic array slice shares its buffer. If the
-body might write shared memory, the verifier keeps the length and treats the elements as
-unknown.
+source leave the loop values unchanged. A dynamic slice used directly in the loop can
+share its buffer. If the body might write shared memory, the verifier keeps the length
+and treats the elements as unknown.
 
 `for k, v in m` over an unmodeled map binds a key and a value of unknown
 contents in every iteration, for an unknown number of entries; when the body can write memory,

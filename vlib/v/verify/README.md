@@ -252,11 +252,14 @@ their length.
 caller's variable gets a fresh value after the call. Strings and scalar arrays can be
 returned; callers receive a fresh sequence. `for c in s` visits a string's bytes. String
 slices are checked and read the same bytes. Checked slices of fixed scalar arrays
-copy the selected elements. For a dynamic scalar array, an immutable local
-`part := a[lo..hi]` with side-effect-free bounds keeps the original length and
-relates `part[i]` to `a[lo + i]`. The verifier combines offsets for nested slices.
-A built-in `a.pop()` preserves the saved slice, while a possible write to the
-shared buffer makes its elements unknown.
+copy the selected elements. For a named dynamic scalar array with side-effect-free
+bounds, `part := a[lo..hi]` relates `part[i]` to `a[lo + i]` at declaration.
+Outside `unsafe`, a direct slice declaration makes an independent copy when
+either binding is mutable. The verifier also tracks `a[lo..hi].clone()` when
+it resolves to the built-in method. Nested slices retain intervening stores.
+Two immutable arrays can share storage, as can slices taken in `unsafe` or
+wrapped in parentheses. A possible write to shared storage makes its elements
+unknown. A built-in `a.pop()` preserves a saved slice.
 In `[N]T[...]`, the verifier stores scalar elements at the declared width of `T`.
 For example, `[1]f32[16777217]` rounds the integer to `16777216.0` on storage.
 In `[...]` and `[...]!`, it infers the floating-point precision from the elements.

@@ -305,6 +305,34 @@ fn is_plain_slice(node &flat.Node) bool {
 		&& node.children_count in [2, 3] && !node.is_mut
 }
 
+// Only a direct slice of a named array has a known source binding. In
+// particular, parentheses around a slice can suppress the implicit clone.
+fn (g &Generator) scalar_slice_source(node &flat.Node, state State) ?Binding {
+	if !is_plain_slice(node) { return none }
+	owner := g.a.child_node(node, 0)
+	if owner.kind != .ident || owner.children_count != 0 || owner.is_mut { return none }
+	source := state.bindings[owner.value] or { return none }
+	if source.value.typ != .array || source.value.fixed_length >= 0
+		|| source.value.element_type == .opaque {
+		return none
+	}
+	return source
+}
+
+// Use the lexical context, as the checker does. Argument evaluation can
+// unwrap an unsafe expression before reaching a declaration inside it.
+fn (g &Generator) safe_slice_declaration(id flat.NodeId) bool {
+	mut current := id
+	for _ in 0 .. g.a.nodes.len {
+		current = g.a.parent(current)
+		if current == flat.empty_node { return false }
+		parent := g.a.node(current)
+		if parent.kind == .block && parent.value == 'unsafe' { return false }
+		if parent.kind == .fn_decl { return true }
+	}
+	return false
+}
+
 fn (g &Generator) is_fixed_literal(node &flat.Node) bool {
 	return node.kind == .postfix && node.op == .not && node.children_count == 1
 		&& g.a.child_node(node, 0).kind == .array_literal
@@ -321,7 +349,7 @@ fn (mut g Generator) array_copy_receiver(id flat.NodeId, local string, mut state
 	}
 	if is_plain_slice(node) {
 		source := g.array_copy_receiver(g.a.child(node, 0), local, mut state)!
-		return g.slice_from(node, source, local, true, mut state)
+		return g.slice_from(node, source, local, source.element_type == .opaque, mut state)
 	}
 	if g.is_array_copy_call(node) { return g.call_into(node, local, mut state) }
 	return g.expression(id, mut state)
@@ -1235,14 +1263,21 @@ fn (mut g Generator) record_slice(term string, source string, start string, leng
 // constrain_copied_element relates just the requested cell of the initial
 // buffer to the source. Later stores may override that cell independently.
 fn (mut g Generator) constrain_copied_element(term string, index string) {
-	origin := g.array_copies[term] or { return }
-	position := '(bvadd ${origin.start} ${index})'
-	equal := '(= (select ${origin.base} ${index}) (select ${origin.source} ${position}))'
-	g.definitions << '(assert (=> (bvult ${index} ${origin.length}) ${equal}))'
+	mut origin := g.array_copies[term] or { return }
+	mut cell := index
+	for {
+		position := '(bvadd ${origin.start} ${cell})'
+		equal := '(= (select ${origin.base} ${cell}) (select ${origin.source} ${position}))'
+		g.definitions << '(assert (=> (bvult ${cell} ${origin.length}) ${equal}))'
+		// A store between slices prevents folding the offsets. Constrain
+		// the earlier copy too, in case the store left this cell untouched.
+		origin = g.array_copies[origin.source] or { return }
+		cell = g.define(position, .integer).term
+	}
 }
 
-// array_view models a checked slice. Fixed arrays copy the selected elements.
-// A dynamic slice shares its buffer unless it is immediately cloned.
+// array_view models a checked slice. Fixed arrays and both implicit and
+// explicit clones copy the selected elements into independent storage.
 fn (mut g Generator) array_view(node &flat.Node, value Value, local string, cloning bool, mut state State) !Value {
 	if g.in_contract || g.constant_stack.len > 0 {
 		return g.failure(node, 'array slices share their buffer and are not supported here')
@@ -1257,7 +1292,7 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 	}
 	save_view := value.fixed_length < 0 && !cloning && local != '' && value.element_type != .opaque
 		&& g.a.child_node(node, 0).kind == .ident
-	stable := (value.fixed_length >= 0 || (cloning && value.element_type == .opaque) || save_view)
+	stable := (value.fixed_length >= 0 || cloning || save_view)
 		&& writes == g.memory_writes
 		&& !g.a.children_of(node)[1..].any(g.may_write(it))
 	records := if stable && local != '' && value.element_type == .opaque {

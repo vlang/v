@@ -66,10 +66,29 @@ Ordering contracts can also relate strings of unknown length. The verifier can
 combine bounds on different strings by comparing their literal bounds.
 A checked slice of a fixed scalar array copies the selected elements. With
 side-effect-free bounds, the verifier tracks their values even after writes to the
-original array. Save a checked dynamic scalar slice in an immutable local
-`part := a[lo..hi]` to relate `part[i]` to `a[lo + i]`. Use side-effect-free bounds.
-A built-in `a.pop()` preserves the saved slice. After a possible write to the shared
-buffer, rely only on the slice length.
+original array. For a named dynamic scalar array, use side-effect-free bounds
+and declare `part := a[lo..hi]` directly. Outside `unsafe`, if either binding is
+mutable, V copies the elements. The verifier also tracks the built-in `.clone()`
+on a slice. A built-in `a.pop()` preserves the saved slice.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [1, 2, 3, 4]
+	part := a[1..]
+	a[1] = 9
+	assert part[0] == 2
+
+	mut b := part[..2]
+	b[0] = 7
+	assert part[0] == 2 && b[0] == 7
+	saved := b[..].clone()
+	b[1] = 8
+	assert saved[0] == 7 && saved[1] == 3
+}
+```
+
 Struct fields store floating-point values at their declared precision. Defaults can
 use numeric literals, float casts and arithmetic such as `1.0 / 4.0`. Cast operands to
 `f32` before subtraction to round them individually. Adding a decimal literal to

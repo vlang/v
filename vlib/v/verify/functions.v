@@ -942,6 +942,9 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 					unresolved_type
 				}) == '' {
 				receiver := g.a.child_node(callee, 0)
+				if source := g.scalar_slice_source(receiver, state) {
+					return g.array_view(receiver, source.value, '', true, mut state)
+				}
 				capture := local != '' && !receiver.is_mut
 				value := if capture {
 					g.array_copy_receiver(g.a.child(callee, 0), local, mut state)!

@@ -5965,10 +5965,53 @@ fn typed() {
 	}
 }
 
-fn test_saved_dynamic_array_slices_check_bounds_and_forget_shared_writes() ! {
+fn test_saved_dynamic_array_slices_copy_mutable_storage() ! {
 	config := sequence_solver() or { return }
-	// A buffer write can detach the arrays or change the shared element.
-	// Neither the old nor the new value is guaranteed by the model.
+	source := 'type Values = []int
+fn mutable_source(mut a []int, i int) {
+	if i < 0 || i >= a.len { return }
+	old := a[i]
+	part := a[i..]
+	a[i] = 7
+	assert part[0] == old
+}
+fn mutable_target() {
+	a := [false, true, false]
+	mut part := a[1..]
+	part[0] = false
+	assert a[1] && !part[0]
+}
+fn both(flag bool) {
+	mut a := Values([1, 2, 3, 4])
+	mut b := a[1..]
+	if flag { b[0] = 8 }
+	c := b[1..]
+	b[1] = 9
+	a[2] = 7
+	assert a[1] == 2
+	assert b[0] == if flag { 8 } else { 2 }
+	assert b[1] == 9 && c[0] == 3
+}
+fn explicit() {
+	mut a := [f32(1.5), 2.5, 3.5]
+	mut b := a[1..].clone()
+	a[1] = 0
+	b[1] = 9
+	assert b[0] == 2.5 && a[2] == 3.5
+}'
+	for bits in [32, 64] {
+		program := generate_partial('copies.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 6
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_saved_dynamic_array_slices_check_bounds_and_sharing() ! {
+	config := sequence_solver() or { return }
 	source := 'fn wrong() {
 	a := [1, 2, 3]
 	part := a[1..]
@@ -6004,6 +6047,58 @@ fn appended() {
 	a.pop()
 	a << 4
 	assert part[2] == 3
+}
+fn independent() {
+	mut a := [1, 2, 3]
+	mut part := a[1..]
+	part[0] = 8
+	assert a[1] == 8
+}
+fn wrapped() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a[1] = 9
+	assert part[0] == 2
+}
+fn shared_block() {
+	mut a := [1, 2, 3]
+	unsafe {
+		part := a[1..]
+		a[1] = 9
+		assert part[0] == 2
+	}
+}
+fn shared_value() {
+	mut a := [1, 2, 3]
+	x := unsafe {
+		part := a[1..]
+		a[1] = 9
+		part[0]
+	}
+	assert x == 2
+}
+fn shared_branch(flag bool) {
+	mut a := [1, 2, 3]
+	x := if flag {
+		unsafe {
+			part := a[1..]
+			a[1] = 9
+			part[0]
+		}
+	} else { 2 }
+	assert x == 2
+}
+fn consume(n int) int { return n }
+fn shared_argument(flag bool) {
+	mut a := [1, 2]
+	_ = consume(unsafe {
+		(if flag {
+			part := a[..]
+			a[0] = 7
+			assert part[0] == 1
+			2
+		} else { 3 }) + 1
+	})
 }'
 	for bits in [32, 64] {
 		program := generate_partial('views.v', source, bits)!
@@ -6018,8 +6113,10 @@ fn appended() {
 			}
 		}
 		failures.sort()
-		assert failures == ['appended assertion', 'changed assertion', 'nested assertion',
-			'past element index is in bounds', 'shortened element index is in bounds', 'wrong assertion'], failures.str()
+		assert failures == ['independent assertion', 'nested assertion',
+			'past element index is in bounds', 'shared_argument assertion', 'shared_block assertion',
+			'shared_branch assertion', 'shared_value assertion', 'shortened element index is in bounds',
+			'wrapped assertion', 'wrong assertion'], failures.str()
 	}
 }
 

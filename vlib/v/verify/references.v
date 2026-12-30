@@ -96,9 +96,18 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State, mut arra
 	expr := g.a.node(id)
 	if node.kind == .decl_assign {
 		if value := g.forwarded_opaque(id, state) { return value }
+		lhs := g.a.child_node(node, 0)
+		// Match the checker's implicit slice clone on direct declarations.
+		// An unsafe block opts into sharing even if both locals are mutable.
+		if expr.kind == .index && lhs.value != '_' {
+			if source := g.scalar_slice_source(expr, state) {
+				if (node.is_mut || lhs.is_mut || source.is_mut) && g.safe_slice_declaration(id) {
+					return g.array_view(expr, source.value, '', true, mut state)
+				}
+			}
+		}
 		// Save the destination of an immutable slice or literal. Copies
 		// of mutable fixed arrays can reuse an opaque term after writes.
-		lhs := g.a.child_node(node, 0)
 		if !node.is_mut && !lhs.is_mut && !expr.is_mut {
 			if expr.kind == .index && expr.value == 'range' {
 				return g.string_slice(expr, lhs.value, mut state)
