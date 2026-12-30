@@ -70,6 +70,8 @@ mut:
 	// used_enums marks enums actually referenced, so builtin enums that no
 	// reachable function touches are not emitted.
 	used_enums map[string]bool
+	// Only emit module struct constants referenced by reachable code.
+	struct_constants map[string]string
 	// modules holds every non-main module key seen during collection, for
 	// module-qualified value resolution (`mymod__Color`).
 	modules map[string]bool
@@ -176,6 +178,9 @@ pub fn (mut g Gen) gen() {
 		g.emit_struct_interfaces()
 	}
 	g.emit_enums()
+	for name, value in g.struct_constants {
+		g.writeln('${g.decl_keyword(true)} ${name} = ${value};')
+	}
 	g.emit_exported_globals()
 	for name in g.init_calls {
 		g.writeln('${name}();')
@@ -435,9 +440,17 @@ fn (mut g Gen) collect_candidates() {
 						if field.kind != .field_decl || field.value == '' {
 							continue
 						}
+						mut default_value := ''
+						if field.children_count > 0 {
+							init := g.a.child_node(field, 0)
+							if init.kind == .int_literal {
+								default_value = init.value
+							}
+						}
 						fields << DocField{
-							name: js_name(field.value)
-							typ:  flat.source_type_name(field.typ)
+							default_value: default_value
+							name:          js_name(field.value)
+							typ:           flat.source_type_name(field.typ)
 						}
 					}
 					g.structs[key] = fields
@@ -1433,6 +1446,16 @@ fn (mut g Gen) gen_expr(id flat.NodeId) string {
 		.int_literal, .float_literal, .bool_literal {
 			return node.value
 		}
+		.enum_val {
+			mod, name := split_type_name(g.base_type_name(id))
+			if fn_key(mod, name) in g.enums {
+				g.mark_enum_use_in(mod, name)
+				variant := node.value.all_after_last('.')
+				return '${g.fn_js_name(mod, name)}.${js_name(variant)}'
+			}
+			g.warn('unsupported expression: ${node.kind}')
+			return 'undefined'
+		}
 		.char_literal {
 			return "'${escape_js_string(node.value)}'"
 		}
@@ -1486,7 +1509,16 @@ fn (mut g Gen) gen_expr(id flat.NodeId) string {
 			base_node := g.a.nodes[int(base_id)]
 			if base_node.kind == .ident && base_node.value in g.modules {
 				g.mark_enum_use_in(base_node.value, node.value)
-				return '${js_name(base_node.value)}__${js_name(node.value)}'
+				name := '${js_name(base_node.value)}__${js_name(node.value)}'
+				g.record_struct_constant(base_node.value, node.value, name)
+				if name in g.struct_constants {
+					// A mutable local must not alias the constant's field storage.
+					if g.es_version.at_least(.es2015) {
+						return 'Object.assign({}, ${name})'
+					}
+					return 'Object.keys(${name}).reduce(function (copy, key) { copy[key] = ${name}[key]; return copy; }, {})'
+				}
+				return name
 			}
 			base := g.gen_expr(base_id)
 			if base_node.kind == .ident {
@@ -2022,6 +2054,23 @@ fn (mut g Gen) gen_selector_call(node flat.Node, callee &flat.Node) string {
 
 // ---- structs ----
 
+fn (mut g Gen) record_struct_constant(mod string, field string, name string) {
+	if name in g.struct_constants {
+		return
+	}
+	id := g.tc.const_exprs['${mod}.${field}'] or { return }
+	init := g.a.nodes[int(id)]
+	if init.kind != .struct_init {
+		return
+	}
+	// Unqualified struct names in the initializer belong to the declaring module.
+	prev := g.cur_module
+	g.cur_module = mod
+	value := g.gen_struct_init(init)
+	g.cur_module = prev
+	g.struct_constants[name] = value
+}
+
 // resolve_struct_key maps a struct type spelling to its registry key:
 // module-qualified first, then the current module, then main, then any
 // module (the import case). Option/result/pointer wrappers unwrap.
@@ -2159,21 +2208,29 @@ fn (mut g Gen) zero_value_of(vtyp string, depth int) string {
 	return 'null'
 }
 
-// struct_default renders a full zero-value literal for a known struct.
+fn (mut g Gen) field_default(field DocField, depth int) string {
+	if field.default_value != '' {
+		return field.default_value
+	}
+	return g.zero_value_of(field.typ, depth)
+}
+
+// struct_default renders a default literal for a known struct.
 fn (mut g Gen) struct_default(tname string, depth int) string {
 	fields := g.resolve_struct(tname, g.cur_module) or { return 'null' }
 	mut parts := []string{}
 	for f in fields {
-		parts << '${f.name}: ${g.zero_value_of(f.typ, depth)}'
+		parts << '${f.name}: ${g.field_default(f, depth)}'
 	}
 	return '{${parts.join(', ')}}'
 }
 
 // gen_struct_init renders `Type{...}` as an object literal, filling omitted
-// fields with their zero values from the struct registry.
+// fields using the struct registry.
 fn (mut g Gen) gen_struct_init(node flat.Node) string {
-	fields := g.resolve_struct(node.value, g.cur_module) or {
-		g.warn('unsupported struct init: ${node.value}')
+	tname := node.value_text()
+	fields := g.resolve_struct(tname, g.cur_module) or {
+		g.warn('unsupported struct init: ${tname}')
 		return '{}'
 	}
 	mut provided := map[string]string{}
@@ -2193,7 +2250,7 @@ fn (mut g Gen) gen_struct_init(node flat.Node) string {
 		if v := provided[f.name] {
 			parts << '${f.name}: ${v}'
 		} else {
-			parts << '${f.name}: ${g.zero_value_of(f.typ, 0)}'
+			parts << '${f.name}: ${g.field_default(f, 0)}'
 		}
 	}
 	return '{${parts.join(', ')}}'

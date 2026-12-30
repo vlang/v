@@ -16,8 +16,11 @@ the trailing frames after a refresh are handled by the frame thread.
 JavaScript and TypeScript builds use the canvas `Context` from `gg.js.v` when drawing text.
 When a module contains both `name.js.v` and `name.c.v`, these builds select `name.js.v`.
 
-On JavaScript canvases, `draw_text` applies both alignments at the supplied coordinates.
+On JavaScript and TypeScript canvases, `draw_text` applies `align` and `vertical_align` at the
+supplied coordinates. For example, `align: .center, vertical_align: .middle` centers the text.
 The default CSS family is `sans-serif`, and `mono: true` selects `monospace`.
+The canvas accepts named colors such as `gg.red` and converts the alpha byte of an RGBA color
+to a CSS opacity between 0 and 1.
 
 Text drawing temporarily selects the font shader and restores the previously selected render
 pipeline afterward, including for translucent text. On Android, resizing or rotating the window

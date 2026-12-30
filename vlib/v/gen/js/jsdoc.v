@@ -12,6 +12,7 @@ import strings
 
 // DocField is one struct field for `@constructor @param {{...}}` output.
 pub struct DocField {
+	default_value string
 pub:
 	name string
 	typ  string
