@@ -8,13 +8,19 @@ struct Token {
 enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
 struct Function {
     uint name, file, body, end;
-    uchar argc, mut_args, fallible, second;
-    uchar specialization, exported, attributes, kind;
+    ushort mut_args;
+    uchar argc, second, specialization, modifiers, attributes, kind;
     uint base, limit, words, offset, error, pos, reloc_count, reloc_start;
     uint external, result;
 };
 static_assert(sizeof(Token) == 12 && sizeof(Function) <= 64 && sizeof(State) == 32,
               "device buffer layout changed");
+// Share one byte between visibility and the optional '?' or '!' token
+// to keep the device declaration record within its 64-byte allocation.
+enum { Exported = 128 };
+GPU bool is_exported(Function f) { return f.modifiers & Exported; }
+GPU uint error_kind(Function f) { return f.modifiers & 127; }
+
 struct Input {
     GLOBAL uchar *src;
     GLOBAL uint *files;
@@ -429,14 +435,18 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         i += 2;
         return ArrayUnit + CStr;
     }
-    if (!rank && !map && word(b, i, "voidptr")) type = Opaque;
+    bool reference = !map && b.tokens[i].kind == '&';
+    if (rank && reference) {
+        // Dynamic arrays store record references in ordinary pointer-sized slots.
+        i++;
+    } else if (!rank && !map && word(b, i, "voidptr")) type = Opaque;
     else if (!rank && !map && b.tokens[i].kind == And && word(b, i+1, "char")) {
         i += 2;
         return CStrPointer;
     } else if (!rank && !map && b.tokens[i].kind == And && word(b, i+1, "u16")) {
         i += 2;
         return U16PointerPointer;
-    } else if (!rank && !map && b.tokens[i].kind == '&') {
+    } else if (reference) {
         if (word(b, i+1, "int")) { i += 2; return IntPointer; }
         if (word(b, i+1, "u32")) { i += 2; return U32Pointer; }
         if (word(b, i+1, "i32")) { i += 2; return I32Pointer; }
@@ -475,11 +485,11 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
             uint index = b.object[slot]-1;
             if (index >= b.state->count) { i = start; return Void; }
             Function f = b.functions[index];
-            if (f.kind == Signature && (!qualified || f.exported) && b.tokens[start].kind != '&')
+            if (f.kind == Signature && (!qualified || is_exported(f)) && !reference)
                 type = CallbackBase + index;
             else if ((f.kind == StructDecl || f.kind == WideAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
-                (!qualified || f.exported)) {
-                if (b.tokens[start].kind == '&') type = f.kind == StructDecl ? Reference + index : Void;
+                (!qualified || is_exported(f))) {
+                if (reference) type = f.kind == StructDecl ? Reference + index : Void;
                 else type = f.result;
             }
         }
@@ -502,12 +512,12 @@ GPU_NOINLINE uint declared_type(Input b, LOCAL uint &i, uint file, uint reserved
     Function sig = {};
     sig.body = i;
     sig.name = reserved ? i-2 : i;
-    if (reserved) sig.exported = b.functions[reserved-1].exported;
+    if (reserved) sig.modifiers = b.functions[reserved-1].modifiers & Exported;
     sig.file = file;
     sig.kind = Signature;
     i += 2;
     while (t[i].kind != ')') {
-        if (sig.argc == 8) return Void;
+        if (sig.argc == 16) return Void;
         // Both fn (path string) and fn (string) describe the same input.
         if (!read_type(b, i, false, file)) {
             if (t[i].kind != Name || word(b, i, "mut")) return Void;
@@ -709,7 +719,7 @@ GPU_NOINLINE void declare_types(Input b) {
                      enumeration ? EnumDecl : StructDecl;
             f.name = i+1;
             f.file = file;
-            f.exported = i > first && word(b, i-1, "pub");
+            if (i > first && word(b, i-1, "pub")) f.modifiers |= Exported;
             f.result = bytes ? ByteArrayBase + st.count : alias ? Wide :
                        (enumeration ? EnumBase : Record) + st.count;
             b.functions[st.count++] = f;
@@ -809,7 +819,7 @@ GPU_NOINLINE void resolve_constants(Input b) {
                 if (slot == table_size(b) || !b.object[slot]) return fail(b, i, 9);
                 uint target = b.object[slot]-1;
                 Function dep = b.functions[target];
-                if (qualified && !dep.exported) return fail(b, i, 9);
+                if (qualified && !is_exported(dep)) return fail(b, i, 9);
                 if (dep.kind != ConstantDecl && dep.kind != StartupDecl && dep.kind != WideAlias)
                     return fail(b, i, 18);
                 if (!dep.result) {
@@ -1149,7 +1159,7 @@ GPU void index_program(Input b) {
             bool is_typedef = t[i].kind == '@' && t[i+1].kind == '[' &&
                               word(b, i+2, "typedef") && t[i+3].kind == ']';
             if (is_typedef) i += 4;
-            if (word(b, i, "pub")) { f.exported = 1; i++; }
+            if (word(b, i, "pub")) { f.modifiers |= Exported; i++; }
             if (f.attributes && !word(b, i, "fn")) return fail(b, i, 3);
             if (word(b, i, "struct") && word(b, i+1, "C") && t[i+2].kind == '.') {
                 // C records remain opaque unless the target defines a layout.
@@ -1405,7 +1415,7 @@ GPU void index_program(Input b) {
                     continue;
                 }
                 while (t[i].kind != ')') {
-                    if (f.argc == (f.external ? 16 : 8)) return fail(b, i, 3);
+                    if (f.argc == 16) return fail(b, i, 3);
                     if (!f.external && word(b, i, "mut")) {
                         f.mut_args |= 1u << f.argc;
                         i++;
@@ -1442,7 +1452,7 @@ GPU void index_program(Input b) {
                 }
                 i++;
                 if (!f.external && (t[i].kind == '!' || t[i].kind == '?')) {
-                    f.fallible = t[i++].kind;
+                    f.modifiers |= t[i++].kind;
                 }
                 if (!f.external && t[i].kind == '(') {
                     if (f.specialization) return fail(b, i, 3);
@@ -1462,7 +1472,7 @@ GPU void index_program(Input b) {
                 } else f.result = signature_type(b, i, f);
                 if ((f.attributes & NoReturn) && f.result) return fail(b, i, 3);
                 if ((f.attributes & Disabled) && (f.kind != Plain || f.external || f.argc ||
-                    f.result || f.fallible || f.specialization || f.attributes != Disabled ||
+                    f.result || error_kind(f) || f.specialization || f.attributes != Disabled ||
                     word(b, f.name, "main"))) return fail(b, f.name, 3);
                 if (f.external) {
                     if (signal_binding && (f.kind != SignalBinding || f.argc != 2 || f.result != Opaque ||
@@ -1496,7 +1506,7 @@ GPU void index_program(Input b) {
                     continue;
                 }
                 if (f.kind == Plain && word(b, f.name, "init")) {
-                    if (f.argc || f.result || f.fallible || f.attributes) return fail(b, f.name, 3);
+                    if (f.argc || f.result || error_kind(f) || f.attributes) return fail(b, f.name, 3);
                     if (initializers == 255) return fail(b, f.name, 11);
                     f.kind = ModuleInit;
                     f.second = uchar(initializers++);
@@ -1562,7 +1572,7 @@ GPU void index_program(Input b) {
             if (slot == table_size(b) || !b.object[slot]) return fail(b, f.body, 9);
             Function target = b.functions[b.object[slot]-1];
             if (target.kind != Plain || target.specialization || target.argc || !target.result ||
-                target.fallible || target.second || target.attributes) return fail(b, f.body, 18);
+                error_kind(target) || target.second || target.attributes) return fail(b, f.body, 18);
             f.result = target.result;
         }
     }

@@ -350,6 +350,7 @@ fn test_metal_imports_resolve_by_module_and_visibility() ! {
 		defer { os.rmdir_all(dir) or {} }
 		os.mkdir(os.join_path(dir, 'common'))!
 		os.write_file(os.join_path(dir, 'common', 'numbers.v'), 'module common
+pub struct Entry { pub: value int }
 pub fn value() int { return 9 }
 ')!
 		os.write_file(os.join_path(dir, 'lib', 'maths', 'calc.v'), 'module maths
@@ -372,7 +373,14 @@ fn main() { println(maths.product() + value() + common.value()) }
 		os.write_file(file, 'module main
 import lib.maths as numbers
 import common as base
-fn main() { println(numbers.product() + base.value()) }
+struct History { entries []&base.Entry }
+fn latest(entries []&base.Entry) int { return entries[0].value }
+fn main() {
+	mut entries := []&base.Entry{}
+	entries << &base.Entry{value: numbers.product()}
+	history := History{entries: entries}
+	println(latest(history.entries) + base.value())
+}
 ')!
 		build(file, program)!
 		aliased := os.exec([program])
@@ -534,6 +542,8 @@ fn main() ! {
 			"fn main() { mut m := map[string]u32{} m['x'] = 'bad' }",
 			"fn main() { m := map[string][]int{} println(m['x'] or { 'bad' }) }",
 			"fn main() { mut m := map[string][]int{} m['x'] = ['bad'] }",
+			'fn bad(a int,b int,c int,d int,e int,f int,g int,h int,i int,j int,k int,l int,m int,n int,o int,p int,q int) {} fn main() {}',
+			'struct Item {} fn main() { mut items := []&Item{} items << Item{} }',
 			'fn bad(buffer array) {} fn main() {}',
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
@@ -1960,6 +1970,44 @@ fn build_with_os_support(dir string, file string) !string {
 	program := os.join_path(dir, 'program')
 	link_object(obj, program, [support])!
 	return program
+}
+
+fn test_metal_sixteen_v_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_args_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+type Sum = fn (int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int) int
+fn sum(a int, b int, c int, d int, e int, f int, g int, h int, i int, j int, k int, l int, m int, n int, o int, p int) int {
+	return a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p
+}
+fn forward(cb Sum) int {
+	return cb(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)
+}
+struct Counter { mut: value int }
+fn update(a int, b int, c int, d int, e int, f int, g int, h int, mut i Counter, j int, k int, l int, m int, n int, o int, mut p Counter) !int {
+	if a == 0 { return error('zero') }
+	i.value = i.value + h
+	p.value = p.value + o
+	return sum(a,b,c,d,e,f,g,h,i.value,j,k,l,m,n,o,p.value)
+}
+fn main() {
+	println(forward(sum))
+	mut x := Counter{value: 9}
+	mut y := Counter{value: 16}
+	println(update(1,2,3,4,5,6,7,8,mut x,10,11,12,13,14,15,mut y) or { -1 })
+	println(x.value)
+	println(y.value)
+	println(update(0,2,3,4,5,6,7,8,mut x,10,11,12,13,14,15,mut y) or { -1 })
+}
+")!
+		program := os.join_path(dir, 'args')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '136\n159\n17\n31\n-1'
+	}
 }
 
 fn test_metal_darwin_stack_arguments() ! {

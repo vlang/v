@@ -58,7 +58,7 @@ build defines. Use explicit input files when other build selectors are needed.
 
 ## Supported subset
 
-- Functions with up to eight named parameters including the receiver, mutable arguments,
+- Functions with up to sixteen named parameters including the receiver, mutable arguments,
   and up to eight results. Forward calls and recursion work. Value-returning functions need
   a top-level return. Bind multiple results with a matching declaration, e.g. `a, b := pair()!`.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
@@ -140,7 +140,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Methods accept value, read-only reference and mutable receivers.
   Call mutable methods on mutable variables. A struct marked `@[noinit]` can only be
   constructed in its defining module.
-  Use `&Type{...}` to create a read-only record reference. Structs can carry `@[heap]`.
+  Use `&Type{...}` to create a read-only record reference. Dynamic arrays such as
+  `[]&module_name.Item` can store these references. Structs can carry `@[heap]`.
 - Calls to functions and methods marked `@[unsafe]` require an explicit `unsafe` block.
   The block can contain statements or a single expression. Bounds checks remain active,
   including in functions marked `@[direct_array_access]`. The `@[ignore_overflow]` attribute

@@ -45,7 +45,7 @@ GPU int lookup(LOCAL Builder &c, uint name) {
 }
 
 GPU bool indirect(LOCAL Builder &c, uint slot) {
-    return slot < 8 && (c.mut_args & (1u << slot));
+    return slot < 16 && (c.mut_args & (1u << slot));
 }
 
 GPU void load_local(LOCAL Builder &c, uint slot, uint reg) {
@@ -322,7 +322,7 @@ GPU_NOINLINE uint string_constant(LOCAL Builder &c, LOCAL uint &p, LOCAL Token &
     uint slot = function_slot(b, name, mod, false);
     if (slot == table_size(b) || !b.object[slot]) return 9;
     Function f = b.functions[b.object[slot]-1];
-    if (qualified && !f.exported) return 9;
+    if (qualified && !is_exported(f)) return 9;
     if (f.kind != ConstantDecl || f.result != Str) return 15;
     value = b.tokens[f.body];
     return 0;
@@ -421,8 +421,8 @@ GPU_NOINLINE uint box_error(LOCAL Builder &c) {
         if (c.b.object[slot]) {
             uint fn = c.b.object[slot]-1;
             Function f = c.b.functions[fn];
-            if (f.argc != 1 || f.result != (j ? Int : Str) || f.fallible ||
-                f.specialization || f.second || f.mut_args || f.attributes || !f.exported) return 18;
+            if (f.argc != 1 || f.result != (j ? Int : Str) || error_kind(f) ||
+                f.specialization || f.second || f.mut_args || f.attributes || !is_exported(f)) return 18;
             function_address(c, fn);
             emit(c, 0xf9000820 | (j << 10)); // method
             emit(c, 0xf9000022 | (j << 10)); // receiver
@@ -438,8 +438,8 @@ GPU_NOINLINE uint box_error(LOCAL Builder &c) {
 }
 
 GPU void call_pointer(LOCAL Builder &c) {
-    pop_value(c, 9); // saved below the arguments
-    emit(c, 0xd63f0120); // blr x9
+    pop_value(c, 16); // saved below x0..x15 on the expression stack
+    emit(c, 0xd63f0200); // blr x16
 }
 
 GPU void local_address(LOCAL Builder &c, uint slot) {
@@ -671,7 +671,7 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
         uint result = c.b.functions[fn].result;
         narrow_integer(c, result == Int ? I32 : result);
     }
-    uint kind = c.b.functions[fn].fallible;
+    uint kind = error_kind(c.b.functions[fn]);
     if (!kind) return c.error;
     if (c.guard && !depth && c.b.tokens[c.i+1].kind == '{') {
         if (!c.b.functions[fn].result || c.b.functions[fn].second) return 19;
@@ -752,9 +752,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     c.i += 3;
                     continue;
                 }
-                if (packed ? call.commas >= 4095 : (call.commas >= (target.external ? 16 : 8) ||
+                if (packed ? call.commas >= 4095 : (call.commas >= 16 ||
                     (call.commas >= target.argc && target.kind != Variadic))) return 10;
-                if (call.commas < 8 && (target.mut_args & (1u << call.commas))) {
+                if (call.commas < 16 && (target.mut_args & (1u << call.commas))) {
                     if (!word(c.b, c.i, "mut") || t[c.i+1].kind != Name ||
                         (t[c.i+2].kind != ',' && t[c.i+2].kind != ')')) return 10;
                     int slot = lookup(c, c.i+1);
@@ -1055,7 +1055,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
                 uint fn = concrete_function(c, c.b.object[slot]-1, c.i);
                 if (fn == c.b.state->capacity) return 10;
-                if (qualified && !external && !c.b.functions[fn].exported) return 9;
+                if (qualified && !external && !is_exported(c.b.functions[fn])) return 9;
                 if (c.b.functions[fn].kind == Signature) {
                     if (t[c.i+1].kind != '(') return 18;
                     ops[depth++] = Operator{CastValue, CallbackBase + fn, 0};
@@ -1107,7 +1107,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
                 if (t[c.i+1].kind != '(') {
                     Function target = c.b.functions[fn];
-                    if (target.external || target.fallible || target.second || target.mut_args ||
+                    if (target.external || error_kind(target) || target.second || target.mut_args ||
                         target.attributes || target.kind != Plain) return 18;
                     function_address(c, fn);
                     c.type = CallbackBase + fn;
@@ -1215,7 +1215,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (slot != table_size(c.b) && c.b.object[slot]) {
                 uint fn = c.b.object[slot]-1;
                 Function f = c.b.functions[fn];
-                if (!f.exported && file_module(c.b, f.file) != file_module(c.b, c.file)) return 9;
+                if (!is_exported(f) && file_module(c.b, f.file) != file_module(c.b, c.file)) return 9;
                 if (!f.result && !(call_statement && !depth)) return 9;
                 if (f.mut_args & 1) {
                     int receiver = lookup(c, c.i-1);
@@ -1583,7 +1583,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
                 if (n < f.argc || (n != f.argc && f.kind != Variadic)) return 10;
                 for (uint j = n; j; j--) pop_value(c, j-1);
-                uint bytes = n > 8 || n > f.argc ? stack_arguments(c, f, n) : 0;
+                // V callees spill all sixteen registers before using x8 for an error.
+                // Only native calls require Darwin stack slots for excess arguments.
+                uint bytes = f.external && (n > 8 || n > f.argc) ? stack_arguments(c, f, n) : 0;
                 if (f.second) tuple = call.target+1;
                 uint before = depth;
                 if (call.kind == InvokePointer) call_pointer(c);
@@ -2411,7 +2413,7 @@ GPU void compile_body(Input b, uint id) {
         f.kind == EnumDecl || f.kind == Signature)
         return;
     if (f.result == RefParam) { f.error = 18; f.pos = b.tokens[f.name].start; return; }
-    Builder c = {b, f.body, f.base, f.limit, 0, 0, 0, f.file, {}, {}, {}, Void, f.mut_args, f.fallible, 0, 0, id};
+    Builder c = {b, f.body, f.base, f.limit, 0, 0, 0, f.file, {}, {}, {}, Void, f.mut_args, error_kind(f), 0, 0, id};
     emit(c, 0xa9bf7bfd); // stp x29, x30, [sp, #-16]!
     emit(c, 0xd10803ff); // sub sp, sp, #512
     emit(c, 0x910003fd); // mov x29, sp
