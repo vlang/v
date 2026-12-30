@@ -753,8 +753,11 @@ checks the original index against the outer length. This also applies to `[]Row`
 For an outer array selected by `if` or `match`, the verifier checks the saved index
 against the length of the chosen array. One branch can use a typed initializer
 such as `[][]int{len: 2}` and another an inferred literal such as `[[1], [2]]`.
-If the outer array is fixed, the call can run first. This applies to both `[a, b]!` and
-explicitly typed literals such as `[2]int[1, 2]`.
+When writing directly to a fixed outer array, the call can run first. This applies
+to both `[a, b]!` and explicitly typed literals such as `[2]int[1, 2]`.
+Slicing a fixed array of rows produces a dynamic array. For example, after
+`mut rows := source[1..].clone()`, the verifier checks the saved index against
+`rows.len`, which is one less than `source.len`.
 In `a[i] = f(mut a)`, the saved index must still fit the array after the call.
 Similarly, `a << f(mut a)` appends to the array left by `f`.
 

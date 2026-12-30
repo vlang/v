@@ -1026,7 +1026,13 @@ fn (mut g Generator) merge_sequence(node &flat.Node, condition string, left Valu
 		other := g.array_copies[right.term] or { ArrayCopy{} }
 		if origin.base == other.base { g.array_copies[term] = origin }
 	}
-	return Value{ ...left, term: term, length: length }
+	// A slice can use an inferred row shape only when both branches
+	// have rows. Keep the declared type used to check appends.
+	mut inferred_rows := left.inferred_rows
+	if left.fixed_length >= 0 && inferred_rows && !right.inferred_rows {
+		inferred_rows = g.is_row_type(element_type_name(right.type_name))
+	}
+	return Value{ ...left, term: term, length: length, inferred_rows: inferred_rows }
 }
 
 fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut state State) Value {

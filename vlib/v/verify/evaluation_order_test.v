@@ -603,10 +603,83 @@ fn short_branch(flag bool) {
 	}
 }
 
+fn test_fixed_row_slices_use_the_dynamic_store_index() ! {
+	config := order_config() or { return }
+	source := order_helpers + 'type Pair = [2]int
+fn advance(mut p P) []int {
+	p.x = 100
+	return [9]
+}
+fn reset(mut p P) Pair {
+	p.x = 0
+	return Pair([8, 9]!)
+}
+fn sliced() {
+	src := [[1], [2], [3]]!
+	mut rows := src[1..]
+	mut p := P{x: 1}
+	rows[p.x] = advance(mut p)
+	assert rows.len == 2
+}
+fn copied() {
+	src := [Pair([1, 2]!), Pair([3, 4]!)]!
+	mut pairs := src[..].clone()
+	mut p := P{x: 2}
+	pairs[2 / p.x] = reset(mut p)
+}
+fn selected(flag bool, a [2][]int) {
+	src := if flag { [2][]int[[1], [2]] } else { a }
+	mut rows := src[..].clone()
+	mut p := P{x: 1}
+	rows[p.x] = advance(mut p)
+}
+fn appended(flag bool, a [2][]int) {
+	src := if flag { a } else { [[1], [2]]! }
+	mut rows := src[..].clone()
+	rows << [3, 4]
+	assert rows.len == 3
+}
+fn short_slice() {
+	src := [[1], [2], [3]]!
+	mut rows := src[2..].clone()
+	mut p := P{x: 1}
+	rows[p.x] = advance(mut p)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('row_slices.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.function_name in ['sliced', 'copied', 'selected',
+			'appended', 'short_slice'])
+		assert goals.count(it.description.starts_with('element index is in bounds:')) == 4
+		assert goals.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		assert goals.count(it.description.starts_with('assertion:')) == 2
+		mut failures := []string{}
+		for goal in goals {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << goal.function_name + ' ' + goal.description
+			}
+		}
+		assert failures == ['short_slice element index is in bounds: rows[p.x]'], failures.str()
+	}
+}
+
 fn test_inferred_rows_keep_range_checks_on_appends() ! {
 	program := generate_partial('row_append.v', 'type Percent = int in 0..100
 fn check(n int) {
 	mut rows := [[Percent(1)]]
+	rows[0] << n
+}', 64)!
+	assert program.skipped.len == 1
+	assert program.skipped[0].reason.contains('range type'), program.skipped[0].reason
+}
+
+fn test_fixed_row_slices_keep_range_checks_on_appends() ! {
+	program := generate_partial('sliced_row_append.v', 'type Percent = int in 0..100
+fn check(n int) {
+	src := [[Percent(1)], [Percent(2)]]!
+	mut rows := src[..].clone()
 	rows[0] << n
 }', 64)!
 	assert program.skipped.len == 1

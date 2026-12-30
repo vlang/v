@@ -1195,6 +1195,8 @@ When replacing a row of a local dynamic array, the bounds check uses the origina
 index even when the row type is an alias. Here `match` selects an array with two
 or three rows. Index one fits either length, and `advance` changes `c.pos` only
 after the write has selected that row.
+In `main`, slicing a fixed array also gives a dynamic array. The saved index
+selects the second of the two rows in `tail`.
 
 ```v compile
 module main
@@ -1224,6 +1226,12 @@ fn replace(key int) {
 fn main() {
 	replace(0)
 	replace(1)
+
+	source := [Row([1]), Row([2]), Row([3])]!
+	mut tail := source[1..].clone()
+	mut c := Cursor{ pos: 1 }
+	tail[c.pos] = advance(mut c)
+	assert tail.len == 2
 }
 ```
 

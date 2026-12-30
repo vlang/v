@@ -272,7 +272,8 @@ When an `if` or `match` selects between dynamic arrays of rows, the bounds check
 uses the selected length even if only one branch names its row type explicitly.
 A call that can resize the destination still requires a bounds check after the call.
 For fixed arrays, including explicitly typed literals such as `[2]int[1, 2]`, the call
-can run before the index is read.
+can run before the index is read. A slice of a fixed array of rows is dynamic,
+so row assignments use the saved index and the slice's length.
 On modeled arrays, `a.first()` and `a.last()` check that the array is nonempty
 and read tracked scalar elements at index zero and `a.len - 1`, respectively.
 For integer, Boolean and floating-point arrays, the verifier checks `in`, `!in`,

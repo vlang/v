@@ -691,9 +691,14 @@ fn (mut g Generator) escape_value(value Value, state State) {
 fn (mut g Generator) unmodeled_array_literal(node &flat.Node, fixed bool, first Value, mut state State) !Value {
 	array := g.unmodeled_array_literal_from(node, fixed, g.a.children_of(node)[1..],
 		first.typ == .text, mut state)!
-	// Keep store order separate from the type needed to check writes into a row.
-	rows := first.typ == .array || (first.typ == .opaque && !first.pointer && g.is_row_type(first.type_name))
-	return Value{ ...array, inferred_rows: !fixed && rows }
+	// A slice of a fixed array is dynamic. Remember that its elements are rows
+	// without assuming the element type needed to check writes inside a row.
+	rows := if node.typ != 0 {
+		g.is_row_type(g.record_literal_element(node))
+	} else {
+		first.typ == .array || (first.typ == .opaque && !first.pointer && g.is_row_type(first.type_name))
+	}
+	return Value{ ...array, inferred_rows: rows }
 }
 
 fn (mut g Generator) unmodeled_array_literal_from(node &flat.Node, fixed bool, rest []flat.NodeId, strings bool, mut state State) !Value {
