@@ -134,3 +134,27 @@ fn test_animation_overrides_inline_style() ! {
 	p := regression_pix(fr.rasterize(RasterOptions{ width: 10, height: 10 })!, 5, 5)
 	assert p[0] < 50 && p[2] > 200
 }
+
+fn test_flood_clips_to_pixels_overlapping_filter_region() {
+	f := Filter{
+		x:          0
+		y:          0
+		w:          1
+		h:          1
+		primitives: [FilterPrimitive{ kind: .flood }]
+	}
+	for origin in [f32(1.25), 1.0, -0.5, 3.5] {
+		mut img := image.new_rgba(image.rect(0, 0, 4, 4))
+		for i in 0 .. img.pix.len {
+			img.pix[i] = 255
+		}
+		apply_filter(mut img, f, Rect{ x: origin, y: origin, w: 1, h: 1 })
+		for y in 0 .. 4 {
+			for x in 0 .. 4 {
+				inside := x + 1 > origin && x < origin + 1 && y + 1 > origin && y < origin + 1
+				expected := if inside { [u8(0), 0, 0, 255] } else { [u8(0), 0, 0, 0] }
+				assert regression_pix(img, x, y) == expected, 'origin ${origin}, pixel (${x}, ${y})'
+			}
+		}
+	}
+}

@@ -156,6 +156,7 @@ fn clamp_u8(v f64) u8 {
 }
 
 // apply_filter executes the supported primitives of a filter on an image.
+// A pixel is inside the region when its area overlaps the region by a positive amount.
 // The filter region clips every primitive's output; named results and the
 // SourceGraphic/SourceAlpha inputs are kept so blend/composite/drop-shadow
 // can combine two images.
@@ -230,14 +231,15 @@ pub fn apply_filter(mut img image.RGBA, f Filter, bounds Rect) {
 	}
 }
 
+// Return inclusive pixel indices for the half-open filter region.
 fn filter_region_bounds(r Rect, w int, h int) (int, int, int, int) {
 	if r.w <= 0 || r.h <= 0 {
 		return 0, 0, -1, -1
 	}
 	x0 := int(math.max(0, math.floor(f64(r.x))))
 	y0 := int(math.max(0, math.floor(f64(r.y))))
-	x1 := int(math.min(f64(w - 1), math.ceil(f64(r.x + r.w))))
-	y1 := int(math.min(f64(h - 1), math.ceil(f64(r.y + r.h))))
+	x1 := int(math.min(f64(w - 1), math.ceil(f64(r.x + r.w)) - 1))
+	y1 := int(math.min(f64(h - 1), math.ceil(f64(r.y + r.h)) - 1))
 	return x0, y0, x1, y1
 }
 
