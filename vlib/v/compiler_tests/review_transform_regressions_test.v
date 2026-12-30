@@ -4385,8 +4385,19 @@ struct LocalCallbackFixture {
 	exact_cleanup_count int
 }
 
+enum LocalCallbackGroup {
+	scope_local
+	container
+}
+
+const local_callback_fixtures = &TransformRuntimeFixtures{}
+
 fn test_scope_local_callbacks_preserve_receivers_and_are_reclaimed() {
-	cases := [
+	run_local_callback_cleanup_batch(.scope_local)
+}
+
+fn scope_local_callback_cases() []LocalCallbackFixture {
+	return [
 		LocalCallbackFixture{
 			name:           'local_callback_field_hot_loop'
 			source:         local_callback_counter_source + '
@@ -4692,15 +4703,25 @@ fn main() {
 			cleanup_target: 'callback);'
 		},
 	]
-	run_local_callback_cleanup_batch('local_callback_cleanup', cases)
 }
 
-fn run_local_callback_cleanup_batch(name string, cases []LocalCallbackFixture) {
-	v_bin := build_v_review_transform()
+fn run_local_callback_cleanup_batch(group LocalCallbackGroup) {
+	mut cases := scope_local_callback_cases()
+	split := cases.len
+	cases << container_callback_cases()
 	fixtures := cases.map(TransformFixture{it.name, it.source, it.expected})
-	good_bin := run_good_module_batch_with_flags(v_bin, name, '', fixtures)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	for i, case in cases {
+	mut shared_build := local_callback_fixtures
+	if shared_build.bin == '' {
+		mut files := module_fixture_files(fixtures)
+		shared_build.bin = compile_good_module_fixture_project(build_v_review_transform(),
+			'local_callback_cleanup', '', fixtures, mut files)
+	}
+	// Keep the module indices from the combined project when inspecting the generated C.
+	start, end := if group == .scope_local { 0, split } else { split, cases.len }
+	run_module_cases(shared_build.bin, fixtures[start..end])
+	c_source := os.read_file(shared_build.bin + '.c') or { panic(err) }
+	for i in start .. end {
+		case := cases[i]
 		module_name := 'fixture_${i}'
 		body := c_fn_body(c_source, 'void ${module_name}__exercise(void) {')
 		cleanup := 'closure__closure_try_destroy(${case.cleanup_target}'
@@ -4721,7 +4742,11 @@ fn run_local_callback_cleanup_batch(name string, cases []LocalCallbackFixture) {
 }
 
 fn test_container_callbacks_are_reclaimed() {
-	run_local_callback_cleanup_batch('container_callback_cleanup', [
+	run_local_callback_cleanup_batch(.container)
+}
+
+fn container_callback_cases() []LocalCallbackFixture {
+	return [
 		LocalCallbackFixture{
 			name:           'local_callback_array_spread_prefix_hot_loop'
 			source:         local_callback_counter_source + '
@@ -4961,7 +4986,7 @@ fn main() {
 '
 			cleanup_target: '__array_closure_'
 		},
-	])
+	]
 }
 
 fn test_immediately_invoked_bound_method_closures_are_reclaimed() {
