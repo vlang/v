@@ -287,14 +287,18 @@ GPU uint import_qualifier(Input b, uint last) {
     return word(b, last+1, "as") ? last+2 : last;
 }
 
+GPU bool same_import(Input b, uint first, uint last, uint other) {
+    if (last-first != import_end(b, other)-other) return false;
+    for (uint i = 0; i <= last-first; i += 2)
+        if (!same(b, first+i, other+i)) return false;
+    return true;
+}
+
 GPU uint imported_module(Input b, uint first) {
     uint last = import_end(b, first);
     for (uint file = 0; file < b.state->file_count; file++) {
         uint id = file_module(b, file);
-        if (!id || last-first != import_end(b, id)-id) continue;
-        uint i = 0;
-        while (i <= last-first && same(b, first+i, id+i)) i += 2;
-        if (i > last-first) return id;
+        if (id && same_import(b, first, last, id)) return id;
     }
     return 0;
 }
@@ -1037,39 +1041,52 @@ GPU bool sum_definition(Input b, uint i) {
     return t[i+1].kind == '|';
 }
 
-// Imports append files after their callers. Reserve type identities before
-// reading signatures, so file order never determines whether a type exists.
-GPU_NOINLINE void declare_types(Input b) {
+// Lex workers resolve declaration kinds and scalar aliases in parallel.
+// Each file temporarily owns eight code words per source byte. Even one
+// declaration per token fits here, including the leading end cursor.
+GPU_NOINLINE void scan_types(Input b, uint file) {
     GLOBAL Token *t = b.tokens;
+    uint first = b.files[file], depth = 0;
+    uint cursor = first*8 + 1;
+    for (uint i = first; t[i].kind; i++) {
+        if (t[i].kind == '{') depth++;
+        else if (t[i].kind == '}' && depth) depth--;
+        if (depth || t[i+1].kind != Name) continue;
+        bool definition = word(b, i, "type") && t[i+2].kind == '=';
+        bool bytes = definition && t[i+3].kind == '[' && t[i+4].kind == ']' && word(b, i+5, "u8");
+        bool signature = definition && word(b, i+3, "fn") && t[i+4].kind == '(';
+        uint integer = definition ? integer_type(b, i+3) : Void;
+        bool sum = definition && sum_definition(b, i+3);
+        bool alias = sum || signature || bytes || integer;
+        bool enumeration = word(b, i, "enum");
+        bool iface = word(b, i, "interface") && t[i+2].kind == '{';
+        if (!alias && !enumeration && !iface && !(word(b, i, "struct") && t[i+2].kind == '{')) continue;
+        if (enumeration && t[i+2].kind != '{' && !word(b, i+2, "as")) continue;
+        b.code[cursor++] = i;
+        b.code[cursor++] = sum ? SumDecl : signature ? Signature : bytes ? ByteArrayAlias :
+                           alias ? IntegerAlias : iface ? InterfaceDecl : enumeration ? EnumDecl : StructDecl;
+        b.code[cursor++] = sum ? SumBase : bytes ? ByteArrayBase : integer ? AliasBase + (integer << 16) :
+                           signature ? Void : iface ? InterfaceBase : enumeration ? EnumBase : Record;
+    }
+    b.code[first*8] = cursor;
+}
+
+// Only ID assignment and insertion into the shared name table need file order.
+GPU_NOINLINE void declare_types(Input b) {
     GLOBAL State &st = *b.state;
     for (uint file = 0; file < st.file_count; file++) {
-        uint first = b.files[file], depth = 0;
-        for (uint i = first; t[i].kind; i++) {
-            if (t[i].kind == '{') depth++;
-            else if (t[i].kind == '}' && depth) depth--;
-            if (depth || t[i+1].kind != Name) continue;
-            bool definition = word(b, i, "type") && t[i+2].kind == '=';
-            bool bytes = definition && t[i+3].kind == '[' && t[i+4].kind == ']' && word(b, i+5, "u8");
-            bool signature = definition && word(b, i+3, "fn") && t[i+4].kind == '(';
-            uint integer = definition ? integer_type(b, i+3) : Void;
-            bool sum = definition && sum_definition(b, i+3);
-            bool alias = sum || signature || bytes || integer;
-            bool enumeration = word(b, i, "enum");
-            bool iface = word(b, i, "interface") && t[i+2].kind == '{';
-            if (!alias && !enumeration && !iface && !(word(b, i, "struct") && t[i+2].kind == '{')) continue;
-            if (enumeration && t[i+2].kind != '{' && !word(b, i+2, "as")) continue;
+        uint first = b.files[file], end = b.code[first*8];
+        for (uint cursor = first*8+1; cursor < end; cursor += 3) {
+            uint i = b.code[cursor];
             uint slot = function_slot(b, i+1, file_module(b, file), false);
             if (st.count == st.capacity || slot == table_size(b)) return fail(b, i+1, 11);
             if (b.object[slot]) return fail(b, i+1, 4);
             Function f = {};
-            f.kind = sum ? SumDecl : signature ? Signature : bytes ? ByteArrayAlias : alias ? IntegerAlias :
-                     iface ? InterfaceDecl : enumeration ? EnumDecl : StructDecl;
+            f.kind = b.code[cursor+1];
             f.name = i+1;
             f.file = file;
             if (i > first && word(b, i-1, "pub")) f.modifiers |= Exported;
-            f.result = sum ? SumBase + st.count : bytes ? ByteArrayBase + st.count :
-                       integer ? AliasBase + (integer << 16) + st.count : signature ? Void :
-                       (iface ? InterfaceBase : enumeration ? EnumBase : Record) + st.count;
+            f.result = f.kind == Signature ? Void : b.code[cursor+2] + st.count;
             b.functions[st.count++] = f;
             b.object[slot] = st.count;
         }
@@ -1572,6 +1589,43 @@ GPU uint string_transform_end(Input b, uint i) {
     return i;
 }
 
+// A failed index pass no longer needs its name table. Return a bounded
+// batch of distinct (source start, length, module token) triples in that
+// space. File order and the first spelling determine the module identity.
+GPU_NOINLINE void request_imports(Input b, uint file, uint first) {
+    GLOBAL State &st = *b.state;
+    GLOBAL Token *t = b.tokens;
+    uint limit = min(64u, st.object_bytes / 12);
+    st.entry = 0;
+    fail(b, first, 16);
+    uint i = first-1;
+    while (true) {
+        while (word(b, i, "import")) {
+            uint name = i+1;
+            if (t[name].kind != Name) return;
+            uint last = import_end(b, name);
+            i = import_qualifier(b, last);
+            if (t[i].kind != Name || word(b, i, "import") || word(b, i, "fn")) return;
+            i++;
+            if (name != first && imported_module(b, name)) continue;
+            bool duplicate = false;
+            for (uint j = 0; j < st.entry; j++) {
+                if (same_import(b, name, last, b.object[j*3+2])) { duplicate = true; break; }
+            }
+            if (duplicate) continue;
+            uint pos = 3 * st.entry++;
+            b.object[pos] = t[name].start;
+            b.object[pos+1] = t[last].end - t[name].start;
+            b.object[pos+2] = name;
+            if (st.entry == limit) return;
+        }
+        if (++file == st.file_count) return;
+        i = b.files[file];
+        if (has_globals(b, i)) i += 4;
+        if (word(b, i, "module")) i += 2;
+    }
+}
+
 // Resolve signatures before launching body workers, including forward calls.
 GPU void index_program(Input b) {
     GLOBAL Token *t = b.tokens;
@@ -1602,13 +1656,7 @@ GPU void index_program(Input b) {
             if (t[i].kind != Name || word(b, i, "import") || word(b, i, "fn"))
                 return fail(b, i, 2);
             i++;
-            if (!imported_module(b, first)) {
-                // Request only file I/O from the host. No object is returned
-                // until all dependencies have been loaded and resolved.
-                st.size = t[last].end - t[first].start;
-                st.count = first;
-                return fail(b, first, 16);
-            }
+            if (!imported_module(b, first)) return request_imports(b, file, first);
         }
         while (t[i].kind) {
             if (t[i].kind == Bad) return fail(b, i, 1);
@@ -2300,40 +2348,65 @@ GPU void index_program(Input b) {
         specialize_calls(b, templates);
         if (st.error) return;
     }
-    // Resolve forward calls before inferring the types of dependent constants.
-    if (initializers) {
+    st.size = initializers;
+}
+
+// Workers read the completed declaration table. Publish results only
+// after all lookups finish, preserving the first diagnostic in source order.
+GPU uint startup_type(Input b, Function f, LOCAL uint &resolved, LOCAL uint &name) {
+    GLOBAL Token *t = b.tokens;
+    bool array = t[f.body].kind == '[';
+    name = f.body + (array ? 1 : 0);
+    uint mod = file_module(b, f.file);
+    if (array && t[name+1].kind == '(' && integer_type(b, name)) {
+        resolved = ArrayUnit + integer_type(b, name);
+        return 0;
+    }
+    bool external = t[name+1].kind == '.' && word(b, name, "C");
+    uint imported = !external && t[name+1].kind == '.' ? qualifier_module(b, f.file, name) : 0;
+    if (imported) mod = imported;
+    if (external || imported) name += 2;
+    uint slot = function_slot(b, name, mod, external);
+    if (slot == table_size(b) || !b.object[slot]) return 9;
+    Function target = b.functions[b.object[slot]-1];
+    if (imported && !is_exported(target)) return 9;
+    if (array && t[name+1].kind != '(') {
+        if (target.kind != EnumDecl && target.kind != ConstantDecl && target.kind != StartupDecl)
+            return 18;
+        // The referenced constant may itself have a call initializer.
+        b.code[f.base] = b.object[slot]-1;
+        return 0;
+    }
+    if (target.kind != Plain || target.specialization || !target.result ||
+        error_kind(target) || target.second || target.attributes ||
+        (array && target.result >= 32*ArrayUnit)) return 18;
+    resolved = target.result + (array ? ArrayUnit : 0);
+    return 0;
+}
+
+GPU void resolve_startups(Input b, uint lane, uint lanes) {
+    for (uint j = lane; j < b.state->count; j += lanes) {
+        Function f = b.functions[j];
+        if (f.kind != StartupDecl || f.result) continue;
+        uint result = 0, name = 0;
+        // The first word records an unresolved array dependency.
+        uint err = startup_type(b, f, result, name);
+        b.code[f.base+1] = err;
+        b.code[f.base+2] = err ? name : result;
+    }
+}
+
+GPU void finish_index(Input b) {
+    GLOBAL State &st = *b.state;
+    if (st.size) {
         for (uint j = 0; j < st.count; j++) {
             GLOBAL Function &f = b.functions[j];
             if (f.kind != StartupDecl || f.result) continue;
-            bool array = t[f.body].kind == '[';
-            uint name = f.body + (array ? 1 : 0), mod = file_module(b, f.file);
-            if (array && t[name+1].kind == '(' && integer_type(b, name)) {
-                f.result = ArrayUnit + integer_type(b, name);
-                continue;
-            }
-            bool external = t[name+1].kind == '.' && word(b, name, "C");
-            uint imported = !external && t[name+1].kind == '.' ? qualifier_module(b, f.file, name) : 0;
-            if (imported) mod = imported;
-            if (external || imported) name += 2;
-            uint slot = function_slot(b, name, mod, external);
-            if (slot == table_size(b) || !b.object[slot]) return fail(b, name, 9);
-            Function target = b.functions[b.object[slot]-1];
-            if (imported && !is_exported(target)) return fail(b, name, 9);
-            if (array && t[name+1].kind != '(') {
-                if (target.kind != EnumDecl && target.kind != ConstantDecl && target.kind != StartupDecl)
-                    return fail(b, name, 18);
-                // The referenced constant may itself have a call initializer.
-                b.code[f.base] = b.object[slot]-1;
-                continue;
-            }
-            if (target.kind != Plain || target.specialization || !target.result ||
-                error_kind(target) || target.second || target.attributes ||
-                (array && target.result >= 32*ArrayUnit)) return fail(b, name, 18);
-            f.result = target.result + (array ? ArrayUnit : 0);
+            uint err = b.code[f.base+1], value = b.code[f.base+2];
+            if (err) return fail(b, value, err);
+            f.result = value;
         }
     }
-    // The object size slot is free until layout computes the final byte count.
-    st.size = initializers;
     resolve_constants(b);
     if (st.error) return;
     for (uint j = 0; j < st.count; j++) {

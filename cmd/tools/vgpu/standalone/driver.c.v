@@ -15,6 +15,7 @@ fn C.vg_state(index int, value int)
 fn C.vg_pass(index int, name &char, workers int)
 fn C.vg_execute(rebuild int) int
 fn C.vg_result(index int) int
+fn C.vg_import(index int, field int) int
 fn C.vg_load_module(start int, length int, module_id int) int
 fn C.vg_finish(index int, rebuild int) int
 fn C.exit(code int)
@@ -35,9 +36,9 @@ fn compile_program(files int, rebuild int) int {
 	C.vg_state(5, capacity)
 	C.vg_state(6, object_bytes)
 	C.vg_pass(0, c'lex_files', files)
-	C.vg_pass(1, c'index_functions', 1)
+	C.vg_pass(1, c'index_functions', 32)
 	C.vg_pass(2, c'compile_functions', capacity)
-	C.vg_pass(3, c'layout_object', 1)
+	C.vg_pass(3, c'layout_object', 32)
 	C.vg_pass(4, c'write_object', capacity)
 	if C.vg_execute(rebuild) == 0 { return 1 }
 	err := C.vg_result(0)
@@ -64,9 +65,18 @@ fn run(input int, output int) int {
 		status := compile_program(files, rebuild)
 		if status == 0 { return C.vg_finish(output, rebuild) }
 		if status != 16 { return 1 }
-		pos := C.vg_result(1)
-		files = C.vg_load_module(pos, C.vg_result(2), C.vg_result(3))
-		if files == 0 { diagnostics.diagnose(16, pos) }
+		count := C.vg_result(7)
+		if count == 0 { return 1 }
+		mut i := 0
+		for i < count {
+			pos := C.vg_import(i, 0)
+			files = C.vg_load_module(pos, C.vg_import(i, 1), C.vg_import(i, 2))
+			if files == 0 {
+				diagnostics.diagnose(16, pos)
+				return 1
+			}
+			i++
+		}
 	}
 	return 1
 }

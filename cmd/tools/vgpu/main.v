@@ -118,22 +118,34 @@ mut:
 fn compile(mut batch Batch) ![]u8 {
 	mut job := dispatch(batch)!
 	for job.state[0] == 16 {
-		// The device identified the import and returns its source span and
-		// token index. Resolve files relative to the program, then vlib.
-		start := job.state[1]
-		name := batch.bytes[start..start + job.state[2]].bytestr()
-		if !name.bytes().all(it.is_alnum() || it == `_` || it == `.`) {
-			return batch.diagnostic(16, start)
+		// The GPU returns a batch of source spans and module identities.
+		count := int(job.state[7])
+		if count == 0 || count > job.object.len / 12 {
+			return error('invalid import list returned by GPU')
 		}
-		path := name.replace('.', os.path_separator)
-		mut dir := os.join_path(os.dir(batch.paths[0]), path)
-		if !os.is_dir(dir) {
-			dir = os.join_path(@VMODROOT, 'vlib', path)
+		source_size := batch.bytes.len
+		for i in 0 .. count {
+			pos := i * 12
+			start := binary.little_endian_u32_at(job.object, pos)
+			length := binary.little_endian_u32_at(job.object, pos + 4)
+			id := binary.little_endian_u32_at(job.object, pos + 8)
+			if id == 0 || id >= source_size || start >= source_size || length > source_size - start {
+				return error('invalid import span returned by GPU')
+			}
+			name := batch.bytes[start..start + length].bytestr()
+			if !name.bytes().all(it.is_alnum() || it == `_` || it == `.`) {
+				return batch.diagnostic(16, start)
+			}
+			path := name.replace('.', os.path_separator)
+			mut dir := os.join_path(os.dir(batch.paths[0]), path)
+			if !os.is_dir(dir) {
+				dir = os.join_path(@VMODROOT, 'vlib', path)
+			}
+			if !os.is_dir(dir) {
+				return batch.diagnostic(16, start)
+			}
+			batch.append_sources(dir, id)!
 		}
-		if !os.is_dir(dir) {
-			return batch.diagnostic(16, start)
-		}
-		batch.append_sources(dir, job.state[3])!
 		job = dispatch(batch)!
 	}
 	if job.state[0] != 0 {
@@ -185,7 +197,7 @@ fn dispatch(batch Batch) !Dispatch {
 	if sizes[Buffer.object] > 256 * 1024 * 1024 {
 		sizes[Buffer.object] = 256 * 1024 * 1024
 	}
-	threads := [u32(batch.paths.len), 1, capacity, 1, capacity]!
+	threads := [u32(batch.paths.len), 32, capacity, 32, capacity]!
 	mut job := Dispatch{
 		sizes:   sizes
 		threads: threads

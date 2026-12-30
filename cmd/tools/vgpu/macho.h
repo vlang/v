@@ -154,43 +154,58 @@ GPU_NOINLINE void select_instances(Input b) {
     }
 }
 
-GPU void layout_macho(Input b) {
+// Each lane computes relative offsets for one contiguous range. Keep main
+// first and preserve declaration order for diagnostics and relocations.
+struct Layout {
+    uint words, relocs, symbols, strings, inputs, failed;
+};
+
+GPU Layout measure_macho(Input b, uint begin, uint end) {
+    GLOBAL State &st = *b.state;
+    Layout part = {};
+    for (uint i = begin; i < end; i++) {
+        uint id = i == 0 ? st.entry : i == st.entry ? 0 : i;
+        GLOBAL Function &f = b.functions[id];
+        if (f.kind == LinkInput) { part.inputs++; continue; }
+        if (f.external) {
+            if (f.external < BuiltinSymbols) continue;
+            Token name = b.tokens[f.name];
+            part.strings += (f.kind == PollRevents || f.kind == CachePublish) ? 6 :
+                            f.kind == SignalBinding ? 8 : name.end - name.start + 2;
+            part.symbols++;
+            continue;
+        }
+        if (f.error) {
+            part.failed = id+1;
+            break;
+        }
+        f.offset = part.words;
+        part.words += f.words;
+        f.reloc_start = part.relocs;
+        part.relocs += f.reloc_count;
+    }
+    return part;
+}
+
+GPU void relocate_range(Input b, uint begin, uint end, Layout base) {
+    for (uint i = begin; i < end; i++) {
+        uint id = i == 0 ? b.state->entry : i == b.state->entry ? 0 : i;
+        GLOBAL Function &f = b.functions[id];
+        if (f.external || f.kind == LinkInput) continue;
+        f.offset += base.words;
+        f.reloc_start += base.relocs;
+    }
+}
+
+GPU void layout_macho(Input b, Layout total) {
     GLOBAL State &st = *b.state;
     GLOBAL uint *out = b.object;
-    // Instances are appended to the declaration table by specialize_calls.
-    if (st.count && b.functions[st.count-1].specialization) {
-        select_instances(b);
-        if (st.error) return;
-    }
-    uint initializers = st.size, nrel = 0, symbols = BuiltinSymbols, string_bytes = 54;
+    uint initializers = st.size, nrel = total.relocs, symbols = BuiltinSymbols + total.symbols;
+    uint string_bytes = 54 + total.strings, inputs = total.inputs, words = total.words;
     for (uint j = 7; j < BuiltinSymbols; j++) {
         LITERAL const char *name = runtime_symbol(j);
         string_bytes += 2;
         while (*name++) string_bytes++;
-    }
-    uint words = initializers ? 6 + 2*initializers : 0;
-    uint inputs = 0;
-    for (uint i = 0; i < st.count; i++) {
-        uint id = i == 0 ? st.entry : i == st.entry ? 0 : i;
-        GLOBAL Function &f = b.functions[id];
-        if (f.kind == LinkInput) { inputs++; continue; }
-        if (f.external) {
-            if (f.external < BuiltinSymbols) continue;
-            Token name = b.tokens[f.name];
-            string_bytes += (f.kind == PollRevents || f.kind == CachePublish) ? 6 :
-                            f.kind == SignalBinding ? 8 : name.end - name.start + 2;
-            symbols++;
-            continue;
-        }
-        if (f.error) {
-            st.error = f.error;
-            st.pos = f.pos;
-            return;
-        }
-        f.offset = words;
-        words += f.words;
-        f.reloc_start = nrel;
-        nrel += f.reloc_count;
     }
     // BL immediates are signed 26-bit word offsets.
     if (words > (1u << 25)) { st.error = 11; return; }

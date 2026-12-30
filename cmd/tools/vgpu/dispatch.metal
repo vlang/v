@@ -6,18 +6,56 @@
 
 kernel void lex_files(ARGS) {
     lex(INPUT, files[id], files[id + 1] - 4);
+    scan_types(INPUT, id);
 }
 
-kernel void index_functions(ARGS) {
-    index_program(INPUT);
+kernel void index_functions(ARGS, uint group [[threads_per_threadgroup]]) {
+    if (!id) index_program(INPUT);
+    threadgroup_barrier(mem_flags::mem_device);
+    if (state->error) return;
+    if (state->size) resolve_startups(INPUT, id, group);
+    threadgroup_barrier(mem_flags::mem_device);
+    if (!id) finish_index(INPUT);
 }
 
 kernel void compile_functions(ARGS) {
     if (!state->error && id < state->count && !functions[id].external) compile_body(INPUT, id);
 }
 
-kernel void layout_object(ARGS) {
-    if (!state->error) layout_macho(INPUT);
+// This pass runs in one group. Only the small prefix scan, dependency
+// ordering and Mach-O metadata require a single writer.
+kernel void layout_object(ARGS, uint group [[threads_per_threadgroup]]) {
+    threadgroup Layout chunks[32];
+    if (!id && !state->error && state->count && functions[state->count-1].specialization)
+        select_instances(INPUT);
+    threadgroup_barrier(mem_flags::mem_device);
+    if (state->error) return;
+    uint begin = state->count * id / group, end = state->count * (id+1) / group;
+    chunks[id] = measure_macho(INPUT, begin, end);
+    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+    Layout total = {};
+    if (!id) {
+        total.words = state->size ? 6 + 2*state->size : 0;
+        for (uint j = 0; j < group; j++) {
+            Layout part = chunks[j];
+            if (part.failed) {
+                state->error = functions[part.failed-1].error;
+                state->pos = functions[part.failed-1].pos;
+                break;
+            }
+            chunks[j] = total;
+            total.words += part.words;
+            total.relocs += part.relocs;
+            total.symbols += part.symbols;
+            total.strings += part.strings;
+            total.inputs += part.inputs;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+    if (state->error) return;
+    relocate_range(INPUT, begin, end, chunks[id]);
+    threadgroup_barrier(mem_flags::mem_device);
+    if (!id) layout_macho(INPUT, total);
 }
 
 kernel void write_object(ARGS) {
