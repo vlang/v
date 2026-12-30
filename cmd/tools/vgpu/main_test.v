@@ -1551,6 +1551,75 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 	}
 }
 
+fn test_metal_darwin_signal_handlers() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_signal_${os.getpid()}')
+		lib := os.join_path(dir, 'os')
+		os.mkdir_all(lib)!
+		defer { os.rmdir_all(dir) or {} }
+		osdir := os.join_path(@VMODROOT, 'vlib', 'os')
+		for file in ['signal.v', 'signal.c.v', 'signal_darwin.c.v'] {
+			os.cp(os.join_path(osdir, file), os.join_path(lib, file))!
+		}
+		src := os.read_file(os.join_path(osdir, 'os.c.v'))!
+		os.write_file(os.join_path(lib, 'msg.c.v'), 'module os\nfn C.strerror(i32) &char\n' +
+			source_block(src, 'pub fn posix_get_error_msg(')! + '
+pub fn block() { signal_ignore_internal(.usr1) }
+')!
+		// Only the generated child changes its signal disposition and mask.
+		os.write_file(os.join_path(dir, 'main.c.v'), "module main
+import os
+fn C.raise(i32) i32
+fn C.write(i32, &char, u64) i64
+fn report(sig os.Signal) {
+	if sig == os.Signal.usr1 { C.write(1, c'handled!', u64(8)) }
+}
+fn main() ! {
+	original := os.signal_opt(.usr1, report)!
+	prev := os.signal_opt(.usr1, original)!
+	println(prev == report)
+	os.signal_opt(.usr1, prev)!
+	println(C.raise(int(os.Signal.usr1)))
+	os.signal_ignore(.usr1)
+	println(C.raise(int(os.Signal.usr1)))
+	if h := os.signal_opt(.kill, report) { println('unexpected') } else {
+		println(err.code())
+		println(err.msg().len > 0)
+	}
+	println(os.is_main_thread())
+	C.errno = 42
+	println(C.errno)
+	os.block()
+	os.signal_opt(.usr1, report)!
+	println(C.raise(int(os.Signal.usr1)))
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'handled!true\n0\n0\n22\ntrue\ntrue\n42\n0'
+		// Reject incompatible V callback signatures and altered macro bodies.
+		decl := os.read_file(os.join_path(lib, 'signal.v'))!
+		os.write_file(os.join_path(lib, 'signal.v'), decl.replace('fn (Signal)', 'fn (string)'))!
+		mut bad := load_sources(dir)!
+		if _ := compile(mut bad) {
+			assert false, 'invalid native callback accepted'
+		} else {
+			assert err.msg().contains('unsupported signature'), err.msg()
+		}
+		os.write_file(os.join_path(lib, 'signal.v'), decl)!
+		binding := os.join_path(lib, 'signal.c.v')
+		os.write_file(binding, os.read_file(binding)!.replace('signal((sig)', 'other((sig)'))!
+		mut changed := load_sources(dir)!
+		if _ := compile(mut changed) {
+			assert false, 'altered signal directive accepted'
+		} else {
+			assert err.msg().contains('invalid module or function declaration'), err.msg()
+		}
+	}
+}
+
 fn test_metal_hosted_getenv() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_env_${os.getpid()}')

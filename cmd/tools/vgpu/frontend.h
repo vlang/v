@@ -283,12 +283,12 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // V strings so a V argument cannot accidentally cross the C boundary.
 // Array depth occupies the high byte. Struct identity is the declaration
 // index, so equal spellings in different modules remain distinct.
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, StructDecl };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, SignalBinding, StructDecl };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, CallbackBase = 1 << 18,
+    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
-    Opaque = 1 << 30, IntPointer, I32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, NamedPointer
+    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, NamedPointer
 };
 
 GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
@@ -307,10 +307,13 @@ GPU uint element_type(uint type) {
     if (fixed_length(type)) return type & 8192 ? U64 : type & 4096 ? U8 : Int;
     return named_bytes(type) ? U8 : type - ArrayUnit;
 }
-GPU bool callback_type(uint type) { return type >= CallbackBase && type < EnumBase; }
+GPU bool callback_type(uint type) { return type >= CallbackBase && type < HandlerBase; }
+// Native handler results carry their signature but require an explicit cast before use.
+GPU bool handler_type(uint type) { return type >= HandlerBase && type < EnumBase; }
 GPU bool record_ref(uint type) { return type >= Reference && type < ArrayUnit; }
 GPU bool pointer_type(uint type) {
-    return type == CStr || callback_type(type) || record_ref(type) || type >= Opaque;
+    return type == CStr || callback_type(type) || handler_type(type) || type == SignalError ||
+           record_ref(type) || type >= Opaque;
 }
 GPU uint record_id(uint type) { return type - (record_ref(type) ? Reference : Record); }
 GPU bool enum_type(uint type) { return type >= EnumBase && type < MapBase; }
@@ -418,6 +421,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         return U16PointerPointer;
     } else if (!rank && !map && b.tokens[i].kind == '&') {
         if (word(b, i+1, "int")) { i += 2; return IntPointer; }
+        if (word(b, i+1, "u32")) { i += 2; return U32Pointer; }
         if (word(b, i+1, "i32")) { i += 2; return I32Pointer; }
         if (word(b, i+1, "u8")) { i += 2; return U8Pointer; }
         if (word(b, i+1, "u64")) { i += 2; return U64Pointer; }
@@ -529,6 +533,8 @@ GPU uint field_default(Input b, uint i, uint type) {
 // A generic's parameter name follows the opening bracket. Its template
 // keeps TypeParam in the signature until an explicit call supplies a type.
 GPU uint signature_type(Input b, LOCAL uint &i, Function f) {
+    if (f.kind == SignalBinding && word(b, i, "SignalHandler"))
+        return read_type(b, i, false, f.file);
     if (!f.external && word(b, i, "array")) {
         // Match the parser's internal_collection_types_allowed module list.
         uint mod = file_module(b, f.file);
@@ -681,6 +687,8 @@ GPU_NOINLINE void declare_types(Input b) {
 // Only these explicit target constants are available without C headers.
 GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     // The Darwin FIONREAD request is also used in vlib/os/fd.c.v.
+    if (word(b, i, "EINVAL")) return 22;
+    if (word(b, i, "SIG_BLOCK")) return 1;
     if (word(b, i, "STDIN_FILENO")) return 0;
     if (word(b, i, "STDOUT_FILENO")) return 1;
     if (word(b, i, "STDERR_FILENO")) return 2;
@@ -860,6 +868,17 @@ GPU_NOINLINE void resolve_enums(Input b) {
     }
 }
 
+// Recognize a complete target directive in V source. Never expand macros
+// or read a C header. A different replacement body is unsupported.
+GPU_NOINLINE bool directive(Input b, LOCAL uint &i, LITERAL const char *text) {
+    uint p = b.tokens[i].start;
+    while (*text) if (b.src[p++] != *text++) return false;
+    while (b.src[p] == ' ' || b.src[p] == '\t') p++;
+    if (b.src[p] && b.src[p] != '\n' && b.src[p] != '\r') return false;
+    while (b.tokens[i].kind && b.tokens[i].start < p) i++;
+    return true;
+}
+
 // Accept only object dependencies, never a free-form linker command. Keep
 // the VEXEROOT-relative path as a source span for the host's link step.
 GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
@@ -978,7 +997,8 @@ GPU void index_program(Input b) {
     GLOBAL State &st = *b.state;
     st.entry = st.capacity;
     uint initializers = 0, templates = 0, embeddings = 0;
-    uint next_symbol = 6; // fixed symbols in layout_macho
+    uint signal_id = 0;
+    uint next_symbol = 7; // fixed symbols in layout_macho
     for (uint slot = 0; slot < table_size(b); slot++) b.object[slot] = 0;
     declare_types(b);
     if (st.error) return;
@@ -1007,7 +1027,13 @@ GPU void index_program(Input b) {
         }
         while (t[i].kind) {
             if (t[i].kind == Bad) return fail(b, i, 1);
+            bool signal_binding = t[i].kind == '#' && word(b, i+1, "define") &&
+                directive(b, i, "#define v_signal_with_handler_cast(sig, handler) signal((sig), (void (*)(int))(handler))");
+            if (signal_binding && (!word(b, i, "fn") || !word(b, i+1, "C") || t[i+2].kind != '.' ||
+                !word(b, i+3, "v_signal_with_handler_cast"))) return fail(b, i, 3);
             if (t[i].kind == '#' && word(b, i+1, "flag")) {
+                // Darwin provides pthreads in libSystem.
+                if (directive(b, i, "#flag -lpthread")) continue;
                 uint err = object_flag(b, i);
                 if (err) return fail(b, i, err);
                 continue;
@@ -1171,6 +1197,7 @@ GPU void index_program(Input b) {
                     f.argc = 1;
                 }
                 if (f.kind == Plain && word(b, i, "C") && t[i+1].kind == '.') {
+                    if (signal_binding) f.kind = SignalBinding;
                     f.external = next_symbol++;
                     i += 2;
                 }
@@ -1342,6 +1369,10 @@ GPU void index_program(Input b) {
                     f.result || f.fallible || f.specialization || f.attributes != Disabled ||
                     word(b, f.name, "main"))) return fail(b, f.name, 3);
                 if (f.external) {
+                    if (signal_binding && (f.kind != SignalBinding || f.argc != 2 || f.result != Opaque ||
+                        param_type(b, f, 0) != I32 || !callback_type(param_type(b, f, 1))))
+                        return fail(b, f.name, 3);
+                    if (signal_binding && !previous) signal_id = id+1;
                     if (poll_binding) {
                         if (f.kind != Plain || f.argc != 2 || f.result != I16 ||
                             param_type(b, f, 0) != I32 || param_type(b, f, 1) != I16)
@@ -1356,6 +1387,11 @@ GPU void index_program(Input b) {
                     if (word(b, f.name, "main") || word(b, f.name, "puts") ||
                         word(b, f.name, "printf")) return fail(b, f.name, 4);
                     if (word(b, f.name, "malloc")) return fail(b, f.name, 4);
+                    if (word(b, f.name, "__error")) {
+                        if (f.argc || f.result != I32Pointer) return fail(b, f.name, 3);
+                        f.external = 6;
+                        next_symbol--;
+                    }
                     if (word(b, f.name, "strcmp") || word(b, f.name, "strlen")) {
                         f.external = word(b, f.name, "strcmp") ? 4 : 5;
                         next_symbol--;
@@ -1398,6 +1434,17 @@ GPU void index_program(Input b) {
         }
     }
     if (st.entry == st.capacity) return fail(b, 0, 5);
+    // A named callback can be declared after the binding, in another file.
+    if (signal_id) {
+        GLOBAL Function &f = b.functions[signal_id-1];
+        uint id = param_type(b, f, 1) - CallbackBase;
+        Function sig = b.functions[id];
+        if (sig.argc != 1 || sig.result) return fail(b, f.name, 3);
+        uint arg = param_type(b, sig, 0);
+        if (!enum_type(arg) || !word(b, b.functions[arg-EnumBase].name, "Signal"))
+            return fail(b, f.name, 3);
+        f.result = HandlerBase + id;
+    }
     // Forward declarations are now complete. Limit promotion to one level
     // and reject recursive embedding before constructors can call each other.
     for (uint j = embeddings; j; j = b.functions[j-1].pos) {

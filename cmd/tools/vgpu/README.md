@@ -108,6 +108,7 @@ build defines. Use explicit input files when other build selectors are needed.
   and `C._IONBF` for file buffering.
   Enum fields accept defaults such as `status State = .ready`.
 - Files marked `@[has_globals]` can declare storage such as `__global words = [16]u64{}`.
+  They can also initialize globals with a zero-argument function call.
   Global bindings cannot be reassigned. Storage is available on the entry thread.
   The entry point initializes storage before running each module's `fn init()` once,
   with imported modules first. Globals, call-initialized constants and module initializers
@@ -160,7 +161,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Darwin arm64 passes the first eight fixed arguments in registers. Additional fixed arguments
   use naturally aligned stack slots. Variadic arguments use eight-byte stack slots.
   Arguments and results may be integers, booleans or opaque pointers (`&C.Name`, `voidptr`,
-  `&int`, `&i32`, `&u8`, `&u16`, `&&u16`, `&u64`, `&char`). Native functions returning
+  `&int`, `&i32`, `&u32`, `&u8`, `&u16`, `&&u16`, `&u64`, `&char`). Native functions returning
   `int` or `i32` use the 32-bit C ABI. Use `i64` for signed 64-bit native results.
   Pass C literals such as `c'abc'` to `&char` parameters.
   In an `unsafe` block, `&char(s.str)` borrows a V string's bytes and
@@ -183,6 +184,13 @@ build defines. Use explicit input files when other build selectors are needed.
 - Darwin mapping calls use explicit V declarations. The target recognizes the
   `<sys/mman.h>` directive, signed 64-bit `C.ptrdiff_t`, `C.MS_SYNC`, `C.PROT_READ`,
   `C.PROT_WRITE`, `C.MAP_SHARED`, `C.MAP_PRIVATE`, `C.MAP_ANON` and `C.MAP_FAILED`.
+- The Darwin signal binding recognizes the exact `v_signal_with_handler_cast` directive
+  in `vlib/os/signal.c.v` and its V declaration. The GPU emits a native `signal` call for
+  `fn (Signal)` callbacks. Cast a returned handler back to its declared callback type after
+  checking `C.SIG_ERR`. Signal callbacks must follow POSIX signal safety rules.
+  The target supports `C.SIG_BLOCK`, `C.EINVAL`, thread-local `C.errno`, signal masks via
+  `&u32` and `#flag -lpthread` through libSystem. Call statements can discard errors with
+  `or {}`. Other C macro definitions remain unsupported.
 - For the `@DIR/fd_poll.h` directive and matching `C.v_os_fd_poll_revents` declaration,
   the GPU emits a zero-timeout Darwin `poll` call. The target defines `C.POLLIN`, `C.POLLERR`,
   `C.POLLHUP` and `C.POLLNVAL`. The compiler never opens or preprocesses C headers.

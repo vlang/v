@@ -162,7 +162,7 @@ GPU void layout_macho(Input b) {
         select_instances(b);
         if (st.error) return;
     }
-    uint initializers = st.size, nrel = 0, symbols = 6, string_bytes = 45;
+    uint initializers = st.size, nrel = 0, symbols = 7, string_bytes = 54;
     uint words = initializers ? 6 + 2*initializers : 0;
     uint inputs = 0;
     for (uint i = 0; i < st.count; i++) {
@@ -170,9 +170,9 @@ GPU void layout_macho(Input b) {
         GLOBAL Function &f = b.functions[id];
         if (f.kind == LinkInput) { inputs++; continue; }
         if (f.external) {
-            if (f.external < 6) continue;
+            if (f.external < 7) continue;
             Token name = b.tokens[f.name];
-            string_bytes += f.kind == PollRevents ? 6 : name.end - name.start + 2;
+            string_bytes += f.kind == PollRevents ? 6 : f.kind == SignalBinding ? 8 : name.end - name.start + 2;
             symbols++;
             continue;
         }
@@ -232,20 +232,21 @@ GPU void layout_macho(Input b) {
     out[sym+12] = 21; out[sym+13] = 1;
     out[sym+16] = 29; out[sym+17] = 1;
     out[sym+20] = 37; out[sym+21] = 1;
-    LITERAL const char *names = "\0_main\0_puts\0_printf\0_malloc\0_strcmp\0_strlen";
+    out[sym+24] = 45; out[sym+25] = 1;
+    LITERAL const char *names = "\0_main\0_puts\0_printf\0_malloc\0_strcmp\0_strlen\0___error";
     GLOBAL uchar *bytes = (GLOBAL uchar *)(out+str);
-    for (uint i = 0; i < 45; i++) bytes[i] = names[i];
-    uint pos = 45;
+    for (uint i = 0; i < 54; i++) bytes[i] = names[i];
+    uint pos = 54;
     for (uint i = 0; i < st.count; i++) {
         Function f = b.functions[i];
-        if (f.external < 6) continue;
+        if (f.external < 7) continue;
         Token name = b.tokens[f.name];
         out[sym+4*f.external] = pos;
         out[sym+4*f.external+1] = 1; // N_UNDF | N_EXT
         bytes[pos++] = '_';
-        if (f.kind == PollRevents) {
-            LITERAL const char *symbol = "poll";
-            for (uint j = 0; j < 4; j++) bytes[pos++] = symbol[j];
+        if (f.kind == PollRevents || f.kind == SignalBinding) {
+            LITERAL const char *symbol = f.kind == PollRevents ? "poll" : "signal";
+            while (*symbol) bytes[pos++] = *symbol++;
         } else for (uint j = name.start; j < name.end; j++) bytes[pos++] = b.src[j];
         bytes[pos++] = 0;
     }
@@ -280,7 +281,7 @@ GPU void write_function(Input b, uint id) {
             uint delta = (b.functions[v & 65535].offset - adr) * 4;
             uint part = high ? delta >> 16 : delta & 65535;
             v = (high ? 0x72a00009 : 0x52800009) | (part << 5); // movk/movz w9
-        } else if ((v & 0xfc000000) == Call || (v >= CallPuts && v <= CallStrlen)) {
+        } else if ((v & 0xfc000000) == Call || (v >= CallPuts && v <= CallErrno)) {
             uint symbol = v >= CallPuts ? v - CallPuts + 1 : b.functions[v-Call].external;
             if (symbol) {
                 r -= 2;

@@ -5,7 +5,7 @@ enum Insn : uint {
     Push = 0xf81f0fe0, Pop = 0xf84107e0, Load = 0xf94003a0, Store = 0xf90003a0,
     Call = 0x94000000, Branch = 0x14000000, Literal = 0x10000040,
     AddressLow = 0xfe000000, AddressHigh = 0xfe010000,
-    CallPuts = 0xff000001, CallPrintf, CallMalloc, CallStrcmp, CallStrlen
+    CallPuts = 0xff000001, CallPrintf, CallMalloc, CallStrcmp, CallStrlen, CallErrno
 };
 
 struct Builder {
@@ -202,7 +202,9 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         emit(c, op == Eq ? 0x1a9f17e0 : 0x1a9f07e0);
         c.type = Bool;
     } else if (pointer_type(pending.target) || pointer_type(c.type)) {
-        if ((op != Eq && op != Ne) || (!assignable(c.b, pending.target, c.type) &&
+        bool sentinel = (handler_type(pending.target) && c.type == SignalError) ||
+                        (pending.target == SignalError && handler_type(c.type));
+        if ((op != Eq && op != Ne) || (!sentinel && !assignable(c.b, pending.target, c.type) &&
             !(pending.target == Nil && pointer_type(c.type)))) return 18;
         pop_value(c, 1);
         pop_value(c, 0);
@@ -648,7 +650,7 @@ GPU_NOINLINE uint stack_arguments(LOCAL Builder &c, Function f, uint count) {
 
 // The internal calling convention reserves x0..x7 for results and x8 for
 // the optional error. Propagation unwinds directly from the current frame.
-GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint &depth) {
+GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint &depth, bool statement) {
     if (c.b.functions[fn].attributes & Disabled) return c.error;
     if ((c.b.functions[fn].attributes & RequiresUnsafe) && !c.unsafe_depth) return 21;
     if (c.b.functions[fn].kind == PollRevents) {
@@ -676,6 +678,10 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
         return c.error;
     }
     if (word(c.b, c.i+1, "or") && c.b.tokens[c.i+2].kind == '{') {
+        if (statement && !depth && c.b.tokens[c.i+3].kind == '}') {
+            c.i += 3; // Discard both success and failure for a statement with or {}.
+            return c.error;
+        }
         if (depth == 64 || !c.b.functions[fn].result || c.b.functions[fn].second) return 19;
         uint op = kind == '!' ? ErrorFallback : Fallback;
         ops[depth++] = Operator{op, c.b.functions[fn].result, c.pc};
@@ -902,12 +908,20 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (slot >= 0) {
                     // Borrow the local for a call or a conditional output pointer.
                     uint local_type = c.types[slot];
-                    if (!c.writable[slot] || (local_type != Int && local_type != I32)) return 10;
+                    bool mask = local_type == U32 && depth && ops[depth-1].kind == Invoke &&
+                                c.b.functions[ops[depth-1].target].external;
+                    if (mask && !c.writable[slot]) {
+                        // os.signal_ignore_internal initializes a local mask through libc.
+                        uint name = c.b.functions[ops[depth-1].target].name;
+                        if (!word(c.b, name, "sigemptyset") && !word(c.b, name, "sigaddset") &&
+                            !word(c.b, name, "sigprocmask")) return 10;
+                    }
+                    if (!mask && (!c.writable[slot] || (local_type != Int && local_type != I32))) return 10;
                     bool argument = depth && (ops[depth-1].kind == Invoke ||
                                                ops[depth-1].kind == InvokePointer);
                     if (!argument && !(borrow_arm && !depth && t[c.i+2].kind == '}')) return 18;
                     local_address(c, uint(slot));
-                    c.type = local_type == Int ? IntPointer : I32Pointer;
+                    c.type = mask ? U32Pointer : local_type == Int ? IntPointer : I32Pointer;
                     c.i += 2;
                     emit(c, Push);
                     operand = false;
@@ -936,7 +950,14 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
                 if (qualified) c.i += 2;
                 if (external && t[c.i+1].kind != '(') {
-                    if (word(c.b, c.i, "MAP_FAILED")) {
+                    if (word(c.b, c.i, "errno")) {
+                        library_call(c, CallErrno);
+                        emit(c, 0xb9800000); // ldrsw x0, [x0]
+                        c.type = Int;
+                    } else if (word(c.b, c.i, "SIG_ERR")) {
+                        emit(c, 0x92800000); // mov x0, #-1
+                        c.type = SignalError;
+                    } else if (word(c.b, c.i, "MAP_FAILED")) {
                         emit(c, 0x92800000); // mov x0, #-1
                         c.type = Opaque;
                     } else {
@@ -990,6 +1011,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             } else if (word(c.b, c.i, "max_i64") || word(c.b, c.i, "min_i64")) {
                 emit(c, word(c.b, c.i, "max_i64") ? 0x92f00000 : 0xd2f00000);
                 c.type = Wide;
+            } else if (k == Number && depth && ops[depth-1].target == CStr &&
+                       (ops[depth-1].kind == Eq || ops[depth-1].kind == Ne) && word(c.b, c.i, "0")) {
+                emit(c, 0xd2800000);
+                c.type = Nil;
             } else if (k == Number) {
                 bool negative = depth && ops[depth-1].kind == Negate;
                 if (negative) depth--;
@@ -1027,7 +1052,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint fn = concrete_function(c, c.b.object[slot]-1, c.i);
                 if (fn == c.b.state->capacity) return 10;
                 if (qualified && !external && !c.b.functions[fn].exported) return 9;
-                if (c.b.functions[fn].kind == Signature || c.b.functions[fn].kind == ModuleInit) return 18;
+                if (c.b.functions[fn].kind == Signature) {
+                    if (t[c.i+1].kind != '(') return 18;
+                    ops[depth++] = Operator{CastValue, CallbackBase + fn, 0};
+                    c.i += 2;
+                    continue;
+                }
+                if (c.b.functions[fn].kind == ModuleInit) return 18;
                 c.type = c.b.functions[fn].result;
                 if (c.b.functions[fn].kind == StructDecl) {
                     if (qualified && (c.b.functions[fn].attributes & NoInit)) return 18;
@@ -1093,7 +1124,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 } else if (c.b.functions[fn].argc) return 10;
                 if (c.b.functions[fn].second) tuple = fn+1;
                 uint before = depth;
-                uint err = finish_call(c, fn, ops, depth);
+                uint err = finish_call(c, fn, ops, depth, call_statement);
                 if (err) return err;
                 if (before != depth) continue;
                 if (call_statement && !depth) { c.i++; return c.error; }
@@ -1200,7 +1231,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 } else if (f.argc != 1) return 10;
                 pop_value(c, 0);
                 uint before = depth;
-                uint err = finish_call(c, fn, ops, depth);
+                uint err = finish_call(c, fn, ops, depth, call_statement);
                 if (err) return err;
                 if (before != depth) { operand = true; continue; }
                 c.i++;
@@ -1533,7 +1564,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint before = depth;
                 if (call.kind == InvokePointer) call_pointer(c);
                 else {
-                    uint err = finish_call(c, call.target, ops, depth);
+                    uint err = finish_call(c, call.target, ops, depth, call_statement);
                     if (err) return err;
                 }
                 if (bytes) emit(c, 0x910003ff | (bytes << 10));
@@ -1544,6 +1575,17 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
         } else if (k == ')' && depth && ops[depth-1].kind == CastValue) {
             uint dest = ops[--depth].target;
+            if (callback_type(dest)) {
+                if (c.type != HandlerBase + (dest - CallbackBase)) return 18;
+                c.type = dest;
+                c.i++;
+                continue;
+            }
+            if (dest == U64 && c.type == Opaque) {
+                c.type = dest;
+                c.i++;
+                continue;
+            }
             if (dest >= Opaque) {
                 if (dest == Opaque) {
                     if (!pointer_type(c.type)) return 18;
@@ -1837,6 +1879,18 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
     bool returned = false;
     while (c.i < end && !c.error) {
         if (t[c.i].kind == ';') { c.i++; continue; }
+        if (word(c.b, c.i, "C") && t[c.i+1].kind == '.' && word(c.b, c.i+2, "errno") &&
+            t[c.i+3].kind == '=') {
+            c.i += 4;
+            uint err = value_expression(c, I32);
+            if (err) return err;
+            if (c.type != Int && c.type != I32) return 18;
+            emit(c, Push);
+            library_call(c, CallErrno);
+            emit(c, Pop | 1);
+            emit(c, 0xb9000001); // str w1, [x0]
+            continue;
+        }
         if (t[c.i].kind == '*' && t[c.i+1].kind == Name && t[c.i+2].kind == '=') {
             if (!c.unsafe_depth) return 21;
             int slot = lookup(c, c.i+1);
