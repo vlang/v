@@ -73,6 +73,8 @@ fn (mut g Generator) address_of(node &flat.Node, mut state State) !Value {
 	if binding.value.typ != .record && !binding.value.typ.is_scalar() {
 		return g.failure(node, 'expected an integer, Boolean or struct reference target')
 	}
+	// A reference can outlive the statement that exposes the struct's headers.
+	if binding.array_lengths.len > 0 { g.escaped_headers[operand.value] = true }
 	return Value{ typ: .reference, target: operand.value }
 }
 
@@ -89,7 +91,7 @@ fn (g &Generator) check_local_effect(node &flat.Node) ! {
 	}
 }
 
-fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
+fn (mut g Generator) assignment_value(node &flat.Node, mut state State, mut array_lengths []ArrayFieldLength) !Value {
 	id := g.a.child(node, 1)
 	expr := g.a.node(id)
 	if node.kind == .decl_assign {
@@ -117,6 +119,9 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 				return g.unmodeled_channel(expr, mut state)
 			}
 			return g.new_channel(expr)
+		}
+		if expr.kind == .struct_init && !expr.is_mut {
+			return g.struct_literal_with_lengths(expr, '', false, mut state, mut array_lengths)
 		}
 		if expr.kind == .spawn_expr {
 			if !g.is_modeled_worker(expr, state) { return g.spawned_value(expr, mut state) }
@@ -151,6 +156,9 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 	}
 	if value.typ in [.channel, .worker] {
 		return g.failure(node, 'channel and thread aliases are unsupported')
+	}
+	if node.kind == .decl_assign && value.typ == .record {
+		g.copy_record_array_lengths(id, '', mut state, mut array_lengths)
 	}
 	return value
 }

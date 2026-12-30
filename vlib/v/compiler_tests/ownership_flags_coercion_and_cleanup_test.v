@@ -9,21 +9,43 @@ fn ownership_output(prefix string, mode []string) string {
 	return prefix + if mode.len == 0 { '_parallel' } else { '_serial' }
 }
 
-// Each GC mode rewrites the fixture, so finish both builds before changing its source.
-fn build_ownership_modes(source string, prefix string, gc_mode string, flags []string) []os.Result {
-	return parallel.amap(ownership_build_modes, fn [source, prefix, gc_mode, flags] (mode []string) os.Result {
-		output := ownership_output(prefix, mode)
-		return os.exec([@VEXE, '-nocache', '-ownership', '-d', 'ownership', '-autofree', '-gc',
-			gc_mode, '-no-prealloc', ...flags, ...mode, '-o', output, source])
-	}, workers: 2)
+const ownership_cleanup_dir = os.join_path(os.vtmp_dir(), 'ownership_cleanup_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(ownership_cleanup_dir) or {}
 }
 
-fn test_ownership_map_clear_and_string_key_lifetime() {
-	root := os.join_path(os.vtmp_dir(), 'ownership_map_clear_pointer_${os.getpid()}')
+// Build each GC mode on first use so either test can run independently.
+fn ownership_cleanup_binaries(gc_mode string) ![]string {
+	prefix := os.join_path(ownership_cleanup_dir, gc_mode)
+	suffix := $if windows { '.exe' } $else { '' }
+	outputs := ownership_build_modes.map(ownership_output(prefix, it) + suffix)
+	if outputs.all(os.is_file(it)) {
+		return outputs
+	}
+	root := os.join_path(ownership_cleanup_dir, 'src_${gc_mode}')
 	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	shared := "type Value = int | string
+	write_ownership_cleanup_sources(root, gc_mode)!
+	flags := if gc_mode == 'vgc' { ['-keepc'] } else { []string{} }
+	mut commands := [][]string{}
+	for i, mode in ownership_build_modes {
+		commands << ['-nocache', '-ownership', '-d', 'ownership', '-autofree', '-gc', gc_mode,
+			'-no-prealloc', ...flags, ...mode, '-o', outputs[i], root]
+	}
+	// Keep the retained C files with the binaries until both tests finish.
+	results := parallel.amap(commands, fn (args []string) os.Result {
+		return cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+			'VTMP': ownership_cleanup_dir
+		})
+	}, workers: 2)
+	for result in results {
+		assert result.exit_code == 0, result.output
+	}
+	return outputs
+}
+
+fn write_ownership_cleanup_sources(root string, gc_mode string) ! {
+	mut fixture := "type Value = int | string
 
 fn clear_map[F](field &F) {
 	mut target := unsafe { field }
@@ -79,12 +101,9 @@ fn check_string_free() {
 	println('ok')
 }
 ")!
-	for gc_mode in ['vgc', 'none'] {
-		mut fixture := shared
-		mut calls := ['\tcheck_string_clear()', '\tcheck_string_free()']
-		mut expected := ['clear string map 0', 'free string map 0']
-		if gc_mode == 'none' {
-			fixture += "
+	mut calls := ['\tcheck_string_clear()', '\tcheck_string_free()']
+	if gc_mode == 'none' {
+		fixture += "
 fn check_int_clear() {
 	mut items := map[int]Value{}
 	items[1] = Value('value')
@@ -93,17 +112,35 @@ fn check_int_clear() {
 	println(items.len)
 }
 "
-			calls << '\tcheck_int_clear()'
+		calls << '\tcheck_int_clear()'
+	}
+	calls << '\tcheck_string_key_lifetime()'
+	os.write_file(os.join_path(root, 'maps.v'), fixture + '\nfn check_maps() {\n${calls.join('\n')}\n}\n')!
+	runtime_source := os.read_file(@VEXEROOT + '/vlib/v/compiler_tests/testdata/ownership_match_scope_runtime.vv')!
+	mut scope := runtime_source.replace_once('fn main()', 'fn check_match_scope()')
+	if gc_mode == 'vgc' {
+		scope += '\n' + ownership_match_scope_compile_only
+	}
+	os.write_file(os.join_path(root, 'scope.v'), scope)!
+	os.write_file(os.join_path(root, 'main.v'), "fn main() {
+	match arguments()[1] {
+		'maps' { check_maps() }
+		'scope' { check_match_scope() }
+		else { panic('unknown fixture') }
+	}
+}
+")!
+}
+
+fn test_ownership_map_clear_and_string_key_lifetime() {
+	for gc_mode in ['vgc', 'none'] {
+		mut expected := ['clear string map 0', 'free string map 0']
+		if gc_mode == 'none' {
 			expected << 'clear integer map 0'
 		}
-		calls << '\tcheck_string_key_lifetime()'
 		expected << 'ok'
-		os.write_file(source, fixture + '\nfn main() {\n${calls.join('\n')}\n}\n')!
-		prefix := os.join_path(root, 'app')
-		for i, result in build_ownership_modes(root, prefix, gc_mode, []) {
-			output := ownership_output(prefix, ownership_build_modes[i])
-			assert result.exit_code == 0, result.output
-			run := os.exec([output])
+		for output in ownership_cleanup_binaries(gc_mode)! {
+			run := os.exec([output, 'maps'])
 			assert run.exit_code == 0, run.output
 			assert run.output.trim_space().split_into_lines() == expected, run.output
 		}
@@ -136,37 +173,18 @@ fn compile_only_match_scope() {
 "
 
 fn test_ownership_match_scope_runtime_with_simple_and_staged_subjects() {
-	root := os.join_path(os.vtmp_dir(), 'ownership_match_scope_runtime_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	runtime_source := os.read_file(@VEXEROOT + '/vlib/v/compiler_tests/testdata/ownership_match_scope_runtime.vv')!
 	for gc_mode in ['none', 'vgc'] {
-		compile_only := gc_mode == 'vgc'
-		code := if compile_only {
-			runtime_source + '\n' + ownership_match_scope_compile_only
-		} else {
-			runtime_source
-		}
-		os.write_file(source, code)!
-		keep_c := if compile_only { ['-keepc'] } else { []string{} }
-		prefix := os.join_path(root, 'ownership_match_scope_${os.getpid()}_${gc_mode}')
-		for i, build in build_ownership_modes(source, prefix, gc_mode, keep_c) {
+		for i, output in ownership_cleanup_binaries(gc_mode)! {
 			mode := ownership_build_modes[i]
-			output := ownership_output(prefix, mode)
-			assert build.exit_code == 0, build.output
-			if compile_only {
-				tmp := os.vtmp_dir()
+			if gc_mode == 'vgc' {
 				c_prefix := os.file_name(output) + '.'
-				retained := os.ls(tmp)!.filter(it.starts_with(c_prefix) && it.ends_with('.tmp.c'))
+				retained := os.ls(ownership_cleanup_dir)!.filter(it.starts_with(c_prefix) && it.ends_with('.tmp.c'))
 				assert retained.len == 1, 'expected one retained C file for ${output}, got ${retained}'
-				c_path := os.join_path(tmp, retained[0])
-				defer { os.rm(c_path) or {} }
-				generated := os.read_file(c_path)!
+				generated := os.read_file(os.join_path(ownership_cleanup_dir, retained[0]))!
 				assert generated.contains('compile_only_match_scope(void) {'), '${mode}: compile-only function missing'
 				assert generated.contains('parse(string s) {'), '${mode}: parse function missing'
 			}
-			run := os.exec([output])
+			run := os.exec([output, 'scope'])
 			assert run.exit_code == 0, run.output
 			assert run.output.trim_space() == 'ok', run.output
 		}

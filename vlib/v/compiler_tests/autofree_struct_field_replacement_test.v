@@ -1,9 +1,7 @@
 import arrays.parallel
 import os
 
-const autofree_struct_field_replacement_source = r"import os
-
-struct Child {
+const autofree_struct_field_replacement_source = r"struct Child {
 mut:
 	s string
 	a []string
@@ -76,7 +74,7 @@ fn repeated_replace(n int) {
 }
 
 fn main() {
-	n := os.args.len + 5
+	n := arguments().len + 5
 	c := local_replace(n)
 	assert c.s.len == n && c.s[0] == `y`
 	assert c.a.len == 1 && c.a[0].len == n && c.a[0][0] == `b`

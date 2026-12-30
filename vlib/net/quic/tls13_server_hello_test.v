@@ -255,9 +255,44 @@ fn test_parse_extension_list_rejects_duplicate_extension() {
 	buf << test_supported_versions_ext
 	parse_extension_list(buf) or {
 		assert err.msg().contains('duplicate')
+		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter))
 		return
 	}
 	assert false, 'expected an error for a duplicate extension'
+}
+
+// A server that repeats an extension in its ServerHello, its EncryptedExtensions or a
+// certificate entry gets the same illegal_parameter code as a client that does.
+fn test_parse_server_hello_names_illegal_parameter_for_a_repeated_extension() {
+	key_exchange := []u8{len: 65, init: 0x04}
+	ks_ext := build_test_key_share_server_entry(named_group_secp256r1, key_exchange)
+	body := build_test_server_hello(test_zero_server_random, ks_ext, test_supported_versions_ext)
+	parse_server_hello(body) or {
+		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter)), '${err.code()}: ${err.msg()}'
+		return
+	}
+	assert false, 'expected an error for a repeated extension in ServerHello'
+}
+
+fn test_parse_encrypted_extensions_names_illegal_parameter_for_a_repeated_extension() {
+	mut body := [u8(0), 8]
+	body << [u8(0xff), 0x01, 0, 0]
+	body << [u8(0xff), 0x01, 0, 0]
+	parse_encrypted_extensions(body) or {
+		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter)), '${err.code()}: ${err.msg()}'
+		return
+	}
+	assert false, 'expected an error for a repeated extension in EncryptedExtensions'
+}
+
+// A certificate entry that repeats an extension gets the same code as the two parsers above.
+fn test_parse_certificate_names_illegal_parameter_for_a_repeated_extension() {
+	body := [u8(0), 0, 0, 14, 0, 0, 1, 0x30, 0, 8, 0xff, 0x01, 0, 0, 0xff, 0x01, 0, 0]
+	parse_certificate(body) or {
+		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter)), '${err.code()}: ${err.msg()}'
+		return
+	}
+	assert false, 'expected an error for a repeated extension in a certificate entry'
 }
 
 // The supported_versions extension declares five bytes but contains only one.
@@ -266,6 +301,8 @@ const truncated_extension = [u8(0x00), 0x2b, 0x00, 0x05, 0x01]
 fn test_parse_extension_list_rejects_truncated_header() {
 	parse_extension_list(truncated_extension[..3]) or {
 		assert err.msg().contains('truncated')
+		// A plain error has code 0: the server sends it as decode_error, not illegal_parameter.
+		assert err.code() == 0, '${err.code()}: ${err.msg()}'
 		return
 	}
 	assert false, 'expected an error for a truncated extension header'
@@ -274,9 +311,22 @@ fn test_parse_extension_list_rejects_truncated_header() {
 fn test_parse_extension_list_rejects_length_exceeding_buffer() {
 	parse_extension_list(truncated_extension) or {
 		assert err.msg().contains('exceeding')
+		assert err.code() == 0, '${err.code()}: ${err.msg()}'
 		return
 	}
 	assert false, 'expected an error for a declared length exceeding the buffer'
+}
+
+// A second copy of a type whose length runs past the end is a plain error, not a repeat:
+// the length is checked before the type is looked up.
+fn test_parse_extension_list_reads_the_length_before_it_looks_for_a_repeat() {
+	buf := [u8(0xff), 0x01, 0, 0, 0xff, 0x01, 0, 5, 1]
+	parse_extension_list(buf) or {
+		assert err.msg().contains('exceeding'), '${err.code()}: ${err.msg()}'
+		assert err.code() == 0, '${err.code()}: ${err.msg()}'
+		return
+	}
+	assert false, 'expected an error for a second copy whose length runs past the end'
 }
 
 fn test_parse_encrypted_extensions_empty() {

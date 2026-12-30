@@ -6,6 +6,7 @@ module chacha20
 
 import math.bits
 import encoding.binary
+import crypto.subtle
 
 // max_64bit_counter is a 64-bit maximum internal counter of original ChaCha20 variant.
 const max_64bit_counter = max_u64
@@ -32,6 +33,8 @@ mut:
 	extended bool
 	// Flag tells whether this stream has reached the counter limit
 	overflow bool
+	// Flag tells whether the key was wiped, after which there is no key stream to generate.
+	wiped bool
 
 	// counter-independent precomputed values
 	precomp bool
@@ -71,57 +74,61 @@ fn new_stream_with_options(key []u8, nonce []u8, opt Options) !Stream {
 		}
 	}
 
-	// if this an extended chacha20 construct, derives a new key and nonce
-	new_key, new_nonce := if extended {
-		xkey, xnonce := derive_xchacha20_key_nonce(key, nonce, opt.use_64bit_counter)!
-		xkey, xnonce
-	} else {
-		// otherwise, use provided key and nonce
-		key, nonce
-	}
 	// Build a new stream and setup the key
 	mut b := Stream{
 		mode:     mode
 		extended: extended
 	}
-	// store the key
-	b.key[0] = binary.little_endian_u32(new_key[0..4])
-	b.key[1] = binary.little_endian_u32(new_key[4..8])
-	b.key[2] = binary.little_endian_u32(new_key[8..12])
-	b.key[3] = binary.little_endian_u32(new_key[12..16])
-	b.key[4] = binary.little_endian_u32(new_key[16..20])
-	b.key[5] = binary.little_endian_u32(new_key[20..24])
-	b.key[6] = binary.little_endian_u32(new_key[24..28])
-	b.key[7] = binary.little_endian_u32(new_key[28..32])
-
-	// store the nonce
-	if b.mode == .standard {
-		// in standard IETF variant, first nonce was used as internal counter
-		b.nonce[0] = 0
-		b.nonce[1] = binary.little_endian_u32(new_nonce[0..4])
-		b.nonce[2] = binary.little_endian_u32(new_nonce[4..8])
-		b.nonce[3] = binary.little_endian_u32(new_nonce[8..12])
+	if extended {
+		// this is an extended chacha20 construct, so derive a new key and nonce
+		mut derived_key, derived_nonce := derive_xchacha20_key_nonce(key, nonce,
+			opt.use_64bit_counter)!
+		b.load_key(derived_key)
+		b.load_nonce(derived_nonce)
+		// the derived key belongs to this function, unlike `key`
+		subtle.secure_zero(mut derived_key)
+		$if !autofree {
+			unsafe { derived_key.free() }
+		}
 	} else {
-		// in the original variant, two's of first counter servers as 64-bit counter value
-		b.nonce[0] = 0
-		b.nonce[1] = 0
-
-		b.nonce[2] = binary.little_endian_u32(new_nonce[0..4])
-		b.nonce[3] = binary.little_endian_u32(new_nonce[4..8])
+		b.load_key(key)
+		b.load_nonce(nonce)
 	}
 	return b
 }
 
-// reset resets internal stream
+// load_nonce stores `nonce` in the stream, in the place its mode asks for: 12 bytes in the
+// standard variant, 8 bytes in the original one. The other words are the counter, which starts at 0.
+@[direct_array_access]
+fn (mut s Stream) load_nonce(nonce []u8) {
+	if s.mode == .standard {
+		// in standard IETF variant, first nonce was used as internal counter
+		s.nonce[1] = binary.little_endian_u32(nonce[0..4])
+		s.nonce[2] = binary.little_endian_u32(nonce[4..8])
+		s.nonce[3] = binary.little_endian_u32(nonce[8..12])
+	} else {
+		// in the original variant, two's of first counter servers as 64-bit counter value
+		s.nonce[2] = binary.little_endian_u32(nonce[0..4])
+		s.nonce[3] = binary.little_endian_u32(nonce[4..8])
+	}
+}
+
+// load_key stores the 32 bytes of `key` in the stream.
+@[direct_array_access]
+fn (mut s Stream) load_key(key []u8) {
+	for i in 0 .. s.key.len {
+		s.key[i] = u32(key[i * 4]) | u32(key[i * 4 + 1]) << 8 | u32(key[i * 4 + 2]) << 16 | u32(key[i * 4 + 3]) << 24
+	}
+}
+
+// reset wipes the key, the nonce and the values computed from them. It keeps the variant.
 @[unsafe]
 fn (mut s Stream) reset() {
-	// we dont reset s.mode and s.extended
-	_ := vmemset(&s.key, 0, 32)
-	_ := vmemset(&s.nonce, 0, 16)
-	s.precomp = false
-	s.p1, s.p5, s.p9, s.p13 = u32(0), u32(0), u32(0), u32(0)
-	s.p2, s.p6, s.p10, s.p14 = u32(0), u32(0), u32(0), u32(0)
-	s.p3, s.p7, s.p11, s.p15 = u32(0), u32(0), u32(0), u32(0)
+	mode, extended := s.mode, s.extended
+	// unsafe: `s` points at a whole Stream, and zero is a valid value for each of its fields.
+	unsafe { subtle.secure_zero_memory(&s, int(sizeof(Stream))) }
+	s.mode = mode
+	s.extended = extended
 }
 
 // new_curr_state creates a new State from current stream
@@ -164,13 +171,18 @@ fn (mut s Stream) keystream_full(mut dst []u8, src []u8) ! {
 		s.overflow = true
 		return error('chacha20: internal counter overflow')
 	}
+	mut ks := [64]u8{}
+	defer {
+		// unsafe: `ks` is a local fixed array.
+		unsafe { subtle.secure_zero_memory(&ks[0], ks.len) }
+	}
 	mut idx := 0
 	// process for full block_size-d msg
 	for i := 0; i < nr_blocks; i++ {
 		// for every block_sized message, we generates 64-bytes block key stream
 		// and then xor-ing this block with generated key stream
 		block := src[i * block_size..(i + 1) * block_size]
-		ks := s.keystream()!
+		s.keystream(mut ks)!
 		for j, b in ks {
 			dst[idx + j] = block[j] ^ b
 		}
@@ -183,7 +195,7 @@ fn (mut s Stream) keystream_full(mut dst []u8, src []u8) ! {
 		last_block := src[nr_blocks * block_size..]
 		// generates one 64-bytes keystream block, and xor-ing bytes
 		// in last_block with the key stream
-		ks := s.keystream()!
+		s.keystream(mut ks)!
 		for i, b in last_block {
 			dst[idx + i] = b ^ ks[i]
 		}
@@ -191,9 +203,13 @@ fn (mut s Stream) keystream_full(mut dst []u8, src []u8) ! {
 	}
 }
 
-// keystream generates and retursns a 64-bytes block of key stream and increases internal counter.
+// keystream stores a 64-bytes block of key stream in `block` and increases internal counter.
+// It returns an error after the key was wiped.
 @[direct_array_access]
-fn (mut s Stream) keystream() ![]u8 {
+fn (mut s Stream) keystream(mut block [64]u8) ! {
+	if s.wiped {
+		return error('chacha20: the key was wiped')
+	}
 	// initializes current state and working state
 	mut awal := s.new_curr_state()
 	mut ws := awal.clone()
@@ -232,14 +248,12 @@ fn (mut s Stream) keystream() ![]u8 {
 	s.inc_ctr(mut awal)!
 
 	// serializes current working state in little-endian form
-	mut block := []u8{len: block_size}
 	for i, v in ws {
 		block[i * 4] = u8(v)
 		block[i * 4 + 1] = u8(v >> 8)
 		block[i * 4 + 2] = u8(v >> 16)
 		block[i * 4 + 3] = u8(v >> 24)
 	}
-	return block
 }
 
 // precomp performs quarter round on counter-independent quartet values on running state st.

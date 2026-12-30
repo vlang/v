@@ -15,11 +15,20 @@ mut:
 	log &IncludeQueryLog
 }
 
-fn (mut db IncludeCountingConnection) select(config orm.SelectConfig, data orm.QueryData, where orm.QueryData) ![][]orm.Primitive {
+fn (mut db IncludeCountingConnection) record_select(config orm.SelectConfig) ! {
 	db.log.tables << config.table.name
 	if config.table.name == db.log.fail_table {
 		return error('include test: database unavailable')
 	}
+}
+
+fn (mut db IncludeCountingConnection) select_plan(config orm.SelectConfig, plan &orm.SqlQuery) ![][]orm.Primitive {
+	db.record_select(config)!
+	return db.DB.select_plan(config, plan)
+}
+
+fn (mut db IncludeCountingConnection) select(config orm.SelectConfig, data orm.QueryData, where orm.QueryData) ![][]orm.Primitive {
+	db.record_select(config)!
 	return db.DB.select(config, data, where)
 }
 

@@ -12,6 +12,12 @@
 - Client to work with any io.ReaderWriter
 - Interceptors for custom events, raw Request, Request, Response, raw Response
 
+A single request in a batch still receives an array response. An empty batch
+receives one invalid request error. Notifications produce no response, even
+when a handler reports an error. If a request interceptor rejects a batch member,
+the server processes the remaining requests before returning the first error.
+String parameters and results use JSON escaping.
+
 ## Usage
 ### Request/Response operations
 For both Request/Response constructors are provided and must be used for initialization.
@@ -124,3 +130,7 @@ with `jsonrpc.method_not_found` error
 Both `jsonrpc.Client` and `jsonrpc.Server` support `jsonrpc.Interceptors` - the collection of 
 on event handlers. There is an implementation of all supported interceptors called 
 `jsonrpc.LoggingInterceptor`.
+
+Use `server.is_interceptor_enabled[jsonrpc.RequestInterceptor]()` to check whether the server
+has any request callbacks. Use the callback type for the event you want to check.
+An unregistered or unsupported type returns `false`.

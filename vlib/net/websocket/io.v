@@ -149,7 +149,7 @@ fn (mut ws Client) shutdown_socket() ! {
 
 // dial_socket connects tcp socket and initializes default configurations
 fn (mut ws Client) dial_socket() !&net.TcpConn {
-	tcp_address := '${ws.uri.hostname}:${ws.uri.port}'
+	tcp_address := ws.uri.authority()
 	mut t := if ws.proxy_url == '' {
 		net.dial_tcp(tcp_address)!
 	} else {

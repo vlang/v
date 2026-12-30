@@ -93,8 +93,12 @@ fn encode[T](mut out []u8, val T) bool {
 		_ = put(mut out, `}`)
 	} $else $if T.unaliased_typ is $enum {
 		// By name or its @[json: 'name'], as x.json2 does by default.
+		// A value with no matching member (a @[flag] combination, a cast
+		// number) is written as its integer value, not as nothing.
+		mut matched := false
 		$for member in T.values {
 			if member.value == val {
+				matched = true
 				mut a := jsondoc.Attrs{
 					name: member.name
 				}
@@ -107,6 +111,9 @@ fn encode[T](mut out []u8, val T) bool {
 				}
 				_ = write_string(mut out, a.name)
 			}
+		}
+		if !matched {
+			_ = write_enum_number(mut out, val)
 		}
 	} $else $if T.unaliased_typ is $sumtype {
 		$for variant in T.variants {
@@ -721,6 +728,21 @@ fn write_i64(mut out []u8, n i64) bool {
 		return write_u64(mut out, u64(-(n + 1)) + 1)
 	}
 	return write_u64(mut out, u64(n))
+}
+
+// write_enum_number writes the backing value of an enum, as x.json2 does.
+fn write_enum_number[T](mut out []u8, val T) bool {
+	// The comparison happens in the enum's C type, which is unsigned for an unsigned
+	// backing type.
+	if unsafe { T(-1) } < unsafe { T(0) } {
+		return write_i64(mut out, i64(val))
+	}
+	mut bits := u64(val)
+	if sizeof(T) < 8 {
+		// A narrow enum is passed as an `int`, which sign-extends large values.
+		bits &= (u64(1) << (sizeof(T) * 8)) - 1
+	}
+	return write_u64(mut out, bits)
 }
 
 #include <stdlib.h>

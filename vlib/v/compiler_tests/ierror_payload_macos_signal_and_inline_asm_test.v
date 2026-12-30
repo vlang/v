@@ -2,7 +2,6 @@ import arrays.parallel
 import os
 import v.tempname
 import time
-import json2
 import v.cmdexec
 
 const ierror_free_payload_source = 'struct CustomErr {
@@ -1099,12 +1098,6 @@ struct InlineAsmRejection {
 	expected []string
 }
 
-struct InlineAsmDiagnostic {
-	file     string
-	severity string
-	message  string
-}
-
 fn test_amd64_inline_asm_rejects_invalid_operands_and_registers() {
 	cases := [
 		InlineAsmRejection{
@@ -1275,16 +1268,15 @@ fn check_inline_asm_rejections(name string, cases []InlineAsmRejection) ! {
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
 	output := os.join_path(root, 'out.c')
-	result := run_inline_asm_c(['-os', 'linux', '-arch', 'amd64', '-cc', 'clang', '-json-errors',
-		'-o', output, root])
+	result := run_inline_asm_c(['-os', 'linux', '-arch', 'amd64', '-cc', 'clang', '-nocolor',
+		'-message-limit', '1000', '-o', output, root])
 	assert result.exit_code != 0, result.output
 
 	mut errors := map[string][]string{}
 	for line in result.output.split_into_lines() {
-		diagnostic := json2.decode[InlineAsmDiagnostic](line) or { panic(line) }
-		if diagnostic.severity == 'error' {
-			errors[os.file_name(diagnostic.file)] << diagnostic.message
-		}
+		location, message := line.split_once(': error: ') or { continue }
+		file := location.all_before_last(':').all_before_last(':')
+		errors[os.file_name(file)] << message
 	}
 	for case in cases {
 		messages := errors['${case.name}.v']

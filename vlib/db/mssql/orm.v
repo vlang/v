@@ -61,14 +61,14 @@ pub fn (mut conn Connection) delete(table orm.Table, where orm.QueryData) ! {
 
 // create is used internally by V's ORM for table creation.
 pub fn (mut conn Connection) create(table orm.Table, fields []orm.TableField) ! {
-	query := orm.orm_table_gen(.mssql, table, '"', true, 0, fields, mssql_type_from_v, true) or {
-		return err
+	for stmt in create_statements(table, fields)! {
+		conn.query(stmt)!
 	}
-	for stmt in query.split(';') {
-		if stmt.trim_space() != '' {
-			conn.query('${stmt};')!
-		}
-	}
+}
+
+// create_statements returns the DDL that creates `table`, one statement per element.
+fn create_statements(table orm.Table, fields []orm.TableField) ![]string {
+	return orm.orm_table_statements(.mssql, table, '"', true, 0, fields, mssql_type_from_v, true)
 }
 
 // drop is used internally by V's ORM for table destruction.

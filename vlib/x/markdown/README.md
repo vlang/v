@@ -21,23 +21,31 @@ extensions. Designed for feature parity with
 - **Link reference definitions** for DRY Markdown
 
 HTML output follows CommonMark block boundaries, including a newline before a
-nested list or code block inside a tight list. Image alt text flattens inline
-formatting, nested links, and images to their text content.
+nested list or code block inside a tight list.
+Unindented block quotes and fenced code end a list item. A label like `#123` can continue it.
+Image alt text flattens inline formatting, nested links and images to their text content.
+Line breaks in image descriptions become spaces.
 Numeric character references follow CommonMark digit limits and replace invalid Unicode values
-with U+FFFD. URI autolinks allow empty scheme payloads and reject ASCII control characters.
+with U+FFFD. URI autolinks keep their scheme, allow empty payloads and reject
+ASCII control characters.
 
 ### GFM Extensions (via `.gfm()` helper or individual extensions)
 - **Tables**: `| col | col |` with alignment (`:--`, `:--:`, `--:`)
-- **Strikethrough**: `~~text~~`
+- **Strikethrough**: `~~text~~` uses the same flanking rules as `**text**`.
+  Whitespace immediately inside either marker prevents a match. Escaped tildes
+  and tildes inside code spans stay literal.
 - **Task lists**: `- [ ] todo` and `- [x] done`
-- **Linkify**: bare URLs become links
+- **Linkify**: bare URLs become links when text follows the scheme
 
 ### Additional Extensions
 - **Footnotes**: `[^1]` references and `[^1]: footnote text` definitions
 - **Typographer**: smart punctuation (`--` → en-dash, `---` → em-dash,
-  `...` → ellipsis, smart quotes)
-- **Auto-heading IDs**: automatic `id` attributes on headings from text content
-- **Definition lists**: Pandoc-style (requires extension)
+  `...` → ellipsis, smart quotes based on surrounding Unicode characters)
+- **Auto-heading IDs**: `auto_heading_id` uses heading text, including link labels,
+  image descriptions and code, while omitting destinations and HTML tags. IDs keep
+  Unicode letters and digits. Duplicate IDs receive numeric suffixes such as
+  `example-1`, skipping IDs already used by headings in the same document.
+- **Definition lists**: Pandoc-style, with whitespace after the colon marker
 
 ## Quick Start
 
@@ -119,6 +127,7 @@ fn main() {
 - `to_html(src: string) string` - Convert Markdown to HTML with default settings
 - `to_html(src: string, opts: Options) string` - Convert with custom options
 - `to_plaintext(src: string) string` - Convert Markdown to UTF-8 plain text
+  Ordered lists retain their starting number, including zero.
 - `to_plaintext(src: string, opts: Options) string` - Convert plain text with options
 - `parse_inline(src: string, opts: Options, ref_map: map) []&Node` - Parse inline content only
 
@@ -173,7 +182,7 @@ pub mut:
 An AST node. Navigate with `.children`, inspect with `.kind`, `.literal`, `.level`, etc.
 
 Methods:
-- `text_content() string` - Extract plain text from this node and descendants
+- `text_content() string` - Extract text from descendants or a leaf block’s literal text
 - `walk(f: fn(&Node) bool) bool` - Traverse AST pre-order; return false from callback to stop
 
 ### Extensions
@@ -232,6 +241,12 @@ html = markdown.to_html('- [x] done', markdown.Options{ task_list: true })
 
 ### Tables (GFM)
 
+The header and separator must have the same number of cells. Body rows are padded
+with empty cells or trimmed to the header width. A line without pipes still counts
+as a row until a blank line or another block, such as a heading, ends the table.
+
+Escape a pipe as `\|` to include it in a cell, even at the end of a row.
+
 ```v oksyntax
 import x.markdown
 
@@ -240,6 +255,11 @@ html := markdown.to_html(src, markdown.Options{ tables: true })
 ```
 
 ### Footnotes
+
+With footnotes enabled, a definition can contain a single word or multiple blocks.
+Indent continuation lines by four spaces and keep any additional indentation for code.
+Undefined references remain literal and do not affect numbering. Repeated references
+share one number and have individual HTML backlinks.
 
 ```v oksyntax
 import x.markdown
@@ -297,8 +317,9 @@ fn test_my_markdown() {
 Top-level bullet and ordered list markers may have up to three leading spaces.
 Continuation lines use the item's indentation; further indented markers form nested lists.
 Leading tabs used for block indentation expand to four-column tab stops.
-Tabs after a line's first non-whitespace character remain literal content,
-including in fenced and indented code blocks.
+Inside a fenced code block, tabs beyond the opening fence's indentation stay literal.
+If only part of a tab is removed, the remaining columns become spaces.
+Tabs after a line's first non-whitespace character also remain literal.
 
 - Follow V style guidelines (use `v fmt -w` on edits)
 - Add tests for new features

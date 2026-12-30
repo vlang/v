@@ -15,7 +15,7 @@ pub:
 
 // new creates a IA5String element from string s.
 pub fn IA5String.new(s string) !IA5String {
-	if !valid_ia5string(s) {
+	if !is_seven_bit_ascii(s) {
 		return error('IA5String: contains non-ascii chars')
 	}
 	return IA5String{
@@ -30,7 +30,7 @@ pub fn (v IA5String) tag() Tag {
 
 // payload returns the payload of IA5String type element.
 pub fn (v IA5String) payload() ![]u8 {
-	if !v.value.is_ascii() {
+	if !is_seven_bit_ascii(v.value) {
 		return error('IA5String: contains non-ascii chars')
 	}
 	return v.value.bytes()
@@ -87,7 +87,7 @@ fn IA5String.decode_with_rule(bytes []u8, rule EncodingRule) !(IA5String, int) {
 
 // from_bytes creates a new IA5String from bytes b
 fn IA5String.from_bytes(b []u8) !IA5String {
-	if b.any(it < u8(` `) || it > u8(`~`)) {
+	if b.any(it > 0x7f) {
 		return error('IA5String: bytes contains non-ascii chars')
 	}
 	return IA5String{
@@ -95,7 +95,12 @@ fn IA5String.from_bytes(b []u8) !IA5String {
 	}
 }
 
-// Utility function
-fn valid_ia5string(s string) bool {
-	return s.is_ascii()
+// IA5String and the supported GeneralString subset include ASCII control characters.
+fn is_seven_bit_ascii(s string) bool {
+	for b in s {
+		if b > 0x7f {
+			return false
+		}
+	}
+	return true
 }

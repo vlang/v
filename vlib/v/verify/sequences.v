@@ -261,7 +261,12 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	index_bits := g.checked_index(node, value, mut state)!
 	// The element is read after the index was evaluated.
 	current := if g.can_change(g.a.child(node, 1)) {
-		g.reread_sequence(g.a.child(node, 0), value, state) or { value }
+		owner := g.a.child(node, 0)
+		g.reread_sequence(owner, value, state) or {
+			// The call can write through a shared buffer even if it
+			// cannot reach the field's header. Read the new snapshot.
+			g.snapshot(owner, state) or { value }
+		}
 	} else {
 		value
 	}
@@ -360,6 +365,12 @@ fn (mut g Generator) indexed_record(records RecordArray, offset string) Value {
 	return result
 }
 
+fn (g &Generator) index_preserves_array_field(node &flat.Node, state State) bool {
+	call := g.array_field_index_call(node, state) or { return false }
+	root := g.cache_root(g.a.child(node, 0)) or { return false }
+	return g.simple_array_call(call, state) != none && g.call_preserves_local_record(call, root, state)
+}
+
 fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State) !string {
 	index_id := g.a.child(node, 1)
 	active := g.can_change(index_id)
@@ -370,7 +381,8 @@ fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State
 		index = g.fresh_scalar(g.source_text(g.a.node(index_id)), .signed64)
 	}
 	// `a[f(mut a)]` takes the length before or after the call.
-	if active && g.reread_sequence(g.a.child(node, 0), value, state) == none {
+	if active && g.reread_sequence(g.a.child(node, 0), value, state) == none
+		&& !g.index_preserves_array_field(node, state) {
 		g.check_order(g.a.child(node, 0), g.effects_since(mark, state), state)!
 	}
 	if !index.typ.is_integer() { return g.failure(node, 'an element index must be an integer') }
@@ -462,6 +474,13 @@ fn (mut g Generator) spread_part(id flat.NodeId, spread bool, mut state State) !
 	return RecordArray{}
 }
 
+// Resolve aliases for the layout check only. Method lookup still needs the declared type.
+fn (g &Generator) is_struct_array_element(element string) bool {
+	if element.starts_with('&') { return false }
+	layout := g.receiver_owner(element, '')
+	return layout in g.structs && layout !in g.interfaces
+}
+
 // A spread of a parameter or a large literal has a known length and
 // element type even when there is no snapshot of its fields.
 fn (g &Generator) spread_shape(value Value) RecordArray {
@@ -469,10 +488,7 @@ fn (g &Generator) spread_shape(value Value) RecordArray {
 		return RecordArray{}
 	}
 	element := element_type_name(value.type_name)
-	layout := g.receiver_owner(element, '')
-	if element.starts_with('&') || layout !in g.structs || layout in g.interfaces {
-		return RecordArray{}
-	}
+	if !g.is_struct_array_element(element) { return RecordArray{} }
 	return RecordArray{ element: element, length: value.length }
 }
 
@@ -648,6 +664,13 @@ fn (g &Generator) stable_record_elements(children []flat.NodeId, before OrderMar
 	return children[1..].all(g.stable_record_operand(it, state))
 }
 
+// An explicit fixed array type takes precedence over the first element.
+fn (g &Generator) record_literal_element(node &flat.Node) string {
+	if node.typ != 0 { return g.type_key_at(node, element_type_name(node.typ_text())) }
+	if node.children_count == 0 { return '' }
+	return g.literal_elements[int(g.a.child(node, 0))]
+}
+
 fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mut state State) !Value {
 	if node.children_count == 0 {
 		if fixed || g.in_contract || g.constant_stack.len > 0 {
@@ -687,15 +710,11 @@ fn (mut g Generator) array_literal(node &flat.Node, fixed bool, local string, mu
 			// The first element was evaluated; the others are forgotten too.
 			if value.typ == .record { g.record_invariant(node, value, mut state, false)! }
 			g.escape_value(value, state)
-			if local != '' && value.typ == .record && value.interface_name == '' {
+			if value.typ == .record && value.interface_name == '' {
 				// The element type survives even when writes or the size limit
 				// prevent us from saving the fields. Evaluate each element once.
-				element := if node.typ != 0 {
-					g.type_key_at(node, element_type_name(node.typ_text()))
-				} else {
-					g.literal_elements[int(children[0])]
-				}
-				capture := children.len <= max_copied_elements
+				element := g.record_literal_element(node)
+				capture := local != '' && children.len <= max_copied_elements
 					&& !g.record_carries_pointers(value.record_name, 0)
 					&& g.stable_record_elements(children, before, state)
 				if capture { values << value }
@@ -1112,21 +1131,7 @@ fn (mut g Generator) unmodeled_slice(node &flat.Node, value Value, mut state Sta
 	length := g.fresh_length('${g.source_text(node)}.len')
 	state.path = g.path_and(state.path, '(bvule ${length} ${value.length})')
 	if value.typ == .text { return g.text_of_length(length) }
-	if root := g.address_root(g.a.child(node, 0)) {
-		if binding := state.bindings[root] {
-			if binding.is_mut { g.share_local(node, root)! }
-			g.escaped[root] = true
-		}
-	}
-	g.shares_locals = true
-	term := g.fresh_array(value.element_type)
-	g.escaped_terms[term] = true
-	return Value{
-		...value
-		term:         term
-		length:       length
-		fixed_length: -1
-	}
+	return g.shared_array_slice(node, value, length, value.type_name, state)
 }
 
 // ArrayCopy describes the initial contents of a fixed array slice before
@@ -1209,10 +1214,19 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 			fixed_length: -1
 		}
 	}
+	return g.shared_array_slice(node, value, length, type_name, state)
+}
+
+fn (mut g Generator) shared_array_slice(node &flat.Node, value Value, length string, type_name string, state State) !Value {
 	if root := g.address_root(g.a.child(node, 0)) {
 		if binding := state.bindings[root] {
 			if binding.is_mut { g.share_local(node, root)! }
-			g.escaped[root] = true
+			// A dynamic field slice shares the elements without exposing the
+			// enclosing record or the field's array header. A fixed array can
+			// store its elements directly inside the record.
+			if binding.is_mut || binding.value.typ != .record || value.fixed_length >= 0 {
+				g.escaped[root] = true
+			}
 		}
 	}
 	g.shares_locals = true

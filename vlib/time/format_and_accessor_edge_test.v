@@ -62,6 +62,20 @@ fn test_ordinal_suffix_for_teens_and_tens() {
 	}
 }
 
+fn test_day_of_year_ordinal_suffix() {
+	first := time.new(year: 2023, month: 1, day: 1)
+	for day in [111, 112, 113, 211, 212, 213, 311, 312, 313] {
+		assert first.add_days(day - 1).custom_format('DDDo') == '${day}th'
+	}
+	for day, expected in {
+		121: '121st'
+		122: '122nd'
+		123: '123rd'
+	} {
+		assert first.add_days(day - 1).custom_format('DDDo') == expected
+	}
+}
+
 fn test_update_http_header_is_a_no_op_for_the_same_second() {
 	mut buf := [29]u8{}
 	stamp := i64(1735689600)

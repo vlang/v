@@ -88,6 +88,7 @@ pub fn hsl(h f64, s f64, l f64, a u8) Color {
 
 // parse_color parses an SVG/CSS color: #rgb, #rrggbb, rgb(), rgba(),
 // hsl(), hsla(), named colors, transparent, currentColor and none.
+// Hues accept unitless degrees or angles in deg, grad, rad or turn.
 pub fn parse_color(input string) !Color {
 	s := input.trim_space().to_lower()
 	if s == '' {
@@ -209,7 +210,7 @@ fn parse_hsl_color(s string, has_alpha bool) !Color {
 	if parts.len < 3 {
 		return error('hsl() needs 3 components')
 	}
-	hv := parse_number(parts[0]) or { return error('bad hue') }
+	hue := parse_angle(parts[0]) or { return error('bad hue') }
 	sp := parts[1]
 	lp := parts[2]
 	sv := parse_number(sp.trim_right('%')) or { return error('bad saturation') }
@@ -229,7 +230,7 @@ fn parse_hsl_color(s string, has_alpha bool) !Color {
 			}
 		}
 	}
-	return hsl(hv, clamp_limits(sv / 100, 0, 1), clamp_limits(lv / 100, 0, 1), u8(a))
+	return hsl(hue.to_deg(), clamp_limits(sv / 100, 0, 1), clamp_limits(lv / 100, 0, 1), u8(a))
 }
 
 // with_alpha returns a copy of the color with a new alpha channel.

@@ -16,15 +16,6 @@ fn build_array_method_program(name string, source string) !os.Result {
 	return os.exec([@VEXE, '-o', os.join_path(array_method_root, name), file])
 }
 
-fn run_array_method_program(name string, source string) !string {
-	result := build_array_method_program(name, source)!
-	assert result.exit_code == 0, result.output
-	binary := os.join_path(array_method_root, name + $if windows { '.exe' } $else { '' })
-	run := os.exec([binary])
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
-}
-
 fn test_bytestr_and_join_need_their_element_type() {
 	// Direct errors stop the checker before it reaches generic instantiations.
 	direct := build_array_method_program('direct', 'fn main() {
@@ -77,8 +68,7 @@ fn main() {
 	}
 }
 
-fn test_bytestr_and_join_keep_working_on_their_element_type() {
-	output := run_array_method_program('valid', 'type Byte = u8
+const valid_array_method_source = 'type Byte = u8
 type Str = string
 
 fn pick_bytes[T](a []T) string {
@@ -93,7 +83,7 @@ fn pick_alias[T](a []T) string {
 	return a.join(",")
 }
 
-fn main() {
+fn valid_elements() {
 	println([u8(97)].bytestr())
 	println(["a", "b"].join(","))
 	println([Byte(97)].map(u8(it)).bytestr())
@@ -101,13 +91,50 @@ fn main() {
 	println(pick_strings(["a"]))
 	println(pick_alias([Str("a")]))
 }
-')!
+
+type Ints = []int
+
+fn (a Ints) join(sep string) string {
+	return "ints" + sep
+}
+
+fn pick[T](a T) string {
+	return a.join(",")
+}
+
+fn generic_alias_method() {
+	println(pick(Ints([1])))
+}
+
+fn main() {
+	match arguments()[1] {
+		"valid_elements" { valid_elements() }
+		"generic_alias_method" { generic_alias_method() }
+		else { panic("unknown array method case") }
+	}
+}
+'
+
+// Build on first use for -run-only and run each case in its own process.
+fn run_array_method_case(name string) !string {
+	program := 'valid'
+	binary := os.join_path(array_method_root, program + $if windows { '.exe' } $else { '' })
+	if !os.is_file(binary) {
+		result := build_array_method_program(program, valid_array_method_source)!
+		assert result.exit_code == 0, result.output
+	}
+	run := os.exec([binary, name])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+fn test_bytestr_and_join_keep_working_on_their_element_type() {
+	output := run_array_method_case('valid_elements')!
 	assert output.split_into_lines() == ['a', 'a,b', 'a', 'a', 'a', 'a'], output
 }
 
 fn test_generic_join_calls_the_method_of_an_array_alias() {
-	source := 'type Ints = []int\n\nfn (a Ints) join(sep string) string {\n\treturn "ints" + sep\n}\n\nfn pick[T](a T) string {\n\treturn a.join(",")\n}\n\nfn main() {\n\tprintln(pick(Ints([1])))\n}\n'
-	output := run_array_method_program('generic_alias_method', source)!
+	output := run_array_method_case('generic_alias_method')!
 	assert output == 'ints,'
 }
 

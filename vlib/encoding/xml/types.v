@@ -46,6 +46,8 @@ pub struct DTDElement {
 pub:
 	name       string   @[required]
 	definition []string @[required]
+	keyword    string // ANY or EMPTY in place of a parenthesized definition
+	occurrence string // Optional *, + or ? after the outer group
 }
 
 pub struct DocumentTypeDefinition {

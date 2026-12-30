@@ -228,6 +228,7 @@ const marker_dqt = 0xDB
 const marker_dac = 0xCC
 const marker_dri = 0xDD
 const marker_sos = 0xDA
+const marker_app0 = 0xE0
 const marker_app14 = 0xEE
 const marker_rst0 = 0xD0
 const marker_rst7 = 0xD7
@@ -818,6 +819,7 @@ mut:
 	center           int
 	idct_pass1_bits  int
 	adobe_transform  int
+	has_jfif         bool
 	cr_r_tab         []int
 	cb_b_tab         []int
 	cr_g_tab         []int
@@ -1102,7 +1104,7 @@ fn (mut d JpegDecoder) parse_sof(marker int) ! {
 		return error('JPEG dimensions exceed the supported buffer size')
 	}
 	d.ch_count = d.read_byte()!
-	if d.ch_count < 1 || d.ch_count > 4 {
+	if d.ch_count !in [1, 3, 4] {
 		return error('Unsupported component count: ${d.ch_count}')
 	}
 	mut comps := []Component{len: d.ch_count}
@@ -1110,6 +1112,9 @@ fn (mut d JpegDecoder) parse_sof(marker int) ! {
 		comp_id := d.read_byte()!
 		sampling := d.read_byte()!
 		quant_idx := d.read_byte()!
+		if quant_idx > 3 {
+			return error('Invalid quantization table index: ${quant_idx}')
+		}
 		mut c := Component{}
 		c.id = comp_id
 		c.h_samp = (sampling >> 4) & 0x0F
@@ -1152,7 +1157,11 @@ fn (mut d JpegDecoder) parse_sof(marker int) ! {
 		render_need += i64(bw) * 8 * bh * 8 + i64(aw) * ah
 		hf := max_h / c.h_samp
 		vf := max_v / c.v_samp
-		render_need += i64(aw) * hf * ah * vf
+		if max_h % c.h_samp != 0 || max_v % c.v_samp != 0 {
+			render_need += i64(d.width) * d.height
+		} else if hf != 1 || vf != 1 {
+			render_need += i64(aw) * hf * ah * vf
+		}
 		if aw > cs_max {
 			cs_max = aw
 		}
@@ -1295,6 +1304,9 @@ fn (mut d JpegDecoder) parse_adobe_transform() ! {
 fn (mut d JpegDecoder) parse_sos() ! {
 	d.skip_bytes(2)
 	comp_count := d.read_byte()!
+	if comp_count == 0 || comp_count > 4 {
+		return error('Invalid scan component count: ${comp_count}')
+	}
 	mut scan_comps := d.arena.alloc_small(comp_count)!
 	mut sc_n := 0
 	for _ in 0 .. comp_count {
@@ -1302,9 +1314,16 @@ fn (mut d JpegDecoder) parse_sos() ! {
 		tables := d.read_byte()!
 		for idx, c in d.components {
 			if c.id == comp_id {
+				dc_table := (tables >> 4) & 0x0F
+				ac_table := tables & 0x0F
+				// Arithmetic-coded frames use 16 tables (num_arith_tbls);
+				// Huffman-coded frames only have 4.
+				if !d.arithmetic && (dc_table > 3 || ac_table > 3) {
+					return error('Invalid Huffman table number in scan header: DC ${dc_table}, AC ${ac_table}')
+				}
 				mut cc := d.components[idx]
-				cc.dc_table = (tables >> 4) & 0x0F
-				cc.ac_table = tables & 0x0F
+				cc.dc_table = dc_table
+				cc.ac_table = ac_table
 				d.components[idx] = cc
 				scan_comps[sc_n] = idx
 				sc_n++
@@ -1314,6 +1333,9 @@ fn (mut d JpegDecoder) parse_sos() ! {
 	}
 	ss := d.read_byte()!
 	se := d.read_byte()!
+	if se > 63 || ss > se {
+		return error('Invalid spectral selection range: Ss=${ss}, Se=${se}')
+	}
 	approx := d.read_byte()!
 	ah := (approx >> 4) & 0x0F
 	al := approx & 0x0F
@@ -2415,6 +2437,10 @@ fn upsample_plane(plane []i16, src_w int, src_h int, mut result []i16, dst_w int
 				}
 				base := y * dst_w
 				rp[base] = i16(upsample_2x2_left(int(cp[0]), 0, true))
+				if src_w == 1 {
+					rp[base + 1] = i16(upsample_2x2_right(int(cp[0]), 0, true))
+					continue
+				}
 				rp[base + 1] = i16(upsample_2x2_right(int(cp[0]), int(cp[1]), false))
 				for c in 1 .. src_w - 1 {
 					rp[base + 2 * c] = i16(upsample_2x2_left(int(cp[c]), int(cp[c - 1]), false))
@@ -2429,6 +2455,10 @@ fn upsample_plane(plane []i16, src_w int, src_h int, mut result []i16, dst_w int
 			for y in 0 .. src_h {
 				base := y * dst_w
 				rp[base] = plane[y * src_w]
+				if src_w == 1 {
+					rp[base + 1] = rp[base]
+					continue
+				}
 				rp[base + 1] = i16((int(plane[y * src_w]) * 3 + int(plane[y * src_w + 1]) + 2) >> 2)
 				for c in 1 .. src_w - 1 {
 					rp[base + 2 * c] = i16((int(plane[y * src_w + c]) * 3 + int(plane[y * src_w + c - 1]) + 1) >> 2)
@@ -2866,25 +2896,61 @@ fn (mut d JpegDecoder) render() !common.Image {
 		}
 		return common.Image{ width: out_w, height: out_h, rgba: rgba }
 	}
-	if d.ch_count == 4 {
-		mut cmyk_planes := [4][]i16{}
-		mut cmyk_widths := [4]int{}
-		cmyk_planes[0] = planes[0]
-		cmyk_widths[0] = dims[0]
-		for i in 1 .. 4 {
-			hf := max_h / comps[i].h_samp
-			vf := max_v / comps[i].v_samp
-			mut up := d.arena.alloc_i16(dims[2 * i] * hf * (dims[2 * i + 1] * vf))!
-			mut cs := d.arena.alloc_i16(dims[2 * i])!
-			upsample_plane(planes[i], dims[2 * i], dims[2 * i + 1], mut up, dims[2 * i] * hf,
-				dims[2 * i + 1] * vf, hf, vf, mut cs)
-			cmyk_planes[i] = up
-			cmyk_widths[i] = dims[2 * i] * hf
+	// Use component IDs only when no marker specifies the color space.
+	rgb := d.ch_count == 3 && !d.has_jfif && (d.adobe_transform == 0
+		|| (d.adobe_transform == -1 && comps[0].id == `R` && comps[1].id == `G`
+			&& comps[2].id == `B`))
+	// In 4:2:0 the fused color loop upsamples both chroma planes itself.
+	fused_chroma := d.ch_count == 3 && !rgb && comps[1].h_samp * 2 == max_h
+		&& comps[1].v_samp * 2 == max_v && comps[2].h_samp * 2 == max_h
+		&& comps[2].v_samp * 2 == max_v
+	// Component zero can also be subsampled. Each upsample finishes before
+	// the next starts, so all planes share the single scratch row in the arena.
+	mut cs := d.arena.alloc_i16(out_w)!
+	for i in 0 .. d.ch_count {
+		c := comps[i]
+		if (fused_chroma && i > 0) || (c.h_samp == max_h && c.v_samp == max_v) {
+			continue
 		}
+		w := dims[2 * i]
+		h := dims[2 * i + 1]
+		if max_h % c.h_samp != 0 || max_v % c.v_samp != 0 {
+			// A fractional ratio cannot be represented by an integer scale.
+			mut up := d.arena.alloc_i16(out_w * out_h)!
+			for y in 0 .. out_h {
+				src := (y * c.v_samp / max_v) * w
+				for x in 0 .. out_w {
+					up[y * out_w + x] = planes[i][src + x * c.h_samp / max_h]
+				}
+			}
+			planes[i] = up
+			dims[2 * i] = out_w
+		} else {
+			hf := max_h / c.h_samp
+			vf := max_v / c.v_samp
+			mut up := d.arena.alloc_i16(w * hf * h * vf)!
+			upsample_plane(planes[i], w, h, mut up, w * hf, h * vf, hf, vf, mut cs)
+			planes[i] = up
+			dims[2 * i] = w * hf
+		}
+	}
+	if rgb {
+		for y in 0 .. out_h {
+			for x in 0 .. out_w {
+				pos := (y * out_w + x) * 4
+				for i in 0 .. 3 {
+					rgba[pos + i] = lut[planes[i][y * dims[2 * i] + x]]
+				}
+				rgba[pos + 3] = 255
+			}
+		}
+		return common.Image{ width: out_w, height: out_h, rgba: rgba }
+	}
+	if d.ch_count == 4 {
 		// P6: cmyk planes sized to cover out_w*out_h; indices in range.
 		mut cmyk_ptrs := unsafe { [&i16(0), &i16(0), &i16(0), &i16(0)] }
 		for i in 0 .. 4 {
-			cmyk_ptrs[i] = unsafe { &cmyk_planes[i][0] }
+			cmyk_ptrs[i] = unsafe { &planes[i][0] }
 		}
 		if nthreads > 1 {
 			done := new_barrier_counter()
@@ -2893,8 +2959,8 @@ fn (mut d JpegDecoder) render() !common.Image {
 				y0, y1 := band_range(out_h, k, nthreads)
 				if y1 > y0 {
 					spawn cmyk_worker(dptr, p32, cmyk_ptrs[0], cmyk_ptrs[1], cmyk_ptrs[2],
-						cmyk_ptrs[3], cmyk_widths[0], cmyk_widths[1], cmyk_widths[2],
-						cmyk_widths[3], out_w, y0, y1, done)
+						cmyk_ptrs[3], dims[0], dims[2], dims[4],
+						dims[6], out_w, y0, y1, done)
 					tasks++
 				}
 			}
@@ -2902,20 +2968,11 @@ fn (mut d JpegDecoder) render() !common.Image {
 			free_barrier_counter(done)
 		} else {
 			cmyk_rows(dptr, p32, cmyk_ptrs[0], cmyk_ptrs[1], cmyk_ptrs[2], cmyk_ptrs[3],
-				cmyk_widths[0], cmyk_widths[1], cmyk_widths[2], cmyk_widths[3], out_w, 0, out_h)
+				dims[0], dims[2], dims[4], dims[6], out_w, 0, out_h)
 		}
 		return common.Image{ width: out_w, height: out_h, rgba: rgba }
 	}
 	yw := dims[0]
-	cb_h_factor := max_h / comps[1].h_samp
-	cb_v_factor := max_v / comps[1].v_samp
-	cr_h_factor := max_h / comps[2].h_samp
-	cr_v_factor := max_v / comps[2].v_samp
-	// M2: the common 4:2:0 case (both chroma planes h2v2, hence equal
-	// source dims) fuses the chroma upsample into the color loop and
-	// skips materializing cb_up/cr_up entirely.
-	fused_chroma := cb_h_factor == 2 && cb_v_factor == 2 && cr_h_factor == 2
-		&& cr_v_factor == 2 && dims[2] == dims[4] && dims[3] == dims[5]
 	yp := unsafe { &planes[0][0] }
 	lp := unsafe { &lut[0] }
 	if fused_chroma {
@@ -2941,22 +2998,11 @@ fn (mut d JpegDecoder) render() !common.Image {
 		}
 		return common.Image{ width: out_w, height: out_h, rgba: rgba }
 	}
-	cb_w := dims[2] * cb_h_factor
-	cr_w := dims[4] * cr_h_factor
-	mut cb_up := d.arena.alloc_i16(dims[2] * cb_h_factor * (dims[3] * cb_v_factor))!
-	mut cb_cs := d.arena.alloc_i16(dims[2])!
-	upsample_plane(planes[1], dims[2], dims[3], mut cb_up, dims[2] * cb_h_factor,
-		dims[3] * cb_v_factor, cb_h_factor, cb_v_factor, mut cb_cs)
-	mut cr_up := d.arena.alloc_i16(dims[4] * cr_h_factor * (dims[5] * cr_v_factor))!
-	mut cr_cs := d.arena.alloc_i16(dims[4])!
-	upsample_plane(planes[2], dims[4], dims[5], mut cr_up, dims[4] * cr_h_factor,
-		dims[5] * cr_v_factor, cr_h_factor, cr_v_factor, mut cr_cs)
-	// P6: every index below is provably in range (planes/cb_up/cr_up are
-	// sized to cover out_w*out_h after upsample; ycbcr_to_rgb clamps
-	// r/g/b to [0, max_sample] so the 4096-entry LUT index is safe), so
-	// the per-pixel bounds checks are elided.
-	cbp := unsafe { &cb_up[0] }
-	crp := unsafe { &cr_up[0] }
+	cb_w := dims[2]
+	cr_w := dims[4]
+	// The chroma planes now cover the entire output.
+	cbp := unsafe { &planes[1][0] }
+	crp := unsafe { &planes[2][0] }
 	if nthreads > 1 {
 		done := new_barrier_counter()
 		mut tasks := 0
@@ -3013,6 +3059,17 @@ fn (mut d JpegDecoder) load_jpeg() !common.Image {
 			d.parse_dac()!
 		} else if marker == marker_dqt {
 			d.parse_dqt()!
+		} else if marker == marker_app0 {
+			length := d.read_word()!
+			if length < 2 {
+				return error('Invalid APP0 segment length')
+			}
+			i := d.pos
+			if length >= 7 && i + 5 <= d.data.len && d.data[i] == `J` && d.data[i + 1] == `F`
+				&& d.data[i + 2] == `I` && d.data[i + 3] == `F` && d.data[i + 4] == 0 {
+				d.has_jfif = true
+			}
+			d.skip_bytes(length - 2)
 		} else if marker == marker_app14 {
 			d.parse_adobe_transform()!
 		} else if marker == marker_dri {

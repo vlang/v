@@ -240,6 +240,10 @@ pub fn (v Vec4[T]) magnitude() T {
 	if v.x == 0 && v.y == 0 && v.z == 0 && v.w == 0 {
 		return T(0)
 	}
+	$if T is $float && T !is $alias {
+		scale, length := scaled_norm(f64(v.x), f64(v.y), f64(v.z), f64(v.w))
+		return T(scale * length)
+	}
 	return T(math.sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z) + (v.w * v.w)))
 }
 
@@ -300,25 +304,9 @@ pub fn (v Vec4[T]) eq_epsilon(u Vec4[T]) bool {
 	return v.eq_approx[T, T](u, T(vec_epsilon))
 }
 
-// eq_approx returns whether these vectors are approximately equal within `tolerance`.
+// eq_approx checks each component against an absolute or relative tolerance.
 pub fn (v Vec4[T]) eq_approx[T, U](u Vec4[T], tolerance U) bool {
-	diff_x := math.abs(v.x - u.x)
-	diff_y := math.abs(v.y - u.y)
-	diff_z := math.abs(v.z - u.z)
-	diff_w := math.abs(v.w - u.w)
-	if diff_x <= tolerance && diff_y <= tolerance && diff_z <= tolerance && diff_w <= tolerance {
-		return true
-	}
-
-	max_x := math.max(math.abs(v.x), math.abs(u.x))
-	max_y := math.max(math.abs(v.y), math.abs(u.y))
-	max_z := math.max(math.abs(v.z), math.abs(u.z))
-	max_w := math.max(math.abs(v.w), math.abs(u.w))
-	if diff_x < max_x * tolerance && diff_y < max_y * tolerance && diff_z < max_z * tolerance
-		&& diff_w < max_w * tolerance {
-		return true
-	}
-	return false
+	return component_eq_approx[T, U](v.x, u.x, tolerance) && component_eq_approx[T, U](v.y, u.y, tolerance) && component_eq_approx[T, U](v.z, u.z, tolerance) && component_eq_approx[T, U](v.w, u.w, tolerance)
 }
 
 // is_approx_zero returns whether this vector is equal to zero within `tolerance`.
@@ -415,6 +403,18 @@ pub fn (v Vec4[T]) inv() Vec4[T] {
 
 // normalize normalizes the vector.
 pub fn (v Vec4[T]) normalize() Vec4[T] {
+	$if T is $float && T !is $alias {
+		scale, length := scaled_norm(f64(v.x), f64(v.y), f64(v.z), f64(v.w))
+		if length == 0 {
+			return Vec4[T]{}
+		}
+		return Vec4[T]{
+			x: T(f64(v.x) / scale / length)
+			y: T(f64(v.y) / scale / length)
+			z: T(f64(v.z) / scale / length)
+			w: T(f64(v.w) / scale / length)
+		}
+	}
 	m := v.magnitude()
 	if m == 0 {
 		return vec4[T](0, 0, 0, 0)

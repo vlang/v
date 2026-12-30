@@ -640,3 +640,22 @@ fn test_raw_socket_protocols() {
 		assert config.protocol == proto
 	}
 }
+
+fn test_dial_tcp_with_deadline() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	address := listener.addr()!.str()
+	if _ := net.dial_tcp_with_deadline(address, time.now().add(-time.second)) {
+		assert false, 'an expired deadline should prevent a connection'
+	} else {
+		assert err.code() == net.err_connect_timed_out.code()
+	}
+	mut client := net.dial_tcp_with_deadline(address, time.now().add(time.second))!
+	defer { client.close() or {} }
+	mut server := listener.accept()!
+	defer { server.close() or {} }
+	client.write_string('ok')!
+	mut buf := []u8{len: 2}
+	assert server.read(mut buf)! == 2
+	assert buf.bytestr() == 'ok'
+}

@@ -52,20 +52,21 @@ pub mut:
 	max_total_decompressed_bytes i64 = default_max_total_decompressed_bytes
 }
 
-// new_request creates a new Request given the request `method`, `url_`, and
-// `data`.
+// new_request creates a Request from the method, URL and data.
+// In ownership mode the request keeps independent copies of the input strings.
 pub fn new_request(method Method, url_ string, data string) Request {
-	url := if method == .get && !url_.contains('?') { url_ + '?' + data } else { url_ }
-	// println('new req() method=${method} url="${url}" dta="${data}"')
+	mut url := url_
+	if method == .get && !url_.contains('?') {
+		url = url_ + '?' + data
+	} else {
+		$if ownership ? {
+			url = url_.clone()
+		}
+	}
 	return Request{
 		method: method
 		url:    url
-		data:   data
-		/*
-		headers: {
-			'Accept-Encoding': 'compress'
-		}
-		*/
+		data:   $if ownership ? { data.clone() } $else { data }
 	}
 }
 
@@ -277,12 +278,8 @@ fn build_url_from_fetch(config FetchConfig) !string {
 	if config.params.len == 0 {
 		return url.str()
 	}
-	mut pieces := []string{cap: config.params.len}
-	for key, val in config.params {
-		pieces << '${key}=${val}'
-	}
-	mut query := pieces.join('&')
-	if url.raw_query.len > 1 {
+	mut query := url_encode_form_data(config.params)
+	if url.raw_query.len > 0 {
 		query = url.raw_query + '&' + query
 	}
 	url.raw_query = query

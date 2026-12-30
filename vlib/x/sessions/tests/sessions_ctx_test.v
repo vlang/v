@@ -815,3 +815,24 @@ fn (mut s MinimalStore) destroy(sid string) ! {
 fn (mut s MinimalStore) set(sid string, val User) ! {
 	s.data[sid] = val
 }
+
+fn test_logout_expires_the_configured_cookie_scope() ! {
+	mut s := sessions.Sessions[User]{
+		store:          sessions.MemoryStore[User]{}
+		secret:         test_secret
+		cookie_options: sessions.CookieOptions{
+			cookie_name: 'custom_sid'
+			path:        '/accounts'
+			domain:      'example.com'
+			secure:      true
+		}
+	}
+	mut ctx := Context{}
+	s.logout(mut ctx)!
+	cookie := ctx.res.header.get(.set_cookie) or { panic('no Set-Cookie header') }
+	assert cookie.starts_with('custom_sid=;')
+	assert cookie.contains('Path=/accounts')
+	assert cookie.contains('Domain=example.com')
+	assert cookie.contains('Secure')
+	assert cookie.contains('Expires=Thu, 01 Jan 1970 00:00:00 GMT')
+}

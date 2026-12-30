@@ -60,6 +60,10 @@ fn parse_runtime_format(raw string) !RuntimeFormat {
 		`e`, `E`, `g`, `G`] {
 		return error('v.eval: unsupported interpolation format `${raw}`')
 	}
+	if !format.has_precision && format.verb in [`e`, `E`] {
+		format.has_precision = true
+		format.precision = 6
+	}
 	return format
 }
 

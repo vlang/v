@@ -1,0 +1,17 @@
+struct Aa {
+	x [2]Aa
+}
+
+struct Nested {
+	x [2][3]Nested
+}
+
+struct First {
+	x [2]Second
+}
+
+struct Second {
+	y First
+}
+
+fn main() {}

@@ -16,7 +16,7 @@ pub:
 	// max_file_size is the largest file, in bytes, the provider reads.
 	max_file_size i64 = 16 << 20
 	// follow_symlinks allows relative paths to resolve outside root through a
-	// symlink.
+	// symlink. Absolute file URIs are listed and read only if they resolve inside root.
 	follow_symlinks bool
 }
 
@@ -83,7 +83,8 @@ pub fn (f &FileSystem) read_file(path string) ![]u8 {
 }
 
 // register adds the tools, resources and resource templates of this
-// filesystem to `server`.
+// filesystem to `server`. When writes are enabled, `write_file` advertises
+// `destructiveHint: true` because it can replace existing content.
 pub fn (mut f FileSystem) register(mut server mcp.Server) ! {
 	filesystem := &FileSystem{
 		config: f.config
@@ -236,12 +237,18 @@ pub fn file_uri(path string) string {
 	return 'file://' + joined
 }
 
-// path_from_uri extracts the filesystem path of a `file://` resource URI.
+// path_from_uri extracts the path of a local `file://` resource URI.
+// The authority must be empty or localhost (case-insensitive).
 pub fn path_from_uri(uri string) !string {
 	if !uri.starts_with('file://') {
 		return error('filesystem: not a file:// URI: `${uri}`')
 	}
-	mut path := urllib.path_unescape(uri['file://'.len..])!
+	rest := uri['file://'.len..]
+	slash := rest.index('/') or { return error('filesystem: missing absolute path in `${uri}`') }
+	if slash > 0 && rest[..slash].to_lower() != 'localhost' {
+		return error('filesystem: unsupported file URI host in `${uri}`')
+	}
+	mut path := urllib.path_unescape(rest[slash..])!
 	$if windows {
 		bytes := path.bytes()
 		if bytes.len >= 3 && bytes[0] == `/` && bytes[2] == `:` {

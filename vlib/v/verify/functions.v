@@ -500,6 +500,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.read_scope = ''
 	g.it_scope = ''
 	g.snapshot_roots = map[string]bool{}
+	g.mutable_array_roots.clear()
 	g.memory_epoch++
 	g.dependencies = g.function_dependencies(function.name)
 	mut state := State{}
@@ -878,7 +879,7 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 	// The callee can write unmodeled memory, once the arguments were read, and an
 	// expanded body reuses names of the caller.
 	defer {
-		g.memory_write()
+		if !g.reads_field_endpoint(node, state) { g.memory_write() }
 	}
 	wanted := g.outputs_wanted
 	g.outputs_wanted = 0
@@ -1514,6 +1515,14 @@ fn (g &Generator) callee_summary(summary map[string]bool, target string) bool {
 	return false
 }
 
+// A concrete record passed by value can share array elements, but the
+// callee gets its own copies of the field headers.
+fn (g &Generator) copies_record_argument(argument &flat.Node, parameter Parameter, value Value) bool {
+	return argument.kind == .ident && !argument.is_mut && !parameter.is_mut
+		&& parameter.typ == .record && value.typ == .record
+		&& parameter.record_name == value.record_name && value.record_name !in g.interfaces
+}
+
 // unseen_call_effects applies the effects of a checked callee that lets its
 // arguments escape, as by storing them in an unmodeled field, or that calls
 // unseen code, which can write through any pointer kept by an earlier call.
@@ -1535,6 +1544,10 @@ fn (mut g Generator) unseen_call_effects(node &flat.Node, target string, argumen
 			}
 			root := g.address_root(operand) or { continue }
 			binding := state.bindings[root] or { continue }
+			if binding.array_lengths.len > 0 && parameters.len == argument_ids.len
+				&& g.copies_record_argument(argument, parameters[index], binding.value) {
+				continue
+			}
 			target_name := if binding.value.typ == .reference { binding.value.target } else { root }
 			g.escape_local(target_name, state)
 		}

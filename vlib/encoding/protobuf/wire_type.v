@@ -33,9 +33,9 @@ pub fn wire_type_valid(n int) bool {
 // is_packable reports whether a repeated field of `wt`'s element wire type may
 // use the packed encoding, which is a single length-delimited run of values
 // instead of one tag per value. The spec packs every repeated numeric type and
-// leaves string, bytes, and message unpacked.
+// leaves strings, bytes, messages and groups unpacked.
 pub fn is_packable(wt WireType) bool {
-	return wt != .length_delimited
+	return wt in [.varint, .fixed32, .fixed64]
 }
 
 // check_wire_type returns a WireTypeMismatchError unless `got` is the wire type

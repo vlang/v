@@ -67,7 +67,7 @@ fn review_cgen_run_batch(name string, cases []ReviewCgenCase, files map[string]s
 		}
 		review_cgen_write_project_file(root, '${module_name}/${case.name}.v', source.replace_once('\nfn main()', '\npub fn exercise()'))
 	}
-	review_cgen_write_project_file(root, 'main.v', "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n")
+	review_cgen_write_project_file(root, 'main.v', "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n")
 	return review_cgen_run_cases(root, name, cases)
 }
 

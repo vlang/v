@@ -46,10 +46,9 @@ fn mbedtls_accepts_der(der []u8) bool {
 
 // probe_native_ca_store reads the usable certificates of the Windows ROOT
 // store. A certificate mbedTLS cannot parse is omitted: one stale or
-// unsupported OS entry must not make the whole store unusable, because
-// SSLConn.init treats any nonzero mbedtls_x509_crt_parse result on the
-// selected bundle as fatal. When the store exists but yields no usable
-// certificate, the result is `.empty`, never `.available` with an empty PEM.
+// unsupported OS entry must not make the whole store unusable. When the store
+// exists but yields no usable certificate, the result is `.empty`, never
+// `.available` with an empty PEM.
 // Context ownership is handled by the enumeration itself:
 // CertEnumCertificatesInStore frees the context passed as pPrevCertContext,
 // including the last one when the following call returns NULL, so no context

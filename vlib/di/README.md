@@ -35,6 +35,10 @@ fn main() {
 }
 ```
 
+Generic providers use the full type name, including qualified arguments such as
+`Box[time.Time]`. Plain types keep their short tokens. Use explicit names for plain
+types with the same name from different modules.
+
 `@[inject]` resolves by field type name. `@[inject: 'token']`
 resolves by named token. `@[inject: optional]` and `?&T` tolerate
 missing providers (`?&T` becomes `none`, `optional` on `&T` is skipped).
@@ -74,7 +78,9 @@ c.register_factory('ctrl', .singleton, fn (mut cc di.Container) !voidptr {
 - `create_scope() &Container` creates a request-scoped child container.
 - `start() !` boots singletons and calls `on_start` in creation order. On a request
   scope, it also starts request services already resolved in that scope.
-- `dispose() !` runs `on_stop` in reverse order and clears the cache.
+- `dispose() !` runs `on_stop` in reverse creation order and clears the cache.
+  If a hook fails, disposal continues through all remaining hooks and returns
+  the first error after clearing the cache.
 
 ## Lifetimes
 

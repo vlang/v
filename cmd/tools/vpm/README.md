@@ -6,6 +6,20 @@ Install a package from VPM with:
 v install ui
 ```
 
+Run `v install --help` or `v help install` to see installation options such as `--once` and `--git`.
+
+The [`cli` module](https://github.com/vlang/cli) moved out of the standard library.
+If the compiler cannot resolve `import cli`, it suggests running `v install cli`.
+Existing programs can keep their imports.
+
+Trailing slashes on repository URLs do not change the inferred module name.
+In an HTTP or HTTPS repository URL, the `@` after a username belongs to the URL.
+Append a version after the repository path, as in `https://user@git.example.test/team/pkg@v1.2.3`.
+If installing a module would discard local Git work, VPM preserves that checkout,
+continues with the remaining modules and reports failure.
+`v install --hg` recognizes a clean Mercurial checkout from the same source.
+Even with `--force`, it refuses to replace uncommitted changes, shelves or unpublished commits.
+
 When `v install` encounters a malformed project manifest, it prints the
 manifest path and the parser error without requiring `-v`.
 If a registered package has a `v.mod` that V cannot parse, VPM reports the error
@@ -22,6 +36,9 @@ Git installs use shallow clones. Branch updates follow their configured upstream
 fast-forward pull; detached tag or lockfile checkouts outside constrained projects follow the
 origin's default branch. Updates refuse uncommitted changes or unpublished local commits.
 Exact project refs stay pinned along with their lockfile entries.
+
+Git updates skip the registry download counter when the revision is unchanged.
+A counter failure does not fail an install or update. Use `-v` to see the warning.
 
 ## Precompiled native assets
 
@@ -140,7 +157,7 @@ apply. Rewriting `v.mod` retains its fields but uses the manifest encoder's form
 These options require a project. Projects without ranges retain branch-based update behavior.
 `--dry-run` resolves and reports proposed versions without changing installed checkouts,
 `v.mod`, or `v.mod.lock`. For branch updates it reads the origin HEAD without fetching into
-the installed repository.
+the installed repository. Both SHA-1 and SHA-256 Git object IDs are supported.
 
 ## Inspecting versions and requirements
 
@@ -164,15 +181,17 @@ For projects using ranges, `v outdated` prints these columns for installed depen
 
 `-` means no tagged version is available. Unlike `Current`, the other columns inspect remote
 release tags; `Resolvable` also reads candidate manifests. This command changes neither installed
-checkouts nor the lockfile. Outside constrained projects, `v outdated` reports all installed
-packages using the same columns;
-`Resolvable` there considers direct root requirements when available. Commit-based upgrade checks
-retain their previous behavior.
+checkouts nor the lockfile. Outside constrained projects, `v outdated` uses the same columns
+but omits Git branches that are ahead of their upstream with no missing commits.
+In this case, `Resolvable` considers direct root requirements when available.
+
+For Git checkouts, `v upgrade` selects modules with upstream commits missing locally.
+Local commits alone do not trigger an upgrade.
 
 ## Auditing installed modules
 
-`v audit` matches installed module versions against a JSON advisory feed. It skips
-modules whose versions it cannot determine and prints one line per advisory match.
+`v audit` matches installed module versions against a JSON advisory feed. It lists
+modules with unknown versions as unchecked and prints one line per advisory match.
 It exits with status 1 if any advisory matches, the feed cannot be loaded or parsed,
 or a requested module is missing. Otherwise it exits with status 0.
 
@@ -224,7 +243,9 @@ release and exclude matching tags. Invalid retraction ranges are errors. Existin
 revisions, exact pins, and `--precise` selections remain reproducible, even when retracted.
 
 `v vendor` copies the complete installed dependency graph into `vendor/` at the nearest
-project root. Publication uses a complete staged copy; missing modules and existing
+project root. It excludes files and directories named `.git`, `.hg`, or `.svn` at any depth,
+including Git worktree pointer files. It keeps `.gitignore` files.
+Publication uses a complete staged copy. Missing modules and existing
 vendor destinations cause an error. Set `VMODULES` to the project's absolute `vendor` path
 when compiling from that copy.
 

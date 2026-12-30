@@ -14,6 +14,7 @@ fn C.cfsetispeed(t voidptr, speed u64) int
 fn C.cfsetospeed(t voidptr, speed u64) int
 
 fn C.tcdrain(fd int) int
+fn C.tcflush(fd int, queue int) int
 
 fn C.fcntl(fd int, cmd int, arg int) int
 
@@ -274,4 +275,11 @@ pub fn (mut p Port) set_timeout(d time.Duration) {
 pub fn (mut p Port) close() ! {
 	p.file.close()
 	p.fd = -1
+}
+
+// discard_input drops unread bytes queued by the serial driver without affecting output.
+pub fn (mut p Port) discard_input() ! {
+	if C.tcflush(p.fd, C.TCIFLUSH) != 0 {
+		return error('serial: cannot discard input: ${os.get_error_msg(C.errno)}')
+	}
 }

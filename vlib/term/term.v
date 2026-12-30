@@ -2,7 +2,6 @@
 module term
 
 import os
-import strings.textscanner
 
 const default_columns_size = 80
 const default_rows_size = 25
@@ -98,103 +97,96 @@ pub fn ecolorize(cfn fn (string) string, s string) string {
 	return s
 }
 
-// strip_ansi removes any ANSI sequences in the `text`.
+// strip_ansi removes ANSI escapes, including CSI, character set selections,
+// and OSC, DCS, SOS, PM and APC strings. Unterminated strings consume the remaining text.
 pub fn strip_ansi(text string) string {
-	// This is a port of https://github.com/kilobyte/colorized-logs/blob/master/ansi2txt.c
-	// \e, [, 1, m, a, b, c, \e, [, 2, 2, m => abc
-	mut input := textscanner.new(text)
-	mut output := []u8{cap: text.len}
-	mut ch := 0
-	for ch != -1 {
-		ch = input.next()
-		if ch == 27 {
-			ch = input.next()
-			if ch == `[` {
-				for {
-					ch = input.next()
-					if ch in [`;`, `?`] || (ch >= `0` && ch <= `9`) {
-						continue
-					}
-					break
-				}
-			} else if ch == `]` {
-				for {
-					ch = input.next()
-					if ch == -1 || ch == 7 {
-						break
-					}
-					if ch == 27 {
-						ch = input.next()
-						break
-					}
-				}
-			} else if ch == `%` {
-				ch = input.next()
+	return printable_text(text)
+}
+
+// fit_columns clips a title or partial divider at a grapheme boundary.
+// Keep complete ANSI sequences, including resets after the visible prefix.
+fn fit_columns(text string, cols int) (string, int) {
+	plain := printable_text(text)
+	width := utf8_str_visible_length(plain)
+	if width <= cols {
+		return text, width
+	}
+	mut used := 0
+	mut end := 0
+	for cluster in plain.graphemes() {
+		size := utf8_str_visible_length(cluster)
+		if used + size > cols {
+			break
+		}
+		used += size
+		end += cluster.len
+	}
+	if plain.len == text.len {
+		return text[..end], used
+	}
+	mut out := []u8{cap: end}
+	mut i := 0
+	for i < text.len {
+		if text[i] == 0x1b {
+			next := skip_ansi(text, i)
+			out << text[i..next].bytes()
+			i = next
+		} else {
+			if end > 0 {
+				out << text[i]
+				end--
 			}
-		} else if ch != -1 {
-			output << u8(ch)
+			i++
 		}
 	}
-	return output.bytestr()
+	return out.bytestr(), used
 }
 
-// h_divider returns a horizontal divider line with a dynamic width, that depends on the current terminal settings.
-// If an empty string is passed in, print enough spaces to make a new line.
+fn divider_columns(divider string, cols int) string {
+	width := printable_len(divider)
+	if width == 0 {
+		return ' '.repeat(cols)
+	}
+	full := divider.repeat(cols / width)
+	rest := cols % width
+	if rest == 0 {
+		return full
+	}
+	tail, used := fit_columns(divider, rest)
+	return full + tail + ' '.repeat(rest - used)
+}
+
+// h_divider fills the terminal width with a repeating divider or spaces.
 pub fn h_divider(divider string) string {
 	cols, _ := get_terminal_size()
-	mut result := ''
-	if divider.len > 0 {
-		result = divider.repeat(1 + (cols / divider.len))
-	} else {
-		result = ' '.repeat(1 + cols)
-	}
-	return result[0..cols]
+	return divider_columns(divider, cols)
 }
 
-// header_left returns a horizontal divider line with a title text on the left.
-// e.g: term.header_left('TITLE', '=')
-// ==== TITLE =========================
+// header_left returns a horizontal divider with the title near the left edge.
 pub fn header_left(text string, divider string) string {
-	plain_text := strip_ansi(text)
-	xcols, _ := get_terminal_size() // can get 0 in lldb/gdb
-	cols := imax(1, xcols)
-	relement := if divider.len > 0 { divider } else { ' ' }
-	hstart := relement.repeat(4)[0..4]
-	remaining_cols := imax(0, (cols - (hstart.len + 1 + plain_text.len + 1)))
-	hend := relement.repeat((remaining_cols + 1) / relement.len)[0..remaining_cols]
-	return '${hstart} ${text} ${hend}'
+	cols, _ := get_terminal_size()
+	return header_columns(text, divider, cols, true)
 }
 
-// header returns a horizontal divider line with a centered text in the middle.
-// e.g: term.header('TEXT', '=')
-// =============== TEXT ===============
+// header returns a horizontal divider with the title centered by display width.
 pub fn header(text string, divider string) string {
-	if text.len == 0 {
-		return h_divider(divider)
-	}
-	xcols, _ := get_terminal_size()
-	cols := imax(1, xcols)
-	tlimit := imax(1, if cols > text.len + 2 + 2 * divider.len {
-		text.len
-	} else {
-		cols - 3 - 2 * divider.len
-	})
-	tlimit_aligned := if (tlimit % 2) != (cols % 2) { tlimit + 1 } else { tlimit }
-	tstart := imax(0, (cols - tlimit_aligned) / 2)
-	mut ln := ''
-	if divider.len > 0 {
-		ln = divider.repeat(1 + cols / divider.len)[0..cols]
-	} else {
-		ln = ' '.repeat(1 + cols)
-	}
-	if ln.len == 1 {
-		return ln + ' ' + text[0..tlimit] + ' ' + ln
-	}
-	return ln[0..tstart] + ' ' + text[0..tlimit] + ' ' + ln[tstart + tlimit + 2..cols]
+	cols, _ := get_terminal_size()
+	return header_columns(text, divider, cols, false)
 }
 
-fn imax(x int, y int) int {
-	return if x > y { x } else { y }
+fn header_columns(text string, divider string, cols int, left bool) string {
+	if text.len == 0 && !left {
+		return divider_columns(divider, cols)
+	}
+	if cols < 5 {
+		title, used := fit_columns(text, cols)
+		return title + ' '.repeat(cols - used)
+	}
+	prefix := if left { int_min(4, cols - 4) } else { 1 }
+	title, used := fit_columns(text, cols - prefix - 3)
+	spare := cols - used - 2
+	start := if left { prefix } else { spare / 2 }
+	return divider_columns(divider, start) + ' ' + title + ' ' + divider_columns(divider, spare - start)
 }
 
 // no_color_requested reports whether the `NO_COLOR` environment variable asks for output

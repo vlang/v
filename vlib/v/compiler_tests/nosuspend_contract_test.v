@@ -370,9 +370,6 @@ fn test_nosuspend_contracts_in_build_and_check() {
 			case.name
 		} else if case.accepted {
 			'accepted'
-		} else if case.is_container() {
-			// Check the whole output for missing source locations on lowered calls.
-			'containers'
 		} else {
 			'rejected'
 		}
@@ -436,12 +433,12 @@ fn check_nosuspend_group(root string, name string, cases []NosuspendCase) ! {
 			}
 			continue
 		}
-		mut rejected := map[string]bool{}
+		mut rejected := map[string][]string{}
 		for line in result.output.split_into_lines() {
 			location, _ := line.split_once(': error: @[nosuspend]') or { continue }
 			// Strip the line and column, retaining any drive letter in the path.
 			file := location.all_before_last(':').all_before_last(':')
-			rejected[os.file_name(file)] = true
+			rejected[os.file_name(file)] << line
 		}
 		for case in cases {
 			if batch {
@@ -450,9 +447,15 @@ fn check_nosuspend_group(root string, name string, cases []NosuspendCase) ! {
 				assert result.output.contains('nosuspend'), '${case.name} ${mode}: ${result.output}'
 			}
 			if case.is_container() {
-				assert result.output.contains('${case.name}.c.v:'), '${case.name} ${mode}: ${result.output}'
+				// Other fixtures can legitimately call functions without analyzable bodies.
+				diagnostics := if batch {
+					rejected['${case.name}.c.v'].join('\n')
+				} else {
+					result.output
+				}
+				assert diagnostics.contains('${case.name}.c.v:'), '${case.name} ${mode}: ${result.output}'
 				assert !result.output.contains('offset:'), '${case.name} ${mode}: ${result.output}'
-				assert !result.output.contains('no analyzable function body'), '${case.name} ${mode}: ${result.output}'
+				assert !diagnostics.contains('no analyzable function body'), '${case.name} ${mode}: ${result.output}'
 			}
 			if case.name == 'go_closure' {
 				assert !result.output.contains('call to ``'), result.output

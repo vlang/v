@@ -109,3 +109,33 @@ fn test_private_static_enum_helpers_replace_generated_helpers_across_files() {
 		assert 'Shade.from' !in public_doc.contents
 	}
 }
+
+fn test_generated_flag_methods_for_grouped_attributes() {
+	dir := os.join_path(os.vtmp_dir(), 'vdoc_grouped_flag_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	os.write_file(os.join_path(dir, 'permissions.v'), "module permissions
+
+@[json_as_number; flag]
+pub enum Perm {
+	read
+	write
+}
+
+@[deprecated: 'use Perm; flag values only']
+pub enum Other {
+	read
+	write
+}
+")!
+	d := generate(dir, true, true, .auto)!
+	perm := d.contents['Perm']!
+	assert perm.tags == ['@[json_as_number; flag]']
+	assert 'json_as_number' in perm.attrs
+	assert 'flag' in perm.attrs
+	assert perm.children.any(it.name == 'has')
+	assert perm.children.any(it.name == 'set')
+	assert 'Perm.zero' in d.contents
+	assert 'Other.zero' !in d.contents
+	assert d.contents['Other']!.attrs.len == 1
+}
