@@ -84,9 +84,27 @@ pub fn (e ErrorEnvelope) to_json() string {
 // redact_secrets replaces Bearer and Basic credentials, URL userinfo,
 // sk- and ghp_ keys, and named secret values with `[REDACTED]`.
 pub fn redact_secrets(s string) string {
+	return redact_text(s, true)
+}
+
+fn redact_text(s string, scan_json bool) string {
 	mut out := strings.new_builder(s.len + 16)
 	mut i := 0
+	mut nested_key := -1
 	for i < s.len {
+		// Scan a JSON string as one diagnostic, with its escapes decoded.
+		if scan_json && s[i] == `"` {
+			end := json_string_value_end(s, i)
+			if end > i {
+				raw := s[i..end]
+				if decoded := json2.decode[string](raw) {
+					masked := redact_text(decoded, false)
+					out.write_string(if masked == decoded { raw } else { json2.encode(masked) })
+					i = end
+					continue
+				}
+			}
+		}
 		if s[i] == `:` && s[i..].starts_with('://') {
 			mut end := i + 3
 			for end < s.len && !s[end].is_space() && s[end] !in [`/`, `?`, `#`, `@`] {
@@ -98,25 +116,31 @@ pub fn redact_secrets(s string) string {
 				continue
 			}
 		}
-		value, colon, json_field := key_value_start(s, i)
+		value, colon, quoted_key := key_value_start(s, i)
 		if value > i {
-			// Let the inner assignment consume its entire value, including spaces.
-			nested, _, _ := key_value_start(s, value)
-			if nested > value {
-				out.write_string(s[i..value])
-				i = value
+			quoted := value < s.len && s[value] == `"`
+			inner := if quoted { value + 1 } else { value }
+			nested, _, inner_quoted := key_value_start(s, inner)
+			if nested > inner && (!quoted || inner_quoted)
+				&& !s[value..nested].contains_any('\r\n') {
+				out.write_string(s[i..inner])
+				nested_key = inner
+				i = inner
 				continue
 			}
+			json_field := quoted_key && colon
 			if json_field && starts_json_non_string(s, value) {
 				out.write_string(s[i..value])
 				out.write_string('"[REDACTED]"')
 				i = json_value_end(s, value)
 				continue
 			}
-			start, end := value_bounds(s, value, colon)
+			nested_text := i == nested_key && !json_field
+			start, end := value_bounds(s, value, colon && !nested_text)
 			out.write_string(s[i..start])
 			out.write_string('[REDACTED]')
-			i = end
+			// Include any outer suffix, but leave the next assignment for the scanner.
+			i = if nested_text { text_value_end(s, end) } else { end }
 			continue
 		}
 		scheme, n := auth_token(s, i)
@@ -262,7 +286,7 @@ fn key_value_start(s string, i int) (int, bool, bool) {
 		for j < s.len && (s[j] in [` `, `\t`] || (colon && s[j].is_space())) {
 			j++
 		}
-		return j, colon, quoted && colon
+		return j, colon, quoted
 	}
 	return 0, false, false
 }
@@ -296,11 +320,71 @@ fn value_bounds(s string, start int, colon bool) (int, int) {
 			break
 		}
 	}
-	// Unquoted values may contain punctuation or percent-encoded bytes.
+	return start, text_value_end(s, j)
+}
+
+// Punctuation belongs to the value unless it separates assignments.
+fn text_value_end(s string, start int) int {
+	mut j := start
 	for j < s.len && !s[j].is_space() {
+		if s[j] in [`,`, `;`, `&`] {
+			quoted := j + 1 < s.len && s[j + 1] == `"`
+			key := if quoted { j + 2 } else { j + 1 }
+			mut k := key
+			for k < s.len && (s[k].is_alnum() || s[k] in [`_`, `-`]) {
+				k++
+			}
+			if k == key || (quoted && (k == s.len || s[k] != `"`)) {
+				j++
+				continue
+			}
+			if quoted {
+				k++
+			}
+			for k < s.len && s[k] in [` `, `\t`] {
+				k++
+			}
+			if k < s.len && s[k] == `=` {
+				k++
+				// Treat an ambiguous fragment ending in = before whitespace as padding.
+				if k < s.len && s[k] in [` `, `\t`] {
+					value, _, _ := key_value_start(s, key)
+					if quoted || value > key {
+						break
+					}
+				} else if k < s.len && !s[k].is_space() && s[k] !in [`=`, `,`, `;`, `&`] {
+					break
+				}
+			} else if k < s.len && s[k] == `:` {
+				break
+			}
+		}
 		j++
 	}
-	return start, j
+	return j
+}
+
+// Only scan string values separately. Quoted keys need their following separator.
+fn json_string_value_end(s string, start int) int {
+	mut prev := start
+	for prev > 0 && s[prev - 1].is_space() {
+		prev--
+	}
+	if prev > 0 && s[prev - 1] !in [`:`, `[`, `,`] {
+		return start
+	}
+	_, close := value_bounds(s, start, true)
+	if close == s.len {
+		return start
+	}
+	mut next := close + 1
+	for next < s.len && s[next].is_space() {
+		next++
+	}
+	if next < s.len && s[next] in [`:`, `=`] {
+		return start
+	}
+	return close + 1
 }
 
 // Keep diagnostic forms such as Bearer tokens and single-quoted values on the text path.

@@ -97,6 +97,11 @@ fn test_empty_assignment_preserves_next_line() {
 
 fn test_redact_nested_credentials() {
 	for input, expected in {
+		'token="password"="sample value" ok':       'token="password"=[REDACTED] ok'
+		'token="password=sample value" ok':         'token=[REDACTED] ok'
+		'token=password="abc"suffix ok':            'token=password=[REDACTED] ok'
+		'token=secret:\nnext diagnostic':           'token=[REDACTED]\nnext diagnostic'
+		'token: "password": "sample value"':        'token: "password": "[REDACTED]"'
 		'invalid token: api_key="sample value"':    'invalid token: api_key=[REDACTED]'
 		'secret: Password = "sample value" failed': 'secret: Password = [REDACTED] failed'
 		'"token": Bearer sample':                   '"token": [REDACTED]'
@@ -108,14 +113,51 @@ fn test_redact_nested_credentials() {
 	}
 }
 
+fn test_nested_assignment_boundaries() {
+	for input, expected in {
+		'token=abc,def==':                                'token=[REDACTED]'
+		'token=abc,def=':                                 'token=[REDACTED]'
+		'token=abc,def==,ok=true':                        'token=[REDACTED],ok=true'
+		'token=password="abc","secret" : "sample value"': 'token=password=[REDACTED],"secret" : "[REDACTED]"'
+		'token=password="abc",secret="sample value" ok':  'token=password=[REDACTED],secret=[REDACTED] ok'
+		'token=password:"abc"suffix ok':                  'token=password:[REDACTED] ok'
+		'token=password="abc"suffix,ok=true':             'token=password=[REDACTED],ok=true'
+	} {
+		assert redact_secrets(input) == expected
+		assert redact_secrets(expected) == expected
+	}
+}
+
+fn test_padding_before_diagnostic_text() {
+	for input, expected in {
+		'token=abc,def= failed':               'token=[REDACTED] failed'
+		'token=abc,c2VjcmV0MTI= failed':       'token=[REDACTED] failed'
+		'token=abc,def=\tfailed':              'token=[REDACTED]\tfailed'
+		'token=abc,secret= "sample value" ok': 'token=[REDACTED],secret= [REDACTED] ok'
+	} {
+		assert redact_secrets(input) == expected
+		assert redact_secrets(expected) == expected
+		once := redact_secrets('{"msg":' + json2.encode(input) + ',"ok":true}')
+		assert once == '{"msg":' + json2.encode(expected) + ',"ok":true}'
+		assert redact_secrets(once) == once
+		_ := json2.decode[json2.Any](once)!
+	}
+}
+
 fn test_redact_compact_json_credentials() {
 	for input, expected in {
+		'{"msg":"token=abc","password":"sample value"}':         '{"msg":"token=[REDACTED]","password":"[REDACTED]"}'
+		'["token=abc",{"password":"sample value"}]':             '["token=[REDACTED]",{"password":"[REDACTED]"}]'
+		r'{"msg":"token=\"sample value\"","ok":true}':           '{"msg":"token=[REDACTED]","ok":true}'
+		'{"msg":"token=abc","ok":true}':                         '{"msg":"token=[REDACTED]","ok":true}'
 		'{"token":0,"ok":true}':                                 '{"token":"[REDACTED]","ok":true}'
 		'{"token":null,"password":"sample value"}':              '{"token":"[REDACTED]","password":"[REDACTED]"}'
 		'{"secret":false,"api_key":"sample value","token":123}': '{"secret":"[REDACTED]","api_key":"[REDACTED]","token":"[REDACTED]"}'
 		'{"token":[1, {"key":"}"}],"password":"sample value"}':  '{"token":"[REDACTED]","password":"[REDACTED]"}'
 	} {
-		assert redact_secrets(input) == expected
-		assert redact_secrets(expected) == expected
+		once := redact_secrets(input)
+		assert once == expected
+		assert redact_secrets(once) == once
+		_ := json2.decode[json2.Any](once)!
 	}
 }

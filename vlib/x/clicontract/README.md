@@ -32,8 +32,14 @@ diagnostic, since fields supplied directly can contain unfiltered text.
 `sk-` and `ghp_` keys with `[REDACTED]`. It also masks values named `api_key`,
 `api-key`, `apikey`, `token`, `secret` or `password` in assignments, colon-separated
 pairs and JSON fields. Quoted values can contain escaped quotes, including in
-nested assignments such as `token: api_key="sample value"`. Unquoted text values
-extend to the next whitespace. For a quoted JSON field name, the filter replaces
+nested assignments such as `token: api_key="sample value"` or `token: "password": "sample value"`.
+Quoted keys accept both `=` and `:`. Nested assignments stay on the same line. Unquoted values
+include suffixes after nested quotes and padding such as `abc,def==`. After a comma, an unknown
+unquoted fragment ending in `=` before whitespace stays masked, as in `token=abc,def= failed`.
+Named secrets such as `secret= "sample value"` still start a separate assignment.
+
+The filter handles escaped quotes in diagnostics
+inside JSON object values and array elements. For a quoted JSON field name, the filter replaces
 the entire value with `"[REDACTED]"` and preserves adjacent fields.
 
 The serializer filters all string fields. Keep sensitive data out of diagnostics, since
