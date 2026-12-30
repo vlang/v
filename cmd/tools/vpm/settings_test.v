@@ -212,11 +212,3 @@ fn test_normalized_clone_source_keeps_posix_paths_with_a_colon_after_one_charact
 		assert normalized_clone_source('file:///a:/repo') == 'file:///a:/repo'
 	}
 }
-
-fn test_official_cli_module() {
-	mut selector := VpmInstallServerSelector{ candidate_urls: default_vpm_server_urls.clone() }
-	info := get_mod_vpm_info_with_selector('cli', mut selector)!
-	assert info.name == 'cli'
-	assert info.url == 'https://github.com/vlang/cli'
-	assert info.vcs == 'git'
-}

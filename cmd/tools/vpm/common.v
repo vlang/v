@@ -280,15 +280,6 @@ fn get_mod_vpm_info_with_selector(name string, mut selector VpmInstallServerSele
 	if registry != '' {
 		resolve_registry_module(registry, name, mut errors)
 	}
-	// The extracted standard module is available by its original import name
-	// even before the public package index has synchronized.
-	if name == 'cli' && registry == '' && selector.metadata_server_urls().all(it in default_vpm_server_urls) {
-		return ModuleVpmInfo{
-			name: name
-			url:  'https://github.com/vlang/cli'
-			vcs:  'git'
-		}
-	}
 	for url in selector.metadata_server_urls() {
 		modurl := url + '/api/packages/${name}'
 		verbose_println_more(@FILE_LINE, @FN,
