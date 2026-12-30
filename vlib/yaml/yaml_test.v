@@ -944,6 +944,40 @@ fn test_to_yaml_quotes_keys_consistently() ! {
 	assert out.contains('"a.b":')
 }
 
+fn test_value_quoted_key_with_brackets() ! {
+	doc := parse_text('
+"a[0]": 5
+a: [[10, 11], 20]
+"d[0]": [7, {"g[1]": 9}]
+"é[0]": 12
+"é": [13, 14]
+')!
+	assert doc.value('"a[0]"').int() == 5
+	assert doc.value("'a[0]'").int() == 5
+	assert doc.value('"d[0]"[0]').int() == 7
+	assert doc.value('"d[0]".[1]."g[1]"').int() == 9
+	assert doc.value('"é[0]"').int() == 12
+	// Brackets outside of the quotes still select array elements.
+	assert doc.value('a[0][1]').int() == 11
+	assert doc.value('"a"[0][1]').int() == 11
+	assert doc.value('"a".[1]').int() == 20
+	assert doc.value('é[1]').int() == 14
+	assert doc.value('"a[1]"') is Null
+	root := parse_text('[1, 2]')!
+	assert root.value('[0]').int() == 1
+	if value := root.value_opt('"[0]"') {
+		assert false, 'expected an error for a quoted index, got ${value}'
+	}
+}
+
+fn test_value_keys_starting_with_a_control_character() ! {
+	doc := parse_text('"\\x01ctl": 20\n"\\x01l": [21, 22]\nctl: 1\n')!
+	assert doc.value('\x01ctl').int() == 20
+	assert doc.value('"\x01ctl"').int() == 20
+	assert doc.value('\x01l[1]').int() == 22
+	assert doc.value('ctl').int() == 1
+}
+
 fn test_value_returns_null_for_missing_path() ! {
 	doc := parse_text('a: 1\nb:\n  c: 2\n')!
 	assert doc.value('z') is Null
@@ -1283,6 +1317,46 @@ fn test_block_scalar_indentation_and_folding() ! {
 	assert parse_text('--- >\nline1\nline2\n...')!.root.string() == 'line1 line2\n'
 	assert parse_text('a: >2\n   more indented\n  regular')!.value('a').string() == ' more indented\nregular\n'
 	assert parse_text('a: >\n  x\n\n    y\n    z\n\n  w')!.value('a').string() == 'x\n\n  y\n  z\n\nw\n'
+}
+
+fn test_comment_after_quoted_scalar() ! {
+	for quote in ['"', "'"] {
+		x := '${quote}x\n  y${quote}'
+		for trailing in ['', ' ', '\t', ' \t ', ' # c', '\t# c', ' #', ' # say "hi"', " # it's 'c'"] {
+			assert parse_text('a: ${x}${trailing}\nb: 1\n')!.to_json() == '{"a":"x y","b":1}'
+			assert parse_text('a: ${quote}x${quote}${trailing}\nb: 1\n')!.to_json() == '{"a":"x","b":1}'
+		}
+		assert parse_text('- ${x} # c\n- 2\n')!.to_json() == '["x y",2]'
+		assert parse_text('- - ${x} # c\n  - 2\n')!.to_json() == '[["x y",2]]'
+		assert parse_text('- k: ${x} # c\n  j: 2\n')!.to_json() == '[{"k":"x y","j":2}]'
+		assert parse_text('a:\n  ${x} # c\nb: 1\n')!.to_json() == '{"a":"x y","b":1}'
+		assert parse_text('? a\n: ${x} # c\nb: 1\n')!.to_json() == '{"a":"x y","b":1}'
+		assert parse_text('a: &k ${x} # c\nb: *k\n')!.to_json() == '{"a":"x y","b":"x y"}'
+		assert parse_text('a: !!str ${x} # c\nb: 1\n')!.to_json() == '{"a":"x y","b":1}'
+		assert parse_text('${x} # c\n')!.root.string() == 'x y'
+		assert parse_text('--- ${x} # c\n...\n')!.root.string() == 'x y'
+		assert parse_text('a: ${quote}x\r\n  y${quote} # c\r\nb: 1\r\n')!.to_json() == '{"a":"x y","b":1}'
+		// A `#` inside the quotes is text.
+		assert parse_text('a: ${quote}x\n  # y${quote} # c')!.value('a').string() == 'x # y'
+	}
+	// Escaped quotes do not end the scalar.
+	assert parse_text('a: "x\n  y\\" # n\n  z" # c')!.value('a').string() == 'x y" # n z'
+	assert parse_text("a: 'x\n  y'' # n\n  z' # c")!.value('a').string() == "x y' # n z"
+}
+
+fn test_text_after_quoted_scalar_is_rejected() {
+	for quote in ['"', "'"] {
+		for scalar in ['${quote}${quote}', '${quote}x${quote}', '${quote}x\n  y${quote}'] {
+			for trailing in ['#', '#c', '#c${quote}', ' z', 'z', ' z # c', ' ${quote}z${quote}'] {
+				for prefix in ['a: ', '- ', '- k: ', ''] {
+					src := '${prefix}${scalar}${trailing}\n'
+					if _ := parse_text(src) {
+						assert false, 'expected an error for: ${src}'
+					}
+				}
+			}
+		}
+	}
 }
 
 fn test_quoted_line_folding_at_boundaries() ! {
