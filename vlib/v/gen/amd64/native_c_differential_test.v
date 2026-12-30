@@ -50,6 +50,46 @@ fn differential_case(name string, source string) {
 	}
 }
 
+fn test_native_void_callback_as_result_matches_c() {
+	differential_case('void_result_callback', r'module main
+
+type Callback = fn (n int) !
+
+struct Target {
+mut:
+	hits int
+}
+
+type Update = fn (mut t Target) !
+
+fn invoke(cb Callback) ! {
+	cb(7)!
+}
+
+fn update(mut t Target, cb Update) ! {
+	cb(mut t)!
+}
+
+fn fail(n int) ! {
+	if n == 7 {
+		return error("expected")
+	}
+}
+
+fn main() {
+	invoke(fn (n int) {
+		println(n)
+	}) or { panic(err) }
+	mut target := Target{}
+	update(mut target, fn (mut t Target) {
+		t.hits = 17
+	}) or { panic(err) }
+	println(target.hits)
+	invoke(fail) or { println(err.msg()) }
+}
+')
+}
+
 fn test_native_integer_arithmetic_matches_c() {
 	differential_case('ints', r'module main
 fn main() {

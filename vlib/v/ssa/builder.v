@@ -18203,6 +18203,12 @@ fn (mut b Builder) build_typed_call_arg(id flat.NodeId, param_type TypeID, allow
 		}
 	}
 	value := b.build_expr(id)
+	if b.m.target.arch == 'amd64' && b.m.values[value].kind == .func_ref
+		&& b.m.type_store.types[param_type].kind == .func_t {
+		if adapter := b.void_result_callback(value, param_type, id) {
+			return adapter
+		}
+	}
 	value_type := b.value_type(value)
 	if value_type != param_type {
 		owner := if b.is_pointer_type(value_type) { b.deref_type(value) } else { value_type }
