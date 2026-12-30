@@ -4232,6 +4232,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		}
 		cur_fn_ret:                         g.cur_fn_ret
 		cur_fn_ret_is_optional:             g.cur_fn_ret_is_optional
+		cur_fn_ret_is_result:               g.cur_fn_ret_is_result
 		cur_fn_ret_base:                    g.cur_fn_ret_base
 		memo_usable_expr_types:             g.memo_usable_expr_types
 		import_key_cache:                   &util.KeyRecentCache{}

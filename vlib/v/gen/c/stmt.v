@@ -16,6 +16,7 @@ const transformed_return_value_prefix = '__transformed_return:'
 const transformed_direct_optional_forward_value_prefix = '__transformed_direct_optional_forward:'
 const ownership_propagation_sync_expr_value = '__v_ownership_propagation_sync'
 const propagation_return_value = '__v_propagation_return'
+const errdefer_value = 'errdefer'
 const pending_loop_label_marker = '__v_pending_loop_label:'
 const skip_scope_drops_block_value = '__v_skip_scope_drops'
 const comptime_for_iteration_block_value = '__v_comptime_for_iteration'
@@ -1080,11 +1081,18 @@ fn (mut g FlatGen) end_comptime_for_iteration(start ?OwnershipRecordIndexes) {
 	}
 }
 
-fn (mut g FlatGen) gen_propagation_return_cleanup() {
+fn (mut g FlatGen) gen_propagation_return_cleanup(is_error bool) {
 	entries := g.take_propagation_ownership_drops()
 	old_drops := g.cur_return_drops.clone()
 	g.cur_return_drops = entries
+	// Only a Result error propagation is an error exit for errdefers;
+	// `?` propagation of `none` is absence, not failure.
+	old_error_exit := g.defer_error_exit
+	if is_error {
+		g.defer_error_exit = 'true'
+	}
 	g.gen_return_cleanup()
+	g.defer_error_exit = old_error_exit
 	g.cur_return_drops = old_drops
 }
 
@@ -3925,8 +3933,15 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				g.fn_defers << id
 			} else {
 				body_id := g.a.child(&node, 0)
-				if g.cur_fn_panic_owner && node.value != flat.fn_contract_runtime_marker {
+				is_errdefer := node.value == errdefer_value
+				// An errdefer never runs while a panic unwinds, so it links no
+				// panic frame.
+				if !is_errdefer && g.cur_fn_panic_owner
+					&& node.value != flat.fn_contract_runtime_marker {
 					g.gen_block_defer_panic_frame(body_id)
+				}
+				if is_errdefer {
+					g.defer_is_errdefer[body_id] = true
 				}
 				g.defers << body_id
 			}
@@ -6446,7 +6461,15 @@ fn (mut g FlatGen) gen_return_with_defers(node flat.Node) {
 	tmp := g.tmp_name()
 	g.gen_return_expr_loop_control_copybacks()
 	g.writeln('${ct} ${tmp} = ${expr};')
+	// The temp is the optional/result container when the function returns one.
+	// Only a failed Result is an error exit for errdefers; a `none` Option
+	// return is absence, not failure.
+	old_error_exit := g.defer_error_exit
+	if g.cur_fn_ret_is_result {
+		g.defer_error_exit = '!${tmp}.ok'
+	}
 	g.gen_return_cleanup_with_result(tmp)
+	g.defer_error_exit = old_error_exit
 	g.writeln('return ${tmp};')
 }
 
@@ -12423,7 +12446,7 @@ fn (mut g FlatGen) gen_channel_send_or(channel_id flat.NodeId, channel_type type
 	if or_node.value in ['!', '?'] {
 		if g.cur_fn_ret_is_optional {
 			fn_opt_ct := g.optional_type_name(g.cur_fn_ret)
-			g.gen_propagation_return_cleanup()
+			g.gen_propagation_return_cleanup(or_node.value == '!')
 			error_field := if unalias_type(g.cur_fn_ret) is types.ResultType {
 				', .err = ${err_name}'
 			} else {
@@ -12616,7 +12639,7 @@ fn (mut g FlatGen) gen_or_body_value(or_body flat.Node, value_name string, value
 			expr_id := g.a.child(&child, 0)
 			if g.expr_is_error_call(expr_id) && unalias_type(g.cur_fn_ret) is types.ResultType {
 				fn_opt_ct := g.optional_type_name(g.cur_fn_ret)
-				g.gen_propagation_return_cleanup()
+				g.gen_propagation_return_cleanup(true)
 				g.write('return ')
 				g.gen_optional_error_from_call(fn_opt_ct, g.a.nodes[int(expr_id)])
 				g.write(';')
@@ -12784,7 +12807,7 @@ fn (mut g FlatGen) gen_propagation_failure(node flat.Node, typ types.Type) {
 	if g.cur_fn_ret_is_optional {
 		ct := g.optional_type_name(g.cur_fn_ret)
 		error_field := if is_result { ', .err = ${g.local_decl_cname('err')}' } else { '' }
-		g.gen_propagation_return_cleanup()
+		g.gen_propagation_return_cleanup(is_result)
 		g.writeln('return (${ct}){.ok = false${error_field}};')
 		return
 	}

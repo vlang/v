@@ -10707,6 +10707,13 @@ fn (mut b Builder) build_stmt(id flat.NodeId) {
 			}
 		}
 		.defer_stmt {
+			if node.value == 'errdefer' {
+				// The SSA backends have no error-exit condition for deferred
+				// bodies yet; treating an errdefer as an ordinary defer would
+				// run error-only cleanup on successful returns. Diagnose
+				// instead of guessing, like the FastC backend does.
+				panic('ssa: `errdefer` is not supported on the SSA backends; use the C backend')
+			}
 			if node.children_count > 0 {
 				b.activate_deferred_stmt(b.a.child(&node, 0), node.value == 'function')
 			}
