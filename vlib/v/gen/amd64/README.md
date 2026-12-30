@@ -6,6 +6,8 @@ programs such as `cmd/v`. AMD64 uses linear scan to reuse callee-saved registers
 become dead. Use `-show-regalloc-stats` to see how many values received registers.
 The backend is experimental and currently uses no garbage collector.
 Debug builds include native backtrace helpers.
+The AMD64 backend rejects `lock` and `rlock` blocks because it cannot synchronize shared values.
+Use the C backend for programs that require these blocks.
 
 On Linux AMD64, you can test two generations without replacing your current compiler.
 
