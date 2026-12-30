@@ -167,8 +167,7 @@ fn derive_key(mode int, password []u8, salt []u8, secret []u8, data []u8, time u
 	}
 	threads_u32 := u32(threads)
 	effective_memory := normalize_memory(memory, threads_u32)
-	h0 :=
-		init_hash(password, salt, secret, data, time, effective_memory, threads_u32, key_len, mode)!
+	h0 := init_hash(password, salt, secret, data, time, memory, threads_u32, key_len, mode)!
 	mut blocks := init_blocks(h0, effective_memory, threads_u32)!
 	process_blocks(mut blocks, time, effective_memory, threads_u32, mode)
 	return extract_key(mut blocks, effective_memory, threads_u32, key_len)
@@ -642,7 +641,7 @@ fn decode_hash(encoded string) !DecodedHash {
 	return DecodedHash{
 		mode:    mode
 		time:    time
-		memory:  normalize_memory(memory, u32(threads))
+		memory:  memory
 		threads: threads
 		salt:    salt
 		hash:    hash
