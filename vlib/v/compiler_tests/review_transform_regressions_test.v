@@ -3669,8 +3669,29 @@ struct ClosureCleanupCase {
 	minimum_cleanup_count int = 1
 }
 
-fn test_scope_local_closures_are_reclaimed() {
-	v_bin := build_v_review_transform()
+struct ClosureLifetimeProject {
+mut:
+	bin           string
+	cleanup_cases []ClosureCleanupCase
+	fixtures      []TransformFixture
+}
+
+const closure_lifetime_project = &ClosureLifetimeProject{}
+
+fn build_closure_lifetime_project() &ClosureLifetimeProject {
+	mut project := closure_lifetime_project
+	if project.bin == '' {
+		project.cleanup_cases = scope_local_closure_cases()
+		project.fixtures = project.cleanup_cases.map(TransformFixture{it.name, it.source, it.expected})
+		project.fixtures << closure_return_and_capture_cases()
+		mut files := module_fixture_files(project.fixtures)
+		project.bin = compile_good_module_fixture_project(build_v_review_transform(),
+			'closure_lifetimes', '', project.fixtures, mut files)
+	}
+	return project
+}
+
+fn scope_local_closure_cases() []ClosureCleanupCase {
 	value_source := 'struct Value {
 	n int
 }
@@ -3679,7 +3700,7 @@ fn (value Value) get() int {
 	return value.n
 }
 '
-	cases := [
+	return [
 		ClosureCleanupCase{
 			name:            'local_closure_hot_loop'
 			source:          'fn main() {
@@ -4001,10 +4022,13 @@ fn main() {
 			minimum_cleanup_count: 2
 		},
 	]
-	fixtures := cases.map(TransformFixture{it.name, it.source, it.expected})
-	good_bin := run_good_module_batch_with_flags(v_bin, 'scope_local_closure_cleanup', '', fixtures)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	for i, case in cases {
+}
+
+fn test_scope_local_closures_are_reclaimed() {
+	project := build_closure_lifetime_project()
+	run_module_cases(project.bin, project.fixtures[..project.cleanup_cases.len])
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
+	for i, case in project.cleanup_cases {
 		module_name := 'fixture_${i}'
 		signature := match case.name {
 			'branch_selected_local_method_closures' {
@@ -4037,9 +4061,8 @@ fn fixture_c_functions(c_source string, module_name string) map[string]string {
 	return functions
 }
 
-fn test_closure_return_and_capture_lifetimes() {
-	v_bin := build_v_review_transform()
-	cases := [
+fn closure_return_and_capture_cases() []TransformFixture {
+	return [
 		TransformFixture{'discarded_returned_closure_hot_loop', 'fn make_counter() fn () int {
 	mut n := 0
 	return fn [mut n] () int {
@@ -4290,10 +4313,17 @@ fn main() {
 }
 ', '860000'},
 	]
-	good_bin := run_good_module_batch_with_flags(v_bin, 'closure_return_and_capture_lifetimes', '', cases)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
+}
+
+fn test_closure_return_and_capture_lifetimes() {
+	project := build_closure_lifetime_project()
+	// Module numbers follow the combined fixture order, even when this test runs alone.
+	offset := project.cleanup_cases.len
+	cases := project.fixtures[offset..]
+	run_module_cases(project.bin, cases)
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
 	for i, case in cases {
-		module_name := 'fixture_${i}'
+		module_name := 'fixture_${offset + i}'
 		functions := fixture_c_functions(c_source, module_name)
 		assert 'exercise' in functions, '${case.name}: missing entry function'
 		fixture_code := functions.values().join('\n')
