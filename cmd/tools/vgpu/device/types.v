@@ -96,6 +96,24 @@ const record_link_limit = record_link_base + record_ref_base
 const sum_value_base = u32(1 << 16)
 const sum_ref_base = u32(3 << 16)
 
+// Optional sums use the scalar range after optional enums. The existing
+// sum box represents presence, and a null pointer represents absence.
+const optional_sum_base = 10 * sum_value_base
+
+fn optional_sum(t u32) bool {
+	return t >= optional_sum_base && t < optional_sum_base + sum_value_base
+}
+
+fn optional_sum_payload(t u32) u32 {
+	return sum_value_base + (t - optional_sum_base)
+}
+
+// The caller has already consumed the opening brace of an or block.
+fn returns_none(src []u8, tokens []Token, i u32) bool {
+	return spelling(src, tokens[i], 'return') && spelling(src, tokens[i + 1], 'none')
+		&& tokens[i + 2].kind == `}`
+}
+
 // Both sum boxes and struct literals have stable storage after startup.
 // Borrow that storage without adding another pointer indirection.
 fn constant_reference(value u32, record_base u32, literal bool) u32 {

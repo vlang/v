@@ -350,8 +350,11 @@ build selectors are needed.
   A binary `-` method can return an integer or integer alias such as `time.Duration`.
   The compiler accepts `@[deprecated_after: '...']` and `@[json: '...']` metadata without
   emitting deprecation warnings or generating serialization code.
-- Optional integers (`?int`, `?i64`), strings and enums support guards, comparison to `none` and
-  single-expression `or` fallbacks. A present zero or empty string passes the guard.
+- Optional integers (`?int`, `?i64`), strings, enums and sum types support guards, comparison
+  to `none` and single-expression `or` fallbacks. A present zero or empty string passes the guard.
+  Optional sum types such as `?types.Type` work in fields, parameters and local variables.
+  Arrays and variadic parameters of optional sums are unsupported.
+  A function returning an option can unwrap an optional value with `value or { return none }`.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.

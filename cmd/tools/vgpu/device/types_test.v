@@ -9,6 +9,16 @@ fn check_type_test(input string) TypeTest {
 	return type_test(src, tokens, 2, 0, 1)
 }
 
+fn test_optional_sum_type_identity() {
+	for id in [u32(0), 1, 65535] {
+		t := optional_sum_base + id
+		assert optional_sum(t)
+		assert optional_sum_payload(t) == sum_value_base + id
+	}
+	assert !optional_sum(optional_sum_base - 1)
+	assert !optional_sum(optional_sum_base + 65536)
+}
+
 fn test_constant_reference_preserves_declaration() {
 	record_base := record_ref_base - 65536
 	for id in [u32(0), 1, 65535] {

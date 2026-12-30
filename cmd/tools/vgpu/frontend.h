@@ -240,6 +240,9 @@ GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
 // A named byte array keeps its declaration id for method lookup while
 // using ordinary array slots for elements, length and iteration.
 GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArrayBase + 65536; }
+// Optional sums are scalar only. Adding ArrayUnit would overlap fixed arrays.
+static_assert(optional_sum_base == OptionalEnum + SumBase &&
+              optional_sum_base + SumBase <= EnumBase, "optional sum range");
 // Fixed arrays fit between the optional enum and enum array ranges.
 static_assert(FixedBase >= ArrayUnit + OptionalEnum + SumBase &&
               FixedBase + 11 * FixedUnit <= ArrayUnit + EnumBase, "array type overlap");
@@ -291,6 +294,7 @@ GPU bool boxed_optional(uint type) {
 }
 // All optional values use a null pointer for none.
 GPU uint optional_payload(uint type) {
+    if (optional_sum(type)) return optional_sum_payload(type);
     if (optional_enum(type)) return EnumBase + (type - OptionalEnum);
     if (type == OptionalInt) return Int;
     if (type == OptionalWide) return Wide;
@@ -788,7 +792,8 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         type = record_link_base + record_id(type);
     }
     if (optional) {
-        if (enum_type(type)) type = OptionalEnum + (type - EnumBase);
+        if (sum_value(type)) type = optional_sum_base + sum_id(type);
+        else if (enum_type(type)) type = OptionalEnum + (type - EnumBase);
         else if (type >= Record && type < Reference) type = OptionalRecord + (type - Record);
         else { i = start; return Void; }
     }
@@ -2348,7 +2353,8 @@ GPU void index_program(Input b) {
                             signature_type(b, i, f) : declared_type(b, i, file);
                         if (type == RawArray && ((f.mut_args & (1u << f.argc)) ||
                             (f.attributes & PackedArgs))) return fail(b, i, 3);
-                        if ((f.attributes & PackedArgs) && (t[i].kind != ')' || type >= 32*ArrayUnit))
+                        if ((f.attributes & PackedArgs) &&
+                            (t[i].kind != ')' || type >= 32*ArrayUnit || optional_sum(type)))
                             return fail(b, i, 3);
                     }
                     if (!type) return fail(b, i, 3);

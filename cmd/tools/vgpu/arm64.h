@@ -39,6 +39,12 @@ GPU void epilogue(LOCAL Builder &c) {
     emit(c, 0xd65f03c0); // ret
 }
 
+GPU void return_none(LOCAL Builder &c) {
+    emit(c, 0xd2800028); // mov x8, #1
+    emit(c, 0x52800000);
+    epilogue(c);
+}
+
 GPU int lookup(LOCAL Builder &c, uint name) {
     for (uint j = c.locals; j; j--)
         if (same(c.b, name, c.names[j-1]) ||
@@ -1291,6 +1297,11 @@ GPU uint box_value(LOCAL Builder &c, uint dest, bool stacked) {
     }
     if ((dest == OptionalString && c.type == Str) ||
         ((boxed_optional(dest) || dest == OptionalString) && c.type == NoneValue)) c.type = dest;
+    if (optional_sum(dest) && c.type != dest) {
+        if (c.type != NoneValue && box_sum(c, optional_sum_payload(dest), stacked)) return 18;
+        c.type = dest;
+        return c.error;
+    }
     if (interface_type(dest)) return box_interface(c, dest, stacked);
     if (sum_value(dest)) return box_sum(c, dest, stacked);
     return 0;
@@ -2247,8 +2258,17 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (depth == 64) return 11;
             pop_value(c, 0);
             if (boxed_optional(c.type)) unwrap_optional(c);
-            ops[depth++] = Operator{Fallback, optional_payload(c.type), c.pc};
+            uint success = c.pc;
             emit(c, boxed_optional(c.type) ? 0xb5000001 : 0xb5000000); // cbnz presence, success
+            if (c.fallible == '?' && returns_none(c.b.src, t, c.i+2)) {
+                return_none(c);
+                if (!c.error) c.b.code[success] |= (c.pc - success) << 5;
+                c.type = optional_payload(c.type);
+                c.i += 5;
+                emit(c, Push);
+                continue;
+            }
+            ops[depth++] = Operator{Fallback, optional_payload(c.type), success};
             c.i += 2;
             operand = true;
             continue;
@@ -2695,7 +2715,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         } else if ((k == ',' || k == ']') && depth && ops[depth-1].kind == ArrayLiteral) {
             LOCAL Operator &array = ops[depth-1];
             if (c.type == Opaque) c.type = OpaqueSlot;
-            if (c.type >= 32 * ArrayUnit || !c.type) return 18;
+            if (c.type >= 32 * ArrayUnit || !c.type || optional_sum(c.type)) return 18;
             if (interface_type(array.target) && box_interface(c, array.target, true)) return 18;
             if (array.target && array.target != c.type) return 18;
             array.target = c.type;
@@ -2959,7 +2979,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i++;
                 continue;
             }
-            if (boxed_optional(dest) && box_value(c, dest, true)) return 18;
+            if ((boxed_optional(dest) || optional_sum(dest)) && box_value(c, dest, true)) return 18;
             if (named_bytes(dest) || optional_payload(dest)) {
                 if (optional_payload(dest) ? !assignable(c.b, dest, c.type) :
                     c.type != ArrayUnit + U8 && c.type != dest) return 18;
@@ -3859,9 +3879,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             c.i++;
             if (c.fallible == '?' && word(c.b, c.i, "none")) {
                 c.i++;
-                emit(c, 0xd2800028); // mov x8, #1
-                emit(c, 0x52800000);
-                epilogue(c);
+                return_none(c);
                 if (depth == selected) returned = true;
                 continue;
             }

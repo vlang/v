@@ -1075,6 +1075,101 @@ fn main() {
 	}
 }
 
+fn test_metal_optional_sum_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_optional_sum_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(os.join_path(dir, 'types', 'type.v'), 'module types
+pub type Type = Void | int
+pub struct Void {
+	dummy_ u8
+}')!
+		os.write_file(input, "module main
+import types
+fn inspect(owner ?types.Type, field string) ?types.Type {
+	typ := owner or { return none }
+	if field == 'value' {
+		return typ
+	}
+	return none
+}
+fn main() {
+	mut value := ?types.Type(none)
+	println(value == none)
+	if v := inspect(value, 'value') {
+		println(v is int)
+	} else {
+		println('empty')
+	}
+	value = types.Type(0)
+	println(value != none)
+	if v := inspect(value, 'value') {
+		println(v as int)
+	}
+	if v := value {
+		println(v is int)
+	}
+	value = none
+	other := value or { types.Type(7) }
+	println(other as int)
+}
+")!
+		build(dir, program)!
+		imported := os.exec([program])
+		assert imported.exit_code == 0, imported.output
+		assert imported.output.trim_space() == 'true\nempty\ntrue\n0\ntrue\n7'
+		os.write_file(input, "module main
+type Value = int | string
+struct Row {
+mut:
+	cell ?Value
+}
+fn get(value ?Value) Value {
+	return value or { Value(11) }
+}
+fn present(value ?int) ?int {
+	return value or { return none }
+}
+fn main() {
+	mut row := Row{}
+	println(get(row.cell) as int)
+	row.cell = Value('abc')
+	println(get(row.cell) as string)
+	println(get(none) as int)
+	println(get(Value(0)) as int)
+	if n := present(?int(0)) {
+		println(n)
+	}
+	if n := present(none) {
+		println(n)
+	} else {
+		println('absent')
+	}
+}
+")!
+		build(input, program)!
+		local := os.exec([program])
+		assert local.exit_code == 0, local.output
+		assert local.output.trim_space() == '11\nabc\n11\n0\n0\nabsent'
+		for bad in [
+			'fn main() { x := ?Value(none) println(x as int) }',
+			'fn main() { x := ?Value(true) }',
+			'fn main() { x := ?Value(none) y := x or { return none } }',
+			'fn main() { x := [?Value(none)] }',
+			'fn take(xs ...?Value) {} fn main() {}',
+		] {
+			os.write_file(input, 'module main
+type Value = int | string
+${bad}')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${bad}'
+		}
+	}
+}
+
 fn test_metal_sum_reference_constant_field() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_sum_ref_const_${os.getpid()}')
