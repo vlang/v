@@ -2569,6 +2569,18 @@ fn (t &Transformer) or_err_reads_only(id flat.NodeId, printed bool) bool {
 			}
 			return true
 		}
+		.selector_assign {
+			// `x.err = err` can store a copy.
+			copies := node.op == .assign && node.children_count == 2 && t.or_err_is_copied(t.a.child(&node, 1))
+			for i in 0 .. node.children_count {
+				if !t.or_err_reads_only(t.a.child(&node, i), copies && i == 1) { return false }
+			}
+			return true
+		}
+		.field_init {
+			// `Failure{ err: err }` can store a copy.
+			return t.or_err_reads_only(t.a.child(&node, 0), t.or_err_is_copied(t.a.child(&node, 0)))
+		}
 		.infix {
 			// `errors << err` can append a copy.
 			copies := node.op == .left_shift && t.or_append_copies_err(node)
@@ -2600,6 +2612,16 @@ fn (t &Transformer) or_append_copies_err(node flat.Node) bool {
 	elem := *list.elem_type
 	return elem is types.Interface && t.borrowed_projection_clone_required(err_id, elem.source_type_id())
 		&& t.tc.ownership_default_clone_missing_method(elem) == none
+}
+
+// or_err_is_copied reports whether the value `err_id` of a field is `err`, and the field gets a
+// copy of it. If a type of error can't be copied, the field takes the error itself.
+fn (t &Transformer) or_err_is_copied(err_id flat.NodeId) bool {
+	err_node := t.a.node(err_id)
+	if err_node.kind != .ident || err_node.value != 'err' { return false }
+	typ := t.tc.resolve_type(err_id)
+	return typ is types.Interface && t.borrowed_projection_clone_required(err_id, typ.source_type_id())
+		&& t.tc.ownership_default_clone_missing_method(typ) == none
 }
 
 // or_err_is_borrowed_arg reports whether argument `i` of the call is `err`, and the called

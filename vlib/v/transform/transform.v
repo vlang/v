@@ -16645,6 +16645,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		custom_drop_lvalue := t.tc.autofree_enabled()
 			&& node.kind in [.selector_assign, .index_assign]
 			&& t.autofree_index_has_custom_drop(lhs_type) && !pointer_sum_replacement
+			&& !(node.kind == .selector_assign && t.autofree_field_value_is_copied(lhs_id, lhs_type))
 		custom_drop_field := custom_drop_lvalue
 			&& t.autofree_field_assign_drops_previous(id, lhs_id, lhs_type)
 		autofree_aggregate_lvalue := custom_drop_lvalue && !custom_drop_field
@@ -16822,6 +16823,25 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 fn (t &Transformer) autofree_index_has_custom_drop(typ types.Type) bool {
 	$if ownership ? {
 		return t.tc.ownership_drop_methods_for_type(typ).len > 0
+	}
+	return false
+}
+
+// autofree_field_value_is_copied reports whether the field `lhs_id` is the only owner of its
+// value. Its type `typ` must contain types with their own `free` method, such as the error in a
+// field of type `?IError`, and V must be able to copy all of them, because a read of the field is
+// then a copy. The exceptions are in ownership_prepare_borrowed_fields. It returns false if `typ`
+// itself is a struct with such a method (see autofree_field_assign_drops_previous).
+fn (t &Transformer) autofree_field_value_is_copied(lhs_id NodeId, typ types.Type) bool {
+	$if ownership ? {
+		value := types.unalias_type(typ)
+		payload := if value is types.OptionType { *value.base_type } else { typ }
+		drops := t.tc.ownership_drop_methods_for_type(payload)
+		if drops.len == 0 || (value is types.Struct && value.source_type_id() in drops) {
+			return false
+		}
+		return t.tc.ownership_default_clone_missing_method(typ) == none
+			&& !t.tc.ownership_field_is_borrowed(lhs_id, typ)
 	}
 	return false
 }
