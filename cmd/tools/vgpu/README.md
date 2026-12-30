@@ -107,16 +107,22 @@ build defines. Use explicit input files when other build selectors are needed.
   `.data` (in an `unsafe` block). Changes to the copy do not affect the source array.
   Maps accept `string`, `int`, `u32` or `u64` keys and support lookup, assignment, length,
   membership and deletion by key. Values can be integers, booleans, strings, enums, structs
-  or dynamic arrays of these types. The value can also be a string-keyed map of these types,
+  or dynamic arrays of these types. Read-only map arguments accept `&map[K]V`.
+  The value can also be a string-keyed map of these types,
   as in `map[u32]map[string]bool`. Missing keys yield the struct defaults or an empty
   collection for struct or collection values. A single-expression fallback
   such as `counts[key] or { 42 }` runs only when the key is absent.
+  For sum values and references to sums, use a guard such as `if item := items[key] { ... }`
+  or an `or` block. The guard checks key presence even when the stored value is zero.
 - Literal constants and arithmetic on integer constants, including forward references
   and imported constants. Constant arrays accept integer literals or strings, including
-  named string constants. Constant maps accept string literal keys and values of one kind
+  named string constants. A constant array starting with a function call, enum member or
+  imported constant takes its element type from the first value and runs once during startup.
+  Constant maps accept string literal keys and values of one kind
   (strings, nonnegative integers or booleans). The entry point builds these maps and
   references such as `const settings = &Settings{}` once.
-  Constants may call a zero-argument function in the same module returning one ordinary value.
+  A constant may call a local zero-argument function returning one ordinary value.
+  Local and imported calls with one string literal argument are also supported.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
   through direct calls. The dependency check includes calls in conditional branches.
   Indirect calls are checked at runtime.
@@ -127,7 +133,20 @@ build defines. Use explicit input files when other build selectors are needed.
   constant initialized with a literal. The next member continues from that value.
   Enum members may also use supported Darwin constants, including `C._IOFBF`, `C._IOLBF`
   and `C._IONBF` for file buffering.
-  Enum fields accept defaults such as `status State = .ready`.
+  Enum fields accept defaults such as `status State = .ready`. Enums can have methods
+  and a byte backing type, as in `enum Kind as u8 { first last }`.
+  The members of an `@[flag]` enum have successive power-of-two values (up to 32 bits).
+- Sum types with up to 32 distinct variants support integers, booleans, strings, enums,
+  structs and arrays. Wrap values explicitly with `Value(item)` or pass a variant where a
+  sum is expected in an argument, return, assignment or field. Each box contains a tag
+  and one payload slot. An immutable `&Value` borrows the box.
+  Test a variant with `is` or `!is`. A failed `as` cast traps at runtime.
+  For an immutable local, `if x is Leaf && x.value > 0` narrows `x` in the right operand
+  and the true branch.
+- A `match` statement or single-expression arms in a value-producing `match` evaluate the
+  subject once. Use variant types for sums and `.member` for enums of up to 256 members.
+  Separate alternatives with commas. Cover every case or finish with `else`. A single
+  variant arm narrows an immutable local to its payload for the duration of that arm.
 - Files marked `@[has_globals]` can declare storage such as `__global words = [16]u64{}`.
   They can also initialize globals with a zero-argument function call.
   Typed declarations such as `__global count int` and `__global path [4096]u8` start at
@@ -137,8 +156,8 @@ build defines. Use explicit input files when other build selectors are needed.
   The entry point initializes storage before running each module's `fn init()` once,
   with imported modules first. Globals, call-initialized constants and module initializers
   share a limit of 255 startup slots.
-- Fixed arrays of `int`, `i32`, `u8`, `u16`, `u32`, `u64`, `string`, `voidptr` and `thread` accept
-  decimal lengths from 1 to 4096. Mutable locals and arguments support checked element
+- Fixed arrays of `int`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr` and `thread`
+  accept decimal lengths from 1 to 4096. Mutable locals and arguments support checked element
   assignments. String elements start empty. Use `unsafe { [4096]voidptr{} }` for null pointers.
   Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
   4095 elements. Slicing produces a dynamic array.

@@ -563,6 +563,21 @@ fn main() ! {
 			'fn main() { mut vals := [2]string{} vals[0] = 3 }',
 			'fn main() { mut vals := [2]u16{} vals[0] = 65536 }',
 			'fn main() { ptrs := [4096]voidptr{} }',
+			'type Value = int | int fn main() {}',
+			'type Value = int | string fn main() { v := Value(true) }',
+			'type Value = int | string fn main() { m := map[int]Value{} v := m[0] }',
+			'enum Mode { a b } fn main() { match Mode.a { .a {} } }',
+			'enum Mode as u8 { a = -1 } fn main() {}',
+			'enum Mode as u8 { a = 255 b } fn main() {}',
+			'fn item() int { return 1 } const items = [item(), true] fn main() {}',
+			'type Value = int | string fn main() { v := Value(1) println(v is bool) }',
+			'type Value = int | string fn main() { v := Value(1) println(v as bool) }',
+			'type Value = int | string fn main() { v := Value(1) match v { int {} } }',
+			'type Value = int | string fn main() { v := Value(1) match v { int {} int {} else {} } }',
+			'type Value = int | string fn main() { v := Value(1) match v { else {} int {} } }',
+			'type Value = int | string fn main() { v := Value(1) if v is int {} println(v + 1) }',
+			'type Value = int | string fn main() { v := Value(1) if v is int || v > 0 {} }',
+			'type Value = int | string fn main() { v := Value(1) x := match v { int { 1 } else { true } } }',
 			'fn bad(buffer array) {} fn main() {}',
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
@@ -1610,6 +1625,186 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '30\n-1\n1\n12\n0\nv\n-1\ntrue\n3\n-1\n-1\n-1\nrun\ninput\n0\n256\n0\n3'
+	}
+}
+
+fn test_metal_type_variants_and_smart_casts() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_sums_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		defer { os.rmdir_all(dir) or {} }
+		source := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'types', 'type.v'))!
+		start := source.index('pub type Type =') or { return error('missing Type') }
+		end := source.index('// Void represents') or { return error('missing Void') }
+		header := source[start..end]
+		// Keep the compiler's variant order and predicates. Only Pointer needs a payload.
+		mut types := 'module types\n' + header
+		for variant in header.all_after('=').split('|') {
+			name := variant.trim_space()
+			fields := if name == 'Pointer' { 'pub:\n base_type &Type' } else { '' }
+			types += 'pub struct ${name} { ${fields} }\n'
+		}
+		types += source_block(source, 'pub fn (t &Type) is_pointer() bool {')!
+		types += source_block(source, 'pub fn (t &Type) is_string() bool {')!
+		os.write_file(os.join_path(dir, 'types', 'types.v'), types + "
+pub fn width(s string) int {
+	return s.len
+}
+
+pub fn unwrap(t &Type) Type {
+	if t is Pointer { return *t.base_type }
+	return *t
+}
+
+pub fn category(t Type) string {
+	return match t {
+		Void { 'void' }
+		Alias, MultiReturn { 'high' }
+		else { 'other' }
+	}
+}
+")!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import types
+
+const names = [types.width('abc'), types.width('x')]
+
+type Item = Leaf | int | string
+struct Leaf { value int }
+struct Holder { item Item }
+
+fn pick(x Item) int {
+	if x is Leaf && x.value > 1 { return x.value }
+	if x is int { return x + 1 }
+	return 0
+}
+
+fn label(x Item) string {
+	match x {
+		Leaf { return 'leaf' }
+		else { return 'other' }
+	}
+}
+
+fn score(x Item) int {
+	return match x {
+		Leaf { x.value }
+		int { x }
+		string { x.len }
+	}
+}
+
+fn produce() Item {
+	println('once')
+	return Leaf{value: 7}
+}
+
+fn cached(values &map[string]&types.Type, key string) bool {
+	if entry := values[key] {
+		return entry.is_string()
+	}
+	return false
+}
+
+fn main() {
+	println(names[0] + names[1])
+	x := Item(Leaf{value: 42})
+	println(pick(x))
+	println(pick(3))
+	println(x !is string)
+	println((x as Leaf).value)
+	println(score('abc'))
+	println(label(2))
+	match produce() {
+		string, int { println('scalar') }
+		Leaf { println('leaf') }
+	}
+	h := Holder{item: 12}
+	println(score(h.item))
+	mut items := []Item{}
+	items << 'abcde'
+	println(score(items[0]))
+	mut values := map[int]types.Type{}
+	values[2] = types.MultiReturn{}
+	println(types.category(values[2] or { types.Type(types.Void{}) }))
+	println(types.category(values[1] or { types.Type(types.Void{}) }))
+	println(values.len)
+	text := types.Type(types.String{})
+	ptr := types.Type(types.Pointer{base_type: &text})
+	println(ptr.is_pointer())
+	println(types.unwrap(&ptr).is_string())
+	mut refs := map[string]&types.Type{}
+	refs['hit'] = &text
+	println(cached(&refs, 'hit'))
+	println(cached(&refs, 'miss'))
+}
+")!
+		program := os.join_path(dir, 'sums')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4\n42\n4\ntrue\n42\n3\nother\nonce\nleaf\n12\n5\nhigh\nvoid\n1\ntrue\ntrue\ntrue\nfalse'
+	}
+}
+
+fn test_metal_driver_enum_methods() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_enum_methods_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		driver := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'driver', 'driver.v'))!
+		flat := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'flat.v'))!
+		shapes := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'source_types.c.v'))!
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat\n' +
+			source_block(flat, 'pub enum NodeKind as u8 {')! + '@[flag]\n' +
+			source_block(shapes, 'pub enum SourceTypeShape {')! + "
+pub const first = size('first')
+pub const last = size('last')
+pub fn size(label string) int { return label.len }
+")!
+		source := 'module main\nimport flat\n' +
+			source_block(driver, 'fn make_import_scan_delimiters() [256]bool {')! +
+			source_block(driver, 'fn is_top_level_declaration_kind(kind flat.NodeKind) bool {')! +
+			source_block(driver, 'enum ImplicitIndexOpKind {')! +
+			source_block(driver, 'fn (kind ImplicitIndexOpKind) prefix() string {')! +
+			source_block(driver, 'fn (kind ImplicitIndexOpKind) is_type_key() bool {')!
+		os.write_file(os.join_path(dir, 'main.v'), source + "
+const delimiters = make_import_scan_delimiters()
+const prefixes = [flat.SourceTypeShape.mutable_type, .shared_type, .pointer, .option_type, .result_type]
+const sizes = [flat.first, flat.last]
+const width = flat.size('abc')
+enum Mode { small = -1 medium = 99 large = 100000 }
+fn describe(mode Mode) string {
+	return match mode {
+		.small, .large { 'edge' }
+		else { 'middle' }
+	}
+}
+fn main() {
+	println(delimiters[10])
+	println(delimiters[96])
+	println(delimiters[255])
+	println(int(prefixes[0]))
+	println(int(prefixes[2]))
+	println(sizes[0] + sizes[1] + width)
+	println(is_top_level_declaration_kind(.enum_decl))
+	println(is_top_level_declaration_kind(.spec_fn_decl))
+	last := flat.NodeKind.spec_fn_decl
+	println(match last { .spec_fn_decl { 1 } else { 0 } })
+	println(ImplicitIndexOpKind.import_alias.prefix())
+	println(ImplicitIndexOpKind.global.prefix())
+	println(ImplicitIndexOpKind.alias.is_type_key())
+	println(ImplicitIndexOpKind.global.is_type_key())
+	println(describe(.small))
+	println(describe(.medium))
+	println(describe(.large))
+}
+")!
+		program := os.join_path(dir, 'methods')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\nfalse\n65536\n128\n12\ntrue\nfalse\n1\ni:\ng:\ntrue\nfalse\nedge\nmiddle\nedge'
 	}
 }
 
