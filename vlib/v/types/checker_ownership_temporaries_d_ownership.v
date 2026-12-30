@@ -1820,6 +1820,24 @@ fn (tc &TypeChecker) ownership_param_struct_comparison_reads(node flat.Node, i i
 		walk.deeper())
 }
 
+// ownership_error_method_returns_copy reports whether `err.msg()` or `err.str()` returns a string
+// that does not use the storage of the error. This applies only if it is true for each type of error.
+pub fn (tc &TypeChecker) ownership_error_method_returns_copy(method string) bool {
+	if method == 'str' { return tc.ownership_fn_returns_fresh_string('IError.str') }
+	if !tc.autofree_mode || tc.ownership == unsafe { nil } { return false }
+	impls := tc.ierror_impl_names()
+	for impl in impls {
+		name := tc.concrete_method_signature_key(impl, method) or { return false }
+		if name in tc.ownership.ownership_fns || tc.ownership.fresh_string_returns[name] {
+			continue
+		}
+		decl := tc.visible_mutation_fn_decl(name, '') or { return false }
+		proof := tc.ownership.temporary_summaries[decl.idx] or { return false }
+		if !proof.independent_result { return false }
+	}
+	return impls.len > 0
+}
+
 // ownership_interface_parameter_borrow reports whether the method `name` of an
 // interface (such as `Store.put`) borrows its parameter `index`. The dispatch has
 // no body, so it borrows the parameter when the method of each implementation does.
