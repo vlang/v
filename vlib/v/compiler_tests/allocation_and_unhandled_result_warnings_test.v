@@ -675,11 +675,7 @@ fn main() {
 // added on top.
 const fixture_root = os.vtmp_dir()
 
-const prelude = "module main
-
-import os
-
-struct Box {}
+const result_helpers = "struct Box {}
 
 fn (b Box) risky() !int {
 	return error('box')
@@ -714,6 +710,9 @@ fn takes(n int) {}
 fn use(values ...int) {}
 "
 
+const prelude = 'module main\n\n' + result_helpers
+const os_prelude = 'module main\n\nimport os\n\n' + result_helpers
+
 const either_hint = 'so it should have either an `or {}` block, or `!` at the end'
 const defer_hint = 'so it should have an `or {}` block at the end'
 
@@ -746,9 +745,9 @@ const cases = [
 	Case{'stmt_module', "os.«ls('.')»", '', .warning},
 	Case{'stmt_generic', '«gen[int]()»', '', .warning},
 	Case{'stmt_closure', 'f := fn () !int {\n\t\treturn 1\n\t}\n\t«f()»', '', .warning},
-	Case{'stmt_in_if', 'if os.args.len > 0 {\n\t\t«fails()»\n\t}', '', .warning},
+	Case{'stmt_in_if', 'if arguments().len > 0 {\n\t\t«fails()»\n\t}', '', .warning},
 	Case{'stmt_in_for', 'for _ in 0 .. 1 {\n\t\t«fails()»\n\t}', '', .warning},
-	Case{'stmt_in_match', 'match os.args.len {\n\t\t1 { «fails()» }\n\t\telse {}\n\t}', '', .warning},
+	Case{'stmt_in_match', 'match arguments().len {\n\t\t1 { «fails()» }\n\t\telse {}\n\t}', '', .warning},
 	Case{'stmt_in_unsafe', 'unsafe {\n\t\t«fails()»\n\t}', '', .warning},
 	Case{'stmt_in_result_fn', 'g() or {}', 'fn g() ! {\n\t«fails()»\n}\n', .warning},
 	Case{'stmt_paren', '(«fails()»)', '', .warning},
@@ -779,10 +778,10 @@ const cases = [
 	Case{'return_result_if', 'println(g(true) or { 0 })', 'fn g(ok bool) !int {\n\treturn if ok { «fails()» } else { error("other") }\n}\n', .nothing},
 	Case{'return_result_nested_branch', 'println(g(1) or { 0 })', 'fn g(n int) !int {\n\treturn (match n {\n\t\t1 { if n > 0 { «fails()» } else { error("inner") } }\n\t\telse { error("other") }\n\t})\n}\n', .nothing},
 	Case{'non_tail_in_returned_match', 'println(g(1) or { 0 })', 'fn g(n int) !int {\n\treturn match n {\n\t\t1 { «fails()»\n\t\t\t1 }\n\t\telse { 0 }\n\t}\n}\n', .warning},
-	Case{'handled_if', 'x := if os.args.len > 0 { «fails()» } else { fails() } or { 0 }\n\tprintln(x)', '', .nothing},
-	Case{'handled_nested_branch', 'x := if os.args.len > 0 { match os.args.len { 1 { «fails()» } else { fails() } } } else { fails() } or { 0 }\n\tprintln(x)', '', .nothing},
-	Case{'propagated_if', 'println(g() or { 0 })', 'fn g() !int {\n\treturn (if os.args.len > 0 { «fails()» } else { fails() })!\n}\n', .nothing},
-	Case{'non_tail_in_handled_if', 'x := if os.args.len > 0 { «fails()»\n\t\tfails() } else { fails() } or { 0 }\n\tprintln(x)', '', .warning},
+	Case{'handled_if', 'x := if arguments().len > 0 { «fails()» } else { fails() } or { 0 }\n\tprintln(x)', '', .nothing},
+	Case{'handled_nested_branch', 'x := if arguments().len > 0 { match arguments().len { 1 { «fails()» } else { fails() } } } else { fails() } or { 0 }\n\tprintln(x)', '', .nothing},
+	Case{'propagated_if', 'println(g() or { 0 })', 'fn g() !int {\n\treturn (if arguments().len > 0 { «fails()» } else { fails() })!\n}\n', .nothing},
+	Case{'non_tail_in_handled_if', 'x := if arguments().len > 0 { «fails()»\n\t\tfails() } else { fails() } or { 0 }\n\tprintln(x)', '', .warning},
 	Case{'spawn', 't := spawn «fails()»\n\tprintln(t.wait() or { 0 })', '', .nothing},
 	Case{'or_block', 'x := «fails()» or { 0 }\n\tprintln(x)', '', .nothing},
 	Case{'or_stmt', '«fails()» or { println(err) }', '', .nothing},
@@ -803,18 +802,18 @@ fn unmarked(text string) string {
 	return text.replace('«', '').replace('»', '')
 }
 
+fn marked_program(c Case) string {
+	prefix := if c.name == 'stmt_module' { os_prelude } else { prelude }
+	return '${prefix}\n${c.extra}\nfn main() {\n\t${c.code}\n}\n'
+}
+
 fn program(c Case) string {
-	return prelude + '\n' + unmarked(c.extra) + '\nfn main() {\n\t' + unmarked(c.code) + '\n}\n'
+	return unmarked(marked_program(c))
 }
 
 // call_position returns the line and column, 1-based, of the marked call.
 fn call_position(c Case) (int, int) {
-	text := if c.extra.contains('«') {
-		prelude + '\n' + c.extra.all_before('«')
-	} else {
-		prelude + '\n' + unmarked(c.extra) + '\nfn main() {\n\t' + c.code.all_before('«')
-	}
-	lines := text.split('\n')
+	lines := marked_program(c).all_before('«').split('\n')
 	return lines.len, lines.last().runes().len + 1
 }
 
@@ -938,7 +937,7 @@ fn test_a_call_whose_result_nothing_handles_is_warned_about() {
 // The exact words: those of the errors the checker gives these calls elsewhere,
 // with the call named as it is written.
 fn test_the_warning_names_the_call_and_its_result_type() {
-	dir := write_program('names', prelude + "\nfn main() {\n\tfails()\n\tb := Box{}\n\tb.risky()\n\tos.ls('.')\n\tfails_void()\n}\n")
+	dir := write_program('names', os_prelude + "\nfn main() {\n\tfails()\n\tb := Box{}\n\tb.risky()\n\tos.ls('.')\n\tfails_void()\n}\n")
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -992,8 +991,8 @@ fn check_strict_call(name string) {
 	c := Case{ code: statements.join('\n\t') }
 	mut check := strict_call_check
 	if limited || check.result.output == '' {
-		// Keep unrelated notices and the unused import out of the message limit.
-		dir := write_program(name, program(c).replace_once('import os', 'import os as _'))
+		// Keep unrelated notices out of the message limit.
+		dir := write_program(name, program(c))
 		defer { os.rmdir_all(dir) or {} }
 		check.result = os.exec([@VEXE, '-nocache', '-W', '-check', '-nocolor', '-n',
 			os.join_path(dir, 'main.v')])

@@ -1090,8 +1090,8 @@ fn test_specialized_generic_abi_name_does_not_classify_array_receivers() {
 	g.a = &a
 	g.tc = &tc
 	assert g.name_uses_specialized_generic_abi('pick[int]')
-	assert !g.name_uses_specialized_generic_abi('cli.[]Flag.get_int')
-	assert !g.name_uses_specialized_generic_abi('[]Flag.get_int')
+	assert !g.name_uses_specialized_generic_abi('flag.[]CommandOption.get_int')
+	assert !g.name_uses_specialized_generic_abi('[]CommandOption.get_int')
 }
 
 // test_scratch_lookup_caches_keep_batch_entries_out_of_the_generator covers the

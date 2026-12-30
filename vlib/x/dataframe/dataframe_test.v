@@ -40,14 +40,16 @@ fn test_new_builds_a_frame_from_rows() {
 	assert df.width() == 2
 }
 
-fn test_new_trims_the_column_names_it_indexes_by() {
+fn test_new_indexes_original_and_trimmed_column_names() {
 	df := dataframe.new([' a ', 'b'], [
 		['1', '2'],
 	])!
-	// Measured: the index keys are trimmed, but `columns` keeps the original
-	// spelling, so a lookup uses the trimmed name.
 	assert df.column('a')!.values == ['1']
 	assert df.columns == [' a ', 'b']
+	assert df.column(' a ')!.values == ['1']
+	selected := df.select(df.columns)!
+	assert selected.columns == df.columns
+	assert selected.rows == df.rows
 }
 
 fn test_new_copies_the_rows_it_is_given() {

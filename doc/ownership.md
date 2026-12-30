@@ -286,6 +286,10 @@ fn main() {
 }
 ```
 
+In builtin array expressions, `sort(a < b)` and `sorted(a > b)` bind `a` and `b` locally.
+Likewise, `filter(it > 1)` binds `it`. A moved outer variable with the same name stays
+moved after the call.
+
 Builtin array methods `contains()`, `index()`, and `last_index()` borrow the array and
 the search value. The builtin `[]string.join()` borrows the array and the separator.
 You can reuse both inputs after each call.

@@ -10009,7 +10009,12 @@ fn (t &Transformer) inherited_generic_arg_for_decl_module(arg_id u32, module_nam
 	normalized := t.normalize_type_in_module(clean, module_name)
 	for outer_arg in outer_args_ids {
 		outer_clean := t.trimmed_type_id(outer_arg)
-		if outer_clean == clean || t.normalize_type_in_module(outer_clean, module_name) == normalized {
+		if outer_clean == clean { return outer_arg }
+		// An alias and its underlying type need distinct specializations, even
+		// when the nested argument normalizes to the enclosing type.
+		if t.normalize_type_in_module(outer_clean, module_name) == normalized
+			&& !t.generic_type_text_contains_alias(outer_clean, module_name)
+			&& !t.generic_type_text_contains_alias(clean, module_name) {
 			return outer_arg
 		}
 	}
@@ -10579,6 +10584,22 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 
 		if base_type != 0 {
 			lookup_type := t.trim_pointer_type(t.normalize_type_alias(base_type))
+			// Resolve a generic field before normalization erases the owner's
+			// alias argument, e.g. the value of Box[Id].
+			if t.cloning_generic_fn_depth > 0 && has_shape(base_type, .bracketed)
+				&& t.generic_type_text_contains_alias(base_type, t.cur_module) {
+				owner := t.trim_pointer_type(base_type)
+				syntax := source_type_syntax(owner)
+				if syntax.generic_app_valid() {
+					if raw := t.lookup_struct_field_raw_type(owner, node.value_text()) {
+						params := t.generic_struct_param_names_for_base_id(syntax.generic_app_base())
+						field := substitute_generic_type_text_with_params(raw, syntax.generic_app_args(), params)
+						if field != raw && t.generic_arg_is_alias_name_id(field, t.cur_module) {
+							return field
+						}
+					}
+				}
+			}
 
 			if field_type := t.lookup_struct_field_type(lookup_type, node.value_text()) {
 				if generic_inference_arg_type_usable(field_type)
@@ -10593,7 +10614,12 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		map_type := t.new_map_call_type(node)
 
 		if map_type != 0 { return map_type }
-		if array_type := t.array_call_type_name(id, node) { return array_type }
+		if array_type := t.array_call_type_name(id, node) {
+			if t.cloning_generic_fn_depth > 0 {
+				return t.generic_array_accessor_type(*t.first_child_node(node), array_type)
+			}
+			return array_type
+		}
 		// A checked call can carry its base type after lowering. Preserve the
 		// declaration's alias identity when inferring a generic argument.
 		if !isnil(t.tc) {
@@ -12493,6 +12519,15 @@ fn (mut t Transformer) validate_concrete_struct_map_keys(struct_type_id u32) {
 	}
 }
 
+// Array accessors can carry the normalized element type. Recover the
+// alias from the receiver for both direct arguments and local initializers.
+fn (t &Transformer) generic_array_accessor_type(callee Node, array_type u32) u32 {
+	if callee.value in ['first', 'last', 'pop', 'pop_left'] {
+		return t.array_receiver_raw_elem_type(callee, array_type)
+	}
+	return array_type
+}
+
 // Keep a call's nominal alias when the template annotation names its storage
 // type. Concrete instance checking runs before normal declaration lowering can
 // restore that alias, including after an Option/Result call is unwrapped.
@@ -12503,6 +12538,12 @@ fn (mut t Transformer) validate_concrete_struct_map_keys(struct_type_id u32) {
 fn (t &Transformer) generic_clone_decl_alias_type(id NodeId) u32 {
 	node := t.checked_node(id) or { return 0 }
 	if node.kind == .call {
+		if node.children_count > 0 && is_selector(t.first_child_node(node)) {
+			if array_type := t.array_call_type_name(id, node) {
+				raw := t.generic_array_accessor_type(*t.first_child_node(node), array_type)
+				if raw != array_type { return raw }
+			}
+		}
 		return t.raw_call_decl_return_type(id, node) or { u32(0) }
 	}
 	if node.kind in [.paren, .expr_stmt] && node.children_count == 1 {

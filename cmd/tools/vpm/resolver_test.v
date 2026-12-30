@@ -499,6 +499,11 @@ fn test_joint_vendor_copies_transitive_graph_from_project_root_and_preserves_des
 	joint_tag(parent, 'parent', 'v1.0.0', [leaf + '@^1'])!
 	project := joint_project('vendor', [parent + '@^1'])!
 	joint_cli(['install'])
+	// Linked worktrees store a gitdir pointer in a file.
+	nested := os.join_path(joint_root, 'vendor', 'store', 'leaf', 'nested')
+	os.mkdir_all(nested)!
+	os.write_file(os.join_path(nested, '.git'), 'gitdir: /repo/.git/worktrees/nested\n')!
+	os.write_file(os.join_path(nested, '.gitignore'), '*.tmp\n')!
 	subdir := os.join_path(project, 'subdir')
 	os.mkdir_all(subdir)!
 	os.chdir(subdir)!
@@ -506,6 +511,13 @@ fn test_joint_vendor_copies_transitive_graph_from_project_root_and_preserves_des
 	vendor := os.join_path(project, 'vendor')
 	assert os.is_file(os.join_path(vendor, 'leaf', 'v.mod'))
 	assert os.is_file(os.join_path(vendor, 'parent', 'v.mod'))
+	// The modules were installed as git clones; their metadata must not turn
+	// them into embedded repositories when the project is committed.
+	assert !os.exists(os.join_path(vendor, 'leaf', '.git'))
+	assert !os.exists(os.join_path(vendor, 'parent', '.git'))
+	assert !os.exists(os.join_path(vendor, 'leaf', 'nested', '.git'))
+	assert os.is_file(os.join_path(vendor, 'leaf', 'nested', '.gitignore'))
+	assert os.is_file(os.join_path(nested, '.git'))
 	os.write_file(os.join_path(vendor, 'keep'), 'existing destination')!
 	failed := cmd_fail_args(@LOCATION, [joint_tool, 'vendor']).output
 	assert failed.contains('refusing to replace'), failed

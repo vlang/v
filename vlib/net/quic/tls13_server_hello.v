@@ -58,7 +58,10 @@ pub:
 // §4.2: "There MUST NOT be more than one extension of the same type in a
 // given extension block" — enforced here, mirroring
 // transport_parameters.v's duplicate-ID rejection for the analogous
-// QUIC-level TLV sequence.
+// QUIC-level TLV sequence. A repeated type carries the QUIC code of an
+// illegal_parameter alert: RFC 9846 section 6 gives that alert to a message
+// that is syntactically correct but semantically invalid, and names none for
+// a repeat. A truncated or overlong extension stays a plain parse error.
 pub fn parse_extension_list(buf []u8) ![]TlsExtension {
 	mut extensions := []TlsExtension{}
 	mut seen := map[u16]bool{}
@@ -74,7 +77,7 @@ pub fn parse_extension_list(buf []u8) ![]TlsExtension {
 			return error('quic: extension 0x${typ:x} declares length ${length} exceeding the remaining buffer')
 		}
 		if typ in seen {
-			return error('quic: duplicate extension 0x${typ:x}')
+			return error_with_code('quic: duplicate extension 0x${typ:x}', int(tls_alert_to_quic_error(.illegal_parameter)))
 		}
 		seen[typ] = true
 		extensions << TlsExtension{

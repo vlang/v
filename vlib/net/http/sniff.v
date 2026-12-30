@@ -2,7 +2,8 @@ module http
 
 // detect_content_type sniffs the MIME type of the first bytes of a body, so
 // callers can serve files whose extension is unknown instead of failing.
-// The algorithm follows Go's net/http sniffing: exact binary magic first,
+// A UTF-16 byte order mark identifies plain text as UTF-16LE or UTF-16BE.
+// Otherwise the algorithm follows Go's net/http sniffing: exact binary magic first,
 // then text signatures for text-looking input, `text/plain; charset=utf-8`
 // for other text, and `application/octet-stream` as the last resort. (The
 // motivation comes from v-mime style content detection.)
@@ -17,6 +18,15 @@ pub fn detect_content_type(data []u8) string {
 		return 'text/plain; charset=utf-8'
 	}
 	first := if data.len > 512 { data[..512] } else { data }
+	// FF FE also matches the MPEG frame sync pattern.
+	if first.len >= 2 {
+		if first[0] == 0xFF && first[1] == 0xFE {
+			return 'text/plain; charset=utf-16le'
+		}
+		if first[0] == 0xFE && first[1] == 0xFF {
+			return 'text/plain; charset=utf-16be'
+		}
+	}
 	ct := binary_signature_content_type(first)
 	if ct != '' {
 		return ct

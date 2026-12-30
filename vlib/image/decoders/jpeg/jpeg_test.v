@@ -332,6 +332,89 @@ fn test_malformed_truncated_sof() ! {
 	])!
 }
 
+// find_marker returns the offset of the FF byte of a FF<marker> segment,
+// or -1 when absent. Used to patch header fields of fixture files.
+fn find_marker(data []u8, marker u8) int {
+	mut i := 0
+	for i + 1 < data.len {
+		if data[i] == 0xFF && data[i + 1] == marker {
+			return i
+		}
+		i++
+	}
+	return -1
+}
+
+fn test_malformed_bad_quant_idx() ! {
+	// SOF0 component entry with Tq=4 (q_tables has 4 entries, 0..3)
+	data := os.read_bytes(golden_path('gray', 'jpg')) or {
+		return error('missing fixture gray.jpg')
+	}
+	sof := find_marker(data, 0xC0)
+	if sof < 0 {
+		return error('SOF0 not found in gray.jpg')
+	}
+	mut patched := data.clone()
+	patched[sof + 12] = 4
+	expect_fail('bad_quant_idx', patched)!
+}
+
+fn test_malformed_bad_huffman_table() ! {
+	// SOS component entry with table byte 0x44 (DC=4, AC=4; only 0..3 exist)
+	data := os.read_bytes(golden_path('gray', 'jpg')) or {
+		return error('missing fixture gray.jpg')
+	}
+	sos := find_marker(data, 0xDA)
+	if sos < 0 {
+		return error('SOS not found in gray.jpg')
+	}
+	mut patched := data.clone()
+	patched[sos + 6] = 0x44
+	expect_fail('bad_huffman_table', patched)!
+}
+
+fn test_malformed_bad_spectral_end() ! {
+	// Progressive refinement scan (Ah != 0) with Se=0xFF (max is 63)
+	data := os.read_bytes(golden_path('prog_gray', 'jpg')) or {
+		return error('missing fixture prog_gray.jpg')
+	}
+	mut patched := data.clone()
+	mut i := 0
+	mut found := false
+	for i + 1 < data.len {
+		if data[i] == 0xFF && data[i + 1] == 0xDA {
+			ns := int(data[i + 4])
+			se_off := i + 5 + 2 * ns + 1
+			ah := (data[se_off + 1] >> 4) & 0x0F
+			if ah != 0 {
+				patched[se_off] = 0xFF
+				found = true
+				break
+			}
+		}
+		i++
+	}
+	if !found {
+		return error('no refinement SOS found in prog_gray.jpg')
+	}
+	expect_fail('bad_spectral_end', patched)!
+}
+
+fn test_malformed_zero_scan_components() ! {
+	// SOS header with Ns=0 (T.81 requires 1..4 components)
+	data := os.read_bytes(golden_path('gray', 'jpg')) or {
+		return error('missing fixture gray.jpg')
+	}
+	sos := find_marker(data, 0xDA)
+	if sos < 0 {
+		return error('SOS not found in gray.jpg')
+	}
+	mut patched := data[..sos].clone()
+	patched << [u8(0xFF), u8(0xDA), u8(0x00), u8(0x06), u8(0x00), u8(0x00), u8(0x3F), u8(0x00),
+		u8(0xFF), u8(0xD9)]
+	expect_fail('zero_scan_components', patched)!
+}
+
 fn check_rgb_plane(name string) ! {
 	data := os.read_bytes(golden_path(name, 'jpg')) or {
 		return error('missing fixture ${name}.jpg')

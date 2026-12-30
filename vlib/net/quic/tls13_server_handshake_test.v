@@ -5,6 +5,7 @@ import crypto.ecdsa
 import crypto.sha256
 import encoding.base64
 import math.bits
+import os
 import net.mbedtls
 import crypto.x25519
 import time
@@ -380,13 +381,20 @@ fn test_server_handshake_checks_key_shares_of_the_second_client_hello() {
 	defer {
 		h.free()
 	}
+	// The state that waits for the second ClientHello starts its transcript with the first.
+	assert h.transcript == encode_handshake_message(.client_hello, first_body)!
 	mut requested_share := [u8(0), 0x1d, 0, 32]
 	requested_share << public_bytes
+	// The requested share, a duplicate of it, then a group that is not listed.
+	mut mixed := requested_share.clone()
+	mixed << [u8(0), 0x19, 0, 1, 4]
 	// The share that comes after the requested one, and the refusal.
 	for second_share, refusal in {
 		'':                        ''
 		'\x00\x19\x00\x01\x04':    'absent from supported_groups'
 		requested_share.bytestr(): 'duplicate group'
+		// A duplicate and an absent group: the first of them in the list is the one reported.
+		mixed.bytestr():           'duplicate group'
 	} {
 		mut shares := requested_share.clone()
 		shares << second_share.bytes()
@@ -871,25 +879,11 @@ fn test_server_handshake_propagates_nonempty_session_id_error_code() {
 	// rather than remapping it to the generic decode_error alert -- the
 	// exact class of wrapper bug process_server_hello/process_encrypted_
 	// extensions's own doc comments warn against getting wrong.
-	mut body := []u8{}
-	body << u8(0x03)
-	body << u8(0x03)
-	body << []u8{len: 32}
-	body << u8(1) // non-empty session id -- always wrong, RFC 9001 §8.4
-	body << u8(0xaa)
-	body << u8(0)
-	body << u8(2)
-	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
-	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
-	body << u8(1)
-	body << u8(0)
-	body << u8(0)
-	body << u8(0)
-	msg := HandshakeMessage{
-		typ:  .client_hello
-		body: body
-	}
-	framed := encode_handshake_message(.client_hello, body)!
+	framed := ServerHandshakeTestHello{
+		share:      server_handshake_test_p256_share()!
+		session_id: [u8(0xaa)] // non-empty: always wrong, RFC 9001 §8.4
+	}.encode()!
+	msg, _ := parse_handshake_message(framed)!
 	server_params := server_handshake_test_server_params()!
 	defer {
 		server_params.signing_key.free()
@@ -916,6 +910,13 @@ struct ServerHandshakeTestHello {
 		initial_source_connection_id: []u8{len: 8, init: 0xaa}
 	}
 	extra_extensions     []u8
+	legacy_version       u16 = 0x0303
+	session_id           []u8
+	compression          []u8 = [u8(0)]
+	// no_versions leaves out supported_versions; no_extensions leaves out the whole
+	// extension block, as a TLS 1.2 ClientHello may.
+	no_versions   bool
+	no_extensions bool
 }
 
 fn server_handshake_test_u16_list(values []u16) []u8 {
@@ -933,7 +934,10 @@ fn (hello ServerHandshakeTestHello) encode() ![]u8 {
 	mut versions_data := [u8(versions.len)]
 	versions_data << versions
 
-	mut extensions := encode_extension(ext_supported_versions, versions_data)!
+	mut extensions := []u8{}
+	if !hello.no_versions {
+		extensions << encode_extension(ext_supported_versions, versions_data)!
+	}
 	extensions << build_test_supported_groups_extension(hello.groups)!
 	extensions << server_handshake_test_signature_schemes_extension(ext_signature_algorithms, hello.signature_schemes)!
 	extensions << encode_alpn_extension(hello.alpn_protocols)!
@@ -942,12 +946,18 @@ fn (hello ServerHandshakeTestHello) encode() ![]u8 {
 	extensions << hello.extra_extensions
 
 	suites := server_handshake_test_u16_list(hello.cipher_suites)
-	mut body := [u8(0x03), 0x03]
+	mut body := [u8(hello.legacy_version >> 8), u8(hello.legacy_version)]
 	body << hello.random
-	body << [u8(0), u8(suites.len >> 8), u8(suites.len)]
+	body << u8(hello.session_id.len)
+	body << hello.session_id
+	body << [u8(suites.len >> 8), u8(suites.len)]
 	body << suites
-	body << [u8(1), 0, u8(extensions.len >> 8), u8(extensions.len)]
-	body << extensions
+	body << u8(hello.compression.len)
+	body << hello.compression
+	if !hello.no_extensions {
+		body << [u8(extensions.len >> 8), u8(extensions.len)]
+		body << extensions
+	}
 	return encode_handshake_message(.client_hello, body)!
 }
 
@@ -1406,5 +1416,734 @@ fn test_group_set_keeps_every_group_number_apart() {
 	}
 	for group in [u16(1), 6, 9, 0x00fe, 0x0101, 0x8000, 0xfffd] {
 		assert !set.has(group), '0x${group:04x} was never added'
+	}
+}
+
+// AlertRefusal is a ClientHello that the server refuses, and the error code of
+// the alert that RFC 9846 gives for it. For a key share that is no point, that is the
+// illegal_parameter that section 6 gives a message that is syntactically correct but
+// semantically invalid (its example is a DHE share of p - 1).
+struct AlertRefusal {
+	hello ServerHandshakeTestHello
+	code  u64
+	// carry_extras gives the first hello the extra extensions of `hello`: the server reads them
+	// only after it has asked for a retry, so the second hello is then the one it refuses.
+	carry_extras bool
+}
+
+// server_handshake_test_alert_refusals lists ClientHellos that each have one or
+// two faults, keyed by what is wrong with them. The test runs each as the first
+// ClientHello and again as the second, after a HelloRetryRequest.
+fn server_handshake_test_alert_refusals(share []u8) map[string]AlertRefusal {
+	ok := ServerHandshakeTestHello{
+		groups: [named_group_secp256r1, u16(0x0018)]
+		share:  share
+	}
+	mut not_a_point := [u8(4)]
+	not_a_point << []u8{len: 64, init: 1}
+	version := tls_alert_to_quic_error(.protocol_version)
+	illegal := tls_alert_to_quic_error(.illegal_parameter)
+	decode := tls_alert_to_quic_error(.decode_error)
+	// supported_versions (43) whose list length byte says 3: an odd list of version numbers.
+	malformed_versions := [u8(0), 43, 0, 4, 3, 3, 4, 3]
+	// a second, valid supported_versions: a repeated extension is malformed.
+	repeated_versions := [u8(0), 43, 0, 3, 2, 3, 4]
+	// a server_name (0) whose list names the host_name type (0) twice: RFC 6066 section 3 forbids it.
+	repeated_name_type := [u8(0), 0, 0, 10, 0, 8, 0, 0, 1, 0x61, 0, 0, 1, 0x62]
+	return {
+		'supported_versions without TLS 1.3':               AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				versions: [u16(0x0303)]
+			}
+			code:  version
+		}
+		'versions without 1.3, a compression list':         AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				versions:    [u16(0x0303)]
+				compression: [u8(1)]
+			}
+			code:  version
+		}
+		'no supported_versions':                            AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				no_versions: true
+			}
+			code:  version
+		}
+		'no extensions':                                    AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				no_extensions: true
+			}
+			code:  version
+		}
+		'TLS 1.2 with a session ID':                        AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				session_id:    [u8(0xaa)]
+				no_extensions: true
+			}
+			code:  version
+		}
+		'TLS 1.2 with a session ID, in supported_versions': AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				versions:   [u16(0x0303)]
+				session_id: [u8(0xaa)]
+			}
+			code:  version
+		}
+		'TLS 1.2 with a compression list':                  AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				no_versions: true
+				compression: [u8(1), 0]
+			}
+			code:  version
+		}
+		'legacy_version 0x0302':                            AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				legacy_version: 0x0302
+			}
+			code:  version
+		}
+		'legacy_version 0x0304':                            AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				legacy_version: 0x0304
+			}
+			code:  version
+		}
+		'legacy_version 0x0302 and a compression list':     AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				legacy_version: 0x0302
+				compression:    [u8(1)]
+			}
+			code:  version
+		}
+		'legacy_version 0x0302 and a session ID':           AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				legacy_version: 0x0302
+				session_id:     [u8(0xaa)]
+			}
+			code:  version
+		}
+		'legacy_version 0x0302, a bad key share':           AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				legacy_version: 0x0302
+				share:          not_a_point
+			}
+			code:  version
+		}
+		'a malformed supported_versions list':              AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				no_versions:      true
+				extra_extensions: malformed_versions
+			}
+			code:  decode
+		}
+		'a session ID and a repeated extension':            AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				session_id:       [u8(0xaa)]
+				extra_extensions: repeated_versions
+			}
+			code:  illegal
+		}
+		'a repeated server_name name type':                 AlertRefusal{
+			hello:        ServerHandshakeTestHello{
+				...ok
+				extra_extensions: repeated_name_type
+			}
+			code:         illegal
+			carry_extras: true
+		}
+		'no versions, an unsupported cipher suite':         AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				no_versions:   true
+				cipher_suites: [u16(0x1302)]
+			}
+			code:  version
+		}
+		'a compression list of one other method':           AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				compression: [u8(1)]
+			}
+			code:  illegal
+		}
+		'a compression list of two methods':                AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				compression: [u8(0), 0]
+			}
+			code:  illegal
+		}
+		'an empty compression list':                        AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				compression: []u8{}
+			}
+			code:  illegal
+		}
+		'a session ID and a compression list':              AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				session_id:  [u8(0xaa)]
+				compression: [u8(1)]
+			}
+			code:  quic_error_protocol_violation
+		}
+		'a key share that is not a point':                  AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				share: not_a_point
+			}
+			code:  illegal
+		}
+		'an X25519 share that is a low-order point':        AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				groups:      [named_group_x25519, named_group_secp256r1, u16(0x0018)]
+				share_group: named_group_x25519
+				share:       []u8{len: 32}
+			}
+			code:  illegal
+		}
+		'an X25519 share of 31 bytes':                      AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				groups:      [named_group_x25519, named_group_secp256r1, u16(0x0018)]
+				share_group: named_group_x25519
+				share:       []u8{len: 31, init: 9}
+			}
+			code:  illegal
+		}
+		'an X25519 share of 33 bytes':                      AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				groups:      [named_group_x25519, named_group_secp256r1, u16(0x0018)]
+				share_group: named_group_x25519
+				share:       []u8{len: 33, init: 9}
+			}
+			code:  illegal
+		}
+		'a key share of one byte':                          AlertRefusal{
+			hello: ServerHandshakeTestHello{
+				...ok
+				share: [u8(4)]
+			}
+			code:  illegal
+		}
+	}
+}
+
+// server_handshake_test_second_refusal sends `hello` as the second ClientHello,
+// after a HelloRetryRequest. The first hello lists the groups of `hello` and has a share for
+// none the server supports, so the retry asks for a group that `hello` lists. With
+// carry_extras it also has the extra extensions of `hello`.
+fn server_handshake_test_second_refusal(hello ServerHandshakeTestHello, carry_extras bool, params ServerHandshakeParams) ?IError {
+	first := ServerHandshakeTestHello{
+		groups:           hello.groups
+		extra_extensions: if carry_extras { hello.extra_extensions } else { []u8{} }
+		share_group:      0x0018
+		share:            [u8(4)]
+	}
+	framed := hello.encode() or { return err }
+	return server_handshake_test_second_refusal_after(first, framed, params)
+}
+
+fn test_server_handshake_names_the_alert_for_each_refusal() {
+	share := server_handshake_test_p256_share()!
+	params := server_handshake_test_server_params()!
+	defer {
+		params.signing_key.free()
+	}
+	// A valid ClientHello is accepted, first and second, before any refusal counts.
+	valid := ServerHandshakeTestHello{
+		groups: [named_group_secp256r1, u16(0x0018)]
+		share:  share
+	}
+	assert server_handshake_test_refusal(valid.encode()!, params) == none
+	assert server_handshake_test_second_refusal(valid, false, params) == none
+	for fault, refusal in server_handshake_test_alert_refusals(share) {
+		first := server_handshake_test_refusal(refusal.hello.encode()!, params) or {
+			assert false, 'first ClientHello accepted: ${fault}'
+			continue
+		}
+		assert first.code() == int(refusal.code), 'first, ${fault}: 0x${first.code():x}: ${first.msg()}'
+		second := server_handshake_test_second_refusal(refusal.hello, refusal.carry_extras, params) or {
+			assert false, 'second ClientHello accepted: ${fault}'
+			continue
+		}
+		assert second.code() == int(refusal.code), 'second, ${fault}: 0x${second.code():x}: ${second.msg()}'
+		assert !second.msg().contains('differs'), 'second, ${fault}: ${second.msg()}'
+		// The same fault is named in both hellos; a second hello refused for another reason,
+		// such as a share for a group the first one did not list, has another message.
+		assert second.msg() == first.msg(), 'second, ${fault}: ${second.msg()}, but first: ${first.msg()}'
+	}
+}
+
+fn test_server_handshake_accepts_an_empty_server_name_of_an_unknown_type() {
+	share := server_handshake_test_p256_share()!
+	params := server_handshake_test_server_params()!
+	defer {
+		params.signing_key.free()
+	}
+	// RFC 6066 section 3 says that data of a name type added later begins with a 16-bit length
+	// field, so a server can step over a name of a type it does not know.
+	for name_type in [u8(1), 2, 255] {
+		unknown_empty := encode_extension(ext_server_name, [u8(0), 3, name_type, 0, 0])!
+		assert server_handshake_test_refusal(ServerHandshakeTestHello{
+			share:            share
+			extra_extensions: unknown_empty
+		}.encode()!, params) == none, 'name type ${name_type}'
+	}
+	// An empty host_name is still malformed, and so is an unknown type with a short length.
+	for malformed in [[u8(0), 3, 0, 0, 0], [u8(0), 3, 1, 0, 1]] {
+		refusal := server_handshake_test_refusal(ServerHandshakeTestHello{
+			share:            share
+			extra_extensions: encode_extension(ext_server_name, malformed)!
+		}.encode()!, params)?
+		assert refusal.code() == int(tls_alert_to_quic_error(.decode_error)), refusal.msg()
+	}
+}
+
+fn test_alert_numbers_are_the_ones_the_specification_gives() {
+	// RFC 9846 section 6 lists each alert with its number; a QUIC CONNECTION_CLOSE carries it as
+	// 0x0100 plus that number (RFC 9001 section 4.8).
+	assert int(TlsAlert.decode_error) == 50
+	assert int(TlsAlert.illegal_parameter) == 47
+	assert int(TlsAlert.protocol_version) == 70
+	assert tls_alert_to_quic_error(.protocol_version) == u64(0x146)
+	assert tls_alert_to_quic_error(.decode_error) == u64(0x132)
+	assert tls_alert_to_quic_error(.illegal_parameter) == u64(0x12f)
+}
+
+fn test_server_handshake_accepts_a_server_name_list_with_an_unknown_type_beside_a_host_name() {
+	share := server_handshake_test_p256_share()!
+	params := server_handshake_test_server_params()!
+	defer {
+		params.signing_key.free()
+	}
+	// host_name "abc", then a name of unknown type 1 with a zero length.
+	mixed := encode_extension(ext_server_name, [u8(0), 9, 0, 0, 3, 0x61, 0x62, 0x63, 1, 0, 0])!
+	assert server_handshake_test_refusal(ServerHandshakeTestHello{
+		share:            share
+		extra_extensions: mixed
+	}.encode()!, params) == none
+}
+
+// server_handshake_test_exit_body returns a ClientHello body made of the legacy_version
+// and the random, followed by `after`.
+fn server_handshake_test_exit_body(after []u8) []u8 {
+	mut body := [u8(0x03), 0x03]
+	body << []u8{len: 32}
+	body << after
+	return body
+}
+
+// server_handshake_test_exit_after returns what follows the random: a session ID, the
+// one cipher suite, a compression list and an extension block.
+fn server_handshake_test_exit_after(session_id []u8, compression []u8, block []u8) []u8 {
+	mut after := [u8(session_id.len)]
+	after << session_id
+	after << [u8(0), 2, 0x13, 0x01]
+	after << u8(compression.len)
+	after << compression
+	after << block
+	return after
+}
+
+// server_handshake_test_exit_block returns an extension block that holds `extensions`.
+fn server_handshake_test_exit_block(extensions []u8) []u8 {
+	mut block := [u8(extensions.len >> 8), u8(extensions.len)]
+	block << extensions
+	return block
+}
+
+// ClientHelloExit is a ClientHello body that ends in one error exit of parse_client_hello.
+// `site` is E01, E02, ... in the order in which the exits appear in the source. An exit that
+// is a `)!` passes on the error of the function it calls, and is named by that function's
+// exits: E10.1, E10.2, ... (test_every_error_exit_of_parse_client_hello_has_a_row derives them).
+struct ClientHelloExit {
+	site string
+	name string
+	body []u8
+	// code is what parse_client_hello reports: 0 for a plain error, else its own code.
+	code int
+}
+
+// server_handshake_test_exit_rows lists a ClientHello for every error exit of
+// parse_client_hello, and more than one for an exit whose input has a length or a kind.
+fn server_handshake_test_exit_rows() ![]ClientHelloExit {
+	versions := encode_supported_versions_extension()!
+	good := server_handshake_test_exit_block(versions)
+	version := int(tls_alert_to_quic_error(.protocol_version))
+	illegal := int(tls_alert_to_quic_error(.illegal_parameter))
+	body_of := server_handshake_test_exit_body
+	after_of := server_handshake_test_exit_after
+	mut wrong_version := body_of(after_of([]u8{}, [u8(0)], good))
+	wrong_version[1] = 0x01
+	mut odd_suites := [u8(0), 0, 3, 0x13, 0x01, 0xaa, 1, 0]
+	odd_suites << good
+	mut too_long := [u8((versions.len + 1) >> 8), u8(versions.len + 1)]
+	too_long << versions
+	mut twice := versions.clone()
+	twice << versions
+	// supported_versions (43) whose list length byte says 3: an odd list of version numbers.
+	odd_versions := [u8(0), 43, 0, 4, 3, 3, 4, 3]
+	// supported_versions with no data, and one whose list length byte says 4 over 2 bytes.
+	empty_versions := [u8(0), 43, 0, 0]
+	unmatched_versions := [u8(0), 43, 0, 3, 4, 3, 4]
+	// an extension header of 3 bytes, and an extension (type 0) that declares 5 bytes and holds 1.
+	short_header := [u8(0), 0, 0]
+	long_extension := [u8(0), 0, 0, 5, 1]
+	// supported_versions that offers TLS 1.2 only.
+	only_tls12 := [u8(0), 43, 0, 3, 2, 3, 3]
+	// supported_versions lists of two and of three versions, none of them TLS 1.3.
+	two_without := [u8(0), 43, 0, 5, 4, 3, 3, 3, 2]
+	three_without := [u8(0), 43, 0, 7, 6, 3, 3, 3, 2, 3, 1]
+	short_suites := [u8(0), 0, 8, 0x13, 0x01]
+	no_compression := [u8(0), 0, 2, 0x13, 0x01]
+	compression_past_end := [u8(0), 0, 2, 0x13, 0x01, 5, 0]
+	// the same two faults after a non-empty session ID: the structure is read first.
+	mut sid_odd_suites := [u8(1), 0xaa, 0, 3, 0x13, 0x01, 0xaa, 1, 0]
+	sid_odd_suites << good
+	sid_compression_past_end := [u8(1), 0xaa, 0, 2, 0x13, 0x01, 5, 0]
+	half_length := [u8(0), 0, 2, 0x13, 0x01, 1, 0, 0]
+	two_methods := after_of([]u8{}, [u8(1), 1], good)
+	mut rows := [
+		ClientHelloExit{'E01', 'a body of 34 bytes', body_of([]u8{}), 0},
+		ClientHelloExit{'E02', 'legacy_version 0x0301', wrong_version, version},
+		ClientHelloExit{'E03', 'a session ID that runs past the end', body_of([u8(5), 1, 2, 3]), 0},
+		ClientHelloExit{'E03', 'one byte after an empty session ID', body_of([u8(0), 0]), 0},
+		ClientHelloExit{'E04', 'an odd cipher_suites length', body_of(odd_suites), 0},
+		ClientHelloExit{'E05', 'cipher_suites longer than the body', body_of(short_suites), 0},
+		ClientHelloExit{'E06', 'no compression list', body_of(no_compression), 0},
+		ClientHelloExit{'E07', 'a compression list longer than the body', body_of(compression_past_end), 0},
+		ClientHelloExit{'E04', 'a session ID and an odd cipher_suites length', body_of(sid_odd_suites), 0},
+		ClientHelloExit{'E07', 'a session ID and a compression list longer than the body', body_of(sid_compression_past_end), 0},
+		ClientHelloExit{'E08', 'one byte of extensions length', body_of(half_length), 0},
+		ClientHelloExit{'E09', 'extensions longer than the body', body_of(after_of([]u8{}, [u8(0)], too_long)), 0},
+		ClientHelloExit{'E10.1', 'an extension header cut short', body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block(short_header))), 0},
+		ClientHelloExit{'E10.2', 'an extension longer than the block', body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block(long_extension))), 0},
+		ClientHelloExit{'E10.3', 'a repeated extension', body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block(twice))), illegal},
+		ClientHelloExit{'E11', 'an empty extension block', body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block([]u8{}))), version},
+		ClientHelloExit{'E12.1', 'an empty supported_versions', body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block(empty_versions))), 0},
+		ClientHelloExit{'E12.2', 'a supported_versions list length that does not match', body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block(unmatched_versions))), 0},
+		ClientHelloExit{'E12.3', 'an odd supported_versions list', body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block(odd_versions))), 0},
+		ClientHelloExit{'E12.3', 'a session ID and an odd supported_versions list', body_of(after_of([u8(0xaa)], [u8(0)], server_handshake_test_exit_block(odd_versions))), 0},
+		ClientHelloExit{'E13', 'supported_versions without TLS 1.3', body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block(only_tls12))), version},
+		ClientHelloExit{'E13', 'two versions, neither TLS 1.3', body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block(two_without))), version},
+		ClientHelloExit{'E13', 'three versions, none TLS 1.3', body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block(three_without))), version},
+		ClientHelloExit{'E15', 'a compression list of one other method', body_of(after_of([]u8{}, [u8(1)], good)), illegal},
+		ClientHelloExit{'E15', 'a compression list of two methods', body_of(two_methods), illegal},
+		ClientHelloExit{'E15', 'an empty compression list', body_of(after_of([]u8{}, []u8{}, good)), illegal},
+	]
+	// A session ID of the shortest, a middle and the longest length the vector allows.
+	for length in [1, 16, 32] {
+		rows << ClientHelloExit{'E14', 'a session ID of ${length} bytes', body_of(after_of([]u8{len: length, init: 0xaa},
+			[u8(0)], good)), int(quic_error_protocol_violation)}
+	}
+	return rows
+}
+
+fn test_parse_client_hello_gives_each_error_exit_its_code() {
+	for row in server_handshake_test_exit_rows()! {
+		parse_client_hello(row.body) or {
+			assert err.code() == row.code, '${row.site}, ${row.name}: 0x${err.code():x}: ${err.msg()}'
+			continue
+		}
+		assert false, '${row.site}, ${row.name}: no error'
+	}
+}
+
+// server_handshake_test_outside_quotes returns `code` without its single-quoted strings, so a
+// `return ` or a `)!` inside a message is not read as code.
+fn server_handshake_test_outside_quotes(code string) string {
+	mut kept := []string{}
+	for i, part in code.split("'") {
+		if i % 2 == 0 {
+			kept << part
+		}
+	}
+	return kept.join('')
+}
+
+// server_handshake_test_code_of returns what one line of source says: without a comment and
+// without the inside of a string.
+fn server_handshake_test_code_of(line string) string {
+	trimmed := line.trim_space()
+	if trimmed.starts_with('//') {
+		return ''
+	}
+	return server_handshake_test_outside_quotes(trimmed.all_before(' //'))
+}
+
+// server_handshake_test_count_exits counts what one line of source can end a function with:
+// every `return` that gives a value, whatever it is (an error, a helper's result,
+// `IError(...)`), and every `)!`, which passes an error on. The success value of a function is
+// left out by the caller.
+fn server_handshake_test_count_exits(line string) int {
+	code := server_handshake_test_code_of(line)
+	return code.count(')!') + code.count('return ')
+}
+
+// server_handshake_test_callees returns the name of the function called before each `)!` of
+// `line`, in order: `x := g(f()!)!` gives f, then g. A `)!` with no call before it gives ''.
+fn server_handshake_test_callees(line string) []string {
+	code := server_handshake_test_code_of(line)
+	mut names := []string{}
+	for i := 0; i + 1 < code.len; i++ {
+		if code[i] != `)` || code[i + 1] != `!` {
+			continue
+		}
+		mut depth := 0
+		mut open := -1
+		for j := i; j >= 0; j-- {
+			if code[j] == `)` {
+				depth++
+			} else if code[j] == `(` {
+				depth--
+				if depth == 0 {
+					open = j
+					break
+				}
+			}
+		}
+		mut start := if open < 0 { 0 } else { open }
+		for start > 0 && (code[start - 1].is_alnum() || code[start - 1] in [`_`, `.`]) {
+			start--
+		}
+		names << if open < 0 { '' } else { code[start..open].all_after_last('.') }
+	}
+	return names
+}
+
+// server_handshake_test_parser_files are the files in which the functions that
+// parse_client_hello calls are looked for.
+const server_handshake_test_parser_files = ['tls13_client_hello.v', 'tls13_server_hello.v']
+
+// server_handshake_test_function_lines returns the lines of the function `name`.
+fn server_handshake_test_function_lines(name string) ![]string {
+	for file in server_handshake_test_parser_files {
+		source := os.read_file(os.join_path(os.dir(@FILE), file))!
+		start := source.index('fn ${name}(') or { continue }
+		rest := source[start..]
+		end := rest.index('\n}\n') or { return error('the end of ${name} was not found') }
+		return rest[..end].split_into_lines()
+	}
+	return error('${name} was not found in ${server_handshake_test_parser_files}')
+}
+
+// server_handshake_test_exit_sites lists the site of every error exit of the function `name`:
+// E01, E02, ... for its own exits in source order, and for a `)!` the exits of the function it
+// calls, named after the `)!` site: E10.1, E10.2, ... The last `return` at one tab is the
+// success value of the function and is not an exit.
+fn server_handshake_test_exit_sites(name string, parent string, depth int) ![]string {
+	if depth > 3 {
+		return error('${name}: calls nest more than three deep')
+	}
+	lines := server_handshake_test_function_lines(name)!
+	mut success := -1
+	for i, line in lines {
+		if line.starts_with('\treturn ') {
+			success = i
+		}
+	}
+	mut sites := []string{}
+	mut n := 0
+	for i, line in lines {
+		if i == success {
+			continue
+		}
+		callees := server_handshake_test_callees(line)
+		for _ in 0 .. server_handshake_test_count_exits(line) - callees.len {
+			n++
+			sites << if parent == '' { 'E${n:02}' } else { '${parent}.${n}' }
+		}
+		for callee in callees {
+			n++
+			site := if parent == '' { 'E${n:02}' } else { '${parent}.${n}' }
+			sites << server_handshake_test_exit_sites(callee, site, depth + 1)!
+		}
+	}
+	return sites
+}
+
+struct ExitLine {
+	line  string
+	exits int
+}
+
+fn test_the_exit_counter_sees_every_way_an_exit_is_written() {
+	rows := [
+		ExitLine{"return error('x')", 1},
+		ExitLine{"return handshake_error(.decode_error, 'x')", 1},
+		ExitLine{"return error_with_code('x', 1)", 1},
+		ExitLine{"return transport_parameter_error('x')", 1},
+		ExitLine{"if bad { return error('x') }", 1},
+		ExitLine{"if a { return error('x') } else { return error('y') }", 2},
+		ExitLine{'return err', 1},
+		ExitLine{'x := f() or { return err }', 1},
+		ExitLine{'x := f()!', 1},
+		ExitLine{'x := f()! // note', 1},
+		ExitLine{'f()!.len', 1},
+		ExitLine{'x := g(f()!)!', 2},
+		ExitLine{"// return error('x')", 0},
+		ExitLine{'return IError(err)', 1},
+		ExitLine{'return reject_hello(x)', 1},
+		ExitLine{'return stored', 1},
+		ExitLine{"return error('a return b)! c')", 1},
+		ExitLine{"x := 'return y)!'", 0},
+		ExitLine{"// don't return err", 0},
+		ExitLine{'x := a + b', 0},
+	]
+	for row in rows {
+		assert server_handshake_test_count_exits(row.line) == row.exits, '`${row.line}`: ${server_handshake_test_count_exits(row.line)}'
+	}
+}
+
+struct CalleeLine {
+	line  string
+	names []string
+}
+
+fn test_the_callee_finder_names_the_function_before_each_bang() {
+	rows := [
+		CalleeLine{'extensions = parse_extension_list(body[cursor..])!', ['parse_extension_list']},
+		CalleeLine{'x := g(f()!)!', [
+			'f',
+			'g',
+		]},
+		CalleeLine{'y := r.read(a, b(c))!', ['read']},
+		CalleeLine{"return error('f()!')", []string{}},
+		CalleeLine{'x := (a + b)!', ['']},
+		CalleeLine{'x := a + b', []string{}},
+	]
+	for row in rows {
+		assert server_handshake_test_callees(row.line) == row.names, '`${row.line}`: ${server_handshake_test_callees(row.line)}'
+	}
+}
+
+// test_every_error_exit_of_parse_client_hello_has_a_row reads the source of parse_client_hello
+// and of the functions it calls with `)!`, and lists every exit of them
+// (server_handshake_test_exit_sites). Each needs a row and each row names one, so an exit added
+// in any form, in a callee too, fails the test until it has a row.
+fn test_every_error_exit_of_parse_client_hello_has_a_row() {
+	required := server_handshake_test_exit_sites('parse_client_hello', '', 0)!
+	mut have := map[string]bool{}
+	for row in server_handshake_test_exit_rows()! {
+		have[row.site] = true
+	}
+	assert required.len > 0, 'no error exit of parse_client_hello was found'
+	for site in required {
+		assert site in have, 'exit ${site} has no row'
+	}
+	for site, _ in have {
+		assert site in required, 'row ${site} names no exit'
+	}
+}
+
+// server_handshake_test_second_refusal_after sends `framed` as the second ClientHello,
+// after a HelloRetryRequest that answered `first`. A `first` that the server refuses fails the
+// test, so a refusal that this returns is always the second hello's.
+fn server_handshake_test_second_refusal_after(first ServerHandshakeTestHello, framed []u8, params ServerHandshakeParams) ?IError {
+	first_framed := first.encode() or {
+		assert false, 'the first ClientHello does not encode: ${err.msg()}'
+		return err
+	}
+	first_msg, _ := parse_handshake_message(first_framed) or {
+		assert false, 'the first ClientHello does not frame: ${err.msg()}'
+		return err
+	}
+	mut h, _ := Tls13ServerHandshake.start(first_msg, first_framed, params) or {
+		assert false, 'the first ClientHello was refused, so the second never ran: ${err.msg()}'
+		return err
+	}
+	defer {
+		h.free()
+	}
+	msg, _ := parse_handshake_message(framed) or { return err }
+	mut h2, _ := h.process_client_hello2(msg, framed, params) or { return err }
+	h2.free()
+	return none
+}
+
+fn test_server_handshake_gives_each_error_exit_its_code_in_both_hellos() {
+	params := server_handshake_test_server_params()!
+	defer {
+		params.signing_key.free()
+	}
+	// A plain error has code 0 and is sent as decode_error; a code of its own is kept.
+	decode := int(tls_alert_to_quic_error(.decode_error))
+	first_hello := ServerHandshakeTestHello{
+		groups:      [named_group_secp256r1, u16(0x0018)]
+		share_group: 0x0018
+		share:       [u8(4)]
+	}
+	for row in server_handshake_test_exit_rows()! {
+		want := if row.code == 0 { decode } else { row.code }
+		framed := encode_handshake_message(.client_hello, row.body)!
+		first := server_handshake_test_refusal(framed, params) or {
+			assert false, 'first ClientHello accepted: ${row.site}, ${row.name}'
+			continue
+		}
+		assert first.code() == want, 'first, ${row.site}, ${row.name}: 0x${first.code():x}: ${first.msg()}'
+		second := server_handshake_test_second_refusal_after(first_hello, framed, params) or {
+			assert false, 'second ClientHello accepted: ${row.site}, ${row.name}'
+			continue
+		}
+		assert second.code() == want, 'second, ${row.site}, ${row.name}: 0x${second.code():x}: ${second.msg()}'
+	}
+}
+
+fn test_server_handshake_refuses_a_low_order_x25519_share_in_the_second_client_hello() {
+	params := server_handshake_test_server_params()!
+	defer {
+		params.signing_key.free()
+	}
+	// The first hello has a share for neither group the server supports, so the server asks
+	// for X25519; the second hello answers with the all-zero point.
+	groups := [u16(0x0018), named_group_x25519]
+	first := ServerHandshakeTestHello{
+		groups:      groups
+		share_group: 0x0018
+		share:       [u8(4)]
+	}
+	second := ServerHandshakeTestHello{
+		groups:      groups
+		share_group: named_group_x25519
+		share:       []u8{len: 32}
+	}
+	refusal := server_handshake_test_second_refusal_after(first, second.encode()!, params) or {
+		assert false, 'the second ClientHello was accepted'
+		return
+	}
+	assert refusal.code() == int(tls_alert_to_quic_error(.illegal_parameter)), refusal.msg()
+}
+
+fn test_parse_client_hello_accepts_tls_1_3_among_other_versions() {
+	after_of := server_handshake_test_exit_after
+	body_of := server_handshake_test_exit_body
+	// TLS 1.3 first, last, between two others, and after two and after three others: the list is
+	// searched to its end, not sampled.
+	for list in [[u8(0), 43, 0, 5, 4, 3, 4, 3, 3], [u8(0), 43, 0, 5, 4, 3, 3, 3, 4],
+		[u8(0), 43, 0, 7, 6, 3, 3, 3, 4, 3, 1], [u8(0), 43, 0, 7, 6, 3, 3, 3, 2, 3, 4],
+		[u8(0), 43, 0, 9, 8, 3, 3, 3, 2, 3, 1, 3, 4]] {
+		parse_client_hello(body_of(after_of([]u8{}, [u8(0)], server_handshake_test_exit_block(list)))) or {
+			assert false, 'list ${list}: ${err.msg()}'
+			continue
+		}
 	}
 }

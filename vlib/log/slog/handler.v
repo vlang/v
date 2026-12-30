@@ -241,7 +241,13 @@ fn (c HandlerConfig) apply_one(groups []string, a Attr) Attr {
 // legitimately uses an empty key must not rely on it being rendered.
 // Group values are traversed so the callback also sees nested members.
 fn (c HandlerConfig) apply_replace(groups []string, attrs []Attr) []Attr {
-	replace := c.st.opts.replace_attr or { return attrs }
+	replace := c.st.opts.replace_attr or {
+		$if autofree {
+			// Rendered batches outlive the loop temporary and are freed after each record.
+			return attrs.clone()
+		}
+		return attrs
+	}
 	mut out := []Attr{cap: attrs.len}
 	for a in attrs {
 		na := apply_attr_tree(groups, replace, a)

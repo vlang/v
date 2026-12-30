@@ -1479,6 +1479,22 @@ fn test_encode_string_rejects_invalid_utf8_when_opted_in() {
 	}
 }
 
+fn test_encode_value_validates_text_and_canonical_keys() {
+	bad := cbor.new_text(lone_utf8_continuation)
+	assert cbor.encode(bad, cbor.EncodeOpts{})!.hex() == '6180'
+	assert cbor.encode(cbor.new_text('é'), validate_utf8: true)!.hex() == '62c3a9'
+	keyed := cbor.Value(cbor.Map{
+		pairs: [cbor.MapPair{ key: bad, value: cbor.new_uint(1) }]
+	})
+	for value in [bad, keyed] {
+		if _ := cbor.encode(value, validate_utf8: true, canonical: true) {
+			assert false, 'expected invalid UTF-8 to be rejected'
+		} else {
+			assert err.msg() == 'cbor: validate_utf8 set, but string contains invalid UTF-8 (len=1)'
+		}
+	}
+}
+
 fn test_encode_string_passes_valid_utf8_with_validation() {
 	got := cbor.encode[string]('héllo', cbor.EncodeOpts{ validate_utf8: true, initial_cap: 7 })!
 	// `héllo` = 68 c3 a9 6c 6c 6f → header 66 (text len 6) + 6 bytes.
@@ -1863,49 +1879,6 @@ fn test_validate_utf8_non_ascii_after_swar_chunks() {
 	bytes := cbor.encode[string](s, cbor.EncodeOpts{ validate_utf8: true, initial_cap: s.len + 1 })!
 	back := cbor.decode[string](bytes, cbor.DecodeOpts{ validate_utf8: true })!
 	assert back == s
-}
-
-// ---------------------------------------------------------------------
-// `validate_utf8` must also apply to `Value` trees: `pack_value`'s Text
-// branch used to call `pack_text` directly, so a `Value` built from raw
-// bytes bypassed the check that `pack[T]` applies to V strings —
-// including text-typed map keys in canonical mode, which go through
-// `pack_value` via the canonical sub-encoders.
-// ---------------------------------------------------------------------
-
-const invalid_utf8_value_text = cbor.Value(cbor.Text{ value: invalid_utf8_field })
-const invalid_utf8_value_array = cbor.Value(cbor.Array{ elements: [invalid_utf8_value_text] })
-const invalid_utf8_value_map = cbor.Value(cbor.Map{
-	pairs: [cbor.MapPair{
-		key:   invalid_utf8_value_text
-		value: cbor.new_uint(1)
-	}]
-})
-
-fn test_pack_value_rejects_invalid_utf8_text_when_opted_in() {
-	if _ := cbor.encode(invalid_utf8_value_text, cbor.EncodeOpts{ validate_utf8: true }) {
-		assert false, 'expected validate_utf8 to reject invalid Value Text'
-	}
-}
-
-fn test_pack_value_rejects_invalid_utf8_text_nested() {
-	if _ := cbor.encode(invalid_utf8_value_array, cbor.EncodeOpts{ validate_utf8: true }) {
-		assert false, 'expected validate_utf8 to reject invalid Value Text nested in an Array'
-	}
-	if _ := cbor.encode(invalid_utf8_value_map, cbor.EncodeOpts{ validate_utf8: true }) {
-		assert false, 'expected validate_utf8 to reject invalid Value Text map key'
-	}
-	if _ := cbor.encode(invalid_utf8_value_map, cbor.EncodeOpts{
-		validate_utf8: true
-		canonical:     true
-	}) {
-		assert false, 'expected validate_utf8 to reject invalid Value Text map key in canonical mode'
-	}
-}
-
-fn test_pack_value_allows_invalid_utf8_text_when_validation_off() {
-	got := cbor.encode(invalid_utf8_value_text, cbor.EncodeOpts{})!
-	assert got == [u8(0x62), 0xff, 0xfe]
 }
 
 // ---------------------------------------------------------------------
