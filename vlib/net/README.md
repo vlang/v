@@ -4,10 +4,14 @@
 so you can listen on a port, connect to remote TCP/UDP services, and
 communicate with them.
 
-With `-ownership` or `-autofree`, use `net.listen_tcp_owned` to close a listening socket
-when its owner leaves scope. The returned `net.OwnedTcpListener` supports `addr()`, `accept()`
+With `-ownership`, use `net.listen_tcp_owned` to close a listening socket when its owner
+leaves scope. The returned `net.OwnedTcpListener` supports `addr()`, `accept()`
 and an optional early `close()`. Close each accepted connection separately.
 The pointer returned by `net.listen_tcp` still requires an explicit `close()`.
+
+Use this owned handle with `-ownership` only. Under `-autofree`, even together with
+`-ownership`, moves are not checked, so the owner must not be copied: a copy keeps pointing
+to the listener after another owner frees it.
 
 `dial_tcp_with_deadline` shares one deadline across TCP connection attempts.
 Synchronous host name resolution may still take longer than the deadline.

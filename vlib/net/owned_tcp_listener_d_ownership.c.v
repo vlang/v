@@ -1,6 +1,8 @@
 module net
 
 // OwnedTcpListener closes its listening socket at scope exit in ownership builds.
+// Use it with `-ownership` only: `-autofree` does not check moves,
+// so there the owner must not be copied.
 @[noinit]
 pub struct OwnedTcpListener implements Drop {
 mut:
