@@ -595,13 +595,12 @@ mut:
 // anything that wraps. The returned text is what `parse_flow_value` receives.
 fn (mut p Parser) collect_flow_continuation(initial string) !string {
 	mut bal := FlowBalance{}
-	// A comment left on the first line must end at a line break.
-	mut after_comment := bal.scan(initial).len < initial.len
+	initial_segment := bal.scan(initial)
 	if !bal.unbalanced() {
-		return initial
+		return initial_segment
 	}
 	mut sb := strings.new_builder(initial.len * 2)
-	sb.write_string(initial)
+	sb.write_string(initial_segment)
 	for p.idx < p.lines.len && bal.unbalanced() {
 		if p.at_document_boundary(p.idx) {
 			break
@@ -616,9 +615,8 @@ fn (mut p Parser) collect_flow_continuation(initial string) !string {
 			p.idx++
 			continue
 		}
-		if was_quoted || after_comment {
+		if was_quoted {
 			sb.write_u8(`\n`)
-			after_comment = false
 		} else {
 			sb.write_u8(` `)
 		}

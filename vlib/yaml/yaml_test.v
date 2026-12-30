@@ -413,6 +413,48 @@ fn test_flow_scalars_with_letters_ending_in_a_space_byte() ! {
 	}
 }
 
+fn test_comments_on_the_first_line_of_flow_collections() ! {
+	for src, expected in {
+		'[80, # http\n  443]':                             '[80,443]'
+		'[80,\t# http\n  443] # done':                     '[80,443]'
+		'[ # "one\n  1, 2]':                               '[1,2]'
+		"{ # it's }\n  k: 1, # ] {\n  j: 2}":              '{"k":1,"j":2}'
+		'[{ # ] }\n  k: 1}, [ # [ {\n  2]]':               '[{"k":1},[2]]'
+		'[a # b # c, "]\n  , d]':                          '["a","d"]'
+		'[1, # one\n\n  # two ]\n  \t\n\n  2\n  # end\n]': '[1,2]'
+		'["x # y", \'z # ]\', e#f, # "\n  g]':             '["x # y","z # ]","e#f","g"]'
+		'["x # y\n  z", # w\n  g]':                        '["x # y z","g"]'
+		"[1, 2] # it's [":                                 '[1,2]'
+		'{k: "# 1"} # }':                                  '{"k":"# 1"}'
+	} {
+		assert parse_text('a: ${src}\nb: 1\n')!.to_json() == '{"a":${expected},"b":1}', src
+		assert parse_text('- ${src}\n- k: ${src}\n')!.to_json() == '[${expected},{"k":${expected}}]', src
+		assert parse_text('${src}\n')!.to_json() == expected, src
+	}
+	// A comment does not close the collection.
+	for src in ['[80, # http ]', '{k: 1 # }', '[80, # http ]\n# 443]\n'] {
+		if _ := parse_text(src) {
+			assert false, src
+		}
+	}
+}
+
+fn test_flow_hash_after_letters_ending_in_a_space_byte() ! {
+	// The last byte of `à` and `Р` is 0xA0, the last byte of `Å` is 0x85.
+	for src, expected in {
+		'[à#b]':                             '["à#b"]'
+		'[à#b\n ]':                          '["à#b"]'
+		'[voilà#1, b,\n  c, d]':             '["voilà#1","b","c","d"]'
+		'[Р#1, Å#2, x: à#3]':                '["Р#1","Å#2",{"x":"à#3"}]'
+		'{à#b: 1, Р#: Å#, Å: Р}':            '{"à#b":1,"Р#":"Å#","Å":"Р"}'
+		'{à#b, k: à # c\n  , Å : 2}':        '{"à#b":null,"k":"à","Å":2}'
+		'[&à x, *à, &Р#1 [y], *Р#1 , !Å 3]': '["x","x",["y"],["y"],3]'
+		'{&Å à: 1, k: *Å, &àb "c": 2}':      '{"à":1,"k":"à","c":2}'
+	} {
+		assert parse_text('a: ${src}\n')!.to_json() == '{"a":${expected}}', src
+	}
+}
+
 fn test_parse_block_scalar_literal_and_folded() ! {
 	doc := parse_text('
 literal: |

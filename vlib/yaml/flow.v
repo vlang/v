@@ -67,7 +67,7 @@ fn (mut p FlowParser) parse_value(mut owner Parser) !Any {
 fn (mut p FlowParser) parse_reference() string {
 	p.pos++
 	start := p.pos
-	for p.pos < p.src.len && !p.src[p.pos].is_space()
+	for p.pos < p.src.len && !is_flow_space(p.src[p.pos])
 		&& p.src[p.pos] !in [`,`, `[`, `]`, `{`, `}`] {
 		p.pos++
 	}
@@ -196,7 +196,7 @@ fn (mut p FlowParser) read_key() !string {
 	for p.pos < p.src.len {
 		ch := p.src[p.pos]
 		if (ch == `:` && p.is_separator_colon()) || ch in [`,`, `}`]
-			|| (ch == `#` && p.pos > start && p.src[p.pos - 1].is_space()) {
+			|| (ch == `#` && p.pos > start && is_flow_space(p.src[p.pos - 1])) {
 			break
 		}
 		p.pos++
@@ -221,7 +221,7 @@ fn (mut p FlowParser) parse_plain_token() string {
 		ch := p.src[p.pos]
 		if bracket_depth == 0 && brace_depth == 0 {
 			if ch == `:` && p.is_separator_colon() { break }
-			if ch == `#` && p.pos > start && p.src[p.pos - 1].is_space() { break }
+			if ch == `#` && p.pos > start && is_flow_space(p.src[p.pos - 1]) { break }
 		}
 		if ch == `[` {
 			bracket_depth++
@@ -245,11 +245,17 @@ fn (mut p FlowParser) parse_plain_token() string {
 	return p.src[start..p.pos].trim_space()
 }
 
+// is_flow_space reports whether `ch` is YAML white space or a line break.
+// `u8.is_space` also accepts 0x85 and 0xA0, which end UTF-8 letters such as `Å` and `à`.
+fn is_flow_space(ch u8) bool {
+	return ch in [` `, `\t`, `\n`, `\r`]
+}
+
 fn (mut p FlowParser) skip_space() {
 	for p.pos < p.src.len {
-		if p.src[p.pos].is_space() {
+		if is_flow_space(p.src[p.pos]) {
 			p.pos++
-		} else if p.src[p.pos] == `#` && p.pos > 0 && p.src[p.pos - 1].is_space() {
+		} else if p.src[p.pos] == `#` && p.pos > 0 && is_flow_space(p.src[p.pos - 1]) {
 			for p.pos < p.src.len && p.src[p.pos] != `\n` { p.pos++ }
 		} else {
 			break
