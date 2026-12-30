@@ -367,6 +367,38 @@ fn main() {
 }
 ```
 
+When a local array alias defines both operators with an `int` key and value,
+a compound assignment such as `b[i] += x` can use a getter that simply returns
+its key. The verifier evaluates the key and right operand once each and checks
+the addition even when the setter ignores the sum. Use `b.last()` to check
+the stored value when `b[1]` calls the getter.
+
+```v compile
+module main
+
+type Scores = []int
+
+fn (scores Scores) [] (index int) int {
+	return index
+}
+
+fn (mut scores Scores) []= (index int, value int) {
+}
+
+fn main() {
+	mut a := Scores([1, 2])
+	a[1] += 3
+	assert a.last() == 5
+
+	mut b := Scores{ len: 2, init: 7 }
+	mut keys := [0, 6]
+	mut values := [3, 4]
+	b[keys.pop()] += values.pop()
+	assert keys.len == 1 && values.len == 1
+	assert b[1] == 1 && b.last() == 7
+}
+```
+
 An array alias can define or inherit its own `pop()`. For an alias parameter or
 a local created with an alias constructor, the verifier can use a method that
 takes only the receiver and whose entire body returns an `int` or `bool` literal

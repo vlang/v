@@ -2617,7 +2617,7 @@ fn (g &Generator) is_scalar_write(node &flat.Node, state State) bool {
 	if owner.kind != .ident || owner.children_count != 0 { return false }
 	binding := state.bindings[owner.value] or { return false }
 	return binding.value.typ == .array && binding.value.element_type != .opaque
-		&& g.array_setter(binding, node.op) == ''
+		&& g.array_index_method(binding, '[]=') == ''
 }
 
 // escaped_header reports whether the address of a whole array local, which

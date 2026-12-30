@@ -265,7 +265,7 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		} else {
 			Binding{ value: value }
 		}
-		target := g.array_index_method(binding, '[]', true)
+		target := g.array_index_method(binding, '[]')
 		if target != '' { return g.array_getter(node, owner, binding, target, mut state) }
 	}
 	index_bits := g.checked_index(node, value, mut state)!
@@ -288,9 +288,7 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	return g.read_element(node, current, index_bits)
 }
 
-// A getter takes a key, which need not be a valid position in the buffer.
-// Only ordinary indexing dispatches here. Methods such as pop read storage.
-fn (mut g Generator) array_getter(node &flat.Node, owner &flat.Node, binding Binding, target string, mut state State) !Value {
+fn (g &Generator) array_getter_signature(node &flat.Node, target string) !Signature {
 	signature := g.signatures[target] or { return g.failure(node, 'ambiguous array index getter') }
 	if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature)
 		|| signature.decl == flat.empty_node || signature.parameters.len != 2
@@ -298,6 +296,13 @@ fn (mut g Generator) array_getter(node &flat.Node, owner &flat.Node, binding Bin
 		|| g.in_contract || g.constant_stack.len > 0 {
 		return g.failure(node, 'call to `${target}` cannot be abstracted')
 	}
+	return signature
+}
+
+// A getter takes a key, which need not be a valid position in the buffer.
+// Only ordinary indexing dispatches here. Methods such as pop read storage.
+fn (mut g Generator) array_getter(node &flat.Node, owner &flat.Node, binding Binding, target string, mut state State) !Value {
+	signature := g.array_getter_signature(node, target)!
 	// A non-scalar result could itself share the receiver's storage.
 	result_type := g.scalar(g.a.node(signature.decl), signature.result) or { Scalar.opaque }
 	if !result_type.is_scalar() && !result_type.is_float() {

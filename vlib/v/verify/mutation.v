@@ -822,16 +822,13 @@ fn (g &Generator) call_preserves_local_record(call &flat.Node, root string, stat
 	return g.call_preserves_record(target, g.a.children_of(call)[1..], root, binding.value)
 }
 
-fn (g &Generator) array_setter(binding Binding, op flat.Op) string {
-	return g.array_index_method(binding, '[]=', op == .assign)
-}
-
+// A direct cast of a literal uses built-in indexing for reads and writes.
 // An inferred array literal can retain only the scalar width of a local
 // element alias. In that case an overload on []Alias may still apply.
-fn (g &Generator) array_index_method(binding Binding, method string, simple bool) string {
+fn (g &Generator) array_index_method(binding Binding, method string) string {
 	if !g.overloads[method] { return '' }
 	array := binding.value
-	if array.alias_name != '' && !(binding.array_alias_decl == .direct_cast && simple) {
+	if array.alias_name != '' && binding.array_alias_decl != .direct_cast {
 		target := g.alias_method(array.alias_name, method)
 		if target != '' { return target }
 	}
@@ -862,10 +859,9 @@ fn (g &Generator) direct_array_index_method(binding Binding, target string) bool
 }
 
 // A known empty setter evaluates its operands but leaves the receiver and
-// any shared slices intact. A custom getter can still change what reads
-// observe, so do not expose the saved elements in that case.
+// any shared slices intact. Indexed reads still dispatch to a custom getter.
 fn (g &Generator) empty_array_setter(target string, binding Binding) bool {
-	if target in g.abstract_targets || g.inline_exit.active || g.in_induction || g.is_method_name('[]') {
+	if target in g.abstract_targets || g.inline_exit.active || g.in_induction {
 		return false
 	}
 	f := g.functions[target] or { return false }
@@ -879,6 +875,56 @@ fn (g &Generator) empty_array_setter(target string, binding Binding) bool {
 		&& g.a.node(f.node).children_count == 3 && g.a.node(receiver.node).op == .dot
 		&& receiver.is_mut && receiver.alias_name == binding.value.alias_name
 		&& f.parameters[1].typ == .integer && f.parameters[2].typ == binding.value.element_type
+}
+
+// The backend saves the key once for both calls in a[key] += rhs. Check
+// the operation on the getter's result even when the setter ignores it.
+fn (mut g Generator) compound_array_setter(node &flat.Node, owner string, binding Binding, setter Signature, mut state State) ! {
+	getter := g.array_index_method(binding, '[]')
+	if getter == '' || !g.direct_array_index_method(binding, getter)
+		|| binding.value.element_type != .integer || setter.decl == flat.empty_node
+		|| setter.parameters.len != 3 || !setter.parameters[0].is_mut
+		|| setter.parameters[1].typ != 'int' || setter.parameters[1].is_mut
+		|| setter.parameters[2].typ != 'int' || setter.parameters[2].is_mut {
+		return g.failure(node, 'unsupported compound array assignment')
+	}
+	signature := g.array_getter_signature(node, getter)!
+	if signature.result != 'int' {
+		return g.failure(node, 'call to `${getter}` cannot be abstracted')
+	}
+	key_id := g.a.child(g.a.child_node(node, 0), 1)
+	rhs_id := g.a.child(node, 1)
+	active := g.can_change(key_id) || g.can_change(rhs_id)
+	mut marks := [g.order_mark(active, state)]
+	key := g.position(key_id, mut state)!
+	if key.typ != .integer { return g.failure(node, 'expected an int key') }
+	after_key := state.bindings[owner]
+	mut previous := g.simple_array_method(getter, '[]', after_key, key) or {
+		return g.failure(node, 'call to `${getter}` cannot be abstracted')
+	}
+	if active {
+		marks << g.order_mark(true, state)
+		restart_operand(marks, mut state)
+	}
+	rhs := g.expression(rhs_id, mut state)!
+	if rhs.typ != .integer { return g.failure(node, 'expected an int operand') }
+	if active {
+		marks << g.order_mark(true, state)
+		g.join_operands([key_id, rhs_id], marks, mut state)
+		g.check_operand_order([key_id, rhs_id], marks, state)!
+	}
+	// C can read the receiver's length on either side of a call in rhs.
+	current := state.bindings[owner]
+	if current.value.length != after_key.value.length {
+		after := g.simple_array_method(getter, '[]', current, key) or {
+			return g.failure(node, 'call to `${getter}` cannot be abstracted')
+		}
+		if previous.term != after.term {
+			first := g.fresh_scalar('getter before right operand', .boolean)
+			previous = g.define('(ite ${first.term} ${previous.term} ${after.term})', .integer)
+		}
+	}
+	g.assignment_result(node, previous, rhs, mut state)!
 }
 
 fn (mut g Generator) array_setter_effect(node &flat.Node, owner string, mut state State) ! {
@@ -1050,23 +1096,28 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State, mut store A
 	}
 	mut array := g.mutable_array(owner, state)!
 	binding := state.bindings[owner.value]
-	setter := g.array_setter(binding, node.op)
+	setter := g.array_index_method(binding, '[]=')
 	if setter != '' {
 		signature := g.signatures[setter] or { return g.failure(node, 'ambiguous array index setter') }
-		if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature)
-			|| (node.op != .assign && (array.element_type == .opaque || g.is_method_name('[]'))) {
+		if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature) {
 			return g.failure(node, 'call to `${setter}` cannot be abstracted')
 		}
-		if node.op == .assign && g.direct_array_index_method(binding, setter) {
-			// The key and value are call arguments. Neither a bounds check
-			// nor an element access precedes the setter.
-			g.forget_element_write(node, mut state)!
+		if g.direct_array_index_method(binding, setter) && (node.op == .assign || g.overloads['[]']) {
+			// An overload takes a key without a built-in storage bound.
+			if node.op == .assign {
+				g.forget_element_write(node, mut state)!
+			} else {
+				g.compound_array_setter(node, owner.value, binding, signature, mut state)!
+			}
 			if g.empty_array_setter(setter, binding) {
 				store.ignored = true
 				return
 			}
 			g.array_setter_effect(node, owner.value, mut state)!
 			return
+		}
+		if node.op != .assign && (array.element_type == .opaque || g.is_method_name('[]')) {
+			return g.failure(node, 'call to `${setter}` cannot be abstracted')
 		}
 	}
 	// If dispatch is uncertain, check the possible built-in store without

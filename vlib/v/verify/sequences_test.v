@@ -6736,6 +6736,122 @@ fn direct() {
 	}
 }
 
+fn test_array_alias_compound_assignment_dispatch_and_operands() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) int { return i }
+fn (mut a Scores) []= (i int, x int) {}
+fn set(mut a Scores) {
+	n := a.len
+	a[8] += 1
+	assert a.len == n
+}
+fn main() {
+	mut a := Scores{len: 2, init: 7}
+	mut keys := [0, 6]
+	mut values := [1, 2]
+	a[keys.pop()] += values.pop()
+	assert keys.len == 1 && values.len == 1
+	assert a.last() == 7 && a[1] == 1
+	a[-1] = 9
+	assert a.len == 2 && a.first() == 7
+	set(mut a)
+	mut b := Scores([7, 7])
+	b[1] += 5
+	assert b.last() == 12
+}'
+	for bits in [32, 64] {
+		program := generate_partial('compound.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 5
+		assert program.obligations.count(it.description.starts_with('addition does not overflow')) == 3
+		assert program.obligations.count(it.description.starts_with('element index')) == 1
+		assert program.obligations.count(it.description == 'array is not empty: keys.pop()') == 1
+		assert program.obligations.count(it.description == 'array is not empty: values.pop()') == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_array_alias_compound_assignment_checks_arithmetic_and_effects() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) int { return i }
+fn (mut a Scores) []= (i int, x int) {}
+fn overflow(mut a Scores, i int) {
+	a[i] += 1
+}
+fn value() {
+	mut a := Scores{}
+	mut values := []int{}
+	a[6] += values.pop()
+}
+fn direct() {
+	mut a := Scores([7, 7])
+	a[2] += 3
+}
+type Points = []int
+fn (a Points) [] (i int) int { return a.len }
+fn (mut a Points) []= (i int, x int) {
+	if a.len > 0 { a.pop() }
+}
+fn changed() {
+	mut a := Points{len: 2, init: 7}
+	a[6] += 1
+	assert a.len == 2
+}
+fn key_first(x int) {
+	mut a := Points{len: 2, init: 7}
+	a[a.pop()] *= x
+}
+fn either_order(x int) {
+	mut a := Points{len: 2, init: x}
+	a[6] *= a.pop()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('compound.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('multiplication does not overflow')) == 2
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['changed assertion', 'direct element index is in bounds',
+			'either_order multiplication does not overflow', 'overflow addition does not overflow',
+			'value array is not empty'], failures.str()
+	}
+}
+
+fn test_array_alias_compound_assignment_requires_a_known_pure_getter() ! {
+	source := 'type Scores = []int
+fn (mut a Scores) [] (i int) int {
+	if a.len > 0 { a.pop() }
+	return i
+}
+fn (mut a Scores) []= (i int, x int) {}
+fn changed() {
+	mut a := Scores{len: 2, init: 7}
+	a[1] += 3
+	assert a.len == 2
+}
+fn wrapped() {
+	mut a := (Scores([7, 7]))
+	a[1] += 3
+	assert a.last() == 10
+}'
+	program := generate_partial('compound.v', source, 64)!
+	assert program.skipped.map(it.function_name).sorted() == ['changed', 'wrapped'], program.skipped.str()
+	assert program.obligations.all(!it.description.starts_with('assertion'))
+}
+
 fn test_array_alias_getter_uses_the_declaration_and_evaluates_the_key_once() ! {
 	config := sequence_solver() or { return }
 	source := 'type Scores = []int

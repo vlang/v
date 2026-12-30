@@ -1016,10 +1016,10 @@ If the body also modifies the receiver, the verifier leaves the result and
 the new receiver value unknown.
 
 For a direct local alias of a scalar array, the declaration determines how
-the C backend handles `a[i]` and `a[i] = x`. With `mut a := Values([1, 2])`,
-both operations use the underlying array type. With `mut a := Values{len: 2, init: 7}`,
-reads can call `Values.[]` and writes can call `Values.[]=`. Reassigning `a` does
-not change this choice.
+the C backend handles indexed reads and writes. With `mut a := Values([1, 2])`,
+`a[i]`, `a[i] = x` and `a[i] += x` use the underlying array and its bounds checks.
+With `mut a := Values{len: 2, init: 7}`, reads can call `Values.[]` and writes can
+call `Values.[]=`. Reassigning `a` does not change this choice.
 
 For a local declared with a named initializer or a parameter of type `Values`,
 a custom getter receives the key without a built-in bounds check. For example, with
@@ -1036,14 +1036,23 @@ For a plain assignment `a[i] = x` that calls a custom setter on a named
 initializer or a `mut` alias parameter, the key need not be in bounds.
 The verifier checks both arguments. For example, `a[6] = values.pop()` still
 requires a nonempty `values`, even when the setter ignores both arguments.
-With a known empty setter and no custom getter, the call preserves the array's
-length, elements and shared views after the arguments have run.
-If dispatch is uncertain, the verifier checks the possible built-in store
-without assuming its bounds hold for subsequent statements.
+
+When `Values` defines both operators, a compound assignment such as `a[i] += x`
+can use the getter result as the left operand and pass the sum to the setter.
+The verifier supports an `int` key and value when the getter simply returns the
+key, the receiver's length or an `int` literal. It evaluates the key and right
+operand once each, without requiring the key to be in bounds. Even an empty
+setter requires the sum to fit in `int`.
+
+For both forms of assignment, a known empty setter preserves the array's
+length, elements and shared views after the arguments have run. If the alias
+defines a getter, subsequent indexed reads still call it.
 For other custom setters, including those on arrays of a local element type,
 the verifier leaves the resulting length and contents unknown and forgets
-the contents of shared views. Compound writes that may also call a custom
-getter are unsupported.
+the contents of shared views. If dispatch is uncertain, the verifier checks
+the possible built-in store for a plain assignment without assuming its bounds
+hold for subsequent statements. It skips compound assignments when it cannot
+resolve a possible custom getter.
 
 Casting an existing array can share storage with the original. Use a direct,
 unqualified alias for `Values{}`. The verifier leaves elements unknown when a

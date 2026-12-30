@@ -284,7 +284,7 @@ a write to `cap` discards the spare capacity information.
 If an append or another operation makes sharing uncertain, the verifier keeps
 the slice's length but treats its elements as unknown.
 For `type Scores = []int`, a direct `mut a := Scores([1, 2])` uses the underlying
-array for `a[i]` and `a[i] = x` on the C backend. A named initializer such as
+array for `a[i]`, `a[i] = x` and `a[i] += x` on the C backend. A named initializer such as
 `mut a := Scores{len: 2, init: 7}` can dispatch to `Scores.[]` and `Scores.[]=`.
 For a known getter on such a local or a `Scores` parameter, the verifier
 evaluates the `int` key once and omits the built-in bounds check. It can use
@@ -295,10 +295,16 @@ The built-in `first()`, `last()` and `pop()` still read the stored elements.
 
 For a plain assignment to a known setter on a named initializer or a `mut`
 alias parameter, the verifier checks both arguments without requiring the
-key to be in bounds. An empty setter with no custom getter preserves the
-array and shared views after argument evaluation. Other custom setters
-have the effects of an abstract call. If dispatch is uncertain, the verifier
-checks the possible built-in store without assuming its bounds hold.
+key to be in bounds. If dispatch is uncertain, it checks the possible
+built-in store without assuming its bounds hold.
+
+When `Scores` defines both operators with an `int` key and value, the verifier
+can also check compound assignments such as `a[i] += x`. The getter must simply
+return the key, the receiver's `len` or an `int` literal. The verifier evaluates
+`i` and `x` once each and checks the addition even if the setter ignores the sum.
+For both forms of assignment, an empty setter preserves the array and shared
+views after argument evaluation. Other custom setters have the effects of
+an abstract call.
 
 The built-in `a.pop()` preserves a saved slice. When the verifier can identify
 the managed local buffer, it also preserves the slice across subsequent writes
