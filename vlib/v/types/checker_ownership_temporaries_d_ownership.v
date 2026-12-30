@@ -112,6 +112,9 @@ struct OwnershipBorrowWalk {
 	// reference is true when the checked name is a `&T`, so that a copy of the name copies
 	// only the pointer.
 	reference bool
+	// copied has the reads that an instance of the checked generic function copies (see
+	// ownership_generic_param_copies).
+	copied map[int]bool
 }
 
 // deeper returns the position one call or nested expression further.
@@ -1902,12 +1905,15 @@ fn (tc &TypeChecker) ownership_decl_body_borrows_parameter(declaration flat.Node
 	is_manualfree := tc.declaration_has_attribute(declaration, 'manualfree')
 	mut parameter := ''
 	mut reference := false
+	mut copies := false
 	mut current := 0
 	for j in 0 .. fn_node.children_count {
 		child := tc.a.child_node(fn_node, j)
 		if child.kind != .param { continue }
 		if current == param_index {
 			if !child.is_mut && child.op != .amp { parameter = child.value }
+			copies = tc.ownership_generic_body_copies_param(child, param_type)
+				&& tc.infer_decl_generic_params(*fn_node).len > 0
 			reference = tc.parse_type(child.typ) is Pointer
 			break
 		}
@@ -1917,6 +1923,13 @@ fn (tc &TypeChecker) ownership_decl_body_borrows_parameter(declaration flat.Node
 	body_walk := OwnershipBorrowWalk{
 		...walk
 		reference: reference
+		copied:    if copies {
+			tc.ownership_generic_param_copies(declaration, {
+				parameter: true
+			})
+		} else {
+			map[int]bool{}
+		}
 	}
 	if is_manualfree {
 		// An alias of `string` can define its own `clone` and operators, which can keep the
@@ -2627,6 +2640,7 @@ fn (tc &TypeChecker) ownership_interp_str_reads_value(typ Type, walk OwnershipBo
 fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter string, param_type Type, walk OwnershipBorrowWalk) bool {
 	if !tc.ownership_expr_mentions_name(id, parameter) { return true }
 	node := tc.a.node(id)
+	if node.kind == .ident && walk.copied[int(id)] { return true }
 	if walk.reference {
 		// The name of a `&T` is a pointer. A destination that owns other values, such as a
 		// sum type with a `&T` variant, copies the pointer and still refers to the argument.
