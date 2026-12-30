@@ -1756,7 +1756,13 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 		dst.autofree_checked_args[id] = arg
 	}
 	for id, sum_result in src.autofree_sum_results {
-		dst.autofree_sum_results[id] = sum_result
+		// The strings may live in the disposable round arena too.
+		dst.autofree_sum_results[id] = OwnershipSumResult{
+			...sum_result
+			fn_name: sum_result.fn_name.clone()
+			name:    sum_result.name.clone()
+			file:    sum_result.file.clone()
+		}
 	}
 	for id, _ in src.literal_sharing_args {
 		dst.literal_sharing_args[id] = true

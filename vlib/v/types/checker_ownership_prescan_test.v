@@ -729,3 +729,35 @@ fn main() {
 		assert tc.ownership.field_drop_types[flat.source_type_id('Item')]
 	}
 }
+
+fn test_scoped_checker_merge_clones_the_text_of_sum_results() {
+	$if ownership ? {
+		$if prealloc {
+			a := flat.FlatAst.new()
+			mut tc := TypeChecker.new(&a)
+			tc.ownership_state()
+			scope := unsafe { prealloc_scope_begin() }
+			mut worker := tc.fork_for_parallel_check()
+			mut state := worker.ownership_state()
+			state.autofree_sum_results[7] = OwnershipSumResult{
+				fn_name: 'main.describe'.clone()
+				name:    'shape'.clone()
+				file:    'shapes.v'.clone()
+				call:    3
+			}
+			unsafe { prealloc_scope_leave(scope) }
+			tc.merge_parallel_check_worker_scoped(worker, true)
+			merged := tc.ownership_state().autofree_sum_results[7]
+			for text in [merged.fn_name, merged.name, merged.file] {
+				assert text.len > 0
+				assert !unsafe { prealloc_scope_owns(scope, text.str) }
+			}
+			// The compiler frees the scope of a worker right after the merge.
+			unsafe { prealloc_scope_free_after(scope) }
+			assert merged.fn_name == 'main.describe'
+			assert merged.name == 'shape'
+			assert merged.file == 'shapes.v'
+			assert merged.call == 3
+		}
+	}
+}
