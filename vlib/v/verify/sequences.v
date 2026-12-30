@@ -681,7 +681,40 @@ fn (g &Generator) record_literal_element(node &flat.Node) string {
 	return g.literal_elements[int(g.a.child(node, 0))]
 }
 
+fn (mut g Generator) array_alias_cast(node &flat.Node, shape Value, mut state State) !Value {
+	id := g.unparenthesized(g.a.child(node, 0))
+	source := g.a.node(id)
+	array := if source.kind == .array_init {
+		g.zero_array(source, mut state)!
+	} else if g.a.children_of(source).any(g.is_spread(it)) {
+		g.boxed_array_literal(source, mut state)!
+	} else {
+		expected := if g.direct_array_alias(node, shape.alias_name) && id == g.a.child(node, 0) {
+			shape.element_type
+		} else {
+			Scalar.opaque
+		}
+		g.array_literal_as(source, false, '', expected, mut state)!
+	}
+	// Some spreads give no length. The operands have already run.
+	g.uses_arrays = true
+	length := if array.typ == .array {
+		array.length
+	} else {
+		g.fresh_length('${g.source_text(node)}.len')
+	}
+	if array.typ == .array && array.element_type == shape.element_type && array.element_bounds == '' {
+		return Value{ ...shape, term: array.term, length: length }
+	}
+	// A cast can retain the operand's storage width, even after an append.
+	return Value{ ...shape, element_type: .opaque, term: g.fresh_array(.opaque), length: length }
+}
+
 fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local string, mut state State) !Value {
+	return g.array_literal_as(node, postfix_fixed, local, .opaque, mut state)
+}
+
+fn (mut g Generator) array_literal_as(node &flat.Node, postfix_fixed bool, local string, expected Scalar, mut state State) !Value {
 	// Both [a, b]! and [2]T[a, b] are fixed arrays.
 	fixed := postfix_fixed || node.typ != 0
 	if node.children_count == 0 {
@@ -769,10 +802,12 @@ fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local st
 	if has_value_branch && values.any(it.promoted) {
 		return g.failure(node, 'promoted narrow array elements beside value branches require explicit typed variables')
 	}
-	// [N]T[...] stores each element as T. Only [...] and [...]! infer the type
-	// from the values, which can have a different width from their storage.
+	// A fixed type or an array alias can give numeric literals a storage
+	// width different from the one inferred from their values.
 	element := if node.typ != 0 {
 		g.scalar(node, declared) or { Scalar.opaque }
+	} else if expected != .opaque && children.all(g.a.node(it).kind in [.int_literal, .float_literal]) {
+		expected
 	} else if values.any(it.typ.is_float()) {
 		g.float_array_element(children, values, state)
 	} else {
@@ -794,7 +829,7 @@ fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local st
 		converted := if element.is_float() && value.unknown_literal {
 			// A large literal can exceed the range of a signed int.
 			g.fresh_scalar('literal', element)
-		} else if node.typ != 0 && element.is_float() && value.typ.is_integer() && value.is_literal {
+		} else if (node.typ != 0 || expected != .opaque) && element.is_float() && value.typ.is_integer() && value.is_literal {
 			// Integer literals can round when stored in a declared float array.
 			g.integer_as_float(value, element)
 		} else {

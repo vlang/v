@@ -1175,6 +1175,10 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 		&& g.constant_stack.len == 0 && !g.declares_checked_types() {
 		return g.unknown_struct_literal(node, type_name, true, mut state)
 	}
+	if shape := g.array_alias_shape(node) {
+		array := g.initialized_array(node, shape.element_type, -1, mut state)!
+		return Value{ ...shape, term: array.term, length: array.length }
+	}
 	if node.children_count == 0 && type_name in g.aliases && !g.in_contract
 		&& g.aliases[type_name].starts_with('[') && !g.declares_checked_types() {
 		// `UUID{}` of `type UUID = [16]u8`

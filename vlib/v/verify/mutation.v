@@ -12,6 +12,7 @@ fn (mut g Generator) check_array_source(id flat.NodeId, value Value, mutable boo
 	}
 	node := g.a.node(id)
 	if node.kind in [.array_literal, .array_init] { return }
+	if value.alias_name != '' && g.fresh_array_constructor(node) { return }
 	if node.kind == .index && node.value == 'range' && value.term in g.array_copies { return }
 	if node.kind == .call && node.children_count == 1 {
 		callee := g.a.child_node(node, 0)
@@ -158,7 +159,7 @@ fn (g &Generator) array_init_type_name(node &flat.Node, file string) string {
 	// file also imports an Entry from another module.
 	if node.typ_text().starts_with('[]main.') {
 		item := g.type_key_at(node, node.value_text())
-		if item in g.boxed_types { return '[]${item}' }
+		if g.unambiguous_array_type(item) in g.boxed_types { return '[]${item}' }
 	}
 	return g.type_name_at(file, node.typ_text())
 }
@@ -179,6 +180,12 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 			element = .opaque
 		}
 	}
+	return g.initialized_array(node, element, fixed_length, mut state)
+}
+
+// Array aliases use struct initializer syntax for the same len, cap and init fields.
+fn (mut g Generator) initialized_array(node &flat.Node, element Scalar, fixed_length int, mut state State) !Value {
+	fixed := fixed_length >= 0
 	mut len_id := flat.empty_node
 	mut cap_id := flat.empty_node
 	mut init_id := flat.empty_node
@@ -426,9 +433,61 @@ fn (g &Generator) mutable_array(owner &flat.Node, state State) !Value {
 	return binding.value
 }
 
+// Casting an existing array can share its storage. Only a literal or
+// initializer inside the cast gives the alias a new buffer.
+fn (g &Generator) fresh_array_constructor(node &flat.Node) bool {
+	if node.kind == .struct_init {
+		return g.a.children_of(node).all(g.a.node(it).kind == .field_init
+			&& g.a.node(it).value in ['len', 'cap', 'init'])
+	}
+	if node.kind != .cast_expr || node.children_count != 1 { return false }
+	source := g.a.node(g.unparenthesized(g.a.child(node, 0)))
+	return (source.kind == .array_literal && source.typ == 0)
+		|| (source.kind == .array_init && source.typ_text().starts_with('[]'))
+}
+
+// The C backend can lower a qualified or chained Alias{} to a zero header
+// without an element size. Only a direct local alias supplies a storage type.
+fn (g &Generator) direct_array_alias(node &flat.Node, alias string) bool {
+	file, _ := g.node_source(node)
+	return !node.value_text().contains('.') && g.aliases[alias].starts_with('[]')
+		&& alias == qualified_function(g.modules[file], node.value_text())
+}
+
+// Keep the declared alias for method lookup, as for an array parameter.
+fn (g &Generator) array_alias_shape(node &flat.Node) ?Value {
+	if g.in_contract || g.constant_stack.len > 0 || g.aliases.len == 0 { return none }
+	alias := g.alias_key(node, node.value_text())
+	if alias == '' || !g.fresh_array_constructor(node) || g.unambiguous_array_type(alias) == '' {
+		return none
+	}
+	if node.kind == .struct_init && !g.direct_array_alias(node, alias) { return none }
+	name, id := g.alias_resolution(node, node.value_text())?
+	if !name.starts_with('[]') || name[2..] !in builtin_type_names { return none }
+	context := g.a.node(id)
+	file, _ := g.node_source(context)
+	element := if name == '[]string' {
+		Scalar.opaque
+	} else {
+		g.scalar(context, name[2..]) or { return none }
+	}
+	return Value{
+		typ:          .array
+		type_name:    g.type_name_at(file, name)
+		alias_name:   alias
+		element_type: element
+		fixed_length: -1
+	}
+}
+
 // A method on an array alias can return a value even for an empty array.
 fn (g &Generator) builtin_array_pop(array Value) bool {
-	if array.fixed_length >= 0 || array.alias_name != '' { return false }
+	if array.fixed_length >= 0 { return false }
+	if array.alias_name != '' && (array.alias_name !in g.alias_nodes
+		|| g.unambiguous_array_type(array.alias_name) == '' || g.alias_method(array.alias_name, 'pop') != ''
+		|| element_type_name(array.type_name) !in builtin_type_names) {
+		return false
+	}
 	if !g.array_overrides_method('pop') { return true }
 	target := g.array_method_target(element_type_name(array.type_name), 'pop') or { return false }
 	return target == ''
@@ -497,7 +556,8 @@ fn (mut g Generator) array_assignment_value(id flat.NodeId, target Value, mut st
 			&& element !in g.aliases && (g.boxed_types[element] or { flat.empty_node }) != flat.empty_node {
 			return g.boxed_array_literal(source, mut state)
 		}
-		if source.kind in [.ident, .array_init] && g.empty_interface_element(target) != '' {
+		if source.kind in [.ident, .array_init] && element !in g.aliases
+			&& g.empty_interface_element(target) != '' {
 			// Assignment converts each scalar to an interface element.
 			value := g.expression(id, mut state)!
 			if value.typ == .array && value.fixed_length < 0 && value.alias_name == ''
@@ -1004,6 +1064,18 @@ fn constant_length(term string) int {
 	return if digits.int() <= max_copied_elements { digits.int() } else { -1 }
 }
 
+// Resolve an array or element alias in its declaring file. A conditional declaration
+// can change the type at any step of the chain.
+fn (g &Generator) unambiguous_array_type(name string) string {
+	mut key := name
+	for _ in 0 .. 8 {
+		if key !in g.aliases { return key }
+		if key in g.boxed_types { return '' }
+		key = g.qualified_alias(key)
+	}
+	return if key in g.aliases { '' } else { key }
+}
+
 // An array alias or a generic instantiation can lose the context that
 // makes an untyped literal an array of interface values.
 fn (g &Generator) empty_interface_element(array Value) string {
@@ -1011,7 +1083,7 @@ fn (g &Generator) empty_interface_element(array Value) string {
 		|| g.current_node == flat.empty_node || g.inline_exit.active {
 		return ''
 	}
-	element := element_type_name(array.type_name)
+	element := g.unambiguous_array_type(element_type_name(array.type_name))
 	id := g.boxed_types[element] or { return '' }
 	if id == flat.empty_node || g.a.node(id).kind != .interface_decl || element in g.aliases
 		|| g.a.node(g.current_node).generic_params().len > 0 {
@@ -1036,16 +1108,20 @@ fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value, int
 				return g.fresh_length('${g.source_text(node)} count')
 			}
 		}
-		if value.typ == .array && value.fixed_length < 0 && value.alias_name == '' {
+		if value.typ == .array && value.fixed_length < 0
+			&& (value.alias_name == '' || element_type_name(value.type_name) in builtin_type_names) {
 			if source.kind == .array_literal { return value.length }
-			if source.kind in [.array_init, .ident] {
+			if source.kind in [.array_init, .ident]
+				|| (value.alias_name != '' && g.fresh_array_constructor(source)) {
 				item := element_type_name(value.type_name)
-				if item == interface_element { return value.length }
+				if g.unambiguous_array_type(item) == interface_element {
+					return value.length
+				}
 				// The backend can compare C types using a same-named alias
 				// from another module. Otherwise a scalar array is one value.
 				if interface_element.all_after_last('.') !in g.alias_short_names
 					&& (value.element_type.is_scalar() || value.element_type.is_float()
-						|| item == 'string' || container_text(item).starts_with('[]')) {
+						|| item == 'string' || container_text(item).starts_with('[]') || value.inferred_rows) {
 					return ''
 				}
 			}
@@ -1155,7 +1231,10 @@ fn (g &Generator) sum_array_variant(element string, rhs &flat.Node) ?bool {
 			else { return none }
 		}
 	}
-	if scalar !in builtin_type_names { return none }
+	// A typed array of the sum itself supplies every element, provided
+	// none of the variants below can itself name that array.
+	same_sum := rhs.kind == .array_init && g.type_key_at(rhs, scalar) == element
+	if !same_sum && scalar !in builtin_type_names { return none }
 	array := '[]${scalar}'
 	mut single := false
 	mut batch := false
@@ -1167,7 +1246,7 @@ fn (g &Generator) sum_array_variant(element string, rhs &flat.Node) ?bool {
 		if variant == scalar { batch = true }
 	}
 	if single { return true }
-	if batch { return false }
+	if batch || same_sum { return false }
 	return none
 }
 

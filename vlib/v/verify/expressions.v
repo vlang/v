@@ -366,6 +366,9 @@ fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, use
 					|| g.checked_type(g.modules[file], node.value_text(), true) {
 					return err
 				}
+				if shape := g.array_alias_shape(node) {
+					return g.array_alias_cast(node, shape, mut state)
+				}
 				// An alias of a function, an array or a map.
 				return g.unmodeled_cast_value(node, mut state)
 			}

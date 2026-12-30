@@ -742,6 +742,8 @@ The same rule applies to a cloned slice of a fixed array of rows.
 For arrays of sum types, a matching array variant takes precedence. With
 `type Flag = []bool | bool`, appending `[true, false]` to `[]Flag` adds one element.
 With `type Item = []int | bool`, the same literal adds two elements to `[]Item`.
+An explicitly typed `[]Flag{}` adds zero elements to `[]Flag`, since the source
+already has the destination's element type.
 The verifier recognizes these cases for sums of builtins and their dynamic arrays,
 including after cloning a slice of `[1]Flag[false]` or `[1]Flag{init: false}`.
 The verifier uses the declaring file's imports for both `items.Item` and a bare `Item`
@@ -753,6 +755,9 @@ With `interface Entry {}` and `mut a := []Entry{}`, the literal in
 `a << [true, false]` takes its element type from `a` and adds two entries.
 Given `flags := [true, false]`, `a << flags` adds the array as a single entry,
 and `a << ...flags` adds its two elements. Even `a << []bool{}` adds one entry.
+These append counts also apply to `[]View` for `type View = Entry`, and to
+`flags := Flags([true, false])` for `type Flags = []bool`. A named matrix such as
+`rows := [[true], [false]]` contributes one entry in `a << rows`.
 The verifier counts the elements inside a literal too. For example,
 `a << [...flags, false]` adds three entries. Both `a = flags` and
 `a = [true, false]` replace the contents of `a` with two entries.
@@ -917,6 +922,14 @@ values, the verifier reads the old last element, reduces the length by one and k
 the remaining elements. For a string array, it tracks the shorter length and returns
 a fresh string. It leaves the effects of a call on a potentially shared array header
 or an array of records abstract.
+
+For `type Values = []int`, the verifier tracks a fresh array created with
+`Values{}`, `Values{len: 2, init: 7}` or `Values([1, 2])`. In the last case,
+the built-in `pop()` returns `2` and leaves `[1]`. An alias can define or inherit
+its own `pop()`, so the verifier checks which method runs before applying this rule.
+Casting an existing array can share storage with the original. Use a direct,
+unqualified alias for `Values{}`. The verifier leaves elements unknown when a
+qualified or chained initializer may omit the element size.
 
 In a literal assigned or appended to an array of empty interfaces, each spread uses
 the source length when V evaluates it. If `nums` starts with two integers,

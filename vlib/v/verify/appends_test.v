@@ -210,9 +210,81 @@ fn boxed() {
 	}
 }
 
+fn test_array_alias_constructors_preserve_elements_and_pop_effects() ! {
+	config := appends_config() or { return }
+	source := 'type Values = []int
+type More = Values
+type Flags = []bool
+type Floats = []f32
+type Bytes = []u8
+type Names = []string
+fn constructed() {
+	mut a := Values([1, 2])
+	x := a.pop()
+	assert x == 2 && a.len == 1 && a[0] == 1
+	a = [3, 4]
+	a[0] = 5
+	a << 6
+	y := a.pop()
+	assert y == 6 && a.len == 2 && a[0] == 5
+	mut b := Values{}
+	assert b.len == 0
+	b << 7
+	assert b.last() == 7
+	mut c := Values{len: 2, init: 8}
+	z := c.pop()
+	assert z == 8 && c.len == 1
+}
+fn guarded(mut a Values) {
+	if a.len == 0 { return }
+	n := a.len
+	old := a.last()
+	x := a.pop()
+	assert x == old && a.len == n - 1
+}
+fn typed() {
+	mut a := Flags([false, true])
+	x := a.pop()
+	assert x && !a[0]
+	mut b := Floats([16777217.0, 2.5])
+	y := b.pop()
+	assert y == 2.5 && f64(b[0]) == 16777216.0
+	mut c := Names(["a", "b"])
+	c.pop()
+	assert c.len == 1
+	mut d := Bytes([1, 255])
+	z := d.pop()
+	assert z == 255 && d[0] == 1
+}
+fn once() {
+	mut nums := [1, 2]
+	spread := Values([...nums, 3])
+	assert spread.len == 3
+	mut a := More(([nums.pop(), nums.pop()]))
+	assert nums.len == 0 && a[0] == 2 && a[1] == 1
+	mut b := Values([]int{len: 2, init: 4})
+	x := b.pop()
+	assert x == 4 && b.len == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('aliases.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 13
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
 fn test_pop_checks_empty_arrays_and_uses_the_shortened_length() ! {
 	config := appends_config() or { return }
 	source := 'interface Entry {}
+type Values = []int
+fn alias_empty() { mut a := Values{}; a.pop() }
+fn alias_param(mut a Values) { _ = a.pop() }
+fn alias_read() { mut a := Values([1, 2]); a.pop(); _ = a[1] }
+fn alias_spread() { a := []int{}; mut b := Values([...a]); b.pop() }
+fn alias_twice() { mut a := Values([1]); a.pop(); _ = a.pop() }
 fn empty() { mut a := []int{}; a.pop() }
 fn opaque() { mut a := []Entry{}; _ = a.pop() }
 fn twice() { mut a := [1]; _ = a.pop(); _ = a.pop() }
@@ -238,7 +310,9 @@ fn spread() {
 		}
 	}
 	failures.sort()
-	assert failures == ['captured assertion', 'empty array is not empty',
+	assert failures == ['alias_empty array is not empty', 'alias_param array is not empty',
+		'alias_read element index is in bounds', 'alias_spread array is not empty',
+		'alias_twice array is not empty', 'captured assertion', 'empty array is not empty',
 		'guarded_write element index is in bounds after the call', 'old_length assertion',
 		'opaque array is not empty', 'read element index is in bounds', 'spread array is not empty',
 		'twice array is not empty', 'wrong_value assertion'], failures.str()
@@ -270,9 +344,14 @@ fn captured() {
 
 fn test_custom_pop_does_not_require_a_nonempty_array() ! {
 	program := generate_partial('custom.v', 'type Numbers = []int
+type More = Numbers
 fn (mut a Numbers) pop() int { return 42 }
 fn example() {
 	mut a := Numbers{}
+	_ = a.pop()
+}
+fn inherited() {
+	mut a := More([1, 2])
 	_ = a.pop()
 }
 fn plain() {
@@ -282,6 +361,88 @@ fn plain() {
 	assert program.skipped.len == 0, program.skipped.str()
 	checks := program.obligations.filter(it.description.starts_with('array is not empty'))
 	assert checks.len == 1 && checks[0].function_name == 'plain'
+}
+
+fn test_alias_cast_of_an_existing_array_can_share_storage() ! {
+	config := appends_config() or { return }
+	assert append_statuses('type Values = []int
+fn example() {
+	a := [1, 2]
+	mut b := Values(a)
+	b[0] = 3
+	assert a[0] == 1
+}', config)! == [Status.disproved]
+}
+
+fn test_alias_constructors_without_a_known_storage_width() ! {
+	config := appends_config() or { return }
+	// A qualified or chained initializer can create a zero header. A cast
+	// through another alias can leave the literal at its original precision.
+	assert append_statuses('module main
+type Values = []int
+type More = Values
+type Floats = []f32
+type Other = Floats
+fn chained() {
+	mut a := More{}
+	a << 7
+	assert a.last() == 7
+}
+fn qualified() {
+	mut a := main.Values{}
+	a << 7
+	assert a.last() == 7
+}
+fn width() {
+	mut a := Other([1.0, 2.5])
+	x := a.pop()
+	assert x == 2.5
+}', config)! == [Status.disproved, .disproved, .disproved]
+}
+
+fn test_append_resolves_aliases_of_interface_elements_and_array_values() ! {
+	config := appends_config() or { return }
+	assert append_statuses('module main
+interface Item {}
+type Entry = Item
+type Flags = []bool
+fn example() {
+	mut a := []main.Entry{}
+	a << [true, 2]
+	assert a.len == 2
+	a << []bool{}
+	assert a.len == 3
+	a << []Entry{}
+	a << []main.Entry{}
+	a << []Item{}
+	assert a.len == 3
+	flags := Flags([true, false])
+	a << flags
+	assert a.len == 4
+	a << ...flags
+	assert a.len == 6
+	a << Flags([true, false])
+	a << Flags{}
+	assert a.len == 8
+	rows := [[true], [false]]
+	a << rows
+	assert a.len == 9
+	assert a.len == 10
+}', config)! == [Status.proved, .proved, .proved, .proved, .proved, .proved, .proved, .disproved]
+}
+
+fn test_typed_array_of_the_same_sum_appends_every_element() ! {
+	config := appends_config() or { return }
+	assert append_statuses('module main
+type Entry = []bool | bool
+fn main() {
+	mut a := []Entry{}
+	a << []main.Entry{}
+	assert a.len == 0
+	a << []Entry{len: 2, init: Entry(true)}
+	assert a.len == 2
+	assert a.len == 1
+}', config)! == [Status.proved, .proved, .disproved]
 }
 
 fn test_empty_interface_array_appends_use_the_rhs_type() ! {

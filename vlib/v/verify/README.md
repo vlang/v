@@ -279,9 +279,12 @@ sum type when slicing a fixed array, including one filled with `init`, and leave
 its payloads unknown. Qualified and selectively imported type names use the imports of
 the declaring file. When a conditional declaration or import leaves the variants unknown,
 the verifier considers both possible append lengths.
+Appending an explicitly typed array of the same sum contributes its full length.
 For `interface Entry {}` and `mut a := []Entry{}`, the verifier counts two entries
 for `a << [true, false]`. With `flags := [true, false]`, it counts one entry for
 `a << flags`, two for `a << ...flags` and three for `a << [...flags, false]`.
+These counts also apply when the element type aliases `Entry` or `flags` has
+an alias of `[]bool`. A named matrix appended without a spread adds one entry.
 Both `a = flags` and `a = [true, false]` set the length to two. Assigning a
 literal to an array of sums or interfaces preserves its declared element type,
 including in parallel assignments. The same rules apply to a cloned slice of
@@ -299,6 +302,9 @@ The built-in `a.pop()` checks the same condition even when its result is discard
 For a mutable local array of tracked scalars, it returns the last element and
 shortens the array by one. Earlier elements keep their values. In a literal such
 as `[...nums, nums.pop()]` appended to `[]Entry`, the spread uses the original length.
+For `type Values = []int`, both `Values([1, 2])` and `Values{len: 2, init: 1}`
+create fresh arrays. The verifier retains the alias to resolve user methods,
+including inherited overrides of `pop()`. A cast of an existing array can share its buffer.
 For integer, Boolean and floating-point arrays, the verifier checks `in`, `!in`,
 `contains`, `index` and `last_index` using built-in equality. Floating-point searches
 treat both signs of zero as equal and never match a NaN. Integer values and decimal

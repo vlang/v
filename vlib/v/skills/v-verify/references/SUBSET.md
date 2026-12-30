@@ -111,6 +111,26 @@ Guard `a.first()` and `a.last()` with a nonempty check. On integer arrays the
 verifier reads the same elements as `a[0]` and `a[a.len - 1]`, respectively.
 Guard `a.pop()` the same way, even if you discard the result. Save the old length
 before the call to check that the array shrinks by one.
+For a dynamic array alias with the built-in `pop()`, construct a fresh array
+from a literal or with `len` and `init`.
+
+```v compile
+module main
+
+type Values = []int
+
+fn main() {
+	mut a := Values([1, 2])
+	last := a.pop()
+	assert last == 2
+	assert a.len == 1 && a[0] == 1
+
+	mut b := Values{ len: 2, init: 7 }
+	item := b.pop()
+	assert item == 7 && b.len == 1
+}
+```
+
 For integer, Boolean and floating-point arrays, use side-effect-free operands and
 built-in equality with `in` and `!in`. When searching a named `f32` array, decimal
 literals and integers round to `f32`. A plain `f64` variable keeps its precision.
@@ -1314,8 +1334,35 @@ fn main() {
 }
 ```
 
+An alias of the empty interface keeps these append counts. A named array of
+Booleans or a named matrix contributes one entry without a spread.
+
+```v compile
+module main
+
+interface Item {}
+
+type Entry = Item
+type Flags = []bool
+
+fn main() {
+	mut entries := []Entry{}
+	entries << [true, false]
+	assert entries.len == 2
+	flags := Flags([true, false])
+	entries << flags
+	assert entries.len == 3
+	entries << ...flags
+	assert entries.len == 5
+	rows := [[true], [false]]
+	entries << rows
+	assert entries.len == 6
+}
+```
+
 For an array of sums, check whether the entire literal matches a variant.
 Here `[true, false]` adds two items to the first array and one to the second.
+An explicit `[]Flag{}` adds zero items to `[]Flag`.
 
 ```v compile
 module main
@@ -1331,6 +1378,8 @@ fn main() {
 	source := [1]Flag[false]
 	mut flags := source[..].clone()
 	flags << [true, false]
+	assert flags.len == 2
+	flags << []Flag{}
 	assert flags.len == 2
 
 	filled := [1]Flag{init: false}
