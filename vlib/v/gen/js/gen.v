@@ -532,8 +532,8 @@ fn (mut g Gen) ident_name(name string) string {
 
 fn (mut g Gen) register_global(module_ string, name string) ?string {
 	id := g.globals[fn_key(module_, name)] or { return none }
-	// Strict scripts forbid these bindings, and functions have their own arguments.
-	storage := if module_ == '' && name in ['arguments', 'eval'] {
+	// Avoid strict-mode restrictions and preserve the built-in undefined value.
+	storage := if module_ == '' && name in ['arguments', 'eval', 'undefined'] {
 		'${name}\$'
 	} else {
 		g.fn_js_name(module_, js_name(name))

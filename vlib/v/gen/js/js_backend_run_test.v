@@ -449,6 +449,7 @@ import counter
 __global count int
 __global arguments = 41
 __global eval = 1
+__global undefined = 42
 
 fn init() {
 	counter.assigned = counter.assigned + 2
@@ -459,6 +460,7 @@ fn main() {
 	println(count)
 	println(arguments)
 	arguments += eval
+	println(undefined)
 	println(arguments)
 	println(counter.initial)
 	println(counter.assigned)
@@ -471,10 +473,11 @@ fn main() {
 		output := os.join_path(root, 'counter.js')
 		code, message, _ := js_compile_extra(program, output, ['-es', target])
 		assert code == 0, message
-		strict := js_write_fixture(root, 'counter.mjs', os.read_file(output)!)!
+		js := os.read_file(output)!
+		strict := js_write_fixture(root, 'counter.mjs', js + '\nif (undefined !== void 0) throw Error("shadowed undefined");')!
 		run := js_run_java_script(strict, [])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '0\n41\n42\n41\n42\n43\n42\n44\n0', run.output
+		assert run.output.trim_space() == '0\n41\n42\n42\n41\n42\n43\n42\n44\n0', run.output
 	}
 }
 
