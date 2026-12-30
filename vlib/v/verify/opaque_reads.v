@@ -686,14 +686,14 @@ fn (mut g Generator) escape_value(value Value, state State) {
 	}
 }
 
-// unmodeled_array_literal translates an array literal of strings, structs or
-// other values the proof does not model: the length is known, the elements
-// are checked and forgotten, and `[]string` elements read as fresh strings.
-fn (mut g Generator) unmodeled_array_literal(node &flat.Node, fixed bool, mut state State) !Value {
-	children := g.a.children_of(node)
-	first := g.a.node(children[0])
-	return g.unmodeled_array_literal_from(node, fixed, children, first.kind == .string_literal, mut
-		state)
+// The first element has already been checked. An array alias can be a
+// modeled parameter or an opaque value such as a cast or a local.
+fn (mut g Generator) unmodeled_array_literal(node &flat.Node, fixed bool, first Value, mut state State) !Value {
+	array := g.unmodeled_array_literal_from(node, fixed, g.a.children_of(node)[1..],
+		first.typ == .text, mut state)!
+	// Keep store order separate from the type needed to check writes into a row.
+	rows := first.typ == .array || (first.typ == .opaque && !first.pointer && g.is_row_type(first.type_name))
+	return Value{ ...array, inferred_rows: !fixed && rows }
 }
 
 fn (mut g Generator) unmodeled_array_literal_from(node &flat.Node, fixed bool, rest []flat.NodeId, strings bool, mut state State) !Value {

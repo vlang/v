@@ -1192,7 +1192,8 @@ fn main() {
 ```
 
 When replacing a row of a local dynamic array, the bounds check uses the original
-index. Here `advance` changes `c.pos` after the write has selected the second row.
+index even when the row type is an alias. Here `advance` changes `c.pos` after the
+write has selected the second row.
 
 ```v compile
 module main
@@ -1202,14 +1203,16 @@ mut:
 	pos int
 }
 
-fn advance(mut c Cursor) []int {
+type Row = []int
+
+fn advance(mut c Cursor) Row {
 	c.pos = 100
-	return [9]
+	return Row([9])
 }
 
 fn main() {
 	mut c := Cursor{ pos: 1 }
-	mut rows := [[1], [2]]
+	mut rows := [Row([1]), Row([2])]
 	rows[c.pos] = advance(mut c)
 	assert rows.len == 2
 }

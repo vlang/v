@@ -495,6 +495,57 @@ fn shrink() {
 	}
 }
 
+fn test_row_aliases_keep_the_outer_store_index() ! {
+	config := order_config() or { return }
+	source := order_helpers + 'type Row = []int
+type Line = Row
+type Pair = [2]int
+fn advance(mut p P) Line {
+	p.x = 100
+	return Line([9])
+}
+fn reset(mut p P) Pair {
+	p.x = 0
+	return Pair([8, 9]!)
+}
+fn replace(row Line) {
+	mut p := P{x: 1}
+	mut declared := []Line{len: 2}
+	declared[p.x] = advance(mut p)
+	assert declared.len == 2
+	p.x = 1
+	mut inferred := [row, Line([2])]
+	inferred[p.x] = advance(mut p)
+	p.x = 2
+	mut pairs := [Pair([1, 2]!), Pair([3, 4]!)]
+	pairs[2 / p.x] = reset(mut p)
+	p.x = 1
+	first := Line([1])
+	mut named := [first, Line([2])]
+	named[p.x] = advance(mut p)
+}
+fn fixed_outer() {
+	mut p := P{x: 1}
+	mut rows := [Line([1]), Line([2])]!
+	rows[p.x] = advance(mut p)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('row_alias.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		goals := program.obligations.filter(it.function_name == 'replace')
+		assert goals.count(it.description.starts_with('element index is in bounds:')) == 4
+		assert goals.count(it.description.starts_with('division divisor is nonzero:')) == 1
+		for goal in goals {
+			assert check(goal, config)!.status == .proved, goal.description
+		}
+		fixed := program.obligations.filter(it.function_name == 'fixed_outer'
+			&& it.description == 'element index is in bounds: rows[p.x]')
+		assert fixed.len == 2
+		assert check(fixed[0], config)!.status == .proved
+		assert check(fixed[1], config)!.status == .disproved
+	}
+}
+
 fn test_inferred_rows_keep_range_checks_on_appends() ! {
 	program := generate_partial('row_append.v', 'type Percent = int in 0..100
 fn check(n int) {

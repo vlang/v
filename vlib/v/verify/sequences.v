@@ -481,6 +481,11 @@ fn (g &Generator) is_struct_array_element(element string) bool {
 	return layout in g.structs && layout !in g.interfaces
 }
 
+// The row's declared type can be an alias of a dynamic or fixed array.
+fn (g &Generator) is_row_type(element string) bool {
+	return !element.starts_with('&') && container_kind(g.receiver_owner(element, '')) == 'array'
+}
+
 // A spread of a parameter or a large literal has a known length and
 // element type even when there is no snapshot of its fields.
 fn (g &Generator) spread_shape(value Value) RecordArray {
@@ -691,8 +696,8 @@ fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local st
 	}
 	children := g.a.children_of(node)
 	if children.any(g.is_spread(it)) { return g.spread_literal(node, fixed, local, mut state) }
-	if _ := g.opaque_operand(children[0], state) {
-		return g.unmodeled_array_literal(node, fixed, mut state)
+	if first := g.opaque_operand(children[0], state) {
+		return g.unmodeled_array_literal(node, fixed, first, mut state)
 	}
 	writes := g.memory_writes
 	before := g.order_mark(local != '' && children.len <= max_copied_elements
@@ -702,7 +707,7 @@ fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local st
 	for index, child in children {
 		if g.contains_value_branch(child) { has_value_branch = true }
 		if index == 0 && g.a.node(child).kind == .string_literal {
-			return g.unmodeled_array_literal(node, fixed, mut state)
+			return g.unmodeled_array_literal_from(node, fixed, children, true, mut state)
 		}
 		value := g.expression(child, mut state)!
 		if value.typ in [.dictionary, .channel, .worker] {
@@ -740,10 +745,7 @@ fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local st
 				size := if array.fixed_length >= 0 { children.len.str() } else { '' }
 				return Value{ ...array, type_name: '[${size}]${element}' }
 			}
-			array := g.unmodeled_array_literal_from(node, fixed, children[1..], value.typ == .text, mut
-				state)!
-			// Keep the store order separate from the type needed to check writes into a row.
-			return Value{ ...array, inferred_rows: !fixed && value.typ == .array && value.alias_name == '' }
+			return g.unmodeled_array_literal(node, fixed, value, mut state)
 		}
 		values << value
 	}
