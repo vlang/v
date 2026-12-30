@@ -258,6 +258,8 @@ fn main() {
 	println(view.bytestr())
 
 	mut buf := strings.Builder(unsafe { backing[1..5] })
+	buf.write_string("")
+	backing[1] = u8(90)
 	println(buf.str())
 	buf.write_string("XY")
 	println(backing.bytestr())

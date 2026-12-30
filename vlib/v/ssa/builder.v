@@ -5059,8 +5059,12 @@ fn (mut b Builder) branch_for_bulk_append(func_id int, entry BlockID, arr ValueI
 	b.block_instr1(.jmp, detach, b.void_type, ValueID(copy_block))
 }
 
-// emit_builder_append emits emit builder append output for ssa.
-fn (mut b Builder) emit_builder_append(func_id int, entry BlockID, builder_ptr ValueID, src_ptr ValueID, add_len ValueID) BlockID {
+// Empty writes must leave a borrowed builder attached to its backing array.
+fn (mut b Builder) emit_builder_append(func_id int, start BlockID, builder_ptr ValueID, src_ptr ValueID, add_len ValueID) BlockID {
+	entry := b.m.add_block(func_id, 'builder_append')
+	done := b.m.add_block(func_id, 'builder_append_done')
+	has_bytes := b.block_instr2(.gt, start, b.i1_type, add_len, b.m.get_or_add_const(b.i64_type, '0'))
+	b.block_instr3(.br, start, b.void_type, has_bytes, ValueID(entry), ValueID(done))
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	data_ptr := b.block_struct_field_ptr(entry, builder_ptr, b.array_type, 0)
 	len_ptr := b.block_struct_field_ptr(entry, builder_ptr, b.array_type, 2)
@@ -5096,7 +5100,8 @@ fn (mut b Builder) emit_builder_append(func_id int, entry BlockID, builder_ptr V
 	memcpy_ref := b.m.add_value(.func_ref, b.void_type, 'memcpy', b.runtime_fn_id('memcpy'))
 	b.block_instr4(.call, blk_copy, ptr_i8, memcpy_ref, dest, src_ptr, add_len)
 	b.block_instr2(.store, blk_copy, b.void_type, needed, len_ptr)
-	return blk_copy
+	b.block_instr1(.jmp, blk_copy, b.void_type, ValueID(done))
+	return done
 }
 
 // generate_builder_write_string_body
