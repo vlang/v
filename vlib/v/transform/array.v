@@ -568,7 +568,7 @@ fn (mut t Transformer) lower_array_init_to_runtime(id NodeId, node Node) NodeId 
 	mut assign_value := init_expr
 	clean_elem_type := t.normalize_type_alias(elem_type)
 	clean_elem_type_shape := source_type_shape(clean_elem_type)
-	if clean_elem_type_shape.has(.array_type) {
+	if clean_elem_type_shape.has(.array_type) && !t.array_init_has_independent_row(init_expr_id, init_expr) {
 		if !t.expr_can_take_address(assign_value) {
 			value_name := t.new_temp('arr_init_val')
 			loop_body << t.make_decl_assign_typed(value_name, assign_value, clean_elem_type)
@@ -588,6 +588,19 @@ fn (mut t Transformer) lower_array_init_to_runtime(id NodeId, node Node) NodeId 
 	result := t.make_ident(tmp_name)
 	t.annotate(result, array_of(elem_type))
 	return result
+}
+
+// The fill loop evaluates its initializer once per row. A constructor or a
+// clone already inserted for a borrowed source supplies independent storage.
+fn (t &Transformer) array_init_has_independent_row(source NodeId, value NodeId) bool {
+	if source < 0 || isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree {
+		return false
+	}
+	if t.a.node(source).kind == .array_init { return true }
+	expr := t.a.node(t.unwrap_parens(value))
+	if !is_call(expr) || expr.children_count == 0 { return false }
+	callee := t.first_child_node(expr)
+	return callee.kind == .ident && callee.value in ['array__clone', 'array__clone_to_depth']
 }
 
 // enum_nonzero_default_value is the default value of an enum, its first member, like the
