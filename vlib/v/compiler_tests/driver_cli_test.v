@@ -538,7 +538,7 @@ fn test_standard_v_excludes_ownership_checker() {
 }
 ")!
 	output := os.join_path(root, 'no_ownership')
-	compile := cmdexec.run(v_bin, ['-o', output, source])
+	compile := cmdexec.run(v_bin, ['-nocache', '-o', output, source])
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, [])
 	assert run.exit_code == 0, run.output
