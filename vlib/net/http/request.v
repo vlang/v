@@ -923,15 +923,15 @@ fn (req &Request) receive_all_data_from_cb_in_builder(mut content strings.Builde
 			break
 		}
 		new_len = old_len + u64(len)
-		// Note: `schunk` and `bchunk` are used as convenient stack located views to the currently filled part of `buff`:
+		// Note: `schunk` and `chunk` are used as convenient stack located views to the currently filled part of `buff`:
 		schunk := unsafe { bp.vstring_literal_with_len(len) }
-		mut bchunk := unsafe { bp.vbytes(len) }
+		chunk := unsafe { bp.vbytes(len) }
 		if readcounter == 1 {
 			http_line := schunk.all_before('\r\n')
 			status_code = http_line.all_after(' ').all_before(' ').int()
 		}
 		if req.on_progress != nil {
-			req.on_progress(req, bchunk, u64(new_len)) or { return ProgressCallbackError{ cause: err } }
+			req.on_progress(req, chunk, u64(new_len)) or { return ProgressCallbackError{ cause: err } }
 		}
 		if headers_end < 0 {
 			unsafe { header_buf.write_ptr(bp, len) }
@@ -970,16 +970,16 @@ fn (req &Request) receive_all_data_from_cb_in_builder(mut content strings.Builde
 				}
 			}
 		}
-		if headers_end < 0 {
-			bchunk = []u8{}
+		// The start of the body in this chunk. `bchunk` is a view of `buff` too: assigning a
+		// new view to it instead would free the old one, a stack address, under -autofree.
+		body_start := if headers_end < 0 || u64(headers_end) >= new_len {
+			len
 		} else if old_len < u64(headers_end) {
-			header_bytes_in_chunk := int(u64(headers_end) - old_len)
-			if header_bytes_in_chunk >= len {
-				bchunk = []u8{}
-			} else {
-				bchunk = unsafe { (&u8(bchunk.data) + header_bytes_in_chunk).vbytes(len - header_bytes_in_chunk) }
-			}
+			int(u64(headers_end) - old_len)
+		} else {
+			0
 		}
+		bchunk := unsafe { (bp + body_start).vbytes(len - body_start) }
 		mut body_so_far := u64(0)
 		if headers_end >= 0 && new_len > body_pos {
 			body_so_far = u64(new_len) - body_pos
