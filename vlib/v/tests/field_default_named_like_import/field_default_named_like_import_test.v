@@ -27,6 +27,13 @@ fn test_default_reads_constant_named_like_import() {
 	assert conf.double() == 700
 }
 
+// Issue #39104: the call of a method of the constant called the function `first` of the module.
+fn test_default_calls_method_of_constant_named_like_import() {
+	assert store.Box{}.first == 1
+	assert store.first_item() == 1
+	assert items.first() == 300
+}
+
 fn test_default_reads_constant_named_like_local() {
 	names := ['x']
 	top := 1

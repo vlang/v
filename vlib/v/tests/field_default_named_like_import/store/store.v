@@ -40,6 +40,7 @@ pub:
 	size   int    = conf.size
 	double int    = conf.double()
 	copy   []int  = items.clone()
+	first  int    = items.first()
 	text   string = '${items.len} ${conf.size}'
 	level  int    = settings.level
 	fixed  [2]int = [items.len, conf.size]!
@@ -58,4 +59,9 @@ pub:
 
 pub fn describe(o Options) string {
 	return '${o.count} ${o.size}'
+}
+
+// first_item creates a Box in its own module, which does not import `items`.
+pub fn first_item() int {
+	return Box{}.first
 }
