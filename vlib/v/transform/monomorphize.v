@@ -13868,7 +13868,9 @@ fn (mut t Transformer) type_text_has_generic_placeholder(typ_id u32, module_name
 		typ_id
 	}
 	if clean_id == 0 { return false }
-	if clean_id == flat.source_type_generic { return true }
+	if clean_id == flat.source_type_generic {
+		return !t.concrete_type_name_known_id(clean_id, module_name)
+	}
 	shape := if clean_id == typ_id { input_shape } else { source_type_shape(clean_id) }
 	syntax := source_type_syntax(clean_id)
 	// A wrapper's genericity comes from the types it wraps: `[]main.T` is concrete
@@ -16308,10 +16310,6 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
 	clean_id := t.trimmed_type_id(arg_id)
 	if clean_id == 0 { return true }
 	syntax := source_type_syntax(clean_id)
-	if syntax.unqualified() in [flat.source_type_unknown, flat.source_type_void,
-		flat.source_type_generic, generic_anonymous_struct_type_id, transform_source_type_union] {
-		return true
-	}
 	if syntax.tuple_like() {
 		// Tuple checks use the function-parameter splitter, which skips empty parts.
 		if syntax.tuple_function_components().len == 0 { return true }
@@ -16351,6 +16349,12 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
 		return result != 0 && result !in [transform_identity_bare_result,
 			transform_identity_bare_option]
 			&& t.generic_arg_is_unresolved(result)
+	}
+	// After the checks above, which look at the inner type of `[]C.generic` or `fn () C.generic`.
+	if syntax.unqualified() in [flat.source_type_unknown, flat.source_type_void,
+		flat.source_type_generic, generic_anonymous_struct_type_id, transform_source_type_union] {
+		// A declared type can have one of these names, like `C.generic`.
+		return !t.is_known_concrete_type_name_id(clean_id)
 	}
 	if syntax.generic_app_valid() {
 		for nested_id in syntax.generic_app_args() {
