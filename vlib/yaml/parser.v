@@ -595,7 +595,8 @@ mut:
 // anything that wraps. The returned text is what `parse_flow_value` receives.
 fn (mut p Parser) collect_flow_continuation(initial string) !string {
 	mut bal := FlowBalance{}
-	bal.scan(initial)
+	// A comment left on the first line must end at a line break.
+	mut after_comment := bal.scan(initial).len < initial.len
 	if !bal.unbalanced() {
 		return initial
 	}
@@ -606,20 +607,22 @@ fn (mut p Parser) collect_flow_continuation(initial string) !string {
 			break
 		}
 		line := p.lines[p.idx]
-		segment := if bal.in_single || bal.in_double { line } else { strip_comments(line) }
-		trimmed := segment.trim_space()
-		if trimmed == '' && !bal.in_single && !bal.in_double {
+		was_quoted := bal.in_single || bal.in_double
+		if was_quoted {
+			bal.escape = false
+		}
+		trimmed := bal.scan(line.trim_space()).trim_space()
+		if trimmed == '' && !was_quoted {
 			p.idx++
 			continue
 		}
-		if bal.in_double || bal.in_single {
+		if was_quoted || after_comment {
 			sb.write_u8(`\n`)
-			bal.escape = false
+			after_comment = false
 		} else {
 			sb.write_u8(` `)
 		}
 		sb.write_string(trimmed)
-		bal.scan(trimmed)
 		p.idx++
 	}
 	if bal.unbalanced() {
@@ -632,7 +635,8 @@ fn (b &FlowBalance) unbalanced() bool {
 	return b.bracket > 0 || b.brace > 0 || b.in_single || b.in_double
 }
 
-fn (mut b FlowBalance) scan(s string) {
+// scan updates flow balance and returns the text before an unquoted comment.
+fn (mut b FlowBalance) scan(s string) string {
 	for i := 0; i < s.len; i++ {
 		ch := s[i]
 		if b.in_double {
@@ -654,6 +658,9 @@ fn (mut b FlowBalance) scan(s string) {
 				b.in_single = false
 			}
 			continue
+		}
+		if ch == `#` && (i == 0 || s[i - 1].is_space()) {
+			return s[..i].trim_right(' \t')
 		}
 		match ch {
 			`"`, `'` {
@@ -703,6 +710,7 @@ fn (mut b FlowBalance) scan(s string) {
 			}
 		}
 	}
+	return s
 }
 
 // parse_block_header accepts one optional indentation digit and one chomping indicator in either order.

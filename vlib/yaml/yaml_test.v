@@ -381,6 +381,25 @@ fn test_quoted_flow_scalars_at_node_starts() ! {
 	}
 }
 
+fn test_comments_after_quotes_in_multiline_flow_collections() ! {
+	for src, expected in {
+		"[\n  don't, # note\n  can't]":             '["don\'t","can\'t"]'
+		'[\n  5", # "c" d\n  5"]':                  '["5\\"","5\\""]'
+		"[\n  don't, # it's\n  y]":                 '["don\'t","y"]'
+		"[\n  'm\n  n', # it's\n  z]":              '["m n","z"]'
+		"[\n  it's, # ] [ {\n  # it's\n\n  'y']":   '["it\'s","y"]'
+		'[\n  \'a # b\', "c # d", # it\'s\n  e#f]': '["a # b","c # d","e#f"]'
+		'[\n  \'a\n  # b\', "c\n  # d"]':           '["a # b","c # d"]'
+		"{\n  a: don't, # it's\n  b: 'x # y'\n  }": '{"a":"don\'t","b":"x # y"}'
+		// The comment follows the opening line.
+		"[don't, # note\n  can't]":                 '["don\'t","can\'t"]'
+		"[don't, # it's [\n  y, z]":                '["don\'t","y","z"]'
+	} {
+		doc := parse_text('a: ${src}\n')!
+		assert doc.value('a').to_json() == expected, src
+	}
+}
+
 fn test_parse_block_scalar_literal_and_folded() ! {
 	doc := parse_text('
 literal: |
