@@ -8321,6 +8321,10 @@ import net.http
 
 fn main() {
 	url := "https://example.com".to_owned()
+	body := "hello".to_owned()
+	req := http.new_request(.post, url, body)
+	assert req.url == url
+	assert req.data == body
 	_ := http.get(url) or { http.Response{} }
 	assert url.len > 0
 }
