@@ -1682,7 +1682,10 @@ fn (t &Transformer) infix_type_with_context_bindings(node Node, contexts []Smart
 	if !isnil(t.tc) {
 		if op_name := struct_operator_symbol(node.op) {
 			for operand_type in [left_type, right_type] {
-				if operand_type != 0 && _ := t.struct_operator_fn_name_any(t.trim_pointer_type(operand_type),
+				if operand_type == 0 {
+					continue
+				}
+				if _ := t.struct_operator_fn_name_any(t.trim_pointer_type(operand_type),
 					op_name) {
 					return none
 				}
