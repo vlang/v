@@ -393,7 +393,8 @@ pub fn (mut db DB) hget[T](key string, m_key string) !T {
 	return bulk_value[T](resp, 'hget')
 }
 
-// hgetall retrieves all fields and values of a hash. Supported value types: string, int, []u8
+// hgetall retrieves all fields and values of a hash.
+// Values can be strings, signed or unsigned integers, or []u8.
 pub fn (mut db DB) hgetall[T](key string) !map[string]T {
 	// HGETALL user:1
 	// *2\r\n$7\r\nHGETALL\r\n$6\r\nuser:1\r\n
@@ -505,31 +506,25 @@ pub fn (mut db DB) hgetall[T](key string) !map[string]T {
 							}
 						}
 
-						v := match val_val {
-							[]u8 { val_val.bytestr().i64() }
-							string { val_val.i64() }
-							i64 { val_val }
+						result[k] = match val_val {
+							[]u8, string { bulk_value[T](val_val, 'hgetall')! }
+							i64 { T(val_val) }
 							else {
 								return CommandError{ message: '`hgetall()`: unexpected value type: ${val_val.type_name()}' }
 							}
 						}
-
-						result[k] = T(v)
 					}
 					return result
 				}
 				map[string]RedisValue {
 					for k, v in resp {
-						n := match v {
-							[]u8 { v.bytestr().i64() }
-							string { v.i64() }
-							i64 { v }
+						result[k] = match v {
+							[]u8, string { bulk_value[T](v, 'hgetall')! }
+							i64 { T(v) }
 							else {
 								return CommandError{ message: '`hgetall()`: unexpected value type in map: ${v.type_name()}' }
 							}
 						}
-
-						result[k] = T(n)
 					}
 					return result
 				}
@@ -549,16 +544,13 @@ pub fn (mut db DB) hgetall[T](key string) !map[string]T {
 							}
 						}
 
-						n := match val_val {
-							[]u8 { val_val.bytestr().i64() }
-							string { val_val.i64() }
-							i64 { val_val }
+						result[k] = match val_val {
+							[]u8, string { bulk_value[T](val_val, 'hgetall')! }
+							i64 { T(val_val) }
 							else {
 								return CommandError{ message: '`hgetall()`: unexpected value type in RedisMap: ${val_val.type_name()}' }
 							}
 						}
-
-						result[k] = T(n)
 					}
 					return result
 				}
@@ -748,8 +740,8 @@ fn (mut db DB) read_header() !string {
 			break
 		}
 	}
-	if db.resp_buf.len < 2 {
-		return ProtocolError{ message: '`read_header()`: header too short' }
+	if db.resp_buf.len < 2 || db.resp_buf[db.resp_buf.len - 2] != `\r` {
+		return ProtocolError{ message: '`read_header()`: missing CRLF' }
 	}
 	return db.resp_buf_line(db.resp_buf.len - 2)
 }
@@ -972,55 +964,11 @@ fn (mut db DB) read_resp3_push_payload() !RedisPush {
 
 // read_response_i64 handles Redis integer responses (format: :<number>\r\n)
 fn (mut db DB) read_response_i64() !i64 {
-	db.resp_buf.clear()
-	unsafe { db.resp_buf.grow_len(resp_buf_pre_allocate_len) }
-	mut total_read := 0
-
-	for total_read < db.resp_buf.len {
-		remaining := db.resp_buf.len - total_read
-		chunk_size := if remaining > 1 { 1 } else { remaining }
-		mut chunk_ptr := &db.resp_buf[total_read]
-
-		bytes_read := db.read_ptr_data(chunk_ptr, chunk_size)!
-		total_read += bytes_read
-
-		if total_read > 2 {
-			if db.resp_buf[total_read - 2] == `\r` && db.resp_buf[total_read - 1] == `\n` {
-				break
-			}
-		}
-		if bytes_read == 0 {
-			return ProtocolError{ message: '`read_response_i64()`: incomplete data: read ${total_read} bytes' }
-		}
+	line := db.read_header()!
+	if line.len == 0 {
+		return ProtocolError{ message: 'empty integer reply' }
 	}
-	ret_val := db.resp_buf_line(total_read - 2).i64()
-	return ret_val
-}
-
-// read_response_simple_string handles Redis simple string responses (format: +<string>\r\n)
-fn (mut db DB) read_response_simple_string() !string {
-	db.resp_buf.clear()
-	unsafe { db.resp_buf.grow_len(resp_buf_pre_allocate_len) }
-	mut total_read := 0
-
-	for total_read < db.resp_buf.len {
-		remaining := db.resp_buf.len - total_read
-		chunk_size := if remaining > 1 { 1 } else { remaining }
-		mut chunk_ptr := &db.resp_buf[total_read]
-
-		bytes_read := db.read_ptr_data(chunk_ptr, chunk_size)!
-		total_read += bytes_read
-
-		if total_read > 2 {
-			if db.resp_buf[total_read - 2] == `\r` && db.resp_buf[total_read - 1] == `\n` {
-				break
-			}
-		}
-		if bytes_read == 0 {
-			return ProtocolError{ message: '`read_response_simple_string()`: incomplete data: read ${total_read} bytes' }
-		}
-	}
-	return db.resp_buf_line(total_read - 2)
+	return line.i64()
 }
 
 // read_response_array handles Redis array responses (format: *<length>\r\n<elements>)
@@ -1140,10 +1088,10 @@ fn (mut db DB) read_response_prefix() !u8 {
 fn (mut db DB) read_response_payload(prefix u8, allow_error bool) !RedisValue {
 	match prefix {
 		`+` { // Simple string
-			return db.read_response_simple_string()!
+			return db.read_header()!
 		}
 		`-` { // Error message
-			msg := db.read_response_simple_string()!
+			msg := db.read_header()!
 			if allow_error { return RedisBlobError{ data: msg.bytes() } }
 			return CommandError{ message: msg }
 		}

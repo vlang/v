@@ -21,15 +21,17 @@ module tar
 // prefix   | 345    | 155
 
 pub enum BlockHeader as u8 {
-	file      = u8(`0`) // 0x30
-	hard_link = u8(`1`) // 0x31
-	sym_link  = u8(`2`) // 0x32
-	char_dev  = u8(`3`) // 0x33
-	block_dev = u8(`4`) // 0x34
-	dir       = u8(`5`) // 0x35
-	fifo      = u8(`6`) // 0x36
-	long_name = u8(`L`) // 0x4c = 76 dec
-	global    = u8(`g`) // 0x67 pax
+	file        = u8(`0`) // 0x30
+	legacy_file = u8(0)
+	extended    = u8(`x`)
+	hard_link   = u8(`1`) // 0x31
+	sym_link    = u8(`2`) // 0x32
+	char_dev    = u8(`3`) // 0x33
+	block_dev   = u8(`4`) // 0x34
+	dir         = u8(`5`) // 0x35
+	fifo        = u8(`6`) // 0x36
+	long_name   = u8(`L`) // 0x4c = 76 dec
+	global      = u8(`g`) // 0x67 pax
 }
 
 pub enum BlockSpecial {

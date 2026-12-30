@@ -180,7 +180,10 @@ fn draw_timeline(mut app App) {
 
 		// Frame number labels every 10 frames
 		if i % 10 == 0 && tick_spacing > 3 {
-			ctx.draw_text(int(x) - 10, int(timeline_y) + 40, '${i}', color: text_color, size: 12)
+			ctx.draw_text(int(x) - 10, int(timeline_y) + 40, '${frames[i].frame_num}',
+				color: text_color
+				size:  12
+			)
 		}
 	}
 
@@ -198,7 +201,7 @@ fn draw_timeline(mut app App) {
 
 		// Frame info
 		frame := frames[app.selected_frame]
-		info := 'Frame ${app.selected_frame}: +${profiler.format_bytes(frame.new_bytes)} / -${profiler.format_bytes(frame.freed_bytes)}'
+		info := 'Frame ${frame.frame_num}: +${profiler.format_bytes(frame.new_bytes)} / -${profiler.format_bytes(frame.freed_bytes)}'
 		ctx.draw_text(int(w / 2) - 100, int(timeline_y) + 55, info,
 			color: timeline_cursor
 			size:  16
@@ -265,38 +268,35 @@ fn draw_details(mut app App) {
 	ctx.draw_rect_filled(0, details_y, w, details_h, header_bg)
 
 	// Show selected allocation info or instructions
-	if app.selected_alloc >= 0 {
-		allocs := app.cached_allocs
-		if app.selected_alloc < allocs.len {
-			alloc := allocs[app.selected_alloc]
+	if app.selection_visible() {
+		alloc := app.cached_allocs[app.selected_alloc]
 
-			// Format allocation info
-			address_str := 'Address: 0x${voidptr(alloc.ptr):p}'
-			size_str := 'Size: ${profiler.format_bytes(u64(alloc.size))} (${alloc.size} bytes)'
-			frame_str := 'Allocated: frame ${alloc.frame}'
-			status_str := if alloc.freed {
-				'Status: FREED (frame ${alloc.free_frame})'
-			} else {
-				'Status: LIVE (potential leak)'
-			}
+		// Format allocation info
+		address_str := 'Address: 0x${voidptr(alloc.ptr):p}'
+		size_str := 'Size: ${profiler.format_bytes(u64(alloc.size))} (${alloc.size} bytes)'
+		frame_str := 'Allocated: frame ${alloc.frame}'
+		status_str := if alloc.freed {
+			'Status: FREED (frame ${alloc.free_frame})'
+		} else {
+			'Status: LIVE (potential leak)'
+		}
 
-			status_color := if alloc.freed { freed_color } else { leak_color }
+		status_color := if alloc.freed { freed_color } else { leak_color }
 
-			mut y := details_y + 15
-			ctx.draw_text(20, int(y), address_str, color: text_color, size: 16)
+		mut y := details_y + 15
+		ctx.draw_text(20, int(y), address_str, color: text_color, size: 16)
 
-			ctx.draw_text(250, int(y), size_str, color: text_color, size: 16)
+		ctx.draw_text(250, int(y), size_str, color: text_color, size: 16)
 
-			ctx.draw_text(500, int(y), frame_str, color: text_color, size: 16)
+		ctx.draw_text(500, int(y), frame_str, color: text_color, size: 16)
 
-			ctx.draw_text(700, int(y), status_str, color: status_color, size: 16)
+		ctx.draw_text(700, int(y), status_str, color: status_color, size: 16)
 
-			// Source location if available
-			if alloc.file.len > 0 {
-				y += 25
-				loc_str := 'Source: ${alloc.file}:${alloc.line}'
-				ctx.draw_text(20, int(y), loc_str, color: new_alloc_color, size: 16)
-			}
+		// Source location if available
+		if alloc.file.len > 0 {
+			y += 25
+			loc_str := 'Source: ${alloc.file}:${alloc.line}'
+			ctx.draw_text(20, int(y), loc_str, color: new_alloc_color, size: 16)
 		}
 	} else {
 		// Instructions

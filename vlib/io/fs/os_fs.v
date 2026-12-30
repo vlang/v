@@ -122,7 +122,17 @@ fn dir_entries(full_path string) ![]DirEntry {
 	mut entries := []DirEntry{cap: names.len}
 	for name in names {
 		child := os.join_path(full_path, name)
-		st := os.stat(child) or { continue }
+		$if windows {
+			// Windows lstat follows existing links and can miss dangling directory links.
+			if os.is_link(child) {
+				entries << file_info_to_dir_entry(DirFileInfo{
+					name_: name
+					mode_: os.FileMode{ typ: .symbolic_link }
+				})
+				continue
+			}
+		}
+		st := os.lstat(child) or { continue }
 		mode := st.get_mode()
 		entries << file_info_to_dir_entry(DirFileInfo{
 			name_:   name

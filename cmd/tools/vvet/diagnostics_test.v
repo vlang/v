@@ -199,3 +199,59 @@ fn test_assigns_two_line_assignment_keeps_both_endpoints() {
 	assert fl[.space_indent].len == 1
 	assert fl[.space_indent][6]
 }
+
+fn test_vfmt_off_is_local_to_one_file() {
+	root := os.join_path(os.temp_dir(), 'vvet_vfmt_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	first := os.join_path(root, 'first.v')
+	second := os.join_path(root, 'second.v')
+	os.write_file(first, '// vfmt off\nfn first() {\n    println(1)\n}\n')!
+	os.write_file(second, 'fn second() {\n    println(2)\n}\n')!
+	res := os.exec([vet_exe, 'vet', '-nocolor', first, second])
+	assert res.exit_code == 1, res.output
+	assert res.output.contains('${second}:2: error: Looks like you are using spaces for indentation.'), res.output
+	assert !res.output.contains(first), res.output
+}
+
+fn test_documentation_ignores_function_text_in_strings_and_comments() {
+	path := os.join_path(os.temp_dir(), 'vvet_docs_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	os.write_file(path, "const template = '\npub fn example() {}\n'\n/*\npub fn commented() {}\n*/\npub fn actual() {}\n")!
+	res := os.exec([vet_exe, 'vet', '-nocolor', path])
+	assert res.exit_code == 0, res.output
+	assert_vet_diagnostics(res.output, ['${path}:7: warning: Function documentation seems to be missing for "pub fn actual()".'])
+}
+
+fn test_empty_string_notices_only_for_equivalent_comparisons() {
+	path := os.join_path(os.temp_dir(), 'vvet_length_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	mut lines := ['fn f(s string) {']
+	for expr in ['s.len <= 0', '0 >= s.len', 's.len >= 0', '0 <= s.len', 's.len + 0', '0 + s.len'] {
+		lines << '\tprintln(${expr})'
+	}
+	lines << '}'
+	os.write_file(path, lines.join('\n'))!
+	res := os.exec([vet_exe, 'vet', '-nocolor', path])
+	assert res.exit_code == 0, res.output
+	assert_vet_diagnostics(res.output, [
+		"${path}:2: notice: Use `s == ''` instead of `s.len <= 0`",
+		"${path}:3: notice: Use `'' == s` instead of `0 >= s.len`",
+	])
+}
+
+fn test_inlining_recognizes_grouped_and_stacked_attributes() {
+	path := os.join_path(os.temp_dir(), 'vvet_inline_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	mut lines := ['@[inline; direct_array_access]', 'fn grouped(a []int) int { return a[0] }',
+		'@[inline]', '@[direct_array_access]', 'fn stacked(a []int) int { return a[0] }',
+		'fn plain(a []int) int { return a[0] }', 'fn main() {', '\ta := [1]']
+	for _ in 0 .. 10 {
+		lines << '\tprintln(grouped(a) + stacked(a) + plain(a))'
+	}
+	lines << '}'
+	os.write_file(path, lines.join('\n'))!
+	res := os.exec([vet_exe, 'vet', '-I', '-nocolor', path])
+	assert res.exit_code == 0, res.output
+	assert_vet_diagnostics(res.output, ['${path}:6: notice: plain fn might be inlined (possibly called at least 10 times)'])
+}

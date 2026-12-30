@@ -1,5 +1,4 @@
 import arrays.parallel
-import json2
 import os
 
 const mut_receiver_escape_args = [@VEXE, '-nocache', '-ownership', '-d', 'ownership']
@@ -31,13 +30,35 @@ ${binding}\treturn ${expression}
 '
 }
 
+// A batch can exceed the default limit of 20 errors.
+const receiver_batch_flags = ['-nocolor', '-message-limit', '1000']
 const receiver_modes = ['-no-parallel', '']
 
-fn run_receiver_modes(source string) []os.Result {
-	return parallel.amap(receiver_modes, fn [source] (mode string) os.Result {
-		output := os.join_path(os.dir(source), 'program${mode}')
+const receiver_safe_root = os.join_path(os.vtmp_dir(), 'ownership_receiver_safe_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir(receiver_safe_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(receiver_safe_root) or {}
+}
+
+// Compile once per mode, but run each receiver case in its own process.
+fn run_receiver_modes(name string) []os.Result {
+	source := os.join_path(receiver_safe_root, 'main.v')
+	if !os.is_file(source) {
+		os.write_file(source, direct_receiver_fixture +
+			mut_receiver_deep_alias_functions('Builder', 'deep_heap_reference', true) +
+			wrapped_receiver_fixture) or { panic(err) }
+	}
+	return parallel.amap(receiver_modes, fn [source, name] (mode string) os.Result {
+		output := os.join_path(receiver_safe_root, 'program${mode}' + $if windows { '.exe' } $else { '' })
+		if os.is_file(output) {
+			return os.exec([output, name])
+		}
 		return os.exec([...mut_receiver_escape_args, '-cc', 'clang',
-			...(os.split_args(mode) or { panic(err) }), '-o', output, 'run', source])
+			...(os.split_args(mode) or { panic(err) }), '-o', output, 'run', source, name])
 	}, workers: 2)
 }
 
@@ -46,6 +67,16 @@ fn check_receiver_modes(source string, flags ...string) []os.Result {
 		return os.exec([...mut_receiver_escape_args, ...(os.split_args(mode) or { panic(err) }),
 			...flags, '-check', source])
 	}, workers: 2)
+}
+
+fn receiver_errors_by_file(output string) map[string]string {
+	mut errors := map[string]string{}
+	for line in output.split_into_lines() {
+		location, message := line.split_once(': error: ') or { continue }
+		file := location.all_before_last(':').all_before_last(':')
+		errors[os.file_name(file)] += message + '\n'
+	}
+	return errors
 }
 
 fn test_ownership_mut_receiver_returns_keep_local_storage_checks() {
@@ -119,12 +150,7 @@ fn (mut builder ${typ}) reference() &${typ} {
 '
 }
 
-fn test_ownership_mut_receiver_reference_can_return_caller_or_heap_storage() {
-	root := os.join_path(os.vtmp_dir(), 'ownership_mut_receiver_safe_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'struct Builder {
+const direct_receiver_fixture = 'struct Builder {
 mut:
 	value int
 }
@@ -161,7 +187,7 @@ fn heap_branch_reference(choose bool) &Builder {
 	}
 }
 
-fn main() {
+fn check_direct() {
 	mut builder := Builder{}
 	reference := caller_reference(mut builder)
 	assert voidptr(reference) == voidptr(&builder)
@@ -173,8 +199,10 @@ fn main() {
 	assert heap_branch_reference(false).value == 41
 	assert deep_heap_reference().value == 42
 }
-' + mut_receiver_deep_alias_functions('Builder', 'deep_heap_reference', true))!
-	for i, result in run_receiver_modes(source) {
+'
+
+fn test_ownership_mut_receiver_reference_can_return_caller_or_heap_storage() {
+	for i, result in run_receiver_modes('direct') {
 		mode := receiver_modes[i]
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 	}
@@ -217,12 +245,6 @@ struct WrappedReceiverReturnCase {
 	typ        string
 	expression string
 	binding    string
-}
-
-struct WrappedReceiverEscapeDiagnostic {
-	file     string
-	severity string
-	message  string
 }
 
 const wrapped_receiver_escape_declarations = 'struct Builder implements Drop {
@@ -327,37 +349,19 @@ fn check_wrapped_receiver_escape_batch(root string, cases []WrappedReceiverRetur
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n' +
 		wrapped_receiver_escape_declarations + '\nfn main() {\n${calls.join('\n')}\n}\n')!
-	// JSON diagnostics include every error, even above the text diagnostic limit.
-	for index, out in check_receiver_modes(root, '-json-errors') {
+	for index, out in check_receiver_modes(root, ...receiver_batch_flags) {
 		mode := receiver_modes[index]
 		assert out.exit_code != 0, '${mode}: ${out.output}'
-		mut rejected := map[string]bool{}
-		for line in out.output.split_into_lines() {
-			if !line.starts_with('{') {
-				continue
-			}
-			diagnostic := json2.decode[WrappedReceiverEscapeDiagnostic](line)!
-			if diagnostic.severity == 'error'
-				&& diagnostic.message.contains('cannot return a reference to local storage') {
-				rejected[os.file_name(diagnostic.file)] = true
-			}
-		}
+		errors := receiver_errors_by_file(out.output)
 		for i, case in cases {
-			assert 'escape_case_${i}.v' in rejected, '${mode}: ${case.typ}: ${case.expression}: ${out.output}'
+			assert errors['escape_case_${i}.v'].contains(mut_receiver_escape_error), '${mode}: ${case.typ}: ${case.expression}: ${out.output}'
 		}
 	}
 }
 
-fn test_ownership_wrapped_receiver_references_keep_caller_and_heap_storage() {
-	root := os.join_path(os.vtmp_dir(), 'ownership_wrapped_receiver_safe_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'struct Builder { mut: value int }
-struct Holder { target &Builder value int }
+const wrapped_receiver_fixture = 'struct Holder { target &Builder value int }
 struct Outer { holder Holder value int }
 struct TextHolder { text string }
-fn (mut builder Builder) set(value int) &Builder { builder.value = value; return builder }
 fn optional_reference(builder &Builder) ?&Builder { return builder }
 fn result_reference(builder &Builder) !&Builder { return builder }
 fn make_holder(mut builder Builder) Holder { return Holder{target: builder.set(44)} }
@@ -411,7 +415,7 @@ fn heap_forwarded_wrapper() &Holder {
 }
 fn local_value() Builder { builder := Builder{value: 51}; return identity_value(builder) }
 fn local_text() TextHolder { text := "keep me".clone(); return TextHolder{text: text} }
-fn main() {
+fn check_wrapped() {
 	mut builder := Builder{}
 	assert voidptr(caller_option(mut builder) or { panic("none") }) == voidptr(&builder)
 	assert builder.value == 42
@@ -437,8 +441,18 @@ fn main() {
 	assert local_value().value == 51
 	assert local_text().text == "keep me"
 }
-')!
-	for i, out in run_receiver_modes(source) {
+
+fn main() {
+	match arguments()[1] {
+		"direct" { check_direct() }
+		"wrapped" { check_wrapped() }
+		else { panic("unknown receiver case") }
+	}
+}
+'
+
+fn test_ownership_wrapped_receiver_references_keep_caller_and_heap_storage() {
+	for i, out in run_receiver_modes('wrapped') {
 		mode := receiver_modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
@@ -449,12 +463,6 @@ const local_storage_return_error = 'cannot return a reference to local storage `
 struct OwnedStorageRejection {
 	fixture  string
 	expected []string
-}
-
-struct OwnedStorageDiagnostic {
-	file     string
-	severity string
-	message  string
 }
 
 fn owned_storage_compile_check_fixtures() (string, string) {
@@ -904,20 +912,11 @@ fn check_owned_storage_rejections(root string, cases []OwnedStorageRejection) ! 
 		imports << 'import ${name} as _'
 	}
 	os.write_file(os.join_path(batch, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
-	for index, result in check_receiver_modes(batch, '-no-retry-compilation', '-json-errors') {
+	for index, result in check_receiver_modes(batch, ...['-no-retry-compilation',
+		...receiver_batch_flags]) {
 		mode := receiver_modes[index]
 		assert result.exit_code != 0, '${mode}: ${result.output}'
-		mut errors := map[string]string{}
-		for line in result.output.split_into_lines() {
-			if !line.starts_with('{') {
-				continue
-			}
-			diagnostic := json2.decode[OwnedStorageDiagnostic](line)!
-			if diagnostic.severity == 'error' {
-				filename := os.file_name(diagnostic.file)
-				errors[filename] += diagnostic.message + '\n'
-			}
-		}
+		errors := receiver_errors_by_file(result.output)
 		for i, case in cases {
 			messages := errors['storage_case_${i}.v']
 			assert case.expected.any(messages.contains(it)), '${mode}: ${case.fixture}\n${result.output}'

@@ -5,14 +5,14 @@ OS trust store: `SSL_CERT_FILE` when set, then `SSL_CERT_DIR` (a platform-separa
 OpenSSL `c_rehash`-style directories), otherwise the native store -- the Windows ROOT store
 through CryptoAPI on Windows, and the first available common system CA bundle elsewhere.
 An existing but empty or unreadable store is an error; it is never silently replaced with
-public roots. On Windows, a ROOT certificate mbedTLS cannot parse is omitted from the native
-store, and a store with no usable certificate is treated as empty: an OS certificate the TLS
-library cannot use is dropped rather than making the whole store unusable.
+public roots. A certificate of the default store that mbedTLS cannot parse is skipped, rather
+than making the whole store unusable; a store with no usable certificate is an error.
+Build with `-d trace_ssl` to see how many certificates were skipped.
 `default_ca_store()` returns a `CaTrustStore` whose `description()` names the selected
 source. Applications on systems without a trust store can opt in to the embedded Mozilla
 snapshot by importing `net.mbedtls.fallback` and calling `fallback.install()`. Set `verify`
 explicitly to select a CA file or in-memory CA certificates instead; an explicit bundle
-always replaces the default store.
+always replaces the default store, and all of its certificates have to be valid.
 Loading a CA bundle does not configure a client certificate. Servers that request optional
 client authentication can accept clients without `cert` and `cert_key`.
 

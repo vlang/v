@@ -46,8 +46,8 @@ fn v_gcboehm_runtime_init() {
 		// V reaches array data through pointers into the middle of a block (past
 		// the array header, and anywhere for slices), including from heap
 		// objects, so Boehm must recognise interior pointers. Every libgc V builds
-		// from source enables this; the prebuilt one linked on Windows with tcc
-		// does not, and it then frees blocks that live arrays still use.
+		// from source enables this; the prebuilt one for tcc on Windows does not,
+		// and it then frees blocks that live arrays still use.
 		C.GC_set_all_interior_pointers(1)
 	}
 	$if gcboehm_opt ? {

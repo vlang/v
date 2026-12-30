@@ -34,6 +34,18 @@ pub fn (mut c Conn) exec(query string) ![]DriverRow {
 	return c.state.driver.exec(query)
 }
 
+// exec_nullable executes a plain or parameterized query with SQL NULL metadata.
+pub fn (mut c Conn) exec_nullable(query string, params []string) ![]NullableRow {
+	c.state.mu.lock()
+	defer { c.state.mu.unlock() }
+	c.ensure_active()!
+	mut driver := c.state.driver
+	if driver is NullableDriver {
+		return driver.exec_nullable(query, params)
+	}
+	return error('db: driver does not support nullable queries')
+}
+
 // exec_one returns one row from this checked-out physical connection.
 pub fn (mut c Conn) exec_one(query string) !DriverRow {
 	c.state.mu.lock()

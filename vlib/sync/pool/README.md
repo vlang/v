@@ -34,3 +34,20 @@ fn main() {
 
 See https://github.com/vlang/v/blob/master/vlib/sync/pool/pool_test.v for a
 more detailed usage example.
+
+Each worker ID has a thread context slot, even when there are fewer items than workers.
+Both batch methods join all spawned workers before returning.
+
+## Scope ownership
+
+With `-ownership` (also with `-autofree`), use `owner := pool.new_owned_pool_processor(config)`
+and `mut pp := owner.get()`. The original `new_pool_processor` returns an unmanaged pointer
+under `-gc none`.
+
+Keep the owner alive until all work has returned and all users of the borrowed processor have
+finished. Do not copy the processor or release it from a callback. At scope exit, or on an
+explicit `owner.drop()`, the owner releases the pointer arrays and processor.
+A new batch replaces the previous batch's pointer arrays.
+
+The caller manages the items, callback results and shared and thread contexts. Keep them alive
+while any pointers to them are in use.

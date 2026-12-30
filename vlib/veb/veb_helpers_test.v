@@ -103,6 +103,23 @@ fn test_read_request_body_bytes_with_nonpositive_length_is_noop() {
 	assert body.str() == ''
 }
 
+fn test_ssl_request_keeps_first_segment_after_double_slash() {
+	app := &VebHelpersApp{}
+	mut routes := map[string]Route{}
+	insert_route_metadata(mut routes, 'item', ['/items/:id', 'get'], ['id'], [.string_],
+		veb_helpers_uneven_handler)!
+	params := &SslRequestParams{
+		global_app: app
+		routes:     &routes
+	}
+	ctx := handle_ssl_request[VebHelpersApp, VebHelpersContext](http.Request{
+		method: .get
+		url:    '//items/42?q=test'
+	}, params, none) or { panic('TLS rejected a request target starting with //') }
+	assert ctx.res.body == 'args:42'
+	assert ctx.query['q'] == 'test'
+}
+
 fn test_ssl_request_rejects_unparsable_url() {
 	mut app := VebHelpersApp{}
 	routes := map[string]Route{}

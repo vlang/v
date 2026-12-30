@@ -36,6 +36,9 @@ Without an explicit `-o file.o` output, these targets are rejected.
 Single-file programs that only print string literals use the shared native SSA reduced runtime.
 Debug, profiling, and object builds retain the ordinary runtime.
 
+When appending a string with `+= match`, the final matching arm contributes its value
+even without an explicit `else`. An unmatched input appends an empty string.
+
 Concrete generic sum types retain their variant tags and payload layouts, including recursive
 pointer variants such as `Tree[T] = Empty | &Node[T]`. The binary search tree regression exercises
 insertion, deletion, recursive methods, and floating-point values in normal, production, and

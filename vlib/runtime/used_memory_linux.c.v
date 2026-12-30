@@ -17,30 +17,19 @@ pub fn used_memory() !u64 {
 	if read <= 0 {
 		return error('could not read from /proc/self/stat')
 	}
-	mut c := 0
-	unsafe {
-		// scan to after the process name (`comm`) field:
-		for c < buffer.len && *pc != `)` {
-			pc++
-			c++
-		}
-		mut spaces := 0
-		// the following fields, are space separated numbers, skip past them to the `rss` field:
-		for c < buffer.len && spaces < 22 {
-			if *pc == ` ` {
-				spaces++
-			}
-			pc++
-			c++
-		}
-		mut ndigits := 0
-		// scan till the end of the `rss` field:
-		for c < buffer.len && *(pc + ndigits) != ` ` {
-			ndigits++
-			c++
-		}
-		rss_pages := pc.vstring_with_len(ndigits).u64()
-		page_size := C.sysconf(C._SC_PAGESIZE)
-		return u64(rss_pages * page_size)
+	// The process name may itself contain spaces and closing parentheses.
+	mut c := read - 1
+	for c >= 0 && buffer[c] != `)` { c-- }
+	if c < 0 { return error('missing process name in /proc/self/stat') }
+	mut spaces := 0
+	for c < read && spaces < 22 {
+		if buffer[c] == ` ` { spaces++ }
+		c++
 	}
+	start := c
+	for c < read && buffer[c].is_digit() { c++ }
+	if start == c { return error('missing RSS in /proc/self/stat') }
+	// Only the digit span within the populated part of the buffer is borrowed.
+	rss_pages := unsafe { (&buffer[start]).vstring_with_len(c - start).u64() }
+	return rss_pages * u64(C.sysconf(C._SC_PAGESIZE))
 }

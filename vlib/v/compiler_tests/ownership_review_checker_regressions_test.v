@@ -1,5 +1,4 @@
 import os
-import json2
 
 const ownership_review_default_flags = os.getenv('VFLAGS').trim_space() in ['', '-gc none']
 const ownership_review_compiler = find_ownership_review_compiler()
@@ -26,12 +25,6 @@ struct OwnershipReviewRejection {
 	expected string
 }
 
-struct OwnershipReviewDiagnostic {
-	file     string
-	severity string
-	message  string
-}
-
 fn check_ownership_review_rejections(root string, cases []OwnershipReviewRejection, forbidden ...string) ! {
 	// Custom flags can change import resolution or limit diagnostics.
 	if !ownership_review_default_flags {
@@ -56,19 +49,20 @@ fn check_ownership_review_rejections(root string, cases []OwnershipReviewRejecti
 		imports << 'import ${name} as _'
 	}
 	os.write_file(os.join_path(batch, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
-	out := run_ownership_review_fixture(batch, ['-d', 'ownership', '-json-errors', '-check'])
+	// A batch can exceed the default limit of 20 errors.
+	out := run_ownership_review_fixture(batch, ['-d', 'ownership', '-nocolor', '-message-limit',
+		'1000', '-check'])
 	assert out.exit_code != 0, out.output
 	assert forbidden.all(!out.output.contains(it)), out.output
-	mut diagnostics := []OwnershipReviewDiagnostic{}
+	mut errors := map[string][]string{}
 	for line in out.output.split_into_lines() {
-		if line.starts_with('{') {
-			diagnostics << json2.decode[OwnershipReviewDiagnostic](line)!
-		}
+		location, message := line.split_once(': error: ') or { continue }
+		file := location.all_before_last(':').all_before_last(':')
+		errors[os.file_name(file)] << message
 	}
 	for i, case in cases {
 		filename := 'review_case_${i}.v'
-		assert diagnostics.any(it.severity == 'error' && os.file_name(it.file) == filename
-			&& it.message.contains(case.expected)), '${case.source}\n${out.output}'
+		assert errors[filename].any(it.contains(case.expected)), '${case.source}\n${out.output}'
 	}
 }
 

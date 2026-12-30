@@ -1,31 +1,65 @@
 import os
 import v.tempname
 
-// Slicing a fixed array must evaluate the slice bounds exactly once, so
-// side-effecting bound expressions are not run multiple times in the generated C.
-fn test_fixed_array_slice_evaluates_bounds_once() {
-	root := os.join_path(os.vtmp_dir(), 'v_fixed_slice_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
+const fixed_slice_bounds_root = os.join_path(os.vtmp_dir(), 'v_fixed_slice_bounds_${tempname.unique_token()}')
 
-	src := '
+fn testsuite_begin() {
+	os.mkdir(fixed_slice_bounds_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(fixed_slice_bounds_root) or {}
+}
+
+// Only the two bounds tests use the same compiler flags. Build on first use.
+fn fixed_slice_bounds_bin() string {
+	bin := os.join_path(fixed_slice_bounds_root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		src_file := os.join_path(fixed_slice_bounds_root, 'main.v')
+		os.write_file(src_file, fixed_slice_bounds_source) or { panic(err) }
+		compile := os.exec([@VEXE, '-keepc', src_file, '-b', 'c', '-o', bin])
+		assert compile.exit_code == 0, compile.output
+	}
+	return bin
+}
+
+const fixed_slice_bounds_source = "
 fn start_idx() int {
-	println("eval")
+	println('eval')
 	return 1
 }
 
-fn main() {
+fn check_once() {
 	mut a := [3]int{}
 	s := a[start_idx()..3]
 	println(s.len)
 }
-'
-	src_file := os.join_path(root, 'v_fixed_slice.v')
-	os.write_file(src_file, src) or { panic(err) }
-	bin := os.join_path(root, 'v_fixed_slice_bin')
-	compile := os.exec([@VEXE, '-keepc', src_file, '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
+
+fn index(name string, value int) int {
+	println(name)
+	return value
+}
+
+fn check_order() {
+	values := [10, 20, 30, 40, 50]!
+	println(values[index('start', 1)..index('end', 4)])
+	println(values#[index('gated start', -3)..index('gated end', -1)])
+}
+
+fn main() {
+	match arguments()[1] {
+		'once' { check_once() }
+		'order' { check_order() }
+		else { panic('unknown slice bounds case') }
+	}
+}
+"
+
+// Slicing a fixed array must evaluate the slice bounds exactly once, so
+// side-effecting bound expressions are not run multiple times in the generated C.
+fn test_fixed_array_slice_evaluates_bounds_once() {
+	bin := fixed_slice_bounds_bin()
+	run := os.exec([bin, 'once'])
 	assert run.exit_code == 0, run.output
 	assert run.output.count('eval') == 1, run.output
 
@@ -68,28 +102,8 @@ fn main() {
 // C does not order the arguments of a call, so the bounds have to be evaluated
 // into temporaries, start first, before the runtime helper is called.
 fn test_fixed_array_slice_evaluates_bounds_in_order() {
-	root := os.join_path(os.vtmp_dir(), 'v_fixed_slice_order_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-
-	src := "
-fn index(name string, value int) int {
-	println(name)
-	return value
-}
-
-fn main() {
-	values := [10, 20, 30, 40, 50]!
-	println(values[index('start', 1)..index('end', 4)])
-	println(values#[index('gated start', -3)..index('gated end', -1)])
-}
-"
-	src_file := os.join_path(root, 'v_fixed_slice_order.v')
-	os.write_file(src_file, src) or { panic(err) }
-	bin := os.join_path(root, 'v_fixed_slice_order_bin')
-	compile := os.exec([@VEXE, '-keepc', src_file, '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
+	bin := fixed_slice_bounds_bin()
+	run := os.exec([bin, 'order'])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space().split_into_lines() == ['start', 'end', '[20, 30, 40]', 'gated start',
 		'gated end', '[30, 40]'], run.output

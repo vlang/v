@@ -14,6 +14,12 @@ written and can no longer be read back through the same `Zip`. In append mode, t
 existing entries stay readable through `open_entry_by_index`, since `open_entry` adds an
 entry.
 
+In read mode, `open_entry` prefers an exact match for the requested name. If none exists,
+it uses the first case-insensitive match in archive order.
+
+When `zip_folder` encounters a symbolic link to a directory inside the source tree,
+it returns an error before writing the archive. This also applies with `omit_empty_folders`.
+
 Entries keep a modification time and Unix permissions. `create_entry`, `zip_files` and
 `zip_folder` take them from the source files, other written entries get the current time
 and mode 0644 (0755 for directories). They are stored in the MS-DOS fields and in an
@@ -84,6 +90,8 @@ leaves an existing file untouched.
 
 Opening an entry by name in read-only mode returns an error when that entry is missing.
 `extract_zip_to_dir` rejects paths outside the destination and paths containing symbolic links.
+On POSIX, names such as `12:30.txt` can contain colons. Drive-letter prefixes such
+as `C:` are rejected on every platform. Windows rejects all colons in entry names.
 Extraction and the `zip_files` and `zip_folder` helpers propagate filesystem errors.
 The entry API retains its non-failing `close()` signature; use the helpers (or `to_bytes()`
 for an archive built in memory) when write errors must be reported.

@@ -26,29 +26,30 @@ pub fn emit_grpc(res &ResolvedFile) string {
 pub fn emit_grpc_body(res &ResolvedFile) string {
 	mut e := new_emitter()
 	for svc in res.services {
-		emit_service(mut e, res, svc)
+		emit_service(mut e, svc)
 	}
 	return e.result()
 }
 
-// emit_service writes one service's paths and interface.
-pub fn emit_service(mut e Emitter, res &ResolvedFile, svc Service) {
-	qualified := if res.package == '' {
+// emit_service writes paths using the service's declaring package and emits its interface.
+pub fn emit_service(mut e Emitter, svc Service) {
+	qualified := if svc.package == '' {
 		svc.name
 	} else {
-		'${res.package}.${svc.name}'
+		'${svc.package}.${svc.name}'
 	}
 	v_name := safe_type_name(svc.name)
-	prefix := snake_case(svc.name)
+	path_const := service_path_const_name(svc.name)
 	emit_comment(mut e, 0, svc.comments)
-	e.wln(0, '// ${prefix}_service_path is the fully qualified service name a gRPC client')
+	e.wln(0, '// ${path_const} is the fully qualified service name a gRPC client')
 	e.wln(0, '// addresses this service by. It is a path, not a network address.')
-	e.wln(0, "pub const ${prefix}_service_path = '/${qualified}'")
+	e.wln(0, "pub const ${path_const} = '/${qualified}'")
 	for r in svc.rpcs {
-		e.wln(0, '// ${prefix}_method_${snake_case(r.name)} is the path of the `${r.name}`')
+		method_const := method_path_const_name(svc.name, r.name)
+		e.wln(0, '// ${method_const} is the path of the `${r.name}`')
 		e.wln(0, '// method. A gRPC request line is this path, so a client and a server')
 		e.wln(0, '// agree on it before any message is exchanged.')
-		e.wln(0, "pub const ${prefix}_method_${snake_case(r.name)} = '/${qualified}/${r.name}'")
+		e.wln(0, "pub const ${method_const} = '/${qualified}/${r.name}'")
 	}
 	e.w('')
 	e.wln(0, '// ${v_name} is the handler interface for the gRPC service `${qualified}`.')

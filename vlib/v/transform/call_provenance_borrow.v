@@ -378,7 +378,7 @@ struct CallProvenanceDeclSummary {
 
 // call_provenance_decl_summary is the summary of one declaration: for each
 // parameter, whether its provenance cannot be retained through an effect.
-// Parameters handed to narrow Result calls wait for their callees' summaries.
+// Parameters passed to other calls wait for their callees' summaries.
 fn (mut t Transformer) call_provenance_decl_summary(item BorrowDeclItem) CallProvenanceDeclSummary {
 	fn_node := t.a.node(NodeId(item.decl.idx))
 	ret := t.parse_decl_param_type(fn_node.typ, item.decl.module, item.decl.file)
@@ -433,13 +433,19 @@ fn scalar_result_is_narrow(typ types.Type) bool {
 }
 
 // This deliberately bounded proof does not follow aliases or captures, and
-// follows a call only into a narrow Result callee whose summary it depends on.
+// follows calls only into narrow Result callees or directly forwarded byte views.
 // A producer may return aliases through a pure expression; callers track their
 // provenance. Other uses only consume narrow reads or builtin container lengths.
 fn (mut t Transformer) scalar_result_param_consumed(id NodeId, param string, storage bool, returns_aliases bool, mut dependencies []BorrowParamRef) bool {
 	node := t.a.node(id)
 	if !t.fixed_array_expr_mentions_param(id, param) { return true }
 	if returns_aliases && node.kind == .return_stmt {
+		if node.children_count == 1 {
+			if receiver := t.forwarded_byte_view_receiver(t.first_child(node), param) {
+				dependencies << receiver
+				return true
+			}
+		}
 		return t.scalar_result_return_is_pure(id, param, mut dependencies)
 	}
 	if returns_aliases && node.kind == .postfix && node.op in [.inc, .dec]
@@ -538,13 +544,14 @@ fn (t &Transformer) scalar_result_byte_view(id NodeId, call &Node, param string)
 			if data.kind != .selector || data.value != 'data' || data.children_count != 1 {
 				return false
 			}
-			field := t.first_child_node(data)
-			if field.kind != .selector || field.children_count != 1 { return false }
-			owner := t.first_child_node(field)
-			if owner.kind != .ident || owner.value != param { return false }
-			array_type := t.fixed_array_borrow_type(t.first_child(data)) or { return false }
-			if array_type !is types.Array { return false }
-			return byte_view_u8(array_type.elem_type)
+			return t.byte_view_field(t.first_child(data), param)
+		}
+		if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
+			index := t.first_child_node(node)
+			return index.kind == .index && index.value != 'range' && index.children_count == 2
+				&& t.byte_view_count(t.child(index, 1), param)
+				&& t.byte_view_field(t.first_child(index), param)
+				&& !t.expr_is_overloaded_index_result(t.first_child(node))
 		}
 		if node.kind != .infix || node.op !in [.plus, .minus] || node.children_count != 2
 			|| !t.byte_view_count(t.child(node, 1), param) {
@@ -553,6 +560,42 @@ fn (t &Transformer) scalar_result_byte_view(id NodeId, call &Node, param string)
 		ptr = t.unwrap_parens(t.first_child(node))
 	}
 	return false
+}
+
+fn (t &Transformer) byte_view_field(id NodeId, param string) bool {
+	field := t.a.node(id)
+	if field.kind != .selector || field.children_count != 1 { return false }
+	owner := t.first_child_node(field)
+	if owner.kind != .ident || owner.value != param { return false }
+	array_type := t.fixed_array_borrow_type(id) or { return false }
+	return array_type is types.Array && byte_view_u8(array_type.elem_type)
+}
+
+// In `return p.field.method()` the caller still tracks the returned view.
+// Require a concrete method with no other inputs and a proven receiver summary
+// so an unknown call or a method storing its receiver stays conservative.
+fn (mut t Transformer) forwarded_byte_view_receiver(id NodeId, param string) ?BorrowParamRef {
+	call := t.a.node(id)
+	if call.kind != .call || call.children_count != 1 { return none }
+	callee := t.first_child_node(call)
+	if !is_selector(callee) { return none }
+	base := t.first_child(callee)
+	field := t.a.node(base)
+	if !is_selector(field) { return none }
+	owner := t.first_child_node(field)
+	if owner.kind != .ident || owner.value != param { return none }
+	receiver := t.fixed_array_borrow_type(base) or { return none }
+	if receiver !is types.Struct { return none }
+	name := t.tc.resolved_call_name(id) or { return none }
+	decl := t.call_param_types_decl_index[name] or { return none }
+	fn_node := t.a.node(NodeId(decl.idx))
+	result := t.parse_decl_param_type(fn_node.typ, decl.module, decl.file)
+	if result !is types.OptionType { return none }
+	payload := result.base_type
+	if payload !is types.Array || !byte_view_u8(payload.elem_type) { return none }
+	params := t.call_param_types_from_decl(name) or { return none }
+	if params.len != 1 || t.call_param_offset(name, *call, params) != 1 { return none }
+	return BorrowParamRef{ decl: decl.idx, index: 0 }
 }
 
 fn byte_view_u8(typ &types.Type) bool {
@@ -814,11 +857,14 @@ fn (mut t Transformer) mark_call_provenance_argument_escapes(id NodeId, call Nod
 		// elsewhere (`q := &local`) may be stored where the scan cannot see it.
 		mut payload := argument
 		explicit := t.a.node(t.fixed_array_unwrap_arg(argument))
-		if explicit.kind == .prefix && explicit.op == .amp && explicit.children_count == 1
-			&& t.call_provenance_storage_borrow_operand(t.first_child(explicit), reference_backing_sources)
-			&& t.escape_call_storage_borrow(id, call).borrows(i)
-			&& t.address_taken_only_as_call_argument(t.first_child(explicit)) {
-			payload = t.first_child(explicit)
+		if explicit.kind == .prefix && explicit.op == .amp && explicit.children_count == 1 {
+			if root := t.escape_storage_borrow_root(t.first_child(explicit)) {
+				if !t.call_provenance_reference_iteration_operand(root, reference_backing_sources)
+					&& t.escape_call_storage_borrow(id, call).borrows(i)
+					&& t.address_taken_only_as_call_argument(root) {
+					payload = root
+				}
+			}
 		}
 		for source in t.escape_aggregate_address_sources(payload, amp_sources, ptr_aliases) {
 			t.escaping_amp_sources[source] = true

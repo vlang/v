@@ -2,7 +2,8 @@ module regex
 
 import strings
 
-// compile_opt compile RE pattern string
+// compile_opt replaces the compiled pattern and previous match results.
+// It grows storage as needed and preserves the caller's flags and debug settings.
 pub fn (mut re RE) compile_opt(pattern string) ! {
 	re_err, err_pos := re.impl_compile(pattern)
 

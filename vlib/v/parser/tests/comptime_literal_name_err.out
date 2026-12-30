@@ -1,0 +1,33 @@
+vlib/v/parser/tests/comptime_literal_name_err.vv:2:13: error: `$d` expects a string literal name
+    1 | fn main() {
+    2 |     println($d(5, 5))
+      |                ^
+    3 |     println($env(5))
+    4 |     println($d(, 1))
+vlib/v/parser/tests/comptime_literal_name_err.vv:3:15: error: `$env` expects a string literal name
+    1 | fn main() {
+    2 |     println($d(5, 5))
+    3 |     println($env(5))
+      |                  ^
+    4 |     println($d(, 1))
+    5 |     println($env('A' + 'B'))
+vlib/v/parser/tests/comptime_literal_name_err.vv:4:13: error: `$d` expects a string literal name
+    2 |     println($d(5, 5))
+    3 |     println($env(5))
+    4 |     println($d(, 1))
+      |                ^
+    5 |     println($env('A' + 'B'))
+    6 |     println($d('foo' + 'bar', 1))
+vlib/v/parser/tests/comptime_literal_name_err.vv:5:15: error: `$env` expects a string literal name
+    3 |     println($env(5))
+    4 |     println($d(, 1))
+    5 |     println($env('A' + 'B'))
+      |                  ~~~
+    6 |     println($d('foo' + 'bar', 1))
+    7 | }
+vlib/v/parser/tests/comptime_literal_name_err.vv:6:13: error: `$d` expects a string literal name
+    4 |     println($d(, 1))
+    5 |     println($env('A' + 'B'))
+    6 |     println($d('foo' + 'bar', 1))
+      |                ~~~~~
+    7 | }

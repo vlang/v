@@ -202,7 +202,14 @@ enum SequentialReadingState as u16 {
 	newline
 }
 
-// get_next_row get the next row from the CSV file as a string array
+fn (mut cr SequentialReader) take_cell() string {
+	value := if cr.ch_buf.len == 0 { cr.empty_cell } else { cr.ch_buf.bytestr() }
+	cr.ch_buf.clear()
+	return value
+}
+
+// get_next_row reads a record, preserving quoted line breaks and decoding doubled quotes.
+// Consume the full line ending when present. The final record can also end at EOF.
 pub fn (mut cr SequentialReader) get_next_row() ![]string {
 	mut row_res := []string{}
 	// clear the cell buffer
@@ -249,7 +256,8 @@ pub fn (mut cr SequentialReader) get_next_row() ![]string {
 						} else {
 							(tos(cr.ch_buf.data, cr.ch_buf.len - 1).clone())
 						}
-						i += cr.end_line_len - 1
+						state = .newline
+						i++
 						break
 					}
 				} else if ch == `\r` && cr.end_line_len == 2 {
@@ -276,40 +284,39 @@ pub fn (mut cr SequentialReader) get_next_row() ![]string {
 
 			if state == .quote {
 				if ch == cr.quote {
-					// must be optimized
-					cr.ch_buf << 0
-					row_res << if (cr.ch_buf.len - 1) == 0 {
-						cr.empty_cell
-					} else {
-						(tos(cr.ch_buf.data, cr.ch_buf.len - 1).clone())
-					}
-					cr.ch_buf.clear()
-
 					state = .after_quote
-					cr.col_count++
-					i++
-					continue
-				} else if ch == cr.end_line {
-					return error('ERROR: quote not closed at row ${cr.row_count} after column ${cr.col_count}!')
-				} else { // normal char inside a quote inside a cell
+				} else {
 					cr.ch_buf << ch
 				}
-			}
-
-			if state == .after_quote {
-				if ch == cr.separator {
+			} else if state == .after_quote {
+				if ch == cr.quote {
+					// The pair may straddle a file buffer boundary.
+					cr.ch_buf << ch
+					state = .quote
+				} else if ch == cr.separator {
+					row_res << cr.take_cell()
 					state = .cell
 				} else if ch == cr.end_line {
+					row_res << cr.take_cell()
+					state = .newline
 					cr.row_count++
 					cr.col_count = 0
-					cr.ch_buf.clear()
-					i += cr.end_line_len - 1
+					i++
 					break
 				}
 			}
 		}
 		cr.col_count++
 		i++
+	}
+	if state == .quote {
+		return error('ERROR: quote not closed at row ${cr.row_count} after column ${cr.col_count}!')
+	}
+	if state == .after_quote || (state == .cell && i == cr.end_index
+		&& (row_res.len > 0 || cr.ch_buf.len > 0)) {
+		row_res << cr.take_cell()
+		cr.row_count++
+		cr.col_count = 0
 	}
 	cr.start_index = i
 	return row_res

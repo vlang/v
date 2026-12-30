@@ -8,7 +8,7 @@ fn slug(title string) string {
 }
 
 fn escape(str string) string {
-	return str.replace_each(['"', '\\"', '\r\n', '\\n', '\n', '\\n', '\t', '\\t'])
+	return str.replace_each(['\\', '\\\\', '"', '\\"', '\r\n', '\\n', '\n', '\\n', '\t', '\\t'])
 }
 
 fn get_sym_name(dn doc.DocNode) string {

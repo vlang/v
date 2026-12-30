@@ -98,6 +98,13 @@ pub fn (mut app App) find_user_by_name(name string) ?User {
 On macOS, Postgres.app rejects passwordless `trust` connections from unknown
 processes. Use a real password in the example above instead of `password: ''`.
 
+## Token lookup
+
+Use `token, found := app.auth.lookup_token(value)!` to propagate database errors.
+Only use `token` when `found` is true. A successful query with no match returns `false`.
+The existing `find_token` method returns `none` for either a missing token or a failed query.
+It prints a generic message to standard error only when the query fails.
+
 ## Security considerations
 
 `hash_password` generates a fresh 16-byte salt using the operating system's cryptographic

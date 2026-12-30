@@ -468,13 +468,15 @@ fn test_progress_notifications_must_strictly_increase() {
 	})!
 	build_initialized_session(mut server)
 
-	server.dispatch_message('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work","arguments":{},"_meta":{"progressToken":"p1"}}}',
-		stdio_session_id, .stdio)!
-	queue := server.drain_session_notifications(stdio_session_id)
-	progress_notifications := queue.filter(it.contains('notifications/progress'))
-	assert progress_notifications.len == 2
-	assert progress_notifications[0].contains('"progress":0.3')
-	assert progress_notifications[1].contains('"progress":0.6')
+	for id in [2, 3, 2] {
+		server.dispatch_message('{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":{"name":"work","arguments":{},"_meta":{"progressToken":"p1"}}}',
+			stdio_session_id, .stdio)!
+		queue := server.drain_session_notifications(stdio_session_id)
+		progress_notifications := queue.filter(it.contains('notifications/progress'))
+		assert progress_notifications.len == 2
+		assert progress_notifications[0].contains('"progress":0.3')
+		assert progress_notifications[1].contains('"progress":0.6')
+	}
 }
 
 fn test_completion_clamps_values_to_one_hundred() {
@@ -513,6 +515,16 @@ fn test_url_elicitation_emits_mode_url_and_elicitation_id() {
 	assert encoded.contains('"url":"https://example.com/connect/abc"')
 	assert encoded.contains('"elicitationId":"550e8400-e29b-41d4-a716-446655440000"')
 	assert !encoded.contains('"requestedSchema"')
+}
+
+fn test_fieldless_form_elicitation_includes_empty_object_schema() {
+	for mode in ['', 'form'] {
+		request := Context{}.require_elicit('confirm', ElicitParams{
+			mode:    mode
+			message: 'Continue?'
+		})
+		assert request.input_requests['confirm'].contains('"requestedSchema":{"type":"object","properties":{}}')
+	}
 }
 
 fn test_form_elicitation_omits_url_fields() {
@@ -590,6 +602,16 @@ fn test_elicitation_completion_notification_has_id() {
 
 fn test_url_elicitation_required_error_code_matches_spec() {
 	assert url_elicitation_required.code == -32042
+}
+
+fn test_sampling_distinguishes_zero_temperature_from_unset() {
+	assert !json.encode(CreateMessageParams{ max_tokens: 100 }).contains('"temperature"')
+	request := Context{}.require_sampling('sample', CreateMessageParams{
+		max_tokens:  100
+		temperature: 0
+	})
+	assert request.input_requests['sample'].contains('"temperature":0')
+	assert json.encode(CreateMessageParams{ temperature: 0.5 }).contains('"temperature":0.5')
 }
 
 fn test_sampling_create_message_carries_tools_and_tool_choice() {

@@ -246,3 +246,58 @@ fn test_far_future_unix_deadlines_allow_delayed_readiness() ! {
 	assert listener.accept_deadline()! == deadline
 	assert server.read_deadline()! == deadline
 }
+
+// Close the peer after the test or if a blocking send ignores its timeout.
+fn unblock_write_if_stuck(mut server unix.StreamConn, done chan bool) {
+	select {
+		_ := <-done {
+		}
+		3 * time.second {
+		}
+	}
+	server.close() or {}
+}
+
+fn check_write_timeout(use_deadline bool) ! {
+	path := 'v_unix_write_${use_deadline}_${os.getpid()}.sock'
+	mut listener := unix.listen_stream(path)!
+	defer {
+		listener.close() or {}
+		os.rm(path) or {}
+	}
+	mut client := unix.connect_stream(path)!
+	defer {
+		client.close() or {}
+	}
+	$if !windows {
+		client.sock.set_option_int(.send_buf_size, 4096)!
+	}
+	mut server := listener.accept()!
+	done := chan bool{cap: 1}
+	watchdog := spawn unblock_write_if_stuck(mut server, done)
+	data := []u8{len: 2 * 1024 * 1024}
+	if use_deadline {
+		client.set_write_deadline(time.now().add(unix_test_timeout))
+	} else {
+		client.set_write_timeout(unix_test_timeout)
+	}
+	sw := time.new_stopwatch()
+	timed_out := if _ := client.write(data) {
+		false
+	} else {
+		err.code() == net.err_timed_out_code
+	}
+	elapsed := sw.elapsed()
+	done <- true
+	watchdog.wait()
+	assert timed_out, 'expected write() to time out'
+	assert elapsed < 2 * time.second, 'write() returned after ${elapsed}'
+}
+
+fn test_write_honours_the_write_timeout() ! {
+	check_write_timeout(false)!
+}
+
+fn test_write_honours_the_write_deadline() ! {
+	check_write_timeout(true)!
+}

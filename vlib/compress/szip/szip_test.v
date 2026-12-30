@@ -404,3 +404,44 @@ fn test_missing_entry_and_binary_content() {
 	assert reader.read_entry_buf(actual.data, actual.len)! == content.len
 	assert actual == content
 }
+
+fn test_open_entry_prefers_exact_case_before_first_folded_match() {
+	mut writer := szip.create_bytes(.no_compression)!
+	defer { writer.close() }
+	for name in ['README', 'readme'] {
+		writer.open_entry(name)!
+		writer.write_entry(name.bytes())!
+		writer.close_entry()
+	}
+	mut reader := szip.open_bytes(writer.to_bytes()!)!
+	defer { reader.close() }
+	reader.open_entry('readme')!
+	assert reader.name() == 'readme'
+	assert reader.read_entry_bytes()!.bytestr() == 'readme'
+	reader.open_entry('ReadMe')!
+	assert reader.name() == 'README'
+	assert reader.read_entry_bytes()!.bytestr() == 'README'
+}
+
+fn test_zip_folder_rejects_directory_links_before_writing() {
+	source := os.join_path(zip_root, 'linked folder')
+	real := os.join_path(source, 'real')
+	os.mkdir_all(real)!
+	os.write_file(os.join_path(real, 'a.txt'), 'x')!
+	os.symlink(real, os.join_path(source, 'link')) or {
+		$if windows {
+			// Creating symlinks may require extra privileges on Windows.
+			return
+		}
+		panic(err)
+	}
+	archive := os.join_path(zip_root, 'linked.zip')
+	for omit in [false, true] {
+		szip.zip_folder(source, archive, omit_empty_folders: omit) or {
+			assert err.msg().contains('directory link')
+			assert !os.exists(archive)
+			continue
+		}
+		assert false, 'zip_folder silently accepted a directory link'
+	}
+}

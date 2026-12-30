@@ -52,7 +52,7 @@ const usage_lines = [
 	'                   codec output.'
 	'  -check           Parse and resolve only, writing nothing. Use it to validate a'
 	'                   schema, including its imports, without producing files.'
-	'  -v               Report each declaration as it is resolved.'
+	'  -v               Report resolved declarations and written paths on stderr.'
 	'  -h, --help       Print this help.'
 	''
 	'Examples:'
@@ -60,7 +60,7 @@ const usage_lines = [
 	'  v pbgen -m kv -o kv/codec.v -grpc kv/service.v kv.proto'
 	'  v pbgen -check -m mypkg api/v1/*.proto'
 	''
-	'Only proto3 is supported. Groups, `extend`, and `required` are reported'
+	'An explicit `syntax = "proto3";` is required. Groups, `extend`, and `required` are reported'
 	'rather than accepted: a `required` field changes what a decoder must accept,'
 	'and quietly treating it as optional would hide that.'
 ]
@@ -132,7 +132,7 @@ pub fn parse_options(raw []string) !PbgenOptions {
 		return error('no .proto file given\n\n${usage()}')
 	}
 	if opts.module_name != '' && !is_v_module_name(opts.module_name) {
-		return error('`${opts.module_name}` cannot be a V module name: a module name must be a plain identifier and must not be a V keyword')
+		return error('`${opts.module_name}` cannot be a V module name: use a lowercase letter followed by lowercase letters, digits or underscores, and avoid V keywords')
 	}
 	return opts
 }
@@ -147,15 +147,13 @@ pub fn take_value(args []string, i int, flag string) string {
 	return args[next]
 }
 
-// is_v_module_name reports whether `name` could be a V module name. V's import
-// rules require the module to match its directory, and a name that is a keyword
-// or contains a path separator would produce a file that cannot be imported.
+// is_v_module_name checks explicit and derived module names for generated files.
 pub fn is_v_module_name(name string) bool {
-	if name == '' || is_v_keyword(name) {
+	if name == '' || !is_lower_ascii(name[0]) || is_v_keyword(name) {
 		return false
 	}
 	for c in name {
-		if !(c == `_` || c.is_alnum()) {
+		if !(c == `_` || is_lower_ascii(c) || c.is_digit()) {
 			return false
 		}
 	}

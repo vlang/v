@@ -57,16 +57,13 @@ fn (mut a App) collect_info() {
 		arch_details << cpu_details
 	}
 	if os_kind == 'windows' {
-		arch_details << a.cmd(
-			command: ['wmic', 'cpu', 'get', 'name', '/format:table']
-			line:    2
-		)
+		arch_details << a.windows_info('wmic', 'powershell.exe', 'cpu')
 	}
 
 	mut os_details := ''
 	wsl_check := a.cmd(command: ['cat', '/proc/sys/kernel/osrelease'])
 	if os_kind == 'linux' {
-		os_details = a.get_linux_os_name()
+		os_details = a.get_linux_os_name('/etc/os-release')
 		if a.cpu_info('flags').contains('hypervisor') {
 			if wsl_check.contains('microsoft') {
 				// WSL 2 is a Managed VM and Full Linux Kernel
@@ -93,13 +90,7 @@ fn (mut a App) collect_info() {
 		details << a.cmd(command: ['sw_vers', '-buildVersion'])
 		os_details = details.join(', ')
 	} else if os_kind == 'windows' {
-		wmic_info := a.cmd(
-			command: ['wmic', 'os', 'get', '*', '/format:value']
-			line:    -1
-		)
-		p := a.parse(wmic_info, '=')
-		mut caption, mut build_number, mut os_arch := p['caption'], p['buildnumber'], p['osarchitecture']
-		os_details = '${caption} ${build_number} ${os_arch}'
+		os_details = a.windows_info('wmic', 'powershell.exe', 'os')
 	} else {
 		ouname := os.uname()
 		os_details = '${ouname.release}, ${ouname.version}'
@@ -228,12 +219,31 @@ fn (app &App) parse(config string, sep string) map[string]string {
 	return m
 }
 
-fn (mut a App) get_linux_os_name() string {
-	if os.is_file('/etc/os-release') {
-		if lines := os.read_file('/etc/os-release') {
+fn (mut a App) windows_info(wmic string, powershell string, kind string) string {
+	if kind == 'cpu' {
+		cpu := a.cmd(command: [wmic, 'cpu', 'get', 'name', '/format:table'], line: 2).trim_space()
+		if cpu != '' && cpu != 'N/A' && !cpu.starts_with('Error:') { return cpu }
+	} else {
+		info := a.cmd(command: [wmic, 'os', 'get', '*', '/format:value'], line: -1)
+		p := a.parse(info, '=')
+		if p['caption'] != '' {
+			return '${p['caption']} ${p['buildnumber']} ${p['osarchitecture']}'
+		}
+	}
+	query := if kind == 'cpu' {
+		'Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name'
+	} else {
+		'\$info = Get-CimInstance Win32_OperatingSystem; Write-Output (\$info.Caption + " " + \$info.BuildNumber + " " + \$info.OSArchitecture)'
+	}
+	return a.cmd(command: [powershell, '-NoProfile', '-NonInteractive', '-Command', query]).trim_space()
+}
+
+fn (mut a App) get_linux_os_name(os_release string) string {
+	if os.is_file(os_release) {
+		if lines := os.read_file(os_release) {
 			vals := a.parse(lines, '=')
-			if vals['PRETTY_NAME'] != '' {
-				return vals['PRETTY_NAME']
+			if vals['pretty_name'] != '' {
+				return vals['pretty_name']
 			}
 		}
 	}
@@ -324,7 +334,7 @@ fn diagnose_dir(path string) string {
 	if path.contains(' ') {
 		diagnostics << 'contains spaces'
 	}
-	path_non_ascii_runes := path.runes().filter(it > 255)
+	path_non_ascii_runes := path.runes().filter(it > 127)
 	if path_non_ascii_runes.len > 0 {
 		diagnostics << 'contains these non ASCII characters: ${path_non_ascii_runes}'
 	}

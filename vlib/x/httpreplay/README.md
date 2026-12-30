@@ -54,6 +54,8 @@ that would exceed the limit.
   port on that host,
 - a path prefix matches whole path segments (`/v1` matches `/v1` and `/v1/ask`,
   not `/v10`),
+- a prefix with a path restriction rejects requests containing `.` or `..` path segments
+  after percent decoding,
 - query strings and fragments are ignored.
 
 An empty allowlist (the default) allows all endpoints. Set one explicitly for

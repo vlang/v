@@ -3,19 +3,19 @@
 
 ## Contents
 - [draw](#draw)
-- [Buttons.from](#Buttons.from)
-- [Buttons.zero](#Buttons.zero)
-- [Buttons](#Buttons)
-  - [is_empty](#is_empty)
-  - [has](#has)
-  - [all](#all)
-  - [set](#set)
-  - [set_all](#set_all)
-  - [clear](#clear)
-  - [clear_all](#clear_all)
-  - [toggle](#toggle)
-  - [press](#press)
-- [Options](#Options)
+- [Buttons.from](#buttonsfrom)
+- [Buttons.zero](#buttonszero)
+- [Buttons](#buttons)
+  - [Buttons.is_empty](#buttonsis_empty)
+  - [Buttons.has](#buttonshas)
+  - [Buttons.all](#buttonsall)
+  - [Buttons.set](#buttonsset)
+  - [Buttons.set_all](#buttonsset_all)
+  - [Buttons.clear](#buttonsclear)
+  - [Buttons.clear_all](#buttonsclear_all)
+  - [Buttons.toggle](#buttonstoggle)
+  - [Buttons.press](#buttonspress)
+- [Options](#options)
 
 ## draw
 ```v
@@ -26,7 +26,7 @@ fn draw(opts Options)
 
 draw is shown with the attributes above its signature.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
 ## Buttons.from
 ```v
@@ -35,7 +35,7 @@ fn Buttons.from[W](input W) !Buttons
 
 from returns the `Buttons` value of an integer or of a field name, or an error if there is none.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
 ## Buttons.zero
 ```v
@@ -44,7 +44,7 @@ fn Buttons.zero() Buttons
 
 zero returns a `Buttons` value with no flags set.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
 ## Buttons
 ```v
@@ -57,81 +57,81 @@ enum Buttons {
 
 Buttons are flags for the mouse buttons.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
-## is_empty
+## Buttons.is_empty
 ```v
 fn (e &Buttons) is_empty() bool
 ```
 
 is_empty returns true if no flags are set.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
-## has
+## Buttons.has
 ```v
 fn (e &Buttons) has(flag Buttons) bool
 ```
 
 has returns true if any of the flags in `flag` are set.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
-## all
+## Buttons.all
 ```v
 fn (e &Buttons) all(flag Buttons) bool
 ```
 
 all returns true if all the flags in `flag` are set.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
-## set
+## Buttons.set
 ```v
 fn (mut e Buttons) set(flag Buttons)
 ```
 
 set sets the flags in `flag`.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
-## set_all
+## Buttons.set_all
 ```v
 fn (mut e Buttons) set_all()
 ```
 
 set_all sets all the flags.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
-## clear
+## Buttons.clear
 ```v
 fn (mut e Buttons) clear(flag Buttons)
 ```
 
 clear clears the flags in `flag`.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
-## clear_all
+## Buttons.clear_all
 ```v
 fn (mut e Buttons) clear_all()
 ```
 
 clear_all clears all the flags.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
-## toggle
+## Buttons.toggle
 ```v
 fn (mut e Buttons) toggle(flag Buttons)
 ```
 
 toggle flips the flags in `flag`.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
-## press
+## Buttons.press
 ```v
 @[inline]
 fn (b Buttons) press()
@@ -139,7 +139,7 @@ fn (b Buttons) press()
 
 press is a method with an attribute.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
 ## Options
 ```v
@@ -152,6 +152,6 @@ pub:
 
 Options are the options for `draw`.
 
-[[Return to contents]](#Contents)
+[[Return to contents]](#contents)
 
 #### Powered by vdoc.

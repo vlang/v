@@ -8,6 +8,8 @@ like Linux command `tar -xvf` but in memory instead modifying the filesystem. Pa
 files, and file's content and manage paths longer than 100 chars.
 
 Directory and file paths join a ustar prefix and name with `/`.
+The reader accepts NUL regular-file flags, GNU long names, base-256 file sizes,
+and per-entry PAX path and size records. It skips payloads of unknown entry types.
 Header checksums are verified for files, directories, links, devices, and FIFOs.
 
 ### Read Efficiency
@@ -48,7 +50,7 @@ Look also in `examples` folder the `tar_gz_reader.v` program.
 
 `tar.Writer` writes ustar archives holding whole regular-file and directory entries to any
 `io.Writer`. Names longer than the 100-byte name field are split across the ustar prefix
-(at most 131 bytes, as this module's reader accepts) and name fields, or rejected when no
+(at most 155 bytes, as this module's reader accepts) and name fields, or rejected when no
 such split exists. Empty names and file names ending in `/` are rejected too. `close()` writes
 the terminating blank blocks and does not close the underlying writer.
 

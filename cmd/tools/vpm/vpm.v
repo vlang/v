@@ -207,7 +207,10 @@ fn vpm_remove(query []string) {
 	}
 	mut errors := 0
 	for m in query {
-		final_module_path := get_path_of_existing_module(m) or { continue }
+		final_module_path := get_path_of_existing_module(m) or {
+			errors++
+			continue
+		}
 		if !install_path_is_in_vmodules(final_module_path, settings.vmodules_path) {
 			vpm_error('refusing to remove `${m}`: `${fmt_mod_path(final_module_path)}` is outside the modules directory.',
 				details: 'Run `v unlink` first to replace it.'

@@ -238,3 +238,9 @@ fn test_shingles_options() {
 	assert char_shingles('abcdef', 0) == char_shingles('abcdef', 5)
 	assert word_shingles('a1 _b') == ['a1', '_b']
 }
+
+fn test_floor_i64_preserves_large_buckets() {
+	assert floor_i64(4294967296.25) == i64(4294967296)
+	assert floor_i64(-4294967296.25) == i64(-4294967297)
+	assert floor_i64(-4294967296.0) == i64(-4294967296)
+}

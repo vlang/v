@@ -5,6 +5,11 @@ Browser-side WASI container foundation.
 - `read_oci_layout` parses an OCI image layout (`oci-layout`, `index.json`, manifest, config).
 - `extract_oci_layout` applies gzip or raw tar layers to an in-memory `browser.fs`
   filesystem, including OCI whiteouts, with size and entry limits.
+  File and directory whiteouts and opaque markers work at any depth. They hide
+  lower-layer files while preserving files added in the same layer, regardless of tar order.
+  `LayerExtractOptions.max_total_size` counts file data bytes and `max_entries` counts
+  file entries across the entire image. Overwriting a file still counts toward both limits.
+  Empty files are preserved and truncate any existing file at the same path.
 - `ContainerSpec` and `ContainerStatus` are the control-plane types.
 - `wasi_shim.js` provides WASI Preview 1 stdio, args, env, clock, random, and a small
   in-memory filesystem.
