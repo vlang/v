@@ -1269,6 +1269,14 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 	if node.kind == .cast_expr && ownership_type_has_no_storage(typ) {
 		return true
 	}
+	// The cast of a variant to its sum type, such as the element of `[Value(Item{...})]`,
+	// gives the same storage as the variant.
+	if node.kind == .cast_expr && typ is SumType && node.children_count == 1 {
+		child := tc.a.child(&node, 0)
+		if unalias_type(tc.resolve_type(child)) !is SumType {
+			return tc.ownership_value_has_independent_storage(child, expected, visiting, depth + 1)
+		}
+	}
 	if node.kind == .cast_expr && visiting.len == 0 && node.children_count == 1 {
 		child := tc.a.child(&node, 0)
 		if unalias_type(tc.resolve_type(child)).source_type_id() != typ.source_type_id() {
