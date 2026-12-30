@@ -3075,7 +3075,7 @@ fn (mut b Builder) collect_export_fn_shadows() {
 				b.m.linked_c_externs[node.value_text().trim_string_left('C.')] = true
 				continue
 			}
-			if b.m.target.uses_native_ssa() && !is_c_decl && raw.trim_space() == 'inline' {
+			if b.m.target.uses_ssa_backend() && !is_c_decl && raw.trim_space() == 'inline' {
 				b.m.inline_fns[fn_name] = true
 				continue
 			}

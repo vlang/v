@@ -166,6 +166,13 @@ pub fn mark_used_for_tests_with_generic_usage(a &flat.FlatAst, tc &types.TypeChe
 	return mark_used_with_test_files(a, tc, file_map, map[string]bool{}, false, true, false, true, unsafe { nil }, unsafe { nil }, false, unsafe { nil }, false)
 }
 
+// mark_used_for_wasm_with_generic_usage roots every main-module function so
+// library-style WebAssembly modules without `fn main()` still discover generics.
+pub fn mark_used_for_wasm_with_generic_usage(a &flat.FlatAst, tc &types.TypeChecker) (map[string]bool, bool) {
+	return mark_used_with_test_files_impl(a, tc, map[string]bool{}, map[string]bool{}, false, true,
+		false, false, unsafe { nil }, unsafe { nil }, false, unsafe { nil }, false, true)
+}
+
 // mark_used_for_native_tests_with_generic_usage roots test hooks and discovers
 // runtime helpers only in reachable bodies, avoiding unused unsupported native code.
 pub fn mark_used_for_native_tests_with_generic_usage(a &flat.FlatAst, tc &types.TypeChecker, test_files []string) (map[string]bool, bool) {
@@ -707,8 +714,14 @@ fn markused_shared_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, decl_cache 
 	return cache.scan
 }
 
-@[direct_array_access]
 fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files map[string]bool, cache_modules map[string]bool, cache_mode bool, detect_generics bool, all_functions bool, allow_trivial_literal_output bool, prepared &PreparedMarkusedDecls, library_body_checker voidptr, library_check_parallel bool, decl_cache &MarkusedDeclCache, reachable_test_helpers bool) (map[string]bool, bool) {
+	return mark_used_with_test_files_impl(a, tc, test_files, cache_modules, cache_mode, detect_generics,
+		all_functions, allow_trivial_literal_output, prepared, library_body_checker, library_check_parallel,
+		decl_cache, reachable_test_helpers, false)
+}
+
+@[direct_array_access]
+fn mark_used_with_test_files_impl(a &flat.FlatAst, tc &types.TypeChecker, test_files map[string]bool, cache_modules map[string]bool, cache_mode bool, detect_generics bool, all_functions bool, allow_trivial_literal_output bool, prepared &PreparedMarkusedDecls, library_body_checker voidptr, library_check_parallel bool, decl_cache &MarkusedDeclCache, reachable_test_helpers bool, seed_main_fns bool) (map[string]bool, bool) {
 	mut mu_sw := time.new_stopwatch()
 	trivial_literal_output := allow_trivial_literal_output && !cache_mode && cache_modules.len == 0
 		&& test_files.len == 0 && !all_functions
@@ -1006,7 +1019,15 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 			}
 		}
 	}
-	enqueue_main_module_roots(fn_decls, mut used, mut queue)
+	if seed_main_fns {
+		for name, info in fn_decls {
+			if info.module in ['', 'main'] {
+				enqueue(name, mut used, mut queue)
+			}
+		}
+	} else {
+		enqueue_main_module_roots(fn_decls, mut used, mut queue)
+	}
 	if use_prepared {
 		for root in prepared.auto_roots {
 			enqueue(root, mut used, mut queue)
