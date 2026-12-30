@@ -230,7 +230,7 @@ fn read_lines_from_open_file(mut file File) ![]string {
 }
 
 // write_lines writes the given array of `lines` to `path`.
-// The lines are separated by `\n` .
+// The lines are separated by `\n`. Errors include failures to flush buffered output.
 pub fn write_lines(path string, lines []string) ! {
 	mut f := create(path)!
 	defer {
@@ -238,6 +238,9 @@ pub fn write_lines(path string, lines []string) ! {
 	}
 	for line in lines {
 		f.writeln(line)!
+	}
+	$if !js && !freestanding && !syscalls {
+		f.close_after_write()!
 	}
 }
 
@@ -706,7 +709,7 @@ pub fn expand_tilde_to_home(path string) string {
 }
 
 // write_file writes `text` data to a file with the given `path`.
-// If `path` already exists, it will be overwritten.
+// If `path` already exists, it will be overwritten. A write or close error may leave a partial file.
 pub fn write_file(path string, text string) ! {
 	$if freestanding || syscalls {
 		// The synchronous write borrows the immutable string buffer.
@@ -727,6 +730,9 @@ pub fn write_file(path string, text string) ! {
 				f.close()
 			}
 			unsafe { f.write_full_buffer(text.str, uint(text.len))! }
+			$if !js {
+				f.close_after_write()!
+			}
 		}
 	}
 }
