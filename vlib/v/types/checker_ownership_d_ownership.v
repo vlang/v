@@ -19513,13 +19513,26 @@ fn (mut tc TypeChecker) ownership_alias_storage(lhs_name string, rhs_name string
 // own its result, when only option_string_returns proves that the result is a new string. If they
 // do not, `lhs_name` is one of the leaked_strings.
 fn (mut tc TypeChecker) ownership_owns_option_string_call(id flat.NodeId, lhs_name string) bool {
-	clean_id := tc.ownership_unwrap_expr(id)
-	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .call { return false }
 	mut st := tc.ownership_state()
 	if st.option_string_returns.len == 0 { return false }
+	mut clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) { return false }
+	node := tc.a.node(clean_id)
+	unwrapped := node.kind == .or_expr && node.children_count == 2
+	if unwrapped {
+		// `f() or { continue }` gives the string of the call, or no value at all.
+		fallback := tc.a.child(node, 1)
+		if !tc.valid_node_id(fallback)
+			|| !tc.ownership_stmt_definitely_exits_statement_sequence(fallback) {
+			return false
+		}
+		clean_id = tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	}
+	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .call { return false }
 	prev_option_strings := st.option_strings_owned
 	st.option_strings_owned = true
 	is_fresh := tc.ownership_expr_is_fresh_string(clean_id)
+		|| (unwrapped && tc.ownership_call_returns_new_option_string(clean_id))
 	st.option_strings_owned = prev_option_strings
 	if !is_fresh { return false }
 	if tc.ownership_target_owns_option_strings(clean_id) { return true }
