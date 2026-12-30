@@ -225,7 +225,8 @@ fn secret_token_len(s string, i int) int {
 }
 
 fn key_value_bounds(s string, i int) (int, int) {
-	if !at_word_start(s, i) {
+	// The key can end a longer name, such as `--password` or `access_token`.
+	if !at_word_start(s, i) && s[i - 1] !in [`_`, `-`] {
 		return 0, 0
 	}
 	for key in ['api_key', 'api-key', 'apikey', 'token', 'secret', 'password'] {
@@ -233,7 +234,7 @@ fn key_value_bounds(s string, i int) (int, int) {
 			continue
 		}
 		mut j := i + key.len
-		if i > 0 && s[i - 1] == `"` && j < s.len && s[j] == `"` {
+		if j < s.len && s[j] == `"` && name_is_quoted(s, i) {
 			j++
 		}
 		for j < s.len && s[j] in [` `, `\t`] {
@@ -250,6 +251,15 @@ fn key_value_bounds(s string, i int) (int, int) {
 		return value_bounds(s, j, colon)
 	}
 	return 0, 0
+}
+
+// name_is_quoted reports whether a `"` precedes the name that contains position `i`.
+fn name_is_quoted(s string, i int) bool {
+	mut start := i
+	for start > 0 && (s[start - 1].is_alnum() || s[start - 1] in [`_`, `-`]) {
+		start--
+	}
+	return start > 0 && s[start - 1] == `"`
 }
 
 fn value_bounds(s string, start int, colon bool) (int, int) {
