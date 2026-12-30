@@ -34,7 +34,7 @@ struct Input {
 
 enum Kind {
     Eof = 0, Name = 256, Number, StringLit, RuneLit, Bad, Declare, Eq, Ne, Le, Ge,
-    Inc, Dec, AddAssign, SubAssign, OrAssign, And, Or, Append
+    Inc, Dec, AddAssign, SubAssign, OrAssign, And, Or, Append, Arrow
 };
 
 GPU bool digit(uint c) { return c >= '0' && c <= '9'; }
@@ -94,6 +94,7 @@ GPU bool tokenize(Input b, uint begin, uint end) {
         else if (c == '-' && s[p] == '-') { p++; k = Dec; }
         else if (c == '&' && s[p] == '&') { p++; k = And; }
         else if (c == '|' && s[p] == '|') { p++; k = Or; }
+        else if (c == '<' && s[p] == '-') { p++; k = Arrow; }
         else if (c == '<' && s[p] == '<') { p++; k = Append; }
         else if (s[p] == '=') {
             switch (c) {
@@ -295,10 +296,21 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // V strings so a V argument cannot accidentally cross the C boundary.
 // Array depth occupies the high byte. Struct identity is the declaration
 // index, so equal spellings in different modules remain distinct.
+enum { BuiltinSymbols = 13 };
+GPU LITERAL const char *runtime_symbol(uint j) {
+    switch (j) {
+        case 7: return "pthread_create";
+        case 8: return "pthread_join";
+        case 9: return "pthread_detach";
+        case 10: return "dispatch_semaphore_create";
+        case 11: return "dispatch_semaphore_wait";
+        default: return "dispatch_semaphore_signal";
+    }
+}
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, SignalBinding, StructDecl };
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalRecord = 1 << 17, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
-    EnumBase = 1 << 20, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
+    EnumBase = 1 << 20, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
     MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
     Record = MapBase + 4 * MapKeyUnit, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
@@ -311,15 +323,16 @@ GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
 GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArrayBase + 65536; }
 GPU uint fixed_length(uint type) {
     // Lengths 1..4096 fit in twelve bits by storing length minus one.
-    return type >= FixedBase && type < FixedBase + 16384 ? (type & 4095) + 1 : 0;
+    return type >= FixedBase && type < FixedBase + 20480 ? (type & 4095) + 1 : 0;
 }
 
 GPU bool fixed_i32(uint type) { return fixed_length(type) && (type & 12288) == 12288; }
-GPU uint fixed_tag(uint type) { return type == I32 ? 12288 : type == U64 ? 8192 : type == U8 ? 4096 : 0; }
+GPU uint fixed_tag(uint type) { return type == ThreadBase ? 16384 : type == I32 ? 12288 : type == U64 ? 8192 : type == U8 ? 4096 : 0; }
 
 GPU uint element_type(uint type) {
     // Opaque is outside the array tag range. Only voidptr uses this slot.
     if (type == ArrayUnit + OpaqueSlot) return Opaque;
+    if (fixed_length(type) && (type & 16384)) return ThreadBase;
     if (fixed_i32(type)) return I32;
     if (fixed_length(type)) return type & 8192 ? U64 : type & 4096 ? U8 : Int;
     return named_bytes(type) ? U8 : type - ArrayUnit;
@@ -338,10 +351,34 @@ GPU bool pointer_type(uint type) {
            record_ref(type) || type >= Opaque;
 }
 GPU uint record_id(uint type) { return type - (record_ref(type) ? Reference : Record); }
-GPU bool enum_type(uint type) { return type >= EnumBase && type < MapBase; }
+GPU bool enum_type(uint type) { return type >= EnumBase && type < EnumBase + 65536; }
 GPU bool unsigned_type(uint type) { return type == U8 || type == U16 || type == U32 || type == U64; }
 GPU bool signed_type(uint type) { return type == Int || type == I32 || type == Wide || type == I16; }
 GPU bool is_wide(uint type) { return type == Int || type == Wide || type == U64; }
+
+// Keep the low 16 bits for a declaration id or scalar tag. Both handles
+// occupy one slot and can themselves be stored in ordinary V arrays.
+GPU bool thread_type(uint t) { return t >= ThreadBase && t < ChannelBase; }
+GPU bool channel_type(uint t) { return t >= ChannelBase && t < MapBase; }
+GPU uint handle_type(uint base, uint payload) {
+    if (!payload) return base == ThreadBase ? base : Void;
+    bool array = array_type(payload);
+    if (array) payload -= ArrayUnit;
+    uint kind = 0;
+    if (payload >= Record && payload < Record + 65536) kind = 1;
+    else if (record_ref(payload)) kind = 2;
+    else if (enum_type(payload) && !array) kind = 3;
+    else if (!signed_type(payload) && !unsigned_type(payload) && payload != Str && payload != Bool)
+        return Void;
+    return base + (array ? 0x40000 : 0) + (kind << 16) + (payload & 65535);
+}
+
+GPU uint handle_payload(uint t) {
+    uint value = t - (thread_type(t) ? ThreadBase : ChannelBase);
+    uint kind = (value >> 16) & 3;
+    uint base = kind == 1 ? Record : kind == 2 ? Reference : kind == 3 ? EnumBase : 0;
+    return (value & 0x40000 ? ArrayUnit : 0) + base + (value & 65535);
+}
 
 // Four key kinds share a value layout. The low 16 bits hold the scalar
 // type or declaration id. The next four bits describe the value shape.
@@ -411,7 +448,7 @@ GPU bool string_map(Input b, uint i) {
            word(b, i+2, "string") && b.tokens[i+3].kind == ']';
 }
 
-GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
+GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint marker = b.tokens[i].kind;
     if (!external && callback_type(marker)) {
         i = b.functions[marker - CallbackBase].end;
@@ -424,7 +461,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     }
     if (!external && b.tokens[i].kind == '[' && b.tokens[i+1].kind == Number &&
         b.tokens[i+2].kind == ']') {
-        uint elem = integer_type(b, i+3);
+        uint elem = word(b, i+3, "thread") ? ThreadBase : integer_type(b, i+3);
         if (elem != Int && !fixed_tag(elem)) { i = start; return Void; }
         Token n = b.tokens[i+1];
         uint count = 0;
@@ -537,6 +574,20 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     if (!type) { i = start; return Void; }
     i++;
     return type + rank * ArrayUnit;
+}
+
+GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
+    uint start = i, j = i;
+    if (!external && b.tokens[j].kind == '[' && b.tokens[j+1].kind == ']') j += 2;
+    if (!external && (word(b, j, "chan") || word(b, j, "thread"))) {
+        bool channel = word(b, j, "chan");
+        i = j+1;
+        uint payload = plain_type(b, i, false, file);
+        uint type = handle_type(channel ? ChannelBase : ThreadBase, payload);
+        if (!type) { i = start; return Void; }
+        return type + (j == start ? 0 : ArrayUnit);
+    }
+    return plain_type(b, i, external, file);
 }
 
 // Callback signatures share the declaration table with regular functions.
@@ -1089,7 +1140,7 @@ GPU void index_program(Input b) {
     st.entry = st.capacity;
     uint initializers = 0, templates = 0, embeddings = 0;
     uint signal_id = 0;
-    uint next_symbol = 7; // fixed symbols in layout_macho
+    uint next_symbol = BuiltinSymbols; // fixed symbols in layout_macho
     for (uint slot = 0; slot < table_size(b); slot++) b.object[slot] = 0;
     declare_types(b);
     if (st.error) return;
@@ -1542,6 +1593,13 @@ GPU void index_program(Input b) {
                     if (word(b, f.name, "strcmp") || word(b, f.name, "strlen")) {
                         f.external = word(b, f.name, "strcmp") ? 4 : 5;
                         next_symbol--;
+                    }
+                    for (uint j = 7; j < BuiltinSymbols; j++) {
+                        if (word(b, f.name, runtime_symbol(j))) {
+                            f.external = ushort(j);
+                            next_symbol--;
+                            break;
+                        }
                     }
                     b.functions[id] = f;
                     continue;

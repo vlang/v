@@ -551,6 +551,14 @@ fn main() ! {
 			'struct Item {} fn main() { mut x := ?Item(none) x = 1 }',
 			'struct Item {} fn main() { x := ?Item(none) y := x or { 1 } }',
 			'struct Item {} fn main() { x := ?Item(none) println(x.value) }',
+			'fn main() { ch := chan bool{} ch <- 2 }',
+			'fn main() { ch := chan int{cap: false} }',
+			'fn main() { n := 1 println(<-n) }',
+			'fn worker() {} fn main() { job := spawn worker() println(job.wait()) }',
+			'fn worker() !int { return 1 } fn main() { job := spawn worker() }',
+			'fn worker(mut a []int) {} fn main() { mut a := [1] spawn worker(mut a) }',
+			'fn worker(n int) {} fn main() { spawn worker() }',
+			'fn main() { spawn unknown() }',
 			'fn bad(buffer array) {} fn main() {}',
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
@@ -1598,6 +1606,116 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '30\n-1\n1\n12\n0\nv\n-1\ntrue\n3\n-1\n-1\n-1\nrun\ninput\n0\n256\n0\n3'
+	}
+}
+
+fn test_metal_worker_channels_and_joins() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_jobs_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		// Bound the child process even if a synchronization regression blocks a worker.
+		os.write_file(os.join_path(dir, 'main.c.v'), '@[has_globals]
+module main
+
+fn C.alarm(seconds u32) u32
+
+struct Job {
+	value int
+	done chan int
+}
+
+__global tasks [2]thread
+
+fn publish(job Job) {
+	job.done <- job.value
+}
+
+fn send_many(out chan Job, done chan int, start int) int {
+	for i in 0 .. 100 {
+		out <- Job{value: start + i, done: done}
+	}
+	return start
+}
+
+fn main() {
+	C.alarm(u32(8))
+	done := chan int{}
+	tasks[0] = spawn publish(Job{value: 42, done: done})
+	println(<-done)
+	tasks[0].wait()
+	n := 3
+	jobs := chan Job{cap: n}
+	mut workers := []thread int{cap: 4}
+	for i in 0 .. 4 {
+		workers << spawn send_many(jobs, done, i * 100)
+	}
+	mut total := 0
+	for _ in 0 .. 400 {
+		job := <-jobs
+		total += job.value
+	}
+	println(total)
+	for result in workers.wait() { println(result) }
+	mut pending := []thread{}
+	pending << spawn publish(Job{value: 123, done: done})
+	println(<-done)
+	pending[0].wait()
+	spawn publish(Job{value: 456, done: done})
+	println(<-done)
+}
+')!
+		program := os.join_path(dir, 'workers')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '42\n79800\n0\n100\n200\n300\n123\n456'
+	}
+}
+
+fn test_metal_driver_release_worker() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_release_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.mkdir(os.join_path(dir, 'transform'))!
+		os.write_file(os.join_path(dir, 'flat', 'tree.v'), 'module flat
+pub struct FlatAst { pub: used bool }
+')!
+		// Isolate the driver worker from the rest of the transform pass.
+		os.write_file(os.join_path(dir, 'transform', 'helper.v'), 'module transform
+import flat
+pub fn nodes_have_text_in_scopes(a &flat.FlatAst, scopes []voidptr) bool {
+	return a.used
+}
+')!
+		driver := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'driver', 'driver.v'))!
+		os.write_file(os.join_path(dir, 'main.c.v'), 'module main\nimport flat\nimport transform\n' +
+			source_block(driver, 'fn release_unreferenced_transform_helper_scopes(')! + "
+fn C.alarm(seconds u32) u32
+fn free_prealloc_scopes(scopes []voidptr) { println('free') }
+fn status() string { return 'joined' }
+fn main() {
+	C.alarm(u32(8))
+	released := chan bool{cap: 1}
+	scopes := []voidptr{}
+	a := &flat.FlatAst{}
+	worker := spawn release_unreferenced_transform_helper_scopes(a, scopes, released)
+	worker.wait()
+	if <-released { println('released') }
+	b := &flat.FlatAst{used: true}
+	job := spawn release_unreferenced_transform_helper_scopes(b, scopes, released)
+	println(<-released)
+	job.wait()
+	message := spawn status()
+	println(message.wait())
+}
+")!
+		program := os.join_path(dir, 'release')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'free\nreleased\nfalse\njoined'
 	}
 }
 

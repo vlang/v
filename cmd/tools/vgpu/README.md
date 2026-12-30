@@ -61,6 +61,18 @@ build defines. Use explicit input files when other build selectors are needed.
 - Functions with up to 32 named parameters including the receiver, mutable arguments,
   and up to eight results. Forward calls and recursion work. Value-returning functions need
   a top-level return. Bind multiple results with a matching declaration, e.g. `a, b := pair()!`.
+- `spawn work(arg)` launches a named V function on a Darwin pthread. The target can take
+  immutable parameters and return either no result or one ordinary value. Spawned functions
+  cannot be variadic, generic, unsafe or fallible. Call `.wait()` once on a thread handle
+  or on an array of handles to collect results in launch order. A standalone `spawn`
+  statement detaches the worker. Workers share the startup frame and referenced storage.
+- `chan int{}` creates an unbuffered channel. A positive `cap` in `chan Job{cap: n}` creates
+  a bounded FIFO. Send with `jobs <- job` and receive with `job := <-jobs`. The generated
+  program uses libdispatch semaphores for blocking and synchronization. Channel payloads
+  and thread results support integers, strings, booleans, enums, structs, struct references
+  and one-dimensional arrays of these types except enums. Channel closing and `select`
+  are unsupported. An array initializer such as `[]thread int{cap: n}` evaluates the
+  capacity hint but still copies the array on append.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
   arguments, omit the tail or supply a single array with `...parts`.
 - Single-parameter generic functions and methods accept explicit scalar type arguments,
@@ -121,7 +133,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Typed declarations such as `__global count int` and `__global path [4096]u8` start at
   zero. Assign integers, booleans, struct references and callbacks directly, and write
   individual fixed array elements with bounds checks. Bindings declared with `=` stay
-  read-only. Storage is available on the entry thread.
+  read-only. Spawned workers inherit the entry thread’s storage.
   The entry point initializes storage before running each module's `fn init()` once,
   with imported modules first. Globals, call-initialized constants and module initializers
   share a limit of 255 startup slots.

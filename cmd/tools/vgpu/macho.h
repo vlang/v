@@ -162,7 +162,12 @@ GPU void layout_macho(Input b) {
         select_instances(b);
         if (st.error) return;
     }
-    uint initializers = st.size, nrel = 0, symbols = 7, string_bytes = 54;
+    uint initializers = st.size, nrel = 0, symbols = BuiltinSymbols, string_bytes = 54;
+    for (uint j = 7; j < BuiltinSymbols; j++) {
+        LITERAL const char *name = runtime_symbol(j);
+        string_bytes += 2;
+        while (*name++) string_bytes++;
+    }
     uint words = initializers ? 6 + 2*initializers : 0;
     uint inputs = 0;
     for (uint i = 0; i < st.count; i++) {
@@ -170,7 +175,7 @@ GPU void layout_macho(Input b) {
         GLOBAL Function &f = b.functions[id];
         if (f.kind == LinkInput) { inputs++; continue; }
         if (f.external) {
-            if (f.external < 7) continue;
+            if (f.external < BuiltinSymbols) continue;
             Token name = b.tokens[f.name];
             string_bytes += f.kind == PollRevents ? 6 : f.kind == SignalBinding ? 8 : name.end - name.start + 2;
             symbols++;
@@ -237,9 +242,17 @@ GPU void layout_macho(Input b) {
     GLOBAL uchar *bytes = (GLOBAL uchar *)(out+str);
     for (uint i = 0; i < 54; i++) bytes[i] = names[i];
     uint pos = 54;
+    for (uint j = 7; j < BuiltinSymbols; j++) {
+        out[sym+4*j] = pos;
+        out[sym+4*j+1] = 1;
+        bytes[pos++] = '_';
+        LITERAL const char *name = runtime_symbol(j);
+        while (*name) bytes[pos++] = *name++;
+        bytes[pos++] = 0;
+    }
     for (uint i = 0; i < st.count; i++) {
         Function f = b.functions[i];
-        if (f.external < 7) continue;
+        if (f.external < BuiltinSymbols) continue;
         Token name = b.tokens[f.name];
         out[sym+4*f.external] = pos;
         out[sym+4*f.external+1] = 1; // N_UNDF | N_EXT
@@ -281,7 +294,7 @@ GPU void write_function(Input b, uint id) {
             uint delta = (b.functions[v & 65535].offset - adr) * 4;
             uint part = high ? delta >> 16 : delta & 65535;
             v = (high ? 0x72a00009 : 0x52800009) | (part << 5); // movk/movz w9
-        } else if ((v & 0xfc000000) == Call || (v >= CallPuts && v <= CallErrno)) {
+        } else if ((v & 0xfc000000) == Call || (v >= CallPuts && v <= CallSignal)) {
             uint symbol = v >= CallPuts ? v - CallPuts + 1 : b.functions[v-Call].external;
             if (symbol) {
                 r -= 2;

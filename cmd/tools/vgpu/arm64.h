@@ -5,7 +5,8 @@ enum Insn : uint {
     Push = 0xf81f0fe0, Pop = 0xf84107e0, Load = 0xf94003a0, Store = 0xf90003a0,
     Call = 0x94000000, Branch = 0x14000000, Literal = 0x10000040,
     AddressLow = 0xfe000000, AddressHigh = 0xfe010000,
-    CallPuts = 0xff000001, CallPrintf, CallMalloc, CallStrcmp, CallStrlen, CallErrno
+    CallPuts = 0xff000001, CallPrintf, CallMalloc, CallStrcmp, CallStrlen, CallErrno,
+    CallCreate, CallJoin, CallDetach, CallSemaphore, CallWait, CallSignal
 };
 
 struct Builder {
@@ -66,7 +67,7 @@ GPU void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Group, Selected, UnsafeExpr, TakeAddress, Invoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, Instance, CastValue, Contains, NotContains };
+enum { Negate = 512, Not, Receive, Capacity, Group, Selected, UnsafeExpr, TakeAddress, Invoke, SpawnInvoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, Instance, CastValue, Contains, NotContains };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -746,10 +747,163 @@ GPU uint concrete_function(LOCAL Builder &c, uint fn, uint name) {
     return instance_id(c.b, fn, type);
 }
 
+// Transfer arguments to heap slots before starting a pthread. The inline
+// entry stub restores the V startup frame and calls the target with the
+// same register or stack convention as an ordinary direct call.
+GPU_NOINLINE uint spawn_call(LOCAL Builder &c, uint id, bool detached) {
+    Function f = c.b.functions[id];
+    uint type = handle_type(ThreadBase, f.result);
+    if (!type || f.kind != Plain || f.external || f.mut_args || f.second ||
+        error_kind(f) || f.attributes) return 18;
+    uint n = f.argc;
+    emit(c, 0xd2800000 | ((n+1) << 8)); // mov x0, #8*(n+1)
+    library_call(c, CallMalloc);
+    emit(c, 0xf900001c); // str x28, [x0]
+    for (uint j = n; j; j--) {
+        emit(c, Pop | 1);
+        emit(c, 0xf9000001 | (j << 10));
+    }
+    emit(c, 0xaa0003e3); // mov x3, x0
+    emit(c, 0xd10043ff); // reserve pthread_t
+    emit(c, 0x910003e0); // mov x0, sp
+    emit(c, 0xd2800001); // default attributes
+    emit(c, 0x10000042); // adr x2, entry
+    uint skip = c.pc;
+    emit(c, Branch);
+    emit(c, 0xa9bf7bfc); // entry: stp x28, x30, [sp, #-16]!
+    emit(c, 0xaa0003f0); // mov x16, x0
+    emit(c, 0xf940021c); // ldr x28, [x16]
+    for (uint j = 0; j < n; j++) {
+        emit(c, 0xf9400200 | ((j+1) << 10) | (n <= 16 ? j : 0));
+        if (n > 16) emit(c, Push);
+    }
+    emit_call(c, id);
+    if (n > 16) emit(c, 0x910003ff | (n << 14));
+    if (!f.result) emit(c, 0xd2800000);
+    emit(c, 0xa8c17bfc); // ldp x28, x30, [sp], #16
+    emit(c, 0xd65f03c0);
+    if (!c.error) c.b.code[skip] |= c.pc - skip;
+    library_call(c, CallCreate);
+    emit(c, 0x34000040); // cbz w0, created
+    emit(c, 0xd4200020);
+    emit(c, Pop);
+    if (detached) library_call(c, CallDetach);
+    c.type = type;
+    return c.error;
+}
+
+GPU void join_one(LOCAL Builder &c) {
+    emit(c, 0xd10043ff);
+    emit(c, 0x910003e1); // mov x1, sp
+    library_call(c, CallJoin);
+    emit(c, 0x34000040); // cbz w0, joined
+    emit(c, 0xd4200020);
+    emit(c, Pop);
+}
+
+// Keep the input, output and cursor on the stack across pthread_join.
+// Store results in launch order even when the workers finish out of order.
+GPU_NOINLINE void join_array(LOCAL Builder &c) {
+    emit(c, 0xf9400001); // ldr x1, [x0]
+    emit(c, 0xa9bf07e0); // stp x0, x1, [sp, #-16]!
+    emit(c, 0x91000420); // add x0, x1, #1
+    emit(c, 0xd37df000); // lsl x0, x0, #3
+    library_call(c, CallMalloc);
+    emit(c, 0xf94007e1);
+    emit(c, 0xf9000001);
+    emit(c, 0xa9bf7fe0); // stp x0, xzr, [sp, #-16]!
+    uint loop = c.pc;
+    emit(c, 0xf94007e1); // cursor
+    emit(c, 0xf9400fe2); // count
+    emit(c, 0xeb02003f);
+    uint done = c.pc;
+    emit(c, 0x54000002); // b.hs done
+    emit(c, 0xf9400be0);
+    emit(c, 0x8b010c00);
+    emit(c, 0xf9400400); // ldr x0, [x0, #8]
+    join_one(c);
+    emit(c, 0xa9400be1); // ldp x1, x2, [sp]
+    emit(c, 0x91000442);
+    emit(c, 0xf8227820); // str x0, [x1, x2, lsl #3]
+    emit(c, 0xf90007e2);
+    emit(c, Branch | ((loop - c.pc) & 0x3ffffff));
+    if (!c.error) c.b.code[done] |= (c.pc - done) << 5;
+    emit(c, Pop);
+    emit(c, 0x910043ff);
+}
+
+// A channel holds capacity, four libdispatch semaphores, read/write cursors
+// and a ring of pointer-sized payloads. Zero capacity uses one handoff slot.
+enum ChannelSlot { Space = 1, Ready, Lock, Ack, ReadCursor, WriteCursor };
+
+GPU_NOINLINE void make_channel(LOCAL Builder &c) {
+    emit(c, 0xd35ffc01); // lsr x1, x0, #31
+    emit(c, 0xb4000041); // require a nonnegative 31-bit capacity
+    emit(c, 0xd4200020);
+    emit(c, Push);
+    emit(c, 0x91002000); // add x0, x0, #8
+    emit(c, 0xd37df000); // lsl x0, x0, #3
+    library_call(c, CallMalloc);
+    emit(c, Pop | 1);
+    emit(c, 0xf9000001);
+    emit(c, 0xa902fc1f); // stp xzr, xzr, [x0, #40]
+    emit(c, Push);
+    emit(c, 0xf100003f); // cmp x1, #0
+    emit(c, 0x9a9f1420); // csinc x0, x1, xzr, ne
+    for (uint slot = Space; slot <= Ack; slot++) {
+        if (slot != Space) emit(c, slot == Lock ? 0xd2800020 : 0xd2800000);
+        library_call(c, CallSemaphore);
+        emit(c, 0xf94003e1);
+        emit(c, 0xf9000020 | (slot << 10));
+    }
+    emit(c, Pop);
+}
+
+GPU void semaphore(LOCAL Builder &c, uint slot, bool wait) {
+    emit(c, 0xf94003e0); // channel at [sp]
+    emit(c, 0xf9400000 | (slot << 10));
+    if (wait) emit(c, 0x92800001); // DISPATCH_TIME_FOREVER
+    library_call(c, wait ? CallWait : CallSignal);
+}
+
+// [sp] is the channel and [sp,#8] is the message. The queue lock protects
+// both cursors. Never hold it while waiting for space, data or a receiver.
+GPU_NOINLINE void channel_io(LOCAL Builder &c, bool send) {
+    semaphore(c, send ? Space : Ready, true);
+    semaphore(c, Lock, true);
+    uint cursor = (send ? WriteCursor : ReadCursor) << 10;
+    emit(c, 0xf94003e0);
+    emit(c, 0xf9400001); // capacity
+    emit(c, 0xf9400002 | cursor);
+    emit(c, 0x8b020c04); // add x4, x0, x2, lsl #3
+    emit(c, send ? 0xf94007e3 : 0xf9401c83);
+    emit(c, send ? 0xf9001c83 : 0xf90007e3);
+    emit(c, 0x91000442); // add x2, x2, #1
+    emit(c, 0xeb01005f); // cmp x2, x1
+    emit(c, 0x9a9f3042); // csel x2, x2, xzr, lo
+    emit(c, 0xf9000002 | cursor);
+    semaphore(c, Lock, false);
+    if (send) semaphore(c, Ready, false);
+    emit(c, 0xf94003e0);
+    emit(c, 0xf9400000);
+    uint buffered = c.pc;
+    emit(c, 0xb5000000); // cbnz x0, buffered
+    // A rendezvous must complete before another sender can use the slot.
+    semaphore(c, Ack, send);
+    // A buffered receiver releases space. For a rendezvous only the
+    // sender can release it, after receiving the acknowledgement.
+    if (!send) emit(c, Branch | 4);
+    uint release = c.pc;
+    semaphore(c, Space, false);
+    if (!c.error) c.b.code[buffered] |= ((send ? c.pc : release) - buffered) << 5;
+    if (!send) emit(c, 0xf94007e0);
+    emit(c, 0x910043ff);
+}
+
 // Infer a literal width only where the enclosing operation consumes that type.
 // Comparisons use int so that an upper bound such as 256 stays representable.
 GPU uint literal_context(LOCAL Builder &c, Operator op) {
-    if (op.kind == Invoke || op.kind == InvokePointer)
+    if (op.kind == Invoke || op.kind == SpawnInvoke || op.kind == InvokePointer)
         return param_type(c.b, c.b.functions[op.target], op.commas);
     if (op.kind == Instance) {
         uint offset = 0;
@@ -774,7 +928,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         if (operand) {
             if (depth == 64) return 11;
             // C literals are legal only in an explicit &char argument position.
-            if (depth && (ops[depth-1].kind == Invoke || ops[depth-1].kind == InvokePointer)) {
+            if (depth && (ops[depth-1].kind == Invoke || ops[depth-1].kind == SpawnInvoke ||
+                          ops[depth-1].kind == InvokePointer)) {
                 Operator call = ops[depth-1];
                 Function target = c.b.functions[call.target];
                 bool packed = target.attributes & PackedArgs;
@@ -853,11 +1008,69 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 ops[depth++] = Operator{Selected, close, resume};
                 continue;
             }
+            if (k == Arrow) {
+                ops[depth++] = Operator{Receive, 0, 0};
+                c.i++;
+                continue;
+            }
+            if (word(c.b, c.i, "chan")) {
+                c.type = read_type(c.b, c.i, false, c.file);
+                if (!channel_type(c.type) || t[c.i].kind != '{') return 18;
+                if (word(c.b, c.i+1, "cap") && t[c.i+2].kind == ':') {
+                    ops[depth++] = Operator{Capacity, c.type, 0};
+                    c.i += 3;
+                    continue;
+                }
+                if (t[c.i+1].kind != '}') return 18;
+                c.i += 2;
+                emit(c, 0xd2800000);
+                make_channel(c);
+                emit(c, Push);
+                operand = false;
+                continue;
+            }
+            if (word(c.b, c.i, "spawn")) {
+                uint mod = file_module(c.b, c.file);
+                c.i++;
+                bool qualified = qualified_name(c.b, c.i);
+                if (qualified) {
+                    mod = qualifier_module(c.b, c.file, c.i);
+                    if (!mod) return 9;
+                    c.i += 2;
+                }
+                if (t[c.i].kind != Name || t[c.i+1].kind != '(') return 8;
+                uint slot = function_slot(c.b, c.i, mod, false);
+                if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
+                uint id = c.b.object[slot]-1;
+                Function fn = c.b.functions[id];
+                if (qualified && !is_exported(fn)) return 9;
+                if (fn.kind != Plain || fn.specialization || fn.attributes || fn.mut_args) return 18;
+                c.i += 2;
+                if (t[c.i].kind != ')') {
+                    ops[depth++] = Operator{SpawnInvoke, id, 0};
+                    continue;
+                }
+                if (fn.argc) return 10;
+                bool detached = call_statement && !depth && t[c.i+1].kind != '.';
+                uint err = spawn_call(c, id, detached);
+                if (err) return err;
+                c.i++;
+                if (detached) return c.error;
+                emit(c, Push);
+                operand = false;
+                continue;
+            }
             if (k == '[') {
                 if (t[c.i+1].kind == ']' || (t[c.i+1].kind == Number && t[c.i+2].kind == ']' &&
-                    (word(c.b, c.i+3, "int") || fixed_tag(integer_type(c.b, c.i+3))))) {
+                    (word(c.b, c.i+3, "int") || word(c.b, c.i+3, "thread") || fixed_tag(integer_type(c.b, c.i+3))))) {
                     c.type = read_type(c.b, c.i, false, c.file);
-                    if (c.type < ArrayUnit || t[c.i].kind != '{' || t[c.i+1].kind != '}') return 18;
+                    if (!array_type(c.type) || t[c.i].kind != '{') return 18;
+                    if (!fixed_length(c.type) && word(c.b, c.i+1, "cap") && t[c.i+2].kind == ':') {
+                        ops[depth++] = Operator{Capacity, c.type, 0};
+                        c.i += 3;
+                        continue;
+                    }
+                    if (t[c.i+1].kind != '}') return 18;
                     c.i += 2;
                     if (fixed_length(c.type)) zero_array(c, c.type);
                     else make_array(c, 0);
@@ -1078,7 +1291,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             } else if (k == '.' && depth && t[c.i+1].kind == Name) {
                 Operator op = ops[depth-1];
                 uint type = op.target;
-                if (op.kind == Invoke || op.kind == InvokePointer) type = param_type(c.b, c.b.functions[op.target], op.commas);
+                if (op.kind == Invoke || op.kind == SpawnInvoke || op.kind == InvokePointer) type = param_type(c.b, c.b.functions[op.target], op.commas);
                 else if (op.kind == Instance) {
                     uint offset = 0;
                     type = field_type(c.b, op.target, op.commas, offset);
@@ -1199,6 +1412,21 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 emit(c, Store | ((c.locals+j) << 10) | j);
             }
             return c.error;
+        }
+        if (k == '.' && word(c.b, c.i+1, "wait") && (thread_type(c.type) ||
+            (array_type(c.type) && thread_type(element_type(c.type))))) {
+            if (t[c.i+2].kind != '(' || t[c.i+3].kind != ')') return 10;
+            bool many = array_type(c.type);
+            uint result = handle_payload(many ? element_type(c.type) : c.type);
+            pop_value(c, 0);
+            if (many) join_array(c);
+            else join_one(c);
+            c.i += 4;
+            if (call_statement && !depth) return c.error;
+            if (!result) return 18;
+            c.type = result + (many ? ArrayUnit : 0);
+            emit(c, Push);
+            continue;
         }
         if (optional_payload(c.type) && word(c.b, c.i, "or") && t[c.i+1].kind == '{') {
             if (depth == 64) return 11;
@@ -1381,7 +1609,16 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         while (depth) {
             uint op = ops[depth-1].kind;
             if (op == TakeAddress) return 18;
-            if (op == Group || op == Selected || op == UnsafeExpr || op == Invoke ||
+            if (op == Capacity) break;
+            if (op == Receive) {
+                if (!channel_type(c.type)) return 18;
+                depth--;
+                channel_io(c, false);
+                emit(c, Push);
+                c.type = handle_payload(c.type);
+                continue;
+            }
+            if (op == Group || op == Selected || op == UnsafeExpr || op == Invoke || op == SpawnInvoke ||
                 op == InvokePointer || op == Spread || op == Index || op == Prefix ||
                 op == ArrayLiteral || op == Fallback || op == ErrorFallback ||
                 op == MakeError || op == Instance || op == CastValue) break;
@@ -1416,6 +1653,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             ops[depth++] = Operator{k, c.type, patch};
             operand = true;
+        } else if (k == '}' && depth && ops[depth-1].kind == Capacity) {
+            if (c.type != Int && c.type != I32) return 18;
+            pop_value(c, 0);
+            c.type = ops[--depth].target;
+            if (channel_type(c.type)) make_channel(c);
+            else make_array(c, 0); // append copies, so cap is only a hint
+            emit(c, Push);
         } else if (k == '}' && depth && ops[depth-1].kind == UnsafeExpr) {
             depth--;
             c.unsafe_depth--;
@@ -1591,7 +1835,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 operand = true;
             } else emit(c, Push);
         } else if ((k == ',' || k == ')') && depth && (ops[depth-1].kind == Invoke ||
-                   ops[depth-1].kind == InvokePointer || ops[depth-1].kind == Spread)) {
+                   ops[depth-1].kind == SpawnInvoke || ops[depth-1].kind == InvokePointer || ops[depth-1].kind == Spread)) {
             Operator call = ops[depth-1];
             Function f = c.b.functions[call.target];
             uint param = param_type(c.b, f, call.commas);
@@ -1622,6 +1866,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     n = f.argc;
                 }
                 if (n < f.argc || (n != f.argc && f.kind != Variadic)) return 10;
+                if (call.kind == SpawnInvoke) {
+                    bool detached = call_statement && !depth && t[c.i+1].kind != '.';
+                    uint err = spawn_call(c, call.target, detached);
+                    if (err) return err;
+                    c.i++;
+                    if (detached) return c.error;
+                    emit(c, Push);
+                    continue;
+                }
                 // For long V calls leave the arguments in their expression stack
                 // slots. The last argument is at sp. Short calls use x0..x15.
                 if (n <= 16)
@@ -2263,7 +2516,23 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 continue;
             }
         }
-        if (t[c.i].kind == Name && (t[c.i+1].kind == '(' || qualified_name(c.b, c.i) ||
+        if (t[c.i].kind == Name && (t[c.i+1].kind == Arrow ||
+            (qualified_name(c.b, c.i) && t[c.i+3].kind == Arrow))) {
+            uint err = expression(c, false);
+            if (err) return err;
+            if (!channel_type(c.type) || t[c.i].kind != Arrow) return 18;
+            uint payload = handle_payload(c.type);
+            emit(c, Push);
+            c.i++;
+            err = value_expression(c, payload);
+            if (err) return err;
+            if (!assignable(c.b, payload, c.type)) return 18;
+            emit(c, 0xf90007e0);
+            channel_io(c, true);
+            continue;
+        }
+        if (t[c.i].kind == Name && (word(c.b, c.i, "spawn") ||
+            t[c.i+1].kind == '(' || qualified_name(c.b, c.i) ||
             generic_call(c.b, c.i))) {
             uint err = expression(c, false, true);
             if (err) return err;
@@ -2281,6 +2550,16 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             uint err = timespec_local(c, name, writable, slot);
             if (err) return err;
             continue;
+        }
+        if (!writable && op == '[') {
+            uint end = c.i+1;
+            while (t[end].kind && t[end].kind != ']' && t[end].kind != '}') end++;
+            if (t[end].kind == ']' && t[end+1].kind == '.' && word(c.b, end+2, "wait")) {
+                c.i = name;
+                uint err = expression(c, false, true);
+                if (err) return err;
+                continue;
+            }
         }
         if (slot < 0 && !writable && (op == '=' || op == '[')) {
             uint err = global_assignment(c, name);
