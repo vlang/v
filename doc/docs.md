@@ -6591,6 +6591,10 @@ module-qualified literals do.
 Type arguments retain the module where they are declared when used in a generic struct from
 another module, including arguments inside arrays, pointers, and maps.
 
+A function can return a concrete generic struct alongside other values, as in
+`(Box[int], int)` or `!(Box[int], int)`. The program can leave the function unused
+even if it never constructs a `Box[int]` elsewhere.
+
 Methods called on a generic factory result retain their dependencies in the compiled program.
 
 The type of a field accessed directly on a generic function's result is determined by the
