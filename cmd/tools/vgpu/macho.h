@@ -85,9 +85,11 @@ GPU void layout_macho(Input b) {
     GLOBAL uint *out = b.object;
     uint initializers = st.size, nrel = 0, symbols = 6, string_bytes = 45;
     uint words = initializers ? 6 + 2*initializers : 0;
+    uint inputs = 0;
     for (uint i = 0; i < st.count; i++) {
         uint id = i == 0 ? st.entry : i == st.entry ? 0 : i;
         GLOBAL Function &f = b.functions[id];
+        if (f.kind == LinkInput) { inputs++; continue; }
         if (f.external) {
             if (f.external < 6) continue;
             Token name = b.tokens[f.name];
@@ -110,7 +112,7 @@ GPU void layout_macho(Input b) {
     uint rel = (HeaderWords + words + 1) & ~1u;
     uint sym = rel + 2*nrel, str = sym + symbols*4;
     string_bytes = (string_bytes + 7) & ~7u;
-    if (str + string_bytes/4 > st.object_bytes / 4) { st.error = 11; return; }
+    if (str + string_bytes/4 + 2*inputs > st.object_bytes / 4) { st.error = 11; return; }
     if (initializers) {
         write_startup(b, initializers);
         if (st.error) return;
@@ -166,6 +168,17 @@ GPU void layout_macho(Input b) {
         bytes[pos++] = 0;
     }
     st.size = 4*str + string_bytes;
+    // On success pos counts pairs of source offsets after the Mach-O bytes.
+    st.pos = inputs;
+    if (inputs) {
+        uint cursor = st.size / 4;
+        for (uint i = 0; i < st.count; i++) {
+            Function f = b.functions[i];
+            if (f.kind != LinkInput) continue;
+            out[cursor++] = f.body;
+            out[cursor++] = f.end;
+        }
+    }
 }
 
 // Each worker owns disjoint text and relocation slices. Mach-O orders

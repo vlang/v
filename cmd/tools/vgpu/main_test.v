@@ -228,6 +228,34 @@ fn test_metal_self_rebuilds_from_source() ! {
 		assert selected.exit_code == 0, selected.output
 		mut platform := load_sources('platform')!
 		assert os.read_bytes('platform.o')! == compile(mut platform)!
+		// The raw object must exclude the GPU's link input spans. Only an
+		// executable needs the prebuilt dependency, and it is linked once.
+		flag_file := os.join_path(@VMODROOT, 'vlib', 'os', 'execute_capture_nix_flag_notd_freestanding.c.v')
+		flags := os.read_file(flag_file)!.split_into_lines().filter(it.starts_with('#flag '))
+		assert flags.len > 1
+		os.write_file('flag.c.v', 'module main\n' + flags.join('\n') + '
+#flag windows -lws2_32
+#flag macos @VEXEROOT/vlib/os/execute_capture_nix.o
+fn C.linked_value() int
+fn main() { println(C.linked_value()) }
+')!
+		mut flagged := load_sources('flag.c.v')!
+		obj := compile(mut flagged)!
+		assert flagged.objects == [os.join_path(@VMODROOT, 'vlib', 'os', 'execute_capture_nix.o')]
+		raw := os.exec([second, '-o', 'flag.o', 'flag.c.v'])
+		assert raw.exit_code == 0, raw.output
+		assert os.read_bytes('flag.o')! == obj
+		missing := os.exec([second, '-o', 'flag', 'flag.c.v'])
+		assert missing.exit_code != 0
+		assert missing.output.contains('execute_capture_nix.o'), missing.output
+		os.mkdir_all('vlib/os')!
+		os.write_file('fixture.s', '.text\n.globl _linked_value\n_linked_value:\nmov w0, #123\nret\n')!
+		assembled := os.exec(['xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=11.0',
+			'-c', 'fixture.s', '-o', 'vlib/os/execute_capture_nix.o'])
+		assert assembled.exit_code == 0, assembled.output
+		linked := os.exec([second, '-o', 'flag', 'flag.c.v'])
+		assert linked.exit_code == 0, linked.output
+		assert os.exec(['./flag']).output.trim_space() == '123'
 		os.write_file(driver, source + '\nfn C.missing_vgpu_symbol()\n' +
 			'fn unresolved() { C.missing_vgpu_symbol() }')!
 		failed_link := os.exec([second, 'self', '-o', second])
@@ -405,6 +433,9 @@ fn main() ! {
 			"fn C.atoi(&char) int fn main() { println(C.atoi('123')) }",
 			"fn C.atoi(&char) int fn main() { s := '123' println(C.atoi(&char(s.str))) }",
 			r'fn main() { $if (macos && arm64 { println(1) } }',
+			'module main\n#flag darwin @VEXEROOT/../bad.o\nfn main() {}',
+			'module main\n#flag darwin @VEXEROOT/input.c\nfn main() {}',
+			'module main\n#flag darwin @VEXEROOT/input.o -flag\nfn main() {}',
 			'struct Plain {} fn f() IError { return Plain{} } fn main() {}',
 			'struct Bad { Error } pub fn (b Bad) msg() int { return 0 } fn f() ! { return Bad{} } fn main() {}',
 			'fn f(n int) int { return n } fn g(cb fn (string) int) {} fn main() { g(f) }',

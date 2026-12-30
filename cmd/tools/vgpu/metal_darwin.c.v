@@ -32,7 +32,7 @@ fn dispatch_metal(batch Batch, mut job Dispatch) ! {
 fn bootstrap(output string) ! {
 	root := os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu')
 	driver := os.join_path(root, 'standalone', 'driver.c.v')
-	object := compile_input(driver, output)!
+	object, mut objects := compile_input(driver, output)!
 	if output.ends_with('.o') {
 		os.write_file_array(output, object)!
 		return
@@ -51,7 +51,8 @@ fn bootstrap(output string) ! {
 		return error('could not build native Metal support: ${native.output}')
 	}
 	binary := os.join_path(dir, 'v_gpu')
-	link_object(obj, binary, [rt, '-framework', 'Foundation', '-framework', 'Metal', '-sectcreate',
-		'__DATA', '__vgpu_runtime', rt, '-sectcreate', '__DATA', '__vgpu_source', shader])!
+	objects << [rt, '-framework', 'Foundation', '-framework', 'Metal', '-sectcreate', '__DATA',
+		'__vgpu_runtime', rt, '-sectcreate', '__DATA', '__vgpu_source', shader]
+	link_object(obj, binary, objects)!
 	os.rename(binary, os.abs_path(output))!
 }

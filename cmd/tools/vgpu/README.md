@@ -123,6 +123,11 @@ build defines. Use explicit input files when other build selectors are needed.
   `maths.product()`. The host looks under the program directory, then `vlib` (relative to
   the working directory for the standalone compiler). Imported files must declare the
   module named by the final path component. Use plain dotted paths without aliases.
+- A directive such as `#flag darwin @VEXEROOT/vlib/os/execute_capture_nix.o` adds a prebuilt
+  object to the link. The device selects `darwin` and `macos` and returns path spans alongside
+  the Mach-O object. The bootstrap resolves paths under the V source root. The standalone
+  compiler uses the current directory, as for `vlib`. Raw `.o` output omits these dependencies.
+  Linking requires the objects to exist. The compiler does not build C sources for them.
 - Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
   Calls support up to eight arguments including an optional
   `...int` tail. The Darwin arm64 backend places variadic integers on the stack.

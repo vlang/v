@@ -1902,7 +1902,8 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
 
 GPU void compile_body(Input b, uint id) {
     GLOBAL Function &f = b.functions[id];
-    if (f.kind == WideAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl || f.kind == Signature)
+    if (f.kind == LinkInput || f.kind == WideAlias || f.kind == ByteArrayAlias ||
+        f.kind == EnumDecl || f.kind == Signature)
         return;
     Builder c = {b, f.body, f.base, f.limit, 0, 0, 0, f.file, {}, {}, {}, Void, f.mut_args, f.fallible, 0, 0};
     emit(c, 0xa9bf7bfd); // stp x29, x30, [sp, #-16]!

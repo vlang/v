@@ -197,7 +197,7 @@ void vg_report(unsigned pos, const char *message) {
 
 // Use the system linker directly. The compiler never needs a V executable
 // or Clang to run another self build.
-static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild) {
+static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *inputs) {
     NSString *obj = [dir stringByAppendingPathComponent:@"main.o"];
     if (![object writeToFile:obj atomically:NO]) return NO;
     NSTask *sdk = [NSTask new];
@@ -213,6 +213,7 @@ static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild) {
                       stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSMutableArray *args = [@[@"ld", @"-arch", @"arm64", @"-platform_version", @"macos",
                               @"11.0", @"11.0", @"-syslibroot", root, @"-o", output, obj, @"-lSystem"] mutableCopy];
+    [args addObjectsFromArray:inputs];
     if (rebuild) {
         NSString *rt = [dir stringByAppendingPathComponent:@"runtime.o"];
         NSString *shader = [dir stringByAppendingPathComponent:@"compiler.metal"];
@@ -237,9 +238,22 @@ int vg_finish(int index, int rebuild) {
         NSString *output = path.stringByStandardizingPath;
         NSFileManager *fs = NSFileManager.defaultManager;
         if (!output.isAbsolutePath) output = [fs.currentDirectoryPath stringByAppendingPathComponent:output];
+        // The device resolved target selectors and validated relative .o paths.
+        // As with vlib imports, the standalone driver uses the current V tree.
+        NSMutableOrderedSet *inputs = [NSMutableOrderedSet orderedSet];
+        if (state[1] > (object.length - state[2]) / 8) return 1;
+        const unsigned *spans = (const unsigned *)((const char *)object.bytes + state[2]);
+        for (unsigned i = 0; i < state[1]; i++) {
+            unsigned start = spans[2*i], end = spans[2*i+1];
+            if (start >= end || end > source.length) return 1;
+            NSString *name = [[NSString alloc] initWithBytes:(const char *)source.bytes + start
+                                                      length:end-start encoding:NSASCIIStringEncoding];
+            if (!name.length) return 1;
+            [inputs addObject:[fs.currentDirectoryPath stringByAppendingPathComponent:name]];
+        }
         struct stat dst, src;
         if (stat(output.fileSystemRepresentation, &dst) == 0) {
-            for (NSString *file in paths) {
+            for (NSString *file in [paths arrayByAddingObjectsFromArray:inputs.array]) {
                 if (!stat(file.fileSystemRepresentation, &src) && src.st_dev == dst.st_dev &&
                     src.st_ino == dst.st_ino) {
                     vg_message("input and output must be different");
@@ -258,7 +272,7 @@ int vg_finish(int index, int rebuild) {
             return 1;
         }
         NSString *binary = [dir stringByAppendingPathComponent:@"program"];
-        BOOL ok = link_object(dir, binary, rebuild) &&
+        BOOL ok = link_object(dir, binary, rebuild, inputs.array) &&
                   rename(binary.fileSystemRepresentation, output.fileSystemRepresentation) == 0;
         [fs removeItemAtPath:dir error:NULL];
         if (!ok) vg_message("link failed");

@@ -57,7 +57,14 @@ static int vgpu_submit(const char *shader, const char *const *names, const unsig
             return 0;
         }
         memcpy(result, state, sizes[2]);
-        if (!result[0] && result[2] <= sizes[6]) memcpy(object, buffers[6].contents, result[2]);
+        if (!result[0]) {
+            size_t length = result[2] + (size_t)result[1] * 8;
+            if (length > sizes[6]) {
+                snprintf(message, 4096, "invalid object and link input size");
+                return 0;
+            }
+            memcpy(object, buffers[6].contents, length);
+        }
         return 1;
     }
 }

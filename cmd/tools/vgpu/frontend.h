@@ -274,7 +274,7 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // V strings so a V argument cannot accidentally cross the C boundary.
 // Array depth occupies the high byte. Struct identity is the declaration
 // index, so equal spellings in different modules remain distinct.
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput };
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, CallbackBase = 1 << 18,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
@@ -739,6 +739,49 @@ GPU_NOINLINE void resolve_enums(Input b) {
     }
 }
 
+// Accept only object dependencies, never a free-form linker command. Keep
+// the VEXEROOT-relative path as a source span for the host's link step.
+GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
+    GLOBAL Token *t = b.tokens;
+    uint target = i+2;
+    uint line = t[i].start;
+    while (b.src[line] && b.src[line] != '\n' && b.src[line] != '\r') line++;
+    if (t[target].start >= line) return 2;
+    if (word(b, target, "windows") || word(b, target, "linux")) {
+        while (t[i].kind && t[i].start < line) i++;
+        return 0;
+    }
+    if (t[target].kind != Name || t[i+3].kind != '@' || !word(b, i+4, "VEXEROOT") ||
+        t[i+5].kind != '/' || t[i+3].end != t[i+4].start || t[i+4].end != t[i+5].start)
+        return 2;
+    uint start = t[i+5].end, end = start;
+    if (start >= line) return 2;
+    uint component = start;
+    for (; end < line; end++) {
+        uint ch = b.src[end];
+        if (ch == ' ' || ch == '\t') break;
+        if (ch == '/') {
+            if (component == end) return 2;
+            component = end+1;
+        } else if (!letter(ch) && !digit(ch) && ch != '-' && (ch != '.' || component == end))
+            return 2;
+    }
+    if (end-component < 3 || b.src[end-2] != '.' || b.src[end-1] != 'o') return 2;
+    uint next = i+6;
+    while (t[next].kind && t[next].start < end) next++;
+    if (t[next].kind && t[next].start < line) return 2;
+    if (word(b, target, "darwin") || word(b, target, "macos")) {
+        if (b.state->count == b.state->capacity) return 11;
+        Function input = {};
+        input.kind = LinkInput;
+        input.body = start;
+        input.end = end;
+        b.functions[b.state->count++] = input;
+    }
+    i = next;
+    return 0;
+}
+
 // Resolve signatures before launching body workers, including forward calls.
 GPU void index_program(Input b) {
     GLOBAL Token *t = b.tokens;
@@ -772,6 +815,11 @@ GPU void index_program(Input b) {
         }
         while (t[i].kind) {
             if (t[i].kind == Bad) return fail(b, i, 1);
+            if (t[i].kind == '#' && word(b, i+1, "flag")) {
+                uint err = object_flag(b, i);
+                if (err) return fail(b, i, err);
+                continue;
+            }
             Function f = {};
             f.base = t[i].start * 8;
             f.file = file;
