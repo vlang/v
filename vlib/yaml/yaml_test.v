@@ -1222,6 +1222,59 @@ fn test_hash_inside_a_plain_scalar_is_not_a_comment() ! {
 	assert doc.value('lead').string() == 'x'
 }
 
+fn test_comment_after_plain_scalar_quote_or_bracket_is_trimmed() ! {
+	doc := parse_text("a: don't # note\nb: foo [bar # baz\n")!
+	assert doc.value('a').string() == "don't"
+	assert doc.value('b').string() == 'foo [bar'
+}
+
+fn test_comment_inside_quoted_or_flow_scalar_is_preserved() ! {
+	doc := parse_text('a: "foo # note"\nb: [foo, "bar # baz"]\n')!
+	assert doc.value('a').string() == 'foo # note'
+	assert doc.value('b[1]').string() == 'bar # baz'
+}
+
+fn test_quoted_hash_after_scalar_start_is_preserved() ! {
+	for src, expected in {
+		// tags and anchors
+		'a: !!str "x # y"':                    '{"a":"x # y"}'
+		'a: !<tag:yaml.org,2002:str> "x # y"': '{"a":"x # y"}'
+		'a: &k "x # y" # c':                   '{"a":"x # y"}'
+		'- &k [a, "b # c"]':                   '[["a","b # c"]]'
+		'&k "a # b": 1':                       '{"a # b":1}'
+		'--- &a "x # y"':                      '"x # y"'
+		'v: [!!str "x # y"]':                  '{"v":["x # y"]}'
+		// explicit keys
+		'? "a # b"\n: 1':                      '{"a # b":1}'
+		'? a\n: "z # w"':                      '{"a":"z # w"}'
+		// JSON-style keys
+		'v: {"a":"x # y"}':                    '{"v":{"a":"x # y"}}'
+		'--- {"a":"x # y"}':                   '{"a":"x # y"}'
+		'v: {"a":["x # y"]}':                  '{"v":{"a":["x # y"]}}'
+		'v: {a: 1,"b":"c # d"}':               '{"v":{"a":1,"b":"c # d"}}'
+		'v: {a:["x # y"]}':                    '{"v":{"a":["x # y"]}}'
+	} {
+		assert parse_text(src + '\n')!.to_json() == expected, src
+	}
+}
+
+fn test_comment_after_quote_inside_plain_scalar_is_trimmed() ! {
+	for src, expected in {
+		'a: b, "c # d':          '{"a":"b, \\"c"}'
+		'- a - "b # c':          '["a - \\"b"]'
+		'- a ? "b # c':          '["a ? \\"b"]'
+		'a: b &c "d # e':        '{"a":"b &c \\"d"}'
+		'a: b:"c # d':           '{"a":"b:\\"c"}'
+		'a: -"b # c':            '{"a":"-\\"b"}'
+		'a: b], [c # d':         '{"a":"b], [c"}'
+		'a: [b] # c ]':          '{"a":["b"]}'
+		'a: à "b # c':           '{"a":"à \\"b"}'
+		'v: [a:"b", "c # d"] #': '{"v":["a:\\"b\\"","c # d"]}'
+	} {
+		assert parse_text(src + '\n')!.to_json() == expected, src
+	}
+}
+
 fn test_parse_compact_nested_sequence() ! {
 	// `- - a` opens a sequence inside a sequence entry on the same line; its next
 	// entries line up with the inner `-`, so it must not read as bad indentation

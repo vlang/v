@@ -1343,6 +1343,11 @@ fn (mut p Parser) gather_quoted_continuation(initial string) !string {
 	return buf.bytestr()
 }
 
+// strip_comments returns `line` without its trailing comment and white space.
+// A quote or a bracket is syntax only where a scalar can start: at the line start, after a `- `,
+// `? ` or `: ` indicator, after a tag or an anchor, and inside brackets also after `[`, `{`, `,`
+// and the `:` of a JSON-style `"key":value`. Elsewhere it is an ordinary character of a plain
+// scalar, as in `don't`. Inside brackets, `[` and `{` always open a nested collection.
 fn strip_comments(line string) string {
 	// Fast path: the overwhelming majority of YAML lines have no `#`.
 	if !line.contains_u8(`#`) {
@@ -1351,10 +1356,10 @@ fn strip_comments(line string) string {
 	mut in_single := false
 	mut in_double := false
 	mut escape := false
-	mut bracket_depth := 0
-	mut brace_depth := 0
-	mut i := 0
-	for i < line.len {
+	mut depth := 0
+	mut at_scalar_start := true
+	mut after_node := false // after a quoted scalar or a flow collection
+	for i := 0; i < line.len; i++ {
 		ch := line[i]
 		if in_double {
 			if escape {
@@ -1364,55 +1369,73 @@ fn strip_comments(line string) string {
 			} else if ch == `"` {
 				in_double = false
 			}
-			i++
 			continue
 		}
 		if in_single {
 			if ch == `'` {
 				if i + 1 < line.len && line[i + 1] == `'` {
-					i += 2
+					i++
 					continue
 				}
 				in_single = false
 			}
-			i++
 			continue
 		}
+		if ch in [` `, `\t`] {
+			continue
+		}
+		// a comment starts at a `#` that begins the line or follows white space;
+		// elsewhere (`a#b`, `file.arxml#Cluster`) it is part of the scalar
+		if ch == `#` && (i == 0 || line[i - 1] in [` `, `\t`]) {
+			return line[..i].trim_right(' \t')
+		}
+		can_open := at_scalar_start
+		is_json_key := after_node && depth > 0
+		at_scalar_start = false
+		after_node = false
 		match ch {
-			`"` {
-				in_double = true
-			}
-			`'` {
-				in_single = true
-			}
-			`[` {
-				bracket_depth++
-			}
-			`]` {
-				if bracket_depth > 0 {
-					bracket_depth--
+			`"`, `'` {
+				if can_open {
+					in_double = ch == `"`
+					in_single = ch == `'`
+					after_node = true
 				}
 			}
-			`{` {
-				brace_depth++
-			}
-			`}` {
-				if brace_depth > 0 {
-					brace_depth--
+			`[`, `{` {
+				if can_open || depth > 0 {
+					depth++
+					at_scalar_start = true
 				}
 			}
-			`#` {
-				// a comment starts at a `#` that begins the line or follows white space;
-				// elsewhere (`a#b`, `file.arxml#Cluster`) it is part of the scalar
-				if bracket_depth == 0 && brace_depth == 0
-					&& (i == 0 || line[i - 1] == ` ` || line[i - 1] == `\t`) {
-					return line[..i].trim_right(' \t')
+			`]`, `}` {
+				if depth > 0 {
+					depth--
+					after_node = true
+				}
+			}
+			`,` {
+				at_scalar_start = depth > 0
+			}
+			`:`, `-`, `?` {
+				is_indicator := i + 1 == line.len || line[i + 1] in [` `, `\t`]
+				at_scalar_start = if ch == `:` {
+					is_indicator || is_json_key
+				} else {
+					is_indicator && can_open
+				}
+			}
+			`!`, `&` {
+				if can_open {
+					// skip the tag or the anchor, its scalar comes next
+					for i + 1 < line.len && line[i + 1] !in [` `, `\t`]
+						&& (depth == 0 || line[i + 1] !in [`,`, `[`, `]`, `{`, `}`]) {
+						i++
+					}
+					at_scalar_start = true
 				}
 			}
 			else {}
 		}
-
-		i++
 	}
 	return line.trim_right(' \t')
 }
