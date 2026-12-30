@@ -10035,3 +10035,133 @@ fn main() {
 	check_ownership_c_only_acceptances('factory_field_valid', accepted)
 	check_ownership_rejections('factory_field_too_short', rejected)
 }
+
+// Regression tests for the -ownership borrow/lifetime false rejections reported in
+// issues #36513-#36517. Each program below was rejected by the ownership checker
+// before the fix; each must now compile and run cleanly.
+
+fn test_ownership_deref_read_in_value_contexts() {
+	v_bin := ownership_compiler
+	res := run_autofree_program(v_bin, 'issue36513_deref_reads', r"fn show(v int) {
+	println(v)
+}
+
+fn main() {
+	mut n := 3
+	r := &n
+	println(*r + 1)
+	println(*r < 5)
+	println(-*r)
+	show(*r)
+	n = 4
+	println(n)
+}
+")
+	assert res.exit_code == 0, res.output
+}
+
+fn test_ownership_pointer_reassign_with_field_borrow() {
+	v_bin := ownership_compiler
+	res := run_autofree_program(v_bin, 'issue36514_ptr_reassign', r"struct Node {
+	id int
+}
+
+fn main() {
+	mut t := &Node{id: 1}
+	last := &Node{id: 2}
+	id := &t.id
+	t = last
+	println(*id)
+	println(t.id)
+}
+")
+	assert res.exit_code == 0, res.output
+}
+
+fn test_ownership_voidptr_from_scalar_param_not_local() {
+	v_bin := ownership_compiler
+	res := run_autofree_program(v_bin, 'issue36515_voidptr_scalar', r"struct Region {
+	base u64
+}
+
+fn addr(n u64) voidptr {
+	return voidptr(uint(n))
+}
+
+fn main() {
+	r := Region{base: 4096}
+	println(addr(r.base))
+}
+")
+	assert res.exit_code == 0, res.output
+}
+
+fn test_ownership_ierror_two_level_return_moves() {
+	v_bin := ownership_compiler
+	res := run_autofree_program(v_bin, 'issue36516_ierror_two_level', r"struct Job {
+	err IError = none
+}
+
+fn (j &Job) failure() IError {
+	return j.err
+}
+
+fn (j &Job) result() IError {
+	err := j.failure()
+	return err
+}
+
+fn (j &Job) check() ! {
+	err := j.result()
+	if err !is none {
+		return err
+	}
+}
+
+fn main() {
+	job := Job{error('failed')}
+	job.check() or { println(err) }
+}
+")
+	assert res.exit_code == 0, res.output
+}
+
+fn test_ownership_defer_smartcast_at_return() {
+	v_bin := ownership_compiler
+	res := run_autofree_program(v_bin, 'issue36517_defer_smartcast', r"interface File {
+	close()
+}
+
+interface Reader {
+	read() string
+}
+
+struct Log {
+	text string
+}
+
+fn (l Log) close() {
+	println('close')
+}
+
+fn (l Log) read() string {
+	return l.text
+}
+
+fn show(file File) string {
+	defer {
+		file.close()
+	}
+	if file is Reader {
+		return file.read()
+	}
+	return ''
+}
+
+fn main() {
+	n := 1
+	println(show(Log{'log ${n}'}))
+}
+")
+	assert res.exit_code == 0, res.output
+}
