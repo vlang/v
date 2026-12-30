@@ -30166,6 +30166,13 @@ pub fn (mut t Transformer) make_paren(expr NodeId) NodeId {
 }
 
 fn (mut t Transformer) make_typed_if(cond NodeId, then_block NodeId, else_block NodeId, typ u32) NodeId {
+	// The checker recorded no scope for these branches. Without the mark, a branch would take the
+	// cleanup of the source block that contains this expression.
+	for block in [then_block, else_block] {
+		if block >= 0 && t.a.nodes[block].kind == .block && t.a.nodes[block].value == '' {
+			t.a.nodes[block].value = skip_scope_drops_block_value
+		}
+	}
 	start := t.a.children.len
 	t.a.children << cond
 	t.a.children << then_block
