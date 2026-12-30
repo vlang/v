@@ -163,3 +163,27 @@ fn test_captured_mutable_function() {
 	k()
 	assert f(3) == 4
 }
+
+fn call_generic_optional[T](f ?T, x int) int {
+	g := f or { return -1 }
+	return g(x)
+}
+
+fn test_for_mut_optional_function() {
+	c := Caller{}
+	mut functions := [?IntFn(inc)]
+	assert typeof(functions).name == '[]?IntFn'
+	functions << none
+	mut results := []int{}
+	for mut f in functions {
+		results << [call_optional(f, 3), call_optional(same(f), 3), call_optional(c.same(f), 3),
+			call_generic_optional(f, 3)]
+	}
+	assert results == [4, 4, 4, 4, -1, -1, -1, -1]
+	mut by_name := map[string]?IntFn{}
+	by_name['a'] = inc
+	for _, mut f in by_name {
+		assert call_optional(f, 3) == 4
+	}
+	assert call_optional(functions[0], 3) == 4
+}

@@ -237,3 +237,79 @@ fn test_checked_instances_have_the_type_of_the_value() {
 		})
 	}
 }
+
+fn (m Maker) describe_option[U](value ?U) string {
+	return if v := value { '${U.name}:${v}' } else { '${U.name}:none' }
+}
+
+fn describe_option[U](value ?U) string {
+	return if v := value { '${U.name}:${v}' } else { '${U.name}:none' }
+}
+
+fn option_text(value ?string) string {
+	return value or { 'none' }
+}
+
+fn option_name(value ?Point) string {
+	p := value or { return 'none' }
+	return p.name
+}
+
+fn option_sum(value ?[]int) int {
+	list := value or { return -1 }
+	mut sum := 0
+	for x in list {
+		sum += x
+	}
+	return sum
+}
+
+struct OptionHolder {
+	value ?int
+}
+
+fn test_for_mut_option_as_option_argument() {
+	m := Maker{}
+	mut seen := []string{}
+	mut numbers := [?int(5), ?int(none)]
+	for mut x in numbers {
+		seen << describe_option(x)
+		seen << m.describe_option(x)
+		mut copy := x
+		seen << describe_option(copy)
+		copy = x
+		seen << describe_option(copy)
+		holder := OptionHolder{
+			value: x
+		}
+		seen << describe_option(holder.value)
+		mut list := []?int{}
+		list << x
+		seen << describe_option(list[0])
+	}
+	assert seen == ['int:5', 'int:5', 'int:5', 'int:5', 'int:5', 'int:5', 'int:none', 'int:none',
+		'int:none', 'int:none', 'int:none', 'int:none']
+	mut by_name := {
+		'a': ?string('b')
+		'c': ?string(none)
+	}
+	mut texts := []string{}
+	for _, mut x in by_name {
+		texts << [option_text(x), describe_option(x)]
+		x = 'd'
+		texts << option_text(x)
+	}
+	assert texts == ['b', 'string:b', 'd', 'none', 'string:none', 'd']
+	mut points := [?Point(Point{1, 'a'}), ?Point(none)]
+	mut names := []string{}
+	for mut x in points {
+		names << option_name(x)
+	}
+	assert names == ['a', 'none']
+	mut lists := [?[]int([1, 2]), ?[]int(none)]
+	mut sums := []int{}
+	for mut x in lists {
+		sums << option_sum(x)
+	}
+	assert sums == [3, -1]
+}
