@@ -5178,7 +5178,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 					} else {
 						expected
 					}
-					if !tc.ownership_clone_autofree_aggregate_alias('', value_id, clone_type, true) {
+					if !tc.ownership_clone_autofree_aggregate_alias(value_id, clone_type, true) {
 						tc.ownership_consume_expr(value_id, 'struct field', value_id)
 					}
 				}

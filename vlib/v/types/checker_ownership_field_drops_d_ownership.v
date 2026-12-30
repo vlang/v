@@ -18,6 +18,12 @@ struct FieldDropScan {
 mut:
 	types   []u32 // the struct types with an assigned field; a mask has bit `i` for types[i]
 	blocked u64
+	// error_holders is the mask of the types that hold an error in an assigned field, directly
+	// or in a nested struct. The type of the error does not lead back to them.
+	error_holders u64
+	// error_outside is the result of field_drop_outside for an error, if has_error_outside.
+	error_outside     u64
+	has_error_outside bool
 	// held and reached are the masks of the types that a type holds by value, and of those
 	// that it holds or can reach through a pointer.
 	held         map[u32]u64
@@ -97,8 +103,8 @@ const field_drop_all_types = ~u64(0)
 // so it runs after the check of all of them and before lowering.
 fn (mut tc TypeChecker) ownership_prepare_field_drops() {
 	tc.ownership.field_drop_types = map[u32]bool{}
-	tc.ownership_prepare_borrowed_fields(true)
-	if !tc.autofree_mode || tc.ownership.field_drop_assigns.len == 0 {
+	if !tc.autofree_mode
+		|| (tc.ownership.field_drop_assigns.len == 0 && tc.ownership.error_field_assigns.len == 0) {
 		return
 	}
 	mut scan := FieldDropScan{}
@@ -107,6 +113,7 @@ fn (mut tc TypeChecker) ownership_prepare_field_drops() {
 			scan.types << name
 		}
 	}
+	tc.field_drop_add_error_holders(mut scan)
 	for i, name in scan.types {
 		tc.field_drop_note_name(mut scan, flat.source_type_name(name), u64(1) << u32(i))
 	}
@@ -149,6 +156,14 @@ fn (mut tc TypeChecker) ownership_prepare_field_drops() {
 	for i, name in scan.types {
 		if scan.blocked & (u64(1) << u32(i)) == 0 {
 			tc.ownership.field_drop_types[name] = true
+		}
+	}
+	for id, name in tc.ownership.error_field_assigns.clone() {
+		// The structs in the replaced value must not be blocked either.
+		index := scan.types.index(name)
+		if index < 0 || scan.error_holders & (u64(1) << u32(index)) == 0
+			|| tc.field_drop_held(mut scan, tc.parse_type(name)) & scan.blocked != 0 {
+			tc.ownership.error_field_assigns.delete(id)
 		}
 	}
 }
@@ -346,64 +361,71 @@ fn (tc &TypeChecker) field_drop_module_sees(scan &FieldDropScan, node &flat.Node
 // field may drop the previous value of the field: the ownership analysis saw it, and nothing
 // in the program can share the storage of such a value.
 pub fn (tc &TypeChecker) ownership_field_assign_drops_previous(id flat.NodeId, typ Type) bool {
-	return tc.ownership != unsafe { nil } && int(id) in tc.ownership.field_drop_assigns
-		&& tc.ownership.field_drop_types[unalias_type(typ).source_type_id()]
+	return tc.ownership != unsafe { nil } && ((int(id) in tc.ownership.field_drop_assigns
+		&& tc.ownership.field_drop_types[unalias_type(typ).source_type_id()])
+		|| int(id) in tc.ownership.error_field_assigns)
 }
 
-// ownership_prepare_borrowed_fields records in borrowed_fields the fields whose value the program
-// uses without a copy: `for e in x.errors {`, `(x.rec or { Rec{} }).err`, `IError(x.err)`,
-// `unsafe { x.err }`, and the source of a guard. A new value of such a field can't free the
-// previous one. It runs before the check of the bodies, without the guards over a field, and
-// after it, when it also skips only those that ownership_copy_guarded_field made safe.
-fn (mut tc TypeChecker) ownership_prepare_borrowed_fields(is_checked bool) {
-	tc.ownership.borrowed_fields = map[string]bool{}
-	if !tc.autofree_mode {
+// ownership_note_error_field_assign records the assignment `assign_id` to the field `lhs_id` if
+// its type `typ` holds an error, such as `?IError`, `[]IError` or a struct with such a field, and
+// a copy of the value shares nothing with it.
+fn (mut tc TypeChecker) ownership_note_error_field_assign(lhs_id flat.NodeId, typ Type, assign_id flat.NodeId) {
+	if !tc.autofree_mode || tc.a.node(lhs_id).kind != .selector
+		|| tc.ownership_type_is_custom_drop_struct(typ)
+		|| tc.ownership_drop_methods_for_type(typ).len == 0
+		|| tc.ownership_default_clone_missing_method(typ) != none
+		|| !tc.field_drop_clone_is_deep(typ, 0) {
 		return
 	}
-	for node in tc.a.nodes {
-		if node.children_count == 0 {
-			continue
-		}
-		// `x.err = IError(value)` and `Holder{err: IError(value)}` share the parts of `value`.
-		if node.kind in [.selector_assign, .field_init] {
-			value := tc.a.node(tc.field_drop_unwrap_unsafe(tc.a.child(&node, node.children_count - 1)))
-			if value.kind == .cast_expr && value.children_count > 0
-				&& tc.a.child_node(value, 0).kind in [.ident, .selector, .index] {
-				target := if node.kind == .field_init {
-					node.value
-				} else {
-					tc.borrowed_field_name(tc.a.child(&node, 0))
-				}
-				if target != '' {
-					tc.ownership.borrowed_fields[target] = true
-				}
+	lhs := tc.a.node(lhs_id)
+	base := unalias_type(unwrap_all_pointers(unalias_type(tc.resolve_type(tc.a.child(lhs, 0)))))
+	holder := tc.field_drop_declaring_struct(base, lhs.value, 0) or { return }
+	mut st := tc.ownership_state()
+	st.error_field_assigns[int(assign_id)] = holder
+	tc.ownership_note_drop_types(st.cur_fn, [
+		OwnershipDropEntry{
+			type_name: typ.source_type_id()
+		},
+	])
+}
+
+// field_drop_declaring_struct returns the struct that declares the field `name` of a `typ`: the
+// type itself, or one that it embeds.
+fn (tc &TypeChecker) field_drop_declaring_struct(typ Type, name string, depth int) ?u32 {
+	if typ !is Struct || depth > 16 { return none }
+	fields := tc.struct_fields_for_type(typ.source_type_id())
+	if fields.any(it.name == name) { return typ.source_type_id() }
+	for field in fields {
+		embedded := embedded_field_type(field) or { continue }
+		clean := unalias_type(unwrap_all_pointers(unalias_type(embedded)))
+		if holder := tc.field_drop_declaring_struct(clean, name, depth + 1) { return holder }
+	}
+	return none
+}
+
+// field_drop_add_error_holders adds the structs of error_field_assigns to the scan, with each
+// struct in their fields that holds an error. A struct is left out if there is no room for all.
+fn (mut tc TypeChecker) field_drop_add_error_holders(mut scan FieldDropScan) {
+	mut noted := map[u32]bool{}
+	for _, name in tc.ownership.error_field_assigns {
+		if noted[name] { continue }
+		if scan.types.len >= 64 { break }
+		noted[name] = true
+		mut seen := map[u32]bool{}
+		tc.field_drop_type_mask(scan, tc.parse_type(name), false, mut seen)
+		mut types := [name]
+		for held, _ in seen {
+			typ := tc.parse_type(held)
+			if held != name && typ is Struct && tc.ownership_drop_methods_for_type(typ).len > 0 {
+				types << held
 			}
 		}
-		mut source := flat.empty_node
-		if node.kind == .if_expr {
-			cond := tc.a.child_node(&node, 0)
-			if cond.kind == .decl_assign && cond.children_count > 1 {
-				source = tc.a.child(cond, 1)
-				if tc.a.node(tc.ownership_unwrap_expr(source)).kind == .selector
-					&& (!is_checked || tc.ownership.guarded_fields[int(source)]) {
-					continue
-				}
-			}
-		} else if node.kind == .for_in_stmt && node.children_count > 2 {
-			source = tc.a.child(&node, 2)
-		} else if node.kind == .selector {
-			value := tc.a.child(&node, 0)
-			if tc.a.node(tc.field_drop_unwrap_unsafe(value)).kind == .or_expr {
-				source = value
-			}
-		} else if node.kind == .cast_expr {
-			source = tc.a.child(&node, 0)
-		} else if node.kind == .block && node.value == 'unsafe' {
-			source = tc.a.child(&node, node.children_count - 1)
-		}
-		name := tc.borrowed_field_name(source)
-		if name != '' {
-			tc.ownership.borrowed_fields[name] = true
+		added := types.filter(it !in scan.types)
+		if scan.types.len + added.len > 64 { continue }
+		for held in types {
+			index := scan.types.index(held)
+			scan.error_holders |= u64(1) << u32(if index >= 0 { index } else { scan.types.len })
+			if index < 0 { scan.types << held }
 		}
 	}
 }
@@ -473,7 +495,7 @@ fn (mut tc TypeChecker) ownership_prepare_replaced_fields() {
 	mut assigned := map[string]bool{}
 	for node in tc.a.nodes {
 		if node.kind == .selector_assign && node.children_count > 0 {
-			assigned[tc.borrowed_field_name(tc.a.child(&node, 0))] = true
+			assigned[tc.a.child_node(&node, 0).value] = true
 		}
 	}
 	mut seen := map[u32]bool{}
@@ -513,97 +535,6 @@ fn (mut tc TypeChecker) note_replaced_fields(typ Type, mut seen map[u32]bool) {
 		}
 		else {}
 	}
-}
-
-// borrowed_field_name returns the name of the field, or of the array or map, that holds the
-// value `id`: `items` for `x.items[0]`. It returns an empty string for any other expression.
-fn (tc &TypeChecker) borrowed_field_name(id flat.NodeId) string {
-	mut cur := id
-	mut is_element := false
-	for tc.valid_node_id(cur) {
-		node := tc.a.node(cur)
-		if node.kind == .selector {
-			return node.value
-		}
-		if node.kind == .ident {
-			return if is_element { node.value } else { '' }
-		}
-		if node.children_count == 0 || !(node.kind in [.index, .paren, .or_expr, .expr_stmt, .as_expr,
-			.cast_expr]
-			|| (node.kind == .block && node.value == 'unsafe')) {
-			break
-		}
-		is_element = is_element || node.kind == .index
-		cur = tc.a.child(node, 0)
-	}
-	return ''
-}
-
-// ownership_field_is_borrowed reports whether the program uses the value of the field `lhs_id`,
-// or a part of its type `typ`, without a copy.
-pub fn (tc &TypeChecker) ownership_field_is_borrowed(lhs_id flat.NodeId, typ Type) bool {
-	mut cur := lhs_id
-	for tc.valid_node_id(cur) {
-		node := tc.a.node(cur)
-		if tc.ownership.borrowed_fields[tc.borrowed_field_name(cur)] {
-			return true
-		}
-		if node.children_count == 0 {
-			break
-		}
-		cur = tc.a.child(node, 0)
-	}
-	mut seen := map[u32]bool{}
-	return tc.type_has_borrowed_field(typ, mut seen)
-}
-
-// ownership_target_frees_previous reports whether `target`, such as `h.err`, is a field of type
-// `typ` whose value the program always copies (see ownership_field_is_borrowed).
-fn (tc &TypeChecker) ownership_target_frees_previous(target string, typ Type) bool {
-	names := target.replace('[', '.').split('.')
-	if names.len < 2 || names.any(tc.ownership.borrowed_fields[it]) {
-		return false
-	}
-	mut seen := map[u32]bool{}
-	return !tc.type_has_borrowed_field(typ, mut seen)
-}
-
-// type_has_borrowed_field reports whether a value of type `typ` contains a field of
-// borrowed_fields, or a sum type.
-fn (tc &TypeChecker) type_has_borrowed_field(typ Type, mut seen map[u32]bool) bool {
-	clean := unalias_type(typ)
-	match clean {
-		OptionType, ResultType {
-			return tc.type_has_borrowed_field(clean.base_type, mut seen)
-		}
-		Array, ArrayFixed {
-			return tc.type_has_borrowed_field(clean.elem_type, mut seen)
-		}
-		Map {
-			return tc.type_has_borrowed_field(clean.key_type, mut seen)
-				|| tc.type_has_borrowed_field(clean.value_type, mut seen)
-		}
-		SumType {
-			// Values of a sum type can share the storage of a variant.
-			return true
-		}
-		Struct {
-			name := clean.source_type_id()
-			if seen[name] {
-				return false
-			}
-			seen[name] = true
-			for field in tc.struct_fields_for_type(name) {
-				if tc.ownership.borrowed_fields[field.name]
-					|| tc.type_has_borrowed_field(field.typ, mut seen) {
-					return true
-				}
-			}
-		}
-		else {}
-	}
-
-	return false
 }
 
 // is_done reports whether every type is blocked.
@@ -742,6 +673,19 @@ fn (tc &TypeChecker) field_drop_outside(mut scan FieldDropScan, typ Type, depth 
 			}
 			return mask
 		}
+		Interface {
+			if !is_ierror_type(typ) { return field_drop_all_types }
+			if !scan.has_error_outside {
+				// An error in another error adds nothing, so this also ends the recursion.
+				scan.has_error_outside = true
+				mut mask := u64(0)
+				for impl in tc.ierror_impl_names() {
+					mask |= tc.field_drop_outside(mut scan, tc.parse_type(impl), 0)
+				}
+				scan.error_outside = mask
+			}
+			return scan.error_outside
+		}
 		String, Primitive, Char, Rune, ISize, USize, Enum, None, Void {
 			return 0
 		}
@@ -803,6 +747,9 @@ fn (tc &TypeChecker) field_drop_clone_is_deep(typ Type, depth int) bool {
 			name := clean.source_type_id()
 			return depth < 16 && name !in tc.unions
 				&& tc.struct_fields_for_type(name).all(tc.field_drop_clone_is_deep(it.typ, depth + 1))
+		}
+		Interface {
+			return is_ierror_type(clean) && tc.ownership_default_clone_missing_method(clean) == none
 		}
 		else {
 			return tc.field_drop_is_plain(clean, depth + 1)
@@ -901,6 +848,20 @@ fn (tc &TypeChecker) field_drop_place(scan &FieldDropScan, id flat.NodeId) (bool
 	return false, through, in_heap
 }
 
+// field_drop_error_place_mask returns the mask of the error holders that a pointer to the storage
+// `id` leads into, unless the type of the storage tells that itself.
+fn (tc &TypeChecker) field_drop_error_place_mask(mut scan FieldDropScan, id flat.NodeId) u64 {
+	_, through, _ := tc.field_drop_place(scan, id)
+	mask := through & scan.error_holders
+	if mask == 0 { return 0 }
+	typ := tc.field_drop_type(id)
+	return if tc.field_drop_held(mut scan, typ) != 0 || tc.field_drop_is_plain(typ, 0) {
+		0
+	} else {
+		mask
+	}
+}
+
 // field_drop_effects returns the mask of the types whose fields the calls in `id` may
 // replace.
 fn (tc &TypeChecker) field_drop_effects(mut scan FieldDropScan, id flat.NodeId) u64 {
@@ -996,6 +957,12 @@ fn (mut tc TypeChecker) field_drop_store(mut scan FieldDropScan, id flat.NodeId,
 		scan.blocked |= owner
 	}
 	is_place, _, _ := tc.field_drop_place(scan, source)
+	if is_place && tc.ownership.guarded_fields[int(id)] && tc.field_drop_held(mut scan, dest) == 0 {
+		// The guard has a copy, or its body can't replace the field. An assignment can still
+		// replace a part of a struct.
+		tc.field_drop_walk(mut scan, source, .copy)
+		return
+	}
 	if is_place {
 		mut mask := tc.field_drop_place_mask(mut scan, source)
 		if !tc.field_drop_is_plain(typ, 0) && unalias_type(typ) !is Pointer {
@@ -1012,7 +979,7 @@ fn (mut tc TypeChecker) field_drop_store(mut scan FieldDropScan, id flat.NodeId,
 		tc.field_drop_walk(mut scan, source, .copy)
 		return
 	}
-	if owner != 0 && node.kind != .string_literal
+	if owner != 0 && node.kind !in [.string_literal, .none_expr]
 		&& (node.kind != .call || tc.field_drop_held(mut scan, typ) == 0)
 		&& !tc.field_drop_is_plain(typ, 0) && unalias_type(typ) !is Pointer
 		&& !tc.ownership_value_has_independent_storage(source, typ.source_type_id(), []flat.NodeId{}, 0) {
@@ -1366,6 +1333,7 @@ fn (mut tc TypeChecker) field_drop_walk(mut scan FieldDropScan, id flat.NodeId, 
 				if in_heap && use != .read {
 					scan.blocked |= through
 				}
+				scan.blocked |= tc.field_drop_error_place_mask(mut scan, child)
 				kind := tc.a.node(tc.ownership_unwrap_expr(child)).kind
 				tc.field_drop_walk(mut scan, child, if kind in [.ident, .selector, .index] {
 					.read
@@ -1618,7 +1586,10 @@ fn (mut tc TypeChecker) field_drop_walk_call(mut scan FieldDropScan, id flat.Nod
 				&& int(operand) in tc.ownership.field_drop_assigns) {
 			typ := tc.field_drop_type(operand)
 			param := if is_known { params[i] } else { Type(Unknown{}) }
-			if !is_known {
+			if i == 0 && has_receiver && operands.len == 1
+				&& tc.field_drop_error_method_is_read(callee.value, typ) {
+				scan.blocked |= mask & tc.field_drop_outside(mut scan, typ, 0)
+			} else if !is_known {
 				scan.blocked |= mask
 			} else if unalias_type(param) is Pointer && unalias_type(typ) !is Pointer {
 				// The callee gets the address of the storage.
@@ -1627,6 +1598,8 @@ fn (mut tc TypeChecker) field_drop_walk_call(mut scan FieldDropScan, id flat.Nod
 					scan.blocked |= mask
 				} else if in_heap {
 					scan.blocked |= through
+				} else {
+					scan.blocked |= tc.field_drop_error_place_mask(mut scan, operand)
 				}
 			} else if unalias_type(typ) is Pointer
 				|| !tc.field_drop_param_is_safe(mut scan, name, i, param, typ) {
@@ -1645,6 +1618,13 @@ fn (mut tc TypeChecker) field_drop_walk_call(mut scan FieldDropScan, id flat.Nod
 		}
 		tc.field_drop_walk(mut scan, operand, if is_place { .read } else { .keep })
 	}
+}
+
+// field_drop_error_method_is_read reports whether the call `err.method()` of an error `typ` gives
+// a value that does not use the storage of the error.
+fn (tc &TypeChecker) field_drop_error_method_is_read(method string, typ Type) bool {
+	return unalias_type(typ) is Interface && is_ierror_type(typ) && (method == 'code'
+		|| (method in ['msg', 'str'] && tc.ownership_error_method_returns_copy(method)))
 }
 
 // ownership_fn_is_destructor reports whether `name` is a `free` or `drop` method.

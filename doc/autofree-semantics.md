@@ -177,6 +177,13 @@ constant, a map, interface, sum type, union, or a custom `free()` needs a
 compatible `clone()` method. The checker considers all possible implementations when the concrete
 error type is unknown.
 
+An assignment to a field that holds an error, such as a field of type `?IError`,
+frees the previous error. This needs proof that every value of the struct is the
+only owner of its error: each store and read of the field in the program copies the
+error, moves it, or only looks at it. A cast, a channel, `unsafe`, or a generic or
+`@[manualfree]` function can share the error. The assignment then leaks the previous
+one instead.
+
 ## Temporary method receivers
 
 A fresh owned value used as a method receiver is released after the call when

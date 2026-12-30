@@ -296,6 +296,262 @@ fn main() {
 }
 "
 
+// Each case reads or stores an error without a copy, so the previous error must not be freed. The
+// decision is made by type, so each case has its own struct. `$for` stops it for the whole module.
+const autofree_error_field_not_copied_source = autofree_error_field_types + "
+struct AsCast { mut: last IError = none }
+struct Matched { mut: last IError = none }
+struct Sent { mut: last IError = none }
+struct Global { mut: last IError = none }
+struct Arg { mut: last IError = none }
+struct ElemArg { mut: list []IError }
+struct GenericRead { mut: last IError = none }
+struct Cell[T] { mut: last T }
+struct Tagged[T] {
+mut:
+	last IError = none
+	tag   T
+}
+struct Variadic { mut: last IError = none }
+struct Branches {
+mut:
+	last   IError = none
+	option ?IError
+}
+struct Manual { mut: last ?IError }
+struct Pointed { mut: last IError = none }
+struct Base { mut: last IError = none }
+struct Outer {
+	Base
+}
+interface HasValue { last IError }
+struct Boxed { mut: last IError = none }
+struct Element { mut: list []IError }
+
+__global global_holder = Global{}
+
+fn (mut m Matched) reset() {
+	m.last = none
+}
+
+fn (mut a Arg) fail(e IError, n int) string {
+	a.last = none
+	reuse(n)
+	return e.msg().clone()
+}
+
+fn use(mut h ElemArg, e IError, n int) string {
+	h.list = []
+	reuse(n)
+	return e.msg().clone()
+}
+
+fn read_generic[T](mut h GenericRead, _ T, n int) string {
+	x := h.last
+	h.last = none
+	reuse(n)
+	return x.msg().clone()
+}
+
+fn (mut c Cell[T]) set(value T) {
+	c.last = value
+}
+
+fn (mut t Tagged[T]) set(e IError) {
+	t.last = e
+}
+
+fn (mut v Variadic) set(errors ...IError) {
+	v.last = errors[0]
+}
+
+fn pick(mut b Branches, x IError, y IError, first bool) {
+	b.last = if first { x } else { y }
+	b.option = match first {
+		true { x }
+		else { y }
+	}
+}
+
+@[manualfree]
+fn keep_manual(mut m Manual, e IError) {
+	m.last = e
+}
+
+fn deref(e &IError) IError {
+	return *e
+}
+
+fn (b &Base) get() IError {
+	return b.last
+}
+
+fn get_boxed(h HasValue) IError {
+	return h.last
+}
+
+fn (mut e Element) set(err IError) {
+	e.list[0] = err
+}
+
+// reuse reuses storage that was freed by mistake.
+fn reuse(n int) {
+	other := ['x'.repeat(4 * n), 'y'.repeat(4 * n), 'z'.repeat(4 * n)]
+	assert other.len == 3
+}
+
+fn expect(name string, got string, n int) {
+	if got != 'made'.repeat(n) {
+		println('changed: ' + name)
+	}
+}
+
+fn check_reads(n int) {
+	mut as_cast := AsCast{ last: new_error(n) }
+	x := as_cast.last as TextError
+	as_cast.last = none
+	reuse(n)
+	expect('as', x.text, n)
+
+	mut matched := Matched{ last: new_error(n) }
+	match matched.last {
+		TextError {
+			y := matched.last
+			matched.reset()
+			reuse(n)
+			expect('match', y.text, n)
+		}
+		else {}
+	}
+
+	mut sent := Sent{ last: new_error(n) }
+	ch := chan IError{cap: 1}
+	ch <- sent.last
+	sent.last = none
+	reuse(n)
+	received := <-ch
+	expect('channel', received.msg(), n)
+
+	global_holder.last = new_error(n)
+	from_global := global_holder.last
+	global_holder.last = none
+	reuse(n)
+	expect('global', from_global.msg(), n)
+
+	mut arg := Arg{ last: new_error(n) }
+	expect('argument', arg.fail(arg.last, n), n)
+
+	mut elem_arg := ElemArg{ list: [new_error(n)] }
+	expect('element argument', use(mut elem_arg, elem_arg.list[0], n), n)
+
+	mut generic_read := GenericRead{ last: new_error(n) }
+	expect('generic read', read_generic(mut generic_read, 1, n), n)
+
+	mut pointed := Pointed{ last: new_error(n) }
+	by_pointer := unsafe { deref(&pointed.last) }
+	pointed.last = none
+	reuse(n)
+	expect('pointer', by_pointer.msg(), n)
+
+	mut outer := Outer{ Base: Base{ last: new_error(n) } }
+	from_base := outer.get()
+	outer.last = none
+	reuse(n)
+	expect('embedded', from_base.msg(), n)
+
+	mut boxed := &Boxed{ last: new_error(n) }
+	from_interface := get_boxed(boxed)
+	boxed.last = none
+	reuse(n)
+	expect('interface', from_interface.msg(), n)
+}
+
+fn check_stores(n int) {
+	e := new_error(n)
+	mut cell := Cell[IError]{ last: new_error(1) }
+	cell.set(e)
+	cell.set(new_error(1))
+	reuse(n)
+	expect('generic field', e.msg(), n)
+
+	e2 := new_error(n)
+	mut tagged := Tagged[int]{}
+	tagged.set(e2)
+	tagged.set(e2)
+	tagged.last = none
+	reuse(n)
+	expect('generic method', e2.msg(), n)
+
+	e3 := new_error(n)
+	mut variadic := Variadic{}
+	variadic.set(e3)
+	variadic.last = none
+	reuse(n)
+	expect('variadic', e3.msg(), n)
+
+	a := new_error(n)
+	b := new_error(n)
+	mut branches := Branches{}
+	pick(mut branches, a, b, true)
+	pick(mut branches, a, b, false)
+	branches.last = none
+	branches.option = none
+	reuse(n)
+	expect('if', a.msg(), n)
+	expect('match value', b.msg(), n)
+
+	e4 := new_error(n)
+	mut manual := Manual{}
+	keep_manual(mut manual, e4)
+	manual.last = none
+	reuse(n)
+	expect('manualfree', e4.msg(), n)
+
+	e5 := new_error(n)
+	mut element := Element{ list: [new_error(n)] }
+	element.set(e5)
+	element.list = []
+	reuse(n)
+	expect('element', e5.msg(), n)
+}
+
+fn main() {
+	n := os.args.len + 3
+	for _ in 0 .. 3 {
+		check_reads(n)
+		check_stores(n)
+	}
+	println('ok')
+}
+"
+
+const autofree_error_field_comptime_source = autofree_error_field_types + "
+struct Named { mut: last IError = none }
+
+fn read[T](mut h T, n int) string {
+	\$for f in T.fields {
+		\$if f.name == 'last' {
+			x := h.\$(f.name)
+			h.last = none
+			other := ['x'.repeat(4 * n), 'y'.repeat(4 * n), 'z'.repeat(4 * n)]
+			assert other.len == 3
+			return x.msg()
+		}
+	}
+	return ''
+}
+
+fn main() {
+	n := os.args.len + 3
+	for _ in 0 .. 3 {
+		mut h := Named{ last: new_error(n) }
+		text := read(mut h, n)
+		assert text == 'made'.repeat(n), text
+	}
+	println('ok')
+}
+"
+
 fn test_autofree_error_field_assign() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_error_field_assign_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
@@ -323,11 +579,12 @@ fn test_autofree_error_field_shared() {
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	for text in [autofree_error_field_shared_source, autofree_error_field_borrowed_source] {
+	for text in [autofree_error_field_shared_source, autofree_error_field_borrowed_source,
+		autofree_error_field_not_copied_source, autofree_error_field_comptime_source] {
 		os.write_file(source, text) or { panic(err) }
 		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			'run', source])
+			'-enable-globals', 'run', source])
 		assert out.exit_code == 0, out.output
-		assert out.output.contains('ok'), out.output
+		assert out.output.contains('ok') && !out.output.contains('changed:'), out.output
 	}
 }

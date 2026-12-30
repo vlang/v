@@ -411,9 +411,10 @@ mut:
 	// field_drop_types has the types whose field assignments may drop the previous value (see
 	// ownership_prepare_field_drops).
 	field_drop_types map[u32]bool
-	// borrowed_fields has the names of the fields and containers that a guard, a loop or
-	// `unsafe` reads without a copy (see ownership_prepare_borrowed_fields).
-	borrowed_fields map[string]bool
+	// error_field_assigns maps each analyzed assignment to a field that holds an error to the
+	// struct that declares the field. ownership_prepare_field_drops removes the assignments
+	// that may not drop the previous value.
+	error_field_assigns map[int]u32
 	// guarded_fields maps the value of each guard over a field that the analysis saw to whether
 	// the guard is safe if a new value frees the previous one (see ownership_copy_guarded_field).
 	guarded_fields map[int]bool
@@ -833,7 +834,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		or_body_scope_slots:              map[int]int{}
 		drop_type_names:                  map[u32]bool{}
 		field_drop_assigns:               map[int]u32{}
-		borrowed_fields:                  src.borrowed_fields
+		error_field_assigns:              map[int]u32{}
 		replaced_fields:                  src.replaced_fields
 		value_receiver_methods:           src.value_receiver_methods
 		owned_globals:                    src.owned_globals
@@ -1138,7 +1139,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.drop_records_shared = true
 	result.drop_type_names = src.drop_type_names.clone()
 	result.field_drop_assigns = src.field_drop_assigns.clone()
-	result.borrowed_fields = src.borrowed_fields
+	result.error_field_assigns = src.error_field_assigns.clone()
 	result.replaced_fields = src.replaced_fields
 	result.array_lengths = src.array_lengths.clone()
 	result.ownership_fn_value_vars = src.ownership_fn_value_vars.clone()
@@ -1694,6 +1695,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	ownership_merge_source_type_set(mut dst.drop_type_names, src.drop_type_names)
 	for id, typ in src.field_drop_assigns {
 		dst.field_drop_assigns[id] = typ
+	}
+	for id, typ in src.error_field_assigns {
+		dst.error_field_assigns[id] = typ
 	}
 	for id, consumed in src.owned_sum_drop_reads {
 		if consumed {
@@ -4559,7 +4563,6 @@ fn (mut tc TypeChecker) ownership_guard_source_for_binding(cond_id flat.NodeId, 
 }
 
 fn (mut tc TypeChecker) ownership_after_collect() {
-	tc.ownership_prepare_borrowed_fields(false)
 	tc.ownership_prepare_replaced_fields()
 	mut st := tc.ownership_state()
 	st.drop_requirements = map[string]map[u64]bool{}
@@ -6388,7 +6391,7 @@ fn (mut tc TypeChecker) ownership_array_uses_only_append(node flat.Node, name st
 		value := tc.a.child(&node, 0)
 		return tc.ownership_prescan_array_is_empty(value)
 			|| (tc.ownership_array_uses_only_append(*tc.a.node(value), name, false, false, local_types)
-			&& tc.ownership_prescan_fresh_array_value(value, local_types))
+				&& tc.ownership_prescan_fresh_array_value(value, local_types))
 	}
 	if node.kind in [.ident, .param] && node.value == name {
 		return false
@@ -15291,7 +15294,9 @@ fn (tc &TypeChecker) ownership_multi_return_alias_sources(fn_name string, index 
 		}
 	}
 	for desc in tc.ownership.ownership_fn_return_param_descs[fn_name] {
-		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow { sources << desc }
+		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow {
+			sources << desc
+		}
 	}
 	return sources
 }
@@ -15953,6 +15958,7 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 			},
 		])
 	}
+	tc.ownership_note_error_field_assign(lhs_id, lhs_type, assign_id)
 	if lhs_name.len == 0 {
 		tc.ownership_consume_expr(rhs_id, 'assignment target', assign_id)
 		return
@@ -16491,7 +16497,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		return
 	}
 	// A global outlives the call, so like a field it needs its own copy of a parameter.
-	if lhs_name != rhs_name && (tc.ownership_clone_autofree_aggregate_alias(lhs_name, rhs_id, lhs_type,
+	if lhs_name != rhs_name && (tc.ownership_clone_autofree_aggregate_alias(rhs_id, lhs_type,
 		lhs_name.contains_any('.[') || (tc.autofree_mode
 			&& tc.ownership_autofree_name_outlives_fn(lhs_name)))
 		|| tc.ownership_clone_autofree_outer_scope_string(lhs_name, rhs_id, lhs_type)) {
@@ -17412,7 +17418,7 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 	}
 	if tc.ownership_expr_is_value_param(clean_id) {
 		// The caller still owns and drops the elements of its argument.
-		return tc.ownership_clone_autofree_aggregate_alias('', elem_id, rhs_type, true)
+		return tc.ownership_clone_autofree_aggregate_alias(elem_id, rhs_type, true)
 	}
 	if tc.a.node(clean_id).kind == .selector {
 		if tc.ownership_expr_projects_value_param(clean_id) {
@@ -17458,7 +17464,7 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 		return tc.ownership_moved_local_read_later(clean_id, name)
 			&& tc.ownership_autofree_clone_local_read(elem_id)
 	}
-	return tc.ownership_clone_autofree_aggregate_alias('', elem_id, rhs_type, true)
+	return tc.ownership_clone_autofree_aggregate_alias(elem_id, rhs_type, true)
 }
 
 // ownership_expr_is_value_param reports whether `id` names a parameter that is passed by
@@ -19012,7 +19018,7 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 	}
 	tc.ownership_clone_escaping_string_view(expr_id)
 	if target_name != tc.ownership_expr_ident_name(id)
-		&& (tc.ownership_clone_autofree_aggregate_alias(target_name, id, target_type, target_name.contains_any('.['))
+		&& (tc.ownership_clone_autofree_aggregate_alias(id, target_type, target_name.contains_any('.['))
 			|| tc.ownership_clone_autofree_outer_scope_string(target_name, id, target_type)) {
 		tc.ownership_copy_sum_descendant_loans(target_name, tc.ownership_expr_ident_name(id), pos)
 		tc.ownership_mark_owned(target_name, target_type, pos)
@@ -26923,22 +26929,22 @@ fn (tc &TypeChecker) ownership_custom_drops_have_clone(typ Type) bool {
 // Give each by-value binding its own builtin storage, using the existing clone lowering.
 // A `@[manualfree]` body gets no implicit cleanup, so its copies keep their move semantics:
 // a clone there would be an owner that nothing releases.
-fn (mut tc TypeChecker) ownership_clone_autofree_aggregate_alias(target_name string, id flat.NodeId, typ Type, aggregate_storage bool) bool {
+fn (mut tc TypeChecker) ownership_clone_autofree_aggregate_alias(id flat.NodeId, typ Type, aggregate_storage bool) bool {
 	if !tc.autofree_mode || !tc.valid_node_id(id) || tc.ownership_cur_fn_is_manualfree()
 		|| tc.a.node(tc.ownership_unwrap_expr(id)).kind != .ident
 		|| !tc.ownership_type_requires_destruction(typ) {
 		return false
 	}
-	// `h.err = err` puts an `IError` in a field of type `?IError`. The field needs its own copy
-	// if a new value frees the previous one.
+	// `h.err = err` puts an `IError` in a field of type `?IError`. The field needs its own copy,
+	// because a new value can free the previous one.
 	value_type := tc.resolve_type(id)
-	wraps_value := unalias_type(typ) is OptionType && unalias_type(value_type) !is OptionType
+	wraps_value := aggregate_storage && unalias_type(typ) is OptionType
+		&& unalias_type(value_type) !is OptionType
 		&& tc.ownership_drop_methods_for_type(value_type).len > 0
-		&& tc.ownership_target_frees_previous(target_name, typ)
 	copied_type := if wraps_value { value_type } else { typ }
 	if (tc.ownership_drop_target_for_type_name(typ.source_type_id()) != none
-			&& !tc.ownership_custom_drops_have_clone(copied_type)
-			&& (!aggregate_storage || !tc.ownership_autofree_copies_string_parameter(id, typ)))
+		&& !tc.ownership_custom_drops_have_clone(copied_type)
+		&& (!aggregate_storage || !tc.ownership_autofree_copies_string_parameter(id, typ)))
 		|| tc.ownership_borrowed_copy_missing_clone(id, typ) != none {
 		return false
 	}
@@ -29418,9 +29424,9 @@ fn (mut tc TypeChecker) ownership_add_boxed_borrow(target string, source string,
 		return
 	}
 	tc.ownership_add_borrow_info(source, BorrowInfo{
-		borrower:       target
-		pos:            pos
-		boxed_borrow:   true
+		borrower:     target
+		pos:          pos
+		boxed_borrow: true
 	})
 }
 
