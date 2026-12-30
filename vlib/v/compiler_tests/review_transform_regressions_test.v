@@ -125,7 +125,31 @@ struct TransformDiagnostic {
 	message  string
 }
 
-fn run_bad_module_batch(v_bin string, name string, cases []TransformFixture) {
+struct TransformRejections {
+mut:
+	output string
+	errors map[string][]string
+}
+
+const transform_rejections = &TransformRejections{}
+
+// Each fixture has its own file, so tests can share the build and check only their errors.
+fn check_transform_rejections(cases []TransformFixture) {
+	mut result := transform_rejections
+	if result.output == '' {
+		mut all := shared_lock_rejections()
+		all << fixed_array_input_rejections()
+		all << mutable_method_receiver_escape_rejections()
+		result.compile(all)
+	}
+	for case in cases {
+		assert result.errors['${case.name}.v'].any(it.contains(case.expected)), '${case.name}: expected `${case.expected}` in\n${result.output}'
+	}
+}
+
+fn (mut result TransformRejections) compile(cases []TransformFixture) {
+	v_bin := build_v_review_transform()
+	name := 'transform_rejections'
 	root := os.join_path(review_transform_fixture_dir, 'v_${name}_project')
 	mut imports := []string{cap: cases.len}
 	for i, case in cases {
@@ -137,18 +161,15 @@ fn run_bad_module_batch(v_bin string, name string, cases []TransformFixture) {
 	compile := os.exec([v_bin, root, '-json-errors', '-b', 'c', '-o', os.join_path(root, 'program')])
 	assert compile.exit_code != 0, '${name}: expected failure, got success\n${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: ${compile.output}'
-	mut errors := map[string][]string{}
+	result.output = compile.output
 	for line in compile.output.split_into_lines() {
 		if !line.starts_with('{') {
 			continue
 		}
 		diagnostic := json2.decode[TransformDiagnostic](line) or { panic(err) }
 		if diagnostic.severity == 'error' {
-			errors[os.file_name(diagnostic.file)] << diagnostic.message
+			result.errors[os.file_name(diagnostic.file)] << diagnostic.message
 		}
-	}
-	for case in cases {
-		assert errors['${case.name}.v'].any(it.contains(case.expected)), '${case.name}: expected `${case.expected}` in\n${compile.output}'
 	}
 }
 
@@ -3239,12 +3260,15 @@ fn main() {
 }
 
 fn test_shared_lock_rejections() {
-	v_bin := build_v_review_transform()
+	check_transform_rejections(shared_lock_rejections())
+}
+
+fn shared_lock_rejections() []TransformFixture {
 	mut cases := shared_lock_location_and_projection_rejections_fixtures()
 	cases << shared_lock_alias_and_iteration_rejections_fixtures()
 	cases << shared_lock_closure_and_jump_rejections_fixtures()
 	cases << TransformFixture{'nested_shared_field_lock_global_pointer_alias_mutation', 'struct State {\nmut:\n\tvalue int\n}\n\nstruct Coordinator {\n\tstate shared State\n}\n\nstruct Holder {\nmut:\n\tcurrent &Coordinator\n}\n\n__global (\n\tglobal_coordinator = Coordinator{}\n\tglobal_holder = &Holder{\n\t\tcurrent: &global_coordinator\n\t}\n\tglobal_alias = &Holder{\n\t\tcurrent: &global_coordinator\n\t}\n)\n\nfn connect_globals() {\n\tglobal_alias = global_holder\n}\n\nfn main() {\n\tconnect_globals()\n\tmut replacement := Coordinator{}\n\tlock global_holder.current.state {\n\t\tglobal_alias.current = &replacement\n\t\tglobal_holder.current.state.value++\n\t}\n}\n', 'may alias locked shared value `global_holder.current.state`'}
-	run_bad_module_batch(v_bin, 'shared_lock_rejections', cases)
+	return cases
 }
 
 fn shared_lock_location_and_projection_rejections_fixtures() []TransformFixture {
@@ -3454,8 +3478,11 @@ fn test_imported_shared_field_without_sync_import_compiles_and_locks() {
 }
 
 fn test_reject_dynamic_arrays_for_fixed_array_expectations() {
-	v_bin := build_v_review_transform()
-	run_bad_module_batch(v_bin, 'fixed_array_input_rejections', [
+	check_transform_rejections(fixed_array_input_rejections())
+}
+
+fn fixed_array_input_rejections() []TransformFixture {
+	return [
 		TransformFixture{
 			name:     'bad_fixed_array_literal_len'
 			source:   'fn take3(a [3]int) int {\n\treturn a[0]\n}\nfn main() {\n\t_ := take3([1, 2])\n}\n'
@@ -3466,7 +3493,7 @@ fn test_reject_dynamic_arrays_for_fixed_array_expectations() {
 			source:   'fn take3(a [3]int) int {\n\treturn a[0]\n}\nfn main() {\n\txs := [1, 2, 3]\n\t_ := take3(xs)\n}\n'
 			expected: 'cannot use'
 		},
-	])
+	]
 }
 
 fn test_retained_c_storage_and_thread_equality() {
@@ -5472,8 +5499,11 @@ fn main() {
 }
 
 fn test_escaping_mut_method_value_rejects_stack_receiver() {
-	v_bin := build_v_review_transform()
-	run_bad_module_batch(v_bin, 'mutable_method_receiver_escape_rejections', [
+	check_transform_rejections(mutable_method_receiver_escape_rejections())
+}
+
+fn mutable_method_receiver_escape_rejections() []TransformFixture {
+	return [
 		TransformFixture{
 			name:     'mut_method_value_stack_receiver_direct'
 			source:   mut_method_receiver_source + 'fn make() fn () int {
@@ -5520,7 +5550,7 @@ fn main() {
 	_ = make()
 }
 ', 'mutable local receiver cannot escape'},
-	])
+	]
 }
 
 const embedded_mut_receiver_source = 'struct Counter {
