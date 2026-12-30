@@ -1548,8 +1548,30 @@ fn main() {
 	}, 'main.v', 'cannot access private field `secret` on `fixture.Config`')
 }
 
+struct MethodValueFixtures {
+mut:
+	bin string
+}
+
+const method_value_fixtures = &MethodValueFixtures{}
+
+// Build both groups on first use, then run each test's cases in separate processes.
+fn run_method_value_cases(cases []TypeCheckerRuntimeCase) {
+	mut fixtures := method_value_fixtures
+	if fixtures.bin == '' {
+		mut all := static_method_value_cases()
+		all << stored_method_value_cases()
+		fixtures.bin = compile_good_module_batch(v_bin, 'method_values', all)
+	}
+	run_good_batch_cases(fixtures.bin, cases)
+}
+
 fn test_static_method_values_and_local_type_scope() {
-	run_good_module_batch(v_bin, 'static_method_values_and_local_type_scope', [
+	run_method_value_cases(static_method_value_cases())
+}
+
+fn static_method_value_cases() []TypeCheckerRuntimeCase {
+	return [
 		// A bound method value returning an option, passed to a V `fn () ?string`
 		// parameter, must emit a wrapper with the `__Vo_string` ABI return and a
 		// function-pointer (not `(void*)`) cast.
@@ -1580,11 +1602,11 @@ fn test_static_method_values_and_local_type_scope() {
 			expected: '10'
 		},
 		// An unused interface must not force every structurally matching generic receiver method to
-		// specialize: `Box[NoPlus].run` satisfies `Runner.run`, but no value is boxed as `Runner` and
-		// the method body is invalid for `NoPlus`.
+		// specialize. Keep double_value distinct from the live callback methods in this batch.
+		// No value is boxed as Doubler, and the method body is invalid for NoPlus.
 		TypeCheckerRuntimeCase{
 			name:     'good_unused_interface_no_generic_method_specialization'
-			source:   "interface Runner {\n\trun() int\n}\nstruct Box[T] {\n\tv T\n}\nfn (b Box[T]) run() int {\n\treturn b.v + b.v\n}\nstruct NoPlus {\n\tvalue int\n}\nfn main() {\n\tb := Box[NoPlus]{\n\t\tv: NoPlus{\n\t\t\tvalue: 1\n\t\t}\n\t}\n\t_ = b\n\tprintln('ok')\n}\n"
+			source:   "interface Doubler {\n\tdouble_value() int\n}\nstruct Box[T] {\n\tv T\n}\nfn (b Box[T]) double_value() int {\n\treturn b.v + b.v\n}\nstruct NoPlus {\n\tvalue int\n}\nfn main() {\n\tb := Box[NoPlus]{\n\t\tv: NoPlus{\n\t\t\tvalue: 1\n\t\t}\n\t}\n\t_ = b\n\tprintln('ok')\n}\n"
 			expected: 'ok'
 		},
 		// A reachable generic method value of any instance still specializes correctly.
@@ -1618,7 +1640,7 @@ fn test_static_method_values_and_local_type_scope() {
 		// that matched the old underscore-only spelling cannot overwrite the local declaration.
 		TypeCheckerRuntimeCase{'good_local_type_name_avoids_user_collision', 'struct Row__local_make {\n\tglobal int\n}\nfn make() int {\n\tstruct Row {\n\t\tlocal int\n\t}\n\tlocal := Row{\n\t\tlocal: 3\n\t}\n\tglobal := Row__local_make{\n\t\tglobal: 4\n\t}\n\treturn local.local + global.global\n}\nfn main() {\n\tprintln(int_str(make()))\n}\n', '7'},
 		TypeCheckerRuntimeCase{'good_byte_identifier', 'fn main() {\n\tbytes := [u8(2), 3]\n\tmut total := 0\n\tfor index, byte in bytes {\n\t\ttotal += index + int(byte)\n\t}\n\tprintln(int_str(total))\n}\n', '6'},
-	])
+	]
 }
 
 // Regression tests for the fifth PR-review batch (vlang/v#27557).
@@ -1633,9 +1655,13 @@ fn test_pr_review_codegen_batch_five() {
 }
 
 fn test_local_and_stored_method_value_runtime() {
+	run_method_value_cases(stored_method_value_cases())
+}
+
+fn stored_method_value_cases() []TypeCheckerRuntimeCase {
 	mv := 'struct Counter {\n\tid int\n}\nfn (c Counter) report() int {\n\treturn c.id\n}\n'
 	iface_mv := 'interface Runner {\n\trun() int\n}\n\nstruct Job {\n\tid int\n}\n\nfn (j Job) run() int {\n\treturn j.id\n}\n\nstruct Holder {\nmut:\n\tcb fn () int\n}\n'
-	run_good_module_batch(v_bin, 'generic_calls_and_method_callbacks', [
+	return [
 		TypeCheckerRuntimeCase{'generic_cgen_array_method_arguments', 'fn invoke[T](mut value T) {
 	value.trim(1)
 	value.pop()
@@ -1899,7 +1925,7 @@ fn main() {
 		// factories or stored in struct fields.
 		TypeCheckerRuntimeCase{'good_method_value_return_escape', 'struct Counter {\n\tid int\n}\nfn (c Counter) report() int {\n\treturn c.id\n}\nfn make_callback(c Counter) fn () int {\n\treturn c.report\n}\nfn main() {\n\tcb := make_callback(Counter{\n\t\tid: 1\n\t})\n\tprintln(int_str(cb()))\n}\n', '1'},
 		TypeCheckerRuntimeCase{'good_method_value_struct_field_escape', 'struct Counter {\n\tid int\n}\nfn (c Counter) report() int {\n\treturn c.id\n}\nstruct Engine {\n\tcb fn () int\n}\nfn main() {\n\te := Engine{\n\t\tcb: Counter{\n\t\t\tid: 2\n\t\t}.report\n\t}\n\tprintln(int_str(e.cb()))\n}\n', '2'},
-	])
+	]
 }
 
 fn test_pointer_assignments_and_escaping_aliases() {
