@@ -577,6 +577,19 @@ fn (g &Generator) builtin_array_pop(array Value, method string) bool {
 	return target == ''
 }
 
+// A plain array assignment can copy the header without marking the
+// allocation. Require a real slice that is live on this path.
+fn (g &Generator) has_live_slice(term string, state State) bool {
+	buffer := g.array_buffers[term] or { return false }
+	for _, binding in state.bindings {
+		other := binding.value
+		if other.typ != .array || g.array_buffers[other.term] != buffer { continue }
+		view := g.array_tail(other.term) or { continue }
+		if view.is_slice { return true }
+	}
+	return false
+}
+
 fn (g &Generator) local_pop_type(owner &flat.Node, array Value, from_left bool, state State) ?Scalar {
 	// Two mutable parameters can name the same header. Local slices have
 	// independent headers, and pop_left only advances the receiver's start.
@@ -585,7 +598,7 @@ fn (g &Generator) local_pop_type(owner &flat.Node, array Value, from_left bool, 
 		if (g.escaped[owner.value] || g.escaped_terms[array.term]) && array.term !in g.array_buffers {
 			return none
 		}
-	} else if g.aliases_memory && g.escaped_terms[array.term] {
+	} else if g.aliases_memory && g.escaped_terms[array.term] && array.term !in g.array_buffers {
 		return none
 	}
 	binding := state.bindings[owner.value] or { return none }
@@ -640,15 +653,21 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 		tail := g.fresh_array(array.element_type)
 		if g.escaped_terms[array.term] { g.escaped_terms[tail] = true }
 		g.inherit_array_buffer(tail, array.term)
-		g.record_slice(tail, array.term, '(_ bv1 ${g.word_bits})', length)
+		origin := g.array_tail(array.term) or { ArrayCopy{} }
+		g.record_slice(tail, array.term, '(_ bv1 ${g.word_bits})', length, origin.is_slice)
 		// Both length and capacity decrease by one.
 		if spare := g.array_spare[array.term] { g.array_spare[tail] = spare }
 		tail
-	} else if g.shares_locals && g.escaped[name] && !g.aliases_memory
-		&& !g.escaped_terms[array.term] && (array.term in g.array_buffers
-		|| g.known_array_choice(array) != none) {
-		// A pop from the end detaches a managed buffer with live slices.
-		g.copied_array_term(array)
+	} else if g.shares_locals && (g.escaped[name] || g.escaped_terms[array.term])
+		&& (array.term in g.array_buffers || g.known_array_choice(array) != none) {
+		// A managed array with a live slice detaches. With only a possible
+		// alias the prefix is still known, but a later write may reach it.
+		prefix := g.copied_array_term(array)
+		if g.aliases_memory && g.escaped_terms[array.term] && !g.has_live_slice(array.term, state) {
+			g.forget_array_buffer(prefix)
+			g.escaped_terms[prefix] = true
+		}
+		prefix
 	} else {
 		// The same term now has a different length.
 		g.array_spare.delete(array.term)
@@ -1334,7 +1353,7 @@ fn (g &Generator) shared_store_view(term string) ?ArrayCopy {
 // that exact source. A clone can have the same origin but a different buffer.
 fn (mut g Generator) save_shared_store(name string, array Value, index string, value string, mut state State, mut shared []SharedArrayStore) {
 	buffer := g.array_buffers[array.term] or { return }
-	if !g.escaped_terms[array.term] || array.fixed_length >= 0 { return }
+	if array.fixed_length >= 0 { return }
 	mut owner := name
 	mut source := array.term
 	mut updated := state.bindings[name].value.term
@@ -1369,13 +1388,21 @@ fn (mut g Generator) save_shared_store(name string, array Value, index string, v
 			continue
 		}
 		term := if key == name { array.term } else { binding.value.term }
-		if !g.escaped_terms[term] || g.array_buffers[term] != buffer { continue }
+		// A pop can leave the old views on a different allocation. A
+		// direct scalar write cannot change that allocation's contents.
+		other := g.array_buffers[term] or { continue }
+		if other != buffer {
+			shared << SharedArrayStore{key, term}
+			continue
+		}
+		// The written tail can be private after pop followed by pop_left.
+		if key != name && !g.escaped_terms[term] { continue }
 		view := g.shared_store_view(term) or { continue }
 		if view.source != source { continue }
 		fresh := g.fresh_array(array.element_type)
-		g.escaped_terms[fresh] = true
+		if g.escaped_terms[term] { g.escaped_terms[fresh] = true }
 		g.inherit_array_buffer(fresh, updated)
-		g.record_slice(fresh, updated, view.start, binding.value.length)
+		g.record_slice(fresh, updated, view.start, binding.value.length, view.is_slice)
 		shared << SharedArrayStore{key, fresh}
 	}
 	if owner != '' && shared.len > 0 { shared << SharedArrayStore{owner, updated} }
@@ -1399,7 +1426,7 @@ fn (mut g Generator) store_in_tail(array Value, updated string, index string, le
 	root := g.array_term(array.element_type, stored)
 	g.inherit_array_buffer(root, tail.source)
 	if origin := g.array_copies[tail.source] { g.array_copies[root] = origin }
-	g.record_slice(updated, root, tail.start, length)
+	g.record_slice(updated, root, tail.start, length, tail.is_slice)
 }
 
 // Growth moves the owner to a fresh buffer. An append within the known
@@ -1909,7 +1936,7 @@ fn (mut g Generator) merge_sequence(node &flat.Node, condition string, left Valu
 		b, start_b := g.array_origin(right)
 		if a == b {
 			start := g.merge_term(condition, start_a, start_b, .integer)
-			g.record_slice(term, a, start, length)
+			g.record_slice(term, a, start, length, false)
 		}
 	}
 	// A slice can use an inferred row shape only when both branches

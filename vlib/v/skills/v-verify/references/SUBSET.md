@@ -324,6 +324,7 @@ fn main() {
 
 For a writable view of the same local buffer, `pop_left()` shortens only
 the receiver. Use each array's own bounds when writing a shared element.
+A subsequent `pop()` detaches the shortened array from the live view.
 
 ```v compile
 module main
@@ -340,6 +341,10 @@ fn main() {
 	a[1] = 12
 	assert x == 3 && part.len == 2 && a.len == 2
 	assert part[0] == 9 && part[1] == 12
+	last := a.pop()
+	part[0] = 6
+	assert last == 12 && a.len == 1 && part.len == 2
+	assert a[0] == 9 && part[0] == 6
 }
 ```
 

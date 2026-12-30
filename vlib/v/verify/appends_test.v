@@ -515,6 +515,120 @@ fn shortened() {
 	}
 }
 
+fn test_pop_detaches_the_receiver_from_writable_slices() ! {
+	config := appends_config() or { return }
+	source := 'fn shifted() {
+	mut a := [3, 7, 11, 13]
+	// Keep a writable view of the original buffer.
+	mut b := unsafe { a[..] }
+	a.pop_left()
+	b[3] = 15
+	last := a.pop()
+	assert last == 15 && a.len == 2 && b.len == 4
+	b[1] = 9
+	assert a[0] == 7 && b[1] == 9
+	a[1] = 12
+	assert b[2] == 11 && a[1] == 12
+	assert a.pop() == 12
+}
+fn view() {
+	mut a := [3, 7, 11, 13]
+	// Pop from the view while the owner keeps the original buffer.
+	mut b := unsafe { a[1..] }
+	b.pop_left()
+	last := b.pop()
+	assert last == 13 && b.len == 1 && a.len == 4
+	a[2] = 9
+	assert b[0] == 11
+	b[0] = 8
+	assert a[2] == 9
+}
+fn siblings() {
+	mut a := [3, 7, 11, 13]
+	saved := (a[1..])
+	// Both slices stay on the old allocation.
+	mut b := unsafe { a[..] }
+	a.pop()
+	b[1] = 8
+	assert saved[0] == 8 && a[1] == 7
+}
+fn reversed() {
+	mut a := [3, 7, 11, 13]
+	// Advance the private buffer after detaching from the view.
+	mut b := unsafe { a[..] }
+	a.pop()
+	a.pop_left()
+	a[0] = 9
+	assert a[0] == 9 && b[1] == 7
+	b[1] = 8
+	assert a[0] == 9 && b[1] == 8
+}'
+	for bits in [32, 64] {
+		program := generate_partial('detach.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 10
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_pop_with_writable_views_checks_shorter_bounds_and_sharing() ! {
+	config := appends_config() or { return }
+	source := 'fn detached() {
+	mut a := [3, 7, 11, 13]
+	// The saved view still writes the old allocation.
+	mut b := unsafe { a[..] }
+	a.pop_left()
+	a.pop()
+	b[1] = 9
+	assert a[0] == 9
+}
+fn shortened() {
+	mut a := [3, 7, 11]
+	// The popped view has only one element left.
+	mut b := unsafe { a[1..] }
+	b.pop()
+	assert a[2] == 11
+	b[1] = 9
+}
+fn empty() {
+	mut a := [3, 7]
+	// The longer view does not make the empty owner safe to pop.
+	mut b := unsafe { a[..] }
+	a.pop_left()
+	a.pop()
+	assert b.len == 2
+	a.pop()
+}
+fn header_copy() {
+	mut a := [3, 7, 11, 13]
+	// Copying a header alone does not mark the buffer as sliced.
+	mut b := unsafe { a }
+	a.pop_left()
+	last := a.pop()
+	assert last == 13 && a.len == 2 && b.len == 4
+	b[1] = 9
+	assert a[0] == 7
+}'
+	for bits in [32, 64] {
+		program := generate_partial('shared_pop.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == ['detached assertion: assert a[0] == 9', 'empty array is not empty: a.pop()',
+			'header_copy assertion: assert a[0] == 7', 'shortened element index is in bounds: b[1]'], failures.str()
+	}
+}
+
 fn test_array_alias_constructors_preserve_elements_and_pop_effects() ! {
 	config := appends_config() or { return }
 	source := 'type Values = []int

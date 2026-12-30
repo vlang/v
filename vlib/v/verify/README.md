@@ -414,6 +414,11 @@ Calling `pop_left()` on either local advances only its own start and shortens
 only its own length. This requires a known buffer, known offsets and
 independent array headers.
 
+With a live writable slice of a managed local buffer, calling `pop()` on
+either array separates the shortened array from the others. Subsequent
+indexed writes stay on their respective buffers. This also holds after
+`pop_left()`. A plain header copy alone does not establish separation.
+
 For `type Values = []int`, `Values([])`, `Values([1, 2])` and `Values{len: 2, init: 1}`
 create fresh arrays. A bare `[]` gets the element type even through a qualified
 or chained alias. A direct alias such as `type Bytes = []u8` also determines

@@ -1030,6 +1030,12 @@ removes `3` from the view alone. Both arrays now start at `9` and have length
 two. If the array header itself may be shared, the verifier keeps the
 call's effects abstract.
 
+Calling `a.pop()` at this point returns `11` and leaves `a` with just `9`.
+The shortened array has its own buffer, so `part[0] = 6` leaves `a[0] == 9`.
+The same separation occurs if you call `pop()` on the writable slice.
+The verifier tracks this when a live slice identifies the shared managed
+buffer. Copying an array header alone does not establish that separation.
+
 For `type Values = []int`, the verifier tracks a fresh array created with
 `Values{}`, `Values([])`, `Values{len: 2, init: 7}` or `Values([1, 2])`. In the last case,
 the built-in `pop()` returns `2` and leaves `[1]`. An alias can define or inherit

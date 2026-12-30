@@ -1399,10 +1399,13 @@ fn (mut g Generator) unmodeled_slice(node &flat.Node, value Value, mut state Sta
 // ArrayCopy describes the initial contents of a slice. For a live view
 // the source and start are relative to the array that owns the buffer.
 struct ArrayCopy {
-	base   string
-	source string
-	start  string
-	length string
+	// Only a real slice marks the allocation for detachment on pop.
+	// A tail created by pop_left alone does not set that marker.
+	is_slice bool
+	base     string
+	source   string
+	start    string
+	length   string
 }
 
 // A view shares its source buffer even when its contents can be expressed
@@ -1414,7 +1417,7 @@ fn (mut g Generator) inherit_array_buffer(term string, source string) {
 
 // A store keeps the original base for unchanged cells. A live view can
 // fold through another view, but must stop at an independent copy.
-fn (mut g Generator) record_slice(term string, source string, start string, length string) {
+fn (mut g Generator) record_slice(term string, source string, start string, length string, is_slice bool) {
 	origin := g.array_copies[source] or { ArrayCopy{} }
 	// A shifted owner must keep its own allocation as the source, even
 	// if the initial contents came from an independent clone.
@@ -1425,10 +1428,11 @@ fn (mut g Generator) record_slice(term string, source string, start string, leng
 		g.array_buffers[term] != g.array_buffers[source] || same_buffer
 	}
 	g.array_copies[term] = ArrayCopy{
-		base:   term
-		source: if nested { origin.source } else { source }
-		start:  if nested { '(bvadd ${origin.start} ${start})' } else { start }
-		length: length
+		is_slice: is_slice
+		base:     term
+		source:   if nested { origin.source } else { source }
+		start:    if nested { '(bvadd ${origin.start} ${start})' } else { start }
+		length:   length
 	}
 }
 
@@ -1544,7 +1548,7 @@ fn (mut g Generator) merge_array_views(condition string, yes State, no State, jo
 				continue
 			}
 			source := g.store_in_branch(value.element_type, condition, a.source, b.source)
-			g.record_slice(value.term, source, a.start, value.length)
+			g.record_slice(value.term, source, a.start, value.length, a.is_slice && b.is_slice)
 			sources['${a.source} ${b.source}'] = source
 		} else if value.fixed_length < 0 && !g.escaped_terms[value.term] && !g.escaped_header(name)
 			&& left in g.array_buffers && right in g.array_buffers
@@ -1588,7 +1592,7 @@ fn (mut g Generator) merge_array_views(condition string, yes State, no State, jo
 			live
 		}
 		if g.array_buffers[source] == buffer {
-			g.record_slice(value.term, source, a.start, value.length)
+			g.record_slice(value.term, source, a.start, value.length, a.is_slice && b.is_slice)
 		}
 	}
 }
@@ -1647,13 +1651,13 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 			// without changing snapshots taken before the write.
 			view := g.shared_array_slice(node, value, count, type_name, state)!
 			g.inherit_array_buffer(view.term, value.term)
-			g.record_slice(view.term, value.term, start, count)
+			g.record_slice(view.term, value.term, start, count, true)
 			return view
 		}
 		term := g.fresh_array(value.element_type)
 		if value.element_type != .opaque {
 			g.array_buffers[term] = term
-			g.record_slice(term, value.term, start, count)
+			g.record_slice(term, value.term, start, count, false)
 		} else if known <= 0 || records.start != '' {
 			// Slicing an earlier symbolic copy adds its captured offset.
 			offset := if records.start == '' { start } else { '(bvadd ${records.start} ${start})' }

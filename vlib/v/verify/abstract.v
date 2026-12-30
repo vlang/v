@@ -457,7 +457,7 @@ fn (mut g Generator) refresh_after_write(node &flat.Node, previous string, updat
 					|| (before in g.array_choices && after in g.array_choices)) {
 				if source, start := g.updated_view(value.term, before, after) {
 					g.inherit_array_buffer(fresh.term, source)
-					g.record_slice(fresh.term, source, start, value.length)
+					g.record_slice(fresh.term, source, start, value.length, g.array_copies[value.term].is_slice)
 				}
 			}
 			state.bindings[name] = Binding{
