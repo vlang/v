@@ -370,6 +370,9 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
             // Narrow operands already fit in a signed int.
             pending.target = c.type = Int;
         }
+        // Mach ticks are u64 and the timebase numerator and denominator are u32.
+        if ((pending.target == U64 && c.type == U32) || (pending.target == U32 && c.type == U64))
+            pending.target = c.type = U64;
         bool uns = unsigned_type(c.type);
         if (pending.target != c.type) {
             if (pending.target == Bool || c.type == Bool) return 14;
@@ -1137,6 +1140,40 @@ GPU uint narrow_sum(LOCAL Builder &c, uint name, uint variant) {
     return c.error;
 }
 
+// V passes a private copy by value in one register. C callees borrow the
+// backing storage directly. Reserve all of struct tm, including tm_zone.
+GPU_NOINLINE void native_storage(LOCAL Builder &c, uint type, bool copy) {
+    uint bytes = type == CTm ? 56 : type == CTimebase ? 8 : 16;
+    if (copy) emit(c, Push);
+    emit(c, 0x52800000 | (bytes << 5));
+    library_call(c, CallMalloc);
+    if (copy) emit(c, Pop | 1);
+    for (uint j = 0; j < bytes/8; j++) {
+        if (copy) emit(c, 0xf9400022 | (j << 10)); // ldr x2, [x1, #offset]
+        emit(c, (copy ? 0xf9000002 : 0xf900001f) | (j << 10)); // str x2 or xzr
+    }
+}
+
+GPU void native_store(LOCAL Builder &c, uint field, uint offset) {
+    bool wide = is_wide(field);
+    emit(c, (wide ? 0xf9000001 : 0xb9000001) | ((offset / (wide ? 8 : 4)) << 10));
+}
+
+GPU uint begin_instance(LOCAL Builder &c, LOCAL Operator *ops, LOCAL uint &depth, LOCAL bool &operand) {
+    GLOBAL Token *t = c.b.tokens;
+    emit(c, Push);
+    c.i += 2;
+    if (t[c.i].kind == '}') {
+        c.i++;
+        operand = false;
+    } else {
+        if (t[c.i].kind != Name || t[c.i+1].kind != ':') return 18;
+        ops[depth++] = Operator{Instance, c.type, c.i};
+        c.i += 2;
+    }
+    return c.error;
+}
+
 // Infer a literal width only where the enclosing operation consumes that type.
 // Comparisons use int so that an upper bound such as 256 stays representable.
 GPU uint literal_context(LOCAL Builder &c, Operator op) {
@@ -1192,11 +1229,30 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     operand = false;
                     continue;
                 }
+                // The time module spells the borrowed input as voidptr(&seconds).
+                if (target.external && !call.commas && word(c.b, c.i, "voidptr") &&
+                    t[c.i+1].kind == '(' && t[c.i+2].kind == '&' && t[c.i+3].kind == Name &&
+                    (word(c.b, target.name, "gmtime_r") || word(c.b, target.name, "localtime_r"))) {
+                    int slot = lookup(c, c.i+3);
+                    uint param = param_type(c.b, target, 0);
+                    if (slot < 0 || param < NamedPointer || !word(c.b, param-NamedPointer, "time_t")) return 10;
+                    c.i += 4;
+                    if (c.types[slot] == Timespec && t[c.i].kind == '.' && word(c.b, c.i+1, "tv_sec"))
+                        c.i += 2;
+                    else if (c.types[slot] != Wide) return 10;
+                    if (t[c.i].kind != ')' || t[c.i+1].kind != ',') return 10;
+                    local_address(c, uint(slot));
+                    c.type = param;
+                    c.i++;
+                    emit(c, Push);
+                    operand = false;
+                    continue;
+                }
                 // Darwin time(0) passes a null output pointer. Only the bare
                 // zero argument can stand in for a named C pointer.
                 if (target.external && k == Number && word(c.b, c.i, "0") &&
                     (t[c.i+1].kind == ',' || t[c.i+1].kind == ')') &&
-                    param_type(c.b, target, call.commas) >= NamedPointer) {
+                    param_type(c.b, target, call.commas) >= TimespecPointer) {
                     emit(c, 0xd2800000);
                     emit(c, Push);
                     c.type = Nil;
@@ -1411,6 +1467,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (slot >= 0) {
                     // Borrow the local for a call or a conditional output pointer.
                     uint local_type = c.types[slot];
+                    if (native_record(local_type) && depth &&
+                        (ops[depth-1].kind == Invoke || ops[depth-1].kind == InvokePointer)) {
+                        load_local(c, uint(slot), 0);
+                        c.type = TimespecPointer + (local_type - CTimespec);
+                        c.i += 2;
+                        emit(c, Push);
+                        operand = false;
+                        continue;
+                    }
                     if (local_type >= Record && local_type < Reference && depth &&
                         ops[depth-1].kind == Invoke && !c.writable[slot]) {
                         load_local(c, uint(slot), 0);
@@ -1451,6 +1516,22 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     operand = false;
                     continue;
                 }
+                if (c.unsafe_depth && depth && ops[depth-1].kind == Invoke &&
+                    c.b.functions[ops[depth-1].target].external && t[c.i+1].kind == Name) {
+                    uint entry = function_slot(c.b, c.i+1, file_module(c.b, c.file), false);
+                    if (entry < table_size(c.b) && c.b.object[entry]) {
+                        uint id = c.b.object[entry]-1;
+                        Function global_value = c.b.functions[id];
+                        if (global_value.kind == StartupDecl && native_record(global_value.result)) {
+                            emit_call(c, id);
+                            c.type = TimespecPointer + (global_value.result - CTimespec);
+                            c.i += 2;
+                            emit(c, Push);
+                            operand = false;
+                            continue;
+                        }
+                    }
+                }
                 uint dest = read_type(c.b, next, false, c.file);
                 if ((dest == I32Pointer || dest == IntPointer || dest >= TimespecPointer) &&
                     t[next].kind == '(') {
@@ -1474,6 +1555,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
                 if (qualified) c.i += 2;
                 if (external && t[c.i+1].kind != '(') {
+                    // A constant at the end of an if condition also precedes a brace.
+                    uint record = t[c.i+1].kind == '{' ? native_record_type(c.b, c.i) : Void;
+                    if (record) {
+                        c.type = record;
+                        native_storage(c, c.type, false);
+                        uint err = begin_instance(c, ops, depth, operand);
+                        if (err) return err;
+                        continue;
+                    }
                     if (word(c.b, c.i, "errno")) {
                         library_call(c, CallErrno);
                         emit(c, 0xb9800000); // ldrsw x0, [x0]
@@ -1563,7 +1653,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         type = op.target;
                     uint context = literal_context(c, op);
                     hint = underlying_integer(context);
-                    if (hint == I32 || hint == Wide || (hint == U8 && !negative)) type = context;
+                    if (hint == I32 || hint == Wide || (hint == U8 && !negative) ||
+                        (hint == U32 && !negative && op.kind == Instance && native_record(op.target))) type = context;
                     if (!negative && op.kind == Index && map_type(op.target) &&
                         unsigned_type(map_key(op.target))) type = map_key(op.target);
                     uint left = underlying_integer(op.target);
@@ -1615,16 +1706,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     if (reference) c.type = Reference + fn;
                     if (t[c.i+1].kind != '{') return 18;
                     emit_call(c, fn);
-                    emit(c, Push);
-                    c.i += 2;
-                    if (t[c.i].kind == '}') {
-                        c.i++;
-                        operand = false;
-                    } else {
-                        if (t[c.i].kind != Name || t[c.i+1].kind != ':') return 18;
-                        ops[depth++] = Operator{Instance, c.type, c.i};
-                        c.i += 2;
-                    }
+                    uint err = begin_instance(c, ops, depth, operand);
+                    if (err) return err;
                     continue;
                 }
                 if (c.b.functions[fn].kind == EnumDecl) {
@@ -1648,6 +1731,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (c.b.functions[fn].kind == ConstantDecl || c.b.functions[fn].kind == StartupDecl) {
                     if (t[c.i+1].kind == '(') return 9;
                     emit_call(c, fn);
+                    if (native_record(c.type) && t[c.i+1].kind != '.') native_storage(c, c.type, true);
                     emit(c, Push);
                     c.i++;
                     operand = false;
@@ -1685,13 +1769,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (slot < 0) return 9;
                 c.type = c.types[slot];
                 if (c.type == Timespec) {
-                    if (t[c.i+1].kind != '.') return 18;
-                    c.i += 2;
-                    if (word(c.b, c.i, "tv_nsec")) slot++;
-                    else if (!word(c.b, c.i, "tv_sec")) return 9;
-                    c.type = Int;
-                }
-                load_local(c, uint(slot), 0);
+                    // Keep literal timespec locals on the stack until a value escapes.
+                    local_address(c, uint(slot));
+                    c.type = CTimespec;
+                } else load_local(c, uint(slot), 0);
+                if (native_record(c.type) && t[c.i+1].kind != '.') native_storage(c, c.type, true);
             } else return 8;
             c.i++;
             emit(c, Push);
@@ -1770,6 +1852,19 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (call_statement && !depth) return c.error;
             c.type = sig.result;
             emit(c, Push);
+            continue;
+        }
+        if (k == '.' && (native_record(c.type) || native_pointer(c.type))) {
+            uint offset = 0;
+            uint record = native_pointer(c.type) ? CTimespec + (c.type - TimespecPointer) : c.type;
+            c.type = native_field(c.b, record, c.i+1, offset);
+            if (!c.type) return 9;
+            pop_value(c, 0);
+            // ldrsw sign-extends signed fields. ldr w0 zero-extends the timebase.
+            uint load = c.type == I32 ? 0xb9800000 : c.type == U32 ? 0xb9400000 : 0xf9400000;
+            emit(c, load | ((offset / (is_wide(c.type) ? 8 : 4)) << 10));
+            emit(c, Push);
+            c.i += 2;
             continue;
         }
         if (k == '.' && t[c.i+1].kind == Name && ((c.type >= Record && c.type < ArrayUnit) ||
@@ -1852,6 +1947,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 offset -= EmbeddedOffset;
             }
             emit(c, 0xf9400000 | (offset << 10)); // ldr x0, [x0, #field]
+            if (native_record(c.type) && t[c.i+2].kind != '.') native_storage(c, c.type, true);
             emit(c, Push);
             c.i += 2;
             continue;
@@ -2023,7 +2119,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (!assignable(c.b, expected, c.type)) return 18;
             pop_value(c, 1);
             emit(c, 0xf94003e0); // ldr x0, [sp]
-            if (offset >= EmbeddedOffset) {
+            if (native_record(instance.target)) {
+                native_store(c, expected, offset);
+                offset = ~0u;
+            } else if (offset >= EmbeddedOffset) {
                 emit(c, 0xf9400000); // use the fresh embedded record
                 offset -= EmbeddedOffset;
             } else if (!offset && (c.b.functions[record_id(instance.target)].attributes & EmbedsRecord)) {
@@ -2656,19 +2755,36 @@ GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint fi
     return c.error;
 }
 
-// Records are values. Replace the local with an updated copy so an earlier
-// assignment of this record to another variable keeps its original fields.
 GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     uint record = c.types[slot], offset = 0;
+    bool stack = record == Timespec;
+    if (stack) record = CTimespec;
     uint type = field_type(c.b, record, c.i+2, offset, true);
     if (!type || !c.writable[slot] || record_ref(record)) return 13;
     c.i += 3;
-    if (c.b.tokens[c.i].kind == '[')
-        return map_type(type) ? map_assignment(c, slot, type, offset) : 13;
+    uint op = c.b.tokens[c.i].kind;
+    if (op == '[') return map_type(type) ? map_assignment(c, slot, type, offset) : 13;
+    if (op != '=' && record != CTimespec) return 13;
     c.i++;
-    uint err = value_expression(c, type);
-    if (err) return err;
-    if (!assignable(c.b, type, c.type)) return 18;
+    if (op == Inc || op == Dec) emit(c, 0x52800020);
+    else {
+        uint err = value_expression(c, type);
+        if (err) return err;
+        if (!assignable(c.b, type, c.type)) return 18;
+    }
+    // Native values were copied when read. Write their private storage directly.
+    if (native_record(record)) {
+        emit(c, 0xaa0003e1); // mov x1, x0
+        if (stack) local_address(c, slot);
+        else load_local(c, slot, 0);
+        if (op != '=') {
+            emit(c, 0xf9400002 | ((offset/8) << 10)); // ldr x2, [x0, #offset]
+            emit(c, op == Inc || op == AddAssign ? 0x8b010041 : 0xcb010041);
+        }
+        native_store(c, type, offset);
+        return c.error;
+    }
+    // Ordinary records share storage until a field is written.
     uint count = c.b.functions[record - Record].argc;
     emit(c, Push);
     emit(c, 0x52800000 | (count << 8)); // mov w0, #bytes
@@ -2835,9 +2951,8 @@ GPU_NOINLINE uint timespec_local(LOCAL Builder &c, uint name, bool writable, int
             store_local(c, uint(slot)+j);
         }
         c.i++;
-    } else {
-        if (!word(c.b, c.i, "C") || t[c.i+1].kind != '.' || !word(c.b, c.i+2, "timespec") ||
-            t[c.i+3].kind != '{') return 18;
+    } else if (word(c.b, c.i, "C") && t[c.i+1].kind == '.' && word(c.b, c.i+2, "timespec") &&
+               t[c.i+3].kind == '{' && !(t[c.i+4].kind == Name && t[c.i+5].kind == ':')) {
         c.i += 4;
         if (t[c.i].kind == '}') {
             emit(c, Store | (uint(slot) << 10) | 31); // str xzr
@@ -2856,6 +2971,13 @@ GPU_NOINLINE uint timespec_local(LOCAL Builder &c, uint name, bool writable, int
             store_local(c, uint(slot));
         }
         c.i++;
+    } else {
+        uint err = value_expression(c, CTimespec);
+        if (err) return err;
+        if (c.type != CTimespec) return 18;
+        emit(c, 0xa9400801); // ldp x1, x2, [x0]
+        emit(c, Store | (uint(slot) << 10) | 1);
+        emit(c, Store | ((uint(slot)+1) << 10) | 2);
     }
     if (declare) {
         c.names[slot] = name;
@@ -3094,7 +3216,9 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             continue;
         }
         if (t[c.i].kind == Name && t[c.i+1].kind == '.' && t[c.i+2].kind == Name &&
-            (t[c.i+3].kind == '=' || (t[c.i+3].kind == '[' && !generic_call(c.b, c.i+2)))) {
+            (t[c.i+3].kind == '=' || t[c.i+3].kind == Inc || t[c.i+3].kind == Dec ||
+             t[c.i+3].kind == AddAssign || t[c.i+3].kind == SubAssign ||
+             (t[c.i+3].kind == '[' && !generic_call(c.b, c.i+2)))) {
             int slot = lookup(c, c.i);
             if (slot < 0) return 9;
             uint err = field_assignment(c, slot);
@@ -3145,7 +3269,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         uint op = t[c.i].kind;
         int slot = lookup(c, name);
         if ((op == Declare || op == '=') && t[c.i+1].kind == Name &&
-            ((word(c.b, c.i+1, "C") && t[c.i+2].kind == '.' && word(c.b, c.i+3, "timespec")) ||
+            ((op == Declare && word(c.b, c.i+1, "C") && t[c.i+2].kind == '.' && word(c.b, c.i+3, "timespec")) ||
              (slot >= 0 && c.types[slot] == Timespec))) {
             uint err = timespec_local(c, name, writable, slot);
             if (err) return err;
@@ -3301,6 +3425,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             if (err) return err;
         } else if (map_type(type)) empty_map(c);
         else if (pointer_type(type)) emit(c, 0xd2800000);
+        else if (native_record(type)) native_storage(c, type, false);
         else if (fixed_length(type)) zero_array(c, type);
         else if (type >= ArrayUnit) make_array(c, 0);
         else if (type >= Record) emit_call(c, type - Record);

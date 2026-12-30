@@ -653,6 +653,14 @@ fn main() ! {
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
 			'struct C.timespec { tv_sec i32 tv_nsec int } fn main() {}',
+			'struct C.tm { tm_sec i32 } fn main() {}',
+			'struct C.timeval { tv_sec i64 tv_usec i64 } fn main() {}',
+			'struct C.mach_timebase_info_data_t { denom u32 numer u32 } fn main() {}',
+			'fn main() { t := C.tm{} println(t.tm_zone) }',
+			'fn main() { t := C.tm{tm_mday: true} }',
+			'fn main() { mut t := C.timeval{} t.tv_usec = 1 }',
+			'fn C.bad(C.tm) fn main() {}',
+			'fn C.bad(&C.tm) fn main() { t := C.timeval{} C.bad(&t) }',
 			'fn main() { t := C.timespec{0} }',
 			'fn main() { t := C.timespec{0, true} }',
 			'@[if race ?] fn bad() int { return 1 } fn main() {}',
@@ -2915,6 +2923,110 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'true\n4294967298\n123456\n4294967298\n4294967298\n-1\ntrue\n4'
+	}
+}
+
+fn test_metal_darwin_calendar_records() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_calendar_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'time')
+		nix := os.read_file(os.join_path(lib, 'time_nix.c.v'))!
+		clock := os.read_file(os.join_path(lib, 'time.c.v'))!
+		os.write_file(os.join_path(dir, 'main.c.v'), 'module main
+#include <time.h>
+type C.time_t = i64
+fn C.gmtime_r(t &C.time_t, res &C.tm) &C.tm
+fn C.timegm(&C.tm) C.time_t
+fn C.gettimeofday(tv &C.timeval, tz &C.timezone) i32
+' + source_block(nix, 'pub struct C.tm')! +
+			source_block(clock.replace('\n\t', '\n'), 'pub struct C.timeval')! +
+			source_block(nix, 'fn make_unix_time(')! + source_block(nix, 'fn c_local_epoch_offset(')! + '
+fn read_year(t &C.tm) i32 {
+	return t.tm_year
+}
+
+fn main() {
+	sec := i64(0)
+	t := C.tm{}
+	C.gmtime_r(voidptr(&sec), &t)
+	println(read_year(&t))
+	mut copied := t
+	copied.tm_mday = 32
+	// timegm normalizes the private argument to February 1.
+	println(make_unix_time(copied))
+	println(copied.tm_mday)
+	println(t.tm_mday)
+	neg := C.tm{tm_sec: -1, tm_min: -2, tm_gmtoff: -4_294_967_297}
+	println(neg.tm_sec)
+	println(neg.tm_min)
+	println(neg.tm_hour)
+	println(c_local_epoch_offset(sec, neg))
+	ts := C.timeval{tv_sec: 4_294_967_298, tv_usec: -42}
+	println(ts.tv_sec)
+	println(ts.tv_usec)
+	now := C.timeval{}
+	C.gettimeofday(&now, 0)
+	println(now.tv_sec > 0)
+}
+')!
+		program := os.join_path(dir, 'calendar')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '70\n2678400\n32\n1\n-1\n-2\n0\n-4294967297\n4294967298\n-42\ntrue'
+	}
+}
+
+fn test_metal_darwin_timebase_and_deadline() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_deadline_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'time')
+		nix := os.read_file(os.join_path(lib, 'time_nix.c.v'))!
+		darwin := os.read_file(os.join_path(lib, 'time_darwin.c.v'))!
+		start := darwin.index('const start_time') or { return error('missing start_time') }
+		end := darwin.index('struct InternalTimeBase') or { return error('missing timebase') }
+		os.write_file(os.join_path(dir, 'timerfd.c.v'), os.read_file(os.join_path(lib,
+			'timerfd.c.v'))!.replace_once('module time', 'module main'))!
+		os.write_file(os.join_path(dir, 'main.c.v'), 'module main
+type Duration = i64
+const second = Duration(1_000_000_000)
+fn C.clock_gettime(i32, &C.timespec) i32
+' + darwin[start..end] +
+			source_block(darwin.replace('\n\t', '\n'), 'fn init_time_base(')! +
+			source_block(darwin, 'fn sys_mono_now_darwin(')! + source_block(nix, 'pub struct C.timespec')! +
+			source_block(nix, 'pub fn (d Duration) timespec(')! + '
+fn adjust() C.timespec {
+	mut ts := C.timespec{7, 500}
+	ts.tv_sec += 4
+	ts.tv_nsec -= 200
+	ts.tv_sec++
+	return ts
+}
+
+fn main() {
+	first := sys_mono_now_darwin()
+	println(sys_mono_now_darwin() >= first)
+	println(time_base.denom > 0)
+	println(time_base.numer > 0)
+	mut value := adjust()
+	mut saved := C.timespec{}
+	saved = value
+	value.tv_sec++
+	println(value.tv_sec)
+	println(saved.tv_sec)
+	println(saved.tv_nsec)
+	println(Duration(5).timespec().tv_sec > 0)
+}
+')!
+		program := os.join_path(dir, 'deadline')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\ntrue\n13\n12\n300\ntrue'
 	}
 }
 

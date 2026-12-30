@@ -101,6 +101,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Use a cast such as `i32(-2147483648)`, `u32(0o700)` or `u8(0xff)` for other widths or
   signedness. The types `i64`, `uint` and `u64` also use 64 bits. Byte, 16-bit and `i32`
   arithmetic wrap at the selected width. Mixed `int` and `i32` operations widen to `int`.
+  Mixed `u32` and `u64` operations widen to `u64`.
   Arithmetic, bitwise `&`, `|` and `^`, comparisons, `!`, short-circuit `&&` and `||` are supported.
   Use `|=` for bit masks and `<<` with a literal shift count below the 32- or 64-bit width.
 - `f32` and `f64` support casts, unary minus, `+`, `-`, `*`, `/` and comparisons.
@@ -206,8 +207,9 @@ build defines. Use explicit input files when other build selectors are needed.
   leaves wrapping integer arithmetic unchanged.
 - In files with a module declaration, `$if` and `$else` can select imports and declarations.
   They also select constant initializers, statements and single expressions.
-  The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `amd64`, `i386`,
-  `prod`, `test`, `native`, `prealloc`, `freestanding`, `syscalls` and optional defines are false.
+  The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `solaris`, `amd64`,
+  `i386`, `prod`, `test`, `native`, `prealloc`, `freestanding`, `syscalls` and optional defines
+  are false.
   Conditions can use parentheses, `!`, `&&` and `||`. The compiler omits calls marked
   `@[if flag ?]` for functions and immutable methods without explicit arguments or
   return values. It accepts the
@@ -261,7 +263,9 @@ build defines. Use explicit input files when other build selectors are needed.
   Its `.data` supplies a native `&&char` argument.
   V declarations of `struct C.Name` may have `@[typedef]`, scalar or pointer fields, named
   callback fields and fixed arrays of integers or `char`. The compiler accepts `<dirent.h>`.
-  Except for Darwin `C.timespec`, these types remain opaque and support only pointers.
+  C records outside the Darwin time layouts below remain opaque and support only pointers.
+  The target skips the Linux-only `<sys/timerfd.h>` include and accepts the time module's
+  LegacySupport include path without opening any headers.
   The caller must declare the correct ABI. The target defines the Darwin error numbers
   `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`, plus the `C.FIONREAD`
   request for `C.ioctl`. A C call can borrow a mutable local `int` as a `voidptr` using `&n`.
@@ -276,6 +280,14 @@ build defines. Use explicit input files when other build selectors are needed.
   64-bit slots. Read `.tv_sec` and `.tv_nsec`, assign a new value, or pass the address to
   `C.nanosleep`. The target recognizes `<time.h>`, `C.EINTR` and `type C.time_t = i64`.
   A literal zero can supply a null pointer for a named C pointer argument as in `C.time(0)`.
+  Mutable timespec fields support assignment, `+=`, `-=`, `++` and `--`.
+- The Darwin target also knows the layouts of `C.tm`, `C.timeval` and
+  `C.mach_timebase_info_data_t`. Their V declarations must match the field names, order and
+  widths in `vlib/time`. Named initializers zero omitted fields. V functions can pass and return
+  these records and `C.timespec` by value. C functions take pointers to the records.
+  Use `&local` for a borrowed record and `voidptr(&seconds)` for the `i64` input to
+  `C.gmtime_r` or `C.localtime_r`. The target defines `C.CLOCK_REALTIME` and
+  `C.CLOCK_MONOTONIC`. A constant can call a zero-argument C function at startup.
 - Darwin mapping calls use explicit V declarations. The target recognizes the
   `<sys/mman.h>` directive, signed 64-bit `C.ptrdiff_t`, `C.MS_SYNC`, `C.PROT_READ`,
   `C.PROT_WRITE`, `C.MAP_SHARED`, `C.MAP_PRIVATE`, `C.MAP_ANON` and `C.MAP_FAILED`.
