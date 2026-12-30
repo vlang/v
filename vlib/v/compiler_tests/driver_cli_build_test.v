@@ -328,7 +328,7 @@ fn test_driver_compiles_inline_assembly() {
 }
 ')!
 		output := os.join_path(root, 'inline_asm_program')
-		result := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-o', output, source])
+		result := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-nocache', '-o', output, source])
 		assert result.exit_code == 0, result.output
 		run := cmdexec.run(output, [])
 		assert run.exit_code == 0, run.output
@@ -474,8 +474,8 @@ pub fn selected() string {
 }
 ")!
 	output := os.join_path(root, 'debug_file_selection')
-	compile := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-no-memory-limit', '-cg', '-gc',
-		'none', '-d', 'no_segfault_handler', '-d', 'no_backtrace', '-o', output, project])
+	compile := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-nocache', '-no-memory-limit', '-cg',
+		'-gc', 'none', '-d', 'no_segfault_handler', '-d', 'no_backtrace', '-o', output, project])
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, [])
 	assert run.exit_code == 0, run.output
