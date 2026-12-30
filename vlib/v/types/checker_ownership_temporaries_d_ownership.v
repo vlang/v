@@ -1169,8 +1169,13 @@ fn (tc &TypeChecker) ownership_result_payload_is_unknown(typ u32) bool {
 // return proof is generic. The checker marks a borrowed value to be cloned in the
 // template, but an instance can lose that mark and return the borrowed value itself.
 fn (tc &TypeChecker) ownership_proof_is_in_generic_body(visiting []flat.NodeId) bool {
-	if visiting.len == 0 { return false }
-	for param in tc.infer_decl_generic_param_ids(*tc.a.node(visiting.last())) {
+	return visiting.len > 0 && tc.ownership_decl_is_generic(*tc.a.node(visiting.last()))
+}
+
+// ownership_decl_is_generic reports a generic function or a method of a generic type. An instance
+// of it can return a borrowed value that the body of another function copies.
+fn (tc &TypeChecker) ownership_decl_is_generic(decl flat.Node) bool {
+	for param in tc.infer_decl_generic_param_ids(decl) {
 		// A lifetime parameter makes no instances.
 		if !flat.source_type_name(param).starts_with('^') { return true }
 	}
