@@ -5127,6 +5127,10 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	}
 	old_clone_var_types := t.var_types.clone()
 	old_clone_mut_param_values := t.mut_param_values.clone()
+	// The clone restores the bindings of an outer block at the end of an inner one.
+	undo_was_active := t.var_type_undo_active
+	undo_start := t.var_type_undo_log.len
+	t.var_type_undo_active = true
 	// Seed the template's params (with substituted types) for the duration of
 	// the clone: nested generic calls are retargeted while cloning, and their
 	// arg-type inference must see the declared value type of a `mut val T`
@@ -5219,6 +5223,8 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	t.a.specialized_fn_files[int(clone_id)] = decl.file
 	t.generic_fn_spec_nodes.set(spec_key, clone_id)
 	t.restore_var_types(old_clone_var_types)
+	t.var_type_undo_active = undo_was_active
+	t.var_type_undo_log.trim(undo_start)
 	t.specialize_cloned_fn_signature(clone_id, decl, concrete_args_source_ids)
 	clone := t.node_value(clone_id)
 	if !t.generic_signatures_pre_registered {
@@ -11641,10 +11647,23 @@ fn (t &Transformer) subtree_references_comptime_for_vars(id NodeId) bool {
 	return false
 }
 
+// generic_clone_opens_scope reports whether the locals that a node of `kind` declares
+// are unknown after it, so that a name there has its outer binding again.
+@[inline]
+fn generic_clone_opens_scope(kind flat.NodeKind) bool {
+	return kind in [.block, .fn_literal, .lambda_expr, .if_expr, .match_branch, .select_branch,
+		.for_stmt, .for_in_stmt]
+}
+
 @[direct_array_access]
 fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_ids []u32, return_context_id u32) NodeId {
 	node := t.checked_node(id) or { return id }
+	scope := t.mark_var_type_scope()
 	clone_id := t.clone_generic_node_from(node, args_ids, false, return_context_id)
+	if t.var_type_undo_active && generic_clone_opens_scope(node.kind)
+		&& (t.var_types.len != scope.bindings || t.var_type_undo_log.len != scope.undo) {
+		t.restore_var_type_scope(scope)
+	}
 	if !isnil(t.tc) && clone_id != id {
 		t.tc.note_generated_ownership_copy(id, clone_id)
 	}
@@ -12296,7 +12315,10 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 			} else {
 				u32(0)
 			}
-			mut rhs_typ := (if rhs_raw_typ != 0 {
+			// The annotation of a function literal is its return type, not its own type.
+			mut rhs_typ := (if rhs_node.kind == .fn_literal {
+				t.fn_literal_type_text(rhs_node)
+			} else if rhs_raw_typ != 0 {
 				rhs_raw_typ
 			} else if decl_type_is_usable(rhs_node.typ)
 				&& !t.generic_arg_is_unresolved(rhs_node.typ) {

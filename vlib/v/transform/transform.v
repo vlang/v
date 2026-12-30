@@ -30731,6 +30731,8 @@ fn (t &Transformer) raw_call_decl_return_type(id NodeId, node Node) ?u32 {
 	if name := t.tc.resolved_call_name(id) {
 		if raw_id := t.raw_return_type_for_fn_name(name, node) { return raw_id }
 		checked_name = name
+	} else if ret_id := t.raw_local_fn_value_return_type(node) {
+		return if t.raw_return_type_contains_alias(ret_id) { ret_id } else { none }
 	}
 	if node.kind == .call {
 		call_name := t.resolve_call_name(node)
@@ -30751,6 +30753,19 @@ fn (t &Transformer) raw_call_decl_return_type(id NodeId, node Node) ?u32 {
 		}
 	}
 	return none
+}
+
+// raw_local_fn_value_return_type is the return type, as it is declared, of the local
+// function value that the call `node` calls. Such a value hides a function of its name.
+fn (t &Transformer) raw_local_fn_value_return_type(node Node) ?u32 {
+	if node.kind != .call || node.children_count == 0 { return none }
+	callee := t.first_child_node(node)
+	if callee.kind != .ident { return none }
+	raw_type := t.raw_var_type(callee.value)
+	if raw_type == 0 { return none }
+	if ret_id := fn_type_return_type_text(raw_type) { return ret_id }
+	fn_type := t.local_fn_type(callee.value) or { return none }
+	return t.semantic_type_name(fn_type.return_type)
 }
 
 fn (t &Transformer) raw_infix_operator_decl_return_type(node Node) ?u32 {
