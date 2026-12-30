@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 import v.tempname
 
@@ -202,15 +201,19 @@ fn run_autofree_cleanup_case(case_name string) ![]os.Result {
 		os.write_file(source, cases)!
 	}
 	// Share a build per mode, but keep free traces and clone counters process-local.
-	return parallel.amap(autofree_modes, fn [source, case_name] (mode []string) os.Result {
+	mut jobs := []thread os.Result{cap: autofree_modes.len}
+	for mode in autofree_modes {
 		name := if mode.len > 0 { 'serial' } else { 'parallel' }
 		output := os.join_path(autofree_cleanup_root, name + $if windows { '.exe' } $else { '' })
-		if os.is_file(output) {
-			return os.exec([output, case_name])
+		command := if os.is_file(output) {
+			[output, case_name]
+		} else {
+			[@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none', '-no-memory-limit',
+				'-d', 'trace_free', ...mode, '-o', output, 'run', source, case_name]
 		}
-		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			'-no-memory-limit', '-d', 'trace_free', ...mode, '-o', output, 'run', source, case_name])
-	}, workers: 2)
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 const autofree_array_append_branch_source = '
