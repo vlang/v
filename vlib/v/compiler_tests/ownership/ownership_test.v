@@ -7830,6 +7830,39 @@ fn main() {
 	assert run.output.trim_space() == "['absabsabs', 'modmodmod']", run.output
 }
 
+fn test_autofree_interface_str_borrows_header() {
+	name := 'autofree_interface_str_header'
+	result := run_autofree_check(ownership_compiler, name, "
+interface Shape {
+	str() string
+}
+
+struct Square {
+	side int
+}
+
+fn (s Square) str() string {
+	return if s.side == 2 { 'square' } else { 'other' }
+}
+
+fn describe(shape Shape) string {
+	n := shape.str()
+	return n
+}
+
+fn main() {
+	println(describe(Square{2}))
+}
+")
+	assert result.exit_code == 0, result.output
+	generated := os.read_file(os.join_path(ownership_work_dir, name, 'out.c'))!
+	body := generated_fn_body(generated, 'main__describe(Shape shape) {')
+	assert !body.contains('memdup('), body
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'square', run.output
+}
+
 fn test_autofree_keeps_fresh_row_buffers() {
 	name := 'autofree_fresh_row_buffers'
 	result := run_autofree_check(ownership_compiler, name, '
