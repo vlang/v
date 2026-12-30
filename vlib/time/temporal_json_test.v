@@ -52,6 +52,22 @@ fn test_partial_date_json_roundtrip() {
 	assert plain_month_day_from_json_string(pmd.to_json())! == pmd
 }
 
+fn test_iso_month_day_json_omits_reference_year() {
+	for date, year in {
+		'2024-03-20': 1970
+		'2024-02-29': 1972
+	} {
+		original := parse_plain_date(date)!.to_plain_month_day()!
+		assert original.fields()!.year == 2024
+		encoded := original.to_json()
+		assert encoded == '"${date[5..]}"'
+		decoded := plain_month_day_from_json_string(encoded)!
+		assert decoded.to_string() == date[5..]
+		assert decoded.fields()!.year == year
+		assert decoded != original
+	}
+}
+
 fn test_json_unquote_escapes() {
 	assert plain_time_from_json_string('"12\\u003a34\\u003a56"')!.to_string() == '12:34:56'
 	plain_date_from_json_string('not json') or { assert err.msg().contains('JSON') }

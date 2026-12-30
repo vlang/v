@@ -373,6 +373,13 @@ are rejected on a date-only value.
 The ISO 8601 / RFC 9557 representation is used by `to_string()` and the
 `parse_*` functions, including `[u-ca=...]` and `[Zone/Name]` annotations.
 
+For ISO dates, `PlainMonthDay.to_json()` writes only `"MM-DD"`. Decoding
+chooses the first valid reference year starting in 1970. For example,
+March 20, 2024 becomes `"03-20"` and decodes with reference year 1970.
+February 29 decodes with reference year 1972. Equality includes the reference
+date, so the decoded value can compare unequal to the original even when
+the month and day match.
+
 `PlainDate` also provides `start_of_month`, `end_of_month`, `start_of_year`,
 `end_of_year`, `start_of_week`, `end_of_week`, `weeks_in_month`,
 `weeks_in_year`, `min`, `max`, `is_same_day`, `is_same_month`, `is_same_year`

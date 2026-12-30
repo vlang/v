@@ -108,6 +108,7 @@ pub fn (ym PlainYearMonth) to_json() string {
 }
 
 // to_json returns MM-DD for ISO or the annotated reference date for other calendars.
+// ISO omits the reference year, so a round trip can change equality.
 pub fn (md PlainMonthDay) to_json() string {
 	if md.calendar != .iso8601 {
 		return PlainDate{
@@ -161,6 +162,7 @@ pub fn plain_year_month_from_json_string(s string) !PlainYearMonth {
 }
 
 // plain_month_day_from_json_string reads a JSON string produced by to_json.
+// Compact ISO values use the first valid reference year starting in 1970.
 pub fn plain_month_day_from_json_string(s string) !PlainMonthDay {
 	value := json_unquote(s)!
 	iso := value.trim_string_right('[u-ca=iso8601]')
