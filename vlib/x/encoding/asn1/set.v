@@ -58,7 +58,7 @@ pub fn (s Set) tag() Tag {
 	return default_set_tag
 }
 
-// payload returns the payload of the Set element.
+// payload returns the DER payload without reordering the set's fields.
 //
 // Note: Required for DER encoding.
 // The encodings of the component values of a set value shall appear in an order determined by their tags.
@@ -73,6 +73,7 @@ pub fn (s Set) payload() ![]u8 {
 	// ie, with messages `asn1.Set` incorrectly implements method `payload` of interface `asn1.Element`:
 	// expected `asn1.Element` which is immutable, not `mut &asn1.Set`
 	mut set := s
+	set.fields = s.fields.clone()
 	return set.payload_with_rule(.der)!
 }
 
@@ -273,9 +274,10 @@ pub fn (so SetOf[T]) fields() []T {
 	return so.fields
 }
 
-// payload returns the payload of SetOf[T] element.
+// payload returns the DER payload without reordering the set's values.
 pub fn (so SetOf[T]) payload() ![]u8 {
 	mut sto := so
+	sto.fields = so.fields.clone()
 	return sto.payload_with_rule(.der)!
 }
 
