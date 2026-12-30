@@ -26,6 +26,10 @@ const inline_caller_growth_limit = 4000
 const native_inline_tiny_cost = 75
 
 fn inline_functions(mut m ssa.Module) {
+	inline_functions_with_pgo(mut m, none)
+}
+
+fn inline_functions_with_pgo(mut m ssa.Module, pgo ?PgoData) {
 	mut state := []u8{len: m.funcs.len}
 	mut order := []int{cap: m.funcs.len}
 	for fi in 0 .. m.funcs.len {
@@ -34,7 +38,7 @@ fn inline_functions(mut m ssa.Module) {
 	mut costs := []int{len: m.funcs.len, init: -1}
 	for fi in order {
 		inline_calls_in(mut m, fi, costs)
-		cost, reason := inline_function_cost(m, fi)
+		cost, reason := inline_function_cost_with_pgo(m, fi, pgo)
 		if cost < 0 {
 			m.fallbacks.record('inline', reason, m.funcs[fi].name, '', 0)
 		}
@@ -91,6 +95,10 @@ fn is_inline_scalar(m &ssa.Module, typ ssa.TypeID) bool {
 // inline_function_cost returns the function's cost, or -1 when it cannot be
 // copied into a caller. The second result is the short reason for a -1.
 fn inline_function_cost(m &ssa.Module, fi int) (int, string) {
+	return inline_function_cost_with_pgo(m, fi, none)
+}
+
+fn inline_function_cost_with_pgo(m &ssa.Module, fi int, pgo ?PgoData) (int, string) {
 	func := m.funcs[fi]
 	if func.name == 'main' || func.is_variadic || func.is_c_extern || func.blocks.len == 0
 		|| func.name in m.noinline_fns {
@@ -104,12 +112,16 @@ fn inline_function_cost(m &ssa.Module, fi int) (int, string) {
 		return -1, 'non-scalar return type'
 	}
 	mut returned := false
-	budget := if hinted {
+	mut budget := if hinted {
 		native_hinted_budget
 	} else if m.target.uses_native_ssa() {
 		native_inline_budget
 	} else {
 		inline_budget
+	}
+	// Profile-guided inlining: hot callees may spend twice the budget.
+	if pgo != none && pgo_is_hot(&pgo, func.name, func.profile_kind) {
+		budget *= 2
 	}
 	// Leave operations with dedicated ARM64 lowering visible to codegen.
 	if m.target.arch == 'arm64' && func.name in ['array_get', 'string__eq', 'fast_string_eq',

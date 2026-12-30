@@ -2563,6 +2563,14 @@ fn (mut b Builder) register_functions() {
 			})
 			b.fn_types[fn_name] = fn_type
 			func_id := b.m.new_function(fn_name, ret_type)
+			// Methods and synthetic functions require an exact profile match.
+			if !node.value_text().contains('.') {
+				b.m.funcs[func_id].profile_kind = match cur_module {
+					'', 'main' { .main }
+					'builtin' { .builtin }
+					else { .imported }
+				}
+			}
 			b.fn_ids[fn_name] = func_id
 			b.source_fn_names[fn_name] = true
 			if cur_module == 'builtin' {

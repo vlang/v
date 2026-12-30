@@ -747,8 +747,8 @@ fn test_suffix_is_backend_name_accepts_backends_and_rejects_architectures() {
 
 fn test_option_may_consume_value_lists_the_value_taking_options() {
 	for option in ['-wasm-stack-top', '-arch', '-e', '-subsystem', '-icon', '--icon', '-seticon',
-		'--seticon', '-gc', '-print_autofree_vars_in_fn', '-trace-fns', '-prof', '-profile', '-cov',
-		'-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list', '-test-runner',
+		'--seticon', '-gc', '-print_autofree_vars_in_fn', '-trace-fns', '-pgo', '-prof', '-profile',
+		'-cov', '-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list', '-test-runner',
 		'-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines', '-generate-c-project',
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
 		'-message-limit', '-meta-limit', '-thread-stack-size', '-cc', '-c++', '-std', '-c-extensions',
