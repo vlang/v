@@ -151,6 +151,16 @@ fn key_code_for_char(e C.KEY_EVENT_RECORD) KeyCode {
 	return unsafe { KeyCode(e.uChar.AsciiChar) }
 }
 
+// hwheel_direction maps the high word of dwButtonState for MOUSE_HWHEELED:
+// Microsoft documents a positive value as the wheel rotated to the right.
+fn hwheel_direction(delta i16) Direction {
+	return if delta < 0 {
+		Direction.left
+	} else {
+		Direction.right
+	}
+}
+
 // Windows reports both button presses and releases with zero event flags.
 fn (mut ctx Context) mouse_button_event(state int) (EventType, MouseButton) {
 	if state == 0 {
@@ -307,11 +317,7 @@ fn (mut ctx Context) dispatch_events(nr_events u32) {
 					0x0008 { // C.MOUSE_HWHEELED
 						ctx.event(&Event{
 							typ:       .mouse_scroll
-							direction: if i16(e.dwButtonState >> 16) < 0 {
-								Direction.right
-							} else {
-								Direction.left
-							}
+							direction: hwheel_direction(i16(e.dwButtonState >> 16))
 							x:         x
 							y:         y
 							modifiers: modifiers

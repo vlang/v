@@ -752,6 +752,26 @@ fn test_encoding_allocates_nothing() {
 	assert u64(gc_heap_usage().total_bytes) - before == 0
 }
 
+@[flag]
+enum Perm {
+	read
+	write
+}
+
+struct PermHolder {
+	perm Perm
+}
+
+// An enum value with no single member (several flag bits, or a cast number)
+// must still produce valid JSON: its integer value, not an empty field.
+fn test_flag_enum_without_a_member_encodes_as_number() {
+	check_encoding(PermHolder{ perm: .read | .write }, '{"perm":3}')
+	check_encoding(PermHolder{ perm: unsafe { Perm(0) } }, '{"perm":0}')
+	check_encoding(PermHolder{ perm: .read }, '{"perm":"read"}')
+	check_encoding(PermHolder{ perm: .write }, '{"perm":"write"}')
+	check_encoding(unsafe { Perm(7) }, '7')
+}
+
 // With .attributes, that is: V 0.5.2's .attrs is an array on every use.
 fn test_attributes_allocate_nothing() {
 	$if new_int ? {

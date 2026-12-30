@@ -245,6 +245,17 @@ pub fn ws_close_frame(mut out []u8, code int, reason string) {
 			b[n] = reason[i]
 			n++
 		}
+		if reason.len > n - 2 && reason[n - 2] & 0xc0 == 0x80 {
+			// The cut landed inside a UTF-8 character: drop its
+			// continuation bytes and its lead byte so the reason
+			// stays valid UTF-8 (RFC 6455 5.5.1).
+			for n > 2 && b[n - 1] & 0xc0 == 0x80 {
+				n--
+			}
+			if n > 2 {
+				n--
+			}
+		}
 	}
 	ws_frame(mut out, ws_close, &b[0], n)
 }
@@ -343,13 +354,13 @@ pub fn valid_utf8(p &u8, n int) bool {
 // a plain request or another WebSocket version, 403 for an Origin h rejects, 400
 // for anything else wrong.
 pub fn (mut c Context) ws_upgrade(h &WsHandler) {
-	if !c.field_has_token('upgrade', 'websocket') {
+	if !c.field_has_token('upgrade', 'websocket', false) {
 		c.set_header('Upgrade', 'websocket')
 		c.text(426, 'websocket upgrade required')
 		return
 	}
 	if c.head.minor != 1 || c.close_after || c.head.chunked || c.body_bytes.len > 0
-		|| !c.field_has_token('connection', 'upgrade') {
+		|| !c.field_has_token('connection', 'upgrade', false) {
 		c.text(400, 'bad websocket upgrade')
 		return
 	}
@@ -369,7 +380,7 @@ pub fn (mut c Context) ws_upgrade(h &WsHandler) {
 	}
 	c.ws_proto = -1
 	for i, p in h.protocols {
-		if c.field_has_token('sec-websocket-protocol', p) {
+		if c.field_has_token('sec-websocket-protocol', p, true) {
 			c.ws_proto = i
 			break
 		}
@@ -386,8 +397,10 @@ pub fn (mut c Context) ws_upgrade(h &WsHandler) {
 }
 
 // field_has_token reports whether any request field named name lists tok in its
-// comma-separated value (both compared without case).
-fn (c &Context) field_has_token(name string, tok string) bool {
+// comma-separated value. The field name is always compared without case; tok
+// is compared without case unless case_sensitive (WebSocket subprotocol
+// names are case-sensitive, RFC 6455 4.1).
+fn (c &Context) field_has_token(name string, tok string, case_sensitive bool) bool {
 	for k in 0 .. c.head.nfields {
 		f := c.head.fields[k]
 		if !eq_ci_span(c.buf, f.name, name) {
@@ -407,7 +420,13 @@ fn (c &Context) field_has_token(name string, tok string) bool {
 			for e > s && (c.buf[e - 1] == ` ` || c.buf[e - 1] == `\t`) {
 				e--
 			}
-			if e - s == tok.len && eq_fold(str_view(c.buf, s, e - s), tok) {
+			token := str_view(c.buf, s, e - s)
+			matched := if case_sensitive {
+				token == tok
+			} else {
+				eq_fold(token, tok)
+			}
+			if e - s == tok.len && matched {
 				return true
 			}
 		}

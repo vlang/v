@@ -93,8 +93,12 @@ fn encode[T](mut out []u8, val T) bool {
 		_ = put(mut out, `}`)
 	} $else $if T.unaliased_typ is $enum {
 		// By name or its @[json: 'name'], as x.json2 does by default.
+		// A value with no matching member (a @[flag] combination, a cast
+		// number) is written as its integer value, not as nothing.
+		mut matched := false
 		$for member in T.values {
 			if member.value == val {
+				matched = true
 				mut a := jsondoc.Attrs{
 					name: member.name
 				}
@@ -107,6 +111,9 @@ fn encode[T](mut out []u8, val T) bool {
 				}
 				_ = write_string(mut out, a.name)
 			}
+		}
+		if !matched {
+			_ = write_i64(mut out, i64(int(val)))
 		}
 	} $else $if T.unaliased_typ is $sumtype {
 		$for variant in T.variants {
