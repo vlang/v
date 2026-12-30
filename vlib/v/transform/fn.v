@@ -1182,6 +1182,7 @@ fn (t &Transformer) raw_var_type_for_expr(id NodeId) ?u32 {
 	if node.kind == .selector {
 		if raw_type := t.raw_selector_field_type(id) { return raw_type }
 	}
+	if clone_type := t.narrowed_default_clone_type(node) { return clone_type }
 	if node.typ != 0 { return node.typ }
 	return none
 }
@@ -10293,7 +10294,8 @@ fn (t &Transformer) compiler_default_clone_call_info(node Node) ?CompilerDefault
 		return none
 	}
 	base_id := t.a.children[fn_node.children_start]
-	mut raw_base_type := t.node_or_lvalue_type(base_id)
+	// In `if x is Col { x.clone() }`, the clone is a `Col`, not the sum type.
+	raw_base_type := t.smartcast_receiver_type_name(base_id) or { t.node_or_lvalue_type(base_id) }
 	base_type_id := t.trim_pointer_type(raw_base_type)
 	base_shape := source_type_shape(base_type_id)
 	if base_shape.has(.array_type) || base_shape.has(.map_type) || base_type_id == flat.source_type_string
@@ -10324,6 +10326,14 @@ fn (t &Transformer) compiler_default_clone_call_info(node Node) ?CompilerDefault
 		base_type:     base_type_id
 		can_lower:     t.tc.ownership_default_clone_missing_method(parsed_base_type) == none
 	}
+}
+
+// narrowed_default_clone_type returns the type of the compiler-provided `x.clone()` inside
+// `if x is Col {`. The annotation of the checker can still have the sum type of `x` there.
+fn (t &Transformer) narrowed_default_clone_type(node Node) ?u32 {
+	if node.kind != .call || t.smartcast_stack.len == 0 { return none }
+	info := t.compiler_default_clone_call_info(node)?
+	return info.base_type
 }
 
 // try_lower_struct_clone_method_call lowers `x.clone()` on a struct / sum-type value to a
@@ -17892,6 +17902,7 @@ fn (t &Transformer) specialized_fn_return_type(name string) ?u32 {
 // get_call_return_type looks up the return type for a resolved call.
 // Handles both checker-resolved calls and transform-time name resolution.
 fn (t &Transformer) get_call_return_type(id NodeId, node Node) u32 {
+	if clone_type := t.narrowed_default_clone_type(node) { return clone_type }
 	if ret_id := t.fn_value_call_return_type(node) {
 		return t.call_return_type_name(ret_id, node)
 	}
