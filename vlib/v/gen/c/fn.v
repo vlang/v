@@ -10669,7 +10669,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 				if is_c_call && arg_idx < typed_param_count {
 					if fixed := array_fixed_type(param_types[arg_idx]) {
 						if _ := array_fixed_type(g.body_resolve_type(arg_id)) {
-							if g.gen_cabi_fixed_array_data_arg(arg_id, fixed) {
+							if g.gen_cabi_fixed_array_data_arg(arg_id, fixed, callee_name) {
 								continue
 							}
 						}
@@ -16957,7 +16957,7 @@ fn (mut g FlatGen) gen_call_args_for_callee(fn_name string, node &flat.Node, sta
 		if is_c_call && arg_idx < typed_param_count {
 			if fixed := array_fixed_type(param_types[arg_idx]) {
 				if _ := array_fixed_type(g.body_resolve_type(arg_id)) {
-					if g.gen_cabi_fixed_array_data_arg(arg_id, fixed) {
+					if g.gen_cabi_fixed_array_data_arg(arg_id, fixed, callee_name) {
 						continue
 					}
 				}
