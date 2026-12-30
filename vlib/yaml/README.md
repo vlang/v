@@ -11,6 +11,8 @@ Unquoted `.inf`, `-.inf` and `.nan` are floating-point values. JSON output uses 
 YAML spellings for nonfinite numbers.
 Digit separators are allowed in numbers such as `1_000`. A leading underscore, even after
 a sign, keeps a scalar such as `_42` or `-_1` a string.
+A colon in a plain flow key separates only before white space or a flow indicator, so `{a:1}`
+has the single key `a:1`.
 Block mappings support anchored scalar keys and explicit `? key` entries.
 A following `: value` line supplies the value. An omitted value becomes null.
 When a mapping starts after a sequence dash, align its other keys with the first key.

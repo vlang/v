@@ -1257,6 +1257,29 @@ fn test_flow_mapping_entries_and_separators() ! {
 	}
 }
 
+// The exact JSON also checks the number of entries in each mapping.
+fn test_colons_in_plain_flow_keys() ! {
+	assert parse_text('m: {http://x: 1}')!.to_json() == '{"m":{"http://x":1}}'
+	assert parse_text('{a::b: 1}')!.to_json() == '{"a::b":1}'
+	assert parse_text('{http://x, y: 1}')!.to_json() == '{"http://x":null,"y":1}'
+	assert parse_text('[http://x: 1]')!.to_json() == '[{"http://x":1}]'
+	// Without white space or a flow indicator after it, the colon belongs to the key.
+	assert parse_text('{a:1}')!.to_json() == '{"a:1":null}'
+}
+
+fn test_flow_indicators_after_key_colons() ! {
+	assert parse_text('{a:[1,2]}')!.to_json() == '{"a":[1,2]}'
+	assert parse_text('{a:{b: 1}}')!.to_json() == '{"a":{"b":1}}'
+	assert parse_text('m: {k:[1, 2], j:{z: 1}}')!.to_json() == '{"m":{"k":[1,2],"j":{"z":1}}}'
+	assert parse_text('{a: {b:[1]}}')!.to_json() == '{"a":{"b":[1]}}'
+	assert parse_text('[a:[1]]')!.to_json() == '[{"a":[1]}]'
+	assert parse_text('[a:{b: 1}]')!.to_json() == '[{"a":{"b":1}}]'
+	assert parse_text('{a:}')!.to_json() == '{"a":null}'
+	assert parse_text('{a:, b: 2}')!.to_json() == '{"a":null,"b":2}'
+	assert parse_text('{"a":1}')!.to_json() == '{"a":1}'
+	assert parse_text("{'a':1}")!.to_json() == '{"a":1}'
+}
+
 fn test_flow_scalar_alias_keys() ! {
 	assert parse_text('{a: &k name, *k : x}')!.value('name').string() == 'x'
 	for bad in ['{ &k name: 1, *k : 2 }', '{ *missing : 1 }'] {
