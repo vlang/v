@@ -321,7 +321,7 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		}
 		key := (u64(arg.decl) << 32) | u64(u32(arg.param))
 		if key !in only_read {
-			only_read[key] = tc.ownership_checked_param_is_read(arg)
+			only_read[key] = tc.ownership_checked_param_is_read(arg, mut generic_args)
 		}
 		if !only_read[key] {
 			tc.ownership.borrowed_projection_actions[id] = .clone_value
@@ -333,7 +333,7 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	tc.ownership_prepare_swaps()
 }
 
-fn (tc &TypeChecker) ownership_checked_param_is_read(arg OwnershipCheckedArg) bool {
+fn (tc &TypeChecker) ownership_checked_param_is_read(arg OwnershipCheckedArg, mut generic_args OwnershipGenericArgState) bool {
 	fn_node := tc.a.node(flat.NodeId(arg.decl))
 	mut current := 0
 	mut variadic := ''
@@ -348,6 +348,9 @@ fn (tc &TypeChecker) ownership_checked_param_is_read(arg OwnershipCheckedArg) bo
 					&& !tc.type_text_has_generic_placeholder(child.typ)
 					&& tc.ownership_decl_parameter_does_not_escape(flat.NodeId(arg.decl),
 						arg.param, tc.parse_type(arg.struct_type), OwnershipBorrowWalk{})
+			}
+			if child.typ == fn_node.typ && tc.ownership_generic_returns_removed_value(*fn_node) {
+				return !tc.ownership_generic_arg_is_copied(arg, mut generic_args)
 			}
 			if !flat.source_type_name(child.typ).starts_with('...') {
 				return tc.ownership_decl_parameter_does_not_escape(flat.NodeId(arg.decl),

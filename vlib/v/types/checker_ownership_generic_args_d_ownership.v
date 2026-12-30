@@ -64,9 +64,11 @@ fn (tc &TypeChecker) ownership_generic_arg_is_copied(arg OwnershipCheckedArg, mu
 		}
 	}
 	fact := state.facts[key]
-	if fact.stored || !fact.returned || fact.returned_whole {
-		return fact.stored || fact.returned
-	}
+	if fact.stored || !fact.returned { return fact.stored }
+	// A pop with a fallback copies only the selected return. A caller-side copy
+	// would leak whenever the function returns the removed element instead.
+	if tc.ownership_generic_returns_removed_value(tc.a.nodes[arg.decl]) { return false }
+	if fact.returned_whole { return true }
 	result := tc.cached_expr_type(flat.NodeId(arg.call)) or { return true }
 	return !tc.ownership_generic_result_is_copied(result)
 }
@@ -450,6 +452,7 @@ struct OwnershipGenericReturnScan {
 mut:
 	params         []string
 	mutable_params []string
+	fallbacks      []string
 	returned       []flat.NodeId
 	stores         []flat.NodeId
 	others         map[string]bool // the names that also get another value, such as a loop variable
@@ -495,6 +498,7 @@ pub fn (tc &TypeChecker) ownership_generic_returns_removed_value(fn_node flat.No
 			continue
 		}
 		if tc.ownership_generic_reads_parameter(id, reads) { continue }
+		if node.kind == .ident && node.value in scan.fallbacks { continue }
 		if node.kind != .ident || !locals[node.value] || scan.others[node.value] { return false }
 		found = found || removed[node.value]
 	}
@@ -510,7 +514,11 @@ fn (tc &TypeChecker) ownership_generic_scan_body(fn_node flat.Node) OwnershipGen
 			tc.ownership_generic_scan_returns(child_id, mut scan)
 		} else {
 			scan.params << child.value
-			if child.is_mut { scan.mutable_params << child.value }
+			if child.is_mut {
+				scan.mutable_params << child.value
+			} else if child.typ == fn_node.typ && child.op != .amp {
+				scan.fallbacks << child.value
+			}
 		}
 	}
 	scan.mutable_params = scan.mutable_params.filter(scan.changed[it])

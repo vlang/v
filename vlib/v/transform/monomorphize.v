@@ -11398,8 +11398,8 @@ fn (mut t Transformer) note_generic_result_copies(fn_id NodeId, decl Node) {
 	if isnil(t.tc) || !t.tc.autofree_mode || !t.valid_node_id(fn_id) { return }
 	node := t.node_value(fn_id)
 	if node.kind != .fn_decl || node.typ == 0 { return }
-	if !t.tc.ownership_type_result_is_owned(t.tc.parse_type(node.typ))
-		&& !t.tc.ownership_generic_returns_removed_value(decl) {
+	removed := t.tc.ownership_generic_returns_removed_value(decl)
+	if !removed && !t.tc.ownership_type_result_is_owned(t.tc.parse_type(node.typ)) {
 		return
 	}
 	mut roots := map[string]bool{}
@@ -11415,6 +11415,16 @@ fn (mut t Transformer) note_generic_result_copies(fn_id NodeId, decl Node) {
 			t.collect_returns_and_stores(child_id, mut returned, mut stores)
 		}
 	}
+	mut locals := map[string]bool{}
+	for value_id in returned {
+		value := t.node_value(value_id)
+		if value.kind != .ident { continue }
+		if removed && value.value_text() in roots {
+			t.tc.note_generated_result_copy(value_id)
+		} else {
+			locals[value.value_text()] = true
+		}
+	}
 	for store_id in stores {
 		store := t.node_value(store_id)
 		local := t.child_value(store, 0)
@@ -11425,12 +11435,8 @@ fn (mut t Transformer) note_generic_result_copies(fn_id NodeId, decl Node) {
 			roots[local.value_text()] = true
 		}
 	}
-	mut locals := map[string]bool{}
 	for value_id in returned {
-		value := t.node_value(value_id)
-		if value.kind == .ident {
-			locals[value.value_text()] = true
-		} else if t.generic_result_read_root(value_id) in roots {
+		if t.generic_result_read_root(value_id) in roots {
 			t.tc.note_generated_result_copy(value_id)
 		}
 	}

@@ -43,6 +43,15 @@ fn pop_or_peek[T](mut list []T, take bool) T {
 	return list[0]
 }
 
+fn pop_or_default[T](mut list []T, fallback T) T {
+	if list.len == 0 {
+		return fallback
+	}
+	last := list[list.len - 1]
+	list.delete_last()
+	return last
+}
+
 fn pop_first[T](mut list []T) ?T {
 	if list.len == 0 {
 		return none
@@ -103,6 +112,25 @@ fn mixed(n int) int {
 	return first_text.len + last_text.len
 }
 
+fn defaults(n int) int {
+	mut list := [Value(Row{'a'.repeat(n)})]
+	fallback := Value(Row{'b'.repeat(n)})
+	last := pop_or_default(mut list, fallback)
+	other := pop_or_default(mut list, fallback)
+	last_text := text(last)
+	other_text := text(other)
+	assert last_text == 'a'.repeat(n)
+	assert other_text == 'b'.repeat(n)
+	assert text(fallback) == other_text
+	mut names := ['c'.repeat(n)]
+	name := 'd'.repeat(n)
+	popped := pop_or_default(mut names, name)
+	missing := pop_or_default(mut names, name)
+	assert popped == 'c'.repeat(n)
+	assert missing == name
+	return last_text.len + other_text.len + popped.len + missing.len
+}
+
 fn sums(n int) int {
 	mut list := [Value('a'.repeat(n)), Value(Row{'b'.repeat(n)}), Value(Row{'c'.repeat(n)})]
 	last := pop(mut list)
@@ -126,16 +154,17 @@ fn main() {
 	strings(n)
 	sums(n)
 	mixed(n)
+	defaults(n)
 	mut stack := Stack[string]{[], 'h'.repeat(n)}
 	old := stack.replace('i'.repeat(n))
 	assert old == 'h'.repeat(n) && stack.top == 'i'.repeat(n)
 	eprintln('BEGIN')
 	mut sum := 0
 	for _ in 0 .. 3 {
-		sum += strings(n) + sums(n) + mixed(n)
+		sum += strings(n) + sums(n) + mixed(n) + defaults(n)
 	}
 	eprintln('END')
-	assert sum == 3 * 10 * n
+	assert sum == 3 * 14 * n
 	println('ok')
 }
 "

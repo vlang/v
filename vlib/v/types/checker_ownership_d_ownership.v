@@ -23340,6 +23340,17 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 			tc.ownership_mark_owned(lhs_name, tc.resolve_type(call_id), pos)
 			return true
 		}
+		// A generic pop copies its fallback at the return site. The original
+		// parameter summary would make the caller clone that owned result again.
+		if tc.fn_generic_params[fn_name].len > 0
+			&& tc.ownership_state().ownership_fn_returns_param[fn_name].len > 0 {
+			if decl := tc.visible_mutation_fn_decl(fn_name, '') {
+				if tc.ownership_generic_returns_removed_value(tc.a.nodes[decl.idx]) {
+					tc.ownership_mark_owned(lhs_name, tc.resolve_type(call_id), pos)
+					return true
+				}
+			}
+		}
 		for param_idx in tc.ownership_state().ownership_fn_returns_param[fn_name] {
 			if tc.ownership_mark_from_return_param(lhs_name, call_id, node, fn_name, param_idx, pos) {
 				return true
