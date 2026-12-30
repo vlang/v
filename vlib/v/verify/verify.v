@@ -201,6 +201,7 @@ mut:
 	expected_result string
 	with_context    bool
 	source_facts    map[string]string
+	loop_repairs    map[string]SourceEdit
 	conjunctions    map[string][]string
 	file            string
 	source          string
@@ -962,6 +963,9 @@ fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
 				return g.failure(node, 'assertion condition must have type bool')
 			}
 			g.assertion(node, condition.term, state.path)
+			if g.loop_repairs.len > 0 {
+				g.suggest_counter_edit(g.a.child_node(node, 0), state)
+			}
 			if node.children_count == 2 {
 				// The message is only evaluated when the assertion fails, which
 				// ends the program.

@@ -459,6 +459,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.next_symbol = g.version.next_symbol
 	if g.with_context {
 		g.source_facts.clear()
+		g.loop_repairs.clear()
 		g.conjunctions.clear()
 	}
 	g.range_steps_left = max_range_steps
