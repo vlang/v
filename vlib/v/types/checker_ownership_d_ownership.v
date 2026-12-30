@@ -15940,6 +15940,15 @@ fn (mut tc TypeChecker) ownership_index_assign_target_is_owned_array(lhs_id flat
 		&& tc.ownership_local_array_can_drop(tc.a.child(lhs, 0))
 }
 
+// ownership_field_drop_type returns the type whose destructor runs when a field of type `typ`
+// drops its previous value: the element type of an array, the value type of a map, or `typ`.
+pub fn ownership_field_drop_type(typ Type) Type {
+	clean := unalias_type(typ)
+	if clean is Array { return clean.elem_type }
+	if clean is Map { return clean.value_type }
+	return typ
+}
+
 // A clear has no assignment node. Record its receiver as the drop site so
 // lowering can consult the same whole-program alias check as an overwrite.
 fn (mut tc TypeChecker) ownership_note_array_clear(node flat.Node) {
@@ -15992,11 +16001,13 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 		}
 		return
 	}
-	if tc.autofree_mode && tc.ownership_type_is_custom_drop_struct(lhs_type)
-		&& (tc.a.node(lhs_id).kind == .selector
-			|| tc.ownership_index_assign_target_is_owned_array(lhs_id)) {
+	is_field := tc.a.node(lhs_id).kind == .selector
+	// The previous array or map of a field frees its elements.
+	dropped_type := if is_field { ownership_field_drop_type(lhs_type) } else { lhs_type }
+	if tc.autofree_mode && tc.ownership_type_is_custom_drop_struct(dropped_type)
+		&& (is_field || tc.ownership_index_assign_target_is_owned_array(lhs_id)) {
 		mut field_st := tc.ownership_state()
-		field_type := unalias_type(lhs_type).source_type_id()
+		field_type := unalias_type(dropped_type).source_type_id()
 		field_st.field_drop_assigns[int(assign_id)] = field_type
 		// Lowering can call the destructor even if no other value of the type is dropped.
 		// Unused functions are removed before ownership_prepare_field_drops decides that.
