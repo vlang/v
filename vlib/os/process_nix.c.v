@@ -333,7 +333,7 @@ fn (mut p Process) unix_spawn_process_libc(start_stopped bool) int {
 	// buffer matches the C ABI (a V `[6]int` is six 64-bit slots now that `int` is
 	// 64-bit, so `pipe` would write out of bounds). The fds convert back to `int`
 	// implicitly where they are stored/closed.
-	mut pipeset := [6]i32{}
+	mut pipeset := [6]i32{init: -1}
 	// Without pipe2 a pipe gets CLOEXEC only after pipe() returns. Hold the lock
 	// os.execute takes around its own pipes and spawn, from creating these pipes
 	// until the fork, so that no other V spawn forks in between.
@@ -364,6 +364,17 @@ fn (mut p Process) unix_spawn_process_libc(start_stopped bool) int {
 	}
 	if pid < 0 {
 		pid = fork()
+	}
+	if pid < 0 {
+		errno := C.errno
+		$if !linux {
+			v_os_execute_unlock()
+		}
+		for i in 0 .. 6 {
+			fd_close(pipeset[i])
+		}
+		p.err = posix_get_error_msg(errno)
+		return -1
 	}
 	if pid != 0 {
 		$if !linux {

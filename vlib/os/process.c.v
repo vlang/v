@@ -10,7 +10,8 @@ pub enum ChildProcessPipeKind {
 // signal_kill kills the process, after that it is no longer running.
 // Call wait afterward to collect its exit status and release its resources.
 pub fn (mut p Process) signal_kill() {
-	if p.status !in [.running, .stopped] {
+	// pid < 1 would signal a process group or every process of the user.
+	if p.status !in [.running, .stopped] || p.pid < 1 {
 		return
 	}
 	p._signal_kill()
@@ -19,7 +20,7 @@ pub fn (mut p Process) signal_kill() {
 
 // signal_term terminates the process.
 pub fn (mut p Process) signal_term() {
-	if p.status !in [.running, .stopped] {
+	if p.status !in [.running, .stopped] || p.pid < 1 {
 		return
 	}
 	p._signal_term()
@@ -27,7 +28,7 @@ pub fn (mut p Process) signal_term() {
 
 // signal_pgkill kills the whole process group.
 pub fn (mut p Process) signal_pgkill() {
-	if p.status !in [.running, .stopped] {
+	if p.status !in [.running, .stopped] || p.pid < 1 {
 		return
 	}
 	p._signal_pgkill()
@@ -35,7 +36,7 @@ pub fn (mut p Process) signal_pgkill() {
 
 // signal_stop stops the process, you can resume it with p.signal_continue().
 pub fn (mut p Process) signal_stop() {
-	if p.status != .running {
+	if p.status != .running || p.pid < 1 {
 		return
 	}
 	p._signal_stop()
@@ -44,7 +45,7 @@ pub fn (mut p Process) signal_stop() {
 
 // signal_continue tell a stopped process to continue/resume its work.
 pub fn (mut p Process) signal_continue() {
-	if p.status != .stopped {
+	if p.status != .stopped || p.pid < 1 {
 		return
 	}
 	p._signal_continue()
@@ -138,13 +139,11 @@ fn (mut p Process) _spawn(mode SpawnMode) int {
 		pid = p.unix_spawn_process(mode)
 	}
 	p.pid = pid
-	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
-		if pid < 0 {
-			p.status = .aborted
-			p.code = -1
-			p.reaped = true
-			return -1
-		}
+	if pid < 0 {
+		p.status = .aborted
+		p.code = -1
+		p.reaped = true
+		return -1
 	}
 	p.status = .running
 	return 0
