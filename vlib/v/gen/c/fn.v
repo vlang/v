@@ -2432,6 +2432,16 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
 			if node.call_type_args().len > 0 {
 				return g.direct_call_name(specialized)
 			}
+			// The type that the context expects can be the one of an outer expression: in
+			// `println(same(x).str())`, `same(x)` is not a `string`. In `return vec(1.0, 1.0)`
+			// it is the type of the call, and the literals alone do not give it.
+			old_expected := g.expected_expr_type
+			if !g.expr_gives_value_of(g.expected_expr_node, id) {
+				g.expected_expr_type = cgen_void_type
+			}
+			defer {
+				g.expected_expr_type = old_expected
+			}
 			call_ret := g.call_default_return_type(id)
 			if declared_ret := g.tc.fn_ret_types[specialized] {
 				// Transformed explicit generic calls already carry the correct concrete
@@ -2460,6 +2470,22 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
 		return g.cname(specialized)
 	}
 	return g.direct_call_name_for_call(id, name)
+}
+
+// expr_gives_value_of reports whether the value of the expression `outer` is the value of `id`:
+// they are the same node, or `id` is inside `( )` or the last expression of an `unsafe` block.
+fn (g &FlatGen) expr_gives_value_of(outer flat.NodeId, id flat.NodeId) bool {
+	if outer == id {
+		return true
+	}
+	if !g.valid_node_id(outer) {
+		return false
+	}
+	node := unsafe { &g.a.nodes[int(outer)] }
+	if node.kind !in [.paren, .block, .expr_stmt] || node.children_count == 0 {
+		return false
+	}
+	return g.expr_gives_value_of(g.a.child(node, int(node.children_count) - 1), id)
 }
 
 fn (g &FlatGen) exact_specialized_generic_call_name(name string) ?string {

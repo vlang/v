@@ -1390,7 +1390,8 @@ mut:
 	comptime_for_iteration_depth   int
 	cur_return_drops               []types.OwnershipDropEntry
 	pending_return_scope_drops     []types.OwnershipDropEntry
-	expected_expr_type             types.Type = cgen_void_type
+	expected_expr_type             types.Type  = cgen_void_type
+	expected_expr_node             flat.NodeId = flat.empty_node
 	expected_enum                  u32
 	known_expr_type_id             int        = -1
 	known_expr_type                types.Type = cgen_void_type
@@ -15232,12 +15233,15 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 	}
 	semantic_expected := unalias_type(expected)
 	old_expected := g.expected_expr_type
+	old_expected_node := g.expected_expr_node
 	old_expected_enum := g.expected_enum
 	defer {
 		g.expected_expr_type = old_expected
+		g.expected_expr_node = old_expected_node
 		g.expected_enum = old_expected_enum
 	}
 	g.expected_expr_type = expected
+	g.expected_expr_node = id
 	if expected is types.Enum {
 		g.expected_enum = expected.name_id
 	}
