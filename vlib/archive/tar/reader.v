@@ -62,6 +62,9 @@ pub fn read_tar_reader(r io.Reader, reader Reader) ! {
 			got += n
 		}
 		if got == 0 {
+			if untar.state != .header {
+				return error('tar: truncated entry')
+			}
 			return
 		}
 		if got != 512 {
@@ -280,10 +283,16 @@ pub fn (mut d Decompressor) read_chunks(tar_gz []u8) !ReadResult {
 		return 0 // suspend
 	}
 	gzip.decompress_with_callback(tar_gz, callback, reader) or {
+		if read_err := reader.read_err {
+			return read_err
+		}
 		if reader.result == .continue {
 			return err
 		}
 		return reader.result
+	}
+	if read_err := reader.read_err {
+		return read_err
 	}
 	return reader.result
 }
@@ -297,6 +306,7 @@ mut:
 	chunks_counter int
 	pending        int // position of the last not sent buffer byte
 	result         ReadResult
+	read_err       ?IError
 }
 
 // read_blocks receives a chunk like those of 32k from a gzip decompressor. The chunk is
@@ -335,8 +345,9 @@ fn (mut d ChunksReader) read_blocks(chunk []u8) ReadResult {
 		block := unsafe { (&d.buffer[cut]).vbytes(512) }
 		cut += 512
 		d.result = d.read_block_fn(block) or {
-			assert false, 'Should not occur buffer overflow'
-			return .overflow
+			d.read_err = err
+			d.result = .stop_early
+			return d.result
 		}
 		match d.result {
 			.continue {
