@@ -184,6 +184,54 @@ fn main() {
 	assert full['f32.str']
 }
 
+fn test_generic_usage_detection_follows_comparison_operators() {
+	declarations := 'module main
+struct Version {
+	n int
+}
+struct Release {
+	version Version
+}
+struct Box[T] {
+	value T
+}
+fn show[T](value T) string {
+	return "show \${value}"
+}
+fn same_text(a Version, b Version) bool {
+	return show(a.n) == show(b.n)
+}
+fn (a Box[T]) == (b Box[T]) bool {
+	return a.value == b.value
+}
+'
+	generic_equal := 'fn (a Version) == (b Version) bool {
+	return same_text(a, b)
+}
+'
+	generic_less := 'fn (a Version) < (b Version) bool {
+	return show(a.n) < show(b.n)
+}
+'
+	plain_equal := 'fn (a Version) == (b Version) bool {
+	return a.n == b.n
+}
+'
+	for i, case in [
+		[generic_equal, 'println(Version{1} in [Version{1}])', 'true'],
+		[generic_equal, 'println([Version{1}].contains(Version{1}))', 'true'],
+		[generic_equal, 'println(Release{Version{1}} == Release{Version{1}})', 'true'],
+		[generic_less, 'mut versions := [Version{2}, Version{1}]
+	versions.sort()', 'true'],
+		[plain_equal, 'println(Version{1} in [Version{1}])', 'false'],
+	] {
+		a, tc := checked_entry_source('comparison_operator_${i}', declarations + case[0] +
+			'fn main() {\n\t' + case[1] + '\n}\n')
+		_, uses_generics := mark_used_with_generic_usage(a, tc)
+		assert uses_generics.str() == case[2], case[1]
+	}
+}
+
 fn test_generic_usage_detection_follows_generic_struct_fields() {
 	a, tc := checked_entry_source('generic_detection', 'module main
 struct Box[T] {
