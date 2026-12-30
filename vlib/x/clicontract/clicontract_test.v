@@ -94,3 +94,37 @@ fn test_empty_assignment_preserves_next_line() {
 	assert redact_secrets('secret= \t\r\nnext') == 'secret= \t[REDACTED]\r\nnext'
 	assert redact_secrets('{"password":\n "sample"}') == '{"password":\n "[REDACTED]"}'
 }
+
+fn test_redact_prefixed_secret_names() {
+	for input, expected in {
+		'ran: tool --password=hunter2 --verbose': 'ran: tool --password=[REDACTED] --verbose'
+		'-token=abcdef':                          '-token=[REDACTED]'
+		'DB_PASSWORD=hunter2':                    'DB_PASSWORD=[REDACTED]'
+		'access_token=abcdef':                    'access_token=[REDACTED]'
+		'client_secret: abcdef':                  'client_secret: [REDACTED]'
+		'X-Api-Key: abcdef':                      'X-Api-Key: [REDACTED]'
+		'{"access_token":"abc def","id":"x"}':    '{"access_token":"[REDACTED]","id":"x"}'
+		'{"db-password" : "abcdef"}':             '{"db-password" : "[REDACTED]"}'
+	} {
+		assert redact_secrets(input) == expected
+		assert redact_secrets(expected) == expected
+	}
+}
+
+fn test_redact_preserves_other_names() {
+	for input in [
+		'--password-file=creds.txt',
+		'token_count=12',
+		'max_tokens=100',
+		'tokenizer=bpe',
+		'mytoken=abc',
+		'--password is required',
+		'missing access_token',
+		'use "access_token"',
+		'task-sk-abcdefgh',
+		'my_ghp_1234567890',
+		'non-bearer abcdefgh',
+	] {
+		assert redact_secrets(input) == input
+	}
+}

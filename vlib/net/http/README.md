@@ -7,6 +7,8 @@ opt-in, HTTP/2 — over plain TCP or with TLS termination.
 For building web applications on top of it, see [`veb`](../../veb), which has its
 own server and router.
 
+`http.fetch` appends `params` to any existing query, including a single flag such as `?a`.
+
 ## Response and handler helpers
 
 `http.redirect(url, code)` returns an empty redirect response with a `Location` header.
@@ -119,13 +121,20 @@ one `Cookie` header as `name=value` pairs. A value goes through `sanitize_cookie
 cookie whose name is empty or contains `;`, `=`, a space, a control character or a non-ASCII
 byte is not sent. `Request.cookie_header_value` returns the header value that is sent.
 
-A positive `stop_copying_limit` caps the stored HTTP/1.1 or HTTP/2 response body in bytes,
+A positive `stop_copying_limit` caps the stored HTTP/1.1, HTTP/2 or HTTP/3 response body in bytes,
 independently of response headers and network read boundaries. HTTP/1.1 preserves the full body
 for nonpositive limits. Chunked HTTP/1.1 responses count body bytes after removing chunk framing.
 HTTP/1.1 still applies `Content-Encoding` decompression, and caps the resulting body at the limit.
 If the bounded compressed prefix cannot be decompressed, it retains the encoded prefix, as with
 ordinary response parsing. The client still reads the full response and invokes progress callbacks,
 so streaming downloads can keep a bounded preview without losing data in the callbacks.
+
+With `-d http3` and `enable_http3: true`, both progress callbacks receive each DATA chunk.
+As on HTTP/2, a zero copy limit keeps only the callbacks. A nonnegative
+`stop_receiving_limit` stops after the chunk that reaches the limit, so the final chunk can
+cross the threshold. Reaching it or returning a callback error cancels only that stream.
+The receive limit applies even while a callback is running. If callbacks fall behind, the
+client pauses reads on that stream until the queued data drains.
 
 Decoded response bodies are limited to 16 MiB total across `Content-Encoding` layers by default.
 Set `FetchConfig.max_total_decompressed_bytes` to a larger positive value for larger bodies; a

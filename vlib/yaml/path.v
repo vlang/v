@@ -4,27 +4,17 @@ fn (a Any) value_(current Any, key []string) ?Any {
 	if key.len == 0 {
 		return none
 	}
-	k, index := parse_array_key(key[0])
-	value := match current {
-		[]Any {
-			if k != '' {
-				return none
-			}
-			current[index] or { return none }
-		}
-		map[string]Any {
-			v := current[k] or { return none }
-			if index > -1 {
-				if v is []Any {
-					v[index] or { return none }
-				} else {
-					return none
-				}
-			} else {
-				v
-			}
-		}
-		else {
+	k, indices := parse_array_key(key[0])
+	mut value := current
+	if current is map[string]Any {
+		value = current[k] or { return none }
+	} else if k != '' {
+		return none
+	}
+	for index in indices {
+		if value is []Any {
+			value = value[index] or { return none }
+		} else {
 			return none
 		}
 	}
@@ -78,16 +68,13 @@ fn parse_dotted_key(key string) ![]string {
 	return out
 }
 
-fn parse_array_key(key string) (string, int) {
-	mut index := -1
-	mut k := key
-	if k.contains('[') {
-		index = k.all_after('[').all_before(']').int()
-		if k.starts_with('[') {
-			k = ''
-		} else {
-			k = k.all_before('[')
-		}
+// parse_array_key separates the array indices from the key, `servers[0][1]` gives `servers` and `[0, 1]`.
+fn parse_array_key(key string) (string, []int) {
+	mut indices := []int{}
+	mut rest := key
+	for rest.contains('[') {
+		rest = rest.all_after('[')
+		indices << rest.all_before(']').int()
 	}
-	return k, index
+	return key.all_before('['), indices
 }

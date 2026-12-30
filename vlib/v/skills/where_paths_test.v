@@ -53,6 +53,10 @@ fn check_symbol(source string, line int, options ...string) {
 	assert result.output.split_into_lines().len == 1 && result.output.contains('sample.v:${line}:'), '${options}: ${result.output}'
 }
 
+fn test_where_regexp_accepts_hyphens() {
+	check_symbol('x := 0\nx42 := 1', 2, 'regexp', 'x[0-9]+')
+}
+
 fn test_where_generic_declarations() {
 	check_symbol('fn largest[T](a T, b T) T {}', 1, 'fn', 'largest')
 	check_symbol('fn (s OtherStore[T]) read() T {}\nfn (s Store[T]) read() T {}', 2, 'method', 'Store.read')

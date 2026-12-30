@@ -43,6 +43,7 @@ struct ExportedGlobal {
 }
 
 struct ModuleVar {
+	mod      string
 	js_name  string
 	field_id flat.NodeId
 	is_const bool
@@ -83,8 +84,8 @@ mut:
 	// to its module-scoped JS binding, declared only when referenced.
 	module_vars      map[string]ModuleVar
 	used_module_vars map[string]bool
-	// var_order preserves declaration order for deterministic output.
-	var_order []string
+	// Reachable bindings in dependency order.
+	var_order []ModuleVar
 	// emitted marks reachable JS names before emission so forward calls
 	// resolve; done tracks names already written to skip duplicates.
 	emitted  map[string]bool
@@ -98,6 +99,9 @@ mut:
 	// functions. Imported modules sort before the main module (best-effort
 	// dependency order), like the C path's `_vinit`.
 	init_calls []string
+	// source_tests has the candidate keys of the `test_*` functions that a
+	// source file in a named module declares.
+	source_tests map[string]bool
 pub mut:
 	// enable_doc gates JSDoc emission. The driver sets it after `Gen.new`:
 	// off under `-prod` or `-d no_jsdoc`, mirroring the V1 default.
@@ -114,8 +118,9 @@ pub mut:
 	// for `-b ts`.
 	is_typescript bool
 	// is_test switches the entrypoint from `main()` to calling every reached
-	// main-module `test_*` function. The driver sets it for test commands;
-	// a throwing assert then fails the run with a nonzero exit.
+	// `test_*` function of the main module, or of the source file when that
+	// one is in a named module. The driver sets it for test commands; a
+	// throwing assert then fails the run with a nonzero exit.
 	is_test bool
 	// sourcemap, when true, emits a `.map` file next to the output and a
 	// `//# sourceMappingURL=` comment, mapping generated lines back to the
@@ -198,8 +203,10 @@ pub fn (mut g Gen) gen() {
 	if g.is_test {
 		for idx in reached {
 			node := g.a.nodes[idx]
-			if node.value.starts_with('test_') {
-				name := g.fn_js_name(g.cand_module(idx), node.value)
+			mod := g.cand_module(idx)
+			if (mod == '' && node.value.starts_with('test_'))
+				|| g.source_tests[fn_key(mod, node.value)] {
+				name := g.fn_js_name(mod, node.value)
 				g.writeln('${name}();')
 			}
 		}
@@ -407,12 +414,15 @@ fn split_type_name(tname string) (string, string) {
 }
 
 fn (mut g Gen) collect_candidates() {
+	source_path := if g.is_test { os.real_path(g.source_file) } else { '' }
+	mut in_source_file := false
 	mut cur_module := ''
 	for i in 0 .. g.a.nodes.len {
 		node := g.a.nodes[i]
 		match node.kind {
 			.file {
 				cur_module = ''
+				in_source_file = g.is_test && os.real_path(node.value) == source_path
 			}
 			.module_decl {
 				cur_module = node.value
@@ -440,6 +450,10 @@ fn (mut g Gen) collect_candidates() {
 				if key !in g.candidates {
 					g.candidates[key] = i
 					g.cand_order << key
+				}
+				if in_source_file && norm_mod_key(cur_module) != ''
+					&& node.value.starts_with('test_') {
+					g.source_tests[key] = true
 				}
 			}
 			.struct_decl {
@@ -524,6 +538,7 @@ fn (mut g Gen) collect_module_vars(_ int, node flat.Node, cur_module string) {
 			prefix += '${js_name(mod.replace('.', '__'))}__'
 		}
 		entry := ModuleVar{
+			mod:      mod
 			js_name:  prefix + js_name(field.value)
 			field_id: g.a.child(&node, i)
 			is_const: node.kind == .const_decl
@@ -532,32 +547,32 @@ fn (mut g Gen) collect_module_vars(_ int, node flat.Node, cur_module string) {
 		if mod != '' {
 			g.module_vars['${mod}.${field.value}'] = entry
 		}
-		g.var_order << key
 	}
 }
 
-// module_var_name resolves a constant or global identifier to its JS binding.
-// Qualified spellings (`rand.english_letters`) and unqualified names inside
-// their declaring module both map to the same storage.
-fn (mut g Gen) module_var_name(name string, cur_mod string) ?string {
+// module_var resolves qualified and module-local names to the same binding.
+fn (g &Gen) module_var(node &flat.Node, cur_mod string) ?ModuleVar {
+	if node.kind == .selector && node.children_count > 0 {
+		base := g.a.child_node(node, 0)
+		if base.kind == .ident && base.value in g.modules {
+			return g.module_vars[fn_key(base.value, node.value)] or { none }
+		}
+		return none
+	}
+	name := node.value
 	lookup := if name.contains('.') { name } else { fn_key(norm_mod_key(cur_mod), name) }
-	if entry := g.module_vars[lookup] {
-		g.used_module_vars[entry.js_name] = true
-		return entry.js_name
-	}
-	return none
+	return g.module_vars[lookup] or { none }
 }
 
-// emit_module_vars declares referenced module constants and globals before
-// any initializer or test function runs.
+fn (g &Gen) module_var_name(node &flat.Node, cur_mod string) ?string {
+	entry := g.module_var(node, cur_mod) or { return none }
+	return entry.js_name
+}
+
 fn (mut g Gen) emit_module_vars() {
 	saved_module := g.cur_module
-	for key in g.var_order {
-		entry := g.module_vars[key]
-		if !g.used_module_vars[entry.js_name] {
-			continue
-		}
-		g.cur_module = key.all_before('::')
+	for entry in g.var_order {
+		g.cur_module = entry.mod
 		field := g.a.nodes[int(entry.field_id)]
 		init := if field.children_count > 0 {
 			g.gen_expr(g.a.child(&field, 0))
@@ -659,12 +674,7 @@ fn (mut g Gen) reachable() []int {
 	mut reached := map[string]bool{}
 	mut work := []string{}
 	for key in g.cand_order {
-		if key.starts_with('::') {
-			reached[key] = true
-			work << key
-			continue
-		}
-		if g.is_test && key.all_after('::').starts_with('test_') {
+		if key.starts_with('::') || g.source_tests[key] {
 			reached[key] = true
 			work << key
 			continue
@@ -719,6 +729,17 @@ fn (mut g Gen) called_candidate_keys(node flat.Node, cur_mod string) []string {
 }
 
 fn (mut g Gen) collect_call_keys(node flat.Node, cur_mod string, mut keys []string) {
+	// Visit each initializer once in its declaring module. Record the binding
+	// after its dependencies, and keep calls made only by initializers reachable.
+	if node.kind in [.ident, .selector] {
+		if entry := g.module_var(node, cur_mod) {
+			if !g.used_module_vars[entry.js_name] {
+				g.used_module_vars[entry.js_name] = true
+				g.collect_call_keys(g.a.nodes[int(entry.field_id)], entry.mod, mut keys)
+				g.var_order << entry
+			}
+		}
+	}
 	if node.kind == .call && node.children_count > 0 {
 		callee := g.a.child_node(&node, 0)
 		if callee.kind == .ident {
@@ -1115,7 +1136,7 @@ fn (mut g Gen) assign_str(node &flat.Node, declare bool) string {
 		return 'undefined = undefined'
 	}
 	value := g.gen_expr(g.a.child(node, node.children_count - 1))
-	name := g.module_var_name(target.value, g.cur_module) or { js_name(target.value) }
+	name := g.module_var_name(target, g.cur_module) or { js_name(target.value) }
 	if node.op == .div_assign && g.tc.resolve_type(g.a.child(node, 0)).is_integer() {
 		return '${name} = ${integer_quotient(name, value)}'
 	}
@@ -1596,7 +1617,7 @@ fn (mut g Gen) gen_expr(id flat.NodeId) string {
 			return 'undefined'
 		}
 		.ident {
-			return g.module_var_name(node.value, g.cur_module) or { js_name(node.value) }
+			return g.module_var_name(node, g.cur_module) or { js_name(node.value) }
 		}
 		.infix {
 			return g.gen_infix(id, node)
@@ -1635,6 +1656,9 @@ fn (mut g Gen) gen_expr(id flat.NodeId) string {
 			base_id := g.a.child(&node, 0)
 			base_node := g.a.nodes[int(base_id)]
 			if base_node.kind == .ident && base_node.value in g.modules {
+				if name := g.module_var_name(node, g.cur_module) {
+					return name
+				}
 				g.mark_enum_use_in(base_node.value, node.value)
 				return '${js_name(base_node.value)}__${js_name(node.value)}'
 			}
@@ -1887,6 +1911,11 @@ fn (g &Gen) resolve_struct_method(rname string, method string, cur_mod string) ?
 fn (mut g Gen) builtin_qualified_call(node flat.Node, name string) ?string {
 	// Lowered array literals construct JS arrays and append elements directly.
 	if name == '__new_array_noscan' {
+		// JS arrays grow dynamically, but a capacity expression can have side effects.
+		if node.children_count > 2 && g.a.child_node(&node, 2).kind != .int_literal {
+			capacity := g.gen_expr(g.a.child(&node, 2))
+			return '(${capacity}, [])'
+		}
 		return '[]'
 	}
 	if name == 'array_push' {

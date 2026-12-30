@@ -8,8 +8,11 @@ fn internal_fill_buffer_from_set(mut _ PRNG, _ string, mut _ []u8) {
 	panic('todo')
 }
 
-// internal_string_from_set samples `len` characters from `charset`.
 fn internal_string_from_set(mut _ PRNG, charset string, len int) string {
+	return js_string_from_set(charset, len)
+}
+
+fn js_string_from_set(charset string, len int) string {
 	return string(JS.eval('(() => {
 		let result = "";
 		for (let i = 0; i < len; i++) {

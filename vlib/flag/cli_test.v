@@ -1,7 +1,7 @@
 // vtest build: tinyc
 module main
 
-import cli { Command, CommandFlag, Flag }
+import flag { Command, CommandFlag, CommandOption }
 import os
 import term
 import v.util.diff
@@ -43,7 +43,7 @@ fn testsuite_begin() {
 }
 
 fn test_cli_programs() {
-	testdata := os.join_path(@VEXEROOT, 'vlib', 'cli', 'testdata')
+	testdata := os.join_path(@VEXEROOT, 'vlib', 'flag', 'testdata', 'commands')
 	mut has_err := false
 	for fixture in cli_fixtures {
 		out_path := os.join_path(testdata, fixture.name + '.out')
@@ -132,7 +132,7 @@ fn long_description() {
 		usage:         '<name>'
 		required_args: 1
 	}
-	greet_cmd.add_flag(Flag{
+	greet_cmd.add_flag(CommandOption{
 		flag:        .string_array
 		name:        'fun'
 		description: '\'{"uri":"mqtt://broker.emqx.io:1883","topic":"test_emq/1","filters":[{"producer_id":0,"trace_group":2,"string_id":3001},{"string_id":3002}]}\''
@@ -184,7 +184,7 @@ fn invalid_int_value() {
 	mut cmd := Command{
 		name: 'app'
 	}
-	cmd.add_flag(Flag{
+	cmd.add_flag(CommandOption{
 		flag: .int
 		name: 'count'
 	})
@@ -195,11 +195,11 @@ fn value_flag_consumes_flag() {
 	mut cmd := Command{
 		name: 'app'
 	}
-	cmd.add_flag(Flag{
+	cmd.add_flag(CommandOption{
 		flag: .string
 		name: 'output'
 	})
-	cmd.add_flag(Flag{
+	cmd.add_flag(CommandOption{
 		flag:   .bool
 		name:   'verbose'
 		abbrev: 'v'

@@ -1,15 +1,14 @@
-module cli
+module flag
 
 import term
-import strings
 
 const base_indent_len = 2
 const min_description_indent_len = 20
 const spacing = 2
 
-fn help_flag(with_abbrev bool) Flag {
+fn help_flag(with_abbrev bool) CommandOption {
 	sabbrev := if with_abbrev { 'h' } else { '' }
-	return Flag{
+	return CommandOption{
 		flag:        .bool
 		name:        'help'
 		abbrev:      sabbrev
@@ -46,7 +45,7 @@ pub fn print_help_for_command(cmd Command) ! {
 //   1. `Usage:` line
 //   2. The description, if any
 //   3. `Flags:` — flags defined on this command
-//   4. `Inherited flags:` — flags propagated from any ancestor via `Flag.global`
+//   4. `Inherited flags:` — flags propagated from any ancestor via `CommandOption.global`
 //   5. One section per sub-command group; the group name is rendered as the
 //      user wrote it followed by `:`. Sub-commands without a group go under
 //      the default `Commands:` section.
@@ -111,14 +110,14 @@ pub fn (cmd &Command) help_message() string {
 fn (cmd &Command) help_columns() (int, int) {
 	mut abbrev_len := 0
 	mut name_len := min_description_indent_len
-	for flag in cmd.flags {
-		if flag.abbrev != '' {
-			abbrev_len = max(abbrev_len, flag.abbrev.len + spacing + 1) // + 1 for '-' in front
+	for opt in cmd.flags {
+		if opt.abbrev != '' {
+			abbrev_len = max(abbrev_len, opt.abbrev.len + spacing + 1) // + 1 for '-' in front
 		}
 	}
 	prefix_len := if cmd.posix_mode { 2 } else { 1 }
-	for flag in cmd.flags {
-		name_len = max(name_len, abbrev_len + prefix_len + flag.name.len + spacing)
+	for opt in cmd.flags {
+		name_len = max(name_len, abbrev_len + prefix_len + opt.name.len + spacing)
 	}
 	for command in cmd.commands {
 		name_len = max(name_len, command.display_name().len + spacing)
@@ -128,16 +127,16 @@ fn (cmd &Command) help_columns() (int, int) {
 
 // partition_flags splits this command's `flags` into two arrays preserving
 // declaration order: locally-defined flags first, then flags inherited from
-// any ancestor via `Flag.global`.
-fn (cmd &Command) partition_flags() ([]Flag, []Flag) {
+// any ancestor via `CommandOption.global`.
+fn (cmd &Command) partition_flags() ([]CommandOption, []CommandOption) {
 	inherited_names := cmd.inherited_global_flag_names()
-	mut local := []Flag{}
-	mut inherited := []Flag{}
-	for flag in cmd.flags {
-		if flag.global && flag.name in inherited_names {
-			inherited << flag
+	mut local := []CommandOption{}
+	mut inherited := []CommandOption{}
+	for opt in cmd.flags {
+		if opt.global && opt.name in inherited_names {
+			inherited << opt
 		} else {
-			local << flag
+			local << opt
 		}
 	}
 	return local, inherited
@@ -150,9 +149,9 @@ fn (cmd &Command) inherited_global_flag_names() []string {
 	mut names := []string{}
 	mut walker := cmd.parent
 	for unsafe { walker != nil } {
-		for flag in walker.flags {
-			if flag.global && flag.name !in names {
-				names << flag.name
+		for opt in walker.flags {
+			if opt.global && opt.name !in names {
+				names << opt.name
 			}
 		}
 		walker = walker.parent
@@ -178,26 +177,26 @@ fn group_commands(commands []Command) ([][]Command, []string) {
 	return groups, order
 }
 
-fn render_flag_section(title string, flags []Flag, abbrev_len int, name_len int, posix_mode bool) string {
+fn render_flag_section(title string, flags []CommandOption, abbrev_len int, name_len int, posix_mode bool) string {
 	mut out := '\n${title}:\n'
 	prefix := if posix_mode { '--' } else { '-' }
 	base_indent := ' '.repeat(base_indent_len)
-	for flag in flags {
+	for opt in flags {
 		mut flag_name := ''
-		if flag.abbrev != '' {
-			abbrev_indent := ' '.repeat(abbrev_len - flag.abbrev.len - 1) // - 1 for '-' in front
-			flag_name = '-${flag.abbrev}${abbrev_indent}${prefix}${flag.name}'
+		if opt.abbrev != '' {
+			abbrev_indent := ' '.repeat(abbrev_len - opt.abbrev.len - 1) // - 1 for '-' in front
+			flag_name = '-${opt.abbrev}${abbrev_indent}${prefix}${opt.name}'
 		} else {
 			abbrev_indent := ' '.repeat(abbrev_len)
-			flag_name = '${abbrev_indent}${prefix}${flag.name}'
+			flag_name = '${abbrev_indent}${prefix}${opt.name}'
 		}
 		mut required := ''
-		if flag.required {
+		if opt.required {
 			required = ' (required)'
 		}
 		description_indent := ' '.repeat(name_len - flag_name.len)
 		out += '${base_indent}${flag_name}${description_indent}' +
-			pretty_description(flag.description + required, base_indent_len + name_len) + '\n'
+			pretty_description(opt.description + required, base_indent_len + name_len) + '\n'
 	}
 	return out
 }
@@ -218,38 +217,32 @@ fn render_command_section(title string, commands []Command, name_len int) string
 // Essentially, smart wrap-around
 fn pretty_description(s string, indent_len int) string {
 	width, _ := term.get_terminal_size()
-	// Don't prettify if the terminal is that small, it won't be pretty anyway.
-	if indent_len > width {
+	return wrap_description(s, indent_len, width)
+}
+
+fn wrap_description(s string, indent_len int, width int) string {
+	limit := width - indent_len - 2
+	if limit < 1 {
 		return s
 	}
-	indent := ' '.repeat(indent_len)
-	chars_per_line := width - indent_len
-	// Give us enough room, better a little bigger than smaller
-	mut acc := strings.new_builder(((s.len / chars_per_line) + 1) * (width + 1))
-	for k, line in s.split('\n') {
-		if k != 0 {
-			acc.write_string('\n${indent}')
-		}
-		mut i := chars_per_line - 2
-		mut j := 0
-		for ; i < line.len; i += chars_per_line - 2 {
-			for j > 0 && line[j] != ` ` {
-				j--
+	mut lines := []string{}
+	for line in s.split('\n') {
+		mut rest := line.trim_space()
+		for rest.len > limit {
+			mut end := rest[..limit + 1].last_index(' ') or { limit }
+			for end > 0 && (rest[end] & 0xc0) == 0x80 {
+				end--
 			}
-			// indent was already done the first iteration
-			if j != 0 {
-				acc.write_string(indent)
+			if end == 0 {
+				end = 1
+				for end < rest.len && (rest[end] & 0xc0) == 0x80 { end++ }
 			}
-			acc.writeln(line[j..i].trim_space())
-			j = i
+			lines << rest[..end]
+			rest = rest[end..].trim_space()
 		}
-		// We need this even though it should never happen
-		if j != 0 {
-			acc.write_string(indent)
-		}
-		acc.write_string(line[j..].trim_space())
+		lines << rest
 	}
-	return acc.str()
+	return lines.join('\n' + ' '.repeat(indent_len))
 }
 
 fn max(a int, b int) int {

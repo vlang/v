@@ -38,6 +38,30 @@ fn main() {
 	}
 }
 
+fn test_native_enum_constant_sizes_fixed_array_field() {
+	$if macos && arm64 {
+		result := native_constant_fixture('enum_array_length', [r'module main
+fn C.exit(int)
+enum Picture { first second third last }
+const pictures = int(Picture.last) + 1
+struct Sheet {
+mut:
+    frames [pictures]u64
+    guard u64
+}
+fn main() {
+    mut sheet := Sheet{guard: 42}
+    if sizeof(Sheet) != 40 { C.exit(1) }
+    for i in 0 .. pictures {
+        sheet.frames[i] = u64(i)
+    }
+    if sheet.guard != 42 || sheet.frames[3] != 3 { C.exit(2) }
+}
+'])
+		assert result.exit_code == 0, 'exit ${result.exit_code}: ${result.output}'
+	}
+}
+
 fn test_native_runtime_constants_initialize_once_after_their_dependencies() {
 	$if macos && arm64 {
 		result := native_constant_fixture('dependencies', [r'module main
@@ -189,6 +213,33 @@ fn main() {
     if words.len != 3 || words[0] != "first" { C.exit(1) }
     if words[1] != "second" || words[2] != "third" { C.exit(2) }
     if words.len != 3 || words[2] != "third" { C.exit(3) }
+}
+'])
+		assert result.exit_code == 0, 'exit ${result.exit_code}: ${result.output}'
+	}
+}
+
+fn test_native_global_dynamic_arrays_use_declared_element_size_before_first_append() {
+	$if macos && arm64 {
+		result := native_constant_fixture('global_arrays', [r'module main
+fn C.exit(int)
+struct Entry { value int }
+type Indices = []u32
+struct Mesh {
+mut:
+    indices Indices
+}
+__global entries []&Entry
+__global bytes []u8
+fn main() {
+    if entries.len != 0 || bytes.len != 0 { C.exit(1) }
+    entries << &Entry{value: 42}
+    bytes << u8(7)
+    bytes << u8(11)
+    if entries.len != 1 || entries[0].value != 42 { C.exit(2) }
+    if bytes.len != 2 || bytes[0] != 7 || bytes[1] != 11 { C.exit(3) }
+    mut mesh := Mesh{}
+    if mesh.indices.element_size != 4 { C.exit(4) }
 }
 '])
 		assert result.exit_code == 0, 'exit ${result.exit_code}: ${result.output}'

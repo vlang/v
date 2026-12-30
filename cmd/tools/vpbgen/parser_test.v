@@ -34,6 +34,27 @@ fn test_parse_rejects_implicit_proto2() {
 	assert false, 'a schema without a syntax declaration defaults to proto2'
 }
 
+fn test_parse_octal_numbers() {
+	file := parse_text('numbers.proto', 'syntax = "proto3";
+message Sample { int32 a = 010; reserved 011 to 012; }
+enum Status { ZERO = 0; LOW = -010; HIGH = 0x10; }
+')!
+	msg := file.messages[0]
+	assert msg.fields[0].number == 8
+	assert msg.reserved_ranges[0].start == 9
+	assert msg.reserved_ranges[0].end == 10
+	assert file.enums[0].values[1].number == -8
+	assert file.enums[0].values[2].number == 16
+}
+
+fn test_reject_invalid_octal_number() {
+	parse_text('bad.proto', 'syntax = "proto3"; message Sample { int32 a = 018; }') or {
+		assert err.msg().contains('invalid integer `018`')
+		return
+	}
+	assert false
+}
+
 fn test_parse_message_fields() {
 	f := parse_file(fixture('kv.proto'))!
 	req := f.messages[0]

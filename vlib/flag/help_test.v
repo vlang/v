@@ -1,4 +1,4 @@
-module cli
+module flag
 
 fn test_help_message() {
 	mut cmd := Command{
@@ -15,18 +15,18 @@ fn test_help_message() {
 			},
 		]
 		flags:       [
-			Flag{
+			CommandOption{
 				flag:        .string
 				name:        'str'
 				description: 'str flag'
 			},
-			Flag{
+			CommandOption{
 				flag:        .bool
 				name:        'bool'
 				description: 'bool flag'
 				abbrev:      'b'
 			},
-			Flag{
+			CommandOption{
 				flag:     .string
 				name:     'required'
 				abbrev:   'r'
@@ -130,7 +130,7 @@ fn test_help_message_separates_inherited_flags_from_locals() {
 	mut root := Command{
 		name:     'app'
 		flags:    [
-			Flag{
+			CommandOption{
 				flag:        .string
 				name:        'config'
 				abbrev:      'c'
@@ -143,7 +143,7 @@ fn test_help_message_separates_inherited_flags_from_locals() {
 				name:        'run'
 				description: 'Run something'
 				flags:       [
-					Flag{
+					CommandOption{
 						flag:        .bool
 						name:        'verbose'
 						abbrev:      'v'
@@ -205,8 +205,8 @@ fn test_help_message_long_flag_before_abbreviation() {
 			name:       'tool'
 			posix_mode: posix_mode
 			flags:      [
-				Flag{ flag: .bool, name: 'allow-weak-password', description: 'Accept a short password.' },
-				Flag{ flag: .string, name: 'output', abbrev: 'o', description: 'Write the result.' },
+				CommandOption{ flag: .bool, name: 'allow-weak-password', description: 'Accept a short password.' },
+				CommandOption{ flag: .string, name: 'output', abbrev: 'o', description: 'Write the result.' },
 			]
 			commands:   [Command{ name: 'run', description: 'Run the tool.' }]
 		}
@@ -232,7 +232,7 @@ fn test_help_message_long_flag_before_automatic_help_abbreviation() {
 	mut cmd := Command{
 		name:       'tool'
 		posix_mode: true
-		flags:      [Flag{ flag: .bool, name: 'allow-weak-password', description: 'Accept a short password.' }]
+		flags:      [CommandOption{ flag: .bool, name: 'allow-weak-password', description: 'Accept a short password.' }]
 	}
 	cmd.parse_defaults()
 	help := cmd.help_message()
@@ -256,18 +256,18 @@ fn test_manpage() {
 			},
 		]
 		flags:       [
-			Flag{
+			CommandOption{
 				flag:        .string
 				name:        'str'
 				description: 'str flag'
 			},
-			Flag{
+			CommandOption{
 				flag:        .bool
 				name:        'bool'
 				description: 'bool flag'
 				abbrev:      'b'
 			},
-			Flag{
+			CommandOption{
 				flag:     .string
 				name:     'required'
 				abbrev:   'r'
@@ -401,4 +401,13 @@ fn test_resolve_sub_command_checks_own_commands_first() {
 	} else {
 		assert false
 	}
+}
+
+fn test_wrap_description_makes_progress() {
+	for width in [4, 5, 6] {
+		assert wrap_description('abcdef', 4, width) == 'abcdef'
+	}
+	assert wrap_description('abcdef', 2, 7) == 'abc\n  def'
+	assert wrap_description('a bcde', 2, 7) == 'a\n  bcd\n  e'
+	assert wrap_description('éé', 1, 4).trim_space() == 'é\n é'
 }

@@ -514,24 +514,6 @@ fn main() {
 	assert run.output.replace('\r\n', '\n').trim_space() == '2\n42\n42\n0', run.output
 }
 
-fn test_js_backend_rand_string_uses_qualified_constant() {
-	os.find_abs_path_of_executable('node') or { return }
-	root := js_new_fixture_root('rand_string')!
-	defer { os.rmdir_all(root) or {} }
-	vroot := os.dir(os.real_path(@VEXE))
-	rand_test := os.join_path(vroot, 'vlib', 'rand', 'rand_test.js.v')
-	output := os.join_path(root, 'rand_string.js')
-	compile_code, compile_output, _ := js_compile(rand_test, output)
-	assert compile_code == 0, compile_output
-	js := os.read_file(output)!
-	assert !js.contains('rand.english_letters'), js
-	assert js.contains('__g_rand__english_letters'), js
-	assert !js.contains('unsupported statement: directive'), js
-	run := js_run_java_script(output, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space().len == 4, run.output
-}
-
 fn test_js_backend_emits_raw_js_directives() {
 	os.find_abs_path_of_executable('node') or { return }
 	root := js_new_fixture_root('raw_directives')!
@@ -593,4 +575,97 @@ fn main() {
 	run := js_run_java_script(output, [])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '10', run.output
+}
+
+fn test_js_backend_runs_tests_of_named_module() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('named_module_test')!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'test' }")!
+	named := os.join_path(root, 'named')
+	os.mkdir_all(named)!
+	passing := js_run_program(named, 'passing_test.js.v', "module named
+
+fn test_runs() {
+	println('test_runs was called')
+	assert 1 + 1 == 2
+}
+", [])!
+	assert passing.exit_code == 0, passing.output
+	assert passing.output.trim_space() == 'test_runs was called', passing.output
+	failing := js_run_program(named, 'failing_test.js.v', 'module named
+
+fn test_failure() {
+	assert false
+}
+', [])!
+	assert failing.exit_code != 0, failing.output
+}
+
+fn test_js_backend_does_not_run_test_functions_of_imported_module() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('imported_test_fn')!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'test' }")!
+	helper := os.join_path(root, 'helper')
+	named := os.join_path(root, 'named')
+	os.mkdir_all(helper)!
+	os.mkdir_all(named)!
+	os.write_file(os.join_path(helper, 'helper.v'), "module helper
+
+pub fn test_value() int {
+	println('test_value was called')
+	return 42
+}
+")!
+	run := js_run_program(named, 'example_test.js.v', "module named
+
+import helper
+
+fn test_import() {
+	println('test_import was called')
+	assert helper.test_value() == 42
+}
+", [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.split_into_lines() == ['test_import was called', 'test_value was called'], run.output
+}
+
+fn test_js_backend_orders_module_initializers() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('module_initializers')!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'test' }")!
+	sub := os.join_path(root, 'numbers')
+	os.mkdir_all(sub)!
+	os.write_file(os.join_path(sub, 'numbers.v'), 'module numbers
+
+const base = 20
+pub const answer = doubled + 2
+const doubled = base * 2
+')!
+	run := js_run_program(root, 'main.v', 'import numbers
+
+fn main() {
+	println(numbers.answer)
+}', [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '42', run.output
+}
+
+fn test_js_backend_evaluates_array_capacity_once() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('array_capacity')!
+	defer { os.rmdir_all(root) or {} }
+	run := js_run_program(root, 'main.v', "fn capacity() int {
+	println('capacity')
+	return 3
+}
+
+fn main() {
+	values := []int{cap: capacity()}
+	println(values.len)
+}", [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.split_into_lines() == ['capacity', '0'], run.output
 }

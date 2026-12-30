@@ -58,7 +58,8 @@ fn (mut b Builder) build_method_value(id flat.NodeId, node flat.Node) ?ValueID {
 	b.emit2(.store, b.void_type, receiver, recv_slot)
 	context := b.method_value_context(recv_slot, recv_typ)
 
-	wrapper_name := '__ssa_mvwrap_${b.cur_func}_${b.method_value_counter}'
+	// Function indices shift when a live edit adds an unrelated helper.
+	wrapper_name := '__ssa_mvwrap_${b.m.funcs[b.cur_func].name}_${b.method_value_counter}'
 	b.method_value_counter++
 	wrapper_id := b.register_synthetic_function(wrapper_name, ret_typ, wrapper_params)
 	b.generate_method_value_wrapper(wrapper_id, fn_idx, method_key, recv_typ, wrapper_params)

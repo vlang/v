@@ -241,7 +241,7 @@ struct DriverDefineCase {
 
 fn check_driver_defines(v_bin string, source string, cases []DriverDefineCase) {
 	builds := parallel.amap(cases, fn [v_bin, source] (variant DriverDefineCase) os.Result {
-		return cmdexec.run(v_bin, [...variant.flags, '-o', variant.output, source])
+		return cmdexec.run(v_bin, ['-nocache', ...variant.flags, '-o', variant.output, source])
 	}, workers: 2)
 	for i, variant in cases {
 		compile := builds[i]
@@ -288,8 +288,8 @@ fn feature_source() string {
 ")!
 	expected := 'optional:on\nsource:on\nenabled\n'
 	check_driver_defines(v_bin, project, [
-		DriverDefineCase{os.join_path(root, 'app_d'), ['-nocache', '-d', 'feature=enabled'], expected},
-		DriverDefineCase{os.join_path(root, 'app_define'), ['-nocache', '-define', 'feature=enabled'], expected},
+		DriverDefineCase{os.join_path(root, 'app_d'), ['-d', 'feature=enabled'], expected},
+		DriverDefineCase{os.join_path(root, 'app_define'), ['-define', 'feature=enabled'], expected},
 	])
 }
 
@@ -328,7 +328,7 @@ fn test_driver_compiles_inline_assembly() {
 }
 ')!
 		output := os.join_path(root, 'inline_asm_program')
-		result := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-o', output, source])
+		result := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-nocache', '-o', output, source])
 		assert result.exit_code == 0, result.output
 		run := cmdexec.run(output, [])
 		assert run.exit_code == 0, run.output
@@ -474,8 +474,8 @@ pub fn selected() string {
 }
 ")!
 	output := os.join_path(root, 'debug_file_selection')
-	compile := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-no-memory-limit', '-cg', '-gc',
-		'none', '-d', 'no_segfault_handler', '-d', 'no_backtrace', '-o', output, project])
+	compile := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-nocache', '-no-memory-limit', '-cg',
+		'-gc', 'none', '-d', 'no_segfault_handler', '-d', 'no_backtrace', '-o', output, project])
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, [])
 	assert run.exit_code == 0, run.output
@@ -758,7 +758,7 @@ pub fn answer() int {
 }
 ')!
 	output := os.join_path(root, 'parent_vmod')
-	compile := cmdexec.run_in(v_bin, ['-silent', '-no-parallel', '-o', output, 'main.c.v'], work_dir)
+	compile := cmdexec.run_in(v_bin, ['-silent', '-no-parallel', '-nocache', '-o', output, 'main.c.v'], work_dir)
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, [])
 	assert run.exit_code == 0, run.output
@@ -824,7 +824,7 @@ fn test_driver_run_preserves_stdin() {
 }
 ")!
 	os.write_file(input_file, 'from-stdin\n')!
-	result := run_driver_with_stdin_file(v_bin, ['-o', output, 'run', source], input_file)
+	result := run_driver_with_stdin_file(v_bin, ['-nocache', '-o', output, 'run', source], input_file)
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('read:from-stdin'), result.output
 }
@@ -990,13 +990,9 @@ fn main() {
 	// The isolated module build can overlap both builds of implicit_program.
 	module_job := spawn run_driver_with_environment(v_bin, ['-silent', '-no-parallel', '-keepc',
 		keep_c_module_program], module_environment)
-	dispatcher_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-cstrict', '-skip-running',
-		'build', '-o', binary, program])
 	implicit_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', implicit_program])
-	showcc_binary := os.join_path(root, 'showcc_build')
-	showcc_build := cmdexec.run(v_bin, ['-silent', '-showcc', '-no-parallel', '-o', showcc_binary,
-		implicit_program])
-	build := dispatcher_job.wait()
+	build := cmdexec.run(v_bin, ['-silent', '-showcc', '-no-parallel', '-cstrict', '-skip-running',
+		'build', '-o', binary, program])
 	implicit_build := implicit_job.wait()
 	// Check the implicit output before -keepc reuses its path.
 	implicit_exists := os.is_file(implicit_binary)
@@ -1011,6 +1007,9 @@ fn main() {
 	keep_c_module_build := module_job.wait()
 
 	assert build.exit_code == 0, build.output
+	assert build.output.contains('  > '), build.output
+	assert !build.output.contains('=== V compiler benchmark ==='), build.output
+	assert !build.output.contains('MB RSS'), build.output
 	assert !os.exists(binary + '.c')
 	built := cmdexec.run(binary, [])
 	assert built.exit_code == 0, built.output
@@ -1018,10 +1017,6 @@ fn main() {
 	assert implicit_build.exit_code == 0, implicit_build.output
 	assert implicit_exists
 	assert original_c == 'existing C source'
-	assert showcc_build.exit_code == 0, showcc_build.output
-	assert showcc_build.output.contains('  > '), showcc_build.output
-	assert !showcc_build.output.contains('=== V compiler benchmark ==='), showcc_build.output
-	assert !showcc_build.output.contains('MB RSS'), showcc_build.output
 	assert keep_c_build.exit_code == 0, keep_c_build.output
 	assert os.read_file(implicit_c)! == 'existing C source'
 	kept_files := kept_c_files(keep_c_dir)
@@ -1042,6 +1037,8 @@ fn main() {
 	assert implicit_run.output == 'ran once\n', implicit_run.output
 	assert !os.exists(run_binary + $if windows { '.exe' } $else { '' })
 	assert !os.exists(run_binary + '.c')
+	// Only implicit_script.vsh needs to populate and reuse the cache below.
+	uncached_args := ['-silent', '-no-parallel', '-nocache']
 	$if !windows {
 		interrupted_program := os.join_path(root, 'interrupted_run.v')
 		interrupted_binary := interrupted_program.all_before_last('.v')
@@ -1054,7 +1051,7 @@ fn main() {
 		mut interrupted_run := os.new_process(v_bin)
 		interrupted_run.use_pgroup = true
 		interrupted_run.set_redirect_stdio_merged()
-		interrupted_run.set_args(['-silent', '-no-parallel', 'run', interrupted_program])
+		interrupted_run.set_args([...uncached_args, 'run', interrupted_program])
 		// A test runner started as a background job of a non-interactive shell
 		// ignores SIGINT, and the driver keeps an inherited ignore for the program
 		// it runs, as nohup expects, so the interrupt below would never reach it.
@@ -1162,11 +1159,10 @@ println(os.args[1..].join('|'))
 os.write_file('${run_marker}', 'ran')!
 ")!
 
-	debug_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-d', 'debug', 'run',
+	debug_job := spawn cmdexec.run(v_bin, [...uncached_args, '-d', 'debug', 'run',
 		debug_define_program])
-	explicit_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', 'run', explicit_run_source])
-	skip_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-skip-running',
-		compile_only_source])
+	explicit_job := spawn cmdexec.run(v_bin, [...uncached_args, 'run', explicit_run_source])
+	skip_job := spawn cmdexec.run(v_bin, [...uncached_args, '-skip-running', compile_only_source])
 	run := cmdexec.run(v_bin, ['-silent', '-no-parallel', source, 'one', '--two'])
 	debug_define_run := debug_job.wait()
 	explicit_run := explicit_job.wait()
@@ -1190,16 +1186,15 @@ os.write_file('${run_marker}', 'ran')!
 	warm_cache_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', source, 'warm'])
 	assert warm_cache_run.exit_code == 0, warm_cache_run.output
 	assert warm_cache_run.output == 'false\ncached module\nwarm\n', warm_cache_run.output
-	other_source := os.join_path(root, 'different_script_binary.v')
-	os.write_file(other_source, "fn main() {
-	println('different binary')
-}
-")!
-	other_build := cmdexec.run(v_bin, ['-o', script_binary, other_source])
-	assert other_build.exit_code == 0, other_build.output
+	// Reuse the earlier binary and preserve the script's timestamp so the cache
+	// must detect the replacement by its contents.
+	script_stamp := os.file_last_mod_unix(script_binary)
+	os.mv(implicit_binary, script_binary)!
+	os.utime(script_binary, script_stamp, script_stamp)!
+	assert os.file_last_mod_unix(script_binary) == script_stamp
 	other_run := cmdexec.run(script_binary, [])
 	assert other_run.exit_code == 0, other_run.output
-	assert other_run.output == 'different binary\n', other_run.output
+	assert other_run.output == 'implicit\n', other_run.output
 	rebound_v_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', source, 'after-replacement'])
 	assert rebound_v_run.exit_code == 0, rebound_v_run.output
 	assert rebound_v_run.output == 'false\ncached module\nafter-replacement\n', rebound_v_run.output
@@ -1215,7 +1210,7 @@ pub fn message() string {
 	return 'rebuilt module'
 }
 ")!
-	build_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', 'build', compile_only_source])
+	build_job := spawn cmdexec.run(v_bin, [...uncached_args, 'build', compile_only_source])
 	rebuilt_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', source, 'new'])
 	build_script := build_job.wait()
 	assert rebuilt_run.exit_code == 0, rebuilt_run.output
@@ -1363,23 +1358,18 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	}
 	v_bin := build_driver_cli_v3()
 	source := os.join_path(root, 'hello.v')
-	os.write_file(source, "fn main() { message := 'ok'; println(message) }\n") or { panic(err) }
+	// Literal output avoids building runtime objects with the deliberately failing C compiler.
+	os.write_file(source, "fn main() { println('ok') }\n")!
 
 	internal_define_source := os.join_path(root, 'internal_define.v')
 	os.write_file(internal_define_source, "fn main() {\n\tmessage := 'runtime'\n\tprintln(message)\n\t\$if v3_backend ? {\n\t\tprintln('v3_backend_leaked_to_user')\n\t} \$else {\n\t\tprintln('v3_backend_stays_internal')\n\t}\n}\n")!
-	internal_define_c := os.join_path(root, 'internal_define.c')
 	c_output := os.join_path(root, 'hello.c')
-	c_build := spawn cmdexec.run(v_bin, ['-no-memory-limit', '-o', c_output, source])
-	internal_define_build := spawn cmdexec.run(v_bin, ['-prealloc', '-o', internal_define_c,
+	c_build := spawn cmdexec.run(v_bin, ['-no-memory-limit', '-prealloc', '-o', c_output,
 		internal_define_source])
-	verbose_output := os.join_path(root, 'hello_verbose.c')
-	verbose_build := spawn cmdexec.run(v_bin, ['-nocache', '-v', '-o', verbose_output, source])
 	path_output := os.join_path(root, 'hello_path')
 	path_compile := cmdexec.run(v_bin, ['-path', '${driver_cli_vlib_dir}|@vlib|@vmodules', '-o',
 		path_output, source])
 	c_compile := c_build.wait()
-	internal_define_compile := internal_define_build.wait()
-	verbose_compile := verbose_build.wait()
 	assert path_compile.exit_code == 0, path_compile.output
 	mut expected_path_output := path_output
 	$if windows {
@@ -1402,16 +1392,12 @@ fn test_driver_rejects_invalid_cli_and_parses_vmod_subdirs() {
 	// The Windows builtin includes <io.h> and <fcntl.h>, so C for Windows takes the system
 	// libc preamble, which names the fixed-width types of <stdint.h> (see cgen `preamble`).
 	assert c_source.contains($if windows { 'typedef int8_t i8;' } $else { 'typedef signed char i8;' })
-	assert internal_define_compile.exit_code == 0, internal_define_compile.output
-	internal_define_output := os.read_file(internal_define_c)!
 	// builtin_init starts the arena under `prealloc && v3_backend`, except on Windows, whose
 	// builtin_init does not: there the arena takes its first block on the first allocation.
 	arena_start := $if windows { 'return prealloc_malloc(' } $else { 'prealloc_vinit();' }
-	assert internal_define_output.contains(arena_start)
-	assert internal_define_output.contains('v3_backend_stays_internal')
-	assert !internal_define_output.contains('v3_backend_leaked_to_user')
-	assert verbose_compile.exit_code == 0, verbose_compile.output
-	assert verbose_compile.output.contains('[ttime]'), verbose_compile.output
+	assert c_source.contains(arena_start)
+	assert c_source.contains('v3_backend_stays_internal')
+	assert !c_source.contains('v3_backend_leaked_to_user')
 	debug_source := os.join_path(root, 'debug_comptime.v')
 	os.write_file(debug_source, "fn main() {\n\t\$if debug {\n\t\tprintln('debug')\n\t} \$else {\n\t\tprintln('release')\n\t}\n}\n") or {
 		panic(err)
@@ -1431,7 +1417,10 @@ fn main() {
 	release_output := os.join_path(root, 'debug_comptime_release')
 	release_build := spawn cmdexec.run(v_bin, ['-o', release_output, debug_source])
 	debug_output := os.join_path(root, 'debug_comptime_debug')
-	debug_build := spawn cmdexec.run(v_bin, ['-g', '-o', debug_output, debug_source])
+	// Check the compatibility flags and kept C file on the same -g build.
+	kept_before := kept_c_files(os.vtmp_dir())
+	debug_build := spawn cmdexec.run(v_bin, ['-stats', '-show-timings', '-showcc', '-keepc', '-w',
+		'-g', '-cflags', '-w', '-enable-globals', '-o', debug_output, debug_source])
 	wasm_c_output := os.join_path(root, 'hello_emscripten.c')
 	wasm_build := spawn cmdexec.run(v_bin, ['-os', 'wasm32_emscripten', '-o', wasm_c_output, source])
 	// Keep production optimization for mul_64 without linking unrelated runtime support.
@@ -1445,6 +1434,12 @@ fn main() {
 	assert release_run.exit_code == 0, release_run.output
 	assert release_run.output.trim_space() == 'release'
 	assert debug_compile.exit_code == 0, debug_compile.output
+	assert os.is_file(driver_cli_executable(debug_output))
+	assert !os.exists(debug_output + '.c')
+	new_kept_files := kept_c_files(os.vtmp_dir()).filter(it !in kept_before
+		&& os.file_name(it).starts_with('debug_comptime_debug.'))
+	assert new_kept_files.len == 1, new_kept_files.str()
+	os.rm(new_kept_files[0])!
 	debug_run := cmdexec.run(debug_output, [])
 	assert debug_run.exit_code == 0, debug_run.output
 	assert debug_run.output.trim_space() == 'debug'
@@ -1476,31 +1471,18 @@ fn main() {
 	os.write_file(broken_main, '#flag -DDUMP_PROBE_DEFINE\n#flag -I "${dump_include_dir}"\n#flag ${os.join_path(root, 'dump_broken.o')}\n\nfn main() {}\n')!
 	dump_c_flags_file := os.join_path(root, 'dump.cflags')
 	broken_output := os.join_path(root, 'dump_broken_output.c')
-	compat_output := os.join_path(root, 'hello_compat')
-	kept_before := kept_c_files(os.vtmp_dir())
-	compat_build := spawn cmdexec.run(v_bin, ['-stats', '-show-timings', '-showcc', '-keepc', '-w',
-		'-g', '-cflags', '-w', '-enable-globals', '-o', compat_output, source])
 	broken_build := spawn cmdexec.run(v_bin, ['-nocache', '-dump-c-flags', dump_c_flags_file, '-o',
 		broken_output, broken_main])
 	// vab passes `-dump-modules <file>`; the value must not become a second input path.
 	dump_modules_file := os.join_path(root, 'dump.modules')
 	dump_defines_file := os.join_path(root, 'dump.defines')
-	dump_build := spawn cmdexec.run(v_bin, ['-nocache', '-dump-modules', dump_modules_file,
+	dump_build := spawn cmdexec.run(v_bin, ['-nocache', '-v', '-dump-modules', dump_modules_file,
 		'-dump-defines', dump_defines_file, '-d', 'dump_probe', '-o', c_output, bits_source])
 	file_list_output := os.join_path(root, 'file_list_output')
 	file_list_compile := cmdexec.run(v_bin, ['-nocache', '-o', file_list_output, file_list_main,
 		'-file-list', file_list_dir])
 	dump_compile := dump_build.wait()
-	compat_compile := compat_build.wait()
 	broken_compile := broken_build.wait()
-
-	assert compat_compile.exit_code == 0, compat_compile.output
-	assert os.is_file(driver_cli_executable(compat_output))
-	assert !os.exists(compat_output + '.c')
-	new_kept_files := kept_c_files(os.vtmp_dir()).filter(it !in kept_before
-		&& os.file_name(it).starts_with('hello_compat.'))
-	assert new_kept_files.len == 1, new_kept_files.str()
-	os.rm(new_kept_files[0])!
 
 	assert file_list_compile.exit_code == 0, file_list_compile.output
 	file_list_run := cmdexec.run(file_list_output, [])
@@ -1508,6 +1490,7 @@ fn main() {
 	assert file_list_run.output.trim_space() == '42'
 
 	assert dump_compile.exit_code == 0, dump_compile.output
+	assert dump_compile.output.contains('[ttime]'), dump_compile.output
 	dumped_modules := os.read_lines(dump_modules_file)!
 	assert 'main' in dumped_modules, dumped_modules.str()
 	assert 'builtin' in dumped_modules, dumped_modules.str()
@@ -1569,16 +1552,12 @@ pub fn value() int {
 	false_exe := os.find_abs_path_of_executable('false') or { '' }
 	mut cc_builds := []thread os.Result{}
 	if false_exe != '' {
-		// Exercise the final C compiler command without needing runtime objects
-		// to be built by the deliberately failing compiler first.
-		false_cc_source := os.join_path(root, 'false_cc.v')
-		os.write_file(false_cc_source, "fn main() { println('ok') }\n")!
 		cc_builds << spawn cmdexec.run(v_bin, ['-prod', '-no-prod-options', '-showcc', '-cc',
-			false_exe, '-o', os.join_path(root, 'false_cc_custom_prod'), false_cc_source])
+			false_exe, '-o', os.join_path(root, 'false_cc_custom_prod'), source])
 		cc_builds << spawn cmdexec.run(v_bin, ['-prod', '-showcc', '-cc', false_exe, '-o',
-			os.join_path(root, 'false_cc'), false_cc_source])
+			os.join_path(root, 'false_cc'), source])
 	}
-	project_build := spawn cmdexec.run_in(v_bin, [project], work_dir)
+	project_build := spawn cmdexec.run_in(v_bin, ['-nocache', project], work_dir)
 
 	// Check invalid options while the independent project and compiler probes build.
 	assert_driver_cli_failure(v_bin, ['--bogus'], 'unknown option `--bogus`')
@@ -1605,14 +1584,15 @@ pub fn value() int {
 		results := cc_builds.wait()
 		custom_prod_result := results[0]
 		cc_result := results[1]
-		assert cc_result.exit_code != 0
 		plain_command := cmdexec.display(false_exe, ['-std=gnu11'])
 		feature_command := cmdexec.display(false_exe, ['-D_GNU_SOURCE', '-std=gnu11'])
-		assert cc_result.output.contains(plain_command) || cc_result.output.contains(feature_command), cc_result.output
+		for result in results {
+			assert result.exit_code != 0
+			assert result.output.contains(plain_command) || result.output.contains(feature_command), result.output
+		}
 		assert cc_result.output.contains('-O3'), cc_result.output
 		assert cc_result.output.contains('-flto'), cc_result.output
 		assert !cc_result.output.contains('-O2'), cc_result.output
-		assert custom_prod_result.exit_code != 0
 		assert !custom_prod_result.output.contains('-O3'), custom_prod_result.output
 		assert !custom_prod_result.output.contains('-flto'), custom_prod_result.output
 	}
@@ -1714,8 +1694,9 @@ fn test_driver_cli_opt_level_flags() {
 	assert_driver_cli_failure(v_bin, ['-cflags', '-O3', '-O2', '-o', output, source],
 		'conflicting optimization levels')
 	if false_exe := os.find_abs_path_of_executable('false') {
-		// Exercise the final C compiler command without needing runtime objects
-		// to be built by the deliberately failing compiler first.
+		// -cflags also applies to runtime objects. Skip those builds so the failing
+		// compiler reaches the final command and the real build only compiles hello.v.
+		runtime_flags := ['-gc', 'none', '-d', 'no_segfault_handler', '-d', 'no_backtrace']
 		probes := [
 			// An explicit level travels verbatim and never enables LTO on its own.
 			OptLevelProbe{'speed', ['-O2'], ['-O2'], ['-O3', '-flto']},
@@ -1731,17 +1712,16 @@ fn test_driver_cli_opt_level_flags() {
 			// An explicit -O level composes with -no-lto: the level stays, LTO does not.
 			OptLevelProbe{'no_lto_explicit', ['-prod', '-O2', '-no-lto'], ['-O2'], ['-O3', '-flto']},
 			// An explicit -flto from -cflags still wins over -no-lto.
-			OptLevelProbe{'no_lto_cflags', ['-prod', '-no-lto', '-cflags', '-flto'], ['-O3', '-flto'], []},
+			OptLevelProbe{'no_lto_cflags', [...runtime_flags, '-prod', '-no-lto', '-cflags', '-flto'], ['-O3',
+				'-flto'], []},
 		]
-		// The same level through -cflags agrees with the explicit one: a real
-		// build succeeds. (showcc with a deliberately failing -cc cannot be
-		// used here: runtime objects under novel user flags miss the object
-		// cache and would be built with the failing compiler.)
+		// Matching levels through -cflags and the explicit option must build and run.
 		mut same_output := os.join_path(root, 'opt_same')
 		$if windows {
 			same_output += '.exe'
 		}
-		same_build := spawn cmdexec.run(v_bin, ['-O2', '-cflags', '-O2', '-o', same_output, source])
+		same_build := spawn cmdexec.run(v_bin, [...runtime_flags, '-O2', '-cflags', '-O2', '-o',
+			same_output, source])
 		// A CFLAGS-carried level composes the same way: differing refuses,
 		// agreeing reaches the C command.
 		mut cflags_conflict := os.environ()

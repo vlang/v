@@ -14,6 +14,9 @@ letter and contain only lowercase ASCII letters, digits and underscores.
 `pbgen` also rejects V keywords as module names. Use `-m` to override
 an invalid name derived from the package or filename.
 
+Field numbers, enum values and reserved ranges follow protobuf integer syntax.
+A leading zero indicates octal, so `010` means 8 and `-010` means -8.
+
 Run `v help pbgen` for the options.
 
 ## Why generated code
@@ -154,7 +157,9 @@ that compiles.
 ## Not honoured
 
 Dotted and custom option names such as `features.x` and `(example.rule).level`
-are accepted. Custom options do not affect code generation.
+are accepted. Numeric option values can include signed exponents such as `1.5e-3`
+and `2E+4`. Field numbers, enum values and reserved ranges require integers.
+Custom options do not affect code generation.
 
 Field options other than `packed` are parsed and skipped, so a schema using them
 does not fail to parse. None of them change the bytes: `deprecated` and
