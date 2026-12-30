@@ -403,6 +403,12 @@ The built-in `a.pop()` checks the same condition even when its result is discard
 For a mutable local array of tracked scalars, it returns the last element and
 shortens the array by one. Earlier elements keep their values. In a literal such
 as `[...nums, nums.pop()]` appended to `[]Entry`, the spread uses the original length.
+The built-in `a.pop_left()` also requires a nonempty array. For an unshared
+mutable local array of tracked scalars, it returns the first element and
+leaves the tail. A read of `a[i]` then uses the old element at `i + 1`.
+Since the tail still shares storage with live slices, the verifier keeps
+the call's effects abstract when the buffer may be shared.
+
 For `type Values = []int`, `Values([])`, `Values([1, 2])` and `Values{len: 2, init: 1}`
 create fresh arrays. A bare `[]` gets the element type even through a qualified
 or chained alias. A direct alias such as `type Bytes = []u8` also determines

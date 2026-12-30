@@ -298,6 +298,25 @@ fn main() {
 }
 ```
 
+Guard the built-in `a.pop_left()` against an empty array even when discarding
+its result. On an unshared local integer array, it returns the first element
+and leaves the remaining elements in order.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7, 11]
+	x := a.pop_left()
+	assert x == 3 && a.len == 2
+	assert a[0] == 7
+	if a.len > 0 {
+		a.pop_left()
+	}
+	assert a.len == 1 && a[0] == 11
+}
+```
+
 For a qualified alias declared directly as a numeric array, pass the list of
 literals directly to the cast. The verifier uses the declared element width,
 including the rounding of a stored `f32`.

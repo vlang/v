@@ -1665,17 +1665,17 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 	}
 	array_call := !named && node.children_count == 1 && value.typ == .array
 	endpoint := array_call && target in ['array.first', 'array.last']
-	pop := array_call && target == 'array.pop' && g.builtin_array_pop(value)
+	pop := array_call && target in ['array.pop', 'array.pop_left'] && g.builtin_array_pop(value, method)
 	if endpoint || pop {
 		nonempty := '(bvugt ${value.length} ${g.zero_term(.integer)})'
 		g.safety(node, 'array is not empty', nonempty, mut state)
 		state.path = g.path_and(state.path, nonempty)
 	}
 	// Unknown element copies or shared headers still need the abstract call.
-	if pop {
+	if pop && (method == 'pop' || (!g.escaped[receiver.value] && !g.escaped_terms[value.term])) {
 		if result_type := g.local_pop_type(receiver, value, state) {
 			g.check_local_effect(node)!
-			return g.pop_element(node, receiver.value, value, result_type, mut state)
+			return g.pop_element(node, receiver.value, value, result_type, method == 'pop_left', mut state)
 		}
 	}
 	if endpoint {
@@ -2209,7 +2209,7 @@ fn (g &Generator) array_copy_override(receiver &flat.Node, method string, state 
 }
 
 fn (g &Generator) array_method_target(element string, method string) ?string {
-	if method !in ['first', 'last', 'pop'] || element !in builtin_type_names {
+	if method !in ['first', 'last', 'pop', 'pop_left'] || element !in builtin_type_names {
 		if !g.is_struct_array_element(element) { return none }
 	}
 	mut target := ''

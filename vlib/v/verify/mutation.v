@@ -565,15 +565,15 @@ fn (g &Generator) array_alias_shape(node &flat.Node) ?Value {
 }
 
 // A method on an array alias can return a value even for an empty array.
-fn (g &Generator) builtin_array_pop(array Value) bool {
+fn (g &Generator) builtin_array_pop(array Value, method string) bool {
 	if array.fixed_length >= 0 { return false }
 	if array.alias_name != '' && (array.alias_name !in g.alias_nodes
-		|| g.unambiguous_array_type(array.alias_name) == '' || g.alias_method(array.alias_name, 'pop') != ''
+		|| g.unambiguous_array_type(array.alias_name) == '' || g.alias_method(array.alias_name, method) != ''
 		|| element_type_name(array.type_name) !in builtin_type_names) {
 		return false
 	}
-	if !g.array_overrides_method('pop') { return true }
-	target := g.array_method_target(element_type_name(array.type_name), 'pop') or { return false }
+	if !g.array_overrides_method(method) { return true }
+	target := g.array_method_target(element_type_name(array.type_name), method) or { return false }
 	return target == ''
 }
 
@@ -609,14 +609,14 @@ fn (g &Generator) is_local_array_pop(node &flat.Node, state State) bool {
 	}
 	owner := g.a.node(g.unparenthesized(g.a.child(callee, 0)))
 	array := (state.bindings[owner.value] or { return false }).value
-	return array.typ == .array && g.builtin_array_pop(array)
+	return array.typ == .array && g.builtin_array_pop(array, 'pop')
 		&& (array.element_type != .opaque || element_type_name(array.type_name) == 'string')
 		&& g.local_pop_type(owner, array, state) != none
 }
 
-// The old last index is the new length. The remaining elements keep
-// their values and a slice of the original array keeps its own length.
-fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, result_type Scalar, mut state State) Value {
+// Read the removed element before shortening the array. The old last
+// index is the new length, while the first element is always at zero.
+fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, result_type Scalar, from_left bool, mut state State) Value {
 	// A pop may reuse the term with a shorter length or allocate a smaller buffer.
 	g.array_spare.delete(array.term)
 	count := constant_length(array.length)
@@ -625,16 +625,23 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 	} else {
 		g.define('(bvsub ${array.length} (_ bv1 ${g.word_bits}))', .integer).term
 	}
-	last := if array.element_type == .opaque && result_type != .text {
+	index := if from_left { g.zero_term(.integer) } else { length }
+	item := if array.element_type == .opaque && result_type != .text {
 		g.fresh_scalar(g.source_text(node), result_type)
 	} else {
-		g.read_element(node, array, length)
+		g.read_element(node, array, index)
 	}
-	// Built-in pop detaches a managed buffer with outstanding slices.
-	// Keep the old term for the slices and for paths that skipped the pop.
-	term := if g.shares_locals && g.escaped[name] && !g.aliases_memory
+	term := if from_left {
+		// pop_left advances the data pointer by one element. Relate each
+		// later read of the tail to its old position in the same buffer.
+		tail := g.fresh_array(array.element_type)
+		g.inherit_array_buffer(tail, array.term)
+		g.record_slice(tail, array.term, '(_ bv1 ${g.word_bits})', length)
+		tail
+	} else if g.shares_locals && g.escaped[name] && !g.aliases_memory
 		&& !g.escaped_terms[array.term] && (array.term in g.array_buffers
 		|| g.known_array_choice(array) != none) {
+		// A pop from the end detaches a managed buffer with live slices.
 		g.copied_array_term(array)
 	} else {
 		array.term
@@ -643,7 +650,7 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 		...state.bindings[name]
 		value: Value{ ...array, term: term, length: length }
 	}
-	return last
+	return item
 }
 
 // Reassignment keeps the destination's element type. An array of sums or
@@ -1803,6 +1810,17 @@ fn (g &Generator) sequence_bound(value Value) int {
 	return g.sequence_bounds[value.length] or { constant_length(value.length) }
 }
 
+// A tail refers to its source at an offset. A store or append changes
+// the term and prevents using that offset for the entire array.
+fn (g &Generator) array_origin(value Value) (string, string) {
+	if origin := g.array_copies[value.term] {
+		if origin.base == value.term && origin.length == value.length {
+			return origin.source, origin.start
+		}
+	}
+	return value.term, g.zero_term(.integer)
+}
+
 fn (mut g Generator) merge_sequence(node &flat.Node, condition string, left Value, right Value) !Value {
 	length := if left.length == right.length {
 		left.length
@@ -1830,6 +1848,17 @@ fn (mut g Generator) merge_sequence(node &flat.Node, condition string, left Valu
 	if origin := g.array_copies[left.term] {
 		other := g.array_copies[right.term] or { ArrayCopy{} }
 		if origin.base == other.base { g.array_copies[term] = origin }
+	}
+	// After a conditional pop_left, use the same branch for the length
+	// and the start of the remaining elements in the private buffer.
+	if term in g.array_buffers && term !in g.array_copies && !g.escaped_terms[term]
+		&& (left.term in g.array_copies || right.term in g.array_copies) {
+		a, start_a := g.array_origin(left)
+		b, start_b := g.array_origin(right)
+		if a == b {
+			start := g.merge_term(condition, start_a, start_b, .integer)
+			g.record_slice(term, a, start, length)
+		}
 	}
 	// A slice can use an inferred row shape only when both branches
 	// have rows. Keep the declared type used to check appends.

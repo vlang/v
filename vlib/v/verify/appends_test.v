@@ -210,6 +210,130 @@ fn boxed() {
 	}
 }
 
+fn test_pop_left_returns_the_first_element_and_shifts_the_tail() ! {
+	config := appends_config() or { return }
+	source := 'module main
+type Bytes = []u8
+fn main() {
+	mut a := [3, 7, 11]
+	copy := a[..]
+	a[1] = 8
+	x := a.pop_left()
+	assert x == 3 && a.len == 2
+	assert a[0] == 8 && a.last() == 11
+	assert copy[0] == 3 && copy[1] == 7
+	a << 13
+	y := a.pop_left()
+	assert y == 8 && a[0] == 11
+	z := a.pop()
+	assert z == 13 && a.len == 1
+
+	mut b := Bytes([1, 255])
+	b.pop_left()
+	assert b.len == 1 && b[0] == 255
+}
+fn guarded(mut a []int) {
+	if a.len < 2 { return }
+	n := a.len
+	first := a[0]
+	second := a[1]
+	x := a.pop_left()
+	assert x == first
+	assert a.len == n - 1
+	assert a[0] == second
+}'
+	for bits in [32, 64] {
+		program := generate_partial('pop_left.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 9
+		assert program.obligations.count(it.description.ends_with('.pop_left()')) == 4
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_conditional_pop_left_preserves_the_selected_offset() ! {
+	config := appends_config() or { return }
+	source := 'fn check(take bool) {
+	mut a := [3, 7, 11, 13]
+	if take { a.pop_left() }
+	assert a[0] == if take { 7 } else { 3 }
+	a.pop_left()
+	if !take { a.pop_left() }
+	assert a.len == 2 && a[0] == 11
+	if take { a.pop_left() } else { a.pop_left() }
+	assert a[0] == 13
+	mut b := [7, 7]
+	if take {
+		b.pop_left()
+		b[0] = 9
+	}
+	assert b[0] == 7
+}'
+	for bits in [32, 64] {
+		program := generate_partial('conditional.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 4
+		for goal in program.obligations {
+			expected := if goal.description == 'assertion: assert b[0] == 7' {
+				Status.disproved
+			} else {
+				Status.proved
+			}
+			assert check(goal, config)!.status == expected, goal.description
+		}
+	}
+}
+
+fn test_pop_left_checks_empty_arrays_and_preserves_custom_dispatch() ! {
+	config := appends_config() or { return }
+	source := 'module main
+type Values = []int
+type More = Values
+fn (mut a Values) pop_left() int { return 9 }
+fn custom() {
+	mut a := More([])
+	x := a.pop_left()
+	assert x == 9 && a.len == 0
+}
+fn empty() { mut a := []int{}; a.pop_left() }
+fn twice() { mut a := [1]; a.pop_left(); _ = a.pop_left() }
+fn mixed() { mut a := [1]; a.pop(); a.pop_left() }
+fn read() { mut a := [1, 2]; a.pop_left(); _ = a[1] }
+fn wrong() { mut a := [1, 2]; x := a.pop_left(); assert x == 2 }'
+	for bits in [32, 64] {
+		program := generate_partial('pop_left.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 7
+		mut failures := []string{}
+		for goal in program.obligations {
+			status := check(goal, config)!.status
+			if status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			} else {
+				assert status == .proved, goal.description
+			}
+		}
+		failures.sort()
+		assert failures == ['empty array is not empty: a.pop_left()',
+			'mixed array is not empty: a.pop_left()', 'read element index is in bounds: a[1]',
+			'twice array is not empty: a.pop_left()', 'wrong assertion: assert x == 2'], failures.str()
+	}
+}
+
+fn test_pop_left_keeps_live_views_shared() ! {
+	config := appends_config() or { return }
+	// The shifted array still writes into the original buffer.
+	assert append_statuses('fn main() {
+	mut a := [1, 2, 3]
+	part := (a[..])
+	a.pop_left()
+	a[0] = 9
+	assert part[1] == 2
+}', config)! == [Status.disproved]
+}
+
 fn test_array_alias_constructors_preserve_elements_and_pop_effects() ! {
 	config := appends_config() or { return }
 	source := 'type Values = []int

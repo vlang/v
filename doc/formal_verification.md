@@ -1007,6 +1007,16 @@ the remaining elements. For a string array, it tracks the shorter length and ret
 a fresh string. It leaves the effects of a call on a potentially shared array header
 or an array of records abstract.
 
+The built-in `a.pop_left()` checks for a nonempty array even when you discard
+the result. On an unshared mutable local array of tracked scalars, it returns
+the first element and shortens the array by one. For example, after
+`mut a := [3, 7, 11]` and `x := a.pop_left()`, the verifier proves `x == 3`,
+`a.len == 2` and `a[0] == 7`. If only one branch removes the first element,
+the verifier can track which element comes first when both branches keep
+the same underlying data. The runtime advances the start of the array,
+so writes can still affect a live slice. The verifier leaves the effects of
+`pop_left()` abstract when the buffer may be shared.
+
 For `type Values = []int`, the verifier tracks a fresh array created with
 `Values{}`, `Values([])`, `Values{len: 2, init: 7}` or `Values([1, 2])`. In the last case,
 the built-in `pop()` returns `2` and leaves `[1]`. An alias can define or inherit
