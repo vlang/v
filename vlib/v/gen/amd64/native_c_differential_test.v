@@ -50,6 +50,36 @@ fn differential_case(name string, source string) {
 	}
 }
 
+fn test_native_void_closure_as_result_callback_matches_c() {
+	differential_case('void_result_callback', r'module main
+type Action = fn (x int) !
+struct Target {
+mut:
+	hits int
+}
+type Update = fn (mut t Target) !
+fn run(action Action) ! {
+	action(7)!
+}
+fn change(mut t Target, update Update) ! {
+	update(mut t)!
+}
+fn main() {
+	run(fn (x int) {
+		println(x)
+	}) or { println("unexpected error") }
+	mut t := Target{}
+	change(mut t, fn (mut obj Target) {
+		obj.hits = 9
+	}) or { println("unexpected error") }
+	println(t.hits)
+	run(fn (x int) ! {
+		return error("expected")
+	}) or { println(err.msg()) }
+}
+')
+}
+
 fn test_native_integer_arithmetic_matches_c() {
 	differential_case('ints', r'module main
 fn main() {

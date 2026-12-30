@@ -62,6 +62,7 @@ const ssa_u128_source_type = flat.source_type_id('u128')
 const ssa_c_wchar_source_type = flat.source_type_id('C.wchar_t')
 const ssa_wchar_character_source_type = flat.source_type_id('wchar.Character')
 const ssa_wchar_c_wchar_source_type = flat.source_type_id('wchar.C.wchar_t')
+const ssa_bare_result_source_type = flat.source_type_id('!')
 const ssa_option_source_type = flat.source_type_id('__v_option')
 const ssa_builtin_array_source_type = flat.source_type_id('builtin.array')
 const ssa_array_flags_source_type = flat.source_type_id('ArrayFlags')
@@ -18194,6 +18195,36 @@ fn (mut b Builder) coerce_expr_for_type(id flat.NodeId, value ValueID, param_typ
 	return value
 }
 
+// A void function does not accept the result storage passed to a fn (...) ! callback.
+// Keep the original signature for direct calls and return success through a wrapper.
+fn (mut b Builder) void_result_callback(value ValueID, expected TypeID) ?ValueID {
+	target := b.m.type_store.types[expected]
+	if !b.is_result_type_id(target.ret_type) || b.option_value_type(target.ret_type) != b.void_type {
+		return none
+	}
+	callee := b.m.values[value]
+	actual_id := b.fn_types[callee.name] or { return none }
+	actual := b.m.type_store.types[actual_id]
+	if actual.kind != .func_t || actual.ret_type != b.void_type || actual.params != target.params {
+		return none
+	}
+	caller := b.m.funcs[b.cur_func].name
+	name := '__ssa_void_result_${caller.len}_${caller}_${callee.name}'
+	if id := b.fn_ids[name] {
+		return b.m.add_value(.func_ref, expected, name, id)
+	}
+	id := b.register_synthetic_function(name, target.ret_type, target.params)
+	entry := b.m.add_block(id, 'entry')
+	mut args := [value]
+	for i, typ in target.params {
+		args << b.func_add_argument(id, typ, 'arg${i}')
+	}
+	b.m.add_instr(.call, entry, b.void_type, args)
+	result := b.block_option_value(entry, target.ret_type, true, ValueID(0))
+	b.block_instr1(.ret, entry, b.void_type, result)
+	return b.m.add_value(.func_ref, expected, name, id)
+}
+
 fn (mut b Builder) build_typed_call_arg(id flat.NodeId, param_type TypeID, allow_pointer_slot bool) ValueID {
 	if b.is_sum_type_id(param_type) {
 		if target_name := b.ssa_type_names[param_type] {
@@ -18203,6 +18234,12 @@ fn (mut b Builder) build_typed_call_arg(id flat.NodeId, param_type TypeID, allow
 		}
 	}
 	value := b.build_expr(id)
+	if b.m.target.ptr_size == 8 && b.m.values[value].kind == .func_ref
+		&& b.m.type_store.types[param_type].kind == .func_t {
+		if adapted := b.void_result_callback(value, param_type) {
+			return adapted
+		}
+	}
 	value_type := b.value_type(value)
 	if value_type != param_type {
 		owner := if b.is_pointer_type(value_type) { b.deref_type(value) } else { value_type }
@@ -20591,7 +20628,11 @@ fn (mut b Builder) build_storable_field_value(expr_id flat.NodeId, field_type_na
 }
 
 fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
-	type_id := node.source_value_id()
+	// Lifted callbacks can spell a void result literal as just `!`.
+	mut type_id := node.source_value_id()
+	if type_id == ssa_bare_result_source_type {
+		type_id = flat.source_type_composition_one(.result, flat.source_type_void)
+	}
 	// A default-initialized alias of a fixed array is parsed as a struct
 	// literal. Allocate its element storage, not a null scalar pointer.
 	if node.children_count == 0 && b.is_fixed_array_type_name(type_id) {
