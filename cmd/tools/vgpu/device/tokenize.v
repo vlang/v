@@ -277,6 +277,19 @@ fn integer_default(src []u8, tokens []Token, i u32) u32 {
 	return 0
 }
 
+// Locate a single named argument of a local or qualified cast. The
+// declaration worker checks the target type before reserving a startup slot.
+fn named_cast_end(tokens []Token, first u32) u32 {
+	if tokens[first].kind != u32(Kind.name) { return 0 }
+	mut i := first + 1
+	if tokens[i].kind == `.` && tokens[i + 1].kind == u32(Kind.name) { i += 2 }
+	if tokens[i].kind != `(` || tokens[i + 1].kind != u32(Kind.name) { return 0 }
+	i += 2
+	if tokens[i].kind == `.` && tokens[i + 1].kind == u32(Kind.name) { i += 2 }
+	if tokens[i].kind != `)` { return 0 }
+	return i
+}
+
 // Evaluate built-in target names separately from optional build defines.
 // Return 2 for unknown names so the caller can report a diagnostic.
 fn target_predicate(src []u8, t Token) u32 {

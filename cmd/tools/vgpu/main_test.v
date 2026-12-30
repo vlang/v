@@ -986,6 +986,48 @@ fn main() ! {
 	}
 }
 
+fn test_metal_boxed_sum_constant_field() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_sum_constant_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'types', 'type.v'), 'module types
+pub type Type = Void | int
+pub struct Void {
+	dummy_ u8
+}
+pub const void_ = Void{}
+')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'query')
+		source := 'module main
+import types
+const cgen_void_type = types.Type(types.void_)
+struct BodyValueCTypeQuery {
+	generation u32
+	hash       u64
+	typ        types.Type = cgen_void_type
+	name       string
+}
+fn main() {
+	query := BodyValueCTypeQuery{}
+	println(query.typ is types.Void)
+}
+'
+		os.write_file(input, source)!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true'
+		os.write_file(input, source.replace('types.Type(types.void_)', '42'))!
+		build(dir, program + '.o') or {
+			assert err.msg().contains('type mismatch'), err.msg()
+			return
+		}
+		assert false, 'accepted a field default with the wrong constant type'
+	}
+}
+
 fn test_metal_nil_sum_reference_field() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_sum_ref_${os.getpid()}')

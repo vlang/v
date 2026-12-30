@@ -869,7 +869,7 @@ GPU uint field_default(Input b, uint i, uint type) {
     }
     if ((record_ref(type) || type >= Opaque) && word(b, i, "nil")) return i+1; // .c.v checked during indexing
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
-    if (record_ref(type) && b.tokens[i].kind == Name) return i+1;
+    if ((record_ref(type) || sum_value(type)) && b.tokens[i].kind == Name) return i+1;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if ((optional_payload(type) || type == ErrorValue) && word(b, i, "none")) return i+1;
     if (callback_type(type) && b.tokens[i].kind == Name)
@@ -2082,7 +2082,15 @@ GPU void index_program(Input b) {
                     }
                     f.body = i;
                     uint transformed = storage ? 0 : string_transform_end(b, i);
-                    if (t[i].kind == '$' && word(b, i+1, "embed_file")) {
+                    uint cast_end = storage ? 0 : named_cast_end(t, i), after = i;
+                    uint cast_type = cast_end ? plain_type(b, after, false, file) : Void;
+                    if (sum_value(cast_type)) {
+                        if (initializers == 255) return fail(b, i, 11);
+                        f.kind = StartupDecl;
+                        f.second = uchar(initializers++);
+                        f.result = cast_type;
+                        i = cast_end;
+                    } else if (t[i].kind == '$' && word(b, i+1, "embed_file")) {
                         if (storage || !embed_path(b.src, t, i).len) return fail(b, i, invalid_embed);
                         f.result = Str;
                         i += 8;

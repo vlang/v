@@ -222,6 +222,8 @@ build selectors are needed.
   structs and arrays. Wrap values explicitly with `Value(item)` or pass a variant where a
   sum is expected in an argument, return, assignment or field. Each box contains a tag
   and one payload slot. An immutable `&Value` borrows the box.
+  A sum field can default to a local constant that boxes a named value, as in
+  `const empty = types.Type(types.void_)`. The box is initialized once at startup.
   A sum reference field can default to `unsafe { nil }`. Check the reference against
   `unsafe { nil }` before dereferencing it.
   Test a variant with `is` or `!is`. A failed `as` cast traps at runtime.
