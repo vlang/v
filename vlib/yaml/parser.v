@@ -1110,6 +1110,19 @@ fn parse_quoted_string(src string) !string {
 			`t` {
 				out << `\t`
 			}
+			`0` { out << rune(0).str().bytes() }
+			`e` { out << rune(0x1b).str().bytes() }
+			`N` { out << rune(0x85).str().bytes() }
+			`_` { out << rune(0xa0).str().bytes() }
+			`L` { out << rune(0x2028).str().bytes() }
+			`P` { out << rune(0x2029).str().bytes() }
+			`U` {
+				if i + 8 >= inner.len {
+					return error('yaml: invalid unicode escape')
+				}
+				out << rune(inner[i + 1..i + 9].parse_uint(16, 32)!).str().bytes()
+				i += 8
+			}
 			`x` {
 				if i + 2 >= inner.len || !inner[i + 1].is_hex_digit() || !inner[i + 2].is_hex_digit() {
 					return error('yaml: invalid hexadecimal escape')
