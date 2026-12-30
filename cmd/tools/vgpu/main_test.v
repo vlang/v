@@ -102,33 +102,40 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 		output := os.join_path(dir, 'old.o')
 		os.write_file(output, 'original')!
 		for source, expected in {
-			'import vgpu_missing_module\nfn main() {}':                    'cannot load imported module'
-			'fn main() {':                                                 'unbalanced braces'
-			'fn main() { println(missing) }':                              'unknown name'
-			'fn main() { a := 1 a++ }':                                    'invalid assignment'
-			'fn main() { println(2147483648) }':                           'integer literal out of range'
-			'println(-2147483649)':                                        'integer literal out of range'
-			'println(1 - 2147483648)':                                     'integer literal out of range'
-			'if (1 < 2) + 3 {}':                                           'expected a comparison'
-			'if 1 + (2 < 3) {}':                                           'expected a comparison'
-			'if (1 < 2) == 1 {}':                                          'expected a comparison'
-			'fn f(i int) int { return i } fn main() { if f((1 < 2)) {} }': 'expected a comparison'
-			'const a = b + 1 const b = a fn main() {}':                    'cyclic constant initializer'
-			'println(i64(9223372036854775808))':                           'integer literal out of range'
-			'println(i64(-9223372036854775809))':                          'integer literal out of range'
-			'println(u32(4294967296))':                                    'integer literal out of range'
-			'println(u64(18446744073709551616))':                          'integer literal out of range'
-			'struct S { a int } fn main() { mut s := S{} s.a = 1 }':       'invalid assignment'
-			'struct S { mut: a int } fn main() { s := S{} s.a = 1 }':      'invalid assignment'
-			'println(0o89)':                                               'integer literal out of range'
-			'enum A { a } enum B { a } fn main() { println(A.a == B.a) }': 'type mismatch'
-			'enum Kind { file } fn main() { println(Kind.missing) }':      'unknown name'
-			"fn main() { m := map[string]string{} m.delete('x') }":        'invalid assignment'
-			"fn main() { mut m := map[string]string{} m['x'] = true }":    'type mismatch'
-			r'fn main() { $if unknown_target { println(1) } }':            'unknown name'
-			r'fn main() { $if macos { missing() } }':                      'unknown name'
-			'fn main() {} fn main() {}':                                   'duplicate function'
-			'fn main() { println(' + '('.repeat(70) + '0) }':              'capacity exceeded'
+			'import vgpu_missing_module\nfn main() {}':                      'cannot load imported module'
+			'fn main() {':                                                   'unbalanced braces'
+			'fn main() { println(missing) }':                                'unknown name'
+			'fn main() { a := 1 a++ }':                                      'invalid assignment'
+			'fn main() { println(2147483648) }':                             'integer literal out of range'
+			'println(-2147483649)':                                          'integer literal out of range'
+			'println(1 - 2147483648)':                                       'integer literal out of range'
+			'if (1 < 2) + 3 {}':                                             'expected a comparison'
+			'if 1 + (2 < 3) {}':                                             'expected a comparison'
+			'if (1 < 2) == 1 {}':                                            'expected a comparison'
+			'fn f(i int) int { return i } fn main() { if f((1 < 2)) {} }':   'expected a comparison'
+			'const a = b + 1 const b = a fn main() {}':                      'cyclic constant initializer'
+			'println(i64(9223372036854775808))':                             'integer literal out of range'
+			'println(i64(-9223372036854775809))':                            'integer literal out of range'
+			'println(u8(256))':                                              'integer literal out of range'
+			'println(u8(-256))':                                             'integer literal out of range'
+			'println(u8(0x100))':                                            'integer literal out of range'
+			"println('abc'[false])":                                         'type mismatch'
+			"println('abc'[2] or { false })":                                'type mismatch'
+			'@[unsafe] fn f() {} fn main() { unsafe { f() } f() }':          'call requires an unsafe block'
+			'@[unsafe] fn f() int {return 1} fn main(){x:=unsafe{f()}+f()}': 'call requires an unsafe block'
+			'println(u32(4294967296))':                                      'integer literal out of range'
+			'println(u64(18446744073709551616))':                            'integer literal out of range'
+			'struct S { a int } fn main() { mut s := S{} s.a = 1 }':         'invalid assignment'
+			'struct S { mut: a int } fn main() { s := S{} s.a = 1 }':        'invalid assignment'
+			'println(0o89)':                                                 'integer literal out of range'
+			'enum A { a } enum B { a } fn main() { println(A.a == B.a) }':   'type mismatch'
+			'enum Kind { file } fn main() { println(Kind.missing) }':        'unknown name'
+			"fn main() { m := map[string]string{} m.delete('x') }":          'invalid assignment'
+			"fn main() { mut m := map[string]string{} m['x'] = true }":      'type mismatch'
+			r'fn main() { $if unknown_target { println(1) } }':              'unknown name'
+			r'fn main() { $if macos { missing() } }':                        'unknown name'
+			'fn main() {} fn main() {}':                                     'duplicate function'
+			'fn main() { println(' + '('.repeat(70) + '0) }':                'capacity exceeded'
 		} {
 			os.write_file(input, source)!
 			build(input, output) or {
@@ -798,6 +805,105 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == 'true\ntrue\ntrue\ntrue\n2'
+	}
+}
+
+fn test_metal_string_bytes_and_os_helpers() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_bytes_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		env := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'expand_env.v'))!
+		paths := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'filepath.v'))!
+		constants := paths.split_into_lines().filter(it.starts_with('const ')).join('\n')
+		source := 'module main\n' + constants + '\n' +
+			source_block(env, 'fn is_expand_env_ident_char(')! +
+			source_block(env, 'fn is_expand_env_special(')! +
+			source_block(paths, 'pub fn is_abs_path(')! +
+			source_block(paths, 'fn is_slash(')! +
+			source_block(paths, 'fn starts_w_slash_slash(')! + r"
+fn at(s string, i int) u8 { return s[i] or { 255 } }
+fn main() {
+	s := 'a9_#é'
+	mut identifiers := 0
+	mut specials := 0
+	for i, ch in s {
+		if is_expand_env_ident_char(ch) { identifiers++ }
+		if is_expand_env_special(s[i]) { specials++ }
+	}
+	for ch in '' { println(ch) }
+	println(identifiers)
+	println(specials)
+	println(at(s, -1))
+	println(at(s, 4))
+	println(at(s, 5))
+	println(at(s, s.len))
+	println(s[..2])
+	println(s[1..s.len - 2])
+	println(s[4..])
+	println(s[3..3].len)
+	println(s)
+	println(is_abs_path('/bin'))
+	println(is_abs_path(''))
+	println(starts_w_slash_slash('//host'))
+	println(starts_w_slash_slash('/'))
+	println('\\'[0] == bslash)
+	println('v\n'[1] == `\n`)
+}"
+		input := os.join_path(dir, 'bytes.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, source)!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '3\n2\n255\n195\n169\n255\na9\n9_#\né\n0\na9_#é\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue'
+	}
+}
+
+fn test_metal_byte_storage_and_unsafe_calls() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_storage_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		mmap := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'mmap.v'))!
+		source := 'module main\n' + source_block(mmap, 'pub enum MmapMode {')! +
+			source_block(mmap, '@[heap]\npub struct Mmap {')! +
+			source_block(mmap, 'pub fn (m &Mmap) len(')! + '
+const top = u8(0xFf)
+struct ByteBox { mut: value u8 = 255 }
+@[unsafe]
+fn (m &Mmap) first() u8 { return m.data[0] }
+@[unsafe]
+fn read(b u8) u8 { return b }
+fn main() {
+	mut b := top
+	b++
+	println(b)
+	b -= 1
+	println(b)
+	println(b + 2)
+	println(b < 256)
+	println(u8(-1))
+	n := 300
+	println(u8(n))
+	mut box := ByteBox{}
+	println(box.value)
+	box.value = 7
+	mut data := [box.value, 2]
+	data << 3
+	m := Mmap{data: data}
+	println(m.len())
+	println(unsafe { m.first() })
+	unsafe { println(read(0x80)) }
+	println(top !in data)
+}'
+		input := os.join_path(dir, 'storage.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, source)!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '0\n255\n1\ntrue\n255\n44\n255\n3\n7\n128\ntrue'
 	}
 }
 

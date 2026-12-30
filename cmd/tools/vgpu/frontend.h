@@ -5,10 +5,11 @@ struct State {
 struct Token {
     uint start, end, kind;
 };
+enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2 };
 struct Function {
     uint name, file, body, end;
     uchar argc, mut_args, fallible, second;
-    uchar is_struct, exported, noreturn, kind;
+    uchar is_struct, exported, attributes, kind;
     uint base, limit, words, offset, error, pos, reloc_count, reloc_start;
     uint external, result;
 };
@@ -30,6 +31,11 @@ enum Kind {
 };
 
 GPU bool digit(uint c) { return c >= '0' && c <= '9'; }
+GPU uint hex_digit(uint c) {
+    if (digit(c)) return c - '0';
+    c |= 32;
+    return c >= 'a' && c <= 'f' ? c - 'a' + 10 : 16;
+}
 GPU bool letter(uint c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
@@ -61,8 +67,13 @@ GPU bool tokenize(Input b, uint begin, uint end) {
             while (letter(s[p]) || digit(s[p])) p++;
             k = Name;
         } else if (digit(c)) {
-            if (c == '0' && s[p] == 'o') p++;
-            while (digit(s[p])) p++;
+            if (c == '0' && s[p] == 'x') {
+                p++;
+                while (hex_digit(s[p]) < 16) p++;
+            } else {
+                if (c == '0' && s[p] == 'o') p++;
+                while (digit(s[p])) p++;
+            }
             k = Number;
         } else if (c == '\'' || c == '"' || c == '`') {
             while (p < end && s[p] != c) {
@@ -248,7 +259,7 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // index, so equal spellings in different modules remain distinct.
 enum Declaration { Plain, ConstantDecl, Method, WideAlias, EnumDecl, Signature, Variadic };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U32, U64, Nil, ErrorValue, CallbackBase = 1 << 18,
+    Void, Int, Bool, Str, CStr, Wide, U8, U32, U64, Nil, ErrorValue, CallbackBase = 1 << 18,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
     Opaque = 1 << 30, U16Pointer, U16PointerPointer, NamedPointer
 };
@@ -261,7 +272,7 @@ GPU bool pointer_type(uint type) {
 }
 GPU uint record_id(uint type) { return type - (record_ref(type) ? Reference : Record); }
 GPU bool enum_type(uint type) { return type >= EnumBase && type < MapBase; }
-GPU bool unsigned_type(uint type) { return type == U32 || type == U64; }
+GPU bool unsigned_type(uint type) { return type == U8 || type == U32 || type == U64; }
 GPU bool is_wide(uint type) { return type == Wide || type == U64; }
 
 GPU uint map_value(uint type) {
@@ -317,6 +328,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint type = Void;
     if (word(b, i, "int") || word(b, i, "i32")) type = Int;
     else if (word(b, i, "i64")) type = Wide;
+    else if (word(b, i, "u8")) type = U8;
     else if (word(b, i, "u32")) type = U32;
     else if (word(b, i, "u64")) type = U64;
     else if (!rank && !map && word(b, i, "voidptr")) type = Opaque;
@@ -406,8 +418,8 @@ GPU uint field_default(Input b, uint i, uint type) {
     if (b.tokens[i].kind != '=') return i;
     i++;
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
-    if (type == Int || type == Wide) {
-        if (b.tokens[i].kind == '-') i++;
+    if (type == Int || type == Wide || type == U8) {
+        if (type != U8 && b.tokens[i].kind == '-') i++;
         if (b.tokens[i].kind == Number) return i+1;
     }
     return 0;
@@ -527,7 +539,7 @@ GPU uint numeric_end(Input b, uint i) {
             i++;
             if (t[i].kind == '.' && t[i+1].kind == Name) i += 2;
             if (t[i].kind == '(') continue;
-        } else if (t[i].kind == Number) i++;
+        } else if (t[i].kind == Number || t[i].kind == RuneLit) i++;
         else return 0;
         while (depth && t[i].kind == ')') { depth--; i++; }
         uint k = t[i].kind;
@@ -559,8 +571,8 @@ GPU_NOINLINE void resolve_constants(Input b) {
                     type = Wide;
                     continue;
                 }
-                if (word(b, i, "u32") || word(b, i, "u64")) {
-                    type = word(b, i, "u32") ? U32 : U64;
+                if (word(b, i, "u8") || word(b, i, "u32") || word(b, i, "u64")) {
+                    type = word(b, i, "u8") ? U8 : word(b, i, "u32") ? U32 : U64;
                     continue;
                 }
                 uint start = i, mod = file_module(b, f.file);
@@ -631,23 +643,31 @@ GPU void index_program(Input b) {
             f.base = t[i].start * 8;
             f.file = file;
             while (t[i].kind == '@' && t[i+1].kind == '[') {
-                if (word(b, i+2, "manualfree") && t[i+3].kind == ']') i += 4;
-                else if (word(b, i+2, "deprecated") && t[i+3].kind == ':' &&
+                // Optimization hints do not change the subset's checked accesses.
+                if ((word(b, i+2, "manualfree") || word(b, i+2, "direct_array_access") ||
+                     word(b, i+2, "inline") || word(b, i+2, "noinline")) && t[i+3].kind == ']') i += 4;
+                else if (word(b, i+2, "unsafe") && t[i+3].kind == ']') {
+                    f.attributes |= RequiresUnsafe;
+                    i += 4;
+                } else if (word(b, i+2, "deprecated") && t[i+3].kind == ':' &&
                          t[i+4].kind == StringLit && t[i+5].kind == ']') i += 6;
                 else break;
             }
             if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "noreturn") &&
                 t[i+3].kind == ']') {
-                f.noreturn = 1;
+                f.attributes |= NoReturn;
                 i += 4;
             }
-            if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "params") &&
-                t[i+3].kind == ']' && word(b, i+4, "struct")) i += 4;
+            // Struct constructors already allocate process-lifetime heap storage.
+            if (t[i].kind == '@' && t[i+1].kind == '[' && t[i+3].kind == ']' &&
+                (word(b, i+2, "params") || word(b, i+2, "heap")) &&
+                word(b, i+4+uint(word(b, i+4, "pub")), "struct")) i += 4;
             if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "markused") &&
                 t[i+3].kind == ']') i += 4;
             if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "c_extern") &&
                 t[i+3].kind == ']' && word(b, i+4, "fn") && word(b, i+5, "C")) i += 4;
             if (word(b, i, "pub")) { f.exported = 1; i++; }
+            if ((f.attributes & RequiresUnsafe) && !word(b, i, "fn")) return fail(b, i, 3);
             if (word(b, i, "type")) {
                 if (t[i+1].kind != Name || t[i+2].kind != '=' || !word(b, i+3, "i64")) return fail(b, i, 3);
                 i += 4;
@@ -804,7 +824,7 @@ GPU void index_program(Input b) {
                     }
                     i++;
                 } else f.result = read_type(b, i, f.external != 0, file);
-                if (f.result == CStr || (f.noreturn && f.result)) return fail(b, i, 3);
+                if (f.result == CStr || ((f.attributes & NoReturn) && f.result)) return fail(b, i, 3);
                 if (f.external) {
                     if (word(b, f.name, "main") || word(b, f.name, "puts") ||
                         word(b, f.name, "printf")) return fail(b, f.name, 4);
@@ -817,7 +837,7 @@ GPU void index_program(Input b) {
                     continue;
                 }
                 if (!mod && f.kind == Plain && word(b, f.name, "main")) {
-                    if (f.argc || f.result) return fail(b, f.name, 3);
+                    if (f.argc || f.result || (f.attributes & RequiresUnsafe)) return fail(b, f.name, 3);
                     st.entry = id;
                 }
                 if (t[i].kind != '{') return fail(b, i, 3);

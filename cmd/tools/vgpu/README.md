@@ -6,7 +6,8 @@ The standalone compiler can rebuild itself. The full `cmd/v` compiler is still o
 this subset. The Metal tests compile individual launcher functions from `cmd/v`,
 including the code that builds compiler options, selects shared compiler arguments,
 removes environment variables, checks POSIX tool-cache permissions and splits process-guard
-options. Tests use the checked-in V declarations and selected function bodies.
+options. They also compile selected environment, path and memory mapping helpers from
+`vlib/os` using the checked-in V declarations and function bodies.
 
 Build the driver with Clang for the Objective-C Metal bridge. Run these commands from the
 repository root on an arm64 Mac with the command line tools installed.
@@ -63,17 +64,21 @@ build defines. Use explicit input files when other build selectors are needed.
 - Named V functions as values, including callback parameters and struct fields. Callbacks
   accept immutable arguments and return zero or one ordinary value. Their signatures must
   match. Check nullable callbacks against `unsafe { nil }` before calling them.
-- `int`, `i32`, `i64`, `u32`, `u64`, `bool`, strings without escapes, and ASCII rune literals.
+- `int`, `i32`, `i64`, `u8`, `u32`, `u64`, `bool`, strings and ASCII rune literals.
+  Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
   Braced interpolation accepts plain string constants such as `${module_name.flag}`.
-  Decimal and octal literals default to signed 32-bit integers. Use a cast
-  such as `i64(9223372036854775807)` or `u32(0o700)` for other widths or signedness.
+  Decimal, octal and hexadecimal literals default to signed 32-bit integers. Use a cast
+  such as `i64(9223372036854775807)`, `u32(0o700)` or `u8(0xff)` for other widths or signedness.
+  Byte arithmetic wraps modulo 256.
   Arithmetic, bitwise `&`, comparisons, `!`, short-circuit `&&` and `||` are supported.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
   `if` expressions in assignments and returns. Loops support conditions, integer ranges,
-  and array iteration with an optional index, including `break` and `continue`.
-- String comparisons, `.len` and `.starts_with()`. Array literals, indexing, slicing,
-  `.len`, `.clone()`, append, nested arrays, and `in` and `!in` for arrays of strings,
-  integers or enums.
+  and array or string iteration with an optional index, including `break` and `continue`.
+- String comparisons, `.len`, `.starts_with()`, indexing and slicing. String indices count
+  UTF-8 bytes. Indexing and iteration yield `u8` values. Slices copy their bytes.
+  Strings are NUL-terminated and cannot contain embedded NUL bytes.
+- Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
+  `in` and `!in` for arrays of strings, integers or enums.
   Maps with string keys and boolean, string or enum values support lookup, assignment,
   length, membership and deletion by key.
 - Literal constants and arithmetic on integer constants, including forward references
@@ -82,7 +87,10 @@ build defines. Use explicit input files when other build selectors are needed.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer or nil field defaults. Methods accept value,
   read-only reference and mutable receivers. Call mutable methods on mutable variables.
-  Use `&Type{...}` to create a read-only record reference.
+  Use `&Type{...}` to create a read-only record reference. Structs can carry `@[heap]`.
+- Calls to functions and methods marked `@[unsafe]` require an explicit `unsafe` block.
+  The block can contain statements or a single expression. Bounds checks remain active,
+  including in functions marked `@[direct_array_access]`.
 - In files with a module declaration, `$if` and `$else` can select imports and declarations.
   They also select constant initializers, statements and single expressions.
   The target is `macos` and `arm64`. The predicates `windows`, `linux`, `amd64`, `prod`,
@@ -90,8 +98,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Conditions can use `!`, `&&` and `||`.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
-  Single values and array indexing accept single-expression `or` fallbacks. A result
-  fallback can inspect `err`.
+  Single values, array indexing and string indexing accept single-expression `or` fallbacks.
+  A result fallback can inspect `err`.
 - `println` with integer, boolean or string values.
 - Simple imports such as `import lib.maths` with calls to public functions like
   `maths.product()`. The host looks under the program directory, then `vlib` (relative to
@@ -110,7 +118,8 @@ The compiler still lacks general support for generics, compile-time constructs, 
 complex constant expressions and the standard library. Syntax and type checks are partial.
 The native subset uses its own internal calling convention and process-lifetime storage.
 Arrays and structs use pointer-sized slots. Appending copies the array. Maps use a linear
-search. An out-of-bounds array access without a fallback traps.
+search. Out-of-bounds array or string
+access without a fallback traps.
 
 The limits are 32 MiB of padded input, 65536 declarations, 64 locals per function including
 parameters and loop temporaries, 32 nested statement blocks and 64 expression operators.
