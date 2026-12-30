@@ -173,10 +173,8 @@ pub fn (mut s RWORSet[T]) merge(other &RWORSet[T]) {
 			merged_adds[elem] = map[string]VClock{}
 		}
 		for tag, snapshot in records {
-			if existing := merged_adds[elem][tag] {
-				if !snapshot.happens_after(&existing) {
-					continue
-				}
+			if tag in merged_adds[elem] && !merged_adds[elem][tag].happens_before(&snapshot) {
+				continue
 			}
 			merged_adds[elem][tag] = rwor_clone_clock(snapshot)
 		}

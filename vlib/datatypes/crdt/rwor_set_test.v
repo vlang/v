@@ -198,7 +198,16 @@ fn test_rwor_set_same_tag_after_concurrent_removals() {
 	b.remove('x')
 	assert a.add_with_tag('x', 'tag')
 	assert b.add_with_tag('x', 'tag')
+	mut c := new_rwor_set_with_id[string]('c')
+	c.merge(&a)
 	a.merge(&b)
 	assert !a.lookup('x')
 	assert a.add_tags('x').len == 0
+
+	// A re-add observing both removals must beat either stale snapshot.
+	assert a.add_with_tag('x', 'tag')
+	c.merge(&a)
+	c.merge(&b)
+	assert c.lookup('x')
+	assert c == a
 }
