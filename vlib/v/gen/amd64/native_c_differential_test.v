@@ -253,3 +253,34 @@ fn main() {
 }
 ')
 }
+
+fn test_native_bulk_append_and_builder_ownership_match_c() {
+	differential_case('slice_append', r'module main
+import strings
+fn main() {
+	mut backing := "abcdef".bytes()
+	// Keep spare capacity inside the borrowed view.
+	mut view := unsafe { backing[1..5] }
+	unsafe { view.len = 2 }
+	view << [u8(88), u8(89)]
+	println(backing.bytestr())
+	println(view.bytestr())
+
+	mut buf := strings.Builder(unsafe { backing[1..5] })
+	buf.write_string("")
+	backing[1] = u8(90)
+	println(buf.str())
+	buf.write_string("XY")
+	println(backing.bytestr())
+	println(buf.bytestr())
+
+	mut owned := strings.new_builder(8)
+	owned.write_string("abc")
+	// Check the header cleared by the explicit release.
+	unsafe { owned.free() }
+	println(owned.len)
+	println(owned.cap)
+	println(owned.data == unsafe { nil })
+}
+')
+}

@@ -4980,7 +4980,15 @@ fn (mut b Builder) register_string_builder_stubs() {
 		b.generate_builder_str_body(str_id)
 	}
 	if free_id := b.register_runtime_function('strings.Builder.free', b.void_type, p1) {
-		b.generate_builder_free_body(free_id)
+		if b.m.target.ptr_size == 8 && 'array.free' in b.fn_ids {
+			entry := b.m.add_block(free_id, 'entry')
+			builder := b.func_add_argument(free_id, ptr_builder, 'builder')
+			free_ref := b.m.add_value(.func_ref, b.void_type, 'array.free', b.fn_ids['array.free'])
+			b.block_instr2(.call, entry, b.void_type, free_ref, builder)
+			b.block_instr0(.ret, entry, b.void_type)
+		} else {
+			b.generate_builder_free_body(free_id)
+		}
 	}
 
 	p2 = []TypeID{}
@@ -5032,8 +5040,31 @@ fn (mut b Builder) generate_builder_new_body(func_id int) {
 	b.block_instr1(.ret, entry, b.void_type, builder)
 }
 
-// emit_builder_append emits emit builder append output for ssa.
-fn (mut b Builder) emit_builder_append(func_id int, entry BlockID, builder_ptr ValueID, src_ptr ValueID, add_len ValueID) BlockID {
+// Native slices borrow their backing storage even when the append fits in capacity.
+fn (mut b Builder) branch_for_bulk_append(func_id int, entry BlockID, arr ValueID, cap ValueID, needs_grow ValueID, grow BlockID, copy_block BlockID) {
+	if b.m.target.ptr_size == 4 {
+		b.block_instr3(.br, entry, b.void_type, needs_grow, ValueID(grow), ValueID(copy_block))
+		return
+	}
+	check := b.m.add_block(func_id, 'append_check_slice')
+	detach := b.m.add_block(func_id, 'append_detach')
+	b.block_instr3(.br, entry, b.void_type, needs_grow, ValueID(grow), ValueID(check))
+	flags_ptr := b.block_struct_field_ptr(check, arr, b.array_type, 4)
+	flags := b.block_instr1(.load, check, b.u32_type, flags_ptr)
+	bits := b.block_instr2(.and_, check, b.u32_type, flags, b.m.get_or_add_const(b.u32_type, '64'))
+	is_slice := b.block_instr2(.ne, check, b.i1_type, bits, b.m.get_or_add_const(b.u32_type, '0'))
+	b.block_instr3(.br, check, b.void_type, is_slice, ValueID(detach), ValueID(copy_block))
+	grow_ref := b.m.add_value(.func_ref, b.void_type, '__ssa_array_grow', b.fn_ids['__ssa_array_grow'])
+	b.block_instr3(.call, detach, b.void_type, grow_ref, arr, cap)
+	b.block_instr1(.jmp, detach, b.void_type, ValueID(copy_block))
+}
+
+// Empty writes must leave a borrowed builder attached to its backing array.
+fn (mut b Builder) emit_builder_append(func_id int, start BlockID, builder_ptr ValueID, src_ptr ValueID, add_len ValueID) BlockID {
+	entry := b.m.add_block(func_id, 'builder_append')
+	done := b.m.add_block(func_id, 'builder_append_done')
+	has_bytes := b.block_instr2(.gt, start, b.i1_type, add_len, b.m.get_or_add_const(b.i64_type, '0'))
+	b.block_instr3(.br, start, b.void_type, has_bytes, ValueID(entry), ValueID(done))
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	data_ptr := b.block_struct_field_ptr(entry, builder_ptr, b.array_type, 0)
 	len_ptr := b.block_struct_field_ptr(entry, builder_ptr, b.array_type, 2)
@@ -5047,7 +5078,7 @@ fn (mut b Builder) emit_builder_append(func_id int, entry BlockID, builder_ptr V
 
 	blk_grow := b.m.add_block(func_id, 'builder_append_grow')
 	blk_copy := b.m.add_block(func_id, 'builder_append_copy')
-	b.block_instr3(.br, entry, b.void_type, needs_grow, ValueID(blk_grow), ValueID(blk_copy))
+	b.branch_for_bulk_append(func_id, entry, builder_ptr, cap, needs_grow, blk_grow, blk_copy)
 
 	two := b.m.get_or_add_const(b.i64_type, '2')
 	double_needed := b.block_instr2(.mul, blk_grow, b.i64_type, needed, two)
@@ -5069,7 +5100,8 @@ fn (mut b Builder) emit_builder_append(func_id int, entry BlockID, builder_ptr V
 	memcpy_ref := b.m.add_value(.func_ref, b.void_type, 'memcpy', b.runtime_fn_id('memcpy'))
 	b.block_instr4(.call, blk_copy, ptr_i8, memcpy_ref, dest, src_ptr, add_len)
 	b.block_instr2(.store, blk_copy, b.void_type, needed, len_ptr)
-	return blk_copy
+	b.block_instr1(.jmp, blk_copy, b.void_type, ValueID(done))
+	return done
 }
 
 // generate_builder_write_string_body
@@ -9087,8 +9119,7 @@ fn (mut b Builder) generate_array_push_many_body(func_id int) {
 
 	blk_grow := b.m.add_block(func_id, 'array_push_many_grow')
 	blk_copy := b.m.add_block(func_id, 'array_push_many_copy')
-	b.block_instr3(.br, blk_check_cap, b.void_type, needs_grow, ValueID(blk_grow),
-		ValueID(blk_copy))
+	b.branch_for_bulk_append(func_id, blk_check_cap, arr_ptr, cap, needs_grow, blk_grow, blk_copy)
 
 	two := b.m.get_or_add_const(b.i64_type, '2')
 	new_cap_base := b.block_instr2(.mul, blk_grow, b.i64_type, new_len, two)
