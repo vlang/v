@@ -13,7 +13,8 @@ be forwarded as `mut unsafe { &Context(ctx) }` to a function taking `mut context
 A server's `on_connect` callback runs before its handshake response is written. Use
 `on_attached` or `on_attached_ref` to push frames after the handshake response has been written
 and the client's callbacks have been registered.
-The server closes the connection with code 1002 if a client sends an unmasked frame.
+The server closes the connection with code 1002 as soon as the first two bytes indicate an
+unmasked client frame, without waiting for an extended payload length.
 
 ## Client URLs
 
