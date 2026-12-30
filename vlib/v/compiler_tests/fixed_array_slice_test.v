@@ -1,11 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const fixed_slice_bounds_root = os.join_path(os.vtmp_dir(), 'v_fixed_slice_bounds_${tempname.unique_token()}')
-
-fn testsuite_begin() {
-	os.mkdir(fixed_slice_bounds_root) or { panic(err) }
-}
+const fixed_slice_bounds_root = testdir.create('v_fixed_slice_bounds') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(fixed_slice_bounds_root) or {}
@@ -71,8 +67,7 @@ fn test_fixed_array_slice_evaluates_bounds_once() {
 // memory management `unsafe { s.free() }` releases it instead of leaking a
 // hidden heap copy of the whole fixed array (#35421).
 fn test_fixed_array_slice_copy_is_freeable() {
-	root := os.join_path(os.vtmp_dir(), 'v_fixed_slice_free_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_fixed_slice_free')!
 	defer { os.rmdir_all(root) or {} }
 
 	src := '
@@ -123,8 +118,7 @@ fn test_fixed_array_slice_of_call_result() {
 		return
 	}
 	cc := os.find_abs_path_of_executable('cc') or { return }
-	root := os.join_path(os.vtmp_dir(), 'v_fixed_slice_call_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_fixed_slice_call')!
 	defer { os.rmdir_all(root) or {} }
 
 	src := "

@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_map_keys_and_array_reverse_keep_concrete_array_types() {
-	dir := os.join_path(os.vtmp_dir(), 'v_map_keys_array_reverse_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_map_keys_array_reverse')!
 	defer { os.rmdir_all(dir) or {} }
 	bin := os.join_path(dir, 'v_map_keys_array_reverse_input')
 	src := bin + '.v'

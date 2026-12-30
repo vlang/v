@@ -36,6 +36,9 @@ that the new revision left behind. Skills with local changes, and skills
 installed before V recorded what it installed, are reported but left alone;
 `v skills update --global` explains that in more detail.
 
+If the V checkout has no .git/hooks/pre-commit file, `v up` suggests
+running `v git-fmt-hook install` to format V files before commits.
+
 Usage:
   v up [options]
 

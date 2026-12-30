@@ -1,0 +1,29 @@
+const names = ['a', 'b']
+
+struct Point {
+	x int
+}
+
+fn main() {
+	$for name in ['a', 'b'] {
+		println(name)
+	}
+	$for name in 'a b' {
+		println(name)
+	}
+	$for field in Point.fields {
+		$for number in [1, 2] {
+			println('${field.name} ${number}')
+		}
+	}
+	$for name in names {
+		println(name)
+	}
+	$for number in 0 .. 3 {
+		println(number)
+	}
+	$for name in 'a b'.split(' ') {
+		println(name)
+	}
+	println(names)
+}

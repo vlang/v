@@ -81,3 +81,14 @@ fn test_string_interpolation_float_precision_preserves_negative_zero() {
 	assert '${positive32:.0} ${positive32:.3}' == '0 0'
 	assert '[${negative32:5.2}] [${negative32:-5.2}]' == '[   -0] [-0   ]'
 }
+
+fn test_scientific_format_without_precision() {
+	x := 12345.678
+	assert '${12345.678:e}' == '1.234568e+04'
+	assert '${x:E}' == '1.234568E+04'
+	assert '${x:14e}' == '  1.234568e+04'
+	assert '${x:+e}' == '+1.234568e+04'
+	y := f32(-0.125)
+	assert '${y:-15E}' == '-1.250000E-01  '
+	assert '${x:.2e}' == '1.23e+04'
+}

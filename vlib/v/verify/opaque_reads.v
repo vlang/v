@@ -686,14 +686,25 @@ fn (mut g Generator) escape_value(value Value, state State) {
 	}
 }
 
-// unmodeled_array_literal translates an array literal of strings, structs or
-// other values the proof does not model: the length is known, the elements
-// are checked and forgotten, and `[]string` elements read as fresh strings.
-fn (mut g Generator) unmodeled_array_literal(node &flat.Node, fixed bool, mut state State) !Value {
-	children := g.a.children_of(node)
-	first := g.a.node(children[0])
-	return g.unmodeled_array_literal_from(node, fixed, children, first.kind == .string_literal, mut
-		state)
+// The first element has already been checked. An array alias can be a
+// modeled parameter or an opaque value such as a cast or a local.
+fn (mut g Generator) unmodeled_array_literal(node &flat.Node, fixed bool, first Value, mut state State) !Value {
+	array := g.unmodeled_array_literal_from(node, fixed, g.a.children_of(node)[1..],
+		first.typ == .text, mut state)!
+	// A cast such as Item(false) fixes the element type even after slicing.
+	if node.typ == 0 && first.typ == .opaque && !first.pointer
+		&& first.type_name in g.boxed_types && g.a.child_node(node, 0).kind == .cast_expr {
+		size := if fixed { array.fixed_length.str() } else { '' }
+		return Value{ ...array, type_name: '[${size}]${first.type_name}' }
+	}
+	// A slice of a fixed array is dynamic. Remember that its elements are rows
+	// without assuming the element type needed to check writes inside a row.
+	rows := if node.typ != 0 {
+		g.is_row_type(g.record_literal_element(node))
+	} else {
+		first.typ == .array || (first.typ == .opaque && !first.pointer && g.is_row_type(first.type_name))
+	}
+	return Value{ ...array, inferred_rows: rows }
 }
 
 fn (mut g Generator) unmodeled_array_literal_from(node &flat.Node, fixed bool, rest []flat.NodeId, strings bool, mut state State) !Value {
@@ -701,6 +712,8 @@ fn (mut g Generator) unmodeled_array_literal_from(node &flat.Node, fixed bool, r
 		g.forget_value(child, mut state)!
 	}
 	count := g.a.children_of(node).len
+	// A string payload can also initialize an interface element.
+	string_elements := strings && (node.typ == 0 || fixed_literal_element(node) == 'string')
 	g.uses_arrays = true
 	return Value{
 		typ:          .array
@@ -708,7 +721,7 @@ fn (mut g Generator) unmodeled_array_literal_from(node &flat.Node, fixed bool, r
 		term:         g.fresh_array(.opaque)
 		length:       '(_ bv${count} ${g.word_bits})'
 		fixed_length: if fixed { count } else { -1 }
-		type_name:    if strings { '[]string' } else { '' }
+		type_name:    if string_elements { '[]string' } else { '' }
 	}
 }
 
@@ -731,7 +744,7 @@ fn (mut g Generator) unmodeled_cast_value(node &flat.Node, mut state State) !Val
 	file, _ := g.node_source(node)
 	return Value{
 		typ:       .opaque
-		type_name: g.type_name_in(g.modules[file], node.value_text())
+		type_name: g.type_name_at(file, node.value_text())
 		pointer:   is_pointer_type(node.value_text())
 		pointee:   scalar_pointee(node.value_text())
 	}
@@ -915,6 +928,7 @@ fn (g &Generator) may_write(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
 	if runs_type_defaults(node) { return true }
+	if node.kind == .index && node.value == '' && g.overloads['[]'] { return true }
 	match node.kind {
 		.call, .spawn_expr, .index_assign, .selector_assign, .lock_expr, .asm_stmt, .sql_expr,
 		.string_interp, .select_stmt {
@@ -1162,6 +1176,10 @@ fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) 
 		&& g.constant_stack.len == 0 && !g.declares_checked_types() {
 		return g.unknown_struct_literal(node, type_name, true, mut state)
 	}
+	if shape := g.array_alias_shape(node) {
+		array := g.initialized_array(node, shape.element_type, -1, mut state)!
+		return Value{ ...shape, term: array.term, length: array.length }
+	}
 	if node.children_count == 0 && type_name in g.aliases && !g.in_contract
 		&& g.aliases[type_name].starts_with('[') && !g.declares_checked_types() {
 		// `UUID{}` of `type UUID = [16]u8`
@@ -1361,11 +1379,18 @@ fn replace_type_names(text string, from []string, to string) string {
 	return out.bytestr()
 }
 
-// type_name_in qualifies a type spelled in `module_name`, like `type_key`, and
-// resolves import aliases: in a file with `import foo as bar`, `bar.Node` is
-// `foo.Node`. An alias with different meanings across the module's files makes
-// the type unresolvable.
+// Resolve a written type with the imports of its own source file.
+fn (g &Generator) type_name_at(file string, declared string) string {
+	return g.resolve_type_name(g.modules[file], file, declared)
+}
+
+// Only a module is known for some signatures and fields. A prefix must
+// then have the same meaning in every file that imports it.
 fn (g &Generator) type_name_in(module_name string, declared string) string {
+	return g.resolve_type_name(module_name, '', declared)
+}
+
+fn (g &Generator) resolve_type_name(module_name string, file string, declared string) string {
 	// A `shared` object has the fields and methods of its type.
 	raw := declared.trim_string_left('shared ')
 	text := if g.current_generics.len > 0 {
@@ -1373,20 +1398,9 @@ fn (g &Generator) type_name_in(module_name string, declared string) string {
 	} else {
 		raw
 	}
-	mut aliases := map[string]string{}
-	for file, imports in g.file_imports {
-		if g.modules[file] != module_name { continue }
-		for alias, target in imports {
-			if alias == target { continue }
-			if previous := aliases[alias] {
-				if previous != target { aliases[alias] = unresolved_type }
-			} else {
-				aliases[alias] = target
-			}
-		}
-	}
 	mut resolved := text
-	if aliases.len > 0 {
+	if text.contains('.') {
+		aliases := g.module_type_imports[module_name]
 		mut out := []u8{}
 		mut start := -1
 		for i := 0; i <= text.len; i++ {
@@ -1399,7 +1413,12 @@ fn (g &Generator) type_name_in(module_name string, declared string) string {
 				name := text[start..i]
 				prefix := name.all_before_last('.')
 				if name.contains('.') && prefix in aliases {
-					out << '${aliases[prefix]}.${name.all_after_last('.')}'.bytes()
+					target := if file != '' {
+						g.file_imports[file][prefix] or { aliases[prefix] }
+					} else {
+						aliases[prefix]
+					}
+					out << '${target}.${name.all_after_last('.')}'.bytes()
 				} else {
 					out << name.bytes()
 				}
@@ -1409,7 +1428,7 @@ fn (g &Generator) type_name_in(module_name string, declared string) string {
 		}
 		resolved = out.bytestr()
 	}
-	return type_key(module_name, g.selective_type_names(module_name, g.decimal_lengths(module_name,
+	return type_key(module_name, g.selective_type_names(module_name, file, g.decimal_lengths(module_name,
 		resolved)))
 }
 
@@ -1438,11 +1457,11 @@ fn (g &Generator) decimal_lengths(module_name string, text string) string {
 	return out + rest
 }
 
-// selective_type_names qualifies names imported as `import m { Foo }`. A name
-// that the module also declares, or that two imports give, is ambiguous at
-// the module level and resolves to no type.
-fn (g &Generator) selective_type_names(module_name string, text string) string {
+// A selective import belongs to the file that wrote it. Only fall back to
+// the module-wide lookup when the declaration's file is unavailable.
+fn (g &Generator) selective_type_names(module_name string, file string, text string) string {
 	if module_name !in g.selective_imports { return text }
+	if file != '' && file !in g.file_selections { return text }
 	mut out := []u8{}
 	mut start := -1
 	for i := 0; i <= text.len; i++ {
@@ -1453,11 +1472,15 @@ fn (g &Generator) selective_type_names(module_name string, text string) string {
 		}
 		if start >= 0 {
 			name := text[start..i]
-			if !name.contains('.') && name in g.selective_imports[module_name] {
+			if file != '' {
+				target := g.file_selections[file][name] or { name }
+				if target == '' { return unresolved_type }
+				out << target.bytes()
+			} else if !name.contains('.') && name in g.selective_imports[module_name] {
 				target := g.selective_imports[module_name][name]
 				local := type_key(module_name, name)
 				if target == '' || local in g.struct_nodes || local in g.aliases || local in g.enums
-					|| local in g.interfaces || local in g.structs {
+					|| local in g.interfaces || local in g.structs || local in g.boxed_types {
 					return unresolved_type
 				}
 				out << '${target}.${name}'.bytes()

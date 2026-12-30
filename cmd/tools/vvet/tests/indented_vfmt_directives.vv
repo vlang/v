@@ -1,0 +1,10 @@
+fn main() {
+	// vfmt off
+  a := 1
+	// vfmt on
+  println(a)
+	text := 'literal
+	// vfmt off
+end'
+  println(text)
+}

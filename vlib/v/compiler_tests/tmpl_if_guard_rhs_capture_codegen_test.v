@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // A template lowered into an IIFE (here because `$tmpl()` is a subexpression of `+`) whose `@if`
 // guard declaration reads an outer name on its RHS — `@if marked := transform(item)` — must
@@ -10,8 +10,7 @@ import v.tempname
 // error (the V1 rule), so the shadowing form now has to be rejected by the parser with a
 // diagnostic in the template, never reach C.
 fn test_template_if_guard_rhs_captures_shadowed_outer() {
-	root := os.join_path(os.vtmp_dir(), 'v_tmpl_if_guard_rhs_capture_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_tmpl_if_guard_rhs_capture')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'figr' }\n") or { panic(err) }
 	// Guard-bind `marked` to a transform OF the outer `item`, then print the guard-local value.

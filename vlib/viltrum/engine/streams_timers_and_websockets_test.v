@@ -1376,6 +1376,29 @@ fn test_server_close_waits_for_the_client() {
 	assert c.wbuf.len == 0 && c.close_after && c.live.ws_code == 4000
 }
 
+fn test_ws_subprotocol_is_case_sensitive() {
+	mut seen := &Seen{}
+	mut r := ws_router()
+	r.add(.get, '/room/:room', [up(full_handler(mut seen))]) or { panic(err) }
+	mut w := new_worker(r, Options{ send_date: false }, 0)
+	for offer, expected in {
+		'Chat':          ''
+		'V2.chat, chat': 'chat'
+	} {
+		mut c := new_conn()
+		req := upgrade_req('/room/red', 'sEC-WebSocket-Protocol: ${offer}\r\n')
+		feed_request(mut w, mut c, req.replace('Upgrade: websocket', 'Upgrade: WebSocket'))
+		assert response_view(c).starts_with('HTTP/1.1 101')
+		assert w.ws.protocol() == expected
+		if expected == '' {
+			assert !response_view(c).contains('Sec-WebSocket-Protocol')
+		} else {
+			assert response_view(c).contains('Sec-WebSocket-Protocol: ${expected}\r\n')
+		}
+		w.ws_end(mut c)
+	}
+}
+
 fn test_open_close_params_and_subprotocol() {
 	mut seen := &Seen{}
 	mut r := ws_router()
@@ -1990,4 +2013,19 @@ fn test_fuzz_requests_in_pieces() {
 		served += int(out.contains(' 200 OK'))
 	}
 	assert served > iters / 4
+}
+
+fn test_ws_close_reason_utf8_boundary() {
+	for suffix in ['é', '€', '😀'] {
+		for split in 0 .. suffix.len + 1 {
+			prefix := 'a'.repeat(123 - split)
+			mut out := []u8{}
+			http1.ws_close_frame(mut out, 1000, prefix + suffix + 'x')
+			frame := single_sframe(out)
+			assert frame.op == http1.ws_close
+			assert frame.data[..2] == [u8(3), 232]
+			expected := if split == suffix.len { prefix + suffix } else { prefix }
+			assert frame.text()[2..] == expected
+		}
+	}
 }

@@ -157,8 +157,15 @@ fn (mut vt Vet) vet_file(path string) {
 		.space_indent:   map[int]bool{}
 		.trailing_space: map[int]bool{}
 	}
+	// Only parsed comments can change the mode, not lookalikes in multiline strings.
+	mut vfmt_directives := map[int]bool{}
 	for comment in vt.a.comments {
 		start, end := vt.span_lines(comment.pos)
+		if comment.text.starts_with('// vfmt off') {
+			vfmt_directives[start] = true
+		} else if comment.text.starts_with('// vfmt on') {
+			vfmt_directives[start] = false
+		}
 		is_multi := vt.source[int(comment.pos.offset)..int(comment.pos.end)].starts_with('/*')
 		vt.filtered_lines.comments(is_multi, start, end)
 	}
@@ -205,6 +212,11 @@ fn (mut vt Vet) vet_file(path string) {
 	}
 	source_lines := vt.source.split_into_lines()
 	for ln, line in source_lines {
+		if off := vfmt_directives[ln] {
+			if line.trim_space_left().starts_with('//') {
+				vt.opt.is_vfmt_off = off
+			}
+		}
 		vt.vet_line(source_lines, line, ln)
 	}
 	if vt.opt.check_unsafe {
@@ -224,11 +236,6 @@ fn (mut vt Vet) vet_line(lines []string, line string, lnumber int) {
 }
 
 fn (mut vt Vet) vet_space_usage(line string, lnumber int) {
-	if line.starts_with('// vfmt off') {
-		vt.opt.is_vfmt_off = true
-	} else if line.starts_with('// vfmt on') {
-		vt.opt.is_vfmt_off = false
-	}
 	if vt.opt.is_vfmt_off {
 		return
 	}

@@ -776,6 +776,29 @@ fn test_vup_preserves_native_windows_arm64_on_bootstrap_rebuild() ! {
 	assert failed.output.contains('Recompiling V *failed*.'), failed.output
 }
 
+fn test_vup_suggests_fmt_hook_for_checkout_with_nested_sources() ! {
+	$if windows {
+		return
+	}
+	root, home, tool, bin_dir := vup_report_fixture()!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.mkdir_all(os.join_path(root, 'cmd', 'v'))!
+	os.write_file(os.join_path(root, 'cmd', 'v', 'v.v'), 'module main\n')!
+	tip := 'Tip: run `v git-fmt-hook install`'
+	missing := run_vup(root, home, tool, bin_dir)!
+	assert missing.exit_code == 0, missing.output
+	assert missing.output.contains(tip), missing.output
+
+	hooks := os.join_path(root, '.git', 'hooks')
+	os.mkdir_all(hooks)!
+	os.write_file(os.join_path(hooks, 'pre-commit'), '# custom hook\n')!
+	installed := run_vup(root, home, tool, bin_dir)!
+	assert installed.exit_code == 0, installed.output
+	assert !installed.output.contains(tip), installed.output
+}
+
 fn test_vup_reports_both_groups_and_names_the_scope_to_use() ! {
 	$if windows {
 		return

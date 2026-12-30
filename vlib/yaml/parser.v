@@ -244,13 +244,15 @@ fn (mut p Parser) parse_node(indent int) !Any {
 		return p.parse_mapping(current_indent)
 	}
 	d := extract_decorators(content)
-	if d.rest == '' && d.anchor != '' && d.alias == '' {
+	// A tag on the document marker can describe the root node on the next line.
+	root_tag := p.idx == p.inline_document_line && content.starts_with('!')
+	if d.rest == '' && d.alias == '' && (d.anchor != '' || root_tag) {
 		p.idx++
 		p.skip_trivia(false)
 		if p.idx >= p.lines.len || p.at_document_boundary(p.idx) || p.line_indent(p.idx)! < current_indent {
 			return p.register_anchor(d.anchor, if d.string_tag { Any('') } else { Any(null) })
 		}
-		if extract_decorators(p.current_content()!).anchor != '' {
+		if d.anchor != '' && extract_decorators(p.current_content()!).anchor != '' {
 			return error('yaml: duplicate anchor property')
 		}
 		value := p.parse_node(current_indent)!
@@ -351,9 +353,26 @@ fn (mut p Parser) parse_mapping(indent int) !Any {
 			return error("yaml: duplicate mapping key '${key}' on line ${p.idx + 1}")
 		}
 		p.idx++
-		result[key] = p.parse_mapping_value(entry.rest, indent)!
+		result[key] = p.entry_value(entry, indent)!
 	}
 	return Any(result)
+}
+
+fn (mut p Parser) entry_value(entry MappingEntry, indent int) !Any {
+	if !entry.explicit_key {
+		return p.parse_mapping_value(entry.rest, indent)
+	}
+	// Explicit scalar keys may omit the value line (e.g. a set).
+	p.skip_trivia(false)
+	if p.idx >= p.lines.len || p.at_document_boundary(p.idx) || p.line_indent(p.idx)! != indent {
+		return null
+	}
+	line := p.current_content()!
+	if !line.starts_with(':') || (line.len > 1 && !line[1].is_space()) {
+		return null
+	}
+	p.idx++
+	return p.parse_mapping_value(line[1..].trim_space(), indent)
 }
 
 fn (mut p Parser) parse_mapping_value(rest_in string, indent int) !Any {
@@ -412,22 +431,22 @@ fn (mut p Parser) parse_sequence(indent int) !Any {
 			break
 		}
 		rest := if content.len == 1 { '' } else { content[1..].trim_space() }
+		col := indent + content.len - rest.len
 		if is_sequence_entry(rest) {
 			// `- - a` is a compact nested sequence: it starts at the column of the
 			// inner `-`, which is where its next entries line up. Blank out the
 			// outer `-` and parse the line again from that column.
-			col := indent + content.len - rest.len
 			p.lines[p.idx] = ' '.repeat(col) + p.lines[p.idx][col..]
 			items << p.parse_sequence(col)!
 			continue
 		}
 		p.idx++
-		items << p.parse_sequence_item(rest, indent)!
+		items << p.parse_sequence_item(rest, indent, col)!
 	}
 	return Any(items)
 }
 
-fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
+fn (mut p Parser) parse_sequence_item(rest_in string, indent int, child_indent int) !Any {
 	d := extract_decorators(rest_in)
 	if d.alias != '' && d.rest == '' {
 		return p.resolve_alias(d.alias)
@@ -447,15 +466,15 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 		full := p.collect_flow_continuation(d.rest)!
 		parse_flow_value(full, mut p)!
 	} else {
-		entry := split_mapping_entry(if d.alias != '' { rest_in } else { d.rest })
+		entry := split_mapping_entry(rest_in)
 		if entry.ok {
 			p.depth = increment_nesting_depth(p.depth)!
 			defer {
 				p.depth--
 			}
 			mut result := map[string]Any{}
-			child_indent := indent + 2
-			result[p.mapping_key(entry)!] = p.parse_mapping_value(entry.rest, child_indent)!
+			first_key := p.mapping_key(entry)!
+			result[first_key] = p.entry_value(entry, child_indent)!
 			for p.idx < p.lines.len {
 				p.skip_trivia(false)
 				if p.idx >= p.lines.len || p.at_document_boundary(p.idx) {
@@ -478,9 +497,10 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 					return error("yaml: duplicate mapping key '${key}' on line ${p.idx + 1}")
 				}
 				p.idx++
-				result[key] = p.parse_mapping_value(next_entry.rest, child_indent)!
+				result[key] = p.entry_value(next_entry, child_indent)!
 			}
-			Any(result)
+			// A leading anchor belongs to the compact key, not the mapping.
+			return Any(result)
 		} else if d.rest.len > 0 && (d.rest[0] == `"` || d.rest[0] == `'`) {
 			quoted := p.gather_quoted_continuation(d.rest)!
 			parse_scalar(quoted)!
@@ -517,8 +537,8 @@ fn (mut p Parser) parse_block_scalar(parent_indent int, header string) !string {
 	if indicator == 0 {
 		for i := p.idx; i < p.lines.len; i++ {
 			if p.at_document_boundary(i) { break }
-			if p.lines[i].trim_space() == '' { continue }
-			indent := p.line_indent(i)!
+			if p.lines[i].trim(' ') == '' { continue }
+			indent := leading_spaces(p.lines[i])
 			if indent > parent_indent || (p.depth == 0 && indent == 0) {
 				min_indent = indent
 			}
@@ -528,12 +548,16 @@ fn (mut p Parser) parse_block_scalar(parent_indent int, header string) !string {
 	mut lines := []string{}
 	for p.idx < p.lines.len {
 		line := p.lines[p.idx]
-		if line.trim_space() == '' {
-			lines << ''
+		if line.trim(' ') == '' {
+			if min_indent >= 0 && line.len > min_indent {
+				lines << line[min_indent..]
+			} else {
+				lines << ''
+			}
 			p.idx++
 			continue
 		}
-		if min_indent < 0 || p.at_document_boundary(p.idx) || p.line_indent(p.idx)! < min_indent {
+		if min_indent < 0 || p.at_document_boundary(p.idx) || leading_spaces(line) < min_indent {
 			break
 		}
 		lines << line[min_indent..]
@@ -548,8 +572,16 @@ fn (mut p Parser) parse_block_scalar(parent_indent int, header string) !string {
 	return apply_chomp(body, chomp, stripped_trailing)
 }
 
+// FlowPosition tells whether a quote can open a quoted scalar: only at a node start.
+enum FlowPosition {
+	node_start
+	in_plain
+	after_node // after a quoted scalar or a nested collection
+}
+
 struct FlowBalance {
 mut:
+	position  FlowPosition
 	bracket   int
 	brace     int
 	in_single bool
@@ -563,31 +595,32 @@ mut:
 // anything that wraps. The returned text is what `parse_flow_value` receives.
 fn (mut p Parser) collect_flow_continuation(initial string) !string {
 	mut bal := FlowBalance{}
-	bal.scan(initial)
+	initial_segment := bal.scan(initial)
 	if !bal.unbalanced() {
-		return initial
+		return initial_segment
 	}
 	mut sb := strings.new_builder(initial.len * 2)
-	sb.write_string(initial)
+	sb.write_string(initial_segment)
 	for p.idx < p.lines.len && bal.unbalanced() {
 		if p.at_document_boundary(p.idx) {
 			break
 		}
 		line := p.lines[p.idx]
-		segment := if bal.in_single || bal.in_double { line } else { strip_comments(line) }
-		trimmed := segment.trim_space()
-		if trimmed == '' && !bal.in_single && !bal.in_double {
+		was_quoted := bal.in_single || bal.in_double
+		if was_quoted {
+			bal.escape = false
+		}
+		trimmed := bal.scan(line.trim_space()).trim_space()
+		if trimmed == '' && !was_quoted {
 			p.idx++
 			continue
 		}
-		if bal.in_double || bal.in_single {
+		if was_quoted {
 			sb.write_u8(`\n`)
-			bal.escape = false
 		} else {
 			sb.write_u8(` `)
 		}
 		sb.write_string(trimmed)
-		bal.scan(trimmed)
 		p.idx++
 	}
 	if bal.unbalanced() {
@@ -600,7 +633,9 @@ fn (b &FlowBalance) unbalanced() bool {
 	return b.bracket > 0 || b.brace > 0 || b.in_single || b.in_double
 }
 
-fn (mut b FlowBalance) scan(s string) {
+// scan updates flow balance and returns the text before an unquoted comment.
+// White space is a space or a tab: `is_space` also accepts the last byte of `à`.
+fn (mut b FlowBalance) scan(s string) string {
 	for i := 0; i < s.len; i++ {
 		ch := s[i]
 		if b.in_double {
@@ -623,16 +658,60 @@ fn (mut b FlowBalance) scan(s string) {
 			}
 			continue
 		}
+		if ch == `#` && (i == 0 || s[i - 1] in [` `, `\t`]) {
+			return s[..i].trim_right(' \t')
+		}
 		match ch {
-			`"` { b.in_double = true }
-			`'` { b.in_single = true }
-			`[` { b.bracket++ }
-			`]` { b.bracket-- }
-			`{` { b.brace++ }
-			`}` { b.brace-- }
-			else {}
+			`"`, `'` {
+				if b.position == .node_start {
+					b.in_double = ch == `"`
+					b.in_single = ch == `'`
+					b.position = .after_node
+				}
+			}
+			`[` {
+				b.bracket++
+				b.position = .node_start
+			}
+			`]` {
+				b.bracket--
+				b.position = .after_node
+			}
+			`{` {
+				b.brace++
+				b.position = .node_start
+			}
+			`}` {
+				b.brace--
+				b.position = .after_node
+			}
+			`,` {
+				b.position = .node_start
+			}
+			`:` {
+				// `"a":1` needs no space after the colon, `a:1` is one plain scalar.
+				b.position = if b.position == .after_node || i + 1 == s.len || s[i + 1] in [
+					` `,
+					`\t`,
+				] {
+					.node_start
+				} else {
+					.in_plain
+				}
+			}
+			else {
+				if b.position == .node_start && ch in [`!`, `&`] {
+					// A tag or an anchor comes before its node, see `parse_reference`.
+					for i + 1 < s.len && s[i + 1] !in [` `, `\t`, `,`, `[`, `]`, `{`, `}`] {
+						i++
+					}
+				} else if ch !in [` `, `\t`] {
+					b.position = .in_plain
+				}
+			}
 		}
 	}
+	return s
 }
 
 // parse_block_header accepts one optional indentation digit and one chomping indicator in either order.
@@ -738,27 +817,47 @@ fn (p &Parser) current_content() !string {
 	return strip_comments(line[indent..]).trim_space()
 }
 
-fn (p &Parser) line_indent(index int) !int {
-	line := p.lines[index]
+// In a block scalar, a tab following the indentation belongs to the content.
+fn leading_spaces(line string) int {
 	mut indent := 0
 	for indent < line.len && line[indent] == ` ` {
 		indent++
 	}
+	return indent
+}
+
+fn (p &Parser) line_indent(index int) !int {
+	line := p.lines[index]
+	indent := leading_spaces(line)
 	if indent < line.len && line[indent] == `\t` {
+		// A tab can separate an indented scalar from its leading spaces.
+		if indent > 0 {
+			content := line[indent..].trim_space()
+			if !is_sequence_entry(content) && !split_mapping_entry(content).ok {
+				return indent
+			}
+		}
 		return error('yaml: tabs are not supported for indentation on line ${index + 1}')
 	}
 	return indent
 }
 
 struct MappingEntry {
-	key   string
-	alias string
-	rest  string
-	ok    bool
+	anchor       string
+	explicit_key bool
+	key          string
+	alias        string
+	rest         string
+	ok           bool
 }
 
 fn (mut p Parser) mapping_key(entry MappingEntry) !string {
-	if entry.alias == '' { return entry.key }
+	if entry.alias == '' {
+		if entry.anchor != '' {
+			p.register_anchor(entry.anchor, Any(entry.key))
+		}
+		return entry.key
+	}
 	value := p.resolve_alias(entry.alias)!
 	if value is []Any || value is map[string]Any {
 		return error('yaml: expected a scalar mapping key')
@@ -767,13 +866,29 @@ fn (mut p Parser) mapping_key(entry MappingEntry) !string {
 }
 
 fn split_mapping_entry(content string) MappingEntry {
+	if content.len > 1 && content[0] == `?` && content[1].is_space() {
+		key_text := content[1..].trim_space()
+		decorators := extract_decorators(key_text)
+		return MappingEntry{
+			explicit_key: true
+			anchor:       decorators.anchor
+			alias:        decorators.alias
+			key:          parse_key(key_text) or { return MappingEntry{} }
+			ok:           true
+		}
+	}
 	plain := content.len > 0 && content[0] !in [`"`, `'`, `{`, `[`, `&`, `!`]
 	mut in_single := false
 	mut in_double := false
 	mut escape := false
 	mut bracket_depth := 0
 	mut brace_depth := 0
-	mut i := 0
+	// Colons in an anchor name belong to the anchor, not the key separator.
+	mut i := if content.starts_with('&') || content.starts_with('!') {
+		content.len - extract_decorators(content).rest.len
+	} else {
+		0
+	}
 	for i < content.len {
 		ch := content[i]
 		if plain && ch != `:` {
@@ -832,15 +947,17 @@ fn split_mapping_entry(content string) MappingEntry {
 					if key_text == '' {
 						return MappingEntry{}
 					}
+					decorators := extract_decorators(key_text)
 					return MappingEntry{
-						alias: extract_decorators(key_text).alias
-						key:   parse_key(key_text) or { return MappingEntry{} }
-						rest:  if i + 1 < content.len {
+						anchor: decorators.anchor
+						alias:  decorators.alias
+						key:    parse_key(key_text) or { return MappingEntry{} }
+						rest:   if i + 1 < content.len {
 							content[i + 1..].trim_space()
 						} else {
 							''
 						}
-						ok:    true
+						ok:     true
 					}
 				}
 			}
@@ -881,12 +998,10 @@ fn extract_decorators(s string) Decorators {
 	mut alias := ''
 	mut string_tag := false
 	mut out := s.trim_left(' \t')
-	for {
-		if out.len < 2 {
-			break
-		}
+	// A non-specific tag can be a single !. Anchors and aliases need a name.
+	for out.len > 0 {
 		c := out[0]
-		if (c == `&` || c == `*`) && out[1] != ` ` && out[1] != `\t` {
+		if out.len > 1 && (c == `&` || c == `*`) && out[1] != ` ` && out[1] != `\t` {
 			mut i := 1
 			for i < out.len && out[i] != ` ` && out[i] != `\t` {
 				i++
@@ -973,6 +1088,9 @@ fn parse_scalar(text string) !Any {
 			return Any(false)
 		}
 	}
+	if value.starts_with('_') || value.starts_with('-_') || value.starts_with('+_') {
+		return Any(value)
+	}
 	numeric := strip_underscores(value)
 	if is_integer(numeric) {
 		if numeric.starts_with('-') {
@@ -991,8 +1109,8 @@ fn parse_scalar(text string) !Any {
 
 // parse_quoted_string unquotes a YAML scalar wrapped in matching `"` or `'`
 // quotes. Single-quoted strings only undouble `''` to `'`. Double-quoted
-// strings honor the YAML 1.2 §5.7 escape set (`\b \f \n \r \t \" \\ \/
-// \xXX \uXXXX`), escaped spaces, tabs and line continuations.
+// strings honor the YAML 1.2 §5.7 escape set (`\0 \a \b \t \n \v \f \r \e \" \/
+// \\ \N \_ \L \P \xXX \uXXXX \UXXXXXXXX`), escaped spaces, tabs and line continuations.
 fn parse_quoted_string(src string) !string {
 	if src.len < 2 {
 		return error('yaml: invalid quoted string')
@@ -1046,6 +1164,25 @@ fn parse_quoted_string(src string) !string {
 			}
 			`t` {
 				out << `\t`
+			}
+			`0` { out << rune(0).str().bytes() }
+			`a` { out << `\a` }
+			`v` { out << `\v` }
+			`e` { out << rune(0x1b).str().bytes() }
+			`N` { out << rune(0x85).str().bytes() }
+			`_` { out << rune(0xa0).str().bytes() }
+			`L` { out << rune(0x2028).str().bytes() }
+			`P` { out << rune(0x2029).str().bytes() }
+			`U` {
+				if i + 8 >= inner.len {
+					return error('yaml: invalid unicode escape')
+				}
+				codepoint := u32(inner[i + 1..i + 9].parse_uint(16, 32)!)
+				if codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff) {
+					return error('yaml: invalid unicode code point')
+				}
+				out << rune(codepoint).str().bytes()
+				i += 8
 			}
 			`x` {
 				if i + 2 >= inner.len || !inner[i + 1].is_hex_digit() || !inner[i + 2].is_hex_digit() {
@@ -1115,108 +1252,63 @@ fn join_escaped_lines(body string) string {
 	return out.str()
 }
 
-// fold_quoted_inner applies YAML 1.2 §7.3 line folding rules to the body of a
-// quoted scalar (the chars between the opening and closing quote): adjacent
-// non-blank content lines fold to a single space, runs of N consecutive line
-// breaks collapse to N-1 literal newlines, and leading whitespace inside
-// continuation lines is stripped. A leading or trailing empty line folds to a
-// single space (§7.3.1).
+// fold_quoted_inner folds unescaped breaks in quoted scalars (YAML 1.2 §6.5).
+// The two quotes bound the first and last lines, even when those lines have
+// no text. Only empty lines between them count as extra breaks.
 fn fold_quoted_inner(inner string) string {
 	if !inner.contains_u8(`\n`) {
 		return inner
 	}
 	lines := inner.split('\n')
-	n := lines.len
-	mut trimmed := []string{cap: n}
-	for i := 0; i < n; i++ {
-		line := lines[i]
-		if i == 0 && i != n - 1 {
-			trimmed << line.trim_right(' \t')
-		} else if i == n - 1 && i != 0 {
-			trimmed << line.trim_left(' \t')
-		} else {
-			trimmed << line.trim(' \t')
-		}
-	}
-	has_pre := trimmed[0] == ''
-	has_post := trimmed[n - 1] == ''
 	mut sb := strings.new_builder(inner.len)
-	if has_pre {
-		sb.write_u8(` `)
-	}
-	start := if has_pre { 1 } else { 0 }
-	end := if has_post { n - 1 } else { n }
+	sb.write_string(lines[0].trim_right(' \t'))
 	mut blanks := 0
-	mut wrote := false
-	for i := start; i < end; i++ {
-		f := trimmed[i]
-		if f == '' {
+	for i in 1 .. lines.len {
+		last := i == lines.len - 1
+		line := if last { lines[i].trim_left(' \t') } else { lines[i].trim(' \t') }
+		if !last && line == '' {
 			blanks++
 			continue
 		}
-		if wrote {
-			if blanks == 0 {
-				sb.write_u8(` `)
-			} else {
-				for _ in 0 .. blanks {
-					sb.write_u8(`\n`)
-				}
+		if blanks == 0 {
+			sb.write_u8(` `)
+		} else {
+			for _ in 0 .. blanks {
+				sb.write_u8(`\n`)
 			}
 		}
 		blanks = 0
-		sb.write_string(f)
-		wrote = true
-	}
-	if has_post {
-		sb.write_u8(` `)
+		sb.write_string(line)
 	}
 	return sb.str()
 }
 
-// quoted_terminated reports whether `s` (which starts with a `quote` byte)
-// ends with the matching closing quote, taking single-quote `''` doubling and
-// double-quote `\` escapes into account.
-fn quoted_terminated(s string, quote u8) bool {
-	if s.len < 2 || s[0] != quote {
-		return false
-	}
-	mut i := 1
-	if quote == `'` {
-		for i < s.len {
-			if s[i] == `'` {
-				if i + 1 < s.len && s[i + 1] == `'` {
-					i += 2
-					continue
-				}
-				return i == s.len - 1
+// closing_quote_index returns the index of the first unescaped `quote` in
+// `line` at or after `start`, or -1 if there is none. Single quotes are escaped
+// by doubling, double quotes by `\`. No escape spans a line break, so each line
+// of a scalar can be searched on its own.
+fn closing_quote_index(line string, start int, quote u8) int {
+	mut i := start
+	for i < line.len {
+		if line[i] == `\\` && quote == `"` {
+			i += 2
+			continue
+		}
+		if line[i] == quote {
+			if quote == `'` && i + 1 < line.len && line[i + 1] == `'` {
+				i += 2
+				continue
 			}
-			i++
-		}
-		return false
-	}
-	mut esc := false
-	for i < s.len {
-		ch := s[i]
-		if esc {
-			esc = false
-			i++
-			continue
-		}
-		if ch == `\\` {
-			esc = true
-			i++
-			continue
-		}
-		if ch == `"` {
-			return i == s.len - 1
+			return i
 		}
 		i++
 	}
-	return false
+	return -1
 }
 
 // gather_quoted_continuation accumulates subsequent lines into a quoted scalar
-// that doesn't terminate on its first line. The returned string still wraps
+// that doesn't terminate on its first line. The returned string ends with the
+// closing quote, which only white space and a comment may follow. It still wraps
 // the original line breaks; `fold_quoted_inner` collapses them later.
 fn (mut p Parser) gather_quoted_continuation(initial string) !string {
 	if initial == '' {
@@ -1226,25 +1318,36 @@ fn (mut p Parser) gather_quoted_continuation(initial string) !string {
 	if quote != `"` && quote != `'` {
 		return initial
 	}
-	if quoted_terminated(initial, quote) {
-		return initial
-	}
-	mut buf := initial.bytes()
-	for p.idx < p.lines.len {
-		if p.at_document_boundary(p.idx) {
-			break
+	mut line := initial
+	mut end := closing_quote_index(line, 1, quote)
+	mut buf := []u8{}
+	for end < 0 {
+		if p.idx >= p.lines.len || p.at_document_boundary(p.idx) {
+			return error('yaml: unterminated quoted string')
 		}
+		buf << line.bytes()
 		buf << `\n`
-		buf << p.lines[p.idx].bytes()
+		line = p.lines[p.idx]
 		p.idx++
-		snap := buf.bytestr()
-		if quoted_terminated(snap, quote) {
-			return snap
-		}
+		end = closing_quote_index(line, 0, quote)
 	}
-	return error('yaml: unterminated quoted string')
+	// A comment needs white space before its `#`.
+	trailing := line[end + 1..]
+	if trailing.starts_with('#') || strip_comments(trailing) != '' {
+		return error('yaml: unexpected text after quoted string')
+	}
+	if buf.len == 0 {
+		return line[..end + 1]
+	}
+	buf << line[..end + 1].bytes()
+	return buf.bytestr()
 }
 
+// strip_comments returns `line` without its trailing comment and white space.
+// A quote or a bracket is syntax only where a scalar can start: at the line start, after a `- `,
+// `? ` or `: ` indicator, after a tag or an anchor, and inside brackets also after `[`, `{`, `,`
+// and the `:` of a JSON-style `"key":value`. Elsewhere it is an ordinary character of a plain
+// scalar, as in `don't`. Inside brackets, `[` and `{` always open a nested collection.
 fn strip_comments(line string) string {
 	// Fast path: the overwhelming majority of YAML lines have no `#`.
 	if !line.contains_u8(`#`) {
@@ -1253,10 +1356,10 @@ fn strip_comments(line string) string {
 	mut in_single := false
 	mut in_double := false
 	mut escape := false
-	mut bracket_depth := 0
-	mut brace_depth := 0
-	mut i := 0
-	for i < line.len {
+	mut depth := 0
+	mut at_scalar_start := true
+	mut after_node := false // after a quoted scalar or a flow collection
+	for i := 0; i < line.len; i++ {
 		ch := line[i]
 		if in_double {
 			if escape {
@@ -1266,55 +1369,73 @@ fn strip_comments(line string) string {
 			} else if ch == `"` {
 				in_double = false
 			}
-			i++
 			continue
 		}
 		if in_single {
 			if ch == `'` {
 				if i + 1 < line.len && line[i + 1] == `'` {
-					i += 2
+					i++
 					continue
 				}
 				in_single = false
 			}
-			i++
 			continue
 		}
+		if ch in [` `, `\t`] {
+			continue
+		}
+		// a comment starts at a `#` that begins the line or follows white space;
+		// elsewhere (`a#b`, `file.arxml#Cluster`) it is part of the scalar
+		if ch == `#` && (i == 0 || line[i - 1] in [` `, `\t`]) {
+			return line[..i].trim_right(' \t')
+		}
+		can_open := at_scalar_start
+		is_json_key := after_node && depth > 0
+		at_scalar_start = false
+		after_node = false
 		match ch {
-			`"` {
-				in_double = true
-			}
-			`'` {
-				in_single = true
-			}
-			`[` {
-				bracket_depth++
-			}
-			`]` {
-				if bracket_depth > 0 {
-					bracket_depth--
+			`"`, `'` {
+				if can_open {
+					in_double = ch == `"`
+					in_single = ch == `'`
+					after_node = true
 				}
 			}
-			`{` {
-				brace_depth++
-			}
-			`}` {
-				if brace_depth > 0 {
-					brace_depth--
+			`[`, `{` {
+				if can_open || depth > 0 {
+					depth++
+					at_scalar_start = true
 				}
 			}
-			`#` {
-				// a comment starts at a `#` that begins the line or follows white space;
-				// elsewhere (`a#b`, `file.arxml#Cluster`) it is part of the scalar
-				if bracket_depth == 0 && brace_depth == 0
-					&& (i == 0 || line[i - 1] == ` ` || line[i - 1] == `\t`) {
-					return line[..i].trim_right(' \t')
+			`]`, `}` {
+				if depth > 0 {
+					depth--
+					after_node = true
+				}
+			}
+			`,` {
+				at_scalar_start = depth > 0
+			}
+			`:`, `-`, `?` {
+				is_indicator := i + 1 == line.len || line[i + 1] in [` `, `\t`]
+				at_scalar_start = if ch == `:` {
+					is_indicator || is_json_key
+				} else {
+					is_indicator && can_open
+				}
+			}
+			`!`, `&` {
+				if can_open {
+					// skip the tag or the anchor, its scalar comes next
+					for i + 1 < line.len && line[i + 1] !in [` `, `\t`]
+						&& (depth == 0 || line[i + 1] !in [`,`, `[`, `]`, `{`, `}`]) {
+						i++
+					}
+					at_scalar_start = true
 				}
 			}
 			else {}
 		}
-
-		i++
 	}
 	return line.trim_right(' \t')
 }

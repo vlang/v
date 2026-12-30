@@ -1,10 +1,9 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_array_filter_uses_specialized_generic_call_return_type() {
 	exe_suffix := $if windows { '.exe' } $else { '' }
-	dir := os.join_path(os.vtmp_dir(), 'v_array_filter_specialized_generic_return_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_array_filter_specialized_generic_return')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

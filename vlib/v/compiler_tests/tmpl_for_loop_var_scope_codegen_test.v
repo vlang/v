@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 // A template lowered into an IIFE (here because `$tmpl()` is a subexpression of `+`) that loops
 // with `@for row in items` and then references the outer `@{item}` AFTER the loop must keep the
@@ -10,8 +10,7 @@ import v.tempname
 // a `redefinition of value iteration variable` error (the V1 rule), so the shadowing form now
 // has to be rejected by the parser with a diagnostic in the template, never reach C.
 fn test_template_loop_var_does_not_shadow_outer_capture_after_loop() {
-	root := os.join_path(os.vtmp_dir(), 'v_tmpl_for_loop_var_scope_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_tmpl_for_loop_var_scope')!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'flvs' }\n") or { panic(err) }
 	// Loop over `items` printing each element, then print the OUTER `item` after the loop.

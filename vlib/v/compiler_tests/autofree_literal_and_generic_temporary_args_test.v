@@ -1,19 +1,22 @@
-import arrays.parallel
 import os
 import v.tempname
 
 const argument_modes = [['-no-parallel'], []string{}]
 
 fn run_argument_modes(source string, flags []string, args ...string) []os.Result {
-	return parallel.amap(argument_modes, fn [source, flags, args] (mode []string) os.Result {
+	mut jobs := []thread os.Result{cap: argument_modes.len}
+	for mode in argument_modes {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
 		output := os.join_path(os.dir(source), name + $if windows { '.exe' } $else { '' })
-		if args.len > 0 && os.is_file(output) {
-			return os.exec([output, ...args])
+		command := if args.len > 0 && os.is_file(output) {
+			[output, ...args]
+		} else {
+			[@VEXE, '-nocache', '-autofree', '-gc', 'none', ...flags, ...mode, '-o', output, 'run',
+				source, ...args]
 		}
-		return os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', ...flags, ...mode, '-o',
-			output, 'run', source, ...args])
-	}, workers: 2)
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 fn test_autofree_releases_fresh_literal_arguments() {

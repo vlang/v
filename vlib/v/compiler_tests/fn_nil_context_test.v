@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn fn_nil_run_good(root string, name string, src string) string {
 	good_src := os.join_path(root, 'v_${name}.v')
@@ -48,8 +48,7 @@ fn fn_nil_check_rejections(root string, cases []FnNilRejection) {
 }
 
 fn test_unsafe_nil_contextually_matches_fn_fields() {
-	root := os.join_path(os.vtmp_dir(), 'v_fn_nil_context_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_fn_nil_context')!
 	defer { os.rmdir_all(root) or {} }
 	out := fn_nil_run_good(root, 'fn_nil_fields', 'struct DefaultField {
 mut:

@@ -630,3 +630,15 @@ fn test_edge_case() {
 	assert aio.assets == []
 	assert no_matches == []
 }
+
+struct InvalidShortAlias {
+	verbose bool @[short: verb]
+}
+
+fn test_to_struct_reports_invalid_short_alias() {
+	flag.to_struct[InvalidShortAlias]([]string{}) or {
+		assert err.msg() == 'attribute @[short: verb] on InvalidShortAlias.verbose can only be a single character'
+		return
+	}
+	assert false
+}

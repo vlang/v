@@ -67,3 +67,22 @@ fn test_raw_generic_callback_specialization_ignores_previous_function_locals() {
 	assert arguments.len == 1
 	assert arguments[0].replace(' ', '') == 'fn(int)int'
 }
+
+fn test_type_text_of_a_literal_has_the_parameters_after_the_captures() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	first := a.add_node(flat.Node{ kind: .ident, value: 'first' })
+	second := a.add_node(flat.Node{ kind: .ident, value: 'second', is_mut: true })
+	param := a.add_node(flat.Node{ kind: .param, value: 'x', typ: flat.source_type_int })
+	body := a.add_node(flat.Node{ kind: .return_stmt })
+	literal := t.add_with_children([first, second, param, body], flat.Node{
+		kind: .fn_literal
+		typ:  flat.source_type_string
+	})
+	// The scan that stops after the parameters is only on when V builds itself.
+	for prefix_scan in [false, true] {
+		t.prefix_param_scan = prefix_scan
+		assert flat.source_type_name(t.fn_literal_type_text(a.nodes[literal])) == 'fn (int) string'
+	}
+}

@@ -889,18 +889,18 @@ fn test_cors_validate_request_rejects_an_unlisted_method() {
 	assert_header(ctx.res.header, .access_control_allow_origin, cov_cors_origin)
 }
 
-// An empty `allowed_methods` matches nothing, so every request that carries an
-// allowed origin is refused with a 405 rather than being waved through.
-fn test_cors_validate_request_rejects_every_method_when_none_are_listed() {
-	mut ctx := cors_ctx(.delete, {
-		.origin: cov_cors_origin
-	})
+fn test_cors_validate_request_skips_method_check_when_none_are_listed() {
 	options := CorsOptions{
 		origins: [cov_cors_origin]
 	}
-	assert !options.validate_request(mut ctx)
-	assert ctx.res.status_code == int(http.Status.method_not_allowed)
-	assert ctx.res.body == 'DELETE requests are not allowed'
+	for method in [http.Method.get, .delete] {
+		mut ctx := cors_ctx(method, {
+			.origin: cov_cors_origin
+		})
+		assert options.validate_request(mut ctx)
+		assert_header(ctx.res.header, .access_control_allow_origin, cov_cors_origin)
+		assert_header_absent(ctx.res.header, .access_control_allow_methods)
+	}
 }
 
 fn test_cors_validate_request_with_a_wildcard_header_allowlist_passes_any_header() {

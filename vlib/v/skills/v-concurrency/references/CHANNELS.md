@@ -15,8 +15,26 @@ jobs := chan Job{cap: 16}
 
 The capacity is not part of the type: both are passed wherever a `chan int` or a
 `chan Job` is expected. Pick a buffer when a producer should not block on a slow
-consumer. Use `cap`, not `len`: `chan int{len: 3}` compiles but leaves the channel
-unbuffered.
+consumer. The initializer accepts only `cap`. Its value must be an integer, and
+the compiler rejects negative constants.
+
+```v failcompile
+fn main() {
+	_ = chan int{len: 3}
+}
+```
+
+```v failcompile
+fn main() {
+	_ = chan int{cap: -1}
+}
+```
+
+```v failcompile
+fn main() {
+	_ = chan int{cap: 1.5}
+}
+```
 
 ## Sending and receiving
 
@@ -91,7 +109,17 @@ Rules that prevent the usual bugs:
   `push on closed channel`.
 - **`for x in ch` does not compile.** Loop on `<-ch or { break }`, as above.
 - **`ch.close(err)` carries a reason**, which the receiver gets as `err` in its
-  `or` block, so a consumer can see why the producer stopped.
+  `or` block or the `else` branch of a receive guard.
+
+```v
+ch := chan int{}
+ch.close(error('worker stopped'))
+if value := <-ch {
+	println(value)
+} else {
+	assert err.msg() == 'worker stopped'
+}
+```
 
 ## Worker pool
 

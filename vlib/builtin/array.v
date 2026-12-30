@@ -1036,7 +1036,7 @@ fn (a array) get_unsafe(i int) voidptr {
 // Private function. Used to implement array[] operator.
 fn (a array) get(i int) voidptr {
 	$if !no_bounds_checking {
-		if i < 0 || i >= a.len {
+		if _unlikely_(i < 0 || i >= a.len) {
 			panic_n2('array.get: index out of range (i,a.len):', i, a.len)
 		}
 	}
@@ -1053,7 +1053,7 @@ $if !v3_backend ? {
 	@[markused]
 	fn (a array) get_i64(i i64) voidptr {
 		$if !no_bounds_checking {
-			if i < 0 || i >= i64(a.len) {
+			if _unlikely_(i < 0 || i >= i64(a.len)) {
 				panic_n2('array.get: index out of range (i,a.len):', i, a.len)
 			}
 		}
@@ -1069,7 +1069,7 @@ $if !v3_backend ? {
 	@[markused]
 	fn (a array) get_u64(i u64) voidptr {
 		$if !no_bounds_checking {
-			if i >= u64(a.len) {
+			if _unlikely_(i >= u64(a.len)) {
 				panic('array.get: index out of range (i,a.len): ' + i.str() + ', ' +
 					impl_i64_to_string(a.len))
 			}
@@ -1460,7 +1460,7 @@ fn (mut a array) set_unsafe(i int, val voidptr) {
 // Private function. Used to implement assignment to the array element.
 fn (mut a array) set(i int, val voidptr) {
 	$if !no_bounds_checking {
-		if i < 0 || i >= a.len {
+		if _unlikely_(i < 0 || i >= a.len) {
 			panic_n2('array.set: index out of range (i,a.len):', i, a.len)
 		}
 	}
@@ -1487,7 +1487,7 @@ $if !v3_backend ? {
 	@[markused]
 	fn (mut a array) set_i64(i i64, val voidptr) {
 		$if !no_bounds_checking {
-			if i < 0 || i >= i64(a.len) {
+			if _unlikely_(i < 0 || i >= i64(a.len)) {
 				panic_n2('array.set: index out of range (i,a.len):', i, a.len)
 			}
 		}
@@ -1503,7 +1503,7 @@ $if !v3_backend ? {
 	@[markused]
 	fn (mut a array) set_u64(i u64, val voidptr) {
 		$if !no_bounds_checking {
-			if i >= u64(a.len) {
+			if _unlikely_(i >= u64(a.len)) {
 				panic('array.set: index out of range (i,a.len): ' + i.str() + ', ' +
 					impl_i64_to_string(a.len))
 			}
@@ -1583,17 +1583,17 @@ fn (mut a array) take_buffer(other array) {
 @[inline]
 fn (mut a array) push(val voidptr) {
 	$if !no_bounds_checking {
-		if a.len < 0 {
+		if _unlikely_(a.len < 0) {
 			panic('array.push: negative len')
 		}
 	}
-	if a.len >= max_int {
+	if _unlikely_(a.len >= max_int) {
 		panic('array.push: len bigger than max_int')
 	}
 	required := a.len + 1
-	if required > a.cap {
+	if _unlikely_(required > a.cap) {
 		a.take_buffer(a.grown(required))
-	} else if a.flags.has(.is_slice) {
+	} else if _unlikely_(a.flags.has(.is_slice)) {
 		// `required <= a.cap` here, so this is the `needs_unique_append` case
 		a.take_buffer(a.unshared())
 	}
@@ -1699,7 +1699,7 @@ pub fn (mut a array) reverse_in_place() {
 // reverse returns a new array with the elements of the original array in reverse order.
 pub fn (a array) reverse() array {
 	if a.len < 2 {
-		return a
+		return a.clone()
 	}
 	use_noscan_data := a.uses_noscan_data()
 	mut arr := array{
@@ -2048,14 +2048,14 @@ pub fn (data &u8) free() {
 
 @[if !no_bounds_checking ?; inline]
 fn panic_on_negative_len(len int) {
-	if len < 0 {
+	if _unlikely_(len < 0) {
 		panic_n('negative .len:', len)
 	}
 }
 
 @[if !no_bounds_checking ?; inline]
 fn panic_on_negative_cap(cap int) {
-	if cap < 0 {
+	if _unlikely_(cap < 0) {
 		panic_n('negative .cap:', cap)
 	}
 }

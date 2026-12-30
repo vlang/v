@@ -789,6 +789,20 @@ mut:
 	recent_unscoped      &TypeChecker = unsafe { nil }
 	recent_scoped_file   string
 	recent_scoped        &TypeChecker = unsafe { nil }
+	// Views that evaluate constant initializers, valid while const_view_state is unchanged.
+	const_by_file    map[string]&TypeChecker
+	const_view_state ConstViewState
+}
+
+// ConstViewState identifies the declarations and AST that a constant evaluation view copied.
+struct ConstViewState {
+	ast        voidptr
+	nodes      int
+	expr_types voidptr
+	consts     int
+	const_typs int
+	imports    int
+	enums      int
 }
 
 // TypeCacheStats reports semantic cache effectiveness for compiler telemetry.
@@ -1788,6 +1802,7 @@ mut:
 	source_index              SourceWork
 	node_indexes_trusted      bool
 	has_goto_nodes            bool
+	label_count               int
 	// Memo of comptime_methods_loop_exists for the AST at comptime_methods_scan_ast.
 	comptime_methods_scan_ast   voidptr
 	comptime_methods_scan_len   int
@@ -2122,6 +2137,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		preflight_node_ids:                    tc.preflight_node_ids
 		preflight_index_nodes_len:             tc.preflight_index_nodes_len
 		has_goto_nodes:                        tc.has_goto_nodes
+		label_count:                           tc.label_count
 		comptime_methods_scan_ast:             tc.comptime_methods_scan_ast
 		comptime_methods_scan_len:             tc.comptime_methods_scan_len
 		comptime_methods_loop_found:           tc.comptime_methods_loop_found
@@ -2748,6 +2764,7 @@ fn (mut tc TypeChecker) reserve_node_indexes(a &flat.FlatAst) {
 	tc.strings_builder_candidates = []i32{cap: 1024}
 	tc.synthetic_top_level_type_ids = []i32{cap: 2048}
 	tc.has_goto_nodes = false
+	tc.label_count = 0
 	tc.preflight_node_ids = []i32{}
 	tc.preflight_index_nodes_len = -1
 	tc.comptime_methods_scan_ast = unsafe { nil }
@@ -2774,6 +2791,7 @@ mut:
 	metadata_node_ids   []i32
 	synthetic_type_ids  []i32
 	has_goto_nodes      bool
+	label_count         int
 }
 
 fn (mut tc TypeChecker) fill_node_indexes(a &flat.FlatAst) {
@@ -2818,8 +2836,11 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 			chunk.metadata_node_ids << parent_idx
 		}
 		if node.kind in [.postfix, .for_in_stmt, .comptime_for, .break_stmt, .continue_stmt,
-			.goto_stmt] {
+			.goto_stmt, .label_stmt] {
 			chunk.preflight_node_ids << parent_idx
+			if node.kind == .label_stmt {
+				chunk.label_count++
+			}
 		}
 		if profile_fn_costs {
 			// Node count alone severely underestimates index-heavy and control-flow
@@ -2925,6 +2946,7 @@ fn (mut tc TypeChecker) merge_node_index_chunk(chunk NodeIndexChunk) {
 	tc.preflight_node_ids << chunk.preflight_node_ids
 	tc.synthetic_top_level_type_ids << chunk.synthetic_type_ids
 	tc.has_goto_nodes = tc.has_goto_nodes || chunk.has_goto_nodes
+	tc.label_count += chunk.label_count
 }
 
 fn (mut tc TypeChecker) publish_parsed_parents(a &flat.FlatAst) {
@@ -7098,6 +7120,20 @@ fn (tc &TypeChecker) const_type_for_selector(node flat.Node) ?Type {
 	return tc.const_type_from_initializer(key, typ)
 }
 
+// imported_module_for_ident resolves an import in the identifier's source file.
+// During code generation the checker may no longer be in that file.
+pub fn (tc &TypeChecker) imported_module_for_ident(base &flat.Node) ?string {
+	if base.kind != .ident {
+		return none
+	}
+	file := tc.a.source_files[base.pos.id] or { return tc.resolve_import_alias(base.value) }
+	if file.name == tc.cur_file {
+		return tc.resolve_import_alias(base.value)
+	}
+	info := tc.file_imports_by_file[file.name] or { return none }
+	return info.imports[base.value]
+}
+
 fn (tc &TypeChecker) global_type_for_selector(node flat.Node) ?Type {
 	if node.kind != .selector || node.children_count == 0 {
 		return none
@@ -7106,7 +7142,7 @@ fn (tc &TypeChecker) global_type_for_selector(node flat.Node) ?Type {
 	if base_node.kind != .ident || tc.selector_names_no_global(node.value) {
 		return none
 	}
-	resolved := tc.resolve_import_alias(base_node.value) or {
+	resolved := tc.imported_module_for_ident(base_node) or {
 		if base_node.value == short_name_view(tc.cur_module) {
 			tc.cur_module
 		} else {
@@ -7737,6 +7773,38 @@ fn (tc &TypeChecker) type_parse_view_in_file(file string) &TypeChecker {
 	}
 	module_name := tc.file_modules[file] or { '' }
 	return tc.fork_type_parse_view(file, module_name)
+}
+
+// const_eval_view_in_file returns a view that evaluates the constants of `file`. An enum can read
+// thousands of them, so the views are reused. Like the other lookup views, they belong to one
+// worker. Unlike type lookup, evaluation also reads the constants and the types of expressions,
+// so the views are discarded when those tables have grown.
+fn (tc &TypeChecker) const_eval_view_in_file(file string, module_name string) &TypeChecker {
+	if isnil(tc.resolution_type_views) {
+		return tc.fork_type_parse_view(file, module_name)
+	}
+	state := ConstViewState{
+		ast:        voidptr(tc.a)
+		nodes:      tc.a.nodes.len
+		expr_types: tc.expr_type_values.data
+		consts:     tc.const_exprs.len
+		const_typs: tc.const_types.len
+		imports:    tc.file_imports.len
+		enums:      tc.enum_names.len
+	}
+	mut views := unsafe { tc.resolution_type_views }
+	if views.const_view_state != state {
+		views.const_by_file = map[string]&TypeChecker{}
+		views.const_view_state = state
+	}
+	if cached := views.const_by_file[file] {
+		if cached.cur_module == module_name {
+			return tc.refresh_resolution_type_view(cached)
+		}
+	}
+	view := tc.fork_type_parse_view(file, module_name)
+	views.const_by_file[file] = view
+	return view
 }
 
 // Primitive payloads and their exact wrappers cannot refer to declaration imports.
@@ -13789,15 +13857,18 @@ fn (tc &TypeChecker) fn_declaration_source_signature(node flat.Node, pos token.P
 }
 
 fn (mut tc TypeChecker) check_goto_labels() {
-	if !tc.has_goto_nodes {
+	if !tc.has_goto_nodes && tc.label_count < 2 {
 		return
 	}
-	// A goto only depends on labels in its enclosing function or script. Find
+	// Gotos and duplicate labels are scoped to a function or script. Find
 	// those roots through the parsed parent index instead of walking every body.
 	indexed := tc.node_indexes_trusted && tc.preflight_index_nodes_len == tc.a.nodes.len
 	mut roots := map[int]bool{}
 	if indexed {
-		for index in tc.preflight_nodes(.goto_stmt) {
+		for index in tc.preflight_node_ids {
+			if tc.a.nodes[index].kind !in [.goto_stmt, .label_stmt] {
+				continue
+			}
 			mut current := flat.NodeId(index)
 			for tc.valid_node_id(current) {
 				if tc.a.node(current).kind in [.fn_decl, .file] {
@@ -13836,14 +13907,27 @@ fn (mut tc TypeChecker) check_goto_boundary(id flat.NodeId) {
 	tc.validate_goto_boundary_nodes(id, false, labels)
 }
 
-fn (tc &TypeChecker) collect_goto_boundary_labels(id flat.NodeId, mut labels map[string]bool) {
+fn (mut tc TypeChecker) collect_goto_boundary_labels(id flat.NodeId, mut labels map[string]bool) {
 	node := tc.a.node(id)
+	if node.kind == .comptime_if && node.children_count == 2 {
+		// Either branch can see prior labels, but only one branch is emitted.
+		mut alternate := labels.clone()
+		tc.collect_goto_boundary_labels(tc.a.child(node, 0), mut labels)
+		tc.collect_goto_boundary_labels(tc.a.child(node, 1), mut alternate)
+		for name, _ in alternate {
+			labels[name] = true
+		}
+		return
+	}
 	for child_id in tc.a.children_of(node) {
 		child := tc.a.node(child_id)
 		if child.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 			continue
 		}
-		if child.kind == .label_stmt {
+		if child.kind == .label_stmt && child.value != '' {
+			if child.value in labels {
+				tc.record_goto_diagnostic(child_id, false, 'label `${child.value}` is already defined')
+			}
 			labels[child.value] = true
 		}
 		tc.collect_goto_boundary_labels(child_id, mut labels)
@@ -19458,7 +19542,7 @@ fn (tc &TypeChecker) attribute_schema_int_default_is_faithful(id flat.NodeId, mo
 		return false
 	}
 	if node.kind in [.ident, .selector] {
-		const_name := if node.kind == .ident { node.value } else { tc.source_text_for_node(id) }
+		const_name := tc.expr_key(id)
 		if const_name in seen {
 			return false
 		}
@@ -19962,6 +20046,12 @@ fn (mut tc TypeChecker) check_attribute_use_pieces(node_id flat.NodeId, node fla
 			if flat.attribute_schema_name_candidate(base) {
 				quoted[base] = true
 			}
+			continue
+		}
+		if base == 'deprecated' && pieces[start].contains(':') && start < kinds.len
+			&& kinds[start] & flat.attribute_kind_mask != 1 {
+			tc.record_error_at(.assignment_mismatch, '`@[deprecated]` message must be a string literal',
+				node_id, tc.attribute_use_pos(node, base, lo, hi))
 			continue
 		}
 		if base == 'repeatable' && node.kind == .struct_decl && start < kinds.len
@@ -20801,9 +20891,12 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		tc.annotate_expected_expr(default_id, expected)
 		tc.check_node_with_expected_context(default_id, expected)
 		actual := tc.resolve_expr(default_id, expected)
-		if !tc.node_is_in_translated_file(default_id) && type_is_unsigned_integer(expected)
-			&& tc.expr_is_negative_integer_literal(default_id) {
-			tc.record_error_at(.assignment_mismatch, 'cannot assign negative value to unsigned integer type', default_id, default_node.pos)
+		if !tc.node_is_in_translated_file(default_id) && type_is_unsigned_integer(expected) {
+			if tc.expr_is_negative_integer_literal(default_id) {
+				tc.record_error_at(.assignment_mismatch, 'cannot assign negative value to unsigned integer type', default_id, default_node.pos)
+			} else if !is_custom_integer(expected) {
+				tc.check_integer_literal_cast_overflow(default_id, default_node, default_id, expected)
+			}
 		}
 		if clean_expected !is Pointer && clean_expected !is Interface
 			&& unalias_type(actual) is Pointer {
@@ -21324,6 +21417,7 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 			field_exprs[field.value] = tc.a.child(field, 0)
 		}
 	}
+	is_int_enum := node.enum_backing_type_id() == 0 && node.typ_text() != 'flag'
 	mut seen_names := map[string]bool{}
 	mut seen_values := map[int]bool{}
 	mut field_values := map[string]i64{}
@@ -21414,6 +21508,9 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 					value_known = false
 					value
 				}
+				if value_known && is_int_enum {
+					value = tc.comptime_enum_int_storage_value(value_id, value)
+				}
 				if !value_known {
 					tc.check_symbolic_enum_exprs(value_id, node.source_value_id(), mut field_values, field_exprs)
 				}
@@ -21423,19 +21520,25 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 				tc.record_error_at(.assignment_mismatch, 'flag enum values must be known at compile time', value_id, value_pos)
 			}
 		}
-		if value_known && !value_overflows_backing && seen_values[value] && !allow_multiple {
+		// Members that differ only as a signed and an unsigned 32-bit value are equal in an `int`.
+		stored_value := if is_int_enum && value > max_i32 && value <= max_u32 {
+			int(i32(value))
+		} else {
+			value
+		}
+		if value_known && !value_overflows_backing && seen_values[stored_value] && !allow_multiple {
 			detail := if field.children_count > 0
 				&& tc.a.node(tc.a.child(field, 0)).kind == .enum_val {
 				'use `@[_allow_multiple_values]` attribute to allow multiple enum values. Use only when needed'
 			} else {
 				'use `@[_allow_multiple_values]` attribute to allow multiple enum values. Use only when it is needed'
 			}
-			tc.record_error_with_details_at(.duplicate_decl, 'enum value `${value}` already exists', field_id, value_pos, [
+			tc.record_error_with_details_at(.duplicate_decl, 'enum value `${stored_value}` already exists', field_id, value_pos, [
 				detail,
 			])
 		}
 		if value_known {
-			seen_values[value] = true
+			seen_values[stored_value] = true
 			field_values[field.value] = value
 			next_value = value + 1
 		}
@@ -23020,7 +23123,8 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		}
 		if callee.kind != .selector || callee.value !in ['split', 'split_any', 'fields']
 			|| !tc.comptime_initializer_is_static(source_id) {
-			tc.record_error_at(.condition_mismatch, '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string', source_id, source.pos)
+			pos := if source.kind == .range { tc.range_expr_pos(*source) } else { source.pos }
+			tc.record_error_at(.condition_mismatch, '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string', source_id, pos)
 			return
 		}
 		tc.push_scope()
@@ -23051,7 +23155,8 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		return
 	}
 	if !source_is_type && !source_is_value && !source_is_fn && node.typ != 0
-		&& flat.source_type_syntax(node.typ).first_capital() {
+		&& (flat.source_type_syntax(node.typ).first_capital()
+			|| tc.comptime_for_source_is_constant(node.typ_text())) {
 		tc.record_error_at(.unknown_type, '\$for expects a type name or variable name to be used here, but ${node.typ_text()} is not a type or variable name', _id, tc.comptime_for_source_pos(node))
 		return
 	}
@@ -23401,6 +23506,22 @@ fn (tc &TypeChecker) source_part_pos(pos token.Pos, prefix string, part string) 
 	relative := text.index(needle) or { return pos }
 	offset := start + relative + prefix.len
 	return token.new_span(pos.id, offset, offset + part.len)
+}
+
+// comptime_for_source_is_constant reports whether a `$for` source is a constant or a field of one,
+// from this module or an imported one. Neither a type nor a variable, its loop is never unrolled.
+fn (tc &TypeChecker) comptime_for_source_is_constant(source string) bool {
+	parts := source.split_nth('.', 3)
+	if tc.ident_resolves_to_value(parts[0]) {
+		return false
+	}
+	module_name := if parts.len > 1 { tc.resolve_import_alias(parts[0]) or { '' } } else { '' }
+	if module_name == '' {
+		return tc.const_key_for_name(parts[0]) != none
+	}
+	name := '${module_name}.${parts[1]}'
+	return name in tc.const_types
+		|| (name !in tc.global_names && tc.const_key_for_suffix(name) != none)
 }
 
 fn (tc &TypeChecker) comptime_for_source_pos(node flat.Node) token.Pos {

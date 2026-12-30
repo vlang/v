@@ -73,3 +73,27 @@ fn test_deprecated_after_future_date_is_a_notice() {
 	assert diagnostics.notices.len == 1, diagnostics.notices.str()
 	assert diagnostics.notices[0].contains('will be deprecated after ${after}'), diagnostics.notices[0]
 }
+
+fn test_deprecation_message_kind() {
+	for attr in ['deprecated', "deprecated: '5'", "deprecated(msg: '5')", 'deprecated: 5',
+		'deprecated(5)', 'deprecated(msg: 5)', 'deprecated: true'] {
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('deprecated_message.v', 'module main
+@[${attr}]
+fn old_fn() {}
+fn main() {
+	old_fn()
+}
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut tc := TypeChecker.new(a)
+		tc.collect(a)
+		tc.check_semantics()
+		if attr == 'deprecated' || attr.contains("'5'") {
+			assert tc.errors.len == 0, '${attr}: ${tc.errors}'
+		} else {
+			assert tc.errors.len == 1, '${attr}: ${tc.errors}'
+			assert tc.errors[0].msg == '`@[deprecated]` message must be a string literal'
+		}
+	}
+}

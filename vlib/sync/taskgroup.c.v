@@ -58,14 +58,14 @@ pub fn (c &TaskContext) check_cancelled() ! {
 @[heap]
 pub struct TaskGroup[T] {
 mut:
-	wg        &WaitGroup
-	mu        &Mutex
-	outcomes  chan TaskOutcome[T]
-	state     &TaskState
-	count     int
-	closed    bool
-	scoped    bool
-	first_err IError = none
+	wg              &WaitGroup
+	mu              &Mutex
+	outcomes        chan TaskOutcome[T]
+	state           &TaskState
+	count           int
+	closed          bool
+	scoped          bool
+	first_error_idx int = -1
 }
 
 // new_task_group creates an empty TaskGroup for tasks producing T.
@@ -128,23 +128,32 @@ pub fn (mut g TaskGroup[T]) spawn(f fn () !T) ! {
 	g.mu.unlock()
 	spawn fn [T](group &TaskGroup[T], idx int, f fn () !T) {
 		mut gg := group
+		defer {
+			// An owner can destroy the wait group as soon as wait returns.
+			// Serialize teardown with the last semaphore post in done.
+			$if ownership ? {
+				gg.mu.lock()
+				gg.wg.done()
+				gg.mu.unlock()
+			} $else {
+				gg.wg.done()
+			}
+		}
 		value := f() or {
 			// Record the error and cancel before the (possibly blocking)
 			// channel send, so siblings observing cancellation are woken
 			// even when the outcomes channel is already full.
-			gg.note_error(err)
+			gg.note_error(idx)
 			gg.outcomes <- TaskOutcome[T]{
 				idx: idx
 				err: err
 			}
-			gg.wg.done()
 			return
 		}
 		gg.outcomes <- TaskOutcome[T]{
 			idx:   idx
 			value: value
 		}
-		gg.wg.done()
 	}(mut g, idx, f)
 }
 
@@ -184,36 +193,56 @@ fn (mut g TaskGroup[T]) join() ![]T {
 	count := g.count
 	g.mu.unlock()
 	mut values := []T{len: count}
-	mut failed := false
+	mut first_err := ?IError(none)
+	mut failed_slots := []bool{}
 	for _ in 0 .. count {
 		outcome := <-g.outcomes
 		if outcome.err !is none {
-			failed = true
+			// Every failing worker goes through note_error before sending.
+			// The first index is fixed by then, regardless of send order.
+			if outcome.idx == g.first_error_idx {
+				first_err = outcome.err
+			} else {
+				$if ownership ? {
+					drop_owned(outcome.err)
+				}
+			}
+			$if ownership ? {
+				if failed_slots.len == 0 {
+					failed_slots = []bool{len: count}
+				}
+				failed_slots[outcome.idx] = true
+			}
 		} else {
 			values[outcome.idx] = outcome.value
 		}
 	}
 	g.wg.wait()
 	g.cancel()
-	if failed {
-		g.mu.lock()
-		defer {
-			g.mu.unlock()
+	if first := first_err {
+		$if ownership ? {
+			// Failed tasks never initialized their result slots.
+			for i in 0 .. count {
+				if !failed_slots[i] {
+					drop_owned(values[i])
+				}
+			}
+			// Clear the length so array cleanup cannot drop any slot again.
+			values.clear()
+			drop_owned(values)
+			drop_owned(failed_slots)
 		}
-		if g.first_err !is none {
-			return g.first_err
-		}
-		return error('sync: TaskGroup task failed')
+		return first
 	}
 	return values
 }
 
 // note_error records the first task error and cancels the group.
-fn (mut g TaskGroup[T]) note_error(err IError) {
+fn (mut g TaskGroup[T]) note_error(idx int) {
 	mut should_cancel := false
 	g.mu.lock()
-	if g.first_err is none {
-		g.first_err = err
+	if g.first_error_idx == -1 {
+		g.first_error_idx = idx
 		should_cancel = true
 	}
 	g.mu.unlock()

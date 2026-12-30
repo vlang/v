@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const autofree_call_result_arg_source = '@[has_globals]
@@ -187,15 +186,13 @@ fn test_autofree_frees_fresh_call_result_args() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_call_result_arg_source)!
 	modes := [['-no-parallel'], []string{}]
-	mut commands := [][]string{}
+	mut jobs := []thread os.Result{cap: modes.len}
 	for i, mode in modes {
 		output := os.join_path(root, 'program_${i}')
-		commands << ['-d', 'trace_free', '-d', 'trace_malloc', ...mode, '-o', output, 'run', source]
+		jobs << spawn os.exec([...autofree_call_args, '-d', 'trace_free', '-d', 'trace_malloc',
+			...mode, '-o', output, 'run', source])
 	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec([...autofree_call_args, ...args])
-	}, workers: 2)
-	for i, out in results {
+	for i, out in jobs.wait() {
 		mode := modes[i]
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		kinds := out.output.all_after('BEGIN kinds\n').all_before('END kinds\n')

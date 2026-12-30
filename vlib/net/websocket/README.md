@@ -13,6 +13,8 @@ be forwarded as `mut unsafe { &Context(ctx) }` to a function taking `mut context
 A server's `on_connect` callback runs before its handshake response is written. Use
 `on_attached` or `on_attached_ref` to push frames after the handshake response has been written
 and the client's callbacks have been registered.
+The server closes the connection with code 1002 as soon as the first two bytes indicate an
+unmasked client frame, without waiting for an extended payload length.
 
 ## Client URLs
 
@@ -23,10 +25,16 @@ the complete query, including additional question marks.
 If dialing or the opening handshake fails, `connect()` and `connect_with_dialer()`
 return the error and leave the client closed. You can retry on the same client.
 
-## Explicit write batching
+## Opening handshakes
+
+The standalone listener requires `Sec-WebSocket-Version: 13`. A missing version returns
+HTTP 400. An unsupported version returns HTTP 426 and advertises version 13.
+Clients and servers check for each required upgrade header separately.
 
 Opening handshakes reject empty input and malformed header lines with an error.
 Each nonempty header line needs a name followed by a colon; values may contain further colons.
+
+## Explicit write batching
 
 `client.write_messages([]websocket.Message)` sends the supplied complete frames
 in order without waiting to collect more traffic. It uses one socket write and

@@ -153,7 +153,7 @@ pub fn read_bytes(path string) ![]u8 {
 	}
 }
 
-// write_bytes writes all the `bytes` to `path`.
+// write_bytes writes all the `bytes` to `path` and reports buffered write failures.
 @[manualfree]
 pub fn write_bytes(path string, bytes []u8) ! {
 	$if freestanding || syscalls {
@@ -452,6 +452,9 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 		if is_dir(w_dst) {
 			w_dst = join_path_single(w_dst, file_name(w_src))
 		}
+		if exists(w_dst) && same_file(w_src, w_dst)! {
+			return error('cp: source and destination are the same file')
+		}
 		wide_src := w_src.to_wide()
 		// to_wide allocates a buffer that nothing else holds, so it is freed here.
 		defer { unsafe { free(wide_src) } }
@@ -470,6 +473,9 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 		mut w_dst := dst
 		if is_dir(dst) {
 			w_dst = join_path_single(w_dst, file_name(src))
+		}
+		if exists(w_dst) && same_file(src, w_dst)! {
+			return error('cp: source and destination are the same file')
 		}
 		fp_from := C.open(&char(src.str), C.O_RDONLY | C.O_CLOEXEC, 0)
 		if fp_from < 0 { // Check if file opened
@@ -499,10 +505,25 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 				C.close(fp_from)
 				return error_with_code('cp: failed to read from ${src}', int(count))
 			}
-			if C.write(fp_to, &buf[0], count) < 0 {
-				C.close(fp_to)
-				C.close(fp_from)
-				return error_with_code('cp: failed to write to ${w_dst}', int(-1))
+			mut written := 0
+			for written < count {
+				C.errno = 0
+				n := int(C.write(fp_to, &buf[written], count - written))
+				if n < 0 {
+					cerror := int(C.errno)
+					if cerror == C.EINTR {
+						continue
+					}
+					C.close(fp_to)
+					C.close(fp_from)
+					return error_with_code('cp: failed to write to ${w_dst}', cerror)
+				}
+				if n == 0 {
+					C.close(fp_to)
+					C.close(fp_from)
+					return error_with_code('cp: failed to write to ${w_dst}', int(-1))
+				}
+				written += n
 			}
 		}
 		from_attr := stat(src)!
@@ -1989,14 +2010,29 @@ pub fn is_atty(fd int) int {
 	}
 }
 
+// fclose flushes the stream and consumes it even on error. Mark it closed
+// first so the deferred close only handles failures during the write.
+fn (mut f File) close_after_write() ! {
+	$if !freestanding && !syscalls {
+		cfile := f.cfile
+		f.is_opened = false
+		// The stream cannot be used again after fclose.
+		f.cfile = unsafe { nil }
+		if C.fclose(cfile) != 0 {
+			return error_posix()
+		}
+	}
+}
+
 // write_file_array writes the data in `buffer` to a file in `path`.
-// The file is closed on both success and write failure.
+// The file is closed on both success and write failure. Buffered write errors are returned.
 pub fn write_file_array(path string, buffer array) ! {
 	mut f := create(path)!
 	defer {
 		f.close()
 	}
 	unsafe { f.write_full_buffer(buffer.data, uint(buffer.len * buffer.element_size))! }
+	f.close_after_write()!
 }
 
 // glob function searches for all the pathnames matching patterns and returns a
@@ -2089,4 +2125,17 @@ pub:
 	total     u64
 	available u64
 	used      u64
+}
+
+// set_noslices lets `a` free each buffer that it outgrows. Only use it while nothing
+// else refers to the buffer of `a`, and call clear_noslices after.
+fn set_noslices(mut a []string) {
+	// The callers only append to `a` before they return it.
+	unsafe { a.flags.set(.noslices) }
+}
+
+// clear_noslices undoes set_noslices, so that slices of a returned `a` stay valid.
+fn clear_noslices(mut a []string) {
+	// `.noslices` is the only flag that changes back.
+	unsafe { a.flags.clear(.noslices) }
 }
