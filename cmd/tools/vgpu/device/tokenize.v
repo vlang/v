@@ -279,3 +279,22 @@ fn target_predicate(src []u8, t Token) u32 {
 	}
 	return 2
 }
+
+// Return the next operand of a literal-only string sum. The indexer and
+// literal emitter walk the same sequence without allocating a startup slot.
+fn next_literal(tokens []Token, i u32) u32 {
+	if tokens[i + 1].kind == `+` && tokens[i + 2].kind == u32(Kind.string_lit) {
+		return i + 2
+	}
+	return 0
+}
+
+fn last_literal(tokens []Token, first u32) u32 {
+	mut i := first
+	mut next := next_literal(tokens, i)
+	for next != 0 {
+		i = next
+		next = next_literal(tokens, i)
+	}
+	return i
+}

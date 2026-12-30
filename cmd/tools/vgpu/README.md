@@ -128,6 +128,8 @@ build selectors are needed.
   `@VEXEROOT` yields the directory used to resolve `vlib` at compile time. The bootstrap tool
   uses its V repository root. The standalone compiler uses its working directory.
   Append a literal suffix as in `@VEXEROOT + '/vlib/time/tzdata/zoneinfo.zip'`.
+  String constants can join literals with `+` across lines. The device emits a single
+  literal for the whole sum, including when it appears in a braced interpolation.
   Braced interpolation accepts string constants such as `${module_name.flag}`.
   Decimal, octal and hexadecimal integers default to signed 64-bit `int` on Darwin arm64.
   Decimal literals may use underscores between digits, as in `1_000_000`.

@@ -1863,6 +1863,39 @@ fn main() {
 	}
 }
 
+fn test_metal_literal_string_sums() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_literal_sum_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'labels'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'labels', 'labels.v'), r"module labels
+pub const title = 'abc' +
+	r'\dollar$' + '\n' + 'tail'
+")!
+		source := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'array.v'))!
+		start := source.index('const scalar_array_push_macro = ') or { return error('missing array macro') }
+		decl := source[start..].all_before('\n\n')
+		expected := decl.split_into_lines().map(it.all_after("'").all_before_last("'")).join('')
+		assert expected.starts_with('#define _v_ap(')
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main\nimport labels\n' + decl + r"
+const text = 'begin' + '' + ' - ' + 'end'
+const joined = '${text}' + '/' + '${labels.title}' + '/' + 'done'
+fn main() {
+	println(joined)
+	println('result: ${text} / ${labels.title}')
+	println(scalar_array_push_macro)
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		title := r'abc\dollar$' + '\ntail'
+		assert run.output.trim_space() == 'begin - end/${title}/done\nresult: begin - end / ${title}\n${expected}'
+	}
+}
+
 fn test_metal_startup_path_normalization() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_normalize_${os.getpid()}')

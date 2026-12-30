@@ -1623,9 +1623,7 @@ GPU uint string_transform_end(Input b, uint i) {
     if (t[i].kind == Name && t[i+1].kind == '.' && t[i+2].kind == Name &&
         t[i+3].kind == '.') i += 2;
     if (!byte_replace(b, i+1)) return 0;
-    i += 7;
-    while (t[i+1].kind == '+' && t[i+2].kind == StringLit) i += 2;
-    return i;
+    return last_literal(t, i+7);
 }
 
 // Resolve signatures before launching body workers, including forward calls.
@@ -2246,8 +2244,10 @@ GPU void index_program(Input b) {
                             i++;
                             f.result = FixedBase + fixed_tag(element) + count - 1;
                         }
-                    } else if (t[i].kind == StringLit) f.result = Str;
-                    else if (word(b, i, "true") || word(b, i, "false")) f.result = Bool;
+                    } else if (t[i].kind == StringLit) {
+                        f.result = Str;
+                        i = last_literal(t, i);
+                    } else if (word(b, i, "true") || word(b, i, "false")) f.result = Bool;
                     else {
                         uint end = numeric_end(b, i);
                         if (!end) return fail(b, i, 18);
