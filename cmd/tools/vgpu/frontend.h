@@ -5,7 +5,7 @@ struct State {
 struct Token {
     uint start, end, kind;
 };
-enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8 };
+enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16 };
 struct Function {
     uint name, file, body, end;
     uchar argc, mut_args, fallible, second;
@@ -144,7 +144,7 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
                 bool enabled = false;
                 if (t[cursor].kind == '?') cursor++;
                 else if (word(b, key, "macos") || word(b, key, "arm64")) enabled = true;
-                else if (!word(b, key, "windows") && !word(b, key, "linux") &&
+                else if (!word(b, key, "windows") && !word(b, key, "linux") && !word(b, key, "ios") &&
                          !word(b, key, "amd64") && !word(b, key, "test") &&
                          !word(b, key, "freestanding") && !word(b, key, "syscalls") &&
                          !word(b, key, "prod") && !word(b, key, "prealloc")) return 9;
@@ -493,7 +493,8 @@ GPU uint field_default(Input b, uint i, uint type) {
 }
 
 GPU_NOINLINE uint param_type(Input b, Function f, uint index) {
-    if (f.kind == Variadic && index >= f.argc) return Int;
+    if (f.kind == Variadic && index >= f.argc)
+        return f.attributes & PointerVarargs ? Opaque : Int;
     if ((f.attributes & PackedArgs) && index >= f.argc) index = f.argc - 1;
     uint i = (f.kind == Signature ? f.body : f.name) + 2;
     for (uint j = f.kind == Method ? 1 : 0; j <= index; j++) {
@@ -592,7 +593,9 @@ GPU_NOINLINE void declare_types(Input b) {
 
 // Darwin ABI values from VlibcErrno in builtin/macos_bare/syscalls.v.
 // Only these explicit target constants are available without C headers.
-GPU_NOINLINE uint darwin_errno(Input b, uint i) {
+GPU_NOINLINE uint darwin_constant(Input b, uint i) {
+    // The Darwin FIONREAD request is also used in vlib/os/fd.c.v.
+    if (word(b, i, "FIONREAD")) return 0x4004667f;
     if (word(b, i, "EPERM")) return 1;
     if (word(b, i, "ENOENT")) return 2;
     if (word(b, i, "EACCES")) return 13;
@@ -638,7 +641,7 @@ GPU_NOINLINE void resolve_constants(Input b) {
             for (; i < f.end; i++) {
                 if (b.tokens[i].kind != Name) continue;
                 if (word(b, i, "int") && b.tokens[i+1].kind == '(') continue;
-                if (word(b, i, "C") && b.tokens[i+1].kind == '.' && darwin_errno(b, i+2)) {
+                if (word(b, i, "C") && b.tokens[i+1].kind == '.' && darwin_constant(b, i+2)) {
                     i += 2;
                     continue;
                 }
@@ -836,7 +839,8 @@ GPU void index_program(Input b) {
             f.file = file;
             while (t[i].kind == '@' && t[i+1].kind == '[') {
                 uint attr = i+2;
-                if (word(b, attr, "heap") || word(b, attr, "params") || word(b, attr, "c_extern"))
+                if (word(b, attr, "heap") || word(b, attr, "params") || word(b, attr, "c_extern") ||
+                    word(b, attr, "typedef"))
                     break;
                 for (;;) {
                     if (word(b, attr, "unsafe")) f.attributes |= RequiresUnsafe;
@@ -859,8 +863,27 @@ GPU void index_program(Input b) {
                 word(b, i+4+uint(word(b, i+4, "pub")), "struct")) i += 4;
             if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "c_extern") &&
                 t[i+3].kind == ']' && word(b, i+4, "fn") && word(b, i+5, "C")) i += 4;
+            bool is_typedef = t[i].kind == '@' && t[i+1].kind == '[' &&
+                              word(b, i+2, "typedef") && t[i+3].kind == ']';
+            if (is_typedef) i += 4;
             if (word(b, i, "pub")) { f.exported = 1; i++; }
             if (f.attributes && !word(b, i, "fn")) return fail(b, i, 3);
+            if (word(b, i, "struct") && word(b, i+1, "C") && t[i+2].kind == '.') {
+                // Validate V field declarations, but keep the C type opaque.
+                // Only &C.Name can cross the ABI, never an inferred record layout.
+                i += 3;
+                if (t[i].kind != Name || t[i+1].kind != '{') return fail(b, i, 3);
+                i += 2;
+                while (t[i].kind != '}') {
+                    field_section(b, i, false);
+                    if (t[i].kind != Name) return fail(b, i, 3);
+                    i++;
+                    if (!read_type(b, i, true, file)) return fail(b, i, 3);
+                }
+                i++;
+                continue;
+            }
+            if (is_typedef) return fail(b, i, 3);
             if (word(b, i, "type")) {
                 if (t[i+1].kind != Name || t[i+2].kind != '=') return fail(b, i, 3);
                 if (word(b, i+3, "fn") && t[i+4].kind == '(') {
@@ -1026,8 +1049,9 @@ GPU void index_program(Input b) {
                         if (t[i].kind != Name) return fail(b, i, 3);
                         i++;
                         if (f.external && f.argc && t[i].kind == '.' && t[i+1].kind == '.' &&
-                            t[i+2].kind == '.' && word(b, i+3, "int")) {
+                            t[i+2].kind == '.' && (word(b, i+3, "int") || word(b, i+3, "voidptr"))) {
                             f.kind = Variadic;
+                            if (word(b, i+3, "voidptr")) f.attributes |= PointerVarargs;
                             i += 4;
                             if (t[i].kind != ')') return fail(b, i, 3);
                             break;

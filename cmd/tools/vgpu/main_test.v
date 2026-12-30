@@ -451,6 +451,10 @@ fn main() ! {
 			'fn main() { p := unsafe { voidptr(1) } }',
 			'__global a = [2]u64{} fn main() {}',
 			"fn C.open(s &char, flags i32, mode ...int) i32 fn main() { C.open(c'.', 0, true) }",
+			'fn C.ioctl(fd i32, request u64, args ...voidptr) i32 fn main() { C.ioctl(0, u64(1), 42) }',
+			'@[typedef] struct VRecord {} fn main() {}',
+			'struct C.Opaque { x int } fn main() { value := C.Opaque{} }',
+			'struct C.Opaque { x int } fn C.first() &C.Opaque fn main() { println(C.first().x) }',
 		] {
 			os.write_file(input, source)!
 			build(input, program) or { continue }
@@ -770,7 +774,12 @@ fn test_metal_darwin_c_calls() ! {
 		start := nix.index('fn C.open(') or { return error('missing open declaration') }
 		end := nix.index('struct ToolCacheEntryDir {') or { return error('missing entry dir') }
 		output := os.join_path(dir, 'created')
-		source := 'module main\n' + nix[start..end] + "
+		fd_src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'fd.c.v'))!
+		first := fd_src.index('@[typedef]\npub struct C.fd_set') or { return error('missing fd_set') }
+		last := fd_src.index_after(r'$if windows {', first) or { return error('missing ioctl boundary') }
+		data := os.join_path(dir, 'data')
+		os.write_file(data, 'abc')!
+		source := 'module main\n' + nix[start..end] + fd_src[first..last] + "
 fn C.abs(i32) i32
 fn close_dir(d &C.DIR) int { return C.closedir(d) }
 fn main() {
@@ -782,6 +791,12 @@ fn main() {
 	file := C.open(c'${output}', 513, 0o600)
 	println(file >= 0)
 	println(C.close(file))
+    input := C.open(c'${data}', 0)
+    words := [2]u64{}
+    println(C.ioctl(input, u64(C.FIONREAD), unsafe { voidptr(&words[1]) }))
+    println(words[0])
+    println(words[1])
+    println(C.close(input))
 }"
 		input := os.join_path(dir, 'main.c.v')
 		program := os.join_path(dir, 'darwin')
@@ -789,7 +804,7 @@ fn main() {
 		build(input, program)!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
-		assert result.output.trim_space() == 'true\ntrue\n0\ntrue\n0'
+		assert result.output.trim_space() == 'true\ntrue\n0\ntrue\n0\n0\n0\n3\n0'
 		info := os.stat(output)!
 		assert info.mode & 0o777 == 0o600
 	}

@@ -781,9 +781,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
                 if (qualified) c.i += 2;
                 if (external && t[c.i+1].kind != '(') {
-                    uint code = darwin_errno(c.b, c.i);
+                    uint code = darwin_constant(c.b, c.i);
                     if (!code) return 9;
-                    emit(c, 0x52800000 | (code << 5));
+                    emit(c, 0x52800000 | ((code & 0xffff) << 5));
+                    if (code >> 16) emit(c, 0x72a00000 | ((code >> 16) << 5));
                     emit(c, Push);
                     c.type = Int;
                     c.i++;

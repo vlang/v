@@ -113,7 +113,7 @@ build defines. Use explicit input files when other build selectors are needed.
   including in functions marked `@[direct_array_access]`.
 - In files with a module declaration, `$if` and `$else` can select imports and declarations.
   They also select constant initializers, statements and single expressions.
-  The target is `macos` and `arm64`. The predicates `windows`, `linux`, `amd64`, `prod`,
+  The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `amd64`, `prod`,
   `test`, `prealloc`, `freestanding`, `syscalls` and optional defines like `skip_arm64 ?` are false.
   Conditions can use parentheses, `!`, `&&` and `||`.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
@@ -137,14 +137,16 @@ build defines. Use explicit input files when other build selectors are needed.
   Linking requires the objects to exist. The compiler does not build C sources for them.
 - Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
   Calls support up to eight arguments including an optional
-  `...int` tail. The Darwin arm64 backend places variadic integers on the stack.
+  `...int` or `...voidptr` tail. Darwin arm64 passes these arguments on the stack.
   Arguments and results may be integers or opaque pointers (`&C.Name`, `voidptr`, `&u8`, `&u16`,
   `&&u16`, `&u64`, `&char`). Pass C literals such as `c'abc'` to `&char` parameters.
   In an `unsafe` block, `&char(s.str)` borrows a V string's bytes and
   `cstring_to_vstring(ptr)` copies a non-null C string into new storage.
-  The compiler uses only the V declarations. It cannot access fields of opaque C types.
+  V declarations of `struct C.Name` may have `@[typedef]` and scalar or pointer fields.
+  These types remain opaque. Only pointers can be used, without field access.
   The caller must declare the correct ABI. The target defines the Darwin error numbers
-  `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`.
+  `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`, plus the `C.FIONREAD`
+  request for `C.ioctl`. The compiler does not process C headers.
 
 The compiler still lacks general support for generics, compile-time constructs, interfaces,
 complex constant expressions and the standard library. Syntax and type checks are partial.
