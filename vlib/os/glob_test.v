@@ -266,3 +266,35 @@ fn test_glob_handles_parent_parts_in_the_middle() {
 	defer { os.chdir(@VMODROOT) or { panic(err) } }
 	assert os.glob('a/../b/*.v')! == ['a/../b/x.v']
 }
+
+fn test_glob_double_star_skips_hidden_entries() {
+	$if windows {
+		return
+	}
+	root := os.join_path(glob_root, 'recursive_hidden')
+	os.mkdir_all('${root}/src/.hidden')!
+	os.mkdir_all('${root}/src/sub')!
+	for name in ['.top.v', '.hidden/x.v', 'sub/.nested.v', 'sub/y.v'] {
+		os.write_file('${root}/src/${name}', '')!
+	}
+	os.chdir(root)!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
+	assert os.glob('src/**/*.v')! == ['src/sub/y.v']
+	assert os.glob('src/**/*/*.v')! == ['src/sub/.nested.v', 'src/sub/y.v']
+	assert os.glob('src/*.v')! == ['src/.top.v']
+}
+
+fn test_glob_double_star_does_not_follow_directory_links() {
+	$if windows {
+		return
+	}
+	root := os.join_path(glob_root, 'recursive_links')
+	os.mkdir_all('${root}/src/real')!
+	os.write_file('${root}/src/real/x.v', '')!
+	os.symlink('real', '${root}/src/alias')!
+	os.chdir(root)!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
+	assert os.glob('src/**/*.v')! == ['src/real/x.v']
+	assert os.glob('src/**/*/*.v')! == ['src/real/x.v']
+	assert os.glob('src/**/alias/*.v')! == []
+}
