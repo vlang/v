@@ -1487,7 +1487,17 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 pop_value(c, 1);
                 find_key(c);
                 c.type = map_value(ops[depth-1].target);
-                if (c.type >= Record && c.type < Reference) {
+                if (word(c.b, c.i+1, "or") && t[c.i+2].kind == '{') {
+                    ops[depth-1] = Operator{Fallback, c.type, c.pc};
+                    emit(c, 0xb5000001); // cbnz x1, success (even if the value is zero)
+                    c.i += 3;
+                    operand = true;
+                    continue;
+                }
+                if (array_type(c.type)) {
+                    emit(c, 0xb50000a1); // cbnz x1, found
+                    make_array(c, 0);
+                } else if (c.type >= Record && c.type < Reference) {
                     emit(c, 0xb5000041); // cbnz x1, found
                     emit_call(c, c.type - Record); // absent keys use the struct defaults
                 } else if (c.type == Str) {

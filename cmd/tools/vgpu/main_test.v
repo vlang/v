@@ -369,6 +369,22 @@ fn main() { println(maths.product() + value() + common.value()) }
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '42'
+		os.write_file(file, 'module main
+import lib.maths as numbers
+import common as base
+fn main() { println(numbers.product() + base.value()) }
+')!
+		build(file, program)!
+		aliased := os.exec([program])
+		assert aliased.exit_code == 0, aliased.output
+		assert aliased.output.trim_space() == '27'
+		os.write_file(file, 'import lib.maths as numbers\nfn main() { println(maths.product()) }')!
+		mut rejected := false
+		build(file, program) or {
+			assert err.msg().contains('unknown name'), err.msg()
+			rejected = true
+		}
+		assert rejected
 		for call in ['maths.value()', 'common.value()'] {
 			os.write_file(file, 'import lib.maths\nfn main() { println(${call}) }')!
 			build(file, program) or {
@@ -516,6 +532,8 @@ fn main() ! {
 			"const n = 1 const items = ['a', n] fn main() {}",
 			'struct Bad { size int = flag() } fn flag() bool { return true } fn main() {}',
 			"fn main() { mut m := map[string]u32{} m['x'] = 'bad' }",
+			"fn main() { m := map[string][]int{} println(m['x'] or { 'bad' }) }",
+			"fn main() { mut m := map[string][]int{} m['x'] = ['bad'] }",
 			'fn bad(buffer array) {} fn main() {}',
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
@@ -1294,13 +1312,13 @@ import trace
 pub fn ready() bool { return trace.ready() }
 ')!
 		os.write_file(os.join_path(dir, 'main.v'), "module main
-import os
+import os as system
 import bridge
 fn init() { println('init') }
 fn main() {
     if bridge.ready() {
-        os.exercise()
-        os.exercise()
+        system.exercise()
+        system.exercise()
     }
 }
 ")!
@@ -1558,6 +1576,45 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '30\n-1\n1\n12\n0\nv\n-1\ntrue\n3\n-1\n-1\n-1\nrun\ninput\n0\n256\n0\n3'
+	}
+}
+
+fn test_metal_driver_directive_order() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_visit_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'driver', 'arm64_external_link.v'))!
+		os.write_file(os.join_path(dir, 'main.v'), 'module main\n' +
+			source_block(src, 'struct NativeCDirective {')! +
+			source_block(src, 'fn native_c_visit_directive_module(')! + "
+fn main() {
+	mut by_module := map[string][]NativeCDirective{}
+	by_module['app'] = [NativeCDirective{text: 'before', before_import: true}, NativeCDirective{text: 'after'}]
+	by_module['dep'] = [NativeCDirective{text: 'dep'}]
+	mut imports := map[string][]string{}
+	imports['app'] = ['bridge', 'dep']
+	imports['bridge'] = ['dep']
+	imports['dep'] = ['app']
+	mut visiting := map[string]bool{}
+	mut visited := map[string]bool{}
+	mut lines := []string{}
+	native_c_visit_directive_module('app', by_module, imports, mut visiting, mut visited, mut lines)
+	for line in lines { println(line) }
+	println(visiting.len)
+	println(visited.len)
+	println(imports['other'].len)
+	mut counts := map[string]int{}
+	counts['zero'] = 0
+	println(counts['zero'] or { 42 })
+	println(counts['missing'] or { 42 })
+}
+")!
+		program := os.join_path(dir, 'visit')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'before\ndep\nafter\n0\n3\n0\n0\n42'
 	}
 }
 

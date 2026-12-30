@@ -95,7 +95,9 @@ build defines. Use explicit input files when other build selectors are needed.
   `.data` (in an `unsafe` block). Changes to the copy do not affect the source array.
   Maps with string keys and integer, boolean, string, enum or struct values support lookup,
   assignment, length, membership and deletion by key. Looking up a missing struct uses
-  its field defaults.
+  its field defaults. Values may also be dynamic arrays of these types, for example
+  `map[string][]string`. Missing keys yield an empty array. A single-expression fallback
+  such as `counts[key] or { 42 }` runs only when the key is absent.
 - Literal constants and arithmetic on integer constants, including forward references
   and imported constants. Constant arrays accept integer literals or strings, including
   named string constants. Constant maps accept string literal keys and values of one kind
@@ -159,7 +161,8 @@ build defines. Use explicit input files when other build selectors are needed.
 - Simple imports such as `import lib.maths` with calls to public functions like
   `maths.product()`. The host looks under the program directory, then `vlib` (relative to
   the working directory for the standalone compiler). Imported files must declare the
-  module named by the final path component. Use plain dotted paths without aliases.
+  module named by the final path component. An alias such as `import lib.maths as numbers`
+  changes the qualifier in that file to `numbers` and preserves the module identity.
 - A directive such as `#flag darwin @VEXEROOT/vlib/os/execute_capture_nix.o` adds a prebuilt
   object to the link. The device selects `darwin` and `macos` and returns path spans alongside
   the Mach-O object. The bootstrap resolves paths under the V source root. The standalone

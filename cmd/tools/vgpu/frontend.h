@@ -251,6 +251,11 @@ GPU uint import_end(Input b, uint first) {
     return first;
 }
 
+// Keep the module identity and host path independent of the file-local alias.
+GPU uint import_qualifier(Input b, uint last) {
+    return word(b, last+1, "as") ? last+2 : last;
+}
+
 GPU uint imported_module(Input b, uint first) {
     uint last = import_end(b, first);
     for (uint file = 0; file < b.state->file_count; file++) {
@@ -268,7 +273,7 @@ GPU uint qualifier_module(Input b, uint file, Token qualifier) {
     if (has_globals(b, i)) i += 4;
     if (word(b, i, "module")) i += 2;
     while (word(b, i, "import")) {
-        uint last = import_end(b, i+1);
+        uint last = import_qualifier(b, import_end(b, i+1));
         if (same_name(b, qualifier, last)) return imported_module(b, i+1);
         i = last+1;
     }
@@ -286,7 +291,7 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, SignalBinding, StructDecl };
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
-    EnumBase = 1 << 20, MapBase = 1 << 21, RecordMap = MapBase + (1 << 19), Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
+    EnumBase = 1 << 20, MapBase = 1 << 21, MapArrayFlag = 1 << 17, RecordMap = MapBase + (1 << 19), Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
     Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, NamedPointer
 };
@@ -322,9 +327,12 @@ GPU bool signed_type(uint type) { return type == Int || type == I32 || type == W
 GPU bool is_wide(uint type) { return type == Int || type == Wide || type == U64; }
 
 GPU uint map_value(uint type) {
-    // Record ids occupy their own band between scalar and enum map tags.
-    if (type >= RecordMap && type < RecordMap + 65536) return Record + (type - RecordMap);
-    return type >= MapBase && type < Record ? type - MapBase : Void;
+    if (type < MapBase || type >= Record) return Void;
+    // The array flag is outside the 16-bit declaration id.
+    uint rank = type & MapArrayFlag ? ArrayUnit : 0;
+    type &= ~MapArrayFlag;
+    return rank + (type >= RecordMap && type < RecordMap + 65536 ?
+                   Record + (type - RecordMap) : type - MapBase);
 }
 
 // Reuse the unfilled object buffer for an open-addressed name index.
@@ -403,11 +411,18 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     }
     bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
                word(b, i+2, "string") && b.tokens[i+3].kind == ']';
-    if (map) i += 4;
+    uint flags = 0;
+    if (map) {
+        i += 4;
+        if (b.tokens[i].kind == '[' && b.tokens[i+1].kind == ']') {
+            flags = MapArrayFlag;
+            i += 2;
+        }
+    }
     uint type = integer_type(b, i);
     if (type) {
         i++;
-        return (map ? MapBase + type : type) + rank * ArrayUnit;
+        return (map ? MapBase + flags + type : type) + rank * ArrayUnit;
     }
     if (rank == 1 && !map && b.tokens[i].kind == '&' && word(b, i+1, "char")) {
         i += 2;
@@ -471,6 +486,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     if (map) {
         if (type >= Record && type < Reference) type = RecordMap + (type - Record);
         else type = (type == Bool || type == Str || enum_type(type)) ? MapBase + type : Void;
+        if (type) type += flags;
     }
     if (!type) { i = start; return Void; }
     i++;
@@ -1040,11 +1056,15 @@ GPU void index_program(Input b) {
         while (word(b, i, "import")) {
             uint first = ++i;
             if (t[first].kind != Name) return fail(b, first, 2);
-            i = import_end(b, first) + 1;
+            uint last = import_end(b, first);
+            i = import_qualifier(b, last);
+            if (t[i].kind != Name || word(b, i, "import") || word(b, i, "fn"))
+                return fail(b, i, 2);
+            i++;
             if (!imported_module(b, first)) {
                 // Request only file I/O from the host. No object is returned
                 // until all dependencies have been loaded and resolved.
-                st.size = t[i-1].end - t[first].start;
+                st.size = t[last].end - t[first].start;
                 st.count = first;
                 return fail(b, first, 16);
             }

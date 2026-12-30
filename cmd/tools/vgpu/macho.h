@@ -46,7 +46,7 @@ GPU_NOINLINE void order_startup(Input b, uint count, GLOBAL uint *order) {
                                 changed = true;
                             }
                         }
-                        i = import_end(b, i+1) + 1;
+                        i = import_qualifier(b, import_end(b, i+1)) + 1;
                     }
                 }
             }
