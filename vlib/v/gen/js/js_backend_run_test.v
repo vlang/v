@@ -413,6 +413,21 @@ fn test_js_backend_sourcemap_embeds_the_source() {
 	assert !os.read_file(no_map)!.contains('sourceMappingURL')
 }
 
+// js_run_test_command runs `v -b js test <path>` and returns its exit code
+// and merged output.
+fn js_run_test_command(test_path string) (int, string) {
+	mut compiler := os.new_process(@VEXE)
+	compiler.set_args(['-b', 'js', '-silent', 'test', test_path])
+	compiler.set_environment(js_child_environment())
+	compiler.set_redirect_stdio_merged()
+	compiler.run()
+	output := compiler.stdout_slurp()
+	compiler.wait()
+	code := compiler.code
+	compiler.close()
+	return code, output
+}
+
 fn test_js_backend_calls_imported_receiver_method() {
 	os.find_abs_path_of_executable('node') or { return }
 	root := js_new_fixture_root('imported_method')!
@@ -437,6 +452,129 @@ fn main() {
 }', [])!
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '42', run.output
+}
+
+fn test_js_backend_runs_named_module_tests() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('named_tests')!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'test' }")!
+	named := os.join_path(root, 'named')
+	os.mkdir_all(named)!
+	test_file := os.join_path(named, 'example_test.js.v')
+	os.write_file(test_file, 'module named
+
+fn test_failure() {
+	assert false
+}
+')!
+	code, output := js_run_test_command(test_file)
+	assert code != 0, output
+	assert output.contains('assert failed'), output
+	js_out := os.join_path(root, 'named_test.js')
+	compile_code, compile_output, _ := js_compile(test_file, js_out)
+	assert compile_code == 0, compile_output
+	js := os.read_file(js_out)!
+	assert js.contains('function named__test_failure()'), js
+	assert js.contains('named__test_failure();'), js
+	run := js_run_java_script(js_out, [])
+	assert run.exit_code != 0, run.output
+	assert run.output.contains('assert failed'), run.output
+}
+
+fn test_js_backend_lowers_array_literals_into_calls() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('array_literals')!
+	defer { os.rmdir_all(root) or {} }
+	source := 'module main
+
+fn consume(a []u32) int {
+	return a.len
+}
+
+fn first(a []u32) int {
+	return int(a[0])
+}
+
+fn main() {
+	values := [u32(42), u32(7)]
+	println(consume(values))
+	println(first(values))
+	println(first([u32(42), u32(7)]))
+	println(consume([]))
+}
+'
+	program := js_write_fixture(root, 'array_literals.v', source)!
+	output := os.join_path(root, 'array_literals_out.js')
+	compile_code, compile_output, _ := js_compile(program, output)
+	assert compile_code == 0, compile_output
+	assert !compile_output.contains('unsupported call: array_push'), compile_output
+	run := js_run_java_script(output, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.replace('\r\n', '\n').trim_space() == '2\n42\n42\n0', run.output
+}
+
+fn test_js_backend_emits_raw_js_directives() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('raw_directives')!
+	defer { os.rmdir_all(root) or {} }
+	source := "module main
+
+fn main() {
+	#console.log('raw js');
+}
+"
+	run := js_run_program(root, 'raw.js.v', source, [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'raw js', run.output
+}
+
+fn test_js_backend_declares_module_globals() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('module_globals')!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'test' }")!
+	sub := os.join_path(root, 'mymod')
+	os.mkdir_all(sub)!
+	os.write_file(os.join_path(sub, 'mymod.v'), '@[has_globals]
+module mymod
+
+__global counter int
+
+fn init() {
+	counter = 7
+}
+
+pub fn value() int {
+	return counter
+}
+')!
+	main := os.join_path(root, 'main.v')
+	os.write_file(main, 'module main
+
+import mymod
+
+@[has_globals]
+__global main_count int
+
+fn init() {
+	main_count = 3
+}
+
+fn main() {
+	println(mymod.value() + main_count)
+}
+')!
+	// .mjs makes Node execute the output as a strict ES module.
+	output := os.join_path(root, 'out.mjs')
+	compile_code, compile_output, _ := js_compile_extra(main, output, ['-enable-globals'])
+	assert compile_code == 0, compile_output
+	js := os.read_file(output)!
+	assert js.contains('__g_mymod__counter = 7;'), js
+	assert js.contains('__g_main_count = 3;'), js
+	run := js_run_java_script(output, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '10', run.output
 }
 
 fn test_js_backend_runs_tests_of_named_module() {
@@ -491,4 +629,43 @@ fn test_import() {
 ", [])!
 	assert run.exit_code == 0, run.output
 	assert run.output.split_into_lines() == ['test_import was called', 'test_value was called'], run.output
+}
+
+fn test_js_backend_orders_module_initializers() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('module_initializers')!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'test' }")!
+	sub := os.join_path(root, 'numbers')
+	os.mkdir_all(sub)!
+	os.write_file(os.join_path(sub, 'numbers.v'), 'module numbers
+
+const base = 20
+pub const answer = doubled + 2
+const doubled = base * 2
+')!
+	run := js_run_program(root, 'main.v', 'import numbers
+
+fn main() {
+	println(numbers.answer)
+}', [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '42', run.output
+}
+
+fn test_js_backend_evaluates_array_capacity_once() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('array_capacity')!
+	defer { os.rmdir_all(root) or {} }
+	run := js_run_program(root, 'main.v', "fn capacity() int {
+	println('capacity')
+	return 3
+}
+
+fn main() {
+	values := []int{cap: capacity()}
+	println(values.len)
+}", [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.split_into_lines() == ['capacity', '0'], run.output
 }
