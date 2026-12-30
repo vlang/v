@@ -377,16 +377,44 @@ fn test_box_draws_four_edges() {
 	assert px(bmp, 5, 1) == 0
 }
 
-fn test_quadratic_falls_back_to_a_line_for_a_flat_curve() {
-	mut bmp := new_bmp(&bitmap_font, 8, 4)
+fn test_quadratic_with_level_endpoints_uses_control_point() {
+	mut bmp := new_bmp(&bitmap_font, 9, 5)
 	bmp.style = .outline
-	// The bounding box of this curve is 20 by 0 pixels, and the code draws a
-	// straight line when either extent is 2 or less.
-	bmp.quadratic(0, 0, 7, 0, 3, 5, u32(0x66))
-	for x in 0 .. 8 {
-		assert px(bmp, x, 0) == 0x66
+	bmp.quadratic(0, 0, 8, 0, 4, 6, u32(0x66))
+	assert px(bmp, 0, 0) == 0x66
+	assert px(bmp, 4, 3) == 0x66
+	assert px(bmp, 4, 0) == 0
+	assert px(bmp, 8, 0) == 0x66
+}
+
+fn test_off_curve_contour_seams_match_explicit_curves() {
+	a := Point{0, 0, true}
+	b := Point{8, 0, true}
+	c := Point{4, 6, false}
+	mut expected := new_bmp(&bitmap_font, 9, 5)
+	expected.style = .outline
+	expected.line(0, 0, 8, 0, expected.color)
+	expected.quadratic(8, 0, 0, 0, 4, 6, expected.color)
+	for points in [[a, b, c], [c, a, b]] {
+		mut bmp := new_bmp(&bitmap_font, 9, 5)
+		bmp.style = .outline
+		bmp.draw_contour(points)
+		assert bmp.get_raw_bytes() == expected.get_raw_bytes()
 	}
-	assert inked_pixels(bmp) == 8
+	mut implied := new_bmp(&bitmap_font, 9, 9)
+	implied.style = .outline
+	implied.draw_contour([Point{0, 0, false}, Point{4, 8, true}, Point{8, 0, false}])
+	assert px(implied, 4, 0) != 0
+	assert px(implied, 0, 0) == 0
+}
+
+fn test_filler_pairs_intersections_before_clipping() {
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
+	bmp.clear_filler()
+	bmp.fline(-3, 0, -3, 4, bmp.color)
+	bmp.fline(12, 0, 12, 4, bmp.color)
+	bmp.exec_filler()
+	assert inked_pixels(bmp) == 32
 }
 
 fn test_quadratic_with_equal_endpoints_draws_one_pixel() {
@@ -395,6 +423,10 @@ fn test_quadratic_with_equal_endpoints_draws_one_pixel() {
 	bmp.quadratic(5, 1, 5, 1, 5, 1, u32(0x77))
 	assert inked_pixels(bmp) == 1
 	assert px(bmp, 5, 1) == 0x77
+	bmp.clear()
+	bmp.quadratic(5, 1, 5, 1, 4, 1, u32(0x66))
+	assert inked_pixels(bmp) == 1
+	assert px(bmp, 5, 1) == 0x66
 }
 
 // ---------------------------------------------------------------------
@@ -785,12 +817,11 @@ fn test_draw_text_block_of_an_empty_string_draws_nothing() {
 	assert inked_pixels(bmp) == 0
 }
 
-fn test_draw_text_block_drops_a_line_when_its_first_word_overflows() {
+fn test_draw_text_block_keeps_a_line_when_its_first_word_overflows() {
 	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 60)
 	bmp.init_filler()
-	// `AA` is 32 px wide on its own, which does not fit a 30 px block, so the
-	// cut loop runs down to c == 0 and draws nothing at all.
+	// Each 32 px word occupies a line even in a 30 px block.
 	bmp.draw_text_block('AA AA AA', Text_block{
 		x:         0
 		y:         0
@@ -798,9 +829,11 @@ fn test_draw_text_block_drops_a_line_when_its_first_word_overflows() {
 		h:         30
 		cut_lines: true
 	})
-	// NOTE: this is current behaviour, not an intended contract: a block
-	// narrower than its first word silently produces no output.
-	assert inked_pixels(bmp) == 0
+	mut expected := new_bmp(&tf, 200, 60)
+	expected.init_filler()
+	expected.draw_text_block('AA\nAA\nAA', Text_block{ w: 100, h: 30 })
+	assert inked_pixels(bmp) > 0
+	assert bmp.get_raw_bytes() == expected.get_raw_bytes()
 }
 
 // Coverage for the parts of `x/ttf` that `ttf_test.v` never touches.
@@ -1078,12 +1111,15 @@ fn test_get_ttf_widths_covers_the_mapped_range() {
 	assert min_code == 32
 	assert max_code == 190
 	assert widths.len == max_code - min_code + 1
+	last := tf.map_code(max_code)
+	advance, _ := tf.get_horizontal_metrics(last)
+	assert widths.last() == advance && advance > 0
 }
 
 fn test_get_ttf_widths_uses_the_space_advance_for_the_space() {
 	mut tf := font_for_glyph_tests()
 	widths, min_code, _ := tf.get_ttf_widths()
-	assert widths[32 - min_code] == 1196
+	assert widths[32 - min_code] == 893
 }
 
 fn test_get_ttf_widths_is_filled_for_every_letter() {
@@ -1184,4 +1220,176 @@ fn test_short_loca_offsets_above_64k() {
 	}
 	assert font.get_glyph_offset(0) == 100 + 65536
 	assert font.get_glyph_offset(1) == 0
+}
+
+fn test_compound_components_have_independent_transforms_and_point_anchors() {
+	mut font := TTF_File{
+		buf: [
+			// Rotate (x, y) to (-y, x) and add signed byte offsets (-2, -3).
+			u8(0),
+			0xa2,
+			0,
+			1,
+			254,
+			253,
+			0,
+			0,
+			0x40,
+			0,
+			0xc0,
+			0,
+			0,
+			0,
+			// Reset to the identity matrix with an explicit translation.
+			0,
+			0x22,
+			0,
+			1,
+			1,
+			2,
+			// Align the scaled second point to the first point in the parent.
+			0,
+			8,
+			0,
+			1,
+			0,
+			1,
+			0x20,
+			0,
+		]
+	}
+	font.glyph_cache[1] = Glyph{
+		valid_glyph:  true
+		points:       [Point{ x: 4, y: 6 }, Point{ x: 8, y: 10 }]
+		contour_ends: [u16(1)]
+	}
+	mut glyph := Glyph{}
+	font.read_compound_glyph(mut glyph)
+	assert glyph.valid_glyph
+	assert glyph.contour_ends == [u16(1), 3, 5]
+	assert glyph.points.map(it.x) == [-8, -12, 5, 9, -10, -8]
+	assert glyph.points.map(it.y) == [1, 5, 8, 12, -1, 1]
+}
+
+fn test_shared_cmap_retains_last_record_priority() {
+	mut font := TTF_File{
+		tables: {
+			'cmap': Offset_Table{}
+		}
+		buf:    [u8(0), 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 28, 0, 3, 0, 0, 0, 0, 1, 34, 0, 3, 0, 1,
+			0, 0, 0, 28]
+	}
+	for index in [u8(7), 8] {
+		font.buf << [u8(0), 0, 1, 6, 0, 0]
+		font.buf << []u8{len: 256}
+		font.buf[font.buf.len - 256 + 65] = index
+	}
+	font.read_cmap_table()
+	assert font.cmaps.len == 2
+	assert font.map_code(65) == 7
+}
+
+fn test_unicode_cmap_fallback_and_glyph_array_delta() {
+	mut font := TTF_File{
+		tables: {
+			'cmap': Offset_Table{}
+		}
+		buf:    [u8(0), 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 12, 0, 0, 1, 6, 0, 0]
+	}
+	font.buf << []u8{len: 256}
+	font.buf[18 + 65] = 7
+	font.read_cmap_table()
+	assert font.map_code(65) == 7
+	font.buf = [u8(0), 0, 0, 0, 0, 4, 0, 0]
+	font.cmaps << TrueTypeCmap{
+		format:   4
+		segments: [Segment{ id_range_offset: 2, start_code: 65, end_code: 67, id_delta: 65535 }]
+	}
+	assert font.map_code(65) == 7
+	assert font.map_code(66) == 3
+	assert font.map_code(67) == 0
+}
+
+fn test_supplementary_character_does_not_alias_ascii() {
+	tf := font_for_layout_tests()
+	mut bmp := new_bmp(&tf, 200, 40)
+	missing, _ := bmp.get_bbox(' ')
+	width, _ := bmp.get_bbox(rune(0x10041).str())
+	assert width == missing
+}
+
+fn test_format_one_unicode_name_with_surrogate_pair() {
+	mut font := TTF_File{
+		tables: {
+			'name': Offset_Table{}
+		}
+		buf:    [u8(0), 1, 0, 1, 0, 20, 0, 3, 0, 1, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0x03, 0xa9, 0xd8,
+			0x3d, 0xde, 0]
+	}
+	font.read_name_table()
+	assert font.font_family == 'Ω😀'
+	font.pos = 20
+	assert font.get_unicode_string(6) == font.font_family
+	assert font.pos == 26
+}
+
+fn test_kern_skips_unknown_subtable_from_its_start() {
+	mut font := TTF_File{
+		tables: {
+			'kern': Offset_Table{}
+		}
+		buf:    [u8(0), 0, 0, 2, 0, 0, 0, 8, 2, 1, 0, 0, 0, 0, 0, 14, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+			0]
+	}
+	font.read_kern_table()
+	assert font.kern.len == 1
+	font.kern.clear()
+	font.buf = [u8(0), 1, 0, 0, 0, 0, 0, 1]
+	font.read_kern_table()
+	assert font.kern.len == 0
+}
+
+fn test_offset_table_tolerates_incorrect_checksum() {
+	mut font := TTF_File{ buf: []u8{len: 32} }
+	font.buf[5] = 1
+	copy(mut font.buf[12..16], 'test'.bytes())
+	font.buf[23] = 28
+	font.buf[27] = 4
+	font.buf[31] = 1
+	font.read_offset_tables()
+	assert font.tables['test'].offset == 28
+}
+
+fn test_widths_without_mapped_characters() {
+	mut tf := TTF_File{}
+	widths, first, last := tf.get_ttf_widths()
+	assert widths.len == 0 && first == 0 && last == 0
+}
+
+fn test_layout_and_render_use_mapped_metrics() {
+	tf := font_for_layout_tests()
+	mut bmp := new_bmp(&tf, 200, 40)
+	bmp.init_filler()
+	bmp.use_font_metrics = true
+	bmp.scale = 0.01
+	// Glyph indices 36 and 3 have advances 1701 and 893.
+	width, _ := bmp.get_bbox('A A')
+	drawn, _ := bmp.draw_text('A A')
+	assert width == 42
+	assert drawn == width
+	assert bmp.get_chars_bbox('A A').last() > 0
+	assert bmp.get_chars_bbox('A A')[2] == width
+}
+
+fn test_wrapping_preserves_oversized_word_and_remaining_words() {
+	tf := font_for_layout_tests()
+	mut expected := new_bmp(&tf, 100, 80)
+	expected.init_filler()
+	expected.draw_text_block('AAA\nB', Text_block{ w: 100, h: 80 })
+	for input in ['AAA B', ' AAA B', 'AAA  B'] {
+		mut bmp := new_bmp(&tf, 100, 80)
+		bmp.init_filler()
+		bmp.draw_text_block(input, Text_block{ w: 20, h: 80 })
+		assert bmp.get_raw_bytes() == expected.get_raw_bytes(), input
+	}
 }

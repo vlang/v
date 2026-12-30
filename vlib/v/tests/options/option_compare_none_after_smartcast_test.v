@@ -18,3 +18,11 @@ fn test_option_can_still_be_compared_with_none_after_smartcast() {
 		assert none != alias_value
 	}
 }
+
+fn test_string_option_comparison_after_smartcast() {
+	text := ?string('x')
+	if text != none {
+		assert none != text
+		assert text != none
+	}
+}

@@ -226,3 +226,8 @@ pub fn system_args(args []string) int {
 	#exit_code = new int(output.status === null ? -1 : output.status)
 	return exit_code
 }
+
+// JS arrays are garbage collected, so there are no outgrown buffers to free.
+fn set_noslices(mut a []string) {}
+
+fn clear_noslices(mut a []string) {}

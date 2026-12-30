@@ -101,6 +101,10 @@ With `-autofree`, the ownership checker allows both reads in this example. Combi
 `-ownership` and `-autofree` also selects this compatibility policy. The flag comparison
 runs in `vlib/v/skills/ownership_autofree_policy_test.v`.
 
+In builtin array expressions, `sort(a < b)` and `sorted(a > b)` bind `a` and `b` locally.
+Likewise, `filter(it > 1)` binds `it`. A moved outer variable with the same name stays
+moved after the call.
+
 ## Borrowing
 
 Builtin array searches and `[]string.join()` borrow their inputs under `-ownership`:
@@ -333,6 +337,10 @@ uses the same independent-copy rules as a named struct literal. The local keeps
 its cleanup owner, including when the temporary is inside a branch that is not
 taken. A temporary receiver with independent storage is released after a method
 call that only reads it.
+
+If a later field propagates an error or `none`, V releases the string copies it already
+made for the unfinished literal. The original local keeps its usual cleanup.
+See `vlib/v/tests/autofree_struct_field_propagation_test.v`.
 
 ```v
 struct Name {

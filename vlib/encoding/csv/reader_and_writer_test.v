@@ -418,6 +418,27 @@ fn test_random_access_quote_remove_only_strips_quoted_cells() {
 	cr.dispose_csv_reader()
 }
 
+fn test_quote_remove_decodes_doubled_quotes_in_quoted_cells() {
+	mut reader := csv_reader_from_string('"say ""hi""","""","a""""b",plain\n')!
+	defer { reader.dispose_csv_reader() }
+	reader.quote_remove = true
+	assert reader.get_row(0)! == ['say "hi"', '"', 'a""b', 'plain']
+	reader.quote_remove = false
+	assert reader.get_cell(x: 0, y: 0)! == '"say ""hi"""'
+}
+
+fn test_quote_remove_decodes_the_configured_quote() {
+	text := "'can''t',tail\n"
+	mut reader := csv_reader(
+		scr_buf:      text.str
+		scr_buf_len:  text.len
+		quote:        `'`
+		quote_remove: true
+	)!
+	defer { reader.dispose_csv_reader() }
+	assert reader.get_cell(x: 0, y: 0)! == "can't"
+}
+
 fn test_random_access_reader_closes_file_when_map_fails() {
 	dir := os.join_path(os.vtmp_dir(), 'csv_map_failure_${os.getpid()}')
 	os.mkdir_all(dir)!
@@ -1513,4 +1534,51 @@ fn test_encoding_csv_writer_field_line_endings() {
 	crlf_writer.write(record)!
 	crlf_writer.write(['next', 'row'])!
 	assert crlf_writer.str() == '"a\r\nb\r\nc\rd\r\n",c\r\nnext,row\r\n'
+}
+
+fn test_rows_count_excludes_quoted_newlines_and_skipped_records() ! {
+	for ending in ['\n', '\r\n'] {
+		text := '\xEF\xBB\xBF# initial${ending}a,b${ending}# skip${ending}${ending}"x${ending}y",2${ending}'
+		for mapped in [true, false] {
+			mut r := csv_reader(
+				scr_buf:        text.str
+				scr_buf_len:    text.len
+				end_line_len:   ending.len
+				create_map_csv: mapped
+			)!
+			defer { r.dispose_csv_reader() }
+			assert r.rows_count()! == 2
+			if mapped {
+				assert r.csv_map.len == 2
+			}
+		}
+	}
+}
+
+struct CsvIntegerWidths {
+	a i8
+	b i16
+	c i32
+	d i64
+	e u8
+	f u16
+	g u32
+	h u64
+}
+
+fn test_decode_integer_widths() {
+	rows := decode[CsvIntegerWidths]('a,b,c,d,e,f,g,h\n-10,-300,-70000,-5000000000,250,65530,4000000000,15000000000000000000\n')
+	assert rows == [CsvIntegerWidths{-10, -300, -70000, -5000000000, 250, 65530, 4000000000, 15000000000000000000}]
+}
+
+fn test_decode_checked_reports_malformed_rows() ! {
+	bad := 'id,bonus\n1,ok\n2,b"ad\n3,later\n'
+	if _ := decode_checked[Test](bad) {
+		assert false, 'expected a malformed field error'
+	} else {
+		assert err !is EndOfFileError
+	}
+	assert decode[Test](bad).len == 1
+	assert decode_checked[Test]('')! == []
+	assert decode_checked[Test]('id\n7')![0].id == 7
 }

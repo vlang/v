@@ -19,6 +19,7 @@ pub:
 pub type TextDrawFn = fn (mut image.RGBA, TextItem, Vec2, f32, Color, Transform)
 
 // rasterize flattens and renders a document into an RGBA image.
+// Odd-length stroke dash patterns repeat in full to form dash and gap pairs.
 pub fn (doc Document) rasterize(opts RasterOptions) !image.RGBA {
 	// The requested raster size is the viewport: the document viewBox (if any)
 	// must be mapped into it, not into the SVG's intrinsic width/height.
@@ -506,7 +507,7 @@ fn add_stroke_polys(polys [][]Vec2, half f32, dashes []f64, w int, h int, sample
 		}
 	}
 	if pattern.len % 2 == 1 {
-		pattern << pattern[pattern.len - 1]
+		pattern << pattern.clone()
 	}
 	mut period := 0.0
 	for d in pattern {

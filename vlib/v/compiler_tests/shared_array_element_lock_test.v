@@ -50,24 +50,17 @@ fn main() {
 	assert result.exit_code == 0, result.output
 }
 
-fn test_elements_of_ordinary_arrays_cannot_be_locked() {
-	result := check_shared_element_lock('rejected', '
-fn main() {
+const ordinary_lock_source = '
+fn ordinary() {
 	mut values := [Foo{}]
 	lock values[0] {
 		println(values[0].get())
 	}
 }
-')
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('`values[0]` must be declared as `shared` struct element to be locked'), result.output
-}
+'
 
-// As in V1, a method call on an element of a `[]shared T` array needs that element's lock:
-// `rlock` or `lock` for a value receiver, `lock` for a `mut` receiver.
-fn test_method_calls_on_shared_array_elements_need_their_lock() {
-	result := check_shared_element_lock('receivers', '
-fn main() {
+const receiver_lock_source = '
+fn receivers() {
 	mut items := []shared Foo{}
 	items << Foo{}
 	mut other := []shared Foo{}
@@ -83,9 +76,53 @@ fn main() {
 		println(items[0].get())
 	}
 }
-')
+'
+
+struct SharedElementLockCheck {
+mut:
+	result ?os.Result
+}
+
+const invalid_locks = &SharedElementLockCheck{}
+
+// Share the check unless a diagnostic limit could hide errors in the second file.
+fn check_invalid_locks(name string, source string) !os.Result {
+	flags := os.getenv('VFLAGS')
+	if flags.contains('-message-limit') || flags.contains('-Wfatal-errors') {
+		return check_shared_element_lock(name, source + '\nfn main() { ${name}() }\n')
+	}
+	mut check := invalid_locks
+	if result := check.result {
+		return result
+	}
+	dir := os.join_path(os.vtmp_dir(), 'shared_element_locks_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	os.write_file(os.join_path(dir, 'ordinary.v'), ordinary_lock_source)!
+	os.write_file(os.join_path(dir, 'receivers.v'), receiver_lock_source)!
+	os.write_file(os.join_path(dir, 'main.v'), shared_element_lock_decls + '
+fn main() {
+	ordinary()
+	receivers()
+}
+')!
+	result := os.exec([@VEXE, '-check', dir])
+	check.result = result
+	return result
+}
+
+fn test_elements_of_ordinary_arrays_cannot_be_locked() {
+	result := check_invalid_locks('ordinary', ordinary_lock_source)!
 	assert result.exit_code != 0, result.output
-	errors := result.output.split_into_lines().filter(it.contains(' error: ')).map(it.all_after(' error: '))
+	assert result.output.contains('`values[0]` must be declared as `shared` struct element to be locked'), result.output
+}
+
+// As in V1, a method call on an element of a `[]shared T` array needs that element's lock:
+// `rlock` or `lock` for a value receiver, `lock` for a `mut` receiver.
+fn test_method_calls_on_shared_array_elements_need_their_lock() {
+	result := check_invalid_locks('receivers', receiver_lock_source)!
+	assert result.exit_code != 0, result.output
+	errors := result.output.split_into_lines().filter(it.contains(' error: ') && !it.contains('ordinary.v:')).map(it.all_after(' error: '))
 	assert errors == [
 		'you have to create a handle and `rlock` it to use a `shared` element as non-mut receiver',
 		'you have to create a handle and `lock` it to modify `shared` array element',

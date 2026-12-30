@@ -8,75 +8,85 @@ fn host_os_qualifier() string {
 	return '_nix'
 }
 
-// write_family_project writes a program that prints `fam.which()` and the
-// module `fam`, whose files are `files`: name -> the text `which()` returns.
-fn write_family_project(name string, files map[string]string) !string {
+// Give each layout its own module so its files can use the same names and
+// which() declaration while sharing one build with the other layouts.
+fn write_family_project(name string, families []map[string]string) !string {
 	root := os.join_path(os.vtmp_dir(), 'override_family_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
-	os.mkdir_all(os.join_path(root, 'fam'))!
-	os.write_file(os.join_path(root, 'main.v'), 'module main\n\nimport fam\n\nfn main() {\n\tprintln(fam.which())\n}\n')!
-	for file, text in files {
-		os.write_file(os.join_path(root, 'fam', file), 'module fam\n\npub fn which() string {\n\treturn "${text}"\n}\n')!
+	mut imports := []string{}
+	mut calls := []string{}
+	for i, files in families {
+		mod_name := 'fam${i}'
+		dir := os.join_path(root, mod_name)
+		os.mkdir_all(dir)!
+		imports << 'import ${mod_name}'
+		calls << '\tprintln(${mod_name}.which())'
+		for file, text in files {
+			source := 'module ${mod_name}\n\npub fn which() string {\n\treturn "${mod_name}:${text}"\n}\n'
+			os.write_file(os.join_path(dir, file), source)!
+		}
 	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n')!
 	return root
+}
+
+fn check_family_selection(name string, expected string, families ...map[string]string) ! {
+	root := write_family_project(name, families)!
+	defer { os.rmdir_all(root) or {} }
+	result := os.exec([@VEXE, '-gc', 'none', 'run', root])
+	assert result.exit_code == 0, result.output
+	lines := result.output.trim_space().split_into_lines()
+	assert lines.len >= families.len, result.output
+	selected := lines[lines.len - families.len..]
+	for i, files in families {
+		assert selected[i] == 'fam${i}:${expected}', '${files.keys()}:\n${result.output}'
+	}
 }
 
 // An OS-qualified C file and the WASM file of the same name are one family:
 // `rand_windows.c.v` beside `rand.wasm.v`, as in `vlib/crypto/rand/internal`.
 // A C build keeps the C member, as it does for `which.c.v` beside `which.wasm.v`.
 fn test_os_qualified_c_file_and_wasm_file_are_one_family() {
+	mut families := []map[string]string{}
 	for c_file in ['which.c.v', 'which${host_os_qualifier()}.c.v', 'which_default.c.v'] {
-		root := write_family_project('ok', {
+		families << {
 			c_file:         'c'
 			'which.wasm.v': 'wasm'
-		})!
-		defer { os.rmdir_all(root) or {} }
-		result := os.exec([@VEXE, '-gc', 'none', 'run', root])
-		assert result.exit_code == 0, '${c_file}:\n${result.output}'
-		assert result.output.trim_space().all_after_last('\n') == 'c', '${c_file}:\n${result.output}'
+		}
 	}
+	check_family_selection('ok', 'c', ...families)!
 }
 
 // Files that share their OS qualifier are one family by their names alone, as
 // they were before the checker read the qualifier of a C file.
 fn test_files_that_share_an_os_qualifier_stay_one_family() {
 	os_c := 'which${host_os_qualifier()}.c.v'
+	mut families := []map[string]string{}
 	for other in ['which${host_os_qualifier()}.v', 'which${host_os_qualifier()}.wasm.v'] {
-		root := write_family_project('shared', {
+		families << {
 			os_c:  'c'
 			other: 'other'
-		})!
-		defer { os.rmdir_all(root) or {} }
-		result := os.exec([@VEXE, '-gc', 'none', 'run', root])
-		assert result.exit_code == 0, '${other}:\n${result.output}'
-		assert result.output.trim_space().all_after_last('\n') == 'c', '${other}:\n${result.output}'
+		}
 	}
+	check_family_selection('shared', 'c', ...families)!
 }
 
 // An OS-qualified C file overrides the plain file of its family, as `which.c.v`
 // overrides `which.v`.
 fn test_os_qualified_c_file_overrides_the_plain_file() {
-	root := write_family_project('plain', {
+	check_family_selection('plain', 'c', {
 		'which${host_os_qualifier()}.c.v': 'c'
 		'which.v':                         'plain'
 	})!
-	defer { os.rmdir_all(root) or {} }
-	result := os.exec([@VEXE, '-gc', 'none', 'run', root])
-	assert result.exit_code == 0, result.output
-	assert result.output.trim_space().all_after_last('\n') == 'c', result.output
 }
 
 // The OS member wins over the `_default` one before the checker sees either.
 fn test_os_member_and_default_member_beside_wasm_file() {
-	root := write_family_project('both', {
+	check_family_selection('both', 'os', {
 		'which${host_os_qualifier()}.c.v': 'os'
 		'which_default.c.v':               'default'
 		'which.wasm.v':                    'wasm'
 	})!
-	defer { os.rmdir_all(root) or {} }
-	result := os.exec([@VEXE, '-gc', 'none', 'run', root])
-	assert result.exit_code == 0, result.output
-	assert result.output.trim_space().all_after_last('\n') == 'os', result.output
 }
 
 // Two C files that a C build both compiles stay a redefinition, whatever their
@@ -102,7 +112,7 @@ fn test_real_redefinitions_stay_refused() {
 			'which.wasm.v': 'wasm'
 		}
 	} {
-		root := write_family_project(name, files)!
+		root := write_family_project(name, [files])!
 		defer { os.rmdir_all(root) or {} }
 		result := os.exec([@VEXE, '-check', root])
 		assert result.exit_code != 0, '${name} was accepted:\n${result.output}'

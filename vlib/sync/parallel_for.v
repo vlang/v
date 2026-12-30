@@ -72,16 +72,18 @@ $if !js && !wasm {
 			lo := next
 			hi := int(i64(lo) + base + if w < extra { 1 } else { 0 })
 			next = hi
-			spawn fn [f, lo, hi, mut wg] () {
-				for i in lo .. hi {
-					f(i)
-				}
-				wg.done()
-			}()
+			spawn parallel_for_worker(f, lo, hi, mut wg)
 		}
 		for i in start .. first_hi {
 			f(i)
 		}
 		wg.wait()
+	}
+
+	fn parallel_for_worker(f fn (int), lo int, hi int, mut wg WaitGroup) {
+		for i in lo .. hi {
+			f(i)
+		}
+		wg.done()
 	}
 }

@@ -68,3 +68,29 @@ fn test_result_fields_use_each_columns_metadata() {
 	assert fields[1].charsetnr != fields[0].charsetnr
 	assert fields[1].flags != fields[0].flags
 }
+
+fn test_change_user_and_no_result_statements() ! {
+	$if !network ? {
+		return
+	}
+	config := Config{
+		host:     $d('mysql_test_host', '127.0.0.1')
+		port:     u32($d('mysql_test_port', 3306))
+		username: $d('mysql_test_username', 'root')
+		password: $d('mysql_test_password', '12345678')
+		dbname:   'mysql'
+	}
+	mut db := connect(config)!
+	defer { db.close() or {} }
+	assert db.change_user(config.username, config.password, config.dbname)!
+	assert db.exec_one('SELECT 1')!.val(0) == '1'
+	assert db.exec('SET @v_test = 1')!.len == 0
+	assert isnil(db.query('SET @v_test = 2')!.result)
+	assert isnil(db.real_query('SET @v_test = 3')!.result)
+	if _ := db.exec_one('SET @v_test = 4') {
+		assert false
+	} else {
+		assert err.msg() == 'db: query returned no rows'
+	}
+	assert db.exec_one('SELECT @v_test')!.val(0) == '4'
+}

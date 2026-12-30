@@ -53,7 +53,9 @@ See the `/examples/term.ui/` folder for more usage examples.
     and before the first event / frame. Useful for initializing any user data.
 - `frame_fn fn(voidptr)` - a callback that will be fired on each frame,
     at a rate of `frame_rate` frames per second.
-`event_fn fn(&Event, voidptr)` - a callback that will be fired for every event received.
+- `event_fn fn(&Event, voidptr)` - a callback that will be fired for every event received.
+    On Unix, consecutive text bytes in a read share one event. A following key or mouse
+    escape sequence produces a separate event.
 - `cleanup_fn fn(voidptr)` - a callback that will be fired once, before the application exits.
 - `fail_fn  fn(string)` - a callback that will be fired
     if a fatal error occurs during app initialization.
@@ -64,11 +66,14 @@ See the `/examples/term.ui/` folder for more usage examples.
 - `frame_rate int = 30` - the number of times per second that the `frame` callback will be fired.
     30fps is a nice balance between smoothness and performance,
     but you can increase or lower it as you wish.
-- `hide_cursor bool` - whether to hide the mouse cursor. Useful if you want to use your own.
+- `hide_cursor bool` - hide the terminal cursor while running. Windows cleanup restores it.
 - `capture_events bool` - sets the terminal into raw mode, which makes it intercept some
     escape codes such as `ctrl + c` and `ctrl + z`.
     Useful if you want to use those key combinations in your app.
 - `mouse_enabled bool` - enables terminal mouse tracking for `mouse_*` events.
+    On Windows, releasing the last pressed button sends `.mouse_up` without waiting for movement.
+    On Unix, horizontal SGR wheel reports set `direction` to `.left` or `.right` on
+    `.mouse_scroll` events.
     Leave this off unless your app actually handles mouse input, so the terminal can still use the
     mouse for regular text selection and copy/paste.
 - `window_title string` - sets the title of the terminal window.
@@ -83,6 +88,19 @@ See the `/examples/term.ui/` folder for more usage examples.
 All of these fields may be omitted, in which case, the default value will be used.
 In the case of the various callbacks, they will not be fired if a handler has not been specified.
 
+
+On Unix, an unsuccessful read leaves buffered input intact. `flush()` resumes
+short writes and retries interruptions. When nonblocking output is temporarily
+full, it waits for space before continuing the frame.
+
+On Unix, the default `SIGTSTP` handler restores the terminal and suspends the process.
+`SIGCONT` reapplies terminal settings without registering extra cleanup handlers.
+
+On Windows, the context reports window dimensions at initialization. Key events leave
+`width` and `height` at zero. Resize events carry the updated dimensions.
+
+On Unix, `term.ui` recognizes the Home and End sequences sent by rxvt (`ESC [ 7 ~` and
+`ESC [ 8 ~`) and their variants with modifier parameters.
 
 #### FAQ
 
@@ -99,6 +117,10 @@ and cannot be fully fixed unless your console implements the
 [synchronized updates spec](https://gitlab.com/gnachman/iterm2/-/wikis/synchronized-updates-spec).
 It can be reduced *drastically*, though, by using the rendering methods built in to the module,
 and by only painting frames when your app's content has actually changed.
+
+On Unix, startup checks whether the cursor moved during the synchronized update probe.
+If either cursor report is missing or incomplete, synchronized updates stay disabled
+and the probe skips cursor restoration.
 
 Q: Why does the module only emit `keydown` events, and not `keyup` like `sokol`/`gg`?
 A: `term.ui` emits `key_up` on Windows and on terminals that support the kitty keyboard

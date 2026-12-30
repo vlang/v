@@ -41,3 +41,11 @@ fn test_serves_requests_on_the_default_dual_stack_socket() {
 	serves_requests(.ip6, '127.0.0.1')
 	serves_requests(.ip6, '[::1]')
 }
+
+fn test_new_returns_resolver_error() {
+	picoev.new(host: '127.0.0.1', family: .ip, port: 65536) or {
+		assert err.code() == net.err_port_out_of_range.code()
+		return
+	}
+	assert false
+}

@@ -415,3 +415,62 @@ fn test_invalid_template_extension_returns_internal_server_error() {
 	assert rendered == internal_server_error
 	assert manager.compiled_template_count() == 0
 }
+
+fn test_html_compression_keeps_word_separators() ! {
+	os.write_file(os.join_path(dtm2_test_root(), 'words.html'), '<p>Hello\nworld\tfrom  \n V</p>')!
+	mut manager := initialize(template_dir: dtm2_test_root())
+	assert manager.expand('words.html') == '<p>Hello world from V</p>'
+	assert compress_html_output('<b>a\r\nb</b>\n\t<i>c</i>') == '<b>a b</b><i>c</i>'
+}
+
+fn test_html_compression_preserves_whitespace_sensitive_elements() ! {
+	html := '<pre class="code">\n  a\t b\n</pre>\n<textarea>one\n  two</textarea>' +
+		'<SCRIPT>\n// start\nrun()\n</script>\n<style>\na { white-space: pre; }\n</style>'
+	os.write_file(os.join_path(dtm2_test_root(), 'verbatim.html'), html)!
+	mut manager := initialize(template_dir: dtm2_test_root())
+	assert manager.expand('verbatim.html') == html.replace('>\n<', '><')
+}
+
+fn test_html_compression_recognizes_whole_tag_names() {
+	assert compress_html_output('<prefix>one\ntwo</prefix>') == '<prefix>one two</prefix>'
+	script := '<Script data-x=">">" </scripted> "  \n\tgo()\n</SCRIPT >'
+	assert compress_html_output(script + '\n<p>one\ntwo</p>') == script + '<p>one two</p>'
+	assert compress_html_output('<pre>  a\nb') == '<pre>  a\nb'
+}
+
+fn test_html_compression_ignores_tag_text_in_comments_and_attributes() {
+	markup := '<!-- <pre> --><div title="<script>  example">'
+	assert compress_html_output(markup + 'one\ntwo</div>') == markup + 'one two</div>'
+}
+
+fn test_xml_compression_respects_self_closing_tags() ! {
+	os.write_file(os.join_path(dtm2_test_root(), 'empty.xml'), '<pre class="empty" /><p>a\nb</p>')!
+	mut manager := initialize(template_dir: dtm2_test_root())
+	assert manager.expand('empty.xml') == '<pre class="empty" /><p>a b</p>'
+}
+
+fn test_pre_preserves_whitespace_after_apparent_closing_tags() {
+	for markup in [
+		'<!-- </pre> -->',
+		'<span title="> </pre>">text</span>',
+		"<span title='</PRE>'>text</span>",
+		'<script>const text = "</pre>"</script>',
+		'<textarea></pre></textarea>',
+		'<pre>nested</pre>',
+	] {
+		block := '<pre>${markup}a\n  b</pre>'
+		assert compress_html_output(block + '\n<p>one\ntwo</p>') == block + '<p>one two</p>'
+	}
+}
+
+fn test_html_compression_preserves_elements_with_trailing_slashes() ! {
+	mut manager := initialize(template_dir: dtm2_test_root())
+	for tag in ['script', 'style', 'pre', 'textarea'] {
+		for attr in [' data-path=/assets/', ' /', '/'] {
+			block := '<${tag}${attr}>// start\nrun()\n</${tag}>'
+			name := '${tag}_${attr.len}.html'
+			os.write_file(os.join_path(dtm2_test_root(), name), block + '\n<p>a\nb</p>')!
+			assert manager.expand(name) == block + '<p>a b</p>'
+		}
+	}
+}

@@ -700,6 +700,26 @@ message Demo { reserved 2; string a = 2; }
 	assert res.errors[0].contains('reserves')
 }
 
+fn test_resolver_rejects_implementation_reserved_field_numbers() {
+	f := parse_text('numbers.proto', 'syntax = "proto3";
+package demo;
+message Demo {
+  int32 before = 18999;
+  int32 first = 19000;
+  int32 middle = 19500;
+  int32 last = 19999;
+  int32 after = 20000;
+}
+')!
+	res := resolve_files([f], 'demo')!
+	assert res.errors.len == 3
+	errors := res.errors.join_lines()
+	assert errors.contains('Demo.first uses field number 19000')
+	assert errors.contains('Demo.middle uses field number 19500')
+	assert errors.contains('Demo.last uses field number 19999')
+	assert errors.contains('reserved for the protobuf implementation')
+}
+
 fn test_resolver_rejects_a_bad_map_key() {
 	// A float map key does not survive a round trip reliably, so protobuf does
 	// not allow one.
@@ -1155,8 +1175,34 @@ fn test_emit_defaults_reaches_the_field_guards() {
 	// The flag is public API and nothing read it, because the generated code
 	// always passed a zero EncodeOpts. It is now ORed into each presence test.
 	assert out.contains('if opts.emit_defaults || msg.delta != 0 {')
-	assert out.contains('if opts.emit_defaults || msg.ratio != 0.0 {')
+	assert out.contains('if opts.emit_defaults || pb_bits.f64_bits(msg.ratio) != 0 {')
 	assert !out.contains('if msg.delta != 0 {')
+}
+
+fn test_generated_float_fields_preserve_negative_zero() ! {
+	f := parse_text('floats.proto', 'syntax = "proto3";
+message Floats {
+  float single = 1;
+  double wide = 2;
+  map<int32, float> entries = 3;
+}
+')!
+	res := resolve_files([f], 'floats')!
+	assert res.errors.len == 0, res.errors.join_lines()
+	assert module_name_conflict('pb_bits', res) != ''
+	assert module_name_conflict('pb_bits', ResolvedFile{}) == ''
+	dir := write_roundtrip('floats', res)
+	run_module_test(dir, 'round_trip_test.v', 'module floats
+
+fn test_negative_zero_round_trip() ! {
+	assert Floats{}.encode()! == []u8{}
+	wire := [u8(0x0d), 0, 0, 0, 0x80,
+		0x11, 0, 0, 0, 0, 0, 0, 0, 0x80,
+		0x1a, 7, 8, 1, 0x15, 0, 0, 0, 0x80]
+	msg := decode_floats(wire)!
+	assert msg.encode()! == wire
+}
+')!
 }
 
 fn test_emit_defaults_does_not_change_explicit_presence() {

@@ -87,6 +87,10 @@ fn read_next_token(mut lexer Lexer, start int) !&Token {
 		}
 
 		code := body[position]
+		if code == 0xef && position + 2 < body_length && body[position + 1] == 0xbb && body[position + 2] == 0xbf {
+			position += 3
+			continue
+		}
 
 		// println('code : "${code.ascii_str()}"')
 
@@ -105,7 +109,7 @@ fn read_next_token(mut lexer Lexer, start int) !&Token {
 			//   - "Space (U+0020)"
 			//
 			// Comma :: ,
-			0xfeff, 0x0009, 0x0020, 0x002c {
+			0x0009, 0x0020, 0x002c {
 				position += 1
 				continue
 			}

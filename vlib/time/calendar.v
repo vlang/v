@@ -54,7 +54,7 @@ pub fn (m MonthCode) str() string {
 
 // parse_month_code reads a CLDR month code.
 pub fn parse_month_code(s string) !MonthCode {
-	if s.len < 3 || s.len > 4 || s[0] != `M` {
+	if s.len < 3 || s.len > 4 || s[0] != `M` || !s[1].is_digit() || !s[2].is_digit() {
 		return error('invalid month code: "${s}"')
 	}
 	n := s[1..3].int()

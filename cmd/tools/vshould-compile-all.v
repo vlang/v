@@ -135,6 +135,6 @@ const exe_extension = if os.user_os() == 'windows' {
 }
 
 fn executable_name(source string) string {
-	basepath := source.replace(os.file_ext(source), '')
+	basepath := source[..source.len - os.file_ext(source).len]
 	return basepath + exe_extension
 }

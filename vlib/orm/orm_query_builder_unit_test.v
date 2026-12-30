@@ -114,6 +114,17 @@ fn test_include_and_then_include_paths() {
 	assert q.include_paths[0] == ['children']
 }
 
+fn test_repeated_limit_and_offset_replace_bindings() ! {
+	mut conn := &QbFakeConn{}
+	mut q := new_query[QbParent](conn)
+	q.limit(10)!.limit(5)!
+	assert q.data.data == [Primitive(5)]
+	assert q.data.types == [type_idx['int']]
+	q.offset(20)!.offset(3)!.limit(4)!
+	assert q.data.data == [Primitive(4), Primitive(3)]
+	assert q.data.types == [type_idx['int'], type_idx['int']]
+}
+
 fn test_limit_offset_select_order_and_distinct() {
 	mut conn := &QbFakeConn{}
 	mut q := new_query[QbParent](conn)
@@ -201,6 +212,42 @@ fn test_where_and_or_where_accumulate() {
 	}
 }
 
+fn test_where_rejects_incomplete_expressions() ! {
+	mut conn := &QbFakeConn{}
+	mut q := new_query[QbParent](conn)
+	q.where('id = ?', 1)!
+	for condition in ['id', 'id =', '()', '(id =)', 'id = AND id IS NULL'] {
+		if _ := q.where(condition) {
+			assert false, 'accepted ${condition}'
+		}
+	}
+	for condition in ['id = ? AND', 'id = ? OR id', '(id = ? AND)', 'id IS NULL ?'] {
+		if _ := q.or_where(condition, 2) {
+			assert false, 'accepted ${condition}'
+		}
+	}
+	assert q.where.fields == ['id']
+	assert q.where.data == [Primitive(1)]
+	assert q.where.is_and.len == 0
+	q.or_where('(id IS NULL OR id IS NOT NULL) ')!
+	assert q.where.is_and == [false, false]
+}
+
+fn test_where_rejects_missing_closing_parenthesis() ! {
+	mut conn := &QbFakeConn{}
+	mut q := new_query[QbParent](conn)
+	if _ := q.where('id = ? AND ((id = ? OR id = ?)', 1, 2, 3) {
+		assert false, 'accepted an unclosed group'
+	} else {
+		assert err.msg().contains('missing `)`')
+	}
+	assert !q.config.has_where
+	assert q.where.fields.len == 0
+	assert q.where.parentheses.len == 0
+	q.where('((id = ? OR id = ?))', 1, 2)!
+	assert q.where.parentheses == [[0, 1], [0, 1]]
+}
+
 fn test_reset_clears_state_but_keeps_table() {
 	mut conn := &QbFakeConn{}
 	mut q := new_query[QbParent](conn)
@@ -216,10 +263,34 @@ fn test_reset_clears_state_but_keeps_table() {
 	assert q.include_paths.len == 0
 }
 
+struct QbSmallNumbers {
+	id       int @[primary]
+	small    i16
+	quantity u8
+	amount   f32
+}
+
+fn test_sum_widens_small_fields_only_for_the_aggregate() ! {
+	mut conn := &QbFakeConn{}
+	q := new_query[QbSmallNumbers](conn)
+	for field in ['small', 'quantity'] {
+		cfg := q.build_aggregate_config(.sum, field)!
+		assert cfg.types == [type_idx['i64']]
+	}
+	total := q.build_aggregate_config(.sum, 'amount')!
+	assert total.types == [type_idx['f64']]
+	minimum := q.build_aggregate_config(.min, 'small')!
+	assert minimum.types == [type_idx['i16']]
+	maximum := q.build_aggregate_config(.max, 'quantity')!
+	assert maximum.types == [type_idx['u8']]
+}
+
 fn test_aggregate_config_and_aggregate_values() {
 	mut conn := &QbFakeConn{}
 	q := new_query[QbParent](conn)
+	q.order(.asc, 'id')!.limit(1)!.offset(2)!
 	count := q.build_aggregate_config(.count, '')!
+	assert !count.has_order && !count.has_limit && !count.has_offset
 	assert count.aggregate_kind == .count
 	assert count.types == [type_idx['int']]
 	assert count.fields.len == 0

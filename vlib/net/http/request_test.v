@@ -272,6 +272,59 @@ fn test_parse_multipart_form_issue_24974_cooked() {
 	assert files['files'][0].content_type == 'image/jpeg'
 }
 
+fn test_parse_multipart_form_file_without_content_type() {
+	// The Content-Type of a part is optional and defaults to text/plain (RFC 7578, section 4.4).
+	_, files := http.parse_multipart_form('--B\r\nContent-Disposition: form-data; name="f"; filename="a.txt"\r\n\r\ndata\r\n--B--\r\n',
+		'B')
+	assert files == {
+		'f': [
+			http.FileData{
+				filename:     'a.txt'
+				content_type: 'text/plain'
+				data:         'data'
+			},
+		]
+	}
+}
+
+fn test_parse_multipart_form_part_headers_in_any_order() {
+	form, files := http.parse_multipart_form('--B\r\nContent-Type: text/plain\r\nContent-Disposition: form-data; name="a"\r\n\r\nv\r\n--B\r\nContent-Type: image/png\r\ncontent-disposition: form-data; name="f"; filename="p.png"\r\n\r\nPNG\r\n--B--\r\n',
+		'B')
+	assert form == {
+		'a': 'v'
+	}
+	assert files['f'] == [
+		http.FileData{
+			filename:     'p.png'
+			content_type: 'image/png'
+			data:         'PNG'
+		},
+	]
+}
+
+fn test_parse_multipart_form_field_with_extra_headers() {
+	form, files := http.parse_multipart_form('--B\r\nContent-Disposition: form-data; name="a"\r\nContent-Type: text/plain\r\n\r\nv\r\n--B\r\nContent-Disposition: form-data; name="f"; filename="a.txt"\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: binary\r\n\r\ndata\r\n--B--\r\n',
+		'B')
+	assert form == {
+		'a': 'v'
+	}
+	assert files['f'] == [
+		http.FileData{
+			filename:     'a.txt'
+			content_type: 'text/plain'
+			data:         'data'
+		},
+	]
+}
+
+fn test_parse_multipart_form_blank_line_with_spaces() {
+	form, _ := http.parse_multipart_form('--B\r\nContent-Disposition: form-data; name="t"\r\n \r\nhello\r\n--B--\r\n',
+		'B')
+	assert form == {
+		't': 'hello'
+	}
+}
+
 fn test_parse_request_head_str_basic() {
 	s := 'GET / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 0\r\n\r\n'
 	req := http.parse_request_head_str(s) or { panic('did not parse: ${err}') }
@@ -454,4 +507,14 @@ fn test_prepare_uses_fetch_config_timeouts() {
 
 fn test_get_does_not_wait_for_timeout_when_chunked_body_is_complete() {
 	assert_get_does_not_wait_for_timeout('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n2\r\nok\r\n0\r\n\r\n')!
+}
+
+fn test_multipart_quoted_disposition_parameters() {
+	field := r'Content-Disposition: form-data; name="a;\"b"'
+	file := r'Content-Disposition: form-data; name="f;x"; filename="a;b\"c\\d.txt"'
+	body := '--B\r\n${field}\r\n\r\nv\r\n--B\r\n${file}\r\nContent-Type: text/plain\r\n\r\ndata\r\n--B--\r\n'
+	form, files := http.parse_multipart_form(body, 'B')
+	assert form['a;"b'] == 'v'
+	assert files['f;x'][0].filename == r'a;b"c\d.txt'
+	assert files['f;x'][0].data == 'data'
 }

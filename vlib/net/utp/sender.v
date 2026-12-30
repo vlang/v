@@ -140,7 +140,7 @@ fn (mut sender Sender) update_window(acked_bytes int, delay u32, now u64) {
 
 // acknowledge ignores stale ACKs and rejects ACKs for sequence numbers never
 // sent. Selective ACKs outside the live window cannot release unsent data.
-fn (mut sender Sender) acknowledge(ack u16, mask []u8, delay u32, now u64) !AckResult {
+fn (mut sender Sender) acknowledge(ack u16, mask []u8, delay u32, now u64, can_duplicate bool) !AckResult {
 	advance := seq_distance(sender.last_ack, ack)
 	if advance >= 32768 {
 		return AckResult{}
@@ -170,10 +170,10 @@ fn (mut sender Sender) acknowledge(ack u16, mask []u8, delay u32, now u64) !AckR
 			sender.sent[i] = packet
 		}
 	}
-	if advance == 0 && sender.sent.len > 0 {
-		sender.duplicate_acks = math.min(3, sender.duplicate_acks + 1)
-	} else {
+	if advance > 0 || sender.sent.len == 0 {
 		sender.duplicate_acks = 0
+	} else if can_duplicate {
+		sender.duplicate_acks = math.min(3, sender.duplicate_acks + 1)
 	}
 	sender.last_ack = ack
 	if acked_bytes > 0 {

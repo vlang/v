@@ -12,41 +12,36 @@ fn main() {
 }
 "
 
-fn test_partial_eval_prunes_dead_branches() {
-	root := os.join_path(os.vtmp_dir(), 'v_partial_eval_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, partial_eval_fixture) or { panic(err) }
+const partial_eval_root = os.join_path(os.vtmp_dir(), 'v_partial_eval_${os.getpid()}')
+const partial_eval_source = os.join_path(partial_eval_root, 'main.v')
+const partial_eval_exe = os.join_path(partial_eval_root, 'main.exe')
 
-	plain_c := os.join_path(root, 'plain.c')
-	plain := os.exec([@VEXE, '-o', plain_c, source])
+fn testsuite_begin() {
+	os.mkdir_all(partial_eval_root)!
+	os.write_file(partial_eval_source, partial_eval_fixture)!
+	// Explicit -b c keeps the generated C alongside the executable for both tests.
+	build := os.exec([@VEXE, '-partial-eval', '-b', 'c', '-o', partial_eval_exe, partial_eval_source])
+	assert build.exit_code == 0, build.output
+}
+
+fn testsuite_end() {
+	os.rmdir_all(partial_eval_root) or {}
+}
+
+fn test_partial_eval_prunes_dead_branches() {
+	plain_c := os.join_path(partial_eval_root, 'plain.c')
+	plain := os.exec([@VEXE, '-o', plain_c, partial_eval_source])
 	assert plain.exit_code == 0, plain.output
-	plain_text := os.read_file(plain_c) or { panic(err) }
+	plain_text := os.read_file(plain_c)!
 	assert plain_text.contains('dead_branch_marker')
 
-	folded_c := os.join_path(root, 'folded.c')
-	folded := os.exec([@VEXE, '-partial-eval', '-o', folded_c, source])
-	assert folded.exit_code == 0, folded.output
-	folded_text := os.read_file(folded_c) or { panic(err) }
+	folded_text := os.read_file(partial_eval_exe + '.c')!
 	assert !folded_text.contains('dead_branch_marker')
 	assert folded_text.contains('alive')
 }
 
 fn test_partial_eval_keeps_program_behaviour() {
-	root := os.join_path(os.vtmp_dir(), 'v_partial_eval_run_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, partial_eval_fixture) or { panic(err) }
-	exe := os.join_path(root, 'main.exe')
-	build := os.exec([@VEXE, '-partial-eval', '-o', exe, source])
-	assert build.exit_code == 0, build.output
-	run := os.exec([exe])
-	assert run.exit_code == 0
+	run := os.exec([partial_eval_exe])
+	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'alive'
 }

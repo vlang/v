@@ -28,7 +28,7 @@ fn frame(x voidptr) {
 		'int' { int(C.SIGINT) }
 		'term' { int(C.SIGTERM) }
 		'urg' { int(C.SIGURG) }
-		'tstp' { int(C.SIGTSTP) }
+		'tstp', 'suspend' { int(C.SIGTSTP) }
 		'cont' { int(C.SIGCONT) }
 		else { exit(7) }
 	}
@@ -36,6 +36,9 @@ fn frame(x voidptr) {
 	flush_stdout()
 	C.raise(i32(sig))
 	// only reached when the signal does not end the program
+	if os.args[1] == 'cont' {
+		C.raise(i32(sig))
+	}
 	exit(5)
 }
 

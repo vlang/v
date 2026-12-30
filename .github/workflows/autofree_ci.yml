@@ -128,7 +128,9 @@ jobs:
           check env VFLAGS='-cc clang' ./v -silent "$lookup"
           check env VFLAGS='-cc gcc' ./v -silent "$lookup"
           # The heap tracker checks the lookup itself; map-literal leaks have separate coverage.
-          check env VFLAGS='-cc clang -g -cflags -fsanitize=address -cflags -fno-omit-frame-pointer' \
+          # The GC does not scan the stack that detect_stack_use_after_return moves locals to,
+          # so it frees the test's own data while it is in use; -gc none keeps the stack check.
+          check env VFLAGS='-cc clang -gc none -g -cflags -fsanitize=address -cflags -fno-omit-frame-pointer' \
             ASAN_OPTIONS=halt_on_error=1:detect_stack_use_after_return=1:detect_leaks=0 ./v -silent "$lookup"
       - name: Check compound assignments, clones, appends and borrowed values
         id: language

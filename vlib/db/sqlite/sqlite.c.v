@@ -99,6 +99,14 @@ pub struct Row {
 pub mut:
 	vals  []string
 	names []string
+mut:
+	nulls []bool @[skip]
+}
+
+// is_null reports whether the result column at `index` was SQL NULL.
+// It returns false for out-of-range indexes and rows without NULL metadata.
+pub fn (row Row) is_null(index int) bool {
+	return index >= 0 && index < row.nulls.len && row.nulls[index]
 }
 
 // val returns the value at `index`.
@@ -189,7 +197,9 @@ fn C.sqlite3_free(voidptr)
 
 fn C.sqlite3_malloc64(i64) voidptr
 
-fn C.sqlite3_serialize(&C.sqlite3, &char, &i64, u32) &u8
+type C.sqlite3_int64 = i64
+
+fn C.sqlite3_serialize(&C.sqlite3, &char, &C.sqlite3_int64, u32) &u8
 
 fn C.sqlite3_deserialize(&C.sqlite3, &char, &u8, i64, i64, u32) i32
 
@@ -206,9 +216,14 @@ pub fn connect(path string) !DB {
 		unsafe { free(path_cstr) }
 	}
 	code := C.sqlite3_open(path_cstr, &db)
-	if code != 0 {
+	if code != sqlite_ok {
+		// Copy the message before closing the handle returned by a failed open.
+		msg := unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db))) }
+		if db != nil {
+			C.sqlite3_close(db)
+		}
 		return &SQLError{
-			msg:  unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db))) }
+			msg:  msg
 			code: code
 		}
 	}
@@ -277,8 +292,9 @@ pub fn (db &DB) to_bytes() ![]u8 {
 			code: sqlite_error
 		}
 	}
-	mut size := i64(0)
-	ptr := C.sqlite3_serialize(db.conn, 0, &size, 0)
+	mut native_size := C.sqlite3_int64(0)
+	ptr := C.sqlite3_serialize(db.conn, 0, &native_size, 0)
+	size := i64(native_size)
 	if ptr == nil {
 		return &SQLError{
 			msg:  unsafe { cstring_to_vstring(&char(C.sqlite3_errmsg(db.conn))) }
@@ -387,8 +403,36 @@ pub fn (db &DB) q_string(query string) !string {
 	if code != sqlite_row {
 		return db.error_message(code, query)
 	}
-	val := &u8(C.sqlite3_column_text(stmt, 0))
-	return if val != &u8(nil) { unsafe { tos_clone(val) } } else { '' }
+	return column_string(stmt, 0)
+}
+
+fn column_string(stmt &C.sqlite3_stmt, index int) string {
+	value := C.sqlite3_column_text(stmt, index)
+	if value == nil {
+		return ''
+	}
+	len := C.sqlite3_column_bytes(stmt, index)
+	// Copy the exact byte count before SQLite advances or finalizes the statement.
+	return unsafe { tos(value, len).clone() }
+}
+
+fn read_row(stmt &C.sqlite3_stmt, names []string) Row {
+	mut row := Row{
+		names: names.clone()
+		vals:  []string{cap: names.len}
+	}
+	for i in 0 .. names.len {
+		if C.sqlite3_column_type(stmt, i) == sqlite_null {
+			if row.nulls.len == 0 {
+				row.nulls = []bool{len: names.len}
+			}
+			row.nulls[i] = true
+			row.vals << ''
+		} else {
+			row.vals << column_string(stmt, i)
+		}
+	}
+	return row
 }
 
 // exec_map executes the query on the given `db`, and returns an array of maps of strings, or an error on failure
@@ -423,8 +467,7 @@ pub fn (db &DB) exec_map(query string) ![]map[string]string {
 		}
 		mut row := map[string]string{}
 		for i in 0 .. nr_cols {
-			val := &u8(C.sqlite3_column_text(stmt, i))
-			row[col_names[i]] = if val != nil { unsafe { tos_clone(val) } } else { '' }
+			row[col_names[i]] = column_string(stmt, i)
 		}
 		rows << row
 	}
@@ -436,22 +479,62 @@ pub fn (db &DB) exec_map(query string) ![]map[string]string {
 
 fn C.sqlite3_memory_used() i64
 
-// exec executes the query on the given `db`, and returns an array of all the results, or an error on failure
+// SQLite reports the tail after the first full statement, including trigger bodies.
+// Do not prepare a second statement just to validate it, since some pragmas run at prepare time.
+fn has_sql_after_statement(tail string) bool {
+	mut i := 0
+	for i < tail.len {
+		if tail[i] in [` `, `\t`, `\n`, `\r`, `\f`, `;`] {
+			i++
+		} else if tail[i] == `-` && i + 1 < tail.len && tail[i + 1] == `-` {
+			for i < tail.len && tail[i] != `\n` { i++ }
+		} else if tail[i] == `/` && i + 1 < tail.len && tail[i + 1] == `*` {
+			i += 2
+			for i + 1 < tail.len && !(tail[i] == `*` && tail[i + 1] == `/`) { i++ }
+			if i + 1 >= tail.len { return false }
+			i += 2
+		} else {
+			return true
+		}
+	}
+	return false
+}
+
+// exec executes one SQL statement and returns its rows. Additional statements are rejected
+// before stepping the first statement. Trailing comments and empty statements are allowed.
 pub fn (db &DB) exec(query string) ![]Row {
+	_, rows := db.exec_with_columns(query)!
+	return rows
+}
+
+// exec_with_columns executes a single statement and returns its column names and rows.
+// Column names remain available even when no rows match the query.
+pub fn (db &DB) exec_with_columns(query string) !([]string, []Row) {
 	$if trace_sqlite ? {
 		eprintln('> exec query: "${query}"')
 	}
 	stmt := &C.sqlite3_stmt(nil)
-	mut code := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, 0)
+	tail := &char(nil)
+	code := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, &tail)
 	if code != sqlite_ok {
 		return db.error_message(code, query)
 	}
 	defer {
 		C.sqlite3_finalize(stmt)
 	}
+	if tail != nil {
+		// SQLite points tail into the input buffer, which remains alive throughout exec.
+		offset := int(uint(tail) - uint(query.str))
+		if offset < query.len && has_sql_after_statement(query[offset..]) {
+			return &SQLError{
+				msg:  'exec accepts a single SQL statement'
+				code: sqlite_error
+			}
+		}
+	}
 	if stmt == nil {
 		// an empty or comment-only query compiles to no statement, and stepping it is a misuse
-		return []Row{}
+		return []string{}, []Row{}
 	}
 	nr_cols := C.sqlite3_column_count(stmt)
 	mut col_names := []string{cap: nr_cols}
@@ -466,23 +549,12 @@ pub fn (db &DB) exec(query string) ![]Row {
 		if res != sqlite_row {
 			break
 		}
-		mut row := Row{
-			names: col_names.clone()
-		}
-		for i in 0 .. nr_cols {
-			val := &u8(C.sqlite3_column_text(stmt, i))
-			if val == &u8(nil) {
-				row.vals << ''
-			} else {
-				row.vals << unsafe { tos_clone(val) }
-			}
-		}
-		rows << row
+		rows << read_row(stmt, col_names)
 	}
 	if is_error(res) {
 		return db.error_message(res, query)
 	}
-	return rows
+	return col_names, rows
 }
 
 // exec_one executes a query on the given `db`.
@@ -534,8 +606,8 @@ pub fn (db &DB) exec_none(query string) int {
 	return code
 }
 
-// exec_param_many executes a query with parameters provided as ?,
-// and returns either an error on failure, or the full result set on success
+// exec_param_many executes a query with ? placeholders and returns all result rows.
+// Each parameter row starts with NULL bindings. Empty SQL returns no rows.
 pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 	$if trace_sqlite ? {
 		eprintln('> exec_param_many query: "${query}", params: ${params}')
@@ -549,6 +621,9 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 		C.sqlite3_finalize(stmt)
 	}
 
+	if stmt == nil {
+		return []Row{}
+	}
 	mut rows := []Row{}
 	nr_cols := C.sqlite3_column_count(stmt)
 	mut col_names := []string{cap: nr_cols}
@@ -572,18 +647,7 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 			if code == sqlite_done {
 				break
 			}
-			mut row := Row{
-				names: col_names.clone()
-			}
-			for i in 0 .. nr_cols {
-				val := &u8(C.sqlite3_column_text(stmt, i))
-				if val == &u8(nil) {
-					row.vals << ''
-				} else {
-					row.vals << unsafe { tos_clone(val) }
-				}
-			}
-			rows << row
+			rows << read_row(stmt, col_names)
 		}
 	} else if params is [][]string {
 		// Rows to process
@@ -603,20 +667,10 @@ pub fn (db &DB) exec_param_many(query string, params Params) ![]Row {
 				if code == sqlite_done {
 					break
 				}
-				mut row := Row{
-					names: col_names.clone()
-				}
-				for i in 0 .. nr_cols {
-					val := &u8(C.sqlite3_column_text(stmt, i))
-					if val == &u8(nil) {
-						row.vals << ''
-					} else {
-						row.vals << unsafe { tos_clone(val) }
-					}
-				}
-				rows << row
+				rows << read_row(stmt, col_names)
 			}
 			C.sqlite3_reset(stmt)
+			C.sqlite3_clear_bindings(stmt)
 		}
 	}
 
@@ -771,7 +825,7 @@ fn (db &DB) in_transaction() bool {
 // tables returns the names of all user tables in the database.
 pub fn (db &DB) tables() ![]string {
 	rows :=
-		db.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")!
+		db.exec("SELECT name FROM sqlite_master WHERE type='table' AND lower(name) NOT GLOB 'sqlite_*' ORDER BY name")!
 	return rows.map(it.vals[0])
 }
 
@@ -807,8 +861,12 @@ pub fn (db &DB) db_size() !i64 {
 	return pc[0].vals[0].i64() * ps[0].vals[0].i64()
 }
 
-// reset returns the connection to initial state for reuse
+// reset rolls back an active transaction before the connection is reused.
 pub fn (mut db DB) reset() ! {
+	if !db.is_open {
+		return error('sqlite: database is not open')
+	}
+	db.rollback()!
 }
 
 // validate checks if the connection is still usable

@@ -63,6 +63,24 @@ s := db.schema('users')!
 size := db.db_size()!
 ```
 
+# Query results
+
+Pass one statement per `exec` call. It rejects additional SQL before stepping the statement.
+Trailing comments and extra semicolons are allowed.
+
+`exec_with_columns` follows the same rules and returns both column names and rows.
+An empty query result retains its column names. Statements without result columns
+return two empty arrays.
+
+`exec`, `exec_map`, `q_string` and parameterized queries preserve embedded zero bytes in
+text and blob values. SQL NULL values are returned as empty strings.
+For query results returned as rows, `row.is_null(i)` distinguishes SQL NULL from empty
+text at zero-based column index `i`. It returns false for invalid indexes.
+
+`exec_param_many` returns no rows for empty or comment-only SQL, including when called on
+a prepared statement. When passing multiple parameter rows to `DB.exec_param_many`, each
+row starts with all placeholders set to SQL NULL.
+
 # In-Memory Images
 
 `to_bytes()` serializes the main database to a detached byte image, and
@@ -85,17 +103,26 @@ is closed, so the source bytes need not outlive the call.
 
 # Interactive CLI
 
+A dot command passed on the command line exits with status 1 on error.
+In interactive mode, the prompt remains available after a failed dot command.
+
 V includes a built-in SQLite CLI as a replacement for `sqlite3`:
 
 ```sh
 v sqlite mydb.db
 ```
 
+Opening a database at startup or with `.open` preserves its journal mode.
+Run `PRAGMA journal_mode=WAL;` to enable write-ahead logging explicitly.
+
 Features include a full readline REPL with history and tab
 completion, 9 output modes (`table`, `box`, `markdown`, `csv`,
 `json`, `line`, `html`, `insert`, `quote`), `.dump`,
 `.import`/`.export`, `.backup`, session control, and schema tools.
+The prompt preserves blank lines and spaces inside multiline SQL string literals.
 Run `.help` inside the REPL for the full command list.
+
+`.dump` preserves AUTOINCREMENT counters even when the highest numbered rows were deleted.
 
 # Performance Tips
 

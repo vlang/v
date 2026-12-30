@@ -168,8 +168,8 @@ fn (app &App) index(mut ctx) veb.Result {
 
 To clear the anti-CSRF cookies, call `clear_csrf_token` with the user context.
 Both the signed cookie and the cookie holding the token expire immediately with
-`Max-Age=0`, using `ctx.config.cookie_name` and `ctx.config.cookie_path` to match
-the original cookies.
+`Max-Age=0`, using the same `cookie_name`, `cookie_path` and `cookie_domain` as the
+original cookies.
 
 **Example:**
 
@@ -258,10 +258,11 @@ In some cases (like if your server is behind a proxy), the Origin or Referer hea
 not be present. If that is your case you can set `check_origin_and_referer` to `false`.
 Request will now be accepted when the Origin _or_ Referer header is valid.
 
-### Share csrf cookie with subdomains
+### Share CSRF cookies with subdomains
 
-If you need to share the CSRF-token cookie with subdomains, you can set
-`same_site` to `.same_site_lax_mode`.
+By default, both cookies omit the `Domain` attribute and apply only to the host that set them.
+To share both cookies with all subdomains of `example.com`, set `cookie_domain: 'example.com'`
+in `CsrfConfig`. Use this only if you trust all those subdomains.
 
 ## Configuration
 

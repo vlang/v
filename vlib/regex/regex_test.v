@@ -838,6 +838,14 @@ const test_quantifier_sequences_list = [
 	r'+{3}.*\+{3}{4}',
 ]
 
+fn test_utf8_after_long_quantifier() {
+	for pattern in [r'a{2}é', r'a{2,3}é', r'a{2,}é'] {
+		mut re := regex.regex_opt(pattern) or { panic(err) }
+		assert re.matches_string('aaé')
+		assert !re.matches_string('aae')
+	}
+}
+
 fn test_quantifier_sequences() {
 	for pattern in test_quantifier_sequences_list {
 		_, re_err, _ := regex.regex_base(pattern)
@@ -1014,6 +1022,11 @@ const class_body_cases = [
 	ClassCase{r'^[a-zA-Z0-9]+$', 'aZ9_', false},
 	ClassCase{r'^[^0-9]+$', 'abc', true},
 	ClassCase{r'^[^0-9]+$', 'a1', false},
+	ClassCase{r'[^^a]', '^', false},
+	ClassCase{r'[^^a]', 'a', false},
+	ClassCase{r'[^^a]', 'b', true},
+	ClassCase{r'[^^]', '^', false},
+	ClassCase{r'[^^]', 'a', true},
 	ClassCase{r'^[a-z-]+$', 'a-b', true},
 	ClassCase{r'^[-a-z]+$', '-a', true},
 	ClassCase{r'^[\d]+$', '123', true},
@@ -1140,9 +1153,7 @@ fn test_char_class_ranges_cross_ascii_boundaries() {
 }
 
 // NOTE: `\x`.. and `\X`.. escapes are only parsed as bytes outside a class.
-// Inside one, the backslash is dropped and `x`, the digits and the `-` become
-// literal class members, so `[\x41-\x43]` is the set `{x, 4, 1}` plus the
-// range `1`..`\` and does match `ABCD` for reasons unrelated to hex.
+// Inside a class, `\x` is a literal `x`. In `[\x41-\x43]` the range runs from `1` to `x`.
 fn test_hex_escapes_are_not_parsed_inside_a_char_class() {
 	mut hex := regex.regex_opt(r'^[\x41]+$') or { panic(err) }
 	assert !hex.matches_string('A')
@@ -1150,6 +1161,7 @@ fn test_hex_escapes_are_not_parsed_inside_a_char_class() {
 
 	mut hex_range := regex.regex_opt(r'^[\x41-\x43]+$') or { panic(err) }
 	assert hex_range.matches_string('ABCD')
+	assert hex_range.matches_string('abc')
 }
 
 const unterminated_class_patterns = [r'[]', r'[]]', r'[^]', r'[a', r'[abc', r'[\d']!
@@ -1158,6 +1170,21 @@ fn test_unterminated_char_class_is_a_syntax_error() {
 	for pattern in unterminated_class_patterns {
 		_, re_err, _ := regex.regex_base(pattern)
 		assert re_err == regex.err_syntax_error, 'pattern "${pattern}" gave ${re_err}'
+	}
+}
+
+const reversed_range_patterns = [r'[z-a]', r'[9-0]', r'[Z-A]', r'[^z-a]', r'[Z-\B]', r'[β-α]']!
+
+fn test_reversed_char_class_range_is_a_syntax_error() {
+	for valid in [r'[a-a]', r'[a-\z]'] {
+		regex.regex_opt(valid) or { panic(err) }
+	}
+	for pattern in reversed_range_patterns {
+		_, re_err, _ := regex.regex_base(pattern)
+		assert re_err == regex.err_syntax_error, 'pattern "${pattern}" gave ${re_err}'
+		if _ := regex.regex_opt(pattern) {
+			assert false, 'pattern "${pattern}" should be rejected'
+		}
 	}
 }
 
@@ -1183,6 +1210,17 @@ fn test_char_class_literal_hyphens() {
 	assert negated.matches_string('123_')
 	assert !negated.matches_string('-')
 	assert !negated.matches_string('abc')
+}
+
+fn test_char_class_minus_after_shorthand() ! {
+	re := regex.regex_opt(r'^[\d-z]+$')!
+	assert re.matches_string('5-z')
+	assert !re.matches_string('m')
+	negated := regex.regex_opt(r'^[^\d-a]$')!
+	assert negated.matches_string('m')
+	assert !negated.matches_string('5')
+	assert !negated.matches_string('-')
+	assert !negated.matches_string('a')
 }
 
 fn test_char_class_minus_after_range() {
@@ -2361,7 +2399,7 @@ fn test_replace_by_fn_with_no_match_returns_the_input() {
 	assert re.replace_by_fn('', widen_repl) == ''
 }
 
-// `replace` on an empty input never enters the loop, so the result is empty.
+// A pattern requiring at least one digit cannot replace anything in empty input.
 fn test_replace_on_an_empty_input() {
 	re := regex.regex_opt(r'\d+') or { panic(err) }
 	assert re.replace('', '#') == ''
@@ -2618,15 +2656,26 @@ fn test_a_failed_match_keeps_the_groups_it_filled() {
 
 // A fresh regex has no group storage at all: `groups` is allocated by the
 // first match.
-// NOTE: `get_group_bounds_by_id` only guards on `group_count`, not on
-// `groups.len`, so calling it before the first match indexes an empty array
-// and panics. `get_group_by_id` guards on the values and is safe.
 fn test_groups_are_allocated_by_the_first_match() {
 	mut re := regex.regex_opt(r'(a)(b)') or { panic(err) }
 	assert re.groups.len == 0
 	assert re.get_group_by_id('ab', 0) == ''
 	assert re.get_group_by_id('ab', 1) == ''
 	assert re.get_group_list() == []regex.Re_group{}
+}
+
+fn test_group_queries_before_match_and_with_negative_id() {
+	mut re := regex.regex_opt(r'(?P<n>\d+)')!
+	name_start, name_end := re.get_group_bounds_by_name('n')
+	assert name_start == -1 && name_end == -1
+	assert re.get_group_by_name('12', 'n') == ''
+	id_start, id_end := re.get_group_bounds_by_id(0)
+	assert id_start == -1 && id_end == -1
+	re.match_string('12')
+	assert re.get_group_by_name('12', 'n') == '12'
+	negative_start, negative_end := re.get_group_bounds_by_id(-1)
+	assert negative_start == -1 && negative_end == -1
+	assert re.get_group_by_id('12', -1) == ''
 }
 
 fn test_negation_group_blocks_a_matching_prefix() {
@@ -2967,4 +3016,88 @@ fn test_alternation_keeps_documented_token_semantics() {
 	start, end := grouped.find('dogcat')
 	assert start == 0
 	assert end == 6
+}
+
+fn test_get_query_preserves_escaped_literals() {
+	for pattern in [r'1\.5\(a\)', r'\^\$\|\.\*\+\?\[\]\{\}\\', r'é\.λ😀'] {
+		re := regex.regex_opt(pattern)!
+		assert re.get_query() == pattern
+	}
+}
+
+fn test_get_query_preserves_character_class_escapes() {
+	for pattern in [r'[a\-z]', r'[\]a]', r'[\^\\]', r'[^\-\d]', r'[α-γ\-]'] {
+		re := regex.regex_opt(pattern)!
+		assert re.get_query() == pattern
+		mut rebuilt := regex.regex_opt(re.get_query())!
+		mut original := regex.regex_opt(pattern)!
+		for text in ['a', 'k', 'z', '-', ']', '^', '\\', '5', 'γ'] {
+			assert rebuilt.matches_string(text) == original.matches_string(text)
+		}
+	}
+}
+
+fn test_escaped_range_endpoints_are_literals() {
+	mut re := regex.regex_opt(r'^[!-\]]$')!
+	assert re.matches_string('A')
+	assert re.matches_string(']')
+	assert !re.matches_string('A]')
+	assert !re.matches_string('^')
+	for pattern in [r'[!-\]]', r'[!-\-]', r'[!-\\]', r'[\--\^]'] {
+		query := regex.regex_opt(pattern)!.get_query()
+		assert query == pattern
+	}
+	_, code, _ := regex.regex_base(r'[!-\d]')
+	assert code == regex.err_syntax_error
+}
+
+fn test_hex_escapes_retain_zero_bytes() {
+	mut single := regex.regex_opt(r'^a\x00b$')!
+	assert !single.matches_string('ab')
+	assert single.matches_string('a\x00b')
+	assert single.get_query() == r'^a\x00b$'
+	mut double := regex.regex_opt(r'^\X0041$')!
+	assert !double.matches_string('A')
+	assert double.matches_string('\x00A')
+	assert double.get_query() == r'^\x00\x41$'
+	mut zeros := regex.regex_opt(r'^\X0000$')!
+	assert zeros.matches_string('\x00\x00')
+	assert !zeros.matches_string('\x00')
+}
+
+fn test_search_preserves_utf8_boundaries_and_binary_offsets() {
+	mut re := regex.regex_opt(r'[^é]')!
+	assert re.find_all('é') == []int{}
+	assert re.replace_simple('é', '-') == 'é'
+	start, end := re.find('éz')
+	assert start == 2 && end == 3
+	from, to := re.find_from('éz', 1)
+	assert from == 2 && to == 3
+	assert re.find_all_str('éαé') == ['α']
+	mut empty := regex.regex_opt('')!
+	assert empty.find_all('é水😀') == [0, 0, 2, 2, 5, 5, 9, 9]
+	assert empty.split('é水😀') == ['é', '水', '😀']
+	empty.flag |= regex.f_bin
+	assert empty.find_all('é') == [0, 0, 1, 1, 2, 2]
+}
+
+fn test_search_continuous_capture_offsets_are_absolute() {
+	mut re := regex.regex_opt(r'(\d)+')!
+	re.group_csave_flag = true
+	re.find('ab12')
+	assert re.group_csave == [2, 0, 2, 3, 0, 3, 4]
+	re.find_from('éx12', 2)
+	assert re.group_csave == [2, 0, 3, 4, 0, 4, 5]
+	assert re.groups == [4, 5]
+}
+
+fn test_replacement_continues_after_empty_matches() {
+	mut re := regex.regex_opt(r'\d*')!
+	assert re.replace('a12b', '#') == '#a##b#'
+	for text in ['a12b', 'é12水', '12', ''] {
+		expected := re.replace_simple(text, '#')
+		assert re.replace(text, '#') == expected
+		assert re.replace_by_fn(text, bounds_replacement) == expected
+	}
+	assert re.replace_by_fn('é12', widen_repl) == '[]é[12][]'
 }

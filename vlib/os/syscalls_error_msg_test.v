@@ -106,14 +106,45 @@ fn test_write_file_on_a_folder() {
 	assert false, 'write_file over a folder succeeded'
 }
 
-// Only the errno-table builds: the libc write_file reports no error for /dev/full.
+fn check_full_device_write(err IError, what string) {
+	$if freestanding || syscalls {
+		check_reason(err, enospc, what)
+	} $else $if vlibc ? {
+		// Hosted vlibc reports the errno name instead of the libc description.
+		assert err.code() == enospc, '${what}: ${err.msg()}'
+	} $else {
+		assert err.msg().contains(os.posix_get_error_msg(enospc))
+	}
+}
+
+// Small writes can succeed in the stdio buffer and fail only when the stream is closed.
 fn test_write_file_on_a_full_device() {
-	$if linux && (freestanding || syscalls) {
+	$if linux {
 		os.write_file('/dev/full', 'x') or {
-			check_reason(err, enospc, 'write_file write')
+			check_full_device_write(err, 'write_file write')
 			return
 		}
 		assert false, 'write_file to /dev/full succeeded'
+	}
+}
+
+fn test_write_bytes_on_a_full_device() {
+	$if linux {
+		os.write_bytes('/dev/full', 'hello'.bytes()) or {
+			check_full_device_write(err, 'write_bytes write')
+			return
+		}
+		assert false, 'write_bytes to /dev/full succeeded'
+	}
+}
+
+fn test_write_lines_on_a_full_device() {
+	$if linux {
+		os.write_lines('/dev/full', ['hello']) or {
+			assert err.msg().contains(os.posix_get_error_msg(enospc))
+			return
+		}
+		assert false, 'write_lines to /dev/full succeeded'
 	}
 }
 

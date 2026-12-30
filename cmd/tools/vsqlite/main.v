@@ -105,7 +105,6 @@ fn main() {
 		eprintln('Error: cannot open "${args[0]}": ${err}')
 		exit(1)
 	}
-	db.exec_none('PRAGMA journal_mode=WAL')
 	db.exec_none('PRAGMA foreign_keys=ON')
 
 	mut app := App{
@@ -120,13 +119,14 @@ fn main() {
 			eprintln('Error: -f requires a file path')
 			exit(1)
 		}
-		app.exec_file(args[2])
+		if !app.exec_file(args[2]) {
+			exit(1)
+		}
 	} else {
 		cmd := args[1..].join(' ')
-		if cmd.starts_with('.') {
-			app.dot_cmd(cmd)
-		} else {
-			app.run(cmd)
+		ok := if cmd.starts_with('.') { app.dot_cmd(cmd) } else { app.run(cmd) }
+		if !ok {
+			exit(1)
 		}
 	}
 }
@@ -147,7 +147,7 @@ fn (mut app App) interactive_mode() {
 			break
 		}
 		trimmed := line.trim_space()
-		if trimmed == '' {
+		if buf.len == 0 && trimmed == '' {
 			continue
 		}
 		if buf.len == 0 {
@@ -175,7 +175,7 @@ fn (mut app App) interactive_mode() {
 }
 
 fn stmt_complete(lines []string) bool {
-	return lines.join('\n').trim_space().ends_with(';')
+	return sql_complete(lines.join('\n'))
 }
 
 fn (mut app App) load_history() {
@@ -254,54 +254,37 @@ fn (mut app App) run(stmt string) bool {
 	}
 	app.log_stmt(stmt)
 	app.trace_stmt(stmt)
-	upper := stmt.trim_space().to_upper()
-	is_query := upper.starts_with('SELECT') || upper.starts_with('PRAGMA')
-		|| upper.starts_with('EXPLAIN') || upper.starts_with('WITH') || upper.starts_with('VALUES')
-
-	if app.eqp && is_query && !upper.starts_with('EXPLAIN') {
+	upper := skip_sql_comments(stmt).to_upper()
+	if app.eqp && (upper.starts_with('SELECT') || upper.starts_with('PRAGMA')
+		|| upper.starts_with('WITH') || upper.starts_with('VALUES')) {
 		app.run_explain(stmt)
 	}
-
 	t0 := time.now()
-
-	if is_query {
-		rows := app.db.exec(stmt) or {
-			eprintln('Error: ${err}')
-			if app.bail {
-				exit(1)
-			}
-			return false
+	columns, rows := app.db.exec_with_columns(stmt) or {
+		eprintln('Error: ${err}')
+		if app.bail {
+			exit(1)
 		}
-		elapsed := time.since(t0)
-		if rows.len == 0 {
-			app.finish_output()
-			if app.timer {
-				println('Run time: ${format_duration(elapsed)}')
-			}
-			return true
-		}
+		return false
+	}
+	elapsed := time.since(t0)
+	if columns.len > 0 {
 		app.last_rows = rows
-		app.write_out(format_opts(rows, app.make_format_opts()))
-		app.write_out('(${rows.len} row${if rows.len == 1 { '' } else { 's' }})')
+		if rows.len > 0 || app.mode == .json {
+			app.write_out(format_opts(rows, app.make_format_opts()))
+		}
+		if rows.len > 0 && app.mode != .json {
+			app.write_out('(${rows.len} row${if rows.len == 1 { '' } else { 's' }})')
+		}
 		app.finish_output()
 		if app.timer {
 			println('Run time: ${format_duration(elapsed)}')
 		}
 	} else {
-		code := app.db.exec_none(stmt)
-		if code != 101 && code != 100 {
-			// sqlite_done=101, sqlite_row=100; anything else is an error
-			eprintln('Error: exec failed (code ${code})')
-			if app.bail {
-				exit(1)
-			}
-			return false
-		}
-		elapsed := time.since(t0)
 		affected := app.db.get_affected_rows_count()
-		last_id := app.db.last_insert_rowid()
 		if upper.starts_with('INSERT') {
-			println('Inserted 1 row (rowid: ${last_id})')
+			rowid := if affected > 0 { ' (rowid: ${app.db.last_insert_rowid()})' } else { '' }
+			println('Inserted ${affected} row${if affected == 1 { '' } else { 's' }}${rowid}')
 		} else if upper.starts_with('UPDATE') || upper.starts_with('DELETE') {
 			println('${affected} row${if affected == 1 { '' } else { 's' }} affected')
 		} else {
@@ -320,12 +303,13 @@ fn (mut app App) run(stmt string) bool {
 	return true
 }
 
-fn (mut app App) exec_file(path string) {
+fn (mut app App) exec_file(path string) bool {
 	content := os.read_file(path) or {
 		eprintln('Error reading "${path}": ${err}')
-		exit(1)
+		return false
 	}
 	mut count := 0
+	mut success := true
 	for stmt in split_statements(content) {
 		trimmed := stmt.trim_space()
 		// Strip comment-only lines to decide if the chunk has real SQL,
@@ -335,18 +319,22 @@ fn (mut app App) exec_file(path string) {
 		if sql_content == '' {
 			continue
 		}
-		app.run(trimmed)
+		if !app.run(trimmed) {
+			success = false
+		}
 		count++
 	}
 	println('Executed ${count} statement(s) from ${path}')
+	return success
 }
 
-fn (mut app App) read_file_repl(path string) {
+fn (mut app App) read_file_repl(path string) bool {
 	content := os.read_file(path) or {
 		eprintln('Error: cannot read "${path}": ${err}')
-		return
+		return false
 	}
 	mut count := 0
+	mut ok := true
 	for stmt in split_statements(content) {
 		trimmed := stmt.trim_space()
 		sql_content :=
@@ -354,13 +342,16 @@ fn (mut app App) read_file_repl(path string) {
 		if sql_content == '' {
 			continue
 		}
-		app.run(trimmed)
+		if !app.run(trimmed) {
+			ok = false
+		}
 		count++
 	}
 	println('Executed ${count} statement(s) from ${path}')
+	return ok
 }
 
-fn (mut app App) dot_cmd(cmd string) {
+fn (mut app App) dot_cmd(cmd string) bool {
 	parts := cmd.split(' ').filter(it != '')
 	match parts[0] {
 		'.help' {
@@ -369,7 +360,7 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.tables' {
 			tables := app.db.tables() or {
 				eprintln('Error: ${err}')
-				return
+				return false
 			}
 			if tables.len == 0 {
 				println('(no tables)')
@@ -381,7 +372,7 @@ fn (mut app App) dot_cmd(cmd string) {
 			table := if parts.len > 1 { parts[1] } else { '' }
 			result := app.db.schema(table) or {
 				eprintln('Error: ${err}')
-				return
+				return false
 			}
 			if result == '' {
 				println('(no schema found)')
@@ -392,7 +383,7 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.mode' {
 			if parts.len < 2 {
 				println('Current mode: ${app.mode}')
-				return
+				return true
 			}
 			match parts[1] {
 				'table' {
@@ -427,7 +418,7 @@ fn (mut app App) dot_cmd(cmd string) {
 				}
 				else {
 					eprintln('Unknown mode: ${parts[1]}. Use: table, csv, line, box, markdown, json, html, insert [tbl], quote')
-					return
+					return false
 				}
 			}
 
@@ -436,18 +427,21 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.headers' {
 			if parts.len < 2 {
 				println('Headers: ${if app.headers { 'on' } else { 'off' }}')
-				return
+				return true
 			}
 			match parts[1] {
 				'on' { app.headers = true }
 				'off' { app.headers = false }
-				else { eprintln('Use: .headers on|off') }
+				else {
+					eprintln('Use: .headers on|off')
+					return false
+				}
 			}
 		}
 		'.nullvalue' {
 			if parts.len < 2 {
 				println('NULL display: "${app.nullvalue}"')
-				return
+				return true
 			}
 			app.nullvalue = parts[1]
 			println('NULL value set to "${app.nullvalue}"')
@@ -455,7 +449,7 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.separator' {
 			if parts.len < 2 {
 				println('Separator: "${app.separator}"')
-				return
+				return true
 			}
 			mut sep := parts[1]
 			sep = sep.replace('\\t', '\t').replace('\\n', '\n')
@@ -473,12 +467,12 @@ fn (mut app App) dot_cmd(cmd string) {
 					}
 					println('Column widths: ${pairs.join(', ')}')
 				}
-				return
+				return true
 			}
 			if parts.len == 2 && parts[1] == '0' {
 				app.col_widths = map[int]int{}
 				println('Column widths reset to auto')
-				return
+				return true
 			}
 			app.col_widths = map[int]int{}
 			for i, part in parts[1..] {
@@ -497,7 +491,7 @@ fn (mut app App) dot_cmd(cmd string) {
 			} else {
 				os.write_file(parts[1], '') or {
 					eprintln('Error: cannot open "${parts[1]}": ${err}')
-					return
+					return false
 				}
 				app.output_path = parts[1]
 				app.output_once = false
@@ -507,11 +501,11 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.once' {
 			if parts.len < 2 {
 				eprintln('Usage: .once <file>')
-				return
+				return false
 			}
 			os.write_file(parts[1], '') or {
 				eprintln('Error: cannot open "${parts[1]}": ${err}')
-				return
+				return false
 			}
 			app.output_path = parts[1]
 			app.output_once = true
@@ -519,7 +513,7 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.timer' {
 			if parts.len < 2 {
 				println('Timer: ${if app.timer { 'on' } else { 'off' }}')
-				return
+				return true
 			}
 			match parts[1] {
 				'on' {
@@ -532,36 +526,37 @@ fn (mut app App) dot_cmd(cmd string) {
 				}
 				else {
 					eprintln('Use: .timer on|off')
+					return false
 				}
 			}
 		}
 		'.explain' {
 			if parts.len < 2 {
 				eprintln('Usage: .explain <sql statement>')
-				return
+				return false
 			}
 			stmt := parts[1..].join(' ')
-			app.run_explain(stmt)
+			return app.run_explain(stmt)
 		}
 		'.import' {
 			if parts.len < 3 {
 				eprintln('Usage: .import <file> <table>')
-				return
+				return false
 			}
-			app.import_csv(parts[1], parts[2])
+			return app.import_csv(parts[1], parts[2])
 		}
 		'.export' {
 			if parts.len < 2 {
 				eprintln('Usage: .export <file>')
-				return
+				return false
 			}
 			if app.last_rows.len == 0 {
 				eprintln('No previous query results to export')
-				return
+				return false
 			}
 			write_csv(parts[1], app.last_rows, app.headers) or {
 				eprintln('Error: ${err}')
-				return
+				return false
 			}
 			println('Exported ${app.last_rows.len} rows to ${parts[1]}')
 		}
@@ -570,7 +565,7 @@ fn (mut app App) dot_cmd(cmd string) {
 			if parts.len > 1 {
 				os.write_file(parts[1], text) or {
 					eprintln('Error: cannot write "${parts[1]}": ${err}')
-					return
+					return false
 				}
 				println('Dumped to ${parts[1]}')
 			} else {
@@ -580,21 +575,21 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.load' {
 			if parts.len < 2 {
 				eprintln('Usage: .load <file> [entry-point]')
-				return
+				return false
 			}
 			entry := if parts.len > 2 { parts[2] } else { '' }
 			ep := if entry != '' { ", '${entry.replace("'", "''")}'" } else { '' }
 			escaped_path := parts[1].replace("'", "''")
 			_ = app.db.exec("SELECT load_extension('${escaped_path}' ${ep})") or {
 				eprintln('Error: ${err}')
-				return
+				return false
 			}
 			println('Extension loaded: ${parts[1]}')
 		}
 		'.bail' {
 			if parts.len < 2 {
 				println('Bail: ${if app.bail { 'on' } else { 'off' }}')
-				return
+				return true
 			}
 			match parts[1] {
 				'on' {
@@ -607,13 +602,14 @@ fn (mut app App) dot_cmd(cmd string) {
 				}
 				else {
 					eprintln('Use: .bail on|off')
+					return false
 				}
 			}
 		}
 		'.echo' {
 			if parts.len < 2 {
 				println('Echo: ${if app.echo { 'on' } else { 'off' }}')
-				return
+				return true
 			}
 			match parts[1] {
 				'on' {
@@ -626,6 +622,7 @@ fn (mut app App) dot_cmd(cmd string) {
 				}
 				else {
 					eprintln('Use: .echo on|off')
+					return false
 				}
 			}
 		}
@@ -636,7 +633,7 @@ fn (mut app App) dot_cmd(cmd string) {
 				} else {
 					println('Log: ${app.log_path}')
 				}
-				return
+				return true
 			}
 			if parts[1] == 'off' {
 				app.log_path = ''
@@ -649,7 +646,7 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.changes' {
 			if parts.len < 2 {
 				println('Changes: ${if app.changes { 'on' } else { 'off' }}')
-				return
+				return true
 			}
 			match parts[1] {
 				'on' {
@@ -662,27 +659,32 @@ fn (mut app App) dot_cmd(cmd string) {
 				}
 				else {
 					eprintln('Use: .changes on|off')
+					return false
 				}
 			}
 		}
 		'.open' {
 			if parts.len < 2 {
 				eprintln('Usage: .open <database-file>')
-				return
+				return false
 			}
 			mut new_db := sqlite.connect(parts[1]) or {
 				eprintln('Error: cannot open "${parts[1]}": ${err}')
-				return
+				return false
 			}
-			new_db.exec_none('PRAGMA journal_mode=WAL')
 			new_db.exec_none('PRAGMA foreign_keys=ON')
+			app.db.close() or {
+				eprintln('Error closing "${app.db_path}": ${err}')
+				new_db.close() or { eprintln('Error closing replacement: ${err}') }
+				return false
+			}
 			app.db = new_db
 			app.db_path = parts[1]
 			app.refresh_completions()
 			println('Opened ${parts[1]}')
 		}
 		'.databases' {
-			rows := app.db.exec('PRAGMA database_list') or { return }
+			rows := app.db.exec('PRAGMA database_list') or { return false }
 			for row in rows {
 				println('${row.vals[1]}: ${row.vals[2]}')
 			}
@@ -695,7 +697,7 @@ fn (mut app App) dot_cmd(cmd string) {
 				''
 			}
 			rows := app.db.exec("SELECT name, tbl_name FROM sqlite_master WHERE type='index' ${filter} ORDER BY tbl_name, name") or {
-				return
+				return false
 			}
 			if rows.len == 0 {
 				println('(no indexes found)')
@@ -708,16 +710,16 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.size' {
 			sz := app.db.db_size() or {
 				eprintln('Error: ${err}')
-				return
+				return false
 			}
 			println('Database size: ${format_bytes(sz)}')
 		}
 		'.read' {
 			if parts.len < 2 {
 				eprintln('Usage: .read <file>')
-				return
+				return false
 			}
-			app.read_file_repl(parts[1])
+			return app.read_file_repl(parts[1])
 		}
 		'.show' {
 			log_disp := if app.log_path == '' { 'off' } else { app.log_path }
@@ -747,7 +749,7 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.prompt' {
 			if parts.len < 2 {
 				eprintln('Usage: .prompt MAIN [CONTINUE]')
-				return
+				return false
 			}
 			app.prompt = parts[1]
 			if parts.len > 2 {
@@ -757,7 +759,7 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.eqp' {
 			if parts.len < 2 {
 				println('EQP: ${if app.eqp { 'on' } else { 'off' }}')
-				return
+				return true
 			}
 			match parts[1] {
 				'on' {
@@ -774,6 +776,7 @@ fn (mut app App) dot_cmd(cmd string) {
 				}
 				else {
 					eprintln('Use: .eqp on|off')
+					return false
 				}
 			}
 		}
@@ -792,7 +795,7 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.timeout' {
 			if parts.len < 2 {
 				eprintln('Usage: .timeout <ms>')
-				return
+				return false
 			}
 			ms := parts[1].int()
 			app.db.busy_timeout(ms)
@@ -801,7 +804,7 @@ fn (mut app App) dot_cmd(cmd string) {
 		'.shell', '.system' {
 			if parts.len < 2 {
 				eprintln('Usage: ${parts[0]} <command>')
-				return
+				return false
 			}
 			shell_cmd := parts[1..].join(' ')
 			result := os.exec(if os.user_os() == 'windows' {
@@ -817,24 +820,25 @@ fn (mut app App) dot_cmd(cmd string) {
 			}
 			if result.exit_code != 0 {
 				eprintln('Exit code: ${result.exit_code}')
+				return false
 			}
 		}
 		'.backup' {
 			if parts.len < 2 {
 				eprintln('Usage: .backup <file>')
-				return
+				return false
 			}
 			escaped := parts[1].replace("'", "''")
 			app.db.exec("VACUUM INTO '${escaped}'") or {
 				eprintln('Error: ${err}')
-				return
+				return false
 			}
 			println('Backed up to ${parts[1]}')
 		}
 		'.fullschema' {
 			full_schema := app.db.schema('') or {
 				eprintln('Error: ${err}')
-				return
+				return false
 			}
 			if full_schema == '' {
 				println('(no schema found)')
@@ -936,34 +940,19 @@ fn (mut app App) dot_cmd(cmd string) {
 				if fk_rows.len == 0 {
 					continue
 				}
-				mut indexed_cols := map[string]bool{}
-				ti_rows := app.db.exec('PRAGMA table_info("${escaped_tbl}")') or { []sqlite.Row{} }
-				for ti_row in ti_rows {
-					if ti_row.vals.len > 5 && ti_row.vals[5] != '0' {
-						indexed_cols[ti_row.vals[1]] = true
-					}
-				}
-				il_rows := app.db.exec('PRAGMA index_list("${escaped_tbl}")') or { []sqlite.Row{} }
-				for il_row in il_rows {
-					if il_row.vals.len < 2 {
-						continue
-					}
-					idx_name := il_row.vals[1].replace('"', '""')
-					ii_rows := app.db.exec('PRAGMA index_info("${idx_name}")') or { continue }
-					for ii_row in ii_rows {
-						if ii_row.vals.len > 2 {
-							indexed_cols[ii_row.vals[2]] = true
-						}
-					}
+				indexes := table_indexes(app.db, escaped_tbl)
+				mut groups := map[string][]string{}
+				for fk in fk_rows {
+					if fk.vals.len >= 5 { groups[fk.vals[0]] << fk.vals[3].to_lower() }
 				}
 				for fk_row in fk_rows {
-					if fk_row.vals.len < 4 {
+					if fk_row.vals.len < 5 {
 						continue
 					}
 					fk_col := fk_row.vals[3]
 					ref_table := fk_row.vals[2]
 					ref_col := fk_row.vals[4]
-					if fk_col !in indexed_cols {
+					if !index_covers(indexes, groups[fk_row.vals[0]]) {
 						println('${tbl}: FK column "${fk_col}" -> ${ref_table}(${ref_col}) has no covering index')
 						issue_count++
 					}
@@ -979,41 +968,87 @@ fn (mut app App) dot_cmd(cmd string) {
 			if parts.len < 2 {
 				cwd := os.getwd()
 				println(cwd)
-				return
+				return true
 			}
 			os.chdir(parts[1]) or {
 				eprintln('Error: cannot change to "${parts[1]}": ${err}')
-				return
+				return false
 			}
 			println('Changed to ${parts[1]}')
 		}
 		else {
 			eprintln('Unknown command: ${parts[0]}. Type .help for help.')
+			return false
 		}
+	}
+	return true
+}
+
+// Return the length of a quoted SQLite identifier, skipping doubled delimiters.
+fn quoted_name_len(name string) int {
+	if name.len < 2 || name[0] !in [`"`, `\``, `'`, `[`] {
+		return 0
+	}
+	end := if name[0] == `[` { `]` } else { name[0] }
+	for i := 1; i < name.len; i++ {
+		if name[i] != end {
+			continue
+		}
+		if end != `]` && i + 1 < name.len && name[i + 1] == end {
+			i++
+			continue
+		}
+		return i + 1
+	}
+	return 0
+}
+
+fn quote_import_name(name string) string {
+	return if name.len > 0 && quoted_name_len(name) == name.len {
+		name
+	} else {
+		quote_identifier(name)
 	}
 }
 
-fn (mut app App) import_csv(file string, table string) {
+// Only a dot outside the first quoted identifier separates schema and table.
+fn quote_import_target(table string) string {
+	if dot := table.index_after('.', quoted_name_len(table)) {
+		return quote_import_name(table[..dot]) + '.' + quote_import_name(table[dot + 1..])
+	}
+	return quote_import_name(table)
+}
+
+fn (mut app App) import_csv(file string, table string) bool {
 	sep := if file.ends_with('.tsv') || file.ends_with('.tab') { u8(`\t`) } else { u8(`,`) }
 	headers, rows := read_csv_sep(file, sep) or {
 		eprintln('Error: ${err}')
-		return
+		return false
 	}
-	col_list := headers.join(',')
-	app.db.exec_none('BEGIN TRANSACTION')
+	target := quote_import_target(table)
+	col_list := headers.map(quote_identifier(it)).join(',')
+	app.db.exec('BEGIN TRANSACTION') or {
+		eprintln('Error: ${err}')
+		return false
+	}
 	mut imported := 0
 	for vals in rows {
 		quoted := vals.map("'${it.replace("'", "''")}'")
-		code := app.db.exec_none('INSERT INTO ${table} (${col_list}) VALUES (${quoted.join(',')})')
+		code := app.db.exec_none('INSERT INTO ${target} (${col_list}) VALUES (${quoted.join(',')})')
 		if code != 101 && code != 100 {
 			app.db.exec_none('ROLLBACK')
 			eprintln('Error: import failed on row ${imported + 1} (code ${code})')
-			return
+			return false
 		}
 		imported++
 	}
-	app.db.exec_none('COMMIT')
+	app.db.exec('COMMIT') or {
+		app.db.exec_none('ROLLBACK')
+		eprintln('Error: ${err}')
+		return false
+	}
 	println('Imported ${imported} rows into ${table}')
+	return true
 }
 
 fn (mut app App) refresh_completions() {
@@ -1077,10 +1112,12 @@ fn last_token_start(line string) int {
 // dump_database generates a SQL script that recreates the entire database.
 fn dump_database(mut db sqlite.DB) string {
 	mut lines := []string{}
+	lines << 'PRAGMA foreign_keys=OFF;'
 	lines << 'BEGIN TRANSACTION;'
 	lines << ''
-	schema_rows := db.exec("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name") or {
+	schema_rows := db.exec("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND lower(name) NOT GLOB 'sqlite_*' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'trigger' THEN 2 ELSE 1 END, name") or {
 		lines << 'COMMIT;'
+		lines << 'PRAGMA foreign_keys=ON;'
 		return lines.join('\n')
 	}
 	for row in schema_rows {
@@ -1105,6 +1142,17 @@ fn dump_database(mut db sqlite.DB) string {
 		}
 		lines << ''
 	}
+	// Restoring rows only advances counters to the largest surviving rowid.
+	sequences := db.exec('SELECT quote(name), quote(seq) FROM main.sqlite_sequence') or {
+		[]sqlite.Row{}
+	}
+	if sequences.len > 0 {
+		lines << 'DELETE FROM sqlite_sequence;'
+		for row in sequences {
+			lines << 'INSERT INTO sqlite_sequence(name, seq) VALUES(${row.vals[0]}, ${row.vals[1]});'
+		}
+		lines << ''
+	}
 	for row in schema_rows {
 		if row.vals[0] == 'table' {
 			continue
@@ -1113,6 +1161,7 @@ fn dump_database(mut db sqlite.DB) string {
 		lines << ''
 	}
 	lines << 'COMMIT;'
+	lines << 'PRAGMA foreign_keys=ON;'
 	return lines.join('\n')
 }
 
@@ -1145,80 +1194,49 @@ fn format_duration(d time.Duration) string {
 	return '${ms}.${frac_str} ms'
 }
 
-// split_statements splits SQL on semicolons, respecting quoted strings and
-// BEGIN...END blocks (e.g. CREATE TRIGGER bodies).
+fn skip_sql_comments(text string) string {
+	mut rest := text.trim_space()
+	for rest != '' {
+		if rest.starts_with('--') {
+			if !rest.contains('\n') { return '' }
+			rest = rest.all_after('\n').trim_space()
+		} else if rest.starts_with('/*') {
+			if !rest[2..].contains('*/') { return '' }
+			rest = rest[2..].all_after('*/').trim_space()
+		} else {
+			return rest
+		}
+	}
+	return ''
+}
+
+// Ask SQLite at potential boundaries so comments, strings and triggers follow its syntax.
 fn split_statements(src string) []string {
 	mut stmts := []string{}
 	mut start := 0
-	mut in_single := false
-	mut in_double := false
-	mut begin_depth := 0
-	for i := 0; i < src.len; i++ {
-		c := src[i]
-		if c == `'` && !in_double {
-			in_single = !in_single
-		} else if c == `"` && !in_single {
-			in_double = !in_double
-		} else if !in_single && !in_double {
-			// Track BEGIN/END nesting for trigger bodies.
-			if c == `;` && begin_depth == 0 {
-				s := src[start..i].trim_space()
-				if s != '' {
-					stmts << s
-				}
-				start = i + 1
-			} else if is_keyword_at(src, i, 'BEGIN') {
-				// Only count as a trigger-body BEGIN if there is already content
-				// in this statement. A standalone 'BEGIN'/'BEGIN TRANSACTION'
-				// starts a new statement and must not suppress semicolon splitting.
-				if src[start..i].trim_space() != '' {
-					begin_depth++
-				}
-			} else if is_keyword_at(src, i, 'END') && begin_depth > 0 {
-				begin_depth--
-			}
-		}
+	for i, c in src {
+		if c != `;` || !sql_complete(src[start..i + 1]) { continue }
+		stmt := src[start..i].trim_space()
+		if skip_sql_comments(stmt) != '' { stmts << stmt }
+		start = i + 1
 	}
-	s := src[start..].trim_space()
-	if s != '' {
-		stmts << s
-	}
+	tail := src[start..].trim_space()
+	if skip_sql_comments(tail) != '' { stmts << tail }
 	return stmts
 }
 
-// is_keyword_at checks if keyword appears at position i as a whole word
-// (not part of a larger identifier).
-fn is_keyword_at(src string, i int, keyword string) bool {
-	if i + keyword.len > src.len {
-		return false
-	}
-	// Must not be preceded by a word character.
-	if i > 0 && is_word_char(src[i - 1]) {
-		return false
-	}
-	// Must not be followed by a word character.
-	end := i + keyword.len
-	if end < src.len && is_word_char(src[end]) {
-		return false
-	}
-	return src[i..end].to_upper() == keyword
-}
-
-fn is_word_char(c u8) bool {
-	return (c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || (c >= `0` && c <= `9`) || c == `_`
-}
-
-fn (mut app App) run_explain(stmt string) {
+fn (mut app App) run_explain(stmt string) bool {
 	rows := app.db.exec('EXPLAIN QUERY PLAN ${stmt}') or {
 		eprintln('Error: ${err}')
-		return
+		return false
 	}
 	if rows.len == 0 {
 		println('(no query plan)')
-		return
+		return true
 	}
 	println('QUERY PLAN')
 	app.print_eqp_tree(rows, 0, 0)
+	return true
 }
 
 fn (mut app App) print_eqp_tree(rows []sqlite.Row, parent_id int, depth int) {
@@ -1232,4 +1250,32 @@ fn (mut app App) print_eqp_tree(rows []sqlite.Row, parent_id int, depth int) {
 			app.print_eqp_tree(rows, row.vals[0].int(), depth + 1)
 		}
 	}
+}
+
+fn table_indexes(db sqlite.DB, escaped_tbl string) [][]string {
+	mut indexes := [][]string{}
+	// A single INTEGER PRIMARY KEY can alias rowid without a separate index.
+	info := db.exec('PRAGMA table_info("${escaped_tbl}")') or { []sqlite.Row{} }
+	for row in info {
+		if row.vals.len > 5 && row.vals[5] == '1' {
+			indexes << [row.vals[1].to_lower()]
+		}
+	}
+	rows := db.exec('PRAGMA index_list("${escaped_tbl}")') or { return indexes }
+	for row in rows {
+		if row.vals.len < 2 || (row.vals.len > 4 && row.vals[4] == '1') { continue }
+		name := row.vals[1].replace('"', '""')
+		columns := db.exec('PRAGMA index_info("${name}")') or { continue }
+		indexes << columns.map(it.vals[2].to_lower())
+	}
+	return indexes
+}
+
+fn index_covers(indexes [][]string, columns []string) bool {
+	for index in indexes {
+		if index.len < columns.len { continue }
+		prefix := index[..columns.len]
+		if columns.all(it in prefix) { return true }
+	}
+	return false
 }

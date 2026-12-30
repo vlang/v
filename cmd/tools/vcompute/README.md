@@ -48,6 +48,8 @@ and end in `.slang` or `.wgsl`.
 - `.wgsl` sources are validated and translated with `naga`. WGSL declares its
   bindings and workgroup size explicitly, so they are read from the source.
   Reflection supports uniform and storage buffers, textures and samplers.
+  Array bindings retain the full element type in metadata. For example,
+  `array<array<f32, 4>, 8>` has element type `array<f32, 4>`.
   Specify group and binding indices and workgroup dimensions as decimal integer
   literals. The builder rejects unresolved constants in these attributes.
 
@@ -60,3 +62,6 @@ Builds are cached under `<out>/.cache` keyed by the program declaration, source
 contents, shader-tool version and a cache format version. A cache hit is
 verified against the metadata's artifact hashes before it is trusted; a damaged
 entry is rebuilt. `--cache <dir>` moves the cache and `--no-cache` disables it.
+Slang cache entries also include the contents of dependencies reported by
+`slangc -depfile` for each target. A missing or unreadable dependency list
+disables cache reuse for that program.

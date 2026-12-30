@@ -76,20 +76,24 @@ fn test_ownership_generated_result_cleanup_roots_ierror_sentinels() {
 	assert out.exit_code == 0, out.output
 	assert out.output.trim_space() == 'ok', out.output
 
-	os.write_file(source,
-		"fn main() {\n\t\$if ownership ? {\n\t\tprintln('ownership')\n\t} \$else {\n\t\tprintln('standard')\n\t}\n}\n")!
+	os.write_file(source, r"fn make_value() !string {
+	error('discarded')
+	return 'ok'
+}
+
+fn main() {
+	$if ownership ? {
+		println('ownership')
+	} $else {
+		println('standard')
+	}
+	println(make_value() or { panic(err) })
+}
+")!
 	autofree := cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-autofree', '-d', 'ownership',
 		'-no-parallel', 'run', source], '', env)
 	assert autofree.exit_code == 0, autofree.output
-	assert autofree.output.trim_space() == 'ownership', autofree.output
-
-	os.write_file(source,
-		"fn make_value() !string {\n\terror('discarded')\n\treturn 'ok'\n}\n\nfn main() {\n\tprintln(make_value() or { panic(err) })\n}\n")!
-	discarded_error :=
-		cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-autofree', '-d', 'ownership',
-			'-no-parallel', 'run', source], '', env)
-	assert discarded_error.exit_code == 0, discarded_error.output
-	assert discarded_error.output.trim_space() == 'ok', discarded_error.output
+	assert autofree.output.trim_space().split_into_lines() == ['ownership', 'ok'], autofree.output
 }
 
 fn test_return_only_generic_specializations_emit_bodies() {

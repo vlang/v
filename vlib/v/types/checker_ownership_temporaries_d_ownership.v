@@ -3185,7 +3185,7 @@ fn (mut tc TypeChecker) ownership_temporary_fallback_is_fresh(id flat.NodeId) bo
 	if node.kind in [.block, .paren, .expr_stmt] && node.children_count > 0 {
 		return tc.ownership_temporary_fallback_is_fresh(tc.a.child(node, node.children_count - 1))
 	}
-	if node.kind == .string_literal { return true }
+	if node.kind == .string_literal || tc.ownership_checked_fresh_string(id) { return true }
 	// A literal fallback, such as `Column{}` in `(f() or { Column{} }).typ`, is a new
 	// value when nothing in it is shared.
 	if node.kind in [.array_literal, .array_init, .map_init, .struct_init] {
@@ -3201,6 +3201,14 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec Owners
 	if tc.ownership_unwrapped_fresh_string(id) || tc.ownership_fresh_operator_result(id) {
 		return true
 	}
+	// An explicit sum constructor shares its payload's storage just like an implicit
+	// conversion. Only drop the temporary when the payload owns that storage.
+	if payload := tc.ownership_innermost_sum_payload(id) {
+		typ := unalias_type(tc.resolve_type(payload))
+		if typ is Struct || typ is String {
+			return tc.ownership_fresh_argument(payload, spec)
+		}
+	}
 	mut source := id
 	for tc.valid_node_id(source) {
 		node := tc.a.node(source)
@@ -3213,6 +3221,15 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec Owners
 		if node.kind == .or_expr && node.children_count > 0
 			&& (node.children_count < 2 || node.value in ['!', '?']) {
 			return tc.ownership_fresh_argument(tc.a.child(node, 0), spec)
+		}
+		// `f() or { ... }` is also the value of the block, unless the block leaves.
+		if node.kind == .or_expr && node.children_count == 2
+			&& tc.ownership_or_expr_unwraps_call(source) {
+			fallback := tc.a.child(node, 1)
+			return (tc.ownership_fresh_argument(tc.a.child(node, 0), spec)
+				|| tc.ownership_call_returns_new_option_string(tc.a.child(node, 0)))
+				&& (tc.ownership_stmt_definitely_exits_statement_sequence(fallback)
+					|| tc.ownership_temporary_fallback_is_fresh(fallback))
 		}
 		if node.kind in [.array_literal, .array_init, .map_init, .struct_init, .assoc] {
 			return tc.ownership_value_has_independent_storage(id, tc.resolve_type(id).source_type_id(), []flat.NodeId{}, 0)
@@ -3234,10 +3251,23 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec Owners
 			if unalias_type(tc.resolve_type(source)) is Struct {
 				return tc.ownership_temporary_call_is_fresh(source, OwnershipTemporaryCallSpec{})
 			}
+			// The value in a `?T` or `!T` result is as new as the whole result.
+			if unalias_type(tc.resolve_type(source)) in [OptionType, ResultType]
+				&& tc.ownership_temporary_call_is_fresh(source, OwnershipTemporaryCallSpec{}) {
+				return true
+			}
 		}
 		break
 	}
 	return tc.ownership_checked_fresh_string(source) || tc.ownership_expr_creates_owned_value(id)
+}
+
+// ownership_call_returns_new_option_string reports a call of a function that returns a `?string`
+// or a `!string`, and only returns new strings or literals in it.
+fn (tc &TypeChecker) ownership_call_returns_new_option_string(id flat.NodeId) bool {
+	if !tc.autofree_mode || isnil(tc.ownership) { return false }
+	name := tc.resolved_call_name(tc.ownership_unwrap_expr(id)) or { return false }
+	return tc.ownership.option_string_returns[tc.fn_ownership_names[name] or { name }]
 }
 
 // A builtin concatenation, an interpolation of several parts, and a resolved call
@@ -3733,7 +3763,9 @@ fn (mut tc TypeChecker) ownership_returned_errors_are_fresh(id flat.NodeId, retu
 	// The type here is the declared one. After a smartcast such as `if o != none`, or `if s is
 	// MyErr`, an option or a sum type can hold an error that someone else owns.
 	if tc.ownership_type_can_hold_error(typ) { return false }
-	if returns_error || tc.ownership_type_is_error(typ) {
+	// `return TextErr(s)` returns an error, though `s` itself is only a string.
+	if returns_error || tc.ownership_type_is_error(typ)
+		|| tc.ownership_type_is_error(tc.resolve_type(id)) {
 		return tc.ownership_error_value_is_fresh(value, path, mut memo)
 	}
 	if type_contains_unknown(&typ) || tc.type_text_has_generic_placeholder(typ.source_type_id()) {

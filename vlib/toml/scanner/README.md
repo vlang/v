@@ -7,3 +7,7 @@ with `free()`).
 
 `Config{input, tokenize_formatting}` selects the source and whether
 whitespace, tab, carriage return and newline tokens are produced.
+
+Within array values, newlines keep the scanner in value mode so that decimals and
+special floats such as `nan` and `inf` remain number tokens. After the array closes,
+the next line can start with a dotted numeric key.

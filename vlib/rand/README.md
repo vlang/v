@@ -45,6 +45,22 @@ rng.u32n(100)!
 rng.int() // among others ...
 ```
 
+## Sampling characters and arrays
+
+`ascii(len)` samples all 94 visible ASCII characters (codes 33–126), including `[` and `]`.
+Adding these brackets changes the strings produced by `ascii` for a fixed seed.
+
+With default bounds, `shuffle` leaves an empty array unchanged and `shuffle_clone` returns an
+empty array. Choosing zero elements from an empty array with `choose` also succeeds.
+
+## Integer ranges
+
+`intn(max)` accepts any positive `int` bound, including bounds above `max_u32` on platforms
+with 64-bit `int`. The signed range functions `int_in_range`, `i32_in_range` and `i64_in_range`
+accept any representable endpoints with `min < max`. The lower endpoint is included and the
+upper endpoint is excluded. For example, `rand.i64_in_range(min_i64, max_i64)!` can return
+`min_i64` through `max_i64 - 1`.
+
 ## Seed Ownership For The Default Generator
 
 `rand.new_default()` uses a fresh time-based seed when `seed_` is omitted or empty.
@@ -76,6 +92,8 @@ The top-level `uuid_v4()`, `uuid_v7()`, `ulid()` and `ulid_at_millisecond()` fun
 `UUIDSession.next()` take their random bits from the operating system, not from the default PRNG.
 `rand.seed()` and `rand.set_rng()` do not affect them. These functions panic if the system can not
 provide random bytes. For reproducible ULIDs, call `ulid_at_millisecond()` on a seeded generator.
+On JavaScript, `ulid()` and `ulid_at_millisecond()` use Web Crypto to generate the random
+part of the 26-character identifier.
 
 # General Background
 

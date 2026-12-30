@@ -57,6 +57,7 @@ fn test_comptime_formatted_floats_match_runtime() {
 	negative_nan := math.f64_from_bits(u64(0xfff8000000000000))
 	assert '${negative_nan:.1e}|${math.nan():.2g}|${negative_nan:.2E}|${math.inf(-1):.1e}|${math.inf(1):.2G}' == '-nan|nan|-NAN|-inf|INF'
 	for source, expected in {
+		'fn show() string { n := 1.25; return "\${n:e}|\${n:+14E}" }\nconst answer = show()':                           '1.250000e+00| +1.250000E+00'
 		'fn show() string { n := 1.25; return "\${n:+08.2f}|\${n:-8.2f}|\${n:.1E}|\${n:.2G}" }\nconst answer = show()': '+0001.25|1.25    |1.2E+00|1.2'
 		'fn show() string { n := f32(1.234567); return "\${n:.8f}|\${n:g}" }\nconst answer = show()':                   '${f32(1.234567):.8f}|${f32(1.234567):g}'
 		'fn show() string { n := -0.0; return "\${n:.2f}|\${n:.2e}|\${n:.2g}|\${n:g}" }\nconst answer = show()':        '-0.00|-0.00e+00|-0|0.0'
