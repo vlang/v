@@ -815,8 +815,8 @@ pub fn find_abs_path_of_executable(exe_name string) !string {
 
 // exists_in_system_path returns `true` if `prog` exists in the system's PATH.
 pub fn exists_in_system_path(prog string) bool {
-	find_abs_path_of_executable(prog) or { return false }
-	return true
+	path := find_abs_path_of_executable(prog) or { return false }
+	return is_file(path) && is_executable(path)
 }
 
 // is_file returns a `bool` indicating whether the given `path` is a file.
