@@ -333,6 +333,86 @@ fn test_parse_nested_flow_style() ! {
 	assert doc.value('root.g').int() == 4
 }
 
+fn test_apostrophe_in_plain_flow_scalar() ! {
+	doc := parse_text("a: [don't, stop]\nb: {name: O'Brien, quoted: 'it''s ]'}")!
+	assert doc.value('a[0]').string() == "don't"
+	assert doc.value('a[1]').string() == 'stop'
+	assert doc.value('b.name').string() == "O'Brien"
+	assert doc.value('b.quoted').string() == "it's ]"
+}
+
+fn test_quotes_inside_plain_flow_scalars() ! {
+	for src, expected in {
+		"[it's the '90s, x]":                         '["it\'s the \'90s","x"]'
+		"[Guns N' Roses, best of the '80s]":          '["Guns N\' Roses","best of the \'80s"]'
+		"{k: don't, y: class of '99}":                '{"k":"don\'t","y":"class of \'99"}'
+		"[it's the 'x, y]\nb: 'z]'":                  '["it\'s the \'x","y"]'
+		"[rock 'n roll, x]":                          '["rock \'n roll","x"]'
+		"[it 's, x]":                                 '["it \'s","x"]'
+		"{a: b 'c}":                                  '{"a":"b \'c"}'
+		"[a:'b, c]":                                  '["a:\'b","c"]'
+		"[:'b, c]":                                   '[":\'b","c"]'
+		"[one\n  'two, x]":                           '["one \'two","x"]'
+		"[say 'x\n  y', b]":                          '["say \'x y\'","b"]'
+		'[5" disk, x]':                               '["5\\" disk","x"]'
+		'{size: 5", b: 1}':                           '{"size":"5\\"","b":1}'
+		'[x "y, z]':                                  '["x \\"y","z"]'
+		'[one\n  "two, x]':                           '["one \\"two","x"]'
+		'{don\'t: [5", \'x]\'], y: {it\'s: \'z}\'}}': '{"don\'t":["5\\"","x]"],"y":{"it\'s":"z}"}}'
+	} {
+		doc := parse_text('a: ${src}\n')!
+		assert doc.value('a').to_json() == expected, src
+	}
+}
+
+fn test_quoted_flow_scalars_at_node_starts() ! {
+	for src, expected in {
+		'[!!str \'x[\', &k \'y{\', &l !!str "z["]':          '["x[","y{","z["]'
+		'[!!str\n  \'x[\', &k\n  "y{"]':                     '["x[","y{"]'
+		"{&k 'x{': !!str 'y['}":                             '{"x{":"y["}'
+		'{"a":\'b[\', \'c\':"d{", "e" :\'f[\'}':             '{"a":"b[","c":"d{","e":"f["}'
+		'["a":\'b[\', \'c\':"d{"]':                          '[{"a":"b["},{"c":"d{"}]'
+		'{a: \'b[\', c:\n  \'d{\', e: "f["\n  , g: \'h[\'}': '{"a":"b[","c":"d{","e":"f[","g":"h["}'
+		'[plain, \'x[\', [y, \'z{\'], {k: "v["}, \'w[\']':   '["plain","x[",["y","z{"],{"k":"v["},"w["]'
+		'[\'it\'\'s [\', "\\"[", \'x\n  [y\']':              '["it\'s [","\\"[","x [y"]'
+	} {
+		doc := parse_text('a: ${src}\n')!
+		assert doc.value('a').to_json() == expected, src
+	}
+}
+
+fn test_comments_after_quotes_in_multiline_flow_collections() ! {
+	for src, expected in {
+		"[\n  don't, # note\n  can't]":             '["don\'t","can\'t"]'
+		'[\n  5", # "c" d\n  5"]':                  '["5\\"","5\\""]'
+		"[\n  don't, # it's\n  y]":                 '["don\'t","y"]'
+		"[\n  'm\n  n', # it's\n  z]":              '["m n","z"]'
+		"[\n  it's, # ] [ {\n  # it's\n\n  'y']":   '["it\'s","y"]'
+		'[\n  \'a # b\', "c # d", # it\'s\n  e#f]': '["a # b","c # d","e#f"]'
+		'[\n  \'a\n  # b\', "c\n  # d"]':           '["a # b","c # d"]'
+		"{\n  a: don't, # it's\n  b: 'x # y'\n  }": '{"a":"don\'t","b":"x # y"}'
+		// The comment follows the opening line.
+		"[don't, # note\n  can't]":                 '["don\'t","can\'t"]'
+		"[don't, # it's [\n  y, z]":                '["don\'t","y","z"]'
+	} {
+		doc := parse_text('a: ${src}\n')!
+		assert doc.value('a').to_json() == expected, src
+	}
+}
+
+fn test_flow_scalars_with_letters_ending_in_a_space_byte() ! {
+	// The last byte of `à` and `Р` is 0xA0, the last byte of `Å` and `х` is 0x85.
+	for src, expected in {
+		"[à 'n b, c]":                  '["à \'n b","c"]'
+		'[voilà\'x, Å"y, Р\'z, х"]':    '["voilà\'x","Å\\"y","Р\'z","х\\""]'
+		"[\n  à, # it's\n  х'\n  , Р]": '["à","х\'","Р"]'
+		'{à: \'x[\', \'Å{\': "Р #х["}': '{"à":"x[","Å{":"Р #х["}'
+	} {
+		doc := parse_text('a: ${src}\n')!
+		assert doc.value('a').to_json() == expected, src
+	}
+}
+
 fn test_parse_block_scalar_literal_and_folded() ! {
 	doc := parse_text('
 literal: |
