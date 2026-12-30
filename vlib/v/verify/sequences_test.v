@@ -6086,6 +6086,87 @@ fn stored() {
 	}
 }
 
+fn test_saved_dynamic_array_slices_follow_direct_stores() ! {
+	config := sequence_solver() or { return }
+	source := 'fn updates() {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	tail := part[1..]
+	old := part[0]
+	saved := part.clone()
+	a[1] += 8
+	a[2] = part[0] + 5
+	assert old == 2 && saved[1] == 3
+	assert part[0] == 10 && tail[0] == 15 && tail[1] == 4
+	a.pop()
+	a[2] = 9
+	assert tail[0] == 15 && tail[1] == 4
+}
+fn copied_source() {
+	src := [1, 2, 3, 4]
+	mut a := src[1..]
+	part := unsafe { a[1..] }
+	a[1] = 7
+	assert part[0] == 7 && part[1] == 4 && src[2] == 3
+}
+fn symbolic(lo int) {
+	if lo < 0 || lo >= 3 { return }
+	mut a := [1, 2, 3, 4]
+	part := (a[lo..])
+	a[lo + 1] = 8
+	assert part[1] == 8
+}
+fn conditional(flag bool) {
+	mut a := [1, 2, 3]
+	part := (a[..])
+	tail := part[1..]
+	if flag { a[1] = 7 } else { a[1] = 8 }
+	assert tail[0] == if flag { 7 } else { 8 }
+	a[2] = 9
+	assert part[2] == 9 && tail[1] == 9
+}'
+	for bits in [32, 64] {
+		program := generate_partial('stores.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 7
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_array_element_alias_setter_invalidates_slices() ! {
+	config := sequence_solver() or { return }
+	source := 'type Score = int
+fn (mut a []Score) []= (i int, value Score) {}
+fn scores() {
+	mut a := [Score(1), Score(2), Score(3)]
+	part := (a[1..])
+	a[1] = Score(9)
+	assert part[0] == Score(9)
+}
+fn flags() {
+	mut a := [false, false]
+	part := (a[1..])
+	a[1] = true
+	assert part[0]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('setters.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 2
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if goal.function_name == 'scores' && goal.description.starts_with('assertion') {
+				assert result.status == .disproved, result.detail
+			} else {
+				assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+			}
+		}
+	}
+}
+
 fn test_saved_dynamic_array_slices_check_bounds_and_sharing() ! {
 	config := sequence_solver() or { return }
 	source := 'fn wrong() {
@@ -6135,6 +6216,28 @@ fn wrapped() {
 	part := (a[1..])
 	a[1] = 9
 	assert part[0] == 2
+}
+fn grew() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a << 4
+	a[1] = 9
+	assert part[0] == 9
+}
+fn spare() {
+	mut a := []int{len: 3, cap: 10, init: 2}
+	part := (a[1..])
+	a << 4
+	a[1] = 9
+	assert part[0] == 2
+}
+type Scores = []int
+fn (mut a Scores) []= (i int, value int) {}
+fn custom_setter() {
+	mut a := Scores{len: 3, init: 2}
+	part := (a[1..])
+	a[1] = 9
+	assert part[0] == 9
 }
 fn conditional_pop(flag bool) {
 	mut a := [1, 2, 3]
@@ -6266,11 +6369,12 @@ fn shared_argument(flag bool) {
 		}
 		failures.sort()
 		assert failures == ['assigned_flags assertion', 'changed_stride assertion',
-			'conditional_pop assertion', 'hidden_call assertion', 'hidden_source assertion',
-			'independent assertion', 'nested assertion', 'new_view assertion',
-			'past element index is in bounds', 'rebound assertion', 'shared_argument assertion',
-			'shared_block assertion', 'shared_branch assertion', 'shared_copy assertion',
-			'shared_value assertion', 'shortened element index is in bounds', 'unmanaged assertion',
+			'conditional_pop assertion', 'custom_setter assertion', 'grew assertion',
+			'hidden_call assertion', 'hidden_source assertion', 'independent assertion',
+			'nested assertion', 'new_view assertion', 'past element index is in bounds',
+			'rebound assertion', 'shared_argument assertion', 'shared_block assertion',
+			'shared_branch assertion', 'shared_copy assertion', 'shared_value assertion',
+			'shortened element index is in bounds', 'spare assertion', 'unmanaged assertion',
 			'wrapped assertion', 'wrong assertion'], failures.str()
 	}
 }

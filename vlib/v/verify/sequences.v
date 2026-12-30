@@ -1238,8 +1238,8 @@ fn (mut g Generator) unmodeled_slice(node &flat.Node, value Value, mut state Sta
 	return g.shared_array_slice(node, value, length, value.type_name, state)
 }
 
-// ArrayCopy describes the initial contents of a slice. A shared view
-// loses this relation when a write gives it a fresh term.
+// ArrayCopy describes the initial contents of a slice. For a live view
+// the source and start are relative to the array that owns the buffer.
 struct ArrayCopy {
 	base   string
 	source string
@@ -1254,16 +1254,48 @@ fn (mut g Generator) inherit_array_buffer(term string, source string) {
 	if buffer := g.array_buffers[source] { g.array_buffers[term] = buffer }
 }
 
-// A store keeps the original base for unchanged cells. Fold a nested
-// slice's offset only if the source still has that original term.
+// A store keeps the original base for unchanged cells. A live view can
+// fold through another view, but must stop at an independent copy.
 fn (mut g Generator) record_slice(term string, source string, start string, length string) {
 	origin := g.array_copies[source] or { ArrayCopy{} }
-	nested := origin.base == source
+	nested := origin.base == source && (!g.escaped_terms[term]
+		|| (g.escaped_terms[source] && g.array_buffers[source] == g.array_buffers[origin.source]))
 	g.array_copies[term] = ArrayCopy{
 		base:   term
 		source: if nested { origin.source } else { source }
 		start:  if nested { '(bvadd ${origin.start} ${start})' } else { start }
 		length: length
+	}
+}
+
+// A conditional store can give both the owner and its views new terms.
+// Reconnect a view only if both arms refer to the corresponding owner at
+// the same offset. A pop or reallocation can break this relation.
+fn (mut g Generator) merge_array_views(yes State, no State, joined State) {
+	mut sources := map[string]string{}
+	for name, binding in joined.bindings {
+		if !binding.is_mut || binding.value.typ != .array || binding.value.term !in g.array_buffers {
+			continue
+		}
+		left := yes.bindings[name].value.term
+		right := no.bindings[name].value.term
+		if left != right { sources['${left} ${right}'] = binding.value.term }
+	}
+	if sources.len == 0 { return }
+	for name, binding in joined.bindings {
+		if !g.is_shared_view(binding) { continue }
+		value := binding.value
+		buffer := g.array_buffers[value.term] or { continue }
+		left := yes.bindings[name].value.term
+		right := no.bindings[name].value.term
+		if left == right { continue }
+		a := g.array_copies[left] or { continue }
+		b := g.array_copies[right] or { continue }
+		if a.base != left || b.base != right || a.start != b.start { continue }
+		source := sources['${a.source} ${b.source}'] or { continue }
+		if g.array_buffers[source] == buffer {
+			g.record_slice(value.term, source, a.start, value.length)
+		}
 	}
 }
 
@@ -1317,8 +1349,8 @@ fn (mut g Generator) array_view(node &flat.Node, value Value, local string, clon
 	if stable && (value.element_type != .opaque || records.items.len > 0) {
 		count := if known >= 0 { '(_ bv${known} ${g.word_bits})' } else { length }
 		if save_view {
-			// Pop shortens only the source. A write to the buffer must
-			// still invalidate this view, so keep its own escaped term.
+			// Keep a separate term so writes can update a live view
+			// without changing snapshots taken before the write.
 			view := g.shared_array_slice(node, value, count, type_name, state)!
 			g.inherit_array_buffer(view.term, value.term)
 			g.record_slice(view.term, value.term, start, count)

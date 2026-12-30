@@ -75,7 +75,8 @@ simple indexed writes and appends to the original array. The index and the
 value can use built-in integer arithmetic without side effects.
 
 Parentheses or `unsafe` around a slice expression can leave it sharing the
-original buffer. The verifier tracks the initial elements of a saved view.
+original buffer. The verifier follows a built-in indexed write through a saved
+view when the source and offset are known and the operands have no side effects.
 For a managed local array, the built-in `pop()` separates the shortened array
 from existing views, so later stores and appends leave those views intact.
 
@@ -109,11 +110,13 @@ fn main() {
 	view := (values[1..])
 	all := unsafe { values[..] }
 	assert view[0] == 2 && all[2] == 3
+	values[1] = 6
+	assert view[0] == 6 && all[1] == 6
 	values.pop()
 	values[1] = 8
 	values << 9
-	assert view[0] == 2 && view[1] == 3
-	assert all[1] == 2 && all[2] == 3
+	assert view[0] == 6 && view[1] == 3
+	assert all[1] == 6 && all[2] == 3
 }
 ```
 

@@ -752,19 +752,27 @@ fn (mut g Generator) finish_block(count int, mut state State) ! {
 }
 
 fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
+	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		return error('${g.file}: missing or invalid verification statement')
+	}
+	node := g.a.node(id)
 	before := g.memory_epoch
-	g.translate_statement(id, mut state)!
+	previous := if node.kind == .index_assign && g.shares_locals && g.array_copies.len > 0 {
+		g.written_array_term(node, state)
+	} else {
+		''
+	}
+	g.translate_statement(id, node, mut state)!
 	if before != g.memory_epoch && g.mutable_array_roots.len > 0 {
-		g.keep_array_lengths_after_call(g.a.node(id), before, mut state)
+		g.keep_array_lengths_after_call(node, before, mut state)
 	}
 	for name, uses in g.element_names {
-		if uses > 0 && g.a.node(id).kind in [.assign, .postfix] && g.assigns_name(id, name) {
-			g.unseen_effect(g.a.node(id), true, mut state)!
+		if uses > 0 && node.kind in [.assign, .postfix] && g.assigns_name(id, name) {
+			g.unseen_effect(node, true, mut state)!
 		}
 	}
-	if g.shares_locals && g.writes_local_memory(g.a.node(id), state) {
-		node := g.a.node(id)
-		g.refresh_after_write(node, g.written_array_buffer(node, state), mut state)!
+	if g.shares_locals && g.writes_local_memory(node, state) {
+		g.refresh_after_write(node, previous, g.written_array_term(node, state), mut state)!
 	}
 }
 
@@ -944,11 +952,7 @@ fn (g &Generator) call_preserves_record(target string, args []flat.NodeId, name 
 	return true
 }
 
-fn (mut g Generator) translate_statement(id flat.NodeId, mut state State) ! {
-	if int(id) < 0 || int(id) >= g.a.nodes.len {
-		return error('${g.file}: missing or invalid verification statement')
-	}
-	node := g.a.node(id)
+fn (mut g Generator) translate_statement(id flat.NodeId, node &flat.Node, mut state State) ! {
 	// Only writes and calls change memory, so a guard such as
 	// `if b.buf.len < 1 { return }` and the next statement share an epoch.
 	defer {
@@ -1987,6 +1991,9 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 			value:  value
 			is_mut: original.is_mut
 		}
+	}
+	if g.shares_locals && g.array_copies.len > 0 && !g.aliases_memory {
+		g.merge_array_views(yes, no, state)
 	}
 	state.path = g.path_or(yes.path, no.path)
 }

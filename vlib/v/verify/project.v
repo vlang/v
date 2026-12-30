@@ -493,7 +493,9 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	}
 	for name, _ in g.signatures {
 		symbol := name.all_after_last('.')
-		if symbol != name && symbol in overloadable_operators { g.overloads[symbol] = true }
+		if symbol != name && (symbol in overloadable_operators || symbol == '[]=') {
+			g.overloads[symbol] = true
+		}
 	}
 	for raw in inactive_parser.a.file_node_ids {
 		file_node := inactive_parser.a.node(flat.NodeId(raw))

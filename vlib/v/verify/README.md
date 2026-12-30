@@ -260,9 +260,14 @@ and `part.clone()`. Nested slices retain intervening stores. With side-effect-fr
 operands, indexed writes and appends to a separate local scalar array preserve
 saved elements when the verifier can identify both buffers. This includes
 built-in integer arithmetic in the index or value, as in `a[i + 1] = part[0] + 6`.
-Two immutable arrays can share storage. For `part := (a[1..])` and
-`part := unsafe { a[1..] }`, the verifier tracks the initial elements as a
-shared view. A possible write to shared storage makes its elements unknown.
+Two immutable arrays can share storage. With `part := (a[1..])` or
+`part := unsafe { a[1..] }`, a direct write such as `a[1] = 9` also sets
+`part[0]` to `9`. The verifier follows indexed writes with side-effect-free
+operands through nested views while it can identify the source and offset.
+If an append or another operation makes sharing uncertain, the verifier keeps
+the slice's length but treats its elements as unknown.
+A custom `[]=` on an array or its alias can change the receiver and its shared views.
+The verifier checks the index and treats the setter's effects as an abstract call.
 The built-in `a.pop()` preserves a saved slice. When the verifier can identify
 the managed local buffer, it also preserves the slice across subsequent writes
 to the shortened array.

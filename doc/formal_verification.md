@@ -925,10 +925,15 @@ and the operands have no side effects. The index and the stored or appended valu
 can use built-in integer arithmetic. For example, with `i := 1`, both
 `a[i + 1] = tail[0] + 5` and `a << tail[0] + 2` leave `tail[0] == 3`.
 
-Parentheses or an enclosing `unsafe` block can leave the buffer shared. For
-`part := (a[1..])` or `part := unsafe { a[1..] }`, the verifier tracks the initial
-elements. A possible write to shared storage makes those elements unknown but
-preserves the slice's length.
+Parentheses or `unsafe` around the slice expression can leave the buffer shared.
+For example, given `mut a := [1, 2, 3]` and either `part := (a[1..])` or
+`part := unsafe { a[1..] }`, setting `a[1] = 9` makes `part[0] == 9` and leaves
+`part[1] == 3`. A clone taken before the write still contains `2` and `3`.
+The verifier follows direct indexed writes with side-effect-free operands while
+it can identify the source array and the slice's offset. This also works for
+nested slices and for branches that preserve the same relationship. An append
+can move the source to a new buffer. When sharing becomes uncertain, the
+verifier keeps the slice's length and treats its elements as unknown.
 
 The built-in `a.pop()` leaves a saved slice intact. When a managed local array
 has outstanding slices, the runtime detaches the shortened array. For example,
@@ -955,6 +960,10 @@ For `type Values = []int`, the verifier tracks a fresh array created with
 `Values{}`, `Values([])`, `Values{len: 2, init: 7}` or `Values([1, 2])`. In the last case,
 the built-in `pop()` returns `2` and leaves `[1]`. An alias can define or inherit
 its own `pop()`, so the verifier checks which method runs before applying this rule.
+If an array alias or an array of a local element type has a custom `[]=`, an
+indexed assignment can run user code. The verifier still checks the index but
+leaves the new array contents and length unknown. It also forgets the contents
+of shared views. Compound writes that may also call a custom getter are unsupported.
 Casting an existing array can share storage with the original. Use a direct,
 unqualified alias for `Values{}`. The verifier leaves elements unknown when a
 qualified or chained initializer may omit the element size. A bare `[]` inside a cast

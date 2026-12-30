@@ -339,7 +339,7 @@ fn (g &Generator) is_shared_view(binding Binding) bool {
 
 // Only a direct scalar store or append with side-effect-free operands
 // confines the write to a single known array buffer.
-fn (g &Generator) written_array_buffer(node &flat.Node, state State) string {
+fn (g &Generator) written_array_term(node &flat.Node, state State) string {
 	if g.aliases_memory || g.unsafe_depth > 0 || g.array_buffers.len == 0 { return '' }
 	if node.kind == .expr_stmt && node.children_count == 1 {
 		expr := g.a.child_node(node, 0)
@@ -354,17 +354,17 @@ fn (g &Generator) written_array_buffer(node &flat.Node, state State) string {
 	if !binding.is_mut || binding.value.typ != .array || binding.value.element_type == .opaque {
 		return ''
 	}
-	return g.array_buffers[binding.value.term]
+	return binding.value.term
 }
 
 // Calls and loop effects can reach any shared buffer.
 fn (mut g Generator) refresh_shared(node &flat.Node, mut state State) ! {
-	g.refresh_after_write(node, '', mut state)!
+	g.refresh_after_write(node, '', '', mut state)!
 }
 
 // Give fresh contents to strings and arrays that can share the written
 // memory. Lengths are copies, which the write cannot change.
-fn (mut g Generator) refresh_after_write(node &flat.Node, written string, mut state State) ! {
+fn (mut g Generator) refresh_after_write(node &flat.Node, previous string, updated string, mut state State) ! {
 	if g.aliases_memory && !g.refreshes_memory {
 		g.refreshes_memory = true
 		g.writes_scalar = g.is_scalar_write(node, state)
@@ -386,6 +386,7 @@ fn (mut g Generator) refresh_after_write(node &flat.Node, written string, mut st
 		assigned = g.field_key(g.a.child(node, 0)) or { '' }
 		assigned_root = g.address_root(g.a.child(node, 0)) or { '' }
 	}
+	written := g.array_buffers[updated]
 	for name, binding in state.bindings.clone() {
 		value := binding.value
 		if value.typ == .text || (value.typ == .array && g.escaped_terms[value.term])
@@ -397,6 +398,18 @@ fn (mut g Generator) refresh_after_write(node &flat.Node, written string, mut st
 			}
 			fresh := g.loop_sequence('${name} after write', value, false, mut state)
 			if g.escaped_terms[value.term] { g.escaped_terms[fresh.term] = true }
+			// A matching buffer alone is insufficient: an append can detach
+			// the owner. Only a direct store into the exact source of a
+			// live slice transfers its captured offset to the new contents.
+			if previous != '' && written != '' && !g.escaped_terms[updated]
+				&& g.is_shared_view(binding) && g.array_buffers[value.term] == written {
+				if view := g.array_copies[value.term] {
+					if view.base == value.term && view.source == previous {
+						g.inherit_array_buffer(fresh.term, updated)
+						g.record_slice(fresh.term, updated, view.start, value.length)
+					}
+				}
+			}
 			state.bindings[name] = Binding{
 				...binding
 				value: Value{
@@ -2490,6 +2503,7 @@ fn (g &Generator) is_scalar_write(node &flat.Node, state State) bool {
 	if owner.kind != .ident || owner.children_count != 0 { return false }
 	binding := state.bindings[owner.value] or { return false }
 	return binding.value.typ == .array && binding.value.element_type != .opaque
+		&& g.array_setter(binding.value) == ''
 }
 
 // escaped_header reports whether the address of a whole array local, which

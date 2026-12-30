@@ -760,6 +760,31 @@ fn (g &Generator) call_preserves_local_record(call &flat.Node, root string, stat
 	return g.call_preserves_record(target, g.a.children_of(call)[1..], root, binding.value)
 }
 
+// An inferred array literal can retain only the scalar width of a local
+// element alias. In that case a setter on []Alias may still apply.
+fn (g &Generator) array_setter(array Value) string {
+	if !g.overloads['[]='] { return '' }
+	if array.alias_name != '' {
+		method := g.alias_method(array.alias_name, '[]=')
+		if method != '' { return method }
+	}
+	mut target := ''
+	for name, signature in g.signatures {
+		if !name.ends_with('.[]=') || signature.parameters.len == 0 { continue }
+		receiver := signature.parameters[0].typ.trim_left('&')
+		if !receiver.starts_with('[') || receiver.starts_with('[]') != (array.fixed_length < 0) {
+			continue
+		}
+		if signature.decl != flat.empty_node && array.element_type != .opaque {
+			element := g.scalar(g.a.node(signature.decl), element_type_name(receiver)) or { Scalar.opaque }
+			if element != .opaque && element != array.element_type { continue }
+		}
+		if target != '' { return unresolved_type }
+		target = name
+	}
+	return target
+}
+
 fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 	if node.children_count != 2 || node.value != '' {
 		return g.failure(node, 'unsupported indexed assignment')
@@ -950,6 +975,25 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 				state.path = g.path_and(state.path, bounds)
 			}
 		}
+	}
+	// A custom setter can ignore the value, replace the array or write
+	// other cells. Check the operands before discarding the shared state.
+	setter := g.array_setter(array)
+	if setter != '' {
+		signature := g.signatures[setter] or { return g.failure(node, 'ambiguous array index setter') }
+		if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature)
+			|| (node.op != .assign && (array.element_type == .opaque || g.is_method_name('[]'))) {
+			return g.failure(node, 'call to `${setter}` cannot be abstracted')
+		}
+		if node.op != .assign {
+			g.assignment_result(node, g.read_element(lhs, array, index), rhs, mut state)!
+		}
+		g.check_local_effect(node)!
+		g.escape_local(owner.value, state)
+		g.escaped_headers[owner.value] = true
+		g.escape_value(rhs, state)
+		g.unseen_effect(node, true, mut state)!
+		return
 	}
 	if array.element_type == .opaque {
 		if node.op != .assign {
