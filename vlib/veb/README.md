@@ -741,9 +741,11 @@ app.serve_static('/path/main.css',  'static/css/main.css')!
 
 ### Dealing with MIME types
 
-`ctx.file(path)` uses an explicit `ctx.content_type`, a custom MIME mapping, or the known
-file extension first. When none provides a type, it uses `http.detect_content_type` to
-inspect the beginning of the file. Unknown binary content is served as
+`ctx.file(path)` uses an explicit `ctx.content_type` first. It then checks custom MIME mappings
+for the exact extension and its lowercase form before looking up the lowercase extension in
+the built-in MIME types. For example, both `STYLE.CSS` and `style.css` default to `text/css`.
+If no mapping applies, `http.detect_content_type` inspects the beginning of the file.
+Unknown binary content is served as
 `application/octet-stream`. Sniffed HTML can run scripts from your origin; set an explicit
 safe content type when serving untrusted uploads. Static folder registration still requires
 extension mappings as described below.
