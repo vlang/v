@@ -179,6 +179,27 @@ fn test_macos_default_self_build_compiler_selection() {
 	assert_vself_preserves_prod_options(prod_result.output)
 }
 
+fn test_failed_ftlc_self_build_preserves_output() {
+	$if !macos || !arm64 {
+		return
+	}
+	tool := vself_test_tool()
+	noop := os.find_abs_path_of_executable('echo')!
+	compiler := os.join_path(vself_fixture_dir, 'ftlc')
+	os.write_file(compiler, '#!/bin/sh\necho "FTLC failed" >&2\nexit 1\n')!
+	os.chmod(compiler, 0o755)!
+	output := os.join_path(vself_fixture_dir, 'working compiler')
+	os.write_file(output, 'original')!
+	result := os.exec(['env', 'VFLAGS=', 'VEXE=' + noop, tool, 'self', '-prod', '-cc', compiler,
+		'-o', output])
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('FTLC self-build failed'), result.output
+	assert result.output.contains('FTLC failed'), result.output
+	assert result.output.contains('-cross'), result.output
+	assert result.output.contains('-d skip_fastc'), result.output
+	assert os.read_file(output)! == 'original'
+}
+
 fn test_bsd_self_build_uses_system_cc_and_v_safeguards() {
 	$if windows {
 		return
