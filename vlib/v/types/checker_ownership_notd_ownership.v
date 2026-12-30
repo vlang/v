@@ -228,8 +228,8 @@ pub fn (tc &TypeChecker) ownership_type_result_is_owned(_ Type) bool { return fa
 // generated_projection_index_needs_clone reports no copied index reads without ownership checking.
 pub fn (tc &TypeChecker) generated_projection_index_needs_clone(_ flat.NodeId) bool { return false }
 
-// generic_changed_params reports no parameters without ownership checking.
-pub fn (tc &TypeChecker) generic_changed_params(_ flat.NodeId) []string { return []string{} }
+// ownership_generic_returns_removed_value reports no transfers without ownership checking.
+pub fn (tc &TypeChecker) ownership_generic_returns_removed_value(_ flat.Node) bool { return false }
 
 // note_generated_result_copy needs no clone metadata without ownership checking.
 pub fn (tc &TypeChecker) note_generated_result_copy(_ flat.NodeId) {}

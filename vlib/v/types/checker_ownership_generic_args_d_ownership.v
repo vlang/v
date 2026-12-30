@@ -448,25 +448,25 @@ pub fn (tc &TypeChecker) ownership_type_can_be_copied_in_generic(typ Type) bool 
 // in its locals.
 struct OwnershipGenericReturnScan {
 mut:
-	params   []string // the `mut` parameters whose value the function can change, and so also remove
-	returned []flat.NodeId
-	stores   []flat.NodeId
-	others   map[string]bool // the names that also get another value, such as a loop variable
-	changed  map[string]bool // the names whose value a call or an assignment can change
+	params         []string
+	mutable_params []string
+	returned       []flat.NodeId
+	stores         []flat.NodeId
+	others         map[string]bool // the names that also get another value, such as a loop variable
+	changed        map[string]bool // the names whose value a call or an assignment can change
 }
 
-// ownership_generic_returns_removed_value reports whether each result of the generic function
-// `fn_node` is a local that only holds reads of a `mut` parameter, as in
-// `last := x[x.len - 1]; x.delete_last(); return last`. The instance copies such a read (see
-// note_generic_result_copies), so the caller owns the result. A function that can't change the
-// parameter returns a value that the parameter still owns.
-fn (tc &TypeChecker) ownership_generic_returns_removed_value(fn_node flat.Node) bool {
+// ownership_generic_returns_removed_value reports whether a returned local can outlive its
+// source after a mutation. Every other successful return must also be a read the instance
+// can copy, so the caller can release the result regardless of which branch ran.
+pub fn (tc &TypeChecker) ownership_generic_returns_removed_value(fn_node flat.Node) bool {
 	if !tc.type_text_has_generic_placeholder(fn_node.typ) { return false }
 	mut scan := tc.ownership_generic_scan_body(fn_node)
 	mut reads := OwnershipGenericArgScan{
 		params: scan.params
 	}
-	if reads.params.len == 0 || scan.returned.len == 0 { return false }
+	if scan.returned.len == 0 || scan.mutable_params.len == 0 { return false }
+	mut removed := map[string]bool{}
 	mut locals := map[string]bool{}
 	for id in scan.stores {
 		node := tc.a.node(id)
@@ -478,9 +478,14 @@ fn (tc &TypeChecker) ownership_generic_returns_removed_value(fn_node flat.Node) 
 			continue
 		}
 		locals[local.value] = true
+		source := tc.ownership_generic_read_source(value_id)
+		if tc.ownership_generic_storage_root(source) in scan.mutable_params {
+			removed[local.value] = true
+		}
 		if node.kind == .decl_assign
-			&& !tc.generated_projection_index_needs_clone(tc.ownership_generic_read_source(value_id)) {
+			&& !tc.generated_projection_index_needs_clone(source) {
 			reads.params << local.value
+			if removed[local.value] { scan.mutable_params << local.value }
 		}
 	}
 	mut found := false
@@ -489,8 +494,9 @@ fn (tc &TypeChecker) ownership_generic_returns_removed_value(fn_node flat.Node) 
 		if node.kind == .none_expr || tc.ownership_call_is_builtin_error_ctor(id, tc.cur_module) {
 			continue
 		}
+		if tc.ownership_generic_reads_parameter(id, reads) { continue }
 		if node.kind != .ident || !locals[node.value] || scan.others[node.value] { return false }
-		found = true
+		found = found || removed[node.value]
 	}
 	return found
 }
@@ -502,11 +508,12 @@ fn (tc &TypeChecker) ownership_generic_scan_body(fn_node flat.Node) OwnershipGen
 		child := tc.a.node(child_id)
 		if child.kind != .param {
 			tc.ownership_generic_scan_returns(child_id, mut scan)
-		} else if child.is_mut {
+		} else {
 			scan.params << child.value
+			if child.is_mut { scan.mutable_params << child.value }
 		}
 	}
-	scan.params = scan.params.filter(scan.changed[it])
+	scan.mutable_params = scan.mutable_params.filter(scan.changed[it])
 	return scan
 }
 
@@ -575,10 +582,4 @@ fn (tc &TypeChecker) ownership_generic_storage_root(id flat.NodeId) string {
 		cur = tc.a.child(node, 0)
 	}
 	return ''
-}
-
-// generic_changed_params returns the `mut` parameters of the function `id` whose value it can
-// change, and so also remove.
-pub fn (tc &TypeChecker) generic_changed_params(id flat.NodeId) []string {
-	return tc.ownership_generic_scan_body(tc.a.nodes[int(id)]).params
 }
