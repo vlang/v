@@ -97,9 +97,11 @@ fn (mut kn KqueueNotifier) ctl(fd int, filter i16, flags u16) ! {
 
 // add adds a file descriptor to the watch list
 fn (mut kn KqueueNotifier) add(fd int, events FdEventType, conf ...FdConfigFlags) ! {
-	filter := filter_to_mask(events)
+	filters := events_to_filters(events)
 	flags := flags_to_mask(...conf)
-	kn.ctl(fd, filter, flags)!
+	for filter in filters {
+		kn.ctl(fd, filter, flags)!
+	}
 }
 
 // modify sets an existing entry in the watch list to the provided events and configuration
@@ -109,9 +111,17 @@ fn (mut kn KqueueNotifier) modify(fd int, events FdEventType, conf ...FdConfigFl
 
 // remove removes a file descriptor from the watch list
 fn (mut kn KqueueNotifier) remove(fd int) ! {
-	filter := kqueue_read | kqueue_write | kqueue_exception
-	flags := kqueue_delete
-	kn.ctl(fd, filter, flags)!
+	filters := [kqueue_read, kqueue_write, kqueue_exception]
+	for filter in filters {
+		event := [1]C.kevent{}
+		C.EV_SET(&event[0], uint(fd), filter, kqueue_delete, 0, 0, unsafe { nil })
+		if C.__kevent__(kn.kqueue_fd, &event[0], 1, unsafe { nil }, 0, unsafe { nil }) == -1 {
+			err_code := C.errno
+			if err_code != C.ENOENT {
+				return error(os.posix_get_error_msg(err_code))
+			}
+		}
+	}
 }
 
 // kqueue_max_timeout is the longest timeout that kevent accepts; it fails with EINVAL
@@ -173,19 +183,16 @@ fn (mut kn KqueueNotifier) close() ! {
 	}
 }
 
-// event_mask_to_flag is a helper function that converts a bitmask
+// event_mask_to_flag is a helper function that converts a kqueue filter and flags
 // returned by kevent() wait to FdEventType
 fn event_mask_to_flag(filter i16, flags u16) FdEventType {
 	mut res := unsafe { FdEventType(0) }
 
-	if filter & kqueue_read != 0 {
-		res.set(.read)
-	}
-	if filter & kqueue_write != 0 {
-		res.set(.write)
-	}
-	if filter & kqueue_exception != 0 {
-		res.set(.exception)
+	match filter {
+		kqueue_read { res.set(.read) }
+		kqueue_write { res.set(.write) }
+		kqueue_exception { res.set(.exception) }
+		else {}
 	}
 
 	if flags & kqueue_eof != 0 {
@@ -198,18 +205,18 @@ fn event_mask_to_flag(filter i16, flags u16) FdEventType {
 	return res
 }
 
-// filter_to_mask is a helper function that converts FdEventType
-// to a bitmask used by the C functions
-fn filter_to_mask(events FdEventType) i16 {
-	mut mask := i16(0)
+// events_to_filters converts FdEventType into individual kqueue filter values.
+// kqueue filters are distinct negative integers, not bit flags.
+fn events_to_filters(events FdEventType) []i16 {
+	mut filters := []i16{cap: 3}
 	if events.has(.read) {
-		mask |= kqueue_read
+		filters << kqueue_read
 	}
 	if events.has(.write) {
-		mask |= kqueue_write
+		filters << kqueue_write
 	}
 	if events.has(.exception) {
-		mask |= kqueue_exception
+		filters << kqueue_exception
 	}
 	if events.has(.peer_hangup) {
 		panic("Kqueue does not support 'peer_hangup' event type.")
@@ -220,7 +227,7 @@ fn filter_to_mask(events FdEventType) i16 {
 	if events.has(.hangup) {
 		panic("Kqueue does not support 'hangup' event type.")
 	}
-	return mask
+	return filters
 }
 
 // flags_to_mask is a helper function that converts FdConfigFlags
