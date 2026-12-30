@@ -201,6 +201,40 @@ fn main() {
 }
 ```
 
+With a writable view and a pointer to the local array's header, the verifier
+can still check the length and bounds after appending a scalar and a list
+of literals. The view keeps its original length.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7]
+	mut part := unsafe { a[..] }
+	ptr := &a
+	a << 11
+	a << [13, 17]
+	assert a.len == 5 && part.len == 2
+	_ = a[4]
+	_ = ptr
+}
+```
+
+When you append decimal literals directly to a plain `[]f32`, check their
+values at the precision of the destination.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [f32(0)]
+	a << [16777217.0, 0.25]
+	assert a.len == 3
+	assert f64(a[1]) == 16777216.0
+	assert a[2] == 0.25
+}
+```
+
 To copy a named dynamic integer or Boolean array, put a single spread first
 in a local declaration or reassignment. You can follow it with plain literals
 or local variables of the element type. A spread copies the current elements

@@ -736,6 +736,11 @@ copies of the same shape.
 For a scalar array, `a << x` appends one scalar and `a << b` appends every element of
 an array `b` of the same type as `a`. The verifier tracks the new length and keeps the
 contents when `b` has a known length of at most 16 elements.
+When you append a list of decimal literals directly to a plain `[]f32`, the
+verifier rounds each value to `f32` on storage. For example, after
+`mut a := [f32(0)]` and `a << [16777217.0, 0.25]`, it can prove `a.len == 3`
+and `f64(a[1]) == 16777216.0`.
+
 For `mut rows := [[1], [2]]`, both `rows << [3, 4]` and `rows << []int{}` add one row.
 The same rule applies to a cloned slice of a fixed array of rows.
 
@@ -979,6 +984,19 @@ assignment to `offset`, `flags` or `cap` with a side-effect-free right-hand
 side still preserves that array's length. The verifier can use this length
 to check a subsequent index or pop. It can lose track of the elements and
 of the length after a call that might resize the array.
+
+The verifier also tracks the new length after an append with a side-effect-free
+operand, even when a local scalar array has both a writable view and a pointer
+to its header. Starting with `mut a := [3, 7]`, `mut part := unsafe { a[..] }`
+and `ptr := &a`, the appends `a << 11` and `a << [13, 17]` leave `a.len == 5`
+and `part.len == 2`. The verifier can check the bounds of `a[4]` while leaving
+the element values and reads through `ptr` unknown.
+
+If `unsafe` code assigns directly to `src.data` or increases `src.len` on
+an empty array without allocating storage, the source pointer may be `nil`
+even when `src.len > 0`. The runtime skips a bulk append from a `nil` pointer.
+The verifier allows `a << src` to add either zero or `src.len` elements when
+the pointer could be `nil`.
 
 For a direct write to `a.len` with a side-effect-free right-hand side, the
 verifier checks that the new length is nonnegative and uses it for later

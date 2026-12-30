@@ -164,6 +164,8 @@ struct Value {
 	alias_name string
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
 	promoted bool
+	// Condition under which an unsafe header write can leave a nonempty array with nil data.
+	nil_data_when string = 'false'
 	// A nested literal can have array elements without a known row type.
 	inferred_rows bool
 	element_type  Scalar

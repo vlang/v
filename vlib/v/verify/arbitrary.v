@@ -58,7 +58,8 @@ struct ArbitraryLoop {
 }
 
 // LoopChanges names what iterations change: `x` for a scalar or the contents of
-// a sequence, `x#len` for its length, and `x.field` for a leaf of a struct.
+// a sequence, `x#len` for its length, `x#nil_data` for a potentially missing
+// array buffer and `x.field` for a leaf of a struct.
 struct LoopChanges {
 mut:
 	keys map[string]bool
@@ -534,6 +535,9 @@ fn (mut g Generator) loop_head(node &flat.Node, loop ArbitraryLoop, changes Loop
 					buffers[value.term] = fresh.term
 				}
 			}
+			if changes.keys['${name}#nil_data'] {
+				fresh = Value{ ...fresh, nil_data_when: 'true' }
+			}
 			if changes.shared[name] { g.escaped_terms[fresh.term] = true }
 		} else if changes.keys[name] {
 			fresh = Value{
@@ -592,6 +596,9 @@ fn (mut g Generator) add_changes(node &flat.Node, head State, back State, mut ch
 			if before.length != after.length {
 				changes.keys[name] = true
 				changes.keys['${name}#len'] = true
+			}
+			if after.nil_data_when != 'false' && after.nil_data_when != before.nil_data_when {
+				changes.keys['${name}#nil_data'] = true
 			}
 			if g.escaped_terms[after.term] && !g.escaped_terms[before.term] {
 				changes.shared[name] = true

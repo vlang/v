@@ -1493,6 +1493,11 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 		g.boxed_array_literal(source, mut state)!
 	} else if interface_element != '' && g.is_spread(rhs_id) {
 		g.forgotten_value(g.a.child(source, 0), mut state)!
+	} else if destination.element_type == .float32 && destination.alias_name == ''
+		&& source.kind == .array_literal && source.typ == 0 && !source.is_mut
+		&& source.children_count > 0 && g.a.children_of(source).all(g.a.node(it).kind == .float_literal) {
+		// In `a << [0.1, 0.2]`, a plain []f32 destination supplies the literal's storage width.
+		g.array_literal_as(source, false, '', .float32, mut state)!
 	} else if unmodeled := g.opaque_operand(rhs_id, state) {
 		g.snapshot(rhs_id, state) or { unmodeled }
 	} else if opaque_elements {
@@ -1505,8 +1510,14 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	// V evaluates the value first: `a << f(mut a)` appends to the new `a`.
 	array := g.mutable_array(owner, state)!
 	declared_alias := array.alias_name != '' && state.bindings[owner.value].array_alias_decl != .none
-	count := g.pushed_count(node, source, array, rhs, interface_element, declared_alias)!
+	mut count := g.pushed_count(node, source, array, rhs, interface_element, declared_alias)!
 	if count != '' {
+		// push_many skips a nil source even when its header has a positive length.
+		if rhs.nil_data_when != 'false' {
+			missing := g.fresh_scalar('${g.source_text(node)} source data is nil', .boolean)
+			skip := g.path_and(rhs.nil_data_when, missing.term)
+			count = g.merge_term(skip, g.zero_term(.integer), count, .integer)
+		}
 		// `a << b` appends every element of `b`. The exact length is kept; the
 		// contents are too when the number of new elements is a small constant.
 		if array.element_bounds != '' {
@@ -1941,7 +1952,13 @@ fn (mut g Generator) merge_sequence(node &flat.Node, condition string, left Valu
 	if left.fixed_length >= 0 && inferred_rows && !right.inferred_rows {
 		inferred_rows = g.is_row_type(element_type_name(right.type_name))
 	}
-	return Value{ ...left, term: term, length: length, inferred_rows: inferred_rows }
+	return Value{
+		...left
+		term:          term
+		length:        length
+		inferred_rows: inferred_rows
+		nil_data_when: g.merge_term(condition, left.nil_data_when, right.nil_data_when, .boolean)
+	}
 }
 
 fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut state State) Value {
@@ -1964,6 +1981,7 @@ fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut s
 		// The element type of an array of unmodeled elements stays known.
 		type_name:      value.type_name
 		inferred_rows:  value.inferred_rows
+		nil_data_when:  value.nil_data_when
 		// So do the methods of an alias such as `strings.Builder`.
 		alias_name:     value.alias_name
 	}

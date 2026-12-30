@@ -304,6 +304,14 @@ verifier uses the updated length under the same conditions. Both built-in
 pops shorten the exposed local array by one. The verifier checks for negative
 lengths but does not establish that the allocation is large enough.
 
+An append with a side-effect-free operand updates the known length of a local
+scalar array even with a writable view and a pointer to its header. The view
+keeps its own length. Element values and reads through the pointer can remain
+unknown. An unsafe write to `src.data` or an increase in an empty array's
+`src.len` can leave a positive length with a `nil` pointer. The runtime skips
+a bulk append from a `nil` pointer, so the verifier allows `a << src` to add
+zero or `src.len` elements in these cases.
+
 For `type Scores = []int`, a direct `mut a := Scores([1, 2])` uses the underlying
 array for `a[i]`, `a[i] = x` and `a[i] += x` on the C backend. A named initializer such as
 `mut a := Scores{len: 2, init: 7}` can dispatch to `Scores.[]` and `Scores.[]=`.

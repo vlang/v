@@ -309,7 +309,7 @@ fn (g &Generator) is_local_scalar_array(owner &flat.Node, state State) bool {
 }
 
 // A stable header write either leaves the length alone or has already
-// recorded its new value in set_length, including for a.len++ and a.len--.
+// recorded its new value in set_length or append_element.
 fn (g &Generator) array_header_owner(node &flat.Node, state State) string {
 	field := if node.kind == .selector_assign && node.children_count == 2 {
 		lhs := g.a.child_node(node, 0)
@@ -320,6 +320,15 @@ fn (g &Generator) array_header_owner(node &flat.Node, state State) string {
 		lhs
 	} else if node.kind == .expr_stmt && node.children_count == 1 {
 		expr := g.a.child_node(node, 0)
+		if is_append(expr) {
+			owner := g.a.child_node(expr, 0)
+			rhs := g.a.child(expr, 1)
+			if !g.is_local_scalar_array(owner, state) || !g.is_stable_operand(rhs, state)
+				|| (g.has_index(rhs) && g.is_method_name('[]')) {
+				return ''
+			}
+			return owner.value
+		}
 		if expr.kind != .postfix || expr.op !in [.inc, .dec] || expr.children_count != 1 {
 			return ''
 		}
