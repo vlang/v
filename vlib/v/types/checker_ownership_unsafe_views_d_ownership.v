@@ -111,7 +111,8 @@ fn (mut tc TypeChecker) ownership_prescan_view_branches(fn_node flat.Node, expr 
 	id := tc.ownership_unwrap_expr(expr)
 	if !tc.valid_node_id(id) { return false, false }
 	if direct := tc.ownership.unsafe_string_views[int(expr)] {
-		if direct { return false, true }
+		// An instance of a generic function returns the view itself.
+		if direct { return false, !tc.ownership_decl_is_generic(fn_node) }
 		node := tc.a.node(id)
 		mut fresh := false
 		for i in 1 .. node.children_count {

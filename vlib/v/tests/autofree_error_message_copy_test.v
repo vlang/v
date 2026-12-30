@@ -311,6 +311,207 @@ fn main() {
 }
 "
 
+// A generic body returns the text of the error itself. Each of these programs has one type of
+// error, because one shared message stops the free for all of them.
+const autofree_error_message_generic_errors = [
+	// a method of a generic error
+	'struct TextError[T] {
+	Error
+	text  string
+	value T
+}
+
+fn (e TextError[T]) msg() string {
+	return e.text
+}
+
+fn new_error(text string) IError {
+	return TextError[int]{ text: text }
+}
+',
+	// a method that a struct gets from an embedded generic error
+	'struct Base[T] {
+	Error
+	text  string
+	value T
+}
+
+fn (e Base[T]) msg() string {
+	return e.text
+}
+
+struct TextError {
+	Base[int]
+}
+
+fn new_error(text string) IError {
+	return TextError{ Base: Base[int]{ text: text } }
+}
+',
+	// a generic function
+	'struct TextError {
+	Error
+	text string
+}
+
+fn pick[T](e TextError, _ T) string {
+	return e.text
+}
+
+fn (e TextError) msg() string {
+	return pick(e, 1)
+}
+
+fn new_error(text string) IError {
+	return TextError{ text: text }
+}
+',
+	// a generic function that another function calls
+	'struct TextError {
+	Error
+	text string
+}
+
+fn pick[T](e TextError, _ T) string {
+	return e.text
+}
+
+fn text_of(e TextError) string {
+	return pick(e, 1)
+}
+
+fn (e TextError) msg() string {
+	text := text_of(e)
+	return text
+}
+
+fn new_error(text string) IError {
+	return TextError{ text: text }
+}
+',
+	// a method of another generic struct
+	'struct TextError {
+	Error
+	text string
+}
+
+struct Reader[T] {
+	value T
+}
+
+fn (r Reader[T]) read(e TextError) string {
+	return e.text
+}
+
+fn (e TextError) msg() string {
+	return Reader[int]{ 1 }.read(e)
+}
+
+fn new_error(text string) IError {
+	return TextError{ text: text }
+}
+',
+	// an unsafe view on one path
+	"struct TextError[T] {
+	Error
+	text  string
+	value T
+}
+
+fn (e TextError[T]) msg() string {
+	return if e.text.len > 0 { unsafe { e.text } } else { 'no ' + e.text }
+}
+
+fn new_error(text string) IError {
+	return TextError[int]{ text: text }
+}
+",
+]!
+
+const autofree_error_message_generic_main = "
+fn fail(n int) !int {
+	return new_error('a'.repeat(n))
+}
+
+struct Store {
+mut:
+	text  string
+	texts []string
+}
+
+fn returned(n int) string {
+	fail(n) or { return err.msg() }
+	return ''
+}
+
+fn returned_local(n int) string {
+	fail(n) or {
+		text := err.msg()
+		return text
+	}
+	return ''
+}
+
+fn returned_str(n int) string {
+	fail(n) or { return err.str() }
+	return ''
+}
+
+fn stored(mut s Store, n int) {
+	fail(n) or { s.text = err.msg() }
+}
+
+fn appended(mut s Store, n int) {
+	fail(n) or { s.texts << err.msg() }
+}
+
+fn main() {
+	mut s := Store{}
+	for n in 20 .. 23 {
+		expected := 'a'.repeat(n)
+		text := returned(n)
+		local := returned_local(n)
+		str := returned_str(n)
+		stored(mut s, n)
+		appended(mut s, n)
+		// These reuse storage that was freed by mistake.
+		other := ['x'.repeat(n), 'y'.repeat(n), 'z'.repeat(n), 'w'.repeat(n), 'v'.repeat(n)]
+		assert other.len == 5
+		assert text == expected
+		assert local == expected
+		assert str == expected
+		assert s.text == expected
+		assert s.texts.last() == expected
+	}
+	println('ok')
+}
+"
+
+// The caller of a generic function must not free the global that it returns.
+const autofree_generic_global_result_source = "import os
+
+__global text string
+
+fn shared[T](_ T) string {
+	return text
+}
+
+fn read() int {
+	result := shared(1)
+	return result.len
+}
+
+fn main() {
+	n := os.args.len + 20
+	text = 'a'.repeat(n)
+	assert read() == n
+	other := ['x'.repeat(n), 'y'.repeat(n)]
+	assert other.len == 2
+	assert text == 'a'.repeat(n)
+	println('ok')
+}
+"
+
 fn test_autofree_error_message_copy() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_error_message_copy_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
@@ -341,6 +542,25 @@ fn test_autofree_error_message_shared() {
 	os.write_file(source, autofree_error_message_shared_source) or { panic(err) }
 	out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none', 'run',
 		source])
+	assert out.exit_code == 0, out.output
+	assert out.output.contains('ok'), out.output
+}
+
+fn test_autofree_error_message_from_generic_body() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_error_message_generic_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	for i, error_source in autofree_error_message_generic_errors {
+		os.write_file(source, error_source + autofree_error_message_generic_main) or { panic(err) }
+		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+			'run', source])
+		assert out.exit_code == 0, '${i}: ${out.output}'
+		assert out.output.contains('ok'), '${i}: ${out.output}'
+	}
+	os.write_file(source, autofree_generic_global_result_source) or { panic(err) }
+	out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-enable-globals', '-autofree',
+		'-gc', 'none', 'run', source])
 	assert out.exit_code == 0, out.output
 	assert out.output.contains('ok'), out.output
 }
