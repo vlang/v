@@ -301,7 +301,8 @@ GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
 // using ordinary array slots for elements, length and iteration.
 GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArrayBase + 65536; }
 GPU uint fixed_length(uint type) {
-    return type >= FixedBase && type < FixedBase + 16384 ? type & 4095 : 0;
+    // Lengths 1..4096 fit in twelve bits by storing length minus one.
+    return type >= FixedBase && type < FixedBase + 16384 ? (type & 4095) + 1 : 0;
 }
 
 GPU bool fixed_i32(uint type) { return fixed_length(type) && (type & 12288) == 12288; }
@@ -403,11 +404,11 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         for (uint p = n.start; p < n.end; p++) {
             if (!digit(b.src[p])) { i = start; return Void; }
             count = count * 10 + b.src[p] - '0';
-            if (count > 4095) { i = start; return Void; }
+            if (count > 4096) { i = start; return Void; }
         }
         if (!count || rank == 32) { i = start; return Void; }
         i += 4;
-        return rank*ArrayUnit + FixedBase + fixed_tag(elem) + count;
+        return rank*ArrayUnit + FixedBase + fixed_tag(elem) + count - 1;
     }
     bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
                word(b, i+2, "string") && b.tokens[i+3].kind == ']';
@@ -1256,12 +1257,13 @@ GPU void index_program(Input b) {
                     i += 2;
                 }
                 if (t[i].kind != Name) return fail(b, i, 3);
+                bool typed_global = storage && t[i+1].kind != '=';
                 if (!f.external && (f.kind == Plain || f.kind == Method) && t[i+1].kind == '[') {
                     if (!generic_call(b, i) || word(b, i, "main") || word(b, i, "init")) return fail(b, i, 3);
                     f.specialization = TypeParam;
                     f.pos = templates;
                     templates = id+1;
-                } else if (t[i+1].kind != (f.kind == ConstantDecl ? '=' : f.kind == StructDecl ? '{' : '('))
+                } else if (!typed_global && t[i+1].kind != (f.kind == ConstantDecl ? '=' : f.kind == StructDecl ? '{' : '('))
                     return fail(b, i, 3);
                 f.name = i;
                 uint slot = function_slot(b, i, scope, f.external != 0);
@@ -1312,7 +1314,7 @@ GPU void index_program(Input b) {
                     b.object[slot] = id + 1;
                     b.functions[st.count++] = f; // Reserve the slot before indexing callbacks.
                 }
-                i += f.specialization ? 5 : 2;
+                i += f.specialization ? 5 : typed_global ? 1 : 2;
                 if (f.kind == ConstantDecl) {
                     uint close = 0, resume = 0;
                     if (t[i].kind == '$') {
@@ -1320,7 +1322,17 @@ GPU void index_program(Input b) {
                         if (err || !close) return fail(b, i, err ? err : 18);
                     }
                     f.body = i;
-                    if (storage && t[i].kind == '[') {
+                    if (typed_global) {
+                        if (initializers == 255) return fail(b, i, 11);
+                        uint type = read_type(b, i, false, file);
+                        if (!fixed_length(type) && !signed_type(type) && !unsigned_type(type) &&
+                            type != Bool && !record_ref(type) && !callback_type(type))
+                            return fail(b, f.body, 3);
+                        f.result = type;
+                        f.kind = StartupDecl;
+                        f.second = uchar(initializers++);
+                        i--; // common end handling consumes the last type token
+                    } else if (storage && t[i].kind == '[') {
                         if (initializers == 255) return fail(b, i, 11);
                         f.result = read_type(b, i, false, file);
                         if (!fixed_length(f.result) || t[i].kind != '{' || t[i+1].kind != '}')

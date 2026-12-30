@@ -565,6 +565,11 @@ fn main() ! {
 			'fn main() { a := [2]u64{} p := &a[0] }',
 			'fn main() { p := unsafe { voidptr(1) } }',
 			'__global a = [2]u64{} fn main() {}',
+			'@[has_globals] module main __global a [4097]u8 fn main() {}',
+			'@[has_globals] module main __global a [2]u8 fn main() { a[1] = 256 }',
+			'@[has_globals] module main __global a bool fn main() { a = 1 }',
+			'@[has_globals] module main __global a int fn main() { a[0] = 1 }',
+			'const a = [1, 2] fn main() { a[0] = 1 }',
 			"fn C.open(s &char, flags i32, mode ...int) i32 fn main() { C.open(c'.', 0, true) }",
 			'fn C.ioctl(fd i32, request u64, args ...voidptr) i32 fn main() { C.ioctl(0, u64(1), 42) }',
 			'@[typedef] struct VRecord {} fn main() {}',
@@ -1576,6 +1581,45 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '30\n-1\n1\n12\n0\nv\n-1\ntrue\n3\n-1\n-1\n-1\nrun\ninput\n0\n256\n0\n3'
+	}
+}
+
+fn test_metal_driver_path_storage() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_storage_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'driver', 'c_debug_dir_exit.v'))!
+		start := src.index('const max_c_debug_dir_path =') or { return error('missing path limit') }
+		end := src.index('fn v3_keep_c_debug_dir_untouched(') or { return error('missing path storage') }
+		os.write_file(os.join_path(dir, 'main.v'), '@[has_globals]\nmodule main\n' + src[start..end] +
+			source_block(src, 'fn v3_keep_c_debug_dir_untouched(')! +
+			source_block(src, 'fn v3_forget_untouched_c_debug_dir(')! + "
+__global fds [2]i32
+fn main() {
+	println(v3_c_debug_dir_untouched.len)
+	println(v3_c_debug_dir_untouched[4095])
+	v3_keep_c_debug_dir_untouched('abc')
+	println(v3_c_debug_dir_untouched_len)
+	println(v3_c_debug_dir_untouched[2])
+	v3_forget_untouched_c_debug_dir()
+	println(v3_c_debug_dir_untouched_len)
+	v3_c_debug_dir_untouched[4095] = 255
+	println(v3_c_debug_dir_untouched[4095])
+	fds[1] = -17
+	println(fds[0])
+	println(fds[1])
+	v3_c_debug_dir_watched_tid = 4294967297
+	println(v3_c_debug_dir_watched_tid)
+	v3_c_debug_dir_hook_registered = true
+	println(v3_c_debug_dir_hook_registered)
+}
+")!
+		program := os.join_path(dir, 'storage')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4096\n0\n3\n99\n0\n255\n0\n-17\n4294967297\ntrue'
 	}
 }
 

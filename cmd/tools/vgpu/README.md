@@ -117,12 +117,16 @@ build defines. Use explicit input files when other build selectors are needed.
   Enum fields accept defaults such as `status State = .ready`.
 - Files marked `@[has_globals]` can declare storage such as `__global words = [16]u64{}`.
   They can also initialize globals with a zero-argument function call.
-  Global bindings cannot be reassigned. Storage is available on the entry thread.
+  Typed declarations such as `__global count int` and `__global path [4096]u8` start at
+  zero. Assign integers, booleans, struct references and callbacks directly, and write
+  individual fixed array elements with bounds checks. Bindings declared with `=` stay
+  read-only. Storage is available on the entry thread.
   The entry point initializes storage before running each module's `fn init()` once,
   with imported modules first. Globals, call-initialized constants and module initializers
   share a limit of 255 startup slots.
-- Fixed `int`, `i32`, `u8` and `u64` arrays accept decimal lengths from 1 to 4095. Use `[3]int{}` to
-  zero-initialize an array or `[-1, -1, -1]!` for a literal. Slicing produces a dynamic array.
+- Fixed `int`, `i32`, `u8` and `u64` arrays accept decimal lengths from 1 to 4096.
+  Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
+  4095 elements. Slicing produces a dynamic array.
   For fixed `u64` arrays, `unsafe { voidptr(&words[0]) }` passes a bounds-checked element
   address to native code. Fixed `i32` arrays use four bytes per element, so a mutable
   `[2]i32{}` can receive two descriptors from `C.pipe(&fds[0])`.

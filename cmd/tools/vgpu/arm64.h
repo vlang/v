@@ -1461,7 +1461,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (t[c.i+1].kind == '!') {
                     uint tag = fixed_tag(array.target);
                     if (array.target != Int && !tag) return 18;
-                    c.type = FixedBase + tag + array.commas;
+                    c.type = FixedBase + tag + array.commas - 1;
                     c.i++;
                 }
                 emit(c, Push);
@@ -1743,6 +1743,51 @@ GPU_NOINLINE uint value_expression(LOCAL Builder &c, uint expected = Void) {
     if (t[c.i].kind != '}') return 7;
     c.i++;
     c.b.code[done] |= c.pc - done;
+    return c.error;
+}
+
+// A typed global has a type directly after its name. Constants and
+// initialized globals have an intervening '=' and remain read-only.
+GPU bool typed_storage(Function f) {
+    return f.kind == StartupDecl && f.body == f.name+1;
+}
+
+GPU_NOINLINE uint global_assignment(LOCAL Builder &c, uint name) {
+    uint slot = function_slot(c.b, name, file_module(c.b, c.file), false);
+    if (slot == table_size(c.b) || !c.b.object[slot]) return 13;
+    uint id = c.b.object[slot]-1;
+    Function f = c.b.functions[id];
+    if (!typed_storage(f)) return 13;
+    // Retain the initializer dependency even for a write in another initializer.
+    emit_call(c, id);
+    bool indexed = c.b.tokens[c.i].kind == '[';
+    if (indexed != bool(fixed_length(f.result))) return 13;
+    uint type = f.result;
+    if (indexed) {
+        emit(c, Push);
+        c.i++;
+        uint err = expression(c, false);
+        if (err) return err;
+        if ((c.type != Int && c.type != I32) || c.b.tokens[c.i].kind != ']' ||
+            c.b.tokens[c.i+1].kind != '=') return 13;
+        c.i++;
+        emit(c, Pop | 1);
+        emit(c, 0xf9400022); // ldr x2, [x1]
+        emit(c, 0xeb02001f); // cmp x0, x2
+        emit(c, 0x54000043); // b.lo in_bounds
+        emit(c, 0xd4200020);
+        emit(c, fixed_i32(type) ? 0x8b000820 : 0x8b000c20); // add x0, x1, x0, lsl #2 or #3
+        emit(c, Push);
+        type = element_type(type);
+    }
+    c.i++;
+    uint err = value_expression(c, type);
+    if (err) return err;
+    if (!assignable(c.b, type, c.type)) return 18;
+    if (indexed) {
+        emit(c, Pop | 1);
+        emit(c, fixed_i32(f.result) ? 0xb9000820 : 0xf9000420); // str w0 or x0, [x1, #8]
+    } else emit(c, 0xf9000380 | (uint(f.second) << 11)); // str x0, [x28, #slot]
     return c.error;
 }
 
@@ -2189,6 +2234,11 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (err) return err;
             continue;
         }
+        if (slot < 0 && !writable && (op == '=' || op == '[')) {
+            uint err = global_assignment(c, name);
+            if (err) return err;
+            continue;
+        }
         if (op == '[' && slot >= 0 && map_value(c.types[slot])) {
             if (writable || !c.writable[slot]) return 13;
             uint err = map_assignment(c, slot, c.types[slot], 64);
@@ -2407,7 +2457,12 @@ GPU void compile_body(Input b, uint id) {
             emit(c, 0x52800021); // initialize: mov w1, #1
             emit(c, 0xf9000781 | slot);
         }
-        f.error = b.tokens[c.i].kind == '{' ? constant_map(c, f) : expression(c, false);
+        if (typed_storage(f)) {
+            if (fixed_length(f.result)) zero_array(c, f.result);
+            else emit(c, 0xd2800000); // zero or nil
+            c.i = f.end;
+            c.type = f.result;
+        } else f.error = b.tokens[c.i].kind == '{' ? constant_map(c, f) : expression(c, false);
         if (!f.error && (c.i != f.end || c.type != f.result)) f.error = 18;
         if (f.kind == StartupDecl) {
             emit(c, 0x52800041); // mov w1, #2
