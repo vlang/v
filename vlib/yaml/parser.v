@@ -431,22 +431,22 @@ fn (mut p Parser) parse_sequence(indent int) !Any {
 			break
 		}
 		rest := if content.len == 1 { '' } else { content[1..].trim_space() }
+		col := indent + content.len - rest.len
 		if is_sequence_entry(rest) {
 			// `- - a` is a compact nested sequence: it starts at the column of the
 			// inner `-`, which is where its next entries line up. Blank out the
 			// outer `-` and parse the line again from that column.
-			col := indent + content.len - rest.len
 			p.lines[p.idx] = ' '.repeat(col) + p.lines[p.idx][col..]
 			items << p.parse_sequence(col)!
 			continue
 		}
 		p.idx++
-		items << p.parse_sequence_item(rest, indent)!
+		items << p.parse_sequence_item(rest, indent, col)!
 	}
 	return Any(items)
 }
 
-fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
+fn (mut p Parser) parse_sequence_item(rest_in string, indent int, child_indent int) !Any {
 	d := extract_decorators(rest_in)
 	if d.alias != '' && d.rest == '' {
 		return p.resolve_alias(d.alias)
@@ -473,7 +473,6 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 				p.depth--
 			}
 			mut result := map[string]Any{}
-			child_indent := indent + 2
 			first_key := p.mapping_key(entry)!
 			result[first_key] = p.entry_value(entry, child_indent)!
 			for p.idx < p.lines.len {

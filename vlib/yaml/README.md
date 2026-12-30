@@ -13,6 +13,7 @@ Digit separators are allowed in numbers such as `1_000`. A leading underscore, e
 a sign, keeps a scalar such as `_42` or `-_1` a string.
 Block mappings support anchored scalar keys and explicit `? key` entries.
 A following `: value` line supplies the value. An omitted value becomes null.
+When a mapping starts after a sequence dash, align its other keys with the first key.
 Spaces establish indentation. A tab can separate those spaces from a scalar.
 In single- and double-quoted scalars, one unescaped line break folds to a space.
 Two consecutive breaks give one newline, three give two, and so on, even next to a quote.
