@@ -17024,13 +17024,38 @@ fn (mut tc TypeChecker) ownership_consume_array_literal_element(elem_id flat.Nod
 	tc.ownership_consume_expr(elem_id, 'array element', elem_id)
 }
 
+// ownership_literal_element_is_in_loop_container reports whether `elem_id` is an element of an
+// array literal that a `for` loop iterates over, also of a nested one (`[[a.b], a.c]`), a fixed
+// one (`[a.b, a.c]!`), or one in parentheses.
+fn (tc &TypeChecker) ownership_literal_element_is_in_loop_container(elem_id flat.NodeId) bool {
+	mut parent := tc.direct_parent_id(elem_id)
+	if !tc.valid_node_id(parent) || tc.a.node(parent).kind != .array_literal {
+		return false
+	}
+	for tc.valid_node_id(parent) {
+		node := tc.a.node(parent)
+		if node.kind !in [.array_literal, .paren] && (node.kind != .postfix || node.op != .not) {
+			return node.kind == .for_in_stmt
+		}
+		parent = tc.direct_parent_id(parent)
+	}
+	return false
+}
+
 fn (mut tc TypeChecker) ownership_mark_array_literal_local_clone(elem_id flat.NodeId) bool {
 	clean_id := tc.ownership_unwrap_expr(elem_id)
-	if !tc.valid_node_id(clean_id) || tc.a.nodes[int(clean_id)].kind != .ident {
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	// A loop frees the elements of its array literal (`for s in ['user', name]`), so it also
+	// needs a copy of a parameter, a field, or an element that the function doesn't own.
+	kind := tc.a.nodes[int(clean_id)].kind
+	in_loop := tc.ownership_literal_element_is_in_loop_container(elem_id)
+	if kind != .ident && (!in_loop || kind !in [.selector, .index]) {
 		return false
 	}
 	mut st := tc.ownership_state()
-	if tc.ownership_expr_ident_name(clean_id) !in st.owned_vars {
+	if !in_loop && tc.ownership_expr_ident_name(clean_id) !in st.owned_vars {
 		return false
 	}
 	typ := tc.resolve_type(clean_id)
