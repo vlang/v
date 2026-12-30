@@ -333,6 +333,7 @@ fn main() { _ = leaf(arena.heap_allocator()) }
 		},
 		MandatoryAllocatorCase{
 			name:     'annotated_main'
+			batch:    .declarations
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -434,17 +435,25 @@ fn run_allocator_contract(source string, output string, strict bool, check bool,
 
 fn check_allocator_rejections(root string, batch AllocatorBatch, cases []MandatoryAllocatorCase) ! {
 	project := os.join_path(root, batch.str())
+	os.mkdir(project)!
 	strict := cases[0].strict
 	assert cases.all(!it.accepted && it.strict == strict)
 	mut imports := []string{cap: cases.len}
-	for i, case in cases {
-		module_name := 'fixture_${i}'
+	mut entry_point := '\nfn main() {}\n'
+	for case in cases {
+		// The annotated entry point must stay in module main.
+		if case.name == 'annotated_main' {
+			os.write_file(os.join_path(project, '${case.name}.v'), case.source)!
+			entry_point = ''
+			continue
+		}
+		module_name := 'fixture_${imports.len}'
 		dir := os.join_path(project, module_name)
 		os.mkdir_all(dir)!
 		os.write_file(os.join_path(dir, '${case.name}.v'), 'module ${module_name}\n\n' + case.source)!
 		imports << 'import ${module_name} as _'
 	}
-	os.write_file(os.join_path(project, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
+	os.write_file(os.join_path(project, 'main.v'), 'module main\n\n${imports.join('\n')}\n${entry_point}')!
 	for check in [true, false] {
 		result := run_allocator_contract(project, '${project}.c', strict, check, '-nocolor')
 		assert result.exit_code != 0, '${batch}, check=${check}: expected rejection'
