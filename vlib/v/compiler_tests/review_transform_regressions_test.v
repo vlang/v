@@ -1642,6 +1642,7 @@ fn run_import_and_closure_cases(cases []TransformFixture) {
 	if fixtures.bin == '' {
 		mut all := imported_name_and_alias_cases()
 		all << closure_import_and_receiver_cases()
+		all << natural_closure_import_case
 		mut files := imported_name_and_alias_files()
 		add_closure_import_files(mut files)
 		fixtures.bin = compile_good_main_fixture_project(build_v_review_transform(),
@@ -5451,6 +5452,12 @@ pub fn answer() int {
 	return 39
 }
 '
+	files['app/closure/closure.v'] = 'module closure
+
+pub fn answer() int {
+	return 43
+}
+'
 	files['app/worker/worker.v'] = 'module worker
 
 pub fn answer() int {
@@ -5484,10 +5491,9 @@ pub:
 '
 }
 
-fn test_synthetic_closure_runtime_import_preserves_user_alias() {
-	v_bin := build_v_review_transform()
-	natural := run_good_project(v_bin, 'closure_runtime_natural_alias', {
-		'main.v':                'module main
+const natural_closure_import_case = TransformFixture{
+	name:     'closure_runtime_natural_alias'
+	source:   'module main
 
 import app.closure
 
@@ -5495,14 +5501,11 @@ fn main() {
 	println(int_str(closure.answer()))
 }
 '
-		'app/closure/closure.v': 'module closure
-
-pub fn answer() int {
-	return 42
+	expected: '43'
 }
-'
-	}, 'main.v')
-	assert natural == '42'
+
+fn test_synthetic_closure_runtime_import_preserves_user_alias() {
+	run_import_and_closure_cases([natural_closure_import_case])
 }
 
 const mut_method_receiver_source = '@[heap]
