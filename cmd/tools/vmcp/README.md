@@ -69,6 +69,9 @@ that member in full. Function and method signatures include parameters, as in
 An undocumented member returns a single `found` field set to
 `false` and a hint.
 
+`v_modules` lists immediate project subdirectories containing a `v.mod` or at least
+one non-test `.v` file. The file name need not match the directory name.
+
 `v_files` defaults to 500 entries and caps explicit limits at 2000.
 
 Compiler flags for `v_run`, `v_check` and `v_test_run` are placed before the

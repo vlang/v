@@ -38,6 +38,18 @@ modules.
 
 Omit `filter` for everything.
 
+For example, `v_modules` lists `util` when its only source is `util/strings.v`.
+
+```v
+import os
+
+fn create_module(root string) ! {
+	dir := os.join_path(root, 'util')
+	os.mkdir_all(dir)!
+	os.write_file(os.join_path(dir, 'strings.v'), 'module util\n')!
+}
+```
+
 ### `v_files`
 
 The V sources below a directory, with size and line count. Use it to find a file
