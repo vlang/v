@@ -1595,6 +1595,8 @@ fn (mut t Transformer) propagation_return_stmts(ret NodeId) []NodeId {
 		if field.array_buffer {
 			t.mark_fn_used('array.free')
 			stmts << t.make_call_stmt('array__free', [t.make_prefix(.amp, value)])
+		} else if field.array_range {
+			t.append_owned_array_drop_range(t.make_ident(field.name), field.typ, t.make_ident(field.start_name), t.make_ident(field.end_name), mut stmts)
 		} else {
 			stmts << t.make_call_stmt('drop_owned', [value])
 		}

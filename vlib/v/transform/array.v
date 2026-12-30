@@ -832,7 +832,7 @@ fn (mut t Transformer) build_runtime_array_literal(node Node, array_type u32, el
 		elem_id := t.child(node, i)
 		elem := t.node_value(elem_id)
 		if elem.kind == .prefix && elem.value == '...' && elem.children_count > 0 {
-			t.append_array_literal_spread(tmp_name, t.first_child(elem), array_type, elem_type)
+			t.append_array_literal_spread(tmp_name, t.first_child(elem), array_type, elem_type, track)
 			continue
 		}
 		value_name := t.new_temp(arr_val_temp_prefix)
@@ -908,7 +908,7 @@ fn (mut t Transformer) transform_array_literal_element_isolated(elem_id NodeId, 
 
 // append_array_literal_spread appends independent element clones when the destination
 // array will own and destroy its elements. Plain-data spreads keep the runtime bulk copy.
-fn (mut t Transformer) append_array_literal_spread(out_name string, spread_id NodeId, array_type_id u32, elem_type_id u32) {
+fn (mut t Transformer) append_array_literal_spread(out_name string, spread_id NodeId, array_type_id u32, elem_type_id u32, track bool) {
 	source_is_owned_temporary := t.expr_is_owned_temporary(spread_id) && !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(array_type_id))
 	mut needs_element_clone := false
@@ -948,6 +948,12 @@ fn (mut t Transformer) append_array_literal_spread(out_name string, spread_id No
 	stable_source := t.stable_transformed_expr_for_reuse(spread, array_type_id, 'owned_array_spread_source')
 	idx_name := t.new_temp('owned_array_spread_idx')
 	value_name := t.new_temp('owned_array_spread_value')
+	start_name := if track { t.new_temp('owned_array_spread_start') } else { '' }
+	if track {
+		t.pending_stmts << t.make_decl_assign_typed(start_name,
+			t.make_selector(t.make_ident(out_name), 'len', flat.source_type_int),
+			flat.source_type_int)
+	}
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
 	cond := t.make_infix(.lt, t.make_ident(idx_name), t.make_selector(stable_source, 'len', flat.source_type_int))
 	post := t.make_increment(idx_name)
@@ -963,6 +969,22 @@ fn (mut t Transformer) append_array_literal_spread(out_name string, spread_id No
 	t.pending_stmts << t.make_for_stmt(init, cond, post, body, Node{
 		flags: flat.node_flag_skip_ownership_drops
 	})
+	if track {
+		end_name := t.new_temp('owned_array_spread_end')
+		t.pending_stmts << t.make_decl_assign_typed(end_name,
+			t.make_selector(t.make_ident(out_name), 'len', flat.source_type_int),
+			flat.source_type_int)
+		// Propagation after the spread must release the clones it moved into the
+		// partial buffer; array__free releases only the buffer itself.
+		t.partial_field_copies << PartialFieldCopy{
+			fn_name:     t.cur_fn_name
+			array_range: true
+			name:        out_name
+			typ:         elem_type_id
+			start_name:  start_name
+			end_name:    end_name
+		}
+	}
 	if source_is_owned_temporary {
 		t.pending_stmts << t.make_call_stmt('drop_owned', [
 			stable_source,
