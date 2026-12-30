@@ -23713,10 +23713,6 @@ fn (mut t Transformer) transform_defer_stmt(id NodeId, node Node) []NodeId {
 		t.make_block([t.transform_expr(body_id)])
 	}
 	t.in_defer_body = old_in_defer_body
-	// Cgen orders ordinary defer bodies against defer(fn) declarations by position.
-	if node.value == '' {
-		t.a.nodes[new_body].pos = node.pos
-	}
 	new_id := if t.rewrite_one_child_in_place(id, new_body) {
 		id
 	} else {

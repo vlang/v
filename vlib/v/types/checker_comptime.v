@@ -2353,9 +2353,7 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 					&& !tc.declaration_has_attribute(flat.NodeId(tc.fn_context.node_id), 'assert_continues')
 					&& !tc.removes_asserts_of(tc.ownership_drop_source_file()) {
 					// A failed test assertion emits its own copy of the active defers.
-					if frame := tc.ownership_check_exit_defers() {
-						tc.ownership_restore_frame(frame)
-					}
+					tc.ownership_record_assert_failure()
 				}
 			}
 		}

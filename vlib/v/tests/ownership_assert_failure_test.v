@@ -22,7 +22,10 @@ fn check_failed_assert_defer(extra_defer string) ! {
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('fn test_fail'), result.output
 	assert result.output.count('dropped marker') == 1, result.output
-	assert !result.output.contains('dropped inner'), result.output
+	assert result.output.split_into_lines().filter(it.starts_with('dropped ')) == [
+		'dropped marker',
+		'dropped inner',
+	], result.output
 }
 
 fn test_mixed_defer_cleanup_order() ! {
@@ -66,12 +69,35 @@ fn test_reverse() {
 	assert lines.filter(it in ['ordinary', 'function']) == ['ordinary', 'function'], result.output
 }
 
-fn run_assert_fixture(body string) !os.Result {
+fn test_failed_assert_releases_listener_for_next_test() ! {
+	result := run_assert_fixture("fn test_fail_listener() ! {
+		mut outer := net.listen_tcp(.ip, '127.0.0.1:0')!
+		defer { outer.close() or {} }
+		{
+			listener := net.listen_tcp_owned(.ip, '127.0.0.1:0')!
+			os.write_file(@FILE + '.addr', listener.addr()!.str())!
+			assert false
+		}
+	}
+
+	fn test_rebind() ! {
+		addr := os.read_file(@FILE + '.addr')!
+		rebound := net.listen_tcp_owned(.ip, addr.clone())!
+		assert rebound.addr()!.str() == addr
+		eprintln('rebound listener')
+	}
+", 'import net\nimport os\n')!
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('fn test_fail_listener'), result.output
+	assert result.output.split_into_lines().count(it == 'rebound listener') == 1, result.output
+}
+
+fn run_assert_fixture(body string, imports ...string) !os.Result {
 	dir := os.join_path(os.vtmp_dir(), 'assert_drop_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	source := os.join_path(dir, 'failed_test.v')
-	os.write_file(source, "struct Marker implements Drop {
+	os.write_file(source, "${imports.join('')}struct Marker implements Drop {
 	name string
 }
 

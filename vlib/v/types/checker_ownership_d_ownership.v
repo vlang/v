@@ -2200,7 +2200,7 @@ fn (mut tc TypeChecker) ownership_live_drop_entries_after_return_defers() []Owne
 	if tc.ownership_checks_suppressed() || tc.ownership_state().cur_fn.len == 0 {
 		return tc.ownership_live_drop_entries()
 	}
-	frame := tc.ownership_check_exit_defers() or {
+	frame := tc.ownership_check_exit_defers(false) or {
 		tc.ownership_check_return_thread_borrows()
 		return tc.ownership_live_drop_entries()
 	}
@@ -2211,8 +2211,31 @@ fn (mut tc TypeChecker) ownership_live_drop_entries_after_return_defers() []Owne
 	return entries
 }
 
+// The failure branch runs its defers before dropping the remaining owners. Record
+// this synthetic scope after the defer bodies, once for each emitted copy of the assert.
+fn (mut tc TypeChecker) ownership_record_assert_failure() {
+	frame := tc.ownership_check_exit_defers(true)
+	defer {
+		if saved := frame {
+			tc.ownership_restore_frame(saved)
+		}
+	}
+	mut st := tc.ownership_state()
+	if st.cur_fn.len == 0 || tc.comptime_for_body_depth > 0 {
+		return
+	}
+	entries := tc.ownership_collect_live_drops(false)
+	st.own_drop_records()
+	index := st.drop_scope_counts[st.cur_fn] or { 0 }
+	st.drop_scope_counts[st.cur_fn] = index + 1
+	if entries.len > 0 {
+		st.drop_at_scope_exit['${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
+		tc.ownership_note_drop_types(st.cur_fn, entries)
+	}
+}
+
 // Record cleanup for this exit and let the caller restore the continuing path.
-fn (mut tc TypeChecker) ownership_check_exit_defers() ?OwnershipFrame {
+fn (mut tc TypeChecker) ownership_check_exit_defers(assert_failure bool) ?OwnershipFrame {
 	mut st := tc.ownership_state()
 	cur_fn := st.cur_fn
 	if cur_fn.len == 0 {
@@ -2231,7 +2254,7 @@ fn (mut tc TypeChecker) ownership_check_exit_defers() ?OwnershipFrame {
 			if defer_id in st.defer_cleanup_stack || !tc.valid_node_id(defer_id) {
 				continue
 			}
-			if tc.a.nodes[int(defer_id)].value == 'function' {
+			if assert_failure && tc.a.nodes[int(defer_id)].value == 'function' {
 				fn_defers << defer_id
 			} else {
 				defer_stmts << defer_id
@@ -3730,6 +3753,10 @@ fn (mut tc TypeChecker) ownership_check_must_consume_replacement(name string, rh
 }
 
 fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
+	return tc.ownership_collect_live_drops(true)
+}
+
+fn (mut tc TypeChecker) ownership_collect_live_drops(check_consumption bool) []OwnershipDropEntry {
 	st := tc.ownership_state()
 	mut candidates := []OwnershipDropCandidate{}
 	for name, pos in st.owned_vars {
@@ -3743,7 +3770,9 @@ fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
 	candidates.sort(a.pos > b.pos)
 	mut entries := []OwnershipDropEntry{}
 	for candidate in candidates {
-		tc.ownership_check_must_consume_local(candidate.name, tc.ownership_decl_frame_index(candidate.name) >= 0)
+		if check_consumption {
+			tc.ownership_check_must_consume_local(candidate.name, tc.ownership_decl_frame_index(candidate.name) >= 0)
+		}
 		if entry := tc.ownership_live_drop_entry(candidate.name) {
 			entries << entry
 		}

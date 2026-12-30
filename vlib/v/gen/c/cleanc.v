@@ -1109,6 +1109,7 @@ mut:
 	scope_defer_starts             []int
 	fn_defers                      []flat.NodeId
 	fn_defer_counts                map[int]string
+	assert_defer_stmts             map[int]flat.NodeId
 	defer_err_owners               map[int]string    // defer body -> owner of the `err` it uses, see note_defer_err
 	fn_defer_err_decls             map[int]bool      // `err` declarations that a `defer(fn)` uses
 	renamed_err_by_owner           map[string]string // exact scope binding owner -> C name of an `err` that would hide a deferred one
@@ -19794,7 +19795,7 @@ fn (mut g FlatGen) skip_forwarded_propagation_cleanup() {
 	_ = g.take_propagation_ownership_drops()
 	start := g.sb.len
 	line_start := g.line_start
-	g.gen_fn_exit_lock_leaves_and_defers()
+	g.gen_fn_exit_lock_leaves_and_defers(false)
 	g.sb.go_back_to(start)
 	g.line_start = line_start
 }
