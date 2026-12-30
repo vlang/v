@@ -1880,7 +1880,59 @@ fn (mut t Transformer) clone_borrowed_array_append_many_value(source_id NodeId, 
 			return t.clone_owned_array_storage_value(value, array_type_id, true), true
 		}
 	}
+	// An `if`/`match` whose every branch value was given independent storage by
+	// the branch lowering (a fresh allocation, a recorded borrowed-projection
+	// clone, or a mut-parameter clone) owns its staging temporary, so the bulk
+	// append may free that temporary's buffer after push_many transfers the
+	// elements. A branch that merely shares a local's buffer (the conditional
+	// is_slice_view fallback) must stay unowned, or freeing would double-free.
+	if t.array_append_branches_are_unconditionally_owned(source_id, array_type_id) {
+		return value, true
+	}
 	return value, false
+}
+
+// array_append_branches_are_unconditionally_owned reports whether every value
+// branch of an `if`/`match` append source was lowered to independent storage,
+// so the staging temporary it produced can be freed after push_many. It
+// mirrors the three unconditional paths in transform_if_branch_value's
+// clone_borrowed_storage_projection: a fresh allocation, a recorded
+// borrowed-projection clone, or a mut-parameter storage clone.
+fn (t &Transformer) array_append_branches_are_unconditionally_owned(id NodeId, array_type_id u32) bool {
+	node := t.a.node(t.unwrap_parens(id))
+	if node.kind !in [.if_expr, .match_stmt] || node.children_count < 2 { return false }
+	for i in 1 .. node.children_count {
+		branch := t.a.child(node, i)
+		if !t.array_append_branch_value_is_unconditionally_owned(branch, array_type_id) {
+			return false
+		}
+	}
+	return true
+}
+
+fn (t &Transformer) array_append_branch_value_is_unconditionally_owned(id NodeId, array_type_id u32) bool {
+	node := t.a.node(t.unwrap_parens(id))
+	if node.kind == .if_expr || node.kind == .match_stmt {
+		return t.array_append_branches_are_unconditionally_owned(id, array_type_id)
+	}
+	mut tail := id
+	for {
+		cur := t.a.node(t.unwrap_parens(tail))
+		if cur.kind == .block && cur.children_count > 0 {
+			tail = t.last_child(cur)
+			continue
+		}
+		if cur.kind == .expr_stmt && cur.children_count > 0 {
+			tail = t.first_child(cur)
+			continue
+		}
+		break
+	}
+	tail_node := t.a.node(t.unwrap_parens(tail))
+	if tail_node.kind in [.array_literal, .array_init] { return true }
+	if !isnil(t.tc) && t.tc.ownership_fresh_array_buffer(tail, true) { return true }
+	if t.borrowed_projection_clone_required(tail, array_type_id) { return true }
+	return t.array_storage_source_is_mut_param(tail)
 }
 
 // clone_borrowed_projection clones `value` when ownership analysis decided the read at

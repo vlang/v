@@ -6363,7 +6363,7 @@ fn (mut tc TypeChecker) ownership_array_uses_only_append(node flat.Node, name st
 		value := tc.a.child(&node, 0)
 		return tc.ownership_prescan_array_is_empty(value)
 			|| (tc.ownership_array_uses_only_append(*tc.a.node(value), name, false, false, local_types)
-			&& tc.ownership_prescan_fresh_array_value(value, local_types))
+				&& tc.ownership_prescan_fresh_array_value(value, local_types))
 	}
 	if node.kind in [.ident, .param] && node.value == name {
 		return false
@@ -8050,17 +8050,22 @@ fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen m
 		}
 		SumType {
 			// The copy clones the variant (see the default clone of a sum type),
-			// so it is independent when each variant is.
+			// so it is independent when each variant is. A pointer variant is
+			// independent when the clone can deep-copy its pointee (#38185).
 			name_id := clean.source_type_id()
 			if seen[name_id] { return true }
 			seen[name_id] = true
-			if tc.sum_escape_has_pointer_variant(clean) { return false }
 			base_name := tc.sum_base_name(name_id)
 			variants := tc.sum_types.type_ids(base_name) or { return false }
 			for variant in variants {
 				concrete := tc.parse_type(tc.concrete_sum_variant_name(name_id, variant))
-				if unalias_type(concrete) is Pointer
-					|| !tc.ownership_copy_has_independent_storage(concrete, mut seen) {
+				if unalias_type(concrete) is Pointer {
+					if !tc.ownership_sum_pointer_variant_cloneable(concrete) {
+						return false
+					}
+					continue
+				}
+				if !tc.ownership_copy_has_independent_storage(concrete, mut seen) {
 					return false
 				}
 			}
@@ -8068,6 +8073,25 @@ fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen m
 		}
 		else { return false }
 	}
+}
+
+// ownership_sum_pointer_variant_cloneable reports whether the default clone
+// of a sum type's pointer variant gives the copy independent storage: the
+// pointee is not a void/unknown placeholder, and a struct pointee is a
+// plain, non-union, non-generic type whose fields the clone deep-copies.
+// Owned pointers are cloned into a new box; borrowed ones are shared only
+// under the `_pointer_variant_is_owned` guard, so dropping the copy is safe.
+fn (tc &TypeChecker) ownership_sum_pointer_variant_cloneable(pointer Type) bool {
+	pointee := unalias_type(unwrap_pointer(pointer))
+	if pointee is Void || pointee is Unknown {
+		return false
+	}
+	if pointee is Struct {
+		name := pointee.source_type_id()
+		return !flat.source_type_query(name).has(.c_prefix) && name !in tc.unions
+			&& !tc.type_text_has_generic_placeholder(name)
+	}
+	return true
 }
 
 // ownership_autofree_returns_param_variant_copy reports `return e` of a by-value
@@ -8377,16 +8401,22 @@ fn (tc &TypeChecker) ownership_copy_drop_is_independent(typ Type, mut seen map[u
 		}
 		SumType {
 			// The copy clones the variant, like ownership_copy_has_independent_storage.
+			// A pointer variant is independent when the clone can deep-copy
+			// its pointee (#38185).
 			name_id := clean.source_type_id()
 			if seen[name_id] { return true }
 			seen[name_id] = true
-			if tc.sum_escape_has_pointer_variant(clean) { return false }
 			base_name := tc.sum_base_name(name_id)
 			variants := tc.sum_types.type_ids(base_name) or { return false }
 			for variant in variants {
 				concrete := tc.parse_type(tc.concrete_sum_variant_name(name_id, variant))
-				if unalias_type(concrete) is Pointer
-					|| !tc.ownership_copy_drop_is_independent(concrete, mut seen) {
+				if unalias_type(concrete) is Pointer {
+					if !tc.ownership_sum_pointer_variant_cloneable(concrete) {
+						return false
+					}
+					continue
+				}
+				if !tc.ownership_copy_drop_is_independent(concrete, mut seen) {
 					return false
 				}
 			}
@@ -10653,7 +10683,12 @@ fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, e
 	if node.kind != .call {
 		return
 	}
-	info := tc.ownership_prescan_call_info(node, local_types) or { return }
+	info := tc.ownership_prescan_call_info(node, local_types) or {
+		// An opaque fn-value callee may return any of its by-value arguments,
+		// so record each such argument as a possible source of the result.
+		tc.ownership_prescan_fn_value_return_param_sources(fn_name, node, slot_idx, param_names, local_types)
+		return
+	}
 	for source in tc.ownership_interface_return_loans(info) {
 		if source.boxed_borrow {
 			tc.ownership_prescan_add_return_param_descendant_from_call_arg(fn_name, node, info,
@@ -10701,6 +10736,42 @@ fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, e
 	return_param_idxs := tc.ownership_state().ownership_fn_returns_param[info.name] or { []int{} }
 	for callee_param_idx in return_param_idxs {
 		tc.ownership_prescan_add_return_param_from_call_arg(fn_name, node, info, callee_param_idx, slot_idx, param_names)
+	}
+}
+
+// ownership_prescan_fn_value_return_param_sources records every by-value
+// argument that is a parameter of the enclosing function as a possible source
+// of an opaque fn-value call's result. The callee's behavior is unknown, so
+// the caller must not assume the result borrows the argument; the body-check
+// clone branch gives the caller an independent copy instead (#37660).
+fn (mut tc TypeChecker) ownership_prescan_fn_value_return_param_sources(fn_name string, node flat.Node, slot_idx int, param_names []string, local_types map[string]Type) {
+	if node.children_count == 0 {
+		return
+	}
+	callee := tc.a.child_node(&node, 0)
+	if callee.kind != .ident {
+		return
+	}
+	if unalias_type(local_types[callee.value] or { Type(void_) }) !is FnType {
+		return
+	}
+	for arg_idx in 1 .. node.children_count {
+		arg_id := tc.a.child(&node, arg_idx)
+		arg_name := tc.ownership_expr_ident_name(arg_id)
+		if arg_name.len == 0 {
+			continue
+		}
+		for pi, pname in param_names {
+			if arg_name != pname {
+				continue
+			}
+			param_type := unalias_type(local_types[pname] or { Type(void_) })
+			if param_type is Pointer || !tc.ownership_type_requires_destruction(param_type) {
+				continue
+			}
+			tc.ownership_add_fn_return_param(fn_name, pi)
+			tc.ownership_add_fn_return_param_slot(fn_name, pi, slot_idx)
+		}
 	}
 }
 
@@ -15266,7 +15337,9 @@ fn (tc &TypeChecker) ownership_multi_return_alias_sources(fn_name string, index 
 		}
 	}
 	for desc in tc.ownership.ownership_fn_return_param_descs[fn_name] {
-		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow { sources << desc }
+		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow {
+			sources << desc
+		}
 	}
 	return sources
 }
@@ -21214,6 +21287,130 @@ fn (tc &TypeChecker) ownership_array_call_borrows_inputs(node flat.Node, info Ca
 	return receiver is Array || receiver is ArrayFixed
 }
 
+// ownership_autofree_clone_conditional_call_args gives the staging temporary
+// of an `if`/`match` argument independent storage on its borrowed branches,
+// so the argument is uniformly owned and the caller can free it after the
+// call (#37655). Only borrowed reads are cloned; a branch that already
+// allocates needs no copy, and an argument whose branches all borrow keeps
+// its existing view behavior.
+fn (mut tc TypeChecker) ownership_autofree_clone_conditional_call_args(id flat.NodeId, node flat.Node, info CallInfo) {
+	if node.children_count < 2 || tc.ownership_cur_fn_is_manualfree() {
+		return
+	}
+	for i in 1 .. node.children_count {
+		arg_id := tc.a.child(&node, i)
+		if tc.a.node(arg_id).kind == .field_init {
+			continue
+		}
+		tc.ownership_autofree_clone_conditional_arg(tc.call_arg_value(arg_id))
+	}
+}
+
+fn (mut tc TypeChecker) ownership_autofree_clone_conditional_arg(id flat.NodeId) {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return
+	}
+	node := tc.a.node(clean_id)
+	match node.kind {
+		.if_expr {
+			if node.children_count < 3 || !tc.ownership_conditional_has_fresh_branch(clean_id) {
+				return
+			}
+			tc.ownership_autofree_clone_conditional_branch(tc.a.child(node, 1))
+			else_id := tc.a.child(node, 2)
+			if tc.valid_node_id(else_id) && tc.a.node(else_id).kind == .if_expr {
+				tc.ownership_autofree_clone_conditional_arg(else_id)
+			} else {
+				tc.ownership_autofree_clone_conditional_branch(else_id)
+			}
+		}
+		.match_stmt {
+			if node.children_count < 2 || !tc.ownership_conditional_has_fresh_branch(clean_id) {
+				return
+			}
+			for i in 1 .. node.children_count {
+				branch_id := tc.a.child(node, i)
+				if tc.valid_node_id(branch_id) && tc.a.node(branch_id).kind == .match_branch {
+					tc.ownership_autofree_clone_conditional_branch(branch_id)
+				}
+			}
+		}
+		else {}
+	}
+}
+
+fn (mut tc TypeChecker) ownership_autofree_clone_conditional_branch(branch_id flat.NodeId) {
+	tail := tc.branch_tail_expr_id(branch_id)
+	if !tc.valid_node_id(tail) {
+		return
+	}
+	clean := tc.ownership_unwrap_expr(tail)
+	if !tc.valid_node_id(clean) {
+		return
+	}
+	node := tc.a.node(clean)
+	if node.kind in [.if_expr, .match_stmt] {
+		tc.ownership_autofree_clone_conditional_arg(clean)
+		return
+	}
+	if node.kind !in [.ident, .selector, .index] {
+		return
+	}
+	typ := tc.resolve_type(tail)
+	if !tc.ownership_type_requires_destruction(typ) {
+		return
+	}
+	tc.ownership_autofree_clone_branch_name(tail, tail, typ)
+}
+
+// ownership_conditional_has_fresh_branch reports whether some value branch of
+// an `if`/`match` expression allocates its own storage, so the staging
+// temporary is owned on at least one path and the borrowed branches must be
+// cloned to make it uniformly owned.
+fn (tc &TypeChecker) ownership_conditional_has_fresh_branch(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.node(clean_id)
+	match node.kind {
+		.if_expr {
+			if node.children_count < 3 {
+				return false
+			}
+			return tc.ownership_conditional_tail_is_fresh(tc.a.child(node, 1))
+				|| tc.ownership_conditional_tail_is_fresh(tc.a.child(node, 2))
+		}
+		.match_stmt {
+			for i in 1 .. node.children_count {
+				branch_id := tc.a.child(node, i)
+				if tc.valid_node_id(branch_id) && tc.a.node(branch_id).kind == .match_branch
+					&& tc.ownership_conditional_tail_is_fresh(branch_id) {
+					return true
+				}
+			}
+			return false
+		}
+		else {
+			return false
+		}
+	}
+}
+
+fn (tc &TypeChecker) ownership_conditional_tail_is_fresh(branch_id flat.NodeId) bool {
+	tail := tc.branch_tail_expr_id(branch_id)
+	if !tc.valid_node_id(tail) {
+		return false
+	}
+	if tc.ownership_fresh_string_branch(tail) {
+		return true
+	}
+	clean := tc.ownership_unwrap_expr(tail)
+	return tc.valid_node_id(clean) && tc.a.node(clean).kind in [.if_expr, .match_stmt]
+		&& tc.ownership_conditional_has_fresh_branch(clean)
+}
+
 fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, info CallInfo) {
 	tc.ownership_clear_waited_thread_handle(node)
 	if tc.ownership_array_call_borrows_inputs(node, info) {
@@ -21232,6 +21429,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 		tc.ownership_note_array_clear(node)
 		tc.ownership_autofree_clone_insert_value(id, node, info)
 		tc.ownership_autofree_copy_retained_args(id, node, info)
+		tc.ownership_autofree_clone_conditional_call_args(id, node, info)
 		return
 	}
 	mut st := tc.ownership_state()
@@ -23652,9 +23850,13 @@ fn (mut tc TypeChecker) ownership_mark_from_return_param(lhs_name string, call_i
 		} else {
 			tc.resolve_type(call_id)
 		}
+		// A string always has a default clone, so cloning the result is safe
+		// even when the return-param summary came from an opaque fn-value
+		// callee that may have returned its argument directly (#37660).
 		if tc.ownership_type_requires_destruction(return_type)
 			&& (tc.ownership_drop_target_for_type_name(return_type.source_type_id()) == none
-				|| tc.ownership_custom_drops_have_clone(return_type))
+				|| tc.ownership_custom_drops_have_clone(return_type)
+				|| unalias_type(return_type) is String)
 			&& tc.ownership_borrowed_copy_missing_clone(call_id, return_type) == none {
 			tc.ownership_state().borrowed_projection_actions[int(call_id)] = .clone_value
 			tc.ownership_mark_owned(lhs_name, return_type, pos)
@@ -24232,8 +24434,20 @@ fn (tc &TypeChecker) ownership_fresh_string_conditional(id flat.NodeId) bool {
 		return tc.ownership_fresh_string_match(node)
 	}
 	if node.kind != .if_expr || node.children_count < 3 { return false }
-	return tc.ownership_fresh_string_branch(tc.a.child(node, 1))
-		&& tc.ownership_fresh_string_branch(tc.a.child(node, 2))
+	return tc.ownership_fresh_string_branch_or_clone(tc.a.child(node, 1))
+		&& tc.ownership_fresh_string_branch_or_clone(tc.a.child(node, 2))
+}
+
+// ownership_fresh_string_branch_or_clone reports a conditional branch that
+// yields fresh storage, or whose borrowed value the checker recorded as
+// cloned into the staging temporary, so the temporary is uniformly owned and
+// may be freed after the call (#37655).
+fn (tc &TypeChecker) ownership_fresh_string_branch_or_clone(id flat.NodeId) bool {
+	if tc.ownership_fresh_string_branch(id) {
+		return true
+	}
+	tail := tc.branch_tail_expr_id(id)
+	return tc.valid_node_id(tail) && tc.ownership_expr_is_borrowed_projection(tail)
 }
 
 // ownership_fresh_string_match reports a `match` expression whose every branch
@@ -24247,7 +24461,7 @@ fn (tc &TypeChecker) ownership_fresh_string_match(node flat.Node) bool {
 		branch := tc.a.nodes[int(branch_id)]
 		if branch.kind != .match_branch { return false }
 		tail_id := tc.branch_tail_expr_id(branch_id)
-		if !tc.valid_node_id(tail_id) || !tc.ownership_fresh_string_branch(tail_id) {
+		if !tc.valid_node_id(tail_id) || !tc.ownership_fresh_string_branch_or_clone(tail_id) {
 			return false
 		}
 	}
@@ -29384,9 +29598,9 @@ fn (mut tc TypeChecker) ownership_add_boxed_borrow(target string, source string,
 		return
 	}
 	tc.ownership_add_borrow_info(source, BorrowInfo{
-		borrower:       target
-		pos:            pos
-		boxed_borrow:   true
+		borrower:     target
+		pos:          pos
+		boxed_borrow: true
 	})
 }
 
