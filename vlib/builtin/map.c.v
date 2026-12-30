@@ -8,10 +8,9 @@ fn C._wymix(u64, u64) u64
 
 // fast_string_eq is intended to be fast when
 // the strings are very likely to be equal
-// TODO: add branch prediction hints
 @[inline]
 fn fast_string_eq(a string, b string) bool {
-	if a.len != b.len {
+	if _unlikely_(a.len != b.len) {
 		return false
 	}
 	$if prod && !tinyc && !msvc && !native {
