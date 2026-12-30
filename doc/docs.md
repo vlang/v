@@ -11122,22 +11122,23 @@ logo := $embed_file('@VEXEROOT/examples/assets/logo.png')
 ```
 
 The whole content of the file is embedded in `-prod` and `-freestanding` builds
-and in portable `-os cross` C output. A normal hosted development build stores just the
+and in portable `-os cross` C output. Android and `wasm32` builds also embed the bytes
+even without `-prod`. A typical hosted development build stores just the
 file's path and the file is loaded from that path *the first time* your program calls
 `embedded_file.data()` at runtime. This keeps rebuilds cheap and lets you change
 the file in an external editor without recompiling your program.
 `embedded_file.len` is the size of the file when the program was compiled, until
 the file is loaded. After that it is the size of what was loaded.
 
-Because the stored path points to the machine the program was built on, a
-development build panics when it runs where that file does not exist, for example
-on another computer, or after cross compiling for another OS. Use `-prod` for
-anything you distribute.
+When loading from disk, the program first checks the resource path returned by
+`os.resource_abs_path(embedded_file.path)`. If there is no file there, it tries
+the absolute path recorded at build time. It panics if
+neither path points to a file. Use `-prod` for anything you distribute.
 
 Embedding a file inside your executable, will increase its size, but
 it will make it more self contained and thus easier to distribute.
-When that happens (with `-prod` or `-freestanding`), `embedded_file.data()` will cause *no IO*,
-and it will always return the same data.
+When the bytes are embedded, `embedded_file.data()` performs no file I/O
+and always returns the same data.
 If a build requires embedding the bytes, a missing or unreadable file is a compile-time error.
 
 With `-prod`, a large embedded file is stored through the assembler's `.incbin`
@@ -11222,14 +11223,14 @@ Names starting with `.` or `_` are skipped, including their subdirectories. Pass
 `all` to include them: `$embed_dir('assets', all)`. Symbolic links and other
 non-regular files are skipped.
 
-As with `$embed_file`, a development build stores the absolute paths and reads
-the contents from disk on first use; `-prod` (and portable `-os cross` output)
-embeds the bytes. The list of files is fixed at build time in both: a file added
-to the directory needs a rebuild, while an edited file is re-read in development
-builds. In a development build, `EmbeddedFS.live()` returns a view that rescans
-the source directory on every use with the same patterns and hidden-file rules,
-so added and removed files appear too; it is a no-op in builds that carry the
-payloads.
+Both forms follow the same rules as `$embed_file`. Android and `wasm32` builds
+embed the bytes even without `-prod`. The file list is fixed at build time.
+When the bytes are embedded, `EmbeddedFS.live()` returns the same static filesystem.
+
+Builds that store absolute paths read the contents from disk on first use.
+In these builds, `EmbeddedFS.live()` returns a view that rescans the source directory
+on every use with the same patterns and hidden-file rules, so added and removed
+files appear too.
 
 `EmbeddedFS` implements the `io.fs` interfaces (`FS`, `ReadFileFS`, `ReadDirFS`,
 `StatFS` and `SubFS`), so every `io.fs` helper works with it.
