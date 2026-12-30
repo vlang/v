@@ -29,7 +29,11 @@ with both the default Mbed TLS backend and OpenSSL (`-d use_openssl`): one threa
 while another writes to the same connection is unsupported.
 
 For independent reader and writer threads, call `d := ssl.new_duplex_conn(mut conn)!`
-after a successful handshake. Set timeouts and read deadlines first. The adapter takes
+after a successful handshake and only if all prior writes completed successfully.
+If a raw write fails or times out, close the connection. The adapter rejects connections with
+uncertain write delivery. A timeout between records can look like a successful shorter write.
+
+Set timeouts and read deadlines first. The adapter takes
 exclusive access to the original connection by reference. Keep it at a stable address
 and use only the returned pointer for I/O and cleanup. Keep the accepting listener and
 any borrowed TCP connection alive until the adapter has closed. The TCP owner still

@@ -210,3 +210,38 @@ fn test_duplex_close_leaves_borrowed_socket_open() ! {
 	addr := tcp.peer_addr()!
 	assert addr.port()! == port
 }
+
+fn test_duplex_rejects_unfinished_write() ! {
+	mut listener, mut client, mut server := duplex_pair()!
+	defer {
+		client.close() or {}
+		server.close() or {}
+		listener.shutdown() or {}
+	}
+	// Leave the peer idle until the raw TLS write stalls mid-record.
+	client.set_write_timeout(time.second)
+	data := []u8{len: 16 * 1024 * 1024}
+	client.write(data) or {
+		assert err.code() == net.err_timed_out_code
+		assert client.last_write_sent == -1
+		ssl.new_duplex_conn(mut client) or {
+			assert err.msg().contains('write')
+			return
+		}
+		assert false, 'accepted an unfinished TLS write'
+		return
+	}
+	assert false, 'expected a write timeout'
+}
+
+fn test_duplex_accepts_completed_write() ! {
+	mut listener, mut client, mut server := duplex_pair()!
+	defer { listener.shutdown() or {} }
+	defer { server.close() or {} }
+	client.write('x'.bytes())!
+	mut d := ssl.new_duplex_conn(mut client)!
+	defer { d.close() or {} }
+	mut buf := []u8{len: 1}
+	assert server.read(mut buf)! == 1
+	assert buf[0] == `x`
+}

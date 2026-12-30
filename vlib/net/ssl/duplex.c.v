@@ -30,8 +30,12 @@ mut:
 }
 
 // new_duplex_conn takes exclusive access to conn on success, after the TLS handshake.
+// All prior writes must have completed successfully. Close conn after a failed write.
 // Configure timeouts before wrapping. A borrowed TCP socket and listener must outlive the wrapper.
 pub fn new_duplex_conn(mut conn SSLConn) !&DuplexConn {
+	if conn.last_write_sent < 0 {
+		return error('cannot wrap TLS connection after an unfinished write')
+	}
 	$if use_openssl ? {
 		if conn.ssl == nil || C.SSL_is_init_finished(conn.ssl) != 1 {
 			return error('TLS handshake incomplete')
