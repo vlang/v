@@ -3,11 +3,10 @@
 // `if`-expression, must assign the unwrapped result to the if-expression's
 // result temp (it used to emit an empty expression `_t = ;`).
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_match_as_if_expr_value_with_propagation() {
-	dir := os.join_path(os.vtmp_dir(), 'v_match_as_if_expr_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_match_as_if_expr')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
