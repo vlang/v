@@ -6,6 +6,7 @@ import time
 
 pub struct ServerState {
 mut:
+	ping_running  bool
 	ping_interval int   = 30      // interval for sending ping to clients (seconds)
 	state         State = .closed // current state of connection
 pub mut:
@@ -14,6 +15,7 @@ pub mut:
 
 // Server represents a websocket server connection
 pub struct Server {
+	route string
 mut:
 	logger                  &log.Logger      = default_logger
 	ls                      &net.TcpListener = unsafe { nil } // listener used to get incoming connection to socket
@@ -53,11 +55,13 @@ pub:
 	host string
 }
 
-// new_server instance a new websocket server on provided port and route
+// new_server creates a server whose listener accepts the exact path in route.
+// An empty route accepts every path. Query strings do not affect matching.
 pub fn new_server(family net.AddrFamily, port int, route string, opt ServerOpt) &Server {
 	return &Server{
 		ls:                unsafe { nil }
 		family:            family
+		route:             route
 		host:              opt.host
 		port:              port
 		logger:            opt.logger
@@ -92,15 +96,31 @@ fn (s &Server) listen_address() string {
 	return '${s.host}:${s.port}'
 }
 
-// listen start listen and process to incoming connections from websocket clients
+fn accept_backoff(previous time.Duration) time.Duration {
+	if previous == 0 {
+		return 5 * time.millisecond
+	}
+	if previous >= 100 * time.millisecond {
+		return 200 * time.millisecond
+	}
+	return 2 * previous
+}
+
+// listen accepts WebSocket connections and backs off on repeated accept errors.
 pub fn (mut s Server) listen() ! {
 	listening_on := if s.host == '' { 'port ${s.port}' } else { s.listen_address() }
 	s.logger.info('websocket server: start listen on ${listening_on}')
 	s.ls = net.listen_tcp(s.family, s.listen_address())!
 	s.set_state(.open)
-	spawn s.handle_ping()
+	s.start_ping_loop()
+	mut delay := time.Duration(0)
 	for {
-		mut c := s.accept_new_client() or { continue }
+		mut c := s.accept_new_client() or {
+			delay = accept_backoff(delay)
+			time.sleep(delay)
+			continue
+		}
+		delay = 0
 		spawn s.serve_client(mut c)
 	}
 	s.logger.info('websocket server: end listen on ${listening_on}')
@@ -111,11 +131,28 @@ fn (mut s Server) close() {
 	// TODO: implement close when moving to net from x.net
 }
 
+// The listener and HTTP upgrades share a single ping loop per open server.
+fn (mut s Server) start_ping_loop() {
+	lock s.server_state {
+		if s.server_state.state != .open || s.server_state.ping_running {
+			return
+		}
+		s.server_state.ping_running = true
+	}
+	spawn s.handle_ping()
+}
+
 // handle_ping sends ping to all clients every set interval
 fn (mut s Server) handle_ping() {
 	mut clients_to_remove := []string{}
-	for s.get_state() == .open {
+	for {
 		time.sleep(s.get_ping_interval() * time.second)
+		lock s.server_state {
+			if s.server_state.state != .open {
+				s.server_state.ping_running = false
+				return
+			}
+		}
 		for i, _ in rlock s.server_state {
 			s.server_state.clients
 		} {
@@ -182,14 +219,12 @@ fn (mut s Server) handle_accepted_connection(conn &net.TcpConn, transport ?Serve
 		}
 		return err
 	}
-	mut logger := &log.Log{}
-	logger.set_level(.debug)
 	mut c := &Client{
 		is_server:         true
 		conn:              conn
 		transport:         transport
 		is_ssl:            is_ssl
-		logger:            logger
+		logger:            s.logger
 		max_message_bytes: s.max_message_bytes
 		client_state:      ClientState{
 			state: .open
@@ -203,10 +238,9 @@ fn (mut s Server) handle_accepted_connection(conn &net.TcpConn, transport ?Serve
 		}
 	}
 	mut server_client := &ServerClient{
-		resource_name: 'GET'
-		client_key:    key
-		client:        c
-		server:        unsafe { &s }
+		client_key: key
+		client:     c
+		server:     unsafe { &s }
 	}
 	digest := create_key_challenge_response(key)!
 	handshake_response := 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${digest}\r\n\r\n'
@@ -214,7 +248,7 @@ fn (mut s Server) handle_accepted_connection(conn &net.TcpConn, transport ?Serve
 	if transport != none && !c.has_socket() {
 		return server_client
 	}
-	spawn s.handle_ping()
+	s.start_ping_loop()
 	c.listen() or {
 		s.logger.error(err.msg())
 		return err

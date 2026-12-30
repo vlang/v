@@ -50,10 +50,13 @@ pub fn UtcTime.new(s string) !UtcTime {
 	}
 }
 
-// from_time creates a new UtcTime element from standard `time.Time` in UTC time format.
+// from_time converts t to UTC and rejects UTC years outside 1950 through 2049.
 pub fn UtcTime.from_time(t time.Time) !UtcTime {
 	// changes into utc time
 	utime := t.local_to_utc()
+	if utime.year < 1950 || utime.year > 2049 {
+		return error('UtcTime: UTC year must be between 1950 and 2049')
+	}
 	s := utime.custom_format(default_utctime_format) //  20241113060446+0
 	// Its rather a hack, not efieient as should be.
 	// TODO: make it better
@@ -84,7 +87,7 @@ pub fn (utc UtcTime) payload() ![]u8 {
 	return utc.payload_with_rule(.der)!
 }
 
-// into_utctime turns this UtcTime into corresponding UTC time.
+// into_utctime interprets two-digit years in the RFC 5280 range 1950 through 2049.
 pub fn (utc UtcTime) into_utctime() !time.Time {
 	valid := validate_utctime(utc.value)!
 
@@ -92,10 +95,10 @@ pub fn (utc UtcTime) into_utctime() !time.Time {
 		return error('UtcTime: fail on validate utctime value')
 	}
 
-	st := time.parse_format(utc.value, default_utctime_format)!
-	utime := st.local_to_utc()
-
-	return utime
+	// The YY parser uses the current century. Supply the full year instead.
+	century := if utc.value[0] >= `5` { '19' } else { '20' }
+	st := time.parse_format(century + utc.value, default_genztime_format)!
+	return st.local_to_utc()
 }
 
 fn (utc UtcTime) payload_with_rule(_rule EncodingRule) ![]u8 {

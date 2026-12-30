@@ -14,7 +14,8 @@ import flag
 import v.util.vprocessguard
 import x.json2
 import net.http
-import runtime
+import v.pref
+import io.util
 import crypto.sha256
 import time
 
@@ -81,9 +82,9 @@ fn (upd VlsUpdater) manifest_config() !map[string]json2.Any {
 }
 
 fn (upd VlsUpdater) exec_asset_file_name() string {
-	// TODO: support for Arm and other archs
 	os_name := os.user_os()
-	arch := if runtime.is_64bit() { 'x64' } else { 'x86' }
+	host := pref.host_arch()
+	arch := if host == 'amd64' { 'x64' } else { host }
 	ext := if os_name == 'windows' { '.exe' } else { '' }
 	return 'vls_${os_name}_${arch + ext}'
 }
@@ -117,19 +118,6 @@ fn (upd VlsUpdater) guard_output(path string) {
 	}
 }
 
-fn (upd VlsUpdater) init_download_prebuilt() ! {
-	if !os.exists(vls_cache_folder) {
-		os.mkdir(vls_cache_folder)!
-	}
-
-	if os.exists(vls_bin_folder) {
-		upd.guard_output(os.join_path(vls_bin_folder, upd.exec_asset_file_name()))
-		os.rmdir_all(vls_bin_folder)!
-	}
-
-	os.mkdir(vls_bin_folder)!
-}
-
 fn (upd VlsUpdater) get_last_updated_at() !time.Time {
 	if manifest := upd.manifest_config() {
 		if 'last_updated' in manifest {
@@ -143,7 +131,16 @@ fn (upd VlsUpdater) copy_local_file(exec_asset_file_path string, timestamp time.
 	exp_asset_name := upd.exec_asset_file_name()
 
 	new_exec_path := os.join_path(vls_bin_folder, exp_asset_name)
-	os.cp(exec_asset_file_path, new_exec_path)!
+	os.mkdir_all(vls_bin_folder)!
+	mut file, staged := util.temp_file(path: vls_bin_folder)!
+	file.close()
+	defer {
+		os.rm(staged) or {}
+	}
+	os.cp(exec_asset_file_path, staged)!
+	os.chmod(staged, 0o755)!
+	upd.guard_output(new_exec_path)
+	os.rename(staged, new_exec_path)!
 	upd.update_manifest(new_exec_path, false, timestamp) or {
 		upd.log('Unable to update config but the executable was updated successfully.')
 	}
@@ -162,6 +159,11 @@ fn (upd VlsUpdater) download_prebuilt() ! {
 
 	upd.log('Finding prebuilt executables from GitHub release..')
 	resp := http.get('https://api.github.com/repos/${vls_github_repo}/releases')!
+	if resp.status_code != 200 {
+		details := json2.decode[json2.Any](resp.body) or { json2.Any('') }
+		message := details.as_map()['message'] or { json2.Any(resp.status_msg) }
+		return error('Unable to fetch VLS releases (HTTP ${resp.status_code}): ${message.str()}')
+	}
 	releases_json := json2.decode[json2.Any](resp.body)!.as_array()
 	if releases_json.len == 0 {
 		return error('Unable to fetch latest VLS release data: No releases found.')
@@ -211,7 +213,7 @@ fn (upd VlsUpdater) download_prebuilt() ! {
 	}
 
 	upd.log('Executable found for this system. Downloading...')
-	upd.init_download_prebuilt()!
+	os.mkdir_all(vls_cache_folder)!
 	http.download_file(exec_asset['browser_download_url']!.str(), exec_asset_file_path)!
 
 	checksum_file_path := os.join_path(vls_cache_folder, 'checksums.txt')
@@ -268,6 +270,9 @@ fn (upd VlsUpdater) compile_from_source() ! {
 		upd.log('Updating VLS repo...')
 		pull_result :=
 			os.exec([vexe, 'retry', '--', '${git}', '-C', '${vls_src_folder}', 'pull'])
+		if pull_result.exit_code != 0 {
+			return error('Failed to update VLS source: ${pull_result.output}')
+		}
 		if !upd.is_force && pull_result.output.trim_space() == 'Already up to date.'
 			&& os.is_executable(exec_path) {
 			upd.log('VLS was already updated to its latest version.')
@@ -419,7 +424,7 @@ fn (upd VlsUpdater) log(msg string) {
 			println('> ${msg}')
 		}
 		.json {
-			print('{"message":"${msg}"}')
+			print('{"message":${json2.encode(msg)}}')
 			flush_stdout()
 		}
 		.silent {}
@@ -478,7 +483,7 @@ fn (upd VlsUpdater) check_installation() {
 	if upd.ls_path == '' {
 		upd.log('Language server is not installed')
 	} else {
-		upd.log('Language server is installed at: ${upd.ls_path}'.split(r'\').join(r'\\'))
+		upd.log('Language server is installed at: ${upd.ls_path}')
 	}
 }
 
@@ -502,7 +507,6 @@ fn (upd VlsUpdater) run(fp flag.FlagParser) ! {
 			}
 			.local_file {
 				upd.log('Using local vls file to install or update..')
-				upd.guard_output(os.join_path(vls_bin_folder, upd.exec_asset_file_name()))
 				upd.copy_local_file(upd.ls_path, time.now())!
 			}
 		}

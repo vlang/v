@@ -20,10 +20,16 @@ fn (mut g Generator) text_value(node &flat.Node, body string, length string, kno
 		// Only the length of a longer concatenation is known.
 		return g.text_of_length(length)
 	}
+	symbol := g.text_function(body, parts)
+	return Value{ term: symbol, typ: .text, element_type: .unsigned8, length: length, fixed_length: known, text_parts: parts }
+}
+
+fn (mut g Generator) text_function(body string, parts int) string {
 	symbol := 't${g.next_symbol}'
 	g.next_symbol++
 	g.definitions << '(define-fun ${symbol} ((i ${g.sort(.integer)})) (_ BitVec 8) ${body})'
-	return Value{ term: symbol, typ: .text, element_type: .unsigned8, length: length, fixed_length: known, text_parts: parts }
+	g.text_function_parts[symbol] = parts
+	return symbol
 }
 
 // text_of_length returns a string of unknown bytes and a known length.
@@ -81,6 +87,10 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 	if op in [.lt, .le, .gt, .ge] {
 		return g.string_order(node, op, left, right, count)
 	}
+	return g.string_equality(node, op, left, right, count, '')
+}
+
+fn (mut g Generator) string_equality(node &flat.Node, op flat.Op, left Value, right Value, count int, field string) Value {
 	// Compare only bytes inside both strings. A shared byte lookup needs
 	// only the length check, including for a copy of a symbolic string.
 	mut equal := '(= ${left.length} ${right.length})'
@@ -101,7 +111,12 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 	// Keep the result in counterexamples even when slice bounds let us
 	// unroll a comparison between two computed strings.
 	if symbolic || (left.term !in g.text_literals && right.term !in g.text_literals) {
-		g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: 'bool' }
+		label := if field == '' {
+			g.source_text(node)
+		} else {
+			'equal field ${field} in ${g.source_text(node)}'
+		}
+		g.inputs << Input{ name: label, symbol: result.term, type_name: 'bool' }
 	}
 	if symbolic && predicate != '' && g.text_comparisons.len < max_text_observations {
 		g.link_text_classes(left, right, equal)

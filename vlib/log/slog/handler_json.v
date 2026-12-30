@@ -46,7 +46,7 @@ fn (h &JSONHandler) render_and_write(r Record, batches []AttrBatch) {
 
 	s.buf.clear()
 	opts := s.opts
-	now := if opts.local_time { time.now() } else { time.utc() }
+	now := r.timestamp(opts.local_time)
 	append_byte(mut s.buf, '{')
 	append_str(mut s.buf, '"time":"')
 	if timestamp_direct_supported(opts.time_format) {

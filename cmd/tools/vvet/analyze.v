@@ -138,29 +138,13 @@ fn (mut va VetAnalyze) potential_non_inlined(mut vet Vet, id flat.NodeId) {
 	end_offset := vet.a.formatter_node_ends[int(id)] or { int(node.pos.end) }
 	file := vet.a.source_files[node.pos.id] or { return }
 	nr_lines := file.position_at(end_offset).line - start_line - 1
-	if nr_lines >= short_fns_cutoff || vet.has_attribute_before(node, 'inline') {
+	if nr_lines >= short_fns_cutoff || int(id) in vet.inline_fns {
 		return
 	}
 	if fn_key !in va.potential_non_inlined {
 		va.potential_non_inlined[fn_key] = map[string]int{}
 	}
 	va.potential_non_inlined[fn_key][vet.file] = start_line
-}
-
-fn (vet &Vet) has_attribute_before(node &flat.Node, name string) bool {
-	line := vet.node_line(node)
-	lines := vet.source.split_into_lines()
-	for i := line - 2; i >= 0; i-- {
-		text := lines[i].trim_space()
-		if text == '' {
-			continue
-		}
-		if text.starts_with('@[') {
-			return text.trim('@[]').split(',').any(it.trim_space() == name)
-		}
-		break
-	}
-	return false
 }
 
 fn (mut va VetAnalyze) vet_repeated_code(mut vet Vet) {

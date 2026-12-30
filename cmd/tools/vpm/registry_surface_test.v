@@ -38,6 +38,47 @@ fn testsuite_end() {
 	os.rmdir_all(surface_root) or {}
 }
 
+fn test_load_registry_rejects_a_file_in_place_of_the_registry_directory() {
+	os.write_file(registry_dir(), 'blocked')!
+	defer { os.rm(registry_dir()) or {} }
+	if _ := load_registry() {
+		assert false, 'a blocked registry path must not look like a fresh registry'
+	} else {
+		assert err.msg().contains('failed to read registry index'), err.msg()
+		assert err.msg().contains(registry_index_path()), err.msg()
+	}
+}
+
+fn test_load_registry_rejects_a_dangling_index_link() {
+	$if windows {
+		return
+	}
+	os.mkdir_all(registry_dir())!
+	defer { os.rmdir_all(registry_dir()) or {} }
+	os.symlink('missing.json', registry_index_path())!
+	if _ := load_registry() {
+		assert false, 'a dangling index link must not look like a fresh registry'
+	} else {
+		assert err.msg().contains('failed to read registry index'), err.msg()
+	}
+}
+
+// A missing index is a fresh registry; a damaged one must not look like it.
+fn test_load_registry_refuses_a_damaged_index() {
+	fresh := load_registry()!
+	assert fresh.modules.len == 0
+	os.mkdir_all(registry_dir())!
+	defer { os.rmdir_all(registry_dir()) or {} }
+	missing := load_registry()!
+	assert missing.modules.len == 0
+	os.write_file(registry_index_path(), '{"modules":')!
+	if _ := load_registry() {
+		assert false, 'a damaged index must not be loaded as an empty registry'
+	} else {
+		assert err.msg().contains('index.json'), err.msg()
+	}
+}
+
 // publish refuses an archive whose bytes do not match the claimed checksum.
 // A registry that accepted it would hand out sources nobody vouched for.
 fn test_publish_refuses_a_mismatched_checksum() {
@@ -505,6 +546,39 @@ fn test_search() {
 	results := r.search('test')
 	assert results.len == 1
 	assert results[0].name == 'testmod'
+}
+
+fn test_search_matches_a_version_description() {
+	mut r := new_registry()
+	r.add_module(ModuleInfo{
+		name:         'foomod'
+		version:      '1.0.0'
+		description:  'A JSON parser'
+		license:      ''
+		dependencies: map[string]string{}
+		checksum:     ''
+		published_at: ''
+		features:     map[string][]string{}
+	})
+	results := r.search('JSON')
+	assert results.len == 1
+	assert results[0].name == 'foomod'
+}
+
+fn test_search_does_not_duplicate_a_module_matching_name_and_description() {
+	mut r := new_registry()
+	r.add_module(ModuleInfo{
+		name:         'jsonmod'
+		version:      '1.0.0'
+		description:  'A json parser'
+		license:      ''
+		dependencies: map[string]string{}
+		checksum:     ''
+		published_at: ''
+		features:     map[string][]string{}
+	})
+	results := r.search('json')
+	assert results.len == 1
 }
 
 fn test_search_no_match() {

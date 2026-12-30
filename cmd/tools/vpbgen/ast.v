@@ -73,7 +73,7 @@ pub mut:
 	pos             Pos
 }
 
-// ReservedRange is an inclusive range of reserved field numbers.
+// ReservedRange is an inclusive range of reserved field or enum numbers.
 pub struct ReservedRange {
 pub:
 	start int
@@ -88,8 +88,10 @@ pub fn (r ReservedRange) contains(number int) bool {
 // EnumDecl is an enum declaration, nested or top level.
 pub struct EnumDecl {
 pub mut:
-	name   string
-	values []EnumValue
+	name            string
+	values          []EnumValue
+	reserved_ranges []ReservedRange
+	reserved_names  []string
 	// allow_alias is `option allow_alias = true;`, which is what lets two
 	// values share a number. Without it a shared number is a schema error.
 	allow_alias bool
@@ -136,7 +138,9 @@ pub mut:
 // Service is a service declaration.
 pub struct Service {
 pub mut:
-	name     string
+	name string
+	// The resolver records the declaring file's package for gRPC paths.
+	package  string
 	rpcs     []Rpc
 	comments []string
 	pos      Pos
@@ -157,6 +161,8 @@ pub mut:
 pub struct File {
 pub mut:
 	path string
+	// The first CLI input supplies defaults even when its imports are loaded first.
+	primary_input bool
 	// syntax is the declared syntax, `proto3` for everything supported here.
 	syntax string
 	// package is the declared package, possibly dotted, or empty.

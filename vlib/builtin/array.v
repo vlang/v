@@ -1699,7 +1699,7 @@ pub fn (mut a array) reverse_in_place() {
 // reverse returns a new array with the elements of the original array in reverse order.
 pub fn (a array) reverse() array {
 	if a.len < 2 {
-		return a
+		return a.clone()
 	}
 	use_noscan_data := a.uses_noscan_data()
 	mut arr := array{

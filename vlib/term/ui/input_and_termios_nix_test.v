@@ -20,7 +20,7 @@ fn test_terminal_capabilities_keep_xterm_defaults() {
 	assert caps.supports_window_title
 }
 
-fn test_get_cursor_position_reads_valid_row_column_data() ! {
+fn cursor_position_for_reply(reply string) !(int, int) {
 	unsafe {
 		original_stdin_fd := C.dup(C.STDIN_FILENO)
 		if original_stdin_fd == -1 {
@@ -32,8 +32,7 @@ fn test_get_cursor_position_reads_valid_row_column_data() ! {
 		}
 		mut pipe := os.pipe()!
 
-		fake_cursor_pos_data := '\033[45;70R'
-		written_bytes := pipe.write_string(fake_cursor_pos_data)!
+		written_bytes := pipe.write_string(reply)!
 		if written_bytes == -1 {
 			pipe.close()
 			return error('error writing into pipe: ${C.strerror(C.errno)}')
@@ -48,43 +47,25 @@ fn test_get_cursor_position_reads_valid_row_column_data() ! {
 
 		C.close(pipe.read_fd)
 
-		cursor_pos_x, cursor_pos_y := get_cursor_position()
-		assert cursor_pos_x == 45
-		assert cursor_pos_y == 70
+		return get_cursor_position()
 	}
 }
 
-fn test_get_cursor_position_reads_empty_position_data() ! {
-	unsafe {
-		original_stdin_fd := C.dup(C.STDIN_FILENO)
-		if original_stdin_fd == -1 {
-			return error('error duplicating stdin: ${C.strerror(C.errno)}')
-		}
-		defer {
-			C.dup2(original_stdin_fd, C.STDIN_FILENO)
-			C.close(original_stdin_fd)
-		}
-		mut pipe := os.pipe()!
+fn test_get_cursor_position_returns_column_then_row() ! {
+	x, y := cursor_position_for_reply('\x1b[45;70R')!
+	assert x == 70
+	assert y == 45
+	mut ctx := Context{}
+	ctx.set_cursor_position(x, y)
+	assert ctx.print_buf.bytestr() == '\x1b[45;70H'
+	first_x, first_y := cursor_position_for_reply('\x1b[1;1R')!
+	assert first_x == 1 && first_y == 1
+}
 
-		fake_cursor_pos_data := ''
-		written_bytes := pipe.write_string(fake_cursor_pos_data)!
-		if written_bytes == -1 {
-			pipe.close()
-			return error('error writing into pipe: ${C.strerror(C.errno)}')
-		}
-
-		C.close(pipe.write_fd)
-
-		if C.dup2(pipe.read_fd, C.STDIN_FILENO) == -1 {
-			C.close(pipe.read_fd)
-			return error('error redirecting stdin with dup2: ${C.strerror(C.errno)}')
-		}
-
-		C.close(pipe.read_fd)
-
-		cursor_pos_x, cursor_pos_y := get_cursor_position()
-		assert cursor_pos_x == -1
-		assert cursor_pos_y == -1
+fn test_get_cursor_position_rejects_incomplete_replies() ! {
+	for reply in ['', '\x1b[45;70', '\x1b[;2R', '\x1b[2;0R', 'a'] {
+		x, y := cursor_position_for_reply(reply)!
+		assert x == -1 && y == -1, reply
 	}
 }
 
@@ -212,6 +193,73 @@ fn test_character_events_preserve_text_and_modifiers() {
 		} else {
 			assert event.modifiers.is_empty()
 			assert event.code == unsafe { KeyCode(input[0]) }
+		}
+	}
+}
+
+fn test_escape_sequence_parses_tilde_home_and_end() {
+	for param in ['7', '8', '1', '4'] {
+		expected := if param in ['7', '1'] { KeyCode.home } else { KeyCode.end }
+		seq := '\x1b[${param}~'
+		event, len := escape_sequence(seq)
+		assert len == seq.len
+		assert event.code == expected
+		assert event.modifiers.is_empty()
+		modified := '\x1b[${param};5~'
+		ctrl, ctrl_len := escape_sequence(modified)
+		assert ctrl_len == modified.len
+		assert ctrl.code == expected
+		assert ctrl.modifiers == .ctrl
+	}
+}
+
+fn test_run_reports_non_terminal_setup_failure() {
+	if os.is_atty(0) != 0 && os.is_atty(1) != 0 { return }
+	mut app := init(Config{})
+	app.run() or {
+		assert err.msg() == 'not running under a TTY'
+		return
+	}
+	assert false
+}
+
+struct InputEvents {
+mut:
+	items []Event
+}
+
+fn test_parse_events_splits_text_before_escape_sequences() {
+	mut events := &InputEvents{}
+	mut ctx := Context{
+		cfg: Config{
+			event_fn: fn [mut events] (event &Event, _ voidptr) {
+				events.items << *event
+			}
+		}
+	}
+	ctx.read_buf = 'a\x1b[Abé\x1b[<0;12;9Mz'.bytes()
+	ctx.parse_events()
+	assert events.items.len == 5
+	assert events.items[0].code == .a
+	assert events.items[0].utf8 == 'a'
+	assert events.items[1].code == .up
+	assert events.items[2].utf8 == 'bé'
+	assert events.items[3].typ == .mouse_down
+	assert events.items[3].button == .left
+	assert events.items[4].utf8 == 'z'
+	assert ctx.read_buf.len == 0
+}
+
+fn test_sgr_wheel_directions_and_modifiers() {
+	for index, direction in [Direction.down, .up, .left, .right] {
+		for modifier in [0, 16] {
+			seq := '\x1b[<${64 + index + modifier};12;9M'
+			event, length := escape_sequence(seq)
+			assert length == seq.len
+			assert event.typ == .mouse_scroll
+			assert event.direction == direction
+			assert event.modifiers.has(.ctrl) == (modifier == 16)
+			assert event.x == 12 && event.y == 9
 		}
 	}
 }

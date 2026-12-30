@@ -157,7 +157,8 @@ pub fn parse_line_table(data []u8, addr_size u8, strtab []u8, line_strtab []u8) 
 	if hdr_end - pos < int(opcode_base) - 1 {
 		return error('dwarf: truncated opcode lengths')
 	}
-	pos += int(opcode_base) - 1
+	opcode_lengths := body[pos..pos + int(opcode_base) - 1]
+	pos += opcode_lengths.len
 	mut dirs := []string{}
 	mut files := []LineFile{}
 	if version == 5 {
@@ -176,6 +177,7 @@ pub fn parse_line_table(data []u8, addr_size u8, strtab []u8, line_strtab []u8) 
 		line_base:       line_base
 		line_range:      line_range
 		opcode_base:     opcode_base
+		opcode_lengths:  opcode_lengths
 		addr_size:       addr_size
 		version:         version
 		dirs:            dirs
@@ -215,6 +217,7 @@ struct LineSetup {
 	line_base       i8
 	line_range      u8
 	opcode_base     u8
+	opcode_lengths  []u8
 	addr_size       u8
 	version         u16
 	dirs            []string
@@ -576,6 +579,17 @@ fn make_row(address u64, file u64, line int, column u64, is_stmt bool, basic_blo
 	}
 }
 
+// skip_opcode_operand returns the position after the LEB128 operand at `pos`. The
+// value is not decoded, since an unknown opcode does not say if it is signed.
+fn skip_opcode_operand(prog []u8, pos int) !int {
+	for i in pos .. prog.len {
+		if prog[i] & 0x80 == 0 {
+			return i + 1
+		}
+	}
+	return error('dwarf: truncated standard opcode operand')
+}
+
 fn run_line_program(prog []u8, s LineSetup) ![]LineRow {
 	mut rows := []LineRow{}
 	mut files := s.files.clone()
@@ -684,7 +698,7 @@ fn run_line_program(prog []u8, s LineSetup) ![]LineRow {
 					discriminator = disc
 				}
 				else {
-					return error('dwarf: unsupported extended opcode ${sub}')
+					// The validated length already advanced pos past the unknown instruction.
 				}
 			}
 			continue
@@ -763,7 +777,11 @@ fn run_line_program(prog []u8, s LineSetup) ![]LineRow {
 					pos += n2
 				}
 				else {
-					return error('dwarf: unsupported standard opcode ${op}')
+					// DWARF 5 section 6.2.4: the header gives the number of LEB128
+					// operands, so an unknown standard opcode can be skipped.
+					for _ in 0 .. s.opcode_lengths[op - 1] {
+						pos = skip_opcode_operand(prog, pos)!
+					}
 				}
 			}
 			continue

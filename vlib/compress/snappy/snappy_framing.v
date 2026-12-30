@@ -333,7 +333,7 @@ pub fn (mut dec StreamDecoder) close() ! {
 		return err
 	}
 
-	if !dec.identified && dec.buf.len > 0 {
+	if !dec.identified {
 		err := error('snappy framing: stream closed before identifier chunk was received')
 		dec.err = err
 		return err

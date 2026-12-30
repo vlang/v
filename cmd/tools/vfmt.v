@@ -131,8 +131,7 @@ fn main() {
 		return
 	}
 	if os.is_atty(0) == 0 && files.len == 0 {
-		foptions.format_pipe()
-		exit(0)
+		exit(foptions.format_pipe())
 	}
 	if files.len == 0 {
 		print_vfmt_help_and_exit()
@@ -422,29 +421,48 @@ fn (foptions &FormatOptions) format_file(file string) {
 	eprintln('${formatted_file_token}${vfmt_output_path}')
 }
 
-fn (foptions &FormatOptions) format_pipe() {
+fn (foptions &FormatOptions) format_pipe() int {
 	input_text := os.get_raw_lines_joined()
 	stdin_path := os.join_path(vtmp_folder, 'vfmt_stdin_${rand.ulid()}.v')
 	os.write_file(stdin_path, input_text) or {
 		eprintln('vfmt could not stage stdin: ${err}')
-		exit(1)
+		return 1
 	}
 	defer {
 		os.rm(stdin_path) or {}
 	}
 	formatted_content := foptions.formatted_content_with_imports_from(stdin_path, true,
-		os.join_path(os.getwd(), 'vfmt_stdin.v'), none) or { exit(1) }
+		os.join_path(os.getwd(), 'vfmt_stdin.v'), none) or { return 1 }
+	if foptions.is_verify || foptions.is_c || foptions.is_l {
+		if formatted_text_matches(input_text, formatted_content) { return 0 }
+		if foptions.is_verify {
+			println("stdin is not vfmt'ed")
+		} else if foptions.is_c {
+			eprintln('File is not formatted: stdin')
+		} else {
+			eprintln('File needs formatting: stdin')
+			return 0
+		}
+		if foptions.is_noerror { return 0 }
+		return if foptions.is_verify { 1 } else { 2 }
+	}
 	formatted_len := formatted_content.len
 	print(formatted_content)
 	flush_stdout()
 	if foptions.is_verbose {
 		eprintln('vfmt wrote ${formatted_len} bytes to stdout.')
 	}
+	return 0
 }
 
 fn (mut foptions FormatOptions) post_process_file(file string, formatted_file_path string) ! {
 	if formatted_file_path == '' {
 		return
+	}
+	defer {
+		if os.dir(formatted_file_path) == os.dir(os.join_path(vtmp_folder, 'worker')) && os.file_name(formatted_file_path).starts_with('vfmt_') && formatted_file_path != file {
+			os.rm(formatted_file_path) or {}
+		}
 	}
 	fc := os.read_file(file) or {
 		eprintln('File ${file} could not be read')

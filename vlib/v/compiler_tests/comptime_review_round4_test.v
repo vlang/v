@@ -1,4 +1,3 @@
-import json2
 import os
 import v.cmdexec
 import v.tempname
@@ -62,12 +61,6 @@ struct Round4Rejection {
 	expected string
 }
 
-struct Round4Diagnostic {
-	file     string
-	severity string
-	message  string
-}
-
 fn round4_check_rejections(name string, cases []Round4Rejection) {
 	root := round4_tmp_path(name)
 	mut imports := []string{cap: cases.len}
@@ -77,19 +70,16 @@ fn round4_check_rejections(name string, cases []Round4Rejection) {
 			case.source)
 	}
 	round4_write_file(root, 'main.v', 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')
-	result := run_round4_compiler(v_bin, [root, '-json-errors', '-b', 'c', '-o',
-		os.join_path(root, 'program')])
+	// A batch can exceed the default limit of 20 errors.
+	result := run_round4_compiler(v_bin, [root, '-nocolor', '-message-limit', '1000', '-b', 'c',
+		'-o', os.join_path(root, 'program')])
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation failed'), result.output
 	mut errors := map[string][]string{}
 	for line in result.output.split_into_lines() {
-		if !line.starts_with('{') {
-			continue
-		}
-		diagnostic := json2.decode[Round4Diagnostic](line) or { panic(err) }
-		if diagnostic.severity == 'error' {
-			errors[os.file_name(diagnostic.file)] << diagnostic.message
-		}
+		location, message := line.split_once(': error: ') or { continue }
+		file := location.all_before_last(':').all_before_last(':')
+		errors[os.file_name(file)] << message
 	}
 	for case in cases {
 		assert errors['${case.name}.v'].any(it.contains(case.expected)), '${case.name}: expected `${case.expected}` in\n${result.output}'
@@ -125,6 +115,10 @@ struct Round4RuntimeCase {
 }
 
 fn round4_check_runtime(name string, cases []Round4RuntimeCase) {
+	round4_check_runtime_outputs(round4_compile_runtime(name, cases), cases)
+}
+
+fn round4_compile_runtime(name string, cases []Round4RuntimeCase) string {
 	mut files := map[string]string{}
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}
@@ -135,8 +129,8 @@ fn round4_check_runtime(name string, cases []Round4RuntimeCase) {
 		source := 'module ${module_name}\n\n' + case.source
 		files['${module_name}/${case.name}.v'] = source.replace_once('\nfn main()', '\npub fn exercise()')
 	}
-	files['main.v'] = "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
-	round4_check_runtime_outputs(name, cases, files)
+	files['main.v'] = "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
+	return round4_compile_good_project(v_bin, name, files, '')
 }
 
 fn round4_check_main_runtime(name string, cases []Round4RuntimeCase, extra_files map[string]string) {
@@ -147,12 +141,12 @@ fn round4_check_main_runtime(name string, cases []Round4RuntimeCase, extra_files
 		files['${case.name}.v'] = case.source.replace_once('fn main() {', 'fn ${case.name}() {')
 		calls << "\t\t'${case.name}' { ${case.name}() }"
 	}
-	files['main.v'] = "module main\n\nimport os\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
-	round4_check_runtime_outputs(name, cases, files)
+	files['main.v'] = "module main\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
+	bin_path := round4_compile_good_project(v_bin, name, files, '')
+	round4_check_runtime_outputs(bin_path, cases)
 }
 
-fn round4_check_runtime_outputs(name string, cases []Round4RuntimeCase, files map[string]string) {
-	bin_path := round4_compile_good_project(v_bin, name, files, '')
+fn round4_check_runtime_outputs(bin_path string, cases []Round4RuntimeCase) {
 	for case in cases {
 		out := round4_run_binary(case.name, bin_path, case.name)
 		assert out == case.expected, '${case.name}: expected ${case.expected}\n${out}'
@@ -2055,10 +2049,16 @@ fn main() {
 	])
 }
 
-fn test_cross_module_dynamic_field_selector_uses_qualified_type() {
-	out := round4_run_good_project(v_bin, 'cross_module_dynamic_field_selector_type', {
-		'v.mod':     "Module { name: 'cross_module_dynamic_field_selector_type' }\n"
-		'pkg/pkg.v': 'module pkg
+// Both tests compile a single main.v with imports. Build it on first use.
+fn round4_imported_types_bin() string {
+	name := 'imported_types' + $if windows { '.exe' } $else { '' }
+	bin := round4_tmp_path(name)
+	if os.is_file(bin) {
+		return bin
+	}
+	return round4_compile_good_project(v_bin, name, {
+		'v.mod':           "Module { name: 'imported_types' }\n"
+		'pkg/pkg.v':       'module pkg
 
 pub struct Child {
 pub:
@@ -2074,30 +2074,6 @@ pub:
 	child Child
 }
 '
-		'main.v':    'module main
-
-import pkg
-
-fn main() {
-	outer := pkg.Outer{
-		child: pkg.Child{
-			value: 9
-		}
-	}
-	mut rows := []string{}
-	$for field in pkg.Outer.fields {
-		rows << outer.$(field.name).str()
-	}
-	println(rows.join("|"))
-}
-'
-	}, 'main.v')
-	assert out == 'child:9'
-}
-
-fn test_selective_imported_enum_alias_resolves_underlying_enum() {
-	out := round4_run_good_project(v_bin, 'selective_enum_alias', {
-		'v.mod':           "Module { name: 'selective_enum_alias' }\n"
 		'colors/colors.v': 'module colors
 
 pub enum Color {
@@ -2110,18 +2086,66 @@ pub type Tint = Shade
 '
 		'main.v':          'module main
 
+import pkg
 import colors { Tint }
 
-fn main() {
+fn check_selector() {
+	outer := pkg.Outer{
+		child: pkg.Child{
+			value: 9
+		}
+	}
+	mut rows := []string{}
+	$for field in pkg.Outer.fields {
+		rows << outer.$(field.name).str()
+	}
+	println(rows.join("|"))
+}
+
+fn check_alias() {
 	println(Tint.red.str())
+}
+
+fn main() {
+	match arguments()[1] {
+		"selector" { check_selector() }
+		"alias" { check_alias() }
+		else { panic("unknown imported type case") }
+	}
 }
 '
 	}, 'main.v')
-	assert out == 'red'
+}
+
+fn test_cross_module_dynamic_field_selector_uses_qualified_type() {
+	out := round4_run_binary('cross_module_dynamic_field_selector_type', round4_imported_types_bin(), 'selector')
+	assert out == 'child:9', out
+}
+
+fn test_selective_imported_enum_alias_resolves_underlying_enum() {
+	out := round4_run_binary('selective_enum_alias', round4_imported_types_bin(), 'alias')
+	assert out == 'red', out
+}
+
+// Each case keeps its own module. Share the build, then run only the selected test's cases.
+fn round4_branch_bin() string {
+	name := 'comptime_branches' + $if windows { '.exe' } $else { '' }
+	bin := round4_tmp_path(name)
+	if os.is_file(bin) {
+		return bin
+	}
+	mut cases := round4_type_group_cases()
+	cases << round4_shadowing_cases()
+	cases << round4_pruning_cases()
+	return round4_compile_runtime(name, cases)
 }
 
 fn test_shared_and_voidptr_type_groups() {
-	round4_check_runtime('shared_and_voidptr_type_groups', [
+	round4_check_runtime_outputs(round4_branch_bin(), round4_type_group_cases())
+}
+
+fn round4_type_group_cases() []Round4RuntimeCase {
+	return [
 		Round4RuntimeCase{'shared_type_group', "struct Counter {}
 
 fn main() {
@@ -2157,7 +2181,7 @@ fn main() {
 	println(classify(S{}))
 }
 ', 'int\nstruct'},
-	])
+	]
 }
 
 fn test_comptime_method_and_attribute_metadata() {
@@ -2861,7 +2885,11 @@ fn attribute_line_pseudo_token_positions_source(name string) string {
 }
 
 fn test_comptime_pseudo_values_and_define_shadowing() {
-	round4_check_runtime('comptime_pseudo_values_and_define_shadowing', [
+	round4_check_runtime_outputs(round4_branch_bin(), round4_shadowing_cases())
+}
+
+fn round4_shadowing_cases() []Round4RuntimeCase {
+	return [
 		Round4RuntimeCase{'pseudo_value_cached_local', "fn main() {
 	c := 'js'
 	_ = c
@@ -2895,7 +2923,7 @@ fn test_comptime_pseudo_values_and_define_shadowing() {
 	}
 }
 ", 'ok'},
-	])
+	]
 }
 
 fn test_raw_string_comptime_match_literals_are_normalized() {
@@ -3165,7 +3193,11 @@ fn main() {
 }
 
 fn test_deferred_reflection_branch_pruning() {
-	round4_check_runtime('deferred_reflection_branch_pruning', [
+	round4_check_runtime_outputs(round4_branch_bin(), round4_pruning_cases())
+}
+
+fn round4_pruning_cases() []Round4RuntimeCase {
+	return [
 		Round4RuntimeCase{
 			name:     'deferred_loop_unselected_metadata_branches'
 			source:   '@[get]
@@ -3267,29 +3299,33 @@ fn main() {
 	println('ok')
 }
 ", 'ok'},
-	])
+	]
 }
 
 fn test_empty_deferred_reflection_loops_skip_static_body_checks() {
-	round4_check_runtime('empty_deferred_and_interface_attribute_loops', [
-		Round4RuntimeCase{'empty_deferred_reflection_loops', 'struct Empty {}
+	round4_check_main_runtime('empty_reflection_loops', [
+		Round4RuntimeCase{'empty_deferred_reflection_loops', 'module main
 
-fn no_params() {}
+struct LocalEmpty {}
+
+fn local_no_params() {}
 
 fn main() {
-	$for method in Empty.methods {
+	$for method in LocalEmpty.methods {
 		missing_empty_method_fn()
 	}
-	$for param in no_params.params {
+	$for param in local_no_params.params {
 		missing_empty_param_fn()
 	}
-	$for attr in Empty.attributes {
+	$for attr in LocalEmpty.attributes {
 		missing_empty_attribute_fn()
 	}
 	println("ok")
 }
 ', 'ok'},
-		Round4RuntimeCase{'empty_interface_attribute_loop', 'interface EmptyInterface {}
+		Round4RuntimeCase{'empty_interface_attribute_loop', 'module main
+
+interface EmptyInterface {}
 
 fn main() {
 	$for attr in EmptyInterface.attributes {
@@ -3299,22 +3335,7 @@ fn main() {
 	println("ok")
 }
 ', 'ok'},
-	])
-	imported_out := round4_run_good_project(v_bin, 'empty_imported_deferred_reflection_loops', {
-		'v.mod':            "Module { name: 'empty_imported_deferred_reflection_loops' }\n"
-		'pkg/pkg.v':        'module pkg
-
-pub struct Empty {}
-
-pub fn no_params() {}
-'
-		'selected/types.v': 'module selected
-
-pub struct EmptySelected {}
-
-pub fn no_params_selected() {}
-'
-		'main.v':           'module main
+		Round4RuntimeCase{'empty_imported_deferred_reflection_loops', 'module main
 
 import pkg as p
 import selected { EmptySelected, no_params_selected }
@@ -3340,7 +3361,20 @@ fn main() {
 	}
 	println("imported ok")
 }
+', 'imported ok'},
+	], {
+		'v.mod':            "Module { name: 'empty_imported_deferred_reflection_loops' }\n"
+		'pkg/pkg.v':        'module pkg
+
+pub struct Empty {}
+
+pub fn no_params() {}
 '
-	}, '')
-	assert imported_out == 'imported ok'
+		'selected/types.v': 'module selected
+
+pub struct EmptySelected {}
+
+pub fn no_params_selected() {}
+'
+	})
 }

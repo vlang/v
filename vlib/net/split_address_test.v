@@ -33,6 +33,8 @@ fn test_split_address_accepts_a_bare_host() {
 fn test_split_address_handles_unbracketed_ipv6() {
 	check_split('::1:8080', '::1', 8080)!
 	check_split('2001:db8::5:443', '2001:db8::5', 443)!
+	check_split('host:00065535', 'host', 65535)!
+	check_split('host:', 'host', 0)!
 	check_split(':8080', '', 8080)!
 }
 
@@ -46,7 +48,8 @@ fn test_split_address_bracketed_without_a_port() {
 // Ports are validated, so an out of range port is reported instead of being
 // truncated to u16.
 fn test_split_address_rejects_out_of_range_ports() {
-	for addr in ['127.0.0.1:65536', 'example.com:-1', '[::1]:70000'] {
+	for addr in ['127.0.0.1:65536', 'example.com:-1', '[::1]:70000', 'example.com:http',
+		'example.com:80abc', '[::1]:+80', 'host:4294967296', ': 80'] {
 		if host, port := split_address(addr) {
 			assert false, '${addr} must be rejected, got ${host}:${port}'
 		} else {

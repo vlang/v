@@ -1,5 +1,6 @@
-import os
 import strings
+
+const fixture_args = arguments()
 
 fn slice_equal(s string, start int, end int) bool { return s[start..end] == 'foo' }
 fn slice_reversed(s string, start int, end int) bool { return 'foo' == (s[start..end]) }
@@ -57,7 +58,7 @@ fn (mut t Trace) replace() int { t.log += 'x'; t.text = 'XXXXXX'; return 1 }
 // Ownership/autofree keeps the ordinary slice, a call like any other: the order in which C
 // evaluates the parameters of a call is not specified (GCC goes from right to left on x86-64).
 fn (t &Trace) ran(expected string) bool {
-	if os.args.len == 1 { return t.log == expected }
+	if fixture_args.len == 1 { return t.log == expected }
 	mut actual := t.log.bytes()
 	mut any_order := expected.bytes()
 	actual.sort()
@@ -122,14 +123,14 @@ fn checked_end(ok bool) !int {
 fn propagated_bound(s string, ok bool) !bool { return s[1..checked_end(ok)!] == 'bcd' }
 
 fn main() {
-	if os.args.len > 1 && os.args[1] != 'ownership' {
-		start := os.args[2].int()
-		end := os.args[3].int()
-		if os.args[1] == 'equal' {
+	if fixture_args.len > 1 && fixture_args[1] != 'ownership' {
+		start := fixture_args[2].int()
+		end := fixture_args[3].int()
+		if fixture_args[1] == 'equal' {
 			println(slice_equal('foo', start, end))
-		} else if os.args[1] == 'empty' {
+		} else if fixture_args[1] == 'empty' {
 			println(slice_empty('foo', start))
-		} else if os.args[1] == 'copy' {
+		} else if fixture_args[1] == 'copy' {
 			mut dst := []u8{}
 			println(copy_range(mut dst, 'foo', start, end))
 		} else {
@@ -182,7 +183,7 @@ fn main() {
 	}
 	// Ownership/autofree keeps the pre-existing slice lowering. Its ordering of
 	// a header mutation in a bound is outside this allocation-elision path.
-	if os.args.len == 1 && (!snapshot_header(mut t) || t.log != 'x') { panic('header snapshot') }
+	if fixture_args.len == 1 && (!snapshot_header(mut t) || t.log != 'x') { panic('header snapshot') }
 	if !(propagated_bound('abcdef', true) or { panic(err) }) { panic('bound propagation') }
 	if _ := propagated_bound('abcdef', false) { panic('missing bound error') }
 	mut data := 'abcdef'.bytes()

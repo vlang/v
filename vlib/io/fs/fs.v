@@ -163,7 +163,7 @@ pub fn read_file_range(filesystem FS, name string, offset i64, len int) ![]u8 {
 			// A view of the caller's buffer, not a copy: read_at fills it.
 			mut rest := unsafe { buf[total..] }
 			n := file.read_at(mut rest, offset + i64(total)) or {
-				if err is io.Eof {
+				if err is io.Eof || err is os.Eof {
 					break
 				}
 				return err
@@ -182,7 +182,7 @@ pub fn read_file_range(filesystem FS, name string, offset i64, len int) ![]u8 {
 			// A view of the caller's buffer, not a copy: read_at fills it.
 			mut rest := unsafe { buf[total..] }
 			n := file.read(mut rest) or {
-				if err is io.Eof {
+				if err is io.Eof || err is os.Eof {
 					break
 				}
 				return err

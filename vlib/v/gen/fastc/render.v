@@ -1693,7 +1693,11 @@ fn (g &Parser) shift_type_parts(operand_type u32) ?(string, string) {
 fn (g &Parser) render_guarded_shift_expression(left string, right string, left_type_source_id u32, operator token.Token) ?string {
 	operand_type := if left_type_source_id in [fastc_type_integer_literal,
 		fastc_type_negative_integer_literal] {
-		if operator == .right_shift_unsigned { flat.source_type_i32 } else { flat.source_type_int }
+		if g.translated && operator == .right_shift_unsigned {
+			flat.source_type_i32
+		} else {
+			flat.source_type_int
+		}
 	} else {
 		left_type_source_id
 	}

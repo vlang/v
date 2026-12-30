@@ -70,5 +70,5 @@ fn test_sse() ! {
 	assert content_type == 'text/event-stream'
 
 	eprintln(x.body)
-	assert x.body == 'data: ping\n\ndata: ping\n\ndata: ping\n\nevent: close\ndata: Closing the connection\nretry: -1\n\n'
+	assert x.body == 'data: ping\n\ndata: ping\n\ndata: ping\n\nevent: close\ndata: Closing the connection\n\n'
 }

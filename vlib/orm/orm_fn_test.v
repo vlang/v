@@ -581,7 +581,7 @@ fn test_orm_table_gen_h2() {
 			]
 		},
 	], sql_type_from_v, false) or { panic(err) }
-	assert query == 'CREATE TABLE IF NOT EXISTS "test_table" ("id" SERIAL NOT NULL, "name" TEXT NOT NULL, PRIMARY KEY("id"));\nCOMMENT ON TABLE "test_table" IS \'test table\';\nCOMMENT ON COLUMN "test_table"."name" IS \'display name\';\nCREATE INDEX "idx_test_table" ON "test_table" ("name");'
+	assert query == 'CREATE TABLE IF NOT EXISTS "test_table" ("id" SERIAL NOT NULL, "name" TEXT NOT NULL, PRIMARY KEY("id"));\nCOMMENT ON TABLE "test_table" IS \'test table\';\nCOMMENT ON COLUMN "test_table"."name" IS \'display name\';\nCREATE INDEX IF NOT EXISTS "idx_test_table" ON "test_table" ("name");'
 }
 
 fn test_orm_select_gen_vsql_offset_and_fetch() {

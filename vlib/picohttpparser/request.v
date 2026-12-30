@@ -16,6 +16,7 @@ pub mut:
 	path        string
 	headers     [max_headers]Header
 	num_headers int
+	max_headers int = 100 // inclusive limit, capped at the header array capacity
 	body        string
 }
 

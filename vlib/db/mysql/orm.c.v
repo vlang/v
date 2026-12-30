@@ -7,7 +7,7 @@ import time
 // select is used internally by V's ORM for processing `SELECT ` queries.
 pub fn (db DB) select(config orm.SelectConfig, data orm.QueryData, where orm.QueryData) ![][]orm.Primitive {
 	where_with_tenant := orm.apply_tenant_filter(config.table, where)
-	query := orm.orm_select_gen(config, '`', false, '?', 0, where_with_tenant)
+	query := orm.orm_select_gen_with_dialect(.mysql, config, '`', false, '?', 0, where_with_tenant)
 	return db.select_query(config, query, where_with_tenant, data)
 }
 

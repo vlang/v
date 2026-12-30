@@ -58,14 +58,24 @@ fn dial_connection(config Config) !&net.TcpConn {
 					tv_sec:  u64(remaining / time.second)
 					tv_usec: u64((remaining % time.second).microseconds())
 				}
-				ready = C.select(socket.handle + 1, nil, &set, nil, &timeout)
+				$if windows {
+					// Winsock reports a failed connect in the exception set, not the write set,
+					// as in net.tcp_connect_ready. SO_ERROR below then gives the reason.
+					mut failed := C.fd_set{}
+					C.FD_ZERO(&failed)
+					C.FD_SET(socket.handle, &failed)
+					ready = C.select(socket.handle + 1, nil, &set, &failed, &timeout)
+				} $else {
+					ready = C.select(socket.handle + 1, nil, &set, nil, &timeout)
+				}
 				if ready >= 0 || net.error_code() != net.error_eintr {
 					break
 				}
 			}
 			mut code := i32(0)
 			mut length := u32(sizeof(code))
-			if ready <= 0 || C.getsockopt(socket.handle, C.SOL_SOCKET, C.SO_ERROR, &code, &length) != 0 || code != 0 {
+			// voidptr: Windows declares the option value as `char *`, which clang 23 enforces.
+			if ready <= 0 || C.getsockopt(socket.handle, C.SOL_SOCKET, C.SO_ERROR, voidptr(&code), &length) != 0 || code != 0 {
 				conn.close() or {}
 				last_error = if ready == 0 {
 					'connect timeout'

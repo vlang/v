@@ -326,7 +326,7 @@ pub fn (t Time) md() string {
 // TODO: test, improve performance
 // appends ordinal suffix to a number
 fn ordinal_suffix(n int) string {
-	if n > 3 && n < 21 {
+	if n % 100 in [11, 12, 13] {
 		return '${n}th'
 	}
 	match n % 10 {

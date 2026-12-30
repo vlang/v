@@ -1,0 +1,12 @@
+vlib/v/parser/tests/dump_missing_argument_err.vv:2:7: error: `dump` requires an argument
+    1 | fn main() {
+    2 |     dump()
+      |          ^
+    3 |     println($dump())
+    4 | }
+vlib/v/parser/tests/dump_missing_argument_err.vv:3:16: error: `dump` requires an argument
+    1 | fn main() {
+    2 |     dump()
+    3 |     println($dump())
+      |                   ^
+    4 | }

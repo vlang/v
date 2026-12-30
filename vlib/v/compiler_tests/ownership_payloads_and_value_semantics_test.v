@@ -20,11 +20,25 @@ const payload_modes = [['-no-parallel'], []string{}]
 const interface_sum_args = [interface_sum_escape_compiler, '-nocache', '-ownership', '-d', 'ownership',
 	'-gc', 'none', '-cc', 'clang']
 
-fn run_payload_modes(root string, source string, args []string) []os.Result {
-	return parallel.amap(payload_modes, fn [root, source, args] (mode []string) os.Result {
+const interface_sum_safe_root = os.join_path(os.vtmp_dir(), 'ownership_interface_sum_safe_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir(interface_sum_safe_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(interface_sum_safe_root) or {}
+}
+
+fn run_payload_modes(root string, source string, args []string, run_args ...string) []os.Result {
+	return parallel.amap(payload_modes, fn [root, source, args, run_args] (mode []string) os.Result {
 		name := if mode.len == 0 { 'parallel' } else { 'serial' }
-		output := os.join_path(root, name)
-		return os.exec([...args, ...mode, '-o', output, 'run', source])
+		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
+		// The two payload cases share a build per mode but run in separate processes.
+		if run_args.len > 0 && os.is_file(output) {
+			return os.exec([output, ...run_args])
+		}
+		return os.exec([...args, ...mode, '-o', output, 'run', source, ...run_args])
 	}, workers: 2)
 }
 
@@ -137,12 +151,7 @@ fn escaped_${i}() ${case.typ} {
 	}
 }
 
-fn test_ownership_interface_and_sum_payloads_keep_caller_heap_and_value_storage() {
-	root := os.join_path(os.vtmp_dir(), 'ownership_interface_sum_safe_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, interface_sum_escape_declarations + '
+const interface_sum_safe_program = interface_sum_escape_declarations + '
 fn caller_target(mut builder Builder) Target { return forward_target(mut builder) }
 fn caller_opaque(mut builder Builder) Opaque { return wrap_opaque(mut builder) }
 fn caller_shared(mut builder Builder) Shared { return wrap_shared(mut builder) }
@@ -161,7 +170,7 @@ fn caller_recursive(mut builder Builder) Opaque { return recursive_wrap(mut buil
 fn heap_recursive() Opaque { mut heap := &Builder{}; return recursive_wrap(mut heap, 2) }
 fn local_owned_box() Sized { local := "safe".to_owned(); return boxed(local) }
 fn local_number_box() Sized { local := 53; return boxed_number(local) }
-fn main() {
+fn check_storage() {
 	mut builder := Builder{}
 	assert voidptr(caller_target(mut builder).target) == voidptr(&builder)
 	assert caller_opaque(mut builder).read() == 42
@@ -192,19 +201,7 @@ fn main() {
 	number := value_mixed()
 	if number is ValueTarget { assert number.target == 52 } else { panic("wrong number variant") }
 }
-')!
-	for i, out in run_payload_modes(root, source, interface_sum_args) {
-		mode := payload_modes[i]
-		assert out.exit_code == 0, '${mode}: ${out.output}'
-	}
-}
 
-fn test_ownership_sum_promotes_a_local_behind_a_pointer_alias_variant() {
-	root := os.join_path(os.vtmp_dir(), 'ownership_sum_pointer_alias_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, '
 struct Cell { value int }
 type CellPtr = &Cell
 type Choice = CellPtr | int
@@ -212,15 +209,37 @@ fn make_choice() Choice {
 	cell := Cell{value: 42}
 	return Choice(CellPtr(&cell))
 }
-fn main() {
+fn check_pointer_alias() {
 	choice := make_choice()
 	assert (choice as CellPtr).value == 42
 }
-')!
-	for i, out in run_payload_modes(root, source, interface_sum_args) {
-		mode := payload_modes[i]
-		assert out.exit_code == 0, '${mode}: ${out.output}'
+
+fn main() {
+	match arguments()[1] {
+		"storage" { check_storage() }
+		"pointer_alias" { check_pointer_alias() }
+		else { panic("unknown payload case") }
 	}
+}
+'
+
+fn check_interface_sum_payload(name string) ! {
+	source := os.join_path(interface_sum_safe_root, 'main.v')
+	if !os.is_file(source) {
+		os.write_file(source, interface_sum_safe_program)!
+	}
+	for i, out in run_payload_modes(interface_sum_safe_root, source, interface_sum_args, name) {
+		mode := payload_modes[i]
+		assert out.exit_code == 0, '${name} ${mode}: ${out.output}'
+	}
+}
+
+fn test_ownership_interface_and_sum_payloads_keep_caller_heap_and_value_storage() {
+	check_interface_sum_payload('storage')!
+}
+
+fn test_ownership_sum_promotes_a_local_behind_a_pointer_alias_variant() {
+	check_interface_sum_payload('pointer_alias')!
 }
 
 fn test_ownership_markers_and_signed_integer_parsing() {

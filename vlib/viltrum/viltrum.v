@@ -75,7 +75,7 @@ pub:
 	max_message int = 1024 * 1024
 	// idle_timeout closes a connection that sent nothing for this long; 0 never does.
 	idle_timeout time.Duration = 120 * time.second
-	// protocols are the subprotocols spoken, preferred first (Sec-WebSocket-Protocol).
+	// protocols lists case-sensitive WebSocket subprotocol names in server preference order.
 	protocols []string
 	// check_origin, when set, refuses upgrades whose Origin it rejects with 403.
 	// Browsers send Origin: set this for a browser-facing endpoint.

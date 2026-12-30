@@ -15,6 +15,11 @@ pub enum TlsAlert {
 	illegal_parameter  = 47
 	decode_error       = 50
 	decrypt_error      = 51
+	// RFC 9846 §4.2.2: a server aborts with this alert when the ClientHello's
+	// legacy_version is not 0x0303. Appendix E.2 names it for a ClientHello without
+	// supported_versions when the server supports only versions above legacy_version,
+	// as this TLS 1.3-only server does. Value 70, as listed in RFC 9846 §6.
+	protocol_version = 70
 	// RFC 7301 §3.2 (registered separately from RFC 8446's own alert
 	// registry): the fatal alert a server sends when it supports none of
 	// the client's offered ALPN protocols. This client's own ALPN check

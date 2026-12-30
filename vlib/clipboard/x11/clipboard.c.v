@@ -79,6 +79,8 @@ fn C.XFlush(d &C.Display) int
 
 fn C.XDestroyWindow(d &C.Display, w Window) int
 
+fn C.XSelectInput(d &C.Display, w Window, mask i64) int
+
 fn C.XNextEvent(d &C.Display, e &C.XEvent) int
 
 fn C.XSetSelectionOwner(d &C.Display, a Atom, w Window, time Time) int
@@ -125,6 +127,7 @@ pub const C.PropertyNotify int // X11 property/selection constants
 
 pub const C.CurrentTime int
 pub const C.PropModeReplace int
+pub const C.StructureNotifyMask i64
 pub const C.PropertyChangeMask i64
 
 fn todo_del() {}
@@ -167,15 +170,18 @@ enum AtomType {
 
 @[heap]
 pub struct Clipboard {
-	display &C.Display = unsafe { nil }
 mut:
+	display   &C.Display = unsafe { nil }
+	listener  thread
 	selection Atom // the selection atom
 	window    Window
 	atoms     []Atom
 	mutex     &sync.Mutex = sync.new_mutex()
 	text      string // text data sent or received
-	got_text  bool   // used to confirm that we have got the text
-	is_owner  bool   // to save selection owner state
+	got_text  bool
+	requested Atom
+	paste_mu  &sync.Mutex = sync.new_mutex()
+	is_owner  bool // to save selection owner state
 }
 
 struct Property {
@@ -216,13 +222,14 @@ fn new_x11_clipboard(selection AtomType) &Clipboard {
 	mut cb := &Clipboard{
 		display: display
 		window:  create_xwindow(display)
+		atoms:   []Atom{cap: atom_names.len + 2}
 		mutex:   sync.new_mutex()
 	}
 	cb.intern_atoms()
 	cb.selection = cb.get_atom(selection)
-	// start the listener on another thread or
-	// we will be locked and will have to hard exit
-	spawn cb.start_listener()
+	// DestroyNotify wakes the listener even when it is blocked in XNextEvent.
+	C.XSelectInput(display, cb.window, C.StructureNotifyMask)
+	cb.listener = spawn cb.start_listener()
 	return cb
 }
 
@@ -233,10 +240,33 @@ pub fn (cb &Clipboard) check_availability() bool {
 
 // free releases the clipboard resources.
 pub fn (mut cb Clipboard) free() {
-	C.XDestroyWindow(cb.display, cb.window)
-	cb.window = Window(0)
-	// FIXME: program hangs when closing display
-	// XCloseDisplay(cb.display)
+	if isnil(cb.mutex) {
+		return
+	}
+	if cb.check_availability() {
+		cb.mutex.lock()
+		// Ignore pending conversions once their destination window is gone.
+		cb.requested = Atom(0)
+		C.XDestroyWindow(cb.display, cb.window)
+		C.XFlush(cb.display)
+		cb.mutex.unlock()
+		cb.listener.wait()
+		C.XCloseDisplay(cb.display)
+		cb.display = unsafe { nil }
+		cb.window = Window(0)
+	}
+	// Release the autofree copy without freeing borrowed text in manual memory mode.
+	cb.text = ''
+	cb.mutex.destroy()
+	cb.paste_mu.destroy()
+	// The listener has stopped and both mutexes belong exclusively to this clipboard.
+	unsafe {
+		cb.atoms.free()
+		free(cb.mutex)
+		free(cb.paste_mu)
+		cb.mutex = nil
+		cb.paste_mu = nil
+	}
 }
 
 // clear clears the clipboard (sets it to an empty string).
@@ -275,30 +305,37 @@ pub fn (mut cb Clipboard) set_text(text string) bool {
 	return cb.is_owner
 }
 
-// get_text returns the current entry as a `string` from the clipboard.
+// get_text returns the current selection or an empty string on timeout or conversion failure.
 pub fn (mut cb Clipboard) get_text() string {
-	if cb.window == Window(0) {
-		return ''
-	}
-	if cb.is_owner {
-		return cb.text
+	cb.paste_mu.lock()
+	defer { cb.paste_mu.unlock() }
+	cb.mutex.lock()
+	if cb.window == Window(0) || cb.is_owner {
+		result := if cb.is_owner && cb.window != Window(0) { cb.text } else { '' }
+		cb.mutex.unlock()
+		return result
 	}
 	cb.got_text = false
-
-	// Request a list of possible conversions, if we're pasting.
-	C.XConvertSelection(cb.display, cb.selection, cb.get_atom(.targets), cb.selection, cb.window,
+	cb.text = ''
+	cb.requested = cb.get_atom(.targets)
+	C.XConvertSelection(cb.display, cb.selection, cb.requested, cb.selection, cb.window,
 		Time(C.CurrentTime))
-
-	// wait for the text to arrive
-	mut retries := 5
-	for {
-		if cb.got_text || retries == 0 {
-			break
-		}
+	C.XFlush(cb.display)
+	cb.mutex.unlock()
+	for _ in 0 .. 5 {
 		time.sleep(50 * time.millisecond)
-		retries--
+		cb.mutex.lock()
+		if cb.got_text || cb.requested == Atom(0) {
+			result := if cb.got_text { cb.text } else { '' }
+			cb.mutex.unlock()
+			return result
+		}
+		cb.mutex.unlock()
 	}
-	return cb.text
+	cb.mutex.lock()
+	cb.requested = Atom(0)
+	cb.mutex.unlock()
+	return ''
 }
 
 // transmit_selection is crucial to handling all the different data types.
@@ -323,8 +360,6 @@ fn (mut cb Clipboard) transmit_selection(xse &C.XSelectionEvent) bool {
 
 fn (mut cb Clipboard) start_listener() {
 	event := C.XEvent{}
-	mut sent_request := false
-	mut to_be_requested := Atom(0)
 	for {
 		time.sleep(1 * time.millisecond)
 		C.XNextEvent(cb.display, &event)
@@ -367,41 +402,15 @@ fn (mut cb Clipboard) start_listener() {
 						if !cb.transmit_selection(&xse) {
 							xse.property = Atom(0)
 						}
-						C.XSendEvent(cb.display, xse.requestor, 0, C.PropertyChangeMask,
+						C.XSendEvent(cb.display, xse.requestor, 0, 0,
 							voidptr(&xse))
 						C.XFlush(cb.display)
 					}
 				}
 			}
 			C.SelectionNotify {
-				unsafe {
-					if event.xselection.selection == cb.selection
-						&& event.xselection.property != Atom(0) {
-						if event.xselection.target == cb.get_atom(.targets) && !sent_request {
-							sent_request = true
-							prop := read_property(cb.display, cb.window, cb.selection)
-							to_be_requested = cb.pick_target(prop)
-							if to_be_requested != Atom(0) {
-								C.XConvertSelection(cb.display, cb.selection, to_be_requested,
-									cb.selection, cb.window, Time(C.CurrentTime))
-							}
-						} else if event.xselection.target == to_be_requested {
-							sent_request = false
-							to_be_requested = Atom(0)
-							cb.mutex.lock()
-							prop := read_property(event.xselection.display,
-								event.xselection.requestor, event.xselection.property)
-							C.XDeleteProperty(event.xselection.display, event.xselection.requestor,
-								event.xselection.property)
-							if cb.is_supported_target(prop.actual_type) {
-								cb.got_text = true
-								cb.text =
-									prop.data.vstring() // TODO: return byteptr to support other mimetypes
-							}
-							cb.mutex.unlock()
-						}
-					}
-				}
+				// The event type selects this member of the XEvent union.
+				cb.receive_selection(unsafe { event.xselection })
 			}
 			C.PropertyNotify {}
 			else {}
@@ -416,14 +425,42 @@ fn (mut cb Clipboard) start_listener() {
 fn (mut cb Clipboard) intern_atoms() {
 	cb.atoms << Atom(4) // XA_ATOM
 	cb.atoms << Atom(31) // XA_STRING
-	for i, name in atom_names {
-		atom_type := atom_types[i]
+	for i, atom_type in atom_types {
 		only_if_exists := if atom_type == .utf8_string { 1 } else { 0 }
-		mut atom := C.XInternAtom(cb.display, &char(name.str), only_if_exists)
+		mut atom := C.XInternAtom(cb.display, &char(atom_names[i].str), only_if_exists)
 		if atom_type == .utf8_string && atom == Atom(0) {
 			atom = cb.get_atom(.xa_string)
 		}
 		cb.atoms << atom
+	}
+}
+
+fn (mut cb Clipboard) receive_selection(event C.XSelectionEvent) {
+	cb.mutex.lock()
+	defer { cb.mutex.unlock() }
+	if event.selection != cb.selection || cb.requested == Atom(0) || event.target != cb.requested {
+		return
+	}
+	cb.requested = Atom(0)
+	if event.property == Atom(0) || cb.is_owner {
+		return
+	}
+	prop := read_property(cb.display, cb.window, event.property)
+	defer {
+		if prop.data != 0 { C.XFree(prop.data) }
+	}
+	C.XDeleteProperty(cb.display, cb.window, event.property)
+	if event.target == cb.get_atom(.targets) {
+		cb.requested = cb.pick_target(prop)
+		if cb.requested != Atom(0) {
+			C.XConvertSelection(cb.display, cb.selection, cb.requested, cb.selection, cb.window,
+				Time(C.CurrentTime))
+			C.XFlush(cb.display)
+		}
+	} else if prop.data != 0 && prop.actual_format == 8 && cb.is_supported_target(prop.actual_type) {
+		// XFree releases the property on return, so copy the bytes into V storage.
+		cb.text = unsafe { prop.data.vstring_with_len(int(prop.nitems)).clone() }
+		cb.got_text = true
 	}
 }
 

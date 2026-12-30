@@ -1,0 +1,11 @@
+fn add[T](a T) T {
+	return a + zz
+}
+
+fn subtract[T](a T) T {
+	return (missing - a) * 2
+}
+
+fn main() {
+	println(2)
+}

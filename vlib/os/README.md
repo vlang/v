@@ -41,6 +41,15 @@ caller's allocator and survive later updates. These syscall-only environment ope
 serialized across V threads. Ignored or unchanged updates do not allocate, and a failed
 allocation leaves the old value intact. macOS ARM64 uses libSystem's environment services.
 
+### File lifetimes
+
+With the C backend and `-ownership`, a file returned by `os.open_file`, `os.open` or
+`os.create` closes when its owner leaves scope. Assignment and return transfer ownership.
+Use a reference to borrow the file. Keep the owner alive and open while using the reference
+or the underlying descriptor. Calling `close()` early is safe, including before scope exit.
+The streams returned by `os.stdin()`, `os.stdout()` and `os.stderr()` are borrowed and stay
+open at scope exit. Without ownership checking, close files explicitly.
+
 ### Temporary files
 
 `os.create_temp_file(dir)!` creates a new file exclusively and returns its path and open
@@ -359,7 +368,12 @@ platform may use for that condition. Checking the error is also what avoids the 
 `os.rename(src, dst)` uses the exact destination path and replaces an existing file,
 including on Windows. It supersedes `os.replace_file`. Renaming a file onto a directory
 fails. On POSIX a directory can replace an empty directory. Use `os.mv(src, dst)` to move
-a file into a directory or across volumes. On Windows a cross-volume rename returns
+a file or directory into a directory or across volumes. If a rename fails, the copy fallback
+keeps the source directory name. Moving `pkg` into an existing `into` directory merges its
+contents into `into/pkg` if that directory exists. It refuses to merge through a symbolic
+link at `into/pkg`.
+
+On Windows a cross-volume rename returns
 `ERROR_NOT_SAME_DEVICE` (17), which `os.is_exist` also recognizes as `EEXIST`.
 
 In default builds, `os.rename` and `os.rename_dir` include the system error description in
@@ -482,7 +496,11 @@ On Windows, `os.exec()` captures bytes from successful child-pipe reads only. Cl
 pipe does not append a previous chunk again. Commands with no output return an empty output string.
 Both capture-pipe handles are released after execution, including when starting the child fails.
 
-### Writing arrays
+### Writing files
+
+`os.write_file`, `os.write_bytes`, `os.write_file_array` and `os.write_lines` report errors
+that occur when closing a buffered output stream, including a full disk. A failed write can
+leave a partial file. Successful close does not guarantee persistence across a power loss.
 
 `os.write_file_array()` closes its file even when writing fails, including when a device is full
 or a pipe reader closes. The write error is still returned to the caller.
