@@ -987,6 +987,16 @@ For `type Values = []int`, the verifier tracks a fresh array created with
 `Values{}`, `Values([])`, `Values{len: 2, init: 7}` or `Values([1, 2])`. In the last case,
 the built-in `pop()` returns `2` and leaves `[1]`. An alias can define or inherit
 its own `pop()`, so the verifier checks which method runs before applying this rule.
+
+For an array alias parameter or a local initialized with a fresh alias constructor,
+the verifier can use a method's single unconditional return. The method must take
+no arguments beyond the receiver and return an `int` literal, a `bool` literal or
+the receiver's `len` as an `int`. For example, `fn (mut a Values) pop() int { return 9 }`
+returns `9` even on an empty `Values` and leaves its length and elements unchanged.
+This also works for an inherited method. A closer override takes precedence.
+If the body also modifies the receiver, the verifier leaves the result and
+the new receiver value unknown.
+
 If an array alias or an array of a local element type has a custom `[]=`, an
 indexed assignment can run user code. The verifier still checks the index but
 leaves the new array contents and length unknown. It also forgets the contents
@@ -2298,7 +2308,7 @@ independently and expands value-returning calls with the actual receiver and arg
 A function can expand up to 64 calls across methods, fallible calls, generic specializations,
 interface consumers, functions with reference parameters and workers without contracts,
 including nested calls. Further expansion skips that function.
-Calls to methods with `mut` receivers are not expanded; the receiver gets a fresh value.
+Calls to struct methods with `mut` receivers give the receiver a fresh value.
 Pointer and static receivers, recursion and contracts on methods remain unsupported.
 
 ### Scalar generics and interfaces

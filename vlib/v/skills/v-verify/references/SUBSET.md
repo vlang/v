@@ -218,7 +218,7 @@ In `[N]T[...]`, the declared type `T` sets the precision. Widening a stored `f32
 to `f64` preserves the rounded value, as in `check_storage` below.
 Guard `a.first()` and `a.last()` with a nonempty check. On integer arrays the
 verifier reads the same elements as `a[0]` and `a[a.len - 1]`, respectively.
-Guard `a.pop()` the same way, even if you discard the result. Save the old length
+Guard the built-in `a.pop()` the same way, even if you discard the result. Save the old length
 before the call to check that the array shrinks by one.
 For a dynamic array alias with the built-in `pop()`, construct a fresh array
 from a literal or with `len` and `init`. A bare `[]` takes its element type from
@@ -248,6 +248,47 @@ fn main() {
 	c << 3
 	c << 257
 	assert c[0] == 3 && c[1] == 257
+}
+```
+
+An array alias can define or inherit its own `pop()`. For an alias parameter or
+a local created with an alias constructor, the verifier can use a method that
+takes only the receiver and whose entire body returns an `int` or `bool` literal
+or the receiver's `len` as an `int`. Here the custom `pop()` leaves the array
+unchanged even though its receiver is `mut`.
+
+```v compile
+module main
+
+type Values = []int
+type More = Values
+
+fn (mut a Values) pop() int {
+	return 9
+}
+
+fn (a Values) amount() int {
+	return a.len
+}
+
+fn (a Values) ready() bool {
+	return true
+}
+
+fn check(mut items More) {
+	n := items.len
+	x := items.pop()
+	assert x == 9 && items.amount() == n
+}
+
+fn main() {
+	mut a := Values{}
+	x := a.pop()
+	assert x == 9 && a.len == 0 && a.ready()
+	mut b := More([1, 2])
+	y := b.pop()
+	assert y == 9 && b.amount() == 2 && b[1] == 2
+	check(mut b)
 }
 ```
 

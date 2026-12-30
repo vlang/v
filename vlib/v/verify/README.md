@@ -350,6 +350,12 @@ For `type Values = []int`, `Values([])`, `Values([1, 2])` and `Values{len: 2, in
 create fresh arrays. A bare `[]` gets the element type even through a qualified
 or chained alias. The verifier retains the alias to resolve user methods,
 including inherited overrides of `pop()`. A cast of an existing array can share its buffer.
+On an array alias parameter or a local created with a fresh alias constructor,
+a method with no other arguments can return an `int` or `bool` literal or the
+receiver's `len` as an `int`. When that return is the entire method body, the
+verifier uses the returned value and preserves the array even for a `mut` receiver.
+For example, a custom `pop()` that only returns `9` works on an empty array.
+
 For integer, Boolean and floating-point arrays, the verifier checks `in`, `!in`,
 `contains`, `index` and `last_index` using built-in equality. Floating-point searches
 treat both signs of zero as equal and never match a NaN. Integer values and decimal

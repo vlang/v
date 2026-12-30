@@ -522,8 +522,13 @@ fn (mut g Generator) check_body(function Function) ! {
 		moves := value.typ == .reference && g.is_reassigned(node, parameter.name)
 			&& !g.declares_checked_types()
 		state.bindings[parameter.name] = Binding{
-			value:  if moves { g.pointer_value(value, state) or { value } } else { value }
-			is_mut: parameter.is_mut || moves
+			value:                if moves {
+				g.pointer_value(value, state) or { value }
+			} else {
+				value
+			}
+			is_mut:               parameter.is_mut || moves
+			declared_array_alias: parameter.typ == .array && parameter.alias_name != ''
 		}
 	}
 	g.entry_bindings = state.bindings.clone()

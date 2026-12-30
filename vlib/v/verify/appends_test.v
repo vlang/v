@@ -414,6 +414,91 @@ fn plain() {
 	assert checks.len == 1 && checks[0].function_name == 'plain'
 }
 
+fn test_array_alias_methods_with_a_single_return() ! {
+	config := appends_config() or { return }
+	source := 'type Values = []int
+type More = Values
+type Other = Values
+fn (mut a Values) pop() int { return 9 }
+fn (mut a Other) pop() int { return 11 }
+fn (a Values) first() int { return -7 }
+fn (a Values) ready() bool { return true }
+fn (a Values) amount() int { return a.len }
+fn check(mut items More) {
+	n := items.len
+	x := items.pop()
+	assert x == 9 && items.amount() == n
+}
+fn example() {
+	mut empty := Values{}
+	x := empty.pop()
+	assert x == 9 && empty.len == 0
+	assert empty.first() == -7 && empty.ready()
+	mut more := More([1, 2])
+	part := more[1..]
+	y := more.pop()
+	assert y == 9 && more.len == 2 && more[1] == 2 && part[0] == 2
+	mut other := Other([1, 2])
+	z := other.pop()
+	assert z == 11 && other.len == 2
+}
+fn parallel() {
+	mut a := Values([])
+	mut b := Other([])
+	a, b = Values([1]), Other([2])
+	x := a.pop()
+	y := b.pop()
+	assert x == 9 && y == 11 && a.len == 1 && b.len == 1
+}
+fn updated(flag bool) {
+	mut a := Values([])
+	if flag { a = Values([1]) }
+	a << 2
+	a << [3, 4]
+	a[0] = 5
+	x := a.pop()
+	assert x == 9 && a[0] == 5 && a.amount() == a.len
+}'
+	for bits in [32, 64] {
+		program := generate_partial('alias_methods.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 7
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_array_alias_methods_require_matching_dispatch_and_body() ! {
+	config := appends_config() or { return }
+	source := 'type Values = []int
+type More = Values
+fn (mut a Values) pop() int { return 9 }
+fn (mut a More) pop() int {
+	a << 4
+	return 8
+}
+fn changed() {
+	mut a := More([1, 2])
+	x := a.pop()
+	assert a.len == 2
+	assert x == 9
+}
+fn cloned() {
+	a := Values([1, 2])
+	mut b := a.clone()
+	x := b.pop()
+	assert x == 9
+}
+fn wrong() {
+	mut a := Values([1, 2])
+	x := a.pop()
+	assert x == 2
+}'
+	assert append_statuses(source, config)! == [Status.disproved, .disproved, .disproved, .disproved]
+}
+
 fn test_alias_cast_of_an_existing_array_can_share_storage() ! {
 	config := appends_config() or { return }
 	assert append_statuses('type Values = []int

@@ -1120,7 +1120,10 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 			}
 			if origin := g.array_copies[array.term] { g.array_copies[term] = origin }
 		}
-		state.bindings[owner.value] = Binding{ is_mut: true, value: Value{ ...array, term: term, length: length } }
+		state.bindings[owner.value] = Binding{
+			...state.bindings[owner.value]
+			value: Value{ ...array, term: term, length: length }
+		}
 		return
 	}
 	value := if opaque_elements {
@@ -1374,7 +1377,10 @@ fn (g &Generator) is_plain_element(element string) bool {
 fn (mut g Generator) store_element(name string, array Value, index string, term string, length string, mut state State) {
 	if array.element_type == .opaque {
 		// Opaque contents are not modeled; only the length changes.
-		state.bindings[name] = Binding{ is_mut: true, value: Value{ ...array, length: length } }
+		state.bindings[name] = Binding{
+			...state.bindings[name]
+			value: Value{ ...array, length: length }
+		}
 		return
 	}
 	updated := g.array_term(array.element_type, '(store ${array.term} ${index} ${term})')
@@ -1394,7 +1400,10 @@ fn (mut g Generator) store_element(name string, array Value, index string, term 
 			}
 		}
 	}
-	state.bindings[name] = Binding{ is_mut: true, value: Value{ ...array, term: updated, length: length } }
+	state.bindings[name] = Binding{
+		...state.bindings[name]
+		value: Value{ ...array, term: updated, length: length }
+	}
 }
 
 fn (mut g Generator) grown_length(node &flat.Node, left string, right string, text bool, mut state State) string {

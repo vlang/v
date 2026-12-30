@@ -182,6 +182,9 @@ struct Binding {
 	array_epoch   int
 	value         Value
 	is_mut        bool
+	// An explicit array alias declaration fixes method dispatch. A clone
+	// can retain the source layout while having the plain array type.
+	declared_array_alias bool
 }
 
 struct State {
@@ -1462,10 +1465,12 @@ fn (mut g Generator) assignment(assignment_id flat.NodeId, mut state State) ! {
 			g.mutable_array_roots[lhs.value] = true
 		}
 		state.bindings[lhs.value] = Binding{
-			array_lengths: array_lengths
-			array_epoch:   array_epoch
-			value:         stored
-			is_mut:        node.is_mut || lhs.is_mut
+			array_lengths:        array_lengths
+			array_epoch:          array_epoch
+			value:                stored
+			is_mut:               node.is_mut || lhs.is_mut
+			declared_array_alias: value.typ == .array && value.alias_name != ''
+				&& g.fresh_array_constructor(g.a.child_node(node, 1))
 		}
 		return
 	}
@@ -1521,7 +1526,10 @@ fn (mut g Generator) assignment(assignment_id flat.NodeId, mut state State) ! {
 		if value.fixed_length < 0 { g.check_array_source(g.a.child(node, 1), value, true, state)! }
 		bounds := previous.value.element_bounds
 		g.check_range_elements(node, bounds, value, 'assigned', bounds, mut state)
-		state.bindings[lhs.value] = Binding{ value: previous.value.reassigned_array(value), is_mut: true }
+		state.bindings[lhs.value] = Binding{
+			...previous
+			value: previous.value.reassigned_array(value)
+		}
 		return
 	}
 	if previous.value.typ == .record {
@@ -1700,7 +1708,10 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 			&& previous.value.element_type == value.element_type
 			&& previous.value.fixed_length == value.fixed_length
 			&& previous.value.element_bounds == '' {
-			state.bindings[lhs.value] = Binding{ value: previous.value.reassigned_array(value), is_mut: true }
+			state.bindings[lhs.value] = Binding{
+				...previous
+				value: previous.value.reassigned_array(value)
+			}
 			continue
 		}
 		if previous.value.typ == .opaque && previous.value.fn_type == '' && value.typ != .opaque {
@@ -1991,8 +2002,9 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 			continue
 		}
 		state.bindings[name] = Binding{
-			value:  value
-			is_mut: original.is_mut
+			value:                value
+			is_mut:               original.is_mut
+			declared_array_alias: original.declared_array_alias
 		}
 	}
 	// The first view of a conditional buffer may be taken after this join.

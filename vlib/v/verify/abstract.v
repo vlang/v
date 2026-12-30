@@ -1209,6 +1209,55 @@ fn (g &Generator) alias_method(alias string, method string) string {
 	return ''
 }
 
+// A method on an array alias can override even a mutating builtin without
+// touching the receiver. Only use a single unconditional return whose value
+// needs no calls, argument evaluation or assumptions about the elements.
+fn (g &Generator) simple_array_method(target string, method string, binding Binding) ?Value {
+	array := binding.value
+	if !binding.declared_array_alias || array.typ != .array || array.fixed_length >= 0
+		|| array.alias_name == '' || g.inline_exit.active || g.in_induction
+		|| g.unambiguous_array_type(array.alias_name) == ''
+		|| g.alias_method(array.alias_name, method) != target || target in g.abstract_targets
+		|| g.hidden_functions[target] || g.conditional_functions[target] {
+		return none
+	}
+	function := g.functions[target] or { return none }
+	if function.node != g.signatures[target].decl || function.parameters.len != 1
+		|| function.body.len != 1 || function.generic_names.len != 0 || function.template_name != '' {
+		return none
+	}
+	decl := g.a.node(function.node)
+	parent := g.a.parent(function.node)
+	if parent == flat.empty_node || g.a.node(parent).kind != .file || decl.children_count != 2 {
+		return none
+	}
+	param := function.parameters[0]
+	receiver := g.a.node(param.node)
+	if receiver.op != .dot || param.typ != .array || param.alias_name != target.all_before_last('.')
+		|| (param.is_mut && !binding.is_mut) {
+		return none
+	}
+	ret := g.a.node(function.body[0])
+	if ret.kind != .return_stmt || ret.children_count != 1 { return none }
+	expr := g.a.child_node(ret, 0)
+	if decl.typ_text() == 'bool' && expr.kind == .bool_literal && expr.value in ['true', 'false'] {
+		return Value{ typ: .boolean, term: expr.value }
+	}
+	if decl.typ_text() != 'int' { return none }
+	if expr.kind == .selector && expr.value == 'len' && expr.children_count == 1 {
+		owner := g.a.child_node(expr, 0)
+		if owner.kind == .ident && owner.children_count == 0 && receiver.value != '_'
+			&& owner.value == receiver.value && array.length != '' {
+			return Value{ typ: .integer, term: array.length }
+		}
+		return none
+	}
+	negative := expr.kind == .prefix && expr.op == .minus && expr.children_count == 1
+	literal := if negative { g.a.child_node(expr, 0) } else { expr }
+	if literal.kind != .int_literal { return none }
+	return g.stored_value(g.integer_literal(literal, negative) or { return none })
+}
+
 // range_alias reports whether an alias, or an alias it names, has an integer
 // range such as `int in 0..10`.
 fn (g &Generator) range_alias(alias string) bool {
@@ -1733,6 +1782,12 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 	// the method is entered; an abstract call would not.
 	if value.alias_name != '' && g.range_alias(value.alias_name) {
 		return g.failure(callee, 'methods of range-typed aliases are unsupported here')
+	}
+	if array_call && peeked && value.alias_name != '' && receiver.kind == .ident
+		&& receiver.children_count == 0 {
+		if result := g.simple_array_method(target, method, state.bindings[receiver.value]) {
+			return result
+		}
 	}
 	mut argument_ids := [receiver_id]
 	argument_ids << g.a.children_of(node)[1..]
@@ -2693,8 +2748,9 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 			// The refreshed value still shares its memory.
 			if g.escaped_terms[before.value.term] { g.escaped_terms[fresh.term] = true }
 			state.bindings[name] = Binding{
-				is_mut: before.is_mut
-				value:  Value{
+				is_mut:               before.is_mut
+				declared_array_alias: before.declared_array_alias
+				value:                Value{
 					...before.value
 					term:   fresh.term
 					length: if fresh.length != '' { fresh.length } else { before.value.length }
@@ -2703,8 +2759,9 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 			done[name] = true
 		}
 		state.bindings[variable] = Binding{
-			is_mut: previous.is_mut
-			value:  fresh
+			is_mut:               previous.is_mut
+			value:                fresh
+			declared_array_alias: previous.declared_array_alias
 		}
 	}
 	// The callee can write a local that a string or an array view shares.
