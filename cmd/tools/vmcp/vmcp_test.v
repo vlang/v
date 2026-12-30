@@ -395,6 +395,17 @@ fn test_stdlib_doc_reports_an_unknown_module() {
 	assert answer.contains('"error"'), answer
 }
 
+fn test_stdlib_doc_finds_a_receiver_qualified_method() {
+	answer := call_tool('v_stdlib_doc', '{"symbol":"strings.Builder.write_string"}')
+	assert field(answer, 'module') == 'strings', answer
+	assert field(answer, 'found') == 'true', answer
+	assert answer.contains('appends the string'), answer
+	wrong := call_tool('v_stdlib_doc', '{"symbol":"strings.Other.write_string"}')
+	assert field(wrong, 'found') == 'false', wrong
+	bare := call_tool('v_stdlib_doc', '{"symbol":"strings.write_string"}')
+	assert field(bare, 'found') == 'true', bare
+}
+
 fn test_stdlib_doc_reports_an_undocumented_member() {
 	answer := call_tool('v_stdlib_doc', '{"symbol":"strings.NoSuchSymbol"}')
 	assert answer.count('"found":') == 1, answer

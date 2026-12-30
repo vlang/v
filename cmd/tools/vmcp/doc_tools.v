@@ -118,7 +118,8 @@ pub struct SymbolDoc {
 pub:
 	// name is the symbol as a caller writes it, for example `Builder` or
 	// `read_file`.
-	name string
+	name     string
+	receiver string
 	// kind is what the symbol declares: `fn`, `struct`, and so on.
 	kind string
 	// signature is the declaration's own rendering, good enough to check a call
@@ -139,20 +140,44 @@ pub fn symbol_docs(ws &Workspace, dir string) []SymbolDoc {
 	mut out := []SymbolDoc{}
 	for file in module_files(dir) {
 		for decl in astquery.declarations(astquery.parse(file)) {
-			if decl.doc == '' || !is_exported(file, decl) {
+			mut doc := decl.doc
+			if doc == '' && decl.kind == .method {
+				doc = method_doc_above_attributes(file, decl.line)
+			}
+			if doc == '' || !is_exported(file, decl) {
 				continue
 			}
 			out << SymbolDoc{
 				name:      decl.name
+				receiver:  decl.receiver
 				kind:      decl.kind.str()
 				signature: signature_of(decl)
 				file:      ws.relative(decl.file)
 				line:      decl.line
-				doc:       decl.doc
+				doc:       doc
 			}
 		}
 	}
 	return out
+}
+
+// method_doc_above_attributes handles methods such as Builder.write_string,
+// where an inline attribute separates the comment from the declaration.
+fn method_doc_above_attributes(file string, line int) string {
+	lines := os.read_lines(file) or { return '' }
+	mut i := line - 2
+	if i < 0 || i >= lines.len {
+		return ''
+	}
+	for i >= 0 && lines[i].trim_space().starts_with('@[') {
+		i--
+	}
+	mut comments := []string{}
+	for i >= 0 && lines[i].trim_space().starts_with('//') {
+		comments.prepend(strip_comment_marker(lines[i].trim_space()))
+		i--
+	}
+	return comments.join('\n')
 }
 
 // is_exported reports whether `decl` is `pub`.
@@ -220,7 +245,17 @@ fn stdlib_doc_json(ws &Workspace, symbol string, limit int, offset int) string {
 		name = name[..dot]
 	}
 	dir := module_path(ws, name) or {
-		return error_json('`${name}` is not a module this V installation can import')
+		// Only try a receiver when the longer module name did not resolve.
+		receiver_dot := name.last_index('.') or {
+			return error_json('`${name}` is not a module this V installation can import')
+		}
+		parent := name[..receiver_dot]
+		path := module_path(ws, parent) or {
+			return error_json('`${name}` is not a module this V installation can import')
+		}
+		member = '${name[receiver_dot + 1..]}.${member}'
+		name = parent
+		path
 	}
 	files := module_files(dir)
 	mut w := astjson.Writer{}
@@ -269,7 +304,7 @@ fn stdlib_doc_json(ws &Workspace, symbol string, limit int, offset int) string {
 	// receiver-qualified form, so `Builder.write` finds `Builder.write`.
 	mut matches := []SymbolDoc{}
 	for doc in symbol_docs(ws, dir) {
-		if doc.name == member {
+		if doc.name == member || (doc.receiver != '' && '${doc.receiver}.${doc.name}' == member) {
 			matches << doc
 		}
 	}
