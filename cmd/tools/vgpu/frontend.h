@@ -307,7 +307,7 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "dispatch_semaphore_signal";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, SignalBinding, StructDecl };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, IntegerAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, SignalBinding, StructDecl };
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalRecord = 1 << 17, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     EnumBase = 1 << 20, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
@@ -323,18 +323,42 @@ GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
 GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArrayBase + 65536; }
 GPU uint fixed_length(uint type) {
     // Lengths 1..4096 fit in twelve bits by storing length minus one.
-    return type >= FixedBase && type < FixedBase + 20480 ? (type & 4095) + 1 : 0;
+    return type >= FixedBase && type < FixedBase + 9 * 4096 ? (type & 4095) + 1 : 0;
 }
 
-GPU bool fixed_i32(uint type) { return fixed_length(type) && (type & 12288) == 12288; }
-GPU uint fixed_tag(uint type) { return type == ThreadBase ? 16384 : type == I32 ? 12288 : type == U64 ? 8192 : type == U8 ? 4096 : 0; }
+GPU uint fixed_tag(uint type) {
+    switch (type) {
+        case U8: return 1 * 4096;
+        case U64: return 2 * 4096;
+        case I32: return 3 * 4096;
+        case ThreadBase: return 4 * 4096;
+        case OpaqueSlot: return 5 * 4096;
+        case Str: return 6 * 4096;
+        case U16: return 7 * 4096;
+        case U32: return 8 * 4096;
+        default: return 0;
+    }
+}
+
+GPU bool fixed_i32(uint type) {
+    return fixed_length(type) && (type - FixedBase) / 4096 == 3;
+}
 
 GPU uint element_type(uint type) {
-    // Opaque is outside the array tag range. Only voidptr uses this slot.
     if (type == ArrayUnit + OpaqueSlot) return Opaque;
-    if (fixed_length(type) && (type & 16384)) return ThreadBase;
-    if (fixed_i32(type)) return I32;
-    if (fixed_length(type)) return type & 8192 ? U64 : type & 4096 ? U8 : Int;
+    if (fixed_length(type)) {
+        switch ((type - FixedBase) / 4096) {
+            case 1: return U8;
+            case 2: return U64;
+            case 3: return I32;
+            case 4: return ThreadBase;
+            case 5: return Opaque;
+            case 6: return Str;
+            case 7: return U16;
+            case 8: return U32;
+            default: return Int;
+        }
+    }
     return named_bytes(type) ? U8 : type - ArrayUnit;
 }
 // Structs and errors already occupy non-null pointer slots, so none is zero.
@@ -443,6 +467,13 @@ GPU uint integer_type(Input b, uint i) {
     return Void;
 }
 
+GPU uint fixed_element(Input b, uint i) {
+    if (word(b, i, "thread")) return ThreadBase;
+    if (word(b, i, "voidptr")) return OpaqueSlot;
+    if (word(b, i, "string")) return Str;
+    return integer_type(b, i);
+}
+
 GPU bool string_map(Input b, uint i) {
     return word(b, i, "map") && b.tokens[i+1].kind == '[' &&
            word(b, i+2, "string") && b.tokens[i+3].kind == ']';
@@ -461,7 +492,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     }
     if (!external && b.tokens[i].kind == '[' && b.tokens[i+1].kind == Number &&
         b.tokens[i+2].kind == ']') {
-        uint elem = word(b, i+3, "thread") ? ThreadBase : integer_type(b, i+3);
+        uint elem = fixed_element(b, i+3);
         if (elem != Int && !fixed_tag(elem)) { i = start; return Void; }
         Token n = b.tokens[i+1];
         uint count = 0;
@@ -554,7 +585,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             Function f = b.functions[index];
             if (f.kind == Signature && (!qualified || is_exported(f)) && !reference)
                 type = CallbackBase + index;
-            else if ((f.kind == StructDecl || f.kind == WideAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
+            else if ((f.kind == StructDecl || f.kind == IntegerAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
                 (!qualified || is_exported(f))) {
                 if (reference) type = f.kind == StructDecl ? Reference + index : Void;
                 else type = f.result;
@@ -568,7 +599,7 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     if (map) {
         if (type >= Record && type < Reference) type = MapRecordFlag + (type - Record);
         else if (enum_type(type)) type = MapEnumFlag + (type - EnumBase);
-        else if (type != Bool && type != Str) type = Void;
+        else if (type != Bool && type != Str && !signed_type(type) && !unsigned_type(type)) type = Void;
         if (type) type += MapBase + flags;
     }
     if (!type) { i = start; return Void; }
@@ -799,19 +830,20 @@ GPU_NOINLINE void declare_types(Input b) {
             bool definition = word(b, i, "type") && t[i+2].kind == '=';
             bool bytes = definition && t[i+3].kind == '[' && t[i+4].kind == ']' && word(b, i+5, "u8");
             bool signature = definition && word(b, i+3, "fn") && t[i+4].kind == '(';
-            bool alias = definition && (signature || bytes || word(b, i+3, "i64"));
+            uint integer = definition ? integer_type(b, i+3) : Void;
+            bool alias = signature || bytes || integer;
             bool enumeration = word(b, i, "enum");
             if (!alias && (t[i+2].kind != '{' || (!enumeration && !word(b, i, "struct")))) continue;
             uint slot = function_slot(b, i+1, file_module(b, file), false);
             if (st.count == st.capacity || slot == table_size(b)) return fail(b, i+1, 11);
             if (b.object[slot]) return fail(b, i+1, 4);
             Function f = {};
-            f.kind = signature ? Signature : bytes ? ByteArrayAlias : alias ? WideAlias :
+            f.kind = signature ? Signature : bytes ? ByteArrayAlias : alias ? IntegerAlias :
                      enumeration ? EnumDecl : StructDecl;
             f.name = i+1;
             f.file = file;
             if (i > first && word(b, i-1, "pub")) f.modifiers |= Exported;
-            f.result = bytes ? ByteArrayBase + st.count : alias ? Wide :
+            f.result = bytes ? ByteArrayBase + st.count : alias ? integer :
                        (enumeration ? EnumBase : Record) + st.count;
             b.functions[st.count++] = f;
             b.object[slot] = st.count;
@@ -911,7 +943,7 @@ GPU_NOINLINE void resolve_constants(Input b) {
                 uint target = b.object[slot]-1;
                 Function dep = b.functions[target];
                 if (qualified && !is_exported(dep)) return fail(b, i, 9);
-                if (dep.kind != ConstantDecl && dep.kind != StartupDecl && dep.kind != WideAlias)
+                if (dep.kind != ConstantDecl && dep.kind != StartupDecl && dep.kind != IntegerAlias)
                     return fail(b, i, 18);
                 if (!dep.result) {
                     if (target == root || b.code[dep.base]) return fail(b, i, 20);
@@ -1292,7 +1324,7 @@ GPU void index_program(Input b) {
                     if (slot == table_size(b) || !b.object[slot]) return fail(b, i, 3);
                     i += 3;
                     if (!declared_type(b, i, file, b.object[slot])) return fail(b, i, 3);
-                } else if (word(b, i+3, "i64")) i += 4;
+                } else if (integer_type(b, i+3)) i += 4;
                 else if (t[i+3].kind == '[' && t[i+4].kind == ']' && word(b, i+5, "u8")) i += 6;
                 else return fail(b, i, 3);
                 continue;

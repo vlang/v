@@ -120,7 +120,7 @@ build defines. Use explicit input files when other build selectors are needed.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
   through direct calls. The dependency check includes calls in conditional branches.
   Indirect calls are checked at runtime.
-  Types defined with `type Name = i64` share the `i64` representation.
+  Integer aliases such as `type NodeId = i32` use the underlying integer representation.
   Named byte arrays such as `type Builder = []u8` support conversion from `[]u8`,
   array operations and methods, including mutable receivers.
   Enums count from zero unless a member specifies an integer literal or a local integer
@@ -137,7 +137,9 @@ build defines. Use explicit input files when other build selectors are needed.
   The entry point initializes storage before running each module's `fn init()` once,
   with imported modules first. Globals, call-initialized constants and module initializers
   share a limit of 255 startup slots.
-- Fixed `int`, `i32`, `u8` and `u64` arrays accept decimal lengths from 1 to 4096.
+- Fixed arrays of `int`, `i32`, `u8`, `u16`, `u32`, `u64`, `string`, `voidptr` and `thread` accept
+  decimal lengths from 1 to 4096. Mutable locals and arguments support checked element
+  assignments. String elements start empty. Use `unsafe { [4096]voidptr{} }` for null pointers.
   Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
   4095 elements. Slicing produces a dynamic array.
   For fixed `u64` arrays, `unsafe { voidptr(&words[0]) }` passes a bounds-checked element

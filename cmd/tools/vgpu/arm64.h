@@ -531,10 +531,17 @@ GPU void zero_array(LOCAL Builder &c, uint type) {
     library_call(c, CallMalloc);
     emit(c, 0x52800001 | (count << 5));
     emit(c, 0xf9000001);
-    if (words) emit(c, 0x91001002); // index 1 starts at byte 8
-    emit(c, words ? 0xb821785f : 0xf821781f); // str wzr or xzr
+    bool strings = element_type(type) == Str;
+    if (strings) {
+        emit(c, 0xaa0003e2); // save array in x2
+        emit(c, Literal); // all slots share the empty string
+        emit(c, Branch | 2);
+        emit(c, 0);
+    } else if (words) emit(c, 0x91001002); // index 1 starts at byte 8
+    emit(c, strings ? 0xf8217840 : words ? 0xb821785f : 0xf821781f);
     emit(c, 0x71000421); // subs w1, w1, #1
     emit(c, 0x54ffffc1); // b.ne loop
+    if (strings) emit(c, 0xaa0203e0);
 }
 
 GPU void copy_elements(LOCAL Builder &c, uint src, bool words = false) {
@@ -1062,9 +1069,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (k == '[') {
                 if (t[c.i+1].kind == ']' || (t[c.i+1].kind == Number && t[c.i+2].kind == ']' &&
-                    (word(c.b, c.i+3, "int") || word(c.b, c.i+3, "thread") || fixed_tag(integer_type(c.b, c.i+3))))) {
+                    (word(c.b, c.i+3, "int") || fixed_tag(fixed_element(c.b, c.i+3))))) {
                     c.type = read_type(c.b, c.i, false, c.file);
                     if (!array_type(c.type) || t[c.i].kind != '{') return 18;
+                    if (fixed_length(c.type) && element_type(c.type) == Opaque && !c.unsafe_depth) return 21;
                     if (!fixed_length(c.type) && word(c.b, c.i+1, "cap") && t[c.i+2].kind == ':') {
                         ops[depth++] = Operator{Capacity, c.type, 0};
                         c.i += 3;
@@ -1340,7 +1348,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     operand = false;
                     continue;
                 }
-                if (c.b.functions[fn].kind == WideAlias || c.b.functions[fn].kind == ByteArrayAlias) {
+                if (c.b.functions[fn].kind == IntegerAlias || c.b.functions[fn].kind == ByteArrayAlias) {
                     if (t[c.i+1].kind != '(') return 18;
                     ops[depth++] = Operator{CastValue, c.type, 0};
                     c.i += 2;
@@ -2052,17 +2060,10 @@ GPU bool typed_storage(Function f) {
     return f.kind == StartupDecl && f.body == f.name+1;
 }
 
-GPU_NOINLINE uint global_assignment(LOCAL Builder &c, uint name) {
-    uint slot = function_slot(c.b, name, file_module(c.b, c.file), false);
-    if (slot == table_size(c.b) || !c.b.object[slot]) return 13;
-    uint id = c.b.object[slot]-1;
-    Function f = c.b.functions[id];
-    if (!typed_storage(f)) return 13;
-    // Retain the initializer dependency even for a write in another initializer.
-    emit_call(c, id);
-    bool indexed = c.b.tokens[c.i].kind == '[';
-    if (indexed != bool(fixed_length(f.result))) return 13;
-    uint type = f.result;
+// The destination array is in x0. Preserve the checked element address
+// while computing the value, including calls on the right hand side.
+GPU_NOINLINE uint storage_assignment(LOCAL Builder &c, uint dest, bool indexed, uint startup) {
+    uint type = dest;
     if (indexed) {
         emit(c, Push);
         c.i++;
@@ -2086,9 +2087,22 @@ GPU_NOINLINE uint global_assignment(LOCAL Builder &c, uint name) {
     if (!assignable(c.b, type, c.type)) return 18;
     if (indexed) {
         emit(c, Pop | 1);
-        emit(c, fixed_i32(f.result) ? 0xb9000820 : 0xf9000420); // str w0 or x0, [x1, #8]
-    } else emit(c, 0xf9000380 | (uint(f.second) << 11)); // str x0, [x28, #slot]
+        emit(c, fixed_i32(dest) ? 0xb9000820 : 0xf9000420); // str w0 or x0, [x1, #8]
+    } else emit(c, 0xf9000380 | (startup << 11)); // str x0, [x28, #slot]
     return c.error;
+}
+
+GPU_NOINLINE uint global_assignment(LOCAL Builder &c, uint name) {
+    uint slot = function_slot(c.b, name, file_module(c.b, c.file), false);
+    if (slot == table_size(c.b) || !c.b.object[slot]) return 13;
+    uint id = c.b.object[slot]-1;
+    Function f = c.b.functions[id];
+    if (!typed_storage(f)) return 13;
+    // Retain the initializer dependency even for a write in another initializer.
+    emit_call(c, id);
+    bool indexed = c.b.tokens[c.i].kind == '[';
+    if (indexed != bool(fixed_length(f.result))) return 13;
+    return storage_assignment(c, f.result, indexed, f.second);
 }
 
 GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint field) {
@@ -2566,6 +2580,13 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (err) return err;
             continue;
         }
+        if (op == '[' && slot >= 0 && fixed_length(c.types[slot])) {
+            if (writable || !c.writable[slot]) return 13;
+            load_local(c, uint(slot), 0);
+            uint err = storage_assignment(c, c.types[slot], true, 0);
+            if (err) return err;
+            continue;
+        }
         if (op == '[' && slot >= 0 && map_value(c.types[slot])) {
             if (writable || !c.writable[slot]) return 13;
             uint err = map_assignment(c, slot, c.types[slot], 64);
@@ -2745,7 +2766,7 @@ GPU void save_argument(LOCAL Builder &c, uint count, uint index) {
 
 GPU void compile_body(Input b, uint id) {
     GLOBAL Function &f = b.functions[id];
-    if (f.specialization == TypeParam || f.kind == LinkInput || f.kind == WideAlias || f.kind == ByteArrayAlias ||
+    if (f.specialization == TypeParam || f.kind == LinkInput || f.kind == IntegerAlias || f.kind == ByteArrayAlias ||
         f.kind == EnumDecl || f.kind == Signature)
         return;
     if (f.result == RefParam) { f.error = 18; f.pos = b.tokens[f.name].start; return; }

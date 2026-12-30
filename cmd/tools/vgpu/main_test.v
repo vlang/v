@@ -559,6 +559,10 @@ fn main() ! {
 			'fn worker(mut a []int) {} fn main() { mut a := [1] spawn worker(mut a) }',
 			'fn worker(n int) {} fn main() { spawn worker() }',
 			'fn main() { spawn unknown() }',
+			"fn main() { vals := [2]string{} vals[1] = 'bad' }",
+			'fn main() { mut vals := [2]string{} vals[0] = 3 }',
+			'fn main() { mut vals := [2]u16{} vals[0] = 65536 }',
+			'fn main() { ptrs := [4096]voidptr{} }',
 			'fn bad(buffer array) {} fn main() {}',
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
@@ -1606,6 +1610,65 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '30\n-1\n1\n12\n0\nv\n-1\ntrue\n3\n-1\n-1\n-1\nrun\ninput\n0\n256\n0\n3'
+	}
+}
+
+fn test_metal_flat_ids_and_probe_storage() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_flat_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		flat := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'flat', 'flat.v'))!
+		start := flat.index('pub type NodeId =') or { return error('missing NodeId') }
+		end := flat.index('const parent_page_size') or { return error('missing empty_node') }
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat\n' + flat[start..end] +
+			source_block(flat, 'pub struct TextProbeCache {')!)!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import flat
+
+fn advance(id flat.NodeId) flat.NodeId {
+	return flat.NodeId(int(id) + 1)
+}
+
+fn main() {
+	cache := flat.TextProbeCache{}
+	println(cache.values[4095].len)
+	check_storage()
+	println(int(flat.empty_node))
+	mut nodes := []flat.NodeId{}
+	nodes << advance(flat.empty_node)
+	println(int(nodes[0]))
+	mut texts := map[string]flat.TextId{}
+	texts['last'] = flat.TextId(4294967295)
+	println(u32(texts['last']))
+}
+
+struct Marker { index int }
+
+fn store(mut ptrs [4096]voidptr, mut vals [4096]string, mut ids [4096]u16, slot int, ptr voidptr) {
+	ptrs[slot] = ptr
+	vals[slot] = 'cached'
+	ids[slot] = u16(65535)
+}
+fn check_storage() {
+	mut ptrs := unsafe { [4096]voidptr{} }
+	mut vals := [4096]string{}
+	mut ids := [4096]u16{}
+	marker := &Marker{index: 4095}
+	ptr := unsafe { voidptr(marker) }
+	println(vals[4095].len)
+	store(mut ptrs, mut vals, mut ids, marker.index, ptr)
+	println(ptrs[4095] == ptr)
+	println(vals[4095])
+	println(ids[4095])
+	println(vals[0].len)
+}
+")!
+		program := os.join_path(dir, 'flat_cache')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n0\ntrue\ncached\n65535\n0\n-1\n0\n4294967295'
 	}
 }
 
