@@ -447,6 +447,8 @@ module main
 import counter
 
 __global count int
+__global arguments = 41
+__global eval = 1
 
 fn init() {
 	counter.assigned = counter.assigned + 2
@@ -455,6 +457,9 @@ fn init() {
 
 fn main() {
 	println(count)
+	println(arguments)
+	arguments += eval
+	println(arguments)
 	println(counter.initial)
 	println(counter.assigned)
 	println(counter.total)
@@ -469,7 +474,7 @@ fn main() {
 		strict := js_write_fixture(root, 'counter.mjs', os.read_file(output)!)!
 		run := js_run_java_script(strict, [])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '0\n41\n42\n43\n42\n44\n0', run.output
+		assert run.output.trim_space() == '0\n41\n42\n41\n42\n43\n42\n44\n0', run.output
 	}
 }
 
@@ -486,9 +491,16 @@ module counter
 pub __global initial = 41
 pub __global negative = -41
 pub __global decimal = 41.0
+pub __global letter rune
 ')!
 	program := js_write_fixture(root, 'main.v', 'import counter as c
 fn init() {
+	println(c.negative / 2)
+	println(c.negative / 2.0)
+	println(c.decimal / 2)
+	println(100 / c.negative)
+	println(10 / c.decimal > 0)
+	println(c.letter == rune(0))
 	c.negative /= 2
 	c.decimal /= 2
 }
@@ -507,7 +519,7 @@ fn main() {
 	strict := js_write_fixture(root, 'counter.mjs', os.read_file(output)!)!
 	run := js_run_java_script(strict, [])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '41\n20\n-20\n20.5\n42', run.output
+	assert run.output.trim_space() == '-20\n-20.5\n20.5\n-2\ntrue\ntrue\n41\n20\n-20\n20.5\n42', run.output
 }
 
 fn test_js_backend_warns_for_unsupported_interface_initializer() {

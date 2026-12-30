@@ -532,7 +532,12 @@ fn (mut g Gen) ident_name(name string) string {
 
 fn (mut g Gen) register_global(module_ string, name string) ?string {
 	id := g.globals[fn_key(module_, name)] or { return none }
-	storage := g.fn_js_name(module_, js_name(name))
+	// Strict scripts forbid these bindings, and functions have their own arguments.
+	storage := if module_ == '' && name in ['arguments', 'eval'] {
+		'${name}\$'
+	} else {
+		g.fn_js_name(module_, js_name(name))
+	}
 	g.used_globals[storage] = id
 	return storage
 }
@@ -559,6 +564,8 @@ fn (mut g Gen) emit_globals() {
 		typ := flat.source_type_name(field.typ)
 		value := if field.children_count > 0 {
 			g.gen_expr(g.a.child(field, 0))
+		} else if typ == 'rune' {
+			'0'
 		} else if typ.starts_with('&') || typ.ends_with('ptr') {
 			'null'
 		} else {
@@ -1019,15 +1026,32 @@ fn (mut g Gen) assign_str(node &flat.Node, declare bool) string {
 	return g.named_assignment(node, name, value, declare)
 }
 
-fn (g &Gen) is_integer_target(id flat.NodeId) bool {
+// The checker stores imported globals under their module name, even for aliases.
+fn (g &Gen) imported_global_is_integer(id flat.NodeId) ?bool {
 	target := g.a.node(id)
-	// The checker stores imported globals under their module name, even for aliases.
-	if target.kind == .selector {
-		if mod := g.selector_module(g.a.child_node(target, 0)) {
-			if typ := g.tc.file_scope.lookup_id(flat.source_type_id('${mod}.${target.value}')) {
-				return typ.is_integer()
-			}
-		}
+	if target.kind != .selector {
+		return none
+	}
+	mod := g.selector_module(g.a.child_node(target, 0)) or { return none }
+	if fn_key(mod, target.value) !in g.globals {
+		return none
+	}
+	typ := g.tc.file_scope.lookup_id(flat.source_type_id('${mod}.${target.value}')) or { return none }
+	return typ.is_integer()
+}
+
+fn (g &Gen) is_integer_operand(id flat.NodeId) bool {
+	return g.imported_global_is_integer(id) or { g.tc.resolve_type(id).is_integer() }
+}
+
+fn (g &Gen) is_integer_division(id flat.NodeId, node &flat.Node) bool {
+	left := g.a.child(node, 0)
+	right := g.a.child(node, 1)
+	if integer := g.imported_global_is_integer(left) {
+		return integer && g.is_integer_operand(right)
+	}
+	if integer := g.imported_global_is_integer(right) {
+		return integer && g.tc.resolve_type(left).is_integer()
 	}
 	return g.tc.resolve_type(id).is_integer()
 }
@@ -1038,7 +1062,7 @@ fn (mut g Gen) named_assignment(node &flat.Node, name string, value string, decl
 		g.warn('unsupported assignment operator: ${node.op}')
 		return 'undefined = undefined'
 	}
-	if node.op == .div_assign && g.is_integer_target(g.a.child(node, 0)) {
+	if node.op == .div_assign && g.is_integer_operand(g.a.child(node, 0)) {
 		return '${name} = ${integer_quotient(name, value)}'
 	}
 	if g.is_typescript && declare && op == '=' {
@@ -1643,7 +1667,7 @@ fn (mut g Gen) gen_infix(id flat.NodeId, node flat.Node) string {
 	}
 	left := g.gen_expr(g.a.child(&node, 0))
 	right := g.gen_expr(g.a.child(&node, 1))
-	if node.op == .div && g.tc.resolve_type(id).is_integer() {
+	if node.op == .div && g.is_integer_division(id, &node) {
 		return integer_quotient(left, right)
 	}
 	if node.op == .power && !g.es_version.at_least(.es2016) {
