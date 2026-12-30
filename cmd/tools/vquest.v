@@ -268,7 +268,7 @@ fn run_issue(cmd flag.Command, issue_query string, issue_label string, help_labe
 	total := fetch_total_count(issue_query)!
 	max_pages := total_to_max_pages(total)
 	if max_pages == 0 {
-		return error('no unconfirmed issues found')
+		return error('no issues found (${issue_label})')
 	}
 	start_page, end_page := resolve_page_range(cmd, max_pages)!
 	page := start_page + (rand.intn(end_page - start_page + 1) or { 0 })
