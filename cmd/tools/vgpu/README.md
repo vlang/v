@@ -75,11 +75,10 @@ build defines. Use explicit input files when other build selectors are needed.
 - `int`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `uint`, `u64`, `bool`, strings and ASCII runes.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
   Braced interpolation accepts plain string constants such as `${module_name.flag}`.
-  Decimal, octal and hexadecimal literals default to signed 32-bit integers. Use a cast
-  such as `i64(9223372036854775807)`, `u32(0o700)` or `u8(0xff)` for other widths or signedness.
-  In this subset `int` and `i32` use 32 bits. The regular V compiler on Darwin arm64 uses
-  64 bits for `int`. Use `i64` for signed 64-bit values. Both `uint` and `u64` use 64 bits.
-  Byte and 16-bit arithmetic wrap at the selected width.
+  Decimal, octal and hexadecimal literals default to signed 64-bit `int` on Darwin arm64.
+  Use a cast such as `i32(-2147483648)`, `u32(0o700)` or `u8(0xff)` for other widths or
+  signedness. The types `i64`, `uint` and `u64` also use 64 bits. Byte, 16-bit and `i32`
+  arithmetic wrap at the selected width. Mixed `int` and `i32` operations widen to `int`.
   Arithmetic, bitwise `&` and `|`, comparisons, `!`, short-circuit `&&` and `||` are supported.
   Use `|=` for bit masks and `<<` with a literal shift count below the 32- or 64-bit width.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
@@ -153,8 +152,9 @@ build defines. Use explicit input files when other build selectors are needed.
   Calls support up to eight arguments including an optional
   `...int` or `...voidptr` tail. Darwin arm64 passes these arguments on the stack.
   Arguments and results may be integers, booleans or opaque pointers (`&C.Name`, `voidptr`,
-  `&i32`, `&u8`, `&u16`, `&&u16`, `&u64`, `&char`). A mutable local `i32` can supply an
-  `&i32` output argument. Pass C literals such as `c'abc'` to `&char` parameters.
+  `&int`, `&i32`, `&u8`, `&u16`, `&&u16`, `&u64`, `&char`). Native functions returning
+  `int` or `i32` use the 32-bit C ABI. Use `i64` for signed 64-bit native results.
+  Pass C literals such as `c'abc'` to `&char` parameters.
   In an `unsafe` block, `&char(s.str)` borrows a V string's bytes and
   `cstring_to_vstring(ptr)` copies a non-null C string into new storage.
   V declarations of `struct C.Name` may have `@[typedef]` and scalar or pointer fields.
@@ -163,6 +163,11 @@ build defines. Use explicit input files when other build selectors are needed.
   `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`, plus the `C.FIONREAD`
   request for `C.ioctl`. A C call can borrow a mutable local `int` as a `voidptr` using `&n`.
   Repeated declarations share a symbol when their signatures agree.
+- Borrow a mutable `int` or `i32` local for a matching output parameter with `&n`.
+  The pointer must stay within the lifetime of the local. The Darwin `os.wait4` wrapper
+  uses an `if` expression to select a local `&i32` or a typed nil pointer. In an `unsafe`
+  block, `*status = value` writes the pointee's declared width and `&C.rusage(ptr)`
+  converts a `voidptr` to a named C pointer.
 - Darwin mapping calls use explicit V declarations. The target recognizes the
   `<sys/mman.h>` directive, signed 64-bit `C.ptrdiff_t`, `C.MS_SYNC`, `C.PROT_READ`,
   `C.PROT_WRITE`, `C.MAP_SHARED`, `C.MAP_PRIVATE`, `C.MAP_ANON` and `C.MAP_FAILED`.

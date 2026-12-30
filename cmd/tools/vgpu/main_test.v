@@ -91,6 +91,61 @@ fn test_metal_grouped_conditions_and_signed_literals() ! {
 	}
 }
 
+fn test_metal_arm64_integer_widths() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_int_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, "const promoted = int(narrow)
+const narrow = i32(-123)
+const limit = 4294967296
+fn extend(n i32) int { return n }
+fn size[T]() int { return sizeof(T) }
+fn main() {
+	println(size[int]())
+	println(size[i32]())
+	println(promoted)
+	println(9223372036854775807)
+	println(-9223372036854775808)
+	mut n := limit + 1
+	n++
+	n += 3
+	println(n)
+	println(-n / 2)
+	println(-n % 2)
+	println(1 << 40)
+	println(i32(n))
+	println(extend(-2147483648))
+	a := i32(-2)
+	println(a < n)
+	println(n - 7 == a)
+	println(i64(a))
+	println(int(i16(-7)))
+	mut small := i32(2147483647)
+	small++
+	println(int(small))
+	println(int(small + n))
+	for x in 4294967295 .. 4294967297 {
+		println(x)
+	}
+	vals := [1, n]
+	println(limit + 1 in vals)
+	println(vals[limit] or { -1 })
+	println('x'[limit] or { u8(0) })
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['8', '4', '-123', '9223372036854775807',
+			'-9223372036854775808', '4294967301', '-2147483650', '-1', '1099511627776', '5',
+			'-2147483648', 'true', 'false', '-2', '-7', '-2147483648', '2147483653', '4294967295',
+			'4294967296', 'false', '-1', '0']
+	}
+}
+
 fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_errors_${os.getpid()}')
@@ -106,9 +161,9 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'fn main() {':                                                                'unbalanced braces'
 			'fn main() { println(missing) }':                                             'unknown name'
 			'fn main() { a := 1 a++ }':                                                   'invalid assignment'
-			'fn main() { println(2147483648) }':                                          'integer literal out of range'
-			'println(-2147483649)':                                                       'integer literal out of range'
-			'println(1 - 2147483648)':                                                    'integer literal out of range'
+			'fn main() { println(9223372036854775808) }':                                 'integer literal out of range'
+			'println(-9223372036854775809)':                                              'integer literal out of range'
+			'println(1 - 9223372036854775808)':                                           'integer literal out of range'
 			'if (1 < 2) + 3 {}':                                                          'expected a comparison'
 			'if 1 + (2 < 3) {}':                                                          'expected a comparison'
 			'if (1 < 2) == 1 {}':                                                         'expected a comparison'
@@ -116,6 +171,10 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'const a = b + 1 const b = a fn main() {}':                                   'cyclic constant initializer'
 			'println(i64(9223372036854775808))':                                          'integer literal out of range'
 			'println(i64(-9223372036854775809))':                                         'integer literal out of range'
+			'println(i32(2147483648))':                                                   'integer literal out of range'
+			'println(i32(-2147483649))':                                                  'integer literal out of range'
+			'fn C.a(&i32) fn main() { mut a := 0 C.a(&a) }':                              'invalid call arguments'
+			'fn f(n &int) { *n = 1 } fn main() {}':                                       'call requires an unsafe block'
 			'println(i16(-32769))':                                                       'integer literal out of range'
 			'println(i16(32768))':                                                        'integer literal out of range'
 			'println(u16(65536))':                                                        'integer literal out of range'
@@ -169,13 +228,14 @@ fn C.strcmp(a &char, b &char) int
 fn abs(n int) int { return n + 1 }
 fn main() {
 	println(abs(3))
+	println(C.atoi(c'-123'))
 	println(C.abs(C.atoi(c'-123')))
 	println(C.strcmp(c'abc', c'abc'))
 }")!
 		build(file, program)!
 		r := os.exec([program])
 		assert r.exit_code == 0, r.output
-		assert r.output.trim_space() == '4\n123\n0'
+		assert r.output.trim_space() == '4\n-123\n123\n0'
 		os.write_file(file, 'fn C.atoi(s &char) int\nfn main() { println(C.atoi(7)) }')!
 		build(file, program) or {
 			assert err.msg().contains('invalid call arguments')
@@ -853,7 +913,7 @@ fn main() {
 	slots := [1]u64{}
 	ptr := unsafe { voidptr(&slots[0]) }
 	println(C.pipe(ptr))
-	r := int(slots[0])
+	r := int(i32(slots[0]))
 	w := int(slots[0] / u64(4294967296))
 	show(r)
 	C.write(w, c'x', u64(1))
@@ -1499,15 +1559,23 @@ fn test_metal_darwin_mapping_and_system_error() ! {
 		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'os.c.v'))!
 		first := src.index('fn C.wait4(') or { return error('missing wait4') }
 		last := src.index('fn write_file_direct(') or { return error('missing write_file_direct') }
-		source := 'module main\n' + src[first..last] +
+		source := 'module main\n' + src[first..last] + source_block(src, 'pub fn wait4(')! +
 			source_block(src, 'pub const error_code_not_set =')! +
 			mapping[start..end] + map_decls.join('\n') + '\n' +
 			source_block(mapping, 'fn mmap_unmap_nix(')! + source_block(mapping, 'fn mmap_sync_nix(')! + "
 fn C.close(i32) i32
+fn C.fork() i32
+fn C._exit(i32)
 fn main() ! {
 	println(SystemError{}.code)
-	mut status := 0
-	println(C.wait4(2147483647, &status, 1, unsafe { nil }))
+	mut status := 4294967297
+	println(wait4(2147483647, &status, 1, unsafe { nil }))
+	println(status)
+	println(wait4(2147483647, unsafe { nil }, 1, unsafe { nil }))
+	pid := C.fork()
+	if pid == 0 { C._exit(7) }
+	println(wait4(pid, &status, 0, unsafe { nil }) == pid)
+	println(status)
 	fd := C.open(c'.', 0)
 	println(C.close(fd))
 	println(uint(4294967297))
@@ -1523,7 +1591,7 @@ fn main() ! {
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '-1\n-1\n0\n4294967297\ntrue\nunmapped'
+		assert run.output.trim_space() == '-1\n-1\n4294967297\n-1\ntrue\n1792\n0\n4294967297\ntrue\nunmapped'
 	}
 }
 

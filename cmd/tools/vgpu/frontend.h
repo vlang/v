@@ -285,10 +285,10 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // index, so equal spellings in different modules remain distinct.
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, StructDecl };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I16, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, CallbackBase = 1 << 18,
+    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, CallbackBase = 1 << 18,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
-    Opaque = 1 << 30, I32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, NamedPointer
+    Opaque = 1 << 30, IntPointer, I32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, NamedPointer
 };
 
 GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
@@ -311,7 +311,8 @@ GPU bool pointer_type(uint type) {
 GPU uint record_id(uint type) { return type - (record_ref(type) ? Reference : Record); }
 GPU bool enum_type(uint type) { return type >= EnumBase && type < MapBase; }
 GPU bool unsigned_type(uint type) { return type == U8 || type == U16 || type == U32 || type == U64; }
-GPU bool is_wide(uint type) { return type == Wide || type == U64; }
+GPU bool signed_type(uint type) { return type == Int || type == I32 || type == Wide || type == I16; }
+GPU bool is_wide(uint type) { return type == Int || type == Wide || type == U64; }
 
 GPU uint map_value(uint type) {
     return type >= MapBase && type < Record ? type - MapBase : Void;
@@ -354,7 +355,8 @@ GPU uint function_slot(Input b, uint name, uint mod, bool external) {
 }
 
 GPU uint integer_type(Input b, uint i) {
-    if (word(b, i, "int") || word(b, i, "i32")) return Int;
+    if (word(b, i, "int")) return Int;
+    if (word(b, i, "i32")) return I32;
     if (word(b, i, "i64")) return Wide;
     if (word(b, i, "u8")) return U8;
     if (word(b, i, "i16")) return I16;
@@ -403,6 +405,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         i += 2;
         return U16PointerPointer;
     } else if (!rank && !map && b.tokens[i].kind == '&') {
+        if (word(b, i+1, "int")) { i += 2; return IntPointer; }
         if (word(b, i+1, "i32")) { i += 2; return I32Pointer; }
         if (word(b, i+1, "u8")) { i += 2; return U8Pointer; }
         if (word(b, i+1, "u64")) { i += 2; return U64Pointer; }
@@ -504,7 +507,7 @@ GPU uint field_default(Input b, uint i, uint type) {
     if (type == Str && b.tokens[i].kind == StringLit) return i+1;
     if (type == Int && b.tokens[i].kind == Name) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
-    if (type == Int || type == I16 || type == Wide || unsigned_type(type)) {
+    if (signed_type(type) || unsigned_type(type)) {
         if (!unsigned_type(type) && b.tokens[i].kind == '-') i++;
         if (b.tokens[i].kind == Number) return i+1;
     }
@@ -563,7 +566,7 @@ GPU_NOINLINE bool same_c_signature(Input b, Function a, Function z) {
 }
 
 GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
-    if (expected == actual) return true;
+    if (expected == actual || (expected == Int && actual == I32)) return true;
     if (expected == OptionalError) return actual == NoneValue || actual == ErrorValue;
     if (record_ref(expected) || expected == CStr) return actual == Nil;
     if (expected >= Opaque)
@@ -749,11 +752,14 @@ GPU_NOINLINE void resolve_constants(Input b) {
                     id = target;
                     break;
                 }
-                if (dep.result == Wide || dep.result == I16 || unsigned_type(dep.result)) type = dep.result;
-                else if (dep.result != Int) return fail(b, i, 18);
+                if (!signed_type(dep.result) && !unsigned_type(dep.result)) return fail(b, i, 18);
+                if (dep.result != Int) type = dep.result;
             }
             if (i < f.end) continue;
-            f.result = type;
+            // The enclosing cast determines the result, even for a forward
+            // reference whose initializer has a different integer width.
+            uint cast = b.tokens[f.body+1].kind == '(' ? integer_type(b, f.body) : Void;
+            f.result = cast ? cast : type;
             if (id == root) break;
             id = frame[0]-1;
         }
@@ -821,7 +827,7 @@ GPU_NOINLINE void resolve_enums(Input b) {
                 if (negative) i++;
                 if (b.tokens[i].kind != Number) return fail(b, i, 18);
                 ulong literal = 0;
-                uint err = parse_integer(b, i, Int, negative, literal);
+                uint err = parse_integer(b, i, I32, negative, literal);
                 if (err) return fail(b, i, err);
                 value = uint(literal);
             } else if (value == 0x80000000u) return fail(b, b.code[slot-1], 17);
@@ -1284,7 +1290,7 @@ GPU void index_program(Input b) {
                 if (f.external) {
                     if (poll_binding) {
                         if (f.kind != Plain || f.argc != 2 || f.result != I16 ||
-                            param_type(b, f, 0) != Int || param_type(b, f, 1) != I16)
+                            param_type(b, f, 0) != I32 || param_type(b, f, 1) != I16)
                             return fail(b, f.name, 3);
                         f.kind = PollRevents;
                     }
