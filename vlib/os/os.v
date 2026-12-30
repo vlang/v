@@ -662,6 +662,38 @@ pub fn user_os() string {
 	return 'unknown'
 }
 
+fn parse_wmic_user_names(output string) []string {
+	mut users := []string{}
+	mut first_row := true
+	for line in output.split_into_lines() {
+		name := line.trim_space()
+		if name == '' {
+			continue
+		}
+		if first_row {
+			first_row = false
+			if name == 'Name' {
+				continue
+			}
+		}
+		users << name
+	}
+	return users
+}
+
+fn parse_passwd_user_names(lines []string) []string {
+	mut users := []string{cap: lines.len}
+	for line in lines {
+		trimmed := line.trim_space()
+		if trimmed == '' || trimmed.starts_with('#') {
+			continue
+		}
+		end_name := trimmed.index(':') or { trimmed.len }
+		users << trimmed[0..end_name]
+	}
+	return users
+}
+
 // user_names returns an array containing the names of all users on the system.
 pub fn user_names() ![]string {
 	$if windows {
@@ -669,18 +701,9 @@ pub fn user_names() ![]string {
 		if result.exit_code != 0 {
 			return error('Failed to get user names. Exited with code ${result.exit_code}: ${result.output}')
 		}
-		mut users := result.output.split_into_lines()
-		// windows command prints an empty line at the end of output
-		users.delete(users.len - 1)
-		return users
+		return parse_wmic_user_names(result.output)
 	} $else {
-		lines := read_lines('/etc/passwd')!
-		mut users := []string{cap: lines.len}
-		for line in lines {
-			end_name := line.index(':') or { line.len }
-			users << line[0..end_name]
-		}
-		return users
+		return parse_passwd_user_names(read_lines('/etc/passwd')!)
 	}
 }
 
