@@ -86,6 +86,9 @@ println(t.unix())
 
 V's time module also has these parse methods:
 
+For numeric weekdays, `parse_format` accepts 0 through 6 for `d` and 1 through 7 for `c`.
+Other digits return an error. The parser does not check whether the weekday matches the date.
+
 Month and weekday names in `parse_format` may end the input. For example,
 `time.parse_format('May', 'MMMM')!` and `time.parse_format('Jul', 'MMM')!`
 return times in May and July, respectively; weekday tokens also accept a terminal name.
@@ -104,6 +107,9 @@ enforces its actual length.
 `Time.custom_format('YYYY')` pads nonnegative years to at least four digits, so year `100`
 is written as `0100`. For nonnegative years, `YY` writes the final two year digits
 with leading zeros. Negative years retain their existing `YYYY` and `YY` representations.
+
+`Time.custom_format('DDDo')` writes the day of the year as an English ordinal.
+Days ending in 11, 12, or 13 always take `th`, as in `111th`, `212th`, and `313th`.
 
 `parse_format` supports `A` for `AM`/`PM` and `a` for `am`/`pm`. Use these markers with
 an hour from `1` to `12`, for example `time.parse_format('02:30:45PM', 'hh:mm:ssA')!`
@@ -372,6 +378,13 @@ are rejected on a date-only value.
 
 The ISO 8601 / RFC 9557 representation is used by `to_string()` and the
 `parse_*` functions, including `[u-ca=...]` and `[Zone/Name]` annotations.
+
+For ISO dates, `PlainMonthDay.to_json()` writes only `"MM-DD"`. Decoding
+chooses the first valid reference year starting in 1970. For example,
+March 20, 2024 becomes `"03-20"` and decodes with reference year 1970.
+February 29 decodes with reference year 1972. Equality includes the reference
+date, so the decoded value can compare unequal to the original even when
+the month and day match.
 
 `PlainDate` also provides `start_of_month`, `end_of_month`, `start_of_year`,
 `end_of_year`, `start_of_week`, `end_of_week`, `weeks_in_month`,

@@ -249,6 +249,15 @@ fn (mut group SqlFilterGroup) finish() SqlExpr {
 	return SqlExpr{ kind: .or, children: group.alternatives }
 }
 
+// sql_values_from_primitive converts any array-shaped Primitive into the value
+// list used by `IN` / `NOT IN`, including empty arrays.
+fn sql_values_from_primitive(value Primitive) ![]Primitive {
+	if primitive_array_len(value) == 0 {
+		return []Primitive{}
+	}
+	return primitive_to_values_list(value)
+}
+
 // sql_expr_from_data converts legacy conditions to a plan with SQL operator precedence.
 pub fn sql_expr_from_data(d QueryData) SqlExpr {
 	mut starts := []int{len: d.fields.len}
@@ -273,8 +282,9 @@ pub fn sql_expr_from_data(d QueryData) SqlExpr {
 			value = d.data[data_idx]
 			data_idx++
 		}
-		if op in [.in, .not_in]! && value is []int {
-			list := sql_in_values(field, value)
+		if op in [.in, .not_in]! && primitive_is_array(value) {
+			values := sql_values_from_primitive(value) or { []Primitive{} }
+			list := sql_in_values(field, values)
 			group.terms << if op == .not_in { sql_not(list) } else { list }
 		} else {
 			group.terms << sql_predicate(field, op, value)

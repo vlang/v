@@ -1,8 +1,8 @@
-module cli
+module flag
 
-fn version_flag(with_abbrev bool) Flag {
+fn version_flag(with_abbrev bool) CommandOption {
 	sabbrev := if with_abbrev { 'v' } else { '' }
-	return Flag{
+	return CommandOption{
 		flag:        .bool
 		name:        'version'
 		abbrev:      sabbrev

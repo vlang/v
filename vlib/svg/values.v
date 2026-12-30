@@ -26,14 +26,15 @@ pub:
 	unit LengthUnit = .none
 }
 
-// parse_length parses a number with an optional unit suffix.
+// parse_length parses a number with an optional case-insensitive unit suffix.
 pub fn parse_length(input string) !Length {
 	s := input.trim_space()
 	if s.len == 0 {
 		return error('empty length')
 	}
 	n := scan_number(s, 0) or { return error('invalid length: ${input}') }
-	unit := s[n.consumed..].trim_space()
+	suffix := s[n.consumed..].trim_space()
+	unit := suffix.to_lower()
 	mut u := LengthUnit.none
 	if unit == 'px' {
 		u = .px
@@ -58,7 +59,7 @@ pub fn parse_length(input string) !Length {
 	} else if unit == 'q' {
 		u = .q
 	} else if unit != '' {
-		return error('unknown length unit: ${unit}')
+		return error('unknown length unit: ${suffix}')
 	}
 	return Length{ val: n.value, unit: u }
 }

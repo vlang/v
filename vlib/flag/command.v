@@ -1,4 +1,4 @@
-module cli
+module flag
 
 import term
 
@@ -40,7 +40,7 @@ pub mut:
 	sort_commands bool
 	parent        &Command = unsafe { nil }
 	commands      []Command
-	flags         []Flag
+	flags         []CommandOption
 	required_args int
 	args          []string
 	posix_mode    bool
@@ -186,18 +186,18 @@ pub fn (mut cmd Command) setup() {
 }
 
 // add_flags adds the array `flags` to this `Command`.
-pub fn (mut cmd Command) add_flags(flags []Flag) {
-	for flag in flags {
-		cmd.add_flag(flag)
+pub fn (mut cmd Command) add_flags(flags []CommandOption) {
+	for opt in flags {
+		cmd.add_flag(opt)
 	}
 }
 
 // add_flag adds `flag` to this `Command`.
-pub fn (mut cmd Command) add_flag(flag Flag) {
-	if cmd.flags.contains(flag.name) {
-		eprintln_exit('Flag with the name `${flag.name}` already exists')
+pub fn (mut cmd Command) add_flag(opt CommandOption) {
+	if cmd.flags.contains(opt.name) {
+		eprintln_exit('Flag with the name `${opt.name}` already exists')
 	}
-	cmd.flags << flag
+	cmd.flags << opt
 }
 
 // TODO: remove deprecated `disable_<>` switches after deprecation period.
@@ -237,6 +237,11 @@ fn (mut cmd Command) parse_defaults() {
 // parse parses command arguments and checks required flags along the selected command path.
 // Local flags shadow same-named globals. Required shadowed flags belong before the subcommand.
 pub fn (mut cmd Command) parse(args []string) {
+	// Some callers supply an empty executable slot before the root name.
+	if args.len > 1 && args[0] == '' && args[1] == cmd.name {
+		cmd.parse_path(args[1..], [])
+		return
+	}
 	cmd.parse_path(args, [])
 }
 
@@ -248,11 +253,15 @@ fn (mut cmd Command) parse_path(args []string, required []string) {
 	if cmd.sort_commands {
 		cmd.commands.sort(a.name < b.name)
 	}
-	cmd.args = args[1..]
+	cmd.args = if args.len > 0 { args[1..] } else { []string{} }
 	if !cmd.disable_flags {
 		cmd.parse_flags()
 	}
-	cmd.parse_commands(required)
+	end_options := !cmd.disable_flags && cmd.args.len > 0 && cmd.args[0] == '--'
+	if end_options {
+		cmd.args = cmd.args[1..]
+	}
+	cmd.parse_commands(required, !end_options)
 }
 
 // add_default_flags adds the commonly used `-h`/`--help`, `--man`,  and
@@ -287,16 +296,16 @@ fn (mut cmd Command) add_default_commands() {
 
 fn (mut cmd Command) parse_flags() {
 	for cmd.args.len > 0 {
-		if !cmd.args[0].starts_with('-') {
+		if cmd.args[0] in ['-', '--'] || !cmd.args[0].starts_with('-') {
 			return
 		}
 		mut found := false
-		for mut flag in cmd.flags {
-			if flag.matches(cmd.args[0], cmd.posix_mode) {
+		for mut opt in cmd.flags {
+			if opt.matches(cmd.args[0], cmd.posix_mode) {
 				found = true
-				flag.found = true
+				opt.found = true
 				// Eat flag and its values, continue with reduced args.
-				cmd.args = flag.parse(cmd.args, cmd.posix_mode) or {
+				cmd.args = opt.parse(cmd.args, cmd.posix_mode) or {
 					eprintln_exit('Failed to parse flag `${cmd.args[0]}`: ${err}')
 				}
 				break
@@ -308,26 +317,26 @@ fn (mut cmd Command) parse_flags() {
 	}
 }
 
-fn (mut cmd Command) parse_commands(parent_required []string) {
+fn (mut cmd Command) parse_commands(parent_required []string, allow_subcommand bool) {
 	cmd.check_help_flag()
 	cmd.check_version_flag()
 	cmd.check_man_flag()
-	for i in 0 .. cmd.args.len {
-		arg := cmd.args[i]
+	if allow_subcommand && cmd.args.len > 0 {
+		arg := cmd.args[0]
 		for j in 0 .. cmd.commands.len {
 			mut command := cmd.commands[j]
 			if command.matches(arg) {
 				mut required := parent_required.clone()
-				for flag in cmd.flags {
-					if flag.global && !command.flags.contains(flag.name) {
-						command.add_flag(flag)
+				for opt in cmd.flags {
+					if opt.global && !command.flags.contains(opt.name) {
+						command.add_flag(opt)
 						continue
 					}
-					if flag.required && flag.value.len == 0 {
-						required << 'Flag `${flag.name}` is required by `${cmd.full_name()}`'
+					if opt.required && opt.value.len == 0 {
+						required << 'Flag `${opt.name}` is required by `${cmd.full_name()}`'
 					}
 				}
-				command.parse_path(cmd.args[i..], required)
+				command.parse_path(cmd.args, required)
 				return
 			}
 		}
@@ -436,10 +445,10 @@ fn (cmd &Command) check_version_flag() {
 }
 
 fn (cmd &Command) check_required_flags() {
-	for flag in cmd.flags {
-		if flag.required && flag.value.len == 0 {
+	for opt in cmd.flags {
+		if opt.required && opt.value.len == 0 {
 			full_name := cmd.full_name()
-			eprintln_exit('Flag `${flag.name}` is required by `${full_name}`')
+			eprintln_exit('Flag `${opt.name}` is required by `${full_name}`')
 		}
 	}
 }

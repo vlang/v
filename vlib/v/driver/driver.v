@@ -11210,6 +11210,7 @@ const v_cache_compiler_runtime_inputs = [
 	'vlib/builtin/segfault_handler_nix.c',
 	'vlib/builtin/segfault_handler_nix.h',
 	'vlib/v/driver/run_signals_nix.c',
+	'vlib/v/driver/arm64_live.c',
 	'vlib/v/driver/arm64_prealloc.c',
 	'vlib/v/driver/native_object_cache_impl.c',
 	'vlib/builtin/core_windows.c',
@@ -16176,7 +16177,9 @@ pub fn run(args []string) {
 	if is_prof {
 		user_files << os.join_path(prefs.vroot, 'vlib', 'v', 'preludes', 'profiled_program.v')
 	}
-	if !no_preludes && (is_livemain || is_liveshared) {
+	arm64_live := backend == 'arm64' && is_livemain && target.os == 'macos' && !is_o
+	arm64_patch := arm64_live && os.getenv('V_ARM64_LIVE_IMAGE') == '1'
+	if !no_preludes && !arm64_live && (is_livemain || is_liveshared) {
 		live_prelude := if is_livemain { 'live_main.v' } else { 'live_shared.v' }
 		parse_files_dispatch_profiled(mut p, [os.join_path(prefs.vroot, 'vlib', 'v', 'preludes', live_prelude)], false, mut parse_timing)
 	}
@@ -16214,7 +16217,7 @@ pub fn run(args []string) {
 	}
 	a.batch_renamed_types = batch_renamed_types
 	$if !skip_arm64 ? {
-		if backend == 'arm64' {
+		if backend == 'arm64' && !arm64_live {
 			live_reload_source := v_live_reload_source(p.a, input_file, prefs.vexe, v_live_rebuild_options(args, c_compiler, prefs.module_search_paths), os.vtmp_dir())
 			if live_reload_source != '' {
 				enable_globals_compat = true
@@ -16556,6 +16559,13 @@ pub fn run(args []string) {
 			v_regenerate_after_implicit_tcc(args, c_compiler_arg_index, '', silent, reason)
 			return
 		}
+	}
+	if arm64_patch {
+		if arm64_live_cancelled(bin_file) {
+			return
+		}
+		// Without this marker the watcher conservatively retries on every save.
+		os.mkdir(bin_file + '.parsed') or {}
 	}
 	// The stages from here on rewrite the tree.
 	a.drop_directive_scan_index()
@@ -17993,6 +18003,9 @@ pub fn run(args []string) {
 				eprintln('  [ttime] mu tf prepare      ${prepared_transform.timing_summary()}')
 			}
 		}
+		if arm64_patch && arm64_live_cancelled(bin_file) {
+			return
+		}
 		b.step('markused')
 		b.metric('reachable symbols', used_fns.len, 'symbols')
 		// Returning the blocks kept beyond the limit takes a couple of milliseconds
@@ -18798,6 +18811,9 @@ pub fn run(args []string) {
 	} else {
 		b.step('finalize')
 	}
+	if arm64_patch && arm64_live_cancelled(bin_file) {
+		return
+	}
 	mut cg_pre_sw := time.new_stopwatch()
 	// Optimizer fallbacks are notes for -stats / -v; they never affect codegen.
 	// They are copied to plain data here because v.ssa is only imported when the
@@ -19170,7 +19186,9 @@ pub fn run(args []string) {
 		} else {
 			[]string{}
 		}
-		arm64_link_mode, arm64_link_reason := if target.os == 'macos' && !is_o {
+		arm64_link_mode, arm64_link_reason := if arm64_live {
+			Arm64LinkMode.external, 'native live reload'
+		} else if target.os == 'macos' && !is_o {
 			arm64_link_mode(a, arm64_directive_flags, prefs.user_defines)
 		} else {
 			Arm64LinkMode.internal, ''
@@ -19225,7 +19243,7 @@ pub fn run(args []string) {
 				exit(1)
 			}
 			if arm64_link_mode == .external {
-				if v_compiler_runs_background_c_work() {
+				if !arm64_patch && v_compiler_runs_background_c_work() {
 					arm64_link_preparation << spawn arm64_prepare_link_inputs(arm64_c_side_info, arm64_link_inputs)
 				}
 			}
@@ -19247,6 +19265,9 @@ pub fn run(args []string) {
 				}
 			}, arm64_c_side_info)
 			b.step('arm64 C probes')
+		}
+		if arm64_patch && arm64_live_cancelled(bin_file) {
+			return
 		}
 		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
 			eprintln(msg)
@@ -19276,7 +19297,10 @@ pub fn run(args []string) {
 				&& 'prealloc' in prefs.user_defines && 'gcboehm' !in prefs.user_defines
 				&& 'freestanding' !in prefs.user_defines && !is_o && prefs.hot_fn.len == 0
 			// SSA + ARM64 native backend
+			warm := arm64_patch && !is_prod && os.is_dir(bin_file + '.worker')
+			mut session := if warm { &ssa.LiveSession{} } else { unsafe { &ssa.LiveSession(nil) } }
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
+				live_session:         session
 				literal_output:       trivial_literal_output
 				track_uses:           false // optimize() rebuilds them
 				thread_stack_size:    prefs.thread_stack_size
@@ -19307,6 +19331,9 @@ pub fn run(args []string) {
 			optimize_native_ssa(mut m, mut b, is_prod, report_native_fallbacks, mut native_fallback_lines, mut native_fallback_counts)
 			native_optimizer_ran = is_prod
 
+			if arm64_patch && arm64_live_cancelled(bin_file) {
+				return
+			}
 			mut g := arm64.Gen.new(m)
 			if prefs.show_regalloc_stats {
 				g.enable_regalloc_stats(verbose)
@@ -19326,13 +19353,44 @@ pub fn run(args []string) {
 				for name, kind in probed {
 					kinds[name] = if kind == .macro { arm64.CFunctionKind.macro } else { .internal }
 				}
-				arm64_c_side_info.wrappers = g.c_function_wrappers(kinds)
-				if native_prealloc && m.c_extern_symbols['free'] == 'v_arm64_arena_free' {
-					arm64_c_side_info.wrappers += '\n' + $embed_file('arm64_prealloc.c').to_string()
+				if arm64_patch {
+					g.bind_live_wrappers(kinds)
+				} else {
+					arm64_c_side_info.wrappers = g.c_function_wrappers(kinds)
+					if native_prealloc && m.c_extern_symbols['free'] == 'v_arm64_arena_free' {
+						arm64_c_side_info.wrappers += '\n' + $embed_file('arm64_prealloc.c').to_string()
+					}
 				}
 				b.step('arm64 C functions')
 			}
+			g.live_image = arm64_live
+			if arm64_patch {
+				arm64_live_verify_sources(a, user_files, bin_file)
+				manifest := os.read_lines(bin_file + '.imports') or { []string{} }
+				if warm {
+					g.prepare_live_session(manifest)
+					arm64_live_serve(mut session, mut g, user_files, bin_file)
+					return
+				}
+				restore := g.prepare_live(manifest)
+				if restore.len > 0 {
+					os.write_file_array(bin_file, restore) or { panic(err) }
+					return
+				}
+			}
 			g.gen_parallel(a.worker_pool)
+			if arm64_live {
+				refs, image := g.live_program(arm64_patch) or {
+					eprintln(err.msg())
+					exit(1)
+				}
+				if arm64_patch {
+					os.write_file_array(bin_file, image) or { panic(err) }
+					return
+				}
+				options := v_live_rebuild_options(args, c_compiler, prefs.module_search_paths)
+				arm64_c_side_info.live_host = arm64_live_host(a, refs, user_files, prefs.vexe, options, input_file)
+			}
 			b.step('arm64 gen')
 
 			// Hot code reloading: write raw machine code for a single function
@@ -33056,13 +33114,14 @@ fn resolve_module_path_in_roots(prefs &pref.Preferences, mod_name string, mod_pa
 	return ''
 }
 
-// record_missing_import_hint stores the migration hint for an import that a
-// `modules/` directory would have satisfied, so the checker can print it next to
-// the "not found" error. Nothing is stored when no such directory exists.
+// record_missing_import_hint adds migration guidance to an unresolved import.
+// A local module in the old layout takes precedence over installing a package.
 fn record_missing_import_hint(mut a flat.FlatAst, prefs &pref.Preferences, node_idx int, mod_name string, importing_file string) {
 	hint := removed_modules_layout_hint(prefs, mod_name, importing_file)
 	if hint.len > 0 {
 		a.missing_import_hints[node_idx] = hint
+	} else if mod_name == 'cli' {
+		a.missing_import_hints[node_idx] = '\nThe `cli` module moved out of the standard library. Run `v install cli` to install it.'
 	}
 }
 

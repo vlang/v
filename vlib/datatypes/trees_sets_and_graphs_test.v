@@ -1377,7 +1377,7 @@ fn test_split_twice_keeps_four_children() {
 }
 
 fn test_btree_set_existing_key_promoted_by_split() {
-	mut m := new_btree[int, int]()
+	mut m := new_btree_with_page_size[int, int](31 * int(sizeof(BTreeEntry[int, int])))!
 	// 31 keys fill the root; the next insert splits it and promotes 15.
 	for i in 0 .. 31 {
 		m.set(i, i)

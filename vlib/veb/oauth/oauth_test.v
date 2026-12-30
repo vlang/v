@@ -43,6 +43,14 @@ fn test_context_keeps_the_provider_credentials_it_is_given() {
 	assert Context{}.token_url == ''
 }
 
+fn test_request_accepts_four_positional_fields() {
+	req := Request{'id', 'secret', 'code', 'state'}
+	assert req.client_id == 'id'
+	assert req.client_secret == 'secret'
+	assert req.code == 'code'
+	assert req.state == 'state'
+}
+
 fn test_request_keeps_the_authorization_code_it_is_given() {
 	req := Request{
 		client_id:     'client-id'
@@ -150,16 +158,22 @@ fn test_try_get_token_propagates_request_errors() {
 
 fn test_token_endpoint_http_errors() ! {
 	for post_type in [TokenPostType.form, TokenPostType.json] {
-		for status in [400, 500] {
+		for status in [302, 400, 500] {
 			mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 			defer { listener.close() or {} }
 			port := listener.addr()!.port()!
 			spawn fn [mut listener, status] () {
 				for _ in 0 .. 2 {
 					mut conn := listener.accept() or { return }
-					mut req := []u8{len: 4096}
-					conn.read(mut req) or { return }
-					conn.write_string('HTTP/1.1 ${status} Error\r\nContent-Length: ${secret_probe.len}\r\nConnection: close\r\n\r\n${secret_probe}') or { return }
+					mut reader := io.new_buffered_reader(reader: conn)
+					req := http.parse_request(mut reader) or { panic(err) }
+					reader.free()
+					if req.url == '/login' {
+						conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nlogin') or { return }
+					} else {
+						location := if status == 302 { 'Location: /login\r\n' } else { '' }
+						conn.write_string('HTTP/1.1 ${status} Error\r\n${location}Content-Length: ${secret_probe.len}\r\nConnection: close\r\n\r\n${secret_probe}') or { return }
+					}
 					conn.close() or {}
 				}
 			}()

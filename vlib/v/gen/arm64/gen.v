@@ -6,6 +6,12 @@ import v.ssa
 // Gen stores state for ARM64 code generation.
 pub struct Gen {
 mut:
+	live_sparse       bool
+	live_session      LiveLayout
+	live_reuse        []bool
+	live_local        []bool
+	live_entries      []int
+	live_functions    []int
 	m                 &ssa.Module  = unsafe { nil }
 	macho             &MachOObject = unsafe { nil }
 	text_words        []u32
@@ -84,9 +90,13 @@ mut:
 	// export_entries holds the C names whose C-convention entry
 	// gen_export_entries emitted (see export_abi.v).
 	export_entries map[string]bool
+pub mut:
+	// Emit dispatch entries for macOS ARM64 live builds.
+	live_image bool
+	// The running host fixes the order of import veneers for every patch.
+	live_host_imports []string
 	// prune_unused emits only the functions reachable from main and exports
 	// (freestanding objects register helpers the program may never call).
-pub mut:
 	prune_unused bool
 	// Enable private register entries for direct calls in a closed executable.
 	descriptor_args bool
@@ -149,6 +159,7 @@ pub fn (mut g Gen) gen() {
 	if g.regalloc_stats_enabled {
 		g.print_regalloc_stats()
 	}
+	if g.live_reuse.len > 0 { g.emit_live_references() }
 	g.export_entries = g.gen_export_entries()
 	g.materialize_text()
 	g.gen_post_pass()
@@ -237,6 +248,22 @@ pub fn (mut g Gen) write_object(output string) ! {
 	for fn_name, cname in g.m.export_aliases {
 		exported['_' + cname] = true
 		exported['_' + fn_name] = cname == fn_name
+	}
+	if g.live_image {
+		// The object keeps __text together (no MH_SUBSECTIONS_VIA_SYMBOLS).
+		// The watcher can address every original body relative to its start.
+		g.macho.add_symbol('_v_arm64_live_text', 0, true, 1)
+		exported['_v_arm64_live_text'] = true
+		// Keep the original V globals local even if they share a libc name.
+		count := g.macho.symbols.len
+		for i in 0 .. count {
+			sym := g.macho.symbols[i]
+			if sym.sect == 3 {
+				name := '_v_arm64_live_data_${i}'
+				g.macho.add_symbol(name, sym.value, true, 3)
+				exported[name] = true
+			}
+		}
 	}
 	g.macho.write_object(output, MachOObjectOptions{
 		freestanding: g.freestanding
@@ -584,6 +611,9 @@ fn (mut g Gen) gen_func(func_idx int) {
 		return
 	}
 
+	if g.live_reuse.len > 0 && g.live_reuse[func_idx] {
+		return
+	}
 	g.reset_value_slots(&func)
 	g.pending_jmps.clear()
 
@@ -731,6 +761,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 	mut sym_name := '_' + func.name
 	g.macho.add_symbol(sym_name, u64(fn_start), true, 1)
 	g.fn_offsets[func.name] = fn_start
+	if g.live_image { g.emit_live_entry(func_idx) }
 
 	if func_idx == g.m.array_push_id && !g.freestanding && 'memcpy' !in g.m.export_c_names
 		&& g.emit_array_push_leaf(func) {
@@ -3813,6 +3844,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	mut arg_reg := 0
 	mut float_reg := 0
 	mut stack_off := 0
+	pack_c_args := is_c_extern && g.m.target.os == 'macos'
 	c_variadic_start := g.c_variadic_start(instr) or { -1 }
 	for ai in 1 .. instr.operands.len {
 		arg_id := instr.operands[ai]
@@ -3824,6 +3856,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 			continue
 		}
 		if c_variadic_start >= 0 && ai - 1 >= c_variadic_start {
+			stack_off = (stack_off + 7) & ~7
 			if g.is_float_type(arg_val.typ) {
 				if g.is_f32_type(arg_val.typ) {
 					// C promotes an unnamed float argument to double before passing it.
@@ -3871,6 +3904,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 					g.emit_homogeneous_float_aggregate(arg_id, hfa, float_reg)
 					float_reg += hfa.elements.len
 				} else {
+					stack_off = (stack_off + 7) & ~7
 					n_words := (g.m.type_size(arg_val.typ) + 7) / 8
 					if off := g.stack_slot(arg_id) {
 						for wi in 0 .. n_words {
@@ -3896,6 +3930,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 				g.emit32(asm_mov_reg(Reg(arg_reg + 1), Reg(10)))
 				arg_reg += 2
 			} else {
+				stack_off = (stack_off + 7) & ~7
 				g.materialize_string(arg_id, 8)
 				g.emit_store_sp(8, stack_off)
 				g.emit_store_sp(10, stack_off + 8)
@@ -3910,8 +3945,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 				float_reg++
 			} else {
 				g.load_float_bits_to_reg(arg_id, 8)
-				g.emit_store_sp(8, stack_off)
-				stack_off += 8
+				stack_off = g.store_stack_scalar(8, stack_off, arg_val.typ, pack_c_args)
 			}
 		} else {
 			arg_type_id := arg_val.typ
@@ -3925,6 +3959,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 							}
 							arg_reg += 1
 						} else {
+							stack_off = (stack_off + 7) & ~7
 							if !g.emit_value_address(arg_id, 8) {
 								g.emit_mov_imm(8, 0)
 							}
@@ -3946,6 +3981,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 							}
 							arg_reg += 2
 						} else {
+							stack_off = (stack_off + 7) & ~7
 							if off := g.stack_slot(arg_id) {
 								g.emit_load_string_regs_from_fp(off, 8, 10, arg_type_id)
 								g.emit_store_sp(8, stack_off)
@@ -3971,6 +4007,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 						}
 						arg_reg += n_words
 					} else {
+						stack_off = (stack_off + 7) & ~7
 						if off := g.stack_slot(arg_id) {
 							for wi in 0 .. n_words {
 								g.emit_load_fp(8, off + wi * 8)
@@ -3994,6 +4031,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 							g.emit_alloca_address(arg_reg, arg_id)
 							arg_reg += 1
 						} else {
+							stack_off = (stack_off + 7) & ~7
 							g.emit_alloca_address(8, arg_id)
 							g.emit_store_sp(8, stack_off)
 							stack_off += 8
@@ -4011,8 +4049,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 				arg_reg += 1
 			} else {
 				src_reg := g.load_val(arg_id, 8)
-				g.emit_store_sp(src_reg, stack_off)
-				stack_off += 8
+				stack_off = g.store_stack_scalar(src_reg, stack_off, arg_val.typ, pack_c_args)
 			}
 		}
 	}
@@ -4200,6 +4237,22 @@ fn (mut g Gen) load_float_bits_to_reg(val_id int, reg int) {
 	if home != reg {
 		g.emit32(asm_mov_reg(Reg(reg), Reg(home)))
 	}
+}
+
+// Darwin packs fixed C scalars at their natural alignment. The word-based
+// reservation remains an upper bound, including padding before wider values.
+fn (mut g Gen) store_stack_scalar(reg int, offset int, typ ssa.TypeID, packed bool) int {
+	if packed {
+		size := g.m.type_size(typ)
+		if size in [1, 2, 4] {
+			start := (offset + size - 1) & -size
+			g.emit_integer_store(reg, int(sp), size, start / size)
+			return start + size
+		}
+	}
+	start := (offset + 7) & ~7
+	g.emit_store_sp(reg, start)
+	return start + 8
 }
 
 // call_stack_arg_size updates call stack arg size state for Gen.

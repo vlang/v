@@ -711,8 +711,9 @@ app.handle_static('static', true)!
 
 We can now access `main.css` directly at http://localhost:8080/css/main.css.
 
-If a request is made to the root of a static folder, veb will look for an
-`index.html` or `ìndex.htm` file and serve it if available.
+If no static file matches the requested path, veb looks for `index.html` or
+`index.htm` in that folder. For example, both `/docs/v1.2` and `/docs/v1.2/`
+can serve `/docs/v1.2/index.html`.
 Thus, it's also a good way to host a complete website.
 An example is available [here](../../examples/veb/static_website).
 

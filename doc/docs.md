@@ -11122,22 +11122,23 @@ logo := $embed_file('@VEXEROOT/examples/assets/logo.png')
 ```
 
 The whole content of the file is embedded in `-prod` and `-freestanding` builds
-and in portable `-os cross` C output. A normal hosted development build stores just the
+and in portable `-os cross` C output. Android and `wasm32` builds also embed the bytes
+even without `-prod`. A typical hosted development build stores just the
 file's path and the file is loaded from that path *the first time* your program calls
 `embedded_file.data()` at runtime. This keeps rebuilds cheap and lets you change
 the file in an external editor without recompiling your program.
 `embedded_file.len` is the size of the file when the program was compiled, until
 the file is loaded. After that it is the size of what was loaded.
 
-Because the stored path points to the machine the program was built on, a
-development build panics when it runs where that file does not exist, for example
-on another computer, or after cross compiling for another OS. Use `-prod` for
-anything you distribute.
+When loading from disk, the program first checks the resource path returned by
+`os.resource_abs_path(embedded_file.path)`. If there is no file there, it tries
+the absolute path recorded at build time. It panics if
+neither path points to a file. Use `-prod` for anything you distribute.
 
 Embedding a file inside your executable, will increase its size, but
 it will make it more self contained and thus easier to distribute.
-When that happens (with `-prod` or `-freestanding`), `embedded_file.data()` will cause *no IO*,
-and it will always return the same data.
+When the bytes are embedded, `embedded_file.data()` performs no file I/O
+and always returns the same data.
 If a build requires embedding the bytes, a missing or unreadable file is a compile-time error.
 
 With `-prod`, a large embedded file is stored through the assembler's `.incbin`
@@ -11222,14 +11223,14 @@ Names starting with `.` or `_` are skipped, including their subdirectories. Pass
 `all` to include them: `$embed_dir('assets', all)`. Symbolic links and other
 non-regular files are skipped.
 
-As with `$embed_file`, a development build stores the absolute paths and reads
-the contents from disk on first use; `-prod` (and portable `-os cross` output)
-embeds the bytes. The list of files is fixed at build time in both: a file added
-to the directory needs a rebuild, while an edited file is re-read in development
-builds. In a development build, `EmbeddedFS.live()` returns a view that rescans
-the source directory on every use with the same patterns and hidden-file rules,
-so added and removed files appear too; it is a no-op in builds that carry the
-payloads.
+Both forms follow the same rules as `$embed_file`. Android and `wasm32` builds
+embed the bytes even without `-prod`. The file list is fixed at build time.
+When the bytes are embedded, `EmbeddedFS.live()` returns the same static filesystem.
+
+Builds that store absolute paths read the contents from disk on first use.
+In these builds, `EmbeddedFS.live()` returns a view that rescans the source directory
+on every use with the same patterns and hidden-file rules, so added and removed
+files appear too.
 
 `EmbeddedFS` implements the `io.fs` interfaces (`FS`, `ReadFileFS`, `ReadDirFS`,
 `StatFS` and `SubFS`), so every `io.fs` helper works with it.
@@ -14443,6 +14444,9 @@ For more examples, see
 
 ### Hot code reloading
 
+On macOS ARM64, see [native hot reload](#native-backend-reloading-experimental-macos-arm64)
+to edit code while preserving application state.
+
 The recommended way to iterate on a running program is `v watch`,
 which rebuilds and re-runs it whenever one of its `.v` files changes:
 
@@ -14508,7 +14512,146 @@ Right now it's not possible to modify types while the program is running.
 
 #### Native backend reloading (experimental, macOS ARM64)
 
-On macOS ARM64, `@[live]` functions can also be reloaded by patching
+On Apple silicon, use `-b arm64 -live` to update functions while the application
+keeps running. You need Clang and the macOS linker from Xcode or the Command Line Tools.
+The watcher starts automatically. You can use ordinary functions without `@[live]`.
+
+##### Try a live edit
+
+Save this as `main.v` in an empty directory. The counter lives in `main`, which calls
+`advance` on every tick. This gives each tick a chance to run the latest code.
+
+```v
+module main
+
+import time
+
+fn advance(n int) int {
+	step := 1
+	return n + step
+}
+
+fn main() {
+	mut n := 0
+	for {
+		n = advance(n)
+		println(n)
+		time.sleep(500 * time.millisecond)
+	}
+}
+```
+
+Run these commands in the same directory.
+
+```bash
+v -b arm64 -live -cc clang -o counter .
+./counter
+```
+
+1. Look for `[live] watching` and wait for `[live] compiler ready` on standard error.
+2. In your editor, change `step := 1` to `step := 2 * 5` and save `main.v`.
+   After `[live] installed incremental image`, the counter advances by ten from
+   its current value. If it was at 17, the next values are 27, 37 and 47.
+3. Undo the edit and save. The watcher can report `[live] installed cached image
+   without rebuilding`. The counter continues from its current value in steps of one.
+   To test another fresh compilation, try a new expression such as `step := 3 + 4`.
+4. Press Ctrl+C to stop the program.
+
+##### Use hot reload in a project
+
+From the directory containing your main module, keep the flags your project needs
+and add `-b arm64 -live -cc clang`. A game with no extra flags can use these commands.
+
+```bash
+v -b arm64 -live -cc clang -o game .
+./game
+```
+
+Edit a function called on each frame, such as an update or draw callback. A call
+already in progress keeps its old code until it returns. Keep the compiler executable
+available and leave `-prod` off the application build to use the resident compiler.
+
+If you see `[live] rebuilding`, the watcher is compiling the project in the background.
+If a rebuild fails, check the preceding diagnostics, fix the source and save again.
+For `[live] incompatible program layout or imports, restart required`, stop the program,
+**rerun the build command** and launch the new executable. Check for changes in other
+watched files too. Launching the old executable again preserves its old layout.
+
+To include the ARM64 backend in an optimized compiler, run
+`./v -prod -cc clang -compile-backend arm64 -o vprod cmd/v` from the V source tree.
+Use that same `vprod` executable to build the game with `-b arm64 -live`.
+
+##### How reloads work
+
+The running program watches the original V files in the main module. At startup,
+the watcher checks for edits saved between compilation and launch. Those edits
+and later changes start a background build of the project. Saving identical contents skips
+the build unless the last attempt failed. Repeated saves of identical contents
+do not delay a pending build. If those saves overlap parsing, the watcher checks the
+parsed source hashes from the compiler before installing the update. If verification
+fails, the watcher retries once for that version of the source. A second failure
+leaves the current code running until the next save. An edit saved while the watcher
+waits to retry gets its own retry.
+
+If you change the source during compilation, the watcher asks the compiler to stop
+at the next stage boundary. It discards the superseded build and compiles the latest
+edits after saves settle. If an editor
+temporarily removes a watched file, the game keeps running the last working code
+and the watcher waits until all watched files are readable again.
+No `@[live]` annotation or explicit polling
+call is needed. The system linker is required for the initial build.
+
+Set `VJOBS` on the initial build to choose how many workers the reload compiler uses.
+The reload compiler starts in the original build directory so relative paths still work
+even if the game changes directories. Keep that directory available.
+Reloads reuse compiler options supplied through `VFLAGS` at build time. Changing
+`VJOBS` or `VFLAGS` when launching the game does not change the reload compiler options.
+
+On macOS ARM64, a non-production live build starts a compiler in the background.
+The compiler itself can be built with `-prod`. After `[live] compiler ready`, changing
+one local integer initializer in a main-module function can recompile just that body.
+The compiler parses the replacement expression and regenerates SSA and ARM64 code
+using the checked program in memory. This works even for an unused variable.
+The initializer must occupy a single line and use decimal integers with at most
+nine digits total, combined with `+`, `-` or `*`. A trailing `//return` on the
+next line at the end of a block in a void function can also be uncommented.
+In a void function, you can also toggle a standalone `return` line at the end of
+an otherwise empty `if` block without an `else`, even with the initializer commented out.
+The watcher verifies the entire source snapshot before installing the image.
+Other edits, including changes across files, can still require a full rebuild.
+
+Each full rebuild checks the project and regenerates its intermediate representation.
+The ARM64 backend reuses original function bodies when their intermediate code
+and layouts match. It generates fresh machine code for changed functions and
+any functions it cannot compare. Reverting a function restores its original
+behavior even when other edits remain active.
+
+The runtime installs native code without `dlopen`. Methods can call helpers, use
+strings, and access existing globals. You can remove calls to native functions and
+restore them later. Calling a native symbol absent from the original executable
+requires a restart. Active calls finish in the old code. Subsequent
+calls, including callbacks saved before the edit, use the new function entries.
+For example, edit the body of a frame callback to change the next frames. Editing
+a loop inside a call that never returns will not replace that active call.
+
+You can add V helper functions and methods in watched files. New helpers belong to
+the reload that introduced them. Saved pointers to those helpers keep calling that
+version. Restart to give them their own reloadable entries.
+
+Use this in trusted development projects. Global initializers do not run again.
+Restart if you remove an original function or change an existing signature, data layout,
+native dependency, or the set of source files. A failed build or incompatible image
+leaves the last working code running. The process retains earlier code and literal data
+until exit because active calls and saved pointers can still reference them. If a rebuild
+produces the same code, literals and entry offsets as a previous reload, the runtime reuses
+that image. Undo and redo can skip compilation entirely. When all watched files
+match the original executable or one of the last 64 successful rebuilds, the watcher
+restores its function table. The original stays available for the entire session.
+Restart after changing imported modules or other inputs outside the watched files.
+
+##### Reload individual annotated functions
+
+Without `-live`, macOS ARM64 also supports reloading `@[live]` functions by patching
 the running binary instead of loading a shared library. Build with
 `-b arm64`; calls to `@[live]` functions go through a pointer that
 the reloader updates with freshly compiled machine code. Reload checks run in
@@ -14534,12 +14677,11 @@ v -b arm64 -hot-fn next_value -o next_value.bin native_counter.v
 ```
 
 Extraction omits program startup and thread-local initialization.
-Only self-contained `@[live]` functions are supported for now: functions
+The single-function path requires self-contained functions. Functions
 needing address fixups (calls, string literals, globals) are rejected at
 extract time instead of emitting silently broken machine code.
-`examples/hot_reload/message.v` is therefore not supported by the native
-path (its live function calls other functions and prints strings); it
-remains an example for the C shared-library workflow.
+`examples/hot_reload/message.v` therefore needs `-b arm64 -live` for native
+reloading because it calls other functions and prints strings.
 
 Linux ARM64 output is experimental and supports executable linking with a Linux ARM64
 toolchain, as well as relocatable objects (`v -b arm64 -os linux -o program.o program.v`).

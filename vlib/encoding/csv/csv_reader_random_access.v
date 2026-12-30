@@ -469,21 +469,23 @@ pub fn (mut cr RandomAccessReader) get_cell(cfg GetCellConfig) !string {
 		}
 
 		unsafe {
-			mut cell_start := 0
-			mut cell_end := int(len)
-			if cr.quote_remove && cell_end >= 2 && tmp_mem[cell_start] == cr.quote
-				&& tmp_mem[cell_end - 1] == cr.quote {
-				// Strip the surrounding quotes only when the cell really has them.
-				cell_start++
-				cell_end--
+			mut cell_len := int(len)
+			if cr.quote_remove && cell_len >= 2 && tmp_mem[0] == cr.quote
+				&& tmp_mem[cell_len - 1] == cr.quote {
+				// Decode in place. The write position stays behind the unread bytes.
+				closing := cell_len - 1
+				cell_len = 0
+				for i := 1; i < closing; i++ {
+					if tmp_mem[i] == cr.quote && i + 1 < closing && tmp_mem[i + 1] == cr.quote {
+						i++
+					}
+					tmp_mem[cell_len] = tmp_mem[i]
+					cell_len++
+				}
 			}
-			cell_len := cell_end - cell_start
-			if cell_len <= 0 {
+			if cell_len == 0 {
 				free(tmp_mem)
 				return cr.empty_cell
-			}
-			if cell_start > 0 {
-				vmemmove(tmp_mem, &u8(tmp_mem) + cell_start, cell_len)
 			}
 			tmp_mem[cell_len] = 0 // 0 for C string compatibility
 			return tos(tmp_mem, cell_len)

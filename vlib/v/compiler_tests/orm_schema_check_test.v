@@ -16,7 +16,11 @@ fn main() {
 "
 
 fn schema_text(table string, columns []string) string {
-	mut lines := ['orm-schema\t1\tsqlite', 'table\t${table}']
+	return 'orm-schema\t1\tsqlite\n' + schema_table(table, columns)
+}
+
+fn schema_table(table string, columns []string) string {
+	mut lines := ['table\t${table}']
 	for column in columns {
 		lines << 'column\t${table}\t${column}'
 	}
@@ -105,6 +109,11 @@ struct Addr {
 struct User {
 	id   int    @[primary; sql: serial]
 	name string
+	addr Addr
+}
+struct Customer {
+	id   int    @[primary; sql: serial]
+	name string
 	addr Addr   @[sql: 'home']
 }
 fn main() {
@@ -112,46 +121,33 @@ fn main() {
 	sql db {
 		create table Addr
 		create table User
+		create table Customer
 	}!
 	users := sql db {
 		select from User
 	}!
+	customers := sql db {
+		select from Customer
+	}!
 	println(users.len)
+	println(customers.len)
 }
 "
 
-fn orm_schema_sub_struct_schema(user_columns []string) string {
-	addr := schema_text('addr', ['id\tINTEGER\t0\t1\t0\t', 'city\tTEXT\t0\t0\t0\t'])
-	user := schema_text('user', user_columns).all_after('orm-schema\t1\tsqlite\n')
-	return addr + user
-}
-
 fn test_orm_schema_check_uses_the_field_name_for_sub_struct_columns() ! {
-	// The columns `v orm dump` reports for a database created by the ORM: a
-	// sub-struct field is stored in a column named after the field (or its
-	// `@[sql: 'name']` override), not `<field>_id`.
-	aliased_job := spawn orm_schema_check(orm_schema_sub_struct_schema([
-		'id\tINTEGER\t0\t1\t0\t',
-		'name\tTEXT\t0\t0\t0\t',
-		'home\tINTEGER\t0\t0\t0\t',
-	]), orm_schema_sub_struct_source)
-	plain_source := orm_schema_sub_struct_source.replace("addr Addr   @[sql: 'home']",
-		'addr Addr')
-	plain_job := spawn orm_schema_check(orm_schema_sub_struct_schema([
-		'id\tINTEGER\t0\t1\t0\t',
-		'name\tTEXT\t0\t0\t0\t',
-		'addr\tINTEGER\t0\t0\t0\t',
-	]), plain_source)
-	missing := orm_schema_check(orm_schema_sub_struct_schema([
-		'id\tINTEGER\t0\t1\t0\t',
-		'name\tTEXT\t0\t0\t0\t',
-	]), plain_source)!
-	aliased := aliased_job.wait()!
-	plain := plain_job.wait()!
-	assert aliased.exit_code == 0, aliased.output
-	assert !aliased.output.contains('ORM:')
-	assert plain.exit_code == 0, plain.output
-	assert !plain.output.contains('ORM:')
-	assert missing.exit_code != 0
-	assert missing.output.contains('column `user.addr` (field `addr`)')
+	// `v orm dump` uses the field name or its SQL override for a sub-struct.
+	// Separate tables ensure that one mapping cannot satisfy the other.
+	addr := schema_text('addr', ['id\tINTEGER\t0\t1\t0\t', 'city\tTEXT\t0\t0\t0\t'])
+	columns := ['id\tINTEGER\t0\t1\t0\t', 'name\tTEXT\t0\t0\t0\t']
+	customer := schema_table('customer', [...columns, 'home\tINTEGER\t0\t0\t0\t'])
+	user := schema_table('user', [...columns, 'addr\tINTEGER\t0\t0\t0\t'])
+	matching_schema := addr + customer + user
+	missing_schema := addr + customer + schema_table('user', columns)
+	matching_job := spawn orm_schema_check(matching_schema, orm_schema_sub_struct_source)
+	missing := orm_schema_check(missing_schema, orm_schema_sub_struct_source)!
+	matching := matching_job.wait()!
+	assert matching.exit_code == 0, matching.output
+	assert !matching.output.contains('ORM:'), matching.output
+	assert missing.exit_code != 0, missing.output
+	assert missing.output.contains('column `user.addr` (field `addr`)'), missing.output
 }

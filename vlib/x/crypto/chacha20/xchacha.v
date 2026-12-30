@@ -12,6 +12,7 @@
 module chacha20
 
 import encoding.binary
+import crypto.subtle
 
 // HChaCha20 nonce size
 const h_nonce_size = 16
@@ -67,6 +68,8 @@ fn hchacha20(key []u8, nonce []u8) ![]u8 {
 	binary.little_endian_put_u32(mut out[20..24], x[13])
 	binary.little_endian_put_u32(mut out[24..28], x[14])
 	binary.little_endian_put_u32(mut out[28..32], x[15])
+	// unsafe: `x` is a local fixed array.
+	unsafe { subtle.secure_zero_memory(&x[0], int(sizeof(x))) }
 
 	return out
 }

@@ -518,7 +518,7 @@ pub fn (mut p Packer) pack_value(v Value) ! {
 			p.pack_bytes(v.data)
 		}
 		Text {
-			p.pack_text(v.value)
+			p.pack(v.value)!
 		}
 		Array {
 			p.pack_array_header(u64(v.elements.len))

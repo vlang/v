@@ -120,12 +120,13 @@ fn (mut r Rope) alloc_node(text string) int {
 	x ^= x >> 7
 	x ^= x << 17
 	r.rng = x
+	text_len := text.len
 	r.nodes[idx] = RopeNode{
 		text:     text
 		left:     -1
 		right:    -1
 		priority: u32(x >> 32)
-		len:      text.len
+		len:      text_len
 	}
 	return idx
 }

@@ -560,13 +560,7 @@ fn test_noreturn_function_can_delegate_to_another_noreturn_function() {
 	assert true
 }
 
-// build compiles and runs a project with the local modules in modules (a map
-// of module name to source) and main_source, returning the exit code and output.
-fn build(name string, modules map[string]string, main_source string) (int, string) {
-	return compile(name, 'run', modules, main_source)
-}
-
-// compile runs `v <command>` on a project laid out like build's.
+// compile runs `v <command>` on a project with the supplied local modules.
 fn compile(name string, command string, modules map[string]string, main_source string) (int, string) {
 	dir := os.join_path(os.vtmp_dir(), 'v_noreturn_${name}_${os.getpid()}')
 	os.rmdir_all(dir) or {}
@@ -721,9 +715,14 @@ fn test_noreturn_attrib_does_not_leak_to_same_named_functions() {
 	assert output.trim_space() == '3', output
 }
 
-fn test_missing_return_after_module_panic_call_is_reported() {
-	code, output := build('missing_return', {
-		'logger': 'module logger
+fn test_module_fn_named_exit_returns_normally() {
+	code, output := run_noreturn_case('exit_fn')
+	assert code == 0, output
+	assert output.trim_space().split_into_lines() == ['4', '4', '4'], output
+}
+
+const invalid_noreturn_modules = {
+	'logger': 'module logger
 
 pub struct Logger {}
 
@@ -735,27 +734,7 @@ pub fn falls_through() int {
 	panic()
 }
 '
-	}, 'module main
-
-import logger
-
-fn main() {
-	println(logger.falls_through())
-}
-')
-	assert code != 0, output
-	assert output.contains('missing return at end of function'), output
-}
-
-fn test_module_fn_named_exit_returns_normally() {
-	code, output := run_noreturn_case('exit_fn')
-	assert code == 0, output
-	assert output.trim_space().split_into_lines() == ['4', '4', '4'], output
-}
-
-fn test_missing_return_after_module_exit_call_is_reported() {
-	code, output := build('exit_missing_return', {
-		'runner': 'module runner
+	'runner': 'module runner
 
 pub fn exit() int {
 	return 4
@@ -765,37 +744,65 @@ pub fn falls_through() int {
 	exit()
 }
 '
-	}, 'module main
-
-import runner
-
-fn main() {
-	println(runner.falls_through())
-}
-')
-	assert code != 0, output
-	assert output.contains('missing return at end of function'), output
-}
-
-fn test_noreturn_module_fn_with_return_is_still_rejected() {
-	code, output := build('real_noreturn', {
-		'a': 'module a
+	'a':      'module a
 
 @[noreturn]
 pub fn fail() {
 	return
 }
 '
-	}, 'module main
+}
 
-import a
+struct NoreturnDiagnostics {
+mut:
+	output string
+}
+
+const noreturn_diagnostics = &NoreturnDiagnostics{}
+
+// Both falls_through functions have the same diagnostic. Check its source file
+// even when the selected tests share a single compiler invocation.
+fn check_noreturn_rejection(name string, expected string) {
+	mut diagnostics := noreturn_diagnostics
+	flags := os.getenv('VFLAGS')
+	separate := flags.contains('-message-limit') || flags.contains('-Wfatal-errors')
+	if separate || diagnostics.output == '' {
+		mut modules := map[string]string{}
+		mut imports := []string{}
+		mut calls := []string{}
+		for mod, source in invalid_noreturn_modules {
+			if separate && mod != name {
+				continue
+			}
+			modules[mod] = source
+			imports << 'import ${mod}'
+			calls << if mod == 'a' { 'a.fail()' } else { 'println(${mod}.falls_through())' }
+		}
+		code, output := compile('invalid', 'run', modules, 'module main
+
+${imports.join("\n")}
 
 fn main() {
-	a.fail()
+	${calls.join("\n\t")}
 }
 ')
-	assert code != 0, output
-	assert output.contains('[noreturn] functions cannot use return statements'), output
+		assert code != 0, output
+		diagnostics.output = output
+	}
+	lines := diagnostics.output.split_into_lines()
+	assert lines.any(os.file_name(it).starts_with('${name}.v:') && it.ends_with(': error: ${expected}')), 'expected ${name}.v: ${expected}\n${diagnostics.output}'
+}
+
+fn test_missing_return_after_module_panic_call_is_reported() {
+	check_noreturn_rejection('logger', 'missing return at end of function `falls_through`')
+}
+
+fn test_missing_return_after_module_exit_call_is_reported() {
+	check_noreturn_rejection('runner', 'missing return at end of function `falls_through`')
+}
+
+fn test_noreturn_module_fn_with_return_is_still_rejected() {
+	check_noreturn_rejection('a', '[noreturn] functions cannot use return statements')
 }
 
 const bridge_source = "module bridge

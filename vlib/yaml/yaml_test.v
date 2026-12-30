@@ -833,6 +833,30 @@ fn test_value_returns_null_on_array_out_of_bounds() ! {
 	assert doc.value('a[99]') is Null
 }
 
+fn test_value_follows_chained_array_indices() ! {
+	doc := parse_text('[["a","b"],["c",["d","e"]]]')!
+	assert doc.value('[0][1]').string() == 'b'
+	assert doc.value('[1][1][0]').string() == 'd'
+	assert doc.value('[0]').to_json() == '["a","b"]'
+	nested := parse_text('grid: [[1, 2], [3, {name: x}]]\n')!
+	assert nested.value('grid[1][0]').int() == 3
+	assert nested.value('grid[1][1].name').string() == 'x'
+	assert nested.value('grid[1].[0]').int() == 3
+}
+
+fn test_value_opt_errors_on_missing_chained_array_index() ! {
+	doc := parse_text('[["a","b"]]')!
+	nested := parse_text('grid: [[1, 2]]\n')!
+	for key in ['[0][99]', '[99][0]', '[0][0][0]'] {
+		if value := doc.value_opt(key) {
+			assert false, 'expected an error for ${key}, got ${value}'
+		}
+		if value := nested.value_opt('grid${key}') {
+			assert false, 'expected an error for grid${key}, got ${value}'
+		}
+	}
+}
+
 fn test_parse_skips_yaml_directives() ! {
 	// `%YAML`, `%TAG`, and any other `%`-prefixed directive line is consumed
 	// without becoming part of the document.
