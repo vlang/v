@@ -4565,7 +4565,7 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 	}
 	tc.check_node(child_id)
 	$if ownership ? {
-		if node.op == .amp && child.kind == .struct_init {
+		if node.op == .amp && child.kind in [.struct_init, .assoc] {
 			tc.ownership_clone_heap_literal_param_fields(child_id)
 		}
 	}

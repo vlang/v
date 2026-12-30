@@ -26947,6 +26947,9 @@ fn (mut tc TypeChecker) ownership_clone_heap_literal_param_fields(id flat.NodeId
 		return
 	}
 	node := tc.a.nodes[int(id)]
+	if node.kind == .assoc && node.children_count > 0 && tc.unsafe_depth == 0 {
+		tc.ownership_clone_heap_update_base(tc.a.child(&node, 0))
+	}
 	for i in 0 .. node.children_count {
 		field := tc.a.child_node(&node, i)
 		if field.kind != .field_init || field.children_count == 0 {
@@ -26954,6 +26957,29 @@ fn (mut tc TypeChecker) ownership_clone_heap_literal_param_fields(id flat.NodeId
 		}
 		tc.ownership_clone_value_param_field_store('&.${field.value}', tc.a.child(field, 0))
 	}
+}
+
+// ownership_clone_heap_update_base copies the base of `&T{...p}`, where `p` is a local or a
+// by-value parameter. The variable is still freed with the fields that the update does not set:
+// a parameter by the caller, and a local at the end of its scope.
+fn (mut tc TypeChecker) ownership_clone_heap_update_base(id flat.NodeId) {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .ident
+		|| tc.cur_module == 'builtin' || tc.ownership_cur_fn_is_manualfree() {
+		return
+	}
+	name := tc.ownership_expr_ident_name(clean_id)
+	if !tc.name_has_local_binding(name) || tc.ident_is_global_binding(name) {
+		return
+	}
+	typ := tc.resolve_type(clean_id)
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_borrowed_copy_missing_clone(clean_id, typ) != none {
+		return
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
 }
 
 // ownership_clone_value_param_field_store makes `x.f = param.g` (or a store in a
