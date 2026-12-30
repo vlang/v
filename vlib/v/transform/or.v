@@ -462,12 +462,14 @@ fn (mut t Transformer) transform_slice_or_expr(id NodeId, node Node) NodeId {
 	mut found_stmts := []NodeId{}
 	found_slice := t.clone_found_value(expr_id, slice_call, result_type, mut found_stmts)
 	found_stmts << t.make_named_assign(val_name, found_slice)
-	then_block := t.make_block(found_stmts)
-	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name, result_type,
-		node.value, flat.empty_node))
+	else_stmts := t.lower_or_body_to_stmts_with_err_expr(body_id, val_name, result_type,
+		node.value, flat.empty_node)
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
-	t.pending_stmts << t.make_if(bounds_ok, then_block, else_block)
+	// The checker saw no control flow here, so the synthetic if must not take
+	// the drops of the scope that contains the slice.
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(bounds_ok,
+		t.make_block_skip_scope_drops(found_stmts), t.make_block_skip_scope_drops(else_stmts))
 	return t.make_ident_typed(val_name, result_type)
 }
 

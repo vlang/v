@@ -2457,6 +2457,38 @@ fn (mut t Transformer) clone_borrowed_assignment_value(source_id NodeId, value N
 	return t.make_borrowed_read_clone(source_id, value, typ_id, true)
 }
 
+// clone_borrowed_index_assign_value clones the element an index assignment stores when the
+// RHS reads it from another container. The destination owns the stored element, so the read
+// needs its own copy, like a single-element append; otherwise both containers free the same
+// storage when the source container dies first.
+fn (mut t Transformer) clone_borrowed_index_assign_value(source_id NodeId, value NodeId,
+	elem_type_id u32) NodeId {
+	cloned := t.clone_borrowed_assignment_value(source_id, value, elem_type_id)
+	if cloned != value || !t.array_index_assign_clones_borrowed_value(source_id, elem_type_id) {
+		return cloned
+	}
+	return t.make_borrowed_read_clone(source_id, value, elem_type_id, true)
+}
+
+// array_index_assign_clones_borrowed_value reports whether an element store clones its RHS.
+// A bare read of a container element shares the container's storage, so a local destination
+// that outlives the source container needs a copy. A moved RHS transfers its storage instead.
+fn (t &Transformer) array_index_assign_clones_borrowed_value(source_id NodeId, elem_type_id u32) bool {
+	if isnil(t.tc) || !t.tc.autofree_enabled() { return false }
+	if !t.compiler_default_clone_type_needs_work(elem_type_id) { return false }
+	// An element or field read projects from a container that owns the storage; the
+	// stored element needs an independent copy, like a single-element append. The
+	// projection check precedes the move check, as in array_append_clones_borrowed_value.
+	node := t.a.node(t.unwrap_parens(source_id))
+	if node.kind in [.index, .selector] {
+		return true
+	}
+	// Ownership transfers a moved RHS directly; cloning it would leave the
+	// source and destination owning the same storage during reinitialization.
+	if t.tc.ownership_expr_moves_storage(source_id, source_id) { return false }
+	return false
+}
+
 // clean_array_append_lhs_type transforms clean array append lhs type data for transform.
 fn (t &Transformer) clean_array_append_lhs_type(typ_id u32) u32 {
 	trimmed := transform_trimmed_type_id(typ_id)

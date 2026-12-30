@@ -613,7 +613,10 @@ fn (mut t Transformer) convert_interface_expr_to_interface(source_expr NodeId, s
 			mapping_init := t.make_interface_conversion_init(target_iface_id, fields)
 			[t.make_named_assign(out_name, mapping_init)]
 		}
-		t.pending_stmts << t.make_if(cond, t.make_block(body), t.make_empty())
+		// The checker saw no control flow here, so the synthetic if must not
+		// take the drops of the scope that contains the conversion.
+		t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block_skip_scope_drops(body),
+			t.make_empty())
 	}
 	if mode == .checked {
 		t.pending_stmts << t.make_interface_as_mismatch_panic(source_typ, source_iface_id,

@@ -6370,7 +6370,7 @@ fn (mut tc TypeChecker) ownership_array_uses_only_append(node flat.Node, name st
 		value := tc.a.child(&node, 0)
 		return tc.ownership_prescan_array_is_empty(value)
 			|| (tc.ownership_array_uses_only_append(*tc.a.node(value), name, false, false, local_types)
-			&& tc.ownership_prescan_fresh_array_value(value, local_types))
+				&& tc.ownership_prescan_fresh_array_value(value, local_types))
 	}
 	if node.kind in [.ident, .param] && node.value == name {
 		return false
@@ -15265,7 +15265,9 @@ fn (tc &TypeChecker) ownership_multi_return_alias_sources(fn_name string, index 
 		}
 	}
 	for desc in tc.ownership.ownership_fn_return_param_descs[fn_name] {
-		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow { sources << desc }
+		if desc.slot_idx == index && desc.target_suffix == '' && !desc.boxed_borrow {
+			sources << desc
+		}
 	}
 	return sources
 }
@@ -22369,12 +22371,20 @@ fn (mut tc TypeChecker) ownership_move_autofree_returned_call_source(fn_name str
 	arg_id := tc.ownership_call_arg_for_return_param(call_id, call, params[0]) or { return false }
 	arg_name := tc.ownership_expr_ident_name(arg_id)
 	mut st := tc.ownership_state()
-	if arg_name !in st.owned_vars || !tc.ownership_type_requires_destruction(tc.resolve_type(call_id)) {
+	// A multi-value call returns its aliased argument in one of its slots, so the
+	// slot's type decides whether the local's storage must transfer; the whole
+	// multi-value result type never requires destruction.
+	requires_destroy := if tc.ownership_expr_is_multi_return(call_id) {
+		tc.ownership_type_requires_destruction(tc.resolve_type(arg_id))
+	} else {
+		tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
+	}
+	if arg_name !in st.owned_vars || !requires_destroy {
 		return false
 	}
 	if !tc.ownership_move_var_result(arg_name, fn_name, pos, true, fn_name, false) { return false }
 	st.mark_fn_return_owned(fn_name)
-	for return_slot in tc.ownership_return_slot_indices(expr_id, slot_idx, '') {
+	for return_slot in tc.ownership_return_slot_indices(expr_id, slot_idx, call_name) {
 		tc.ownership_add_fn_return_slot(fn_name, return_slot)
 	}
 	return true
@@ -29389,9 +29399,9 @@ fn (mut tc TypeChecker) ownership_add_boxed_borrow(target string, source string,
 		return
 	}
 	tc.ownership_add_borrow_info(source, BorrowInfo{
-		borrower:       target
-		pos:            pos
-		boxed_borrow:   true
+		borrower:     target
+		pos:          pos
+		boxed_borrow: true
 	})
 }
 

@@ -403,14 +403,16 @@ fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_na
 		pointer_type := pointer_to(t.normalize_type_alias(value_type_id))
 		found := t.make_prefix(.mul, t.cast_to(pointer_type, t.make_ident(ptr_name)))
 		cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-		then_block := t.make_block([t.make_expr_stmt(found)])
 		mut fallback_body := []NodeId{}
 		if fallback_index > 0 {
 			fallback_body << t.make_named_assign('__map_fallback_${fallback_index}', t.make_bool_literal(true))
 		}
 		fallback_body << t.make_expr_stmt(t.zero_value_for_type(value_type_id))
-		else_block := t.make_block(fallback_body)
-		value := t.make_if(cond, then_block, else_block)
+		// The checker saw no control flow here, so the synthetic if must not
+		// take the drops of the scope that contains the lookup.
+		value := t.make_if_with_skip_ownership_drops(cond,
+			t.make_block_skip_scope_drops([t.make_expr_stmt(found)]),
+			t.make_block_skip_scope_drops(fallback_body))
 		t.annotate(value, value_type_id)
 		// Nested indexing needs an addressable map base. Materializing the lazy
 		// conditional also keeps the checked pointer from escaping its setup.
@@ -579,12 +581,15 @@ fn (mut t Transformer) map_index_inner_map_slot(id NodeId) ?NodeId {
 		t.make_prefix(.amp, t.make_ident(key_name)),
 		t.make_prefix(.amp, t.make_ident(zero_name)),
 	], flat.source_type_voidptr)
-	insert := t.make_block([
+	insert := [
 		t.make_decl_assign_typed(zero_name, t.zero_value_for_type(info.value_type), info.value_type),
 		t.make_named_assign(slot_name, get_and_set),
-	])
+	]
 	missing := t.make_infix(.eq, t.make_ident(slot_name), t.a.add(.nil_literal))
-	stmts << t.make_if(missing, insert, t.make_empty())
+	// The checker saw no control flow here, so the synthetic if must not take
+	// the drops of the scope that contains the assignment.
+	stmts << t.make_if_with_skip_ownership_drops(missing, t.make_block_skip_scope_drops(insert),
+		t.make_empty())
 	t.append_owned_map_set_key_cleanup(key_name, cleanup_key, existing_key_name, mut stmts)
 	value_type_id := t.normalize_type_alias(info.value_type)
 	t.pending_stmts << stmts
@@ -620,8 +625,11 @@ fn (mut t Transformer) map_index_inner_map_slot(id NodeId) ?NodeId {
 	t.append_owned_map_set_key_cleanup(reinsert_key_name, cleanup_reinsert_key, reinsert_key_existed_name,
 		mut missing_stmts)
 	missing_block := t.make_block(missing_stmts)
-	current_slot := t.make_if(t.make_map_exists_expr(map_expr, info.base_type, lookup_key_name),
-		t.make_block([t.make_expr_stmt(found)]), missing_block)
+	// The checker saw no control flow here, so the synthetic if must not take
+	// the drops of the scope that contains the lookup.
+	current_slot := t.make_if_with_skip_ownership_drops(t.make_map_exists_expr(map_expr, info.base_type,
+		lookup_key_name), t.make_block_skip_scope_drops([t.make_expr_stmt(found)]),
+		t.make_block_skip_scope_drops(missing_stmts))
 	t.annotate(current_slot, flat.source_type_voidptr)
 	inner := t.make_deref(t.make_cast(pointer_to(value_type_id), current_slot, pointer_to(value_type_id)), value_type_id)
 	return inner
@@ -1782,7 +1790,10 @@ fn (mut t Transformer) insert_map_selector_ancestor(ancestor MapSelectorAncestor
 	t.append_owned_map_set_key_cleanup(insert_key_name, cleanup_insert_key, insert_key_existed_name, mut
 		insert_stmts)
 	missing := t.make_infix(.eq, t.make_ident(slot_name), t.a.add(.nil_literal))
-	result << t.make_if(missing, t.make_block(insert_stmts), t.make_empty())
+	// The checker saw no control flow here, so the synthetic if must not take
+	// the drops of the scope that contains the assignment.
+	result << t.make_if_with_skip_ownership_drops(missing,
+		t.make_block_skip_scope_drops(insert_stmts), t.make_empty())
 	value_type_id := t.normalize_type_alias(info.value_type)
 	return t.make_deref(t.make_cast(pointer_to(value_type_id), t.make_ident(slot_name),
 		pointer_to(value_type_id)), value_type_id)
