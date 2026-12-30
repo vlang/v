@@ -33,7 +33,8 @@ Waits use bounded intervals internally so the remaining time cannot overflow a d
 
 TCP writes share a single deadline across partial sends and readiness waits.
 Unless an explicit deadline is set, the write timeout starts when the write begins.
-A timed-out write can already have sent part of its data.
+After a timeout, `last_write_sent` counts the bytes accepted by the local TCP stack.
+A nonzero count means replaying the entire write could duplicate data.
 
 For other operations, a deadline applies where an operation waits before its system call: the
 `wait_for_read`/`wait_for_write`/`wait_for_accept` methods, and in the default build TCP reads and

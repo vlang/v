@@ -331,43 +331,28 @@ pub fn (mut c TcpConn) write_ptr(b &u8, len int) !int {
 	}
 	timed := deadline_set(deadline)
 	$if windows {
-		// Winsock has no per-call MSG_DONTWAIT. Preserve the socket's send timeout.
-		mut previous := i32(0)
+		// A blocking Winsock send timeout leaves progress unknown. Use nonblocking
+		// sends so only readiness waits can time out, even for distant deadlines.
 		if timed && c.is_blocking {
-			mut size := u32(sizeof(previous))
-			socket_error(C.getsockopt(c.sock.handle, C.SOL_SOCKET, C.SO_SNDTIMEO, voidptr(&previous), &size))!
-		}
-		defer {
-			if timed && c.is_blocking {
-				c.sock.set_option_int(.send_timeout, int(previous)) or {}
+			handle := c.sock.handle
+			set_blocking(handle, false)!
+			sent := c.write_until(b, len, deadline, timed) or {
+				set_blocking(handle, true)!
+				return err
 			}
+			set_blocking(handle, true)!
+			return sent
 		}
-		return c.write_until(b, len, deadline, timed)
-	} $else {
-		return c.write_until(b, len, deadline, timed)
 	}
+	return c.write_until(b, len, deadline, timed)
 }
 
 fn (mut c TcpConn) write_until(b &u8, len int, deadline time.Time, timed bool) !int {
 	flags := if timed { msg_nosignal | msg_dontwait } else { msg_nosignal }
 	mut total_sent := 0
 	for total_sent < len {
-		if timed {
-			now := time.now()
-			if now >= deadline {
-				return error_with_code(err_timed_out.msg(), err_timed_out.code())
-			}
-			$if windows {
-				if c.is_blocking {
-					// Round up since zero milliseconds disables the timeout.
-					ms := if deadline > now.add(24 * time.hour) {
-						time.Duration(24 * time.hour).milliseconds()
-					} else {
-						(deadline - now + time.millisecond - time.nanosecond).milliseconds()
-					}
-					c.sock.set_option_int(.send_timeout, int(ms))!
-				}
-			}
+		if timed && time.now() >= deadline {
+			return error_with_code(err_timed_out.msg(), err_timed_out.code())
 		}
 		// Advance within the caller-provided buffer by the bytes already sent.
 		ptr := unsafe { b + total_sent }
@@ -381,12 +366,7 @@ fn (mut c TcpConn) write_until(b &u8, len int, deadline time.Time, timed bool) !
 			$if trace_tcp_send_failures ? {
 				eprintln('>>> TcpConn.write_ptr | send_failure, data.len: ${len:6}, total_sent: ${total_sent:6}, remaining: ${remaining:6}, ptr: ${voidptr(ptr):x}, c.write_timeout: ${c.write_timeout:3} => sent: ${sent:6}, error code: ${code:3}')
 			}
-			$if windows {
-				if timed && code == int(WsaError.wsaetimedout) {
-					return error_with_code(err_timed_out.msg(), err_timed_out.code())
-				}
-			}
-			if code in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
+			if code in [int(error_ewouldblock), int(error_eagain), error_eintr] {
 				wait_for_write(c.sock.handle, deadline, no_timeout)!
 				continue
 			} else {

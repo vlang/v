@@ -105,10 +105,18 @@ fn (con &TcpConn) read_line_recv(buf &u8, len int, flags int) int {
 		if n < 0 {
 			code := error_code()
 			if con.is_blocking {
-				if code == C.EINTR {
+				if code == error_eintr {
 					continue
 				}
-			} else if code in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
+				$if windows {
+					// A concurrent timed write temporarily makes the socket nonblocking.
+					// On POSIX, EAGAIN here can instead mean SO_RCVTIMEO expired.
+					if code == error_ewouldblock {
+						con.wait_for_read() or { return -1 }
+						continue
+					}
+				}
+			} else if code in [int(error_ewouldblock), int(error_eagain), error_eintr] {
 				con.wait_for_read() or { return -1 }
 				continue
 			}
