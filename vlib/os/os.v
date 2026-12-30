@@ -658,10 +658,17 @@ pub fn user_os() string {
 
 fn parse_wmic_user_names(output string) []string {
 	mut users := []string{}
+	mut first_row := true
 	for line in output.split_into_lines() {
 		name := line.trim_space()
-		if name == '' || name == 'Name' {
+		if name == '' {
 			continue
+		}
+		if first_row {
+			first_row = false
+			if name == 'Name' {
+				continue
+			}
 		}
 		users << name
 	}

@@ -5,6 +5,11 @@ fn test_parse_wmic_user_names_skips_the_header_and_padding() {
 	assert parse_wmic_user_names(output) == ['Administrator', 'Guest']
 }
 
+fn test_parse_wmic_user_names_keeps_account_named_name() {
+	output := '\r\r\nName   \r\r\nName   \r\r\nGuest  \r\r\n'
+	assert parse_wmic_user_names(output) == ['Name', 'Guest']
+}
+
 fn test_parse_passwd_user_names_skips_comments_and_empty_lines() {
 	lines := [
 		'##',
