@@ -865,6 +865,33 @@ fn test_value_opt_errors_on_missing_chained_array_index() ! {
 	}
 }
 
+fn test_value_rejects_invalid_array_indices() ! {
+	doc := parse_text('a: [10, 20, [30, 31]]\nm: {n: [{o: 1}, {o: 2}]}\n')!
+	for key in ['a[x]', 'a[]', 'a[+1]', 'a[-1]', 'a[ 1 ]', 'a[1', 'a[', 'a[0x1]', 'a[0_1]', 'a[1e0]',
+		'a[3]', 'a[4294967296]', 'a[18446744073709551616]', 'a[2][x]', 'a[2][1', 'a[0]z', 'a[1]]',
+		'a[2]z[1]', 'a[2] [1]', 'a[2]][1]', 'a[[1]]', 'm.n[x].o', 'm.n[1]o'] {
+		assert doc.value(key) is Null, key
+		if value := doc.value_opt(key) {
+			assert false, 'expected an error for ${key}, got ${value}'
+		}
+	}
+	root := parse_text('[1, 2]')!
+	for key in ['[x]', '[]', '[0]z'] {
+		assert root.value(key) is Null, key
+		if value := root.value_opt(key) {
+			assert false, 'expected an error for ${key}, got ${value}'
+		}
+	}
+	assert doc.value('a[1]').int() == 20
+	assert doc.value('a[01]').int() == 20
+	assert doc.value('a[2][1]').int() == 31
+	assert doc.value('a[2].[1]').int() == 31
+	assert doc.value('a.[2].[1]').int() == 31
+	assert doc.value('m.n[1].o').int() == 2
+	assert doc.value('m.n[1]..o').int() == 2
+	assert root.value('[0]').int() == 1
+}
+
 fn test_parse_skips_yaml_directives() ! {
 	// `%YAML`, `%TAG`, and any other `%`-prefixed directive line is consumed
 	// without becoming part of the document.
