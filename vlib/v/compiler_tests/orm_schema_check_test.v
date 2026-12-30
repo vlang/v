@@ -1,13 +1,15 @@
 import os
 import v.tempname
 
-const orm_schema_model_source = "import db.sqlite
+const orm_schema_user = 'import db.sqlite
 struct User {
 	id   int    @[primary; sql: serial]
 	name string
 	age  int
 }
-fn main() {
+'
+
+const orm_schema_model_source = orm_schema_user + "fn main() {
 	db := sqlite.connect(':memory:')!
 	sql db {
 		select from User where name == 'x'
@@ -49,18 +51,39 @@ fn test_orm_schema_check_accepts_matching_schema() ! {
 }
 
 fn test_orm_schema_check_reports_missing_table_and_column() ! {
-	missing_table_job := spawn orm_schema_check(schema_text('other', [
-		'id\tINTEGER\t0\t1\t0\t',
-	]), orm_schema_model_source)
-	missing_column := orm_schema_check(schema_text('user', [
+	// Account has no table. User has a table but no age column.
+	schema := schema_text('user', [
 		'id\tINTEGER\t0\t1\t0\t',
 		'name\tTEXT\t0\t0\t0\t',
-	]), orm_schema_model_source)!
-	missing_table := missing_table_job.wait()!
-	assert missing_table.exit_code != 0
-	assert missing_table.output.contains('table `user` does not exist in the database schema')
-	assert missing_column.exit_code != 0
-	assert missing_column.output.contains('column `user.age`')
+	])
+	expected := {
+		'Account': 'table `account` does not exist in the database schema'
+		'User':    'column `user.age` (field `age`) does not exist in the database schema'
+	}
+	// Check separately when the compiler may stop after the first error.
+	flags := os.getenv('VFLAGS')
+	limited := flags.contains('-message-limit') || flags.contains('-Wfatal-errors')
+	models := expected.keys()
+	groups := if limited { models.map([it]) } else { [models] }
+	for group in groups {
+		queries := group.map("sql db { select from ${it} where name == 'x' } or {}")
+		source := orm_schema_user + "struct Account {
+	id   int    @[primary; sql: serial]
+	name string
+}
+fn main() {
+	db := sqlite.connect(':memory:')!
+	${queries.join('\n\t')}
+}
+"
+		result := orm_schema_check(schema, source)!
+		assert result.exit_code != 0, result.output
+		errors := result.output.split_into_lines().filter(it.contains('error:') || it.contains('"severity":"error"'))
+		assert errors.len == group.len, result.output
+		for model in group {
+			assert errors.any(it.contains('ORM: ${expected[model]}')), result.output
+		}
+	}
 }
 
 fn test_orm_schema_check_warns_about_nullable_and_mistyped_columns() ! {
