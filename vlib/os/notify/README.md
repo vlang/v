@@ -7,6 +7,7 @@ platform's native mechanism. `notify.new() !FdNotifier` creates a notifier,
 returns `[]FdEvent`, and `close()` releases the notifier.
 `wait(time.infinite)` blocks until an event arrives; a zero or negative timeout only
 returns the events that are already pending.
+A signal can end the wait early with no events, so call it in a loop.
 
 `FdEventType` is a flag enum (`read`, `write`, `peer_hangup`, `exception`,
 `error`, `hangup`) and `FdConfigFlags` tunes the registration (`edge_trigger`,
