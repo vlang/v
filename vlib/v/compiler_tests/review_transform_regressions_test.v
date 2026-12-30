@@ -1911,9 +1911,9 @@ fn run_array_map_ownership_batch(name string, cases []TransformFixture) {
 	}
 }
 
-fn assert_array_map_source_lifetimes(c_source string, drop_cases []TransformFixture, retained_cases []TransformFixture) {
+fn assert_array_map_source_lifetimes(c_source string, offset int, drop_cases []TransformFixture, retained_cases []TransformFixture) {
 	for i, case in [...drop_cases, ...retained_cases] {
-		body := c_fn_body(c_source, 'void fixture_${i}__exercise(void) {')
+		body := c_fn_body(c_source, 'void fixture_${offset + i}__exercise(void) {')
 		assert body.contains('__map_source_'), '${case.name}: map source missing from generated C'
 		compact := body.replace(' ', '').replace('\t', '').replace('\n', '')
 		source_drop_pos := compact.index('array__free(&(__map_source_') or { -1 }
@@ -10665,7 +10665,7 @@ fn main() {
 	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_pointer_origins', '-ownership',
 		[...retained_cases, ...dropped_cases, ...two_source_cases])
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	assert_array_map_source_lifetimes(c_source, []TransformFixture{}, retained_cases)
+	assert_array_map_source_lifetimes(c_source, 0, []TransformFixture{}, retained_cases)
 
 	for i, case in dropped_cases {
 		module_name := 'fixture_${retained_cases.len + i}'
@@ -11838,8 +11838,51 @@ fn main() {
 	}
 }
 
+struct ArrayMapLifetimeCases {
+	drop_cases     []TransformFixture
+	retained_cases []TransformFixture
+	runtime_only   []TransformFixture
+}
+
+fn (cases ArrayMapLifetimeCases) all() []TransformFixture {
+	return [...cases.drop_cases, ...cases.retained_cases, ...cases.runtime_only]
+}
+
+struct ArrayMapLifetimeProject {
+mut:
+	bin      string
+	branches ArrayMapLifetimeCases
+	mutators ArrayMapLifetimeCases
+}
+
+const array_map_lifetime_project = &ArrayMapLifetimeProject{}
+
+fn build_array_map_lifetime_project() &ArrayMapLifetimeProject {
+	mut project := array_map_lifetime_project
+	if project.bin == '' {
+		project.branches = array_map_branch_cases()
+		project.mutators = array_map_mutator_cases()
+		mut all := project.branches.all()
+		all << project.mutators.all()
+		mut files := module_fixture_files(all)
+		project.bin = compile_good_module_fixture_project(build_v_review_transform_ownership(),
+			'array_map_source_lifetimes', '-ownership', all, mut files)
+	}
+	return project
+}
+
+fn (project ArrayMapLifetimeProject) run(cases ArrayMapLifetimeCases, offset int) {
+	run_module_cases(project.bin, cases.all())
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
+	assert_array_map_source_lifetimes(c_source, offset, cases.drop_cases, cases.retained_cases)
+}
+
 fn test_array_map_source_lifetime_through_branches() {
-	v_bin := build_v_review_transform_ownership()
+	project := build_array_map_lifetime_project()
+	project.run(project.branches, 0)
+}
+
+fn array_map_branch_cases() ArrayMapLifetimeCases {
 	conditional_source := 'struct Item {
 text string
 }
@@ -12070,14 +12113,18 @@ fn main() {
 		TransformFixture{'array_map_comptime_mutator_true', comptime_mutator_source, 'source'},
 		TransformFixture{'array_map_comptime_if_true', comptime_map_source, 'source'},
 	]
-	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_branch_lifetimes', '-ownership',
-		[...drop_cases, ...retained_cases])
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	assert_array_map_source_lifetimes(c_source, drop_cases, retained_cases)
+	return ArrayMapLifetimeCases{
+		drop_cases:     drop_cases
+		retained_cases: retained_cases
+	}
 }
 
 fn test_array_map_drops_temporary_source_after_mutator_storage_overwrite() {
-	v_bin := build_v_review_transform_ownership()
+	project := build_array_map_lifetime_project()
+	project.run(project.mutators, project.branches.all().len)
+}
+
+fn array_map_mutator_cases() ArrayMapLifetimeCases {
 	source := 'struct Item {
 text string
 }
@@ -12201,15 +12248,12 @@ fn main() {
 		TransformFixture{'array_map_mutator_storage_late_defer', late_defer_source, 'source'},
 		TransformFixture{'array_map_mutator_storage_select', select_source, 'source'},
 	]
-	fixtures := [
-		...drop_cases,
-		...retained_cases,
-		TransformFixture{'array_map_deferred_direct_exit_alias', direct_exit_source, '7\nsource'},
-	]
-	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_mutator_storage', '-ownership',
-		fixtures)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	assert_array_map_source_lifetimes(c_source, drop_cases, retained_cases)
+	return ArrayMapLifetimeCases{
+		drop_cases:     drop_cases
+		retained_cases: retained_cases
+		// The early return maps in map_or_return, outside the exercise body checked above.
+		runtime_only:   [TransformFixture{'array_map_deferred_direct_exit_alias', direct_exit_source, '7\nsource'}]
+	}
 }
 
 fn test_json_map_sort_ignores_pointer_names_in_the_caller() {
