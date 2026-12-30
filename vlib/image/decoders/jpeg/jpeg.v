@@ -1112,6 +1112,9 @@ fn (mut d JpegDecoder) parse_sof(marker int) ! {
 		comp_id := d.read_byte()!
 		sampling := d.read_byte()!
 		quant_idx := d.read_byte()!
+		if quant_idx > 3 {
+			return error('Invalid quantization table index: ${quant_idx}')
+		}
 		mut c := Component{}
 		c.id = comp_id
 		c.h_samp = (sampling >> 4) & 0x0F
@@ -1301,6 +1304,9 @@ fn (mut d JpegDecoder) parse_adobe_transform() ! {
 fn (mut d JpegDecoder) parse_sos() ! {
 	d.skip_bytes(2)
 	comp_count := d.read_byte()!
+	if comp_count == 0 || comp_count > 4 {
+		return error('Invalid scan component count: ${comp_count}')
+	}
 	mut scan_comps := d.arena.alloc_small(comp_count)!
 	mut sc_n := 0
 	for _ in 0 .. comp_count {
@@ -1308,9 +1314,16 @@ fn (mut d JpegDecoder) parse_sos() ! {
 		tables := d.read_byte()!
 		for idx, c in d.components {
 			if c.id == comp_id {
+				dc_table := (tables >> 4) & 0x0F
+				ac_table := tables & 0x0F
+				// Arithmetic-coded frames use 16 tables (num_arith_tbls);
+				// Huffman-coded frames only have 4.
+				if !d.arithmetic && (dc_table > 3 || ac_table > 3) {
+					return error('Invalid Huffman table number in scan header: DC ${dc_table}, AC ${ac_table}')
+				}
 				mut cc := d.components[idx]
-				cc.dc_table = (tables >> 4) & 0x0F
-				cc.ac_table = tables & 0x0F
+				cc.dc_table = dc_table
+				cc.ac_table = ac_table
 				d.components[idx] = cc
 				scan_comps[sc_n] = idx
 				sc_n++
@@ -1320,6 +1333,9 @@ fn (mut d JpegDecoder) parse_sos() ! {
 	}
 	ss := d.read_byte()!
 	se := d.read_byte()!
+	if se > 63 || ss > se {
+		return error('Invalid spectral selection range: Ss=${ss}, Se=${se}')
+	}
 	approx := d.read_byte()!
 	ah := (approx >> 4) & 0x0F
 	al := approx & 0x0F
