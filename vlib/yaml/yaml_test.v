@@ -1159,6 +1159,44 @@ fn test_double_quoted_yaml_escapes() ! {
 	}
 }
 
+fn test_double_quoted_control_and_unicode_escapes() ! {
+	for escape, expected in {
+		r'\0':         [u8(0)]
+		r'\a':         [u8(0x07)]
+		r'\v':         [u8(0x0b)]
+		r'\e':         [u8(0x1b)]
+		r'\N':         [u8(0xc2), 0x85]
+		r'\_':         [u8(0xc2), 0xa0]
+		r'\L':         [u8(0xe2), 0x80, 0xa8]
+		r'\P':         [u8(0xe2), 0x80, 0xa9]
+		r'\U00000041': [u8(0x41)]
+		r'\U0000D7FF': [u8(0xed), 0x9f, 0xbf]
+		r'\U0000E000': [u8(0xee), 0x80, 0x80]
+		r'\U0001F600': [u8(0xf0), 0x9f, 0x98, 0x80]
+		r'\U0010FFFF': [u8(0xf4), 0x8f, 0xbf, 0xbf]
+	} {
+		text := expected.bytestr()
+		// The escape ends the first string and is followed by text in the second.
+		assert parse_text('a: "x${escape}"')!.value('a').string().bytes() == 'x${text}'.bytes()
+		assert parse_text('a: "${escape}1"')!.value('a').string().bytes() == '${text}1'.bytes()
+		assert parse_text('a: ["${escape}", b]')!.value('a[0]').string().bytes() == expected
+		doc := parse_text('"k${escape}": "v${escape}"')!
+		assert doc.root.as_map()['k${text}']!.string() == 'v${text}'
+		assert parse_text('{"k${escape}": v}')!.root.as_map()['k${text}']!.string() == 'v'
+		assert parse_text(doc.to_yaml())!.root.as_map()['k${text}']!.string() == 'v${text}'
+		assert parse_text(doc.to_json())!.root.as_map()['k${text}']!.string() == 'v${text}'
+		assert json2.decode[map[string]string](doc.to_json())!['k${text}'] == 'v${text}'
+	}
+	for escape in [r'\U', r'\U0001F60', r'\U0001F60G', r'\U00110000', r'\U80000041', r'\UFFFFFFFF',
+		r'\U0000D800', r'\U0000DFFF'] {
+		for input in ['a: "${escape}"', 'a: ["${escape}"]', '"${escape}": a'] {
+			if _ := parse_text(input) {
+				assert false, input
+			}
+		}
+	}
+}
+
 fn test_plain_mapping_keys_and_values() ! {
 	doc := parse_text('a: &k name\n*k : x\nbla"keks: foo\ntext: b\n  c\nurl: https://example.com')!
 	assert doc.value('name').string() == 'x'
