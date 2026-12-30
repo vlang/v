@@ -3,9 +3,9 @@ struct State {
     uint error, pos, size, count, file_count, capacity, object_bytes, entry;
 };
 enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
-// Struct declarations reuse the function-only NoReturn bit. Such records
-// need their normal constructor and cannot be zero-filled as array elements.
-enum { NeedsConstructor = NoReturn, UnionStorage = PointerVarargs };
+// Struct declarations reuse function-only bits. NeedsConstructor prevents
+// zero-filling an array of records that require initialization.
+enum { NeedsConstructor = NoReturn, UnionStorage = PointerVarargs, HasReference = PackedArgs };
 struct Function {
     uint name, file, body, end;
     uint mut_args;
@@ -243,11 +243,11 @@ enum ValueType {
     MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
     SumRefMap = MapBase + 4 * MapKeyUnit, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasBase = AliasMap + 4 * SumBase,
-    Record = AliasBase + (U64 + 1) * SumBase, Reference = 1 << 23, ArrayUnit = array_unit,
+    Record = AliasBase + (U64 + 1) * SumBase, Reference = record_ref_base, ArrayUnit = array_unit,
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = fixed_base,
     FixedUnit = fixed_unit,
-    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer
+    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer = record_link_limit
 };
 
 GPU bool interface_type(uint type) { return type >= InterfaceBase && type < ThreadBase; }
@@ -646,6 +646,9 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     } else if (!rank && !map && b.tokens[i].kind == And && word(b, i+1, "u16")) {
         i += 2;
         return U16PointerPointer;
+    } else if (!external && !rank && !map && b.tokens[i].kind == And) {
+        reference = true;
+        i++;
     } else if (reference) {
         if (word(b, i+1, "int")) { i += 2; return IntPointer; }
         if (word(b, i+1, "u32")) { i += 2; return U32Pointer; }
@@ -703,6 +706,10 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                 else type = f.result;
             }
         }
+    }
+    if (reference && b.tokens[start].kind == And) {
+        if (!record_ref(type)) { i = start; return Void; }
+        type = record_link_base + record_id(type);
     }
     if (optional) {
         if (enum_type(type)) type = OptionalEnum + (type - EnumBase);
@@ -1912,6 +1919,7 @@ GPU void index_program(Input b) {
                         uint type = declared_type(b, i, file);
                         if (!type) return fail(b, i, 3);
                         if (record_array(type)) f.second |= owns_records;
+                        if (record_ref(type)) f.attributes |= HasReference;
                         uint next = field_default(b, i, type);
                         if (!next) return fail(b, i, 3);
                         if (next != i || (!signed_type(type) && !unsigned_type(type) &&

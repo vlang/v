@@ -34,3 +34,35 @@ fn test_overlapping_union_fields() {
 	assert code.code == [u32(0x39000001), 0x39400000, 0x79000001, 0x79400000, 0xb9000001, 0xb9400000,
 		0xf9000001, 0xf9400000, 0x39000001, 0x39800000, 0x79000001, 0x79800000]
 }
+
+fn test_reference_links() {
+	assert !record_link(record_link_base - 1)
+	assert record_link(record_link_base)
+	assert record_link(record_link_limit - 1)
+	assert !record_link(record_link_limit)
+	assert link_target(record_link_base + 37) == record_ref_base + 37
+	input := '&q.head &(*link).next &q.items[0] *link = item'
+	mut src := input.bytes()
+	src << [u8(0), 0, 0, 0]
+	mut tokens := []Token{len: src.len}
+	tokenize(src, mut tokens, 0, u32(input.len))
+	assert link_address(tokens, 0) == LinkAddress{1, 3, false}
+	assert link_address(tokens, 4) == LinkAddress{7, 10, true}
+	assert link_address(tokens, 11).base == 0
+	assert !indirect_store(tokens, 6)
+	assert indirect_store(tokens, 18)
+}
+
+fn test_reference_instructions() {
+	mut a := ArrayCode{ code: []u32{len: 5}, limit: 5 }
+	link_field_address(mut a, 0, false)
+	assert a.pc == 0
+	link_field_address(mut a, 3, true)
+	load_reference(mut a)
+	store_reference(mut a, 0)
+	store_reference(mut a, 2)
+	assert a.code == [u32(0xf9400000), 0x91006000, 0xf9400000, 0xf9000020, 0xf9000820]
+	assert a.err == 0
+	store_reference(mut a, 0)
+	assert a.err == 11
+}

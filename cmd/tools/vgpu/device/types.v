@@ -82,3 +82,42 @@ fn type_test(src []u8, tokens []Token, key u32, param u32, binding u32) TypeTest
 	}
 	return TypeTest{0, false}
 }
+
+// Keep the declaration id in a separate range from single references and
+// opaque C pointees. A link addresses a slot containing a struct reference.
+const record_ref_base = u32(1 << 23)
+const record_link_base = u32(1 << 30) + 65536
+const record_link_limit = record_link_base + record_ref_base
+
+fn record_link(t u32) bool {
+	return t >= record_link_base && t < record_link_limit
+}
+
+fn link_target(t u32) u32 {
+	return record_ref_base + (t - record_link_base)
+}
+
+fn indirect_store(tokens []Token, i u32) bool {
+	return tokens[i].kind == `*` && tokens[i + 1].kind == u32(Kind.name) && tokens[i + 2].kind == `=`
+}
+
+struct LinkAddress {
+	base         u32
+	field        u32
+	through_link bool
+}
+
+// Recognize &owner.field and &(*link).field. Leave indexed fields to the
+// array address emitter. Zero denotes an unmatched address expression.
+fn link_address(tokens []Token, i u32) LinkAddress {
+	if tokens[i + 1].kind == u32(Kind.name) && tokens[i + 2].kind == `.`
+		&& tokens[i + 3].kind == u32(Kind.name) && tokens[i + 4].kind != `[` {
+		return LinkAddress{i + 1, i + 3, false}
+	}
+	if tokens[i + 1].kind == `(` && tokens[i + 2].kind == `*`
+		&& tokens[i + 3].kind == u32(Kind.name) && tokens[i + 4].kind == `)`
+		&& tokens[i + 5].kind == `.` && tokens[i + 6].kind == u32(Kind.name) {
+		return LinkAddress{i + 3, i + 6, true}
+	}
+	return LinkAddress{0, 0, false}
+}

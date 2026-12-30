@@ -309,3 +309,18 @@ fn union_storage(mut a ArrayCode) {
 	array_alloc(mut a, 8)
 	put(mut a, 0xf900001f) // str xzr, [x0]
 }
+
+fn load_reference(mut a ArrayCode) {
+	put(mut a, 0xf9400000) // ldr x0, [x0]
+}
+
+// A reference field occupies a pointer-sized slot, including at offset zero.
+fn link_field_address(mut a ArrayCode, slot u32, through_link bool) {
+	if through_link { load_reference(mut a) }
+	if slot != 0 { put(mut a, 0x91000000 | (slot << 13)) } // add x0, x0, #slot*8
+}
+
+// x1 holds the destination record or link, x0 holds the new pointer.
+fn store_reference(mut a ArrayCode, slot u32) {
+	put(mut a, 0xf9000020 | (slot << 10)) // str x0, [x1, #slot*8]
+}

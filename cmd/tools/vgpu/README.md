@@ -261,7 +261,12 @@ build selectors are needed.
   Methods accept value, read-only reference and mutable receivers.
   Call mutable methods on mutable variables. A struct marked `@[noinit]` can only be
   constructed in its defining module.
-  Use `&Type{...}` to create a read-only record reference. Dynamic arrays such as
+  Use `&Type{...}` to create a record reference. In an `unsafe` block, a reference can write
+  mutable struct reference and `voidptr` fields. Use `&queue.head` to take the address of a
+  mutable `&Node` field. The resulting `&&Node` supports `*link`, `*link = node` and
+  `&(*link).next` inside `unsafe`. Keep the owning record alive and avoid replacing it while
+  a field address is in use. A `voidptr` can carry the address back to an explicit
+  `&&Node(ptr)` cast. Dynamic arrays such as
   `[]&module_name.Item` can store these references. Use `[]voidptr` for opaque pointers.
   Append a null pointer with `ptrs << unsafe { nil }` or `ptrs << unsafe { voidptr(nil) }`.
   Structs can carry `@[heap]` or specify a power-of-two alignment up to 64 bytes with

@@ -4424,3 +4424,97 @@ fn main() { roundtrip() or {} }
 		}
 	}
 }
+
+fn test_metal_struct_reference_links() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_links_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'program')
+		channels := os.read_file(os.join_path(@VMODROOT, 'vlib', 'sync', 'channels.c.v'))!
+		os.write_file(input, 'module main\nstruct Semaphore {}\n' +
+			source_block(channels, 'struct Subscription {')! +
+			source_block(channels, 'fn append_subscription(')! + '
+struct Queue {
+mut:
+	head &Subscription = nil
+}
+fn main() {
+	mut q := Queue{}
+	a := &Subscription{index: u32(7)}
+	b := &Subscription{index: u32(11)}
+	unsafe {
+		append_subscription(&q.head, a)
+		append_subscription(&q.head, b)
+		println(q.head.index)
+		println(q.head.nxt.index)
+		println(q.head.nxt.nxt == nil)
+		prev := &&Subscription(b.prev)
+		*prev = nil
+		println(q.head.nxt == nil)
+	}
+}
+')!
+		build(input, program)!
+		queue := os.exec([program])
+		assert queue.exit_code == 0, queue.output
+		assert queue.output.trim_space() == '7\n11\ntrue\ntrue'
+		decl := 'module main
+struct Entry {
+mut:
+	tag int
+	next &Entry = nil
+}
+struct Snapshot { value Entry }
+fn set(link &&Entry, item &Entry) {
+	unsafe { *link = item }
+}
+'
+		os.write_file(input, decl + '
+fn main() {
+	mut list := Entry{tag: 8}
+	first := &Entry{tag: 1}
+	second := &Entry{tag: 2}
+	unsafe {
+		a := &list.next
+		snapshot := list
+		nested := Snapshot{value: list}
+		b := &list.next
+		list.tag = 9
+		set(a, first)
+		println((*b).tag)
+		println(snapshot.next == nil)
+		println(nested.value.next == nil)
+		opaque := voidptr(a)
+		link := &&Entry(opaque)
+		*link = second
+		println(list.next.tag)
+		println(list.tag)
+		*link = nil
+		println(list.next == nil)
+	}
+}
+')!
+		build(input, program)!
+		alias := os.exec([program])
+		assert alias.exit_code == 0, alias.output
+		assert alias.output.trim_space() == '1\ntrue\ntrue\n2\n9\ntrue'
+		for invalid in [
+			'fn bad(p &&Entry) { *p = unsafe { nil } }',
+			'fn bad(p &&Entry) &Entry { return *p }',
+			'fn bad(p voidptr) &&Entry { return &&Entry(p) }',
+			'fn bad(p &&Entry) { unsafe { *p = &Snapshot{} } }',
+			'fn bad(p &&Entry) { unsafe { *p = 1 } }',
+			'fn bad(p &&int) {}',
+			'fn bad(p &Entry) { link := &p.next }',
+			'fn bad(p &Entry) { unsafe { link := &p.tag } }',
+			'fn bad(p &Entry) { p.next = unsafe { nil } }',
+			'struct Frozen { next &Entry = nil } fn bad(p &Frozen) { unsafe { link := &p.next } }',
+		] {
+			os.write_file(input, decl + invalid + '\nfn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, invalid
+		}
+	}
+}
