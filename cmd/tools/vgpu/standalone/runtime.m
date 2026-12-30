@@ -1,0 +1,228 @@
+// Native support linked into standalone Metal compilers. This object has no
+// V compiler or shader code. Each generation carries it for the next link.
+#import "../metal.m"
+#import <crt_externs.h>
+#import <mach-o/getsect.h>
+#import <mach-o/ldsyms.h>
+#import <sys/stat.h>
+
+static NSMutableData *source, *offsets, *modules, *object;
+static NSData *device_source;
+static NSMutableArray<NSString *> *paths;
+static unsigned sizes[7], threads[5], state[8];
+static const char *passes[5];
+
+static NSData *section(const char *name) {
+    unsigned long length = 0;
+    void *bytes = getsectiondata(&_mh_execute_header, "__DATA", name, &length);
+    return bytes ? [NSData dataWithBytesNoCopy:bytes length:length freeWhenDone:NO] : nil;
+}
+
+int vg_argc(void) { return *_NSGetArgc(); }
+int vg_arg_is(int i, const char *value) {
+    return i >= 0 && i < vg_argc() && !strcmp((*_NSGetArgv())[i], value);
+}
+void vg_message(const char *s) { fprintf(stderr, "vgpu: %s\n", s); }
+
+static BOOL append_file(NSString *path) {
+    NSError *error = nil;
+    NSData *bytes = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:&error];
+    if (!bytes) {
+        vg_message(error.localizedDescription.UTF8String);
+        return NO;
+    }
+    if (source.length + bytes.length + 4 > 4*1024*1024) {
+        vg_message("GPU input exceeds 4 MiB");
+        return NO;
+    }
+    unsigned start = (unsigned)source.length;
+    [paths addObject:path];
+    [offsets appendBytes:&start length:4];
+    [source appendData:bytes];
+    [source increaseLengthBy:4];
+    return YES;
+}
+
+static int load_sources(NSString *path, unsigned module_id) {
+    BOOL directory = NO;
+    [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory];
+    NSUInteger before = paths.count;
+    if (before) offsets.length -= 4; // replace the previous end sentinel
+    if (directory) {
+        NSArray *files = [NSFileManager.defaultManager contentsOfDirectoryAtPath:path error:NULL];
+        for (NSString *file in [files sortedArrayUsingSelector:@selector(compare:)]) {
+            if (![file hasSuffix:@".v"] || [file containsString:@"_test."] ||
+                [file containsString:@"_windows."] || [file hasSuffix:@".js.v"] ||
+                [file hasSuffix:@".wasm.v"]) continue;
+            if (!append_file([path stringByAppendingPathComponent:file])) return 0;
+        }
+    } else if (module_id || !append_file(path)) return 0;
+    if (before == paths.count) return 0;
+    for (NSUInteger i = before; i < paths.count; i++) [modules appendBytes:&module_id length:4];
+    unsigned end = (unsigned)source.length;
+    [offsets appendBytes:&end length:4];
+    return (int)paths.count;
+}
+
+int vg_load_file(const char *input) {
+    @autoreleasepool {
+        source = [NSMutableData data];
+        offsets = [NSMutableData data];
+        modules = [NSMutableData data];
+        paths = [NSMutableArray array];
+        int count = load_sources(@(input), 0);
+        if (!count) vg_message("no V sources");
+        return count;
+    }
+}
+
+int vg_load_module(unsigned start, unsigned length, unsigned module_id) {
+    @autoreleasepool {
+        if (!module_id || start >= source.length || length > source.length-start) return 0;
+        NSString *name = [[NSString alloc] initWithBytes:(const char *)source.bytes + start
+                                                  length:length encoding:NSASCIIStringEncoding];
+        NSCharacterSet *invalid = [[NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_."] invertedSet];
+        if (!name.length || [name rangeOfCharacterFromSet:invalid].location != NSNotFound) return 0;
+        NSString *relative = [name stringByReplacingOccurrencesOfString:@"." withString:@"/"];
+        NSString *path = [paths[0].stringByDeletingLastPathComponent stringByAppendingPathComponent:relative];
+        BOOL directory = NO;
+        if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory] || !directory)
+            path = [@"vlib" stringByAppendingPathComponent:relative];
+        return load_sources(path, module_id);
+    }
+}
+
+int vg_load_arg(int i) { return i > 0 && i < vg_argc() ? vg_load_file((*_NSGetArgv())[i]) : 0; }
+int vg_source_size(void) { return (int)source.length; }
+void vg_buffer(unsigned i, unsigned bytes) { if (i < 7) sizes[i] = bytes; }
+void vg_state(unsigned i, unsigned value) { if (i < 8) state[i] = value; }
+int vg_result(unsigned i) { return i < 8 ? (int)state[i] : 0; }
+void vg_pass(unsigned i, const char *name, unsigned count) {
+    if (i < 5) { passes[i] = name; threads[i] = count; }
+}
+
+// A self build compiles with the same device sources it will embed. This
+// checks kernel edits before replacing a working compiler.
+static NSData *read_device_source(void) {
+    NSMutableData *code = [NSMutableData data];
+    for (NSString *file in @[@"bindings.metal", @"frontend.h", @"arm64.h", @"macho.h", @"dispatch.metal"]) {
+        NSString *path = [@"cmd/tools/vgpu" stringByAppendingPathComponent:file];
+        NSData *bytes = [NSData dataWithContentsOfFile:path];
+        if (!bytes) {
+            fprintf(stderr, "vgpu: cannot read %s\n", path.UTF8String);
+            return nil;
+        }
+        [code appendData:bytes];
+    }
+    return code;
+}
+
+int vg_execute(int rebuild) {
+    @autoreleasepool {
+        if (!device_source) device_source = rebuild ? read_device_source() : section("__vgpu_source");
+        if (!device_source) return 0;
+        NSString *shader = [[NSString alloc] initWithData:device_source encoding:NSUTF8StringEncoding];
+        if (!shader || sizes[0] != source.length || sizes[1] != offsets.length + modules.length ||
+            sizes[2] != sizeof state || sizes[6] != state[6]) {
+            vg_message("invalid compiler image or buffer configuration");
+            return 0;
+        }
+        for (unsigned i = 0; i < 5; i++) if (!passes[i] || !threads[i]) return 0;
+        object = [NSMutableData dataWithLength:sizes[6]];
+        char message[4096];
+        NSMutableData *files = [offsets mutableCopy];
+        [files appendData:modules];
+        memset(state, 0, 4 * sizeof(unsigned));
+        if (!vgpu_submit(shader.UTF8String, passes, source.bytes, files.bytes, sizes,
+                         threads, state, object.mutableBytes, message)) {
+            vg_message(message);
+            return 0;
+        }
+        return 1;
+    }
+}
+
+void vg_report(unsigned pos, const char *message) {
+    @autoreleasepool {
+        const unsigned *starts = offsets.bytes;
+        unsigned file = 0, line = 1, column = 1;
+        while (file+1 < paths.count && starts[file+1] <= pos) file++;
+        for (unsigned i = starts[file]; i < pos && i < source.length; i++) {
+            if (((const char *)source.bytes)[i] == '\n') { line++; column = 1; }
+            else column++;
+        }
+        fprintf(stderr, "vgpu: %s:%u:%u: %s\n", paths[file].UTF8String, line, column, message);
+    }
+}
+
+// Use the system linker directly. The compiler never needs a V executable
+// or Clang to run another self build.
+static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild) {
+    NSString *obj = [dir stringByAppendingPathComponent:@"main.o"];
+    if (![object writeToFile:obj atomically:NO]) return NO;
+    NSTask *sdk = [NSTask new];
+    sdk.launchPath = @"/usr/bin/xcrun";
+    sdk.arguments = @[@"--sdk", @"macosx", @"--show-sdk-path"];
+    NSPipe *pipe = [NSPipe pipe];
+    sdk.standardOutput = pipe;
+    if (![sdk launchAndReturnError:NULL]) return NO;
+    NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
+    [sdk waitUntilExit];
+    if (sdk.terminationStatus) return NO;
+    NSString *root = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+                      stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSMutableArray *args = [@[@"ld", @"-arch", @"arm64", @"-platform_version", @"macos",
+                              @"11.0", @"11.0", @"-syslibroot", root, @"-o", output, obj, @"-lSystem"] mutableCopy];
+    if (rebuild) {
+        NSString *rt = [dir stringByAppendingPathComponent:@"runtime.o"];
+        NSString *shader = [dir stringByAppendingPathComponent:@"compiler.metal"];
+        if (![section("__vgpu_runtime") writeToFile:rt atomically:NO]) return NO;
+        if (![device_source writeToFile:shader atomically:NO]) return NO;
+        [args addObjectsFromArray:@[rt, @"-framework", @"Foundation", @"-framework", @"Metal",
+            @"-sectcreate", @"__DATA", @"__vgpu_runtime", rt,
+            @"-sectcreate", @"__DATA", @"__vgpu_source", shader]];
+    }
+    NSTask *ld = [NSTask new];
+    ld.launchPath = @"/usr/bin/xcrun";
+    ld.arguments = args;
+    if (![ld launchAndReturnError:NULL]) return NO;
+    [ld waitUntilExit];
+    return ld.terminationStatus == 0;
+}
+
+int vg_finish(int index, int rebuild) {
+    @autoreleasepool {
+        if (index < 0 || index >= vg_argc() || !state[2] || state[2] > object.length) return 1;
+        NSString *path = index ? @((*_NSGetArgv())[index]) : @"v_gpu";
+        NSString *output = path.stringByStandardizingPath;
+        NSFileManager *fs = NSFileManager.defaultManager;
+        if (!output.isAbsolutePath) output = [fs.currentDirectoryPath stringByAppendingPathComponent:output];
+        struct stat dst, src;
+        if (stat(output.fileSystemRepresentation, &dst) == 0) {
+            for (NSString *file in paths) {
+                if (!stat(file.fileSystemRepresentation, &src) && src.st_dev == dst.st_dev &&
+                    src.st_ino == dst.st_ino) {
+                    vg_message("input and output must be different");
+                    return 1;
+                }
+            }
+        }
+        object.length = state[2];
+        if ([output hasSuffix:@".o"]) return [object writeToFile:output atomically:YES] ? 0 : 1;
+        // Stage on the destination volume so even an in-place self rebuild
+        // can atomically install the executable after a successful link.
+        NSString *dir = [output.stringByDeletingLastPathComponent
+                         stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        if (![fs createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:nil error:NULL]) {
+            vg_message("cannot create temporary link directory");
+            return 1;
+        }
+        NSString *binary = [dir stringByAppendingPathComponent:@"program"];
+        BOOL ok = link_object(dir, binary, rebuild) &&
+                  rename(binary.fileSystemRepresentation, output.fileSystemRepresentation) == 0;
+        [fs removeItemAtPath:dir error:NULL];
+        if (!ok) vg_message("link failed");
+        return ok ? 0 : 1;
+    }
+}

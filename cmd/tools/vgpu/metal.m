@@ -3,7 +3,7 @@
 
 // The bridge owns Metal resources only. All compiler state stays in GPU buffers
 // across dispatches, including the object layout and the first error location.
-static int vgpu_dispatch(const char *shader, const unsigned char *source,
+static int vgpu_submit(const char *shader, const char *const *names, const unsigned char *source,
                          const unsigned *files, const unsigned *sizes,
                          const unsigned *threads, unsigned *result,
                          unsigned char *object, char *message) {
@@ -33,15 +33,13 @@ static int vgpu_dispatch(const char *shader, const unsigned char *source,
         memcpy(state, result, sizes[2]);
         id<MTLCommandQueue> queue = [gpu newCommandQueue];
         id<MTLCommandBuffer> cmd = [queue commandBuffer];
-        NSArray *names = @[@"lex_files", @"index_functions", @"compile_functions",
-                           @"layout_object", @"write_object"];
-        for (unsigned i = 0; i < names.count; i++) {
-            id<MTLFunction> fn = [lib newFunctionWithName:names[i]];
+        for (unsigned i = 0; i < 5; i++) {
+            id<MTLFunction> fn = [lib newFunctionWithName:@(names[i])];
             id<MTLComputePipelineState> pipeline =
                 fn ? [gpu newComputePipelineStateWithFunction:fn error:&error] : nil;
             id<MTLComputeCommandEncoder> encoder = [cmd computeCommandEncoder];
             if (!pipeline || !encoder) {
-                snprintf(message, 4096, "Metal pipeline %s: %s", [names[i] UTF8String],
+                snprintf(message, 4096, "Metal pipeline %s: %s", names[i],
                          error ? error.localizedDescription.UTF8String : "unavailable");
                 return 0;
             }
@@ -62,4 +60,13 @@ static int vgpu_dispatch(const char *shader, const unsigned char *source,
         if (!result[0] && result[2] <= sizes[6]) memcpy(object, buffers[6].contents, result[2]);
         return 1;
     }
+}
+
+static int vgpu_dispatch(const char *shader, const unsigned char *source,
+                         const unsigned *files, const unsigned *sizes,
+                         const unsigned *threads, unsigned *result,
+                         unsigned char *object, char *message) {
+    const char *names[] = {"lex_files", "index_functions", "compile_functions",
+                           "layout_object", "write_object"};
+    return vgpu_submit(shader, names, source, files, sizes, threads, result, object, message);
 }

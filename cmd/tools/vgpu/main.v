@@ -22,9 +22,16 @@ mut:
 	paths   []string
 	bytes   []u8
 	offsets []u32
+	modules []u32
 }
 
 fn load_sources(path string) !Batch {
+	mut batch := Batch{}
+	batch.append_sources(path, 0)!
+	return batch
+}
+
+fn (mut batch Batch) append_sources(path string, module_id u32) ! {
 	mut paths := [path]
 	if os.is_dir(path) {
 		paths = pref.get_v_files_from_dir(path, [], 'macos')
@@ -32,8 +39,12 @@ fn load_sources(path string) !Batch {
 	if paths.len == 0 {
 		return error('no V sources in ${path}')
 	}
-	mut batch := Batch{ paths: paths }
+	if batch.offsets.len > 0 {
+		batch.offsets.pop()
+	}
 	for file in paths {
+		batch.paths << file
+		batch.modules << module_id
 		if os.file_size(file) > max_source {
 			return error('file exceeds GPU input limit: ${file}')
 		}
@@ -47,15 +58,14 @@ fn load_sources(path string) !Batch {
 		batch.bytes << [u8(0), 0, 0, 0]
 	}
 	batch.offsets << u32(batch.bytes.len)
-	return batch
 }
 
 fn (batch Batch) diagnostic(code u32, pos u32) IError {
 	messages := [
 		'',
 		'invalid token or unterminated literal',
-		'expected a function in module main',
-		'unsupported signature (expected int parameters and int or void return)',
+		'invalid module or function declaration',
+		'unsupported signature',
 		'duplicate function',
 		'missing fn main()',
 		'unbalanced braces',
@@ -68,7 +78,7 @@ fn (batch Batch) diagnostic(code u32, pos u32) IError {
 		'invalid assignment',
 		'expected a comparison',
 		'unsupported string literal',
-		'imports are not supported',
+		'cannot load imported module',
 		'integer literal out of range',
 	]
 	message := if code < messages.len { messages[code] } else { 'unknown GPU error ${code}' }
@@ -93,13 +103,43 @@ mut:
 	object []u8
 }
 
-fn compile(batch Batch) ![]u8 {
+fn compile(mut batch Batch) ![]u8 {
+	mut job := dispatch(batch)!
+	for job.state[0] == 16 {
+		// The device identified the import and returns its source span and
+		// token index. Resolve files relative to the program, then vlib.
+		start := job.state[1]
+		name := batch.bytes[start..start + job.state[2]].bytestr()
+		if !name.bytes().all(it.is_alnum() || it == `_` || it == `.`) {
+			return batch.diagnostic(16, start)
+		}
+		path := name.replace('.', os.path_separator)
+		mut dir := os.join_path(os.dir(batch.paths[0]), path)
+		if !os.is_dir(dir) {
+			dir = os.join_path(@VMODROOT, 'vlib', path)
+		}
+		if !os.is_dir(dir) {
+			return batch.diagnostic(16, start)
+		}
+		batch.append_sources(dir, job.state[3])!
+		job = dispatch(batch)!
+	}
+	if job.state[0] != 0 {
+		return batch.diagnostic(job.state[0], job.state[1])
+	}
+	if job.state[2] == 0 || job.state[2] > job.object.len {
+		return error('invalid object size returned by GPU')
+	}
+	return job.object[..int(job.state[2])]
+}
+
+fn dispatch(batch Batch) !Dispatch {
 	n := u32(batch.bytes.len)
 	// A token per byte, eight instruction slots per byte, plus space for
 	// Mach-O headers, relocations and the symbol table.
 	mut sizes := [7]u32{}
 	sizes[Buffer.source] = n
-	sizes[Buffer.files] = u32(batch.offsets.len * 4)
+	sizes[Buffer.files] = u32((batch.offsets.len + batch.modules.len) * 4)
 	sizes[Buffer.result] = 32
 	sizes[Buffer.tokens] = 12 * n
 	sizes[Buffer.functions] = max_functions * 64
@@ -119,17 +159,12 @@ fn compile(batch Batch) ![]u8 {
 	} $else {
 		return error('vgpu requires Metal on arm64 macOS')
 	}
-	if job.state[0] != 0 {
-		return batch.diagnostic(job.state[0], job.state[1])
-	}
-	if job.state[2] == 0 || job.state[2] > job.object.len {
-		return error('invalid object size returned by GPU')
-	}
-	return job.object[..int(job.state[2])]
+	return job
 }
 
-fn build(input string, output string) ! {
-	batch := load_sources(input)!
+fn compile_input(input string, output string) ![]u8 {
+	mut batch := load_sources(input)!
+	object := compile(mut batch)!
 	if os.exists(output) {
 		for file in batch.paths {
 			if os.same_file(file, output)! {
@@ -137,7 +172,11 @@ fn build(input string, output string) ! {
 			}
 		}
 	}
-	object := compile(batch)!
+	return object
+}
+
+fn build(input string, output string) ! {
+	object := compile_input(input, output)!
 	if output.ends_with('.o') {
 		os.write_file_array(output, object)!
 		return
@@ -151,21 +190,35 @@ fn build(input string, output string) ! {
 		return err
 	}
 	file.close()
-	// Pass only the completed Mach-O object to the system linker.
+	link_object(obj, output, [])!
+}
+
+fn link_object(obj string, output string, extra []string) ! {
 	sdk := os.exec(['xcrun', '--sdk', 'macosx', '--show-sdk-path'])
 	if sdk.exit_code != 0 {
 		return error(sdk.output)
 	}
-	link := os.exec(['xcrun', 'ld', '-arch', 'arm64', '-platform_version', 'macos', '11.0', '11.0',
-		'-syslibroot', sdk.output.trim_space(), '-o', os.abs_path(output), obj, '-lSystem'])
+	mut args := ['xcrun', 'ld', '-arch', 'arm64', '-platform_version', 'macos', '11.0', '11.0',
+		'-syslibroot', sdk.output.trim_space(), '-o', os.abs_path(output), obj, '-lSystem']
+	args << extra
+	link := os.exec(args)
 	if link.exit_code != 0 {
 		return error('link failed: ${link.output}')
 	}
 }
 
 fn main() {
+	$if macos && arm64 {
+		if os.args.len == 4 && os.args[1] == '-o' && os.args[3] == 'self' {
+			bootstrap(os.args[2]) or {
+				eprintln('vgpu: ${err}')
+				exit(1)
+			}
+			return
+		}
+	}
 	if os.args.len != 4 || os.args[1] != '-o' {
-		eprintln('usage: vgpu -o <program|file.o> <file.v|directory>')
+		eprintln('usage: vgpu -o <program|file.o> <file.v|directory|self>')
 		exit(2)
 	}
 	build(os.args[3], os.args[2]) or {

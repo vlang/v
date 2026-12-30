@@ -2,14 +2,14 @@
 // x29 points at 64 four-byte locals. Expression temporaries use 16-byte
 // pushes so calls always observe Apple's required stack alignment.
 enum Insn : uint {
-    Push = 0xb81f0fe0, Pop = 0xb84107e0, Load = 0xb94003a0, Store = 0xb90003a0,
+    Push = 0xf81f0fe0, Pop = 0xf84107e0, Load = 0xb94003a0, Store = 0xb90003a0,
     Call = 0x94000000, Branch = 0x14000000, Literal = 0x10000040,
     CallPuts = 0xff000001, CallPrintf = 0xff000002
 };
 
 struct Builder {
     Input b;
-    uint i, pc, limit, error, locals, reloc_count;
+    uint i, pc, limit, error, locals, reloc_count, file;
     uint names[64];
     bool writable[64];
 };
@@ -24,7 +24,7 @@ GPU void emit(LOCAL Builder &c, uint insn) {
 GPU void pop_value(LOCAL Builder &c, uint reg) {
     if (!c.error && c.b.code[c.pc-1] == Push) {
         c.pc--;
-        if (reg) emit(c, 0x2a0003e0 | reg); // mov wN, w0
+        if (reg) emit(c, 0xaa0003e0 | reg); // mov xN, x0
     } else emit(c, Pop | reg);
 }
 
@@ -82,9 +82,36 @@ GPU void reduce_op(LOCAL Builder &c, uint op) {
     emit(c, Push);
 }
 
+// ADR x0, .+8, followed by a branch over a padded NUL-terminated literal.
+// The object pass recognizes this pair and skips data when resolving BLs.
+GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s) {
+    uint words = (s.end - s.start + 2) / 4;
+    emit(c, Literal);
+    emit(c, Branch | (words + 1));
+    uint data = 0, shift = 0;
+    for (uint p = s.start+1; p < s.end-1; p++) {
+        uint ch = c.b.src[p];
+        if (!ch || ch == '$' || ch == '\\') return 15;
+        data |= ch << shift;
+        shift += 8;
+        if (shift == 32) { emit(c, data); data = shift = 0; }
+    }
+    emit(c, data);
+    return c.error;
+}
+
+GPU bool qualified_name(Input b, uint i) {
+    return b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name;
+}
+
+GPU void emit_call(LOCAL Builder &c, uint fn) {
+    if (c.b.functions[fn].external) c.reloc_count++;
+    emit(c, Call | fn);
+}
+
 // Iterative operator precedence parser. GPU kernels cannot recurse, but
 // generated functions can, including mutually recursive forward references.
-GPU uint expression(LOCAL Builder &c, bool condition, bool call_statement = false) {
+GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_statement = false) {
     GLOBAL Token *t = c.b.tokens;
     Operator ops[64];
     uint depth = 0, comparison_depth = 0;
@@ -93,10 +120,36 @@ GPU uint expression(LOCAL Builder &c, bool condition, bool call_statement = fals
         uint k = t[c.i].kind;
         if (operand) {
             if (depth == 64) return 11;
+            // Only a complete C string literal can supply an &char argument.
+            if (depth && ops[depth-1].kind == Invoke) {
+                Operator call = ops[depth-1];
+                if (call.commas >= c.b.functions[call.target].argc) return 10;
+                if (c.b.functions[call.target].string_args & (1u << call.commas)) {
+                    if (!word(c.b, c.i, "c") || t[c.i+1].kind != StringLit ||
+                        (t[c.i+2].kind != ',' && t[c.i+2].kind != ')')) return 10;
+                    uint err = string_literal(c, t[c.i+1]);
+                    if (err) return err;
+                    c.i += 2;
+                    emit(c, Push);
+                    operand = false;
+                    continue;
+                }
+            }
             if (k == '-' || k == '(') {
                 ops[depth++] = Operator{uint(k == '-' ? Negate : Group), 0, 0};
                 c.i++;
                 continue;
+            }
+            bool qualified = k == Name && qualified_name(c.b, c.i);
+            bool external = qualified && word(c.b, c.i, "C");
+            uint mod = file_module(c.b, c.file);
+            if (qualified) {
+                if (!external) {
+                    mod = qualifier_module(c.b, c.file, c.i);
+                    if (!mod) return 9;
+                }
+                c.i += 2;
+                if (t[c.i+1].kind != '(') return 9;
             }
             if (k == Number) {
                 bool negative = depth && ops[depth-1].kind == Negate;
@@ -115,7 +168,12 @@ GPU uint expression(LOCAL Builder &c, bool condition, bool call_statement = fals
                 if (v >> 16) emit(c, 0x72a00000 | ((v >> 16) << 5));
             } else if (k == Name && t[c.i+1].kind == '(') {
                 uint fn = 0;
-                while (fn < c.b.state->count && !same(c.b, c.i, c.b.functions[fn].name)) fn++;
+                for (; fn < c.b.state->count; fn++) {
+                    Function target = c.b.functions[fn];
+                    if (bool(target.external) != external || !same(c.b, c.i, target.name)) continue;
+                    if (external || (file_module(c.b, target.file) == mod &&
+                                     (!qualified || target.exported))) break;
+                }
                 if (fn == c.b.state->count) return 9;
                 if (!c.b.functions[fn].returns_int && !(call_statement && !depth)) return 9;
                 c.i += 2;
@@ -124,7 +182,7 @@ GPU uint expression(LOCAL Builder &c, bool condition, bool call_statement = fals
                     continue;
                 }
                 if (c.b.functions[fn].argc) return 10;
-                emit(c, Call | fn);
+                emit_call(c, fn);
                 if (call_statement && !depth) { c.i++; return c.error; }
             } else if (k == Name) {
                 int slot = lookup(c, c.i);
@@ -162,7 +220,7 @@ GPU uint expression(LOCAL Builder &c, bool condition, bool call_statement = fals
                 uint n = op.commas + 1;
                 if (n != c.b.functions[op.target].argc) return 10;
                 while (n) pop_value(c, --n);
-                emit(c, Call | op.target);
+                emit_call(c, op.target);
                 if (call_statement && !depth) { c.i++; return c.error; }
                 emit(c, Push);
             }
@@ -177,25 +235,13 @@ GPU uint expression(LOCAL Builder &c, bool condition, bool call_statement = fals
     return c.error;
 }
 
-// ADR x0, .+8, followed by a branch over a padded NUL-terminated literal.
-// The object pass recognizes this pair and skips data when resolving BLs.
 GPU uint println_call(LOCAL Builder &c) {
     GLOBAL Token *t = c.b.tokens;
     if (t[++c.i].kind != '(') return 7;
     if (t[++c.i].kind == StringLit) {
         Token s = t[c.i++];
-        uint words = (s.end - s.start + 2) / 4;
-        emit(c, Literal);
-        emit(c, Branch | (words + 1));
-        uint data = 0, shift = 0;
-        for (uint p = s.start+1; p < s.end-1; p++) {
-            uint ch = c.b.src[p];
-            if (!ch || ch == '$' || ch == '\\') return 15;
-            data |= ch << shift;
-            shift += 8;
-            if (shift == 32) { emit(c, data); data = shift = 0; }
-        }
-        emit(c, data);
+        uint err = string_literal(c, s);
+        if (err) return err;
         emit(c, CallPuts);
     } else {
         uint err = expression(c, false);
@@ -302,7 +348,7 @@ GPU uint statements(LOCAL Builder &c, uint end, bool returns_int) {
             if (err) return err;
             continue;
         }
-        if (t[c.i].kind == Name && t[c.i+1].kind == '(') {
+        if (t[c.i].kind == Name && (t[c.i+1].kind == '(' || qualified_name(c.b, c.i))) {
             uint err = expression(c, false, true);
             if (err) return err;
             continue;
@@ -349,12 +395,12 @@ GPU uint statements(LOCAL Builder &c, uint end, bool returns_int) {
 
 GPU void compile_body(Input b, uint id) {
     GLOBAL Function &f = b.functions[id];
-    Builder c = {b, f.body, f.base, f.limit, 0, 0, 0, {}, {}};
+    Builder c = {b, f.body, f.base, f.limit, 0, 0, 0, f.file, {}, {}};
     emit(c, 0xa9bf7bfd); // stp x29, x30, [sp, #-16]!
     emit(c, 0xd10403ff); // sub sp, sp, #256
     emit(c, 0x910003fd); // mov x29, sp
     for (uint j = 0; j < f.argc; j++) {
-        uint name = f.args + j * 3;
+        uint name = f.name + 2 + j * 3;
         if (lookup(c, name) >= 0) { f.error = 3; f.pos = b.tokens[name].start; return; }
         c.names[c.locals++] = name;
         emit(c, Store | (j << 10) | j);
