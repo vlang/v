@@ -564,16 +564,19 @@ fn get_option_payload[T](val ?T) T {
 	return val or { T{} }
 }
 
-fn put_encoded_field(mut fields map[string]Any, key string, value Any) {
-	match value {
-		DateTime, Date, Time {
-			if value.str() == '' {
-				return
-			}
-		}
-		else {}
+// is_empty_temporal returns whether `value` is a date or time without text,
+// which has no TOML representation.
+fn is_empty_temporal(value Any) bool {
+	return match value {
+		DateTime, Date, Time { value.str() == '' }
+		else { false }
 	}
-	fields[key] = value
+}
+
+fn put_encoded_field(mut fields map[string]Any, key string, value Any) {
+	if !is_empty_temporal(value) {
+		fields[key] = value
+	}
 }
 
 fn encode_struct[T](typ T) map[string]Any {
@@ -668,13 +671,16 @@ fn to_any[T](value T) Any {
 	} $else $if T is $array {
 		mut arr := []Any{cap: value.len}
 		for v in value {
-			arr << to_any(v)
+			element := to_any(v)
+			if !is_empty_temporal(element) {
+				arr << element
+			}
 		}
 		return arr
 	} $else $if T is $map {
 		mut mmap := map[string]Any{}
 		for key, val in value {
-			mmap['${key}'] = to_any(val)
+			put_encoded_field(mut mmap, '${key}', to_any(val))
 		}
 		return mmap
 	} $else {
