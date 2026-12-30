@@ -1126,7 +1126,11 @@ const max_field_spread_depth = 16
 // Both length passes must see the same list nesting. Parentheses do not
 // contribute elements or consume a level of the spread budget.
 fn (g &Generator) field_spread_operand(id flat.NodeId) flat.NodeId {
-	mut operand := g.a.child(g.a.node(id), 0)
+	return g.unparenthesized(g.a.child(g.a.node(id), 0))
+}
+
+fn (g &Generator) unparenthesized(id flat.NodeId) flat.NodeId {
+	mut operand := id
 	mut node := g.a.node(operand)
 	for node.kind == .paren && node.value == '' && node.children_count == 1 && !node.is_mut {
 		operand = g.a.child(node, 0)
@@ -1177,6 +1181,11 @@ fn (g &Generator) stable_field_spread(id flat.NodeId, state State) bool {
 	operand := g.field_spread_operand(id)
 	part := g.a.node(operand)
 	if part.is_mut { return false }
+	if g.is_fixed_literal(part) {
+		// The postfix ! fixes the array length and has no effect of its own.
+		literal := g.a.child_node(part, 0)
+		return !g.a.children_of(literal).any(g.is_spread(it)) && g.stable_field_array(literal, state)
+	}
 	if part.kind in [.array_literal, .array_init] {
 		return g.stable_field_array(part, state)
 	}
@@ -1226,7 +1235,7 @@ fn (mut g Generator) local_spread_lengths(value &flat.Node, depth int, mut parts
 			if spread { known = false }
 			continue
 		}
-		if part.kind == .array_literal {
+		if part.kind == .array_literal || g.is_fixed_literal(part) {
 			// Ordinary sublists are already counted by literal_array_length.
 			if g.a.children_of(part).any(g.is_spread(it)) {
 				known = g.local_spread_lengths(part, depth + 1, mut parts, mut state)!

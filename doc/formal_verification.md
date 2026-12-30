@@ -753,6 +753,14 @@ With `interface Entry {}` and `mut a := []Entry{}`, the literal in
 `a << [true, false]` takes its element type from `a` and adds two entries.
 Given `flags := [true, false]`, `a << flags` adds the array as a single entry,
 and `a << ...flags` adds its two elements. Even `a << []bool{}` adds one entry.
+The verifier counts the elements inside a literal too. For example,
+`a << [...flags, false]` adds three entries. Both `a = flags` and
+`a = [true, false]` replace the contents of `a` with two entries.
+When assigning literals to several arrays at once, each array keeps its own
+element type. This also applies to arrays of sums. For `type Flag = []bool | bool`
+and `mut b := []Flag{}`, `b = [true, false]` sets the length to two, and a
+subsequent `b << [true, false]` increases it to three.
+
 The verifier also tracks these lengths after cloning a slice of a fixed array of
 `Entry`. It leaves the stored values unknown. When a type alias, a conditional
 declaration or a generic function makes the append count uncertain, the verifier

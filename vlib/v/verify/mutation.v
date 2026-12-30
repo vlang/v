@@ -153,6 +153,16 @@ const max_zero_elements = 64
 // The largest length an array initializer may request.
 const max_i32 = 2147483647
 
+fn (g &Generator) array_init_type_name(node &flat.Node, file string) string {
+	// A qualified main.Entry names the local declaration even when this
+	// file also imports an Entry from another module.
+	if node.typ_text().starts_with('[]main.') {
+		item := g.type_key_at(node, node.value_text())
+		if item in g.boxed_types { return '[]${item}' }
+	}
+	return g.type_name_at(file, node.typ_text())
+}
+
 fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	text := node.typ_text()
 	fixed := text.starts_with('[') && !text.starts_with('[]')
@@ -264,7 +274,7 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 			term:         g.fresh_array(element)
 			length:       length
 			fixed_length: fixed_length
-			type_name:    if element == .opaque { g.type_name_at(file, text) } else { '' }
+			type_name:    if element == .opaque { g.array_init_type_name(node, file) } else { '' }
 		}
 	}
 	mut type_name := ''
@@ -280,7 +290,7 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 				rows = g.is_row_type(item)
 			}
 		} else {
-			type_name = g.type_name_at(file, text)
+			type_name = g.array_init_type_name(node, file)
 		}
 	}
 	// `init: []int{len: n}` allocates every row, and runs no code of its own.
@@ -425,6 +435,62 @@ fn (target Value) reassigned_array(value Value) Value {
 		type_name:      target.type_name
 		alias_name:     target.alias_name
 		inferred_rows:  target.inferred_rows
+	}
+}
+
+// A list assigned to an existing array of sums or interfaces takes its
+// element type from the destination. This applies to each parallel RHS too.
+fn (mut g Generator) array_assignment_value(id flat.NodeId, target Value, mut state State) !Value {
+	if target.fixed_length < 0 && target.element_type == .opaque && target.alias_name == '' {
+		source := g.a.node(g.unparenthesized(id))
+		element := element_type_name(target.type_name)
+		if source.kind == .array_literal && source.typ == 0 && !source.is_mut
+			&& element !in g.aliases && (g.boxed_types[element] or { flat.empty_node }) != flat.empty_node {
+			return g.boxed_array_literal(source, mut state)
+		}
+		if source.kind in [.ident, .array_init] && g.empty_interface_element(target) != '' {
+			// Assignment converts each scalar to an interface element.
+			value := g.expression(id, mut state)!
+			if value.typ == .array && value.fixed_length < 0 && value.alias_name == ''
+				&& (value.element_type.is_scalar() || value.element_type.is_float()) {
+				return g.adopt_shape(source, value, .array, '', .opaque, -1, target.type_name, state)
+			}
+			return value
+		}
+	}
+	return g.expression(id, mut state)
+}
+
+// The payloads can have different scalar types. Evaluate each once and
+// retain the length of the new array, without modeling its elements.
+fn (mut g Generator) boxed_array_literal(source &flat.Node, mut state State) !Value {
+	children := g.a.children_of(source)
+	if !children.any(g.is_spread(it)) {
+		return g.unmodeled_array_literal_from(source, false, children, false, mut state)
+	}
+	if g.declares_checked_types() || !children.all(g.stable_field_spread(it, state)) {
+		return g.spread_literal(source, false, '', mut state)
+	}
+	mut parts := []string{}
+	if !g.local_spread_lengths(source, 0, mut parts, mut state)! {
+		return Value{ typ: .opaque }
+	}
+	minimum, _ := g.literal_array_length(source, '', 0) or { return Value{ typ: .opaque } }
+	mut length := '(_ bv${minimum} ${g.word_bits})'
+	for i, part in parts {
+		length = if i == 0 && minimum == 0 {
+			part
+		} else {
+			g.grown_length(source, length, part, false, mut state)
+		}
+	}
+	g.uses_arrays = true
+	return Value{
+		typ:          .array
+		element_type: .opaque
+		term:         g.fresh_array(.opaque)
+		length:       length
+		fixed_length: -1
 	}
 }
 
@@ -810,16 +876,12 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 		return g.failure(node, 'cannot append to a fixed array')
 	}
 	rhs_id := g.a.child(node, 1)
-	source := g.a.node(rhs_id)
 	opaque_elements := destination.element_type == .opaque
 	interface_element := g.empty_interface_element(destination)
-	literal := interface_element != '' && source.kind == .array_literal && source.typ == 0
-		&& !g.a.children_of(source).any(g.is_spread(it))
-		&& (source.children_count < 2 || !g.can_change(rhs_id))
-	rhs := if literal {
-		// The destination supplies the literal's element type. Its payloads
-		// can have different scalar types and each expression still runs.
-		g.unmodeled_array_literal_from(source, false, g.a.children_of(source), false, mut state)!
+	source := g.a.node(if interface_element != '' { g.unparenthesized(rhs_id) } else { rhs_id })
+	rhs := if interface_element != '' && source.kind == .array_literal && source.typ == 0
+		&& !source.is_mut {
+		g.boxed_array_literal(source, mut state)!
 	} else if interface_element != '' && g.is_spread(rhs_id) {
 		g.forgotten_value(g.a.child(source, 0), mut state)!
 	} else if unmodeled := g.opaque_operand(rhs_id, state) {
@@ -914,7 +976,7 @@ fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value, int
 	if value.typ == .void { return g.failure(node, 'cannot append a void expression') }
 	if interface_element != '' {
 		rhs := g.a.child(node, 1)
-		source := g.a.node(rhs)
+		source := g.a.node(g.unparenthesized(rhs))
 		if g.is_spread(rhs) {
 			if value.typ == .array { return value.length }
 			// A spread can dereference an array pointer of unknown length.
@@ -931,7 +993,7 @@ fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value, int
 				// from another module. Otherwise a scalar array is one value.
 				if interface_element.all_after_last('.') !in g.alias_short_names
 					&& (value.element_type.is_scalar() || value.element_type.is_float()
-						|| item == 'string') {
+						|| item == 'string' || container_text(item).starts_with('[]')) {
 					return ''
 				}
 			}

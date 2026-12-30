@@ -149,8 +149,16 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State, mut arra
 	} else if node.kind == .decl_assign {
 		g.expression_for_storage(id, .opaque, mut state)!
 	} else if node.op == .assign {
-		target := state.bindings[g.a.child_node(node, 0).value].value.typ
-		g.expression_for_storage(id, if target.is_float() { target } else { Scalar.void }, mut state)!
+		target := state.bindings[g.a.child_node(node, 0).value].value
+		if target.typ == .array {
+			g.array_assignment_value(id, target, mut state)!
+		} else {
+			g.expression_for_storage(id, if target.typ.is_float() {
+				target.typ
+			} else {
+				Scalar.void
+			}, mut state)!
+		}
 	} else {
 		g.expression(id, mut state)!
 	}

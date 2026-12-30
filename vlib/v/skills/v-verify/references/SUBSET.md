@@ -1264,8 +1264,9 @@ fn main() {
 ```
 
 For an array of empty interfaces, a bare literal takes its element type from the
-destination. A named `[]bool` or an explicit `[]bool{}` adds one entry. Use `...`
-to append the elements of the named array.
+destination. Appending a named `[]bool` or an explicit `[]bool{}` adds one entry.
+Use `...` to append the elements of the named array. Assigning the named array
+directly replaces the entries with its elements.
 
 ```v compile
 module main
@@ -1285,6 +1286,13 @@ fn main() {
 	assert entries.len == 6
 	entries << []bool{}
 	assert entries.len == 7
+
+	entries = flags
+	assert entries.len == 2
+	entries << [...flags, false]
+	assert entries.len == 5
+	entries = [true, 2]
+	assert entries.len == 2
 }
 ```
 

@@ -281,8 +281,11 @@ the declaring file. When a conditional declaration or import leaves the variants
 the verifier considers both possible append lengths.
 For `interface Entry {}` and `mut a := []Entry{}`, the verifier counts two entries
 for `a << [true, false]`. With `flags := [true, false]`, it counts one entry for
-`a << flags` and two for `a << ...flags`. The same rules apply to a cloned slice
-of `[1]Entry[false]`. The verifier checks the payload expressions and tracks the
+`a << flags`, two for `a << ...flags` and three for `a << [...flags, false]`.
+Both `a = flags` and `a = [true, false]` set the length to two. Assigning a
+literal to an array of sums or interfaces preserves its declared element type,
+including in parallel assignments. The same rules apply to a cloned slice of
+`[1]Entry[false]`. The verifier checks the payload expressions and tracks the
 length while leaving the interface values unknown.
 When an `if` or `match` selects between dynamic arrays of rows, the bounds check
 uses the selected length even if only one branch names its row type explicitly.

@@ -1615,13 +1615,15 @@ fn (mut g Generator) multi_assignment(node &flat.Node, count int, mut state Stat
 		for i in 0 .. count {
 			lhs := g.a.node(children[2 * i])
 			rhs_id := children[2 * i + 1]
-			enum_name := if node.kind == .assign && lhs.kind == .ident {
-				(state.bindings[lhs.value] or { Binding{} }).value.enum_name
+			target := if node.kind == .assign && lhs.kind == .ident {
+				(state.bindings[lhs.value] or { Binding{} }).value
 			} else {
-				''
+				Value{}
 			}
-			values << if enum_name != '' {
-				g.expecting_enum(rhs_id, enum_name, mut state)!
+			values << if target.typ == .array {
+				g.array_assignment_value(rhs_id, target, mut state)!
+			} else if target.enum_name != '' {
+				g.expecting_enum(rhs_id, target.enum_name, mut state)!
 			} else {
 				g.expression(rhs_id, mut state)!
 			}

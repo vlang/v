@@ -204,6 +204,71 @@ fn sliced() {
 	}
 }
 
+fn test_reassigned_arrays_keep_the_declared_element_type() ! {
+	config := appends_config() or { return }
+	source := 'module main
+interface Entry {}
+type Flag = []bool | bool
+fn reassigned() {
+	mut a := []main.Entry{}
+	a = [true, false]
+	a << (([true, false]))
+	assert a.len == 4
+	a << ([]bool{})
+	a << [][]bool{}
+	assert a.len == 6
+	a << []main.Entry{}
+	assert a.len == 6
+}
+fn parallel() {
+	mut a := []Entry{}
+	mut b := []Entry{}
+	mut old := 42
+	a, old = [true, 2], a.len
+	assert old == 0
+	b = [false, true]
+	a << b
+	assert a.len == 4
+}
+fn variants() {
+	mut flags := []Flag{}
+	flags = [true, false]
+	assert flags.len == 2
+	flags << [true, false]
+	assert flags.len == 3
+}
+fn converted() {
+	mut a := []Entry{}
+	flags := [true, false]
+	a = flags
+	a << flags
+	assert a.len == 3
+	assert flags.len == 2
+	a = []bool{len: 2, init: false}
+	assert a.len == 2
+}
+fn spread(flags []bool) {
+	if flags.len != 2 { return }
+	mut a := []Entry{}
+	a = [...flags, false]
+	assert a.len == 3
+	a << [1, ...flags[1..], "end"]
+	assert a.len == 6
+	a << [...[...flags, true], false]
+	assert a.len == 10
+	a = [...flags, ...[true, false]!]
+	assert a.len == 4
+}'
+	for bits in [32, 64] {
+		program := generate_partial('assigned_arrays.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 14
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
 fn test_empty_interface_array_appends_check_payloads_and_wrong_lengths() ! {
 	config := appends_config() or { return }
 	program := generate_partial('interface_arrays.v', 'interface Entry {}
@@ -228,6 +293,22 @@ fn checked(i int) {
 	b := [1, 2]
 	a << [true, b[i]]
 	assert a.len == 2
+}
+fn assigned(i int) {
+	mut a := []Entry{}
+	b := [1]
+	a = [false, b[i]]
+	assert a.len == 2
+}
+fn listed() {
+	mut a := []Entry{}
+	flags := [true, false]
+	a << [...flags, true]
+	assert a.len == 2
+}
+fn overflow(flags []bool) {
+	mut a := []Entry{}
+	a = [...flags, true]
 }', 64)!
 	assert program.skipped.len == 0, program.skipped.str()
 	mut failures := []string{}
@@ -240,8 +321,9 @@ fn checked(i int) {
 		}
 	}
 	failures.sort()
-	assert failures == ['checked element index is in bounds', 'pointer assertion', 'single assertion',
-		'spread assertion']
+	assert failures == ['assigned element index is in bounds', 'checked element index is in bounds',
+		'listed assertion', 'overflow sequence length is in range', 'pointer assertion',
+		'single assertion', 'spread assertion']
 }
 
 fn test_empty_interface_append_context_can_be_ambiguous() ! {
