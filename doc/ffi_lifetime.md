@@ -59,8 +59,8 @@ a resolved declaration are skipped.
 Annotations on C declarations are trusted claims: the C implementation, not the
 compiler, upholds them. The declaration author must verify them. The standalone
 FastC backend rejects V functions carrying these contracts; use the C backend.
-Cached dependencies are re-read from source when contracts are present so their
-declarations stay visible.
+Lifetime contracts other than C `noescape` still cause the compiler to re-read
+cached dependencies from source.
 
 Buffer-length checking beyond schema validation, ownership-transfer enforcement
 for `returns_owned`, and borrow tracking for `returns_borrowed` are deferred to later phases.
