@@ -1061,6 +1061,9 @@ fn parse_quoted_string(src string) !string {
 		return error('yaml: invalid quoted string')
 	}
 	quote := src[0]
+	if quoted_terminated(src, quote) {
+		src = src[..quoted_content_end(src, quote)]
+	}
 	body := src[1..src.len - 1]
 	inner := fold_quoted_inner(if quote == `"` { join_escaped_lines(body) } else { body })
 	if quote == `'` {
@@ -1209,7 +1212,43 @@ fn fold_quoted_inner(inner string) string {
 	return sb.str()
 }
 
-// quoted_terminated reports whether `s` (which starts with a `quote` byte)
+fn quoted_content_end(s string, quote u8) int {
+	mut i := 1
+	if quote == `'` {
+		for i < s.len {
+			if s[i] == `'` {
+				if i + 1 < s.len && s[i + 1] == `'` {
+					i += 2
+					continue
+				}
+				return i + 1
+			}
+			i++
+		}
+	} else {
+		mut esc := false
+		for i < s.len {
+			ch := s[i]
+			if esc {
+				esc = false
+				i++
+				continue
+			}
+			if ch == `\\` {
+				esc = true
+				i++
+				continue
+			}
+			if ch == `"` {
+				return i + 1
+			}
+			i++
+		}
+	}
+	return s.len
+}
+
+// quoted_terminated reports whether// quoted_terminated reports whether `s` (which starts with a `quote` byte)
 // ends with the matching closing quote, taking single-quote `''` doubling and
 // double-quote `\` escapes into account.
 fn quoted_terminated(s string, quote u8) bool {
