@@ -175,9 +175,9 @@ For projects using ranges, `v outdated` prints these columns for installed depen
 
 `-` means no tagged version is available. Unlike `Current`, the other columns inspect remote
 release tags; `Resolvable` also reads candidate manifests. This command changes neither installed
-checkouts nor the lockfile. Outside constrained projects, `v outdated` reports all installed
-packages using the same columns. In this case, `Resolvable` considers direct root requirements
-when available.
+checkouts nor the lockfile. Outside constrained projects, `v outdated` uses the same columns
+but omits Git branches that are ahead of their upstream with no missing commits.
+In this case, `Resolvable` considers direct root requirements when available.
 
 For Git checkouts, `v upgrade` selects modules with upstream commits missing locally.
 Local commits alone do not trigger an upgrade.

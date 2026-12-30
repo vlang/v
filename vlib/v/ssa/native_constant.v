@@ -94,16 +94,17 @@ fn (mut b Builder) register_native_initializers() {
 		for index in 0 .. node.children_count {
 			field_id := b.a.child(&node, index)
 			field := b.a.node(field_id)
-			if field.children_count == 0 || field.value.starts_with('C.') {
+			if field.value.starts_with('C.') || (field.children_count == 0
+				&& (node.kind != .global_decl || !flat.source_type_shape(field.typ).has(.array_type))) {
 				continue
 			}
 			name := native_global_name(module_name, field.value)
 			if name in ['g_main_argc', 'g_main_argv'] {
 				continue
 			}
-			expr_id := b.a.child(field, 0)
 			is_const := node.kind == .const_decl
 			if is_const {
+				expr_id := b.a.child(field, 0)
 				if !b.native_const_requires_storage(expr_id, module_name, mut cache, mut visiting) {
 					continue
 				}

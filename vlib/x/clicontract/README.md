@@ -28,8 +28,10 @@ are optional. To supply these fields, construct an `ErrorEnvelope` directly.
 Its version defaults to `clicontract.version`. Use `to_json()` to render the
 diagnostic, since fields supplied directly can contain unfiltered text.
 
-`redact_secrets` replaces `Bearer ...`, `sk-...`, `ghp_...` and
-`api_key=...` style tokens with `[REDACTED]`. Quoted values can contain escaped
+`redact_secrets` masks Bearer tokens, Basic authorization headers, URL userinfo,
+`sk-` and `ghp_` keys with `[REDACTED]`. It also masks values named `api_key`,
+`api-key`, `apikey`, `token`, `secret` or `password` in assignments, colon-separated
+pairs and JSON strings. Quoted values can contain escaped
 quotes. An unquoted value extends to the next whitespace. The serializer
 filters all string fields. Keep sensitive data out of diagnostics, since
 unrecognized formats can still appear in the output.

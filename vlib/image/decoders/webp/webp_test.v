@@ -836,16 +836,24 @@ fn test_malformed_vp8_bad_codeword() ! {
 
 const truncated_vp8l_chunk = chunk_bytes('VP8L', [u8(0x2f), 0, 0, 0])
 
-fn test_malformed_vp8x_reserved_bytes() ! {
-	vp8x := chunk_bytes('VP8X', [u8(0), 1, 0, 0, 9, 0, 0, 9, 0, 0]) // reserved byte nonzero
-	vp8l := truncated_vp8l_chunk
-	expect_fail(riff_wrap('WEBP', [vp8x, vp8l]), 'vp8x reserved')!
-}
-
-fn test_malformed_vp8x_reserved_flags() ! {
-	vp8x := chunk_bytes('VP8X', [u8(0xC1), 0, 0, 0, 9, 0, 0, 9, 0, 0]) // reserved flag bits set
-	vp8l := truncated_vp8l_chunk
-	expect_fail(riff_wrap('WEBP', [vp8x, vp8l]), 'vp8x reserved flags')!
+fn test_ignores_vp8x_and_alph_reserved_fields() ! {
+	data := read_golden('lossy_alpha_8', 'webp')!
+	assert data[12..16].bytestr() == 'VP8X'
+	assert data[30..34].bytestr() == 'ALPH'
+	original := decode(data)!
+	for offset, mask in {
+		20: u8(0xc1)
+		21: u8(0xff)
+		22: u8(0xff)
+		23: u8(0xff)
+		38: u8(0xc0)
+	} {
+		mut modified := data.clone()
+		modified[offset] |= mask
+		img := decode(modified)!
+		assert img.width == original.width && img.height == original.height
+		assert img.rgba == original.rgba
+	}
 }
 
 fn test_malformed_alph_without_vp8x() ! {
@@ -981,4 +989,14 @@ fn test_metadata_of_a_truncated_file_is_an_error() ! {
 	data := read_golden('test', 'webp')!
 	decode_metadata(data[..data.len / 2]) or { return }
 	return error('expected an error for a truncated file')
+}
+
+fn test_lossy_alpha_flag_without_alpha_chunk() ! {
+	data := read_golden('lossy_rgb_8', 'webp')!
+	original := decode(data)!
+	header := chunk_bytes('VP8X', vp8x_bytes(0x10, original.width, original.height))
+	extended := riff_wrap('WEBP', [header, data[12..]])
+	img := decode(extended)!
+	assert img.rgba == original.rgba
+	assert img.rgba[3] == 255
 }

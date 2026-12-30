@@ -222,3 +222,78 @@ fn test_sequential_consumes_each_line_ending_once() ! {
 		assert reader.has_data() == 0
 	}
 }
+
+fn test_get_row_single_row() {
+	mut reader := csv_reader_from_string('a,b,c\n')!
+	defer {
+		reader.dispose_csv_reader()
+	}
+	assert reader.get_row(0)! == ['a', 'b', 'c']
+}
+
+fn test_get_row_last_row_without_final_newline() {
+	mut reader := csv_reader_from_string('a,b\n1,2')!
+	defer {
+		reader.dispose_csv_reader()
+	}
+	assert reader.get_row(1)! == ['1', '2']
+}
+
+fn test_build_header_dict_empty_first_value_stays_string() {
+	mut reader := csv_reader_from_string('id,name\n1,\n2,bob\n')!
+	defer {
+		reader.dispose_csv_reader()
+	}
+	reader.build_header_dict(GetHeaderConf{})!
+	assert reader.get_cellt(x: 1, y: 2)! == CellValue('bob')
+}
+
+fn test_comment_with_quote_is_ignored() {
+	mut reader := csv_reader_from_string('# 5" pipes\na,b\n')!
+	defer {
+		reader.dispose_csv_reader()
+	}
+	assert reader.get_cell(x: 0, y: 0)! == 'a'
+}
+
+fn test_hash_in_first_cell_is_not_comment() {
+	mut reader := csv_reader_from_string('lang,year\nC#,2000\nV,2019\n')!
+	defer {
+		reader.dispose_csv_reader()
+	}
+	assert reader.get_row(1)! == ['C#', '2000']
+}
+
+fn test_final_cell_boundaries_and_comment_at_eof() ! {
+	for text in ['one', 'one\n# ignored "'] {
+		mut reader := csv_reader_from_string(text)!
+		defer { reader.dispose_csv_reader() }
+		assert reader.get_row(0)! == ['one']
+		assert reader.get_row(1)!.len == 0
+	}
+	mut reader := csv_reader_from_string('a,b\n1,')!
+	defer { reader.dispose_csv_reader() }
+	assert reader.get_row(1)! == ['1', '']
+}
+
+fn test_random_access_counts_respect_eof_and_end_index() ! {
+	for mapped in [true, false] {
+		for text in ['one\ntwo', 'one\ntwo\n', 'one\ntwo\n# ignored'] {
+			mut reader := csv_reader(scr_buf: text.str, scr_buf_len: text.len, create_map_csv: mapped)!
+			defer { reader.dispose_csv_reader() }
+			assert reader.rows_count()! == 2
+		}
+		text := 'one\ntwo,extra\nthird\n'
+		mut reader := csv_reader(
+			scr_buf:        text.str
+			scr_buf_len:    text.len
+			end_index:      7
+			create_map_csv: mapped
+		)!
+		defer { reader.dispose_csv_reader() }
+		assert reader.rows_count()! == 2
+		if mapped {
+			assert reader.get_row(1)! == ['two']
+		}
+	}
+}

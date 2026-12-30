@@ -1807,7 +1807,7 @@ fn run_good_module_fixture_project(v_bin string, name string, flags string, case
 		imports << 'import ${module_name}'
 		calls << "\t\t'${case.name}' { ${module_name}.exercise() }"
 	}
-	files['main.v'] = "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
+	files['main.v'] = "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
 	good_bin := compile_good_project(v_bin, name, flags, files, '')
 	for case in cases {
 		out := run_good_binary(good_bin, case.name, case.name)
@@ -2332,7 +2332,7 @@ fn main() {
 		files['${case.name}.v'] = case.source.replace_once('fn main()', 'fn ${case.name}()')
 		calls << "\t\t'${case.name}' { ${case.name}() }"
 	}
-	files['main.v'] = "import os\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
+	files['main.v'] = "fn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
 	good_bin := compile_good_project(v_bin, 'runtime_type_and_value_semantics', '', files, '')
 	for case in cases {
 		out := run_good_binary(good_bin, case.name, case.name)

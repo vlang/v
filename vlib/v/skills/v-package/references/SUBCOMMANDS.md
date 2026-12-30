@@ -40,6 +40,8 @@ widens direct requirements to the newest release and rewrites `v.mod`, and
 ## outdated
 
 `v outdated` lists the installed modules that have a newer version available.
+Outside version-range projects, a Git branch with only local commits is omitted.
+It appears again when the upstream branch also gains commits.
 
 ## audit
 

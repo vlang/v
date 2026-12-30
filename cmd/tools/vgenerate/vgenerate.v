@@ -100,7 +100,7 @@ fn valid_field_name(name string) bool {
 		return false
 	}
 	first := name[0]
-	if !(first == `_` || (first >= `a` && first <= `z`)) {
+	if name != '_' && (first < `a` || first > `z`) {
 		return false
 	}
 	for c in name.bytes()[1..] {

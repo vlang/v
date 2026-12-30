@@ -75,7 +75,8 @@ mut:
 	sequences map[string]string
 	// last_insert_table is the table targeted by the most recent `insert`,
 	// used by `last_id` to pick the right sequence.
-	last_insert_table string
+	last_insert_table    string
+	last_insert_sequence string
 	// record_calls/calls are a test-only boundary: when enabled, `exec`
 	// records its arguments and returns an empty result instead of calling OCI.
 	record_calls bool
@@ -99,16 +100,6 @@ fn column_buffer_size(data_size int, data_type u16) int {
 	return if data_size < min_size { min_size } else { data_size + 1 }
 }
 
-fn (col &Column) check_fetch(position int) ! {
-	// OCI reports the original length in the indicator, or -2 if it cannot fit.
-	if col.rcode == 1406 || col.ind > 0 || col.ind == -2 || int(col.rlen) > col.buf.len {
-		return error('oracle: column ${position} truncated during fetch')
-	}
-	if col.rcode != 0 {
-		return error('oracle: column ${position} fetch failed (ORA-${col.rcode})')
-	}
-}
-
 // is_connected reports whether this connection currently owns live OCI handles.
 pub fn (conn &Connection) is_connected() bool {
 	return conn.is_open
@@ -129,9 +120,15 @@ pub fn (mut conn Connection) connect(cfg Config) ! {
 		return error('oracle: config needs a user')
 	}
 
+	mut attached := false
+	mut started := false
+	defer {
+		if !conn.is_open {
+			conn.free_handles(attached, started)
+		}
+	}
 	mut rc := C.OCIEnvCreate(&conn.env, u32(oci_threaded), 0, 0, 0, 0, 0, 0)
 	conn.check(rc, 'OCIEnvCreate')!
-	conn.is_open = true
 
 	rc = C.OCIHandleAlloc(conn.env, voidptr(&conn.err), u32(htype_error), 0, 0)
 	conn.check(rc, 'OCIHandleAlloc(error)')!
@@ -141,6 +138,7 @@ pub fn (mut conn Connection) connect(cfg Config) ! {
 
 	rc = C.OCIServerAttach(conn.srv, conn.err, voidptr(dsn.str), dsn.len, u32(oci_default))
 	conn.check(rc, 'OCIServerAttach')!
+	attached = true
 
 	rc = C.OCIHandleAlloc(conn.env, voidptr(&conn.svc), u32(htype_svcctx), 0, 0)
 	conn.check(rc, 'OCIHandleAlloc(svcctx)')!
@@ -163,11 +161,13 @@ pub fn (mut conn Connection) connect(cfg Config) ! {
 
 	rc = C.OCISessionBegin(conn.svc, conn.err, conn.usr, u32(oci_cred_rdbms), u32(oci_default))
 	conn.check(rc, 'OCISessionBegin')!
+	started = true
 
 	rc = C.OCIAttrSet(conn.svc, u32(htype_svcctx), conn.usr, 0, u32(attr_session), conn.err)
 	conn.check(rc, 'OCIAttrSet(session)')!
 
 	conn.dsn = dsn
+	conn.is_open = true
 }
 
 // close releases every OCI handle owned by this connection. It is safe to call
@@ -176,13 +176,25 @@ pub fn (mut conn Connection) close() {
 	if !conn.is_open {
 		return
 	}
-	if conn.usr != voidptr(0) {
+	conn.free_handles(true, true)
+	conn.is_open = false
+	conn.last_insert_table = ''
+	conn.last_insert_sequence = ''
+	conn.sequences.clear()
+}
+
+fn (mut conn Connection) free_handles(attached bool, started bool) {
+	if started {
 		C.OCISessionEnd(conn.svc, conn.err, conn.usr, u32(oci_default))
+	}
+	if conn.usr != voidptr(0) {
 		C.OCIHandleFree(conn.usr, u32(htype_session))
 		conn.usr = voidptr(0)
 	}
-	if conn.srv != voidptr(0) {
+	if attached {
 		C.OCIServerDetach(conn.srv, conn.err, u32(oci_default))
+	}
+	if conn.srv != voidptr(0) {
 		C.OCIHandleFree(conn.srv, u32(htype_server))
 		conn.srv = voidptr(0)
 	}
@@ -198,7 +210,6 @@ pub fn (mut conn Connection) close() {
 		C.OCIHandleFree(conn.env, u32(htype_env))
 		conn.env = voidptr(0)
 	}
-	conn.is_open = false
 }
 
 // exec prepares and executes `query`, binds `params` by position (`:1`, `:2`,
@@ -406,19 +417,22 @@ pub fn (mut conn Connection) rollback_to(name string) ! {
 	conn.exec('ROLLBACK TO SAVEPOINT ${name}', [])!
 }
 
-// release_savepoint releases a named savepoint.
+// release_savepoint validates the name and leaves cleanup to the transaction.
+// Oracle has no RELEASE SAVEPOINT statement.
 pub fn (mut conn Connection) release_savepoint(name string) ! {
 	if !valid_savepoint(name) {
 		return error('oracle: invalid savepoint name')
 	}
-	conn.exec('RELEASE SAVEPOINT ${name}', [])!
+	if !conn.is_open && !conn.record_calls {
+		return error('oracle: connection is not open')
+	}
 }
 
 // last_id returns CURRVAL of the sequence backing the most recent `insert`,
 // or 0 when that table had no serial field. The sequence is resolved per table
 // so inserting into one table never reads another table's sequence.
 pub fn (mut conn Connection) last_id() int {
-	sequence := conn.sequences[conn.last_insert_table]
+	sequence := conn.last_insert_sequence
 	if sequence == '' {
 		return 0
 	}
@@ -451,4 +465,16 @@ pub fn (conn &Connection) error_message() string {
 	}
 	text := unsafe { (&msg[0]).vstring() }
 	return 'ORA-${code}: ${text}'
+}
+
+fn (col &Column) check_fetch(position int) ! {
+	if col.ind == -1 {
+		return
+	}
+	if col.ind > 0 || col.ind == -2 || col.rcode == 1406 || int(col.rlen) > col.buf.len {
+		return error('oracle: truncated value in column ${position}')
+	}
+	if col.rcode != 0 {
+		return error('oracle: fetch error in column ${position} (OCI code ${col.rcode})')
+	}
 }

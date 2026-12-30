@@ -9,6 +9,9 @@ V's `time` module, provides utilities for working with time and dates:
 - stop watches for accurately measuring time durations
 - sleeping for a period of time
 
+`Duration.debug()` breaks down the full signed duration range into units. Zero displays as
+`Duration: 0s`.
+
 `time.until(t)` returns `t - time.now()` as a `time.Duration`, complementing
 `time.since(t)`. As with `Time` subtraction, the interval must fit in `Duration`;
 representable intervals are positive for future times and negative for past times.
@@ -152,6 +155,8 @@ in the same way: the calendar fields stay as written, and `t.zone()` returns a
 fixed zone with that offset (in seconds east of UTC). Inputs ending in `Z`,
 `+00:00` or `-00:00` (or `+0000`, `-0000`, `UT` and `GMT` for `parse_rfc2822`)
 give plain UTC values without a location.
+`parse_iso8601` also accepts hour-only offsets such as `+05` and `-03`. They have the
+same meaning as `+05:00` and `-03:00`. Both `+00` and `-00` denote UTC.
 
 ```v
 import time

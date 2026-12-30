@@ -56,6 +56,9 @@ fn (mut e Eval) comptime_parse_string_format(format string) !ComptimeStringForma
 		`E`, `f`, `F`, `g`, `G`, `r`, `R`, `p`] {
 		return error('vmeta: invalid string interpolation format `${format}`')
 	}
+	if f.precision < 0 && f.verb in [`e`, `E`] {
+		f.precision = 6
+	}
 	return f
 }
 

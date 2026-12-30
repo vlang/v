@@ -1808,6 +1808,14 @@ assumed by later checks.
 
 ## Integer literal restrictions
 
+For `>>>`, the compiler shifts an untyped left operand at the width of `int`.
+Use an explicit cast such as `i64(-1)` to fix the width for verification.
+
+```v
+assert (-1 >>> 1) == (int(-1) >>> 1)
+assert i64(-1) >>> 60 == 15
+```
+
 Some C-backend constant expressions use narrower or unsigned intermediate
 types. The verifier rejects ambiguous cases rather than proving a different
 computation:

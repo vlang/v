@@ -343,6 +343,32 @@ folded: >
 	assert doc.value('folded').string() == 'hello world\n\nnext paragraph\n'
 }
 
+fn test_literal_block_preserves_spaces_after_indentation() ! {
+	doc := parse_text('a: |\n  x\n     \n  y\n \n  \n  z\nb: ok')!
+	assert doc.value('a').string() == 'x\n   \ny\n\n\nz\n'
+	assert doc.value('b').string() == 'ok'
+}
+
+fn test_folded_block_preserves_spaces_after_indentation() ! {
+	doc := parse_text('a: >\n  x\n     \n  y\nb: ok\n')!
+	assert doc.value('a').string() == 'x\n   \ny\n'
+	assert doc.value('b').string() == 'ok'
+	assert parse_text('a: >2-\n  x\n   \n')!.value('a').string() == 'x\n '
+	assert parse_text('a: >\n  x\n  \n  y\n')!.value('a').string() == 'x\ny\n'
+}
+
+fn test_literal_block_without_detected_indentation() ! {
+	doc := parse_text('a: |\n\nb: ok')!
+	assert doc.value('a').string() == ''
+	assert doc.value('b').string() == 'ok'
+}
+
+fn test_literal_block_chomping_preserves_whitespace_content() ! {
+	doc := parse_text('a: |-\n  x\n   \n\nb: |+\n  y\n  \t \n\nc: ok')!
+	assert doc.value('a').string() == 'x\n '
+	assert doc.value('b').string() == 'y\n\t \n\n'
+}
+
 fn test_parse_rejects_tabs_in_indentation() {
 	if _ := parse_text('a:\n\tb: 1\n') {
 		assert false, 'tabs in indentation should error'
@@ -1135,6 +1161,20 @@ fn test_flow_scalar_alias_keys() ! {
 	}
 }
 
+fn test_tag_on_document_start_before_collection() ! {
+	assert parse_text('--- !\nk: v')!.to_json() == '{"k":"v"}'
+	assert parse_text('--- ! # non-specific\n- one')!.to_json() == '["one"]'
+	assert parse_text('--- "!"')!.to_json() == '"!"'
+	assert parse_text('--- !mytag\nk: v')!.to_json() == '{"k":"v"}'
+	assert parse_text('--- !!seq # items\n\n- one\n- two\n...')!.to_json() == '["one","two"]'
+	assert parse_text('--- !mytag &root\nk: v')!.value('k').string() == 'v'
+	assert parse_text('--- !!map\n&root\nk: v')!.value('k').string() == 'v'
+	assert parse_text('--- !!str\n...')!.to_json() == '""'
+	if _ := parse_text('--- *missing\nk: v') {
+		assert false, 'an alias cannot be skipped as a tag'
+	}
+}
+
 fn test_yaml_collection_properties() ! {
 	assert parse_text('&x\n- a\n- b')!.to_json() == '["a","b"]'
 	assert parse_text('k:\n  &x\n  a: b\nother: *x')!.value('other.a').string() == 'b'
@@ -1146,4 +1186,51 @@ fn test_yaml_collection_properties() ! {
 
 fn test_empty_tagged_anchor_and_alias() ! {
 	assert parse_text('k:\n  &x !!str\nother: *x')!.to_json() == '{"k":"","other":""}'
+}
+
+fn test_tabs_in_block_scalar_content() ! {
+	assert parse_text('a: |2\n  \t\n  y')!.value('a').string() == '\t\ny\n'
+	assert parse_text('a: |\n  x\n  \ty')!.value('a').string() == 'x\n\ty\n'
+	assert parse_text('a: |\n  \tx\n  y')!.value('a').string() == '\tx\ny\n'
+	assert parse_text('a: >2\n  \tx\n  y')!.value('a').string() == '\tx\ny\n'
+	if _ := parse_text('a: |2\n \tx') {
+		assert false, 'a tab cannot replace required indentation'
+	}
+}
+
+fn test_parse_anchor_name_with_colon() ! {
+	doc := parse_text('&a: key: value\nfoo: *a:')!
+	assert doc.to_json() == '{"key":"value","foo":"key"}'
+}
+
+fn test_parse_tab_as_separation_in_continuation_line() ! {
+	doc := parse_text('foo:\n \tbar')!
+	assert doc.to_json() == '{"foo":"bar"}'
+	// A leading tab is still rejected as indentation.
+	if _ := parse_text('a:\n\tb: 1\n') {
+		assert false, 'tab indentation must be rejected'
+	} else {
+		assert err.msg().contains('tabs are not supported')
+	}
+}
+
+fn test_parse_set_with_explicit_keys() ! {
+	doc := parse_text('--- !!set\n? a\n? b')!
+	assert doc.to_json() == '{"a":null,"b":null}'
+	// Explicit key followed by an explicit value line.
+	explicit := parse_text('? a\n: 1\n')!
+	assert explicit.to_json() == '{"a":1}'
+}
+
+fn test_anchored_mapping_keys_and_duplicate_explicit_keys() ! {
+	assert parse_text('- &k key: *k')!.value('[0].key').string() == 'key'
+	assert parse_text('- &k key: value\n- *k')!.value('[1]').string() == 'key'
+	assert parse_text('&x a: b\nc: *x')!.to_json() == '{"a":"b","c":"a"}'
+	assert parse_text('? &name key\n: *name')!.to_json() == '{"key":"key"}'
+	assert parse_text('- first: 1\n  &k second: *k')!.value('[0].second').string() == 'second'
+	if _ := parse_text('? a\n: 1\na: 2') {
+		assert false
+	} else {
+		assert err.msg().contains('duplicate mapping key')
+	}
 }

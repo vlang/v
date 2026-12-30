@@ -40,12 +40,14 @@ const tag_samples_per_pixel = 277
 const tag_rows_per_strip = 278
 const tag_strip_byte_counts = 279
 const tag_planar_config = 284
+const tag_predictor = 317
 const tag_color_map = 320
 const tag_tile_width = 322
 const tag_tile_length = 323
 const tag_tile_offsets = 324
 const tag_tile_byte_counts = 325
 const tag_extra_samples = 338
+const tag_sample_format = 339
 
 const photometric_white_is_zero = 0
 const photometric_black_is_zero = 1
@@ -363,11 +365,20 @@ fn (mut d TiffDecoder) parse_header() ! {
 
 fn (mut d TiffDecoder) parse_ifd(offset int) !([]IfdEntry, int) {
 	count := d.read_u16(offset)!
-	mut entries := []IfdEntry{len: count}
+	mut entries := []IfdEntry{cap: count}
 	mut pos := offset + 2
-	for i in 0 .. count {
+	for _ in 0 .. count {
 		d.require(pos, 12)!
 		tag := d.read_u16(pos)!
+		// Skip unrelated metadata without interpreting its type or following its offset.
+		if tag !in [tag_image_width, tag_image_length, tag_bits_per_sample, tag_compression,
+			tag_photometric, tag_fill_order, tag_strip_offsets, tag_samples_per_pixel,
+			tag_rows_per_strip, tag_strip_byte_counts, tag_planar_config, tag_color_map,
+			tag_tile_width, tag_tile_length, tag_tile_offsets, tag_tile_byte_counts, tag_extra_samples,
+			tag_sample_format, tag_predictor] {
+			pos += 12
+			continue
+		}
 		ftype := d.read_u16(pos + 2)!
 		value_count := d.read_u32(pos + 4)!
 		if type_size(ftype) == 0 {
@@ -385,7 +396,7 @@ fn (mut d TiffDecoder) parse_ifd(offset int) !([]IfdEntry, int) {
 			d.require(value_offset, total)!
 			values = d.read_values_at(value_offset, ftype, value_count)!
 		}
-		entries[i] = IfdEntry{
+		entries << IfdEntry{
 			tag:    tag
 			ftype:  ftype
 			count:  value_count
@@ -482,6 +493,14 @@ fn (d &TiffDecoder) validate_page(page []IfdEntry) ! {
 	if spp < 1 || spp > 4 {
 		return error('Unsupported TIFF SamplesPerPixel: ${spp}')
 	}
+	if formats := get_tag(page, tag_sample_format) {
+		for format in formats {
+			// Unsigned integers and undefined samples retain their raw values.
+			if format !in [1, 4] {
+				return error('Unsupported TIFF SampleFormat: ${format}')
+			}
+		}
+	}
 	// Check the byte size of both planar samples and the native RGBA arena.
 	limit := max_int / int(sizeof(int)) - 16
 	if width > limit / height / (spp + 4) {
@@ -492,7 +511,7 @@ fn (d &TiffDecoder) validate_page(page []IfdEntry) ! {
 	if !(eff_len == 1 || eff_len == spp) {
 		return error('TIFF BitsPerSample count ${bps.len} != SamplesPerPixel ${spp}')
 	}
-	first_bps := if bps.len == 0 { 8 } else { bps[0] }
+	first_bps := if bps.len == 0 { 1 } else { bps[0] }
 	for depth in bps {
 		if !supported_bit_depth(depth) {
 			return error('Unsupported TIFF BitsPerSample: ${depth}')
@@ -511,6 +530,10 @@ fn (d &TiffDecoder) validate_page(page []IfdEntry) ! {
 	compression := get_short(page, tag_compression, compression_none)
 	if !(compression == compression_none || compression == compression_lzw || compression == compression_packbits) {
 		return error('Unsupported TIFF compression: ${compression}')
+	}
+	predictor := get_short(page, tag_predictor, 1)
+	if predictor !in [1, 2] {
+		return error('Unsupported TIFF Predictor: ${predictor}')
 	}
 	planar := get_short(page, tag_planar_config, planar_chunky)
 	if planar != planar_chunky && planar != planar_separate {
@@ -567,6 +590,35 @@ fn (d &TiffDecoder) validate_page(page []IfdEntry) ! {
 // Sample unpacking
 // ============================================================================
 
+// Each TIFF row starts on a byte boundary, including inside compressed blocks.
+fn row_bytes(samples int, bits int) int {
+	return int((i64(samples) * bits + 7) / 8)
+}
+
+// predictor_stride is the distance to the same component of the previous pixel.
+// A separate plane stores only one component per pixel.
+fn predictor_stride(page []IfdEntry, planar int, spp int) int {
+	if get_short(page, tag_predictor, 1) != 2 {
+		return 0
+	}
+	return if planar == planar_chunky { spp } else { 1 }
+}
+
+fn (mut d TiffDecoder) decode_samples(raw []u8, bits int, samples_per_row int, rows int, stride int) ![]int {
+	mut values := d.unpack_samples(raw, bits, samples_per_row, rows)!
+	if stride > 0 {
+		// Horizontal differencing resets on each row and wraps at the sample depth.
+		mask := (1 << bits) - 1
+		for row in 0 .. rows {
+			base := row * samples_per_row
+			for i in base + stride .. base + samples_per_row {
+				values[i] = (values[i] + values[i - stride]) & mask
+			}
+		}
+	}
+	return values
+}
+
 fn (mut d TiffDecoder) unpack_samples(raw []u8, bits int, samples_per_row int, rows int) ![]int {
 	total := samples_per_row * rows
 	if bits == 8 {
@@ -593,7 +645,7 @@ fn (mut d TiffDecoder) unpack_samples(raw []u8, bits int, samples_per_row int, r
 		return error('Unsupported TIFF BitsPerSample: ${bits}')
 	}
 	mask := (1 << bits) - 1
-	bytes_per_row := (samples_per_row * bits + 7) / 8
+	bytes_per_row := row_bytes(samples_per_row, bits)
 	if raw.len < bytes_per_row * rows {
 		return error('TIFF sub-byte sample data is truncated')
 	}
@@ -830,6 +882,7 @@ fn (mut d TiffDecoder) decode_strips(page []IfdEntry, width int, height int, spp
 		rows_per_strip = height
 	}
 
+	stride := predictor_stride(page, planar, spp)
 	plane_size := width * height
 	mut planes := d.arena.alloc_ints(spp * plane_size)!
 
@@ -845,10 +898,10 @@ fn (mut d TiffDecoder) decode_strips(page []IfdEntry, width int, height int, spp
 				rows_in_strip = height - row_start
 			}
 			d.arena.reset_strip()
-			expected := (samples_per_row * rows_in_strip * bits + 7) / 8
+			expected := row_bytes(samples_per_row, bits) * rows_in_strip
 			mut raw := d.read_block(offsets[s], byte_counts[s])!
 			raw = d.decompress(raw, compression, expected)!
-			vals := d.unpack_samples(raw, bits, samples_per_row, rows_in_strip)!
+			vals := d.decode_samples(raw, bits, samples_per_row, rows_in_strip, stride)!
 			need := rows_in_strip * samples_per_row
 			for idx in 0 .. need {
 				row_local := idx / samples_per_row
@@ -877,10 +930,10 @@ fn (mut d TiffDecoder) decode_strips(page []IfdEntry, width int, height int, spp
 					rows_in_strip = height - row_start
 				}
 				d.arena.reset_strip()
-				expected := (samples_per_row * rows_in_strip * bits + 7) / 8
+				expected := row_bytes(samples_per_row, bits) * rows_in_strip
 				mut raw := d.read_block(offsets[arr_idx], byte_counts[arr_idx])!
 				raw = d.decompress(raw, compression, expected)!
-				vals := d.unpack_samples(raw, bits, samples_per_row, rows_in_strip)!
+				vals := d.decode_samples(raw, bits, samples_per_row, rows_in_strip, stride)!
 				base := row_start * width
 				for j in 0 .. rows_in_strip * samples_per_row {
 					planes[plane * plane_size + base + j] = vals[j]
@@ -904,25 +957,26 @@ fn (mut d TiffDecoder) decode_tiles(page []IfdEntry, width int, height int, spp 
 	tiles_down := (height + tile_h - 1) / tile_h
 	tiles_total := tiles_across * tiles_down
 
+	stride := predictor_stride(page, planar, spp)
 	plane_size := width * height
 	mut planes := d.arena.alloc_ints(spp * plane_size)!
 
 	if planar == planar_chunky {
 		samples_per_row := tile_w * spp
-		expected := (samples_per_row * tile_h * bits + 7) / 8
+		expected := row_bytes(samples_per_row, bits) * tile_h
 		for ty in 0 .. tiles_down {
 			for tx in 0 .. tiles_across {
 				tidx := ty * tiles_across + tx
 				d.arena.reset_strip()
 				mut raw := d.read_block(offsets[tidx], byte_counts[tidx])!
 				raw = d.decompress(raw, compression, expected)!
-				vals := d.unpack_samples(raw, bits, samples_per_row, tile_h)!
+				vals := d.decode_samples(raw, bits, samples_per_row, tile_h, stride)!
 				place_tile(mut planes, vals, width, height, spp, tx, ty, tile_w, tile_h, true, 0)
 			}
 		}
 	} else {
 		samples_per_row := tile_w
-		expected := (samples_per_row * tile_h * bits + 7) / 8
+		expected := row_bytes(samples_per_row, bits) * tile_h
 		for plane in 0 .. spp {
 			for ty in 0 .. tiles_down {
 				for tx in 0 .. tiles_across {
@@ -933,7 +987,7 @@ fn (mut d TiffDecoder) decode_tiles(page []IfdEntry, width int, height int, spp 
 					d.arena.reset_strip()
 					mut raw := d.read_block(offsets[arr_idx], byte_counts[arr_idx])!
 					raw = d.decompress(raw, compression, expected)!
-					vals := d.unpack_samples(raw, bits, samples_per_row, tile_h)!
+					vals := d.decode_samples(raw, bits, samples_per_row, tile_h, stride)!
 					place_tile(mut planes, vals, width, height, spp, tx, ty, tile_w, tile_h, false, plane)
 				}
 			}
@@ -999,33 +1053,51 @@ fn (mut d TiffDecoder) photometric_to_rgba(planes []int, page []IfdEntry, width 
 	max_sample := (1 << bits) - 1
 	d.max_sample = max_sample
 
-	if photometric == photometric_white_is_zero {
-		for i in 0 .. n {
-			gray := max_sample - planes[i]
-			rgba[i * 4] = gray
-			rgba[i * 4 + 1] = gray
-			rgba[i * 4 + 2] = gray
-			rgba[i * 4 + 3] = max_sample
+	color_channels := if photometric == photometric_rgb { 3 } else { 1 }
+	mut alpha_plane := -1
+	mut associated := false
+	if extra := get_tag(page, tag_extra_samples) {
+		for index, kind in extra {
+			if color_channels + index >= spp {
+				break
+			}
+			if kind in [1, 2] {
+				alpha_plane = (color_channels + index) * plane_size
+				associated = kind == 1
+				break
+			}
 		}
-	} else if photometric == photometric_black_is_zero {
-		for i in 0 .. n {
-			gray := planes[i]
-			rgba[i * 4] = gray
-			rgba[i * 4 + 1] = gray
-			rgba[i * 4 + 2] = gray
-			rgba[i * 4 + 3] = max_sample
-		}
-	} else if photometric == photometric_rgb {
-		extra := get_tag(page, tag_extra_samples) or { [] }
-		has_alpha := spp >= 4 && extra.len >= 1
-		for i in 0 .. n {
+	}
+	for i in 0 .. n {
+		alpha := if alpha_plane >= 0 { planes[alpha_plane + i] } else { max_sample }
+		if photometric == photometric_rgb {
 			rgba[i * 4] = planes[i]
 			rgba[i * 4 + 1] = planes[plane_size + i]
 			rgba[i * 4 + 2] = planes[2 * plane_size + i]
-			rgba[i * 4 + 3] = if has_alpha { planes[3 * plane_size + i] } else { max_sample }
+		} else {
+			gray := if photometric == photometric_white_is_zero {
+				max_sample - planes[i]
+			} else {
+				planes[i]
+			}
+			rgba[i * 4] = gray
+			rgba[i * 4 + 1] = gray
+			rgba[i * 4 + 2] = gray
 		}
-	} else {
-		return error('Unsupported TIFF PhotometricInterpretation: ${photometric}')
+		if associated && alpha < max_sample {
+			// Unpremultiply before reducing 16-bit samples to RGBA8.
+			for c in 0 .. 3 {
+				value := rgba[i * 4 + c]
+				rgba[i * 4 + c] = if alpha == 0 {
+					0
+				} else if value >= alpha {
+					max_sample
+				} else {
+					int((i64(value) * max_sample + alpha / 2) / alpha)
+				}
+			}
+		}
+		rgba[i * 4 + 3] = alpha
 	}
 	return rgba
 }
@@ -1040,12 +1112,21 @@ fn (mut d TiffDecoder) decode_page(page []IfdEntry) ![]int {
 	height := get_short(page, tag_image_length, 0)
 	spp := get_short(page, tag_samples_per_pixel, 1)
 	bps := get_tag(page, tag_bits_per_sample) or { []int{} }
-	bits := if bps.len == 0 { 8 } else { bps[0] }
+	bits := if bps.len == 0 { 1 } else { bps[0] }
 	photometric := get_short(page, tag_photometric, 0)
 	compression := get_short(page, tag_compression, compression_none)
 	planar := get_short(page, tag_planar_config, planar_chunky)
 
-	d.init_arena(width, height, spp, bits, max_block_samples(width, height, spp, page))!
+	block_width := get_short(page, tag_tile_width, width)
+	rows := get_short(page, tag_rows_per_strip, height)
+	strip_height := if rows > 0 && rows < height { rows } else { height }
+	block_height := if has_tag(page, tag_tile_width) {
+		get_short(page, tag_tile_length, 0)
+	} else {
+		strip_height
+	}
+	samples_per_row := if planar == planar_separate { block_width } else { block_width * spp }
+	d.init_arena(width, height, spp, bits, samples_per_row, block_height)!
 	mut planes := []int{}
 	if has_tag(page, tag_tile_width) {
 		planes = d.decode_tiles(page, width, height, spp, bits, planar, compression)!
@@ -1055,31 +1136,15 @@ fn (mut d TiffDecoder) decode_page(page []IfdEntry) ![]int {
 	return d.photometric_to_rgba(planes, page, width, height, spp, bits, photometric)!
 }
 
-// max_block_samples returns the largest single strip/tile sample count for the
-// page, so the per-strip scratch/byte regions are sized to cover an overhanging
-// edge tile (whose full-tile sample count can exceed the image area).
-fn max_block_samples(width int, height int, spp int, page []IfdEntry) int {
-	mut m := spp * width * height
-	if has_tag(page, tag_tile_width) {
-		tile_w := get_short(page, tag_tile_width, 0)
-		tile_h := get_short(page, tag_tile_length, 0)
-		tile_samples := tile_w * spp * tile_h
-		if tile_samples > m {
-			m = tile_samples
-		}
-	}
-	return m
-}
-
 // init_arena sizes the decode scratch regions from the page geometry. It frees
 // any previous page's arena first so multi-page decode reuses one arena.
-fn (mut d TiffDecoder) init_arena(width int, height int, spp int, bits int, max_block_samples int) !void {
+fn (mut d TiffDecoder) init_arena(width int, height int, spp int, bits int, samples_per_row int, rows int) !void {
 	d.arena.free_all()
 	plane_total := spp * width * height
 	native_total := width * height * 4
 	d.arena.ints = []int{len: plane_total + native_total + 16}
-	d.arena.bytes = []u8{len: (max_block_samples * bits + 7) / 8 + 16}
-	d.arena.scratch = []int{len: max_block_samples + 16}
+	d.arena.bytes = []u8{len: row_bytes(samples_per_row, bits) * rows + 16}
+	d.arena.scratch = []int{len: samples_per_row * rows + 16}
 }
 
 // free_owned releases the parse-time owned arrays: every page's entry value

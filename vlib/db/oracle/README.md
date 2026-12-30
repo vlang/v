@@ -99,20 +99,33 @@ fn main() {
 Transactions are available through both the explicit methods
 (`begin`, `commit`, `rollback`, `savepoint`, `rollback_to`,
 `release_savepoint`) and the ORM transaction helpers.
+Oracle keeps savepoints until the transaction ends or the name is reused.
+`release_savepoint` checks the name and connection without sending SQL.
+
+A failed connection attempt releases partially allocated handles and leaves
+the connection ready for another attempt. Fetching a truncated column reports
+an error with the column position.
 
 ## SQL generation
 
-The driver reuses the `.default` dialect in `vlib/orm` and rewrites only the
-`LIMIT/OFFSET` tail into Oracle's standard form:
+The driver uses the ORM's standard pagination syntax. An offset without a limit
+produces `OFFSET :1 ROWS` when there are no preceding parameters. With a limit
+and offset the placeholders retain their original numbering.
 
 ```sql
 OFFSET :2 ROWS FETCH FIRST :1 ROWS ONLY
 ```
 
+The ORM reads `u32` and `u64` columns as unsigned values across their full ranges.
 Identifiers are quoted with `"`. Types map to `NUMBER` for integers,
 `NUMBER` for floats, and `VARCHAR2(4000)` for strings. A `serial` field gets a
 named sequence (`<table>_<field>_SEQ`) used as the column default, and
-`last_id()` reads that sequence's `CURRVAL`.
+`last_id()` reads that sequence's `CURRVAL`. For `id int @[primary; serial; sql: 'user_id']`,
+the default applies to the `user_id` column and the sequence name still uses `id`.
+An ORM insert uses the serial field metadata to resolve that sequence even
+when a different connection created the table.
+Generated `INSERT`, `UPDATE` and `DELETE` statements omit the client terminator.
+Raw SQL supplied to `exec` is passed through unchanged.
 
 ## Limitations
 

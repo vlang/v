@@ -513,7 +513,7 @@ fn make() int {
 
 fn widths() int {
 	a := u8(255)
-	b := i8(255)
+	b := i8(u8(255))
 	return a * 1000 + (b + 100)
 }
 

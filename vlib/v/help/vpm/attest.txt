@@ -1,0 +1,17 @@
+Sign an installed module's content hash or verify an attestation signature.
+
+Usage:
+  v attest keygen [-o FILE]
+  v attest MODULE -key FILE [-o FILE]
+  v attest verify FILE
+
+The keygen command writes a private Ed25519 seed to v-attest.key and prints
+the public key. Keep the seed private.
+
+Signing writes MODULE.attestation.json using the seed supplied with -key.
+Use -o to choose a different output file for key generation or signing.
+Both commands require a new file.
+
+The verify command checks the signature using the public key embedded in the
+attestation. Compare that key independently with the expected signer's key.
+Verification does not check the installed module's contents.
