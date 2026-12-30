@@ -73,6 +73,11 @@ fn main() {
 		obj.hits = 9
 	}) or { println("unexpected error") }
 	println(t.hits)
+	step := 7
+	change(mut t, fn [step] (mut obj Target) {
+		obj.hits += step
+	}) or { println("unexpected error") }
+	println(t.hits)
 	run(fn (x int) ! {
 		return error("expected")
 	}) or { println(err.msg()) }

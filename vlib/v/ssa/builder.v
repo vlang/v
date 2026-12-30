@@ -18195,6 +18195,33 @@ fn (mut b Builder) coerce_expr_for_type(id flat.NodeId, value ValueID, param_typ
 	return value
 }
 
+// A captured literal installs its code pointer in a closure thunk. Adapt the
+// lifted function before the thunk is created, preserving the capture context.
+fn (mut b Builder) adapt_captured_result_callback(value ValueID, expected TypeID) {
+	if isnil(b.tc) || b.m.values[value].kind != .instruction {
+		return
+	}
+	cast := b.m.instrs[b.m.values[value].index]
+	if cast.op != .bitcast || b.m.values[cast.operands[0]].kind != .instruction {
+		return
+	}
+	create := b.m.instrs[b.m.values[cast.operands[0]].index]
+	if create.op != .call || create.operands.len != 4
+		|| b.m.values[create.operands[0]].name != b.tc.closure_runtime_name('closure.closure_create_with_data') {
+		return
+	}
+	code := create.operands[1]
+	if b.m.values[code].kind != .instruction {
+		return
+	}
+	ptr := b.m.instrs[b.m.values[code].index]
+	if ptr.op == .bitcast && b.m.values[ptr.operands[0]].kind == .func_ref {
+		if adapted := b.void_result_callback(ptr.operands[0], expected) {
+			b.m.rewrite_instruction(code, .bitcast, [adapted])
+		}
+	}
+}
+
 // A void function does not accept the result storage passed to a fn (...) ! callback.
 // Keep the original signature for direct calls and return success through a wrapper.
 fn (mut b Builder) void_result_callback(value ValueID, expected TypeID) ?ValueID {
@@ -18234,10 +18261,13 @@ fn (mut b Builder) build_typed_call_arg(id flat.NodeId, param_type TypeID, allow
 		}
 	}
 	value := b.build_expr(id)
-	if b.m.target.ptr_size == 8 && b.m.values[value].kind == .func_ref
-		&& b.m.type_store.types[param_type].kind == .func_t {
-		if adapted := b.void_result_callback(value, param_type) {
-			return adapted
+	if b.m.target.ptr_size == 8 && b.m.type_store.types[param_type].kind == .func_t {
+		if b.m.values[value].kind == .func_ref {
+			if adapted := b.void_result_callback(value, param_type) {
+				return adapted
+			}
+		} else if b.a.nodes[int(id)].kind == .cast_expr {
+			b.adapt_captured_result_callback(value, param_type)
 		}
 	}
 	value_type := b.value_type(value)
