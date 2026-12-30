@@ -6520,7 +6520,7 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 			value := tc.a.node(value_id)
 			if value.kind == .ident && tc.ownership_prescan_reads_global(value_id, value.value)
 				&& !tc.ownership_fn_declares_local(fn_node, value.value)
-				&& tc.resolve_type(value_id) is String {
+				&& tc.resolve_type(value_id) is String && !tc.ownership_decl_is_generic(fn_node) {
 				return true, true, true
 			}
 		}
@@ -6816,7 +6816,7 @@ fn (mut tc TypeChecker) ownership_prescan_param_str_call(fn_node flat.Node, id f
 // struct parameter or receiver of `fn_node`, as in `fn (b Borrowed) str() string { return
 // b.name }`. Under -autofree such a parameter borrows the caller's storage, so the checker
 // clones the returned field (ownership_mark_returned_value_param_projection) and the caller
-// receives a new string.
+// receives a new string. An instance of a generic function returns the field itself.
 fn (mut tc TypeChecker) ownership_prescan_returns_value_param_field(fn_node flat.Node, id flat.NodeId) bool {
 	if !tc.autofree_mode || fn_node.skip_ownership_drops() {
 		return false
@@ -6841,6 +6841,7 @@ fn (mut tc TypeChecker) ownership_prescan_returns_value_param_field(fn_node flat
 		if param.kind == .param && param.value == base.value {
 			return !param.is_mut && param.op != .amp
 				&& unalias_type(tc.parse_type(param.typ)) is Struct
+				&& !tc.ownership_decl_is_generic(fn_node)
 		}
 	}
 	return false

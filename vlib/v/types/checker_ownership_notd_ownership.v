@@ -157,6 +157,11 @@ pub fn (tc &TypeChecker) ownership_builtin_returns_fresh_string(_ string) bool {
 	return false
 }
 
+// ownership_error_method_returns_copy reports no copies without ownership checking.
+pub fn (tc &TypeChecker) ownership_error_method_returns_copy(_ string) bool {
+	return false
+}
+
 // ownership_fn_returns_fresh_string reports no fresh string returns without ownership checking.
 pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
 	return false
