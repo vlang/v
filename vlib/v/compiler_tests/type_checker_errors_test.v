@@ -220,17 +220,34 @@ fn compile_good_module_batch(compiler string, name string, cases []TypeCheckerRu
 	return compile_good_project(compiler, name, files, '')
 }
 
-fn run_good_main_batch(compiler string, name string, cases []TypeCheckerRuntimeCase, extra_files map[string]string) string {
-	mut files := extra_files.clone()
+struct MainModuleFixtures {
+mut:
+	bin string
+}
+
+const main_module_fixtures = &MainModuleFixtures{}
+
+// Compile both groups once, even when the storage test runs first.
+fn run_main_module_cases(cases []TypeCheckerRuntimeCase) string {
+	mut fixtures := main_module_fixtures
+	if fixtures.bin == '' {
+		fixtures.bin = compile_main_module_fixtures()
+	}
+	run_good_batch_cases(fixtures.bin, cases)
+	return fixtures.bin
+}
+
+fn compile_main_module_fixtures() string {
+	mut cases := main_module_qualification_cases()
+	cases << main_module_storage_cases()
+	mut files := main_module_support_files()
 	mut calls := []string{cap: cases.len}
 	for case in cases {
 		files['${case.name}.v'] = case.source.replace_once('fn main() {', 'fn ${case.name}() {')
 		calls << "\t\t'${case.name}' { ${case.name}() }"
 	}
 	files['main.v'] = "module main\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
-	good_bin := compile_good_project(compiler, name, files, '')
-	run_good_batch_cases(good_bin, cases)
-	return good_bin
+	return compile_good_project(v_bin, 'main_module', files, '')
 }
 
 fn run_good_batch_cases(good_bin string, cases []TypeCheckerRuntimeCase) {
@@ -240,8 +257,8 @@ fn run_good_batch_cases(good_bin string, cases []TypeCheckerRuntimeCase) {
 	}
 }
 
-fn test_main_module_qualification() {
-	good_bin := run_good_main_batch(v_bin, 'main_module_qualification', [
+fn main_module_qualification_cases() []TypeCheckerRuntimeCase {
+	return [
 		TypeCheckerRuntimeCase{'qualified_import_calls', 'module main
 
 import moda
@@ -288,7 +305,11 @@ fn main() {
 		TypeCheckerRuntimeCase{'good_module_qualified_enum_if_expression', "module main\n\nimport mode\n\nfn selected() mode.Kind {\n\treturn if true {\n\t\tmode.Kind.hybrid\n\t} else {\n\t\tmode.Kind.portable\n\t}\n}\n\nfn main() {\n\tassert selected() == .hybrid\n\tprintln('ok')\n}\n", 'ok'},
 		TypeCheckerRuntimeCase{'good_module_qualified_enum_alias_selector', "module main\n\nimport mode\n\nfn main() {\n\tvalue := mode.KindAlias.hybrid\n\tassert value == .hybrid\n\tprintln('ok')\n}\n", 'ok'},
 		TypeCheckerRuntimeCase{'good_shadowed_const_fixed_storage', 'module main\n\nimport fixture\n\nconst xs = [10, 20, 30]\n\nfn all() []int {\n\treturn xs\n}\n\nfn main() {\n\tys := all()\n\tprintln(int_str(fixture.first() + ys.len + ys[2]))\n}\n', '34'},
-	], {
+	]
+}
+
+fn main_module_support_files() map[string]string {
+	return {
 		'moda/moda.v':     'module moda
 
 pub fn answer() int {
@@ -334,7 +355,11 @@ pub fn trace(x int) {}
 		'sub/tast/tast.v': 'module tast\n\npub struct Alpha {\npub:\n\tn int\n}\n\npub struct Beta {\npub:\n\tn int\n}\n\npub type Value = Alpha | Beta\n\npub fn make_beta() Value {\n\treturn Beta{\n\t\tn: 9\n\t}\n}\n'
 		'fixture/fi.v':    "module fixture\n\npub struct Error {\n\tmessage string\n}\n\npub fn make_error() Error {\n\treturn Error{\n\t\tmessage: 'local'\n\t}\n}\n\npub fn (err Error) msg() string {\n\treturn err.message\n}\n" + '\npub const xs = [1, 2, 3]\n\npub fn first() int {\n\treturn xs[0]\n}\n'
 		'mode/mode.v':     'module mode\n\npub enum Kind {\n\tportable\n\thybrid\n}\n\npub type KindAlias = Kind\n'
-	})
+	}
+}
+
+fn test_main_module_qualification() {
+	good_bin := run_main_module_cases(main_module_qualification_cases())
 	shadowed_c := os.read_file(good_bin + '.c') or { panic(err) }
 	shadowed_compact := shadowed_c.replace('\t', '').replace(' ', '').replace('\n', '')
 	assert shadowed_compact.contains('Arraymain__xs;'), shadowed_c
@@ -343,8 +368,8 @@ pub fn trace(x int) {}
 	assert shadowed_compact.contains('returnfixture__xs[0];'), shadowed_c
 }
 
-fn test_main_module_storage_and_symbols() {
-	good_bin := run_good_main_batch(v_bin, 'main_module_storage_and_symbols', [
+fn main_module_storage_cases() []TypeCheckerRuntimeCase {
+	return [
 		TypeCheckerRuntimeCase{'c_extern_suffix_does_not_hide_v_fn', 'fn C.answer() int
 
 fn answer() int {
@@ -357,22 +382,26 @@ fn main() {
 ', '42'},
 		TypeCheckerRuntimeCase{'global_amp_initializers', 'struct Point {\n\tx int\n\ty int\n}\n\ninterface Reader {\n\tn int\n\tread() int\n}\n\nstruct Box {\n\tn int\n}\n\nfn (b Box) read() int {\n\treturn b.n + 1\n}\n\n__global (\n\tbase_point = Point{x: 1, y: 2}\n\tassoc_point = &Point{...base_point, y: 5}\n\treader_box = Box{n: 7}\n\treader_ref = &Reader(reader_box)\n)\n\nfn main() {\n\tprintln(int_str(assoc_point.y))\n\tprintln(int_str(reader_ref.n))\n\tprintln(int_str(reader_ref.read()))\n}\n', '5\n7\n8'},
 		TypeCheckerRuntimeCase{'good_callback_guarded_recursive_alias', 'type Handlers = map[string]fn (Handlers)\n\nfn main() {\n\thandlers := Handlers{}\n\tprintln(int_str(handlers.len))\n}\n', '0'},
-		TypeCheckerRuntimeCase{'good_indexed_const_returned_dynamic_array', 'const xs = [1, 2, 3]\nfn first() int {\n\treturn xs[0]\n}\nfn length_score() int {\n\treturn xs.len\n}\nfn all() []int {\n\treturn xs\n}\nfn main() {\n\tys := all()\n\tprintln(int_str(first() + length_score() + ys.len + ys[2]))\n}\n', '10'},
+		TypeCheckerRuntimeCase{'good_indexed_const_returned_dynamic_array', 'const indexed_values = [1, 2, 3]\nfn first_value() int {\n\treturn indexed_values[0]\n}\nfn length_score() int {\n\treturn indexed_values.len\n}\nfn all_values() []int {\n\treturn indexed_values\n}\nfn main() {\n\tys := all_values()\n\tprintln(int_str(first_value() + length_score() + ys.len + ys[2]))\n}\n', '10'},
 		TypeCheckerRuntimeCase{'good_aligned_pointer_alias_heap_copy_run', '@[aligned: 64]\nstruct Aligned {\n\tx int\n}\nfn make() &Aligned {\n\tmut x := Aligned{\n\t\tx: 5\n\t}\n\tp := &x\n\treturn p\n}\nfn main() {\n\tp := make()\n\tprintln(int_str(p.x))\n\tunsafe {\n\t\tfree(p)\n\t}\n}\n', '5'},
-	], map[string]string{})
+	]
+}
+
+fn test_main_module_storage_and_symbols() {
+	good_bin := run_main_module_cases(main_module_storage_cases())
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	mixed_const_compact := c_source.replace('\t', '').replace(' ', '').replace('\n', '')
 	// v3 lowers V `int` to the target's pointer width (FlatGen.set_target picks
 	// `i32` when target.pointer_bits is 32), so spell the expected C type from
 	// the host width instead of hard-coding the 64-bit one.
 	int_ct := $if x32 { 'i32' } $else { 'i64' }
-	assert mixed_const_compact.contains('Arraymain__xs;'), c_source
-	assert mixed_const_compact.contains('main__xs=new_array_from_c_array(3,3,sizeof(${int_ct}),(${int_ct}[3]){1,2,3});'), c_source
+	assert mixed_const_compact.contains('Arraymain__indexed_values;'), c_source
+	assert mixed_const_compact.contains('main__indexed_values=new_array_from_c_array(3,3,sizeof(${int_ct}),(${int_ct}[3]){1,2,3});'), c_source
 
-	assert mixed_const_compact.contains('return(*(${int_ct}*)array_get(main__xs,0));'), c_source
-	assert mixed_const_compact.contains('${int_ct}length_score(void){returnmain__xs.len;}'), c_source
-	assert mixed_const_compact.contains('Arrayall(void){returnmain__xs;}'), c_source
-	assert !mixed_const_compact.contains('returnnew_array_from_c_array(3,3,sizeof(${int_ct}),&main__xs);'), c_source
+	assert mixed_const_compact.contains('return(*(${int_ct}*)array_get(main__indexed_values,0));'), c_source
+	assert mixed_const_compact.contains('${int_ct}length_score(void){returnmain__indexed_values.len;}'), c_source
+	assert mixed_const_compact.contains('Arrayall_values(void){returnmain__indexed_values;}'), c_source
+	assert !mixed_const_compact.contains('returnnew_array_from_c_array(3,3,sizeof(${int_ct}),&main__indexed_values);'), c_source
 
 	// Returning a pointer alias of an aligned local must use the aligned heap-copy helper, matching
 	// the free path for `&Aligned` values.
