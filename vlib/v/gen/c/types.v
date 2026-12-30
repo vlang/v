@@ -1491,9 +1491,12 @@ fn (mut g FlatGen) collect_checker_declaration_signature_types() {
 		}
 		// Selected declarations already supplied their concrete signatures. A
 		// pruned function's tuple can name generic structs that were never emitted.
+		// cached_header_forward_decls declares the functions of cached modules even
+		// if the program does not use them, so their tuples are needed.
 		if (ret is types.MultiReturn || (ret is types.ResultType && ret.base_type is types.MultiReturn)
 			|| (ret is types.OptionType && ret.base_type is types.MultiReturn))
-			&& g.has_used_fn_filter() && !g.used_fn_contains(name) {
+			&& g.has_used_fn_filter() && !g.used_fn_contains(name)
+			&& !(g.tc.fn_type_files[name] or { '' }).ends_with('.vh') {
 			continue
 		}
 		if !seen.insert(ret) {
