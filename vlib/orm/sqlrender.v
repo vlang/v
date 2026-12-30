@@ -80,10 +80,10 @@ fn render_expr(dialect SQLDialect, q string, num bool, qm string, mut c RowRende
 			return 'NOT (${render_expr(dialect, q, num, qm, mut c, e.children[0])})'
 		}
 		.in_values {
-			field := render_qname(e.field, q)
 			if e.values.len == 0 {
-				return '${field} IN (NULL)'
+				return '1 = 0'
 			}
+			field := render_qname(e.field, q)
 			mut markers := []string{cap: e.values.len}
 			for value in e.values {
 				markers << render_bind(value, num, qm, mut c)

@@ -187,7 +187,12 @@ fn test_render_basic_and_edge_expressions() {
 
 	q.where = sql_in_values('id', [])
 	sql, params = render_sql_query(.sqlite, '"', false, '?', 1, q)
-	assert sql == 'SELECT * FROM "t" WHERE "id" IN (NULL)'
+	assert sql == 'SELECT * FROM "t" WHERE 1 = 0'
+	assert params.len == 0
+
+	q.where = sql_not(sql_in_values('id', []))
+	sql, params = render_sql_query(.sqlite, '"', false, '?', 1, q)
+	assert sql == 'SELECT * FROM "t" WHERE NOT (1 = 0)'
 	assert params.len == 0
 }
 
