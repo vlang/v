@@ -6673,6 +6673,9 @@ Inside a generic declaration, its type parameters take precedence over same-name
 types. A concrete single-letter struct can still be passed as a generic type argument.
 Generic struct fields retain their concrete argument types when read or printed, even if a
 module type or imported alias has the same name as the declared type parameter.
+For a field of type `fn () T`, calling the field returns the caller's concrete `T`.
+If `T` is `[]Loop`, the array keeps the caller's element type even when the module
+declaring the field has its own `Loop`.
 
 Currently generic function definitions must declare their type parameters, but in
 future versions, V will infer generic type parameters from single-letter type names in

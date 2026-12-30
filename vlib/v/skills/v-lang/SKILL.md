@@ -331,6 +331,12 @@ comparison used by struct pointer locals. Two distinct pointers with equal struc
 contents compare equal. An explicit reference parameter `value &T` keeps its reference
 semantics. `generic_pointer_equality_test.v` checks both forms.
 
+## Function fields in generic structs
+
+Calling a field of type `fn () T` preserves the concrete return type across modules.
+For example, `generic_fn_field_result_test.v` checks arrays of two distinct types named
+`Loop` returned through the same generic method.
+
 ## Generic methods and pointer fields
 
 A generic method can share the name of a `voidptr` field on its receiver.
