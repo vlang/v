@@ -583,9 +583,13 @@ fn main() { exercise(arena.heap_allocator()) }
 	}
 }
 
-fn test_allocator_context_imports_and_function_values_keep_explicit_abi() {
-	root := allocator_test_dir('imports')!
-	defer { os.rmdir_all(root) or {} }
+const allocator_imports_dir = os.join_path(os.vtmp_dir(), 'mandatory_allocator_imports_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(allocator_imports_dir) or {}
+}
+
+fn write_allocator_import_sources(root string) ! {
 	os.mkdir_all(os.join_path(root, 'helper'))!
 	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "allocatorimports" }\n')!
 	os.write_file(os.join_path(root, 'helper', 'helper.v'), 'module helper
@@ -604,15 +608,69 @@ fn exercise() {
 	callback := helper.answer
 	assert callback(arena.heap_allocator(), 42) == 1
 	assert allocator.is_current()
+	println("imports")
 }
-fn main() { exercise(arena.heap_allocator()) }
+@[allocator]
+fn append(mut values []int, n int) { values << n }
+@[allocator]
+fn exercise_growth() {
+	mut first := arena.new()
+	mut second := arena.new()
+	defer { first.free(); second.free() }
+	mut values := []int{}
+	append(first.allocator(), mut values, 1)
+	assert first.owns(values.data)
+	// Exhaust capacity so the next allocation is served by the second context.
+	for values.len < values.cap { append(first.allocator(), mut values, 2) }
+	append(second.allocator(), mut values, 3)
+	assert second.owns(values.data) && !first.owns(values.data)
+	assert values[0] == 1 && values.last() == 3
+	first.reset()
+	assert values[0] == 1 && values.last() == 3
+	println("growth")
+}
+
+// Reading arguments needs a context, but each exercise starts directly from main.
+@[allocator]
+fn select_growth() bool {
+	return match arguments()[1] {
+		"imports" { false }
+		"growth" { true }
+		else { panic("unknown fixture") }
+	}
+}
+
+fn main() {
+	if select_growth(arena.heap_allocator()) {
+		exercise_growth(arena.heap_allocator())
+	} else {
+		exercise(arena.heap_allocator())
+	}
+}
 ')!
-	program := os.join_path(root, 'program')
-	for _ in 0 .. 2 {
-		compiled := os.exec([@VEXE, '-gc', 'none', '-explicit-alloc', '-o', program, source])
-		assert compiled.exit_code == 0, compiled.output
-		ran := os.exec([program])
+}
+
+fn allocator_imports_program(rebuild bool) !string {
+	program := os.join_path(allocator_imports_dir, 'program') + $if windows { '.exe' } $else { '' }
+	if !rebuild && os.is_file(program) {
+		return program
+	}
+	source := os.join_path(allocator_imports_dir, 'main.v')
+	if !os.is_file(source) {
+		write_allocator_import_sources(allocator_imports_dir)!
+	}
+	compiled := os.exec([@VEXE, '-gc', 'none', '-explicit-alloc', '-o', program, source])
+	assert compiled.exit_code == 0, compiled.output
+	return program
+}
+
+fn test_allocator_context_imports_and_function_values_keep_explicit_abi() {
+	// Keep the second build of the unchanged project even when growth runs first.
+	for pass in 0 .. 2 {
+		program := allocator_imports_program(pass == 1)!
+		ran := os.exec([program, 'imports'])
 		assert ran.exit_code == 0, ran.output
+		assert ran.output.trim_space() == 'imports', ran.output
 	}
 }
 
@@ -673,35 +731,10 @@ fn main() { exercise(arena.heap_allocator()) }
 }
 
 fn test_allocator_context_growth_uses_the_supplied_allocator() {
-	root := allocator_test_dir('growth')!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'import arena
-@[allocator]
-fn append(mut values []int, n int) { values << n }
-@[allocator]
-fn exercise() {
-	mut first := arena.new()
-	mut second := arena.new()
-	defer { first.free(); second.free() }
-	mut values := []int{}
-	append(first.allocator(), mut values, 1)
-	assert first.owns(values.data)
-	// Exhaust capacity so the next allocation is served by the second context.
-	for values.len < values.cap { append(first.allocator(), mut values, 2) }
-	append(second.allocator(), mut values, 3)
-	assert second.owns(values.data) && !first.owns(values.data)
-	assert values[0] == 1 && values.last() == 3
-	first.reset()
-	assert values[0] == 1 && values.last() == 3
-}
-fn main() { exercise(arena.heap_allocator()) }
-')!
-	program := os.join_path(root, 'program')
-	compiled := os.exec([@VEXE, '-gc', 'none', '-explicit-alloc', '-o', program, source])
-	assert compiled.exit_code == 0, compiled.output
-	ran := os.exec([program])
+	program := allocator_imports_program(false)!
+	ran := os.exec([program, 'growth'])
 	assert ran.exit_code == 0, ran.output
+	assert ran.output.trim_space() == 'growth', ran.output
 }
 
 fn test_allocator_context_rejects_unsupported_modes() {
