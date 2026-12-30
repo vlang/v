@@ -474,10 +474,9 @@ fn o3_pending_read(roots &MemoryRoots, mut pending []O3Pending, rng O3Range) {
 	pending.trim(out)
 }
 
-// o3_post_dominates reports whether every path from `b` to a function exit
-// passes through `a`. Used to confirm that a full overwrite happens on every
-// path out of the store's block before any read can occur.
-fn o3_post_dominates(m &ssa.Module, a int, b int) bool {
+// o3_overwrite_guaranteed checks that execution reaches the overwrite block
+// before exiting or executing the original store again.
+fn o3_overwrite_guaranteed(m &ssa.Module, a int, b int) bool {
 	if a == b {
 		return true
 	}
@@ -491,6 +490,10 @@ fn o3_post_dominates(m &ssa.Module, a int, b int) bool {
 			return false
 		}
 		for s in succs {
+			// Another iteration can observe the store before the exit overwrite.
+			if int(s) == b {
+				return false
+			}
 			if int(s) == a || seen[int(s)] {
 				continue
 			}
@@ -509,7 +512,7 @@ fn o3_pending_overwrite(m &ssa.Module, blk int, roots &MemoryRoots, mut pending 
 	for p in pending {
 		if o3_full_cover(p.range, rng) {
 			def_blk := m.instrs[m.values[p.store].index].block
-			if o3_post_dominates(m, blk, def_blk) {
+			if p.store != store && o3_overwrite_guaranteed(m, blk, def_blk) {
 				dead << p.store
 			}
 		} else if !o3_ranges_may_alias(roots, p.range, rng) {

@@ -106,6 +106,10 @@ fn jt_find_thread(m &ssa.Module, fi int, join int) ?JtThread {
 		mut edge_to := join
 		mut facts_ok := true
 		for _ in 0 .. jump_thread_max_chain_depth {
+			// The join's previous iteration says nothing about its new phi inputs.
+			if cur == join {
+				break
+			}
 			if m.blocks[cur].instrs.len == 0 {
 				facts_ok = false
 				break

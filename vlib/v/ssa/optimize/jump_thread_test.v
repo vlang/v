@@ -210,3 +210,32 @@ fn test_jump_thread_wide_true_edge_does_not_record_one() {
 	assert jt_learn_fact(m, cond, false, mut known_false, mut known_cmps)
 	assert known_false[cond] == 0
 }
+
+fn test_thread_jumps_does_not_reuse_previous_iteration_condition() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	bit := m.type_store.get_int(1)
+	f := m.new_function('counter', word)
+	n := m.add_value(.argument, word, 'n', 0)
+	m.func_add_param(f, n)
+	entry := m.add_block(f, 'entry')
+	header := m.add_block(f, 'header')
+	body := m.add_block(f, 'body')
+	done := m.add_block(f, 'done')
+	zero := m.get_or_add_const(word, '0')
+	one := m.get_or_add_const(word, '1')
+	m.add_instr(.jmp, entry, 0, [ssa.ValueID(header)])
+	i := m.add_instr(.phi, header, word, [zero, ssa.ValueID(entry), ssa.ValueID(0), ssa.ValueID(body)])
+	next := m.add_instr(.add, header, word, [i, one])
+	m.instrs[m.values[i].index].operands[2] = next
+	c := m.add_instr(.ult, header, bit, [next, n])
+	m.add_instr(.br, header, 0, [c, ssa.ValueID(body), ssa.ValueID(done)])
+	m.add_instr(.jmp, body, 0, [ssa.ValueID(header)])
+	m.add_instr(.ret, done, 0, [zero])
+	build_cfg(mut m)
+	rebuild_use_lists(mut m)
+	jt_assert_valid(m, 'counter input')
+	_ := thread_jumps(mut m)
+	assert int(jt_term(m, body).operands[0]) == header
+	jt_assert_valid(m, 'counter output')
+}

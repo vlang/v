@@ -632,6 +632,8 @@ fn test_vrange_env_join_with_unconstrained_predecessor() {
 		x: vrange_const(0, 64)
 	}
 	mut src := map[ssa.ValueID]Vrange{}
+	vrange_env_join(mut src, dest, m)
+	assert vrange_get(m, src, x).full
 	vrange_env_join(mut dest, src, m)
 	assert vrange_get(m, dest, x).full
 }

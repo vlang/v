@@ -710,23 +710,17 @@ fn vrange_env_clone(env map[ssa.ValueID]Vrange) map[ssa.ValueID]Vrange {
 
 fn vrange_env_join(mut dest map[ssa.ValueID]Vrange, src map[ssa.ValueID]Vrange, m &ssa.Module) bool {
 	mut changed := false
-	for id, r in src {
-		if prev := dest[id] {
-			joined := vrange_join(prev, r, vrange_width_of(m, id))
-			if joined != prev {
-				dest[id] = joined
-				changed = true
-			}
-		} else {
-			dest[id] = r
-			changed = true
-		}
-	}
-	// A value constrained on one path but absent (unconstrained) on another
-	// must widen to full at the join.
+	// Missing entries mean full on either incoming path.
 	for id in dest.keys() {
-		if id !in src {
+		prev := dest[id]
+		r := src[id] or {
 			dest.delete(id)
+			changed = true
+			continue
+		}
+		joined := vrange_join(prev, r, vrange_width_of(m, id))
+		if joined != prev {
+			vrange_set(mut dest, id, joined)
 			changed = true
 		}
 	}
@@ -1077,9 +1071,13 @@ fn vrange_simplify_function(mut m ssa.Module, fi int, widen bool) bool {
 			}
 			mut joined := map[ssa.ValueID]Vrange{}
 			mut all_preds := true
-			for pred in m.blocks[b].preds {
+			for i, pred in m.blocks[b].preds {
 				if eff := edge_envs[(u64(pred) << 32) | u64(b)] {
-					vrange_env_join(mut joined, eff, m)
+					if i == 0 {
+						joined = eff.clone()
+					} else {
+						vrange_env_join(mut joined, eff, m)
+					}
 				} else {
 					all_preds = false
 					break

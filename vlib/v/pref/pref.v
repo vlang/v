@@ -426,15 +426,15 @@ pub fn c_runtime_standard(c_std string, c_extensions string) string {
 // option_may_consume_value reports whether an option can consume the following argument.
 pub fn option_may_consume_value(option string) bool {
 	return option in ['-wasm-stack-top', '-arch', '-assert', '-e', '-subsystem', '-icon', '--icon',
-		'-seticon', '--seticon', '-gc', '-print_autofree_vars_in_fn', '-trace-fns', '-prof', '-profile',
-		'-cov', '-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list', '-test-runner',
-		'-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines', '-generate-c-project',
-		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
-		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std',
-		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
-		'-b', '-backend', '-es', '--es', '-compile-backend', '--compile-backend', '-backend-source', '-path',
-		'-bare-builtin-dir', '-target', '-platform', '-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain',
-		'-line-info', '-memory-limit', '--memory-limit', '-orm-schema']
+		'-seticon', '--seticon', '-gc', '-print_autofree_vars_in_fn', '-trace-fns', '-pgo', '-prof',
+		'-profile', '-cov', '-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list',
+		'-test-runner', '-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines',
+		'-generate-c-project', '-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags',
+		'-d', '-define', '-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc',
+		'-c++', '-std', '-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit',
+		'-o', '-output', '-b', '-backend', '-es', '--es', '-compile-backend', '--compile-backend',
+		'-backend-source', '-path', '-bare-builtin-dir', '-target', '-platform', '-custom-prelude',
+		'-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit', '--memory-limit', '-orm-schema']
 }
 
 fn two_digits(value int) string {

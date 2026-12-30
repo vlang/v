@@ -358,3 +358,32 @@ fn test_mem_o3_forwards_narrowed_integer_constant() {
 	assert m.values[repl].name == '1'
 	assert verify(m).len == 0
 }
+
+fn test_mem_o3_exit_overwrite_keeps_observed_loop_store() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	bit := m.type_store.get_int(1)
+	ptr := m.type_store.get_ptr(word)
+	f := m.new_function('loop_store', word)
+	p := m.add_value(.argument, ptr, 'p', 0)
+	m.func_add_param(f, p)
+	entry := m.add_block(f, 'entry')
+	header := m.add_block(f, 'header')
+	body := m.add_block(f, 'body')
+	done := m.add_block(f, 'done')
+	seven := m.get_or_add_const(word, '7')
+	zero := m.get_or_add_const(word, '0')
+	observe := m.add_value(.func_ref, 0, 'observe', 0)
+	more := m.add_value(.func_ref, 0, 'more', 0)
+	m.add_instr(.jmp, entry, 0, [ssa.ValueID(header)])
+	c := m.add_instr(.call, header, bit, [more])
+	m.add_instr(.store, header, 0, [seven, p])
+	m.add_instr(.br, header, 0, [c, ssa.ValueID(body), ssa.ValueID(done)])
+	m.add_instr(.call, body, 0, [observe, p])
+	m.add_instr(.jmp, body, 0, [ssa.ValueID(header)])
+	m.add_instr(.store, done, 0, [zero, p])
+	m.add_instr(.ret, done, 0, [zero])
+	_ := memory_o3(mut m)
+	assert o3t_has_store_of(m, header, seven)
+	assert verify(m).len == 0
+}
