@@ -80,12 +80,19 @@ build defines. Use explicit input files when other build selectors are needed.
   or string type. Calls inside a generic can forward `[T]`. Integer specializations support
   `T(n)`, `T{}` and `sizeof(T)`. Type inference and calls with `&T` are unsupported.
   Instances share the declaration's instruction space and count toward the declaration limit.
+- Method-only interfaces such as `v.backend.Backend` accept structs and struct references
+  with matching methods. Convert explicitly with `Backend(value)`, or supply the value
+  where an interface is expected, including array elements, arguments, fields and returns.
+  Dispatch uses a receiver and method addresses in declaration order. Each interface can
+  declare up to 255 methods with immutable receivers and parameters and zero or one result,
+  including `!` and `?` returns. Interface fields, embedding and mutable methods are unsupported.
 - Named V functions as values, including callback parameters and struct fields.
   Named callback types such as `type Handler = fn (string) bool` work across modules. Callbacks
   accept immutable arguments and return zero or one ordinary value. Their signatures must
   match. Check nullable callbacks against `unsafe { nil }` before calling them.
 - `int`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `uint`, `u64`, `bool`, strings and ASCII runes.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
+  Raw strings such as `r'abc'` preserve newlines, backslashes and dollar signs literally.
   Braced interpolation accepts plain string constants such as `${module_name.flag}`.
   Decimal, octal and hexadecimal literals default to signed 64-bit `int` on Darwin arm64.
   Decimal literals may use underscores between digits, as in `1_000_000`.
@@ -121,7 +128,8 @@ build defines. Use explicit input files when other build selectors are needed.
   named string constants. A constant array starting with a function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.
   Constant maps accept string literal keys and values of one kind
-  (strings, nonnegative integers or booleans). The entry point builds these maps and
+  (strings, nonnegative integers, booleans or nonempty arrays of string literals).
+  The entry point builds these maps and
   references such as `const settings = &Settings{}` once.
   A constant may call a local zero-argument function returning one ordinary value.
   Local and imported calls with one string literal argument are also supported.
@@ -188,8 +196,9 @@ build defines. Use explicit input files when other build selectors are needed.
   They also select constant initializers, statements and single expressions.
   The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `amd64`, `prod`,
   `test`, `native`, `prealloc`, `freestanding`, `syscalls` and optional defines are false.
-  Conditions can use parentheses, `!`, `&&` and `||`. The compiler omits calls to plain
-  zero-argument functions with no return value marked `@[if flag ?]`. It accepts the
+  Conditions can use parentheses, `!`, `&&` and `||`. The compiler omits calls marked
+  `@[if flag ?]` for functions and immutable methods without explicit arguments or
+  return values. It accepts the
   `no_profile` and `no_trace` attributes. This target emits no profiling or tracing hooks.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
@@ -211,6 +220,10 @@ build defines. Use explicit input files when other build selectors are needed.
   object to the link. The device selects `darwin` and `macos` and returns path spans alongside
   the Mach-O object. The bootstrap resolves paths under the V source root. The standalone
   compiler uses the current directory, as for `vlib`. Raw `.o` output omits these dependencies.
+  Direct `#flag @VMODROOT/...` dependencies accept `.o` and `.c` paths. A C source path
+  selects the adjacent prebuilt object, e.g. `run_signals_nix.c` selects `run_signals_nix.o`.
+  A quoted `#insert "@VEXEROOT/path/name.h"` requires `path/name.o` to export the functions
+  declared in V, except for the native cache binding below. The device only reads the path.
   Linking requires the objects to exist. The compiler does not build C sources for them.
 - Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
   C calls support up to 16 arguments including an optional `...int` or `...voidptr` tail.
@@ -250,9 +263,20 @@ build defines. Use explicit input files when other build selectors are needed.
   The target supports `C.SIG_BLOCK`, `C.EINVAL`, thread-local `C.errno`, signal masks via
   `&u32` and `#flag -lpthread` through libSystem. Call statements can discard errors with
   `or {}`. Other C macro definitions remain unsupported.
+- For the driver's `native_object_cache.h` insert and matching V declaration of
+  `C.v_native_object_cache_publish`, the GPU emits a Darwin `link` call. Publication returns
+  zero on success and the system error number on failure, preserving an existing destination.
 - For the `@DIR/fd_poll.h` directive and matching `C.v_os_fd_poll_revents` declaration,
   the GPU emits a zero-timeout Darwin `poll` call. The target defines `C.POLLIN`, `C.POLLERR`,
-  `C.POLLHUP` and `C.POLLNVAL`. The compiler never opens or preprocesses C headers.
+  `C.POLLHUP` and `C.POLLNVAL`, plus `C.O_CREAT`, `C.O_RDONLY`, `C.O_RDWR`, `C.LOCK_EX`
+  and `C.LOCK_NB`. The compiler never opens or preprocesses C headers.
+
+For the file lock helper, build the adapter from the repository root before linking.
+
+```sh
+xcrun clang -arch arm64 -mmacosx-version-min=11.0 -I. -c cmd/tools/vgpu/standalone/filelock.c \
+  -o vlib/os/filelock/filelock_helpers.o
+```
 
 The compiler still lacks general support for generics, compile-time constructs, interfaces,
 complex constant expressions and the standard library. Syntax and type checks are partial.

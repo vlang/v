@@ -238,7 +238,7 @@ int vg_finish(int index, int rebuild) {
         NSString *output = path.stringByStandardizingPath;
         NSFileManager *fs = NSFileManager.defaultManager;
         if (!output.isAbsolutePath) output = [fs.currentDirectoryPath stringByAppendingPathComponent:output];
-        // The device resolved target selectors and validated relative .o paths.
+        // The device resolved target selectors and validated relative paths.
         // As with vlib imports, the standalone driver uses the current V tree.
         NSMutableOrderedSet *inputs = [NSMutableOrderedSet orderedSet];
         if (state[1] > (object.length - state[2]) / 8) return 1;
@@ -249,6 +249,9 @@ int vg_finish(int index, int rebuild) {
             NSString *name = [[NSString alloc] initWithBytes:(const char *)source.bytes + start
                                                       length:end-start encoding:NSASCIIStringEncoding];
             if (!name.length) return 1;
+            // C dependencies must already have been built by the native toolchain.
+            if ([name hasSuffix:@".c"] || [name hasSuffix:@".h"])
+                name = [name.stringByDeletingPathExtension stringByAppendingPathExtension:@"o"];
             [inputs addObject:[fs.currentDirectoryPath stringByAppendingPathComponent:name]];
         }
         struct stat dst, src;

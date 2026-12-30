@@ -324,6 +324,44 @@ fn main() { println(C.linked_value()) }
 		linked := os.exec([second, '-o', 'flag', 'flag.c.v'])
 		assert linked.exit_code == 0, linked.output
 		assert os.exec(['./flag']).output.trim_space() == '123'
+		os.write_file('module_flag.c.v', 'module main
+#flag @VMODROOT/vlib/os/execute_capture_nix.c
+fn C.linked_value() int
+fn main() { println(C.linked_value()) }
+')!
+		mut module_flag := load_sources('module_flag.c.v')!
+		compile(mut module_flag)!
+		assert module_flag.objects == flagged.objects
+		module_link := os.exec([second, '-o', 'module_flag', 'module_flag.c.v'])
+		assert module_link.exit_code == 0, module_link.output
+		assert os.exec(['./module_flag']).output.trim_space() == '123'
+		// The program needs only the prebuilt adapter, with no header in this tree.
+		os.mkdir_all('vlib/os/filelock')!
+		adapter := os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu', 'standalone', 'filelock.c')
+		cc := os.exec(['xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-I',
+			@VMODROOT, '-c', adapter, '-o', 'vlib/os/filelock/filelock_helpers.o'])
+		assert cc.exit_code == 0, cc.output
+		lock_source := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'filelock', 'lib_nix.c.v'))!
+		lock_end := lock_source.index('fn (l &FileLock)') or { return error('missing lock methods') }
+		os.write_file('lock.c.v', lock_source[..lock_end].replace_once('module filelock', 'module main') + "
+fn main() {
+	fd := C.open(c'lockme', C.O_RDWR | C.O_CREAT, 0o600)
+	println(fd >= 0)
+	println(C.v_filelock_lock(fd, 1, 1, u64(0), u64(8)))
+	println(C.v_filelock_unlock(fd, u64(0), u64(8)))
+	println(C.flock(fd, C.LOCK_EX | C.LOCK_NB))
+	println(C.close(fd))
+	println(C.unlink(c'lockme'))
+}
+")!
+		mut lock_batch := load_sources('lock.c.v')!
+		compile(mut lock_batch)!
+		assert lock_batch.objects == [os.join_path(@VMODROOT, 'vlib', 'os', 'filelock', 'filelock_helpers.o')]
+		lock_link := os.exec([second, '-o', 'lock', 'lock.c.v'])
+		assert lock_link.exit_code == 0, lock_link.output
+		locked := os.exec(['./lock'])
+		assert locked.exit_code == 0, locked.output
+		assert locked.output.trim_space() == 'true\n0\n0\n0\n0\n0'
 		os.write_file(driver, source + '\nfn C.missing_vgpu_symbol()\n' +
 			'fn unresolved() { C.missing_vgpu_symbol() }')!
 		failed_link := os.exec([second, 'self', '-o', second])
@@ -578,6 +616,23 @@ fn main() ! {
 			'type Value = int | string fn main() { v := Value(1) if v is int {} println(v + 1) }',
 			'type Value = int | string fn main() { v := Value(1) if v is int || v > 0 {} }',
 			'type Value = int | string fn main() { v := Value(1) x := match v { int { 1 } else { true } } }',
+			'interface Task { run() run() } fn main() {}',
+			'interface Task { run() } struct Work {} fn main() { x := Task(Work{}) }',
+			'interface Task { run() } struct Work {} fn (mut w Work) run() {} fn main() { x := Task(Work{}) }',
+			'interface Task { run() int } struct Work {} fn (w Work) run() !int { return 1 } fn main() { x := Task(Work{}) }',
+			'interface Task { run() int } struct Work {} fn (w Work) run() bool { return true } fn main() { x := Task(Work{}) }',
+			'interface Task { run(n int) } struct Work {} fn (w Work) run(n string) {} fn main() { x := Task(Work{}) }',
+			'interface Task { run() } fn f(t Task) { t.missing() } fn main() {}',
+			'interface Task { run() } fn main() { x := Task(3) }',
+			'interface Task { run() } fn f(t Task) { t.run(1) } fn main() {}',
+			"const values = {'a': ['x'], 'b': [2]} fn main() {}",
+			"const values = {'a': ['x'], 'b': 'x'} fn main() {}",
+			'module main\n#flag @VMODROOT/../bad.c\nfn main() {}',
+			'module main\n#flag @VMODROOT/input.c -flag\nfn main() {}',
+			'module main\n#insert "@VEXEROOT/vlib/v/driver/native_object_cache.h"\nfn C.v_native_object_cache_publish(int) i32 fn main() {}',
+			'module main\n#insert "@VEXEROOT/../bad.h"\nfn main() {}',
+			'module main\n#insert "@VEXEROOT/bad.h" -flag\nfn main() {}',
+			'module main\n#insert "@VEXEROOT/bad.c"\nfn main() {}',
 			'fn bad(buffer array) {} fn main() {}',
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
@@ -1625,6 +1680,200 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '30\n-1\n1\n12\n0\nv\n-1\ntrue\n3\n-1\n-1\n-1\nrun\ninput\n0\n256\n0\n3'
+	}
+}
+
+fn test_metal_cache_publication_preserves_first_writer() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_publish_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		driver := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'driver', 'native_object_cache.c.v'))!
+		start := driver.index('#insert ') or { return error('missing cache directive') }
+		end := driver.index('// link_native_c_object') or { return error('missing cache wrapper') }
+		src := os.join_path(dir, 'source')
+		dst := os.join_path(dir, 'destination')
+		other := os.join_path(dir, 'other')
+		os.write_file(src, 'first')!
+		os.write_file(other, 'second')!
+		os.write_file(os.join_path(dir, 'main.c.v'), 'module main\n' + driver[start..end] + "
+fn main() {
+	println(C.v_native_object_cache_publish(c'${src}', c'${dst}'))
+	println(C.v_native_object_cache_publish(c'${other}', c'${dst}'))
+	println(C.v_native_object_cache_publish(c'${src}.missing', c'${other}.missing'))
+}
+")!
+		program := os.join_path(dir, 'publish')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n17\n2'
+		assert os.read_file(dst)! == 'first'
+		assert os.read_file(other)! == 'second'
+	}
+}
+
+fn test_metal_disabled_cache_debug_method() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_disabled_method_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		vmod := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'vmod', 'vmod.v'))!
+		debug := source_block(vmod, '@[if debug_mod_file_cacher ?]')!
+		os.write_file(os.join_path(dir, 'main.v'), 'module main\nstruct ModFileCacher {}\n' + debug + '
+fn main() {
+	cache := ModFileCacher{}
+	cache.debug()
+	println(42)
+}
+')!
+		program := os.join_path(dir, 'disabled')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '42'
+	}
+}
+
+fn test_metal_backend_interface_dispatch() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_dispatch_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		for name in ['backend', 'pref', 'flat'] {
+			os.mkdir(os.join_path(dir, name))!
+		}
+		// Use the real contract and artifact layout with small stand-ins for its dependencies.
+		backend := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'backend', 'backend.v'))!
+		os.write_file(os.join_path(dir, 'backend', 'backend.v'), backend.replace('import v.', 'import '))!
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat\npub struct FlatAst {}\n')!
+		os.write_file(os.join_path(dir, 'pref', 'pref.v'), 'module pref
+pub struct Target {
+pub:
+	arm bool
+}
+pub struct Preferences {}
+')!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+
+import backend
+import flat
+import pref
+
+struct Native { label string }
+struct Other {}
+struct Plugin { impl backend.Backend }
+
+fn (n &Native) generate(ctx &backend.Context) !backend.Artifact {
+	return backend.Artifact{kind: .object path: ctx.output_path}
+}
+fn (n &Native) supports(target pref.Target) bool { return target.arm }
+fn (n &Native) name() string { return n.label }
+fn (n &Native) api_version() int { return backend.api_version }
+
+fn (o Other) api_version() int { return 2 }
+fn (o Other) name() string { return 'other' }
+fn (o Other) supports(target pref.Target) bool { return !target.arm }
+fn (o Other) generate(ctx &backend.Context) !backend.Artifact { return error('unsupported') }
+
+fn registered() []backend.Backend {
+	mut list := []backend.Backend{}
+	list << Native{label: 'metal'}
+	list << backend.Backend(Other{})
+	return list
+}
+fn choose() backend.Backend {
+	return Native{label: 'picked'}
+}
+fn generate(b backend.Backend, ctx &backend.Context) !backend.Artifact {
+	return b.generate(ctx)!
+}
+fn main() {
+	items := registered()
+	target := pref.Target{arm: true}
+	ctx := backend.Context{target: target prefs: &pref.Preferences{} ast: &flat.FlatAst{} output_path: 'demo.o'}
+	for i, candidate in items {
+		println(i)
+		println(candidate.name())
+		println(candidate.api_version())
+		println(candidate.supports(target))
+		artifact := generate(candidate, &ctx) or { backend.Artifact{path: err.msg()} }
+		println(artifact.path)
+	}
+	println(items[0].name())
+	println(choose().name())
+	plugin := Plugin{impl: Other{}}
+	println(plugin.impl.name())
+	last := generate(Native{label: 'test'}, &ctx) or { backend.Artifact{} }
+	println(last.path)
+}
+")!
+		program := os.join_path(dir, 'registry')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\nmetal\n1\ntrue\ndemo.o\n1\nother\n2\nfalse\nunsupported\nmetal\npicked\nother\ndemo.o'
+	}
+}
+
+fn test_metal_stacked_interface_receiver() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_dispatch_stack_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'main.v'), 'interface Runner {
+	run()
+	total(a0 int, a1 int, a2 int, a3 int, a4 int, a5 int, a6 int, a7 int, a8 int, a9 int, a10 int, a11 int, a12 int, a13 int, a14 int, a15 int) int
+}
+struct Demo { n int }
+fn (d Demo) run() { println(d.n) }
+fn (d Demo) total(a0 int, a1 int, a2 int, a3 int, a4 int, a5 int, a6 int, a7 int, a8 int, a9 int, a10 int, a11 int, a12 int, a13 int, a14 int, a15 int) int {
+	return d.n + a0 + a15
+}
+fn main() {
+	items := [Runner(Demo{n: 8})]
+	items[0].run()
+	println(items[0].total(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
+}
+')!
+		program := os.join_path(dir, 'calls')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '8\n25'
+	}
+}
+
+fn test_metal_driver_raw_strings_and_target_table() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_raw_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		driver := os.join_path(@VMODROOT, 'vlib', 'v', 'driver')
+		packed := os.read_file(os.join_path(driver, 'packed_integer.v'))!
+		start := packed.index("const js_packed_runtime = r'") or { return error('missing runtime') }
+		end := packed.index('struct JsPackedField') or { return error('missing JsPackedField') }
+		runtime := packed[start..end]
+		expected := runtime.all_after("= r'").all_before_last("'")
+		race := os.read_file(os.join_path(driver, 'race.v'))!
+		targets := source_block(race, 'const v_race_supported_targets = {')!
+		os.write_file(os.join_path(dir, 'main.v'), runtime + targets + "
+const raw_text = r'\\n\$missing\\'
+fn main() {
+	println(js_packed_runtime)
+	println(raw_text)
+	println('literal = \${raw_text}')
+	archs := v_race_supported_targets['macos'] or { []string{} }
+	println(archs[0])
+	println(archs[1])
+	println(v_race_supported_targets['other'].len)
+}
+")!
+		program := os.join_path(dir, 'tables')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == (expected + '\n\\n\$missing\\\nliteral = \\n\$missing\\\namd64\narm64\n0').trim_space()
 	}
 }
 

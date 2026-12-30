@@ -177,7 +177,8 @@ GPU void layout_macho(Input b) {
         if (f.external) {
             if (f.external < BuiltinSymbols) continue;
             Token name = b.tokens[f.name];
-            string_bytes += f.kind == PollRevents ? 6 : f.kind == SignalBinding ? 8 : name.end - name.start + 2;
+            string_bytes += (f.kind == PollRevents || f.kind == CachePublish) ? 6 :
+                            f.kind == SignalBinding ? 8 : name.end - name.start + 2;
             symbols++;
             continue;
         }
@@ -257,8 +258,8 @@ GPU void layout_macho(Input b) {
         out[sym+4*f.external] = pos;
         out[sym+4*f.external+1] = 1; // N_UNDF | N_EXT
         bytes[pos++] = '_';
-        if (f.kind == PollRevents || f.kind == SignalBinding) {
-            LITERAL const char *symbol = f.kind == PollRevents ? "poll" : "signal";
+        if (f.kind == PollRevents || f.kind == CachePublish || f.kind == SignalBinding) {
+            LITERAL const char *symbol = f.kind == PollRevents ? "poll" : f.kind == CachePublish ? "link" : "signal";
             while (*symbol) bytes[pos++] = *symbol++;
         } else for (uint j = name.start; j < name.end; j++) bytes[pos++] = b.src[j];
         bytes[pos++] = 0;

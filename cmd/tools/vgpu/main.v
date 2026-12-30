@@ -147,7 +147,12 @@ fn compile(mut batch Batch) ![]u8 {
 		if start >= end || end > batch.bytes.len {
 			return error('invalid link input span')
 		}
-		path := os.join_path(@VMODROOT, batch.bytes[start..end].bytestr())
+		name := batch.bytes[start..end].bytestr()
+		path := os.join_path(@VMODROOT, if name.ends_with('.c') || name.ends_with('.h') {
+			name[..name.len - 1] + 'o'
+		} else {
+			name
+		})
 		if path !in batch.objects {
 			batch.objects << path
 		}
