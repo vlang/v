@@ -111,6 +111,7 @@ pub fn (r Readline) read_char() !int {
 pub fn (mut r Readline) read_line_utf8(prompt string) ![]rune {
 	r.current = []rune{}
 	r.cursor = 0
+	r.cursor_row_offset = 0
 	r.prompt = prompt
 	r.search_index = 0
 	r.prompt_offset = get_prompt_offset(prompt)
