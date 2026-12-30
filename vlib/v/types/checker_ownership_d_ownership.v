@@ -27782,6 +27782,29 @@ fn (tc &TypeChecker) ownership_const_alias_target(key string) string {
 	return ''
 }
 
+// ownership_mark_returned_pointer_value makes `return p` copy `*p` in a function that returns
+// `!T`, where `p` is a `&T`. The caller frees the result, but `*p` still has its own owner.
+fn (mut tc TypeChecker) ownership_mark_returned_pointer_value(id flat.NodeId, clean_id flat.NodeId) bool {
+	if tc.a.node(clean_id).kind !in [.ident, .selector, .index] || tc.unsafe_depth > 0
+		|| tc.ownership_cur_fn_is_manualfree() {
+		return false
+	}
+	pointer := unalias_type(tc.resolve_type(clean_id))
+	if pointer !is Pointer {
+		return false
+	}
+	mut st := tc.ownership_state()
+	typ := unwrap_option_or_result(tc.fn_ret_types[st.cur_fn] or { return false })
+	if unalias_type(typ) is Pointer
+		|| !semantic_types_equal((pointer as Pointer).base_type, typ)
+		|| !tc.ownership_autofree_value_can_be_copied(clean_id, typ) {
+		return false
+	}
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	return true
+}
+
 // ownership_mark_returned_value_param_projection records a clone for a returned field or
 // element of a by-value parameter, or a directly returned struct value receiver. Under
 // autofree the parameter borrows the caller's storage, while the result has its own owner.
@@ -27799,7 +27822,8 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 		return
 	}
 	tc.ownership_mark_nested_assoc_param_bases(clean_id)
-	if tc.ownership_mark_returned_assoc_param_base(clean_id) {
+	if tc.ownership_mark_returned_assoc_param_base(clean_id)
+		|| tc.ownership_mark_returned_pointer_value(id, clean_id) {
 		return
 	}
 	typ := tc.resolve_type(clean_id)
