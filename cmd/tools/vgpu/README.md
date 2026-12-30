@@ -284,12 +284,12 @@ build selectors are needed.
 - In files with a module declaration, `$if` and `$else` can select imports and declarations.
   They also select constant initializers, statements and single expressions.
   The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `solaris`, `amd64`,
-  `i386`, `prod`, `test`, `native`, `js`, `wasm`, `prealloc`, `freestanding`, `syscalls` and
-  optional defines are false.
+  `i386`, `prod`, `test`, `native`, `js`, `wasm`, `tinyc`, `freebsd`, `prealloc`, `freestanding`,
+  `syscalls` and optional defines are false.
   Conditions can use parentheses, `!`, `&&` and `||`. The compiler omits calls marked
   `@[if flag ?]` for functions and immutable methods without explicit arguments or
   return values. It accepts the
-  `no_profile` and `no_trace` attributes. This target emits no profiling or tracing hooks.
+  `noalloc`, `no_profile` and `no_trace` attributes. It emits no profiling or tracing hooks.
 - Call non-generic static struct methods with `Time.new(t)` or `time.Time.new(t)`.
   Static methods have a separate scope from module functions and instance methods.
 - Struct values with a declared equality method like `fn (a Pair) == (b Pair) bool`
@@ -341,7 +341,7 @@ build selectors are needed.
   V declarations of `struct C.Name` may have `@[typedef]`, scalar or pointer fields, named
   callback fields and fixed arrays of integers or `char`. These fields may use integer aliases
   and named array lengths from the same module. The compiler accepts `<dirent.h>`.
-  C records outside the Darwin time layouts below remain opaque and support only pointers.
+  C records other than the atomic storage and Darwin time layouts below remain opaque.
   The target skips the Linux-only `<sys/timerfd.h>` include and accepts the time module's
   LegacySupport include path without opening any headers.
   The caller must declare the correct ABI. The target defines the Darwin error numbers
@@ -349,6 +349,15 @@ build selectors are needed.
   request for `C.ioctl`. A C call can borrow a mutable local `int` as a `voidptr` using `&n`.
   It also defines `C.STDIN_FILENO`, `C.STDOUT_FILENO` and `C.STDERR_FILENO`.
   Repeated declarations share a symbol when their signatures agree.
+- The GPU lowers the V declarations of `C.atomic_load_*`, `C.atomic_store_*`, exchange,
+  compare-exchange (weak and strong), fetch-add and fetch-subtract directly to ARM64 for
+  `byte`, `u16`, `u32`, `u64` and `ptr`. Failed comparisons update the expected value.
+  Both forms retry a lost reservation. The target emits a full barrier for
+  `C.atomic_thread_fence` and a yield instruction for `C.cpu_relax`. No C header is read.
+  A `C.atomic_uintptr_t` field provides zero-initialized storage. Pass its address to an
+  atomic operation with `voidptr(&ch.write_adr)` in a `.c.v` file or an `unsafe` block.
+  Use naturally aligned storage of the matching width and keep it alive during access.
+  `IError` fields can default to `none`. Test them with `is none` or `!is none`.
 - Borrow a mutable `int` or `i32` local for a matching output parameter with `&n`.
   The pointer must stay within the lifetime of the local. The Darwin `os.wait4` wrapper
   uses an `if` expression to select a local `&i32` or a typed nil pointer. In an `unsafe`

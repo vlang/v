@@ -16,7 +16,8 @@ fn generate_device_kernel() string {
 		kernel_source('types.v', $embed_file('device/types.v').to_string()) or { panic(err) } +
 		kernel_source('generics.v', $embed_file('device/generics.v').to_string()) or { panic(err) } +
 		kernel_source('arrays.v', $embed_file('device/arrays.v').to_string()) or { panic(err) } +
-		kernel_source('arm64.v', $embed_file('device/arm64.v').to_string()) or { panic(err) }
+		kernel_source('arm64.v', $embed_file('device/arm64.v').to_string()) or { panic(err) } +
+		kernel_source('atomics.v', $embed_file('device/atomics.v').to_string()) or { panic(err) }
 }
 
 fn metal_source() string {

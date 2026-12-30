@@ -272,6 +272,7 @@ fn target_predicate(src []u8, t Token) u32 {
 		|| spelling(src, t, 'solaris') || spelling(src, t, 'amd64') || spelling(src, t, 'i386')
 		|| spelling(src, t, 'test') || spelling(src, t, 'native') || spelling(src, t, 'freestanding')
 		|| spelling(src, t, 'syscalls') || spelling(src, t, 'prod') || spelling(src, t, 'prealloc')
+		|| spelling(src, t, 'tinyc') || spelling(src, t, 'freebsd')
 		|| spelling(src, t, 'js') || spelling(src, t, 'wasm') {
 		return 0
 	}

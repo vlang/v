@@ -15,6 +15,7 @@ const push = u32(0xf81f0fe0)
 const pop = u32(0xf84107e0)
 const call_malloc = u32(0xff000003)
 
+@[noinline]
 fn put(mut a ArrayCode, instruction u32) {
 	if a.pc >= a.limit {
 		a.err = 11

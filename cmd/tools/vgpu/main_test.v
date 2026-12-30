@@ -4518,3 +4518,99 @@ fn main() {
 		}
 	}
 }
+
+fn test_metal_atomic_operations() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_atomics_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'atomics')
+		sync_dir := os.join_path(@VMODROOT, 'vlib', 'sync')
+		decl := os.read_file(os.join_path(sync_dir, 'stdatomic', '1.declarations.c.v'))!.replace_once('module stdatomic',
+			'module main')
+		channels := os.read_file(os.join_path(sync_dir, 'channels.c.v'))!
+		fields := source_block(channels, 'pub struct Channel {')!
+		os.write_file(input, decl + '
+@[typedef]
+pub struct C.atomic_uintptr_t {}
+struct Semaphore {}
+struct SpinLock {}
+struct Subscription {}
+' + fields + '
+fn bump(ch &Channel) {
+	mut i := 0
+	for i < 25000 {
+		C.atomic_fetch_add_u32(voidptr(&ch.write_free), u32(1))
+		i++
+	}
+}
+fn main() {
+	ch := &Channel{write_sub_mtx: &SpinLock{}, read_sub_mtx: &SpinLock{}}
+	a := spawn bump(ch)
+	b := spawn bump(ch)
+	d := spawn bump(ch)
+	bump(ch)
+	a.wait()
+	b.wait()
+	d.wait()
+	println(C.atomic_load_u32(voidptr(&ch.write_free)))
+	unsafe {
+		p := voidptr(&ch.write_adr)
+		mut expected := C.atomic_load_ptr(p)
+		println(expected == nil)
+		println(C.atomic_compare_exchange_strong_ptr(p, voidptr(&expected), int(-1)))
+		println(C.atomic_compare_exchange_weak_ptr(p, voidptr(&expected), int(0)))
+		println(expected == C.atomic_load_ptr(p))
+		C.atomic_store_ptr(&voidptr(&ch.write_adr), nil)
+		println(C.atomic_load_ptr(p) == nil)
+	}
+	println(ch.close_err is none)
+	println(ch.close_err.msg())
+	println(ch.close_err.code())
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '100000\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\n\n0'
+		mut source := decl + '\nfn main() {\nunsafe {\n'
+		for suffix, typ in {
+			'byte': 'u8'
+			'u16':  'u16'
+			'u32':  'u32'
+			'u64':  'u64'
+		} {
+			source += '
+	mut x${suffix} := ${typ}(0)
+	mut expected${suffix} := ${typ}(0)
+	p${suffix} := voidptr(&x${suffix})
+	C.atomic_store_${suffix}(p${suffix}, ${typ}(17))
+	println(C.atomic_fetch_add_${suffix}(p${suffix}, ${typ}(8)))
+	println(C.atomic_fetch_sub_${suffix}(p${suffix}, ${typ}(4)))
+	println(C.atomic_exchange_${suffix}(p${suffix}, ${typ}(77)))
+	println(C.atomic_compare_exchange_weak_${suffix}(p${suffix}, voidptr(&expected${suffix}), ${typ}(99)))
+	println(expected${suffix})
+	println(C.atomic_compare_exchange_strong_${suffix}(p${suffix}, voidptr(&expected${suffix}), ${typ}(99)))
+	println(C.atomic_load_${suffix}(p${suffix}))
+'
+		}
+		os.write_file(input, source + 'C.atomic_thread_fence(C.memory_order_acquire)\nC.cpu_relax()\n}\n}\n')!
+		build(input, program)!
+		ops := os.exec([program])
+		assert ops.exit_code == 0, ops.output
+		assert ops.output == '17\n25\n21\nfalse\n77\ntrue\n99\n'.repeat(4)
+		for invalid in [
+			'fn C.atomic_load_ptr(voidptr) u32',
+			'fn C.atomic_store_u16(voidptr, u64)',
+			'fn C.atomic_compare_exchange_strong_u32(voidptr, u32, u32) bool',
+			'fn C.atomic_fetch_add_u64(voidptr) u64',
+			'struct Bad { value C.atomic_uintptr_t = 1 }',
+			'struct Bad { value C.atomic_uintptr_t } fn read(x &Bad) { y := x.value }',
+		] {
+			os.write_file(input, 'module main\n${invalid}\nfn main() {}')!
+			build(input, program + '.o') or { continue }
+			assert false, invalid
+		}
+	}
+}
