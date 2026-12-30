@@ -235,9 +235,11 @@ mut:
 	aliases map[string]string
 	// The declaration of each alias; its target is resolved in that module.
 	alias_nodes map[string]flat.NodeId
-	// Sum declarations by qualified name. Conditional types and duplicate
-	// sums have no known variants and use empty_node.
-	sum_nodes map[string]flat.NodeId
+	// Array elements that can hold an entire array as one value. Sums and
+	// empty interfaces keep their declaration, ambiguous types use empty_node.
+	boxed_types map[string]flat.NodeId
+	// Append lowering can compare an interface with an alias by its short name.
+	alias_short_names map[string]bool
 	// Every struct declaration that is not declared twice, by qualified name.
 	struct_nodes map[string]flat.NodeId
 	// The same for unions, whose fields are never read.

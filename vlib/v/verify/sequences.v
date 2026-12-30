@@ -708,7 +708,7 @@ fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local st
 		// Look through aliases for the layout, but keep the declared type for appends.
 		layout := g.receiver_owner(element, '').all_before('[')
 		// A chain that still names an alias after lookup has no known layout.
-		if layout == unresolved_type || layout in g.sum_nodes || layout in g.aliases {
+		if layout == unresolved_type || layout in g.boxed_types || layout in g.aliases {
 			array := g.unmodeled_array_literal_from(node, fixed, children, false, mut state)!
 			return Value{ ...array, type_name: '[${children.len}]${element}' }
 		}

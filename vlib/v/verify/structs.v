@@ -47,8 +47,9 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 			if node.children_count == 0 && node.typ_text() != '' {
 				g.aliases[key] = node.typ_text()
 				g.alias_nodes[key] = id
+				g.alias_short_names[node.value] = true
 			} else if node.children_count > 0 {
-				g.sum_nodes[key] = if key in g.sum_nodes { flat.empty_node } else { id }
+				g.boxed_types[key] = if key in g.boxed_types { flat.empty_node } else { id }
 			}
 		}
 	}
@@ -97,10 +98,16 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 				seen[name] = true
 				g.structs.delete(name)
 				g.interfaces.delete(name)
+				if name in g.boxed_types { g.boxed_types[name] = flat.empty_node }
 				continue
 			}
 			seen[name] = true
 			if node.kind == .interface_decl {
+				// An empty interface can hold an array. This does not give it
+				// a modeled record layout or make its payload available.
+				if node.children_count == 0 && node.generic_params().len == 0 && node.typ_text() == '' {
+					g.boxed_types[name] = if name in g.boxed_types { flat.empty_node } else { id }
+				}
 				g.collect_interface(node, name) or { if strict { return err } }
 				continue
 			}
@@ -142,10 +149,12 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 fn (mut g Generator) collect_nested_structs(id flat.NodeId, module_name string) {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return }
 	node := g.a.node(id)
-	if node.kind == .type_decl {
-		// Even a conditional alias can name a sum. A literal's first payload
-		// cannot establish the type of an explicitly typed array of these values.
-		g.sum_nodes[qualified_function(module_name, node.value)] = flat.empty_node
+	if node.kind in [.type_decl, .interface_decl] {
+		// An inactive branch can change whether the element holds an array.
+		if node.kind == .type_decl && node.children_count == 0 {
+			g.alias_short_names[node.value] = true
+		}
+		g.boxed_types[qualified_function(module_name, node.value)] = flat.empty_node
 		return
 	}
 	if node.kind == .struct_decl {

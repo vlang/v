@@ -1263,6 +1263,31 @@ fn main() {
 }
 ```
 
+For an array of empty interfaces, a bare literal takes its element type from the
+destination. A named `[]bool` or an explicit `[]bool{}` adds one entry. Use `...`
+to append the elements of the named array.
+
+```v compile
+module main
+
+interface Entry {}
+
+fn main() {
+	source := [1]Entry[false]
+	mut entries := source[..].clone()
+	entries << [true, false]
+	assert entries.len == 3
+
+	flags := [true, false]
+	entries << flags
+	assert entries.len == 4
+	entries << ...flags
+	assert entries.len == 6
+	entries << []bool{}
+	assert entries.len == 7
+}
+```
+
 For an array of sums, check whether the entire literal matches a variant.
 Here `[true, false]` adds two items to the first array and one to the second.
 

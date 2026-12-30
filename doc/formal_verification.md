@@ -749,6 +749,15 @@ introduced by `import items { Item }`. If a top-level `$if` selects the type dec
 controls a selective import or gives one import name different targets, the verifier
 allows both lengths. It also allows both when a variant is an alias.
 
+With `interface Entry {}` and `mut a := []Entry{}`, the literal in
+`a << [true, false]` takes its element type from `a` and adds two entries.
+Given `flags := [true, false]`, `a << flags` adds the array as a single entry,
+and `a << ...flags` adds its two elements. Even `a << []bool{}` adds one entry.
+The verifier also tracks these lengths after cloning a slice of a fixed array of
+`Entry`. It leaves the stored values unknown. When a type alias, a conditional
+declaration or a generic function makes the append count uncertain, the verifier
+allows either count.
+
 For a local dynamic array, the C backend saves the index in `a[p.x] = f(mut p)` before
 calling `f`. The verifier uses that index for a direct call with simple arguments, so
 changing `p.x` in the call does not redirect the write. The same rule applies to

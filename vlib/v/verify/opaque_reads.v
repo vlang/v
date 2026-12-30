@@ -693,7 +693,7 @@ fn (mut g Generator) unmodeled_array_literal(node &flat.Node, fixed bool, first 
 		first.typ == .text, mut state)!
 	// A cast such as Item(false) fixes the element type even after slicing.
 	if node.typ == 0 && first.typ == .opaque && !first.pointer
-		&& first.type_name in g.sum_nodes && g.a.child_node(node, 0).kind == .cast_expr {
+		&& first.type_name in g.boxed_types && g.a.child_node(node, 0).kind == .cast_expr {
 		size := if fixed { array.fixed_length.str() } else { '' }
 		return Value{ ...array, type_name: '[${size}]${first.type_name}' }
 	}
@@ -1475,7 +1475,7 @@ fn (g &Generator) selective_type_names(module_name string, file string, text str
 				target := g.selective_imports[module_name][name]
 				local := type_key(module_name, name)
 				if target == '' || local in g.struct_nodes || local in g.aliases || local in g.enums
-					|| local in g.interfaces || local in g.structs || local in g.sum_nodes {
+					|| local in g.interfaces || local in g.structs || local in g.boxed_types {
 					return unresolved_type
 				}
 				out << '${target}.${name}'.bytes()

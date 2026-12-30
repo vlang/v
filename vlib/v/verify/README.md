@@ -279,6 +279,11 @@ sum type when slicing a fixed array, including one filled with `init`, and leave
 its payloads unknown. Qualified and selectively imported type names use the imports of
 the declaring file. When a conditional declaration or import leaves the variants unknown,
 the verifier considers both possible append lengths.
+For `interface Entry {}` and `mut a := []Entry{}`, the verifier counts two entries
+for `a << [true, false]`. With `flags := [true, false]`, it counts one entry for
+`a << flags` and two for `a << ...flags`. The same rules apply to a cloned slice
+of `[1]Entry[false]`. The verifier checks the payload expressions and tracks the
+length while leaving the interface values unknown.
 When an `if` or `match` selects between dynamic arrays of rows, the bounds check
 uses the selected length even if only one branch names its row type explicitly.
 A call that can resize the destination still requires a bounds check after the call.

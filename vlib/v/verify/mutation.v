@@ -271,10 +271,10 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 	mut rows := false
 	if element == .opaque {
 		if fixed {
-			// A slice needs the sum name to count appends. For rows, keep
+			// A slice needs the declared element type to count appends. For rows, keep
 			// only the shape, since a stored row can share its buffer.
 			item := g.record_literal_element(node)
-			if item in g.sum_nodes {
+			if item in g.boxed_types {
 				type_name = '[${fixed_length}]${item}'
 			} else {
 				rows = g.is_row_type(item)
@@ -805,12 +805,24 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 		g.append_place(node, mut state)!
 		return
 	}
-	if g.mutable_array(owner, state)!.fixed_length >= 0 {
+	destination := g.mutable_array(owner, state)!
+	if destination.fixed_length >= 0 {
 		return g.failure(node, 'cannot append to a fixed array')
 	}
 	rhs_id := g.a.child(node, 1)
-	opaque_elements := g.mutable_array(owner, state)!.element_type == .opaque
-	rhs := if unmodeled := g.opaque_operand(rhs_id, state) {
+	source := g.a.node(rhs_id)
+	opaque_elements := destination.element_type == .opaque
+	interface_element := g.empty_interface_element(destination)
+	literal := interface_element != '' && source.kind == .array_literal && source.typ == 0
+		&& !g.a.children_of(source).any(g.is_spread(it))
+		&& (source.children_count < 2 || !g.can_change(rhs_id))
+	rhs := if literal {
+		// The destination supplies the literal's element type. Its payloads
+		// can have different scalar types and each expression still runs.
+		g.unmodeled_array_literal_from(source, false, g.a.children_of(source), false, mut state)!
+	} else if interface_element != '' && g.is_spread(rhs_id) {
+		g.forgotten_value(g.a.child(source, 0), mut state)!
+	} else if unmodeled := g.opaque_operand(rhs_id, state) {
 		g.snapshot(rhs_id, state) or { unmodeled }
 	} else if opaque_elements {
 		// Any value can be appended to an array of opaque elements; V's checker
@@ -821,7 +833,7 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	}
 	// V evaluates the value first: `a << f(mut a)` appends to the new `a`.
 	array := g.mutable_array(owner, state)!
-	count := g.pushed_count(node, array, rhs)!
+	count := g.pushed_count(node, array, rhs, interface_element)!
 	if count != '' {
 		// `a << b` appends every element of `b`. The exact length is kept; the
 		// contents are too when the number of new elements is a small constant.
@@ -878,12 +890,53 @@ fn constant_length(term string) int {
 	return if digits.int() <= max_copied_elements { digits.int() } else { -1 }
 }
 
+// An array alias or a generic instantiation can lose the context that
+// makes an untyped literal an array of interface values.
+fn (g &Generator) empty_interface_element(array Value) string {
+	if array.element_type != .opaque || array.alias_name != '' || g.current_generics.len > 0
+		|| g.current_node == flat.empty_node || g.inline_exit.active {
+		return ''
+	}
+	element := element_type_name(array.type_name)
+	id := g.boxed_types[element] or { return '' }
+	if id == flat.empty_node || g.a.node(id).kind != .interface_decl || element in g.aliases
+		|| g.a.node(g.current_node).generic_params().len > 0 {
+		return ''
+	}
+	return element
+}
+
 // pushed_count returns the number of elements `array << value` appends, as a
 // term, when `value` is an array of elements, or '' when it is one element.
 // V decides by the types; a type that is not known well enough is rejected.
-fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value) !string {
+fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value, interface_element string) !string {
 	message := 'the appended value can be one element or an array of elements'
 	if value.typ == .void { return g.failure(node, 'cannot append a void expression') }
+	if interface_element != '' {
+		rhs := g.a.child(node, 1)
+		source := g.a.node(rhs)
+		if g.is_spread(rhs) {
+			if value.typ == .array { return value.length }
+			// A spread can dereference an array pointer of unknown length.
+			if value.typ in [.opaque, .reference] || value.pointer {
+				return g.fresh_length('${g.source_text(node)} count')
+			}
+		}
+		if value.typ == .array && value.fixed_length < 0 && value.alias_name == '' {
+			if source.kind == .array_literal { return value.length }
+			if source.kind in [.array_init, .ident] {
+				item := element_type_name(value.type_name)
+				if item == interface_element { return value.length }
+				// The backend can compare C types using a same-named alias
+				// from another module. Otherwise a scalar array is one value.
+				if interface_element.all_after_last('.') !in g.alias_short_names
+					&& (value.element_type.is_scalar() || value.element_type.is_float()
+						|| item == 'string') {
+					return ''
+				}
+			}
+		}
+	}
 	if array.element_type != .opaque {
 		if value.typ == .array {
 			if array.element_bounds != '' && (value.element_type != array.element_type
@@ -968,10 +1021,10 @@ fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value) !st
 // A matching array variant takes precedence over converting each literal element
 // to the sum. Only use source types that the literal establishes directly.
 fn (g &Generator) sum_array_variant(element string, rhs &flat.Node) ?bool {
-	id := g.sum_nodes[element] or { return none }
+	id := g.boxed_types[element] or { return none }
 	if id == flat.empty_node || element in g.aliases { return none }
 	sum := g.a.node(id)
-	if sum.generic_params().len > 0 { return none }
+	if sum.kind != .type_decl || sum.generic_params().len > 0 { return none }
 	mut scalar := ''
 	if rhs.kind == .array_init {
 		scalar = rhs.value_text()

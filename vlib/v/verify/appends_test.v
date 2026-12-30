@@ -155,6 +155,155 @@ fn twice() {
 }', config)! == [Status.disproved, .disproved, .disproved, .disproved, .disproved]
 }
 
+fn test_empty_interface_array_appends_use_the_rhs_type() ! {
+	config := appends_config() or { return }
+	source := 'interface Entry {}
+fn literals() {
+	mut a := []Entry{}
+	a << [true, false]
+	assert a.len == 2
+	a << [true, 2, "text"]
+	assert a.len == 5
+	a << []
+	assert a.len == 5
+}
+fn typed() {
+	mut a := []Entry{}
+	a << []bool{}
+	assert a.len == 1
+	a << []int{len: 3, init: 4}
+	assert a.len == 2
+	a << []Entry{len: 2, init: Entry(false)}
+	assert a.len == 4
+}
+fn named() {
+	b := ["a", "b"]
+	mut a := []Entry{}
+	a << b
+	assert a.len == 1
+	a << ...b
+	assert a.len == 3
+}
+fn sliced() {
+	src := [1]Entry[false]
+	mut a := src[..].clone()
+	a << [true, false]
+	assert a.len == 3
+	filled := [1]Entry{init: false}
+	mut b := filled[..].clone()
+	b << []bool{}
+	assert b.len == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('interface_arrays.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 10
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_empty_interface_array_appends_check_payloads_and_wrong_lengths() ! {
+	config := appends_config() or { return }
+	program := generate_partial('interface_arrays.v', 'interface Entry {}
+fn single() {
+	mut a := []Entry{}
+	a << [true, false]
+	assert a.len == 1
+}
+fn spread() {
+	mut a := []Entry{}
+	b := [true, false]
+	a << ...b
+	assert a.len == 1
+}
+fn pointer(b &[]bool) {
+	mut a := []Entry{}
+	a << ...b
+	assert a.len == 1
+}
+fn checked(i int) {
+	mut a := []Entry{}
+	b := [1, 2]
+	a << [true, b[i]]
+	assert a.len == 2
+}', 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	mut failures := []string{}
+	for goal in program.obligations {
+		status := check(goal, config)!.status
+		if status == .disproved {
+			failures << '${goal.function_name} ${goal.description.all_before(':')}'
+		} else {
+			assert status == .proved, goal.description
+		}
+	}
+	failures.sort()
+	assert failures == ['checked element index is in bounds', 'pointer assertion', 'single assertion',
+		'spread assertion']
+}
+
+fn test_empty_interface_append_context_can_be_ambiguous() ! {
+	config := appends_config() or { return }
+	// A destination array alias or generic function can change the type
+	// inferred for a bare literal, so neither count is guaranteed.
+	for n in [1, 2] {
+		assert append_statuses('interface Entry {}
+type Values = []Entry
+fn aliased(mut a Values) {
+	if a.len != 0 { return }
+	a << [true, false]
+	assert a.len == ${n}
+}
+fn generic[T](x T) {
+	mut a := []Entry{}
+	a << [true, false]
+	assert a.len == ${n}
+}
+fn use() { generic(3) }', config)! == [Status.disproved, .disproved]
+	}
+	// The caller's context does not determine the literal type inside count.
+	assert append_statuses('interface Entry {}
+fn count[T](x T) int {
+	mut a := []Entry{}
+	a << [true, false]
+	return a.len
+}
+fn main() { assert count[int](0) == 2 }', config)! == [Status.disproved]
+	// An alias from a different module can affect the C element comparison.
+	program := generate_sources([
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'other': 'other'
+			}
+			source:      'module main
+import other
+interface Entry {}
+fn main() {
+	other.touch()
+	mut a := []Entry{}
+	a << []bool{}
+	assert a.len == 1
+}'
+		},
+		SourceFile{
+			file:          'other/types.v'
+			module_name:   'other'
+			is_dependency: true
+			source:        'module other
+pub type Entry = bool
+pub fn touch() {}'
+		},
+	], 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assertions := program.obligations.filter(it.description.starts_with('assertion'))
+	assert assertions.len == 1
+	assert check(assertions[0], config)!.status == .disproved
+}
+
 fn test_array_literals_appended_to_sums_use_the_declared_variants() ! {
 	config := appends_config() or { return }
 	source := 'type Item = []int | bool
