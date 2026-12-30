@@ -413,7 +413,7 @@ fn der_string(tlv []u8) !(string, bool) {
 				return error('x509: invalid ASCII string')
 			}
 			if tag == tag_printable && !(c >= `a` && c <= `z`) && !(c >= `A` && c <= `Z`)
-				&& !(c >= `0` && c <= `9`) && !" '()+,-./:=?".contains_u8(c) {
+				&& !(c >= `0` && c <= `9`) && !" '()+,-./:=?*&".contains_u8(c) {
 				return error('x509: invalid PrintableString')
 			}
 		}
@@ -556,11 +556,12 @@ fn parse_san(body []u8) !SanNames {
 		}
 		if gn[0] == tag_dnsname {
 			content := expect_tag(gn, 0, tag_dnsname, 'dNSName')!
-			name := content.bytestr()
-			if !valid_dns_name(name, true) {
-				return error('x509: invalid dNSName')
+			for c in content {
+				if c > 127 {
+					return error('x509: invalid dNSName')
+				}
 			}
-			san.dns << name
+			san.dns << content.bytestr()
 		} else if gn[0] == tag_ipaddress {
 			content := expect_tag(gn, 0, tag_ipaddress, 'iPAddress')!
 			san.ips << ip_from_bytes(content)!
