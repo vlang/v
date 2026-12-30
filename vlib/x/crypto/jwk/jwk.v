@@ -50,7 +50,8 @@ pub fn (j Jwk) str() string {
 	return json2.encode(j)
 }
 
-// parse_set parses a JSON Web Key Set. Every key is validated like `parse`.
+// parse_set parses a JSON Web Key Set. Keys with an unsupported type, curve, or
+// algorithm are ignored per RFC 7517 section 5; malformed or private keys return an error.
 pub fn parse_set(source string) !JwkSet {
 	document := json2.decode[JwkSetDocument](source, strict: true) or {
 		return error('invalid JWKS JSON: ${err.msg()}')
@@ -59,6 +60,9 @@ pub fn parse_set(source string) !JwkSet {
 	mut keys := []Jwk{}
 	for i, values in document.keys {
 		key := parse_object(values) or {
+			if err.msg().starts_with('unsupported ') {
+				continue
+			}
 			return error('invalid JWKS key at index ${i}: ${err.msg()}')
 		}
 		keys << key
