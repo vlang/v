@@ -194,7 +194,7 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         pop_value(c, 0);
         emit(c, op == Not ? 0x52000000 : is_wide(c.type) ? 0xcb0003e0 : 0x4b0003e0);
         narrow_integer(c, c.type);
-    } else if (pending.target == OptionalError || c.type == OptionalError) {
+    } else if (optional_payload(pending.target) || optional_payload(c.type)) {
         if ((op != Eq && op != Ne) || (pending.target != NoneValue && c.type != NoneValue))
             return 18;
         pop_value(c, 1);
@@ -978,9 +978,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     continue;
                 }
             }
-            if (k == '?' && word(c.b, c.i+1, "IError") && t[c.i+2].kind == '(') {
-                ops[depth++] = Operator{CastValue, OptionalError, 0};
-                c.i += 3;
+            if (k == '?') {
+                uint dest = read_type(c.b, c.i, false, c.file);
+                if (!optional_payload(dest) || t[c.i].kind != '(') return 18;
+                ops[depth++] = Operator{CastValue, dest, 0};
+                c.i++;
                 continue;
             }
             if (word(c.b, c.i, "none")) {
@@ -1167,10 +1169,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             return c.error;
         }
-        if (c.type == OptionalError && word(c.b, c.i, "or") && t[c.i+1].kind == '{') {
+        if (optional_payload(c.type) && word(c.b, c.i, "or") && t[c.i+1].kind == '{') {
             if (depth == 64) return 11;
             pop_value(c, 0);
-            ops[depth++] = Operator{Fallback, ErrorValue, c.pc};
+            ops[depth++] = Operator{Fallback, optional_payload(c.type), c.pc};
             emit(c, 0xb5000000); // cbnz x0, success
             c.i += 2;
             operand = true;
@@ -1639,8 +1641,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i++;
                 continue;
             }
-            if (named_bytes(dest) || dest == OptionalError) {
-                if (dest == OptionalError ? !assignable(c.b, dest, c.type) :
+            if (named_bytes(dest) || optional_payload(dest)) {
+                if (optional_payload(dest) ? !assignable(c.b, dest, c.type) :
                     c.type != ArrayUnit + U8 && c.type != dest) return 18;
                 c.type = dest;
                 c.i++;
@@ -1934,8 +1936,8 @@ GPU_NOINLINE uint branch_condition(LOCAL Builder &c, LOCAL Block &block) {
     if (err) return err;
     if (t[c.i].kind != '{') return 7;
     if (bind) {
-        if (c.guard == 1 && c.type != OptionalError) return 18;
-        c.types[c.locals] = c.guard == 1 ? ErrorValue : c.type;
+        if (c.guard == 1 && !optional_payload(c.type)) return 18;
+        c.types[c.locals] = c.guard == 1 ? optional_payload(c.type) : c.type;
         c.names[c.locals] = name;
         c.writable[c.locals] = false;
         store_local(c, c.locals);

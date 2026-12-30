@@ -548,6 +548,9 @@ fn main() ! {
 			'fn main() { m := map[string]int{} println(m[2]) }',
 			'fn main() { mut m := map[u32]int{} m[4294967296] = 1 }',
 			'struct Foo {} struct Bar {} struct State { foo &Foo = &Bar{} } fn main() {}',
+			'struct Item {} fn main() { mut x := ?Item(none) x = 1 }',
+			'struct Item {} fn main() { x := ?Item(none) y := x or { 1 } }',
+			'struct Item {} fn main() { x := ?Item(none) println(x.value) }',
 			'fn bad(buffer array) {} fn main() {}',
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
@@ -1595,6 +1598,52 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '30\n-1\n1\n12\n0\nv\n-1\ntrue\n3\n-1\n-1\n-1\nrun\ninput\n0\n256\n0\n3'
+	}
+}
+
+fn test_metal_driver_optional_flags() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_flags_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'pref'))!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v')
+		pref := os.read_file(os.join_path(lib, 'pref', 'pref.v'))!
+		os.write_file(os.join_path(dir, 'pref', 'pref.v'), 'module pref\n' +
+			source_block(pref, 'pub enum Subsystem {')!)!
+		driver := os.read_file(os.join_path(lib, 'driver', 'driver.v'))!
+		target := os.read_file(os.join_path(lib, 'driver', 'windows_c_compiler_target.v'))!
+		os.write_file(os.join_path(dir, 'main.v'), 'module main\nimport pref\n' +
+			source_block(driver, 'struct V3CCompilerFlagOptions {')! +
+			source_block(driver, 'struct V3TccResourceFlags {')! +
+			source_block(target, 'enum V3LtoLink {')! + "
+fn v_tcc_resource_flags(vroot string) V3TccResourceFlags {
+	println('fallback')
+	return V3TccResourceFlags{include_arg: vroot}
+}
+fn show(options V3CCompilerFlagOptions) {
+	println(options.tcc_resources == none)
+	tcc_resources := options.tcc_resources or { v_tcc_resource_flags(options.vroot) }
+	println(tcc_resources.include_arg)
+	if flags := options.tcc_resources {
+		println(flags.library_arg)
+	}
+}
+fn main() {
+	show(V3CCompilerFlagOptions{vroot: 'root'})
+	flags := V3TccResourceFlags{include_arg: 'include', library_arg: 'lib'}
+	show(V3CCompilerFlagOptions{tcc_resources: flags})
+	mut saved := ?V3TccResourceFlags(none)
+	saved = flags
+	if active := saved { println(active.library_arg) }
+	saved = none
+	println(saved == none)
+}
+")!
+		program := os.join_path(dir, 'options')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfallback\nroot\nfalse\ninclude\nlib\nlib\ntrue'
 	}
 }
 

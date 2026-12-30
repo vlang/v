@@ -296,7 +296,7 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // index, so equal spellings in different modules remain distinct.
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, SignalBinding, StructDecl };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
+    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OptionalRecord = 1 << 17, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     EnumBase = 1 << 20, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
     MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
     Record = MapBase + 4 * MapKeyUnit, Reference = 1 << 23, ArrayUnit = 1 << 24,
@@ -320,6 +320,11 @@ GPU uint element_type(uint type) {
     if (fixed_i32(type)) return I32;
     if (fixed_length(type)) return type & 8192 ? U64 : type & 4096 ? U8 : Int;
     return named_bytes(type) ? U8 : type - ArrayUnit;
+}
+// Structs and errors already occupy non-null pointer slots, so none is zero.
+GPU uint optional_payload(uint type) {
+    if (type == OptionalError) return ErrorValue;
+    return type >= OptionalRecord && type < OptionalRecord + 65536 ? Record + (type - OptionalRecord) : Void;
 }
 GPU bool callback_type(uint type) { return type >= CallbackBase && type < HandlerBase; }
 // Native handler results carry their signature but require an explicit cast before use.
@@ -457,7 +462,11 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         return ArrayUnit + CStr;
     }
     bool reference = !map && b.tokens[i].kind == '&';
-    if (rank && reference) {
+    bool optional = !external && !rank && !map && b.tokens[i].kind == '?';
+    if (optional) {
+        i++;
+        if (word(b, i, "IError")) { i++; return OptionalError; }
+    } else if (rank && reference) {
         // Dynamic arrays store record references in ordinary pointer-sized slots.
         i++;
     } else if (!rank && !map && word(b, i, "voidptr")) type = Opaque;
@@ -487,9 +496,6 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (!word(b, i, "C") || b.tokens[i+1].kind != '.' || !word(b, i+2, "ptrdiff_t")) return Void;
         i += 3;
         return Wide;
-    } else if (b.tokens[i].kind == '?' && word(b, i+1, "IError")) {
-        i++;
-        type = OptionalError;
     } else if (word(b, i, "IError")) type = ErrorValue;
     else if (word(b, i, "bool")) type = Bool;
     else if (word(b, i, "string")) type = Str;
@@ -514,6 +520,10 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
                 else type = f.result;
             }
         }
+    }
+    if (optional) {
+        if (type < Record || type >= Reference) { i = start; return Void; }
+        type = OptionalRecord + (type - Record);
     }
     if (map) {
         if (type >= Record && type < Reference) type = MapRecordFlag + (type - Record);
@@ -587,7 +597,7 @@ GPU uint field_default(Input b, uint i, uint type) {
     }
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
-    if (type == OptionalError && word(b, i, "none")) return i+1;
+    if (optional_payload(type) && word(b, i, "none")) return i+1;
     if (type == Str && b.tokens[i].kind == StringLit) return i+1;
     if (type == Int && b.tokens[i].kind == Name) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
@@ -666,7 +676,7 @@ GPU_NOINLINE bool same_c_signature(Input b, Function a, Function z) {
 
 GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
     if (expected == actual || (expected == Int && actual == I32)) return true;
-    if (expected == OptionalError) return actual == NoneValue || actual == ErrorValue;
+    if (optional_payload(expected)) return actual == NoneValue || actual == optional_payload(expected);
     if (record_ref(expected) || expected == CStr) return actual == Nil;
     if (expected >= Opaque)
         return actual == Nil || same_c_type(b, expected, actual);

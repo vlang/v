@@ -162,8 +162,9 @@ build defines. Use explicit input files when other build selectors are needed.
   Single values, array indexing and string indexing accept single-expression `or` fallbacks.
   A result fallback can inspect `err`.
   Use `if value := call() { ... }` to bind an option or result on success.
-  The `else` arm of a result guard can inspect `err`. Optional error fields and locals
-  support `?IError(none)`, comparison with `none`, guards and `or` fallbacks.
+  The `else` arm of a result guard can inspect `err`. Optional error and struct fields
+  and locals support `?IError(none)` or `?Item(none)`, comparison with `none`, guards
+  and `or` fallbacks.
 - `println` with integer, boolean or string values.
 - Simple imports such as `import lib.maths` with calls to public functions like
   `maths.product()`. The host looks under the program directory, then `vlib` (relative to
