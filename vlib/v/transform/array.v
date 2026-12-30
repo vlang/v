@@ -1677,6 +1677,10 @@ fn (mut t Transformer) detach_owned_array_slice_for_mutation(array_value NodeId,
 }
 
 fn (mut t Transformer) autofree_array_append_owns_buffer(id flat.NodeId) bool {
+	node := t.node_value(id)
+	if node.kind == .prefix && node.value == '...' && node.children_count > 0 {
+		return t.autofree_array_append_owns_buffer(t.first_child(node))
+	}
 	return !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree
 		&& t.tc.ownership_fresh_array_buffer(id, true)
 }
@@ -1933,6 +1937,12 @@ fn (t &Transformer) array_append_reads_parameter_projection(source_id NodeId) bo
 
 fn (mut t Transformer) clone_borrowed_array_append_many_value(source_id NodeId, value NodeId, array_type_id u32, elem_type_id u32) (NodeId, bool) {
 	if !t.compiler_default_clone_type_needs_work(elem_type_id) { return value, false }
+	source_node := t.node_value(source_id)
+	if source_node.kind == .prefix && source_node.value == '...' && source_node.children_count > 0 {
+		// The checker records the clone of `a << ...b` on `b`.
+		return t.clone_borrowed_array_append_many_value(t.first_child(source_node), value,
+			array_type_id, elem_type_id)
+	}
 	cloned := t.clone_borrowed_projection(source_id, value, array_type_id)
 	if cloned != value { return cloned, true }
 	// A borrowed mut-array parameter can be a synthetic fixed-array view that
