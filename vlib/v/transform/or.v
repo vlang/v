@@ -2599,6 +2599,14 @@ fn (t &Transformer) or_err_reads_only(id flat.NodeId, printed bool) bool {
 			// `Failure{ err: err }` can store a copy.
 			return t.or_err_reads_only(t.a.child(&node, 0), t.or_err_is_copied(t.a.child(&node, 0)))
 		}
+		.return_stmt {
+			for i in 0 .. node.children_count {
+				value_id := t.a.child(&node, i)
+				if t.or_return_copies_err(value_id) { continue }
+				if !t.or_err_reads_only(value_id, false) { return false }
+			}
+			return true
+		}
 		.infix {
 			// `errors << err` can append a copy.
 			copies := node.op == .left_shift && t.or_append_copies_err(node)
@@ -2616,6 +2624,14 @@ fn (t &Transformer) or_err_reads_only(id flat.NodeId, printed bool) bool {
 			return true
 		}
 	}
+}
+
+// or_return_copies_err reports whether `return err` returns a copy of `err`, as it does after
+// `if err is ParseError`. The copy is a new error with the value that `err` holds.
+fn (t &Transformer) or_return_copies_err(id flat.NodeId) bool {
+	value := t.a.node(t.unwrap_parens(id))
+	return value.kind == .ident && value.value == 'err'
+		&& t.tc.ownership_expr_is_borrowed_projection(id)
 }
 
 // or_append_copies_err reports whether `errors << err` copies `err`. If a type of error can't be

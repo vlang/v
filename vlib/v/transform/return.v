@@ -133,6 +133,15 @@ fn (mut t Transformer) box_ierror_alias(id NodeId, target u32) ?NodeId {
 // decided that the error is read from borrowed storage, such as a module-level `IError`
 // constant, the caller receives an independent clone that it may free.
 fn (mut t Transformer) transform_returned_error(value_id NodeId) NodeId {
+	source_id := t.unwrap_parens(value_id)
+	source := t.node_value(source_id)
+	if source.kind == .ident && source.value == 'err' && t.implicit_err_binding_active()
+		&& t.expr_has_smartcast(source_id) && !isnil(t.tc) && t.tc.autofree_mode
+		&& !t.tc.ownership_expr_is_borrowed_projection(source_id)
+		&& t.is_builtin_ierror_interface_name(t.raw_expr_type_without_smartcast(source_id)) {
+		// After `if err is MyError` the same error is returned, not a new one for its value.
+		return t.make_plain_expr_for_smartcast(source_id)
+	}
 	err_expr := t.box_ierror_alias(value_id, source_type_id('IError')) or {
 		t.transform_expr(value_id)
 	}
