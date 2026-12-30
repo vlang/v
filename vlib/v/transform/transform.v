@@ -19532,6 +19532,10 @@ fn (mut t Transformer) pointer_storage_expr_for_value_target(id NodeId, target_t
 		// typed context loads it, so its identifier lowering makes the load.
 		return none
 	}
+	if t.is_fn_pointer_type_name(t.normalize_type_alias(target_type_id)) {
+		// C generation takes the storage pointer for the function pointer itself.
+		return none
+	}
 	storage_type := t.var_type(source.value_text())
 	if !is_pointer_type(storage_type)
 		|| t.normalize_type_alias(raw_base(storage_type)) != t.normalize_type_alias(target_type_id) {
