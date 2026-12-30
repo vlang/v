@@ -370,6 +370,47 @@ GPU void function_address(LOCAL Builder &c, uint fn) {
     emit(c, 0x8b29c000); // add x0, x0, w9, sxtw
 }
 
+GPU void default_error_property(LOCAL Builder &c, bool message) {
+    if (message) {
+        emit(c, Literal);
+        emit(c, Branch | 2);
+        emit(c, 0);
+    } else emit(c, 0x52800000);
+}
+
+// An IError holds two values and two optional method addresses. For an
+// overridden property the value is its receiver. Defer the call until read.
+GPU_NOINLINE uint box_error(LOCAL Builder &c) {
+    if (c.type < Record || c.type >= ArrayUnit) return 18;
+    uint owner = record_id(c.type);
+    if (!(c.b.functions[owner].attributes & EmbedsError)) return 18;
+    emit(c, Push); // receiver
+    emit(c, 0x52800400); // mov w0, #32
+    library_call(c, CallMalloc);
+    emit(c, Pop | 2);
+    emit(c, 0xaa0003e1); // mov x1, x0
+    for (uint j = 0; j < 2; j++) {
+        uint slot = function_slot(c.b, Token{}, ArrayUnit + owner, false, j ? "code" : "msg");
+        if (slot == table_size(c.b)) return 11;
+        if (c.b.object[slot]) {
+            uint fn = c.b.object[slot]-1;
+            Function f = c.b.functions[fn];
+            if (f.argc != 1 || f.result != (j ? Int : Str) || f.fallible ||
+                f.second || f.mut_args || f.attributes || !f.exported) return 18;
+            function_address(c, fn);
+            emit(c, 0xf9000820 | (j << 10)); // method
+            emit(c, 0xf9000022 | (j << 10)); // receiver
+        } else {
+            default_error_property(c, !j);
+            emit(c, 0xf900083f | (j << 10)); // no override
+            emit(c, 0xf9000020 | (j << 10));
+        }
+    }
+    emit(c, 0xaa0103e0); // mov x0, x1
+    c.type = ErrorValue;
+    return c.error;
+}
+
 GPU void call_pointer(LOCAL Builder &c) {
     pop_value(c, 9); // saved below the arguments
     emit(c, 0xd63f0120); // blr x9
@@ -856,7 +897,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             bool message = word(c.b, c.i+1, "msg");
             if (!message && !word(c.b, c.i+1, "code")) return 9;
             pop_value(c, 0);
-            emit(c, message ? 0xf9400000 : 0xb9400800);
+            emit(c, message ? 0xf9400801 : 0xf9400c01); // method or null
+            emit(c, message ? 0xf9400000 : 0xf9400400); // receiver or value
+            emit(c, 0xb4000041); // cbz x1, done
+            emit(c, 0xd63f0020); // blr x1
             emit(c, Push);
             c.type = message ? Str : Int;
             c.i += 4;
@@ -916,6 +960,17 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.type = f.result;
                 if (f.second) tuple = fn+1;
                 emit(c, Push);
+                continue;
+            }
+            if ((c.b.functions[record_id(c.type)].attributes & EmbedsError) &&
+                t[c.i+2].kind == '(' && t[c.i+3].kind == ')' &&
+                (word(c.b, c.i+1, "msg") || word(c.b, c.i+1, "code"))) {
+                bool message = word(c.b, c.i+1, "msg");
+                pop_value(c, 0);
+                default_error_property(c, message);
+                emit(c, Push);
+                c.type = message ? Str : Int;
+                c.i += 4;
                 continue;
             }
             uint offset = 0;
@@ -1018,12 +1073,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 operand = true;
             } else {
                 if (op.commas+1 != op.target) return 10;
-                // Built-in errors carry a message pointer and a signed code.
-                emit(c, 0x52800200); // mov w0, #16
+                // Built-in errors have constant properties and no method addresses.
+                emit(c, 0x52800400); // mov w0, #32
                 library_call(c, CallMalloc);
                 emit(c, op.commas ? (Pop | 2) : 0x52800002);
                 emit(c, Pop | 1);
                 emit(c, 0xa9000801); // stp x1, x2, [x0]
+                emit(c, 0xa9017c1f); // stp xzr, xzr, [x0, #16]
                 emit(c, Push);
                 c.type = ErrorValue;
                 depth--;
@@ -1491,21 +1547,24 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 if (depth == selected) returned = true;
                 continue;
             }
-            if (c.fallible == '!' && (word(c.b, c.i, "error") ||
-                word(c.b, c.i, "error_with_code")) && t[c.i+1].kind == '(') {
-                uint err = expression(c, false);
-                if (err) return err;
-                if (c.type != ErrorValue) return 18;
-                emit(c, 0xaa0003e8); // mov x8, x0
-                emit(c, 0x52800020);
-                epilogue(c);
-                if (depth == selected) returned = true;
-                continue;
-            }
-            if (result) {
+            bool bare = c.i == end || t[c.i].kind == '}' || t[c.i].kind == ';';
+            if (result || (c.fallible == '!' && !bare)) {
                 uint err = value_expression(c, result);
                 if (err) return err;
-                if (!assignable(c.b, result, c.type)) return 18;
+                if (!assignable(c.b, result, c.type)) {
+                    if (result != ErrorValue && c.fallible != '!') return 18;
+                    if (c.type != ErrorValue) {
+                        err = box_error(c);
+                        if (err) return err;
+                    }
+                    if (result != ErrorValue) {
+                        emit(c, 0xaa0003e8); // mov x8, x0
+                        emit(c, 0x52800020);
+                        epilogue(c);
+                        if (depth == selected) returned = true;
+                        continue;
+                    }
+                }
                 if (second) {
                     uint i = second, n = 0;
                     for (;;) {
@@ -1524,7 +1583,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                     while (n) emit(c, Pop | --n);
                 }
             } else {
-                if (c.i != end && t[c.i].kind != '}' && t[c.i].kind != ';') return 7;
+                if (!bare) return 7;
                 emit(c, 0x52800000);
             }
             if (c.fallible) emit(c, 0xd2800008); // mov x8, #0

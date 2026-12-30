@@ -5,7 +5,7 @@ struct State {
 struct Token {
     uint start, end, kind;
 };
-enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2 };
+enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4 };
 struct Function {
     uint name, file, body, end;
     uchar argc, mut_args, fallible, second;
@@ -285,9 +285,13 @@ GPU uint table_size(Input b) {
     return min(b.state->capacity * 2, b.state->object_bytes / 4);
 }
 
-GPU uint function_slot(Input b, Token t, uint mod, bool external) {
+GPU uint function_slot(Input b, Token t, uint mod, bool external, LITERAL const char *method = nullptr) {
     uint hash = external ? ~0u : mod;
-    for (uint p = t.start; p < t.end; p++) hash = (hash ^ b.src[p]) * 16777619u;
+    if (method) {
+        for (uint p = 0; method[p]; p++) hash = (hash ^ method[p]) * 16777619u;
+    } else {
+        for (uint p = t.start; p < t.end; p++) hash = (hash ^ b.src[p]) * 16777619u;
+    }
     uint n = table_size(b), slot = hash % n;
     for (uint probes = 0; probes < n; probes++) {
         uint entry = b.object[slot];
@@ -301,7 +305,7 @@ GPU uint function_slot(Input b, Token t, uint mod, bool external) {
                        && same(b, f.name-2, owner.name);
             } else matches = f.kind != Method && file_module(b, f.file) == mod;
         }
-        if (matches && same_name(b, t, f.name)) return slot;
+        if (matches && (method ? word(b, f.name, method) : same_name(b, t, f.name))) return slot;
         if (++slot == n) slot = 0;
     }
     return n;
@@ -723,6 +727,11 @@ GPU void index_program(Input b) {
                     if (!b.object[slot]) return fail(b, i, 3);
                     uint index = b.object[slot]-1;
                     i += 2;
+                    // The builtin Error base is empty. Its methods need no field slot.
+                    if (word(b, i, "Error")) {
+                        f.attributes |= EmbedsError;
+                        i++;
+                    }
                     f.body = i;
                     f.result = Record + index;
                     while (t[i].kind != '}') {

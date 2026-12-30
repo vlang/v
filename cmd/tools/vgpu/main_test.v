@@ -384,6 +384,8 @@ fn main() ! {
 			'fn pair() (int, int) { return 1, 2 } fn main() { a, b, c := pair() }',
 			'fn triple() (int, int, int) { return 1, 2, 3 } fn main() { a, b := triple() }',
 			'fn pair() !(int, int) { return 1, 2 } fn main() { a, b := pair() }',
+			'struct Plain {} fn f() IError { return Plain{} } fn main() {}',
+			'struct Bad { Error } pub fn (b Bad) msg() int { return 0 } fn f() ! { return Bad{} } fn main() {}',
 			'fn f(n int) int { return n } fn g(cb fn (string) int) {} fn main() { g(f) }',
 			'fn f() int { return 1 } fn g(cb fn ()) {} fn main() { g(f) }',
 			'fn f() int { return 1 } fn main() { cb := f println(cb(1)) }',
@@ -904,6 +906,50 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '0\n255\n1\ntrue\n255\n44\n255\n3\n7\n128\ntrue'
+	}
+}
+
+fn test_metal_embedded_errors() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_os_error_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'os.v'))!
+		source := 'module main\n' + source_block(src, 'pub struct Eof {')! +
+			source_block(src, 'pub struct ExecutableNotFoundError {')! +
+			source_block(src, 'pub fn (err ExecutableNotFoundError) msg(')! +
+			source_block(src, 'fn error_failed_to_find_executable(')! + "
+struct Problem {
+	Error
+	number int
+}
+pub fn (p Problem) code() int { return p.number }
+pub fn (p Problem) msg() string {
+	println('read message')
+	return 'problem'
+}
+fn fail(n int) !string {
+	if n == 0 { return Eof{} }
+	if n == 1 { return error_failed_to_find_executable() }
+	if n == 2 { return Problem{number: 37} }
+	return error_with_code('fallback', -7)
+}
+fn forward(n int) !string { return fail(n)! }
+fn as_error() IError { return Problem{number: 45} }
+fn main() {
+	println(Eof{}.msg().len)
+	println(Eof{}.code())
+	println(error_failed_to_find_executable().code())
+	println(as_error().code())
+	for i in 0..4 { println(forward(i) or { err.msg() }) }
+}"
+		input := os.join_path(dir, 'error.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, source)!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '0\n0\n0\n45\n\nos: failed to find executable\nread message\nproblem\nfallback'
 	}
 }
 

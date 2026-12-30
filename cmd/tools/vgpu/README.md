@@ -98,6 +98,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Conditions can use `!`, `&&` and `||`.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
+  A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.
+  Its public `.msg()` and `.code()` methods override the empty message and zero code.
   Single values, array indexing and string indexing accept single-expression `or` fallbacks.
   A result fallback can inspect `err`.
 - `println` with integer, boolean or string values.
