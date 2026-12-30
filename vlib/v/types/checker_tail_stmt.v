@@ -8606,13 +8606,8 @@ fn (tc &TypeChecker) selector_type(_id flat.NodeId, node flat.Node) ?Type {
 			return typ
 		}
 	}
-	if node.value in ['message', '_object'] && is_builtin_ierror_name(clean.source_type_id()) {
-		if node.value == 'message' {
-			return builtin_string_type
-		}
-		if node.value == '_object' {
-			return *tc.parse_type(flat.source_type_voidptr)
-		}
+	if node.value == '_object' && is_builtin_ierror_name(clean.source_type_id()) {
+		return *tc.parse_type(flat.source_type_voidptr)
 	}
 	if clean is SumType {
 		if typ := tc.sum_shared_field_type(clean, node.value) {
