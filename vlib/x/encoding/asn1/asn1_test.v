@@ -439,6 +439,22 @@ fn test_sort_the_setof() ! {
 	assert objs.fields == exp
 }
 
+fn test_encode_set_preserves_field_order() ! {
+	fields := [Element(Integer.from_int(2)), Boolean.new(true)]
+	value := Set.from_list(fields)!
+	assert encode(value)! == [u8(0x31), 6, 1, 1, 0xff, 2, 1, 2]
+	assert fields[0] is Integer
+	assert value.fields()[0] is Integer
+}
+
+fn test_encode_setof_preserves_field_order() ! {
+	fields := [Integer.from_int(2), Integer.from_int(1)]
+	value := SetOf.from_list[Integer](fields)!
+	assert encode(value)! == [u8(0x31), 6, 2, 1, 1, 2, 1, 2]
+	assert fields[0] == Integer.from_int(2)
+	assert value.fields()[0] == Integer.from_int(2)
+}
+
 fn test_set_encode() ! {
 	mut set1 := Set.new()!
 
