@@ -6,11 +6,12 @@ enum { HeaderWords = 78 }; // 32 bytes + 152 + 24 + 24 + 80
 GPU void layout_macho(Input b) {
     GLOBAL State &st = *b.state;
     GLOBAL uint *out = b.object;
-    uint words = 0, nrel = 0, symbols = 3, string_bytes = 21;
+    uint words = 0, nrel = 0, symbols = 6, string_bytes = 45;
     for (uint i = 0; i < st.count; i++) {
         uint id = i == 0 ? st.entry : i == st.entry ? 0 : i;
         GLOBAL Function &f = b.functions[id];
         if (f.external) {
+            if (f.external < 6) continue;
             Token name = b.tokens[f.name];
             string_bytes += name.end - name.start + 2;
             symbols++;
@@ -26,6 +27,8 @@ GPU void layout_macho(Input b) {
         f.reloc_start = nrel;
         nrel += f.reloc_count;
     }
+    // BL immediates are signed 26-bit word offsets.
+    if (words > (1u << 25)) { st.error = 11; return; }
     uint rel = (HeaderWords + words + 1) & ~1u;
     uint sym = rel + 2*nrel, str = sym + symbols*4;
     string_bytes = (string_bytes + 7) & ~7u;
@@ -63,13 +66,16 @@ GPU void layout_macho(Input b) {
     out[sym] = 1; out[sym+1] = 0x10f; // _main, N_SECT | N_EXT
     out[sym+4] = 7; out[sym+5] = 1;
     out[sym+8] = 13; out[sym+9] = 1;
-    LITERAL const char *names = "\0_main\0_puts\0_printf";
+    out[sym+12] = 21; out[sym+13] = 1;
+    out[sym+16] = 29; out[sym+17] = 1;
+    out[sym+20] = 37; out[sym+21] = 1;
+    LITERAL const char *names = "\0_main\0_puts\0_printf\0_malloc\0_strcmp\0_strlen";
     GLOBAL uchar *bytes = (GLOBAL uchar *)(out+str);
-    for (uint i = 0; i < 21; i++) bytes[i] = names[i];
-    uint pos = 21;
+    for (uint i = 0; i < 45; i++) bytes[i] = names[i];
+    uint pos = 45;
     for (uint i = 0; i < st.count; i++) {
         Function f = b.functions[i];
-        if (!f.external) continue;
+        if (f.external < 6) continue;
         Token name = b.tokens[f.name];
         out[sym+4*f.external] = pos;
         out[sym+4*f.external+1] = 1; // N_UNDF | N_EXT
@@ -91,8 +97,8 @@ GPU void write_function(Input b, uint id) {
         uint v = b.code[f.base+j], pc = f.offset + j;
         if (skip) skip--;
         else if (v == Literal) skip = b.code[f.base+j+1] & 0x3ffffff;
-        else if ((v & 0xfc000000) == Call || v == CallPuts || v == CallPrintf) {
-            uint symbol = v == CallPuts ? 1 : v == CallPrintf ? 2 : b.functions[v-Call].external;
+        else if ((v & 0xfc000000) == Call || (v >= CallPuts && v <= CallStrlen)) {
+            uint symbol = v >= CallPuts ? v - CallPuts + 1 : b.functions[v-Call].external;
             if (symbol) {
                 r -= 2;
                 out[r] = 4*pc;

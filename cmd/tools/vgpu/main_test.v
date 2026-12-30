@@ -249,3 +249,197 @@ fn main() { println(maths.product() + value() + common.value()) }
 		}
 	}
 }
+
+// Exercise compiler code as checked in, including its original signatures and bodies.
+fn launcher_function(file string, name string) !string {
+	path := os.join_path(@VMODROOT, 'cmd', 'v', file)
+	source := os.read_file(path)!
+	start := source.index('fn ${name}(') or { return error('missing ${name} in ${file}') }
+	body := source[start..]
+	end := body.index('\n}') or { return error('missing end of ${name}') }
+	return body[..end + 2] + '\n'
+}
+
+fn test_metal_compiles_launcher_functions() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_launcher_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		source := launcher_function('full_compiler.v', 'full_compiler_build_args')! +
+			launcher_function('shared_test_compiler.v', 'shared_test_compiler_variant')! +
+			launcher_function('v.v', 'is_inline_source_option')! + "
+fn show(args []string) {
+	plain, ownership := shared_test_compiler_variant(args)
+	println(ownership)
+	for i, value in plain {
+		if i == 0 { continue }
+		println(value)
+	}
+}
+fn main() {
+	show(full_compiler_build_args(true, true))
+	show(['-d', 'ownership'])
+	show(['-d', 'ownership', '-d', 'ownership'])
+	println(is_inline_source_option('-e=hello'))
+	println(is_inline_source_option('-extra'))
+}"
+		input := os.join_path(dir, 'launcher.v')
+		program := os.join_path(dir, 'launcher')
+		os.write_file(input, source)!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space().split_into_lines() == ['true', '-gc', 'none', '-prealloc',
+			'-nocache', '-prod', 'true', 'false', 'ownership', '-d', 'ownership', 'true', 'false']
+	}
+}
+
+fn test_metal_typed_calls_and_error_paths() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_typed_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'typed')
+		os.write_file(input, "const defaults = ['alpha', 'beta']
+fn append_arg(tag string, mut args []string) ! {
+	if tag == '' { return error('empty') }
+	args << tag
+}
+fn collect(mut args []string) !string {
+	append_arg('gamma', mut args)!
+	return args[2]
+}
+fn pick(args []string, index int) ?string {
+	if index < 0 || index >= args.len { return none }
+	return args[index]
+}
+fn forward(args []string, index int) ?string {
+	return pick(args, index)?
+}
+fn main() ! {
+	mut args := defaults
+	println(collect(mut args)!)
+	mut runs := [][]string{}
+	runs << args
+	runs << [args[1..2], ['delta']]
+	println(runs[1][0])
+	println(runs[2][0].len)
+	println(forward(args, 1) or { 'bad' })
+	println(forward(args, -1) or { 'missing' })
+	println(args[3] or { 'end' })
+	println(false && args[3] == 'bad')
+	println(true || args[3] == 'bad')
+	append_arg('', mut args)!
+	println('unreachable')
+}")!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 1, result.output
+		assert result.output.trim_space() == 'gamma\nbeta\n5\nbeta\nmissing\nend\nfalse\ntrue'
+		for source in [
+			'fn f(a string) int { return 1 } fn main() { println(f(2)) }',
+			"fn f() bool { return 'text' } fn main() {}",
+			"fn main() { mut x := 's' x = 1 }",
+			"fn main() { a := ['a', true] }",
+			"fn main() { a := ['a'] println(a[false]) }",
+			"fn f(mut a []string) {} fn main() { a := ['x'] f(mut a) }",
+			'fn f() !int { return 3 } fn main() { println(f()) }',
+		] {
+			os.write_file(input, source)!
+			build(input, program) or { continue }
+			assert false, 'unexpected success for ${source}'
+		}
+	}
+}
+
+fn test_metal_cross_module_records_and_methods() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_records_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'data'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'data', 'items.v'), 'module data
+pub struct Item {
+pub:
+	label string
+	values []string
+}
+pub fn (item Item) size() int { return item.values.len }
+pub fn (item Item) matches(label string) bool { return item.label == label }
+')!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import data
+fn make(name string) data.Item {
+	return data.Item{ label: name, values: ['a', 'b'] }
+}
+fn show(items []data.Item) {
+	for item in items {
+		println(item.size())
+		println(item.matches('ok'))
+	}
+}
+fn main() {
+	show([make('ok'), data.Item{}])
+}")!
+		program := os.join_path(dir, 'records')
+		build(dir, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '2\ntrue\n0\nfalse'
+	}
+}
+
+fn test_metal_tool_cache_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_cache_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		toolcache := os.read_file(os.join_path(@VMODROOT, 'cmd', 'v', 'toolcache.v'))!
+		options := toolcache.split_into_lines().filter(it.starts_with('const tools_independent_of_vmodules = '))
+		assert options.len == 1
+		source := options[0] + '\n' + launcher_function('toolcache.v', 'tool_build_depends_on_vmodules')! + "
+fn mark(name string, mut flags map[string]bool) { flags[name] = true }
+fn wide(n i64) i64 { return n * 2 + 1 }
+fn main() {
+	println(tool_build_depends_on_vmodules('vfmt', ['-prod']))
+	println(tool_build_depends_on_vmodules('vfmt', ['-path']))
+	println(tool_build_depends_on_vmodules('other', []string{}))
+	mut flags := map[string]bool{}
+	mark('first', mut flags)
+	flags['second'] = false
+	println(flags['first'])
+	println(flags['second'])
+	println('second' in flags)
+	flags['first'] = false
+	println(flags['first'])
+	println(flags.len)
+	println(wide(i64(2147483647)))
+}"
+		input := os.join_path(dir, 'cache.v')
+		program := os.join_path(dir, 'cache')
+		os.write_file(input, source)!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == 'false\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\n2\n4294967295'
+	}
+}
+
+fn test_metal_large_function_index() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_index_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		mut lines := []string{cap: 5001}
+		for i in 0 .. 5000 {
+			lines << 'fn value_${i}() int { return ${i} }'
+		}
+		lines << 'fn main() { println(value_4999() + value_1()) }'
+		os.write_file(os.join_path(dir, 'main.v'), lines.join('\n'))!
+		program := os.join_path(dir, 'large')
+		build(dir, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '5000'
+	}
+}

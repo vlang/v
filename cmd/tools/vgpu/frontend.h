@@ -6,10 +6,11 @@ struct Token {
     uint start, end, kind;
 };
 struct Function {
-    uint name, file, argc, body, end;
-    ushort returns_int, exported;
+    uint name, file, body, end;
+    uchar argc, mut_args, fallible, second;
+    uchar is_struct, exported, noreturn, kind;
     uint base, limit, words, offset, error, pos, reloc_count, reloc_start;
-    uint external, string_args;
+    uint external, result;
 };
 static_assert(sizeof(Token) == 12 && sizeof(Function) <= 64 && sizeof(State) == 32,
               "device buffer layout changed");
@@ -24,8 +25,8 @@ struct Input {
 };
 
 enum Kind {
-    Eof = 0, Name = 256, Number, StringLit, Bad, Declare, Eq, Ne, Le, Ge,
-    Inc, Dec, AddAssign, SubAssign
+    Eof = 0, Name = 256, Number, StringLit, RuneLit, Bad, Declare, Eq, Ne, Le, Ge,
+    Inc, Dec, AddAssign, SubAssign, And, Or, Append
 };
 
 GPU bool digit(uint c) { return c >= '0' && c <= '9'; }
@@ -61,16 +62,19 @@ GPU void lex(Input b, uint begin, uint end) {
         } else if (digit(c)) {
             while (digit(s[p])) p++;
             k = Number;
-        } else if (c == '\'' || c == '"') {
+        } else if (c == '\'' || c == '"' || c == '`') {
             while (p < end && s[p] != c) {
                 if (s[p] == '\\' && p + 1 < end) p++;
                 p++;
             }
-            k = p < end ? StringLit : Bad;
+            k = p < end ? (c == '`' ? RuneLit : StringLit) : Bad;
             if (p < end) p++;
         } else if (c == 0) k = Bad;
         else if (c == '+' && s[p] == '+') { p++; k = Inc; }
         else if (c == '-' && s[p] == '-') { p++; k = Dec; }
+        else if (c == '&' && s[p] == '&') { p++; k = And; }
+        else if (c == '|' && s[p] == '|') { p++; k = Or; }
+        else if (c == '<' && s[p] == '<') { p++; k = Append; }
         else if (s[p] == '=') {
             switch (c) {
                 case ':': k = Declare; break;
@@ -143,12 +147,144 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
     return 0;
 }
 
+// Values use one general-purpose register. C strings are distinct from
+// V strings so a V argument cannot accidentally cross the C boundary.
+// Array depth occupies the high byte. Struct identity is the declaration
+// index, so equal spellings in different modules remain distinct.
+enum Declaration { Plain, ConstantDecl, Method };
+enum ValueType { Void, Int, Bool, Str, CStr, Wide, StringFlags, Record, ArrayUnit = 1 << 24 };
+
+// Reuse the unfilled object buffer for an open-addressed name index.
+// All body workers finish their lookups before layout overwrites it.
+GPU uint table_size(Input b) {
+    return min(b.state->capacity * 2, b.state->object_bytes / 4);
+}
+
+GPU uint function_slot(Input b, uint name, uint mod, bool external) {
+    Token t = b.tokens[name];
+    uint hash = external ? ~0u : mod;
+    for (uint p = t.start; p < t.end; p++) hash = (hash ^ b.src[p]) * 16777619u;
+    uint n = table_size(b), slot = hash % n;
+    for (uint probes = 0; probes < n; probes++) {
+        uint entry = b.object[slot];
+        if (!entry) return slot;
+        Function f = b.functions[entry-1];
+        bool matches = external == bool(f.external);
+        if (!external && matches) {
+            if (mod >= ArrayUnit) {
+                Function owner = b.functions[mod - ArrayUnit];
+                matches = f.kind == Method && file_module(b, owner.file) == file_module(b, f.file)
+                       && same(b, f.name-2, owner.name);
+            } else matches = f.kind != Method && file_module(b, f.file) == mod;
+        }
+        if (matches && same(b, name, f.name)) return slot;
+        if (++slot == n) slot = 0;
+    }
+    return n;
+}
+
+GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
+    uint start = i, rank = 0;
+    while (!external && b.tokens[i].kind == '[' && b.tokens[i+1].kind == ']') {
+        if (++rank > 32) return Void;
+        i += 2;
+    }
+    uint type = Void;
+    if (word(b, i, "int")) type = Int;
+    else if (external) {
+        if (b.tokens[i].kind == '&' && word(b, i+1, "char")) { i += 2; return CStr; }
+        return Void;
+    } else if (word(b, i, "bool")) type = Bool;
+    else if (word(b, i, "string")) type = Str;
+    else if (word(b, i, "i64")) type = Wide;
+    else if (word(b, i, "map") && b.tokens[i+1].kind == '[' && word(b, i+2, "string") &&
+             b.tokens[i+3].kind == ']' && word(b, i+4, "bool")) {
+        i += 4;
+        type = StringFlags;
+    } else if (b.tokens[i].kind == Name) {
+        uint mod = file_module(b, file);
+        bool qualified = b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name;
+        if (qualified) {
+            mod = qualifier_module(b, file, i);
+            if (!mod) { i = start; return Void; }
+            i += 2;
+        }
+        uint slot = function_slot(b, i, mod, false);
+        if (slot < table_size(b) && b.object[slot]) {
+            uint index = b.object[slot]-1;
+            if (index < b.state->count && b.functions[index].is_struct &&
+                (!qualified || b.functions[index].exported)) type = Record + index;
+        }
+    }
+    if (!type) { i = start; return Void; }
+    i++;
+    return type + rank * ArrayUnit;
+}
+
+GPU uint second_type(Input b, Function f) {
+    if (!f.second) return Void;
+    uint i = f.name + f.second;
+    return read_type(b, i, false, f.file);
+}
+
+GPU_NOINLINE uint param_type(Input b, Function f, uint index) {
+    uint i = f.name + 2;
+    for (uint j = f.kind == Method ? 1 : 0; j <= index; j++) {
+        i += (f.mut_args & (1u << j)) ? 2 : 1;
+        uint type = read_type(b, i, f.external != 0, f.file);
+        if (j == index) return type;
+        i++;
+    }
+    return Void;
+}
+
+GPU_NOINLINE uint field_type(Input b, uint type, uint name, LOCAL uint &offset) {
+    if (type < Record || type >= ArrayUnit) return Void;
+    Function f = b.functions[type - Record];
+    uint i = f.body;
+    for (offset = 0; i < f.end; offset++) {
+        uint key = i++;
+        uint value = read_type(b, i, false, f.file);
+        if (same(b, key, name)) return value;
+    }
+    return Void;
+}
+
+// Imports append files after their callers. Reserve record identities before
+// reading signatures, so file order never determines whether a type exists.
+GPU_NOINLINE void declare_records(Input b) {
+    GLOBAL Token *t = b.tokens;
+    GLOBAL State &st = *b.state;
+    for (uint file = 0; file < st.file_count; file++) {
+        uint first = b.files[file], depth = 0;
+        for (uint i = first; t[i].kind; i++) {
+            if (t[i].kind == '{') depth++;
+            else if (t[i].kind == '}' && depth) depth--;
+            if (depth || !word(b, i, "struct") || t[i+1].kind != Name || t[i+2].kind != '{') continue;
+            uint slot = function_slot(b, i+1, file_module(b, file), false);
+            if (st.count == st.capacity || slot == table_size(b)) return fail(b, i+1, 11);
+            if (b.object[slot]) return fail(b, i+1, 4);
+            Function f = {};
+            f.is_struct = 1;
+            f.name = i+1;
+            f.file = file;
+            f.exported = i > first && word(b, i-1, "pub");
+            f.result = Record + st.count;
+            b.functions[st.count++] = f;
+            b.object[slot] = st.count;
+        }
+    }
+}
+
 // Resolve signatures before launching body workers, including forward calls.
 GPU void index_program(Input b) {
     GLOBAL Token *t = b.tokens;
     GLOBAL State &st = *b.state;
     st.entry = st.capacity;
-    uint next_symbol = 3; // _main, _puts and _printf precede declared externals.
+    uint next_symbol = 6; // fixed symbols in layout_macho
+    for (uint slot = 0; slot < table_size(b); slot++) b.object[slot] = 0;
+    declare_records(b);
+    if (st.error) return;
     for (uint file = 0; file < st.file_count; file++) {
         uint i = b.files[file];
         uint mod = file_module(b, file);
@@ -172,46 +308,123 @@ GPU void index_program(Input b) {
         }
         while (t[i].kind) {
             if (t[i].kind == Bad) return fail(b, i, 1);
-            if (st.count == st.capacity) return fail(b, i, 11);
             Function f = {};
             f.base = t[i].start * 8;
             f.file = file;
+            if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "noreturn") &&
+                t[i+3].kind == ']') {
+                f.noreturn = 1;
+                i += 4;
+            }
+            if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "params") &&
+                t[i+3].kind == ']' && word(b, i+4, "struct")) i += 4;
             if (word(b, i, "pub")) { f.exported = 1; i++; }
-            if (word(b, i, "fn")) {
+            if (word(b, i, "fn") || word(b, i, "const") || word(b, i, "struct")) {
+                f.is_struct = word(b, i, "struct");
+                f.kind = word(b, i, "const") ? ConstantDecl : Plain;
                 i++;
-                if (word(b, i, "C") && t[i+1].kind == '.') {
+                uint scope = mod;
+                if (!f.is_struct && f.kind == Plain && t[i].kind == '(') {
+                    // An immutable receiver occupies the first argument register.
+                    if (t[i+1].kind != Name || t[i+2].kind != Name || t[i+3].kind != ')')
+                        return fail(b, i, 3);
+                    i += 2;
+                    uint type = read_type(b, i, false, file);
+                    if (type < Record || type >= ArrayUnit) return fail(b, i, 3);
+                    scope = ArrayUnit + type - Record;
+                    i++;
+                    f.kind = Method;
+                    f.argc = 1;
+                }
+                if (!f.is_struct && f.kind == Plain && word(b, i, "C") && t[i+1].kind == '.') {
                     f.external = next_symbol++;
                     i += 2;
                 }
-                if (t[i].kind != Name || t[i+1].kind != '(') return fail(b, i, 3);
+                if (t[i].kind != Name || t[i+1].kind != (f.kind == ConstantDecl ? '=' : f.is_struct ? '{' : '(')) return fail(b, i, 3);
                 f.name = i;
-                for (uint j = 0; j < st.count; j++)
-                    if (bool(f.external) == bool(b.functions[j].external) &&
-                        (f.external || file_module(b, b.functions[j].file) == mod) &&
-                        same(b, i, b.functions[j].name)) return fail(b, i, 4);
+                uint slot = function_slot(b, i, scope, f.external != 0);
+                if (slot == table_size(b)) return fail(b, i, 11);
+                if (f.is_struct) {
+                    if (!b.object[slot]) return fail(b, i, 3);
+                    uint index = b.object[slot]-1;
+                    i += 2;
+                    if (word(b, i, "pub") && t[i+1].kind == ':') i += 2;
+                    f.body = i;
+                    f.result = Record + index;
+                    while (t[i].kind != '}') {
+                        if (f.argc == 64 || t[i].kind != Name) return fail(b, i, 3);
+                        i++;
+                        if (!read_type(b, i, false, file)) return fail(b, i, 3);
+                        f.argc++;
+                    }
+                    f.end = i++;
+                    f.limit = t[f.end].end * 8;
+                    b.functions[index] = f;
+                    continue;
+                }
+                if (st.count == st.capacity) return fail(b, i, 11);
+                if (b.object[slot]) return fail(b, i, 4);
+                b.object[slot] = st.count + 1;
                 i += 2;
+                if (f.kind == ConstantDecl) {
+                    f.body = i;
+                    if (t[i].kind == '[') {
+                        f.result = ArrayUnit + Str;
+                        do {
+                            if (t[++i].kind != StringLit) return fail(b, i, 18);
+                            i++;
+                        } while (t[i].kind == ',');
+                        if (t[i].kind != ']') return fail(b, i, 18);
+                    } else if (t[i].kind == StringLit) f.result = Str;
+                    else if (t[i].kind == Number) f.result = Int;
+                    else if (word(b, i, "true") || word(b, i, "false")) f.result = Bool;
+                    else return fail(b, i, 18);
+                    f.end = ++i;
+                    f.limit = t[i-1].end * 8;
+                    b.functions[st.count++] = f;
+                    continue;
+                }
                 while (t[i].kind != ')') {
-                    if (f.argc == 8 || t[i].kind != Name) return fail(b, i, 3);
-                    if (f.external && t[i+1].kind == '&' && word(b, i+2, "char")) {
-                        f.string_args |= 1u << f.argc;
-                        i += 3;
-                    } else if (word(b, i+1, "int")) i += 2;
-                    else return fail(b, i, 3);
+                    if (f.argc == 8) return fail(b, i, 3);
+                    if (!f.external && word(b, i, "mut")) {
+                        f.mut_args |= 1u << f.argc;
+                        i++;
+                    }
+                    if (t[i].kind != Name) return fail(b, i, 3);
+                    i++;
+                    uint type = read_type(b, i, f.external != 0, file);
+                    if (!type) return fail(b, i, 3);
                     f.argc++;
                     if (t[i].kind == ')') break;
                     if (t[i].kind != ',') return fail(b, i, 3);
                     i++;
                 }
                 i++;
-                if (word(b, i, "int")) { i++; f.returns_int = 1; }
+                if (!f.external && (t[i].kind == '!' || t[i].kind == '?')) {
+                    f.fallible = t[i++].kind;
+                }
+                if (!f.fallible && !f.external && t[i].kind == '(') {
+                    i++;
+                    f.result = read_type(b, i, false, file);
+                    if (!f.result || t[i++].kind != ',') return fail(b, i-1, 3);
+                    if (i - f.name > 255) return fail(b, i, 11);
+                    f.second = uchar(i - f.name);
+                    if (!read_type(b, i, false, file) || t[i++].kind != ')') return fail(b, i-1, 3);
+                } else f.result = read_type(b, i, f.external != 0, file);
+                if (f.result == CStr || (f.noreturn && f.result)) return fail(b, i, 3);
                 if (f.external) {
                     if (word(b, f.name, "main") || word(b, f.name, "puts") ||
                         word(b, f.name, "printf")) return fail(b, f.name, 4);
+                    if (word(b, f.name, "malloc")) return fail(b, f.name, 4);
+                    if (word(b, f.name, "strcmp") || word(b, f.name, "strlen")) {
+                        f.external = word(b, f.name, "strcmp") ? 4 : 5;
+                        next_symbol--;
+                    }
                     b.functions[st.count++] = f;
                     continue;
                 }
-                if (!mod && word(b, f.name, "main")) {
-                    if (f.argc || f.returns_int) return fail(b, f.name, 3);
+                if (!mod && f.kind == Plain && word(b, f.name, "main")) {
+                    if (f.argc || f.result) return fail(b, f.name, 3);
                     st.entry = st.count;
                 }
                 if (t[i].kind != '{') return fail(b, i, 3);

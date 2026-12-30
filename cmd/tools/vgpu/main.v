@@ -14,8 +14,8 @@ enum Buffer {
 	object
 }
 
-const max_source = 4 * 1024 * 1024
-const max_functions = 4096
+const max_source = 32 * 1024 * 1024
+const max_functions = 65536
 
 struct Batch {
 mut:
@@ -50,7 +50,7 @@ fn (mut batch Batch) append_sources(path string, module_id u32) ! {
 		}
 		source := os.read_bytes(file)!
 		if batch.bytes.len + source.len + 4 > max_source {
-			return error('GPU input exceeds 4 MiB')
+			return error('GPU input exceeds 32 MiB')
 		}
 		batch.offsets << u32(batch.bytes.len)
 		batch.bytes << source
@@ -80,6 +80,8 @@ fn (batch Batch) diagnostic(code u32, pos u32) IError {
 		'unsupported string literal',
 		'cannot load imported module',
 		'integer literal out of range',
+		'type mismatch',
+		'expected matching propagation or an or block',
 	]
 	message := if code < messages.len { messages[code] } else { 'unknown GPU error ${code}' }
 	if pos >= batch.bytes.len {
@@ -142,17 +144,23 @@ fn dispatch(batch Batch) !Dispatch {
 	sizes[Buffer.files] = u32((batch.offsets.len + batch.modules.len) * 4)
 	sizes[Buffer.result] = 32
 	sizes[Buffer.tokens] = 12 * n
-	sizes[Buffer.functions] = max_functions * 64
+	// Every function needs at least eight source bytes. Avoid launching
+	// the maximum worker count and clearing a large hash table for scripts.
+	capacity := if n / 8 < max_functions { n / 8 + 1 } else { u32(max_functions) }
+	sizes[Buffer.functions] = capacity * 64
 	sizes[Buffer.code] = 32 * n
 	sizes[Buffer.object] = 48 * n + 512
-	threads := [u32(batch.paths.len), 1, max_functions, 1, max_functions]!
+	if sizes[Buffer.object] > 256 * 1024 * 1024 {
+		sizes[Buffer.object] = 256 * 1024 * 1024
+	}
+	threads := [u32(batch.paths.len), 1, capacity, 1, capacity]!
 	mut job := Dispatch{
 		sizes:   sizes
 		threads: threads
 		object:  []u8{len: int(sizes[Buffer.object])}
 	}
 	job.state[4] = u32(batch.paths.len)
-	job.state[5] = max_functions
+	job.state[5] = capacity
 	job.state[6] = sizes[Buffer.object]
 	$if macos && arm64 {
 		dispatch_metal(batch, mut job)!

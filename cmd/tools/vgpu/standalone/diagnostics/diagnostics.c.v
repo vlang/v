@@ -21,4 +21,6 @@ pub fn diagnose(code int, pos int) {
 	if code == 15 { C.vg_report(pos, c'unsupported string literal') }
 	if code == 16 { C.vg_report(pos, c'cannot load imported module') }
 	if code == 17 { C.vg_report(pos, c'integer literal out of range') }
+	if code == 18 { C.vg_report(pos, c'type mismatch') }
+	if code == 19 { C.vg_report(pos, c'expected matching propagation or an or block') }
 }
