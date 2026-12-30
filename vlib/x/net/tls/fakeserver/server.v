@@ -10,7 +10,7 @@ module fakeserver
 import crypto.ecdsa
 import crypto.ed25519
 import crypto.rand
-import x.crypto.curve25519
+import crypto.x25519
 import tls.wire
 
 // Handshake message types (RFC 8446 §4) the fakeserver produces or parses.
@@ -676,7 +676,7 @@ fn server_ecdhe(group u16, client_share []u8) !([]u8, []u8) {
 		if client_share.len != 32 {
 			return error('fakeserver: x25519 key_share is ${client_share.len} bytes, expected 32')
 		}
-		mut priv := curve25519.PrivateKey.new() or {
+		mut priv := x25519.PrivateKey.new() or {
 			return error('fakeserver: X25519 key generation failed (${err.msg()})')
 		}
 		shared := priv.x25519(client_share) or {

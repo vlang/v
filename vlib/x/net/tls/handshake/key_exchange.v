@@ -8,7 +8,7 @@ module handshake
 
 import crypto.ecdsa
 import crypto.subtle
-import x.crypto.curve25519
+import crypto.x25519
 
 // key_exchange_len is the §4.2.8.2 key_exchange size per group (x25519 32;
 // secp256r1 65 = 0x04||X||Y): one source for the peer gate and ClientHello builder.
@@ -28,7 +28,7 @@ fn (mut h HandshakeCore) reset_key_share(group NamedGroup) ! {
 	h.free_p256_key()
 	match group {
 		.x25519 {
-			h.priv_x25519 = curve25519.PrivateKey.new()!
+			h.priv_x25519 = x25519.PrivateKey.new()!
 		}
 		.secp256r1 {
 			h.priv_p256 = ecdsa.PrivateKey.new(nid: .prime256v1)!

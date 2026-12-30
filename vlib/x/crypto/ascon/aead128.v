@@ -117,7 +117,7 @@ pub fn decrypt(key []u8, nonce []u8, ad []u8, ciphertext []u8) ![]u8 {
 }
 
 // Aead128 is an opaque provides an implementation of Ascon-AEAD128 from NIST.SP.800-232 standard.
-// Its implements `x.crypto.chacha20poly1305.AEAD` interfaces.
+// Its implements `crypto.cipher.AEAD` interface.
 @[noinit]
 pub struct Aead128 {
 	State

@@ -7,8 +7,8 @@ module age
 import crypto.hkdf
 import crypto.rand
 import crypto.sha256
-import x.crypto.chacha20
-import x.crypto.chacha20poly1305
+import crypto.chacha20
+import crypto.chacha20poly1305
 
 // stream_chunk_size is the plaintext size of a STREAM chunk: 64 KiB.
 const stream_chunk_size = 64 * 1024

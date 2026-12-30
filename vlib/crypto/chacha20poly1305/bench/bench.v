@@ -35,7 +35,7 @@ module main
 
 import rand
 import time
-import x.crypto.chacha20poly1305
+import crypto.chacha20poly1305
 
 const benchmark_iterations = 1000
 

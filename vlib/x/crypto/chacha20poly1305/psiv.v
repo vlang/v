@@ -12,8 +12,8 @@ module chacha20poly1305
 import crypto.cipher
 import encoding.binary
 import crypto.subtle
-import x.crypto.chacha20
-import x.crypto.poly1305
+import crypto.chacha20
+import crypto.poly1305
 
 // new_psiv creates a new Chacha20Poly1305RE with PSIV construct to operate on.
 @[direct_array_access]

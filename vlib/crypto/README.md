@@ -20,11 +20,12 @@ system's cryptographically secure random source and can return an error. The sep
 
 ## Submodules
 
-- Ciphers: `aes`, `blowfish`, `des`, `rc4`; the shared interfaces and block
+- Ciphers: `aes`, `blowfish`, `chacha20`, `des`, `rc4`; the shared interfaces and block
   modes (`cbc`, `ctr`, `ofb`, `cfb`) live in `cipher`.
+- Authenticated encryption: `chacha20poly1305`.
 - Hashes: `md5`, `sha1`, `sha256`, `sha512`, `sha3`, `blake2b`, `blake2s`,
   `blake3`, `ripemd160`.
-- MACs and key derivation: `hmac`, `hkdf`, `pbkdf2`, `scrypt`, `bcrypt`,
+- MACs and key derivation: `hmac`, `poly1305`, `hkdf`, `pbkdf2`, `scrypt`, `bcrypt`,
   `argon2`.
 - Public key cryptography and certificates: `ecdsa`, `ed25519`, `x25519`, `x509`, `pem`.
 - Authentication: `scram`.

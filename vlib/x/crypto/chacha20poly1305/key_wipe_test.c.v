@@ -1,10 +1,8 @@
 // vtest build: !sanitized_job?
 // vtest vflags: -gc none -d track_heap
-// Looks for copies of keys that the one-shot functions leave in heap memory, live or released.
+// Looks for copies of keys that the PSIV functions leave in heap memory, live or released.
 // See crypto/subtle/testdata/key_scan.c for how the search works.
 module chacha20poly1305
-
-import x.crypto.chacha20
 
 #flag @VEXEROOT/vlib/crypto/subtle/testdata/key_scan.o
 #include "@VEXEROOT/vlib/builtin/track_heap_decls.h"
@@ -45,69 +43,22 @@ fn skip_prealloc() bool {
 	return false
 }
 
-// add_aead_patterns registers the key and the one-time Poly1305 key, which is the start of the
-// first key stream block.
-fn add_aead_patterns(key []u8, nonce []u8) ! {
-	add_pattern(key)
-	add_pattern(chacha20.encrypt(key, nonce, []u8{len: 32})!)
-}
-
 fn test_key_scan_sees_the_key() ! {
 	if skip_prealloc() {
 		return
 	}
 	key := []u8{len: key_size, init: u8(index * 7 + 1)}
 	C.key_scan_reset()
-	add_pattern(key)
+	// the derived keys keep bytes 12 to 32 of the key together
+	add_pattern(key[12..].clone())
 	C.key_scan_begin()
-	c := new(key, nonce_size)!
+	c := new_psiv(key)!
 	assert C.key_scan_end() == 0b11, 'the key is not where this test looks'
 	assert c.nonce_size() == nonce_size
 }
 
 // Each call below gets its own copies of the arguments, made before the search begins, since with
 // `-autofree` a call takes over its arguments.
-fn test_one_shot_functions_leave_no_key() ! {
-	if skip_prealloc() {
-		return
-	}
-	key := []u8{len: key_size, init: u8(index * 7 + 1)}
-	msg := []u8{len: 150, init: u8(index)}
-	for size in [orig_nonce_size, nonce_size, x_nonce_size] {
-		nonce := []u8{len: size, init: u8(index + 100)}
-		C.key_scan_reset()
-		add_aead_patterns(key, nonce)!
-		msg_a := msg.clone()
-		key_a := key.clone()
-		nonce_a := nonce.clone()
-		C.key_scan_begin()
-		ciphertext := encrypt(msg_a, key_a, nonce_a, [])!
-		found := C.key_scan_end()
-		assert found == 0, 'encrypt, nonce size ${size}: found ${found:b}'
-		mut forged := ciphertext.clone()
-		forged[forged.len - 1] ^= 1
-		msg_b := ciphertext.clone()
-		key_b := key.clone()
-		nonce_b := nonce.clone()
-		C.key_scan_begin()
-		assert decrypt(msg_b, key_b, nonce_b, [])! == msg
-		found_decrypt := C.key_scan_end()
-		assert found_decrypt == 0, 'decrypt, nonce size ${size}: found ${found_decrypt:b}'
-		msg_d := forged.clone()
-		key_d := key.clone()
-		nonce_d := nonce.clone()
-		// the tag that a forger needs, and the message that is not authenticated
-		C.key_scan_add(&ciphertext[ciphertext.len - part_size], part_size)
-		C.key_scan_add(&msg[0], part_size)
-		C.key_scan_begin()
-		if _ := decrypt(msg_d, key_d, nonce_d, []) {
-			assert false, 'a forged tag must not decrypt'
-		}
-		found_forged := C.key_scan_end()
-		assert found_forged == 0, 'forged, nonce size ${size}: found ${found_forged:b}'
-	}
-}
-
 fn test_psiv_one_shot_functions_leave_no_key() ! {
 	if skip_prealloc() {
 		return
@@ -199,34 +150,15 @@ fn skip_block_count() bool {
 
 // The limits below are what each call left on 2026-12-28, its result and error included, so a release
 // that is dropped goes over the limit.
-fn test_functions_release_their_memory() ! {
+fn test_psiv_functions_release_their_memory() ! {
 	if skip_block_count() {
 		return
 	}
 	key := []u8{len: key_size, init: u8(index + 1)}
 	msg := []u8{len: 150}
 	ad := []u8{len: 5}
-	for size in [orig_nonce_size, nonce_size, x_nonce_size] {
-		nonce := []u8{len: size}
-		C.key_scan_reset()
-		C.key_scan_begin()
-		mut sealed := encrypt(msg, key, nonce, ad)!
-		a := C.key_scan_live_count()
-		C.key_scan_begin()
-		opened := decrypt(sealed, key, nonce, ad)!
-		b := C.key_scan_live_count()
-		sealed[0] ^= 1
-		C.key_scan_begin()
-		decrypt(sealed, key, nonce, ad) or {}
-		c := C.key_scan_live_count()
-		C.key_scan_end()
-		assert opened == msg
-		limit := if size == x_nonce_size { 3 } else { 1 }
-		assert a >= 0 && a <= limit, 'encrypt, nonce size ${size}: ${a} blocks left'
-		assert b >= 0 && b <= limit, 'decrypt, nonce size ${size}: ${b} blocks left'
-		assert c >= 0 && c <= limit, 'forged, nonce size ${size}: ${c} blocks left'
-	}
 	nonce := []u8{len: nonce_size}
+	C.key_scan_reset()
 	C.key_scan_begin()
 	mut sealed := psiv_encrypt(msg, key, nonce, ad)!
 	a := C.key_scan_live_count()
@@ -247,4 +179,43 @@ fn test_functions_release_their_memory() ! {
 	assert b >= 0 && b <= 7, 'psiv_decrypt: ${b} blocks left'
 	assert c >= 0 && c <= 6, 'psiv forged: ${c} blocks left'
 	assert d >= 0 && d <= 3, 'psiv overflow: ${d} blocks left'
+}
+
+fn test_a_wiped_aead_of_the_old_path_leaves_no_key() ! {
+	if skip_prealloc() {
+		return
+	}
+	key := []u8{len: key_size, init: u8(index * 7 + 1)}
+	C.key_scan_reset()
+	add_pattern(key)
+
+	key_a := key.clone()
+	C.key_scan_begin()
+	seen := new(key_a, nonce_size)!
+	assert C.key_scan_end() == 0b11, 'the key is not where this test looks'
+	assert seen.nonce_size() == nonce_size
+
+	key_b := key.clone()
+	C.key_scan_begin()
+	mut c := new(key_b, nonce_size)!
+	if mut c is Chacha20Poly1305 {
+		c.wipe()
+	}
+	found := C.key_scan_end()
+	assert found == 0, 'found ${found:b}'
+}
+
+fn test_new_of_the_old_path_leaves_two_blocks() ! {
+	if skip_block_count() {
+		return
+	}
+	key := []u8{len: key_size}
+	C.key_scan_reset()
+	C.key_scan_begin()
+	c := new(key, nonce_size)!
+	live := C.key_scan_live_count()
+	C.key_scan_end()
+	assert c.nonce_size() == nonce_size
+	// the instance and the interface value around it
+	assert live == 2
 }
