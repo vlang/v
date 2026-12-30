@@ -204,12 +204,35 @@ fn run_good_with_env_and_flags(v_bin string, name string, env string, flags stri
 	return run.output.trim_space()
 }
 
+struct TransformRuntimeFixtures {
+mut:
+	bin string
+}
+
+const collection_and_receiver_fixtures = &TransformRuntimeFixtures{}
+
+// Share the build while keeping each group independently runnable.
+fn run_shared_transform_cases(cases []TransformFixture) {
+	mut fixtures := collection_and_receiver_fixtures
+	if fixtures.bin == '' {
+		mut all := receiver_call_fixtures()
+		all << collection_fixtures()
+		mut files := module_fixture_files(all)
+		fixtures.bin = compile_good_module_fixture_project(build_v_review_transform(),
+			'collection_and_receiver', '', all, mut files)
+	}
+	run_module_cases(fixtures.bin, cases)
+}
+
 fn test_collection_initializers_equality_and_mutation() {
-	v_bin := build_v_review_transform()
+	run_shared_transform_cases(collection_fixtures())
+}
+
+fn collection_fixtures() []TransformFixture {
 	mut cases := array_and_struct_initializers_fixtures()
 	cases << collection_and_aggregate_equality_fixtures()
 	cases << collection_mutation_iteration_and_stringification_fixtures()
-	run_good_module_batch(v_bin, 'collection_initializers_equality_and_mutation', cases)
+	return cases
 }
 
 fn array_and_struct_initializers_fixtures() []TransformFixture {
@@ -961,11 +984,14 @@ fn main() {
 }
 
 fn test_receiver_calls_callbacks_and_shared_lifetimes() {
-	v_bin := build_v_review_transform()
+	run_shared_transform_cases(receiver_call_fixtures())
+}
+
+fn receiver_call_fixtures() []TransformFixture {
 	mut cases := interface_receiver_calls_and_stringification_fixtures()
 	cases << callback_captures_types_and_comparators_fixtures()
 	cases << shared_lock_aliases_and_pointer_lifetimes_fixtures()
-	run_good_module_batch(v_bin, 'receiver_calls_callbacks_and_shared_lifetimes', cases)
+	return cases
 }
 
 fn interface_receiver_calls_and_stringification_fixtures() []TransformFixture {
@@ -1790,16 +1816,27 @@ fn run_good_module_batch(v_bin string, name string, cases []TransformFixture) {
 }
 
 fn run_good_module_batch_with_flags(v_bin string, name string, flags string, cases []TransformFixture) string {
+	mut files := module_fixture_files(cases)
+	return run_good_module_fixture_project(v_bin, name, flags, cases, mut files)
+}
+
+fn module_fixture_files(cases []TransformFixture) map[string]string {
 	mut files := map[string]string{}
 	for i, case in cases {
 		module_name := 'fixture_${i}'
 		source := 'module ${module_name}\n\n' + case.source
 		files['${module_name}/${case.name}.v'] = source.replace_once('\nfn main()', '\npub fn exercise()')
 	}
-	return run_good_module_fixture_project(v_bin, name, flags, cases, mut files)
+	return files
 }
 
 fn run_good_module_fixture_project(v_bin string, name string, flags string, cases []TransformFixture, mut files map[string]string) string {
+	good_bin := compile_good_module_fixture_project(v_bin, name, flags, cases, mut files)
+	run_module_cases(good_bin, cases)
+	return good_bin
+}
+
+fn compile_good_module_fixture_project(v_bin string, name string, flags string, cases []TransformFixture, mut files map[string]string) string {
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}
 	for i, case in cases {
@@ -1808,12 +1845,14 @@ fn run_good_module_fixture_project(v_bin string, name string, flags string, case
 		calls << "\t\t'${case.name}' { ${module_name}.exercise() }"
 	}
 	files['main.v'] = "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
-	good_bin := compile_good_project(v_bin, name, flags, files, '')
+	return compile_good_project(v_bin, name, flags, files, '')
+}
+
+fn run_module_cases(good_bin string, cases []TransformFixture) {
 	for case in cases {
 		out := run_good_binary(good_bin, case.name, case.name)
 		assert out == case.expected, '${case.name}: expected `${case.expected}`, got `${out}`'
 	}
-	return good_bin
 }
 
 fn run_array_map_ownership_batch(name string, cases []TransformFixture) {
