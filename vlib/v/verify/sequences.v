@@ -61,7 +61,7 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 			typ:          .array
 			element_type: element
 			fixed_length: fixed_length
-			type_name:    g.type_name_in(g.modules[context_file], name)
+			type_name:    g.type_name_at(context_file, name)
 			alias_name:   if name != written { g.alias_key(node, written) } else { '' }
 		}
 	}

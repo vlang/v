@@ -743,8 +743,10 @@ For arrays of sum types, a matching array variant takes precedence. With
 `type Flag = []bool | bool`, appending `[true, false]` to `[]Flag` adds one element.
 With `type Item = []int | bool`, the same literal adds two elements to `[]Item`.
 The verifier recognizes these cases for sums of builtins and their dynamic arrays,
-including after cloning a slice of a fixed array. It allows both lengths when the
-choice is uncertain, for example when a variant is an alias.
+including after cloning a slice of `[1]Flag[false]` or `[1]Flag{init: false}`.
+It resolves qualified array element types using the imports of the declaring file.
+If a top-level `$if` selects the type declaration or gives one import name different
+targets, the verifier allows both lengths. It also allows both when a variant is an alias.
 
 For a local dynamic array, the C backend saves the index in `a[p.x] = f(mut p)` before
 calling `f`. The verifier uses that index for a direct call with simple arguments, so

@@ -742,7 +742,7 @@ fn (mut g Generator) unmodeled_cast_value(node &flat.Node, mut state State) !Val
 	file, _ := g.node_source(node)
 	return Value{
 		typ:       .opaque
-		type_name: g.type_name_in(g.modules[file], node.value_text())
+		type_name: g.type_name_at(file, node.value_text())
 		pointer:   is_pointer_type(node.value_text())
 		pointee:   scalar_pointee(node.value_text())
 	}
@@ -1372,27 +1372,18 @@ fn replace_type_names(text string, from []string, to string) string {
 	return out.bytestr()
 }
 
-// A direct import in one file can conflict with an alias in another.
-fn (g &Generator) module_import_aliases(module_name string) map[string]string {
-	mut aliases := map[string]string{}
-	for file, imports in g.file_imports {
-		if g.modules[file] != module_name { continue }
-		for alias, target in imports {
-			if previous := aliases[alias] {
-				if previous != target { aliases[alias] = unresolved_type }
-			} else {
-				aliases[alias] = target
-			}
-		}
-	}
-	return aliases
+// Resolve a written type with the imports of its own source file.
+fn (g &Generator) type_name_at(file string, declared string) string {
+	return g.resolve_type_name(g.modules[file], file, declared)
 }
 
-// type_name_in qualifies a type spelled in `module_name`, like `type_key`, and
-// resolves import aliases: in a file with `import foo as bar`, `bar.Node` is
-// `foo.Node`. An alias with different meanings across the module's files makes
-// the type unresolvable.
+// Only a module is known for some signatures and fields. A prefix must
+// then have the same meaning in every file that imports it.
 fn (g &Generator) type_name_in(module_name string, declared string) string {
+	return g.resolve_type_name(module_name, '', declared)
+}
+
+fn (g &Generator) resolve_type_name(module_name string, file string, declared string) string {
 	// A `shared` object has the fields and methods of its type.
 	raw := declared.trim_string_left('shared ')
 	text := if g.current_generics.len > 0 {
@@ -1402,7 +1393,7 @@ fn (g &Generator) type_name_in(module_name string, declared string) string {
 	}
 	mut resolved := text
 	if text.contains('.') {
-		aliases := g.module_import_aliases(module_name)
+		aliases := g.module_type_imports[module_name]
 		mut out := []u8{}
 		mut start := -1
 		for i := 0; i <= text.len; i++ {
@@ -1415,7 +1406,12 @@ fn (g &Generator) type_name_in(module_name string, declared string) string {
 				name := text[start..i]
 				prefix := name.all_before_last('.')
 				if name.contains('.') && prefix in aliases {
-					out << '${aliases[prefix]}.${name.all_after_last('.')}'.bytes()
+					target := if file != '' {
+						g.file_imports[file][prefix] or { aliases[prefix] }
+					} else {
+						aliases[prefix]
+					}
+					out << '${target}.${name.all_after_last('.')}'.bytes()
 				} else {
 					out << name.bytes()
 				}

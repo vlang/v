@@ -274,7 +274,9 @@ when the row is empty. For example, after `mut rows := [[1]]` and `rows << [2, 3
 For sums of builtins and their dynamic arrays, an array literal can be a single
 variant. Appending `[true, false]` adds one item to `[]Flag` for `type Flag = []bool | bool`
 and two to `[]Item` for `type Item = []int | bool`. The verifier keeps the declared
-sum type when slicing a fixed array and leaves its payloads unknown.
+sum type when slicing a fixed array, including one filled with `init`, and leaves
+its payloads unknown. When a conditional declaration or import leaves the variants
+unknown, the verifier considers both possible append lengths.
 When an `if` or `match` selects between dynamic arrays of rows, the bounds check
 uses the selected length even if only one branch names its row type explicitly.
 A call that can resize the destination still requires a bounds check after the call.

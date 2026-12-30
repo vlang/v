@@ -235,7 +235,8 @@ mut:
 	aliases map[string]string
 	// The declaration of each alias; its target is resolved in that module.
 	alias_nodes map[string]flat.NodeId
-	// Sum declarations by qualified name, or empty_node when ambiguous.
+	// Sum declarations by qualified name. Conditional types and duplicate
+	// sums have no known variants and use empty_node.
 	sum_nodes map[string]flat.NodeId
 	// Every struct declaration that is not declared twice, by qualified name.
 	struct_nodes map[string]flat.NodeId
@@ -249,6 +250,9 @@ mut:
 	union_nodes       map[string]flat.NodeId
 	// Import aliases of each file, to qualify names such as `time.Time`.
 	file_imports map[string]map[string]string
+	// Type prefixes by module for declarations without a file context.
+	// Missing or conflicting imports resolve to unresolved_type.
+	module_type_imports map[string]map[string]string
 	// Modules reached from main by direct or transitive unconditional imports.
 	main_imports map[string]bool
 	// Locals whose memory an abstract call received, by address or buffer.

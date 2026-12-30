@@ -1271,6 +1271,30 @@ fn main() {
 	mut flags := source[..].clone()
 	flags << [true, false]
 	assert flags.len == 2
+
+	filled := [1]Flag{init: false}
+	mut cloned := filled[..].clone()
+	cloned << [true, false]
+	assert cloned.len == 2
+}
+```
+
+When a top-level `$if` selects the sum declaration, check both possible lengths.
+
+```v compile
+module main
+
+$if macos {
+	type Entry = []bool | bool
+} $else {
+	type Entry = []int | bool
+}
+
+fn main() {
+	source := [1]Entry[false]
+	mut entries := source[..].clone()
+	entries << [true, false]
+	assert entries.len == 2 || entries.len == 3
 }
 ```
 

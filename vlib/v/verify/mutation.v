@@ -264,11 +264,23 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 			term:         g.fresh_array(element)
 			length:       length
 			fixed_length: fixed_length
-			type_name:    if element == .opaque {
-				g.type_name_in(g.modules[file], text)
+			type_name:    if element == .opaque { g.type_name_at(file, text) } else { '' }
+		}
+	}
+	mut type_name := ''
+	mut rows := false
+	if element == .opaque {
+		if fixed {
+			// A slice needs the sum name to count appends. For rows, keep
+			// only the shape, since a stored row can share its buffer.
+			item := g.record_literal_element(node)
+			if item in g.sum_nodes {
+				type_name = '[${fixed_length}]${item}'
 			} else {
-				''
+				rows = g.is_row_type(item)
 			}
+		} else {
+			type_name = g.type_name_at(file, text)
 		}
 	}
 	// `init: []int{len: n}` allocates every row, and runs no code of its own.
@@ -305,16 +317,13 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 		state.bindings = each.bindings.clone()
 		if element == .opaque && runs_defaults { g.unseen_effect(node, true, mut state)! }
 		return Value{
-			typ:          .array
-			element_type: element
-			term:         g.fresh_array(element)
-			length:       length
-			fixed_length: fixed_length
-			type_name:    if element == .opaque && !fixed {
-				g.type_name_in(g.modules[file], text)
-			} else {
-				''
-			}
+			typ:           .array
+			element_type:  element
+			term:          g.fresh_array(element)
+			length:        length
+			fixed_length:  fixed_length
+			type_name:     type_name
+			inferred_rows: rows
 		}
 	}
 	positive := '(bvsgt ${length} (_ bv0 ${g.word_bits}))'
@@ -328,12 +337,13 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 		if runs_defaults { g.unseen_effect(node, true, mut state)! }
 		// The declared type names the methods of `[]string{}` and the like.
 		return Value{
-			typ:          .array
-			type_name:    if fixed { '' } else { g.type_name_in(g.modules[file], text) }
-			element_type: element
-			term:         g.fresh_array(element)
-			length:       length
-			fixed_length: fixed_length
+			typ:           .array
+			type_name:     type_name
+			inferred_rows: rows
+			element_type:  element
+			term:          g.fresh_array(element)
+			length:        length
+			fixed_length:  fixed_length
 		}
 	}
 	mut fill := g.zero_term(element)

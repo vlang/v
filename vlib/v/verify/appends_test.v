@@ -217,6 +217,60 @@ fn single() {
 }', config)! == [Status.disproved, .disproved]
 }
 
+fn test_fixed_array_initializers_keep_the_element_type_of_a_slice() ! {
+	config := appends_config() or { return }
+	source := 'type Flag = []bool | bool
+const size = 1
+fn next() bool { return false }
+fn check() {
+	src := [size]Flag{init: false}
+	mut flags := src[..].clone()
+	flags << [true, false]
+	assert flags.len == 2
+	calls := [1]Flag{init: next()}
+	mut more := calls[..].clone()
+	more << [true, false]
+	assert more.len == 2
+	numbered := [1]Flag{init: index == 0}
+	mut indexed := numbered[..].clone()
+	indexed << [true, false]
+	assert indexed.len == 2
+	fixed := [1][]int{init: [1, 2]}
+	mut rows := fixed[..].clone()
+	rows << [3, 4]
+	assert rows.len == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('initialized.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 4
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, goal.description
+		}
+	}
+}
+
+fn test_conditional_sum_declarations_do_not_inherit_the_payload_type() ! {
+	config := appends_config() or { return }
+	for declaration in [
+		r'$if macos { type Flag = []bool | bool } $else { type Flag = []int | bool }',
+		r'type Flags = []bool | bool
+type Items = []int | bool
+$if macos { type Flag = Flags } $else { type Flag = Items }',
+	] {
+		for n in [2, 3] {
+			assert append_statuses(declaration + '
+fn f() {
+	src := [1]Flag[false]
+	mut a := src[..].clone()
+	a << [true, false]
+	assert a.len == 2 || a.len == 3
+	assert a.len == ${n}
+}', config)! == [Status.proved, .disproved]
+		}
+	}
+}
+
 fn test_ambiguous_sum_appends_keep_both_lengths_possible() ! {
 	config := appends_config() or { return }
 	for source in [
@@ -251,7 +305,7 @@ fn f(b []bool) { mut a := []Item{}; if b.len == 2 { a << b; assert a.len == N } 
 
 fn test_sum_appends_do_not_use_another_files_import_alias() ! {
 	config := appends_config() or { return }
-	program := generate_sources([
+	program := sum_import_program([
 		SourceFile{
 			file:        'main.v'
 			module_name: 'main'
@@ -260,6 +314,11 @@ fn test_sum_appends_do_not_use_another_files_import_alias() ! {
 			}
 			source:      'module main
 import items
+fn batch() {
+	mut a := []items.Item{}
+	a << [true, false]
+	assert a.len == 2
+}
 fn main() {
 	mut a := []items.Item{}
 	a << [true, false]
@@ -274,12 +333,80 @@ fn main() {
 			}
 			source:      'module main
 import flags as items
+fn single() {
+	mut a := []items.Item{}
+	a << [true, false]
+	assert a.len == 1
+}
 fn other() {
 	mut a := []items.Item{}
 	a << [true, false]
 	assert a.len == 2
 }'
 		},
+	])!
+	assert program.skipped.len == 0, program.skipped.str()
+	assertions := program.obligations.filter(it.description.starts_with('assertion'))
+	assert assertions.len == 4
+	for goal in assertions {
+		expected := if goal.function_name in ['batch', 'single'] {
+			Status.proved
+		} else {
+			Status.disproved
+		}
+		assert check(goal, config)!.status == expected, goal.function_name
+	}
+}
+
+fn test_conditional_import_cannot_select_a_sum_by_the_alias_spelling() ! {
+	config := appends_config() or { return }
+	// No file import mapping exists for a prefix with two different targets.
+	program := sum_import_program([
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			source:      r'module main
+$if macos {
+	import flags as items
+} $else {
+	import items
+}
+fn dynamic() {
+	mut a := []items.Item{}
+	a << [true, false]
+	assert a.len == 2
+}
+fn literal() {
+	src := [1]items.Item[false]
+	mut a := src[..].clone()
+	a << [true, false]
+	assert a.len == 3
+}
+fn cast() {
+	src := [items.Item(false)]!
+	mut a := src[..].clone()
+	a << [true, false]
+	assert a.len == 3
+}
+fn parameter(b []items.Item) {
+	if b.len != 0 { return }
+	mut a := b.clone()
+	a << [true, false]
+	assert a.len == 2
+}'
+		},
+	])!
+	assert program.skipped.len == 0, program.skipped.str()
+	assertions := program.obligations.filter(it.description.starts_with('assertion'))
+	assert assertions.len == 4
+	for goal in assertions {
+		assert check(goal, config)!.status == .disproved, goal.function_name
+	}
+}
+
+fn sum_import_program(files []SourceFile) !Program {
+	mut sources := files.clone()
+	sources << [
 		SourceFile{
 			file:          'items/types.v'
 			module_name:   'items'
@@ -294,13 +421,8 @@ pub type Item = []int | bool'
 			source:        'module flags
 pub type Item = []bool | bool'
 		},
-	], 64)!
-	assert program.skipped.len == 0, program.skipped.str()
-	assertions := program.obligations.filter(it.description.starts_with('assertion'))
-	assert assertions.len == 2
-	for goal in assertions {
-		assert check(goal, config)!.status == .disproved, goal.function_name
-	}
+	]
+	return generate_sources(sources, 64)
 }
 
 fn test_appends_in_generic_code() ! {

@@ -389,16 +389,29 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 	for raw in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw))
 		module_name := modules[file_node.value]
+		mut prefixes := g.module_type_imports[module_name]
+		for alias, target in imports[file_node.value] {
+			if alias in prefixes && prefixes[alias] != target {
+				prefixes[alias] = unresolved_type
+			} else {
+				prefixes[alias] = target
+			}
+		}
 		mut import_ids := []flat.NodeId{}
 		collect_imports(a, flat.NodeId(raw), mut import_ids)
 		for child in import_ids {
 			import_node := a.node(child)
+			alias := import_alias(import_node)
+			// Different $if branches can import distinct modules as the same
+			// name. The loader leaves that name out of the file's imports.
+			if alias !in imports[file_node.value] && import_node.value !in ['C', 'JS'] {
+				prefixes[alias] = unresolved_type
+			}
 			if import_node.children_count == 0 { continue }
 			mut symbols := g.selective_imports[module_name]
 			for symbol_id in a.children_of(import_node) {
 				symbol := a.node(symbol_id).value_text()
 				if symbol == '' { continue }
-				alias := import_alias(import_node)
 				if imported := imports[file_node.value][alias] {
 					target := qualified_function(imported, symbol)
 					previous := selected_names[file_node.value][symbol] or { target }
@@ -416,6 +429,7 @@ fn generate_snapshot(sources []SourceFile, word_bits int, selection Selection, m
 			}
 			g.selective_imports[module_name] = symbols
 		}
+		g.module_type_imports[module_name] = prefixes
 	}
 	// A bare name in an imported alias can resolve to a builtin for type
 	// inference. Node IDs from the signature AST cannot be used in g.a.

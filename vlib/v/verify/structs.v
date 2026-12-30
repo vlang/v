@@ -138,11 +138,16 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 	}
 }
 
-// collect_nested_structs names the structs that a top-level `$if` declares. Which of its
-// branches applies is not known, so nothing else about them is.
+// collect_nested_structs records types in a top-level `$if` without choosing a branch.
 fn (mut g Generator) collect_nested_structs(id flat.NodeId, module_name string) {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return }
 	node := g.a.node(id)
+	if node.kind == .type_decl {
+		// Even a conditional alias can name a sum. A literal's first payload
+		// cannot establish the type of an explicitly typed array of these values.
+		g.sum_nodes[qualified_function(module_name, node.value)] = flat.empty_node
+		return
+	}
 	if node.kind == .struct_decl {
 		name := qualified_function(module_name, node.value)
 		g.nested_structs[name] = true
@@ -583,6 +588,9 @@ fn (g &Generator) type_key_at(node &flat.Node, name string) string {
 		prefix := name.all_before_last('.')
 		if module_name := g.file_imports[file][prefix] {
 			return qualified_function(module_name, name.all_after_last('.'))
+		}
+		if g.module_type_imports[g.modules[file]][prefix] == unresolved_type {
+			return unresolved_type
 		}
 		return name
 	}
