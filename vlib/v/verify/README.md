@@ -295,6 +295,10 @@ can run before the index is read. A slice of a fixed array of rows is dynamic,
 so row assignments use the saved index and the slice's length.
 On modeled arrays, `a.first()` and `a.last()` check that the array is nonempty
 and read tracked scalar elements at index zero and `a.len - 1`, respectively.
+The built-in `a.pop()` checks the same condition even when its result is discarded.
+For a mutable local array of tracked scalars, it returns the last element and
+shortens the array by one. Earlier elements keep their values. In a literal such
+as `[...nums, nums.pop()]` appended to `[]Entry`, the spread uses the original length.
 For integer, Boolean and floating-point arrays, the verifier checks `in`, `!in`,
 `contains`, `index` and `last_index` using built-in equality. Floating-point searches
 treat both signs of zero as equal and never match a NaN. Integer values and decimal

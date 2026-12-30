@@ -109,6 +109,8 @@ In `[N]T[...]`, the declared type `T` sets the precision. Widening a stored `f32
 to `f64` preserves the rounded value, as in `check_storage` below.
 Guard `a.first()` and `a.last()` with a nonempty check. On integer arrays the
 verifier reads the same elements as `a[0]` and `a[a.len - 1]`, respectively.
+Guard `a.pop()` the same way, even if you discard the result. Save the old length
+before the call to check that the array shrinks by one.
 For integer, Boolean and floating-point arrays, use side-effect-free operands and
 built-in equality with `in` and `!in`. When searching a named `f32` array, decimal
 literals and integers round to `f32`. A plain `f64` variable keeps its precision.
@@ -136,6 +138,17 @@ pub fn check_storage() {
 	assert f64(a[1]) == 16777216.0
 	b := [1]f64[16777217.0]
 	assert b[0] == 16777217.0
+}
+
+pub fn check_pop(mut a []int) {
+	if a.len == 0 {
+		return
+	}
+	n := a.len
+	last := a.last()
+	item := a.pop()
+	assert item == last
+	assert a.len == n - 1
 }
 
 pub fn check_slice(s string) {
@@ -1293,6 +1306,11 @@ fn main() {
 	assert entries.len == 5
 	entries = [true, 2]
 	assert entries.len == 2
+
+	mut nums := [1, 2]
+	entries = [...nums, nums.pop()]
+	assert entries.len == 3
+	assert nums.len == 1
 }
 ```
 

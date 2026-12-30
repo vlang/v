@@ -638,17 +638,28 @@ fn (mut g Generator) wide_literal_infix(node &flat.Node, mut state State) ?Value
 	for index in 0 .. 2 {
 		literal := g.a.child(node, index)
 		if !g.is_wide_literal(literal) { continue }
-		if g.contains_value_branch(g.a.child(node, 1 - index)) { return none }
-		other := g.expression(g.a.child(node, 1 - index), mut state) or { return none }
-		if other.is_literal || other.promoted { return none }
-		value := g.wide_literal(literal, other.typ) or { return none }
-		return if index == 0 {
-			g.binary(node, node.op, value, other, mut state) or { return none }
-		} else {
-			g.binary(node, node.op, other, value, mut state) or { return none }
+		other := g.a.child(node, 1 - index)
+		if g.contains_value_branch(other) { return none }
+		// The ordinary infix path retries both operands if the literal
+		// does not fit. Undo effects such as a.pop() before that retry.
+		if !g.can_change(other) { return g.try_wide_infix(node, literal, other, mut state) }
+		start := g.checkpoint(state)
+		return g.try_wide_infix(node, literal, other, mut state) or {
+			g.restore(start, mut state)
+			return none
 		}
 	}
 	return none
+}
+
+fn (mut g Generator) try_wide_infix(node &flat.Node, literal flat.NodeId, operand flat.NodeId, mut state State) ?Value {
+	other := g.expression(operand, mut state) or { return none }
+	if other.is_literal || other.promoted { return none }
+	value := g.wide_literal(literal, other.typ) or { return none }
+	if g.a.child(node, 0) == literal {
+		return g.binary(node, node.op, value, other, mut state) or { return none }
+	}
+	return g.binary(node, node.op, other, value, mut state) or { return none }
 }
 
 // pointer_infix translates arithmetic and comparisons whose left operand is

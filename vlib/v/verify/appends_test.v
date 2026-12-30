@@ -155,6 +155,135 @@ fn twice() {
 }', config)! == [Status.disproved, .disproved, .disproved, .disproved, .disproved]
 }
 
+fn test_pop_reads_the_old_last_element_and_preserves_the_prefix() ! {
+	config := appends_config() or { return }
+	source := 'interface Entry {}
+fn local() {
+	mut a := [1, 2, 3]
+	last := a.pop()
+	assert last == 3
+	assert a.len == 2
+	assert a[0] == 1 && a.last() == 2
+	a << 4
+	a << a.pop()
+	assert a.len == 3 && a[2] == 4
+	a.pop()
+	_ = a.pop()
+	assert a.len == 1 && a[0] == 1
+}
+fn guarded(mut a []int) {
+	if a.len == 0 { return }
+	n := a.len
+	old := a.last()
+	x := a.pop()
+	assert x == old
+	assert a.len == n - 1
+}
+fn branch(take bool) {
+	mut a := [f32(1), 2.5]
+	if take {
+		x := a.pop()
+		assert x == 2.5
+	}
+	assert a.len == if take { 1 } else { 2 }
+	assert a[0] == 1.0
+}
+fn boxed() {
+	mut items := []Entry{}
+	flags := [true, false]
+	items = flags
+	mut a := [1, 2, 3]
+	items = [...a, a.pop(), ...a]
+	assert items.len == 6 && a.len == 2
+	items = [a.pop(), ...a]
+	assert items.len == 2 && a.len == 1
+	items << [true, a.pop()]
+	assert items.len == 4 && a.len == 0
+}'
+	for bits in [32, 64] {
+		program := generate_partial('pop.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 13
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, '${goal.function_name}: ${goal.description}'
+		}
+	}
+}
+
+fn test_pop_checks_empty_arrays_and_uses_the_shortened_length() ! {
+	config := appends_config() or { return }
+	source := 'interface Entry {}
+fn empty() { mut a := []int{}; a.pop() }
+fn opaque() { mut a := []Entry{}; _ = a.pop() }
+fn twice() { mut a := [1]; _ = a.pop(); _ = a.pop() }
+fn guarded_write() { mut a := [1]; a[0] = a.pop() }
+fn read() { mut a := [1]; a.pop(); _ = a[0] }
+fn old_length() { mut a := [1]; a.pop(); assert a.len == 1 }
+fn wrong_value() { mut a := [false, true]; x := a.pop(); assert !x }
+fn captured() { mut a := [1]; assert a.len == [a.pop()][0] }
+fn spread() {
+	mut a := []int{}
+	mut items := []Entry{}
+	items << [...a, a.pop()]
+}'
+	program := generate_partial('pop.v', source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	mut failures := []string{}
+	for goal in program.obligations {
+		status := check(goal, config)!.status
+		if status == .disproved {
+			failures << '${goal.function_name} ${goal.description.all_before(':')}'
+		} else {
+			assert status == .proved, goal.description
+		}
+	}
+	failures.sort()
+	assert failures == ['captured assertion', 'empty array is not empty',
+		'guarded_write element index is in bounds after the call', 'old_length assertion',
+		'opaque array is not empty', 'read element index is in bounds', 'spread array is not empty',
+		'twice array is not empty', 'wrong_value assertion'], failures.str()
+}
+
+fn test_wide_literal_fallback_evaluates_pop_once() ! {
+	config := appends_config() or { return }
+	source := 'fn compared() {
+	mut a := [1, 2]
+	_ = a.pop() == 0xffffffffffffffff
+	assert a.len == 1
+}
+fn captured() {
+	mut a := [1, 2]
+	assert 0xffffffffffffffff != a.pop()
+	assert a.len == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('wide.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description == 'array is not empty: a.pop()') == 2
+		lengths := program.obligations.filter(it.description == 'assertion: assert a.len == 1')
+		assert lengths.len == 2
+		for goal in lengths {
+			assert check(goal, config)!.status == .proved
+		}
+	}
+}
+
+fn test_custom_pop_does_not_require_a_nonempty_array() ! {
+	program := generate_partial('custom.v', 'type Numbers = []int
+fn (mut a Numbers) pop() int { return 42 }
+fn example() {
+	mut a := Numbers{}
+	_ = a.pop()
+}
+fn plain() {
+	mut a := []int{}
+	a.pop()
+}', 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	checks := program.obligations.filter(it.description.starts_with('array is not empty'))
+	assert checks.len == 1 && checks[0].function_name == 'plain'
+}
+
 fn test_empty_interface_array_appends_use_the_rhs_type() ! {
 	config := appends_config() or { return }
 	source := 'interface Entry {}

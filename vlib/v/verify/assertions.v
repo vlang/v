@@ -11,7 +11,11 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	}
 	left_id := g.a.child(node, 0)
 	right_id := g.a.child(node, 1)
-	if g.contains_value_branch(left_id) || g.contains_value_branch(right_id) {
+	// Building a container on the right can run calls before V captures
+	// the left operand, as in a.len == [a.pop()][0].
+	if g.contains_value_branch(left_id) || g.contains_value_branch(right_id)
+		|| (!g.assertion_operand_constant(left_id) && g.builds_container(right_id)
+			&& g.can_change(right_id)) {
 		return g.expression(id, mut state)
 	}
 	left_node := g.a.node(left_id)
@@ -24,8 +28,9 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 		if !g.is_wide_literal(literal) { continue }
 		// The other operand is captured in its storage type, which is also the
 		// type of the literal.
-		captured := g.stored_value(g.expression(g.a.child(node, 1 - index), mut state)!)
-		value := g.wide_literal(literal, captured.typ) or { break }
+		captured := g.stored_value(g.assertion_operand(g.a.child(node, 1 - index), mut state)!)
+		// A failed conversion must not evaluate the captured operand again.
+		value := g.wide_literal(literal, captured.typ) or { g.expression(literal, mut state)! }
 		return if index == 0 {
 			g.binary(node, node.op, value, captured, mut state)
 		} else {

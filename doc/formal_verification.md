@@ -911,6 +911,19 @@ checks this at each call on a modeled array. For tracked scalar elements, it rea
 `a[0]` or `a[a.len - 1]` from the current array. The same limits apply as for indexing.
 Each read from a string array gives a fresh string.
 
+The built-in `a.pop()` also checks that the array is nonempty, even when you
+discard its result. For a mutable local array of integers, Booleans or floating-point
+values, the verifier reads the old last element, reduces the length by one and keeps
+the remaining elements. For a string array, it tracks the shorter length and returns
+a fresh string. It leaves the effects of a call on a potentially shared array header
+or an array of records abstract.
+
+In a literal assigned or appended to an array of empty interfaces, each spread uses
+the source length when V evaluates it. If `nums` starts with two integers,
+`[...nums, nums.pop()]` contributes three entries. Starting from the same two
+integers, `[nums.pop(), ...nums]` contributes two. Store the result of `pop()` in
+a separate statement when an assertion also reads the array's length.
+
 In a fixed array literal `[N]T[...]`, the verifier converts each scalar to `T` on storage.
 For example, `[1]f32[16777217.0]` stores `16777216.0`, and incrementing the element of
 `[1]u8[255]` triggers an overflow check.

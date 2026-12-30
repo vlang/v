@@ -426,6 +426,55 @@ fn (g &Generator) mutable_array(owner &flat.Node, state State) !Value {
 	return binding.value
 }
 
+// A method on an array alias can return a value even for an empty array.
+fn (g &Generator) builtin_array_pop(array Value) bool {
+	if array.fixed_length >= 0 || array.alias_name != '' { return false }
+	if !g.array_overrides_method('pop') { return true }
+	target := g.array_method_target(element_type_name(array.type_name), 'pop') or { return false }
+	return target == ''
+}
+
+fn (g &Generator) models_pop_receiver(owner &flat.Node, array Value, state State) bool {
+	// Sharing a buffer elsewhere does not expose a fresh local's header.
+	// Two mutable parameters, however, can name the very same array.
+	if g.aliases_memory && (owner.value in g.entry_bindings || g.escaped_terms[array.term]) {
+		return false
+	}
+	return owner.kind == .ident && owner.children_count == 0 && !g.smart_cast_roots[owner.value]
+		&& state.bindings[owner.value].is_mut && !g.escaped_headers[owner.value]
+		&& (array.element_type != .opaque || element_type_name(array.type_name) == 'string')
+}
+
+fn (g &Generator) is_local_array_pop(node &flat.Node, state State) bool {
+	if node.kind != .call || node.children_count != 1 || node.is_mut { return false }
+	id := g.a.child(node, 0)
+	callee := g.a.node(id)
+	if callee.kind != .selector || callee.value != 'pop' || callee.children_count != 1
+		|| int(id) in g.method_targets || g.conditional_functions.keys().any(it.ends_with('.pop')) {
+		return false
+	}
+	owner := g.a.node(g.unparenthesized(g.a.child(callee, 0)))
+	array := (state.bindings[owner.value] or { return false }).value
+	return array.typ == .array && g.builtin_array_pop(array) && g.models_pop_receiver(owner, array, state)
+}
+
+// The old last index is the new length. The remaining elements keep
+// their values and a slice of the original array keeps its own length.
+fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, mut state State) Value {
+	count := constant_length(array.length)
+	length := if count > 0 {
+		'(_ bv${count - 1} ${g.word_bits})'
+	} else {
+		g.define('(bvsub ${array.length} (_ bv1 ${g.word_bits}))', .integer).term
+	}
+	last := g.read_element(node, array, length)
+	state.bindings[name] = Binding{
+		...state.bindings[name]
+		value: Value{ ...array, length: length }
+	}
+	return last
+}
+
 // Reassignment keeps the destination's element type. An array of sums or
 // interfaces can accept a matrix without becoming an array of rows.
 fn (target Value) reassigned_array(value Value) Value {
@@ -468,7 +517,10 @@ fn (mut g Generator) boxed_array_literal(source &flat.Node, mut state State) !Va
 	if !children.any(g.is_spread(it)) {
 		return g.unmodeled_array_literal_from(source, false, children, false, mut state)
 	}
-	if g.declares_checked_types() || !children.all(g.stable_field_spread(it, state)) {
+	// V copies each spread before evaluating the next element. A direct
+	// pop can therefore shorten the source of a later spread only.
+	if g.declares_checked_types() || !children.all(g.stable_field_spread(it, state)
+		|| g.is_local_array_pop(g.a.node(g.unparenthesized(it)), state)) {
 		return g.spread_literal(source, false, '', mut state)
 	}
 	mut parts := []string{}
