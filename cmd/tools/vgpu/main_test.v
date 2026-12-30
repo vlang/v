@@ -66,6 +66,31 @@ fn twice(n int) int { return if n > 0 { n * 2 } else { 0 } }
 	}
 }
 
+fn test_metal_grouped_conditions_and_signed_literals() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_expr_${os.getpid()}')
+		os.mkdir(dir)!
+		defer {
+			os.rmdir_all(dir) or {}
+		}
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, 'fn main() {
+	if (1 < 2) { println(1) }
+	mut i := 0
+	for ((i + 1) < (2 + 1)) { i++ }
+	n := if ((i != 2)) { 0 } else { -2147483648 }
+	println(n)
+	println(-2147483648)
+	println(2147483647)
+}')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1\n-2147483648\n-2147483648\n2147483647'
+	}
+}
+
 fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_errors_${os.getpid()}')
@@ -77,13 +102,19 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 		output := os.join_path(dir, 'old.o')
 		os.write_file(output, 'original')!
 		for source, expected in {
-			'import os\nfn main() {}':                        'imports are not supported'
-			'fn main() {':                                    'unbalanced braces'
-			'fn main() { println(missing) }':                 'unknown name'
-			'fn main() { a := 1 a++ }':                       'invalid assignment'
-			'fn main() { println(2147483648) }':              'integer literal out of range'
-			'fn main() {} fn main() {}':                      'duplicate function'
-			'fn main() { println(' + '('.repeat(70) + '0) }': 'capacity exceeded'
+			'import os\nfn main() {}':                                     'imports are not supported'
+			'fn main() {':                                                 'unbalanced braces'
+			'fn main() { println(missing) }':                              'unknown name'
+			'fn main() { a := 1 a++ }':                                    'invalid assignment'
+			'fn main() { println(2147483648) }':                           'integer literal out of range'
+			'println(-2147483649)':                                        'integer literal out of range'
+			'println(1 - 2147483648)':                                     'integer literal out of range'
+			'if (1 < 2) + 3 {}':                                           'expected a comparison'
+			'if 1 + (2 < 3) {}':                                           'expected a comparison'
+			'if (1 < 2) == 1 {}':                                          'expected a comparison'
+			'fn f(i int) int { return i } fn main() { if f((1 < 2)) {} }': 'expected a comparison'
+			'fn main() {} fn main() {}':                                   'duplicate function'
+			'fn main() { println(' + '('.repeat(70) + '0) }':              'capacity exceeded'
 		} {
 			os.write_file(input, source)!
 			build(input, output) or {

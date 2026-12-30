@@ -87,7 +87,7 @@ GPU void reduce_op(LOCAL Builder &c, uint op) {
 GPU uint expression(LOCAL Builder &c, bool condition, bool call_statement = false) {
     GLOBAL Token *t = c.b.tokens;
     Operator ops[64];
-    uint depth = 0;
+    uint depth = 0, comparison_depth = 0;
     bool operand = true, compared = false;
     while (!c.error) {
         uint k = t[c.i].kind;
@@ -99,11 +99,17 @@ GPU uint expression(LOCAL Builder &c, bool condition, bool call_statement = fals
                 continue;
             }
             if (k == Number) {
+                bool negative = depth && ops[depth-1].kind == Negate;
+                uint limit = negative ? 2147483648u : 2147483647u;
                 uint v = 0;
                 for (uint p = t[c.i].start; p < t[c.i].end; p++) {
                     uint d = c.b.src[p] - '0';
-                    if (v > (2147483647u - d) / 10) return 17;
+                    if (v > (limit - d) / 10) return 17;
                     v = v * 10 + d;
+                }
+                if (negative) {
+                    depth--;
+                    v = 0u - v; // Fold the sign in unsigned arithmetic, including INT_MIN.
                 }
                 emit(c, 0x52800000 | ((v & 65535) << 5));
                 if (v >> 16) emit(c, 0x72a00000 | ((v >> 16) << 5));
@@ -135,8 +141,13 @@ GPU uint expression(LOCAL Builder &c, bool condition, bool call_statement = fals
                (ops[depth-1].kind == Negate || precedence(ops[depth-1].kind) >= prec))
             reduce_op(c, ops[--depth].kind);
         if (prec) {
+            // Once the comparison has reduced, only enclosing groups can close.
+            if (compared && depth <= comparison_depth) return 14;
             if (prec == 1) {
-                if (!condition || compared || depth) return 14;
+                if (!condition || compared) return 14;
+                for (uint j = 0; j < depth; j++)
+                    if (ops[j].kind != Group) return 14;
+                comparison_depth = depth;
                 compared = true;
             }
             if (depth == 64) return 11;

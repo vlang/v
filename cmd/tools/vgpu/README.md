@@ -23,8 +23,10 @@ ending in `.o` requests the raw arm64 Mach-O object. Other names request a linke
 
 - Functions with up to eight named `int` parameters and a single `int` result or no result.
   Forward calls and recursion work. Integer functions need a top-level return.
-- Decimal integers, parentheses, unary minus, arithmetic, comparisons in conditions,
-  local variables, assignment, `+=`, `-=`, `++` and `--`.
+- Decimal integers from `-2147483648` through `2147483647`, parentheses, unary minus,
+  arithmetic, local variables, assignment, `+=`, `-=`, `++` and `--`.
+- Each condition requires a single comparison. Parentheses can group the entire comparison
+  or either operand. Comparisons cannot serve as integer operands or function arguments.
 - `if` with an optional `else`, integer-valued `if` expressions in returns and assignments,
   and condition-controlled `for` loops.
 - `println` with a signed integer expression or a plain string literal without escapes
