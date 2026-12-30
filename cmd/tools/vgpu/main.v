@@ -82,6 +82,7 @@ fn (batch Batch) diagnostic(code u32, pos u32) IError {
 		'integer literal out of range',
 		'type mismatch',
 		'expected matching propagation or an or block',
+		'cyclic constant initializer',
 	]
 	message := if code < messages.len { messages[code] } else { 'unknown GPU error ${code}' }
 	if pos >= batch.bytes.len {
