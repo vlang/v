@@ -92,7 +92,8 @@ build defines. Use explicit input files when other build selectors are needed.
   accept immutable arguments and return zero or one value. Their signatures must match,
   including any `?` or `!` marker. Guards, propagation and `or` work as for direct calls.
   Check nullable callbacks against `unsafe { nil }` before calling them.
-- `int`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `uint`, `u64`, `bool`, strings and ASCII runes.
+- `int`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `uint`, `u64`, `bool`, strings and
+  ASCII runes.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
   Raw strings such as `r'abc'` preserve newlines, backslashes and dollar signs literally.
   `@VEXEROOT` yields the directory used to resolve `vlib` at compile time. The bootstrap tool
@@ -119,6 +120,9 @@ build defines. Use explicit input files when other build selectors are needed.
 - String comparisons, `.len`, `.starts_with()`, indexing and slicing. String indices count
   UTF-8 bytes. Indexing and iteration yield `u8` values. Slices copy their bytes.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
+  Concatenate strings with `+`. The `.replace()` method accepts two single-byte ASCII literals.
+  A constant initializer can replace bytes in a local or imported string constant and append
+  literal suffixes, as in `os.wd_at_startup.replace('\\', '/') + '/'`.
 - Array literals, indexing, slicing, `.len`, `.clone()`, append, nested arrays, and
   `in` and `!in` for arrays of strings, integers or enums.
   Internal `array` parameters in `builtin`, `os`, `strconv` and `sync` accept dynamic arrays of

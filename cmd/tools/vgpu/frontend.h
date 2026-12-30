@@ -1546,6 +1546,26 @@ GPU uint root_path_end(Input b, uint i) {
     return t[i+2].kind == '+' && t[i+3].kind == StringLit ? i+3 : i+1;
 }
 
+GPU bool byte_replace(Input b, uint i) {
+    GLOBAL Token *t = b.tokens;
+    return t[i].kind == '.' && word(b, i+1, "replace") && t[i+2].kind == '(' &&
+           t[i+3].kind == StringLit && t[i+4].kind == ',' && t[i+5].kind == StringLit &&
+           t[i+6].kind == ')';
+}
+
+// A string constant can depend on a startup value in another module.
+// Leave name lookup, visibility and operand types to the body worker.
+GPU uint string_transform_end(Input b, uint i) {
+    GLOBAL Token *t = b.tokens;
+    if (t[i].kind != Name && t[i].kind != StringLit) return 0;
+    if (t[i].kind == Name && t[i+1].kind == '.' && t[i+2].kind == Name &&
+        t[i+3].kind == '.') i += 2;
+    if (!byte_replace(b, i+1)) return 0;
+    i += 7;
+    while (t[i+1].kind == '+' && t[i+2].kind == StringLit) i += 2;
+    return i;
+}
+
 // Resolve signatures before launching body workers, including forward calls.
 GPU void index_program(Input b) {
     GLOBAL Token *t = b.tokens;
@@ -1928,7 +1948,14 @@ GPU void index_program(Input b) {
                         if (err || !close) return fail(b, i, err ? err : 18);
                     }
                     f.body = i;
-                    if (cinit) {
+                    uint transformed = storage ? 0 : string_transform_end(b, i);
+                    if (transformed) {
+                        if (initializers == 255) return fail(b, i, 11);
+                        f.kind = StartupDecl;
+                        f.second = uchar(initializers++);
+                        f.result = Str;
+                        i = transformed;
+                    } else if (cinit) {
                         if (initializers == 255) return fail(b, i, 11);
                         f.result = CMutex;
                         f.kind = StartupDecl;

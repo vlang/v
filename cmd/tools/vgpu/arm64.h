@@ -276,6 +276,40 @@ GPU_NOINLINE uint float_binary(LOCAL Builder &c, Operator pending) {
     return c.error;
 }
 
+// The stack holds either one string for replacement or two for concatenation.
+// Both operations return a fresh NUL-terminated value, leaving the inputs intact.
+GPU_NOINLINE void copy_string(LOCAL Builder &c, uint from = 0, uint to = 0) {
+    emit(c, 0xf94003e0); // ldr x0, [sp]
+    library_call(c, CallStrlen);
+    if (!from) {
+        emit(c, Push);
+        emit(c, 0xf94013e0); // ldr x0, [sp, #32]
+        library_call(c, CallStrlen);
+        emit(c, Pop | 1);
+        emit(c, 0x8b010000); // add x0, x0, x1
+    }
+    emit(c, 0x91000400); // add x0, x0, #1
+    library_call(c, CallMalloc);
+    emit(c, 0xaa0003e3); // mov x3, x0
+    if (!from) emit(c, Pop | 2);
+    emit(c, Pop | 1);
+    if (!from) {
+        emit(c, 0x38401424); // left: ldrb w4, [x1], #1
+        emit(c, 0x34000064); // cbz w4, right
+        emit(c, 0x38001464); // strb w4, [x3], #1
+        emit(c, 0x17fffffd); // b left
+        emit(c, 0xaa0203e1); // right: mov x1, x2
+    }
+    emit(c, 0x38401424); // loop: ldrb w4, [x1], #1
+    if (from) {
+        emit(c, 0x7100009f | (from << 10)); // cmp w4, #from
+        emit(c, 0x52800005 | (to << 5)); // mov w5, #to
+        emit(c, 0x1a8400a4); // csel w4, w5, w4, eq
+    }
+    emit(c, 0x38001464); // strb w4, [x3], #1
+    emit(c, from ? 0x35ffff64 : 0x35ffffc4); // cbnz w4, loop
+}
+
 GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
     uint op = pending.kind;
     if (op == DerefSum) {
@@ -359,6 +393,8 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         pop_value(c, 0);
         if (c.error || c.pc - pending.commas >= (1u << 18)) return 11;
         c.b.code[pending.commas] |= (c.pc - pending.commas) << 5;
+    } else if (op == '+' && pending.target == Str && c.type == Str) {
+        copy_string(c);
     } else if (float_type(pending.target) || float_type(c.type)) {
         uint err = float_binary(c, pending);
         if (err) return err;
@@ -469,6 +505,15 @@ GPU uint escaped_byte(uint ch) {
         case '\\': case '\'': case '"': case '`': case '$': return ch;
         default: return 256;
     }
+}
+
+GPU uint single_byte(Input b, Token s) {
+    bool raw = b.src[s.start] == 'r';
+    uint p = s.start + 1 + uint(raw);
+    uint ch = b.src[p++];
+    if (!raw && ch == '\\' && p < s.end-1) ch = escaped_byte(b.src[p++]);
+    else if (!raw && ch == '$') return 0;
+    return p == s.end-1 && ch <= 127 ? ch : 0;
 }
 
 GPU void literal_byte(LOCAL Builder &c, uint ch, LOCAL uint &data, LOCAL uint &shift) {
@@ -2006,6 +2051,14 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         if (k == '.' && word(c.b, c.i+1, "clone") && t[c.i+2].kind == '(' &&
             t[c.i+3].kind == ')' && array_type(c.type)) {
             c.i += 4;
+            continue;
+        }
+        if (c.type == Str && byte_replace(c.b, c.i)) {
+            uint from = single_byte(c.b, t[c.i+3]), to = single_byte(c.b, t[c.i+5]);
+            if (!from || !to) return 18;
+            copy_string(c, from, to);
+            emit(c, Push);
+            c.i += 7;
             continue;
         }
         if (k == '.' && word(c.b, c.i+1, "starts_with") && t[c.i+2].kind == '(') {

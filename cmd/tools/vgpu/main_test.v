@@ -1553,6 +1553,47 @@ fn main() {
 	}
 }
 
+fn test_metal_startup_path_normalization() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_normalize_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'os'))!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib')
+		wd := os.read_lines(os.join_path(lib, 'os', 'os.v'))!.filter(it.starts_with('pub const wd_at_startup = '))
+		normalized := os.read_lines(os.join_path(lib, 'v', 'util', 'util.v'))!.filter(it.starts_with('const normalized_workdir = '))
+		assert wd.len == 1 && normalized.len == 1
+		os.write_file(os.join_path(dir, 'os', 'os.v'), "module os
+${wd[0]}
+fn getwd() string { return r'a\\b\\c' }
+")!
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, "module main
+import os
+${normalized[0]}
+fn main() {
+	println(normalized_workdir)
+	println(os.wd_at_startup)
+	println('' + ('abc' + '') + '123')
+	println(normalized_workdir.replace('/', ':').replace('a', 'A'))
+	println(''.replace('a', 'b') + 'ok')
+	println('a\\tb'.replace('\\t', '-'))
+	println(('hello' + 'world') == 'helloworld')
+}
+")!
+		program := os.join_path(dir, 'normalize')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'a/b/c/\na\\b\\c\nabc123\nA:b:c:\nok\na-b\ntrue'
+		for invalid in ["'s' + 2", "'s'.replace('', 'x')", "'s'.replace('s', 'xx')",
+			"5.replace('s', 'x')"] {
+			os.write_file(input, 'module main\nfn main() { println(${invalid}) }')!
+			build(input, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_time_zone_path_and_mutex() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_zone_${os.getpid()}')
@@ -1600,7 +1641,7 @@ fn main() {
 			'fn copy() { x := zoneinfo_loaders_mutex }',
 			'fn C.bad(&C.tm) fn wrong() { C.bad(&zoneinfo_loaders_mutex) }'] {
 			os.write_file(input, header + invalid + '\nfn main() {}')!
-			build(input, program) or { continue }
+			build(input, program + '.o') or { continue }
 			assert false, 'accepted ${invalid}'
 		}
 	}
