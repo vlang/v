@@ -62,6 +62,12 @@ fn test_length_angle_viewbox() {
 	assert m.apply(vec2(100, 50)).x == 200
 }
 
+fn test_length_units_are_case_insensitive() {
+	assert parse_length('40Q')! == Length{ val: 40, unit: .q }
+	assert parse_length('10PX')! == Length{ val: 10, unit: .px }
+	assert parse_length('2Em')! == Length{ val: 2, unit: .em }
+}
+
 fn test_viewbox_none_uses_independent_scales() {
 	vb := parse_viewbox('0 0 10 10')!
 	m := vb.matrix_for(rect(0, 0, 100, 50), AspectRatio{ align: .none })
