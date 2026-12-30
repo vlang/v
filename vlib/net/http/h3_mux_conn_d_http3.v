@@ -86,12 +86,15 @@ mut:
 // to/from it).
 pub struct H3ClientRequest {
 pub:
-	method               string = 'GET'
-	scheme               string = 'https'
-	authority            string
-	path                 string = '/'
-	headers              []quic.QpackFieldLine
-	body                 []u8
+	method    string = 'GET'
+	scheme    string = 'https'
+	authority string
+	path      string = '/'
+	headers   []quic.QpackFieldLine
+	body      []u8
+}
+
+struct H3Progress {
 	on_data              H2DataFn = nil
 	stop_copying_limit   i64      = -1
 	stop_receiving_limit i64      = -1
@@ -102,21 +105,21 @@ pub:
 // (mirrors H2ClientResponse's identical split).
 pub struct H3ClientResponse {
 pub mut:
-	status         int
-	headers        []quic.QpackFieldLine
-	body           []u8
+	status  int
+	headers []quic.QpackFieldLine
+	body    []u8
+}
+
+struct H3ReceivedResponse {
+	H3ClientResponse
+mut:
 	body_truncated bool
 }
 
 // H3MuxStream is one request's response-side state, filled in by the
 // driver thread (via dispatch_h3_event) and drained by that request's own
-// waiting thread (wait_response) -- the H3 counterpart of H2MuxStream,
-// stripped of everything H2 needed that QUIC's own per-stream/connection
-// flow control already makes unnecessary here: dispatch_request_stream_
-// frames (h3_conn.v) reads via qc.read_stream, which already advances
-// QUIC's receive windows internally, so this layer never needs to credit
-// anything back the way H2MuxStream's own recv_window/WINDOW_UPDATE
-// bookkeeping does.
+// waiting thread (wait_response). The driver pauses reads before
+// another poll can replenish a slow consumer's QUIC stream window.
 @[heap]
 struct H3MuxStream {
 mut:
@@ -129,6 +132,9 @@ mut:
 	resp_trailers []quic.QpackFieldLine
 	headers_done  bool
 	chunks        [][]u8
+	progress      H3Progress
+	received      u64
+	queued_bytes  u64
 	ended         bool
 	err           string
 	err_code      u64 // set only on a request_error/reset failure or a classified connection close; 0 otherwise
@@ -307,6 +313,11 @@ pub fn (mut c H3MuxConn) release() {
 // requests, and returns its response. Errors carrying h3_err_retryable_code
 // are safe to retry on a fresh connection.
 pub fn (mut c H3MuxConn) do(req H3ClientRequest) !H3ClientResponse {
+	resp := c.do_with_progress(req, H3Progress{})!
+	return resp.H3ClientResponse
+}
+
+fn (mut c H3MuxConn) do_with_progress(req H3ClientRequest, progress H3Progress) !H3ReceivedResponse {
 	c.qmu.lock()
 	if c.closed {
 		reason := if c.conn_err != '' { c.conn_err } else { 'connection is closed' }
@@ -322,6 +333,7 @@ pub fn (mut c H3MuxConn) do(req H3ClientRequest) !H3ClientResponse {
 		return h3_retryable_error('connection is shutting down')
 	}
 	mut s := new_h3_mux_stream()
+	s.progress = progress
 	c.refs++
 	c.active_streams++
 	c.pending << PendingH3Request{
@@ -331,6 +343,8 @@ pub fn (mut c H3MuxConn) do(req H3ClientRequest) !H3ClientResponse {
 	c.qmu.unlock()
 
 	resp := c.wait_response(mut s, req) or {
+		s.mu.lock()
+		c.cancel_response(mut s)
 		c.finish_stream(mut s)
 		return err
 	}
@@ -413,8 +427,9 @@ fn (mut c H3MuxConn) cancel_response(mut s H3MuxStream) {
 }
 
 // wait_response drains DATA on the requester thread, outside the driver loop.
-fn (mut c H3MuxConn) wait_response(mut s H3MuxStream, req H3ClientRequest) !H3ClientResponse {
-	mut resp := H3ClientResponse{}
+fn (mut c H3MuxConn) wait_response(mut s H3MuxStream, req H3ClientRequest) !H3ReceivedResponse {
+	mut resp := H3ReceivedResponse{}
+	progress := s.progress
 	mut body_expected := u64(0)
 	mut has_content_length := false
 	mut got_headers := false
@@ -497,26 +512,27 @@ fn (mut c H3MuxConn) wait_response(mut s H3MuxStream, req H3ClientRequest) !H3Cl
 		for s.chunks.len > 0 {
 			chunk := s.chunks[0]
 			s.chunks.delete(0)
+			s.queued_bytes -= u64(chunk.len)
 			body_so_far += u64(chunk.len)
 			mut take := chunk.len
-			if req.stop_copying_limit >= 0 {
-				remaining := req.stop_copying_limit - resp.body.len
+			if progress.stop_copying_limit >= 0 {
+				remaining := progress.stop_copying_limit - resp.body.len
 				if remaining < take {
 					take = int(remaining)
 					resp.body_truncated = true
 				}
 			}
 			resp.body << chunk[..take]
-			if req.on_data != nil {
+			if progress.on_data != nil {
 				s.mu.unlock()
-				req.on_data(chunk, body_so_far, body_expected, resp.status) or {
+				progress.on_data(chunk, body_so_far, body_expected, resp.status) or {
 					s.mu.lock()
 					c.cancel_response(mut s)
 					return err
 				}
 				s.mu.lock()
 			}
-			if req.stop_receiving_limit >= 0 && body_so_far >= u64(req.stop_receiving_limit) {
+			if progress.stop_receiving_limit >= 0 && body_so_far >= u64(progress.stop_receiving_limit) {
 				resp.body_truncated = true
 				c.cancel_response(mut s)
 				if !got_headers { return error('h3: stream cancelled before a response arrived') }
@@ -602,6 +618,11 @@ fn (mut c H3MuxConn) wait_response(mut s H3MuxStream, req H3ClientRequest) !H3Cl
 	return resp
 }
 
+// Bound both payload and small-frame overhead, plus at most one poll's events.
+fn (s &H3MuxStream) should_pause_reads() bool {
+	return s.queued_bytes >= 64 * 1024 || s.chunks.len >= 128
+}
+
 // --- driver thread -------------------------------------------------------
 
 // driver_loop is the SOLE thread that ever touches c.h3/c.transport for
@@ -623,6 +644,11 @@ fn (mut c H3MuxConn) driver_loop() {
 		c.pending.clear()
 		cancellations := c.cancellations.clone()
 		c.cancellations.clear()
+		for id, mut stream in c.streams {
+			stream.mu.lock()
+			c.h3.set_request_read_paused(id, stream.should_pause_reads())
+			stream.mu.unlock()
+		}
 		c.qmu.unlock()
 		if should_exit {
 			c.fail_conn('connection retired while idle')
@@ -898,7 +924,14 @@ fn (mut c H3MuxConn) dispatch_h3_event(ev quic.H3Event) {
 			s.mu.lock()
 			if !s.ended {
 				s.chunks << ev.data
+				s.queued_bytes += u64(ev.data.len)
+				s.received += u64(ev.data.len)
 				s.cv.signal()
+				limit := s.progress.stop_receiving_limit
+				if limit >= 0 && s.received >= u64(limit) {
+					c.cancel_response(mut s)
+					return
+				}
 			}
 			s.mu.unlock()
 		}

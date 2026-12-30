@@ -668,6 +668,13 @@ pub fn (mut h H3Conn) send_response_data(stream_id u64, data []u8, fin bool) ! {
 // Request-stream response dispatch
 // -----------------------------------------------------------------------
 
+// set_request_read_paused suspends or resumes reads on one request stream.
+// While paused, polling still drives other streams and connection timers.
+pub fn (mut h H3Conn) set_request_read_paused(stream_id u64, paused bool) {
+	mut decoder := h.request_decoders[stream_id] or { return }
+	decoder.paused = paused
+}
+
 // dispatch_request_stream_frames reads any new bytes on `stream_id` and
 // takes every item its H3RequestStreamReader can give from them. DATA
 // payload is handed on as it arrives, one response_data event per
@@ -686,6 +693,7 @@ pub fn (mut h H3Conn) send_response_data(stream_id u64, data []u8, fin bool) ! {
 // returned as a connection error of type H3_FRAME_UNEXPECTED.
 fn (mut h H3Conn) dispatch_request_stream_frames(stream_id u64, mut result H3PollResult) ! {
 	mut decoder := h.request_decoders[stream_id] or { return }
+	if decoder.paused { return }
 	new_bytes := h.qc.read_stream(stream_id)!
 	if new_bytes.len > 0 {
 		decoder.push(new_bytes)
@@ -968,7 +976,9 @@ fn (mut h H3Conn) finalize_request_stream_if_done(stream_id u64, mut result H3Po
 			// FIN can arrive before earlier STREAM data. Wait for reassembly
 			// before deciding whether the final HTTP/3 frame is complete.
 			stream := h.qc.streams.get(stream_id) or { return }
-			if stream.recv.state == .size_known {
+			// A QPACK retry can reach here while reads are paused and
+			// reassembled bytes have yet to reach the frame decoder.
+			if stream.recv.state == .size_known || stream.recv.reassembler.data().len > 0 {
 				return
 			}
 			decoder := h.request_decoders[stream_id] or { return }
@@ -1016,6 +1026,12 @@ fn (mut h H3Conn) finalize_request_stream_if_done(stream_id u64, mut result H3Po
 pub fn (mut h H3Conn) cancel_request(stream_id u64) ! {
 	if stream_id !in h.request_streams { return }
 	h.qc.stop_sending(stream_id, H3ErrorCode.request_cancelled.code())!
+	// RFC 9204 section 2.2.2.2 also covers unread field sections.
+	if h.own_qpack_max_table_capacity > 0 {
+		if dec_id := h.own_qpack_decoder_stream_id {
+			h.qc.write_stream(dec_id, encode_qpack_stream_cancellation(stream_id), false)!
+		}
+	}
 	h.retire_request(stream_id)
 }
 

@@ -44,7 +44,11 @@ retirements. Exceeding that bound raises `CONNECTION_ID_LIMIT_ERROR`.
 
 Use `QuicConn.stop_sending(stream_id, error_code)` to abandon incoming stream data.
 For HTTP/3, `H3Conn.cancel_request(stream_id)` queues STOP_SENDING with H3_REQUEST_CANCELLED
-and releases the response decoder. Continue polling to send queued frames.
+and releases the response decoder. With dynamic QPACK enabled, it also queues Stream Cancellation
+even for unread headers.
+Continue polling to send queued frames. To defer reads without cancelling, call
+`H3Conn.set_request_read_paused(stream_id, true)` and pass `false` to resume.
+Other streams continue to make progress while the paused stream retains its unread data.
 
 ## HTTP/3 response events
 

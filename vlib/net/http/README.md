@@ -131,6 +131,8 @@ With `-d http3` and `enable_http3: true`, both progress callbacks receive each D
 As on HTTP/2, a zero copy limit keeps only the callbacks. A nonnegative
 `stop_receiving_limit` stops after the chunk that reaches the limit, so the final chunk can
 cross the threshold. Reaching it or returning a callback error cancels only that stream.
+The receive limit applies even while a callback is running. If callbacks fall behind, the
+client pauses reads on that stream until the queued data drains.
 
 Decoded response bodies are limited to 16 MiB total across `Content-Encoding` layers by default.
 Set `FetchConfig.max_total_decompressed_bytes` to a larger positive value for larger bodies; a

@@ -70,6 +70,17 @@ fn (req &Request) to_h3_request(method Method, authority string, path string, da
 			value: cookie_value
 		}
 	}
+	return H3ClientRequest{
+		method:    method.str()
+		scheme:    'https'
+		authority: auth
+		path:      path
+		headers:   extra
+		body:      data.bytes()
+	}
+}
+
+fn (req &Request) h3_progress() H3Progress {
 	on_progress := req.on_progress
 	on_progress_body := req.on_progress_body
 	mut on_data := H2DataFn(unsafe { nil })
@@ -83,16 +94,10 @@ fn (req &Request) to_h3_request(method Method, authority string, path string, da
 			}
 		}
 	}
-	return H3ClientRequest{
+	return H3Progress{
 		on_data:              on_data
 		stop_copying_limit:   req.stop_copying_limit
 		stop_receiving_limit: req.stop_receiving_limit
-		method:               method.str()
-		scheme:               'https'
-		authority:            auth
-		path:                 path
-		headers:              extra
-		body:                 data.bytes()
 	}
 }
 
@@ -118,7 +123,7 @@ fn h3_response_to_http(h3resp H3ClientResponse, opts ResponseParseOptions) !Resp
 		h3resp.body.bytestr()
 	} else {
 		decode_response_body(h3resp.body.bytestr(), h.get(.content_encoding) or { '' },
-			opts.max_total_decompressed_bytes, opts.stop_copying_limit, h3resp.body_truncated)!
+			opts.max_total_decompressed_bytes, opts.stop_copying_limit, opts.input_truncated)!
 	}
 	if opts.stop_copying_limit > 0 && body.len > opts.stop_copying_limit {
 		body = body[..int(opts.stop_copying_limit)]
