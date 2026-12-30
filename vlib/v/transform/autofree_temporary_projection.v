@@ -9,12 +9,18 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr {
 		return none
 	}
-	// Reading the length of a freshly allocated interpolation only copies a scalar.
+	// Reading the length or a byte of a new string only copies a scalar.
 	// A single borrowed string interpolation must not be freed here.
 	node := t.node_value(id)
-	if node.kind == .selector && node.value == 'len' && node.children_count == 1 {
+	if (node.kind == .selector && node.value == 'len' && node.children_count == 1)
+		|| (node.kind == .index && node.value != 'range' && node.children_count == 2) {
 		base := t.unwrap_parens(t.first_child(node))
-		if t.node_value(base).kind == .string_interp && t.tc.ownership_string_interp_allocates(base) {
+		base_node := t.node_value(base)
+		if base_node.kind == .string_interp && t.tc.ownership_string_interp_allocates(base) {
+			return base
+		}
+		if base_node.kind == .infix && base_node.op == .plus && base_node.children_count == 2
+			&& t.tc.resolve_type(base) is types.String {
 			return base
 		}
 	}
