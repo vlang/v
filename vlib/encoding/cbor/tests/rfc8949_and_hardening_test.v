@@ -1479,6 +1479,22 @@ fn test_encode_string_rejects_invalid_utf8_when_opted_in() {
 	}
 }
 
+fn test_encode_value_validates_text_and_canonical_keys() {
+	bad := cbor.new_text(lone_utf8_continuation)
+	assert cbor.encode(bad, cbor.EncodeOpts{})!.hex() == '6180'
+	assert cbor.encode(cbor.new_text('é'), validate_utf8: true)!.hex() == '62c3a9'
+	keyed := cbor.Value(cbor.Map{
+		pairs: [cbor.MapPair{ key: bad, value: cbor.new_uint(1) }]
+	})
+	for value in [bad, keyed] {
+		if _ := cbor.encode(value, validate_utf8: true, canonical: true) {
+			assert false, 'expected invalid UTF-8 to be rejected'
+		} else {
+			assert err.msg() == 'cbor: validate_utf8 set, but string contains invalid UTF-8 (len=1)'
+		}
+	}
+}
+
 fn test_encode_string_passes_valid_utf8_with_validation() {
 	got := cbor.encode[string]('héllo', cbor.EncodeOpts{ validate_utf8: true, initial_cap: 7 })!
 	// `héllo` = 68 c3 a9 6c 6c 6f → header 66 (text len 6) + 6 bytes.
