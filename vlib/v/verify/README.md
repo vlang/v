@@ -254,8 +254,9 @@ returned; callers receive a fresh sequence. `for c in s` visits a string's bytes
 slices are checked and read the same bytes. Checked slices of fixed scalar arrays
 copy the selected elements. A dynamic array slice stored in a local keeps its
 length, but its elements are unknown because the buffer can be shared.
-For fixed and dynamic floating-point array literals, the verifier converts each
-element to the inferred `f32` or `f64` precision before storing it.
+In `[N]T[...]`, the verifier stores scalar elements at the declared width of `T`.
+For example, `[1]f32[16777217]` rounds the integer to `16777216.0` on storage.
+In `[...]` and `[...]!`, it infers the floating-point precision from the elements.
 For a local dynamic array of scalars, `a[p.x] = f(mut p)` saves the index before
 the direct call. Compound integer and floating-point updates also use the saved index
 to identify which elements remain unchanged. The verifier still checks shift counts
@@ -275,8 +276,9 @@ For sums of builtins and their dynamic arrays, an array literal can be a single
 variant. Appending `[true, false]` adds one item to `[]Flag` for `type Flag = []bool | bool`
 and two to `[]Item` for `type Item = []int | bool`. The verifier keeps the declared
 sum type when slicing a fixed array, including one filled with `init`, and leaves
-its payloads unknown. When a conditional declaration or import leaves the variants
-unknown, the verifier considers both possible append lengths.
+its payloads unknown. Qualified and selectively imported type names use the imports of
+the declaring file. When a conditional declaration or import leaves the variants unknown,
+the verifier considers both possible append lengths.
 When an `if` or `match` selects between dynamic arrays of rows, the bounds check
 uses the selected length even if only one branch names its row type explicitly.
 A call that can resize the destination still requires a bounds check after the call.

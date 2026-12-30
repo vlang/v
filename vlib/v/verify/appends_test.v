@@ -358,6 +358,134 @@ fn other() {
 	}
 }
 
+fn test_selective_array_element_imports_belong_to_the_declaring_file() ! {
+	config := appends_config() or { return }
+	program := sum_import_program([
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'items': 'items'
+			}
+			source:      'module main
+import items { Item, Reading }
+fn batch() {
+	src := [1]Item[false]
+	mut a := src[..].clone()
+	a << [true, false]
+	assert a.len == 3
+	x := [1]Reading[16777217.0]
+	assert f64(x[0]) == 16777217.0
+}'
+		},
+		SourceFile{
+			file:        'other.v'
+			module_name: 'main'
+			imports:     {
+				'flags': 'flags'
+			}
+			source:      'module main
+import flags { Item, Reading }
+fn single(b []Item) {
+	if b.len != 0 { return }
+	mut a := b.clone()
+	a << [true, false]
+	assert a.len == 1
+	x := [1]Reading[16777217.0]
+	assert f64(x[0]) == 16777216.0
+}'
+		},
+		SourceFile{
+			file:        'local.v'
+			module_name: 'main'
+			source:      'module main
+type Item = []bool | bool
+fn local() {
+	mut a := []Item{}
+	a << [true, false]
+	assert a.len == 1
+}'
+		},
+	])!
+	assert program.skipped.len == 0, program.skipped.str()
+	assert program.obligations.count(it.description.starts_with('assertion')) == 5
+	for goal in program.obligations {
+		assert check(goal, config)!.status == .proved, '${goal.function_name}: ${goal.description}'
+	}
+}
+
+fn test_conditional_selection_can_leave_the_local_type_in_scope() ! {
+	config := appends_config() or { return }
+	program := sum_import_program([
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'items': 'items'
+			}
+			source:      r'module main
+$if linux {
+	import items { Item }
+}
+fn check() {
+	mut a := []Item{}
+	a << [true, false]
+	assert a.len == 2
+}'
+		},
+		SourceFile{
+			file:        'local.v'
+			module_name: 'main'
+			source:      'module main
+type Item = []bool | bool'
+		},
+	])!
+	assert program.skipped.len == 0, program.skipped.str()
+	assertions := program.obligations.filter(it.description.starts_with('assertion'))
+	assert assertions.len == 1
+	assert check(assertions[0], config)!.status == .disproved
+}
+
+fn test_fixed_array_payload_does_not_determine_the_append_count() ! {
+	config := appends_config() or { return }
+	source := 'type Flag = []bool | bool
+type FlagA = Flag
+type FlagB = FlagA
+type FlagC = FlagB
+type FlagD = FlagC
+type FlagE = FlagD
+type FlagF = FlagE
+type FlagG = FlagF
+type FlagH = FlagG
+type FlagI = FlagH
+interface Entry {}
+fn qualified() {
+	src := [1]main.Flag[false]
+	mut a := src[..].clone()
+	a << [true, false]
+	assert a.len == 2
+}
+fn deep_alias() {
+	src := [1]FlagI[false]
+	mut a := src[..].clone()
+	a << [true, false]
+	assert a.len == 3
+}
+fn boolean_payload() {
+	src := [1]Entry[false]
+	mut a := src[..].clone()
+	a << []bool{}
+	assert a.len == 1
+}
+fn string_payload() {
+	src := [1]Entry["value"]
+	mut a := src[..].clone()
+	a << []string{}
+	assert a.len == 1
+}'
+	assert append_statuses(source, config)! == [Status.proved, .disproved, .disproved, .disproved]
+}
+
 fn test_conditional_import_cannot_select_a_sum_by_the_alias_spelling() ! {
 	config := appends_config() or { return }
 	// No file import mapping exists for a prefix with two different targets.
@@ -412,14 +540,16 @@ fn sum_import_program(files []SourceFile) !Program {
 			module_name:   'items'
 			is_dependency: true
 			source:        'module items
-pub type Item = []int | bool'
+pub type Item = []int | bool
+pub type Reading = f64'
 		},
 		SourceFile{
 			file:          'flags/types.v'
 			module_name:   'flags'
 			is_dependency: true
 			source:        'module flags
-pub type Item = []bool | bool'
+pub type Item = []bool | bool
+pub type Reading = f32'
 		},
 	]
 	return generate_sources(sources, 64)

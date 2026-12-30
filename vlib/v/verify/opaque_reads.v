@@ -712,6 +712,8 @@ fn (mut g Generator) unmodeled_array_literal_from(node &flat.Node, fixed bool, r
 		g.forget_value(child, mut state)!
 	}
 	count := g.a.children_of(node).len
+	// A string payload can also initialize an interface element.
+	string_elements := strings && (node.typ == 0 || fixed_literal_element(node) == 'string')
 	g.uses_arrays = true
 	return Value{
 		typ:          .array
@@ -719,7 +721,7 @@ fn (mut g Generator) unmodeled_array_literal_from(node &flat.Node, fixed bool, r
 		term:         g.fresh_array(.opaque)
 		length:       '(_ bv${count} ${g.word_bits})'
 		fixed_length: if fixed { count } else { -1 }
-		type_name:    if strings { '[]string' } else { '' }
+		type_name:    if string_elements { '[]string' } else { '' }
 	}
 }
 
@@ -1421,7 +1423,7 @@ fn (g &Generator) resolve_type_name(module_name string, file string, declared st
 		}
 		resolved = out.bytestr()
 	}
-	return type_key(module_name, g.selective_type_names(module_name, g.decimal_lengths(module_name,
+	return type_key(module_name, g.selective_type_names(module_name, file, g.decimal_lengths(module_name,
 		resolved)))
 }
 
@@ -1450,11 +1452,11 @@ fn (g &Generator) decimal_lengths(module_name string, text string) string {
 	return out + rest
 }
 
-// selective_type_names qualifies names imported as `import m { Foo }`. A name
-// that the module also declares, or that two imports give, is ambiguous at
-// the module level and resolves to no type.
-fn (g &Generator) selective_type_names(module_name string, text string) string {
+// A selective import belongs to the file that wrote it. Only fall back to
+// the module-wide lookup when the declaration's file is unavailable.
+fn (g &Generator) selective_type_names(module_name string, file string, text string) string {
 	if module_name !in g.selective_imports { return text }
+	if file != '' && file !in g.file_selections { return text }
 	mut out := []u8{}
 	mut start := -1
 	for i := 0; i <= text.len; i++ {
@@ -1465,7 +1467,11 @@ fn (g &Generator) selective_type_names(module_name string, text string) string {
 		}
 		if start >= 0 {
 			name := text[start..i]
-			if !name.contains('.') && name in g.selective_imports[module_name] {
+			if file != '' {
+				target := g.file_selections[file][name] or { name }
+				if target == '' { return unresolved_type }
+				out << target.bytes()
+			} else if !name.contains('.') && name in g.selective_imports[module_name] {
 				target := g.selective_imports[module_name][name]
 				local := type_key(module_name, name)
 				if target == '' || local in g.struct_nodes || local in g.aliases || local in g.enums

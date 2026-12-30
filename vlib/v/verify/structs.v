@@ -584,21 +584,23 @@ fn (g &Generator) type_key_at(node &flat.Node, name string) string {
 		return unresolved_type
 	}
 	file, _ := g.node_source(node)
-	if name.contains('.') {
-		prefix := name.all_before_last('.')
+	base := name.all_before('[')
+	if base.contains('.') {
+		prefix := base.all_before_last('.')
 		if module_name := g.file_imports[file][prefix] {
-			return qualified_function(module_name, name.all_after_last('.'))
+			return qualified_function(module_name, name[prefix.len + 1..])
 		}
 		if g.module_type_imports[g.modules[file]][prefix] == unresolved_type {
 			return unresolved_type
 		}
+		if prefix == 'main' && g.modules[file] in ['', 'main'] { return name['main.'.len..] }
 		return name
 	}
 	module_name := g.modules[file]
-	// `import m { Foo }` names `m.Foo`; see `selective_type_names`.
-	if module_name in g.selective_imports && name in g.selective_imports[module_name] {
-		resolved := g.selective_type_names(module_name, name)
-		return if resolved == unresolved_type { unresolved_type } else { resolved }
+	if base in g.selective_imports[module_name] {
+		resolved := g.selective_type_names(module_name, file, base)
+		if resolved == unresolved_type { return unresolved_type }
+		if resolved != base { return resolved + name[base.len..] }
 	}
 	return qualified_function(module_name, name)
 }

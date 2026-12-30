@@ -387,8 +387,10 @@ mut:
 	constants        map[string]flat.NodeId
 	constant_scopes  map[string]map[string]flat.NodeId
 	// Names imported as `import m { Foo }`, per importing module: the module
-	// they come from, or '' when two imports give the same name.
+	// they come from, or '' when the selection is ambiguous or conditional.
 	selective_imports map[string]map[string]string
+	// The qualified names selected in each file, or '' for an unresolved selection.
+	file_selections map[string]map[string]string
 	// Constants of every module, for `mod.NAME` of an imported module.
 	module_constants map[string]map[string]flat.NodeId
 	// Numeric types from signature-only builtin files.

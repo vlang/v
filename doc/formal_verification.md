@@ -744,9 +744,10 @@ For arrays of sum types, a matching array variant takes precedence. With
 With `type Item = []int | bool`, the same literal adds two elements to `[]Item`.
 The verifier recognizes these cases for sums of builtins and their dynamic arrays,
 including after cloning a slice of `[1]Flag[false]` or `[1]Flag{init: false}`.
-It resolves qualified array element types using the imports of the declaring file.
-If a top-level `$if` selects the type declaration or gives one import name different
-targets, the verifier allows both lengths. It also allows both when a variant is an alias.
+The verifier uses the declaring file's imports for both `items.Item` and a bare `Item`
+introduced by `import items { Item }`. If a top-level `$if` selects the type declaration,
+controls a selective import or gives one import name different targets, the verifier
+allows both lengths. It also allows both when a variant is an alias.
 
 For a local dynamic array, the C backend saves the index in `a[p.x] = f(mut p)` before
 calling `f`. The verifier uses that index for a direct call with simple arguments, so
@@ -893,11 +894,15 @@ checks this at each call on a modeled array. For tracked scalar elements, it rea
 `a[0]` or `a[a.len - 1]` from the current array. The same limits apply as for indexing.
 Each read from a string array gives a fresh string.
 
-The verifier tracks the elements of fixed and dynamic floating-point array literals.
-For example, `[1, 0.25]` stores two `f64` values. In `[0.1, f32(1)]`, the decimal rounds
-to `f32` on storage. An explicit `f64` element makes the array `[]f64` even when another
-element is `f32`. If the verifier cannot determine the precision or the elements can
-interact through side effects, it keeps the length and leaves the values unknown.
+In a fixed array literal `[N]T[...]`, the verifier converts each scalar to `T` on storage.
+For example, `[1]f32[16777217.0]` stores `16777216.0`, and incrementing the element of
+`[1]u8[255]` triggers an overflow check.
+
+For inferred floating-point array literals, `[1, 0.25]` stores two `f64` values.
+In `[0.1, f32(1)]`, the decimal rounds to `f32` on storage. An explicit `f64` element
+makes the array `[]f64` even when another element is `f32`. If the verifier cannot
+determine the precision or the elements can interact through side effects, it keeps
+the length and leaves the values unknown.
 
 For integer, Boolean and floating-point arrays, the verifier checks `x in values`,
 `x !in values` and `values.contains(x)`. It tracks the first match with `values.index(x)`

@@ -103,8 +103,10 @@ With `import math` and no declaration of `pi` in your module, the inferred local
 `sum := f32(1) + math.pi_2` retains the sum in `f64`.
 When searching a named `f32` array for an `f64` field, use
 `f32(s.value)` if you want the field rounded before comparison.
-For floating-point array literals, an `f32` element makes decimal literals round
-to `f32` on storage. An explicit `f64` element takes precedence.
+For inferred floating-point array literals, an `f32` element makes decimal literals
+round to `f32` on storage. An explicit `f64` element takes precedence.
+In `[N]T[...]`, the declared type `T` sets the precision. Widening a stored `f32`
+to `f64` preserves the rounded value, as in `check_storage` below.
 Guard `a.first()` and `a.last()` with a nonempty check. On integer arrays the
 verifier reads the same elements as `a[0]` and `a[a.len - 1]`, respectively.
 For integer, Boolean and floating-point arrays, use side-effect-free operands and
@@ -127,6 +129,14 @@ matching indices, or `-1` if the value is absent.
 module properties
 
 import math
+
+pub fn check_storage() {
+	a := [2]f32[16777217.0, 16777217]
+	assert f64(a[0]) == 16777216.0
+	assert f64(a[1]) == 16777216.0
+	b := [1]f64[16777217.0]
+	assert b[0] == 16777217.0
+}
 
 pub fn check_slice(s string) {
 	assert s[..] == s

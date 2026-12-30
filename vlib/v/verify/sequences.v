@@ -669,10 +669,14 @@ fn (g &Generator) stable_record_elements(children []flat.NodeId, before OrderMar
 	return children[1..].all(g.stable_record_operand(it, state))
 }
 
+// The length in [size]Item can itself contain brackets.
+fn fixed_literal_element(node &flat.Node) string {
+	return flat.source_type_name(flat.source_type_syntax(node.typ).first_bracket_base())
+}
+
 // An explicit fixed array type takes precedence over the first element.
 fn (g &Generator) record_literal_element(node &flat.Node) string {
-	// The length in [size]Item may be a constant expression.
-	if node.typ != 0 { return g.type_key_at(node, node.typ_text().all_after(']')) }
+	if node.typ != 0 { return g.type_key_at(node, fixed_literal_element(node)) }
 	if node.children_count == 0 { return '' }
 	return g.literal_elements[int(g.a.child(node, 0))]
 }
@@ -697,12 +701,14 @@ fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local st
 	}
 	children := g.a.children_of(node)
 	if children.any(g.is_spread(it)) { return g.spread_literal(node, fixed, local, mut state) }
+	declared := if node.typ != 0 { fixed_literal_element(node) } else { '' }
 	if node.typ != 0 {
 		// In [1]Flag[false] the element is a Flag, even when its payload is a bool.
-		element := g.record_literal_element(node)
+		element := g.type_key_at(node, declared)
 		// Look through aliases for the layout, but keep the declared type for appends.
 		layout := g.receiver_owner(element, '').all_before('[')
-		if layout == unresolved_type || layout in g.sum_nodes {
+		// A chain that still names an alias after lookup has no known layout.
+		if layout == unresolved_type || layout in g.sum_nodes || layout in g.aliases {
 			array := g.unmodeled_array_literal_from(node, fixed, children, false, mut state)!
 			return Value{ ...array, type_name: '[${children.len}]${element}' }
 		}
@@ -763,23 +769,37 @@ fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local st
 	if has_value_branch && values.any(it.promoted) {
 		return g.failure(node, 'promoted narrow array elements beside value branches require explicit typed variables')
 	}
-	mut element := values[0].typ
-	if values.any(it.typ.is_float()) {
-		element = g.float_array_element(children, values, state)
-		if element == .opaque || (children.len > 1 && children.any(g.can_change(it))) {
-			// The elements were evaluated above. Keep only the length when their
-			// precision or the order of their side effects is unknown.
-			return g.unmodeled_array_literal_from(node, fixed, []flat.NodeId{}, false, mut state)
-		}
-		g.uses_floats = true
+	// [N]T[...] stores each element as T. Only [...] and [...]! infer the type
+	// from the values, which can have a different width from their storage.
+	element := if node.typ != 0 {
+		g.scalar(node, declared) or { Scalar.opaque }
+	} else if values.any(it.typ.is_float()) {
+		g.float_array_element(children, values, state)
+	} else {
+		values[0].typ
 	}
+	if (!element.is_scalar() && !element.is_float())
+		|| (element.is_float() && children.len > 1 && children.any(g.can_change(it))) {
+		// All elements have already been evaluated. Keep only the length when
+		// the storage type or the order of floating-point effects is unknown.
+		return g.unmodeled_array_literal_from(node, fixed, []flat.NodeId{}, false, mut state)
+	}
+	if element.is_float() { g.uses_floats = true }
 	g.uses_arrays = true
 	symbol := 'a${g.next_symbol}'
 	g.next_symbol++
 	g.definitions << '(declare-fun ${symbol}_base () ${g.array_sort(element)})'
 	mut term := '${symbol}_base'
 	for index, value in values {
-		converted := g.stored_value(g.coerce(node, value, element, false)!)
+		converted := if element.is_float() && value.unknown_literal {
+			// A large literal can exceed the range of a signed int.
+			g.fresh_scalar('literal', element)
+		} else if node.typ != 0 && element.is_float() && value.typ.is_integer() && value.is_literal {
+			// Integer literals can round when stored in a declared float array.
+			g.integer_as_float(value, element)
+		} else {
+			g.stored_value(g.coerce(node, value, element, false)!)
+		}
 		term = '(store ${term} (_ bv${index} ${g.word_bits}) ${converted.term})'
 	}
 	g.definitions << '(define-fun ${symbol} () ${g.array_sort(element)} ${term})'

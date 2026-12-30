@@ -813,6 +813,52 @@ pub fn zero() f64 {
 	}
 }
 
+fn test_fixed_array_literals_use_the_declared_storage_type() ! {
+	config := sequence_solver() or { return }
+	source := 'type Reading = f32
+fn stored() {
+	a := [3]f32[16777217.0, 16777217, -16777217.0]
+	assert f64(a[0]) == 16777216.0
+	assert f64(a[1]) == 16777216.0
+	assert f64(a[2]) == -16777216.0
+	b := [1]Reading[16777217.0]
+	part := b[..]
+	assert f64(part[0]) == 16777216.0
+	c := [1]f64[16777217]
+	assert c[0] == 16777217.0
+}
+fn unrounded() {
+	a := [1]f32[f64(16777217.0)]
+	assert f64(a[0]) == 16777217.0
+}
+fn large() {
+	a := [1]f64[0xffffffffffffffff]
+	assert a[0] < 1.0e19
+}
+fn narrow() {
+	mut a := [1]u8[255]
+	a[0]++
+	assert int(a[0]) == 256
+}'
+	for bits in [32, 64] {
+		program := generate_partial('fixed_storage.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 8
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['large assertion', 'narrow addition does not overflow', 'narrow assertion',
+			'unrounded assertion']
+	}
+}
+
 fn test_local_struct_array_reads() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Point {
