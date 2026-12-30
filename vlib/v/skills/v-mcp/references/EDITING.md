@@ -11,6 +11,9 @@ that becomes data loss.
 
 ## v_references before v_rename_symbol
 
+Choose a `new_name` that is a valid V identifier. The tool rejects V keywords
+such as `match` and `fn`.
+
 A rename is the riskiest of the three, because it can touch files you never
 opened. Find out what it will cost first:
 

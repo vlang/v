@@ -12,6 +12,7 @@ import v.astjson
 import v.gen.v as vfmt
 import v.parser
 import v.pref
+import v.token
 
 // spec_edit_replace declares `v_edit_replace`.
 fn spec_edit_replace() ToolSpec {
@@ -219,7 +220,7 @@ fn is_identifier(name string) bool {
 			return false
 		}
 	}
-	return true
+	return !token.Token.from_string_tinyv(name).is_keyword()
 }
 
 // spec_format declares `v_format`.
