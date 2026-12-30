@@ -12226,10 +12226,30 @@ fn check_implicit_voidptr_argument_heap_escape(c_source string) {
 	assert body.contains('memdup'), body
 }
 
+const logger_collision_fixtures = &TransformRuntimeFixtures{}
+
+fn run_logger_collision_case(name string) string {
+	mut fixtures := logger_collision_fixtures
+	if fixtures.bin == '' {
+		fixtures.bin = compile_good_project(build_v_review_transform(), 'logger_name_collisions',
+			'-enable-globals', logger_collision_files(), 'main.v')
+	}
+	return run_good_binary(fixtures.bin, name, name)
+}
+
 fn test_interface_pointer_arg_prefers_current_module_global_over_homonymous_const() {
-	v_bin := build_v_review_transform()
-	out := run_good_project_with_flags(v_bin, 'interface_pointer_global_const_collision', '-enable-globals', {
-		'v.mod':               "Module { name: 'interface_pointer_global_const_collision' }\n"
+	out := run_logger_collision_case('interface_pointer')
+	assert out == '7\n99'
+}
+
+fn test_params_struct_default_prefers_declaring_module_const_over_homonymous_global() {
+	out := run_logger_collision_case('params_default')
+	assert out == '99\n7'
+}
+
+fn logger_collision_files() map[string]string {
+	return {
+		'v.mod':               "Module { name: 'logger_name_collisions' }\n"
 		'api/api.v':           'module api
 
 @[has_globals]
@@ -12274,82 +12294,54 @@ pub const default_logger = &api.Impl{
 pub fn current() int {
 	return default_logger.value()
 }
-'
-		'main.v':              'module main
 
-import api
-import consumer
+pub const fallback_logger = &api.Impl{n: 7}
 
-fn main() {
-	println(api.current())
-	println(consumer.current())
-}
-'
-	}, 'main.v')
-	assert out == '7\n99'
-}
-
-fn test_params_struct_default_prefers_declaring_module_const_over_homonymous_global() {
-	v_bin := build_v_review_transform()
-	out := run_good_project_with_flags(v_bin, 'params_default_const_global_collision', '-enable-globals', {
-		'v.mod':               "Module { name: 'params_default_const_global_collision' }\n"
-		'api/api.v':           'module api
-
-pub interface Logger {
-	value() int
-}
-
-pub struct Impl {
+@[params]
+pub struct Opt {
 pub:
-	n int
+	logger &api.Logger = fallback_logger
 }
 
-pub fn (logger &Impl) value() int {
-	return logger.n
+pub fn with_params(opt Opt) int {
+	return opt.logger.value()
 }
 '
 		'other/other.v':       'module other
 
 import api
 
-__global default_logger &api.Logger
+__global fallback_logger &api.Logger
 
 fn init() {
-	default_logger = &api.Impl{n: 99}
+	fallback_logger = &api.Impl{n: 99}
 }
 
 pub fn current() int {
-	return default_logger.value()
-}
-'
-		'consumer/consumer.v': 'module consumer
-
-import api
-
-pub const default_logger = &api.Impl{n: 7}
-
-@[params]
-pub struct Opt {
-pub:
-	logger &api.Logger = default_logger
-}
-
-pub fn current(opt Opt) int {
-	return opt.logger.value()
+	return fallback_logger.value()
 }
 '
 		'main.v':              'module main
 
+import api
 import consumer
 import other
 
 fn main() {
-	println(other.current())
-	println(consumer.current())
+	match arguments()[1] {
+		"interface_pointer" {
+			println(api.current())
+			println(consumer.current())
+		}
+		"params_default" {
+			println(other.current())
+			println(consumer.with_params())
+		}
+		else { panic("unknown fixture") }
+	}
 }
 '
-	}, 'main.v')
-	assert out == '99\n7'
+	}
 }
 
 fn test_building_v_keeps_valid_match_and_filtered_array_expression_types() {
