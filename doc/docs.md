@@ -13218,6 +13218,14 @@ TypeScript) to run under node with `--inspect-brk`. Generics, sum types,
 interfaces, methods and C interop are not supported yet; unsupported
 constructs emit `undefined` with a `js:`/`ts:` warning.
 
+The JS and TS backends declare storage for referenced module globals before calling
+`init()`. An importing module can read and assign a public global such as `counter.count`
+through the module name or an import alias. Integer division with these globals
+truncates toward zero for both `/` and `/=`.
+Scalar globals can use their zero value or a literal initializer. A `rune` global
+without an initializer starts at `rune(0)`. Assigning
+an unsupported interface conversion produces a warning and stores `undefined`.
+
 For all supported options check the latest help:
 `v help build-js` and `v help build-ts`
 
