@@ -728,13 +728,15 @@ fn (mut t Transformer) make_struct_runtime_default_value_guarded(struct_type_id 
 			needs_literal = true
 			continue
 		} else {
-			// The names of the types that this field has in turn are not names of the caller.
-			if default_leaves_main(info.module, old_module) { t.cur_file = '' }
-			scope := t.begin_default_scope(old_module)
+			decl_module := t.cur_module
+			if t.default_needs_scope(info.module, old_module) {
+				// The caller creates this struct, which has a locked type, and its defaults in turn.
+				t.cur_module = old_module
+			}
 			value = t.make_struct_runtime_default_value_guarded(clean_type, mut visited) or {
 				flat.empty_node
 			}
-			t.end_default_scope(scope, value)
+			t.cur_module = decl_module
 		}
 		if value < 0 { continue }
 		field_ids << t.add_unary(value, Node{ kind: .field_init, value: field.name, typ: field_type })

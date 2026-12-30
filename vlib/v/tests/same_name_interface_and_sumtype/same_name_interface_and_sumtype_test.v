@@ -496,3 +496,201 @@ fn test_a_default_of_a_builtin_struct_keeps_its_type_in_another_module() {
 		assert broken.list[0].msg() == ''
 	}
 }
+
+type Group = bool | Part | [2]Part | []Part | map[string]Part | Number | Shape
+
+const part_list = [main_part]
+
+fn new_main_part() Part {
+	return Part{
+		n: 31
+	}
+}
+
+fn new_part_list() []Part {
+	return [new_main_part()]
+}
+
+fn new_part_map() map[string]Part {
+	return {
+		'k': new_main_part()
+	}
+}
+
+fn optional_part() ?Part {
+	return new_main_part()
+}
+
+fn new_group() Group {
+	return new_main_part()
+}
+
+struct Pocket[T] {
+	item T
+	part Part = Part{
+		n: 41
+	}
+}
+
+// group_text returns the variant and the contents of a group.
+fn group_text(group Group) string {
+	return match group {
+		bool { 'bool ${group}' }
+		Part { 'part ${group.n}' }
+		[2]Part { 'fixed ${group[0].n} ${group[1].n}' }
+		[]Part { 'list ${group.map(it.n)}' }
+		map[string]Part { 'map ${group.len} ${group['k'].n}' }
+		Number { 'number ${group}' }
+		Shape { 'shape ${group.name()}' }
+	}
+}
+
+struct GroupHolder {
+	call         Group = new_main_part()
+	literal      Group = Part{}
+	cast         Group = Group(Part{
+		n: 5
+	})
+	cast_call    Group = Group(new_main_part())
+	constant     Group = main_part
+	list_const   Group = part_list
+	cast_const   Group = Group(part_list)
+	list         Group = [new_main_part()]
+	list_literal Group = [Part{}]
+	list_call    Group = new_part_list()
+	list_empty   Group = []Part{}
+	list_len     Group = []Part{len: 2}
+	map_call     Group = new_part_map()
+	map_value    Group = {
+		'k': new_main_part()
+	}
+	map_literal  Group = {
+		'k': Part{}
+	}
+	map_empty    Group = map[string]Part{}
+	fixed        Group = [new_main_part(), Part{}]!
+	by_if        Group = if wanted == 3 { new_main_part() } else { main_part }
+	by_match     Group = match wanted {
+		3 { Group(new_main_part()) }
+		else { Group(true) }
+	}
+	by_or        Group            = maybe_part() or { Part{} }
+	number       Group            = Number(1.5)
+	shape        Group            = Shape(Square{})
+	group_call   Group            = new_group()
+	optional     ?Group           = Group(new_main_part())
+	groups       []Group          = [Group(new_main_part()), part_list]
+	filled       []Group          = []Group{len: 2, init: Group(new_main_part())}
+	by_name      map[string]Group = {
+		'a': Group(new_main_part())
+	}
+	pair         [2]Group      = [Group(new_main_part()), Group(true)]!
+	pointer      &Group        = &Group(new_main_part())
+	is_part      bool          = Group(new_main_part()) is Part
+	as_part      Part          = Group(new_main_part()) as Part
+	text         string        = '${Group(new_main_part())}'
+	pocket       Pocket[Part]  = Pocket[Part]{}
+	pocket_group Pocket[Group] = Pocket[Group]{
+		item: new_main_part()
+	}
+	make         fn () Group = fn () Group {
+		return new_main_part()
+	}
+	maker        fn () Part = new_main_part
+	optional_one ?Part      = optional_part()
+}
+
+fn group_holder_texts(holder GroupHolder) []string {
+	optional := holder.optional or { Group(false) }
+	optional_one := holder.optional_one or { Part{} }
+	named := holder.by_name['a'] or { Group(false) }
+	return [
+		group_text(holder.call),
+		group_text(holder.literal),
+		group_text(holder.cast),
+		group_text(holder.cast_call),
+		group_text(holder.constant),
+		group_text(holder.list_const),
+		group_text(holder.cast_const),
+		group_text(holder.list),
+		group_text(holder.list_literal),
+		group_text(holder.list_call),
+		group_text(holder.list_empty),
+		group_text(holder.list_len),
+		group_text(holder.map_call),
+		group_text(holder.map_value),
+		group_text(holder.map_literal),
+		group_text(holder.map_empty),
+		group_text(holder.fixed),
+		group_text(holder.by_if),
+		group_text(holder.by_match),
+		group_text(holder.by_or),
+		group_text(holder.number),
+		group_text(holder.shape),
+		group_text(holder.group_call),
+		group_text(optional),
+		group_text(holder.groups[0]),
+		group_text(holder.groups[1]),
+		group_text(holder.filled[1]),
+		group_text(named),
+		group_text(holder.pair[0]),
+		group_text(holder.pair[1]),
+		group_text(*holder.pointer),
+		'${holder.is_part} ${holder.as_part.n}',
+		holder.text.replace('\n', ''),
+		'${holder.pocket.item.n} ${holder.pocket.part.n}',
+		'${group_text(holder.pocket_group.item)} ${holder.pocket_group.part.n}',
+		group_text(holder.make()),
+		'${holder.maker().n} ${optional_one.n}',
+	]
+}
+
+const group_texts = [
+	'part 31',
+	'part 8',
+	'part 5',
+	'part 31',
+	'part 21',
+	'list [21]',
+	'list [21]',
+	'list [31]',
+	'list [8]',
+	'list [31]',
+	'list []',
+	'list [8, 8]',
+	'map 1 31',
+	'map 1 31',
+	'map 1 8',
+	'map 0 8',
+	'fixed 31 8',
+	'part 31',
+	'part 31',
+	'part 8',
+	'number 1.5',
+	'shape square 3',
+	'part 31',
+	'part 31',
+	'part 31',
+	'list [21]',
+	'part 31',
+	'part 31',
+	'part 31',
+	'bool true',
+	'part 31',
+	'true 31',
+	'Group(Part{    n: 31})',
+	'8 41',
+	'part 31 41',
+	'part 31',
+	'31 31',
+]
+
+fn test_a_default_of_a_sum_type_field_keeps_its_variant_and_contents() {
+	assert group_holder_texts(GroupHolder{}) == group_texts
+	assert group_holder_texts(selecting_mod.zero[GroupHolder]()) == group_texts
+	assert group_holder_texts(selecting_mod.filled[GroupHolder]()[1]) == group_texts
+	assert group_holder_texts(selecting_mod.missing[GroupHolder]()[1]) == group_texts
+	by_name := selecting_mod.named[GroupHolder]()
+	assert group_holder_texts(by_name['a'] or { panic('no value') }) == group_texts
+	assert group_holder_texts(GroupHolder{}) == group_texts
+}

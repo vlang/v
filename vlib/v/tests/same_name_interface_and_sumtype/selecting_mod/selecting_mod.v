@@ -42,6 +42,13 @@ pub fn missing[T]() []T {
 	return []T{len: 2}
 }
 
+// named returns a map with a `T{}`.
+pub fn named[T]() map[string]T {
+	return {
+		'a': T{}
+	}
+}
+
 // area_of uses the selected interface and alias.
 pub fn area_of(shape Shape) Number {
 	return Number(shape.area())

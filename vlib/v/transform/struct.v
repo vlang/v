@@ -971,82 +971,51 @@ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited 
 	return false
 }
 
-// DefaultScope is the state that begin_default_scope has changed.
-struct DefaultScope {
-	leaves_main    bool
-	locks_types    bool
-	first_node     int
-	tc_file        string
-	tc_module      string
-	outer_pending  []NodeId
-	copies_default bool
+// default_needs_scope reports whether a default of a struct of `module`, that `user_module` creates,
+// can name types that a file of another module names differently, see collect_default_type_locks.
+fn (t &Transformer) default_needs_scope(module string, user_module string) bool {
+	return t.default_type_locks.len > 0 && !qualifies_names(module) && qualifies_names(user_module)
 }
 
-// default_leaves_main reports whether `user_module` creates a struct of `module`, which is the main
-// module. Only the names of main need a lock there, see collect_default_type_locks.
-fn default_leaves_main(module string, user_module string) bool {
-	return !qualifies_names(module) && qualifies_names(user_module)
-}
-
-// begin_default_scope prepares the lowering of a default in the module and file that wrote it,
-// `t.cur_module` and `t.cur_file`. `user_module` is the module that creates the struct.
-fn (mut t Transformer) begin_default_scope(user_module string) DefaultScope {
-	leaves_main := !isnil(t.tc) && default_leaves_main(t.cur_module, user_module)
-	scope := DefaultScope{
-		leaves_main:    leaves_main
-		locks_types:    leaves_main && t.default_type_locks.len > 0
-		first_node:     t.a.nodes.len
-		tc_file:        if leaves_main { t.tc.cur_file } else { '' }
-		tc_module:      if leaves_main { t.tc.cur_module } else { '' }
-		outer_pending:  t.begin_isolated_pending()
-		copies_default: t.copies_defaults
-	}
-	if leaves_main {
-		t.tc.cur_file = t.cur_file
-		t.tc.cur_module = t.cur_module
-	}
-	if scope.locks_types { t.copies_defaults = true }
-	return scope
-}
-
-// end_default_scope restores the state of begin_default_scope, and locks the types of the nodes that
-// the lowering of the default has made. The default is `value` after the pending statements.
-fn (mut t Transformer) end_default_scope(scope DefaultScope, value NodeId) {
-	if scope.leaves_main {
-		t.tc.cur_file = scope.tc_file
-		t.tc.cur_module = scope.tc_module
-	}
-	t.copies_defaults = scope.copies_default
-	if scope.locks_types {
-		for stmt in t.pending_stmts { t.lock_default_types(stmt, scope.first_node) }
-		t.lock_default_types(value, scope.first_node)
-	}
-	t.end_isolated_pending(scope.outer_pending)
-}
-
-// lower_struct_default lowers the default `id` of a struct field, see begin_default_scope.
+// lower_struct_default lowers the default `id` of a struct field in the module and file that wrote
+// it, `t.cur_module` and `t.cur_file`. `user_module` is the module that creates the struct.
 fn (mut t Transformer) lower_struct_default(id NodeId, field_type u32, enum_type u32, sum_type u32, user_module string) NodeId {
 	node := t.node_value(id)
-	scope := t.begin_default_scope(user_module)
-	mut default_id := id
-	if t.copies_defaults {
-		// Other literals of the struct use the nodes of the declaration.
-		old_params := t.active_generic_params.clone()
-		t.clear_node_type_memo()
-		t.active_generic_params = []string{}
-		default_id = t.clone_generic_node(id, []u32{})
-		t.clear_node_type_memo()
-		t.active_generic_params = old_params
+	if t.default_needs_scope(t.cur_module, user_module) {
+		is_literal := node.kind in [.int_literal, .float_literal, .bool_literal, .char_literal,
+			.string_literal]
+		if !is_literal || !types.is_builtin_type_name_id(field_type) {
+			return t.lift_struct_default(id, node, field_type)
+		}
 	}
-	value := if node.kind == .enum_val && enum_type != 0 {
-		t.transform_enum_shorthand(default_id, node, enum_type)
-	} else if sum_type != 0 {
-		t.wrap_sum_value(default_id, sum_type)
-	} else {
-		t.transform_expr_for_type(default_id, field_type)
+	if node.kind == .enum_val && enum_type != 0 {
+		return t.transform_enum_shorthand(id, node, enum_type)
 	}
-	t.end_default_scope(scope, value)
-	return value
+	if sum_type != 0 { return t.wrap_sum_value(id, sum_type) }
+	return t.transform_expr_for_type(id, field_type)
+}
+
+// lift_struct_default makes a function of the main module that returns the default `id`, and returns
+// a call of it. The names of the default have their own types there.
+fn (mut t Transformer) lift_struct_default(id NodeId, node Node, field_type u32) NodeId {
+	old_tc_file := t.tc.cur_file
+	old_tc_module := t.tc.cur_module
+	t.tc.cur_file = t.cur_file
+	t.tc.cur_module = t.cur_module
+	old_params := t.active_generic_params.clone()
+	t.clear_node_type_memo()
+	t.active_generic_params = []string{}
+	// Other literals of the struct use the nodes of the declaration.
+	value := t.clone_generic_node(id, []u32{})
+	return_type := t.unshared_type_id(field_type)
+	body := t.add_unary(value, Node{ kind: .return_stmt, pos: node.pos })
+	literal := t.add_unary(body, Node{ kind: .fn_literal, typ: return_type, pos: node.pos })
+	name := t.a.node(t.lift_fn_literal(literal, t.node_value(literal))).value
+	t.clear_node_type_memo()
+	t.active_generic_params = old_params
+	t.tc.cur_file = old_tc_file
+	t.tc.cur_module = old_tc_module
+	return t.make_call_typed(name, []NodeId{}, t.lock_default_type(return_type))
 }
 
 // add_missing_struct_defaults lowers omitted defaults, including nested generic fields.
@@ -1135,7 +1104,8 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 		t.pending_stmts << prelude
 		return id
 	}
-	t.cur_module = if info.module.len > 0 { info.module } else { 'main' }
+	decl_module := if info.module.len > 0 { info.module } else { 'main' }
+	t.cur_module = decl_module
 	// Field defaults are declaration-scope expressions. Caller locals with the same
 	// name as an imported module (for example `seed`) must not turn module calls in a
 	// reused default into receiver calls.
@@ -1156,9 +1126,10 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 
 		default_id := t.specialize_struct_default_expr(resolved_node_type, missing_defaults[field.name])
 		default_node := t.node_value(default_id)
-		if field.default_expr < 0 && default_leaves_main(info.module, old_module) {
-			// The names of the types that this field has in turn are not names of the caller.
-			t.cur_file = ''
+		t.cur_module = decl_module
+		if field.default_expr < 0 && t.default_needs_scope(info.module, old_module) {
+			// The caller creates this struct, which has a locked type, and its defaults in turn.
+			t.cur_module = old_module
 		} else if source_file := t.a.source_files[default_node.pos.id] {
 			t.cur_file = source_file.name
 		}

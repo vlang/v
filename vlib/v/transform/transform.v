@@ -206,7 +206,6 @@ mut:
 	non_main_type_short_names     map[u32]bool
 	default_type_locks            map[u32]u32 // see collect_default_type_locks
 	locking_default_types         bool
-	copies_defaults               bool // see end_default_scope
 	non_main_type_index_ready     bool
 	unique_fields                 flat.TypeTextBindings
 	alias_methods                 map[u32]map[string]string
@@ -25523,33 +25522,11 @@ fn (mut t Transformer) collect_default_type_locks() {
 	}
 }
 
-// lock_default_types qualifies the types that collect_default_type_locks has found, in the nodes of
-// the default `id` from `first_node` on.
-fn (mut t Transformer) lock_default_types(id NodeId, first_node int) {
-	node := t.checked_node(id) or { return }
-	if int(id) < first_node { return }
-	if node.kind in [.struct_init, .array_init, .map_init, .cast_expr, .as_expr, .assoc, .is_expr,
-		.sizeof_expr] {
-		type_id := node.source_value_id()
-		locked := t.lock_default_type(type_id)
-		if locked != type_id { t.set_node_source_value(int(id), locked) }
-	}
-	if node.typ != 0 && node.kind !in [.directive, .offsetof_expr] {
-		locked := t.lock_default_type(node.typ)
-		if locked != node.typ { t.annotate(id, locked) }
-	}
-	for i in 0 .. node.children_count {
-		t.lock_default_types(t.child(node, i), first_node)
-	}
-}
-
 // default_field_type returns the type of a field, of a struct of `module`, that `user_module` sets to
 // its default value.
 fn (mut t Transformer) default_field_type(field_type u32, module string, user_module string) u32 {
-	if t.default_type_locks.len == 0 || !default_leaves_main(module, user_module) {
-		return field_type
-	}
-	return t.lock_default_type(field_type)
+	if t.default_needs_scope(module, user_module) { return t.lock_default_type(field_type) }
+	return field_type
 }
 
 fn (mut t Transformer) lock_default_type(type_id u32) u32 {
