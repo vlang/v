@@ -401,8 +401,9 @@ sql db {
 ```
 
 If the `id` field is marked as `sql: serial` and `primary`, the insert expression
-returns the database ID of the newly added object. Getting an ID of a newly
-added DB row is often useful.
+returns the database ID of the newly added object. When you supply a nonzero
+serial primary key, the ORM uses that value for both the insert result and the
+foreign keys of child rows. With a zero or omitted key, it uses the generated ID.
 
 When inserting, `[sql: serial]` fields, and fields with a `[default: 'raw_sql']`
 attribute, are not sent to the database when the value being sent is the default

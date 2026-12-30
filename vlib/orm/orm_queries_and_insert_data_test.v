@@ -951,6 +951,7 @@ mut:
 	next_id    int
 	stashed_id int
 	reads      int
+	parent_ids []orm.Primitive
 }
 
 struct Item {
@@ -962,7 +963,10 @@ fn (mut db ConsumingIdDb) select(_ orm.SelectConfig, _ orm.QueryData, _ orm.Quer
 	return [][]orm.Primitive{}
 }
 
-fn (mut db ConsumingIdDb) insert(_ orm.Table, _ orm.QueryData) ! {
+fn (mut db ConsumingIdDb) insert(_ orm.Table, data orm.QueryData) ! {
+	if 'parent_id' in data.fields {
+		db.parent_ids << data.data[data.fields.index('parent_id')]
+	}
 	db.next_id++
 	db.stashed_id = db.next_id
 }
@@ -1006,6 +1010,36 @@ fn test_insert_reads_last_id_once_per_row() {
 		insert items into Item
 	}!
 	assert last_id == 4
+	assert db.reads == 4
+}
+
+struct SerialKeyParent {
+	key      int @[primary; serial; sql: 'record_id']
+	name     string
+	children []SerialKeyChild @[fkey: 'parent_id']
+}
+
+struct SerialKeyChild {
+	id        int @[primary; sql: serial]
+	parent_id int
+}
+
+fn test_insert_uses_supplied_or_generated_serial_parent_key() ! {
+	mut db := ConsumingIdDb{}
+	explicit := SerialKeyParent{ key: 42, name: 'explicit', children: [SerialKeyChild{}] }
+	explicit_id := sql db {
+		insert explicit into SerialKeyParent
+	}!
+	assert db.parent_ids == [orm.Primitive(42)]
+	assert explicit_id == 42
+
+	// The first parent and child consumed IDs 1 and 2 from the fake driver.
+	generated := SerialKeyParent{ key: 0, name: 'generated', children: [SerialKeyChild{}] }
+	generated_id := sql db {
+		insert generated into SerialKeyParent
+	}!
+	assert db.parent_ids == [orm.Primitive(42), orm.Primitive(3)]
+	assert generated_id == 3
 	assert db.reads == 4
 }
 

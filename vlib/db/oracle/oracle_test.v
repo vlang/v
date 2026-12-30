@@ -305,6 +305,32 @@ fn test_insert_resolves_sequence_without_creating_table() ! {
 	assert conn.calls.len == 0
 }
 
+fn test_explicit_serial_id_skips_currval() ! {
+	for create_here in [false, true] {
+		mut conn := Connection{ record_calls: true }
+		if create_here {
+			sql conn {
+				create table FreshAliasedRecord
+			}!
+		}
+		generated := FreshAliasedRecord{ label: 'first' }
+		sql conn {
+			insert generated into FreshAliasedRecord
+		}!
+		assert conn.calls.last().query == 'SELECT "freshaliasedrecord_key_SEQ".CURRVAL FROM DUAL'
+		conn.calls.clear()
+		explicit := FreshAliasedRecord{ key: 42, label: 'second' }
+		sql conn {
+			insert explicit into FreshAliasedRecord
+		}!
+		assert conn.calls[0].query.contains('"record_id"')
+		assert conn.calls[0].params[0].value == '42'
+		assert conn.last_id() == 0
+		assert conn.calls.len == 1
+		assert ('freshaliasedrecord' in conn.sequences) == create_here
+	}
+}
+
 struct ExistingUser {
 	user_key int @[primary; sql: serial]
 	name     string
