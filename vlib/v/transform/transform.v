@@ -194,7 +194,7 @@ struct InplaceChildRewrite {
 pub struct Transformer {
 mut:
 	// The names of the generated strings that hold the text of an array or a map.
-	generated_str_results         map[string]bool
+	generated_str_results map[string]bool
 	// The values of struct literal fields that a call only borrows.
 	call_borrowed_fields          map[int]bool
 	a                             &flat.FlatAst      = unsafe { nil }
@@ -357,8 +357,8 @@ mut:
 	// lookup inserts the default value for a missing key.
 	map_entry_lvalue_node int = -1
 	// The map index whose entry `&m[k]`, `&m[k].field` or `&m[k][i]` takes the address of.
-	map_address_node   int = -1
-	map_fallback_index int
+	map_address_node    int = -1
+	map_fallback_index  int
 	map_lookup_defaults map[string]MapLookupDefault // lookup results that can own a new default
 	// Declarations for the start of the current function body, and whether there is one:
 	// constant and global initializers have none.
@@ -16648,7 +16648,8 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		// slot is zeroed, but a user destructor need not accept that empty value.
 		// Builtin-owned fields (string, array, map) release their previous value.
 		// A field of a struct type that declares its own `free` also releases its
-		// previous value, as a local of that type does, unless that value is zero.
+		// previous value, as a local of that type does, unless that value is zero. So does a
+		// field that holds an error.
 		// Pointer sums carry an explicit runtime owner flag and release their allocation.
 		custom_drop_lvalue := t.tc.autofree_enabled()
 			&& node.kind in [.selector_assign, .index_assign]
@@ -16741,7 +16742,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				if fallback > 0 {
 					result << t.make_if_with_skip_ownership_drops(t.make_ident('__map_fallback_${fallback}'), t.make_block(drops), t.make_empty())
 					result << t.make_named_assign('__map_fallback_${fallback}', t.make_bool_literal(true))
-				} else if custom_drop_field {
+				} else if custom_drop_field && types.unalias_type(lhs_type) is types.Struct {
 					result << t.make_if_with_skip_ownership_drops(t.make_value_is_set_check(lvalue,
 						tmp_type), t.make_block(drops), t.make_empty())
 				} else {
@@ -16835,8 +16836,9 @@ fn (t &Transformer) autofree_index_has_custom_drop(typ types.Type) bool {
 }
 
 // autofree_field_assign_drops_previous reports whether `id`, the assignment of a `typ` to the
-// field `lhs_id`, releases the previous value. That needs a struct (not an option, interface or
-// container) whose own destructor is its only one, such as a struct with a `free` method.
+// field `lhs_id`, releases the previous value. That needs a struct whose own destructor is its
+// only one, such as a struct with a `free` method, or a value that holds an error (see
+// ownership_note_error_field_assign).
 // The value leaks instead when something may share its storage (see
 // ownership_prepare_field_drops), in a destructor, and for a type that is converted to an
 // interface, which shares the storage of the converted value.
@@ -16844,10 +16846,12 @@ fn (t &Transformer) autofree_field_assign_drops_previous(id NodeId, lhs_id NodeI
 	$if ownership ? {
 		if !t.tc.ownership_field_assign_drops_previous(id, typ) { return false }
 		value := types.unalias_type(typ)
-		if value !is types.Struct || t.cur_fn_name.ends_with('.free') || t.cur_fn_name.ends_with('.drop')
-			|| t.tc.ownership_drop_methods_for_type(typ) != [value.source_type_id()]
-			|| t.type_is_boxed(typ) {
+		if t.cur_fn_name.ends_with('.free') || t.cur_fn_name.ends_with('.drop') || t.type_is_boxed(typ) {
 			return false
+		}
+		if value is types.Struct {
+			drops := t.tc.ownership_drop_methods_for_type(typ)
+			if value.source_type_id() in drops && drops.len > 1 { return false }
 		}
 		mut base_id := lhs_id
 		for t.valid_node_id(base_id) {
@@ -25993,7 +25997,7 @@ fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
 		mut part := t.transform_string_interp_part(t.child(node, i))
 		if node.children_count == 1 && t.string_interp_part_borrows_string(part)
 			&& (t.tc.autofree_enabled()
-			|| t.normalize_type_alias(t.node_type(t.child(node, i))) == flat.source_type_string)
+				|| t.normalize_type_alias(t.node_type(t.child(node, i))) == flat.source_type_string)
 			&& t.string_interp_result_is_stored(id) {
 			// `'${s}'` would lower to `s` itself, but the ownership checker treats an
 			// interpolation as a new string, so a stored copy must not share `s`'s buffer.
@@ -32037,10 +32041,10 @@ enum MatchUse {
 }
 
 struct MatchTarget {
-	use_kind          MatchUse
-	name              string
-	typ               u32
-	source_return     NodeId
+	use_kind      MatchUse
+	name          string
+	typ           u32
+	source_return NodeId
 	// The type of a subject temporary that each branch frees before its body, or 0.
 	subject_drop      u32
 	extra_return_vals []NodeId
