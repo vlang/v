@@ -10,6 +10,7 @@ is used in the completion message and `.gitignore`. Generated library identifier
 replace hyphens in that name with underscores. The project name and manifest are preserved.
 If the manifest cannot be read or its name is empty, the directory name is used,
 with hyphens replaced by underscores. This fallback does not rewrite the existing manifest.
+`v init --web` preserves existing `assets/main.css` and `templates/index.html` files.
 Existing V source files are preserved; a template is generated only when none exist.
 When the library identifier differs from the project directory name, its source is generated
 in a subdirectory with that identifier so the generated tests can import it. Other libraries

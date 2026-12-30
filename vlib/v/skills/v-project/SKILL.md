@@ -22,6 +22,8 @@ you are already in.
 Both take the same three template flags. Both create a `v.mod`, except that
 `v init` keeps one that already exists and reuses its name.
 
+`v init --web` preserves existing `assets/main.css` and `templates/index.html` files.
+
 ## Put template flags before the project name
 
 Template flags belong to the `new` or `init` subcommand. For `new`, put them

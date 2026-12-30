@@ -430,6 +430,9 @@ fn (mut c Create) create_files_and_directories() {
 		}
 	}
 	for file in c.files {
+		if !c.new_dir && (os.exists(file.path) || os.is_link(file.path)) {
+			continue
+		}
 		os.mkdir_all(os.dir(file.path)) or { panic(err) }
 		os.write_file(file.path, file.content) or { panic(err) }
 	}
