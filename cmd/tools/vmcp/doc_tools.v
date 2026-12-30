@@ -40,7 +40,7 @@ pub fn module_path(ws &Workspace, name string) ?string {
 	// The project itself wins over an installed module of the same name, so a
 	// project that vendors a module documents its own copy.
 	for dir in candidates.reverse() {
-		if os.is_dir(dir) && (os.ls(dir) or { [] }).len > 0 {
+		if os.is_dir(dir) && module_files(dir).any(os.is_file(it)) {
 			return dir
 		}
 	}
