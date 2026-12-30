@@ -241,7 +241,7 @@ struct DriverDefineCase {
 
 fn check_driver_defines(v_bin string, source string, cases []DriverDefineCase) {
 	builds := parallel.amap(cases, fn [v_bin, source] (variant DriverDefineCase) os.Result {
-		return cmdexec.run(v_bin, [...variant.flags, '-o', variant.output, source])
+		return cmdexec.run(v_bin, ['-nocache', ...variant.flags, '-o', variant.output, source])
 	}, workers: 2)
 	for i, variant in cases {
 		compile := builds[i]
@@ -288,8 +288,8 @@ fn feature_source() string {
 ")!
 	expected := 'optional:on\nsource:on\nenabled\n'
 	check_driver_defines(v_bin, project, [
-		DriverDefineCase{os.join_path(root, 'app_d'), ['-nocache', '-d', 'feature=enabled'], expected},
-		DriverDefineCase{os.join_path(root, 'app_define'), ['-nocache', '-define', 'feature=enabled'], expected},
+		DriverDefineCase{os.join_path(root, 'app_d'), ['-d', 'feature=enabled'], expected},
+		DriverDefineCase{os.join_path(root, 'app_define'), ['-define', 'feature=enabled'], expected},
 	])
 }
 
