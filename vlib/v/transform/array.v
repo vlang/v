@@ -1801,19 +1801,44 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node Node, lhs_id N
 
 fn (mut t Transformer) clone_borrowed_array_append_value(source_id NodeId, value NodeId, elem_type_id u32) NodeId {
 	if !t.array_append_clones_borrowed_value(source_id, elem_type_id) { return value }
-	return t.make_borrowed_read_clone(source_id, value, elem_type_id, true)
+	return t.make_borrowed_read_clone(source_id, value, elem_type_id)
+}
+
+// borrowed_read_clone_type returns the type of the copy of `value` that a target of type
+// `typ_id` needs. `x.err = m` converts the struct `m` to an `IError` after the copy, so the
+// copy has the type of the struct.
+fn (t &Transformer) borrowed_read_clone_type(source_id NodeId, value NodeId, typ_id u32) u32 {
+	if isnil(t.tc)
+		|| t.trimmed_alias_type(typ_id) !in [transform_identity_ierror,
+			transform_identity_builtin_ierror] {
+		return typ_id
+	}
+	source_type_id := t.node_type(source_id)
+	struct_type_id := t.trim_pointer_type(source_type_id)
+	if types.unalias_type(t.tc.parse_type(struct_type_id)) is types.Struct
+		&& t.node_type(value) == source_type_id {
+		return struct_type_id
+	}
+	return typ_id
 }
 
 // make_borrowed_read_clone clones `value`, which `source_id` reads. A read that
 // copy_generic_string_params marked, or an argument that a call stores, shares string literals
 // instead of copying them.
-fn (mut t Transformer) make_borrowed_read_clone(source_id NodeId, value NodeId, typ_id u32, allow_method bool) NodeId {
+fn (mut t Transformer) make_borrowed_read_clone(source_id NodeId, value NodeId, typ_id u32) NodeId {
+	clone_type_id := t.borrowed_read_clone_type(source_id, value, typ_id)
+	if clone_type_id != typ_id && !t.compiler_default_clone_type_needs_work(clone_type_id) {
+		return value
+	}
+	// The type's own `clone()` can't copy its receiver by calling itself.
+	in_own_clone := t.cur_fn_name.ends_with('.clone') && !isnil(t.tc)
+		&& t.tc.ownership_copies_own_clone_receiver_fields(t.cur_fn_decl_idx, source_id, t.tc.parse_type(clone_type_id))
 	old_shares_literals := t.clone_shares_literals
 	t.clone_shares_literals = !isnil(t.tc) && t.tc.generated_read_shares_literals(source_id)
 	cloned := if hit := t.map_lookup_hit(value) {
-		t.clone_map_lookup_hit(value, typ_id, hit, allow_method)
+		t.clone_map_lookup_hit(value, clone_type_id, hit, !in_own_clone)
 	} else {
-		t.make_compiler_default_borrowed_clone_value(value, typ_id, allow_method)
+		t.make_compiler_default_borrowed_clone_value(value, clone_type_id, !in_own_clone)
 	}
 	t.clone_shares_literals = old_shares_literals
 	return cloned
@@ -1905,10 +1930,7 @@ fn (mut t Transformer) clone_borrowed_projection(source_id NodeId, value NodeId,
 			return cloned
 		}
 	}
-	// The type's own `clone()` can't copy its receiver by calling itself.
-	in_own_clone := t.cur_fn_name.ends_with('.clone')
-		&& t.tc.ownership_copies_own_clone_receiver_fields(t.cur_fn_decl_idx, source_id, t.tc.parse_type(typ_id))
-	return t.make_borrowed_read_clone(source_id, value_id, typ_id, !in_own_clone)
+	return t.make_borrowed_read_clone(source_id, value_id, typ_id)
 }
 
 // A fixed-array slice already receives an independent clone at this boundary.
@@ -2454,7 +2476,7 @@ fn (mut t Transformer) clone_borrowed_assignment_value(source_id NodeId, value N
 		|| !t.compiler_default_clone_type_needs_work(typ_id) {
 		return cloned
 	}
-	return t.make_borrowed_read_clone(source_id, value, typ_id, true)
+	return t.make_borrowed_read_clone(source_id, value, typ_id)
 }
 
 // clean_array_append_lhs_type transforms clean array append lhs type data for transform.
@@ -2718,7 +2740,7 @@ fn (mut t Transformer) pushed_local_copy(value_id NodeId, elem_type_id u32) Node
 	copy_name := t.new_temp(arr_val_temp_prefix)
 	t.set_var_type(copy_name, elem_type_id)
 	t.pending_stmts << t.make_decl_assign_typed(copy_name, t.make_borrowed_read_clone(address_id, source,
-		elem_type_id, true), elem_type_id)
+		elem_type_id), elem_type_id)
 	return t.make_prefix(.amp, t.make_ident_typed(copy_name, elem_type_id))
 }
 
