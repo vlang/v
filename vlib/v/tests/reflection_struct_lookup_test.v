@@ -23,3 +23,17 @@ fn test_struct_lookup() {
 	assert info.fields[0].is_pub && info.fields[0].is_mut
 	assert info.fields[1].attrs[0].arg == 'label'
 }
+
+struct ReflectedWrappedFields {
+	count atomic int
+	value shared int
+}
+
+fn test_struct_wrapped_field_types() {
+	typ := reflection.type_of(ReflectedWrappedFields{})
+	fields := (typ.sym.info as reflection.Struct).fields
+	assert fields[0].typ.idx() == typeof[int]().idx
+	assert fields[0].typ.has_flag(.atomic_f)
+	assert fields[1].typ.idx() == typeof[int]().idx
+	assert fields[1].typ.has_flag(.shared_f)
+}
