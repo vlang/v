@@ -277,6 +277,18 @@ fn integer_default(src []u8, tokens []Token, i u32) u32 {
 	return 0
 }
 
+// Startup calls may have a comma-separated list of string literals.
+// Leave the closing parenthesis or the first unexpected token for the indexer.
+fn string_arguments_end(tokens []Token, first u32) u32 {
+	mut i := first
+	if tokens[i].kind != u32(Kind.string_lit) { return i }
+	i++
+	for tokens[i].kind == `,` && tokens[i + 1].kind == u32(Kind.string_lit) {
+		i += 2
+	}
+	return i
+}
+
 // Return the token following a local name or a module-qualified name.
 fn name_end(tokens []Token, first u32) u32 {
 	if tokens[first].kind != u32(Kind.name) { return 0 }

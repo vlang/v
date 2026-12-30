@@ -204,7 +204,8 @@ build selectors are needed.
   The entry point builds these maps, default struct values such as `const empty = Node{}`
   and references such as `const settings = &Settings{}` once.
   A constant may call a local zero-argument function returning one ordinary value.
-  Local and imported calls with one string literal argument are also supported.
+  Constants can also call local or imported functions with one or more string literal
+  arguments, as in `const key = make_key('builtin', 'map.set')`.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
   through direct calls. The dependency check includes calls in conditional branches.
   Indirect calls are checked at runtime.

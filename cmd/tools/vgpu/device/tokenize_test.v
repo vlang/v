@@ -19,6 +19,24 @@ fn test_tokenize_file_range() {
 	assert tokens[15] == Token{}
 }
 
+fn test_startup_string_arguments() {
+	for input, expected in {
+		'f()':                2
+		"f('a')":             3
+		"f('a', 'b,c', 'd')": 7
+		"f('a',)":            3
+		"f('a', 1)":          3
+		"f('a' 'b')":         3
+		"f('a', 'b'":         5
+	} {
+		mut src := input.bytes()
+		src << [u8(0), 0, 0, 0]
+		mut tokens := []Token{len: src.len}
+		tokenize(src, mut tokens, 0, u32(input.len))
+		assert string_arguments_end(tokens, 2) == u32(expected)
+	}
+}
+
 fn test_unterminated_input() {
 	for input in ['/*', '/* /* */', '"', "r'", '`'] {
 		mut src := input.bytes()

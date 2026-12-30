@@ -2520,6 +2520,41 @@ fn main() {
 	}
 }
 
+fn test_metal_startup_string_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_startup_strings_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'naming'))!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(os.join_path(dir, 'naming', 'naming.v'), 'module naming
+pub fn key(a string, b string, c string) string {
+	return a + b + c
+}')!
+		source := "module main
+import naming
+const builtin_map_set_fn_key = fn_decl_module_key('builtin', 'map.set')
+const imported = naming.key('a', 'b', 'c')
+fn fn_decl_module_key(module_name string, name string) string {
+	return module_name + '.' + name
+}
+fn main() {
+	println(builtin_map_set_fn_key)
+	println(imported)
+}"
+		os.write_file(input, source)!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'builtin.map.set\nabc'
+		for invalid in ["'a', 'b'", "'a', 1, 'c'", "'a',, 'c'", "'a', 'b', 'c', 'd'"] {
+			os.write_file(input, source.replace("'a', 'b', 'c'", invalid))!
+			build(dir, program + '.o') or { continue }
+			assert false, 'accepted naming.key(${invalid})'
+		}
+	}
+}
+
 fn test_metal_startup_constants() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_startup_${os.getpid()}')

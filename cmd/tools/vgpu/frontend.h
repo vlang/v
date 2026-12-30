@@ -2196,8 +2196,7 @@ GPU void index_program(Input b) {
                         if (initializers == 255) return fail(b, i, 11);
                         f.kind = StartupDecl;
                         f.second = uchar(initializers++);
-                        i += t[i+1].kind == '.' ? 4 : 2;
-                        if (t[i].kind == StringLit) i++;
+                        i = string_arguments_end(t, i + (t[i+1].kind == '.' ? 4 : 2));
                         if (t[i].kind != ')') return fail(b, i, 3);
                     } else if (!storage && t[i].kind == '&' && t[i+1].kind == Name &&
                                t[i+2].kind != '{' && t[i+2].kind != '.') {
