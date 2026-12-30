@@ -3,10 +3,88 @@
 // references need ARM64_RELOC_BRANCH26 entries.
 enum { HeaderWords = 78 }; // 32 bytes + 152 + 24 + 24 + 80
 
+// The object buffer is free between symbol lookup and object layout. Walk
+// emitted direct calls to find initializer dependencies, including reads in
+// helpers. Skip literal data just as the relocation writer does.
+GPU_NOINLINE void order_startup(Input b, uint count, GLOBAL uint *order) {
+    uint n = b.state->count;
+    GLOBAL uint *ids = order + count;
+    GLOBAL uint *seen = ids + count;
+    GLOBAL uint *work = seen + n;
+    GLOBAL uchar *deps = (GLOBAL uchar *)(work + n);
+    for (uint i = 0; i < n; i++) {
+        seen[i] = 0;
+        if (b.functions[i].kind == StartupDecl) ids[b.functions[i].second] = i;
+    }
+    for (uint root = 0; root < count; root++) {
+        GLOBAL uchar *row = deps + root*count;
+        for (uint j = 0; j < count; j++) row[j] = 0;
+        uint top = 1;
+        work[0] = ids[root];
+        while (top) {
+            Function f = b.functions[work[--top]];
+            for (uint j = 0; j < f.words; j++) {
+                uint v = b.code[f.base+j];
+                if (v == Literal) {
+                    j += b.code[f.base+j+1] & 0x3ffffff;
+                    continue;
+                }
+                if ((v & 0xfc000000) != Call) continue;
+                uint id = v - Call;
+                if (id >= n || seen[id] == root+1) continue;
+                seen[id] = root+1;
+                if (b.functions[id].kind == StartupDecl) row[b.functions[id].second] = 1;
+                else if (!b.functions[id].external) work[top++] = id;
+            }
+        }
+    }
+    // Preserve declaration order among initializers ready in the same round.
+    for (uint j = 0; j < count; j++) work[j] = 0;
+    for (uint done = 0; done < count;) {
+        uint before = done, pending = 0;
+        for (uint i = 0; i < count; i++) {
+            if (work[i]) continue;
+            uint j = 0;
+            while (j < count && (!deps[i*count+j] || work[j] == 2)) j++;
+            if (j != count) { pending = i; continue; }
+            order[done++] = ids[i];
+            work[i] = 1;
+        }
+        if (before == done) return fail(b, b.functions[ids[pending]].body, 20);
+        for (uint i = 0; i < count; i++) if (work[i]) work[i] = 2;
+    }
+}
+
+// The entry wrapper owns one zeroed value/state pair per call initializer.
+// x28 is callee-saved on Darwin. Restore it and preserve main's exit status.
+GPU void write_startup(Input b, uint count) {
+    GLOBAL uint *text = b.object + HeaderWords;
+    uint n = b.state->count;
+    uint scratch = HeaderWords + 6 + 4*count + 2*n + (count*count+3)/4;
+    if (scratch > b.state->object_bytes / 4) return fail(b, 0, 11);
+    GLOBAL uint *order = text + 6 + 2*count;
+    order_startup(b, count, order);
+    if (b.state->error) return;
+    uint pc = 0;
+    text[pc++] = 0xa9bf7bfc; // stp x28, x30, [sp, #-16]!
+    for (uint i = 0; i < count; i++) text[pc++] = 0xa9bf7fff; // stp xzr, xzr, [sp, #-16]!
+    text[pc++] = 0x910003fc; // mov x28, sp
+    for (uint i = 0; i < count; i++) {
+        text[pc] = Call | (b.functions[order[i]].offset - pc);
+        pc++;
+    }
+    text[pc] = Call | (b.functions[b.state->entry].offset - pc);
+    pc++;
+    text[pc++] = 0x910003ff | (count << 14); // add sp, sp, #16*count
+    text[pc++] = 0xa8c17bfc; // ldp x28, x30, [sp], #16
+    text[pc] = 0xd65f03c0;
+}
+
 GPU void layout_macho(Input b) {
     GLOBAL State &st = *b.state;
     GLOBAL uint *out = b.object;
-    uint words = 0, nrel = 0, symbols = 6, string_bytes = 45;
+    uint initializers = st.size, nrel = 0, symbols = 6, string_bytes = 45;
+    uint words = initializers ? 6 + 2*initializers : 0;
     for (uint i = 0; i < st.count; i++) {
         uint id = i == 0 ? st.entry : i == st.entry ? 0 : i;
         GLOBAL Function &f = b.functions[id];
@@ -33,6 +111,10 @@ GPU void layout_macho(Input b) {
     uint sym = rel + 2*nrel, str = sym + symbols*4;
     string_bytes = (string_bytes + 7) & ~7u;
     if (str + string_bytes/4 > st.object_bytes / 4) { st.error = 11; return; }
+    if (initializers) {
+        write_startup(b, initializers);
+        if (st.error) return;
+    }
     if (words & 1) out[HeaderWords+words] = 0;
 
     for (uint i = 0; i < HeaderWords; i++) out[i] = 0;

@@ -836,7 +836,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     c.i += 2;
                     continue;
                 }
-                if (c.b.functions[fn].kind == ConstantDecl) {
+                if (c.b.functions[fn].kind == ConstantDecl || c.b.functions[fn].kind == StartupDecl) {
                     if (t[c.i+1].kind == '(') return 9;
                     emit_call(c, fn);
                     emit(c, Push);
@@ -1716,7 +1716,9 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
         c.i++;
         uint type = read_type(c.b, c.i, false, f.file);
         uint next = field_default(c.b, c.i, type);
-        if (next != c.i && (type == Int || type == Wide || type == U8)) {
+        if (next != c.i && type == Bool) {
+            emit(c, word(c.b, c.i+1, "true") ? 0x52800020 : 0x52800000);
+        } else if (next != c.i && (type == Int || type == Wide || type == U8)) {
             c.i++;
             bool negative = c.b.tokens[c.i].kind == '-';
             if (negative) c.i++;
@@ -1772,9 +1774,29 @@ GPU void compile_body(Input b, uint id) {
         name = next + 1;
         emit(c, Store | (j << 10) | j);
     }
-    if (f.kind == ConstantDecl) {
+    if (f.kind == ConstantDecl || f.kind == StartupDecl) {
+        // x28 points to the startup frame. A forward read may initialize a
+        // later constant early. Trap on re-entry through a function cycle.
+        uint slot = uint(f.second) << 11, ready = 0;
+        if (f.kind == StartupDecl) {
+            emit(c, 0xf9400781 | slot); // ldr x1, [x28, #slot+8]
+            emit(c, 0xb4000081); // cbz x1, initialize
+            emit(c, 0x7100083f); // cmp w1, #2
+            ready = c.pc;
+            emit(c, 0x54000000); // b.eq ready
+            emit(c, 0xd4200020);
+            emit(c, 0x52800021); // initialize: mov w1, #1
+            emit(c, 0xf9000781 | slot);
+        }
         f.error = expression(c, false);
         if (!f.error && (c.i != f.end || c.type != f.result)) f.error = 18;
+        if (f.kind == StartupDecl) {
+            emit(c, 0x52800041); // mov w1, #2
+            emit(c, 0xf9000380 | slot);
+            emit(c, 0xf9000781 | slot);
+            if (!c.error) b.code[ready] |= (c.pc - ready) << 5;
+            emit(c, 0xf9400380 | slot); // ready: ldr x0, [x28, #slot]
+        }
         epilogue(c);
     } else f.error = statements(c, f.end, f.result, f.second ? f.name + f.second : 0, (f.attributes & NoReturn) != 0);
     f.pos = b.tokens[c.i].start;

@@ -257,7 +257,7 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // V strings so a V argument cannot accidentally cross the C boundary.
 // Array depth occupies the high byte. Struct identity is the declaration
 // index, so equal spellings in different modules remain distinct.
-enum Declaration { Plain, ConstantDecl, Method, WideAlias, EnumDecl, Signature, Variadic };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, EnumDecl, Signature, Variadic };
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, U32, U64, Nil, ErrorValue, CallbackBase = 1 << 18,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
@@ -422,6 +422,7 @@ GPU uint field_default(Input b, uint i, uint type) {
     if (b.tokens[i].kind != '=') return i;
     i++;
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
+    if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
     if (type == Int || type == Wide || type == U8) {
         if (type != U8 && b.tokens[i].kind == '-') i++;
         if (b.tokens[i].kind == Number) return i+1;
@@ -591,7 +592,8 @@ GPU_NOINLINE void resolve_constants(Input b) {
                 uint target = b.object[slot]-1;
                 Function dep = b.functions[target];
                 if (qualified && !dep.exported) return fail(b, i, 9);
-                if (dep.kind != ConstantDecl && dep.kind != WideAlias) return fail(b, i, 18);
+                if (dep.kind != ConstantDecl && dep.kind != StartupDecl && dep.kind != WideAlias)
+                    return fail(b, i, 18);
                 if (!dep.result) {
                     if (target == root || b.code[dep.base]) return fail(b, i, 20);
                     frame[1] = start;
@@ -616,6 +618,7 @@ GPU void index_program(Input b) {
     GLOBAL Token *t = b.tokens;
     GLOBAL State &st = *b.state;
     st.entry = st.capacity;
+    uint initializers = 0;
     uint next_symbol = 6; // fixed symbols in layout_macho
     for (uint slot = 0; slot < table_size(b); slot++) b.object[slot] = 0;
     declare_types(b);
@@ -762,7 +765,13 @@ GPU void index_program(Input b) {
                         if (err || !close) return fail(b, i, err ? err : 18);
                     }
                     f.body = i;
-                    if (t[i].kind == '[') {
+                    if (t[i].kind == Name && t[i+1].kind == '(' && t[i+2].kind == ')') {
+                        // A single-result constant can reuse the tuple offset byte as its slot.
+                        if (initializers == 255) return fail(b, i, 11);
+                        f.kind = StartupDecl;
+                        f.second = uchar(initializers++);
+                        i += 2;
+                    } else if (t[i].kind == '[') {
                         f.result = ArrayUnit + Str;
                         do {
                             if (t[++i].kind != StringLit) return fail(b, i, 18);
@@ -873,5 +882,20 @@ GPU void index_program(Input b) {
         }
     }
     if (st.entry == st.capacity) return fail(b, 0, 5);
+    // Resolve forward calls before inferring the types of dependent constants.
+    if (initializers) {
+        for (uint j = 0; j < st.count; j++) {
+            GLOBAL Function &f = b.functions[j];
+            if (f.kind != StartupDecl) continue;
+            uint slot = function_slot(b, f.body, file_module(b, f.file), false);
+            if (slot == table_size(b) || !b.object[slot]) return fail(b, f.body, 9);
+            Function target = b.functions[b.object[slot]-1];
+            if (target.kind != Plain || target.is_struct || target.argc || !target.result ||
+                target.fallible || target.second || target.attributes) return fail(b, f.body, 18);
+            f.result = target.result;
+        }
+    }
+    // The object size slot is free until layout computes the final byte count.
+    st.size = initializers;
     resolve_constants(b);
 }

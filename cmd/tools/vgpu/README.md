@@ -82,10 +82,14 @@ build defines. Use explicit input files when other build selectors are needed.
   Maps with string keys and boolean, string or enum values support lookup, assignment,
   length, membership and deletion by key.
 - Literal constants and arithmetic on integer constants, including forward references
-  and imported constants. Types defined with `type Name = i64` share the `i64` representation.
+  and imported constants. Up to 255 constants may call a zero-argument function in the
+  same module returning one ordinary value. The generated entry point evaluates these
+  calls once before `main`, ordering dependencies through direct calls. The dependency
+  check includes calls in conditional branches. Indirect calls are checked at runtime.
+  Types defined with `type Name = i64` share the `i64` representation.
   Simple enums use consecutive values starting at zero.
 - Structs with named field initialization, field access, assignment to `mut:` fields
-  on mutable locals or arguments, and integer or nil field defaults. Methods accept value,
+  on mutable locals or arguments, and integer, boolean or nil defaults. Methods accept value,
   read-only reference and mutable receivers. Call mutable methods on mutable variables.
   Use `&Type{...}` to create a read-only record reference. Structs can carry `@[heap]`.
 - Calls to functions and methods marked `@[unsafe]` require an explicit `unsafe` block.

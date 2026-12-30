@@ -953,6 +953,56 @@ fn main() {
 	}
 }
 
+fn test_metal_startup_constants() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_startup_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'os.v'))!
+		source := 'module main\n' + source_block(src, '@[params]\npub struct MvParams {')! + "
+const start = first()
+const later = second()
+const label = trace()
+const extra = later + 3
+fn first() int {
+	println('first')
+	return helper() + 1
+}
+fn helper() int { return later }
+fn second() int {
+	println('second')
+	return 42
+}
+fn trace() string {
+	println('trace')
+	return 'saved'
+}
+fn main() {
+	println('main')
+	println(start)
+	println(later)
+	println(start)
+	println(extra)
+	println(label)
+	println(MvParams{}.overwrite)
+	println(MvParams{overwrite: false}.overwrite)
+}"
+		input := os.join_path(dir, 'startup.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, source)!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == 'second\ntrace\nfirst\nmain\n43\n42\n43\n45\nsaved\ntrue\nfalse'
+		os.write_file(input, 'const a = read() fn read() int { return a } fn main() {}')!
+		build(input, program) or {
+			assert err.msg().contains('cyclic constant initializer'), err.msg()
+			return
+		}
+		assert false, 'expected cycle through a function call to fail'
+	}
+}
+
 fn test_metal_large_function_index() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_index_${os.getpid()}')
