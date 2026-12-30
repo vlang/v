@@ -80,7 +80,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Use a cast such as `i32(-2147483648)`, `u32(0o700)` or `u8(0xff)` for other widths or
   signedness. The types `i64`, `uint` and `u64` also use 64 bits. Byte, 16-bit and `i32`
   arithmetic wrap at the selected width. Mixed `int` and `i32` operations widen to `int`.
-  Arithmetic, bitwise `&` and `|`, comparisons, `!`, short-circuit `&&` and `||` are supported.
+  Arithmetic, bitwise `&`, `|` and `^`, comparisons, `!`, short-circuit `&&` and `||` are supported.
   Use `|=` for bit masks and `<<` with a literal shift count below the 32- or 64-bit width.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
   `if` expressions in assignments and returns. Loops support conditions, integer ranges,
@@ -93,11 +93,16 @@ build defines. Use explicit input files when other build selectors are needed.
   Internal `array` parameters in `builtin`, `os`, `strconv` and `sync` accept dynamic arrays of
   integers and booleans. They receive a packed copy with `.len`, `.element_size` and
   `.data` (in an `unsafe` block). Changes to the copy do not affect the source array.
-  Maps with string keys and boolean, string or enum values support lookup, assignment,
-  length, membership and deletion by key.
+  Maps with string keys and integer, boolean, string, enum or struct values support lookup,
+  assignment, length, membership and deletion by key. Looking up a missing struct uses
+  its field defaults.
 - Literal constants and arithmetic on integer constants, including forward references
-  and imported constants. Constants may call a zero-argument function in the
-  same module returning one ordinary value. The generated entry point evaluates these
+  and imported constants. Constant arrays accept integer literals or strings, including
+  named string constants. Constant maps accept string literal keys and values of one kind
+  (strings, nonnegative integers or booleans). The entry point builds these maps and
+  references such as `const settings = &Settings{}` once.
+  Constants may call a zero-argument function in the same module returning one ordinary value.
+  The generated entry point evaluates these
   calls once before `main`, ordering dependencies through direct calls. The dependency
   check includes calls in conditional branches. Indirect calls are checked at runtime.
   Types defined with `type Name = i64` share the `i64` representation.
@@ -121,7 +126,9 @@ build defines. Use explicit input files when other build selectors are needed.
   `[2]i32{}` can receive two descriptors from `C.pipe(&fds[0])`.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, string, boolean or nil defaults.
-  Integer defaults may name an `int` constant in the same module. A struct may embed one
+  Field defaults may call a zero-argument function in the same or an imported module.
+  Integer defaults may name a local `int` constant or multiply integer literals.
+  A struct may embed one
   leading local struct. Its fields support initialization and read access through the outer
   struct. Use the embedded name to call its methods, for example `info.FileMode.bitmask()`.
   Methods accept value, read-only reference and mutable receivers.
@@ -130,7 +137,8 @@ build defines. Use explicit input files when other build selectors are needed.
   Use `&Type{...}` to create a read-only record reference. Structs can carry `@[heap]`.
 - Calls to functions and methods marked `@[unsafe]` require an explicit `unsafe` block.
   The block can contain statements or a single expression. Bounds checks remain active,
-  including in functions marked `@[direct_array_access]`.
+  including in functions marked `@[direct_array_access]`. The `@[ignore_overflow]` attribute
+  leaves wrapping integer arithmetic unchanged.
 - In files with a module declaration, `$if` and `$else` can select imports and declarations.
   They also select constant initializers, statements and single expressions.
   The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `amd64`, `prod`,

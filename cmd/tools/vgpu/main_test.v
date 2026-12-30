@@ -511,6 +511,11 @@ fn main() ! {
 			'fn f() int { return 1 } fn main() { cb := f println(cb(1)) }',
 			'struct S {} fn (mut s S) reset() {} fn main() { s := S{} s.reset() }',
 			'fn C.first() &C.File fn C.close(fd &C.Dir) int fn main() { C.close(C.first()) }',
+			"const flags = {'a': true, 'b': 1} fn main() {}",
+			"const items = ['a', 1] fn main() {}",
+			"const n = 1 const items = ['a', n] fn main() {}",
+			'struct Bad { size int = flag() } fn flag() bool { return true } fn main() {}',
+			"fn main() { mut m := map[string]u32{} m['x'] = 'bad' }",
 			'fn bad(buffer array) {} fn main() {}',
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
@@ -1553,6 +1558,95 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '30\n-1\n1\n12\n0\nv\n-1\ntrue\n3\n-1\n-1\n-1\nrun\ninput\n0\n256\n0\n3'
+	}
+}
+
+fn test_metal_compiler_preferences() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_pref_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'sync'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.mkdir(os.join_path(dir, 'os'))!
+		lib := os.join_path(@VMODROOT, 'vlib')
+		pref := os.read_file(os.join_path(lib, 'v', 'pref', 'pref.v'))!
+		pkg := os.read_file(os.join_path(lib, 'v', 'pref', 'pkgconfig.v'))!
+		driver := os.read_file(os.join_path(lib, 'v', 'driver', 'program_link_inputs.v'))!
+		os_src := os.read_file(os.join_path(lib, 'os', 'os.v'))!
+		os.write_file(os.join_path(dir, 'os', 'os.v'), 'module os\n' +
+			source_block(os_src, 'pub struct Result {')!)!
+		// Use deterministic factories for the mutex and host-specific paths.
+		os.write_file(os.join_path(dir, 'sync', 'factory.v'), 'module sync
+pub struct Mutex { pub: id int }
+pub fn new_mutex() &Mutex { return &Mutex{id: 91} }
+')!
+		start := pref.index('const macos_v_caller_vexe_env') or { return error('missing caller environment') }
+		end := pref.index('// Subsystem') or { return error('missing subsystem') }
+		source := 'module main\nimport sync\nimport os\n' + pref[start..end] +
+			source_block(pref, 'pub enum Subsystem {')! + source_block(pref, 'pub struct Preferences {')! +
+			source_block(pref, 'pub struct Target {')! + source_block(pkg, '@[heap]\nstruct PkgconfigConditions {')! +
+			source_block(pkg, 'const pkgconfig_conditions =')! +
+			source_block(pref, 'pub const cross_target_c_macros =')! +
+			source_block(driver, 'const v_linker_value_options =')! + "
+fn host_target() Target { return Target{arch: 'arm64'} }
+fn detect_vexe() string { return 'vgpu' }
+fn detect_vroot() string { return '/root' }
+fn main() {
+	println(cross_target_c_macros['arm64'])
+	println(v_linker_value_options['output'])
+	mut versions := map[string]os.Result{}
+	versions['v'] = os.Result{output: 'test'}
+	println(versions['v'].output)
+	println(versions['x'].output.len)
+	p := Preferences{}
+	println(p.target.arch)
+	println(p.vexe)
+	println(p.vroot)
+	println(p.thread_stack_size)
+	println(p.meta_limit)
+	println(p.backend)
+	println(macos_v_private_environment_names[8])
+	println(pkgconfig_conditions.mu.id)
+	println(pkgconfig_conditions == pkgconfig_conditions)
+	println(pkgconfig_condition_key('v'))
+}
+"
+		os.write_file(os.join_path(dir, 'main.v'), source)!
+		program := os.join_path(dir, 'preferences')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '__V_arm64\n1\ntest\n0\narm64\nvgpu\n/root\n8388608\n1000000\nc\nV_MACOS_V3_CALLER_VEXE\n91\ntrue\n4953288700978903374'
+	}
+}
+
+fn test_metal_constant_tables() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_tables_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'main.v'), "
+const flags = {'a': true, 'b': false}
+const offsets = [-7, 0, 0xffffffff,]
+struct Item { size int = -2 * 3 }
+@[direct_array_access; ignore_overflow]
+fn main() {
+	println(flags['a'])
+	println(flags['b'])
+	println(offsets[0])
+	println(offsets[2])
+	mut items := map[string]Item{}
+	println(items['missing'].size)
+	println(items.len)
+	mut counts := map[string]u32{}
+	counts['a'] = 42
+	println(counts['a'])
+}
+")!
+		program := os.join_path(dir, 'tables')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfalse\n-7\n4294967295\n-6\n0\n42'
 	}
 }
 

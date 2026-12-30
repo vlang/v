@@ -72,7 +72,7 @@ GPU uint precedence(uint op) {
         case Or: return 1;
         case And: return 2;
         case Contains: case NotContains: case Eq: case Ne: case '<': case '>': case Le: case Ge: return 3;
-        case '+': case '-': case '|': return 4;
+        case '+': case '-': case '|': case '^': return 4;
         case '*': case '/': case '%': case '&': case Append: return 5;
         default: return 0;
     }
@@ -277,6 +277,7 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
             case '*': emit(c, sf | 0x1b017c00); break;
             case '&': emit(c, sf | 0x0a010000); break;
             case '|': emit(c, sf | 0x2a010000); break;
+            case '^': emit(c, sf | 0x4a010000); break;
             case '/': emit(c, sf | (uns ? 0x1ac10800 : 0x1ac10c00)); break;
             case '%':
                 emit(c, sf | (uns ? 0x1ac10802 : 0x1ac10c02));
@@ -1486,7 +1487,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 pop_value(c, 1);
                 find_key(c);
                 c.type = map_value(ops[depth-1].target);
-                if (c.type == Str) {
+                if (c.type >= Record && c.type < Reference) {
+                    emit(c, 0xb5000041); // cbnz x1, found
+                    emit_call(c, c.type - Record); // absent keys use the struct defaults
+                } else if (c.type == Str) {
                     emit(c, 0xb5000081); // cbnz x1, found
                     emit(c, Literal); // absent keys yield the empty string
                     emit(c, Branch | 2);
@@ -1743,9 +1747,9 @@ GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint fi
     load_local(c, slot, 1);
     if (field < 64) emit(c, 0xf9400021 | (field << 10));
     emit(c, 0xf90007e1); // str x1, [sp, #8]
-    err = value_expression(c);
+    err = value_expression(c, map_value(type));
     if (err) return err;
-    if (c.type != map_value(type)) return 18;
+    if (!assignable(c.b, map_value(type), c.type)) return 18;
     set_key(c);
     return c.error;
 }
@@ -2266,7 +2270,13 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
         if (j || !(f.attributes & EmbedsRecord)) c.i++;
         uint type = read_type(c.b, c.i, false, f.file);
         uint next = field_default(c.b, c.i, type);
-        if (next != c.i && enum_type(type)) {
+        if (next != c.i && (factory_end(c.b, c.i+1) ||
+            (type == Int && next > c.i+3))) {
+            c.i++;
+            uint err = expression(c, false, false, 1, type);
+            if (err) return err;
+            if (c.i != next || !assignable(c.b, type, c.type)) return 18;
+        } else if (next != c.i && enum_type(type)) {
             c.i += 2;
             uint err = enum_member(c, type);
             if (err) return err;
@@ -2303,6 +2313,35 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
     }
     emit(c, Pop);
     epilogue(c);
+    return c.error;
+}
+
+// The indexer checked the key and value token types. Build the map once
+// in the startup frame using the same insertion path as map assignments.
+GPU_NOINLINE uint constant_map(LOCAL Builder &c, Function f) {
+    GLOBAL Token *t = c.b.tokens;
+    empty_map(c);
+    emit(c, Push);
+    c.i++;
+    while (c.i < f.end-1 && !c.error) {
+        uint err = string_literal(c, t[c.i]);
+        if (err) return err;
+        emit(c, 0xf94003e1); // ldr x1, [sp]
+        emit(c, Push);
+        emit(c, 0xf90007e1); // str x1, [sp, #8]
+        c.i += 2;
+        uint type = map_value(f.result);
+        if (type == Str) err = string_literal(c, t[c.i]);
+        else if (type == Int) err = integer_literal(c, Int, false);
+        else emit(c, word(c.b, c.i, "true") ? 0x52800020 : 0x52800000);
+        if (err) return err;
+        set_key(c);
+        c.i++;
+        if (t[c.i].kind == ',') c.i++;
+    }
+    emit(c, Pop);
+    c.i++;
+    c.type = f.result;
     return c.error;
 }
 
@@ -2358,7 +2397,7 @@ GPU void compile_body(Input b, uint id) {
             emit(c, 0x52800021); // initialize: mov w1, #1
             emit(c, 0xf9000781 | slot);
         }
-        f.error = expression(c, false);
+        f.error = b.tokens[c.i].kind == '{' ? constant_map(c, f) : expression(c, false);
         if (!f.error && (c.i != f.end || c.type != f.result)) f.error = 18;
         if (f.kind == StartupDecl) {
             emit(c, 0x52800041); // mov w1, #2

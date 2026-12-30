@@ -286,7 +286,7 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, SignalBinding, StructDecl };
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
-    EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
+    EnumBase = 1 << 20, MapBase = 1 << 21, RecordMap = MapBase + (1 << 19), Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
     Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, NamedPointer
 };
@@ -322,6 +322,8 @@ GPU bool signed_type(uint type) { return type == Int || type == I32 || type == W
 GPU bool is_wide(uint type) { return type == Int || type == Wide || type == U64; }
 
 GPU uint map_value(uint type) {
+    // Record ids occupy their own band between scalar and enum map tags.
+    if (type >= RecordMap && type < RecordMap + 65536) return Record + (type - RecordMap);
     return type >= MapBase && type < Record ? type - MapBase : Void;
 }
 
@@ -404,9 +406,8 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     if (map) i += 4;
     uint type = integer_type(b, i);
     if (type) {
-        if (map) { i = start; return Void; }
         i++;
-        return type + rank * ArrayUnit;
+        return (map ? MapBase + type : type) + rank * ArrayUnit;
     }
     if (rank == 1 && !map && b.tokens[i].kind == '&' && word(b, i+1, "char")) {
         i += 2;
@@ -467,7 +468,10 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
             }
         }
     }
-    if (map) type = (type == Bool || type == Str || enum_type(type)) ? MapBase + type : Void;
+    if (map) {
+        if (type >= Record && type < Reference) type = RecordMap + (type - Record);
+        else type = (type == Bool || type == Str || enum_type(type)) ? MapBase + type : Void;
+    }
     if (!type) { i = start; return Void; }
     i++;
     return type + rank * ArrayUnit;
@@ -513,10 +517,20 @@ GPU bool nil_literal(Input b, uint i) {
            word(b, i+2, "nil") && b.tokens[i+3].kind == '}';
 }
 
+// Field defaults may call a zero-argument factory in this or an imported module.
+GPU uint factory_end(Input b, uint i) {
+    GLOBAL Token *t = b.tokens;
+    if (t[i].kind != Name) return 0;
+    if (t[i+1].kind == '.' && t[i+2].kind == Name) i += 2;
+    return t[i+1].kind == '(' && t[i+2].kind == ')' ? i+3 : 0;
+}
+
 // The indexer, field lookup and constructor must advance over the same tokens.
 GPU uint field_default(Input b, uint i, uint type) {
     if (b.tokens[i].kind != '=') return i;
     i++;
+    uint factory = factory_end(b, i);
+    if (factory) return factory;
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if (type == OptionalError && word(b, i, "none")) return i+1;
@@ -525,7 +539,11 @@ GPU uint field_default(Input b, uint i, uint type) {
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
     if (signed_type(type) || unsigned_type(type)) {
         if (!unsigned_type(type) && b.tokens[i].kind == '-') i++;
-        if (b.tokens[i].kind == Number) return i+1;
+        if (b.tokens[i].kind == Number) {
+            // Literal products such as the default compiler thread stack size.
+            while (type == Int && b.tokens[i+1].kind == '*' && b.tokens[i+2].kind == Number) i += 2;
+            return i+1;
+        }
     }
     return 0;
 }
@@ -732,7 +750,7 @@ GPU uint numeric_end(Input b, uint i) {
         else return 0;
         while (depth && t[i].kind == ')') { depth--; i++; }
         uint k = t[i].kind;
-        if (k != '+' && k != '-' && k != '*' && k != '/' && k != '%' && k != '&' && k != '|') return depth ? 0 : i;
+        if (k != '+' && k != '-' && k != '*' && k != '/' && k != '%' && k != '&' && k != '|' && k != '^') return depth ? 0 : i;
         i++;
     }
 }
@@ -1091,7 +1109,7 @@ GPU void index_program(Input b) {
                     else if (!word(b, attr, "direct_array_access") && !word(b, attr, "manualfree") &&
                              !word(b, attr, "inline") && !word(b, attr, "noinline") &&
                              !word(b, attr, "no_profile") && !word(b, attr, "no_trace") &&
-                             !word(b, attr, "markused")) return fail(b, attr, 2);
+                             !word(b, attr, "ignore_overflow") && !word(b, attr, "markused")) return fail(b, attr, 2);
                     attr++;
                     if (t[attr].kind == ']') break;
                     if (t[attr++].kind != ';') return fail(b, attr-1, 2);
@@ -1296,11 +1314,41 @@ GPU void index_program(Input b) {
                         f.kind = StartupDecl;
                         f.second = uchar(initializers++);
                         i += 2;
+                    } else if (!storage && t[i].kind == '&') {
+                        if (initializers == 255) return fail(b, i, 11);
+                        f.result = read_type(b, i, false, file);
+                        if (!record_ref(f.result) || t[i].kind != '{' || t[i+1].kind != '}')
+                            return fail(b, i, 3);
+                        f.kind = StartupDecl;
+                        f.second = uchar(initializers++);
+                        i++;
                     } else if (storage) return fail(b, i, 3);
-                    else if (t[i].kind == '[') {
-                        f.result = ArrayUnit + Str;
+                    else if (t[i].kind == '{') {
+                        if (initializers == 255) return fail(b, i, 11);
+                        f.kind = StartupDecl;
+                        f.second = uchar(initializers++);
+                        i++;
                         do {
-                            if (t[++i].kind != StringLit) return fail(b, i, 18);
+                            if (t[i].kind != StringLit || t[i+1].kind != ':') return fail(b, i, 18);
+                            i += 2;
+                            uint value = t[i].kind == StringLit ? Str : t[i].kind == Number ? Int :
+                                         word(b, i, "true") || word(b, i, "false") ? Bool : Void;
+                            if (!value || (f.result && map_value(f.result) != value)) return fail(b, i, 18);
+                            f.result = MapBase + value;
+                            i++;
+                            if (t[i].kind == ',') i++;
+                        } while (t[i].kind != '}');
+                    } else if (t[i].kind == '[') {
+                        // The expression pass checks named string constants and literal ranges.
+                        uint element = t[i+1].kind == Number || t[i+1].kind == '-' ? Int : Str;
+                        f.result = ArrayUnit + element;
+                        do {
+                            i++;
+                            if (element == Int) {
+                                if (t[i].kind == '-') i++;
+                                if (t[i].kind != Number) return fail(b, i, 18);
+                            } else if (t[i].kind != StringLit && t[i].kind != Name)
+                                return fail(b, i, 18);
                             i++;
                         } while (t[i].kind == ',' && t[i+1].kind != ']');
                         if (t[i].kind == ',') i++;
