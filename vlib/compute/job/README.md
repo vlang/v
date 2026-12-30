@@ -35,6 +35,29 @@ with a request of kind `feedback` and the pass name as the payload on
 its first launch only; a later launch of the same pass in the same job
 returns `.done`. All other passes return `.done` immediately.
 
+## Backends
+
+Backends implement `JobBackend` and are provided behind feature flags with
+cross-platform stubs so the module type-checks everywhere:
+
+- `new_software_job_backend()` — host-memory backend for tests and tooling.
+  Always available; reports `multi_pass` and `host_feedback` but never
+  executes passes or modifies buffer contents.
+- `compute.job.metal` — Metal backend, gated `macos && arm64` (no flag
+  required). Real path uses the Metal single-pass dispatch bridge.
+- `compute.job.cuda` — CUDA backend, gated `-d cuda`.
+- `compute.job.vulkan` — Vulkan backend, gated `-d vulkan`, reusing
+  `compute.vulkan` (single pass, no host feedback in v1).
+
+## Metadata fields
+
+`JobMetadata` carries three additive, backend-facing fields beyond the core
+schema (all optional, default empty):
+
+- `source` — backend program source (e.g. a Metal shader or PTX).
+- `profile` — target profile/architecture hint (e.g. `sm_80`, `spirv1.6`).
+- `target` — target format hint (e.g. `spirv`, `wgsl`).
+
 ## Additive
 
 This module is additive. It adds a new `compute.job` submodule and
