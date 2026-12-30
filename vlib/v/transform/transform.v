@@ -28020,6 +28020,7 @@ fn (t &Transformer) raw_expr_type_without_smartcast(id NodeId) u32 {
 			typ_id := t.normalize_type_alias(t.raw_var_type(node.value_text()))
 			if typ_id != 0 { return typ_id }
 			if t.current_module_declares_const(node.value_text()) {
+				if t.selector_base_names_import(id) { return t.normalize_type_alias(node.typ) }
 				return t.const_owned_expr_type(node.value_text(), node.typ)
 			}
 			if global_type := t.current_module_global_type(node.value_text()) {
@@ -29500,7 +29501,7 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
 			// Idents are the most common node; re-annotating them in place (rather than
 			// allocating a fresh node) avoids cascading rebuilds of every enclosing
 			// expression and the associated allocations (critical under -gc none).
-			if !t.in_call_callee {
+			if !t.in_call_callee && !is_file_import_selector_base {
 				if fn_name := t.resolved_ident_fn_value_after_checker(id, node.value_text(),
 					checker_fn_value_missing)
 				{
@@ -30868,13 +30869,17 @@ fn (t &Transformer) raw_call_return_type_name(ret_name_id u32, node Node) u32 {
 	return typ
 }
 
-// resolve_ident_expr_type needs only the name, so identifiers avoid copying the full node.
-fn (t &Transformer) resolve_ident_expr_type(name string) u32 {
+// resolve_ident_expr_type takes the name, so identifiers avoid copying the full node.
+fn (t &Transformer) resolve_ident_expr_type(id NodeId, name string) u32 {
 	if sc := t.find_smartcast(name) { return t.smartcast_target_type(sc) }
 	local_type := t.normalized_var_type(name)
 
 	if local_type != 0 { return local_type }
-	if t.current_module_declares_const(name) { return t.const_owned_expr_type(name, 0) }
+	if t.current_module_declares_const(name) {
+		// The module in `mod.name` has no type, even if a constant is named `mod`.
+		if t.selector_base_names_import(id) { return 0 }
+		return t.const_owned_expr_type(name, 0)
+	}
 	if global_type := t.current_module_global_type(name) {
 		return t.normalize_type_alias(global_type)
 	}
@@ -30904,7 +30909,7 @@ fn (t &Transformer) resolve_ident_expr_type(name string) u32 {
 fn (t &Transformer) resolve_expr_type(id NodeId) u32 {
 	if id < 0 { return 0 }
 	if t.a.nodes[id].kind == .ident {
-		return t.resolve_ident_expr_type(t.a.nodes[id].value_text())
+		return t.resolve_ident_expr_type(id, t.a.nodes[id].value_text())
 	}
 	return t.resolve_nonident_expr_type(id)
 }

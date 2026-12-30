@@ -9796,6 +9796,17 @@ fn (tc &TypeChecker) ident_is_module_selector_base(id flat.NodeId) bool {
 	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == current_id
 }
 
+// selector_base_names_import reports whether the ident names an imported module, as `os` in
+// `os.args`, even when another file of the module declares a function or constant of that name.
+fn (tc &TypeChecker) selector_base_names_import(id flat.NodeId) bool {
+	name := tc.a.node(id).value
+	if !tc.has_explicit_import(name) || tc.ident_resolves_to_value(name) {
+		return false
+	}
+	parent_id := tc.direct_parent_id(id)
+	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == id
+}
+
 fn (tc &TypeChecker) ident_uses_forbidden_closure_capture(name string) bool {
 	if !tc.fn_context.closure_forbidden_captures[name]
 		|| tc.fn_context.closure_scope == unsafe { nil } {
@@ -10493,8 +10504,9 @@ fn (tc &TypeChecker) selector_fn_value_key(node flat.Node) ?string {
 	}
 	if base.kind == .selector && base.children_count > 0 {
 		if inner := tc.child_of_kind(base, 0, .ident) {
-			if tc.ident_resolves_to_value(inner.value) || inner.value in tc.const_types
-				|| tc.qualify_const_name(inner.value) in tc.const_types {
+			if tc.ident_resolves_to_value(inner.value) || (!tc.has_explicit_import(inner.value)
+				&& (inner.value in tc.const_types
+					|| tc.qualify_const_name(inner.value) in tc.const_types)) {
 				return none
 			}
 			mod_name := tc.resolve_import_alias(inner.value) or { inner.value }
@@ -20947,6 +20959,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if typ := tc.cur_scope.lookup_before_id(name_id, tc.file_scope) {
 					return typ
 				}
+			}
+			// The module in `mod.name` has no type, even if a function or constant is named `mod`.
+			if tc.selector_base_names_import(id) {
+				return unknown_type_quoting('unknown identifier', name)
 			}
 			qname_id := tc.qualify_type_name(name_id)
 			if qname_id != name_id {

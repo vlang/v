@@ -2777,6 +2777,24 @@ fn (g &FlatGen) selector_base_is_local_value(name string) bool {
 	return false
 }
 
+// selector_base_names_import reports whether the ident is the module in `mod.name`, although a
+// constant may have that name too. As in gen_selector, the imports of the file come first.
+fn (g &FlatGen) selector_base_names_import(id flat.NodeId, node &flat.Node) bool {
+	if g.const_call_name_is_absent(node) {
+		return false
+	}
+	if g.import_alias_module_for_file(node.value, g.cur_fn_source_file) == none
+		&& g.import_alias_module_for_file(node.value, g.tc.cur_file) == none {
+		return false
+	}
+	parent_id := g.a.parent(id)
+	if int(parent_id) < 0 {
+		return false
+	}
+	parent := g.a.node(parent_id)
+	return parent.kind == .selector && g.a.child(parent, 0) == id
+}
+
 fn (g &FlatGen) has_import_alias(alias string) bool {
 	if _ := g.import_alias_module(alias) {
 		return true

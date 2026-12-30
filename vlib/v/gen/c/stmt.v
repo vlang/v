@@ -8287,6 +8287,10 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type 
 					return g.tc.intern_type_reference(typ)
 				}
 			}
+			// The module in `mod.name` has no type, even if a constant is named `mod`.
+			if !is_local && g.selector_base_names_import(id, node) {
+				return g.tc.intern_type_reference(types.Type(types.Unknown{}))
+			}
 			if is_local {
 				if typ := g.global_type_for_ident(node.value) {
 					return g.tc.intern_type_reference(typ)
