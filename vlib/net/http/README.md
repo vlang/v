@@ -7,6 +7,8 @@ opt-in, HTTP/2 — over plain TCP or with TLS termination.
 For building web applications on top of it, see [`veb`](../../veb), which has its
 own server and router.
 
+`http.fetch` appends `params` to any existing query, including a single flag such as `?a`.
+
 ## Response and handler helpers
 
 `http.redirect(url, code)` returns an empty redirect response with a `Location` header.
