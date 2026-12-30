@@ -71,6 +71,7 @@ fn executable_fallback() string {
 // On Unix, symbolic links encountered inside a directory are copied with their original
 // target text. A link passed as src is resolved before copying.
 // If the source is missing, the error includes its path.
+// A directory destination that is the source or lies inside it is rejected.
 // On Windows, a name after `\\?\` is taken as it is: `\\?\C:\a.` is `a.`, where `C:\a.` is `a`.
 pub fn cp_all(src string, dst string, overwrite bool) ! {
 	source_path := real_path_keep_prefix(src)
@@ -98,6 +99,10 @@ pub fn cp_all(src string, dst string, overwrite bool) ! {
 		}
 		cp(source_path, adjusted_path)!
 		return
+	}
+	check_dest_path := cp_all_resolve_path(dest_path)
+	if cp_all_dest_is_inside_source(source_path, check_dest_path) {
+		return error('cp_all: cannot copy a directory into itself')
 	}
 	if !exists(dest_path) {
 		mkdir(dest_path)!
@@ -136,6 +141,42 @@ pub fn cp_all(src string, dst string, overwrite bool) ! {
 			return copy_error
 		}
 	}
+}
+
+// cp_all_resolve_path resolves the existing part of a destination that may not
+// exist yet, so links above a missing folder are followed before containment.
+fn cp_all_resolve_path(path string) string {
+	if path == '' || exists(path) {
+		return path
+	}
+	mut p := if is_abs_path(path) { path } else { join_path(getwd(), path) }
+	mut missing := []string{}
+	for !exists(p) {
+		parent := parent_dir(p)
+		if parent == '' {
+			break
+		}
+		missing << base(p)
+		p = parent
+	}
+	mut resolved := real_path_keep_prefix(p)
+	for i := missing.len - 1; i >= 0; i-- {
+		resolved = join_path_single(resolved, missing[i])
+	}
+	return norm_path(resolved)
+}
+
+// cp_all_dest_is_inside_source reports whether `dest_path` is `source_path` or
+// lies below it, following existing ancestors and links by file identity.
+fn cp_all_dest_is_inside_source(source_path string, dest_path string) bool {
+	mut ancestor := dest_path
+	for ancestor != '' {
+		if exists(ancestor) && (same_file(source_path, ancestor) or { false }) {
+			return true
+		}
+		ancestor = parent_dir(ancestor)
+	}
+	return false
 }
 
 @[params]

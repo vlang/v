@@ -182,6 +182,63 @@ fn test_cp_all_copies_a_tree_and_rejects_a_missing_source() {
 	assert false, 'cp_all() on a missing source should have failed'
 }
 
+fn test_cp_all_rejects_a_destination_inside_the_source() {
+	root := file_meta_root()
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	src := os.join_path(root, 'src')
+	os.mkdir_all(os.join_path(src, 'sub'))!
+	os.write_file(os.join_path(src, 'x.txt'), 'X')!
+
+	for dst in [src, os.join_path(src, 'backup'), os.join_path(src, 'sub', 'deep', 'backup')] {
+		os.cp_all(src, dst, true) or {
+			assert err.msg() == 'cp_all: cannot copy a directory into itself', err.msg()
+			continue
+		}
+		assert false, 'cp_all() accepted a destination inside the source: ${dst}'
+	}
+	dot_dot_dst := os.join_path(src, '..', 'src', 'backup')
+	os.cp_all(src, dot_dot_dst, true) or {
+		assert err.msg() == 'cp_all: cannot copy a directory into itself', err.msg()
+	}
+	assert !os.exists(os.join_path(src, 'backup'))
+	// A relative destination resolves against the current folder.
+	old_wd := os.getwd()
+	os.chdir(src)!
+	defer {
+		os.chdir(old_wd) or {}
+	}
+	os.cp_all(src, 'backup', true) or {
+		assert err.msg() == 'cp_all: cannot copy a directory into itself', err.msg()
+	}
+	assert !os.exists(os.join_path(src, 'backup'))
+	// A destination reached through a link to the source is inside it too.
+	link_dst := os.join_path(root, 'link')
+	$if !windows && !js {
+		os.symlink(src, link_dst)!
+		os.cp_all(src, os.join_path(link_dst, 'backup'), true) or {
+			assert err.msg() == 'cp_all: cannot copy a directory into itself', err.msg()
+		}
+		assert !os.exists(os.join_path(src, 'backup'))
+		// Also through a link to a subfolder of the source.
+		sub_link := os.join_path(root, 'sub_link')
+		os.symlink(os.join_path(src, 'sub'), sub_link)!
+		os.cp_all(src, os.join_path(sub_link, 'backup'), true) or {
+			assert err.msg() == 'cp_all: cannot copy a directory into itself', err.msg()
+		}
+		assert !os.exists(os.join_path(src, 'sub', 'backup'))
+	}
+	mut names := os.ls(src)!
+	names.sort()
+	assert names == ['sub', 'x.txt']
+
+	// A sibling whose name starts with the source name is not inside it.
+	sibling := os.join_path(root, 'src_copy')
+	os.cp_all(src, sibling, true)!
+	assert os.read_file(os.join_path(sibling, 'x.txt'))! == 'X'
+}
+
 // If a child copy fails, cleanup can also fail because the destination already
 // contains files. Preserve the original copy error.
 fn test_cp_all_preserves_child_error_when_destination_is_nonempty() {
