@@ -1159,8 +1159,10 @@ os.write_file('${run_marker}', 'ran')!
 
 	debug_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-d', 'debug', 'run',
 		debug_define_program])
-	explicit_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', 'run', explicit_run_source])
-	skip_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-skip-running',
+	// Only the implicit script below needs to populate and reuse the cache.
+	explicit_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-nocache', 'run',
+		explicit_run_source])
+	skip_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-nocache', '-skip-running',
 		compile_only_source])
 	run := cmdexec.run(v_bin, ['-silent', '-no-parallel', source, 'one', '--two'])
 	debug_define_run := debug_job.wait()
@@ -1209,7 +1211,8 @@ pub fn message() string {
 	return 'rebuilt module'
 }
 ")!
-	build_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', 'build', compile_only_source])
+	build_job := spawn cmdexec.run(v_bin, ['-silent', '-no-parallel', '-nocache', 'build',
+		compile_only_source])
 	rebuilt_run := cmdexec.run(v_bin, ['-silent', '-no-parallel', source, 'new'])
 	build_script := build_job.wait()
 	assert rebuilt_run.exit_code == 0, rebuilt_run.output
