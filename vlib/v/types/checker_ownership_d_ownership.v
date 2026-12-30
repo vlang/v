@@ -8376,15 +8376,18 @@ fn (tc &TypeChecker) ownership_copy_drop_is_independent(typ Type, mut seen map[u
 			return tc.ownership_field_copy_drop_is_independent(clean, mut seen)
 		}
 		SumType {
-			// The copy clones the variant, like ownership_copy_has_independent_storage.
+			// The copy clones the variant, like ownership_copy_has_independent_storage. It also
+			// clones a pointer variant that the sum owns, and shares one that the sum borrows,
+			// which no drop frees.
 			name_id := clean.source_type_id()
 			if seen[name_id] { return true }
 			seen[name_id] = true
-			if tc.sum_escape_has_pointer_variant(clean) { return false }
+			if !tc.autofree_mode && tc.sum_escape_has_pointer_variant(clean) { return false }
 			base_name := tc.sum_base_name(name_id)
 			variants := tc.sum_types.type_ids(base_name) or { return false }
 			for variant in variants {
 				concrete := tc.parse_type(tc.concrete_sum_variant_name(name_id, variant))
+				if tc.autofree_mode && unalias_type(concrete) is Pointer { continue }
 				if unalias_type(concrete) is Pointer
 					|| !tc.ownership_copy_drop_is_independent(concrete, mut seen) {
 					return false
@@ -19163,9 +19166,11 @@ fn (mut tc TypeChecker) ownership_request_autofree_field_copy(expr_id flat.NodeI
 		return false
 	}
 	// A sum with a pointer variant, even nested in the value, carries a loan that
-	// must move with it rather than be cloned.
+	// must move with it rather than be cloned. A variable that this function doesn't own can't
+	// move, so it is cloned.
 	mut seen := map[u32]bool{}
-	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
+	if name in tc.ownership_state().owned_vars
+		&& tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
 		return false
 	}
 	if _ := tc.ownership_borrowed_copy_missing_clone(clean_id, typ) {
@@ -27756,8 +27761,12 @@ fn (mut tc TypeChecker) ownership_mark_returned_assoc_param_base(id flat.NodeId)
 		return false
 	}
 	typ := tc.resolve_type(base_id)
-	if !tc.ownership_type_requires_destruction(typ)
-		|| !tc.ownership_autofree_copies_value_parameter(base_id, typ) {
+	fn_name := tc.ownership_state().cur_fn
+	param_idx := tc.ownership_param_index(fn_name, tc.a.node(base_id).value) or { return false }
+	// The copy can still share what a reference points to, which no drop of it frees.
+	mut seen := map[u32]bool{}
+	if !tc.ownership_autofree_copies_parameter(fn_name, param_idx, base_id, typ)
+		|| !tc.ownership_copy_drop_is_independent(typ, mut seen) {
 		return false
 	}
 	mut st := tc.ownership_state()
