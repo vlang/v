@@ -1157,6 +1157,58 @@ fn main() {
 	}
 }
 
+fn test_metal_cmdexec_poll_and_wait_bindings() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_cmdexec_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'v', 'cmdexec')
+		src := os.read_file(os.join_path(lib, 'cmdexec_pipe.c.v'))!
+		start := src.index('$if windows') or { return error('missing pipe bindings') }
+		end := src.index('// leader_has_ended') or { return error('missing pipe helper') }
+		input := os.join_path(dir, 'main.c.v')
+		header := 'module main\n' + src[start..end]
+		os.write_file(input, header + '
+#include "@DIR/fd_poll.h"
+fn C.v_os_fd_poll_revents(fd i32, events i16) i16
+fn C.pipe(&i32) i32
+fn C.close(i32) i32
+fn C.getpid() i32
+fn main() {
+	mut fds := [2]i32{}
+	println(C.pipe(&fds[0]))
+	println(C.v_cmdexec_poll_revents(int(fds[0]), i16(C.POLLIN)))
+	C.close(fds[1])
+	events := C.v_cmdexec_poll_revents(int(fds[0]), i16(C.POLLIN))
+	println((events & i16(C.POLLHUP)) != 0)
+	println(events == C.v_os_fd_poll_revents(fds[0], i16(C.POLLIN)))
+	C.close(fds[0])
+	println(C.v_cmdexec_child_has_exited(C.getpid()))
+}
+')!
+		obj := os.join_path(dir, 'main.o')
+		data, objects := compile_input(input, obj)!
+		assert objects == [os.join_path(lib, 'cmdexec_wait.o')]
+		os.write_file_array(obj, data)!
+		support := os.join_path(dir, 'wait.o')
+		native := os.exec(['xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-c',
+			os.join_path(lib, 'cmdexec_wait.c'), '-o', support])
+		assert native.exit_code == 0, native.output
+		program := os.join_path(dir, 'program')
+		link_object(obj, program, [support])!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n0\ntrue\ntrue\n-1'
+		for invalid in [header.replace('fd int', 'fd i32'),
+			header.replace('v_cmdexec_poll_revents', 'v_os_fd_poll_revents'),
+			header.replace('cmdexec_wait.o', '../cmdexec_wait.o')] {
+			os.write_file(input, invalid + '\nfn main() {}')!
+			build(input, obj) or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_pipe_and_fixed_i32_arrays() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_pipe_${os.getpid()}')

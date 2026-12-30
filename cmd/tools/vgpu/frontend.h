@@ -1655,12 +1655,20 @@ GPU void index_program(Input b) {
                 if (!word(b, i, "fn") || !word(b, i+1, "C") || t[i+2].kind != '.' ||
                     !word(b, i+3, "v_native_object_cache_publish")) return fail(b, i, 3);
             }
-            bool poll_binding = t[i].kind == '#' && word(b, i+1, "include") &&
-                                word(b, i+2, "\"@DIR/fd_poll.h\"");
+            bool include = t[i].kind == '#' && word(b, i+1, "include");
+            bool cmdexec_poll = include && word(b, i+2, "\"@VMODROOT/vlib/v/cmdexec/cmdexec_poll.h\"");
+            bool poll_binding = cmdexec_poll || (include && word(b, i+2, "\"@DIR/fd_poll.h\""));
             if (poll_binding) {
                 i += 3;
+                // cmdexec declares the separate child wait object between the
+                // poll directive and its V binding. Keep it in the link inputs.
+                if (cmdexec_poll && t[i].kind == '#' && word(b, i+1, "flag")) {
+                    uint err = object_flag(b, i);
+                    if (err) return fail(b, i, err);
+                }
                 if (!word(b, i, "fn") || !word(b, i+1, "C") || t[i+2].kind != '.' ||
-                    !word(b, i+3, "v_os_fd_poll_revents")) return fail(b, i, 3);
+                    !word(b, i+3, cmdexec_poll ? "v_cmdexec_poll_revents" : "v_os_fd_poll_revents"))
+                    return fail(b, i, 3);
             }
             Function f = {};
             f.base = t[i].start * 8;
@@ -2203,7 +2211,7 @@ GPU void index_program(Input b) {
                     }
                     if (poll_binding) {
                         if (f.kind != Plain || f.argc != 2 || f.result != I16 ||
-                            param_type(b, f, 0) != I32 || param_type(b, f, 1) != I16)
+                            param_type(b, f, 0) != (cmdexec_poll ? Int : I32) || param_type(b, f, 1) != I16)
                             return fail(b, f.name, 3);
                         f.kind = PollRevents;
                     }

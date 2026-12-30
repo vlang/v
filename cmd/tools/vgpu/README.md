@@ -319,8 +319,10 @@ build defines. Use explicit input files when other build selectors are needed.
 - For the driver's `native_object_cache.h` insert and matching V declaration of
   `C.v_native_object_cache_publish`, the GPU emits a Darwin `link` call. Publication returns
   zero on success and the system error number on failure, preserving an existing destination.
-- For the `@DIR/fd_poll.h` directive and matching `C.v_os_fd_poll_revents` declaration,
-  the GPU emits a zero-timeout Darwin `poll` call. The target defines `C.POLLIN`, `C.POLLERR`,
+- The GPU emits a zero-timeout Darwin `poll` call for the `@DIR/fd_poll.h` directive with
+  `C.v_os_fd_poll_revents` and for `@VMODROOT/vlib/v/cmdexec/cmdexec_poll.h` with
+  `C.v_cmdexec_poll_revents`. The latter keeps the separate `cmdexec_wait.o` link dependency.
+  The target defines `C.POLLIN`, `C.POLLERR`,
   `C.POLLHUP` and `C.POLLNVAL`, plus `C.O_CREAT`, `C.O_RDONLY`, `C.O_RDWR`, `C.LOCK_EX`
   and `C.LOCK_NB`. The compiler never opens or preprocesses C headers.
 
