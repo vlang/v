@@ -148,6 +148,8 @@ must be matched.
 - `{min,max}` matches from min times, to max times, for example
   `a{2,3}` matches `aa` and `aaa`, but doesn't match `a` or `aaaa`
 
+A Unicode character can follow a long quantifier directly. For example, `a{2}é` matches `aaé`.
+
 A long quantifier, may have a `greedy off` flag, that is the `?`
 character after the brackets. `{2,4}?` means to match the minimum
 number of possible tokens, in this case 2.

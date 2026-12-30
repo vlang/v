@@ -838,6 +838,14 @@ const test_quantifier_sequences_list = [
 	r'+{3}.*\+{3}{4}',
 ]
 
+fn test_utf8_after_long_quantifier() {
+	for pattern in [r'a{2}é', r'a{2,3}é', r'a{2,}é'] {
+		mut re := regex.regex_opt(pattern) or { panic(err) }
+		assert re.matches_string('aaé')
+		assert !re.matches_string('aae')
+	}
+}
+
 fn test_quantifier_sequences() {
 	for pattern in test_quantifier_sequences_list {
 		_, re_err, _ := regex.regex_base(pattern)

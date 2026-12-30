@@ -862,8 +862,8 @@ fn (re &RE) parse_quantifier(in_txt string, in_i int) (int, int, int, bool) {
 		}
 		// println("${ch:c} status: ${status}")
 
-		// exit on no compatible char with {} quantifier
-		if utf8util_char_len(ch) != 1 {
+		// After the closing brace, only check for an optional `?`.
+		if status != .gredy_parse && utf8util_char_len(ch) != 1 {
 			return err_syntax_error, i, 0, false
 		}
 
