@@ -37,16 +37,18 @@ const neutral_struct_attributes = ['heap', 'params', 'noinit', 'markused', 'depr
 // In partial mode an unavailable layout must not block unrelated functions.
 fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) ! {
 	mut seen := map[string]bool{}
-	// Aliases of builtin scalar, string and array types come first, so later
-	// declarations can use them.
+	// Register aliases and sums before declarations that use them.
 	for raw in g.a.file_node_ids {
 		file := g.a.node(flat.NodeId(raw))
 		for id in g.a.children_of(file) {
 			node := g.a.node(id)
-			if node.kind == .type_decl && node.children_count == 0 && node.typ_text() != '' {
-				key := qualified_function(g.modules[file.value], node.value)
+			if node.kind != .type_decl { continue }
+			key := qualified_function(g.modules[file.value], node.value)
+			if node.children_count == 0 && node.typ_text() != '' {
 				g.aliases[key] = node.typ_text()
 				g.alias_nodes[key] = id
+			} else if node.children_count > 0 {
+				g.sum_nodes[key] = if key in g.sum_nodes { flat.empty_node } else { id }
 			}
 		}
 	}

@@ -1253,6 +1253,27 @@ fn main() {
 }
 ```
 
+For an array of sums, check whether the entire literal matches a variant.
+Here `[true, false]` adds two items to the first array and one to the second.
+
+```v compile
+module main
+
+type Item = []int | bool
+type Flag = []bool | bool
+
+fn main() {
+	mut items := []Item{}
+	items << [true, false]
+	assert items.len == 2
+
+	source := [1]Flag[false]
+	mut flags := source[..].clone()
+	flags << [true, false]
+	assert flags.len == 2
+}
+```
+
 An array field's destination index is saved before the call. Here the original
 length of `src.ids` selects index one even though the call clears
 `src.ids`.

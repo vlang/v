@@ -671,7 +671,8 @@ fn (g &Generator) stable_record_elements(children []flat.NodeId, before OrderMar
 
 // An explicit fixed array type takes precedence over the first element.
 fn (g &Generator) record_literal_element(node &flat.Node) string {
-	if node.typ != 0 { return g.type_key_at(node, element_type_name(node.typ_text())) }
+	// The length in [size]Item may be a constant expression.
+	if node.typ != 0 { return g.type_key_at(node, node.typ_text().all_after(']')) }
 	if node.children_count == 0 { return '' }
 	return g.literal_elements[int(g.a.child(node, 0))]
 }
@@ -696,6 +697,16 @@ fn (mut g Generator) array_literal(node &flat.Node, postfix_fixed bool, local st
 	}
 	children := g.a.children_of(node)
 	if children.any(g.is_spread(it)) { return g.spread_literal(node, fixed, local, mut state) }
+	if node.typ != 0 {
+		// In [1]Flag[false] the element is a Flag, even when its payload is a bool.
+		element := g.record_literal_element(node)
+		// Look through aliases for the layout, but keep the declared type for appends.
+		layout := g.receiver_owner(element, '').all_before('[')
+		if layout == unresolved_type || layout in g.sum_nodes {
+			array := g.unmodeled_array_literal_from(node, fixed, children, false, mut state)!
+			return Value{ ...array, type_name: '[${children.len}]${element}' }
+		}
+	}
 	if first := g.opaque_operand(children[0], state) {
 		return g.unmodeled_array_literal(node, fixed, first, mut state)
 	}

@@ -155,6 +155,154 @@ fn twice() {
 }', config)! == [Status.disproved, .disproved, .disproved, .disproved, .disproved]
 }
 
+fn test_array_literals_appended_to_sums_use_the_declared_variants() ! {
+	config := appends_config() or { return }
+	source := 'type Item = []int | bool
+type Flag = []bool | bool
+type Number = int | []int
+type Text = string | []string
+const size = 1
+fn batch() {
+	mut src := [Item(false)]!
+	src = [[1, 2]]!
+	mut items := src[..].clone()
+	items << [true, false]
+	assert items.len == 3
+}
+fn typed() {
+	mut items := []Item{}
+	items << []bool{}
+	items << []int{}
+	items << []bool{len: 3, init: true}
+	assert items.len == 4
+}
+fn single() {
+	src := [1]Flag[false]
+	mut flags := src[..].clone()
+	flags << [true, false]
+	flags << []bool{}
+	assert flags.len == 3
+	mut numbers := []Number{}
+	numbers << [1, 2]
+	assert numbers.len == 1
+	words := [size]Text["start"]
+	mut texts := words[..].clone()
+	texts << ["a", "b"]
+	assert texts.len == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('sum_arrays.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 5
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, goal.function_name + ' ' + goal.description
+		}
+	}
+}
+
+fn test_array_appends_to_sums_reject_the_wrong_length() ! {
+	config := appends_config() or { return }
+	assert append_statuses('type Item = []int | bool
+type Flag = []bool | bool
+fn batch() {
+	mut items := [Item(true)]
+	items << [true, false]
+	assert items.len == 2
+}
+fn single() {
+	src := [1]Flag[false]
+	mut flags := src[..].clone()
+	flags << [true, false]
+	assert flags.len == 3
+}', config)! == [Status.disproved, .disproved]
+}
+
+fn test_ambiguous_sum_appends_keep_both_lengths_possible() ! {
+	config := appends_config() or { return }
+	for source in [
+		'type Flags = []bool
+type Item = Flags | bool
+fn f() { mut a := []Item{}; a << [true, false]; assert a.len == N }',
+		'type Flag = []bool | bool
+type Alias = Flag
+fn f() {
+	src := [1]Alias[false]
+	mut a := src[..].clone()
+	a << [true, false]
+	assert a.len == N + 1
+}',
+		'type Flag[T] = []T | T
+fn f() {
+	src := [1]Flag[bool][false]
+	mut a := src[..].clone()
+	a << [true, false]
+	assert a.len == N + 1
+}',
+		'type Item = string | []string
+fn f() { mut a := []Item{}; a << [r"a", r"b"]; assert a.len == N }',
+		'type Item = []bool | bool
+fn f(b []bool) { mut a := []Item{}; if b.len == 2 { a << b; assert a.len == N } }',
+	] {
+		for n in ['1', '2'] {
+			assert append_statuses(source.replace('== N', '== ' + n), config)! == [Status.disproved]
+		}
+	}
+}
+
+fn test_sum_appends_do_not_use_another_files_import_alias() ! {
+	config := appends_config() or { return }
+	program := generate_sources([
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'items': 'items'
+			}
+			source:      'module main
+import items
+fn main() {
+	mut a := []items.Item{}
+	a << [true, false]
+	assert a.len == 1
+}'
+		},
+		SourceFile{
+			file:        'other.v'
+			module_name: 'main'
+			imports:     {
+				'items': 'flags'
+			}
+			source:      'module main
+import flags as items
+fn other() {
+	mut a := []items.Item{}
+	a << [true, false]
+	assert a.len == 2
+}'
+		},
+		SourceFile{
+			file:          'items/types.v'
+			module_name:   'items'
+			is_dependency: true
+			source:        'module items
+pub type Item = []int | bool'
+		},
+		SourceFile{
+			file:          'flags/types.v'
+			module_name:   'flags'
+			is_dependency: true
+			source:        'module flags
+pub type Item = []bool | bool'
+		},
+	], 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	assertions := program.obligations.filter(it.description.starts_with('assertion'))
+	assert assertions.len == 2
+	for goal in assertions {
+		assert check(goal, config)!.status == .disproved, goal.function_name
+	}
+}
+
 fn test_appends_in_generic_code() ! {
 	config := appends_config() or { return }
 	assert append_statuses('struct Node[T] { value T }

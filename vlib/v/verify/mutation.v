@@ -264,7 +264,11 @@ fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
 			term:         g.fresh_array(element)
 			length:       length
 			fixed_length: fixed_length
-			type_name:    if element == .opaque { text } else { '' }
+			type_name:    if element == .opaque {
+				g.type_name_in(g.modules[file], text)
+			} else {
+				''
+			}
 		}
 	}
 	// `init: []int{len: n}` allocates every row, and runs no code of its own.
@@ -900,6 +904,11 @@ fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value) !st
 	}
 	if value.typ == .array {
 		if value.fixed_length < 0 && g.is_plain_element(element) { return value.length }
+		if value.fixed_length < 0 && array.alias_name == '' && element != '' {
+			if single := g.sum_array_variant(element, g.a.child_node(node, 1)) {
+				return if single { '' } else { value.length }
+			}
+		}
 		nested := container_text(element)
 		if value.fixed_length < 0 && value.type_name != '' {
 			if nested != '' && !has_unknown_name(nested) && container_text(value.type_name) == nested {
@@ -944,6 +953,45 @@ fn (mut g Generator) pushed_count(node &flat.Node, array Value, value Value) !st
 	// The same named type is one element, whatever it stands for.
 	if pushed != '' && pushed == element && !has_unknown_name(pushed) { return '' }
 	return g.one_or_all(node, count)
+}
+
+// A matching array variant takes precedence over converting each literal element
+// to the sum. Only use source types that the literal establishes directly.
+fn (g &Generator) sum_array_variant(element string, rhs &flat.Node) ?bool {
+	id := g.sum_nodes[element] or { return none }
+	if id == flat.empty_node || element in g.aliases { return none }
+	sum := g.a.node(id)
+	if sum.generic_params().len > 0 { return none }
+	mut scalar := ''
+	if rhs.kind == .array_init {
+		scalar = rhs.value_text()
+	} else if rhs.kind == .array_literal && rhs.children_count > 0 {
+		kind := g.a.child_node(rhs, 0).kind
+		// Prefixed strings carry their own type marker during append lowering.
+		if !g.a.children_of(rhs).all(g.a.node(it).kind == kind && g.a.node(it).typ == 0) {
+			return none
+		}
+		scalar = match kind {
+			.bool_literal { 'bool' }
+			.int_literal { 'int' }
+			.string_literal { 'string' }
+			else { return none }
+		}
+	}
+	if scalar !in builtin_type_names { return none }
+	array := '[]${scalar}'
+	mut single := false
+	mut batch := false
+	for child in g.a.children_of(sum) {
+		variant := g.a.node(child).value_text()
+		// Aliases and recursive variants can change which form the compiler uses.
+		if variant.trim_string_left('[]') !in builtin_type_names { return none }
+		if variant == array { single = true }
+		if variant == scalar { batch = true }
+	}
+	if single { return true }
+	if batch { return false }
+	return none
 }
 
 // one_or_all is the number of elements that `[]T << []T` appends when `T` can

@@ -235,6 +235,8 @@ mut:
 	aliases map[string]string
 	// The declaration of each alias; its target is resolved in that module.
 	alias_nodes map[string]flat.NodeId
+	// Sum declarations by qualified name, or empty_node when ambiguous.
+	sum_nodes map[string]flat.NodeId
 	// Every struct declaration that is not declared twice, by qualified name.
 	struct_nodes map[string]flat.NodeId
 	// The same for unions, whose fields are never read.

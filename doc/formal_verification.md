@@ -737,8 +737,14 @@ For a scalar array, `a << x` appends one scalar and `a << b` appends every eleme
 an array `b` of the same type as `a`. The verifier tracks the new length and keeps the
 contents when `b` has a known length of at most 16 elements.
 For `mut rows := [[1], [2]]`, both `rows << [3, 4]` and `rows << []int{}` add one row.
-The same rule applies to a cloned slice of a fixed array of rows. When the verifier
-cannot tell whether an array is one element or a batch, it allows both lengths.
+The same rule applies to a cloned slice of a fixed array of rows.
+
+For arrays of sum types, a matching array variant takes precedence. With
+`type Flag = []bool | bool`, appending `[true, false]` to `[]Flag` adds one element.
+With `type Item = []int | bool`, the same literal adds two elements to `[]Item`.
+The verifier recognizes these cases for sums of builtins and their dynamic arrays,
+including after cloning a slice of a fixed array. It allows both lengths when the
+choice is uncertain, for example when a variant is an alias.
 
 For a local dynamic array, the C backend saves the index in `a[p.x] = f(mut p)` before
 calling `f`. The verifier uses that index for a direct call with simple arguments, so

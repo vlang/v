@@ -691,6 +691,12 @@ fn (mut g Generator) escape_value(value Value, state State) {
 fn (mut g Generator) unmodeled_array_literal(node &flat.Node, fixed bool, first Value, mut state State) !Value {
 	array := g.unmodeled_array_literal_from(node, fixed, g.a.children_of(node)[1..],
 		first.typ == .text, mut state)!
+	// A cast such as Item(false) fixes the element type even after slicing.
+	if node.typ == 0 && first.typ == .opaque && !first.pointer
+		&& first.type_name in g.sum_nodes && g.a.child_node(node, 0).kind == .cast_expr {
+		size := if fixed { array.fixed_length.str() } else { '' }
+		return Value{ ...array, type_name: '[${size}]${first.type_name}' }
+	}
 	// A slice of a fixed array is dynamic. Remember that its elements are rows
 	// without assuming the element type needed to check writes inside a row.
 	rows := if node.typ != 0 {
@@ -1366,6 +1372,22 @@ fn replace_type_names(text string, from []string, to string) string {
 	return out.bytestr()
 }
 
+// A direct import in one file can conflict with an alias in another.
+fn (g &Generator) module_import_aliases(module_name string) map[string]string {
+	mut aliases := map[string]string{}
+	for file, imports in g.file_imports {
+		if g.modules[file] != module_name { continue }
+		for alias, target in imports {
+			if previous := aliases[alias] {
+				if previous != target { aliases[alias] = unresolved_type }
+			} else {
+				aliases[alias] = target
+			}
+		}
+	}
+	return aliases
+}
+
 // type_name_in qualifies a type spelled in `module_name`, like `type_key`, and
 // resolves import aliases: in a file with `import foo as bar`, `bar.Node` is
 // `foo.Node`. An alias with different meanings across the module's files makes
@@ -1378,20 +1400,9 @@ fn (g &Generator) type_name_in(module_name string, declared string) string {
 	} else {
 		raw
 	}
-	mut aliases := map[string]string{}
-	for file, imports in g.file_imports {
-		if g.modules[file] != module_name { continue }
-		for alias, target in imports {
-			if alias == target { continue }
-			if previous := aliases[alias] {
-				if previous != target { aliases[alias] = unresolved_type }
-			} else {
-				aliases[alias] = target
-			}
-		}
-	}
 	mut resolved := text
-	if aliases.len > 0 {
+	if text.contains('.') {
+		aliases := g.module_import_aliases(module_name)
 		mut out := []u8{}
 		mut start := -1
 		for i := 0; i <= text.len; i++ {
@@ -1462,7 +1473,7 @@ fn (g &Generator) selective_type_names(module_name string, text string) string {
 				target := g.selective_imports[module_name][name]
 				local := type_key(module_name, name)
 				if target == '' || local in g.struct_nodes || local in g.aliases || local in g.enums
-					|| local in g.interfaces || local in g.structs {
+					|| local in g.interfaces || local in g.structs || local in g.sum_nodes {
 					return unresolved_type
 				}
 				out << '${target}.${name}'.bytes()
