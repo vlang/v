@@ -584,7 +584,8 @@ fn read_body_structure(mut d Decoder) !BodyStructure {
 	if media_type.to_upper() == 'TEXT' && d.accept(` `)! {
 		lines = d.number()!
 	}
-	if media_type.to_upper() == 'MESSAGE' && media_subtype.to_upper() == 'RFC822' && d.accept(` `)! {
+	if media_type.to_upper() == 'MESSAGE' && media_subtype.to_upper() in ['RFC822', 'GLOBAL']
+		&& d.accept(` `)! {
 		message_envelope = read_envelope(mut d)!
 		d.sp()!
 		mut nested := read_body_structure(mut d)!
