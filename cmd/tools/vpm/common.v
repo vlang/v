@@ -593,7 +593,7 @@ fn candidate_module_path(vmodules_path string, mod_name string) (string, string)
 	// registered-name installations (e.g. `<vmodules>/spytheman/vtray` for
 	// `https://github.com/spytheman/vtray`), in addition to the bare name.
 	is_url := mod_name.starts_with('http://') || mod_name.starts_with('https://')
-		|| mod_name.starts_with('git@')
+		|| mod_name.starts_with('ssh://') || mod_name.starts_with('git@')
 	if is_url {
 		publisher, name := get_ident_from_url(mod_name) or { '', '' }
 		if publisher != '' && name != '' {

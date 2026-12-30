@@ -112,3 +112,25 @@ fn test_url_user_name_is_not_a_version() ! {
 		}
 	}
 }
+
+fn test_ssh_url_is_not_a_version_or_module_name() ! {
+	for url in ['ssh://git@git.example.test/owner/pkg.git',
+		'ssh://git@git.example.test:2222/owner/pkg.git', 'ssh://git.example.test/owner/pkg'] {
+		assert lockfile_module_key(url) == url
+		assert requirement_version(url) == ''
+		ident, version := split_module_version(url)
+		assert ident == url
+		assert version == ''
+		publisher, name := get_ident_from_url(ident)!
+		assert publisher == 'owner'
+		assert name == 'pkg'
+		for suffix in ['v1.2.3', 'release/1.2'] {
+			dep := '${url}@${suffix}'
+			assert lockfile_module_key(dep) == url
+			assert requirement_version(dep) == suffix
+			source, selected := workspace_split_dep(dep)
+			assert source == url
+			assert selected == suffix
+		}
+	}
+}
