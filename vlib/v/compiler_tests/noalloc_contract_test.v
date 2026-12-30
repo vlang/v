@@ -394,7 +394,7 @@ fn main() {}
 			name:     'foreign_only_invalid'
 			accepted: false
 			source:   '@[noalloc: invalid]
-fn C.external(n int) int
+fn C.external_invalid_mode(n int) int
 fn main() {}
 '
 		}
@@ -544,7 +544,7 @@ fn main() { mut out := []u8{}; handler(mut out, 1) }
 		NoallocCase{
 			name:     'foreign_extra_argument'
 			accepted: false
-			source:   "@[noalloc('strict', 'unexpected')]\nfn C.external(n int) int\nfn main() {}\n"
+			source:   "@[noalloc('strict', 'unexpected')]\nfn C.external_extra_argument(n int) int\nfn main() {}\n"
 		},
 		NoallocCase{
 			name:     'callstyle_strict_buffer'
@@ -620,8 +620,8 @@ fn main() { mut out := []u8{}; handler(mut out, 1) }
 	modes := ['build', 'check']
 	// Custom flags can change module lookup or limit the diagnostics in a batch.
 	individual_cases := if os.getenv('VFLAGS').trim_space() in ['', '-gc none'] {
-		// Generic diagnostics may need later compiler stages. C declarations share a global name.
-		batched := cases.filter(!it.isolated && !it.source.contains('fn C.'))
+		// Keep C names distinct across modules. Generic diagnostics may need later compiler stages.
+		batched := cases.filter(!it.isolated)
 		check_noalloc_acceptance_batch(root, batched.filter(it.accepted), modes, compiler_env)
 		check_noalloc_rejection_batch(root, batched.filter(!it.accepted), modes, compiler_env)
 		batched_names := batched.map(it.name)
