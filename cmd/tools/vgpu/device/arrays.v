@@ -12,18 +12,37 @@ const max_row_length = 4 * fixed_unit
 const matrix_base = 33 * array_unit
 const matrix_dim = u32(1 << 10)
 
+// A sum row uses 16 bits for the declaration and 12 for length minus one.
+const sum_array_base = 36 * array_unit
+const sum_row_limit = u32(4096)
+const sum_array_limit = sum_array_base + 65536 * sum_row_limit
+
+fn sum_array(t u32) bool {
+	return t >= sum_array_base && t < sum_array_limit
+}
+
+fn array_of_sums(count u32, decl u32) u32 {
+	if count == 0 || count > sum_row_limit || decl > 65535 { return 0 }
+	return sum_array_base + decl * sum_row_limit + count - 1
+}
+
+fn array_sum_id(t u32) u32 {
+	return (t - sum_array_base) / sum_row_limit
+}
+
 // Fixed arrays of integer aliases keep the scalar kind and the 16-bit
 // declaration id together. The low byte stores the length minus one.
-const alias_array_base = 48 * array_unit
+// Scalar kinds start at one. Place the first kind immediately after sums.
+const alias_array_base = sum_array_limit - array_unit
 const alias_i32 = u32(9)
 const alias_last = u32(12)
 
 fn alias_array(t u32) bool {
-	return t >= alias_array_base && t < alias_array_base + (alias_last + 1) * array_unit
+	return t >= sum_array_limit && t < alias_array_base + (alias_last + 1) * array_unit
 }
 
 fn array_of_alias(count u32, alias_id u32) u32 {
-	if count == 0 || count > 256 || (alias_id >> 16) > alias_last { return 0 }
+	if count == 0 || count > 256 || alias_id < 65536 || (alias_id >> 16) > alias_last { return 0 }
 	return alias_array_base + (alias_id << 8) + count - 1
 }
 
@@ -66,7 +85,7 @@ fn array_record_id(t u32) u32 {
 }
 
 // Structs have no tuple result. Use that byte for layout and ownership.
-const owns_records = u32(128)
+const owns_fixed_arrays = u32(128)
 
 fn record_alignment(src []u8, n Token) u32 {
 	size := dimension_value(src, n)
@@ -75,7 +94,7 @@ fn record_alignment(src []u8, n Token) u32 {
 }
 
 fn record_stride(fields u32, layout u32) u32 {
-	mut alignment := layout & (owns_records - 1)
+	mut alignment := layout & (owns_fixed_arrays - 1)
 	if alignment < 8 { alignment = 8 }
 	mut bytes := fields * 8
 	if bytes == 0 { bytes = 8 }
@@ -114,6 +133,7 @@ fn row_tag(t u32) u32 {
 }
 
 fn fixed_length(t u32) u32 {
+	if sum_array(t) { return (t & (sum_row_limit - 1)) + 1 }
 	if long_row(t) { return (t & (max_row_length - 1)) + 1 }
 	if alias_array(t) || record_array(t) { return (t & 255) + 1 }
 	if matrix_type(t) {
@@ -127,7 +147,7 @@ fn fixed_length(t u32) u32 {
 
 fn matrix_of(rows u32, row u32) u32 {
 	cols := fixed_length(row)
-	if rows == 0 || rows > matrix_dim || cols == 0 || cols > matrix_dim || matrix_type(row) || alias_array(row) || record_array(row) {
+	if rows == 0 || rows > matrix_dim || cols == 0 || cols > matrix_dim || matrix_type(row) || sum_array(row) || alias_array(row) || record_array(row) {
 		return 0
 	}
 	tag := (row - fixed_base) / fixed_unit

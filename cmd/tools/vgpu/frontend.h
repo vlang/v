@@ -263,6 +263,7 @@ GPU uint fixed_tag(uint type) {
 static_assert(I32 == alias_i32 && U64 == alias_last && alias_array_base + (U64+1)*ArrayUnit <= Opaque,
               "fixed alias array layout");
 GPU uint element_type(uint type) {
+    if (sum_array(type)) return SumBase + array_sum_id(type);
     if (record_array(type)) return Record + array_record_id(type);
     if (alias_array(type)) return AliasBase + array_alias_id(type);
     if (matrix_type(type)) return matrix_row(type);
@@ -551,10 +552,15 @@ GPU uint fixed_element(Input b, uint i, uint file) {
     if (word(b, i, "string")) return Str;
     uint type = integer_type(b, i);
     if (type || b.tokens[i].kind != Name) return type;
-    uint slot = lookup_slot(b, i, file, file_module(b, file), false);
+    uint end = name_end(b.tokens, i);
+    bool qualified = end == i+3;
+    uint mod = qualified ? qualifier_module(b, file, i) : file_module(b, file);
+    if (qualified && !mod) return Void;
+    uint slot = lookup_slot(b, end-1, file, mod, qualified);
     if (slot == table_size(b) || !b.object[slot]) return Void;
     Function f = b.functions[b.object[slot]-1];
-    return f.kind == IntegerAlias || f.kind == StructDecl ? f.result : Void;
+    if (qualified && (f.kind != SumDecl || !is_exported(f))) return Void;
+    return f.kind == IntegerAlias || f.kind == StructDecl || f.kind == SumDecl ? f.result : Void;
 }
 
 // Resolve a single earlier decimal constant without recursing through
@@ -607,6 +613,12 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             i += 3;
         }
         uint elem = fixed_element(b, i, file);
+        if (sum_value(elem)) {
+            uint type = array_of_sums(count, sum_id(elem));
+            if (!type || rows || rank) { i = start; return Void; }
+            i = name_end(b.tokens, i);
+            return type;
+        }
         if (elem >= Record && elem < Reference) {
             uint type = array_of_records(count, elem - Record);
             if (!type || rows || rank) { i = start; return Void; }
@@ -2052,7 +2064,7 @@ GPU void index_program(Input b) {
                             f.attributes |= HasPinnedField;
                         } else type = declared_type(b, i, file);
                         if (!type) return fail(b, i, 3);
-                        if (record_array(type)) f.second |= owns_records;
+                        if (fixed_length(type)) f.second |= owns_fixed_arrays;
                         if (record_ref(type)) f.attributes |= HasReference;
                         uint next = field_default(b, i, type);
                         if (!next) return fail(b, i, 3);
@@ -2163,6 +2175,7 @@ GPU void index_program(Input b) {
                     } else if (storage && t[i].kind == '[') {
                         if (initializers == 255) return fail(b, i, 11);
                         f.result = read_type(b, i, false, file);
+                        if (sum_array(f.result)) return fail(b, i, 21);
                         if (!fixed_length(f.result) || t[i].kind != '{' || t[i+1].kind != '}')
                             return fail(b, i, 3);
                         f.kind = StartupDecl;

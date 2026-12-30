@@ -4663,6 +4663,103 @@ fn unsupported() string { return 'text' }") or {
 	assert false
 }
 
+fn test_metal_fixed_sum_arrays() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_sum_rows_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(os.join_path(dir, 'types', 'type.v'), 'module types
+pub type Type = Void | int
+type Private = Void | int
+pub struct Void {
+	dummy_ u8
+}')!
+		os.write_file(input, "module main
+import types
+struct FixedArrayTypeSeen {
+mut:
+	values  [4096]types.Type
+	modules [4096]string
+	seen    [4096]bool
+}
+fn remember(typ &types.Type, mut seen FixedArrayTypeSeen) {
+	slot := seen.values.len - 1
+	seen.values[slot] = *typ
+	seen.modules[slot] = 'main'
+	seen.seen[slot] = true
+}
+fn main() {
+	mut seen := FixedArrayTypeSeen{}
+	println(seen.values.len)
+	println(seen.values[0] is types.Void)
+	println(seen.values[0] is int)
+	value := types.Type(7)
+	remember(value, mut seen)
+	mut other := seen
+	other.values[4095] = 8
+	other.modules[4095] = 'other'
+	other.seen[4095] = false
+	println(seen.values[4095] as int)
+	println(seen.modules[4095])
+	println(seen.seen[4095])
+	println(other.values[4095] as int)
+	println(other.modules[4095])
+	println(other.seen[4095])
+	println(other.values[0] is int)
+	mut entries := [2]types.Type{init: types.Type(index)}
+	entries[0] = types.Void{}
+	println(entries[0] is types.Void)
+}
+")!
+		build(dir, program)!
+		imported := os.exec([program])
+		assert imported.exit_code == 0, imported.output
+		assert imported.output.trim_space() == '4096\nfalse\nfalse\n7\nmain\ntrue\n8\nother\nfalse\nfalse\ntrue'
+		os.write_file(input, "module main
+type Value = int | string
+struct Holder {
+mut:
+	values [2]Value
+}
+fn main() {
+	mut row := [2]Value{init: Value(index + 10)}
+	mut holder := Holder{values: row}
+	row[1] = 'new'
+	println(holder.values[1] as int)
+	holder.values = row
+	holder.values[1] = 5
+	println(row[1] as string)
+	println(holder.values[1] as int)
+	items := [Value(1), Value('two')]!
+	println(items[1] as string)
+	empty := unsafe { [2]Value{} }
+	println(empty[0] is int)
+	values := [2]Value{init: index}
+	println(values[1] as int)
+}
+")!
+		build(input, program)!
+		local := os.exec([program])
+		assert local.exit_code == 0, local.output
+		assert local.output.trim_space() == '11\nnew\n5\ntwo\nfalse\n1'
+		for bad in [
+			'row := [1]types.Type{}',
+			'row := [4097]types.Type{init: types.Type(index)}',
+			'row := [1]types.Private{init: 1}',
+			'row := [1]types.Missing{init: 1}',
+			"mut row := [1]types.Type{init: types.Type(index)} row[0] = 'wrong'",
+		] {
+			os.write_file(input, 'module main
+import types
+fn main() { ${bad} }')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'accepted ${bad}'
+		}
+	}
+}
+
 fn test_metal_nested_fixed_arrays() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_matrices_${os.getpid()}')

@@ -268,6 +268,11 @@ build selectors are needed.
   Mutable locals and arguments support checked element assignments. String elements start empty.
   One-dimensional fixed arrays of local integer aliases accept lengths from 1 to 256.
   Elements keep their alias for method calls.
+  One-dimensional fixed arrays of sum types accept lengths from 1 to 4096. The sum type can
+  be local or imported. Initialize a local array with `[2]Value{init: Value(index)}` or a fixed
+  literal such as `[Value(1), Value('two')]!`. An empty sum array literal requires `unsafe`.
+  In a zero-initialized struct, untouched sum array elements match no variant.
+  Copying the struct copies its direct fixed arrays, so indexed writes are independent.
   Use `unsafe { [4096]voidptr{} }` for null pointers.
   Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
   4095 elements. Slicing produces a dynamic array.

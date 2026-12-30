@@ -86,10 +86,20 @@ fn zero_row(mut a ArrayCode, row u32, strings bool) {
 	words := fixed_i32(row)
 	mut stride := u32(8)
 	if words { stride = 4 }
-	array_alloc(mut a, 8 + count * stride)
+	mut size := 8 + count * stride
+	if sum_array(row) { size += 16 }
+	array_alloc(mut a, size)
 	load_count(mut a, 1, count)
 	put(mut a, 0xf9000001)
-	if strings {
+	if sum_array(row) {
+		// Unset slots share an immutable, untagged box after the last slot.
+		// Assignment replaces a slot, leaving other slots and copies untouched.
+		put(mut a, 0x8b010c02) // add x2, x0, x1, lsl #3
+		put(mut a, 0x91002042) // add x2, x2, #8
+		put(mut a, 0x92800003) // mov x3, #-1
+		put(mut a, 0xa9007c43) // stp x3, xzr, [x2]
+		put(mut a, 0xf8217802) // str x2, [x0, x1, lsl #3]
+	} else if strings {
 		put(mut a, 0xaa0003e2) // save array in x2
 		put(mut a, 0x10000040) // all slots share an empty string
 		put(mut a, 0x14000002)
@@ -178,7 +188,7 @@ fn align_pointer(mut a ArrayCode, reg u32, alignment u32) {
 }
 
 fn record_alloc(mut a ArrayCode, fields u32, layout u32) {
-	alignment := layout & (owns_records - 1)
+	alignment := layout & (owns_fixed_arrays - 1)
 	mut size := record_stride(fields, layout)
 	if alignment > 16 { size += alignment - 1 }
 	array_alloc(mut a, size)
@@ -213,7 +223,7 @@ fn copy_record(mut a ArrayCode, fields u32, layout u32) {
 // A copy rebuilds every pointer so no element refers to the old slab.
 fn record_storage(mut a ArrayCode, count u32, fields u32, layout u32, duplicate bool) {
 	stride := record_stride(fields, layout)
-	alignment := layout & (owns_records - 1)
+	alignment := layout & (owns_fixed_arrays - 1)
 	header := (count + 1) * 8
 	if duplicate { put(mut a, push) }
 	array_alloc(mut a, header + alignment + count * stride)
@@ -238,10 +248,16 @@ fn record_storage(mut a ArrayCode, count u32, fields u32, layout u32, duplicate 
 
 // x0 is a fresh shallow copy of the owner. Replace the borrowed array
 // with a fresh slab and restore the owner for subsequent fields.
-fn copy_record_field(mut a ArrayCode, slot u32, count u32, fields u32, layout u32) {
+fn copy_fixed_field(mut a ArrayCode, slot u32, t u32, fields u32, layout u32) {
 	put(mut a, push)
 	put(mut a, 0xf9400000 | (slot << 10))
-	record_storage(mut a, count, fields, layout, true)
+	if record_array(t) {
+		record_storage(mut a, fixed_length(t), fields, layout, true)
+	} else {
+		mut row := t
+		if matrix_type(t) { row = matrix_row(t) }
+		fixed_storage(mut a, t, row, false, true)
+	}
 	put(mut a, pop | 1)
 	put(mut a, 0xf9000020 | (slot << 10))
 	put(mut a, 0xaa0103e0)

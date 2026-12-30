@@ -129,6 +129,24 @@ fn test_rune_value() {
 	}
 }
 
+fn test_fixed_sum_identity() {
+	for id in [u32(0), 1, 65535] {
+		for n in [u32(1), 256, 4096] {
+			t := array_of_sums(n, id)
+			assert sum_array(t)
+			assert array_sum_id(t) == id
+			assert fixed_length(t) == n
+			assert !alias_array(t) && !record_array(t) && !fixed_i32(t)
+			assert matrix_of(2, t) == 0
+		}
+	}
+	assert array_of_sums(0, 0) == 0
+	assert array_of_sums(4097, 0) == 0
+	assert array_of_sums(1, 65536) == 0
+	assert !sum_array(array_of_alias(1, 1 << 16))
+	assert array_of_alias(1, 0) == 0
+}
+
 fn test_fixed_alias_identity() {
 	for kind in [u32(1), alias_i32, alias_last] {
 		for id in [u32(0), 1, 65535] {
@@ -176,7 +194,7 @@ fn test_record_array_layout() {
 	assert array_of_records(1, 65536) == 0
 	assert record_stride(0, 0) == 8
 	assert record_stride(1, 64) == 64
-	assert record_stride(9, 64 | owns_records) == 128
+	assert record_stride(9, 64 | owns_fixed_arrays) == 128
 	assert record_stride(3, 16) == 32
 	assert pair_kind(`>`, `>`) == u32(Kind.right_shift)
 	for duplicate in [true, false] {

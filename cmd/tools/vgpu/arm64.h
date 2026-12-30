@@ -793,10 +793,10 @@ GPU_NOINLINE void copy_owned_fields(LOCAL Builder &c, uint type, bool snapshot =
     if (type < Record || type >= Reference) return;
     Function f = c.b.functions[type - Record];
     if (f.attributes & HasPinnedField) { c.error = 18; return; }
-    if (!snapshot && !(f.second & owns_records) && !(f.attributes & HasReference)) return;
+    if (!snapshot && !(f.second & owns_fixed_arrays) && !(f.attributes & HasReference)) return;
     ArrayCode a = array_code(c);
     copy_record(a, record_fields(f), f.second);
-    if (!(f.second & owns_records)) { finish_array(c, a); return; }
+    if (!(f.second & owns_fixed_arrays)) { finish_array(c, a); return; }
     uint i = f.body;
     for (uint j = 0; j < record_fields(f); j++) {
         field_section(c.b, i, false);
@@ -804,8 +804,8 @@ GPU_NOINLINE void copy_owned_fields(LOCAL Builder &c, uint type, bool snapshot =
         uint field = read_field(c.b, i, f.file);
         if (record_array(field)) {
             Function item = c.b.functions[array_record_id(field)];
-            copy_record_field(a, j, fixed_length(field), record_fields(item), item.second);
-        }
+            copy_fixed_field(a, j, field, record_fields(item), item.second);
+        } else if (fixed_length(field)) copy_fixed_field(a, j, field, 0, 0);
         i = after_field(c.b, field_default(c.b, i, field));
     }
     finish_array(c, a);
@@ -1627,7 +1627,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (k == '[') {
                 if (t[c.i+1].kind == ']' || ((t[c.i+1].kind == Number || t[c.i+1].kind == Name) &&
-                    t[c.i+2].kind == ']' && ((t[c.i+4].kind == '{' &&
+                    t[c.i+2].kind == ']' && ((t[c.i+3].kind == Name &&
+                    t[name_end(t, c.i+3)].kind == '{' &&
                     fixed_element(c.b, c.i+3, c.file)) ||
                     (t[c.i+3].kind == '[' && t[c.i+5].kind == ']' && t[c.i+7].kind == '{')))) {
                     c.type = read_type(c.b, c.i, false, c.file);
@@ -1662,6 +1663,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         continue;
                     }
                     if (t[c.i+1].kind != '}') return 18;
+                    if (sum_array(c.type) && !c.unsafe_depth) return 21;
                     c.i += 2;
                     if (fixed_length(c.type)) fixed_storage(c, c.type, false);
                     else make_array(c, 0);
@@ -2569,6 +2571,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         } else if (k == '}' && depth && ops[depth-1].kind == Fill) {
             Operator fill = ops[--depth];
             uint item = element_type(fill.target);
+            if (sum_value(item) && box_value(c, item, true)) return 18;
             if (!assignable(c.b, item, c.type)) return 18;
             pop_value(c, 0);
             if (fixed_length(item)) fixed_storage(c, item, true);
@@ -2611,7 +2614,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (box_value(c, expected, true)) return 18;
             if (!assignable(c.b, expected, c.type)) return 18;
-            if (record_array(expected)) {
+            if (fixed_length(expected)) {
                 pop_value(c, 0);
                 fixed_storage(c, expected, true);
                 emit(c, 0xaa0003e1);
@@ -2709,6 +2712,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         c.type = array_of_records(array.commas, array.target - Record);
                         if (!c.type) return 18;
                         fixed_storage(c, c.type, true);
+                    } else if (sum_value(array.target)) {
+                        c.type = array_of_sums(array.commas, sum_id(array.target));
+                        if (!c.type) return 18;
                     } else if (integer_alias(array.target)) {
                         c.type = array_of_alias(array.commas, array.target - AliasBase);
                         if (!c.type) return 18;
@@ -3402,7 +3408,7 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
     } else if (!c.writable[slot]) return 13;
     c.i += 3;
     uint op = c.b.tokens[c.i].kind;
-    if (op == '[' && (record_array(type) || slot_value(type))) {
+    if (op == '[' && (fixed_length(type) || slot_value(type))) {
         load_local(c, slot, 0);
         emit(c, 0xf9400000 | (offset << 10));
         return storage_assignment(c, type, true, 0);
@@ -3436,7 +3442,7 @@ GPU_NOINLINE uint field_assignment(LOCAL Builder &c, uint slot) {
         return c.error;
     }
     // Ordinary records share storage until a field is written.
-    if (record_array(type)) fixed_storage(c, type, true);
+    if (fixed_length(type)) fixed_storage(c, type, true);
     Function f = c.b.functions[record - Record];
     emit(c, Push);
     load_local(c, slot, 0);
