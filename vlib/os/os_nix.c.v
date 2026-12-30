@@ -444,11 +444,13 @@ pub fn ls(path string) ![]string {
 		return fsys_ls(path)
 	}
 	$if !freestanding && !syscalls {
-		mut res := []string{cap: 50}
 		dir_ptr := unsafe { C.opendir(&char(path.str)) }
 		if isnil(dir_ptr) {
 			return error_posix(msg: 'ls() couldnt open dir "${path}"')
 		}
+		mut res := []string{cap: 50}
+		// Free each outgrown buffer: `res` is only appended to until it is returned.
+		unsafe { res.flags.set(.noslices) }
 		mut ent := &C.dirent(unsafe { nil })
 		for {
 			ent = C.readdir(dir_ptr)
@@ -466,6 +468,8 @@ pub fn ls(path string) ![]string {
 		}
 	}
 		C.closedir(dir_ptr)
+		// The caller may slice `res`, so it has to keep outgrown buffers again.
+		unsafe { res.flags.clear(.noslices) }
 		return res
 	}
 }

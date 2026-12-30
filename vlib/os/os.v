@@ -186,14 +186,20 @@ pub fn read_lines(path string) ![]string {
 fn read_lines_from_open_file(mut file File) ![]string {
 	mut buf := []u8{len: read_lines_chunk_size}
 	mut lines := []string{}
+	// `lines` is only appended to until it is returned.
+	set_noslices(mut lines)
 	mut line := strings.new_builder(read_lines_chunk_size)
 	mut pending_cr := false
 	for {
 		nread := file.read(mut buf) or {
-			if err is Eof {
+			// Free the boxed error on EOF. Other errors pass to the caller.
+			at_end := err is Eof
+			if at_end {
+				unsafe { err.free() }
 				break
 			}
 			unsafe {
+				buf.free()
 				line.free()
 				lines.free()
 			}
@@ -228,7 +234,12 @@ fn read_lines_from_open_file(mut file File) ![]string {
 	if line.len > 0 {
 		lines << line.str()
 	}
-	unsafe { line.free() }
+	unsafe {
+		buf.free()
+		line.free()
+	}
+	// The caller may slice `lines`.
+	clear_noslices(mut lines)
 	return lines
 }
 
@@ -1065,30 +1076,48 @@ pub:
 // For listing only one level deep, see: `os.ls`
 pub fn walk_ext(path string, ext string, opts WalkParams) []string {
 	mut res := []string{}
+	// `res` is only appended to until it is returned.
+	set_noslices(mut res)
 	$if windows && !js {
 		walk_ext_windows(path, ext, mut res, opts)
 	} $else {
 		impl_walk_ext(path, ext, mut res, opts)
 	}
+	// The caller may slice `res`.
+	clear_noslices(mut res)
 	return res
 }
 
+@[manualfree]
 fn impl_walk_ext(path string, ext string, mut out []string, opts WalkParams) {
 	if !is_dir(path) {
 		return
 	}
-	mut files := ls(path) or { return }
-	separator := if path.ends_with(path_separator) { '' } else { path_separator }
-	for file in files {
-		if !opts.hidden && file.starts_with('.') {
+	mut files := ls(path) or {
+		// The directory is skipped, so nothing else owns the error.
+		unsafe { err.free() }
+		return
+	}
+	// `prefix` is always a new string, and `files[i]` is read in place: a local for
+	// either would be cloned by `-autofree`, and not freed in a `@[manualfree]` function.
+	prefix := if path.ends_with(path_separator) { path.clone() } else { path + path_separator }
+	for i in 0 .. files.len {
+		if !opts.hidden && files[i].starts_with('.') {
 			continue
 		}
-		p := path + separator + file
+		p := prefix + files[i]
 		if is_dir(p) && !is_link(p) {
 			impl_walk_ext(p, ext, mut out, opts)
-		} else if file.ends_with(ext) {
+		} else if files[i].ends_with(ext) {
+			// `out` owns `p` from here on.
 			out << p
+			continue
 		}
+		unsafe { p.free() }
+	}
+	unsafe {
+		prefix.free()
+		files.free()
 	}
 }
 
