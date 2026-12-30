@@ -21,11 +21,12 @@ pub fn (owner &'a OwnedParker) get['a]() &'a Parker {
 }
 
 // drop releases the Parker and its synchronization resources.
+@[manualfree]
 pub fn (mut owner OwnedParker) drop() {
 	if isnil(owner.inner) { return }
 	assert owner.inner.waiters.len == 0
 	dispose_mutex(owner.inner.mutex)
-	// No workers can access either registry after joining.
+	// After joining, free both registries without autofree allocating replacements.
 	unsafe {
 		owner.inner.permits.free()
 		owner.inner.waiters.free()
