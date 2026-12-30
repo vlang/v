@@ -152,13 +152,9 @@ fn test_dump_expr_respects_nop_dump_and_preserves_evaluation() {
 	assert dump_expr_compact_c(generated).count('bump(&calls)') == 1, generated
 }
 
-fn test_ierror_str_uses_builtin_formatter() {
-	root := os.join_path(os.vtmp_dir(), 'v_ierror_str_codegen_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
+const ierror_str_source = "module main
 
-	src := os.join_path(root, 'v_ierror_str_codegen_input.v')
-	os.write_file(src, "fn fail_code(code int) !int {
+fn fail_code(code int) !int {
 	return error_with_code('hi', code)
 }
 
@@ -170,7 +166,7 @@ fn render(err IError) string {
 	return err.str()
 }
 
-fn main() {
+fn check_ierror() {
 	fail_code(137) or {
 		assert err.str() == 'hi; code: 137'
 		assert err.msg() == 'hi'
@@ -185,42 +181,44 @@ fn main() {
 	}
 	println('ok')
 }
-") or {
-		panic(err)
+"
+
+fn codegen_function_body(generated string, signature string) string {
+	_, body := generated.split_once('${signature} {') or {
+		panic('missing ${signature} definition:\n${generated}')
 	}
-
-	bin := os.join_path(root, 'v_ierror_str_codegen_input')
-	compile := os.exec([@VEXE, '-nocache', '${src}', '-b', 'c', '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	assert !compile.output.contains('C compilation failed'), compile.output
-
-	c_code := os.read_file(bin + '.c') or { panic(err) }
-	assert c_code.contains('IError__str(err)'), c_code
-	assert c_code.contains('return IError__str(err);'), c_code
-	assert !c_code.contains('string__eq(err.message'), c_code
-	// The interface method still receives the address of the typed receiver.
-	assert c_code.contains('IError__msg(&err)'), c_code
-	assert c_code.contains('err.code'), c_code
-
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok'
+	return body.all_before('\n}')
 }
 
-const fixed_array_root = os.join_path(os.vtmp_dir(), 'v_fixed_array_cases_${tempname.unique_token()}')
+fn test_ierror_str_uses_builtin_formatter() {
+	generated := run_codegen_case('ierror', 'ok')!
+	// The runtime also calls these helpers, so inspect the fixture's own calls.
+	body := codegen_function_body(generated, 'check_ierror(void)')
+	render := codegen_function_body(generated, 'render(IError err)')
+	assert body.contains('IError__str(err)'), body
+	assert render.contains('return IError__str(err);'), render
+	assert !generated.contains('string__eq(err.message'), generated
+	// The interface methods still receive the address of the typed receiver.
+	assert body.contains('IError__msg(&err)'), body
+	assert body.contains('IError__code(&err)'), body
+	assert generated.contains('return err.code;'), generated
+}
+
+const codegen_case_root = os.join_path(os.vtmp_dir(), 'v_error_array_cases_${tempname.unique_token()}')
 
 fn testsuite_end() {
-	os.rmdir_all(fixed_array_root) or {}
+	os.rmdir_all(codegen_case_root) or {}
 }
 
-// Build on first use so either fixed-array test can run independently.
-fn run_fixed_array_case(name string, expected string) !string {
-	bin := os.join_path(fixed_array_root, 'out') + $if windows { '.exe' } $else { '' }
+// Build on first use so each test can run independently.
+fn run_codegen_case(name string, expected string) !string {
+	bin := os.join_path(codegen_case_root, 'out') + $if windows { '.exe' } $else { '' }
 	if !os.is_file(bin) {
-		os.mkdir_all(fixed_array_root)!
-		type_authority_write_project(fixed_array_root)
-		compile := os.exec([@VEXE, '-nocache', fixed_array_root, '-b', 'c', '-o', bin])
+		os.mkdir_all(codegen_case_root)!
+		write_codegen_project(codegen_case_root)
+		compile := os.exec([@VEXE, '-nocache', codegen_case_root, '-b', 'c', '-o', bin])
 		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains('C compilation failed'), compile.output
 	}
 	run := os.exec([bin, name])
 	assert run.exit_code == 0, '${name}: ${run.output}'
@@ -252,14 +250,10 @@ fn local_score() int {
 '
 
 fn test_local_fixed_array_zero_init_declarations_use_direct_c_arrays() {
-	generated := run_fixed_array_case('local', '12')!
+	generated := run_codegen_case('local', '12')!
 	// Check only `local_score`: platform helpers linked from vlib (such as the glibc
 	// backtrace reader) may legitimately keep a fixed array on the heap.
-	body_start := generated.index('local_score(void) {') or {
-		panic('missing local_score definition:\n${generated}')
-	}
-	body_end := generated.index_after('\n}\n', body_start) or { generated.len }
-	body := generated[body_start..body_end]
+	body := codegen_function_body(generated, 'local_score(void)')
 	compact := dump_expr_compact_c(body)
 	// V `int` is `i64` on 64-bit targets.
 	assert compact.contains('i64direct[4]={0};')
@@ -350,15 +344,16 @@ fn main() {
 	assert compact.contains('(*values)[2]='), generated
 }
 
-fn type_authority_write_file(root string, rel string, src string) {
+fn write_codegen_file(root string, rel string, src string) {
 	path := os.join_path(root, rel)
 	os.mkdir_all(os.dir(path)) or { panic(err) }
 	os.write_file(path, src) or { panic(err) }
 }
 
-fn type_authority_write_project(root string) {
-	type_authority_write_file(root, 'local.v', local_fixed_array_source)
-	type_authority_write_file(root, 'dep/dep.v', 'module dep
+fn write_codegen_project(root string) {
+	write_codegen_file(root, 'ierror.v', ierror_str_source)
+	write_codegen_file(root, 'local.v', local_fixed_array_source)
+	write_codegen_file(root, 'dep/dep.v', 'module dep
 
 pub struct Color {
 pub:
@@ -380,7 +375,7 @@ pub fn choose(flag bool, fallback Color) TextCfg {
 	}
 }
 ')
-	type_authority_write_file(root, 'fixture/fixture.v', 'module fixture
+	write_codegen_file(root, 'fixture/fixture.v', 'module fixture
 
 pub struct Thing {
 pub:
@@ -430,7 +425,7 @@ pub fn local_fixed_score() int {
 	return fixed[1].n
 }
 ')
-	type_authority_write_file(root, 'main.v', 'module main
+	write_codegen_file(root, 'main.v', 'module main
 
 import dep
 import fixture
@@ -450,16 +445,17 @@ fn check_imported() {
 
 fn main() {
 	match arguments()[1] {
+		"ierror" { check_ierror() }
 		"local" { println(int_str(local_score())) }
 		"imported" { check_imported() }
-		else { panic("unknown fixed array case") }
+		else { panic("unknown codegen case") }
 	}
 }
 ')
 }
 
 fn test_imported_type_authority_for_if_expr_and_fixed_array_index() {
-	generated := run_fixed_array_case('imported', '39')!
+	generated := run_codegen_case('imported', '39')!
 	assert generated.contains('dep__Color __Iv_'), generated
 	assert !generated.contains('\n\tColor __Iv_'), generated
 	assert !generated.contains('\nColor __Iv_'), generated
