@@ -475,7 +475,7 @@ fn (ctx &Context) custom_mime_type(ext string) ?string {
 	}
 	if ctx.custom_mime_types_ref != nil {
 		custom_mime_types := unsafe { *ctx.custom_mime_types_ref }
-		return custom_mime_types[ext]
+		return custom_mime_types[ext] or { none }
 	}
 	return none
 }

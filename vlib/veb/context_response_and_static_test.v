@@ -45,6 +45,12 @@ fn test_context_file_matches_extensions_case_insensitively() ! {
 		ctx.file(path)
 		assert ctx.res.header.get(.content_type) or { '' } == 'text/css'
 		assert ctx.return_file == path
+
+		mut empty_mimes := map[string]string{}
+		mut referenced := context_helpers_new_ctx()
+		referenced.custom_mime_types_ref = &empty_mimes
+		referenced.file(path)
+		assert referenced.res.header.get(.content_type) or { '' } == 'text/css'
 	}
 }
 
@@ -58,6 +64,14 @@ fn test_context_file_prefers_exact_then_lowercase_custom_mime_types() ! {
 	ctx.custom_mime_types['.css'] = 'text/x-custom'
 	ctx.file(path)
 	assert ctx.res.header.get(.content_type) or { '' } == 'text/x-custom'
+
+	mut referenced_mimes := {
+		'.css': 'text/x-referenced'
+	}
+	mut referenced := context_helpers_new_ctx()
+	referenced.custom_mime_types_ref = &referenced_mimes
+	referenced.file(path)
+	assert referenced.res.header.get(.content_type) or { '' } == 'text/x-referenced'
 
 	mut exact := context_helpers_new_ctx()
 	exact.custom_mime_types['.css'] = 'text/x-custom'
