@@ -131,16 +131,22 @@ fn main() {
 		return
 	}
 	compiler_args := compiler_args_before_program(args)
-	// Tool arguments belong to the tool, including a completion query for the removed flag.
+	// Tool arguments belong to the tool, including a completion query for a removed flag.
 	option_args := if command in external_commands || command == 'help' {
 		args[..command_index]
 	} else {
 		compiler_args
 	}
-	// Reject the removed flag before tool dispatch can consume compiler options.
+	// Reject the removed flags before tool dispatch can consume compiler options.
 	if compiler_option_requested(option_args, '-usecache') {
 		eprintln('unknown option `-usecache`; caching is enabled by default, use `-nocache` to disable it')
 		exit(1)
+	}
+	for flag in ['-obf', '-obfuscate'] {
+		if compiler_option_requested(option_args, flag) {
+			eprintln('unknown option `${flag}`; obfuscation was removed, use `strip` on the resulting binary instead')
+			exit(1)
+		}
 	}
 	// Refuse the TinyCC and -prod combination before dispatch.
 	if command !in external_commands

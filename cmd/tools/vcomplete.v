@@ -246,8 +246,6 @@ const auto_complete_flags = [
 	'-sanitize',
 	'-simulator',
 	'-stats',
-	'-obf',
-	'-obfuscate',
 	'-hide-auto-str',
 	'-translated',
 	'-translated-go',

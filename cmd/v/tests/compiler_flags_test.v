@@ -87,6 +87,21 @@ fn test_completion_does_not_suggest_the_removed_usecache_flag() {
 	assert !result.output.contains('-usecache'), result.output
 }
 
+fn test_removed_obfuscation_flags_are_rejected_with_the_alternative() {
+	for flag in ['-obf', '-obfuscate'] {
+		result := cmdexec.run(@VEXE, [flag, 'examples/hello_world.v'])
+		assert result.exit_code == 1, result.output
+		assert result.output.contains('unknown option `${flag}`'), result.output
+		assert result.output.contains('use `strip`'), result.output
+		completion := cmdexec.run(@VEXE, ['complete', 'bash', 'v', flag])
+		assert completion.exit_code == 0, completion.output
+		assert !completion.output.contains(flag), completion.output
+	}
+	help := cmdexec.run(@VEXE, ['help', 'build'])
+	assert help.exit_code == 0, help.output
+	assert !help.output.contains('-obf'), help.output
+}
+
 fn test_rejects_the_removed_compiler_selection_option() {
 	result := cmdexec.run(@VEXE, ['-old-compiler', 'examples/hello_world.v'])
 	assert result.exit_code == 1, result.output
