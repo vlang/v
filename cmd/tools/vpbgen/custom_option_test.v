@@ -26,9 +26,23 @@ service Echo {
 fn test_signed_exponents_in_options() {
 	file := parse_text('scale.proto', 'syntax = "proto3";
 option (offset) = -2E+4;
-message Sample { int32 a = 1 [(scale) = 1.5e-3, deprecated = true]; }
+option (mask) = 0xDEAD;
+option (rate) = 3e12;
+message Sample { int32 a = 1 [(scale) = 1.5e-3, (bits) = -0X1E, deprecated = true]; }
 ')!
 	assert file.messages[0].fields[0].number == 1
+}
+
+fn test_reject_malformed_option_exponents() {
+	for literal in ['1e-3e+4', '1E2e3', '1.5e+2E-1', '1e', '1e+', '1.5E-', '2ee3', '1e-3.4'] {
+		for declaration in [
+			'option (scale) = ${literal};',
+			'message Sample { int32 a = 1 [(scale) = ${literal}]; }',
+		] {
+			parse_text('invalid.proto', 'syntax = "proto3"; ${declaration}') or { continue }
+			assert false, 'accepted ${declaration}'
+		}
+	}
 }
 
 fn test_hex_digit_is_not_an_exponent() {
