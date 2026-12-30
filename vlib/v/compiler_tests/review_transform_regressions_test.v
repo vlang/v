@@ -6298,12 +6298,11 @@ fn test_parallel_monomorphization_registers_worker_fixed_array_signatures() {
 }
 
 fn test_runtime_type_index_collisions() {
-	v_bin := build_v_review_transform()
-	mut files := {
-		'value.v': 'interface Value {}
-'
-	}
-	run_good_main_fixture_project(v_bin, 'runtime_type_index_collisions', [
+	run_type_collision_cases(runtime_type_index_collision_cases())
+}
+
+fn runtime_type_index_collision_cases() []TransformFixture {
+	return [
 		TransformFixture{'boxed_container_runtime_type_index_hash_collisions', 'struct Aaxtc {}
 struct Abddb {}
 
@@ -6351,7 +6350,7 @@ fn main() {
 	println(left != right)
 }
 ', 'true'},
-	], mut files)
+	]
 }
 
 fn test_hierarchical_import_runtime_inits_before_importer_init() {
@@ -12634,37 +12633,55 @@ fn main() {
 	]
 }
 
-fn test_homonymous_declared_types() {
-	v_bin := build_v_review_transform()
-	mut files := {
-		'other/lang.v':        'module other
+const type_collision_fixtures = &TransformRuntimeFixtures{}
+
+fn run_type_collision_cases(cases []TransformFixture) {
+	mut fixtures := type_collision_fixtures
+	if fixtures.bin == '' {
+		mut all := runtime_type_index_collision_cases()
+		all << homonymous_declared_type_cases()
+		mut files := {
+			'value.v':             'interface Value {}
+'
+			'other/lang.v':        'module other
 
 pub struct Lang {
 pub:
 	keywords []string
 }
 '
-		'other/locale.v':      'module other
+			'other/locale.v':      'module other
 
 pub enum Locale {
 	en
 	ru
 }
 '
-		'other/slice_index.v': 'module other
+			'other/slice_index.v': 'module other
 
 pub enum SliceIndex {
 	value
 }
 '
-		'sample/sample.v':     'module sample
+			'sample/sample.v':     'module sample
 
 pub fn slice_indexes_equal(left SliceIndex, right SliceIndex) bool {
 	return left == right
 }
 '
+		}
+		fixtures.bin = compile_good_main_fixture_project(build_v_review_transform(),
+			'type_collisions', all, mut files)
 	}
-	run_good_main_fixture_project(v_bin, 'homonymous_declared_types', [
+	run_module_cases(fixtures.bin, cases)
+}
+
+fn test_homonymous_declared_types() {
+	run_type_collision_cases(homonymous_declared_type_cases())
+}
+
+fn homonymous_declared_type_cases() []TransformFixture {
+	return [
 		TransformFixture{'local_enum_imported_struct_collision', 'module main
 
 import other
@@ -12711,5 +12728,5 @@ fn main() {
 	_ = other.SliceIndex.value
 }
 ', 'true'},
-	], mut files)
+	]
 }
