@@ -1615,7 +1615,9 @@ fn (mut t Transformer) transform_call_args(id NodeId, node Node) NodeId {
 	mut params := t.call_param_types_for_node(call_name, node)
 	mut param_type_names := t.call_param_type_names(params)
 	mut is_generic_variadic := false
+	mut is_generic_method := false
 	if concrete_params := t.concrete_generic_call_param_types(id, node) {
+		is_generic_method = t.call_is_selector_form(node)
 		params = concrete_params.clone()
 		is_generic_variadic = t.concrete_generic_call_is_variadic(id, node)
 		if concrete_names_source_ids := t.concrete_generic_call_param_type_names(id, node) {
@@ -1861,7 +1863,14 @@ fn (mut t Transformer) transform_call_args(id NodeId, node Node) NodeId {
 			if t.call_arg_iface_box_is_call_scoped(arg_node, param_type, call_name, node, param_idx) {
 				t.call_scoped_iface_arg = arg_id
 			}
-			new_children << t.transform_call_arg_for_named_param(arg_id, param_type, call_name)
+			value := t.transform_call_arg_for_named_param(arg_id, param_type, call_name)
+			// A call of a generic method is inferred again from its lowered arguments, where
+			// the pointer that stores a variable no longer tells from a reference value.
+			new_children << if is_generic_method {
+				t.load_pointer_storage(value, param_type)
+			} else {
+				value
+			}
 			t.call_scoped_iface_arg = outer_scoped_arg
 		}
 		i++

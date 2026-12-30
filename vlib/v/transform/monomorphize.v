@@ -10414,6 +10414,8 @@ fn (t &Transformer) generic_arg_expr_type(id NodeId) u32 {
 			}
 			if t.in_monomorphize_scan && t.cloning_generic_fn_depth == 0 && !isnil(t.tc)
 				&& node.children_count > 0 {
+				parsed_type := t.parsed_mutable_value_type(t.first_child(node))
+				if parsed_type != 0 { return array_of(parsed_type) }
 				if checked := t.tc.expr_type(t.first_child(node)) {
 					checked_id := checked.source_type_id()
 					if generic_inference_arg_type_usable(checked_id)

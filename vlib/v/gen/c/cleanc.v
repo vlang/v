@@ -29839,6 +29839,17 @@ fn (mut g FlatGen) write_fixed_array_initializer(mut builder strings.Builder, va
 			return true
 		}
 	}
+	if node.kind == .prefix && node.op == .mul && node.children_count == 1
+		&& g.a.child_node(&node, 0).kind == .ident {
+		// C cannot initialize an array with `*x`, the value of a `for mut x` variable.
+		len_text := trimmed_space(g.fixed_array_len_value(fixed))
+		if !cgen_decimal_text(len_text) {
+			return false
+		}
+		g.write_fixed_array_value_initializer_from_text(mut builder, '(${g.expr_to_string(val_id)})',
+			fixed)
+		return true
+	}
 	if node.kind == .postfix && node.children_count > 0 {
 		return g.write_fixed_array_initializer(mut builder, g.a.child(&node, 0), fixed)
 	}

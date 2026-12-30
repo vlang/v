@@ -1511,7 +1511,8 @@ pub mut:
 	sparse_resolved_calls     map[int]SymbolId
 	sparse_resolved_fn_values map[int]string // the only fn-value name store: a few dozen entries, a node-indexed array cost ~12 MB
 	// The source spelling of the type that a smartcast narrowed a receiver or an
-	// argument of a generic call to, for a check (see remember_smartcast_call_operands).
+	// argument of a generic call to, or that of the value of a mutable variable stored as
+	// a pointer, for a check (see remember_smartcast_call_operands).
 	smartcast_call_operands map[int]u32
 	// annotate_pending is the work stack that nested annotate_node calls share.
 	annotate_pending []flat.NodeId

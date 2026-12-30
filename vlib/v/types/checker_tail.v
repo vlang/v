@@ -5814,6 +5814,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 				tc.invalidate_body_resolved_type_chain(id)
 			}
 		}
+		tc.remember_mutable_call_operands(node, info)
 		tc.remember_smartcast_call_operands(node, info)
 		tc.check_instantiated_comptime_method_args(id, node, info)
 		if tc.valid_resolution_fast {
@@ -6827,7 +6828,8 @@ fn (mut tc TypeChecker) resolve_generic_compile_error_instantiation(call flat.No
 		if arg_index >= call.children_count {
 			break
 		}
-		actual := tc.resolve_type(tc.call_arg_value(tc.a.child(&call, arg_index)))
+		arg_id := tc.call_arg_value(tc.a.child(&call, arg_index))
+		actual := tc.mutable_value_type(arg_id, tc.resolve_type(arg_id))
 		tc.infer_generic_type_text_from_type(param.typ, actual, generic_params, mut inferred)
 		if param.value.len > 0 {
 			symbol_types[param.value] = tc.generic_diagnostic_symbol_type(actual.source_type_id())

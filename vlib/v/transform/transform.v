@@ -19541,6 +19541,19 @@ fn (mut t Transformer) pointer_storage_expr_for_value_target(id NodeId, target_t
 	return value
 }
 
+// load_pointer_storage returns the value of the type `target_type_id` that `value` stands for
+// when it is the storage pointer kept by pointer_storage_expr_for_value_target, whose context
+// loads it. Other values are returned as they are.
+fn (mut t Transformer) load_pointer_storage(value NodeId, target_type_id u32) NodeId {
+	node := t.checked_node(value) or { return value }
+	if node.kind != .ident || !t.pointer_value_rvalues[node.value_text()] || !is_pointer_type(node.typ)
+		|| t.is_pointer_like_type_name(t.normalize_type_alias(target_type_id))
+		|| t.normalize_type_alias(raw_base(node.typ)) != t.normalize_type_alias(target_type_id) {
+		return value
+	}
+	return t.make_deref(value, target_type_id)
+}
+
 fn (mut t Transformer) transform_array_value_for_type(id NodeId, target_type_id u32) ?NodeId {
 	if isnil(t.tc) || id < 0 || target_type_id == 0 { return none }
 	mut expected_type_id := target_type_id
@@ -31345,7 +31358,17 @@ fn (t &Transformer) array_literal_pointer_value_elem_type(node Node) ?u32 {
 	return none
 }
 
+// parsed_mutable_value_type returns the type of the value of the mutable variable `id`, an
+// element of a generic call's argument, in a tree that was not lowered, or 0. There `id` still
+// has the type of the pointer that stores the variable, which only the checker tells apart.
+fn (t &Transformer) parsed_mutable_value_type(id NodeId) u32 {
+	if !t.scans_parsed_tree || isnil(t.tc) { return 0 }
+	return t.tc.smartcast_call_operand_type_name(t.unwrap_parens(id))
+}
+
 fn (t &Transformer) array_literal_child_value_type(id NodeId) u32 {
+	parsed_type := t.parsed_mutable_value_type(id)
+	if parsed_type != 0 { return parsed_type }
 	if typ := t.pointer_value_expr_type(id) { return typ }
 	if typ := t.dumped_value_type(id) { return typ }
 	return t.node_type(id)
