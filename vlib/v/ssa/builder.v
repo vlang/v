@@ -14633,7 +14633,13 @@ fn (mut b Builder) build_wide_integer_comparison(node flat.Node) ValueID {
 
 // AMD64 stores a shared argument as a plain pointer without a lock.
 fn (mut b Builder) reject_amd64_lock(node flat.Node) {
-	location := if position := b.a.source_position(node.pos) { '${position}: ' } else { '' }
+	// An implicit lock can carry a position only on the shared operand.
+	pos := if !node.pos.is_valid() && node.children_count > 1 {
+		b.a.child_node(&node, 0).pos
+	} else {
+		node.pos
+	}
+	location := if position := b.a.source_position(pos) { '${position}: ' } else { '' }
 	b.m.errors << '${location}error: the V amd64 backend does not support lock or rlock blocks. Use the C backend.'
 }
 
