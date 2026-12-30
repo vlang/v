@@ -1,7 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const gfp_root = os.join_path(os.vtmp_dir(), 'v_generic_fn_param_${tempname.unique_token()}')
+const gfp_root = testdir.create('v_generic_fn_param') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(gfp_root) or {}
