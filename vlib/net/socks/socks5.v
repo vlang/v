@@ -102,10 +102,9 @@ fn negotiate(mut con net.Connection, host string, username string, password stri
 	if bf[0] != socks_version5 {
 		return error('unexpected protocol version ${bf[0]}')
 	}
-	if username.len == 0 {
-		if bf[1] != 0 {
-			return error(reply(bf[1]))
-		}
+	expected_auth := if username.len > 0 { auth_user_password } else { no_auth }
+	if bf[1] != expected_auth {
+		return error(reply(bf[1]))
 	}
 	if username.len > 0 {
 		v.clear()
