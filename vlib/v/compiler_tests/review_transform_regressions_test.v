@@ -2678,8 +2678,26 @@ fn main() {
 	]
 }
 
+const value_and_storage_fixtures = &TransformRuntimeFixtures{}
+
+fn value_and_storage_fixture_bin() string {
+	mut fixtures := value_and_storage_fixtures
+	if fixtures.bin == '' {
+		// Keep the storage cases first so their generated C checks use stable module numbers.
+		mut cases := retained_c_storage_and_thread_cases()
+		cases << review_value_and_call_cases()
+		mut files := module_fixture_files(cases)
+		fixtures.bin = compile_good_module_fixture_project(build_v_review_transform(),
+			'value_and_storage', '', cases, mut files)
+	}
+	return fixtures.bin
+}
+
 fn test_review_value_and_call_runtime() {
-	v_bin := build_v_review_transform()
+	run_module_cases(value_and_storage_fixture_bin(), review_value_and_call_cases())
+}
+
+fn review_value_and_call_cases() []TransformFixture {
 	mut cases := [
 		TransformFixture{'mut_interface_smartcast_field_assignment', 'interface Base {
 mut:
@@ -2916,7 +2934,7 @@ fn main() {
 	cases << review_interface_storage_fixtures()
 	cases << review_closure_result_fixtures()
 	cases << review_clone_method_fixtures()
-	run_good_module_batch(v_bin, 'review_value_and_call_runtime', cases)
+	return cases
 }
 
 fn test_import_and_shared_array_codegen() {
@@ -3556,9 +3574,8 @@ fn fixed_array_input_rejections() []TransformFixture {
 	]
 }
 
-fn test_retained_c_storage_and_thread_equality() {
-	v_bin := build_v_review_transform()
-	good_bin := run_good_module_batch_with_flags(v_bin, 'retained_c_storage_and_thread_equality', '', [
+fn retained_c_storage_and_thread_cases() []TransformFixture {
+	return [
 		TransformFixture{'mut_array_loop_sort_receiver', 'struct Item {
 	n int
 }
@@ -3640,7 +3657,12 @@ fn main() {
 	println(int_str(slot.item.value))
 }
 ', '9'},
-	])
+	]
+}
+
+fn test_retained_c_storage_and_thread_equality() {
+	good_bin := value_and_storage_fixture_bin()
+	run_module_cases(good_bin, retained_c_storage_and_thread_cases())
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	sort_body := c_fn_body(c_source, 'Array fixture_0__split(void) {')
 	assert sort_body.contains('bucket'), sort_body
