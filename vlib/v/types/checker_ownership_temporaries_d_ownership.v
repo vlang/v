@@ -1201,6 +1201,17 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 			return tc.ownership_value_has_independent_storage(id, variant.source_type_id(),
 				visiting, depth + 1)
 		}
+		if variant is SumType {
+			// An explicit sum constructor owns the storage of its payload, so the
+			// payload's own check decides whether the sum has independent storage.
+			if payload := tc.ownership_sum_constructor_payload(id) {
+				payload_type := unalias_type(tc.resolve_type(payload))
+				if payload_type !is Unknown && payload_type !is Pointer {
+					return tc.ownership_value_has_independent_storage(payload,
+						payload_type.source_type_id(), visiting, depth + 1)
+				}
+			}
+		}
 	}
 	// `a * b` with a struct operator that returns a new value, as a call of that
 	// operator method would.
