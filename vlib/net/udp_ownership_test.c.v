@@ -26,11 +26,11 @@ fn test_udp_pointer_constructors() ! {
 fn test_udp_scope_exit_closes_listener_and_dialer() ! {
 	mut local := net.new_ip(0, [4]u8{})
 	{
-		listener := net.listen_owned_udp('127.0.0.1:0')!
+		listener := net.listen_udp_owned('127.0.0.1:0')!
 		local = listener.addr()!
 		mut dialer_addr := net.new_ip(0, [4]u8{})
 		{
-			dialer := net.dial_owned_udp(local.str()) or { panic(err) }
+			dialer := net.dial_udp_owned(local.str()) or { panic(err) }
 			dialer_addr = dialer.addr()!
 		}
 		assert_released(dialer_addr)!
@@ -44,7 +44,7 @@ fn test_udp_scope_exit_after_assert() ! {
 	defer { outer.close() or {} }
 	mut addr := net.new_ip(0, [4]u8{})
 	{
-		inner := net.listen_owned_udp('127.0.0.1:0')!
+		inner := net.listen_udp_owned('127.0.0.1:0')!
 		addr = inner.addr()!
 		assert inner.addr()!.port()! == addr.port()!
 	}
@@ -54,7 +54,7 @@ fn test_udp_scope_exit_after_assert() ! {
 fn test_udp_explicit_close_preserves_reused_handle() ! {
 	mut replacement := -1
 	{
-		mut listener := net.listen_owned_udp('127.0.0.1:0')!
+		mut listener := net.listen_udp_owned('127.0.0.1:0')!
 		addr := listener.addr()!
 		listener.close()!
 		replacement = net.new_socket_handle(.ip, .udp, 0)!
@@ -79,9 +79,9 @@ fn test_udp_explicit_close_preserves_reused_handle() ! {
 }
 
 fn test_owned_udp_round_trip() ! {
-	mut server := net.listen_owned_udp('127.0.0.1:0')!
+	mut server := net.listen_udp_owned('127.0.0.1:0')!
 	defer { server.close() or {} }
-	mut client := net.dial_owned_udp(server.addr()!.str())!
+	mut client := net.dial_udp_owned(server.addr()!.str())!
 	defer { client.close() or {} }
 	assert client.write([u8(42)])! == 1
 	mut buf := []u8{len: 1}
@@ -95,7 +95,7 @@ fn test_owned_udp_round_trip() ! {
 fn test_udp_moved_owner_close_preserves_replacement() ! {
 	mut replacement := -1
 	{
-		first := net.listen_owned_udp('127.0.0.1:0')!
+		first := net.listen_udp_owned('127.0.0.1:0')!
 		addr := first.addr()!
 		mut owner := first
 		owner.close()!
@@ -110,7 +110,7 @@ fn test_udp_moved_owner_close_preserves_replacement() ! {
 fn test_udp_moved_owner_drop_preserves_replacement() ! {
 	mut replacement := -1
 	{
-		first := net.listen_owned_udp('127.0.0.1:0')!
+		first := net.listen_udp_owned('127.0.0.1:0')!
 		addr := first.addr()!
 		{
 			owner := first

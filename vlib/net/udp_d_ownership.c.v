@@ -8,13 +8,13 @@ $if !autofree {
 		conn UdpConn
 	}
 
-	// dial_owned_udp opens an owned UDP connection to raddr.
-	pub fn dial_owned_udp(raddr string) !OwnedUdpConn {
+	// dial_udp_owned opens an owned UDP connection to raddr.
+	pub fn dial_udp_owned(raddr string) !OwnedUdpConn {
 		return OwnedUdpConn{ conn: dial_udp_conn(raddr)! }
 	}
 
-	// listen_owned_udp binds an owned UDP socket to laddr.
-	pub fn listen_owned_udp(laddr string) !OwnedUdpConn {
+	// listen_udp_owned binds an owned UDP socket to laddr.
+	pub fn listen_udp_owned(laddr string) !OwnedUdpConn {
 		return OwnedUdpConn{ conn: listen_udp_conn(laddr)! }
 	}
 
