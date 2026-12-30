@@ -27,7 +27,7 @@ mut:
 // NewCipher creates and returns a new cipher.Block.
 pub fn new_cipher(key []u8) cipher.Block {
 	if key.len != 8 {
-		panic('crypto.aes: invalid key size')
+		panic('crypto.des: invalid key size')
 	}
 
 	mut c := DesCipher{}
