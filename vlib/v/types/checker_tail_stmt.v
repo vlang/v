@@ -18430,15 +18430,22 @@ fn (tc &TypeChecker) lexical_match_smartcast_type(id flat.NodeId) ?Type {
 }
 
 fn (tc &TypeChecker) lexical_match_branch_smartcast_type(parent &flat.Node, branch &flat.Node, key string) ?Type {
-	if branch.value == 'else' || branch.value.int() != 1 || branch.children_count == 0
-		|| parent.children_count == 0 {
+	if branch.value == 'else' || parent.children_count == 0 {
 		return none
 	}
 	subject_id := tc.a.child(parent, 0)
 	if !tc.expr_key_matches(subject_id, key) {
 		return none
 	}
-	subject_type := unalias_and_unwrap_pointer_type(tc.resolve_type(subject_id))
+	return tc.match_branch_smartcast_type(branch, tc.resolve_type(subject_id))
+}
+
+// match_branch_smartcast_type is the type that `branch` gives a match subject of type `subject`.
+fn (tc &TypeChecker) match_branch_smartcast_type(branch &flat.Node, subject Type) ?Type {
+	if branch.value == 'else' || branch.value.int() != 1 || branch.children_count == 0 {
+		return none
+	}
+	subject_type := unalias_and_unwrap_pointer_type(subject)
 	cond := tc.a.child_node(branch, 0)
 	pattern_id := tc.match_type_pattern(cond)?
 	name_id := if subject_type is SumType {

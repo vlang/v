@@ -8122,11 +8122,35 @@ fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen m
 fn (tc &TypeChecker) ownership_autofree_returns_param_variant_copy(fn_name string, param_idx int, id flat.NodeId, param_type Type) bool {
 	declared := unalias_type(param_type)
 	if !tc.autofree_mode || (declared !is SumType && declared !is Interface) { return false }
-	variant := tc.resolve_type(id)
+	mut variant := tc.resolve_type(id)
+	if variant is Unknown {
+		// The return prescan has no scope that gives the subject of a match its type.
+		variant = tc.ownership_match_branch_variant(id, declared) or { return false }
+	}
 	// The return copies the variant even when the copy shares storage through a
 	// pointer, so a copy in the caller would share the same storage.
 	return !semantic_types_equal(declared, unalias_type(variant))
 		&& tc.ownership_autofree_copies_parameter(fn_name, param_idx, id, variant)
+}
+
+// ownership_match_branch_variant is the type that the nearest `match name { ... }` around the
+// variable `id` of type `declared` gives it.
+fn (tc &TypeChecker) ownership_match_branch_variant(id flat.NodeId, declared Type) ?Type {
+	name := tc.ownership_expr_ident_name(id)
+	if name.len == 0 { return none }
+	mut cur := id
+	for {
+		parent_id := tc.direct_parent_id(cur)
+		if !tc.valid_node_id(parent_id) { return none }
+		parent := tc.a.node(parent_id)
+		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] { return none }
+		if parent.kind == .match_stmt && cur != tc.a.child(parent, 0)
+			&& tc.ownership_expr_ident_name(tc.a.child(parent, 0)) == name {
+			return tc.match_branch_smartcast_type(tc.a.node(cur), declared)
+		}
+		cur = parent_id
+	}
+	return none
 }
 
 // Match the independent copy inserted when a by-value parameter is stored in an
@@ -8170,7 +8194,9 @@ fn (tc &TypeChecker) ownership_autofree_copies_parameter(fn_name string, param_i
 	fn_node := tc.a.node(flat.NodeId(decl.idx))
 	if fn_node.skip_ownership_drops()
 		|| tc.declaration_has_attribute(flat.NodeId(decl.idx), 'manualfree')
-		|| tc.ownership_fn_keeps_value_semantics(*fn_node) {
+		|| tc.ownership_fn_keeps_value_semantics(*fn_node)
+		|| tc.ownership_decl_is_generic(*fn_node) {
+		// The body of a generic function makes no such copies.
 		return false
 	}
 	if param_idx == 0 && tc.ownership_own_clone_receiver(decl.idx, typ) != ''
