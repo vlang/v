@@ -496,6 +496,12 @@ pub __global letter rune
 	program := js_write_fixture(root, 'main.v', 'import counter as c
 fn init() {
 	println(c.negative / 2)
+	println((c.negative) / 2)
+	println(((c.negative)) / (2))
+	println((c.negative) / 2.5)
+	println((f64(c.negative)) / 2)
+	println(20.5 / (c.negative))
+	println(10 / (c.decimal) > 0)
 	println(c.negative / 2.0)
 	println(c.decimal / 2)
 	println(100 / c.negative)
@@ -519,7 +525,9 @@ fn main() {
 	strict := js_write_fixture(root, 'counter.mjs', os.read_file(output)!)!
 	run := js_run_java_script(strict, [])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '-20\n-20.5\n20.5\n-2\ntrue\ntrue\n41\n20\n-20\n20.5\n42', run.output
+	expected := ['-20', '-20', '-20', '-16.4', '-20.5', '-0.5', 'true', '-20.5', '20.5', '-2',
+		'true', 'true', '41', '20', '-20', '20.5', '42']
+	assert run.output.split_into_lines() == expected, run.output
 }
 
 fn test_js_backend_warns_for_unsupported_interface_initializer() {

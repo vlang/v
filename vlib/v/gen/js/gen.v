@@ -1028,7 +1028,10 @@ fn (mut g Gen) assign_str(node &flat.Node, declare bool) string {
 
 // The checker stores imported globals under their module name, even for aliases.
 fn (g &Gen) imported_global_is_integer(id flat.NodeId) ?bool {
-	target := g.a.node(id)
+	mut target := g.a.node(id)
+	for target.kind == .paren && target.children_count == 1 {
+		target = g.a.child_node(target, 0)
+	}
 	if target.kind != .selector {
 		return none
 	}
