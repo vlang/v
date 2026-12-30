@@ -14898,6 +14898,7 @@ fn (t &Transformer) lock_colliding_main_generic_type_text(typ_id u32, module_nam
 		return clean
 	}
 	if shape.has(.dotted) { return clean }
+	if t.locking_default_types { return t.default_type_locks[clean] or { clean } }
 	// Resolve declaration IDs after numeric syntax and recursive type handling finish.
 	main_name := qualified_type(generic_main_module_id, clean)
 	// A main type spelled like a generic parameter (`T`, `P`) collides only

@@ -36,3 +36,6 @@ pub fn new_error() Error {
 
 // Outer has a namesake struct in the main module.
 pub type Outer = string | int
+
+// Failed is the same for a struct with a default of the builtin Error.
+pub type Failed = string | int

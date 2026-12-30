@@ -37,3 +37,18 @@ pub fn kept_types_of_nested() bool {
 	nested := selecting_mod.NestedHolder[string]{}
 	return nested.inner.mixed.len == 2 && nested.inner.mixed[1] is int && nested.inner.value.n == 7
 }
+
+// zero returns the zero value of T, which can have a field of the builtin Error.
+pub fn zero[T]() T {
+	return T{}
+}
+
+// filled returns an array of two `T{}`.
+pub fn filled[T]() []T {
+	return []T{len: 2, init: T{}}
+}
+
+// missing returns an array with two missing elements.
+pub fn missing[T]() []T {
+	return []T{len: 2}
+}

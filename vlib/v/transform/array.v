@@ -702,9 +702,9 @@ fn (mut t Transformer) make_struct_runtime_default_value_guarded(struct_type_id 
 			if source_file := t.a.source_files[default_node.pos.id] {
 				t.cur_file = source_file.name
 			}
-			enum_field_type := t.enum_type_name_for_expected(field_type, info.module)
-			sum_field_type := t.struct_field_sum_type(field_type, info.module)
-			value = t.lower_struct_default(default_id, field_type, enum_field_type, sum_field_type, old_module)
+			enum_field_type := t.enum_type_name_for_expected(declared_type, info.module)
+			sum_field_type := t.struct_field_sum_type(declared_type, info.module)
+			value = t.lower_struct_default(default_id, declared_type, enum_field_type, sum_field_type, old_module)
 		} else if clean_type_shape.has(.map_type) || clean_type_shape.has(.array_type) {
 			value = t.zero_value_for_type(clean_type)
 		} else if t.fixed_array_needs_runtime_default(clean_type)
@@ -714,8 +714,14 @@ fn (mut t Transformer) make_struct_runtime_default_value_guarded(struct_type_id 
 			// to exist.
 			needs_literal = true
 			continue
-		} else if nested := t.make_struct_runtime_default_value_guarded(clean_type, mut visited) {
-			value = nested
+		} else {
+			// The names of the types that this field has in turn are not names of the caller.
+			if default_leaves_main(info.module, old_module) { t.cur_file = '' }
+			scope := t.begin_default_scope(old_module)
+			value = t.make_struct_runtime_default_value_guarded(clean_type, mut visited) or {
+				flat.empty_node
+			}
+			t.end_default_scope(scope, value)
 		}
 		if value < 0 { continue }
 		field_ids << t.add_unary(value, Node{ kind: .field_init, value: field.name, typ: field_type })

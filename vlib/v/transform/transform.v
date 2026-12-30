@@ -204,7 +204,9 @@ mut:
 	struct_short_name_index       flat.SourceTypeBindings
 	struct_short_name_index_ready bool
 	non_main_type_short_names     map[u32]bool
-	selected_main_types           map[u32]bool // see lock_main_struct_default_types
+	default_type_locks            map[u32]u32 // see collect_default_type_locks
+	locking_default_types         bool
+	copies_defaults               bool // see end_default_scope
 	non_main_type_index_ready     bool
 	unique_fields                 flat.TypeTextBindings
 	alias_methods                 map[u32]map[string]string
@@ -3316,7 +3318,7 @@ fn (mut t Transformer) prepare() {
 	t.prepare_runtime_type_indexes()
 	t.rebuild_struct_short_name_index()
 	t.rebuild_non_main_type_short_names()
-	t.lock_main_struct_default_types()
+	t.collect_default_type_locks()
 	if !t.defer_pre_scan_indexes {
 		t.collect_multi_return_fn_ret_types()
 	}
@@ -6339,7 +6341,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		struct_short_name_index:                t.struct_short_name_index
 		struct_short_name_index_ready:          t.struct_short_name_index_ready
 		non_main_type_short_names:              t.non_main_type_short_names
-		selected_main_types:                    t.selected_main_types.clone()
+		default_type_locks:                     t.default_type_locks
 		non_main_type_index_ready:              t.non_main_type_index_ready
 		unique_fields:                          fork_prepared_type_bindings(t.unique_fields)
 		file_import_name_filter:                t.file_import_name_filter
@@ -25495,67 +25497,58 @@ fn (t &Transformer) written_type_name_in_file(file string, id NodeId, type_id u3
 	return flat.source_type_composition_two(.concat, selected, syntax.generic_app_legacy_suffix())
 }
 
-// lock_main_struct_default_types writes `main.Name` for the types of the main module in the field
-// defaults of its structs, when a file of another module selects a type with the same name. Such a
-// default is lowered in the file that creates the struct, as in the `T{}` of a generic function,
-// and a bare name would be the selected type there.
-fn (mut t Transformer) lock_main_struct_default_types() {
-	t.selected_main_types = map[u32]bool{}
+// collect_default_type_locks finds the types that a default of a struct of the main module can name
+// and that a file of another module names differently, through a selective import. The default is
+// lowered in the file that creates the struct, as in the `T{}` of a generic function, and a bare
+// name would be the selected type there.
+fn (mut t Transformer) collect_default_type_locks() {
+	t.default_type_locks = map[u32]u32{}
 	if isnil(t.tc) { return }
 	for file, info in t.tc.selective_import_files {
 		if !qualifies_names(t.tc.file_modules[file] or { '' }) { continue }
 		for name_id, _ in info.selective_imports {
-			if t.program_declares_type(name_id) {
-				t.selected_main_types[name_id] = true
-				t.non_main_type_short_names[name_id] = true
+			// `main.Name` also stands for a struct of `builtin`: it has a bare name too.
+			if name_id in t.tc.structs || t.program_declares_type(name_id) {
+				t.default_type_locks[name_id] = qualified_type(transform_source_type_main, name_id)
 			}
-		}
-	}
-	if t.selected_main_types.len == 0 { return }
-	for _, info in t.structs {
-		if info.module !in ['', 'main'] { continue }
-		for field in info.fields {
-			if field.default_expr >= 0 { t.lock_main_types_of_expr(field.default_expr, 0) }
 		}
 	}
 }
 
-// lock_main_types_of_expr writes `main.Name` for the types that lock_main_struct_default_types has
-// found, in the nodes of `id` from `first_node` on.
-fn (mut t Transformer) lock_main_types_of_expr(id NodeId, first_node int) {
+// lock_default_types qualifies the types that collect_default_type_locks has found, in the nodes of
+// the default `id` from `first_node` on.
+fn (mut t Transformer) lock_default_types(id NodeId, first_node int) {
 	node := t.checked_node(id) or { return }
 	if int(id) < first_node { return }
 	if node.kind in [.struct_init, .array_init, .map_init, .cast_expr, .as_expr, .assoc, .is_expr,
 		.sizeof_expr] {
 		type_id := node.source_value_id()
-		locked := t.lock_selected_main_type(type_id)
+		locked := t.lock_default_type(type_id)
 		if locked != type_id { t.set_node_source_value(int(id), locked) }
 	}
 	if node.typ != 0 && node.kind !in [.directive, .offsetof_expr] {
-		locked := t.lock_selected_main_type(node.typ)
+		locked := t.lock_default_type(node.typ)
 		if locked != node.typ { t.annotate(id, locked) }
 	}
 	for i in 0 .. node.children_count {
-		t.lock_main_types_of_expr(t.child(node, i), first_node)
+		t.lock_default_types(t.child(node, i), first_node)
 	}
 }
 
 // default_field_type returns the type of a field, of a struct of `module`, that `user_module` sets to
 // its default value.
 fn (mut t Transformer) default_field_type(field_type u32, module string, user_module string) u32 {
-	if t.selected_main_types.len == 0 || qualifies_names(module) || !qualifies_names(user_module) {
+	if t.default_type_locks.len == 0 || !default_leaves_main(module, user_module) {
 		return field_type
 	}
-	return t.lock_selected_main_type(field_type)
+	return t.lock_default_type(field_type)
 }
 
-fn (mut t Transformer) lock_selected_main_type(type_id u32) u32 {
+fn (mut t Transformer) lock_default_type(type_id u32) u32 {
 	if type_id == 0 { return 0 }
-	mut old_main_types := t.active_specialization_main_types.move()
-	t.active_specialization_main_types = t.selected_main_types.move()
-	locked := t.lock_colliding_main_generic_type_text(type_id, 'main_struct_default')
-	t.selected_main_types = t.active_specialization_main_types.move()
-	t.active_specialization_main_types = old_main_types.move()
+	t.locking_default_types = true
+	locked := t.lock_colliding_main_generic_type_text(type_id, 'builtin')
+	t.locking_default_types = false
 	return locked
 }
 

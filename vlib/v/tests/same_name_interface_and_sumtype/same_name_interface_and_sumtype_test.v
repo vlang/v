@@ -372,3 +372,127 @@ fn test_a_lowered_default_of_a_main_struct_keeps_its_types_in_another_module() {
 	check_lowered(selecting_mod.filled[Lowered]()[1])
 	check_lowered(selecting_mod.missing[Lowered]()[1])
 }
+
+interface Shape {
+	name() string
+}
+
+type Number = f64
+
+struct Square {
+	side int = 3
+}
+
+fn (s Square) name() string {
+	return 'square ${s.side}'
+}
+
+fn (s Square) area() int {
+	return s.side * s.side
+}
+
+struct Circle {
+	radius int = 4
+}
+
+fn (c Circle) name() string {
+	return 'circle ${c.radius}'
+}
+
+fn same_shape(shape Shape) Shape {
+	return shape
+}
+
+struct ShapeLeaf {
+	shape Shape = Shape(Square{
+		side: 8
+	})
+}
+
+struct ShapeBranch {
+	leaf ShapeLeaf
+}
+
+struct ShapeHolder {
+	shape    Shape = Shape(Square{})
+	boxed    Shape = Square{
+		side: 5
+	}
+	list     []Shape          = [Shape(Square{}), Shape(Circle{})]
+	by_name  map[string]Shape = {
+		'a': Shape(Circle{})
+	}
+	optional ?Shape = Shape(Circle{})
+	pointer  &Shape = &Shape(Circle{
+		radius: 1
+	})
+	by_if    Shape = if wanted == 3 { Shape(Circle{}) } else { Shape(Square{}) }
+	called   Shape = same_shape(Square{
+		side: 6
+	})
+	checked  bool   = Shape(Square{}) is Square
+	square   Square = Shape(Square{
+		side: 7
+	}) as Square
+	numbers  []Number = [Number(1.5)]
+	branch   ShapeBranch
+}
+
+fn check_shapes(holder ShapeHolder) {
+	assert holder.shape is Square
+	assert holder.shape.name() == 'square 3'
+	assert holder.boxed.name() == 'square 5'
+	assert holder.list[0] is Square
+	assert holder.list[1] is Circle
+	assert holder.list[1].name() == 'circle 4'
+	by_name := holder.by_name['a'] or { Shape(Square{}) }
+	assert by_name.name() == 'circle 4'
+	optional := holder.optional or { Shape(Square{}) }
+	assert optional is Circle
+	assert holder.pointer.name() == 'circle 1'
+	assert holder.by_if.name() == 'circle 4'
+	assert holder.called.name() == 'square 6'
+	assert holder.checked
+	assert holder.square.side == 7
+	assert holder.numbers == [Number(1.5)]
+	assert holder.branch.leaf.shape.name() == 'square 8'
+}
+
+fn test_a_default_cast_to_an_interface_of_main_keeps_its_type() {
+	assert int(selecting_mod.area_of(Square{})) == 9
+	check_shapes(ShapeHolder{})
+	check_shapes(selecting_mod.zero[ShapeHolder]())
+	check_shapes(selecting_mod.filled[ShapeHolder]()[1])
+	check_shapes(selecting_mod.missing[ShapeHolder]()[1])
+	// The declaration still has its own types after the calls above.
+	check_shapes(ShapeHolder{})
+}
+
+// Failed has a namesake sum type in `sum_mod`; Broken has none.
+struct Failed {
+	code int   = 3
+	err  Error = Error{}
+}
+
+struct Broken {
+	code   int   = 3
+	err    Error = Error{}
+	failed Failed
+	list   []Error = [Error{}]
+}
+
+fn test_a_default_of_a_builtin_struct_keeps_its_type_in_another_module() {
+	for failed in [Failed{}, calling_mod.zero[Failed](), calling_mod.filled[Failed]()[1],
+		calling_mod.missing[Failed]()[1]] {
+		assert failed.code == 3
+		assert failed.err.msg() == ''
+		assert failed.err.code() == 0
+	}
+	for broken in [Broken{}, calling_mod.zero[Broken](), calling_mod.filled[Broken]()[1],
+		calling_mod.missing[Broken]()[1]] {
+		assert broken.err.msg() == ''
+		assert broken.failed.code == 3
+		assert broken.failed.err.code() == 0
+		assert broken.list[0].msg() == ''
+	}
+}

@@ -1,6 +1,6 @@
 module selecting_mod
 
-import struct_mod { Any, Code, Mixed, Part }
+import struct_mod { Any, Code, Mixed, Number, Part, Shape }
 
 // Holder has a default that names a selectively imported struct.
 pub struct Holder {
@@ -40,6 +40,11 @@ pub fn filled[T]() []T {
 // missing returns an array with two missing elements.
 pub fn missing[T]() []T {
 	return []T{len: 2}
+}
+
+// area_of uses the selected interface and alias.
+pub fn area_of(shape Shape) Number {
+	return Number(shape.area())
 }
 
 // Row is Holder for an array.

@@ -7,6 +7,14 @@ pub:
 	n int = 7
 }
 
+// Shape has a namesake in the main module, with another method.
+pub interface Shape {
+	area() int
+}
+
+// Number has a namesake in the main module that is another type.
+pub type Number = int
+
 pub type Choice = int | string
 
 pub type Mixed = int | string
