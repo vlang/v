@@ -6785,11 +6785,19 @@ struct ArrayMapDropCase {
 	result_variable string = 'selected'
 }
 
+struct ArrayMapOriginCases {
+	retained    []TransformFixture
+	dropped     []TransformFixture
+	two_sources []TransformFixture
+}
+
 struct ArrayMapCleanupProject {
 mut:
-	bin        string
-	drop_cases []ArrayMapDropCase
-	fixtures   []TransformFixture
+	bin           string
+	drop_cases    []ArrayMapDropCase
+	fixtures      []TransformFixture
+	origin_offset int
+	origins       ArrayMapOriginCases
 }
 
 const array_map_cleanup_project = &ArrayMapCleanupProject{}
@@ -6800,6 +6808,11 @@ fn build_array_map_cleanup_project() &ArrayMapCleanupProject {
 		project.drop_cases = array_map_drop_cases()
 		project.fixtures = project.drop_cases.map(TransformFixture{it.name, it.source, it.expected})
 		project.fixtures << array_map_defer_cases()
+		project.origin_offset = project.fixtures.len
+		project.origins = array_map_pointer_origin_cases()
+		project.fixtures << project.origins.retained
+		project.fixtures << project.origins.dropped
+		project.fixtures << project.origins.two_sources
 		mut files := module_fixture_files(project.fixtures)
 		project.bin = compile_good_module_fixture_project(build_v_review_transform_ownership(),
 			'array_map_cleanup', '-ownership', project.fixtures, mut files)
@@ -10214,8 +10227,7 @@ fn main() {
 	assert !main_body.contains('array__free(&(__map_source_'), main_body
 }
 
-fn test_array_map_tracks_pointer_origins_across_storage_and_control_flow() {
-	v_bin := build_v_review_transform_ownership()
+fn array_map_pointer_origin_cases() ArrayMapOriginCases {
 	struct_update_source := 'struct Item {
 	text string
 }
@@ -10716,20 +10728,29 @@ fn main() {
 	]
 	struct_update := TransformFixture{'array_map_struct_update_pointer_origins', struct_update_source, '0\nsource\n0\nexternal'}
 	conditional_initializers := TransformFixture{'array_map_local_conditional_pointer_initializers', conditional_initializer_source, '0\n0'}
-	two_source_cases := [struct_update, conditional_initializers]
-	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_pointer_origins', '-ownership',
-		[...retained_cases, ...dropped_cases, ...two_source_cases])
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	assert_array_map_source_lifetimes(c_source, 0, []TransformFixture{}, retained_cases)
+	return ArrayMapOriginCases{
+		retained:    retained_cases
+		dropped:     dropped_cases
+		two_sources: [struct_update, conditional_initializers]
+	}
+}
 
-	for i, case in dropped_cases {
-		module_name := 'fixture_${retained_cases.len + i}'
+fn test_array_map_tracks_pointer_origins_across_storage_and_control_flow() {
+	project := build_array_map_cleanup_project()
+	origins := project.origins
+	run_module_cases(project.bin, project.fixtures[project.origin_offset..])
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
+	assert_array_map_source_lifetimes(c_source, project.origin_offset, []TransformFixture{}, origins.retained)
+
+	drop_offset := project.origin_offset + origins.retained.len
+	for i, case in origins.dropped {
+		module_name := 'fixture_${drop_offset + i}'
 		body := c_fn_body(c_source, 'void ${module_name}__exercise(void) {')
 		compact := body.replace(' ', '').replace('\t', '').replace('\n', '')
 		assert compact.contains('array__free(&(__map_source_'), '${case.name}: ${body}'
 	}
-	for i, case in two_source_cases {
-		module_name := 'fixture_${retained_cases.len + dropped_cases.len + i}'
+	for i, case in origins.two_sources {
+		module_name := 'fixture_${drop_offset + origins.dropped.len + i}'
 		body := c_fn_body(c_source, 'void ${module_name}__exercise(void) {')
 		compact := body.replace(' ', '').replace('\t', '').replace('\n', '')
 		// A source can be freed both after its loop and on early exit. Track each by name.
@@ -10743,7 +10764,7 @@ fn main() {
 		assert sources.len == 2, '${case.name}: ${body}'
 		first_drop := compact.index('array__free(&(${sources[0]}))') or { -1 }
 		second_drop := compact.index('array__free(&(${sources[1]}))') or { -1 }
-		if case.name == struct_update.name {
+		if case.name == 'array_map_struct_update_pointer_origins' {
 			assert first_drop == -1, 'the inherited `...base` box points into the first source\n${body}'
 			assert second_drop >= 0, 'only the overridden box leaves the second source unreferenced\n${body}'
 		} else {
@@ -11904,7 +11925,7 @@ fn test_array_map_defer_lifetimes_across_exits() {
 	project := build_array_map_cleanup_project()
 	// Module numbers follow the combined fixture order, even when this test runs alone.
 	offset := project.drop_cases.len
-	cases := project.fixtures[offset..]
+	cases := project.fixtures[offset..project.origin_offset]
 	run_module_cases(project.bin, cases)
 	c_source := os.read_file(project.bin + '.c') or { panic(err) }
 	for i, case in cases {
