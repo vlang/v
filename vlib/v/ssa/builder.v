@@ -10791,6 +10791,10 @@ fn (mut b Builder) build_stmt(id flat.NodeId) {
 			}
 		}
 		.lock_expr {
+			if b.m.target.arch == 'amd64' {
+				b.reject_amd64_lock(node)
+				return
+			}
 			if node.children_count > 0 {
 				body_id := b.a.child(&node, node.children_count - 1)
 				body := b.a.nodes[int(body_id)]
@@ -12592,6 +12596,10 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 			return b.build_block_expr(node)
 		}
 		.lock_expr {
+			if b.m.target.arch == 'amd64' {
+				b.reject_amd64_lock(node)
+				return b.m.get_or_add_const(b.i64_type, '0')
+			}
 			if node.children_count > 0 {
 				body_id := b.a.child(&node, node.children_count - 1)
 				body := b.a.nodes[int(body_id)]
@@ -14621,6 +14629,18 @@ fn (mut b Builder) build_wide_integer_comparison(node flat.Node) ValueID {
 	low_order := b.block_instr2(low_op, b.cur_block, b.i1_type, lhs_low, rhs_low)
 	tied_order := b.block_instr2(.and_, b.cur_block, b.i1_type, high_equal, low_order)
 	return b.block_instr2(.or_, b.cur_block, b.i1_type, high_order, tied_order)
+}
+
+// AMD64 stores a shared argument as a plain pointer without a lock.
+fn (mut b Builder) reject_amd64_lock(node flat.Node) {
+	// An implicit lock can carry a position only on the shared operand.
+	pos := if !node.pos.is_valid() && node.children_count > 1 {
+		b.a.child_node(&node, 0).pos
+	} else {
+		node.pos
+	}
+	location := if position := b.a.source_position(pos) { '${position}: ' } else { '' }
+	b.m.errors << '${location}error: the V amd64 backend does not support lock or rlock blocks. Use the C backend.'
 }
 
 fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
