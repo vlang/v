@@ -1952,6 +1952,7 @@ fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 }
 
 fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, no State, mut state State) ! {
+	mut joined_array := false
 	// Only names already in the outer scope survive a branch. SSA definitions
 	// keep both branch values independent, including when one branch returns.
 	for name, original in state.bindings.clone() {
@@ -1969,6 +1970,7 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 		} else if left.value.term == right.value.term && left.value.length == right.value.length {
 			left.value
 		} else if original.value.typ in [.array, .text] {
+			if original.value.typ == .array && original.is_mut { joined_array = true }
 			g.merge_sequence(node, condition, left.value, right.value)!
 		} else {
 			Value{
@@ -1993,7 +1995,8 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 			is_mut: original.is_mut
 		}
 	}
-	if g.shares_locals && g.array_copies.len > 0 && !g.aliases_memory {
+	// The first view of a conditional buffer may be taken after this join.
+	if joined_array && g.array_buffers.len > 0 && !g.aliases_memory {
 		g.merge_array_views(condition, yes, no, state)
 	}
 	state.path = g.path_or(yes.path, no.path)

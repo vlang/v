@@ -6194,6 +6194,66 @@ fn conditional_copy(flag bool) {
 	}
 }
 
+fn test_saved_dynamic_array_slices_across_branch_writes_and_pop() ! {
+	config := sequence_solver() or { return }
+	source := 'fn mixed(flag bool) {
+	mut a := [1, 2, 3, 4, 5]
+	part := (a[1..])
+	tail := part[1..]
+	if flag {
+		a[1] = 6
+	} else {
+		a[1] = 7
+		a.pop()
+	}
+	a[2] = 8
+	a[3] = 9
+	assert part[0] == if flag { 6 } else { 7 }
+	assert tail[0] == if flag { 8 } else { 3 }
+	assert tail[1] == if flag { 9 } else { 4 }
+	assert part[3] == 5
+}
+fn replaced(flag bool) {
+	src := [0, 1, 2, 3, 4]
+	mut a := src[1..]
+	part := unsafe { a[1..] }
+	if flag { a = a.clone() } else { a[1] = 6 }
+	a[2] = 7
+	assert part[0] == if flag { 2 } else { 6 }
+	assert part[1] == if flag { 3 } else { 7 }
+	assert part[2] == 4 && src[2] == 2
+}
+fn second_pop(flag bool) {
+	mut a := [1, 2, 3, 4]
+	first := (a[1..])
+	if flag { a.pop() }
+	middle := (a[1..])
+	a[1] = 8
+	last := a.pop()
+	next := (a[1..])
+	a[1] = 9
+	assert last == if flag { 3 } else { 4 }
+	assert first[0] == if flag { 2 } else { 8 }
+	assert middle[0] == 8 && next[0] == 9
+}
+fn first_view(flag bool) {
+	mut a := [1, 2, 3]
+	if flag { a = [4, 5, 6] }
+	part := (a[1..])
+	a[1] = 8
+	assert part[0] == 8
+}'
+	for bits in [32, 64] {
+		program := generate_partial('joined.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 11
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
 fn test_array_element_alias_setter_invalidates_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'type Score = int
@@ -6312,6 +6372,22 @@ fn later_pop(flag bool) {
 	a.pop()
 	a[1] = 9
 	assert part[0] == 9
+}
+fn flags_after_join(flag bool) {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	if flag { a.pop() }
+	unsafe { a.flags.clear(.managed) }
+	a.pop()
+	a[1] = 9
+	assert part[0] == 2
+}
+fn mixed_write(flag bool) {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	if flag { a[1] = 6 } else { a.pop() }
+	a[2] = 9
+	assert part[0] == 6
 }
 fn changing_index(mut a []int) int {
 	if a.len > 1 { a[1] = 8 }
@@ -6456,13 +6532,13 @@ fn shared_argument(flag bool) {
 			'changed_during_copy value does not depend on the evaluation order',
 			'changed_during_copy value does not depend on the evaluation order',
 			'changed_during_literal assertion', 'changed_stride assertion', 'conditional_pop assertion',
-			'custom_setter assertion', 'grew assertion', 'hidden_call assertion',
-			'hidden_source assertion', 'independent assertion', 'later_pop assertion',
-			'nested assertion', 'new_view assertion', 'past element index is in bounds',
-			'rebound assertion', 'shared_argument assertion', 'shared_block assertion',
-			'shared_branch assertion', 'shared_copy assertion', 'shared_value assertion',
-			'shortened element index is in bounds', 'spare assertion', 'unmanaged assertion',
-			'wrapped assertion', 'wrong assertion'], failures.str()
+			'custom_setter assertion', 'flags_after_join assertion', 'grew assertion',
+			'hidden_call assertion', 'hidden_source assertion', 'independent assertion',
+			'later_pop assertion', 'mixed_write assertion', 'nested assertion', 'new_view assertion',
+			'past element index is in bounds', 'rebound assertion', 'shared_argument assertion',
+			'shared_block assertion', 'shared_branch assertion', 'shared_copy assertion',
+			'shared_value assertion', 'shortened element index is in bounds', 'spare assertion',
+			'unmanaged assertion', 'wrapped assertion', 'wrong assertion'], failures.str()
 	}
 }
 

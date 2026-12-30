@@ -953,6 +953,13 @@ buffer. For example, after `part := (a[1..])` on `[1, 2, 3]`, executing
 `if flag { a.pop() }` followed by `a[1] = 9` gives `part[0] == 2` when
 `flag` is true and `part[0] == 9` otherwise.
 
+The verifier also tracks writes made inside the branches. A saved slice
+keeps any writes made before its branch detached the array. A view taken
+after the branches rejoin shares the selected buffer, so an indexed write
+reaches that view on either path. If both paths then execute a built-in
+`pop()`, the shortened array separates from all these views. This requires
+known managed buffers on both paths and an intact header.
+
 The built-in methods `a.first()` and `a.last()` require a nonempty array. The verifier
 checks this at each call on a modeled array. For tracked scalar elements, it reads
 `a[0]` or `a[a.len - 1]` from the current array. The same limits apply as for indexing.

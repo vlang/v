@@ -82,18 +82,28 @@ from existing views, so later stores and appends leave those views intact.
 Reassigning the local to a fresh literal or built-in clone with side-effect-free
 operands also leaves a saved view on the old buffer. If only one branch calls
 `pop()`, a later indexed write reaches the view on the other branch.
+The view keeps writes made before that `pop()`. A view saved after the
+branches rejoin follows writes on either path until a further `pop()`
+separates the shortened array from both views.
 
 ```v compile
 module main
 
 fn conditional_pop(flag bool) {
-	mut a := [1, 2, 3]
+	mut a := [1, 2, 3, 4]
 	part := (a[1..])
 	if flag {
+		a[1] = 6
 		a.pop()
+	} else {
+		a[1] = 7
 	}
+	middle := (a[1..])
 	a[1] = 9
-	assert part[0] == if flag { 2 } else { 9 }
+	a.pop()
+	a[1] = 10
+	assert part[0] == if flag { 6 } else { 9 }
+	assert middle[0] == 9 && a[1] == 10
 }
 
 fn main() {

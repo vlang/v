@@ -553,7 +553,8 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, mut 
 	// Built-in pop detaches a managed buffer with outstanding slices.
 	// Keep the old term for the slices and for paths that skipped the pop.
 	term := if g.shares_locals && g.escaped[name] && !g.aliases_memory
-		&& !g.escaped_terms[array.term] && array.term in g.array_buffers {
+		&& !g.escaped_terms[array.term] && (array.term in g.array_buffers
+		|| g.known_array_choice(array) != none) {
 		g.copied_array_term(array)
 	} else {
 		array.term
@@ -1384,9 +1385,8 @@ fn (mut g Generator) store_element(name string, array Value, index string, term 
 	if g.escaped_terms[array.term] { g.escaped_terms[updated] = true }
 	g.inherit_array_buffer(updated, array.term)
 	if origin := g.array_copies[array.term] { g.array_copies[updated] = origin }
-	if choice := g.array_choices[array.term] {
-		if choice.length == array.length && length == array.length
-			&& choice.left in g.array_buffers && choice.right in g.array_buffers {
+	if length == array.length {
+		if choice := g.known_array_choice(array) {
 			g.array_choices[updated] = ArrayChoice{
 				...choice
 				left:  g.store_in_branch(array.element_type, choice.condition, updated, choice.left)

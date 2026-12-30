@@ -1278,6 +1278,21 @@ struct ArrayChoice {
 	length    string
 }
 
+fn (g &Generator) known_array_choice(array Value) ?ArrayChoice {
+	choice := g.array_choices[array.term] or { return none }
+	if choice.length != array.length || choice.left !in g.array_buffers
+		|| choice.right !in g.array_buffers {
+		return none
+	}
+	return choice
+}
+
+// A change to the managed slice marker invalidates either form of storage.
+fn (mut g Generator) forget_array_buffer(term string) {
+	g.array_buffers.delete(term)
+	g.array_choices.delete(term)
+}
+
 // A store updates only the buffer selected on this path. On the other
 // path a saved view still reads the contents from before the branch.
 fn (mut g Generator) store_in_branch(element Scalar, condition string, updated string, source string) string {
@@ -1290,11 +1305,27 @@ fn (mut g Generator) store_in_branch(element Scalar, condition string, updated s
 // Match the view to its own buffer. A view unrelated to both branches
 // is disjoint from either store.
 fn (g &Generator) array_write_for_view(term string, previous string, updated string) (string, string) {
-	if previous == '' || g.array_choices.len == 0 { return previous, updated }
+	// A view taken after the join reads the selected array directly.
+	if previous == '' || g.array_choices.len == 0 || term !in g.array_buffers {
+		return previous, updated
+	}
 	old := g.array_choices[previous] or { return previous, updated }
 	next := g.array_choices[updated] or { return previous, updated }
 	if g.array_buffers[term] == g.array_buffers[old.left] { return old.left, next.left }
 	return old.right, next.right
+}
+
+// A view taken after a branch can use either allocation. A later pop
+// separates the owner from both, so writes to it leave the view intact.
+fn (g &Generator) view_is_disjoint(term string, written string) bool {
+	if written == '' { return false }
+	if buffer := g.array_buffers[term] { return buffer != written }
+	view := g.array_copies[term] or { return false }
+	if view.base != term { return false }
+	choice := g.array_choices[view.source] or { return false }
+	left := g.array_buffers[choice.left] or { return false }
+	right := g.array_buffers[choice.right] or { return false }
+	return written != left && written != right
 }
 
 // A conditional store can give both the owner and its views new terms.
@@ -1302,6 +1333,7 @@ fn (g &Generator) array_write_for_view(term string, previous string, updated str
 // the same offset. A pop or reallocation can break this relation.
 fn (mut g Generator) merge_array_views(condition string, yes State, no State, joined State) {
 	mut sources := map[string]string{}
+	mut owners := map[string]string{}
 	for name, binding in joined.bindings {
 		value := binding.value
 		if !binding.is_mut || value.typ != .array { continue }
@@ -1314,9 +1346,13 @@ fn (mut g Generator) merge_array_views(condition string, yes State, no State, jo
 			&& left in g.array_buffers && right in g.array_buffers
 			&& g.array_buffers[left] != g.array_buffers[right] {
 			g.array_choices[value.term] = ArrayChoice{condition, left, right, value.length}
+			owners[left] = value.term
+			owners[right] = value.term
 		}
 	}
-	if sources.len == 0 { return }
+	if !g.shares_locals || g.array_copies.len == 0 || (sources.len == 0 && owners.len == 0) {
+		return
+	}
 	for name, binding in joined.bindings {
 		if !g.is_shared_view(binding) { continue }
 		value := binding.value
@@ -1327,7 +1363,26 @@ fn (mut g Generator) merge_array_views(condition string, yes State, no State, jo
 		a := g.array_copies[left] or { continue }
 		b := g.array_copies[right] or { continue }
 		if a.base != left || b.base != right || a.start != b.start { continue }
-		source := sources['${a.source} ${b.source}'] or { continue }
+		key := '${a.source} ${b.source}'
+		source := sources[key] or {
+			// Only one arm still owns this buffer. Join the contents the
+			// views actually saw, including writes before the other arm
+			// detached. Reuse that source for every offset into the buffer.
+			if g.array_buffers[a.source] != buffer || g.array_buffers[b.source] != buffer {
+				continue
+			}
+			owner := owners[a.source] or { owners[b.source] or { continue } }
+			choice := g.array_choices[owner] or { continue }
+			if choice.left != a.source && choice.right != b.source { continue }
+			live := g.store_in_branch(value.element_type, condition, a.source, b.source)
+			g.array_choices[owner] = ArrayChoice{
+				...choice
+				left:  if choice.left == a.source { live } else { choice.left }
+				right: if choice.right == b.source { live } else { choice.right }
+			}
+			sources[key] = live
+			live
+		}
 		if g.array_buffers[source] == buffer {
 			g.record_slice(value.term, source, a.start, value.length)
 		}

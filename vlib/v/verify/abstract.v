@@ -433,15 +433,15 @@ fn (mut g Generator) refresh_after_write(node &flat.Node, previous string, updat
 			|| g.is_shared_view(binding) {
 			before, after := g.array_write_for_view(value.term, previous, updated)
 			written := g.array_buffers[after]
-			buffer := g.array_buffers[value.term]
-			if written != '' && buffer != '' && buffer != written { continue }
+			if g.view_is_disjoint(value.term, written) { continue }
 			fresh := g.loop_sequence('${name} after write', value, false, mut state)
 			if g.escaped_terms[value.term] { g.escaped_terms[fresh.term] = true }
 			// A matching buffer alone is insufficient: an append can detach
 			// the owner. Only a direct store into the exact source of a
 			// live slice transfers its captured offset to the new contents.
-			if before != '' && written != '' && !g.escaped_terms[updated]
-				&& g.is_shared_view(binding) && buffer == written {
+			if before != '' && !g.escaped_terms[updated] && g.is_shared_view(binding)
+				&& ((written != '' && g.array_buffers[value.term] == written)
+					|| (before in g.array_choices && after in g.array_choices)) {
 				if view := g.array_copies[value.term] {
 					if view.base == value.term && view.source == before {
 						g.inherit_array_buffer(fresh.term, after)
@@ -1563,9 +1563,10 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		}
 		// Clearing .managed can prevent pop from detaching the buffer.
 		if root := g.address_root(receiver_id) {
-			g.array_buffers.delete(state.bindings[root].value.term)
+			g.forget_array_buffer(state.bindings[root].value.term)
 		} else {
 			g.array_buffers.clear()
+			g.array_choices.clear()
 		}
 		return Value{ typ: .void }
 	}
