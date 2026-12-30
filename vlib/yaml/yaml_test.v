@@ -325,19 +325,60 @@ fn test_parse_comment_inside_quoted_string_is_preserved() ! {
 }
 
 fn test_parse_nested_flow_style() ! {
-	doc := parse_text('root: {a: [1, [2, 3], {b: c, d: [e, f]}], g: 4}\fn test_apostrophe_in_plain_flow_scalar() ! {
+	doc := parse_text('root: {a: [1, [2, 3], {b: c, d: [e, f]}], g: 4}\n')!
+	assert doc.value('root.a[0]').int() == 1
+	assert doc.value('root.a[1]').array().len == 2
+	assert doc.value('root.a[2].b').string() == 'c'
+	assert doc.value('root.a[2].d[1]').string() == 'f'
+	assert doc.value('root.g').int() == 4
+}
+
+fn test_apostrophe_in_plain_flow_scalar() ! {
 	doc := parse_text("a: [don't, stop]\nb: {name: O'Brien, quoted: 'it''s ]'}")!
 	assert doc.value('a[0]').string() == "don't"
 	assert doc.value('a[1]').string() == 'stop'
 	assert doc.value('b.name').string() == "O'Brien"
 	assert doc.value('b.quoted').string() == "it's ]"
 }
-\nn')!
-	assert doc.value('root.a[0]').int() == 1
-	assert doc.value('root.a[1]').array().len == 2
-	assert doc.value('root.a[2].b').string() == 'c'
-	assert doc.value('root.a[2].d[1]').string() == 'f'
-	assert doc.value('root.g').int() == 4
+
+fn test_quotes_inside_plain_flow_scalars() ! {
+	for src, expected in {
+		"[it's the '90s, x]":                         '["it\'s the \'90s","x"]'
+		"[Guns N' Roses, best of the '80s]":          '["Guns N\' Roses","best of the \'80s"]'
+		"{k: don't, y: class of '99}":                '{"k":"don\'t","y":"class of \'99"}'
+		"[it's the 'x, y]\nb: 'z]'":                  '["it\'s the \'x","y"]'
+		"[rock 'n roll, x]":                          '["rock \'n roll","x"]'
+		"[it 's, x]":                                 '["it \'s","x"]'
+		"{a: b 'c}":                                  '{"a":"b \'c"}'
+		"[a:'b, c]":                                  '["a:\'b","c"]'
+		"[:'b, c]":                                   '[":\'b","c"]'
+		"[one\n  'two, x]":                           '["one \'two","x"]'
+		"[say 'x\n  y', b]":                          '["say \'x y\'","b"]'
+		'[5" disk, x]':                               '["5\\" disk","x"]'
+		'{size: 5", b: 1}':                           '{"size":"5\\"","b":1}'
+		'[x "y, z]':                                  '["x \\"y","z"]'
+		'[one\n  "two, x]':                           '["one \\"two","x"]'
+		'{don\'t: [5", \'x]\'], y: {it\'s: \'z}\'}}': '{"don\'t":["5\\"","x]"],"y":{"it\'s":"z}"}}'
+	} {
+		doc := parse_text('a: ${src}\n')!
+		assert doc.value('a').to_json() == expected, src
+	}
+}
+
+fn test_quoted_flow_scalars_at_node_starts() ! {
+	for src, expected in {
+		'[!!str \'x[\', &k \'y{\', &l !!str "z["]':          '["x[","y{","z["]'
+		'[!!str\n  \'x[\', &k\n  "y{"]':                     '["x[","y{"]'
+		"{&k 'x{': !!str 'y['}":                             '{"x{":"y["}'
+		'{"a":\'b[\', \'c\':"d{", "e" :\'f[\'}':             '{"a":"b[","c":"d{","e":"f["}'
+		'["a":\'b[\', \'c\':"d{"]':                          '[{"a":"b["},{"c":"d{"}]'
+		'{a: \'b[\', c:\n  \'d{\', e: "f["\n  , g: \'h[\'}': '{"a":"b[","c":"d{","e":"f[","g":"h["}'
+		'[plain, \'x[\', [y, \'z{\'], {k: "v["}, \'w[\']':   '["plain","x[",["y","z{"],{"k":"v["},"w["]'
+		'[\'it\'\'s [\', "\\"[", \'x\n  [y\']':              '["it\'s [","\\"[","x [y"]'
+	} {
+		doc := parse_text('a: ${src}\n')!
+		assert doc.value('a').to_json() == expected, src
+	}
 }
 
 fn test_parse_block_scalar_literal_and_folded() ! {

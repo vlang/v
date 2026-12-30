@@ -572,8 +572,16 @@ fn (mut p Parser) parse_block_scalar(parent_indent int, header string) !string {
 	return apply_chomp(body, chomp, stripped_trailing)
 }
 
+// FlowPosition tells whether a quote can open a quoted scalar: only at a node start.
+enum FlowPosition {
+	node_start
+	in_plain
+	after_node // after a quoted scalar or a nested collection
+}
+
 struct FlowBalance {
 mut:
+	position  FlowPosition
 	bracket   int
 	brace     int
 	in_single bool
@@ -648,17 +656,51 @@ fn (mut b FlowBalance) scan(s string) {
 			continue
 		}
 		match ch {
-			`"` { b.in_double = true }
-			`'` {
-				if i == 0 || s[i - 1].is_space() || s[i - 1] in [`[`, `{`, `,`, `:`] {
-					b.in_single = true
+			`"`, `'` {
+				if b.position == .node_start {
+					b.in_double = ch == `"`
+					b.in_single = ch == `'`
+					b.position = .after_node
 				}
 			}
-			`[` { b.bracket++ }
-			`]` { b.bracket-- }
-			`{` { b.brace++ }
-			`}` { b.brace-- }
-			else {}
+			`[` {
+				b.bracket++
+				b.position = .node_start
+			}
+			`]` {
+				b.bracket--
+				b.position = .after_node
+			}
+			`{` {
+				b.brace++
+				b.position = .node_start
+			}
+			`}` {
+				b.brace--
+				b.position = .after_node
+			}
+			`,` {
+				b.position = .node_start
+			}
+			`:` {
+				// `"a":1` needs no space after the colon, `a:1` is one plain scalar.
+				b.position = if b.position == .after_node || i + 1 == s.len || s[i + 1].is_space() {
+					.node_start
+				} else {
+					.in_plain
+				}
+			}
+			else {
+				if b.position == .node_start && ch in [`!`, `&`] {
+					// A tag or an anchor comes before its node, see `parse_reference`.
+					for i + 1 < s.len && !s[i + 1].is_space()
+						&& s[i + 1] !in [`,`, `[`, `]`, `{`, `}`] {
+						i++
+					}
+				} else if !ch.is_space() {
+					b.position = .in_plain
+				}
+			}
 		}
 	}
 }
