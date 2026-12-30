@@ -1,5 +1,6 @@
 module redis
 
+import math
 import net
 import time
 
@@ -361,6 +362,93 @@ fn test_resp3_null_does_not_consume_next_response() {
 	defer { db.close() or {} }
 	assert db.read_response()! is RedisNull
 	assert db.read_response()! as string == 'PONG'
+}
+
+fn test_resp3_double_parses_special_values_and_rejects_invalid_text() {
+	mut db := protocol_db_with_response(',inf\r\n,-inf\r\n,nan\r\n,1.5\r\n,not-a-number\r\n', 3)!
+	defer { db.close() or {} }
+	assert math.is_inf(db.read_response()! as f64, 1)
+	assert math.is_inf(db.read_response()! as f64, -1)
+	assert math.is_nan(db.read_response()! as f64)
+	assert db.read_response()! as f64 == 1.5
+	if value := db.read_response() {
+		assert false, 'invalid RESP3 double was accepted as ${value}'
+	} else {
+		assert err is ProtocolError
+	}
+}
+
+fn test_score_values_parse_special_values_and_reject_invalid_text() {
+	for version in [2, 3] {
+		mut listener := topology_listener()!
+		port := listener.addr()!.port()!
+		hello_reply := if version == 3 {
+			topology_hello().reply
+		} else {
+			"-ERR unknown command 'HELLO'\r\n"
+		}
+		inf_reply := if version == 3 { ',inf\r\n' } else { topology_bulk('inf') }
+		neginf_reply := if version == 3 { ',-inf\r\n' } else { topology_bulk('-inf') }
+		invalid_reply := if version == 3 {
+			',not-a-number\r\n'
+		} else {
+			topology_bulk('not-a-number')
+		}
+		worker := spawn topology_server(mut listener, [TopologySession{
+			steps: [
+				TopologyStep{ args: ['HELLO', '3'], reply: hello_reply },
+				TopologyStep{ args: ['ZSCORE', 'z', 'a'], reply: inf_reply },
+				TopologyStep{ args: ['ZSCORE', 'z', 'b'], reply: neginf_reply },
+				TopologyStep{ args: ['ZSCORE', 'z', 'c'], reply: invalid_reply },
+			]
+		}])
+		mut db := connect(topology_config(port))!
+		assert math.is_inf(db.zscore('z', 'a')!, 1)
+		assert math.is_inf(db.zscore('z', 'b')!, -1)
+		if score := db.zscore('z', 'c') {
+			assert false, 'invalid score was accepted as ${score}'
+		} else {
+			assert err is ProtocolError
+		}
+		db.close() or {}
+		worker.wait()!
+	}
+}
+
+fn test_float_command_values_parse_special_values_and_reject_invalid_text() {
+	for version in [2, 3] {
+		mut listener := topology_listener()!
+		port := listener.addr()!.port()!
+		hello_reply := if version == 3 {
+			topology_hello().reply
+		} else {
+			"-ERR unknown command 'HELLO'\r\n"
+		}
+		inf_reply := if version == 3 { ',inf\r\n' } else { topology_bulk('inf') }
+		invalid_reply := if version == 3 {
+			',not-a-number\r\n'
+		} else {
+			topology_bulk('not-a-number')
+		}
+		worker := spawn topology_server(mut listener, [TopologySession{
+			steps: [
+				TopologyStep{ args: ['HELLO', '3'], reply: hello_reply },
+				TopologyStep{ args: ['INCRBYFLOAT', 'k', '1.0'], reply: inf_reply },
+				TopologyStep{ args: ['GEODIST', 'g', 'a', 'b', 'm'], reply: inf_reply },
+				TopologyStep{ args: ['INCRBYFLOAT', 'k', '1.0'], reply: invalid_reply },
+			]
+		}])
+		mut db := connect(topology_config(port))!
+		assert math.is_inf(db.incrbyfloat('k', 1)!, 1)
+		assert math.is_inf(db.geodist('g', 'a', 'b', .m)!, 1)
+		if value := db.incrbyfloat('k', 1) {
+			assert false, 'invalid float was accepted as ${value}'
+		} else {
+			assert err is ProtocolError
+		}
+		db.close() or {}
+		worker.wait()!
+	}
 }
 
 fn test_resp3_array_preserves_null_and_empty_bulk_string() {

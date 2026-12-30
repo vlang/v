@@ -1,5 +1,7 @@
 module redis
 
+import strconv
+
 // GetExMode selects the expiration operation performed by getex.
 pub enum GetExMode {
 	none
@@ -256,14 +258,23 @@ fn (mut db DB) execute_nullable[T](args []string) ![]?T {
 	return nullable_values[T](resp, args[0].to_lower())
 }
 
+// parse_f64 parses a RESP numeric field, accepting inf, +inf, -inf, and nan and
+// rejecting text that is not a number.
+fn parse_f64(text string, command string) !f64 {
+	return strconv.atof64(text, allow_overflow: true) or {
+		return ProtocolError{ message: '`${command}()`: invalid floating-point value: ${text}' }
+	}
+}
+
 fn (mut db DB) execute_f64(args []string) !f64 {
 	resp := db.cmd(...args)!
 	if db.pipeline_mode || db.transaction_mode {
 		return 0.0
 	}
+	command := args[0].to_lower()
 	match resp {
 		f64 { return resp }
-		else { return bulk_value[string](resp, args[0].to_lower())!.f64() }
+		else { return parse_f64(bulk_value[string](resp, command)!, command) }
 	}
 }
 

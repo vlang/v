@@ -407,7 +407,7 @@ fn score_value(value RedisValue, command string) !f64 {
 	match value {
 		f64 { return value }
 		i64 { return f64(value) }
-		else { return bulk_value[string](value, command)!.f64() }
+		else { return parse_f64(bulk_value[string](value, command)!, command) }
 	}
 }
 
