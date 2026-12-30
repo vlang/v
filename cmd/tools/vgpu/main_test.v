@@ -384,6 +384,11 @@ fn main() ! {
 			'fn pair() (int, int) { return 1, 2 } fn main() { a, b, c := pair() }',
 			'fn triple() (int, int, int) { return 1, 2, 3 } fn main() { a, b := triple() }',
 			'fn pair() !(int, int) { return 1, 2 } fn main() { a, b := pair() }',
+			'fn f(x ...int) {} fn main() { f(...[1], 2) }',
+			'fn f(x ...int) {} fn main() { f(...1) }',
+			'fn f(x ...int) {} fn main() { f(true) }',
+			'fn f(x int, y ...int) {} fn main() { f() }',
+			'fn f(x ...int, y int) {} fn main() {}',
 			'struct Plain {} fn f() IError { return Plain{} } fn main() {}',
 			'struct Bad { Error } pub fn (b Bad) msg() int { return 0 } fn f() ! { return Bad{} } fn main() {}',
 			'fn f(n int) int { return n } fn g(cb fn (string) int) {} fn main() { g(f) }',
@@ -1000,6 +1005,50 @@ fn main() {
 			return
 		}
 		assert false, 'expected cycle through a function call to fail'
+	}
+}
+
+fn test_metal_v_variadic_calls() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_variadic_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'variadic.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(input, "module main
+@[direct_array_access; manualfree]
+fn show(base string, dirs ...string) {
+	println(base)
+	for part in dirs { println(part) }
+}
+fn relay(parts ...string) {
+	show('relay', ...parts)
+}
+fn sum(numbers ...int) int {
+	mut total := 0
+	for n in numbers { total += n }
+	return total
+}
+struct Item {}
+fn (item Item) size(b ...u8) int {
+	return b.len
+}
+fn main() {
+	show('one')
+	show('two', 'sub', 'path')
+	relay('v', 'src')
+	relay()
+	println(sum())
+	println(sum(1,2,3,4,5,6,7,8,9))
+	println(sum(...[10,20]))
+	a := Item{}
+	println(a.size())
+	println(a.size(1,2,3))
+}")!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == 'one\ntwo\nsub\npath\nrelay\nv\nsrc\nrelay\n0\n45\n30\n0\n3'
 	}
 }
 

@@ -5,7 +5,7 @@ struct State {
 struct Token {
     uint start, end, kind;
 };
-enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4 };
+enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8 };
 struct Function {
     uint name, file, body, end;
     uchar argc, mut_args, fallible, second;
@@ -432,12 +432,14 @@ GPU uint field_default(Input b, uint i, uint type) {
 
 GPU_NOINLINE uint param_type(Input b, Function f, uint index) {
     if (f.kind == Variadic && index >= f.argc) return Int;
+    if ((f.attributes & PackedArgs) && index >= f.argc) index = f.argc - 1;
     uint i = f.name + 2;
     for (uint j = f.kind == Method ? 1 : 0; j <= index; j++) {
         uint type = Void;
         if (f.kind == Signature || f.external) type = read_type(b, i, f.external != 0, f.file);
         if (!type) {
             i += (f.mut_args & (1u << j)) ? 2 : 1;
+            if ((f.attributes & PackedArgs) && j+1 == f.argc) i += 3;
             type = read_type(b, i, f.external != 0, f.file);
         }
         if (j == index) return type;
@@ -650,31 +652,32 @@ GPU void index_program(Input b) {
             f.base = t[i].start * 8;
             f.file = file;
             while (t[i].kind == '@' && t[i+1].kind == '[') {
-                // Optimization hints do not change the subset's checked accesses.
-                if ((word(b, i+2, "manualfree") || word(b, i+2, "direct_array_access") ||
-                     word(b, i+2, "inline") || word(b, i+2, "noinline")) && t[i+3].kind == ']') i += 4;
-                else if (word(b, i+2, "unsafe") && t[i+3].kind == ']') {
-                    f.attributes |= RequiresUnsafe;
-                    i += 4;
-                } else if (word(b, i+2, "deprecated") && t[i+3].kind == ':' &&
-                         t[i+4].kind == StringLit && t[i+5].kind == ']') i += 6;
-                else break;
-            }
-            if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "noreturn") &&
-                t[i+3].kind == ']') {
-                f.attributes |= NoReturn;
-                i += 4;
+                uint attr = i+2;
+                if (word(b, attr, "heap") || word(b, attr, "params") || word(b, attr, "c_extern"))
+                    break;
+                for (;;) {
+                    if (word(b, attr, "unsafe")) f.attributes |= RequiresUnsafe;
+                    else if (word(b, attr, "noreturn")) f.attributes |= NoReturn;
+                    else if (word(b, attr, "deprecated") && t[attr+1].kind == ':' &&
+                             t[attr+2].kind == StringLit) attr += 2;
+                    // Optimization hints do not change the subset's checked accesses.
+                    else if (!word(b, attr, "direct_array_access") && !word(b, attr, "manualfree") &&
+                             !word(b, attr, "inline") && !word(b, attr, "noinline") &&
+                             !word(b, attr, "markused")) return fail(b, attr, 2);
+                    attr++;
+                    if (t[attr].kind == ']') break;
+                    if (t[attr++].kind != ';') return fail(b, attr-1, 2);
+                }
+                i = attr+1;
             }
             // Struct constructors already allocate process-lifetime heap storage.
             if (t[i].kind == '@' && t[i+1].kind == '[' && t[i+3].kind == ']' &&
                 (word(b, i+2, "params") || word(b, i+2, "heap")) &&
                 word(b, i+4+uint(word(b, i+4, "pub")), "struct")) i += 4;
-            if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "markused") &&
-                t[i+3].kind == ']') i += 4;
             if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "c_extern") &&
                 t[i+3].kind == ']' && word(b, i+4, "fn") && word(b, i+5, "C")) i += 4;
             if (word(b, i, "pub")) { f.exported = 1; i++; }
-            if ((f.attributes & RequiresUnsafe) && !word(b, i, "fn")) return fail(b, i, 3);
+            if (f.attributes && !word(b, i, "fn")) return fail(b, i, 3);
             if (word(b, i, "type")) {
                 if (t[i+1].kind != Name || t[i+2].kind != '=' || !word(b, i+3, "i64")) return fail(b, i, 3);
                 i += 4;
@@ -815,7 +818,14 @@ GPU void index_program(Input b) {
                             if (t[i].kind != ')') return fail(b, i, 3);
                             break;
                         }
+                        if (!f.external && t[i].kind == '.' && t[i+1].kind == '.' && t[i+2].kind == '.') {
+                            if (f.mut_args & (1u << f.argc)) return fail(b, i, 3);
+                            i += 3;
+                            f.attributes |= PackedArgs;
+                        }
                         type = f.external ? read_type(b, i, true, file) : declared_type(b, i, file);
+                        if ((f.attributes & PackedArgs) && (t[i].kind != ')' || type >= 32*ArrayUnit))
+                            return fail(b, i, 3);
                     }
                     if (!type) return fail(b, i, 3);
                     f.argc++;

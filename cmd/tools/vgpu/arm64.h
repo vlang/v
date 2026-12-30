@@ -60,7 +60,7 @@ GPU void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Group, Selected, UnsafeExpr, Invoke, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, Instance, CastInt, Contains, NotContains };
+enum { Negate = 512, Not, Group, Selected, UnsafeExpr, Invoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, Instance, CastInt, Contains, NotContains };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -628,9 +628,17 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             // Only a complete C string literal can supply an &char argument.
             if (depth && (ops[depth-1].kind == Invoke || ops[depth-1].kind == InvokePointer)) {
                 Operator call = ops[depth-1];
-                if (call.commas >= 8 || (call.commas >= c.b.functions[call.target].argc &&
-                    c.b.functions[call.target].kind != Variadic)) return 10;
-                if (c.b.functions[call.target].mut_args & (1u << call.commas)) {
+                Function target = c.b.functions[call.target];
+                bool packed = target.attributes & PackedArgs;
+                if (packed && call.commas+1 == target.argc && k == '.' &&
+                    t[c.i+1].kind == '.' && t[c.i+2].kind == '.') {
+                    ops[depth-1].kind = Spread;
+                    c.i += 3;
+                    continue;
+                }
+                if (packed ? call.commas >= 4095 : (call.commas >= 8 ||
+                    (call.commas >= target.argc && target.kind != Variadic))) return 10;
+                if (call.commas < 8 && (target.mut_args & (1u << call.commas))) {
                     if (!word(c.b, c.i, "mut") || t[c.i+1].kind != Name ||
                         (t[c.i+2].kind != ',' && t[c.i+2].kind != ')')) return 10;
                     int slot = lookup(c, c.i+1);
@@ -861,7 +869,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     ops[depth++] = Operator{Invoke, fn, 0};
                     continue;
                 }
-                if (c.b.functions[fn].argc) return 10;
+                if (c.b.functions[fn].attributes & PackedArgs) {
+                    if (c.b.functions[fn].argc != 1) return 10;
+                    make_array(c, 0);
+                } else if (c.b.functions[fn].argc) return 10;
                 if (c.b.functions[fn].second) tuple = fn+1;
                 uint before = depth;
                 uint err = finish_call(c, fn, ops, depth);
@@ -949,7 +960,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     operand = true;
                     continue;
                 }
-                if (f.argc != 1) return 10;
+                if (f.attributes & PackedArgs) {
+                    if (f.argc != 2) return 10;
+                    make_array(c, 0);
+                    emit(c, 0xaa0003e1); // mov x1, x0
+                } else if (f.argc != 1) return 10;
                 pop_value(c, 0);
                 uint before = depth;
                 uint err = finish_call(c, fn, ops, depth);
@@ -1021,7 +1036,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         while (depth) {
             uint op = ops[depth-1].kind;
             if (op == Group || op == Selected || op == UnsafeExpr || op == Invoke ||
-                op == InvokePointer || op == Index || op == Prefix ||
+                op == InvokePointer || op == Spread || op == Index || op == Prefix ||
                 op == ArrayLiteral || op == Fallback || op == ErrorFallback ||
                 op == MakeError || op == Instance || op == CastInt) break;
             if (op != Negate && op != Not && precedence(op) < prec) break;
@@ -1168,10 +1183,16 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i += 2;
                 operand = true;
             } else emit(c, Push);
-        } else if ((k == ',' || k == ')') && depth && (ops[depth-1].kind == Invoke || ops[depth-1].kind == InvokePointer)) {
+        } else if ((k == ',' || k == ')') && depth && (ops[depth-1].kind == Invoke ||
+                   ops[depth-1].kind == InvokePointer || ops[depth-1].kind == Spread)) {
             Operator call = ops[depth-1];
             Function f = c.b.functions[call.target];
-            if (!assignable(c.b, param_type(c.b, f, call.commas), c.type))
+            uint param = param_type(c.b, f, call.commas);
+            if (call.kind == Spread) {
+                if (k != ')') return 10;
+                param += ArrayUnit;
+            }
+            if (!assignable(c.b, param, c.type))
                 return c.type == Bool && f.argc ? 14 : 10;
             if (k == ',') {
                 ops[depth-1].commas++;
@@ -1179,6 +1200,14 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             } else {
                 depth--;
                 uint n = call.commas + 1;
+                // V variadics occupy a single array register. A spread argument
+                // already has the required representation.
+                if ((f.attributes & PackedArgs) && call.kind != Spread) {
+                    if (n+1 < f.argc) return 10;
+                    make_array(c, n+1-f.argc);
+                    emit(c, Push);
+                    n = f.argc;
+                }
                 if (n < f.argc || (n != f.argc && f.kind != Variadic)) return 10;
                 for (uint j = n; j; j--) pop_value(c, j-1);
                 // Darwin arm64 passes the variadic tail in eight-byte stack slots.
@@ -1767,8 +1796,10 @@ GPU void compile_body(Input b, uint id) {
     for (uint j = c.locals; j < f.argc; j++) {
         if (indirect(c, j)) { name++; c.writable[j] = true; }
         if (lookup(c, name) >= 0) { f.error = 3; f.pos = b.tokens[name].start; return; }
-        uint next = name + 1;
+        bool packed = (f.attributes & PackedArgs) && j+1 == f.argc;
+        uint next = name + (packed ? 4 : 1);
         uint type = read_type(b, next, false, f.file);
+        if (packed) type += ArrayUnit;
         c.types[c.locals] = type;
         c.names[c.locals++] = name;
         name = next + 1;

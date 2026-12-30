@@ -61,6 +61,8 @@ build defines. Use explicit input files when other build selectors are needed.
 - Functions with up to eight named parameters including the receiver, mutable arguments,
   and up to eight results. Forward calls and recursion work. Value-returning functions need
   a top-level return. Bind multiple results with a matching declaration, e.g. `a, b := pair()!`.
+- A final variadic parameter such as `dirs ...string` receives an array. Pass individual
+  arguments, omit the tail or supply a single array with `...parts`.
 - Named V functions as values, including callback parameters and struct fields. Callbacks
   accept immutable arguments and return zero or one ordinary value. Their signatures must
   match. Check nullable callbacks against `unsafe { nil }` before calling them.
