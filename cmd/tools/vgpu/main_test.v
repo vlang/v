@@ -391,6 +391,11 @@ fn main() ! {
 			'fn f(x ...int, y int) {} fn main() {}',
 			'type Bytes = []u8 fn main() { a := Bytes([1, 2]) }',
 			'type Bytes = []u8 fn main() { a := Bytes(1) }',
+			'fn main() { if a := 1 { println(a) } }',
+			'fn main() { e := ?IError(none) println(e.msg()) }',
+			'fn main() { e := ?IError(none) if x := e {} println(x.msg()) }',
+			'fn main() { mut e := ?IError(none) e = 1 }',
+			'type Handler = fn (string) fn use(f Handler) {} fn cb(n int) {} fn main() { use(cb) }',
 			'struct Plain {} fn f() IError { return Plain{} } fn main() {}',
 			'struct Bad { Error } pub fn (b Bad) msg() int { return 0 } fn f() ! { return Bad{} } fn main() {}',
 			'fn f(n int) int { return n } fn g(cb fn (string) int) {} fn main() { g(f) }',
@@ -1086,6 +1091,67 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '3\n65\n255\ntrue\n65\n128\n255'
+	}
+}
+
+fn test_metal_directory_walk_callbacks_and_guards() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_walk_${os.getpid()}')
+		lib := os.join_path(dir, 'os')
+		os.mkdir_all(lib)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'os.v'))!
+		inode := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'inode.c.v'))!
+		callbacks := src.split_into_lines().filter(it.starts_with('pub type WalkDirFn = ')
+			|| it.starts_with('pub type FnWalkContextCB = '))
+		assert callbacks.len == 2
+		os.write_file(os.join_path(lib, 'walk.v'), 'module os\n' +
+			source_block(inode, 'pub enum FileType {')! +
+			source_block(src, 'pub enum WalkDirAction {')! +
+			source_block(src, 'pub struct WalkDirEntry {')! +
+			source_block(src, '@[params]\npub struct MkdirParams {')! + "
+pub fn walk(cb WalkDirFn, e WalkDirEntry) bool {
+	return cb('dir', e) == .stop
+}
+" + callbacks.join('\n'))!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import os
+fn visit(path string, e os.WalkDirEntry) os.WalkDirAction {
+	println(path)
+	if problem := e.err {
+		println(problem.msg())
+		println(problem.code())
+		return .stop
+	}
+	println(e.name)
+	return .proceed
+}
+fn opt(ok bool) ?int {
+	if !ok { return none }
+	return 0
+}
+fn check() !int { return error('guard') }
+fn main() {
+	mut problem := ?IError(none)
+	println(problem == none)
+	println(os.walk(visit, os.WalkDirEntry{name: 'f'}))
+	problem = error_with_code('missing', 2)
+	println(problem != none)
+	println(os.walk(visit, os.WalkDirEntry{err: problem}))
+	if a := opt(false) { println(a) } else if b := opt(true) { println(b) }
+	if ok := check() { println(ok) } else {
+		label := 'else'
+		println(label)
+		println(err.msg())
+	}
+	println((problem or { error('unused') }).code())
+	println(os.MkdirParams{}.mode)
+}")!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == 'true\ndir\nf\nfalse\ntrue\ndir\nmissing\n2\ntrue\n0\nelse\nguard\n2\n511'
 	}
 }
 

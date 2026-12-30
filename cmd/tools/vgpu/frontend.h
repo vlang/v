@@ -259,7 +259,7 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // index, so equal spellings in different modules remain distinct.
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, U32, U64, Nil, ErrorValue, CallbackBase = 1 << 18,
+    Void, Int, Bool, Str, CStr, Wide, U8, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, CallbackBase = 1 << 18,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), Opaque = 1 << 30, U16Pointer, U16PointerPointer, NamedPointer
 };
@@ -354,7 +354,10 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (external || b.tokens[i+1].kind != Name) return Void;
         i++;
     } else if (external) return Void;
-    else if (word(b, i, "IError")) type = ErrorValue;
+    else if (b.tokens[i].kind == '?' && word(b, i+1, "IError")) {
+        i++;
+        type = OptionalError;
+    } else if (word(b, i, "IError")) type = ErrorValue;
     else if (word(b, i, "bool")) type = Bool;
     else if (word(b, i, "string")) type = Str;
     if (!type && b.tokens[i].kind == Name) {
@@ -370,7 +373,9 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
             uint index = b.object[slot]-1;
             if (index >= b.state->count) { i = start; return Void; }
             Function f = b.functions[index];
-            if ((f.is_struct || f.kind == WideAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
+            if (f.kind == Signature && (!qualified || f.exported) && b.tokens[start].kind != '&')
+                type = CallbackBase + index;
+            else if ((f.is_struct || f.kind == WideAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
                 (!qualified || f.exported)) {
                 if (b.tokens[start].kind == '&') type = f.is_struct ? Reference + index : Void;
                 else type = f.result;
@@ -385,11 +390,13 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
 
 // Callback signatures share the declaration table with regular functions.
 // Index the signature once and tag its fn token for later field/argument reads.
-GPU_NOINLINE uint declared_type(Input b, LOCAL uint &i, uint file) {
+GPU_NOINLINE uint declared_type(Input b, LOCAL uint &i, uint file, uint reserved = 0) {
     GLOBAL Token *t = b.tokens;
     if (!word(b, i, "fn") || t[i+1].kind != '(') return read_type(b, i, false, file);
     Function sig = {};
-    sig.name = i;
+    sig.body = i;
+    sig.name = reserved ? i-2 : i;
+    if (reserved) sig.exported = b.functions[reserved-1].exported;
     sig.file = file;
     sig.kind = Signature;
     i += 2;
@@ -409,10 +416,10 @@ GPU_NOINLINE uint declared_type(Input b, LOCAL uint &i, uint file) {
     i++;
     sig.result = read_type(b, i, false, file);
     sig.end = i;
-    if (b.state->count == b.state->capacity) return Void;
-    uint index = b.state->count++;
+    if (!reserved && b.state->count == b.state->capacity) return Void;
+    uint index = reserved ? reserved-1 : b.state->count++;
     b.functions[index] = sig;
-    t[sig.name].kind = CallbackBase + index;
+    t[sig.body].kind = CallbackBase + index;
     return CallbackBase + index;
 }
 
@@ -426,9 +433,10 @@ GPU uint field_default(Input b, uint i, uint type) {
     if (b.tokens[i].kind != '=') return i;
     i++;
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
+    if (type == OptionalError && word(b, i, "none")) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
-    if (type == Int || type == Wide || type == U8) {
-        if (type != U8 && b.tokens[i].kind == '-') i++;
+    if (type == Int || type == Wide || unsigned_type(type)) {
+        if (!unsigned_type(type) && b.tokens[i].kind == '-') i++;
         if (b.tokens[i].kind == Number) return i+1;
     }
     return 0;
@@ -437,7 +445,7 @@ GPU uint field_default(Input b, uint i, uint type) {
 GPU_NOINLINE uint param_type(Input b, Function f, uint index) {
     if (f.kind == Variadic && index >= f.argc) return Int;
     if ((f.attributes & PackedArgs) && index >= f.argc) index = f.argc - 1;
-    uint i = f.name + 2;
+    uint i = (f.kind == Signature ? f.body : f.name) + 2;
     for (uint j = f.kind == Method ? 1 : 0; j <= index; j++) {
         uint type = Void;
         if (f.kind == Signature || f.external) type = read_type(b, i, f.external != 0, f.file);
@@ -454,6 +462,7 @@ GPU_NOINLINE uint param_type(Input b, Function f, uint index) {
 
 GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
     if (expected == actual) return true;
+    if (expected == OptionalError) return actual == NoneValue || actual == ErrorValue;
     if (record_ref(expected)) return actual == Nil;
     if (expected >= Opaque)
         return actual == Nil || (expected >= NamedPointer && actual >= NamedPointer &&
@@ -509,7 +518,8 @@ GPU_NOINLINE void declare_types(Input b) {
             if (depth || t[i+1].kind != Name) continue;
             bool definition = word(b, i, "type") && t[i+2].kind == '=';
             bool bytes = definition && t[i+3].kind == '[' && t[i+4].kind == ']' && word(b, i+5, "u8");
-            bool alias = definition && (bytes || word(b, i+3, "i64"));
+            bool signature = definition && word(b, i+3, "fn") && t[i+4].kind == '(';
+            bool alias = definition && (signature || bytes || word(b, i+3, "i64"));
             bool enumeration = word(b, i, "enum");
             if (!alias && (t[i+2].kind != '{' || (!enumeration && !word(b, i, "struct")))) continue;
             uint slot = function_slot(b, i+1, file_module(b, file), false);
@@ -517,7 +527,8 @@ GPU_NOINLINE void declare_types(Input b) {
             if (b.object[slot]) return fail(b, i+1, 4);
             Function f = {};
             f.is_struct = !alias && !enumeration;
-            f.kind = bytes ? ByteArrayAlias : alias ? WideAlias : enumeration ? EnumDecl : Plain;
+            f.kind = signature ? Signature : bytes ? ByteArrayAlias : alias ? WideAlias :
+                     enumeration ? EnumDecl : Plain;
             f.name = i+1;
             f.file = file;
             f.exported = i > first && word(b, i-1, "pub");
@@ -687,7 +698,12 @@ GPU void index_program(Input b) {
             if (f.attributes && !word(b, i, "fn")) return fail(b, i, 3);
             if (word(b, i, "type")) {
                 if (t[i+1].kind != Name || t[i+2].kind != '=') return fail(b, i, 3);
-                if (word(b, i+3, "i64")) i += 4;
+                if (word(b, i+3, "fn") && t[i+4].kind == '(') {
+                    uint slot = function_slot(b, i+1, mod, false);
+                    if (slot == table_size(b) || !b.object[slot]) return fail(b, i, 3);
+                    i += 3;
+                    if (!declared_type(b, i, file, b.object[slot])) return fail(b, i, 3);
+                } else if (word(b, i+3, "i64")) i += 4;
                 else if (t[i+3].kind == '[' && t[i+4].kind == ']' && word(b, i+5, "u8")) i += 6;
                 else return fail(b, i, 3);
                 continue;

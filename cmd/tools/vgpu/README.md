@@ -63,7 +63,8 @@ build defines. Use explicit input files when other build selectors are needed.
   a top-level return. Bind multiple results with a matching declaration, e.g. `a, b := pair()!`.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
   arguments, omit the tail or supply a single array with `...parts`.
-- Named V functions as values, including callback parameters and struct fields. Callbacks
+- Named V functions as values, including callback parameters and struct fields.
+  Named callback types such as `type Handler = fn (string) bool` work across modules. Callbacks
   accept immutable arguments and return zero or one ordinary value. Their signatures must
   match. Check nullable callbacks against `unsafe { nil }` before calling them.
 - `int`, `i32`, `i64`, `u8`, `u32`, `u64`, `bool`, strings and ASCII rune literals.
@@ -110,6 +111,9 @@ build defines. Use explicit input files when other build selectors are needed.
   Its public `.msg()` and `.code()` methods override the empty message and zero code.
   Single values, array indexing and string indexing accept single-expression `or` fallbacks.
   A result fallback can inspect `err`.
+  Use `if value := call() { ... }` to bind an option or result on success.
+  The `else` arm of a result guard can inspect `err`. Optional error fields and locals
+  support `?IError(none)`, comparison with `none`, guards and `or` fallbacks.
 - `println` with integer, boolean or string values.
 - Simple imports such as `import lib.maths` with calls to public functions like
   `maths.product()`. The host looks under the program directory, then `vlib` (relative to
