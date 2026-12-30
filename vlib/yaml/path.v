@@ -1,10 +1,20 @@
 module yaml
 
-fn (a Any) value_(current Any, key []string) ?Any {
+// KeyPart is a segment of a dotted key. Brackets in a quoted name are not array indices.
+struct KeyPart {
+	name   string
+	quoted bool
+}
+
+fn (a Any) value_(current Any, key []KeyPart) ?Any {
 	if key.len == 0 {
 		return none
 	}
-	k, indices := parse_array_key(key[0])
+	mut k := key[0].name
+	mut indices := []int{}
+	if !key[0].quoted {
+		k, indices = parse_array_key(k)
+	}
 	mut value := current
 	if current is map[string]Any {
 		value = current[k] or { return none }
@@ -28,8 +38,8 @@ fn (a Any) value_(current Any, key []string) ?Any {
 	}
 }
 
-fn parse_dotted_key(key string) ![]string {
-	mut out := []string{}
+fn parse_dotted_key(key string) ![]KeyPart {
+	mut out := []KeyPart{}
 	mut buf := ''
 	mut in_string := false
 	mut delimiter := u8(` `)
@@ -43,7 +53,7 @@ fn parse_dotted_key(key string) ![]string {
 			if ch == delimiter {
 				in_string = false
 				if buf != '' {
-					out << rune(1).str() + buf
+					out << KeyPart{ name: buf, quoted: true }
 				}
 				buf = ''
 				delimiter = ` `
@@ -54,13 +64,13 @@ fn parse_dotted_key(key string) ![]string {
 		if !in_string && ch == `.` {
 			buf = buf[..buf.len - 1]
 			if buf != '' {
-				out << buf
+				out << KeyPart{ name: buf }
 			}
 			buf = ''
 		}
 	}
 	if buf != '' {
-		out << buf
+		out << KeyPart{ name: buf }
 	}
 	if in_string {
 		return error('yaml: missing closing string delimiter `${delimiter.ascii_str()}`')
@@ -71,9 +81,6 @@ fn parse_dotted_key(key string) ![]string {
 // parse_array_key separates the array indices from the key, `servers[0][1]` gives `servers` and `[0, 1]`.
 fn parse_array_key(key string) (string, []int) {
 	mut indices := []int{}
-	if key.starts_with(rune(1).str()) {
-		return key[1..], indices
-	}
 	mut rest := key
 	for rest.contains('[') {
 		rest = rest.all_after('[')
