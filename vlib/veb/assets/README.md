@@ -3,6 +3,9 @@
 The asset manager for veb. You can use this asset manager to minify CSS and JavaScript files,
 combine them into a single file and to make sure the asset you're using exists.
 
+When two include names share a minified file, refreshing one keeps the old file available
+until the last name using it is refreshed.
+
 ## Usage
 
 Add `AssetManager` to your App struct to use the asset manager.
