@@ -16375,6 +16375,16 @@ fn (mut t Transformer) receiver_base_for_resolved_method_value(base_id NodeId, m
 
 		if clean_source_id != 0 && method_receiver_id != 0
 			&& t.normalize_type_alias(clean_source_id) == t.normalize_type_alias(method_receiver_id) {
+			// The generated str dispatcher passes only the payload to the
+			// implementation. Its receiver header lives for this call (#34312).
+			if method == 'str' && method_iface_id != 0 && !t.in_spawn_expr
+				&& is_pointer_type(receiver_param_type) && !is_pointer_type(source_type)
+				&& 'str' in t.tc.interface_abstract_method_names(method_iface_id) {
+				if receiver := t.transform_interface_value_for_type_scoped(base_id,
+					receiver_param_type, false, true) {
+					return receiver
+				}
+			}
 			if t.is_sum_type_name(method_receiver_id) {
 				if sc := t.find_smartcast(key) {
 					// A smartcast to the receiver sum itself (`match g.dir { Style { g.dir.m() } }`

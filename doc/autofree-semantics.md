@@ -119,6 +119,10 @@ does not retain or return its receiver's storage. Pointer results, potentially
 address-bearing scalar fields, unresolved function values, and unproven return
 paths keep their existing lifetimes. `@[manualfree]` disables this cleanup.
 
+When an interface declares `str() string`, a synchronous call to that method
+on an interface value needs the interface header only for dispatch. The call
+can use a temporary stack copy without changing ownership of the payload.
+
 A new string passed straight to a call, as in `f(g(x))` or `f(a + b)`, is
 released after the call when the callee only reads that parameter or stores a
 copy of it. A new string is a concatenation, an interpolation of more than one
