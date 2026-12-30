@@ -24,11 +24,11 @@ fn test_parse_pgo_report() {
 	assert data.calls['main__cold'] == 50
 	assert data.max_calls == 400
 	assert data.self_ns['main__hot'] > 499_000.0 && data.self_ns['main__hot'] < 501_000.0
-	assert pgo_is_hot(&data, 'main__hot', true)
-	assert !pgo_is_hot(&data, 'hot', false)
-	assert !pgo_is_hot(&data, 'other.hot', false)
-	assert !pgo_is_hot(&data, 'main__cold', true)
-	assert !pgo_is_hot(&data, 'main__missing', true)
+	assert pgo_is_hot(&data, 'main__hot', .main)
+	assert !pgo_is_hot(&data, 'hot', .builtin)
+	assert !pgo_is_hot(&data, 'other.hot', .imported)
+	assert !pgo_is_hot(&data, 'main__cold', .main)
+	assert !pgo_is_hot(&data, 'main__missing', .main)
 }
 
 fn test_parse_pgo_report_missing_file_errors() {
@@ -46,8 +46,14 @@ fn test_parse_pgo_report_ignores_malformed_rows() {
 	assert data.calls['main__ok'] == 42
 }
 
-fn test_main_profile_changes_ssa_inline_budget() {
-	path := pgo_write_report('400 1.000ms 0.500ms 2500ns main__hot\n')!
+fn test_profile_inlines_hot_functions_by_source_module() {
+	check_pgo_inline('main', '')!
+	check_pgo_inline('builtin', '')!
+	check_pgo_inline('probe', 'probe.')!
+}
+
+fn check_pgo_inline(mod_name string, prefix string) ! {
+	path := pgo_write_report('400 1.000ms 0.500ms 2500ns ${mod_name}__hot\n')!
 	source := path + '.v'
 	defer {
 		os.rm(path) or {}
@@ -55,7 +61,7 @@ fn test_main_profile_changes_ssa_inline_budget() {
 	}
 	// Keep the callee between the ordinary and doubled budgets.
 	adds := ' + 1'.repeat(inline_budget)
-	os.write_file(source, 'fn hot(x int) int { return x${adds} }\nfn main() { _ = hot(0) }')!
+	os.write_file(source, 'module ${mod_name}\nfn hot(x int) int { return x${adds} }\nfn caller() int { return hot(0) }')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	mut a := p.parse_file(source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -64,14 +70,34 @@ fn test_main_profile_changes_ssa_inline_budget() {
 	tc.annotate_types()
 	assert tc.errors.len == 0, tc.errors.str()
 	transform.transform(mut a, tc)
-	m := ssa.build_with_used(a, map[string]bool{}, tc)
-	fi := m.func_index['hot'] or { panic('missing SSA function hot') }
+	mut m := ssa.build_with_used(a, map[string]bool{}, tc)
+	name := prefix + 'hot'
+	fi := m.func_index[name] or { panic('missing SSA function ' + name) }
+	caller := m.func_index[prefix + 'caller'] or { panic('missing caller') }
 	_, reason := inline_function_cost(m, fi)
 	assert reason == 'budget'
 	mut data := parse_pgo_report(path)!
 	cost, _ := inline_function_cost_with_pgo(m, fi, data)
-	assert cost > inline_budget
-	data.calls['hot'] = 0
+	assert cost > inline_budget, mod_name
+	data.calls[name] = 0
 	_, exact_reason := inline_function_cost_with_pgo(m, fi, data)
 	assert exact_reason == 'budget'
+	data.calls.delete(name)
+	inline_functions(mut m)
+	assert pgo_calls_target(m, caller, fi)
+	inline_functions_with_pgo(mut m, data)
+	assert !pgo_calls_target(m, caller, fi), mod_name
+}
+
+fn pgo_calls_target(m &ssa.Module, caller int, target int) bool {
+	for block in m.funcs[caller].blocks {
+		for id in m.blocks[block].instrs {
+			if callee := direct_callee(m, id) {
+				if callee == target {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

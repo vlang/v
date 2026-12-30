@@ -2,6 +2,8 @@ module optimize
 
 import os
 import strconv
+import v.gen.c.naming
+import v.ssa
 
 // PgoData carries profile counts parsed from a `-profile` report.
 // Names are the V `module__fn` spellings the report writes; `calls` and
@@ -45,16 +47,26 @@ pub fn parse_pgo_report(path string) !PgoData {
 // pgo_is_hot reports whether a function is among the hottest few call sites.
 // It requires the data to have a meaningful maximum so that cold programs
 // with tiny call counts stay on the ordinary budget.
-fn pgo_is_hot(data &PgoData, name string, is_main_module bool) bool {
+fn pgo_is_hot(data &PgoData, name string, kind ssa.ProfileKind) bool {
 	if data.max_calls < 100 {
 		return false
 	}
-	// Only plain main functions have a predictable main__ prefix in the report.
+	// Match profile_v1_fn_name without guessing a module from a suffix.
 	calls := data.calls[name] or {
-		if !is_main_module || name.contains('.') || name.contains('__') {
+		if name.contains('__') {
 			return false
 		}
-		data.calls['main__' + name]
+		cname := match name {
+			'free', 'panic' { 'v_' + name }
+			else { naming.c_name(name) }
+		}
+		report_name := match kind {
+			.main { 'main__' + cname }
+			.builtin { 'builtin__' + cname }
+			.imported { cname }
+			.exact { return false }
+		}
+		data.calls[report_name]
 	}
 	return calls >= data.max_calls / 4
 }

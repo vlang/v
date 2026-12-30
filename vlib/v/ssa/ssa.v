@@ -465,6 +465,14 @@ pub enum Linkage {
 	internal
 }
 
+// ProfileKind distinguishes source functions that share the same SSA spelling.
+pub enum ProfileKind as u8 {
+	exact
+	main
+	builtin
+	imported
+}
+
 // Function represents function data used by ssa.
 pub struct Function {
 pub mut:
@@ -473,7 +481,7 @@ pub mut:
 	typ            TypeID
 	blocks         []BlockID
 	params         []ValueID
-	is_main_module bool // Main and builtin functions both have unqualified SSA names.
+	profile_kind   ProfileKind
 	is_c_extern    bool // C-language extern function (no V body)
 	is_variadic    bool
 	variadic_start int

@@ -120,7 +120,7 @@ fn inline_function_cost_with_pgo(m &ssa.Module, fi int, pgo ?PgoData) (int, stri
 		inline_budget
 	}
 	// Profile-guided inlining: hot callees may spend twice the budget.
-	if pgo != none && pgo_is_hot(&pgo, func.name, func.is_main_module) {
+	if pgo != none && pgo_is_hot(&pgo, func.name, func.profile_kind) {
 		budget *= 2
 	}
 	// Leave operations with dedicated ARM64 lowering visible to codegen.
