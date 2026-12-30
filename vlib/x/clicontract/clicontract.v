@@ -120,12 +120,12 @@ fn redact_text(s string, scan_json bool) string {
 		if value > i {
 			quoted := value < s.len && s[value] == `"`
 			inner := if quoted { value + 1 } else { value }
-			nested, _, inner_quoted := key_value_start(s, inner)
+			key, nested, inner_quoted := assignment_start(s, inner)
 			if nested > inner && (!quoted || inner_quoted)
 				&& !s[value..nested].contains_any('\r\n') {
-				out.write_string(s[i..inner])
-				nested_key = inner
-				i = inner
+				out.write_string(s[i..key])
+				nested_key = key
+				i = key
 				continue
 			}
 			json_field := quoted_key && colon
@@ -287,8 +287,22 @@ fn key_separator(s string, start int, quoted bool) int {
 	return j
 }
 
+// Look ahead from the full name, including prefixes such as -- or DB_.
+// Resume scanning at the matching suffix so nested colon assignments keep their context.
+fn assignment_start(s string, start int) (int, int, bool) {
+	for i := start; i < s.len && (s[i].is_alnum() || s[i] in [`_`, `-`]); i++ {
+		if i == start || s[i - 1] in [`_`, `-`] {
+			value, _, quoted := key_value_start(s, i)
+			if value > i {
+				return i, value, quoted
+			}
+		}
+	}
+	return 0, 0, false
+}
+
 fn key_value_start(s string, i int) (int, bool, bool) {
-	if !at_word_start(s, i) {
+	if !at_word_start(s, i) && s[i - 1] !in [`_`, `-`] {
 		return 0, false, false
 	}
 	for key in ['api_key', 'api-key', 'apikey', 'token', 'secret', 'password'] {
@@ -296,7 +310,7 @@ fn key_value_start(s string, i int) (int, bool, bool) {
 			continue
 		}
 		mut j := i + key.len
-		quoted := i > 0 && s[i - 1] == `"` && j < s.len && s[j] == `"`
+		quoted := j < s.len && s[j] == `"` && name_is_quoted(s, i)
 		if quoted {
 			j++
 		}
@@ -312,6 +326,15 @@ fn key_value_start(s string, i int) (int, bool, bool) {
 		return j, colon, quoted
 	}
 	return 0, false, false
+}
+
+// name_is_quoted reports whether a `"` precedes the name that contains position `i`.
+fn name_is_quoted(s string, i int) bool {
+	mut start := i
+	for start > 0 && (s[start - 1].is_alnum() || s[start - 1] in [`_`, `-`]) {
+		start--
+	}
+	return start > 0 && s[start - 1] == `"`
 }
 
 fn value_bounds(s string, start int, colon bool) (int, int) {
@@ -375,7 +398,7 @@ fn text_value_end(s string, start int, json_field bool) int {
 				k++
 				// Treat an ambiguous fragment ending in = before whitespace as padding.
 				if k < s.len && s[k] in [` `, `\t`] {
-					value, _, _ := key_value_start(s, key)
+					_, value, _ := assignment_start(s, key)
 					if quoted || value > key {
 						break
 					}

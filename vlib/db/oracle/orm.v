@@ -51,6 +51,12 @@ pub fn (mut db Connection) insert(table orm.Table, data orm.QueryData) ! {
 	}
 	db.exec(query.trim_string_right(';'), params)!
 	db.last_insert_table = table.name
+	// A retained auto field supplied its own value, so CURRVAL may still
+	// refer to an earlier insert on this session.
+	if converted.auto_fields.len > 0 {
+		db.last_insert_sequence = ''
+		return
+	}
 	db.last_insert_sequence = db.sequences[table.name]
 	// A different connection may have created the table. The original insert
 	// still carries the serial field, before orm_stmt_gen omits its value.

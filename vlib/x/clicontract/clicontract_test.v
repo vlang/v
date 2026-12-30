@@ -102,6 +102,9 @@ fn test_redact_nested_credentials() {
 		'token=password="abc"suffix ok':            'token=password=[REDACTED] ok'
 		'token=secret:\nnext diagnostic':           'token=[REDACTED]\nnext diagnostic'
 		'token: "password": "sample value"':        'token: "password": "[REDACTED]"'
+		'token=DB_PASSWORD:"sample value" ok':      'token=DB_PASSWORD:[REDACTED] ok'
+		'token: --password="sample value" ok':      'token: --password=[REDACTED] ok'
+		'token: "access_token": "sample value"':    'token: "access_token": "[REDACTED]"'
 		'invalid token: api_key="sample value"':    'invalid token: api_key=[REDACTED]'
 		'secret: Password = "sample value" failed': 'secret: Password = [REDACTED] failed'
 		'"token": Bearer sample':                   '"token": [REDACTED]'
@@ -190,9 +193,10 @@ fn test_structured_diagnostic_boundaries() {
 
 fn test_multiline_json_keys() {
 	for input, expected in {
-		'{"password"\n: "sample","ok":true}':     '{"password"\n: "[REDACTED]","ok":true}'
-		'[{"token" \r\n\t:\n [1,2],"msg":"ok"}]': '[{"token" \r\n\t:\n "[REDACTED]","msg":"ok"}]'
-		'{"ok":true,"secret"\n:\n"value"}':       '{"ok":true,"secret"\n:\n"[REDACTED]"}'
+		'{"access_token"\n:null,"db-password":"sample value","ok":true}': '{"access_token"\n:"[REDACTED]","db-password":"[REDACTED]","ok":true}'
+		'{"password"\n: "sample","ok":true}':                             '{"password"\n: "[REDACTED]","ok":true}'
+		'[{"token" \r\n\t:\n [1,2],"msg":"ok"}]':                         '[{"token" \r\n\t:\n "[REDACTED]","msg":"ok"}]'
+		'{"ok":true,"secret"\n:\n"value"}':                               '{"ok":true,"secret"\n:\n"[REDACTED]"}'
 	} {
 		once := redact_secrets(input)
 		assert once == expected
@@ -205,10 +209,11 @@ fn test_multiline_json_keys() {
 
 fn test_padding_before_diagnostic_text() {
 	for input, expected in {
-		'token=abc,def= failed':               'token=[REDACTED] failed'
-		'token=abc,c2VjcmV0MTI= failed':       'token=[REDACTED] failed'
-		'token=abc,def=\tfailed':              'token=[REDACTED]\tfailed'
-		'token=abc,secret= "sample value" ok': 'token=[REDACTED],secret= [REDACTED] ok'
+		'token=abc,def= failed':                    'token=[REDACTED] failed'
+		'token=abc,c2VjcmV0MTI= failed':            'token=[REDACTED] failed'
+		'token=abc,def=\tfailed':                   'token=[REDACTED]\tfailed'
+		'token=abc,DB_PASSWORD= "sample value" ok': 'token=[REDACTED],DB_PASSWORD= [REDACTED] ok'
+		'token=abc,secret= "sample value" ok':      'token=[REDACTED],secret= [REDACTED] ok'
 	} {
 		assert redact_secrets(input) == expected
 		assert redact_secrets(expected) == expected
@@ -237,5 +242,39 @@ fn test_redact_compact_json_credentials() {
 		assert once == expected
 		assert redact_secrets(once) == once
 		_ := json2.decode[json2.Any](once)!
+	}
+}
+
+fn test_redact_prefixed_secret_names() {
+	for input, expected in {
+		'ran: tool --password=hunter2 --verbose': 'ran: tool --password=[REDACTED] --verbose'
+		'-token=abcdef':                          '-token=[REDACTED]'
+		'DB_PASSWORD=hunter2':                    'DB_PASSWORD=[REDACTED]'
+		'access_token=abcdef':                    'access_token=[REDACTED]'
+		'client_secret: abcdef':                  'client_secret: [REDACTED]'
+		'X-Api-Key: abcdef':                      'X-Api-Key: [REDACTED]'
+		'{"access_token":"abc def","id":"x"}':    '{"access_token":"[REDACTED]","id":"x"}'
+		'{"db-password" : "abcdef"}':             '{"db-password" : "[REDACTED]"}'
+	} {
+		assert redact_secrets(input) == expected
+		assert redact_secrets(expected) == expected
+	}
+}
+
+fn test_redact_preserves_other_names() {
+	for input in [
+		'--password-file=creds.txt',
+		'token_count=12',
+		'max_tokens=100',
+		'tokenizer=bpe',
+		'mytoken=abc',
+		'--password is required',
+		'missing access_token',
+		'use "access_token"',
+		'task-sk-abcdefgh',
+		'my_ghp_1234567890',
+		'non-bearer abcdefgh',
+	] {
+		assert redact_secrets(input) == input
 	}
 }

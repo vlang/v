@@ -1971,8 +1971,8 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 				&& child.value in tc.ownership_state().owned_vars {
 				// A direct return of &local can promote local to the heap.
 				for ancestor in visited {
-					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal,
-						.array_init, .map_init] {
+					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal, .array_init,
+						.map_init] {
 						return tc.returned_receiver_local_storage_name(child.value)
 					}
 				}
@@ -3830,6 +3830,9 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 			if literal.starts_with('-') {
 				tc.record_notice_at(.return_mismatch, 'cannot use a negative value as value of type `${expected.name()}` in return argument', child_id, tc.a.node(child_id).pos)
 				return
+			}
+			if !is_custom_integer(expected) {
+				tc.check_integer_literal_cast_overflow(child_id, *child_value, child_id, expected)
 			}
 		}
 	}
@@ -13195,7 +13198,7 @@ fn callback_param_flow_key(callback_param_idx int, source_param_idx int) u32 {
 
 // prepare_callback_param_flows computes call_param_flows_to_callback for each
 // function-valued parameter of every source function, and the `mut` parameter storage
-// sources of the callees of functions that call `.map()`, before transform runs.
+// sources of the callees in the arguments of `.map()` calls, before transform runs.
 // Transform lowers bodies in place, in parallel workers, so a later query can read
 // a callee that is already lowered or being lowered: `chosen := match c { true {
 // callback } else { other } }` then reads `chosen := __match_val_1`, and the flow
@@ -13203,7 +13206,8 @@ fn callback_param_flow_key(callback_param_idx int, source_param_idx int) u32 {
 // parameter through a rebound `mut` alias no longer shows that store, and lowering a
 // `.map()` then frees a source whose element address the helper kept. Only functions in
 // `used_fns` are summarized when it is not empty: the queries come from calls in
-// reachable bodies.
+// reachable bodies. Code outside functions, such as the top-level statements of a script and
+// the initializers of constants, globals and struct fields, is always searched for `.map()`.
 // Queries for other pairs and functions, such as generic specializations created
 // later, still walk the body.
 pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]bool) {
@@ -13217,6 +13221,7 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 			.file {
 				tc.cur_file = node.value
 				cur_mod = tc.file_modules[node.value] or { '' }
+				tc.prepare_array_map_callee_storage_sources(flat.NodeId(i), mut summary)
 			}
 			.module_decl {
 				cur_mod = node.value
@@ -13261,6 +13266,10 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 					summary.flows[i] = pairs.move()
 				}
 			}
+			.const_decl, .global_decl, .struct_decl {
+				// The parser can store one, such as an anonymous struct, outside its file node.
+				tc.prepare_array_map_callee_storage_sources(flat.NodeId(i), mut summary)
+			}
 			else {}
 		}
 	}
@@ -13270,26 +13279,38 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 }
 
 // prepare_array_map_callee_storage_sources records call_param_storage_source_params for
-// the callees of a function that calls `.map()`. Transform asks about them only while it
-// lowers such a call, to learn whether a callee keeps the address of a mapped element.
-fn (mut tc TypeChecker) prepare_array_map_callee_storage_sources(fn_id flat.NodeId, mut summary CallbackParamFlows) {
-	mut stack := [fn_id]
-	mut calls := []flat.NodeId{}
-	mut maps_array := false
+// the callees in the arguments of the `.map()` calls below root, which is a function, a
+// declaration, or a file, whose functions are left out. Transform asks about them only while
+// it lowers such an argument, to learn whether a callee keeps the address of a mapped
+// element. Callees elsewhere below root are left out: one summary can take exponential time
+// in a group of functions that call each other.
+fn (mut tc TypeChecker) prepare_array_map_callee_storage_sources(root flat.NodeId, mut summary CallbackParamFlows) {
+	mut stack := [root]
+	mut mapper_stack := []flat.NodeId{}
 	for stack.len > 0 {
 		id := stack.pop()
 		node := *(tc.checked_node(id) or { continue })
+		if node.kind == .fn_decl && id != root {
+			continue
+		}
 		if node.kind == .call && node.children_count > 0 {
-			calls << id
 			callee := tc.a.child_node(&node, 0)
 			if callee.kind == .selector && callee.value == 'map' {
-				maps_array = true
+				stack << tc.a.child(&node, 0)
+				mapper_stack << tc.children_from(&node, 1)
+				continue
 			}
 		}
 		stack << tc.a.children_of(&node)
 	}
-	if !maps_array {
-		return
+	mut calls := []flat.NodeId{}
+	for mapper_stack.len > 0 {
+		id := mapper_stack.pop()
+		node := *(tc.checked_node(id) or { continue })
+		if node.kind == .call && node.children_count > 0 {
+			calls << id
+		}
+		mapper_stack << tc.a.children_of(&node)
 	}
 	for id in calls {
 		call := tc.a.nodes[int(id)]

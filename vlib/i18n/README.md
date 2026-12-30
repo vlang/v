@@ -141,8 +141,9 @@ and normalizes negative zero. NaN and infinity retain their ordinary string repr
 
 Currency formatting recognizes USD, EUR, GBP, JPY, CHF, CNY, CAD, and AUD; unknown codes use
 the code as a symbol and two fractional digits. Negative amounts put the sign before a prefixed
-currency symbol. Percent formatting multiplies a ratio by 100
-and uses one fractional digit. Dates omit time and use month/day/year for English,
+currency symbol. Percent formatting shifts the decimal point two places before rounding
+to one fractional digit, so `0.0055` becomes `0.6%` in English.
+Dates omit time and use month/day/year for English,
 day.month.year for German, and day/month/year for French.
 
 `compare_collated` and `sort_collated` use ASCII case folding, selected Latin accent and

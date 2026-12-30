@@ -231,11 +231,11 @@ fn stdlib_doc_json(ws &Workspace, symbol string, limit int, offset int) string {
 	w.string(name)
 	w.key('module_path')
 	w.string(ws.relative(dir))
-	w.key('found')
-	w.boolean(true)
 	w.key('module_doc')
 	w.string(module_doc(files))
 	if member == '' {
+		w.key('found')
+		w.boolean(true)
 		docs := symbol_docs(ws, dir)
 		mut start := if offset < 0 { 0 } else { offset }
 		if start > docs.len {
@@ -273,9 +273,9 @@ fn stdlib_doc_json(ws &Workspace, symbol string, limit int, offset int) string {
 			matches << doc
 		}
 	}
+	w.key('found')
+	w.boolean(matches.len > 0)
 	if matches.len == 0 {
-		w.key('found')
-		w.boolean(false)
 		w.key('hint')
 		w.string("`${member}` is not documented in `${name}`; call it without a member to list the module's documented symbols")
 		w.end_object()

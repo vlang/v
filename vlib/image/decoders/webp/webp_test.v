@@ -990,3 +990,13 @@ fn test_metadata_of_a_truncated_file_is_an_error() ! {
 	decode_metadata(data[..data.len / 2]) or { return }
 	return error('expected an error for a truncated file')
 }
+
+fn test_lossy_alpha_flag_without_alpha_chunk() ! {
+	data := read_golden('lossy_rgb_8', 'webp')!
+	original := decode(data)!
+	header := chunk_bytes('VP8X', vp8x_bytes(0x10, original.width, original.height))
+	extended := riff_wrap('WEBP', [header, data[12..]])
+	img := decode(extended)!
+	assert img.rgba == original.rgba
+	assert img.rgba[3] == 255
+}

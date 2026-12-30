@@ -35,7 +35,7 @@ fn (mut fdr Finder) configure_from_arguments(args []string) {
 	} else {
 		fdr.name = args[1]
 	}
-	if fdr.name.contains('-') {
+	if fdr.symbol != .regexp && fdr.name.contains('-') {
 		make_and_print_error('It seems you forgot positional arg name:', [], fdr.name)
 	}
 	fdr.visib.set_from_str(cmdline.option(args, '-vis', '${Visibility.all}'))

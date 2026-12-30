@@ -7,6 +7,10 @@ import strings
 pub struct Animation {
 pub mut:
 	target_id      string
+	target_path    []int
+	kind           string
+	path_attr      string
+	rotate         string
 	transform_type string
 	attr           string
 	begin          f64    = 0
@@ -36,15 +40,19 @@ pub:
 // collect_animations gathers all SMIL animation elements in the document.
 pub fn collect_animations(doc &Document) []Animation {
 	mut out := []Animation{}
-	collect_animations_in(&doc.root, mut out)
+	collect_animations_in(&doc.root, mut out, [])
 	return out
 }
 
-fn collect_animations_in(e &Element, mut out []Animation) {
-	for child in e.children {
+fn collect_animations_in(e &Element, mut out []Animation, path []int) {
+	for i, child in e.children {
+		mut child_path := path.clone()
+		child_path << i
 		if child.tag in ['animate', 'animateTransform', 'animateMotion', 'set'] {
 			mut a := Animation{
-				target_id: child.get_attr('href')
+				target_id:   child.get_attr('href')
+				target_path: path.clone()
+				kind:        child.tag
 			}
 			if a.target_id == '' {
 				a.target_id = child.get_attr('xlink:href')
@@ -60,12 +68,22 @@ fn collect_animations_in(e &Element, mut out []Animation) {
 				a.attr = 'transform'
 				a.transform_type = child.get_attr('type')
 			}
-			a.begin = timing_number(child.get_attr('begin'))
-			a.dur = timing_number(child.get_attr('dur'))
-			if a.dur <= 0 {
-				a.dur = 1
+			if child.tag == 'animateMotion' {
+				a.path_attr = child.get_attr('path')
+				a.rotate = child.get_attr('rotate')
 			}
-			a.repeat = repeat_number(child.get_attr('repeatCount'), child.get_attr('repeatDur'))
+			a.begin = timing_number(child.get_attr('begin'))
+			dur_s := child.get_attr('dur')
+			if dur_s == 'indefinite' {
+				a.dur = math.inf(1)
+			} else if dur_s == '' {
+				// <set> without dur is indefinite; other animations default to 1s.
+				a.dur = if child.tag == 'set' { math.inf(1) } else { 1 }
+			} else {
+				a.dur = timing_number(dur_s)
+			}
+			a.repeat = repeat_number(child.get_attr('repeatCount'),
+				child.get_attr('repeatDur'), a.dur)
 			a.fill = if child.get_attr('fill') != '' { child.get_attr('fill') } else { 'remove' }
 			a.calc_mode = if child.get_attr('calcMode') != '' {
 				child.get_attr('calcMode')
@@ -77,12 +95,24 @@ fn collect_animations_in(e &Element, mut out []Animation) {
 			a.by = child.get_attr('by')
 			a.values = split_values(child.get_attr('values'))
 			a.key_times = split_numbers(child.get_attr('keyTimes'))
+			a.key_splines = parse_key_splines(child.get_attr('keySplines'))
 			a.additive = child.get_attr('additive')
 			a.accumulate = child.get_attr('accumulate')
 			out << a
 		}
-		collect_animations_in(&child, mut out)
+		collect_animations_in(&child, mut out, child_path)
 	}
+}
+
+fn parse_key_splines(s string) []KeySpline {
+	mut out := []KeySpline{}
+	for part in s.split(',') {
+		nums := parse_number_list(part)
+		if nums.len >= 4 {
+			out << KeySpline{ x1: nums[0], y1: nums[1], x2: nums[2], y2: nums[3] }
+		}
+	}
+	return out
 }
 
 fn timing_number(s string) f64 {
@@ -116,12 +146,25 @@ fn timing_number(s string) f64 {
 	return parse_number(v) or { 0 }
 }
 
-fn repeat_number(count string, dur string) f64 {
+fn repeat_number(count string, dur string, dur_seconds f64) f64 {
 	if count == 'indefinite' || dur == 'indefinite' {
 		return math.inf(1)
 	}
+	mut by_count := 0.0
+	mut has_count := false
 	if count != '' {
-		return parse_number(count) or { 1 }
+		by_count = parse_number(count) or { 1 }
+		has_count = true
+	}
+	if dur != '' && dur_seconds > 0 && dur_seconds < 1e100 {
+		by_dur := timing_number(dur) / dur_seconds
+		if has_count {
+			return math.min(by_count, by_dur)
+		}
+		return by_dur
+	}
+	if has_count {
+		return by_count
 	}
 	return 1
 }
@@ -153,36 +196,258 @@ fn split_numbers(s string) []f64 {
 // the animated attribute values applied. CSS @keyframes are included.
 pub fn snapshot_at(doc &Document, time f64) !Document {
 	mut result := parse_svg(doc.to_svg(WriteOptions{ minify: true })) or { return err }
-	animations := collect_animations(doc)
-	for a in animations {
-		if a.target_id == '' || a.attr == '' {
+	animations := collect_animations(&result)
+	for i in 0 .. animations.len {
+		mut a := animations[i]
+		if a.target_id != '' {
+			if p := find_path_by_id(&result.root, a.target_id, []) {
+				a.target_path = p
+			}
+		}
+		if a.kind == 'animateMotion' {
+			apply_at_path(mut result.root, a.target_path, a, time, result.css, true)
 			continue
 		}
-		result.root.apply_animation(a, time)
+		if a.attr == '' {
+			continue
+		}
+		apply_at_path(mut result.root, a.target_path, a, time, result.css, false)
 	}
+	apply_css_animations(mut result, time)
 	return result
 }
 
-fn (mut e Element) apply_animation(a Animation, time f64) bool {
-	if e.id() == a.target_id {
-		mut animation := a
-		by_only := a.by != '' && a.from == '' && a.to == '' && a.values.len == 0
-		if by_only && a.transform_type == '' {
-			animation.from = e.get_attr(a.attr)
+fn find_path_by_id(e &Element, id string, path []int) ?[]int {
+	if e.id() == id {
+		return path
+	}
+	for i, child in e.children {
+		mut next_path := path.clone()
+		next_path << i
+		if p := find_path_by_id(&child, id, next_path) {
+			return p
 		}
-		value := eval_animation(animation, time) or { return true }
-		base := e.get_attr(a.attr)
-		if by_only && a.transform_type != '' && base != '' && base != 'none' {
-			e.set_attr(a.attr, '${base} ${value}')
+	}
+	return none
+}
+
+fn apply_at_path(mut e Element, path []int, a Animation, time f64, rules []CssRule,
+	is_motion bool) {
+	if path.len == 0 {
+		if is_motion {
+			apply_motion(mut e, a, time)
 		} else {
-			e.set_attr(a.attr, value)
+			apply_animation_at(mut e, a, time, rules)
 		}
-		return true
+		return
 	}
-	for mut child in e.children {
-		if child.apply_animation(a, time) { return true }
+	idx := path[0]
+	if idx >= 0 && idx < e.children.len {
+		apply_at_path(mut e.children[idx], path[1..], a, time, rules, is_motion)
 	}
-	return false
+}
+
+fn css_property_names() []string {
+	return ['fill', 'stroke', 'stroke-width', 'opacity', 'fill-opacity', 'stroke-opacity', 'fill-rule',
+		'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray',
+		'stroke-dashoffset', 'font-family', 'font-size', 'font-weight', 'text-anchor', 'filter',
+		'clip-path', 'mask', 'display', 'visibility', 'stop-color', 'stop-opacity', 'color']
+}
+
+fn base_value(e &Element, attr string, rules []CssRule) string {
+	if attr == '' {
+		return ''
+	}
+	if attr in css_property_names() {
+		v := computed_style(e, rules).get(attr)
+		if v != '' {
+			return v
+		}
+	}
+	return e.get_attr(attr)
+}
+
+fn set_animated_value(mut e Element, attr string, value string) {
+	e.set_attr(attr, value)
+	if attr in css_property_names() {
+		// Inline style wins over stylesheet rules in computed_style, so
+		// animated values must land there to override a style attribute.
+		e.style.set(attr, value)
+	}
+}
+
+struct TransformPart {
+	name string
+	args []f64
+}
+
+// parse_transform_list splits a transform attribute into named functions.
+fn parse_transform_list(input string) []TransformPart {
+	mut out := []TransformPart{}
+	mut s := input.trim_space()
+	for s.len > 0 {
+		p := skip_ws(s, 0)
+		s = s[p..]
+		if s.len == 0 {
+			break
+		}
+		mut name_end := 0
+		for name_end < s.len && ((s[name_end] >= `a` && s[name_end] <= `z`)
+			|| (s[name_end] >= `A` && s[name_end] <= `Z`)) {
+			name_end++
+		}
+		if name_end == 0 {
+			break
+		}
+		name := s[0..name_end]
+		mut p2 := skip_ws(s, name_end)
+		if p2 >= s.len || s[p2] != `(` {
+			break
+		}
+		p2++
+		mut args := []f64{}
+		for {
+			p2 = skip_ws(s, p2)
+			if p2 >= s.len {
+				break
+			}
+			if s[p2] == `)` {
+				p2++
+				break
+			}
+			n := scan_number(s, p2) or { break }
+			args << n.value
+			p2 += n.consumed
+			p2 = skip_ws(s, p2)
+			if p2 < s.len && s[p2] == `,` {
+				p2++
+			}
+		}
+		out << TransformPart{ name: name, args: args }
+		s = s[p2..]
+	}
+	return out
+}
+
+// transform_from_for_type extracts the numeric arguments of the base
+// transform function of the given type, falling back to zeros of the
+// arity of `to`.
+fn transform_from_for_type(base string, typ string, to string) string {
+	if base != '' {
+		for part in parse_transform_list(base) {
+			if part.name == typ {
+				return part.args.map(fmt_num(it)).join(' ')
+			}
+		}
+	}
+	arity := parse_number_list(to).len
+	return []string{len: math.max(1, arity), init: '0'}.join(' ')
+}
+
+fn apply_animation_at(mut e Element, a Animation, time f64, rules []CssRule) {
+	mut animation := a
+	base := base_value(&e, a.attr, rules)
+	by_only := a.by != '' && a.from == '' && a.to == '' && a.values.len == 0
+	if by_only && a.transform_type == '' {
+		animation.from = base
+	} else if a.to != '' && a.from == '' && a.by == '' && a.values.len == 0
+		&& a.calc_mode != 'discrete' && a.kind != 'set' {
+		// A `to`-only animation starts from the current value.
+		if a.transform_type != '' {
+			animation.from = transform_from_for_type(base, a.transform_type, a.to)
+		} else {
+			animation.from = base
+		}
+	}
+	mut value := eval_animation(animation, time) or { return }
+	if a.additive == 'sum' && !(by_only && a.transform_type == '') {
+		if a.transform_type != '' {
+			if base != '' && base != 'none' {
+				value = '${base} ${value}'
+			}
+		} else if a.attr != '' && base != '' {
+			if combined := numeric_components(base, value, 1, true) {
+				value = combined
+			}
+		}
+	} else if by_only && a.transform_type != '' && base != '' && base != 'none' {
+		value = '${base} ${value}'
+	}
+	set_animated_value(mut e, a.attr, value)
+}
+
+// motion_progress returns the 0..1 progress of an animateMotion at time t.
+fn motion_progress(a Animation, t f64) ?f64 {
+	if t < a.begin || a.dur <= 0 || a.repeat <= 0 {
+		return none
+	}
+	elapsed := t - a.begin
+	finished := elapsed >= a.dur * a.repeat
+	if finished && a.fill != 'freeze' {
+		return none
+	}
+	cycles := if finished { a.repeat } else { elapsed / a.dur }
+	mut iteration := math.floor(cycles)
+	mut progress := cycles - iteration
+	if finished && progress == 0 {
+		iteration--
+		progress = 1
+	}
+	if iteration < 0 {
+		return none
+	}
+	return clamp_limits(progress, 0, 1)
+}
+
+fn apply_motion(mut e Element, a Animation, time f64) {
+	progress := motion_progress(a, time) or { return }
+	if a.path_attr == '' {
+		return
+	}
+	p := parse_path(a.path_attr) or { return }
+	polys := p.flatten(0.25)
+	mut total := 0.0
+	for poly in polys {
+		for i in 1 .. poly.len {
+			total += math.sqrt(f64(poly[i].x - poly[i - 1].x) * f64(poly[i].x - poly[i - 1].x) +
+				f64(poly[i].y - poly[i - 1].y) * f64(poly[i].y - poly[i - 1].y))
+		}
+	}
+	if total <= 0 {
+		return
+	}
+	mut target := progress * total
+	mut point := Vec2{}
+	mut found := false
+	for poly in polys {
+		if found {
+			break
+		}
+		for i in 1 .. poly.len {
+			seg := math.sqrt(f64(poly[i].x - poly[i - 1].x) * f64(poly[i].x - poly[i - 1].x) +
+				f64(poly[i].y - poly[i - 1].y) * f64(poly[i].y - poly[i - 1].y))
+			if target <= seg {
+				t := if seg > 0 { target / seg } else { 0 }
+				point = Vec2{
+					x: f32(f64(poly[i - 1].x) + (f64(poly[i].x) - f64(poly[i - 1].x)) * t)
+					y: f32(f64(poly[i - 1].y) + (f64(poly[i].y) - f64(poly[i - 1].y)) * t)
+				}
+				found = true
+				break
+			}
+			target -= seg
+		}
+	}
+	if !found {
+		point = polys.last().last()
+	}
+	mut t := 'translate(${fmt_num(f64(point.x))} ${fmt_num(f64(point.y))})'
+	if a.rotate != '' && a.rotate != 'auto' {
+		deg := parse_number(a.rotate) or { 0 }
+		t += ' rotate(${fmt_num(deg)})'
+	}
+	base := e.get_attr('transform')
+	e.set_attr('transform', if base != '' && base != 'none' { '${base} ${t}' } else { t })
 }
 
 // eval_animation computes the animated value, including finite repeat and freeze behavior.
@@ -196,7 +461,7 @@ pub fn eval_animation(a Animation, t f64) !string {
 	cycles := if finished { a.repeat } else { elapsed / a.dur }
 	mut iteration := math.floor(cycles)
 	mut progress := cycles - iteration
-	if finished && progress == 0 {
+	if finished && progress == 0 && iteration > 0 {
 		iteration--
 		progress = 1
 	}
@@ -221,6 +486,34 @@ pub fn eval_animation(a Animation, t f64) !string {
 	return value
 }
 
+fn spline_progress(a Animation, interval int, local f64) f64 {
+	if a.calc_mode != 'spline' || interval < 0 || interval >= a.key_splines.len {
+		return local
+	}
+	ks := a.key_splines[interval]
+	return cubic_bezier_y(local, ks.x1, ks.y1, ks.x2, ks.y2)
+}
+
+fn cubic_bezier_y(x f64, x1 f64, y1 f64, x2 f64, y2 f64) f64 {
+	bx := fn [x1, x2] (t f64) f64 {
+		return 3 * (1 - t) * (1 - t) * t * x1 + 3 * (1 - t) * t * t * x2 + t * t * t
+	}
+	by := fn [y1, y2] (t f64) f64 {
+		return 3 * (1 - t) * (1 - t) * t * y1 + 3 * (1 - t) * t * t * y2 + t * t * t
+	}
+	mut lo := 0.0
+	mut hi := 1.0
+	for _ in 0 .. 24 {
+		mid := (lo + hi) / 2
+		if bx(mid) < x {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return by((lo + hi) / 2)
+}
+
 fn animation_sample(a Animation, vals []string, progress f64) string {
 	if vals.len == 1 || progress >= 1 { return vals.last() }
 	discrete := a.calc_mode == 'discrete'
@@ -230,7 +523,9 @@ fn animation_sample(a Animation, vals []string, progress f64) string {
 			if progress < a.key_times[i] {
 				span := a.key_times[i] - a.key_times[i - 1]
 				if discrete || span <= 0 { return vals[i - 1] }
-				return interpolate_values(vals[i - 1], vals[i], clamp_limits((progress - a.key_times[i - 1]) / span, 0, 1))
+				mut local := clamp_limits((progress - a.key_times[i - 1]) / span, 0, 1)
+				local = spline_progress(a, i - 1, local)
+				return interpolate_values(vals[i - 1], vals[i], local)
 			}
 		}
 		return vals.last()
@@ -238,7 +533,8 @@ fn animation_sample(a Animation, vals []string, progress f64) string {
 	idx := int(math.floor(scaled))
 	if idx >= vals.len - 1 { return vals.last() }
 	if discrete { return vals[idx] }
-	return interpolate_values(vals[idx], vals[idx + 1], scaled - f64(idx))
+	local := spline_progress(a, idx, scaled - f64(idx))
+	return interpolate_values(vals[idx], vals[idx + 1], local)
 }
 
 fn numeric_components(base string, other string, t f64, additive bool) ?string {
@@ -307,15 +603,21 @@ pub fn parse_keyframes(css string) map[string][]Keyframe {
 			bopen := block.index('{') or { continue }
 			bclose := block.index_after('}', bopen) or { continue }
 			sel := block[0..bopen].trim_space()
-			offset := if sel == 'from' {
-				0.0
-			} else if sel == 'to' {
-				1.0
-			} else {
-				parse_number(sel.trim_right('%')) or { 0 } / 100
-			}
 			st := parse_style(block[bopen + 1..bclose]) or { Style{} }
-			frames << Keyframe{ offset: offset, style: st }
+			for token in sel.split(',') {
+				tok := token.trim_space()
+				if tok == '' {
+					continue
+				}
+				offset := if tok == 'from' {
+					0.0
+				} else if tok == 'to' {
+					1.0
+				} else {
+					parse_number(tok.trim_right('%')) or { 0 } / 100
+				}
+				frames << Keyframe{ offset: offset, style: st }
+			}
 		}
 		out[name] = frames
 		i = close + 1
@@ -346,4 +648,140 @@ fn keyframes_to_string(frames []Keyframe) string {
 		sb.write_string(';')
 	}
 	return sb.str()
+}
+
+// --- CSS keyframe evaluation in snapshot_at ---
+
+fn collect_style_texts(e &Element, mut out []string) {
+	if e.tag == 'style' && e.text.trim_space() != '' {
+		out << e.text
+	}
+	for i in 0 .. e.children.len {
+		collect_style_texts(&e.children[i], mut out)
+	}
+}
+
+fn apply_css_animations(mut doc Document, time f64) {
+	mut texts := []string{}
+	collect_style_texts(&doc.root, mut texts)
+	if texts.len == 0 {
+		return
+	}
+	frames := parse_keyframes(texts.join('\n'))
+	if frames.len == 0 {
+		return
+	}
+	apply_css_to_element(mut doc.root, frames, time, doc.css)
+}
+
+fn apply_css_to_element(mut e Element, frames map[string][]Keyframe, time f64,
+	rules []CssRule) {
+	if e.tag != 'style' && e.tag != 'title' && e.tag != 'desc' {
+		st := computed_style(&e, rules)
+		shorthand := st.get('animation')
+		if shorthand != '' {
+			apply_css_animation(mut e, shorthand, frames, time)
+		}
+	}
+	for mut child in e.children {
+		apply_css_to_element(mut child, frames, time, rules)
+	}
+}
+
+fn apply_css_animation(mut e Element, shorthand string, frames map[string][]Keyframe,
+	time f64) {
+	mut name := ''
+	mut duration := 0.0
+	mut delay := 0.0
+	mut iteration := 1.0
+	mut fill_mode := 'none'
+	mut duration_set := false
+	for tok in shorthand.fields() {
+		if tok in frames {
+			name = tok
+			continue
+		}
+		if tok.ends_with('ms') || tok.ends_with('s') {
+			v := timing_number(tok)
+			if !duration_set {
+				duration = v
+				duration_set = true
+			} else if delay == 0 {
+				delay = v
+			}
+			continue
+		}
+		if tok == 'infinite' {
+			iteration = math.inf(1)
+			continue
+		}
+		if tok in ['none', 'forwards', 'backwards', 'both'] {
+			fill_mode = tok
+			continue
+		}
+		if tok in ['linear', 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'step-start', 'step-end'] {
+			continue
+		}
+		v := parse_number(tok) or { continue }
+		iteration = v
+	}
+	if name == '' || duration <= 0 || !(name in frames) {
+		return
+	}
+	list := frames[name]
+	if list.len == 0 {
+		return
+	}
+	elapsed := time - delay
+	if elapsed < 0 {
+		if fill_mode in ['backwards', 'both'] {
+			apply_keyframe_at(mut e, list, 0)
+		}
+		return
+	}
+	if iteration < 1e100 && elapsed >= duration * iteration {
+		if fill_mode in ['forwards', 'both'] {
+			apply_keyframe_at(mut e, list, 1)
+		}
+		return
+	}
+	progress := math.fmod(elapsed / duration, 1.0)
+	apply_keyframe_at(mut e, list, progress)
+}
+
+fn apply_keyframe_at(mut e Element, list []Keyframe, progress f64) {
+	if progress <= list[0].offset {
+		for p in list[0].style.props {
+			e.style.set(p.name, p.value)
+		}
+		return
+	}
+	if progress >= list.last().offset {
+		for p in list.last().style.props {
+			e.style.set(p.name, p.value)
+		}
+		return
+	}
+	for i in 1 .. list.len {
+		if progress <= list[i].offset {
+			prev := list[i - 1]
+			next := list[i]
+			span := next.offset - prev.offset
+			local := if span > 0 { (progress - prev.offset) / span } else { 0 }
+			mut seen := map[string]bool{}
+			for p in prev.style.props {
+				seen[p.name] = true
+				nv := next.style.get(p.name)
+				e.style.set(p.name, interpolate_values(p.value,
+					if nv != '' { nv } else { p.value }, local))
+			}
+			for p in next.style.props {
+				if !(p.name in seen) {
+					pv := prev.style.get(p.name)
+					e.style.set(p.name, interpolate_values(if pv != '' { pv } else { p.value }, p.value, local))
+				}
+			}
+			return
+		}
+	}
 }

@@ -370,6 +370,15 @@ fn test_parse_type_aliases() {
 	}
 }
 
+fn test_array_literal_assignment_target() {
+	for target in ["['a']", '[1, 2]', '[]int{}'] {
+		diags := parse_unit_errors('fn main() { ${target} = [1] }')
+		assert diags.len == 1
+		assert diags[0].message == 'cannot assign to an array literal'
+	}
+	parse_unit_source('fn main() { mut a := [1]\n a = [2]\n a[0] = 3 }')
+}
+
 fn test_duplicate_fixed_array_marker() {
 	for expr in ['[1, 2]! !', '[1, 2]!!', '[1]! !'] {
 		diags := parse_unit_errors('fn main() { println(a == ${expr}) }')
@@ -823,6 +832,27 @@ fn test_unclosed_sizeof_in_array_size() {
 	parse_unit_source('struct Aa { x [64 - sizeof(u64)]u8\n y [sizeof([3]u8)]u8 }')
 }
 
+fn test_anonymous_struct_return_requires_function_body() {
+	diags := parse_unit_errors('fn f() struct {\n}\nfn main() {}')
+	assert diags.len == 1
+	assert diags[0].message == 'expected function body after anonymous struct return type'
+	parse_unit_source("fn f() struct { x int } { panic('unused') }")
+	parse_unit_source('fn C.f() struct { x int }')
+	parse_unit_source('comptime fn point() type { return struct { x int } }')
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('module.vh', 'module example\nfn f() struct { x int }')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+}
+
+fn test_missing_is_operand_type() {
+	for op in ['is', '!is'] {
+		diags := parse_unit_errors('fn main() { println(a ${op} ) }')
+		assert diags.len == 1
+		assert diags[0].message == 'expected type after `${op}`'
+		parse_unit_source('fn main() { println(a ${op} int) }')
+	}
+}
+
 fn test_unclosed_fixed_array_field_type() {
 	for source in ['struct Aa { y [nint\n}', 'struct Aa { y [nint }', 'struct Aa { y [n int }'] {
 		diags := parse_unit_errors(source)
@@ -844,6 +874,22 @@ fn test_unclosed_parenthesized_field_type() {
 fn test_unfinished_string_diagnostic() {
 	diags := parse_unit_errors("fn main() {\n\tx := 'unclosed }\n")
 	assert diags.any(it.message == 'unfinished string literal')
+}
+
+fn test_invalid_map_values_and_match_patterns() {
+	for closer in [')', ']'] {
+		diags := parse_unit_errors("fn main() { println({'a': ${closer}, 'b': 2}) }")
+		assert diags.len == 1
+		assert diags[0].message == 'invalid expression: unexpected token `${closer}`'
+	}
+	for op in ['==', '!=', '<', '<=', '>', '>='] {
+		diags := parse_unit_errors('fn main() { match 1 { 0, ${op} {} else {} } }')
+		assert diags.len == 1
+		assert diags[0].message == 'invalid expression: unexpected token `${op}`'
+	}
+	parse_unit_source("fn main() { println({'a': int(1), 'b': [2][0]}) }")
+	parse_unit_source('fn main() { match true { 1 == 1 {} else {} } }')
+	parse_unit_source('fn main() { match 1 { -1, 2 {} else {} } }')
 }
 
 fn test_stray_closing_parenthesis_at_statement_start() {

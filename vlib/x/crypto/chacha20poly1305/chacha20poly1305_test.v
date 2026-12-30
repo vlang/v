@@ -574,40 +574,128 @@ fn test_aead_decrypt_rejects_bad_tag_and_wipes_otkey() ! {
 	} else {
 		assert err.msg() == 'chacha20poly1305: unmatching tag'
 	}
+}
 
-	// Verify generated C wipes otkey and unauthenticated dst via crypto.subtle.secure_zero.
-	probe_path := os.join_path(os.vtmp_dir(), 'chacha20poly1305_zero_cgen_${os.getpid()}.v')
-	os.write_file(probe_path, 'import x.crypto.chacha20poly1305\nfn main() {\n\tkey := []u8{len: 32}\n\tnonce := []u8{len: 12}\n\tct := chacha20poly1305.encrypt([u8(1)], key, nonce, []) or { panic(err) }\n\t_ := chacha20poly1305.decrypt(ct, key, nonce, []) or { panic(err) }\n}\n')!
-	defer {
-		os.rm(probe_path) or {}
-	}
-	vflags := os.getenv('VFLAGS')
-	os.unsetenv('VFLAGS')
-	defer {
-		if vflags != '' {
-			os.setenv('VFLAGS', vflags, true)
-		}
-	}
-	res := os.exec([@VEXE, '-o', '-', probe_path])
-	assert res.exit_code == 0, res.output
-	sig := 'chacha20poly1305__Chacha20Poly1305__generic_crypt('
-	mut def_idx := -1
+// function_body returns the generated C of the function `name` in `source`.
+fn function_body(source string, name string) !string {
+	sig := '${name}('
 	mut search_from := 0
 	for {
-		found := res.output.index_after(sig, search_from) or { break }
-		line_end := res.output.index_after('\n', found) or { res.output.len }
-		if res.output[found..line_end].ends_with('{') {
-			def_idx = found
-			break
+		found := source.index_after(sig, search_from) or { break }
+		line_end := source.index_after('\n', found) or { source.len }
+		if source[found..line_end].ends_with('{') {
+			body_end := source.index_after('\n}\n', found) or { source.len }
+			return source[found..body_end]
 		}
 		search_from = found + sig.len
 	}
-	assert def_idx >= 0, 'generic_crypt definition missing from generated C'
-	body_end := res.output.index_after('\n}\n', def_idx) or { res.output.len }
-	generic_crypt_c := res.output[def_idx..body_end]
-	assert generic_crypt_c.contains('subtle__secure_zero(&otkey);')
-	assert generic_crypt_c.contains('subtle__secure_zero(&dst);')
-	// The scratch cipher and Poly1305 state must be released on every exit path.
-	assert generic_crypt_c.contains('chacha20__Cipher__free(')
-	assert generic_crypt_c.contains('poly1305__Poly1305__free(')
+	return error('${name}: definition missing from generated C')
+}
+
+// assert_contains_all asserts that the generated C of the function `name` has every one of `parts`.
+fn assert_contains_all(source string, name string, parts []string) ! {
+	body := function_body(source, name)!
+	for part in parts {
+		assert body.contains(part), '${name}: no ${part}'
+	}
+}
+
+// No test can read a local array after its function returned, so for those this looks at the
+// generated C: every local that holds a secret must be passed to `crypto.subtle`.
+fn test_generated_c_wipes_every_local_secret() ! {
+	probe_path := os.join_path(os.vtmp_dir(), 'chacha20poly1305_zero_cgen_${os.getpid()}.v')
+	// clones, since with `-autofree` a call takes over its arguments
+	os.write_file(probe_path, 'import x.crypto.chacha20
+import x.crypto.chacha20poly1305
+
+fn main() {
+	key := []u8{len: 32}
+	x_nonce := []u8{len: 24}
+	nonce := []u8{len: 12}
+	ct := chacha20poly1305.encrypt([u8(1)], key.clone(), x_nonce.clone(), [])!
+	_ := chacha20poly1305.decrypt(ct, key.clone(), x_nonce.clone(), [])!
+	psiv := chacha20poly1305.psiv_encrypt([u8(1)], key.clone(), nonce.clone(), [])!
+	_ := chacha20poly1305.psiv_decrypt(psiv, key.clone(), nonce.clone(), [])!
+	stream := chacha20.encrypt(key.clone(), nonce.clone(), [u8(1)])!
+	_ := chacha20.decrypt(key.clone(), nonce.clone(), stream)!
+}
+')!
+	defer {
+		os.rm(probe_path) or {}
+	}
+	// the flags of the test run must not reach the compiler run below
+	for name in ['VFLAGS', 'VOSARGS'] {
+		value := os.getenv(name)
+		os.unsetenv(name)
+		defer(fn) {
+			if value != '' {
+				os.setenv(name, value, true)
+			}
+		}
+	}
+	for autofree in [false, true] {
+		mut args := [@VEXE]
+		if autofree {
+			args << '-autofree'
+		}
+		args << ['-o', '-', probe_path]
+		res := os.exec(args)
+		assert res.exit_code == 0, res.output
+		// with `-autofree` the compiler releases the cipher, so only its content is wiped
+		cipher_end := if autofree { 'chacha20__Cipher__wipe(' } else { 'chacha20__Cipher__free(' }
+		expected := {
+			'chacha20poly1305__Chacha20Poly1305__generic_crypt': [
+				'subtle__secure_zero(&otkey);',
+				'subtle__secure_zero(&dst);',
+				'subtle__secure_zero(&tag);',
+				cipher_end,
+			]
+			'chacha20poly1305__new_psiv':                        [
+				'secure_zero_memory((void*)(&pol_key[0])',
+				'secure_zero_memory((void*)(&s[0])',
+				'secure_zero_memory((void*)(&ws[0])',
+			]
+			'chacha20poly1305__psiv_encrypt_internal':           [
+				'secure_zero_memory((void*)(&s[0])',
+				'secure_zero_memory((void*)(&b64[0])',
+				'secure_zero_memory((void*)(&tt[0])',
+			]
+			'chacha20poly1305__psiv_gen_tag':                    [
+				'secure_zero_memory((void*)(&drv_key[0])',
+				'secure_zero_memory((void*)(&ws[0])',
+				'secure_zero_memory((void*)(&x[0])',
+			]
+			'chacha20__Stream__keystream_full':                  [
+				'secure_zero_memory((void*)(&ks[0])',
+			]
+			'chacha20__hchacha20':                               [
+				'secure_zero_memory((void*)(&x[0])',
+			]
+			'chacha20__encrypt':                                 ['chacha20__Stream__reset(']
+			'chacha20__decrypt':                                 ['chacha20__Stream__reset(']
+		}
+		for name, wipes in expected {
+			assert_contains_all(res.output, name, wipes)!
+		}
+		if !autofree {
+			// the scratch Poly1305 state must be released too
+			assert_contains_all(res.output, 'chacha20poly1305__Chacha20Poly1305__generic_crypt', [
+				'poly1305__Poly1305__free(',
+			])!
+		}
+	}
+}
+
+// Some of the code runs only with `-autofree`, and no other test run uses that flag.
+fn test_key_wipe_tests_pass_with_autofree() {
+	$if autofree {
+		return
+	}
+	dir := os.join_path(@VEXEROOT, 'vlib', 'x', 'crypto')
+	mut args := [@VEXE, '-autofree', 'test']
+	for name in ['chacha20', 'poly1305', 'chacha20poly1305'] {
+		args << os.join_path(dir, name, 'key_wipe_test.c.v')
+	}
+	res := os.exec(args)
+	assert res.exit_code == 0, res.output
 }

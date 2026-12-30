@@ -119,6 +119,7 @@ fn main() {
 As in Go's `log/slog`, `with_group` only qualifies attributes added after it:
 `l.with(slog.str_attr('req', 'r1')).with_group('sub').info('m', slog.int_attr('n', 1))`
 writes `"req":"r1","sub":{"n":1}`. Groups without attributes are omitted.
+Derived loggers retain their inherited attributes across calls, including under `-autofree`.
 
 The global `RecordLogger` returned by `slog.get_record_logger` writes JSON lines
 on stderr. It is created on first use and follows the level of the default `log`

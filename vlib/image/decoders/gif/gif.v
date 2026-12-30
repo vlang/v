@@ -25,7 +25,7 @@ const ext_comment = 0xfe
 const ext_application = 0xff
 
 const gce_transparency_flag = 0x01
-const gce_disposal_shift = 4
+const gce_disposal_shift = 2
 const gce_disposal_mask = 0x07
 
 const image_local_color_table_flag = 0x80
@@ -886,7 +886,7 @@ fn (mut d GifDecoder) coalesce() ![]common.Frame {
 		frame := &d.frames[fi]
 		if has_pending {
 			if pmethod == dispose_background {
-				fill_rect(mut canvas, width, prect, d.bg_rgba(frame))
+				fill_rect(mut canvas, width, prect, d.bg_rgba(&d.frames[fi - 1]))
 			} else if pmethod == dispose_previous {
 				// Pass the whole buffer (no slice): a `snapbuf[0..n]`
 				// expression would clone. The rect bounds the read.
@@ -1065,7 +1065,7 @@ pub fn (mut p GifPlayer) step() ![]u8 {
 	}
 	if p.has_pending {
 		if p.pmethod == dispose_background {
-			fill_rect(mut p.canvas, p.width, p.prect, p.d.bg_rgba(&p.d.frames[p.index + 1]))
+			fill_rect(mut p.canvas, p.width, p.prect, p.d.bg_rgba(&p.d.frames[p.index]))
 		} else if p.pmethod == dispose_previous {
 			restore_rect(mut p.canvas, p.width, p.prect, p.snapbuf)
 		}

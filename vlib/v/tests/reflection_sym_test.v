@@ -117,7 +117,7 @@ fn test_struct_sym() {
 	assert field.attrs == [
 		VAttribute{
 			name: 'test'
-			kind: .plain
+			kind: .string
 		},
 	]
 
@@ -129,11 +129,11 @@ fn test_struct_sym() {
 	assert field2.attrs == [
 		VAttribute{
 			name: 'test2'
-			kind: .plain
+			kind: .string
 		},
 		VAttribute{
 			name: 'test3'
-			kind: .plain
+			kind: .string
 		},
 	]
 	assert field2.is_pub == false

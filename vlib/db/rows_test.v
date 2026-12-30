@@ -163,8 +163,7 @@ fn test_rows_null_handling() {
 	assert null_row.active == none
 	assert null_row.created == none
 
-	// An empty string is indistinguishable from NULL: text columns scan as none,
-	// while numeric columns parse their stored zero values.
+	// Legacy queries keep treating empty text as absent.
 	mut empty_rows := database.query('select name, age, score, active, created from people where id = 4')!
 	defer {
 		empty_rows.close()
@@ -319,4 +318,46 @@ fn test_rows_typed_accessor_errors() {
 		assert err.msg().contains('as time.Time')
 	}
 	assert rows.get_time(2)!.unix() == i64(1700000000)
+}
+
+fn test_legacy_positional_literals() {
+	legacy := db.DriverRow{['x'], ['col']}
+	assert legacy.get_string('col') == 'x'
+	mut cursor := db.Rows{['col'], [legacy], -1, false}
+	assert cursor.next()
+	assert cursor.row()!.val(0) == 'x'
+}
+
+fn test_nullable_row_preserves_sql_null_after_close() {
+	mut database := rows_test_db()!
+	defer { database.close() or {} }
+	mut rows := database.query_nullable("select NULL as missing, '' as present", [])!
+	defer { rows.close() }
+	assert rows.next()
+	assert rows.row()!.values() == ['', '']
+	row := rows.nullable_row()!
+	rows.close()
+	assert row.values() == ['', '']
+	assert row.is_null(0)
+	assert row.val_opt(0) == none
+	assert !row.is_null(1)
+	assert row.val_opt(1)? == ''
+	assert !row.is_null(-1)
+	assert row.val_opt(2) == none
+}
+
+fn test_nullable_parameterized_scan() {
+	mut database := rows_test_db()!
+	defer { database.close() or {} }
+	mut rows := database.query_nullable('select name, age, score, active, created from people where id >= ? order by id', ['3'])!
+	defer { rows.close() }
+	mut person := RowsNullable{}
+	assert rows.next()
+	rows.scan(mut person)!
+	assert person.name == none
+	assert rows.next()
+	rows.scan(mut person)!
+	assert person.name? == ''
+	assert person.created == none
+	assert !rows.next()
 }

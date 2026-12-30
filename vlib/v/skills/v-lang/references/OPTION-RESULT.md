@@ -293,6 +293,18 @@ fn main() {
 }
 ```
 
+An optional pointer prints the reference marker inside the option.
+
+```v
+fn main() {
+	x := 1
+	pointer := ?&int(&x)
+	missing := ?&int(none)
+	assert '${pointer}' == 'Option(&1)'
+	assert '${missing}' == 'Option(none)'
+}
+```
+
 Dereference a narrowed optional pointer to read its payload, including inside
 an array mapper:
 

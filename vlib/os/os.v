@@ -86,6 +86,9 @@ pub fn cp_all(src string, dst string, overwrite bool) ! {
 		} else {
 			dest_path
 		}
+		if exists(adjusted_path) && same_file(source_path, adjusted_path)! {
+			return error('cp_all: source and destination are the same file')
+		}
 		if exists(adjusted_path) {
 			if overwrite {
 				rm(adjusted_path)!
@@ -230,7 +233,7 @@ fn read_lines_from_open_file(mut file File) ![]string {
 }
 
 // write_lines writes the given array of `lines` to `path`.
-// The lines are separated by `\n` .
+// The lines are separated by `\n`. Errors include failures to flush buffered output.
 pub fn write_lines(path string, lines []string) ! {
 	mut f := create(path)!
 	defer {
@@ -238,6 +241,9 @@ pub fn write_lines(path string, lines []string) ! {
 	}
 	for line in lines {
 		f.writeln(line)!
+	}
+	$if !js && !freestanding && !syscalls {
+		f.close_after_write()!
 	}
 }
 
@@ -656,6 +662,38 @@ pub fn user_os() string {
 	return 'unknown'
 }
 
+fn parse_wmic_user_names(output string) []string {
+	mut users := []string{}
+	mut first_row := true
+	for line in output.split_into_lines() {
+		name := line.trim_space()
+		if name == '' {
+			continue
+		}
+		if first_row {
+			first_row = false
+			if name == 'Name' {
+				continue
+			}
+		}
+		users << name
+	}
+	return users
+}
+
+fn parse_passwd_user_names(lines []string) []string {
+	mut users := []string{cap: lines.len}
+	for line in lines {
+		trimmed := line.trim_space()
+		if trimmed == '' || trimmed.starts_with('#') {
+			continue
+		}
+		end_name := trimmed.index(':') or { trimmed.len }
+		users << trimmed[0..end_name]
+	}
+	return users
+}
+
 // user_names returns an array containing the names of all users on the system.
 pub fn user_names() ![]string {
 	$if windows {
@@ -663,18 +701,9 @@ pub fn user_names() ![]string {
 		if result.exit_code != 0 {
 			return error('Failed to get user names. Exited with code ${result.exit_code}: ${result.output}')
 		}
-		mut users := result.output.split_into_lines()
-		// windows command prints an empty line at the end of output
-		users.delete(users.len - 1)
-		return users
+		return parse_wmic_user_names(result.output)
 	} $else {
-		lines := read_lines('/etc/passwd')!
-		mut users := []string{cap: lines.len}
-		for line in lines {
-			end_name := line.index(':') or { line.len }
-			users << line[0..end_name]
-		}
-		return users
+		return parse_passwd_user_names(read_lines('/etc/passwd')!)
 	}
 }
 
@@ -706,7 +735,7 @@ pub fn expand_tilde_to_home(path string) string {
 }
 
 // write_file writes `text` data to a file with the given `path`.
-// If `path` already exists, it will be overwritten.
+// If `path` already exists, it will be overwritten. A write or close error may leave a partial file.
 pub fn write_file(path string, text string) ! {
 	$if freestanding || syscalls {
 		// The synchronous write borrows the immutable string buffer.
@@ -727,6 +756,9 @@ pub fn write_file(path string, text string) ! {
 				f.close()
 			}
 			unsafe { f.write_full_buffer(text.str, uint(text.len))! }
+			$if !js {
+				f.close_after_write()!
+			}
 		}
 	}
 }
@@ -806,8 +838,8 @@ pub fn find_abs_path_of_executable(exe_name string) !string {
 
 // exists_in_system_path returns `true` if `prog` exists in the system's PATH.
 pub fn exists_in_system_path(prog string) bool {
-	find_abs_path_of_executable(prog) or { return false }
-	return true
+	path := find_abs_path_of_executable(prog) or { return false }
+	return is_file(path) && is_executable(path)
 }
 
 // is_file returns a `bool` indicating whether the given `path` is a file.

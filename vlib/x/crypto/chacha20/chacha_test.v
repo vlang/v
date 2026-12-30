@@ -1168,3 +1168,11 @@ fn test_chacha20_cipher_free_needs_unsafe() {
 		c.free()
 	}
 }
+
+fn test_xor_key_stream_leaves_a_longer_dst_as_it_is() ! {
+	mut c := new_cipher([]u8{len: key_size}, []u8{len: nonce_size})!
+	mut dst := []u8{len: 100, init: 7}
+	c.xor_key_stream(mut dst, []u8{len: 10})
+	assert dst.len == 100
+	assert dst[10..] == []u8{len: 90, init: 7}
+}

@@ -184,7 +184,7 @@ fn (mut ws Client) validate_utf_8(opcode OPCode, payload []u8) ! {
 // read_next_message reads 1 to n frames to compose a message
 pub fn (mut ws Client) read_next_message() !Message {
 	for {
-		frame := ws.parse_frame_header()!
+		frame := ws.parse_frame_header_with_mask_check(ws.is_server)!
 		ws.validate_frame(&frame)!
 		ws.validate_message_length(&frame)!
 		frame_payload := ws.read_payload(&frame)!
@@ -301,6 +301,10 @@ fn (ws &Client) opcode_from_fragments() OPCode {
 
 // parse_frame_header parses next message by decoding the incoming frames
 pub fn (mut ws Client) parse_frame_header() !Frame {
+	return ws.parse_frame_header_with_mask_check(false)
+}
+
+fn (mut ws Client) parse_frame_header_with_mask_check(require_mask bool) !Frame {
 	mut buffer := [256]u8{}
 	mut bytes_read := 0
 	mut read_until := header_len_offset
@@ -317,6 +321,10 @@ pub fn (mut ws Client) parse_frame_header() !Frame {
 			frame.rsv3 = (buffer[0] & 0x10) == 0x10
 			frame.opcode = unsafe { OPCode(int(buffer[0] & 0x7F)) }
 			frame.has_mask = (buffer[1] & 0x80) == 0x80
+			// Reject unmasked client frames before reading an extended length.
+			if require_mask && !frame.has_mask {
+				ws.validate_frame(&frame)!
+			}
 			frame.payload_len = buffer[1] & 0x7F
 			// if the frame has a mask, set the byte position where the mask ends
 			if frame.has_mask {

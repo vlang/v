@@ -1,0 +1,10 @@
+fn main() {
+	mut x := 1
+	y := 2
+	a := fn [x, x] () { println(x) }
+	b := fn [mut x, mut x] () { x++ }
+	c := fn [x, y] () { println(x + y) }
+	a()
+	b()
+	c()
+}

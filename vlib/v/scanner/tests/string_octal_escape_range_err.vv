@@ -1,0 +1,5 @@
+fn main() {
+	println('\777'.bytes())
+	println('\400')
+	println(`\401`)
+}

@@ -68,32 +68,50 @@ struct ConstraintDiagnosticCase {
 	expected []string
 }
 
-fn constraint_diagnostic_batch(sources map[string]string) map[string][]string {
-	dir := os.join_path(os.vtmp_dir(), 'v_generic_constraints_batch_${os.getpid()}')
+// Check the two forms in distinct modules so each has its own declarations.
+fn check_valid_constraint_forms(name string, source string) {
+	form := method_form.of(source) or { panic('missing method form for ${name}') }
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_constraints_${name}_${os.getpid()}')
+	defer { os.rmdir_all(dir) or {} }
+	write_constraint_modules(dir, {
+		'functions': source
+		'methods':   form.source
+	})
+	res := os.exec([@VEXE, '-check', '-nocolor', dir])
+	assert res.exit_code == 0, '${name}:\n${res.output}'
+	assert !res.output.contains(': error: '), res.output
+}
+
+fn write_constraint_modules(dir string, sources map[string]string) {
 	os.mkdir_all(dir) or { panic(err) }
-	defer {
-		os.rmdir_all(dir) or {}
-	}
 	mut imports := []string{cap: sources.len}
 	mut calls := []string{cap: sources.len}
-	mut errors := map[string][]string{}
 	for label, source in sources {
 		case_dir := os.join_path(dir, label)
-		os.mkdir_all(case_dir) or { panic(err) }
-		fixture := (constraint_prelude + source).replace_once('module main\n', 'module ${label}\n').replace_once('\nfn main()',
+		os.mkdir(case_dir) or { panic(err) }
+		fixture := source.replace_once('module main\n', 'module ${label}\n').replace_once('\nfn main()',
 			'\npub fn exercise()')
 		os.write_file(os.join_path(case_dir, 'case.v'), fixture) or { panic(err) }
 		imports << 'import ${label}'
 		calls << '\t${label}.exercise()'
-		errors[label] = []
 	}
 	os.write_file(os.join_path(dir, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n') or {
 		panic(err)
 	}
+}
+
+fn constraint_diagnostic_batch(sources map[string]string) map[string][]string {
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_constraints_batch_${os.getpid()}')
+	defer { os.rmdir_all(dir) or {} }
+	write_constraint_modules(dir, sources)
 	// The batch contains more errors than the default diagnostic limit.
-	res := cmdexec.run_in(@VEXE, ['-check', '-nocolor', '-message-limit', '600', '.'], dir)
+	res := os.exec([@VEXE, '-check', '-nocolor', '-message-limit', '600', dir])
 	assert res.exit_code == 1, res.output
 	project := os.file_name(dir)
+	mut errors := map[string][]string{}
+	for label, _ in sources {
+		errors[label] = []
+	}
 	for line in res.output.split_into_lines() {
 		location, message := line.split_once(': error: ') or { continue }
 		without_col := location.all_before_last(':')
@@ -109,7 +127,7 @@ fn constraint_diagnostic_batch(sources map[string]string) map[string][]string {
 }
 
 fn test_generic_constraint_function_and_method_diagnostics() {
-	cases := [
+	check_constraint_diagnostics(
 		constraint_operations_case(),
 		interface_calls_case(),
 		generic_type_arguments_case(),
@@ -119,14 +137,17 @@ fn test_generic_constraint_function_and_method_diagnostics() {
 		body_members_case(),
 		constraint_type_checks_case(),
 		constraint_propagation_case(),
-	]
+	)
+}
+
+fn check_constraint_diagnostics(cases ...ConstraintDiagnosticCase) {
 	mut sources := map[string]string{}
 	mut forms := map[string]method_form.MethodForm{}
 	for case in cases {
 		form := method_form.of(case.source) or { panic('missing method form for ${case.name}') }
 		forms[case.name] = form
-		sources[case.name] = case.source
-		sources['${case.name}_methods'] = form.source
+		sources[case.name] = constraint_prelude + case.source
+		sources['${case.name}_methods'] = constraint_prelude + form.source
 	}
 	errors := constraint_diagnostic_batch(sources)
 	for case in cases {
@@ -270,7 +291,7 @@ fn check_method_relay() {
 '
 
 fn test_valid_constraint_calls_and_identifier_uses() {
-	res := check_program('valid_constraint_calls', constraint_method_relay + '
+	check_valid_constraint_forms('valid_constraint_calls', constraint_prelude + constraint_method_relay + '
 fn longest[T Named](a T, b T) T {
 	return if a.name.len >= b.name.len { a } else { b }
 }
@@ -352,8 +373,6 @@ fn main() {
 	check_constraint_identifier()
 }
 ')
-	assert res.exit_code == 0, res.output
-	assert error_lines(res.output) == [], res.output
 }
 
 fn body_members_case() ConstraintDiagnosticCase {
@@ -1832,7 +1851,7 @@ fn test_a_nested_sum_constraint_keeps_distinct_generic_instances() {
 		'int_first':    'Part[int] | Part[string]'
 		'string_first': 'Part[string] | Part[int]'
 	} {
-		res := check_whole('sum_instances_${name}', "module main
+		check_valid_constraint_forms('sum_instances_${name}', "module main
 
 type Part[T] = T | bool
 
@@ -1848,7 +1867,6 @@ fn main() {
 	println(accept(true))
 }
 ")
-		assert res.exit_code == 0, res.output
 	}
 }
 
@@ -1898,18 +1916,21 @@ fn main() {
 
 fn test_a_constraint_is_a_type_name_alone() {
 	// V3 used to skip what follows the name of a type parameter: this compiled.
-	res := check_program('not_a_type', 'fn id[T Foo + 42](x T) T {
+	source := 'fn id[T Foo + 42](x T) T {
 	return x
 }
 
 fn main() {}
-')
-	assert res.exit_code == 1, res.output
-	assert error_lines(res.output) == ['1:13: unexpected token `+`, expecting `,` or `]`'], res.output
+'
+	check_constraint_diagnostics(ConstraintDiagnosticCase{
+		name:     'not_a_type'
+		source:   source
+		expected: ['1:13: unexpected token `+`, expecting `,` or `]`']
+	})
 }
 
 fn test_an_unconstrained_generic_works_as_before() {
-	res := check_program('unconstrained', "fn show[T](x T) string {
+	source := "fn show[T](x T) string {
 	return x.name
 }
 
@@ -1917,10 +1938,13 @@ fn main() {
 	println(show(User{ name: 'a' }))
 	println(show(1))
 }
-")
-	assert res.exit_code == 1, res.output
+"
 	// The error of the instance for `int`, in the body, as without constraints.
-	assert error_lines(res.output) == ['2:11: `int` has no property `name`'], res.output
+	check_constraint_diagnostics(ConstraintDiagnosticCase{
+		name:     'unconstrained'
+		source:   source
+		expected: ['2:11: `int` has no property `name`']
+	})
 }
 
 // check_shapes checks a program of a module `shapes`, with its interface `Named`

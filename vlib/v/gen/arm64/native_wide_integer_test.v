@@ -31,7 +31,7 @@ fn check_conversions(signed i64, small i8, unsigned_scalar u64) {
     check_bits(&literal_negative, 0xfffffffffffffffd, 0xffffffffffffffff, 8)
     literal_positive := u128((0x8000000000000001))
     check_bits(&literal_positive, 0x8000000000000001, 0, 9)
-    literal_wrapped := u128(i64(0x8000000000000001))
+    literal_wrapped := u128(i64(u64(0x8000000000000001)))
     check_bits(&literal_wrapped, 0x8000000000000001, 0xffffffffffffffff, 41)
     signed_wide := i128(signed)
     check_bits(&signed_wide, 0xfffffffffffffffd, 0xffffffffffffffff, 1)

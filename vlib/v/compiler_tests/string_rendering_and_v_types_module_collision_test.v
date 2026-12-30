@@ -40,12 +40,11 @@ fn write_string_fixtures(root string) ! {
 		source := os.read_file(os.join_path(@DIR, 'testdata', '${name}.vv'))!
 		os.write_file(os.join_path(root, '${name}.v'), source.replace_once('fn main()', 'fn ${entry}()'))!
 	}
-	os.write_file(os.join_path(root, 'main.v'), "import os
-
-fn main() {
-	if os.args.len == 2 && os.args[1] == 'bytes' {
+	// The slice fixture defines fixture_args so it can also run standalone.
+	os.write_file(os.join_path(root, 'main.v'), "fn main() {
+	if fixture_args.len == 2 && fixture_args[1] == 'bytes' {
 		run_bytes()
-	} else if os.args.len == 2 && os.args[1] == 'builder' {
+	} else if fixture_args.len == 2 && fixture_args[1] == 'builder' {
 		run_builder()
 	} else {
 		run_slices()
@@ -273,8 +272,6 @@ fn testsuite_end() {
 
 const cfor_render_source = r"module main
 
-import os
-
 fn get_render() fn (string) string {
 	return fn (s string) string {
 		return 'R:' + s
@@ -299,7 +296,7 @@ fn build_multi(row string) string {
 }
 
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 		'single' { println(build_single('abc')) }
 		'multi' { println(build_multi('abc')) }
 		else { panic('unknown capture case') }

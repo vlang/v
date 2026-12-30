@@ -438,3 +438,57 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '42', run.output
 }
+
+fn test_js_backend_runs_tests_of_named_module() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('named_module_test')!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'test' }")!
+	named := os.join_path(root, 'named')
+	os.mkdir_all(named)!
+	passing := js_run_program(named, 'passing_test.js.v', "module named
+
+fn test_runs() {
+	println('test_runs was called')
+	assert 1 + 1 == 2
+}
+", [])!
+	assert passing.exit_code == 0, passing.output
+	assert passing.output.trim_space() == 'test_runs was called', passing.output
+	failing := js_run_program(named, 'failing_test.js.v', 'module named
+
+fn test_failure() {
+	assert false
+}
+', [])!
+	assert failing.exit_code != 0, failing.output
+}
+
+fn test_js_backend_does_not_run_test_functions_of_imported_module() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('imported_test_fn')!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'test' }")!
+	helper := os.join_path(root, 'helper')
+	named := os.join_path(root, 'named')
+	os.mkdir_all(helper)!
+	os.mkdir_all(named)!
+	os.write_file(os.join_path(helper, 'helper.v'), "module helper
+
+pub fn test_value() int {
+	println('test_value was called')
+	return 42
+}
+")!
+	run := js_run_program(named, 'example_test.js.v', "module named
+
+import helper
+
+fn test_import() {
+	println('test_import was called')
+	assert helper.test_value() == 42
+}
+", [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.split_into_lines() == ['test_import was called', 'test_value was called'], run.output
+}

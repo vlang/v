@@ -79,6 +79,8 @@ fn C.XFlush(d &C.Display) int
 
 fn C.XDestroyWindow(d &C.Display, w Window) int
 
+fn C.XSelectInput(d &C.Display, w Window, mask i64) int
+
 fn C.XNextEvent(d &C.Display, e &C.XEvent) int
 
 fn C.XSetSelectionOwner(d &C.Display, a Atom, w Window, time Time) int
@@ -125,6 +127,7 @@ pub const C.PropertyNotify int // X11 property/selection constants
 
 pub const C.CurrentTime int
 pub const C.PropModeReplace int
+pub const C.StructureNotifyMask i64
 pub const C.PropertyChangeMask i64
 
 fn todo_del() {}
@@ -167,8 +170,9 @@ enum AtomType {
 
 @[heap]
 pub struct Clipboard {
-	display &C.Display = unsafe { nil }
 mut:
+	display   &C.Display = unsafe { nil }
+	listener  thread
 	selection Atom // the selection atom
 	window    Window
 	atoms     []Atom
@@ -218,13 +222,14 @@ fn new_x11_clipboard(selection AtomType) &Clipboard {
 	mut cb := &Clipboard{
 		display: display
 		window:  create_xwindow(display)
+		atoms:   []Atom{cap: atom_names.len + 2}
 		mutex:   sync.new_mutex()
 	}
 	cb.intern_atoms()
 	cb.selection = cb.get_atom(selection)
-	// start the listener on another thread or
-	// we will be locked and will have to hard exit
-	spawn cb.start_listener()
+	// DestroyNotify wakes the listener even when it is blocked in XNextEvent.
+	C.XSelectInput(display, cb.window, C.StructureNotifyMask)
+	cb.listener = spawn cb.start_listener()
 	return cb
 }
 
@@ -235,10 +240,33 @@ pub fn (cb &Clipboard) check_availability() bool {
 
 // free releases the clipboard resources.
 pub fn (mut cb Clipboard) free() {
-	C.XDestroyWindow(cb.display, cb.window)
-	cb.window = Window(0)
-	// FIXME: program hangs when closing display
-	// XCloseDisplay(cb.display)
+	if isnil(cb.mutex) {
+		return
+	}
+	if cb.check_availability() {
+		cb.mutex.lock()
+		// Ignore pending conversions once their destination window is gone.
+		cb.requested = Atom(0)
+		C.XDestroyWindow(cb.display, cb.window)
+		C.XFlush(cb.display)
+		cb.mutex.unlock()
+		cb.listener.wait()
+		C.XCloseDisplay(cb.display)
+		cb.display = unsafe { nil }
+		cb.window = Window(0)
+	}
+	// Release the autofree copy without freeing borrowed text in manual memory mode.
+	cb.text = ''
+	cb.mutex.destroy()
+	cb.paste_mu.destroy()
+	// The listener has stopped and both mutexes belong exclusively to this clipboard.
+	unsafe {
+		cb.atoms.free()
+		free(cb.mutex)
+		free(cb.paste_mu)
+		cb.mutex = nil
+		cb.paste_mu = nil
+	}
 }
 
 // clear clears the clipboard (sets it to an empty string).
@@ -397,10 +425,9 @@ fn (mut cb Clipboard) start_listener() {
 fn (mut cb Clipboard) intern_atoms() {
 	cb.atoms << Atom(4) // XA_ATOM
 	cb.atoms << Atom(31) // XA_STRING
-	for i, name in atom_names {
-		atom_type := atom_types[i]
+	for i, atom_type in atom_types {
 		only_if_exists := if atom_type == .utf8_string { 1 } else { 0 }
-		mut atom := C.XInternAtom(cb.display, &char(name.str), only_if_exists)
+		mut atom := C.XInternAtom(cb.display, &char(atom_names[i].str), only_if_exists)
 		if atom_type == .utf8_string && atom == Atom(0) {
 			atom = cb.get_atom(.xa_string)
 		}

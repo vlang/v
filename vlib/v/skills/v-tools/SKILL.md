@@ -19,7 +19,8 @@ v where fn NAME         # where a symbol is declared; also struct, method, enum,
 v mod why MODULE        # which import chain pulls a module into the build
 ```
 
-`v where` finds declarations only, and searches vlib as well as the project;
+Use `v where regexp 'x[0-9]+'` to match lines starting with `x` followed by digits.
+By default, `v where` searches vlib as well as the project.
 `-mod main` keeps it to the project. Where a symbol is used is answered by the
 `v_references` tool of the MCP server.
 Search for complete names, omitting type parameters for generic functions and methods.
@@ -115,6 +116,8 @@ v git-fmt-hook install  # format on commit
 ```
 
 `v bump` preserves LF and CRLF line endings and does not add a missing final newline.
+It clears prerelease and build metadata when incrementing a version. For example,
+`v bump --minor` changes `1.2.3-beta+build` to `1.3.0`.
 
 `v check-md` is worth knowing about specifically: it compiles the V examples in a
 markdown file, which catches a snippet that stopped compiling long after anyone

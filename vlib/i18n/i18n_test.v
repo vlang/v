@@ -262,6 +262,18 @@ fn test_formatter_numbers() {
 	assert false, 'unknown locale must error'
 }
 
+fn test_percent_rounds_after_shifting_decimal_point() ! {
+	en := new_formatter('en')!
+	de := new_formatter('de')!
+	assert en.percent(math.nextafter(0.0055, 0)) == '0.5%'
+	assert en.percent(0.0055) == '0.6%'
+	assert en.percent(math.nextafter(0.0055, 1)) == '0.6%'
+	assert en.percent(-0.0055) == '-0.6%'
+	assert de.percent(0.0055) == '0,6 %'
+	assert en.percent(0.9995) == '100.0%'
+	assert en.percent(1e307) == '1' + ',000'.repeat(103) + '.0%'
+}
+
 fn test_formatter_currency_percent() {
 	en := new_formatter('en-US')!
 	de := new_formatter('de')!

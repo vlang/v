@@ -205,7 +205,7 @@ fn run_good_main_batch(compiler string, name string, cases []TypeCheckerRuntimeC
 		files['${case.name}.v'] = case.source.replace_once('fn main() {', 'fn ${case.name}() {')
 		calls << "\t\t'${case.name}' { ${case.name}() }"
 	}
-	files['main.v'] = "module main\n\nimport os\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
+	files['main.v'] = "module main\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
 	return run_good_batch_cases(compiler, name, cases, files)
 }
 
@@ -966,9 +966,7 @@ fn test_vv_input_with_comma_in_decl_assign_is_rejected_without_overwrite() {
 }
 
 fn test_interface_container_as_cast_requirements() {
-	bad_casts := "import os
-
-interface Any {}
+	bad_casts := "interface Any {}
 fn values(x Any) []int {
 	return x as []int
 }
@@ -976,7 +974,7 @@ fn map_values(x Any) map[string]int {
 	return x as map[string]int
 }
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 		'empty_interface_as_array_non_array_payload' {
 			_ := values(Any('not an array'))
 		}

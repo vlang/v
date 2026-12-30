@@ -833,6 +833,30 @@ fn test_value_returns_null_on_array_out_of_bounds() ! {
 	assert doc.value('a[99]') is Null
 }
 
+fn test_value_follows_chained_array_indices() ! {
+	doc := parse_text('[["a","b"],["c",["d","e"]]]')!
+	assert doc.value('[0][1]').string() == 'b'
+	assert doc.value('[1][1][0]').string() == 'd'
+	assert doc.value('[0]').to_json() == '["a","b"]'
+	nested := parse_text('grid: [[1, 2], [3, {name: x}]]\n')!
+	assert nested.value('grid[1][0]').int() == 3
+	assert nested.value('grid[1][1].name').string() == 'x'
+	assert nested.value('grid[1].[0]').int() == 3
+}
+
+fn test_value_opt_errors_on_missing_chained_array_index() ! {
+	doc := parse_text('[["a","b"]]')!
+	nested := parse_text('grid: [[1, 2]]\n')!
+	for key in ['[0][99]', '[99][0]', '[0][0][0]'] {
+		if value := doc.value_opt(key) {
+			assert false, 'expected an error for ${key}, got ${value}'
+		}
+		if value := nested.value_opt('grid${key}') {
+			assert false, 'expected an error for grid${key}, got ${value}'
+		}
+	}
+}
+
 fn test_parse_skips_yaml_directives() ! {
 	// `%YAML`, `%TAG`, and any other `%`-prefixed directive line is consumed
 	// without becoming part of the document.
@@ -1104,6 +1128,14 @@ fn test_block_scalar_indentation_and_folding() ! {
 	assert parse_text('a: >\n  x\n\n    y\n    z\n\n  w')!.value('a').string() == 'x\n\n  y\n  z\n\nw\n'
 }
 
+fn test_quoted_line_folding_at_boundaries() ! {
+	assert parse_text('a: "\n\n  x"')!.value('a').string() == '\nx'
+	assert parse_text("a: 'x\n  \n  '")!.value('a').string() == 'x\n'
+	assert parse_text('a: "\n  "')!.value('a').string() == ' '
+	assert parse_text("a: '\n  \n  \n  '")!.value('a').string() == '\n\n'
+	assert parse_text('a: "\n  x\n  y\n  "')!.value('a').string() == ' x y '
+}
+
 fn test_double_quoted_yaml_escapes() ! {
 	assert parse_text('a: "x\\\n\n  y"')!.value('a').string() == 'x\ny'
 	assert parse_text('a: "x\\\n\n  \n  y"')!.value('a').string() == 'x\n\ny'
@@ -1195,5 +1227,42 @@ fn test_tabs_in_block_scalar_content() ! {
 	assert parse_text('a: >2\n  \tx\n  y')!.value('a').string() == '\tx\ny\n'
 	if _ := parse_text('a: |2\n \tx') {
 		assert false, 'a tab cannot replace required indentation'
+	}
+}
+
+fn test_parse_anchor_name_with_colon() ! {
+	doc := parse_text('&a: key: value\nfoo: *a:')!
+	assert doc.to_json() == '{"key":"value","foo":"key"}'
+}
+
+fn test_parse_tab_as_separation_in_continuation_line() ! {
+	doc := parse_text('foo:\n \tbar')!
+	assert doc.to_json() == '{"foo":"bar"}'
+	// A leading tab is still rejected as indentation.
+	if _ := parse_text('a:\n\tb: 1\n') {
+		assert false, 'tab indentation must be rejected'
+	} else {
+		assert err.msg().contains('tabs are not supported')
+	}
+}
+
+fn test_parse_set_with_explicit_keys() ! {
+	doc := parse_text('--- !!set\n? a\n? b')!
+	assert doc.to_json() == '{"a":null,"b":null}'
+	// Explicit key followed by an explicit value line.
+	explicit := parse_text('? a\n: 1\n')!
+	assert explicit.to_json() == '{"a":1}'
+}
+
+fn test_anchored_mapping_keys_and_duplicate_explicit_keys() ! {
+	assert parse_text('- &k key: *k')!.value('[0].key').string() == 'key'
+	assert parse_text('- &k key: value\n- *k')!.value('[1]').string() == 'key'
+	assert parse_text('&x a: b\nc: *x')!.to_json() == '{"a":"b","c":"a"}'
+	assert parse_text('? &name key\n: *name')!.to_json() == '{"key":"key"}'
+	assert parse_text('- first: 1\n  &k second: *k')!.value('[0].second').string() == 'second'
+	if _ := parse_text('? a\n: 1\na: 2') {
+		assert false
+	} else {
+		assert err.msg().contains('duplicate mapping key')
 	}
 }
