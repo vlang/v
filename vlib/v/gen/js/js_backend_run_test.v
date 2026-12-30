@@ -413,32 +413,6 @@ fn test_js_backend_sourcemap_embeds_the_source() {
 	assert !os.read_file(no_map)!.contains('sourceMappingURL')
 }
 
-fn test_js_backend_calls_imported_receiver_method() {
-	os.find_abs_path_of_executable('node') or { return }
-	root := js_new_fixture_root('imported_method')!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'test' }")!
-	sub := os.join_path(root, 'helper')
-	os.mkdir_all(sub)!
-	os.write_file(os.join_path(sub, 'helper.v'), 'module helper
-pub struct Counter {
-mut:
-	value int
-}
-pub fn (mut c Counter) answer() int {
-	c.value = 42
-	return c.value
-}
-')!
-	run := js_run_program(root, 'main.v', 'import helper
-fn main() {
-	mut c := helper.Counter{}
-	println(c.answer())
-}', [])!
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '42', run.output
-}
-
 fn test_js_backend_module_globals_in_strict_scripts() {
 	os.find_abs_path_of_executable('node') or { return }
 	root := js_new_fixture_root('module_globals')!
@@ -449,12 +423,17 @@ fn test_js_backend_module_globals_in_strict_scripts() {
 	js_write_fixture(sub, 'counter.v', '@[has_globals]
 module counter
 
+pub __global initial = 41
+pub __global assigned int
+pub __global total = 41
+
 __global (
 	count int
 	step = 2
 )
 
 fn init() {
+	assigned = 40
 	count = 40
 }
 
@@ -469,8 +448,16 @@ import counter
 
 __global count int
 
+fn init() {
+	counter.assigned = counter.assigned + 2
+	counter.total += 2
+}
+
 fn main() {
 	println(count)
+	println(counter.initial)
+	println(counter.assigned)
+	println(counter.total)
 	println(counter.next())
 	println(counter.next())
 	println(count)
@@ -482,8 +469,45 @@ fn main() {
 		strict := js_write_fixture(root, 'counter.mjs', os.read_file(output)!)!
 		run := js_run_java_script(strict, [])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == '0\n42\n44\n0', run.output
+		assert run.output.trim_space() == '0\n41\n42\n43\n42\n44\n0', run.output
 	}
+}
+
+fn test_js_backend_aliased_module_global() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('aliased_global')!
+	defer { os.rmdir_all(root) or {} }
+	js_write_fixture(root, 'v.mod', "Module { name: 'test' }")!
+	sub := os.join_path(root, 'counter')
+	os.mkdir_all(sub)!
+	js_write_fixture(sub, 'counter.v', '@[has_globals]
+module counter
+
+pub __global initial = 41
+pub __global negative = -41
+pub __global decimal = 41.0
+')!
+	program := js_write_fixture(root, 'main.v', 'import counter as c
+fn init() {
+	c.negative /= 2
+	c.decimal /= 2
+}
+fn main() {
+	println(c.initial)
+	c.initial /= 2
+	println(c.initial)
+	println(c.negative)
+	println(c.decimal)
+	c.initial = 42
+	println(c.initial)
+}')!
+	output := os.join_path(root, 'counter.js')
+	code, message, _ := js_compile(program, output)
+	assert code == 0, message
+	strict := js_write_fixture(root, 'counter.mjs', os.read_file(output)!)!
+	run := js_run_java_script(strict, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '41\n20\n-20\n20.5\n42', run.output
 }
 
 fn test_js_backend_warns_for_unsupported_interface_initializer() {
@@ -519,4 +543,30 @@ fn main() { println(counter.next()) }')!
 	assert message.contains('unsupported interface initializer: counter.Reader'), message
 	js := os.read_file(output)!
 	assert js.contains('counter__reader = undefined;'), js
+}
+
+fn test_js_backend_calls_imported_receiver_method() {
+	os.find_abs_path_of_executable('node') or { return }
+	root := js_new_fixture_root('imported_method')!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'test' }")!
+	sub := os.join_path(root, 'helper')
+	os.mkdir_all(sub)!
+	os.write_file(os.join_path(sub, 'helper.v'), 'module helper
+pub struct Counter {
+mut:
+	value int
+}
+pub fn (mut c Counter) answer() int {
+	c.value = 42
+	return c.value
+}
+')!
+	run := js_run_program(root, 'main.v', 'import helper
+fn main() {
+	mut c := helper.Counter{}
+	println(c.answer())
+}', [])!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '42', run.output
 }

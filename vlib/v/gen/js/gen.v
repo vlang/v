@@ -527,12 +527,27 @@ fn (mut g Gen) ident_name(name string) string {
 	if g.cur_module == '' && name in g.exported_globals {
 		return '\$global.${name}'
 	}
-	if id := g.globals[fn_key(g.cur_module, name)] {
-		storage := g.fn_js_name(g.cur_module, js_name(name))
-		g.used_globals[storage] = id
-		return storage
+	return g.register_global(g.cur_module, name) or { js_name(name) }
+}
+
+fn (mut g Gen) register_global(module_ string, name string) ?string {
+	id := g.globals[fn_key(module_, name)] or { return none }
+	storage := g.fn_js_name(module_, js_name(name))
+	g.used_globals[storage] = id
+	return storage
+}
+
+fn (g &Gen) selector_module(base &flat.Node) ?string {
+	if base.kind != .ident || g.globals.len == 0 {
+		return none
 	}
-	return js_name(name)
+	file := g.a.source_files[base.pos.id] or { return none }
+	return g.tc.file_imports['${file.name}\n${base.value}']
+}
+
+fn (mut g Gen) selector_global(base &flat.Node, name string) ?string {
+	mod := g.selector_module(base) or { return none }
+	return g.register_global(mod, name)
 }
 
 // Declare storage before any module init runs, including globals first
@@ -999,14 +1014,31 @@ fn (mut g Gen) assign_str(node &flat.Node, declare bool) string {
 		g.warn('unsupported assignment target: ${target.kind}')
 		return 'undefined = undefined'
 	}
+	value := g.gen_expr(g.a.child(node, node.children_count - 1))
+	name := if declare { js_name(target.value) } else { g.ident_name(target.value) }
+	return g.named_assignment(node, name, value, declare)
+}
+
+fn (g &Gen) is_integer_target(id flat.NodeId) bool {
+	target := g.a.node(id)
+	// The checker stores imported globals under their module name, even for aliases.
+	if target.kind == .selector {
+		if mod := g.selector_module(g.a.child_node(target, 0)) {
+			if typ := g.tc.file_scope.lookup_id(flat.source_type_id('${mod}.${target.value}')) {
+				return typ.is_integer()
+			}
+		}
+	}
+	return g.tc.resolve_type(id).is_integer()
+}
+
+fn (mut g Gen) named_assignment(node &flat.Node, name string, value string, declare bool) string {
 	op := assign_op(node.op)
 	if op == '' {
 		g.warn('unsupported assignment operator: ${node.op}')
 		return 'undefined = undefined'
 	}
-	value := g.gen_expr(g.a.child(node, node.children_count - 1))
-	name := if declare { js_name(target.value) } else { g.ident_name(target.value) }
-	if node.op == .div_assign && g.tc.resolve_type(g.a.child(node, 0)).is_integer() {
+	if node.op == .div_assign && g.is_integer_target(g.a.child(node, 0)) {
 		return '${name} = ${integer_quotient(name, value)}'
 	}
 	if g.is_typescript && declare && op == '=' {
@@ -1126,7 +1158,12 @@ fn (mut g Gen) gen_selector_assign(node flat.Node) string {
 		g.warn('unsupported selector assignment target: ${target.kind}')
 		return 'undefined = undefined'
 	}
-	base := g.gen_expr(g.a.child(target, 0))
+	base_id := g.a.child(target, 0)
+	if name := g.selector_global(g.a.node(base_id), target.value) {
+		value := g.gen_expr(g.a.child(&node, node.children_count - 1))
+		return g.named_assignment(&node, name, value, false)
+	}
+	base := g.gen_expr(base_id)
 	value := g.gen_expr(g.a.child(&node, node.children_count - 1))
 	return '${base}.${js_name(target.value)} = ${value}'
 }
@@ -1524,6 +1561,9 @@ fn (mut g Gen) gen_expr(id flat.NodeId) string {
 			}
 			base_id := g.a.child(&node, 0)
 			base_node := g.a.nodes[int(base_id)]
+			if storage := g.selector_global(&base_node, node.value) {
+				return storage
+			}
 			if base_node.kind == .ident && base_node.value in g.modules {
 				g.mark_enum_use_in(base_node.value, node.value)
 				return '${js_name(base_node.value)}__${js_name(node.value)}'

@@ -13191,7 +13191,9 @@ interfaces, methods and C interop are not supported yet; unsupported
 constructs emit `undefined` with a `js:`/`ts:` warning.
 
 The JS and TS backends declare storage for referenced module globals before calling
-`init()`. Scalar globals can use their zero value or a literal initializer. Assigning
+`init()`. An importing module can read and assign a public global such as `counter.count`
+through the module name or an import alias.
+Scalar globals can use their zero value or a literal initializer. Assigning
 an unsupported interface conversion produces a warning and stores `undefined`.
 
 For all supported options check the latest help:
