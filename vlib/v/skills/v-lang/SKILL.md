@@ -209,6 +209,12 @@ fn main() {
 }
 ```
 
+## Fixed arrays returned by generic callbacks
+
+When an imported generic struct stores a callback returning a fixed array, the array element
+keeps its original module even if the struct's module declares a type with the same name.
+See `generic_fixed_array_module_test.v`.
+
 ## Returning a generic struct with another value
 
 Use concrete type arguments in the return signature.

@@ -6590,6 +6590,8 @@ module-qualified literals do.
 
 Type arguments retain the module where they are declared when used in a generic struct from
 another module, including arguments inside arrays, pointers, and maps.
+For example, if a callback in `main` returns `[2]Loop`, a generic struct that stores the
+callback keeps the element type `main.Loop` even if its own module declares a `Loop`.
 
 A function can return a concrete generic struct alongside other values, as in
 `(Box[int], int)` or `!(Box[int], int)`. The program can leave the function unused
