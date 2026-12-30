@@ -78,7 +78,8 @@ fn test_sql_query_from_select_converts_legacy_config() {
 	assert q.items[0].field == 'id'
 	assert q.items[1].field == ''
 	assert q.items[1].expr != none
-	assert q.order_by[0].expr == '"id"'
+	assert q.order_by[0].expr == 'id'
+	assert q.order_by[0].column == 'id'
 	assert q.order_by[0].desc
 	assert q.limit == 10
 	assert q.offset == 5
@@ -96,6 +97,7 @@ fn test_sql_query_from_select_converts_legacy_config() {
 		order_type: .asc
 	}, QueryData{}, QueryData{})
 	assert raw_order.order_by[0].expr == 'random()'
+	assert raw_order.order_by[0].column == ''
 	assert !raw_order.order_by[0].desc
 	assert raw_order.limit == -1
 	assert raw_order.offset == -1
@@ -332,6 +334,16 @@ fn test_render_order_and_vsql_limits() {
 	sql, _ = render_sql_query(.sqlite, '"', false, '?', 1, other)
 	assert sql.ends_with('ORDER BY random()'), sql
 
+	mut mysql := sql_query_from_select(SelectConfig{
+		table:      new_table('users', [])
+		fields:     ['id']
+		has_order:  true
+		order:      'id'
+		order_type: .desc
+	}, QueryData{}, QueryData{})
+	mysql_sql, _ := render_sql_query(.mysql, '`', false, '?', 1, mysql)
+	assert mysql_sql == 'SELECT `id` FROM `users` ORDER BY `id` DESC', mysql_sql
+
 	mut offset_only := new_sql_query('t')
 	offset_only.items = [SqlSelectItem{ field: 'id' }]
 	offset_only.offset = 3
@@ -542,4 +554,37 @@ fn test_sql_query_from_select_counts_without_fields() {
 	sql, params := render_sql_query(.pg, '"', false, '?', 0, plan)
 	assert sql == 'SELECT COUNT(*) FROM "items"'
 	assert params.len == 0
+}
+
+fn test_render_preload_order_by() {
+	mut cfg := SelectConfig{
+		table:      new_table('users', [])
+		fields:     ['id']
+		preloads:   [PreloadConfig{ table: new_table('teams', []) }]
+		has_order:  true
+		order:      'random()'
+		order_type: .desc
+	}
+	random := sql_query_from_select(cfg, QueryData{}, QueryData{})
+	mysql, _ := render_sql_query(.mysql, '`', false, '?', 1, random)
+	assert mysql.ends_with('ORDER BY RAND() DESC'), mysql
+	sqlite, _ := render_sql_query(.sqlite, '"', false, '?', 1, random)
+	assert sqlite.ends_with('ORDER BY random() DESC'), sqlite
+
+	cfg.order = 'lower(name)'
+	expr := sql_query_from_select(cfg, QueryData{}, QueryData{})
+	raw_sql, _ := render_sql_query(.mysql, '`', false, '?', 1, expr)
+	assert raw_sql.ends_with('ORDER BY lower(name) DESC'), raw_sql
+
+	cfg.order = 'id'
+	column := sql_query_from_select(cfg, QueryData{}, QueryData{})
+	column_sql, _ := render_sql_query(.mysql, '`', false, '?', 1, column)
+	assert column_sql.ends_with('ORDER BY `users`.`id` DESC'), column_sql
+
+	for name in [table_qualified_field('teams', 'id'), 'teams.id'] {
+		cfg.order = name
+		qualified := sql_query_from_select(cfg, QueryData{}, QueryData{})
+		sql, _ := render_sql_query(.mysql, '`', false, '?', 1, qualified)
+		assert sql.ends_with('ORDER BY `teams`.`id` DESC'), sql
+	}
 }
