@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn capturing_callback_c_body(c_source string, name string) string {
 	_, definition := c_source.rsplit_once('\nvoid ${name}(') or {
@@ -24,8 +24,7 @@ fn capturing_callback_spawn_wrapper(c_source string, caller string) string {
 }
 
 fn test_capturing_callbacks_use_owned_capture_contexts() {
-	dir := os.join_path(os.vtmp_dir(), 'v_capturing_callbacks_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_capturing_callbacks')!
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'main.v')
 	out := os.join_path(dir, 'program')
