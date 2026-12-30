@@ -54,8 +54,9 @@ the module name it derives from the directory. With `v init --lib`
 in a directory whose name differs from the module name, the library goes into a
 `<name>/` subdirectory, because imports resolve directories.
 
-For `v new --lib`, use a lowercase letter first, then lowercase letters, digits
-or underscores. Avoid V keywords such as `match`.
+For `v new --lib` and directory names used by `v init --lib`, start the normalized
+name with a lowercase letter, then use lowercase letters, digits or underscores.
+Avoid V keywords such as `match`.
 When V would treat the source as a test or conditional file, the template uses
 hyphens in its filename. For example, `load_test/load-test.v` declares
 `module load_test`.
