@@ -42,3 +42,17 @@ fn test_parse_rfc2822_rejects_a_non_numeric_zone_offset() {
 		assert err.msg().contains('invalid time zone: +0a00')
 	}
 }
+
+fn test_parse_format_numeric_weekday_ranges() {
+	for token in ['d', 'c'] {
+		for digit in 0 .. 10 {
+			valid := if token == 'd' { digit <= 6 } else { digit >= 1 && digit <= 7 }
+			if _ := time.parse_format('2024-01-15 ${digit}', 'YYYY-MM-DD ${token}') {
+				assert valid, '${token} accepted ${digit}'
+			} else {
+				assert !valid, '${token} rejected ${digit}'
+				assert err.msg().contains('weekday')
+			}
+		}
+	}
+}
