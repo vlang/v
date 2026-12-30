@@ -95,6 +95,8 @@ fn C.v_mbedtls_x509_crt_get_public_key_curve_id(&C.mbedtls_x509_crt) int
 
 fn C.v_mbedtls_x509_crt_get_next(&C.mbedtls_x509_crt) &C.mbedtls_x509_crt
 
+fn C.v_mbedtls_x509_crt_raw_len(&C.mbedtls_x509_crt) int
+
 fn C.v_mbedtls_x509_crt_is_self_issued(&C.mbedtls_x509_crt) int
 
 // CertificateSignatureInfo describes one parsed X.509 certificate's signature
@@ -183,6 +185,18 @@ const pk_type_rsassa_pss = i32(6)
 // tied to `chain`: do not call this after free_certificate_chain.
 pub fn get_leaf_public_key(chain &C.mbedtls_x509_crt) &C.mbedtls_pk_context {
 	return C.v_mbedtls_x509_crt_get_pk(chain)
+}
+
+// parsed_der_length parses `der` as one certificate and returns the number of its
+// bytes that the certificate occupies. mbedTLS accepts bytes after a certificate
+// and ignores them, so a result shorter than der.len means der held more than
+// the certificate.
+pub fn parsed_der_length(der []u8) !int {
+	chain := build_certificate_chain([der])!
+	defer {
+		free_certificate_chain(chain)
+	}
+	return C.v_mbedtls_x509_crt_raw_len(chain)
 }
 
 fn C.v_mbedtls_pk_ec_group_id(pk &C.mbedtls_pk_context) int

@@ -2238,3 +2238,128 @@ fn test_parse_client_hello_refuses_pre_shared_key_at_every_position_but_the_last
 		assert parsed.extensions.len == others.len + 1
 	}
 }
+
+fn credentials_test_der() []u8 {
+	body := credentials_test_cert_pem.replace('-----BEGIN CERTIFICATE-----', '').replace('-----END CERTIFICATE-----',
+		'').replace('\n', '')
+	return base64.decode(body)
+}
+
+fn credentials_test_block(der []u8) string {
+	return '-----BEGIN CERTIFICATE-----\n' + base64.encode(der) + '\n-----END CERTIFICATE-----\n'
+}
+
+// credentials_load_error returns the error text of loading `chain` with the
+// matching key, or '' when it loads.
+fn credentials_load_error(chain string) string {
+	mut creds := load_server_credentials(chain, credentials_test_key_pem) or { return err.msg() }
+	creds.free()
+	return ''
+}
+
+fn test_load_server_credentials_refuses_a_private_key_block_in_the_chain() {
+	mut wrong := []string{}
+	for label in ['PRIVATE KEY', 'EC PRIVATE KEY', 'RSA PRIVATE KEY', 'ENCRYPTED PRIVATE KEY'] {
+		key_block := credentials_test_key_pem.replace('PRIVATE KEY', label)
+		rows := {
+			'before the certificate':   key_block + credentials_test_cert_pem
+			'after the certificate':    credentials_test_cert_pem + key_block
+			'between two certificates': credentials_test_cert_pem + key_block +
+				credentials_test_cert_pem
+		}
+		for position, chain in rows {
+			msg := credentials_load_error(chain)
+			if !msg.contains('private key') {
+				wrong << 'a ${label} block ${position}: got "${msg}"'
+			}
+		}
+	}
+	assert wrong.len == 0, 'expected the loader to refuse each of these: ${wrong.join('; ')}'
+}
+
+fn test_load_server_credentials_refuses_bytes_after_a_certificate() {
+	der := credentials_test_der()
+	mut second := der.clone()
+	second << der
+	mut trailing := der.clone()
+	trailing << [u8(1), 2, 3]
+	mut zero := der.clone()
+	zero << u8(0)
+	rows := {
+		'a second certificate in the block': second
+		'three bytes after it':              trailing
+		'one zero byte after it':            zero
+	}
+	mut wrong := []string{}
+	for name, block_der in rows {
+		msg := credentials_load_error(credentials_test_block(block_der))
+		if !msg.contains('after the certificate') {
+			wrong << '${name}: got "${msg}"'
+		}
+	}
+	assert wrong.len == 0, 'expected the loader to refuse each of these: ${wrong.join('; ')}'
+}
+
+fn test_load_server_credentials_still_loads_other_pem_text() {
+	der := credentials_test_der()
+	params := '-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n'
+	rows := {
+		'an EC PARAMETERS block first':   params + credentials_test_cert_pem
+		'the certificate twice':          credentials_test_cert_pem + credentials_test_cert_pem
+		'text around the block':          'note\n' + credentials_test_cert_pem + 'tail\n'
+		'the certificate as written out': credentials_test_block(der)
+	}
+	mut wrong := []string{}
+	for name, chain in rows {
+		msg := credentials_load_error(chain)
+		if msg != '' {
+			wrong << '${name}: got "${msg}"'
+		}
+	}
+	assert wrong.len == 0, 'expected each of these to load: ${wrong.join('; ')}'
+}
+
+fn test_load_server_credentials_names_the_block_that_holds_extra_bytes() {
+	der := credentials_test_der()
+	mut padded := der.clone()
+	padded << [u8(1), 2, 3]
+	good := credentials_test_block(der)
+	bad := credentials_test_block(padded)
+	first := credentials_load_error(bad + good)
+	second := credentials_load_error(good + bad)
+	assert first.contains('block 0 holds 3 bytes'), 'bad leaf: got "${first}"'
+	assert second.contains('block 1 holds 3 bytes'), 'bad second certificate: got "${second}"'
+}
+
+fn test_load_server_credentials_loads_a_chain_of_different_certificates() {
+	other := os.read_file(os.join_path(@VEXEROOT, 'examples', 'ssl_server', 'cert', 'client.crt')) or {
+		panic(err)
+	}
+	msg := credentials_load_error(credentials_test_cert_pem + other)
+	assert msg == '', 'a leaf followed by a different certificate: got "${msg}"'
+}
+
+fn test_load_server_credentials_refuses_malformed_chain_text() {
+	begin := '-----BEGIN CERTIFICATE-----\n'
+	end := '-----END CERTIFICATE-----\n'
+	rows := {
+		'no block':                                   ['note\n', 'no PEM certificate block']
+		'no END marker':                              [begin + 'AAAA\n', 'missing its END marker']
+		'a blank block':                              [begin + '   \n' + end,
+			'empty PEM certificate block']
+		'a block too short to decode':                [begin + 'A\n' + end, 'not valid base64']
+		'a key label with a space before its dashes': [
+			'-----BEGIN PRIVATE KEY -----\nAAAA\n-----END PRIVATE KEY-----\n' +
+				credentials_test_cert_pem,
+			'private key',
+		]
+	}
+	mut wrong := []string{}
+	for name, row in rows {
+		msg := credentials_load_error(row[0])
+		if !msg.contains(row[1]) {
+			wrong << '${name}: got "${msg}"'
+		}
+	}
+	assert wrong.len == 0, 'expected the loader to refuse each of these: ${wrong.join('; ')}'
+}
