@@ -1039,6 +1039,18 @@ fn test_hash_inside_a_plain_scalar_is_not_a_comment() ! {
 	assert doc.value('lead').string() == 'x'
 }
 
+fn test_comment_after_plain_scalar_quote_or_bracket_is_trimmed() ! {
+	doc := parse_text("a: don't # note\nb: foo [bar # baz\n")!
+	assert doc.value('a').string() == "don't"
+	assert doc.value('b').string() == 'foo [bar'
+}
+
+fn test_comment_inside_quoted_or_flow_scalar_is_preserved() ! {
+	doc := parse_text('a: "foo # note"\nb: [foo, "bar # baz"]\n')!
+	assert doc.value('a').string() == 'foo # note'
+	assert doc.value('b[1]').string() == 'bar # baz'
+}
+
 fn test_parse_compact_nested_sequence() ! {
 	// `- - a` opens a sequence inside a sequence entry on the same line; its next
 	// entries line up with the inner `-`, so it must not read as bad indentation
@@ -1281,3 +1293,4 @@ fn test_sequence_mapping_uses_first_key_column() ! {
 	assert doc.value('items[0].port').int() == 1
 	assert doc.value('items[1].port').int() == 2
 }
+
