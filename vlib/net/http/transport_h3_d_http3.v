@@ -376,11 +376,12 @@ fn h3_do_on_fresh_conn(req &Request, mut conn H3MuxConn, method Method, host str
 // h3-specific version).
 fn do_h3(req &Request, mut conn H3MuxConn, method Method, host string, port int, path string, data string, header Header) !Response {
 	h3req := req.to_h3_request(method, h2_authority(host, port), path, data, header)
-	h3resp := conn.do(h3req)!
+	h3resp := conn.do_with_progress(h3req, req.h3_progress())!
 	if req.on_finish != nil {
 		req.on_finish(req, u64(h3resp.body.len))!
 	}
-	return h3_response_to_http(h3resp,
+	return h3_response_to_http(h3resp.H3ClientResponse,
+		input_truncated:              h3resp.body_truncated
 		raw_body:                     req.raw_response_body
 		max_total_decompressed_bytes: req.max_total_decompressed_bytes
 		stop_copying_limit:           req.stop_copying_limit

@@ -306,6 +306,7 @@ mut:
 	compile_args []string // without the input and output
 	target       pref.Target
 	no_cache     bool
+	live_host    string
 	wrappers     string // C wrappers for macros and static functions (arm64.Gen.c_function_wrappers)
 }
 
@@ -684,6 +685,9 @@ fn arm64_external_link(side Arm64CSide, opts Arm64ExternalLink) ! {
 	mut link_args := []string{}
 	link_args << side.target_args
 	link_args << [opts.object, support_object]
+	if side.live_host != '' {
+		link_args << arm64_compile_unit(side.compiler, side.compile_args, side.live_host, side.target, true)!
+	}
 	link_args << opts.link_flags
 	link_args << opts.link_ld_flags
 	if opts.target.os == 'macos' {
@@ -949,7 +953,7 @@ struct Arm64CStructLayout {
 	c_type  string // `struct FT_FaceRec`, or the typedef name
 }
 
-// arm64_c_structs lists the program's `struct C.X` declarations with fields.
+// arm64_c_structs lists the program's `struct C.X` declarations, including opaque types.
 fn arm64_c_structs(a &flat.FlatAst) []Arm64CStruct {
 	mut structs := []Arm64CStruct{}
 	mut seen := map[string]bool{}
@@ -958,7 +962,7 @@ fn arm64_c_structs(a &flat.FlatAst) []Arm64CStruct {
 			continue
 		}
 		v_name := node.value_text()
-		if !v_name.starts_with('C.') || v_name in seen || node.children_count == 0 {
+		if !v_name.starts_with('C.') || v_name in seen {
 			continue
 		}
 		c_name := v_name[2..]

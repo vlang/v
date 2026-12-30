@@ -573,11 +573,11 @@ fn (t &Transformer) resolve_receiver_method_for_type_uncached(receiver_type_id u
 			if matched.len > 0 { return matched }
 		}
 		// A bare (unqualified) receiver type reached through a selective import
-		// (`import cli { Command }`, then `cmd.add_flag()`): the method is registered
-		// under the declaring module's qualified name (`cli.Command.add_flag`). The
+		// (`import flag { Command }`, then `cmd.add_flag()`): the method is registered
+		// under the declaring module's qualified name (`flag.Command.add_flag`). The
 		// selective-import table can be unavailable this late, so scan for the unique
 		// module-qualified struct that both shares the short name AND declares the
-		// method (disambiguating e.g. `cli.Command` from `os.Command`). Only do this
+		// method (disambiguating e.g. `flag.Command` from `os.Command`). Only do this
 		// when the bare name is NOT a locally-declared type: a real local `Command`
 		// that lacks the method is a genuine missing-method error, not an import.
 		if !clean_shape.has(.dotted) && !clean_shape.has(.bracketed) && !isnil(t.tc)
@@ -7970,11 +7970,6 @@ fn (mut t Transformer) struct_field_str_value(expr NodeId, raw_field_type_id u32
 		return t.make_string_literal(t.fn_stringify_display(clean_id))
 	}
 	if clean_shape.has(.option_type) || clean_shape.has(.result_type) || clean_shape.has(.shared_type) {
-		if clean_shape.has(.option_type)
-			&& is_pointer_type(t.qualified_optional_base(field_type_id)) {
-			return t.wrap_optional_string_conversion_with_pointer_none(expr, field_type_id, false,
-				false)
-		}
 		return t.wrap_string_conversion(expr, field_type_id)
 	}
 	if source_type_syntax(clean_id).builtin_prefix() {
@@ -8807,7 +8802,8 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 			flat.source_type_i32, flat.source_type_i64, flat.source_type_isize, flat.source_type_rune,
 			flat.source_type_u8, flat.source_type_u16, flat.source_type_u32, flat.source_type_u64,
 			flat.source_type_uint, transform_source_type_i128, transform_source_type_u128]
-		if is_integer || (is_float && (plus_format.width > 0 || plus_format.core.starts_with('.'))) {
+		if is_integer || (is_float && (plus_format.width > 0 || plus_format.core.starts_with('.')
+			|| plus_format.core in ['e', 'E'])) {
 			// A rune's ordinary str() returns a character; numeric flags need its code point.
 			converted := if clean_typ_id == flat.source_type_rune {
 				t.wrap_formatted_string_conversion(t.cast_to(flat.source_type_i64, expr), flat.source_type_i64,
@@ -9273,7 +9269,7 @@ fn string_repeat_format(format string) ?(int, bool) {
 }
 
 fn decimal_format(format string) ?DecimalFormat {
-	if format.len < 2 { return none }
+	if format.len == 0 { return none }
 	mut i := 0
 	mut left := false
 	if i < format.len && format[i] == `-` {
@@ -9289,6 +9285,15 @@ fn decimal_format(format string) ?DecimalFormat {
 	for i < format.len && format[i] >= `0` && format[i] <= `9` {
 		width = width * 10 + int(format[i] - `0`)
 		i++
+	}
+	if i + 1 == format.len && format[i] in [`e`, `E`] {
+		return DecimalFormat{
+			width:     width
+			precision: 6
+			zero:      zero
+			left:      left
+			suffix:    format[i]
+		}
 	}
 	if i >= format.len || format[i] != `.` { return none }
 	i++
@@ -9602,7 +9607,8 @@ fn (mut t Transformer) make_string_free_stmt(value NodeId) NodeId {
 
 // lower_array_str expands `${arr}` for a `[]T` into a runtime loop that formats each element
 // via wrap_string_conversion, so nested arrays, structs with `str`, enums, etc. all recurse
-// correctly. Produces `[e0, e1, ...]`; string elements are wrapped in single quotes to match V.
+// correctly. Recursive sum elements are checked by address so only active cycles print
+// `<circular>`. String elements are wrapped in single quotes to match V.
 fn (mut t Transformer) lower_array_str(arr_expr NodeId, base_type_id u32) NodeId {
 	return t.lower_array_str_impl(arr_expr, base_type_id, false)
 }
@@ -9687,9 +9693,13 @@ fn (mut t Transformer) lower_array_str_impl(arr_expr NodeId, base_type_id u32, f
 	post := t.make_increment(idx_name)
 	elem_name := t.new_temp('arr_str_it')
 	elem_expr := t.array_get_value(base, t.make_ident(idx_name), elem_type)
-	elem_decl := t.make_decl_assign_typed(elem_name, elem_expr, elem_type)
+	direct_cycle := t.array_elem_str_is_direct_circular(elem_type)
+	guard_sum := direct_cycle && !fixed_pointer_style && !is_pointer_type(elem_type)
+		&& t.is_sum_type_name(elem_type)
 	mut loop_body := []NodeId{}
-	loop_body << elem_decl
+	if !guard_sum {
+		loop_body << t.make_decl_assign_typed(elem_name, elem_expr, elem_type)
+	}
 	// `if idx > 0 { result = result + ', ' }`. The checker has no scope slot for
 	// this generated branch, so it must not consume the next source block's cleanup.
 	sep_cond := t.make_infix(.gt, t.make_ident(idx_name), t.make_int_literal(0))
@@ -9699,7 +9709,12 @@ fn (mut t Transformer) lower_array_str_impl(arr_expr NodeId, base_type_id u32, f
 	]), t.make_empty())
 	// element text (recurses; may push its own statements for nested arrays/optionals)
 	t.set_var_type(elem_name, elem_type)
-	elem_str := if t.array_elem_str_is_direct_circular(elem_type) {
+	elem_str := if guard_sum {
+		// The element may hold another variant of the same sum. Guard its
+		// address in array storage, since a loop local is reused for siblings.
+		address := t.make_address(elem_expr, pointer_to(elem_type))
+		t.lower_ref_str_guarded(address, elem_type, false, '', 'nil')
+	} else if direct_cycle {
 		t.make_string_literal('<circular>')
 	} else if fixed_pointer_style && is_pointer_type(t.normalize_type_alias(elem_type)) {
 		pointer_type := t.normalize_type_alias(elem_type)
@@ -10027,14 +10042,9 @@ fn (t &Transformer) map_str_fixed_len_for_type(typ_id u32) int {
 	return 0
 }
 
-// wrap_optional_string_conversion transforms wrap optional string conversion data for transform.
+// A reference to an option prefixes the wrapper, while an optional reference
+// prefixes only its present payload.
 fn (mut t Transformer) wrap_optional_string_conversion(expr NodeId, typ_id u32, is_ref bool) NodeId {
-	return t.wrap_optional_string_conversion_with_pointer_none(expr, typ_id, is_ref, true)
-}
-
-// wrap_optional_string_conversion_with_pointer_none lets struct auto-str retain
-// `&Option(none)` for an empty pointer field while standalone `?&T` prints `&Option(&nil)`.
-fn (mut t Transformer) wrap_optional_string_conversion_with_pointer_none(expr NodeId, typ_id u32, is_ref bool, pointer_none_as_nil bool) NodeId {
 	opt_type := t.qualify_optional_type(typ_id)
 
 	value_type := t.optional_base_type(opt_type)
@@ -10042,11 +10052,9 @@ fn (mut t Transformer) wrap_optional_string_conversion_with_pointer_none(expr No
 	res_name := t.new_temp('opt_str_text')
 	t.pending_stmts << t.make_decl_assign_typed(opt_name, t.transform_optional_wrapper_expr(expr), opt_type)
 	pointer_payload := is_pointer_type(value_type)
-	option_prefix := if pointer_payload || is_ref { '&Option(' } else { 'Option(' }
-	t.pending_stmts << t.make_decl_assign_typed(res_name, t.make_string_literal('${option_prefix}none)'), flat.source_type_string)
-	if is_ref || (pointer_payload && pointer_none_as_nil) {
-		t.pending_stmts << t.make_assign(t.make_ident(res_name), t.make_string_literal('${option_prefix}&nil)'))
-	}
+	option_prefix := if is_ref { '&Option(' } else { 'Option(' }
+	none_text := if is_ref { '&Option(&nil)' } else { 'Option(none)' }
+	t.pending_stmts << t.make_decl_assign_typed(res_name, t.make_string_literal(none_text), flat.source_type_string)
 	if !is_nonvoid_type(value_type) {
 		ok := t.make_named_selector(opt_name, 'ok', flat.source_type_bool)
 		some := t.make_named_assign(res_name, t.make_string_literal('${option_prefix}0)'))
@@ -10086,7 +10094,8 @@ fn (mut t Transformer) wrap_optional_string_conversion_with_pointer_none(expr No
 				value_str), t.make_string_literal(')'))
 		}
 	}
-	some_str := t.string_plus(t.string_plus(t.make_string_literal(option_prefix), value_str), t.make_string_literal(')'))
+	some_prefix := if pointer_payload { '${option_prefix}&' } else { option_prefix }
+	some_str := t.string_plus(t.string_plus(t.make_string_literal(some_prefix), value_str), t.make_string_literal(')'))
 	mut some_stmts := []NodeId{}
 	t.drain_pending(mut some_stmts)
 	some_stmts << t.make_named_assign(res_name, some_str)
@@ -16764,7 +16773,7 @@ fn (t &Transformer) receiver_method_matches_base_type(method_name string, base_i
 	}
 	// An unqualified base type is the short form of the qualified receiver when their
 	// short names match (a selective import renders the receiver as bare `Command`,
-	// but its method is registered under `cli.Command`). A genuine bare/main receiver
+	// but its method is registered under `flag.Command`). A genuine bare/main receiver
 	// hits the exact-match branch above, so it never reaches here.
 	if !shape.has(.dotted) && is_dotted_type(receiver_type_id)
 		&& unqualified_type(receiver_type_id) == base_type {

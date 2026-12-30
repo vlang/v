@@ -1489,6 +1489,13 @@ fn (mut g FlatGen) collect_checker_declaration_signature_types() {
 		if g.cache_decl_demand && !g.cache_function_declaration_needed(name) {
 			continue
 		}
+		// Selected declarations already supplied their concrete signatures. A
+		// pruned function's tuple can name generic structs that were never emitted.
+		if (ret is types.MultiReturn || (ret is types.ResultType && ret.base_type is types.MultiReturn)
+			|| (ret is types.OptionType && ret.base_type is types.MultiReturn))
+			&& g.has_used_fn_filter() && !g.used_fn_contains(name) {
+			continue
+		}
 		if !seen.insert(ret) {
 			continue
 		}

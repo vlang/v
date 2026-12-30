@@ -168,6 +168,23 @@ fn test_append_params_preserves_u64_max() {
 	assert params[0].value == '4294967295', params[0].value
 }
 
+fn test_long_column_buffers_and_fetch_errors() {
+	assert column_buffer_size(0, sqlt_clob) > 8000
+	assert column_buffer_size(0, sqlt_lng) > 8000
+	assert column_buffer_size(10, 1) == 4096
+	assert column_buffer_size(40000, sqlt_lng) == 40001
+	for col in [Column{ rcode: 1406 }, Column{ ind: 8000 }, Column{ ind: -2 },
+		Column{ rlen: 2, buf: [u8(1)] }] {
+		col.check_fetch(2) or {
+			assert err.msg().contains('truncated value in column 2')
+			continue
+		}
+		assert false
+	}
+	Column{ ind: -1 }.check_fetch(1)!
+	Column{ buf: [u8(1), 0], rlen: 2 }.check_fetch(1)!
+}
+
 fn test_create_statements_keep_quoted_semicolons() {
 	fields := [
 		orm.TableField{
@@ -256,5 +273,90 @@ fn test_fetch_checks_column_status_and_length() ! {
 			continue
 		}
 		assert false
+	}
+}
+
+struct FreshSerialRecord {
+	id    int @[primary; sql: serial]
+	label string
+}
+
+struct FreshAliasedRecord {
+	key   int @[primary; serial; sql: 'record_id']
+	label string
+}
+
+fn test_insert_resolves_sequence_without_creating_table() ! {
+	mut conn := Connection{ record_calls: true }
+	first := FreshSerialRecord{ label: 'one' }
+	sql conn {insert first into FreshSerialRecord}!
+	assert conn.calls.any(it.query == 'SELECT "freshserialrecord_id_SEQ".CURRVAL FROM DUAL'), conn.calls.str()
+	conn.calls.clear()
+	second := FreshAliasedRecord{ label: 'two' }
+	sql conn {insert second into FreshAliasedRecord}!
+	assert conn.calls.any(it.query == 'SELECT "freshaliasedrecord_key_SEQ".CURRVAL FROM DUAL'), conn.calls.str()
+	assert conn.sequences.len == 0
+	conn.drop(orm.new_table('freshaliasedrecord', []))!
+	assert !conn.calls.any(it.query.starts_with('DROP SEQUENCE'))
+	assert conn.last_id() == 0
+	conn.insert(orm.new_table('plain', []), orm.QueryData{})!
+	conn.calls.clear()
+	assert conn.last_id() == 0
+	assert conn.calls.len == 0
+}
+
+fn test_explicit_serial_id_skips_currval() ! {
+	for create_here in [false, true] {
+		mut conn := Connection{ record_calls: true }
+		if create_here {
+			sql conn {
+				create table FreshAliasedRecord
+			}!
+		}
+		generated := FreshAliasedRecord{ label: 'first' }
+		sql conn {
+			insert generated into FreshAliasedRecord
+		}!
+		assert conn.calls.last().query == 'SELECT "freshaliasedrecord_key_SEQ".CURRVAL FROM DUAL'
+		conn.calls.clear()
+		explicit := FreshAliasedRecord{ key: 42, label: 'second' }
+		sql conn {
+			insert explicit into FreshAliasedRecord
+		}!
+		assert conn.calls[0].query.contains('"record_id"')
+		assert conn.calls[0].params[0].value == '42'
+		assert conn.last_id() == 0
+		assert conn.calls.len == 1
+		assert ('freshaliasedrecord' in conn.sequences) == create_here
+	}
+}
+
+struct ExistingUser {
+	user_key int @[primary; sql: serial]
+	name     string
+}
+
+fn test_last_id_after_insert_without_create() {
+	mut conn := Connection{ record_calls: true }
+	user := ExistingUser{ name: 'V' }
+	sql conn {
+		insert user into ExistingUser
+	}!
+	assert !conn.calls[0].query.ends_with(';')
+	_ = conn.last_id()
+	assert conn.calls.last().query == 'SELECT "existinguser_user_key_SEQ".CURRVAL FROM DUAL'
+}
+
+fn test_generated_update_and_delete_omit_terminators() ! {
+	mut conn := Connection{ record_calls: true }
+	table := orm.new_table('items', [])
+	filter := orm.QueryData{ fields: ['id'], data: [orm.Primitive(1)], kinds: [.eq] }
+	values := orm.QueryData{ fields: ['label'], data: [orm.Primitive('a;b')] }
+	conn.update(table, values, filter)!
+	conn.delete(table, filter)!
+	assert conn.calls.len == 2
+	assert conn.calls[0].params[0].value == 'a;b'
+	for call in conn.calls {
+		assert !call.query.ends_with(';')
 	}
 }

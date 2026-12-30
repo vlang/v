@@ -331,7 +331,7 @@ fn (mut parser Parser) parse_enum_type_definition() !EnumTypeDefinitionNode {
 
 	parser.expect_keyword('enum')!
 
-	name := parser.parse_enum_value_name()!
+	name := parser.parse_name()!
 	directives := parser.parse_const_directives()!
 	values := parser.parse_enum_values_definition()!
 
@@ -364,7 +364,7 @@ fn (mut parser Parser) parse_enum_values_definition() ![]EnumValueDefinitionNode
 fn (mut parser Parser) parse_enum_value_definition() !EnumValueDefinitionNode {
 	start := parser.lexer.token
 	description := parser.parse_description()
-	name := parser.parse_name()!
+	name := parser.parse_enum_value_name()!
 	directives := parser.parse_const_directives()!
 
 	return parser.node[EnumValueDefinitionNode](start, mut EnumValueDefinitionNode{
@@ -683,7 +683,7 @@ fn (mut parser Parser) parse_scalar_type_definition() !ScalarTypeDefinitionNode 
 	directives := parser.parse_directives(true)!
 
 	return parser.node[ScalarTypeDefinitionNode](start, mut ScalarTypeDefinitionNode{
-		kind:        Kind.scalar_type_extension
+		kind:        Kind.scalar_type_definition
 		description: description
 		name:        name
 		directives:  directives
@@ -720,6 +720,7 @@ fn (mut p Parser) parse_schema_definition() !SchemaDefinitionNode {
 	description := p.parse_description()
 
 	p.expect_keyword('schema')!
+	directives := p.parse_const_directives()!
 	p.expect_token(TokenKind.brace_l)!
 
 	mut operation_types := []OperationTypeDefinitionNode{}
@@ -735,7 +736,7 @@ fn (mut p Parser) parse_schema_definition() !SchemaDefinitionNode {
 	node := p.node[SchemaDefinitionNode](start, mut SchemaDefinitionNode{
 		kind:            Kind.schema_definition
 		description:     description
-		directives:      []
+		directives:      directives
 		operation_types: operation_types
 	})!
 
@@ -792,11 +793,11 @@ fn (mut parser Parser) parse_selection_set() !SelectionSetNode {
 	mut selections := []SelectionNode{}
 
 	for {
+		selections << parser.parse_selection()!
+
 		if parser.expect_optional_token(TokenKind.brace_r) {
 			break
 		}
-
-		selections << parser.parse_selection()!
 	}
 
 	return parser.node[SelectionSetNode](start, mut SelectionSetNode{

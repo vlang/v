@@ -136,15 +136,11 @@ pub fn (t Transform) str() string {
 }
 
 // parse_transform parses an SVG transform list (matrix/translate/scale/rotate/skewX/skewY).
+// Transform functions can be separated by whitespace, a comma, or both.
 pub fn parse_transform(input string) !Transform {
 	mut s := input.trim_space()
 	mut result := Transform.identity()
 	for s.len > 0 {
-		start := skip_ws(s, 0)
-		s = s[start..]
-		if s.len == 0 {
-			break
-		}
 		mut name_end := 0
 		for name_end < s.len && ((s[name_end] >= `a` && s[name_end] <= `z`) || (s[name_end] >= `A` && s[name_end] <= `Z`)) {
 			name_end++
@@ -178,6 +174,13 @@ pub fn parse_transform(input string) !Transform {
 		}
 		part := transform_from_args(name, args) or { return err }
 		result = result.then(part)
+		p = skip_ws(s, p)
+		if p < s.len && s[p] == `,` {
+			p = skip_ws(s, p + 1)
+			if p == s.len {
+				return error('expected transform function: ${input}')
+			}
+		}
 		s = s[p..]
 	}
 	return result

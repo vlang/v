@@ -15,6 +15,16 @@ fn test_scan_number() {
 	assert n2.consumed == 6
 }
 
+fn test_hsl_hue_units() ! {
+	assert parse_color('hsl(120deg, 100%, 50%)')! == rgb(0, 255, 0)
+	for hue in ['180', '200grad', '3.141592653589793rad', '0.5turn'] {
+		assert parse_color('hsla(${hue}, 100%, 50%, 0.5)')! == rgba(0, 255, 255, 128)
+	}
+	if _ := parse_color('hsl(120px, 100%, 50%)') {
+		assert false
+	}
+}
+
 fn test_colors() {
 	c := parse_color('#f00')!
 	assert c.r == 255 && c.g == 0 && c.b == 0 && c.a == 255
@@ -32,6 +42,8 @@ fn test_colors() {
 
 fn test_transform() {
 	t := parse_transform('translate(10,20) scale(2)')!
+	assert parse_transform('translate(10,20),scale(2)')! == t
+	assert parse_transform('translate(10,20) , scale(2)')! == t
 	p := t.apply(vec2(1, 1))
 	assert p.x == 12 && p.y == 22
 	inv := t.inverse() or {
@@ -42,6 +54,14 @@ fn test_transform() {
 	assert back.x == 1 && back.y == 1
 }
 
+fn test_transform_rejects_misplaced_commas() {
+	for input in [',scale(2)', 'scale(2),', 'scale(2),,scale(3)'] {
+		if _ := parse_transform(input) {
+			assert false, input
+		}
+	}
+}
+
 fn test_length_angle_viewbox() {
 	l := parse_length('50%')!
 	assert l.to_px(96, 16, 200) == 100
@@ -50,6 +70,26 @@ fn test_length_angle_viewbox() {
 	vb := parse_viewbox('0 0 100 50')!
 	m := vb.matrix_for(rect(0, 0, 200, 200), AspectRatio{})
 	assert m.apply(vec2(100, 50)).x == 200
+}
+
+fn test_length_units_are_case_insensitive() {
+	assert parse_length('40Q')! == Length{ val: 40, unit: .q }
+	assert parse_length('10PX')! == Length{ val: 10, unit: .px }
+	assert parse_length('2Em')! == Length{ val: 2, unit: .em }
+}
+
+fn test_preserve_aspect_ratio_modes() ! {
+	for value in ['none', 'none meet', 'none  slice'] {
+		doc := parse_svg('<svg preserveAspectRatio="${value}"/>')!
+		assert doc.preserve == AspectRatio{ align: .none }
+	}
+	assert parse_aspect_ratio('xMidYMid  slice')!.slice
+	assert parse_aspect_ratio('xMinYMin\tmeet')!.align == .xmin_ymin
+	for value in ['none invalid', 'none meet slice'] {
+		if _ := parse_aspect_ratio(value) {
+			assert false
+		}
+	}
 }
 
 fn test_viewbox_none_uses_independent_scales() {

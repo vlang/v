@@ -57,7 +57,10 @@ The separate `v mcp search` command still searches catalog metadata.
 Nonpositive limits use the default; negative offsets start at zero. An offset past
 the last symbol returns an empty page. `symbol_count` remains the total, while
 `returned` and `truncated` describe the page. Queries for a specific member return
-that member in full. `v_files` defaults to 500 entries and caps explicit limits at 2000.
+that member in full. An undocumented member returns a single `found` field set to
+`false` and a hint.
+
+`v_files` defaults to 500 entries and caps explicit limits at 2000.
 
 Compiler flags for `v_run`, `v_check` and `v_test_run` are placed before the
 command and target. Program arguments keep their original boundaries, including
@@ -83,10 +86,17 @@ A more specific `label` such as `builder error` still counts in `error_count`.
 It also requests `-json-errors`, which disables automatic retries with the
 compatibility compiler. `v_run` continues to request the text form.
 
+`v_edit_replace` preserves trailing blank lines in `new_text`. For example,
+`"\n"` inserts one blank line and `"// end\n\n"` adds a comment and a blank line.
+
+`v_edit_replace` matches `expected_old` verbatim, including CRLF. Inserted lines
+use the local line ending. Edits and renames preserve untouched line endings.
+
 `v_format` returns parser diagnostics for malformed source and leaves the file
 untouched, including when `write: true` is requested.
 
-`v_rename_symbol` includes named struct initializer and update keys, so renaming a
+`v_rename_symbol` rejects V keywords such as `match` as the new name.
+It includes named struct initializer and update keys, so renaming a
 field also updates values initialized with that field name.
 
 ## Resources
@@ -99,7 +109,7 @@ nothing.
 
 | URI | What |
 | --- | --- |
-| `v://version` | the compiler version |
+| `v://version` | the workspace compiler’s `v version` output, including its commit |
 | `v://help/<topic>` | a `v help` topic |
 | `v://docs/language` | the language reference, `doc/docs.md` |
 | `v://docs/<stem>` | another `doc/*.md` file, such as `v://docs/upcoming` |

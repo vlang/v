@@ -223,13 +223,32 @@ fn (g &FlatGen) reflection_type_array_bytes(values []string, module_name string)
 }
 
 fn reflection_attributes_array(raw_attrs []string) string {
+	return reflection_attributes_with_kinds(raw_attrs, 0)
+}
+
+fn reflection_attributes_with_kinds(raw_attrs []string, kinds_id u32) string {
 	if raw_attrs.len == 0 {
 		return reflection_empty_array('VAttribute')
 	}
 	mut items := []string{cap: raw_attrs.len}
-	for raw in raw_attrs {
-		attr := reflection_attribute_info(raw)
-		items << '(VAttribute){.name = _S("${reflection_c_string(attr.name)}"), .has_arg = ${attr.has_arg}, .arg = _S("${reflection_c_string(attr.arg)}"), .kind = ${attr.kind}}'
+	// Field attribute names lose their quotes in the AST. Use the parser's
+	// kind bits to distinguish a literal colon from an argument separator.
+	kinds := if kinds_id != 0 { flat.source_type_name(kinds_id).split(',') } else { []string{} }
+	for i, raw in raw_attrs {
+		kind := if kinds.len == raw_attrs.len { kinds[i].int() } else { 0 }
+		attr := if kind & flat.attribute_kind_no_arg != 0 {
+			ReflectionAttributeInfo{
+				name: if kind & flat.attribute_kind_raw_string != 0 {
+					decode_attribute_string(raw)
+				} else {
+					decode_attribute_string("'${raw}'")
+				}
+				kind: kind & flat.attribute_kind_mask
+			}
+		} else {
+			reflection_attribute_info(raw)
+		}
+		items << '(VAttribute){.name = _S("${c_byte_string_escape(attr.name)}"), .has_arg = ${attr.has_arg}, .arg = _S("${c_byte_string_escape(attr.arg)}"), .kind = ${attr.kind}}'
 	}
 	return 'new_array_from_c_array(${items.len}, ${items.len}, sizeof(VAttribute), (VAttribute[]){${items.join(', ')}})'
 }
@@ -271,7 +290,7 @@ fn (g &FlatGen) reflection_struct_fields(info StructDeclInfo) string {
 		params := field.generic_params()
 		flags := if params.len > 0 { params[0] } else { '' }
 		attrs := if params.len > 1 { params[1..] } else { []string{} }
-		fields << '(reflection__StructField){.name = _S("${reflection_c_string(field.value)}"), .typ = ${g.reflection_field_type_id(field.typ, info.module)}, .attrs = ${reflection_attributes_array(attrs)}, .is_pub = ${flags.contains('p')}, .is_mut = ${flags.contains('m')}}'
+		fields << '(reflection__StructField){.name = _S("${reflection_c_string(field.value)}"), .typ = ${g.reflection_field_type_id(field.typ, info.module)}, .attrs = ${reflection_attributes_with_kinds(attrs, field.attribute_kinds_id())}, .is_pub = ${flags.contains('p')}, .is_mut = ${flags.contains('m')}}'
 	}
 	if fields.len == 0 {
 		return reflection_empty_array('reflection__StructField')

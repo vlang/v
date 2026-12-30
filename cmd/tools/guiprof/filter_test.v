@@ -53,3 +53,23 @@ fn test_live_allocation_stops_matching_leaks_when_freed() {
 	handle_key_down(&gg.Event{ key_code: .down }, mut app)
 	assert app.selected_alloc == -1
 }
+
+fn test_live_selection_follows_snapshot_rollover() {
+	mut app := App{}
+	for i in 0 .. 3 {
+		app.apply_snapshot(profiler.Snapshot{
+			total_allocs: u64(1000 + i)
+			frames:       [profiler.FrameData{ frame_num: u64(200 + i) },
+				profiler.FrameData{ frame_num: u64(201 + i) }]
+			allocs:       [profiler.AllocRecord{ frame: u64(200 + i) },
+				profiler.AllocRecord{ frame: u64(201 + i) }]
+		})
+		if i == 0 {
+			app.selected_frame = 1
+			app.selected_alloc = 1
+		} else {
+			assert app.selected_frame == 1 - i
+			assert app.selected_alloc == 1 - i
+		}
+	}
+}

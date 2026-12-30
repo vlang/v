@@ -19,6 +19,7 @@ pub fn test_response_end_sends_the_buffered_bytes() {
 		buf:       unsafe { &bytes[0] + bytes.len }
 	}
 	sent := response.end()
+	assert response.pending_bytes() == 0
 	assert sent == bytes.len, 'end() sent ${sent}, want ${bytes.len}'
 	mut received := []u8{len: bytes.len}
 	mut got := 0

@@ -299,6 +299,34 @@ b.merge(&a)
 println(b.lookup('doc')) // false
 ```
 
+#### RWORSet[T] (Remove-Wins Observed-Remove Set)
+A remove-wins observed-remove set. Each removal is recorded in a per-element
+version clock, and every addition remembers the removal clock it observed. An
+element is present while at least one addition has observed every removal for
+it: a removal concurrent with an addition wins, while an addition made after
+observing the removal revives the element. `add(elem)` returns a fresh unique
+tag; `add_with_tag(elem, tag)` inserts an explicit tag and ignores empty or
+duplicate tags; `remove(elem)` records a new removal; `lookup`/`contains`,
+`elements`, `len`, `is_empty`, and `add_tags` inspect the state. `merge(other)`
+is commutative, associative, and idempotent, and removal clocks are kept as
+tombstones so stale replicas cannot resurrect removed elements.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_rwor_set_with_id[string]('node_a')
+mut b := crdt.new_rwor_set_with_id[string]('node_b')
+
+a.add('doc')
+b.merge(&a)
+b.remove('doc')
+a.add('doc') // concurrent with b's removal
+a.merge(&b)
+println(a.lookup('doc')) // false: remove wins
+a.add('doc') // causally after the removal
+println(a.lookup('doc')) // true
+```
+
 #### DeltaORSet[T] (Delta-state Observed-Remove Set)
 A delta-state ORSWOT: the full state is an `ORSWOT[T]` and operations also
 accumulate a compact pending delta. `add(elem)` and `add_with_dot(elem, dot)`

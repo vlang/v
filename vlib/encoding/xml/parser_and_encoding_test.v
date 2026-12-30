@@ -240,6 +240,12 @@ fn test_parser_rejects_invalid_entity_references() {
 	}
 }
 
+fn test_cdata_requires_opening_bracket() {
+	assert parse_error('<r><![CDATAhello]]></r>') == 'Expected "[" after "<![CDATA".'
+	assert parse_error('<r><![CDATA]]></r>') == 'Expected "[" after "<![CDATA".'
+	assert children_of('<r><![CDATA[ hi ]]></r>')! == [XMLNodeContents(XMLCData{ text: ' hi ' })]
+}
+
 fn test_parser_preserves_cdata_and_decodes_separate_text_runs() {
 	doc := XMLDocument.from_string('<r>a&amp;<!--c-->b&lt;<![CDATA[&amp;]]>c&gt;</r>')!
 	assert doc.root.children == [XMLNodeContents('a&'), XMLComment{ text: 'c' }, 'b<',
@@ -1325,4 +1331,11 @@ fn test_dtd_skips_unmodeled_declarations() ! {
 	doc := XMLDocument.from_string('<!DOCTYPE r [<!-- ] " --><!ATTLIST r id CDATA ">"><!NOTATION fmt SYSTEM "a>b"><!ENTITY e "ok">]><r id="1">&e;</r>')!
 	assert doc.root.attributes['id'] == '1'
 	assert doc.root.children[0] as string == 'ok'
+}
+
+fn test_unicode_dtd_element_names() ! {
+	doc := XMLDocument.from_string('<!DOCTYPE straße [<!ELEMENT straße (猫)><!ELEMENT 猫 (#PCDATA)>]><straße><猫>x</猫></straße>')!
+	assert doc.root.name == 'straße'
+	doc.validate()!
+	assert parse_error('<!DOCTYPE r [<!ELEMENT 猫! EMPTY>]><r/>').contains('Invalid character')
 }

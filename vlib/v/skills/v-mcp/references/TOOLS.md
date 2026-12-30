@@ -286,7 +286,7 @@ The server also publishes these, readable without a tool call:
 
 | URI | What |
 | --- | --- |
-| `v://version` | the compiler version |
+| `v://version` | the workspace compiler’s `v version` output, including its commit |
 | `v://help/<topic>` | a `v help` topic |
 | `v://docs/language` | the language reference, the whole `doc/docs.md` |
 | `v://docs/<stem>` | another `doc/*.md` file, such as `v://docs/upcoming` |

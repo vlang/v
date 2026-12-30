@@ -2523,6 +2523,10 @@ fn (mut tc TypeChecker) check_match_condition_type(subject_type Type, cond_id fl
 	if clean_subject is OptionType {
 		return
 	}
+	if cond.kind in [.int_literal, .prefix, .paren] && type_is_unsigned_integer(clean_subject)
+		&& !tc.node_is_in_translated_file(cond_id) {
+		tc.check_unsigned_literal_range(cond_id, subject_type)
+	}
 	// Qualified enum values are names, so the expression-condition pass skips
 	// them. Validate their selector before accepting a compatible enum type.
 	if clean_subject is Enum && cond.kind == .selector
@@ -4675,6 +4679,54 @@ fn (mut tc TypeChecker) nocopy_fresh_initializer(id flat.NodeId) bool {
 	return tc.a.node(tc.unwrap_paren_expr_id(tc.a.child(ret, 0))).kind == .struct_init
 }
 
+// check_channel_init_fields validates a `chan T{cap: ...}` initializer. Only
+// `cap` is accepted, and its value must be a non-negative integer.
+fn (mut tc TypeChecker) check_channel_init_fields(node flat.Node) {
+	for field_id in tc.a.children_of(&node) {
+		field := tc.a.node(field_id)
+		if field.kind != .field_init {
+			continue
+		}
+		if field.value != 'cap' {
+			tc.record_value_error(.unknown_field, 'wrong field `${field.value}`, expecting `cap`', field_id)
+			continue
+		}
+		if field.children_count == 0 {
+			tc.check_node(field_id)
+			continue
+		}
+		value_id := tc.a.child(field, 0)
+		tc.check_node_with_expected_context(value_id, builtin_int_type)
+		value := tc.resolve_expr(value_id, builtin_int_type)
+		typ := unalias_type(tc.mut_param_expr_base(value_id, value) or { value })
+		if !typ.is_integer() {
+			if typ !is Unknown && !tc.type_contains_open_generic_placeholder(typ) {
+				tc.record_error(.assignment_mismatch, 'channel cap must be an integer', value_id)
+			}
+			continue
+		}
+		if type_is_unsigned_integer(typ) || tc.cast_null_expr_has_runtime_ident(value_id) {
+			continue
+		}
+		cap_value := tc.const_int_expr(value_id, tc.cur_module, []string{}) or { continue }
+		if cap_value >= 0 {
+			continue
+		}
+		// The signed evaluator preserves division but ignores integer cast widths.
+		// Require a lossless conversion before trusting a cast expression.
+		if !tc.attribute_schema_int_default_is_faithful(value_id, tc.cur_module, []) {
+			mut budget := ConstIntBudget{
+				left: const_int_max_work
+			}
+			checked := tc.const_int_sure(value_id, true, tc.cur_file, true, mut budget) or { continue }
+			if budget.found || checked.value >= 0 {
+				continue
+			}
+		}
+		tc.record_error(.assignment_mismatch, 'channel cap can not be negative', value_id)
+	}
+}
+
 // check_struct_init validates check struct init state for types.
 fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 	if flat.source_type_syntax(node.source_value_id()).named_variant() && !tc.check_named_variant_init(id, node) {
@@ -4697,6 +4749,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		if flat.source_type_syntax(elem_id).named_type() && !tc.type_name_known(elem_id) {
 			tc.record_unknown_decl_type_id(elem_id, id)
 		}
+		tc.check_channel_init_fields(node)
 		tc.remember_expr_type(id, tc.parse_type(node.source_value_id()))
 		return
 	}
@@ -4960,7 +5013,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		// (or left as a bare `struct` when its field types cannot be inferred), which the
 		// checker then resolves to whichever anonymous type the context expects.
 		// The literal names nothing of its own, so there is no declaration whose privacy
-		// it could violate - `cli.Command.defaults` is initialized exactly this way from
+		// it could violate - `flag.Command.defaults` is initialized exactly this way from
 		// another module. Naming an anonymous declaration outright is a different thing
 		// and stays subject to the check, as does a type a user happened to call
 		// `AnonStruct_...`: neither is a name the parser made up for a literal.
@@ -7622,7 +7675,14 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		if deprecation := tc.deprecated_symbols['${module_name}.${node.value}'] {
 			tc.record_deprecation(id, 'const', deprecation, tc.node_value_diagnostic_pos(id))
 		}
-		tc.register_selector_fn_value(id, node)
+		if !tc.register_selector_fn_value(id, node) && tc.ident_may_be_type_id(base.source_value_id())
+			&& !tc.has_active_import(base.value) {
+			alias_id := tc.qualify_type_name(base.source_value_id())
+			if tc.type_aliases.contains(alias_id) && unalias_type(tc.parse_type(alias_id)) is FnType {
+				tc.record_value_error(.unknown_fn, 'unknown method: `${base.value}.${node.value}`', id)
+				return
+			}
+		}
 		if typ := tc.enum_selector_type(&node) {
 			tc.register_synth_type(id, typ)
 		}
@@ -8139,11 +8199,31 @@ fn (mut tc TypeChecker) check_generic_fn_struct_init_type_args(node flat.Node) {
 	}
 }
 
-// unsupported_struct_map_key returns the struct key of the first map in `typ`
-// that uses one, looking through containers and into the substituted fields of
-// generic struct instances: `Set[S]` stores `map[S]u8` without spelling it.
-// Struct keys are not supported, and C code generation would hash and compare
-// only the first bytes of such a key.
+// unsupported_map_key_type returns the first map key type in `key` that the
+// generated map implementation cannot hash and compare: struct, dynamic array
+// and map keys. Fixed arrays of supported element types remain valid keys.
+pub fn unsupported_map_key_type(key Type) ?Type {
+	clean := *unalias_type(&key)
+	match clean {
+		Struct {
+			if clean.source_type_id() != comptime_source_type_any {
+				return clean
+			}
+		}
+		Array, Map {
+			return clean
+		}
+		ArrayFixed {
+			return unsupported_map_key_type(clean.elem_type)
+		}
+		else {}
+	}
+	return none
+}
+
+// unsupported_struct_map_key returns the unsupported key of the first map in
+// `typ`, looking through containers and into the substituted fields of generic
+// struct instances: `Set[S]` stores `map[S]u8` without spelling it.
 fn (tc &TypeChecker) unsupported_struct_map_key(typ Type, mut seen []u32, depth int) ?Type {
 	if depth > 16 {
 		return none
@@ -8151,9 +8231,8 @@ fn (tc &TypeChecker) unsupported_struct_map_key(typ Type, mut seen []u32, depth 
 	clean := unalias_type(typ)
 	match clean {
 		Map {
-			key := unalias_type(clean.key_type)
-			if key is Struct && clean.key_type.source_type_id() != comptime_source_type_any {
-				return *clean.key_type
+			if key := unsupported_map_key_type(clean.key_type) {
+				return key
 			}
 			return tc.unsupported_struct_map_key(clean.value_type, mut seen, depth + 1)
 		}
@@ -21348,11 +21427,6 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			if node.op == .right_shift_unsigned {
 				if tc.node_is_in_translated_file(id) {
 					return unsigned_shift_result_type(tc.translated_promoted_shift_type(lt))
-				}
-				// Untyped integer literals retain the language's 32-bit default. An
-				// explicit `int(...)` uses the target-width `int` instead.
-				if tc.integer_literal_source(lhs_id) != none {
-					return builtin_u32_type
 				}
 				return unsigned_shift_result_type(lt)
 			}

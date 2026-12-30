@@ -14,3 +14,11 @@ compiling its folder so the compiler can see sibling files. For example, use `v 
 
 Missing fields and qualified names do not trigger this suggestion.
 The suggestion counts toward `-message-limit`. Both `-n` and `-json-errors` suppress it.
+
+## String literal diagnostics
+
+A three-digit octal escape in a string or rune literal must fit in one byte.
+The largest valid escape is `\377`. Values from `\400` through `\777` are rejected.
+
+The `#` flag in an interpolation format such as `${255:#x}` is unsupported.
+The compiler points to `#`. To include a hexadecimal prefix, write `0x${255:x}`.

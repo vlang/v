@@ -367,6 +367,7 @@ fn test_stdlib_doc_reports_a_module() {
 
 fn test_stdlib_doc_reports_a_symbol() {
 	answer := call_tool('v_stdlib_doc', '{"symbol":"strings.Builder"}')
+	assert answer.contains('"found":\ttrue') || answer.contains('"found": true'), answer
 	assert answer.contains('"name":\t"Builder"') || answer.contains('"name": "Builder"'), answer
 	assert answer.contains('"signature"'), answer
 	assert answer.contains('append'), answer
@@ -379,6 +380,7 @@ fn test_stdlib_doc_reports_an_unknown_module() {
 
 fn test_stdlib_doc_reports_an_undocumented_member() {
 	answer := call_tool('v_stdlib_doc', '{"symbol":"strings.NoSuchSymbol"}')
+	assert answer.count('"found":') == 1, answer
 	assert answer.contains('"found":\tfalse') || answer.contains('"found": false'), answer
 	assert answer.contains('"hint"'), answer
 }
@@ -727,6 +729,8 @@ const veb_main = 'module main\n\nimport veb\n\npub struct App {}\n\n' +
 	'pub struct Context {}\n\n' +
 	"@[get]\npub fn (mut app App) index(mut ctx Context) veb.Result {\n\treturn ctx.text('hi')\n}\n\n" +
 	"@[post; /submit]\npub fn (mut app App) submit(mut ctx Context) veb.Result {\n\treturn ctx.text('ok')\n}\n\n" +
+	"@[get; '/export.mcptool']\npub fn (mut app App) download(mut ctx Context) veb.Result {\n\treturn ctx.text('data')\n}\n\n" +
+	"@[get; veb.McpTool; '/export.McpTool_name']\npub fn (mut app App) preview(mut ctx Context) veb.Result {\n\treturn ctx.text('preview')\n}\n\n" +
 	'fn main() {\n\tmut app := &App{}\n\tveb.run[App, Context](mut app, 8080)\n}\n'
 
 fn test_veb_routes_reads_a_web_app() {
@@ -737,6 +741,8 @@ fn test_veb_routes_reads_a_web_app() {
 	assert answer.contains('/index'), answer
 	assert answer.contains('"method":\t"post"') || answer.contains('"method": "post"'), answer
 	assert answer.contains('/submit'), answer
+	assert answer.contains('"/export.mcptool"'), answer
+	assert answer.contains('"/export.McpTool_name"'), answer
 }
 
 fn test_veb_routes_ignores_a_plain_main() {

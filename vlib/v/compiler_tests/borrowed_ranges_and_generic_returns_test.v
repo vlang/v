@@ -184,7 +184,7 @@ fn test_borrowed_array_and_string_range_references() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, '@[has_globals]\nmodule main\n\nimport os\n\n' +
+	os.write_file(source, '@[has_globals]\nmodule main\n\n' +
 		borrowed_array_range_fixture() + '\n' + borrowed_string_range_fixture())!
 	for output in build_ownership_fixtures(root, source, []string{}) {
 		array_run := os.exec([output, 'arrays'])
@@ -342,9 +342,9 @@ fn check_headers() {
  assert unsafe { uint(text.str) == address }
 }
 
-fn check_bounds() {
- start := os.args[1].int()
- end := os.args[2].int()
+fn check_bounds(args []string) {
+ start := args[1].int()
+ end := args[2].int()
  text := "abcd".to_owned()
  view := &text[start..end]
  assert view.len == end - start
@@ -358,17 +358,18 @@ fn check_evaluation_order() {
 }
 
 fn main() {
- if os.args.len == 2 && os.args[1] == "arrays" {
+ args := arguments()
+ if args.len == 2 && args[1] == "arrays" {
   check_array_ranges()
   return
  }
- if os.args.len == 1 {
+ if args.len == 1 {
   check_headers()
   println("headers")
   check_evaluation_order()
   println("evaluation order")
  } else {
-  check_bounds()
+  check_bounds(args)
   println("bounds")
  }
 }

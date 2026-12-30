@@ -2,7 +2,7 @@ import os
 
 // A compiler that emits V marks its output with `#line N "file"`, so that the locations V
 // reports at runtime and in debug information point to the original source.
-const generated_source = 'import os
+const generated_source = 'module main
 
 // generated from app.zbr
 @[noinline]
@@ -20,7 +20,7 @@ fn main() {
 	x := check(1)
 #line 21
 	dump(x)
-	if os.args.len > 1 {
+	if arguments().len > 1 {
 #line 30
 		check(5)
 	}

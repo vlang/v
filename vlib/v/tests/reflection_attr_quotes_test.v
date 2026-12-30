@@ -19,3 +19,21 @@ fn test_main() {
 		assert false
 	}
 }
+
+struct QuotedField {
+	value int @['key: value'; 'tag'; description: 'a: b'; 'a\x00:b']
+}
+
+fn test_quoted_field_attributes_match_comptime() {
+	info := r.type_of(QuotedField{}).sym.info as r.Struct
+	attrs := info.fields[0].attrs
+	assert attrs[0].name == 'key: value'
+	assert !attrs[0].has_arg
+	assert attrs[0].kind == .string
+	assert attrs[2].name == 'description'
+	assert attrs[2].arg == 'a: b'
+	assert attrs[3].name == 'a\x00:b'
+	$for field in QuotedField.fields {
+		assert attrs == field.attributes
+	}
+}

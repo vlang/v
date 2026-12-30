@@ -337,8 +337,9 @@ fn parse_cookie(line string) !Cookie {
 	}
 	parts[0] = parts[0].trim_space()
 	index := parts[0].index('=') or { return error('malformed cookie') }
-	name := parts[0][..index]
-	raw_value := parts[0][index + 1..]
+	// RFC 6265 §5.2: strip white space around cookie names and values.
+	name := parts[0][..index].trim_space()
+	raw_value := parts[0][index + 1..].trim_space()
 	if !is_cookie_name_readable(name) {
 		return error('malformed cookie')
 	}
@@ -357,8 +358,8 @@ fn parse_cookie(line string) !Cookie {
 		mut attr := parts[i]
 		mut raw_val := ''
 		if ind := parts[i].index('=') {
-			attr = parts[i][..ind]
-			raw_val = parts[i][ind + 1..]
+			attr = parts[i][..ind].trim_space()
+			raw_val = parts[i][ind + 1..].trim_space()
 		}
 		lower_attr := attr.to_lower()
 		val := parse_cookie_value(raw_val, false) or {

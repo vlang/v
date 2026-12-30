@@ -5121,9 +5121,6 @@ fn (mut d WebpDecoder) detect_layout() ! {
 		if has_alph && (d.vp8x_flags & vp8x_flag_alpha) == 0 {
 			return error('WEBP VP8X alpha flag not set but ALPH chunk present')
 		}
-		if (d.vp8x_flags & vp8x_flag_alpha) != 0 && fc_eq(image_fourcc, chunk_vp8) && !has_alph {
-			return error('WEBP VP8X alpha flag set but no ALPH chunk present')
-		}
 	} else {
 		if fc_eq(image_fourcc, chunk_vp8) {
 			d.layout = layout_lossy

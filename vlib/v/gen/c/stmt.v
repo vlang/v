@@ -3041,42 +3041,43 @@ fn (mut g FlatGen) gen_select(id flat.NodeId, node flat.Node, is_expr bool) {
 		g.gen_expr(timeout_id)
 		g.writeln(');')
 		g.writeln('int ${select_result} = -1;')
+	} else if cases.len == 0 && int(exception_branch) < 0 {
+		// Empty `select {}` with no timeout/else blocks forever.
+		g.writeln('for (;;) { time__sleep(1000000000LL); }')
+		g.writeln('int ${select_result} = -1;')
+	} else if cases.len == 0 {
+		// Empty select with only an else branch: take the else path.
+		g.writeln('int ${select_result} = -1;')
 	} else {
 		channels := g.tmp_name()
 		directions := g.tmp_name()
 		objects := g.tmp_name()
-		if cases.len == 0 {
-			g.writeln('Array ${channels} = array_new(sizeof(sync__Channel*), 0, 0);')
-			g.writeln('Array ${directions} = array_new(sizeof(int), 0, 0);')
-			g.writeln('Array ${objects} = array_new(sizeof(void*), 0, 0);')
-		} else {
-			g.write('Array ${channels} = new_array_from_c_array(${cases.len}, ${cases.len}, sizeof(sync__Channel*), ${g.cpp_copy_source_prefix()}(sync__Channel*[]){')
-			for i, select_case in cases {
-				if i > 0 {
-					g.write(', ')
-				}
-				g.write('(sync__Channel*)(')
-				g.gen_channel_try_receiver(select_case.channel_id)
-				g.write(')')
+		g.write('Array ${channels} = new_array_from_c_array(${cases.len}, ${cases.len}, sizeof(sync__Channel*), ${g.cpp_copy_source_prefix()}(sync__Channel*[]){')
+		for i, select_case in cases {
+			if i > 0 {
+				g.write(', ')
 			}
-			g.writeln('}${g.cpp_copy_source_suffix()});')
-			g.write('Array ${directions} = new_array_from_c_array(${cases.len}, ${cases.len}, sizeof(int), ${g.cpp_copy_source_prefix()}(int[]){')
-			for i, select_case in cases {
-				if i > 0 {
-					g.write(', ')
-				}
-				g.write(if select_case.is_push { '1' } else { '0' })
-			}
-			g.writeln('}${g.cpp_copy_source_suffix()});')
-			g.write('Array ${objects} = new_array_from_c_array(${cases.len}, ${cases.len}, sizeof(void*), ${g.cpp_copy_source_prefix()}(void*[]){')
-			for i, tmp in temps {
-				if i > 0 {
-					g.write(', ')
-				}
-				g.write('(void*)&${tmp}')
-			}
-			g.writeln('}${g.cpp_copy_source_suffix()});')
+			g.write('(sync__Channel*)(')
+			g.gen_channel_try_receiver(select_case.channel_id)
+			g.write(')')
 		}
+		g.writeln('}${g.cpp_copy_source_suffix()});')
+		g.write('Array ${directions} = new_array_from_c_array(${cases.len}, ${cases.len}, sizeof(int), ${g.cpp_copy_source_prefix()}(int[]){')
+		for i, select_case in cases {
+			if i > 0 {
+				g.write(', ')
+			}
+			g.write(if select_case.is_push { '1' } else { '0' })
+		}
+		g.writeln('}${g.cpp_copy_source_suffix()});')
+		g.write('Array ${objects} = new_array_from_c_array(${cases.len}, ${cases.len}, sizeof(void*), ${g.cpp_copy_source_prefix()}(void*[]){')
+		for i, tmp in temps {
+			if i > 0 {
+				g.write(', ')
+			}
+			g.write('(void*)&${tmp}')
+		}
+		g.writeln('}${g.cpp_copy_source_suffix()});')
 		select_fn := if is_expr { 'sync__channel_select' } else { 'sync__channel_select_lang' }
 		g.write('int ${select_result} = ${select_fn}(&${channels}, ${directions}, &${objects}, ')
 		if int(timeout_id) >= 0 {

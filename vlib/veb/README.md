@@ -25,15 +25,26 @@ Generate client-ready API specifications with [typed OpenAPI documents](OPENAPI.
 and `app.mount_static_fs_at(filesystem, '/assets')` mounts it under a prefix.
 `app.serve_static_fs(url, filesystem, path)` maps one URL to one file.
 
-```v
-import v.embed_file
+This example embeds the static website bundled with V. For your own site, replace
+the path with a directory relative to your V source file, such as `web/dist`.
 
-const web = $embed_dir('web/dist')
+```v
+import veb
+
+const web = $embed_dir('@VEXEROOT/examples/veb/static_website/dist')
+
+pub struct App {
+	veb.StaticHandler
+}
+
+pub struct Context {
+	veb.Context
+}
 
 fn main() {
-	mut app := App{}
-	app.handle_static_fs(web, true) or { panic(err) }
-	app.run()
+	mut app := &App{}
+	app.handle_static_fs(web, true)!
+	veb.run[App, Context](mut app, 8080)
 }
 ```
 
@@ -700,8 +711,9 @@ app.handle_static('static', true)!
 
 We can now access `main.css` directly at http://localhost:8080/css/main.css.
 
-If a request is made to the root of a static folder, veb will look for an
-`index.html` or `ìndex.htm` file and serve it if available.
+If no static file matches the requested path, veb looks for `index.html` or
+`index.htm` in that folder. For example, both `/docs/v1.2` and `/docs/v1.2/`
+can serve `/docs/v1.2/index.html`.
 Thus, it's also a good way to host a complete website.
 An example is available [here](../../examples/veb/static_website).
 

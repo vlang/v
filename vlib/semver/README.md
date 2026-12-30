@@ -2,6 +2,9 @@
 
 `semver` is a library for processing versions, that use the [semver][semver] format.
 
+Major, minor and patch numbers must fit in a V `int`. This limit does not apply to
+numeric identifiers in prerelease or build metadata.
+
 ## Examples
 
 ```v
@@ -80,3 +83,6 @@ fn main() {
 	assert !semver.is_valid_range('not-a-version')
 }
 ```
+
+`Version.increment` clears the prerelease and build metadata when increasing the major,
+minor or patch number. For example, a minor increment of `1.2.3-beta+build` gives `1.3.0`.

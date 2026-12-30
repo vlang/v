@@ -1,0 +1,18 @@
+fn pair() (int, int) {
+	return 1, 2
+}
+
+fn main() {
+	mut x := 1
+	mut y := 2
+	x, x = 2, 3
+	x, x = pair()
+	x, y, x = 4, 5, 6
+	(x), x = 2, 3
+	for ; x < 4; x, x = x + 1, x + 2 {}
+	for ; x < 4; x, y = x + 1, x + 1 {}
+	x, y = y, x
+	_, _ = pair()
+	a, b := if x > 0 { x, x } else { x, y }
+	println(a + b)
+}

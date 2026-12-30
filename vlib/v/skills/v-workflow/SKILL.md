@@ -29,7 +29,7 @@ v -prod run main.v      # correct: -prod is a compiler option
 v run main.v -prod      # wrong: main.v receives -prod as an argument
 ```
 
-`VFLAGS` sets options for every invocation, which is how CI pins a C compiler:
+CI uses `VFLAGS` to pin a C compiler for builds.
 
 ```bash
 export VFLAGS='-cc gcc'
