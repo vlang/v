@@ -120,8 +120,24 @@ fn main() {
 }
 "
 
-// c_of compiles `program` in `mode` and returns the C.
-fn c_of(mode string, program string) string {
+struct BranchCode {
+mut:
+	lines_by_mode map[string][]string
+}
+
+const branch_code = &BranchCode{}
+
+// Tests run sequentially. Compile the common source once per requested mode.
+fn shared_c(mode string) []string {
+	mut code := branch_code
+	if mode !in code.lines_by_mode {
+		code.lines_by_mode[mode] = c_of(mode, source)
+	}
+	return code.lines_by_mode[mode]
+}
+
+// c_of compiles `program` in `mode` and returns the generated C lines.
+fn c_of(mode string, program string) []string {
 	root := os.join_path(os.vtmp_dir(), 'branch_yields_target_c_${os.getpid()}_${mode}_${program.len}')
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -136,14 +152,16 @@ fn c_of(mode string, program string) string {
 		'VTOOLS_CACHE_VERBOSE': ''
 	})
 	assert res.exit_code == 0, '${mode}: ${res.output}'
-	return os.read_file(out) or { panic(err) }
+	c := os.read_file(out) or { panic(err) }
+	return c.split_into_lines()
 }
 
 // body returns the C of the function `name` of the program.
-fn body(c string, name string) string {
-	lines := c.split_into_lines()
+fn body(lines []string, name string) string {
+	prefixed := ' main__${name}('
+	plain := ' ${name}('
 	for i, line in lines {
-		if (line.contains(' main__${name}(') || line.contains(' ${name}(')) && line.ends_with('{') {
+		if line.ends_with('{') && (line.contains(prefixed) || line.contains(plain)) {
 			mut end := i
 			for end < lines.len && lines[end] != '}' {
 				end++
@@ -156,7 +174,7 @@ fn body(c string, name string) string {
 }
 
 fn test_autofree_copies_the_branch_that_gives_back_the_target_and_no_other() {
-	c := c_of('autofree', source)
+	c := shared_c('autofree')
 	assert body(c, 'or_target').contains('string__clone(s)')
 	assert !body(c, 'other_target').contains('string__clone(s)')
 	assert !body(c, 'field_target').contains('string__clone(s)')
@@ -173,18 +191,18 @@ fn test_autofree_copies_a_map_element_that_a_branch_gives_back() {
 }
 
 fn test_autofree_does_not_copy_the_result_of_a_call_that_copies_its_argument() {
-	c := c_of('autofree', source)
+	c := shared_c('autofree')
 	assert !body(c, 'map_string_call_branch').contains('__borrowed_clone_source')
 }
 
 fn test_strict_ownership_makes_no_branch_copy() {
-	c := c_of('ownership', source)
+	c := shared_c('ownership')
 	assert !body(c, 'map_string_call_branch').contains('__borrowed_clone_source')
 	assert !body(c, 'array_target').contains('__derived_clone_array')
 	assert !body(c, 'or_target').contains('string__clone(s)')
 }
 
 fn test_strict_ownership_does_not_copy_a_map_value_that_a_call_gets_from_another_variable() {
-	c := c_of('ownership', source)
+	c := shared_c('ownership')
 	assert !body(c, 'map_other_arg').contains('string__clone(__if_val')
 }

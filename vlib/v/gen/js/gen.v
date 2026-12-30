@@ -86,6 +86,9 @@ mut:
 	// functions. Imported modules sort before the main module (best-effort
 	// dependency order), like the C path's `_vinit`.
 	init_calls []string
+	// source_tests has the candidate keys of the `test_*` functions that a
+	// source file in a named module declares.
+	source_tests map[string]bool
 pub mut:
 	// enable_doc gates JSDoc emission. The driver sets it after `Gen.new`:
 	// off under `-prod` or `-d no_jsdoc`, mirroring the V1 default.
@@ -102,8 +105,9 @@ pub mut:
 	// for `-b ts`.
 	is_typescript bool
 	// is_test switches the entrypoint from `main()` to calling every reached
-	// main-module `test_*` function. The driver sets it for test commands;
-	// a throwing assert then fails the run with a nonzero exit.
+	// `test_*` function of the main module, or of the source file when that
+	// one is in a named module. The driver sets it for test commands; a
+	// throwing assert then fails the run with a nonzero exit.
 	is_test bool
 	// sourcemap, when true, emits a `.map` file next to the output and a
 	// `//# sourceMappingURL=` comment, mapping generated lines back to the
@@ -183,8 +187,10 @@ pub fn (mut g Gen) gen() {
 	if g.is_test {
 		for idx in reached {
 			node := g.a.nodes[idx]
-			if g.cand_module(idx) == '' && node.value.starts_with('test_') {
-				name := g.fn_js_name('', node.value)
+			mod := g.cand_module(idx)
+			if (mod == '' && node.value.starts_with('test_'))
+				|| g.source_tests[fn_key(mod, node.value)] {
+				name := g.fn_js_name(mod, node.value)
 				g.writeln('${name}();')
 			}
 		}
@@ -392,12 +398,15 @@ fn split_type_name(tname string) (string, string) {
 }
 
 fn (mut g Gen) collect_candidates() {
+	source_path := if g.is_test { os.real_path(g.source_file) } else { '' }
+	mut in_source_file := false
 	mut cur_module := ''
 	for i in 0 .. g.a.nodes.len {
 		node := g.a.nodes[i]
 		match node.kind {
 			.file {
 				cur_module = ''
+				in_source_file = g.is_test && os.real_path(node.value) == source_path
 			}
 			.module_decl {
 				cur_module = node.value
@@ -421,6 +430,10 @@ fn (mut g Gen) collect_candidates() {
 				if key !in g.candidates {
 					g.candidates[key] = i
 					g.cand_order << key
+				}
+				if in_source_file && norm_mod_key(cur_module) != ''
+					&& node.value.starts_with('test_') {
+					g.source_tests[key] = true
 				}
 			}
 			.struct_decl {
@@ -499,7 +512,11 @@ fn (mut g Gen) collect_exported_global(idx int, node flat.Node) {
 			if init.kind != .ident {
 				continue
 			}
-			alias := if attr.contains(':') { attr.all_after(':').trim_space().trim('\'"') } else { field.value }
+			alias := if attr.contains(':') {
+				attr.all_after(':').trim_space().trim('\'"')
+			} else {
+				field.value
+			}
 			g.exported_globals[field.value] = ExportedGlobal{
 				alias:   alias
 				fn_name: g.fn_js_name('', init.value)
@@ -543,7 +560,7 @@ fn (mut g Gen) reachable() []int {
 	mut reached := map[string]bool{}
 	mut work := []string{}
 	for key in g.cand_order {
-		if key.starts_with('::') {
+		if key.starts_with('::') || g.source_tests[key] {
 			reached[key] = true
 			work << key
 			continue
@@ -681,6 +698,13 @@ fn (g &Gen) resolve_ident_call(name string, cur_mod string) ?string {
 	k2 := fn_key('', name)
 	if k2 in g.candidates {
 		return k2
+	}
+	// Lowered calls to methods from imported modules arrive as mod.Type.method.
+	if name.contains('.') {
+		receiver := name.all_before_last('.')
+		if receiver.contains('.') {
+			return g.resolve_struct_method(receiver, name.all_after_last('.'), cur_mod)
+		}
 	}
 	for key in g.cand_order {
 		if key.ends_with('::${name}') && !key.all_after('::').contains('.') {
@@ -1602,12 +1626,12 @@ fn (mut g Gen) gen_call(node flat.Node) string {
 			return "'undefined'"
 		}
 		if key := g.resolve_ident_call(callee.value, g.cur_module) {
-			if g.fn_js_name(key.all_before('::'), callee.value) in g.emitted {
+			name := g.fn_js_name(key.all_before('::'), key.all_after('::'))
+			if name in g.emitted {
 				mut args := []string{}
 				for i in 1 .. node.children_count {
 					args << g.gen_expr(g.a.child(&node, i))
 				}
-				name := g.fn_js_name(key.all_before('::'), callee.value)
 				return '${name}(${args.join(', ')})'
 			}
 		}
@@ -1624,8 +1648,12 @@ fn (mut g Gen) gen_call(node flat.Node) string {
 // print_call keeps V's distinction between writing a value and writing a line.
 fn print_call(name string, value string) string {
 	return match name {
-		'print' { '(typeof process !== "undefined" && process.stdout ? process.stdout.write(String(${value})) : console.log(${value}))' }
-		'eprint' { '(typeof process !== "undefined" && process.stderr ? process.stderr.write(String(${value})) : console.error(${value}))' }
+		'print' {
+			'(typeof process !== "undefined" && process.stdout ? process.stdout.write(String(${value})) : console.log(${value}))'
+		}
+		'eprint' {
+			'(typeof process !== "undefined" && process.stderr ? process.stderr.write(String(${value})) : console.error(${value}))'
+		}
 		'eprintln' { 'console.error(${value})' }
 		else { 'console.log(${value})' }
 	}

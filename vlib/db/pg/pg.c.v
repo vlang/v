@@ -1327,3 +1327,21 @@ pub fn (mut c Conn) interrupt() {
 	mut errbuf := [256]char{}
 	C.PQcancel(cancel, &char(&errbuf[0]), i32(sizeof(errbuf)))
 }
+
+// last_id returns the latest sequence value or zero if no sequence has been used.
+pub fn (mut c Conn) last_id() int {
+	c.ensure_active() or { return 0 }
+	query := 'SELECT LASTVAL();'
+	if C.PQtransactionStatus(c.conn) != C.PQTRANS_INTRANS {
+		return c.q_int(query) or { 0 }
+	}
+	// A missing session sequence raises an error that would abort the caller's transaction.
+	point := 'v_orm_last_id'
+	c.savepoint(point) or { return 0 }
+	id := c.q_int(query) or {
+		c.rollback_to(point) or { return 0 }
+		0
+	}
+	c.release_savepoint(point) or { return 0 }
+	return id
+}

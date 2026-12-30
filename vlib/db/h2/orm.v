@@ -64,14 +64,14 @@ pub fn (db H2Connection) delete(table orm.Table, where orm.QueryData) ! {
 
 // create is used internally by V's ORM for table creation queries (DDL).
 pub fn (db H2Connection) create(table orm.Table, fields []orm.TableField) ! {
-	query := orm.orm_table_gen(.h2, table, '"', true, 0, fields, h2_type_from_v, false) or {
-		return err
+	for stmt in create_statements(table, fields)! {
+		db.exec_nullable(stmt, [], [])!
 	}
-	for stmt in query.split(';') {
-		if stmt.trim_space() != '' {
-			db.exec_nullable('${stmt.trim_space()};', [], [])!
-		}
-	}
+}
+
+// create_statements returns the DDL that creates `table`, one statement per element.
+fn create_statements(table orm.Table, fields []orm.TableField) ![]string {
+	return orm.orm_table_statements(.h2, table, '"', true, 0, fields, h2_type_from_v, false)
 }
 
 // drop is used internally by V's ORM for table destroying queries (DDL).

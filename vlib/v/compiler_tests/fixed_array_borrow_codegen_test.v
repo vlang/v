@@ -12,7 +12,7 @@ fn fixed_array_borrow_body(source string, function string) string {
 	panic('missing generated function ${function}')
 }
 
-fn build_fixed_array_borrow_fixture(root string, flags []string) !(string, string) {
+fn build_fixed_array_borrow_fixture(root string, flags []string) !(string, string, string) {
 	source_path := os.join_path(root, 'main.v')
 	binary := os.join_path(root, 'fixed_array_borrow_${tempname.unique_token()}') + $if windows { '.exe' } $else { '' }
 	compiled := os.exec([@VEXE, '-gc', 'none', ...flags, '-keepc', '-o', binary, source_path])
@@ -26,11 +26,11 @@ fn build_fixed_array_borrow_fixture(root string, flags []string) !(string, strin
 	}
 	assert compiled.exit_code == 0, compiled.output
 	assert retained.len == 1, 'expected one retained C file for ${binary}, got ${retained}'
-	return os.read_file(os.join_path(tmp, retained[0]))!, binary
+	return os.read_file(os.join_path(tmp, retained[0]))!, binary, compiled.output
 }
 
-fn run_fixed_array_borrow_fixture(binary string) {
-	run := os.exec([binary])
+fn run_fixed_array_borrow_fixture(binary string, args ...string) {
+	run := os.exec([binary, ...args])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'OK', run.output
 }
@@ -40,7 +40,6 @@ fn test_fixed_array_scalar_read_write_callees_borrow_stack_storage() ! {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
-	c_path := os.join_path(root, 'main.c')
 	os.write_file(source_path, 'struct Slice { start int; len int }
 struct Params {
 mut:
@@ -121,12 +120,7 @@ fn main() {
  println("OK")
 }
 ')!
-	warning_job := spawn os.exec([@VEXE, '-warn-about-allocs', '-o', c_path, source_path])
-	source, binary := build_fixed_array_borrow_fixture(root, []) or {
-		warning_job.wait()
-		return err
-	}
-	warnings := warning_job.wait()
+	source, binary, warnings := build_fixed_array_borrow_fixture(root, ['-warn-about-allocs'])!
 	for name in ['params_by_mut', 'params_by_ref', 'params_by_unsafe_ref', 'params_by_method',
 		'params_by_copy', 'params_by_alias', 'params_by_pair', 'params_by_field', 'params_by_compaction'] {
 		body := fixed_array_borrow_body(source, name)
@@ -139,8 +133,7 @@ fn main() {
 		assert body.contains('memdup_noscan('), body
 	}
 	run_fixed_array_borrow_fixture(binary)
-	assert warnings.exit_code == 0, warnings.output
-	assert warnings.output.contains('local moved to the heap: its fixed array storage may escape'), warnings.output
+	assert warnings.contains('local moved to the heap: its fixed array storage may escape'), warnings
 }
 
 fn test_fixed_array_element_local_with_implicit_clone_promotes_storage() {
@@ -222,8 +215,12 @@ fn main() {
  println("OK")
 }
 ')!
-	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation', '-enable-globals',
-		'-cc', @CCOMPILER])!
+	source, binary, _ := build_fixed_array_borrow_fixture(root, [
+		'-no-retry-compilation',
+		'-enable-globals',
+		'-cc',
+		@CCOMPILER,
+	])!
 	for name in ['shadowed_local', 'shadowed_nested', 'shadowed_parameter'] {
 		body := fixed_array_borrow_body(source, name)
 		assert body.contains('memdup_noscan('), body
@@ -232,12 +229,47 @@ fn main() {
 	run_fixed_array_borrow_fixture(binary)
 }
 
-fn test_element_addresses_handed_to_borrowing_pointer_params_stay_on_the_stack() {
-	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_elem_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source_path := os.join_path(root, 'main.v')
-	os.write_file(source_path, 'struct Slice { start int; len int }
+struct ElementBorrowFixture {
+mut:
+	source string
+	binary string
+}
+
+const element_borrow_fixture = &ElementBorrowFixture{}
+const element_borrow_root = os.join_path(os.vtmp_dir(), 'fixed_array_elements_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(element_borrow_root) or {}
+}
+
+// Build on first use so each case can run alone. Separate processes keep the
+// retained pointers and other globals local to each case.
+fn build_element_borrow_fixture() !(string, string) {
+	mut fixture := element_borrow_fixture
+	if fixture.binary == '' {
+		os.mkdir_all(element_borrow_root)!
+		entry_point := '
+fn main() {
+ match arguments()[1] {
+  "address" { check_address() }
+  "copy" { check_copy() }
+  else { panic("unknown element borrow case") }
+ }
+}
+'
+		os.write_file(os.join_path(element_borrow_root, 'main.v'), element_address_source +
+			element_copy_source + entry_point)!
+		source, binary, _ := build_fixed_array_borrow_fixture(element_borrow_root, [
+			'-no-retry-compilation',
+			'-enable-globals',
+		])!
+		fixture.source = source
+		fixture.binary = binary
+	}
+	return fixture.source, fixture.binary
+}
+
+const element_address_source = 'struct Slice { start int; len int }
 struct Params {
 mut:
  n int
@@ -271,7 +303,7 @@ fn recurse(mut rec [16]u8, depth int) int {
  return recurse(mut rec, depth - 1)
 }
 fn recursive_caller() int { mut rec := [16]u8{}; return recurse(mut rec, 3) }
-fn main() {
+fn check_address() {
  assert elem_borrowed() == 7
  assert elem_stored() == 0
  assert unsafe { *elem_returned() } == 0
@@ -279,8 +311,10 @@ fn main() {
  assert recursive_caller() == 0
  println("OK")
 }
-')!
-	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation', '-enable-globals'])!
+'
+
+fn test_element_addresses_handed_to_borrowing_pointer_params_stay_on_the_stack() {
+	source, binary := build_element_borrow_fixture()!
 	// the element address reaches only callees that read through it, two calls deep
 	assert !fixed_array_borrow_body(source, 'elem_borrowed').contains('memdup')
 	// stored, returned, forwarded to a retainer, or through a recursion not yet known to borrow
@@ -289,7 +323,7 @@ fn main() {
 		// promoted structs without pointers use memdup_noscan, plain fixed arrays memdup
 		assert body.contains('memdup'), body
 	}
-	run_fixed_array_borrow_fixture(binary)
+	run_fixed_array_borrow_fixture(binary, 'address')
 }
 
 fn test_a_generic_caller_uses_the_summary_of_a_callee_it_reaches_first() {
@@ -312,19 +346,14 @@ fn main() {
  println("OK")
 }
 ')!
-	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation'])!
+	source, binary, _ := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation'])!
 	// specialized during monomorphization, before the callee's body is transformed
 	assert !fixed_array_borrow_body(source, 'generic_borrowed_T_v_int').contains('memdup')
 	assert fixed_array_borrow_body(source, 'generic_retained_T_v_int').contains('memdup_noscan(')
 	run_fixed_array_borrow_fixture(binary)
 }
 
-fn test_elements_passed_by_mut_or_copied_by_value_stay_on_the_stack() {
-	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_elem_mut_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source_path := os.join_path(root, 'main.v')
-	os.write_file(source_path, 'type Gf = [4]i64
+const element_copy_source = 'type Gf = [4]i64
 interface Sizer { size() int }
 struct Box { g Gf }
 fn (b Box) size() int { return int(b.g[0]) }
@@ -348,15 +377,17 @@ fn rec_keep_ptr(mut rec [8]u8) { keep_ptr(rec) }
 fn voidptr_retained() u8 { mut rec := [8]u8{}; rec_keep_ptr(mut rec); return rec[0] }
 fn box_keep(mut b Box) { keep_sizer(b) }
 fn interface_retained() int { mut b := Box{}; box_keep(mut b); return b.size() }
-fn main() {
+fn check_copy() {
  assert by_elem_and_copy() == 12
  assert elem_retained() == 0
  assert voidptr_retained() == 0
  assert interface_retained() == 0
  println("OK")
 }
-')!
-	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation', '-enable-globals'])!
+'
+
+fn test_elements_passed_by_mut_or_copied_by_value_stay_on_the_stack() {
+	source, binary := build_element_borrow_fixture()!
 	// an element handed by mut to a borrowing callee, and elements copied into value parameters
 	assert !fixed_array_borrow_body(source, 'by_elem_and_copy').contains('memdup')
 	// kept by the callee, or passed where the parameter takes the address (voidptr, interface)
@@ -364,9 +395,11 @@ fn main() {
 		body := fixed_array_borrow_body(source, name)
 		assert body.contains('memdup'), body
 	}
-	run_fixed_array_borrow_fixture(binary)
+	run_fixed_array_borrow_fixture(binary, 'copy')
 }
 
+// Keep this program separate. Its index method changes the borrow analysis for
+// ordinary accesses to the same fixed array type in the copy case.
 fn test_an_index_through_a_method_is_a_call_that_receives_the_storage() {
 	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_index_method_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -386,7 +419,10 @@ fn main() {
  println("OK")
 }
 ')!
-	source, binary := build_fixed_array_borrow_fixture(root, ['-no-retry-compilation', '-enable-globals'])!
+	source, binary, _ := build_fixed_array_borrow_fixture(root, [
+		'-no-retry-compilation',
+		'-enable-globals',
+	])!
 	// `p[1]` calls the method, which keeps its receiver: the caller's array must outlive the frame
 	for name in ['copy_retained', 'scalar_retained'] {
 		body := fixed_array_borrow_body(source, name)

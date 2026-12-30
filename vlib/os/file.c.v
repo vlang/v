@@ -14,15 +14,6 @@ fn (err NotExpected) code() int {
 	return err.code
 }
 
-pub struct File {
-mut:
-	cfile voidptr // Using void* instead of FILE*
-pub:
-	fd int
-pub mut:
-	is_opened bool
-}
-
 fn C.fseeko(&C.FILE, u64, i32) i32
 
 fn C._fseeki64(&C.FILE, u64, i32) i32
@@ -266,54 +257,43 @@ pub fn create(path string) !File {
 	}
 }
 
+// Standard streams belong to the process. An opened file can reuse their descriptor numbers.
+fn standard_stream(fd int, stream voidptr) File {
+	mut f := File{
+		fd:        fd
+		cfile:     stream
+		is_opened: true
+	}
+	$if ownership ? {
+		f.borrowed = true
+	}
+	return f
+}
+
 // stdin returns an os.File for stdin.
 pub fn stdin() File {
 	$if freestanding || syscalls {
-		return File{
-			fd:        0
-			is_opened: true
-		}
-	}
-	$if !freestanding && !syscalls {
-		return File{
-			fd:        0
-			cfile:     voidptr(C.stdin)
-			is_opened: true
-		}
+		return standard_stream(0, voidptr(0))
+	} $else {
+		return standard_stream(0, voidptr(C.stdin))
 	}
 }
 
 // stdout returns an os.File for stdout.
 pub fn stdout() File {
 	$if freestanding || syscalls {
-		return File{
-			fd:        1
-			is_opened: true
-		}
-	}
-	$if !freestanding && !syscalls {
-		return File{
-			fd:        1
-			cfile:     voidptr(C.stdout)
-			is_opened: true
-		}
+		return standard_stream(1, voidptr(0))
+	} $else {
+		return standard_stream(1, voidptr(C.stdout))
 	}
 }
 
 // stderr returns an os.File for stderr.
 pub fn stderr() File {
 	$if freestanding || syscalls {
-		return File{
-			fd:        2
-			is_opened: true
-		}
-	}
-	$if !freestanding && !syscalls {
-		return File{
-			fd:        2
-			cfile:     voidptr(C.stderr)
-			is_opened: true
-		}
+		return standard_stream(2, voidptr(0))
+	} $else {
+		return standard_stream(2, voidptr(C.stderr))
 	}
 }
 
@@ -351,6 +331,9 @@ pub fn (mut f File) reopen(path string, mode string) ! {
 			cfile = C.freopen(&char(p.str), &char(mode.str), f.cfile)
 		}
 		if isnil(cfile) {
+			// freopen closes the original stream even on failure.
+			f.is_opened = false
+			f.cfile = cfile
 			return error('Failed to reopen file "${path}"')
 		}
 		f.cfile = cfile

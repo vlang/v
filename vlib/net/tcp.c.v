@@ -310,7 +310,7 @@ pub fn (mut c TcpConn) read_deadline() !time.Time {
 	return error('none')
 }
 
-// write_ptr blocks and attempts to write all data
+// write_ptr attempts to write all data within one write timeout or explicit deadline.
 pub fn (mut c TcpConn) write_ptr(b &u8, len int) !int {
 	$if trace_tcp_sock_handle ? {
 		eprintln('>>> TcpConn.write_ptr | c: ${ptr_str(c)} | c.sock.handle: ${c.sock.handle} | b: ${ptr_str(b)} | len: ${len}')
@@ -324,33 +324,59 @@ pub fn (mut c TcpConn) write_ptr(b &u8, len int) !int {
 			unsafe { b.vstring_with_len(len) })
 	}
 	c.last_write_sent = 0
-	unsafe {
-		mut ptr_base := &u8(b)
-		mut total_sent := 0
-		for total_sent < len {
-			ptr := ptr_base + total_sent
-			remaining := len - total_sent
-			mut sent := C.send(c.sock.handle, ptr, remaining, msg_nosignal)
-			code := error_code()
-			$if trace_tcp_data_write ? {
-				eprintln('>>> TcpConn.write_ptr | data chunk, total_sent: ${total_sent:6}, remaining: ${remaining:6}, ptr: ${voidptr(ptr):x} => sent: ${sent:6}')
-			}
-			if sent < 0 {
-				$if trace_tcp_send_failures ? {
-					eprintln('>>> TcpConn.write_ptr | send_failure, data.len: ${len:6}, total_sent: ${total_sent:6}, remaining: ${remaining:6}, ptr: ${voidptr(ptr):x}, c.write_timeout: ${c.write_timeout:3} => sent: ${sent:6}, error code: ${code:3}')
-				}
-				if code in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
-					c.wait_for_write()!
-					continue
-				} else {
-					wrap_error(code)!
-				}
-			}
-			total_sent += sent
-			c.last_write_sent = total_sent
-		}
-		return total_sent
+	deadline := if deadline_set(c.write_deadline) || c.write_timeout in [no_timeout, infinite_timeout] {
+		c.write_deadline
+	} else {
+		time.now().add(c.write_timeout)
 	}
+	timed := deadline_set(deadline)
+	$if windows {
+		// A blocking Winsock send timeout leaves progress unknown. Use nonblocking
+		// sends so only readiness waits can time out, even for distant deadlines.
+		if timed && c.is_blocking {
+			handle := c.sock.handle
+			set_blocking(handle, false)!
+			sent := c.write_until(b, len, deadline, timed) or {
+				set_blocking(handle, true)!
+				return err
+			}
+			set_blocking(handle, true)!
+			return sent
+		}
+	}
+	return c.write_until(b, len, deadline, timed)
+}
+
+fn (mut c TcpConn) write_until(b &u8, len int, deadline time.Time, timed bool) !int {
+	flags := if timed { msg_nosignal | msg_dontwait } else { msg_nosignal }
+	mut total_sent := 0
+	for total_sent < len {
+		if timed && time.now() >= deadline {
+			return error_with_code(err_timed_out.msg(), err_timed_out.code())
+		}
+		// Advance within the caller-provided buffer by the bytes already sent.
+		ptr := unsafe { b + total_sent }
+		remaining := len - total_sent
+		sent := C.send(c.sock.handle, ptr, remaining, flags)
+		code := error_code()
+		$if trace_tcp_data_write ? {
+			eprintln('>>> TcpConn.write_ptr | data chunk, total_sent: ${total_sent:6}, remaining: ${remaining:6}, ptr: ${voidptr(ptr):x} => sent: ${sent:6}')
+		}
+		if sent < 0 {
+			$if trace_tcp_send_failures ? {
+				eprintln('>>> TcpConn.write_ptr | send_failure, data.len: ${len:6}, total_sent: ${total_sent:6}, remaining: ${remaining:6}, ptr: ${voidptr(ptr):x}, c.write_timeout: ${c.write_timeout:3} => sent: ${sent:6}, error code: ${code:3}')
+			}
+			if code in [int(error_ewouldblock), int(error_eagain), error_eintr] {
+				wait_for_write(c.sock.handle, deadline, no_timeout)!
+				continue
+			} else {
+				wrap_error(code)!
+			}
+		}
+		total_sent += sent
+		c.last_write_sent = total_sent
+	}
+	return total_sent
 }
 
 // write blocks and attempts to write all data
@@ -950,7 +976,8 @@ fn (mut s TcpSocket) connect_nonblocking(a Addr, deadline ?time.Time) ! {
 		}
 		socket_code := i32(0) // SO_ERROR is a C `int`, including with -d net_int64.
 		len := sizeof(socket_code)
-		xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, &socket_code, &len)
+		// voidptr: Windows declares the option value as `char *`, which clang 23 enforces.
+		xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, voidptr(&socket_code), &len)
 		socket_error(xyz) or { return tcp_connect_error(err) }
 		wrap_error(socket_code) or { return tcp_connect_error(err) }
 		return

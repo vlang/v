@@ -956,6 +956,8 @@ fn main() {
 
 The values of multiple variables can be changed in one line.
 In this way, their values can be swapped without an intermediary variable.
+The compiler warns if the same variable name appears more than once on the left of `=`.
+You can repeat `_` to discard several values.
 
 ```v
 mut a := 0
@@ -1056,6 +1058,8 @@ voidptr // this one is mostly used for [C interoperability](#v-and-c)
 > `n := i64(2147483648)`.
 > Native ARM64 builds use the same platform width for `int`, `min_int`, and `max_int`.
 > `uint` has the same width and is unsigned.
+> For fixed-width unsigned types, an integer literal used as a direct return value or field
+> default must fit the declared type. For example, `300` exceeds the `u8` maximum of `255`.
 
 `isize` and `usize` are deprecated. Replace `isize` with `int` and `usize` with `uint`.
 Use `uint` for pointer addresses and C `size_t` values to preserve
@@ -1117,7 +1121,8 @@ Arithmetic wraps at the declared width. Signed division truncates toward zero.
 `>>` preserves the sign of a signed value. `>>>` fills with zeros and returns the unsigned
 type of the same width. An explicit cast can narrow a runtime value. Use `-check-casts` to
 trap lossy conversions and `-check-overflow` to trap arithmetic overflow on the C backend.
-Out-of-range positive literal casts such as `u7(128)` are compile-time errors.
+The compiler rejects out-of-range integer literal casts such as `u7(128)`, `i8(200)`
+and `i8(-129)`. To narrow a typed value explicitly, use a cast such as `i8(u8(200))`.
 Direct casts between floating-point values and custom integers wider than 64 bits
 are unsupported. The standard `i128` and `u128` types retain their numeric casts.
 
@@ -1429,7 +1434,7 @@ To use a format specifier, follow this pattern:
   Runtime precisions use the same parenthesized form, for example `${value:(width).(precision)f}`.
   Negative zero keeps its sign when formatted, including when trailing zeros are omitted.
 - type: `f` and `F` specify the input is a float and should be rendered as such, `e` and `E` specify
-  the input is a float and should be rendered as an exponent (partially broken), `g` and `G` specify
+  scientific notation with a default of six digits after the decimal point. `g` and `G` specify
   the input is a float--the renderer will use floating point notation for small values and exponent
   notation for large values, `d` specifies the input is an integer and should be rendered in base-10
   digits, `x` and `X` require an integer and will render it as hexadecimal digits, `o` requires an
@@ -1647,6 +1652,8 @@ f2 := f32(3.14)
 
 If you do not specify the type explicitly, by default float literals
 will have the type of `f64`.
+A float literal may start with a decimal point, as in `.5`. A second decimal point,
+as in `.1.2`, is an error.
 
 Integer literals can be assigned to `f32` and `f64` variables without a cast.
 Unary `+`, unary `-`, parentheses, and arithmetic on integer literals and on the
@@ -1682,6 +1689,10 @@ By default, dividing the minimum signed integer by `-1` returns that minimum val
 and the corresponding remainder is `0`. Integer division and remainder by zero panic at runtime.
 These rules also apply to `/=` and `%=`.
 String interpolation preserves that integer width before formatting a wrapped result.
+
+For arithmetic and bitwise compound assignments other than shifts, an integer literal
+must fit the target type. For example, the compiler rejects both `n += 256` and `n += -1`
+when `n` is a `u8`.
 
 Known excessive literal counts for `<<` and `>>` are rejected at compile time. For a direct
 integer-literal left operand, these operators reject literal counts of 64 or more. Use a wider left
@@ -1726,6 +1737,8 @@ Chained array methods also use the concrete result type of a generic mapper, as 
 An array is a collection of data elements of the same type. An array literal is a
 list of expressions surrounded by square brackets. An individual element can be
 accessed using an *index* expression. Indexing starts from `0`.
+An array literal cannot be an assignment target. Store the array in a mutable variable
+to replace the array or update its elements.
 
 Array elements must have a value type: `void` is not allowed, including through aliases or
 nested arrays. Arrays of `voidptr` or functions returning `void` are allowed.
@@ -4653,8 +4666,10 @@ fn main() {
 ### Lambda expressions
 
 Lambda expressions in V are small anonymous functions, defined using
-the `|variables| expression` syntax. Note: this syntax is valid only inside calls to higher
-order functions.
+the `|variables| expression` syntax. V infers parameter types from the expected callback type,
+for example in a call to a higher-order function or when initializing a function field.
+A declaration like `f := |x| x + 1` gives V no type for `x`. Use an anonymous function
+with explicit types instead, such as `f := fn (x int) int { return x + 1 }`.
 
 An array method's lambda parameter has its own scope. Reusing an enclosing local's name in
 `map`, `filter`, `any`, `all`, or `count` does not change that local's value or type.
@@ -4695,7 +4710,7 @@ functions referenced only from the callback body.
 
 V supports closures too.
 This means that anonymous functions can inherit variables from the scope they were created in.
-They must do so explicitly by listing all variables that are inherited.
+List each inherited variable exactly once in the capture list, even when using `mut`.
 
 Each anonymous function has its own local scope. Locals, including `for` iteration variables,
 may reuse names of enclosing variables that are not captured.
@@ -6285,8 +6300,9 @@ Compare an option with `none` before unwrapping it: `value == none` or `value !=
 Options do not expose `.ok` or `.value`. Use an `if` guard, `or` block, or `?` to get the payload.
 After `call()?`, the expression has the payload type, so an expression such as
 `call()? == none` is a type error when the payload is not itself an option.
-An optional pointer can hold a present nil pointer. Printing it displays `&nil`
-as the payload without reading the pointed-to value.
+An optional pointer such as `?&int` prints the reference marker inside the option,
+for example `Option(&1)`. An absent pointer prints as `Option(none)`. A present nil pointer
+prints as `Option(&nil)` without reading the pointed-to value.
 
 An option array initializer with fields, such as `?[]int{len: 2, init: 3}`,
 creates a present array. The empty option initializer `?[]int{}` creates `none`.
@@ -6552,8 +6568,10 @@ in the program's unused generic functions and methods. Accesses that depend on t
 are checked in concrete instances.
 
 Before instantiation, generic declarations check the number of explicit return values and
-compare simple values of known type with the declared concrete return type. Checks that
-depend on a type argument or on selection by `$if` or `$for` are deferred to instantiation.
+compare simple values of known type with the declared concrete return type. In an expression
+such as `return a + missing`, V reports an undeclared `missing` even when `a` has type `T`.
+Checks that depend on a type argument or on selection by `$if` or `$for` are deferred to
+instantiation.
 
 Generic method calls retain the declaring modules of their type arguments when selecting
 the concrete method, including methods returning Result or Option values.
@@ -6572,6 +6590,10 @@ module-qualified literals do.
 
 Type arguments retain the module where they are declared when used in a generic struct from
 another module, including arguments inside arrays, pointers, and maps.
+
+A function can return a concrete generic struct alongside other values, as in
+`(Box[int], int)` or `!(Box[int], int)`. The program can leave the function unused
+even if it never constructs a `Box[int]` elsewhere.
 
 Methods called on a generic factory result retain their dependencies in the compiled program.
 
@@ -7011,7 +7033,8 @@ channels simultaneously.
 #### Syntax and Usage
 
 Channels are declared with the type `chan objtype`.
-You can optionally specify a buffer length using the `cap` field:
+The only supported initializer field is `cap`, which sets the buffer capacity.
+It takes an integer expression. A negative constant is a compile-time error.
 
 ```v
 ch := chan int{} // unbuffered - "synchronous"
@@ -7085,6 +7108,8 @@ When a receive is used as a value, its `or {}` block must provide a default of t
 element type or exit the enclosing scope with `return`, `break`, `continue`, or a nonreturning call.
 An optional `IError` can be passed to `close(err)` so receive operations that use
 `or {}` or `?` can distinguish an error termination from a normal close.
+In `if value := <-ch { ... } else { ... }`, the `else` branch receives the close error as
+`err`. After a plain `ch.close()`, `err.msg()` returns `channel closed`.
 
 ```v wip
 ch := chan int{}
@@ -11101,22 +11126,23 @@ logo := $embed_file('@VEXEROOT/examples/assets/logo.png')
 ```
 
 The whole content of the file is embedded in `-prod` and `-freestanding` builds
-and in portable `-os cross` C output. A normal hosted development build stores just the
+and in portable `-os cross` C output. Android and `wasm32` builds also embed the bytes
+even without `-prod`. A typical hosted development build stores just the
 file's path and the file is loaded from that path *the first time* your program calls
 `embedded_file.data()` at runtime. This keeps rebuilds cheap and lets you change
 the file in an external editor without recompiling your program.
 `embedded_file.len` is the size of the file when the program was compiled, until
 the file is loaded. After that it is the size of what was loaded.
 
-Because the stored path points to the machine the program was built on, a
-development build panics when it runs where that file does not exist, for example
-on another computer, or after cross compiling for another OS. Use `-prod` for
-anything you distribute.
+When loading from disk, the program first checks the resource path returned by
+`os.resource_abs_path(embedded_file.path)`. If there is no file there, it tries
+the absolute path recorded at build time. It panics if
+neither path points to a file. Use `-prod` for anything you distribute.
 
 Embedding a file inside your executable, will increase its size, but
 it will make it more self contained and thus easier to distribute.
-When that happens (with `-prod` or `-freestanding`), `embedded_file.data()` will cause *no IO*,
-and it will always return the same data.
+When the bytes are embedded, `embedded_file.data()` performs no file I/O
+and always returns the same data.
 If a build requires embedding the bytes, a missing or unreadable file is a compile-time error.
 
 With `-prod`, a large embedded file is stored through the assembler's `.incbin`
@@ -11201,14 +11227,14 @@ Names starting with `.` or `_` are skipped, including their subdirectories. Pass
 `all` to include them: `$embed_dir('assets', all)`. Symbolic links and other
 non-regular files are skipped.
 
-As with `$embed_file`, a development build stores the absolute paths and reads
-the contents from disk on first use; `-prod` (and portable `-os cross` output)
-embeds the bytes. The list of files is fixed at build time in both: a file added
-to the directory needs a rebuild, while an edited file is re-read in development
-builds. In a development build, `EmbeddedFS.live()` returns a view that rescans
-the source directory on every use with the same patterns and hidden-file rules,
-so added and removed files appear too; it is a no-op in builds that carry the
-payloads.
+Both forms follow the same rules as `$embed_file`. Android and `wasm32` builds
+embed the bytes even without `-prod`. The file list is fixed at build time.
+When the bytes are embedded, `EmbeddedFS.live()` returns the same static filesystem.
+
+Builds that store absolute paths read the contents from disk on first use.
+In these builds, `EmbeddedFS.live()` returns a view that rescans the source directory
+on every use with the same patterns and hidden-file rules, so added and removed
+files appear too.
 
 `EmbeddedFS` implements the `io.fs` interfaces (`FS`, `ReadFileFS`, `ReadDirFS`,
 `StatFS` and `SubFS`), so every `io.fs` helper works with it.
@@ -14422,6 +14448,9 @@ For more examples, see
 
 ### Hot code reloading
 
+On macOS ARM64, see [native hot reload](#native-backend-reloading-experimental-macos-arm64)
+to edit code while preserving application state.
+
 The recommended way to iterate on a running program is `v watch`,
 which rebuilds and re-runs it whenever one of its `.v` files changes:
 
@@ -14487,7 +14516,146 @@ Right now it's not possible to modify types while the program is running.
 
 #### Native backend reloading (experimental, macOS ARM64)
 
-On macOS ARM64, `@[live]` functions can also be reloaded by patching
+On Apple silicon, use `-b arm64 -live` to update functions while the application
+keeps running. You need Clang and the macOS linker from Xcode or the Command Line Tools.
+The watcher starts automatically. You can use ordinary functions without `@[live]`.
+
+##### Try a live edit
+
+Save this as `main.v` in an empty directory. The counter lives in `main`, which calls
+`advance` on every tick. This gives each tick a chance to run the latest code.
+
+```v
+module main
+
+import time
+
+fn advance(n int) int {
+	step := 1
+	return n + step
+}
+
+fn main() {
+	mut n := 0
+	for {
+		n = advance(n)
+		println(n)
+		time.sleep(500 * time.millisecond)
+	}
+}
+```
+
+Run these commands in the same directory.
+
+```bash
+v -b arm64 -live -cc clang -o counter .
+./counter
+```
+
+1. Look for `[live] watching` and wait for `[live] compiler ready` on standard error.
+2. In your editor, change `step := 1` to `step := 2 * 5` and save `main.v`.
+   After `[live] installed incremental image`, the counter advances by ten from
+   its current value. If it was at 17, the next values are 27, 37 and 47.
+3. Undo the edit and save. The watcher can report `[live] installed cached image
+   without rebuilding`. The counter continues from its current value in steps of one.
+   To test another fresh compilation, try a new expression such as `step := 3 + 4`.
+4. Press Ctrl+C to stop the program.
+
+##### Use hot reload in a project
+
+From the directory containing your main module, keep the flags your project needs
+and add `-b arm64 -live -cc clang`. A game with no extra flags can use these commands.
+
+```bash
+v -b arm64 -live -cc clang -o game .
+./game
+```
+
+Edit a function called on each frame, such as an update or draw callback. A call
+already in progress keeps its old code until it returns. Keep the compiler executable
+available and leave `-prod` off the application build to use the resident compiler.
+
+If you see `[live] rebuilding`, the watcher is compiling the project in the background.
+If a rebuild fails, check the preceding diagnostics, fix the source and save again.
+For `[live] incompatible program layout or imports, restart required`, stop the program,
+**rerun the build command** and launch the new executable. Check for changes in other
+watched files too. Launching the old executable again preserves its old layout.
+
+To include the ARM64 backend in an optimized compiler, run
+`./v -prod -cc clang -compile-backend arm64 -o vprod cmd/v` from the V source tree.
+Use that same `vprod` executable to build the game with `-b arm64 -live`.
+
+##### How reloads work
+
+The running program watches the original V files in the main module. At startup,
+the watcher checks for edits saved between compilation and launch. Those edits
+and later changes start a background build of the project. Saving identical contents skips
+the build unless the last attempt failed. Repeated saves of identical contents
+do not delay a pending build. If those saves overlap parsing, the watcher checks the
+parsed source hashes from the compiler before installing the update. If verification
+fails, the watcher retries once for that version of the source. A second failure
+leaves the current code running until the next save. An edit saved while the watcher
+waits to retry gets its own retry.
+
+If you change the source during compilation, the watcher asks the compiler to stop
+at the next stage boundary. It discards the superseded build and compiles the latest
+edits after saves settle. If an editor
+temporarily removes a watched file, the game keeps running the last working code
+and the watcher waits until all watched files are readable again.
+No `@[live]` annotation or explicit polling
+call is needed. The system linker is required for the initial build.
+
+Set `VJOBS` on the initial build to choose how many workers the reload compiler uses.
+The reload compiler starts in the original build directory so relative paths still work
+even if the game changes directories. Keep that directory available.
+Reloads reuse compiler options supplied through `VFLAGS` at build time. Changing
+`VJOBS` or `VFLAGS` when launching the game does not change the reload compiler options.
+
+On macOS ARM64, a non-production live build starts a compiler in the background.
+The compiler itself can be built with `-prod`. After `[live] compiler ready`, changing
+one local integer initializer in a main-module function can recompile just that body.
+The compiler parses the replacement expression and regenerates SSA and ARM64 code
+using the checked program in memory. This works even for an unused variable.
+The initializer must occupy a single line and use decimal integers with at most
+nine digits total, combined with `+`, `-` or `*`. A trailing `//return` on the
+next line at the end of a block in a void function can also be uncommented.
+In a void function, you can also toggle a standalone `return` line at the end of
+an otherwise empty `if` block without an `else`, even with the initializer commented out.
+The watcher verifies the entire source snapshot before installing the image.
+Other edits, including changes across files, can still require a full rebuild.
+
+Each full rebuild checks the project and regenerates its intermediate representation.
+The ARM64 backend reuses original function bodies when their intermediate code
+and layouts match. It generates fresh machine code for changed functions and
+any functions it cannot compare. Reverting a function restores its original
+behavior even when other edits remain active.
+
+The runtime installs native code without `dlopen`. Methods can call helpers, use
+strings, and access existing globals. You can remove calls to native functions and
+restore them later. Calling a native symbol absent from the original executable
+requires a restart. Active calls finish in the old code. Subsequent
+calls, including callbacks saved before the edit, use the new function entries.
+For example, edit the body of a frame callback to change the next frames. Editing
+a loop inside a call that never returns will not replace that active call.
+
+You can add V helper functions and methods in watched files. New helpers belong to
+the reload that introduced them. Saved pointers to those helpers keep calling that
+version. Restart to give them their own reloadable entries.
+
+Use this in trusted development projects. Global initializers do not run again.
+Restart if you remove an original function or change an existing signature, data layout,
+native dependency, or the set of source files. A failed build or incompatible image
+leaves the last working code running. The process retains earlier code and literal data
+until exit because active calls and saved pointers can still reference them. If a rebuild
+produces the same code, literals and entry offsets as a previous reload, the runtime reuses
+that image. Undo and redo can skip compilation entirely. When all watched files
+match the original executable or one of the last 64 successful rebuilds, the watcher
+restores its function table. The original stays available for the entire session.
+Restart after changing imported modules or other inputs outside the watched files.
+
+##### Reload individual annotated functions
+
+Without `-live`, macOS ARM64 also supports reloading `@[live]` functions by patching
 the running binary instead of loading a shared library. Build with
 `-b arm64`; calls to `@[live]` functions go through a pointer that
 the reloader updates with freshly compiled machine code. Reload checks run in
@@ -14513,12 +14681,11 @@ v -b arm64 -hot-fn next_value -o next_value.bin native_counter.v
 ```
 
 Extraction omits program startup and thread-local initialization.
-Only self-contained `@[live]` functions are supported for now: functions
+The single-function path requires self-contained functions. Functions
 needing address fixups (calls, string literals, globals) are rejected at
 extract time instead of emitting silently broken machine code.
-`examples/hot_reload/message.v` is therefore not supported by the native
-path (its live function calls other functions and prints strings); it
-remains an example for the C shared-library workflow.
+`examples/hot_reload/message.v` therefore needs `-b arm64 -live` for native
+reloading because it calls other functions and prints strings.
 
 Linux ARM64 output is experimental and supports executable linking with a Linux ARM64
 toolchain, as well as relocatable objects (`v -b arm64 -os linux -o program.o program.v`).
@@ -14753,7 +14920,7 @@ comparisons between generic operands specialized to `bool` or its aliases.
 
 <<   left shift             integer << unsigned integer
 >>   right shift            integer >> unsigned integer
->>>  unsigned right shift   integer >> unsigned integer
+>>>  unsigned right shift   integer >>> unsigned integer
 
 
 Precedence    Operator
@@ -14771,6 +14938,10 @@ Assignment Operators
 >>=  <<=  >>>=
 &&= ||=
 ```
+
+The unsigned right shift (`>>>`) fills with zeros and uses the width of its left operand.
+An untyped integer literal has the width of `int`, so `-1 >>> 60` is `15` on a 64-bit target
+and `0` on a 32-bit target. Use `i64(-1) >>> 60` for the same result on both targets.
 
 Note: in V, `assert -10 % 7 == -3` passes. In programming, the sign of the remainder
 depends upon the signs of divisor and dividend.

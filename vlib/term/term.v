@@ -2,7 +2,6 @@
 module term
 
 import os
-import strings.textscanner
 
 const default_columns_size = 80
 const default_rows_size = 25
@@ -98,47 +97,10 @@ pub fn ecolorize(cfn fn (string) string, s string) string {
 	return s
 }
 
-// strip_ansi removes ANSI sequences, including CSI parameters and character set selections.
+// strip_ansi removes ANSI escapes, including CSI, character set selections,
+// and OSC, DCS, SOS, PM and APC strings. Unterminated strings consume the remaining text.
 pub fn strip_ansi(text string) string {
-	// This is a port of https://github.com/kilobyte/colorized-logs/blob/master/ansi2txt.c
-	// \e, [, 1, m, a, b, c, \e, [, 2, 2, m => abc
-	mut input := textscanner.new(text)
-	mut output := []u8{cap: text.len}
-	mut ch := 0
-	for ch != -1 {
-		ch = input.next()
-		if ch == 27 {
-			ch = input.next()
-			if ch == `[` {
-				for {
-					ch = input.next()
-					if ch >= 0x20 && ch <= 0x3f {
-						continue
-					}
-					break
-				}
-			} else if ch == `]` {
-				for {
-					ch = input.next()
-					if ch == -1 || ch == 7 {
-						break
-					}
-					if ch == 27 {
-						ch = input.next()
-						break
-					}
-				}
-			} else {
-				// Character set selections may contain multiple intermediate bytes.
-				for ch >= 0x20 && ch <= 0x2f {
-					ch = input.next()
-				}
-			}
-		} else if ch != -1 {
-			output << u8(ch)
-		}
-	}
-	return output.bytestr()
+	return printable_text(text)
 }
 
 // fit_columns clips a title or partial divider at a grapheme boundary.

@@ -40,12 +40,11 @@ fn write_string_fixtures(root string) ! {
 		source := os.read_file(os.join_path(@DIR, 'testdata', '${name}.vv'))!
 		os.write_file(os.join_path(root, '${name}.v'), source.replace_once('fn main()', 'fn ${entry}()'))!
 	}
-	os.write_file(os.join_path(root, 'main.v'), "import os
-
-fn main() {
-	if os.args.len == 2 && os.args[1] == 'bytes' {
+	// The slice fixture defines fixture_args so it can also run standalone.
+	os.write_file(os.join_path(root, 'main.v'), "fn main() {
+	if fixture_args.len == 2 && fixture_args[1] == 'bytes' {
 		run_bytes()
-	} else if os.args.len == 2 && os.args[1] == 'builder' {
+	} else if fixture_args.len == 2 && fixture_args[1] == 'builder' {
 		run_builder()
 	} else {
 		run_slices()
@@ -196,31 +195,16 @@ fn test_builder_interpolation_codegen_and_runtime() {
 	assert builder.contains('v_numeric_pad_buf(')
 }
 
-fn test_character_interpolation_with_static_width() {
-	dir := os.join_path(os.vtmp_dir(), 'v_string_interp_char_format_${tempname.unique_token()}')
-	os.mkdir(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	source_file := os.join_path(dir, 'main.v')
-	os.write_file(source_file, "fn main() {
-	println('|\${u8(`f`):1c}|')
-	println('|\${u8(`f`):3c}|')
-	println('|\${u8(`f`):-3c}|')
-}
-") or {
-		panic(err)
-	}
-	bin := os.join_path(dir, 'app')
-	compile := os.exec([@VEXE, '-nocache', source_file, '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '|f|\n|  f|\n|f  |'
-}
+const interpolation_root = os.join_path(os.vtmp_dir(), 'v_interpolation_${tempname.unique_token()}')
 
 // Written as a raw string so the escapes reach the compiler under test as typed.
-const nested_it_program = r"fn main() {
+const interpolation_source = r"fn character_width() {
+	println('|${u8(`f`):1c}|')
+	println('|${u8(`f`):3c}|')
+	println('|${u8(`f`):-3c}|')
+}
+
+fn nested_it() {
 	b := 'B'
 	tags := ['a', 'b']
 	println('1:' + 'p ${tags.map('--\${it}').join(',')}')
@@ -229,7 +213,34 @@ const nested_it_program = r"fn main() {
 	println('4:' + 'p ${tags.filter(it != 'b').map('<\${it}>').join(',')}')
 	println('5:' + 'L ${'a ${b}'}')
 }
+
+fn main() {
+	match arguments()[1] {
+		'width' { character_width() }
+		'nested' { nested_it() }
+		else { panic('unknown interpolation case') }
+	}
+}
 "
+
+// Compile on first use so either test can run alone.
+fn run_interpolation_case(name string) !os.Result {
+	bin := os.join_path(interpolation_root, 'app' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(bin) {
+		os.mkdir(interpolation_root)!
+		source_file := os.join_path(interpolation_root, 'main.v')
+		os.write_file(source_file, interpolation_source)!
+		compile := os.exec([@VEXE, '-nocache', source_file, '-o', bin])
+		assert compile.exit_code == 0, compile.output
+	}
+	return os.exec([bin, name])
+}
+
+fn test_character_interpolation_with_static_width() {
+	run := run_interpolation_case('width')!
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '|f|\n|  f|\n|f  |'
+}
 
 // A `${it}` that reaches the transform still encoded in a string literal's text has
 // no binding to rename: `it` belongs to the enclosing `map`/`filter`, whose lowering
@@ -237,15 +248,7 @@ const nested_it_program = r"fn main() {
 // that no declaration reached, and the generated C failed to build with
 // `use of undeclared identifier 'it'`, which made V fall back to the stable compiler.
 fn test_escaped_it_interpolation_in_map_body_compiles() {
-	dir := os.join_path(os.vtmp_dir(), 'v_nested_escaped_map_it_interp_${tempname.unique_token()}')
-	os.mkdir(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	bin := os.join_path(dir, 'v_nested_escaped_map_it_interp_input')
-	source_file := bin + '.v'
-	os.write_file(source_file, nested_it_program) or { panic(err) }
-	compile := os.exec([@VEXE, '-nocache', source_file, '-o', bin])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([bin])
+	run := run_interpolation_case('nested')!
 	assert run.exit_code == 0, run.output
 	lines := run.output.trim_space().split_into_lines()
 	assert lines.len == 5, run.output
@@ -263,12 +266,11 @@ const cfor_render_root = os.join_path(os.vtmp_dir(), 'v_cfor_render_${tempname.u
 
 fn testsuite_end() {
 	os.rmdir_all(string_fixture_root) or {}
+	os.rmdir_all(interpolation_root) or {}
 	os.rmdir_all(cfor_render_root) or {}
 }
 
 const cfor_render_source = r"module main
-
-import os
 
 fn get_render() fn (string) string {
 	return fn (s string) string {
@@ -294,7 +296,7 @@ fn build_multi(row string) string {
 }
 
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 		'single' { println(build_single('abc')) }
 		'multi' { println(build_multi('abc')) }
 		else { panic('unknown capture case') }

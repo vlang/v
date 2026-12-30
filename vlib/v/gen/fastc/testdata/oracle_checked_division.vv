@@ -39,8 +39,8 @@ fn main() {
 		if letter == `d` { println(divide32(7, 0)); return }
 		if letter == `m` { println(modulo32(7, 0)); return }
 		if letter == `t` { println(truncate_divisor(7, 256)); return }
-		if letter == `s` { println(divide32(i32(0x80000000), -1)); return }
-		if letter == `l` { println(divide64(i64(0x8000000000000000), -1)); return }
+		if letter == `s` { println(divide32(i32(u32(0x80000000)), -1)); return }
+		if letter == `l` { println(divide64(i64(u64(0x8000000000000000)), -1)); return }
 		if letter == `b` {
 			mut state := State{}
 			println(next_value(&state, 1, 7) / next_value(&state, 2, 0))

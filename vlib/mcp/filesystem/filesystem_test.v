@@ -166,11 +166,11 @@ fn test_symlink_escape_rejected() ! {
 		rejected = true
 	}
 	assert rejected, 'symlink escape should be rejected'
-	fs.call_tool('read_file', '{"path":"link.txt"}') or {
+	if _ := fs.call_tool('read_file', '{"path":"link.txt"}') {
+		assert false, 'reading through an escaping symlink should fail'
+	} else {
 		assert err.msg().contains('symlink')
-		return
 	}
-	assert false, 'reading through an escaping symlink should fail'
 
 	// With follow_symlinks the link target may be read.
 	mut permissive := new(Config{ root: root, follow_symlinks: true })!
@@ -178,8 +178,16 @@ fn test_symlink_escape_rejected() ! {
 	assert os.real_path(allowed) == os.real_path(outside)
 
 	// Escaping entries are not advertised as resources.
-	uris := fs.resources().map(it.uri)
+	assert file_uri(link) !in fs.resources().map(it.uri)
+	inside := os.join_path(root, 'inside.txt')
+	os.write_file(inside, 'inside')!
+	alias := os.join_path(root, 'alias.txt')
+	os.symlink(inside, alias)!
+	uris := permissive.resources().map(it.uri)
 	assert file_uri(link) !in uris
+	assert file_uri(alias) in uris
+	read := permissive.read_resource(file_uri(alias))!
+	assert read.contents[0].text == 'inside'
 }
 
 fn test_read_only_gates_write_tools() ! {

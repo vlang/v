@@ -282,7 +282,7 @@ fn build_url_from_fetch(config FetchConfig) !string {
 		pieces << '${key}=${val}'
 	}
 	mut query := pieces.join('&')
-	if url.raw_query.len > 1 {
+	if url.raw_query.len > 0 {
 		query = url.raw_query + '&' + query
 	}
 	url.raw_query = query

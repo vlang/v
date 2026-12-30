@@ -1735,9 +1735,10 @@ fn zero(mut p P) int { p.x = 0 return 1 }
 	mut a := [1, 2, 3]
 	a[p.x] = zero(mut p)
 	assert a.len == 3
+	assert a[0] == 1
 	assert a[1] == 1
 }',
-		['a.len == 3'], ['a[p.x]', 'a[1] == 1'])!
+		['a[p.x]', 'a.len == 3', 'a[0] == 1'], ['a[1] == 1'])!
 	expect('${declarations}fn half(n int) int { return 100 / n }
 fn check(n int, d int) {
 	mut p := P{ x: 5 }

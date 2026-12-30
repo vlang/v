@@ -6,6 +6,11 @@ regardless of the DB driver you decide to use.
 Driver authors using the shared SQL generators can target SQLite, PostgreSQL, MySQL, SQL Server
 (T-SQL), H2 and [vsql](https://github.com/elliotchance/vsql) connections with the built-in ORM
 dialect helpers.
+
+For an offset without a limit, use `orm.orm_select_gen_with_dialect` with `.sqlite` or `.mysql`.
+It inserts `LIMIT -1` for SQLite or `LIMIT 18446744073709551615` for MySQL before `OFFSET`.
+The inserted limit needs no bind parameter.
+
 For `.vsql`, use `orm.orm_select_gen_with_dialect`, which spells a limit and an offset as
 `OFFSET n ROWS FETCH FIRST n ROWS ONLY`, and number the placeholders (`num: true`).
 `orm.orm_table_gen` then leaves out `IF NOT EXISTS` and indexes, which vsql does not have,
@@ -51,8 +56,14 @@ is written as `RAND()`, and an `IN`/`NOT IN` subquery with `LIMIT` or `OFFSET` i
 in a derived table, since they reject `LIMIT` there. The plan types live in
 `vlib/orm/sqlplan.v`, the renderer in `vlib/orm/sqlrender.v`.
 
+When converting a `SelectConfig` with preloads, `sql_query_from_select` qualifies bare
+`ORDER BY` columns with the base table. It leaves qualified names and function calls intact.
+
 For compound queries, the outer plan’s `ORDER BY`, `LIMIT` and `OFFSET` apply to the combined
-result after all set operations.
+result after all set operations. Ordering and pagination on a right-hand query apply only to
+that query before combining rows. MySQL and MariaDB use parentheses around such queries
+so they can return multiple columns with the same name. For SQLite, an offset without a limit
+renders as `LIMIT -1 OFFSET ?` so only the offset needs a bind parameter.
 
 With a current tenant and global tenant filtering enabled, these drivers apply the filter
 to a copy of each single-table plan. They reject joins, set operations, CTEs and subqueries
@@ -398,8 +409,9 @@ sql db {
 ```
 
 If the `id` field is marked as `sql: serial` and `primary`, the insert expression
-returns the database ID of the newly added object. Getting an ID of a newly
-added DB row is often useful.
+returns the database ID of the newly added object. When you supply a nonzero
+serial primary key, the ORM uses that value for both the insert result and the
+foreign keys of child rows. With a zero or omitted key, it uses the generated ID.
 
 When inserting, `[sql: serial]` fields, and fields with a `[default: 'raw_sql']`
 attribute, are not sent to the database when the value being sent is the default
@@ -778,6 +790,9 @@ For a full-record update without spelling out each `set(...)` clause, use `orm.s
 ```
 
 9. Query aggregate values​​:
+
+For `sum`, the query builder requests `i64` results for `i8`, `i16`, `u8`, `u16` and `u32` fields.
+It requests `f64` for `f32` fields. Minimum and maximum values retain the field type.
 
 ```v ignore
 	total_age := qb.sum('age')!

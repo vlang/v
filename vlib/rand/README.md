@@ -92,6 +92,8 @@ The top-level `uuid_v4()`, `uuid_v7()`, `ulid()` and `ulid_at_millisecond()` fun
 `UUIDSession.next()` take their random bits from the operating system, not from the default PRNG.
 `rand.seed()` and `rand.set_rng()` do not affect them. These functions panic if the system can not
 provide random bytes. For reproducible ULIDs, call `ulid_at_millisecond()` on a seeded generator.
+On JavaScript, `ulid()` and `ulid_at_millisecond()` use Web Crypto to generate the random
+part of the 26-character identifier.
 
 # General Background
 

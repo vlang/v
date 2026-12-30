@@ -219,7 +219,7 @@ fn reply(code u8) string {
 fn split_host_port(host string) !(string, u16) {
 	idx := host.last_index_u8(`:`)
 	if idx < 0 {
-		return host, u16(80)
+		return host.clone(), u16(80)
 	}
 	address := host[..idx]
 	if address.contains(':') {
@@ -235,7 +235,7 @@ fn split_host_port(host string) !(string, u16) {
 	if port < 1 || port > 65535 {
 		return error('invalid port `${port_str}` in `${host}`')
 	}
-	return address, u16(port)
+	return address.clone(), u16(port)
 }
 
 // is_ipv4_address reports whether address is exactly four dotted-decimal

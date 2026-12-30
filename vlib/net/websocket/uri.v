@@ -5,6 +5,7 @@ import net.urllib
 // Uri represents an Uri for websocket connections
 struct Uri {
 mut:
+	scheme      string
 	url         string // url to the websocket endpoint
 	hostname    string // hostname of the websocket endpoint
 	port        string // port of the websocket endpoint

@@ -73,7 +73,7 @@ pub const invalid_params = ResponseError{
 	message: 'Invalid params'
 }
 pub const internal_error = ResponseError{
-	code:    -32693
+	code:    -32603
 	message: 'Internal error.'
 }
 pub const server_error_start = ResponseError{
@@ -157,8 +157,8 @@ pub fn (req Request) encode() string {
 	} else {
 		',"params":${req.params}'
 	}
-	id_payload := if req.id.len != 0 { ',"id":"${req.id}"' } else { '' }
-	return '{"jsonrpc":"${version}","method":"${req.method}"${params_payload}${id_payload}}'
+	id_payload := if req.id.len != 0 { ',"id":${json.encode(req.id)}' } else { '' }
+	return '{"jsonrpc":"${version}","method":${json.encode(req.method)}${params_payload}${id_payload}}'
 }
 
 // encode_batch loops through every `jsonrpc.Request` in array, calls encode() for each of them
@@ -226,7 +226,7 @@ pub fn (resp Response) encode() string {
 	if resp.id.len == 0 {
 		s = s + null.str()
 	} else {
-		s = s + '"${resp.id}"'
+		s = s + json.encode(resp.id)
 	}
 	return s + '}'
 }
@@ -265,7 +265,7 @@ pub fn decode_batch_response(raw string) ![]Response {
 // currently only for internal use
 fn try_encode[T](data T) string {
 	return $if data is string {
-		'"${data}"'
+		json.encode(data)
 	} $else $if data is bool {
 		data.str()
 	} $else $if data is int {
@@ -281,10 +281,9 @@ fn try_encode[T](data T) string {
 
 fn try_decode[T](s string) !T {
 	$if T is string {
-		if s.len >= 2 && s[0] == `"` && s[s.len - 1] == `"` {
-			return s[1..s.len - 1]
+		return json.decode[string](s) or {
+			return error('Could not decode data=${s} into type string')
 		}
-		return error('Could not decode data=${s} into type string')
 	} $else $if T is bool {
 		if s == 'true' {
 			return true

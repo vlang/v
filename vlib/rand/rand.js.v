@@ -1,62 +1,53 @@
 module rand
 
-// init initializes the default RNG.
-fn init() {
-	default_rng = new_default()
-}
+// The JS backend cannot initialize the global PRNG interface yet (#38166).
+// Avoid creating an undeclared global on import. ULIDs use Web Crypto directly.
+fn init() {}
 
 fn internal_fill_buffer_from_set(mut _ PRNG, _ string, mut _ []u8) {
 	panic('todo')
 }
 
-// fn internal_string_from_set(mut rng PRNG, charset string, len int) string {
 fn internal_string_from_set(mut _ PRNG, charset string, len int) string {
-	result := ''
-	#
-	#const characters = charset.str;
-	#const charactersLength = characters.length;
-	#for (let i = 0;i < len.val;i++)
-	#result.str += characters.charAt(Math.random() * charactersLength);
-
-	_ = charset
-	_ = len
-
-	return result
+	return js_string_from_set(charset, len)
 }
 
-const ulid_encoding = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+fn js_string_from_set(charset string, len int) string {
+	return string(JS.eval('(() => {
+		let result = "";
+		for (let i = 0; i < len; i++) {
+			result += charset.charAt(Math.floor(Math.random() * charset.length));
+		}
+		return result;
+	})()'))
+}
+
+fn js_unix_milli() u64 {
+	return u64(JS.eval('Date.now()'))
+}
+
+// Each half contributes at most 45 bits. Six bytes fit exactly in a JS number.
+fn js_ulid_random() u64 {
+	return u64(JS.eval('globalThis.crypto.getRandomValues(new Uint8Array(6)).reduce((n, b) => n * 256 + b, 0)'))
+}
 
 fn internal_ulid(unix_time_milli u64, rand_1 u64, rand_2 u64) string {
-	mut buf := []u8{cap: 27}
-	mut t := unix_time_milli
-	mut i := 9
-	for i >= 0 {
-		buf[i] = ulid_encoding[int(t & 0x1f)]
-		t = t >> 5
-		i--
-	}
-
-	mut x := rand_1
-	i = 10
-	for i < 19 {
-		buf[i] = ulid_encoding[int(x & 0x1f)]
-
-		x = x >> 5
-		i++
-	}
-
-	x = rand_2
-	for i < 26 {
-		buf[i] = ulid_encoding[int(x & 0x1f)]
-		x = x >> 5
-		i++
-	}
-
-	res := ''
-	println(buf)
-	#res.str = buf.arr.arr.map(String.fromCharCode).join('')
-
-	return res
+	// JavaScript bitwise operations truncate millisecond timestamps to 32 bits.
+	return string(JS.eval('(() => {
+		const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+		let t = unix_time_milli, id = "";
+		for (let i = 0; i < 10; i++) {
+			id = alphabet[t % 32] + id;
+			t = Math.floor(t / 32);
+		}
+		for (let n of [rand_1, rand_2]) {
+			for (let i = 0; i < 9 && id.length < 26; i++) {
+				id += alphabet[n % 32];
+				n = Math.floor(n / 32);
+			}
+		}
+		return id;
+	})()'))
 }
 
 fn read_internal(mut rng PRNG, mut buf []u8) {

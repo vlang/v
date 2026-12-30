@@ -65,7 +65,8 @@ fn main() {}
 ')
 	assert tc.errors.any(it.msg == 'value `256` overflows `u8`'), tc.errors.str()
 	assert tc.errors.any(it.msg == 'value `18446744073709551616` overflows `u64`'), tc.errors.str()
-	assert tc.notices.any(it.msg.contains('value `32768` overflows `i16`')), tc.notices.str()
+	assert tc.errors.any(it.msg == 'value `32768` overflows `i16`'), tc.errors.str()
+	assert tc.notices.len == 0, tc.notices.str()
 	assert tc.checking_nodes.all(!it)
 }
 

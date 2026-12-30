@@ -655,7 +655,7 @@ fn (mut ss MyTextScanner) next_tok() string {
 	}
 	if ss.remaining() >= 2 {
 		two_chars := ss.input[ss.pos..ss.pos + 2]
-		if two_chars in ['>=', '<=', '<>', '!=', '||', '&&', 'IN'] {
+		if two_chars in ['>=', '<=', '<>', '!=', '||', '&&'] {
 			ss.pos += 2
 			return two_chars
 		}
@@ -1556,6 +1556,9 @@ fn (qb &QueryBuilder[T]) validate_aggregate_field(kind AggregateKind, field stri
 }
 
 fn (qb &QueryBuilder[T]) build_aggregate_config(kind AggregateKind, field string) !SelectConfig {
+	if qb.config.has_distinct && kind != .count {
+		return error('${@FN}(): aggregate `${kind.to_str()}` with `distinct()` is not supported; use `count()` or `distinct()!.query()`')
+	}
 	mut cfg := qb.config
 	// A scalar aggregate returns one row. Pagination would apply to that row.
 	cfg.has_order = false
@@ -1577,7 +1580,14 @@ fn (qb &QueryBuilder[T]) build_aggregate_config(kind AggregateKind, field string
 		field
 	}
 	cfg.fields = [field]
-	cfg.types = [if kind == .avg { type_idx['f64'] } else { meta_field.typ }]
+	mut result_type := meta_field.typ
+	if kind == .avg || (kind == .sum && result_type == type_idx['f32']) {
+		result_type = type_idx['f64']
+	} else if kind == .sum && result_type in [type_idx['i8'], type_idx['i16'], type_idx['u8'],
+		type_idx['u16'], type_idx['u32']] {
+		result_type = type_idx['i64']
+	}
+	cfg.types = [result_type]
 	return cfg
 }
 
@@ -1695,6 +1705,21 @@ pub fn (qb_ &QueryBuilder[T]) count() !int {
 		} else {
 			return error('orm: full-SQL plan requires a PlanConnection (connection does not support select_plan)')
 		}
+	} else if qb.config.has_distinct {
+		mut distinct_config := qb.config
+		// count() ignores ordering and pagination, like the non-distinct path.
+		distinct_config.has_order = false
+		distinct_config.has_limit = false
+		distinct_config.has_offset = false
+		mut distinct_plan := sql_query_from_select(distinct_config, qb.where, QueryData{})
+		distinct_plan.count_rows = true
+		if qb.conn is PlanConnection {
+			mut pc := qb.conn as PlanConnection
+			result = pc.select_plan(count_config, distinct_plan)!
+		} else {
+			rows := qb.conn.select(distinct_config, QueryData{}, qb.where)!
+			result = [[Primitive(rows.len)]]
+		}
 	} else {
 		result = qb.conn.select(count_config, QueryData{}, qb.where)!
 	}
@@ -1803,10 +1828,8 @@ fn (qb_ &QueryBuilder[T]) v_sql_insert_many_and_last_id(values []T) !int {
 	return qb.inserted_last_id(key)
 }
 
-// inserted_last_id returns the id for `sql db { insert ... }`. When the primary
-// key is serial (or missing), `inserted_primary_value` has already read it from
-// `last_id()`, so that value is reused instead of asking the connection again:
-// pooled connections like `db.pg.DB` hand the stashed id out only once.
+// inserted_last_id reuses the resolved serial key for `sql db { insert ... }`.
+// It may be supplied explicitly or read from the driver before inserting children.
 fn (qb &QueryBuilder[T]) inserted_last_id(key Primitive) int {
 	if primary := find_save_primary_field_name(qb.meta) {
 		if !primary_field_is_serial(qb.meta, primary) {
@@ -2182,10 +2205,16 @@ fn primary_value_from_row(meta []TableField, fields []string, row []Primitive) ?
 fn (qb &QueryBuilder[T]) inserted_primary_value(value T, data QueryData) Primitive {
 	mut conn := qb.conn
 	primary := find_save_primary_field_name(qb.meta) or { return Primitive(conn.last_id()) }
-	if primary_field_is_serial(qb.meta, primary) {
-		return Primitive(conn.last_id())
-	}
 	index := data.fields.index(primary)
+	if primary_field_is_serial(qb.meta, primary) {
+		// Consume the per-insert ID once even on pooled drivers such as db.pg.DB.
+		// Only use it when the INSERT omitted the serial key.
+		id := conn.last_id()
+		if index >= 0 && index < data.data.len && !should_skip_insert_auto_field(data.data[index]) {
+			return data.data[index]
+		}
+		return Primitive(id)
+	}
 	if index >= 0 && index < data.data.len {
 		return data.data[index]
 	}

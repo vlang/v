@@ -19,8 +19,11 @@ mut:
 	changed bool
 	// decls maps the last part of the name of each generic function to its declarations. A call
 	// in a generic body can lack a resolved callee.
-	decls       map[string][]int
-	decls_ready bool
+	decls map[string][]int
+	// copying_methods has the last part of the name of each method that no generic, builtin or
+	// `@[manualfree]` function has too, and that never returns a reference.
+	copying_methods map[string]bool
+	decls_ready     bool
 }
 
 struct OwnershipGenericArgFact {
@@ -92,6 +95,9 @@ fn (tc &TypeChecker) ownership_generic_arg_fact(decl int, param int, mut state O
 			tc.ownership_generic_arg_scan(child, mut scan, mut state)
 		}
 	}
+	if tc.ownership_generic_result_shares_nothing(tc.parse_type(fn_node.typ)) {
+		scan.returned = false
+	}
 	if scan.stored != old.stored || scan.returned != old.returned {
 		state.changed = true
 		state.facts[key] = OwnershipGenericArgFact{
@@ -100,6 +106,15 @@ fn (tc &TypeChecker) ownership_generic_arg_fact(decl int, param int, mut state O
 		}
 	}
 	return state.facts[key]
+}
+
+// ownership_generic_result_shares_nothing reports a declared result type without storage, such as
+// `int` or `!bool`: a function that returns `value.n` as an `int` returns no part of `value`.
+fn (tc &TypeChecker) ownership_generic_result_shares_nothing(typ Type) bool {
+	clean := unalias_type(typ)
+	if clean is ResultType { return tc.ownership_generic_result_shares_nothing(clean.base_type) }
+	if clean is OptionType { return tc.ownership_generic_result_shares_nothing(clean.base_type) }
+	return clean is Primitive || clean is Void || clean is Enum || clean is Rune || clean is Char
 }
 
 // ownership_generic_arg_scan reports whether the value of `id` may share storage with the
@@ -254,6 +269,11 @@ fn (tc &TypeChecker) ownership_generic_arg_scan_call(id flat.NodeId, mut scan Ow
 		}
 	}
 	if decls.len > 0 { return shares }
+	// The method of a `T`, as in `value.name()`. A method that is not generic returns a copy of
+	// what it reads from its receiver.
+	if resolved == '' && callee.kind == .selector && state.copying_methods[callee.value] {
+		return false
+	}
 	// A cast such as `T(x)`, or a builtin method.
 	return true
 }
@@ -277,19 +297,51 @@ fn (tc &TypeChecker) ownership_generic_arg_param(decl int, param_idx int) ?int {
 fn (tc &TypeChecker) ownership_generic_decls_named(name string, mut state OwnershipGenericArgState) []int {
 	if !state.decls_ready {
 		state.decls_ready = true
+		mut others := map[string]bool{}
 		for idx in tc.top_level_idx {
 			node := tc.a.node(flat.NodeId(idx))
 			if node.kind != .fn_decl { continue }
+			short := node.value.all_after_last('.')
+			mut is_generic := false
 			for i in 0 .. node.children_count {
 				child := tc.a.child_node(node, i)
 				if child.kind == .param && tc.type_text_has_generic_placeholder(child.typ) {
-					state.decls[node.value.all_after_last('.')] << int(idx)
+					state.decls[short] << int(idx)
+					is_generic = true
 					break
 				}
 			}
+			if is_generic || !tc.ownership_method_returns_a_copy(flat.NodeId(idx), node) {
+				others[short] = true
+			} else {
+				state.copying_methods[short] = true
+			}
+		}
+		for short, _ in others {
+			state.copying_methods.delete(short)
 		}
 	}
 	return state.decls[name]
+}
+
+fn (tc &TypeChecker) ownership_method_returns_a_copy(decl flat.NodeId, node &flat.Node) bool {
+	if !node.value.contains('.') || node.skip_ownership_drops()
+		|| tc.declaration_has_attribute(decl, 'manualfree') {
+		return false
+	}
+	module_name := tc.ownership_node_module(*node, '')
+	if module_name == 'builtin' || tc.ownership_fn_declared_in_builtin(node.value) { return false }
+	if node.typ == 0 { return true }
+	typ := tc.fn_ret_types[checker_qualified_fn_name(module_name, node.value)] or { return false }
+	if type_contains_unknown(typ) || tc.type_text_has_generic_placeholder(typ.source_type_id()) {
+		return false
+	}
+	// `fn (v &Value) view() View` can return a reference to `v`.
+	receiver := tc.a.child_node(node, 0)
+	mut visited := map[u32]bool{}
+	return (!receiver.is_mut && receiver.op != .amp
+		&& !flat.source_type_name(receiver.typ).starts_with('&'))
+		|| !tc.type_contains_pointer(typ, mut visited)
 }
 
 // ownership_param_is_generic_mut_value reports whether `param` is a `mut x T` of a generic

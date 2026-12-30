@@ -77,16 +77,7 @@ pub fn (mut app App) update_cache() {
 	if app.live_mode {
 		// Read from snapshot file
 		if snap := profiler.read_snapshot() {
-			app.cached_frames = snap.frames
-			app.cached_allocs = snap.allocs
-			app.cached_stats = profiler.Statistics{
-				live_bytes:   snap.live_bytes
-				peak_bytes:   snap.peak_bytes
-				total_allocs: snap.total_allocs
-				total_frees:  snap.total_frees
-				leak_count:   count_leaks(snap.allocs)
-				frame_count:  snap.frame_count
-			}
+			app.apply_snapshot(snap)
 			app.status_msg = 'Live: Frame ${snap.frame_count}'
 		} else {
 			app.status_msg = 'Waiting for profiler data at ${profiler.profiler_data_path}...'
@@ -98,6 +89,45 @@ pub fn (mut app App) update_cache() {
 	app.cached_frames = profiler.get_frames()
 	app.cached_allocs = profiler.get_allocs()
 	app.cached_stats = profiler.get_statistics()
+}
+
+fn (mut app App) apply_snapshot(snap profiler.Snapshot) {
+	old_frame := app.selected_frame
+	app.selected_frame = -1
+	if old_frame >= 0 && old_frame < app.cached_frames.len {
+		number := app.cached_frames[old_frame].frame_num
+		for i, item in snap.frames {
+			if item.frame_num == number {
+				app.selected_frame = i
+				break
+			}
+		}
+	}
+
+	// Snapshots contain the tail of the allocation log. Its absolute position
+	// distinguishes allocations even when the same address is reused.
+	old_alloc := app.selected_alloc
+	app.selected_alloc = -1
+	total := app.cached_stats.total_allocs
+	if old_alloc >= 0 && old_alloc < app.cached_allocs.len && total >= u64(app.cached_allocs.len)
+		&& snap.total_allocs >= total && snap.total_allocs >= u64(snap.allocs.len) {
+		position := total - u64(app.cached_allocs.len - old_alloc)
+		start := snap.total_allocs - u64(snap.allocs.len)
+		if position >= start {
+			app.selected_alloc = int(position - start)
+		}
+	}
+	app.cached_frames = snap.frames
+	app.cached_allocs = snap.allocs
+	app.cached_stats = profiler.Statistics{
+		live_bytes:   snap.live_bytes
+		peak_bytes:   snap.peak_bytes
+		total_allocs: snap.total_allocs
+		total_frees:  snap.total_frees
+		leak_count:   count_leaks(snap.allocs)
+		frame_count:  snap.frame_count
+	}
+	app.clear_hidden_selection()
 }
 
 fn count_leaks(allocs []profiler.AllocRecord) int {

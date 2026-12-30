@@ -51,7 +51,7 @@ pub enum ColumnKind {
 // treat as "cannot tell", never as a mismatch.
 pub fn classify(dialect Dialect, sql_type string) ColumnKind {
 	typ := sql_type.trim_space().to_lower()
-	if typ == '' {
+	if typ == '' || typ.ends_with('[]') {
 		return .unknown
 	}
 	return match dialect {
@@ -93,6 +93,10 @@ fn classify_sqlite(typ string) ColumnKind {
 }
 
 fn classify_pg(typ string) ColumnKind {
+	// PostgreSQL ranges and multiranges do not belong to their scalar subtype's family.
+	if typ.ends_with('range') {
+		return .unknown
+	}
 	if typ.starts_with('timestamp') || typ.starts_with('date') || typ == 'time'
 		|| typ.starts_with('time ') || typ.starts_with('time(') || typ == 'interval' {
 		return .time
@@ -158,11 +162,29 @@ fn classify_mysql(typ string) ColumnKind {
 	return classify_generic(typ)
 }
 
+fn contains_any_word(typ string, candidates []string) bool {
+	mut words := []string{}
+	mut word := ''
+	for c in typ {
+		if c.is_letter() || c.is_digit() || c == `_` {
+			word += c.ascii_str()
+		} else if word != '' {
+			words << word
+			word = ''
+		}
+	}
+	if word != '' {
+		words << word
+	}
+	return words.any(it in candidates)
+}
+
 fn classify_generic(typ string) ColumnKind {
 	if typ.contains('bool') {
 		return .boolean
 	}
-	if typ.contains('int') {
+	if contains_any_word(typ, ['int', 'integer', 'bigint', 'smallint', 'tinyint', 'mediumint',
+		'int2', 'int4', 'int8', 'serial', 'bigserial', 'smallserial']) {
 		return .integer
 	}
 	if typ.contains('date') || typ.contains('time') {

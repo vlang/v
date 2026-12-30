@@ -256,6 +256,7 @@ pub fn resolve_files(files []File, module_name string) !ResolvedFile {
 	check_type_names(mut res)
 	mark_recursive_fields(mut res)
 	check_function_names(mut res)
+	check_constant_names(mut res)
 	if res.module == '' && files.len > 0 {
 		res.module = default_module_name(files[primary])
 	}
@@ -705,6 +706,42 @@ fn check_function_names(mut res ResolvedFile) {
 			}
 			owner[name] = m.qualified
 			owner_type[name] = m.v_name
+		}
+	}
+}
+
+// check_constant_names reports two services or rpcs that would generate the same
+// path constant.
+//
+// The constants are snake_case, so names that stay distinct as V types can still
+// meet there: services `API` and `Api` both want `api_service_path`.
+fn check_constant_names(mut res ResolvedFile) {
+	// owner maps a constant name to the declaration that wants it, and path_type
+	// a service path constant to that service's V type. Two services of one V type
+	// are already reported by check_type_names, so they are not reported again.
+	mut owner := map[string]string{}
+	mut path_type := map[string]string{}
+	for svc in res.services {
+		v_name := safe_type_name(svc.name)
+		qualified := if svc.package == '' { svc.name } else { '${svc.package}.${svc.name}' }
+		path_const := service_path_const_name(svc.name)
+		if path_const in owner {
+			if path_type[path_const] != v_name {
+				res.errors << 'pbgen: service `${qualified}` and ${owner[path_const]} would both generate the constant `${path_const}`. Rename one of them in the schema.'
+			}
+			// The method constants share the service prefix, so they would only
+			// repeat the same clash.
+			continue
+		}
+		owner[path_const] = 'service `${qualified}`'
+		path_type[path_const] = v_name
+		for r in svc.rpcs {
+			method_const := method_path_const_name(svc.name, r.name)
+			if method_const in owner {
+				res.errors << 'pbgen: rpc `${qualified}.${r.name}` and ${owner[method_const]} would both generate the constant `${method_const}`. Rename one of them in the schema.'
+				continue
+			}
+			owner[method_const] = 'rpc `${qualified}.${r.name}`'
 		}
 	}
 }

@@ -146,13 +146,18 @@ fn test_parse_resolv_conf_handles_ipv6_nameserver() {
 	assert servers == ['[2606:4700:4700::1111]:53', '8.8.8.8:53']
 }
 
-fn test_parse_resolv_conf_empty_returns_error() {
-	path := write_temp_resolv('# only comments\n')!
-	defer {
-		os.rm(path) or {}
-	}
-	if _ := parse_resolv_conf(path) {
-		assert false, 'must error when no nameserver line is present'
+fn test_parse_resolv_conf_defaults_to_local_server() {
+	for content in ['', '# only comments\n', 'search example.org\noptions timeout:3 attempts:4\n'] {
+		path := write_temp_resolv(content)!
+		defer {
+			os.rm(path) or {}
+		}
+		conf := parse_resolv_conf(path)!
+		assert conf.servers == ['127.0.0.1:53']
+		if content.starts_with('search') {
+			assert conf.timeout == 3 * time.second
+			assert conf.attempts == 4
+		}
 	}
 }
 

@@ -38,6 +38,18 @@ modules.
 
 Omit `filter` for everything.
 
+For example, `v_modules` lists `util` when its only source is `util/strings.v`.
+
+```v
+import os
+
+fn create_module(root string) ! {
+	dir := os.join_path(root, 'util')
+	os.mkdir_all(dir)!
+	os.write_file(os.join_path(dir, 'strings.v'), 'module util\n')!
+}
+```
+
 ### `v_files`
 
 The V sources below a directory, with size and line count. Use it to find a file
@@ -122,14 +134,44 @@ Search the language reference with `{"query":"defer"}`. Choose an excerpt from
 
 The documentation of a standard library module or one of its symbols.
 
+Use `strings.Builder.write_string` to look up this method on a specific receiver.
+
+```v
+import strings
+
+mut b := strings.new_builder(8)
+b.write_string('hello')
+assert b.str() == 'hello'
+```
+
 ```json
 {"symbol": "strings"}
 {"symbol": "strings.Builder"}
 ```
 
-A bare module lists its documented symbols. A dotted name returns one member with
+Use `net.http` to list the documented symbols of this import.
+
+```v
+import net.http
+
+fn fetch(url string) !http.Response {
+	return http.get(url)
+}
+```
+
+A member query such as `net.http.get` returns one member with
 its signature, source file and line. An undocumented member reports `found: false`
 with a hint rather than an empty object.
+
+Use the parameter names and types in the signature to check a call like this one.
+
+```v
+import os
+
+fn save(path string, text string) ! {
+	os.write_file(path, text)!
+}
+```
 
 ## Checking
 
@@ -286,7 +328,7 @@ The server also publishes these, readable without a tool call:
 
 | URI | What |
 | --- | --- |
-| `v://version` | the compiler version |
+| `v://version` | the workspace compiler’s `v version` output, including its commit |
 | `v://help/<topic>` | a `v help` topic |
 | `v://docs/language` | the language reference, the whole `doc/docs.md` |
 | `v://docs/<stem>` | another `doc/*.md` file, such as `v://docs/upcoming` |

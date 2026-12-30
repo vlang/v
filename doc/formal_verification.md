@@ -736,12 +736,27 @@ exact. The contents stay known when `b` has at most 16 elements and a known leng
 the elements of `a` become unknown. When the types do not decide whether `x` is one element or
 an array of them, as for the result of a generic call, the function is skipped.
 
-V evaluates the right side of `a[i] = f(mut a)` and `a << f(mut a)` before it stores, so the
-index is checked against the length after the call. C leaves the order of other operands open:
-in `p.x + f(mut p)`, `a[f(mut a)]` or `g(p.x, f(mut p))` one compiler reads `p.x` before the
-call and another one after it. Such an operand has an unknown value when a call in another
-operand can change it. A check of such an operand must hold in both orders: `10 / p.x + f(mut
-p)` has to prove that `p.x` is not zero before the call and for any value after it. The
+For a local dynamic array, the C backend saves the index in `a[p.x] = f(mut p)` before
+calling `f`. The verifier uses that index for a direct call with simple arguments, so
+changing `p.x` in the call does not redirect the write. The same rule applies to
+compound integer updates, including bitwise operations, shifts, division and remainder.
+For `f32` and `f64` elements, `+=`, `-=`, `*=` and `/=` also use the saved index.
+The verifier still checks the shift count or divisor returned by the call.
+For `[]string`, both `=` and `+=` use the saved index. String contents remain unknown,
+so the verifier can still report that the result of concatenation might be too large.
+For dynamic arrays of structs, plain assignment uses the saved index for bounds checks.
+This also applies when the element type is an alias of a struct.
+The verifier tracks the length but leaves the written element's fields unknown.
+Fixed arrays can evaluate the call first.
+In `a[i] = f(mut a)`, the saved index must still fit the array after the call.
+Similarly, `a << f(mut a)` appends to the array left by `f`.
+
+C leaves the order of other operands open. In `p.x + f(mut p)` or `g(p.x, f(mut p))`,
+one compiler can read `p.x` before the call and another after it. Similarly, the read
+in `a[f(mut a)]` can use the length from either side of the call. An operand has an
+unknown value when a call in another operand can change it. A check of such an operand
+must hold in both orders. In `10 / p.x + f(mut p)`, the verifier must prove that `p.x`
+is nonzero before the call and for any value after it. The
 precondition of `needs(p.x)` in `needs(p.x) + f(mut p)` is checked for both too. When such an
 operand can leave the function, or its checks differ after the call, the goal `value does not
 depend on the evaluation order` is reported, which is never proved: evaluate the operands in
@@ -1869,12 +1884,84 @@ these lengths across calls that receive it by value. Passing its address
 can invalidate them. Shared elements can change even when the length stays
 the same.
 
+Copying a local struct by value preserves the known lengths of its array
+fields. For example, if `page.ids` has two elements, then after
+`book := Book{left: page}` and `saved := book.left`, the verifier can
+prove that `saved.ids.len == 2`. Replacing `page.ids` later leaves the
+lengths in `book` and `saved` unchanged.
+
+A copy of a struct parameter can also use a length that is unknown on
+entry. For example, after `saved := src`, a guard on `src.ids.len > 0`
+can prove that `saved.ids.last()` is safe. The guard can also precede
+the copy if nothing changes the source in between.
+
+After `mut dst := src`, a guard such as `src.ids.len > 0 && src.ids[0] == 1`
+can protect a write to `dst.ids[0]`. Assigning a scalar literal or local
+variable to an element preserves the lengths of both arrays. The verifier
+discards earlier element values because the two arrays can share storage.
+The same length tracking applies when the assigned value comes from
+another array field. For example, `dst.ids[0] = src.ids[i]` checks
+both indices. A read of `src.ids.len` or a built-in scalar read such
+as `src.ids.last()` also preserves the destination length. The latter
+still requires a nonempty source.
+
+In `page.ids[take(mut other)]`, the verifier can use the saved length
+of a local scalar array field when the direct call cannot replace it.
+For example, if `take` returns a `u8`, a length of 256 covers every
+possible index. The call can still change elements through a shared
+array. Passing `mut page` or `&page` can also change the length, making
+the order of evaluation matter.
+
+The same check applies to writes such as `page.ids[take(mut other)] = 9`.
+When the call cannot replace `page.ids`, later reads can still use its
+length. In `dst.ids[0] = page.ids[take(mut other)]`, the verifier checks
+whether the call can resize the source and destination separately.
+
+In `dst.ids[0] = clear(mut src)`, a direct call that only
+clears another local's array leaves the length of `dst.ids` unchanged.
+The verifier can use that length to check the write and later reads.
+Passing `mut dst` instead can empty the destination before the write.
+
+For a scalar array field write, the C backend saves the destination
+index before evaluating the right side. In
+`dst.ids[dst.ids.len - src.ids.len] = clear(mut src)`, the verifier
+uses the original length of `src.ids` in the index. If the lengths
+start at two and one, the write uses index one even when the call
+empties `src.ids`. The saved index must still fit the destination
+after the call.
+
+In `dst := Page{ids: src.ids}`, the verifier uses the current length of
+`src.ids` for `dst.ids`. A guard on `src.ids.len` can prove that
+`dst.ids.first()` is safe. Replacing `src.ids` later leaves the copied
+length unchanged. A write to a shared element can affect both arrays.
+
 A mutable local can also keep these lengths across a direct function
 call with simple arguments that leave the struct unexposed. For example,
 after `mut page := Page{ids: ids}`, a call to `touch(mut ids)` can
 change the elements that `page.ids` shares with `ids`. The length of
-`page.ids` stays the same. Passing `mut page` or taking its address
-can invalidate the length.
+`page.ids` stays the same.
+
+Passing `page.ids.len` to an `int` parameter by value also preserves
+the known length. For example, after `mut page := Page{ids: [1, 2]}`
+and `println(page.ids.len)`, the verifier can prove that `page.ids[1]`
+is in bounds. Printing `page.ids[0]` also preserves the length. The verifier
+checks the index before the call. For scalar elements passed by value,
+the index can use built-in integer arithmetic on literals, local integers
+and array lengths. For example, after `println(page.ids[page.ids.len - 1])`,
+the verifier still knows that `page.ids` has two elements. A call inside
+the index or a `mut page` argument can invalidate the length.
+
+Passing the scalar result of a built-in `first()` or `last()` by value
+also preserves the length. For example, `println(page.ids.first())`
+checks that the array is nonempty and leaves its length available for
+`println(page.ids.last())`. This works with nested fields such as
+`book.page.ids`. A custom method can change its receiver.
+
+A call to `inspect(page)` with a parameter declared as `page Page`
+also preserves the length. The callee receives its own copy of the
+array header, even when the caller declared `mut page`. A write to a
+shared element can still reach the caller. Passing `mut page` or taking
+its address can invalidate the length.
 
 Slicing a dynamic array field of an immutable local preserves the
 field's known length. For example, if `book.left.ids` has three elements,
@@ -1896,8 +1983,51 @@ spread. For example, `[0, ...[1, 2]]` has three elements.
 The spread can also use a fixed array literal, a constant declared with
 one in the same module, or an array initializer with a constant length.
 `[]int{len: 3}` contributes three elements and `[]int{cap: 3}` contributes
-none. If a spread has an unknown length, as in `[0, ...load_ids()]`,
-the total stays unknown.
+none. A spread of unknown length contributes at least zero elements.
+For example, `[0, ...load_ids(), ...[1, 2]]` has at least three elements.
+This lower bound applies to field defaults and explicit initializers.
+The exact length still depends on what `load_ids()` returns.
+
+In a local struct literal, `p := Page{ids: [...ids]}` copies the current
+length of the local array or parameter `ids`. A later append to `ids`
+leaves `p.ids.len` unchanged. The verifier can also add lengths from several
+spreads, including nested lists. For `[7, ...ids, 8]`, a guard such as
+`ids.len < 100` lets it prove that the length is `ids.len + 2`.
+If an initializer can change the source or the sum might overflow, only
+the lower bound is guaranteed.
+
+A struct literal alongside a spread contributes one element. For example,
+if `Entry` has a single integer field and `xs.len < 100`, the verifier can
+prove that `Page{items: [...xs, Entry{7}]}` has `xs.len + 1` items.
+If an entry calls a function or has a default that can run code, the
+verifier may only know the minimum length.
+
+A spread can also use an array initializer. For example,
+`p := Page{ids: [...ids, ...[]int{len: n}]}` gives `p.ids.len == ids.len + n`
+when the length is valid and the sum fits. A capacity-only initializer such
+as `[]int{cap: n}` adds no elements. The verifier still checks the capacity.
+
+When a local struct literal initializes several fields, the verifier can keep
+each array length if the initializers cannot change the inputs of other fields.
+For example, in `Page{ids: [...xs], spare: []int{len: n}}`, the two lengths
+are `xs.len` and `n`. The verifier still checks that `n` is valid. A call
+that might clear `xs` in another field can make the copied length unknown.
+
+The source can also be a dynamic array field. For example,
+`p := Page{ids: [...source.ids]}` copies the current length of `source.ids`.
+A guard on `source.ids.len` can then prove that `p.ids.first()` is safe.
+This also works for nested fields such as `book.page.ids`. Replacing the
+source field later leaves the copy's length unchanged.
+
+A checked slice such as `...ids[lo..hi]` contributes `hi - lo` elements.
+For example, with `0 <= start && start < ids.len`, the field in
+`p := Page{ids: [...ids[start..]]}` has a first element. The verifier
+checks the slice bounds even when another spread has an unknown length.
+
+Parentheses around a spread operand preserve its length. For example,
+`[...(ids), ...([7, ...(more)])]` contributes one element plus the lengths
+of `ids` and `more`. If nested lists exceed the verifier's depth limit,
+it keeps a lower bound and discards the incomplete sum.
 
 An explicit field initializer replaces the default, even if it is empty.
 A default such as `items []Item = [Item{1}, Item{2}]` can leave another
@@ -1908,6 +2038,16 @@ can change shared data.
 The built-in `box.items.first()` and `box.items.last()` check that the
 field is nonempty. A guard such as `if box.items.len > 0` can prove this
 even when the length is unknown.
+
+The same check applies to temporary records, as in `page().ids.last()`.
+If `page` consists of `return Page{ids: [...[7, 8], ...[9, 10]!]}`, the
+verifier counts four elements. It follows nested literals, known field
+defaults and spreads of array initializers such as `...[]int{len: 6}`.
+On 64-bit targets, a length such as `2 * 3` also works. On 32-bit targets,
+the usual restriction on literal-only arithmetic still applies.
+A field initialized with `[7, ...ids]` is nonempty even when `ids` is empty.
+For `[...ids]`, save the result in a local and guard the read.
+Calling `page()` again can return a different array.
 
 The declared field type determines which method runs. For example,
 a custom `first()` on `[]Draft` can handle an empty array. A field of

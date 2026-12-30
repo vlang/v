@@ -1,4 +1,5 @@
 // vtest build: !sanitized_job? && !use_openssl?
+import io
 import net.http
 import net.mbedtls
 import os
@@ -15,8 +16,9 @@ pub struct Context {
 
 pub struct App {
 	veb.Middleware[Context]
-	started  chan bool
-	activity chan string = chan string{cap: 16}
+	started   chan bool
+	activity  chan string = chan string{cap: 64}
+	file_path string
 }
 
 // before_handle_request records entry into TLS dispatch.
@@ -41,10 +43,25 @@ pub fn (app &App) index(mut ctx Context) veb.Result {
 	return ctx.text('secure')
 }
 
+pub fn (app &App) file(mut ctx Context) veb.Result {
+	return ctx.file(app.file_path)
+}
+
+pub fn (app &App) silent(mut ctx Context) veb.Result {
+	return veb.no_result()
+}
+
+pub fn (app &App) manual_takeover(mut ctx Context) veb.Result {
+	ctx.takeover_conn()
+	return ctx.text('manual')
+}
+
 fn test_veb_serves_https_requests() ! {
 	cert_path := os.join_path(@VMODROOT, 'vlib', 'net', 'testdata', 'localhost_test_cert.pem')
 	key_path := os.join_path(@VMODROOT, 'vlib', 'net', 'testdata', 'localhost_test_key.pem')
-	mut app := &App{}
+	mut app := &App{
+		file_path: cert_path
+	}
 	app.use(handler: passthrough_middleware)
 	spawn veb.run_at[App, Context](mut app,
 		host:               '127.0.0.1'
@@ -79,6 +96,71 @@ fn test_veb_serves_https_requests() ! {
 			}
 		}
 	}
+}
+
+fn test_veb_serves_https_file_response() ! {
+	file_path := os.join_path(@VMODROOT, 'vlib', 'net', 'testdata', 'localhost_test_cert.pem')
+	res := http.fetch(
+		url:      'https://127.0.0.1:${https_port}/file'
+		validate: false
+	)!
+	assert res.status_code == 200
+	assert res.body == os.read_file(file_path)!
+}
+
+fn test_veb_answers_400_to_unparsable_https_form_body() ! {
+	res := http.fetch(
+		url:                      'https://127.0.0.1:${https_port}/'
+		method:                   .post
+		header:                   http.new_header_from_map({
+			http.CommonHeader.content_type: 'application/json'
+		})
+		data:                     '{'
+		validate:                 false
+		disable_connection_reuse: true
+	)!
+	assert res.status_code == 400
+}
+
+fn https_request_until_eof(path string) !(string, string) {
+	mut conn := mbedtls.new_ssl_conn(mbedtls.SSLConnectConfig{})!
+	defer { conn.shutdown() or {} }
+	conn.dial('127.0.0.1', https_port)!
+	// A keep-alive connection must close before the server's idle timeout.
+	conn.set_read_timeout(https_timeout_seconds * time.second / 2)
+	mut capture := os.stdio_capture()!
+	defer {
+		capture.stop()
+		capture.close()
+	}
+	conn.write_string('GET /${path} HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n')!
+	mut response := []u8{}
+	mut buf := []u8{len: 1024}
+	for {
+		n := conn.read(mut buf) or {
+			if err is io.Eof {
+				break
+			}
+			return err
+		}
+		response << buf[..n]
+	}
+	capture.stop()
+	return response.bytestr(), capture.stderr.slurp().join('\n')
+}
+
+fn test_veb_warns_on_manual_https_takeover_without_tls_handle() ! {
+	raw, stderr := https_request_until_eof('manual_takeover')!
+	res := http.parse_response(raw)!
+	assert res.status_code == 200
+	assert res.body == 'manual'
+	assert stderr.contains('use Context.takeover_tls_conn() to take over an HTTPS connection')
+}
+
+fn test_veb_closes_https_connection_when_handler_returns_no_result() ! {
+	raw, stderr := https_request_until_eof('silent')!
+	assert raw == ''
+	assert stderr.contains('context did not send a response')
 }
 
 fn test_veb_answers_431_to_an_https_request_with_too_many_header_fields() ! {

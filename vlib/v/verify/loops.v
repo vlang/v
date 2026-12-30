@@ -1022,8 +1022,14 @@ fn (mut g Generator) map_iterations(node &flat.Node, key_name string, value_id f
 
 // fresh_length is an unknown nonnegative `int`.
 fn (mut g Generator) fresh_length(label string) string {
-	half := g.fresh_scalar(label, .integer)
-	return g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer).term
+	// Counterexamples must display the length used by the proof, after
+	// shifting the unconstrained bits into the nonnegative range.
+	symbol := 'v${g.next_symbol}'
+	g.next_symbol++
+	g.definitions << '(declare-fun ${symbol} () ${g.sort(.integer)})'
+	length := g.define('(bvlshr ${symbol} (_ bv1 ${g.word_bits}))', .integer).term
+	g.inputs << Input{ name: label, symbol: length, type_name: 'int' }
+	return length
 }
 
 // fresh_of_type gives an unknown value of a type named like a map key or

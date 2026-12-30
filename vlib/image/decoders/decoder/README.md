@@ -5,7 +5,8 @@ decoder:
 
 - `sniff(data)` returns the format name from the magic bytes.
 - `decode(data)` returns the first frame as a `common.Image`.
-- `decode_animation(data)` returns all frames as a `common.Animation`.
+- `decode_animation(data)` returns GIF, APNG and WebP frames or TIFF pages as a `common.Animation`.
+  Static images return a single frame.
 - `decode_file(path)` reads and decodes a file.
 
 ```v

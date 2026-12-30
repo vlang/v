@@ -1443,12 +1443,11 @@ fn (t &Transformer) is_type_alias_name_uncached(name_id u32) bool {
 	return false
 }
 
-// Keep generic alias instances and pointer-backed operands on the underlying
+// Keep pointer-backed operands on the underlying
 // equality lowering. Check both type views used by struct operator dispatch,
 // following alias chains so an alias of a pointer cannot evade its exclusions.
 fn (t &Transformer) alias_eq_operator_handles_infix(lhs_id NodeId, rhs_id NodeId, op Op) bool {
-	if alias_type := t.operator_alias_type_for_operand(lhs_id, op) {
-		if source_type_syntax(alias_type).generic_app_valid() { return false }
+	if _ := t.operator_alias_type_for_operand(lhs_id, op) {
 		for operand_id in [lhs_id, rhs_id]! {
 			if operand_id < 0 || t.infix_operand_is_pointer(operand_id)
 				|| is_pointer_type(t.normalize_type_alias_chain(t.node_type(operand_id)))
