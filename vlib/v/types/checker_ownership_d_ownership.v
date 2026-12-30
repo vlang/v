@@ -9011,7 +9011,14 @@ fn (tc &TypeChecker) ownership_call_may_pass_argument(decl VisibleMutationFnDecl
 		return false
 	}
 	callee := tc.a.child_node(call, 0)
-	if callee.kind == .selector && callee.value == 'clone' { return false }
+	// A qualified function such as helpers.clone(lst) can return its argument unchanged.
+	if call.children_count == 1 && callee.kind == .selector && callee.value == 'clone'
+		&& callee.children_count == 1 {
+		if typ := tc.ownership_declared_expr_type(decl, tc.a.child(callee, 0), visiting) {
+			base := unalias_type(unwrap_all_pointers(typ))
+			if base is Array || base is Map || base is String { return false }
+		}
+	}
 	mut holds := callee.kind == .selector && callee.children_count > 0
 		&& tc.ownership_expr_may_hold_param(decl, tc.a.child(callee, 0), visiting)
 	for i in 1 .. call.children_count {

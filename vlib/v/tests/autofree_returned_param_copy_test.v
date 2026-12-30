@@ -162,6 +162,43 @@ fn main() {
 }
 "
 
+fn test_autofree_distinguishes_clone_functions_from_array_clone() ! {
+	root := os.join_path(os.vtmp_dir(), 'autofree_param_clone_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'helpers'))!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "probe" }')!
+	os.write_file(os.join_path(root, 'helpers', 'helpers.v'), 'module helpers\npub fn clone(lst []int) []int { return lst }')!
+	source := os.join_path(root, 'main.v')
+	c_file := os.join_path(root, 'main.c')
+	mut code := 'import helpers\nfn clone(lst []int) []int { return lst }\n'
+	calls := {
+		'plain':     'clone(lst)'
+		'qualified': 'helpers.clone(lst)'
+		'builtin':   'lst.clone()'
+	}
+	for name, call in calls {
+		code += 'fn pick_${name}(lst []int, keep bool) []int {
+	if keep { return lst }
+	return ${call}
+}
+'
+	}
+	os.write_file(source, code + 'fn main() {
+	lst := [1, 2]
+	println(pick_plain(lst, false).len + pick_qualified(lst, false).len + pick_builtin(lst, true).len)
+}')!
+	out := os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', '-o', c_file, source])
+	assert out.exit_code == 0, out.output
+	generated := os.read_file(c_file)!
+	for name, _ in calls {
+		signature := ' main__pick_${name}('
+		assert generated.contains(signature)
+		branch := generated.all_after_last(signature).all_before('\n\t}')
+		assert branch.contains('return '), branch
+		assert branch.contains('array__clone') == (name == 'builtin'), branch
+	}
+}
+
 fn test_autofree_copies_a_returned_parameter() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_returned_param_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
