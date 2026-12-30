@@ -37,8 +37,9 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		}
 		FfiLifetimeCase{
 			name:     'callstyle'
+			batch:    'valid_pointers'
 			accepted: true
-			source:   "@[nonnull('p')]\nfn C.check_ptr(p &u8) int\nfn main() { s := 'hi'\n\tn := C.check_ptr(s.str)\n\tprintln(n) }\n"
+			source:   "@[nonnull('p')]\nfn C.check_callstyle(p &u8) int\nfn main() { s := 'hi'\n\tn := C.check_callstyle(s.str)\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'comma_list'
@@ -78,8 +79,9 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		}
 		FfiLifetimeCase{
 			name:     'unsafe_nil'
+			batch:    'invalid_calls'
 			accepted: false
-			source:   "@[nonnull: 'p']\nfn C.check_ptr(p &u8) int\nfn main() { n := C.check_ptr(unsafe { nil })\n\tprintln(n) }\n"
+			source:   "@[nonnull: 'p']\nfn C.check_unsafe_nil(p &u8) int\nfn main() { n := C.check_unsafe_nil(unsafe { nil })\n\tprintln(n) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'unchecked_optional'
@@ -161,8 +163,9 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 		}
 		FfiLifetimeCase{
 			name:     'unknown_capability'
+			batch:    'invalid_declarations'
 			accepted: false
-			source:   "@[nonnull_extra: 'p']\nfn C.check_ptr(p &u8) int\nfn main() { println(1) }\n"
+			source:   "@[nonnull_extra: 'p']\nfn C.check_capability(p &u8) int\nfn main() { println(1) }\n"
 		}
 		FfiLifetimeCase{
 			name:     'method_nil'
@@ -205,7 +208,7 @@ fn test_ffi_lifetime_contracts_in_build_and_check() {
 			group := groups[names[i]]
 			diagnostics := result.output.split_into_lines().filter(it.contains('@[ffi]'))
 			for case in group {
-				assert (result.exit_code == 0) == case.accepted, '${case.name} ${mode}: ${result.output}'
+				assert (result.exit_code == 0) == case.accepted, '${names[i]} ${mode}: ${result.output}'
 				if !case.accepted {
 					// A rejection in another file must not satisfy this case.
 					assert diagnostics.any(group.len == 1 || it.contains('${case.name}.c.v:')), '${case.name} ${mode}: ${result.output}'
