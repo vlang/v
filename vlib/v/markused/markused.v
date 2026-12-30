@@ -4170,6 +4170,17 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 					scan.enqueue_stringification(part_id, cur_module, tc, mut used, mut queue)
 				}
 			}
+			.dump_expr {
+				// The transform stage prints the value with the same formatters as println.
+				if node.children_count > 0 && !tc.suppress_dump_output {
+					value_id := a.child(node, 0)
+					if !scan.needs_channel_str_helpers
+						&& markused_expr_stringifies_channel(tc, value_id, cur_module, mut scan.channel_stringify_cache) {
+						scan.needs_channel_str_helpers = true
+					}
+					scan.enqueue_stringification(value_id, cur_module, tc, mut used, mut queue)
+				}
+			}
 			.assign, .index_assign {
 				if !scan.needs_string_plus_helper && node.op == .plus_assign
 					&& node.children_count == 2 {
@@ -4977,13 +4988,20 @@ fn enqueue_stringified_type_dependencies(typ types.Type, cur_module string, tc &
 			base := *typ.base_type
 			if base is types.Struct || base is types.SumType || base is types.Interface
 				|| base is types.Enum || base is types.Alias || base is types.Map
-				|| base is types.Array || base is types.ArrayFixed {
+				|| base is types.Array || base is types.ArrayFixed
+				|| base is types.OptionType || base is types.Pointer {
 				enqueue_stringified_type_dependencies(base, cur_module, tc, skipped_fields,
 					mut used, mut queue, mut seen)
 			}
 		}
 		types.Primitive, types.Rune, types.Char, types.ISize, types.USize, types.String {
 			enqueue_stringified_primitive_helpers(type_name_id, mut used, mut queue)
+		}
+		types.MultiReturn {
+			for item in typ.types {
+				enqueue_stringified_type_dependencies(item, cur_module, tc, skipped_fields,
+					mut used, mut queue, mut seen)
+			}
 		}
 		types.Enum {
 			enqueue_enum_str_method(type_name_id, cur_module, tc, mut used, mut queue)
@@ -8431,6 +8449,12 @@ fn (c &CallCollector) collect_top_level_expr_calls(id flat.NodeId, cur_module st
 					}
 					c.collect_top_level_stringification_calls(part_id, cur_module, imports,
 						local_values, local_types, mut calls)
+				}
+			}
+			.dump_expr {
+				if child.children_count > 0 && !c.tc.suppress_dump_output {
+					c.collect_top_level_stringification_calls(c.a.child(child, 0), cur_module,
+						imports, local_values, local_types, mut calls)
 				}
 			}
 			.assign, .selector_assign, .index_assign {
