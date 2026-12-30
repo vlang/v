@@ -1177,9 +1177,10 @@ fn test_tc22_too_big_value_oid() ! {
 		0x85, 0x03, 0x02, 0x02, 0x03]
 
 	_, _ := ObjectIdentifier.decode(data) or {
-		assert err == error('integer is not minimaly encoded')
+		assert err == error('ObjectIdentifier: failed to validate')
 		return
 	}
+	assert false, 'an oversized arc that wraps to a negative value must be rejected'
 }
 
 // Taken from https://letsencrypt.org/id/docs/a-warm-welcome-to-asn1-and-der/
@@ -2343,5 +2344,16 @@ fn test_tc5_unnecessary_usage_long_of_length_form() ! {
 	_, _ := Length.decode_with_rule(value, pos, .der) or {
 		assert err == error('Length: dont needed in long form')
 		return
+	}
+}
+
+fn test_object_identifier_rejects_negative_arcs() {
+	for arcs in [[-1, 2], [1, -1], [2, -1], [1, 2, -1]] {
+		if oid := ObjectIdentifier.from_ints(arcs) {
+			assert false, 'accepted ${oid}'
+		}
+		if oid := ObjectIdentifier.new(arcs.map(it.str()).join('.')) {
+			assert false, 'accepted ${oid}'
+		}
 	}
 }
