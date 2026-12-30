@@ -758,7 +758,7 @@ pub fn answer() int {
 }
 ')!
 	output := os.join_path(root, 'parent_vmod')
-	compile := cmdexec.run_in(v_bin, ['-silent', '-no-parallel', '-o', output, 'main.c.v'], work_dir)
+	compile := cmdexec.run_in(v_bin, ['-silent', '-no-parallel', '-nocache', '-o', output, 'main.c.v'], work_dir)
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, [])
 	assert run.exit_code == 0, run.output
@@ -824,7 +824,7 @@ fn test_driver_run_preserves_stdin() {
 }
 ")!
 	os.write_file(input_file, 'from-stdin\n')!
-	result := run_driver_with_stdin_file(v_bin, ['-o', output, 'run', source], input_file)
+	result := run_driver_with_stdin_file(v_bin, ['-nocache', '-o', output, 'run', source], input_file)
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('read:from-stdin'), result.output
 }
