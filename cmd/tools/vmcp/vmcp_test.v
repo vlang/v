@@ -367,6 +367,7 @@ fn test_stdlib_doc_reports_a_module() {
 
 fn test_stdlib_doc_reports_a_symbol() {
 	answer := call_tool('v_stdlib_doc', '{"symbol":"strings.Builder"}')
+	assert answer.contains('"found":\ttrue') || answer.contains('"found": true'), answer
 	assert answer.contains('"name":\t"Builder"') || answer.contains('"name": "Builder"'), answer
 	assert answer.contains('"signature"'), answer
 	assert answer.contains('append'), answer
@@ -379,6 +380,7 @@ fn test_stdlib_doc_reports_an_unknown_module() {
 
 fn test_stdlib_doc_reports_an_undocumented_member() {
 	answer := call_tool('v_stdlib_doc', '{"symbol":"strings.NoSuchSymbol"}')
+	assert answer.count('"found":') == 1, answer
 	assert answer.contains('"found":\tfalse') || answer.contains('"found": false'), answer
 	assert answer.contains('"hint"'), answer
 }

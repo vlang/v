@@ -57,7 +57,10 @@ The separate `v mcp search` command still searches catalog metadata.
 Nonpositive limits use the default; negative offsets start at zero. An offset past
 the last symbol returns an empty page. `symbol_count` remains the total, while
 `returned` and `truncated` describe the page. Queries for a specific member return
-that member in full. `v_files` defaults to 500 entries and caps explicit limits at 2000.
+that member in full. An undocumented member returns a single `found` field set to
+`false` and a hint.
+
+`v_files` defaults to 500 entries and caps explicit limits at 2000.
 
 Compiler flags for `v_run`, `v_check` and `v_test_run` are placed before the
 command and target. Program arguments keep their original boundaries, including
