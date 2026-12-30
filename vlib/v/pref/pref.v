@@ -1372,6 +1372,10 @@ pub fn get_v_files_from_dir_for_backend_target(dir string, user_defines []string
 		}
 	}
 	os_suffixes := os_specific_suffixes(target.os)
+	// gg.js.v implements the canvas Context and the drawing methods from draw.c.v.
+	// Other modules (e.g. rand) share declarations across paired .c.v and .js.v files.
+	gg_canvas := backend in ['js', 'ts'] && os.base(dir) == 'gg' && 'gg.js.v' in all_files
+		&& 'text_rendering.js.v' in all_files
 	// Each file is classified once; both emission groups below reuse the result.
 	mut candidates := []VFileCandidate{cap: sorted_files.len}
 	mut has_os_specific := map[string]bool{}
@@ -1379,11 +1383,12 @@ pub fn get_v_files_from_dir_for_backend_target(dir string, user_defines []string
 		if !file.ends_with('.v') || file_name_has_marker(file, '_test.') {
 			continue
 		}
-		// Prefer the JS implementation when both files exist. Keep unpaired
-		// C files available for modules that still share declarations.
-		if backend in ['js', 'ts'] && file.ends_with('.c.v')
-			&& (file.all_before_last('.c.v') + '.js.v') in all_files {
-			continue
+		if gg_canvas && file.ends_with('.c.v') {
+			// Unpaired native drawing helpers depend on the C Context renderer and fonts.
+			if file in ['draw.c.v', 'bezier.c.v', 'gg_ui.c.v', 'gradient.c.v', 'line.c.v']
+				|| (file.all_before_last('.c.v') + '.js.v') in all_files {
+				continue
+			}
 		}
 		if file.ends_with('.js.v') && backend !in ['js', 'ts'] {
 			continue

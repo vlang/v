@@ -14,7 +14,8 @@ requests from any thread and preserves requests made while a frame is being draw
 the trailing frames after a refresh are handled by the frame thread.
 
 JavaScript and TypeScript builds use the canvas `Context` from `gg.js.v` when drawing text.
-When a module contains both `name.js.v` and `name.c.v`, these builds select `name.js.v`.
+These builds use the canvas versions of `draw_line` and `draw_rect` and skip drawing helpers
+that depend on the native renderer and fonts.
 
 On JavaScript and TypeScript canvases, `draw_text` applies `align` and `vertical_align` at the
 supplied coordinates. For example, `align: .center, vertical_align: .middle` centers the text.

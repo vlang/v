@@ -1,6 +1,7 @@
 module pref
 
 import os
+import v.cmdexec
 
 // A wasm build must compile `foo.wasm.v` and not the c-family `foo.c.v` that
 // the same directory also holds. The wasm file family is decided here, so the
@@ -85,9 +86,9 @@ fn test_other_backends_get_the_file_list_they_had_before() {
 		}
 		for backend in ['js', 'ts'] {
 			files := get_v_files_from_dir_for_backend_target(dir, [], backend, target).map(os.base(it))
-			assert files.len == before.len, '${backend} ${target.os}/${target.arch}: ${files}'
+			assert files.len == before.len + 1, '${backend} ${target.os}/${target.arch}: ${files}'
 			assert 'feature.js.v' in files
-			assert 'feature.c.v' !in files
+			assert 'feature.c.v' in files
 			assert 'promo_notd_wasm32_emscripten.c.v' in files
 		}
 	}
@@ -130,4 +131,43 @@ fn test_other_backends_get_the_file_list_they_had_before() {
 		'feature.c.v',
 		'promo_notd_wasm32_emscripten.c.v',
 	]
+}
+
+// gg.js.v provides both Context and drawing methods even when gg is supplied via -path.
+fn test_canvas_selection_outside_vlib() {
+	root := backend_fixture_dir('canvas', [])
+	defer { os.rmdir_all(root) or {} }
+	dir := os.join_path(root, 'gg')
+	os.mkdir_all(dir)!
+	for file in ['gg.c.v', 'gg.js.v', 'draw.c.v', 'text_rendering.c.v', 'text_rendering.js.v',
+		'line.c.v', 'bezier.c.v', 'gg_ui.c.v', 'gradient.c.v', 'multiwindow_render_api.c.v', 'color.v'] {
+		os.cp(os.join_path(@VEXEROOT, 'vlib', 'gg', file), os.join_path(dir, file))!
+	}
+	target := target_from('linux', 'amd64')!
+	for backend in ['js', 'ts'] {
+		files := get_v_files_from_dir_for_backend_target(dir, [], backend, target).map(os.base(it))
+		assert files == ['color.v', 'gg.js.v', 'text_rendering.js.v', 'multiwindow_render_api.c.v'], files.str()
+	}
+	native := get_v_files_from_dir_for_backend_target(dir, [], 'c', target).map(os.base(it))
+	assert native == ['color.v', 'bezier.c.v', 'draw.c.v', 'gg.c.v', 'gg_ui.c.v', 'gradient.c.v',
+		'line.c.v', 'multiwindow_render_api.c.v', 'text_rendering.c.v']
+}
+
+// rand.c.v contributes UUIDSession alongside the functions from rand.js.v.
+fn test_js_and_ts_keep_rand_uuid_session() {
+	root := backend_fixture_dir('uuid_session', [])
+	defer { os.rmdir_all(root) or {} }
+	program := os.join_path(root, 'main.v')
+	os.write_file(program, 'import rand
+fn main() {
+	session := rand.new_uuid_v7_session()
+	println(typeof(session).name)
+}
+')!
+	for backend in ['js', 'ts'] {
+		output := os.join_path(root, 'session.${backend}')
+		result := cmdexec.run_with_timeout(@VEXE, ['-b', backend, '-o', output, program], 120_000)
+		assert result.exit_code == 0, result.output
+		assert os.read_file(output)!.contains('rand.UUIDSession')
+	}
 }
