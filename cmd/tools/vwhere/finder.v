@@ -4,6 +4,9 @@ import os
 import term { blue, bright_cyan, bright_green, bright_magenta, bright_red, bright_yellow, colorize }
 import regex
 import os.cmdline
+import v.pref
+import v.scanner
+import v.token
 
 // Finder is entity that contains all the logic
 struct Finder {
@@ -125,7 +128,7 @@ fn (mut fdr Finder) search_for_matches() {
 		.fn { '.*${sy}${separator}${na}${generics}${sp}${op}.*${cp}.*' }
 		.method { '.*fn${st}${na}${generics}${sp}${op}.*${cp}.*' }
 		.var { '${before_name}${na}${sp}:=.*' }
-		.const { '${before_name}${na}${sp} = .*' }
+		.const { '${na}${after_name}' }
 		.regexp { '${na}' }
 		else { '.*${sy}${separator}${na}${after_name}.*' }
 	}
@@ -138,42 +141,63 @@ fn (mut fdr Finder) search_for_matches() {
 	}
 }
 
-fn (mut fdr Finder) search_within_file(file string, query string) {
-	mut re := regex.regex_opt(query) or { panic(err) }
-	lines := os.read_lines(file) or { panic(err) }
-	mut const_found := if fdr.symbol == .const { false } else { true }
-	for i, line in lines {
-		match fdr.visib {
-			.all {
-				if line.contains('const (') {
-					const_found = true
+// Read declaration tokens so comments and values cannot change visibility.
+fn (mut fdr Finder) search_constants(file string, re &regex.RE) {
+	source := os.read_file(file) or { panic(err) }
+	if !source.contains('const') {
+		return
+	}
+	mut info := token.File.unindexed(file, source.len)
+	mut scan := scanner.new_scanner(pref.new_preferences(), .skip_interpolation)
+	scan.init(info, source)
+	mut prev := token.Token.eof
+	mut visibility := Visibility.pri
+	mut group_depth := 0
+	for {
+		tok := scan.scan()
+		if tok == .eof {
+			break
+		}
+		if tok == .key_const {
+			visibility = if prev == .key_pub { Visibility.pub } else { Visibility.pri }
+		} else if tok == .lpar && (prev == .key_const || group_depth > 0) {
+			group_depth++
+		} else if tok == .rpar && group_depth > 0 {
+			group_depth--
+		} else if tok == .name && (prev == .key_const
+			|| (group_depth == 1 && prev in [.lpar, .semicolon])) {
+			if (fdr.visib == .all || fdr.visib == visibility) && re.matches_string(scan.lit) {
+				if info.line_count() == 0 {
+					info.index_line_starts(source)
 				}
-			}
-			.pub {
-				if line.contains('pub const (') {
-					const_found = true
-				}
-			}
-			.pri {
-				if line.contains('const (') && !line.contains('pub') {
-					const_found = true
-				}
+				line := info.find_line(scan.pos)
+				text := source[info.line_start(line)..].all_before('\n').trim_space()
+				fdr.matches << Match{file, line, text}
 			}
 		}
+		prev = tok
+	}
+}
 
-		if re.matches_string(line) && (const_found || line.contains('const')) {
+fn (mut fdr Finder) search_within_file(file string, query string) {
+	mut re := regex.regex_opt(query) or { panic(err) }
+	if fdr.symbol == .const {
+		fdr.search_constants(file, re)
+		return
+	}
+	lines := os.read_lines(file) or { panic(err) }
+	for i, line in lines {
+		if re.matches_string(line) {
 			words := line.split(' ').filter(it != '').map(it.trim('\t'))
-			// Group members inherit the visibility checked at the opening line.
-			grouped_const := fdr.symbol == .const && const_found
 			match fdr.visib {
 				.all {}
 				.pub {
-					if 'pub' !in words && !grouped_const {
+					if 'pub' !in words {
 						continue
 					}
 				}
 				.pri {
-					if 'pub' in words && !grouped_const {
+					if 'pub' in words {
 						continue
 					}
 				}
@@ -194,9 +218,6 @@ fn (mut fdr Finder) search_within_file(file string, query string) {
 			}
 
 			fdr.matches << Match{file, i + 1, words.join(' ').trim(' {')}
-		}
-		if line.starts_with(')') && fdr.symbol == .const {
-			const_found = false
 		}
 	}
 }

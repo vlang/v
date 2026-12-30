@@ -81,3 +81,17 @@ fn test_where_const_visibility() {
 	check_symbol(grouped, 2, 'const', 'limit', '-vis', 'pri')
 	check_symbol(grouped, 5, 'const', 'limit', '-vis', 'pub')
 }
+
+fn test_where_const_visibility_uses_declaration_tokens() {
+	for private_decl in ["const limit = 'a pub nearby'", 'const limit = 10 // pub',
+		'/* pub */ const limit = 10', 'const /* pub */ limit = 10'] {
+		source := '// pub const limit = 0\n/*\npub const limit = 1\n*/\n' +
+			private_decl + '\npub\tconst\tlimit = 20'
+		check_symbol(source, 5, 'const', 'limit', '-vis', 'pri')
+		check_symbol(source, 6, 'const', 'limit', '-vis', 'pub')
+	}
+	grouped := 'const ( // pub\n\tfirst = max(1, 2)\n\tlimit = 10\n\t)\n' +
+		'pub\tconst (\n\tlimit = 20\n)\nconst note = "pub const limit = 30"'
+	check_symbol(grouped, 3, 'const', 'limit', '-vis', 'pri')
+	check_symbol(grouped, 6, 'const', 'limit', '-vis', 'pub')
+}
