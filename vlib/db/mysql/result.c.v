@@ -7,14 +7,7 @@ pub:
 
 pub struct Row {
 pub mut:
-	vals  []string
-	nulls []bool @[skip]
-}
-
-fn (mut row Row) append_null(columns int) {
-	if row.nulls.len == 0 { row.nulls = []bool{len: columns} }
-	row.nulls[row.vals.len] = true
-	row.vals << ''
+	vals []string
 }
 
 // NullableRow contains streamed values while preserving SQL NULL as `none`.
@@ -153,7 +146,7 @@ pub fn (r Result) rows() []Row {
 		mut row := Row{}
 		for i in 0 .. nr_cols {
 			if unsafe { rr[i] == 0 } {
-				row.append_null(int(nr_cols))
+				row.vals << ''
 			} else {
 				row.vals << mystring(unsafe { &u8(rr[i]) })
 			}

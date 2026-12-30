@@ -47,6 +47,7 @@ fn test_pg_result_to_rows_copies_column_names() {
 	assert rows[0].val(0) == 'alice'
 	assert rows[0].get_string('name') == 'alice'
 	assert rows[0].get_string('deleted') == ''
-	assert rows[0].val_opt(1) == none
-	assert !rows[0].is_null(0)
+	row := nullable_from_options(rows[0], result.rows[0].vals)
+	assert row.val_opt(1) == none
+	assert !row.is_null(0)
 }

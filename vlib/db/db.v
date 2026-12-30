@@ -116,6 +116,21 @@ pub fn (mut database DB) query_param_many(query string, params []string) !&Rows 
 	}
 }
 
+// query_nullable buffers rows with SQL NULL metadata. Pass [] for a plain query.
+// Drivers without NullableDriver support return an error before executing the query.
+pub fn (mut database DB) query_nullable(query string, params []string) !&NullableRows {
+	mut c := database.acquire()!
+	defer { c.close() or {} }
+	rows := c.exec_nullable(query, params)!
+	return &NullableRows{
+		Rows:  Rows{
+			names: if rows.len > 0 { rows[0].names.clone() } else { []string{} }
+			rows:  rows.map(it.DriverRow)
+		}
+		nulls: rows.map(it.nulls)
+	}
+}
+
 // ping verifies that a connection can be acquired and validated.
 pub fn (mut database DB) ping() ! {
 	mut c := database.acquire()!

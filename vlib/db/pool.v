@@ -78,6 +78,7 @@ mut:
 	// Includes reserved opens and detached slots until driver.close returns.
 	live_count          int
 	drained             chan bool
+	close_err           IError = none
 	next_slot_id        u64
 	next_stmt_id        u64
 	max_open            int
@@ -152,18 +153,18 @@ fn pool_validate_slot(slot PoolSlot) bool {
 	return driver.validate() or { false }
 }
 
-fn pool_close_slot(slot PoolSlot) {
+fn (mut p Pool) close_slot(slot PoolSlot) {
 	mut state := slot.state
 	if !isnil(state) {
 		state.mu.lock()
 		defer { state.mu.unlock() }
-		pool_close_slot_locked(slot)
+		p.close_slot_locked(slot)
 		return
 	}
-	pool_close_slot_locked(slot)
+	p.close_slot_locked(slot)
 }
 
-fn pool_close_slot_locked(slot PoolSlot) {
+fn (mut p Pool) close_slot_locked(slot PoolSlot) {
 	// Prepared statements belong to the physical connection, so release them
 	// before the driver closes it.
 	if !isnil(slot.state) {
@@ -171,7 +172,13 @@ fn pool_close_slot_locked(slot PoolSlot) {
 		state.close_all_locked()
 	}
 	mut driver := slot.driver
-	driver.close() or {}
+	driver.close() or {
+		p.mu.lock()
+		if p.close_err is none {
+			p.close_err = err
+		}
+		p.mu.unlock()
+	}
 }
 
 // new_stmt_id returns a process-unique id for a pooled statement.
@@ -222,7 +229,7 @@ fn check_context(mut ctx context.Context) ! {
 }
 
 fn (mut p Pool) discard(slot PoolSlot) {
-	pool_close_slot(slot)
+	p.close_slot(slot)
 	p.note_discard()
 }
 
@@ -544,7 +551,8 @@ pub fn (mut p Pool) close() {
 }
 
 // close_ctx stops acquisition and waits for physical closes, including borrowed
-// connections. Cancellation stops only this wait. The pool stays closed.
+// connections. It returns the first driver close error recorded by the pool.
+// Cancellation stops only this wait. The pool stays closed.
 pub fn (mut p Pool) close_ctx(mut ctx context.Context) ! {
 	slots := p.begin_close()
 	if slots.len > 0 {
@@ -554,7 +562,12 @@ pub fn (mut p Pool) close_ctx(mut ctx context.Context) ! {
 	done := ctx.done()
 	select {
 		_ := <-p.drained {
-			return
+			p.mu.lock()
+			close_err := p.close_err
+			p.mu.unlock()
+			if close_err !is none {
+				return close_err
+			}
 		}
 		_ := <-done {
 			check_context(mut ctx)!
@@ -586,7 +599,7 @@ fn (mut p Pool) finish_closing(count int) {
 
 fn (mut p Pool) close_detached(slots []PoolSlot) {
 	if slots.len == 0 { return }
-	for slot in slots { pool_close_slot(slot) }
+	for slot in slots { p.close_slot(slot) }
 	p.mu.lock()
 	p.finish_closing(slots.len)
 	p.mu.unlock()

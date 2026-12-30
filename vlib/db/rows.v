@@ -26,6 +26,38 @@ mut:
 	closed bool
 }
 
+// NullableRows is a buffered cursor returned by DB.query_nullable.
+@[heap]
+pub struct NullableRows {
+	Rows
+mut:
+	nulls [][]bool
+}
+
+// next advances the cursor and releases NULL flags at the end.
+pub fn (mut r NullableRows) next() bool {
+	if r.Rows.next() { return true }
+	r.nulls = [][]bool{}
+	return false
+}
+
+// close releases the buffered rows and NULL flags.
+pub fn (mut r NullableRows) close() {
+	r.Rows.close()
+	r.nulls = [][]bool{}
+}
+
+// nullable_row copies the current row including its SQL NULL flags.
+pub fn (r &NullableRows) nullable_row() !NullableRow {
+	row := r.row()!
+	return NullableRow{ DriverRow: row, nulls: r.nulls[r.index].clone() }
+}
+
+// scan preserves empty text in optional strings. SQL NULL scans as none.
+pub fn (r &NullableRows) scan[T](mut out T) ! {
+	r.Rows.scan_fields(mut out, r.nulls)!
+}
+
 // next advances to the next row. It returns false, and closes the cursor, when
 // no rows remain or when the cursor is already closed.
 pub fn (mut r Rows) next() bool {
@@ -73,14 +105,14 @@ pub fn (r &Rows) row() !DriverRow {
 	r.ensure_current()!
 	current := r.rows[r.index]
 	return DriverRow{
-		nulls: current.nulls.clone()
 		vals:  current.vals.clone()
 		names: current.names.clone()
 	}
 }
 
 // get_string returns the current row value at `index`.
-// Use row().val_opt(index) to distinguish SQL NULL from an empty string.
+// SQL NULL is already flattened to '' by Driver implementations, so it cannot
+// be distinguished from an empty string here.
 pub fn (r &Rows) get_string(index int) !string {
 	r.ensure_current()!
 	current := r.rows[r.index]
@@ -157,9 +189,15 @@ pub fn (r &Rows) get_time(index int) !time.Time {
 // columns are ignored.
 //
 // Supported field types are string, int, i64, f64, bool, time.Time, and the
-// optional forms. Optional strings preserve empty text. Other optional
-// fields continue to treat empty input as none.
+// optional forms ?string, ?int, ?i64, ?f64, ?bool, ?time.Time. An empty value is
+// none for optional fields. Because DriverRow only carries strings, SQL NULL and
+// an empty string are indistinguishable: both become '' in a non-optional field
+// and none in an optional one. Unsupported field types are reported as an error.
 pub fn (r &Rows) scan[T](mut out T) ! {
+	r.scan_fields(mut out, [])!
+}
+
+fn (r &Rows) scan_fields[T](mut out T, nulls [][]bool) ! {
 	r.ensure_current()!
 	$for field in T.fields {
 		column := r.column_index(field.name) or {
@@ -169,7 +207,12 @@ pub fn (r &Rows) scan[T](mut out T) ! {
 		$if field.typ is string {
 			out.$(field.name) = value
 		} $else $if field.typ is ?string {
-			if r.rows[r.index].is_null(column) {
+			is_null := if nulls.len == 0 {
+				value == ''
+			} else {
+				nulls[r.index][column] or { false }
+			}
+			if is_null {
 				out.$(field.name) = none
 			} else {
 				out.$(field.name) = value

@@ -14,6 +14,7 @@ mut:
 	opened        int
 	closed        int
 	delay         time.Duration
+	fail_close_id int
 	block_close   bool
 	release_close chan bool
 }
@@ -61,6 +62,7 @@ fn (mut driver BudgetTestDriver) reset() ! {
 
 fn (mut driver BudgetTestDriver) close() ! {
 	mut state := driver.state
+	if driver.id == state.fail_close_id { return error('still open') }
 	if state.block_close { _ := <-state.release_close }
 	state.mu.lock()
 	state.closed++
@@ -364,4 +366,27 @@ fn test_close_ctx_waits_for_physical_close_after_idle_detach() {
 		return
 	}
 	assert false, 'the idle driver is still closing'
+}
+
+fn test_close_ctx_reports_driver_error_after_idle_or_borrowed_close() {
+	for borrowed in [false, true] {
+		state := &BudgetTestState{ fail_close_id: 1 }
+		mut pool := new_pool(BudgetTestFactory{state})
+		mut first := pool.acquire()!
+		mut second := pool.acquire()!
+		if borrowed {
+			pool.close()
+		}
+		first.close()!
+		second.close()!
+		mut bg := context.background()
+		for _ in 0 .. 2 {
+			pool.close_ctx(mut bg) or {
+				assert err.msg() == 'still open'
+				assert state.closed == 1
+				continue
+			}
+			assert false, 'the driver failed to close'
+		}
+	}
 }

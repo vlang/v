@@ -77,10 +77,13 @@ fn test_mysql_stmt_reset_and_multi_result_reuse() {
 }
 
 fn test_mysql_driver_preserves_null_flags() {
-	row := mysql_row_to_row(mysql.Row{ vals: ['', ''], nulls: [true, false] }, [
-		'missing',
-		'present',
-	])
+	legacy := mysql.Row{['x']}
+	assert legacy.val(0) == 'x'
+	mut vals := []?string{}
+	vals << none
+	vals << ''
+	source := mysql.NullableRow{ vals: vals }
+	row := nullable_from_options(DriverRow{source.values(), ['missing', 'present']}, source.vals)
 	assert row.val_opt(0) == none
 	assert row.val_opt(1)? == ''
 }

@@ -55,10 +55,8 @@ fn test_mssql_prepared_stmt_zero_affected_rows_and_rebind() {
 }
 
 fn test_mssql_driver_preserves_null_flags() {
-	row := mssql_row_to_row(mssql.Row{ vals: ['', ''], nulls: [true, false] }, [
-		'missing',
-		'present',
-	])
+	source := mssql.Row{ vals: ['', ''], nulls: [true, false] }
+	row := nullable_from_flags(mssql_row_to_row(source, ['missing', 'present']), source)
 	assert row.val_opt(0) == none
 	assert row.val_opt(1)? == ''
 }
