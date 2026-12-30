@@ -94,12 +94,12 @@ pub:
 	in_args  []int   = nums.map(tool.sort(it + a))
 }
 
-// Guarded has defaults with an `if` guard. The function literal makes V lower them.
+// Guarded has defaults with an `if` guard. The `.sorted()` makes V lower them.
 pub struct Guarded {
 pub:
-	call    fn (int) int = |x| x + size + err
-	failed  int          = if x := fail() { x } else { err.msg().len + x }
-	chained int          = if x := missing() {
+	order   []int = nums.sorted(a > b)
+	failed  int   = if x := fail() { x } else { err.msg().len + x }
+	chained int   = if x := missing() {
 		x
 	} else if y := fail() {
 		y

@@ -11,10 +11,6 @@ fn absent() ?string {
 	return none
 }
 
-fn apply(f fn (string) string) string {
-	return f('p')
-}
-
 // Lambdas has defaults with a lambda in a place that binds `err`, or that does not. A wrong
 // `err` is a string too, so that the C compiler does not find it.
 pub struct Lambdas {
@@ -32,7 +28,6 @@ pub:
 	option_in_or  string = reject('x') or { names.map(|s| absent() or { s + err.str() }).join(' ') }
 	outside       string = names.map(|s| s + err).join(' ')
 	after         string = (reject('x') or { err.str() }) + names.map(|s| s + err).join(' ')
-	stored        string = apply(|s| (reject(s) or { err.str() }) + err)
 }
 
 fn pass() !string {

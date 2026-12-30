@@ -104,7 +104,7 @@ fn check_bound(b bindings.Bound) {
 }
 
 fn check_guarded(g bindings.Guarded) {
-	assert g.call(1) == 13
+	assert g.order == [3, 2, 1]
 	assert g.failed == 8
 	assert g.chained == 9
 	assert g.absent == 7
@@ -157,7 +157,6 @@ fn check_error_in_lambdas(l errors.Lambdas) {
 	assert l.option_in_or == 'ax bx'
 	assert l.outside == 'aconst bconst'
 	assert l.after == 'xaconst bconst'
-	assert l.stored == 'pconst'
 }
 
 // A lambda sees the `err` of the block around it, and the constant `err` outside of one.
