@@ -198,6 +198,9 @@ fn parse_cdata(mut reader XMLInput) !XMLCData {
 
 	mut state := CDATAParserState.normal
 	mut local_buf := [u8(0)]
+	if next_input_byte(mut reader, mut local_buf)! != `[` {
+		return error('Expected "[" after "<![CDATA".')
+	}
 
 	for {
 		ch := next_input_byte(mut reader, mut local_buf)!
@@ -232,11 +235,11 @@ fn parse_cdata(mut reader XMLInput) !XMLCData {
 		}
 	}
 
-	contents := contents_buf.str().trim_space()
+	contents := contents_buf.str()
 	if !contents.ends_with(']]>') {
 		return error('CDATA section not closed.')
 	}
-	return XMLCData{contents[1..contents.len - 3]}
+	return XMLCData{contents[..contents.len - 3]}
 }
 
 // Keep the declaration intact for serialization. Only numeric references are
