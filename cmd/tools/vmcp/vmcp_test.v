@@ -247,6 +247,19 @@ fn test_modules_lists_declared_and_installed() {
 	assert answer.contains('"local_module_dirs"'), answer
 }
 
+fn test_modules_recognizes_local_sources_with_unrelated_names() {
+	ws := probe_workspace()
+	os.write_file(probe_path('util/strings.v'), 'module util\n')!
+	os.write_file(probe_path('util/paths.v'), 'module util\n')!
+	os.write_file(probe_path('tests/only_test.v'), 'module tests\n')!
+	os.write_file(probe_path('nested/sub/source.v'), 'module sub\n')!
+	os.write_file(probe_path('manifest/v.mod'), sample_manifest)!
+	os.mkdir_all(probe_path('empty/dir.v'))!
+	answer := call_tool_on(ws, 'v_modules', '{}')
+	data := json.decode[map[string]json.Any](answer)!
+	assert data['local_module_dirs']!.as_array().map(it.str()) == ['manifest', 'util'], answer
+}
+
 fn test_modules_honours_the_filter() {
 	answer := call_tool('v_modules', '{"filter":"zzz-nothing"}')
 	assert answer.contains('"declared"'), answer
