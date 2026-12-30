@@ -8338,6 +8338,15 @@ fn main() {
 	assert text.len == 3
 	formatted := term.format(text, "\\x1b[1m", "\\x1b[0m")
 	assert text.len == 3
+	assert term.italic(text).len > text.len
+	assert term.strikethrough(text).len > text.len
+	assert term.bg_red(text).len > text.len
+	assert term.bright_blue(text).len > text.len
+	assert term.bright_bg_green(text).len > text.len
+	assert term.rgb(1, 2, 3, text).len > text.len
+	assert term.bg_hex(255, text).len > text.len
+	assert term.highlight_command(text).len > text.len
+	assert text == "one"
 	assert styled.len >= text.len
 	assert formatted.len >= text.len
 }

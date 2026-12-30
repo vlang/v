@@ -29255,9 +29255,17 @@ fn (tc &TypeChecker) ownership_standard_string_arg_is_borrowed(fn_name string, p
 	} else if (param_idx == 0 && fn_name == 'http.get')
 		|| (param_idx in [1, 2] && fn_name == 'http.new_request') {
 		standard_module = 'net/http'
-	} else if fn_name in ['term.bold', 'term.dim', 'term.underline', 'term.reset', 'term.black',
-		'term.red', 'term.green', 'term.yellow', 'term.blue', 'term.magenta', 'term.cyan', 'term.white',
-		'term.format', 'term.format_rgb', 'term.format_esc'] {
+	} else if fn_name.starts_with('term.') && fn_name in ['term.format_esc', 'term.format',
+		'term.format_rgb', 'term.rgb', 'term.bg_rgb', 'term.hex', 'term.bg_hex', 'term.reset',
+		'term.bold', 'term.dim', 'term.italic', 'term.underline', 'term.slow_blink', 'term.rapid_blink',
+		'term.inverse', 'term.hidden', 'term.strikethrough', 'term.black', 'term.red', 'term.green',
+		'term.yellow', 'term.blue', 'term.magenta', 'term.cyan', 'term.white', 'term.bg_black',
+		'term.bg_red', 'term.bg_green', 'term.bg_yellow', 'term.bg_blue', 'term.bg_magenta',
+		'term.bg_cyan', 'term.bg_white', 'term.gray', 'term.bright_black', 'term.bright_red',
+		'term.bright_green', 'term.bright_yellow', 'term.bright_blue', 'term.bright_magenta',
+		'term.bright_cyan', 'term.bright_white', 'term.bright_bg_black', 'term.bright_bg_red',
+		'term.bright_bg_green', 'term.bright_bg_yellow', 'term.bright_bg_blue', 'term.bright_bg_magenta',
+		'term.bright_bg_cyan', 'term.bright_bg_white', 'term.highlight_command'] {
 		standard_module = 'term'
 	} else if param_idx == 0 && (fn_name == 'xml.escape_text' || fn_name == 'xml.unescape_text'
 		|| (fn_name.contains('XMLDocument') && fn_name.ends_with('from_string'))) {
