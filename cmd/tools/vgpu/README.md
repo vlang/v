@@ -67,13 +67,13 @@ build defines. Use explicit input files when other build selectors are needed.
   Named callback types such as `type Handler = fn (string) bool` work across modules. Callbacks
   accept immutable arguments and return zero or one ordinary value. Their signatures must
   match. Check nullable callbacks against `unsafe { nil }` before calling them.
-- `int`, `i32`, `i64`, `u8`, `u32`, `u64`, `bool`, strings and ASCII rune literals.
+- `int`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `uint`, `u64`, `bool`, strings and ASCII runes.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
   Braced interpolation accepts plain string constants such as `${module_name.flag}`.
   Decimal, octal and hexadecimal literals default to signed 32-bit integers. Use a cast
   such as `i64(9223372036854775807)`, `u32(0o700)` or `u8(0xff)` for other widths or signedness.
-  Byte arithmetic wraps modulo 256.
-  Arithmetic, bitwise `&`, comparisons, `!`, short-circuit `&&` and `||` are supported.
+  Byte and 16-bit arithmetic wrap at the selected width.
+  Arithmetic, bitwise `&` and `|`, comparisons, `!`, short-circuit `&&` and `||` are supported.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
   `if` expressions in assignments and returns. Loops support conditions, integer ranges,
   and array or string iteration with an optional index, including `break` and `continue`.
@@ -105,7 +105,8 @@ build defines. Use explicit input files when other build selectors are needed.
   For fixed `u64` arrays, `unsafe { voidptr(&words[0]) }` passes a bounds-checked element
   address to native code. Each slot has the native size and alignment of a `u64`.
 - Structs with named field initialization, field access, assignment to `mut:` fields
-  on mutable locals or arguments, and integer, boolean or nil defaults. Methods accept value,
+  on mutable locals or arguments, and integer, string, boolean or nil defaults.
+  Methods accept value,
   read-only reference and mutable receivers. Call mutable methods on mutable variables.
   Use `&Type{...}` to create a read-only record reference. Structs can carry `@[heap]`.
 - Calls to functions and methods marked `@[unsafe]` require an explicit `unsafe` block.
@@ -146,7 +147,11 @@ build defines. Use explicit input files when other build selectors are needed.
   These types remain opaque. Only pointers can be used, without field access.
   The caller must declare the correct ABI. The target defines the Darwin error numbers
   `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`, plus the `C.FIONREAD`
-  request for `C.ioctl`. The compiler does not process C headers.
+  request for `C.ioctl`. A C call can borrow a mutable local `int` as a `voidptr` using `&n`.
+  Repeated declarations share a symbol when their signatures agree.
+- For the `@DIR/fd_poll.h` directive and matching `C.v_os_fd_poll_revents` declaration,
+  the GPU emits a zero-timeout Darwin `poll` call. The target defines `C.POLLIN`, `C.POLLERR`,
+  `C.POLLHUP` and `C.POLLNVAL`. The compiler never opens or preprocesses C headers.
 
 The compiler still lacks general support for generics, compile-time constructs, interfaces,
 complex constant expressions and the standard library. Syntax and type checks are partial.

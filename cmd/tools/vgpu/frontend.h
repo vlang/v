@@ -282,9 +282,9 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // V strings so a V argument cannot accidentally cross the C boundary.
 // Array depth occupies the high byte. Struct identity is the declaration
 // index, so equal spellings in different modules remain distinct.
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, CallbackBase = 1 << 18,
+    Void, Int, Bool, Str, CStr, Wide, U8, I16, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, CallbackBase = 1 << 18,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
     Opaque = 1 << 30, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, NamedPointer
@@ -309,7 +309,7 @@ GPU bool pointer_type(uint type) {
 }
 GPU uint record_id(uint type) { return type - (record_ref(type) ? Reference : Record); }
 GPU bool enum_type(uint type) { return type >= EnumBase && type < MapBase; }
-GPU bool unsigned_type(uint type) { return type == U8 || type == U32 || type == U64; }
+GPU bool unsigned_type(uint type) { return type == U8 || type == U16 || type == U32 || type == U64; }
 GPU bool is_wide(uint type) { return type == Wide || type == U64; }
 
 GPU uint map_value(uint type) {
@@ -352,6 +352,17 @@ GPU uint function_slot(Input b, uint name, uint mod, bool external) {
     return function_slot(b, b.tokens[name], mod, external);
 }
 
+GPU uint integer_type(Input b, uint i) {
+    if (word(b, i, "int") || word(b, i, "i32")) return Int;
+    if (word(b, i, "i64")) return Wide;
+    if (word(b, i, "u8")) return U8;
+    if (word(b, i, "i16")) return I16;
+    if (word(b, i, "u16")) return U16;
+    if (word(b, i, "u32") || word(b, i, "uint")) return U32;
+    if (word(b, i, "u64")) return U64;
+    return Void;
+}
+
 GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint marker = b.tokens[i].kind;
     if (!external && callback_type(marker)) {
@@ -380,13 +391,13 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
                word(b, i+2, "string") && b.tokens[i+3].kind == ']';
     if (map) i += 4;
-    uint type = Void;
-    if (word(b, i, "int") || word(b, i, "i32")) type = Int;
-    else if (word(b, i, "i64")) type = Wide;
-    else if (word(b, i, "u8")) type = U8;
-    else if (word(b, i, "u32")) type = U32;
-    else if (word(b, i, "u64")) type = U64;
-    else if (!rank && !map && word(b, i, "voidptr")) type = Opaque;
+    uint type = integer_type(b, i);
+    if (type) {
+        if (map) { i = start; return Void; }
+        i++;
+        return type + rank * ArrayUnit;
+    }
+    if (!rank && !map && word(b, i, "voidptr")) type = Opaque;
     else if (!rank && !map && b.tokens[i].kind == And && word(b, i+1, "u16")) {
         i += 2;
         return U16PointerPointer;
@@ -484,8 +495,9 @@ GPU uint field_default(Input b, uint i, uint type) {
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if (type == OptionalError && word(b, i, "none")) return i+1;
+    if (type == Str && b.tokens[i].kind == StringLit) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
-    if (type == Int || type == Wide || unsigned_type(type)) {
+    if (type == Int || type == I16 || type == Wide || unsigned_type(type)) {
         if (!unsigned_type(type) && b.tokens[i].kind == '-') i++;
         if (b.tokens[i].kind == Number) return i+1;
     }
@@ -511,13 +523,26 @@ GPU_NOINLINE uint param_type(Input b, Function f, uint index) {
     return Void;
 }
 
+// Different files may name the same C symbol with different parameter names.
+// Compare named C pointees by spelling because their token offsets differ.
+GPU bool same_c_type(Input b, uint a, uint z) {
+    return a == z || (a >= NamedPointer && z >= NamedPointer && same(b, a-NamedPointer, z-NamedPointer));
+}
+
+GPU_NOINLINE bool same_c_signature(Input b, Function a, Function z) {
+    if (a.kind != z.kind || a.attributes != z.attributes || a.argc != z.argc ||
+        !same_c_type(b, a.result, z.result)) return false;
+    for (uint j = 0; j < a.argc; j++)
+        if (!same_c_type(b, param_type(b, a, j), param_type(b, z, j))) return false;
+    return true;
+}
+
 GPU_NOINLINE bool assignable(Input b, uint expected, uint actual) {
     if (expected == actual) return true;
     if (expected == OptionalError) return actual == NoneValue || actual == ErrorValue;
     if (record_ref(expected) || expected == CStr) return actual == Nil;
     if (expected >= Opaque)
-        return actual == Nil || (expected >= NamedPointer && actual >= NamedPointer &&
-                                 same(b, expected-NamedPointer, actual-NamedPointer));
+        return actual == Nil || same_c_type(b, expected, actual);
     if (!callback_type(expected)) return false;
     if (actual == Nil) return true;
     if (!callback_type(actual)) return false;
@@ -596,6 +621,10 @@ GPU_NOINLINE void declare_types(Input b) {
 GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     // The Darwin FIONREAD request is also used in vlib/os/fd.c.v.
     if (word(b, i, "FIONREAD")) return 0x4004667f;
+    if (word(b, i, "POLLIN")) return 1;
+    if (word(b, i, "POLLERR")) return 8;
+    if (word(b, i, "POLLHUP")) return 16;
+    if (word(b, i, "POLLNVAL")) return 32;
     if (word(b, i, "EPERM")) return 1;
     if (word(b, i, "ENOENT")) return 2;
     if (word(b, i, "EACCES")) return 13;
@@ -621,7 +650,7 @@ GPU uint numeric_end(Input b, uint i) {
         else return 0;
         while (depth && t[i].kind == ')') { depth--; i++; }
         uint k = t[i].kind;
-        if (k != '+' && k != '-' && k != '*' && k != '/' && k != '%' && k != '&') return depth ? 0 : i;
+        if (k != '+' && k != '-' && k != '*' && k != '/' && k != '%' && k != '&' && k != '|') return depth ? 0 : i;
         i++;
     }
 }
@@ -640,17 +669,16 @@ GPU_NOINLINE void resolve_constants(Input b) {
             uint i = frame[1];
             for (; i < f.end; i++) {
                 if (b.tokens[i].kind != Name) continue;
-                if (word(b, i, "int") && b.tokens[i+1].kind == '(') continue;
+                if (b.tokens[i+1].kind == '(' && integer_type(b, i)) {
+                    type = integer_type(b, i);
+                    continue;
+                }
                 if (word(b, i, "C") && b.tokens[i+1].kind == '.' && darwin_constant(b, i+2)) {
                     i += 2;
                     continue;
                 }
-                if (word(b, i, "i64") || word(b, i, "max_i64") || word(b, i, "min_i64")) {
+                if (word(b, i, "max_i64") || word(b, i, "min_i64")) {
                     type = Wide;
-                    continue;
-                }
-                if (word(b, i, "u8") || word(b, i, "u32") || word(b, i, "u64")) {
-                    type = word(b, i, "u8") ? U8 : word(b, i, "u32") ? U32 : U64;
                     continue;
                 }
                 uint start = i, mod = file_module(b, f.file);
@@ -675,7 +703,7 @@ GPU_NOINLINE void resolve_constants(Input b) {
                     id = target;
                     break;
                 }
-                if (dep.result == Wide || unsigned_type(dep.result)) type = dep.result;
+                if (dep.result == Wide || dep.result == I16 || unsigned_type(dep.result)) type = dep.result;
                 else if (dep.result != Int) return fail(b, i, 18);
             }
             if (i < f.end) continue;
@@ -693,6 +721,8 @@ GPU_NOINLINE uint parse_integer(Input b, uint i, uint type, bool negative, LOCAL
     ulong limit = wide ? 0x7ffffffffffffffful : 0x7ffffffful;
     limit = unsigned_type(type) ? limit * 2 + 1 : limit + negative;
     if (type == U8) limit = 255;
+    if (type == I16) limit = 32767 + negative;
+    if (type == U16) limit = 65535;
     uint p = token.start;
     bool octal = b.src[p+1] == 'o';
     bool hex = b.src[p+1] == 'x';
@@ -833,6 +863,15 @@ GPU void index_program(Input b) {
                 uint err = object_flag(b, i);
                 if (err) return fail(b, i, err);
                 continue;
+            }
+            // This particular V binding has a native Darwin implementation.
+            // Match the directive and its declaration without opening the header.
+            bool poll_binding = t[i].kind == '#' && word(b, i+1, "include") &&
+                                word(b, i+2, "\"@DIR/fd_poll.h\"");
+            if (poll_binding) {
+                i += 3;
+                if (!word(b, i, "fn") || !word(b, i+1, "C") || t[i+2].kind != '.' ||
+                    !word(b, i+3, "v_os_fd_poll_revents")) return fail(b, i, 3);
             }
             Function f = {};
             f.base = t[i].start * 8;
@@ -984,10 +1023,14 @@ GPU void index_program(Input b) {
                     b.functions[index] = f;
                     continue;
                 }
-                if (st.count == st.capacity) return fail(b, i, 11);
-                if (b.object[slot]) return fail(b, i, 4);
-                b.object[slot] = id + 1;
-                b.functions[st.count++] = f; // Reserve the slot before indexing callbacks.
+                uint previous = b.object[slot];
+                if (previous) {
+                    if (!f.external) return fail(b, i, 4);
+                } else {
+                    if (st.count == st.capacity) return fail(b, i, 11);
+                    b.object[slot] = id + 1;
+                    b.functions[st.count++] = f; // Reserve the slot before indexing callbacks.
+                }
                 i += 2;
                 if (f.kind == ConstantDecl) {
                     uint close = 0, resume = 0;
@@ -1092,6 +1135,17 @@ GPU void index_program(Input b) {
                 } else f.result = read_type(b, i, f.external != 0, file);
                 if ((f.attributes & NoReturn) && f.result) return fail(b, i, 3);
                 if (f.external) {
+                    if (poll_binding) {
+                        if (f.kind != Plain || f.argc != 2 || f.result != I16 ||
+                            param_type(b, f, 0) != Int || param_type(b, f, 1) != I16)
+                            return fail(b, f.name, 3);
+                        f.kind = PollRevents;
+                    }
+                    if (previous) {
+                        if (!same_c_signature(b, b.functions[previous-1], f)) return fail(b, f.name, 4);
+                        next_symbol--;
+                        continue;
+                    }
                     if (word(b, f.name, "main") || word(b, f.name, "puts") ||
                         word(b, f.name, "printf")) return fail(b, f.name, 4);
                     if (word(b, f.name, "malloc")) return fail(b, f.name, 4);

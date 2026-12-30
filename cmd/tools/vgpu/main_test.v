@@ -102,40 +102,48 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 		output := os.join_path(dir, 'old.o')
 		os.write_file(output, 'original')!
 		for source, expected in {
-			'import vgpu_missing_module\nfn main() {}':                      'cannot load imported module'
-			'fn main() {':                                                   'unbalanced braces'
-			'fn main() { println(missing) }':                                'unknown name'
-			'fn main() { a := 1 a++ }':                                      'invalid assignment'
-			'fn main() { println(2147483648) }':                             'integer literal out of range'
-			'println(-2147483649)':                                          'integer literal out of range'
-			'println(1 - 2147483648)':                                       'integer literal out of range'
-			'if (1 < 2) + 3 {}':                                             'expected a comparison'
-			'if 1 + (2 < 3) {}':                                             'expected a comparison'
-			'if (1 < 2) == 1 {}':                                            'expected a comparison'
-			'fn f(i int) int { return i } fn main() { if f((1 < 2)) {} }':   'expected a comparison'
-			'const a = b + 1 const b = a fn main() {}':                      'cyclic constant initializer'
-			'println(i64(9223372036854775808))':                             'integer literal out of range'
-			'println(i64(-9223372036854775809))':                            'integer literal out of range'
-			'println(u8(256))':                                              'integer literal out of range'
-			'println(u8(-256))':                                             'integer literal out of range'
-			'println(u8(0x100))':                                            'integer literal out of range'
-			"println('abc'[false])":                                         'type mismatch'
-			"println('abc'[2] or { false })":                                'type mismatch'
-			'@[unsafe] fn f() {} fn main() { unsafe { f() } f() }':          'call requires an unsafe block'
-			'@[unsafe] fn f() int {return 1} fn main(){x:=unsafe{f()}+f()}': 'call requires an unsafe block'
-			'println(u32(4294967296))':                                      'integer literal out of range'
-			'println(u64(18446744073709551616))':                            'integer literal out of range'
-			'struct S { a int } fn main() { mut s := S{} s.a = 1 }':         'invalid assignment'
-			'struct S { mut: a int } fn main() { s := S{} s.a = 1 }':        'invalid assignment'
-			'println(0o89)':                                                 'integer literal out of range'
-			'enum A { a } enum B { a } fn main() { println(A.a == B.a) }':   'type mismatch'
-			'enum Kind { file } fn main() { println(Kind.missing) }':        'unknown name'
-			"fn main() { m := map[string]string{} m.delete('x') }":          'invalid assignment'
-			"fn main() { mut m := map[string]string{} m['x'] = true }":      'type mismatch'
-			r'fn main() { $if unknown_target { println(1) } }':              'unknown name'
-			r'fn main() { $if macos { missing() } }':                        'unknown name'
-			'fn main() {} fn main() {}':                                     'duplicate function'
-			'fn main() { println(' + '('.repeat(70) + '0) }':                'capacity exceeded'
+			'import vgpu_missing_module\nfn main() {}':                                   'cannot load imported module'
+			'fn main() {':                                                                'unbalanced braces'
+			'fn main() { println(missing) }':                                             'unknown name'
+			'fn main() { a := 1 a++ }':                                                   'invalid assignment'
+			'fn main() { println(2147483648) }':                                          'integer literal out of range'
+			'println(-2147483649)':                                                       'integer literal out of range'
+			'println(1 - 2147483648)':                                                    'integer literal out of range'
+			'if (1 < 2) + 3 {}':                                                          'expected a comparison'
+			'if 1 + (2 < 3) {}':                                                          'expected a comparison'
+			'if (1 < 2) == 1 {}':                                                         'expected a comparison'
+			'fn f(i int) int { return i } fn main() { if f((1 < 2)) {} }':                'expected a comparison'
+			'const a = b + 1 const b = a fn main() {}':                                   'cyclic constant initializer'
+			'println(i64(9223372036854775808))':                                          'integer literal out of range'
+			'println(i64(-9223372036854775809))':                                         'integer literal out of range'
+			'println(i16(-32769))':                                                       'integer literal out of range'
+			'println(i16(32768))':                                                        'integer literal out of range'
+			'println(u16(65536))':                                                        'integer literal out of range'
+			'fn C.a(&C.Foo) i32 fn C.a(&C.Bar) i32 fn main() {}':                         'duplicate function'
+			'fn C.a(i32) i32 fn C.a(i32) i64 fn main() {}':                               'duplicate function'
+			'fn C.a(i32, v ...int) fn C.a(i32, v ...voidptr) fn main() {}':               'duplicate function'
+			'fn C.a(voidptr) fn main() { n := 0 C.a(&n) }':                               'invalid call arguments'
+			'#include "@DIR/fd_poll.h"\nfn C.v_os_fd_poll_revents(int) i16 fn main() {}': 'unsupported signature'
+			'println(u8(256))':                                                           'integer literal out of range'
+			'println(u8(-256))':                                                          'integer literal out of range'
+			'println(u8(0x100))':                                                         'integer literal out of range'
+			"println('abc'[false])":                                                      'type mismatch'
+			"println('abc'[2] or { false })":                                             'type mismatch'
+			'@[unsafe] fn f() {} fn main() { unsafe { f() } f() }':                       'call requires an unsafe block'
+			'@[unsafe] fn f() int {return 1} fn main(){x:=unsafe{f()}+f()}':              'call requires an unsafe block'
+			'println(u32(4294967296))':                                                   'integer literal out of range'
+			'println(u64(18446744073709551616))':                                         'integer literal out of range'
+			'struct S { a int } fn main() { mut s := S{} s.a = 1 }':                      'invalid assignment'
+			'struct S { mut: a int } fn main() { s := S{} s.a = 1 }':                     'invalid assignment'
+			'println(0o89)':                                                              'integer literal out of range'
+			'enum A { a } enum B { a } fn main() { println(A.a == B.a) }':                'type mismatch'
+			'enum Kind { file } fn main() { println(Kind.missing) }':                     'unknown name'
+			"fn main() { m := map[string]string{} m.delete('x') }":                       'invalid assignment'
+			"fn main() { mut m := map[string]string{} m['x'] = true }":                   'type mismatch'
+			r'fn main() { $if unknown_target { println(1) } }':                           'unknown name'
+			r'fn main() { $if macos { missing() } }':                                     'unknown name'
+			'fn main() {} fn main() {}':                                                  'duplicate function'
+			'fn main() { println(' + '('.repeat(70) + '0) }':                             'capacity exceeded'
 		} {
 			os.write_file(input, source)!
 			build(input, output) or {
@@ -807,6 +815,87 @@ fn main() {
 		assert result.output.trim_space() == 'true\ntrue\n0\ntrue\n0\n0\n0\n3\n0'
 		info := os.stat(output)!
 		assert info.mode & 0o777 == 0o600
+	}
+}
+
+fn test_metal_darwin_pipe_readiness() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_poll_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'fd.c.v'))!
+		first := src.index('@[typedef]\npub struct C.fd_set') or { return error('missing fd_set') }
+		pending := source_block(src, 'pub fn fd_is_pending(fd int) bool {')!
+		last := src.index(pending.trim_space()) or { return error('missing fd_is_pending') }
+		// Use a real pipe to exercise ioctl and poll through the checked-in V functions.
+		os.write_file(os.join_path(dir, 'main.c.v'), 'module main\n' + src[first..last] + pending + "
+fn C.pipe(voidptr) i32
+fn C.write(i32, &char, u64) i64
+fn C.read(i32, voidptr, u64) i64
+fn C.close(i32) i32
+fn show(fd int) {
+	println(fd_is_pending_poll(fd))
+	println(fd_is_pending(fd))
+}
+fn main() {
+	slots := [1]u64{}
+	ptr := unsafe { voidptr(&slots[0]) }
+	println(C.pipe(ptr))
+	r := int(slots[0])
+	w := int(slots[0] / u64(4294967296))
+	show(r)
+	C.write(w, c'x', u64(1))
+	show(r)
+	C.read(r, ptr, u64(1))
+	show(r)
+	C.close(r)
+	show(r)
+	C.close(w)
+	println(fd_is_pending(-1))
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\nfalse\nfalse\ntrue\ntrue\nfalse\nfalse\nfalse\nfalse\nfalse'
+	}
+}
+
+fn test_metal_darwin_file_signatures() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_open_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'files'))!
+		defer { os.rmdir_all(dir) or {} }
+		nix := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'fifo_nix.c.v'))!
+		opts := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'file.c.v'))!
+		cache := os.read_file(os.join_path(@VMODROOT, 'cmd', 'v', 'toolcache_nix.c.v'))!
+		first := nix.index(r'$if macos || ios {') or { return error('missing mkfifo') }
+		last := nix.index('fn fifo_open_nix(') or { return error('missing fifo_open_nix') }
+		fstat := cache.split_into_lines().filter(it.starts_with('fn C.fstat('))
+		assert fstat.len == 1
+		os.write_file(os.join_path(dir, 'files', 'options.c.v'), 'module files\n' + nix[first..last] +
+			source_block(opts, 'pub struct OpenOptions {')! + "
+pub fn make() int { return C.mkfifo(c'${dir}/fifo', u16(0o600)) }
+")!
+		os.write_file(os.join_path(dir, 'main.c.v'), 'module main\nimport files\n' + fstat[0] + '
+fn C.abs(n i32) i32
+fn main() {
+	opts := files.OpenOptions{}
+	println(opts.mode)
+	println(files.make())
+	println(C.abs(-42))
+	println(i16(-32768))
+	println(i16(32767) + i16(1))
+	println(u16(65535) + u16(1))
+	println(i16(2) | i16(1) & i16(4))
+}
+')!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'r\n0\n42\n-32768\n-32768\n0\n2'
 	}
 }
 

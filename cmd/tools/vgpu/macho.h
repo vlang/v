@@ -130,7 +130,7 @@ GPU void layout_macho(Input b) {
         if (f.external) {
             if (f.external < 6) continue;
             Token name = b.tokens[f.name];
-            string_bytes += name.end - name.start + 2;
+            string_bytes += f.kind == PollRevents ? 6 : name.end - name.start + 2;
             symbols++;
             continue;
         }
@@ -201,7 +201,10 @@ GPU void layout_macho(Input b) {
         out[sym+4*f.external] = pos;
         out[sym+4*f.external+1] = 1; // N_UNDF | N_EXT
         bytes[pos++] = '_';
-        for (uint j = name.start; j < name.end; j++) bytes[pos++] = b.src[j];
+        if (f.kind == PollRevents) {
+            LITERAL const char *symbol = "poll";
+            for (uint j = 0; j < 4; j++) bytes[pos++] = symbol[j];
+        } else for (uint j = name.start; j < name.end; j++) bytes[pos++] = b.src[j];
         bytes[pos++] = 0;
     }
     st.size = 4*str + string_bytes;
