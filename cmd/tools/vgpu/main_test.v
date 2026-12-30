@@ -113,6 +113,20 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'if 1 + (2 < 3) {}':                                           'expected a comparison'
 			'if (1 < 2) == 1 {}':                                          'expected a comparison'
 			'fn f(i int) int { return i } fn main() { if f((1 < 2)) {} }': 'expected a comparison'
+			'const a = b + 1 const b = a fn main() {}':                    'cyclic constant initializer'
+			'println(i64(9223372036854775808))':                           'integer literal out of range'
+			'println(i64(-9223372036854775809))':                          'integer literal out of range'
+			'println(u32(4294967296))':                                    'integer literal out of range'
+			'println(u64(18446744073709551616))':                          'integer literal out of range'
+			'struct S { a int } fn main() { mut s := S{} s.a = 1 }':       'invalid assignment'
+			'struct S { mut: a int } fn main() { s := S{} s.a = 1 }':      'invalid assignment'
+			'println(0o89)':                                               'integer literal out of range'
+			'enum A { a } enum B { a } fn main() { println(A.a == B.a) }': 'type mismatch'
+			'enum Kind { file } fn main() { println(Kind.missing) }':      'unknown name'
+			"fn main() { m := map[string]string{} m.delete('x') }":        'invalid assignment'
+			"fn main() { mut m := map[string]string{} m['x'] = true }":    'type mismatch'
+			r'fn main() { $if unknown_target { println(1) } }':            'unknown name'
+			r'fn main() { $if macos { missing() } }':                      'unknown name'
 			'fn main() {} fn main() {}':                                   'duplicate function'
 			'fn main() { println(' + '('.repeat(70) + '0) }':              'capacity exceeded'
 		} {
@@ -422,6 +436,144 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == 'false\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\n2\n4294967295'
+	}
+}
+
+fn test_metal_tool_cache_duration() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_duration_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'time'))!
+		defer { os.rmdir_all(dir) or {} }
+		durations := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'duration.v'))!
+		os.write_file(os.join_path(dir, 'time', 'duration.v'), durations.all_before('pub fn ('))!
+		cache := os.read_file(os.join_path(@VMODROOT, 'cmd', 'v', 'toolcache.v'))!
+		wait := cache.split_into_lines().filter(it.starts_with('const tool_cache_build_lock_wait = '))
+		assert wait.len == 1
+		os.write_file(os.join_path(dir, 'main.v'), 'module main
+import time
+const limit = (tool_cache_build_lock_wait + offset) * 2
+const offset = 1 + 2 * 3
+${wait[0]}
+fn main() {
+	println(tool_cache_build_lock_wait)
+	println(limit)
+	println(time.infinite)
+	println(i64(-9223372036854775808))
+}')!
+		program := os.join_path(dir, 'duration')
+		build(dir, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '1800000000000\n3600000000014\n9223372036854775807\n-9223372036854775808'
+	}
+}
+
+fn test_metal_tool_environment() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_environment_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		source := launcher_function('toolcache.v', 'delete_environment_variables')! +
+			launcher_function('toolcache.v', 'tool_exe_suffix')! + r"
+fn main() {
+	mut env := map[string]string{}
+	env['A'] = 'one'
+	env['VFLAGS'] = '-prod'
+	env['B'] = 'three'
+	env['A'] = 'changed'
+	delete_environment_variables(mut env, ['VFLAGS', 'B', 'B'])
+	println(env.len)
+	println(env['A'])
+	println('VFLAGS' !in env)
+	println(env['B'] == '')
+	env['B'] = ''
+	println('B' in env)
+	println(tool_exe_suffix() == '')
+	println(2 * $if windows { unavailable() } $else $if macos && !linux { 1 + 2 } $else { 1 })
+	$if skip_arm64 ?|| skip_amd64 ? { unavailable() } $else { $if arm64 { println(7) } }
+}"
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'environment')
+		os.write_file(input, source)!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '1\nchanged\ntrue\ntrue\ntrue\ntrue\n6\n7'
+	}
+}
+
+fn test_metal_tool_cache_permissions() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_permissions_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		cache := os.read_file(os.join_path(@VMODROOT, 'cmd', 'v', 'toolcache.v'))!
+		start := cache.index('enum ToolCacheWipeKind {') or { return error('missing wipe kinds') }
+		end := cache.index('const tool_cache_lock_ending =') or { return error('missing lock suffix') }
+		source := cache[start..end] + launcher_function('toolcache.v', 'tool_cache_wipe_takes')! +
+			launcher_function('toolcache.v', 'tool_cache_wipe_takes_posix')! +
+			launcher_function('toolcache.v', 'tool_cache_lock_is_repairable')! + "
+struct Locks {
+	dry bool
+mut:
+	states map[string]ToolCacheWipeLockState
+	first_error string
+}
+fn mark(mut locks Locks) {
+	locks.states['v'] = ToolCacheWipeLockState.held
+	locks.first_error = 'busy'
+}
+fn main() {
+	item := ToolCacheWipeItem{kind: .link owner: u32(4294967295) links: u64(18446744073709551615)}
+	println(item.kind == .link)
+	println(item.kind != ToolCacheWipeKind.file)
+	println(item.owner)
+	println(item.links)
+	println(item.links > 1)
+	println(item.owner / 10)
+	println(tool_cache_wipe_takes(u32(1), u32(1), u32(0o700), u32(2)))
+	println(tool_cache_wipe_takes(u32(1), u32(1), u32(0o722), u32(2)))
+	file := ToolCacheWipeItem{kind: .file owner: u32(5) links: u64(1)}
+	println(tool_cache_lock_is_repairable(u32(5), u32(5), u32(0o700), file))
+	println(tool_cache_lock_is_repairable(u32(5), u32(0), u32(0o1777), file))
+	println(tool_cache_lock_is_repairable(u32(5), u32(3), u32(0o700), file))
+	println(tool_cache_lock_is_repairable(u32(5), u32(5), u32(0o777), file))
+	println(item.kind in [ToolCacheWipeKind.file, .link])
+	println(item.links !in [u64(4294967295)])
+	mut locks := Locks{dry: true}
+	old := locks
+	mark(mut locks)
+	println(locks.states['v'] == .held)
+	println(locks.states['missing'] == .absent)
+	println(locks.first_error)
+	println(locks.dry && old.first_error == '')
+}"
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'permissions')
+		os.write_file(input, source)!
+		build(input, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space().split_into_lines() == [
+			'true',
+			'true',
+			'4294967295',
+			'18446744073709551615',
+			'true',
+			'429496729',
+			'true',
+			'false',
+			'true',
+			'true',
+			'false',
+			'false',
+			'true',
+			'true',
+			'true',
+			'true',
+			'busy',
+			'true',
+		]
 	}
 }
 

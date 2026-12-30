@@ -4,7 +4,8 @@ Experimental standalone V compiler for Apple Silicon with Metal, inspired by
 [gpucc](https://github.com/kklemon/gpucc). It accepts a small subset of V.
 The standalone compiler can rebuild itself. The full `cmd/v` compiler is still outside
 this subset. The Metal tests compile individual launcher functions from `cmd/v`,
-including the code that builds compiler options and selects shared compiler arguments.
+including the code that builds compiler options, selects shared compiler arguments,
+removes environment variables and checks POSIX tool-cache permissions.
 
 Build the driver with Clang for the Objective-C Metal bridge. Run these commands from the
 repository root on an arm64 Mac with the command line tools installed.
@@ -56,17 +57,27 @@ JS and WASM files. Use explicit input files when other build selectors are neede
 - Functions with up to eight named parameters including the receiver, mutable arguments,
   and up to two results. Forward calls and recursion work. Value-returning functions need a
   top-level return. Two results require a two-variable declaration at the call site.
-- `int`, `i64`, `bool`, plain strings without interpolation or escapes, and ASCII rune literals.
-  Decimal literals range from `-2147483648` through `2147483647`. Use `i64(n)` to widen an
-  integer. Arithmetic, comparisons, `!`, short-circuit `&&` and `||` are supported.
+- `int`, `i64`, `u32`, `u64`, `bool`, plain strings without interpolation or escapes, and ASCII
+  rune literals. Decimal and octal literals default to signed 32-bit integers. Use a cast
+  such as `i64(9223372036854775807)` or `u32(0o700)` for other widths or signedness.
+  Arithmetic, bitwise `&`, comparisons, `!`, short-circuit `&&` and `||` are supported.
 - Local declarations, assignment, integer updates, `if` with an optional `else`, and
   `if` expressions in assignments and returns. Loops support conditions, integer ranges,
   and array iteration with an optional index, including `break` and `continue`.
 - String comparisons, `.len` and `.starts_with()`. Array literals, indexing, slicing,
-  `.len`, `.clone()`, append, nested arrays, and `in` and `!in` for string arrays.
-  Boolean maps with string keys support lookup, assignment, length and membership.
-- Literal constants, structs with immutable fields, named field initialization, field
-  access and methods with immutable value receivers.
+  `.len`, `.clone()`, append, nested arrays, and `in` and `!in` for arrays of strings,
+  integers or enums.
+  Maps with string keys and boolean, string or enum values support lookup, assignment,
+  length, membership and deletion by key.
+- Literal constants and arithmetic on integer constants, including forward references
+  and imported constants. Types defined with `type Name = i64` share the `i64` representation.
+  Simple enums use consecutive values starting at zero.
+- Structs with named field initialization, field access, assignment to `mut:` fields
+  on mutable locals or arguments and methods with immutable value receivers.
+- In function bodies, `$if` and `$else` select statements or single expressions.
+  The target is `macos` and `arm64`. The predicates `windows`, `linux`, `amd64`, `prod`,
+  `test`, `prealloc` and optional defines such as `skip_arm64 ?` are false.
+  Conditions can use `!`, `&&` and `||`.
 - Single-value options and results with `none`, `error(message)`, matching propagation
   and single-expression `or` fallbacks. Array indexing also accepts a fallback.
 - `println` with integer, boolean or string values.
@@ -81,8 +92,8 @@ JS and WASM files. Use explicit input files when other build selectors are neede
 The compiler still lacks general support for generics, compile-time constructs, interfaces,
 complex constant expressions and the standard library. Syntax and type checks are partial.
 The native subset uses its own internal calling convention and process-lifetime storage.
-Arrays and structs use pointer-sized slots. Appending copies the array. Flag maps use a
-linear search. An out-of-bounds array access without a fallback traps.
+Arrays and structs use pointer-sized slots. Appending copies the array. Maps use a linear
+search. An out-of-bounds array access without a fallback traps.
 
 The limits are 32 MiB of padded input, 65536 declarations, 64 locals per function including
 parameters and loop temporaries, 32 nested statement blocks and 64 expression operators.
@@ -95,8 +106,8 @@ The V driver reads files and passes the bytes and offsets to Metal. The Objectiv
 compiles the compute kernels at runtime and submits five ordered dispatches.
 
 1. One worker per file tokenizes its own byte range.
-2. A single worker reserves struct identities, resolves imports and indexes signatures
-   and body spans. It uses the object buffer as a temporary name table until layout starts.
+2. A single worker reserves type identities, resolves imports and constant dependencies,
+   and indexes signatures and body spans. It reuses the object buffer for the name table.
    Missing imports request a path by source span. The host appends the files and resubmits.
 3. One worker per function parses statements, resolves locals and calls, and emits arm64
    instructions. The expression parser uses an explicit operator stack.
