@@ -8,11 +8,31 @@ const fixed_unit = u32(1 << 15)
 const matrix_base = 33 * array_unit
 const matrix_dim = u32(1 << 10)
 
+// Fixed arrays of integer aliases keep the scalar kind and the 16-bit
+// declaration id together. The low byte stores the length minus one.
+const alias_array_base = 48 * array_unit
+const alias_i32 = u32(9)
+const alias_last = u32(12)
+
+fn alias_array(t u32) bool {
+	return t >= alias_array_base && t < alias_array_base + (alias_last + 1) * array_unit
+}
+
+fn array_of_alias(count u32, alias_id u32) u32 {
+	if count == 0 || count > 256 || (alias_id >> 16) > alias_last { return 0 }
+	return alias_array_base + (alias_id << 8) + count - 1
+}
+
+fn array_alias_id(t u32) u32 {
+	return (t - alias_array_base) >> 8
+}
+
 fn matrix_type(t u32) bool {
 	return t >= matrix_base && t < matrix_base + array_unit
 }
 
 fn fixed_length(t u32) u32 {
+	if alias_array(t) { return (t & 255) + 1 }
 	if matrix_type(t) {
 		return (t & (matrix_dim - 1)) + 1
 	}
@@ -24,7 +44,7 @@ fn fixed_length(t u32) u32 {
 
 fn matrix_of(rows u32, row u32) u32 {
 	cols := fixed_length(row)
-	if rows == 0 || rows > matrix_dim || cols == 0 || cols > matrix_dim || matrix_type(row) {
+	if rows == 0 || rows > matrix_dim || cols == 0 || cols > matrix_dim || matrix_type(row) || alias_array(row) {
 		return 0
 	}
 	tag := (row - fixed_base) / fixed_unit
@@ -37,6 +57,7 @@ fn matrix_row(t u32) u32 {
 }
 
 fn fixed_i32(t u32) bool {
+	if alias_array(t) { return (array_alias_id(t) >> 16) == alias_i32 }
 	return fixed_length(t) != 0 && (t - fixed_base) / fixed_unit == 3
 }
 

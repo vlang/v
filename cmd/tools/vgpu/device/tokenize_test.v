@@ -95,3 +95,21 @@ fn test_rune_value() {
 		assert rune_value(input.bytes(), Token{0, u32(input.len), u32(Kind.rune_lit)}) == expected
 	}
 }
+
+fn test_fixed_alias_identity() {
+	for kind in [u32(1), alias_i32, alias_last] {
+		for id in [u32(0), 1, 65535] {
+			alias_id := (kind << 16) | id
+			for n in [u32(1), 20, 256] {
+				t := array_of_alias(n, alias_id)
+				assert alias_array(t)
+				assert fixed_length(t) == n
+				assert array_alias_id(t) == alias_id
+				assert fixed_i32(t) == (kind == alias_i32)
+				assert matrix_of(1, t) == 0
+			}
+			assert array_of_alias(0, alias_id) == 0
+			assert array_of_alias(257, alias_id) == 0
+		}
+	}
+}

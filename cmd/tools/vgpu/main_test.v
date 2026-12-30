@@ -3963,3 +3963,45 @@ fn main() {
 		}
 	}
 }
+
+fn test_metal_terminal_array_types() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_terminal_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'program')
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'term', 'termios', 'termios_darwin.c.v'))!
+		start := src.index('const cclen =') or { return error('missing terminal types') }
+		end := src.index('fn C.tcgetattr(') or { return error('missing tcgetattr declaration') }
+		os.write_file(input, 'module main\n' + src[start..end] + source_block(src, 'pub struct Termios {')! + '
+type Word = i32
+fn (c Cc) value() int { return int(c) }
+fn set(mut codes [cclen]Cc) { codes[19] = Cc(65) }
+fn main() {
+	t := Termios{}
+	mut codes := t.c_cc
+	set(mut codes)
+	println(codes.len)
+	println(codes[19].value())
+	println(t.c_cc[19].value())
+	mut words := [Word(-7), Word(9)]!
+	words[1] = Word(-3)
+	println(int(words[0]))
+	println(int(words[1]))
+}')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '20\n65\n0\n-7\n-3'
+		for invalid in [
+			'type Code = u8 fn main() { a := [257]Code{} }',
+			'struct C.Bad { a [missing]u8 } fn main() {}',
+			'struct Data {} struct C.Bad { a Data } fn main() {}',
+		] {
+			os.write_file(input, 'module main\n' + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, invalid
+		}
+	}
+}

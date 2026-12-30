@@ -1445,7 +1445,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (k == '[') {
                 if (t[c.i+1].kind == ']' || ((t[c.i+1].kind == Number || t[c.i+1].kind == Name) &&
                     t[c.i+2].kind == ']' && ((t[c.i+4].kind == '{' &&
-                    (word(c.b, c.i+3, "int") || fixed_tag(fixed_element(c.b, c.i+3)))) ||
+                    fixed_element(c.b, c.i+3, c.file)) ||
                     (t[c.i+3].kind == '[' && t[c.i+5].kind == ']' && t[c.i+7].kind == '{')))) {
                     c.type = read_type(c.b, c.i, false, c.file);
                     if (!array_type(c.type) || t[c.i].kind != '{') return 18;
@@ -2338,11 +2338,14 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (k == ',' && t[c.i+1].kind != ']') operand = true;
             else {
                 if (k == ',') c.i++;
-                make_array(c, array.commas, array.target == I32 && t[c.i+1].kind == '!');
+                make_array(c, array.commas, underlying_integer(array.target) == I32 && t[c.i+1].kind == '!');
                 c.type = array.target + ArrayUnit;
                 if (t[c.i+1].kind == '!') {
                     if (fixed_length(array.target)) {
                         c.type = matrix_of(array.commas, array.target);
+                        if (!c.type) return 18;
+                    } else if (integer_alias(array.target)) {
+                        c.type = array_of_alias(array.commas, array.target - AliasBase);
                         if (!c.type) return 18;
                     } else {
                         uint tag = fixed_tag(array.target);

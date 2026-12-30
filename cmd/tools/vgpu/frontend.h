@@ -273,7 +273,10 @@ GPU uint fixed_tag(uint type) {
     }
 }
 
+static_assert(I32 == alias_i32 && U64 == alias_last && alias_array_base + (U64+1)*ArrayUnit <= Opaque,
+              "fixed alias array layout");
 GPU uint element_type(uint type) {
+    if (alias_array(type)) return AliasBase + array_alias_id(type);
     if (matrix_type(type)) return matrix_row(type);
     if (type == ArrayUnit + OpaqueSlot) return Opaque;
     if (fixed_length(type)) {
@@ -492,12 +495,17 @@ GPU uint numeric_type(Input b, uint i) {
     return integer_type(b, i);
 }
 
-GPU uint fixed_element(Input b, uint i) {
+GPU uint fixed_element(Input b, uint i, uint file) {
     if (word(b, i, "bool")) return Bool;
     if (word(b, i, "thread")) return ThreadBase;
     if (word(b, i, "voidptr")) return OpaqueSlot;
     if (word(b, i, "string")) return Str;
-    return integer_type(b, i);
+    uint type = integer_type(b, i);
+    if (type || b.tokens[i].kind != Name) return type;
+    uint slot = function_slot(b, i, file_module(b, file), false);
+    if (slot == table_size(b) || !b.object[slot]) return Void;
+    Function f = b.functions[b.object[slot]-1];
+    return f.kind == IntegerAlias ? f.result : Void;
 }
 
 GPU bool string_map(Input b, uint i) {
@@ -539,7 +547,13 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             if (!count || count > matrix_dim || rows > matrix_dim) { i = start; return Void; }
             i += 3;
         }
-        uint elem = fixed_element(b, i);
+        uint elem = fixed_element(b, i, file);
+        if (integer_alias(elem)) {
+            uint type = array_of_alias(count, elem - AliasBase);
+            if (!type || rows || rank) { i = start; return Void; }
+            i++;
+            return type;
+        }
         if (elem != Int && !fixed_tag(elem)) { i = start; return Void; }
         i++;
         uint row = FixedBase + fixed_tag(elem) + count - 1;
@@ -1649,15 +1663,20 @@ GPU void index_program(Input b) {
                     field_section(b, i, false);
                     if (t[i].kind != Name) return fail(b, i, 3);
                     i++;
-                    if (t[i].kind == '[' && t[i+1].kind == Number && t[i+2].kind == ']') {
+                    if (t[i].kind == '[' && t[i+2].kind == ']') {
                         ulong count = 0;
-                        if (parse_integer(b, i+1, U32, false, count) || !count ||
-                            !(word(b, i+3, "char") || integer_type(b, i+3))) return fail(b, i, 3);
+                        if (t[i+1].kind == Number) {
+                            if (parse_integer(b, i+1, U32, false, count)) return fail(b, i, 3);
+                        } else count = array_dimension(b, i+1, file);
+                        uint elem = fixed_element(b, i+3, file);
+                        if (!count || !(word(b, i+3, "char") || signed_type(elem) || unsigned_type(elem)))
+                            return fail(b, i, 3);
                         i += 4;
                     } else if (!read_type(b, i, true, file)) {
                         if (t[i].kind != Name) return fail(b, i, 3);
                         uint field = read_type(b, i, false, file);
-                        if (!callback_type(field) && !native_record(field)) return fail(b, i, 3);
+                        if (!callback_type(field) && !native_record(field) && !integer_alias(field))
+                            return fail(b, i, 3);
                     }
                 }
                 i++;

@@ -206,6 +206,8 @@ build selectors are needed.
   and `thread` accept decimal lengths from 1 to 32768. A length may also name an earlier
   constant in the same module defined by a decimal literal. Mutable locals and arguments
   support checked element assignments. String elements start empty.
+  One-dimensional fixed arrays of local integer aliases accept lengths from 1 to 256.
+  Elements keep their alias for method calls.
   Use `unsafe { [4096]voidptr{} }` for null pointers.
   Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
   4095 elements. Slicing produces a dynamic array.
@@ -296,7 +298,8 @@ build selectors are needed.
   Append C string pointers to `[]&char{}` and terminate the vector with `&char(unsafe { nil })`.
   Its `.data` supplies a native `&&char` argument.
   V declarations of `struct C.Name` may have `@[typedef]`, scalar or pointer fields, named
-  callback fields and fixed arrays of integers or `char`. The compiler accepts `<dirent.h>`.
+  callback fields and fixed arrays of integers or `char`. These fields may use integer aliases
+  and named array lengths from the same module. The compiler accepts `<dirent.h>`.
   C records outside the Darwin time layouts below remain opaque and support only pointers.
   The target skips the Linux-only `<sys/timerfd.h>` include and accepts the time module's
   LegacySupport include path without opening any headers.
