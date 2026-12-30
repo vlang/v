@@ -97,7 +97,13 @@ GPU void write_function(Input b, uint id) {
         uint v = b.code[f.base+j], pc = f.offset + j;
         if (skip) skip--;
         else if (v == Literal) skip = b.code[f.base+j+1] & 0x3ffffff;
-        else if ((v & 0xfc000000) == Call || (v >= CallPuts && v <= CallStrlen)) {
+        else if ((v & 0xffff0000) == AddressLow || (v & 0xffff0000) == AddressHigh) {
+            bool high = (v & 0xffff0000) == AddressHigh;
+            uint adr = pc - (high ? 2u : 1u);
+            uint delta = (b.functions[v & 65535].offset - adr) * 4;
+            uint part = high ? delta >> 16 : delta & 65535;
+            v = (high ? 0x72a00009 : 0x52800009) | (part << 5); // movk/movz w9
+        } else if ((v & 0xfc000000) == Call || (v >= CallPuts && v <= CallStrlen)) {
             uint symbol = v >= CallPuts ? v - CallPuts + 1 : b.functions[v-Call].external;
             if (symbol) {
                 r -= 2;

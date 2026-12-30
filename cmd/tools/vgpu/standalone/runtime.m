@@ -43,17 +43,56 @@ static BOOL append_file(NSString *path) {
     return YES;
 }
 
+// Mirror the macOS arm64 directory selection in v.pref for the standalone
+// reader. Resolve defaults across .v and .c.v before grouping by extension.
+static NSArray *source_files(NSString *path) {
+    NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:path error:NULL];
+    NSArray *excluded = @[@"_windows.", @"_linux.", @"_android.", @"_android_outside_termux.",
+        @"_termux.", @"_ios.", @"_freebsd.", @"_openbsd.", @"_netbsd.", @"_dragonfly.",
+        @"_solaris.", @"_qnx.", @"_haiku.", @"_serenity.", @"_vinix.", @"_wasm32_emscripten.",
+        @"_amd64.", @"_x64.", @"_x86_64.", @"_i386.", @"_x86.", @"_arm32.", @"_riscv64."];
+    NSMutableSet *specific = [NSMutableSet set];
+    NSMutableArray *files = [NSMutableArray array];
+    for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![name hasSuffix:@".v"] || [name containsString:@"_test."] ||
+            [name hasSuffix:@".js.v"] || [name hasSuffix:@".ts.v"] ||
+            [name hasSuffix:@".wasm.v"]) continue;
+        if (![name containsString:@"_notd_"]) {
+            if ([name containsString:@"_d_"]) continue;
+            BOOL skip = NO;
+            for (NSString *marker in excluded) {
+                if ([name containsString:marker]) { skip = YES; break; }
+            }
+            if (skip) continue;
+            NSUInteger ext = [name hasSuffix:@".c.v"] ? 4 : 2;
+            NSString *base = [name substringToIndex:name.length - ext];
+            for (NSString *suffix in @[@"_macos", @"_darwin", @"_nix"]) {
+                if ([base hasSuffix:suffix])
+                    [specific addObject:[base substringToIndex:base.length - suffix.length]];
+            }
+        }
+        [files addObject:name];
+    }
+    NSMutableArray *selected = [NSMutableArray array];
+    for (int group = 0; group < 2; group++) {
+        for (NSString *name in files) {
+            if ([name hasSuffix:@".c.v"] != group) continue;
+            NSString *suffix = group ? @"_default.c.v" : @"_default.v";
+            if ([name hasSuffix:suffix] &&
+                [specific containsObject:[name substringToIndex:name.length - suffix.length]]) continue;
+            [selected addObject:name];
+        }
+    }
+    return selected;
+}
+
 static int load_sources(NSString *path, unsigned module_id) {
     BOOL directory = NO;
     [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory];
     NSUInteger before = paths.count;
     if (before) offsets.length -= 4; // replace the previous end sentinel
     if (directory) {
-        NSArray *files = [NSFileManager.defaultManager contentsOfDirectoryAtPath:path error:NULL];
-        for (NSString *file in [files sortedArrayUsingSelector:@selector(compare:)]) {
-            if (![file hasSuffix:@".v"] || [file containsString:@"_test."] ||
-                [file containsString:@"_windows."] || [file hasSuffix:@".js.v"] ||
-                [file hasSuffix:@".wasm.v"]) continue;
+        for (NSString *file in source_files(path)) {
             if (!append_file([path stringByAppendingPathComponent:file])) return 0;
         }
     } else if (module_id || !append_file(path)) return 0;

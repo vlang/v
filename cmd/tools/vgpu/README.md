@@ -5,7 +5,8 @@ Experimental standalone V compiler for Apple Silicon with Metal, inspired by
 The standalone compiler can rebuild itself. The full `cmd/v` compiler is still outside
 this subset. The Metal tests compile individual launcher functions from `cmd/v`,
 including the code that builds compiler options, selects shared compiler arguments,
-removes environment variables and checks POSIX tool-cache permissions.
+removes environment variables, checks POSIX tool-cache permissions and splits process-guard
+options. Tests use the checked-in V declarations and selected function bodies.
 
 Build the driver with Clang for the Objective-C Metal bridge. Run these commands from the
 repository root on an arm64 Mac with the command line tools installed.
@@ -49,19 +50,25 @@ Repeat the initial bootstrap after changes to `metal.m` or `standalone/runtime.m
 
 With no `-o`, both self commands write `v_gpu` in the repository root and leave `v` alone.
 Use `/tmp/v_gpu self -o /tmp/driver.o` to inspect the GPU-generated driver without linking.
-The standalone input directory reader supports ordinary V files and skips tests, Windows,
-JS and WASM files. Use explicit input files when other build selectors are needed.
+The standalone reader groups ordinary V files before `.c.v` files. It selects macOS, Darwin
+and Unix sources over matching `_default` files and skips tests, `_d_` files, other operating
+systems, common incompatible architectures and JS, TS and WASM files. It assumes no optional
+build defines. Use explicit input files when other build selectors are needed.
 
 ## Supported subset
 
 - Functions with up to eight named parameters including the receiver, mutable arguments,
-  and up to two results. Forward calls and recursion work. Value-returning functions need a
-  top-level return. Two results require a two-variable declaration at the call site.
-- `int`, `i64`, `u32`, `u64`, `bool`, plain strings without interpolation or escapes, and ASCII
-  rune literals. Decimal and octal literals default to signed 32-bit integers. Use a cast
+  and up to eight results. Forward calls and recursion work. Value-returning functions need
+  a top-level return. Bind multiple results with a matching declaration, e.g. `a, b := pair()!`.
+- Named V functions as values, including callback parameters and struct fields. Callbacks
+  accept immutable arguments and return zero or one ordinary value. Their signatures must
+  match. Check nullable callbacks against `unsafe { nil }` before calling them.
+- `int`, `i32`, `i64`, `u32`, `u64`, `bool`, strings without escapes, and ASCII rune literals.
+  Braced interpolation accepts plain string constants such as `${module_name.flag}`.
+  Decimal and octal literals default to signed 32-bit integers. Use a cast
   such as `i64(9223372036854775807)` or `u32(0o700)` for other widths or signedness.
   Arithmetic, bitwise `&`, comparisons, `!`, short-circuit `&&` and `||` are supported.
-- Local declarations, assignment, integer updates, `if` with an optional `else`, and
+- Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
   `if` expressions in assignments and returns. Loops support conditions, integer ranges,
   and array iteration with an optional index, including `break` and `continue`.
 - String comparisons, `.len` and `.starts_with()`. Array literals, indexing, slicing,
@@ -73,21 +80,31 @@ JS and WASM files. Use explicit input files when other build selectors are neede
   and imported constants. Types defined with `type Name = i64` share the `i64` representation.
   Simple enums use consecutive values starting at zero.
 - Structs with named field initialization, field access, assignment to `mut:` fields
-  on mutable locals or arguments and methods with immutable value receivers.
-- In function bodies, `$if` and `$else` select statements or single expressions.
+  on mutable locals or arguments, and integer or nil field defaults. Methods accept value,
+  read-only reference and mutable receivers. Call mutable methods on mutable variables.
+  Use `&Type{...}` to create a read-only record reference.
+- In files with a module declaration, `$if` and `$else` can select imports and declarations.
+  They also select constant initializers, statements and single expressions.
   The target is `macos` and `arm64`. The predicates `windows`, `linux`, `amd64`, `prod`,
-  `test`, `prealloc` and optional defines such as `skip_arm64 ?` are false.
+  `test`, `prealloc`, `freestanding`, `syscalls` and optional defines like `skip_arm64 ?` are false.
   Conditions can use `!`, `&&` and `||`.
-- Single-value options and results with `none`, `error(message)`, matching propagation
-  and single-expression `or` fallbacks. Array indexing also accepts a fallback.
+- Options and results with `none`, `error(message)`, `error_with_code(message, code)`
+  and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
+  Single values and array indexing accept single-expression `or` fallbacks. A result
+  fallback can inspect `err`.
 - `println` with integer, boolean or string values.
 - Simple imports such as `import lib.maths` with calls to public functions like
   `maths.product()`. The host looks under the program directory, then `vlib` (relative to
   the working directory for the standalone compiler). Imported files must declare the
   module named by the final path component. Use plain dotted paths without aliases.
-- Explicit `fn C.name(...)` declarations with up to eight `int` or `&char` parameters and an
-  optional `int` return. An `&char` argument must be a plain C string literal such as `c'abc'`.
-  The object contains external branch relocations. The caller must declare the correct ABI.
+- Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
+  Calls support up to eight arguments including an optional
+  `...int` tail. The Darwin arm64 backend places variadic integers on the stack.
+  Arguments and results may be integers or opaque pointers (`&C.Name`, `voidptr`, `&u16`,
+  `&&u16`). An `&char` argument must be a plain C string literal such as `c'abc'`.
+  The compiler uses only the V declarations. It cannot access fields of opaque C types.
+  The caller must declare the correct ABI. The target defines the Darwin error numbers
+  `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`.
 
 The compiler still lacks general support for generics, compile-time constructs, interfaces,
 complex constant expressions and the standard library. Syntax and type checks are partial.
@@ -105,15 +122,15 @@ errors stop the build. There is no fallback to the standard compiler.
 The V driver reads files and passes the bytes and offsets to Metal. The Objective-C bridge
 compiles the compute kernels at runtime and submits five ordered dispatches.
 
-1. One worker per file tokenizes its own byte range.
+1. One worker per file tokenizes its byte range and selects active declarations.
 2. A single worker reserves type identities, resolves imports and constant dependencies,
    and indexes signatures and body spans. It reuses the object buffer for the name table.
    Missing imports request a path by source span. The host appends the files and resubmits.
 3. One worker per function parses statements, resolves locals and calls, and emits arm64
    instructions. The expression parser uses an explicit operator stack.
 4. A single worker computes text and relocation offsets and writes Mach-O metadata.
-5. One worker per function resolves calls and writes native instructions and relocations
-   directly into the object. The host receives the final object or a diagnostic.
+5. One worker per function resolves calls and callback addresses and writes instructions
+   and relocations directly into the object. The host receives the final object or a diagnostic.
 
 The host writes the object and invokes Apple's `ld` with libSystem when linking is requested.
 No host compiler processes the input program. The device algorithms in `frontend.h`,
