@@ -1122,6 +1122,17 @@ fn dump_database(mut db sqlite.DB) string {
 		}
 		lines << ''
 	}
+	// Restoring rows only advances counters to the largest surviving rowid.
+	sequences := db.exec('SELECT quote(name), quote(seq) FROM main.sqlite_sequence') or {
+		[]sqlite.Row{}
+	}
+	if sequences.len > 0 {
+		lines << 'DELETE FROM sqlite_sequence;'
+		for row in sequences {
+			lines << 'INSERT INTO sqlite_sequence(name, seq) VALUES(${row.vals[0]}, ${row.vals[1]});'
+		}
+		lines << ''
+	}
 	for row in schema_rows {
 		if row.vals[0] == 'table' {
 			continue

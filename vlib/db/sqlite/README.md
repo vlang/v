@@ -115,6 +115,8 @@ completion, 9 output modes (`table`, `box`, `markdown`, `csv`,
 `.import`/`.export`, `.backup`, session control, and schema tools.
 Run `.help` inside the REPL for the full command list.
 
+`.dump` preserves AUTOINCREMENT counters even when the highest numbered rows were deleted.
+
 # Performance Tips
 
 When performing a large amount of database calls (i.e. INSERTS), significant
