@@ -655,7 +655,7 @@ fn (mut ss MyTextScanner) next_tok() string {
 	}
 	if ss.remaining() >= 2 {
 		two_chars := ss.input[ss.pos..ss.pos + 2]
-		if two_chars in ['>=', '<=', '<>', '!=', '||', '&&', 'IN'] {
+		if two_chars in ['>=', '<=', '<>', '!=', '||', '&&'] {
 			ss.pos += 2
 			return two_chars
 		}
