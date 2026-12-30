@@ -313,7 +313,8 @@ enum ValueType {
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     EnumBase = 1 << 20, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
     MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
-    SumRefMap = MapBase + 4 * MapKeyUnit, Record = SumRefMap + 4 * SumBase, Reference = 1 << 23, ArrayUnit = 1 << 24,
+    SumRefMap = MapBase + 4 * MapKeyUnit, RecordRefMap = SumRefMap + 4 * SumBase,
+    Record = RecordRefMap + 4 * SumBase, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
     Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, NamedPointer
 };
@@ -415,12 +416,15 @@ GPU uint handle_payload(uint t) {
 // Four key kinds share a value layout. The low 16 bits hold the scalar
 // type or declaration id. The next four bits describe the value shape.
 GPU uint map_key(uint type) {
-    uint key = type >= SumRefMap ? (type - SumRefMap) / SumBase : (type - MapBase) / MapKeyUnit;
+    // Reference maps have no array or nested-map flags. Each group
+    // uses just two key bits above the declaration id.
+    uint key = type >= SumRefMap ? ((type - SumRefMap) >> 16) & 3 : (type - MapBase) / MapKeyUnit;
     return key == 0 ? Str : key == 1 ? Int : key == 2 ? U32 : U64;
 }
 
 GPU uint map_value(uint type) {
     if (type < MapBase || type >= Record) return Void;
+    if (type >= RecordRefMap) return Reference + (type - RecordRefMap) % SumBase;
     if (type >= SumRefMap) return SumRef + sum_id(type);
     uint value = (type - MapBase) % MapKeyUnit;
     if (value & NestedMapFlag) return MapBase + (value & ~NestedMapFlag);
@@ -613,9 +617,10 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         type = OptionalRecord + (type - Record);
     }
     if (map) {
-        if (sum_ref(type)) {
+        if (sum_ref(type) || record_ref(type)) {
             i++;
-            return SumRefMap + (flags / MapKeyUnit) * SumBase + sum_id(type) + rank * ArrayUnit;
+            uint group = sum_ref(type) ? SumRefMap + sum_id(type) : RecordRefMap + record_id(type);
+            return group + (flags / MapKeyUnit) * SumBase + rank * ArrayUnit;
         }
         if (type >= Record && type < Reference) type = MapRecordFlag + (type - Record);
         else if (sum_value(type)) type = MapRecordFlag + MapEnumFlag + sum_id(type);

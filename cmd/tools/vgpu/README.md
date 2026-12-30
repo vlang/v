@@ -112,8 +112,10 @@ build defines. Use explicit input files when other build selectors are needed.
   as in `map[u32]map[string]bool`. Missing keys yield the struct defaults or an empty
   collection for struct or collection values. A single-expression fallback
   such as `counts[key] or { 42 }` runs only when the key is absent.
-  For sum values and references to sums, use a guard such as `if item := items[key] { ... }`
-  or an `or` block. The guard checks key presence even when the stored value is zero.
+  Use a guard like `if item := items[key] { ... }` or an `or` block when looking up a sum
+  value, a reference to a sum or a reference to a struct. The guard checks key presence
+  even when the stored value is zero. A loop like `for key, value in items { ... }` visits
+  entries in insertion order. Updating an existing key preserves its position.
 - Literal constants and arithmetic on integer constants, including forward references
   and imported constants. Constant arrays accept integer literals or strings, including
   named string constants. A constant array starting with a function call, enum member or

@@ -2189,6 +2189,66 @@ fn main() {
 	}
 }
 
+fn test_metal_file_reference_map_iteration() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_file_refs_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'token'))!
+		defer { os.rmdir_all(dir) or {} }
+		position := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'token', 'position.v'))!
+		os.write_file(os.join_path(dir, 'token', 'file.v'), 'module token
+pub struct File {
+pub:
+	name string
+	size int
+	has_line_index bool
+	line_offsets []i32
+}
+' +
+			source_block(position, 'pub fn (f &File) has_source_lines() bool {')! +
+			source_block(position, 'pub fn (f &File) line_count() int {')!)!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import token as compiler_token
+
+fn count(files map[int]&compiler_token.File) int {
+	mut lines := 0
+	for _, file in files {
+		if !file.has_source_lines() { continue }
+		lines += file.line_count()
+	}
+	return lines
+}
+
+fn main() {
+	mut files := map[int]&compiler_token.File{}
+	println(count(files))
+	files[7] = &compiler_token.File{name: 'first'}
+	files[2] = &compiler_token.File{name: 'second'}
+	files[7] = &compiler_token.File{name: 'updated' has_line_index: true line_offsets: [i32(0), i32(2)]}
+	files[9] = &compiler_token.File{name: 'last' has_line_index: true line_offsets: [i32(0)]}
+	println(count(files))
+	for key, file in files {
+		println(key)
+		println(file.name)
+	}
+	files.delete(2)
+	files[2] = &compiler_token.File{name: 'again'}
+	for key, file in files {
+		println(file.name)
+		if key == 9 { break }
+	}
+	if found := files[2] { println(found.name) }
+	if missing := files[0] { println(missing.name) }
+	println(files.len)
+}
+")!
+		program := os.join_path(dir, 'maps')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n3\n7\nupdated\n2\nsecond\n9\nlast\nupdated\nlast\nagain\n3'
+	}
+}
+
 fn test_metal_nested_maps_and_integral_keys() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_keys_${os.getpid()}')

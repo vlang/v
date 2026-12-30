@@ -137,6 +137,7 @@ GPU_NOINLINE void find_key(LOCAL Builder &c, uint key) {
     emit(c, 0x52800000);
     emit(c, Branch | 2);
     emit(c, 0xf9400420); // found: ldr x0, [x1, #8]
+    emit(c, 0xf94007e2); // incoming link, including the tail link on a miss
     emit(c, 0x910043ff);
 }
 
@@ -159,14 +160,15 @@ GPU_NOINLINE void set_key(LOCAL Builder &c, uint key) {
     emit(c, 0xf9400be0);
     emit(c, 0xf9400fe1); // map saved alongside the key
     find_key(c, key);
-    emit(c, 0xb50001a1); // cbnz x1, update
+    emit(c, 0xb50001c1); // cbnz x1, update
+    emit(c, Push | 2);
     emit(c, 0x52800300); // mov w0, #24
     library_call(c, CallMalloc);
-    // The map was saved alongside the key before evaluating the RHS.
+    emit(c, Pop | 2);
+    // Append at the link found by the lookup to preserve insertion order.
     emit(c, 0xf9400fe1); // ldr x1, [sp, #24]
-    emit(c, 0xf9400023);
-    emit(c, 0xf9000803); // node.next = head
-    emit(c, 0xf9000020); // head = node
+    emit(c, 0xf900081f); // node.next = null
+    emit(c, 0xf9000040); // *link = node
     emit(c, 0xf9400423);
     emit(c, 0x91000463);
     emit(c, 0xf9000423); // count++
@@ -1896,7 +1898,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 // lazily, without inserting the missing key into the outer map.
                 if (depth == 1 && c.guard == 1 && t[c.i+1].kind == '{') {
                     c.guard = '['; // find_key leaves a nonzero slot in x1 on success
-                } else if (sum_type(c.type)) return 18;
+                } else if (sum_type(c.type) || record_ref(c.type)) return 18;
                 else if (c.type == Str || map_value(c.type) || c.type >= Record) {
                     uint found = c.pc;
                     emit(c, 0xb5000001); // cbnz x1, found
@@ -2443,6 +2445,30 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
     if (base + (range ? 2 : 3) > 64) return 11;
     if (lookup(c, first) >= 0 || (second && (lookup(c, second) >= 0 || same(c.b, first, second))))
         return 13;
+    if (map_value(type)) {
+        if (!second || t[second].kind != Name || t[c.i].kind != '{') return 7;
+        c.i++;
+        c.names[base] = first;
+        c.types[base] = map_key(type);
+        c.names[base+1] = second;
+        c.types[base+1] = map_value(type);
+        c.names[base+2] = hidden;
+        c.types[base+2] = Opaque;
+        c.writable[base] = c.writable[base+1] = c.writable[base+2] = false;
+        c.locals += 3;
+        emit(c, 0xf9400000); // head
+        emit(c, Branch | 2);
+        block.start = c.pc;
+        load_local(c, base+2, 0);
+        block.patch = c.pc;
+        emit(c, 0xb4000000); // cbz x0, end
+        // Save the successor before executing the body, including continue.
+        for (uint j = 0; j < 3; j++) {
+            emit(c, 0xf9400001 | (j << 10));
+            emit(c, Store | ((base+j) << 10) | 1);
+        }
+        return c.error;
+    }
     if (range) {
         if (second || t[c.i].kind != '.' || t[c.i+1].kind != '.') return 7;
         store_local(c, base);
