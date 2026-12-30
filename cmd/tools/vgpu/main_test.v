@@ -700,7 +700,12 @@ fn main() ! {
 			'fn main() { a := [2]u64{} p := &a[0] }',
 			'fn main() { p := unsafe { voidptr(1) } }',
 			'__global a = [2]u64{} fn main() {}',
-			'@[has_globals] module main __global a [4097]u8 fn main() {}',
+			'@[has_globals] module main __global a [32769]u8 fn main() {}',
+			'const n = 0 fn main() { a := [n]int{} }',
+			'const n = 32769 fn main() { a := [n]int{} }',
+			'fn main() { a := [missing]u8{} }',
+			'fn main() { a := i8(-129) }',
+			'fn main() { a := i8(128) }',
 			'@[has_globals] module main __global a [2]u8 fn main() { a[1] = 256 }',
 			'@[has_globals] module main __global a bool fn main() { a = 1 }',
 			'@[has_globals] module main __global a int fn main() { a[0] = 1 }',
@@ -1507,6 +1512,44 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '0\n0\n0\n45\n\nos: failed to find executable\nread message\nproblem\nfallback'
+	}
+}
+
+fn test_metal_recent_cache_storage() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_recent_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'util', 'key_recent_cache.v'))!
+		end := src.index('// get returns') or { return error('missing cache declaration') }
+		os.write_file(os.join_path(dir, 'main.v'), '@[has_globals]\n' +
+			src[..end].replace_once('module util', 'module main') + '
+__global workspace [4097]u8
+fn read_state(cache &KeyRecentCache) i8 {
+	return cache.states[key_recent_slots - 1]
+}
+fn main() {
+	cache := KeyRecentCache{}
+	println(cache.keys.len)
+	println(cache.keys[20479])
+	println(cache.values.len)
+	println(cache.values[127].len)
+	println(int(read_state(&cache)))
+	workspace[4096] = 255
+	println(workspace[4096])
+	mut states := [key_recent_slots]i8{}
+	states[127] = -128
+	println(int(states[127]))
+	mut big := [32768]int{}
+	big[32767] = 42
+	println(big[32767])
+}
+')!
+		program := os.join_path(dir, 'cache')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '20480\n0\n128\n0\n0\n255\n-128\n42'
 	}
 }
 

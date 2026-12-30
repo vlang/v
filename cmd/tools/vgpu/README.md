@@ -186,9 +186,11 @@ build defines. Use explicit input files when other build selectors are needed.
   with `@[cinit]`. The generated startup code allocates the storage once and calls
   `pthread_mutex_init` with default attributes before module initialization.
   Borrow `&lock` for C calls taking `voidptr` or `&C.pthread_mutex_t`. Mutexes cannot be copied.
-- Fixed arrays of `int`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr` and `thread`
-  accept decimal lengths from 1 to 4096. Mutable locals and arguments support checked element
-  assignments. String elements start empty. Use `unsafe { [4096]voidptr{} }` for null pointers.
+- Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr`
+  and `thread` accept decimal lengths from 1 to 32768. A length may also name an earlier
+  constant in the same module defined by a decimal literal. Mutable locals and arguments
+  support checked element assignments. String elements start empty.
+  Use `unsafe { [4096]voidptr{} }` for null pointers.
   Use `[3]int{}` to zero-initialize an array or `[-1, -1, -1]!` for a literal of up to
   4095 elements. Slicing produces a dynamic array.
   For fixed `u64` arrays, `unsafe { voidptr(&words[0]) }` passes a bounds-checked element

@@ -333,7 +333,7 @@ GPU LITERAL const char *runtime_symbol(uint j) {
 }
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex,
+    Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase,
     EnumBase = 1 << 20, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
@@ -342,7 +342,8 @@ enum ValueType {
     AliasMap = RecordRefMap + 4 * SumBase, AliasBase = AliasMap + 4 * SumBase,
     Record = AliasBase + (U64 + 1) * SumBase, Reference = 1 << 23, ArrayUnit = 1 << 24,
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
-    ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
+    ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (10 << 16),
+    FixedUnit = 1 << 15,
     Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer
 };
 
@@ -356,34 +357,39 @@ GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
 // A named byte array keeps its declaration id for method lookup while
 // using ordinary array slots for elements, length and iteration.
 GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArrayBase + 65536; }
+// Fixed arrays fit between the optional enum and enum array ranges.
+static_assert(FixedBase >= ArrayUnit + OptionalEnum + SumBase &&
+              FixedBase + 11 * FixedUnit <= ArrayUnit + EnumBase, "array type overlap");
+
 GPU uint fixed_length(uint type) {
-    // Lengths 1..4096 fit in twelve bits by storing length minus one.
-    return type >= FixedBase && type < FixedBase + 10 * 4096 ? (type & 4095) + 1 : 0;
+    // Store length minus one below the element tag.
+    return type >= FixedBase && type < FixedBase + 11 * FixedUnit ? (type & (FixedUnit-1)) + 1 : 0;
 }
 
 GPU uint fixed_tag(uint type) {
     switch (type) {
-        case U8: return 1 * 4096;
-        case U64: return 2 * 4096;
-        case I32: return 3 * 4096;
-        case ThreadBase: return 4 * 4096;
-        case OpaqueSlot: return 5 * 4096;
-        case Str: return 6 * 4096;
-        case U16: return 7 * 4096;
-        case U32: return 8 * 4096;
-        case Bool: return 9 * 4096;
+        case U8: return 1 * FixedUnit;
+        case U64: return 2 * FixedUnit;
+        case I32: return 3 * FixedUnit;
+        case ThreadBase: return 4 * FixedUnit;
+        case OpaqueSlot: return 5 * FixedUnit;
+        case Str: return 6 * FixedUnit;
+        case U16: return 7 * FixedUnit;
+        case U32: return 8 * FixedUnit;
+        case Bool: return 9 * FixedUnit;
+        case I8: return 10 * FixedUnit;
         default: return 0;
     }
 }
 
 GPU bool fixed_i32(uint type) {
-    return fixed_length(type) && (type - FixedBase) / 4096 == 3;
+    return fixed_length(type) && (type - FixedBase) / FixedUnit == 3;
 }
 
 GPU uint element_type(uint type) {
     if (type == ArrayUnit + OpaqueSlot) return Opaque;
     if (fixed_length(type)) {
-        switch ((type - FixedBase) / 4096) {
+        switch ((type - FixedBase) / FixedUnit) {
             case 1: return U8;
             case 2: return U64;
             case 3: return I32;
@@ -393,6 +399,7 @@ GPU uint element_type(uint type) {
             case 7: return U16;
             case 8: return U32;
             case 9: return Bool;
+            case 10: return I8;
             default: return Int;
         }
     }
@@ -432,7 +439,7 @@ GPU bool unsigned_type(uint type) {
 }
 GPU bool signed_type(uint type) {
     type = underlying_integer(type);
-    return type == Int || type == I32 || type == Wide || type == I16;
+    return type == Int || type == I32 || type == Wide || type == I8 || type == I16;
 }
 GPU bool is_wide(uint type) {
     type = underlying_integer(type);
@@ -531,6 +538,7 @@ GPU uint integer_type(Input b, uint i) {
     if (word(b, i, "i32")) return I32;
     if (word(b, i, "i64")) return Wide;
     if (word(b, i, "u8")) return U8;
+    if (word(b, i, "i8")) return I8;
     if (word(b, i, "i16")) return I16;
     if (word(b, i, "u16")) return U16;
     if (word(b, i, "u32")) return U32;
@@ -618,16 +626,25 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (++rank > 32) return Void;
         i += 2;
     }
-    if (!external && b.tokens[i].kind == '[' && b.tokens[i+1].kind == Number &&
-        b.tokens[i+2].kind == ']') {
+    if (!external && b.tokens[i].kind == '[' && b.tokens[i+2].kind == ']' &&
+        (b.tokens[i+1].kind == Number || b.tokens[i+1].kind == Name)) {
         uint elem = fixed_element(b, i+3);
         if (elem != Int && !fixed_tag(elem)) { i = start; return Void; }
         Token n = b.tokens[i+1];
+        if (n.kind == Name) {
+            // Array dimensions must be available while signatures are indexed.
+            uint slot = function_slot(b, i+1, file_module(b, file), false);
+            if (slot == table_size(b) || !b.object[slot]) { i = start; return Void; }
+            Function size = b.functions[b.object[slot]-1];
+            if (size.kind != ConstantDecl || size.end != size.body+1 ||
+                b.tokens[size.body].kind != Number) { i = start; return Void; }
+            n = b.tokens[size.body];
+        }
         uint count = 0;
         for (uint p = n.start; p < n.end; p++) {
             if (!digit(b.src[p])) { i = start; return Void; }
             count = count * 10 + b.src[p] - '0';
-            if (count > 4096) { i = start; return Void; }
+            if (count > FixedUnit) { i = start; return Void; }
         }
         if (!count || rank == 32) { i = start; return Void; }
         i += 4;
@@ -1303,6 +1320,7 @@ GPU_NOINLINE uint parse_integer(Input b, uint i, uint type, bool negative, LOCAL
     ulong limit = wide ? 0x7ffffffffffffffful : 0x7ffffffful;
     limit = unsigned_type(type) ? limit * 2 + 1 : limit + negative;
     if (type == U8) limit = 255;
+    if (type == I8) limit = 127 + negative;
     if (type == I16) limit = 32767 + negative;
     if (type == U16) limit = 65535;
     uint p = token.start;

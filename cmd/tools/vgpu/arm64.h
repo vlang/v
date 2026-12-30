@@ -187,13 +187,14 @@ GPU bool index_type(uint type) {
 
 GPU bool narrow_type(uint type) {
     type = underlying_integer(type);
-    return type == U8 || type == I16 || type == U16;
+    return type == U8 || type == I8 || type == I16 || type == U16;
 }
 
 // Keep signed values sign-extended in every eight-byte expression slot.
 GPU void narrow_integer(LOCAL Builder &c, uint type) {
     type = underlying_integer(type);
     if (type == U8) emit(c, 0x12001c00);
+    if (type == I8) emit(c, 0x93401c00); // sxtb x0, w0
     if (type == I16) emit(c, 0x93403c00); // sxth x0, w0
     if (type == I32) emit(c, 0x93407c00); // sxtw x0, w0
     if (type == U16) emit(c, 0x53003c00); // uxth w0, w0
@@ -377,7 +378,7 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         if (pending.target != c.type) {
             if (pending.target == Bool || c.type == Bool) return 14;
             if (!signed_type(pending.target) || !signed_type(c.type) ||
-                pending.target == I16 || c.type == I16) return 18;
+                narrow_type(pending.target) || narrow_type(c.type)) return 18;
             // A mixed operation must preserve the full signed operand.
             c.type = pending.target == Wide || c.type == Wide ? Wide : Int;
         }
@@ -637,12 +638,17 @@ GPU_NOINLINE uint pack_array(LOCAL Builder &c) {
     return c.error;
 }
 
+GPU void load_u32(LOCAL Builder &c, uint value) {
+    emit(c, 0x52800000 | ((value & 65535) << 5));
+    if (value >> 16) emit(c, 0x72a00000 | ((value >> 16) << 5));
+}
+
 // Fixed arrays share the count-prefixed layout. Zero their slots at runtime
 // so the instruction budget is independent of the declared length.
 GPU void zero_array(LOCAL Builder &c, uint type) {
     uint count = fixed_length(type);
     bool words = fixed_i32(type);
-    emit(c, 0x52800000 | ((8 + count * (words ? 4 : 8)) << 5));
+    load_u32(c, 8 + count * (words ? 4 : 8));
     library_call(c, CallMalloc);
     emit(c, 0x52800001 | (count << 5));
     emit(c, 0xf9000001);
@@ -768,17 +774,12 @@ GPU uint enum_index(LOCAL Builder &c, Function decl) {
     return j;
 }
 
-GPU void enum_literal(LOCAL Builder &c, uint value) {
-    emit(c, 0x52800000 | ((value & 65535) << 5));
-    if (value >> 16) emit(c, 0x72a00000 | ((value >> 16) << 5));
-}
-
 GPU uint enum_member(LOCAL Builder &c, uint type) {
     if (!enum_type(type)) return 18;
     Function decl = c.b.functions[type - EnumBase];
     uint j = enum_index(c, decl);
     if (j == decl.end - decl.body) return 9;
-    enum_literal(c, c.b.code[decl.base + 2*j + 1]);
+    load_u32(c, c.b.code[decl.base + 2*j + 1]);
     c.type = type;
     return c.error;
 }
@@ -794,7 +795,7 @@ GPU_NOINLINE uint stack_arguments(LOCAL Builder &c, Function f, uint count) {
         uint shift = 3;
         if (j < f.argc) {
             uint type = param_type(c.b, f, j);
-            if (type == Bool || type == U8) shift = 0;
+            if (type == Bool || type == U8 || type == I8) shift = 0;
             else if (type == I16 || type == U16) shift = 1;
             else if (type == Int || type == I32 || type == U32) shift = 2;
         }
@@ -1402,7 +1403,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == '[') {
-                if (t[c.i+1].kind == ']' || (t[c.i+1].kind == Number && t[c.i+2].kind == ']' &&
+                if (t[c.i+1].kind == ']' || ((t[c.i+1].kind == Number || t[c.i+1].kind == Name) &&
+                    t[c.i+2].kind == ']' && t[c.i+4].kind == '{' &&
                     (word(c.b, c.i+3, "int") || fixed_tag(fixed_element(c.b, c.i+3))))) {
                     c.type = read_type(c.b, c.i, false, c.file);
                     if (!array_type(c.type) || t[c.i].kind != '{') return 18;
@@ -1438,7 +1440,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 t[c.i+2].kind == Name && t[c.i+3].kind == ')') {
                 uint arg = scalar_type(c.b, c.i+2, c.b.functions[c.function_id]);
                 if (!arg || arg == Str) return 18;
-                uint bytes = arg == U8 || arg == Bool ? 1 : narrow_type(arg) ? 2 : is_wide(arg) ? 8 : 4;
+                uint bytes = arg == U8 || arg == I8 || arg == Bool ? 1 : narrow_type(arg) ? 2 : is_wide(arg) ? 8 : 4;
                 emit(c, 0x52800000 | (bytes << 5));
                 c.type = Int;
                 c.i += 4;
@@ -1690,7 +1692,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 bool negative = depth && ops[depth-1].kind == Negate;
                 if (negative) depth--;
                 uint hint = underlying_integer(expected);
-                uint type = !depth && (hint == I32 || hint == Wide ||
+                uint type = !depth && (hint == I8 || hint == I32 || hint == Wide ||
                             (unsigned_type(hint) && !negative)) ? expected : Int;
                 if (depth) {
                     Operator op = ops[depth-1];
@@ -1700,7 +1702,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         type = op.target;
                     uint context = literal_context(c, op);
                     hint = underlying_integer(context);
-                    if (hint == I32 || hint == Wide || (hint == U8 && !negative) ||
+                    if (hint == I8 || hint == I32 || hint == Wide || (hint == U8 && !negative) ||
                         (hint == U32 && !negative && op.kind == Instance && native_record(op.target))) type = context;
                     if (!negative && op.kind == Index && map_type(op.target) &&
                         unsigned_type(map_key(op.target))) type = map_key(op.target);
@@ -2527,7 +2529,7 @@ GPU_NOINLINE uint match_arm(LOCAL Builder &c, LOCAL MatchState &m) {
             m.seen[j/32] |= bit;
             m.covered++;
             // Compare actual enum values, including explicit assignments.
-            enum_literal(c, c.b.code[decl.base + 2*j + 1]);
+            load_u32(c, c.b.code[decl.base + 2*j + 1]);
             emit(c, first ? 0x6b00003f : 0x7a401024); // cmp / ccmp w1, w0, #4, ne
             first = false;
             c.i++;
