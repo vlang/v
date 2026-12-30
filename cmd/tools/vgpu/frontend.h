@@ -216,7 +216,7 @@ GPU LITERAL const char *runtime_symbol(uint j) {
 }
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex, AtomicUintptr,
-    SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
+    SumBase = sum_value_base, OptionalRecord = 1 << 17, SumRef = sum_ref_base, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase,
     EnumBase = 1 << 20, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
     MapRecordFlag = map_record_flag, MapEnumFlag = map_enum_flag, MapKeyUnit = map_key_unit,
@@ -912,7 +912,8 @@ GPU uint field_default(Input b, uint i, uint type) {
     }
     if ((record_ref(type) || type >= Opaque) && word(b, i, "nil")) return i+1; // .c.v checked during indexing
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
-    if ((record_ref(type) || sum_value(type)) && b.tokens[i].kind == Name) return i+1;
+    if (sum_type(type)) return name_end(b.tokens, i);
+    if (record_ref(type) && b.tokens[i].kind == Name) return i+1;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if ((optional_payload(type) || type == ErrorValue) && word(b, i, "none")) return i+1;
     if (callback_type(type) && b.tokens[i].kind == Name)
@@ -2545,9 +2546,9 @@ GPU void index_program(Input b) {
             if (slot == table_size(b) || !b.object[slot]) return fail(b, name, 9);
             Function target = b.functions[b.object[slot]-1];
             if (address) {
-                if (target.kind != StartupDecl || !record_value(target.result) ||
-                    t[target.body+1].kind != '{') return fail(b, name, 18);
-                f.result = Reference + (target.result - Record);
+                if (target.kind != StartupDecl || target.body == target.name+1) return fail(b, name, 18);
+                f.result = constant_reference(target.result, Record, t[target.body+1].kind == '{');
+                if (!f.result) return fail(b, name, 18);
                 continue;
             }
             if (imported && !is_exported(target)) return fail(b, name, 9);

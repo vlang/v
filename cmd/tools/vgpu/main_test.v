@@ -1075,6 +1075,48 @@ fn main() {
 	}
 }
 
+fn test_metal_sum_reference_constant_field() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_sum_ref_const_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'types'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'types', 'type.v'), 'module types
+pub const empty_type = &builtin_void_type')!
+		os.write_file(os.join_path(dir, 'types', 'universe.v'), 'module types
+pub type Type = Void | int
+pub struct Void {
+	dummy_ u8
+}
+pub const void_ = Void{}
+const builtin_void_type = Type(void_)
+const hidden = &builtin_void_type
+')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'prep')
+		source := 'module main
+import types
+struct Prep {
+	return_type &types.Type = types.empty_type
+}
+fn main() {
+	prep := Prep{}
+	println(prep.return_type is types.Void)
+	println(*prep.return_type is int)
+}
+'
+		os.write_file(input, source)!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\nfalse'
+		for invalid in ['types.hidden', 'types.missing', 'types.void_'] {
+			os.write_file(input, source.replace('types.empty_type', invalid))!
+			build(dir, program + '.o') or { continue }
+			assert false, 'accepted ${invalid} as a sum reference default'
+		}
+	}
+}
+
 fn test_metal_nil_sum_reference_field() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_sum_ref_${os.getpid()}')

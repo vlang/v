@@ -1908,10 +1908,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     if (entry < table_size(c.b) && c.b.object[entry]) {
                         uint id = c.b.object[entry]-1;
                         Function global_value = c.b.functions[id];
-                        if (global_value.kind == StartupDecl && record_value(global_value.result) &&
-                            (typed_storage(global_value) || t[global_value.body+1].kind == '{')) {
+                        uint ref = global_value.kind == StartupDecl ? constant_reference(global_value.result,
+                            Record, typed_storage(global_value) || t[global_value.body+1].kind == '{') : Void;
+                        if (ref) {
                             emit_call(c, id);
-                            c.type = Reference + record_id(global_value.result);
+                            c.type = ref;
                             c.i += 2;
                             emit(c, Push);
                             operand = false;
@@ -2483,6 +2484,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         }
         if (sum_type(c.type) && (word(c.b, c.i, "is") || word(c.b, c.i, "as") ||
             (k == '!' && word(c.b, c.i+1, "is")))) {
+            // In *ref is T, dereference the sum before testing its tag.
+            if (depth && ops[depth-1].kind == Dereference) {
+                uint err = reduce_op(c, ops[--depth]);
+                if (err) return err;
+            }
             bool cast = word(c.b, c.i, "as");
             bool simple = !depth && c.i == first+1;
             c.i += k == '!' ? 2 : 1;
@@ -4127,7 +4133,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             if (err) return err;
         } else if (next != c.i && type == Bool) {
             emit(c, word(c.b, c.i+1, "true") ? 0x52800020 : 0x52800000);
-        } else if (next != c.i && (signed_type(type) || unsigned_type(type) || record_ref(type) || sum_value(type)) &&
+        } else if (next != c.i && (signed_type(type) || unsigned_type(type) || record_ref(type) || sum_type(type)) &&
                    c.b.tokens[c.i+1].kind == Name && !word(c.b, c.i+1, "nil") &&
                    !nil_literal(c.b, c.i+1)) {
             bool qualified = next == c.i+4;
@@ -4138,7 +4144,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             uint id = c.b.object[slot]-1;
             Function value = c.b.functions[id];
             if (qualified && !is_exported(value)) return 9;
-            if (value.result != type || (record_ref(type) || sum_value(type) ?
+            if (value.result != type || (record_ref(type) || sum_type(type) ?
                 value.kind != StartupDecl || typed_storage(value) : value.kind != ConstantDecl)) return 18;
             emit_call(c, id);
         } else if (next != c.i && (signed_type(type) || unsigned_type(type))) {

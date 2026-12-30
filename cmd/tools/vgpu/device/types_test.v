@@ -9,6 +9,18 @@ fn check_type_test(input string) TypeTest {
 	return type_test(src, tokens, 2, 0, 1)
 }
 
+fn test_constant_reference_preserves_declaration() {
+	record_base := record_ref_base - 65536
+	for id in [u32(0), 1, 65535] {
+		assert constant_reference(sum_value_base + id, record_base, false) == sum_ref_base + id
+		assert constant_reference(sum_ref_base + id, record_base, false) == 0
+		assert constant_reference(record_base + id, record_base, true) == record_ref_base + id
+		assert constant_reference(record_base + id, record_base, false) == 0
+	}
+	assert constant_reference(1, record_base, false) == 0
+	assert constant_reference(2 * sum_value_base, record_base, false) == 0
+}
+
 fn test_concrete_predicates() {
 	assert check_type_test('T int T is int') == TypeTest{5, true}
 	assert check_type_test('T u64 T is uint') == TypeTest{5, false}

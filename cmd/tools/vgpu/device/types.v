@@ -93,6 +93,21 @@ const record_ref_base = u32(10 << 20)
 const record_link_base = u32(1 << 30) + 65536
 const record_link_limit = record_link_base + record_ref_base
 
+const sum_value_base = u32(1 << 16)
+const sum_ref_base = u32(3 << 16)
+
+// Both sum boxes and struct literals have stable storage after startup.
+// Borrow that storage without adding another pointer indirection.
+fn constant_reference(value u32, record_base u32, literal bool) u32 {
+	if value >= sum_value_base && value < 2 * sum_value_base {
+		return sum_ref_base + (value - sum_value_base)
+	}
+	if literal && value >= record_base && value < record_ref_base {
+		return record_ref_base + (value - record_base)
+	}
+	return 0
+}
+
 fn record_link(t u32) bool {
 	return t >= record_link_base && t < record_link_limit
 }

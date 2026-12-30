@@ -232,7 +232,9 @@ build selectors are needed.
   and one payload slot. An immutable `&Value` borrows the box.
   A sum field can default to a local constant that boxes a named value, as in
   `const empty = types.Type(types.void_)`. The box is initialized once at startup.
-  A sum reference field can default to `unsafe { nil }`. Check the reference against
+  A constant such as `const empty_type = &builtin_void_type` borrows an existing sum box.
+  Exported constants can initialize fields such as `return_type &types.Type = types.empty_type`.
+  A sum reference field can also default to `unsafe { nil }`. Check the reference against
   `unsafe { nil }` before dereferencing it.
   Test a variant with `is` or `!is`. A failed `as` cast traps at runtime.
   For an immutable local, `if x is Leaf && x.value > 0` narrows `x` in the right operand
