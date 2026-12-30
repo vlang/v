@@ -78,6 +78,20 @@ fn test_length_units_are_case_insensitive() {
 	assert parse_length('2Em')! == Length{ val: 2, unit: .em }
 }
 
+fn test_preserve_aspect_ratio_modes() ! {
+	for value in ['none', 'none meet', 'none  slice'] {
+		doc := parse_svg('<svg preserveAspectRatio="${value}"/>')!
+		assert doc.preserve == AspectRatio{ align: .none }
+	}
+	assert parse_aspect_ratio('xMidYMid  slice')!.slice
+	assert parse_aspect_ratio('xMinYMin\tmeet')!.align == .xmin_ymin
+	for value in ['none invalid', 'none meet slice'] {
+		if _ := parse_aspect_ratio(value) {
+			assert false
+		}
+	}
+}
+
 fn test_viewbox_none_uses_independent_scales() {
 	vb := parse_viewbox('0 0 10 10')!
 	m := vb.matrix_for(rect(0, 0, 100, 50), AspectRatio{ align: .none })

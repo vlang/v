@@ -166,15 +166,22 @@ pub:
 }
 
 // parse_aspect_ratio parses a preserveAspectRatio attribute.
+// The optional meet or slice mode has no effect with alignment none.
 pub fn parse_aspect_ratio(input string) !AspectRatio {
 	s := input.trim_space()
-	if s == '' || s == 'none' {
+	if s == '' {
 		return AspectRatio{ align: .none }
 	}
-	parts := s.split(' ')
+	parts := s.fields()
+	if parts.len > 2 {
+		return error('invalid preserveAspectRatio: ${input}')
+	}
 	mut align := Align.xmid_ymid
 	if parts.len > 0 {
 		match parts[0] {
+			'none' {
+				align = .none
+			}
 			'xMinYMin' {
 				align = .xmin_ymin
 			}
@@ -210,7 +217,7 @@ pub fn parse_aspect_ratio(input string) !AspectRatio {
 	mut slice := false
 	if parts.len > 1 {
 		if parts[1] == 'slice' {
-			slice = true
+			slice = align != .none
 		} else if parts[1] != 'meet' {
 			return error('invalid preserveAspectRatio meet/slice: ${input}')
 		}
