@@ -15694,6 +15694,10 @@ fn (t &Transformer) return_child_target_type(child_index int, total_children int
 	if total_children > 1 && !isnil(t.tc) && t.cur_fn_ret_type != 0 {
 		if items := multi_return_types_from_type(t.tc.parse_type(t.cur_fn_ret_type), total_children) {
 			if child_index >= 0 && child_index < items.len {
+				// Rendering a tuple component drops the caller's main qualifier.
+				if t.active_specialization_main_types.len > 0 {
+					return t.semantic_type_name_in_cur_module(items[child_index])
+				}
 				return items[child_index].source_type_id()
 			}
 		}
@@ -28702,7 +28706,16 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		if is_float_type(target_type) {
-			new_children << t.transform_expr_for_type(child_id, target_type)
+			// Validate a numeric call against its own result type before the
+			// explicit conversion. Arithmetic still needs the float context.
+			mut operand_type := target_type
+			if t.validating_generic_spec && is_call(child) {
+				result_type := t.specialized_expr_type_name(child_id)
+				if is_numeric_type_name(result_type) {
+					operand_type = result_type
+				}
+			}
+			new_children << t.transform_expr_for_type(child_id, operand_type)
 		} else if is_builtin_pointer(target_type) {
 			new_children << t.transform_opaque_pointer_value(child_id)
 		} else {

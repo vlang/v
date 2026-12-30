@@ -241,6 +241,53 @@ pub fn get_string_by_idx(idx int) string {
 
 // type_of returns the type info of the passed value
 pub fn type_of[T](val T) Type {
+	$if native ? {
+		// Native code has no generated reflection table. Materialize the
+		// requested struct from the same field metadata used by $for.
+		$if T is $struct {
+			idx := typeof[T]().idx & 0xff00ffff
+			full_name := typeof[T]().name
+			// Dots in generic arguments belong to the type name.
+			dot := full_name.all_before('[').last_index_u8(`.`)
+			name := full_name[dot + 1..]
+			mod_name := if dot >= 0 { full_name[..dot] } else { 'main' }
+			mut attrs := []VAttribute{}
+			$for attr in T.attributes {
+				attrs << attr
+			}
+			mut fields := []StructField{}
+			$for field in T.fields {
+				mut typ := u64(field.typ)
+				if field.is_option {
+					typ |= u64(1) << (32 + int(VTypeFlag.option))
+				}
+				if field.is_shared {
+					typ |= u64(1) << (32 + int(VTypeFlag.shared_f))
+				}
+				if field.is_atomic {
+					typ |= u64(1) << (32 + int(VTypeFlag.atomic_f))
+				}
+				fields << StructField{
+					name:   field.name
+					typ:    VType(typ)
+					attrs:  field.attributes
+					is_pub: field.is_pub
+					is_mut: field.is_mut
+				}
+			}
+			return Type{
+				name: name
+				idx:  idx
+				sym:  TypeSymbol{
+					name: name
+					mod:  mod_name
+					idx:  idx
+					kind: .struct
+					info: Struct{ attrs: attrs, fields: fields }
+				}
+			}
+		}
+	}
 	return g_reflection.types.filter(it.idx == typeof[T]().idx & 0xff00ffff)[0]
 }
 

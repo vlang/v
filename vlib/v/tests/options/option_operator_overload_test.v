@@ -34,5 +34,12 @@ fn now_delay_optional[T]() SubTestTimeOptional[T] {
 fn test_main() {
 	mut t1 := now_optional[TestTimeOptional]()
 	mut t2 := now_delay_optional[TestTimeOptional]()
-	assert t1 != t2
+	assert t1 == t2
+	assert !(t1 != t2)
+
+	other := SubTestTimeOptional[TestTimeOptional]{
+		iis: 'other'
+		ext: t1.ext
+	}
+	assert t1 != other
 }

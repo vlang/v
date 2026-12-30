@@ -16238,8 +16238,18 @@ fn (t &Transformer) raw_selector_field_type(id NodeId) ?u32 {
 		owner_syntax := source_type_syntax(owner_type_id)
 		// A generic field's raw spelling can name a parameter that shadows a
 		// declared type. Keep the checker's concrete substitution in that case.
-		if owner_syntax.generic_app_valid()
-			|| t.is_type_alias_name(t.trim_pointer_type(canonical_id)) {
+		if owner_syntax.generic_app_valid() {
+			// The checker spells main types without a prefix. Preserve the caller's
+			// result type when reading a function field in an imported specialization.
+			if t.active_specialization_main_types.len > 0 && qualifies_names(t.cur_module) {
+				shape := source_type_shape(canonical_id)
+				if shape.has(.function_compact) || shape.has(.function_spaced) {
+					return t.lock_colliding_main_generic_type_text(canonical_id, t.cur_module)
+				}
+			}
+			return canonical_id
+		}
+		if t.is_type_alias_name(t.trim_pointer_type(canonical_id)) {
 			return canonical_id
 		}
 		// The declaration's spelling names types through the owner's module, so

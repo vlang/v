@@ -136,6 +136,63 @@ fn main() {
 	assert warnings.contains('local moved to the heap: its fixed array storage may escape'), warnings
 }
 
+fn test_fixed_array_receiver_pointer_field_local_borrows_for_scalar_access() {
+	root := os.join_path(os.vtmp_dir(), 'fixed_array_pointer_field_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'main.v'), '@[heap]
+struct Worker {
+mut:
+ n int
+}
+struct Ctx {
+ w &Worker
+ pad [64]u8
+}
+fn (c &Ctx) add() {
+ mut w := unsafe { c.w }
+ w.n++
+}
+fn (c &Ctx) read() int {
+ w := c.w
+ return w.n
+}
+fn (c &Ctx) retain() &u8 {
+ mut w := unsafe { c.w }
+ w.n++
+ return &c.pad[0]
+}
+fn through_local(w &Worker) {
+ c := Ctx{w: w}
+ c.add()
+}
+fn read_local(w &Worker) int {
+ c := Ctx{w: w}
+ return c.read()
+}
+fn retain_storage(w &Worker) &u8 {
+ c := Ctx{w: w}
+ return c.retain()
+}
+fn main() {
+ w := &Worker{}
+ through_local(w)
+ assert read_local(w) == 1
+ assert *retain_storage(w) == 0
+ assert w.n == 2
+ println("OK")
+}
+')!
+	source, binary := build_fixed_array_borrow_fixture(root, [])!
+	run_fixed_array_borrow_fixture(binary)
+	for name in ['through_local', 'read_local'] {
+		body := fixed_array_borrow_body(source, name)
+		assert !body.contains('memdup'), body
+	}
+	body := fixed_array_borrow_body(source, 'retain_storage')
+	assert body.contains('memdup'), body
+}
+
 fn test_fixed_array_element_local_with_implicit_clone_promotes_storage() {
 	root := os.join_path(os.vtmp_dir(), 'fixed_array_borrow_clone_${os.getpid()}')
 	os.mkdir_all(root)!

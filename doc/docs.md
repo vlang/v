@@ -2328,6 +2328,9 @@ Each method in a chain receives the element type produced by the preceding
 method. For example, in `values.map(it.str()).filter(it != '')`, the filter
 receives strings even when `values` is a generic array.
 
+Calling `.first()` or `.last()` directly on a nonempty array returned by `m.keys()`,
+`m.values()`, or `list.clone()` gives an element of that array's element type.
+
 ### Fixed size arrays
 
 Mapping a fixed size array preserves its length and uses the mapping expression or function
@@ -2403,6 +2406,9 @@ This also applies to reference receivers and implicitly referenced arguments whe
 calls a Result-returning function. Handling that Result with `!` or `or` does not itself
 require heap storage for a borrowed local. Pointers carried inside an aggregate still retain
 their original storage when the callee saves or returns them.
+A method can also copy a pointer field into a local and increment a scalar through it
+(e.g. `mut w := unsafe { c.w }` followed by `w.n++`) without moving the receiver to the heap.
+Returning a pointer into the receiver's fixed array still requires durable storage.
 Calls through local function values remain conservative, including values that shadow
 function names.
 Explicitly destroying owned source elements invalidates views of those elements, as with other
@@ -6304,6 +6310,10 @@ An optional pointer such as `?&int` prints the reference marker inside the optio
 for example `Option(&1)`. An absent pointer prints as `Option(none)`. A present nil pointer
 prints as `Option(&nil)` without reading the pointed-to value.
 
+An `if` guard can produce a value of a different type from the unwrapped payload.
+For example, subtracting two `time.Time` values in the success branch and returning
+`time.second` in the fallback branch gives a `time.Duration`.
+
 An option array initializer with fields, such as `?[]int{len: 2, init: 3}`,
 creates a present array. The empty option initializer `?[]int{}` creates `none`.
 
@@ -6442,6 +6452,10 @@ fn multi_return(v int) !(int, int) {
 }
 ```
 
+An individual return value can also be optional. For example, a module can return
+`(?&Item, int)` from a lookup. The status code is available even when the item is absent.
+On success, unwrapping the option gives a reference to the original item.
+
 #### Handling options/results
 
 There are four ways of handling an option/result. The first method is to
@@ -6559,6 +6573,9 @@ fn main() {
 
 ### Generics
 
+An explicit cast to a type parameter converts the operand to the concrete type.
+For example, when `T` is `f32`, `T(text.f64())` converts the method's `f64` result to `f32`.
+
 Generic callback parameters retain their declared return shape while inferring element types.
 For example, `maps.flat_map` requires a callback returning an array, even when its element type
 is inferred from the callback.
@@ -6590,6 +6607,8 @@ module-qualified literals do.
 
 Type arguments retain the module where they are declared when used in a generic struct from
 another module, including arguments inside arrays, pointers, and maps.
+For example, if a callback in `main` returns `[2]Loop`, a generic struct that stores the
+callback keeps the element type `main.Loop` even if its own module declares a `Loop`.
 
 A function can return a concrete generic struct alongside other values, as in
 `(Box[int], int)` or `!(Box[int], int)`. The program can leave the function unused
@@ -6661,6 +6680,9 @@ Inside a generic declaration, its type parameters take precedence over same-name
 types. A concrete single-letter struct can still be passed as a generic type argument.
 Generic struct fields retain their concrete argument types when read or printed, even if a
 module type or imported alias has the same name as the declared type parameter.
+For a field of type `fn () T`, calling the field returns the caller's concrete `T`.
+If `T` is `[]Loop`, the array keeps the caller's element type even when the module
+declaring the field has its own `Loop`.
 
 Currently generic function definitions must declare their type parameters, but in
 future versions, V will infer generic type parameters from single-letter type names in
@@ -6682,6 +6704,10 @@ arguments optional. For `fn identity[T](value T) T`, assigning `identity(3)` to 
 infers `T` as `int` from the argument, then wraps the result in the destination option.
 For a declared optional return such as `fn optional[T](value T) ?T`, a `?f64` destination
 provides `f64` context to untyped numeric literals; typed arguments still determine their own type.
+
+Each nested generic call infers its own type arguments. For example, if `type Id = int`
+and `item` has type `Id`, then `kind(item)` infers `Id` and `kind(1)` infers `int`
+for `fn kind[T](_ T) string`, even inside a generic function specialized for `Id`.
 
 Nested generic calls preserve reference return types when passed directly to another generic
 call, including references stored as map values.
@@ -13216,6 +13242,14 @@ TypeScript) to run under node with `--inspect-brk`. Generics, sum types,
 interfaces, methods and C interop are not supported yet; unsupported
 constructs emit `undefined` with a `js:`/`ts:` warning.
 
+The JS and TS backends declare storage for referenced module globals before calling
+`init()`. An importing module can read and assign a public global such as `counter.count`
+through the module name or an import alias. Integer division with these globals
+truncates toward zero for both `/` and `/=`.
+Scalar globals can use their zero value or a literal initializer. A `rune` global
+without an initializer starts at `rune(0)`. Assigning
+an unsupported interface conversion produces a warning and stores `undefined`.
+
 For all supported options check the latest help:
 `v help build-js` and `v help build-ts`
 
@@ -13380,6 +13414,11 @@ a dynamic array's `.data`. Ordinary V fixed-array parameters still require array
 Typed pointers must use the C element representation. For a C `int` array declared as
 `fn C.sum(values [2]int) int`, use `i32` storage such as `values := [i32(10), 20]` and
 pass `&values[0]`; V's platform-width `int` storage is incompatible on 64-bit targets.
+
+When a matching `fn C.` declaration calls a V function exported in the same program,
+pass a V `[N]int` value directly. The export wrapper keeps the V element width for both
+fixed-array literals and variables. Scalar `int` parameters still use C `int`.
+
 Safe C calls also check explicitly sized numeric pointer types. An `&i32` cannot be passed
 where `&i64` is declared: create an `i64` value and pass its address. The pointed-to values
 must have the same storage width and integer or floating-point representation.

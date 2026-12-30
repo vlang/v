@@ -987,6 +987,33 @@ fn test_value_opt_errors_on_missing_chained_array_index() ! {
 	}
 }
 
+fn test_value_rejects_invalid_array_indices() ! {
+	doc := parse_text('a: [10, 20, [30, 31]]\nm: {n: [{o: 1}, {o: 2}]}\n')!
+	for key in ['a[x]', 'a[]', 'a[+1]', 'a[-1]', 'a[ 1 ]', 'a[1', 'a[', 'a[0x1]', 'a[0_1]', 'a[1e0]',
+		'a[3]', 'a[4294967296]', 'a[18446744073709551616]', 'a[2][x]', 'a[2][1', 'a[0]z', 'a[1]]',
+		'a[2]z[1]', 'a[2] [1]', 'a[2]][1]', 'a[[1]]', 'm.n[x].o', 'm.n[1]o'] {
+		assert doc.value(key) is Null, key
+		if value := doc.value_opt(key) {
+			assert false, 'expected an error for ${key}, got ${value}'
+		}
+	}
+	root := parse_text('[1, 2]')!
+	for key in ['[x]', '[]', '[0]z'] {
+		assert root.value(key) is Null, key
+		if value := root.value_opt(key) {
+			assert false, 'expected an error for ${key}, got ${value}'
+		}
+	}
+	assert doc.value('a[1]').int() == 20
+	assert doc.value('a[01]').int() == 20
+	assert doc.value('a[2][1]').int() == 31
+	assert doc.value('a[2].[1]').int() == 31
+	assert doc.value('a.[2].[1]').int() == 31
+	assert doc.value('m.n[1].o').int() == 2
+	assert doc.value('m.n[1]..o').int() == 2
+	assert root.value('[0]').int() == 1
+}
+
 fn test_parse_skips_yaml_directives() ! {
 	// `%YAML`, `%TAG`, and any other `%`-prefixed directive line is consumed
 	// without becoming part of the document.
@@ -1281,6 +1308,44 @@ fn test_double_quoted_yaml_escapes() ! {
 	}
 }
 
+fn test_double_quoted_control_and_unicode_escapes() ! {
+	for escape, expected in {
+		r'\0':         [u8(0)]
+		r'\a':         [u8(0x07)]
+		r'\v':         [u8(0x0b)]
+		r'\e':         [u8(0x1b)]
+		r'\N':         [u8(0xc2), 0x85]
+		r'\_':         [u8(0xc2), 0xa0]
+		r'\L':         [u8(0xe2), 0x80, 0xa8]
+		r'\P':         [u8(0xe2), 0x80, 0xa9]
+		r'\U00000041': [u8(0x41)]
+		r'\U0000D7FF': [u8(0xed), 0x9f, 0xbf]
+		r'\U0000E000': [u8(0xee), 0x80, 0x80]
+		r'\U0001F600': [u8(0xf0), 0x9f, 0x98, 0x80]
+		r'\U0010FFFF': [u8(0xf4), 0x8f, 0xbf, 0xbf]
+	} {
+		text := expected.bytestr()
+		// The escape ends the first string and is followed by text in the second.
+		assert parse_text('a: "x${escape}"')!.value('a').string().bytes() == 'x${text}'.bytes()
+		assert parse_text('a: "${escape}1"')!.value('a').string().bytes() == '${text}1'.bytes()
+		assert parse_text('a: ["${escape}", b]')!.value('a[0]').string().bytes() == expected
+		doc := parse_text('"k${escape}": "v${escape}"')!
+		assert doc.root.as_map()['k${text}']!.string() == 'v${text}'
+		assert parse_text('{"k${escape}": v}')!.root.as_map()['k${text}']!.string() == 'v'
+		assert parse_text(doc.to_yaml())!.root.as_map()['k${text}']!.string() == 'v${text}'
+		assert parse_text(doc.to_json())!.root.as_map()['k${text}']!.string() == 'v${text}'
+		assert json2.decode[map[string]string](doc.to_json())!['k${text}'] == 'v${text}'
+	}
+	for escape in [r'\U', r'\U0001F60', r'\U0001F60G', r'\U00110000', r'\U80000041', r'\UFFFFFFFF',
+		r'\U0000D800', r'\U0000DFFF'] {
+		for input in ['a: "${escape}"', 'a: ["${escape}"]', '"${escape}": a'] {
+			if _ := parse_text(input) {
+				assert false, input
+			}
+		}
+	}
+}
+
 fn test_plain_mapping_keys_and_values() ! {
 	doc := parse_text('a: &k name\n*k : x\nbla"keks: foo\ntext: b\n  c\nurl: https://example.com')!
 	assert doc.value('name').string() == 'x'
@@ -1312,6 +1377,29 @@ fn test_flow_mapping_entries_and_separators() ! {
 			assert false
 		}
 	}
+}
+
+// The exact JSON also checks the number of entries in each mapping.
+fn test_colons_in_plain_flow_keys() ! {
+	assert parse_text('m: {http://x: 1}')!.to_json() == '{"m":{"http://x":1}}'
+	assert parse_text('{a::b: 1}')!.to_json() == '{"a::b":1}'
+	assert parse_text('{http://x, y: 1}')!.to_json() == '{"http://x":null,"y":1}'
+	assert parse_text('[http://x: 1]')!.to_json() == '[{"http://x":1}]'
+	// Without white space or a flow indicator after it, the colon belongs to the key.
+	assert parse_text('{a:1}')!.to_json() == '{"a:1":null}'
+}
+
+fn test_flow_indicators_after_key_colons() ! {
+	assert parse_text('{a:[1,2]}')!.to_json() == '{"a":[1,2]}'
+	assert parse_text('{a:{b: 1}}')!.to_json() == '{"a":{"b":1}}'
+	assert parse_text('m: {k:[1, 2], j:{z: 1}}')!.to_json() == '{"m":{"k":[1,2],"j":{"z":1}}}'
+	assert parse_text('{a: {b:[1]}}')!.to_json() == '{"a":{"b":[1]}}'
+	assert parse_text('[a:[1]]')!.to_json() == '[{"a":[1]}]'
+	assert parse_text('[a:{b: 1}]')!.to_json() == '[{"a":{"b":1}}]'
+	assert parse_text('{a:}')!.to_json() == '{"a":null}'
+	assert parse_text('{a:, b: 2}')!.to_json() == '{"a":null,"b":2}'
+	assert parse_text('{"a":1}')!.to_json() == '{"a":1}'
+	assert parse_text("{'a':1}")!.to_json() == '{"a":1}'
 }
 
 fn test_flow_scalar_alias_keys() ! {

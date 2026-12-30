@@ -1109,8 +1109,8 @@ fn parse_scalar(text string) !Any {
 
 // parse_quoted_string unquotes a YAML scalar wrapped in matching `"` or `'`
 // quotes. Single-quoted strings only undouble `''` to `'`. Double-quoted
-// strings honor the YAML 1.2 §5.7 escape set (`\b \f \n \r \t \" \\ \/
-// \xXX \uXXXX`), escaped spaces, tabs and line continuations.
+// strings honor the YAML 1.2 §5.7 escape set (`\0 \a \b \t \n \v \f \r \e \" \/
+// \\ \N \_ \L \P \xXX \uXXXX \UXXXXXXXX`), escaped spaces, tabs and line continuations.
 fn parse_quoted_string(src string) !string {
 	if src.len < 2 {
 		return error('yaml: invalid quoted string')
@@ -1164,6 +1164,25 @@ fn parse_quoted_string(src string) !string {
 			}
 			`t` {
 				out << `\t`
+			}
+			`0` { out << rune(0).str().bytes() }
+			`a` { out << `\a` }
+			`v` { out << `\v` }
+			`e` { out << rune(0x1b).str().bytes() }
+			`N` { out << rune(0x85).str().bytes() }
+			`_` { out << rune(0xa0).str().bytes() }
+			`L` { out << rune(0x2028).str().bytes() }
+			`P` { out << rune(0x2029).str().bytes() }
+			`U` {
+				if i + 8 >= inner.len {
+					return error('yaml: invalid unicode escape')
+				}
+				codepoint := u32(inner[i + 1..i + 9].parse_uint(16, 32)!)
+				if codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff) {
+					return error('yaml: invalid unicode code point')
+				}
+				out << rune(codepoint).str().bytes()
+				i += 8
 			}
 			`x` {
 				if i + 2 >= inner.len || !inner[i + 1].is_hex_digit() || !inner[i + 2].is_hex_digit() {
