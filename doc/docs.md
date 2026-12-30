@@ -2328,6 +2328,9 @@ Each method in a chain receives the element type produced by the preceding
 method. For example, in `values.map(it.str()).filter(it != '')`, the filter
 receives strings even when `values` is a generic array.
 
+Calling `.first()` or `.last()` directly on a nonempty array returned by `m.keys()`,
+`m.values()`, or `list.clone()` gives an element of that array's element type.
+
 ### Fixed size arrays
 
 Mapping a fixed size array preserves its length and uses the mapping expression or function
