@@ -2558,12 +2558,31 @@ pub fn make() Box[int] {
 	run_good_main_fixture_project(v_bin, 'imported_calls_and_type_resolution', cases, mut files)
 }
 
-fn test_array_stringification_and_sum_variants() {
-	v_bin := build_v_review_transform()
-	mut files := {
-		'other/event.v': 'module other\n\npub struct ForeignEvent {\npub:\n\ttouches int\n}\n\npub type Event = ForeignEvent\n'
+const array_and_result_fixtures = &TransformRuntimeFixtures{}
+
+fn run_array_and_result_cases(cases []TransformFixture) {
+	mut fixtures := array_and_result_fixtures
+	if fixtures.bin == '' {
+		mut all := array_stringification_and_sum_variant_cases()
+		all << result_return_payload_cases()
+		mut files := {
+			'other/event.v': 'module other\n\npub struct ForeignEvent {\npub:\n\ttouches int\n}\n\npub type Event = ForeignEvent\n'
+			'pat/pat.v':     "module pat\n\nfn source() ![]string {\n\treturn ['ok']\n}\n\npub fn from_path() ![]string {\n\treturn source() or {\n\t\treturn error(err.msg())\n\t}\n}\n"
+			'kind.v':        'enum Kind {\n\tleft\n\tright\n}\n'
+			'm/m.v':         'module m\n\npub struct Match {\npub:\n\tn int\n}\n\npub struct Inner {\npub:\n\tn int\n}\n\npub fn (inner Inner) pair(label string) !(Match, []string) {\n\treturn Match{\n\t\tn: inner.n\n\t}, [label]\n}\n'
+		}
+		fixtures.bin = compile_good_main_fixture_project(build_v_review_transform(),
+			'array_and_result', all, mut files)
 	}
-	run_good_main_fixture_project(v_bin, 'array_stringification_and_sum_variants', [
+	run_module_cases(fixtures.bin, cases)
+}
+
+fn test_array_stringification_and_sum_variants() {
+	run_array_and_result_cases(array_stringification_and_sum_variant_cases())
+}
+
+fn array_stringification_and_sum_variant_cases() []TransformFixture {
+	return [
 		TransformFixture{'array_str_local_struct_imported_alias_collision', "module main
 
 import other
@@ -2615,7 +2634,7 @@ fn main() {
 	println(extract[Value](Value(i32(42))))
 }
 ', '42'},
-	], mut files)
+	]
 }
 
 fn test_review_value_and_call_runtime() {
@@ -5718,13 +5737,11 @@ fn check_heap_escaping_amp_reassign_source_c(c_source string) {
 }
 
 fn test_result_return_payloads() {
-	v_bin := build_v_review_transform()
-	mut files := {
-		'pat/pat.v': "module pat\n\nfn source() ![]string {\n\treturn ['ok']\n}\n\npub fn from_path() ![]string {\n\treturn source() or {\n\t\treturn error(err.msg())\n\t}\n}\n"
-		'kind.v':    'enum Kind {\n\tleft\n\tright\n}\n'
-		'm/m.v':     'module m\n\npub struct Match {\npub:\n\tn int\n}\n\npub struct Inner {\npub:\n\tn int\n}\n\npub fn (inner Inner) pair(label string) !(Match, []string) {\n\treturn Match{\n\t\tn: inner.n\n\t}, [label]\n}\n'
-	}
-	run_good_main_fixture_project(v_bin, 'result_return_payloads', [
+	run_array_and_result_cases(result_return_payload_cases())
+}
+
+fn result_return_payload_cases() []TransformFixture {
+	return [
 		TransformFixture{'imported_result_array_return_or', "module main
 
 import pat
@@ -5790,7 +5807,7 @@ fn main() {
 	println(int_str(mat.n) + ':' + groups[0])
 }
 ", '2:right'},
-	], mut files)
+	]
 }
 
 fn test_ownership_dispatch_and_copies() {
