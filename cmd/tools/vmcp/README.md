@@ -64,7 +64,9 @@ Module listings accept `limit` (default 100) and `offset` (default 0).
 Nonpositive limits use the default; negative offsets start at zero. An offset past
 the last symbol returns an empty page. `symbol_count` remains the total, while
 `returned` and `truncated` describe the page. Queries for a specific member return
-that member in full. An undocumented member returns a single `found` field set to
+that member in full. Function and method signatures include parameters, as in
+`fn write_file(path string, text string) !` for `os.write_file`.
+An undocumented member returns a single `found` field set to
 `false` and a hint.
 
 `v_files` defaults to 500 entries and caps explicit limits at 2000.
