@@ -256,7 +256,7 @@ pub fn (mut p Parser) read_option() !(string, string) {
 	mut value := ''
 	if p.is_cur('{') {
 		p.skip_balanced('{', '}')!
-	} else if p.cur.kind == .str || p.cur.kind == .number {
+	} else if p.cur.kind in [.str, .number, .float_literal] {
 		value = p.advance().text
 	} else {
 		value = p.parse_dotted_name()!
@@ -586,7 +586,7 @@ fn (mut p Parser) skip_option_value() ! {
 		p.skip_balanced('{', '}')!
 		return
 	}
-	if p.cur.kind == .str || p.cur.kind == .number {
+	if p.cur.kind in [.str, .number, .float_literal] {
 		p.advance()
 		return
 	}

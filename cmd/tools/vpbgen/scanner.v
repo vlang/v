@@ -6,6 +6,7 @@ import os
 pub enum TokenKind {
 	ident
 	number
+	float_literal
 	str
 	punct
 	eof
@@ -143,6 +144,8 @@ fn (mut s Scanner) scan_number(here Pos) !Token {
 	if s.text[s.pos] == `-` {
 		out << s.advance()
 	}
+	mut kind := TokenKind.number
+	is_hex := s.peek(0) == `0` && s.peek(1) in [`x`, `X`]
 	for s.pos < s.text.len {
 		b := s.text[s.pos]
 		if !b.is_digit() && b != `.` && b != `x` && b != `X` && !is_hex_digit(b) && b != `_` {
@@ -154,9 +157,15 @@ fn (mut s Scanner) scan_number(here Pos) !Token {
 			break
 		}
 		out << s.advance()
+		if b == `.` || (!is_hex && b in [`e`, `E`]) {
+			kind = .float_literal
+			if b != `.` && s.peek(0) in [`+`, `-`] && s.peek(1).is_digit() {
+				out << s.advance()
+			}
+		}
 	}
 	return Token{
-		kind: .number
+		kind: kind
 		text: out.bytestr()
 		pos:  here
 	}
