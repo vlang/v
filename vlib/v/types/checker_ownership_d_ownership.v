@@ -6055,7 +6055,19 @@ fn (mut tc TypeChecker) ownership_prescan_appended_value_is_fresh(id flat.NodeId
 		}
 		return true
 	}
-	return tc.ownership_prescan_fresh_array_element(id, loop_types)
+	return tc.ownership_prescan_is_self_call(id, loop_types)
+		|| tc.ownership_prescan_fresh_array_element(id, loop_types)
+}
+
+// ownership_prescan_is_self_call reports whether `id` calls the function that the prescan is
+// checking now. `rows << find(n - 1)` in `find` needs no other proof: if all other values are
+// new, then the inner call returns new values too, because the recursion must end.
+fn (mut tc TypeChecker) ownership_prescan_is_self_call(id flat.NodeId, local_types map[string]Type) bool {
+	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	if node.kind != .call { return false }
+	info := tc.ownership_prescan_call_info(*node, local_types) or { return false }
+	return info.name == tc.ownership_state().cur_fn
+		&& (tc.fn_type_files[info.name] or { tc.cur_file }) == tc.cur_file
 }
 
 // ownership_prescan_appended_field_is_fresh reports whether the value of a field of a struct
