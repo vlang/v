@@ -1128,6 +1128,14 @@ fn test_block_scalar_indentation_and_folding() ! {
 	assert parse_text('a: >\n  x\n\n    y\n    z\n\n  w')!.value('a').string() == 'x\n\n  y\n  z\n\nw\n'
 }
 
+fn test_quoted_line_folding_at_boundaries() ! {
+	assert parse_text('a: "\n\n  x"')!.value('a').string() == '\nx'
+	assert parse_text("a: 'x\n  \n  '")!.value('a').string() == 'x\n'
+	assert parse_text('a: "\n  "')!.value('a').string() == ' '
+	assert parse_text("a: '\n  \n  \n  '")!.value('a').string() == '\n\n'
+	assert parse_text('a: "\n  x\n  y\n  "')!.value('a').string() == ' x y '
+}
+
 fn test_double_quoted_yaml_escapes() ! {
 	assert parse_text('a: "x\\\n\n  y"')!.value('a').string() == 'x\ny'
 	assert parse_text('a: "x\\\n\n  \n  y"')!.value('a').string() == 'x\n\ny'

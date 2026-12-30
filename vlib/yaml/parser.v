@@ -1176,60 +1176,33 @@ fn join_escaped_lines(body string) string {
 	return out.str()
 }
 
-// fold_quoted_inner applies YAML 1.2 §7.3 line folding rules to the body of a
-// quoted scalar (the chars between the opening and closing quote): adjacent
-// non-blank content lines fold to a single space, runs of N consecutive line
-// breaks collapse to N-1 literal newlines, and leading whitespace inside
-// continuation lines is stripped. A leading or trailing empty line folds to a
-// single space (§7.3.1).
+// fold_quoted_inner folds unescaped breaks in quoted scalars (YAML 1.2 §6.5).
+// The two quotes bound the first and last lines, even when those lines have
+// no text. Only empty lines between them count as extra breaks.
 fn fold_quoted_inner(inner string) string {
 	if !inner.contains_u8(`\n`) {
 		return inner
 	}
 	lines := inner.split('\n')
-	n := lines.len
-	mut trimmed := []string{cap: n}
-	for i := 0; i < n; i++ {
-		line := lines[i]
-		if i == 0 && i != n - 1 {
-			trimmed << line.trim_right(' \t')
-		} else if i == n - 1 && i != 0 {
-			trimmed << line.trim_left(' \t')
-		} else {
-			trimmed << line.trim(' \t')
-		}
-	}
-	has_pre := trimmed[0] == ''
-	has_post := trimmed[n - 1] == ''
 	mut sb := strings.new_builder(inner.len)
-	if has_pre {
-		sb.write_u8(` `)
-	}
-	start := if has_pre { 1 } else { 0 }
-	end := if has_post { n - 1 } else { n }
+	sb.write_string(lines[0].trim_right(' \t'))
 	mut blanks := 0
-	mut wrote := false
-	for i := start; i < end; i++ {
-		f := trimmed[i]
-		if f == '' {
+	for i in 1 .. lines.len {
+		last := i == lines.len - 1
+		line := if last { lines[i].trim_left(' \t') } else { lines[i].trim(' \t') }
+		if !last && line == '' {
 			blanks++
 			continue
 		}
-		if wrote {
-			if blanks == 0 {
-				sb.write_u8(` `)
-			} else {
-				for _ in 0 .. blanks {
-					sb.write_u8(`\n`)
-				}
+		if blanks == 0 {
+			sb.write_u8(` `)
+		} else {
+			for _ in 0 .. blanks {
+				sb.write_u8(`\n`)
 			}
 		}
 		blanks = 0
-		sb.write_string(f)
-		wrote = true
-	}
-	if has_post {
-		sb.write_u8(` `)
+		sb.write_string(line)
 	}
 	return sb.str()
 }

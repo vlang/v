@@ -12,6 +12,8 @@ YAML spellings for nonfinite numbers.
 Block mappings support anchored scalar keys and explicit `? key` entries.
 A following `: value` line supplies the value. An omitted value becomes null.
 Spaces establish indentation. A tab can separate those spaces from a scalar.
+In single- and double-quoted scalars, one unescaped line break folds to a space.
+Two consecutive breaks give one newline, three give two, and so on, even next to a quote.
 
 Block scalars accept a single indentation digit from 1 to 9 and an optional chomping indicator.
 Tabs after the required spaces in a block scalar are part of the content.
