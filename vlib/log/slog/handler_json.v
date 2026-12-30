@@ -60,6 +60,13 @@ fn (h &JSONHandler) render_and_write(r Record, batches []AttrBatch) {
 	append_str(mut s.buf, ',"msg":')
 	append_json_string(mut s.buf, r.msg)
 
+	has_logger := r.logger != ''
+	if has_logger {
+		append_str(mut s.buf, ',"logger":')
+		append_json_string(mut s.buf, r.logger)
+	}
+
+	has_source := opts.add_source && r.source != none
 	if opts.add_source {
 		if src := r.source {
 			append_str(mut s.buf, ',"source":{"file":')
@@ -72,7 +79,7 @@ fn (h &JSONHandler) render_and_write(r Record, batches []AttrBatch) {
 		}
 	}
 
-	emit_batches(mut s.buf, batches)
+	emit_batches(mut s.buf, batches, has_source, has_logger)
 	append_byte(mut s.buf, '}')
 	append_byte(mut s.buf, '\n')
 	s.writer.write(s.buf) or {}
@@ -82,14 +89,14 @@ fn (h &JSONHandler) render_and_write(r Record, batches []AttrBatch) {
 // (`"g1":{"g2":{...}}`). Consecutive batches share the groups they have in
 // common, so attributes added before a with_group stay outside of it. Groups
 // are opened lazily, so a group without renderable fields is not emitted.
-fn emit_batches(mut buf []u8, batches []AttrBatch) {
+fn emit_batches(mut buf []u8, batches []AttrBatch, has_source bool, has_logger bool) {
 	mut open := []string{}
 	// The top level object already holds time, level and msg.
 	mut first := false
 	for b in batches {
 		mut has_fields := false
 		for a in b.attrs {
-			if !is_reserved_key(b.groups, a.key) {
+			if !is_reserved_key(b.groups, a.key, has_source, has_logger) {
 				has_fields = true
 				break
 			}
@@ -117,7 +124,7 @@ fn emit_batches(mut buf []u8, batches []AttrBatch) {
 			first = true
 		}
 		for a in b.attrs {
-			if is_reserved_key(b.groups, a.key) {
+			if is_reserved_key(b.groups, a.key, has_source, has_logger) {
 				continue
 			}
 			if !first {
