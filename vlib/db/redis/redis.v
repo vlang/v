@@ -393,7 +393,8 @@ pub fn (mut db DB) hget[T](key string, m_key string) !T {
 	return bulk_value[T](resp, 'hget')
 }
 
-// hgetall retrieves all fields and values of a hash. Supported value types: string, int, []u8
+// hgetall retrieves all fields and values of a hash.
+// Values can be strings, signed or unsigned integers, or []u8.
 pub fn (mut db DB) hgetall[T](key string) !map[string]T {
 	// HGETALL user:1
 	// *2\r\n$7\r\nHGETALL\r\n$6\r\nuser:1\r\n
@@ -505,31 +506,25 @@ pub fn (mut db DB) hgetall[T](key string) !map[string]T {
 							}
 						}
 
-						v := match val_val {
-							[]u8 { val_val.bytestr().i64() }
-							string { val_val.i64() }
-							i64 { val_val }
+						result[k] = match val_val {
+							[]u8, string { bulk_value[T](val_val, 'hgetall')! }
+							i64 { T(val_val) }
 							else {
 								return CommandError{ message: '`hgetall()`: unexpected value type: ${val_val.type_name()}' }
 							}
 						}
-
-						result[k] = T(v)
 					}
 					return result
 				}
 				map[string]RedisValue {
 					for k, v in resp {
-						n := match v {
-							[]u8 { v.bytestr().i64() }
-							string { v.i64() }
-							i64 { v }
+						result[k] = match v {
+							[]u8, string { bulk_value[T](v, 'hgetall')! }
+							i64 { T(v) }
 							else {
 								return CommandError{ message: '`hgetall()`: unexpected value type in map: ${v.type_name()}' }
 							}
 						}
-
-						result[k] = T(n)
 					}
 					return result
 				}
@@ -549,16 +544,13 @@ pub fn (mut db DB) hgetall[T](key string) !map[string]T {
 							}
 						}
 
-						n := match val_val {
-							[]u8 { val_val.bytestr().i64() }
-							string { val_val.i64() }
-							i64 { val_val }
+						result[k] = match val_val {
+							[]u8, string { bulk_value[T](val_val, 'hgetall')! }
+							i64 { T(val_val) }
 							else {
 								return CommandError{ message: '`hgetall()`: unexpected value type in RedisMap: ${val_val.type_name()}' }
 							}
 						}
-
-						result[k] = T(n)
 					}
 					return result
 				}
