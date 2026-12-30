@@ -217,6 +217,8 @@ pub fn (mut c Cipher) reset() {
 // set_counter sets Cipher's counter
 pub fn (mut c Cipher) set_counter(ctr u64) {
 	c.Stream.set_ctr(ctr)
+	c.wipe_block()
+	c.length = 0
 }
 
 // counter returns a current underlying counter value, as u64.
