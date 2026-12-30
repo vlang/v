@@ -299,6 +299,10 @@ the buffer information used to follow later writes through a view.
 If the address of the local header has been taken, the verifier still keeps
 the target's length across these assignments. It treats exposed elements
 as unknown and checks the next index or pop against the retained length.
+After a direct write to `len`, including `a.len -= 1` and `a.len--`, the
+verifier uses the updated length under the same conditions. Both built-in
+pops shorten the exposed local array by one. The verifier checks for negative
+lengths but does not establish that the allocation is large enough.
 
 For `type Scores = []int`, a direct `mut a := Scores([1, 2])` uses the underlying
 array for `a[i]`, `a[i] = x` and `a[i] += x` on the C backend. A named initializer such as

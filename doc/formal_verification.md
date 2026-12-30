@@ -980,6 +980,15 @@ side still preserves that array's length. The verifier can use this length
 to check a subsequent index or pop. It can lose track of the elements and
 of the length after a call that might resize the array.
 
+For a direct write to `a.len` with a side-effect-free right-hand side, the
+verifier checks that the new length is nonnegative and uses it for later
+bounds checks, even after `ptr := &a`. It also tracks `a.len++` and `a.len--`.
+For example, shortening a four-element array with `unsafe { a.len = 2 }`
+makes `a[2]` out of bounds. A saved view keeps its own length. A successful
+built-in `pop()` or `pop_left()` then reduces `a.len` to one. The verifier
+leaves exposed element values unknown and does not check that a new length
+fits the allocation.
+
 Reassigning a local array to a fresh literal, an initializer such as
 `[]int{len: 2, init: 5}` or a built-in clone also leaves a saved slice on
 the old buffer. The verifier tracks these replacements when the operands

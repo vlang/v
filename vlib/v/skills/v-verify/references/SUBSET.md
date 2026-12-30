@@ -178,6 +178,29 @@ fn main() {
 }
 ```
 
+After taking a local array's address, a direct write to `a.len` with a
+side-effect-free right-hand side changes the bounds used for later reads and
+pops. A saved slice keeps its own length.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7, 11, 13]
+	mut part := unsafe { a[..] }
+	ptr := &a
+	unsafe {
+		a.len = 3
+		a.len--
+	}
+	assert a.len == 2 && part.len == 4
+	_ = a[1]
+	a.pop()
+	assert a.len == 1
+	_ = ptr
+}
+```
+
 To copy a named dynamic integer or Boolean array, put a single spread first
 in a local declaration or reassignment. You can follow it with plain literals
 or local variables of the element type. A spread copies the current elements
