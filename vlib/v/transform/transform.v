@@ -4880,11 +4880,20 @@ fn (mut t Transformer) collect_types() {
 					} else {
 						flat.empty_node
 					}
-					raw_field_typ := (if f.typ != 0 {
+					mut raw_field_typ := (if f.typ != 0 {
 						f.typ
 					} else {
 						f.source_value_id()
 					})
+					if !isnil(t.tc) && has_shape(raw_field_typ, .leading_bracket)
+						&& has_shape(raw_field_typ, .dotted) {
+						// Users of a generic struct read this text with their own imports.
+						syntax := source_type_syntax(raw_field_typ)
+						if syntax.first_bracket_closed() {
+							length := t.tc.module_length_text_in_file(syntax.first_bracket_length(), cur_file)
+							raw_field_typ = flat.source_type_composition_two(.fixed_array, length, syntax.first_bracket_base())
+						}
+					}
 					field_typ := t.normalize_field_type(raw_field_typ, owner_type)
 
 					fields << FieldInfo{

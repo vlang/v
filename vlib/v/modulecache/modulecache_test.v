@@ -2100,7 +2100,7 @@ fn test_source_signature_record_tells_the_declared_modules() {
 	}
 	first := os.join_path(root, 'first.v')
 	second := os.join_path(root, 'second.v')
-	os.write_file(first, '// a comment\nmodule sample\n\npub fn first() {}\n')!
+	os.write_file(first, '// a comment\nmodule sample\n\nimport other.sample\n\npub fn first() {}\n')!
 	os.write_file(second, 'fn main() {}\n')!
 	os.utime(first, int(time.now().unix() - 100), int(time.now().unix() - 100))!
 	os.utime(second, int(time.now().unix() - 100), int(time.now().unix() - 100))!
@@ -2119,9 +2119,13 @@ fn test_source_signature_record_tells_the_declared_modules() {
 	assert details.declared_modules.len == 2
 	recorded := m.recorded_declared_modules([second, first]) or { panic('no record') }
 	assert recorded == {
-		os.real_path(first):  'sample'
-		os.real_path(second): ''
+		os.real_path(first):  DeclaredModule{
+			name:            'sample'
+			own_name_import: 'other.sample'
+		}
+		os.real_path(second): DeclaredModule{}
 	}
+	assert m.source_signature_details([second, first]).declared_modules == details.declared_modules
 	os.write_file(second, 'module other\n')!
 	os.utime(second, int(time.now().unix() - 50), int(time.now().unix() - 50))!
 	assert m.recorded_declared_modules([first, second]) == none

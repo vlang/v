@@ -10520,7 +10520,7 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 	if nested_bound_id := nested_fixed_array_bound_id(node.typ) {
 		nested_bound := flat.source_type_name(nested_bound_id)
 		if tc.fixed_array_bound_type_diagnostic(nested_bound, nested_bound_id) == none
-			&& tc.const_int_value(nested_bound, []string{}) == none
+			&& tc.const_length_value(nested_bound_id, tc.cur_module, tc.cur_file) == none
 			&& !fixed_array_bound_is_sizeof(nested_bound) {
 			tc.record_error_at(.assignment_mismatch, 'fixed array size cannot use non-constant value',
 				id, tc.nested_fixed_array_bound_pos(node, nested_bound))
@@ -10537,7 +10537,7 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 					&& flat.source_type_shape(bound_id).has(.dotted) {
 					tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: 0)', id, bound_pos)
 				}
-			} else if fixed_size := tc.const_int_value(bound, []string{}) {
+			} else if fixed_size := tc.const_length_value(bound_id, tc.cur_module, tc.cur_file) {
 				if fixed_size <= 0 {
 					tc.record_error_at(.assignment_mismatch, 'fixed size cannot be zero or negative (fixed_size: ${fixed_size})', id, bound_pos)
 				}

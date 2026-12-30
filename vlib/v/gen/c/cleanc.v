@@ -16943,7 +16943,7 @@ fn (g &FlatGen) const_ref_name_from_node(node &flat.Node) string {
 			mut resolved_base := base.value
 			if module_name := g.import_alias_module_for_file(base.value, g.node_source_file(node)) {
 				resolved_base = module_name
-			} else if module_name := g.selector_base_module_for_member(base.value, node.value) {
+			} else if module_name := g.selector_base_module_for_member(base.value, node.value, node) {
 				resolved_base = module_name
 			}
 			return g.const_ref_name('${resolved_base}.${node.value}')
@@ -17042,11 +17042,16 @@ fn (g &FlatGen) const_ref_name_from_node_cached_for_collect(node flat.Node, uniq
 			|| g.current_module_global_type_for_ident(base.value) != none {
 			return ''
 		}
-		cache_key := '${g.tc.cur_file}|${g.tc.cur_module}|selector|${base.value}|${node.value}'
+		file := if selector_base_names_module(base.value, g.tc.cur_module) {
+			g.node_source_file(&node)
+		} else {
+			g.tc.cur_file
+		}
+		cache_key := '${file}|${g.tc.cur_module}|selector|${base.value}|${node.value}'
 		if cached := cache[cache_key] {
 			return cached
 		}
-		resolved_base := g.selector_base_module_for_member(base.value, node.value) or {
+		resolved_base := g.selector_base_module_for_member(base.value, node.value, &node) or {
 			base.value
 		}
 		const_name := g.const_ref_name_fast_for_collect('${resolved_base}.${node.value}', unique_index)
@@ -19828,7 +19833,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 						return
 					}
 				}
-				if storage := g.current_module_selector_const_name(base.value, node.value) {
+				if storage := g.current_module_selector_const_name(base.value, node.value, node) {
 					g.write(g.const_ident_c_name(storage))
 					return
 				}
@@ -19892,6 +19897,11 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 					imported_selector_module = g.import_alias_module_for_file(base.value, source_file) or {
 						g.import_alias_module_for_file(base.value, g.tc.cur_file) or { '' }
 					}
+					if imported_selector_module.len > 0
+						&& selector_base_names_module(base.value, g.tc.cur_module) {
+						own_or_imported := g.selector_base_module_for_member(base.value, node.value, node)
+						imported_selector_module = own_or_imported or { '' }
+					}
 				}
 			}
 			mut enum_selector_qbase := if base.kind == .ident && base.value != 'C' && !base_is_local {
@@ -19919,7 +19929,13 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			if enum_selector_qbase == 0 && base.kind == .selector && base.children_count > 0 && base.value.len > 0 && base.value[0] >= `A` && base.value[0] <= `Z` {
 				base_base := g.a.child_node(&base, 0)
 				if base_base.kind == .ident && base_base.value != 'C' && base_base.value.len > 0 && base_base.value[0] >= `a` && base_base.value[0] <= `z` && !g.selector_base_is_value(base_base.value) {
-					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${base_base.value}.${base.value}')) or {
+					mut enum_module := base_base.value
+					if selector_base_names_module(enum_module, g.tc.cur_module) {
+						enum_module = g.selector_base_module_for_member(enum_module, base.value, &base) or {
+							enum_module
+						}
+					}
+					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${enum_module}.${base.value}')) or {
 						u32(0)
 					}
 				}
@@ -20095,8 +20111,8 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				g.write(g.field_c_name(base_type0, node.value))
 			} else if base.kind == .ident && !g.selector_base_is_local_value(base.value)
 				&& g.global_type_for_ident(base.value) == none
-				&& g.selector_base_is_module(base.value, node.value) {
-				mod := g.selector_base_module_for_member(base.value, node.value) or { '' }
+				&& g.selector_base_is_module(base.value, node.value, node) {
+				mod := g.selector_base_module_for_member(base.value, node.value, node) or { '' }
 				short_mod := if mod.contains('.') {
 					mod.all_after_last('.')
 				} else {

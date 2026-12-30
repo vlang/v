@@ -1848,7 +1848,7 @@ fn (mut t Transformer) fixed_array_sum_literal_expr(expr_id NodeId, expr Node, r
 		fixed_len := if length_syntax.decimal() {
 			length_syntax.decimal_value()
 		} else if !isnil(t.tc) {
-			t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) or { continue }
+			t.const_length_value(length_id) or { continue }
 		} else {
 			continue
 		}

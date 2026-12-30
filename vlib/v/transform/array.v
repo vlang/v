@@ -1192,7 +1192,7 @@ fn (mut t Transformer) fixed_array_len_value(fixed_type_id u32) ?int {
 	syntax := source_type_syntax(length_id)
 	if syntax.decimal() { return syntax.decimal_value() }
 	if !isnil(t.tc) {
-		return t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) or { none }
+		return t.const_length_value(length_id) or { none }
 	}
 	return none
 }

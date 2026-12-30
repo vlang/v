@@ -4728,9 +4728,7 @@ fn (t &Transformer) is_postfix_fixed_array_type(type_id u32) bool {
 	// which distinguishes it from a generic instance (`vec.Vec4[f32]`, whose bracket is a type).
 	if length_syntax.contains_comma() || isnil(t.tc) { return false }
 	len_text := source_type_name(length_id)
-	if t.tc.const_int_value_in_module(len_text, t.cur_module, []string{}) != none {
-		return true
-	}
+	if t.const_length_value(length_id) != none { return true }
 	return t.const_type_key(len_text) != none
 }
 
@@ -4816,11 +4814,16 @@ fn (t &Transformer) resolved_fixed_array_canonical_type(type_id u32) u32 {
 		flat.SourceTypeComposition.fixed_array_suffix
 	}
 	if !source_type_syntax(length_id).decimal() && !isnil(t.tc) {
-		if v := t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) {
+		if v := t.const_length_value(length_id) {
 			return flat.source_type_fixed_array(v, '', resolved_elem_id, !prefix)
 		}
 	}
 	return flat.source_type_composition_two(kind, length_id, resolved_elem_id)
+}
+
+// const_length_value evaluates a fixed array length written in the file being transformed.
+fn (t &Transformer) const_length_value(length_id u32) ?int {
+	return t.tc.const_length_value(length_id, t.cur_module, t.cur_file)
 }
 
 // is_decimal_text reports whether is decimal text applies in transform.
@@ -4843,7 +4846,7 @@ fn (mut t Transformer) make_fixed_array_len_expr(s_id u32) NodeId {
 	// the raw expression as an ident would c_name-mangle it into an undeclared
 	// identifier such as `segs_+_1`.
 	if !isnil(t.tc) {
-		if v := t.tc.const_int_value_in_module(len_text, t.cur_module, []string{}) {
+		if v := t.const_length_value(length_id) {
 			return t.make_int_literal(v)
 		}
 	}

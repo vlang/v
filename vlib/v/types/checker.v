@@ -7817,7 +7817,12 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
 		return flat.source_type_composition_two(.map, key, value)
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
-		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), tc.qualify_type_text_impl(syntax.bracket_suffix(), resolution, generic_params))
+		elem := tc.qualify_type_text_impl(syntax.bracket_suffix(), resolution, generic_params)
+		length := tc.module_length_text_in_file(syntax.bracket_inner(), tc.cur_file)
+		if length != syntax.bracket_inner() {
+			return flat.source_type_composition_two(.fixed_array, length, elem)
+		}
+		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), elem)
 	}
 	if syntax.tuple_like() && syntax.tuple_contains_comma() {
 		mut parts := []u32{cap: syntax.checker_raw_tuple_components().len}

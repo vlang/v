@@ -30,3 +30,313 @@ fn test_each_module_resolves_a_bare_import_to_its_own_child() ! {
 		assert result.output.trim_space() == '11\n21\n21'
 	}
 }
+
+// `lib.app.zone` imports `lib.zone`, and both declare symbols of the same names. The generic
+// calls make the compiler annotate the lowered code again, where the types and the array
+// lengths of a module must not be read through an import of its own name (issue #35936).
+fn test_a_module_is_kept_apart_from_an_imported_module_of_its_name() ! {
+	directory := os.join_path(os.vtmp_dir(), 'own_name_import_${tempname.unique_token()}')
+	defer { os.rmdir_all(directory) or {} }
+	for path, source in {
+		'v.mod':                    "Module { name: 'probe' }"
+		'lib/zone/zone.txt':        'ab'
+		'lib/zone/zone.v':          "module zone
+
+const text = \$embed_file('zone.txt').to_string()
+
+pub const limit = 5
+
+pub enum Level {
+	low  = 2
+	high = 4
+}
+
+struct State {
+mut:
+	label  string
+	number ?int
+}
+
+pub struct Shared {
+pub mut:
+	label string
+}
+
+const state = &State{}
+
+pub fn number() int {
+	mut s := unsafe { state }
+	return s.number or {
+		s.number = text.len
+		text.len
+	}
+}
+
+pub fn shared_value() Shared {
+	return Shared{'outer'}
+}
+"
+		'lib/app/zone/zone.v':      "module zone
+
+import lib.zone
+
+pub const limit = 7
+
+struct State {
+mut:
+	number ?int
+	list   []int
+}
+
+pub struct Shared {
+pub mut:
+	total f64
+}
+
+pub struct Far {
+pub:
+	data [zone.limit]u8
+}
+
+const state = &State{}
+
+pub fn next() int {
+	mut s := unsafe { state }
+	return s.number or {
+		n := zone.number() + 1
+		s.number = n
+		s.list << n
+		s.list[0]
+	}
+}
+
+pub fn both() string {
+	mut own := Shared{1.5}
+	mut other := zone.shared_value()
+	change := fn [mut own, mut other] () string {
+		own.total += 1
+		other.label += '!'
+		return '\${own.total} \${other.label}'
+	}
+	return '\${change()} \${zone.limit + 1} \${limit}'
+}
+
+pub fn defaults() string {
+	one := Defaults{}
+	two := []Defaults{len: 2}
+	other := '\${zone.limit} \${zone.number()} \${int(zone.Level.high)}'
+	return '\${one.limit} \${one.number} \${int(one.level)} \${two[1].limit} \${two[1].number} \${int(two[1].level)} \${other}'
+}
+"
+		'lib/app/zone/defaults.v':  'module zone
+
+pub enum Level {
+	low  = 3
+	high = 9
+}
+
+// This file does not import `lib.zone`, so its defaults name its own module.
+pub struct Defaults {
+pub:
+	limit  int   = zone.limit
+	number int   = zone.number()
+	level  Level = zone.Level.high
+}
+
+fn number() int {
+	return 70
+}
+'
+		'lib/app/zone/zone_test.v': 'module zone
+
+fn same[T](value T) T {
+	return value
+}
+
+fn test_next() {
+	assert same(next()) == 3
+}
+'
+		'third/zone/zone.v':        "module zone
+
+pub struct Shared {
+pub mut:
+	name string
+	n    int
+}
+
+pub fn shared_value() Shared {
+	return Shared{'third', 8}
+}
+"
+		'user/user.v':              'module user
+
+import third.zone
+
+pub fn value() zone.Shared {
+	return zone.shared_value()
+}
+'
+		'deep/deep.v':              "module deep
+
+import user
+import lib.app.zone
+
+fn same[T](value T) T {
+	return value
+}
+
+pub fn next() string {
+	mut value := same(user.value())
+	value.n++
+	read := fn [value] () int {
+		return value.n
+	}
+	return '\${read()} \${zone.next()}'
+}
+"
+		'first.v':                  'module main
+
+import user
+
+fn main() {
+	println(user.value().n)
+}
+'
+		'second.v':                 "module main
+
+import user
+import lib.app.zone
+
+struct Buffer {
+	data [zone.limit]u8
+}
+
+fn size(row [zone.limit]int) int {
+	return row.len
+}
+
+fn same[T](value T) T {
+	return value
+}
+
+fn main() {
+	println('\${same(zone.next())} \${same(zone.both())}')
+	buffer := Buffer{}
+	far := zone.Far{}
+	println('\${buffer.data.len} \${sizeof(Buffer)} \${size([zone.limit]int{})} \${far.data.len}')
+	mut value := same(user.value())
+	value.n++
+	read := fn [value] () int {
+		return value.n
+	}
+	println('\${same(user.value()).name} \${read()}')
+	println(zone.defaults())
+	made := zone.Defaults{}
+	println('\${made.limit} \${made.number} \${int(made.level)}')
+}
+"
+		'lib/app/edge/edge.v':      'module edge
+
+import lib.zone as edge
+
+pub const limit = 7
+
+pub struct Row {
+pub:
+	near [limit]u8
+	far  [edge.limit]u8
+}
+'
+		'alias.v':                  "module main
+
+import lib.app.edge
+
+fn main() {
+	row := edge.Row{}
+	println('\${row.near.len} \${row.far.len}')
+}
+"
+		'last.v':                   'module main
+
+import user
+import deep
+
+fn main() {
+	println(deep.next())
+	println(user.value().n)
+}
+'
+	} {
+		file := os.join_path(directory, path.replace('/', os.path_separator))
+		os.mkdir_all(os.dir(file))!
+		os.write_file(file, source)!
+	}
+	test_path := os.join_path(directory, 'lib', 'app', 'zone', 'zone_test.v')
+	// The first program stores `third.zone` in the module cache under the short name, which the
+	// others must not take. The last one names it before `lib.app.zone`, in the same wave of
+	// imports. The last round reads what the round before stored.
+	// `v run` writes the program beside its source: no source here can have the name of a folder.
+	for flags in [['-nocache'], []string{}, []string{}] {
+		mut arguments := [@VEXE, '-gc', 'none']
+		arguments << flags
+		for program, expected in {
+			'first.v':  '8'
+			'second.v': '3 2.5 outer! 6 7\n7 7 7 5\nthird 9\n7 70 9 7 70 9 5 2 4\n7 70 9'
+			'alias.v':  '7 5'
+			'last.v':   '9 3\n8'
+		} {
+			mut run_arguments := arguments.clone()
+			run_arguments << ['run', os.join_path(directory, program)]
+			result := os.exec(run_arguments)
+			assert result.exit_code == 0, '${flags} ${program}: ${result.output}'
+			assert result.output.trim_space().split_into_lines() == expected.split_into_lines(), '${flags} ${program}: ${result.output}'
+		}
+		arguments << test_path
+		test_result := os.exec(arguments)
+		assert test_result.exit_code == 0, '${flags}: ${test_result.output}'
+	}
+}
+
+// A module that imports its own name is checked like any other one.
+fn test_a_local_cannot_have_the_name_of_an_import_that_is_the_name_of_the_module() ! {
+	directory := os.join_path(os.vtmp_dir(), 'own_name_local_${tempname.unique_token()}')
+	defer { os.rmdir_all(directory) or {} }
+	for path, source in {
+		'v.mod':               "Module { name: 'probe' }"
+		'main.v':              'module main
+
+import lib.app.zone
+
+fn main() {
+	println(zone.next())
+}
+'
+		'lib/zone/zone.v':     'module zone
+
+pub fn number() int {
+	return 2
+}
+'
+		'lib/app/zone/zone.v': 'module zone
+
+import lib.zone
+
+fn before() int {
+	return zone.number()
+}
+
+pub fn next() int {
+	zone := before()
+	return zone + 1
+}
+'
+	} {
+		file := os.join_path(directory, path.replace('/', os.path_separator))
+		os.mkdir_all(os.dir(file))!
+		os.write_file(file, source)!
+	}
+	result := os.exec([@VEXE, '-nocache', '-gc', 'none', 'run', os.join_path(directory, 'main.v')])
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('zone.v:10:2: error: duplicate of an import symbol `zone`'), result.output
+}

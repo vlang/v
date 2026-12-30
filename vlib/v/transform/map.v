@@ -2181,7 +2181,7 @@ fn (t &Transformer) fixed_array_map_value_type_text(value_type_id u32) u32 {
 		if syntax.postfix_dims().len > 0 {
 			length_id := syntax.postfix_dims()[0]
 			if source_type_syntax(length_id).decimal() || (!isnil(t.tc)
-				&& t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) != none) {
+				&& t.const_length_value(length_id) != none) {
 				return flat.source_type_composition_two(.fixed_array, length_id, syntax.postfix_base())
 			}
 		}
@@ -2224,7 +2224,8 @@ fn (t &Transformer) resolve_type_text_import_aliases(typ_id u32) u32 {
 		return typ_id
 	}
 	if shape.has(.leading_bracket) && syntax.first_bracket_closed() {
-		return flat.source_type_composition_two(.concat, syntax.first_bracket_prefix(),
+		return flat.source_type_composition_two(.fixed_array,
+			t.tc.module_length_text_in_file(syntax.first_bracket_length(), t.cur_file),
 			t.resolve_type_text_import_aliases(syntax.first_bracket_base()))
 	}
 	return t.tc.resolve_imported_type_text_in_file(typ_id, t.cur_file)

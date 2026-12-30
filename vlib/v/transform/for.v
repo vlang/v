@@ -1887,7 +1887,7 @@ fn (mut t Transformer) make_for_in_fixed_array_len_expr(source_id u32) NodeId {
 	if length_syntax.decimal() { return t.make_int_literal(length_syntax.decimal_value()) }
 	len_text := source_type_name(length_id)
 	if !isnil(t.tc) {
-		if v := t.tc.const_int_value(len_text, []string{}) {
+		if v := t.const_length_value(length_id) {
 			return t.make_int_literal(v)
 		}
 	}

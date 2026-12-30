@@ -31,7 +31,7 @@ const source_body_marker = '// v3cache: source bodies required'
 // build that reads it cannot tell otherwise that the program reaches that call.
 const recover_call_marker = '// v3cache: calls recover'
 const c_struct_source_marker = '// v3cache: c struct source '
-const source_signature_cache_format = 'v3-source-signature-cache-15'
+const source_signature_cache_format = 'v3-source-signature-cache-16'
 const program_executable_format = 'v3-program-executable-2'
 const source_type_void_pointer_head = flat.source_type_id('&void')
 
@@ -576,12 +576,18 @@ pub fn source_files_use_build_time_pseudo(source_files []string) bool {
 }
 
 struct SourceSignatureDetails {
-	signature      string
-	validation     []string
-	source_digests []string
-	// The module each source declares, as declared_module_in_source reads it.
-	declared_modules []string
+	signature        string
+	validation       []string
+	source_digests   []string
+	declared_modules []DeclaredModule
 	cacheable        bool
+}
+
+// DeclaredModule is what the head of a source file tells about its module.
+pub struct DeclaredModule {
+pub:
+	name            string // as declared_module_in_source reads it
+	own_name_import string // as pref.own_name_import_in_source reads it
 }
 
 // declared_module_in_source returns the module that the source text `content`
@@ -624,7 +630,7 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 	mut cacheable := true
 	mut validation := []string{}
 	mut source_digests := []string{cap: files.len}
-	mut declared_modules := []string{cap: files.len}
+	mut declared_modules := []DeclaredModule{cap: files.len}
 	for file in files {
 		path := os.real_path(file)
 		hash = hash_bytes(hash, path.bytes())
@@ -750,7 +756,7 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 // inputs of a build besides the file itself: the pseudo variables it reads, the
 // environment variables its `$env` calls name and the packages it probes.
 struct SourceFileFacts {
-	declared_module     string
+	declared_module     DeclaredModule
 	uses_build_pseudo   bool
 	uses_version_pseudo bool
 	uses_vmod_hash      bool
@@ -772,7 +778,7 @@ fn source_file_facts(path string) ?SourceFileFacts {
 
 // source_file_facts_kind names the facts in the memo of file hashes; it changes
 // with their encoding (encode_source_fact_names).
-const source_file_facts_kind = 'facts4'
+const source_file_facts_kind = 'facts5'
 
 fn source_file_facts_uncached(path string) string {
 	source := os.read_file(path) or { return '' }
@@ -786,7 +792,12 @@ fn source_file_facts_uncached(path string) string {
 	] {
 		flags << if used { u8(`1`) } else { u8(`0`) }
 	}
-	return 'f${flags.bytestr()}|${encode_source_fact_names(compile_time_env_names(source))}|${encode_source_fact_names(compile_time_pkgconfig_names(source))}|${encode_source_fact_names([declared_module_in_source(source)])}'
+	mut module_names := [declared_module_in_source(source)]
+	own_name_import := pref.own_name_import_in_source(source, module_names[0])
+	if own_name_import.len > 0 {
+		module_names << own_name_import
+	}
+	return 'f${flags.bytestr()}|${encode_source_fact_names(compile_time_env_names(source))}|${encode_source_fact_names(compile_time_pkgconfig_names(source))}|${encode_source_fact_names(module_names)}'
 }
 
 // encode_source_fact_names writes each of `names` in hexadecimal, separated by
@@ -828,7 +839,10 @@ fn decode_source_file_facts(encoded string) ?SourceFileFacts {
 	flags := parts[0][1..]
 	modules := decode_source_fact_names(parts[3])?
 	return SourceFileFacts{
-		declared_module:     if modules.len > 0 { modules[0] } else { '' }
+		declared_module:     DeclaredModule{
+			name:            modules[0] or { '' }
+			own_name_import: modules[1] or { '' }
+		}
 		uses_build_pseudo:   flags[0] == `1`
 		uses_version_pseudo: flags[1] == `1`
 		uses_vmod_hash:      flags[2] == `1`
@@ -1180,11 +1194,11 @@ fn source_signature_cache_path(cache_dir string, namespace string, paths []strin
 	return os.join_path(cache_dir, '.source_signature_${cache_key}')
 }
 
-// recorded_declared_modules returns the module that each of `source_files`
-// declares, by resolved path, from the record of their source signature, without
+// recorded_declared_modules returns what each of `source_files` declares about its
+// module, by resolved path, from the record of their source signature, without
 // reading them. A record only holds while the files are as they were, so none is
 // returned for a set of files that changed since, or that has no record.
-pub fn (m &Manager) recorded_declared_modules(source_files []string) ?map[string]string {
+pub fn (m &Manager) recorded_declared_modules(source_files []string) ?map[string]DeclaredModule {
 	if !m.enabled || source_files.len == 0 {
 		return none
 	}
@@ -1202,14 +1216,14 @@ pub fn (m &Manager) recorded_declared_modules(source_files []string) ?map[string
 		|| lines[1] != 'metadata=${metadata}' || lines.last() != 'complete=1' {
 		return none
 	}
-	mut declared := map[string]string{}
+	mut declared := map[string]DeclaredModule{}
 	mut next := 0
 	for line in lines {
 		if line.starts_with('declared=') {
 			if next >= paths.len {
 				return none
 			}
-			declared[paths[next]] = line['declared='.len..]
+			declared[paths[next]] = recorded_declared_module(line)
 			next++
 		}
 	}
@@ -1217,6 +1231,12 @@ pub fn (m &Manager) recorded_declared_modules(source_files []string) ?map[string
 		return none
 	}
 	return declared
+}
+
+// recorded_declared_module reads a `declared=` line of source_signature_cache_content.
+fn recorded_declared_module(line string) DeclaredModule {
+	name, own_name_import := line['declared='.len..].split_once('\t') or { line['declared='.len..], '' }
+	return DeclaredModule{name, own_name_import}
 }
 
 // pkg_conditions_evaluated_line marks a cached source signature whose `pkg=`
@@ -1277,7 +1297,7 @@ fn source_signature_cache_content(metadata string, fresh_metadata string, detail
 		out.writeln('digest=${digest}')
 	}
 	for declared in details.declared_modules {
-		out.writeln('declared=${declared}')
+		out.writeln('declared=${declared.name}\t${declared.own_name_import}')
 	}
 	out.writeln('source=${details.signature}')
 	out.writeln('complete=1')
@@ -1311,7 +1331,7 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
 	}
 	mut signature := ''
 	mut source_digests := []string{cap: source_count}
-	mut declared_modules := []string{cap: source_count}
+	mut declared_modules := []DeclaredModule{cap: source_count}
 	for line in lines[2..lines.len - 1] {
 		if line.starts_with('source=') {
 			if signature.len > 0 {
@@ -1329,7 +1349,7 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
 			continue
 		}
 		if line.starts_with('declared=') {
-			declared_modules << line['declared='.len..]
+			declared_modules << recorded_declared_module(line)
 			continue
 		}
 		if line.starts_with('build=') {
