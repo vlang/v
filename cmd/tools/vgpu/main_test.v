@@ -389,6 +389,8 @@ fn main() ! {
 			'fn f(x ...int) {} fn main() { f(true) }',
 			'fn f(x int, y ...int) {} fn main() { f() }',
 			'fn f(x ...int, y int) {} fn main() {}',
+			'type Bytes = []u8 fn main() { a := Bytes([1, 2]) }',
+			'type Bytes = []u8 fn main() { a := Bytes(1) }',
 			'struct Plain {} fn f() IError { return Plain{} } fn main() {}',
 			'struct Bad { Error } pub fn (b Bad) msg() int { return 0 } fn f() ! { return Bad{} } fn main() {}',
 			'fn f(n int) int { return n } fn g(cb fn (string) int) {} fn main() { g(f) }',
@@ -1049,6 +1051,41 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == 'one\ntwo\nsub\npath\nrelay\nv\nsrc\nrelay\n0\n45\n30\n0\n3'
+	}
+}
+
+fn test_metal_named_byte_array_methods() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_builder_${os.getpid()}')
+		lib := os.join_path(dir, 'strings')
+		os.mkdir_all(lib)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'strings', 'builder.c.v'))!
+		decl := src.split_into_lines().filter(it.starts_with('pub type Builder = '))
+		assert decl.len == 1
+		os.write_file(os.join_path(lib, 'builder.c.v'), 'module strings\n' + decl[0] + '\n' +
+			source_block(src, 'pub fn (mut b Builder) write_byte(')! +
+			source_block(src, 'pub fn (mut b Builder) write_u8(')!)!
+		os.write_file(os.join_path(dir, 'main.v'), 'module main
+import strings
+fn append(mut b strings.Builder, chars ...u8) {
+	for ch in chars { b.write_byte(ch) }
+}
+fn main() {
+	mut b := strings.Builder([]u8{})
+	b.write_u8(65)
+	append(mut b, 0x80, 255)
+	println(b.len)
+	println(b[0])
+	println(b[1..][1])
+	println(u8(128) in b)
+	for ch in b { println(ch) }
+}')!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '3\n65\n255\ntrue\n65\n128\n255'
 	}
 }
 

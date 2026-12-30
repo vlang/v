@@ -60,7 +60,7 @@ GPU void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Group, Selected, UnsafeExpr, Invoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, Instance, CastInt, Contains, NotContains };
+enum { Negate = 512, Not, Group, Selected, UnsafeExpr, Invoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, Instance, CastValue, Contains, NotContains };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -188,7 +188,8 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         uint needle = pending.target;
         // ASCII rune literals use Int slots, including in literal arrays.
         bool rune_list = needle == U8 && c.type == ArrayUnit + Int;
-        if (map_value(c.type) ? needle != Str : !rune_list && c.type != ArrayUnit + needle) return 18;
+        if (map_value(c.type) ? needle != Str :
+            !array_type(c.type) || (!rune_list && element_type(c.type) != needle)) return 18;
         pop_value(c, 1);
         pop_value(c, 0);
         if (map_value(c.type)) {
@@ -722,7 +723,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 word(c.b, c.i, "u8") || word(c.b, c.i, "u32") || word(c.b, c.i, "u64"))) {
                 uint type = word(c.b, c.i, "int") ? Int : word(c.b, c.i, "i64") ? Wide :
                             word(c.b, c.i, "u8") ? U8 : word(c.b, c.i, "u32") ? U32 : U64;
-                ops[depth++] = Operator{CastInt, type, 0};
+                ops[depth++] = Operator{CastValue, type, 0};
                 c.i += 2;
                 continue;
             }
@@ -787,7 +788,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint type = !depth && expected == U8 && !negative ? U8 : Int;
                 if (depth) {
                     Operator op = ops[depth-1];
-                    if (op.kind == CastInt && (!negative || op.target == Wide || op.target == U8))
+                    if (op.kind == CastValue && !named_bytes(op.target) &&
+                        (!negative || op.target == Wide || op.target == U8))
                         type = op.target;
                     if (!negative && byte_context(c, op)) type = U8;
                     if (precedence(op.kind) && (op.target == U32 || op.target == U64) && !negative)
@@ -838,9 +840,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     operand = false;
                     continue;
                 }
-                if (c.b.functions[fn].kind == WideAlias) {
+                if (c.b.functions[fn].kind == WideAlias || c.b.functions[fn].kind == ByteArrayAlias) {
                     if (t[c.i+1].kind != '(') return 18;
-                    ops[depth++] = Operator{CastInt, Wide, 0};
+                    ops[depth++] = Operator{CastValue, c.type, 0};
                     c.i += 2;
                     continue;
                 }
@@ -936,10 +938,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             emit(c, Push);
             continue;
         }
-        if (k == '.' && c.type >= Record && c.type < ArrayUnit && t[c.i+1].kind == Name) {
+        if (k == '.' && t[c.i+1].kind == Name && ((c.type >= Record && c.type < ArrayUnit) ||
+            (named_bytes(c.type) && t[c.i+2].kind == '(' && !word(c.b, c.i+1, "clone")))) {
             uint slot = table_size(c.b);
-            if (t[c.i+2].kind == '(')
-                slot = function_slot(c.b, c.i+1, ArrayUnit + record_id(c.type), false);
+            if (t[c.i+2].kind == '(') {
+                uint owner = named_bytes(c.type) ? c.type - ByteArrayBase : record_id(c.type);
+                slot = function_slot(c.b, c.i+1, ArrayUnit + owner, false);
+            }
             if (slot != table_size(c.b) && c.b.object[slot]) {
                 uint fn = c.b.object[slot]-1;
                 Function f = c.b.functions[fn];
@@ -977,6 +982,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 emit(c, Push);
                 continue;
             }
+            if (named_bytes(c.type)) return 9;
             if ((c.b.functions[record_id(c.type)].attributes & EmbedsError) &&
                 t[c.i+2].kind == '(' && t[c.i+3].kind == ')' &&
                 (word(c.b, c.i+1, "msg") || word(c.b, c.i+1, "code"))) {
@@ -1038,7 +1044,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (op == Group || op == Selected || op == UnsafeExpr || op == Invoke ||
                 op == InvokePointer || op == Spread || op == Index || op == Prefix ||
                 op == ArrayLiteral || op == Fallback || op == ErrorFallback ||
-                op == MakeError || op == Instance || op == CastInt) break;
+                op == MakeError || op == Instance || op == CastValue) break;
             if (op != Negate && op != Not && precedence(op) < prec) break;
             uint err = reduce_op(c, ops[--depth]);
             if (err) return err;
@@ -1175,7 +1181,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             } else {
                 emit(c, 0x8b214c00); // add x0, x0, w1, uxtw #3
                 emit(c, 0xf9400400); // ldr x0, [x0, #8]
-                c.type = ops[depth].target - ArrayUnit;
+                c.type = element_type(ops[depth].target);
             }
             if (fallback) {
                 ops[depth++] = Operator{Fallback, c.type, c.pc};
@@ -1230,8 +1236,14 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (call_statement && !depth) { c.i++; return c.error; }
                 emit(c, Push);
             }
-        } else if (k == ')' && depth && ops[depth-1].kind == CastInt) {
+        } else if (k == ')' && depth && ops[depth-1].kind == CastValue) {
             uint dest = ops[--depth].target;
+            if (named_bytes(dest)) {
+                if (c.type != ArrayUnit + U8 && c.type != dest) return 18;
+                c.type = dest;
+                c.i++;
+                continue;
+            }
             if (c.type != Int && c.type != Wide && !unsigned_type(c.type)) return 18;
             pop_value(c, 0);
             if (is_wide(dest) && c.type == Int) emit(c, 0x93407c00);
@@ -1448,7 +1460,7 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
     }
     if (!range) {
         c.names[c.locals] = second ? second : first;
-        c.types[c.locals] = type == Str ? U8 : type - ArrayUnit;
+        c.types[c.locals] = type == Str ? U8 : element_type(type);
         c.writable[c.locals++] = false;
         store_local(c, base+2);
     }
@@ -1701,9 +1713,9 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (op == Append) {
                 uint dest = c.types[slot];
                 if (!array_type(dest)) return 18;
-                uint err = expression(c, false, false, 1, dest - ArrayUnit);
+                uint err = expression(c, false, false, 1, element_type(dest));
                 if (err) return err;
-                if (c.type != dest && c.type != dest - ArrayUnit) return 18;
+                if (c.type != dest && c.type != element_type(dest)) return 18;
                 append_strings(c, uint(slot));
             } else if (op == Inc || op == Dec) {
                 c.type = c.types[slot];
@@ -1773,7 +1785,8 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
 
 GPU void compile_body(Input b, uint id) {
     GLOBAL Function &f = b.functions[id];
-    if (f.kind == WideAlias || f.kind == EnumDecl || f.kind == Signature) return;
+    if (f.kind == WideAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl || f.kind == Signature)
+        return;
     Builder c = {b, f.body, f.base, f.limit, 0, 0, 0, f.file, {}, {}, {}, Void, f.mut_args, f.fallible, 0};
     emit(c, 0xa9bf7bfd); // stp x29, x30, [sp, #-16]!
     emit(c, 0xd10803ff); // sub sp, sp, #512

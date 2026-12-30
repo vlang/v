@@ -257,14 +257,18 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // V strings so a V argument cannot accidentally cross the C boundary.
 // Array depth occupies the high byte. Struct identity is the declaration
 // index, so equal spellings in different modules remain distinct.
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, EnumDecl, Signature, Variadic };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic };
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, U32, U64, Nil, ErrorValue, CallbackBase = 1 << 18,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
-    Opaque = 1 << 30, U16Pointer, U16PointerPointer, NamedPointer
+    ByteArrayBase = ArrayUnit + (1 << 19), Opaque = 1 << 30, U16Pointer, U16PointerPointer, NamedPointer
 };
 
 GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
+// A named byte array keeps its declaration id for method lookup while
+// using ordinary array slots for elements, length and iteration.
+GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArrayBase + 65536; }
+GPU uint element_type(uint type) { return named_bytes(type) ? U8 : type - ArrayUnit; }
 GPU bool callback_type(uint type) { return type >= CallbackBase && type < EnumBase; }
 GPU bool record_ref(uint type) { return type >= Reference && type < ArrayUnit; }
 GPU bool pointer_type(uint type) {
@@ -366,7 +370,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
             uint index = b.object[slot]-1;
             if (index >= b.state->count) { i = start; return Void; }
             Function f = b.functions[index];
-            if ((f.is_struct || f.kind == WideAlias || f.kind == EnumDecl) &&
+            if ((f.is_struct || f.kind == WideAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
                 (!qualified || f.exported)) {
                 if (b.tokens[start].kind == '&') type = f.is_struct ? Reference + index : Void;
                 else type = f.result;
@@ -503,7 +507,9 @@ GPU_NOINLINE void declare_types(Input b) {
             if (t[i].kind == '{') depth++;
             else if (t[i].kind == '}' && depth) depth--;
             if (depth || t[i+1].kind != Name) continue;
-            bool alias = word(b, i, "type") && t[i+2].kind == '=' && word(b, i+3, "i64");
+            bool definition = word(b, i, "type") && t[i+2].kind == '=';
+            bool bytes = definition && t[i+3].kind == '[' && t[i+4].kind == ']' && word(b, i+5, "u8");
+            bool alias = definition && (bytes || word(b, i+3, "i64"));
             bool enumeration = word(b, i, "enum");
             if (!alias && (t[i+2].kind != '{' || (!enumeration && !word(b, i, "struct")))) continue;
             uint slot = function_slot(b, i+1, file_module(b, file), false);
@@ -511,11 +517,12 @@ GPU_NOINLINE void declare_types(Input b) {
             if (b.object[slot]) return fail(b, i+1, 4);
             Function f = {};
             f.is_struct = !alias && !enumeration;
-            f.kind = alias ? WideAlias : enumeration ? EnumDecl : Plain;
+            f.kind = bytes ? ByteArrayAlias : alias ? WideAlias : enumeration ? EnumDecl : Plain;
             f.name = i+1;
             f.file = file;
             f.exported = i > first && word(b, i-1, "pub");
-            f.result = alias ? Wide : (enumeration ? EnumBase : Record) + st.count;
+            f.result = bytes ? ByteArrayBase + st.count : alias ? Wide :
+                       (enumeration ? EnumBase : Record) + st.count;
             b.functions[st.count++] = f;
             b.object[slot] = st.count;
         }
@@ -679,8 +686,10 @@ GPU void index_program(Input b) {
             if (word(b, i, "pub")) { f.exported = 1; i++; }
             if (f.attributes && !word(b, i, "fn")) return fail(b, i, 3);
             if (word(b, i, "type")) {
-                if (t[i+1].kind != Name || t[i+2].kind != '=' || !word(b, i+3, "i64")) return fail(b, i, 3);
-                i += 4;
+                if (t[i+1].kind != Name || t[i+2].kind != '=') return fail(b, i, 3);
+                if (word(b, i+3, "i64")) i += 4;
+                else if (t[i+3].kind == '[' && t[i+4].kind == ']' && word(b, i+5, "u8")) i += 6;
+                else return fail(b, i, 3);
                 continue;
             }
             if (word(b, i, "enum")) {
@@ -715,8 +724,9 @@ GPU void index_program(Input b) {
                     if (!f.mut_args && t[i].kind == '&') i++;
                     if (t[i].kind != Name || t[i+1].kind != ')') return fail(b, i, 3);
                     uint type = read_type(b, i, false, file);
-                    if (type < Record || type >= ArrayUnit) return fail(b, i, 3);
-                    scope = ArrayUnit + type - Record;
+                    if (named_bytes(type)) scope = ArrayUnit + (type - ByteArrayBase);
+                    else if (type >= Record && type < ArrayUnit) scope = ArrayUnit + (type - Record);
+                    else return fail(b, i, 3);
                     i++;
                     f.kind = Method;
                     f.argc = 1;

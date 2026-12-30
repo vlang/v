@@ -89,6 +89,8 @@ build defines. Use explicit input files when other build selectors are needed.
   calls once before `main`, ordering dependencies through direct calls. The dependency
   check includes calls in conditional branches. Indirect calls are checked at runtime.
   Types defined with `type Name = i64` share the `i64` representation.
+  Named byte arrays such as `type Builder = []u8` support conversion from `[]u8`,
+  array operations and methods, including mutable receivers.
   Simple enums use consecutive values starting at zero.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, boolean or nil defaults. Methods accept value,
@@ -126,8 +128,7 @@ The compiler still lacks general support for generics, compile-time constructs, 
 complex constant expressions and the standard library. Syntax and type checks are partial.
 The native subset uses its own internal calling convention and process-lifetime storage.
 Arrays and structs use pointer-sized slots. Appending copies the array. Maps use a linear
-search. Out-of-bounds array or string
-access without a fallback traps.
+search. Out-of-bounds array or string access without a fallback traps.
 
 The limits are 32 MiB of padded input, 65536 declarations, 64 locals per function including
 parameters and loop temporaries, 32 nested statement blocks and 64 expression operators.
@@ -145,7 +146,8 @@ compiles the compute kernels at runtime and submits five ordered dispatches.
    Missing imports request a path by source span. The host appends the files and resubmits.
 3. One worker per function parses statements, resolves locals and calls, and emits arm64
    instructions. The expression parser uses an explicit operator stack.
-4. A single worker computes text and relocation offsets and writes Mach-O metadata.
+4. A single worker computes text and relocation offsets, orders startup calls and writes
+   Mach-O metadata.
 5. One worker per function resolves calls and callback addresses and writes instructions
    and relocations directly into the object. The host receives the final object or a diagnostic.
 
