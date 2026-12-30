@@ -16,19 +16,25 @@ pub fn dial_tcp_owned(address string) !OwnedTcpConn {
 
 // read reads up to buf.len bytes from the open connection.
 pub fn (c &OwnedTcpConn) read(mut buf []u8) !int {
-	assert !isnil(c.inner)
+	if isnil(c.inner) {
+		return error('TCP connection is closed')
+	}
 	return c.inner.read(mut buf)
 }
 
 // write sends bytes on the open connection.
 pub fn (mut c OwnedTcpConn) write(bytes []u8) !int {
-	assert !isnil(c.inner)
+	if isnil(c.inner) {
+		return error('TCP connection is closed')
+	}
 	return c.inner.write(bytes)
 }
 
 // write_string sends s on the open connection.
 pub fn (mut c OwnedTcpConn) write_string(s string) !int {
-	assert !isnil(c.inner)
+	if isnil(c.inner) {
+		return error('TCP connection is closed')
+	}
 	return c.inner.write_string(s)
 }
 
