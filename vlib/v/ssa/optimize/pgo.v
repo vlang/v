@@ -45,9 +45,16 @@ pub fn parse_pgo_report(path string) !PgoData {
 // pgo_is_hot reports whether a function is among the hottest few call sites.
 // It requires the data to have a meaningful maximum so that cold programs
 // with tiny call counts stay on the ordinary budget.
-fn pgo_is_hot(data &PgoData, name string) bool {
+fn pgo_is_hot(data &PgoData, name string, is_main_module bool) bool {
 	if data.max_calls < 100 {
 		return false
 	}
-	return data.calls[name] >= data.max_calls / 4
+	// Only plain main functions have a predictable main__ prefix in the report.
+	calls := data.calls[name] or {
+		if !is_main_module || name.contains('.') || name.contains('__') {
+			return false
+		}
+		data.calls['main__' + name]
+	}
+	return calls >= data.max_calls / 4
 }

@@ -473,6 +473,7 @@ pub mut:
 	typ            TypeID
 	blocks         []BlockID
 	params         []ValueID
+	is_main_module bool // Main and builtin functions both have unqualified SSA names.
 	is_c_extern    bool // C-language extern function (no V body)
 	is_variadic    bool
 	variadic_start int
