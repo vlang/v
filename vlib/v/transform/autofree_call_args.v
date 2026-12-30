@@ -187,7 +187,8 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 				&& !t.tc.ownership_call_literal_borrows_elements(arg, arg_type)
 				&& t.autofree_temporary_projection_root(arg) == none
 				&& t.tc.ownership_struct_literal_fresh_fields(arg).len == 0
-				&& t.tc.ownership_struct_literal_shallow_fields(arg).len == 0)
+				&& t.tc.ownership_struct_literal_shallow_fields(arg).len == 0
+				&& t.tc.ownership_array_literal_fresh_elements(arg).len == 0)
 			|| t.tc.ownership_call_result_source_args(arg).len > 0 {
 			continue
 		}
@@ -428,6 +429,33 @@ fn (mut t Transformer) materialize_autofree_partial_struct_arg(arg_id NodeId, ty
 			t.make_prefix(.amp, t.make_selector(t.make_ident_typed(name, typ), field, field_type)),
 		])
 	}
+	return t.make_ident_typed(name, typ)
+}
+
+// materialize_autofree_mixed_array_arg keeps an array literal argument in a temporary. Some of its
+// elements are borrowed, so after the call only the new elements and the storage of the array are
+// freed.
+fn (mut t Transformer) materialize_autofree_mixed_array_arg(arg_id NodeId, typ u32, mut drops []NodeId) ?NodeId {
+	elements := t.tc.ownership_array_literal_fresh_elements(arg_id)
+	array_type := t.tc.resolve_type(arg_id)
+	if elements.len == 0 || array_type !is types.Array { return none }
+	element_type := array_type.elem_type.source_type_id()
+	value := t.transform_expr(arg_id)
+	name := t.new_temp('autofree_arg')
+	t.set_var_type(name, typ)
+	t.pending_stmts << t.make_decl_assign_typed(name, value, typ)
+	$if ownership ? {
+		for receiver in t.tc.ownership_drop_methods_for_type(t.tc.parse_type(element_type)) {
+			t.mark_fn_used_name('${flat.source_type_name(receiver)}.free')
+		}
+	}
+	for i in elements {
+		drops << t.make_call_stmt('drop_owned', [
+			t.make_index(t.make_ident_typed(name, typ), t.make_int_literal(i), element_type),
+		])
+	}
+	t.mark_fn_used('array.free')
+	drops << t.make_call_stmt('array__free', [t.make_prefix(.amp, t.make_ident_typed(name, typ))])
 	return t.make_ident_typed(name, typ)
 }
 
