@@ -10013,8 +10013,8 @@ fn (t &Transformer) inherited_generic_arg_for_decl_module(arg_id u32, module_nam
 		// An alias and its underlying type need distinct specializations, even
 		// when the nested argument normalizes to the enclosing type.
 		if t.normalize_type_in_module(outer_clean, module_name) == normalized
-			&& !t.generic_arg_is_alias_name_id(outer_clean, module_name)
-			&& !t.generic_arg_is_alias_name_id(clean, module_name) {
+			&& !t.generic_type_text_contains_alias(outer_clean, module_name)
+			&& !t.generic_type_text_contains_alias(clean, module_name) {
 			return outer_arg
 		}
 	}

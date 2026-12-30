@@ -24,7 +24,12 @@ fn from_array[T](items []T) []string {
 	return [kind(items.first()), kind(items.last()), kind(items[0]), kind([1].first())]
 }
 
+fn array_kinds[T](item T) []string {
+	return [kind(item), kind([1])]
+}
+
 fn test_nested_generic_call_keeps_plain_args_distinct_from_aliases() {
+	assert array_kinds([Id(7)]) == ['[]Id', '[]int']
 	assert forwarded(Id(7)) == ['Id', 'Id', 'Id', 'int']
 	assert from_array([Id(7)]) == ['Id', 'Id', 'Id', 'int']
 	assert nested(Id(7)) == ['Id', 'int', 'int', 'int', 'int', 'Id', 'OtherId', 'string']
