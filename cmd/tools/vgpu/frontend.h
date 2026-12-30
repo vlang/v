@@ -219,7 +219,7 @@ enum ValueType {
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     OptionalEnum = HandlerBase + SumBase,
     EnumBase = 1 << 20, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
-    MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
+    MapRecordFlag = map_record_flag, MapEnumFlag = map_enum_flag, MapKeyUnit = map_key_unit,
     SumRefMap = MapBase + 4 * MapKeyUnit, RecordRefMap = SumRefMap + 4 * SumBase,
     AliasMap = RecordRefMap + 4 * SumBase, AliasBase = AliasMap + 4 * SumBase,
     Record = AliasBase + (U64 + 1) * SumBase, Reference = record_ref_base, ArrayUnit = array_unit,
@@ -378,7 +378,7 @@ GPU uint map_value(Input b, uint type) {
     if (type >= RecordRefMap) return Reference + (type - RecordRefMap) % SumBase;
     if (type >= SumRefMap) return SumRef + sum_id(type);
     uint value = (type - MapBase) % MapKeyUnit;
-    if (value & NestedMapFlag) return MapBase + (value & ~NestedMapFlag);
+    if (value & NestedMapFlag) return MapBase + inner_map_offset(value & ~NestedMapFlag);
     if (channel_slot(value)) return ChannelBase + value - channel_slot_base;
     uint flags = value & (MapRecordFlag | MapEnumFlag);
     uint base = flags == MapRecordFlag ? Record : flags == MapEnumFlag ? EnumBase : flags ? SumBase : 0;
@@ -552,11 +552,6 @@ GPU uint fixed_element(Input b, uint i, uint file) {
     return f.kind == IntegerAlias || f.kind == StructDecl ? f.result : Void;
 }
 
-GPU bool string_map(Input b, uint i) {
-    return word(b, i, "map") && b.tokens[i+1].kind == '[' &&
-           word(b, i+2, "string") && b.tokens[i+3].kind == ']';
-}
-
 // Resolve a single earlier decimal constant without recursing through
 // arbitrary expressions while declarations are still being indexed.
 GPU Token decimal_token(Input b, uint i, uint file) {
@@ -625,12 +620,10 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         if (!row) { i = start; return Void; }
         return rows ? matrix_of(rows, row) : row;
     }
-    bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
-               b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ']';
+    uint key = external ? 4 : map_prefix_key(b.src, b.tokens, i);
+    bool map = key < 4;
     uint flags = 0;
     if (map) {
-        uint key = map_key_index(b.src, b.tokens[i+2]);
-        if (key >= 4) return Void;
         flags = key * MapKeyUnit;
         i += 4;
         if (word(b, i, "chan")) {
@@ -642,14 +635,17 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             i += 2;
             return rank * ArrayUnit + MapBase + flags + channel_slot_base + underlying_integer(elem);
         }
-        if (string_map(b, i)) {
-            flags |= NestedMapFlag;
+        uint inner = map_prefix_key(b.src, b.tokens, i);
+        if (inner < 4) {
+            flags |= NestedMapFlag | (inner << inner_key_shift);
             i += 4;
         }
         if (b.tokens[i].kind == '[' && b.tokens[i+1].kind == ']') {
             flags |= MapArrayFlag;
             i += 2;
         }
+        if (inner > 0 && inner < 4 && !integer_type(b, i) &&
+            !word(b, i, "bool") && !word(b, i, "string")) { i = start; return Void; }
     }
     uint type = external ? integer_type(b, i) : numeric_type(b, i);
     if (type) {

@@ -174,7 +174,9 @@ build selectors are needed.
   or dynamic arrays of these types. Maps also store channels carrying integers, strings
   or booleans, such as `map[u64]chan bool`. Read-only map arguments accept `&map[K]V`.
   The value can also be a string-keyed map of these types,
-  as in `map[u32]map[string]bool`. Missing keys yield the struct defaults or an empty
+  as in `map[u32]map[string]bool`. Inner maps with `int`, `u32` or `u64` keys can hold
+  built-in integers, booleans, strings or dynamic arrays of those values.
+  Missing keys yield the struct defaults or an empty
   collection for struct or collection values. A single-expression fallback
   such as `counts[key] or { 42 }` runs only when the key is absent.
   Use a guard like `if item := items[key] { ... }` or an `or` block when looking up a sum

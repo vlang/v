@@ -66,3 +66,15 @@ fn test_reference_instructions() {
 	store_reference(mut a, 0)
 	assert a.err == 11
 }
+
+fn test_inner_map_keeps_element_and_key_types_separate() {
+	for key in 0 .. 4 {
+		for element in [u32(1), 11, (1 << 17) | 3] {
+			packed := element | (u32(key) << inner_key_shift)
+			assert inner_map_offset(packed) == (u32(key) * map_key_unit) | element
+		}
+	}
+	for flags in [map_enum_flag, map_record_flag, map_enum_flag | map_record_flag] {
+		assert inner_map_offset(flags | 0xffff) == flags | 0xffff
+	}
+}

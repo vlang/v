@@ -3632,6 +3632,57 @@ fn main() {
 	}
 }
 
+fn test_metal_nested_integer_map_keys() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_inner_keys_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'maps')
+		os.write_file(input, "module main
+@[heap]
+struct EarlyInterfaceImpls {
+mut:
+	ierror   []u32
+	names    map[u32][]u32
+	type_ids map[u32]map[u32]int
+}
+fn main() {
+	mut table := EarlyInterfaceImpls{}
+	mut ids := map[u32]int{}
+	ids[42] = 7
+	table.type_ids[5] = ids
+	println(table.type_ids[5][42])
+	println(table.type_ids[10].len)
+	mut offsets := map[int]map[u64]string{}
+	mut names := map[u64]string{}
+	names[4294967297] = 'high'
+	offsets[-1] = names
+	println(offsets[-1][4294967297])
+	mut data := map[string]map[int][]int{}
+	mut row := map[int][]int{}
+	row[-2] = [3, 4]
+	data['row'] = row
+	println(data['row'][-2][1])
+}
+")!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '7\n0\nhigh\n4'
+		os.write_file(input, 'fn main() {
+	mut table := map[u32]map[u32]int{}
+	row := map[string]int{}
+	table[5] = row
+}')!
+		build(input, program + '.o') or {
+			assert err.msg().contains('type mismatch'), err.msg()
+			return
+		}
+		assert false, 'accepted a row with the wrong key type'
+	}
+}
+
 fn test_metal_constant_tables() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_tables_${os.getpid()}')

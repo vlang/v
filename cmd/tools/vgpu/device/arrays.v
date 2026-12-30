@@ -160,6 +160,28 @@ fn map_key_index(src []u8, key Token) u32 {
 	return 4
 }
 
+fn map_prefix_key(src []u8, tokens []Token, i u32) u32 {
+	if !spelling(src, tokens[i], 'map') || tokens[i + 1].kind != `[`
+		|| tokens[i + 2].kind != u32(Kind.name) || tokens[i + 3].kind != `]` {
+		return 4
+	}
+	return map_key_index(src, tokens[i + 2])
+}
+
+// A nested scalar map has a spare byte above its element type. Store the
+// inner key there until lookup, when it moves to the ordinary key bits.
+// Named values use the whole declaration id and retain string keys.
+const inner_key_shift = u32(8)
+const map_key_unit = u32(1 << 20)
+const map_record_flag = u32(1 << 18)
+const map_enum_flag = u32(1 << 19)
+
+fn inner_map_offset(value u32) u32 {
+	if (value & (map_record_flag | map_enum_flag)) != 0 { return value }
+	key := (value >> inner_key_shift) & 3
+	return (value & ~(u32(3) << inner_key_shift)) | (key * map_key_unit)
+}
+
 // Integer aliases keep their width and declaration id in the low bits.
 // Reserve a separate pointer range between record links and named C pointers.
 const alias_pointer_base = record_link_limit
