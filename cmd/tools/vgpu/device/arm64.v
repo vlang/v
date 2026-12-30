@@ -25,11 +25,13 @@ fn put(mut a ArrayCode, instruction u32) {
 	a.pc++
 }
 
+fn load_count(mut a ArrayCode, reg u32, count u32) {
+	put(mut a, 0x52800000 | ((count & 65535) << 5) | reg)
+	if count > 65535 { put(mut a, 0x72a00000 | ((count >> 16) << 5) | reg) }
+}
+
 fn array_alloc(mut a ArrayCode, size u32) {
-	if size != 0 {
-		put(mut a, 0x52800000 | ((size & 65535) << 5))
-		if size > 65535 { put(mut a, 0x72a00000 | ((size >> 16) << 5)) }
-	}
+	if size != 0 { load_count(mut a, 0, size) }
 	put(mut a, call_malloc)
 	a.relocs++
 }
@@ -38,7 +40,7 @@ fn array_alloc(mut a ArrayCode, size u32) {
 // and calls in an initializer can use all scratch registers.
 fn begin_fill(mut a ArrayCode, count u32) u32 {
 	if count != 0 {
-		put(mut a, 0x52800000 | (count << 5))
+		load_count(mut a, 0, count)
 	} else {
 		put(mut a, 0xd35ffc01) // lsr x1, x0, #31
 		put(mut a, 0xb4000041) // require a nonnegative 31-bit row count
@@ -85,7 +87,7 @@ fn zero_row(mut a ArrayCode, row u32, strings bool) {
 	mut stride := u32(8)
 	if words { stride = 4 }
 	array_alloc(mut a, 8 + count * stride)
-	put(mut a, 0x52800001 | (count << 5))
+	load_count(mut a, 1, count)
 	put(mut a, 0xf9000001)
 	if strings {
 		put(mut a, 0xaa0003e2) // save array in x2
@@ -113,7 +115,7 @@ fn copy_row(mut a ArrayCode, row u32) {
 	put(mut a, push)
 	array_alloc(mut a, size)
 	put(mut a, pop | 1)
-	put(mut a, 0x52800002 | ((size / stride) << 5))
+	load_count(mut a, 2, size / stride)
 	put(mut a, 0xf1000442) // subs x2, x2, #1
 	if words {
 		put(mut a, 0xb8627823)
@@ -225,7 +227,11 @@ fn record_storage(mut a ArrayCode, count u32, fields u32, layout u32, duplicate 
 	put(mut a, 0xf8008ce2) // str x2, [x7, #8]!
 	if duplicate { put(mut a, 0xf8408cc1) } // ldr x1, [x6, #8]!
 	record_slots(mut a, fields, duplicate)
-	put(mut a, 0x91000042 | (stride << 10))
+	if stride == 4096 {
+		put(mut a, 0x91400442) // add x2, x2, #1, lsl #12
+	} else {
+		put(mut a, 0x91000042 | (stride << 10))
+	}
 	put(mut a, 0xf10004a5)
 	put(mut a, 0x54000001 | (((loop - a.pc) & 0x7ffff) << 5))
 }
@@ -324,4 +330,65 @@ fn link_field_address(mut a ArrayCode, slot u32, through_link bool) {
 // x1 holds the destination record or link, x0 holds the new pointer.
 fn store_reference(mut a ArrayCode, slot u32) {
 	put(mut a, 0xf9000020 | (slot << 10)) // str x0, [x1, #slot*8]
+}
+
+// x0 holds a new value and the stack holds the original global's address.
+// Keep that allocation alive for references handed out before the write.
+fn update_global_record(mut a ArrayCode, fields u32, field bool, offset u32) {
+	if field {
+		put(mut a, pop | 1)
+		store_reference(mut a, offset)
+		return
+	}
+	put(mut a, pop | 2)
+	put(mut a, 0xaa0003e1) // mov x1, x0
+	record_slots(mut a, fields, true)
+}
+
+// x28 points at pairs of value and state slots. A forward read may run a
+// later initializer early. Trap if it re-enters before publishing the value.
+fn begin_startup(mut a ArrayCode, index u32) u32 {
+	slot := index << 11
+	put(mut a, 0xf9400781 | slot) // ldr x1, [x28, #slot+8]
+	put(mut a, 0xb4000081) // cbz x1, initialize
+	put(mut a, 0x7100083f) // cmp w1, #2
+	ready := a.pc
+	put(mut a, 0x54000000) // b.eq ready
+	put(mut a, 0xd4200020) // brk #1
+	put(mut a, 0x52800021) // initialize: mov w1, #1
+	put(mut a, 0xf9000781 | slot)
+	return ready
+}
+
+fn end_startup(mut a ArrayCode, index u32, ready u32) {
+	slot := index << 11
+	put(mut a, 0x52800041) // mov w1, #2
+	put(mut a, 0xf9000380 | slot)
+	put(mut a, 0xf9000781 | slot)
+	if a.err == 0 { a.code[ready] |= (a.pc - ready) << 5 }
+	put(mut a, 0xf9400380 | slot) // ready: ldr x0, [x28, #slot]
+}
+
+// The caller checked the unsafe context. Unlike arrays, raw tables have
+// no length word. x0 is the index and the top of the stack is the base.
+fn pointer_slot(mut a ArrayCode, layout u32, read bool) {
+	put(mut a, pop | 1)
+	width := layout & 15
+	mut shift := u32(0)
+	if width == 8 { shift = 3 }
+	if width == 4 { shift = 2 }
+	if width == 2 { shift = 1 }
+	put(mut a, 0x8b000020 | (shift << 10)) // add x0, x1, x0, lsl #shift
+	if read { union_load(mut a, layout) }
+	put(mut a, push)
+}
+
+// Store the low bytes of x0 at x1 without touching adjacent table entries.
+fn store_slot(mut a ArrayCode, layout u32) {
+	width := layout & 15
+	mut op := u32(0xf9000020)
+	if width == 1 { op = 0x39000020 }
+	if width == 2 { op = 0x79000020 }
+	if width == 4 { op = 0xb9000020 }
+	put(mut a, op)
 }

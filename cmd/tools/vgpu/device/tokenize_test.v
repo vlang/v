@@ -50,10 +50,43 @@ fn test_matrix_dimensions() {
 	assert matrix_of(1025, fixed_base) == 0
 	assert matrix_of(1, fixed_base + 1024) == 0
 	assert matrix_of(1, array_unit) == 0
-	for n in ['0', '32769', '1.2', '0xff'] {
+	for n in ['0', '131073', '1.2', '0xff'] {
 		assert dimension_value(n.bytes(), Token{0, u32(n.len), u32(Kind.number)}) == 0
 	}
 	assert dimension_value('32768'.bytes(), Token{0, 5, u32(Kind.number)}) == 32768
+}
+
+fn test_fixed_row_lengths_and_element_tags() {
+	assert dimension_value('131072'.bytes(), Token{0, 6, u32(Kind.number)}) == max_row_length
+	for tag in 0 .. 11 {
+		for n in [u32(1), 32768, 32769, 65535, 65536, 65537, 131072] {
+			t := fixed_row(n, u32(tag) * fixed_unit, 0)
+			assert fixed_length(t) == n
+			assert row_tag(t) == u32(tag)
+			assert fixed_i32(t) == (tag == 3)
+			assert !matrix_type(t) && !record_array(t) && !alias_array(t)
+		}
+	}
+	assert fixed_row(131073, 0, 0) == 0
+	assert fixed_row(32769, 0, 1) == 0
+	assert fixed_row(32768, 0, 1) == array_unit + fixed_base + 32767
+}
+
+fn test_startup_branch_stays_in_function() {
+	mut a := ArrayCode{ code: []u32{len: 16}, limit: 16 }
+	ready := begin_startup(mut a, 254)
+	put(mut a, 0xd2800000)
+	end_startup(mut a, 254, ready)
+	assert a.err == 0
+	assert ready + (a.code[ready] >> 5 & 0x7ffff) == a.pc - 1
+	for limit in 0 .. int(a.pc) {
+		mut small := ArrayCode{ code: []u32{len: limit + 1, init: 123}, limit: u32(limit) }
+		branch := begin_startup(mut small, 254)
+		put(mut small, 0xd2800000)
+		end_startup(mut small, 254, branch)
+		assert small.err == 11
+		assert small.code[limit] == 123
+	}
 }
 
 fn test_array_emission_stays_in_function() {

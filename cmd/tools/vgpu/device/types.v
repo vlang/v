@@ -4,7 +4,10 @@ module device
 // nibble and the signed-load flag separately from the expression type.
 // For example, rune is a four-byte field but uses an int expression slot.
 const signed_member = u32(16)
-const union_member = u32(128)
+// A promoted field follows the direct field range. Union widths and
+// signedness occupy a separate range above both.
+const max_record_fields = u32(512)
+const union_member = u32(2) * max_record_fields
 
 @[noinline]
 fn scalar_layout(src []u8, t Token) u32 {

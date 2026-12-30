@@ -5,6 +5,10 @@ module device
 const array_unit = u32(1 << 24)
 const fixed_base = array_unit + (10 << 16)
 const fixed_unit = u32(1 << 15)
+// Longer single rows have their own range outside the 32 dynamic ranks.
+// Preserve the compact encoding of short rows inside nested arrays.
+const long_row_base = 35 * array_unit
+const max_row_length = 4 * fixed_unit
 const matrix_base = 33 * array_unit
 const matrix_dim = u32(1 << 10)
 
@@ -38,7 +42,7 @@ fn dimension_value(src []u8, n Token) u32 {
 	for p < n.end {
 		if !digit(src[p]) { return 0 }
 		count = count * 10 + u32(src[p]) - `0`
-		if count > fixed_unit { return 0 }
+		if count > max_row_length { return 0 }
 		p++
 	}
 	return count
@@ -87,11 +91,30 @@ fn shift_count(src []u8, bits Token) u32 {
 fn shifted_dimension(src []u8, base Token, bits Token) u32 {
 	n := dimension_value(src, base)
 	shift := shift_count(src, bits)
-	if shift > 15 || n > (fixed_unit >> shift) { return 0 }
+	if shift > 17 || n > (max_row_length >> shift) { return 0 }
 	return n << shift
 }
 
+fn long_row(t u32) bool {
+	return t >= long_row_base && t < long_row_base + 11 * max_row_length
+}
+
+fn fixed_row(count u32, tag u32, rank u32) u32 {
+	if count == 0 || count > max_row_length { return 0 }
+	if count > fixed_unit {
+		if rank != 0 { return 0 }
+		return long_row_base + tag * (max_row_length / fixed_unit) + count - 1
+	}
+	return rank * array_unit + fixed_base + tag + count - 1
+}
+
+fn row_tag(t u32) u32 {
+	if long_row(t) { return (t - long_row_base) / max_row_length }
+	return (t - fixed_base) / fixed_unit
+}
+
 fn fixed_length(t u32) u32 {
+	if long_row(t) { return (t & (max_row_length - 1)) + 1 }
 	if alias_array(t) || record_array(t) { return (t & 255) + 1 }
 	if matrix_type(t) {
 		return (t & (matrix_dim - 1)) + 1
@@ -118,7 +141,7 @@ fn matrix_row(t u32) u32 {
 
 fn fixed_i32(t u32) bool {
 	if alias_array(t) { return (array_alias_id(t) >> 16) == alias_i32 }
-	return fixed_length(t) != 0 && (t - fixed_base) / fixed_unit == 3
+	return fixed_length(t) != 0 && row_tag(t) == 3
 }
 
 // The low byte of an unflagged map value is its scalar type. Reserve
@@ -135,4 +158,13 @@ fn map_key_index(src []u8, key Token) u32 {
 	if spelling(src, key, 'u32') { return 2 }
 	if spelling(src, key, 'u64') { return 3 }
 	return 4
+}
+
+// Integer aliases keep their width and declaration id in the low bits.
+// Reserve a separate pointer range between record links and named C pointers.
+const alias_pointer_base = record_link_limit
+const alias_pointer_limit = alias_pointer_base + ((alias_last + 1) << 16)
+
+fn alias_pointer(t u32) bool {
+	return t >= alias_pointer_base && t < alias_pointer_limit
 }

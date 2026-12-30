@@ -6,6 +6,7 @@ enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, Pack
 // Struct declarations reuse function-only bits. NeedsConstructor prevents
 // zero-filling an array of records that require initialization.
 enum { NeedsConstructor = NoReturn, UnionStorage = PointerVarargs, HasReference = PackedArgs, HasPinnedField = RequiresUnsafe };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, AtomicBinding, RwlockPreference, StructDecl };
 struct Function {
     uint name, file, body, end;
     uint mut_args;
@@ -20,7 +21,10 @@ static_assert(sizeof(Token) == 12 && sizeof(Function) <= 64 && sizeof(State) == 
 // to keep the device declaration record within its 64-byte allocation.
 enum { Exported = 128 };
 GPU bool is_exported(Function f) { return f.modifiers & Exported; }
-GPU uint error_kind(Function f) { return f.modifiers & 127; }
+GPU uint error_kind(Function f) { return f.kind == StructDecl ? 0 : f.modifiers & 127; }
+// Structs have no result modifier. Keep the high bits of the field count
+// there so the declaration still fits in the same 64-byte buffer slot.
+GPU uint record_fields(Function f) { return f.argc | (uint(f.modifiers & 127) << 8); }
 
 struct Input {
     GLOBAL uchar *src;
@@ -235,7 +239,6 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, AtomicBinding, RwlockPreference, StructDecl };
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex, AtomicUintptr,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
@@ -248,7 +251,7 @@ enum ValueType {
     StaticScope = 2 * ArrayUnit, NestedChannelBase = ChannelBase + 256,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = fixed_base,
     FixedUnit = fixed_unit,
-    Opaque = 1 << 30, IntPointer, I32Pointer, I64Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer = record_link_limit
+    Opaque = 1 << 30, IntPointer, I32Pointer, I64Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, OpaquePointer, StringPointer, CStrPointer, TimespecPointer, CTmPointer, CTimevalPointer, CTimebasePointer, NamedPointer = alias_pointer_limit
 };
 
 GPU bool interface_type(uint type) { return type >= InterfaceBase && type < ThreadBase; }
@@ -289,7 +292,7 @@ GPU uint element_type(uint type) {
     if (matrix_type(type)) return matrix_row(type);
     if (type == ArrayUnit + OpaqueSlot) return Opaque;
     if (fixed_length(type)) {
-        switch ((type - FixedBase) / FixedUnit) {
+        switch (row_tag(type)) {
             case 1: return U8;
             case 2: return U64;
             case 3: return I32;
@@ -321,6 +324,17 @@ GPU uint optional_payload(uint type) {
 GPU bool callback_type(uint type) { return type >= CallbackBase && type < HandlerBase; }
 // Native handler results carry their signature but require an explicit cast before use.
 GPU bool handler_type(uint type) { return type >= HandlerBase && type < OptionalEnum; }
+static_assert(alias_pointer_limit - alias_pointer_base == Record - AliasBase, "alias pointer range");
+GPU uint slot_value(uint type) {
+    if (alias_pointer(type)) return AliasBase + (type-alias_pointer_base);
+    return type == OpaquePointer ? Opaque : type == StringPointer ? Str : Void;
+}
+GPU uint slot_layout(Input b, uint type) {
+    if (!alias_pointer(type)) return 8;
+    uint name = b.functions[type & 65535].name;
+    return scalar_layout(b.src, b.tokens[name+2]);
+}
+GPU bool record_value(uint type) { return type >= Record && type < Reference; }
 GPU bool record_ref(uint type) { return type >= Reference && type < ArrayUnit; }
 GPU bool pointer_type(uint type) {
     return type == CStr || callback_type(type) || handler_type(type) || type == SignalError ||
@@ -598,8 +612,9 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         }
         if (elem != Int && !fixed_tag(elem)) { i = start; return Void; }
         i++;
-        uint row = FixedBase + fixed_tag(elem) + count - 1;
-        return rows ? matrix_of(rows, row) : rank*ArrayUnit + row;
+        uint row = fixed_row(count, fixed_tag(elem), rank);
+        if (!row) { i = start; return Void; }
+        return rows ? matrix_of(rows, row) : row;
     }
     bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
                b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ']';
@@ -661,6 +676,8 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         reference = true;
         i++;
     } else if (reference) {
+        if (word(b, i+1, "voidptr")) { i += 2; return OpaquePointer; }
+        if (!external && word(b, i+1, "string")) { i += 2; return StringPointer; }
         if (word(b, i+1, "int")) { i += 2; return IntPointer; }
         if (word(b, i+1, "u32")) { i += 2; return U32Pointer; }
         if (word(b, i+1, "i32")) { i += 2; return I32Pointer; }
@@ -717,7 +734,9 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
                 type = CallbackBase + index;
             else if ((f.kind == StructDecl || f.kind == IntegerAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
                 (!qualified || is_exported(f))) {
-                if (reference) type = f.kind == StructDecl ? Reference + index : Void;
+                if (reference && f.kind == IntegerAlias && !rank && !map)
+                    type = alias_pointer_base + (f.result-AliasBase);
+                else if (reference) type = f.kind == StructDecl ? Reference + index : Void;
                 else type = f.result;
             }
         }
@@ -845,6 +864,7 @@ GPU uint field_default(Input b, uint i, uint type) {
     }
     if ((record_ref(type) || type >= Opaque) && word(b, i, "nil")) return i+1; // .c.v checked during indexing
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
+    if (record_ref(type) && b.tokens[i].kind == Name) return i+1;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if ((optional_payload(type) || type == ErrorValue) && word(b, i, "none")) return i+1;
     if (callback_type(type) && b.tokens[i].kind == Name)
@@ -996,7 +1016,7 @@ GPU_NOINLINE uint read_field(Input b, LOCAL uint &i, uint file) {
 
 // The first slot of an embedding record holds the embedded value. The
 // declaration spells the field name and type with a single identifier.
-enum { EmbeddedOffset = 64 };
+enum { EmbeddedOffset = max_record_fields };
 GPU_NOINLINE uint direct_field(Input b, Function f, uint name, LOCAL uint &offset, bool writing) {
     uint i = f.body;
     bool writable = false;
@@ -1965,6 +1985,7 @@ GPU void index_program(Input b) {
                     }
                     f.body = i;
                     f.result = Record + index;
+                    uint fields = 0;
                     if (t[i].kind == Name && b.src[t[i].start] >= 'A' && b.src[t[i].start] <= 'Z' &&
                         (t[i+1].kind == '}' || t[i+1].kind == Name)) {
                         uint inner = read_type(b, i, false, file);
@@ -1973,11 +1994,11 @@ GPU void index_program(Input b) {
                         f.pos = embeddings;
                         embeddings = index+1;
                         f.attributes |= EmbedsRecord;
-                        f.argc++;
+                        fields++;
                     }
                     while (t[i].kind != '}') {
                         field_section(b, i, false);
-                        if (f.argc == 64 || t[i].kind != Name) return fail(b, i, 3);
+                        if (fields == max_record_fields || t[i].kind != Name) return fail(b, i, 3);
                         i++;
                         if (is_union) {
                             uint layout = scalar_layout(b.src, t[i]);
@@ -2002,16 +2023,19 @@ GPU void index_program(Input b) {
                         if (required_field(b, next)) {
                             // Constructors have no mutable arguments. Before layout,
                             // these two words hold a bit for each required field.
-                            if (f.argc < 32) f.mut_args |= 1u << f.argc;
-                            else f.offset |= 1u << (f.argc-32);
+                            if (fields >= 64) return fail(b, i, 11);
+                            if (fields < 32) f.mut_args |= 1u << fields;
+                            else f.offset |= 1u << (fields-32);
                         }
                         i = after_field(b, next);
-                        f.argc++;
+                        fields++;
                     }
                     if (is_union) {
-                        if (!f.argc || (f.attributes & (EmbedsRecord | EmbedsError))) return fail(b, f.name, 3);
-                        f.argc = 1; // one shared slot for value copies
+                        if (!fields || (f.attributes & (EmbedsRecord | EmbedsError))) return fail(b, f.name, 3);
+                        fields = 1; // one shared slot for value copies
                     }
+                    f.argc = uchar(fields);
+                    f.modifiers |= uchar(fields >> 8);
                     f.end = i++;
                     if (!instance) f.limit = t[f.end].end * 8;
                     b.functions[index] = f;
@@ -2074,9 +2098,20 @@ GPU void index_program(Input b) {
                     } else if (typed_global) {
                         if (initializers == 255) return fail(b, i, 11);
                         uint type = read_type(b, i, false, file);
-                        if (!fixed_length(type) && !signed_type(type) && !unsigned_type(type) &&
-                            type != Bool && !record_ref(type) && !callback_type(type))
+                        bool dynamic = t[f.body].kind == '[' && t[f.body+1].kind == ']' && array_type(type);
+                        if (!type && t[f.body].kind == '[' && t[f.body+1].kind == Name &&
+                            t[f.body+2].kind == ']' && t[f.body+3].kind == Name) {
+                            // Another file in this module may declare the dimension later.
+                            i = f.body+4;
+                        } else if (!dynamic && !record_value(type) && !fixed_length(type) && !signed_type(type) &&
+                                   !unsigned_type(type) && type != Bool && !pointer_type(type))
                             return fail(b, f.body, 3);
+                        if ((dynamic || record_value(type)) && t[i].kind == '=') {
+                            i++;
+                            if (read_type(b, i, false, file) != type || t[i].kind != '{' || t[i+1].kind != '}')
+                                return fail(b, i, 3);
+                            i += 2;
+                        }
                         f.result = type;
                         f.kind = StartupDecl;
                         f.second = uchar(initializers++);
@@ -2101,6 +2136,13 @@ GPU void index_program(Input b) {
                         i += t[i+1].kind == '.' ? 4 : 2;
                         if (t[i].kind == StringLit) i++;
                         if (t[i].kind != ')') return fail(b, i, 3);
+                    } else if (!storage && t[i].kind == '&' && t[i+1].kind == Name &&
+                               t[i+2].kind != '{' && t[i+2].kind != '.') {
+                        // Resolve the addressed constant after indexing all declarations.
+                        if (initializers == 255) return fail(b, i, 11);
+                        f.kind = StartupDecl;
+                        f.second = uchar(initializers++);
+                        i++;
                     } else if (!storage && (t[i].kind == '&' ||
                                (t[i].kind == Name && t[i+1].kind == '{'))) {
                         if (initializers == 255) return fail(b, i, 11);
@@ -2406,9 +2448,22 @@ GPU void index_program(Input b) {
     if (initializers) {
         for (uint j = 0; j < st.count; j++) {
             GLOBAL Function &f = b.functions[j];
-            if (f.kind != StartupDecl || f.result) continue;
-            bool array = t[f.body].kind == '[';
-            uint name = f.body + (array ? 1 : 0), mod = file_module(b, f.file);
+            if (f.kind != StartupDecl) continue;
+            if (!f.result && f.body == f.name+1) {
+                uint after = f.body;
+                f.result = read_type(b, after, false, f.file);
+                if (!fixed_length(f.result) || after != f.end) return fail(b, f.body, 3);
+            }
+            if (f.body == f.name+1 && record_value(f.result)) {
+                // Constructors, including forward declarations, are now indexed.
+                Function decl = b.functions[f.result-Record];
+                if (decl.mut_args || decl.offset || (decl.attributes & (UnionStorage | HasPinnedField)) ||
+                    ((decl.attributes & NoInit) && file_module(b, decl.file) != file_module(b, f.file)))
+                    return fail(b, f.body, 3);
+            }
+            if (f.result) continue;
+            bool array = t[f.body].kind == '[', address = t[f.body].kind == '&';
+            uint name = f.body + (array || address ? 1 : 0), mod = file_module(b, f.file);
             if (array && t[name+1].kind == '(' && integer_type(b, name)) {
                 f.result = ArrayUnit + integer_type(b, name);
                 continue;
@@ -2420,6 +2475,12 @@ GPU void index_program(Input b) {
             uint slot = function_slot(b, name, mod, external);
             if (slot == table_size(b) || !b.object[slot]) return fail(b, name, 9);
             Function target = b.functions[b.object[slot]-1];
+            if (address) {
+                if (target.kind != StartupDecl || !record_value(target.result) ||
+                    t[target.body+1].kind != '{') return fail(b, name, 18);
+                f.result = Reference + (target.result - Record);
+                continue;
+            }
             if (imported && !is_exported(target)) return fail(b, name, 9);
             if (array && t[name+1].kind != '(') {
                 if (target.kind != EnumDecl && target.kind != ConstantDecl && target.kind != StartupDecl)

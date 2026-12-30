@@ -192,6 +192,8 @@ fn test_metal_rejects_invalid_input_without_replacing_output() ! {
 			'type C.time_t = u32 fn main() {}':                                           'unsupported signature'
 			'fn C.time(&C.time_t) i64 fn main() { C.time(1) }':                           'invalid call arguments'
 			'fn C.a(&i32) fn main() { mut a := 0 C.a(&a) }':                              'invalid call arguments'
+			'fn f(p &string) string { return p[0] } fn main() {}':                        'call requires an unsafe block'
+			'fn f(p &voidptr) { mut q := p q[0] = voidptr(nil) } fn main() {}':           'call requires an unsafe block'
 			'fn f(n &int) { *n = 1 } fn main() {}':                                       'call requires an unsafe block'
 			'println(i16(-32769))':                                                       'integer literal out of range'
 			'println(i16(32768))':                                                        'integer literal out of range'
@@ -792,14 +794,22 @@ fn main() ! {
 			'fn main() { a := [2]u64{} p := &a[0] }',
 			'fn main() { p := unsafe { voidptr(1) } }',
 			'__global a = [2]u64{} fn main() {}',
-			'@[has_globals] module main __global a [32769]u8 fn main() {}',
+			'@[has_globals] module main __global a [131073]u8 fn main() {}',
+			'@[has_globals] module main __global a [missing]u8 fn main() {}',
 			'const n = 0 fn main() { a := [n]int{} }',
-			'const n = 32769 fn main() { a := [n]int{} }',
+			'const n = 131073 fn main() { a := [n]int{} }',
 			'fn main() { a := [missing]u8{} }',
 			'fn main() { a := i8(-129) }',
 			'fn main() { a := i8(128) }',
 			'@[has_globals] module main __global a [2]u8 fn main() { a[1] = 256 }',
 			'@[has_globals] module main __global a bool fn main() { a = 1 }',
+			'@[has_globals] module main __global g Item struct Item { n int } fn main() { g.n = 1 }',
+			'@[has_globals] module main __global g Item struct Item { n int @[required] } fn main() {}',
+			'@[has_globals] module main __global ids []u32 = []string{} fn main() {}',
+			'@[has_globals] module main __global g Item struct Item {} fn main() { g = 1 }',
+			'struct Item {} const bad = 1 const ref = &bad fn main() {}',
+			'struct Item {} struct Other {} const bad = &Item{} struct Box { item &Other = bad } fn main() { b := Box{} }',
+			'fn main() { a := [][65536]int{} }',
 			'@[has_globals] module main __global a int fn main() { a[0] = 1 }',
 			'const a = [1, 2] fn main() { a[0] = 1 }',
 			"fn C.open(s &char, flags i32, mode ...int) i32 fn main() { C.open(c'.', 0, true) }",
@@ -4884,5 +4894,188 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'true\nfalse\ntrue\n11\n4294967301\n2\n-4294967299\n-99'
+	}
+}
+
+fn test_metal_global_records_and_pointer_tables() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_globals_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		flat := os.join_path(@VMODROOT, 'vlib', 'v', 'flat')
+		src := os.read_file(os.join_path(flat, 'flat.v'))!
+		types := os.read_file(os.join_path(flat, 'type_text_list.v'))!
+		syntax := os.read_file(os.join_path(flat, 'source_type_syntax.c.v'))!
+		globals := src.split_into_lines().filter(it.starts_with('__global g_canonical') || it.starts_with('__global g_empty'))
+		layouts := syntax.split_into_lines().filter(it.starts_with('const source_type_syntax_empty_layout ') || it.starts_with('const source_type_syntax_zero_layout '))
+		payload := '@[has_globals]\nmodule main\n' + globals.join('\n') + '\n' +
+			source_block(src, 'pub struct LifetimeSyntax {')! +
+			source_block(src, '@[heap]\npub struct NodePayload {')! +
+			source_block(types, 'pub struct TypeTextList {')! +
+			source_block(syntax, 'pub struct SourceTypeSyntax {')! +
+			source_block(syntax, 'struct SourceTypeSyntaxLayout {')! + layouts.join('\n') + '
+fn payload() &NodePayload { return &g_canonical_comptime_payload }
+fn main() {
+	p := payload()
+	println(p.integer_range.len)
+	println(p.generic_params.len)
+	println(p.generic_constraints.ids.len)
+	println(p.lifetimes.type_uses)
+	println(g_empty_payload_texts.len)
+	println(g_empty_source_type_ids.len)
+	a := SourceTypeSyntax{}
+	b := SourceTypeSyntax{}
+	println(a.layout.scalar_present.len)
+	println(a.layout.scalar_present[0])
+	println(a.layout == b.layout)
+}
+'
+		mut fields := ''
+		for i in 0 .. 511 { fields += 'field${i} int\n' }
+		large := '@[has_globals]
+module main
+__global root Large
+struct Large {
+mut:
+	${fields}
+	pages &voidptr = unsafe { nil }
+}
+fn main() {
+	p := &root
+	root.field510 = 52
+	println(p.field510)
+	println(p.pages == unsafe { nil })
+	root = Large{field510: 4}
+	println(p.field510)
+}
+'
+		snapshot := '@[has_globals]
+module main
+__global value State
+__global ids []u32 = []u32{}
+__global texts []string = []string{}
+struct State {
+mut:
+	n int = 42
+	s string
+	tags []string
+}
+fn current() &State { return &value }
+fn main() {
+	p := current()
+	println(p.n)
+	println(value.s.len)
+	println(value.tags.len)
+	value.n = 3
+	snapshot := value
+	value = State{n: 9}
+	println(p.n)
+	println(snapshot.n)
+	println(ids.len)
+	println(texts.len)
+}
+'
+		pointers := "module main
+struct Table {
+mut:
+	ptrs &voidptr = unsafe { nil }
+	vals &string = unsafe { nil }
+}
+fn main() {
+	mut text := 'first'
+	mut raw := unsafe { voidptr(nil) }
+	mut table := Table{}
+	unsafe {
+		table.vals = &text
+		table.ptrs = &raw
+		println(table.vals[0].len)
+		println(table.ptrs[0] == nil)
+		table.vals[0] = 'second'
+		table.ptrs[0] = voidptr(table.vals)
+		println(text)
+		println(raw == nil)
+	}
+}
+"
+		page := 'module main
+type NodeId = i32
+fn page(raw voidptr) &NodeId {
+	return unsafe { &NodeId(raw) }
+}
+fn main() {
+	mut cells := [3]i32{}
+	cells[2] = i32(27)
+	mut p := page(unsafe { voidptr(&cells[0]) })
+	unsafe {
+		p[1] = NodeId(-7)
+		*p = NodeId(90)
+		println(int(p[1]))
+		println(int(*p))
+	}
+	println(cells[0])
+	println(cells[1])
+	println(cells[2])
+	println(int(sizeof(NodeId)))
+}
+'
+		table := '@[has_globals]
+module main
+
+const slots = 65536
+__global compositions [slots]voidptr
+fn main() {
+	println(compositions.len)
+	println(compositions[65535] == unsafe { nil })
+	mut cell := [1]i32{}
+	compositions[65535] = unsafe { voidptr(&cell[0]) }
+	println(compositions[65535] == unsafe { nil })
+	mut ids := [slots]i32{}
+	ids[65535] = -2
+	saved := ids
+	ids[65535] = 4
+	println(saved[65535])
+	println(ids[65535])
+	values := [32769]int{init: index}
+	println(values[32768])
+}
+'
+		forward := '@[has_globals]
+module main
+__global pages [page_count]voidptr
+__global first voidptr
+__global entries &voidptr
+__global flags &u64
+const page_count = 131072
+fn main() {
+	println(pages.len)
+	println(pages[131071] == unsafe { nil })
+	println(entries == unsafe { nil })
+	println(flags == unsafe { nil })
+	mut raw := unsafe { voidptr(nil) }
+	unsafe {
+		entries = &raw
+		entries[0] = voidptr(entries)
+		first = entries[0]
+		println(first == nil)
+	}
+}
+'
+		for source, expected in {
+			forward:  '131072\ntrue\ntrue\ntrue\nfalse'
+			payload:  '0\n0\n0\n0\n0\n0\n2\n0\ntrue'
+			large:    '52\ntrue\n4'
+			snapshot: '42\n0\n0\n9\n3\n0\n0'
+			pointers: '5\ntrue\nsecond\nfalse'
+			page:     '-7\n90\n90\n-7\n27\n4'
+			table:    '65536\ntrue\nfalse\n-2\n4\n32768'
+		} {
+			os.write_file(input, source)!
+			build(input, program)!
+			run := os.exec([program])
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space() == expected, source
+		}
 	}
 }

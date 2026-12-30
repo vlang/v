@@ -222,9 +222,15 @@ build selectors are needed.
 - Files marked `@[has_globals]` can declare storage such as `__global words = [16]u64{}`.
   They can also initialize globals with a zero-argument function call.
   Typed declarations such as `__global count int` and `__global path [4096]u8` start at
-  zero. Assign integers, booleans, struct references and callbacks directly, and write
-  individual fixed array elements with bounds checks. Bindings declared with `=` stay
-  read-only. Spawned workers inherit the entry thread’s storage.
+  zero. Assign integers, booleans, pointers and callbacks directly, and write individual
+  fixed array elements with bounds checks. A typed global such as `__global pages [n]voidptr`
+  may use a length constant declared later in the same module.
+  A global struct such as `__global state State` runs its default constructor once.
+  Assign mutable fields or replace the value with `state = State{}`. A saved `&state`
+  continues to point to the same storage. A prior value copy retains its old fields.
+  Typed dynamic arrays start empty and accept an explicit initializer such as
+  `__global ids []u32 = []u32{}`. Inferred bindings stay read-only.
+  Spawned workers inherit the entry thread’s storage.
   The entry point initializes storage before running each module's `fn init()` once,
   with imported modules first. Globals, call-initialized constants and module initializers
   share a limit of 255 startup slots.
@@ -233,8 +239,9 @@ build selectors are needed.
   `pthread_mutex_init` with default attributes before module initialization.
   Borrow `&lock` for C calls taking `voidptr` or `&C.pthread_mutex_t`. Mutexes cannot be copied.
 - Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr`
-  and `thread` accept decimal lengths from 1 to 32768. A length may also name an earlier
-  constant in the same module defined by a decimal literal or a left shift such as
+  and `thread` accept decimal lengths from 1 to 131072. Rows inside dynamic arrays have a
+  limit of 32768 elements. A length may also name an earlier constant in the same module
+  defined by a decimal literal or a left shift such as
   `const shard_count = 1 << shard_bits`, where `shard_bits` is an earlier decimal constant.
   Mutable locals and arguments support checked element assignments. String elements start empty.
   One-dimensional fixed arrays of local integer aliases accept lengths from 1 to 256.
@@ -256,13 +263,16 @@ build selectors are needed.
   its largest member. Field defaults, embedding and fixed arrays of unions are unsupported.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, rune, string, boolean or nil defaults.
-  Struct literals must supply each field marked `@[required]`. In a `.c.v` file, struct
+  Structs support up to 512 fields. Only the first 64 may be marked `@[required]`.
+  Struct literals must supply each required field. In a `.c.v` file, struct
   references and pointer fields such as `&u32` and `voidptr` can default to `nil`. In other
   files use `unsafe { nil }`.
   Floating-point fields accept decimal literals, including negative values. Callback fields
   accept local or imported functions with matching signatures as defaults.
   Field defaults may call a zero-argument function in the same or an imported module.
   A reference default such as `memo &Memo = &Memo{}` allocates a new record per instance.
+  A reference field can also default to a local constant like `const shared_ptr = &empty`,
+  where `empty` is a constant initialized with `Item{}`. Instances share that address.
   Integer defaults may name a local `int` constant or multiply integer literals.
   A struct may embed one leading local struct. Its fields support initialization and read
   access through the outer struct. Use the embedded name to call its methods, for example
@@ -280,6 +290,10 @@ build selectors are needed.
   Append a null pointer with `ptrs << unsafe { nil }` or `ptrs << unsafe { voidptr(nil) }`.
   Structs can carry `@[heap]` or specify a power-of-two alignment up to 64 bytes with
   `@[aligned: 64]`. Each field still occupies an eight-byte slot.
+- Inside `unsafe`, pointers to `string`, `voidptr` and integer aliases such as
+  `type NodeId = i32` support dereferencing and unchecked indexing. The caller must keep
+  the storage alive and supply a valid index. A pointer such as `&NodeId(raw)` uses the
+  alias's underlying width. String slots use the GPU compiler's internal representation.
 - Fixed arrays of 1 to 256 local structs support numeric and boolean fields without explicit
   defaults, embedding or required fields. The elements occupy contiguous storage with a stride
   rounded up to the struct alignment. Use `[2]Shard{}`, an `init:` expression or a fixed literal.
