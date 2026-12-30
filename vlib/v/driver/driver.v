@@ -12059,12 +12059,12 @@ fn parse_memory_limit(value string) !i64 {
 }
 
 fn v_driver_option_requires_value(option string) bool {
-	return option in ['-e', '-o', '-output', '-b', '-backend', '-es', '--es', '-os', '-arch', '-target', '-platform',
-		'-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size',
-		'-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit', '-printfn',
-		'-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem',
-		'-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon', '-line-info',
-		'-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
+	return option in ['-e', '-o', '-output', '-b', '-backend', '-es', '--es', '-os', '-arch', '-target',
+		'-platform', '-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc',
+		'-thread-stack-size', '-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit',
+		'-printfn', '-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns',
+		'-subsystem', '-exclude', '-dump-files', '-M', '-icon', '--icon', '-seticon', '--seticon',
+		'-line-info', '-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit',
 		'-max-generic-instances', '-std', '-c-extensions', '-cxx-std']
 }
 
@@ -12183,15 +12183,16 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 			i += 2
 			continue
 		}
-		if arg in ['-prod', '-no-prod-options', '-no-lto', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
-			'--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated', '-O0',
-			'-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow', '-check-casts',
-			'-force-bounds-checking', '-checked-unsafe', '-static-analysis', '-static-analysis=no',
-			'-static-analysis=yes', '-no-bounds-checking', '-nofloat', '-autofree', '-manualfree',
-			'-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent', '-W', '-w',
-			'-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl', '-glibc',
-			'-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict', '-building-v',
-			'-building_v', '-strict-c', '-error-c-std-downgrade', macos_v_compat_c99_flag]
+		if arg in ['-prod', '-no-prod-options', '-no-lto', '-no-closures', '-g', '-cg', '-cdebug',
+			'-shared', '--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated',
+			'-O0', '-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow',
+			'-check-casts', '-force-bounds-checking', '-checked-unsafe', '-static-analysis',
+			'-static-analysis=no', '-static-analysis=yes', '-no-bounds-checking', '-nofloat',
+			'-autofree', '-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes',
+			'-silent', '-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit',
+			'-musl', '-glibc', '-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict',
+			'-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
+			macos_v_compat_c99_flag]
 			|| arg.starts_with('-std=') || arg.starts_with('-c-extensions=')
 			|| arg.starts_with('-cxx-std=') || (arg.starts_with('-d') && arg.len > 2) {
 			flags << arg
@@ -17898,6 +17899,8 @@ pub fn run(args []string) {
 		} else if library_body_frontiers {
 			used_fns, uses_generics = markused.mark_used_checking_library_bodies(a, mut pre_tc,
 				check_may_be_parallel)
+		} else if backend == 'wasm' {
+			used_fns, uses_generics = markused.mark_used_for_wasm_with_generic_usage(a, markused_tc)
 		} else if effective_c_compiler == 'msvc' || debug_literal_full_runtime
 			|| (target.os in ['windows', 'ios'] && markused.is_trivial_literal_output_program(a, pre_tc.diagnostic_files)) {
 			// Retain MSVC backtrace dependencies and Windows' Unicode console output
