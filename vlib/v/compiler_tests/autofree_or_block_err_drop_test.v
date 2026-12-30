@@ -116,10 +116,12 @@ fn test_or_block_frees_an_error_it_only_reads() {
 	res := os.exec([@VEXE, '-autofree', '-gc', 'none', '-o', out, source])
 	assert res.exit_code == 0, res.output
 	code := os.read_file(out)!
-	for name in ['on_empty', 'on_break', 'on_value', 'on_is', 'on_print', 'on_wrap'] {
+	for name in ['on_empty', 'on_break', 'on_value', 'on_is', 'on_print', 'on_wrap', 'on_store'] {
 		assert fn_body(code, name).contains('_object_is_boxed = false'), name
 	}
-	for name in ['on_return', 'on_store', 'on_field', 'on_alone'] {
+	// The array has its own copy of the error.
+	assert fn_body(code, 'on_store').contains('_clone_ierror')
+	for name in ['on_return', 'on_field', 'on_alone'] {
 		body := fn_body(code, name)
 		assert body.contains('IError err'), name
 		assert !body.contains('_object_is_boxed = false'), name

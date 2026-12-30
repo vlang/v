@@ -58,7 +58,8 @@ pub:
 	rows    [][]string
 }
 
-// new creates a DataFrame from column names and rows.
+// new creates a DataFrame from column names and rows. Column names retain their
+// original spelling and can also be looked up without surrounding whitespace.
 pub fn new(columns []string, rows [][]string) !DataFrame {
 	index := build_index(columns)!
 	mut copied_rows := [][]string{cap: rows.len}
@@ -512,6 +513,9 @@ fn build_index(columns []string) !map[string]int {
 			return error('duplicate column `${name}`')
 		}
 		index[name] = column_index
+		if column != name {
+			index[column] = column_index
+		}
 	}
 	return index
 }

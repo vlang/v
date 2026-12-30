@@ -171,6 +171,68 @@ fn test_vartimemultiscalarmultmatchesbasemult() ! {
 	}
 }
 
+// scalar_with_a_top_digit returns a random scalar whose highest radix-16 digit is not zero, so that
+// multi_scalar_mult's first round of additions changes the sum.
+fn scalar_with_a_top_digit() !Scalar {
+	mut s := generate_scalar(100)!
+	for s.signed_radix16()[63] == 0 {
+		s = generate_scalar(100)!
+	}
+	return s
+}
+
+// The value v held before the call must not reach the result. The encodings are compared because
+// `equal` also accepts the invalid point (0:0:0:0), which a sum started from Point{} ends in.
+fn test_multiscalar_mults_ignore_the_previous_value_of_v() ! {
+	b := new_generator_point()
+	mut b2 := Point{}
+	b2.add(b, b)
+	mut x := scalar_with_a_top_digit()!
+	mut y := scalar_with_a_top_digit()!
+	mut xb := Point{}
+	xb.scalar_mult(mut x, b)
+	mut yb2 := Point{}
+	yb2.scalar_mult(mut y, b2)
+	mut sum := Point{}
+	sum.add(xb, yb2)
+	expected := sum.bytes()
+	mut identity := new_identity_point()
+	expected_empty := identity.bytes()
+	for name, start in {
+		'zero value': Point{}
+		'identity':   new_identity_point()
+		'an input':   b
+		'other':      xb
+	} {
+		mut p := start
+		mut returned := p.multi_scalar_mult([x, y], [b, b2])
+		assert p.bytes() == expected, 'multi_scalar_mult, v was ${name}'
+		assert returned.bytes() == expected, 'multi_scalar_mult returned, v was ${name}'
+		mut q := start
+		returned = q.vartime_multiscalar_mult([x, y], [b, b2])
+		assert q.bytes() == expected, 'vartime_multiscalar_mult, v was ${name}'
+		assert returned.bytes() == expected, 'vartime_multiscalar_mult returned, v was ${name}'
+		// A sum of no terms is the identity.
+		mut e := start
+		returned = e.multi_scalar_mult([]Scalar{}, []Point{})
+		assert e.bytes() == expected_empty, 'multi_scalar_mult of nothing, v was ${name}'
+		assert returned.bytes() == expected_empty, 'multi_scalar_mult of nothing returned, v was ${name}'
+		mut f := start
+		returned = f.vartime_multiscalar_mult([]Scalar{}, []Point{})
+		assert f.bytes() == expected_empty, 'vartime_multiscalar_mult of nothing, v was ${name}'
+		assert returned.bytes() == expected_empty, 'vartime_multiscalar_mult of nothing returned, v was ${name}'
+	}
+	// v may be one of the points itself.
+	for i in 0 .. 2 {
+		mut points := [b, b2]
+		points[i].multi_scalar_mult([x, y], points)
+		assert points[i].bytes() == expected, 'multi_scalar_mult, v is points[${i}]'
+		points = [b, b2]
+		points[i].vartime_multiscalar_mult([x, y], points)
+		assert points[i].bytes() == expected, 'vartime_multiscalar_mult, v is points[${i}]'
+	}
+}
+
 fn test_extended_coordinates_roundtrip() ! {
 	mut p := new_generator_point()
 	x, y, z, t := p.extended_coordinates()

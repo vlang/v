@@ -515,6 +515,13 @@ fn test_reverse() {
 	assert f.len == 0
 }
 
+fn test_reverse_single_element_does_not_alias() {
+	a := [1]
+	mut b := a.reverse()
+	b[0] = 5
+	assert a == [1]
+}
+
 const c_n = 5
 
 struct Foooj {

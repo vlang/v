@@ -1,5 +1,5 @@
 import math { max, min }
-import cli { Command }
+import flag { Command }
 import math.complex { Complex, complex }
 import os {
 	file_ext,

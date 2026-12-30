@@ -25,6 +25,30 @@ fn test_cached_header_parameter_does_not_conflict_with_merged_imports() {
 	}
 }
 
+// Issue #35891: `shape.size` is a global of the module that sites.v imports, although names.v
+// declares a constant with the name of the module.
+fn test_global_of_import_is_mutable_with_constant_of_that_name_in_another_file() {
+	root := os.join_path(os.vtmp_dir(), 'v_const_named_like_import_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	mut paths := []string{}
+	for file_name, source in {
+		'shape.v': '@[has_globals]\nmodule shape\npub __global size = 1\n'
+		'names.v': 'module sites\nstruct Info {\nmut:\n\tsize int\n}\nconst shape = Info{}\n'
+		'sites.v': 'module sites\nimport shape\nfn a() {\n\tshape.size = 2\n}\n'
+	} {
+		path := os.join_path(root, file_name)
+		os.write_file(path, source)!
+		paths << path
+	}
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_files(paths)
+	mut tc := TypeChecker.new(a)
+	tc.collect(a)
+	tc.check_semantics()
+	assert tc.errors.map(it.msg) == []string{}
+}
+
 fn test_cached_module_header_uses_original_source_identity() {
 	root := os.join_path(os.vtmp_dir(), 'v_cached_module_identity_${os.getpid()}')
 	source := os.join_path(root, 'app', 'html', 'html.v')

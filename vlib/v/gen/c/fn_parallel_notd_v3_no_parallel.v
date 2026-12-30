@@ -4241,6 +4241,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		lean_parallel_worker_init:          g.lean_parallel_worker_init
 		lazy_param_abi_merge:               g.lazy_param_abi_merge
 		expected_expr_type:                 g.expected_expr_type
+		expected_expr_node:                 g.expected_expr_node
 		expected_enum:                      g.expected_enum
 		needed_optional_types:              g.needed_optional_types.clone()
 		optional_pointer_struct_tags:       g.optional_pointer_struct_tags.clone()

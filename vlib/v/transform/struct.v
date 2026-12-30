@@ -14,9 +14,10 @@ fn (mut t Transformer) transform_field_init_expr(id NodeId, node Node) NodeId {
 }
 
 struct PartialFieldCopy {
-	fn_name string
-	name    string
-	typ     u32
+	array_buffer bool
+	fn_name      string
+	name         string
+	typ          u32
 }
 
 // transform_struct_fields transforms struct initialization fields with enum resolution.
@@ -757,6 +758,125 @@ fn (mut t Transformer) generic_struct_init_value_type(id NodeId) u32 {
 		transform_identity_float_literal { flat.source_type_f64 }
 		else { typ }
 	}
+}
+
+// qualify_struct_default_names gives the constants and globals of a module that its field
+// defaults read their qualified names, as transform_ident_expr does in a function body. A
+// default belongs to the scope of its declaration, but it is lowered or emitted where the
+// struct is created, and there an import or a local variable can have the same name.
+fn (mut t Transformer) qualify_struct_default_names() {
+	if isnil(t.tc) { return }
+	for _, info in t.structs {
+		for field in info.fields {
+			node := t.checked_node(field.default_expr) or { continue }
+			if node.kind != .ident && node.children_count == 0 { continue }
+			source_file := t.a.source_files[node.pos.id] or { continue }
+			t.qualify_default_names(field.default_expr, info.module, source_file.name, [])
+		}
+	}
+}
+
+// qualify_default_names qualifies the names in `id`, a part of a field default of `file`,
+// except the names of local variables in `locals`.
+fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file string, locals []string) {
+	node := t.checked_node(id) or { return }
+	if node.kind == .ident {
+		name := node.value_text()
+		if name in locals { return }
+		if qualified := t.qualified_default_name(name, module_name) {
+			if name == 'err' && t.tc.err_block_holds(id) { return }
+			t.set_node_value(int(id), qualified)
+		}
+		return
+	}
+	// A function literal is lowered to a function of the declaring module, and the names in a
+	// query are columns. A lambda in `.map(|x| x + size)` is lowered in place.
+	if node.kind in [.fn_literal, .sql_expr] { return }
+	if node.children_count == 0 { return }
+	is_guard := node.kind == .if_expr && t.a.node(t.first_child(node)).kind == .decl_assign
+	declared := t.default_declared_idents(node)
+	implicit := t.default_implicit_names(id, node)
+	mut names := locals.clone()
+	if node.kind == .lambda_expr {
+		names << declared.map(t.a.node(it).value_text())
+		// `err_block_holds` does not look outside of a lambda, but its body sees the `err`.
+		if t.tc.err_block_holds(id) {
+			names << 'err'
+		}
+	}
+	for i in 0 .. node.children_count {
+		// The statements of a `for x in y` loop come after its header.
+		if node.kind == .for_in_stmt && i == node.value.int() {
+			names << declared.map(t.a.node(it).value_text())
+		}
+		child_id := t.child(node, i)
+		if child_id in declared { continue }
+		child := t.checked_node(child_id) or { continue }
+		if i == 0 && child.kind == .ident {
+			// `f()` names a function, and `mod.name` a declaration of an import of `file`.
+			if node.kind == .call
+				|| (node.kind == .selector && t.has_file_import(file, child.value_text())) {
+				continue
+			}
+		}
+		binds_implicit := if node.kind == .call {
+			i > 0 && child.kind != .lambda_expr
+		} else {
+			child.kind == .field_init && child.value == 'init'
+		}
+		mut bound := names.clone()
+		if binds_implicit {
+			bound << implicit
+		}
+		// The variable of a guard, `if x := f() {`, is not in the scope of the `else`.
+		t.qualify_default_names(child_id, module_name, file, if is_guard && i == 2 {
+			locals
+		} else {
+			bound
+		})
+		if child.kind == .decl_assign {
+			names << t.default_declared_idents(child).map(t.a.node(it).value_text())
+		}
+	}
+}
+
+// default_declared_idents returns the identifiers that `node`, a part of a field default,
+// declares: a `:=`, a `for x in y` loop or a `|x| y` lambda.
+fn (t &Transformer) default_declared_idents(node Node) []NodeId {
+	if node.kind == .decl_assign { return t.multi_assign_lhs_ids(node) }
+	if node.kind == .for_in_stmt {
+		return [t.child(node, 0), t.child(node, 1)].filter(t.checked_node(it) != none)
+	}
+	if node.kind == .lambda_expr {
+		return []NodeId{len: node.children_count - 1, init: t.child(node, index)}
+	}
+	return []
+}
+
+// default_implicit_names returns the names that `node` binds without a declaration: in the
+// arguments of a builtin array method, or in the `init:` of an array.
+fn (t &Transformer) default_implicit_names(id NodeId, node Node) []string {
+	if node.kind == .array_init { return ['index', 'it'] }
+	if node.kind != .call { return [] }
+	if t.array_sort_call_binds_placeholders(id, node) { return ['a', 'b'] }
+	return if t.tc.call_binds_implicit_it(node) { ['it'] } else { [] }
+}
+
+// qualified_default_name returns the qualified name of `name` when it is a constant or a
+// global of `module_name`.
+fn (t &Transformer) qualified_default_name(name string, module_name string) ?string {
+	if name.len == 0 || name.contains('.') { return none }
+	if qualifies_names(module_name) {
+		if name !in t.global_qualified_names && !t.const_selector_may_match(name) { return none }
+		qualified := '${module_name}.${name}'
+		if qualified in t.globals.ids || qualified in t.tc.const_types { return qualified }
+		return none
+	}
+	if module_name != 'builtin' && name in t.tc.const_types
+		&& t.tc.const_owner_module(name) in ['', 'main'] {
+		return 'main.${name}'
+	}
+	return none
 }
 
 fn (mut t Transformer) specialize_struct_default_expr(struct_type_id u32, default_id NodeId) NodeId {

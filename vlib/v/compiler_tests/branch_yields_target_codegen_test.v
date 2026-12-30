@@ -5,7 +5,7 @@ import v.cmdexec
 // The branch that gives back the assigned variable is copied, and only that one. These tests
 // read the C that the compiler writes, because a copy that is left out, or made where it is not
 // needed, changes no value: the other test measures the allocations of the shapes it runs.
-const source = "
+const common_functions = "
 fn mk(n int) string {
 	return 'v' + n.str()
 }
@@ -73,20 +73,20 @@ fn map_other_arg(n int) string {
 	m['k'] = if n > 3 { pass(other) } else { mk(n) }
 	return m['k']
 }
-
-fn main() {
-	println(or_target(1) + other_target(1) + field_target(1) + array_target(1)[0] +
-		map_string_call_branch(1) + map_other_arg(1))
-}
 "
+
+const common_calls = 'println(or_target(1) + other_target(1) + field_target(1) + array_target(1)[0] +
+		map_string_call_branch(1) + map_other_arg(1))'
+
+const source_ownership = common_functions + '
+fn main() {
+	${common_calls}
+}
+'
 
 // source_autofree holds the shapes that strict ownership refuses: a branch that gives back an
 // element the call returns as it is, and a function that frees by hand.
-const source_autofree = "
-fn mk(n int) string {
-	return 'v' + n.str()
-}
-
+const source_autofree = common_functions + "
 fn pass_ints(a []int) []int {
 	return a
 }
@@ -116,6 +116,7 @@ fn manual_map(n int) string {
 }
 
 fn main() {
+	${common_calls}
 	println(map_call_branch(1).str() + map_index_branch(1) + manual_map(1))
 }
 "
@@ -127,11 +128,12 @@ mut:
 
 const branch_code = &BranchCode{}
 
-// Tests run sequentially. Compile the common source once per requested mode.
+// Tests run sequentially. Compile once per requested mode.
 fn shared_c(mode string) []string {
 	mut code := branch_code
 	if mode !in code.lines_by_mode {
-		code.lines_by_mode[mode] = c_of(mode, source)
+		program := if mode == 'autofree' { source_autofree } else { source_ownership }
+		code.lines_by_mode[mode] = c_of(mode, program)
 	}
 	return code.lines_by_mode[mode]
 }
@@ -181,7 +183,7 @@ fn test_autofree_copies_the_branch_that_gives_back_the_target_and_no_other() {
 }
 
 fn test_autofree_copies_a_map_element_that_a_branch_gives_back() {
-	c := c_of('autofree', source_autofree)
+	c := shared_c('autofree')
 	// A call that returns its argument as it is hands the element over, and so does the element.
 	assert body(c, 'map_call_branch').contains('__borrowed_clone_source')
 	assert body(c, 'map_index_branch').contains('string__clone(')

@@ -520,11 +520,24 @@ pub fn (t TargetData) is_linux() bool {
 	}
 }
 
+// is_wasm reports whether the target is WebAssembly (wasm32).
+@[inline]
+pub fn (t TargetData) is_wasm() bool {
+	return t.arch == 'wasm32' || (t.arch == '' && t.ptr_size == 4)
+}
+
 // uses_native_ssa reports whether the target uses the direct native pipeline.
 // An unspecified target keeps the generic pipeline, even on a native host.
 @[inline]
 pub fn (t TargetData) uses_native_ssa() bool {
 	return t.arch in ['arm64', 'amd64', 'x64'] && t.ptr_size == 8
+}
+
+// uses_ssa_backend reports whether the target uses a direct SSA backend
+// (native 64-bit or wasm32) where target-agnostic SSA optimizations apply.
+@[inline]
+pub fn (t TargetData) uses_ssa_backend() bool {
+	return t.uses_native_ssa() || t.is_wasm()
 }
 
 // is_amd64 reports whether the target architecture is amd64. An empty arch means

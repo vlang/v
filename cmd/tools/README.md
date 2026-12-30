@@ -22,6 +22,9 @@ In the REPL, braces inside quoted strings and rune literals leave block indentat
 
 On Unix, `v symlink` leaves the destination in place when it already names the running compiler.
 
+When a search returns no results, `v quest confirm`, `fix`, and `implement` report which
+issues they searched for (still unconfirmed, open, or feature requests, respectively).
+
 `v quest solve` saves one report to `bug-<issue_id>.md` or the path given by `--output`.
 It leaves other reports and notes in the current directory untouched.
 

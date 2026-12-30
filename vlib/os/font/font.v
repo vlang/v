@@ -193,7 +193,7 @@ pub fn get_path_variant(font_path string, variant Variant) string {
 	match variant {
 		.normal {}
 		.bold {
-			if fpath.ends_with('-Regular') {
+			if file.ends_with('-Regular') {
 				mut_replace(file, '-Regular', '-Bold')
 			} else if file.starts_with('DejaVuSans') {
 				mut_plus(file, '-Bold')

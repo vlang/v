@@ -12,13 +12,15 @@ const ordered_test_dir = os.join_path(os.vtmp_dir(), 'v_ordered_comparison_${tem
 
 const ordered_ops = ['<', '>', '<=', '>=']
 
+const foo_decl = 'struct Foo {
+	x int
+}'
+
 const prelude = "module main
 
 import time
 
-struct Foo {
-	x int
-}
+${foo_decl}
 
 struct Op {
 	x int
@@ -69,7 +71,10 @@ fn epoch() time.Time {
 	return time.unix(0)
 }
 
-struct Predicate {
+${predicate_helpers}
+"
+
+const predicate_helpers = 'struct Predicate {
 	value bool
 }
 
@@ -87,8 +92,7 @@ fn wrap(value bool) Wrapper {
 	return Wrapper{
 		inner: predicate(value)
 	}
-}
-"
+}'
 
 // Operand is one side of a generated comparison: a parameter of type `decl`,
 // or the literal `text` when `decl` is empty. Two operands of the same
@@ -672,7 +676,12 @@ fn test_ordered_comparison_messages_match_v1() {
 
 fn test_ordered_comparisons_are_checked_in_every_context() {
 	// Each line marked `// bad` compares a thread handle with a number.
-	src := prelude + '
+	src := 'module main
+
+${foo_decl}
+
+${predicate_helpers}
+
 fn check_threads(ts []thread int, t thread int, preds []Predicate) {
 	_ := ts.filter(fn (x thread int) bool {
 		return x > 0 // bad
@@ -956,7 +965,8 @@ fn main() {
 }
 
 fn test_sort_comparators_report_each_mismatch_once() {
-	src := prelude + "
+	src := "module main
+
 struct Named {
 	x    int
 	name string

@@ -470,11 +470,14 @@ fn test_expand_tabs_preserves_interior_tabs() {
 }
 
 fn test_fenced_code_preserves_literal_tabs() {
-	// a tab inside a code line is literal content and must survive byte
-	// for byte; only leading tabs expand (see test_expand_tabs_...).
 	html := to_html('```\na\tb\n```\n')
 	assert html.contains('a\tb')
 	assert to_html('    a\tb\n').contains('a\tb')
+	assert to_html('```make\nall:\n\techo hi\n```').contains('all:\n\techo hi\n')
+	// Remove two columns, preserving each tab beyond the opening fence's indent.
+	assert to_html('  ~~~\n  \tx\n\t\ty\n  ~~~') == '<pre><code>\tx\n  \ty\n</code></pre>\n'
+	// A tab puts this apparent closing fence at column four.
+	assert to_html('~~~\n\t~~~\n~~~') == '<pre><code>\t~~~\n</code></pre>\n'
 }
 
 fn test_linkify_leaves_out_a_closing_parenthesis_that_is_not_part_of_the_url() {

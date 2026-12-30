@@ -166,6 +166,13 @@ pub fn mark_used_for_tests_with_generic_usage(a &flat.FlatAst, tc &types.TypeChe
 	return mark_used_with_test_files(a, tc, file_map, map[string]bool{}, false, true, false, true, unsafe { nil }, unsafe { nil }, false, unsafe { nil }, false)
 }
 
+// mark_used_for_wasm_with_generic_usage roots every main-module function so
+// library-style WebAssembly modules without `fn main()` still discover generics.
+pub fn mark_used_for_wasm_with_generic_usage(a &flat.FlatAst, tc &types.TypeChecker) (map[string]bool, bool) {
+	return mark_used_with_test_files_impl(a, tc, map[string]bool{}, map[string]bool{}, false, true,
+		false, false, unsafe { nil }, unsafe { nil }, false, unsafe { nil }, false, true)
+}
+
 // mark_used_for_native_tests_with_generic_usage roots test hooks and discovers
 // runtime helpers only in reachable bodies, avoiding unused unsupported native code.
 pub fn mark_used_for_native_tests_with_generic_usage(a &flat.FlatAst, tc &types.TypeChecker, test_files []string) (map[string]bool, bool) {
@@ -469,7 +476,7 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker) MarkusedDecl
 				result.body_in_cached_header << fn_decl_file.ends_with('.vh')
 			}
 			has_dot := node.value.index_u8(`.`) >= 0
-			can_suffix_match := !markused_fn_decl_is_generic_template(node, a)
+			can_suffix_match := !markused_fn_decl_is_generic_template(node)
 			if trace_markused {
 				result.fn_count++
 				if has_dot {
@@ -707,8 +714,14 @@ fn markused_shared_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, decl_cache 
 	return cache.scan
 }
 
-@[direct_array_access]
 fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files map[string]bool, cache_modules map[string]bool, cache_mode bool, detect_generics bool, all_functions bool, allow_trivial_literal_output bool, prepared &PreparedMarkusedDecls, library_body_checker voidptr, library_check_parallel bool, decl_cache &MarkusedDeclCache, reachable_test_helpers bool) (map[string]bool, bool) {
+	return mark_used_with_test_files_impl(a, tc, test_files, cache_modules, cache_mode, detect_generics,
+		all_functions, allow_trivial_literal_output, prepared, library_body_checker, library_check_parallel,
+		decl_cache, reachable_test_helpers, false)
+}
+
+@[direct_array_access]
+fn mark_used_with_test_files_impl(a &flat.FlatAst, tc &types.TypeChecker, test_files map[string]bool, cache_modules map[string]bool, cache_mode bool, detect_generics bool, all_functions bool, allow_trivial_literal_output bool, prepared &PreparedMarkusedDecls, library_body_checker voidptr, library_check_parallel bool, decl_cache &MarkusedDeclCache, reachable_test_helpers bool, seed_main_fns bool) (map[string]bool, bool) {
 	mut mu_sw := time.new_stopwatch()
 	trivial_literal_output := allow_trivial_literal_output && !cache_mode && cache_modules.len == 0
 		&& test_files.len == 0 && !all_functions
@@ -1006,7 +1019,15 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 			}
 		}
 	}
-	enqueue_main_module_roots(fn_decls, mut used, mut queue)
+	if seed_main_fns {
+		for name, info in fn_decls {
+			if info.module in ['', 'main'] {
+				enqueue(name, mut used, mut queue)
+			}
+		}
+	} else {
+		enqueue_main_module_roots(fn_decls, mut used, mut queue)
+	}
 	if use_prepared {
 		for root in prepared.auto_roots {
 			enqueue(root, mut used, mut queue)
@@ -1179,7 +1200,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	if all_functions {
 		for index, node_idx in body_ids {
 			node := a.nodes[node_idx]
-			if node.kind != .fn_decl || markused_fn_decl_is_generic_template(node, a) {
+			if node.kind != .fn_decl || markused_fn_decl_is_generic_template(node) {
 				continue
 			}
 			enqueue(qualify_fn(body_modules[index], node.value), mut used, mut queue)
@@ -2286,18 +2307,8 @@ fn add_candidate_suffix(mut suffixes map[string]bool, name string) {
 	suffixes[name.all_after_last('.')] = true
 }
 
-fn markused_fn_decl_is_generic_template(node flat.Node, a &flat.FlatAst) bool {
-	if node.generic_params().len > 0 || node.value.contains('[')
-		|| flat.source_type_query(node.typ).has(.generic_word) {
-		return true
-	}
-	for i in 0 .. node.children_count {
-		child := a.child_node(&node, i)
-		if child.kind == .param && flat.source_type_query(child.typ).has(.generic_word) {
-			return true
-		}
-	}
-	return false
+fn markused_fn_decl_is_generic_template(node flat.Node) bool {
+	return node.generic_params().len > 0 || node.value.contains('[')
 }
 
 // add_fn_decl_info registers `info` under the key `name`. Every key gets a dense
@@ -2343,7 +2354,7 @@ fn fn_decl_infos_for_generic_specialization_name(name string, fn_decl_lists map[
 		mut generic_infos := []FnDeclInfo{}
 		for info in infos {
 			node := a.node(info.node_id)
-			if markused_fn_decl_is_generic_template(node, a) {
+			if markused_fn_decl_is_generic_template(node) {
 				generic_infos << info
 			}
 		}
@@ -3147,7 +3158,7 @@ fn build_prepared_markused_declarations(a &flat.FlatAst, tc &types.TypeChecker) 
 		result.body_modules << fn_decl_module
 		result.body_import_contexts << fn_decl_import_context
 		has_dot := node.value.index_u8(`.`) >= 0
-		can_suffix_match := !markused_fn_decl_is_generic_template(node, a)
+		can_suffix_match := !markused_fn_decl_is_generic_template(node)
 		info := FnDeclInfo{
 			node_id:           flat.NodeId(node_idx)
 			module:            fn_decl_module
@@ -4170,6 +4181,17 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 					scan.enqueue_stringification(part_id, cur_module, tc, mut used, mut queue)
 				}
 			}
+			.dump_expr {
+				// The transform stage prints the value with the same formatters as println.
+				if node.children_count > 0 && !tc.suppress_dump_output {
+					value_id := a.child(node, 0)
+					if !scan.needs_channel_str_helpers
+						&& markused_expr_stringifies_channel(tc, value_id, cur_module, mut scan.channel_stringify_cache) {
+						scan.needs_channel_str_helpers = true
+					}
+					scan.enqueue_stringification(value_id, cur_module, tc, mut used, mut queue)
+				}
+			}
 			.assign, .index_assign {
 				if !scan.needs_string_plus_helper && node.op == .plus_assign
 					&& node.children_count == 2 {
@@ -4977,13 +4999,20 @@ fn enqueue_stringified_type_dependencies(typ types.Type, cur_module string, tc &
 			base := *typ.base_type
 			if base is types.Struct || base is types.SumType || base is types.Interface
 				|| base is types.Enum || base is types.Alias || base is types.Map
-				|| base is types.Array || base is types.ArrayFixed {
+				|| base is types.Array || base is types.ArrayFixed
+				|| base is types.OptionType || base is types.Pointer {
 				enqueue_stringified_type_dependencies(base, cur_module, tc, skipped_fields,
 					mut used, mut queue, mut seen)
 			}
 		}
 		types.Primitive, types.Rune, types.Char, types.ISize, types.USize, types.String {
 			enqueue_stringified_primitive_helpers(type_name_id, mut used, mut queue)
+		}
+		types.MultiReturn {
+			for item in typ.types {
+				enqueue_stringified_type_dependencies(item, cur_module, tc, skipped_fields,
+					mut used, mut queue, mut seen)
+			}
 		}
 		types.Enum {
 			enqueue_enum_str_method(type_name_id, cur_module, tc, mut used, mut queue)
@@ -8431,6 +8460,12 @@ fn (c &CallCollector) collect_top_level_expr_calls(id flat.NodeId, cur_module st
 					}
 					c.collect_top_level_stringification_calls(part_id, cur_module, imports,
 						local_values, local_types, mut calls)
+				}
+			}
+			.dump_expr {
+				if child.children_count > 0 && !c.tc.suppress_dump_output {
+					c.collect_top_level_stringification_calls(c.a.child(child, 0), cur_module,
+						imports, local_values, local_types, mut calls)
 				}
 			}
 			.assign, .selector_assign, .index_assign {

@@ -69,7 +69,8 @@ For example, `v_sprintf('%5s', 'ab')` produces `   ab`, with a total width of 5 
 
 #### Precision field
 
-The Precision field is a `.` followed by a number.
+A dot followed by a number specifies the precision. A dot alone means zero precision, so
+`%.f`, `%.e` and `%.s` are equivalent to `%.0f`, `%.0e` and `%.0s`, respectively.
 For the `f`, `F`, `e` and `E` types, it is the number of digits after the decimal point.
 For the `s` type, it is the maximum number of characters of the string to output.
 It counts runes, not bytes: `v_sprintf('%.3s', 'abcdef')` is `abc`.

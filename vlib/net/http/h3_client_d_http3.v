@@ -80,6 +80,27 @@ fn (req &Request) to_h3_request(method Method, authority string, path string, da
 	}
 }
 
+fn (req &Request) h3_progress() H3Progress {
+	on_progress := req.on_progress
+	on_progress_body := req.on_progress_body
+	mut on_data := H2DataFn(unsafe { nil })
+	if on_progress != nil || on_progress_body != nil {
+		on_data = fn [req, on_progress, on_progress_body] (chunk []u8, body_so_far u64, body_expected u64, status int) ! {
+			if on_progress != nil {
+				on_progress(req, chunk, body_so_far) or { return ProgressCallbackError{ cause: err } }
+			}
+			if on_progress_body != nil {
+				on_progress_body(req, chunk, body_so_far, body_expected, status) or { return ProgressCallbackError{ cause: err } }
+			}
+		}
+	}
+	return H3Progress{
+		on_data:              on_data
+		stop_copying_limit:   req.stop_copying_limit
+		stop_receiving_limit: req.stop_receiving_limit
+	}
+}
+
 // h3_response_to_http converts an HTTP/3 response into a net.http Response,
 // decoding any Content-Encoding the same way the HTTP/1.1/2 paths do.
 // A field that the Header can not store is an error, not a Response without
@@ -102,7 +123,10 @@ fn h3_response_to_http(h3resp H3ClientResponse, opts ResponseParseOptions) !Resp
 		h3resp.body.bytestr()
 	} else {
 		decode_response_body(h3resp.body.bytestr(), h.get(.content_encoding) or { '' },
-			opts.max_total_decompressed_bytes, -1, false)!
+			opts.max_total_decompressed_bytes, opts.stop_copying_limit, opts.input_truncated)!
+	}
+	if opts.stop_copying_limit > 0 && body.len > opts.stop_copying_limit {
+		body = body[..int(opts.stop_copying_limit)]
 	}
 	status := status_from_int(h3resp.status)
 	return Response{

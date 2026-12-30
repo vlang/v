@@ -53,3 +53,10 @@ fn test_mssql_prepared_stmt_zero_affected_rows_and_rebind() {
 	assert select_stmt.exec(['alpha'])!.rows.len == 0
 	assert select_stmt.exec(['beta'])!.rows[0].val(0) == 'beta'
 }
+
+fn test_mssql_driver_preserves_null_flags() {
+	source := mssql.Row{ vals: ['', ''], nulls: [true, false] }
+	row := nullable_from_flags(mssql_row_to_row(source, ['missing', 'present']), source)
+	assert row.val_opt(0) == none
+	assert row.val_opt(1)? == ''
+}

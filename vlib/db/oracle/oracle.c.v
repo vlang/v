@@ -429,7 +429,7 @@ pub fn (mut conn Connection) release_savepoint(name string) ! {
 }
 
 // last_id returns CURRVAL of the sequence backing the most recent `insert`,
-// or 0 when that table had no serial field. The sequence is resolved per table
+// or 0 if no serial ID was generated. The sequence is resolved per table
 // so inserting into one table never reads another table's sequence.
 pub fn (mut conn Connection) last_id() int {
 	sequence := conn.last_insert_sequence

@@ -7106,6 +7106,20 @@ fn (tc &TypeChecker) const_type_for_selector(node flat.Node) ?Type {
 	return tc.const_type_from_initializer(key, typ)
 }
 
+// imported_module_for_ident resolves an import in the identifier's source file.
+// During code generation the checker may no longer be in that file.
+pub fn (tc &TypeChecker) imported_module_for_ident(base &flat.Node) ?string {
+	if base.kind != .ident {
+		return none
+	}
+	file := tc.a.source_files[base.pos.id] or { return tc.resolve_import_alias(base.value) }
+	if file.name == tc.cur_file {
+		return tc.resolve_import_alias(base.value)
+	}
+	info := tc.file_imports_by_file[file.name] or { return none }
+	return info.imports[base.value]
+}
+
 fn (tc &TypeChecker) global_type_for_selector(node flat.Node) ?Type {
 	if node.kind != .selector || node.children_count == 0 {
 		return none
@@ -7114,7 +7128,7 @@ fn (tc &TypeChecker) global_type_for_selector(node flat.Node) ?Type {
 	if base_node.kind != .ident || tc.selector_names_no_global(node.value) {
 		return none
 	}
-	resolved := tc.resolve_import_alias(base_node.value) or {
+	resolved := tc.imported_module_for_ident(base_node) or {
 		if base_node.value == short_name_view(tc.cur_module) {
 			tc.cur_module
 		} else {
@@ -19482,7 +19496,7 @@ fn (tc &TypeChecker) attribute_schema_int_default_is_faithful(id flat.NodeId, mo
 		return false
 	}
 	if node.kind in [.ident, .selector] {
-		const_name := if node.kind == .ident { node.value } else { tc.source_text_for_node(id) }
+		const_name := tc.expr_key(id)
 		if const_name in seen {
 			return false
 		}
@@ -23053,7 +23067,8 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		}
 		if callee.kind != .selector || callee.value !in ['split', 'split_any', 'fields']
 			|| !tc.comptime_initializer_is_static(source_id) {
-			tc.record_error_at(.condition_mismatch, '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string', source_id, source.pos)
+			pos := if source.kind == .range { tc.range_expr_pos(*source) } else { source.pos }
+			tc.record_error_at(.condition_mismatch, '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string', source_id, pos)
 			return
 		}
 		tc.push_scope()
@@ -23084,7 +23099,8 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 		return
 	}
 	if !source_is_type && !source_is_value && !source_is_fn && node.typ != 0
-		&& flat.source_type_syntax(node.typ).first_capital() {
+		&& (flat.source_type_syntax(node.typ).first_capital()
+			|| tc.comptime_for_source_is_constant(node.typ_text())) {
 		tc.record_error_at(.unknown_type, '\$for expects a type name or variable name to be used here, but ${node.typ_text()} is not a type or variable name', _id, tc.comptime_for_source_pos(node))
 		return
 	}
@@ -23434,6 +23450,22 @@ fn (tc &TypeChecker) source_part_pos(pos token.Pos, prefix string, part string) 
 	relative := text.index(needle) or { return pos }
 	offset := start + relative + prefix.len
 	return token.new_span(pos.id, offset, offset + part.len)
+}
+
+// comptime_for_source_is_constant reports whether a `$for` source is a constant or a field of one,
+// from this module or an imported one. Neither a type nor a variable, its loop is never unrolled.
+fn (tc &TypeChecker) comptime_for_source_is_constant(source string) bool {
+	parts := source.split_nth('.', 3)
+	if tc.ident_resolves_to_value(parts[0]) {
+		return false
+	}
+	module_name := if parts.len > 1 { tc.resolve_import_alias(parts[0]) or { '' } } else { '' }
+	if module_name == '' {
+		return tc.const_key_for_name(parts[0]) != none
+	}
+	name := '${module_name}.${parts[1]}'
+	return name in tc.const_types
+		|| (name !in tc.global_names && tc.const_key_for_suffix(name) != none)
 }
 
 fn (tc &TypeChecker) comptime_for_source_pos(node flat.Node) token.Pos {
