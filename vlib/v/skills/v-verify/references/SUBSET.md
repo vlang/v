@@ -133,6 +133,28 @@ fn main() {
 }
 ```
 
+A direct assignment to `offset`, `flags` or `cap` on an independent local
+array header can preserve the known elements of a shared slice. Use a
+right-hand side without side effects.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7, 11, 13]
+	// Keep a view of the original elements while updating the header.
+	saved := (a[1..])
+	unsafe {
+		a.offset = 0
+		a.cap = a.len
+		a.flags = .noshrink
+	}
+	first := a.pop_left()
+	assert first == 3 && a[0] == 7
+	assert saved.len == 3 && saved[0] == 7 && saved[2] == 13
+}
+```
+
 To copy a named dynamic integer or Boolean array, put a single spread first
 in a local declaration or reassignment. You can follow it with plain literals
 or local variables of the element type. A spread copies the current elements

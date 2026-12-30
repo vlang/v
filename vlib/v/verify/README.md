@@ -289,8 +289,14 @@ later writes still reach shared views. When it exceeds the available slots,
 the views keep the old buffer. The verifier tracks single elements and small
 known batches with side-effect-free operands. Growth, a built-in `pop()` or
 a write to `cap` discards the spare capacity information.
-If an append or another operation makes sharing uncertain, the verifier keeps
-the slice's length but treats its elements as unknown.
+If an append or a write might change a saved slice's elements, the verifier
+keeps the slice's length but treats those elements as unknown.
+
+A direct assignment to `offset`, `flags` or `cap` on a local scalar array with
+a private header preserves known elements across views when the right-hand
+side has no side effects. Assigning to `offset` or `flags` still invalidates
+the buffer information used to follow later writes through a view.
+
 For `type Scores = []int`, a direct `mut a := Scores([1, 2])` uses the underlying
 array for `a[i]`, `a[i] = x` and `a[i] += x` on the C backend. A named initializer such as
 `mut a := Scores{len: 2, init: 7}` can dispatch to `Scores.[]` and `Scores.[]=`.

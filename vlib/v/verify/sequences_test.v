@@ -6238,6 +6238,90 @@ fn past() {
 	}
 }
 
+fn test_local_array_metadata_writes_preserve_shared_elements() ! {
+	config := sequence_solver() or { return }
+	source := 'fn offset() {
+	mut a := [3, 7, 11, 13]
+	// Share the elements while retaining separate headers.
+	mut b := unsafe { a[..] }
+	unsafe { a.offset = 0 }
+	assert a[0] == 3 && b[1] == 7
+	a.pop()
+	x := a.pop_left()
+	assert x == 3 && a[0] == 7 && a.len == 2 && b.len == 4
+}
+fn flags() {
+	mut a := [3, 7, 11]
+	saved := (a[1..])
+	// Changing the flags leaves the saved elements intact.
+	unsafe { a.flags = .noshrink }
+	assert saved[0] == 7 && a.pop() == 11
+}
+fn capacity() {
+	mut a := [3, 7, 11]
+	// Only the capacity changes, so the view still reaches the owner.
+	mut b := unsafe { a[1..] }
+	unsafe { a.cap = a.len }
+	assert b[0] == 7
+	b[0] = 9
+	assert a[1] == 9
+}'
+	for bits in [32, 64] {
+		program := generate_partial('metadata.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 5
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_local_array_metadata_writes_keep_effects_and_bounds() ! {
+	config := sequence_solver() or { return }
+	source := 'fn change(mut b []int) int {
+	if b.len > 0 { b[0] = 9 }
+	return 0
+}
+fn effects() {
+	mut a := [3, 7, 11]
+	// Evaluating the new offset can itself write to the buffer.
+	mut b := unsafe { a[..] }
+	unsafe { a.offset = change(mut b) }
+	assert a[0] == 3
+}
+fn bounds() {
+	mut a := [3, 7, 11]
+	saved := (a[..])
+	// Check the right-hand side even when the offset is untracked.
+	unsafe { a.offset = saved[3] }
+}
+fn unmanaged() {
+	mut a := [3, 7, 11]
+	// Clearing the managed flag can prevent pop from detaching.
+	mut b := unsafe { a[..] }
+	unsafe { a.flags = .noshrink }
+	a.pop()
+	b[1] = 9
+	assert a[1] == 7
+}'
+	for bits in [32, 64] {
+		program := generate_partial('metadata_effects.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds element index is in bounds: saved[3]',
+			'effects assertion: assert a[0] == 3', 'unmanaged assertion: assert a[1] == 7'], failures.str()
+	}
+}
+
 fn test_saved_dynamic_array_slices_across_appends() ! {
 	config := sequence_solver() or { return }
 	source := 'fn full() {

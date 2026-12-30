@@ -962,11 +962,17 @@ The built-in `a.pop()` leaves a saved slice intact. When a managed local array
 has outstanding slices, the runtime detaches the shortened array. For example,
 after `mut a := [1, 2, 3]`, `part := (a[1..])` and `a.pop()`, setting `a[1] = 8`
 and appending `9` leave `part[0] == 2` and `part[1] == 3`. The verifier requires
-known storage and an intact array header to track this separation. Changing
-`a.flags` or `a.offset` can disrupt slice tracking. Assigning to `a.data` or
-`a.element_size` makes the element values unknown. Assigning to `a.cap` discards
-the known spare capacity. The verifier leaves the new capacity after growth
-and the result of reading `a.cap` unknown.
+known storage and an intact array header to track this separation.
+
+For a local scalar array with an independent header, a direct assignment to
+`a.offset`, `a.flags` or `a.cap` preserves known elements of the array and its
+views when the right-hand side has no side effects. For example, after
+`unsafe { a.offset = 0 }` on an array literal, `a.pop_left()` still returns
+the original first element. Changing `a.offset` or `a.flags` can prevent the
+verifier from tracking whether a later write reaches a view. Assigning to
+`a.data` or `a.element_size` makes the element values unknown. Assigning to
+`a.cap` discards the known spare capacity. The verifier leaves the new capacity
+after growth and the result of reading `a.cap` unknown.
 
 Reassigning a local array to a fresh literal, an initializer such as
 `[]int{len: 2, init: 5}` or a built-in clone also leaves a saved slice on

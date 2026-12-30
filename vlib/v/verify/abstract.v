@@ -295,12 +295,35 @@ fn (mut g Generator) share_local(node &flat.Node, name string) ! {
 	g.shares_locals = true
 }
 
+// assign_header already forgets the affected buffer or capacity information.
+// A private header can change without writing any of the shared elements.
+fn (g &Generator) writes_only_array_metadata(node &flat.Node, state State) bool {
+	if node.op != .assign || node.children_count != 2 || g.inline_exit.active || g.in_induction {
+		return false
+	}
+	field := g.a.child_node(node, 0)
+	if field.kind != .selector || field.children_count != 1
+		|| field.value !in ['offset', 'flags', 'cap'] {
+		return false
+	}
+	owner := g.a.child_node(field, 0)
+	if owner.kind != .ident || owner.children_count != 0 || g.escaped_header(owner.value)
+		|| g.smart_cast_roots[owner.value] {
+		return false
+	}
+	binding := state.bindings[owner.value] or { return false }
+	array := binding.value
+	return binding.is_mut && array.typ == .array && array.fixed_length < 0 && !array.pointer
+		&& array.element_type != .opaque && g.is_stable_operand(g.a.child(node, 1), state)
+}
+
 // writes_local_memory reports whether a statement itself writes a local that
 // another value can share memory with.
 fn (g &Generator) writes_local_memory(node &flat.Node, state State) bool {
 	mut targets := []flat.NodeId{}
 	match node.kind {
-		.index_assign, .selector_assign, .asm_stmt { return true }
+		.index_assign, .asm_stmt { return true }
+		.selector_assign { return !g.writes_only_array_metadata(node, state) }
 		.assign, .decl_assign {
 			for index, child in g.a.children_of(node) {
 				if index % 2 == 0 || node.value != '' { targets << child }
