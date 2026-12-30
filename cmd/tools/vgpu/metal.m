@@ -3,7 +3,8 @@
 
 // The bridge owns Metal resources only. All compiler state stays in GPU buffers
 // across dispatches, including the object layout and the first error location.
-static int vgpu_submit(const char *shader, const char *const *names, const unsigned char *source,
+static int vgpu_submit(const char *shader, const char *const *names, const char *root,
+                         const unsigned char *source,
                          const unsigned *files, const unsigned *sizes,
                          const unsigned *threads, unsigned *result,
                          unsigned char *object, char *message) {
@@ -19,15 +20,20 @@ static int vgpu_submit(const char *shader, const char *const *names, const unsig
             snprintf(message, 4096, "Metal shader: %s", error.localizedDescription.UTF8String);
             return 0;
         }
+        // Append the NUL-terminated compiler root after the last file sentinel.
+        // It is input metadata, outside all lexed spans and source diagnostics.
+        size_t root_size = strlen(root) + 1;
         id<MTLBuffer> buffers[7];
         for (int i = 0; i < 7; i++) {
-            buffers[i] = [gpu newBufferWithLength:sizes[i] options:MTLResourceStorageModeShared];
+            buffers[i] = [gpu newBufferWithLength:sizes[i] + (i == 0 ? root_size : 0)
+                                      options:MTLResourceStorageModeShared];
             if (!buffers[i]) {
                 snprintf(message, 4096, "cannot allocate Metal buffer %d", i);
                 return 0;
             }
         }
         memcpy(buffers[0].contents, source, sizes[0]);
+        memcpy((unsigned char *)buffers[0].contents + sizes[0], root, root_size);
         memcpy(buffers[1].contents, files, sizes[1]);
         unsigned *state = buffers[2].contents;
         memcpy(state, result, sizes[2]);
@@ -57,16 +63,23 @@ static int vgpu_submit(const char *shader, const char *const *names, const unsig
             return 0;
         }
         memcpy(result, state, sizes[2]);
-        if (!result[0] && result[2] <= sizes[6]) memcpy(object, buffers[6].contents, result[2]);
+        if (!result[0]) {
+            size_t length = result[2] + (size_t)result[1] * 8;
+            if (length > sizes[6]) {
+                snprintf(message, 4096, "invalid object and link input size");
+                return 0;
+            }
+            memcpy(object, buffers[6].contents, length);
+        }
         return 1;
     }
 }
 
-static int vgpu_dispatch(const char *shader, const unsigned char *source,
+static int vgpu_dispatch(const char *shader, const char *root, const unsigned char *source,
                          const unsigned *files, const unsigned *sizes,
                          const unsigned *threads, unsigned *result,
                          unsigned char *object, char *message) {
     const char *names[] = {"lex_files", "index_functions", "compile_functions",
                            "layout_object", "write_object"};
-    return vgpu_submit(shader, names, source, files, sizes, threads, result, object, message);
+    return vgpu_submit(shader, names, root, source, files, sizes, threads, result, object, message);
 }

@@ -43,22 +43,64 @@ static BOOL append_file(NSString *path) {
     return YES;
 }
 
+// Mirror the macOS arm64 directory selection in v.pref for the standalone
+// reader. Resolve defaults across .v and .c.v before grouping by extension.
+static NSArray *source_files(NSString *path) {
+    NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:path error:NULL];
+    NSArray *excluded = @[@"_windows.", @"_linux.", @"_android.", @"_android_outside_termux.",
+        @"_termux.", @"_ios.", @"_freebsd.", @"_openbsd.", @"_netbsd.", @"_dragonfly.",
+        @"_solaris.", @"_qnx.", @"_haiku.", @"_serenity.", @"_vinix.", @"_wasm32_emscripten.",
+        @"_amd64.", @"_x64.", @"_x86_64.", @"_i386.", @"_x86.", @"_arm32.", @"_riscv64."];
+    NSMutableSet *specific = [NSMutableSet set];
+    NSMutableArray *files = [NSMutableArray array];
+    for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![name hasSuffix:@".v"] || [name containsString:@"_test."] ||
+            [name hasSuffix:@".js.v"] || [name hasSuffix:@".ts.v"] ||
+            [name hasSuffix:@".wasm.v"]) continue;
+        if (![name containsString:@"_notd_"]) {
+            if ([name containsString:@"_d_"]) continue;
+            BOOL skip = NO;
+            for (NSString *marker in excluded) {
+                if ([name containsString:marker]) { skip = YES; break; }
+            }
+            if (skip) continue;
+            NSUInteger ext = [name hasSuffix:@".c.v"] ? 4 : 2;
+            NSString *base = [name substringToIndex:name.length - ext];
+            for (NSString *suffix in @[@"_macos", @"_darwin", @"_nix"]) {
+                if ([base hasSuffix:suffix])
+                    [specific addObject:[base substringToIndex:base.length - suffix.length]];
+            }
+        }
+        [files addObject:name];
+    }
+    NSMutableArray *selected = [NSMutableArray array];
+    for (int group = 0; group < 2; group++) {
+        for (NSString *name in files) {
+            if ([name hasSuffix:@".c.v"] != group) continue;
+            NSString *suffix = group ? @"_default.c.v" : @"_default.v";
+            if ([name hasSuffix:suffix] &&
+                [specific containsObject:[name substringToIndex:name.length - suffix.length]]) continue;
+            [selected addObject:name];
+        }
+    }
+    return selected;
+}
+
 static int load_sources(NSString *path, unsigned module_id) {
     BOOL directory = NO;
     [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory];
     NSUInteger before = paths.count;
     if (before) offsets.length -= 4; // replace the previous end sentinel
     if (directory) {
-        NSArray *files = [NSFileManager.defaultManager contentsOfDirectoryAtPath:path error:NULL];
-        for (NSString *file in [files sortedArrayUsingSelector:@selector(compare:)]) {
-            if (![file hasSuffix:@".v"] || [file containsString:@"_test."] ||
-                [file containsString:@"_windows."] || [file hasSuffix:@".js.v"] ||
-                [file hasSuffix:@".wasm.v"]) continue;
+        for (NSString *file in source_files(path)) {
             if (!append_file([path stringByAppendingPathComponent:file])) return 0;
         }
     } else if (module_id || !append_file(path)) return 0;
     if (before == paths.count) return 0;
-    for (NSUInteger i = before; i < paths.count; i++) [modules appendBytes:&module_id length:4];
+    for (NSUInteger i = before; i < paths.count; i++) {
+        unsigned tag = module_id | ([paths[i] hasSuffix:@".c.v"] ? 0x80000000u : 0);
+        [modules appendBytes:&tag length:4];
+    }
     unsigned end = (unsigned)source.length;
     [offsets appendBytes:&end length:4];
     return (int)paths.count;
@@ -134,7 +176,9 @@ int vg_execute(int rebuild) {
         NSMutableData *files = [offsets mutableCopy];
         [files appendData:modules];
         memset(state, 0, 4 * sizeof(unsigned));
-        if (!vgpu_submit(shader.UTF8String, passes, source.bytes, files.bytes, sizes,
+        // Standalone imports and linker inputs resolve from the working tree.
+        NSString *root = NSFileManager.defaultManager.currentDirectoryPath;
+        if (!vgpu_submit(shader.UTF8String, passes, root.UTF8String, source.bytes, files.bytes, sizes,
                          threads, state, object.mutableBytes, message)) {
             vg_message(message);
             return 0;
@@ -158,7 +202,7 @@ void vg_report(unsigned pos, const char *message) {
 
 // Use the system linker directly. The compiler never needs a V executable
 // or Clang to run another self build.
-static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild) {
+static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild, NSArray *inputs) {
     NSString *obj = [dir stringByAppendingPathComponent:@"main.o"];
     if (![object writeToFile:obj atomically:NO]) return NO;
     NSTask *sdk = [NSTask new];
@@ -174,6 +218,7 @@ static BOOL link_object(NSString *dir, NSString *output, BOOL rebuild) {
                       stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSMutableArray *args = [@[@"ld", @"-arch", @"arm64", @"-platform_version", @"macos",
                               @"11.0", @"11.0", @"-syslibroot", root, @"-o", output, obj, @"-lSystem"] mutableCopy];
+    [args addObjectsFromArray:inputs];
     if (rebuild) {
         NSString *rt = [dir stringByAppendingPathComponent:@"runtime.o"];
         NSString *shader = [dir stringByAppendingPathComponent:@"compiler.metal"];
@@ -198,9 +243,25 @@ int vg_finish(int index, int rebuild) {
         NSString *output = path.stringByStandardizingPath;
         NSFileManager *fs = NSFileManager.defaultManager;
         if (!output.isAbsolutePath) output = [fs.currentDirectoryPath stringByAppendingPathComponent:output];
+        // The device resolved target selectors and validated relative paths.
+        // As with vlib imports, the standalone driver uses the current V tree.
+        NSMutableOrderedSet *inputs = [NSMutableOrderedSet orderedSet];
+        if (state[1] > (object.length - state[2]) / 8) return 1;
+        const unsigned *spans = (const unsigned *)((const char *)object.bytes + state[2]);
+        for (unsigned i = 0; i < state[1]; i++) {
+            unsigned start = spans[2*i], end = spans[2*i+1];
+            if (start >= end || end > source.length) return 1;
+            NSString *name = [[NSString alloc] initWithBytes:(const char *)source.bytes + start
+                                                      length:end-start encoding:NSASCIIStringEncoding];
+            if (!name.length) return 1;
+            // C dependencies must already have been built by the native toolchain.
+            if ([name hasSuffix:@".c"] || [name hasSuffix:@".h"])
+                name = [name.stringByDeletingPathExtension stringByAppendingPathExtension:@"o"];
+            [inputs addObject:[fs.currentDirectoryPath stringByAppendingPathComponent:name]];
+        }
         struct stat dst, src;
         if (stat(output.fileSystemRepresentation, &dst) == 0) {
-            for (NSString *file in paths) {
+            for (NSString *file in [paths arrayByAddingObjectsFromArray:inputs.array]) {
                 if (!stat(file.fileSystemRepresentation, &src) && src.st_dev == dst.st_dev &&
                     src.st_ino == dst.st_ino) {
                     vg_message("input and output must be different");
@@ -219,7 +280,7 @@ int vg_finish(int index, int rebuild) {
             return 1;
         }
         NSString *binary = [dir stringByAppendingPathComponent:@"program"];
-        BOOL ok = link_object(dir, binary, rebuild) &&
+        BOOL ok = link_object(dir, binary, rebuild, inputs.array) &&
                   rename(binary.fileSystemRepresentation, output.fileSystemRepresentation) == 0;
         [fs removeItemAtPath:dir error:NULL];
         if (!ok) vg_message("link failed");

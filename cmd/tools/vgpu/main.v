@@ -1,5 +1,6 @@
 module main
 
+import encoding.binary
 import os
 import v.pref
 
@@ -23,6 +24,7 @@ mut:
 	bytes   []u8
 	offsets []u32
 	modules []u32
+	objects []string
 }
 
 fn load_sources(path string) !Batch {
@@ -44,7 +46,12 @@ fn (mut batch Batch) append_sources(path string, module_id u32) ! {
 	}
 	for file in paths {
 		batch.paths << file
-		batch.modules << module_id
+		// The token index fits in 25 bits. Match the standalone reader's file flag.
+		batch.modules << if file.ends_with('.c.v') {
+			module_id | u32(0x80000000)
+		} else {
+			module_id
+		}
 		if os.file_size(file) > max_source {
 			return error('file exceeds GPU input limit: ${file}')
 		}
@@ -83,6 +90,8 @@ fn (batch Batch) diagnostic(code u32, pos u32) IError {
 		'type mismatch',
 		'expected matching propagation or an or block',
 		'cyclic constant initializer',
+		'call requires an unsafe block',
+		'unsupported floating-point literal',
 	]
 	message := if code < messages.len { messages[code] } else { 'unknown GPU error ${code}' }
 	if pos >= batch.bytes.len {
@@ -133,6 +142,28 @@ fn compile(mut batch Batch) ![]u8 {
 	if job.state[2] == 0 || job.state[2] > job.object.len {
 		return error('invalid object size returned by GPU')
 	}
+	// The GPU appends source spans for linker inputs after the object.
+	mut cursor := int(job.state[2])
+	if job.state[1] > (job.object.len - cursor) / 8 {
+		return error('invalid link input count')
+	}
+	for _ in 0 .. int(job.state[1]) {
+		start := int(binary.little_endian_u32_at(job.object, cursor))
+		end := int(binary.little_endian_u32_at(job.object, cursor + 4))
+		if start >= end || end > batch.bytes.len {
+			return error('invalid link input span')
+		}
+		name := batch.bytes[start..end].bytestr()
+		path := os.join_path(@VMODROOT, if name.ends_with('.c') || name.ends_with('.h') {
+			name[..name.len - 1] + 'o'
+		} else {
+			name
+		})
+		if path !in batch.objects {
+			batch.objects << path
+		}
+		cursor += 8
+	}
 	return job.object[..int(job.state[2])]
 }
 
@@ -171,7 +202,7 @@ fn dispatch(batch Batch) !Dispatch {
 	return job
 }
 
-fn compile_input(input string, output string) ![]u8 {
+fn compile_input(input string, output string) !([]u8, []string) {
 	mut batch := load_sources(input)!
 	object := compile(mut batch)!
 	if os.exists(output) {
@@ -181,11 +212,16 @@ fn compile_input(input string, output string) ![]u8 {
 			}
 		}
 	}
-	return object
+	for path in batch.objects {
+		if os.exists(path) && os.exists(output) && os.same_file(path, output)! {
+			return error('input and output must be different')
+		}
+	}
+	return object, batch.objects
 }
 
 fn build(input string, output string) ! {
-	object := compile_input(input, output)!
+	object, objects := compile_input(input, output)!
 	if output.ends_with('.o') {
 		os.write_file_array(output, object)!
 		return
@@ -199,7 +235,7 @@ fn build(input string, output string) ! {
 		return err
 	}
 	file.close()
-	link_object(obj, output, [])!
+	link_object(obj, output, objects)!
 }
 
 fn link_object(obj string, output string, extra []string) ! {

@@ -7,7 +7,7 @@ import os
 #flag -fobjc-arc
 #include "@VMODROOT/cmd/tools/vgpu/metal.m"
 
-fn C.vgpu_dispatch(shader &char, source &u8, files &u32, sizes &u32, threads &u32, result &u32, object &u8, message &char) int
+fn C.vgpu_dispatch(shader &char, root &char, source &u8, files &u32, sizes &u32, threads &u32, result &u32, object &u8, message &char) int
 
 fn metal_source() string {
 	return $embed_file('bindings.metal').to_string() +
@@ -20,7 +20,8 @@ fn dispatch_metal(batch Batch, mut job Dispatch) ! {
 	mut message := [4096]u8{}
 	mut files := batch.offsets.clone()
 	files << batch.modules
-	if C.vgpu_dispatch(&char(shader.str), batch.bytes.data, files.data, &job.sizes[0],
+	root := @VMODROOT
+	if C.vgpu_dispatch(&char(shader.str), &char(root.str), batch.bytes.data, files.data, &job.sizes[0],
 		&job.threads[0], &job.state[0], job.object.data, &char(&message[0])) == 0 {
 		// The Metal bridge always NUL-terminates this buffer.
 		return error(unsafe { cstring_to_vstring(&char(&message[0])) })
@@ -32,7 +33,7 @@ fn dispatch_metal(batch Batch, mut job Dispatch) ! {
 fn bootstrap(output string) ! {
 	root := os.join_path(@VMODROOT, 'cmd', 'tools', 'vgpu')
 	driver := os.join_path(root, 'standalone', 'driver.c.v')
-	object := compile_input(driver, output)!
+	object, mut objects := compile_input(driver, output)!
 	if output.ends_with('.o') {
 		os.write_file_array(output, object)!
 		return
@@ -51,7 +52,8 @@ fn bootstrap(output string) ! {
 		return error('could not build native Metal support: ${native.output}')
 	}
 	binary := os.join_path(dir, 'v_gpu')
-	link_object(obj, binary, [rt, '-framework', 'Foundation', '-framework', 'Metal', '-sectcreate',
-		'__DATA', '__vgpu_runtime', rt, '-sectcreate', '__DATA', '__vgpu_source', shader])!
+	objects << [rt, '-framework', 'Foundation', '-framework', 'Metal', '-sectcreate', '__DATA',
+		'__vgpu_runtime', rt, '-sectcreate', '__DATA', '__vgpu_source', shader]
+	link_object(obj, binary, objects)!
 	os.rename(binary, os.abs_path(output))!
 }
