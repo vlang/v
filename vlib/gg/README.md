@@ -20,7 +20,8 @@ On JavaScript and TypeScript canvases, `draw_text` applies `align` and `vertical
 supplied coordinates. For example, `align: .center, vertical_align: .middle` centers the text.
 The default CSS family is `sans-serif`, and `mono: true` selects `monospace`.
 The canvas accepts named colors such as `gg.red` and converts the alpha byte of an RGBA color
-to a CSS opacity between 0 and 1.
+to a CSS opacity between 0 and 1. You can change the alpha on a local copy of a color without
+changing the original named color.
 
 Text drawing temporarily selects the font shader and restores the previously selected render
 pipeline afterward, including for translucent text. On Android, resizing or rotating the window

@@ -62,7 +62,8 @@ mut:
 	struct_order []string
 	// used_structs marks structs referenced by annotations, so builtin
 	// internals that no annotation names are not emitted as interfaces.
-	used_structs map[string]bool
+	used_structs    map[string]bool
+	interface_queue []string
 	// enums maps `module::Enum` to its variants in declaration order.
 	enums map[string][]EnumVariant
 	// enum_order preserves declaration order for deterministic output.
@@ -72,9 +73,8 @@ mut:
 	used_enums map[string]bool
 	// Only emit module struct constants referenced by reachable code.
 	struct_constants map[string]string
-	// modules holds every non-main module key seen during collection, for
-	// module-qualified value resolution (`mymod__Color`).
-	modules map[string]bool
+	// Import aliases are local to the file containing the selector.
+	imports map[int]map[string]string
 	// emitted marks reachable JS names before emission so forward calls
 	// resolve; done tracks names already written to skip duplicates.
 	emitted  map[string]bool
@@ -406,9 +406,9 @@ fn (mut g Gen) collect_candidates() {
 			}
 			.module_decl {
 				cur_module = node.value
-				if norm_mod_key(cur_module) != '' {
-					g.modules[norm_mod_key(cur_module)] = true
-				}
+			}
+			.import_decl {
+				g.imports[node.pos.id][node.typ_text()] = node.value
 			}
 			.global_decl {
 				if norm_mod_key(cur_module) == '' {
@@ -450,7 +450,7 @@ fn (mut g Gen) collect_candidates() {
 						fields << DocField{
 							default_value: default_value
 							name:          js_name(field.value)
-							typ:           flat.source_type_name(field.typ)
+							typ:           g.imported_type(field.pos.id, flat.source_type_name(field.typ))
 						}
 					}
 					g.structs[key] = fields
@@ -994,7 +994,7 @@ fn (mut g Gen) assign_str(node &flat.Node, declare bool) string {
 // back to `any` for unknown spellings so the output always parses.
 fn (mut g Gen) ts_spelling(raw string) string {
 	clean := raw.trim_space()
-	if clean == '' || clean == 'void' || clean.starts_with('&') {
+	if clean == '' || clean == 'void' {
 		return 'void'
 	}
 	nullable := clean.starts_with('?') || clean.starts_with('!')
@@ -1004,10 +1004,10 @@ fn (mut g Gen) ts_spelling(raw string) string {
 	}
 	mapped := js_type(tclean)
 	mut tann := ''
-	if mapped in ['number', 'string', 'boolean', 'Array', 'Object', 'any'] {
+	if mapped == 'Array' || tclean.starts_with('[') {
+		tann = 'any[]'
+	} else if mapped in ['number', 'string', 'boolean', 'Object', 'any'] {
 		tann = mapped
-	} else if tclean.starts_with('[') {
-		tann = 'Array'
 	} else if named := g.ts_named_type(tclean) {
 		tann = named
 	} else {
@@ -1055,7 +1055,10 @@ fn (mut g Gen) ts_decl_type(id flat.NodeId) ?string {
 // interface or enum), or none when the backend declares no such type.
 fn (mut g Gen) ts_named_type(clean string) ?string {
 	if skey := g.resolve_struct_key(clean, g.cur_module) {
-		g.used_structs[skey] = true
+		if skey !in g.used_structs {
+			g.used_structs[skey] = true
+			g.interface_queue << skey
+		}
 		return g.fn_js_name(skey.all_before('::'), skey.all_after('::'))
 	}
 	for key in g.enum_order {
@@ -1507,18 +1510,12 @@ fn (mut g Gen) gen_expr(id flat.NodeId) string {
 			}
 			base_id := g.a.child(&node, 0)
 			base_node := g.a.nodes[int(base_id)]
-			if base_node.kind == .ident && base_node.value in g.modules {
-				g.mark_enum_use_in(base_node.value, node.value)
-				name := '${js_name(base_node.value)}__${js_name(node.value)}'
-				g.record_struct_constant(base_node.value, node.value, name)
-				if name in g.struct_constants {
-					// A mutable local must not alias the constant's field storage.
-					if g.es_version.at_least(.es2015) {
-						return 'Object.assign({}, ${name})'
-					}
-					return 'Object.keys(${name}).reduce(function (copy, key) { copy[key] = ${name}[key]; return copy; }, {})'
+			if base_node.kind == .ident {
+				if mod := g.imports[base_node.pos.id][base_node.value] {
+					g.mark_enum_use_in(mod, node.value)
+					name := g.fn_js_name(mod, node.value)
+					return g.struct_constant(mod, node.value, name) or { name }
 				}
-				return name
 			}
 			base := g.gen_expr(base_id)
 			if base_node.kind == .ident {
@@ -1719,8 +1716,8 @@ fn (mut g Gen) resolve_selector_target(base flat.Node, base_id flat.NodeId, meth
 	if base.value in ['C', 'JS', 'TS'] {
 		return .none_target, ''
 	}
-	if base.value in g.modules {
-		key := fn_key(base.value, method)
+	if mod := g.imports[base.pos.id][base.value] {
+		key := fn_key(mod, method)
 		if key in g.candidates {
 			return .module_fn, key
 		}
@@ -2034,7 +2031,7 @@ fn (mut g Gen) gen_selector_call(node flat.Node, callee &flat.Node) string {
 			return '${name}(${recv}, ${joined})'
 		}
 		if target == .module_fn {
-			name := g.fn_js_name(base.value, callee.value)
+			name := g.fn_js_name(key.all_before('::'), callee.value)
 			return '${name}(${joined})'
 		}
 		if mapped := g.builtin_method_call(base_id, callee.value, joined) {
@@ -2054,21 +2051,41 @@ fn (mut g Gen) gen_selector_call(node flat.Node, callee &flat.Node) string {
 
 // ---- structs ----
 
-fn (mut g Gen) record_struct_constant(mod string, field string, name string) {
-	if name in g.struct_constants {
-		return
-	}
-	id := g.tc.const_exprs['${mod}.${field}'] or { return }
+// Evaluate a constant once, then copy its value fields on each use.
+fn (mut g Gen) struct_constant(mod string, field string, name string) ?string {
+	id := g.tc.const_exprs['${mod}.${field}'] or { return none }
 	init := g.a.nodes[int(id)]
 	if init.kind != .struct_init {
-		return
+		return none
 	}
-	// Unqualified struct names in the initializer belong to the declaring module.
-	prev := g.cur_module
-	g.cur_module = mod
-	value := g.gen_struct_init(init)
-	g.cur_module = prev
-	g.struct_constants[name] = value
+	key := g.resolve_struct_key(g.imported_type(init.pos.id, init.value_text()), mod) or { return none }
+	if name !in g.struct_constants {
+		prev := g.cur_module
+		g.cur_module = mod
+		value := g.gen_struct_init(init)
+		g.cur_module = prev
+		g.struct_constants[name] = value
+	}
+	return g.copy_struct_value(key, name, [])
+}
+
+// Nested value structs need independent storage. Leave pointer fields shared.
+fn (mut g Gen) copy_struct_value(key string, expr string, parents []string) string {
+	mut path := parents.clone()
+	path << key
+	mut parts := []string{}
+	for f in g.structs[key] {
+		mut value := '${expr}.${f.name}'
+		if !f.typ.starts_with('&') && !f.typ.starts_with('?') && !f.typ.starts_with('!') {
+			if child := g.resolve_struct_key(f.typ, key.all_before('::')) {
+				if child !in path {
+					value = g.copy_struct_value(child, value, path)
+				}
+			}
+		}
+		parts << '${f.name}: ${value}'
+	}
+	return '({${parts.join(', ')}})'
 }
 
 // resolve_struct_key maps a struct type spelling to its registry key:
@@ -2225,10 +2242,21 @@ fn (mut g Gen) struct_default(tname string, depth int) string {
 	return '{${parts.join(', ')}}'
 }
 
+// Resolve a qualified struct spelling in the file where it was written.
+fn (g &Gen) imported_type(file int, typ string) string {
+	if typ.contains('.') {
+		prefix := typ.all_before('.')
+		if mod := g.imports[file][prefix] {
+			return '${mod}.${typ.all_after('.')}'
+		}
+	}
+	return typ
+}
+
 // gen_struct_init renders `Type{...}` as an object literal, filling omitted
 // fields using the struct registry.
 fn (mut g Gen) gen_struct_init(node flat.Node) string {
-	tname := node.value_text()
+	tname := g.imported_type(node.pos.id, node.value_text())
 	fields := g.resolve_struct(tname, g.cur_module) or {
 		g.warn('unsupported struct init: ${tname}')
 		return '{}'
@@ -2331,15 +2359,13 @@ fn (mut g Gen) str_field_value(expr string, vtyp string, depth int) string {
 	return 'String(${expr})'
 }
 
-// emit_struct_interfaces emits one TypeScript interface per registry struct,
-// in declaration order. Interface names reuse function mangling so type
-// annotations and interfaces agree.
+// Field annotations can discover more interfaces, including earlier declarations.
 fn (mut g Gen) emit_struct_interfaces() {
-	for key in g.struct_order {
-		if key !in g.used_structs {
-			continue
-		}
+	prev := g.cur_module
+	for i := 0; i < g.interface_queue.len; i++ {
+		key := g.interface_queue[i]
 		mod := key.all_before('::')
+		g.cur_module = mod
 		name := key.all_after('::')
 		g.writeln('interface ${g.fn_js_name(mod, name)} {')
 		for f in g.structs[key] {
@@ -2352,6 +2378,7 @@ fn (mut g Gen) emit_struct_interfaces() {
 		g.writeln('}')
 		g.writeln('')
 	}
+	g.cur_module = prev
 }
 
 // mark_enum_use records enums referenced by bare type name (`Color` in
