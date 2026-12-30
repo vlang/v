@@ -1,6 +1,7 @@
 module main
 
 import bindings
+import errors
 import items
 import second.part
 import settings as conf
@@ -140,4 +141,36 @@ fn test_default_ignores_names_that_v_binds_around_the_struct() {
 	}
 	assert [1].map(bindings.Unbound{}.user_map + it) == [92]
 	assert []int{len: 2, init: bindings.Unbound{}.array_len.len + index} == [2, 3]
+}
+
+fn check_error_in_lambdas(l errors.Lambdas) {
+	assert l.in_result == 'ax bx'
+	assert l.in_option == 'aconst bconst'
+	assert l.in_guard == 'ax bx'
+	assert l.in_guard_then == 'avconst bvconst'
+	assert l.option_guard == 'aconst bconst'
+	assert l.nested == 'aaxabx baxbbx'
+	assert l.parameter == 'a! b!'
+	assert l.parameter_or == 'a! b!'
+	assert l.or_in_lambda == 'aconst bconst'
+	assert l.or_in_or == 'ax. bx.'
+	assert l.option_in_or == 'ax bx'
+	assert l.outside == 'aconst bconst'
+	assert l.after == 'xaconst bconst'
+	assert l.stored == 'pconst'
+}
+
+// A lambda sees the `err` of the block around it, and the constant `err` outside of one.
+fn test_default_reads_err_in_lambda() {
+	check_error_in_lambdas(errors.Lambdas{})
+	err := 'local'
+	check_error_in_lambdas(errors.Lambdas{})
+	assert err == 'local'
+}
+
+fn test_default_reads_err_in_lambda_around_the_struct() {
+	refuse() or {
+		check_error_in_lambdas(errors.Lambdas{})
+		assert err.msg() == 'failed'
+	}
 }

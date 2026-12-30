@@ -798,6 +798,10 @@ fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file
 	mut names := locals.clone()
 	if node.kind == .lambda_expr {
 		names << declared.map(t.a.node(it).value_text())
+		// `err_block_holds` does not look outside of a lambda, but its body sees the `err`.
+		if t.tc.err_block_holds(id) {
+			names << 'err'
+		}
 	}
 	for i in 0 .. node.children_count {
 		// The statements of a `for x in y` loop come after its header.
