@@ -99,8 +99,9 @@ pub fn (ss &TextScanner) peek_u8() u8 {
 // ts.peek_n(1) == the character after the next one.
 @[direct_array_access; inline]
 pub fn (ss &TextScanner) peek_n(n int) int {
-	if ss.pos + n < ss.ilen {
-		return ss.input[ss.pos + n]
+	idx := ss.pos + n
+	if idx >= 0 && idx < ss.ilen {
+		return ss.input[idx]
 	}
 	return -1
 }
@@ -112,8 +113,9 @@ pub fn (ss &TextScanner) peek_n(n int) int {
 // legitimately contain bytes with value `0`.
 @[direct_array_access; inline]
 pub fn (ss &TextScanner) peek_n_u8(n int) u8 {
-	if ss.pos + n < ss.ilen {
-		return ss.input[ss.pos + n]
+	idx := ss.pos + n
+	if idx >= 0 && idx < ss.ilen {
+		return ss.input[idx]
 	}
 	return 0
 }
@@ -151,9 +153,9 @@ pub fn (ss &TextScanner) peek_back() int {
 // ts.peek_back_n(1) == ts.peek_back()
 @[direct_array_access; inline]
 pub fn (ss &TextScanner) peek_back_n(n int) int {
-	offset := n + 1
-	if ss.pos >= offset {
-		return ss.input[ss.pos - offset]
+	idx := ss.pos - (n + 1)
+	if idx >= 0 && idx < ss.ilen {
+		return ss.input[idx]
 	}
 	return -1
 }
