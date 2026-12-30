@@ -123,7 +123,10 @@ fn (mut kn KqueueNotifier) wait(timeout time.Duration) []FdEvent {
 	//       the added bonus of making KqueueNotifier thread safe
 	events := [512]C.kevent{}
 	// populate events with the new events
-	to := &C.timespec{0, timeout.nanoseconds()}
+	to := &C.timespec{
+		tv_sec:  timeout / time.second
+		tv_nsec: (timeout % time.second).nanoseconds()
+	}
 	count := C.__kevent__(kn.kqueue_fd, unsafe { nil }, 0, &events[0], events.len, to)
 
 	if count > 0 {
