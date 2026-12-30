@@ -403,6 +403,12 @@ fn via_save(h Save) int {
 	el.pad[0] = 7
 	return h(mut el)
 }
+fn via_save_alias(h Save) int {
+	cont := h
+	mut el := Padded{}
+	el.pad[0] = 9
+	return cont(mut el)
+}
 fn via_view(h View) []int {
 	mut el := Padded{}
 	return h(mut el)
@@ -462,6 +468,8 @@ fn main() {
 	assert via_view(get_view)[0] == 3
 	assert via_save(save) == 1
 	assert saved[0] == 7
+	assert via_save_alias(save) == 1
+	assert saved[0] == 9
 	slot := &Slot{
 		cont: cont_impl
 	}
@@ -507,7 +515,7 @@ fn test_fn_value_callee_borrows_mut_argument() {
 		assert t.monomorph_errors.len == 0, t.monomorph_errors.str()
 		mut gen := cgen.FlatGen.new()
 		generated := gen.gen_with_used(a, used, &tc)
-		for name in ['via_view', 'via_save'] {
+		for name in ['via_view', 'via_save', 'via_save_alias'] {
 			body := call_storage_borrow_function_body(generated, name)
 			assert body.contains('memdup'), '${name}: ${body}'
 		}
