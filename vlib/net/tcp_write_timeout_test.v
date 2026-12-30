@@ -29,20 +29,33 @@ fn test_tcp_write_timeout_with_a_stalled_reader() ! {
 		done <- true
 		watchdog.wait()
 	}
-	sw := time.new_stopwatch()
-	client.write(data) or {
-		assert err.code() == err_timed_out_code
-		assert sw.elapsed() >= 75 * time.millisecond
-		assert sw.elapsed() < 3 * time.second
-		assert client.last_write_sent > 0
-		assert client.last_write_sent < data.len
-		assert shutdown(client.sock.handle, how: .write) == 0
-		received := io.read_all(reader: server)!
-		assert received.len == client.last_write_sent
-		assert received == data[..client.last_write_sent]
-		return
+	// Some stacks queue an entire send even with a small send buffer. Leave
+	// completed writes queued so the next attempt encounters backpressure.
+	mut queued := 0
+	for _ in 0 .. 4 {
+		sw := time.new_stopwatch()
+		n := client.write(data) or {
+			assert err.code() == err_timed_out_code
+			assert sw.elapsed() >= 75 * time.millisecond
+			assert sw.elapsed() < 3 * time.second
+			// A full queue can leave no room for even one byte on a retry.
+			assert client.last_write_sent >= 0
+			assert client.last_write_sent < data.len
+			assert queued + client.last_write_sent > 0
+			assert shutdown(client.sock.handle, how: .write) == 0
+			received := io.read_all(reader: server)!
+			assert received.len == queued + client.last_write_sent
+			for offset := 0; offset < queued; offset += data.len {
+				assert received[offset..offset + data.len] == data
+			}
+			assert received[queued..] == data[..client.last_write_sent]
+			return
+		}
+		assert n == data.len
+		assert client.last_write_sent == n
+		queued += n
 	}
-	assert false, 'a stalled reader should cause a write timeout'
+	assert false, 'peer accepted four 8 MiB writes without backpressure'
 }
 
 fn test_tcp_expired_write_deadline_prevents_send() ! {

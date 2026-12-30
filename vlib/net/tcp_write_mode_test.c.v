@@ -2,12 +2,24 @@ module net
 
 import time
 
-fn stalled_write(mut client TcpConn, done chan int) {
-	client.write([]u8{len: 8 * 1024 * 1024}) or {
-		done <- err.code()
-		return
+struct StalledWriteResult {
+	code    int
+	elapsed time.Duration
+}
+
+fn stalled_write(mut client TcpConn, done chan StalledWriteResult) {
+	data := []u8{len: 8 * 1024 * 1024}
+	// Winsock can queue a whole send. Keep that data queued and time each retry separately.
+	for _ in 0 .. 4 {
+		sw := time.new_stopwatch()
+		n := client.write(data) or {
+			done <- StalledWriteResult{ code: err.code(), elapsed: sw.elapsed() }
+			return
+		}
+		assert n == data.len
+		assert client.last_write_sent == n
 	}
-	done <- 0
+	panic('peer accepted four 8 MiB writes without backpressure')
 }
 
 fn delayed_reply(mut server TcpConn, data string) {
@@ -25,12 +37,12 @@ fn write_mode_pair(blocking bool) !(&TcpListener, &TcpConn, &TcpConn) {
 	return listener, client, server
 }
 
-fn wait_for_stalled_write(done chan int, sw time.StopWatch) {
+fn wait_for_stalled_write(done chan StalledWriteResult) {
 	select {
-		code := <-done {
-			assert code == err_timed_out_code
-			assert sw.elapsed() >= 250 * time.millisecond
-			assert sw.elapsed() < 3 * time.second
+		result := <-done {
+			assert result.code == err_timed_out_code
+			assert result.elapsed >= 250 * time.millisecond
+			assert result.elapsed < 3 * time.second
 		}
 		5 * time.second {
 			panic('stalled write did not time out')
@@ -71,8 +83,7 @@ fn check_line_during_write(blocking bool) ! {
 		client.close() or {}
 		server.close() or {}
 	}
-	sw := time.new_stopwatch()
-	done := chan int{cap: 1}
+	done := chan StalledWriteResult{cap: 1}
 	writer := spawn stalled_write(mut client, done)
 	// The first outgoing bytes prove the timed write has started.
 	server.wait_for_read()!
@@ -83,7 +94,7 @@ fn check_line_during_write(blocking bool) ! {
 	// Make room for another send after read_line has returned.
 	mut buf := []u8{len: 256 * 1024}
 	assert server.read(mut buf)! > 0
-	wait_for_stalled_write(done, sw)
+	wait_for_stalled_write(done)
 	writer.wait()
 	assert line == 'abcdef\n'
 	check_recv_mode(client, mut server, blocking)!
@@ -105,10 +116,9 @@ fn check_write_mode(blocking bool) ! {
 	}
 	assert client.write_string('x')! == 1
 	check_recv_mode(client, mut server, blocking)!
-	sw := time.new_stopwatch()
-	done := chan int{cap: 1}
+	done := chan StalledWriteResult{cap: 1}
 	writer := spawn stalled_write(mut client, done)
-	wait_for_stalled_write(done, sw)
+	wait_for_stalled_write(done)
 	writer.wait()
 	check_recv_mode(client, mut server, blocking)!
 }
