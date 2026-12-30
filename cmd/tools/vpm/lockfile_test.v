@@ -1145,3 +1145,66 @@ fn test_local_locked_outside_a_project_fails() {
 	res := cmd_fail_args(@LOCATION, [v_exe, 'install', '--local', '--locked', repo_path])
 	assert res.output.contains('--locked'), res.output
 }
+
+// Case: `v install --once` records the lock entries of modules that were
+// already installed, not only those installed in this run.
+fn test_install_once_records_already_installed_modules_in_the_lockfile() {
+	first_repo_path := os.join_path(test_path, 'once_first_repo')
+	first_head := create_local_git_module(first_repo_path, 'once_one')
+	second_repo_path := os.join_path(test_path, 'once_second_repo')
+	second_head := create_local_git_module(second_repo_path, 'once_two')
+	project_dir := os.join_path(test_path, 'once_project')
+	os.mkdir_all(project_dir) or { panic(err) }
+	first_dep := first_repo_path.replace('\\', '/')
+	second_dep := second_repo_path.replace('\\', '/')
+	write_project_vmod(project_dir, [first_dep, second_dep])
+
+	test_utils.set_test_env(os.join_path(test_path, 'vmodules_once'))
+	old_dir := os.getwd()
+	os.chdir(project_dir) or { panic(err) }
+	defer {
+		os.chdir(old_dir) or {}
+	}
+	// Install one of the two dependencies beforehand; it is then skipped by --once.
+	cmd_ok_args(@LOCATION, [v_exe, 'install', first_dep])
+	res := cmd_ok_args(@LOCATION, [v_exe, 'install', '--once'])
+	assert res.output.contains('All modules are already installed.') == false, res.output
+
+	lf := read_lockfile(project_dir) or { panic(err) }
+	assert lf.modules.len == 2
+	first := lf.modules[first_dep] or { panic('no lock entry for `${first_dep}` in ${lf.modules.keys()}') }
+	assert first.revision == first_head
+	second := lf.modules[second_dep] or { panic('no lock entry for `${second_dep}` in ${lf.modules.keys()}') }
+	assert second.revision == second_head
+}
+
+// Case: `v install --once` in a project whose dependencies are all installed
+// still writes a complete lockfile.
+fn test_install_once_writes_the_lockfile_when_all_modules_are_installed() {
+	first_repo_path := os.join_path(test_path, 'once_all_first_repo')
+	first_head := create_local_git_module(first_repo_path, 'once_all_one')
+	second_repo_path := os.join_path(test_path, 'once_all_second_repo')
+	second_head := create_local_git_module(second_repo_path, 'once_all_two')
+	project_dir := os.join_path(test_path, 'once_all_project')
+	os.mkdir_all(project_dir) or { panic(err) }
+	first_dep := first_repo_path.replace('\\', '/')
+	second_dep := second_repo_path.replace('\\', '/')
+	write_project_vmod(project_dir, [first_dep, second_dep])
+
+	test_utils.set_test_env(os.join_path(test_path, 'vmodules_once_all'))
+	old_dir := os.getwd()
+	os.chdir(project_dir) or { panic(err) }
+	defer {
+		os.chdir(old_dir) or {}
+	}
+	cmd_ok_args(@LOCATION, [v_exe, 'install', first_dep, second_dep])
+	res := cmd_ok_args(@LOCATION, [v_exe, 'install', '--once'])
+	assert res.output.contains('All modules are already installed.'), res.output
+
+	lf := read_lockfile(project_dir) or { panic(err) }
+	assert lf.modules.len == 2
+	first := lf.modules[first_dep] or { panic('no lock entry for `${first_dep}` in ${lf.modules.keys()}') }
+	assert first.revision == first_head
+	second := lf.modules[second_dep] or { panic('no lock entry for `${second_dep}` in ${lf.modules.keys()}') }
+	assert second.revision == second_head
+}
