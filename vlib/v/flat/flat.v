@@ -1147,6 +1147,12 @@ pub mut:
 	formatter_assignment_ops map[int]string
 	// formatter_param_list_end retains the closing-parenthesis offset for parameter lists.
 	formatter_param_list_end map[int]int
+	// formatter_type_spans retains the source spans of a node's type annotations for
+	// tools that rename or locate names inside type syntax.
+	formatter_type_spans map[int][]token.Pos
+	// formatter_name_spans retains the source span of a declaration's name when the
+	// node's own position starts elsewhere, such as a type alias after `=`.
+	formatter_name_spans map[int]token.Pos
 	// formatter_for_in_mut retains which for-in binder carried `mut`:
 	// bit 0 is the first binder and bit 1 is the second binder.
 	formatter_for_in_mut map[int]u8
@@ -1335,6 +1341,8 @@ pub fn FlatAst.new() FlatAst {
 		formatter_expanded_calls:      map[int]bool{}
 		formatter_assignment_ops:      map[int]string{}
 		formatter_param_list_end:      map[int]int{}
+		formatter_type_spans:          map[int][]token.Pos{}
+		formatter_name_spans:          map[int]token.Pos{}
 		formatter_for_in_mut:          map[int]u8{}
 		formatter_local_sels:          map[int]bool{}
 		text_ids:                      map[string]TextId{}

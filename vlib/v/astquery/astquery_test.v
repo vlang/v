@@ -385,3 +385,50 @@ fn test_two_files_keep_their_own_paths() {
 	assert astquery.references(astquery.parse(first), 'helper')[0].file == first
 	assert astquery.references(astquery.parse(second), 'helper')[0].file == second
 }
+
+fn test_references_cover_type_annotations() {
+	source := 'module main
+struct Host {
+	name string
+}
+fn show(h Host) Host {
+	return h
+}
+'
+	path := write_sample('type_annotations.v', source)!
+	found := astquery.references(astquery.parse(path), 'Host')
+	assert found.len == 3, found.str()
+	lines := source.split_into_lines()
+	for occ in found {
+		line := lines[occ.line - 1]
+		assert line[occ.column - 1..occ.end_column - 1] == 'Host', occ.str()
+	}
+	assert found[0].declaration
+	assert found[0].line == 2
+	assert found[1].line == 5 && !found[1].declaration
+	assert found[2].line == 5 && !found[2].declaration
+}
+
+fn test_references_cover_wrapped_field_and_cast_types() {
+	source := 'module main
+struct Host {}
+struct Box[T] {}
+struct Holder {
+	items []Host
+	by_name map[string]Host
+	box Box[Host]
+}
+fn main() {
+	x := Host{}
+	y := x as Host
+	_ = [y, sizeof(Host)]
+}
+'
+	path := write_sample('wrapped_types.v', source)!
+	found := astquery.references(astquery.parse(path), 'Host')
+	// struct declaration, 3 field types, struct_init, as cast, sizeof.
+	assert found.len == 7, found.str()
+	lines := source.split_into_lines()
+	assert lines[found[2].line - 1][found[2].column - 1..found[2].end_column - 1] == 'Host'
+	assert lines[found[4].line - 1][found[4].column - 1..found[4].end_column - 1] == 'Host'
+}
