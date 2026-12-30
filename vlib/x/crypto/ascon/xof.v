@@ -30,7 +30,7 @@ const xof128_initial_state = State{
 
 // xof128 creates an Ascon-XOF128 checksum of msg with specified desired size of output.
 pub fn xof128(msg []u8, size int) ![]u8 {
-	if size > max_hash_size {
+	if size < 1 || size > max_hash_size {
 		return error('xof128: invalid size')
 	}
 	mut s := xof128_initial_state
@@ -176,6 +176,12 @@ const cxof128_initial_state = State{
 
 // cxof128 creates an Ascon-CXOF128 checksum of msg with supplied size and custom string cs.
 pub fn cxof128(msg []u8, size int, cs []u8) ![]u8 {
+	if cs.len > max_cxof128_cstring {
+		return error('CXof128: custom string length exceed limit')
+	}
+	if size < 1 || size > max_hash_size {
+		return error('CXof128: invalid size')
+	}
 	// Initialize CXof128 state with precomputed-value and absorb the customization string
 	mut s := cxof128_initial_state
 	cxof128_absorb_custom_string(mut s, cs)
