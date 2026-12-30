@@ -517,6 +517,9 @@ fn expand_hyphen(raw_range string) ?ComparatorSet {
 		return none
 	}
 	min_ver := coerce_version(raw_versions[0]) or { return none }
+		if raw_versions[0].contains(' ') || raw_versions[1].contains(' ') {
+			  return none
+		}
 	if is_major_only(raw_versions[1]) {
 		// `1.2.3 - 2` runs to the end of major 2, not to 2.0.0
 		upper := coerce_version(raw_versions[1]) or { return none }
