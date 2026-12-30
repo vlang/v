@@ -13,7 +13,9 @@ import crypto.cipher
 import encoding.binary
 import crypto.subtle
 import crypto.chacha20
-import crypto.poly1305
+// Without its own name here, a program that also imports `x.crypto.poly1305` gets the methods of that
+// module's Poly1305 in this file.
+import crypto.poly1305 as current_poly1305
 
 // new_psiv creates a new Chacha20Poly1305RE with PSIV construct to operate on.
 @[direct_array_access]
@@ -87,9 +89,9 @@ mut:
 }
 
 // new_mac returns a new Poly1305 instance that holds the additional data `ad`.
-fn (c &Chacha20Poly1305RE) new_mac(ad []u8) !&poly1305.Poly1305 {
-	// unsafe: borrow the key for the call; `poly1305.new` does not keep it.
-	mut po := poly1305.new(unsafe { (&c.poly1305_key[0]).vbytes(c.poly1305_key.len) })!
+fn (c &Chacha20Poly1305RE) new_mac(ad []u8) !&current_poly1305.Poly1305 {
+	// unsafe: borrow the key for the call; `new` does not keep it.
+	mut po := current_poly1305.new(unsafe { (&c.poly1305_key[0]).vbytes(c.poly1305_key.len) })!
 	update_with_padding(mut po, ad)
 	return po
 }
@@ -271,7 +273,7 @@ fn psiv_encrypt_internal(mut dst []u8, plaintext []u8, dkey [36]u8, tag []u8, no
 // psiv_gen_tag computes a tag from the key, nonce, and Poly1305 tag of the associated data
 // and plaintext using the ChaCha20 permutation with the feed-forward, truncating the output.
 @[direct_array_access]
-fn psiv_gen_tag(mut out []u8, mut po poly1305.Poly1305, input []u8, ad_len int, mac_key [36]u8, nonce []u8) {
+fn psiv_gen_tag(mut out []u8, mut po current_poly1305.Poly1305, input []u8, ad_len int, mac_key [36]u8, nonce []u8) {
 	// updates poly1305 mac by input message, associated data length and input length.
 	update_with_padding(mut po, input)
 	po.update(length_to_block(ad_len, input.len))
@@ -300,7 +302,7 @@ fn psiv_gen_tag(mut out []u8, mut po poly1305.Poly1305, input []u8, ad_len int, 
 
 // update_with_padding updates poly1305 mac with data, padding the tail block if necessary.
 @[direct_array_access; inline]
-fn update_with_padding(mut po poly1305.Poly1305, data []u8) {
+fn update_with_padding(mut po current_poly1305.Poly1305, data []u8) {
 	po.update(data)
 	rem := data.len % tag_size
 	if rem != 0 {

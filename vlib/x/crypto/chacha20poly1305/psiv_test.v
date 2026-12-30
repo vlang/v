@@ -3,6 +3,7 @@ module chacha20poly1305
 import encoding.hex
 import os
 import rand
+import time
 
 // ChaCha20-Poly1305-PSIV test.
 // The test was adapted from Rust reference implementation of ChaCha20-Poly1305-PSIV
@@ -290,6 +291,54 @@ fn main() {
 		for name, wipes in expected {
 			assert_contains_all(res.output, name, wipes)!
 		}
+	}
+}
+
+// assert_calls_only_the_new_poly1305 asserts that the generated C of the function `name` calls
+// methods of crypto.poly1305.Poly1305 and of no other Poly1305.
+fn assert_calls_only_the_new_poly1305(source string, name string) ! {
+	body := function_body(source, name)!
+	calls := body.count('poly1305__Poly1305__')
+	assert calls > 0, name
+	assert body.count('crypto__poly1305__Poly1305__') == calls, body
+}
+
+// A program can import the old `x.crypto.poly1305` beside PSIV. gcc and tcc also build it when PSIV
+// calls the methods of the wrong Poly1305 (clang does not), so this looks at the generated C.
+fn test_psiv_calls_its_own_poly1305_beside_the_old_one() ! {
+	if time.now() >= time.new(year: 2027, month: 12, day: 27) {
+		// the compiler refuses the import of the old one from that day on
+		return
+	}
+	probe_path := os.join_path(os.vtmp_dir(), 'psiv_old_poly1305_${os.getpid()}.v')
+	os.write_file(probe_path, 'import x.crypto.chacha20poly1305
+import x.crypto.poly1305
+
+fn main() {
+	key := []u8{len: 32}
+	mut mac := poly1305.new(key.clone())!
+	mac.update([u8(1)])
+	mut tag := []u8{len: 16}
+	mac.finish(mut tag)
+	_ := chacha20poly1305.psiv_encrypt([u8(1)], key.clone(), []u8{len: 12}, [])!
+}
+')!
+	defer {
+		os.rm(probe_path) or {}
+	}
+	for name in ['VFLAGS', 'VOSARGS'] {
+		value := os.getenv(name)
+		os.unsetenv(name)
+		defer(fn) {
+			if value != '' {
+				os.setenv(name, value, true)
+			}
+		}
+	}
+	res := os.exec([@VEXE, '-o', '-', probe_path])
+	assert res.exit_code == 0, res.output
+	for name in ['chacha20poly1305__psiv_gen_tag', 'chacha20poly1305__update_with_padding'] {
+		assert_calls_only_the_new_poly1305(res.output, name)!
 	}
 }
 

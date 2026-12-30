@@ -1,6 +1,7 @@
 module chacha20poly1305
 
 import crypto.chacha20poly1305 as current
+import os
 
 const old_path_key = []u8{len: key_size, init: u8(index * 7 + 1)}
 const old_path_msg = []u8{len: 150, init: u8(index)}
@@ -52,4 +53,14 @@ fn test_the_old_path_gives_the_output_of_the_new_one() ! {
 	if _ := new(old_path_key, 13) {
 		assert false, 'accepted a wrong nonce size'
 	}
+}
+
+// Some of the code runs only with `-autofree`, and no other test run uses that flag.
+fn test_old_path_key_wipe_test_passes_with_autofree() {
+	$if autofree {
+		return
+	}
+	path := os.join_path(@DIR, 'old_path_key_wipe_test.c.v')
+	res := os.exec([@VEXE, '-autofree', 'test', path])
+	assert res.exit_code == 0, res.output
 }
