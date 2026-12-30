@@ -6544,6 +6544,9 @@ implements these methods can be used as an error.
 This includes type aliases and enums with these methods; conversion to `IError` preserves
 their method dispatch and concrete type.
 
+In a Result's `or` block, use `err.msg()` to read the error message.
+The `IError` interface has no `message` field.
+
 When defining a custom error type it is recommended to embed the builtin `Error` default
 implementation. This provides an empty default implementation for both required methods,
 so you only have to implement what you really need, and may provide additional utility
