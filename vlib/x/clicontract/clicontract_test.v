@@ -156,6 +156,29 @@ fn test_json_diagnostic_suffixes() {
 	}
 }
 
+fn test_quoted_key_diagnostic_boundaries() {
+	for input, expected in {
+		'token="password":[1]suffix ok':                   'token="password":"[REDACTED]" ok'
+		'token="password":{"a": [1, 2]}suffix,ok=true':    'token="password":"[REDACTED]",ok=true'
+		'secret: "token":[{"a":"}"}]suffix&status=failed': 'secret: "token":"[REDACTED]"&status=failed'
+		'invalid "password": "sample value"suffix ok':     'invalid "password": "[REDACTED]" ok'
+		'"password":{"a":1}suffix;status=ok':              '"password":"[REDACTED]";status=ok'
+		'"password":[1]suffix,"ordinary field":42':        '"password":"[REDACTED]","ordinary field":42'
+		'"password":"abc"suffix, "ok":true':               '"password":"[REDACTED]", "ok":true'
+		'"password":false;status=ok':                      '"password":"[REDACTED]";status=ok'
+	} {
+		once := redact_secrets(input)
+		assert once == expected
+		assert redact_secrets(once) == once
+		for wrapper in ['{"msg":%s,"ok":true}', '[%s,42]'] {
+			masked := redact_secrets(wrapper.replace('%s', json2.encode(input)))
+			assert masked == wrapper.replace('%s', json2.encode(expected))
+			assert redact_secrets(masked) == masked
+			_ := json2.decode[json2.Any](masked)!
+		}
+	}
+}
+
 fn test_multiline_json_keys() {
 	for input, expected in {
 		'{"password"\n: "sample","ok":true}':     '{"password"\n: "[REDACTED]","ok":true}'
@@ -189,6 +212,9 @@ fn test_padding_before_diagnostic_text() {
 
 fn test_redact_compact_json_credentials() {
 	for input, expected in {
+		'{"password":[1],"ordinary field":42}':                  '{"password":"[REDACTED]","ordinary field":42}'
+		'[{"token":{"a":1}, "ok":true},{"secret":"abc"}]':       '[{"token":"[REDACTED]", "ok":true},{"secret":"[REDACTED]"}]'
+		'{"password":"abc","":1,"a.b":2}':                       '{"password":"[REDACTED]","":1,"a.b":2}'
 		'{"msg":"token=abc","password":"sample value"}':         '{"msg":"token=[REDACTED]","password":"[REDACTED]"}'
 		'["token=abc",{"password":"sample value"}]':             '["token=[REDACTED]",{"password":"[REDACTED]"}]'
 		r'{"msg":"token=\"sample value\"","ok":true}':           '{"msg":"token=[REDACTED]","ok":true}'

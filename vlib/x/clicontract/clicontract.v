@@ -132,11 +132,10 @@ fn redact_text(s string, scan_json bool) string {
 			if json_field && starts_json_non_string(s, value) {
 				out.write_string(s[i..value])
 				out.write_string('"[REDACTED]"')
-				i = json_value_end(s, value)
+				i = text_value_end(s, json_value_end(s, value), true)
 				continue
 			}
-			is_nested := i == nested_key
-			nested_text := is_nested && !json_field
+			nested_text := i == nested_key && !json_field
 			start, end := value_bounds(s, value, colon && !nested_text)
 			out.write_string(s[i..start])
 			out.write_string('[REDACTED]')
@@ -147,8 +146,8 @@ fn redact_text(s string, scan_json bool) string {
 				out.write_u8(s[end])
 				i++
 			}
-			if (is_nested || !json_field) && value < s.len && s[value] in [`"`, `'`] {
-				i = text_value_end(s, i)
+			if value < s.len && s[value] in [`"`, `'`] {
+				i = text_value_end(s, i, json_field)
 			}
 			continue
 		}
@@ -344,13 +343,19 @@ fn value_bounds(s string, start int, colon bool) (int, int) {
 			break
 		}
 	}
-	return start, text_value_end(s, j)
+	return start, text_value_end(s, j, false)
 }
 
 // Punctuation belongs to the value unless it separates assignments.
-fn text_value_end(s string, start int) int {
+fn text_value_end(s string, start int, json_field bool) int {
 	mut j := start
 	for j < s.len && !s[j].is_space() {
+		// A quoted key can belong to a JSON object or a diagnostic. Preserve
+		// object delimiters even when the next field has an arbitrary name.
+		if json_field && (s[j] in [`}`, `]`] || (s[j] == `,` && j + 1 < s.len
+			&& (s[j + 1] == `"` || s[j + 1].is_space()))) {
+			break
+		}
 		if s[j] in [`,`, `;`, `&`] {
 			quoted := j + 1 < s.len && s[j + 1] == `"`
 			key := if quoted { j + 2 } else { j + 1 }
@@ -423,7 +428,7 @@ fn json_value_end(s string, start int) int {
 	mut depth := 0
 	mut i := start
 	for i < s.len {
-		if depth == 0 && (s[i].is_space() || s[i] in [`,`, `}`, `]`]) {
+		if depth == 0 && (s[i].is_space() || s[i] in [`,`, `}`, `]`, `;`, `&`]) {
 			break
 		}
 		match s[i] {
