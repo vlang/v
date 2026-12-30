@@ -1635,9 +1635,23 @@ fn main() {}
 	assert generated.contains('#include <sys/ptrace.h>'), generated
 }
 
-fn test_imported_names_and_module_aliases() {
-	v_bin := build_v_review_transform()
-	mut files := {
+const import_and_closure_fixtures = &TransformRuntimeFixtures{}
+
+fn run_import_and_closure_cases(cases []TransformFixture) {
+	mut fixtures := import_and_closure_fixtures
+	if fixtures.bin == '' {
+		mut all := imported_name_and_alias_cases()
+		all << closure_import_and_receiver_cases()
+		mut files := imported_name_and_alias_files()
+		add_closure_import_files(mut files)
+		fixtures.bin = compile_good_main_fixture_project(build_v_review_transform(),
+			'imported_names_and_module_aliases', all, mut files)
+	}
+	run_module_cases(fixtures.bin, cases)
+}
+
+fn imported_name_and_alias_files() map[string]string {
+	return {
 		'v.mod':              "Module { name: 'imported_names_and_module_aliases' }
 "
 		'loops/loops.v':      'module loops
@@ -1686,7 +1700,14 @@ pub fn answer() int {
 		'legacy/alias.v':     "@[alias: '@VMODROOT/canonical'] module legacy
 "
 	}
-	run_good_main_fixture_project(v_bin, 'imported_names_and_module_aliases', [
+}
+
+fn test_imported_names_and_module_aliases() {
+	run_import_and_closure_cases(imported_name_and_alias_cases())
+}
+
+fn imported_name_and_alias_cases() []TransformFixture {
+	return [
 		TransformFixture{'for_in_binding_shadows_module_const', "import loops
 
 const v = 'global'
@@ -1737,7 +1758,7 @@ fn main() {
 	println(int_str(legacy.answer()))
 }
 ', '42'},
-	], mut files)
+	]
 }
 
 fn gen_c_from_source(v_bin string, name string, src string) string {
@@ -5344,8 +5365,11 @@ fn main() {
 }
 
 fn test_closure_runtime_imports_and_embedded_receivers() {
-	v_bin := build_v_review_transform()
-	cases := [
+	run_import_and_closure_cases(closure_import_and_receiver_cases())
+}
+
+fn closure_import_and_receiver_cases() []TransformFixture {
+	return [
 		TransformFixture{'closure_runtime_user_alias', 'module main
 
 import app.callbacks as closure
@@ -5401,14 +5425,16 @@ fn main() {
 }
 ', '1\n1'},
 	]
-	mut files := {
-		'app/callbacks/callbacks.v': 'module callbacks
+}
+
+fn add_closure_import_files(mut files map[string]string) {
+	files['app/callbacks/callbacks.v'] = 'module callbacks
 
 pub fn answer() int {
 	return 39
 }
 '
-		'app/worker/worker.v':       'module worker
+	files['app/worker/worker.v'] = 'module worker
 
 pub fn answer() int {
 	value := 42
@@ -5418,7 +5444,7 @@ pub fn answer() int {
 	return callback()
 }
 '
-		'shapes/shapes.v':           'module shapes
+	files['shapes/shapes.v'] = 'module shapes
 
 pub struct Base {
 pub:
@@ -5439,8 +5465,6 @@ pub:
 	item T
 }
 '
-	}
-	run_good_main_fixture_project(v_bin, 'closure_runtime_imports', cases, mut files)
 }
 
 fn test_synthetic_closure_runtime_import_preserves_user_alias() {
