@@ -61,19 +61,18 @@ fn main() {
 }
 ```
 
-`hodgepodge_sort(mut array, less)` is a stable in-place sort that allocates no
-temporary buffer. It sorts small runs with insertion sort and merges larger
-runs using binary search plus rotations. It uses the same comparator rules as
-`stable_sort`, runs in O(n log n) worst-case time and O(1) extra space, and is
-useful when auxiliary allocations must be avoided. `hodgepodge_sort_by(mut
-array, key)` sorts stably by an `i64` key.
+`stable_sort_in_place(mut array, less)` is a stable in-place sort that allocates no memory. It
+uses the same comparison rules as `stable_sort`. It sorts small runs with insertion sort and
+merges larger runs with binary searches and rotations. The worst case takes O(n log n)
+comparisons and O(n log^2 n) element moves, so it is slower than `stable_sort` and `timsort` on
+large arrays. Use it when the O(n) temporary elements of those sorts must be avoided.
 
 ```v
 import arrays
 
 fn main() {
 	mut nums := [3, 1, 2, 1]
-	arrays.hodgepodge_sort(mut nums, fn (a int, b int) bool {
+	arrays.stable_sort_in_place(mut nums, fn (a int, b int) bool {
 		return a < b
 	})
 	assert nums == [1, 1, 2, 3]
