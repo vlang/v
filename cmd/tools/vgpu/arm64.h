@@ -119,17 +119,18 @@ GPU void empty_map(LOCAL Builder &c) {
 
 // Search for key x0 in map x1. Return the value in x0, the node (or null)
 // in x1 and the address of its incoming link in x2 for deletion.
-GPU_NOINLINE void find_key(LOCAL Builder &c) {
+GPU_NOINLINE void find_key(LOCAL Builder &c, uint key) {
     emit(c, Push);
     emit(c, 0xf90007e1); // loop: str x1, [sp, #8]
     emit(c, 0xf9400021); // ldr x1, [x1]
     emit(c, 0xb4000121); // cbz x1, missing
     emit(c, 0xf94003e0);
     emit(c, 0xf9400021);
-    library_call(c, CallStrcmp);
+    if (key == Str) library_call(c, CallStrcmp);
+    else emit(c, 0xca010000); // eor x0, x0, x1
     emit(c, 0xf94007e2); // ldr x2, [sp, #8]
     emit(c, 0xf9400041); // ldr x1, [x2]
-    emit(c, 0x340000a0); // cbz w0, found
+    emit(c, key == Str ? 0x340000a0 : 0xb40000a0); // cbz w0 or x0, found
     emit(c, 0x91004021); // add x1, x1, #16
     emit(c, 0x17fffff6); // b loop
     emit(c, 0x52800000);
@@ -141,7 +142,7 @@ GPU_NOINLINE void find_key(LOCAL Builder &c) {
 GPU void delete_key(LOCAL Builder &c, uint slot) {
     load_local(c, slot, 1);
     emit(c, Push | 1);
-    find_key(c);
+    find_key(c, map_key(c.types[slot]));
     emit(c, Pop | 3);
     emit(c, 0xb40000c1); // cbz x1, done
     emit(c, 0xf9400820); // ldr x0, [x1, #16]
@@ -151,12 +152,12 @@ GPU void delete_key(LOCAL Builder &c, uint slot) {
     emit(c, 0xf9000460); // str x0, [x3, #8]
 }
 
-GPU_NOINLINE void set_key(LOCAL Builder &c) {
+GPU_NOINLINE void set_key(LOCAL Builder &c, uint key) {
     // [sp] holds the key. Save the value while looking it up.
     emit(c, Push);
     emit(c, 0xf9400be0);
     emit(c, 0xf9400fe1); // map saved alongside the key
-    find_key(c);
+    find_key(c, key);
     emit(c, 0xb50001a1); // cbnz x1, update
     emit(c, 0x52800300); // mov w0, #24
     library_call(c, CallMalloc);
@@ -215,12 +216,12 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         uint needle = pending.target;
         // ASCII rune literals use Int slots, including in literal arrays.
         bool rune_list = needle == U8 && c.type == ArrayUnit + Int;
-        if (map_value(c.type) ? needle != Str :
+        if (map_value(c.type) ? needle != map_key(c.type) :
             !array_type(c.type) || (!rune_list && element_type(c.type) != needle)) return 18;
         pop_value(c, 1);
         pop_value(c, 0);
         if (map_value(c.type)) {
-            find_key(c);
+            find_key(c, needle);
             emit(c, 0xf100003f); // cmp x1, #0
             emit(c, 0x1a9f07e0); // cset w0, ne
         } else if (needle == Str) contains_string(c);
@@ -1030,6 +1031,8 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                         type = op.target;
                     uint hint = literal_context(c, op);
                     if (hint == I32 || (hint == U8 && !negative)) type = hint;
+                    if (!negative && op.kind == Index && map_value(op.target) &&
+                        unsigned_type(map_key(op.target))) type = map_key(op.target);
                     if (precedence(op.kind) && (op.target == U32 || op.target == U64) && !negative)
                         type = op.target;
                 }
@@ -1482,10 +1485,10 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             c.i += 2;
         } else if (k == ']' && depth && ops[depth-1].kind == Index) {
             if (map_value(ops[depth-1].target)) {
-                if (c.type != Str) return 18;
+                if (c.type != map_key(ops[depth-1].target)) return 18;
                 pop_value(c, 0);
                 pop_value(c, 1);
-                find_key(c);
+                find_key(c, c.type);
                 c.type = map_value(ops[depth-1].target);
                 if (word(c.b, c.i+1, "or") && t[c.i+2].kind == '{') {
                     ops[depth-1] = Operator{Fallback, c.type, c.pc};
@@ -1494,17 +1497,20 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     operand = true;
                     continue;
                 }
-                if (array_type(c.type)) {
-                    emit(c, 0xb50000a1); // cbnz x1, found
-                    make_array(c, 0);
-                } else if (c.type >= Record && c.type < Reference) {
-                    emit(c, 0xb5000041); // cbnz x1, found
-                    emit_call(c, c.type - Record); // absent keys use the struct defaults
-                } else if (c.type == Str) {
-                    emit(c, 0xb5000081); // cbnz x1, found
-                    emit(c, Literal); // absent keys yield the empty string
-                    emit(c, Branch | 2);
-                    emit(c, 0);
+                // A miss already yields zero for scalar values. Build other defaults
+                // lazily, without inserting the missing key into the outer map.
+                if (c.type == Str || map_value(c.type) || c.type >= Record) {
+                    uint found = c.pc;
+                    emit(c, 0xb5000001); // cbnz x1, found
+                    if (array_type(c.type)) make_array(c, 0);
+                    else if (map_value(c.type)) empty_map(c);
+                    else if (c.type >= Record) emit_call(c, c.type - Record);
+                    else {
+                        emit(c, Literal);
+                        emit(c, Branch | 2);
+                        emit(c, 0);
+                    }
+                    if (!c.error) c.b.code[found] |= (c.pc - found) << 5;
                 }
                 emit(c, Push);
                 c.i++;
@@ -1796,9 +1802,9 @@ GPU_NOINLINE uint global_assignment(LOCAL Builder &c, uint name) {
 GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint field) {
     GLOBAL Token *t = c.b.tokens;
     c.i++;
-    uint err = expression(c, false);
+    uint err = expression(c, false, false, 1, map_key(type));
     if (err) return err;
-    if (c.type != Str || t[c.i].kind != ']' || t[c.i+1].kind != '=') return 13;
+    if (c.type != map_key(type) || t[c.i].kind != ']' || t[c.i+1].kind != '=') return 13;
     c.i += 2;
     emit(c, Push);
     load_local(c, slot, 1);
@@ -1807,7 +1813,7 @@ GPU_NOINLINE uint map_assignment(LOCAL Builder &c, uint slot, uint type, uint fi
     err = value_expression(c, map_value(type));
     if (err) return err;
     if (!assignable(c.b, map_value(type), c.type)) return 18;
-    set_key(c);
+    set_key(c, map_key(type));
     return c.error;
 }
 
@@ -2209,9 +2215,10 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             if (slot >= 0 && map_value(c.types[slot])) {
                 if (!c.writable[slot]) return 13;
                 c.i += 4;
-                uint err = expression(c, false);
+                uint key = map_key(c.types[slot]);
+                uint err = expression(c, false, false, 1, key);
                 if (err) return err;
-                if (c.type != Str || t[c.i].kind != ')') return 18;
+                if (c.type != key || t[c.i].kind != ')') return 18;
                 c.i++;
                 delete_key(c, slot);
                 continue;
@@ -2332,7 +2339,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
         if (j || !(f.attributes & EmbedsRecord)) c.i++;
         uint type = read_type(c.b, c.i, false, f.file);
         uint next = field_default(c.b, c.i, type);
-        if (next != c.i && (factory_end(c.b, c.i+1) ||
+        if (next != c.i && (factory_end(c.b, c.i+1) || c.b.tokens[c.i+1].kind == '&' ||
             (type == Int && next > c.i+3))) {
             c.i++;
             uint err = expression(c, false, false, 1, type);
@@ -2397,7 +2404,7 @@ GPU_NOINLINE uint constant_map(LOCAL Builder &c, Function f) {
         else if (type == Int) err = integer_literal(c, Int, false);
         else emit(c, word(c.b, c.i, "true") ? 0x52800020 : 0x52800000);
         if (err) return err;
-        set_key(c);
+        set_key(c, Str);
         c.i++;
         if (t[c.i].kind == ',') c.i++;
     }

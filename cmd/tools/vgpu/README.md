@@ -93,10 +93,11 @@ build defines. Use explicit input files when other build selectors are needed.
   Internal `array` parameters in `builtin`, `os`, `strconv` and `sync` accept dynamic arrays of
   integers and booleans. They receive a packed copy with `.len`, `.element_size` and
   `.data` (in an `unsafe` block). Changes to the copy do not affect the source array.
-  Maps with string keys and integer, boolean, string, enum or struct values support lookup,
-  assignment, length, membership and deletion by key. Looking up a missing struct uses
-  its field defaults. Values may also be dynamic arrays of these types, for example
-  `map[string][]string`. Missing keys yield an empty array. A single-expression fallback
+  Maps accept `string`, `int`, `u32` or `u64` keys and support lookup, assignment, length,
+  membership and deletion by key. Values can be integers, booleans, strings, enums, structs
+  or dynamic arrays of these types. The value can also be a string-keyed map of these types,
+  as in `map[u32]map[string]bool`. Missing keys yield the struct defaults or an empty
+  collection for struct or collection values. A single-expression fallback
   such as `counts[key] or { 42 }` runs only when the key is absent.
 - Literal constants and arithmetic on integer constants, including forward references
   and imported constants. Constant arrays accept integer literals or strings, including
@@ -133,6 +134,7 @@ build defines. Use explicit input files when other build selectors are needed.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, string, boolean or nil defaults.
   Field defaults may call a zero-argument function in the same or an imported module.
+  A reference default such as `memo &Memo = &Memo{}` allocates a new record per instance.
   Integer defaults may name a local `int` constant or multiply integer literals.
   A struct may embed one
   leading local struct. Its fields support initialization and read access through the outer
@@ -219,6 +221,7 @@ The compiler still lacks general support for generics, compile-time constructs, 
 complex constant expressions and the standard library. Syntax and type checks are partial.
 The native subset uses its own internal calling convention and process-lifetime storage.
 Dynamic arrays and structs use pointer-sized slots. Appending copies the array.
+Comparing two struct references checks address equality, even for equal field values.
 Maps use a linear search. Out-of-bounds array or string access without a fallback traps.
 
 The limits are 32 MiB of padded input, 65536 declarations, 64 locals per function including

@@ -544,6 +544,10 @@ fn main() ! {
 			"fn main() { mut m := map[string][]int{} m['x'] = ['bad'] }",
 			'fn bad(a int,b int,c int,d int,e int,f int,g int,h int,i int,j int,k int,l int,m int,n int,o int,p int,q int) {} fn main() {}',
 			'struct Item {} fn main() { mut items := []&Item{} items << Item{} }',
+			"fn main() { mut m := map[int]bool{} m['x'] = true }",
+			'fn main() { m := map[string]int{} println(m[2]) }',
+			'fn main() { mut m := map[u32]int{} m[4294967296] = 1 }',
+			'struct Foo {} struct Bar {} struct State { foo &Foo = &Bar{} } fn main() {}',
 			'fn bad(buffer array) {} fn main() {}',
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
@@ -1727,6 +1731,59 @@ fn main() {
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '__V_arm64\n1\ntest\n0\narm64\nvgpu\n/root\n8388608\n1000000\nc\nV_MACOS_V3_CALLER_VEXE\n91\ntrue\n4953288700978903374'
+	}
+}
+
+fn test_metal_nested_maps_and_integral_keys() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_keys_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+struct Memo { count int = 5 }
+struct State {
+	memo &Memo = &Memo{}
+mut:
+	names map[u32]map[string]bool
+}
+fn build_objects() map[int]Memo {
+	mut objects := map[int]Memo{}
+	objects[-1] = Memo{count: 9}
+	objects[4294967295] = Memo{count: 11}
+	return objects
+}
+fn main() {
+	mut a := State{}
+	b := State{}
+	println(a.memo.count)
+	println(unsafe { voidptr(a.memo) == voidptr(b.memo) })
+	mut names := map[string]bool{}
+	names['build'] = true
+	a.names[42] = names
+	println(a.names[42]['build'])
+	println(a.names[13]['build'])
+	println(a.names.len)
+	println(b.names.len)
+	mut cache := build_objects()
+	println(cache[-1].count)
+	println(cache[4294967295].count)
+	cache.delete(-1)
+	println(-1 in cache)
+	println(cache[-1].count)
+	mut by_id := map[u64]string{}
+	by_id[1] = 'first'
+	by_id[4294967297] = 'second'
+	by_id[1] = 'updated'
+	println(by_id[1])
+	println(by_id[4294967297])
+	println(by_id.len)
+}
+")!
+		program := os.join_path(dir, 'keys')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '5\nfalse\ntrue\nfalse\n1\n0\n9\n11\nfalse\n5\nupdated\nsecond\n2'
 	}
 }
 

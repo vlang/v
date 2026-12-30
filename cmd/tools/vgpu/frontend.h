@@ -297,7 +297,9 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, SignalBinding, StructDecl };
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
-    EnumBase = 1 << 20, MapBase = 1 << 21, MapArrayFlag = 1 << 17, RecordMap = MapBase + (1 << 19), Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
+    EnumBase = 1 << 20, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
+    MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
+    Record = MapBase + 4 * MapKeyUnit, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
     Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, NamedPointer
 };
@@ -333,13 +335,19 @@ GPU bool unsigned_type(uint type) { return type == U8 || type == U16 || type == 
 GPU bool signed_type(uint type) { return type == Int || type == I32 || type == Wide || type == I16; }
 GPU bool is_wide(uint type) { return type == Int || type == Wide || type == U64; }
 
+// Four key kinds share a value layout. The low 16 bits hold the scalar
+// type or declaration id. The next four bits describe the value shape.
+GPU uint map_key(uint type) {
+    uint key = (type - MapBase) / MapKeyUnit;
+    return key == 0 ? Str : key == 1 ? Int : key == 2 ? U32 : U64;
+}
+
 GPU uint map_value(uint type) {
     if (type < MapBase || type >= Record) return Void;
-    // The array flag is outside the 16-bit declaration id.
-    uint rank = type & MapArrayFlag ? ArrayUnit : 0;
-    type &= ~MapArrayFlag;
-    return rank + (type >= RecordMap && type < RecordMap + 65536 ?
-                   Record + (type - RecordMap) : type - MapBase);
+    uint value = (type - MapBase) % MapKeyUnit;
+    if (value & NestedMapFlag) return MapBase + (value & ~NestedMapFlag);
+    uint base = value & MapRecordFlag ? Record : value & MapEnumFlag ? EnumBase : 0;
+    return (value & MapArrayFlag ? ArrayUnit : 0) + base + (value & 65535);
 }
 
 // Reuse the unfilled object buffer for an open-addressed name index.
@@ -390,6 +398,11 @@ GPU uint integer_type(Input b, uint i) {
     return Void;
 }
 
+GPU bool string_map(Input b, uint i) {
+    return word(b, i, "map") && b.tokens[i+1].kind == '[' &&
+           word(b, i+2, "string") && b.tokens[i+3].kind == ']';
+}
+
 GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
     uint marker = b.tokens[i].kind;
     if (!external && callback_type(marker)) {
@@ -417,12 +430,20 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         return rank*ArrayUnit + FixedBase + fixed_tag(elem) + count - 1;
     }
     bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
-               word(b, i+2, "string") && b.tokens[i+3].kind == ']';
+               b.tokens[i+2].kind == Name && b.tokens[i+3].kind == ']';
     uint flags = 0;
     if (map) {
+        if (word(b, i+2, "int")) flags = MapKeyUnit;
+        else if (word(b, i+2, "u32")) flags = 2 * MapKeyUnit;
+        else if (word(b, i+2, "u64")) flags = 3 * MapKeyUnit;
+        else if (!word(b, i+2, "string")) return Void;
         i += 4;
+        if (string_map(b, i)) {
+            flags |= NestedMapFlag;
+            i += 4;
+        }
         if (b.tokens[i].kind == '[' && b.tokens[i+1].kind == ']') {
-            flags = MapArrayFlag;
+            flags |= MapArrayFlag;
             i += 2;
         }
     }
@@ -495,9 +516,10 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         }
     }
     if (map) {
-        if (type >= Record && type < Reference) type = RecordMap + (type - Record);
-        else type = (type == Bool || type == Str || enum_type(type)) ? MapBase + type : Void;
-        if (type) type += flags;
+        if (type >= Record && type < Reference) type = MapRecordFlag + (type - Record);
+        else if (enum_type(type)) type = MapEnumFlag + (type - EnumBase);
+        else if (type != Bool && type != Str) type = Void;
+        if (type) type += MapBase + flags;
     }
     if (!type) { i = start; return Void; }
     i++;
@@ -558,6 +580,11 @@ GPU uint field_default(Input b, uint i, uint type) {
     i++;
     uint factory = factory_end(b, i);
     if (factory) return factory;
+    if (record_ref(type) && b.tokens[i].kind == '&' && b.tokens[i+1].kind == Name) {
+        i += 2;
+        if (b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) i += 2;
+        return b.tokens[i].kind == '{' && b.tokens[i+1].kind == '}' ? i+2 : 0;
+    }
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if (type == OptionalError && word(b, i, "none")) return i+1;
