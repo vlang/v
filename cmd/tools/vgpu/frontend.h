@@ -145,11 +145,7 @@ GPU void lex(Input b, uint begin, uint end) {
 }
 
 GPU bool same_name(Input b, Token a, uint j) {
-    Token z = b.tokens[j];
-    if (a.end - a.start != z.end - z.start) return false;
-    for (uint p = 0; p < a.end - a.start; p++)
-        if (b.src[a.start + p] != b.src[z.start + p]) return false;
-    return true;
+    return same_spelling(b.src, a, b.tokens[j]);
 }
 
 GPU bool same(Input b, uint i, uint j) {
@@ -1861,9 +1857,21 @@ GPU void index_program(Input b) {
                     continue;
                 }
                 uint previous = b.object[slot];
-                if (previous) {
-                    if (!f.external) return fail(b, i, 4);
-                } else {
+                if (previous && !f.external) {
+                    GLOBAL Function &portable = b.functions[previous-1];
+                    // reloc_start is free until layout. Mark the one allowed C override.
+                    if (f.kind != Plain || portable.kind != Plain || portable.reloc_start ||
+                        f.specialization || portable.specialization || f.attributes || portable.attributes ||
+                        f.modifiers != portable.modifiers || word(b, i, "main") ||
+                        !(file_tag(b, file) >> 31) || (file_tag(b, portable.file) >> 31))
+                        return fail(b, i, 4);
+                    uint end = override_end(b.src, t, portable.name, portable.body, i);
+                    if (!end) return fail(b, i, 4);
+                    portable.reloc_start = 1;
+                    i = end;
+                    continue;
+                }
+                if (!previous) {
                     if (st.count == st.capacity) return fail(b, i, 11);
                     b.object[slot] = id + 1;
                     b.functions[st.count++] = f; // Reserve the slot before indexing callbacks.

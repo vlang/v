@@ -4005,3 +4005,36 @@ fn main() {
 		}
 	}
 }
+
+fn test_metal_portable_function_and_c_override() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_override_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		program := os.join_path(dir, 'program')
+		bits := os.join_path(@VMODROOT, 'vlib', 'math', 'bits')
+		ordinary := os.read_file(os.join_path(bits, 'bits.v'))!
+		optimized := os.read_file(os.join_path(bits, 'bits.c.v'))!
+		header := 'pub fn leading_zeros_8('
+		os.write_file(os.join_path(dir, 'bits.v'), 'module main\n' + source_block(ordinary, header)! +
+			'fn leading_zeros_8_default(x u8) int { return 8 - int(x) }
+fn main() { println(leading_zeros_8(1)) }')!
+		override := os.join_path(dir, 'bits.c.v')
+		os.write_file(override, 'module main\n' + source_block(optimized, header)!)!
+		build(dir, program)!
+		assert os.exec([program]).output.trim_space() == '7'
+		for invalid in [
+			'pub fn leading_zeros_8(x u32) int { return 0 }',
+			'pub fn leading_zeros_8(x u8) u32 { return 0 }',
+			'pub fn leading_zeros_8(x u8) int { return 0 } pub fn leading_zeros_8(x u8) int { return 1 }',
+			'pub fn leading_zeros_8(x u8) int {',
+		] {
+			os.write_file(override, 'module main\n' + invalid)!
+			build(dir, program + '.o') or {
+				assert err.msg().contains('duplicate function'), err.msg()
+				continue
+			}
+			assert false, invalid
+		}
+	}
+}

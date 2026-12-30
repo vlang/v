@@ -63,6 +63,9 @@ The standalone reader groups ordinary V files before `.c.v` files. It selects ma
 and Unix sources over matching `_default` files and skips tests, `_d_` files, other operating
 systems, common incompatible architectures and JS, TS and WASM files. Both directory readers
 use portable definitions and skip `.native.v`, `.arm64.v`, `.amd64.v` and `.rv64.v` files.
+When a plain, non-generic function in a `.c.v` file repeats a portable function's exact
+header, the GPU uses the portable body. This permits a single C backend override per
+function. The header must match through the opening brace, including parameter names.
 The standalone reader assumes no optional build defines. Use explicit input files when other
 build selectors are needed.
 

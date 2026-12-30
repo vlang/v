@@ -213,3 +213,38 @@ fn rune_value(src []u8, token Token) u32 {
 	}
 	return value
 }
+
+fn same_spelling(src []u8, a Token, b Token) bool {
+	if a.end - a.start != b.end - b.start { return false }
+	mut i := u32(0)
+	for i < a.end - a.start {
+		if src[a.start + i] != src[b.start + i] { return false }
+		i++
+	}
+	return true
+}
+
+// Both readers load portable files before C backend files. An override
+// must repeat the whole header, including the opening brace. Check for
+// malformed tokens even in the body that this backend will not emit.
+fn override_end(src []u8, tokens []Token, start u32, body u32, candidate u32) u32 {
+	mut i := start
+	mut j := candidate
+	for i < body {
+		if tokens[j].kind == 0 || tokens[i].kind != tokens[j].kind
+			|| !same_spelling(src, tokens[i], tokens[j]) {
+			return 0
+		}
+		i++
+		j++
+	}
+	mut depth := u32(1)
+	for depth != 0 {
+		kind := tokens[j].kind
+		if kind == 0 || kind == u32(Kind.bad) { return 0 }
+		if kind == `{` { depth++ }
+		if kind == `}` { depth-- }
+		j++
+	}
+	return j
+}
