@@ -3,6 +3,9 @@ struct State {
     uint error, pos, size, count, file_count, capacity, object_bytes, entry;
 };
 enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
+// Struct declarations reuse the function-only NoReturn bit. Such records
+// need their normal constructor and cannot be zero-filled as array elements.
+enum { NeedsConstructor = NoReturn };
 struct Function {
     uint name, file, body, end;
     uint mut_args;
@@ -272,6 +275,7 @@ GPU uint fixed_tag(uint type) {
 static_assert(I32 == alias_i32 && U64 == alias_last && alias_array_base + (U64+1)*ArrayUnit <= Opaque,
               "fixed alias array layout");
 GPU uint element_type(uint type) {
+    if (record_array(type)) return Record + array_record_id(type);
     if (alias_array(type)) return AliasBase + array_alias_id(type);
     if (matrix_type(type)) return matrix_row(type);
     if (type == ArrayUnit + OpaqueSlot) return Opaque;
@@ -503,12 +507,23 @@ GPU uint fixed_element(Input b, uint i, uint file) {
     uint slot = function_slot(b, i, file_module(b, file), false);
     if (slot == table_size(b) || !b.object[slot]) return Void;
     Function f = b.functions[b.object[slot]-1];
-    return f.kind == IntegerAlias ? f.result : Void;
+    return f.kind == IntegerAlias || f.kind == StructDecl ? f.result : Void;
 }
 
 GPU bool string_map(Input b, uint i) {
     return word(b, i, "map") && b.tokens[i+1].kind == '[' &&
            word(b, i+2, "string") && b.tokens[i+3].kind == ']';
+}
+
+// Resolve a single earlier decimal constant without recursing through
+// arbitrary expressions while declarations are still being indexed.
+GPU Token decimal_token(Input b, uint i, uint file) {
+    if (b.tokens[i].kind != Name) return b.tokens[i];
+    uint slot = function_slot(b, i, file_module(b, file), false);
+    if (slot == table_size(b) || !b.object[slot]) return Token{};
+    Function f = b.functions[b.object[slot]-1];
+    if (f.kind != ConstantDecl || f.end != f.body+1) return Token{};
+    return b.tokens[f.body];
 }
 
 // Dimensions must be available when signatures are indexed.
@@ -518,7 +533,11 @@ GPU uint array_dimension(Input b, uint i, uint file) {
         uint slot = function_slot(b, i, file_module(b, file), false);
         if (slot == table_size(b) || !b.object[slot]) return 0;
         Function size = b.functions[b.object[slot]-1];
-        if (size.kind != ConstantDecl || size.end != size.body+1) return 0;
+        if (size.kind != ConstantDecl) return 0;
+        if (size.end == size.body+3 && b.tokens[size.body+1].kind == Append)
+            return shifted_dimension(b.src, decimal_token(b, size.body, size.file),
+                                     decimal_token(b, size.body+2, size.file));
+        if (size.end != size.body+1) return 0;
         n = b.tokens[size.body];
     }
     return dimension_value(b.src, n);
@@ -546,6 +565,12 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
             i += 3;
         }
         uint elem = fixed_element(b, i, file);
+        if (elem >= Record && elem < Reference) {
+            uint type = array_of_records(count, elem - Record);
+            if (!type || rows || rank) { i = start; return Void; }
+            i++;
+            return type;
+        }
         if (integer_alias(elem)) {
             uint type = array_of_alias(count, elem - AliasBase);
             if (!type || rows || rank) { i = start; return Void; }
@@ -1590,6 +1615,7 @@ GPU void index_program(Input b) {
             f.base = instance ? t[i].start : t[i].start * 8;
             if (instance) f.limit = t[i++].end;
             f.file = file;
+            uint alignment = 0;
             bool flags = false;
             bool cinit = globals && t[i].kind == '@' && t[i+1].kind == '[' &&
                          word(b, i+2, "cinit") && t[i+3].kind == ']';
@@ -1612,7 +1638,12 @@ GPU void index_program(Input b) {
                     word(b, attr, "typedef") || word(b, attr, "noinit"))
                     break;
                 for (;;) {
-                    if (word(b, attr, "unsafe")) f.attributes |= RequiresUnsafe;
+                    if (word(b, attr, "aligned") && t[attr+1].kind == ':') {
+                        if (alignment) return fail(b, attr, 3);
+                        alignment = record_alignment(b.src, t[attr+2]);
+                        if (!alignment) return fail(b, attr+2, 3);
+                        attr += 2;
+                    } else if (word(b, attr, "unsafe")) f.attributes |= RequiresUnsafe;
                     else if (word(b, attr, "noreturn")) f.attributes |= NoReturn;
                     else if (word(b, attr, "if") && t[attr+1].kind == Name && t[attr+2].kind == '?') {
                         // Optional defines are off in this target, just as in $if.
@@ -1649,6 +1680,7 @@ GPU void index_program(Input b) {
                               word(b, i+2, "typedef") && t[i+3].kind == ']';
             if (is_typedef) i += 4;
             if (word(b, i, "pub")) { f.modifiers |= Exported; i++; }
+            if (alignment && (!word(b, i, "struct") || t[i+2].kind != '{')) return fail(b, i, 3);
             if (f.attributes && !word(b, i, "fn")) return fail(b, i, 3);
             if (word(b, i, "struct") && word(b, i+1, "C") && t[i+2].kind == '.') {
                 // C records remain opaque unless the target defines a layout.
@@ -1823,6 +1855,7 @@ GPU void index_program(Input b) {
                 uint slot = function_slot(b, i, scope, f.external != 0);
                 if (slot == table_size(b)) return fail(b, i, 11);
                 if (f.kind == StructDecl) {
+                    f.second = uchar(alignment);
                     if (noinit) f.attributes |= NoInit;
                     if (!b.object[slot]) return fail(b, i, 3);
                     uint index = b.object[slot]-1;
@@ -1850,8 +1883,11 @@ GPU void index_program(Input b) {
                         i++;
                         uint type = declared_type(b, i, file);
                         if (!type) return fail(b, i, 3);
+                        if (record_array(type)) f.second |= owns_records;
                         uint next = field_default(b, i, type);
                         if (!next) return fail(b, i, 3);
+                        if (next != i || (!signed_type(type) && !unsigned_type(type) &&
+                            type != Bool && !float_type(type))) f.attributes |= NeedsConstructor;
                         if (record_ref(type) && next == i+2 && word(b, i+1, "nil") &&
                             !(file_tag(b, file) >> 31)) return fail(b, i+1, 21);
                         if (required_field(b, next)) {

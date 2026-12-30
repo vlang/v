@@ -29,6 +29,7 @@ enum Kind as u32 {
 	logical_and
 	logical_or
 	append
+	right_shift
 	arrow
 	instance_range
 }
@@ -58,6 +59,7 @@ fn pair_kind(c u32, next u32) u32 {
 	if c == `&` && next == `&` { return u32(Kind.logical_and) }
 	if c == `|` && next == `|` { return u32(Kind.logical_or) }
 	if c == `<` && next == `-` { return u32(Kind.arrow) }
+	if c == `>` && next == `>` { return u32(Kind.right_shift) }
 	if c == `<` && next == `<` { return u32(Kind.append) }
 	if next == `=` {
 		if c == `:` { return u32(Kind.declare) }

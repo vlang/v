@@ -31,8 +31,68 @@ fn matrix_type(t u32) bool {
 	return t >= matrix_base && t < matrix_base + array_unit
 }
 
+fn dimension_value(src []u8, n Token) u32 {
+	if n.kind != u32(Kind.number) { return 0 }
+	mut count := u32(0)
+	mut p := n.start
+	for p < n.end {
+		if !digit(src[p]) { return 0 }
+		count = count * 10 + u32(src[p]) - `0`
+		if count > fixed_unit { return 0 }
+		p++
+	}
+	return count
+}
+
+// Each fixed record array encodes a 16-bit declaration index and an
+// eight-bit length minus one. Keep it outside the ordinary rank range.
+const record_array_base = 34 * array_unit
+
+fn record_array(t u32) bool {
+	return t >= record_array_base && t < record_array_base + array_unit
+}
+
+fn array_of_records(count u32, decl u32) u32 {
+	if count == 0 || count > 256 || decl > 65535 { return 0 }
+	return record_array_base + (decl << 8) + count - 1
+}
+
+fn array_record_id(t u32) u32 {
+	return (t - record_array_base) >> 8
+}
+
+// Structs have no tuple result. Use that byte for layout and ownership.
+const owns_records = u32(128)
+
+fn record_alignment(src []u8, n Token) u32 {
+	size := dimension_value(src, n)
+	if size == 0 || size > 64 || (size & (size - 1)) != 0 { return 0 }
+	return size
+}
+
+fn record_stride(fields u32, layout u32) u32 {
+	mut alignment := layout & (owns_records - 1)
+	if alignment < 8 { alignment = 8 }
+	mut bytes := fields * 8
+	if bytes == 0 { bytes = 8 }
+	return (bytes + alignment - 1) & ~(alignment - 1)
+}
+
+fn shift_count(src []u8, bits Token) u32 {
+	shift := dimension_value(src, bits)
+	if shift == 0 && !spelling(src, bits, '0') { return 64 }
+	return shift
+}
+
+fn shifted_dimension(src []u8, base Token, bits Token) u32 {
+	n := dimension_value(src, base)
+	shift := shift_count(src, bits)
+	if shift > 15 || n > (fixed_unit >> shift) { return 0 }
+	return n << shift
+}
+
 fn fixed_length(t u32) u32 {
-	if alias_array(t) { return (t & 255) + 1 }
+	if alias_array(t) || record_array(t) { return (t & 255) + 1 }
 	if matrix_type(t) {
 		return (t & (matrix_dim - 1)) + 1
 	}
@@ -44,7 +104,7 @@ fn fixed_length(t u32) u32 {
 
 fn matrix_of(rows u32, row u32) u32 {
 	cols := fixed_length(row)
-	if rows == 0 || rows > matrix_dim || cols == 0 || cols > matrix_dim || matrix_type(row) || alias_array(row) {
+	if rows == 0 || rows > matrix_dim || cols == 0 || cols > matrix_dim || matrix_type(row) || alias_array(row) || record_array(row) {
 		return 0
 	}
 	tag := (row - fixed_base) / fixed_unit
@@ -59,19 +119,6 @@ fn matrix_row(t u32) u32 {
 fn fixed_i32(t u32) bool {
 	if alias_array(t) { return (array_alias_id(t) >> 16) == alias_i32 }
 	return fixed_length(t) != 0 && (t - fixed_base) / fixed_unit == 3
-}
-
-fn dimension_value(src []u8, n Token) u32 {
-	if n.kind != u32(Kind.number) { return 0 }
-	mut count := u32(0)
-	mut p := n.start
-	for p < n.end {
-		if !digit(src[p]) { return 0 }
-		count = count * 10 + u32(src[p]) - `0`
-		if count > fixed_unit { return 0 }
-		p++
-	}
-	return count
 }
 
 // The low byte of an unflagged map value is its scalar type. Reserve

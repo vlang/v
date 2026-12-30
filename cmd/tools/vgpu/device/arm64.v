@@ -163,3 +163,119 @@ fn indexed_address(mut a ArrayCode, words bool, descend bool) {
 		put(mut a, push)
 	}
 }
+
+// Round a pointer up inside an allocation with alignment - 1 extra bytes.
+// The stride and table offset already include the natural slot alignment.
+fn align_pointer(mut a ArrayCode, reg u32, alignment u32) {
+	if alignment <= 8 { return }
+	pair := (reg << 5) | reg
+	put(mut a, 0x91000000 | ((alignment - 1) << 10) | pair)
+	put(mut a, 0xd2800004 | ((alignment - 1) << 5)) // mov x4, #mask
+	put(mut a, 0x8a240000 | pair) // bic xN, xN, x4
+}
+
+fn record_alloc(mut a ArrayCode, fields u32, layout u32) {
+	alignment := layout & (owns_records - 1)
+	mut size := record_stride(fields, layout)
+	if alignment > 16 { size += alignment - 1 }
+	array_alloc(mut a, size)
+	if alignment > 16 { align_pointer(mut a, 0, alignment) }
+}
+
+// Copy the slots of one record from x1 to x2, preserving both pointers.
+fn record_slots(mut a ArrayCode, fields u32, duplicate bool) {
+	if fields == 0 { return }
+	put(mut a, 0x52800003 | (fields << 5))
+	put(mut a, 0xf1000463) // subs x3, x3, #1
+	if duplicate {
+		put(mut a, 0xf8637824) // ldr x4, [x1, x3, lsl #3]
+		put(mut a, 0xf8237844)
+		put(mut a, 0x54ffffa1) // b.ne copy
+	} else {
+		put(mut a, 0xf823785f) // str xzr, [x2, x3, lsl #3]
+		put(mut a, 0x54ffffc1)
+	}
+}
+
+fn copy_record(mut a ArrayCode, fields u32, layout u32) {
+	put(mut a, push)
+	record_alloc(mut a, fields, layout)
+	put(mut a, pop | 1)
+	put(mut a, 0xaa0003e2)
+	record_slots(mut a, fields, true)
+}
+
+// The usual length and pointer slots precede one contiguous slab. This
+// keeps indexing, iteration and bounds checks identical to dynamic arrays.
+// A copy rebuilds every pointer so no element refers to the old slab.
+fn record_storage(mut a ArrayCode, count u32, fields u32, layout u32, duplicate bool) {
+	stride := record_stride(fields, layout)
+	alignment := layout & (owns_records - 1)
+	header := (count + 1) * 8
+	if duplicate { put(mut a, push) }
+	array_alloc(mut a, header + alignment + count * stride)
+	if duplicate { put(mut a, pop | 6) }
+	put(mut a, 0x52800005 | (count << 5))
+	put(mut a, 0xf9000005) // length
+	put(mut a, 0x91000002 | (header << 10)) // x2 = first record
+	align_pointer(mut a, 2, alignment)
+	put(mut a, 0xaa0003e7) // x7 = table cursor
+	loop := a.pc
+	put(mut a, 0xf8008ce2) // str x2, [x7, #8]!
+	if duplicate { put(mut a, 0xf8408cc1) } // ldr x1, [x6, #8]!
+	record_slots(mut a, fields, duplicate)
+	put(mut a, 0x91000042 | (stride << 10))
+	put(mut a, 0xf10004a5)
+	put(mut a, 0x54000001 | (((loop - a.pc) & 0x7ffff) << 5))
+}
+
+// x0 is a fresh shallow copy of the owner. Replace the borrowed array
+// with a fresh slab and restore the owner for subsequent fields.
+fn copy_record_field(mut a ArrayCode, slot u32, count u32, fields u32, layout u32) {
+	put(mut a, push)
+	put(mut a, 0xf9400000 | (slot << 10))
+	record_storage(mut a, count, fields, layout, true)
+	put(mut a, pop | 1)
+	put(mut a, 0xf9000020 | (slot << 10))
+	put(mut a, 0xaa0103e0)
+}
+
+// indexed_address leaves a checked table entry on the stack, biased by
+// eight bytes for the length header. Replace it with the selected field.
+fn indexed_field(mut a ArrayCode, offset u32) {
+	put(mut a, pop)
+	put(mut a, 0xf9400400)
+	put(mut a, 0x91000000 | ((offset * 8) << 10))
+	put(mut a, 0xd1002000)
+	put(mut a, push)
+}
+
+// x0 is the checked table and x1 is the index. Return the address of
+// the field itself, so a native operation sees the original storage.
+fn record_field_address(mut a ArrayCode, offset u32) {
+	put(mut a, 0x8b010c00)
+	put(mut a, 0xf9400400)
+	if offset != 0 { put(mut a, 0x91000000 | (offset << 13)) }
+}
+
+fn store_record(mut a ArrayCode, fields u32) {
+	put(mut a, 0xf9400422) // load destination without changing its address
+	put(mut a, 0xaa0003e1)
+	record_slots(mut a, fields, true)
+}
+
+// ARM64 masks variable shift counts. Trap an out-of-range count before
+// the shift, including a negative signed count.
+fn shift_right(mut a ArrayCode, wide bool, arithmetic bool) {
+	mut width := u32(32)
+	mut op := u32(0x1ac12400) // lsrv w0, w0, w1
+	if wide {
+		width = 64
+		op |= 0x80000000
+	}
+	if arithmetic { op += 0x400 } // asrv
+	put(mut a, 0xf100003f | (width << 10)) // cmp x1, #width
+	put(mut a, 0x54000043)
+	put(mut a, 0xd4200020)
+	put(mut a, op)
+}

@@ -130,7 +130,9 @@ build selectors are needed.
   arithmetic wrap at the selected width. Mixed `int` and `i32` operations widen to `int`.
   Mixed `u32` and `u64` operations widen to `u64`.
   Arithmetic, bitwise `&`, `|` and `^`, comparisons, `!`, short-circuit `&&` and `||` are supported.
-  Use `|=` for bit masks and `<<` with a literal shift count below the 32- or 64-bit width.
+  Use `|=` for bit masks. Left shifts accept a literal count or a local decimal constant.
+  Right shifts accept integer expressions and preserve the sign of signed values. Keep counts
+  below the 32- or 64-bit width. An out-of-range right shift traps at runtime.
 - `f32` and `f64` support casts, unary minus, `+`, `-`, `*`, `/` and comparisons.
   The GPU rounds decimal literals such as `0.5` and `1.25e-2` to the nearest binary value.
   The digits before scaling and the scaled numerator and denominator must fit in `u64`.
@@ -164,7 +166,7 @@ build selectors are needed.
   even when the stored value is zero. A loop like `for key, value in items { ... }` visits
   entries in insertion order. Updating an existing key preserves its position.
 - Literal constants and arithmetic on numeric constants, including forward references
-  and imported constants. Integer constants can use `<<` with a literal shift count.
+  and imported constants. Integer constants can shift left by a literal or local decimal constant.
   Constant arrays accept integer expressions starting with a literal, string literals and
   local or imported string constants. Add `!` after the closing bracket for fixed literal arrays.
   The driver sets no user defines, so `const limit = $d('limit', 200)` uses the integer literal.
@@ -217,8 +219,9 @@ build selectors are needed.
   Borrow `&lock` for C calls taking `voidptr` or `&C.pthread_mutex_t`. Mutexes cannot be copied.
 - Fixed arrays of `int`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`, `bool`, `string`, `voidptr`
   and `thread` accept decimal lengths from 1 to 32768. A length may also name an earlier
-  constant in the same module defined by a decimal literal. Mutable locals and arguments
-  support checked element assignments. String elements start empty.
+  constant in the same module defined by a decimal literal or a left shift such as
+  `const shard_count = 1 << shard_bits`, where `shard_bits` is an earlier decimal constant.
+  Mutable locals and arguments support checked element assignments. String elements start empty.
   One-dimensional fixed arrays of local integer aliases accept lengths from 1 to 256.
   Elements keep their alias for method calls.
   Use `unsafe { [4096]voidptr{} }` for null pointers.
@@ -249,7 +252,14 @@ build selectors are needed.
   constructed in its defining module.
   Use `&Type{...}` to create a read-only record reference. Dynamic arrays such as
   `[]&module_name.Item` can store these references. Use `[]voidptr` for opaque pointers.
-  Structs can carry `@[heap]`.
+  Structs can carry `@[heap]` or specify a power-of-two alignment up to 64 bytes with
+  `@[aligned: 64]`. Each field still occupies an eight-byte slot.
+- Fixed arrays of 1 to 256 local structs support numeric and boolean fields without explicit
+  defaults, embedding or required fields. The elements occupy contiguous storage with a stride
+  rounded up to the struct alignment. Use `[2]Shard{}`, an `init:` expression or a fixed literal.
+  Assigning an element copies its fields. Copying a local struct with a direct fixed array of
+  structs gives the copy its own elements. Bounds checks apply to reads, writes and addresses
+  such as `&c.shards[i].value` for a `u64` field passed to a function.
 - Calls to functions and methods marked `@[unsafe]` require an explicit `unsafe` block.
   The block can contain statements or a single expression. Bounds checks remain active,
   including in functions marked `@[direct_array_access]`. The `@[ignore_overflow]` attribute

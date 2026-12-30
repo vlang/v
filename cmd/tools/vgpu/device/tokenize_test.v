@@ -126,3 +126,38 @@ fn test_target_predicate() {
 		assert target_predicate(name.bytes(), Token{0, u32(name.len), u32(Kind.name)}) == expected
 	}
 }
+
+fn test_record_array_layout() {
+	for id in [u32(0), 1, 65535] {
+		for n in [u32(1), 64, 256] {
+			t := array_of_records(n, id)
+			assert record_array(t)
+			assert !alias_array(t) && !matrix_type(t) && !fixed_i32(t)
+			assert fixed_length(t) == n
+			assert array_record_id(t) == id
+			assert matrix_of(2, t) == 0
+		}
+	}
+	assert array_of_records(0, 0) == 0
+	assert array_of_records(257, 0) == 0
+	assert array_of_records(1, 65536) == 0
+	assert record_stride(0, 0) == 8
+	assert record_stride(1, 64) == 64
+	assert record_stride(9, 64 | owns_records) == 128
+	assert record_stride(3, 16) == 32
+	assert pair_kind(`>`, `>`) == u32(Kind.right_shift)
+	for duplicate in [true, false] {
+		mut a := ArrayCode{ code: []u32{len: 64}, limit: 64 }
+		record_storage(mut a, 256, 64, 64, duplicate)
+		assert a.err == 0
+		assert a.relocs == 1
+		assert a.code.filter(it == call_malloc).len == 1
+		for limit in 0 .. int(a.pc) {
+			mut small := ArrayCode{ code: []u32{len: limit + 1, init: 123}, limit: u32(limit) }
+			record_storage(mut small, 256, 64, 64, duplicate)
+			assert small.err == 11
+			assert small.pc == limit
+			assert small.code[limit] == 123
+		}
+	}
+}

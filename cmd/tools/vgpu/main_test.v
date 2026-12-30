@@ -4201,3 +4201,92 @@ fn main() {
 		}
 	}
 }
+
+fn test_metal_aligned_record_arrays() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_shards_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		decl := 'module main
+const shard_bits = 6
+const shard_count = 1 << shard_bits
+@[aligned: 64]
+struct Shard {
+mut:
+	value u64
+}
+struct Counter {
+mut:
+	shards [shard_count]Shard
+}
+fn address(p &u64) u64 {
+	return unsafe { u64(voidptr(p)) }
+}
+'
+		os.write_file(input, decl + '
+@[ignore_overflow; inline]
+fn shard_index(tid u64) int {
+	return int((tid * u64(0x9E3779B97F4A7C15)) >> (64 - shard_bits))
+}
+fn (mut c Counter) add(i int, delta u64) {
+	c.shards[i].value += delta
+}
+fn (c &Counter) at(i int) u64 {
+	return address(&c.shards[i].value)
+}
+fn main() {
+	mut c := Counter{}
+	i := shard_index(u64(33))
+	c.add(i, u64(42))
+	mut d := c
+	d.shards[i].value = u64(14)
+	println(i)
+	println(c.shards.len)
+	println(c.shards[i].value)
+	println(d.shards[i].value)
+	println(c.at(0) % u64(64))
+	println(c.at(1) - c.at(0))
+	println(d.at(i) % u64(64))
+	mut rows := [2]Shard{}
+	rows[1] = Shard{value: u64(9)}
+	old := rows[1]
+	rows[1].value += u64(3)
+	println(old.value)
+	println(rows[1].value)
+	for j, row in rows {
+		rows[j].value += u64(10)
+		println(row.value)
+	}
+	println(-128 >> 3)
+	println(u32(2147483648) >> 31)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '25\n64\n42\n14\n0\n64\n0\n9\n12\n0\n12\n-16\n1'
+		for stmt in [
+			'mut c := Counter{} c.shards[-1].value = u64(1)',
+			'c := Counter{} println(address(&c.shards[64].value))',
+		] {
+			os.write_file(input, decl + 'fn main() { ${stmt} }')!
+			build(input, program)!
+			assert os.exec([program]).exit_code != 0
+		}
+		for invalid in [
+			'@[aligned: 3] struct Bad { x u64 } fn main() {}',
+			'@[aligned: 0] struct Bad { x u64 } fn main() {}',
+			'@[aligned: 128] struct Bad { x u64 } fn main() {}',
+			'fn main() { c := Counter{} c.shards[0].value = u64(1) }',
+			'fn main() { mut rows := [257]Shard{} }',
+			'struct ReadOnly { x int } fn main() { mut a := [2]ReadOnly{} a[1].x = 1 }',
+			'struct Text { x string } fn main() { a := [2]Text{} }',
+		] {
+			os.write_file(input, decl + invalid)!
+			build(input, program + '.o') or { continue }
+			assert false, invalid
+		}
+	}
+}
