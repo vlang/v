@@ -163,15 +163,17 @@ fn (mut fdr Finder) search_within_file(file string, query string) {
 
 		if re.matches_string(line) && (const_found || line.contains('const')) {
 			words := line.split(' ').filter(it != '').map(it.trim('\t'))
+			// Group members inherit the visibility checked at the opening line.
+			grouped_const := fdr.symbol == .const && const_found
 			match fdr.visib {
 				.all {}
 				.pub {
-					if 'pub' !in words && fdr.symbol != .const {
+					if 'pub' !in words && !grouped_const {
 						continue
 					}
 				}
 				.pri {
-					if 'pub' in words && fdr.symbol != .const {
+					if 'pub' in words && !grouped_const {
 						continue
 					}
 				}

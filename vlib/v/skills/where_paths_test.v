@@ -72,3 +72,12 @@ fn test_where_filter_keeps_source_line_numbers() {
 	check_symbol('fn run() {}\npub fn run() {}', 2, 'fn', 'run', '-vis', 'pub')
 	check_symbol('count := 0\nmut count := 1', 2, 'var', 'count', '-mut', 'yes')
 }
+
+fn test_where_const_visibility() {
+	standalone := 'const limit = 10\npub const limit = 20'
+	check_symbol(standalone, 1, 'const', 'limit', '-vis', 'pri')
+	check_symbol(standalone, 2, 'const', 'limit', '-vis', 'pub')
+	grouped := 'const (\n\tlimit = 10\n)\npub const (\n\tlimit = 20\n)'
+	check_symbol(grouped, 2, 'const', 'limit', '-vis', 'pri')
+	check_symbol(grouped, 5, 'const', 'limit', '-vis', 'pub')
+}
