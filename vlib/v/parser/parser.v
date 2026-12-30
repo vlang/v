@@ -9650,6 +9650,11 @@ fn (mut p Parser) embed_file_payload(apath string, compression_type string, sour
 		p.record_diagnostic_span('cannot embed file "${apath}": ${err.msg()}', source_start, p.prev_tok_end)
 		return none
 	}
+	if p.prefs.target.arch == 'wasm32' {
+		// The payload has no runtime apath. Reuse the template input marker
+		// so dependency lists and file watchers still track the source file.
+		p.add_node(flat.veb_template_input_node(apath))
+	}
 	mut payload_bytes := bytes
 	mut stored_compression := 'none'
 	mut compressed := []u8{}

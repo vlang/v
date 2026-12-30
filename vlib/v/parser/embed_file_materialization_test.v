@@ -31,6 +31,9 @@ fn test_embed_file_materialization_requires_a_self_contained_payload() {
 			node := p.a.node(id)
 			assert node.is_embed_payload(), mode
 			assert node.value.bytes() == payload, mode
+			if mode == 'wasm32' {
+				assert p.a.nodes.any(it.is_veb_template_input() && it.value == path)
+			}
 		} else {
 			assert mode == 'development', mode
 		}
