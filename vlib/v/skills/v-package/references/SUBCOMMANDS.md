@@ -101,6 +101,6 @@ refuses a path that is not a symlink.
 
 The subcommands are dispatched by the `v` frontend, which maps them to the `vpm`
 tool. Read `v help vpm` for the installed compiler's package command help, or
-`v help install` for installation options. A compiler whose tree lacks a
+`v help install` or `v install --help` for installation options. A compiler whose tree lacks a
 subcommand will not provide it; skill listings describe the installed skills,
 not the package command surface.
