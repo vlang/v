@@ -4088,7 +4088,14 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 		st.owned_vars.delete(name)
 		st.owned_var_types.delete(name)
 		if !tc.ownership_clone_manualfree_guard_element(source_id, typ) {
-			st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
+			// A store such as `c.entries[key] = entry` marks the element as owned, but `c` still
+			// frees it. The `*` stops a return of `name` from moving the value out of a field or an
+			// element, so the return copies it. Only a local itself can be moved.
+			st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = if source_name.contains_any('.[') {
+				'*${source_name}'
+			} else {
+				source_name
+			}
 		}
 		return
 	}
