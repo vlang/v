@@ -38,15 +38,17 @@ pub fn lanes_shift_right[T](v T, n int) T {
 	return r
 }
 
-// scan_add returns the inclusive prefix sums of the lanes of v, wrapping on
-// integer overflow. It takes log2(lane count) shift-and-add steps, as in Odin's
-// core:simd. For float vectors, addition order can differ from a running total.
+// scan_add returns the inclusive prefix sums of the lanes of v. It adds in lane
+// order, so the last lane equals `v.sum()`, and wraps on integer overflow.
+// Masks are rejected at compile time.
 @[direct_array_access]
 pub fn scan_add[T](v T) T {
+	$if T in [Mask8x8, Mask8x16, Mask8x32, Mask8x64, Mask16x4, Mask16x8, Mask16x16, Mask16x32, Mask32x2, Mask32x4, Mask32x8, Mask32x16, Mask64x2, Mask64x4, Mask64x8] {
+		$compile_error('simd.scan_add(): masks have no lane sums, use a numeric vector')
+	}
 	mut r := v
-	lanes := v.values.len
-	for shift := 1; shift < lanes; shift *= 2 {
-		r += lanes_shift_right(r, shift)
+	for i in 1 .. v.values.len {
+		r.values[i] += r.values[i - 1]
 	}
 	return r
 }

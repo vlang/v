@@ -1,5 +1,6 @@
 module main
 
+import os
 import simd
 
 fn test_lanes_shift_examples() {
@@ -163,4 +164,31 @@ fn test_scan_add_overflow_wraparound() {
 	assert simd.scan_add(simd.i16x4(min_i16, 1, 1, 1)).to_array() == [min_i16, min_i16 + 1,
 		min_i16 + 2, min_i16 + 3]!
 	assert simd.scan_add(simd.i64x2(max_i64, 1)).to_array() == [max_i64, min_i64]!
+}
+
+fn test_scan_add_adds_floats_in_lane_order() {
+	// 1 is lost when it is added to 1e8, so any other order of addition gives different lanes.
+	v := simd.f32x8(1e8, 1, 1, -1e8, 1, 1, 1e8, 1)
+	assert simd.scan_add(v).to_array() == [f32(1e8), 1e8, 1e8, 0, 1, 2, 1e8, 1e8]!
+	assert simd.scan_add(v)[7] == v.sum()
+	tenths := simd.splat_f64x8(0.1)
+	assert simd.scan_add(tenths)[7] == tenths.sum()
+}
+
+fn test_scan_add_rejects_masks() {
+	dir := os.join_path(os.vtmp_dir(), 'simd_scan_add_mask_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	file := os.join_path(dir, 'scan_add_mask.v')
+	os.write_file(file, 'import simd
+
+fn main() {
+	println(simd.scan_add(simd.splat_mask32x4(true)).to_array())
+}
+')!
+	res := os.exec([@VEXE, '-o', os.join_path(dir, 'scan_add_mask'), file])
+	assert res.exit_code != 0
+	assert res.output.contains('simd.scan_add(): masks have no lane sums, use a numeric vector'), res.output
 }
