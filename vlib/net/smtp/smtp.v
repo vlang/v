@@ -17,12 +17,13 @@ import rand
 const recv_size = 128
 
 enum ReplyCode {
-	ready        = 220
-	close        = 221
-	auth_ok      = 235
-	action_ok    = 250
-	will_forward = 251
-	mail_start   = 354
+	ready         = 220
+	close         = 221
+	auth_ok       = 235
+	action_ok     = 250
+	will_forward  = 251
+	cannot_verify = 252
+	mail_start    = 354
 }
 
 pub enum BodyType {
@@ -216,7 +217,12 @@ pub fn (mut c Client) quit() ! {
 	if !c.is_open {
 		return
 	}
-	c.send_str('QUIT\r\n')!
+	c.send_str('QUIT\r\n') or {
+		// send_str already releases the connection on a write failure; make
+		// the cleanup explicit so quit never leaves is_open set.
+		c.disconnect() or {}
+		return err
+	}
 	c.expect_reply(.close) or {
 		c.disconnect() or {}
 		return err
@@ -273,11 +279,17 @@ fn normalize_tls_hostname(hostname string) string {
 fn (mut c Client) expect_reply(expected ...ReplyCode) ! {
 	mut str := ''
 	for {
-		str = c.reader or { return error('the Client.reader field is not set') }.read_line() or {
+		str = c.reader or {
+			c.disconnect() or {}
+			return error('the Client.reader field is not set')
+		}.read_line() or {
 			c.disconnect() or {}
 			return err
 		}
 		if str.len < 3 {
+			// A short line is not a usable reply; the connection cannot be
+			// trusted to stay in sync, so release it like a read failure.
+			c.disconnect() or {}
 			return error('Invalid SMTP response: ${str}')
 		}
 
@@ -293,6 +305,10 @@ fn (mut c Client) expect_reply(expected ...ReplyCode) ! {
 		eprint(str)
 	}
 
+	if !str[..3].bytes().all(it >= `0` && it <= `9`) {
+		c.disconnect() or {}
+		return error('Invalid SMTP response: ${str}')
+	}
 	status := str[..3].int()
 	if status == 421 {
 		// The server is closing the transmission channel.
@@ -587,7 +603,7 @@ fn (mut c Client) send_mailto(to string) ! {
 			continue
 		}
 		c.send_str('RCPT TO:<${addr}>\r\n')!
-		c.expect_reply(.action_ok, .will_forward)!
+		c.expect_reply(.action_ok, .will_forward, .cannot_verify)!
 	}
 }
 

@@ -633,6 +633,10 @@ fn smtp_recv_send(mut listener net.TcpListener, result chan string) {
 				conn.write_string('251 User not local; will forward to <new@ex.com>\r\n') or { break }
 				continue
 			}
+			if line == 'RCPT TO:<c@ex.com>' {
+				conn.write_string('252 Cannot VRFY user, but will attempt delivery\r\n') or { break }
+				continue
+			}
 		}
 		conn.write_string('250 OK\r\n') or { break }
 	}
@@ -641,7 +645,8 @@ fn smtp_recv_send(mut listener net.TcpListener, result chan string) {
 
 // send() must turn every recipient class (To, Cc, Bcc) into an envelope RCPT
 // TO, skipping empty ';'-separated entries (no `RCPT TO:<>`) and stripping
-// display names down to the bare mailbox. A forwarded recipient (251) is accepted.
+// display names down to the bare mailbox. Forwarded (251) and unverifiable
+// but deliverable (252) recipients are accepted.
 fn test_send_includes_to_cc_and_bcc_in_envelope() ! {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	port := listener.addr()!.port()!
@@ -652,7 +657,7 @@ fn test_send_includes_to_cc_and_bcc_in_envelope() ! {
 	// To: with empty entries and a display name; Cc and Bcc as extra classes.
 	client.send(Mail{
 		from:    'sender@example.com'
-		to:      ' ;;User <a@ex.com> ;   ; b@ex.com; '
+		to:      ' ;;User <a@ex.com> ;   ; b@ex.com; c@ex.com; '
 		cc:      ' ;; "Doe; John" <john@ex.com>; cc@ex.com ; ; '
 		bcc:     ' ;; Bcc Two <bcc@ex.com> ; ; '
 		subject: 'test'
@@ -662,6 +667,7 @@ fn test_send_includes_to_cc_and_bcc_in_envelope() ! {
 	expected := [
 		'RCPT TO:<a@ex.com>',
 		'RCPT TO:<b@ex.com>',
+		'RCPT TO:<c@ex.com>',
 		'RCPT TO:<john@ex.com>',
 		'RCPT TO:<cc@ex.com>',
 		'RCPT TO:<bcc@ex.com>',
@@ -753,6 +759,27 @@ fn test_reconnect_after_connection_loss() ! {
 	}
 	second.wait()!
 	assert !client.is_open
+	done := chan bool{}
+	spawn smtp_timeout_test_server(mut listener, done)
+	client.reconnect()!
+	client.quit()!
+	_ := <-done
+}
+
+fn test_connection_loss_after_malformed_reply() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	server := spawn smtp_drop_connection(mut listener, 'garbage\r\n')
+	mut client := new_client(Config{
+		server:  '127.0.0.1'
+		port:    int(port)
+		timeout: 5 * time.second
+	})!
+	if _ := client.send(Mail{ from: 'sender@example.com', to: 'receiver@example.com' }) {
+		assert false, 'expected a malformed MAIL FROM reply'
+	}
+	server.wait()!
+	assert !client.is_open, 'a malformed reply must release the connection'
 	done := chan bool{}
 	spawn smtp_timeout_test_server(mut listener, done)
 	client.reconnect()!
