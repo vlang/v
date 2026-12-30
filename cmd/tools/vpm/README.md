@@ -6,6 +6,12 @@ Install a package from VPM with:
 v install ui
 ```
 
+Run `v install --help` or `v help install` to see installation options such as `--once` and `--git`.
+
+The [`cli` module](https://github.com/vlang/cli) moved out of the standard library.
+If the compiler cannot resolve `import cli`, it suggests running `v install cli`.
+Existing programs can keep their imports.
+
 Trailing slashes on repository URLs do not change the inferred module name.
 In an HTTP or HTTPS repository URL, the `@` after a username belongs to the URL.
 Append a version after the repository path, as in `https://user@git.example.test/team/pkg@v1.2.3`.
@@ -237,7 +243,9 @@ release and exclude matching tags. Invalid retraction ranges are errors. Existin
 revisions, exact pins, and `--precise` selections remain reproducible, even when retracted.
 
 `v vendor` copies the complete installed dependency graph into `vendor/` at the nearest
-project root. Publication uses a complete staged copy; missing modules and existing
+project root. It excludes files and directories named `.git`, `.hg`, or `.svn` at any depth,
+including Git worktree pointer files. It keeps `.gitignore` files.
+Publication uses a complete staged copy. Missing modules and existing
 vendor destinations cause an error. Set `VMODULES` to the project's absolute `vendor` path
 when compiling from that copy.
 

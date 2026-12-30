@@ -101,30 +101,43 @@ fn word_position(source string, prefix string, name string, nth int) string {
 
 fn test_a_type_parameter_in_a_method_receiver_belongs_to_the_method() {
 	root := os.join_path(os.vtmp_dir(), 'vls_receiver_scope_review_${os.getpid()}')
-	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	// Keep each Box[T] and its preceding declarations in a separate module
+	// so one VLS request can query all four layouts.
+	mut imports := []string{}
+	mut hovers := []string{}
+	mut definitions := []string{}
+	mut expected := []string{}
 	for i, layout in receiver_scope_layouts {
-		path := os.join_path(root, 'layout_${i}.v')
-		source := 'module main\n\nstruct Box[T] {\n\tvalue T\n}\n\n${layout}fn (b Box[T]) get() T {\n\t_ := []T{}\n\treturn b.value\n}\n\nfn main() {\n\tprintln(Box[int]{}.get())\n}\n'
+		mod := 'layout_${i}'
+		dir := os.join_path(root, mod)
+		os.mkdir_all(dir)!
+		imports << 'import ${mod} as _'
+		path := os.join_path(dir, '${mod}.v')
+		source := 'module ${mod}\n\nstruct Box[T] {\n\tvalue T\n}\n\n${layout}fn (b Box[T]) get() T {\n\t_ := []T{}\n\treturn b.value\n}\n\nfn main() {\n\tprintln(Box[int]{}.get())\n}\n'
 		os.write_file(path, source)!
 		receiver := word_position(source, 'fn (b Box[T]) get', 'T', 0)
 		positions := [receiver, word_position(source, 'fn (b Box[T]) get', 'T', 1),
 			word_position(source, '\t_ := []T{}', 'T', 0)]
-		mut questions := positions.map(scope_review_question(path, it, 'hv'))
-		questions << positions.map(scope_review_question(path, it, 'gd'))
-		mut expected := []string{len: positions.len, init: '${path}:${receiver}'}
+		for position in positions {
+			hovers << scope_review_question(path, position, 'hv')
+			definitions << scope_review_question(path, position, 'gd')
+			expected << '${path}:${receiver}'
+		}
 		if layout.starts_with('fn (b Box[T]) first') {
 			first := word_position(source, 'fn (b Box[T]) first', 'T', 0)
-			questions << scope_review_question(path, first, 'gd')
+			definitions << scope_review_question(path, first, 'gd')
 			expected << '${path}:${first}'
 		}
-		answers := scope_review_answers(path, questions)
-		for j, position in positions {
-			assert answers[j].contains('[T]'), 'layout ${i} at ${position}'
-		}
-		for j, definition in answers[positions.len..] {
-			assert definition == expected[j], 'layout ${i}: ${questions[positions.len + j]}'
-		}
+	}
+	entry := os.join_path(root, 'main.v')
+	os.write_file(entry, 'module main\n${imports.join('\n')}\nfn main() {}\n')!
+	answers := scope_review_answers(entry, [...hovers, ...definitions])
+	for i, question in hovers {
+		assert answers[i].contains('[T]'), '${question}: ${answers[i]}'
+	}
+	for i, question in definitions {
+		assert answers[hovers.len + i] == expected[i], question
 	}
 }
 

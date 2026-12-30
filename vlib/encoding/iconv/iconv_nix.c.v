@@ -76,6 +76,14 @@ fn conv(tocode string, fromcode string, src &u8, src_len int) ![]u8 {
 	if res == uint(-1) {
 		return error('convert encoding string fail, iconv return ${res}')
 	}
+	// Stateful target encodings (ISO-2022, UTF-7) only emit the sequence
+	// that returns the output to its initial state when iconv is called
+	// again with a null input pointer after the input is exhausted.
+	// Without this flush the output ends in the last shifted state.
+	flush_res := C.iconv(cd, nil, nil, &dst_ptr, &dst_left)
+	if flush_res == uint(-1) {
+		return error('convert encoding string fail, iconv flush return ${flush_res}')
+	}
 
 	// resize dst buf to real length
 	dst.trim(dst.len - int(dst_left))

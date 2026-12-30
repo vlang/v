@@ -34,13 +34,20 @@ fn watch_edit(kind string) ! {
 		target := os.join_path(project, 'feature.vv')
 		os.write_file(target, 'module main\n')!
 		os.symlink(target, feature)!
+	} else if kind == 'veb' {
+		os.write_file(feature, 'module main\nimport veb\npub struct Context { veb.Context }\n')!
+		os.write_file(os.join_path(project, 'data.custom'), 'before')!
 	} else {
 		os.write_file(feature, 'module main\n')!
 	}
 	os.write_file(module_file, "module dep\npub fn value() string { return 'added' }\n")!
 	mut process := os.new_process(@VEXE)
 	process.set_work_folder(project)
-	filters := if kind == 'symlink' { []string{} } else { ['--only-watch=*.v'] }
+	filters := match kind {
+		'symlink' { []string{} }
+		'veb' { ['-o', '*.v,*.custom'] }
+		else { ['--only-watch=*.v'] }
+	}
 	process.set_args(['-no-prod-options', 'watch', '--vwatchworker', ...filters, 'run', '.', marker])
 	process.set_redirect_stdio()
 	process.use_pgroup = true
@@ -54,6 +61,13 @@ fn watch_edit(kind string) ! {
 	assert wait_for_watch_marker(mut process, marker, 'first')
 	stamp := os.file_last_mod_unix(main)
 	match kind {
+		'veb' {
+			os.rm(marker)!
+			data := os.join_path(project, 'data.custom')
+			os.write_file(data, 'after')!
+			os.utime(data, stamp + 1, stamp + 1)!
+			assert wait_for_watch_marker(mut process, marker, 'first')
+		}
 		'delete', 'symlink' {
 			os.rm(marker)!
 			os.rm(feature)!
@@ -93,3 +107,9 @@ fn test_watch_deleted_symlink_with_watched_target() {
 fn test_watch_import() { watch_edit('import')! }
 
 fn test_watch_same_second() { watch_edit('same_second')! }
+
+fn test_watch_veb_respects_short_only_watch() {
+	$if !windows {
+		watch_edit('veb')!
+	}
+}

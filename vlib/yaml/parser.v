@@ -431,22 +431,22 @@ fn (mut p Parser) parse_sequence(indent int) !Any {
 			break
 		}
 		rest := if content.len == 1 { '' } else { content[1..].trim_space() }
+		col := indent + content.len - rest.len
 		if is_sequence_entry(rest) {
 			// `- - a` is a compact nested sequence: it starts at the column of the
 			// inner `-`, which is where its next entries line up. Blank out the
 			// outer `-` and parse the line again from that column.
-			col := indent + content.len - rest.len
 			p.lines[p.idx] = ' '.repeat(col) + p.lines[p.idx][col..]
 			items << p.parse_sequence(col)!
 			continue
 		}
 		p.idx++
-		items << p.parse_sequence_item(rest, indent)!
+		items << p.parse_sequence_item(rest, indent, col)!
 	}
 	return Any(items)
 }
 
-fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
+fn (mut p Parser) parse_sequence_item(rest_in string, indent int, child_indent int) !Any {
 	d := extract_decorators(rest_in)
 	if d.alias != '' && d.rest == '' {
 		return p.resolve_alias(d.alias)
@@ -473,7 +473,6 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 				p.depth--
 			}
 			mut result := map[string]Any{}
-			child_indent := indent + 2
 			first_key := p.mapping_key(entry)!
 			result[first_key] = p.entry_value(entry, child_indent)!
 			for p.idx < p.lines.len {
@@ -1034,6 +1033,9 @@ fn parse_scalar(text string) !Any {
 			return Any(false)
 		}
 	}
+	if value.starts_with('_') || value.starts_with('-_') || value.starts_with('+_') {
+		return Any(value)
+	}
 	numeric := strip_underscores(value)
 	if is_integer(numeric) {
 		if numeric.starts_with('-') {
@@ -1052,8 +1054,8 @@ fn parse_scalar(text string) !Any {
 
 // parse_quoted_string unquotes a YAML scalar wrapped in matching `"` or `'`
 // quotes. Single-quoted strings only undouble `''` to `'`. Double-quoted
-// strings honor the YAML 1.2 §5.7 escape set (`\b \f \n \r \t \" \\ \/
-// \xXX \uXXXX`), escaped spaces, tabs and line continuations.
+// strings honor the YAML 1.2 §5.7 escape set (`\0 \a \b \t \n \v \f \r \e \" \/
+// \\ \N \_ \L \P \xXX \uXXXX \UXXXXXXXX`), escaped spaces, tabs and line continuations.
 fn parse_quoted_string(src string) !string {
 	if src.len < 2 {
 		return error('yaml: invalid quoted string')
@@ -1107,6 +1109,25 @@ fn parse_quoted_string(src string) !string {
 			}
 			`t` {
 				out << `\t`
+			}
+			`0` { out << rune(0).str().bytes() }
+			`a` { out << `\a` }
+			`v` { out << `\v` }
+			`e` { out << rune(0x1b).str().bytes() }
+			`N` { out << rune(0x85).str().bytes() }
+			`_` { out << rune(0xa0).str().bytes() }
+			`L` { out << rune(0x2028).str().bytes() }
+			`P` { out << rune(0x2029).str().bytes() }
+			`U` {
+				if i + 8 >= inner.len {
+					return error('yaml: invalid unicode escape')
+				}
+				codepoint := u32(inner[i + 1..i + 9].parse_uint(16, 32)!)
+				if codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff) {
+					return error('yaml: invalid unicode code point')
+				}
+				out << rune(codepoint).str().bytes()
+				i += 8
 			}
 			`x` {
 				if i + 2 >= inner.len || !inner[i + 1].is_hex_digit() || !inner[i + 2].is_hex_digit() {
@@ -1176,60 +1197,33 @@ fn join_escaped_lines(body string) string {
 	return out.str()
 }
 
-// fold_quoted_inner applies YAML 1.2 §7.3 line folding rules to the body of a
-// quoted scalar (the chars between the opening and closing quote): adjacent
-// non-blank content lines fold to a single space, runs of N consecutive line
-// breaks collapse to N-1 literal newlines, and leading whitespace inside
-// continuation lines is stripped. A leading or trailing empty line folds to a
-// single space (§7.3.1).
+// fold_quoted_inner folds unescaped breaks in quoted scalars (YAML 1.2 §6.5).
+// The two quotes bound the first and last lines, even when those lines have
+// no text. Only empty lines between them count as extra breaks.
 fn fold_quoted_inner(inner string) string {
 	if !inner.contains_u8(`\n`) {
 		return inner
 	}
 	lines := inner.split('\n')
-	n := lines.len
-	mut trimmed := []string{cap: n}
-	for i := 0; i < n; i++ {
-		line := lines[i]
-		if i == 0 && i != n - 1 {
-			trimmed << line.trim_right(' \t')
-		} else if i == n - 1 && i != 0 {
-			trimmed << line.trim_left(' \t')
-		} else {
-			trimmed << line.trim(' \t')
-		}
-	}
-	has_pre := trimmed[0] == ''
-	has_post := trimmed[n - 1] == ''
 	mut sb := strings.new_builder(inner.len)
-	if has_pre {
-		sb.write_u8(` `)
-	}
-	start := if has_pre { 1 } else { 0 }
-	end := if has_post { n - 1 } else { n }
+	sb.write_string(lines[0].trim_right(' \t'))
 	mut blanks := 0
-	mut wrote := false
-	for i := start; i < end; i++ {
-		f := trimmed[i]
-		if f == '' {
+	for i in 1 .. lines.len {
+		last := i == lines.len - 1
+		line := if last { lines[i].trim_left(' \t') } else { lines[i].trim(' \t') }
+		if !last && line == '' {
 			blanks++
 			continue
 		}
-		if wrote {
-			if blanks == 0 {
-				sb.write_u8(` `)
-			} else {
-				for _ in 0 .. blanks {
-					sb.write_u8(`\n`)
-				}
+		if blanks == 0 {
+			sb.write_u8(` `)
+		} else {
+			for _ in 0 .. blanks {
+				sb.write_u8(`\n`)
 			}
 		}
 		blanks = 0
-		sb.write_string(f)
-		wrote = true
-	}
-	if has_post {
-		sb.write_u8(` `)
+		sb.write_string(line)
 	}
 	return sb.str()
 }

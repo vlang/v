@@ -56,6 +56,14 @@ helper returns. Neither cancellation nor normal scope completion forcibly stops 
 once, including on early and error return paths. Dropping the group or calling `cancel()`
 does not join its tasks. Spawning after `wait()` starts or calling it twice returns an error.
 
+With `-ownership`, use `owner := sync.new_owned_task_group[int]()` and borrow
+`mut group := owner.get()`. Keep every group reference and task context within
+the owner's lifetime. If a child fails, `wait()` transfers the first error to
+the caller and drops all other errors and successful results. If you skip
+`wait()`, scope exit cancels the group, waits for all children, and drops all
+results and errors.
+A child that ignores cancellation can delay scope exit indefinitely.
+
 ## parallel_for
 
 `sync.parallel_for(start, end, f, workers: n)` calls `f(i)` once for every index in
@@ -107,6 +115,20 @@ select {
 	// another channel can be handled here
 }
 ```
+
+A successful `timer.stop()` prevents delivery, even if the duration has elapsed
+and the worker is still waiting for a receiver. Once the timer has delivered its
+value or been stopped, `stop()` returns `false`.
+
+With `-ownership`, use `owner := sync.new_owned_timer(duration)` for scope cleanup.
+Borrow the timer with `timer := owner.get()`. At scope exit the owner stops the timer,
+joins its worker and releases all three channels and the timer allocation. This also
+works after the timer fires or you call `timer.stop()` yourself.
+
+The timer and any copies of `timer.c` are valid only while the owner is alive.
+Finish all receives and join any borrowing threads before dropping the owner.
+Do not close the channel yourself. The pointer returned by `sync.new_timer` has
+no scope cleanup, and `stop()` alone does not release its storage.
 
 ### Concurrent maps
 
@@ -195,3 +217,10 @@ each worker. Each owner releases its reference when it is dropped.
 The methods support the same operations and value types as
 `stdatomic.AtomicVal[T]`. Ownership checking validates the type of the stored
 value at thread boundaries.
+
+## Scope-owned ConcurrentMap
+
+With `-ownership`, use `owner := sync.new_owned_concurrent_map[string, string]()`
+and borrow the map with `owner.get()`. Join all users before the owner leaves scope.
+It releases the shards, mutexes, map storage and keys. Values may be shared with
+callers and remain their responsibility. `new_concurrent_map` still returns a raw pointer.

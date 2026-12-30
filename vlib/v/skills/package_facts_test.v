@@ -99,6 +99,17 @@ fn test_the_skills_describe_the_lockfile_the_installer_writes() {
 	}
 }
 
+fn test_install_help_matches_install_topic() {
+	topic := help_for('install')
+	assert topic.exit_code == 0, topic.output
+	assert topic.output.contains('--once')
+	for option in ['--help', '-h'] {
+		result := os.exec([@VEXE, '-no-prod-options', 'install', option])
+		assert result.exit_code == 0, result.output
+		assert result.output == topic.output
+	}
+}
+
 fn test_install_shows_manifest_parse_errors_by_default() {
 	dir := os.join_path(os.vtmp_dir(), 'v_package_bad_manifest_${os.getpid()}')
 	os.mkdir_all(dir)!

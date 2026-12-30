@@ -1,6 +1,6 @@
-import cli
+import flag
 struct Foo2 {
 mut:
-	cli.Command
+	flag.Command
 }
 fn main() {}

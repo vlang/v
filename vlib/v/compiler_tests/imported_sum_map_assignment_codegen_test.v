@@ -54,7 +54,7 @@ fn main() {
 	}
 
 	out := os.join_path(root, 'app')
-	compile := os.exec([@VEXE, '-o', out, main_path])
+	compile := os.exec([@VEXE, '-nocache', '-o', out, main_path])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([out])
 	assert run.exit_code == 0, run.output

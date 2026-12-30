@@ -203,3 +203,98 @@ fn test_glob_repeated_path_components() {
 	assert os.glob('${root}/same/same/*')! == ['${root}/same/same/z.txt']
 	assert os.glob('*/*/*')! == ['./a/b/y.txt', './same/same/z.txt']
 }
+
+fn test_glob_does_not_search_a_literal_folder_twice() {
+	// A literal folder named by a pattern must be searched once, not also from
+	// inside itself. `same/*` must not see `same/same`.
+	// See https://github.com/vlang/v/issues/38848
+	$if windows {
+		return
+	}
+	root := os.join_path(glob_root, 'literal_twice')
+	os.mkdir_all(os.join_path(root, 'same', 'same'))!
+	os.write_file(os.join_path(root, 'same', 'x.txt'), '')!
+	os.write_file(os.join_path(root, 'same', 'same', 'z.txt'), '')!
+	os.chdir(root)!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
+	assert os.glob('same/*.txt')! == ['same/x.txt']
+}
+
+fn test_glob_ignores_files_that_only_match_an_intermediate_folder() {
+	// Only the last part of a pattern names results. A file matching a folder
+	// part of the pattern must not be returned.
+	// See https://github.com/vlang/v/issues/38849
+	$if windows {
+		return
+	}
+	root := os.join_path(glob_root, 'intermediate_file')
+	os.mkdir_all(os.join_path(root, 'foo1'))!
+	os.write_file(os.join_path(root, 'foo1', 'bar'), '')!
+	os.write_file(os.join_path(root, 'foo.txt'), '')!
+	os.chdir(root)!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
+	assert os.glob('foo*/bar')! == ['foo1/bar']
+}
+
+fn test_glob_finds_a_folder_after_double_star() {
+	// `**` in the middle of a pattern has to walk folders, not only files, or a
+	// folder named by the next part can never be found.
+	// See https://github.com/vlang/v/issues/38850
+	$if windows {
+		return
+	}
+	root := os.join_path(glob_root, 'double_star_folder')
+	os.mkdir_all(os.join_path(root, 'src', 'a', 'lib'))!
+	os.write_file(os.join_path(root, 'src', 'a', 'lib', 'x.v'), '')!
+	os.chdir(root)!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
+	assert os.glob('src/**/lib/*.v')! == ['src/a/lib/x.v']
+}
+
+fn test_glob_handles_parent_parts_in_the_middle() {
+	// A `..` part says how to move to the next folder; it is not an entry to
+	// match in the current one.
+	// See https://github.com/vlang/v/issues/38851
+	$if windows {
+		return
+	}
+	root := os.join_path(glob_root, 'middle_parent')
+	os.mkdir_all(os.join_path(root, 'a'))!
+	os.mkdir_all(os.join_path(root, 'b'))!
+	os.write_file(os.join_path(root, 'b', 'x.v'), '')!
+	os.chdir(root)!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
+	assert os.glob('a/../b/*.v')! == ['a/../b/x.v']
+}
+
+fn test_glob_double_star_skips_hidden_entries() {
+	$if windows {
+		return
+	}
+	root := os.join_path(glob_root, 'recursive_hidden')
+	os.mkdir_all('${root}/src/.hidden')!
+	os.mkdir_all('${root}/src/sub')!
+	for name in ['.top.v', '.hidden/x.v', 'sub/.nested.v', 'sub/y.v'] {
+		os.write_file('${root}/src/${name}', '')!
+	}
+	os.chdir(root)!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
+	assert os.glob('src/**/*.v')! == ['src/sub/y.v']
+	assert os.glob('src/**/*/*.v')! == ['src/sub/.nested.v', 'src/sub/y.v']
+	assert os.glob('src/*.v')! == ['src/.top.v']
+}
+
+fn test_glob_double_star_does_not_follow_directory_links() {
+	$if windows {
+		return
+	}
+	root := os.join_path(glob_root, 'recursive_links')
+	os.mkdir_all('${root}/src/real')!
+	os.write_file('${root}/src/real/x.v', '')!
+	os.symlink('real', '${root}/src/alias')!
+	os.chdir(root)!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
+	assert os.glob('src/**/*.v')! == ['src/real/x.v']
+	assert os.glob('src/**/*/*.v')! == ['src/real/x.v']
+	assert os.glob('src/**/alias/*.v')! == []
+}

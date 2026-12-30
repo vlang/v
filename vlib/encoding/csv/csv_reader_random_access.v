@@ -469,21 +469,23 @@ pub fn (mut cr RandomAccessReader) get_cell(cfg GetCellConfig) !string {
 		}
 
 		unsafe {
-			mut cell_start := 0
-			mut cell_end := int(len)
-			if cr.quote_remove && cell_end >= 2 && tmp_mem[cell_start] == cr.quote
-				&& tmp_mem[cell_end - 1] == cr.quote {
-				// Strip the surrounding quotes only when the cell really has them.
-				cell_start++
-				cell_end--
+			mut cell_len := int(len)
+			if cr.quote_remove && cell_len >= 2 && tmp_mem[0] == cr.quote
+				&& tmp_mem[cell_len - 1] == cr.quote {
+				// Decode in place. The write position stays behind the unread bytes.
+				closing := cell_len - 1
+				cell_len = 0
+				for i := 1; i < closing; i++ {
+					if tmp_mem[i] == cr.quote && i + 1 < closing && tmp_mem[i + 1] == cr.quote {
+						i++
+					}
+					tmp_mem[cell_len] = tmp_mem[i]
+					cell_len++
+				}
 			}
-			cell_len := cell_end - cell_start
-			if cell_len <= 0 {
+			if cell_len == 0 {
 				free(tmp_mem)
 				return cr.empty_cell
-			}
-			if cell_start > 0 {
-				vmemmove(tmp_mem, &u8(tmp_mem) + cell_start, cell_len)
 			}
 			tmp_mem[cell_len] = 0 // 0 for C string compatibility
 			return tos(tmp_mem, cell_len)
@@ -525,8 +527,35 @@ pub:
 	header_row int // row where to inspect the header
 }
 
+fn infer_column_type(sample string) ColumType {
+	mut digits := false
+	mut decimal := false
+	mut exponent := false
+	for i, c in sample {
+		match c {
+			`0`...`9` { digits = true }
+			`+`, `-` {
+				if i != 0 && sample[i - 1] !in [`e`, `E`] { return .string }
+			}
+			`.` {
+				if decimal || exponent { return .string }
+				decimal = true
+			}
+			`e`, `E` {
+				if exponent || !digits { return .string }
+				exponent = true
+				digits = false
+			}
+			else { return .string }
+		}
+	}
+	if !digits { return .string }
+	return if decimal || exponent { ColumType.f32 } else { ColumType.int }
+}
+
 // build_header_dict infers column types from the first row after the header.
-// Columns with empty samples default to strings.
+// Only complete signed or unsigned decimal numbers, optionally with an exponent,
+// are inferred as numeric. Empty samples and dates remain strings.
 pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
 	if cr.csv_map.len > 0 && cfg.header_row >= 0 && cfg.header_row < cr.csv_map.len {
 		cr.header_row = cfg.header_row
@@ -539,45 +568,9 @@ pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
 				htype:  .string
 			}
 
-			// try to infer the type if we haev at least one more row
 			if cfg.header_row + 1 < cr.csv_map.len {
-				x := cr.get_cell(x: col, y: cfg.header_row + 1)!.trim_space().to_lower()
-				mut sign_c := int(0)
-				mut int_c := int(0)
-				mut float_c := int(0)
-				mut alpha_c := int(0)
-				mut htype := ColumType.string
-				// raw extimation fo the type
-				for c in x {
-					if c in [`+`, `-`] {
-						sign_c++
-						continue
-					}
-					if c >= `0` && c <= `9` {
-						int_c++
-						continue
-					}
-					if c == `.` {
-						float_c++
-						continue
-					}
-					if c in [`e`, `E`] && (float_c > 0 || int_c > 0) {
-						float_c++
-						continue
-					}
-					alpha_c++
-					break
-				}
-
-				// if no alpha_c can be and int or a float
-				if alpha_c == 0 && int_c > 0 {
-					if float_c > 0 {
-						htype = .f32
-					} else {
-						htype = .int
-					}
-				}
-				h.htype = htype
+				sample := cr.get_cell(x: col, y: cfg.header_row + 1)!
+				h.htype = infer_column_type(sample.trim_space())
 			}
 
 			cr.header_list << h

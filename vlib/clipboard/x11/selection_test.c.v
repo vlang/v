@@ -10,6 +10,10 @@ fn test_selection_failure_and_recovery() ! {
 	}
 	mut owner := new_clipboard()
 	mut reader := new_clipboard()
+	defer {
+		reader.free()
+		owner.free()
+	}
 	assert owner.check_availability() && reader.check_availability()
 	assert owner.set_text('first')
 	first := reader.get_text()
@@ -21,4 +25,16 @@ fn test_selection_failure_and_recovery() ! {
 	assert first == 'first'
 	owner.clear()
 	assert reader.get_text() == ''
+}
+
+fn test_free_releases_clipboard_resources() {
+	mut cb := new_clipboard()
+	cb.free()
+	assert !cb.check_availability()
+	assert cb.window == 0
+	assert isnil(cb.mutex)
+	assert isnil(cb.paste_mu)
+	cb.free()
+	// The pointer API leaves the outer allocation to the caller.
+	unsafe { free(cb) }
 }

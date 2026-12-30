@@ -573,11 +573,11 @@ fn (t &Transformer) resolve_receiver_method_for_type_uncached(receiver_type_id u
 			if matched.len > 0 { return matched }
 		}
 		// A bare (unqualified) receiver type reached through a selective import
-		// (`import cli { Command }`, then `cmd.add_flag()`): the method is registered
-		// under the declaring module's qualified name (`cli.Command.add_flag`). The
+		// (`import flag { Command }`, then `cmd.add_flag()`): the method is registered
+		// under the declaring module's qualified name (`flag.Command.add_flag`). The
 		// selective-import table can be unavailable this late, so scan for the unique
 		// module-qualified struct that both shares the short name AND declares the
-		// method (disambiguating e.g. `cli.Command` from `os.Command`). Only do this
+		// method (disambiguating e.g. `flag.Command` from `os.Command`). Only do this
 		// when the bare name is NOT a locally-declared type: a real local `Command`
 		// that lacks the method is a genuine missing-method error, not an import.
 		if !clean_shape.has(.dotted) && !clean_shape.has(.bracketed) && !isnil(t.tc)
@@ -16238,8 +16238,18 @@ fn (t &Transformer) raw_selector_field_type(id NodeId) ?u32 {
 		owner_syntax := source_type_syntax(owner_type_id)
 		// A generic field's raw spelling can name a parameter that shadows a
 		// declared type. Keep the checker's concrete substitution in that case.
-		if owner_syntax.generic_app_valid()
-			|| t.is_type_alias_name(t.trim_pointer_type(canonical_id)) {
+		if owner_syntax.generic_app_valid() {
+			// The checker spells main types without a prefix. Preserve the caller's
+			// result type when reading a function field in an imported specialization.
+			if t.active_specialization_main_types.len > 0 && qualifies_names(t.cur_module) {
+				shape := source_type_shape(canonical_id)
+				if shape.has(.function_compact) || shape.has(.function_spaced) {
+					return t.lock_colliding_main_generic_type_text(canonical_id, t.cur_module)
+				}
+			}
+			return canonical_id
+		}
+		if t.is_type_alias_name(t.trim_pointer_type(canonical_id)) {
 			return canonical_id
 		}
 		// The declaration's spelling names types through the owner's module, so
@@ -16773,7 +16783,7 @@ fn (t &Transformer) receiver_method_matches_base_type(method_name string, base_i
 	}
 	// An unqualified base type is the short form of the qualified receiver when their
 	// short names match (a selective import renders the receiver as bare `Command`,
-	// but its method is registered under `cli.Command`). A genuine bare/main receiver
+	// but its method is registered under `flag.Command`). A genuine bare/main receiver
 	// hits the exact-match branch above, so it never reaches here.
 	if !shape.has(.dotted) && is_dotted_type(receiver_type_id)
 		&& unqualified_type(receiver_type_id) == base_type {

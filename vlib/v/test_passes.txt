@@ -81,9 +81,6 @@ vlib/builtin/string_strip_margin_test.v
 vlib/builtin/string_test.v
 vlib/builtin/utf8_test.v
 vlib/builtin/wchar/wchar_test.v
-vlib/cli/cli_test.v
-vlib/cli/command_test.v
-vlib/cli/help_test.v
 vlib/clipboard/clipboard_test.v
 vlib/compress/bzip2/bzip2_test.v
 vlib/compress/deflate/deflate_test.v
@@ -189,11 +186,15 @@ vlib/encoding/xml/test/spec_test.v
 vlib/eventbus/eventbus_test.v
 vlib/fasthttp/fasthttp_test.v
 vlib/fasthttp/framing_and_request_parser_test.v
+vlib/flag/cli_test.v
+vlib/flag/command_test.v
 vlib/flag/flag_autofree_test.v
 vlib/flag/flag_cli_test.v
 vlib/flag/flag_from_and_parse_test.v
+vlib/flag/flag_set_test.v
 vlib/flag/flag_test.v
 vlib/flag/flag_to_doc_and_struct_test.v
+vlib/flag/help_test.v
 vlib/gg/color_test.v
 vlib/gg/draw_fns_api_test.v
 vlib/gg/draw_rect_empty_test.v
