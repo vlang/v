@@ -1854,6 +1854,124 @@ fn main() {
 	}
 }
 
+fn test_metal_darwin_sync_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_sync_fields_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'program')
+		lib := os.join_path(@VMODROOT, 'vlib', 'sync')
+		sync := os.read_file(os.join_path(lib, 'sync_darwin.c.v'))!
+		// timed_wait also depends on the runtime clock and deadline calculation.
+		start := sync.index('#flag -lpthread') or { return error('missing pthread declarations') }
+		stop := sync.index('pub fn (mut sem Semaphore) timed_wait') or { return error('missing timed_wait') }
+		last := sync.index('pub fn (mut sem Semaphore) destroy') or { return error('missing destroy') }
+		end := sync.last_index('\n}') or { return error('missing platform guard') }
+		atomics := os.read_lines(os.join_path(lib, 'stdatomic', '1.declarations.c.v'))!.filter(it.starts_with('fn C.atomic_')
+			&& it.contains('_u32('))
+		src := 'module main\n' + atomics.join('\n') + '\n' + sync[start..stop] + sync[last..end] + '
+fn should_be_zero(res int) {
+	if res != 0 { println(res) }
+}
+'
+		os.write_file(input, src + '
+fn wake(s &Semaphore) {
+	mut worker := s
+	worker.post()
+}
+fn main() {
+	mut m := new_mutex()
+	mut n := new_mutex()
+	m.lock()
+	println(m.try_lock())
+	println(n.try_lock())
+	n.unlock()
+	m.unlock()
+	m.destroy()
+	n.destroy()
+	mut rw := new_rwmutex()
+	rw.rlock()
+	println(rw.try_wlock())
+	rw.runlock()
+	println(rw.try_wlock())
+	rw.unlock()
+	rw.destroy()
+	mut sem := new_semaphore_init(1)
+	println(sem.try_wait())
+	println(sem.try_wait())
+	t := spawn wake(sem)
+	sem.wait()
+	t.wait()
+	println(sem.try_wait())
+	sem.destroy()
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'false\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse'
+		for stmt, expected in {
+			'm := Mutex{} n := m println(n.inited)':                 'type mismatch'
+			'm := Mutex{} println(m.mutex)':                         'unknown name'
+			'm := Mutex{} C.pthread_cond_signal(&m.mutex)':          'invalid call arguments'
+			'm := Mutex{} C.pthread_mutex_init(&m.mutex, &m.mutex)': 'invalid call arguments'
+			'mut m := Mutex{} C.atomic_load_u64(&m.inited)':         'type mismatch'
+			'm := new_mutex() m.lock()':                             'invalid assignment'
+		} {
+			os.write_file(input, src + '\n@[noalloc; trusted]\nfn C.atomic_load_u64(voidptr) u64\nfn main() { ${stmt} }')!
+			build(input, program) or {
+				assert err.msg().contains(expected), err.msg()
+				continue
+			}
+			assert false, 'unexpectedly compiled ${stmt}'
+		}
+	}
+}
+
+fn test_metal_labeled_loop_and_mach_ports() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_ports_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		input := os.join_path(dir, 'main.c.v')
+		program := os.join_path(dir, 'program')
+		runtime := os.read_file(os.join_path(@VMODROOT, 'vlib', 'runtime', 'free_memory_impl_darwin.c.v'))!
+		decls := runtime.split_into_lines().filter(it.starts_with('fn C.mach_'))
+		assert decls.len == 3
+		os.write_file(input, 'module main\n' + decls.join('\n') + '
+fn main() {
+	host := C.mach_host_self()
+	task := C.mach_task_self()
+	println(host != 0)
+	println(task != 0)
+	println(C.mach_port_deallocate(task, host))
+	mut n := 0
+	again: for {
+		n++
+		for {
+			if n < 4 { continue again }
+			break again
+		}
+	}
+	println(n)
+}
+')!
+		build(input, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\ntrue\n0\n4'
+		for stmt in ['defer { println(3) }', 'for { break missing }', 'for { continue missing }'] {
+			os.write_file(input, 'fn main() { ${stmt} }')!
+			build(input, program) or {
+				assert err.msg().contains('unsupported statement'), err.msg()
+				continue
+			}
+			assert false, 'unexpectedly compiled ${stmt}'
+		}
+	}
+}
+
 fn test_metal_module_init_and_native_mutex() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_mutex_${os.getpid()}')
@@ -1942,6 +2060,25 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == 'second\ntrace\nfirst\nmain\n43\n42\n43\n45\nsaved\ntrue\nfalse'
+		os.write_file(input, 'module main
+const empty_node_value = Node{}
+struct Node {
+mut:
+	name string
+	n int = 42
+}
+fn main() {
+	mut node := empty_node_value
+	node.n = 11
+	println(node.n)
+	println(empty_node_value.n)
+	println(empty_node_value.name.len)
+}
+')!
+		build(input, program)!
+		node := os.exec([program])
+		assert node.exit_code == 0, node.output
+		assert node.output.trim_space() == '11\n42\n0'
 		os.write_file(input, 'const a = read() fn read() int { return a } fn main() {}')!
 		build(input, program) or {
 			assert err.msg().contains('cyclic constant initializer'), err.msg()

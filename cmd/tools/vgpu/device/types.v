@@ -132,3 +132,14 @@ fn optional_guard_end(tokens []Token, first u32) u32 {
 	}
 	return 0
 }
+
+// A jump label must follow break or continue on the same line.
+fn jump_label(src []u8, tokens []Token, i u32) u32 {
+	if tokens[i + 1].kind != u32(Kind.name) { return 0 }
+	mut pos := tokens[i].end
+	for pos < tokens[i + 1].start {
+		if src[pos] == 10 || src[pos] == 13 { return 0 }
+		pos++
+	}
+	return i + 1
+}

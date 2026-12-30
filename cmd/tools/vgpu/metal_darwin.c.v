@@ -18,6 +18,7 @@ fn generate_device_kernel() string {
 		kernel_source('generics.v', $embed_file('device/generics.v').to_string()) or { panic(err) } +
 		kernel_source('arrays.v', $embed_file('device/arrays.v').to_string()) or { panic(err) } +
 		kernel_source('arm64.v', $embed_file('device/arm64.v').to_string()) or { panic(err) } +
+		kernel_source('pthread.v', $embed_file('device/pthread.v').to_string()) or { panic(err) } +
 		kernel_source('atomics.v', $embed_file('device/atomics.v').to_string()) or { panic(err) }
 }
 

@@ -5,7 +5,7 @@ struct State {
 enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
 // Struct declarations reuse function-only bits. NeedsConstructor prevents
 // zero-filling an array of records that require initialization.
-enum { NeedsConstructor = NoReturn, UnionStorage = PointerVarargs, HasReference = PackedArgs, HasAtomic = RequiresUnsafe };
+enum { NeedsConstructor = NoReturn, UnionStorage = PointerVarargs, HasReference = PackedArgs, HasPinnedField = RequiresUnsafe };
 struct Function {
     uint name, file, body, end;
     uint mut_args;
@@ -235,7 +235,7 @@ GPU LITERAL const char *runtime_symbol(uint j) {
         default: return "pthread_mutex_init";
     }
 }
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, AtomicBinding, StructDecl };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, StaticMethod, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, AtomicBinding, RwlockPreference, StructDecl };
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, I8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString, F32, F64, CTimespec, CTm, CTimeval, CTimebase, CMutex, AtomicUintptr,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
@@ -687,7 +687,10 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
         return record;
     } else if (external) {
         if (word(b, i, "bool")) { i++; return Bool; }
-        if (!word(b, i, "C") || b.tokens[i+1].kind != '.' || !word(b, i+2, "ptrdiff_t")) return Void;
+        if (!word(b, i, "C") || b.tokens[i+1].kind != '.') return Void;
+        // Mach port names in the Darwin runtime declarations are 32-bit values.
+        if (word(b, i+2, "host_t") || word(b, i+2, "task_t")) { i += 3; return U32; }
+        if (!word(b, i+2, "ptrdiff_t")) return Void;
         i += 3;
         return Wide;
     } else if (word(b, i, "IError")) type = ErrorValue;
@@ -978,13 +981,16 @@ GPU bool field_section(Input b, LOCAL uint &i, bool writable) {
     return mut;
 }
 
-// Atomic storage is only a record field. Never treat it as a scalar V value.
-GPU bool atomic_field(Input b, uint i) {
-    return word(b, i, "C") && b.tokens[i+1].kind == '.' && word(b, i+2, "atomic_uintptr_t");
+// Atomic and pthread storage can be borrowed but never read as scalar V values.
+GPU uint pinned_field(Input b, uint i) {
+    if (!word(b, i, "C") || b.tokens[i+1].kind != '.') return Void;
+    if (word(b, i+2, "atomic_uintptr_t")) return AtomicUintptr;
+    return pthread_field(b.src, b.tokens[i+2]);
 }
 
 GPU_NOINLINE uint read_field(Input b, LOCAL uint &i, uint file) {
-    if (atomic_field(b, i)) { i += 3; return AtomicUintptr; }
+    uint pinned = pinned_field(b, i);
+    if (pinned) { i += 3; return pinned; }
     return read_type(b, i, false, file);
 }
 
@@ -1016,12 +1022,12 @@ GPU_NOINLINE uint field_type(Input b, uint type, uint name, LOCAL uint &offset, 
     if (type < Record || type >= ArrayUnit) return Void;
     Function f = b.functions[record_id(type)];
     uint value = direct_field(b, f, name, offset, writing);
-    if (value == AtomicUintptr && !address) return Void;
+    if ((value == AtomicUintptr || pthread_bytes(value)) && !address) return Void;
     if (value || writing || !(f.attributes & EmbedsRecord)) return value;
     uint i = f.body;
     uint inner = read_type(b, i, false, f.file);
     value = direct_field(b, b.functions[inner - Record], name, offset, false);
-    if (value == AtomicUintptr) return Void;
+    if (value == AtomicUintptr || pthread_bytes(value)) return Void;
     offset += EmbeddedOffset;
     return value;
 }
@@ -1133,6 +1139,9 @@ GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     // The Darwin FIONREAD request is also used in vlib/os/fd.c.v.
     if (word(b, i, "CLOCK_REALTIME")) return 0;
     if (word(b, i, "CLOCK_MONOTONIC")) return 6;
+    if (word(b, i, "PTHREAD_PROCESS_PRIVATE")) return 2;
+    if (word(b, i, "PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP")) return 0;
+    if (word(b, i, "ETIMEDOUT")) return 60;
     if (word(b, i, "EINTR")) return 4;
     if (word(b, i, "EINVAL")) return 22;
     if (word(b, i, "SIG_BLOCK")) return 1;
@@ -1693,7 +1702,7 @@ GPU void index_program(Input b) {
             if (instance) f.limit = t[i++].end;
             f.file = file;
             uint alignment = 0;
-            bool flags = false;
+            bool flags = false, trusted = false;
             bool cinit = globals && t[i].kind == '@' && t[i+1].kind == '[' &&
                          word(b, i+2, "cinit") && t[i+3].kind == ']';
             if (cinit) {
@@ -1705,12 +1714,6 @@ GPU void index_program(Input b) {
             }
             while (t[i].kind == '@' && t[i+1].kind == '[') {
                 uint attr = i+2;
-                // Explicit C declarations already use this calling convention.
-                if (word(b, attr, "trusted") && t[attr+1].kind == ']' &&
-                    word(b, attr+2, "fn") && word(b, attr+3, "C") && t[attr+4].kind == '.') {
-                    i = attr+2;
-                    break;
-                }
                 if (word(b, attr, "flag") && t[attr+1].kind == ']' &&
                     word(b, attr+2+uint(word(b, attr+2, "pub")), "enum")) {
                     i = attr+2;
@@ -1727,6 +1730,7 @@ GPU void index_program(Input b) {
                         if (!alignment) return fail(b, attr+2, 3);
                         attr += 2;
                     } else if (word(b, attr, "unsafe")) f.attributes |= RequiresUnsafe;
+                    else if (word(b, attr, "trusted")) trusted = true;
                     else if (word(b, attr, "noreturn")) f.attributes |= NoReturn;
                     else if (word(b, attr, "if") && t[attr+1].kind == Name && t[attr+2].kind == '?') {
                         // Optional defines are off in this target, just as in $if.
@@ -1748,6 +1752,8 @@ GPU void index_program(Input b) {
                 }
                 i = attr+1;
             }
+            if (trusted && (!word(b, i, "fn") || !word(b, i+1, "C") || t[i+2].kind != '.'))
+                return fail(b, i, 2);
             // Struct constructors already allocate process-lifetime heap storage.
             if (t[i].kind == '@' && t[i+1].kind == '[' && t[i+3].kind == ']' &&
                 (word(b, i+2, "params") || word(b, i+2, "heap")) &&
@@ -1978,11 +1984,11 @@ GPU void index_program(Input b) {
                             if (!layout || t[i+1].kind == '=' || required_field(b, i+1)) return fail(b, i, 3);
                             f.second = max(f.second, uchar(layout & 15));
                         }
-                        uint type;
-                        if (atomic_field(b, i)) {
-                            type = read_field(b, i, file);
+                        uint type = pinned_field(b, i);
+                        if (type) {
+                            i += 3;
                             if (t[i].kind == '=') return fail(b, i, 3);
-                            f.attributes |= HasAtomic;
+                            f.attributes |= HasPinnedField;
                         } else type = declared_type(b, i, file);
                         if (!type) return fail(b, i, 3);
                         if (record_array(type)) f.second |= owns_records;
@@ -2095,10 +2101,13 @@ GPU void index_program(Input b) {
                         i += t[i+1].kind == '.' ? 4 : 2;
                         if (t[i].kind == StringLit) i++;
                         if (t[i].kind != ')') return fail(b, i, 3);
-                    } else if (!storage && t[i].kind == '&') {
+                    } else if (!storage && (t[i].kind == '&' ||
+                               (t[i].kind == Name && t[i+1].kind == '{'))) {
                         if (initializers == 255) return fail(b, i, 11);
+                        bool reference = t[i].kind == '&';
                         f.result = read_type(b, i, false, file);
-                        if (!record_ref(f.result) || t[i].kind != '{' || t[i+1].kind != '}')
+                        if ((reference ? !record_ref(f.result) : f.result < Record || f.result >= Reference) ||
+                            t[i].kind != '{' || t[i+1].kind != '}')
                             return fail(b, i, 3);
                         f.kind = StartupDecl;
                         f.second = uchar(initializers++);
@@ -2297,13 +2306,18 @@ GPU void index_program(Input b) {
                         if (!valid_atomic(b, f, binding)) return fail(b, f.name, 3);
                         f.kind = AtomicBinding;
                         f.body = binding;
+                    } else if (word(b, f.name, "pthread_rwlockattr_setkind_np")) {
+                        if (f.kind != Plain || f.attributes || f.argc != 2 || f.result != I32 ||
+                            param_type(b, f, 0) != Opaque || param_type(b, f, 1) != I32)
+                            return fail(b, f.name, 3);
+                        f.kind = RwlockPreference;
                     }
                     if (previous) {
                         if (!same_c_signature(b, b.functions[previous-1], f)) return fail(b, f.name, 4);
                         next_symbol--;
                         continue;
                     }
-                    if (binding) {
+                    if (binding || f.kind == RwlockPreference) {
                         next_symbol--; // emitted inline, no undefined Mach-O symbol
                         b.functions[id] = f;
                         continue;

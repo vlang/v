@@ -148,6 +148,9 @@ build selectors are needed.
 - Local declarations, assignment, integer updates, `if`/`else if`/`else` statements, and
   `if` expressions in assignments and returns. Loops support conditions, integer ranges,
   and array or string iteration with an optional index, including `break` and `continue`.
+  An unconditional loop uses `for { ... }`. A label such as `outer: for { ... }` allows
+  `break outer` or `continue outer` from a nested loop. A `defer` block is accepted only
+  when empty or when compile-time conditions exclude all its statements.
 - String comparisons, `.len`, `.starts_with()`, indexing and slicing. String indices count
   UTF-8 bytes. Indexing and iteration yield `u8` values. Slices copy their bytes.
   Strings are NUL-terminated and cannot contain embedded NUL bytes.
@@ -181,8 +184,8 @@ build selectors are needed.
   imported constant takes its element type from the first value and runs once during startup.
   Constant maps accept string literal keys and values of one kind
   (strings, nonnegative integers, booleans or nonempty arrays of string literals).
-  The entry point builds these maps and
-  references such as `const settings = &Settings{}` once.
+  The entry point builds these maps, default struct values such as `const empty = Node{}`
+  and references such as `const settings = &Settings{}` once.
   A constant may call a local zero-argument function returning one ordinary value.
   Local and imported calls with one string literal argument are also supported.
   The generated entry point evaluates these calls once before `main`, ordering dependencies
@@ -348,7 +351,8 @@ build selectors are needed.
   V declarations of `struct C.Name` may have `@[typedef]`, scalar or pointer fields, named
   callback fields and fixed arrays of integers or `char`. These fields may use integer aliases
   and named array lengths from the same module. The compiler accepts `<dirent.h>`.
-  C records other than the atomic storage and Darwin time layouts below remain opaque.
+  C records other than the atomic, pthread and Darwin time layouts below remain opaque.
+  C signatures accept Darwin Mach port names `C.host_t` and `C.task_t` as 32-bit unsigned values.
   The target skips the Linux-only `<sys/timerfd.h>` include and accepts the time module's
   LegacySupport include path without opening any headers.
   The caller must declare the correct ABI. The target defines the Darwin error numbers
@@ -356,6 +360,14 @@ build selectors are needed.
   request for `C.ioctl`. A C call can borrow a mutable local `int` as a `voidptr` using `&n`.
   It also defines `C.STDIN_FILENO`, `C.STDOUT_FILENO` and `C.STDERR_FILENO`.
   Repeated declarations share a symbol when their signatures agree.
+- Darwin V structs can hold `C.pthread_mutex_t`, `C.pthread_rwlock_t`, `C.pthread_cond_t`,
+  `C.pthread_rwlockattr_t` and `C.pthread_condattr_t` fields. Each instance owns separate
+  storage. Initialize and destroy it explicitly using the matching pthread calls. Pass
+  `&m.mutex` directly to the C call. Use a mutable reference to share a lock across methods.
+  Reading or copying the opaque field as a value is unsupported. Darwin keeps its default
+  scheduling policy for `pthread_rwlockattr_setkind_np`, which returns zero. The target
+  defines `C.PTHREAD_PROCESS_PRIVATE`, `C.PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP`
+  and `C.ETIMEDOUT`. Explicit C functions accept `@[noalloc; trusted]`.
 - The GPU lowers the V declarations of `C.atomic_load_*`, `C.atomic_store_*`, exchange,
   compare-exchange (weak and strong), fetch-add and fetch-subtract directly to ARM64 for
   `byte`, `u16`, `u32`, `u64` and `ptr`. Failed comparisons update the expected value.
@@ -365,6 +377,8 @@ build selectors are needed.
   `C.atomic_thread_fence` and a yield instruction for `C.cpu_relax`. No C header is read.
   A `C.atomic_uintptr_t` field provides zero-initialized storage. Pass its address to an
   atomic operation with `voidptr(&ch.write_adr)` in a `.c.v` file or an `unsafe` block.
+  In a `.c.v` file, the first argument of a matching-width atomic operation can take
+  `&m.inited` directly for a `u32` or `u64` field. Calls accept nonnegative `u32` literals.
   Use naturally aligned storage of the matching width and keep it alive during access.
   `IError` fields can default to `none`. Test them with `is none` or `!is none`.
 - Borrow a mutable `int` or `i32` local for a matching output parameter with `&n`.
