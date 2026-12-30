@@ -334,6 +334,114 @@ fn test_pop_left_keeps_live_views_shared() ! {
 }', config)! == [Status.disproved]
 }
 
+fn test_pop_left_updates_live_slices_at_the_original_offset() ! {
+	config := appends_config() or { return }
+	source := 'fn shifted() {
+	mut a := [3, 7, 11, 13]
+	saved := (a[..])
+	part := saved[1..]
+	x := a.pop_left()
+	assert x == 3 && a.len == 3 && saved.len == 4
+	later := (a[..])
+	a[0] = 8
+	a[1] += 1
+	assert saved[0] == 3 && saved[1] == 8 && saved[2] == 12
+	assert part[0] == 8 && later[1] == 12
+	y := a.pop_left()
+	a[0] = 9
+	assert y == 8 && saved[2] == 9 && part[1] == 9 && later[1] == 9
+	a.pop()
+	a[0] = 10
+	assert saved[2] == 9 && a[0] == 10
+}
+fn conditional(take bool) {
+	mut a := [3, 7, 11]
+	saved := (a[..])
+	if take { a.pop_left() }
+	a[0] = 9
+	assert saved[0] == if take { 3 } else { 9 }
+	assert saved[1] == if take { 9 } else { 7 }
+}
+fn conditional_store(take bool) {
+	mut a := [3, 7, 11]
+	saved := (a[..])
+	a.pop_left()
+	if take { a[0] = 9 }
+	assert saved[1] == if take { 9 } else { 7 }
+	a[1] = 12
+	assert saved[2] == 12 && saved[1] == a[0]
+}
+fn capacity() {
+	mut a := []int{len: 3, cap: 5, init: 7}
+	saved := (a[..])
+	a.pop_left()
+	a << [10, 11]
+	a[0] = 8
+	assert saved[1] == 8 && a[2] == 10
+	a << 12
+	a[0] = 9
+	assert saved[1] == 8 && a[0] == 9
+}
+fn copied() {
+	src := [1, 2, 3, 4]
+	mut a := src[1..]
+	saved := (a[..])
+	if a.len > 0 { a.pop_left() }
+	a[0] = 8
+	assert saved[1] == 8 && src[2] == 3
+}'
+	for bits in [32, 64] {
+		program := generate_partial('live.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 12
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_pop_left_checks_shifted_stores_and_mutable_aliases() ! {
+	config := appends_config() or { return }
+	source := 'fn stale() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a.pop_left()
+	a[0] = 9
+	assert part[0] == 2
+}
+fn bounds() {
+	mut a := [1]
+	part := (a[..])
+	a.pop_left()
+	assert part[0] == 1
+	a[0] = 2
+}
+fn shared() {
+	mut a := [1, 2, 3]
+	mut part := unsafe { a[..] }
+	a.pop_left()
+	part[1] = 4
+	assert a[0] == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('live.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == ['bounds element index is in bounds: a[0]',
+			'shared assertion: assert a[0] == 2', 'shared element index is in bounds: a[0]',
+			'stale assertion: assert part[0] == 2'], failures.str()
+	}
+}
+
 fn test_array_alias_constructors_preserve_elements_and_pop_effects() ! {
 	config := appends_config() or { return }
 	source := 'type Values = []int

@@ -614,11 +614,16 @@ fn (g &Generator) is_local_array_pop(node &flat.Node, state State) bool {
 		&& g.local_pop_type(owner, array, state) != none
 }
 
+// An immutable slice can keep the buffer alive without sharing the
+// owner's header. A mutable alias can also write through the slice.
+fn (g &Generator) can_pop_left(name string, array Value) bool {
+	if g.escaped_terms[array.term] { return false }
+	return !g.escaped[name] || (!g.aliases_memory && array.term in g.array_buffers)
+}
+
 // Read the removed element before shortening the array. The old last
 // index is the new length, while the first element is always at zero.
 fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, result_type Scalar, from_left bool, mut state State) Value {
-	// A pop may reuse the term with a shorter length or allocate a smaller buffer.
-	g.array_spare.delete(array.term)
 	count := constant_length(array.length)
 	length := if count > 0 {
 		'(_ bv${count - 1} ${g.word_bits})'
@@ -637,6 +642,8 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 		tail := g.fresh_array(array.element_type)
 		g.inherit_array_buffer(tail, array.term)
 		g.record_slice(tail, array.term, '(_ bv1 ${g.word_bits})', length)
+		// Both length and capacity decrease by one.
+		if spare := g.array_spare[array.term] { g.array_spare[tail] = spare }
 		tail
 	} else if g.shares_locals && g.escaped[name] && !g.aliases_memory
 		&& !g.escaped_terms[array.term] && (array.term in g.array_buffers
@@ -644,6 +651,8 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 		// A pop from the end detaches a managed buffer with live slices.
 		g.copied_array_term(array)
 	} else {
+		// The same term now has a different length.
+		g.array_spare.delete(array.term)
 		array.term
 	}
 	state.bindings[name] = Binding{
@@ -1358,13 +1367,31 @@ fn is_append(node &flat.Node) bool {
 	return node.kind == .infix && node.op == .left_shift && node.children_count == 2
 }
 
+// Mirror stores in the original buffer for slices saved before pop_left.
+// Only writes known to fit can keep the tail attached to this buffer.
+fn (mut g Generator) store_in_tail(array Value, updated string, index string, length string, count int) {
+	if !g.shares_locals || g.aliases_memory { return }
+	tail := g.array_tail(array.term) or { return }
+	if tail.length != array.length { return }
+	mut stored := tail.source
+	for i in 0 .. count {
+		key := if i == 0 { index } else { '(bvadd ${index} (_ bv${i} ${g.word_bits}))' }
+		stored = '(store ${stored} (bvadd ${tail.start} ${key}) (select ${updated} ${key}))'
+	}
+	root := g.array_term(array.element_type, stored)
+	g.inherit_array_buffer(root, tail.source)
+	if origin := g.array_copies[tail.source] { g.array_copies[root] = origin }
+	g.record_slice(updated, root, tail.start, length)
+}
+
 // Growth moves the owner to a fresh buffer. An append within the known
 // capacity keeps the old buffer and consumes some of its remaining slots.
 fn (mut g Generator) record_append(node &flat.Node, array Value, term string, count int, state State) {
 	spare := g.array_spare[array.term] or { return }
+	owner := g.a.child_node(node, 0).value
 	rhs := g.a.child(node, 1)
 	if count < 0 || array.term !in g.array_buffers || g.escaped_terms[array.term]
-		|| g.aliases_memory || g.unsafe_depth > 0 || g.escaped_header(g.a.child_node(node, 0).value)
+		|| g.aliases_memory || g.unsafe_depth > 0 || g.escaped_header(owner)
 		|| !g.is_stable_operand(rhs, state) || (g.has_index(rhs) && g.is_method_name('[]')) {
 		return
 	}
@@ -1372,6 +1399,9 @@ fn (mut g Generator) record_append(node &flat.Node, array Value, term string, co
 		g.array_buffers[term] = term
 	} else {
 		g.array_spare[term] = spare - count
+		if g.escaped[owner] {
+			g.store_in_tail(array, term, array.length, state.bindings[owner].value.length, count)
+		}
 	}
 }
 
@@ -1456,7 +1486,6 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 		}
 		if g.escaped_terms[array.term] { g.escaped_terms[term] = true }
 		g.inherit_array_buffer(term, array.term)
-		g.record_append(node, array, term, known, state)
 		if known >= 0 {
 			if array.element_type.is_scalar() || array.element_type.is_float() {
 				for index in 0 .. known {
@@ -1469,6 +1498,7 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 			...state.bindings[owner.value]
 			value: Value{ ...array, term: term, length: length }
 		}
+		g.record_append(node, array, term, known, state)
 		return
 	}
 	value := if opaque_elements {
@@ -1771,7 +1801,12 @@ fn (mut g Generator) store_element(name string, array Value, index string, term 
 	// The array still shares the buffer it shared before.
 	if g.escaped_terms[array.term] { g.escaped_terms[updated] = true }
 	g.inherit_array_buffer(updated, array.term)
-	if origin := g.array_copies[array.term] { g.array_copies[updated] = origin }
+	if origin := g.array_copies[array.term] {
+		g.array_copies[updated] = origin
+		if length == array.length && g.escaped[name] {
+			g.store_in_tail(array, updated, index, length, 1)
+		}
+	}
 	if length == array.length {
 		if spare := g.array_spare[array.term] { g.array_spare[updated] = spare }
 		if choice := g.known_array_choice(array) {
@@ -1810,11 +1845,10 @@ fn (g &Generator) sequence_bound(value Value) int {
 	return g.sequence_bounds[value.length] or { constant_length(value.length) }
 }
 
-// A tail refers to its source at an offset. A store or append changes
-// the term and prevents using that offset for the entire array.
+// Use an offset only when the entire tail still refers to that source.
 fn (g &Generator) array_origin(value Value) (string, string) {
-	if origin := g.array_copies[value.term] {
-		if origin.base == value.term && origin.length == value.length {
+	if origin := g.array_tail(value.term) {
+		if origin.length == value.length {
 			return origin.source, origin.start
 		}
 	}
@@ -1850,7 +1884,7 @@ fn (mut g Generator) merge_sequence(node &flat.Node, condition string, left Valu
 		if origin.base == other.base { g.array_copies[term] = origin }
 	}
 	// After a conditional pop_left, use the same branch for the length
-	// and the start of the remaining elements in the private buffer.
+	// and the start of the remaining elements in the same buffer.
 	if term in g.array_buffers && term !in g.array_copies && !g.escaped_terms[term]
 		&& (left.term in g.array_copies || right.term in g.array_copies) {
 		a, start_a := g.array_origin(left)

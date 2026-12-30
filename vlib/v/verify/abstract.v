@@ -455,11 +455,9 @@ fn (mut g Generator) refresh_after_write(node &flat.Node, previous string, updat
 			if before != '' && !g.escaped_terms[updated] && g.is_shared_view(binding)
 				&& ((written != '' && g.array_buffers[value.term] == written)
 					|| (before in g.array_choices && after in g.array_choices)) {
-				if view := g.array_copies[value.term] {
-					if view.base == value.term && view.source == before {
-						g.inherit_array_buffer(fresh.term, after)
-						g.record_slice(fresh.term, after, view.start, value.length)
-					}
+				if source, start := g.updated_view(value.term, before, after) {
+					g.inherit_array_buffer(fresh.term, source)
+					g.record_slice(fresh.term, source, start, value.length)
 				}
 			}
 			state.bindings[name] = Binding{
@@ -1672,7 +1670,7 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 		state.path = g.path_and(state.path, nonempty)
 	}
 	// Unknown element copies or shared headers still need the abstract call.
-	if pop && (method == 'pop' || (!g.escaped[receiver.value] && !g.escaped_terms[value.term])) {
+	if pop && (method == 'pop' || g.can_pop_left(receiver.value, value)) {
 		if result_type := g.local_pop_type(receiver, value, state) {
 			g.check_local_effect(node)!
 			return g.pop_element(node, receiver.value, value, result_type, method == 'pop_left', mut state)

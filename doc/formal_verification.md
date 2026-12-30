@@ -1008,14 +1008,20 @@ a fresh string. It leaves the effects of a call on a potentially shared array he
 or an array of records abstract.
 
 The built-in `a.pop_left()` checks for a nonempty array even when you discard
-the result. On an unshared mutable local array of tracked scalars, it returns
-the first element and shortens the array by one. For example, after
+the result. On a mutable local array of tracked scalars, it returns the first
+element and shortens the array by one. For example, after
 `mut a := [3, 7, 11]` and `x := a.pop_left()`, the verifier proves `x == 3`,
 `a.len == 2` and `a[0] == 7`. If only one branch removes the first element,
 the verifier can track which element comes first when both branches keep
-the same underlying data. The runtime advances the start of the array,
-so writes can still affect a live slice. The verifier leaves the effects of
-`pop_left()` abstract when the buffer may be shared.
+the same underlying data.
+
+A live slice saved before `pop_left()` keeps its original start and length.
+For example, save `part := (a[..])` before removing `3` above. Then `a[0] = 9`
+changes `part[1]` to `9` and leaves `part[0] == 3`. The verifier follows these
+writes while it can identify the shared buffer and the offsets. Removing the
+first element reduces length and capacity together, so the same number of
+appended elements will still fit. If a mutable alias can also write through
+the slice, the verifier keeps the effects of `pop_left()` abstract.
 
 For `type Values = []int`, the verifier tracks a fresh array created with
 `Values{}`, `Values([])`, `Values{len: 2, init: 7}` or `Values([1, 2])`. In the last case,

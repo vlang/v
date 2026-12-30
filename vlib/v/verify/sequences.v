@@ -1416,8 +1416,14 @@ fn (mut g Generator) inherit_array_buffer(term string, source string) {
 // fold through another view, but must stop at an independent copy.
 fn (mut g Generator) record_slice(term string, source string, start string, length string) {
 	origin := g.array_copies[source] or { ArrayCopy{} }
-	nested := origin.base == source && (!g.escaped_terms[term]
-		|| (g.escaped_terms[source] && g.array_buffers[source] == g.array_buffers[origin.source]))
+	// A shifted owner must keep its own allocation as the source, even
+	// if the initial contents came from an independent clone.
+	same_buffer := g.array_buffers[source] == g.array_buffers[origin.source]
+	nested := origin.base == source && if g.escaped_terms[term] {
+		g.escaped_terms[source] && same_buffer
+	} else {
+		g.array_buffers[term] != g.array_buffers[source] || same_buffer
+	}
 	g.array_copies[term] = ArrayCopy{
 		base:   term
 		source: if nested { origin.source } else { source }
@@ -1460,6 +1466,32 @@ fn (mut g Generator) store_in_branch(element Scalar, condition string, updated s
 	return term
 }
 
+// A tail can still write into its source allocation. A clone may have
+// the same initial cells, but writes to it never reach the original.
+fn (g &Generator) array_tail(term string) ?ArrayCopy {
+	origin := g.array_copies[term] or { return none }
+	if origin.base != term || term !in g.array_buffers
+		|| g.array_buffers[term] != g.array_buffers[origin.source] {
+		return none
+	}
+	return origin
+}
+
+// A view saved before pop_left keeps its original offset. For a view
+// saved between two pops, include the offset of the intermediate tail.
+fn (g &Generator) updated_view(term string, before string, after string) ?(string, string) {
+	view := g.array_copies[term] or { return none }
+	if view.base != term { return none }
+	if view.source == before { return after, view.start }
+	old := g.array_tail(before)?
+	next := g.array_tail(after)?
+	if old.start != next.start { return none }
+	if view.source == old.source { return next.source, view.start }
+	middle := g.array_tail(view.source)?
+	if middle.source != old.source { return none }
+	return next.source, '(bvadd ${middle.start} ${view.start})'
+}
+
 // Match the view to its own buffer. A view unrelated to both branches
 // is disjoint from either store.
 fn (g &Generator) array_write_for_view(term string, previous string, updated string) (string, string) {
@@ -1500,6 +1532,20 @@ fn (mut g Generator) merge_array_views(condition string, yes State, no State, jo
 		if left == right { continue }
 		if value.term in g.array_buffers {
 			sources['${left} ${right}'] = value.term
+			// A conditional write through a tail also changes the original
+			// buffer. Join that buffer once for all views saved before the pop.
+			if !g.escaped[name] || value.term in g.array_copies || g.escaped_terms[value.term] {
+				continue
+			}
+			a := g.array_tail(left) or { continue }
+			b := g.array_tail(right) or { continue }
+			if a.start != b.start || a.length != value.length || b.length != value.length
+				|| g.array_copies[a.source].base != g.array_copies[b.source].base {
+				continue
+			}
+			source := g.store_in_branch(value.element_type, condition, a.source, b.source)
+			g.record_slice(value.term, source, a.start, value.length)
+			sources['${a.source} ${b.source}'] = source
 		} else if value.fixed_length < 0 && !g.escaped_terms[value.term] && !g.escaped_header(name)
 			&& left in g.array_buffers && right in g.array_buffers
 			&& g.array_buffers[left] != g.array_buffers[right] {

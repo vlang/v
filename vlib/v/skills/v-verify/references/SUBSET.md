@@ -299,17 +299,22 @@ fn main() {
 ```
 
 Guard the built-in `a.pop_left()` against an empty array even when discarding
-its result. On an unshared local integer array, it returns the first element
-and leaves the remaining elements in order.
+its result. On a local integer array, it returns the first element and
+leaves the remaining elements in order. A live slice keeps its original
+start and length. After one removal, writing to `a[0]` updates `saved[1]`
+in the full view saved below.
 
 ```v compile
 module main
 
 fn main() {
 	mut a := [3, 7, 11]
+	saved := (a[..])
 	x := a.pop_left()
 	assert x == 3 && a.len == 2
 	assert a[0] == 7
+	a[0] = 9
+	assert saved.len == 3 && saved[0] == 3 && saved[1] == 9
 	if a.len > 0 {
 		a.pop_left()
 	}
