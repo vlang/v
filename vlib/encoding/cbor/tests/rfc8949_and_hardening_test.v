@@ -1908,3 +1908,93 @@ fn test_encode_rejects_unsupported_sum_type_directly() {
 		assert err.msg() == 'cbor: unsupported type IntOrText', 'unexpected error: ${err.msg()}'
 	}
 }
+
+// Nil pointers and `none` have no data to lose, so they stay `null`.
+
+struct NilableNode {
+	v    int
+	next &NilableNode = unsafe { nil }
+}
+
+struct NilableHandles {
+	ptr      voidptr
+	num      &int     = unsafe { nil }
+	callback fn (int) = unsafe { nil }
+}
+
+struct OptionalSumType {
+	value ?IntOrText
+}
+
+fn assert_encodes[T](val T, expected string) {
+	for canonical in [false, true] {
+		got := cbor.encode(val, cbor.EncodeOpts{ canonical: canonical }) or {
+			assert false, 'canonical=${canonical}: unexpected error: ${err.msg()}'
+			return
+		}
+		assert got.hex() == expected
+	}
+}
+
+fn assert_unsupported[T](val T, type_name string) {
+	for canonical in [false, true] {
+		if got := cbor.encode(val, cbor.EncodeOpts{ canonical: canonical }) {
+			assert false, 'expected ${type_name} to error, got ${got.hex()}'
+		} else {
+			assert err.msg() == 'cbor: unsupported type ${type_name}'
+		}
+	}
+}
+
+fn test_encode_nil_pointers_as_null() {
+	assert_encodes(NilableNode{ v: 7 }, 'a2617607646e657874f6')
+	assert_encodes(unsafe { voidptr(nil) }, 'f6')
+	assert_encodes(unsafe { &int(nil) }, 'f6')
+	assert_encodes([unsafe { &int(nil) }], '81f6')
+	assert_encodes({
+		'a': unsafe { voidptr(nil) }
+	}, 'a16161f6')
+	got := cbor.encode(NilableHandles{}, cbor.EncodeOpts{})!
+	assert got.hex() == 'a363707472f6636e756df66863616c6c6261636bf6'
+}
+
+fn test_encode_rejects_non_nil_pointers() {
+	node := &NilableNode{
+		v: 1
+	}
+	num := 5
+	nums := []&int{len: 1, init: &num}
+	assert_unsupported(NilableNode{ v: 7, next: node }, '&NilableNode')
+	assert_unsupported(voidptr(node), 'voidptr')
+	assert_unsupported(&num, '&int')
+	assert_unsupported(nums, '&int')
+	assert_unsupported({
+		'a': &num
+	}, '&int')
+	assert_unsupported(NilableHandles{ callback: fn (_ int) {} }, 'fn (int)')
+}
+
+fn test_encode_options_outside_struct_fields() {
+	assert_encodes(?int(none), 'f6')
+	assert_encodes(?int(5), '05')
+	assert_encodes(?string('a'), '6161')
+	assert_encodes([?int(5), none], '8205f6')
+	assert_encodes({
+		'a': ?int(5)
+		'b': ?int(none)
+	}, 'a26161056162f6')
+	assert_encodes([?[]?int([?int(1), none]), none], '828201f6f6')
+}
+
+fn test_encode_optional_time_outside_struct_fields() {
+	assert_encodes(?time.Time(none), 'f6')
+	assert_encodes([?time.Time(time.unix(1)), none], '82c101f6')
+}
+
+fn test_encode_rejects_option_of_unsupported_type() {
+	assert_encodes(?IntOrText(none), 'f6')
+	assert_encodes(OptionalSumType{}, 'a16576616c7565f6')
+	assert_unsupported(?IntOrText(IntOrText(5)), 'IntOrText')
+	assert_unsupported([?IntOrText(IntOrText(5))], 'IntOrText')
+	assert_unsupported(OptionalSumType{ value: IntOrText(5) }, 'IntOrText')
+}

@@ -66,8 +66,14 @@ fn main() {
 }
 ```
 
-Optional fields (`?T`) encode as CBOR `null` when set to `none`. Enums
-encode as their underlying integer.
+Optional values (`?T`) encode as CBOR `null` when set to `none`, and as their
+payload otherwise; this applies to struct fields, array elements and map values.
+Nil pointers and nil functions also encode as `null`. Enums encode as their
+underlying integer.
+
+Encoding a value of an unsupported type returns an error that names the type.
+Unsupported types include sum types other than `Value`, interfaces, and non-nil
+pointers and functions.
 
 Embedded structs encode as nested maps under their type names, preserving the
 existing CBOR wire format. Decoding also accepts their promoted fields in the
