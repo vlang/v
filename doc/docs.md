@@ -6445,6 +6445,10 @@ fn multi_return(v int) !(int, int) {
 }
 ```
 
+An individual return value can also be optional. For example, a module can return
+`(?&Item, int)` from a lookup. The status code is available even when the item is absent.
+On success, unwrapping the option gives a reference to the original item.
+
 #### Handling options/results
 
 There are four ways of handling an option/result. The first method is to
