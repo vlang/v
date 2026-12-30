@@ -13,7 +13,12 @@ fn (mut g Generator) check_array_source(id flat.NodeId, value Value, mutable boo
 	node := g.a.node(id)
 	if node.kind in [.array_literal, .array_init]
 		|| (value.alias_name != '' && g.fresh_array_constructor(node)) {
-		if value.element_type != .opaque { g.array_buffers[value.term] = value.term }
+		if value.element_type != .opaque {
+			g.array_buffers[value.term] = value.term
+			if mutable && value.alias_name == '' {
+				if spare := g.initial_array_spare(node) { g.array_spare[value.term] = spare }
+			}
+		}
 		return
 	}
 	if node.kind == .index && node.value == 'range' && value.term in g.array_copies
@@ -32,6 +37,32 @@ fn (mut g Generator) check_array_source(id flat.NodeId, value Value, mutable boo
 		}
 		g.alias_array(node, value, state)!
 	}
+}
+
+// A plain literal starts full. The runtime allocates max(len, cap) slots
+// for an initializer. Read only literal sizes, without evaluating them again.
+fn (g &Generator) initial_array_spare(node &flat.Node) ?int {
+	if node.kind == .array_literal && !g.a.children_of(node).any(g.is_spread(it)) {
+		return 0
+	}
+	if node.kind != .array_init { return none }
+	mut length := 0
+	mut capacity := 0
+	for id in g.a.children_of(node) {
+		field := g.a.node(id)
+		if field.value !in ['len', 'cap'] { continue }
+		if field.children_count != 1 { return none }
+		size := g.a.child_node(field, 0)
+		if size.kind != .int_literal { return none }
+		value := g.integer_literal(size, false) or { return none }
+		if value.literal_integer > max_i32 { return none }
+		if field.value == 'len' {
+			length = int(value.literal_integer)
+		} else {
+			capacity = int(value.literal_integer)
+		}
+	}
+	return if capacity > length { capacity - length } else { 0 }
 }
 
 // alias_array records that `value`, which becomes a local array, can share its
@@ -543,6 +574,8 @@ fn (g &Generator) is_local_array_pop(node &flat.Node, state State) bool {
 // The old last index is the new length. The remaining elements keep
 // their values and a slice of the original array keeps its own length.
 fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, mut state State) Value {
+	// A pop may reuse the term with a shorter length or allocate a smaller buffer.
+	g.array_spare.delete(array.term)
 	count := constant_length(array.length)
 	length := if count > 0 {
 		'(_ bv${count - 1} ${g.word_bits})'
@@ -1032,6 +1065,23 @@ fn is_append(node &flat.Node) bool {
 	return node.kind == .infix && node.op == .left_shift && node.children_count == 2
 }
 
+// Growth moves the owner to a fresh buffer. An append within the known
+// capacity keeps the old buffer and consumes some of its remaining slots.
+fn (mut g Generator) record_append(node &flat.Node, array Value, term string, count int, state State) {
+	spare := g.array_spare[array.term] or { return }
+	rhs := g.a.child(node, 1)
+	if count < 0 || array.term !in g.array_buffers || g.escaped_terms[array.term]
+		|| g.aliases_memory || g.unsafe_depth > 0 || g.escaped_header(g.a.child_node(node, 0).value)
+		|| !g.is_stable_operand(rhs, state) || (g.has_index(rhs) && g.is_method_name('[]')) {
+		return
+	}
+	if count > spare {
+		g.array_buffers[term] = term
+	} else {
+		g.array_spare[term] = spare - count
+	}
+}
+
 fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	owner := g.a.child_node(node, 0)
 	if unmodeled := g.opaque_operand(g.a.child(node, 0), state) {
@@ -1112,6 +1162,7 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 		}
 		if g.escaped_terms[array.term] { g.escaped_terms[term] = true }
 		g.inherit_array_buffer(term, array.term)
+		g.record_append(node, array, term, known, state)
 		if known >= 0 {
 			if array.element_type.is_scalar() || array.element_type.is_float() {
 				for index in 0 .. known {
@@ -1138,6 +1189,7 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	}
 	length := g.grown_length(node, array.length, '(_ bv1 ${g.word_bits})', false, mut state)
 	g.store_element(owner.value, array, array.length, value.term, length, mut state)
+	g.record_append(node, array, state.bindings[owner.value].value.term, 1, state)
 }
 
 // The most elements an append copies one by one.
@@ -1392,6 +1444,7 @@ fn (mut g Generator) store_element(name string, array Value, index string, term 
 	g.inherit_array_buffer(updated, array.term)
 	if origin := g.array_copies[array.term] { g.array_copies[updated] = origin }
 	if length == array.length {
+		if spare := g.array_spare[array.term] { g.array_spare[updated] = spare }
 		if choice := g.known_array_choice(array) {
 			g.array_choices[updated] = ArrayChoice{
 				...choice

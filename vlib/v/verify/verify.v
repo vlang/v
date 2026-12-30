@@ -279,7 +279,9 @@ mut:
 	array_copies  map[string]ArrayCopy
 	// Map array terms to their original allocation. A missing entry can
 	// alias any buffer, even if its current contents have a fresh term.
-	array_buffers  map[string]string
+	array_buffers map[string]string
+	// Unused slots in a local owner's buffer, when known for this array term.
+	array_spare    map[string]int
 	array_choices  map[string]ArrayChoice
 	array_searches map[string]ArraySearch
 	array_cells    []ArrayCell
@@ -761,7 +763,7 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	}
 	node := g.a.node(id)
 	before := g.memory_epoch
-	previous := if node.kind == .index_assign && g.shares_locals && g.array_copies.len > 0 {
+	previous := if node.kind in [.index_assign, .expr_stmt] && g.shares_locals && g.array_copies.len > 0 {
 		g.written_array_term(node, state)
 	} else {
 		''
@@ -776,7 +778,10 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		}
 	}
 	if g.shares_locals && g.writes_local_memory(node, state) {
-		g.refresh_after_write(node, previous, g.written_array_term(node, state), mut state)!
+		updated := g.written_array_term(node, state)
+		// Only an append known to fit keeps the old views tied to the owner.
+		in_place := node.kind == .index_assign || updated in g.array_spare
+		g.refresh_after_write(node, if in_place { previous } else { '' }, updated, mut state)!
 	}
 }
 

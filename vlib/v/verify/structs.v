@@ -1632,6 +1632,9 @@ fn (mut g Generator) assign_header(node &flat.Node, lhs &flat.Node, name string,
 		return g.failure(lhs, 'expected a struct field')
 	}
 	g.forget_value(rhs_id, mut state)!
+	if lhs.value == 'cap' {
+		g.array_spare.delete(state.bindings[name].value.term)
+	}
 	if lhs.value in ['flags', 'offset'] {
 		// The runtime uses both to locate the managed buffer's slice marker.
 		g.forget_array_buffer(state.bindings[name].value.term)

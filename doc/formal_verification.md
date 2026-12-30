@@ -931,9 +931,18 @@ For example, given `mut a := [1, 2, 3]` and either `part := (a[1..])` or
 `part[1] == 3`. A clone taken before the write still contains `2` and `3`.
 The verifier follows direct indexed writes with side-effect-free operands while
 it can identify the source array and the slice's offset. This also works for
-nested slices and for branches that preserve the same relationship. An append
-can move the source to a new buffer. When sharing becomes uncertain, the
-verifier keeps the slice's length and treats its elements as unknown.
+nested slices and for branches that preserve the same relationship.
+
+An append can move the source to a new buffer. A plain array literal starts
+full. With `mut a := [1, 2, 3]` and `part := (a[1..])`, appending `a << 4`
+before setting `a[1] = 9` leaves `part[0] == 2`. With
+`mut a := []int{len: 3, cap: 4, init: 2}`, the same append fits exactly, so
+the write also sets `part[0]` to `9`.
+
+The verifier tracks unused slots for local scalar arrays initialized with a
+plain literal or literal sizes. It accounts for single elements and small
+known batches with side-effect-free operands. When sharing becomes uncertain,
+the verifier keeps the slice's length and treats its elements as unknown.
 
 The built-in `a.pop()` leaves a saved slice intact. When a managed local array
 has outstanding slices, the runtime detaches the shortened array. For example,
@@ -941,8 +950,9 @@ after `mut a := [1, 2, 3]`, `part := (a[1..])` and `a.pop()`, setting `a[1] = 8`
 and appending `9` leave `part[0] == 2` and `part[1] == 3`. The verifier requires
 known storage and an intact array header to track this separation. Changing
 `a.flags` or `a.offset` can disrupt slice tracking. Assigning to `a.data` or
-`a.element_size` makes the element values unknown. Allocation and capacity
-management are outside the proof.
+`a.element_size` makes the element values unknown. Assigning to `a.cap` discards
+the known spare capacity. The verifier leaves the new capacity after growth
+and the result of reading `a.cap` unknown.
 
 Reassigning a local array to a fresh literal, an initializer such as
 `[]int{len: 2, init: 5}` or a built-in clone also leaves a saved slice on

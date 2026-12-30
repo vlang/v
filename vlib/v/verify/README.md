@@ -264,6 +264,12 @@ Two immutable arrays can share storage. With `part := (a[1..])` or
 `part := unsafe { a[1..] }`, a direct write such as `a[1] = 9` also sets
 `part[0]` to `9`. The verifier follows indexed writes with side-effect-free
 operands through nested views while it can identify the source and offset.
+For a local scalar array, a plain literal starts full and an initializer with
+literal sizes reserves the larger of `len` and `cap`. When an append fits,
+later writes still reach shared views. When it exceeds the available slots,
+the views keep the old buffer. The verifier tracks single elements and small
+known batches with side-effect-free operands. Growth, a built-in `pop()` or
+a write to `cap` discards the spare capacity information.
 If an append or another operation makes sharing uncertain, the verifier keeps
 the slice's length but treats its elements as unknown.
 A custom `[]=` on an array or its alias can change the receiver and its shared views.

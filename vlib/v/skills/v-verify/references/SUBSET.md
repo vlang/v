@@ -86,6 +86,32 @@ The view keeps writes made before that `pop()`. A view saved after the
 branches rejoin follows writes on either path until a further `pop()`
 separates the shortened array from both views.
 
+To check a shared slice after an append, use a plain array literal or literal
+`len` and `cap` values. A plain literal starts full. An append that fits exactly
+keeps the buffer shared. Once an append exceeds capacity, the saved slice
+keeps the old elements.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a << 4
+	a[1] = 9
+	assert part[0] == 2
+
+	mut b := []int{len: 3, cap: 5, init: 2}
+	tail := (b[1..])
+	b << [4, 5]
+	b[1] = 7
+	assert tail[0] == 7
+	b << 6
+	b[1] = 9
+	assert tail[0] == 7 && b[1] == 9
+}
+```
+
 To copy a named dynamic integer or Boolean array, put a single spread first
 in a local declaration or reassignment. You can follow it with plain literals
 or local variables of the element type. A spread copies the current elements

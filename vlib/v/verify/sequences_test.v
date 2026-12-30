@@ -6136,6 +6136,97 @@ fn conditional(flag bool) {
 	}
 }
 
+fn test_saved_dynamic_array_slices_across_appends() ! {
+	config := sequence_solver() or { return }
+	source := 'fn full() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a[1] = 7
+	a << 4
+	a[1] = 9
+	assert part.len == 2 && part[0] == 7 && a[1] == 9
+}
+fn exact_fill() {
+	mut a := []int{len: 3, cap: 5, init: 2}
+	part := (a[..])
+	tail := part[1..]
+	a << [4, 5]
+	a[1] = 7
+	assert tail[0] == 7 && part[1] == 7
+	a << 6
+	a[1] = 9
+	assert tail[0] == 7 && part[1] == 7 && a[1] == 9
+}
+fn repeated() {
+	mut a := []int{len: 3, cap: 5, init: 2}
+	part := (a[1..])
+	a << 4
+	a[1] = 8
+	assert part[0] == 8
+	a << [5, 6]
+	a[1] = 9
+	assert part[0] == 8 && a.len == 6
+}
+fn conditional(flag bool) {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	if flag { a << [4, 5] }
+	a[1] = 9
+	assert part[0] == if flag { 2 } else { 9 }
+}'
+	for bits in [32, 64] {
+		program := generate_partial('append_views.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 6
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_saved_dynamic_array_slices_do_not_reuse_stale_capacity() ! {
+	config := sequence_solver() or { return }
+	source := 'fn popped() {
+	mut a := [1, 2, 3]
+	a.pop()
+	part := (a[..])
+	a << 4
+	a[1] = 9
+	assert part[1] == 2
+}
+fn changed_cap() {
+	mut a := []int{len: 3, cap: 10, init: 2}
+	part := (a[1..])
+	unsafe { a.cap = 3 }
+	a << 4
+	a[1] = 9
+	assert part[0] == 9
+}
+fn unknown_count(more []int) {
+	if more.len > 2 { return }
+	mut a := []int{len: 3, cap: 4, init: 2}
+	part := (a[1..])
+	a << more
+	a[1] = 9
+	assert part[0] == 9
+}'
+	for bits in [32, 64] {
+		program := generate_partial('unknown_capacity.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			}
+		}
+		failures.sort()
+		assert failures == ['changed_cap assertion', 'popped assertion', 'unknown_count assertion'], failures.str()
+	}
+}
+
 fn test_saved_dynamic_array_slices_survive_replacement() ! {
 	config := sequence_solver() or { return }
 	source := 'struct Point { x int }
