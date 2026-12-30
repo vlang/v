@@ -90,7 +90,7 @@ lines')
 	mut out := []string{}
 	for i, line in lines {
 		if i + 1 == start_line && new_text != '' {
-			for inserted in new_text.trim_right('\n').split_into_lines() {
+			for inserted in new_text.split_into_lines() {
 				out << inserted
 			}
 		}
@@ -100,7 +100,7 @@ lines')
 	}
 	if new_text != '' && start_line > lines.len {
 		// Appending past the last line has no line to insert before.
-		for inserted in new_text.trim_right('\n').split_into_lines() {
+		for inserted in new_text.split_into_lines() {
 			out << inserted
 		}
 	}

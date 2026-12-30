@@ -74,6 +74,9 @@ The three shapes:
 | Insert | `expected_old` is `""`, `start_line` is where the text goes |
 | Delete | `new_text` is omitted or `""` |
 
+To insert one blank line, pass `"\n"` as `new_text`. Each additional newline
+adds another blank line.
+
 An insert does not touch the line it is inserted before. A delete removes the
 range. `end_line` defaults to `start_line`.
 

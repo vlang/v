@@ -86,6 +86,9 @@ A more specific `label` such as `builder error` still counts in `error_count`.
 It also requests `-json-errors`, which disables automatic retries with the
 compatibility compiler. `v_run` continues to request the text form.
 
+`v_edit_replace` preserves trailing blank lines in `new_text`. For example,
+`"\n"` inserts one blank line and `"// end\n\n"` adds a comment and a blank line.
+
 `v_format` returns parser diagnostics for malformed source and leaves the file
 untouched, including when `write: true` is requested.
 
