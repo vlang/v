@@ -27399,10 +27399,15 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 	} else {
 		flat.empty_node
 	}
-	is_variant_cast := variant_source_id != flat.empty_node
+	mut is_variant_cast := variant_source_id != flat.empty_node
 		&& tc.ownership_expr_ident_name(variant_source_id).len > 0
 		&& unwrap_pointer(tc.resolve_type(variant_source_id)) == tc.resolve_type(variant_source_id)
-	if is_variant_cast {
+	// A `@[manualfree]` function would not free the copy.
+	if tc.autofree_mode && variant_source_id != flat.empty_node
+		&& !tc.ownership_cur_fn_is_manualfree()
+		&& unalias_type(tc.resolve_type(clean_id)) !is Interface {
+		is_variant_cast = is_variant_cast || tc.ownership_cast_source_is_storage(variant_source_id)
+	} else if is_variant_cast {
 		source_name := tc.ownership_expr_ident_name(variant_source_id)
 		if source_name.len > 0 && source_name !in tc.ownership.owned_vars
 			&& unalias_type(tc.resolve_type(variant_source_id)) is Interface {
@@ -27459,6 +27464,23 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		|| tc.ownership_autofree_temporary_projection_copy(clean_id, typ)
 		|| tc.ownership_projection_reads_through_pointer(clean_id)
 		|| tc.ownership_autofree_owned_array_element_read(clean_id, typ)
+}
+
+// ownership_cast_source_is_storage reports whether the source of a cast `source as T` is a
+// variable, or a part of one, also through a pointer: `p`, `(*p)`, `p.operation` or `list[0]`.
+// It keeps the payload.
+fn (tc &TypeChecker) ownership_cast_source_is_storage(id flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .ident { return true }
+		if node.children_count == 0 || !(node.kind in [.paren, .selector, .index, .as_expr]
+			|| (node.kind == .prefix && node.op == .mul)) {
+			return false
+		}
+		cur = tc.a.child(node, 0)
+	}
+	return false
 }
 
 // Autofree releases an owned local array together with all of its elements, so a value
