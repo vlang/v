@@ -569,6 +569,26 @@ fn test_command_encoding_preserves_binary_arguments() {
 	assert db.pipeline_buffer[expected.len..] == '*2\r\n$3\r\nGET\r\n$5\r\nkey\r\n\r\n'.bytes()
 }
 
+fn test_hgetall_preserves_unsigned_values() {
+	mut listener := topology_listener()!
+	port := listener.addr()!.port()!
+	pair := topology_bulk('n') + topology_bulk('18446744073709551615')
+	worker := spawn topology_server(mut listener, [TopologySession{
+		steps: [
+			topology_hello(),
+			TopologyStep{ args: ['HGETALL', 'h'], reply: '*2\r\n' + pair },
+			TopologyStep{ args: ['HGETALL', 'h'], reply: '%1\r\n' + pair },
+		]
+	}])
+	mut db := connect(topology_config(port))!
+	defer { db.close() or {} }
+	array_reply := db.hgetall[u64]('h')!
+	map_reply := db.hgetall[u64]('h')!
+	assert array_reply['n'] == ~u64(0)
+	assert map_reply['n'] == ~u64(0)
+	worker.wait()!
+}
+
 fn test_existing_wrappers_queue_without_decoding_null_placeholder() {
 	mut db := DB{}
 	db.pipeline_start()
