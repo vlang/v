@@ -17483,7 +17483,7 @@ fn (t &Transformer) fn_value_self_capture_refresh_source(node Node) bool {
 fn (mut t Transformer) update_option_assignment_smartcast(lhs_id NodeId, rhs_id NodeId) {
 	key := t.expr_key(lhs_id)
 	if key.len == 0 { return }
-	lhs_type := t.original_expr_type(lhs_id)
+	lhs_type := t.option_storage_value_type(lhs_id, t.original_expr_type(lhs_id))
 
 	if !t.is_optional_type_name(lhs_type) { return }
 	// Assigning a payload keeps an unwrap already in force, or establishes one
@@ -19028,7 +19028,7 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 
 	if node.op != .assign {
 		if !t.pointer_value_lvalues[lhs.value_text()] { return none }
-		if t.is_sum_type_name(lhs_value_type) {
+		if t.is_sum_type_name(lhs_value_type) || t.is_option_value_storage(lhs_id) {
 			if payload := t.smartcast_ident_value(lhs.value_text()) {
 				return [t.make_assign_op(payload, t.transform_expr(rhs_id), node.op)]
 			}
@@ -19084,6 +19084,9 @@ fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]N
 	value := t.transform_expr_for_type(rhs_id, lhs_value_type_raw)
 	t.self_update_assoc_node_id = saved_self_update
 	cloned_value := t.clone_borrowed_assignment_value(rhs_id, value, lhs_value_type_raw)
+	if t.is_option_value_storage(lhs_id) {
+		t.update_option_assignment_smartcast(lhs_id, rhs_id)
+	}
 	if !node.skip_ownership_drops() && !t.cur_fn_manualfree && !t.cur_fn_value_semantics
 		&& !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_value_type_raw))
@@ -19513,6 +19516,10 @@ fn (mut t Transformer) pointer_storage_expr_for_value_target(id NodeId, target_t
 	if source.value_text() in t.heaped_amp_locals {
 		// A local moved to the heap is read through its pointer wherever it is used; no
 		// typed context loads it, so its identifier lowering makes the load.
+		return none
+	}
+	if t.is_option_value_storage(source_id) {
+		// A `?T` target would wrap the storage pointer as a payload; load the option.
 		return none
 	}
 	storage_type := t.var_type(source.value_text())
@@ -28274,7 +28281,8 @@ fn (mut t Transformer) transform_postfix_expr(id NodeId, node Node) NodeId {
 		}
 	}
 	if node.op in [.inc, .dec] && child.kind == .ident && t.pointer_value_lvalues[child.value_text()]
-		&& t.is_sum_type_name(t.normalize_type_alias(t.trim_pointer_type(t.var_type(child.value_text())))) {
+		&& (t.is_option_value_storage(child_id)
+			|| t.is_sum_type_name(t.normalize_type_alias(t.trim_pointer_type(t.var_type(child.value_text()))))) {
 		if payload := t.smartcast_ident_value(child.value_text()) {
 			return t.make_postfix(payload, node.op)
 		}

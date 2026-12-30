@@ -2806,9 +2806,15 @@ fn (t &Transformer) option_none_cmp_info(cond Node) ?IsExprInfo {
 		opt_id = rhs_id
 	}
 	if opt_id < 0 { return none }
+	opt := t.node_value(opt_id)
+	if opt.kind == .prefix && opt.op == .mul && opt.children_count == 1 {
+		// An already lowered comparison reads a captured `o` as `*o`.
+		storage_id := t.first_child(opt)
+		if t.is_option_value_storage(storage_id) { opt_id = storage_id }
+	}
 	ek := t.expr_key(opt_id)
 	if ek.len == 0 { return none }
-	mut expr_type := t.original_expr_type(opt_id)
+	mut expr_type := t.option_storage_value_type(opt_id, t.original_expr_type(opt_id))
 	if !t.is_optional_type_name(expr_type) {
 		if sc := t.find_smartcast(ek) {
 			expr_type = t.smartcast_target_type(sc)
@@ -2829,6 +2835,23 @@ fn (t &Transformer) option_none_cmp_info(cond Node) ?IsExprInfo {
 		variant_name:  base_id
 		sum_type_name: t.var_type_text_id(option_unwrap_marker)
 	}
+}
+
+// is_option_value_storage reports whether `id` names a `?T` variable kept behind a synthetic
+// `&?T`: a mutable capture or a local moved to the heap.
+fn (t &Transformer) is_option_value_storage(id NodeId) bool {
+	node := t.node_value(t.unwrap_parens(id))
+	return node.kind == .ident && t.pointer_value_rvalues[node.value]
+		&& has_shape(t.var_type(node.value), .pointer_option)
+}
+
+// option_storage_value_type returns the `?T` of a variable that is_option_value_storage
+// accepts, and `type_id` for every other expression.
+fn (t &Transformer) option_storage_value_type(id NodeId, type_id u32) u32 {
+	if has_shape(type_id, .pointer_option) && t.is_option_value_storage(id) {
+		return t.trim_pointer_type(type_id)
+	}
+	return type_id
 }
 
 // extract_else_branch_smartcasts returns smartcast contexts that apply to the

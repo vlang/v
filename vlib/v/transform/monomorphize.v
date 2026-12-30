@@ -6870,10 +6870,19 @@ fn (mut t Transformer) raw_generic_call_return_type(id NodeId, node Node) u32 {
 fn (t &Transformer) generic_method_has_storage_arg(node Node) bool {
 	if t.pointer_value_rvalues.len == 0 || !t.call_is_selector_form(node) { return false }
 	for i in 1 .. node.children_count {
-		arg := t.node_value(t.unwrap_parens(t.child(node, i)))
-		if arg.kind == .ident && !arg.is_mut && t.pointer_value_rvalues[arg.value] {
-			return true
-		}
+		if t.expr_reads_pointer_value(t.child(node, i)) { return true }
+	}
+	return false
+}
+
+// expr_reads_pointer_value reports whether `id` is a value read through a synthetic
+// storage pointer, or an array literal holding one.
+fn (t &Transformer) expr_reads_pointer_value(id NodeId) bool {
+	node := t.node_value(t.unwrap_parens(id))
+	if node.kind == .ident { return !node.is_mut && t.pointer_value_rvalues[node.value] }
+	if node.kind != .array_literal { return false }
+	for i in 0 .. node.children_count {
+		if t.expr_reads_pointer_value(t.child(&node, i)) { return true }
 	}
 	return false
 }
