@@ -112,17 +112,19 @@ build defines. Use explicit input files when other build selectors are needed.
   The entry point initializes storage before running each module's `fn init()` once,
   with imported modules first. Globals, call-initialized constants and module initializers
   share a limit of 255 startup slots.
-- Fixed `int`, `u8` and `u64` arrays accept decimal lengths from 1 to 4095. Use `[3]int{}` to
+- Fixed `int`, `i32`, `u8` and `u64` arrays accept decimal lengths from 1 to 4095. Use `[3]int{}` to
   zero-initialize an array or `[-1, -1, -1]!` for a literal. Slicing produces a dynamic array.
   For fixed `u64` arrays, `unsafe { voidptr(&words[0]) }` passes a bounds-checked element
-  address to native code. Each slot has the native size and alignment of a `u64`.
+  address to native code. Fixed `i32` arrays use four bytes per element, so a mutable
+  `[2]i32{}` can receive two descriptors from `C.pipe(&fds[0])`.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, string, boolean or nil defaults.
   Integer defaults may name an `int` constant in the same module. A struct may embed one
   leading local struct. Its fields support initialization and read access through the outer
   struct. Use the embedded name to call its methods, for example `info.FileMode.bitmask()`.
   Methods accept value, read-only reference and mutable receivers.
-  Call mutable methods on mutable variables.
+  Call mutable methods on mutable variables. A struct marked `@[noinit]` can only be
+  constructed in its defining module.
   Use `&Type{...}` to create a read-only record reference. Structs can carry `@[heap]`.
 - Calls to functions and methods marked `@[unsafe]` require an explicit `unsafe` block.
   The block can contain statements or a single expression. Bounds checks remain active,
@@ -130,7 +132,7 @@ build defines. Use explicit input files when other build selectors are needed.
 - In files with a module declaration, `$if` and `$else` can select imports and declarations.
   They also select constant initializers, statements and single expressions.
   The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `amd64`, `prod`,
-  `test`, `prealloc`, `freestanding`, `syscalls` and optional defines like `skip_arm64 ?` are false.
+  `test`, `native`, `prealloc`, `freestanding`, `syscalls` and optional defines are false.
   Conditions can use parentheses, `!`, `&&` and `||`.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
@@ -168,6 +170,7 @@ build defines. Use explicit input files when other build selectors are needed.
   The caller must declare the correct ABI. The target defines the Darwin error numbers
   `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`, plus the `C.FIONREAD`
   request for `C.ioctl`. A C call can borrow a mutable local `int` as a `voidptr` using `&n`.
+  It also defines `C.STDIN_FILENO`, `C.STDOUT_FILENO` and `C.STDERR_FILENO`.
   Repeated declarations share a symbol when their signatures agree.
 - Borrow a mutable `int` or `i32` local for a matching output parameter with `&n`.
   The pointer must stay within the lifetime of the local. The Darwin `os.wait4` wrapper
@@ -184,8 +187,8 @@ build defines. Use explicit input files when other build selectors are needed.
 The compiler still lacks general support for generics, compile-time constructs, interfaces,
 complex constant expressions and the standard library. Syntax and type checks are partial.
 The native subset uses its own internal calling convention and process-lifetime storage.
-Arrays and structs use pointer-sized slots. Appending copies the array. Maps use a linear
-search. Out-of-bounds array or string access without a fallback traps.
+Dynamic arrays and structs use pointer-sized slots. Appending copies the array.
+Maps use a linear search. Out-of-bounds array or string access without a fallback traps.
 
 The limits are 32 MiB of padded input, 65536 declarations, 64 locals per function including
 parameters and loop temporaries, 32 nested statement blocks and 64 expression operators.

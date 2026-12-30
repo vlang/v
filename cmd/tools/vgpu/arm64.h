@@ -225,8 +225,9 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         else if (signed_type(needle) || unsigned_type(needle) || enum_type(needle)) {
             // The length is in slot zero. Scan slots len through 1.
             emit(c, 0xf9400022); // ldr x2, [x1]
+            if (fixed_i32(c.type)) emit(c, 0x91001021); // index 1 starts at byte 8
             emit(c, 0xb4000102); // cbz x2, missing
-            emit(c, 0xf8627823); // ldr x3, [x1, x2, lsl #3]
+            emit(c, fixed_i32(c.type) ? 0xb8a27823 : 0xf8627823); // ldrsw or ldr
             emit(c, is_wide(needle) ? 0xeb03001f : 0x6b03001f);
             emit(c, 0x54000060); // b.eq found
             emit(c, 0xd1000442); // sub x2, x2, #1
@@ -445,14 +446,16 @@ GPU void local_address(LOCAL Builder &c, uint slot) {
 
 // Arrays are a count followed by pointers to strings or other arrays.
 // Elements are evaluated left to right and consumed from the stack in reverse.
-GPU_NOINLINE void make_array(LOCAL Builder &c, uint count) {
-    emit(c, 0x52800000 | ((count+1) * 8 << 5));
+GPU_NOINLINE void make_array(LOCAL Builder &c, uint count, bool words = false) {
+    emit(c, 0x52800000 | ((8 + count * (words ? 4 : 8)) << 5));
     library_call(c, CallMalloc);
     emit(c, 0x52800001 | (count << 5));
     emit(c, 0xf9000001); // str x1, [x0]
+    if (words) emit(c, 0x91002002); // add x2, x0, #8
     while (count && !c.error) {
         emit(c, Pop | 1);
-        emit(c, 0xf9000001 | (count-- << 10));
+        count--;
+        emit(c, words ? 0xb9000041 | (count << 10) : 0xf9000001 | ((count+1) << 10));
     }
 }
 
@@ -488,19 +491,23 @@ GPU_NOINLINE uint pack_array(LOCAL Builder &c) {
 
 // Fixed arrays share the count-prefixed layout. Zero their slots at runtime
 // so the instruction budget is independent of the declared length.
-GPU void zero_array(LOCAL Builder &c, uint count) {
-    emit(c, 0x52800000 | ((count+1) << 8));
+GPU void zero_array(LOCAL Builder &c, uint type) {
+    uint count = fixed_length(type);
+    bool words = fixed_i32(type);
+    emit(c, 0x52800000 | ((8 + count * (words ? 4 : 8)) << 5));
     library_call(c, CallMalloc);
     emit(c, 0x52800001 | (count << 5));
     emit(c, 0xf9000001);
-    emit(c, 0xf821781f); // str xzr, [x0, x1, lsl #3]
+    if (words) emit(c, 0x91001002); // index 1 starts at byte 8
+    emit(c, words ? 0xb821785f : 0xf821781f); // str wzr or xzr
     emit(c, 0x71000421); // subs w1, w1, #1
     emit(c, 0x54ffffc1); // b.ne loop
 }
 
-GPU void copy_elements(LOCAL Builder &c, uint src) {
+GPU void copy_elements(LOCAL Builder &c, uint src, bool words = false) {
+    if (words) emit(c, 0x91001000 | (src << 5) | src); // skip half the length slot
     emit(c, 0xb40000a4); // cbz x4, done
-    emit(c, 0xf8408c05 | (src << 5)); // ldr x5, [src, #8]!
+    emit(c, (words ? 0xb8804c05 : 0xf8408c05) | (src << 5)); // ldrsw #4 or ldr #8
     emit(c, 0xf8008c65); // str x5, [x3, #8]!
     emit(c, 0xf1000484); // subs x4, x4, #1
     emit(c, 0x54ffffa1); // b.ne loop
@@ -522,6 +529,7 @@ GPU void sequence_bounds(LOCAL Builder &c, bool bytes, bool explicit_end) {
 // Unsigned comparisons reject negative bounds. Strings need a fresh terminator
 // because the end of the slice can be in the middle of the source.
 GPU_NOINLINE void slice_sequence(LOCAL Builder &c, bool bytes, bool explicit_end) {
+    bool words = fixed_i32(c.type);
     if (fixed_length(c.type)) c.type = ArrayUnit + element_type(c.type);
     sequence_bounds(c, bytes, explicit_end);
     if (explicit_end) {
@@ -532,7 +540,7 @@ GPU_NOINLINE void slice_sequence(LOCAL Builder &c, bool bytes, bool explicit_end
     emit(c, 0xeb02003f); // cmp x1, x2
     emit(c, 0x54000049);
     emit(c, 0xd4200020);
-    emit(c, bytes ? 0x8b010000 : 0x8b010c00); // add x0, x0, x1, lsl #0 or #3
+    emit(c, bytes ? 0x8b010000 : words ? 0x8b010800 : 0x8b010c00); // add scaled offset
     emit(c, Push);
     emit(c, 0xcb010040); // sub x0, x2, x1
     emit(c, Push);
@@ -552,7 +560,7 @@ GPU_NOINLINE void slice_sequence(LOCAL Builder &c, bool bytes, bool explicit_end
     }
     emit(c, 0xf9000004);
     emit(c, 0xaa0003e3);
-    copy_elements(c, 2);
+    copy_elements(c, 2, words);
 }
 
 GPU_NOINLINE void append_strings(LOCAL Builder &c, uint slot) {
@@ -782,11 +790,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (k == '[') {
                 if (t[c.i+1].kind == ']' || (t[c.i+1].kind == Number && t[c.i+2].kind == ']' &&
-                    (word(c.b, c.i+3, "int") || word(c.b, c.i+3, "u8") || word(c.b, c.i+3, "u64")))) {
+                    (word(c.b, c.i+3, "int") || fixed_tag(integer_type(c.b, c.i+3))))) {
                     c.type = read_type(c.b, c.i, false, c.file);
                     if (c.type < ArrayUnit || t[c.i].kind != '{' || t[c.i+1].kind != '}') return 18;
                     c.i += 2;
-                    if (fixed_length(c.type)) zero_array(c, fixed_length(c.type));
+                    if (fixed_length(c.type)) zero_array(c, c.type);
                     else make_array(c, 0);
                     emit(c, Push);
                     operand = false;
@@ -833,7 +841,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 continue;
             }
             if (k == '&' && t[c.i+1].kind == Name && t[c.i+2].kind == '[') {
-                if (!c.unsafe_depth) return 21;
+                int slot = lookup(c, c.i+1);
+                if (slot >= 0 && fixed_i32(c.types[slot])) {
+                    if (!c.writable[slot]) return 13;
+                    if (!c.unsafe_depth && (!depth || ops[depth-1].kind != Invoke ||
+                        !c.b.functions[ops[depth-1].target].external)) return 21;
+                } else if (!c.unsafe_depth) return 21;
                 ops[depth++] = Operator{TakeAddress, 0, 0};
                 c.i++;
                 continue;
@@ -991,6 +1004,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (c.b.functions[fn].kind == Signature || c.b.functions[fn].kind == ModuleInit) return 18;
                 c.type = c.b.functions[fn].result;
                 if (c.b.functions[fn].kind == StructDecl) {
+                    if (qualified && (c.b.functions[fn].attributes & NoInit)) return 18;
                     if (reference) c.type = Reference + fn;
                     if (t[c.i+1].kind != '{') return 18;
                     emit_call(c, fn);
@@ -1374,11 +1388,11 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (k == ',' && t[c.i+1].kind != ']') operand = true;
             else {
                 if (k == ',') c.i++;
-                make_array(c, array.commas);
+                make_array(c, array.commas, array.target == I32 && t[c.i+1].kind == '!');
                 c.type = array.target + ArrayUnit;
                 if (t[c.i+1].kind == '!') {
-                    if (array.target != Int && array.target != U8 && array.target != U64) return 18;
-                    uint tag = array.target == U64 ? 8192 : array.target == U8 ? 4096 : 0;
+                    uint tag = fixed_tag(array.target);
+                    if (array.target != Int && !tag) return 18;
                     c.type = FixedBase + tag + array.commas;
                     c.i++;
                 }
@@ -1425,6 +1439,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i++;
                 continue;
             }
+            bool words = fixed_i32(ops[depth].target);
             bool bytes = ops[depth].target == Str;
             sequence_bounds(c, bytes, false);
             emit(c, 0xeb02003f); // cmp x1, x2
@@ -1434,19 +1449,18 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 emit(c, 0xd4200020); // brk #1
             } else emit(c, bytes ? 0x54000062 : 0x54000082); // b.hs fallback
             if (depth && ops[depth-1].kind == TakeAddress) {
-                // Only u64 slots have the exact native element stride.
-                if (fallback || !fixed_length(ops[depth].target) || element_type(ops[depth].target) != U64)
-                    return 18;
+                if (fallback || !fixed_length(ops[depth].target) ||
+                    (!words && element_type(ops[depth].target) != U64)) return 18;
                 depth--;
-                emit(c, 0x8b010c00); // add x0, x0, x1, lsl #3
+                emit(c, words ? 0x8b010800 : 0x8b010c00);
                 emit(c, 0x91002000); // skip length
-                c.type = U64Pointer;
+                c.type = words ? I32Pointer : U64Pointer;
             } else if (bytes) {
                 emit(c, 0x38616800); // ldrb w0, [x0, x1]
                 c.type = U8;
             } else {
-                emit(c, 0x8b010c00); // add x0, x0, x1, lsl #3
-                emit(c, 0xf9400400); // ldr x0, [x0, #8]
+                emit(c, words ? 0x8b010800 : 0x8b010c00);
+                emit(c, words ? 0xb9800800 : 0xf9400400); // ldrsw or ldr at offset 8
                 c.type = element_type(ops[depth].target);
             }
             if (fallback) {
@@ -1752,8 +1766,8 @@ GPU_NOINLINE uint iteration(LOCAL Builder &c, LOCAL Block &block) {
         block.patch = c.pc;
         emit(c, 0x5400000a); // b.ge end
         if (!range) {
-            emit(c, 0x8b010c00);
-            emit(c, 0xf9400400);
+            emit(c, fixed_i32(type) ? 0x8b010800 : 0x8b010c00);
+            emit(c, fixed_i32(type) ? 0xb9800800 : 0xf9400400);
         }
     }
     if (!range) {
@@ -2138,7 +2152,7 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
             emit(c, 0);
         } else if (map_value(type)) empty_map(c);
         else if (pointer_type(type)) emit(c, 0xd2800000);
-        else if (fixed_length(type)) zero_array(c, fixed_length(type));
+        else if (fixed_length(type)) zero_array(c, type);
         else if (type >= ArrayUnit) make_array(c, 0);
         else if (type >= Record) emit_call(c, type - Record);
         else emit(c, 0x52800000);

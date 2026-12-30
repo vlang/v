@@ -5,7 +5,7 @@ struct State {
 struct Token {
     uint start, end, kind;
 };
-enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32 };
+enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32, NoInit = 64 };
 struct Function {
     uint name, file, body, end;
     uchar argc, mut_args, fallible, second;
@@ -146,7 +146,7 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
                 if (t[cursor].kind == '?') cursor++;
                 else if (word(b, key, "macos") || word(b, key, "arm64")) enabled = true;
                 else if (!word(b, key, "windows") && !word(b, key, "linux") && !word(b, key, "ios") &&
-                         !word(b, key, "amd64") && !word(b, key, "test") &&
+                         !word(b, key, "amd64") && !word(b, key, "test") && !word(b, key, "native") &&
                          !word(b, key, "freestanding") && !word(b, key, "syscalls") &&
                          !word(b, key, "prod") && !word(b, key, "prealloc")) return 9;
                 take = take && (enabled != negate);
@@ -296,10 +296,14 @@ GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
 // using ordinary array slots for elements, length and iteration.
 GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArrayBase + 65536; }
 GPU uint fixed_length(uint type) {
-    return type >= FixedBase && type < FixedBase + 12288 ? type & 4095 : 0;
+    return type >= FixedBase && type < FixedBase + 16384 ? type & 4095 : 0;
 }
 
+GPU bool fixed_i32(uint type) { return fixed_length(type) && (type & 12288) == 12288; }
+GPU uint fixed_tag(uint type) { return type == I32 ? 12288 : type == U64 ? 8192 : type == U8 ? 4096 : 0; }
+
 GPU uint element_type(uint type) {
+    if (fixed_i32(type)) return I32;
     if (fixed_length(type)) return type & 8192 ? U64 : type & 4096 ? U8 : Int;
     return named_bytes(type) ? U8 : type - ArrayUnit;
 }
@@ -378,7 +382,9 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         i += 2;
     }
     if (!external && b.tokens[i].kind == '[' && b.tokens[i+1].kind == Number &&
-        b.tokens[i+2].kind == ']' && (word(b, i+3, "int") || word(b, i+3, "u8") || word(b, i+3, "u64"))) {
+        b.tokens[i+2].kind == ']') {
+        uint elem = integer_type(b, i+3);
+        if (elem != Int && !fixed_tag(elem)) { i = start; return Void; }
         Token n = b.tokens[i+1];
         uint count = 0;
         for (uint p = n.start; p < n.end; p++) {
@@ -387,9 +393,8 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
             if (count > 4095) { i = start; return Void; }
         }
         if (!count || rank == 32) { i = start; return Void; }
-        uint tag = word(b, i+3, "u64") ? 8192 : word(b, i+3, "u8") ? 4096 : 0;
         i += 4;
-        return rank*ArrayUnit + FixedBase + tag + count;
+        return rank*ArrayUnit + FixedBase + fixed_tag(elem) + count;
     }
     bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
                word(b, i+2, "string") && b.tokens[i+3].kind == ']';
@@ -676,6 +681,9 @@ GPU_NOINLINE void declare_types(Input b) {
 // Only these explicit target constants are available without C headers.
 GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     // The Darwin FIONREAD request is also used in vlib/os/fd.c.v.
+    if (word(b, i, "STDIN_FILENO")) return 0;
+    if (word(b, i, "STDOUT_FILENO")) return 1;
+    if (word(b, i, "STDERR_FILENO")) return 2;
     if (word(b, i, "FIONREAD")) return 0x4004667f;
     if (word(b, i, "POLLIN")) return 1;
     if (word(b, i, "POLLERR")) return 8;
@@ -1033,7 +1041,7 @@ GPU void index_program(Input b) {
             while (t[i].kind == '@' && t[i+1].kind == '[') {
                 uint attr = i+2;
                 if (word(b, attr, "heap") || word(b, attr, "params") || word(b, attr, "c_extern") ||
-                    word(b, attr, "typedef"))
+                    word(b, attr, "typedef") || word(b, attr, "noinit"))
                     break;
                 for (;;) {
                     if (word(b, attr, "unsafe")) f.attributes |= RequiresUnsafe;
@@ -1057,6 +1065,9 @@ GPU void index_program(Input b) {
                 word(b, i+4+uint(word(b, i+4, "pub")), "struct")) i += 4;
             if (t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "c_extern") &&
                 t[i+3].kind == ']' && word(b, i+4, "fn") && word(b, i+5, "C")) i += 4;
+            bool noinit = t[i].kind == '@' && t[i+1].kind == '[' && word(b, i+2, "noinit") &&
+                          t[i+3].kind == ']' && word(b, i+4+uint(word(b, i+4, "pub")), "struct");
+            if (noinit) i += 4;
             bool is_typedef = t[i].kind == '@' && t[i+1].kind == '[' &&
                               word(b, i+2, "typedef") && t[i+3].kind == ']';
             if (is_typedef) i += 4;
@@ -1169,6 +1180,7 @@ GPU void index_program(Input b) {
                 uint slot = function_slot(b, i, scope, f.external != 0);
                 if (slot == table_size(b)) return fail(b, i, 11);
                 if (f.kind == StructDecl) {
+                    if (noinit) f.attributes |= NoInit;
                     if (!b.object[slot]) return fail(b, i, 3);
                     uint index = b.object[slot]-1;
                     i += 2;

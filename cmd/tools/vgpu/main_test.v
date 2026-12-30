@@ -529,6 +529,7 @@ fn main() ! {
 			'fn main() { println(u32(1) << 32) }',
 			'fn main() { println(u64(1) << 64) }',
 			'fn C.test(&i32) fn main() { mut a := u64(0) C.test(&a) }',
+			'fn C.test(&i32) fn main() { a := [2]i32{} C.test(&a[0]) }',
 			'fn init() {} fn main() { init() }',
 			'fn main() { a := [2]u8{} p := unsafe { voidptr(&a[0]) } }',
 			'fn main() { a := [2]u64{} p := &a[0] }',
@@ -894,6 +895,62 @@ fn main() {
 	}
 }
 
+fn test_metal_pipe_and_fixed_i32_arrays() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_pipe_${os.getpid()}')
+		lib := os.join_path(dir, 'os')
+		os.mkdir_all(lib)!
+		defer { os.rmdir_all(dir) or {} }
+		root := os.join_path(@VMODROOT, 'vlib')
+		pipe := os.read_file(os.join_path(root, 'os', 'pipe.c.v'))!
+		end := pipe.index('pub fn (p &Pipe) read(') or { return error('missing Pipe.read') }
+		fd := os.read_file(os.join_path(root, 'os', 'fd.c.v'))!
+		cfns := os.read_file(os.join_path(root, 'builtin', 'cfns.c.v'))!
+		decls := cfns.split_into_lines().filter(it.starts_with('fn C.pipe(')
+			|| it.starts_with('fn C.dup2(') || it.starts_with('fn C.close('))
+		os.write_file(os.join_path(lib, 'pipe.c.v'), pipe[..end] + decls.join('\n') +
+			'\n' + source_block(fd, 'pub fn fd_close(')!)!
+		os.cp(os.join_path(root, 'os', 'process_freestanding.c.v'),
+			os.join_path(lib, 'process_freestanding.c.v'))!
+		input := os.join_path(dir, 'main.c.v')
+		os.write_file(input, "module main
+import os
+fn C.write(i32, &char, u64) i64
+fn C.read(i32, voidptr, u64) i64
+fn main() ! {
+	mut p := os.pipe()!
+	println(p.read_fd != p.write_fd)
+	println(C.write(p.write_fd, c'Z', u64(1)))
+	buf := [1]u64{}
+	println(C.read(p.read_fd, unsafe { voidptr(&buf[0]) }, u64(1)))
+	println(buf[0])
+	p.close()
+	println(p.read_fd)
+	println(p.write_fd)
+	a := [i32(12), i32(-3), i32(-2147483648)]!
+	println(a[1])
+	println(a[0] in a)
+	println(i32(5) in a)
+	for n in a { println(int(n)) }
+	b := a[1..]
+	println(int(b[0]))
+	println(int(b[1]))
+}
+")!
+		program := os.join_path(dir, 'pipe')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'true\n1\n1\n90\n-1\n-1\n-3\ntrue\nfalse\n12\n-3\n-2147483648\n-3\n-2147483648'
+		os.write_file(input, 'module main\nimport os\nfn main() { p := os.Pipe{} }')!
+		build(dir, program) or {
+			assert err.msg().contains('type mismatch'), err.msg()
+			return
+		}
+		assert false, 'only os can construct its @[noinit] Pipe'
+	}
+}
+
 fn test_metal_darwin_pipe_readiness() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_poll_${os.getpid()}')
@@ -905,7 +962,7 @@ fn test_metal_darwin_pipe_readiness() ! {
 		last := src.index(pending.trim_space()) or { return error('missing fd_is_pending') }
 		// Use a real pipe to exercise ioctl and poll through the checked-in V functions.
 		os.write_file(os.join_path(dir, 'main.c.v'), 'module main\n' + src[first..last] + pending + "
-fn C.pipe(voidptr) i32
+fn C.pipe(&i32) i32
 fn C.write(i32, &char, u64) i64
 fn C.read(i32, voidptr, u64) i64
 fn C.close(i32) i32
@@ -916,9 +973,10 @@ fn show(fd int) {
 fn main() {
 	slots := [1]u64{}
 	ptr := unsafe { voidptr(&slots[0]) }
-	println(C.pipe(ptr))
-	r := int(i32(slots[0]))
-	w := int(slots[0] / u64(4294967296))
+	mut fds := [2]i32{}
+	println(C.pipe(&fds[0]))
+	r := int(fds[0])
+	w := int(fds[1])
 	show(r)
 	C.write(w, c'x', u64(1))
 	show(r)
