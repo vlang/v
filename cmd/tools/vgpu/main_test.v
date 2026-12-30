@@ -512,6 +512,8 @@ fn main() ! {
 			'struct S {} fn (mut s S) reset() {} fn main() { s := S{} s.reset() }',
 			'fn C.first() &C.File fn C.close(fd &C.Dir) int fn main() { C.close(C.first()) }',
 			'fn bad(buffer array) {} fn main() {}',
+			'@[if race ?] fn bad() int { return 1 } fn main() {}',
+			'fn C.bad(fd i32, n ...int) fn main() { C.bad(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17) }',
 			'struct C.Bad { a [0]char } fn main() {}',
 			'struct C.Bad { a [2]string } fn main() {}',
 			'fn C.use(&&char) fn main() { a := []&char{} C.use(a) }',
@@ -1648,6 +1650,77 @@ fn main() {
 	}
 }
 
+fn build_with_os_support(dir string, file string) !string {
+	obj := os.join_path(dir, 'main.o')
+	build(dir, obj)!
+	support := os.join_path(dir, 'support.o')
+	native := os.exec(['xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-c',
+		os.join_path(@VMODROOT, 'vlib', 'os', file), '-o', support])
+	assert native.exit_code == 0, native.output
+	program := os.join_path(dir, 'program')
+	link_object(obj, program, [support])!
+	return program
+}
+
+fn test_metal_darwin_stack_arguments() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_spawn_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		lib := os.join_path(@VMODROOT, 'vlib', 'os')
+		process := os.read_file(os.join_path(lib, 'process_nix.c.v'))!
+		decl := process.split_into_lines().filter(it.starts_with('fn C.v_os_posix_spawn('))
+		assert decl.len == 1
+		race := os.read_file(os.join_path(lib, 'race.c.v'))!
+		os.write_file(os.join_path(dir, 'race.c.v'), race.replace_once('module os', 'module main'))!
+		write_bytes := source_block(process, '@[manualfree; no_profile; no_trace]\nfn unix_child_write_bytes(')!
+		os.write_file(os.join_path(dir, 'main.c.v'), 'module main\n' + decl[0] + '\n' + write_bytes + "
+fn C.write(i32, voidptr, uint) C.ptrdiff_t
+fn C.snprintf(voidptr, uint, &char, args ...int) i32
+@[if race ?]
+fn disabled() { println('disabled') }
+fn C.waitpid(i32, &i32, i32) i32
+fn C.pipe(&i32) i32
+fn C.read(i32, voidptr, u64) i64
+fn C.close(i32) i32
+fn main() {
+	args := ['/usr/bin/printf', 'K']
+	mut argv := []&char{}
+	for arg in args { argv << unsafe { &char(arg.str) } }
+	argv << &char(unsafe { nil })
+	mut envp := []&char{}
+	envp << &char(unsafe { nil })
+	mut fds := [2]i32{}
+	println(C.pipe(&fds[0]))
+	pid := C.v_os_posix_spawn(c'/usr/bin/printf', argv.data, envp.data, 0, 0, unsafe { nil }, 1, 0, fds[1], 2, &fds[0], 2)
+	C.close(fds[1])
+	if pid < 0 { println('spawn failed') return }
+	words := [1]u64{}
+	println(C.read(fds[0], unsafe { voidptr(&words[0]) }, u64(8)))
+	println(words[0])
+	C.close(fds[0])
+	mut status := i32(-1)
+	println(C.waitpid(pid, &status, 0) == pid)
+	println(status)
+	race_file_read()
+	race_file_write()
+	disabled()
+	s := 'unused'
+	unsafe { unix_child_write_bytes(s.str, 0) }
+	buf := [2]u64{}
+	ptr := unsafe { voidptr(&buf[0]) }
+	println(C.snprintf(ptr, uint(16), c'%d%d%d%d%d%d%d%d%d%d%d%d%d', 1,2,3,4,5,6,7,8,9,0,1,2,3))
+	println(buf[0] == u64(0x3837363534333231))
+	println(buf[1] == u64(0x3332313039))
+}
+")!
+		program := build_with_os_support(dir, 'posix_spawn_nix.c')!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '0\n1\n75\ntrue\n0\n13\ntrue\ntrue'
+	}
+}
+
 fn test_metal_darwin_capture_arguments() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_capture_${os.getpid()}')
@@ -1687,14 +1760,7 @@ fn main() {
 	println(status)
 }
 ")!
-		obj := os.join_path(dir, 'main.o')
-		build(dir, obj)!
-		support := os.join_path(dir, 'capture.o')
-		native := os.exec(['xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=11.0', '-c',
-			os.join_path(lib, 'execute_capture_nix.c'), '-o', support])
-		assert native.exit_code == 0, native.output
-		program := os.join_path(dir, 'capture')
-		link_object(obj, program, [support])!
+		program := build_with_os_support(dir, 'execute_capture_nix.c')!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == '0\n1\n65\ntrue\n0'

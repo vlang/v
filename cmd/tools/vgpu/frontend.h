@@ -5,7 +5,7 @@ struct State {
 struct Token {
     uint start, end, kind;
 };
-enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32, NoInit = 64 };
+enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, PackedArgs = 8, PointerVarargs = 16, EmbedsRecord = 32, NoInit = 64, Disabled = 128 };
 struct Function {
     uint name, file, body, end;
     uchar argc, mut_args, fallible, second;
@@ -1046,12 +1046,18 @@ GPU void index_program(Input b) {
                 for (;;) {
                     if (word(b, attr, "unsafe")) f.attributes |= RequiresUnsafe;
                     else if (word(b, attr, "noreturn")) f.attributes |= NoReturn;
+                    else if (word(b, attr, "if") && t[attr+1].kind == Name && t[attr+2].kind == '?') {
+                        // Optional defines are off in this target, just as in $if.
+                        f.attributes |= Disabled;
+                        attr += 2;
+                    }
                     else if ((word(b, attr, "deprecated") || word(b, attr, "noescape")) &&
                              t[attr+1].kind == ':' &&
                              t[attr+2].kind == StringLit) attr += 2;
                     // Optimization hints do not change the subset's checked accesses.
                     else if (!word(b, attr, "direct_array_access") && !word(b, attr, "manualfree") &&
                              !word(b, attr, "inline") && !word(b, attr, "noinline") &&
+                             !word(b, attr, "no_profile") && !word(b, attr, "no_trace") &&
                              !word(b, attr, "markused")) return fail(b, attr, 2);
                     attr++;
                     if (t[attr].kind == ']') break;
@@ -1276,7 +1282,7 @@ GPU void index_program(Input b) {
                     continue;
                 }
                 while (t[i].kind != ')') {
-                    if (f.argc == 8) return fail(b, i, 3);
+                    if (f.argc == (f.external ? 16 : 8)) return fail(b, i, 3);
                     if (!f.external && word(b, i, "mut")) {
                         f.mut_args |= 1u << f.argc;
                         i++;
@@ -1332,6 +1338,9 @@ GPU void index_program(Input b) {
                     i++;
                 } else f.result = signature_type(b, i, f);
                 if ((f.attributes & NoReturn) && f.result) return fail(b, i, 3);
+                if ((f.attributes & Disabled) && (f.kind != Plain || f.external || f.argc ||
+                    f.result || f.fallible || f.specialization || f.attributes != Disabled ||
+                    word(b, f.name, "main"))) return fail(b, f.name, 3);
                 if (f.external) {
                     if (poll_binding) {
                         if (f.kind != Plain || f.argc != 2 || f.result != I16 ||
@@ -1375,6 +1384,7 @@ GPU void index_program(Input b) {
                     i++;
                 }
                 f.end = i - 1;
+                if (f.attributes & Disabled) f.body = f.end;
             } else if (st.file_count == 1 && !st.count) {
                 // A single script has an implicit main.
                 st.entry = 0;

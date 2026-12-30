@@ -133,7 +133,9 @@ build defines. Use explicit input files when other build selectors are needed.
   They also select constant initializers, statements and single expressions.
   The target is `macos` and `arm64`. The predicates `windows`, `linux`, `ios`, `amd64`, `prod`,
   `test`, `native`, `prealloc`, `freestanding`, `syscalls` and optional defines are false.
-  Conditions can use parentheses, `!`, `&&` and `||`.
+  Conditions can use parentheses, `!`, `&&` and `||`. The compiler omits calls to plain
+  zero-argument functions with no return value marked `@[if flag ?]`. It accepts the
+  `no_profile` and `no_trace` attributes. This target emits no profiling or tracing hooks.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.
@@ -154,8 +156,9 @@ build defines. Use explicit input files when other build selectors are needed.
   compiler uses the current directory, as for `vlib`. Raw `.o` output omits these dependencies.
   Linking requires the objects to exist. The compiler does not build C sources for them.
 - Explicit `fn C.name(...)` declarations accept named or unnamed parameters.
-  Calls support up to eight arguments including an optional
-  `...int` or `...voidptr` tail. Darwin arm64 passes these arguments on the stack.
+  C calls support up to 16 arguments including an optional `...int` or `...voidptr` tail.
+  Darwin arm64 passes the first eight fixed arguments in registers. Additional fixed arguments
+  use naturally aligned stack slots. Variadic arguments use eight-byte stack slots.
   Arguments and results may be integers, booleans or opaque pointers (`&C.Name`, `voidptr`,
   `&int`, `&i32`, `&u8`, `&u16`, `&&u16`, `&u64`, `&char`). Native functions returning
   `int` or `i32` use the 32-bit C ABI. Use `i64` for signed 64-bit native results.

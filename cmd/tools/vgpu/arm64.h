@@ -621,9 +621,35 @@ GPU uint enum_member(LOCAL Builder &c, uint type) {
     return 9;
 }
 
+// Darwin arm64 uses x0..x7 for fixed arguments. Further fixed arguments
+// have natural size and alignment on the stack. Each variadic argument
+// occupies an eight-byte slot, even if a register is still available.
+// Values have already been popped into x0..x15 in source order.
+GPU_NOINLINE uint stack_arguments(LOCAL Builder &c, Function f, uint count) {
+    uint site = c.pc, bytes = 0;
+    emit(c, 0xd10003ff); // sub sp, sp, #bytes
+    for (uint j = min(uint(f.argc), 8u); j < count; j++) {
+        uint shift = 3;
+        if (j < f.argc) {
+            uint type = param_type(c.b, f, j);
+            if (type == Bool || type == U8) shift = 0;
+            else if (type == I16 || type == U16) shift = 1;
+            else if (type == Int || type == I32 || type == U32) shift = 2;
+        }
+        uint size = 1u << shift;
+        bytes = (bytes + size - 1) & ~(size - 1);
+        emit(c, 0x390003e0 | (shift << 30) | ((bytes >> shift) << 10) | j); // str[b/h] [sp, #offset]
+        bytes += size;
+    }
+    bytes = (bytes + 15) & ~15u;
+    if (!c.error) c.b.code[site] |= bytes << 10;
+    return bytes;
+}
+
 // The internal calling convention reserves x0..x7 for results and x8 for
 // the optional error. Propagation unwinds directly from the current frame.
 GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint &depth) {
+    if (c.b.functions[fn].attributes & Disabled) return c.error;
     if ((c.b.functions[fn].attributes & RequiresUnsafe) && !c.unsafe_depth) return 21;
     if (c.b.functions[fn].kind == PollRevents) {
         // pollfd { int fd; short events; short revents; }, one entry, no wait.
@@ -719,7 +745,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     c.i += 3;
                     continue;
                 }
-                if (packed ? call.commas >= 4095 : (call.commas >= 8 ||
+                if (packed ? call.commas >= 4095 : (call.commas >= (target.external ? 16 : 8) ||
                     (call.commas >= target.argc && target.kind != Variadic))) return 10;
                 if (call.commas < 8 && (target.mut_args & (1u << call.commas))) {
                     if (!word(c.b, c.i, "mut") || t[c.i+1].kind != Name ||
@@ -1483,7 +1509,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (err) return err;
             }
             bool native_arg = f.external && ((param == I32 && c.type == Int) ||
-                (param == Opaque && (c.type == IntPointer || c.type == I32Pointer)));
+                (param == Opaque && (c.type == IntPointer || c.type == I32Pointer || c.type == U8Pointer)));
             if (!native_arg && !assignable(c.b, param, c.type))
                 return c.type == Bool && f.argc ? 14 : 10;
             if (k == ',') {
@@ -1502,13 +1528,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 }
                 if (n < f.argc || (n != f.argc && f.kind != Variadic)) return 10;
                 for (uint j = n; j; j--) pop_value(c, j-1);
-                // Darwin arm64 passes the variadic tail in eight-byte stack slots.
-                uint bytes = ((n - f.argc + 1) & ~1u) * 8;
-                if (bytes) {
-                    emit(c, 0xd10003ff | (bytes << 10)); // sub sp, sp, #bytes
-                    for (uint j = f.argc; j < n; j++)
-                        emit(c, 0xf90003e0 | ((j - f.argc) << 10) | j);
-                }
+                uint bytes = n > 8 || n > f.argc ? stack_arguments(c, f, n) : 0;
                 if (f.second) tuple = call.target+1;
                 uint before = depth;
                 if (call.kind == InvokePointer) call_pointer(c);
