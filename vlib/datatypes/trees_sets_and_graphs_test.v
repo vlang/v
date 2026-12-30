@@ -1285,9 +1285,18 @@ fn test_pop() {
 
 fn test_array() {
 	mut stack := Stack[int]{}
+	assert stack.array().len == 0
 	stack.push(1)
 	stack.push(2)
 	assert stack.array() == [1, 2]
+
+	mut snapshot := stack.array()
+	stack.pop()!
+	stack.push(3)
+	assert snapshot == [1, 2]
+
+	snapshot[1] = 4
+	assert stack.peek()! == 3
 }
 
 fn test_bstree_insert_rejects_duplicates() {

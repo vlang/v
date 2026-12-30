@@ -87,3 +87,10 @@ fn test_ini_comments_remain_in_values() {
 	assert f.get('a', 'url') or { '' } == 'https://example.com/path#fragment'
 	assert f.get('a', 'text') or { '' } == 'a;b:c=d'
 }
+
+fn test_ini_skips_only_the_initial_utf8_bom() ! {
+	bom := '\xef\xbb\xbf'
+	f := parse_string('${bom}[main]\nname = ${bom}x')!
+	assert f.sections() == ['main']
+	assert f.get_or('main', 'name', '') == '${bom}x'
+}

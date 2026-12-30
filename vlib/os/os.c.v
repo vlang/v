@@ -505,10 +505,25 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 				C.close(fp_from)
 				return error_with_code('cp: failed to read from ${src}', int(count))
 			}
-			if C.write(fp_to, &buf[0], count) < 0 {
-				C.close(fp_to)
-				C.close(fp_from)
-				return error_with_code('cp: failed to write to ${w_dst}', int(-1))
+			mut written := 0
+			for written < count {
+				C.errno = 0
+				n := int(C.write(fp_to, &buf[written], count - written))
+				if n < 0 {
+					cerror := int(C.errno)
+					if cerror == C.EINTR {
+						continue
+					}
+					C.close(fp_to)
+					C.close(fp_from)
+					return error_with_code('cp: failed to write to ${w_dst}', cerror)
+				}
+				if n == 0 {
+					C.close(fp_to)
+					C.close(fp_from)
+					return error_with_code('cp: failed to write to ${w_dst}', int(-1))
+				}
+				written += n
 			}
 		}
 		from_attr := stat(src)!

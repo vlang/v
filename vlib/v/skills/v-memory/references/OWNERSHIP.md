@@ -101,6 +101,10 @@ With `-autofree`, the ownership checker allows both reads in this example. Combi
 `-ownership` and `-autofree` also selects this compatibility policy. The flag comparison
 runs in `vlib/v/skills/ownership_autofree_policy_test.v`.
 
+In builtin array expressions, `sort(a < b)` and `sorted(a > b)` bind `a` and `b` locally.
+Likewise, `filter(it > 1)` binds `it`. A moved outer variable with the same name stays
+moved after the call.
+
 ## Borrowing
 
 Builtin array searches and `[]string.join()` borrow their inputs under `-ownership`:

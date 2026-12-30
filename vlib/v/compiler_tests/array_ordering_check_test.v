@@ -92,10 +92,8 @@ ${calls.join('\n')}
 	}
 }
 
-fn test_ordered_elements_and_custom_comparisons_remain_valid() {
-	dir := os.join_path(ordering_work_dir, 'valid')
-	os.mkdir_all(dir)!
-	os.write_file(os.join_path(dir, 'main.v'), 'module main
+const valid_ordering_sources = {
+	'ordered':     'module main
 import arrays
 
 type Value = int | string
@@ -172,26 +170,69 @@ fn main() {
 	assert local_smartcast_less(Value(1), Value(2))
 	assert !local_smartcast_less(Value("x"), Value(2))
 }
-')!
-	check := spawn cmdexec.run_in(@VEXE, ['-nocolor', '-check', 'main.v'], dir)
-	built := cmdexec.run_in(@VEXE, ['-nocolor', '-gc', 'none', '-o', 'probe', 'run', 'main.v'], dir)
-	checked := check.wait()
-	assert checked.exit_code == 0, checked.output
-	assert built.exit_code == 0, built.output
-}
-
-fn test_user_array_alias_sort_method_keeps_its_checker_contract() {
-	dir := os.join_path(ordering_work_dir, 'custom_sort_method')
-	os.mkdir_all(dir)!
-	os.write_file(os.join_path(dir, 'main.v'), 'module main
+'
+	// A user method has its own contract, not the builtin comparator's.
+	'custom_sort': 'module main
 type Matrix = [][]int
 fn (mut values Matrix) sort() { values[0] = [9] }
 fn main() {
 	mut values := Matrix([[2], [1]])
 	values.sort()
 }
-')!
-	// A user method has its own contract, not the builtin comparator's.
-	result := cmdexec.run_in(@VEXE, ['-nocolor', '-check', 'main.v'], dir)
+'
+}
+
+struct OrderingCheck {
+mut:
+	result ?os.Result
+}
+
+const ordering_check = &OrderingCheck{}
+
+// Check the two programs together on first use. Keep the runtime build separate.
+fn (mut check OrderingCheck) run() !os.Result {
+	if result := check.result {
+		return result
+	}
+	dir := os.join_path(ordering_work_dir, 'check')
+	os.mkdir_all(dir)!
+	mut calls := []string{}
+	for name, source in valid_ordering_sources {
+		os.write_file(os.join_path(dir, '${name}.v'), source.replace_once('fn main()', 'fn ${name}()'))!
+		calls << '${name}()'
+	}
+	os.write_file(os.join_path(dir, 'main.v'), 'module main\nfn main() {\n${calls.join('\n')}\n}\n')!
+	result := cmdexec.run_in(@VEXE, ['-nocolor', '-check', '.'], dir)
+	check.result = result
+	return result
+}
+
+fn check_valid_ordering(name string) !os.Result {
+	mut check := ordering_check
+	result := check.run()!
+	// An error in the other file may have stopped the checker before this case.
+	if result.exit_code != 0 && !result.output.contains('${name}.v:')
+		&& valid_ordering_sources.keys().any(result.output.contains('${it}.v:')) {
+		dir := os.join_path(ordering_work_dir, name)
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, 'main.v'), valid_ordering_sources[name])!
+		return cmdexec.run_in(@VEXE, ['-nocolor', '-check', 'main.v'], dir)
+	}
+	return result
+}
+
+fn test_ordered_elements_and_custom_comparisons_remain_valid() {
+	dir := os.join_path(ordering_work_dir, 'valid')
+	os.mkdir_all(dir)!
+	os.write_file(os.join_path(dir, 'main.v'), valid_ordering_sources['ordered'])!
+	check := spawn check_valid_ordering('ordered')
+	built := cmdexec.run_in(@VEXE, ['-nocolor', '-gc', 'none', '-o', 'probe', 'run', 'main.v'], dir)
+	checked := check.wait()!
+	assert checked.exit_code == 0, checked.output
+	assert built.exit_code == 0, built.output
+}
+
+fn test_user_array_alias_sort_method_keeps_its_checker_contract() {
+	result := check_valid_ordering('custom_sort')!
 	assert result.exit_code == 0, result.output
 }

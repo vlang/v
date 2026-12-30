@@ -395,6 +395,13 @@ fn test_doubly_linked_list_index() {
 	}
 }
 
+fn test_doubly_linked_list_index_returns_first_match() {
+	mut list := DoublyLinkedList[int]{}
+	assert list.index(9) or { -1 } == -1
+	list.push_many([0, 0, 9, 0, 9], .back)
+	assert list.index(9)! == 2
+}
+
 fn test_doubly_linked_list_str() {
 	mut list := DoublyLinkedList[int]{}
 	list.push_back(1)

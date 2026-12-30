@@ -10,7 +10,7 @@ fn take(m map[string]Resource) int {
 	return m.len
 }
 
-fn main() {
+pub fn exercise() {
 	m := {'a': Resource{id: 1}}
 	println(take(m))
 }
@@ -31,7 +31,7 @@ fn spread_generic[T](m map[string]T) map[string]T {
 	return map[string]T{...m}
 }
 
-fn main() {
+pub fn exercise() {
 	m := {'a': Resource{id: 7}}
 	out := spread_generic[Resource](m)
 	println(out.len)
@@ -61,7 +61,7 @@ fn take_array(a []Resource) int {
 "
 
 const map_literal_overwrite_main = r"
-fn main() {
+pub fn exercise() {
 	k := ['a', 'b'][0]
 	m := {
 		'a': Resource{id: 1}
@@ -76,7 +76,7 @@ fn empty_map() map[string]Resource {
 	return {}
 }
 
-fn main() {
+pub fn exercise() {
 	mut m := empty_map()
 	m['a'] = Resource{id: 1}
 	m['a'] = Resource{id: 2}
@@ -102,14 +102,46 @@ fn spread_generic[T](m map[string]T, k string, v T) map[string]T {
 	}
 }
 
-fn main() {
+pub fn exercise() {
 	mut m := map[string]Resource{}
 	m['a'] = Resource{id: 1}
 	println(take(spread_generic(m, 'a', Resource{id: 2})))
 }
 "
 
-fn check_synthetic_drop_builds(path string, expected string, variants [][]string) {
+struct SyntheticDropCase {
+	source   string
+	expected string
+}
+
+// Give each case its own Resource, drop method and generic helpers so one case
+// cannot keep another's destructor or its callees reachable.
+fn write_synthetic_drop_cases(root string, cases map[string]SyntheticDropCase) !string {
+	mut imports := []string{}
+	mut branches := []string{}
+	for name, fixture in cases {
+		dir := os.join_path(root, name)
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, 'case.v'), 'module ${name}\n\n' + fixture.source)!
+		imports << 'import ${name}'
+		branches << "\t\t'${name}' { ${name}.exercise() }"
+	}
+	path := os.join_path(root, 'main.v')
+	os.write_file(path, "module main
+
+${imports.join('\n')}
+
+fn main() {
+	match arguments()[1] {
+${branches.join('\n')}
+		else { panic('unknown synthetic drop case') }
+	}
+}
+")!
+	return path
+}
+
+fn check_synthetic_drop_builds(path string, cases map[string]SyntheticDropCase, variants [][]string) {
 	base := path.all_before_last('.')
 	mut builds := []thread os.Result{}
 	mut binaries := []string{}
@@ -120,47 +152,40 @@ fn check_synthetic_drop_builds(path string, expected string, variants [][]string
 			'-gc', 'none', ...flags, '-o', binary, path])
 	}
 	for i, compiled in builds.wait() {
-		context := '${os.file_name(path)} ${variants[i]}'
-		assert compiled.exit_code == 0, '${context}: ${compiled.output}'
-		run := os.exec([binaries[i]])
-		assert run.exit_code == 0, '${context}: ${run.output}'
-		assert run.output.trim_space() == expected, '${context}: ${run.output}'
+		assert compiled.exit_code == 0, '${variants[i]}: ${compiled.output}'
+		for name, fixture in cases {
+			run := os.exec([binaries[i], name])
+			context := '${name} ${variants[i]}: ${run.output}'
+			assert run.exit_code == 0, context
+			assert run.output.trim_space() == fixture.expected, context
+		}
 	}
 }
 
 fn test_ownership_synthetic_drop_keeps_drop_method_used() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_synthetic_drop_${os.getpid()}')
-	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	fixtures := {
-		'map_literal_move':   [map_literal_move_source, '1']
-		'generic_map_spread': [generic_map_spread_cloneable_source, 'clone 7\n1']
+	cases := {
+		'map_literal_move':   SyntheticDropCase{map_literal_move_source, '1'}
+		'generic_map_spread': SyntheticDropCase{generic_map_spread_cloneable_source, 'clone 7\n1'}
 	}
-	for name, fixture in fixtures {
-		source, expected := fixture[0], fixture[1]
-		path := os.join_path(root, '${name}.v')
-		os.write_file(path, source)!
-		for mode in [['-no-parallel'], []string{}] {
-			check_synthetic_drop_builds(path, expected.trim_space(), [
-				['-ownership', ...mode],
-				['-ownership', '-autofree', ...mode],
-			])
-		}
+	path := write_synthetic_drop_cases(root, cases)!
+	for mode in [['-no-parallel'], []string{}] {
+		check_synthetic_drop_builds(path, cases, [
+			['-ownership', ...mode],
+			['-ownership', '-autofree', ...mode],
+		])
 	}
 }
 
 fn test_ownership_synthetic_drop_keeps_generic_callees_of_drop() {
 	root := os.join_path(os.vtmp_dir(), 'ownership_synthetic_generic_drop_${os.getpid()}')
-	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	fixtures := {
-		'map_literal_overwrite': [map_literal_overwrite_main, 'drop 1\n1']
-		'container_overwrite':   [container_overwrite_main, 'drop 1\ndrop 2\n0\ndrop 10\ndrop 11\ndrop 3\n0']
-		'generic_map':           [generic_map_main, 'drop 1\ndrop 1\n1']
+	cases := {
+		'map_literal_overwrite': SyntheticDropCase{generic_drop_prelude + map_literal_overwrite_main, 'drop 1\n1'}
+		'container_overwrite':   SyntheticDropCase{generic_drop_prelude + container_overwrite_main, 'drop 1\ndrop 2\n0\ndrop 10\ndrop 11\ndrop 3\n0'}
+		'generic_map':           SyntheticDropCase{generic_drop_prelude + generic_map_main, 'drop 1\ndrop 1\n1'}
 	}
-	for name, fixture in fixtures {
-		path := os.join_path(root, '${name}.v')
-		os.write_file(path, generic_drop_prelude + fixture[0])!
-		check_synthetic_drop_builds(path, fixture[1], [['-ownership', '-no-parallel'], ['-ownership']])
-	}
+	path := write_synthetic_drop_cases(root, cases)!
+	check_synthetic_drop_builds(path, cases, [['-ownership', '-no-parallel'], ['-ownership']])
 }

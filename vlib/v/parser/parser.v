@@ -5822,13 +5822,9 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 	}
 	source_id := p.control_header_expr(.lowest)
 	source := p.a.nodes[int(source_id)]
-	is_string_source := source.kind == .call
 	mut kind := 'fields'
 	mut base_id := p.type_expr_name(source_id)
-	if is_string_source {
-		kind = 'strings'
-		base_id = 0
-	} else if source.kind == .selector && source.children_count == 1 {
+	if source.kind == .selector && source.children_count == 1 {
 		kind = source.value
 		base_id = p.type_expr_name(p.a.child(&source, 0))
 		if kind !in ['methods', 'fields', 'values', 'variants', 'attributes', 'params']
@@ -5837,7 +5833,15 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 				source.pos.end - kind.len, source.pos.end)
 		}
 	}
-	if !is_string_source {
+	// A source without a name is a call on a string or an expression that `$for` cannot iterate,
+	// such as an array literal. The checker reads its nodes to tell them apart.
+	is_string_source := !p.comptime_for_source_has_name(source_id)
+	if is_string_source {
+		kind = 'strings'
+		base_id = 0
+	} else {
+		// The array types in the name of the source, as in `Box[[]int].fields`, are not values.
+		p.discard_generic_type_array_init_warnings(source.pos)
 		// Metadata headers are stored as spelling IDs; orphan selectors can otherwise
 		// look like unresolved method values to whole-AST runtime helper scans.
 		p.discard_comptime_branch(source_id)
@@ -5870,6 +5874,19 @@ fn (mut p Parser) parse_comptime_for(dollar_start int) flat.NodeId {
 		children_count: flat.child_count(children.len)
 		pos:            p.span_to(dollar_start)
 	})
+}
+
+// comptime_for_source_has_name reports whether a `$for` source starts with the name of a type or
+// a value, as `T.fields`, `field.typ.variants` and `[]int` do.
+fn (p &Parser) comptime_for_source_has_name(id flat.NodeId) bool {
+	mut root_id := id
+	mut root := p.a.node(root_id)
+	for root.kind == .selector && root.children_count == 1 {
+		root_id = p.a.child(root, 0)
+		root = p.a.node(root_id)
+	}
+	// Only the dynamic `value.$(name)` is still a selector here.
+	return root.kind != .selector && p.type_expr_name(root_id) != 0
 }
 
 fn (mut p Parser) parse_top_level_comptime_if() flat.NodeId {
@@ -15279,7 +15296,43 @@ fn (mut p Parser) pointer_cast_expr_from_current_depth(depth int, start int) ?fl
 	return none
 }
 
-fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
+// selector_base returns the base of `receiver.name`: `receiver` without the parentheses around
+// a name such as `mod` or `mod.Type`. The later passes look for a module, a type or a variable
+// in an identifier there, so `(mod).name` must be the same tree as `mod.name`.
+fn (mut p Parser) selector_base(receiver flat.NodeId) flat.NodeId {
+	if p.prefs.is_fmt || int(receiver) < 0 || p.a.nodes[int(receiver)].kind != .paren {
+		return receiver
+	}
+	mut base := receiver
+	for {
+		node := p.a.node(base)
+		if node.kind != .paren || node.children_count != 1 || node.value_text().len > 0 {
+			break
+		}
+		base = p.a.child(node, 0)
+	}
+	mut root := p.a.node(base)
+	for root.kind == .selector && root.children_count == 1 {
+		root = p.a.child_node(root, 0)
+	}
+	if root.kind != .ident {
+		return receiver
+	}
+	// The dropped nodes must not stay parents of the name.
+	mut paren := receiver
+	for paren != base {
+		inner := p.a.child(p.a.node(paren), 0)
+		p.a.nodes[int(paren)] = flat.Node{
+			kind: .empty
+			pos:  p.a.nodes[int(paren)].pos
+		}
+		paren = inner
+	}
+	return base
+}
+
+fn (mut p Parser) selector_or_method(receiver flat.NodeId) flat.NodeId {
+	lhs := p.selector_base(receiver)
 	p.next() // skip '.'
 	if p.tok != .name && !p.tok.is_keyword() && p.tok != .dollar {
 		p.record_diagnostic_span('unexpected token `${p.tok}`, expecting name', p.tok_pos,
@@ -15322,7 +15375,7 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 			value:          selector_value
 			children_start: sel_start
 			children_count: 2
-		}, lhs)
+		}, receiver)
 		if formatter_shorthand.len > 0 {
 			p.a.formatter_sources[int(sel)] = formatter_shorthand
 		}
@@ -15335,19 +15388,19 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 	field_name := p.expect_name_or_keyword()
 	if sum := p.named_variant_owner(lhs, field_name) {
 		if p.tok == .lpar {
-			return p.named_variant_constructor(sum, field_name, lhs)
+			return p.named_variant_constructor(sum, field_name, receiver)
 		}
-		return p.named_variant_value(sum, field_name, lhs)
+		return p.named_variant_value(sum, field_name, receiver)
 	}
 	sel_start := p.add_child(lhs)
-	// Anchor the selector at its receiver (lhs) so it spans `recv.field` rather
+	// Anchor the selector at its receiver so it spans `recv.field` rather
 	// than the `(`/`[` that follows; call/index nodes built on it inherit this.
 	sel := p.add_node_from(flat.Node{
 		kind:           .selector
 		value:          field_name
 		children_start: sel_start
 		children_count: 1
-	}, lhs)
+	}, receiver)
 	p.mark_formatter_local_selector(sel, lhs)
 	if p.tok == .lpar {
 		if field_name.starts_with('@') {
@@ -15357,7 +15410,11 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 			p.a.nodes[int(sel)].value = field_name[1..]
 		}
 		lhs_node := p.a.nodes[int(lhs)]
-		if lhs_node.kind == .ident && lhs_node.value != 'C' && field_name.len > 0
+		// `(value).Name(arg)` calls a field, which can have such a name in a C struct. Only with
+		// the name of a module in the parentheses it is a cast.
+		may_be_cast := lhs == receiver || (p.imported_module_names[lhs_node.value]
+			&& !p.is_local_binding(lhs_node.value))
+		if may_be_cast && lhs_node.kind == .ident && lhs_node.value != 'C' && field_name.len > 0
 			&& field_name[0] >= `A` && field_name[0] <= `Z` {
 			full_name := '${lhs_node.value}.${field_name}'
 			p.next() // skip (
@@ -15369,7 +15426,7 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 				source_value:   flat.source_type_id(full_name)
 				children_start: cstart
 				children_count: 1
-			}, lhs)
+			}, receiver)
 		}
 		return p.call_args(sel)
 	}
@@ -16674,9 +16731,41 @@ fn (mut p Parser) fixed_array_size_text(size_node flat.NodeId, size_start int, s
 		} else {
 			size_end
 		}
-		return p.s.src[size_start..end].trim_space()
+		if p.prefs.is_fmt {
+			return p.s.src[size_start..end].trim_space()
+		}
+		mut size := ''
+		mut copied := size_start
+		for selector in p.fixed_array_size_selectors(size_node) {
+			pos := p.a.nodes[int(selector)].pos
+			name := p.fixed_array_const_name(p.a.node(selector)) or { continue }
+			if pos.offset < copied || pos.end > end || p.s.src[pos.offset..pos.end] == name {
+				continue
+			}
+			size += p.s.src[copied..pos.offset] + name
+			copied = pos.end
+		}
+		return (size + p.s.src[copied..end]).trim_space()
 	}
 	return node.value_text()
+}
+
+// fixed_array_size_selectors returns the names like `mod.name` in a size expression in source
+// order. The later passes read the size from its text, so a spelling such as `(mod).name + 1`,
+// whose parentheses are not in the tree, must have the text `mod.name + 1`.
+fn (p &Parser) fixed_array_size_selectors(id flat.NodeId) []flat.NodeId {
+	if int(id) < 0 {
+		return []
+	}
+	node := p.a.node(id)
+	if node.kind == .selector && p.fixed_array_const_name(node) != none {
+		return [id]
+	}
+	mut selectors := []flat.NodeId{}
+	for i in 0 .. node.children_count {
+		selectors << p.fixed_array_size_selectors(p.a.child(node, i))
+	}
+	return selectors
 }
 
 fn (p &Parser) fixed_array_const_name(node &flat.Node) ?string {
@@ -21037,7 +21126,13 @@ fn (p &Parser) type_expr_name_bytes(id flat.NodeId) string {
 			if node.value_text().len == 0 {
 				return ''
 			}
-			return '[]${p.resolve_local_type_name(node.value_text())}'
+			name := p.resolve_local_type_name(node.value_text())
+			// A fixed array stores its whole type, a dynamic array only the type of its elements.
+			return if node.typ == node.source_value_id() { name } else { '[]${name}' }
+		}
+		.map_init {
+			// A literal without a type, as `{'a': 1}`, has no name.
+			return p.resolve_local_type_name(node.value_text())
 		}
 		.prefix {
 			if node.children_count == 0 {

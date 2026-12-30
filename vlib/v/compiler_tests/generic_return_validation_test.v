@@ -23,6 +23,7 @@ fn check_generic_return_files(name string, files map[string]string, run bool) os
 struct GenericReturnDiagnostics {
 mut:
 	by_file map[string][]string
+	valid   ?os.Result
 }
 
 const generic_return_diagnostics = &GenericReturnDiagnostics{}
@@ -83,8 +84,7 @@ fn test_generic_declarations_check_explicit_returns_without_instantiation() {
 	assert errors.len == 5, errors.str()
 }
 
-fn test_valid_generic_returns_remain_valid() {
-	source := 'fn zero[T]() T {
+const valid_return_source = 'fn zero[T]() T {
 	return T{}
 }
 
@@ -123,21 +123,8 @@ fn main() {
 	assert fallible(4)! == 4
 }
 '
-	check := spawn check_generic_return_source('valid_check', source, false)
-	ran := check_generic_return_source('valid_run', source, true)
-	checked := check.wait()
-	assert checked.exit_code == 0, checked.output
-	assert ran.exit_code == 0, ran.output
-}
 
-fn test_unused_generic_return_of_a_known_local() {
-	errors := generic_return_errors('wrong_local.v')
-	assert errors.contains('cannot use `string` as type `int` in return argument'), errors.str()
-	assert errors.len == 1, errors.str()
-}
-
-fn test_inactive_generic_returns_are_not_diagnosed() {
-	source := r'struct Empty {}
+const inactive_return_source = r'struct Empty {}
 
 fn inactive[T](value T) int {
 	_ = value
@@ -154,6 +141,45 @@ fn main() {
 	assert inactive(Empty{}) == 0
 }
 '
-	result := check_generic_return_source('inactive', source, false)
+
+// Check both successful cases together, keeping the runtime fixture unchanged.
+fn check_valid_generic_returns(file string) os.Result {
+	mut diagnostics := generic_return_diagnostics
+	result := diagnostics.valid or {
+		checked := check_generic_return_files('valid_check', {
+			'main.v':     valid_return_source.replace_once('fn main() {', 'fn main() {\n\tcheck_inactive()')
+			'inactive.v': inactive_return_source.replace_once('fn main()', 'fn check_inactive()')
+		}, false)
+		diagnostics.valid = checked
+		checked
+	}
+	if result.exit_code != 0 {
+		// Retry separately if only the other file had errors. Both can have notices.
+		other := if file == 'main.v' { 'inactive.v' } else { 'main.v' }
+		errors := result.output.split_into_lines().filter(it.contains(': error: '))
+		if errors.len > 0 && errors.all(it.contains('${other}:')) {
+			source := if file == 'main.v' { valid_return_source } else { inactive_return_source }
+			return check_generic_return_source('isolated', source, false)
+		}
+	}
+	return result
+}
+
+fn test_valid_generic_returns_remain_valid() {
+	run := spawn check_generic_return_source('valid_run', valid_return_source, true)
+	checked := check_valid_generic_returns('main.v')
+	ran := run.wait()
+	assert checked.exit_code == 0, checked.output
+	assert ran.exit_code == 0, ran.output
+}
+
+fn test_unused_generic_return_of_a_known_local() {
+	errors := generic_return_errors('wrong_local.v')
+	assert errors.contains('cannot use `string` as type `int` in return argument'), errors.str()
+	assert errors.len == 1, errors.str()
+}
+
+fn test_inactive_generic_returns_are_not_diagnosed() {
+	result := check_valid_generic_returns('inactive.v')
 	assert result.exit_code == 0, result.output
 }

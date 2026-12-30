@@ -1911,9 +1911,9 @@ fn run_array_map_ownership_batch(name string, cases []TransformFixture) {
 	}
 }
 
-fn assert_array_map_source_lifetimes(c_source string, drop_cases []TransformFixture, retained_cases []TransformFixture) {
+fn assert_array_map_source_lifetimes(c_source string, offset int, drop_cases []TransformFixture, retained_cases []TransformFixture) {
 	for i, case in [...drop_cases, ...retained_cases] {
-		body := c_fn_body(c_source, 'void fixture_${i}__exercise(void) {')
+		body := c_fn_body(c_source, 'void fixture_${offset + i}__exercise(void) {')
 		assert body.contains('__map_source_'), '${case.name}: map source missing from generated C'
 		compact := body.replace(' ', '').replace('\t', '').replace('\n', '')
 		source_drop_pos := compact.index('array__free(&(__map_source_') or { -1 }
@@ -1933,12 +1933,27 @@ struct ArrayMapEscapeCase {
 	map_function string
 }
 
-fn run_array_map_escape_batch(cases []ArrayMapEscapeCase) {
-	v_bin := build_v_review_transform_ownership()
-	mut files := map[string]string{}
-	mut runtime_cases := []TransformFixture{cap: cases.len}
-	for i, case in cases {
-		module_name := 'fixture_${i}'
+struct ArrayMapEscapeProject {
+mut:
+	bin        string
+	fixtures   []TransformFixture
+	call_count int
+	escapes    []ArrayMapEscapeCase
+}
+
+const array_map_escape_project = &ArrayMapEscapeProject{}
+
+fn build_array_map_escape_project() &ArrayMapEscapeProject {
+	mut project := array_map_escape_project
+	if project.bin != '' {
+		return project
+	}
+	project.fixtures = array_map_call_and_return_cases()
+	project.call_count = project.fixtures.len
+	mut files := array_map_call_and_return_files(project.fixtures)
+	project.escapes = array_map_escape_cases()
+	for case in project.escapes {
+		module_name := 'fixture_${project.fixtures.len}'
 		api_module := '${module_name}_api'
 		entry := case.files['main.v']
 			.replace_once('module main\n', 'module ${module_name}\n')
@@ -1949,24 +1964,11 @@ fn run_array_map_escape_batch(cases []ArrayMapEscapeCase) {
 				files['${api_module}/${file}'] = body.replace_once('module api\n', 'module ${api_module}\n')
 			}
 		}
-		runtime_cases << TransformFixture{case.name, entry, case.expected}
+		project.fixtures << TransformFixture{case.name, entry, case.expected}
 	}
-	good_bin := run_good_module_fixture_project(v_bin, 'array_map_escape_sinks', '-ownership',
-		runtime_cases, mut files)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	for i, case in cases {
-		mut signature := 'void fixture_${i}__exercise(void) {'
-		if case.map_function != '' {
-			prefix := 'Array fixture_${i}__${case.map_function}('
-			definitions := c_source.split_into_lines().filter(it.starts_with(prefix) && it.ends_with(' {'))
-			assert definitions.len == 1, '${case.name}: missing definition for ${case.map_function}'
-			signature = definitions[0]
-		}
-		body := c_fn_body(c_source, signature)
-		assert body.contains('__map_source_'), '${case.name}: map source missing from generated C'
-		compact := body.replace(' ', '').replace('\t', '').replace('\n', '')
-		assert !compact.contains('array__free(&(__map_source_'), '${case.name}: ${body}'
-	}
+	project.bin = compile_good_module_fixture_project(build_v_review_transform_ownership(),
+		'array_map_escape_sinks', '-ownership', project.fixtures, mut files)
+	return project
 }
 
 fn gen_c_from_main_fixtures(v_bin string, name string, sources map[string]string, mut files map[string]string) string {
@@ -2676,8 +2678,26 @@ fn main() {
 	]
 }
 
+const value_and_storage_fixtures = &TransformRuntimeFixtures{}
+
+fn value_and_storage_fixture_bin() string {
+	mut fixtures := value_and_storage_fixtures
+	if fixtures.bin == '' {
+		// Keep the storage cases first so their generated C checks use stable module numbers.
+		mut cases := retained_c_storage_and_thread_cases()
+		cases << review_value_and_call_cases()
+		mut files := module_fixture_files(cases)
+		fixtures.bin = compile_good_module_fixture_project(build_v_review_transform(),
+			'value_and_storage', '', cases, mut files)
+	}
+	return fixtures.bin
+}
+
 fn test_review_value_and_call_runtime() {
-	v_bin := build_v_review_transform()
+	run_module_cases(value_and_storage_fixture_bin(), review_value_and_call_cases())
+}
+
+fn review_value_and_call_cases() []TransformFixture {
 	mut cases := [
 		TransformFixture{'mut_interface_smartcast_field_assignment', 'interface Base {
 mut:
@@ -2914,7 +2934,7 @@ fn main() {
 	cases << review_interface_storage_fixtures()
 	cases << review_closure_result_fixtures()
 	cases << review_clone_method_fixtures()
-	run_good_module_batch(v_bin, 'review_value_and_call_runtime', cases)
+	return cases
 }
 
 fn test_import_and_shared_array_codegen() {
@@ -3554,9 +3574,8 @@ fn fixed_array_input_rejections() []TransformFixture {
 	]
 }
 
-fn test_retained_c_storage_and_thread_equality() {
-	v_bin := build_v_review_transform()
-	good_bin := run_good_module_batch_with_flags(v_bin, 'retained_c_storage_and_thread_equality', '', [
+fn retained_c_storage_and_thread_cases() []TransformFixture {
+	return [
 		TransformFixture{'mut_array_loop_sort_receiver', 'struct Item {
 	n int
 }
@@ -3638,7 +3657,12 @@ fn main() {
 	println(int_str(slot.item.value))
 }
 ', '9'},
-	])
+	]
+}
+
+fn test_retained_c_storage_and_thread_equality() {
+	good_bin := value_and_storage_fixture_bin()
+	run_module_cases(good_bin, retained_c_storage_and_thread_cases())
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	sort_body := c_fn_body(c_source, 'Array fixture_0__split(void) {')
 	assert sort_body.contains('bucket'), sort_body
@@ -3669,8 +3693,29 @@ struct ClosureCleanupCase {
 	minimum_cleanup_count int = 1
 }
 
-fn test_scope_local_closures_are_reclaimed() {
-	v_bin := build_v_review_transform()
+struct ClosureLifetimeProject {
+mut:
+	bin           string
+	cleanup_cases []ClosureCleanupCase
+	fixtures      []TransformFixture
+}
+
+const closure_lifetime_project = &ClosureLifetimeProject{}
+
+fn build_closure_lifetime_project() &ClosureLifetimeProject {
+	mut project := closure_lifetime_project
+	if project.bin == '' {
+		project.cleanup_cases = scope_local_closure_cases()
+		project.fixtures = project.cleanup_cases.map(TransformFixture{it.name, it.source, it.expected})
+		project.fixtures << closure_return_and_capture_cases()
+		mut files := module_fixture_files(project.fixtures)
+		project.bin = compile_good_module_fixture_project(build_v_review_transform(),
+			'closure_lifetimes', '', project.fixtures, mut files)
+	}
+	return project
+}
+
+fn scope_local_closure_cases() []ClosureCleanupCase {
 	value_source := 'struct Value {
 	n int
 }
@@ -3679,7 +3724,7 @@ fn (value Value) get() int {
 	return value.n
 }
 '
-	cases := [
+	return [
 		ClosureCleanupCase{
 			name:            'local_closure_hot_loop'
 			source:          'fn main() {
@@ -4001,10 +4046,13 @@ fn main() {
 			minimum_cleanup_count: 2
 		},
 	]
-	fixtures := cases.map(TransformFixture{it.name, it.source, it.expected})
-	good_bin := run_good_module_batch_with_flags(v_bin, 'scope_local_closure_cleanup', '', fixtures)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	for i, case in cases {
+}
+
+fn test_scope_local_closures_are_reclaimed() {
+	project := build_closure_lifetime_project()
+	run_module_cases(project.bin, project.fixtures[..project.cleanup_cases.len])
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
+	for i, case in project.cleanup_cases {
 		module_name := 'fixture_${i}'
 		signature := match case.name {
 			'branch_selected_local_method_closures' {
@@ -4037,9 +4085,8 @@ fn fixture_c_functions(c_source string, module_name string) map[string]string {
 	return functions
 }
 
-fn test_closure_return_and_capture_lifetimes() {
-	v_bin := build_v_review_transform()
-	cases := [
+fn closure_return_and_capture_cases() []TransformFixture {
+	return [
 		TransformFixture{'discarded_returned_closure_hot_loop', 'fn make_counter() fn () int {
 	mut n := 0
 	return fn [mut n] () int {
@@ -4290,10 +4337,17 @@ fn main() {
 }
 ', '860000'},
 	]
-	good_bin := run_good_module_batch_with_flags(v_bin, 'closure_return_and_capture_lifetimes', '', cases)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
+}
+
+fn test_closure_return_and_capture_lifetimes() {
+	project := build_closure_lifetime_project()
+	// Module numbers follow the combined fixture order, even when this test runs alone.
+	offset := project.cleanup_cases.len
+	cases := project.fixtures[offset..]
+	run_module_cases(project.bin, cases)
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
 	for i, case in cases {
-		module_name := 'fixture_${i}'
+		module_name := 'fixture_${offset + i}'
 		functions := fixture_c_functions(c_source, module_name)
 		assert 'exercise' in functions, '${case.name}: missing entry function'
 		fixture_code := functions.values().join('\n')
@@ -4385,8 +4439,19 @@ struct LocalCallbackFixture {
 	exact_cleanup_count int
 }
 
+enum LocalCallbackGroup {
+	scope_local
+	container
+}
+
+const local_callback_fixtures = &TransformRuntimeFixtures{}
+
 fn test_scope_local_callbacks_preserve_receivers_and_are_reclaimed() {
-	cases := [
+	run_local_callback_cleanup_batch(.scope_local)
+}
+
+fn scope_local_callback_cases() []LocalCallbackFixture {
+	return [
 		LocalCallbackFixture{
 			name:           'local_callback_field_hot_loop'
 			source:         local_callback_counter_source + '
@@ -4692,15 +4757,25 @@ fn main() {
 			cleanup_target: 'callback);'
 		},
 	]
-	run_local_callback_cleanup_batch('local_callback_cleanup', cases)
 }
 
-fn run_local_callback_cleanup_batch(name string, cases []LocalCallbackFixture) {
-	v_bin := build_v_review_transform()
+fn run_local_callback_cleanup_batch(group LocalCallbackGroup) {
+	mut cases := scope_local_callback_cases()
+	split := cases.len
+	cases << container_callback_cases()
 	fixtures := cases.map(TransformFixture{it.name, it.source, it.expected})
-	good_bin := run_good_module_batch_with_flags(v_bin, name, '', fixtures)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	for i, case in cases {
+	mut shared_build := local_callback_fixtures
+	if shared_build.bin == '' {
+		mut files := module_fixture_files(fixtures)
+		shared_build.bin = compile_good_module_fixture_project(build_v_review_transform(),
+			'local_callback_cleanup', '', fixtures, mut files)
+	}
+	// Keep the module indices from the combined project when inspecting the generated C.
+	start, end := if group == .scope_local { 0, split } else { split, cases.len }
+	run_module_cases(shared_build.bin, fixtures[start..end])
+	c_source := os.read_file(shared_build.bin + '.c') or { panic(err) }
+	for i in start .. end {
+		case := cases[i]
 		module_name := 'fixture_${i}'
 		body := c_fn_body(c_source, 'void ${module_name}__exercise(void) {')
 		cleanup := 'closure__closure_try_destroy(${case.cleanup_target}'
@@ -4721,7 +4796,11 @@ fn run_local_callback_cleanup_batch(name string, cases []LocalCallbackFixture) {
 }
 
 fn test_container_callbacks_are_reclaimed() {
-	run_local_callback_cleanup_batch('container_callback_cleanup', [
+	run_local_callback_cleanup_batch(.container)
+}
+
+fn container_callback_cases() []LocalCallbackFixture {
+	return [
 		LocalCallbackFixture{
 			name:           'local_callback_array_spread_prefix_hot_loop'
 			source:         local_callback_counter_source + '
@@ -4961,7 +5040,7 @@ fn main() {
 '
 			cleanup_target: '__array_closure_'
 		},
-	])
+	]
 }
 
 fn test_immediately_invoked_bound_method_closures_are_reclaimed() {
@@ -5983,9 +6062,9 @@ fn main() {
 	])
 }
 
-fn test_owned_value_receiver_method_closure_clones_and_drops_context() {
-	v_bin := build_v_review_transform_ownership()
-	source := 'struct Holder implements IClone {
+const owned_method_receiver_fixtures = &TransformRuntimeFixtures{}
+
+const owned_method_receiver_source = 'struct Holder implements IClone {
 	text   string
 	values []int
 }
@@ -6008,48 +6087,59 @@ fn use_callbacks() {
 	println(holder_cb())
 }
 
-fn main() {
-	use_callbacks()
-}
-'
-	out, c_source := run_good_with_c(v_bin, 'owned_value_receiver_method_closure', '-nocache -ownership', source)
-	assert c_source.contains('closure__closure_create_with_data_and_drop'), c_source
-	assert c_source.contains('string__free(&((ctx->receiver).text));'), c_source
-	assert c_source.contains('.receiver = __v_method_receiver_clone_'), c_source
-	assert c_source.contains('Holder__read(__v_method_receiver_clone_'), c_source
-	assert out == 'owned:7\nowned:7'
-}
-
-fn test_owned_rvalue_method_receiver_is_materialized_before_cloning() {
-	v_bin := build_v_review_transform_ownership()
-	source := 'struct Holder implements IClone {
-	text   string
-	values []int
-}
-
-fn (holder Holder) read() string {
-	return holder.text + ":" + int_str(holder.values[0])
-}
-
 fn make_holder() Holder {
 	return Holder{
 		text:   "owned".to_owned()
-		values: [7]
+		values: [8]
 	}
 }
 
 fn main() {
-	callback := make_holder().read
-	println(callback())
-	println(callback())
+	match arguments()[1] {
+		"value" { use_callbacks() }
+		"rvalue" {
+			callback := make_holder().read
+			println(callback())
+			println(callback())
+		}
+		else { panic("unknown fixture") }
+	}
 }
 '
-	out, c_source := run_good_with_c(v_bin, 'owned_rvalue_method_receiver', '-nocache -ownership', source)
+
+fn run_owned_method_receiver_case(name string) (string, string) {
+	mut fixtures := owned_method_receiver_fixtures
+	if fixtures.bin == '' {
+		fixtures.bin = compile_good_source(build_v_review_transform_ownership(), 'owned_method_receivers',
+			'-nocache -ownership', owned_method_receiver_source)
+	}
+	c_source := os.read_file(fixtures.bin + '.c') or { panic(err) }
+	return run_good_binary(fixtures.bin, name, name), c_source
+}
+
+fn test_owned_value_receiver_method_closure_clones_and_drops_context() {
+	out, c_source := run_owned_method_receiver_case('value')
+	reader := c_fn_body(c_source, ' make_holder_reader(void) {')
+	assert reader.contains('closure__closure_create_with_data_and_drop('), reader
+	assert reader.contains('.receiver = __v_method_receiver_clone_'), reader
+	// Check the wrapper and cleanup used by this closure, since both bind Holder.read.
+	id := reader.find_between('(void*)_mvwrap_', ',')
+	assert id != '', reader
+	assert reader.contains('(void*)_mvdrop_${id}'), reader
+	wrapper := c_fn_body(c_source, 'static string _mvwrap_${id}(')
+	assert wrapper.contains('Holder__read(__v_method_receiver_clone_'), wrapper
+	drop := c_fn_body(c_source, 'static void _mvdrop_${id}(')
+	assert drop.contains('string__free(&((ctx->receiver).text));'), drop
+	assert out == 'owned:7\nowned:7'
+}
+
+fn test_owned_rvalue_method_receiver_is_materialized_before_cloning() {
+	out, c_source := run_owned_method_receiver_case('rvalue')
 	main_body := c_fn_body(c_source, 'int main(int argc, char** argv) {')
 	assert main_body.contains('((void*)&__method_receiver_'), main_body
 	assert main_body.contains('string__free(&((__method_receiver_'), main_body
 	assert !main_body.contains('&(make_holder())'), main_body
-	assert out == 'owned:7\nowned:7'
+	assert out == 'owned:8\nowned:8'
 }
 
 fn test_owned_fn_literal_capture_context_has_type_aware_drop() {
@@ -6609,20 +6699,75 @@ fn main() {
 	]
 }
 
+const json2_array_and_callback_fixtures = &TransformRuntimeFixtures{}
+
+fn run_json2_array_or_callback_case(name string) string {
+	mut fixtures := json2_array_and_callback_fixtures
+	if fixtures.bin == '' {
+		fixtures.bin = compile_good_project(build_v_review_transform(), 'json2_array_and_callback',
+			'', json2_array_and_callback_files(), 'main.v')
+	}
+	return run_good_binary(fixtures.bin, name, name)
+}
+
 fn test_json2_encode_keeps_independent_array_element_specializations() {
-	v_bin := build_v_review_transform()
-	out := run_good(v_bin, 'json2_independent_array_element_specializations', 'import x.json2\n\nstruct Event {\n\tvalue int\n}\n\nstruct Payload {\n\tflags [][]bool\n\tevents []Event\n}\n\nfn main() {\n\tpayload := Payload{\n\t\tflags: [[true]]\n\t\tevents: [Event{\n\t\t\tvalue: 42\n\t\t}]\n\t}\n\tencoded := json2.encode(payload)\n\tprintln(json2.decode[Payload](encoded)!.events[0].value)\n}\n')
+	out := run_json2_array_or_callback_case('array')
 	assert out == '42'
 }
 
 fn test_json2_callback_field_keeps_declaring_module_and_pointer_depth() {
-	v_bin := build_v_review_transform()
-	out := run_good_project(v_bin, 'json2_callback_field_module', {
+	out := run_json2_array_or_callback_case('callback')
+	assert out == 'true'
+}
+
+fn json2_array_and_callback_files() map[string]string {
+	return {
 		'v.mod':         "Module { name: 'json2_callback_field_module' }\n"
 		'model/model.v': 'module model\n\npub struct Event {}\n\npub type Callback = fn (voidptr, &Event)\n\npub struct Config {\npub:\n\tcallback Callback\n}\n'
-		'main.v':        'module main\n\nimport model\nimport x.json2\n\nstruct Event {}\n\ntype Callback = fn (voidptr, &Event)\n\nstruct Config {\n\tcallback Callback\n}\n\nfn main() {\n\t_ := json2.decode[Config]("{}") or { Config{} }\n\tconfig := json2.decode[model.Config]("{}") or { model.Config{} }\n\tprintln(config.callback == unsafe { nil })\n}\n'
-	}, 'main.v')
-	assert out == 'true'
+		'main.v':        'module main
+
+import model
+import x.json2
+
+struct Event {}
+
+type Callback = fn (voidptr, &Event)
+
+struct Config {
+	callback Callback
+}
+
+struct PayloadEvent {
+	value int
+}
+
+struct Payload {
+	flags [][]bool
+	events []PayloadEvent
+}
+
+fn main() {
+	match arguments()[1] {
+		"array" {
+			payload := Payload{
+				flags: [[true]]
+				events: [PayloadEvent{
+					value: 42
+				}]
+			}
+			encoded := json2.encode(payload)
+			println(json2.decode[Payload](encoded)!.events[0].value)
+		}
+		"callback" {
+			_ := json2.decode[Config]("{}") or { Config{} }
+			config := json2.decode[model.Config]("{}") or { model.Config{} }
+			println(config.callback == unsafe { nil })
+		}
+		else { panic("unknown fixture") }
+	}
+}
+'
+	}
 }
 
 fn test_parallel_json2_specializations_emit_registered_bodies() {
@@ -6662,9 +6807,49 @@ struct ArrayMapDropCase {
 	result_variable string = 'selected'
 }
 
-fn test_array_map_drops_temporary_sources_before_moving_results() {
-	v_bin := build_v_review_transform_ownership()
-	cases := [
+struct ArrayMapOriginCases {
+	retained    []TransformFixture
+	dropped     []TransformFixture
+	two_sources []TransformFixture
+}
+
+struct ArrayMapCleanupProject {
+mut:
+	bin           string
+	drop_cases    []ArrayMapDropCase
+	fixtures      []TransformFixture
+	origin_offset int
+	origins       ArrayMapOriginCases
+	branches      ArrayMapLifetimeCases
+	mutators      ArrayMapLifetimeCases
+}
+
+const array_map_cleanup_project = &ArrayMapCleanupProject{}
+
+fn build_array_map_cleanup_project() &ArrayMapCleanupProject {
+	mut project := array_map_cleanup_project
+	if project.bin == '' {
+		project.drop_cases = array_map_drop_cases()
+		project.fixtures = project.drop_cases.map(TransformFixture{it.name, it.source, it.expected})
+		project.fixtures << array_map_defer_cases()
+		project.origin_offset = project.fixtures.len
+		project.origins = array_map_pointer_origin_cases()
+		project.fixtures << project.origins.retained
+		project.fixtures << project.origins.dropped
+		project.fixtures << project.origins.two_sources
+		project.branches = array_map_branch_cases(project.fixtures.len)
+		project.fixtures << project.branches.all()
+		project.mutators = array_map_mutator_cases(project.fixtures.len)
+		project.fixtures << project.mutators.all()
+		mut files := module_fixture_files(project.fixtures)
+		project.bin = compile_good_module_fixture_project(build_v_review_transform_ownership(),
+			'array_map_cleanup', '-ownership', project.fixtures, mut files)
+	}
+	return project
+}
+
+fn array_map_drop_cases() []ArrayMapDropCase {
+	return [
 		ArrayMapDropCase{
 			name:            'array_map_transient_address_drop'
 			source:          'struct Item {
@@ -7076,11 +7261,13 @@ fn main() {
 			expected: 'external'
 		},
 	]
-	fixtures := cases.map(TransformFixture{it.name, it.source, it.expected})
-	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_drop_order', '-ownership',
-		fixtures)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	for i, case in cases {
+}
+
+fn test_array_map_drops_temporary_sources_before_moving_results() {
+	project := build_array_map_cleanup_project()
+	run_module_cases(project.bin, project.fixtures[..project.drop_cases.len])
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
+	for i, case in project.drop_cases {
 		body := c_fn_body(c_source, 'void fixture_${i}__exercise(void) {')
 		compact := body.replace(' ', '').replace('\t', '').replace('\n', '')
 		source_drop_pos := compact.index('array__free(&(__map_source_') or { -1 }
@@ -10068,8 +10255,7 @@ fn main() {
 	assert !main_body.contains('array__free(&(__map_source_'), main_body
 }
 
-fn test_array_map_tracks_pointer_origins_across_storage_and_control_flow() {
-	v_bin := build_v_review_transform_ownership()
+fn array_map_pointer_origin_cases() ArrayMapOriginCases {
 	struct_update_source := 'struct Item {
 	text string
 }
@@ -10570,20 +10756,29 @@ fn main() {
 	]
 	struct_update := TransformFixture{'array_map_struct_update_pointer_origins', struct_update_source, '0\nsource\n0\nexternal'}
 	conditional_initializers := TransformFixture{'array_map_local_conditional_pointer_initializers', conditional_initializer_source, '0\n0'}
-	two_source_cases := [struct_update, conditional_initializers]
-	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_pointer_origins', '-ownership',
-		[...retained_cases, ...dropped_cases, ...two_source_cases])
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	assert_array_map_source_lifetimes(c_source, []TransformFixture{}, retained_cases)
+	return ArrayMapOriginCases{
+		retained:    retained_cases
+		dropped:     dropped_cases
+		two_sources: [struct_update, conditional_initializers]
+	}
+}
 
-	for i, case in dropped_cases {
-		module_name := 'fixture_${retained_cases.len + i}'
+fn test_array_map_tracks_pointer_origins_across_storage_and_control_flow() {
+	project := build_array_map_cleanup_project()
+	origins := project.origins
+	run_module_cases(project.bin, project.fixtures[project.origin_offset..project.branches.offset])
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
+	assert_array_map_source_lifetimes(c_source, project.origin_offset, []TransformFixture{}, origins.retained)
+
+	drop_offset := project.origin_offset + origins.retained.len
+	for i, case in origins.dropped {
+		module_name := 'fixture_${drop_offset + i}'
 		body := c_fn_body(c_source, 'void ${module_name}__exercise(void) {')
 		compact := body.replace(' ', '').replace('\t', '').replace('\n', '')
 		assert compact.contains('array__free(&(__map_source_'), '${case.name}: ${body}'
 	}
-	for i, case in two_source_cases {
-		module_name := 'fixture_${retained_cases.len + dropped_cases.len + i}'
+	for i, case in origins.two_sources {
+		module_name := 'fixture_${drop_offset + origins.dropped.len + i}'
 		body := c_fn_body(c_source, 'void ${module_name}__exercise(void) {')
 		compact := body.replace(' ', '').replace('\t', '').replace('\n', '')
 		// A source can be freed both after its loop and on early exit. Track each by name.
@@ -10597,7 +10792,7 @@ fn main() {
 		assert sources.len == 2, '${case.name}: ${body}'
 		first_drop := compact.index('array__free(&(${sources[0]}))') or { -1 }
 		second_drop := compact.index('array__free(&(${sources[1]}))') or { -1 }
-		if case.name == struct_update.name {
+		if case.name == 'array_map_struct_update_pointer_origins' {
 			assert first_drop == -1, 'the inherited `...base` box points into the first source\n${body}'
 			assert second_drop >= 0, 'only the overridden box leaves the second source unreferenced\n${body}'
 		} else {
@@ -10609,9 +10804,8 @@ fn main() {
 	}
 }
 
-fn test_array_map_retained_call_and_return_sources() {
-	v_bin := build_v_review_transform_ownership()
-	cases := [
+fn array_map_call_and_return_cases() []TransformFixture {
+	return [
 		TransformFixture{'array_map_global_pointer_call_result', '@[has_globals]
 module main
 
@@ -10720,7 +10914,7 @@ fn main() {
 ', '0\nsource'},
 		TransformFixture{'array_map_callback_alias_scope', 'module main
 
-import api
+import call_api as api
 
 fn make_items() []api.Item {
 	return [api.Item{
@@ -10846,9 +11040,13 @@ fn main() {
 }
 ', '0\nsource'},
 	]
+}
+
+fn array_map_call_and_return_files(cases []TransformFixture) map[string]string {
+	// A module named api would collide with the api aliases in the escape fixtures.
 	mut files := {
-		'api/store.v':          '@[has_globals]
-module api
+		'call_api/store.v':     '@[has_globals]
+module call_api
 
 pub struct Item {
 pub:
@@ -10865,7 +11063,7 @@ pub fn retained_text() string {
 	return retained_api_item.text
 }
 '
-		'api/invoke.v':         'module api
+		'call_api/invoke.v':    'module call_api
 
 pub fn invoke(callback fn (&Item), value &Item) {
 	alias := unsafe { value }
@@ -10900,9 +11098,14 @@ static void* get_retained_item(void) {
 		}
 		files['${module_name}/${case.name}.v'] = src.replace_once('\nfn main()', '\npub fn exercise()')
 	}
-	good_bin := run_good_module_fixture_project(v_bin, 'array_map_retained_call_and_return_sources',
-		'-ownership', cases, mut files)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
+	return files
+}
+
+fn test_array_map_retained_call_and_return_sources() {
+	project := build_array_map_escape_project()
+	cases := project.fixtures[..project.call_count]
+	run_module_cases(project.bin, cases)
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
 	for i, case in cases {
 		functions := fixture_c_functions(c_source, 'fixture_${i}')
 		name := match case.name {
@@ -10918,7 +11121,27 @@ static void* get_retained_item(void) {
 }
 
 fn test_array_map_retains_temporary_sources_that_escape() {
-	run_array_map_escape_batch([
+	project := build_array_map_escape_project()
+	run_module_cases(project.bin, project.fixtures[project.call_count..])
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
+	for i, case in project.escapes {
+		module_name := 'fixture_${project.call_count + i}'
+		mut signature := 'void ${module_name}__exercise(void) {'
+		if case.map_function != '' {
+			prefix := 'Array ${module_name}__${case.map_function}('
+			definitions := c_source.split_into_lines().filter(it.starts_with(prefix) && it.ends_with(' {'))
+			assert definitions.len == 1, '${case.name}: missing definition for ${case.map_function}'
+			signature = definitions[0]
+		}
+		body := c_fn_body(c_source, signature)
+		assert body.contains('__map_source_'), '${case.name}: map source missing from generated C'
+		compact := body.replace(' ', '').replace('\t', '').replace('\n', '')
+		assert !compact.contains('array__free(&(__map_source_'), '${case.name}: ${body}'
+	}
+}
+
+fn array_map_escape_cases() []ArrayMapEscapeCase {
+	return [
 		ArrayMapEscapeCase{
 			name:     'array_map_global_call_sink'
 			files:    {
@@ -11573,11 +11796,10 @@ fn main() {
 			expected:     '0\nsource'
 			map_function: 'map_with'
 		},
-	])
+	]
 }
 
-fn test_array_map_defer_lifetimes_across_exits() {
-	v_bin := build_v_review_transform_ownership()
+fn array_map_defer_cases() []TransformFixture {
 	loop_source := 'struct Item {
 	text string
 }
@@ -11625,7 +11847,7 @@ fn main() {
 	println(saved.value.text)
 }
 '
-	cases := [
+	return [
 		TransformFixture{'array_map_return_before_late_defer', 'struct Item {
 	text string
 }
@@ -11725,10 +11947,17 @@ fn main() {
 }
 ', '7\nsource'},
 	]
-	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_defer_lifetimes', '-ownership', cases)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
+}
+
+fn test_array_map_defer_lifetimes_across_exits() {
+	project := build_array_map_cleanup_project()
+	// Module numbers follow the combined fixture order, even when this test runs alone.
+	offset := project.drop_cases.len
+	cases := project.fixtures[offset..project.origin_offset]
+	run_module_cases(project.bin, cases)
+	c_source := os.read_file(project.bin + '.c') or { panic(err) }
 	for i, case in cases {
-		functions := fixture_c_functions(c_source, 'fixture_${i}')
+		functions := fixture_c_functions(c_source, 'fixture_${offset + i}')
 		name := if case.name.starts_with('array_map_return_') {
 			'map_or_return'
 		} else {
@@ -11747,8 +11976,29 @@ fn main() {
 	}
 }
 
+struct ArrayMapLifetimeCases {
+	offset         int
+	drop_cases     []TransformFixture
+	retained_cases []TransformFixture
+	runtime_only   []TransformFixture
+}
+
+fn (cases ArrayMapLifetimeCases) all() []TransformFixture {
+	return [...cases.drop_cases, ...cases.retained_cases, ...cases.runtime_only]
+}
+
+fn (cases ArrayMapLifetimeCases) run(bin string) {
+	run_module_cases(bin, cases.all())
+	c_source := os.read_file(bin + '.c') or { panic(err) }
+	assert_array_map_source_lifetimes(c_source, cases.offset, cases.drop_cases, cases.retained_cases)
+}
+
 fn test_array_map_source_lifetime_through_branches() {
-	v_bin := build_v_review_transform_ownership()
+	project := build_array_map_cleanup_project()
+	project.branches.run(project.bin)
+}
+
+fn array_map_branch_cases(offset int) ArrayMapLifetimeCases {
 	conditional_source := 'struct Item {
 text string
 }
@@ -11979,14 +12229,19 @@ fn main() {
 		TransformFixture{'array_map_comptime_mutator_true', comptime_mutator_source, 'source'},
 		TransformFixture{'array_map_comptime_if_true', comptime_map_source, 'source'},
 	]
-	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_branch_lifetimes', '-ownership',
-		[...drop_cases, ...retained_cases])
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	assert_array_map_source_lifetimes(c_source, drop_cases, retained_cases)
+	return ArrayMapLifetimeCases{
+		offset:         offset
+		drop_cases:     drop_cases
+		retained_cases: retained_cases
+	}
 }
 
 fn test_array_map_drops_temporary_source_after_mutator_storage_overwrite() {
-	v_bin := build_v_review_transform_ownership()
+	project := build_array_map_cleanup_project()
+	project.mutators.run(project.bin)
+}
+
+fn array_map_mutator_cases(offset int) ArrayMapLifetimeCases {
 	source := 'struct Item {
 text string
 }
@@ -12110,15 +12365,13 @@ fn main() {
 		TransformFixture{'array_map_mutator_storage_late_defer', late_defer_source, 'source'},
 		TransformFixture{'array_map_mutator_storage_select', select_source, 'source'},
 	]
-	fixtures := [
-		...drop_cases,
-		...retained_cases,
-		TransformFixture{'array_map_deferred_direct_exit_alias', direct_exit_source, '7\nsource'},
-	]
-	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_mutator_storage', '-ownership',
-		fixtures)
-	c_source := os.read_file(good_bin + '.c') or { panic(err) }
-	assert_array_map_source_lifetimes(c_source, drop_cases, retained_cases)
+	return ArrayMapLifetimeCases{
+		offset:         offset
+		drop_cases:     drop_cases
+		retained_cases: retained_cases
+		// The early return maps in map_or_return, outside the exercise body checked above.
+		runtime_only:   [TransformFixture{'array_map_deferred_direct_exit_alias', direct_exit_source, '7\nsource'}]
+	}
 }
 
 fn test_json_map_sort_ignores_pointer_names_in_the_caller() {

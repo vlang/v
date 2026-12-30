@@ -802,6 +802,8 @@ mut:
 	// generic_arithmetic_operators_known caches has_generic_arithmetic_operators,
 	// with the same values.
 	generic_arithmetic_operators_known int
+	// index_operators_known caches has_index_operators, with the same values.
+	index_operators_known int
 	// box_type_text_cache is set while a box scan runs.
 	box_type_text_cache &BoxTypeTextCache = unsafe { nil }
 	// box_scan_parents is set while a box scan runs.
@@ -2133,6 +2135,7 @@ pub fn transform_selected_functions(mut a flat.FlatAst, tc &types.TypeChecker, s
 	t.skip_generics = true
 	t.materialize_inferred_anonymous_structs()
 	t.prepare()
+	t.qualify_struct_default_names()
 	t.collect_exclusive_closure_return_fns()
 	base_node_count := t.a.nodes.len
 	t.transformed_fns = []bool{len: t.a.nodes.len}
@@ -5496,6 +5499,7 @@ struct DeferredBaseWrite {
 // Returns whether function bodies were actually transformed in parallel.
 fn (mut t Transformer) transform_all_dispatch(want_parallel bool) bool {
 	mut dpsw := time.new_stopwatch()
+	t.qualify_struct_default_names()
 	t.collect_exclusive_closure_return_fns()
 	t.timing_profile('  [ttime]   dsp closure ret  ${f64(dpsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	dpsw.restart()
@@ -15705,6 +15709,10 @@ fn (t &Transformer) return_child_target_type(child_index int, total_children int
 	if total_children > 1 && !isnil(t.tc) && t.cur_fn_ret_type != 0 {
 		if items := multi_return_types_from_type(t.tc.parse_type(t.cur_fn_ret_type), total_children) {
 			if child_index >= 0 && child_index < items.len {
+				// Rendering a tuple component drops the caller's main qualifier.
+				if t.active_specialization_main_types.len > 0 {
+					return t.semantic_type_name_in_cur_module(items[child_index])
+				}
 				return items[child_index].source_type_id()
 			}
 		}
@@ -26479,7 +26487,7 @@ fn (t &Transformer) generic_struct_params_for_stringify(base_id u32) []string {
 fn (t &Transformer) stringify_type_has_generic_placeholder(typ_id u32) bool {
 	clean_id := transform_trimmed_type_id(typ_id)
 	if clean_id == 0 { return false }
-	if clean_id == source_type_id('generic') { return true }
+	if clean_id == source_type_id('generic') { return !t.is_known_concrete_type_name_id(clean_id) }
 	if flat.source_type_query(clean_id).has(.generic_fn_name) {
 		return !t.is_known_concrete_type_name_id(clean_id)
 	}
@@ -28142,6 +28150,7 @@ fn (t &Transformer) raw_expr_type_without_smartcast(id NodeId) u32 {
 			typ_id := t.normalize_type_alias(t.raw_var_type(node.value_text()))
 			if typ_id != 0 { return typ_id }
 			if t.current_module_declares_const(node.value_text()) {
+				if t.selector_base_names_import(id) { return t.normalize_type_alias(node.typ) }
 				return t.const_owned_expr_type(node.value_text(), node.typ)
 			}
 			if global_type := t.current_module_global_type(node.value_text()) {
@@ -28824,7 +28833,16 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		if is_float_type(target_type) {
-			new_children << t.transform_expr_for_type(child_id, target_type)
+			// Validate a numeric call against its own result type before the
+			// explicit conversion. Arithmetic still needs the float context.
+			mut operand_type := target_type
+			if t.validating_generic_spec && is_call(child) {
+				result_type := t.specialized_expr_type_name(child_id)
+				if is_numeric_type_name(result_type) {
+					operand_type = result_type
+				}
+			}
+			new_children << t.transform_expr_for_type(child_id, operand_type)
 		} else if is_builtin_pointer(target_type) {
 			new_children << t.transform_opaque_pointer_value(child_id)
 		} else {
@@ -29622,7 +29640,7 @@ fn (mut t Transformer) transform_ident_expr(id NodeId, node Node) NodeId {
 			// Idents are the most common node; re-annotating them in place (rather than
 			// allocating a fresh node) avoids cascading rebuilds of every enclosing
 			// expression and the associated allocations (critical under -gc none).
-			if !t.in_call_callee {
+			if !t.in_call_callee && !is_file_import_selector_base {
 				if fn_name := t.resolved_ident_fn_value_after_checker(id, node.value_text(),
 					checker_fn_value_missing)
 				{
@@ -30840,6 +30858,8 @@ fn (t &Transformer) raw_call_decl_return_type(id NodeId, node Node) ?u32 {
 	if name := t.tc.resolved_call_name(id) {
 		if raw_id := t.raw_return_type_for_fn_name(name, node) { return raw_id }
 		checked_name = name
+	} else if ret_id := t.raw_local_fn_value_return_type(node) {
+		return if t.raw_return_type_contains_alias(ret_id) { ret_id } else { none }
 	}
 	if node.kind == .call {
 		call_name := t.resolve_call_name(node)
@@ -30860,6 +30880,19 @@ fn (t &Transformer) raw_call_decl_return_type(id NodeId, node Node) ?u32 {
 		}
 	}
 	return none
+}
+
+// raw_local_fn_value_return_type is the return type, as it is declared, of the local
+// function value that the call `node` calls. Such a value hides a function of its name.
+fn (t &Transformer) raw_local_fn_value_return_type(node Node) ?u32 {
+	if node.kind != .call || node.children_count == 0 { return none }
+	callee := t.first_child_node(node)
+	if callee.kind != .ident { return none }
+	raw_type := t.raw_var_type(callee.value)
+	if raw_type == 0 { return none }
+	if ret_id := fn_type_return_type_text(raw_type) { return ret_id }
+	fn_type := t.local_fn_type(callee.value) or { return none }
+	return t.semantic_type_name(fn_type.return_type)
 }
 
 fn (t &Transformer) raw_infix_operator_decl_return_type(node Node) ?u32 {
@@ -30995,13 +31028,17 @@ fn (t &Transformer) raw_call_return_type_name(ret_name_id u32, node Node) u32 {
 	return typ
 }
 
-// resolve_ident_expr_type needs only the name, so identifiers avoid copying the full node.
-fn (t &Transformer) resolve_ident_expr_type(name string) u32 {
+// resolve_ident_expr_type takes the name, so identifiers avoid copying the full node.
+fn (t &Transformer) resolve_ident_expr_type(id NodeId, name string) u32 {
 	if sc := t.find_smartcast(name) { return t.smartcast_target_type(sc) }
 	local_type := t.normalized_var_type(name)
 
 	if local_type != 0 { return local_type }
-	if t.current_module_declares_const(name) { return t.const_owned_expr_type(name, 0) }
+	if t.current_module_declares_const(name) {
+		// The module in `mod.name` has no type, even if a constant is named `mod`.
+		if t.selector_base_names_import(id) { return 0 }
+		return t.const_owned_expr_type(name, 0)
+	}
 	if global_type := t.current_module_global_type(name) {
 		return t.normalize_type_alias(global_type)
 	}
@@ -31031,7 +31068,7 @@ fn (t &Transformer) resolve_ident_expr_type(name string) u32 {
 fn (t &Transformer) resolve_expr_type(id NodeId) u32 {
 	if id < 0 { return 0 }
 	if t.a.nodes[id].kind == .ident {
-		return t.resolve_ident_expr_type(t.a.nodes[id].value_text())
+		return t.resolve_ident_expr_type(id, t.a.nodes[id].value_text())
 	}
 	return t.resolve_nonident_expr_type(id)
 }

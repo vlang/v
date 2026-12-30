@@ -3058,6 +3058,7 @@ fn (t &Transformer) static_assoc_fn_name(base_id NodeId, method string) ?string 
 fn (t &Transformer) static_assoc_ident_is_value(id NodeId) bool {
 	name := t.a.node(id).value
 	if t.var_type(name) != 0 || t.current_module_global_type(name) != none { return true }
+	if t.has_file_import(t.cur_file, name) { return false }
 	const_name := if !qualifies_names(t.cur_module) {
 		name
 	} else {
@@ -11094,7 +11095,11 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 	if (!is_array_type(base_type) && !t.is_fixed_array_type(base_type))
 		|| (base_node.kind == .call && t.generic_arg_is_unresolved_collection_type(base_type)) {
 		if base_node.kind in [.ident, .call, .selector, .as_expr] {
+			// The module in `mod.clone()` must not become a constant or function `mod`.
+			old_in_selector_base := t.in_selector_base
+			t.in_selector_base = old_in_selector_base || t.selector_base_names_import(base_id)
 			new_base := t.transform_expr(base_id)
+			t.in_selector_base = old_in_selector_base
 			new_base_type_id := t.node_type(new_base)
 			new_base_type_shape := source_type_shape(new_base_type_id)
 			if (new_base_type_shape.has(.array_type) || t.is_fixed_array_type(new_base_type_id))
@@ -13021,10 +13026,8 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 		// storage (`-autofree`, where the local stays usable and owned).
 		if !is_pointer_type(context_field_type) {
 			if capture_id := capture_ids[capture_name] {
-				if t.borrowed_projection_clone_required(capture_id, context_field_type) {
-					value = t.make_compiler_default_borrowed_clone_value(value, context_field_type,
-						true)
-					context_fields << t.make_named_field_init(capture_name, value, context_field_type)
+				if cloned := t.clone_capture_value(capture_id, value, context_field_type) {
+					context_fields << t.make_named_field_init(capture_name, cloned, context_field_type)
 					continue
 				}
 			}
@@ -13052,6 +13055,36 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 	], flat.source_type_voidptr)
 	t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_create_with_data'))
 	return t.cast_to(fn_value_type, create)
+}
+
+// clone_capture_value returns the copy of the captured `value` that the context of a closure
+// needs, or none when the context takes the value as it is. With `-ownership`, a string without an
+// owner is marked as a literal, so that neither the closure, nor code that gets the string from it,
+// nor an assignment to the local frees it. The mark covers only the marked variable: the context of
+// an outer closure can hold the string of a caller, which still frees it. So a nested closure gets
+// a marked copy of its own.
+fn (mut t Transformer) clone_capture_value(capture_id NodeId, value NodeId, typ_id u32) ?NodeId {
+	needs_clone := t.borrowed_projection_clone_required(capture_id, typ_id)
+	clean_id := t.trimmed_alias_type(typ_id)
+	is_option := clean_id == source_type_id('?string')
+	is_shared := (is_option || clean_id == flat.source_type_string)
+		&& t.tc.ownership_closure_shares_string(capture_id)
+	if !needs_clone && (!is_shared || !t.expr_can_take_address(value)) { return none }
+	mut context_value := value
+	if needs_clone {
+		context_value = t.make_compiler_default_borrowed_clone_value(value, typ_id, true)
+		if !is_shared { return context_value }
+		context_value = t.stable_transformed_expr_for_reuse(context_value, typ_id, 'capture_clone')
+	}
+	text := if is_option {
+		t.make_selector(context_value, 'value', flat.source_type_string)
+	} else {
+		context_value
+	}
+	mark := t.make_selector(text, 'is_lit', flat.source_type_int)
+	t.pending_stmts << t.make_assign_without_ownership_drop(mark, t.make_int_literal(1))
+	if needs_clone { return context_value }
+	return none
 }
 
 // fn_literal_return_type_in_scope resolves a lifted literal's return type. A
@@ -16238,8 +16271,18 @@ fn (t &Transformer) raw_selector_field_type(id NodeId) ?u32 {
 		owner_syntax := source_type_syntax(owner_type_id)
 		// A generic field's raw spelling can name a parameter that shadows a
 		// declared type. Keep the checker's concrete substitution in that case.
-		if owner_syntax.generic_app_valid()
-			|| t.is_type_alias_name(t.trim_pointer_type(canonical_id)) {
+		if owner_syntax.generic_app_valid() {
+			// The checker spells main types without a prefix. Preserve the caller's
+			// result type when reading a function field in an imported specialization.
+			if t.active_specialization_main_types.len > 0 && qualifies_names(t.cur_module) {
+				shape := source_type_shape(canonical_id)
+				if shape.has(.function_compact) || shape.has(.function_spaced) {
+					return t.lock_colliding_main_generic_type_text(canonical_id, t.cur_module)
+				}
+			}
+			return canonical_id
+		}
+		if t.is_type_alias_name(t.trim_pointer_type(canonical_id)) {
 			return canonical_id
 		}
 		// The declaration's spelling names types through the owner's module, so
@@ -16360,6 +16403,16 @@ fn (mut t Transformer) receiver_base_for_resolved_method_value(base_id NodeId, m
 
 		if clean_source_id != 0 && method_receiver_id != 0
 			&& t.normalize_type_alias(clean_source_id) == t.normalize_type_alias(method_receiver_id) {
+			// The generated str dispatcher passes only the payload to the
+			// implementation. Its receiver header lives for this call (#34312).
+			if method == 'str' && method_iface_id != 0 && !t.in_spawn_expr
+				&& is_pointer_type(receiver_param_type) && !is_pointer_type(source_type)
+				&& 'str' in t.tc.interface_abstract_method_names(method_iface_id) {
+				if receiver := t.transform_interface_value_for_type_scoped(base_id,
+					receiver_param_type, false, true) {
+					return receiver
+				}
+			}
 			if t.is_sum_type_name(method_receiver_id) {
 				if sc := t.find_smartcast(key) {
 					// A smartcast to the receiver sum itself (`match g.dir { Style { g.dir.m() } }`

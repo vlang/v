@@ -8,6 +8,7 @@ For building web applications on top of it, see [`veb`](../../veb), which has it
 own server and router.
 
 `http.fetch` appends `params` to any existing query, including a single flag such as `?a`.
+It escapes their keys and values, so pass them unescaped.
 
 ## Response and handler helpers
 

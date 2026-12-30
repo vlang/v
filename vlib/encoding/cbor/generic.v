@@ -25,9 +25,19 @@ const u32_max_i64 = i64(4_294_967_295)
 //   * `RawMessage`, `Value`, `Marshaler`/`Unmarshaler` implementers.
 
 // pack encodes `val` into the packer's buffer using compile-time dispatch.
+// `none` and nil pointers or functions encode as null, and a set option
+// encodes its payload. Unsupported types (sum types other than `Value`,
+// interfaces, non-nil pointers, ...) return an error.
 @[inline]
 pub fn (mut p Packer) pack[T](val T) ! {
-	$if T is RawMessage {
+	$if T is $option {
+		// Must stay first: `?time.Time` and `?RawMessage` also match `$struct`.
+		if val == none {
+			p.pack_null()
+		} else {
+			p.pack(get_value_from_optional(val))!
+		}
+	} $else $if T is RawMessage {
 		p.pack_raw(val)!
 	} $else $if T is Marshaler {
 		bytes := val.to_cbor()
@@ -212,8 +222,13 @@ pub fn (mut p Packer) pack[T](val T) ! {
 				}
 			}
 		}
-	} $else {
+	} $else $if T is $pointer || T is $function {
+		if voidptr(val) != unsafe { nil } {
+			return error('cbor: unsupported type ${T.name}')
+		}
 		p.pack_null()
+	} $else {
+		return error('cbor: unsupported type ${T.name}')
 	}
 }
 
@@ -221,7 +236,7 @@ pub fn (mut p Packer) pack[T](val T) ! {
 // Its signature exists solely so V's generic inferrer can pick up the
 // inner T at the comptime call site.
 fn get_value_from_optional[T](val ?T) T {
-	return val or { T{} }
+	return val or { $zero(T) }
 }
 
 // unpack reads one CBOR value from the buffer and converts it to T.
