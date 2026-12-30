@@ -879,11 +879,88 @@ fn overflow(flags []bool) {
 		'single assertion', 'spread assertion']
 }
 
+fn test_literal_appends_to_an_alias_of_an_empty_interface_array() ! {
+	config := appends_config() or { return }
+	source := 'module main
+interface Entry {}
+type Items = []Entry
+fn update(mut a Items) {
+	if a.len != 0 { return }
+	a << [true, false]
+	assert a.len == 1
+	a << [Entry(true), Entry(false)]
+	assert a.len == 3
+}
+fn main() {
+	mut plain := []Entry{}
+	plain << [true, false]
+	assert plain.len == 2
+	mut a := Items{}
+	a << [true, false]
+	assert a.len == 1
+	a << [1, 2, 3]
+	a << ([1.5, 2.5])
+	a << ["a", "b"]
+	assert a.len == 4
+	mut b := Items{}
+	update(mut b)
+}'
+	for bits in [32, 64] {
+		program := generate_partial('alias_literals.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 5
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_alias_literal_appends_check_payloads_and_wrong_lengths() ! {
+	config := appends_config() or { return }
+	source := 'interface Entry {}
+type Items = []Entry
+fn wrong_batch() {
+	mut a := Items{}
+	a << [true, false]
+	assert a.len == 2
+}
+fn wrong_single() {
+	mut a := Items{}
+	a << [Entry(true), Entry(false)]
+	assert a.len == 1
+}
+fn payload(i int) {
+	mut a := Items{}
+	data := [1]
+	a << [Entry(false), Entry(data[i])]
+	assert a.len == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('alias_payloads.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 3
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['payload element index is in bounds', 'wrong_batch assertion',
+			'wrong_single assertion'], failures.str()
+	}
+}
+
 fn test_empty_interface_append_context_can_be_ambiguous() ! {
 	config := appends_config() or { return }
-	// A destination array alias or generic function can change the type
-	// inferred for a bare literal, so neither count is guaranteed.
+	// A declared array alias fixes the count here. A generic function
+	// can still change the type inferred for the same bare literal.
 	for n in [1, 2] {
+		aliased := if n == 1 { Status.proved } else { Status.disproved }
 		assert append_statuses('interface Entry {}
 type Values = []Entry
 fn aliased(mut a Values) {
@@ -896,7 +973,7 @@ fn generic[T](x T) {
 	a << [true, false]
 	assert a.len == ${n}
 }
-fn use() { generic(3) }', config)! == [Status.disproved, .disproved]
+fn use() { generic(3) }', config)! == [aliased, .disproved]
 	}
 	// The caller's context does not determine the literal type inside count.
 	assert append_statuses('interface Entry {}
@@ -917,11 +994,15 @@ fn main() { assert count[int](0) == 2 }', config)! == [Status.disproved]
 			source:      'module main
 import other
 interface Entry {}
+type Items = []Entry
 fn main() {
 	other.touch()
 	mut a := []Entry{}
 	a << []bool{}
 	assert a.len == 1
+	mut b := Items{}
+	b << [true, false]
+	assert b.len == 1
 }'
 		},
 		SourceFile{
@@ -935,8 +1016,10 @@ pub fn touch() {}'
 	], 64)!
 	assert program.skipped.len == 0, program.skipped.str()
 	assertions := program.obligations.filter(it.description.starts_with('assertion'))
-	assert assertions.len == 1
-	assert check(assertions[0], config)!.status == .disproved
+	assert assertions.len == 2
+	for goal in assertions {
+		assert check(goal, config)!.status == .disproved
+	}
 }
 
 fn test_array_literals_appended_to_sums_use_the_declared_variants() ! {

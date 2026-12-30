@@ -1116,8 +1116,8 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	rhs_id := g.a.child(node, 1)
 	opaque_elements := destination.element_type == .opaque
 	source := g.a.node(if opaque_elements { g.unparenthesized(rhs_id) } else { rhs_id })
-	// An array alias can change the inferred type of a bare literal. Only
-	// use the interface count rules for a named or explicitly typed array.
+	// A bare literal gets its element type from []Entry, but an array
+	// alias can leave the literal to infer its own element type.
 	interface_element := if destination.alias_name == '' || source.kind in [.ident, .array_init,
 		.struct_init, .cast_expr] {
 		g.empty_interface_element(destination)
@@ -1140,7 +1140,8 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	}
 	// V evaluates the value first: `a << f(mut a)` appends to the new `a`.
 	array := g.mutable_array(owner, state)!
-	count := g.pushed_count(node, source, array, rhs, interface_element)!
+	declared_alias := array.alias_name != '' && state.bindings[owner.value].declared_array_alias
+	count := g.pushed_count(node, source, array, rhs, interface_element, declared_alias)!
 	if count != '' {
 		// `a << b` appends every element of `b`. The exact length is kept; the
 		// contents are too when the number of new elements is a small constant.
@@ -1243,7 +1244,7 @@ fn (g &Generator) empty_interface_type(item string) string {
 // pushed_count returns the number of elements `array << value` appends, as a
 // term, when `value` is an array of elements, or '' when it is one element.
 // V decides by the types; a type that is not known well enough is rejected.
-fn (mut g Generator) pushed_count(node &flat.Node, source &flat.Node, array Value, value Value, interface_element string) !string {
+fn (mut g Generator) pushed_count(node &flat.Node, source &flat.Node, array Value, value Value, interface_element string, declared_alias bool) !string {
 	message := 'the appended value can be one element or an array of elements'
 	if value.typ == .void { return g.failure(node, 'cannot append a void expression') }
 	if interface_element != '' {
@@ -1304,6 +1305,11 @@ fn (mut g Generator) pushed_count(node &flat.Node, source &flat.Node, array Valu
 	}
 	if value.typ == .array {
 		if value.fixed_length < 0 && g.is_plain_element(element) { return value.length }
+		if value.fixed_length < 0 && declared_alias && source.kind == .array_literal {
+			if single := g.alias_boxes_literal(array, source) {
+				return if single { '' } else { value.length }
+			}
+		}
 		if value.fixed_length < 0 && array.alias_name == '' && element != '' {
 			if single := g.sum_array_variant(element, g.a.child_node(node, 1)) {
 				return if single { '' } else { value.length }
@@ -1355,6 +1361,41 @@ fn (mut g Generator) pushed_count(node &flat.Node, source &flat.Node, array Valu
 	return g.one_or_all(node, count)
 }
 
+// A direct alias of []Entry boxes [true, false] as one []bool. Explicit
+// Entry casts instead give the literal the destination's element type.
+fn (g &Generator) alias_boxes_literal(array Value, source &flat.Node) ?bool {
+	if source.typ != 0 || source.is_mut { return none }
+	element := g.empty_interface_element(array)
+	// An element alias or a colliding short name can change the backend's
+	// element type comparison.
+	if element == '' || element != element_type_name(array.type_name)
+		|| element.all_after_last('.') in g.alias_short_names {
+		return none
+	}
+	match g.literal_element_kind(source) {
+		.bool_literal, .int_literal, .float_literal, .string_literal { return true }
+		.cast_expr {
+			for id in g.a.children_of(source) {
+				cast := g.a.node(id)
+				if g.type_key_at(cast, cast.value_text()) != element { return none }
+			}
+			return false
+		}
+		else { return none }
+	}
+}
+
+// Prefixed strings carry their own type marker during append lowering.
+fn (g &Generator) literal_element_kind(rhs &flat.Node) flat.NodeKind {
+	if rhs.children_count == 0 { return .empty }
+	kind := g.a.child_node(rhs, 0).kind
+	for id in g.a.children_of(rhs) {
+		child := g.a.node(id)
+		if child.kind != kind || child.typ != 0 { return .empty }
+	}
+	return kind
+}
+
 // A matching array variant takes precedence over converting each literal element
 // to the sum. Only use source types that the literal establishes directly.
 fn (g &Generator) sum_array_variant(element string, rhs &flat.Node) ?bool {
@@ -1365,13 +1406,8 @@ fn (g &Generator) sum_array_variant(element string, rhs &flat.Node) ?bool {
 	mut scalar := ''
 	if rhs.kind == .array_init {
 		scalar = rhs.value_text()
-	} else if rhs.kind == .array_literal && rhs.children_count > 0 {
-		kind := g.a.child_node(rhs, 0).kind
-		// Prefixed strings carry their own type marker during append lowering.
-		if !g.a.children_of(rhs).all(g.a.node(it).kind == kind && g.a.node(it).typ == 0) {
-			return none
-		}
-		scalar = match kind {
+	} else if rhs.kind == .array_literal {
+		scalar = match g.literal_element_kind(rhs) {
 			.bool_literal { 'bool' }
 			.int_literal { 'int' }
 			.string_literal { 'string' }

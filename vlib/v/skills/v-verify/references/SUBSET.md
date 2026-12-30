@@ -1548,9 +1548,11 @@ fn main() {
 }
 ```
 
-If the array itself has an alias, use a named or explicitly typed array on the
-right of `<<`. The built-in `println` receives a copy of the length, so a mutable
-array parameter keeps its known length after `println(a.len)`.
+With `type Items = []Entry`, appending `[true, false]` to a local created with
+`Items{}` or a mutable `Items` parameter adds one entry holding the Boolean array.
+Cast each value to `Entry` to append two entries. The built-in `println` receives
+a copy of the length, so a mutable array parameter keeps its known length after
+`println(a.len)`.
 
 ```v compile
 module main
@@ -1571,11 +1573,18 @@ fn update(mut a Items) {
 	assert b.len == 0
 	b << a
 	assert b.len == 1
+	a << [true, false]
+	assert a.len == 2
+	a << [Entry(true), Entry(false)]
+	assert a.len == 4
 }
 
 fn main() {
 	mut a := Items{}
 	update(mut a)
+	mut local := Items{}
+	local << [true, false]
+	assert local.len == 1
 }
 ```
 

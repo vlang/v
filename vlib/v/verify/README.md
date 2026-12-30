@@ -333,8 +333,12 @@ length while leaving the interface values unknown.
 
 With `type Items = []Entry`, a direct `Items{}` starts empty. Appending a named
 `Items` array adds its length to either `[]Entry` or `Items`. Appending `[]bool{}`
-to `Items` adds one entry. A bare literal can be inferred differently for an
-aliased destination, so its append count can remain unknown.
+to `Items` adds one entry. For a local created with `Items{}` or a mutable
+`Items` parameter, `a << [true, false]` adds one entry holding a `[]bool`.
+The same rule applies to nonempty lists of integer, float or ordinary string
+literals of one kind. With `a << [Entry(true), Entry(false)]`, each cast
+supplies an `Entry`, so the length grows by two. The count can remain unknown
+in generic functions or when another module declares an alias named `Entry`.
 
 The built-in functions `print`, `println`, `eprint` and `eprintln` receive a copy
 of `a.len` for a named array `a`. This preserves the known length and elements

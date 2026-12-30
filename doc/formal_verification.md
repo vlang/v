@@ -1025,8 +1025,14 @@ a separate statement when an assertion also reads the array's length.
 
 For `interface Entry {}` and `type Items = []Entry`, `mut a := Items{}` starts
 empty. Appending `[]bool{}` adds one entry, while appending another `Items` array
-adds its length. Use an explicitly typed array or a named variable here. On an
-aliased destination, the verifier can leave the count of a bare literal unknown.
+adds its length. The declared destination affects how V infers a literal's type.
+For `mut a := []Entry{}`, `a << [true, false]` adds two entries. For `mut a := Items{}`
+or a mutable `Items` parameter, the same append adds one entry holding the whole
+Boolean array. The verifier also counts one entry for a nonempty list of integer,
+float or ordinary string literals of one kind. To add two entries to `Items`, write
+`a << [Entry(true), Entry(false)]`. The count can remain unknown in generic code
+or when an alias in another module makes the element type ambiguous.
+
 Printing `a.len` with a built-in print function preserves the facts about `a`,
 including when `a` is a mutable array parameter.
 
