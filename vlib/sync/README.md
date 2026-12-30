@@ -108,6 +108,10 @@ select {
 }
 ```
 
+A successful `timer.stop()` prevents delivery, even if the duration has elapsed
+and the worker is still waiting for a receiver. Once the timer has delivered its
+value or been stopped, `stop()` returns `false`.
+
 With `-ownership`, use `owner := sync.new_owned_timer(duration)` for scope cleanup.
 Borrow the timer with `timer := owner.get()`. At scope exit the owner stops the timer,
 joins its worker and releases all three channels and the timer allocation. This also

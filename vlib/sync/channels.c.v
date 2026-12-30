@@ -1004,13 +1004,9 @@ fn channel_select_priv(mut channels []&Channel, dir []Direction, mut objrefs []v
 		mut timed_out := false
 		if timeout != infinite_timeout {
 			remaining := timeout - (sync_mono_now() - start)
-			if remaining <= 0 {
-				C.atomic_store_u32(&waiter.state, select_state_scanning)
-				break outer
-			}
-			if !waiter.sem.timed_wait(remaining) {
-				timed_out = true
-			}
+			// Even an expired deadline must compete with a sender or receiver
+			// that claimed the select during the recheck.
+			timed_out = remaining <= 0 || !waiter.sem.timed_wait(remaining)
 		} else {
 			waiter.sem.wait()
 		}

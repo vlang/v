@@ -11,11 +11,14 @@ fn test_owned_timer_scope() {
 }
 
 fn test_owned_timer_stop() {
-	owner := sync.new_owned_timer(time.hour)
-	timer := owner.get()
-	assert timer.stop()
-	assert !timer.stop()
-	assert !timer.c.closed
+	// Without a receiver, even an elapsed timer can still be stopped.
+	for duration in [time.hour, time.nanosecond] {
+		owner := sync.new_owned_timer(duration)
+		timer := owner.get()
+		assert timer.stop()
+		assert !timer.stop()
+		assert !timer.c.closed
+	}
 }
 
 fn test_owned_timer_fires() {
