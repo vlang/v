@@ -1036,6 +1036,12 @@ The same separation occurs if you call `pop()` on the writable slice.
 The verifier tracks this when a live slice identifies the shared managed
 buffer. Copying an array header alone does not establish that separation.
 
+Even if the verifier loses track of the buffer, it can still follow the
+length of each independent local array. Both `pop()` and `pop_left()` shorten
+only the receiver and return the removed element when its value is known.
+After a write through a possible alias, the verifier keeps the lengths but
+treats any elements that might have changed as unknown.
+
 For `type Values = []int`, the verifier tracks a fresh array created with
 `Values{}`, `Values([])`, `Values{len: 2, init: 7}` or `Values([1, 2])`. In the last case,
 the built-in `pop()` returns `2` and leaves `[1]`. An alias can define or inherit

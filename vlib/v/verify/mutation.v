@@ -462,12 +462,17 @@ fn (mut g Generator) array_term(element Scalar, term string) string {
 	return symbol
 }
 
-// A private copy starts with the same cells, including any not yet read
-// from a saved slice. Its buffer identity belongs to the new term alone.
-fn (mut g Generator) copied_array_term(array Value) string {
+// The new term starts with the same cells, including unread slice elements.
+// Only a definite copy gets a private buffer. A later write through an alias
+// can invalidate the contents of a prefix whose storage is uncertain.
+fn (mut g Generator) copied_array_term(array Value, detached bool) string {
 	term := g.array_term(array.element_type, array.term)
 	if array.element_type != .opaque {
-		g.array_buffers[term] = term
+		if detached {
+			g.array_buffers[term] = term
+		} else if g.escaped_terms[array.term] {
+			g.escaped_terms[term] = true
+		}
 		if origin := g.array_copies[array.term] { g.array_copies[term] = origin }
 	}
 	return term
@@ -590,17 +595,10 @@ fn (g &Generator) has_live_slice(term string, state State) bool {
 	return false
 }
 
-fn (g &Generator) local_pop_type(owner &flat.Node, array Value, from_left bool, state State) ?Scalar {
-	// Two mutable parameters can name the same header. Local slices have
-	// independent headers, and pop_left only advances the receiver's start.
+fn (g &Generator) local_pop_type(owner &flat.Node, array Value, state State) ?Scalar {
+	// Both pops shorten only the receiver's header, even when its buffer
+	// is unknown. Two mutable parameters can name the same header.
 	if g.aliases_memory && owner.value in g.entry_bindings { return none }
-	if from_left {
-		if (g.escaped[owner.value] || g.escaped_terms[array.term]) && array.term !in g.array_buffers {
-			return none
-		}
-	} else if g.aliases_memory && g.escaped_terms[array.term] && array.term !in g.array_buffers {
-		return none
-	}
 	binding := state.bindings[owner.value] or { return none }
 	if owner.kind != .ident || owner.children_count != 0 || g.smart_cast_roots[owner.value]
 		|| !binding.is_mut || g.escaped_headers[owner.value] {
@@ -629,7 +627,7 @@ fn (g &Generator) is_local_array_pop(node &flat.Node, state State) bool {
 	array := (state.bindings[owner.value] or { return false }).value
 	return array.typ == .array && g.builtin_array_pop(array, 'pop')
 		&& (array.element_type != .opaque || element_type_name(array.type_name) == 'string')
-		&& g.local_pop_type(owner, array, false, state) != none
+		&& g.local_pop_type(owner, array, state) != none
 }
 
 // Read the removed element before shortening the array. The old last
@@ -658,16 +656,14 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, resu
 		// Both length and capacity decrease by one.
 		if spare := g.array_spare[array.term] { g.array_spare[tail] = spare }
 		tail
-	} else if g.shares_locals && (g.escaped[name] || g.escaped_terms[array.term])
-		&& (array.term in g.array_buffers || g.known_array_choice(array) != none) {
-		// A managed array with a live slice detaches. With only a possible
-		// alias the prefix is still known, but a later write may reach it.
-		prefix := g.copied_array_term(array)
-		if g.aliases_memory && g.escaped_terms[array.term] && !g.has_live_slice(array.term, state) {
-			g.forget_array_buffer(prefix)
-			g.escaped_terms[prefix] = true
-		}
-		prefix
+	} else if g.shares_locals && array.element_type != .opaque
+		&& (g.escaped[name] || g.escaped_terms[array.term]) {
+		// The remaining prefix has the same elements whether pop detaches
+		// or keeps the buffer. Keep it distinct from the old header.
+		known := array.term in g.array_buffers || g.known_array_choice(array) != none
+		detached := known && (!g.aliases_memory || !g.escaped_terms[array.term]
+			|| g.has_live_slice(array.term, state))
+		g.copied_array_term(array, detached)
 	} else {
 		// The same term now has a different length.
 		g.array_spare.delete(array.term)

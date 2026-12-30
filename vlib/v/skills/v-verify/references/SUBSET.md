@@ -348,6 +348,25 @@ fn main() {
 }
 ```
 
+When two locals have separate headers, each built-in pop shortens only
+its receiver. Even if the verifier cannot tell whether the arrays still
+share storage, a write through the copy preserves both lengths.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [3, 7, 11, 13]
+	// Copy the header while keeping the same buffer.
+	mut b := unsafe { a }
+	last := a.pop()
+	first := a.pop_left()
+	assert last == 13 && first == 3 && a[0] == 7
+	b[1] = 9
+	assert a.len == 2 && b.len == 4
+}
+```
+
 For a qualified alias declared directly as a numeric array, pass the list of
 literals directly to the cast. The verifier uses the declared element width,
 including the rounding of a stored `f32`.

@@ -411,13 +411,19 @@ shares the buffer before the call, a later write to `a[i]` updates `saved[i + 1]
 With a writable view such as `mut part := unsafe { a[..] }`, the verifier
 also follows direct indexed writes from the view to the shortened array.
 Calling `pop_left()` on either local advances only its own start and shortens
-only its own length. This requires a known buffer, known offsets and
-independent array headers.
+only its own length. Tracking writes between arrays requires a known buffer
+and known offsets.
 
 With a live writable slice of a managed local buffer, calling `pop()` on
 either array separates the shortened array from the others. Subsequent
 indexed writes stay on their respective buffers. This also holds after
 `pop_left()`. A plain header copy alone does not establish separation.
+
+When buffer sharing is uncertain, both built-in pops still shorten an
+independent local array header and preserve known values in the remaining
+elements. Later writes through possible aliases can invalidate those values
+without changing the lengths. If two mutable parameters might refer to the
+same header, the verifier keeps the effects of the call abstract.
 
 For `type Values = []int`, `Values([])`, `Values([1, 2])` and `Values{len: 2, init: 1}`
 create fresh arrays. A bare `[]` gets the element type even through a qualified

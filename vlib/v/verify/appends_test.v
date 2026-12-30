@@ -629,6 +629,126 @@ fn header_copy() {
 	}
 }
 
+fn test_pop_keeps_local_lengths_without_a_known_buffer() ! {
+	config := appends_config() or { return }
+	source := 'fn both_ends() {
+	mut a := [3, 7, 11, 13]
+	// Keep a writable view but invalidate the managed buffer marker.
+	mut part := unsafe { a[..] }
+	unsafe { a.flags.clear(.managed) }
+	first := a.pop_left()
+	last := a.pop()
+	assert first == 3 && last == 13 && a[0] == 7 && a[1] == 11
+	part[1] = 9
+	assert a.len == 2 && part.len == 4
+	_ = a[1]
+}
+fn read_only_view() {
+	mut a := [3, 7, 11]
+	saved := (a[..])
+	// This view cannot write to the shortened array.
+	unsafe { a.flags.clear(.managed) }
+	a.pop()
+	a[0] = 9
+	assert a[0] == 9 && saved.len == 3
+}
+fn header_copy() {
+	mut a := [3, 7, 11, 13]
+	// The first pop cannot establish whether storage is still shared.
+	mut b := unsafe { a }
+	a.pop()
+	x := a.pop()
+	y := a.pop_left()
+	assert x == 11 && y == 3 && a[0] == 7
+	b[1] = 9
+	assert a.len == 1 && b.len == 4
+}
+fn bounded(n int) {
+	if n < 2 || n > 4 { return }
+	mut a := [3, 7, 11, 13]
+	// The slice has its own header even after changing the flags.
+	mut b := unsafe { a[..n] }
+	unsafe { b.flags.clear(.managed) }
+	b.pop()
+	a[0] = 9
+	assert b.len == n - 1 && a.len == 4
+	_ = b[n - 2]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('pop_lengths.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 6
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_pop_without_a_known_buffer_checks_bounds_and_aliases() ! {
+	config := appends_config() or { return }
+	source := 'fn shared() {
+	mut a := [3, 7, 11, 13]
+	// The owner can still share the view after pop.
+	mut b := unsafe { a[..] }
+	unsafe { a.flags.clear(.managed) }
+	a.pop()
+	b[1] = 9
+	assert a[1] == 7
+}
+fn separated() {
+	mut a := [3, 7, 11, 13]
+	// A slice can detach even when the managed flag is clear.
+	mut b := unsafe { a[1..] }
+	unsafe { b.flags.clear(.managed) }
+	b.pop()
+	a[1] = 9
+	assert b[0] == 9
+}
+fn shortened() {
+	mut a := [3, 7, 11]
+	// The saved view keeps its length, but the owner loses two elements.
+	mut b := unsafe { a[..] }
+	unsafe { a.flags.clear(.managed) }
+	a.pop_left()
+	a.pop()
+	b[1] = 9
+	_ = a[1]
+}
+fn empty() {
+	mut a := [3, 7]
+	// The view remains nonempty when the owner is exhausted.
+	mut b := unsafe { a[..] }
+	unsafe { a.flags.clear(.managed) }
+	a.pop()
+	a.pop_left()
+	assert b.len == 2
+	a.pop()
+}
+fn parameters(mut a []int, mut b []int) {
+	if a.len == 0 { return }
+	n := b.len
+	a.pop()
+	assert b.len == n
+}'
+	for bits in [32, 64] {
+		program := generate_partial('pop_aliases.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status != .unknown, result.detail
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == ['empty array is not empty: a.pop()',
+			'parameters assertion: assert b.len == n', 'separated assertion: assert b[0] == 9',
+			'shared assertion: assert a[1] == 7', 'shortened element index is in bounds: a[1]'], failures.str()
+	}
+}
+
 fn test_array_alias_constructors_preserve_elements_and_pop_effects() ! {
 	config := appends_config() or { return }
 	source := 'type Values = []int

@@ -974,7 +974,7 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 						}
 						if '${local} ${value.term}' in g.record_arrays { return value }
 					}
-					return Value{ ...value, term: g.copied_array_term(value) }
+					return Value{ ...value, term: g.copied_array_term(value, true) }
 				}
 				if value.typ == .opaque && container_kind(value.type_name) in ['array', 'map']
 					&& !value.pointer {
