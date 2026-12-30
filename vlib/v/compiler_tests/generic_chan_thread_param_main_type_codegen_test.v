@@ -1,7 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const gct_root = os.join_path(os.vtmp_dir(), 'v_generic_chan_thread_${tempname.unique_token()}')
+const gct_root = testdir.create('v_generic_chan_thread') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(gct_root) or {}

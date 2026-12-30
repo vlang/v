@@ -963,19 +963,49 @@ pub fn (integer Integer) str() string {
 }
 
 // int returns the integer value of the integer `a`.
-// NOTE: This may cause loss of precision.
+// Values that do not fit in an `int` are clamped to `min_int` or `max_int`.
 @[direct_array_access]
 pub fn (a Integer) int() int {
 	if a.signum == 0 {
 		return 0
 	}
-	// Check for minimum value int
-	if a.digits[0] >= 2147483648 && a.signum == -1 {
-		return -2147483648
+	// Largest magnitude that still fits: `max_int` for positive values,
+	// and `|min_int|` (one more than `max_int`) for negative values.
+	limit := if a.signum > 0 { u64(max_int) } else { u64(max_int) + 1 }
+	int_bits := sizeof(int) * 8
+	mut magnitude := u64(0)
+	mut shift := 0
+	for digit in a.digits {
+		if shift >= int_bits {
+			// Any non-zero digit past the `int` width overflows.
+			if digit != 0 {
+				return if a.signum > 0 { max_int } else { min_int }
+			}
+		} else {
+			mut d := digit
+			remaining := int_bits - shift
+			if remaining < digit_bits {
+				// Bits of this digit above the `int` width overflow.
+				if d >> remaining != 0 {
+					return if a.signum > 0 { max_int } else { min_int }
+				}
+				d &= (u64(1) << remaining) - 1
+			}
+			magnitude += d << shift
+			if magnitude > limit {
+				return if a.signum > 0 { max_int } else { min_int }
+			}
+		}
+		shift += digit_bits
 	}
-	// Rest of the values should be fine
-	value := int(a.digits[0] & 0x7fffffff)
-	return value * a.signum
+	if a.signum > 0 {
+		return int(magnitude)
+	}
+	// `magnitude` can be `|min_int|`, which has no positive `int` form.
+	if magnitude == u64(max_int) + 1 {
+		return min_int
+	}
+	return -int(magnitude)
 }
 
 // bytes returns the a byte representation of the integer a, along with the signum int.
@@ -1031,7 +1061,19 @@ pub fn (a Integer) bytes() ([]u8, int) {
 }
 
 // factorial returns the factorial of the integer `a`.
+//
+// WARNING: this method will panic if `a < 0`. Refer to factorial_checked for a safer version.
 pub fn (a Integer) factorial() Integer {
+	result := a.factorial_checked() or { panic(err) }
+	return result
+}
+
+// factorial_checked returns the factorial of the integer `a`.
+// An error is returned if `a < 0`.
+pub fn (a Integer) factorial_checked() !Integer {
+	if a.signum < 0 {
+		return error('math.big: Cannot calculate factorial of negative integer')
+	}
 	if a.signum == 0 {
 		return one_int
 	}

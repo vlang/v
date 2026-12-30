@@ -409,12 +409,15 @@ fn (t &Transformer) fn_value_type_name(id NodeId) ?u32 {
 
 fn (t &Transformer) fn_literal_type_text(node Node) u32 {
 	mut params := []u32{}
+	mut reached_params := false
 	for i in 0 .. node.children_count {
 		child := t.a.child_node(node, i)
 		if child.kind != .param {
-			if t.prefix_param_scan { break }
+			// The captures of a closure precede its parameters.
+			if t.prefix_param_scan && (reached_params || child.kind != .ident) { break }
 			continue
 		}
+		reached_params = true
 		raw_id := if child.typ != 0 { child.typ } else { child.source_value_id() }
 		slot_type_id := explicit_mut_pointer_param_type_text(child, fn_literal_param_type_text(raw_id))
 		params << mutable_fn_value_param_type_text(child, slot_type_id)

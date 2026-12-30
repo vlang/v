@@ -1,29 +1,54 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-fn run_if_guard_selector_case(root string, name string, source string) string {
-	bin := os.join_path(root, 'v_${name}')
-	src := bin + '.v'
-	os.write_file(src, source) or { panic(err) }
+const if_guard_selector_source = "struct Info {
+	name string
+}
+
+fn maybe_info() ?Info {
+	return Info{name: 'abc'}
+}
+
+fn check_if_guard() {
+	if info := maybe_info() {
+		name := info.name
+		println(name)
+	}
+}
+
+fn check_map_for_in() {
+	mut m := map[string]int{}
+	m['a'] = 1
+	for name, _ in m {
+		println(name)
+	}
+}
+
+fn main() {
+	match arguments()[1] {
+		'if_guard' { check_if_guard() }
+		'map_for_in' { check_map_for_in() }
+		else { panic('unknown selector case') }
+	}
+}
+"
+
+fn test_if_guard_selector_keeps_payload_type() {
+	root := testdir.create('v_if_guard_selector')!
+	defer { os.rmdir_all(root) or {} }
+	bin := os.join_path(root, 'app')
+	src := os.join_path(root, 'main.v')
+	os.write_file(src, if_guard_selector_source)!
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 
-	run := os.exec([bin])
-	assert run.exit_code == 0, run.output
-	return run.output.trim_space()
-}
-
-// test_if_guard_selector_keeps_payload_type validates this v3 regression case.
-fn test_if_guard_selector_keeps_payload_type() {
-	root := os.join_path(os.vtmp_dir(), 'v_if_guard_selector_${tempname.unique_token()}')
-	os.mkdir(root)!
-	defer { os.rmdir_all(root) or {} }
-	if_guard_out := run_if_guard_selector_case(root, 'if_guard_selector_input',
-		"struct Info {\n\tname string\n}\n\nfn maybe_info() ?Info {\n\treturn Info{name: 'abc'}\n}\n\nfn main() {\n\tif info := maybe_info() {\n\t\tname := info.name\n\t\tprintln(name)\n\t}\n}\n")
-	assert if_guard_out == 'abc'
-
-	map_for_out := run_if_guard_selector_case(root, 'map_for_in_input',
-		"fn main() {\n\tmut m := map[string]int{}\n\tm['a'] = 1\n\tfor name, _ in m {\n\t\tprintln(name)\n\t}\n}\n")
-	assert map_for_out == 'a'
+	for name, expected in {
+		'if_guard':   'abc'
+		'map_for_in': 'a'
+	} {
+		run := os.exec([bin, name])
+		assert run.exit_code == 0, '${name}: ${run.output}'
+		assert run.output.trim_space() == expected, '${name}: ${run.output}'
+	}
 }

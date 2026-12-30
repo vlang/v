@@ -89,8 +89,8 @@ fn comes_last(a RenameHit, b RenameHit) bool {
 // drifted off the name writes over whatever happens to be there, which is how a
 // method rename turned `fn (h Host) hello()` into `fn (h Host) hellogreett`.
 fn apply_rename(file string, hits []RenameHit, name string, new_name string) !string {
-	lines := os.read_file(file) or { return error('could not read the file') }.split_into_lines()
-	mut out := lines.clone()
+	contents := os.read_file(file) or { return error('could not read the file') }
+	mut out := lines_with_endings(contents)
 	for hit in hits {
 		if hit.line < 1 || hit.line > out.len {
 			return error('line ${hit.line} is past the end of the file')
@@ -106,7 +106,7 @@ fn apply_rename(file string, hits []RenameHit, name string, new_name string) !st
 		}
 		out[hit.line - 1] = out[hit.line - 1][..start] + new_name + out[hit.line - 1][end..]
 	}
-	return join_lines(out)
+	return out.join('')
 }
 
 // rename_file_json applies the rename to one file, or reports the plan when

@@ -1303,6 +1303,100 @@ fn main() {}
 	assert t.a.nodes[bump_idx].children_start == lowered.children_start
 }
 
+fn test_late_fn_bodies_pass_follows_the_operators_that_cgen_calls() {
+	path := os.join_path(os.vtmp_dir(), 'monomorphize_late_operators_${os.getpid()}.v')
+	os.write_file(path, 'struct Slots {
+mut:
+	list []int
+}
+
+fn (slots Slots) [] (i int) int {
+	return slots.list[i]
+}
+
+fn (mut slots Slots) []= (i int, value int) {
+	slots.list[i] = value
+}
+
+struct Price {
+	cents int
+}
+
+fn (a Price) + (b Price) Price {
+	return Price{a.cents + b.cents}
+}
+
+fn (a Price) - (b Price) Price {
+	return Price{a.cents - b.cents}
+}
+
+struct Order {
+mut:
+	slots Slots
+	price Price
+}
+
+fn (order Order) first() int {
+	return order.slots[0]
+}
+
+fn (mut order Order) store() {
+	order.slots[0] = 1
+}
+
+fn (mut order Order) add(mut prices []Price) {
+	prices[0] += order.price
+	order.price -= prices[0]
+}
+
+struct Cells {
+mut:
+	list []int
+}
+
+fn (cells Cells) [] (i int) int {
+	return cells.list[i]
+}
+
+fn (mut cells Cells) []= (i int, value int) {
+	cells.list[i] = value
+}
+
+struct Grid {
+mut:
+	cells Cells
+}
+
+fn (mut grid Grid) store() {
+	grid.cells[0] = 1
+}
+
+fn main() {}
+') or {
+		panic(err)
+	}
+	defer { os.rm(path) or {} }
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_file(path)
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.check_semantics()
+	assert tc.errors.len == 0, tc.errors.str()
+	used := transform_with_used(mut a, &tc, {
+		'main': true
+	})
+	mut t := new_transformer(mut a, &tc, used)
+	t.prepare()
+	t.mark_used_fn_bodies_lowered()
+	names := ['Order.first', 'Order.store', 'Order.add', 'Grid.store']
+	t.transform_late_used_fn_bodies(names, 0, names.len, t.a.nodes.len)
+	for operator in ['Slots.[]', 'Slots.[]=', 'Price.+', 'Price.-', 'Cells.[]='] {
+		assert t.used_fn_contains_name(operator), operator
+	}
+	// A plain assignment to an element does not read it.
+	assert !t.used_fn_contains_name('Cells.[]')
+}
+
 fn test_scoped_late_fn_bodies_pass_records_lowered_bodies() {
 	path := os.join_path(os.vtmp_dir(), 'monomorphize_scoped_late_bodies_${os.getpid()}.v')
 	mut source := 'struct Tag {\nmut:\n\tcount int\n}\n'

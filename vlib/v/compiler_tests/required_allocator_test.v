@@ -92,23 +92,14 @@ fn main() { allocator := Allocator{}; _ = allocator.calloc(8) }
 '
 		}
 	]
-	mut groups := map[string][]RequiredAllocatorCase{}
-	for case in cases {
-		group := if case.name == 'global_allocating_default' {
-			'globals'
-		} else if case.accepted {
-			'accepted'
-		} else {
-			'rejected'
-		}
-		groups[group] << case
-	}
-	for name, group in groups {
-		check_required_allocator_group(name, group)!
-	}
+	// The global default fixture already enables globals in its own file with @[has_globals].
+	check_required_allocator_group(cases.filter(it.accepted))!
+	check_required_allocator_group(cases.filter(!it.accepted))!
 }
 
-fn check_required_allocator_group(name string, cases []RequiredAllocatorCase) ! {
+fn check_required_allocator_group(cases []RequiredAllocatorCase) ! {
+	accepted := cases[0].accepted
+	name := if accepted { 'accepted' } else { 'rejected' }
 	dir := os.join_path(required_allocator_root, name)
 	os.mkdir(dir)!
 	// Keep each case reachable and give its diagnostics a distinct source file.
@@ -120,10 +111,6 @@ fn check_required_allocator_group(name string, cases []RequiredAllocatorCase) ! 
 	}
 	os.write_file(os.join_path(dir, 'main.v'), 'fn main() {\n${calls.join('\n')}\n}\n')!
 	mut args := [@VEXE, '-explicit-alloc', '-gc', 'none']
-	if name == 'globals' {
-		args << '-enable-globals'
-	}
-	accepted := cases[0].accepted
 	if !accepted {
 		// Global initialization can exhaust the default limit on its own.
 		args << ['-nocolor', '-message-limit', '1000']

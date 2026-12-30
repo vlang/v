@@ -110,10 +110,11 @@ mut:
 	cmd_before_run  string   // a command to run before each re-run
 	cmd_after_run   string   // a command to run after each re-run
 	only_watch      []string // If not empty, *all* files that trigger updates, should match *at least one* of these s.match_glob() patterns. This is also triggered for veb apps, to monitor for just *.v,*.js,*.css,*.html in veb projects.
-	implied_filter  bool     // whether `only_watch` was implied for a veb project, instead of being asked for by the user
-	has_run         bool     // whether the watched command is `run`
-	is_veb          bool     // whether the program uses veb
-	build_first     bool     // for veb apps: build while the old server runs, and swap on success
+	explicit_filter bool
+	implied_filter  bool // whether `only_watch` was implied for a veb project, instead of being asked for by the user
+	has_run         bool // whether the watched command is `run`
+	is_veb          bool // whether the program uses veb
+	build_first     bool // for veb apps: build while the old server runs, and swap on success
 	build_process   &os.Process = unsafe { nil } // the build in progress, in build-first mode
 	status_path     string // where build-first mode writes the build status, for veb's livereload
 }
@@ -128,6 +129,7 @@ mut:
 	add_files         []string = ['']
 	ignore_exts       []string = ['']
 	only_watch        []string = ['']
+	explicit_filter   bool
 	cmd_before_run    string
 	cmd_after_run     string
 	show_help         bool
@@ -228,7 +230,7 @@ fn (mut context Context) refresh_affected_paths() {
 		}
 
 		if is_veb_found {
-			if !context.implied_filter && !os.args.any(it.starts_with('--only-watch')) {
+			if !context.implied_filter && !context.explicit_filter {
 				context.only_watch = default_veb_suffixes.split_any(',')
 				context.implied_filter = true
 				// veb is often used with SQLite .db or .sqlite3 files right next to the executable/source,
@@ -732,6 +734,7 @@ fn main() {
 	context.add_files = parsed_watch_options.add_files
 	context.ignore_exts = parsed_watch_options.ignore_exts
 	context.only_watch = parsed_watch_options.only_watch
+	context.explicit_filter = parsed_watch_options.explicit_filter
 	context.cmd_before_run = parsed_watch_options.cmd_before_run
 	context.cmd_after_run = parsed_watch_options.cmd_after_run
 	context.has_run = has_run
@@ -825,6 +828,7 @@ fn parse_watch_options(args []string) !ParsedWatchOptions {
 			continue
 		}
 		if value := watch_option_inline_value(arg, 'only-watch', `o`) {
+			parsed.explicit_filter = true
 			parsed.only_watch = value.split_any(',')
 			i++
 			continue
@@ -834,6 +838,7 @@ fn parse_watch_options(args []string) !ParsedWatchOptions {
 			if i >= args.len {
 				return error('missing value for `${arg}`')
 			}
+			parsed.explicit_filter = true
 			parsed.only_watch = args[i].split_any(',')
 			i++
 			continue

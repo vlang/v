@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_c_identifier_hygiene_for_escaped_names_unix_and_main_const() {
-	root := os.join_path(os.vtmp_dir(), 'v_c_identifier_hygiene_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_c_identifier_hygiene')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'v_c_identifier_hygiene_input.v')
 	os.write_file(src, 'const block_size = 4

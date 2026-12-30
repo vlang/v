@@ -798,6 +798,7 @@ fn test_grpc_rejects_compressed_request() {
 	mut s := new_grpc_test_server()
 	mut h := http.new_header()
 	h.add(.content_type, 'application/grpc+proto')
+	h.add_custom('grpc-encoding', 'gzip')!
 	resp := s.handle(http.Request{
 		method: .post
 		url:    '/echo.Echo/Ok'
@@ -806,6 +807,7 @@ fn test_grpc_rejects_compressed_request() {
 	})
 	assert (resp.trailers.get_custom('grpc-status') or { '' }) == '12' // unimplemented
 	assert (resp.trailers.get_custom('grpc-message') or { '' }).contains('compressed')
+	assert (resp.header.get_custom('grpc-accept-encoding') or { '' }) == 'identity'
 }
 
 // a truncated frame means the body ended mid-message: a decode failure, which

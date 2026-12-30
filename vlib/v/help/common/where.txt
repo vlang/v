@@ -7,6 +7,7 @@ Examples:
   v where fn main
   v where struct User
   v where method Square.area
+  v where const limit -vis pub
   v where fn pow -mod math
   v where fn get -mod net.http
   v where interface callable -dir some -dir other
@@ -35,7 +36,8 @@ Options:
                       -mod, search only files directly in the selected directories
                       and module.
   -vis  [visibility]  Can be: all, pub, pri (all by default if not provided).
-                      Restrict to search symbols with the given visibility.
+                      Match public (pub) or private (pri) declarations.
+                      Constants inherit visibility from their group, if any.
   -mut  [mutability]  Can be: any, yes, not (any by default if not provided).
                       Restrict to search symbols with the given mutability.
 flags:

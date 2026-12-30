@@ -40,6 +40,8 @@ widens direct requirements to the newest release and rewrites `v.mod`, and
 ## outdated
 
 `v outdated` lists the installed modules that have a newer version available.
+Outside version-range projects, a Git branch with only local commits is omitted.
+It appears again when the upstream branch also gains commits.
 
 ## audit
 
@@ -84,6 +86,22 @@ vpm.vlang.io and vpm.url4e.com) for matching keywords and displays the details.
 `v install`. It refuses to overwrite an existing `vendor/`. To build from the copy,
 set `VMODULES` to the absolute path of that `vendor/` directory.
 
+The copy excludes `.git`, `.hg`, and `.svn` files and directories, including nested
+Git worktree pointers. To check a vendored module named `leaf` for these entries, run
+this from the project root.
+
+```v norun
+import os
+
+os.walk_dir('vendor/leaf', fn (path string, entry os.WalkDirEntry) os.WalkDirAction {
+	if err := entry.err {
+		panic(err)
+	}
+	assert entry.name !in ['.git', '.hg', '.svn'], path
+	return .proceed
+})!
+```
+
 ## link
 
 `v link` symlinks the current project into the modules directory, so a change
@@ -99,6 +117,6 @@ refuses a path that is not a symlink.
 
 The subcommands are dispatched by the `v` frontend, which maps them to the `vpm`
 tool. Read `v help vpm` for the installed compiler's package command help, or
-`v help install` for installation options. A compiler whose tree lacks a
+`v help install` or `v install --help` for installation options. A compiler whose tree lacks a
 subcommand will not provide it; skill listings describe the installed skills,
 not the package command surface.

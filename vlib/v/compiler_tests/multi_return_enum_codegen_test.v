@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_multi_return_with_enum_keeps_one_concrete_c_type() {
-	dir := os.join_path(os.vtmp_dir(), 'v_multi_return_enum_codegen_${tempname.unique_token()}')
-	os.mkdir(dir)!
+	dir := testdir.create('v_multi_return_enum_codegen')!
 	defer {
 		os.rmdir_all(dir) or {}
 	}

@@ -1819,18 +1819,19 @@ fn (g &Gen) call_args_expanded(id flat.NodeId, args []flat.NodeId) bool {
 }
 
 // call_args_layout_source is the source of a call's arguments with every multi-line
-// positional argument cut down to its last line. A line break inside such an argument,
-// e.g. in `encode(Foo{\n\tx: 1\n}, pretty: true)`, belongs to the argument itself and
-// must not move the named arguments that follow it onto their own lines.
+// argument cut down to its last line. A line break inside an argument, e.g. in
+// `encode(Foo{\n\tx: 1\n}, pretty: true)` or a map literal written as a named
+// argument's value, belongs to the argument itself and must not move the named
+// arguments onto their own lines. Cutting named arguments down too keeps the
+// formatter idempotent when formatting itself introduces the break, as it does
+// for a map literal: the first pass expands the map, and the second pass must
+// not then treat that break as a reason to expand the call.
 fn (g &Gen) call_args_layout_source(id flat.NodeId, source string, args []flat.NodeId) string {
 	args_end := g.a.formatter_node_ends[int(id)] or { return source }
 	args_start := args_end - source.len
 	mut b := strings.new_builder(source.len)
 	mut cursor := 0
 	for arg in args {
-		if g.a.node(arg).kind == .field_init {
-			break
-		}
 		start := g.leftmost_source_start(arg) - args_start
 		end := g.rightmost_source_end(arg) - args_start
 		if start < cursor || end <= start || end > source.len {

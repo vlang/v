@@ -1,0 +1,35 @@
+vlib/v/checker/tests/repeated_assignment_target_warn.vv:8:5: warning: repeated assignment to `x` in the same statement
+    6 |     mut x := 1
+    7 |     mut y := 2
+    8 |     x, x = 2, 3
+      |        ^
+    9 |     x, x = pair()
+   10 |     x, y, x = 4, 5, 6
+vlib/v/checker/tests/repeated_assignment_target_warn.vv:9:5: warning: repeated assignment to `x` in the same statement
+    7 |     mut y := 2
+    8 |     x, x = 2, 3
+    9 |     x, x = pair()
+      |        ^
+   10 |     x, y, x = 4, 5, 6
+   11 |     (x), x = 2, 3
+vlib/v/checker/tests/repeated_assignment_target_warn.vv:10:8: warning: repeated assignment to `x` in the same statement
+    8 |     x, x = 2, 3
+    9 |     x, x = pair()
+   10 |     x, y, x = 4, 5, 6
+      |           ^
+   11 |     (x), x = 2, 3
+   12 |     for ; x < 4; x, x = x + 1, x + 2 {}
+vlib/v/checker/tests/repeated_assignment_target_warn.vv:11:7: warning: repeated assignment to `x` in the same statement
+    9 |     x, x = pair()
+   10 |     x, y, x = 4, 5, 6
+   11 |     (x), x = 2, 3
+      |          ^
+   12 |     for ; x < 4; x, x = x + 1, x + 2 {}
+   13 |     for ; x < 4; x, y = x + 1, x + 1 {}
+vlib/v/checker/tests/repeated_assignment_target_warn.vv:12:18: warning: repeated assignment to `x` in the same statement
+   10 |     x, y, x = 4, 5, 6
+   11 |     (x), x = 2, 3
+   12 |     for ; x < 4; x, x = x + 1, x + 2 {}
+      |                     ^
+   13 |     for ; x < 4; x, y = x + 1, x + 1 {}
+   14 |     x, y = y, x

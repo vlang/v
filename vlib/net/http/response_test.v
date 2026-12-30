@@ -94,6 +94,46 @@ fn test_parse_response_with_empty_reason_phrase() {
 	assert x.body == 'Foo'
 }
 
+fn test_parse_response_http2_status_line() {
+	// HTTP/2 has no minor version in the status line (`curl -i` prints
+	// `HTTP/2 200`); it is normalized to `2.0`, the same version the
+	// h2 client reports.
+	content := 'HTTP/2 200 \r\n\r\nhi'
+	x := parse_response(content)!
+	assert x.http_version == '2.0'
+	assert x.status_code == 200
+	assert x.status_msg == ''
+	assert x.body == 'hi'
+	assert x.version() == .v2_0
+	h3 := parse_response('HTTP/3 200\r\n\r\nhi')!
+	assert h3.http_version == '3.0'
+	assert h3.version() == .v3_0
+	// without the trailing SP, and with a reason phrase
+	y := parse_response('HTTP/2 404\r\n\r\nnope')!
+	assert y.http_version == '2.0'
+	assert y.status_code == 404
+	assert y.status_msg == ''
+	z := parse_response('HTTP/2 500 Internal Server Error\r\n\r\n')!
+	assert z.http_version == '2.0'
+	assert z.status_code == 500
+	assert z.status_msg == 'Internal Server Error'
+}
+
+fn test_parse_response_rejects_malformed_versionless_status_line() {
+	// Only the curl spellings for HTTP/2 and HTTP/3 may omit the minor version.
+	malformed := [
+		'HTTP/1 200 \r\n\r\n',
+		'HTTP/9 200 \r\n\r\n',
+		'HTTP/2x 200 \r\n\r\n',
+		'HTTP/22 200 \r\n\r\n',
+		'HTTP/ 200 \r\n\r\n',
+	]
+	for line in malformed {
+		parse_response(line) or { continue }
+		assert false, 'expected an error for `${line.trim_space()}`'
+	}
+}
+
 fn test_parse_response_without_header_fields() {
 	// A response may carry no header fields at all: the empty line
 	// terminating the header section directly follows the status line.
@@ -551,4 +591,26 @@ fn test_proxy_response_parsing_preserves_encoded_representations() {
 			assert vschannel_parse_response(wire, 0, raw_body: true)!.body == encoded
 		}
 	}
+}
+
+fn test_short_response_versions_do_not_change_request_parsing() {
+	for version in ['2', '3'] {
+		line := 'GET / HTTP/${version}\r\n\r\n'
+		if req := parse_request_str(line) {
+			assert false, 'unexpected request version ${req.version}'
+		}
+		if req := parse_request_head_str(line) {
+			assert false, 'unexpected request version ${req.version}'
+		}
+	}
+}
+
+fn test_parse_response_with_lf_only_line_endings() {
+	resp := parse_response('HTTP/1.1 200 OK\nA: b\n\nhi')!
+	assert resp.status_code == 200
+	assert resp.status_msg == 'OK'
+	assert resp.header.get_custom('A') or { '' } == 'b'
+	assert resp.body == 'hi'
+	// CRLF responses must not retain a trailing CR in the reason phrase.
+	assert parse_response('HTTP/1.1 200 OK\r\nA: b\r\n\r\nhi')!.status_msg == 'OK'
 }

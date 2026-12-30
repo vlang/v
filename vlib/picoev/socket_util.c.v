@@ -75,18 +75,12 @@ fn req_read(fd int, buffer &u8, max_len int, offset int) int {
 }
 
 fn fatal_socket_error(fd int) bool {
-	if C.errno == C.EAGAIN {
-		// try again later
-		return false
-	}
 	$if windows {
-		if C.errno == C.WSAEWOULDBLOCK {
-			// try again later
+		if C.WSAGetLastError() == C.WSAEWOULDBLOCK {
 			return false
 		}
 	} $else {
-		if C.errno == C.EWOULDBLOCK {
-			// try again later
+		if C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK {
 			return false
 		}
 	}
@@ -101,6 +95,12 @@ fn listen(config Config) !int {
 	// not using `net.TcpSocket`, because not all socket options are defined
 	fd := net.new_socket_handle(config.family, .tcp, 0) or {
 		return error('Failed to create socket')
+	}
+	mut listening := false
+	defer {
+		if !listening {
+			close_socket(fd)
+		}
 	}
 	trace_fd('listen: ${fd}')
 	// Setting flags for socket
@@ -137,6 +137,8 @@ fn listen(config Config) !int {
 	setup_sock(fd) or {
 		config.err_cb(config.user_data, pico_http_parser.Request{}, mut
 			&pico_http_parser.Response{}, err)
+		return err
 	}
+	listening = true
 	return fd
 }

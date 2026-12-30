@@ -4,6 +4,17 @@ import time
 import os
 import net
 
+$if macos {
+	import sync
+
+	struct SendGuard {
+	mut:
+		mu sync.Mutex
+	}
+} $else {
+	struct SendGuard {}
+}
+
 const unix_default_read_timeout = 30 * time.second
 const unix_default_write_timeout = 30 * time.second
 const connect_timeout = 5 * time.second
@@ -24,6 +35,7 @@ pub struct StreamConn {
 pub mut:
 	sock StreamSocket
 mut:
+	send_guard     SendGuard
 	handle         int
 	write_deadline time.Time
 	read_deadline  time.Time
@@ -76,6 +88,32 @@ pub fn (mut c StreamConn) close() ! {
 	c.sock.close()!
 }
 
+@[inline]
+fn (mut c StreamConn) send_chunk(ptr &u8, len int, flags int) !(int, int) {
+	fd := c.sock.handle
+	$if macos {
+		// macOS can block on Unix stream sockets even with MSG_DONTWAIT.
+		// Guard only the send so another writer cannot restore blocking mode mid-send.
+		if flags & net.msg_dontwait != 0 {
+			c.send_guard.mu.lock()
+			defer {
+				c.send_guard.mu.unlock()
+			}
+			mode := net.socket_error(C.fcntl(fd, C.F_GETFL, 0))!
+			if mode & C.O_NONBLOCK == 0 {
+				net.set_blocking(fd, false)!
+				sent := C.send(fd, ptr, len, i32(net.msg_nosignal))
+				// Restoring the flags can overwrite errno.
+				code := if sent < 0 { net.error_code() } else { 0 }
+				net.set_blocking(fd, true)!
+				return sent, code
+			}
+		}
+	}
+	sent := C.send(fd, ptr, len, i32(flags))
+	return sent, if sent < 0 { net.error_code() } else { 0 }
+}
+
 // write_ptr writes all data unless an error occurs or the write deadline or timeout expires.
 pub fn (mut c StreamConn) write_ptr(b &u8, len int) !int {
 	$if trace_unix_sock_handle ? {
@@ -118,12 +156,11 @@ pub fn (mut c StreamConn) write_ptr(b &u8, len int) !int {
 		// total_sent is within the caller-provided buffer of len bytes.
 		ptr := unsafe { b + total_sent }
 		remaining := len - total_sent
-		sent := C.send(c.sock.handle, ptr, remaining, i32(flags))
+		sent, code := c.send_chunk(ptr, remaining, flags)!
 		$if trace_unix_data_write ? {
 			eprintln('>>> UnixConn.write_ptr | data chunk, total_sent: ${total_sent:6}, remaining: ${remaining:6}, ptr: ${voidptr(ptr):x} => sent: ${sent:6}')
 		}
 		if sent < 0 {
-			code := net.error_code()
 			if code in [int(net.error_ewouldblock), int(net.error_eagain), C.EINTR] {
 				wait_for_write(c.sock.handle, deadline, no_timeout)!
 				continue

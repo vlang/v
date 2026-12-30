@@ -1440,7 +1440,14 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
 		tc.record_value_error(.assignment_mismatch, '`${root.value}` is `shared` and needs explicit lock for `v.ast.SelectorExpr`', root_id)
 		return
 	}
+	if const_id := tc.lvalue_module_constant(id, root_id) {
+		tc.record_error_at(.assignment_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', const_id, tc.a.node(const_id).pos)
+		return
+	}
 	if tc.ident_is_mutable_lvalue(root.value) {
+		return
+	}
+	if root_id != id && tc.selector_base_names_import(root_id) {
 		return
 	}
 	// A local shadows a function of the same name (C translated by c2v declares a
@@ -1579,6 +1586,32 @@ fn (tc &TypeChecker) lvalue_root_ident(id flat.NodeId) ?flat.NodeId {
 		return none
 	}
 	return root
+}
+
+// lvalue_module_constant returns the selector `mod.name` at the root of an lvalue, such as
+// `mod.name.field[0]`, when it names a constant of the module `mod`. The ident `mod` is `root_id`.
+fn (tc &TypeChecker) lvalue_module_constant(id flat.NodeId, root_id flat.NodeId) ?flat.NodeId {
+	root_name := tc.a.node(root_id).value
+	if (tc.resolve_import_alias(root_name) == none && root_name != short_name_view(tc.cur_module))
+		|| tc.ident_resolves_to_value(root_name) {
+		return none
+	}
+	mut current := id
+	for {
+		node := tc.checked_node(current)?
+		base_id := tc.first_child_id(node)?
+		if base_id == root_id {
+			// A constant of another module with the same short name can match a global.
+			return if tc.global_type_for_selector(*node) == none
+				&& tc.const_type_for_selector(*node) != none {
+				current
+			} else {
+				none
+			}
+		}
+		current = base_id
+	}
+	return none
 }
 
 // compound_assignment_lvalue_type is the type a compound assignment (`x += 1`)
@@ -1971,8 +2004,8 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 				&& child.value in tc.ownership_state().owned_vars {
 				// A direct return of &local can promote local to the heap.
 				for ancestor in visited {
-					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal,
-						.array_init, .map_init] {
+					if tc.a.node(ancestor).kind in [.struct_init, .assoc, .array_literal, .array_init,
+						.map_init] {
 						return tc.returned_receiver_local_storage_name(child.value)
 					}
 				}
@@ -3830,6 +3863,9 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 			if literal.starts_with('-') {
 				tc.record_notice_at(.return_mismatch, 'cannot use a negative value as value of type `${expected.name()}` in return argument', child_id, tc.a.node(child_id).pos)
 				return
+			}
+			if !is_custom_integer(expected) {
+				tc.check_integer_literal_cast_overflow(child_id, *child_value, child_id, expected)
 			}
 		}
 	}
@@ -10886,10 +10922,14 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 			call_name := '${flat.source_type_name(type_name)}.${base_node.value}'
 			if call_name in tc.fn_ret_types
 				&& tc.method_can_be_called_on_receiver(base_type, base_node.value, call_name) {
-				if tc.explicit_generic_arg_count_mismatch(call_name, type_args_source_ids, id) {
+				// A receiver spelled like the one of the declaration, `Holder[T]` in a generic
+				// function with its own `T`, is found here too.
+				method_type_args_source_ids := tc.explicit_generic_receiver_method_args(type_name, call_name, type_args_source_ids).clone()
+
+				if tc.explicit_generic_arg_count_mismatch(call_name, method_type_args_source_ids, id) {
 					return tc.call_info(call_name, true)
 				}
-				return tc.explicit_generic_call_info(call_name, true, type_args_source_ids) or { return tc.call_info(call_name, true) }
+				return tc.explicit_generic_call_info(call_name, true, method_type_args_source_ids) or { return tc.call_info(call_name, true) }
 			}
 			if receiver_info := tc.resolve_generic_struct_method(type_name, base_node.value) {
 				method_type_args_source_ids := tc.explicit_generic_receiver_method_args(type_name, receiver_info.name, type_args_source_ids).clone()
@@ -11941,9 +11981,15 @@ fn (tc &TypeChecker) expr_root_constant_name(id flat.NodeId) ?string {
 	root := tc.lvalue_root_ident(id) or { return none }
 	name := tc.a.node(root).value
 	if tc.qualify_const_name(name) in tc.const_types || name in tc.const_types {
-		return name
+		return if tc.selector_base_names_import(root) { none } else { name }
 	}
 	return none
+}
+
+// expr_root_module_constant returns the selector `mod.name` at the root of an expression, when it
+// names a constant of the module `mod`.
+fn (tc &TypeChecker) expr_root_module_constant(id flat.NodeId) ?flat.NodeId {
+	return tc.lvalue_module_constant(id, tc.lvalue_root_ident(id)?)
 }
 
 fn (tc &TypeChecker) ident_is_mutable_lvalue(name string) bool {
@@ -13195,7 +13241,7 @@ fn callback_param_flow_key(callback_param_idx int, source_param_idx int) u32 {
 
 // prepare_callback_param_flows computes call_param_flows_to_callback for each
 // function-valued parameter of every source function, and the `mut` parameter storage
-// sources of the callees of functions that call `.map()`, before transform runs.
+// sources of the callees in the arguments of `.map()` calls, before transform runs.
 // Transform lowers bodies in place, in parallel workers, so a later query can read
 // a callee that is already lowered or being lowered: `chosen := match c { true {
 // callback } else { other } }` then reads `chosen := __match_val_1`, and the flow
@@ -13203,7 +13249,8 @@ fn callback_param_flow_key(callback_param_idx int, source_param_idx int) u32 {
 // parameter through a rebound `mut` alias no longer shows that store, and lowering a
 // `.map()` then frees a source whose element address the helper kept. Only functions in
 // `used_fns` are summarized when it is not empty: the queries come from calls in
-// reachable bodies.
+// reachable bodies. Code outside functions, such as the top-level statements of a script and
+// the initializers of constants, globals and struct fields, is always searched for `.map()`.
 // Queries for other pairs and functions, such as generic specializations created
 // later, still walk the body.
 pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]bool) {
@@ -13217,6 +13264,7 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 			.file {
 				tc.cur_file = node.value
 				cur_mod = tc.file_modules[node.value] or { '' }
+				tc.prepare_array_map_callee_storage_sources(flat.NodeId(i), mut summary)
 			}
 			.module_decl {
 				cur_mod = node.value
@@ -13261,6 +13309,10 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 					summary.flows[i] = pairs.move()
 				}
 			}
+			.const_decl, .global_decl, .struct_decl {
+				// The parser can store one, such as an anonymous struct, outside its file node.
+				tc.prepare_array_map_callee_storage_sources(flat.NodeId(i), mut summary)
+			}
 			else {}
 		}
 	}
@@ -13270,26 +13322,38 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 }
 
 // prepare_array_map_callee_storage_sources records call_param_storage_source_params for
-// the callees of a function that calls `.map()`. Transform asks about them only while it
-// lowers such a call, to learn whether a callee keeps the address of a mapped element.
-fn (mut tc TypeChecker) prepare_array_map_callee_storage_sources(fn_id flat.NodeId, mut summary CallbackParamFlows) {
-	mut stack := [fn_id]
-	mut calls := []flat.NodeId{}
-	mut maps_array := false
+// the callees in the arguments of the `.map()` calls below root, which is a function, a
+// declaration, or a file, whose functions are left out. Transform asks about them only while
+// it lowers such an argument, to learn whether a callee keeps the address of a mapped
+// element. Callees elsewhere below root are left out: one summary can take exponential time
+// in a group of functions that call each other.
+fn (mut tc TypeChecker) prepare_array_map_callee_storage_sources(root flat.NodeId, mut summary CallbackParamFlows) {
+	mut stack := [root]
+	mut mapper_stack := []flat.NodeId{}
 	for stack.len > 0 {
 		id := stack.pop()
 		node := *(tc.checked_node(id) or { continue })
+		if node.kind == .fn_decl && id != root {
+			continue
+		}
 		if node.kind == .call && node.children_count > 0 {
-			calls << id
 			callee := tc.a.child_node(&node, 0)
 			if callee.kind == .selector && callee.value == 'map' {
-				maps_array = true
+				stack << tc.a.child(&node, 0)
+				mapper_stack << tc.children_from(&node, 1)
+				continue
 			}
 		}
 		stack << tc.a.children_of(&node)
 	}
-	if !maps_array {
-		return
+	mut calls := []flat.NodeId{}
+	for mapper_stack.len > 0 {
+		id := mapper_stack.pop()
+		node := *(tc.checked_node(id) or { continue })
+		if node.kind == .call && node.children_count > 0 {
+			calls << id
+		}
+		mapper_stack << tc.a.children_of(&node)
 	}
 	for id in calls {
 		call := tc.a.nodes[int(id)]
@@ -15477,6 +15541,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			&& !tc.mut_receiver_expr_is_mutable_lvalue(recv_id) && tc.should_diagnose(id) {
 			if const_name := tc.expr_root_constant_name(recv_id) {
 				tc.record_error(.call_arg_mismatch, 'cannot modify constant `${const_name}`', id)
+			} else if const_id := tc.expr_root_module_constant(recv_id) {
+				tc.record_error(.call_arg_mismatch, 'cannot modify constant `${tc.source_text_for_node(const_id)}`', id)
 			} else {
 				receiver := tc.a.node(recv_id)
 				if receiver.kind == .ident {
@@ -16012,6 +16078,12 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		if mut_arg_node.is_mut && mut_arg_node.kind == .ident && param_is_mut
 			&& !tc.ident_is_mutable_lvalue(mut_arg_node.value) {
 			tc.record_value_error(.call_arg_mismatch, '`${mut_arg_node.value}` is immutable, declare it with `mut` to make it mutable', arg_id)
+			continue
+		}
+		if mut_arg_node.is_mut && mut_arg_node.kind == .selector && param_is_mut
+			&& (tc.expr_root_module_constant(arg_id) or { flat.empty_node }) == arg_id {
+			tc.pop_array_dsl_scope(has_dsl_scope)
+			tc.record_argument_error(.call_arg_mismatch, '`${tc.source_text_for_node(arg_id)}` is immutable, declare it with `mut` to make it mutable', arg_id)
 			continue
 		}
 		if mut_arg_node.is_mut && mut_arg_node.kind == .struct_init
@@ -19504,9 +19576,16 @@ fn (mut tc TypeChecker) push_array_dsl_scope(node flat.Node, name string) {
 	if is_array_sort_dsl_call_name(name) {
 		tc.cur_scope.insert_id(flat.source_type_id('a'), 'a', arr.elem_type)
 		tc.cur_scope.insert_id(flat.source_type_id('b'), 'b', arr.elem_type)
+		$if ownership ? {
+			tc.ownership_bind_array_dsl_element('a')
+			tc.ownership_bind_array_dsl_element('b')
+		}
 		return
 	}
 	tc.cur_scope.insert_id(flat.source_type_id('it'), 'it', arr.elem_type)
+	$if ownership ? {
+		tc.ownership_bind_array_dsl_element('it')
+	}
 }
 
 fn is_array_sort_dsl_call_name(name string) bool {

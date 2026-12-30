@@ -52,6 +52,7 @@ fn vendor_project() ! {
 		}
 		os.mkdir_all(os.dir(dest))!
 		os.cp_all(names[name], dest, false)!
+		remove_vcs_metadata(dest)!
 	}
 	// Publish only a complete graph; every error before this point leaves vendor absent.
 	if os.exists(vendor_path) || os.is_link(vendor_path) {
@@ -59,4 +60,22 @@ fn vendor_project() ! {
 	}
 	os.rename(stage, vendor_path)!
 	println('Vendored ${names.len} module(s) to `${vendor_dir}/`.')
+}
+
+// remove_vcs_metadata strips repository directories and worktree pointer files
+// from the staged copy without following symlinks.
+fn remove_vcs_metadata(root string) ! {
+	for name in os.ls(root)! {
+		path := os.join_path(root, name)
+		is_dir := !os.is_link(path) && os.is_dir(path)
+		if name in ['.git', '.hg', '.svn'] {
+			if is_dir {
+				os.rmdir_all(path)!
+			} else {
+				os.rm(path)!
+			}
+		} else if is_dir {
+			remove_vcs_metadata(path)!
+		}
+	}
 }

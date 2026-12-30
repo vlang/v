@@ -1,5 +1,5 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn write_clock_project(root string, main_src string) string {
 	clock_dir := os.join_path(root, 'clock')
@@ -37,8 +37,7 @@ pub fn (span Span) milliseconds() i64 {
 }
 
 fn check_to_c(name string, main_src string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v_operator_result_method_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := testdir.create('v_operator_result_method') or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -48,8 +47,7 @@ fn check_to_c(name string, main_src string) os.Result {
 }
 
 fn check_standalone_to_c(name string, main_src string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v_operator_result_method_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := testdir.create('v_operator_result_method') or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -61,8 +59,7 @@ fn check_standalone_to_c(name string, main_src string) os.Result {
 }
 
 fn run_standalone(name string, main_src string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v_operator_result_method_${tempname.unique_token()}')
-	os.mkdir(dir) or { panic(err) }
+	dir := testdir.create('v_operator_result_method') or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}

@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_ierror_patterns_use_type_ids_and_file_local_imports() {
-	root := os.join_path(os.vtmp_dir(), 'v_ierror_match_codegen_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_ierror_match_codegen')!
 	defer { os.rmdir_all(root) or {} }
 	mod_dir := os.join_path(root, 'myerrs')
 	os.mkdir_all(mod_dir) or { panic(err) }
@@ -310,8 +309,7 @@ fn main() {
 }
 
 fn test_ierror_rejects_incompatible_imported_types() {
-	root := os.join_path(os.vtmp_dir(), 'v_ierror_pattern_rejections_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_ierror_pattern_rejections')!
 	defer { os.rmdir_all(root) or {} }
 	mod_dir := os.join_path(root, 'fake')
 	os.mkdir_all(mod_dir) or { panic(err) }
@@ -527,8 +525,7 @@ fn main() {
 }
 
 fn test_local_error_pattern_does_not_fallback_to_builtin_error() {
-	root := os.join_path(os.vtmp_dir(), 'v_ierror_local_error_no_fallback_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_ierror_local_error_no_fallback')!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
 	os.write_file(src, 'struct Error {}

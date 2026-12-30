@@ -1,11 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const gmb_root = os.join_path(os.vtmp_dir(), 'v_generic_main_collision_${tempname.unique_token()}')
-
-fn testsuite_begin() {
-	os.mkdir(gmb_root) or { panic(err) }
-}
+const gmb_root = testdir.create('v_generic_main_collision') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(gmb_root) or {}

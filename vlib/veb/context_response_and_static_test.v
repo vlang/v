@@ -34,6 +34,52 @@ fn test_mark_and_drop_response_headers_with_repeated_and_explicit_values() {
 	assert !ctx.middleware_header_snapshot.taken
 }
 
+fn test_context_file_matches_extensions_case_insensitively() ! {
+	for ext in ['.CSS', '.CsS'] {
+		path := os.join_path(os.vtmp_dir(), 'veb_style_${os.getpid()}${ext}')
+		os.write_file(path, 'body { color: red; }')!
+		defer {
+			os.rm(path) or {}
+		}
+		mut ctx := context_helpers_new_ctx()
+		ctx.file(path)
+		assert ctx.res.header.get(.content_type) or { '' } == 'text/css'
+		assert ctx.return_file == path
+
+		mut empty_mimes := map[string]string{}
+		mut referenced := context_helpers_new_ctx()
+		referenced.custom_mime_types_ref = &empty_mimes
+		referenced.file(path)
+		assert referenced.res.header.get(.content_type) or { '' } == 'text/css'
+	}
+}
+
+fn test_context_file_prefers_exact_then_lowercase_custom_mime_types() ! {
+	path := os.join_path(os.vtmp_dir(), 'veb_custom_${os.getpid()}.CSS')
+	os.write_file(path, 'body {}')!
+	defer {
+		os.rm(path) or {}
+	}
+	mut ctx := context_helpers_new_ctx()
+	ctx.custom_mime_types['.css'] = 'text/x-custom'
+	ctx.file(path)
+	assert ctx.res.header.get(.content_type) or { '' } == 'text/x-custom'
+
+	mut referenced_mimes := {
+		'.css': 'text/x-referenced'
+	}
+	mut referenced := context_helpers_new_ctx()
+	referenced.custom_mime_types_ref = &referenced_mimes
+	referenced.file(path)
+	assert referenced.res.header.get(.content_type) or { '' } == 'text/x-referenced'
+
+	mut exact := context_helpers_new_ctx()
+	exact.custom_mime_types['.css'] = 'text/x-custom'
+	exact.custom_mime_types['.CSS'] = 'text/x-exact'
+	exact.file(path)
+	assert exact.res.header.get(.content_type) or { '' } == 'text/x-exact'
+}
+
 fn test_context_file_uses_referenced_custom_mime_types() ! {
 	root := os.join_path(os.vtmp_dir(), 'veb_context_mime_${os.getpid()}')
 	os.rmdir_all(root) or {}

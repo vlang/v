@@ -308,6 +308,15 @@ fn (mut d BmpDecoder) parse_file_header() !void {
 	}
 }
 
+fn (mut d BmpDecoder) read_rgb_masks() ! {
+	if d.pos + 12 > d.pixel_data_offset {
+		return error('BMP color masks overlap pixel data')
+	}
+	d.red_mask = d.read_u32()!
+	d.green_mask = d.read_u32()!
+	d.blue_mask = d.read_u32()!
+}
+
 fn (mut d BmpDecoder) parse_dib_header() !void {
 	dib_start := d.pos
 	d.dib_header_size = int(d.read_u32()!)
@@ -330,12 +339,18 @@ fn (mut d BmpDecoder) parse_dib_header() !void {
 		d.colors_used = d.read_u32()!
 		d.read_u32()! // important_colors
 		if d.dib_header_size >= bmp_v2_header_size {
-			d.red_mask = d.read_u32()!
-			d.green_mask = d.read_u32()!
-			d.blue_mask = d.read_u32()!
+			if d.compression == bi_bitfields {
+				d.read_rgb_masks()!
+			} else {
+				d.require(12)!
+				d.pos += 12
+			}
 		}
 		if d.dib_header_size >= bmp_v3_header_size {
-			d.alpha_mask = d.read_u32()!
+			alpha := d.read_u32()!
+			if d.compression == bi_bitfields {
+				d.alpha_mask = alpha
+			}
 		}
 		if d.dib_header_size >= bmp_v4_header_size {
 			d.read_u32()! // color_space
@@ -359,6 +374,10 @@ fn (mut d BmpDecoder) parse_dib_header() !void {
 		return error('BMP DIB header fields exceed declared header size')
 	}
 	d.pos = dib_end
+	// BITMAPINFOHEADER stores its three masks immediately after the header.
+	if d.dib_header_size == bmp_info_header_size && d.compression == bi_bitfields {
+		d.read_rgb_masks()!
+	}
 	d.top_down = d.height < 0
 	if d.height < 0 {
 		d.height = -d.height
@@ -579,10 +598,8 @@ fn (mut d BmpDecoder) decode_rle(bits int) ![]u8 {
 	data := d.data
 	mut pos := d.pixel_data_offset
 	rows_len := d.width * d.height
+	// The zeroed arena leaves skipped pixels at palette index zero.
 	mut rows := d.arena.alloc_ints(rows_len)!
-	for i in 0 .. rows_len {
-		rows[i] = -1
-	}
 	mut x := 0
 	mut y := 0
 	for {
@@ -626,8 +643,8 @@ fn (mut d BmpDecoder) decode_rle(bits int) ![]u8 {
 			if pos + 1 >= data.len {
 				return error('Truncated BMP RLE delta')
 			}
-			dx := int(i8(data[pos]))
-			dy := int(i8(data[pos + 1]))
+			dx := int(data[pos])
+			dy := int(data[pos + 1])
 			pos += 2
 			x += dx
 			y += dy
@@ -679,9 +696,6 @@ fn (mut d BmpDecoder) decode_rle(bits int) ![]u8 {
 		base := sy * d.width
 		for xx in 0 .. d.width {
 			idx := rows[base + xx]
-			if idx < 0 {
-				return error('BMP RLE data did not fill the image')
-			}
 			if idx * 4 >= d.palette.len {
 				return error('BMP RLE palette index out of range')
 			}

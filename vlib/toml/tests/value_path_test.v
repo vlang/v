@@ -36,3 +36,31 @@ fn test_value_opt_invalid_path_returns_error() {
 		assert false, 'value_opt should fail for a path through a scalar'
 	}
 }
+
+fn test_chained_array_indices() ! {
+	doc := toml.parse_text('data = [[1, 2], [3, 4]]\n"a.b" = [[5]]')!
+	root := doc.to_any()
+	assert doc.value('data[1][0]').int() == 3
+	assert doc.value_opt('data[0][1]')!.int() == 2
+	assert root.value('data[1][1]').int() == 4
+	assert root.value_opt('data[0][0]')!.int() == 1
+	assert root.value('data').value('[1][0]').int() == 3
+	assert doc.value('data[1].[0]').int() == 3
+	assert doc.value('"a.b"[0][0]').int() == 5
+}
+
+fn test_invalid_array_indices() ! {
+	doc := toml.parse_text('data = [[1], [2]]')!
+	root := doc.to_any()
+	for key in ['data[-1]', 'data[]', 'data[x]', 'data[1x]', 'data[1', 'data[1]x', 'data[4294967296]',
+		'data[0][-1]', 'data[0][1]', 'data[0][0][0]'] {
+		assert doc.value(key) == toml.null, key
+		assert root.value(key) == toml.null, key
+		if _ := doc.value_opt(key) {
+			assert false, key
+		}
+		if _ := root.value_opt(key) {
+			assert false, key
+		}
+	}
+}

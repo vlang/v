@@ -252,6 +252,12 @@ fn (mut g SSAGen) reachable_functions() ![]int {
 					if instr.is_value_operand(oi) && operand > 0 && g.m.values[operand].kind == .func_ref {
 						value := g.m.values[operand]
 						if _ := g.intrinsic_name(value) { continue }
+						if oi == 0 && instr.op == .call {
+							_, is_bits_intr := g.bits_intrinsic_op(instr)
+							if is_bits_intr {
+								continue
+							}
+						}
 						roots << g.function_name(value)
 					}
 				}
@@ -425,6 +431,8 @@ fn (mut g SSAGen) emit_function(fid int) ! {
 	g.slots = map[int]int{}
 	g.phi_snapshots = map[int]int{}
 	g.frame_size = 0
+	g.frame_local = -1
+	g.pc_local = -1
 	g.cur_ret = f.typ
 	g.nparams = f.params.len + if g.aggregate(f.typ) { 1 } else { 0 }
 	g.sret_local = if g.aggregate(f.typ) { f.params.len } else { -1 }
@@ -469,49 +477,82 @@ fn (mut g SSAGen) emit_function(fid int) ! {
 		}
 	}
 	g.frame_size = (g.frame_size + 15) & ~15
-	g.frame_local = g.temp(.i32)
-	g.pc_local = g.temp(.i32)
-	g.cur.global_get(g.stack_global)
-	g.cur.i32_const(g.frame_size)
-	g.cur.raw(0x6b)
-	g.cur.local_tee(g.frame_local)
-	g.cur.i32_const(g.stack_bottom)
-	g.cur.raw(0x49)
-	g.cur.if_void()
-	g.cur.raw(0x00)
-	g.cur.end()
-	g.cur.local_get(g.frame_local)
-	g.cur.global_set(g.stack_global)
-	for id, offset in g.slots {
-		if g.aggregate(g.m.values[id].typ) {
-			g.frame_addr(offset)
-			if id in f.params {
-				g.cur.local_get(g.value_local[id])
-				g.cur.i32_const(g.m.type_size(g.m.values[id].typ))
-				g.memory_copy()
-				g.frame_addr(offset)
+	needs_frame := g.frame_size > 0 || g.slots.len > 0 || g.phi_snapshots.len > 0
+	if needs_frame {
+		g.frame_local = g.temp(.i32)
+	}
+	mut single_block := f.blocks.len == 1
+	if single_block {
+		instrs := g.m.blocks[f.blocks[0]].instrs
+		if instrs.len == 0 {
+			single_block = false
+		} else {
+			last_op := g.m.instrs[g.m.values[instrs.last()].index].op
+			if last_op !in [.ret, .unreachable] {
+				single_block = false
+			} else {
+				for vid in instrs {
+					if g.m.instrs[g.m.values[vid].index].op in [.jmp, .br, .switch_] {
+						single_block = false
+						break
+					}
+				}
 			}
-			g.cur.local_set(g.value_local[id])
 		}
 	}
-	g.cur.i32_const(f.blocks[0])
-	g.cur.local_set(g.pc_local)
-	g.cur.loop_void()
-	for bid in f.blocks {
-		g.cur.local_get(g.pc_local)
-		g.cur.i32_const(bid)
-		g.cur.raw(0x46)
+	if !single_block {
+		g.pc_local = g.temp(.i32)
+	}
+	if needs_frame {
+		g.cur.global_get(g.stack_global)
+		g.cur.i32_const(g.frame_size)
+		g.cur.raw(0x6b)
+		g.cur.local_tee(g.frame_local)
+		g.cur.i32_const(g.stack_bottom)
+		g.cur.raw(0x49)
 		g.cur.if_void()
-		for vid in g.m.blocks[bid].instrs {
+		g.cur.raw(0x00)
+		g.cur.end()
+		g.cur.local_get(g.frame_local)
+		g.cur.global_set(g.stack_global)
+		for id, offset in g.slots {
+			if g.aggregate(g.m.values[id].typ) {
+				g.frame_addr(offset)
+				if id in f.params {
+					g.cur.local_get(g.value_local[id])
+					g.cur.i32_const(g.m.type_size(g.m.values[id].typ))
+					g.memory_copy()
+					g.frame_addr(offset)
+				}
+				g.cur.local_set(g.value_local[id])
+			}
+		}
+	}
+	if single_block {
+		for vid in g.m.blocks[f.blocks[0]].instrs {
 			g.emit_instruction(vid)!
 		}
-		g.cur.raw(0x00) // A block must end in an SSA terminator.
+		g.cur.end()
+	} else {
+		g.cur.i32_const(f.blocks[0])
+		g.cur.local_set(g.pc_local)
+		g.cur.loop_void()
+		for bid in f.blocks {
+			g.cur.local_get(g.pc_local)
+			g.cur.i32_const(bid)
+			g.cur.raw(0x46)
+			g.cur.if_void()
+			for vid in g.m.blocks[bid].instrs {
+				g.emit_instruction(vid)!
+			}
+			g.cur.raw(0x00) // A block must end in an SSA terminator.
+			g.cur.end()
+		}
+		g.cur.raw(0x00) // Invalid dispatch target.
+		g.cur.end()
+		g.cur.raw(0x00)
 		g.cur.end()
 	}
-	g.cur.raw(0x00) // Invalid dispatch target.
-	g.cur.end()
-	g.cur.raw(0x00)
-	g.cur.end()
 	mut results := []u8{}
 	if g.wtype(f.typ) != .void && !g.aggregate(f.typ) { results << wt_valtype(g.wtype(f.typ)) }
 	ti := g.mod.add_type(params, results)
@@ -666,52 +707,132 @@ fn (mut g SSAGen) edge(from int, to int, depth int) ! {
 	g.cur.br(depth)
 }
 
+fn parse_nonneg_gep_offset(s_ string) ?int {
+	mut s := s_.replace('_', '')
+	if s.len == 0 || s.starts_with('-') {
+		return none
+	}
+	mut val := u64(0)
+	if s.starts_with('0x') || s.starts_with('0X') {
+		val = s[2..].parse_uint(16, 64) or { return none }
+	} else if s.starts_with('0o') || s.starts_with('0O') {
+		val = s[2..].parse_uint(8, 64) or { return none }
+	} else if s.starts_with('0b') || s.starts_with('0B') {
+		val = s[2..].parse_uint(2, 64) or { return none }
+	} else {
+		val = s.parse_uint(10, 64) or { return none }
+	}
+	if val > 65535 {
+		return none
+	}
+	return int(val)
+}
+
+fn (g &SSAGen) fold_gep_offset(ptr_id int) (int, int) {
+	mut cur := ptr_id
+	mut total := 0
+	for _ in 0 .. 16 {
+		if cur <= 0 || cur >= g.m.values.len {
+			break
+		}
+		val := g.m.values[cur]
+		if val.kind != .instruction {
+			break
+		}
+		instr := g.m.instrs[val.index]
+		if instr.op != .get_element_ptr || instr.operands.len != 2 {
+			break
+		}
+		off_val := g.m.values[instr.operands[1]]
+		if off_val.kind != .constant {
+			break
+		}
+		off_typ := g.m.type_store.types[off_val.typ]
+		if off_typ.kind != .int_t || off_typ.width < 32 {
+			break
+		}
+		off := parse_nonneg_gep_offset(off_val.name) or { break }
+		if total + off > 65535 {
+			break
+		}
+		total += off
+		cur = instr.operands[0]
+	}
+	return cur, total
+}
+
 fn (mut g SSAGen) load_scalar(typ ssa.TypeID, offset int) {
 	t := g.m.type_store.types[typ]
 	if t.kind in [.ptr_t, .func_t] && g.m.target.ptr_size == 8 {
-		g.cur.load(0x29, 0, offset)
+		g.cur.load(0x29, 3, offset)
 		g.cur.raw(0xa7)
 		return
 	}
+	mut align := 2
 	op := match g.wtype(typ) {
-		.i64 { u8(0x29) }
-		.f32 { u8(0x2a) }
-		.f64 { u8(0x2b) }
+		.i64 {
+			align = 3
+			u8(0x29)
+		}
+		.f32 {
+			align = 2
+			u8(0x2a)
+		}
+		.f64 {
+			align = 3
+			u8(0x2b)
+		}
 		else {
 			if t.kind == .int_t && t.width <= 8 {
+				align = 0
 				if t.is_unsigned || t.width == 1 { u8(0x2d) } else { u8(0x2c) }
 			} else if t.kind == .int_t && t.width <= 16 {
+				align = 1
 				if t.is_unsigned { u8(0x2f) } else { u8(0x2e) }
 			} else {
+				align = 2
 				u8(0x28)
 			}
 		}
 	}
-	g.cur.load(op, 0, offset)
+	g.cur.load(op, align, offset)
 }
 
 fn (mut g SSAGen) store_scalar(typ ssa.TypeID, offset int) {
 	t := g.m.type_store.types[typ]
 	if t.kind in [.ptr_t, .func_t] && g.m.target.ptr_size == 8 {
 		g.cur.raw(0xad)
-		g.cur.store(0x37, 0, offset)
+		g.cur.store(0x37, 3, offset)
 		return
 	}
+	mut align := 2
 	op := match g.wtype(typ) {
-		.i64 { u8(0x37) }
-		.f32 { u8(0x38) }
-		.f64 { u8(0x39) }
+		.i64 {
+			align = 3
+			u8(0x37)
+		}
+		.f32 {
+			align = 2
+			u8(0x38)
+		}
+		.f64 {
+			align = 3
+			u8(0x39)
+		}
 		else {
 			if t.kind == .int_t && t.width <= 8 {
+				align = 0
 				u8(0x3a)
 			} else if t.kind == .int_t && t.width <= 16 {
+				align = 1
 				u8(0x3b)
 			} else {
+				align = 2
 				u8(0x36)
 			}
 		}
 	}
-	g.cur.store(op, 0, offset)
+	g.cur.store(op, align, offset)
 }
 
 fn (mut g SSAGen) emit_instruction(id int) ! {
@@ -750,16 +871,17 @@ fn (mut g SSAGen) emit_instruction(id int) ! {
 				g.cur.i32_const(g.m.type_size(instr.typ))
 				g.memory_copy()
 			} else {
-				g.value(ops[0])!
-				g.load_scalar(instr.typ, 0)
+				base, offset := g.fold_gep_offset(ops[0])
+				g.value(base)!
+				g.load_scalar(instr.typ, offset)
 				g.result(id)
 			}
 		}
 		.store {
 			ptr_type := g.m.type_store.types[g.m.values[ops[1]].typ]
 			typ := if ptr_type.kind == .ptr_t { ptr_type.elem_type } else { g.m.values[ops[0]].typ }
-			g.value(ops[1])!
 			if g.aggregate(typ) {
+				g.value(ops[1])!
 				if g.m.values[ops[0]].kind == .constant {
 					g.cur.i32_const(0)
 					g.cur.i32_const(g.m.type_size(typ))
@@ -770,8 +892,10 @@ fn (mut g SSAGen) emit_instruction(id int) ! {
 					g.memory_copy()
 				}
 			} else {
+				base, offset := g.fold_gep_offset(ops[1])
+				g.value(base)!
 				g.value_as(ops[0], typ)!
-				g.store_scalar(typ, 0)
+				g.store_scalar(typ, offset)
 			}
 		}
 		.shl, .ashr, .lshr {
@@ -930,10 +1054,12 @@ fn (mut g SSAGen) emit_instruction(id int) ! {
 				g.value_as(ops[0], g.cur_ret)!
 				g.narrow(g.cur_ret)
 			}
-			g.cur.local_get(g.frame_local)
-			g.cur.i32_const(g.frame_size)
-			g.cur.raw(0x6a)
-			g.cur.global_set(g.stack_global)
+			if g.frame_local >= 0 {
+				g.cur.local_get(g.frame_local)
+				g.cur.i32_const(g.frame_size)
+				g.cur.raw(0x6a)
+				g.cur.global_set(g.stack_global)
+			}
 			g.cur.ret()
 		}
 		.jmp { g.edge(instr.block, ops[0], 1)! }
@@ -1072,9 +1198,9 @@ fn (mut g SSAGen) emit_bits_intrinsic(id int, instr ssa.Instruction, ops []int) 
 	if !ok {
 		return false
 	}
-	if op in [u8(0x91), 0x9f] {
-		width := if op == 0x91 { 32 } else { 64 }
-		g.value_as(ops[1], g.m.type_store.get_float(width))!
+	float_w := float_unary_opcode_width(op)
+	if float_w != 0 {
+		g.value_as(ops[1], g.m.type_store.get_float(float_w))!
 		g.cur.raw(op)
 		if g.wtype(instr.typ) == .void {
 			g.cur.drop()

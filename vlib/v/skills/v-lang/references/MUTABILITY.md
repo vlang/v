@@ -199,7 +199,17 @@ usually clearer than a `mut` parameter.
 
 ## Closures
 
-A closure cannot capture the same variable with and without `mut`.
+List each captured variable once. Repeating a name is an error, even if one copy uses `mut`.
+
+```v failcompile nofmt
+fn main() {
+	x := 1
+	f := fn [x, x] () {
+		println(x)
+	}
+	f()
+}
+```
 
 ```v failcompile nofmt
 fn main() {

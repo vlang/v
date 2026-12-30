@@ -531,6 +531,14 @@ fn test_char_uses_promoted_integer_storage() {
 	assert unsafe { strconv.v_sprintf('%c', wide) } == 'A'
 }
 
+fn test_sprintf_bare_dot_means_zero_precision() {
+	x := 2.6
+	s := 'abc'
+	// Each argument matches its format specifier.
+	assert unsafe { strconv.v_sprintf('%.f %.e [%.s]', x, x, s) } == '3 3e+00 []'
+	assert unsafe { strconv.v_sprintf('[%4.s] %s', s, s) } == '[    ] abc'
+}
+
 fn test_string_precision() {
 	unsafe {
 		assert strconv.v_sprintf('%.3s', 'abcdef') == 'abc'

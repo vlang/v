@@ -192,3 +192,23 @@ fn test_malformed_palette_index_out_of_range() ! {
 	d << u8(0x3b)
 	expect_fail('palette_index_out_of_range', d)!
 }
+
+fn test_disposal_uses_previous_frame_transparency() ! {
+	mut data := read_golden('multi_background', 'gif')!
+	// The first frame makes the background index transparent. The next one does not.
+	data[47] |= 1
+	anim := decode_animation(data)!
+	assert anim.frames[0].disposal == 2
+	assert anim.frames[1].image.rgba[3] == 0
+	mut player := new_gif_player(data)!
+	defer { player.free() }
+	player.step()!
+	second := player.step()!
+	assert second == anim.frames[1].image.rgba
+}
+
+fn test_disposal_bits() ! {
+	mut data := read_golden('multi_background', 'gif')!
+	data[47] = 0x08
+	assert decode_animation(data)!.frames[0].disposal == 2
+}

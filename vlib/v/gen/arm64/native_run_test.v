@@ -649,3 +649,492 @@ fn test_native_live_reload_watches_each_source_file() {
 		assert saw_both, os.read_file(log) or { '' }
 	}
 }
+
+fn test_native_join_path_forwards_variadic_components() {
+	$if macos && arm64 {
+		path := os.join_path(os.vtmp_dir(), 'arm64_join_path_${os.getpid()}.v')
+		defer { os.rm(path) or {} }
+		os.write_file(path, r'module main
+import os
+fn asset(parts ...string) string {
+    return os.join_path("data", ...parts)
+}
+fn main() {
+    assert asset() == "data"
+    assert asset("logo.png") == "data/logo.png"
+    assert asset("models", "hero") == "data/models/hero"
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64',
+			'run', path])
+		assert result.exit_code == 0, result.output
+	}
+}
+
+fn test_native_c_struct_size_without_declared_fields() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_opaque_options_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'opaque' }")!
+		os.write_file(os.join_path(root, 'options.h'), 'struct options { long values[7]; };
+struct incomplete;
+')!
+		os.write_file(os.join_path(root, 'main.c.v'), r'module main
+#include "@VMODROOT/options.h"
+struct C.options {}
+struct C.incomplete {}
+fn main() {
+    assert sizeof(C.options) == 56
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64',
+			'run', root])
+		assert result.exit_code == 0, result.output
+	}
+}
+
+fn test_native_darwin_packs_fixed_c_stack_arguments() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_stack_args_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'stack_args' }")!
+		os.write_file(os.join_path(root, 'args.h'), 'static inline int packed_args(int a, int b, int c, int d, int e, int f, int g, int h,
+    int i, int j, unsigned char k, unsigned short l, long long m) {
+    return i == 9 && j == 10 && k == 11 && l == 12 && m == 13;
+}
+')!
+		os.write_file(os.join_path(root, 'main.c.v'), r'module main
+#include "@VMODROOT/args.h"
+fn C.packed_args(int, int, int, int, int, int, int, int, int, int, u8, u16, i64) int
+fn main() {
+    assert C.packed_args(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, u8(11), u16(12), i64(13)) == 1
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64',
+			'run', root])
+		assert result.exit_code == 0, result.output
+	}
+}
+
+fn test_native_prealloc_arena_can_be_reused_across_frames() {
+	$if macos && arm64 {
+		path := os.join_path(os.vtmp_dir(), 'arm64_arena_frames_${os.getpid()}.v')
+		defer { os.rm(path) or {} }
+		os.write_file(path, r'module main
+import arena
+fn main() {
+    mut memory := arena.new()
+    for i in 0 .. 3 {
+        memory.push()
+        assert memory.is_current()
+        value := "ab".repeat(i + 2)
+        assert memory.owns(value.str)
+        memory.pop()
+        assert value.len == 2 * (i + 2)
+        memory.reset()
+        assert memory.used() == 0
+    }
+    memory.free()
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-prealloc', '-nocache',
+			'-d', 'arm64_external_link', '-b', 'arm64', 'run', path])
+		assert result.exit_code == 0, result.output
+	}
+}
+
+fn test_native_float_branch_values_use_result_width() {
+	$if macos && arm64 {
+		path := os.join_path(os.vtmp_dir(), 'arm64_float_branches_${os.getpid()}.v')
+		defer { os.rm(path) or {} }
+		os.write_file(path, r'module main
+fn scale(x f32) f32 {
+    size := if x > 1.6 { f32(1.05) } else { 0.65 }
+    return size * x
+}
+fn factor(i int) f32 {
+    return match i {
+        0 { f32(1.25) }
+        1 { 0.65 }
+        else { 0.55 }
+    }
+}
+fn main() {
+    assert scale(1) == f32(0.65)
+    assert scale(2) == f32(2.1)
+    assert factor(0) == f32(1.25)
+    assert factor(1) == f32(0.65)
+    assert factor(2) == f32(0.55)
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64',
+			'run', path])
+		assert result.exit_code == 0, result.output
+	}
+}
+
+fn test_native_live_directory_reloads_saved_callback_and_preserves_state() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64 live project ${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		output := os.join_path(root, 'app')
+		log := os.join_path(root, 'log')
+		path := os.join_path(root, 'tick.c.v')
+		os.write_file(os.join_path(root, 'main.c.v'), r'module main
+fn C.usleep(us u32) int
+fn C.fflush(f voidptr) int
+fn main() {
+    mut state := State{}
+    saved := tick
+    for {
+        saved(mut state)
+        C.fflush(unsafe { nil })
+        C.usleep(50000)
+    }
+}
+')!
+		shadow_path := os.join_path(root, 'shadow.v')
+		shadow := r'module main
+fn (mut s State) cast_hero() {
+    amount := 7*8
+    if amount != 56 { println(amount) }
+    if true {
+        //unused := 12*4*211
+        // return
+    }
+    if true {
+        unused := 12*4*5
+        //return
+    }
+    s.drawn = true
+}
+'
+		os.write_file(shadow_path, shadow)!
+		source := r'module main
+fn C.getpgrp() int
+fn C.getpgid(pid int) int
+__global count int
+struct State {
+mut:
+    frames int
+    drawn bool
+}
+fn step() int { return 1 }
+fn (mut s State) advance() { s.frames += step() }
+fn tick(mut s State) {
+    C.getpgrp()
+    s.advance()
+    s.drawn = false
+    s.cast_hero()
+    count++
+    if !s.drawn {
+        println("shadow hidden")
+        return
+    }
+    if s.frames > 1 && count > 1 {
+        println("before")
+    }
+}
+'
+		os.write_file(path, source)!
+		// Publish a second save after compilation, before the watcher can install
+		// the first image. This makes the race independent of compiler speed.
+		compiler := native_fixture.compiler_path('arm64', @VEXE, native_test_compiler)
+		wrapper := os.join_path(root, 'compiler')
+		next := os.join_path(root, 'next')
+		early := os.join_path(root, 'early')
+		resave := os.join_path(root, 'resave')
+		withhold := os.join_path(root, 'withhold')
+		os.cp(compiler, wrapper)!
+		os.chmod(wrapper, 0o700)!
+		result := os.exec(['env', 'VFLAGS=-enable-globals', 'VJOBS=2', wrapper, '-gc', 'none',
+			'-cflags', '-DV_ARM64_LIVE_TEST_SMALL_HISTORY', '-b', 'arm64', '-live', '-cc', 'clang',
+			'-o', output, root])
+		assert result.exit_code == 0, result.output
+		os.rm(wrapper)!
+		// Hold the compiler at startup until the watcher notices the edit.
+		// Resave before parsing and again after the watcher acknowledges parsing.
+		// The output path immediately precedes the project path in live_args.
+		// The reload compiler must keep the build directory and options
+		// even when the application starts elsewhere with different settings.
+		os.write_file(wrapper, '#!/bin/sh\nset -e\ntest "\$VJOBS" = 2\ntest -z "\$VFLAGS"\n' +
+			'test . -ef ${os.quoted_path(os.getwd())}\n' +
+			r'for arg do output=$previous; previous=$arg; done
+' +
+			'if test -f ${os.quoted_path(resave)}; then touch ${os.quoted_path(path)}\n' +
+			r'i=0
+while ! test -d "$output.verify" && test "$i" -lt 100; do
+    sleep 0.05
+    i=$((i+1))
+done
+test -d "$output.verify"
+fi
+' +
+			'if test -f ${os.quoted_path(early)}; then mv ${os.quoted_path(early)} ${os.quoted_path(path)}\n' +
+			r'i=0
+while ! test -d "$output.cancel" && test "$i" -lt 100; do
+    sleep 0.05
+    i=$((i+1))
+done
+fi
+' +
+			'VEXE=${os.quoted_path(compiler)} ${os.quoted_path(compiler)} "\$@"\n' +
+			'if test -f ${os.quoted_path(withhold)}; then rm "\$output.key"; echo withheld; fi\n' +
+			'if test -f ${os.quoted_path(resave)}; then rm ${os.quoted_path(resave)}\n' +
+			r'i=0
+while test -d "$output.parsed" && test "$i" -lt 100; do
+    sleep 0.05
+    i=$((i+1))
+done
+' +
+			'touch ${os.quoted_path(path)}\nfi\n' +
+			'if test -f ${os.quoted_path(next)}; then mv ${os.quoted_path(next)} ${os.quoted_path(path)}; fi\n')!
+		os.chmod(wrapper, 0o700)!
+		mut process := os.new_process('/bin/sh')
+		process.set_args(['-c',
+			'cd ${os.quoted_path(root)} || exit 1; export VJOBS=1 VFLAGS=-check; exec ${os.quoted_path(output)} > ${os.quoted_path(log)} 2>&1'])
+		process.run()
+		defer {
+			if process.is_alive() { process.signal_kill() }
+			process.wait()
+			process.close()
+		}
+		// Drop the only call to getpgrp. Other imports (including fflush)
+		// must retain the host's slots. A new getpgid import still fails.
+		edited := source.replace('    C.getpgrp()\n', '')
+		// Change only the method. Its caller must see the early return even
+		// when the saved callback and its frame state predate this edit.
+		hidden := shadow.replace('//return', 'return').replace('4*5', '4*21')
+		// Wait for the snapshot before changing any files. Each expression
+		// must reach code generation, including previously unseen operators.
+		for _ in 0 .. 1200 {
+			if (os.read_file(log) or { '' }).contains('[live] compiler ready') { break }
+			time.sleep(50 * time.millisecond)
+		}
+		assert os.read_file(log)!.contains('[live] compiler ready')
+		for i, body in [shadow.replace('// return', 'return'), hidden,
+			shadow.replace('12*4*5', '10+3*4'), shadow.replace('7*8', '23+5*9')] {
+			start := os.read_file(log)!.len
+			os.write_file(shadow_path, body)!
+			expected := ['shadow hidden', 'shadow hidden', 'before', '\n68\n'][i]
+			marker := '[live] installed incremental image'
+			mut recent := ''
+			for _ in 0 .. 200 {
+				recent = os.read_file(log)![start..]
+				if !process.is_alive() || recent.contains('[live] rebuilding')
+					|| (recent.contains(marker) && recent.all_after(marker).contains(expected)) {
+					break
+				}
+				time.sleep(50 * time.millisecond)
+			}
+			assert recent.contains('[live] recompiled State.cast_hero'), recent
+			assert recent.contains('[live] rebuilt 1 of '), recent
+			assert recent.contains(marker) && recent.all_after(marker).contains(expected), recent
+			assert !recent.contains('[live] rebuilding'), recent
+		}
+		restore_start := os.read_file(log)!.len
+		os.write_file(shadow_path, shadow)!
+		for _ in 0 .. 200 {
+			if os.read_file(log)![restore_start..].contains('without rebuilding') { break }
+			time.sleep(50 * time.millisecond)
+		}
+		assert os.read_file(log)![restore_start..].contains('without rebuilding')
+		full_start := os.read_file(log)!.len
+		again := edited.replace('before', 'again').replace('return 1', 'return 0')
+		for expected in ['before', 'sources unchanged', 'rebuild failed', 'after',
+			'incompatible program layout or imports', 'again', 'latest'] {
+			start := (os.read_file(log) or { '' }).len
+			if expected == 'again' {
+				os.write_file(resave, '')!
+			}
+			match expected {
+				'before' {}
+				'sources unchanged' {
+					publish_native_live_edit(path, source, os.file_last_mod_unix(path))!
+				}
+				'rebuild failed' { os.write_file(path, 'module main\nfn broken(\n')! }
+				'incompatible program layout or imports' {
+					os.write_file(path, source.replace('C.getpgrp()\n    s.advance()', 'C.getpgid(0)\n    s.advance()'))!
+				}
+				'latest' {
+					// Add a helper that sorts before existing dispatch slots.
+					with_helper := edited.replace('println("before")', 'announce()') +
+						'\nfn announce() { println("latest") }\n'
+					os.write_file(early, with_helper.replace('return 1', 'return 0'))!
+					os.write_file(path, source.replace('before', 'obsolete'))!
+				}
+				'after' {
+					os.write_file(next, edited.replace('before', expected).replace('return 1', 'return 0'))!
+					os.write_file(path, source.replace('before', 'superseded'))!
+				}
+				'again' { os.write_file(path, again)! }
+				else {
+					assert false
+				}
+			}
+			for _ in 0 .. 1200 {
+				if !process.is_alive() || (os.read_file(log) or { '' }).contains(expected) { break }
+				time.sleep(50 * time.millisecond)
+			}
+			contents := os.read_file(log) or { '' }
+			assert contents.contains(expected), contents
+			if expected == 'again' {
+				assert !os.exists(resave)
+				assert contents[start..].count('[live] rebuilding') == 1, contents
+			}
+			if expected == 'latest' {
+				assert contents.contains('[live] cancelled obsolete build'), contents
+				assert contents[full_start..].count('[live] installed') == 3, contents
+			}
+			if expected == 'sources unchanged' {
+				assert !contents.contains('[live] rebuilding'), contents
+			}
+			if expected == 'after' {
+				assert contents.contains('[live] rebuilt '), contents
+				assert contents.contains('[live] sources changed during build'), contents
+				assert contents[full_start..].count('[live] installed') == 1, contents
+			}
+			assert process.is_alive()
+		}
+		// Replace the source during the first verification retry. The new
+		// version gets its own retry, then the previous callback stays active.
+		offset := os.read_file(log)!.len
+		os.write_file(withhold, '')!
+		os.write_file(resave, '')!
+		unverified := edited.replace('before', 'unverified').replace('return 1', 'return 0')
+		replacement := path + '.replacement'
+		os.write_file(replacement, unverified.replace('unverified', 'unverified second'))!
+		os.write_file(path, unverified)!
+		retry := '[live] source verification failed, retrying'
+		deadline := time.now().add(60 * time.second)
+		for process.is_alive() && time.now() < deadline {
+			if os.read_file(log)![offset..].contains(retry) {
+				os.rename(replacement, path)!
+				break
+			}
+			time.sleep(2 * time.millisecond)
+		}
+		assert !os.exists(replacement), os.read_file(log)!
+		mut attempts := ''
+		for _ in 0 .. 1200 {
+			attempts = os.read_file(log)![offset..]
+			if !process.is_alive() || attempts.contains('[live] installed')
+				|| attempts.count('[live] rebuilding') > 3
+				|| (attempts.contains('[live] rebuild failed')
+					&& attempts.all_after('[live] rebuild failed').contains('latest')) {
+				break
+			}
+			time.sleep(50 * time.millisecond)
+		}
+		os.rm(withhold)!
+		assert attempts.count('[live] rebuilding') == 3, attempts
+		assert attempts.count('withheld') == 3, attempts
+		assert attempts.count(retry) == 2, attempts
+		assert attempts.contains('[live] rebuild failed'), attempts
+		assert attempts.all_after('[live] rebuild failed').contains('latest'), attempts
+		assert !attempts.contains('unverified'), attempts
+		// Revisit a patch, then exercise both patched and original bodies with
+		// new source digests. Only count callbacks after each installation.
+		after := edited.replace('before', 'after').replace('return 1', 'return 0')
+		comment := '\n// unchanged code\n'
+		for body in [after, after + comment, source + comment] {
+			expected := if body == source + comment { 'before' } else { 'after' }
+			start := os.read_file(log)!.len
+			os.write_file(path, body)!
+			mut recent := ''
+			for _ in 0 .. 1200 {
+				recent = os.read_file(log)![start..]
+				if !process.is_alive() || recent.all_after('[live] installed').contains(expected) && recent.contains('[live] installed') {
+					break
+				}
+				time.sleep(50 * time.millisecond)
+			}
+			assert recent.contains('[live] installed cached image'), recent
+			assert recent.all_after('[live] installed cached image').contains(expected), recent
+			assert process.is_alive()
+		}
+		// With the compiler gone, redo a previously installed patch and then
+		// undo to the host. The saved callback must dispatch to both versions.
+		os.rm(wrapper)!
+		for expected in ['again', 'before'] {
+			start := os.read_file(log)!.len
+			edit := if expected == 'again' { again } else { source }
+			// An editor can remove the old file before publishing its replacement.
+			os.rm(path)!
+			for _ in 0 .. 100 {
+				if os.read_file(log)![start..].contains('[live] waiting for readable sources') {
+					break
+				}
+				time.sleep(50 * time.millisecond)
+			}
+			assert os.read_file(log)![start..].contains('[live] waiting for readable sources')
+			os.write_file(path, edit)!
+			mut recent := ''
+			for _ in 0 .. 200 {
+				recent = os.read_file(log)![start..]
+				if !process.is_alive() || recent.contains('[live] rebuilding') || (recent.contains('without rebuilding')
+					&& recent.all_after('without rebuilding').contains(expected)) {
+					break
+				}
+				time.sleep(50 * time.millisecond)
+			}
+			assert !recent.contains('[live] rebuilding'), recent
+			assert recent.contains('without rebuilding'), recent
+			assert recent.all_after('without rebuilding').contains(expected), recent
+			assert process.is_alive()
+		}
+		// Successful builds filled all four patch slots. The first patch must
+		// now need a compiler, even though the older host was just restored.
+		start := os.read_file(log)!.len
+		os.write_file(path, after)!
+		failure := '[live] rebuild failed, keeping previous code'
+		mut evicted := ''
+		for _ in 0 .. 200 {
+			evicted = os.read_file(log)![start..]
+			if !process.is_alive() || evicted.contains('[live] installed')
+				|| (evicted.contains(failure) && evicted.all_after(failure).contains('before')) {
+				break
+			}
+			time.sleep(50 * time.millisecond)
+		}
+		assert evicted.contains('[live] rebuilding'), evicted
+		assert evicted.contains(failure), evicted
+		assert evicted.all_after(failure).contains('before'), evicted
+		assert process.is_alive()
+	}
+}
+
+fn test_native_live_detects_edit_between_build_and_launch() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_live_launch_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		path := os.join_path(root, 'main.c.v')
+		output := os.join_path(root, 'app')
+		source := r'module main
+fn C.usleep(us u32) int
+fn ready() bool { return false }
+fn main() {
+    for _ in 0 .. 1200 {
+        if ready() {
+            println("updated")
+            return
+        }
+        C.usleep(50000)
+    }
+    exit(1)
+}
+'
+		os.write_file(path, source)!
+		built := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-b', 'arm64', '-live', '-cc',
+			'clang', '-o', output, root])
+		assert built.exit_code == 0, built.output
+		os.write_file(path, source.replace('return false', 'return true'))!
+		result := os.exec([output])
+		assert result.exit_code == 0, result.output
+		assert result.output.contains('updated'), result.output
+	}
+}
