@@ -1031,7 +1031,19 @@ pub fn (a Integer) bytes() ([]u8, int) {
 }
 
 // factorial returns the factorial of the integer `a`.
+//
+// WARNING: this method will panic if `a < 0`. Refer to factorial_checked for a safer version.
 pub fn (a Integer) factorial() Integer {
+	result := a.factorial_checked() or { panic(err) }
+	return result
+}
+
+// factorial_checked returns the factorial of the integer `a`.
+// An error is returned if `a < 0`.
+pub fn (a Integer) factorial_checked() !Integer {
+	if a.signum < 0 {
+		return error('math.big: Cannot calculate factorial of negative integer')
+	}
 	if a.signum == 0 {
 		return one_int
 	}
