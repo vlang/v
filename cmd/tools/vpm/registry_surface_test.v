@@ -529,7 +529,7 @@ fn test_search_does_not_duplicate_a_module_matching_name_and_description() {
 	r.add_module(ModuleInfo{
 		name:         'jsonmod'
 		version:      '1.0.0'
-		description:  'A JSON parser'
+		description:  'A json parser'
 		license:      ''
 		dependencies: map[string]string{}
 		checksum:     ''
