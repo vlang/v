@@ -6,8 +6,10 @@ struct Token {
     uint start, end, kind;
 };
 struct Function {
-    uint name, args, argc, body, end, returns_int;
+    uint name, file, argc, body, end;
+    ushort returns_int, exported;
     uint base, limit, words, offset, error, pos, reloc_count, reloc_start;
+    uint external, string_args;
 };
 static_assert(sizeof(Token) == 12 && sizeof(Function) <= 64 && sizeof(State) == 32,
               "device buffer layout changed");
@@ -106,44 +108,109 @@ GPU void fail(Input b, uint i, uint error) {
     b.state->pos = b.tokens[i].start;
 }
 
+// After the file offsets and sentinel, each file has a module ID. Zero
+// denotes main. Other IDs are the first token of the import that requested
+// the module. Appending files preserves token indices across dispatches.
+GPU uint file_module(Input b, uint file) {
+    return b.files[b.state->file_count + 1 + file];
+}
+
+GPU uint import_end(Input b, uint first) {
+    while (b.tokens[first+1].kind == '.' && b.tokens[first+2].kind == Name) first += 2;
+    return first;
+}
+
+GPU uint imported_module(Input b, uint first) {
+    uint last = import_end(b, first);
+    for (uint file = 0; file < b.state->file_count; file++) {
+        uint id = file_module(b, file);
+        if (!id || last-first != import_end(b, id)-id) continue;
+        uint i = 0;
+        while (i <= last-first && same(b, first+i, id+i)) i += 2;
+        if (i > last-first) return id;
+    }
+    return 0;
+}
+
+GPU uint qualifier_module(Input b, uint file, uint qualifier) {
+    uint i = b.files[file];
+    if (word(b, i, "module")) i += 2;
+    while (word(b, i, "import")) {
+        uint last = import_end(b, i+1);
+        if (same(b, qualifier, last)) return imported_module(b, i+1);
+        i = last+1;
+    }
+    return 0;
+}
+
 // Resolve signatures before launching body workers, including forward calls.
 GPU void index_program(Input b) {
     GLOBAL Token *t = b.tokens;
     GLOBAL State &st = *b.state;
     st.entry = st.capacity;
+    uint next_symbol = 3; // _main, _puts and _printf precede declared externals.
     for (uint file = 0; file < st.file_count; file++) {
         uint i = b.files[file];
+        uint mod = file_module(b, file);
+        if (!t[i].kind) continue;
         if (word(b, i, "module")) {
-            if (!word(b, i+1, "main")) return fail(b, i+1, 2);
+            if (mod ? !same(b, i+1, import_end(b, mod)) : !word(b, i+1, "main"))
+                return fail(b, i+1, 2);
             i += 2;
+        } else if (mod) return fail(b, i, 2);
+        while (word(b, i, "import")) {
+            uint first = ++i;
+            if (t[first].kind != Name) return fail(b, first, 2);
+            i = import_end(b, first) + 1;
+            if (!imported_module(b, first)) {
+                // Request only file I/O from the host. No object is returned
+                // until all dependencies have been loaded and resolved.
+                st.size = t[i-1].end - t[first].start;
+                st.count = first;
+                return fail(b, first, 16);
+            }
         }
         while (t[i].kind) {
             if (t[i].kind == Bad) return fail(b, i, 1);
-            if (word(b, i, "import")) return fail(b, i, 16);
             if (st.count == st.capacity) return fail(b, i, 11);
             Function f = {};
             f.base = t[i].start * 8;
-            if (word(b, i, "pub")) i++;
+            f.file = file;
+            if (word(b, i, "pub")) { f.exported = 1; i++; }
             if (word(b, i, "fn")) {
                 i++;
+                if (word(b, i, "C") && t[i+1].kind == '.') {
+                    f.external = next_symbol++;
+                    i += 2;
+                }
                 if (t[i].kind != Name || t[i+1].kind != '(') return fail(b, i, 3);
                 f.name = i;
                 for (uint j = 0; j < st.count; j++)
-                    if (same(b, i, b.functions[j].name)) return fail(b, i, 4);
+                    if (bool(f.external) == bool(b.functions[j].external) &&
+                        (f.external || file_module(b, b.functions[j].file) == mod) &&
+                        same(b, i, b.functions[j].name)) return fail(b, i, 4);
                 i += 2;
-                f.args = i;
                 while (t[i].kind != ')') {
-                    if (f.argc == 8 || t[i].kind != Name || !word(b, i+1, "int"))
-                        return fail(b, i, 3);
+                    if (f.argc == 8 || t[i].kind != Name) return fail(b, i, 3);
+                    if (f.external && t[i+1].kind == '&' && word(b, i+2, "char")) {
+                        f.string_args |= 1u << f.argc;
+                        i += 3;
+                    } else if (word(b, i+1, "int")) i += 2;
+                    else return fail(b, i, 3);
                     f.argc++;
-                    i += 2;
                     if (t[i].kind == ')') break;
                     if (t[i].kind != ',') return fail(b, i, 3);
                     i++;
                 }
                 i++;
                 if (word(b, i, "int")) { i++; f.returns_int = 1; }
-                if (word(b, f.name, "main")) {
+                if (f.external) {
+                    if (word(b, f.name, "main") || word(b, f.name, "puts") ||
+                        word(b, f.name, "printf")) return fail(b, f.name, 4);
+                    b.functions[st.count++] = f;
+                    continue;
+                }
+                if (!mod && word(b, f.name, "main")) {
                     if (f.argc || f.returns_int) return fail(b, f.name, 3);
                     st.entry = st.count;
                 }

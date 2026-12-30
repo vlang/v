@@ -1,15 +1,21 @@
 // MH_OBJECT, one __TEXT,__text section, no subsections-via-symbols.
-// Local calls are PC relative within that single atom. Only libSystem
+// Local calls are PC relative within that single atom. External
 // references need ARM64_RELOC_BRANCH26 entries.
 enum { HeaderWords = 78 }; // 32 bytes + 152 + 24 + 24 + 80
 
 GPU void layout_macho(Input b) {
     GLOBAL State &st = *b.state;
     GLOBAL uint *out = b.object;
-    uint words = 0, nrel = 0;
+    uint words = 0, nrel = 0, symbols = 3, string_bytes = 21;
     for (uint i = 0; i < st.count; i++) {
         uint id = i == 0 ? st.entry : i == st.entry ? 0 : i;
         GLOBAL Function &f = b.functions[id];
+        if (f.external) {
+            Token name = b.tokens[f.name];
+            string_bytes += name.end - name.start + 2;
+            symbols++;
+            continue;
+        }
         if (f.error) {
             st.error = f.error;
             st.pos = f.pos;
@@ -21,8 +27,9 @@ GPU void layout_macho(Input b) {
         nrel += f.reloc_count;
     }
     uint rel = (HeaderWords + words + 1) & ~1u;
-    uint sym = rel + 2*nrel, str = sym + 12;
-    if (str + 6 > st.object_bytes / 4) { st.error = 11; return; }
+    uint sym = rel + 2*nrel, str = sym + symbols*4;
+    string_bytes = (string_bytes + 7) & ~7u;
+    if (str + string_bytes/4 > st.object_bytes / 4) { st.error = 11; return; }
     if (words & 1) out[HeaderWords+words] = 0;
 
     for (uint i = 0; i < HeaderWords; i++) out[i] = 0;
@@ -47,19 +54,30 @@ GPU void layout_macho(Input b) {
     out[46] = 0x32; out[47] = 24; // LC_BUILD_VERSION
     out[48] = 1; out[49] = 11 << 16;
     out[52] = 2; out[53] = 24; // LC_SYMTAB
-    out[54] = 4*sym; out[55] = 3;
-    out[56] = 4*str; out[57] = 24;
+    out[54] = 4*sym; out[55] = symbols;
+    out[56] = 4*str; out[57] = string_bytes;
     out[58] = 0xb; out[59] = 80; // LC_DYSYMTAB
-    out[63] = 1; out[64] = 1; out[65] = 2;
+    out[63] = 1; out[64] = 1; out[65] = symbols - 1;
 
-    for (uint i = sym; i < str+6; i++) out[i] = 0;
+    for (uint i = sym; i < str + string_bytes/4; i++) out[i] = 0;
     out[sym] = 1; out[sym+1] = 0x10f; // _main, N_SECT | N_EXT
     out[sym+4] = 7; out[sym+5] = 1;
     out[sym+8] = 13; out[sym+9] = 1;
     LITERAL const char *names = "\0_main\0_puts\0_printf";
     GLOBAL uchar *bytes = (GLOBAL uchar *)(out+str);
     for (uint i = 0; i < 21; i++) bytes[i] = names[i];
-    st.size = 4*(str+6);
+    uint pos = 21;
+    for (uint i = 0; i < st.count; i++) {
+        Function f = b.functions[i];
+        if (!f.external) continue;
+        Token name = b.tokens[f.name];
+        out[sym+4*f.external] = pos;
+        out[sym+4*f.external+1] = 1; // N_UNDF | N_EXT
+        bytes[pos++] = '_';
+        for (uint j = name.start; j < name.end; j++) bytes[pos++] = b.src[j];
+        bytes[pos++] = 0;
+    }
+    st.size = 4*str + string_bytes;
 }
 
 // Each worker owns disjoint text and relocation slices. Mach-O orders
@@ -73,13 +91,14 @@ GPU void write_function(Input b, uint id) {
         uint v = b.code[f.base+j], pc = f.offset + j;
         if (skip) skip--;
         else if (v == Literal) skip = b.code[f.base+j+1] & 0x3ffffff;
-        else if ((v & 0xfc000000) == Call)
-            v = Call | ((b.functions[v-Call].offset - pc) & 0x3ffffff);
-        else if (v == CallPuts || v == CallPrintf) {
-            r -= 2;
-            out[r] = 4*pc;
-            out[r+1] = 0x2d000000 | (v == CallPuts ? 1 : 2);
-            v = Call;
+        else if ((v & 0xfc000000) == Call || v == CallPuts || v == CallPrintf) {
+            uint symbol = v == CallPuts ? 1 : v == CallPrintf ? 2 : b.functions[v-Call].external;
+            if (symbol) {
+                r -= 2;
+                out[r] = 4*pc;
+                out[r+1] = 0x2d000000 | symbol;
+                v = Call;
+            } else v = Call | ((b.functions[v-Call].offset - pc) & 0x3ffffff);
         }
         out[HeaderWords+pc] = v;
     }

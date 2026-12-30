@@ -13,7 +13,7 @@ kernel void index_functions(ARGS) {
 }
 
 kernel void compile_functions(ARGS) {
-    if (!state->error && id < state->count) compile_body(INPUT, id);
+    if (!state->error && id < state->count && !functions[id].external) compile_body(INPUT, id);
 }
 
 kernel void layout_object(ARGS) {

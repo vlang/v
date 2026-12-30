@@ -5,3 +5,5 @@ using namespace metal;
 #define LOCAL thread
 #define LITERAL constant
 #define GPU inline
+// Avoid cloning the expression parser into every statement and literal site.
+#define GPU_NOINLINE __attribute__((noinline))
