@@ -19,7 +19,8 @@ v where fn NAME         # where a symbol is declared; also struct, method, enum,
 v mod why MODULE        # which import chain pulls a module into the build
 ```
 
-`v where` finds declarations only, and searches vlib as well as the project;
+Use `v where regexp 'x[0-9]+'` to match lines starting with `x` followed by digits.
+By default, `v where` searches vlib as well as the project.
 `-mod main` keeps it to the project. Where a symbol is used is answered by the
 `v_references` tool of the MCP server.
 Search for complete names, omitting type parameters for generic functions and methods.
