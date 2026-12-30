@@ -3807,6 +3807,20 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 	value := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(value) { return false }
 	node := tc.a.node(value)
+	// `return x.err` returns a copy of the field, and so does `return err` in `if err := x.err {`.
+	if node.kind in [.ident, .selector, .index]
+		&& (tc.ownership_expr_is_borrowed_projection(id)
+			|| tc.ownership_expr_is_borrowed_projection(value))
+		&& tc.ownership_error_copy_can_be_dropped(tc.resolve_type(value)) {
+		return true
+	}
+	if node.kind == .ident {
+		// The variable has a new error or a copy, as in `if err := x.err { x.err = none return err }`.
+		source := tc.ownership_local_returned_value(value, tc.resolve_type(value), path) or {
+			return false
+		}
+		return tc.ownership_error_value_is_fresh(source, path, mut memo)
+	}
 	// An operand can propagate another error, as in `return MyErr{code: f()!}`.
 	if !tc.ownership_child_errors_are_fresh(node, false, path, mut memo) { return false }
 	if node.kind == .struct_init {
@@ -3834,10 +3848,29 @@ fn (mut tc TypeChecker) ownership_error_value_is_fresh(id flat.NodeId, path []in
 	return tc.ownership_fresh_errors_call(value, path, mut memo)
 }
 
+// ownership_error_copy_can_be_dropped reports whether the caller can free a copy of an error of the
+// type `typ` that a function returns. An `IError` can hold each error type of the program.
+fn (tc &TypeChecker) ownership_error_copy_can_be_dropped(typ Type) bool {
+	// The source of `if err := x.err {` is an option.
+	if !is_ierror_type(unalias_type(unwrap_option_or_result(unalias_type(typ)))) {
+		return tc.ownership_copy_can_be_dropped(typ)
+	}
+	return tc.ownership_default_clone_missing_method(typ) == none
+		&& tc.ierror_impl_names().all(tc.field_drop_clone_is_deep(tc.parse_type(it), 0))
+}
+
 // ownership_local_error_message_is_fresh reports whether the message in `return error(message)` is
 // a local variable that owns a new string, and that nothing else in the function keeps.
 fn (mut tc TypeChecker) ownership_local_error_message_is_fresh(message flat.NodeId, path []int) bool {
-	if path.len == 0 { return false }
+	value := tc.ownership_local_returned_value(message, Type(string_), path) or { return false }
+	return tc.ownership_value_has_independent_storage(value,
+		tc.resolve_type(message).source_type_id(), path.map(flat.NodeId(it)), 0)
+}
+
+// ownership_local_returned_value returns the initial value of the local variable `message` of the
+// type `typ`, if the variable is never assigned, and nothing except its `return` keeps it.
+fn (tc &TypeChecker) ownership_local_returned_value(message flat.NodeId, typ Type, path []int) ?flat.NodeId {
+	if path.len == 0 { return none }
 	name := tc.a.node(message).value
 	mut scope := flat.NodeId(path.last())
 	mut value := flat.empty_node
@@ -3853,7 +3886,7 @@ fn (mut tc TypeChecker) ownership_local_error_message_is_fresh(message flat.Node
 				continue
 			}
 			child_node := tc.a.node(child)
-			if child_node.kind == .param && child_node.value == name { return false }
+			if child_node.kind == .param && child_node.value == name { return none }
 			if value == flat.empty_node && child_node.kind == .decl_assign
 				&& child_node.children_count == 2 {
 				local := tc.a.child_node(child_node, 0)
@@ -3863,15 +3896,14 @@ fn (mut tc TypeChecker) ownership_local_error_message_is_fresh(message flat.Node
 				}
 			}
 			if value != flat.empty_node
-				&& !tc.ownership_param_does_not_escape(child, name, Type(string_), OwnershipBorrowWalk{}) {
-				return false
+				&& !tc.ownership_param_does_not_escape(child, name, typ, OwnershipBorrowWalk{}) {
+				return none
 			}
 		}
-		if next == flat.empty_node { return false }
+		if next == flat.empty_node { return none }
 		scope = next
 	}
-	return value != flat.empty_node && tc.ownership_value_has_independent_storage(value,
-		tc.resolve_type(message).source_type_id(), path.map(flat.NodeId(it)), 0)
+	return if value == flat.empty_node { none } else { value }
 }
 
 // ownership_temporary_projection_root identifies an independent owner that can be
