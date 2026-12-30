@@ -298,6 +298,35 @@ fn main() {
 }
 ```
 
+When a local scalar array alias defines `[]=`, the declaration matters on the
+C backend. A direct cast of a literal uses the underlying array for indexed
+assignment. A named initializer calls the alias setter. With an empty setter
+and no custom getter, the verifier keeps the elements of the array and its
+shared views. The right side still runs.
+
+```v compile
+module main
+
+type Scores = []int
+
+fn (mut scores Scores) []= (index int, value int) {
+}
+
+fn main() {
+	mut a := Scores([1, 2])
+	part := (a[1..])
+	a[1] = 9
+	assert part[0] == 9
+
+	mut b := Scores{ len: 2, init: 7 }
+	view := (b[1..])
+	mut values := [3, 4]
+	b[1] = values.pop()
+	assert values.len == 1
+	assert b[1] == 7 && view[0] == 7
+}
+```
+
 An array alias can define or inherit its own `pop()`. For an alias parameter or
 a local created with an alias constructor, the verifier can use a method that
 takes only the receiver and whose entire body returns an `int` or `bool` literal

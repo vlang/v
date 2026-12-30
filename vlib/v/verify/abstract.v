@@ -1217,7 +1217,7 @@ fn (g &Generator) alias_method(alias string, method string) string {
 // needs no calls, argument evaluation or assumptions about the elements.
 fn (g &Generator) simple_array_method(target string, method string, binding Binding) ?Value {
 	array := binding.value
-	if !binding.declared_array_alias || array.typ != .array || array.fixed_length >= 0
+	if binding.array_alias_decl == .none || array.typ != .array || array.fixed_length >= 0
 		|| array.alias_name == '' || g.inline_exit.active || g.in_induction
 		|| g.unambiguous_array_type(array.alias_name) == ''
 		|| g.alias_method(array.alias_name, method) != target || target in g.abstract_targets
@@ -2611,7 +2611,7 @@ fn (g &Generator) is_scalar_write(node &flat.Node, state State) bool {
 	if owner.kind != .ident || owner.children_count != 0 { return false }
 	binding := state.bindings[owner.value] or { return false }
 	return binding.value.typ == .array && binding.value.element_type != .opaque
-		&& g.array_setter(binding.value) == ''
+		&& g.array_setter(binding, node.op) == ''
 }
 
 // escaped_header reports whether the address of a whole array local, which
@@ -2751,9 +2751,9 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 			// The refreshed value still shares its memory.
 			if g.escaped_terms[before.value.term] { g.escaped_terms[fresh.term] = true }
 			state.bindings[name] = Binding{
-				is_mut:               before.is_mut
-				declared_array_alias: before.declared_array_alias
-				value:                Value{
+				is_mut:           before.is_mut
+				array_alias_decl: before.array_alias_decl
+				value:            Value{
 					...before.value
 					term:   fresh.term
 					length: if fresh.length != '' { fresh.length } else { before.value.length }
@@ -2762,9 +2762,9 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 			done[name] = true
 		}
 		state.bindings[variable] = Binding{
-			is_mut:               previous.is_mut
-			value:                fresh
-			declared_array_alias: previous.declared_array_alias
+			is_mut:           previous.is_mut
+			value:            fresh
+			array_alias_decl: previous.array_alias_decl
 		}
 	}
 	// The callee can write a local that a string or an array view shares.

@@ -1015,10 +1015,19 @@ This also works for an inherited method. A closer override takes precedence.
 If the body also modifies the receiver, the verifier leaves the result and
 the new receiver value unknown.
 
-If an array alias or an array of a local element type has a custom `[]=`, an
-indexed assignment can run user code. The verifier still checks the index but
-leaves the new array contents and length unknown. It also forgets the contents
-of shared views. Compound writes that may also call a custom getter are unsupported.
+For a direct local alias of a scalar array, the declaration determines how
+the C backend handles `a[i] = x`. With `mut a := Values([1, 2])`, the store
+uses the underlying array type. With `mut a := Values{len: 2, init: 7}`,
+the store can call `Values.[]=`. Reassigning `a` does not change this choice.
+
+The verifier checks the index and evaluates the right side in both cases.
+For a named initializer with a known empty setter and no custom getter,
+the assignment preserves the array's length, elements and shared views.
+For other custom setters, including those on arrays of a local element type,
+the verifier leaves the resulting length and contents unknown and forgets
+the contents of shared views. Compound writes that may also call a custom
+getter are unsupported.
+
 Casting an existing array can share storage with the original. Use a direct,
 unqualified alias for `Values{}`. The verifier leaves elements unknown when a
 qualified or chained initializer may omit the element size. A bare `[]` inside a cast

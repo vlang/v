@@ -494,6 +494,33 @@ fn (g &Generator) fresh_array_constructor(node &flat.Node) bool {
 		|| (source.kind == .array_init && source.typ_text().starts_with('[]'))
 }
 
+enum ArrayAliasDecl {
+	none
+	named
+	direct_cast
+	initializer
+}
+
+// For indexed assignment the C backend uses the underlying array type
+// of a direct cast, but keeps the alias of a named initializer.
+fn (g &Generator) array_alias_declaration(rhs &flat.Node, value Value) ArrayAliasDecl {
+	if value.typ != .array || value.alias_name == '' || !g.fresh_array_constructor(rhs) {
+		return .none
+	}
+	if !g.overloads['[]='] || value.element_type == .opaque || g.current_generics.len > 0
+		|| !g.direct_array_alias(rhs, value.alias_name) || g.inline_exit.active
+		|| g.current_node == flat.empty_node || g.a.node(g.current_node).generic_params().len > 0 {
+		return .named
+	}
+	if rhs.kind == .struct_init { return .initializer }
+	source := g.a.child_node(rhs, 0)
+	if (source.kind == .array_literal && !g.a.children_of(source).any(g.is_spread(it)))
+		|| (source.kind == .array_init && source.typ_text() == value.type_name) {
+		return .direct_cast
+	}
+	return .named
+}
+
 // The C backend can lower a qualified or chained Alias{} to a zero header
 // without an element size. Only a direct local alias supplies a storage type.
 fn (g &Generator) direct_array_alias(node &flat.Node, alias string) bool {
@@ -796,9 +823,10 @@ fn (g &Generator) call_preserves_local_record(call &flat.Node, root string, stat
 
 // An inferred array literal can retain only the scalar width of a local
 // element alias. In that case a setter on []Alias may still apply.
-fn (g &Generator) array_setter(array Value) string {
+fn (g &Generator) array_setter(binding Binding, op flat.Op) string {
 	if !g.overloads['[]='] { return '' }
-	if array.alias_name != '' {
+	array := binding.value
+	if array.alias_name != '' && !(binding.array_alias_decl == .direct_cast && op == .assign) {
 		method := g.alias_method(array.alias_name, '[]=')
 		if method != '' { return method }
 	}
@@ -819,7 +847,35 @@ fn (g &Generator) array_setter(array Value) string {
 	return target
 }
 
-fn (mut g Generator) write_element(node &flat.Node, mut state State, mut shared []SharedArrayStore) ! {
+// A known empty setter evaluates its operands but leaves the receiver and
+// any shared slices intact. A custom getter can still change what reads
+// observe, so do not expose the saved elements in that case.
+fn (g &Generator) empty_array_setter(target string, binding Binding) bool {
+	if binding.array_alias_decl != .initializer || target != '${binding.value.alias_name}.[]='
+		|| target in g.abstract_targets || g.hidden_functions[target] || g.conditional_functions[target]
+		|| g.inline_exit.active || g.in_induction || g.is_method_name('[]') {
+		return false
+	}
+	f := g.functions[target] or { return false }
+	if f.node != g.signatures[target].decl || f.parameters.len != 3 || f.body.len != 0
+		|| f.result_type != .void || f.template_name != '' || f.generic_names.len != 0 {
+		return false
+	}
+	parent := g.a.parent(f.node)
+	receiver := f.parameters[0]
+	return parent != flat.empty_node && g.a.node(parent).kind == .file
+		&& g.a.node(f.node).children_count == 3 && g.a.node(receiver.node).op == .dot
+		&& receiver.is_mut && receiver.alias_name == binding.value.alias_name
+		&& f.parameters[1].typ == .integer && f.parameters[2].typ == binding.value.element_type
+}
+
+struct ArrayStore {
+mut:
+	ignored bool
+	shared  []SharedArrayStore
+}
+
+fn (mut g Generator) write_element(node &flat.Node, mut state State, mut store ArrayStore) ! {
 	if node.children_count != 2 || node.value != '' {
 		return g.failure(node, 'unsupported indexed assignment')
 	}
@@ -1012,12 +1068,17 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State, mut shared 
 	}
 	// A custom setter can ignore the value, replace the array or write
 	// other cells. Check the operands before discarding the shared state.
-	setter := g.array_setter(array)
+	binding := state.bindings[owner.value]
+	setter := g.array_setter(binding, node.op)
 	if setter != '' {
 		signature := g.signatures[setter] or { return g.failure(node, 'ambiguous array index setter') }
 		if signature.ambiguous || signature.has_requires || g.takes_checked_type(signature)
 			|| (node.op != .assign && (array.element_type == .opaque || g.is_method_name('[]'))) {
 			return g.failure(node, 'call to `${setter}` cannot be abstracted')
+		}
+		if node.op == .assign && g.empty_array_setter(setter, binding) {
+			store.ignored = true
+			return
 		}
 		if node.op != .assign {
 			g.assignment_result(node, g.read_element(lhs, array, index), rhs, mut state)!
@@ -1061,7 +1122,7 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State, mut shared 
 	g.store_element(owner.value, array, index, value.term, array.length, mut state)
 	if g.aliases_memory && g.array_copies.len > 0 && g.is_scalar_write(node, state)
 		&& !g.escaped_header(owner.value) {
-		g.save_shared_store(owner.value, array, index, value.term, mut state, mut shared)
+		g.save_shared_store(owner.value, array, index, value.term, mut state, mut store.shared)
 	}
 }
 
@@ -1196,7 +1257,7 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	}
 	// V evaluates the value first: `a << f(mut a)` appends to the new `a`.
 	array := g.mutable_array(owner, state)!
-	declared_alias := array.alias_name != '' && state.bindings[owner.value].declared_array_alias
+	declared_alias := array.alias_name != '' && state.bindings[owner.value].array_alias_decl != .none
 	count := g.pushed_count(node, source, array, rhs, interface_element, declared_alias)!
 	if count != '' {
 		// `a << b` appends every element of `b`. The exact length is kept; the

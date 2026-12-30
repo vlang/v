@@ -6570,6 +6570,112 @@ fn first_view(flag bool) {
 	}
 }
 
+fn test_array_alias_store_uses_the_declaration_for_dispatch() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (mut a Scores) []= (i int, value int) {}
+fn main() {
+	mut a := Scores([1, 2, 3])
+	part := (a[1..])
+	a[1] = 9
+	assert a[1] == 9 && part[0] == 9
+	mut b := Scores{len: 3, init: 2}
+	view := (b[1..])
+	mut values := [0, 7]
+	b[1] = values.pop()
+	assert values.len == 1
+	assert b.len == 3 && b[1] == 2 && view[0] == 2
+	a = Scores{len: 3, init: 4}
+	b = Scores([1, 2, 3])
+	a[1] = 8
+	b[1] = 8
+	assert a[1] == 8 && b[1] == 2
+	mut c := Scores([]int{len: 2, init: 4})
+	c[1] = 6
+	assert c[1] == 6
+}'
+	for bits in [32, 64] {
+		program := generate_partial('stores.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 5
+		assert program.obligations.count(it.description.starts_with('array is not empty')) == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
+fn test_array_alias_store_keeps_custom_effects_and_bounds_checks() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (mut a Scores) []= (i int, value int) {
+	if a.len < 4 { a << value }
+}
+fn direct() {
+	mut a := Scores([1, 2, 3])
+	a[1] = 9
+	assert a.len == 3 && a[1] == 9
+}
+fn wrapped() {
+	mut a := (Scores([1, 2, 3]))
+	part := (a[1..])
+	a[1] = 9
+	assert part[0] == 9
+}
+fn changed() {
+	mut a := Scores{len: 3, init: 2}
+	a[1] = 9
+	assert a.len == 3
+}
+fn past() {
+	mut a := Scores([1, 2, 3])
+	a[3] = 9
+}'
+	for bits in [32, 64] {
+		program := generate_partial('stores.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.description.all_before(':')}'
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+		failures.sort()
+		assert failures == ['changed assertion', 'past element index is in bounds', 'wrapped assertion'], failures.str()
+	}
+}
+
+fn test_empty_alias_setter_does_not_expose_elements_through_a_custom_getter() ! {
+	config := sequence_solver() or { return }
+	source := 'type Scores = []int
+fn (a Scores) [] (i int) int { return 111 }
+fn (mut a Scores) []= (i int, value int) {}
+fn main() {
+	mut a := Scores{len: 3, init: 2}
+	a[1] = 9
+	if a.len > 1 {
+		assert a[1] == 2
+	}
+}'
+	for bits in [32, 64] {
+		program := generate_partial('getter.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 1
+		for goal in program.obligations {
+			result := check(goal, config)!
+			if goal.description.starts_with('assertion') {
+				assert result.status == .disproved, result.detail
+			} else {
+				assert result.status == .proved, result.detail
+			}
+		}
+	}
+}
+
 fn test_array_element_alias_setter_invalidates_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'type Score = int

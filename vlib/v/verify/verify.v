@@ -182,9 +182,9 @@ struct Binding {
 	array_epoch   int
 	value         Value
 	is_mut        bool
-	// An explicit array alias declaration fixes method dispatch. A clone
+	// The declaration determines dispatch even after reassignment. A clone
 	// can retain the source layout while having the plain array type.
-	declared_array_alias bool
+	array_alias_decl ArrayAliasDecl
 }
 
 struct State {
@@ -768,8 +768,8 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	} else {
 		''
 	}
-	mut shared := []SharedArrayStore{}
-	g.translate_statement(id, node, mut state, mut shared)!
+	mut store := ArrayStore{}
+	g.translate_statement(id, node, mut state, mut store)!
 	if before != g.memory_epoch && g.mutable_array_roots.len > 0 {
 		g.keep_array_lengths_after_call(node, before, mut state)
 	}
@@ -778,13 +778,13 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 			g.unseen_effect(node, true, mut state)!
 		}
 	}
-	if g.shares_locals && g.writes_local_memory(node, state) {
+	if g.shares_locals && !store.ignored && g.writes_local_memory(node, state) {
 		updated := g.written_array_term(node, state)
 		// Only an append known to fit keeps the old views tied to the owner.
 		in_place := node.kind == .index_assign || updated in g.array_spare
 		g.refresh_after_write(node, if in_place { previous } else { '' }, updated, mut state)!
 		// A mutable alias still invalidates every other exposed value.
-		for saved in shared {
+		for saved in store.shared {
 			binding := state.bindings[saved.name]
 			state.bindings[saved.name] = Binding{
 				...binding
@@ -970,7 +970,7 @@ fn (g &Generator) call_preserves_record(target string, args []flat.NodeId, name 
 	return true
 }
 
-fn (mut g Generator) translate_statement(id flat.NodeId, node &flat.Node, mut state State, mut shared []SharedArrayStore) ! {
+fn (mut g Generator) translate_statement(id flat.NodeId, node &flat.Node, mut state State, mut store ArrayStore) ! {
 	// Only writes and calls change memory, so a guard such as
 	// `if b.buf.len < 1 { return }` and the next statement share an epoch.
 	defer {
@@ -983,7 +983,7 @@ fn (mut g Generator) translate_statement(id flat.NodeId, node &flat.Node, mut st
 			if g.assigns_map_element(node, state) {
 				g.map_assignment(node, mut state)!
 			} else {
-				g.write_element(node, mut state, mut shared)!
+				g.write_element(node, mut state, mut store)!
 			}
 		}
 		.decl_assign, .assign, .selector_assign {
@@ -1479,12 +1479,11 @@ fn (mut g Generator) assignment(assignment_id flat.NodeId, mut state State) ! {
 			g.mutable_array_roots[lhs.value] = true
 		}
 		state.bindings[lhs.value] = Binding{
-			array_lengths:        array_lengths
-			array_epoch:          array_epoch
-			value:                stored
-			is_mut:               node.is_mut || lhs.is_mut
-			declared_array_alias: value.typ == .array && value.alias_name != ''
-				&& g.fresh_array_constructor(g.a.child_node(node, 1))
+			array_lengths:    array_lengths
+			array_epoch:      array_epoch
+			value:            stored
+			is_mut:           node.is_mut || lhs.is_mut
+			array_alias_decl: g.array_alias_declaration(g.a.child_node(node, 1), value)
 		}
 		return
 	}
@@ -2016,9 +2015,9 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 			continue
 		}
 		state.bindings[name] = Binding{
-			value:                value
-			is_mut:               original.is_mut
-			declared_array_alias: original.declared_array_alias
+			value:            value
+			is_mut:           original.is_mut
+			array_alias_decl: original.array_alias_decl
 		}
 	}
 	// The first view of a conditional buffer may be taken after this join.

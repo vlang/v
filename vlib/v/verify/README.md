@@ -283,8 +283,12 @@ known batches with side-effect-free operands. Growth, a built-in `pop()` or
 a write to `cap` discards the spare capacity information.
 If an append or another operation makes sharing uncertain, the verifier keeps
 the slice's length but treats its elements as unknown.
-A custom `[]=` on an array or its alias can change the receiver and its shared views.
-The verifier checks the index and treats the setter's effects as an abstract call.
+For `type Scores = []int`, a direct `mut a := Scores([1, 2])` uses the underlying
+array for `a[i] = x` on the C backend. A named initializer such as
+`mut a := Scores{len: 2, init: 7}` can dispatch to `Scores.[]=`. If that setter
+has an empty body and there is no custom getter, the verifier preserves the array
+and shared views after checking the index and evaluating the right side.
+Other custom setters still have the effects of an abstract call.
 The built-in `a.pop()` preserves a saved slice. When the verifier can identify
 the managed local buffer, it also preserves the slice across subsequent writes
 to the shortened array. A local reassignment to a fresh array literal,
