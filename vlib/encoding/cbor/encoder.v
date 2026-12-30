@@ -501,6 +501,16 @@ pub fn (mut p Packer) pack_float(v f64) {
 // Value tree encoder
 // --------------------------------------------------------------------
 
+// check_text_utf8 rejects `s` when `validate_utf8` is set and `s`
+// contains non-UTF-8 bytes. Shared by the generic `pack[T]` string
+// branch and `pack_value`'s Text branch so both enforce the same
+// guarantee on text payloads.
+fn (mut p Packer) check_text_utf8(s string) ! {
+	if p.opts.validate_utf8 && !utf8_validate_slice(s.bytes(), 0, s.len) {
+		return error('cbor: validate_utf8 set, but string contains invalid UTF-8 (len=${s.len})')
+	}
+}
+
 // pack_value emits an arbitrary `Value` tree, honouring the original
 // float width hint. Map keys are sorted when `opts.canonical` is set.
 // Returns an error if the tree is malformed (e.g. a `Tag` with no
@@ -518,6 +528,7 @@ pub fn (mut p Packer) pack_value(v Value) ! {
 			p.pack_bytes(v.data)
 		}
 		Text {
+			p.check_text_utf8(v.value)!
 			p.pack_text(v.value)
 		}
 		Array {

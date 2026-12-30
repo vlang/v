@@ -65,9 +65,7 @@ pub fn (mut p Packer) pack[T](val T) ! {
 			p.pack_text(format_rfc3339_nano(val))
 		}
 	} $else $if T is string {
-		if p.opts.validate_utf8 && !utf8_validate_slice(val.bytes(), 0, val.len) {
-			return error('cbor: validate_utf8 set, but string contains invalid UTF-8 (len=${val.len})')
-		}
+		p.check_text_utf8(val)!
 		p.pack_text(val)
 	} $else $if T is bool {
 		p.pack_bool(val)
@@ -213,7 +211,7 @@ pub fn (mut p Packer) pack[T](val T) ! {
 			}
 		}
 	} $else {
-		p.pack_null()
+		return error('cbor: unsupported type ${T.name}')
 	}
 }
 

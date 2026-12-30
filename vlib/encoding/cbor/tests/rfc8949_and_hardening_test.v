@@ -1864,3 +1864,74 @@ fn test_validate_utf8_non_ascii_after_swar_chunks() {
 	back := cbor.decode[string](bytes, cbor.DecodeOpts{ validate_utf8: true })!
 	assert back == s
 }
+
+// ---------------------------------------------------------------------
+// `validate_utf8` must also apply to `Value` trees: `pack_value`'s Text
+// branch used to call `pack_text` directly, so a `Value` built from raw
+// bytes bypassed the check that `pack[T]` applies to V strings —
+// including text-typed map keys in canonical mode, which go through
+// `pack_value` via the canonical sub-encoders.
+// ---------------------------------------------------------------------
+
+const invalid_utf8_value_text = cbor.Value(cbor.Text{ value: invalid_utf8_field })
+const invalid_utf8_value_array = cbor.Value(cbor.Array{ elements: [invalid_utf8_value_text] })
+const invalid_utf8_value_map = cbor.Value(cbor.Map{
+	pairs: [cbor.MapPair{
+		key:   invalid_utf8_value_text
+		value: cbor.new_uint(1)
+	}]
+})
+
+fn test_pack_value_rejects_invalid_utf8_text_when_opted_in() {
+	if _ := cbor.encode(invalid_utf8_value_text, cbor.EncodeOpts{ validate_utf8: true }) {
+		assert false, 'expected validate_utf8 to reject invalid Value Text'
+	}
+}
+
+fn test_pack_value_rejects_invalid_utf8_text_nested() {
+	if _ := cbor.encode(invalid_utf8_value_array, cbor.EncodeOpts{ validate_utf8: true }) {
+		assert false, 'expected validate_utf8 to reject invalid Value Text nested in an Array'
+	}
+	if _ := cbor.encode(invalid_utf8_value_map, cbor.EncodeOpts{ validate_utf8: true }) {
+		assert false, 'expected validate_utf8 to reject invalid Value Text map key'
+	}
+	if _ := cbor.encode(invalid_utf8_value_map, cbor.EncodeOpts{
+		validate_utf8: true
+		canonical:     true
+	}) {
+		assert false, 'expected validate_utf8 to reject invalid Value Text map key in canonical mode'
+	}
+}
+
+fn test_pack_value_allows_invalid_utf8_text_when_validation_off() {
+	got := cbor.encode(invalid_utf8_value_text, cbor.EncodeOpts{})!
+	assert got == [u8(0x62), 0xff, 0xfe]
+}
+
+// ---------------------------------------------------------------------
+// `pack[T]`'s fallback used to write `null` for every type it did not
+// recognise, so a field of an unsupported (e.g. sum) type lost its data
+// silently. It must error instead, naming the type.
+// ---------------------------------------------------------------------
+
+type IntOrText = int | string
+
+struct SumTypeMessage {
+	value IntOrText
+}
+
+fn test_encode_rejects_unsupported_sum_type() {
+	if got := cbor.encode(SumTypeMessage{ value: 5 }, cbor.EncodeOpts{}) {
+		assert false, 'expected unsupported sum type to error, got ${got.hex()}'
+	} else {
+		assert err.msg() == 'cbor: unsupported type IntOrText', 'unexpected error: ${err.msg()}'
+	}
+}
+
+fn test_encode_rejects_unsupported_sum_type_directly() {
+	if got := cbor.encode[IntOrText](5, cbor.EncodeOpts{}) {
+		assert false, 'expected unsupported sum type to error, got ${got.hex()}'
+	} else {
+		assert err.msg() == 'cbor: unsupported type IntOrText', 'unexpected error: ${err.msg()}'
+	}
+}
