@@ -264,10 +264,17 @@ mut:
 	scope_id     flat.NodeId = flat.NodeId(-1)
 }
 
+struct OwnershipDeferScalar {
+	id   u32
+	name string
+	typ  Type
+}
+
 // OwnershipLexicalScope identifies one use of a pooled scope.
 struct OwnershipLexicalScope {
 	scope    &Scope = unsafe { nil }
 	lifetime int
+	scalars  []OwnershipDeferScalar
 }
 
 struct OwnershipState {
@@ -2134,7 +2141,18 @@ fn (mut tc TypeChecker) ownership_register_defer_stmt(id flat.NodeId) {
 	mut lexical_scopes := []OwnershipLexicalScope{}
 	mut scope := tc.cur_scope
 	for scope != unsafe { nil } {
+		// Function defers can outlive pooled block scopes. Keep scalar types only,
+		// since owned locals still have their normal block cleanup.
+		mut scalars := []OwnershipDeferScalar{}
+		if defer_is_function && lexical_scopes.len < st.scope_frames.len - 1 - scope_idx {
+			for i, typ in scope.types {
+				if ownership_is_scalar_type(typ) {
+					scalars << OwnershipDeferScalar{scope.ids[i], scope.names[i], typ}
+				}
+			}
+		}
 		lexical_scopes << OwnershipLexicalScope{
+			scalars:  scalars
 			scope:    scope
 			lifetime: scope.lifetime
 		}
@@ -2158,11 +2176,22 @@ fn (mut tc TypeChecker) ownership_check_defer_body_at_exit(id flat.NodeId, node 
 }
 
 fn ownership_open_lexical_scope(lexical_scopes []OwnershipLexicalScope, exit_scope &Scope) &Scope {
-	for lexical in lexical_scopes {
+	for depth, lexical in lexical_scopes {
 		// Only the local pointer is reassigned; the scopes remain read-only.
 		mut scope := unsafe { &Scope(exit_scope) }
 		for scope != unsafe { nil } {
 			if voidptr(scope) == voidptr(lexical.scope) && scope.lifetime == lexical.lifetime {
+				// Restore closed blocks from outermost to innermost, leaving the
+				// original exit scope and its live bindings untouched.
+				for i := depth; i > 0; i-- {
+					if lexical_scopes[i - 1].scalars.len == 0 {
+						continue
+					}
+					scope = new_scope(scope)
+					for binding in lexical_scopes[i - 1].scalars {
+						scope.insert_id(binding.id, binding.name, binding.typ)
+					}
+				}
 				return scope
 			}
 			scope = scope.parent
@@ -25978,7 +26007,11 @@ fn (tc &TypeChecker) ownership_shared_projection_is_read(id flat.NodeId, name st
 }
 
 fn (tc &TypeChecker) ownership_is_scalar_value(id flat.NodeId) bool {
-	return match unalias_type(tc.resolve_type(id)) {
+	return ownership_is_scalar_type(tc.resolve_type(id))
+}
+
+fn ownership_is_scalar_type(typ Type) bool {
+	return match unalias_type(typ) {
 		Primitive, Char, Rune, ISize, USize, Enum { true }
 		else { false }
 	}

@@ -4208,6 +4208,26 @@ fn main() {
 
 fn test_ownership_accepts_scoped_borrow_and_return_programs() {
 	check_ownership_module_acceptances('scoped_borrow_and_return_acceptances', [
+		OwnershipModuleCase{'function_defer_inner_scalar', '
+fn identity[T](value T) T {
+	return value
+}
+
+fn main() {
+	mut x := 0
+	{
+		a := identity(1)
+		defer(fn) {
+			x = a
+		}
+	}
+	{
+		other := 2
+		assert other == 2
+	}
+	assert x == 0
+}
+'},
 		OwnershipModuleCase{'function_defer_return_branch_does_not_leak', "
 fn main() {
 	cond := false
