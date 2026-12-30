@@ -21439,6 +21439,14 @@ fn (mut b Builder) resolve_type(name_id u32) TypeID {
 		if typ := b.register_checker_generic_struct(name) {
 			return typ
 		}
+		// A specialized map alias still uses the map header for value parameters.
+		if syntax.generic_app_valid() {
+			if target := b.type_alias_target(syntax.generic_app_base()) {
+				if flat.source_type_shape(target).has(.map_type) {
+					return b.map_type
+				}
+			}
+		}
 	}
 	// Inside a module, its own struct wins over an alias with the same bare
 	// name from elsewhere: `Context` in `gg` is `gg.Context`, not

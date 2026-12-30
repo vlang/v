@@ -120,6 +120,7 @@ pub fn (mut s Ws) ping(payload []u8) {
 // close starts the closing handshake: it sends a Close with code (1000 is normal)
 // and reason, after which sends are dropped and messages no longer arrive. The
 // connection closes when the client answers, or after the read timeout.
+// The reason is limited to 123 bytes, keeping only complete UTF-8 characters.
 pub fn (mut s Ws) close(code int, reason string) {
 	if s.closing {
 		return
@@ -230,7 +231,8 @@ pub fn ws_frame(mut out []u8, op u8, p &u8, n int) {
 }
 
 // ws_close_frame appends a Close carrying code and as much of reason as fits (a
-// control frame holds 125 bytes). Code 0 sends a Close without a body.
+// control frame holds 125 bytes). Truncation preserves UTF-8 boundaries.
+// Code 0 sends a Close without a body.
 pub fn ws_close_frame(mut out []u8, code int, reason string) {
 	mut b := [125]u8{}
 	mut n := 0
@@ -238,23 +240,16 @@ pub fn ws_close_frame(mut out []u8, code int, reason string) {
 		b[0] = u8(code >> 8)
 		b[1] = u8(code)
 		n = 2
-		for i in 0 .. reason.len {
-			if n == b.len {
-				break
+		mut end := reason.len
+		if end > b.len - n {
+			end = b.len - n
+			for end > 0 && reason[end] & 0xc0 == 0x80 {
+				end--
 			}
+		}
+		for i in 0 .. end {
 			b[n] = reason[i]
 			n++
-		}
-		if reason.len > n - 2 && reason[n - 2] & 0xc0 == 0x80 {
-			// The cut landed inside a UTF-8 character: drop its
-			// continuation bytes and its lead byte so the reason
-			// stays valid UTF-8 (RFC 6455 5.5.1).
-			for n > 2 && b[n - 1] & 0xc0 == 0x80 {
-				n--
-			}
-			if n > 2 {
-				n--
-			}
 		}
 	}
 	ws_frame(mut out, ws_close, &b[0], n)
@@ -397,9 +392,7 @@ pub fn (mut c Context) ws_upgrade(h &WsHandler) {
 }
 
 // field_has_token reports whether any request field named name lists tok in its
-// comma-separated value. The field name is always compared without case; tok
-// is compared without case unless case_sensitive (WebSocket subprotocol
-// names are case-sensitive, RFC 6455 4.1).
+// comma-separated value. Field names always ignore case.
 fn (c &Context) field_has_token(name string, tok string, case_sensitive bool) bool {
 	for k in 0 .. c.head.nfields {
 		f := c.head.fields[k]
@@ -420,13 +413,11 @@ fn (c &Context) field_has_token(name string, tok string, case_sensitive bool) bo
 			for e > s && (c.buf[e - 1] == ` ` || c.buf[e - 1] == `\t`) {
 				e--
 			}
-			token := str_view(c.buf, s, e - s)
-			matched := if case_sensitive {
-				token == tok
-			} else {
-				eq_fold(token, tok)
+			if e - s != tok.len {
+				continue
 			}
-			if e - s == tok.len && matched {
+			value := str_view(c.buf, s, e - s)
+			if value == tok || (!case_sensitive && eq_fold(value, tok)) {
 				return true
 			}
 		}

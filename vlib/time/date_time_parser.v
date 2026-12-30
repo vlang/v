@@ -273,10 +273,16 @@ fn (mut p DateTimeParser) parse() !Time {
 				}
 			}
 			'd' {
-				p.must_be_int(1) or { return err }
+				weekday := p.must_be_int(1) or { return err }
+				if weekday > 6 {
+					return error_invalid_time(0, 'weekday must be between 0 and 6')
+				}
 			}
 			'c' {
-				p.must_be_int(1) or { return err }
+				weekday := p.must_be_int(1) or { return err }
+				if weekday < 1 || weekday > 7 {
+					return error_invalid_time(0, 'weekday must be between 1 and 7')
+				}
 			}
 			'dd' {
 				p.must_be_valid_two_letter_week_day() or { return err }

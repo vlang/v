@@ -90,3 +90,62 @@ fn test_json5_empty_map_key_stays_quoted() {
 		'': 1
 	}, json5: true, unquoted_keys: true) == '{"":1}'
 }
+
+struct EmbedUser {
+	id int
+}
+
+struct EmbedGroup {
+	id int
+}
+
+struct EmbedMember {
+	EmbedUser
+	EmbedGroup
+}
+
+fn test_embedded_structs_with_same_field_name_encode_unique_keys() {
+	encoded := json2.encode(EmbedMember{
+		EmbedUser:  EmbedUser{ id: 1 }
+		EmbedGroup: EmbedGroup{ id: 2 }
+	})
+	assert encoded == '{"id":1,"EmbedGroup.id":2}'
+	// The plain and prefixed keys both decode back to their own embed.
+	decoded := json2.decode[EmbedMember](encoded, json2.DecoderOptions{})!
+	assert decoded.EmbedUser.id == 1
+	assert decoded.EmbedGroup.id == 2
+}
+
+struct CustomJsonPoint {
+	x int
+	y int
+}
+
+fn (p CustomJsonPoint) to_json() string {
+	return '"${p.x},${p.y}"'
+}
+
+struct CustomJsonPair {
+	a int
+}
+
+fn (p CustomJsonPair) json_str() string {
+	return '"pair:${p.a}"'
+}
+
+type CustomJsonShape = CustomJsonPoint | int
+
+type CustomJsonOptionalShape = ?CustomJsonPoint | int
+
+type CustomJsonEncodableShape = CustomJsonPair | int
+
+fn test_sumtype_struct_variant_uses_to_json() {
+	assert json2.encode(CustomJsonPoint{1, 2}) == '"1,2"'
+	assert json2.encode(CustomJsonShape(CustomJsonPoint{1, 2})) == '"1,2"'
+	assert json2.encode(CustomJsonShape(7)) == '7'
+	assert json2.encode([CustomJsonShape(CustomJsonPoint{3, 4})]) == '["3,4"]'
+	// A set option payload is written like the variant it holds.
+	assert json2.encode(CustomJsonOptionalShape(?CustomJsonPoint{1, 2})) == '"1,2"'
+	// `Encodable` (`json_str`) is honored for a struct variant too.
+	assert json2.encode(CustomJsonEncodableShape(CustomJsonPair{5})) == '"pair:5"'
+}

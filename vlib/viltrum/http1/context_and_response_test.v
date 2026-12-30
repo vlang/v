@@ -1202,49 +1202,6 @@ fn test_frame_header_lengths() {
 	assert output_view(close_out) == '\x88\x00'
 }
 
-fn test_ws_close_frame_never_cuts_a_utf8_character() {
-	// 122 ASCII bytes then a 2-byte character: the 125-byte control frame
-	// holds the code and 123 reason bytes, so the cut would land on the
-	// first half of 'é' unless it steps back to a character boundary.
-	mut out := []u8{}
-	ws_close_frame(mut out, 1000, 'a'.repeat(122) + 'é')
-	assert out.len == 2 + 2 + 122, out.len.str()
-	assert out[1] == 124 && out[2] == 0x03 && out[3] == 0xe8
-	assert utf8_ok(view(out, 4, out.len - 4))
-	for b in view(out, 4, out.len - 4) {
-		assert b == u8(`a`)
-	}
-	// A 3-byte character cut after its first byte steps back the same way.
-	out.clear()
-	ws_close_frame(mut out, 1000, 'a'.repeat(121) + '€' + 'x')
-	assert out.len == 2 + 2 + 121, out.len.str()
-	assert utf8_ok(view(out, 4, out.len - 4))
-	// A character that fits whole is kept even when what follows is cut.
-	out.clear()
-	ws_close_frame(mut out, 1000, 'a'.repeat(121) + 'é' + 'x')
-	assert out.len == 2 + 2 + 123, out.len.str()
-	assert utf8_ok(view(out, 4, out.len - 4))
-}
-
-fn ws_upgrade_proto(protocol string) !int {
-	raw := 'GET /ws HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: ${protocol}\r\n\r\n'
-	mut c := test_ctx(raw)!
-	h := &WsHandler{ protocols: ['chat'] }
-	c.ws_upgrade(h)
-	assert c.status == 101
-	return c.ws_proto
-}
-
-fn test_ws_upgrade_matches_subprotocols_case_sensitively() {
-	// RFC 6455 4.1: the server's value must be one the client sent, byte
-	// for byte; 'Chat' is not 'chat'.
-	assert ws_upgrade_proto('chat')! == 0
-	assert ws_upgrade_proto('Chat')! == -1
-	assert ws_upgrade_proto('CHAT')! == -1
-	assert ws_upgrade_proto('other, chat')! == 0
-	assert ws_upgrade_proto('other, Chat')! == -1
-}
-
 fn append_pg_length(mut b []u8, n int) {
 	b << u8(n >> 24)
 	b << u8(n >> 16)

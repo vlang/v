@@ -701,7 +701,7 @@ fn (mut re RE) parse_char_class(in_txt string, in_i int) (int, int, u32) {
 		// println("CC #${i:3d} ch: ${ch:c}")
 
 		// negation
-		if status == .start && ch == `^` {
+		if i == in_i && ch == `^` {
 			cc_type = u32(ist_char_class_neg)
 			i += char_len
 			continue
@@ -862,8 +862,8 @@ fn (re &RE) parse_quantifier(in_txt string, in_i int) (int, int, int, bool) {
 		}
 		// println("${ch:c} status: ${status}")
 
-		// exit on no compatible char with {} quantifier
-		if utf8util_char_len(ch) != 1 {
+		// After the closing brace, only check for an optional `?`.
+		if status != .gredy_parse && utf8util_char_len(ch) != 1 {
 			return err_syntax_error, i, 0, false
 		}
 

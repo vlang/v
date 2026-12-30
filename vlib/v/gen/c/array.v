@@ -571,8 +571,13 @@ fn (g &FlatGen) fixed_array_literal_needs_runtime_copy(node flat.Node, elem_fixe
 // gen_cabi_fixed_array_data_arg materializes fixed arrays whose V element storage
 // differs from the declared C ABI. In particular, V `int` is i64 while `int` in a
 // `fn C.` fixed-array parameter is the platform C int.
-fn (mut g FlatGen) gen_cabi_fixed_array_data_arg(id flat.NodeId, arr types.ArrayFixed) bool {
+fn (mut g FlatGen) gen_cabi_fixed_array_data_arg(id flat.NodeId, arr types.ArrayFixed, callee_name string) bool {
 	c_elem := g.c_extern_interop_type_name(arr.elem_type) or { return false }
+	// V export wrappers keep the V fixed-array typedef. Only a scalar int
+	// converts at that boundary, so let the normal array path pass V storage.
+	if c_elem == 'int' && callee_name.trim_string_left('C.') in g.main_export_owners {
+		return false
+	}
 	if c_elem == g.value_c_type(arr.elem_type) {
 		return false
 	}

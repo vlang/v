@@ -50,10 +50,13 @@ pub fn UtcTime.new(s string) !UtcTime {
 	}
 }
 
-// from_time creates a new UtcTime element from standard `time.Time` in UTC time format.
+// from_time converts t to UTC and rejects UTC years outside 1950 through 2049.
 pub fn UtcTime.from_time(t time.Time) !UtcTime {
 	// changes into utc time
 	utime := t.local_to_utc()
+	if utime.year < 1950 || utime.year > 2049 {
+		return error('UtcTime: UTC year must be between 1950 and 2049')
+	}
 	s := utime.custom_format(default_utctime_format) //  20241113060446+0
 	// Its rather a hack, not efieient as should be.
 	// TODO: make it better

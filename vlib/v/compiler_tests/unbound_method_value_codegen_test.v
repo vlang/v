@@ -1,7 +1,7 @@
 module main
 
-import arrays.parallel
 import os
+import v.compiler_tests.unbound_method_fixture
 
 fn test_unbound_imported_method_values_are_plain_function_pointers_and_respect_privacy() {
 	root := os.join_path(os.vtmp_dir(), 'unbound_method_${os.getpid()}')
@@ -9,15 +9,7 @@ fn test_unbound_imported_method_values_are_plain_function_pointers_and_respect_p
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
 	c_path := os.join_path(root, 'main.c')
-	os.write_file(os.join_path(root, 'sample', 'sample.v'), 'module sample
-pub struct App {
-pub mut:
- base int
-}
-pub fn (app &App) one(x int) int { return app.base + x }
-pub fn (mut app App) add(x int) int { app.base += x; return app.base }
-fn (app &App) secret(x int) int { return app.base - x }
-')!
+	os.write_file(os.join_path(root, 'sample', 'sample.v'), unbound_method_fixture.sample)!
 	os.write_file(source_path, 'import sample
 struct Holder[T] {
  @[required]
@@ -105,77 +97,6 @@ fn main() { app := sample.App{}; println(reflected[sample.App](&app)) }
 	reflected_private := os.exec([@VEXE, '-o', c_path, source_path])
 	assert reflected_private.exit_code != 0, reflected_private.output
 	assert reflected_private.output.contains('method `sample.App.secret` is private'), reflected_private.output
-	mut sources := []string{}
-	for body in [
-		'fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   f := T.\$method
-   _ = f(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   _ = (T.\$method)(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   fs := [T.\$method]
-   _ = fs[0](&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   fs := {"add": T.\$method}
-   _ = (fs["add"] or { panic("missing") })(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'struct Holder[T] {
- @[required]
- f fn (mut T, int) int
-}
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   holder := Holder[T]{f: T.\$method}
-   _ = holder.f(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-	] {
-		invocations := if body.contains('_ = f(') {
-			[body, body.replace('_ = f(', '_ = (f)(')]
-		} else if body.contains('_ = fs[0](') {
-			[body, body.replace('_ = fs[0](', '_ = (fs[0])(')]
-		} else if body.contains('_ = holder.f(') {
-			[body, body.replace('_ = holder.f(', '_ = (holder.f)(')]
-		} else {
-			[body]
-		}
-		for invocation in invocations {
-			path := os.join_path(root, 'missing_mut_${sources.len}.v')
-			os.write_file(path, 'import sample\n${invocation}\n')!
-			sources << path
-		}
-	}
-	results := parallel.amap(sources, fn (path string) os.Result {
-		return os.exec([@VEXE, '-o', path + '.c', path])
-	}, workers: 4)
-	for missing_mut in results {
-		assert missing_mut.exit_code != 0, missing_mut.output
-		assert missing_mut.output.contains('is `mut`, so use'), missing_mut.output
-	}
+	failures := unbound_method_fixture.missing_mut_failures(root, [])!
+	assert failures.len == 0, failures.join('\n')
 }

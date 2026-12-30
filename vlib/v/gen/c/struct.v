@@ -950,6 +950,18 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
 			g.write('(${name}){.ok = false}')
 			return
 		}
+		// A present generic ?T{} can lower to just the success flag. A map
+		// needs its key operations and element size even before its first insert.
+		if node.children_count == 1 && g.a.child_node(&node, 0).value == 'ok' {
+			if payload := g.optional_struct_init_payload_type(init_type) {
+				if unalias_type(payload) is types.Map {
+					g.write('(${name}){.ok = true, .value = ')
+					g.gen_default_value_for_type(payload)
+					g.write('}')
+					return
+				}
+			}
+		}
 		if g.gen_optional_fixed_array_struct_init(node, name, init_type) {
 			return
 		}
@@ -5048,10 +5060,10 @@ fn (g &FlatGen) struct_init_value_c_type(typ &types.Type) string {
 	clean := unalias_type(types.unwrap_all_pointers(typ))
 	if clean is types.Struct && !flat.source_type_query(clean.source_type_id()).has(.c_prefix) {
 		// A bare (unqualified) struct name that is not itself a registered struct is
-		// the short form of a type reached through a selective import (`import cli
+		// the short form of a type reached through a selective import (`import flag
 		// { Command }`, then `Command{...}`). Resolve it to the declaring module's
 		// qualified name so the C declaration type matches the struct initializer
-		// (`cli__Command`), not a bare `Command`.
+		// (`flag__Command`), not a bare `Command`.
 		if !flat.source_type_shape(clean.source_type_id()).has(.dotted) && clean.source_type_id() !in g.tc.structs {
 			if info := g.find_struct_decl(clean.source_type_id()) {
 				if !flat.source_type_query(info.full_name).has(.c_prefix) && info.full_name != clean.source_type_id() {

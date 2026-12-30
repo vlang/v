@@ -46,6 +46,9 @@ in ICU4X, and the ISO reference date in Temporal.
 - `day`: the day in the month.
 - `era`, `era_year`: optional, for calendars that number years in eras.
 
+`parse_month_code` accepts `M` followed by two ASCII digits from `01` through `13`
+and an optional `L` for a leap month.
+
 ## Supported calendars
 
 | CLDR id | Kind | Notes |

@@ -27,6 +27,20 @@ fn new_duckdb_orm_db() duckdb.DB {
 	return duckdb.connect(':memory:') or { panic(err) }
 }
 
+fn test_duckdb_last_id_after_create_and_insert() ! {
+	mut db := new_duckdb_orm_db()
+	defer {
+		db.close() or { panic(err) }
+	}
+	person := DuckdbPerson{ name: 'Alice' }
+	sql db {
+		create table DuckdbPerson
+		insert person into DuckdbPerson
+	}!
+	assert db.q_int('SELECT id FROM DuckdbPerson')! == 1
+	assert db.last_id() == 1
+}
+
 fn test_duckdb_orm_crud() {
 	mut db := new_duckdb_orm_db()
 	defer {

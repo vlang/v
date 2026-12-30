@@ -320,15 +320,10 @@ fn (app App) report_skills() {
 	}
 }
 
-// report_fmt_hook suggests the pre-commit hook when it would help and is
-// missing: the V checkout holds V files but no hook is installed there.
-// Silent otherwise, so routine `v up` runs stay quiet.
+// report_fmt_hook suggests formatting on commit when the V checkout has no hook.
 fn (app App) report_fmt_hook() {
 	top := git_top_level(app.vroot) or { return }
 	if os.exists(os.join_path(top, '.git', 'hooks', 'pre-commit')) {
-		return
-	}
-	if !dir_has_v_files(top) {
 		return
 	}
 	println('Tip: run `v git-fmt-hook install` inside a git repository to format V files automatically before every commit.')
@@ -348,17 +343,6 @@ fn git_top_level(start string) ?string {
 		dir = parent
 	}
 	return none
-}
-
-// dir_has_v_files reports whether `dir` itself holds V source files. Only the
-// top level is listed: cheap, and enough to tell a V project from elsewhere.
-fn dir_has_v_files(dir string) bool {
-	for entry in os.ls(dir) or { return false } {
-		if entry.ends_with('.v') || entry.ends_with('.vsh') {
-			return true
-		}
-	}
-	return false
 }
 
 // refresh_skills hands the refresh to `v skills`, which owns the rule for what

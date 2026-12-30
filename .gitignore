@@ -32,6 +32,7 @@ a.out
 /vdbg
 /vold
 /vnew
+/v_gpu
 /vprod
 /vprod_gcc
 /vprod_clang

@@ -494,3 +494,28 @@ fn test_interceptor_error_flushes_batch() ! {
 	}
 	assert false
 }
+
+struct UnknownInterceptor {}
+
+fn test_server_is_interceptor_enabled() ! {
+	server := new_server(
+		stream:       &ChunkStream{}
+		handler:      handle_echo
+		interceptors: Interceptors{ request: [RequestInterceptor(reject_second_request)] }
+	)
+	assert server.is_interceptor_enabled[RequestInterceptor]()
+	assert !server.is_interceptor_enabled[EventInterceptor]()
+	assert !server.is_interceptor_enabled[EncodedRequestInterceptor]()
+	assert !server.is_interceptor_enabled[ResponseInterceptor]()
+	assert !server.is_interceptor_enabled[EncodedResponseInterceptor]()
+	assert !server.is_interceptor_enabled[UnknownInterceptor]()
+	callback := server.interceptors.get_interceptor[RequestInterceptor]() or {
+		return error('missing request interceptor')
+	}
+	req := new_request('m', Empty{}, '2')
+	(*callback)(&req) or {
+		assert err.msg() == invalid_params.msg()
+		return
+	}
+	assert false
+}
