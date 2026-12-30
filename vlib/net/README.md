@@ -51,10 +51,16 @@ retain the native socket diagnostics in their messages. When several resolved ad
 the returned code describes the last attempt. Address resolution and local bind errors retain
 their existing error codes. Read timeouts use `err_timed_out_code`, including mbedTLS reads.
 
-With `-ownership` or `-autofree`, `listen_udp` and `dial_udp` return `!UdpConn`. The owning value
-closes its socket when it leaves scope. Store the value itself to transfer ownership. Call
-`close()` explicitly to release the socket early or handle a close error. In default builds
-both functions return `!&UdpConn` and the caller must close the socket.
+`listen_udp` and `dial_udp` return `!&UdpConn` in every build. The caller must close the socket.
+
+For automatic cleanup, migrate to `listen_owned_udp` or `dial_owned_udp` under `-ownership`
+without `-autofree`. These constructors return an `OwnedUdpConn`. Assignment moves ownership.
+The `addr`, `read`, `write` and `write_to` methods borrow the connection. Repeated `close()`
+calls are harmless. The owned API is unavailable with `-autofree`, even alongside `-ownership`,
+because copies can close a reused socket descriptor.
+
+Compilers that omit the drop after a trailing assertion in a block with an outer deferred
+close need a separate compiler fix. Use an explicit or deferred `close()` on affected builds.
 
 UDP multicast example:
 

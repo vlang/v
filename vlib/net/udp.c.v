@@ -327,6 +327,12 @@ fn new_udp_socket(local_addr Addr) !UdpSocket {
 	family := local_addr.family()
 
 	sockfd := new_socket_handle(family, .udp, 0)!
+	mut bound := false
+	defer {
+		if !bound {
+			close(sockfd) or {}
+		}
+	}
 	mut s := UdpSocket{
 		is_open: true
 		handle:  sockfd
@@ -345,6 +351,7 @@ fn new_udp_socket(local_addr Addr) !UdpSocket {
 
 	// cast to the correct type
 	socket_error(C.bind(s.handle, voidptr(&local_addr), local_addr.len()))!
+	bound = true
 	return s
 }
 
