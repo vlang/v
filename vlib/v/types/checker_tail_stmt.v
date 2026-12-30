@@ -12522,6 +12522,12 @@ fn (tc &TypeChecker) const_int_cast_text_value(text string, module_name string, 
 }
 
 fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
+	mut resolving := map[string]bool{}
+	return tc.const_int_enum_selector_value_resolving(text, mut resolving)
+}
+
+// const_int_enum_selector_value_resolving evaluates only the enum fields that the value needs.
+fn (tc &TypeChecker) const_int_enum_selector_value_resolving(text string, mut resolving map[string]bool) ?int {
 	expr := trimmed_space(text)
 	dot := expr.last_index_u8(`.`)
 	if dot <= 0 || dot >= expr.len - 1 {
@@ -12529,7 +12535,7 @@ fn (tc &TypeChecker) const_int_enum_selector_value(text string) ?int {
 	}
 	enum_name_id := tc.resolve_enum_name(flat.source_type_id(trimmed_space(expr[..dot]))) or { return none }
 	field := tc.enum_field_name(enum_name_id, trimmed_space(expr[dot + 1..])) or { return none }
-	for item in tc.comptime_static_enum_decl_value_cases(enum_name_id) {
+	for item in tc.comptime_static_enum_decl_value_cases_resolving(enum_name_id, field, mut resolving) {
 		if item.name == field && item.has_value {
 			if item.value_from_c {
 				return none

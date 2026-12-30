@@ -6761,8 +6761,13 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 				f := g.a.child_node(node_ref, i)
 				if f.children_count > 0 {
 					mut resolving := map[string]bool{}
-					if enum_val := g.enum_field_expr_value_with_enum(g.a.child(f, 0), cur_module, enum_decl_source_type_id(node, cur_module), mut field_values, field_exprs, mut resolving) {
-						val = int(enum_val)
+					expr_id := g.a.child(f, 0)
+					if enum_val := g.enum_field_expr_value_with_enum(expr_id, cur_module, enum_decl_source_type_id(node, cur_module), mut field_values, field_exprs, mut resolving) {
+						val = if is_flag || is_backed_enum {
+							int(enum_val)
+						} else {
+							int(g.enum_int_storage_value(expr_id, enum_val))
+						}
 						value_from_c = false
 					} else {
 						value_from_c = true

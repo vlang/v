@@ -5421,6 +5421,9 @@ An enum backed by `u64` can use unsigned constant expressions such as `u64(1) <<
 When a struct field expects an enum, its value can use the short `.field` form, including
 inside parentheses in a collapsed struct call argument.
 
+A `u32` value of a member without a declared type is converted to the 32-bit `int` that stores it:
+`~u32(0)` gives -1, and it duplicates a member with the value -1.
+
 An unqualified enum name or alias in a struct field's default resolves in the struct's module.
 An importing module's same-named enum does not change that default, including in fixed arrays.
 

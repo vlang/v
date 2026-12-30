@@ -789,6 +789,20 @@ mut:
 	recent_unscoped      &TypeChecker = unsafe { nil }
 	recent_scoped_file   string
 	recent_scoped        &TypeChecker = unsafe { nil }
+	// Views that evaluate constant initializers, valid while const_view_state is unchanged.
+	const_by_file    map[string]&TypeChecker
+	const_view_state ConstViewState
+}
+
+// ConstViewState identifies the declarations and AST that a constant evaluation view copied.
+struct ConstViewState {
+	ast        voidptr
+	nodes      int
+	expr_types voidptr
+	consts     int
+	const_typs int
+	imports    int
+	enums      int
 }
 
 // TypeCacheStats reports semantic cache effectiveness for compiler telemetry.
@@ -7759,6 +7773,38 @@ fn (tc &TypeChecker) type_parse_view_in_file(file string) &TypeChecker {
 	}
 	module_name := tc.file_modules[file] or { '' }
 	return tc.fork_type_parse_view(file, module_name)
+}
+
+// const_eval_view_in_file returns a view that evaluates the constants of `file`. An enum can read
+// thousands of them, so the views are reused. Like the other lookup views, they belong to one
+// worker. Unlike type lookup, evaluation also reads the constants and the types of expressions,
+// so the views are discarded when those tables have grown.
+fn (tc &TypeChecker) const_eval_view_in_file(file string, module_name string) &TypeChecker {
+	if isnil(tc.resolution_type_views) {
+		return tc.fork_type_parse_view(file, module_name)
+	}
+	state := ConstViewState{
+		ast:        voidptr(tc.a)
+		nodes:      tc.a.nodes.len
+		expr_types: tc.expr_type_values.data
+		consts:     tc.const_exprs.len
+		const_typs: tc.const_types.len
+		imports:    tc.file_imports.len
+		enums:      tc.enum_names.len
+	}
+	mut views := unsafe { tc.resolution_type_views }
+	if views.const_view_state != state {
+		views.const_by_file = map[string]&TypeChecker{}
+		views.const_view_state = state
+	}
+	if cached := views.const_by_file[file] {
+		if cached.cur_module == module_name {
+			return tc.refresh_resolution_type_view(cached)
+		}
+	}
+	view := tc.fork_type_parse_view(file, module_name)
+	views.const_by_file[file] = view
+	return view
 }
 
 // Primitive payloads and their exact wrappers cannot refer to declaration imports.
@@ -21371,6 +21417,7 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 			field_exprs[field.value] = tc.a.child(field, 0)
 		}
 	}
+	is_int_enum := node.enum_backing_type_id() == 0 && node.typ_text() != 'flag'
 	mut seen_names := map[string]bool{}
 	mut seen_values := map[int]bool{}
 	mut field_values := map[string]i64{}
@@ -21461,6 +21508,9 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 					value_known = false
 					value
 				}
+				if value_known && is_int_enum {
+					value = tc.comptime_enum_int_storage_value(value_id, value)
+				}
 				if !value_known {
 					tc.check_symbolic_enum_exprs(value_id, node.source_value_id(), mut field_values, field_exprs)
 				}
@@ -21470,19 +21520,25 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 				tc.record_error_at(.assignment_mismatch, 'flag enum values must be known at compile time', value_id, value_pos)
 			}
 		}
-		if value_known && !value_overflows_backing && seen_values[value] && !allow_multiple {
+		// Members that differ only as a signed and an unsigned 32-bit value are equal in an `int`.
+		stored_value := if is_int_enum && value > max_i32 && value <= max_u32 {
+			int(i32(value))
+		} else {
+			value
+		}
+		if value_known && !value_overflows_backing && seen_values[stored_value] && !allow_multiple {
 			detail := if field.children_count > 0
 				&& tc.a.node(tc.a.child(field, 0)).kind == .enum_val {
 				'use `@[_allow_multiple_values]` attribute to allow multiple enum values. Use only when needed'
 			} else {
 				'use `@[_allow_multiple_values]` attribute to allow multiple enum values. Use only when it is needed'
 			}
-			tc.record_error_with_details_at(.duplicate_decl, 'enum value `${value}` already exists', field_id, value_pos, [
+			tc.record_error_with_details_at(.duplicate_decl, 'enum value `${stored_value}` already exists', field_id, value_pos, [
 				detail,
 			])
 		}
 		if value_known {
-			seen_values[value] = true
+			seen_values[stored_value] = true
 			field_values[field.value] = value
 			next_value = value + 1
 		}
