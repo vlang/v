@@ -736,7 +736,7 @@ fn test_ownership_filter_branch_keeps_block_cleanup_after_the_loop() {
 	os.write_file(source, ownership_filter_block_drop_source)!
 	modes := [['-no-parallel'], []string{}]
 	mut jobs := []thread os.Result{}
-	for i, mode in modes {
+	for i, mode in modes.clone() {
 		output := os.join_path(root, 'program_${i}')
 		jobs << spawn os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-ownership', '-gc',
 			'none', ...mode, '-o', output, 'run', source])
