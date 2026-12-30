@@ -1384,6 +1384,16 @@ fn (mut g Generator) store_element(name string, array Value, index string, term 
 	if g.escaped_terms[array.term] { g.escaped_terms[updated] = true }
 	g.inherit_array_buffer(updated, array.term)
 	if origin := g.array_copies[array.term] { g.array_copies[updated] = origin }
+	if choice := g.array_choices[array.term] {
+		if choice.length == array.length && length == array.length
+			&& choice.left in g.array_buffers && choice.right in g.array_buffers {
+			g.array_choices[updated] = ArrayChoice{
+				...choice
+				left:  g.store_in_branch(array.element_type, choice.condition, updated, choice.left)
+				right: g.store_in_branch(array.element_type, negate(choice.condition), updated, choice.right)
+			}
+		}
+	}
 	state.bindings[name] = Binding{ is_mut: true, value: Value{ ...array, term: updated, length: length } }
 }
 

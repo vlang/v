@@ -270,7 +270,12 @@ A custom `[]=` on an array or its alias can change the receiver and its shared v
 The verifier checks the index and treats the setter's effects as an abstract call.
 The built-in `a.pop()` preserves a saved slice. When the verifier can identify
 the managed local buffer, it also preserves the slice across subsequent writes
-to the shortened array.
+to the shortened array. A local reassignment to a fresh array literal,
+initializer or built-in clone with side-effect-free operands leaves existing
+views on the old buffer. If one branch replaces the array or calls `pop()`,
+the verifier tracks subsequent indexed writes through the views on the path
+that kept the original buffer. This requires known buffers on both paths
+and no intervening resize.
 In `[N]T[...]`, the verifier stores scalar elements at the declared width of `T`.
 For example, `[1]f32[16777217]` rounds the integer to `16777216.0` on storage.
 In `[...]` and `[...]!`, it infers the floating-point precision from the elements.

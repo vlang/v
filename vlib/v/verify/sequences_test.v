@@ -6136,6 +6136,64 @@ fn conditional(flag bool) {
 	}
 }
 
+fn test_saved_dynamic_array_slices_survive_replacement() ! {
+	config := sequence_solver() or { return }
+	source := 'struct Point { x int }
+fn (a Point) + (b Point) Point { return Point{ x: a.x ^ b.x } }
+fn replaced() {
+	mut a := [1, 2, 3, 4]
+	first := (a[1..])
+	a[1] = 6
+	a = [first[0], a[1] + 2, 9]
+	second := unsafe { a[1..] }
+	a[1] = 10
+	assert first[0] == 6 && second[0] == 10 && a[0] == 6
+	a = []int{len: 2, init: 5}
+	a << 11
+	assert first[1] == 3 && second[0] == 10 && a[2] == 11
+}
+fn cloned() {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	a = a[1..].clone()
+	a[0] = 7
+	assert part[0] == 2 && a[0] == 7
+	next := (a[..])
+	a = a.clone()
+	a[0] = 8
+	assert next[0] == 7 && part[0] == 2 && a[0] == 8
+}
+fn branch(flag bool) {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	tail := part[1..]
+	if flag { a.pop() }
+	a[1] = 8
+	a[2] = 9
+	assert part[0] == if flag { 2 } else { 8 }
+	assert tail[0] == if flag { 3 } else { 9 }
+	assert tail[1] == 4
+}
+fn conditional_copy(flag bool) {
+	src := [0, 1, 2, 3]
+	mut a := src[1..]
+	part := (a[1..])
+	if !flag { a = [5, 6] }
+	a[1] = 9
+	assert part[0] == if flag { 9 } else { 2 }
+	assert part[1] == 3 && src[2] == 2
+}'
+	for bits in [32, 64] {
+		program := generate_partial('replacement.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion')) == 9
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
+		}
+	}
+}
+
 fn test_array_element_alias_setter_invalidates_slices() ! {
 	config := sequence_solver() or { return }
 	source := 'type Score = int
@@ -6246,6 +6304,30 @@ fn conditional_pop(flag bool) {
 	if flag { a.pop() }
 	a[1] = 9
 	assert part[0] == old
+}
+fn later_pop(flag bool) {
+	mut a := [1, 2, 3, 4]
+	part := (a[1..])
+	if flag { a.pop() }
+	a.pop()
+	a[1] = 9
+	assert part[0] == 9
+}
+fn changing_index(mut a []int) int {
+	if a.len > 1 { a[1] = 8 }
+	return 1
+}
+fn changed_during_copy() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a = a[changing_index(mut a)..].clone()
+	assert part[0] == 2
+}
+fn changed_during_literal() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	a = [changing_index(mut a)]
+	assert part[0] == 2
 }
 fn new_view() {
 	mut a := [1, 2, 3]
@@ -6368,9 +6450,14 @@ fn shared_argument(flag bool) {
 			}
 		}
 		failures.sort()
-		assert failures == ['assigned_flags assertion', 'changed_stride assertion',
-			'conditional_pop assertion', 'custom_setter assertion', 'grew assertion',
-			'hidden_call assertion', 'hidden_source assertion', 'independent assertion',
+		assert failures == ['assigned_flags assertion', 'changed_during_copy assertion',
+			'changed_during_copy slice bound is not negative',
+			'changed_during_copy slice bounds are in range',
+			'changed_during_copy value does not depend on the evaluation order',
+			'changed_during_copy value does not depend on the evaluation order',
+			'changed_during_literal assertion', 'changed_stride assertion', 'conditional_pop assertion',
+			'custom_setter assertion', 'grew assertion', 'hidden_call assertion',
+			'hidden_source assertion', 'independent assertion', 'later_pop assertion',
 			'nested assertion', 'new_view assertion', 'past element index is in bounds',
 			'rebound assertion', 'shared_argument assertion', 'shared_block assertion',
 			'shared_branch assertion', 'shared_copy assertion', 'shared_value assertion',

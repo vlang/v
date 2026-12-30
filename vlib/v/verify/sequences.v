@@ -1268,18 +1268,53 @@ fn (mut g Generator) record_slice(term string, source string, start string, leng
 	}
 }
 
+// A branch can replace an array or detach it with pop on just one path.
+// Keep the two possible sources separate until an indexed store selects
+// which buffer changes. A resize invalidates the choice.
+struct ArrayChoice {
+	condition string
+	left      string
+	right     string
+	length    string
+}
+
+// A store updates only the buffer selected on this path. On the other
+// path a saved view still reads the contents from before the branch.
+fn (mut g Generator) store_in_branch(element Scalar, condition string, updated string, source string) string {
+	term := g.array_term(element, '(ite ${condition} ${updated} ${source})')
+	g.inherit_array_buffer(term, source)
+	if origin := g.array_copies[source] { g.array_copies[term] = origin }
+	return term
+}
+
+// Match the view to its own buffer. A view unrelated to both branches
+// is disjoint from either store.
+fn (g &Generator) array_write_for_view(term string, previous string, updated string) (string, string) {
+	if previous == '' || g.array_choices.len == 0 { return previous, updated }
+	old := g.array_choices[previous] or { return previous, updated }
+	next := g.array_choices[updated] or { return previous, updated }
+	if g.array_buffers[term] == g.array_buffers[old.left] { return old.left, next.left }
+	return old.right, next.right
+}
+
 // A conditional store can give both the owner and its views new terms.
 // Reconnect a view only if both arms refer to the corresponding owner at
 // the same offset. A pop or reallocation can break this relation.
-fn (mut g Generator) merge_array_views(yes State, no State, joined State) {
+fn (mut g Generator) merge_array_views(condition string, yes State, no State, joined State) {
 	mut sources := map[string]string{}
 	for name, binding in joined.bindings {
-		if !binding.is_mut || binding.value.typ != .array || binding.value.term !in g.array_buffers {
-			continue
-		}
+		value := binding.value
+		if !binding.is_mut || value.typ != .array { continue }
 		left := yes.bindings[name].value.term
 		right := no.bindings[name].value.term
-		if left != right { sources['${left} ${right}'] = binding.value.term }
+		if left == right { continue }
+		if value.term in g.array_buffers {
+			sources['${left} ${right}'] = value.term
+		} else if value.fixed_length < 0 && !g.escaped_terms[value.term] && !g.escaped_header(name)
+			&& left in g.array_buffers && right in g.array_buffers
+			&& g.array_buffers[left] != g.array_buffers[right] {
+			g.array_choices[value.term] = ArrayChoice{condition, left, right, value.length}
+		}
 	}
 	if sources.len == 0 { return }
 	for name, binding in joined.bindings {

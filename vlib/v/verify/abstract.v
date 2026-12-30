@@ -337,10 +337,51 @@ fn (g &Generator) is_shared_view(binding Binding) bool {
 		&& binding.value.fixed_length < 0
 }
 
-// Only a direct scalar store or append with side-effect-free operands
-// confines the write to a single known array buffer.
+// A local reassignment replaces the header without writing the old buffer.
+// Require a new allocation and side-effect-free operands, including any
+// bounds in the receiver of a built-in clone.
+fn (g &Generator) replacement_array_term(node &flat.Node, state State) string {
+	if node.op != .assign || node.children_count != 2 || node.value != '' || g.inline_exit.active {
+		return ''
+	}
+	target := g.a.child_node(node, 0)
+	if target.kind != .ident || target.children_count != 0 || g.escaped_header(target.value)
+		|| g.smart_cast_roots[target.value] {
+		return ''
+	}
+	binding := state.bindings[target.value] or { return '' }
+	array := binding.value
+	if !binding.is_mut || array.typ != .array || array.fixed_length >= 0 || array.element_type == .opaque
+		|| array.term == '' || g.array_buffers[array.term] != array.term || g.escaped_terms[array.term] {
+		return ''
+	}
+	id := g.unwrap_value(g.a.child(node, 1))
+	if g.has_index(id) && g.is_method_name('[]') { return '' }
+	source := g.a.node(id)
+	if source.kind == .array_literal && g.a.children_of(source).all(!g.a.node(it).is_mut
+		&& !g.is_spread(it) && g.is_stable_operand(it, state)) {
+		return array.term
+	}
+	if source.kind == .array_init && g.stable_field_array(source, state) { return array.term }
+	if !g.is_array_copy_call(source) { return '' }
+	callee_id := g.a.child(source, 0)
+	callee := g.a.node(callee_id)
+	if callee.value != 'clone' || int(callee_id) in g.method_targets
+		|| g.conditional_functions.keys().any(it.ends_with('.clone')) {
+		return ''
+	}
+	receiver := g.a.child(callee, 0)
+	if !g.is_stable_operand(receiver, state)
+		|| (g.array_copy_override(g.a.node(receiver), 'clone', state) or { unresolved_type }) != '' {
+		return ''
+	}
+	return array.term
+}
+
+// Identify the array after a local replacement, scalar store or append.
 fn (g &Generator) written_array_term(node &flat.Node, state State) string {
 	if g.aliases_memory || g.unsafe_depth > 0 || g.array_buffers.len == 0 { return '' }
+	if node.kind == .assign { return g.replacement_array_term(node, state) }
 	if node.kind == .expr_stmt && node.children_count == 1 {
 		expr := g.a.child_node(node, 0)
 		if !is_append(expr) || !g.is_stable_operand(g.a.child(expr, 1), state) { return '' }
@@ -386,27 +427,25 @@ fn (mut g Generator) refresh_after_write(node &flat.Node, previous string, updat
 		assigned = g.field_key(g.a.child(node, 0)) or { '' }
 		assigned_root = g.address_root(g.a.child(node, 0)) or { '' }
 	}
-	written := g.array_buffers[updated]
 	for name, binding in state.bindings.clone() {
 		value := binding.value
 		if value.typ == .text || (value.typ == .array && g.escaped_terms[value.term])
 			|| g.is_shared_view(binding) {
-			if written != '' && value.typ == .array {
-				if buffer := g.array_buffers[value.term] {
-					if buffer != written { continue }
-				}
-			}
+			before, after := g.array_write_for_view(value.term, previous, updated)
+			written := g.array_buffers[after]
+			buffer := g.array_buffers[value.term]
+			if written != '' && buffer != '' && buffer != written { continue }
 			fresh := g.loop_sequence('${name} after write', value, false, mut state)
 			if g.escaped_terms[value.term] { g.escaped_terms[fresh.term] = true }
 			// A matching buffer alone is insufficient: an append can detach
 			// the owner. Only a direct store into the exact source of a
 			// live slice transfers its captured offset to the new contents.
-			if previous != '' && written != '' && !g.escaped_terms[updated]
-				&& g.is_shared_view(binding) && g.array_buffers[value.term] == written {
+			if before != '' && written != '' && !g.escaped_terms[updated]
+				&& g.is_shared_view(binding) && buffer == written {
 				if view := g.array_copies[value.term] {
-					if view.base == value.term && view.source == previous {
-						g.inherit_array_buffer(fresh.term, updated)
-						g.record_slice(fresh.term, updated, view.start, value.length)
+					if view.base == value.term && view.source == before {
+						g.inherit_array_buffer(fresh.term, after)
+						g.record_slice(fresh.term, after, view.start, value.length)
 					}
 				}
 			}

@@ -79,9 +79,22 @@ original buffer. The verifier follows a built-in indexed write through a saved
 view when the source and offset are known and the operands have no side effects.
 For a managed local array, the built-in `pop()` separates the shortened array
 from existing views, so later stores and appends leave those views intact.
+Reassigning the local to a fresh literal or built-in clone with side-effect-free
+operands also leaves a saved view on the old buffer. If only one branch calls
+`pop()`, a later indexed write reaches the view on the other branch.
 
 ```v compile
 module main
+
+fn conditional_pop(flag bool) {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	if flag {
+		a.pop()
+	}
+	a[1] = 9
+	assert part[0] == if flag { 2 } else { 9 }
+}
 
 fn main() {
 	mut a := [1, 2, 3, 4]
@@ -117,6 +130,16 @@ fn main() {
 	values << 9
 	assert view[0] == 6 && view[1] == 3
 	assert all[1] == 6 && all[2] == 3
+
+	mut src := [1, 2, 3]
+	first := (src[1..])
+	src = [4, 5]
+	second := (src[1..])
+	src = src.clone()
+	src[1] = 8
+	assert first[0] == 2 && second[0] == 5 && src[1] == 8
+	conditional_pop(true)
+	conditional_pop(false)
 }
 ```
 

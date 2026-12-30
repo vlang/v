@@ -277,6 +277,7 @@ mut:
 	// Map array terms to their original allocation. A missing entry can
 	// alias any buffer, even if its current contents have a fresh term.
 	array_buffers  map[string]string
+	array_choices  map[string]ArrayChoice
 	array_searches map[string]ArraySearch
 	array_cells    []ArrayCell
 	// Immutable struct array snapshots, keyed by local and original buffer.
@@ -1993,7 +1994,7 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 		}
 	}
 	if g.shares_locals && g.array_copies.len > 0 && !g.aliases_memory {
-		g.merge_array_views(yes, no, state)
+		g.merge_array_views(condition, yes, no, state)
 	}
 	state.path = g.path_or(yes.path, no.path)
 }

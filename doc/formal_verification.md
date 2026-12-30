@@ -944,6 +944,15 @@ known storage and an intact array header to track this separation. Changing
 `a.element_size` makes the element values unknown. Allocation and capacity
 management are outside the proof.
 
+Reassigning a local array to a fresh literal, an initializer such as
+`[]int{len: 2, init: 5}` or a built-in clone also leaves a saved slice on
+the old buffer. The verifier tracks these replacements when the operands
+have no side effects. If just one branch replaces the array or calls `pop()`,
+later indexed writes reach the slice only on the path that kept the original
+buffer. For example, after `part := (a[1..])` on `[1, 2, 3]`, executing
+`if flag { a.pop() }` followed by `a[1] = 9` gives `part[0] == 2` when
+`flag` is true and `part[0] == 9` otherwise.
+
 The built-in methods `a.first()` and `a.last()` require a nonempty array. The verifier
 checks this at each call on a modeled array. For tracked scalar elements, it reads
 `a[0]` or `a[a.len - 1]` from the current array. The same limits apply as for indexing.

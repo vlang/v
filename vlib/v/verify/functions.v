@@ -494,6 +494,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.array_ranges = map[string]ArrayRange{}
 	g.array_copies = map[string]ArrayCopy{}
 	g.array_buffers.clear()
+	g.array_choices.clear()
 	g.array_searches.clear()
 	g.record_arrays.clear()
 	g.array_cells.clear()
