@@ -6025,6 +6025,24 @@ fn arithmetic(i int) {
 	a << (c[0] + 3)
 	assert c[0] == 2 && a[3] == 5
 }
+fn wrapped_clone() {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	saved := part.clone()
+	a[1] = 8
+	assert saved[0] == 2
+}
+fn detached() {
+	src := [0, 1, 2, 3]
+	mut a := src[1..]
+	part := unsafe { a[..] }
+	tail := part[1..]
+	last := a.pop()
+	a[1] = 8
+	a << tail[0] + 7
+	assert last == 3 && tail[0] == 2 && tail[1] == 3
+	assert a[0] == 1 && a[1] == 8 && a[2] == 9
+}
 fn nested(flag bool) {
 	mut a := [1, 2, 3, 4]
 	b := a[1..]
@@ -6060,7 +6078,7 @@ fn stored() {
 	for bits in [32, 64] {
 		program := generate_partial('buffers.v', source, bits)!
 		assert program.skipped.len == 0, program.skipped.str()
-		assert program.obligations.count(it.description.starts_with('assertion')) == 6
+		assert program.obligations.count(it.description.starts_with('assertion')) == 9
 		for goal in program.obligations {
 			result := check(goal, config)!
 			assert result.status == .proved, '${goal.function_name}: ${goal.description}: ${result.detail}'
@@ -6116,6 +6134,46 @@ fn wrapped() {
 	mut a := [1, 2, 3]
 	part := (a[1..])
 	a[1] = 9
+	assert part[0] == 2
+}
+fn conditional_pop(flag bool) {
+	mut a := [1, 2, 3]
+	part := (a[1..])
+	old := part[0]
+	if flag { a.pop() }
+	a[1] = 9
+	assert part[0] == old
+}
+fn new_view() {
+	mut a := [1, 2, 3]
+	first := (a[..])
+	a.pop()
+	second := (a[..])
+	a[0] = 9
+	assert second[0] == first[0]
+}
+fn unmanaged() {
+	mut a := [1, 2, 3]
+	part := (a[..])
+	old := part[0]
+	unsafe { a.flags.clear(.managed) }
+	a.pop()
+	a[0] = 9
+	assert part[0] == old
+}
+fn assigned_flags() {
+	mut a := [1, 2, 3]
+	unsafe { a.flags = .noshrink }
+	part := (a[..])
+	old := part[0]
+	a.pop()
+	a[0] = 9
+	assert part[0] == old
+}
+fn changed_stride() {
+	mut a := [u8(1), 2, 3, 4]
+	unsafe { a.element_size = 2 }
+	part := (a[1..2])
 	assert part[0] == 2
 }
 fn touch(mut a []int) []int {
@@ -6207,10 +6265,12 @@ fn shared_argument(flag bool) {
 			}
 		}
 		failures.sort()
-		assert failures == ['hidden_call assertion', 'hidden_source assertion', 'independent assertion',
-			'nested assertion', 'past element index is in bounds', 'rebound assertion',
-			'shared_argument assertion', 'shared_block assertion', 'shared_branch assertion',
-			'shared_copy assertion', 'shared_value assertion', 'shortened element index is in bounds',
+		assert failures == ['assigned_flags assertion', 'changed_stride assertion',
+			'conditional_pop assertion', 'hidden_call assertion', 'hidden_source assertion',
+			'independent assertion', 'nested assertion', 'new_view assertion',
+			'past element index is in bounds', 'rebound assertion', 'shared_argument assertion',
+			'shared_block assertion', 'shared_branch assertion', 'shared_copy assertion',
+			'shared_value assertion', 'shortened element index is in bounds', 'unmanaged assertion',
 			'wrapped assertion', 'wrong assertion'], failures.str()
 	}
 }

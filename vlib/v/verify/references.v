@@ -112,6 +112,14 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State, mut arra
 			if expr.kind == .index && expr.value == 'range' {
 				return g.string_slice(expr, lhs.value, mut state)
 			}
+			// Parentheses and a single-expression unsafe block can suppress
+			// the implicit clone. Keep the initial cells as a shared view.
+			if expr.kind in [.paren, .block] {
+				inner := g.a.node(g.unwrap_value(id))
+				if source := g.scalar_slice_source(inner, state) {
+					return g.array_view(inner, source.value, lhs.value, false, mut state)
+				}
+			}
 			if expr.kind == .array_literal {
 				return g.array_literal(expr, false, lhs.value, mut state)
 			}

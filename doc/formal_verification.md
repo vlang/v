@@ -925,11 +925,19 @@ and the operands have no side effects. The index and the stored or appended valu
 can use built-in integer arithmetic. For example, with `i := 1`, both
 `a[i + 1] = tail[0] + 5` and `a << tail[0] + 2` leave `tail[0] == 3`.
 
-An enclosing `unsafe` block or parentheses around the slice expression can also
-leave the buffer shared. After a possible write to shared storage, the verifier
-keeps the slice's length and forgets its elements.
-The built-in `a.pop()` leaves a saved slice intact. Allocation and capacity management
-are outside the proof.
+Parentheses or an enclosing `unsafe` block can leave the buffer shared. For
+`part := (a[1..])` or `part := unsafe { a[1..] }`, the verifier tracks the initial
+elements. A possible write to shared storage makes those elements unknown but
+preserves the slice's length.
+
+The built-in `a.pop()` leaves a saved slice intact. When a managed local array
+has outstanding slices, the runtime detaches the shortened array. For example,
+after `mut a := [1, 2, 3]`, `part := (a[1..])` and `a.pop()`, setting `a[1] = 8`
+and appending `9` leave `part[0] == 2` and `part[1] == 3`. The verifier requires
+known storage and an intact array header to track this separation. Changing
+`a.flags` or `a.offset` can disrupt slice tracking. Assigning to `a.data` or
+`a.element_size` makes the element values unknown. Allocation and capacity
+management are outside the proof.
 
 The built-in methods `a.first()` and `a.last()` require a nonempty array. The verifier
 checks this at each call on a modeled array. For tracked scalar elements, it reads

@@ -1506,12 +1506,16 @@ fn (mut g Generator) receiver_method_call(node &flat.Node, callee &flat.Node, lo
 	if value.type_name in [array_flags_type, 'ArrayFlags'] && value.typ == .opaque
 		&& method in ['has', 'all', 'is_empty', 'set', 'clear', 'toggle']
 		&& !g.a.children_of(node)[1..].any(g.can_change(it) || g.can_panic(it)) {
-		// The flags of an array header are not modeled.
-		return if method in ['has', 'all', 'is_empty'] {
-			g.fresh_scalar(g.source_text(node), .boolean)
-		} else {
-			Value{ typ: .void }
+		if method in ['has', 'all', 'is_empty'] {
+			return g.fresh_scalar(g.source_text(node), .boolean)
 		}
+		// Clearing .managed can prevent pop from detaching the buffer.
+		if root := g.address_root(receiver_id) {
+			g.array_buffers.delete(state.bindings[root].value.term)
+		} else {
+			g.array_buffers.clear()
+		}
+		return Value{ typ: .void }
 	}
 	if method in ['filter', 'any', 'all', 'count', 'map'] && node.children_count == 2
 		&& value.alias_name == '' && (value.typ == .array

@@ -963,14 +963,7 @@ fn (mut g Generator) translate_call(node &flat.Node, local string, mut state Sta
 						}
 						if '${local} ${value.term}' in g.record_arrays { return value }
 					}
-					term := g.array_term(value.element_type, value.term)
-					if value.element_type != .opaque {
-						// The clone starts with the same cells, including any
-						// not yet read from a saved slice, in a new buffer.
-						g.array_buffers[term] = term
-						if origin := g.array_copies[value.term] { g.array_copies[term] = origin }
-					}
-					return Value{ ...value, term: term }
+					return Value{ ...value, term: g.copied_array_term(value) }
 				}
 				if value.typ == .opaque && container_kind(value.type_name) in ['array', 'map']
 					&& !value.pointer {

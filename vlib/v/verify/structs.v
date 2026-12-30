@@ -1632,8 +1632,12 @@ fn (mut g Generator) assign_header(node &flat.Node, lhs &flat.Node, name string,
 		return g.failure(lhs, 'expected a struct field')
 	}
 	g.forget_value(rhs_id, mut state)!
-	if lhs.value in ['data', 'str'] {
-		// The buffer is any memory now.
+	if lhs.value in ['flags', 'offset'] {
+		// The runtime uses both to locate the managed buffer's slice marker.
+		g.array_buffers.delete(state.bindings[name].value.term)
+	}
+	if lhs.value in ['data', 'str', 'element_size'] {
+		// Changing the base address or stride invalidates the element mapping.
 		value := state.bindings[name].value
 		g.shares_locals = true
 		g.aliases_memory = true

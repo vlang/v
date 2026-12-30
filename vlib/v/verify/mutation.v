@@ -431,6 +431,17 @@ fn (mut g Generator) array_term(element Scalar, term string) string {
 	return symbol
 }
 
+// A private copy starts with the same cells, including any not yet read
+// from a saved slice. Its buffer identity belongs to the new term alone.
+fn (mut g Generator) copied_array_term(array Value) string {
+	term := g.array_term(array.element_type, array.term)
+	if array.element_type != .opaque {
+		g.array_buffers[term] = term
+		if origin := g.array_copies[array.term] { g.array_copies[term] = origin }
+	}
+	return term
+}
+
 fn (g &Generator) mutable_array(owner &flat.Node, state State) !Value {
 	binding := state.bindings[owner.value] or { return g.failure(owner, 'unknown array local') }
 	if owner.kind != .ident || owner.children_count != 0 || !binding.is_mut || binding.value.typ != .array {
@@ -539,9 +550,17 @@ fn (mut g Generator) pop_element(node &flat.Node, name string, array Value, mut 
 		g.define('(bvsub ${array.length} (_ bv1 ${g.word_bits}))', .integer).term
 	}
 	last := g.read_element(node, array, length)
+	// Built-in pop detaches a managed buffer with outstanding slices.
+	// Keep the old term for the slices and for paths that skipped the pop.
+	term := if g.shares_locals && g.escaped[name] && !g.aliases_memory
+		&& !g.escaped_terms[array.term] && array.term in g.array_buffers {
+		g.copied_array_term(array)
+	} else {
+		array.term
+	}
 	state.bindings[name] = Binding{
 		...state.bindings[name]
-		value: Value{ ...array, length: length }
+		value: Value{ ...array, term: term, length: length }
 	}
 	return last
 }

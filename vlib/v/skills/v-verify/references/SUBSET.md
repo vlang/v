@@ -74,6 +74,11 @@ can share its buffer. The verifier keeps the nested slice's elements across
 simple indexed writes and appends to the original array. The index and the
 value can use built-in integer arithmetic without side effects.
 
+Parentheses or `unsafe` around a slice expression can leave it sharing the
+original buffer. The verifier tracks the initial elements of a saved view.
+For a managed local array, the built-in `pop()` separates the shortened array
+from existing views, so later stores and appends leave those views intact.
+
 ```v compile
 module main
 
@@ -99,6 +104,16 @@ fn main() {
 	saved := b[..].clone()
 	b[1] = 8
 	assert saved[0] == 7 && saved[1] == 3
+
+	mut values := [1, 2, 3]
+	view := (values[1..])
+	all := unsafe { values[..] }
+	assert view[0] == 2 && all[2] == 3
+	values.pop()
+	values[1] = 8
+	values << 9
+	assert view[0] == 2 && view[1] == 3
+	assert all[1] == 2 && all[2] == 3
 }
 ```
 
