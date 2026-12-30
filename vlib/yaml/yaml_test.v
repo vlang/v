@@ -822,6 +822,40 @@ fn test_to_yaml_quotes_keys_consistently() ! {
 	assert out.contains('"a.b":')
 }
 
+fn test_value_quoted_key_with_brackets() ! {
+	doc := parse_text('
+"a[0]": 5
+a: [[10, 11], 20]
+"d[0]": [7, {"g[1]": 9}]
+"é[0]": 12
+"é": [13, 14]
+')!
+	assert doc.value('"a[0]"').int() == 5
+	assert doc.value("'a[0]'").int() == 5
+	assert doc.value('"d[0]"[0]').int() == 7
+	assert doc.value('"d[0]".[1]."g[1]"').int() == 9
+	assert doc.value('"é[0]"').int() == 12
+	// Brackets outside of the quotes still select array elements.
+	assert doc.value('a[0][1]').int() == 11
+	assert doc.value('"a"[0][1]').int() == 11
+	assert doc.value('"a".[1]').int() == 20
+	assert doc.value('é[1]').int() == 14
+	assert doc.value('"a[1]"') is Null
+	root := parse_text('[1, 2]')!
+	assert root.value('[0]').int() == 1
+	if value := root.value_opt('"[0]"') {
+		assert false, 'expected an error for a quoted index, got ${value}'
+	}
+}
+
+fn test_value_keys_starting_with_a_control_character() ! {
+	doc := parse_text('"\\x01ctl": 20\n"\\x01l": [21, 22]\nctl: 1\n')!
+	assert doc.value('\x01ctl').int() == 20
+	assert doc.value('"\x01ctl"').int() == 20
+	assert doc.value('\x01l[1]').int() == 22
+	assert doc.value('ctl').int() == 1
+}
+
 fn test_value_returns_null_for_missing_path() ! {
 	doc := parse_text('a: 1\nb:\n  c: 2\n')!
 	assert doc.value('z') is Null
