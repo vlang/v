@@ -92,7 +92,8 @@ compatibility compiler. `v_run` continues to request the text form.
 `v_format` returns parser diagnostics for malformed source and leaves the file
 untouched, including when `write: true` is requested.
 
-`v_rename_symbol` includes named struct initializer and update keys, so renaming a
+`v_rename_symbol` rejects V keywords such as `match` as the new name.
+It includes named struct initializer and update keys, so renaming a
 field also updates values initialized with that field name.
 
 ## Resources
