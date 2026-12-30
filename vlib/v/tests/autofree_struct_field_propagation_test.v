@@ -80,6 +80,6 @@ fn test_autofree_drops_copied_field_on_propagation() {
 	// Both locals and their copies, plus the empty list buffer.
 	assert option_trace.count('free ptr:') == 5, out.output
 	lookup_trace := out.output.all_after('LOOKUP\n').all_before('FINISH\n')
-	// The local, the copy and the empty list buffer.
-	assert lookup_trace.count('free ptr:') == 3, out.output
+	// The local, the copy, the empty list buffer and the error.
+	assert lookup_trace.count('free ptr:') == 4, out.output
 }

@@ -4069,7 +4069,8 @@ fn (mut tc TypeChecker) ownership_errors_are_fresh(id flat.NodeId, returns_error
 	if node.kind in [.spawn_expr, .comptime_if, .comptime_for, .asm_stmt] { return false }
 	if node.kind == .or_expr && node.children_count > 0 {
 		if node.value == '?' { return false }
-		if node.value == '!' && !tc.ownership_fresh_errors_call(tc.a.child(node, 0), path) {
+		if node.value == '!' && !tc.ownership_is_missing_element_read(tc.a.child(node, 0))
+			&& !tc.ownership_fresh_errors_call(tc.a.child(node, 0), path) {
 			return false
 		}
 	}
@@ -4077,6 +4078,25 @@ fn (mut tc TypeChecker) ownership_errors_are_fresh(id flat.NodeId, returns_error
 		return tc.ownership_returned_errors_are_fresh(tc.a.child(node, 0), returns_error, path)
 	}
 	return tc.ownership_child_errors_are_fresh(node, returns_error, path)
+}
+
+// ownership_is_missing_element_read reports a read such as `m[key]` in `m[key]!`. If the element
+// does not exist, the compiler makes a new error with a literal message.
+fn (tc &TypeChecker) ownership_is_missing_element_read(id flat.NodeId) bool {
+	value := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(value) { return false }
+	node := tc.a.node(value)
+	if node.kind != .index || node.children_count != 2 || node.value == 'range' { return false }
+	base := unwrap_pointer(tc.resolve_type(tc.a.child(node, 0)))
+	element := if base is Map {
+		base.value_type
+	} else if base is Array {
+		base.elem_type
+	} else {
+		return false
+	}
+	// An element that is an option or a result can have the error of another owner.
+	return unalias_type(element) !is OptionType && unalias_type(element) !is ResultType
 }
 
 fn (mut tc TypeChecker) ownership_child_errors_are_fresh(node &flat.Node, returns_error bool, path []int) bool {
@@ -4141,6 +4161,11 @@ fn (mut tc TypeChecker) ownership_returned_errors_are_fresh(id flat.NodeId, retu
 	// its children.
 	if !tc.ownership_errors_are_fresh(value, returns_error, path) { return false }
 	if unalias_type(typ) is ResultType {
+		// The check above covers the error of `return m[key]!`.
+		if node.kind == .or_expr && node.value == '!' && node.children_count > 0
+			&& tc.ownership_is_missing_element_read(tc.a.child(node, 0)) {
+			return true
+		}
 		return tc.ownership_fresh_errors_call(value, path)
 	}
 	return true
