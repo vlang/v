@@ -18669,6 +18669,18 @@ fn (mut tc TypeChecker) resolve_generic_call_arg_type(id flat.NodeId) Type {
 			}
 		}
 	}
+	if node.kind == .array_literal && node.children_count > 0
+		&& tc.type_text_has_generic_placeholder(typ.source_type_id()) {
+		// An array literal of generic calls (`one_of([constant('a')])`) is typed
+		// from its elements' open return types (`[]Gen[T]`, with constant's `T`),
+		// so the enclosing call would bind its own parameter to that placeholder.
+		// Type it from its first element, specialized as a nested call is above.
+		elem := tc.resolve_generic_call_arg_type(tc.a.child(node, 0))
+		if !type_contains_unknown(elem) && !tc.type_text_has_generic_placeholder(elem.source_type_id()) {
+			typ = tc.array_of(elem)
+			tc.remember_expr_type(id, typ)
+		}
+	}
 	if type_contains_unknown(typ) {
 		if node.kind == .call && node.children_count >= 2 {
 			callee := tc.a.child_node(node, 0)
