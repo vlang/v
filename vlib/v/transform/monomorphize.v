@@ -11402,8 +11402,13 @@ fn (t &Transformer) infer_generic_fn_type_args(param_id u32, arg_id u32, mut inf
 		t.infer_generic_type_args(source_type_syntax(p_param).parameter_type(),
 			source_type_syntax(a.function_params()[i]).parameter_type(), mut inferred)
 	}
-	if p.function_result() != 0 && a.function_result() != 0 {
-		t.infer_generic_type_args(p.function_result(), a.function_result(), mut inferred)
+	result := p.function_result()
+	if result == 0 { return }
+	if a.function_result() != 0 {
+		t.infer_generic_type_args(result, a.function_result(), mut inferred)
+	} else if flat.source_type_query(result).has(.generic_fn_name) {
+		// An omitted callback return type binds a direct result parameter to void.
+		t.infer_generic_type_args(result, flat.source_type_void, mut inferred)
 	}
 }
 
