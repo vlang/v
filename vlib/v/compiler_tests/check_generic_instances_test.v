@@ -62,8 +62,7 @@ fn main() {
 
 fn test_required_fields_in_empty_generic_struct_literals() {
 	mut checks := generic_literal_checks
-	zero_source := required_field_program.replace('return T{}', 'return $zero(T)')
-	zero := spawn compile_generic_program('explicit_generic_zero', zero_source, ['run'])
+	zero := spawn run_generic_literal_case('explicit_zero')
 	results := checks.get()
 	valid := zero.wait()
 	for result in results {
@@ -175,9 +174,9 @@ fn test_specialized_struct_spreads_reject_invalid_overrides_and_sources() {
 	}
 }
 
-fn test_specialized_struct_literals_preserve_defaults_spreads_and_options() {
-	result := compile_generic_program('struct_literal_values', '
-struct Config {
+// Keep the defaults and option checks on a different type from the explicit zero case.
+const literal_values_program = '
+struct ValueConfig {
 	name string @[required]
 	count int = 42
 }
@@ -198,22 +197,19 @@ fn present_default[T]() ?T {
 	return $zero(T)
 }
 
-fn main() {
-	base := config[Config]("name")
+fn check_values() {
+	base := config[ValueConfig]("name")
 	assert base.count == 42
 	updated := with_count(base, 9)
 	assert updated.name == base.name
 	assert updated.count == 9
 	assert optional[User]() == none
-	present := present_default[Config]() or { panic("missing value") }
+	present := present_default[ValueConfig]() or { panic("missing value") }
 	assert present.count == 42
 }
-', ['run'])
-	assert result.exit_code == 0, result.output
-}
+'
 
-fn test_specialized_literals_in_comptime_for_and_callback_iteration() {
-	valid := '
+const literal_callback_program = '
 struct Item { count int }
 fn make[T]() T {
 	\u0024for field in T.fields { return T{count: 3} }
@@ -225,9 +221,52 @@ fn sum[T](items []T) int {
 	for item in get() { total += item.count }
 	return total
 }
-fn main() { assert sum([make[Item]()]) == 3 }
+fn check_callback() { assert sum([make[Item]()]) == 3 }
 '
-	run := spawn compile_generic_program('deferred_literal_callback', valid, ['run'])
+
+const generic_literal_dir = os.join_path(os.vtmp_dir(), 'v_generic_literal_values_${os.getpid()}')
+
+const generic_literal_bin = os.join_path(generic_literal_dir, 'program' + $if windows { '.exe' } $else { '' })
+
+// Build on first use and run each case in its own process.
+const generic_literal_build = sync.new_lazy_lock[os.Result](fn () os.Result {
+	os.mkdir_all(generic_literal_dir) or { panic(err) }
+	path := os.join_path(generic_literal_dir, 'main.v')
+	zero := required_field_program.replace('return T{}', 'return $zero(T)').replace_once('fn main()', 'fn check_zero()')
+	source := generic_prelude + zero + literal_values_program + literal_callback_program + '
+fn main() {
+	match arguments()[1] {
+		"explicit_zero" { check_zero() }
+		"values" { check_values() }
+		"callback" { check_callback() }
+		else { panic("unknown generic literal case") }
+	}
+}
+'
+	os.write_file(path, source) or { panic(err) }
+	return os.exec([@VEXE, '-nocolor', '-o', generic_literal_bin, path])
+})
+
+fn testsuite_end() {
+	os.rmdir_all(generic_literal_dir) or {}
+}
+
+fn run_generic_literal_case(name string) os.Result {
+	mut build := generic_literal_build
+	result := build.get()
+	if result.exit_code != 0 {
+		return result
+	}
+	return os.exec([generic_literal_bin, name])
+}
+
+fn test_specialized_struct_literals_preserve_defaults_spreads_and_options() {
+	result := run_generic_literal_case('values')
+	assert result.exit_code == 0, result.output
+}
+
+fn test_specialized_literals_in_comptime_for_and_callback_iteration() {
+	run := spawn run_generic_literal_case('callback')
 	invalid := '
 struct Item { count int }
 fn make[T]() T {
