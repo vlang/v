@@ -160,6 +160,7 @@ pub fn mv_by_cp(source string, target string, opts MvParams) ! {
 
 // mv moves `source` into an existing directory or renames it to `target`.
 // If renaming fails, mv falls back to copying and removing the source.
+// A directory is copied under its original name inside an existing target directory.
 pub fn mv(source string, target string, opts MvParams) ! {
 	if !opts.overwrite && exists(target) {
 		return error('target path already exist')
@@ -169,7 +170,17 @@ pub fn mv(source string, target string, opts MvParams) ! {
 	} else {
 		target
 	}
-	rename(source, destination) or { mv_by_cp(source, target, opts)! }
+	rename(source, destination) or {
+		// cp_all appends the source name for files only.
+		if is_dir(source) {
+			if is_link(destination) {
+				return err
+			}
+			mv_by_cp(source, destination, opts)!
+		} else {
+			mv_by_cp(source, target, opts)!
+		}
+	}
 }
 
 // read_lines reads the file in `path` into an array of lines.
