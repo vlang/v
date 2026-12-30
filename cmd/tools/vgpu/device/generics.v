@@ -92,43 +92,7 @@ fn method_family(g Generics, name u32, file u32) u32 {
 	return 0
 }
 
-fn generic_owner(g Generics, name u32, file u32) u32 {
-	mut mod_id := generic_module(g, file)
-	if name >= g.files[file] + 2 && g.tokens[name - 1].kind == `.` {
-		mut i := g.files[file]
-		if g.tokens[i].kind == `@` { i += 4 }
-		if !spelling(g.src, g.tokens[i], 'module') { return 0 }
-		i += 2
-		mut found := false
-		for spelling(g.src, g.tokens[i], 'import') {
-			i++
-			start := i
-			for g.tokens[i + 1].kind == `.` { i += 2 }
-			last := i
-			if spelling(g.src, g.tokens[i + 1], 'as') { i += 2 }
-			if same_spelling(g.src, g.tokens[i], g.tokens[name - 2]) {
-				mut f := u32(0)
-				for f < g.count {
-					id := generic_module(g, f)
-					if id != 0 && (id & builtin_scope) == 0 {
-						mut j := u32(0)
-						for j <= last - start && same_spelling(g.src, g.tokens[id + j], g.tokens[start + j]) {
-							j++
-						}
-						if j > last - start && g.tokens[id + j].kind != `.` {
-							mod_id = id
-							found = true
-							break
-						}
-					}
-					f++
-				}
-				break
-			}
-			i++
-		}
-		if !found { return method_family(g, name, file) }
-	}
+fn module_template(g Generics, name u32, mod_id u32) u32 {
 	mut d := g.first
 	for d < g.instances {
 		if g.work[d + 4] == d && g.tokens[g.work[d + 1] - 1].kind != `)` && generic_module(g, g.work[d + 3]) == mod_id
@@ -138,6 +102,53 @@ fn generic_owner(g Generics, name u32, file u32) u32 {
 		d += decl_words
 	}
 	return 0
+}
+
+fn generic_owner(g Generics, name u32, file u32) u32 {
+	qualified := name >= g.files[file] + 2 && g.tokens[name - 1].kind == `.`
+	mut key := name
+	if qualified {
+		key -= 2
+	} else {
+		owner := module_template(g, name, generic_module(g, file))
+		if owner != 0 { return owner }
+	}
+	found := find_import(g.src, g.tokens, g.files[file], g.tokens[key], !qualified)
+	if found.first == 0 {
+		if qualified { return method_family(g, name, file) }
+		return 0
+	}
+	id := module_for_path(g.src, g.tokens, g.files, g.count, found.first, found.last)
+	if id == 0 { return 0 }
+	return module_template(g, name, id)
+}
+
+// Expansion removes the original declaration. Retain its spelling and
+// source position in the selection so later lookups can find all instances.
+fn bind_template_imports(mut g Generics, file u32) {
+	mut i := imports_start(g.src, g.tokens, g.files[file])
+	for spelling(g.src, g.tokens[i], 'import') {
+		spec := read_import(g.src, g.tokens, i + 1)
+		if spec.next == 0 { return }
+		if spec.items != 0 {
+			id := module_for_path(g.src, g.tokens, g.files, g.count, i + 1, spec.last)
+			mut j := spec.items
+			for id != 0 && j < spec.next - 1 {
+				owner := module_template(g, j, id)
+				if owner != 0 {
+					name := g.work[owner + 1]
+					if name < g.work[owner] + 2 || !spelling(g.src, g.tokens[name - 2], 'pub') {
+						generic_error(mut g, j, 9)
+						return
+					}
+					t := g.tokens[name]
+					g.tokens[j] = Token{t.start, t.end, u32(Kind.template_import)}
+				}
+				j += 2
+			}
+		}
+		i = spec.next
+	}
 }
 
 fn collect_templates(mut g Generics, file u32) {
@@ -249,7 +260,7 @@ fn collect_templates(mut g Generics, file u32) {
 			generic_error(mut g, name, 11)
 			return
 		}
-		if !method && !explicit_method && generic_owner(g, name, file) != 0 {
+		if !method && !explicit_method && module_template(g, name, generic_module(g, file)) != 0 {
 			generic_error(mut g, name, 4)
 			return
 		}
@@ -376,6 +387,12 @@ fn specialize_templates(mut g Generics) {
 		file++
 	}
 	if g.instances == g.first { return }
+	file = 0
+	for file < g.count {
+		bind_template_imports(mut g, file)
+		if g.err != 0 { return }
+		file++
+	}
 	g.next = g.instances
 	mut d := g.first
 	for d < g.instances {

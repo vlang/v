@@ -35,18 +35,17 @@ GPU_NOINLINE void order_startup(Input b, uint count, GLOBAL uint *order) {
                 for (uint k = 0; k < files; k++) {
                     if (reachable[k] != 1) continue;
                     reachable[k] = 2;
-                    uint i = b.files[k];
-                    if (has_globals(b, i)) i += 4;
-                    if (word(b, i, "module")) i += 2;
+                    uint i = imports_start(b.src, b.tokens, b.files[k]);
                     while (word(b, i, "import")) {
-                        uint mod = imported_module(b, i+1);
+                        ImportSpec spec = read_import(b.src, b.tokens, i+1);
+                        uint mod = imported_module(b, i+1, spec.last);
                         for (uint m = 0; m < files; m++) {
                             if (!reachable[m] && file_module(b, m) == mod) {
                                 reachable[m] = 1;
                                 changed = true;
                             }
                         }
-                        i = import_qualifier(b, import_end(b, i+1)) + 1;
+                        i = spec.next;
                     }
                 }
             }

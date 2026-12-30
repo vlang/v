@@ -1549,7 +1549,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     c.i += 2;
                 }
                 if (t[c.i].kind != Name || t[c.i+1].kind != '(') return 8;
-                uint slot = function_slot(c.b, c.i, mod, false);
+                uint slot = lookup_slot(c.b, c.i, c.file, mod, qualified);
                 if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
                 uint id = c.b.object[slot]-1;
                 Function fn = c.b.functions[id];
@@ -1633,7 +1633,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint arg = type_argument(c.b, c.i+2, c.b.functions[c.function_id]);
                 uint bytes = scalar_layout(c.b.src, t[arg]) & 15;
                 if (!bytes) {
-                    uint slot = function_slot(c.b, arg, file_module(c.b, c.file), false);
+                    uint slot = lookup_slot(c.b, arg, c.file, file_module(c.b, c.file), false);
                     if (slot == table_size(c.b) || !c.b.object[slot]) return 18;
                     Function f = c.b.functions[c.b.object[slot]-1];
                     if (f.kind == IntegerAlias) bytes = scalar_layout(c.b.src, t[f.name+2]) & 15;
@@ -2029,10 +2029,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint err = enum_member(c, type);
                 if (err) return err;
             } else if (k == Name && (qualified || lookup(c, c.i) < 0)) {
-                uint slot = external ? function_slot(c.b, c.i, mod, true) : lookup_slot(c.b, c.i, mod, qualified);
+                uint slot = external ? function_slot(c.b, c.i, mod, true) : lookup_slot(c.b, c.i, c.file, mod, qualified);
                 if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
                 uint fn = concrete_function(c, c.b.object[slot]-1, c.i);
                 if (fn == c.b.state->capacity) return 10;
+                if (!external && file_module(c.b, c.b.functions[fn].file) != mod &&
+                    file_module(c.b, c.b.functions[fn].file) != builtin_scope) qualified = true;
                 if (qualified && !external && !is_exported(c.b.functions[fn])) return 9;
                 if (c.b.functions[fn].kind == StructDecl && t[c.i+1].kind == '.' &&
                     t[c.i+2].kind == Name && t[c.i+3].kind == '(') {

@@ -15,6 +15,7 @@ fn generate_device_kernel() string {
 	return kernel_source('tokenize.v', $embed_file('device/tokenize.v').to_string()) or { panic(err) } +
 		kernel_source('builtins.v', $embed_file('device/builtins.v').to_string()) or { panic(err) } +
 		kernel_source('types.v', $embed_file('device/types.v').to_string()) or { panic(err) } +
+		kernel_source('imports.v', $embed_file('device/imports.v').to_string()) or { panic(err) } +
 		kernel_source('generics.v', $embed_file('device/generics.v').to_string()) or { panic(err) } +
 		kernel_source('arrays.v', $embed_file('device/arrays.v').to_string()) or { panic(err) } +
 		kernel_source('arm64.v', $embed_file('device/arm64.v').to_string()) or { panic(err) } +

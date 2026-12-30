@@ -340,6 +340,11 @@ build selectors are needed.
   the working directory for the standalone compiler). Imported files must declare the
   module named by the final path component. An alias such as `import lib.maths as numbers`
   changes the qualifier in that file to `numbers` and preserves the module identity.
+  A selective import such as `import lib.maths { product, Entry }` makes public functions
+  and types available by name in that file. Both `product()` and `maths.product()` refer to
+  the same declaration. Separate names with commas. A trailing comma is optional.
+  Constants still require a qualifier. Duplicate selections and conflicts with local
+  module declarations are rejected.
 - A directive such as `#flag darwin @VEXEROOT/vlib/os/execute_capture_nix.o` adds a prebuilt
   object to the link. The device selects `darwin` and `macos` and returns path spans alongside
   the Mach-O object. The bootstrap resolves paths under the V source root. The standalone

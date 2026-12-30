@@ -557,6 +557,99 @@ fn main() {
 	}
 }
 
+fn test_metal_selective_imports() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_selective_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'lib', 'maths'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.mkdir(os.join_path(dir, 'other'))!
+		os.write_file(os.join_path(dir, 'lib', 'maths', 'calc.v'), 'module maths
+pub struct Entry { pub: n int }
+pub type NodeId = i32
+pub enum Color { red blue }
+pub const answer = 42
+pub fn product() int { return 21 }
+fn hidden() int { return 44 }
+pub fn value(e Entry) int { return e.n }
+pub fn identity[T](x T) T { return x }
+pub struct Box[T] { pub: value T }
+pub fn choose[A,B](a A, b B) A { return a }
+struct PrivateBox[T] { n T }
+@[noinit]
+pub struct Locked {}
+fn Entry.bar() int { return 1 }
+')!
+		os.write_file(os.join_path(dir, 'other', 'other.v'), 'module other
+fn init() { println(2) }
+pub fn product() int { return 12 }
+')!
+		file := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'program')
+		os.write_file(file, "module main
+import lib.maths { product, Entry, NodeId, Color, identity, value, Box, choose, }
+import other as alt
+const result = product()
+fn init() { println(1) }
+fn double(e Entry) int { return value(e) * 2 }
+fn main() {
+	e := Entry{n: product()}
+	println(double(e))
+	println(maths.product())
+	println(alt.product())
+	println(int(NodeId(45)))
+	println(int(Color.blue))
+	println(identity[int](7))
+	x := Box[int]{value: 11}
+	y := maths.Box[string]{value: 'box'}
+	println(x.value)
+	println(y.value)
+	println(choose[int, string](19, 'x'))
+	println(result)
+}
+")!
+		build(file, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '2\n1\n42\n21\n12\n45\n1\n7\n11\nbox\n19\n21'
+		for invalid in [
+			'lib.maths { hidden } fn main() {}',
+			'lib.maths { missing } fn main() {}',
+			'lib.maths { answer } fn main() { println(answer) }',
+			'lib.maths { product, product } fn main() {}',
+			'lib.maths { product } import other { product } fn main() {}',
+			'lib.maths { product } fn product() int { return 1 } fn main() {}',
+			'lib.maths { product } fn main() { println(identity[int](1)) }',
+			'lib.maths { Entry } fn main() { println(Entry.bar()) }',
+			'lib.maths { Locked } fn main() { x := Locked{} }',
+			'lib.maths { PrivateBox } fn main() { x := PrivateBox[int]{n: 1} }',
+			'lib.maths { product,, value } fn main() {}',
+		] {
+			os.write_file(file, 'module main\nimport ' + invalid)!
+			build(file, program + '.o') or { continue }
+			assert false, invalid
+		}
+		os.write_file(file, 'module main
+import lib.maths { product }
+fn main() { println(product() + more()) }
+')!
+		sibling := os.join_path(dir, 'more.v')
+		os.write_file(sibling, 'module main
+import other { product }
+fn more() int { return product() }
+')!
+		build(dir, program)!
+		local := os.exec([program])
+		assert local.exit_code == 0, local.output
+		assert local.output.trim_space() == '2\n33'
+		os.write_file(sibling, 'module main\nfn more() int { return product() }')!
+		build(dir, program + '.o') or {
+			assert err.msg().contains('unknown name'), err.msg()
+			return
+		}
+		assert false, 'a selection must not leak into a sibling file'
+	}
+}
+
 // Exercise compiler code as checked in, including its original signatures and bodies.
 fn launcher_function(file string, name string) !string {
 	return source_block(os.read_file(os.join_path(@VMODROOT, 'cmd', 'v', file))!, 'fn ${name}(')

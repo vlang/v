@@ -32,6 +32,7 @@ enum Kind as u32 {
 	right_shift
 	arrow
 	instance_range
+	template_import
 }
 
 fn digit(c u32) bool {
