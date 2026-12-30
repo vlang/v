@@ -97,21 +97,19 @@ pub fn (v1 Version) < (v2 Version) bool {
 // str returns the `string` representation of the `Version`.
 pub fn (ver Version) str() string {
 	common_string := '${ver.major}.${ver.minor}.${ver.patch}'
+
 	prerelease_string := if ver.prerelease.len > 0 { '-${ver.prerelease}' } else { '' }
 	metadata_string := if ver.metadata.len > 0 { '+${ver.metadata}' } else { '' }
+
 	return '${common_string}${prerelease_string}${metadata_string}'
 }
 
 // * Utilities.
+
 // coerce converts the `input` version to a `Version` struct.
 // Missing minor and patch components are filled with zero. Any contents after
-// the patch component are dropped except prerelease and build metadata, which are kept:
-/*
-Example:
-import semver
-v := semver.coerce('1.3-RC1-b2') or { semver.Version{} }
-assert v.str() == '1.3.0-RC1-b2'
-*/
+// the patch component are dropped except prerelease and build metadata, which are kept.
+// Example: assert semver.coerce('1.3-RC1-b2')!.str() == '1.3.0-RC1-b2'
 pub fn coerce(input string) !Version {
 	return coerce_version(input)
 }
