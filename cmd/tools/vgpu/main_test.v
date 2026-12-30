@@ -12343,3 +12343,19 @@ fn test_metal_large_function_index() ! {
 		assert result.output.trim_space() == '5000'
 	}
 }
+
+fn test_vgpu_job_device() {
+	$if vgpu_job ? {
+		$if macos && arm64 {
+			dev := new_vgpu_job_device()!
+			info := dev.info()
+			assert info.backend == 'metal'
+		} $else {
+			if _ := new_vgpu_job_device() {
+				assert false, 'expected error on non-metal platform'
+			} else {
+				assert err.msg() == 'vgpu_job requires Metal on arm64 macOS'
+			}
+		}
+	}
+}
