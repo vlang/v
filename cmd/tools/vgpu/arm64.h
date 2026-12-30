@@ -908,29 +908,32 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (slot >= 0) {
                     // Borrow the local for a call or a conditional output pointer.
                     uint local_type = c.types[slot];
-                    bool mask = local_type == U32 && depth && ops[depth-1].kind == Invoke &&
-                                c.b.functions[ops[depth-1].target].external;
+                    bool native_arg = depth && ops[depth-1].kind == Invoke &&
+                                      c.b.functions[ops[depth-1].target].external;
+                    bool mask = local_type == U32 && native_arg;
+                    bool clock = local_type == Timespec && native_arg;
                     if (mask && !c.writable[slot]) {
                         // os.signal_ignore_internal initializes a local mask through libc.
                         uint name = c.b.functions[ops[depth-1].target].name;
                         if (!word(c.b, name, "sigemptyset") && !word(c.b, name, "sigaddset") &&
                             !word(c.b, name, "sigprocmask")) return 10;
                     }
-                    if (!mask && (!c.writable[slot] || (local_type != Int && local_type != I32))) return 10;
+                    if (!mask && !clock && (!c.writable[slot] || (local_type != Int && local_type != I32))) return 10;
                     bool argument = depth && (ops[depth-1].kind == Invoke ||
                                                ops[depth-1].kind == InvokePointer);
                     if (!argument && !(borrow_arm && !depth && t[c.i+2].kind == '}')) return 18;
                     local_address(c, uint(slot));
-                    c.type = mask ? U32Pointer : local_type == Int ? IntPointer : I32Pointer;
+                    c.type = clock ? TimespecPointer : mask ? U32Pointer :
+                             local_type == Int ? IntPointer : I32Pointer;
                     c.i += 2;
                     emit(c, Push);
                     operand = false;
                     continue;
                 }
                 uint dest = read_type(c.b, next, false, c.file);
-                if ((dest == I32Pointer || dest == IntPointer || dest >= NamedPointer) &&
+                if ((dest == I32Pointer || dest == IntPointer || dest >= TimespecPointer) &&
                     t[next].kind == '(') {
-                    if (dest >= NamedPointer && !c.unsafe_depth) return 21;
+                    if (dest >= TimespecPointer && !c.unsafe_depth) return 21;
                     ops[depth++] = Operator{CastValue, dest, 0};
                     c.i = next+1;
                     continue;
@@ -1132,6 +1135,13 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 int slot = lookup(c, c.i);
                 if (slot < 0) return 9;
                 c.type = c.types[slot];
+                if (c.type == Timespec) {
+                    if (t[c.i+1].kind != '.') return 18;
+                    c.i += 2;
+                    if (word(c.b, c.i, "tv_nsec")) slot++;
+                    else if (!word(c.b, c.i, "tv_sec")) return 9;
+                    c.type = Int;
+                }
                 load_local(c, uint(slot), 0);
             } else return 8;
             c.i++;
@@ -1589,7 +1599,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             if (dest >= Opaque) {
                 if (dest == Opaque) {
                     if (!pointer_type(c.type)) return 18;
-                } else if (c.type != Nil && !(dest >= NamedPointer && c.type == Opaque)) return 18;
+                } else if (c.type != Nil && !(dest >= TimespecPointer && c.type == Opaque)) return 18;
                 c.type = dest;
                 c.i++;
                 continue;
@@ -1872,6 +1882,56 @@ GPU_NOINLINE uint branch_condition(LOCAL Builder &c, LOCAL Block &block) {
     return c.error;
 }
 
+// Place a Darwin timespec directly in two adjacent eight-byte frame slots.
+// This also gives nanosleep independent request and remainder buffers.
+GPU_NOINLINE uint timespec_local(LOCAL Builder &c, uint name, bool writable, int slot) {
+    GLOBAL Token *t = c.b.tokens;
+    bool declare = t[c.i].kind == Declare;
+    if (declare) {
+        if (slot >= 0) return 13;
+        if (c.locals > 62) return 11;
+        slot = int(c.locals);
+    } else if (slot < 0 || writable || !c.writable[slot] || c.types[slot] != Timespec) return 13;
+    c.i++;
+    int src = lookup(c, c.i);
+    if (src >= 0 && c.types[src] == Timespec) {
+        for (uint j = 0; j < 2; j++) {
+            load_local(c, uint(src)+j, 0);
+            store_local(c, uint(slot)+j);
+        }
+        c.i++;
+    } else {
+        if (!word(c.b, c.i, "C") || t[c.i+1].kind != '.' || !word(c.b, c.i+2, "timespec") ||
+            t[c.i+3].kind != '{') return 18;
+        c.i += 4;
+        if (t[c.i].kind == '}') {
+            emit(c, Store | (uint(slot) << 10) | 31); // str xzr
+            emit(c, Store | ((uint(slot)+1) << 10) | 31);
+        } else {
+            uint err = expression(c, false);
+            if (err) return err;
+            if (c.type != Int || t[c.i].kind != ',') return 18;
+            emit(c, Push);
+            c.i++;
+            err = expression(c, false);
+            if (err) return err;
+            if (c.type != Int || t[c.i].kind != '}') return 18;
+            store_local(c, uint(slot)+1);
+            emit(c, Pop);
+            store_local(c, uint(slot));
+        }
+        c.i++;
+    }
+    if (declare) {
+        c.names[slot] = c.names[slot+1] = name;
+        c.types[slot] = Timespec;
+        c.types[slot+1] = Int;
+        c.writable[slot] = writable;
+        c.locals += 2;
+    }
+    return c.error;
+}
+
 GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool noreturn) {
     GLOBAL Token *t = c.b.tokens;
     Block blocks[32];
@@ -2108,6 +2168,13 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
         uint name = c.i++;
         uint op = t[c.i].kind;
         int slot = lookup(c, name);
+        if ((op == Declare || op == '=') && t[c.i+1].kind == Name &&
+            ((word(c.b, c.i+1, "C") && t[c.i+2].kind == '.' && word(c.b, c.i+3, "timespec")) ||
+             (slot >= 0 && c.types[slot] == Timespec))) {
+            uint err = timespec_local(c, name, writable, slot);
+            if (err) return err;
+            continue;
+        }
         if (op == '[' && slot >= 0 && map_value(c.types[slot])) {
             if (writable || !c.writable[slot]) return 13;
             uint err = map_assignment(c, slot, c.types[slot], 64);

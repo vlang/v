@@ -512,6 +512,11 @@ fn main() ! {
 			'struct S {} fn (mut s S) reset() {} fn main() { s := S{} s.reset() }',
 			'fn C.first() &C.File fn C.close(fd &C.Dir) int fn main() { C.close(C.first()) }',
 			'fn bad(buffer array) {} fn main() {}',
+			'fn main() { println(1__234) }',
+			'fn main() { println(123_) }',
+			'struct C.timespec { tv_sec i32 tv_nsec int } fn main() {}',
+			'fn main() { t := C.timespec{0} }',
+			'fn main() { t := C.timespec{0, true} }',
 			'@[if race ?] fn bad() int { return 1 } fn main() {}',
 			'fn C.bad(fd i32, n ...int) fn main() { C.bad(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17) }',
 			'struct C.Bad { a [0]char } fn main() {}',
@@ -1548,6 +1553,37 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '30\n-1\n1\n12\n0\nv\n-1\ntrue\n3\n-1\n-1\n-1\nrun\ninput\n0\n256\n0\n3'
+	}
+}
+
+fn test_metal_darwin_sleep_and_timespec() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_clock_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		src := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'sleeping.c.v'))!
+		os.write_file(os.join_path(dir, 'main.c.v'), src.replace_once('module os', 'module main') + '
+fn main() {
+	sleep_ms(i64(1))
+	mut req := C.timespec{}
+	rem := C.timespec{4_294_967_298, 123_456}
+	req = rem
+	println(req.tv_sec)
+	println(req.tv_nsec)
+	req = C.timespec{req.tv_nsec, req.tv_sec}
+	println(req.tv_nsec)
+	println(rem.tv_sec)
+	invalid := C.timespec{0, 1_000_000_000}
+	println(C.nanosleep(&invalid, &rem))
+	println(C.errno == C.EINVAL)
+	println(C.EINTR)
+}
+')!
+		program := os.join_path(dir, 'clock')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4294967298\n123456\n4294967298\n4294967298\n-1\ntrue\n4'
 	}
 }
 

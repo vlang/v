@@ -72,7 +72,7 @@ GPU bool tokenize(Input b, uint begin, uint end) {
                 while (hex_digit(s[p]) < 16) p++;
             } else {
                 if (c == '0' && s[p] == 'o') p++;
-                while (digit(s[p])) p++;
+                while (digit(s[p]) || s[p] == '_') p++;
             }
             k = Number;
         } else if (c == '\'' || c == '"' || c == '`') {
@@ -285,10 +285,10 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // index, so equal spellings in different modules remain distinct.
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, SignalBinding, StructDecl };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
+    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
-    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, NamedPointer
+    Opaque = 1 << 30, IntPointer, I32Pointer, U32Pointer, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, CStrPointer, TimespecPointer, NamedPointer
 };
 
 GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
@@ -430,7 +430,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         // Only the V declaration names the pointee. Never inspect its C layout.
         if (word(b, i+1, "C") && b.tokens[i+2].kind == '.' && b.tokens[i+3].kind == Name) {
             i += 4;
-            return NamedPointer + (i-1);
+            return word(b, i-1, "timespec") ? TimespecPointer : NamedPointer + (i-1);
         }
         if (external || b.tokens[i+1].kind != Name) return Void;
         i++;
@@ -687,6 +687,7 @@ GPU_NOINLINE void declare_types(Input b) {
 // Only these explicit target constants are available without C headers.
 GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     // The Darwin FIONREAD request is also used in vlib/os/fd.c.v.
+    if (word(b, i, "EINTR")) return 4;
     if (word(b, i, "EINVAL")) return 22;
     if (word(b, i, "SIG_BLOCK")) return 1;
     if (word(b, i, "STDIN_FILENO")) return 0;
@@ -814,6 +815,11 @@ GPU_NOINLINE uint parse_integer(Input b, uint i, uint type, bool negative, LOCAL
     if (p >= token.end) return 17;
     value = 0;
     for (; p < token.end; p++) {
+        if (b.src[p] == '_') {
+            if (hex || octal || !digit(b.src[p-1]) || p+1 == token.end || !digit(b.src[p+1]))
+                return 17;
+            continue;
+        }
         uint d = b.src[p] - '0';
         if (hex) {
             d = hex_digit(b.src[p]);
@@ -1041,7 +1047,8 @@ GPU void index_program(Input b) {
             // These system directives accompany explicit V declarations.
             // No preprocessing or header lookup is needed.
             if (t[i].kind == '#' && word(b, i+1, "include") && t[i+2].kind == '<' &&
-                word(b, i+3, "dirent") && t[i+4].kind == '.' && word(b, i+5, "h") &&
+                (word(b, i+3, "dirent") || word(b, i+3, "time")) &&
+                t[i+4].kind == '.' && word(b, i+5, "h") &&
                 t[i+6].kind == '>') {
                 i += 7;
                 continue;
@@ -1106,11 +1113,20 @@ GPU void index_program(Input b) {
             if (word(b, i, "pub")) { f.exported = 1; i++; }
             if (f.attributes && !word(b, i, "fn")) return fail(b, i, 3);
             if (word(b, i, "struct") && word(b, i+1, "C") && t[i+2].kind == '.') {
-                // Validate V field declarations, but keep the C type opaque.
-                // Only &C.Name can cross the ABI, never an inferred record layout.
+                // C records remain opaque unless the target defines a layout.
+                // Darwin timespec has exactly two consecutive signed 64-bit fields.
                 i += 3;
                 if (t[i].kind != Name || t[i+1].kind != '{') return fail(b, i, 3);
+                bool clock = word(b, i, "timespec");
                 i += 2;
+                if (clock) {
+                    field_section(b, i, false);
+                    if (!word(b, i, "tv_sec") || !word(b, i+1, "int") ||
+                        !word(b, i+2, "tv_nsec") || !word(b, i+3, "int") || t[i+4].kind != '}')
+                        return fail(b, i, 3);
+                    i += 5;
+                    continue;
+                }
                 while (t[i].kind != '}') {
                     field_section(b, i, false);
                     if (t[i].kind != Name) return fail(b, i, 3);

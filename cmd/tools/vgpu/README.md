@@ -76,6 +76,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Escapes include `\n`, `\r`, `\t`, escaped quotes, backticks, dollar signs and backslashes.
   Braced interpolation accepts plain string constants such as `${module_name.flag}`.
   Decimal, octal and hexadecimal literals default to signed 64-bit `int` on Darwin arm64.
+  Decimal literals may use underscores between digits, as in `1_000_000`.
   Use a cast such as `i32(-2147483648)`, `u32(0o700)` or `u8(0xff)` for other widths or
   signedness. The types `i64`, `uint` and `u64` also use 64 bits. Byte, 16-bit and `i32`
   arithmetic wrap at the selected width. Mixed `int` and `i32` operations widen to `int`.
@@ -170,7 +171,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Its `.data` supplies a native `&&char` argument.
   V declarations of `struct C.Name` may have `@[typedef]`, scalar or pointer fields, named
   callback fields and fixed arrays of integers or `char`. The compiler accepts `<dirent.h>`.
-  These types remain opaque. Only pointers can be used, without field access.
+  Except for Darwin `C.timespec`, these types remain opaque and support only pointers.
   The caller must declare the correct ABI. The target defines the Darwin error numbers
   `C.EPERM`, `C.ENOENT`, `C.EACCES`, `C.EEXIST` and `C.ENOTDIR`, plus the `C.FIONREAD`
   request for `C.ioctl`. A C call can borrow a mutable local `int` as a `voidptr` using `&n`.
@@ -181,6 +182,9 @@ build defines. Use explicit input files when other build selectors are needed.
   uses an `if` expression to select a local `&i32` or a typed nil pointer. In an `unsafe`
   block, `*status = value` writes the pointee's declared width and `&C.rusage(ptr)`
   converts a `voidptr` to a named C pointer.
+- Darwin `C.timespec{}` and `C.timespec{seconds, nanoseconds}` locals occupy two adjacent
+  64-bit slots. Read `.tv_sec` and `.tv_nsec`, assign a new value, or pass the address to
+  `C.nanosleep`. The target recognizes `<time.h>` and `C.EINTR`.
 - Darwin mapping calls use explicit V declarations. The target recognizes the
   `<sys/mman.h>` directive, signed 64-bit `C.ptrdiff_t`, `C.MS_SYNC`, `C.PROT_READ`,
   `C.PROT_WRITE`, `C.MAP_SHARED`, `C.MAP_PRIVATE`, `C.MAP_ANON` and `C.MAP_FAILED`.
