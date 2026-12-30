@@ -7,6 +7,7 @@ enum AllocatorBatch {
 	standalone
 	declarations
 	calls
+	generic_calls
 	allocations
 }
 
@@ -35,9 +36,8 @@ fn test_mandatory_allocator_contracts_in_build_and_check() {
 fn main() { if sum(5) != 15 { panic("wrong sum") } }
 '
 		},
-		// Check the valid forwarding forms together.
 		MandatoryAllocatorCase{
-			name:     'allocator_forwarding'
+			name:     'allocator_forwarding_and_dead_branches'
 			accepted: true
 			source:   'import arena
 
@@ -115,6 +115,19 @@ fn (w Writer) count(values ...int) int { assert allocator.is_current(); return w
 @[allocator]
 fn variadic_method_forwarding(w Writer) int { return w.count(1, 2) }
 
+// Neither specialization should make the allocator-dependent leaf reachable.
+@[allocator]
+fn dead_leaf() int { return [1].len }
+fn choose[T](value T) int {
+	$if T is int { return 0 } $else { return dead_leaf() }
+}
+fn choose_spawn[T](value T) int {
+	$if T is int { return 0 } $else {
+		task := spawn dead_leaf()
+		return task.wait()
+	}
+}
+
 fn main() {
 	if outer(arena.heap_allocator(), 7) != 2 { panic("wrong count") }
 	if generic_outer[int](arena.heap_allocator(), 7) != 1 { panic("wrong count") }
@@ -127,26 +140,6 @@ fn main() {
 	comptime_field_body_forwarding(arena.heap_allocator())
 	if variadic_forwarding(arena.heap_allocator()) != 1 { panic("wrong count") }
 	if variadic_method_forwarding(arena.heap_allocator(), Writer{base: 1}) != 3 { panic("wrong count") }
-}
-'
-		},
-		// Neither specialization should make the allocator-dependent leaf reachable.
-		MandatoryAllocatorCase{
-			name:     'dead_generic_branches'
-			accepted: true
-			source:   'import arena
-@[allocator]
-fn leaf() int { return [1].len }
-fn choose[T](value T) int {
-	$if T is int { return 0 } $else { return leaf() }
-}
-fn choose_spawn[T](value T) int {
-	$if T is int { return 0 } $else {
-		task := spawn leaf()
-		return task.wait()
-	}
-}
-fn main() {
 	_ = choose[int](1)
 	_ = choose_spawn[int](1)
 }
@@ -219,6 +212,7 @@ fn main() { exercise(arena.heap_allocator()) }
 		},
 		MandatoryAllocatorCase{
 			name:     'live_generic_branch_requires_context'
+			batch:    .generic_calls
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -232,6 +226,7 @@ fn main() { _ = choose[string]("value") }
 		},
 		MandatoryAllocatorCase{
 			name:     'live_generic_spawn_requires_allocator'
+			batch:    .generic_calls
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -330,6 +325,7 @@ fn main() { _ = leaf(arena.heap_allocator()) }
 		},
 		MandatoryAllocatorCase{
 			name:     'annotated_main'
+			batch:    .declarations
 			accepted: false
 			strict:   false
 			source:   'import arena
@@ -404,8 +400,7 @@ fn main() { _ = Vec{x: 1} + Vec{x: 2} }
 				assert diagnostics.contains('allocator')
 					|| (case.name == 'noalloc_contract_still_applies'
 						&& diagnostics.contains('noalloc'))
-					|| (case.name in ['live_generic_branch_requires_context',
-						'live_generic_spawn_requires_allocator']
+					|| (case.batch == .generic_calls
 						&& diagnostics.contains('expected 1 argument')
 						&& result.output.contains('arena.Allocator')), '${case.name}: ${result.output}'
 			}
@@ -432,26 +427,44 @@ fn run_allocator_contract(source string, output string, strict bool, check bool,
 
 fn check_allocator_rejections(root string, batch AllocatorBatch, cases []MandatoryAllocatorCase) ! {
 	project := os.join_path(root, batch.str())
+	os.mkdir(project)!
 	strict := cases[0].strict
 	assert cases.all(!it.accepted && it.strict == strict)
 	mut imports := []string{cap: cases.len}
-	for i, case in cases {
-		module_name := 'fixture_${i}'
+	mut entry_point := '\nfn main() {}\n'
+	for case in cases {
+		// The annotated entry point must stay in module main.
+		if case.name == 'annotated_main' {
+			os.write_file(os.join_path(project, '${case.name}.v'), case.source)!
+			entry_point = ''
+			continue
+		}
+		module_name := 'fixture_${imports.len}'
 		dir := os.join_path(project, module_name)
 		os.mkdir_all(dir)!
 		os.write_file(os.join_path(dir, '${case.name}.v'), 'module ${module_name}\n\n' + case.source)!
 		imports << 'import ${module_name} as _'
 	}
-	os.write_file(os.join_path(project, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
+	os.write_file(os.join_path(project, 'main.v'), 'module main\n\n${imports.join('\n')}\n${entry_point}')!
 	for check in [true, false] {
 		result := run_allocator_contract(project, '${project}.c', strict, check, '-nocolor')
 		assert result.exit_code != 0, '${batch}, check=${check}: expected rejection'
 		mut rejected := map[string]bool{}
+		mut missing_arg_file := ''
 		for line in result.output.split_into_lines() {
-			location, message := line.split_once(': error: ') or { continue }
+			location, message := line.split_once(': error: ') or {
+				// Generic calls can report the expected allocator type in the error details.
+				if missing_arg_file != '' && line.contains('arena.Allocator') {
+					rejected[missing_arg_file] = true
+				}
+				continue
+			}
+			file := os.file_name(location.all_before_last(':').all_before_last(':'))
+			missing_arg_file = ''
 			if message.to_lower().contains('allocator') {
-				file := location.all_before_last(':').all_before_last(':')
-				rejected[os.file_name(file)] = true
+				rejected[file] = true
+			} else if batch == .generic_calls && message.contains('expected 1 argument') {
+				missing_arg_file = file
 			}
 		}
 		for case in cases {
@@ -583,9 +596,13 @@ fn main() { exercise(arena.heap_allocator()) }
 	}
 }
 
-fn test_allocator_context_imports_and_function_values_keep_explicit_abi() {
-	root := allocator_test_dir('imports')!
-	defer { os.rmdir_all(root) or {} }
+const allocator_imports_dir = os.join_path(os.vtmp_dir(), 'mandatory_allocator_imports_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(allocator_imports_dir) or {}
+}
+
+fn write_allocator_import_sources(root string) ! {
 	os.mkdir_all(os.join_path(root, 'helper'))!
 	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "allocatorimports" }\n')!
 	os.write_file(os.join_path(root, 'helper', 'helper.v'), 'module helper
@@ -604,15 +621,69 @@ fn exercise() {
 	callback := helper.answer
 	assert callback(arena.heap_allocator(), 42) == 1
 	assert allocator.is_current()
+	println("imports")
 }
-fn main() { exercise(arena.heap_allocator()) }
+@[allocator]
+fn append(mut values []int, n int) { values << n }
+@[allocator]
+fn exercise_growth() {
+	mut first := arena.new()
+	mut second := arena.new()
+	defer { first.free(); second.free() }
+	mut values := []int{}
+	append(first.allocator(), mut values, 1)
+	assert first.owns(values.data)
+	// Exhaust capacity so the next allocation is served by the second context.
+	for values.len < values.cap { append(first.allocator(), mut values, 2) }
+	append(second.allocator(), mut values, 3)
+	assert second.owns(values.data) && !first.owns(values.data)
+	assert values[0] == 1 && values.last() == 3
+	first.reset()
+	assert values[0] == 1 && values.last() == 3
+	println("growth")
+}
+
+// Reading arguments needs a context, but each exercise starts directly from main.
+@[allocator]
+fn select_growth() bool {
+	return match arguments()[1] {
+		"imports" { false }
+		"growth" { true }
+		else { panic("unknown fixture") }
+	}
+}
+
+fn main() {
+	if select_growth(arena.heap_allocator()) {
+		exercise_growth(arena.heap_allocator())
+	} else {
+		exercise(arena.heap_allocator())
+	}
+}
 ')!
-	program := os.join_path(root, 'program')
-	for _ in 0 .. 2 {
-		compiled := os.exec([@VEXE, '-gc', 'none', '-explicit-alloc', '-o', program, source])
-		assert compiled.exit_code == 0, compiled.output
-		ran := os.exec([program])
+}
+
+fn allocator_imports_program(rebuild bool) !string {
+	program := os.join_path(allocator_imports_dir, 'program') + $if windows { '.exe' } $else { '' }
+	if !rebuild && os.is_file(program) {
+		return program
+	}
+	source := os.join_path(allocator_imports_dir, 'main.v')
+	if !os.is_file(source) {
+		write_allocator_import_sources(allocator_imports_dir)!
+	}
+	compiled := os.exec([@VEXE, '-gc', 'none', '-explicit-alloc', '-o', program, source])
+	assert compiled.exit_code == 0, compiled.output
+	return program
+}
+
+fn test_allocator_context_imports_and_function_values_keep_explicit_abi() {
+	// Keep the second build of the unchanged project even when growth runs first.
+	for pass in 0 .. 2 {
+		program := allocator_imports_program(pass == 1)!
+		ran := os.exec([program, 'imports'])
 		assert ran.exit_code == 0, ran.output
+		assert ran.output.trim_space() == 'imports', ran.output
 	}
 }
 
@@ -673,35 +744,10 @@ fn main() { exercise(arena.heap_allocator()) }
 }
 
 fn test_allocator_context_growth_uses_the_supplied_allocator() {
-	root := allocator_test_dir('growth')!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'import arena
-@[allocator]
-fn append(mut values []int, n int) { values << n }
-@[allocator]
-fn exercise() {
-	mut first := arena.new()
-	mut second := arena.new()
-	defer { first.free(); second.free() }
-	mut values := []int{}
-	append(first.allocator(), mut values, 1)
-	assert first.owns(values.data)
-	// Exhaust capacity so the next allocation is served by the second context.
-	for values.len < values.cap { append(first.allocator(), mut values, 2) }
-	append(second.allocator(), mut values, 3)
-	assert second.owns(values.data) && !first.owns(values.data)
-	assert values[0] == 1 && values.last() == 3
-	first.reset()
-	assert values[0] == 1 && values.last() == 3
-}
-fn main() { exercise(arena.heap_allocator()) }
-')!
-	program := os.join_path(root, 'program')
-	compiled := os.exec([@VEXE, '-gc', 'none', '-explicit-alloc', '-o', program, source])
-	assert compiled.exit_code == 0, compiled.output
-	ran := os.exec([program])
+	program := allocator_imports_program(false)!
+	ran := os.exec([program, 'growth'])
 	assert ran.exit_code == 0, ran.output
+	assert ran.output.trim_space() == 'growth', ran.output
 }
 
 fn test_allocator_context_rejects_unsupported_modes() {

@@ -84,7 +84,6 @@
 	--space-6: 2rem;
 	--radius-sm: 0.2rem;
 	--radius-md: 0.4rem;
-	--radius-lg: 0.75rem;
 	--border-width: 1px;
 	--border-color: var(--title-bottom-line-color);
 	--shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.16);
@@ -108,10 +107,11 @@ html.dark {
 	--menu-toggle-icon-color: #fff;
 	--menu-search-background-color: #4a5568;
 	--menu-search-font-color: #fff;
+	--menu-search-result-background-hover-color: #ffffff1f;
 	--menu-search-separator-color: #4a5568;
 	--menu-search-title-text-color: #90cdf4;
 	--menu-search-badge-background-color: #4a5568;
-	--menu-search-badge-background-hover-color: #4a5568;
+	--menu-search-badge-background-hover-color: #1a202c;
 	--toc-text-color: #90cdf4;
 	--toc-detail-color: #94a3b8;
 	--toc-indicator-color: #4299e1;
@@ -1254,7 +1254,8 @@ button.copy.copied .copy-feedback {
 	outline: 2px solid var(--toc-indicator-color);
 	outline-offset: 2px;
 }
-.doc-nav :focus-visible {
+.doc-nav :focus-visible,
+.search-dialog :focus-visible {
 	outline-color: var(--menu-text-color);
 }
 

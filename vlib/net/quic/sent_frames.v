@@ -37,6 +37,10 @@ struct SentFrames {
 mut:
 	in_flight map[u64][]&SentFrame
 	lost      []&SentFrame
+	// Only the application packet space carries STOP_SENDING. Remember
+	// abandoned streams after sending so late data still returns credit.
+	pending_stop_sending map[u64][]u8
+	stopped_streams      map[u64]bool
 }
 
 // LostFrame is a queued frame and its place in the queue, for sorting.

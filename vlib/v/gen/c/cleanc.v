@@ -1390,7 +1390,8 @@ mut:
 	comptime_for_iteration_depth   int
 	cur_return_drops               []types.OwnershipDropEntry
 	pending_return_scope_drops     []types.OwnershipDropEntry
-	expected_expr_type             types.Type = cgen_void_type
+	expected_expr_type             types.Type  = cgen_void_type
+	expected_expr_node             flat.NodeId = flat.empty_node
 	expected_enum                  u32
 	known_expr_type_id             int        = -1
 	known_expr_type                types.Type = cgen_void_type
@@ -15232,12 +15233,15 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 	}
 	semantic_expected := unalias_type(expected)
 	old_expected := g.expected_expr_type
+	old_expected_node := g.expected_expr_node
 	old_expected_enum := g.expected_enum
 	defer {
 		g.expected_expr_type = old_expected
+		g.expected_expr_node = old_expected_node
 		g.expected_enum = old_expected_enum
 	}
 	g.expected_expr_type = expected
+	g.expected_expr_node = id
 	if expected is types.Enum {
 		g.expected_enum = expected.name_id
 	}
@@ -19807,6 +19811,23 @@ fn (mut g FlatGen) skip_forwarded_propagation_cleanup() {
 	g.line_start = line_start
 }
 
+// selector_import_module returns the module that `alias` names in the selector `node` through
+// the imports of the file that the selector was written in. A function of another file can emit
+// it: the default of a struct field is emitted where the struct is created.
+fn (g &FlatGen) selector_import_module(node &flat.Node, alias string) ?string {
+	if node.pos.is_valid() {
+		context := g.fixed_storage_ref_file_context(int(node.pos.id))
+		if context.known {
+			return g.import_alias_module_for_file(alias, context.file)
+		}
+	}
+	// C generation no longer walks the checker's file scope. Each generator
+	// does retain the exact source file for its active function, however.
+	return g.import_alias_module_for_file(alias, g.cur_fn_source_file) or {
+		return g.import_alias_module_for_file(alias, g.tc.cur_file)
+	}
+}
+
 fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 	match node.kind {
 		.selector {
@@ -19886,12 +19907,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			if base.kind == .ident && base.value != 'C' {
 				is_lexical_local := g.selector_base_is_local_value(base.value)
 				if !is_lexical_local {
-					// C generation no longer walks the checker's file scope. Each generator
-					// does retain the exact source file for its active function, however.
-					source_file := g.cur_fn_source_file
-					imported_selector_module = g.import_alias_module_for_file(base.value, source_file) or {
-						g.import_alias_module_for_file(base.value, g.tc.cur_file) or { '' }
-					}
+					imported_selector_module = g.selector_import_module(node, base.value) or { '' }
 				}
 			}
 			mut enum_selector_qbase := if base.kind == .ident && base.value != 'C' && !base_is_local {
@@ -19919,7 +19935,8 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			if enum_selector_qbase == 0 && base.kind == .selector && base.children_count > 0 && base.value.len > 0 && base.value[0] >= `A` && base.value[0] <= `Z` {
 				base_base := g.a.child_node(&base, 0)
 				if base_base.kind == .ident && base_base.value != 'C' && base_base.value.len > 0 && base_base.value[0] >= `a` && base_base.value[0] <= `z` && !g.selector_base_is_value(base_base.value) {
-					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${base_base.value}.${base.value}')) or {
+					module_name := g.selector_import_module(base, base_base.value) or { base_base.value }
+					enum_selector_qbase = g.enum_selector_base_name(flat.source_type_id('${module_name}.${base.value}')) or {
 						u32(0)
 					}
 				}

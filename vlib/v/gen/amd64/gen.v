@@ -1677,7 +1677,10 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 			}
 		}
-		.load {
+		.atomic_store, .atomic_xchg, .atomic_add, .atomic_sub, .cmpxchg, .fence {
+			g.gen_atomic(val_id, instr)
+		}
+		.load, .atomic_load {
 			ptr_id := instr.operands[0]
 			result_val := g.m.values[val_id]
 			result_type := g.m.type_store.types[result_val.typ]

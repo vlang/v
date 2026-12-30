@@ -152,3 +152,43 @@ fn test_render_order_by_after_union() {
 	assert params.len == 1
 	assert (params[0] as int) == 5
 }
+
+fn test_render_union_all_right_limit() {
+	mut a := orm.new_sql_query('a')
+	mut b := orm.new_sql_query_heap('b')
+	b.limit = 1
+	a.union(b, true)
+	a.limit = 3
+	sql, params := orm.render_sql_query(.sqlite, '"', false, '?', 1, a)
+	assert sql == 'SELECT * FROM "a" UNION ALL SELECT * FROM (SELECT * FROM "b" LIMIT ?) AS "v_orm_operand" LIMIT ?', sql
+	assert params.len == 2
+	assert (params[0] as int) == 1
+	assert (params[1] as int) == 3
+}
+
+fn test_render_union_all_right_offset_without_limit() {
+	mut a := orm.new_sql_query('a')
+	mut b := orm.new_sql_query_heap('b')
+	b.skip(1)
+	a.union(b, true)
+	a.limit = 3
+	sql, params := orm.render_sql_query(.sqlite, '"', false, '?', 1, a)
+	assert sql == 'SELECT * FROM "a" UNION ALL SELECT * FROM (SELECT * FROM "b" LIMIT -1 OFFSET ?) AS "v_orm_operand" LIMIT ?', sql
+	assert params.len == 2
+	assert (params[0] as int) == 1
+	assert (params[1] as int) == 3
+}
+
+fn test_render_mysql_union_all_right_limit_with_duplicate_columns() {
+	id := orm.SqlSelectItem{ field: 'id' }
+	mut a := orm.new_sql_query('a')
+	a.items = [id, id]
+	mut b := orm.new_sql_query_heap('b')
+	b.items = [id, id]
+	b.limit = 1
+	a.union(b, true)
+	a.limit = 3
+	sql, params := orm.render_sql_query(.mysql, '`', false, '?', 1, a)
+	assert sql == 'SELECT `id`, `id` FROM `a` UNION ALL (SELECT `id`, `id` FROM `b` LIMIT ?) LIMIT ?', sql
+	assert params == [orm.Primitive(1), orm.Primitive(3)]
+}

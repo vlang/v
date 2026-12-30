@@ -1,19 +1,22 @@
-import arrays.parallel
 import os
 import v.tempname
 
 fn run_autofree_modes(root string, source string, modes [][]string, flags []string, args ...string) []os.Result {
-	return parallel.amap(modes, fn [root, source, flags, args] (mode []string) os.Result {
+	mut jobs := []thread os.Result{cap: modes.len}
+	for mode in modes {
 		// Both compilers read the same fixture but must write separate executables.
 		name := if '-no-parallel' in mode { 'serial' } else { 'parallel' }
 		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
 		// Cases sharing a fixture reuse the executable for this mode only.
-		if args.len > 0 && os.is_file(output) {
-			return os.exec([output, ...args])
+		command := if args.len > 0 && os.is_file(output) {
+			[output, ...args]
+		} else {
+			[@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none', ...flags,
+				...mode, '-o', output, 'run', source, ...args]
 		}
-		return os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			...flags, ...mode, '-o', output, 'run', source, ...args])
-	}, workers: 2)
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 const autofree_array_pop_source = 'import strings

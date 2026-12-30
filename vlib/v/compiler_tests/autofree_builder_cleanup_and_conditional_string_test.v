@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 import v.tempname
 
@@ -79,9 +78,11 @@ fn testsuite_end() {
 }
 
 fn run_builder_commands(commands [][]string) []os.Result {
-	return parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
+	mut jobs := []thread os.Result{cap: commands.len}
+	for command in commands {
+		jobs << spawn os.exec(command)
+	}
+	return jobs.wait()
 }
 
 // Build once per compiler mode and collect each case's free trace in its own process.

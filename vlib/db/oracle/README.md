@@ -123,7 +123,8 @@ named sequence (`<table>_<field>_SEQ`) used as the column default, and
 `last_id()` reads that sequence's `CURRVAL`. For `id int @[primary; serial; sql: 'user_id']`,
 the default applies to the `user_id` column and the sequence name still uses `id`.
 An ORM insert uses the serial field metadata to resolve that sequence even
-when a different connection created the table.
+when a different connection created the table. If the insert supplies an explicit
+serial ID, `last_id()` returns 0 without reading the previous sequence value.
 Generated `INSERT`, `UPDATE` and `DELETE` statements omit the client terminator.
 Raw SQL supplied to `exec` is passed through unchanged.
 

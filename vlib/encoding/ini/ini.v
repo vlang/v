@@ -10,7 +10,8 @@ mut:
 	order    []string
 }
 
-// parse_string parses an INI document. Sections are `[name]` headers; entries
+// parse_string parses an INI document, ignoring an initial UTF-8 byte order mark.
+// Sections are `[name]` headers; entries
 // are `key = value` or `key : value`. Full-line `;`/`#` comments and blank
 // lines are skipped; keys before any section, duplicate sections/keys and
 // lines without a separator are errors. There are intentionally no inline
@@ -19,7 +20,7 @@ pub fn parse_string(s string) !IniFile {
 	mut f := IniFile{}
 	mut current := ''
 	mut has_section := false
-	for ln, raw_line in s.split('\n') {
+	for ln, raw_line in s.trim_string_left('\xef\xbb\xbf').split('\n') {
 		line := raw_line.trim_space()
 		if line.len == 0 || line[0] == `;` || line[0] == `#` {
 			continue

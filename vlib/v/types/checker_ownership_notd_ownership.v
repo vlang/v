@@ -19,6 +19,11 @@ pub fn (tc &TypeChecker) ownership_fn_literal_cleanup_name(_ flat.NodeId, _ stri
 	return ''
 }
 
+// ownership_closure_shares_string reports no shared strings when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_closure_shares_string(_ flat.NodeId) bool {
+	return false
+}
+
 pub struct OwnershipDropEntry {
 pub:
 	assoc_guard      int

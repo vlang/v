@@ -435,7 +435,7 @@ pub fn (mut rng PRNG) string_from_set(charset string, len int) string {
 
 // string returns a string of length `len` containing random characters in range `[a-zA-Z]`.
 pub fn (mut rng PRNG) string(len int) string {
-	return internal_string_from_set(mut rng, english_letters, len)
+	return internal_string_from_set(mut rng, english_letters(), len)
 }
 
 // hex returns a hexadecimal number of length `len` containing random characters in range `[a-f0-9]`.
@@ -743,7 +743,11 @@ pub fn read(mut buf []u8) {
 	read_internal(mut default_rng, mut buf)
 }
 
-const english_letters = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+@[inline]
+fn english_letters() string {
+	return 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+}
+
 const hex_chars = '0123456789abcdef'
 const ascii_chars = '!"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~'
 
@@ -790,7 +794,11 @@ pub fn ulid_at_millisecond(unix_time_milli u64) string {
 
 // string_from_set returns a string of length `len` containing random characters sampled from the given `charset`.
 pub fn string_from_set(charset string, len int) string {
-	return default_rng.string_from_set(charset, len)
+	$if @BACKEND == 'js' || @BACKEND == 'ts' {
+		return js_string_from_set(charset, len)
+	} $else {
+		return default_rng.string_from_set(charset, len)
+	}
 }
 
 // fill_buffer_from_set fills the array `buf` with random characters sampled from the given `charset`
@@ -801,7 +809,7 @@ pub fn fill_buffer_from_set(charset string, mut buf []u8) {
 
 // string returns a string of length `len` containing random characters in range `[a-zA-Z]`.
 pub fn string(len int) string {
-	return string_from_set(english_letters, len)
+	return string_from_set(english_letters(), len)
 }
 
 // hex returns a hexadecimal number of length `len` containing random characters in range `[a-f0-9]`.

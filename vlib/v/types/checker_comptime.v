@@ -4565,7 +4565,7 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 	}
 	tc.check_node(child_id)
 	$if ownership ? {
-		if node.op == .amp && child.kind == .struct_init {
+		if node.op == .amp && child.kind in [.struct_init, .assoc] {
 			tc.ownership_clone_heap_literal_param_fields(child_id)
 		}
 	}
@@ -15032,6 +15032,11 @@ fn (mut tc TypeChecker) check_lambda_expr(id flat.NodeId, node flat.Node) {
 	}
 	tc.pop_scope()
 	$if ownership ? {
+		// The body is the returned value.
+		if tc.autofree_mode && !tc.ownership_effects_disabled() {
+			tc.ownership_mark_returned_pointer_value(body_id, tc.ownership_unwrap_expr(body_id),
+				false)
+		}
 		tc.ownership_end_fn()
 	}
 	tc.fn_context = saved_fn_context

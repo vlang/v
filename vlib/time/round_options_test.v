@@ -19,6 +19,15 @@ fn test_plain_time_round() {
 	})!).to_string() == '00:00:00'
 }
 
+fn test_round_odd_nanosecond_step() {
+	for mode in [RoundingMode.half_expand, .half_trunc, .half_even] {
+		assert round_nanoseconds(1, .nanosecond, 3, mode) == 0
+		assert round_nanoseconds(2, .nanosecond, 3, mode) == 3
+		assert round_nanoseconds(4, .nanosecond, 3, mode) == 3
+		assert round_nanoseconds(-2, .nanosecond, 3, mode) == -3
+	}
+}
+
 fn test_instant_round() {
 	i := instant_from_unix(0, 500_000_000)!
 	r := i.round(RoundOptions{

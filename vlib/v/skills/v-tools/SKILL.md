@@ -19,11 +19,14 @@ v where fn NAME         # where a symbol is declared; also struct, method, enum,
 v mod why MODULE        # which import chain pulls a module into the build
 ```
 
-`v where` finds declarations only, and searches vlib as well as the project;
+Use `v where regexp 'x[0-9]+'` to match lines starting with `x` followed by digits.
+By default, `v where` searches vlib as well as the project.
 `-mod main` keeps it to the project. Where a symbol is used is answered by the
 `v_references` tool of the MCP server.
 Search for complete names, omitting type parameters for generic functions and methods.
 The `-vis` and `-mut` filters preserve source line numbers.
+Use `v where const limit -vis pub` for public constants or `-vis pri` for private ones.
+Grouped constants inherit the visibility of the group.
 
 Use `-mod net.http` for a nested module. `-dir` searches recursively on its own.
 With both `-dir` and `-mod`, only files directly in the selected folders are searched.
@@ -240,6 +243,7 @@ They report aggregate stages, not the old detailed parser, checker, or generated
 
 `v watch` rebuilds on source deletions and rapid saves within one second.
 After a change it also watches newly imported modules.
+For veb projects, `-o` and `--only-watch` override the default file filter.
 
 ```sh
 v ls                    # install and run the V language server

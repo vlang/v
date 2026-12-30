@@ -247,21 +247,14 @@ fn (list &DoublyLinkedList[T]) node(idx int) &DoublyListNode[T] {
 	return node
 }
 
-// index searches the linked list for item and returns the forward index
-// or none if not found.
+// index returns the index of the first occurrence of item or an error if not found.
 pub fn (list &DoublyLinkedList[T]) index(item T) !int {
-	mut hn := list.head
-	mut tn := list.tail
-	for h, t := 0, list.len - 1; h <= t; {
-		if hn.data == item {
-			return h
-		} else if tn.data == item {
-			return t
+	mut node := list.head
+	for i in 0 .. list.len {
+		if node.data == item {
+			return i
 		}
-		h += 1
-		hn = hn.next
-		t -= 1
-		tn = tn.prev
+		node = node.next
 	}
 	return error('none')
 }

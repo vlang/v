@@ -328,7 +328,7 @@ fn test_driver_compiles_inline_assembly() {
 }
 ')!
 		output := os.join_path(root, 'inline_asm_program')
-		result := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-o', output, source])
+		result := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-nocache', '-o', output, source])
 		assert result.exit_code == 0, result.output
 		run := cmdexec.run(output, [])
 		assert run.exit_code == 0, run.output
@@ -474,8 +474,8 @@ pub fn selected() string {
 }
 ")!
 	output := os.join_path(root, 'debug_file_selection')
-	compile := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-no-memory-limit', '-cg', '-gc',
-		'none', '-d', 'no_segfault_handler', '-d', 'no_backtrace', '-o', output, project])
+	compile := cmdexec.run(v_bin, ['-silent', '-no-parallel', '-nocache', '-no-memory-limit', '-cg',
+		'-gc', 'none', '-d', 'no_segfault_handler', '-d', 'no_backtrace', '-o', output, project])
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, [])
 	assert run.exit_code == 0, run.output
@@ -758,7 +758,7 @@ pub fn answer() int {
 }
 ')!
 	output := os.join_path(root, 'parent_vmod')
-	compile := cmdexec.run_in(v_bin, ['-silent', '-no-parallel', '-o', output, 'main.c.v'], work_dir)
+	compile := cmdexec.run_in(v_bin, ['-silent', '-no-parallel', '-nocache', '-o', output, 'main.c.v'], work_dir)
 	assert compile.exit_code == 0, compile.output
 	run := cmdexec.run(output, [])
 	assert run.exit_code == 0, run.output
@@ -824,7 +824,7 @@ fn test_driver_run_preserves_stdin() {
 }
 ")!
 	os.write_file(input_file, 'from-stdin\n')!
-	result := run_driver_with_stdin_file(v_bin, ['-o', output, 'run', source], input_file)
+	result := run_driver_with_stdin_file(v_bin, ['-nocache', '-o', output, 'run', source], input_file)
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('read:from-stdin'), result.output
 }
@@ -1557,7 +1557,7 @@ pub fn value() int {
 		cc_builds << spawn cmdexec.run(v_bin, ['-prod', '-showcc', '-cc', false_exe, '-o',
 			os.join_path(root, 'false_cc'), source])
 	}
-	project_build := spawn cmdexec.run_in(v_bin, [project], work_dir)
+	project_build := spawn cmdexec.run_in(v_bin, ['-nocache', project], work_dir)
 
 	// Check invalid options while the independent project and compiler probes build.
 	assert_driver_cli_failure(v_bin, ['--bogus'], 'unknown option `--bogus`')

@@ -139,6 +139,15 @@ fn (c &Cursor) effectful_length() []u8 {
 fn (c &Cursor) effectful_offset() []u8 {
  return unsafe { (&u8(c.data.data) + keep(c)).vbytes(1) }
 }
+fn (c &Cursor) effectful_index() ?[]u8 {
+ return unsafe { (&c.data[keep(c)]).vbytes(1) }
+}
+struct Wrapper {
+ cursor Cursor
+}
+fn (w &Wrapper) forwarded() ?[]u8 {
+ return w.cursor.effectful_index()
+}
 fn read_byte() !u8 {
  return 7
 }
@@ -149,13 +158,18 @@ fn main() {
  assert b.effectful_length()[0] == 1
  c := Cursor{data: b.data}
  assert c.effectful_offset()[0] == 2
+ d := Cursor{data: c.data}
+ assert d.effectful_index()?[0] == 2
+ wrapper := Wrapper{cursor: d}
+ assert wrapper.forwarded()?[0] == 2
  assert read_byte()! == 7
 }
 ')!
 	built := os.exec([@VEXE, '-enable-globals', '-nocache', '-o', output, source])
 	assert built.exit_code == 0, built.output
 	code := os.read_file(output)!
-	for name in ['a', 'b', 'c'] {
+	for name in ['a', 'b', 'c', 'd'] {
 		assert code.contains('main__Cursor* ${name} = '), name
 	}
+	assert code.contains('main__Wrapper* wrapper = ')
 }
