@@ -125,7 +125,9 @@ build defines. Use explicit input files when other build selectors are needed.
   entries in insertion order. Updating an existing key preserves its position.
 - Literal constants and arithmetic on integer constants, including forward references
   and imported constants. Constant arrays accept integer literals or strings, including
-  named string constants. A constant array starting with a function call, enum member or
+  named string constants. Add `!` after the closing bracket for fixed literal arrays.
+  Dynamic constant arrays also accept integer casts such as `u16(0x0AAA)`.
+  A constant array starting with a function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.
   Constant maps accept string literal keys and values of one kind
   (strings, nonnegative integers, booleans or nonempty arrays of string literals).
@@ -200,6 +202,10 @@ build defines. Use explicit input files when other build selectors are needed.
   `@[if flag ?]` for functions and immutable methods without explicit arguments or
   return values. It accepts the
   `no_profile` and `no_trace` attributes. This target emits no profiling or tracing hooks.
+- Struct values with a declared equality method like `fn (a Pair) == (b Pair) bool`
+  use it for both `==` and `!=`.
+- Optional `?int`, `?i64` and `?string` fields and locals support guards, comparison to `none` and
+  single-expression `or` fallbacks. A present zero or empty string passes the guard.
 - Options and results with `none`, `error(message)`, `error_with_code(message, code)`
   and matching propagation. Built-in `IError` values provide `.msg()` and `.code()`.
   A struct with a leading embedded `Error` can be returned as an `IError` or as a failure.

@@ -216,6 +216,11 @@ GPU_NOINLINE void compare_record_fields(LOCAL Builder &c, Function f) {
     emit(c, 0x54ffff61); // b.ne loop
 }
 
+GPU void emit_call(LOCAL Builder &c, uint fn) {
+    if (c.b.functions[fn].external) c.reloc_count++;
+    emit(c, Call | fn);
+}
+
 GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
     uint op = pending.kind;
     if (op == DerefSum) {
@@ -235,6 +240,16 @@ GPU_NOINLINE uint reduce_op(LOCAL Builder &c, Operator pending) {
         pop_value(c, 0);
         emit(c, 0xeb01001f); // cmp x0, x1
         emit(c, op == Eq ? 0x1a9f17e0 : 0x1a9f07e0);
+        c.type = Bool;
+    } else if ((op == Eq || op == Ne) && pending.target == c.type &&
+               c.type >= Record && c.type < Reference) {
+        uint slot = function_slot(c.b, Token{}, ArrayUnit + record_id(c.type), false, "==");
+        if (slot == table_size(c.b) || !c.b.object[slot]) return 18;
+        uint fn = c.b.object[slot]-1;
+        pop_value(c, 1);
+        pop_value(c, 0);
+        emit_call(c, fn);
+        if (op == Ne) emit(c, 0x52000000); // eor w0, w0, #1
         c.type = Bool;
     } else if (pointer_type(pending.target) || pointer_type(c.type)) {
         bool sentinel = (handler_type(pending.target) && c.type == SignalError) ||
@@ -420,11 +435,6 @@ GPU_NOINLINE uint string_literal(LOCAL Builder &c, Token s, bool interpolate = t
 
 GPU bool qualified_name(Input b, uint i) {
     return b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name;
-}
-
-GPU void emit_call(LOCAL Builder &c, uint fn) {
-    if (c.b.functions[fn].external) c.reloc_count++;
-    emit(c, Call | fn);
 }
 
 // The object writer fills the signed byte displacement from this ADR.
@@ -1001,9 +1011,30 @@ GPU_NOINLINE uint box_interface(LOCAL Builder &c, uint dest, bool stacked) {
 }
 
 GPU uint box_value(LOCAL Builder &c, uint dest, bool stacked) {
+    // Strings are already non-null pointers. Box integers so that zero
+    // remains distinguishable from the null pointer representing none.
+    if (optional_integer(dest) && (c.type == optional_payload(dest) || c.type == Int)) {
+        if (!stacked) emit(c, Push);
+        emit(c, 0x52800100); // mov w0, #8
+        library_call(c, CallMalloc);
+        emit(c, Pop | 1);
+        emit(c, 0xf9000001); // str x1, [x0]
+        if (stacked) emit(c, Push);
+        c.type = dest;
+        return c.error;
+    }
+    if ((dest == OptionalString && c.type == Str) ||
+        ((optional_integer(dest) || dest == OptionalString) && c.type == NoneValue)) c.type = dest;
     if (interface_type(dest)) return box_interface(c, dest, stacked);
     if (sum_value(dest)) return box_sum(c, dest, stacked);
     return 0;
+}
+
+// Keep the original presence pointer in x1 for both guards and fallbacks.
+GPU void unwrap_optional_int(LOCAL Builder &c) {
+    emit(c, 0xaa0003e1); // mov x1, x0
+    emit(c, 0xb4000041); // cbz x1, none
+    emit(c, 0xf9400020); // ldr x0, [x1]
 }
 
 GPU_NOINLINE uint default_sum(LOCAL Builder &c, uint type) {
@@ -1430,7 +1461,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (depth) {
                     Operator op = ops[depth-1];
                     if (op.kind == CastValue && op.target != Opaque && !sum_value(op.target) &&
-                        !interface_type(op.target) && !named_bytes(op.target) &&
+                        !interface_type(op.target) && !optional_payload(op.target) && !named_bytes(op.target) &&
                         (!negative || signed_type(op.target) || op.target == U8))
                         type = op.target;
                     uint hint = literal_context(c, op);
@@ -1591,8 +1622,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         if (optional_payload(c.type) && word(c.b, c.i, "or") && t[c.i+1].kind == '{') {
             if (depth == 64) return 11;
             pop_value(c, 0);
+            if (optional_integer(c.type)) unwrap_optional_int(c);
             ops[depth++] = Operator{Fallback, optional_payload(c.type), c.pc};
-            emit(c, 0xb5000000); // cbnz x0, success
+            emit(c, optional_integer(c.type) ? 0xb5000001 : 0xb5000000); // cbnz presence, success
             c.i += 2;
             operand = true;
             continue;
@@ -2146,6 +2178,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i++;
                 continue;
             }
+            if (optional_integer(dest) && box_value(c, dest, true)) return 18;
             if (named_bytes(dest) || optional_payload(dest)) {
                 if (optional_payload(dest) ? !assignable(c.b, dest, c.type) :
                     c.type != ArrayUnit + U8 && c.type != dest) return 18;
@@ -2624,6 +2657,10 @@ GPU_NOINLINE uint branch_condition(LOCAL Builder &c, LOCAL Block &block) {
     if (bind) {
         if (c.guard == 1 && !optional_payload(c.type)) return 18;
         c.types[c.locals] = c.guard == 1 ? optional_payload(c.type) : c.type;
+        if (c.guard == 1 && optional_integer(c.type)) {
+            unwrap_optional_int(c);
+            c.guard = '['; // like a map lookup, presence is in x1
+        }
         c.names[c.locals] = name;
         c.writable[c.locals] = false;
         store_local(c, c.locals);

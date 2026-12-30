@@ -633,6 +633,10 @@ fn main() ! {
 			'module main\n#insert "@VEXEROOT/../bad.h"\nfn main() {}',
 			'module main\n#insert "@VEXEROOT/bad.h" -flag\nfn main() {}',
 			'module main\n#insert "@VEXEROOT/bad.c"\nfn main() {}',
+			'struct Pair {} fn (a Pair) == (b Pair) int { return 1 } fn main() {}',
+			'struct Pair {} fn (a Pair) == (b int) bool { return true } fn main() {}',
+			'fn main() { n := ?int(true) }',
+			'fn main() { n := ?string(42) }',
 			'fn bad(buffer array) {} fn main() {}',
 			'fn main() { println(1__234) }',
 			'fn main() { println(123_) }',
@@ -1680,6 +1684,66 @@ fn invoke(cb os.SignalHandler) { cb(.usr1) }")!
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '30\n-1\n1\n12\n0\nv\n-1\ntrue\n3\n-1\n-1\n-1\nrun\ninput\n0\n256\n0\n3'
+	}
+}
+
+fn test_metal_calendar_equality_and_optional_fields() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_calendar_${os.getpid()}')
+		os.mkdir(dir)!
+		defer { os.rmdir_all(dir) or {} }
+		calendar := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'calendar.v'))!
+		chinese := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'calendar_chinese.v'))!
+		year_start := chinese.index('const chinese_year_data = [') or { return error('missing year data') }
+		year_end := chinese.index('const dangi_year_data = [') or { return error('missing Dangi data') }
+		islamic := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'calendar_islamic_data.v'))!
+		mask_start := islamic.index('const umalqura_month_masks = [') or { return error('missing masks') }
+		table_end := islamic.index('fn umalqura_year_start(') or { return error('missing table end') }
+		metadata := os.read_file(os.join_path(@VMODROOT, 'vlib', 'time', 'calendar_metadata.v'))!
+		source := chinese[year_start..year_end] + islamic[mask_start..table_end] +
+			source_block(metadata, 'pub struct CalendarEra {')! +
+			source_block(calendar, 'pub struct MonthCode {')! +
+			source_block(calendar, 'pub fn (a MonthCode) == (b MonthCode) bool {')! +
+			source_block(calendar, 'pub struct DateFields {')!
+		os.write_file(os.join_path(dir, 'main.v'), source + "
+fn year(value ?int) int {
+	if n := value { return n }
+	return -1
+}
+fn main() {
+	era := CalendarEra{end: i64(4294967296)}
+	println(era.end or { i64(0) })
+	empty := ?string('')
+	if text := empty { println(text.len) }
+	println(chinese_year_data.len)
+	println(chinese_year_data[202] == 0x003a05ad)
+	println(umalqura_month_masks[0])
+	println(umalqura_year_starts[0])
+	march := MonthCode{number: 3}
+	leap := MonthCode{number: 3 leap: true}
+	println(march == MonthCode{number: 3})
+	println(march != leap)
+	d := DateFields{era: 'ce' era_year: 0}
+	println(d.era or { 'missing' })
+	println(d.era_year or { 99 })
+	println(year(d.era_year))
+	missing := DateFields{}
+	println(missing.era == none)
+	println(year(missing.era_year))
+	println(missing.era_year or { 99 })
+	mut n := ?int(-7)
+	println(n or { 99 })
+	n = none
+	println(n == none)
+	n = 0
+	println(year(n))
+}
+")!
+		program := os.join_path(dir, 'calendar')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '4294967296\n0\n203\ntrue\n2730\n-31826\ntrue\ntrue\nce\n0\n0\ntrue\n-1\n99\n-7\ntrue\n0'
 	}
 }
 

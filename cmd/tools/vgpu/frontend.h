@@ -314,7 +314,7 @@ GPU LITERAL const char *runtime_symbol(uint j) {
 }
 enum Declaration { Plain, ConstantDecl, StartupDecl, Method, IntegerAlias, ByteArrayAlias, EnumDecl, SumDecl, InterfaceDecl, InterfaceMethod, Signature, Variadic, LinkInput, ModuleInit, PollRevents, CachePublish, SignalBinding, StructDecl };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot,
+    Void, Int, Bool, Str, CStr, Wide, U8, I16, I32, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, RawArray, SignalError, Timespec, OpaqueSlot, OptionalInt, OptionalWide, OptionalString,
     SumBase = 1 << 16, OptionalRecord = 1 << 17, SumRef = 3 << 16, CallbackBase = 1 << 18, HandlerBase = 1 << 19,
     EnumBase = 1 << 20, InterfaceBase = 0x110000, ThreadBase = 0x120000, ChannelBase = 0x190000, MapBase = 1 << 21, NestedMapFlag = 1 << 16, MapArrayFlag = 1 << 17,
     MapRecordFlag = 1 << 18, MapEnumFlag = 1 << 19, MapKeyUnit = 1 << 20,
@@ -376,8 +376,12 @@ GPU uint element_type(uint type) {
     }
     return named_bytes(type) ? U8 : type - ArrayUnit;
 }
-// Structs and errors already occupy non-null pointer slots, so none is zero.
+GPU bool optional_integer(uint type) { return type == OptionalInt || type == OptionalWide; }
+// All optional values use a null pointer for none.
 GPU uint optional_payload(uint type) {
+    if (type == OptionalInt) return Int;
+    if (type == OptionalWide) return Wide;
+    if (type == OptionalString) return Str;
     if (type == OptionalError) return ErrorValue;
     return type >= OptionalRecord && type < OptionalRecord + 65536 ? Record + (type - OptionalRecord) : Void;
 }
@@ -558,6 +562,9 @@ GPU_NOINLINE uint plain_type(Input b, LOCAL uint &i, bool external, uint file) {
     if (optional) {
         i++;
         if (word(b, i, "IError")) { i++; return OptionalError; }
+        if (word(b, i, "int")) { i++; return OptionalInt; }
+        if (word(b, i, "i64")) { i++; return OptionalWide; }
+        if (word(b, i, "string")) { i++; return OptionalString; }
     } else if (map && reference) {
         if (flags % MapKeyUnit) { i = start; return Void; }
         i++;
@@ -1569,7 +1576,8 @@ GPU void index_program(Input b) {
                     f.external = ushort(next_symbol++);
                     i += 2;
                 }
-                if (t[i].kind != Name) return fail(b, i, 3);
+                bool equality = f.kind == Method && t[i].kind == Eq;
+                if (!equality && t[i].kind != Name) return fail(b, i, 3);
                 bool typed_global = storage && t[i+1].kind != '=';
                 if (!f.external && (f.kind == Plain || f.kind == Method) && t[i+1].kind == '[') {
                     if (!generic_call(b, i) || word(b, i, "main") || word(b, i, "init")) return fail(b, i, 3);
@@ -1717,7 +1725,9 @@ GPU void index_program(Input b) {
                         // The expression pass checks named string constants and literal ranges.
                         uint element = t[i+1].kind == Number || t[i+1].kind == '-' ? Int : Str;
                         f.result = ArrayUnit + element;
+                        uint count = 0;
                         do {
+                            if (++count > 4095) return fail(b, i, 11);
                             i++;
                             if (element == Int) {
                                 if (t[i].kind == '-') i++;
@@ -1728,6 +1738,10 @@ GPU void index_program(Input b) {
                         } while (t[i].kind == ',' && t[i+1].kind != ']');
                         if (t[i].kind == ',') i++;
                         if (t[i].kind != ']') return fail(b, i, 18);
+                        if (t[i+1].kind == '!') {
+                            i++;
+                            f.result = FixedBase + fixed_tag(element) + count - 1;
+                        }
                     } else if (t[i].kind == StringLit) f.result = Str;
                     else if (word(b, i, "true") || word(b, i, "false")) f.result = Bool;
                     else {
@@ -1805,6 +1819,12 @@ GPU void index_program(Input b) {
                     }
                     i++;
                 } else f.result = signature_type(b, i, f);
+                if (equality) {
+                    uint owner = scope - ArrayUnit;
+                    if (b.functions[owner].kind != StructDecl || f.argc != 2 || f.mut_args ||
+                        f.specialization || f.attributes || f.second || error_kind(f) || f.result != Bool ||
+                        param_type(b, f, 1) != Record + owner) return fail(b, f.name, 3);
+                }
                 if ((f.attributes & NoReturn) && f.result) return fail(b, i, 3);
                 if (f.attributes & Disabled) {
                     bool plain = f.kind == Plain && !f.external && !f.argc && !word(b, f.name, "main");
@@ -1921,6 +1941,10 @@ GPU void index_program(Input b) {
             if (f.kind != StartupDecl || f.result) continue;
             bool array = t[f.body].kind == '[';
             uint name = f.body + (array ? 1 : 0), mod = file_module(b, f.file);
+            if (array && t[name+1].kind == '(' && integer_type(b, name)) {
+                f.result = ArrayUnit + integer_type(b, name);
+                continue;
+            }
             uint imported = t[name+1].kind == '.' ? qualifier_module(b, f.file, name) : 0;
             if (imported) {
                 mod = imported;
