@@ -128,6 +128,49 @@ fn test_nested_assignment_boundaries() {
 	}
 }
 
+fn test_quoted_credential_suffixes() {
+	for input, expected in {
+		'token="password":"sample value"suffix ok': 'token="password":"[REDACTED]" ok'
+		'token="abc"suffix ok':                     'token=[REDACTED] ok'
+		'token="password":"abc"suffix,ok=true':     'token="password":"[REDACTED]",ok=true'
+		'token: "abc"suffix\nnext diagnostic':      'token: "[REDACTED]"\nnext diagnostic'
+		"secret='abc'suffix&status=failed":         'secret=[REDACTED]&status=failed'
+		'token="abc"suffix,"password"\n: "xyz"':    'token=[REDACTED],"password"\n: "[REDACTED]"'
+	} {
+		once := redact_secrets(input)
+		assert once == expected
+		assert redact_secrets(once) == once
+	}
+}
+
+fn test_json_diagnostic_suffixes() {
+	for input, expected in {
+		r'{"msg":"token=\"abc\"suffix ok"}':                          '{"msg":"token=[REDACTED] ok"}'
+		r'["token=\"password\":\"sample value\"suffix ok",42]':       r'["token=\"password\":\"[REDACTED]\" ok",42]'
+		r'{"msg":"token=\"abc\"suffix,ok=true","other":"unchanged"}': '{"msg":"token=[REDACTED],ok=true","other":"unchanged"}'
+	} {
+		once := redact_secrets(input)
+		assert once == expected
+		assert redact_secrets(once) == once
+		_ := json2.decode[json2.Any](once)!
+	}
+}
+
+fn test_multiline_json_keys() {
+	for input, expected in {
+		'{"password"\n: "sample","ok":true}':     '{"password"\n: "[REDACTED]","ok":true}'
+		'[{"token" \r\n\t:\n [1,2],"msg":"ok"}]': '[{"token" \r\n\t:\n "[REDACTED]","msg":"ok"}]'
+		'{"ok":true,"secret"\n:\n"value"}':       '{"ok":true,"secret"\n:\n"[REDACTED]"}'
+	} {
+		once := redact_secrets(input)
+		assert once == expected
+		assert redact_secrets(once) == once
+		_ := json2.decode[json2.Any](once)!
+	}
+	assert redact_secrets('"password"\n= next diagnostic') == '"password"\n= next diagnostic'
+	assert redact_secrets('password\n: next diagnostic') == 'password\n: next diagnostic'
+}
+
 fn test_padding_before_diagnostic_text() {
 	for input, expected in {
 		'token=abc,def= failed':               'token=[REDACTED] failed'

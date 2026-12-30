@@ -135,12 +135,21 @@ fn redact_text(s string, scan_json bool) string {
 				i = json_value_end(s, value)
 				continue
 			}
-			nested_text := i == nested_key && !json_field
+			is_nested := i == nested_key
+			nested_text := is_nested && !json_field
 			start, end := value_bounds(s, value, colon && !nested_text)
 			out.write_string(s[i..start])
 			out.write_string('[REDACTED]')
-			// Include any outer suffix, but leave the next assignment for the scanner.
-			i = if nested_text { text_value_end(s, end) } else { end }
+			i = end
+			// Colon assignments retain both quotes. Skip past the closing quote
+			// before scanning a diagnostic suffix, leaving JSON delimiters intact.
+			if start > value {
+				out.write_u8(s[end])
+				i++
+			}
+			if (is_nested || !json_field) && value < s.len && s[value] in [`"`, `'`] {
+				i = text_value_end(s, i)
+			}
 			continue
 		}
 		scheme, n := auth_token(s, i)
@@ -262,6 +271,23 @@ fn secret_token_len(s string, i int) int {
 	return 0
 }
 
+// Only a quoted JSON key can span lines before its colon.
+fn key_separator(s string, start int, quoted bool) int {
+	mut j := start
+	for j < s.len && s[j] in [` `, `\t`] {
+		j++
+	}
+	if quoted && j < s.len && s[j] in [`\r`, `\n`] {
+		for j < s.len && s[j] in [` `, `\t`, `\r`, `\n`] {
+			j++
+		}
+		if j == s.len || s[j] != `:` {
+			return s.len
+		}
+	}
+	return j
+}
+
 fn key_value_start(s string, i int) (int, bool, bool) {
 	if !at_word_start(s, i) {
 		return 0, false, false
@@ -275,9 +301,7 @@ fn key_value_start(s string, i int) (int, bool, bool) {
 		if quoted {
 			j++
 		}
-		for j < s.len && s[j] in [` `, `\t`] {
-			j++
-		}
+		j = key_separator(s, j, quoted)
 		if j >= s.len || s[j] !in [`=`, `:`] {
 			continue
 		}
@@ -341,9 +365,7 @@ fn text_value_end(s string, start int) int {
 			if quoted {
 				k++
 			}
-			for k < s.len && s[k] in [` `, `\t`] {
-				k++
-			}
+			k = key_separator(s, k, quoted)
 			if k < s.len && s[k] == `=` {
 				k++
 				// Treat an ambiguous fragment ending in = before whitespace as padding.
