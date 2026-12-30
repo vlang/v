@@ -18634,6 +18634,7 @@ fn (mut tc TypeChecker) ownership_mark_assoc_literal_fields_with_mode(lhs_name s
 		copied := tc.autofree_mode && tc.cur_module != 'builtin'
 			&& tc.ownership_mark_autofree_field_copy(lhs_name, base_id, tc.ownership_unwrap_expr(base_id), pos,
 				tc.ownership_owned_outside_loop(base_name)
+					|| (base_name != lhs_name && tc.ownership_owned_outside_branch(base_name, id))
 					|| tc.ownership_assoc_stores_base_part(node, base_name))
 		if copied {
 			marked = true
@@ -19224,6 +19225,42 @@ fn (mut tc TypeChecker) ownership_owned_outside_loop(name string) bool {
 		}
 	}
 	return false
+}
+
+// ownership_owned_outside_branch reports a local that is owned outside the branch that contains
+// `id`. If the branch moved the local, nothing would free it when the branch does not run.
+fn (tc &TypeChecker) ownership_owned_outside_branch(name string, id flat.NodeId) bool {
+	st := tc.ownership_state()
+	for group in st.branch_groups {
+		if !group.is_loop && group.base.cur_fn == st.cur_fn && name in group.base.owned_vars {
+			return true
+		}
+	}
+	// The branches of an `if` or a `match` that gives a value have no group.
+	mut in_branch := false
+	mut child := id
+	mut parent := tc.direct_parent_id(child)
+	for tc.valid_node_id(parent) && parent != child {
+		node := tc.a.node(parent)
+		for i in 0 .. node.children_count {
+			sibling := tc.a.child(node, i)
+			if sibling == child { break }
+			if !tc.valid_node_id(sibling) { continue }
+			// The statement, or the loop, that declares the local.
+			decl := tc.a.node(sibling)
+			if (decl.kind == .decl_assign
+				&& tc.ownership_expr_ident_name(tc.a.child(decl, 0)) == name)
+				|| (node.kind == .for_in_stmt && decl.kind == .ident && decl.value == name) {
+				return in_branch
+			}
+		}
+		if (node.kind == .if_expr && tc.a.child(node, 0) != child) || node.kind == .match_branch {
+			in_branch = true
+		}
+		child = parent
+		parent = tc.direct_parent_id(child)
+	}
+	return in_branch
 }
 
 // ownership_type_has_handle_drop reports whether a compiler-default clone of `typ` would
