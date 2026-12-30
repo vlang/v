@@ -1517,7 +1517,7 @@ fn (mut g Gen) gen_expr(id flat.NodeId) WType {
 				return g.global_wtype[gkey]
 			}
 			// Top-level consts are inlined from their recorded value expression.
-			if cid := g.const_value_node(node.value) {
+			if cid := g.ident_const_node(node) {
 				return g.gen_expr(cid)
 			}
 			g.warn('unknown ident: ${node.value}')
@@ -1566,7 +1566,7 @@ fn (mut g Gen) gen_expr(id flat.NodeId) WType {
 // selector_const_node resolves a `module.name` selector to a top-level const's
 // value expression. v3 keys module consts by the module declaration name, so we
 // try the literal base, the resolved import path and its last component, then
-// the bare field name as an unambiguous suffix.
+// the bare field name, for a const of main or builtin.
 fn (g &Gen) selector_const_node(node flat.Node) ?flat.NodeId {
 	if node.children_count == 0 {
 		return none
@@ -1585,11 +1585,22 @@ fn (g &Gen) selector_const_node(node flat.Node) ?flat.NodeId {
 	return g.const_value_node(field)
 }
 
-// const_value_node resolves an identifier to the value expression of a
-// top-level const, if any (numeric/bool consts are inlined at the use site).
+// ident_const_node resolves an identifier to the value expression of the
+// top-level const that it names, if any (numeric/bool consts are inlined at the
+// use site).
+fn (g &Gen) ident_const_node(node &flat.Node) ?flat.NodeId {
+	key := g.tc.const_key_for_ident(node)?
+	return g.tc.const_exprs[key] or { return none }
+}
+
+// const_value_node returns the value expression of the const with the key `name`,
+// or with the module-qualified suffix `name`.
 fn (g &Gen) const_value_node(name string) ?flat.NodeId {
 	if cid := g.tc.const_exprs[name] {
 		return cid
+	}
+	if !name.contains('.') {
+		return none
 	}
 	if key := g.tc.const_suffixes[name] {
 		if key.len > 0 {
@@ -2196,7 +2207,7 @@ fn (g &Gen) fold_const_int(id flat.NodeId) i64 {
 		}
 		.ident {
 			// A constant referenced by name folds to its own constant value.
-			if cid := g.const_value_node(n.value) {
+			if cid := g.ident_const_node(n) {
 				return g.fold_const_int(cid)
 			}
 		}
@@ -2399,7 +2410,7 @@ fn (g &Gen) fold_const_float(id flat.NodeId) f64 {
 			return f64(parse_int_literal(n.value))
 		}
 		.ident {
-			if cid := g.const_value_node(n.value) {
+			if cid := g.ident_const_node(n) {
 				return g.fold_const_float(cid)
 			}
 		}

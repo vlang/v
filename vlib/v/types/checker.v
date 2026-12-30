@@ -7044,6 +7044,61 @@ pub fn (tc &TypeChecker) bare_const_key_is_visible_in_module(key string, module_
 	return owner == 'builtin'
 }
 
+// const_key_in_module returns the key of the constant that the bare `name` names in the
+// code of `module_name`: one of that module or of builtin, never one of another module.
+pub fn (tc &TypeChecker) const_key_in_module(name string, module_name string) ?string {
+	if module_name != 'builtin' && !is_main_module_name(module_name) {
+		key := '${module_name}.${name}'
+		if key in tc.const_types { return key }
+	}
+	if key := tc.shadowed_builtin_const_key_in_module(name, module_name) { return key }
+	if name in tc.const_types && tc.bare_const_key_is_visible_in_module(name, module_name) {
+		return name
+	}
+	return none
+}
+
+// const_key_for_ident returns the key of the constant that an identifier names. The module
+// that the identifier was written in decides: a field default, a constant initializer or a
+// generic body can be lowered while another module is current.
+pub fn (tc &TypeChecker) const_key_for_ident(node &flat.Node) ?string {
+	name := node.value
+	if name.contains('.') {
+		if name in tc.const_types { return name }
+		return none
+	}
+	if tc.const_suffix_key_count == tc.const_types.len && name !in tc.const_suffixes
+		&& name !in tc.const_types {
+		return none
+	}
+	mut file := tc.cur_file
+	mut module_name := tc.cur_module
+	if source_file := tc.source_file_at(node.pos) {
+		file = source_file
+		module_name = tc.module_of_file(file)
+	}
+	if key := tc.const_key_in_module(name, module_name) { return key }
+	return tc.vsh_os_const_key_in_file(name, file)
+}
+
+// module_of_file returns the module that the source file `file` declares.
+pub fn (tc &TypeChecker) module_of_file(file string) string {
+	return tc.file_modules[file] or { 'main' }
+}
+
+// source_file_at returns the name of the file with the code at `pos`, or none for a
+// synthesized position. The code of a template belongs to the file that expands it.
+pub fn (tc &TypeChecker) source_file_at(pos token.Pos) ?string {
+	if !pos.is_valid() { return none }
+	mut file_id := int(pos.id)
+	for _ in 0 .. 8 {
+		call_site := tc.a.template_call_sites[file_id] or { break }
+		file_id = int(call_site.id)
+	}
+	file := tc.a.source_files[file_id] or { return none }
+	return file.name
+}
+
 // main_const_key returns the bare key of a const of `main` that a later stage names `main.name`.
 fn (tc &TypeChecker) main_const_key(name string) ?string {
 	if !name.starts_with('main.') || name in tc.const_types { return none }
@@ -9265,7 +9320,12 @@ fn (tc &TypeChecker) vsh_os_fn_key(name string) ?string {
 // vsh_os_const_key resolves an unqualified constant name inside a `.vsh` script
 // to its `os` declaration, under the same last-resort rule as `os` functions.
 fn (tc &TypeChecker) vsh_os_const_key(name string) ?string {
-	if !tc.vsh_script_file() || name == '' || name.contains('.') {
+	return tc.vsh_os_const_key_in_file(name, tc.cur_file)
+}
+
+// vsh_os_const_key_in_file is vsh_os_const_key for a name written in `file`.
+pub fn (tc &TypeChecker) vsh_os_const_key_in_file(name string, file string) ?string {
+	if !tc.is_vsh_script_file(file) || name == '' || name.contains('.') {
 		return none
 	}
 	key := 'os.${name}'
@@ -9280,8 +9340,12 @@ fn (tc &TypeChecker) vsh_os_const_key(name string) ?string {
 // AST-wide flag so non-script compilations never pay for it.
 @[inline]
 fn (tc &TypeChecker) vsh_script_file() bool {
-	return tc.a.has_vsh_source
-		&& (tc.cur_file.ends_with('.vsh') || tc.cur_file == tc.a.raw_vsh_file)
+	return tc.is_vsh_script_file(tc.cur_file)
+}
+
+@[inline]
+fn (tc &TypeChecker) is_vsh_script_file(file string) bool {
+	return tc.a.has_vsh_source && (file.ends_with('.vsh') || file == tc.a.raw_vsh_file)
 }
 
 // selective_import_candidates returns the spelling IDs of the declarations that

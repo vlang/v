@@ -37,12 +37,7 @@ fn (t &Transformer) collection_const_expr_for_ident(id NodeId) ?NodeId {
 	node := t.node_value(id)
 	if node.kind != .ident || node.value.len == 0 { return none }
 	if _ := t.local_binding_before(node.value, id) { return none }
-	if qualifies_names(t.cur_module) {
-		if expr_id := t.const_expr_for_name('${t.cur_module}.${node.value}') {
-			return expr_id
-		}
-	}
-	return t.const_expr_for_name(node.value)
+	return t.const_expr_for_ident_node(node)
 }
 
 // returned_const_map recognizes direct reads of a constant map, including a
@@ -632,17 +627,22 @@ fn (t &Transformer) const_expr_for_ident(id NodeId) ?NodeId {
 	if id < 0 || isnil(t.tc) { return none }
 	node := t.node_value(id)
 	if node.kind != .ident || node.value.len == 0 || t.var_type(node.value) != 0 { return none }
-	if qualifies_names(t.cur_module) {
-		qname := '${t.cur_module}.${node.value}'
-		if expr_id := t.tc.const_exprs[qname] { return expr_id }
+	return t.const_expr_for_ident_node(node)
+}
+
+// const_expr_for_ident_node returns the initializer of the constant that an identifier names
+// in the module that it was written in, whatever locals are in scope.
+fn (t &Transformer) const_expr_for_ident_node(node &Node) ?NodeId {
+	mut file := t.cur_file
+	mut module_name := t.cur_module
+	if source_file := t.tc.source_file_at(node.pos) {
+		file = source_file
+		module_name = t.tc.module_of_file(file)
 	}
-	if key := t.tc.shadowed_builtin_const_key_in_module(node.value, t.cur_module) {
-		return t.tc.const_exprs[key] or { return none }
+	if qualifies_names(module_name) {
+		if expr_id := t.tc.const_exprs['${module_name}.${node.value}'] { return expr_id }
 	}
-	if expr_id := t.tc.const_exprs[node.value] {
-		if t.tc.bare_const_key_is_visible_in_module(node.value, t.cur_module) { return expr_id }
-	}
-	return none
+	return t.const_expr_for_name_in_context(node.value, module_name, file)
 }
 
 // const_map_source_for_ident picks the container a `const` map identifier should

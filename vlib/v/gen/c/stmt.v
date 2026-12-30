@@ -8292,7 +8292,7 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type 
 					return g.tc.intern_type_reference(typ)
 				}
 			}
-			if typ := g.const_ident_type(node.value) {
+			if typ := g.const_ident_type(node) {
 				return g.tc.intern_type_reference(typ)
 			}
 			if typ := g.fn_value_type_for_ident(node.value) {

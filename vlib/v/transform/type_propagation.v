@@ -2196,7 +2196,7 @@ fn (t &Transformer) is_string_type(id NodeId) bool {
 		}
 	}
 	if node.kind == .ident && !isnil(t.tc) {
-		if key := t.const_type_key_in_context(node.value, t.cur_module, t.cur_file) {
+		if key := t.const_key_for_ident(node, t.cur_module, t.cur_file) {
 			if expr_id := t.tc.const_exprs[key] {
 				const_expr := t.node_value(expr_id)
 				if const_expr.kind == .char_literal { return false }

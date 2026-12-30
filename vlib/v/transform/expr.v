@@ -133,17 +133,9 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 fn (t &Transformer) expr_is_char_const(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
 	if node.kind == .char_literal { return true }
-	mut name := ''
-	if node.kind == .ident {
-		name = node.value
-	} else if is_selector(node) {
-		base := t.first_child_node(node)
-		if base.kind == .ident {
-			name = '${base.value}.${node.value}'
-		}
-	}
-	if name == '' || isnil(t.tc) { return false }
-	key := t.const_type_key_in_context(name, t.cur_module, t.cur_file) or { return false }
+	if node.kind != .ident && !is_selector(node) { return false }
+	if is_selector(node) && t.first_child_node(node).kind != .ident { return false }
+	key := t.const_key_for_expr(id, t.cur_module, t.cur_file) or { return false }
 	expr_id := t.tc.const_exprs[key] or { return false }
 	return t.a.nodes[expr_id].kind == .char_literal
 }
