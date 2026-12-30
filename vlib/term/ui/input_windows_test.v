@@ -76,8 +76,8 @@ fn test_windows_key_events_have_no_resize_dimensions() {
 
 fn test_windows_horizontal_wheel_direction() {
 	// Microsoft: a positive high word of dwButtonState means the wheel was
-	// rotated to the right. MOUSE_HWHEELED is 0x0008.
+	// rotated to the right, otherwise to the left. MOUSE_HWHEELED is 0x0008.
 	assert hwheel_direction(120) == .right
 	assert hwheel_direction(-120) == .left
-	assert hwheel_direction(0) == .right
+	assert hwheel_direction(0) == .left
 }

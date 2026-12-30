@@ -152,12 +152,13 @@ fn key_code_for_char(e C.KEY_EVENT_RECORD) KeyCode {
 }
 
 // hwheel_direction maps the high word of dwButtonState for MOUSE_HWHEELED:
-// Microsoft documents a positive value as the wheel rotated to the right.
+// Microsoft documents a positive value as the wheel rotated to the right, and any
+// other value as rotated to the left.
 fn hwheel_direction(delta i16) Direction {
-	return if delta < 0 {
-		Direction.left
-	} else {
+	return if delta > 0 {
 		Direction.right
+	} else {
+		Direction.left
 	}
 }
 
