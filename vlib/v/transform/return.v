@@ -725,8 +725,23 @@ fn forwarded_array_elems_storage_identical(actual_elem types.Type, expected_elem
 	// Rebuilding the array would pass the function itself to array_push
 	// instead of the address of a slot holding the pointer.
 	if actual_base is types.FnType && expected_base is types.FnType { return true }
-	return actual_base.is_integer() && expected_base.is_integer()
-		&& forwarded_integer_storage_matches(actual_base, expected_base)
+	if actual_base.is_integer() && expected_base.is_integer() {
+		return forwarded_integer_storage_matches(actual_base, expected_base)
+	}
+	if actual_base is types.Pointer && expected_base is types.Pointer {
+		return forwarded_array_elems_storage_identical(actual_base.base_type, expected_base.base_type)
+	}
+	if actual_base is types.OptionType && expected_base is types.OptionType {
+		return forwarded_array_elems_storage_identical(actual_base.base_type, expected_base.base_type)
+	}
+	if actual_base is types.Array && expected_base is types.Array {
+		return forwarded_array_elems_storage_identical(actual_base.elem_type, expected_base.elem_type)
+	}
+	if actual_base is types.ArrayFixed && expected_base is types.ArrayFixed {
+		return actual_base.len == expected_base.len && actual_base.len_expr == expected_base.len_expr
+			&& forwarded_array_elems_storage_identical(actual_base.elem_type, expected_base.elem_type)
+	}
+	return false
 }
 
 fn (mut t Transformer) convert_forwarded_array_to_dynamic(value_id NodeId, actual_type types.Type, actual_elem types.Type, expected_type types.Type, expected_elem types.Type, actual_is_fixed bool) NodeId {

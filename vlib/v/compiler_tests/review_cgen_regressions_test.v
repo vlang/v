@@ -737,3 +737,58 @@ fn make_holder() Holder {
 	assert diagnostics.any(it.contains('return_value.v:') && it.contains('cannot use `&a.Foo` as type `b.Foo` in return argument')), 'return_value: ' + result.output
 	assert diagnostics.any(it.contains('field_value.v:') && it.contains('cannot assign to field `item`: expected `b.Foo`, not `&a.Foo`')), 'field_value: ' + result.output
 }
+
+fn test_fixed_array_pointer_aliases_and_comptime_zero_and_slice_forwarding() {
+	output := review_cgen_run_good_project('fixed_array_pointer_aliases_zero', {
+		'v.mod':  'Module { name: "fixed_array_pointer_aliases_zero" }\n'
+		'main.v': 'module main
+
+type ArrPtrTarget = [3]u8
+type ArrPtr = &ArrPtrTarget
+type ArrPtrPair = [2]ArrPtr
+type NestedFixed = [2][3]u16
+type NestedFixedPtrs = [2]&NestedFixed
+type NestedFixedPtrPtrs = [2]&&NestedFixed
+type BytePtr = &u8
+type SliceText = []u8
+
+fn unwrap_or_zero[P](v ?P) P {
+	return v or { \$zero(P) }
+}
+
+fn take_ptr_elem[T](v T) uint {
+	return uint(voidptr(v))
+}
+
+fn forward_opt_ptrs(xs []?BytePtr) []?BytePtr {
+	return xs
+}
+
+fn forward_slices(xs []SliceText) []SliceText {
+	return xs
+}
+
+fn forward_fixed_ptrs(xs [][3]&u8) [][3]&u8 {
+	return xs
+}
+
+fn main() {
+	s1 := unwrap_or_zero[[]ArrPtrPair](none)
+	s2 := unwrap_or_zero[[][2]&[3]u8](none)
+	zero := ArrPtrPair{}
+	p_addr := take_ptr_elem(zero[0])
+	n1 := NestedFixedPtrs{}
+	n2 := NestedFixedPtrPtrs{}
+	mut b := u8(7)
+	opt_in := [?BytePtr(&b), none]
+	opt_out := forward_opt_ptrs(opt_in)
+	sl_in := [SliceText([u8(1), 2])]
+	sl_out := forward_slices(sl_in)
+	fp_in := [[&b, &b, &b]!]
+	fp_out := forward_fixed_ptrs(fp_in)
+	println("\${s1.len}|\${s2.len}|\${p_addr}|\${n1.len}|\${n2.len}|\${opt_out.len}|\${sl_out.len}|\${fp_out.len}")
+}
+'
+	}, '')
+	assert output == '0|0|0|2|2|2|1|1', output
+}
