@@ -1553,6 +1553,63 @@ fn main() {
 	}
 }
 
+fn test_metal_util_constants_and_suggestion_defaults() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_suggest_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'pref'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.mkdir(os.join_path(dir, 'strings'))!
+		lib := os.join_path(@VMODROOT, 'vlib', 'v')
+		pref := os.read_lines(os.join_path(lib, 'pref', 'pref.v'))!.filter(it.starts_with('pub const module_search_stop_marker = '))
+		assert pref.len == 1
+		os.write_file(os.join_path(dir, 'pref', 'pref.v'), 'module pref\n' + pref[0])!
+		os.write_file(os.join_path(dir, 'strings', 'similarity.v'), 'module strings
+pub fn dice_coefficient(a string, b string) f32 {
+	if a == b { return f32(1.0) }
+	return f32(0.0)
+}
+')!
+		src := os.read_file(os.join_path(lib, 'util', 'util.v'))!
+		decls := src.split_into_lines().filter(it.starts_with('pub const project_boundary_markers = ')
+			|| it.starts_with('const max_suggestions_limit = ')
+			|| it.starts_with('pub type CalculateSuggestionSimilarityFN = '))
+		assert decls.len == 3
+		input := os.join_path(dir, 'main.v')
+		os.write_file(input, 'module main\nimport pref\nimport strings\n' + decls.join('\n') +
+			'\n' + source_block(src, 'pub struct SuggestionParams {')! + "
+struct Options {
+	value f64 = -0.25
+}
+fn main() {
+	println(project_boundary_markers[0])
+	println(project_boundary_markers[3])
+	println(max_suggestions_limit)
+	params := SuggestionParams{}
+	println(params.similarity_threshold == 0.5)
+	println(params.similarity_fn('a', 'a') > params.similarity_threshold)
+	println(params.similarity_fn('a', 'b') < params.similarity_threshold)
+	opts := Options{}
+	println(opts.value < 0.0)
+}
+")!
+		program := os.join_path(dir, 'suggest')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '.git\n.v.mod.stop\n200\ntrue\ntrue\ntrue\ntrue'
+		for invalid in [
+			'type Callback = fn (int) int\nfn wrong(x string) int { return 1 }\nstruct Bad { cb Callback = wrong }',
+			'struct Bad { value f32 = true }',
+			"const limit = \$d('limit', 1, 2)",
+			"import pref\nconst names = ['a', pref.missing]",
+		] {
+			os.write_file(input, 'module main\n${invalid}\nfn main() {}')!
+			build(dir, program + '.o') or { continue }
+			assert false, 'accepted ${invalid}'
+		}
+	}
+}
+
 fn test_metal_startup_path_normalization() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_normalize_${os.getpid()}')

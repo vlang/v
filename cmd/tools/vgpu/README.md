@@ -142,7 +142,8 @@ build defines. Use explicit input files when other build selectors are needed.
 - Literal constants and arithmetic on numeric constants, including forward references
   and imported constants. Integer constants can use `<<` with a literal shift count.
   Constant arrays accept integer expressions starting with a literal, string literals and
-  named string constants. Add `!` after the closing bracket for fixed literal arrays.
+  local or imported string constants. Add `!` after the closing bracket for fixed literal arrays.
+  The driver sets no user defines, so `const limit = $d('limit', 200)` uses the integer literal.
   An initial integer cast sets the element width, including for fixed arrays of ASCII runes.
   A constant array starting with a function call, enum member or
   imported constant takes its element type from the first value and runs once during startup.
@@ -204,6 +205,8 @@ build defines. Use explicit input files when other build selectors are needed.
   on mutable locals or arguments, and integer, string, boolean or nil defaults.
   Struct literals must supply each field marked `@[required]`. In a `.c.v` file a reference
   field can default to `nil`. In other files use `unsafe { nil }`.
+  Floating-point fields accept decimal literals, including negative values. Callback fields
+  accept local or imported functions with matching signatures as defaults.
   Field defaults may call a zero-argument function in the same or an imported module.
   A reference default such as `memo &Memo = &Memo{}` allocates a new record per instance.
   Integer defaults may name a local `int` constant or multiply integer literals.

@@ -877,6 +877,12 @@ GPU uint field_default(Input b, uint i, uint type) {
     if (pointer_type(type) && nil_literal(b, i)) return i+4;
     if (enum_type(type) && b.tokens[i].kind == '.' && b.tokens[i+1].kind == Name) return i+2;
     if (optional_payload(type) && word(b, i, "none")) return i+1;
+    if (callback_type(type) && b.tokens[i].kind == Name)
+        return b.tokens[i+1].kind == '.' && b.tokens[i+2].kind == Name ? i+3 : i+1;
+    if (float_type(type)) {
+        if (b.tokens[i].kind == '-') i++;
+        return b.tokens[i].kind == FloatLit ? i+1 : 0;
+    }
     if (type == Str && b.tokens[i].kind == StringLit) return i+1;
     if (type == Int && b.tokens[i].kind == Name) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
@@ -1943,7 +1949,15 @@ GPU void index_program(Input b) {
                 i += f.specialization ? 5 : typed_global ? 1 : 2;
                 if (f.kind == ConstantDecl) {
                     uint close = 0, resume = 0;
-                    if (t[i].kind == '$') {
+                    if (t[i].kind == '$' && word(b, i+1, "d")) {
+                        // There are no user defines, so use the numeric default.
+                        if (t[i+2].kind != '(' || t[i+3].kind != StringLit ||
+                            t[i+4].kind != ',' || t[i+5].kind != Number || t[i+6].kind != ')')
+                            return fail(b, i, 18);
+                        i += 5;
+                        close = i+1;
+                        resume = close+1;
+                    } else if (t[i].kind == '$') {
                         uint err = select_branch(b, i, close, resume);
                         if (err || !close) return fail(b, i, err ? err : 18);
                     }
@@ -2073,8 +2087,9 @@ GPU void index_program(Input b) {
                                 uint end = numeric_end(b, i);
                                 if (!end) return fail(b, i, 18);
                                 i = end-1;
-                            } else if (t[i].kind != StringLit && t[i].kind != Name)
-                                return fail(b, i, 18);
+                            } else if (t[i].kind == Name) {
+                                if (t[i+1].kind == '.' && t[i+2].kind == Name) i += 2;
+                            } else if (t[i].kind != StringLit) return fail(b, i, 18);
                             i++;
                         } while (t[i].kind == ',' && t[i+1].kind != ']');
                         if (t[i].kind == ',') i++;

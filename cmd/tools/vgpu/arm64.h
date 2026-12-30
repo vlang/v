@@ -3501,7 +3501,8 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
         if (j || !(f.attributes & EmbedsRecord)) c.i++;
         uint type = read_type(c.b, c.i, false, f.file);
         uint next = field_default(c.b, c.i, type);
-        if (next != c.i && (factory_end(c.b, c.i+1) || c.b.tokens[c.i+1].kind == '&' ||
+        if (next != c.i && (float_type(type) || (callback_type(type) && !nil_literal(c.b, c.i+1)) ||
+            factory_end(c.b, c.i+1) || c.b.tokens[c.i+1].kind == '&' ||
             (type == Int && next > c.i+3))) {
             c.i++;
             uint err = expression(c, false, false, 1, type);
