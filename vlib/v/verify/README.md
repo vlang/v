@@ -61,6 +61,11 @@ built-in `pop()` results. For example, a stored `i32(-1)` compares equal to
 an `f64` from `pop()` compares exactly with literals from `0x80000000` through
 `0xffffffff`. Both ordinary comparisons and assertions evaluate the pop once.
 
+In `assert a.len == [a.pop()][0]`, the C backend builds the dynamic literal
+before reading the local array's length. The verifier uses the shortened
+length for comparisons with a simple index, `first()`, `last()` or `.len`
+on such a literal. A direct `assert a.len == a.pop()` uses the original length.
+
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,
 limitations, and solver configuration.

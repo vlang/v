@@ -1631,6 +1631,13 @@ contract clauses evaluate their expressions directly. Some promoted narrow expre
 with conditional values are skipped because their temporary-storage boundaries are ambiguous.
 Use explicitly typed local variables to establish the intended width in these cases.
 
+In `assert a.len == a.pop()`, V captures the length before the call.
+In `assert a.len == [a.pop()][0]`, V builds the dynamic array literal first,
+so the verifier compares the shortened length with the popped value.
+For example, the second assertion succeeds when `a` starts as `[0]`.
+The verifier also follows this order when reading the literal with `first()`,
+`last()` or `.len`. A pop in the index itself can run later.
+
 The message of `assert condition, message` runs only when the assertion fails. Its goals, such
 as the bounds of an index in it, are checked for that case, and its effects do not reach the
 code after the assertion.

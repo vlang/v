@@ -298,6 +298,26 @@ fn main() {
 }
 ```
 
+In an assertion, a direct `a.pop()` on the right runs after V captures `a.len`.
+When the pop supplies an element of a dynamic literal, V builds the literal
+first. The verifier then compares the shortened length with the selected element.
+
+```v compile
+module main
+
+fn main() {
+	mut a := [1]
+	assert a.len == a.pop()
+
+	mut b := [0]
+	assert b.len == [b.pop()][0]
+	assert b.len == 0
+
+	mut c := [8, 5, 2]
+	assert c.len == [7, c.pop()].last()
+}
+```
+
 When a local array alias defines `[]`, use a named initializer or an alias
 parameter to call the getter on the C backend. Here the getter returns its
 `int` key even outside the array bounds. A direct cast of a literal uses the

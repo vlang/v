@@ -362,6 +362,87 @@ fn spread() {
 		'spread array is not empty', 'twice array is not empty', 'wrong_value assertion'], failures.str()
 }
 
+fn test_assertion_reads_length_after_building_a_dynamic_literal() ! {
+	config := appends_config() or { return }
+	source := 'fn main() {
+	mut a := [0]
+	assert a.len == [a.pop()][0]
+	assert a.len == 0
+	mut b := [8, 4, 0, 3]
+	assert b.len < [b.pop(), b.pop()][0]
+	assert b.len == 2
+	mut c := [5, 8, 1]
+	assert c.len == [c.pop(), 7].len
+	mut d := [8, 5, 2]
+	assert d.len == [d.pop(), 7].first()
+	mut e := [8, 5, 1]
+	assert e.len > [7, e.pop()].last()
+	mut f := [3, 1]
+	assert f.len == ([f.pop(), f.len])[f.len]
+	mut direct := [1]
+	assert direct.len == direct.pop()
+}'
+	for bits in [32, 64] {
+		program := generate_partial('capture.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 9
+		assert program.obligations.count(it.description.ends_with('.pop()')
+			&& it.description.starts_with('array is not empty:')) == 8
+		assert program.obligations.count(it.description.starts_with('element index')) == 3
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, goal.description
+		}
+	}
+}
+
+fn test_assertion_literal_pops_preserve_failures_and_late_calls() ! {
+	config := appends_config() or { return }
+	source := 'fn second() {
+	mut a := [0]
+	assert a.len == [a.pop(), a.pop()][0]
+}
+fn index() {
+	mut a := [7, 1]
+	assert a.len == [a.pop()][a.len]
+}
+fn after() {
+	mut a := [0]
+	assert a.len == [a.pop()][0]
+	assert a.len == 1
+}
+fn fixed() {
+	mut a := [0]
+	assert a.len == [1]int[a.pop()][0]
+}
+fn late() {
+	mut a := [0]
+	assert a.len == [0][a.pop()]
+}'
+	for bits in [32, 64] {
+		program := generate_partial('capture.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				if goal.function_name == 'second' {
+					assert goal.column == 28
+				}
+				failures << '${goal.function_name} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'after assertion: assert a.len == 1',
+			'fixed assertion: assert a.len == [1]int[a.pop()][0]',
+			'index element index is in bounds: [a.pop()][a.len]',
+			'late assertion: assert a.len == [0][a.pop()]',
+			'second array is not empty: a.pop()',
+		], failures.str()
+	}
+}
+
 fn test_wide_literal_comparisons_evaluate_pop_once() ! {
 	config := appends_config() or { return }
 	source := 'fn compared() {

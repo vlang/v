@@ -11,13 +11,22 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	}
 	left_id := g.a.child(node, 0)
 	right_id := g.a.child(node, 1)
-	// A getter can change the other operand. Building a container on the
-	// right can also run calls before V captures the left operand.
+	// A getter can change the other operand.
 	if g.contains_value_branch(left_id) || g.contains_value_branch(right_id)
 		|| (g.overloads['[]'] && !g.assertion_operand_constant(left_id)
-			&& !g.assertion_operand_constant(right_id) && g.has_index(id))
-		|| (!g.assertion_operand_constant(left_id) && g.builds_container(right_id)
-			&& g.can_change(right_id)) {
+			&& !g.assertion_operand_constant(right_id) && g.has_index(id)) {
+		return g.expression(id, mut state)
+	}
+	if !g.assertion_operand_constant(left_id) && g.builds_container(right_id)
+		&& g.can_change(right_id) {
+		// V builds the dynamic literal before capturing the length. The
+		// remaining read of the literal cannot change that length.
+		if !g.in_contract && g.is_array_length_argument(g.unparenthesized(left_id), state)
+			&& g.reads_pop_literal(right_id, state) {
+			right := g.assertion_operand(right_id, mut state)!
+			left := g.assertion_operand(left_id, mut state)!
+			return g.binary(node, node.op, left, g.stored_value(right), mut state)
+		}
 		return g.expression(id, mut state)
 	}
 	left_node := g.a.node(left_id)
@@ -59,6 +68,38 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	}
 	if right_capture { right = g.stored_value(right) }
 	return g.binary(node, node.op, left, right, mut state)
+}
+
+// A direct pop in a dynamic literal runs in its own statement. A pop in
+// a fixed array or in the index itself can run after the left operand.
+fn (g &Generator) reads_pop_literal(id flat.NodeId, state State) bool {
+	operand := g.a.node(g.unparenthesized(id))
+	source := if operand.kind == .index && operand.value == '' && operand.op == .none
+		&& operand.children_count == 2 && g.is_plain_array_index(g.a.child(operand, 1), state) {
+		g.a.child(operand, 0)
+	} else if operand.kind == .selector && operand.value == 'len' && operand.children_count == 1 {
+		g.a.child(operand, 0)
+	} else if operand.kind == .call && operand.children_count == 1 {
+		method := g.a.child_node(operand, 0)
+		if method.kind != .selector || method.children_count != 1
+			|| method.value !in ['first', 'last'] || g.array_overrides_method(method.value) {
+			return false
+		}
+		g.a.child(method, 0)
+	} else {
+		return false
+	}
+	literal := g.a.node(g.unparenthesized(source))
+	if literal.kind != .array_literal || literal.typ != 0 { return false }
+	mut has_pop := false
+	for item in g.a.children_of(literal) {
+		if g.is_local_array_pop(g.a.node(g.unparenthesized(item)), state) {
+			has_pop = true
+		} else if !g.is_plain_array_index(item, state) {
+			return false
+		}
+	}
+	return has_pop
 }
 
 // A named constant can give an arithmetic expression a different inferred
