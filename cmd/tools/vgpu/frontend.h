@@ -179,11 +179,18 @@ GPU_NOINLINE uint select_branch(Input b, LOCAL uint &i, LOCAL uint &close, LOCAL
     return 0;
 }
 
+GPU bool has_globals(Input b, uint i) {
+    return b.tokens[i].kind == '@' && b.tokens[i+1].kind == '[' && word(b, i+2, "has_globals") &&
+           b.tokens[i+3].kind == ']' && word(b, i+4, "module");
+}
+
 // Select file-scope declarations before building the type and import indexes.
 // Compact only this file's tokens, preserving byte positions for diagnostics.
 // Function bodies keep their original tokens for statement/expression parsing.
 GPU void lex(Input b, uint begin, uint end) {
-    if (!tokenize(b, begin, end) || !word(b, begin, "module")) return;
+    if (!tokenize(b, begin, end)) return;
+    if (has_globals(b, begin)) begin += 4;
+    if (!word(b, begin, "module")) return;
     GLOBAL Token *t = b.tokens;
     uint close[32], resume[32];
     uint i = begin, out = begin, braces = 0, depth = 0;
@@ -257,6 +264,7 @@ GPU uint imported_module(Input b, uint first) {
 
 GPU uint qualifier_module(Input b, uint file, Token qualifier) {
     uint i = b.files[file];
+    if (has_globals(b, i)) i += 4;
     if (word(b, i, "module")) i += 2;
     while (word(b, i, "import")) {
         uint last = import_end(b, i+1);
@@ -274,12 +282,12 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // V strings so a V argument cannot accidentally cross the C boundary.
 // Array depth occupies the high byte. Struct identity is the declaration
 // index, so equal spellings in different modules remain distinct.
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit };
 enum ValueType {
     Void, Int, Bool, Str, CStr, Wide, U8, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, CallbackBase = 1 << 18,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
-    Opaque = 1 << 30, U8Pointer, U16Pointer, U16PointerPointer, NamedPointer
+    Opaque = 1 << 30, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, NamedPointer
 };
 
 GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
@@ -287,11 +295,11 @@ GPU bool array_type(uint type) { return type >= ArrayUnit && type < Opaque; }
 // using ordinary array slots for elements, length and iteration.
 GPU bool named_bytes(uint type) { return type >= ByteArrayBase && type < ByteArrayBase + 65536; }
 GPU uint fixed_length(uint type) {
-    return type >= FixedBase && type < FixedBase + 8192 ? type & 4095 : 0;
+    return type >= FixedBase && type < FixedBase + 12288 ? type & 4095 : 0;
 }
 
 GPU uint element_type(uint type) {
-    if (fixed_length(type)) return type & 4096 ? U8 : Int;
+    if (fixed_length(type)) return type & 8192 ? U64 : type & 4096 ? U8 : Int;
     return named_bytes(type) ? U8 : type - ArrayUnit;
 }
 GPU bool callback_type(uint type) { return type >= CallbackBase && type < EnumBase; }
@@ -356,7 +364,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         i += 2;
     }
     if (!external && b.tokens[i].kind == '[' && b.tokens[i+1].kind == Number &&
-        b.tokens[i+2].kind == ']' && (word(b, i+3, "int") || word(b, i+3, "u8"))) {
+        b.tokens[i+2].kind == ']' && (word(b, i+3, "int") || word(b, i+3, "u8") || word(b, i+3, "u64"))) {
         Token n = b.tokens[i+1];
         uint count = 0;
         for (uint p = n.start; p < n.end; p++) {
@@ -365,9 +373,9 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
             if (count > 4095) { i = start; return Void; }
         }
         if (!count || rank == 32) { i = start; return Void; }
-        bool bytes = word(b, i+3, "u8");
+        uint tag = word(b, i+3, "u64") ? 8192 : word(b, i+3, "u8") ? 4096 : 0;
         i += 4;
-        return rank*ArrayUnit + FixedBase + (bytes ? 4096 : 0) + count;
+        return rank*ArrayUnit + FixedBase + tag + count;
     }
     bool map = !external && word(b, i, "map") && b.tokens[i+1].kind == '[' &&
                word(b, i+2, "string") && b.tokens[i+3].kind == ']';
@@ -384,6 +392,7 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
         return U16PointerPointer;
     } else if (!rank && !map && b.tokens[i].kind == '&') {
         if (word(b, i+1, "u8")) { i += 2; return U8Pointer; }
+        if (word(b, i+1, "u64")) { i += 2; return U64Pointer; }
         if (word(b, i+1, "u16")) { i += 2; return U16Pointer; }
         if (word(b, i+1, "char")) { i += 2; return CStr; }
         // Only the V declaration names the pointee. Never inspect its C layout.
@@ -794,6 +803,8 @@ GPU void index_program(Input b) {
     if (st.error) return;
     for (uint file = 0; file < st.file_count; file++) {
         uint i = b.files[file];
+        bool globals = has_globals(b, i);
+        if (globals) i += 4;
         uint mod = file_module(b, file);
         if (!t[i].kind) continue;
         if (word(b, i, "module")) {
@@ -893,9 +904,10 @@ GPU void index_program(Input b) {
                 continue;
             }
             uint id = st.count;
-            if (word(b, i, "fn") || word(b, i, "const") || word(b, i, "struct")) {
+            bool storage = globals && word(b, i, "__global");
+            if (storage || word(b, i, "fn") || word(b, i, "const") || word(b, i, "struct")) {
                 f.is_struct = word(b, i, "struct");
-                f.kind = word(b, i, "const") ? ConstantDecl : Plain;
+                f.kind = storage || word(b, i, "const") ? ConstantDecl : Plain;
                 i++;
                 uint scope = mod;
                 if (!f.is_struct && f.kind == Plain && t[i].kind == '(') {
@@ -961,13 +973,22 @@ GPU void index_program(Input b) {
                         if (err || !close) return fail(b, i, err ? err : 18);
                     }
                     f.body = i;
-                    if (t[i].kind == Name && t[i+1].kind == '(' && t[i+2].kind == ')') {
+                    if (storage && t[i].kind == '[') {
+                        if (initializers == 255) return fail(b, i, 11);
+                        f.result = read_type(b, i, false, file);
+                        if (!fixed_length(f.result) || t[i].kind != '{' || t[i+1].kind != '}')
+                            return fail(b, i, 3);
+                        f.kind = StartupDecl;
+                        f.second = uchar(initializers++);
+                        i++;
+                    } else if (t[i].kind == Name && t[i+1].kind == '(' && t[i+2].kind == ')') {
                         // A single-result constant can reuse the tuple offset byte as its slot.
                         if (initializers == 255) return fail(b, i, 11);
                         f.kind = StartupDecl;
                         f.second = uchar(initializers++);
                         i += 2;
-                    } else if (t[i].kind == '[') {
+                    } else if (storage) return fail(b, i, 3);
+                    else if (t[i].kind == '[') {
                         f.result = ArrayUnit + Str;
                         do {
                             if (t[++i].kind != StringLit) return fail(b, i, 18);
@@ -1057,6 +1078,12 @@ GPU void index_program(Input b) {
                     b.functions[id] = f;
                     continue;
                 }
+                if (f.kind == Plain && word(b, f.name, "init")) {
+                    if (f.argc || f.result || f.fallible || f.attributes) return fail(b, f.name, 3);
+                    if (initializers == 255) return fail(b, f.name, 11);
+                    f.kind = ModuleInit;
+                    f.second = uchar(initializers++);
+                }
                 if (!mod && f.kind == Plain && word(b, f.name, "main")) {
                     if (f.argc || f.result || (f.attributes & RequiresUnsafe)) return fail(b, f.name, 3);
                     st.entry = id;
@@ -1089,7 +1116,7 @@ GPU void index_program(Input b) {
     if (initializers) {
         for (uint j = 0; j < st.count; j++) {
             GLOBAL Function &f = b.functions[j];
-            if (f.kind != StartupDecl) continue;
+            if (f.kind != StartupDecl || f.result) continue;
             uint slot = function_slot(b, f.body, file_module(b, f.file), false);
             if (slot == table_size(b) || !b.object[slot]) return fail(b, f.body, 9);
             Function target = b.functions[b.object[slot]-1];

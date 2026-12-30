@@ -14,11 +14,48 @@ GPU_NOINLINE void order_startup(Input b, uint count, GLOBAL uint *order) {
     GLOBAL uchar *deps = (GLOBAL uchar *)(work + n);
     for (uint i = 0; i < n; i++) {
         seen[i] = 0;
-        if (b.functions[i].kind == StartupDecl) ids[b.functions[i].second] = i;
+        if (b.functions[i].kind == StartupDecl || b.functions[i].kind == ModuleInit)
+            ids[b.functions[i].second] = i;
     }
     for (uint root = 0; root < count; root++) {
         GLOBAL uchar *row = deps + root*count;
         for (uint j = 0; j < count; j++) row[j] = 0;
+        // All storage is ready before any module init runs. An imported
+        // module's init must precede that of the importing module.
+        Function entry = b.functions[ids[root]];
+        if (entry.kind == ModuleInit) {
+            // Traverse files even in modules without an init function.
+            GLOBAL uchar *reachable = deps + count*count;
+            uint files = b.state->file_count;
+            for (uint k = 0; k < files; k++)
+                reachable[k] = file_module(b, k) == file_module(b, entry.file);
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                for (uint k = 0; k < files; k++) {
+                    if (reachable[k] != 1) continue;
+                    reachable[k] = 2;
+                    uint i = b.files[k];
+                    if (has_globals(b, i)) i += 4;
+                    if (word(b, i, "module")) i += 2;
+                    while (word(b, i, "import")) {
+                        uint mod = imported_module(b, i+1);
+                        for (uint m = 0; m < files; m++) {
+                            if (!reachable[m] && file_module(b, m) == mod) {
+                                reachable[m] = 1;
+                                changed = true;
+                            }
+                        }
+                        i = import_end(b, i+1) + 1;
+                    }
+                }
+            }
+            for (uint j = 0; j < count; j++) {
+                Function dep = b.functions[ids[j]];
+                row[j] = dep.kind == StartupDecl || (j != root && reachable[dep.file]);
+            }
+            continue;
+        }
         uint top = 1;
         work[0] = ids[root];
         while (top) {
@@ -60,7 +97,7 @@ GPU_NOINLINE void order_startup(Input b, uint count, GLOBAL uint *order) {
 GPU void write_startup(Input b, uint count) {
     GLOBAL uint *text = b.object + HeaderWords;
     uint n = b.state->count;
-    uint scratch = HeaderWords + 6 + 4*count + 2*n + (count*count+3)/4;
+    uint scratch = HeaderWords + 6 + 4*count + 2*n + (count*count+b.state->file_count+3)/4;
     if (scratch > b.state->object_bytes / 4) return fail(b, 0, 11);
     GLOBAL uint *order = text + 6 + 2*count;
     order_startup(b, count, order);

@@ -444,6 +444,12 @@ fn main() ! {
 			'struct S {} fn (mut s S) reset() {} fn main() { s := S{} s.reset() }',
 			'fn C.first() &C.File fn C.close(fd &C.Dir) int fn main() { C.close(C.first()) }',
 			'fn C.first() &C.File fn main() { println(C.first().len) }',
+			'fn init(n int) {} fn main() {}',
+			'fn init() {} fn main() { init() }',
+			'fn main() { a := [2]u8{} p := unsafe { voidptr(&a[0]) } }',
+			'fn main() { a := [2]u64{} p := &a[0] }',
+			'fn main() { p := unsafe { voidptr(1) } }',
+			'__global a = [2]u64{} fn main() {}',
 			"fn C.open(s &char, flags i32, mode ...int) i32 fn main() { C.open(c'.', 0, true) }",
 		] {
 			os.write_file(input, source)!
@@ -1002,6 +1008,53 @@ fn main() {
 		result := os.exec([program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == '0\n0\n0\n45\n\nos: failed to find executable\nread message\nproblem\nfallback'
+	}
+}
+
+fn test_metal_module_init_and_native_mutex() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_mutex_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'os'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.mkdir(os.join_path(dir, 'bridge'))!
+		os.mkdir(os.join_path(dir, 'trace'))!
+		os.cp(os.join_path(@VMODROOT, 'vlib', 'os', 'execute_lock_nix.c.v'),
+			os.join_path(dir, 'os', 'execute_lock_nix.c.v'))!
+		cfns := os.read_file(os.join_path(@VMODROOT, 'vlib', 'builtin', 'cfns.c.v'))!
+		decls := cfns.split_into_lines().filter(it.starts_with('fn C.pthread_mutex_init(')
+			|| it.starts_with('fn C.pthread_mutex_lock(') || it.starts_with('fn C.pthread_mutex_unlock('))
+		assert decls.len == 3
+		os.write_file(os.join_path(dir, 'os', 'support.c.v'), 'module os\n' + decls.join('\n') + '
+pub fn exercise() {
+    v_os_execute_lock()
+    println(v_os_execute_mutex_ptr() == v_os_execute_mutex_ptr())
+    v_os_execute_unlock()
+}
+')!
+		os.write_file(os.join_path(dir, 'trace', 'trace.v'), "module trace
+fn init() { println('trace') }
+pub fn ready() bool { return true }
+")!
+		os.write_file(os.join_path(dir, 'bridge', 'bridge.v'), 'module bridge
+import trace
+pub fn ready() bool { return trace.ready() }
+')!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import os
+import bridge
+fn init() { println('init') }
+fn main() {
+    if bridge.ready() {
+        os.exercise()
+        os.exercise()
+    }
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		result := os.exec([program])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == 'trace\ninit\ntrue\ntrue'
 	}
 }
 

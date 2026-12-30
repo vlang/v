@@ -85,7 +85,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Maps with string keys and boolean, string or enum values support lookup, assignment,
   length, membership and deletion by key.
 - Literal constants and arithmetic on integer constants, including forward references
-  and imported constants. Up to 255 constants may call a zero-argument function in the
+  and imported constants. Constants may call a zero-argument function in the
   same module returning one ordinary value. The generated entry point evaluates these
   calls once before `main`, ordering dependencies through direct calls. The dependency
   check includes calls in conditional branches. Indirect calls are checked at runtime.
@@ -95,8 +95,15 @@ build defines. Use explicit input files when other build selectors are needed.
   Enums count from zero unless a member specifies an integer literal or a local integer
   constant initialized with a literal. The next member continues from that value.
   Enum fields accept defaults such as `status State = .ready`.
-- Fixed `int` and `u8` arrays accept decimal lengths from 1 to 4095. Use `[3]int{}` to
+- Files marked `@[has_globals]` can declare storage such as `__global words = [16]u64{}`.
+  Global bindings cannot be reassigned. Storage is available on the entry thread.
+  The entry point initializes storage before running each module's `fn init()` once,
+  with imported modules first. Globals, call-initialized constants and module initializers
+  share a limit of 255 startup slots.
+- Fixed `int`, `u8` and `u64` arrays accept decimal lengths from 1 to 4095. Use `[3]int{}` to
   zero-initialize an array or `[-1, -1, -1]!` for a literal. Slicing produces a dynamic array.
+  For fixed `u64` arrays, `unsafe { voidptr(&words[0]) }` passes a bounds-checked element
+  address to native code. Each slot has the native size and alignment of a `u64`.
 - Structs with named field initialization, field access, assignment to `mut:` fields
   on mutable locals or arguments, and integer, boolean or nil defaults. Methods accept value,
   read-only reference and mutable receivers. Call mutable methods on mutable variables.
@@ -132,7 +139,7 @@ build defines. Use explicit input files when other build selectors are needed.
   Calls support up to eight arguments including an optional
   `...int` tail. The Darwin arm64 backend places variadic integers on the stack.
   Arguments and results may be integers or opaque pointers (`&C.Name`, `voidptr`, `&u8`, `&u16`,
-  `&&u16`, `&char`). Pass C literals such as `c'abc'` to `&char` parameters.
+  `&&u16`, `&u64`, `&char`). Pass C literals such as `c'abc'` to `&char` parameters.
   In an `unsafe` block, `&char(s.str)` borrows a V string's bytes and
   `cstring_to_vstring(ptr)` copies a non-null C string into new storage.
   The compiler uses only the V declarations. It cannot access fields of opaque C types.

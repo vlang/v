@@ -60,7 +60,7 @@ GPU void store_local(LOCAL Builder &c, uint slot) {
     } else emit(c, Store | (slot << 10));
 }
 
-enum { Negate = 512, Not, Group, Selected, UnsafeExpr, Invoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, Instance, CastValue, Contains, NotContains };
+enum { Negate = 512, Not, Group, Selected, UnsafeExpr, TakeAddress, Invoke, Spread, InvokePointer, Index, Prefix, ArrayLiteral, Fallback, ErrorFallback, MakeError, Instance, CastValue, Contains, NotContains };
 GPU uint precedence(uint op) {
     switch (op) {
         case Or: return 1;
@@ -712,7 +712,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
             if (k == '[') {
                 if (t[c.i+1].kind == ']' || (t[c.i+1].kind == Number && t[c.i+2].kind == ']' &&
-                    (word(c.b, c.i+3, "int") || word(c.b, c.i+3, "u8")))) {
+                    (word(c.b, c.i+3, "int") || word(c.b, c.i+3, "u8") || word(c.b, c.i+3, "u64")))) {
                     c.type = read_type(c.b, c.i, false, c.file);
                     if (c.type < ArrayUnit || t[c.i].kind != '{' || t[c.i+1].kind != '}') return 18;
                     c.i += 2;
@@ -736,6 +736,18 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint type = word(c.b, c.i, "int") ? Int : word(c.b, c.i, "i64") ? Wide :
                             word(c.b, c.i, "u8") ? U8 : word(c.b, c.i, "u32") ? U32 : U64;
                 ops[depth++] = Operator{CastValue, type, 0};
+                c.i += 2;
+                continue;
+            }
+            if (k == '&' && t[c.i+1].kind == Name && t[c.i+2].kind == '[') {
+                if (!c.unsafe_depth) return 21;
+                ops[depth++] = Operator{TakeAddress, 0, 0};
+                c.i++;
+                continue;
+            }
+            if (word(c.b, c.i, "voidptr") && t[c.i+1].kind == '(') {
+                if (!c.unsafe_depth) return 21;
+                ops[depth++] = Operator{CastValue, Opaque, 0};
                 c.i += 2;
                 continue;
             }
@@ -823,7 +835,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 uint type = !depth && unsigned_type(expected) && !negative ? expected : Int;
                 if (depth) {
                     Operator op = ops[depth-1];
-                    if (op.kind == CastValue && !named_bytes(op.target) &&
+                    if (op.kind == CastValue && op.target != Opaque && !named_bytes(op.target) &&
                         (!negative || op.target == Wide || op.target == U8))
                         type = op.target;
                     if (!negative && byte_context(c, op)) type = U8;
@@ -852,7 +864,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
                 uint fn = c.b.object[slot] - 1;
                 if (qualified && !external && !c.b.functions[fn].exported) return 9;
-                if (c.b.functions[fn].kind == Signature) return 18;
+                if (c.b.functions[fn].kind == Signature || c.b.functions[fn].kind == ModuleInit) return 18;
                 c.type = c.b.functions[fn].result;
                 if (c.b.functions[fn].is_struct) {
                     if (reference) c.type = Reference + fn;
@@ -1096,6 +1108,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         uint prec = precedence(k);
         while (depth) {
             uint op = ops[depth-1].kind;
+            if (op == TakeAddress) return 18;
             if (op == Group || op == Selected || op == UnsafeExpr || op == Invoke ||
                 op == InvokePointer || op == Spread || op == Index || op == Prefix ||
                 op == ArrayLiteral || op == Fallback || op == ErrorFallback ||
@@ -1181,8 +1194,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 make_array(c, array.commas);
                 c.type = array.target + ArrayUnit;
                 if (t[c.i+1].kind == '!') {
-                    if (array.target != Int && array.target != U8) return 18;
-                    c.type = FixedBase + (array.target == U8 ? 4096 : 0) + array.commas;
+                    if (array.target != Int && array.target != U8 && array.target != U64) return 18;
+                    uint tag = array.target == U64 ? 8192 : array.target == U8 ? 4096 : 0;
+                    c.type = FixedBase + tag + array.commas;
                     c.i++;
                 }
                 emit(c, Push);
@@ -1235,7 +1249,15 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 emit(c, 0x54000043); // b.lo in_bounds
                 emit(c, 0xd4200020); // brk #1
             } else emit(c, bytes ? 0x54000062 : 0x54000082); // b.hs fallback
-            if (bytes) {
+            if (depth && ops[depth-1].kind == TakeAddress) {
+                // Only u64 slots have the exact native element stride.
+                if (fallback || !fixed_length(ops[depth].target) || element_type(ops[depth].target) != U64)
+                    return 18;
+                depth--;
+                emit(c, 0x8b214c00); // add x0, x0, w1, uxtw #3
+                emit(c, 0x91002000); // skip length
+                c.type = U64Pointer;
+            } else if (bytes) {
                 emit(c, 0x38614800); // ldrb w0, [x0, w1, uxtw]
                 c.type = U8;
             } else {
@@ -1298,6 +1320,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             }
         } else if (k == ')' && depth && ops[depth-1].kind == CastValue) {
             uint dest = ops[--depth].target;
+            if (dest == Opaque) {
+                if (!pointer_type(c.type)) return 18;
+                c.type = dest;
+                c.i++;
+                continue;
+            }
             if (dest == CStr || dest == Str) {
                 if (dest == Str) {
                     if (c.type != CStr) return 18;
@@ -1960,7 +1988,10 @@ GPU void compile_body(Input b, uint id) {
             emit(c, 0xf9400380 | slot); // ready: ldr x0, [x28, #slot]
         }
         epilogue(c);
-    } else f.error = statements(c, f.end, f.result, f.second ? f.name + f.second : 0, (f.attributes & NoReturn) != 0);
+    } else {
+        uint tuple = f.kind != ModuleInit && f.second ? f.name + f.second : 0;
+        f.error = statements(c, f.end, f.result, tuple, (f.attributes & NoReturn) != 0);
+    }
     f.pos = b.tokens[c.i].start;
     f.words = c.pc - f.base;
     f.reloc_count = c.reloc_count;
