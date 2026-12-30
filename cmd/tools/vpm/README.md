@@ -243,7 +243,9 @@ release and exclude matching tags. Invalid retraction ranges are errors. Existin
 revisions, exact pins, and `--precise` selections remain reproducible, even when retracted.
 
 `v vendor` copies the complete installed dependency graph into `vendor/` at the nearest
-project root. Publication uses a complete staged copy; missing modules and existing
+project root. It excludes files and directories named `.git`, `.hg`, or `.svn` at any depth,
+including Git worktree pointer files. It keeps `.gitignore` files.
+Publication uses a complete staged copy. Missing modules and existing
 vendor destinations cause an error. Set `VMODULES` to the project's absolute `vendor` path
 when compiling from that copy.
 
