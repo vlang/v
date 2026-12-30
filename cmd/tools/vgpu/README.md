@@ -216,7 +216,8 @@ build selectors are needed.
   Enum fields accept defaults such as `status State = .ready`. Enums can have methods
   and a byte backing type, as in `enum Kind as u8 { first last }`.
   The members of an `@[flag]` enum have successive power-of-two values (up to 32 bits).
-  Integer fields can use a named constant of the same type, including a `u32` default.
+  Integer fields can use a local or imported constant of the same type. For example,
+  `node flat.NodeId = flat.empty_node` uses a public constant from the `flat` module.
 - The GPU resolves `ChanState`, `AttributeKind`, `VAttribute`, `StrIntpType` and `ArrayFlags`
   from their public declarations in `vlib/builtin`. The standalone driver reads those files
   relative to its working directory when the names occur in source. An imported module can

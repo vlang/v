@@ -845,9 +845,8 @@ GPU bool nil_literal(Input b, uint i) {
 // Field defaults may call a zero-argument factory in this or an imported module.
 GPU uint factory_end(Input b, uint i) {
     GLOBAL Token *t = b.tokens;
-    if (t[i].kind != Name) return 0;
-    if (t[i+1].kind == '.' && t[i+2].kind == Name) i += 2;
-    return t[i+1].kind == '(' && t[i+2].kind == ')' ? i+3 : 0;
+    uint after = name_end(t, i);
+    return after && t[after].kind == '(' && t[after+1].kind == ')' ? after+2 : 0;
 }
 
 GPU bool required_field(Input b, uint i) {
@@ -890,7 +889,7 @@ GPU uint field_default(Input b, uint i, uint type) {
     if (type == Int && b.tokens[i].kind == RuneLit) return i+1;
     if (type == Bool && (word(b, i, "true") || word(b, i, "false"))) return i+1;
     if (signed_type(type) || unsigned_type(type)) {
-        if (b.tokens[i].kind == Name) return i+1;
+        if (b.tokens[i].kind == Name) return name_end(b.tokens, i);
         if (!unsigned_type(type) && b.tokens[i].kind == '-') i++;
         if (b.tokens[i].kind == Number) {
             // Literal products such as the default compiler thread stack size.

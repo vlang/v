@@ -986,6 +986,53 @@ fn main() ! {
 	}
 }
 
+fn test_metal_imported_integer_field_defaults() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_integer_fields_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'flat'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.write_file(os.join_path(dir, 'flat', 'flat.v'), 'module flat
+pub type NodeId = i32
+pub const empty_node = NodeId(-1)
+pub const limit = 43
+const hidden = NodeId(12)
+')!
+		input := os.join_path(dir, 'main.v')
+		program := os.join_path(dir, 'query')
+		source := 'module main
+import flat as nodes
+struct Query {
+	expected_expr_node nodes.NodeId = nodes.empty_node
+	limit int = nodes.limit
+	other bool = true
+}
+fn main() {
+	query := Query{}
+	println(int(query.expected_expr_node))
+	println(query.limit)
+	println(query.other)
+}
+'
+		os.write_file(input, source)!
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '-1\n43\ntrue'
+		for name, message in {
+			'nodes.hidden':       'unknown name'
+			'nodes.limit':        'type mismatch'
+			'missing.empty_node': 'unknown name'
+		} {
+			os.write_file(input, source.replace('nodes.empty_node', name))!
+			build(dir, program + '.o') or {
+				assert err.msg().contains(message), err.msg()
+				continue
+			}
+			assert false, 'accepted ${name}'
+		}
+	}
+}
+
 fn test_metal_boxed_sum_constant_field() ! {
 	$if macos && arm64 {
 		dir := os.join_path(os.temp_dir(), 'vgpu_sum_constant_${os.getpid()}')

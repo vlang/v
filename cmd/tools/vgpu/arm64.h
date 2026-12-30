@@ -4090,7 +4090,8 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
         uint next = field_default(c.b, c.i, type);
         if (next != c.i && (float_type(type) || (callback_type(type) && !nil_literal(c.b, c.i+1)) ||
             factory_end(c.b, c.i+1) || c.b.tokens[c.i+1].kind == '&' ||
-            (type == Int && (next > c.i+3 || c.b.tokens[c.i+1].kind == RuneLit)))) {
+            (type == Int && c.b.tokens[c.i+1].kind != Name &&
+             (next > c.i+3 || c.b.tokens[c.i+1].kind == RuneLit)))) {
             c.i++;
             uint err = expression(c, false, false, 1, type);
             if (err) return err;
@@ -4104,10 +4105,14 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
         } else if (next != c.i && (signed_type(type) || unsigned_type(type) || record_ref(type) || sum_value(type)) &&
                    c.b.tokens[c.i+1].kind == Name && !word(c.b, c.i+1, "nil") &&
                    !nil_literal(c.b, c.i+1)) {
-            uint slot = function_slot(c.b, c.i+1, file_module(c.b, f.file), false);
+            bool qualified = next == c.i+4;
+            uint mod = qualified ? qualifier_module(c.b, f.file, c.i+1) : file_module(c.b, f.file);
+            if (qualified && !mod) return 9;
+            uint slot = function_slot(c.b, next-1, mod, false);
             if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
             uint id = c.b.object[slot]-1;
             Function value = c.b.functions[id];
+            if (qualified && !is_exported(value)) return 9;
             if (value.result != type || (record_ref(type) || sum_value(type) ?
                 value.kind != StartupDecl || typed_storage(value) : value.kind != ConstantDecl)) return 18;
             emit_call(c, id);

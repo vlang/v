@@ -277,17 +277,23 @@ fn integer_default(src []u8, tokens []Token, i u32) u32 {
 	return 0
 }
 
+// Return the token following a local name or a module-qualified name.
+fn name_end(tokens []Token, first u32) u32 {
+	if tokens[first].kind != u32(Kind.name) { return 0 }
+	if tokens[first + 1].kind == `.` && tokens[first + 2].kind == u32(Kind.name) {
+		return first + 3
+	}
+	return first + 1
+}
+
 // Locate a single named argument of a local or qualified cast. The
 // declaration worker checks the target type before reserving a startup slot.
 fn named_cast_end(tokens []Token, first u32) u32 {
-	if tokens[first].kind != u32(Kind.name) { return 0 }
-	mut i := first + 1
-	if tokens[i].kind == `.` && tokens[i + 1].kind == u32(Kind.name) { i += 2 }
-	if tokens[i].kind != `(` || tokens[i + 1].kind != u32(Kind.name) { return 0 }
-	i += 2
-	if tokens[i].kind == `.` && tokens[i + 1].kind == u32(Kind.name) { i += 2 }
-	if tokens[i].kind != `)` { return 0 }
-	return i
+	open := name_end(tokens, first)
+	if open == 0 || tokens[open].kind != `(` { return 0 }
+	last := name_end(tokens, open + 1)
+	if last == 0 || tokens[last].kind != `)` { return 0 }
+	return last
 }
 
 // Evaluate built-in target names separately from optional build defines.
