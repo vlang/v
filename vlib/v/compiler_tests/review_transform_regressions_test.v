@@ -2243,6 +2243,7 @@ fn runtime_type_fixture_bin() string {
 		// Keep the fixture declarations in main so their type names stay unqualified.
 		mut cases := runtime_type_and_value_cases()
 		cases << recursive_interface_auto_str
+		cases << distinct_sum_auto_str
 		mut files := map[string]string{}
 		fixtures.bin = compile_good_main_fixture_project(build_v_review_transform(),
 			'runtime_type_and_value_semantics', cases, mut files)
@@ -2486,9 +2487,9 @@ fn test_recursive_interface_auto_str_uses_helper() {
 	assert out.contains('value: 42'), out
 }
 
-fn test_auto_str_preserves_distinct_sum_beyond_inline_depth() {
-	v_bin := build_v_review_transform()
-	out := run_good(v_bin, 'auto_str_distinct_sum_depth', 'struct Leaf {
+const distinct_sum_auto_str = TransformFixture{
+	name:   'auto_str_distinct_sum_depth'
+	source: 'struct SumLeaf {
 	answer int
 }
 
@@ -2496,34 +2497,39 @@ struct Other {
 	text string
 }
 
-type Value = Leaf | Other
+type SumValue = SumLeaf | Other
 
-struct C {
-	value Value
+struct SumHolder {
+	value SumValue
 }
 
-struct B {
-	c C
+struct SumMiddle {
+	c SumHolder
 }
 
-struct A {
-	b B
+struct SumRoot {
+	b SumMiddle
 }
 
 fn main() {
-	println(A{
-		b: B{
-			c: C{
-				value: Value(Leaf{
+	println(SumRoot{
+		b: SumMiddle{
+			c: SumHolder{
+				value: SumValue(SumLeaf{
 					answer: 42
 				})
 			}
 		}
 	})
 }
-')
+'
+}
+
+fn test_auto_str_preserves_distinct_sum_beyond_inline_depth() {
+	name := distinct_sum_auto_str.name
+	out := run_good_binary(runtime_type_fixture_bin(), name, name)
 	assert out.contains('answer: 42'), out
-	assert !out.contains('Value(...)'), out
+	assert !out.contains('SumValue(...)'), out
 }
 
 fn test_imported_calls_and_type_resolution() {
