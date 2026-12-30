@@ -886,7 +886,7 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 	// V1's concrete generic symbols do not inherit the generic base's equality
 	// method when generating the structural helper used by `!=`. Keep direct
 	// generic `==` overloaded, but let `!=` compare the concrete fields.
-	is_generic_struct_instance := source_type_syntax(struct_type).generic_app_valid()
+	is_generic_struct_instance := !is_alias_operator && source_type_syntax(struct_type).generic_app_valid()
 	generic_ne_uses_structural_eq := node.op == .ne && is_generic_struct_instance
 	// Skip the checker/transformer agreement guard for generic-struct instances:
 	// they resolve reliably, and an alias name (`SimdFloat4`) vs the resolved form
@@ -1451,12 +1451,11 @@ fn (t &Transformer) is_type_alias_name_uncached(name_id u32) bool {
 	return false
 }
 
-// Keep generic alias instances and pointer-backed operands on the underlying
+// Keep pointer-backed operands on the underlying
 // equality lowering. Check both type views used by struct operator dispatch,
 // following alias chains so an alias of a pointer cannot evade its exclusions.
 fn (t &Transformer) alias_eq_operator_handles_infix(lhs_id NodeId, rhs_id NodeId, op Op) bool {
-	if alias_type := t.operator_alias_type_for_operand(lhs_id, op) {
-		if source_type_syntax(alias_type).generic_app_valid() { return false }
+	if _ := t.operator_alias_type_for_operand(lhs_id, op) {
 		for operand_id in [lhs_id, rhs_id]! {
 			if operand_id < 0 || t.infix_operand_is_pointer(operand_id)
 				|| is_pointer_type(t.normalize_type_alias_chain(t.node_type(operand_id)))
