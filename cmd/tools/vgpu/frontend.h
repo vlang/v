@@ -9,7 +9,7 @@ enum FunctionAttribute { NoReturn = 1, RequiresUnsafe = 2, EmbedsError = 4, Pack
 struct Function {
     uint name, file, body, end;
     uchar argc, mut_args, fallible, second;
-    uchar is_struct, exported, attributes, kind;
+    uchar specialization, exported, attributes, kind;
     uint base, limit, words, offset, error, pos, reloc_count, reloc_start;
     uint external, result;
 };
@@ -282,9 +282,9 @@ GPU uint qualifier_module(Input b, uint file, uint qualifier) {
 // V strings so a V argument cannot accidentally cross the C boundary.
 // Array depth occupies the high byte. Struct identity is the declaration
 // index, so equal spellings in different modules remain distinct.
-enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents };
+enum Declaration { Plain, ConstantDecl, StartupDecl, Method, WideAlias, ByteArrayAlias, EnumDecl, Signature, Variadic, LinkInput, ModuleInit, PollRevents, StructDecl };
 enum ValueType {
-    Void, Int, Bool, Str, CStr, Wide, U8, I16, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, CallbackBase = 1 << 18,
+    Void, Int, Bool, Str, CStr, Wide, U8, I16, U16, U32, U64, Nil, ErrorValue, OptionalError, NoneValue, TypeParam, RefParam, CallbackBase = 1 << 18,
     EnumBase = 1 << 20, MapBase = 1 << 21, Record = 1 << 22, Reference = 1 << 23, ArrayUnit = 1 << 24,
     ByteArrayBase = ArrayUnit + (1 << 19), FixedBase = ArrayUnit + (3 << 18),
     Opaque = 1 << 30, U8Pointer, U64Pointer, U16Pointer, U16PointerPointer, NamedPointer
@@ -435,9 +435,9 @@ GPU_NOINLINE uint read_type(Input b, LOCAL uint &i, bool external, uint file) {
             Function f = b.functions[index];
             if (f.kind == Signature && (!qualified || f.exported) && b.tokens[start].kind != '&')
                 type = CallbackBase + index;
-            else if ((f.is_struct || f.kind == WideAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
+            else if ((f.kind == StructDecl || f.kind == WideAlias || f.kind == ByteArrayAlias || f.kind == EnumDecl) &&
                 (!qualified || f.exported)) {
-                if (b.tokens[start].kind == '&') type = f.is_struct ? Reference + index : Void;
+                if (b.tokens[start].kind == '&') type = f.kind == StructDecl ? Reference + index : Void;
                 else type = f.result;
             }
         }
@@ -504,18 +504,36 @@ GPU uint field_default(Input b, uint i, uint type) {
     return 0;
 }
 
+// A generic's parameter name follows the opening bracket. Its template
+// keeps TypeParam in the signature until an explicit call supplies a type.
+GPU uint signature_type(Input b, LOCAL uint &i, Function f) {
+    if (f.specialization) {
+        uint name = f.name+2;
+        if (same(b, i, name)) { i++; return f.specialization; }
+        if (b.tokens[i].kind == '[' && b.tokens[i+1].kind == ']' && same(b, i+2, name)) {
+            i += 3;
+            return ArrayUnit + f.specialization;
+        }
+        if (b.tokens[i].kind == '&' && same(b, i+1, name)) {
+            i += 2;
+            return RefParam;
+        }
+    }
+    return read_type(b, i, f.external != 0, f.file);
+}
+
 GPU_NOINLINE uint param_type(Input b, Function f, uint index) {
     if (f.kind == Variadic && index >= f.argc)
         return f.attributes & PointerVarargs ? Opaque : Int;
     if ((f.attributes & PackedArgs) && index >= f.argc) index = f.argc - 1;
-    uint i = (f.kind == Signature ? f.body : f.name) + 2;
+    uint i = (f.kind == Signature ? f.body : f.name) + (f.specialization ? 5 : 2);
     for (uint j = f.kind == Method ? 1 : 0; j <= index; j++) {
         uint type = Void;
         if (f.kind == Signature || f.external) type = read_type(b, i, f.external != 0, f.file);
         if (!type) {
             i += (f.mut_args & (1u << j)) ? 2 : 1;
             if ((f.attributes & PackedArgs) && j+1 == f.argc) i += 3;
-            type = read_type(b, i, f.external != 0, f.file);
+            type = signature_type(b, i, f);
         }
         if (j == index) return type;
         i++;
@@ -602,9 +620,8 @@ GPU_NOINLINE void declare_types(Input b) {
             if (st.count == st.capacity || slot == table_size(b)) return fail(b, i+1, 11);
             if (b.object[slot]) return fail(b, i+1, 4);
             Function f = {};
-            f.is_struct = !alias && !enumeration;
             f.kind = signature ? Signature : bytes ? ByteArrayAlias : alias ? WideAlias :
-                     enumeration ? EnumDecl : Plain;
+                     enumeration ? EnumDecl : StructDecl;
             f.name = i+1;
             f.file = file;
             f.exported = i > first && word(b, i-1, "pub");
@@ -630,7 +647,10 @@ GPU_NOINLINE uint darwin_constant(Input b, uint i) {
     if (word(b, i, "EACCES")) return 13;
     if (word(b, i, "EEXIST")) return 17;
     if (word(b, i, "ENOTDIR")) return 20;
-    return 0;
+    if (word(b, i, "_IOFBF")) return 0;
+    if (word(b, i, "_IOLBF")) return 1;
+    if (word(b, i, "_IONBF")) return 2;
+    return ~0u;
 }
 
 // Identify a numeric initializer without consuming the next declaration.
@@ -673,7 +693,7 @@ GPU_NOINLINE void resolve_constants(Input b) {
                     type = integer_type(b, i);
                     continue;
                 }
-                if (word(b, i, "C") && b.tokens[i+1].kind == '.' && darwin_constant(b, i+2)) {
+                if (word(b, i, "C") && b.tokens[i+1].kind == '.' && darwin_constant(b, i+2) != ~0u) {
                     i += 2;
                     continue;
                 }
@@ -758,7 +778,10 @@ GPU_NOINLINE void resolve_enums(Input b) {
         for (uint j = f.body; j < f.end; j++) {
             uint slot = f.base + 2*(j - f.body) + 1;
             uint i = b.code[slot];
-            if (i) {
+            if (i && word(b, i, "C") && b.tokens[i+1].kind == '.') {
+                value = darwin_constant(b, i+2);
+                if (value == ~0u) return fail(b, i+2, 9);
+            } else if (i) {
                 if (b.tokens[i].kind == Name) {
                     uint pos = function_slot(b, i, file_module(b, f.file), false);
                     if (pos == table_size(b) || !b.object[pos]) return fail(b, i, 9);
@@ -824,12 +847,81 @@ GPU_NOINLINE uint object_flag(Input b, LOCAL uint &i) {
     return 0;
 }
 
+GPU bool generic_call(Input b, uint name) {
+    GLOBAL Token *t = b.tokens;
+    return t[name+1].kind == '[' && t[name+2].kind == Name && t[name+3].kind == ']' &&
+           t[name+4].kind == '(';
+}
+
+GPU uint scalar_type(Input b, uint i, Function caller) {
+    if (caller.specialization && same(b, i, caller.name+2)) return caller.specialization;
+    if (word(b, i, "bool")) return Bool;
+    if (word(b, i, "string")) return Str;
+    return integer_type(b, i);
+}
+
+// The offset field is free until object layout. Use it for a one-based
+// list of concrete instances belonging to each generic declaration.
+GPU uint instance_id(Input b, uint id, uint type) {
+    for (uint p = b.functions[id].offset; p; p = b.functions[p-1].offset)
+        if (b.functions[p-1].specialization == type) return p-1;
+    return b.state->capacity;
+}
+
+GPU_NOINLINE void specialize_calls(Input b, uint templates) {
+    GLOBAL State &st = *b.state;
+    GLOBAL Token *t = b.tokens;
+    // Newly added instances join this queue so nested calls like inner[T]()
+    // are resolved with the enclosing instance's concrete type.
+    for (uint id = 0; id < st.count; id++) {
+        Function caller = b.functions[id];
+        if (caller.specialization == TypeParam || caller.external ||
+            (caller.kind != Plain && caller.kind != Method && caller.kind != ModuleInit)) continue;
+        for (uint i = caller.body; i+4 < caller.end; i++) {
+            if (t[i].kind != Name || !generic_call(b, i)) continue;
+            uint type = scalar_type(b, i+2, caller);
+            if (!type) continue;
+            bool qualified = i >= caller.body+2 && t[i-1].kind == '.';
+            uint mod = qualified ? qualifier_module(b, caller.file, i-2) : file_module(b, caller.file);
+            for (uint p = templates; p; p = b.functions[p-1].pos) {
+                GLOBAL Function &decl = b.functions[p-1];
+                if (!same(b, i, decl.name)) continue;
+                if (decl.kind == Method) {
+                    if (!qualified) continue;
+                } else if ((qualified && !mod) || file_module(b, decl.file) != mod) continue;
+                if (instance_id(b, p-1, type) != st.capacity) continue;
+                if (st.count == st.capacity) return fail(b, i, 11);
+                Function f = decl;
+                f.specialization = uchar(type);
+                if (f.result == TypeParam || f.result == ArrayUnit + TypeParam)
+                    f.result = f.result - TypeParam + type;
+                f.pos = 0;
+                b.functions[st.count++] = f;
+                decl.offset = st.count;
+            }
+        }
+    }
+    // Give each worker a disjoint slice of its declaration's code buffer.
+    for (uint p = templates; p; p = b.functions[p-1].pos) {
+        Function decl = b.functions[p-1];
+        if (!decl.offset) continue;
+        uint count = 0;
+        for (uint q = decl.offset; q; q = b.functions[q-1].offset) count++;
+        uint size = (decl.limit - decl.base) / count, base = decl.base;
+        for (uint q = decl.offset; q; q = b.functions[q-1].offset) {
+            b.functions[q-1].base = base;
+            base += size;
+            b.functions[q-1].limit = base;
+        }
+    }
+}
+
 // Resolve signatures before launching body workers, including forward calls.
 GPU void index_program(Input b) {
     GLOBAL Token *t = b.tokens;
     GLOBAL State &st = *b.state;
     st.entry = st.capacity;
-    uint initializers = 0;
+    uint initializers = 0, templates = 0;
     uint next_symbol = 6; // fixed symbols in layout_macho
     for (uint slot = 0; slot < table_size(b); slot++) b.object[slot] = 0;
     declare_types(b);
@@ -952,7 +1044,9 @@ GPU void index_program(Input b) {
                     if (t[i].kind == '=') {
                         init = ++i;
                         if (t[i].kind == '-') i++;
-                        if (t[i].kind != Number && !(i == init && t[i].kind == Name))
+                        if (i == init && word(b, i, "C") && t[i+1].kind == '.' && t[i+2].kind == Name)
+                            i += 2;
+                        else if (t[i].kind != Number && !(i == init && t[i].kind == Name))
                             return fail(b, i, 18);
                         i++;
                     }
@@ -968,11 +1062,11 @@ GPU void index_program(Input b) {
             uint id = st.count;
             bool storage = globals && word(b, i, "__global");
             if (storage || word(b, i, "fn") || word(b, i, "const") || word(b, i, "struct")) {
-                f.is_struct = word(b, i, "struct");
-                f.kind = storage || word(b, i, "const") ? ConstantDecl : Plain;
+                f.kind = word(b, i, "struct") ? StructDecl :
+                         storage || word(b, i, "const") ? ConstantDecl : Plain;
                 i++;
                 uint scope = mod;
-                if (!f.is_struct && f.kind == Plain && t[i].kind == '(') {
+                if (f.kind == Plain && t[i].kind == '(') {
                     // Mutable methods receive the address of the caller's record slot.
                     i++;
                     if (word(b, i, "mut")) { f.mut_args = 1; i++; }
@@ -988,15 +1082,22 @@ GPU void index_program(Input b) {
                     f.kind = Method;
                     f.argc = 1;
                 }
-                if (!f.is_struct && f.kind == Plain && word(b, i, "C") && t[i+1].kind == '.') {
+                if (f.kind == Plain && word(b, i, "C") && t[i+1].kind == '.') {
                     f.external = next_symbol++;
                     i += 2;
                 }
-                if (t[i].kind != Name || t[i+1].kind != (f.kind == ConstantDecl ? '=' : f.is_struct ? '{' : '(')) return fail(b, i, 3);
+                if (t[i].kind != Name) return fail(b, i, 3);
+                if (!f.external && (f.kind == Plain || f.kind == Method) && t[i+1].kind == '[') {
+                    if (!generic_call(b, i) || word(b, i, "main") || word(b, i, "init")) return fail(b, i, 3);
+                    f.specialization = TypeParam;
+                    f.pos = templates;
+                    templates = id+1;
+                } else if (t[i+1].kind != (f.kind == ConstantDecl ? '=' : f.kind == StructDecl ? '{' : '('))
+                    return fail(b, i, 3);
                 f.name = i;
                 uint slot = function_slot(b, i, scope, f.external != 0);
                 if (slot == table_size(b)) return fail(b, i, 11);
-                if (f.is_struct) {
+                if (f.kind == StructDecl) {
                     if (!b.object[slot]) return fail(b, i, 3);
                     uint index = b.object[slot]-1;
                     i += 2;
@@ -1031,7 +1132,7 @@ GPU void index_program(Input b) {
                     b.object[slot] = id + 1;
                     b.functions[st.count++] = f; // Reserve the slot before indexing callbacks.
                 }
-                i += 2;
+                i += f.specialization ? 5 : 2;
                 if (f.kind == ConstantDecl) {
                     uint close = 0, resume = 0;
                     if (t[i].kind == '$') {
@@ -1104,7 +1205,7 @@ GPU void index_program(Input b) {
                             i += 3;
                             f.attributes |= PackedArgs;
                         }
-                        type = f.external ? read_type(b, i, true, file) : declared_type(b, i, file);
+                        type = f.external || f.specialization ? signature_type(b, i, f) : declared_type(b, i, file);
                         if ((f.attributes & PackedArgs) && (t[i].kind != ')' || type >= 32*ArrayUnit))
                             return fail(b, i, 3);
                     }
@@ -1119,6 +1220,7 @@ GPU void index_program(Input b) {
                     f.fallible = t[i++].kind;
                 }
                 if (!f.external && t[i].kind == '(') {
+                    if (f.specialization) return fail(b, i, 3);
                     i++;
                     f.result = read_type(b, i, false, file);
                     if (!f.result || t[i++].kind != ',') return fail(b, i-1, 3);
@@ -1132,7 +1234,7 @@ GPU void index_program(Input b) {
                         i++;
                     }
                     i++;
-                } else f.result = read_type(b, i, f.external != 0, file);
+                } else f.result = signature_type(b, i, f);
                 if ((f.attributes & NoReturn) && f.result) return fail(b, i, 3);
                 if (f.external) {
                     if (poll_binding) {
@@ -1190,6 +1292,10 @@ GPU void index_program(Input b) {
         }
     }
     if (st.entry == st.capacity) return fail(b, 0, 5);
+    if (templates) {
+        specialize_calls(b, templates);
+        if (st.error) return;
+    }
     // Resolve forward calls before inferring the types of dependent constants.
     if (initializers) {
         for (uint j = 0; j < st.count; j++) {
@@ -1198,7 +1304,7 @@ GPU void index_program(Input b) {
             uint slot = function_slot(b, f.body, file_module(b, f.file), false);
             if (slot == table_size(b) || !b.object[slot]) return fail(b, f.body, 9);
             Function target = b.functions[b.object[slot]-1];
-            if (target.kind != Plain || target.is_struct || target.argc || !target.result ||
+            if (target.kind != Plain || target.specialization || target.argc || !target.result ||
                 target.fallible || target.second || target.attributes) return fail(b, f.body, 18);
             f.result = target.result;
         }

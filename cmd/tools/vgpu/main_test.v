@@ -453,6 +453,12 @@ fn main() ! {
 			'fn C.first() &C.File fn C.close(fd &C.Dir) int fn main() { C.close(C.first()) }',
 			'fn C.first() &C.File fn main() { println(C.first().len) }',
 			'fn init(n int) {} fn main() {}',
+			'fn id[T](x T) T { return x } fn main() { println(id[int](true)) }',
+			'fn id[T](x T) T { return x } fn main() { println(id(1)) }',
+			'fn id[T](x T) T { return x } fn main() { println(id[Missing](1)) }',
+			'fn bad[T](x T) T { return false } fn main() { println(bad[int](1)) }',
+			'fn bad[T](x T) T { return missing() } fn main() { println(bad[int](1)) }',
+			'enum Bad { x = C.unknown } fn main() {}',
 			'fn init() {} fn main() { init() }',
 			'fn main() { a := [2]u8{} p := unsafe { voidptr(&a[0]) } }',
 			'fn main() { a := [2]u64{} p := &a[0] }',
@@ -869,6 +875,7 @@ fn test_metal_darwin_file_signatures() ! {
 		defer { os.rmdir_all(dir) or {} }
 		nix := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'fifo_nix.c.v'))!
 		opts := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'file.c.v'))!
+		buffering := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'file_buffering.c.v'))!
 		cache := os.read_file(os.join_path(@VMODROOT, 'cmd', 'v', 'toolcache_nix.c.v'))!
 		first := nix.index(r'$if macos || ios {') or { return error('missing mkfifo') }
 		last := nix.index('fn fifo_open_nix(') or { return error('missing fifo_open_nix') }
@@ -878,7 +885,7 @@ fn test_metal_darwin_file_signatures() ! {
 			source_block(opts, 'pub struct OpenOptions {')! + "
 pub fn make() int { return C.mkfifo(c'${dir}/fifo', u16(0o600)) }
 ")!
-		os.write_file(os.join_path(dir, 'main.c.v'), 'module main\nimport files\n' + fstat[0] + '
+		os.write_file(os.join_path(dir, 'main.c.v'), 'module main\nimport files\n' + fstat[0] + '\n' + source_block(buffering, 'pub enum FileBufferMode {')! + '
 fn C.abs(n i32) i32
 fn main() {
 	opts := files.OpenOptions{}
@@ -889,13 +896,16 @@ fn main() {
 	println(i16(32767) + i16(1))
 	println(u16(65535) + u16(1))
 	println(i16(2) | i16(1) & i16(4))
+	println(int(FileBufferMode.fully_buffered))
+	println(int(FileBufferMode.line_buffered))
+	println(int(FileBufferMode.not_buffered))
 }
 ')!
 		program := os.join_path(dir, 'program')
 		build(dir, program)!
 		run := os.exec([program])
 		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'r\n0\n42\n-32768\n-32768\n0\n2'
+		assert run.output.trim_space() == 'r\n0\n42\n-32768\n-32768\n0\n2\n0\n1\n2'
 	}
 }
 
@@ -1436,6 +1446,52 @@ fn main() {
 		result := os.exec(['/usr/bin/env', '-i', 'VGPU_TEST_NAME=v GPU', 'VGPU_TEST_EMPTY=', program])
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == 'v GPU\n0\nabsent\n0'
+	}
+}
+
+fn test_metal_explicit_generic_calls() ! {
+	$if macos && arm64 {
+		dir := os.join_path(os.temp_dir(), 'vgpu_generics_${os.getpid()}')
+		os.mkdir_all(os.join_path(dir, 'arrays'))!
+		defer { os.rmdir_all(dir) or {} }
+		os.cp(os.join_path(@VMODROOT, 'vlib', 'arrays', 'bisect.v'),
+			os.join_path(dir, 'arrays', 'bisect.v'))!
+		files := os.read_file(os.join_path(@VMODROOT, 'vlib', 'os', 'file.c.v'))!
+		// File methods only require native I/O helpers when instantiated.
+		os.write_file(os.join_path(dir, 'file.v'), 'module main\nstruct File {}\n' +
+			source_block(files, 'pub fn (mut f File) read_struct[T](')! +
+			source_block(files, 'pub fn (mut f File) read_raw[T](')!)!
+		os.write_file(os.join_path(dir, 'main.v'), "module main
+import arrays
+struct Box {}
+struct Other {}
+fn (b Box) pick[T](n T) T { return n }
+fn (o Other) pick[T](n T) T { return n + n }
+fn twice[T](n T) T { return n + n }
+fn apply[T](n T) T { return twice[T](n) }
+fn width[T]() int { return int(sizeof(T)) }
+fn from_int[T](n int) T { return T(n) }
+fn new_value[T]() T { return T{} }
+fn main() {
+	println(arrays.bisect_left[int]([1,3,3,9], 3))
+	println(arrays.bisect_right[int]([1,3,3,9], 3))
+	println(arrays.bisect_left[string](['a','b','c'], 'b'))
+	println(arrays.bisect_left[int]([1,3,3,9], 10))
+	b := Box{}
+	println(b.pick[string]('ok'))
+	println(apply[int](21))
+	println(apply[i64](i64(12345678901)))
+	println(width[u16]())
+	println(width[i64]())
+	println(from_int[i16](65535))
+	println(new_value[int]())
+}
+")!
+		program := os.join_path(dir, 'program')
+		build(dir, program)!
+		run := os.exec([program])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '1\n3\n1\n4\nok\n42\n24691357802\n2\n8\n-1\n0'
 	}
 }
 

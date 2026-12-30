@@ -63,6 +63,11 @@ build defines. Use explicit input files when other build selectors are needed.
   a top-level return. Bind multiple results with a matching declaration, e.g. `a, b := pair()!`.
 - A final variadic parameter such as `dirs ...string` receives an array. Pass individual
   arguments, omit the tail or supply a single array with `...parts`.
+- Single-parameter generic functions and methods accept explicit scalar type arguments,
+  for example `first[int](values)`. Signatures can use `T` or `[]T` with an integer, boolean
+  or string type. Calls inside a generic can forward `[T]`. Integer specializations support
+  `T(n)`, `T{}` and `sizeof(T)`. Type inference and calls with `&T` are unsupported.
+  Instances share the declaration's instruction space and count toward the declaration limit.
 - Named V functions as values, including callback parameters and struct fields.
   Named callback types such as `type Handler = fn (string) bool` work across modules. Callbacks
   accept immutable arguments and return zero or one ordinary value. Their signatures must
@@ -94,6 +99,8 @@ build defines. Use explicit input files when other build selectors are needed.
   array operations and methods, including mutable receivers.
   Enums count from zero unless a member specifies an integer literal or a local integer
   constant initialized with a literal. The next member continues from that value.
+  Enum members may also use supported Darwin constants, including `C._IOFBF`, `C._IOLBF`
+  and `C._IONBF` for file buffering.
   Enum fields accept defaults such as `status State = .ready`.
 - Files marked `@[has_globals]` can declare storage such as `__global words = [16]u64{}`.
   Global bindings cannot be reassigned. Storage is available on the entry thread.
@@ -172,11 +179,12 @@ compiles the compute kernels at runtime and submits five ordered dispatches.
 1. One worker per file tokenizes its byte range and selects active declarations.
 2. A single worker reserves type identities, resolves imports and constant dependencies,
    and indexes signatures and body spans. It reuses the object buffer for the name table.
+   Explicit generic calls reserve one body worker per declaration and concrete type.
    Missing imports request a path by source span. The host appends the files and resubmits.
 3. One worker per function parses statements, resolves locals and calls, and emits arm64
    instructions. The expression parser uses an explicit operator stack.
-4. A single worker computes text and relocation offsets, orders startup calls and writes
-   Mach-O metadata.
+4. A single worker keeps generic instances referenced by emitted calls, computes text and
+   relocation offsets, orders startup calls and writes Mach-O metadata.
 5. One worker per function resolves calls and callback addresses and writes instructions
    and relocations directly into the object. The host receives the final object or a diagnostic.
 

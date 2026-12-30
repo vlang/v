@@ -15,7 +15,7 @@ struct Builder {
     bool writable[64];
     uint types[64];
     uint type, mut_args;
-    uint fallible, unsafe_depth, guard;
+    uint fallible, unsafe_depth, guard, function_id;
 };
 
 GPU void emit(LOCAL Builder &c, uint insn) {
@@ -416,7 +416,7 @@ GPU_NOINLINE uint box_error(LOCAL Builder &c) {
             uint fn = c.b.object[slot]-1;
             Function f = c.b.functions[fn];
             if (f.argc != 1 || f.result != (j ? Int : Str) || f.fallible ||
-                f.second || f.mut_args || f.attributes || !f.exported) return 18;
+                f.specialization || f.second || f.mut_args || f.attributes || !f.exported) return 18;
             function_address(c, fn);
             emit(c, 0xf9000820 | (j << 10)); // method
             emit(c, 0xf9000022 | (j << 10)); // receiver
@@ -627,6 +627,14 @@ GPU uint finish_call(LOCAL Builder &c, uint fn, LOCAL Operator *ops, LOCAL uint 
     return c.error;
 }
 
+GPU uint concrete_function(LOCAL Builder &c, uint fn, uint name) {
+    if (c.b.functions[fn].specialization != TypeParam) return fn;
+    if (!generic_call(c.b, name)) return c.b.state->capacity;
+    uint type = scalar_type(c.b, name+2, c.b.functions[c.function_id]);
+    c.i += 3;
+    return instance_id(c.b, fn, type);
+}
+
 // Infer a byte literal only where the enclosing operation consumes a byte.
 // Comparisons use int so that an upper bound such as 256 stays representable.
 GPU bool byte_context(LOCAL Builder &c, Operator op) {
@@ -767,7 +775,32 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 c.i++;
                 continue;
             }
+            if (t[c.i+1].kind == '(' && word(c.b, c.i, "sizeof") &&
+                t[c.i+2].kind == Name && t[c.i+3].kind == ')') {
+                uint arg = scalar_type(c.b, c.i+2, c.b.functions[c.function_id]);
+                if (!arg || arg == Str) return 18;
+                uint bytes = arg == U8 || arg == Bool ? 1 : narrow_type(arg) ? 2 : is_wide(arg) ? 8 : 4;
+                emit(c, 0x52800000 | (bytes << 5));
+                c.type = Int;
+                c.i += 4;
+                emit(c, Push);
+                operand = false;
+                continue;
+            }
             uint type = t[c.i+1].kind == '(' ? integer_type(c.b, c.i) : Void;
+            uint binding = c.b.functions[c.function_id].specialization;
+            if (binding && binding != Str && binding != Bool &&
+                same(c.b, c.i, c.b.functions[c.function_id].name+2)) {
+                if (t[c.i+1].kind == '(') type = binding;
+                if (t[c.i+1].kind == '{' && t[c.i+2].kind == '}') {
+                    emit(c, 0x52800000);
+                    c.type = binding;
+                    c.i += 3;
+                    emit(c, Push);
+                    operand = false;
+                    continue;
+                }
+            }
             if (type) {
                 ops[depth++] = Operator{CastValue, type, 0};
                 c.i += 2;
@@ -816,7 +849,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                 if (qualified) c.i += 2;
                 if (external && t[c.i+1].kind != '(') {
                     uint code = darwin_constant(c.b, c.i);
-                    if (!code) return 9;
+                    if (code == ~0u) return 9;
                     emit(c, 0x52800000 | ((code & 0xffff) << 5));
                     if (code >> 16) emit(c, 0x72a00000 | ((code >> 16) << 5));
                     emit(c, Push);
@@ -897,11 +930,12 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
             } else if (k == Name && (qualified || lookup(c, c.i) < 0)) {
                 uint slot = function_slot(c.b, c.i, mod, external);
                 if (slot == table_size(c.b) || !c.b.object[slot]) return 9;
-                uint fn = c.b.object[slot] - 1;
+                uint fn = concrete_function(c, c.b.object[slot]-1, c.i);
+                if (fn == c.b.state->capacity) return 10;
                 if (qualified && !external && !c.b.functions[fn].exported) return 9;
                 if (c.b.functions[fn].kind == Signature || c.b.functions[fn].kind == ModuleInit) return 18;
                 c.type = c.b.functions[fn].result;
-                if (c.b.functions[fn].is_struct) {
+                if (c.b.functions[fn].kind == StructDecl) {
                     if (reference) c.type = Reference + fn;
                     if (t[c.i+1].kind != '{') return 18;
                     emit_call(c, fn);
@@ -1037,7 +1071,7 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
         if (k == '.' && t[c.i+1].kind == Name && ((c.type >= Record && c.type < ArrayUnit) ||
             (named_bytes(c.type) && t[c.i+2].kind == '(' && !word(c.b, c.i+1, "clone")))) {
             uint slot = table_size(c.b);
-            if (t[c.i+2].kind == '(') {
+            if (t[c.i+2].kind == '(' || generic_call(c.b, c.i+1)) {
                 uint owner = named_bytes(c.type) ? c.type - ByteArrayBase : record_id(c.type);
                 slot = function_slot(c.b, c.i+1, ArrayUnit + owner, false);
             }
@@ -1054,6 +1088,9 @@ GPU_NOINLINE uint expression(LOCAL Builder &c, bool condition, bool call_stateme
                     local_address(c, uint(receiver));
                     emit(c, Push);
                 }
+                fn = concrete_function(c, fn, c.i+1);
+                if (fn == c.b.state->capacity || t[c.i+2].kind != '(') return 10;
+                f = c.b.functions[fn];
                 c.i += 3;
                 if (t[c.i].kind != ')') {
                     if (depth == 64) return 11;
@@ -1812,7 +1849,7 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
             continue;
         }
         if (t[c.i].kind == Name && t[c.i+1].kind == '.' && t[c.i+2].kind == Name &&
-            (t[c.i+3].kind == '=' || t[c.i+3].kind == '[')) {
+            (t[c.i+3].kind == '=' || (t[c.i+3].kind == '[' && !generic_call(c.b, c.i+2)))) {
             int slot = lookup(c, c.i);
             if (slot < 0) return 9;
             uint err = field_assignment(c, slot);
@@ -1833,7 +1870,8 @@ GPU uint statements(LOCAL Builder &c, uint end, uint result, uint second, bool n
                 continue;
             }
         }
-        if (t[c.i].kind == Name && (t[c.i+1].kind == '(' || qualified_name(c.b, c.i))) {
+        if (t[c.i].kind == Name && (t[c.i+1].kind == '(' || qualified_name(c.b, c.i) ||
+            generic_call(c.b, c.i))) {
             uint err = expression(c, false, true);
             if (err) return err;
             continue;
@@ -1968,21 +2006,22 @@ GPU_NOINLINE uint constructor(LOCAL Builder &c, Function f) {
 
 GPU void compile_body(Input b, uint id) {
     GLOBAL Function &f = b.functions[id];
-    if (f.kind == LinkInput || f.kind == WideAlias || f.kind == ByteArrayAlias ||
+    if (f.specialization == TypeParam || f.kind == LinkInput || f.kind == WideAlias || f.kind == ByteArrayAlias ||
         f.kind == EnumDecl || f.kind == Signature)
         return;
-    Builder c = {b, f.body, f.base, f.limit, 0, 0, 0, f.file, {}, {}, {}, Void, f.mut_args, f.fallible, 0, 0};
+    if (f.result == RefParam) { f.error = 18; f.pos = b.tokens[f.name].start; return; }
+    Builder c = {b, f.body, f.base, f.limit, 0, 0, 0, f.file, {}, {}, {}, Void, f.mut_args, f.fallible, 0, 0, id};
     emit(c, 0xa9bf7bfd); // stp x29, x30, [sp, #-16]!
     emit(c, 0xd10803ff); // sub sp, sp, #512
     emit(c, 0x910003fd); // mov x29, sp
-    if (f.is_struct) {
+    if (f.kind == StructDecl) {
         f.error = constructor(c, f);
         f.words = c.pc - f.base;
         f.reloc_count = c.reloc_count;
         f.pos = b.tokens[f.name].start;
         return;
     }
-    uint name = f.name + 2;
+    uint name = f.name + (f.specialization ? 5 : 2);
     if (f.kind == Method) {
         uint receiver = f.name - 2;
         c.types[0] = read_type(b, receiver, false, f.file);
@@ -1995,7 +2034,8 @@ GPU void compile_body(Input b, uint id) {
         if (lookup(c, name) >= 0) { f.error = 3; f.pos = b.tokens[name].start; return; }
         bool packed = (f.attributes & PackedArgs) && j+1 == f.argc;
         uint next = name + (packed ? 4 : 1);
-        uint type = read_type(b, next, false, f.file);
+        uint type = signature_type(b, next, f);
+        if (type == RefParam) { f.error = 18; f.pos = b.tokens[name].start; return; }
         if (packed) type += ArrayUnit;
         c.types[c.locals] = type;
         c.names[c.locals++] = name;

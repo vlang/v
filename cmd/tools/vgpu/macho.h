@@ -117,9 +117,51 @@ GPU void write_startup(Input b, uint count) {
     text[pc] = 0xd65f03c0;
 }
 
+// An explicit method call may have several same-named candidates until
+// the body worker knows its receiver. Keep only instances reached by emitted
+// calls, including nested generic calls. The name table is now free scratch.
+GPU_NOINLINE void select_instances(Input b) {
+    uint n = b.state->count;
+    GLOBAL uint *work = b.object;
+    if (n > b.state->object_bytes/4) return fail(b, 0, 11);
+    uint top = 0;
+    for (uint i = 0; i < n; i++) {
+        GLOBAL Function &f = b.functions[i];
+        f.offset = 0;
+        if (!f.specialization && f.words) work[top++] = i;
+    }
+    while (top) {
+        Function f = b.functions[work[--top]];
+        if (f.error) continue;
+        for (uint j = 0; j < f.words; j++) {
+            uint op = b.code[f.base+j];
+            if (op == Literal) {
+                j += b.code[f.base+j+1] & 0x3ffffff;
+                continue;
+            }
+            if ((op & 0xfc000000) != Call) continue;
+            uint id = op - Call;
+            if (id >= n) return fail(b, f.body, 9);
+            GLOBAL Function &target = b.functions[id];
+            if (!target.specialization || target.offset) continue;
+            target.offset = 1;
+            work[top++] = id;
+        }
+    }
+    for (uint i = 0; i < n; i++) {
+        GLOBAL Function &f = b.functions[i];
+        if (f.specialization && !f.offset) f.words = f.error = f.reloc_count = 0;
+    }
+}
+
 GPU void layout_macho(Input b) {
     GLOBAL State &st = *b.state;
     GLOBAL uint *out = b.object;
+    // Instances are appended to the declaration table by specialize_calls.
+    if (st.count && b.functions[st.count-1].specialization) {
+        select_instances(b);
+        if (st.error) return;
+    }
     uint initializers = st.size, nrel = 0, symbols = 6, string_bytes = 45;
     uint words = initializers ? 6 + 2*initializers : 0;
     uint inputs = 0;
