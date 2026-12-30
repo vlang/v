@@ -171,6 +171,20 @@ fn main() {
 }
 ```
 
+## Generic numeric casts
+
+Use an explicit cast to convert a method result to the specialized numeric type.
+
+```v
+fn parse_float[T](text string) T {
+	return T(text.f64())
+}
+
+fn main() {
+	assert parse_float[f32]('2.5') == f32(2.5)
+}
+```
+
 ## Required fields in generic literals
 
 A generic struct literal must satisfy the required fields of the concrete struct type.
