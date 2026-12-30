@@ -1636,7 +1636,18 @@ In `assert a.len == [a.pop()][0]`, V builds the dynamic array literal first,
 so the verifier compares the shortened length with the popped value.
 For example, the second assertion succeeds when `a` starts as `[0]`.
 The verifier also follows this order when reading the literal with `first()`,
-`last()` or `.len`. A pop in the index itself can run later.
+`last()` or `.len`.
+
+In `assert a.len == [a.pop()][a.pop()]`, the C backend captures the length
+between the two calls. With `mut a := [8, 0, 2]`, the first pop
+builds `[2]` and leaves two elements in `a`. V saves that length, then pops
+the index `0`. The assertion succeeds and `a` contains just `8`. The verifier
+checks each pop against the length at that call and the index against the literal.
+
+Both `assert a.len == [1][a.pop()]` and `assert a.len == [1]int[a.pop()][0]`
+use the original length. For an explicitly typed fixed `int` array, the verifier
+follows this order with a single built-in pop from a local `[]int`, integer
+literals for the other elements and an integer literal index.
 
 The message of `assert condition, message` runs only when the assertion fails. Its goals, such
 as the bounds of an index in it, are checked for that case, and its effects do not reach the

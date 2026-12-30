@@ -443,6 +443,74 @@ fn late() {
 	}
 }
 
+fn test_assertion_captures_length_before_inline_pops() ! {
+	config := appends_config() or { return }
+	source := 'fn main() {
+	mut a := [1]
+	assert a.len == [1]int[a.pop()][0]
+	assert a.len == 0
+	mut b := [7, 1]
+	assert b.len == [0, 2][b.pop()]
+	assert b.len == 1
+	mut c := [8, 0, 2]
+	assert c.len == [c.pop()][c.pop()]
+	assert c.len == 1
+	mut d := [8, 1, 3, 9]
+	assert d.len < [d.pop(), d.pop()][d.pop()]
+	assert d.len == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('capture.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		assert program.obligations.count(it.description.starts_with('assertion:')) == 8
+		assert program.obligations.count(it.description.starts_with('array is not empty:')) == 7
+		assert program.obligations.count(it.description.starts_with('element index')) == 4
+		for goal in program.obligations {
+			assert check(goal, config)!.status == .proved, goal.description
+		}
+	}
+}
+
+fn test_assertion_pop_index_checks_the_shortened_array() ! {
+	config := appends_config() or { return }
+	source := 'fn empty_key() {
+	mut a := [1]
+	assert a.len == [a.pop()][a.pop()]
+}
+fn past_end() {
+	mut a := [1, 1]
+	assert a.len == [a.pop()][a.pop()]
+}
+fn wrong_length() {
+	mut a := [0, 0]
+	assert a.len == [a.pop()][a.pop()]
+}
+fn after() {
+	mut a := [0, 1]
+	assert a.len == [a.pop()][a.pop()]
+	assert a.len == 1
+}'
+	for bits in [32, 64] {
+		program := generate_partial('capture.v', source, bits)!
+		assert program.skipped.len == 0, program.skipped.str()
+		mut failures := []string{}
+		for goal in program.obligations {
+			result := check(goal, config)!
+			assert result.status in [.proved, .disproved], goal.description
+			if result.status == .disproved {
+				failures << '${goal.function_name} ${goal.column} ${goal.description}'
+			}
+		}
+		failures.sort()
+		assert failures == [
+			'after 2 assertion: assert a.len == 1',
+			'empty_key 28 array is not empty: a.pop()',
+			'past_end 18 element index is in bounds: [a.pop()][a.pop()]',
+			'wrong_length 2 assertion: assert a.len == [a.pop()][a.pop()]',
+		], failures.str()
+	}
+}
+
 fn test_wide_literal_comparisons_evaluate_pop_once() ! {
 	config := appends_config() or { return }
 	source := 'fn compared() {

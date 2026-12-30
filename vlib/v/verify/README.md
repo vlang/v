@@ -65,6 +65,9 @@ In `assert a.len == [a.pop()][0]`, the C backend builds the dynamic literal
 before reading the local array's length. The verifier uses the shortened
 length for comparisons with a simple index, `first()`, `last()` or `.len`
 on such a literal. A direct `assert a.len == a.pop()` uses the original length.
+So do `assert a.len == [1]int[a.pop()][0]` and `assert a.len == [1][a.pop()]`.
+In `assert a.len == [a.pop()][a.pop()]`, the verifier saves the length between
+the two pops, then checks the index against the one-element literal.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,

@@ -301,6 +301,9 @@ fn main() {
 In an assertion, a direct `a.pop()` on the right runs after V captures `a.len`.
 When the pop supplies an element of a dynamic literal, V builds the literal
 first. The verifier then compares the shortened length with the selected element.
+For a local `[]int`, a pop in the index runs after the length is captured.
+With a pop in both positions, the comparison uses the length between the calls.
+The single pop in the fixed array example below also runs after the capture.
 
 ```v compile
 module main
@@ -315,6 +318,18 @@ fn main() {
 
 	mut c := [8, 5, 2]
 	assert c.len == [7, c.pop()].last()
+
+	mut d := [0]
+	assert d.len == [1][d.pop()]
+	assert d.len == 0
+
+	mut e := [8, 0, 2]
+	assert e.len == [e.pop()][e.pop()]
+	assert e.len == 1
+
+	mut f := [1]
+	assert f.len == [1]int[f.pop()][0]
+	assert f.len == 0
 }
 ```
 
