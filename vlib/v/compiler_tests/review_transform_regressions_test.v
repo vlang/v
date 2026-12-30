@@ -6798,6 +6798,8 @@ mut:
 	fixtures      []TransformFixture
 	origin_offset int
 	origins       ArrayMapOriginCases
+	branches      ArrayMapLifetimeCases
+	mutators      ArrayMapLifetimeCases
 }
 
 const array_map_cleanup_project = &ArrayMapCleanupProject{}
@@ -6813,6 +6815,10 @@ fn build_array_map_cleanup_project() &ArrayMapCleanupProject {
 		project.fixtures << project.origins.retained
 		project.fixtures << project.origins.dropped
 		project.fixtures << project.origins.two_sources
+		project.branches = array_map_branch_cases(project.fixtures.len)
+		project.fixtures << project.branches.all()
+		project.mutators = array_map_mutator_cases(project.fixtures.len)
+		project.fixtures << project.mutators.all()
 		mut files := module_fixture_files(project.fixtures)
 		project.bin = compile_good_module_fixture_project(build_v_review_transform_ownership(),
 			'array_map_cleanup', '-ownership', project.fixtures, mut files)
@@ -10738,7 +10744,7 @@ fn main() {
 fn test_array_map_tracks_pointer_origins_across_storage_and_control_flow() {
 	project := build_array_map_cleanup_project()
 	origins := project.origins
-	run_module_cases(project.bin, project.fixtures[project.origin_offset..])
+	run_module_cases(project.bin, project.fixtures[project.origin_offset..project.branches.offset])
 	c_source := os.read_file(project.bin + '.c') or { panic(err) }
 	assert_array_map_source_lifetimes(c_source, project.origin_offset, []TransformFixture{}, origins.retained)
 
@@ -11949,6 +11955,7 @@ fn test_array_map_defer_lifetimes_across_exits() {
 }
 
 struct ArrayMapLifetimeCases {
+	offset         int
 	drop_cases     []TransformFixture
 	retained_cases []TransformFixture
 	runtime_only   []TransformFixture
@@ -11958,41 +11965,18 @@ fn (cases ArrayMapLifetimeCases) all() []TransformFixture {
 	return [...cases.drop_cases, ...cases.retained_cases, ...cases.runtime_only]
 }
 
-struct ArrayMapLifetimeProject {
-mut:
-	bin      string
-	branches ArrayMapLifetimeCases
-	mutators ArrayMapLifetimeCases
-}
-
-const array_map_lifetime_project = &ArrayMapLifetimeProject{}
-
-fn build_array_map_lifetime_project() &ArrayMapLifetimeProject {
-	mut project := array_map_lifetime_project
-	if project.bin == '' {
-		project.branches = array_map_branch_cases()
-		project.mutators = array_map_mutator_cases()
-		mut all := project.branches.all()
-		all << project.mutators.all()
-		mut files := module_fixture_files(all)
-		project.bin = compile_good_module_fixture_project(build_v_review_transform_ownership(),
-			'array_map_source_lifetimes', '-ownership', all, mut files)
-	}
-	return project
-}
-
-fn (project ArrayMapLifetimeProject) run(cases ArrayMapLifetimeCases, offset int) {
-	run_module_cases(project.bin, cases.all())
-	c_source := os.read_file(project.bin + '.c') or { panic(err) }
-	assert_array_map_source_lifetimes(c_source, offset, cases.drop_cases, cases.retained_cases)
+fn (cases ArrayMapLifetimeCases) run(bin string) {
+	run_module_cases(bin, cases.all())
+	c_source := os.read_file(bin + '.c') or { panic(err) }
+	assert_array_map_source_lifetimes(c_source, cases.offset, cases.drop_cases, cases.retained_cases)
 }
 
 fn test_array_map_source_lifetime_through_branches() {
-	project := build_array_map_lifetime_project()
-	project.run(project.branches, 0)
+	project := build_array_map_cleanup_project()
+	project.branches.run(project.bin)
 }
 
-fn array_map_branch_cases() ArrayMapLifetimeCases {
+fn array_map_branch_cases(offset int) ArrayMapLifetimeCases {
 	conditional_source := 'struct Item {
 text string
 }
@@ -12224,17 +12208,18 @@ fn main() {
 		TransformFixture{'array_map_comptime_if_true', comptime_map_source, 'source'},
 	]
 	return ArrayMapLifetimeCases{
+		offset:         offset
 		drop_cases:     drop_cases
 		retained_cases: retained_cases
 	}
 }
 
 fn test_array_map_drops_temporary_source_after_mutator_storage_overwrite() {
-	project := build_array_map_lifetime_project()
-	project.run(project.mutators, project.branches.all().len)
+	project := build_array_map_cleanup_project()
+	project.mutators.run(project.bin)
 }
 
-fn array_map_mutator_cases() ArrayMapLifetimeCases {
+fn array_map_mutator_cases(offset int) ArrayMapLifetimeCases {
 	source := 'struct Item {
 text string
 }
@@ -12359,6 +12344,7 @@ fn main() {
 		TransformFixture{'array_map_mutator_storage_select', select_source, 'source'},
 	]
 	return ArrayMapLifetimeCases{
+		offset:         offset
 		drop_cases:     drop_cases
 		retained_cases: retained_cases
 		// The early return maps in map_or_return, outside the exercise body checked above.
