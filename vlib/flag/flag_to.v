@@ -1465,6 +1465,8 @@ fn (mut fm FlagMapper) map_posix_short_cluster(flag_ctx FlagContext) ! {
 						arg = flag_ctx.next
 						if arg != '' {
 							next_is_used = true
+						} else if fm.config.style == .unix {
+							return error('flag "${flag_ctx.raw}" expects an argument for `${flag_ctx.delimiter}${mflag}`')
 						}
 					}
 					if field.hints.has(.is_array) {
@@ -1606,6 +1608,9 @@ fn (mut fm FlagMapper) map_posix_short(flag_ctx FlagContext, field StructField) 
 			return true
 		} else if !flag_ctx.next.starts_with(used_delimiter) {
 			if field.short == flag_name {
+				if next == '' && fm.config.style == .unix {
+					return error('flag "${flag_raw}" expects an argument')
+				}
 				trace_println('${@FN}: found match for (${field.type_name}) ${fm.dbg_match(flag_ctx, field, next, '')}')
 				fm.field_map_flag[field.name] = FlagData{
 					raw:        flag_raw

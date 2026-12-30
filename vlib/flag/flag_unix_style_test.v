@@ -57,6 +57,32 @@ fn test_unix_bundle_with_separate_value() {
 	assert config.output == 'app.out'
 }
 
+struct UnixArrayConfig {
+	all      bool     @[short: a]
+	includes []string @[short: i]
+}
+
+fn test_unix_missing_value_is_an_error() {
+	for args in [['-o'], ['-ao'], ['-abvo'], ['-v', '-abc']] {
+		flag.to_struct[UnixConfig](args, style: .unix) or {
+			assert err.msg().contains('expects an argument'), '${args}: ${err}'
+			continue
+		}
+		assert false, 'expected an error for ${args}'
+	}
+	flag.to_struct[UnixArrayConfig](['-ai'], style: .unix) or {
+		assert err.msg().contains('expects an argument for `-i`'), err.msg()
+		return
+	}
+	assert false, 'expected an error for a bundled array flag without a value'
+}
+
+fn test_unix_bundled_array_flag_takes_value() {
+	config, _ := flag.to_struct[UnixArrayConfig](['-ai', 'x', '-iy'], style: .unix)!
+	assert config.all
+	assert config.includes == ['x', 'y']
+}
+
 fn test_unix_long_flag_with_equals() {
 	config, _ := flag.to_struct[UnixConfig](['--long-name=hello', '--output=app.out'],
 		style: .unix
