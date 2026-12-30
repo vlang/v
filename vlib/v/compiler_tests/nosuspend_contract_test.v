@@ -1,4 +1,5 @@
 import os
+import runtime
 
 struct NosuspendCase {
 	name     string
@@ -370,16 +371,29 @@ fn test_nosuspend_contracts_in_build_and_check() {
 			case.name
 		} else if case.accepted {
 			'accepted'
-		} else if case.is_container() {
-			// Check the whole output for missing source locations on lowered calls.
-			'containers'
 		} else {
 			'rejected'
 		}
 		groups[group] << case
 	}
+	// Only the build writes C. Split the job budget between the build and check.
+	jobs := runtime.nr_jobs()
+	concurrent := batch && jobs > 1
+	saved_jobs := os.getenv_opt('VJOBS')
+	if concurrent {
+		os.setenv('VJOBS', (jobs / 2).str(), true)
+	}
+	defer {
+		if concurrent {
+			if value := saved_jobs {
+				os.setenv('VJOBS', value, true)
+			} else {
+				os.unsetenv('VJOBS')
+			}
+		}
+	}
 	for name, group in groups {
-		check_nosuspend_group(root, name, group)!
+		check_nosuspend_group(root, name, group, concurrent)!
 	}
 }
 
@@ -408,7 +422,7 @@ fn write_nosuspend_project(project string, cases []NosuspendCase) ! {
 	os.write_file(os.join_path(project, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n')!
 }
 
-fn check_nosuspend_group(root string, name string, cases []NosuspendCase) ! {
+fn check_nosuspend_group(root string, name string, cases []NosuspendCase, concurrent bool) ! {
 	mut args := [@VEXE, '-gc', 'none']
 	output := os.join_path(root, '${name}.c')
 	batch := cases.len > 1
@@ -422,9 +436,16 @@ fn check_nosuspend_group(root string, name string, cases []NosuspendCase) ! {
 		os.write_file(path, cases[0].source)!
 		path
 	}
-	for mode in ['build', 'check'] {
-		flags := if mode == 'check' { ['-check'] } else { ['-o', output] }
-		result := os.exec([...args, ...flags, source])
+	build := [...args, '-o', output, source]
+	check := [...args, '-check', source]
+	results := if concurrent {
+		checked := spawn os.exec(check)
+		[os.exec(build), checked.wait()]
+	} else {
+		[os.exec(build), os.exec(check)]
+	}
+	for i, mode in ['build', 'check'] {
+		result := results[i]
 		assert (result.exit_code == 0) == cases[0].accepted, '${name} ${mode}: ${result.output}'
 		if cases[0].accepted {
 			if batch && mode == 'build' {
@@ -436,12 +457,12 @@ fn check_nosuspend_group(root string, name string, cases []NosuspendCase) ! {
 			}
 			continue
 		}
-		mut rejected := map[string]bool{}
+		mut rejected := map[string][]string{}
 		for line in result.output.split_into_lines() {
 			location, _ := line.split_once(': error: @[nosuspend]') or { continue }
 			// Strip the line and column, retaining any drive letter in the path.
 			file := location.all_before_last(':').all_before_last(':')
-			rejected[os.file_name(file)] = true
+			rejected[os.file_name(file)] << line
 		}
 		for case in cases {
 			if batch {
@@ -450,9 +471,15 @@ fn check_nosuspend_group(root string, name string, cases []NosuspendCase) ! {
 				assert result.output.contains('nosuspend'), '${case.name} ${mode}: ${result.output}'
 			}
 			if case.is_container() {
-				assert result.output.contains('${case.name}.c.v:'), '${case.name} ${mode}: ${result.output}'
+				// Other fixtures can legitimately call functions without analyzable bodies.
+				diagnostics := if batch {
+					rejected['${case.name}.c.v'].join('\n')
+				} else {
+					result.output
+				}
+				assert diagnostics.contains('${case.name}.c.v:'), '${case.name} ${mode}: ${result.output}'
 				assert !result.output.contains('offset:'), '${case.name} ${mode}: ${result.output}'
-				assert !result.output.contains('no analyzable function body'), '${case.name} ${mode}: ${result.output}'
+				assert !diagnostics.contains('no analyzable function body'), '${case.name} ${mode}: ${result.output}'
 			}
 			if case.name == 'go_closure' {
 				assert !result.output.contains('call to ``'), result.output

@@ -1416,7 +1416,7 @@ fn mixed_signed_unsigned_comparison() {
 // overflow like V's cast), not truncate to 32 bits.
 fn unary_minus_large_literal() {
 	println(i64(-9223372036854775808))
-	println(i64(-9223372036854775809))
+	println(-i64(u64(9223372036854775809)))
 	println(-9223372036854775807)
 	println(i64(-5))
 }

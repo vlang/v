@@ -838,6 +838,14 @@ const test_quantifier_sequences_list = [
 	r'+{3}.*\+{3}{4}',
 ]
 
+fn test_utf8_after_long_quantifier() {
+	for pattern in [r'a{2}é', r'a{2,3}é', r'a{2,}é'] {
+		mut re := regex.regex_opt(pattern) or { panic(err) }
+		assert re.matches_string('aaé')
+		assert !re.matches_string('aae')
+	}
+}
+
 fn test_quantifier_sequences() {
 	for pattern in test_quantifier_sequences_list {
 		_, re_err, _ := regex.regex_base(pattern)
@@ -1014,6 +1022,11 @@ const class_body_cases = [
 	ClassCase{r'^[a-zA-Z0-9]+$', 'aZ9_', false},
 	ClassCase{r'^[^0-9]+$', 'abc', true},
 	ClassCase{r'^[^0-9]+$', 'a1', false},
+	ClassCase{r'[^^a]', '^', false},
+	ClassCase{r'[^^a]', 'a', false},
+	ClassCase{r'[^^a]', 'b', true},
+	ClassCase{r'[^^]', '^', false},
+	ClassCase{r'[^^]', 'a', true},
 	ClassCase{r'^[a-z-]+$', 'a-b', true},
 	ClassCase{r'^[-a-z]+$', '-a', true},
 	ClassCase{r'^[\d]+$', '123', true},
@@ -1197,6 +1210,17 @@ fn test_char_class_literal_hyphens() {
 	assert negated.matches_string('123_')
 	assert !negated.matches_string('-')
 	assert !negated.matches_string('abc')
+}
+
+fn test_char_class_minus_after_shorthand() ! {
+	re := regex.regex_opt(r'^[\d-z]+$')!
+	assert re.matches_string('5-z')
+	assert !re.matches_string('m')
+	negated := regex.regex_opt(r'^[^\d-a]$')!
+	assert negated.matches_string('m')
+	assert !negated.matches_string('5')
+	assert !negated.matches_string('-')
+	assert !negated.matches_string('a')
 }
 
 fn test_char_class_minus_after_range() {

@@ -2432,6 +2432,16 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
 			if node.call_type_args().len > 0 {
 				return g.direct_call_name(specialized)
 			}
+			// The type that the context expects can be the one of an outer expression: in
+			// `println(same(x).str())`, `same(x)` is not a `string`. In `return vec(1.0, 1.0)`
+			// it is the type of the call, and the literals alone do not give it.
+			old_expected := g.expected_expr_type
+			if !g.expr_gives_value_of(g.expected_expr_node, id) {
+				g.expected_expr_type = cgen_void_type
+			}
+			defer {
+				g.expected_expr_type = old_expected
+			}
 			call_ret := g.call_default_return_type(id)
 			if declared_ret := g.tc.fn_ret_types[specialized] {
 				// Transformed explicit generic calls already carry the correct concrete
@@ -2460,6 +2470,22 @@ fn (mut g FlatGen) direct_call_name_for_call_node(id flat.NodeId, node &flat.Nod
 		return g.cname(specialized)
 	}
 	return g.direct_call_name_for_call(id, name)
+}
+
+// expr_gives_value_of reports whether the value of the expression `outer` is the value of `id`:
+// they are the same node, or `id` is inside `( )` or the last expression of an `unsafe` block.
+fn (g &FlatGen) expr_gives_value_of(outer flat.NodeId, id flat.NodeId) bool {
+	if outer == id {
+		return true
+	}
+	if !g.valid_node_id(outer) {
+		return false
+	}
+	node := unsafe { &g.a.nodes[int(outer)] }
+	if node.kind !in [.paren, .block, .expr_stmt] || node.children_count == 0 {
+		return false
+	}
+	return g.expr_gives_value_of(g.a.child(node, int(node.children_count) - 1), id)
 }
 
 fn (g &FlatGen) exact_specialized_generic_call_name(name string) ?string {
@@ -2775,6 +2801,24 @@ fn (g &FlatGen) selector_base_is_local_value(name string) bool {
 		return true
 	}
 	return false
+}
+
+// selector_base_names_import reports whether the ident is the module in `mod.name`, although a
+// constant may have that name too. As in gen_selector, the imports of the file come first.
+fn (g &FlatGen) selector_base_names_import(id flat.NodeId, node &flat.Node) bool {
+	if g.const_call_name_is_absent(node) {
+		return false
+	}
+	if g.import_alias_module_for_file(node.value, g.cur_fn_source_file) == none
+		&& g.import_alias_module_for_file(node.value, g.tc.cur_file) == none {
+		return false
+	}
+	parent_id := g.a.parent(id)
+	if int(parent_id) < 0 {
+		return false
+	}
+	parent := g.a.node(parent_id)
+	return parent.kind == .selector && g.a.child(parent, 0) == id
 }
 
 fn (g &FlatGen) has_import_alias(alias string) bool {
@@ -10669,7 +10713,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 				if is_c_call && arg_idx < typed_param_count {
 					if fixed := array_fixed_type(param_types[arg_idx]) {
 						if _ := array_fixed_type(g.body_resolve_type(arg_id)) {
-							if g.gen_cabi_fixed_array_data_arg(arg_id, fixed) {
+							if g.gen_cabi_fixed_array_data_arg(arg_id, fixed, callee_name) {
 								continue
 							}
 						}
@@ -11257,7 +11301,17 @@ fn (g &FlatGen) receiver_base_type(base_id flat.NodeId) types.Type {
 			return typ
 		}
 	}
-	return g.body_resolve_type(base_id)
+	resolved := g.body_resolve_type(base_id)
+	// Generic specialization can cache the runtime helper's erased array
+	// result. The lowered call still records the concrete element type.
+	if base.kind == .call && runtime_array_struct_type(resolved)
+		&& flat.source_type_shape(base.typ).has(.array_type) {
+		declared := g.parse_node_type(base_ref)
+		if declared is types.Array && !cgen_type_contains_unknown(declared) {
+			return declared
+		}
+	}
+	return resolved
 }
 
 fn (g &FlatGen) global_type_for_ident(name string) ?types.Type {
@@ -15610,7 +15664,7 @@ fn (mut g FlatGen) precompute_non_generic_fn_index() {
 				cur_module = node.value
 			}
 			.fn_decl {
-				if node.generic_params().len == 0 && !flat.source_type_query(node.typ).has(.generic_word) {
+				if node.generic_params().len == 0 {
 					g.non_generic_fn_names_by_module['${cur_module}\x01${node.value}'] = true
 				}
 			}
@@ -16947,7 +17001,7 @@ fn (mut g FlatGen) gen_call_args_for_callee(fn_name string, node &flat.Node, sta
 		if is_c_call && arg_idx < typed_param_count {
 			if fixed := array_fixed_type(param_types[arg_idx]) {
 				if _ := array_fixed_type(g.body_resolve_type(arg_id)) {
-					if g.gen_cabi_fixed_array_data_arg(arg_id, fixed) {
+					if g.gen_cabi_fixed_array_data_arg(arg_id, fixed, callee_name) {
 						continue
 					}
 				}

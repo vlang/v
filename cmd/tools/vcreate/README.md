@@ -4,12 +4,15 @@
 for example `v new --lib my_library` or `v new --web my_app`. After normalization, new library names
 must start with a lowercase letter and contain only lowercase letters, digits and underscores.
 V keywords are rejected before any files are written.
+`v init --lib` applies the same checks when deriving a module name from the directory,
+after replacing hyphens with underscores.
 
 `v init` sets up the current directory. If it already contains a valid `v.mod`, its module name
 is used in the completion message and `.gitignore`. Generated library identifiers
 replace hyphens in that name with underscores. The project name and manifest are preserved.
 If the manifest cannot be read or its name is empty, the directory name is used,
 with hyphens replaced by underscores. This fallback does not rewrite the existing manifest.
+`v init --web` preserves existing `assets/main.css` and `templates/index.html` files.
 Existing V source files are preserved; a template is generated only when none exist.
 When the library identifier differs from the project directory name, its source is generated
 in a subdirectory with that identifier so the generated tests can import it. Other libraries

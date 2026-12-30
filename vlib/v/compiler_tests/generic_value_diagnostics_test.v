@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 import v.compiler_tests.method_form
 
@@ -7,7 +6,15 @@ fn test_generic_value_errors_are_reported_before_c_generation() ! {
 	defer { os.rmdir_all(dir) or {} }
 	program := os.read_file(os.join_path(@VMODROOT, 'vlib', 'v', 'compiler_tests', 'testdata',
 		'generic_value_errors.vv'))!
-	methods := method_form.of(program) or { panic('missing generic method fixture') }
+	// Both forms use the same Point and Value. Leave blank lines in their place
+	// in the method file so the diagnostic positions stay identical.
+	declarations := program.all_before('fn ')
+	method_program := '\n'.repeat(declarations.count('\n')) + program[declarations.len..]
+	methods := method_form.of(method_program) or { panic('missing generic method fixture') }
+	os.mkdir_all(dir)!
+	os.write_file(os.join_path(dir, 'functions.v'), program.replace('fn main()', 'fn check_functions()'))!
+	os.write_file(os.join_path(dir, 'methods.v'), methods.source.replace('fn main()', 'fn check_methods()'))!
+	os.write_file(os.join_path(dir, 'main.v'), 'fn main() {\n\tcheck_functions()\n\tcheck_methods()\n}\n')!
 	expected := [
 		'8:7: error: `Point` must be initialized',
 		'15:10: error: return type mismatch, it should be `int`, but it is instead `string`',
@@ -21,24 +28,20 @@ fn test_generic_value_errors_are_reported_before_c_generation() ! {
 		'46:7: error: cannot assign a `none` value to a variable',
 		'64:7: error: `string` must be initialized',
 	]
-	mut commands := [][]string{}
-	for index, fixture in [program, methods.source] {
-		root := os.join_path(dir, 'fixture_${index}')
-		os.mkdir_all(root)!
-		source := os.join_path(root, 'main.v')
-		os.write_file(source, fixture)!
-		for i, flags in [['-check'], ['-no-parallel', '-check'], []string{}] {
-			commands << [@VEXE, '-nocolor', '-message-limit', '100', ...flags, '-o',
-				os.join_path(root, 'program_${i}'), source]
-		}
+	modes := [['-check'], ['-no-parallel', '-check'], []string{}]
+	mut jobs := []thread os.Result{cap: modes.len}
+	for i, flags in modes {
+		jobs << spawn os.exec([@VEXE, '-nocolor', '-message-limit', '100', ...flags, '-o',
+			os.join_path(dir, 'program_${i}'), dir])
 	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
-	for result in results {
+	for result in jobs.wait() {
 		assert result.exit_code == 1, result.output
 		assert !result.output.contains('C compilation error'), result.output
-		errors := result.output.split_into_lines().filter(it.contains(': error: ')).map(it.all_after('main.v:'))
-		assert errors == expected, result.output
+		errors := result.output.split_into_lines().filter(it.contains(': error: ')).map(os.file_name(it))
+		for file in ['functions.v', 'methods.v'] {
+			actual := errors.filter(it.starts_with(file + ':')).map(it.all_after(':'))
+			assert actual == expected, '${file}\n${result.output}'
+		}
+		assert errors.len == 2 * expected.len, result.output
 	}
 }

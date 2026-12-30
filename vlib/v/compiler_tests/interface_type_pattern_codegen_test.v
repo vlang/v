@@ -1,11 +1,7 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
-const interface_pattern_root = os.join_path(os.vtmp_dir(), 'v_interface_type_pattern_${tempname.unique_token()}')
-
-fn testsuite_begin() {
-	os.mkdir(interface_pattern_root) or { panic(err) }
-}
+const interface_pattern_root = testdir.create('v_interface_type_pattern') or { panic(err) }
 
 fn testsuite_end() {
 	os.rmdir_all(interface_pattern_root) or {}

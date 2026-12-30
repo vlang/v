@@ -2,6 +2,7 @@ import arrays.parallel
 import os
 import v.cmdexec
 import v.tempname
+import v.compiler_tests.unbound_method_fixture
 
 fn test_production_if_conditions_keep_required_conditional_groups() {
 	root := os.join_path(os.temp_dir(), 'if_conditional_group_${os.getpid()}')
@@ -71,6 +72,7 @@ const wasm_compiler_dir = os.join_path(os.vtmp_dir(), 'v_wasm_compiler_${tempnam
 
 fn testsuite_end() {
 	os.rmdir_all(match_tail_dir) or {}
+	os.rmdir_all(option_result_dir) or {}
 	os.rmdir_all(wasm_compiler_dir) or {}
 }
 
@@ -275,7 +277,7 @@ fn test_a_match_returning_a_tuple_may_mix_a_call_with_a_listed_pair() {
 // passed `v -check` and then failed in the C compiler, where no `err` exists.
 const prelude = "module main
 
-import os
+// Both calls fail, but only the Result binds err in the handler.
 
 fn fails() !int {
 	return error('x')
@@ -309,17 +311,17 @@ const cases = [
 	Case{'after_or', '', 'x := fails() or { 0 }\n\tprintln(x)\n\tprintln(«err»)', false},
 	Case{'after_nested_or', '', 'x := fails() or {\n\t\ty := fails() or { 1 }\n\t\ty\n\t}\n\tprintln(x)\n\tprintln(«err»)', false},
 	Case{'guard_then', '', 'if x := fails() {\n\t\tprintln(«err»)\n\t\tprintln(x)\n\t}', false},
-	Case{'guard_else_if', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if os.args.len > 5 {\n\t\tprintln(«err»)\n\t}', false},
-	Case{'guard_else_after_else_if', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if os.args.len > 5 {\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
-	Case{'plain_if_else', '', 'if os.args.len > 0 {\n\t\tprintln(1)\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
-	Case{'match_branch', '', 'match os.args.len {\n\t\t0 { println(«err») }\n\t\telse {}\n\t}', false},
+	Case{'guard_else_if', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if arguments().len > 5 {\n\t\tprintln(«err»)\n\t}', false},
+	Case{'guard_else_after_else_if', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if arguments().len > 5 {\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
+	Case{'plain_if_else', '', 'if arguments().len > 0 {\n\t\tprintln(1)\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
+	Case{'match_branch', '', 'match arguments().len {\n\t\t0 { println(«err») }\n\t\telse {}\n\t}', false},
 	Case{'interpolation', '', "if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t}\n\tprintln('error: \${«err»}')", false},
 	// inside the blocks that name the error
 	Case{'or_block', '', 'x := fails() or {\n\t\tprintln(«err»)\n\t\t0\n\t}\n\tprintln(x)', true},
-	Case{'or_nested_block', '', 'x := fails() or {\n\t\tif os.args.len > 0 {\n\t\t\tprintln(«err»)\n\t\t}\n\t\t0\n\t}\n\tprintln(x)', true},
+	Case{'or_nested_block', '', 'x := fails() or {\n\t\tif arguments().len > 0 {\n\t\t\tprintln(«err»)\n\t\t}\n\t\t0\n\t}\n\tprintln(x)', true},
 	Case{'or_closure_capture', '', 'x := fails() or {\n\t\tf := fn [err] () {\n\t\t\tprintln(«err»)\n\t\t}\n\t\tf()\n\t\t0\n\t}\n\tprintln(x)', true},
 	Case{'guard_else', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t\tprintln(«err»)\n\t}', true},
-	Case{'guard_else_nested', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t\tif os.args.len > 0 {\n\t\t\tprintln(«err»)\n\t\t}\n\t}', true},
+	Case{'guard_else_nested', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t\tif arguments().len > 0 {\n\t\t\tprintln(«err»)\n\t\t}\n\t}', true},
 	Case{'second_guard_else', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else if y := maybe() {\n\t\tprintln(y)\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
 	Case{'option_guard_else', '', 'if x := maybe() {\n\t\tprintln(x)\n\t} else {\n\t\tprintln(«err»)\n\t}', false},
 	Case{'option_or', '', 'x := maybe() or {\n\t\tprintln(«err»)\n\t\t0\n\t}\n\tprintln(x)', false},
@@ -568,19 +570,23 @@ fn test_custom_flags_check_each_program_by_itself() {
 	assert wrong_names(one_by_one) == ['after_guard', 'or_block', 'option_or']
 }
 
-// build_program compiles `source` as `main.v` to check instantiated generic function bodies.
-fn build_program(name string, source string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v_err_scope_build_${name}_${os.getpid()}')
-	os.mkdir_all(dir) or { panic(err) }
-	defer {
-		os.rmdir_all(dir) or {}
+const option_result_dir = os.join_path(os.vtmp_dir(), 'v_option_result_${tempname.unique_token()}')
+
+// Compile on first use so either test can run independently.
+fn run_option_result_case(name string) !os.Result {
+	exe := os.join_path(option_result_dir, 'main' + $if windows { '.exe' } $else { '' })
+	if !os.is_file(exe) {
+		os.mkdir_all(option_result_dir)!
+		src := os.join_path(option_result_dir, 'main.v')
+		os.write_file(src, option_result_source)!
+		compile := os.exec([@VEXE, '-nocache', '-gc', 'none', '-nocolor', '-o', exe, src])
+		assert compile.exit_code == 0, compile.output
+		assert !compile.output.contains(': error: '), compile.output
 	}
-	os.write_file(os.join_path(dir, 'main.v'), source) or { panic(err) }
-	return os.exec([@VEXE, '-nocache', '-gc', 'none', '-nocolor', '-o', os.join_path(dir, 'main'),
-		os.join_path(dir, 'main.v')])
+	return os.exec([exe, name])
 }
 
-const generic_or_block = "module main
+const option_result_source = "module main
 
 import io
 
@@ -612,17 +618,45 @@ fn (mut app App) handle[T](mut reader T) {
 	}
 }
 
-fn main() {
+fn check_generic_or() {
 	mut app := App{}
 	mut r := Reader{}
 	app.handle(mut r)
+	println(app.id)
+}
+
+fn maybe(present bool) ?int {
+	if present { return 7 }
+	return none
+}
+fn check_options() {
+	assert maybe(false) == none
+	assert none == maybe(false)
+	assert maybe(true) != none
+	assert none != maybe(true)
+	assert maybe(false) == (none)
+	assert (none) != maybe(true)
+	value := maybe(true)
+	if value != none {
+		assert value != none
+		assert value != (none)
+	}
+	println('ok')
+}
+
+fn main() {
+	match arguments()[1] {
+		'generic_or' { check_generic_or() }
+		'options' { check_options() }
+		else { panic('unknown option or result case') }
+	}
 }
 "
 
 fn test_err_in_the_or_block_of_an_instance_of_a_generic_function() {
-	result := build_program('generic_or', generic_or_block)
+	result := run_option_result_case('generic_or')!
 	assert result.exit_code == 0, result.output
-	assert !result.output.contains(': error: '), result.output
+	assert result.output.trim_space() == 'x', result.output
 }
 
 struct UnwrappedNoneCase {
@@ -695,30 +729,9 @@ fn check_unwrapped_none_individually(dir string, statements []string) ! {
 }
 
 fn test_wrapped_options_still_compare_with_none() {
-	dir := os.join_path(os.vtmp_dir(), 'wrapped_none_${tempname.unique_token()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	path := os.join_path(dir, 'main.v')
-	os.write_file(path, 'fn maybe(present bool) ?int {
-	if present { return 7 }
-	return none
-}
-fn main() {
-	assert maybe(false) == none
-	assert none == maybe(false)
-	assert maybe(true) != none
-	assert none != maybe(true)
-	assert maybe(false) == (none)
-	assert (none) != maybe(true)
-	value := maybe(true)
-	if value != none {
-		assert value != none
-		assert value != (none)
-	}
-}
-')!
-	result := cmdexec.run(@VEXE, ['-gc', 'none', '-nocache', 'run', path])
+	result := run_option_result_case('options')!
 	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == 'ok', result.output
 }
 
 fn test_generic_reflection_compile_error_has_position_without_unknown_function() {
@@ -819,15 +832,7 @@ fn test_unbound_reflected_values_enforce_privacy_and_mut_arguments() {
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
 	c_path := os.join_path(root, 'main.c')
-	os.write_file(os.join_path(root, 'sample', 'sample.v'), 'module sample
-pub struct App {
-pub mut:
- base int
-}
-pub fn (app &App) one(x int) int { return app.base + x }
-pub fn (mut app App) add(x int) int { app.base += x; return app.base }
-fn (app &App) secret(x int) int { return app.base - x }
-')!
+	os.write_file(os.join_path(root, 'sample', 'sample.v'), unbound_method_fixture.sample)!
 	os.write_file(source_path, 'import sample
 fn reflected[T](app &T) int {
  mut result := 0
@@ -846,85 +851,13 @@ fn main() { app := sample.App{}; println(reflected[sample.App](&app)) }
 	assert private_result.output.contains('method `sample.App.secret` is private'), private_result.output
 
 	check_direct_unbound_values_require_mut(root, source_path, c_path)!
-	mut commands := [][]string{}
-	for body in [
-		'import sample
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   f := T.\$method
-   _ = f(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'import sample
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   _ = (T.\$method)(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'import sample
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   fs := [T.\$method]
-   _ = fs[0](&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'import sample
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   fs := {"add": T.\$method}
-   _ = (fs["add"] or { panic("missing") })(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-		'import sample
-struct Holder[T] {
- @[required]
- f fn (mut T, int) int
-}
-fn reflected[T](mut app T) {
- \$for method in T.methods {
-  \$if method.name == "add" {
-   holder := Holder[T]{f: T.\$method}
-   _ = holder.f(&app, 1)
-  }
- }
-}
-fn main() { mut app := sample.App{}; reflected[sample.App](mut app) }',
-	] {
-		invocations := if body.contains('_ = f(') {
-			[body, body.replace('_ = f(', '_ = (f)(')]
-		} else if body.contains('_ = fs[0](') {
-			[body, body.replace('_ = fs[0](', '_ = (fs[0])(')]
-		} else if body.contains('_ = holder.f(') {
-			[body, body.replace('_ = holder.f(', '_ = (holder.f)(')]
-		} else {
-			[body]
-		}
-		for invocation in invocations {
-			path := os.join_path(root, 'missing_mut_${commands.len}.v')
-			output := os.join_path(root, 'missing_mut_${commands.len}.c')
-			os.write_file(path, invocation + '\n')!
-			commands << [@VEXE, '-no-retry-compilation', '-nocache', '-o', output, path]
-		}
-	}
-	results := parallel.amap(commands, fn (args []string) os.Result {
-		return os.exec(args)
-	}, workers: 4)
-	for i, missing_mut in results {
-		assert missing_mut.exit_code != 0, '${commands[i].last()}: ${missing_mut.output}'
-		assert missing_mut.output.contains('is `mut`, so use'), missing_mut.output
-	}
+
+	failures := unbound_method_fixture.missing_mut_failures(root, [
+		'-no-retry-compilation',
+		'-nocache',
+	])!
+	assert failures.len == 0, failures.join('\n')
+
 	os.write_file(source_path, 'import sample
 struct Holder[T] {
  @[required]

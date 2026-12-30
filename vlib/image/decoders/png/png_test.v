@@ -420,3 +420,17 @@ fn test_apng_zero_delay_denominator() ! {
 	assert anim.frames[0].delay_ms == 100
 	assert anim.frames[1].delay_ms == 200
 }
+
+fn test_apng_separate_default_image() ! {
+	data := read_golden('apng_separate_default', 'png')!
+	img := decode(data)!
+	assert img.rgba[..4] == [u8(255), 0, 0, 255]
+	anim := decode_animation(data)!
+	assert anim.frames.len == 1
+	assert anim.frames[0].image.rgba[..4] == [u8(0), 0, 255, 255]
+	// A separate default must not continue after the first frame control.
+	mut invalid := data.clone()
+	pos := data.bytestr().index('fdAT') or { return error('missing fdAT') }
+	invalid.insert(pos - 4, make_chunk('IDAT', [u8(0)]))
+	expect_fail('split APNG default image', invalid)!
+}

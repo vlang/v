@@ -252,6 +252,14 @@ fn (mut cr RandomAccessReader) fill_buffer(i i64) !i64 {
 	return i64(-1)
 }
 
+fn (mut cr RandomAccessReader) scan_buffer(i i64) !i64 {
+	n := cr.fill_buffer(i)!
+	if n <= 0 {
+		return error('CSV input ended before the configured end index')
+	}
+	return if n > cr.end_index - i { cr.end_index - i } else { n }
+}
+
 // copy_configuration copies the configuration from another csv RandomAccessReader
 // this function is a helper for using the RandomAccessReader in multi threaded applications
 // pay attention to the free process
@@ -289,7 +297,7 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 
 		// mut counter := i64(0)
 		for i < cr.end_index {
-			read_bytes_count := cr.fill_buffer(i)!
+			read_bytes_count := cr.scan_buffer(i)!
 
 			// DEBUG print
 			// perc := f32(counter) / f32(cr.end_index) * 100.0
@@ -300,14 +308,20 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 			mut i1 := i64(0)
 			for i1 < read_bytes_count {
 				// println("loop char: ${*&u8(p1):c}")
+				if drop_row && *p1 != cr.end_line {
+					p1++
+					i1++
+					continue
+				}
 				// manage quote char
 				if *p1 == cr.quote {
 					quote_flag = !quote_flag
 					p1++
 					i1++
 				}
-				// manage comment line
-				else if !quote_flag && *p1 == cr.comment && cr.csv_map[cr.csv_map.len - 1].len <= 1 {
+				// manage comment line (only at the start of a row)
+				else if !quote_flag && *p1 == cr.comment && cr.csv_map[cr.csv_map.len - 1].len == 1
+					&& (i + i1) == cr.csv_map[cr.csv_map.len - 1][0] {
 					drop_row = true
 					p1++
 					i1++
@@ -364,9 +378,12 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 	if quote_flag {
 		return error('ERROR: quote not closed at row ${count}!')
 	}
-	// remove last row if it is not a valid one
-	if cr.csv_map[cr.csv_map.len - 1].len < 2 {
-		cr.csv_map.delete(cr.csv_map.len - 1)
+	// EOF is the last cell boundary, including for an empty trailing cell.
+	last := cr.csv_map.len - 1
+	if drop_row || cr.csv_map[last][0] >= i {
+		cr.csv_map.delete(last)
+	} else {
+		cr.csv_map[last] << i
 	}
 
 	// if File return to the start of the file
@@ -377,10 +394,10 @@ pub fn (mut cr RandomAccessReader) map_csv() ! {
 	// println("map_csv Done! ${count}")
 }
 
-// get_row get a row from the CSV file as a string array
+// get_row returns the cells of row y, or an empty array for an out-of-range index.
 pub fn (mut cr RandomAccessReader) get_row(y int) ![]string {
 	mut h := []string{}
-	if cr.csv_map.len > 1 {
+	if y >= 0 && y < cr.csv_map.len {
 		for x in 0 .. (cr.csv_map[y].len - 1) {
 			h << cr.get_cell(x: x, y: y)!
 		}
@@ -452,21 +469,23 @@ pub fn (mut cr RandomAccessReader) get_cell(cfg GetCellConfig) !string {
 		}
 
 		unsafe {
-			mut cell_start := 0
-			mut cell_end := int(len)
-			if cr.quote_remove && cell_end >= 2 && tmp_mem[cell_start] == cr.quote
-				&& tmp_mem[cell_end - 1] == cr.quote {
-				// Strip the surrounding quotes only when the cell really has them.
-				cell_start++
-				cell_end--
+			mut cell_len := int(len)
+			if cr.quote_remove && cell_len >= 2 && tmp_mem[0] == cr.quote
+				&& tmp_mem[cell_len - 1] == cr.quote {
+				// Decode in place. The write position stays behind the unread bytes.
+				closing := cell_len - 1
+				cell_len = 0
+				for i := 1; i < closing; i++ {
+					if tmp_mem[i] == cr.quote && i + 1 < closing && tmp_mem[i + 1] == cr.quote {
+						i++
+					}
+					tmp_mem[cell_len] = tmp_mem[i]
+					cell_len++
+				}
 			}
-			cell_len := cell_end - cell_start
-			if cell_len <= 0 {
+			if cell_len == 0 {
 				free(tmp_mem)
 				return cr.empty_cell
-			}
-			if cell_start > 0 {
-				vmemmove(tmp_mem, &u8(tmp_mem) + cell_start, cell_len)
 			}
 			tmp_mem[cell_len] = 0 // 0 for C string compatibility
 			return tos(tmp_mem, cell_len)
@@ -508,12 +527,41 @@ pub:
 	header_row int // row where to inspect the header
 }
 
-// build_header_dict infer the header, it use the first available row in not row number is passesd
-// it try to infer the type of column using the first available row after the header
-// By default all the column are of the string type
+fn infer_column_type(sample string) ColumType {
+	mut digits := false
+	mut decimal := false
+	mut exponent := false
+	for i, c in sample {
+		match c {
+			`0`...`9` { digits = true }
+			`+`, `-` {
+				if i != 0 && sample[i - 1] !in [`e`, `E`] { return .string }
+			}
+			`.` {
+				if decimal || exponent { return .string }
+				decimal = true
+			}
+			`e`, `E` {
+				if exponent || !digits { return .string }
+				exponent = true
+				digits = false
+			}
+			else { return .string }
+		}
+	}
+	if !digits { return .string }
+	return if decimal || exponent { ColumType.f32 } else { ColumType.int }
+}
+
+// build_header_dict replaces the previous header and infers column types
+// from the first row after the new header.
+// Only complete signed or unsigned decimal numbers, optionally with an exponent,
+// are inferred as numeric. Empty samples and dates remain strings.
 pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
-	if cr.csv_map.len > 1 && cfg.header_row >= 0 && cfg.header_row < cr.csv_map.len {
+	if cr.csv_map.len > 0 && cfg.header_row >= 0 && cfg.header_row < cr.csv_map.len {
 		cr.header_row = cfg.header_row
+		cr.header_list = []HeaderItem{}
+		cr.header_map = map[string]int{}
 		for col in 0 .. (cr.csv_map[cfg.header_row].len - 1) {
 			// fill the base struct
 			label := cr.get_cell(x: col, y: cfg.header_row)!
@@ -523,45 +571,9 @@ pub fn (mut cr RandomAccessReader) build_header_dict(cfg GetHeaderConf) ! {
 				htype:  .string
 			}
 
-			// try to infer the type if we haev at least one more row
 			if cfg.header_row + 1 < cr.csv_map.len {
-				x := cr.get_cell(x: col, y: cfg.header_row + 1)!.trim_space().to_lower()
-				mut sign_c := int(0)
-				mut int_c := int(0)
-				mut float_c := int(0)
-				mut alpha_c := int(0)
-				mut htype := ColumType.string
-				// raw extimation fo the type
-				for c in x {
-					if c in [`+`, `-`] {
-						sign_c++
-						continue
-					}
-					if c >= `0` && c <= `9` {
-						int_c++
-						continue
-					}
-					if c == `.` {
-						float_c++
-						continue
-					}
-					if c in [`e`, `E`] && (float_c > 0 || int_c > 0) {
-						float_c++
-						continue
-					}
-					alpha_c++
-					break
-				}
-
-				// if no alpha_c can be and int or a float
-				if alpha_c == 0 {
-					if float_c > 0 {
-						htype = .f32
-					} else {
-						htype = .int
-					}
-				}
-				h.htype = htype
+				sample := cr.get_cell(x: col, y: cfg.header_row + 1)!
+				h.htype = infer_column_type(sample.trim_space())
 			}
 
 			cr.header_list << h
@@ -592,7 +604,7 @@ pub fn (mut cr RandomAccessReader) rows_count() !i64 {
 	unsafe {
 		p := &u8(cr.mem_buf)
 		for i < cr.end_index {
-			read_bytes_count := cr.fill_buffer(i)!
+			read_bytes_count := cr.scan_buffer(i)!
 			// println("${i:-12d} of ${cr.f_len:-12d} readed: ${read_bytes_count}")
 			mut p1 := p
 			mut i1 := 0
@@ -626,6 +638,8 @@ pub fn (mut cr RandomAccessReader) rows_count() !i64 {
 	if cr.mem_buf_type == file_csv {
 		cr.f.seek(cr.start_index, .start)!
 	}
-	// println("rows_count Done!")
+	if !at_start && !comment && !quoted {
+		count++
+	}
 	return count
 }

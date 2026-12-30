@@ -112,21 +112,40 @@ pub fn (mut am AssetManager) add(asset_type AssetType, file_path string, include
 		include_name:  include_name
 	}
 
-	match asset_type {
+	old_path := match asset_type {
 		.css { add_asset(mut am.css, asset) }
 		.js { add_asset(mut am.js, asset) }
-		else {}
+		else { '' }
+	}
+
+	if am.minify && am.is_unused_cache_file(old_path) {
+		os.rm(old_path)!
 	}
 }
 
-fn add_asset(mut items []Asset, asset Asset) {
+// add_asset appends `asset`, or replaces the item with the same include name.
+// It returns the file path of the replaced item, or an empty string.
+fn add_asset(mut items []Asset, asset Asset) string {
 	for i, item in items {
 		if item.include_name == asset.include_name {
 			items[i] = asset
-			return
+			return item.file_path
 		}
 	}
 	items << asset
+	return ''
+}
+
+// is_used reports whether a registered asset points to `file_path`.
+fn (am &AssetManager) is_used(file_path string) bool {
+	return am.css.any(it.file_path == file_path) || am.js.any(it.file_path == file_path)
+}
+
+// is_unused_cache_file reports whether `file_path` is a cached file that no registered asset needs.
+fn (am &AssetManager) is_unused_cache_file(file_path string) bool {
+	name := os.file_name(file_path)
+	return name in am.cached_file_names && file_path == os.join_path(am.cache_dir, name)
+		&& os.exists(file_path) && !am.is_used(file_path)
 }
 
 fn (mut am AssetManager) minify_and_cache(asset_type AssetType, file_path string, last_modified i64) !string {
@@ -151,12 +170,13 @@ fn (mut am AssetManager) minify_and_cache(asset_type AssetType, file_path string
 		return output_path
 	} else {
 		// check if the file has been minified before, but is modified.
-		// if that's the case we remove the old cached file
+		// if that's the case we remove the old cached file, unless an asset still uses it
 		cached_files := os.ls(am.cache_dir)!
 		hash := cache_key.all_before('-')
 		for file in cached_files {
-			if file.starts_with(hash) {
-				os.rm(os.join_path(am.cache_dir, file))!
+			old_path := os.join_path(am.cache_dir, file)
+			if file.starts_with(hash) && !am.is_used(old_path) {
+				os.rm(old_path)!
 			}
 		}
 	}

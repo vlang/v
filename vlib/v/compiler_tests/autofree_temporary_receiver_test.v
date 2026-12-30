@@ -1,4 +1,3 @@
-import arrays.parallel
 import os
 
 const autofree_temporary_receiver_source = r"import time
@@ -188,12 +187,14 @@ fn main() {
 const receiver_modes = [['-no-parallel'], []string{}]
 
 fn run_receiver_modes(source string, flags []string) []os.Result {
-	return parallel.amap(receiver_modes, fn [source, flags] (mode []string) os.Result {
+	mut jobs := []thread os.Result{}
+	for mode in receiver_modes {
 		name := if mode.len > 0 { 'serial' } else { 'parallel' }
 		output := os.join_path(os.dir(source), name)
-		return os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-nocache', '-autofree', '-gc',
-			'none', ...flags, ...mode, '-o', output, 'run', source])
-	}, workers: 2)
+		jobs << spawn os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-nocache', '-autofree',
+			'-gc', 'none', ...flags, ...mode, '-o', output, 'run', source])
+	}
+	return jobs.wait()
 }
 
 fn test_autofree_releases_temporary_method_receivers_after_the_call() {

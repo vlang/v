@@ -359,6 +359,34 @@ fn test_cp_to_folder() {
 	os.rmdir(folder)!
 }
 
+fn test_cp_refuses_to_copy_a_file_onto_itself() {
+	dir := os.join_path(os.temp_dir(), 'v_cp_same_file_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'same.txt')
+	os.write_file(path, 'important')!
+	if _ := os.cp(path, dir) {
+		assert false, 'cp accepted a destination that is the source file'
+	} else {
+		assert err.msg().contains('same file'), err.msg()
+	}
+	assert os.read_file(path)! == 'important'
+}
+
+fn test_cp_all_refuses_to_copy_a_file_onto_itself() {
+	dir := os.join_path(os.temp_dir(), 'v_cp_all_same_file_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'same.txt')
+	os.write_file(path, 'important')!
+	if _ := os.cp_all(path, dir, true) {
+		assert false, 'cp_all accepted a destination that is the source file'
+	} else {
+		assert err.msg().contains('same file'), err.msg()
+	}
+	assert os.read_file(path)! == 'important'
+}
+
 fn test_cp_fail_if_exists() {
 	file_name := 'cp_fail_if_exists_example.txt'
 	folder := 'test_cp_fail_if_exists'

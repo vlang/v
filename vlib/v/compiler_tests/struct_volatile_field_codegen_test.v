@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn volatile_field_generate_c(source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v_volatile_field_${tempname.unique_token()}')
-	os.mkdir(root) or { panic(err) }
+	root := testdir.create('v_volatile_field') or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'v_volatile_field.v')
 	c_path := os.join_path(root, 'v_volatile_field.c')

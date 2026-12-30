@@ -366,6 +366,9 @@ fn (mut g Generator) expression_with_storage(id flat.NodeId, storage Scalar, use
 					|| g.checked_type(g.modules[file], node.value_text(), true) {
 					return err
 				}
+				if shape := g.array_alias_shape(node) {
+					return g.array_alias_cast(node, shape, mut state)
+				}
 				// An alias of a function, an array or a map.
 				return g.unmodeled_cast_value(node, mut state)
 			}
@@ -592,16 +595,15 @@ fn (g &Generator) integer_literal(node &flat.Node, negative bool) !Value {
 	}
 }
 
-// wide_literal gives a hexadecimal, octal or binary literal above 2147483647 the
-// integer type of the other operand. C gives such a literal an unsigned or wider
-// type, in which it has the same value.
-fn (g &Generator) wide_literal(id flat.NodeId, typ Scalar) ?Value {
+// C gives a nondecimal literal above 2147483647 an unsigned or wider type.
+fn (g &Generator) wide_magnitude(id flat.NodeId) ?u64 {
 	node := g.a.node(id)
 	if node.kind == .paren && node.children_count == 1 && node.value == '' {
-		return g.wide_literal(g.a.child(node, 0), typ)
+		return g.wide_magnitude(g.a.child(node, 0))
 	}
+	if node.kind != .int_literal { return none }
 	text := node.value.replace('_', '').to_lower_ascii()
-	if node.kind != .int_literal || text.len < 3 || text[0] != `0` || text[1] !in [
+	if text.len < 3 || text[0] != `0` || text[1] !in [
 		`x`,
 		`o`,
 		`b`,
@@ -614,9 +616,16 @@ fn (g &Generator) wide_literal(id flat.NodeId, typ Scalar) ?Value {
 		else { 2 }
 	}
 	value := strconv.parse_uint(text[2..], base, 64) or { return none }
-	if value <= 2147483647 || !typ.is_integer() || g.width(typ) < 32 || value > g.maximum(typ) {
-		return none
-	}
+	if value <= 2147483647 { return none }
+	return value
+}
+
+fn (g &Generator) wide_literal(id flat.NodeId, typ Scalar) ?Value {
+	return g.wide_value(g.wide_magnitude(id)?, typ)
+}
+
+fn (g &Generator) wide_value(value u64, typ Scalar) ?Value {
+	if !typ.is_integer() || value > g.maximum(typ) { return none }
 	return Value{
 		term: '(_ bv${value} ${g.width(typ)})'
 		typ:  typ
@@ -624,8 +633,37 @@ fn (g &Generator) wide_literal(id flat.NodeId, typ Scalar) ?Value {
 }
 
 fn (g &Generator) is_wide_literal(id flat.NodeId) bool {
-	g.wide_literal(id, .unsigned64) or { return false }
+	g.wide_magnitude(id) or { return false }
 	return true
+}
+
+// Keep the existing operand type when the literal fits. For a direct comparison
+// with a stored scalar, C otherwise converts the scalar to the literal's type.
+// In particular, i32(-1) compares equal to 0xffffffff, but i64(-1) does not.
+fn (g &Generator) wide_operands(node &flat.Node, literal flat.NodeId, operand flat.NodeId, other Value, state State) ?(Value, Value) {
+	magnitude := g.wide_magnitude(literal)?
+	if value := g.wide_value(magnitude, other.typ) { return value, other }
+	if node.op !in [.eq, .ne, .lt, .le, .gt, .ge] || g.in_contract || g.constant_stack.len > 0
+		|| g.a.node(literal).kind != .int_literal || other.alias_name != '' || other.enum_name != '' {
+		return none
+	}
+	peer := g.a.node(operand)
+	if !(peer.kind == .ident && peer.value in state.bindings) && !g.is_local_array_pop(peer, state) {
+		return none
+	}
+	if other.typ == .float64 {
+		// Every u32 converts exactly to f64 in float_binary.
+		return g.wide_value(magnitude, .unsigned)?, other
+	}
+	if !other.typ.is_integer() { return none }
+	typ := if magnitude <= g.maximum(.unsigned) {
+		Scalar.unsigned
+	} else if magnitude <= g.maximum(.signed64) {
+		Scalar.signed64
+	} else {
+		Scalar.unsigned64
+	}
+	return g.wide_value(magnitude, typ)?, g.widen_operand(other, typ)
 }
 
 // wide_literal_infix translates an operation of an integer and a wide literal, such
@@ -638,17 +676,28 @@ fn (mut g Generator) wide_literal_infix(node &flat.Node, mut state State) ?Value
 	for index in 0 .. 2 {
 		literal := g.a.child(node, index)
 		if !g.is_wide_literal(literal) { continue }
-		if g.contains_value_branch(g.a.child(node, 1 - index)) { return none }
-		other := g.expression(g.a.child(node, 1 - index), mut state) or { return none }
-		if other.is_literal || other.promoted { return none }
-		value := g.wide_literal(literal, other.typ) or { return none }
-		return if index == 0 {
-			g.binary(node, node.op, value, other, mut state) or { return none }
-		} else {
-			g.binary(node, node.op, other, value, mut state) or { return none }
+		other := g.a.child(node, 1 - index)
+		if g.contains_value_branch(other) { return none }
+		// The ordinary infix path retries both operands if the literal
+		// does not fit. Undo effects such as a.pop() before that retry.
+		if !g.can_change(other) { return g.try_wide_infix(node, literal, other, mut state) }
+		start := g.checkpoint(state)
+		return g.try_wide_infix(node, literal, other, mut state) or {
+			g.restore(start, mut state)
+			return none
 		}
 	}
 	return none
+}
+
+fn (mut g Generator) try_wide_infix(node &flat.Node, literal flat.NodeId, operand flat.NodeId, mut state State) ?Value {
+	other := g.expression(operand, mut state) or { return none }
+	if other.is_literal || other.promoted { return none }
+	value, converted := g.wide_operands(node, literal, operand, other, state)?
+	if g.a.child(node, 0) == literal {
+		return g.binary(node, node.op, value, converted, mut state) or { return none }
+	}
+	return g.binary(node, node.op, converted, value, mut state) or { return none }
 }
 
 // pointer_infix translates arithmetic and comparisons whose left operand is

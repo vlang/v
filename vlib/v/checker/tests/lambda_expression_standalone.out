@@ -1,0 +1,6 @@
+vlib/v/checker/tests/lambda_expression_standalone.vv:2:7: error: lambda expressions are allowed only in places expecting function callbacks
+    1 | fn main() {
+    2 |     f := |x| x + 1
+      |          ~~~~~~~~~
+    3 |     println(f(1))
+    4 | }

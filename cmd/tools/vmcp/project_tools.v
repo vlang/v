@@ -193,14 +193,22 @@ fn local_module_dirs(ws &Workspace) []string {
 		}
 		// A directory is a module when it carries its own `v.mod`, or when it
 		// holds `.v` files directly, which is how a plain folder module is written.
-		if os.is_file(os.join_path_single(full, 'v.mod')) || os.is_file(os.join_path_single(full,
-			'${entry}.v'))
-		{
+		if os.is_file(os.join_path_single(full, 'v.mod')) || has_module_source(full) {
 			dirs << ws.relative(full)
 		}
 	}
 	dirs.sort()
 	return dirs
+}
+
+fn has_module_source(dir string) bool {
+	for entry in os.ls(dir) or { return false } {
+		if entry.ends_with('.v') && !entry.ends_with('_test.v')
+			&& os.is_file(os.join_path_single(dir, entry)) {
+			return true
+		}
+	}
+	return false
 }
 
 // filtered keeps the names containing `needle`, or all of them when it is empty.

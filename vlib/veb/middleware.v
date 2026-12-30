@@ -525,6 +525,7 @@ pub:
 	// Compared case-insensitively with `Access-Control-Request-Headers`.
 	allowed_headers []string
 	// allowed HTTP methods for a cross-origin request; `Access-Control-Allow-Methods`
+	// An empty list skips method validation and omits Access-Control-Allow-Methods.
 	allowed_methods []http.Method
 	// indicate if clients are able to access other headers than the "CORS-safelisted"
 	// response headers; `Access-Control-Expose-Headers`
@@ -622,7 +623,7 @@ pub fn (options &CorsOptions) validate_request(mut ctx Context) bool {
 	}
 
 	// validate request method
-	if ctx.req.method !in options.allowed_methods {
+	if options.allowed_methods.len > 0 && ctx.req.method !in options.allowed_methods {
 		ctx.res.set_status(.method_not_allowed)
 		ctx.text('${ctx.req.method} requests are not allowed')
 

@@ -320,15 +320,13 @@ pub fn (v Vec3[T]) manhattan_distance(u Vec3[T]) f64 {
 	return math.abs(v.x - u.x) + math.abs(v.y - u.y) + math.abs(v.z - u.z)
 }
 
-// angle_between returns the angle in radians to the vector `u`.
+// angle_between returns the angle in radians to the vector `u`. Neither vector needs to be normalized.
+// The cosine is clamped to [-1, 1] to account for rounding near parallel and opposite directions.
 pub fn (v Vec3[T]) angle_between(u Vec3[T]) T {
-	$if T is f64 {
-		return math.acos(((v.x * u.x) + (v.y * u.y) + (v.z * u.z)) / math.sqrt((v.x * v.x) +
-			(v.y * v.y) + (v.z * v.z)) * math.sqrt((u.x * u.x) + (u.y * u.y) + (u.z * u.z)))
-	} $else {
-		return T(math.acos(f64((v.x * u.x) + (v.y * u.y) + (v.z * u.z)) / math.sqrt(f64(v.x * v.x) + (v.y * v.y) + (v.z * v.z)) * math.sqrt(f64(u.x * u.x) + (u.y * u.y) +
-			(u.z * u.z))))
-	}
+	dot := f64(v.x * u.x + v.y * u.y + v.z * u.z)
+	v_len := math.sqrt(f64(v.x * v.x) + v.y * v.y + v.z * v.z)
+	u_len := math.sqrt(f64(u.x * u.x) + u.y * u.y + u.z * u.z)
+	return T(math.acos(math.clamp(dot / v_len / u_len, -1.0, 1.0)))
 }
 
 // abs sets `x`, `y` and `z` field values to their absolute values.

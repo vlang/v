@@ -1,9 +1,8 @@
 import os
-import v.tempname
+import v.compiler_tests.testdir
 
 fn test_invalid_assignment_expression_is_rejected() {
-	root := os.join_path(os.vtmp_dir(), 'v_invalid_assignment_expression_${tempname.unique_token()}')
-	os.mkdir(root)!
+	root := testdir.create('v_invalid_assignment_expression')!
 	defer { os.rmdir_all(root) or {} }
 	cases := [
 		'fn main() {

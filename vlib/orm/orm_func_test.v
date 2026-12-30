@@ -86,6 +86,8 @@ fn test_query_builder_pagination_order_and_replacement() ! {
 	for name in ['a', 'b', 'c', 'd'] {
 		qb.insert(UrlDefaultAttr{ url: name })!
 	}
+	rest := qb.where('id > ?', 1)!.order(.asc, 'id')!.offset(1)!.query()!
+	assert rest.map(it.url) == ['c', 'd']
 	page := qb.order(.asc, 'id')!.offset(2)!.limit(1)!.query()!
 	assert page.map(it.url) == ['c']
 	next := qb.order(.asc, 'id')!.limit(3)!.offset(2)!.limit(2)!.offset(0)!.query()!
@@ -574,6 +576,14 @@ fn test_orm_func_stmts() {
 	assert distinct_roles.map(it.role) == ['admin', 'employee', 'employer']
 	assert distinct_roles[0].id == 0
 	assert distinct_roles[0].name == ''
+	assert qb.select('role')!.distinct()!.count()! == 3
+	filtered_count := qb.select('role')!.distinct()!.where('role IN ?', ['admin', 'employer'])!.count()!
+	assert filtered_count == 2
+	if _ := qb.select('role')!.distinct()!.sum('age') {
+		assert false, 'sum with distinct() should return an error'
+	} else {
+		assert err.msg().contains('distinct()')
+	}
 
 	// update with single `set()`
 	qb.set('age = ?, title = ?', 71, 'boss')!.where('name = ?', 'John')!.update()!

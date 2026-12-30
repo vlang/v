@@ -86,7 +86,8 @@ matches all the latin lowercase, uppercase and numeric characters.
 
 It is possible to negate the meaning of a cc, using the caret char at the
 start of the cc like this: `[^abc]` . That matches every char that is NOT
-`a` or `b` or `c`.
+`a` or `b` or `c`. Only the first `^` immediately after `[` negates the class.
+A second `^` is literal, so `[^^]` matches any character except `^`.
 
 A cc can contain meta-chars like: `[a-z\d]`, that match all the lowercase
 latin chars `a-z` and all the digits `\d`.
@@ -102,7 +103,8 @@ It is possible to mix all the properties of the char class together.
 > - `\d` numeric chars,
 > - `\a` lower case chars.
 
-A minus immediately after a completed range is also literal. For example,
+A minus immediately after a shorthand class or a completed range is also literal.
+For example, `[\d-z]` matches a digit, a minus, or `z`.
 `[a-z-0-9]` matches lowercase letters, digits, and a minus; the `a-z` range remains intact.
 
 ### Meta-chars
@@ -145,6 +147,8 @@ must be matched.
   for example, `a{,2}` matches `a` and `aa`, but doesn't match `aaa`
 - `{min,max}` matches from min times, to max times, for example
   `a{2,3}` matches `aa` and `aaa`, but doesn't match `a` or `aaaa`
+
+A Unicode character can follow a long quantifier directly. For example, `a{2}é` matches `aaé`.
 
 A long quantifier, may have a `greedy off` flag, that is the `?`
 character after the brackets. `{2,4}?` means to match the minimum

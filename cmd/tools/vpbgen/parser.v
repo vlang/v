@@ -1,5 +1,7 @@
 module main
 
+import strconv
+
 // max_field_number is the largest field number a protobuf message can carry. It
 // bounds an open-ended `reserved N to max` range.
 pub const max_field_number = 536870911
@@ -156,7 +158,14 @@ pub fn (mut p Parser) expect_ident(what string) !string {
 // expect_number consumes an integer literal, or records a diagnostic.
 pub fn (mut p Parser) expect_number(what string) !int {
 	if p.cur.kind == .number {
-		return p.advance().text.int()
+		// Base zero recognizes protobuf's leading-zero octal and 0x hexadecimal literals.
+		value := strconv.parse_int(p.cur.text, 0, 0) or {
+			p.fail('invalid integer `${p.cur.text}` for ${what}')
+			p.advance()
+			return 0
+		}
+		p.advance()
+		return int(value)
 	}
 	p.fail('expected ${what} but found `${p.cur.text}`')
 	return 0
@@ -256,7 +265,7 @@ pub fn (mut p Parser) read_option() !(string, string) {
 	mut value := ''
 	if p.is_cur('{') {
 		p.skip_balanced('{', '}')!
-	} else if p.cur.kind == .str || p.cur.kind == .number {
+	} else if p.cur.kind in [.str, .number, .float_literal] {
 		value = p.advance().text
 	} else {
 		value = p.parse_dotted_name()!
@@ -416,7 +425,7 @@ fn (mut p Parser) parse_reservations(mut names []string, mut ranges []ReservedRa
 		if p.cur.kind == .str {
 			names << p.advance().text
 		} else if p.cur.kind == .number {
-			start := p.advance().text.int()
+			start := p.expect_number('the start of a reserved range')!
 			mut end := start
 			if p.cur.text == 'to' {
 				p.advance()
@@ -586,7 +595,7 @@ fn (mut p Parser) skip_option_value() ! {
 		p.skip_balanced('{', '}')!
 		return
 	}
-	if p.cur.kind == .str || p.cur.kind == .number {
+	if p.cur.kind in [.str, .number, .float_literal] {
 		p.advance()
 		return
 	}

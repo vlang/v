@@ -418,6 +418,27 @@ fn test_random_access_quote_remove_only_strips_quoted_cells() {
 	cr.dispose_csv_reader()
 }
 
+fn test_quote_remove_decodes_doubled_quotes_in_quoted_cells() {
+	mut reader := csv_reader_from_string('"say ""hi""","""","a""""b",plain\n')!
+	defer { reader.dispose_csv_reader() }
+	reader.quote_remove = true
+	assert reader.get_row(0)! == ['say "hi"', '"', 'a""b', 'plain']
+	reader.quote_remove = false
+	assert reader.get_cell(x: 0, y: 0)! == '"say ""hi"""'
+}
+
+fn test_quote_remove_decodes_the_configured_quote() {
+	text := "'can''t',tail\n"
+	mut reader := csv_reader(
+		scr_buf:      text.str
+		scr_buf_len:  text.len
+		quote:        `'`
+		quote_remove: true
+	)!
+	defer { reader.dispose_csv_reader() }
+	assert reader.get_cell(x: 0, y: 0)! == "can't"
+}
+
 fn test_random_access_reader_closes_file_when_map_fails() {
 	dir := os.join_path(os.vtmp_dir(), 'csv_map_failure_${os.getpid()}')
 	os.mkdir_all(dir)!
