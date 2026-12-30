@@ -770,7 +770,7 @@ fn (mut t Transformer) qualify_struct_default_names() {
 			node := t.checked_node(field.default_expr) or { continue }
 			if node.kind != .ident && node.children_count == 0 { continue }
 			source_file := t.a.source_files[node.pos.id] or { continue }
-			t.qualify_default_names(field.default_expr, info.module, source_file.name, ['err'])
+			t.qualify_default_names(field.default_expr, info.module, source_file.name, [])
 		}
 	}
 }
@@ -783,23 +783,29 @@ fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file
 		name := node.value_text()
 		if name in locals { return }
 		if qualified := t.qualified_default_name(name, module_name) {
+			if name == 'err' && t.tc.err_block_holds(id) { return }
 			t.set_node_value(int(id), qualified)
 		}
 		return
 	}
 	// A function literal is lowered to a function of the declaring module, and the names in a
-	// query are columns.
-	if node.kind in [.fn_literal, .lambda_expr, .sql_expr, .for_in_stmt] { return }
-	first := t.checked_node(t.child(node, 0)) or { return }
-	is_method_call := node.kind == .call && first.kind == .selector
+	// query are columns. A lambda in `.map(|x| x + size)` is lowered in place.
+	if node.kind in [.fn_literal, .sql_expr] { return }
+	if node.children_count == 0 { return }
+	is_guard := node.kind == .if_expr && t.a.node(t.first_child(node)).kind == .decl_assign
+	declared := t.default_declared_idents(node)
+	implicit := t.default_implicit_names(id, node)
 	mut names := locals.clone()
-	if is_method_call {
-		names << ['it', 'a', 'b']
-	} else if node.kind == .array_init {
-		names << ['it', 'index']
+	if node.kind == .lambda_expr {
+		names << declared.map(t.a.node(it).value_text())
 	}
 	for i in 0 .. node.children_count {
+		// The statements of a `for x in y` loop come after its header.
+		if node.kind == .for_in_stmt && i == node.value.int() {
+			names << declared.map(t.a.node(it).value_text())
+		}
 		child_id := t.child(node, i)
+		if child_id in declared { continue }
 		child := t.checked_node(child_id) or { continue }
 		if i == 0 && child.kind == .ident {
 			// `f()` names a function, and `mod.name` a declaration of an import of `file`.
@@ -808,18 +814,47 @@ fn (mut t Transformer) qualify_default_names(id NodeId, module_name string, file
 				continue
 			}
 		}
-		if child.kind == .decl_assign {
-			for j in 0 .. t.multi_assign_lhs_count(child) {
-				lhs := t.checked_node(t.multi_assign_lhs_id(child, j)) or { continue }
-				names << lhs.value_text()
-			}
+		binds_implicit := if node.kind == .call {
+			i > 0 && child.kind != .lambda_expr
+		} else {
+			child.kind == .field_init && child.value == 'init'
 		}
-		t.qualify_default_names(child_id, module_name, file, if i == 0 && is_method_call {
+		mut bound := names.clone()
+		if binds_implicit {
+			bound << implicit
+		}
+		// The variable of a guard, `if x := f() {`, is not in the scope of the `else`.
+		t.qualify_default_names(child_id, module_name, file, if is_guard && i == 2 {
 			locals
 		} else {
-			names
+			bound
 		})
+		if child.kind == .decl_assign {
+			names << t.default_declared_idents(child).map(t.a.node(it).value_text())
+		}
 	}
+}
+
+// default_declared_idents returns the identifiers that `node`, a part of a field default,
+// declares: a `:=`, a `for x in y` loop or a `|x| y` lambda.
+fn (t &Transformer) default_declared_idents(node Node) []NodeId {
+	if node.kind == .decl_assign { return t.multi_assign_lhs_ids(node) }
+	if node.kind == .for_in_stmt {
+		return [t.child(node, 0), t.child(node, 1)].filter(t.checked_node(it) != none)
+	}
+	if node.kind == .lambda_expr {
+		return []NodeId{len: node.children_count - 1, init: t.child(node, index)}
+	}
+	return []
+}
+
+// default_implicit_names returns the names that `node` binds without a declaration: in the
+// arguments of a builtin array method, or in the `init:` of an array.
+fn (t &Transformer) default_implicit_names(id NodeId, node Node) []string {
+	if node.kind == .array_init { return ['index', 'it'] }
+	if node.kind != .call { return [] }
+	if t.array_sort_call_binds_placeholders(id, node) { return ['a', 'b'] }
+	return if t.tc.call_binds_implicit_it(node) { ['it'] } else { [] }
 }
 
 // qualified_default_name returns the qualified name of `name` when it is a constant or a

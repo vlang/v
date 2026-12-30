@@ -1,5 +1,6 @@
 module main
 
+import bindings
 import items
 import second.part
 import settings as conf
@@ -63,4 +64,80 @@ fn test_default_reads_import_of_its_own_file() {
 	assert part.size == 2
 	assert int(part.Kind.large) == 2
 	assert part.name() == 'second'
+}
+
+fn check_unbound(u bindings.Unbound) {
+	assert u.error == 7
+	assert u.or_source == 14
+	assert u.or_option == 7
+	assert u.method == 11
+	assert u.module_fn == 40
+	assert u.array_arg == [3, 1, 2, 3, 1, 2]
+	assert u.user_sort == 61
+	assert u.user_map == 91
+	assert u.fn_field == 60
+	assert u.array_len == [1, 1]
+	assert u.map_it == [13, 11, 12]
+	assert u.sort_it
+	assert u.lambda == [33, 31, 32]
+	assert u.declaration == 5
+	assert u.loop == 34
+}
+
+fn check_bound(b bindings.Bound) {
+	assert b.mapped == [8, 6, 7]
+	assert b.filtered == [3]
+	assert b.counted == 3
+	assert !b.any
+	assert b.all
+	assert b.sorted == [3, 2, 1]
+	assert b.array == [4, 6, 8, 10, 12]
+	assert b.message == 9
+	assert b.lambda == [8, 6, 7]
+	assert b.compared == [3, 2, 1]
+	assert b.in_array == [[1, 2], [1, 2], [1, 2]]
+	assert b.in_init == [[3, 2, 1], [3, 2, 1]]
+	assert b.in_or == [12, 10, 11]
+	assert b.in_sort == [13, 12, 11]
+	assert b.in_args == [27, 23, 25]
+}
+
+fn check_guarded(g bindings.Guarded) {
+	assert g.call(1) == 13
+	assert g.failed == 8
+	assert g.chained == 9
+	assert g.absent == 7
+}
+
+fn refuse() !int {
+	return error('failed')
+}
+
+// The names `err`, `it`, `a`, `b` and `index` are variables in some places. Everywhere else in
+// a default they are constants of its module, also where the caller has such a variable.
+fn test_default_reads_names_that_v_binds_elsewhere() {
+	check_unbound(bindings.Unbound{})
+	check_bound(bindings.Bound{})
+	check_guarded(bindings.Guarded{})
+}
+
+fn test_default_ignores_locals_with_names_that_v_binds() {
+	a, b, it, index, err := 1000, 2000, 3000, 4000, 5000
+	size, x, n, tool, nums := 6000, 7000, 8000, 9000, [1]
+	check_unbound(bindings.Unbound{})
+	check_bound(bindings.Bound{})
+	check_guarded(bindings.Guarded{})
+	assert a + b + it + index + err == 15000
+	assert size + x + n + tool + nums[0] == 30001
+}
+
+fn test_default_ignores_names_that_v_binds_around_the_struct() {
+	refuse() or {
+		check_unbound(bindings.Unbound{})
+		check_bound(bindings.Bound{})
+		check_guarded(bindings.Guarded{})
+		assert err.msg() == 'failed'
+	}
+	assert [1].map(bindings.Unbound{}.user_map + it) == [92]
+	assert []int{len: 2, init: bindings.Unbound{}.array_len.len + index} == [2, 3]
 }
