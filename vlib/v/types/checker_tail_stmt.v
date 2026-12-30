@@ -12584,8 +12584,7 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return tc.const_int_enum_selector_value(node.value)
 		}
 		.selector {
-			return tc.const_int_value_in_module(tc.source_text_for_node(id), module_name,
-				seen)
+			return tc.const_int_value_in_module(tc.expr_key(id), module_name, seen)
 		}
 		.sizeof_expr {
 			return tc.const_sizeof_type_value(node.source_value_id())
@@ -12820,8 +12819,7 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 			}
 		}
 		.selector {
-			if v := tc.const_uint_value_in_module(tc.source_text_for_node(id), module_name,
-				seen) {
+			if v := tc.const_uint_value_in_module(tc.expr_key(id), module_name, seen) {
 				return v
 			}
 		}

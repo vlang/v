@@ -19482,7 +19482,7 @@ fn (tc &TypeChecker) attribute_schema_int_default_is_faithful(id flat.NodeId, mo
 		return false
 	}
 	if node.kind in [.ident, .selector] {
-		const_name := if node.kind == .ident { node.value } else { tc.source_text_for_node(id) }
+		const_name := tc.expr_key(id)
 		if const_name in seen {
 			return false
 		}
