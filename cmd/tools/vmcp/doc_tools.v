@@ -140,7 +140,7 @@ pub fn symbol_docs(ws &Workspace, dir string) []SymbolDoc {
 	for file in module_files(dir) {
 		lines := os.read_lines(file) or { continue }
 		for decl in astquery.declarations(astquery.parse(file)) {
-			if decl.doc == '' || !is_exported(lines, decl) {
+			if decl.doc == '' || !is_exported(file, decl) {
 				continue
 			}
 			out << SymbolDoc{
@@ -160,7 +160,11 @@ pub fn symbol_docs(ws &Workspace, dir string) []SymbolDoc {
 //
 // The flat AST folds the marker into an attribute bitmask rather than keeping it
 // on the node, so the source line is the authority.
-fn is_exported(lines []string, decl astquery.Declaration) bool {
+fn is_exported(file string, decl astquery.Declaration) bool {
+	source := os.read_file(file) or {
+		return false
+	}
+	lines := source.split_into_lines()
 	if decl.line < 1 || decl.line > lines.len {
 		return false
 	}
